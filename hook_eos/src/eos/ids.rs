@@ -5,10 +5,10 @@
 //! kinds carry the peer's `PeerId`, whose hex is also the string form. The real SDK
 //! never sees them: every function that takes one is PeerParty's or fails fast.
 
+use peerparty_core::sync::traced::Mutex;
 use std::collections::HashMap;
 use std::ffi::{CString, c_char};
 use std::sync::LazyLock;
-use peerparty_core::sync::traced::Mutex;
 
 use peerparty_core::PeerId;
 
@@ -35,7 +35,8 @@ struct Registry {
     strings: HashMap<String, usize>,
 }
 
-static REG: LazyLock<Mutex<Registry>> = LazyLock::new(|| Mutex::new("eos.ids.reg", Default::default()));
+static REG: LazyLock<Mutex<Registry>> =
+    LazyLock::new(|| Mutex::new("eos.ids.reg", Default::default()));
 
 /// The handle for a peer's id of that kind.
 pub fn handle(kind: Kind, peer: PeerId) -> usize {
@@ -146,8 +147,14 @@ mod tests {
         let p = PeerId([7; 16]);
         let mut buf = [0 as c_char; 40];
         let mut len = 40;
-        assert_eq!(unsafe { to_string(Kind::Product, puid(p), buf.as_mut_ptr(), &mut len) }, super::super::abi::result::SUCCESS);
-        let written = unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) }.to_str().unwrap().to_string();
+        assert_eq!(
+            unsafe { to_string(Kind::Product, puid(p), buf.as_mut_ptr(), &mut len) },
+            super::super::abi::result::SUCCESS
+        );
+        let written = unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) }
+            .to_str()
+            .unwrap()
+            .to_string();
         assert_eq!(written, id_text(p));
         assert_eq!(written, super::super::product_user_id(p));
         assert_eq!(PeerId::from_hex(&written), Some(p));
@@ -227,11 +234,26 @@ mod tests {
         let p = PeerId([0x12; 16]);
         let mut buf = [0 as c_char; 40];
         let mut len = 40;
-        assert_eq!(unsafe { to_string(Kind::Product, 0, buf.as_mut_ptr(), &mut len) }, INVALID_PARAMETERS);
-        assert_eq!(unsafe { to_string(Kind::Epic, 0, buf.as_mut_ptr(), &mut len) }, INVALID_PARAMETERS);
-        assert_eq!(unsafe { to_string(Kind::Product, 0xBAD, buf.as_mut_ptr(), &mut len) }, INVALID_PARAMETERS);
-        assert_eq!(unsafe { to_string(Kind::Epic, puid(p), buf.as_mut_ptr(), &mut len) }, INVALID_PARAMETERS);
-        assert_eq!(unsafe { to_string(Kind::Product, epic(p), buf.as_mut_ptr(), &mut len) }, INVALID_PARAMETERS);
+        assert_eq!(
+            unsafe { to_string(Kind::Product, 0, buf.as_mut_ptr(), &mut len) },
+            INVALID_PARAMETERS
+        );
+        assert_eq!(
+            unsafe { to_string(Kind::Epic, 0, buf.as_mut_ptr(), &mut len) },
+            INVALID_PARAMETERS
+        );
+        assert_eq!(
+            unsafe { to_string(Kind::Product, 0xBAD, buf.as_mut_ptr(), &mut len) },
+            INVALID_PARAMETERS
+        );
+        assert_eq!(
+            unsafe { to_string(Kind::Epic, puid(p), buf.as_mut_ptr(), &mut len) },
+            INVALID_PARAMETERS
+        );
+        assert_eq!(
+            unsafe { to_string(Kind::Product, epic(p), buf.as_mut_ptr(), &mut len) },
+            INVALID_PARAMETERS
+        );
     }
 
     #[test]
@@ -239,20 +261,35 @@ mod tests {
         assert_eq!(unsafe { from_string(Kind::Product, std::ptr::null()) }, 0);
         assert_eq!(unsafe { from_string(Kind::Epic, std::ptr::null()) }, 0);
         assert_eq!(unsafe { from_string(Kind::Product, c"".as_ptr()) }, 0);
-        assert_eq!(unsafe { from_string(Kind::Product, c"not-valid-hex".as_ptr()) }, 0);
-        assert_eq!(unsafe { from_string(Kind::Product, c"0102030405060708090a0b0c0d0e0f0".as_ptr()) }, 0);
-        assert_eq!(unsafe { from_string(Kind::Product, c"0102030405060708090a0b0c0d0e0f001".as_ptr()) }, 0);
+        assert_eq!(
+            unsafe { from_string(Kind::Product, c"not-valid-hex".as_ptr()) },
+            0
+        );
+        assert_eq!(
+            unsafe { from_string(Kind::Product, c"0102030405060708090a0b0c0d0e0f0".as_ptr()) },
+            0
+        );
+        assert_eq!(
+            unsafe { from_string(Kind::Product, c"0102030405060708090a0b0c0d0e0f001".as_ptr()) },
+            0
+        );
         // Valid uppercase hex parses cleanly.
         let p = PeerId([0xDE; 16]);
         let upper = CString::new(id_text(p).to_ascii_uppercase()).unwrap();
-        assert_eq!(unsafe { from_string(Kind::Product, upper.as_ptr()) }, puid(p));
+        assert_eq!(
+            unsafe { from_string(Kind::Product, upper.as_ptr()) },
+            puid(p)
+        );
     }
 
     #[test]
     fn text_and_intern_handle_null_empty_and_embedded_nuls() {
         assert_eq!(unsafe { text(std::ptr::null()) }, None);
         assert_eq!(unsafe { text(c"".as_ptr()) }, Some(String::new()));
-        assert_eq!(unsafe { text(c"hello-eos".as_ptr()) }, Some("hello-eos".to_string()));
+        assert_eq!(
+            unsafe { text(c"hello-eos".as_ptr()) },
+            Some("hello-eos".to_string())
+        );
         let bad_utf8: [u8; 4] = [b'a', 0xFF, b'b', 0];
         let lossy = unsafe { text(bad_utf8.as_ptr().cast()) }.unwrap();
         assert!(lossy.starts_with('a') && lossy.ends_with('b'));

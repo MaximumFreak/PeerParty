@@ -18,20 +18,20 @@
 //! Neither side waits for the other on the CPU: a slot whose release the session's GPU
 //! hasn't passed yet is not written (`RingHeader::pick`), and that frame isn't copied.
 
-use std::sync::Arc;
 use peerparty_core::sync::traced::Mutex;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use peerparty_protocol::frame_ring::{FLAG_COMPOSITOR_LIVE, RingHeader, SLOTS};
 use peerparty_protocol::ipc::{HookMsg, SurfaceMsg};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND};
 
-use super::pixels::CpuFrames;
 use super::com::{
-
-    Guid, IID_ID3D11DEVICE5, IID_ID3D11DEVICECONTEXT4, IID_ID3D11FENCE, IID_ID3D12COMMANDALLOCATOR, IID_ID3D12FENCE, IID_ID3D12GRAPHICSCOMMANDLIST, IID_ID3D12RESOURCE,
-    IID_IDXGIFACTORY1, IID_IDXGIRESOURCE1, IID_IDXGISWAPCHAIN3, query, release, vcall,
+    Guid, IID_ID3D11DEVICE5, IID_ID3D11DEVICECONTEXT4, IID_ID3D11FENCE, IID_ID3D12COMMANDALLOCATOR,
+    IID_ID3D12FENCE, IID_ID3D12GRAPHICSCOMMANDLIST, IID_ID3D12RESOURCE, IID_IDXGIFACTORY1,
+    IID_IDXGIRESOURCE1, IID_IDXGISWAPCHAIN3, query, release, vcall,
 };
+use super::pixels::CpuFrames;
 use crate::log;
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
@@ -66,7 +66,9 @@ impl Drop for Link {
     fn drop(&mut self) {
         use windows_sys::Win32::System::Memory::{MEMORY_MAPPED_VIEW_ADDRESS, UnmapViewOfFile};
         unsafe {
-            UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: self.view.cast() });
+            UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS {
+                Value: self.view.cast(),
+            });
             CloseHandle(self.map);
             if !self.event.is_null() {
                 CloseHandle(self.event);
@@ -104,7 +106,8 @@ const HIDDEN_INTERVAL_US: u64 = 50_000;
 const VBLANK_SNAP_US: u64 = 1_500;
 
 fn mono_us() -> u64 {
-    static START: std::sync::LazyLock<std::time::Instant> = std::sync::LazyLock::new(std::time::Instant::now);
+    static START: std::sync::LazyLock<std::time::Instant> =
+        std::sync::LazyLock::new(std::time::Instant::now);
     START.elapsed().as_micros() as u64 + 1
 }
 
@@ -134,9 +137,19 @@ pub fn configure(on: bool, ring: Option<&str>, event: Option<&str>) {
 }
 
 /// The session's `HostMsg::Capture`.
-pub fn configure_as(on: bool, ring: Option<&str>, event: Option<&str>, pace: Option<&str>, pixels: bool) {
+pub fn configure_as(
+    on: bool,
+    ring: Option<&str>,
+    event: Option<&str>,
+    pace: Option<&str>,
+    pixels: bool,
+) {
     PIXELS.store(on && pixels, Ordering::Release);
-    let link = if on { ring.and_then(|r| open_link(r, event, pace)).map(Arc::new) } else { None };
+    let link = if on {
+        ring.and_then(|r| open_link(r, event, pace)).map(Arc::new)
+    } else {
+        None
+    };
     let ok = link.is_some();
     *crate::sys::lock(&LINK) = link;
     LAST_PACED_PRESENT.store(0, Ordering::Release);
@@ -154,7 +167,9 @@ pub fn configure_as(on: bool, ring: Option<&str>, event: Option<&str>, pace: Opt
         sync_cloak(0);
     }
     if was && ok {
-        log!("video: the session set up the frames again (setup {epoch}): new textures are made and reported at the next frame");
+        log!(
+            "video: the session set up the frames again (setup {epoch}): new textures are made and reported at the next frame"
+        );
     }
     if was != ok || on != ok {
         log!(
@@ -177,7 +192,9 @@ fn wide(s: &str) -> Vec<u16> {
 /// the file `ShmBacking::FileMmap` names (a Linux path under Wine).
 fn open_ring(ring: &str) -> Option<(HANDLE, Option<String>)> {
     use peerparty_protocol::transport::ShmBacking;
-    use windows_sys::Win32::System::Memory::{FILE_MAP_ALL_ACCESS, OpenFileMappingW, PAGE_READWRITE};
+    use windows_sys::Win32::System::Memory::{
+        FILE_MAP_ALL_ACCESS, OpenFileMappingW, PAGE_READWRITE,
+    };
     let Some(ShmBacking::FileMmap { path }) = ShmBacking::parse(ring) else {
         let name = match ShmBacking::parse(ring) {
             Some(ShmBacking::WinMapping { name }) => name,
@@ -186,7 +203,10 @@ fn open_ring(ring: &str) -> Option<(HANDLE, Option<String>)> {
         let map = unsafe { OpenFileMappingW(FILE_MAP_ALL_ACCESS, 0, wide(&name).as_ptr()) };
         return (!map.is_null()).then_some((map, None));
     };
-    use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        OPEN_EXISTING,
+    };
     let local = crate::sys::wine::windows_path(&path).into_owned();
     let file = unsafe {
         CreateFileW(
@@ -202,9 +222,21 @@ fn open_ring(ring: &str) -> Option<(HANDLE, Option<String>)> {
     if file == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
         return None;
     }
-    let map = unsafe { windows_sys::Win32::System::Memory::CreateFileMappingW(file, std::ptr::null(), PAGE_READWRITE, 0, 0, std::ptr::null()) };
+    let map = unsafe {
+        windows_sys::Win32::System::Memory::CreateFileMappingW(
+            file,
+            std::ptr::null(),
+            PAGE_READWRITE,
+            0,
+            0,
+            std::ptr::null(),
+        )
+    };
     unsafe { CloseHandle(file) };
-    let dir = path.rfind(['/', '\\']).map(|i| path[..i].to_string()).filter(|d| !d.is_empty());
+    let dir = path
+        .rfind(['/', '\\'])
+        .map(|i| path[..i].to_string())
+        .filter(|d| !d.is_empty());
     (!map.is_null()).then_some((map, dir))
 }
 
@@ -212,16 +244,36 @@ fn open_link(ring: &str, event: Option<&str>, pace: Option<&str>) -> Option<Link
     use windows_sys::Win32::System::Memory::{FILE_MAP_ALL_ACCESS, MapViewOfFile};
     use windows_sys::Win32::System::Threading::{EVENT_MODIFY_STATE, OpenEventW};
     let (map, dir) = open_ring(ring)?;
-    let view = unsafe { MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, peerparty_protocol::frame_ring::BLOCK_SIZE) }.Value as *mut u8;
+    let view = unsafe {
+        MapViewOfFile(
+            map,
+            FILE_MAP_ALL_ACCESS,
+            0,
+            0,
+            peerparty_protocol::frame_ring::BLOCK_SIZE,
+        )
+    }
+    .Value as *mut u8;
     if view.is_null() {
         unsafe { CloseHandle(map) };
         return None;
     }
-    let event = event.map_or(std::ptr::null_mut(), |e| unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, wide(e).as_ptr()) });
+    let event = event.map_or(std::ptr::null_mut(), |e| unsafe {
+        OpenEventW(EVENT_MODIFY_STATE, 0, wide(e).as_ptr())
+    });
     // SYNCHRONIZE (0x0010_0000) | EVENT_MODIFY_STATE (0x2) so we can wait and drain.
-    let pace = pace.map_or(std::ptr::null_mut(), |e| unsafe { OpenEventW(0x0010_0000 | EVENT_MODIFY_STATE, 0, wide(e).as_ptr()) });
-    let link = Link { map, view, event, pace, dir };
-    let ok = unsafe { RingHeader::from_raw(link.view, peerparty_protocol::frame_ring::BLOCK_SIZE) }.is_some_and(|h| h.valid());
+    let pace = pace.map_or(std::ptr::null_mut(), |e| unsafe {
+        OpenEventW(0x0010_0000 | EVENT_MODIFY_STATE, 0, wide(e).as_ptr())
+    });
+    let link = Link {
+        map,
+        view,
+        event,
+        pace,
+        dir,
+    };
+    let ok = unsafe { RingHeader::from_raw(link.view, peerparty_protocol::frame_ring::BLOCK_SIZE) }
+        .is_some_and(|h| h.valid());
     ok.then_some(link)
 }
 
@@ -232,9 +284,12 @@ pub fn sync_active() -> bool {
         return false;
     }
     let guard = crate::sys::lock(&LINK);
-    let Some(link) = guard.as_ref() else { return false };
+    let Some(link) = guard.as_ref() else {
+        return false;
+    };
     !link.pace.is_null()
-        && unsafe { RingHeader::from_raw(link.view, peerparty_protocol::frame_ring::BLOCK_SIZE) }.is_some_and(|h| h.sync_active())
+        && unsafe { RingHeader::from_raw(link.view, peerparty_protocol::frame_ring::BLOCK_SIZE) }
+            .is_some_and(|h| h.sync_active())
 }
 
 /// Whether any form of frame pacing is active (compositor sync, hidden-pane throttle, or
@@ -244,8 +299,11 @@ pub fn pace_active() -> bool {
         return false;
     }
     let guard = crate::sys::lock(&LINK);
-    let Some(link) = guard.as_ref() else { return false };
-    unsafe { RingHeader::from_raw(link.view, peerparty_protocol::frame_ring::BLOCK_SIZE) }.is_some_and(|h| h.pace_active())
+    let Some(link) = guard.as_ref() else {
+        return false;
+    };
+    unsafe { RingHeader::from_raw(link.view, peerparty_protocol::frame_ring::BLOCK_SIZE) }
+        .is_some_and(|h| h.pace_active())
 }
 
 /// Whether either compositor-locked sync or any other frame pacing is active, checked
@@ -255,7 +313,9 @@ pub fn pacing_wanted() -> bool {
         return false;
     }
     let guard = crate::sys::lock(&LINK);
-    let Some(link) = guard.as_ref() else { return false };
+    let Some(link) = guard.as_ref() else {
+        return false;
+    };
     unsafe { RingHeader::from_raw(link.view, peerparty_protocol::frame_ring::BLOCK_SIZE) }
         .is_some_and(|h| (!link.pace.is_null() && h.sync_active()) || h.pace_active())
 }
@@ -284,14 +344,23 @@ pub(crate) fn should_cloak_pane(under_wine: bool, in_pane: bool, live: bool, hwn
     !under_wine && in_pane && live && hwnd != 0
 }
 
-type DwmSetWindowAttributeFn = unsafe extern "system" fn(HWND, u32, *const core::ffi::c_void, u32) -> i32;
+type DwmSetWindowAttributeFn =
+    unsafe extern "system" fn(HWND, u32, *const core::ffi::c_void, u32) -> i32;
 
 fn dwm_set_window_attribute() -> Option<DwmSetWindowAttributeFn> {
     static FN: std::sync::OnceLock<Option<DwmSetWindowAttributeFn>> = std::sync::OnceLock::new();
     *FN.get_or_init(|| {
-        use windows_sys::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+        use windows_sys::Win32::System::LibraryLoader::{
+            LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+        };
         let dll = wide("dwmapi.dll");
-        let m = unsafe { LoadLibraryExW(dll.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+        let m = unsafe {
+            LoadLibraryExW(
+                dll.as_ptr(),
+                std::ptr::null_mut(),
+                LOAD_LIBRARY_SEARCH_SYSTEM32,
+            )
+        };
         let p = super::com::proc(m, c"DwmSetWindowAttribute")?;
         Some(unsafe { std::mem::transmute::<usize, DwmSetWindowAttributeFn>(p) })
     })
@@ -306,7 +375,9 @@ fn apply_dwm_cloak(hwnd: usize, cloak: bool) -> bool {
     if hwnd == 0 {
         return false;
     }
-    let Some(f) = dwm_set_window_attribute() else { return false };
+    let Some(f) = dwm_set_window_attribute() else {
+        return false;
+    };
     let val: i32 = i32::from(cloak);
     let hr = unsafe { f(hwnd as HWND, DWMWA_CLOAK, (&val as *const i32).cast(), 4) };
     hr >= 0
@@ -336,7 +407,9 @@ pub(crate) fn sync_cloak(hwnd: usize) {
         if apply_dwm_cloak(target, true) {
             CLOAKED_HWND.store(target, Ordering::Release);
             if !CLOAK_LOGGED.swap(true, Ordering::Relaxed) {
-                log!("video: DWM-cloaked game pane window 0x{target:x} while compositor presents shared textures");
+                log!(
+                    "video: DWM-cloaked game pane window 0x{target:x} while compositor presents shared textures"
+                );
             }
         }
     }
@@ -387,8 +460,12 @@ pub fn pace() {
     if !enabled() {
         return;
     }
-    let Some(link) = crate::sys::lock(&LINK).clone() else { return };
-    let Some(h) = (unsafe { RingHeader::from_raw(link.view, peerparty_protocol::frame_ring::BLOCK_SIZE) }) else {
+    let Some(link) = crate::sys::lock(&LINK).clone() else {
+        return;
+    };
+    let Some(h) =
+        (unsafe { RingHeader::from_raw(link.view, peerparty_protocol::frame_ring::BLOCK_SIZE) })
+    else {
         return;
     };
     // When zero-copy Linux DMA-BUF capture is active, `libpeerparty_vk_layer.so` paces
@@ -418,7 +495,11 @@ pub fn pace() {
     let interval = if hidden { HIDDEN_INTERVAL_US } else { cap_us };
     let now = mono_us();
     let prev_interval = LAST_INTERVAL_US.swap(interval, Ordering::AcqRel);
-    let prev = if prev_interval == interval { NEXT_FRAME_US.load(Ordering::Acquire) } else { 0 };
+    let prev = if prev_interval == interval {
+        NEXT_FRAME_US.load(Ordering::Acquire)
+    } else {
+        0
+    };
     if prev == 0 {
         if sync && !hidden {
             wait_vblank(h, link.pace);
@@ -439,11 +520,21 @@ pub fn pace() {
             }
             // Wait on `link.pace` (when available) so unzooming, turning off sync/cap, or
             // landing on a VBlank wakes this copy immediately rather than sleeping blindly.
-            let max_slice = if hidden { 50 } else if sync { pace_timeout_ms(h.sync_divisor()) } else { 50 };
+            let max_slice = if hidden {
+                50
+            } else if sync {
+                pace_timeout_ms(h.sync_divisor())
+            } else {
+                50
+            };
             let wait_ms = ((rem + 500) / 1000).clamp(1, u64::from(max_slice)) as u32;
             if !wait_until(link.pace, rem.min(u64::from(max_slice) * 1000)) {
                 if !link.pace.is_null() {
-                    unsafe { windows_sys::Win32::System::Threading::WaitForSingleObject(link.pace, wait_ms) };
+                    unsafe {
+                        windows_sys::Win32::System::Threading::WaitForSingleObject(
+                            link.pace, wait_ms,
+                        )
+                    };
                 } else {
                     std::thread::sleep(std::time::Duration::from_millis(u64::from(wait_ms)));
                 }
@@ -463,7 +554,11 @@ pub fn pace() {
     }
     let done = mono_us();
     // Keep drift-free cadence when hitting the target; re-anchor after a slow frame.
-    let next_base = if done.saturating_sub(target) > interval { done } else { target };
+    let next_base = if done.saturating_sub(target) > interval {
+        done
+    } else {
+        target
+    };
     NEXT_FRAME_US.store(next_base, Ordering::Release);
     LAST_PACED_PRESENT.store(h.presents.load(Ordering::Acquire), Ordering::Release);
 }
@@ -474,7 +569,8 @@ pub fn pace() {
 /// False when there's no such timer (before Windows 10 1803): the caller waits as before.
 fn wait_until(pace: HANDLE, us: u64) -> bool {
     use windows_sys::Win32::System::Threading::{
-        CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, SetWaitableTimer, TIMER_ALL_ACCESS, WaitForMultipleObjects,
+        CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, SetWaitableTimer,
+        TIMER_ALL_ACCESS, WaitForMultipleObjects,
     };
     thread_local! {
         static TIMER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
@@ -527,13 +623,21 @@ pub fn pick(generation: u32, release_completed: u64) -> Option<usize> {
 }
 
 /// `pick`, never a slot `taken` names (a copy into it still under way, not published yet).
-pub fn pick_except(generation: u32, release_completed: u64, taken: impl Fn(usize) -> bool) -> Option<usize> {
+pub fn pick_except(
+    generation: u32,
+    release_completed: u64,
+    taken: impl Fn(usize) -> bool,
+) -> Option<usize> {
     with_ring(|r| r.pick_except(generation, |v| v <= release_completed, taken)).flatten()
 }
 
 /// `pick_except`, also protecting in-flight copies (`ready > content_completed`) and the
 /// newest completed frame so pipelined frames cannot starve the compositor.
-pub fn pick_ready(generation: u32, release_completed: u64, content_completed: u64) -> Option<usize> {
+pub fn pick_ready(
+    generation: u32,
+    release_completed: u64,
+    content_completed: u64,
+) -> Option<usize> {
     pick_ready_except(generation, release_completed, content_completed, |_| false)
 }
 
@@ -543,12 +647,27 @@ pub fn pick_ready_except(
     content_completed: u64,
     taken: impl Fn(usize) -> bool,
 ) -> Option<usize> {
-    with_ring(|r| r.pick_ready(generation, |v| v <= release_completed, |v| v <= content_completed, taken)).flatten()
+    with_ring(|r| {
+        r.pick_ready(
+            generation,
+            |v| v <= release_completed,
+            |v| v <= content_completed,
+            taken,
+        )
+    })
+    .flatten()
 }
 
 /// Read-only check whether a slot of `generation` is free without claiming it.
 pub fn has_free_slot(generation: u32, release_completed: u64, content_completed: u64) -> bool {
-    with_ring(|r| r.has_free_slot(generation, |v| v <= release_completed, |v| v <= content_completed)).unwrap_or(false)
+    with_ring(|r| {
+        r.has_free_slot(
+            generation,
+            |v| v <= release_completed,
+            |v| v <= content_completed,
+        )
+    })
+    .unwrap_or(false)
 }
 
 /// Returns `true` when `slot` of `generation` is currently sampled by the compositor or
@@ -612,7 +731,10 @@ pub(super) fn slot_wait_info_in_ring(
             }
         }
     }
-    SlotWaitInfo { min_release_fence, has_reading_only }
+    SlotWaitInfo {
+        min_release_fence,
+        has_reading_only,
+    }
 }
 
 /// Inspects the active session ring for `generation` across eligible slots in
@@ -640,7 +762,8 @@ const KEEP_REPORTED: usize = 8;
 const TAKE_OVER_MS: u64 = 250;
 
 fn now_ms() -> u64 {
-    static START: std::sync::LazyLock<std::time::Instant> = std::sync::LazyLock::new(std::time::Instant::now);
+    static START: std::sync::LazyLock<std::time::Instant> =
+        std::sync::LazyLock::new(std::time::Instant::now);
     START.elapsed().as_millis() as u64
 }
 
@@ -688,13 +811,22 @@ fn take_over(generation: u32) -> bool {
     if quiet < TAKE_OVER_MS {
         return false;
     }
-    let again = crate::sys::lock(&REPORTED).iter().find(|m| m.generation == generation).cloned();
+    let again = crate::sys::lock(&REPORTED)
+        .iter()
+        .find(|m| m.generation == generation)
+        .cloned();
     let Some(m) = again else {
-        crate::log_throttled!(4, |_| log!("gap: video: set {generation} presents but its report is gone (set {cur} is drawn): its frames aren't shown"));
+        crate::log_throttled!(4, |_| log!(
+            "gap: video: set {generation} presents but its report is gone (set {cur} is drawn): its frames aren't shown"
+        ));
         return false;
     };
     crate::log_throttled!(8, |n| {
-        log!("video: the game presents set {generation} ({}x{}) again and set {cur} had no frame for {quiet} ms: the session's window draws set {generation} (switch {n})", m.width, m.height)
+        log!(
+            "video: the game presents set {generation} ({}x{}) again and set {cur} had no frame for {quiet} ms: the session's window draws set {generation} (switch {n})",
+            m.width,
+            m.height
+        )
     });
     send_surface(m);
     true
@@ -713,7 +845,13 @@ struct FrameTimeWindow {
 
 impl FrameTimeWindow {
     const fn new() -> Self {
-        Self { samples: [0; 120], len: 0, cursor: 0, last_us: 0, last_flush_us: 0 }
+        Self {
+            samples: [0; 120],
+            len: 0,
+            cursor: 0,
+            last_us: 0,
+            last_flush_us: 0,
+        }
     }
 
     fn reset(&mut self) {
@@ -756,13 +894,17 @@ impl FrameTimeWindow {
         let p99 = sorted[p99_idx];
         let max = sorted[n - 1];
         // Mean absolute deviation from average (fast, overflow-free, correlates directly with stutter).
-        let mad_sum: u64 = sorted[..n].iter().map(|&v| u64::from(v.abs_diff(avg))).sum();
+        let mad_sum: u64 = sorted[..n]
+            .iter()
+            .map(|&v| u64::from(v.abs_diff(avg)))
+            .sum();
         let jitter = (mad_sum / n as u64) as u32;
         Some((avg, p99, max, jitter))
     }
 }
 
-static FRAME_WINDOW: Mutex<FrameTimeWindow> = Mutex::new("video.capture.frame_window", FrameTimeWindow::new());
+static FRAME_WINDOW: Mutex<FrameTimeWindow> =
+    Mutex::new("video.capture.frame_window", FrameTimeWindow::new());
 
 /// The copy into `slot` is submitted, finished at content-fence value `ready`: the
 /// session is told. The event is set while the link is held: a `HostMsg::Capture` closing
@@ -773,7 +915,9 @@ pub fn publish(generation: u32, slot: usize, ready: u64) {
     }
     let l = crate::sys::lock(&LINK);
     let Some(link) = l.as_ref() else { return };
-    if let Some(h) = unsafe { RingHeader::from_raw(link.view, peerparty_protocol::frame_ring::BLOCK_SIZE) } {
+    if let Some(h) =
+        unsafe { RingHeader::from_raw(link.view, peerparty_protocol::frame_ring::BLOCK_SIZE) }
+    {
         h.publish(generation, slot, ready);
         let now_us = mono_us();
         if let Some(mut win) = FRAME_WINDOW.try_lock()
@@ -789,7 +933,10 @@ pub fn publish(generation: u32, slot: usize, ready: u64) {
 
 /// The next generation number.
 pub fn next_generation() -> u32 {
-    GENERATION.fetch_add(1, Ordering::AcqRel).wrapping_add(1).max(1)
+    GENERATION
+        .fetch_add(1, Ordering::AcqRel)
+        .wrapping_add(1)
+        .max(1)
 }
 
 /// The handle sets of the two generations before the current one, kept open so the
@@ -820,9 +967,23 @@ pub struct Kind {
 }
 
 /// Tells the session about a new set of textures.
-pub(super) fn report(generation: u32, textures: &[HANDLE], content: HANDLE, release: HANDLE, k: Kind, api: &str) {
-    let Kind { width, height, format, color_space } = k;
-    log!("video: frames for the session's window in {width}x{height} textures (format {format}, colour space {color_space}, {api}, set {generation})");
+pub(super) fn report(
+    generation: u32,
+    textures: &[HANDLE],
+    content: HANDLE,
+    release: HANDLE,
+    k: Kind,
+    api: &str,
+) {
+    let Kind {
+        width,
+        height,
+        format,
+        color_space,
+    } = k;
+    log!(
+        "video: frames for the session's window in {width}x{height} textures (format {format}, colour space {color_space}, {api}, set {generation})"
+    );
     send_surface(SurfaceMsg {
         pid: std::process::id(),
         generation,
@@ -843,11 +1004,11 @@ pub(super) fn report(generation: u32, textures: &[HANDLE], content: HANDLE, rele
 /// format (sRGB or not) the game gave its buffers; the compositor reads it as UNORM.
 pub fn typeless(format: u32) -> u32 {
     match format {
-        27..=29 => 27, // R8G8B8A8
+        27..=29 => 27,      // R8G8B8A8
         87 | 90 | 91 => 90, // B8G8R8A8
         88 | 92 | 93 => 92, // B8G8R8X8
-        23..=25 => 23, // R10G10B10A2
-        9..=14 => 9,   // R16G16B16A16
+        23..=25 => 23,      // R10G10B10A2
+        9..=14 => 9,        // R16G16B16A16
         f => f,
     }
 }
@@ -897,10 +1058,18 @@ impl D3d11Ring {
     /// A set on `device` (AddRef'd here) for frames of `width x height` in `format`, with
     /// `bind` flags on the textures. None when the device can't share fences (before
     /// Windows 10 1703, or a driver without them): the copy stays on its window.
-    pub fn new(device: usize, width: u32, height: u32, format: u32, bind: u32) -> Option<D3d11Ring> {
+    pub fn new(
+        device: usize,
+        width: u32,
+        height: u32,
+        format: u32,
+        bind: u32,
+    ) -> Option<D3d11Ring> {
         let dev5 = query(device, &IID_ID3D11DEVICE5);
         if dev5 == 0 {
-            log!("video: this Direct3D 11 device can't share fences; the session shows the copy's window instead");
+            log!(
+                "video: this Direct3D 11 device can't share fences; the session shows the copy's window instead"
+            );
             return None;
         }
         vcall!(device, 1, fn() -> u32);
@@ -943,9 +1112,21 @@ impl D3d11Ring {
         };
         for i in 0..SLOTS {
             let mut tex = 0usize;
-            let hr = vcall!(self.device, 5, fn(*const Texture2dDesc, usize, *mut usize) -> i32, &desc, 0, &mut tex);
+            let hr = vcall!(
+                self.device,
+                5,
+                fn(*const Texture2dDesc, usize, *mut usize) -> i32,
+                &desc,
+                0,
+                &mut tex
+            );
             if hr < 0 || tex == 0 {
-                log!("video: a shared {}x{} texture (format {}) couldn't be made ({hr:#x})", self.width, self.height, self.format);
+                log!(
+                    "video: a shared {}x{} texture (format {}) couldn't be made ({hr:#x})",
+                    self.width,
+                    self.height,
+                    self.format
+                );
                 return false;
             }
             self.textures[i] = tex;
@@ -955,7 +1136,15 @@ impl D3d11Ring {
             }
             let mut h: HANDLE = std::ptr::null_mut();
             // IDXGIResource1::CreateSharedHandle is slot 13.
-            let hr = vcall!(res, 13, fn(usize, u32, usize, *mut HANDLE) -> i32, 0, SHARED_READ_WRITE, 0, &mut h);
+            let hr = vcall!(
+                res,
+                13,
+                fn(usize, u32, usize, *mut HANDLE) -> i32,
+                0,
+                SHARED_READ_WRITE,
+                0,
+                &mut h
+            );
             release(res);
             if hr < 0 || h.is_null() {
                 log!("video: a shared texture's handle couldn't be made ({hr:#x})");
@@ -965,14 +1154,32 @@ impl D3d11Ring {
         }
         for fence in [&mut self.content, &mut self.release_fence] {
             // ID3D11Device5::CreateFence is slot 68: initial value, D3D11_FENCE_FLAG_SHARED.
-            let hr = vcall!(dev5, 68, fn(u64, u32, *const Guid, *mut usize) -> i32, 0, 0x2, &IID_ID3D11FENCE, fence);
+            let hr = vcall!(
+                dev5,
+                68,
+                fn(u64, u32, *const Guid, *mut usize) -> i32,
+                0,
+                0x2,
+                &IID_ID3D11FENCE,
+                fence
+            );
             if hr < 0 || *fence == 0 {
                 log!("video: a shared fence couldn't be made ({hr:#x})");
                 return false;
             }
             let mut h: HANDLE = std::ptr::null_mut();
             // ID3D11Fence::CreateSharedHandle is slot 7.
-            if vcall!(*fence, 7, fn(usize, u32, usize, *mut HANDLE) -> i32, 0, GENERIC_ALL, 0, &mut h) < 0 || h.is_null() {
+            if vcall!(
+                *fence,
+                7,
+                fn(usize, u32, usize, *mut HANDLE) -> i32,
+                0,
+                GENERIC_ALL,
+                0,
+                &mut h
+            ) < 0
+                || h.is_null()
+            {
                 return false;
             }
             self.handles.push(h);
@@ -1003,8 +1210,20 @@ impl D3d11Ring {
 
     /// Tells the session about this set.
     pub fn report(&self, api: &str) {
-        let k = Kind { width: self.width, height: self.height, format: self.format, color_space: self.color_space };
-        report(self.generation, &self.handles[..SLOTS], self.handles[SLOTS], self.handles[SLOTS + 1], k, api);
+        let k = Kind {
+            width: self.width,
+            height: self.height,
+            format: self.format,
+            color_space: self.color_space,
+        };
+        report(
+            self.generation,
+            &self.handles[..SLOTS],
+            self.handles[SLOTS],
+            self.handles[SLOTS + 1],
+            k,
+            api,
+        );
     }
 
     /// How far the session's GPU got through the textures (its release fence).
@@ -1039,7 +1258,13 @@ impl D3d11Ring {
     pub fn finish(&mut self, slot: usize) {
         self.value += 1;
         // ID3D11DeviceContext4::Signal is slot 147; ID3D11DeviceContext::Flush is 111.
-        vcall!(self.ctx4, 147, fn(usize, u64) -> i32, self.content, self.value);
+        vcall!(
+            self.ctx4,
+            147,
+            fn(usize, u64) -> i32,
+            self.content,
+            self.value
+        );
         vcall!(self.ctx, 111, fn() -> ());
         publish(self.generation, slot, self.value);
     }
@@ -1113,7 +1338,12 @@ impl D3d11Readback {
             device,
             ctx,
             src: (src.width, src.height, src.format, src.sample_count),
-            kind: Kind { width: src.width, height: src.height, format, color_space },
+            kind: Kind {
+                width: src.width,
+                height: src.height,
+                format,
+                color_space,
+            },
             staging: [(0, 0); 2],
             resolve: 0,
             next: 0,
@@ -1134,13 +1364,33 @@ impl D3d11Readback {
             misc: 0,
         };
         for s in &mut r.staging {
-            if vcall!(device, 5, fn(*const Texture2dDesc, usize, *mut usize) -> i32, &staging, 0, &mut s.0) < 0 {
+            if vcall!(
+                device,
+                5,
+                fn(*const Texture2dDesc, usize, *mut usize) -> i32,
+                &staging,
+                0,
+                &mut s.0
+            ) < 0
+            {
                 return None;
             }
         }
         if src.sample_count > 1 {
-            let plain = Texture2dDesc { usage: 0, cpu_access: 0, ..staging };
-            if vcall!(device, 5, fn(*const Texture2dDesc, usize, *mut usize) -> i32, &plain, 0, &mut r.resolve) < 0 {
+            let plain = Texture2dDesc {
+                usage: 0,
+                cpu_access: 0,
+                ..staging
+            };
+            if vcall!(
+                device,
+                5,
+                fn(*const Texture2dDesc, usize, *mut usize) -> i32,
+                &plain,
+                0,
+                &mut r.resolve
+            ) < 0
+            {
                 return None;
             }
         }
@@ -1150,26 +1400,63 @@ impl D3d11Readback {
     fn capture(&mut self, backbuffer: usize) {
         // Hand over what's done, oldest first: D3D11_MAP_READ with DO_NOT_WAIT answers
         // DXGI_ERROR_WAS_STILL_DRAWING until then.
-        let order = if self.staging[1].1 < self.staging[0].1 { [1, 0] } else { [0, 1] };
+        let order = if self.staging[1].1 < self.staging[0].1 {
+            [1, 0]
+        } else {
+            [0, 1]
+        };
         let busy = order.map(|i| self.staging[i].1 != 0);
-        for i in order.into_iter().zip(busy).filter_map(|(i, b)| b.then_some(i)) {
-            let mut m = Mapped { data: std::ptr::null_mut(), row_pitch: 0, depth_pitch: 0 };
+        for i in order
+            .into_iter()
+            .zip(busy)
+            .filter_map(|(i, b)| b.then_some(i))
+        {
+            let mut m = Mapped {
+                data: std::ptr::null_mut(),
+                row_pitch: 0,
+                depth_pitch: 0,
+            };
             // ID3D11DeviceContext::Map (14), Unmap (15).
-            if vcall!(self.ctx, 14, fn(usize, u32, u32, u32, *mut Mapped) -> i32, self.staging[i].0, 0, 1, 0x10_0000, &mut m) < 0 {
+            if vcall!(
+                self.ctx,
+                14,
+                fn(usize, u32, u32, u32, *mut Mapped) -> i32,
+                self.staging[i].0,
+                0,
+                1,
+                0x10_0000,
+                &mut m
+            ) < 0
+            {
                 break;
             }
             unsafe { self.frames.deliver(self.kind, m.data, m.row_pitch as usize) };
             vcall!(self.ctx, 15, fn(usize, u32) -> (), self.staging[i].0, 0);
             self.staging[i].1 = 0;
         }
-        let Some(i) = (0..2).find(|&i| self.staging[i].1 == 0) else { return };
+        let Some(i) = (0..2).find(|&i| self.staging[i].1 == 0) else {
+            return;
+        };
         if !self.frames.wants(self.kind) {
             return;
         }
         let dst = self.staging[i].0;
         if self.resolve != 0 {
-            let format = if typeless(self.src.2) == self.src.2 { typed(self.src.2) } else { self.src.2 };
-            vcall!(self.ctx, 57, fn(usize, u32, usize, u32, u32) -> (), self.resolve, 0, backbuffer, 0, format);
+            let format = if typeless(self.src.2) == self.src.2 {
+                typed(self.src.2)
+            } else {
+                self.src.2
+            };
+            vcall!(
+                self.ctx,
+                57,
+                fn(usize, u32, usize, u32, u32) -> (),
+                self.resolve,
+                0,
+                backbuffer,
+                0,
+                format
+            );
             vcall!(self.ctx, 47, fn(usize, usize) -> (), dst, self.resolve);
         } else {
             vcall!(self.ctx, 47, fn(usize, usize) -> (), dst, backbuffer);
@@ -1206,12 +1493,17 @@ impl D3d11Capture {
         if pixels() {
             self.ring = None;
             let shape = (src.width, src.height, src.format, src.sample_count);
-            let same = |r: &D3d11Readback| r.device == device && r.src == shape && r.kind.color_space == color_space;
+            let same = |r: &D3d11Readback| {
+                r.device == device && r.src == shape && r.kind.color_space == color_space
+            };
             let want = (device, shape, color_space, epoch());
             if !self.readback.as_ref().is_some_and(same) && self.readback_failed != Some(want) {
                 self.readback = D3d11Readback::new(device, &src, color_space);
                 if self.readback.is_none() {
-                    log!("video: this Direct3D 11 game's frames (format {}) can't be read back; not tried again until they change", src.format);
+                    log!(
+                        "video: this Direct3D 11 game's frames (format {}) can't be read back; not tried again until they change",
+                        src.format
+                    );
                     self.readback_failed = Some(want);
                 }
             }
@@ -1222,7 +1514,16 @@ impl D3d11Capture {
         }
         self.readback = None;
         let fmt = typeless(src.format);
-        let want = (device, Kind { width: src.width, height: src.height, format: fmt, color_space }, epoch());
+        let want = (
+            device,
+            Kind {
+                width: src.width,
+                height: src.height,
+                format: fmt,
+                color_space,
+            },
+            epoch(),
+        );
         if self.made_for != want {
             self.ring = None;
             self.made_for = want;
@@ -1236,9 +1537,22 @@ impl D3d11Capture {
         let Some(slot) = r.pick() else { return };
         let dst = r.textures[slot];
         if src.sample_count > 1 {
-            let resolve = if src.format == fmt { typed(fmt) } else { src.format };
+            let resolve = if src.format == fmt {
+                typed(fmt)
+            } else {
+                src.format
+            };
             // ID3D11DeviceContext::ResolveSubresource is slot 57.
-            vcall!(r.ctx, 57, fn(usize, u32, usize, u32, u32) -> (), dst, 0, backbuffer, 0, resolve);
+            vcall!(
+                r.ctx,
+                57,
+                fn(usize, u32, usize, u32, u32) -> (),
+                dst,
+                0,
+                backbuffer,
+                0,
+                resolve
+            );
         } else {
             // ID3D11DeviceContext::CopyResource is slot 47.
             vcall!(r.ctx, 47, fn(usize, usize) -> (), dst, backbuffer);
@@ -1289,7 +1603,14 @@ const STATE_COPY_SOURCE: u32 = 0x800;
 
 fn barrier(resource: usize, before: u32, after: u32) -> Barrier {
     // D3D12_RESOURCE_BARRIER_TYPE_TRANSITION, all subresources.
-    Barrier { kind: 0, flags: 0, resource, subresource: 0xffff_ffff, before, after }
+    Barrier {
+        kind: 0,
+        flags: 0,
+        resource,
+        subresource: 0xffff_ffff,
+        before,
+        after,
+    }
 }
 
 /// A Direct3D 12 game's frames: three shared committed textures and two shared fences on
@@ -1314,7 +1635,13 @@ pub struct D3d12Capture {
 unsafe impl Send for D3d12Capture {}
 
 impl D3d12Capture {
-    pub(super) fn new(device: usize, queue: usize, width: u32, height: u32, format: u32) -> Option<D3d12Capture> {
+    pub(super) fn new(
+        device: usize,
+        queue: usize,
+        width: u32,
+        height: u32,
+        format: u32,
+    ) -> Option<D3d12Capture> {
         vcall!(device, 1, fn() -> u32);
         vcall!(queue, 1, fn() -> u32);
         let mut c = D3d12Capture {
@@ -1335,8 +1662,20 @@ impl D3d12Capture {
     }
 
     pub(super) fn report_as(&self, color_space: u32, api: &str) {
-        let kind = Kind { width: self.width, height: self.height, format: self.format, color_space };
-        report(self.generation, &self.handles[..SLOTS], self.handles[SLOTS], self.handles[SLOTS + 1], kind, api);
+        let kind = Kind {
+            width: self.width,
+            height: self.height,
+            format: self.format,
+            color_space,
+        };
+        report(
+            self.generation,
+            &self.handles[..SLOTS],
+            self.handles[SLOTS],
+            self.handles[SLOTS + 1],
+            kind,
+            api,
+        );
     }
 
     pub(super) fn content_fence(&self) -> usize {
@@ -1349,7 +1688,13 @@ impl D3d12Capture {
     }
 
     fn make(&mut self) -> bool {
-        let heap = HeapProperties { kind: 1, cpu_page: 0, pool: 0, creation_mask: 0, visible_mask: 0 }; // DEFAULT
+        let heap = HeapProperties {
+            kind: 1,
+            cpu_page: 0,
+            pool: 0,
+            creation_mask: 0,
+            visible_mask: 0,
+        }; // DEFAULT
         let desc = ResourceDesc {
             dimension: 3, // TEXTURE2D
             alignment: 0,
@@ -1369,7 +1714,15 @@ impl D3d12Capture {
             let hr = vcall!(
                 self.device,
                 27,
-                fn(*const HeapProperties, u32, *const ResourceDesc, u32, usize, *const Guid, *mut usize) -> i32,
+                fn(
+                    *const HeapProperties,
+                    u32,
+                    *const ResourceDesc,
+                    u32,
+                    usize,
+                    *const Guid,
+                    *mut usize,
+                ) -> i32,
                 &heap,
                 0x1,
                 &desc,
@@ -1386,17 +1739,39 @@ impl D3d12Capture {
         }
         for fence in [&mut self.content, &mut self.release_fence] {
             // ID3D12Device::CreateFence is slot 36 (D3D12_FENCE_FLAG_SHARED).
-            let hr = vcall!(self.device, 36, fn(u64, u32, *const Guid, *mut usize) -> i32, 0, 0x1, &IID_ID3D12FENCE, fence);
+            let hr = vcall!(
+                self.device,
+                36,
+                fn(u64, u32, *const Guid, *mut usize) -> i32,
+                0,
+                0x1,
+                &IID_ID3D12FENCE,
+                fence
+            );
             if hr < 0 || *fence == 0 {
                 log!("video: a shared Direct3D 12 fence couldn't be made ({hr:#x})");
                 return false;
             }
         }
-        let objects: Vec<usize> = self.textures.iter().copied().chain([self.content, self.release_fence]).collect();
+        let objects: Vec<usize> = self
+            .textures
+            .iter()
+            .copied()
+            .chain([self.content, self.release_fence])
+            .collect();
         for o in objects {
             let mut h: HANDLE = std::ptr::null_mut();
             // ID3D12Device::CreateSharedHandle is slot 31.
-            let hr = vcall!(self.device, 31, fn(usize, usize, u32, usize, *mut HANDLE) -> i32, o, 0, GENERIC_ALL, 0, &mut h);
+            let hr = vcall!(
+                self.device,
+                31,
+                fn(usize, usize, u32, usize, *mut HANDLE) -> i32,
+                o,
+                0,
+                GENERIC_ALL,
+                0,
+                &mut h
+            );
             if hr < 0 || h.is_null() {
                 log!("video: a Direct3D 12 shared handle couldn't be made ({hr:#x})");
                 return false;
@@ -1406,11 +1781,30 @@ impl D3d12Capture {
         for _ in 0..SLOTS {
             let (mut alloc, mut list) = (0usize, 0usize);
             // ID3D12Device::CreateCommandAllocator (9) and CreateCommandList (12), DIRECT.
-            if vcall!(self.device, 9, fn(u32, *const Guid, *mut usize) -> i32, 0, &IID_ID3D12COMMANDALLOCATOR, &mut alloc) < 0 {
+            if vcall!(
+                self.device,
+                9,
+                fn(u32, *const Guid, *mut usize) -> i32,
+                0,
+                &IID_ID3D12COMMANDALLOCATOR,
+                &mut alloc
+            ) < 0
+            {
                 log!("video: no Direct3D 12 command allocator for copying frames");
                 return false;
             }
-            if vcall!(self.device, 12, fn(u32, u32, usize, usize, *const Guid, *mut usize) -> i32, 0, 0, alloc, 0, &IID_ID3D12GRAPHICSCOMMANDLIST, &mut list) < 0 {
+            if vcall!(
+                self.device,
+                12,
+                fn(u32, u32, usize, usize, *const Guid, *mut usize) -> i32,
+                0,
+                0,
+                alloc,
+                0,
+                &IID_ID3D12GRAPHICSCOMMANDLIST,
+                &mut list
+            ) < 0
+            {
                 log!("video: no Direct3D 12 command list for copying frames");
                 release(alloc);
                 return false;
@@ -1435,12 +1829,20 @@ impl D3d12Capture {
         let slot = pick_ready(self.generation, Self::completed(self.release_fence), done)?;
         let (alloc, list, _) = self.lists[li];
         // ID3D12CommandAllocator::Reset (8); ID3D12GraphicsCommandList::Reset (10).
-        if vcall!(alloc, 8, fn() -> i32) < 0 || vcall!(list, 10, fn(usize, usize) -> i32, alloc, 0) < 0 {
+        if vcall!(alloc, 8, fn() -> i32) < 0
+            || vcall!(list, 10, fn(usize, usize) -> i32, alloc, 0) < 0
+        {
             return None;
         }
         let dst = self.textures[slot];
-        let before = [barrier(buffer, STATE_COMMON, STATE_COPY_SOURCE), barrier(dst, STATE_COMMON, STATE_COPY_DEST)];
-        let after = [barrier(buffer, STATE_COPY_SOURCE, STATE_COMMON), barrier(dst, STATE_COPY_DEST, STATE_COMMON)];
+        let before = [
+            barrier(buffer, STATE_COMMON, STATE_COPY_SOURCE),
+            barrier(dst, STATE_COMMON, STATE_COPY_DEST),
+        ];
+        let after = [
+            barrier(buffer, STATE_COPY_SOURCE, STATE_COMMON),
+            barrier(dst, STATE_COPY_DEST, STATE_COMMON),
+        ];
         // ResourceBarrier (26), CopyResource (17), Close (9).
         vcall!(list, 26, fn(u32, *const Barrier) -> (), 2, before.as_ptr());
         vcall!(list, 17, fn(usize, usize) -> (), dst, buffer);
@@ -1451,7 +1853,13 @@ impl D3d12Capture {
         // ID3D12CommandQueue::ExecuteCommandLists (10), then Signal (14).
         vcall!(self.queue, 10, fn(u32, *const usize) -> (), 1, &list);
         self.value += 1;
-        vcall!(self.queue, 14, fn(usize, u64) -> i32, self.content, self.value);
+        vcall!(
+            self.queue,
+            14,
+            fn(usize, u64) -> i32,
+            self.content,
+            self.value
+        );
         self.lists[li].2 = self.value;
         publish(self.generation, slot, self.value);
         Some(self.value)
@@ -1468,7 +1876,14 @@ impl Drop for D3d12Capture {
         // The lists may still be running: wait (briefly) for the last copy.
         let last = self.value;
         if last > 0 && Self::completed(self.content) < last {
-            let ev = unsafe { windows_sys::Win32::System::Threading::CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
+            let ev = unsafe {
+                windows_sys::Win32::System::Threading::CreateEventW(
+                    std::ptr::null(),
+                    0,
+                    0,
+                    std::ptr::null(),
+                )
+            };
             if !ev.is_null() {
                 // ID3D12Fence::SetEventOnCompletion is slot 9.
                 vcall!(self.content, 9, fn(u64, HANDLE) -> i32, last, ev);
@@ -1481,7 +1896,9 @@ impl Drop for D3d12Capture {
         if last > 0 && Self::completed(self.content) < last {
             // Still running (a hung GPU, or a device being removed): its allocators,
             // lists and textures are left alive rather than freed under the GPU.
-            log!("video: a Direct3D 12 frame copy didn't finish in a second; its objects are left alive rather than freed while in use");
+            log!(
+                "video: a Direct3D 12 frame copy didn't finish in a second; its objects are left alive rather than freed while in use"
+            );
             self.lists.clear();
             retire(std::mem::take(&mut self.handles));
             return;
@@ -1517,34 +1934,62 @@ impl D3d12Frames {
     pub fn capture(&mut self, device: usize, queue: usize, swap: usize, color_space: u32) {
         let swap3 = query(swap, &IID_IDXGISWAPCHAIN3);
         if swap3 == 0 {
-            crate::log_throttled!(1, |_| log!("video: this Direct3D 12 swap chain has no IDXGISwapChain3; its frames can't be copied"));
+            crate::log_throttled!(1, |_| log!(
+                "video: this Direct3D 12 swap chain has no IDXGISwapChain3; its frames can't be copied"
+            ));
             return;
         }
         // IDXGISwapChain3::GetCurrentBackBufferIndex (36); IDXGISwapChain::GetBuffer (9).
         let index = vcall!(swap3, 36, fn() -> u32);
         let mut buffer = 0usize;
-        let hr = vcall!(swap3, 9, fn(u32, *const Guid, *mut usize) -> i32, index, &IID_ID3D12RESOURCE, &mut buffer);
+        let hr = vcall!(
+            swap3,
+            9,
+            fn(u32, *const Guid, *mut usize) -> i32,
+            index,
+            &IID_ID3D12RESOURCE,
+            &mut buffer
+        );
         release(swap3);
         if hr < 0 || buffer == 0 {
             return;
         }
         let mut desc: ResourceDesc = unsafe { std::mem::zeroed() };
         // ID3D12Resource::GetDesc (slot 10) returns its struct through a hidden pointer.
-        vcall!(buffer, 10, fn(*mut ResourceDesc) -> *mut ResourceDesc, &mut desc);
+        vcall!(
+            buffer,
+            10,
+            fn(*mut ResourceDesc) -> *mut ResourceDesc,
+            &mut desc
+        );
         let (w, h, fmt) = (desc.width as u32, desc.height, typeless(desc.format));
-        let kind = Kind { width: w, height: h, format: fmt, color_space };
+        let kind = Kind {
+            width: w,
+            height: h,
+            format: fmt,
+            color_space,
+        };
         // The queue too: copies go on the queue the frames are presented on.
         let want = (device, queue, kind, epoch());
         if self.made_for != want {
             self.cap = None;
             self.made_for = want;
             if desc.sample_count > 1 {
-                log!("video: this Direct3D 12 swap chain is multisampled; the session shows the copy's window instead");
+                log!(
+                    "video: this Direct3D 12 swap chain is multisampled; the session shows the copy's window instead"
+                );
             }
             if w > 0 && h > 0 && desc.sample_count <= 1 {
                 self.cap = D3d12Capture::new(device, queue, w, h, fmt);
                 if let Some(c) = &self.cap {
-                    report(c.generation, &c.handles[..SLOTS], c.handles[SLOTS], c.handles[SLOTS + 1], kind, "d3d12");
+                    report(
+                        c.generation,
+                        &c.handles[..SLOTS],
+                        c.handles[SLOTS],
+                        c.handles[SLOTS + 1],
+                        kind,
+                        "d3d12",
+                    );
                 }
             }
         }
@@ -1575,12 +2020,36 @@ struct AdapterDesc {
 /// default one when None or not found).
 pub fn private_device(luid: Option<(u32, i32)>) -> Option<(usize, usize)> {
     let m = super::com::load("d3d11.dll");
-    type Create = unsafe extern "system" fn(usize, u32, usize, u32, *const u32, u32, u32, *mut usize, *mut u32, *mut usize) -> i32;
+    type Create = unsafe extern "system" fn(
+        usize,
+        u32,
+        usize,
+        u32,
+        *const u32,
+        u32,
+        u32,
+        *mut usize,
+        *mut u32,
+        *mut usize,
+    ) -> i32;
     let create: Create = unsafe { std::mem::transmute(super::com::proc(m, c"D3D11CreateDevice")?) };
     let adapter = luid.and_then(adapter_by_luid).unwrap_or(0);
     let (mut dev, mut fl, mut ctx) = (0usize, 0u32, 0usize);
     // D3D_DRIVER_TYPE_UNKNOWN with an adapter, HARDWARE without; BGRA_SUPPORT.
-    let hr = unsafe { create(adapter, if adapter != 0 { 0 } else { 1 }, 0, 0x20, std::ptr::null(), 0, 7, &mut dev, &mut fl, &mut ctx) };
+    let hr = unsafe {
+        create(
+            adapter,
+            if adapter != 0 { 0 } else { 1 },
+            0,
+            0x20,
+            std::ptr::null(),
+            0,
+            7,
+            &mut dev,
+            &mut fl,
+            &mut ctx,
+        )
+    };
     release(adapter);
     if hr < 0 || dev == 0 {
         log!("video: no Direct3D 11 device for sharing frames ({hr:#x})");
@@ -1592,7 +2061,8 @@ pub fn private_device(luid: Option<(u32, i32)>) -> Option<(usize, usize)> {
 fn adapter_by_luid((low, high): (u32, i32)) -> Option<usize> {
     let m = super::com::load("dxgi.dll");
     type CreateFactory = unsafe extern "system" fn(*const Guid, *mut usize) -> i32;
-    let create: CreateFactory = unsafe { std::mem::transmute(super::com::proc(m, c"CreateDXGIFactory1")?) };
+    let create: CreateFactory =
+        unsafe { std::mem::transmute(super::com::proc(m, c"CreateDXGIFactory1")?) };
     let mut factory = 0usize;
     if unsafe { create(&IID_IDXGIFACTORY1, &mut factory) } < 0 {
         return None;
@@ -1605,7 +2075,10 @@ fn adapter_by_luid((low, high): (u32, i32)) -> Option<usize> {
             break;
         }
         let mut d: AdapterDesc = unsafe { std::mem::zeroed() };
-        if vcall!(a, 8, fn(*mut AdapterDesc) -> i32, &mut d) >= 0 && d.luid_low == low && d.luid_high == high {
+        if vcall!(a, 8, fn(*mut AdapterDesc) -> i32, &mut d) >= 0
+            && d.luid_low == low
+            && d.luid_high == high
+        {
             found = Some(a);
             break;
         }
@@ -1628,10 +2101,35 @@ pub(crate) mod tests {
 
     fn warp() -> (usize, usize) {
         let m = com::load("d3d11.dll");
-        type Create = unsafe extern "system" fn(usize, u32, usize, u32, *const u32, u32, u32, *mut usize, *mut u32, *mut usize) -> i32;
-        let create: Create = unsafe { std::mem::transmute(com::proc(m, c"D3D11CreateDevice").unwrap()) };
+        type Create = unsafe extern "system" fn(
+            usize,
+            u32,
+            usize,
+            u32,
+            *const u32,
+            u32,
+            u32,
+            *mut usize,
+            *mut u32,
+            *mut usize,
+        ) -> i32;
+        let create: Create =
+            unsafe { std::mem::transmute(com::proc(m, c"D3D11CreateDevice").unwrap()) };
         let (mut device, mut ctx, mut fl) = (0usize, 0usize, 0u32);
-        let hr = unsafe { create(0, 5, 0, 0x20, std::ptr::null(), 0, 7, &mut device, &mut fl, &mut ctx) };
+        let hr = unsafe {
+            create(
+                0,
+                5,
+                0,
+                0x20,
+                std::ptr::null(),
+                0,
+                7,
+                &mut device,
+                &mut fl,
+                &mut ctx,
+            )
+        };
         assert!(hr >= 0, "D3D11CreateDevice {hr:#x}");
         (device, ctx)
     }
@@ -1641,9 +2139,24 @@ pub(crate) mod tests {
 
     /// A ring block of this process's own, as the session makes one.
     pub(crate) fn session_ring() -> (HANDLE, String) {
-        use windows_sys::Win32::System::Memory::{CreateFileMappingW, FILE_MAP_ALL_ACCESS, MapViewOfFile, PAGE_READWRITE};
-        let name = format!(r"Local\peerparty-ring-test-{}-{}", std::process::id(), next_generation());
-        let map = unsafe { CreateFileMappingW(windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE, std::ptr::null(), PAGE_READWRITE, 0, 4096, wide(&name).as_ptr()) };
+        use windows_sys::Win32::System::Memory::{
+            CreateFileMappingW, FILE_MAP_ALL_ACCESS, MapViewOfFile, PAGE_READWRITE,
+        };
+        let name = format!(
+            r"Local\peerparty-ring-test-{}-{}",
+            std::process::id(),
+            next_generation()
+        );
+        let map = unsafe {
+            CreateFileMappingW(
+                windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE,
+                std::ptr::null(),
+                PAGE_READWRITE,
+                0,
+                4096,
+                wide(&name).as_ptr(),
+            )
+        };
         assert!(!map.is_null());
         let view = unsafe { MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, 4096) }.Value as *mut u8;
         unsafe { RingHeader::from_raw(view, 4096) }.unwrap().init();
@@ -1653,12 +2166,25 @@ pub(crate) mod tests {
     /// A ring block in a file of its own (`ShmBacking::FileMmap`), as a Linux session
     /// makes one: its `file:` name, and the file's directory (deleted after).
     pub(crate) fn session_ring_file() -> (String, TempDir) {
-        let dir = std::env::temp_dir().join(format!("peerparty-ring-test-{}-{}", std::process::id(), next_generation()));
+        let dir = std::env::temp_dir().join(format!(
+            "peerparty-ring-test-{}-{}",
+            std::process::id(),
+            next_generation()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("ring");
         std::fs::write(&path, vec![0u8; 4096]).unwrap();
         let (map, _) = open_ring(&format!("file:{}", path.display())).expect("the ring file maps");
-        let view = unsafe { windows_sys::Win32::System::Memory::MapViewOfFile(map, windows_sys::Win32::System::Memory::FILE_MAP_ALL_ACCESS, 0, 0, 4096) }.Value as *mut u8;
+        let view = unsafe {
+            windows_sys::Win32::System::Memory::MapViewOfFile(
+                map,
+                windows_sys::Win32::System::Memory::FILE_MAP_ALL_ACCESS,
+                0,
+                0,
+                4096,
+            )
+        }
+        .Value as *mut u8;
         unsafe { RingHeader::from_raw(view, 4096) }.unwrap().init();
         (format!("file:{}", path.display()), TempDir(dir))
     }
@@ -1673,8 +2199,17 @@ pub(crate) mod tests {
     }
 
     /// The pixel file a test's frames went into: its slot `slot`'s first `n` bytes.
-    pub(crate) fn pixel_slot(dir: &std::path::Path, slot: usize, slot_bytes: usize, n: usize) -> Vec<u8> {
-        let f = std::fs::read_dir(dir).unwrap().filter_map(Result::ok).find(|e| e.file_name().to_string_lossy().starts_with("pixels-")).expect("a pixel file");
+    pub(crate) fn pixel_slot(
+        dir: &std::path::Path,
+        slot: usize,
+        slot_bytes: usize,
+        n: usize,
+    ) -> Vec<u8> {
+        let f = std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .find(|e| e.file_name().to_string_lossy().starts_with("pixels-"))
+            .expect("a pixel file");
         let bytes = std::fs::read(f.path()).unwrap();
         bytes[slot * slot_bytes..slot * slot_bytes + n].to_vec()
     }
@@ -1688,20 +2223,40 @@ pub(crate) mod tests {
         configure(true, Some(&name), None);
         let (a, b) = (next_generation(), next_generation());
         for g in [a, b] {
-            send_surface(SurfaceMsg { generation: g, width: 4, height: 4, ..SurfaceMsg::default() });
+            send_surface(SurfaceMsg {
+                generation: g,
+                width: 4,
+                height: 4,
+                ..SurfaceMsg::default()
+            });
         }
         publish(a, 0, 1);
-        assert!(published().is_none(), "set b was just reported: a's frame isn't drawn");
+        assert!(
+            published().is_none(),
+            "set b was just reported: a's frame isn't drawn"
+        );
         publish(b, 1, 1);
         assert_eq!(published().map(|p| p.generation), Some(b));
         std::thread::sleep(std::time::Duration::from_millis(TAKE_OVER_MS + 50));
         publish(a, 0, 2);
-        assert_eq!(published().map(|p| p.generation), Some(a), "b went quiet: a is reported again and drawn");
+        assert_eq!(
+            published().map(|p| p.generation),
+            Some(a),
+            "b went quiet: a is reported again and drawn"
+        );
         assert_eq!(CURRENT.load(Ordering::Acquire), a);
         publish(b, 2, 2);
-        assert_eq!(published().map(|p| p.generation), Some(a), "b presenting once more doesn't take it straight back");
+        assert_eq!(
+            published().map(|p| p.generation),
+            Some(a),
+            "b presenting once more doesn't take it straight back"
+        );
         configure(false, None, None);
-        assert_eq!(CURRENT.load(Ordering::Acquire), 0, "a new setup draws no old set");
+        assert_eq!(
+            CURRENT.load(Ordering::Acquire),
+            0,
+            "a new setup draws no old set"
+        );
     }
 
     /// A Direct3D 11 frame goes into a shared texture another device opens: the pixels
@@ -1715,17 +2270,57 @@ pub(crate) mod tests {
         assert!(enabled());
         let (device, ctx) = warp();
         let (w, h) = (32u32, 16u32);
-        let desc = Texture2dDesc { width: w, height: h, mip_levels: 1, array_size: 1, format: 87, sample_count: 1, sample_quality: 0, usage: 0, bind_flags: 0x20, cpu_access: 0, misc: 0 };
+        let desc = Texture2dDesc {
+            width: w,
+            height: h,
+            mip_levels: 1,
+            array_size: 1,
+            format: 87,
+            sample_count: 1,
+            sample_quality: 0,
+            usage: 0,
+            bind_flags: 0x20,
+            cpu_access: 0,
+            misc: 0,
+        };
         let mut back = 0usize;
-        assert!(vcall!(device, 5, fn(*const Texture2dDesc, usize, *mut usize) -> i32, &desc, 0, &mut back) >= 0);
+        assert!(
+            vcall!(
+                device,
+                5,
+                fn(*const Texture2dDesc, usize, *mut usize) -> i32,
+                &desc,
+                0,
+                &mut back
+            ) >= 0
+        );
         let mut rtv = 0usize;
-        assert!(vcall!(device, 9, fn(usize, usize, *mut usize) -> i32, back, 0, &mut rtv) >= 0);
-        vcall!(ctx, 50, fn(usize, *const f32) -> (), rtv, [0.0f32, 1.0, 0.0, 1.0].as_ptr());
+        assert!(
+            vcall!(
+                device,
+                9,
+                fn(usize, usize, *mut usize) -> i32,
+                back,
+                0,
+                &mut rtv
+            ) >= 0
+        );
+        vcall!(
+            ctx,
+            50,
+            fn(usize, *const f32) -> (),
+            rtv,
+            [0.0f32, 1.0, 0.0, 1.0].as_ptr()
+        );
 
         let mut cap = D3d11Capture::default();
         cap.capture(device, back, 0);
         let ring = cap.ring.as_ref().expect("a ring on WARP");
-        assert_eq!((ring.width, ring.height, ring.format), (w, h, 90), "typeless BGRA");
+        assert_eq!(
+            (ring.width, ring.height, ring.format),
+            (w, h, 90),
+            "typeless BGRA"
+        );
         let p = with_ring(|r| r.published()).flatten().expect("published");
         assert_eq!((p.generation, p.slot, p.ready), (ring.generation, 0, 1));
 
@@ -1733,23 +2328,55 @@ pub(crate) mod tests {
         let (other, octx) = warp();
         let dev1 = query(other, &super::super::com::IID_ID3D11DEVICE1);
         let mut tex = 0usize;
-        let hr = vcall!(dev1, 48, fn(HANDLE, *const Guid, *mut usize) -> i32, ring.handles[p.slot], &super::super::com::IID_ID3D11TEXTURE2D, &mut tex);
+        let hr = vcall!(
+            dev1,
+            48,
+            fn(HANDLE, *const Guid, *mut usize) -> i32,
+            ring.handles[p.slot],
+            &super::super::com::IID_ID3D11TEXTURE2D,
+            &mut tex
+        );
         assert!(hr >= 0 && tex != 0, "OpenSharedResource1 {hr:#x}");
         let dev5 = query(other, &IID_ID3D11DEVICE5);
         let mut fence = 0usize;
-        assert!(vcall!(dev5, 67, fn(HANDLE, *const Guid, *mut usize) -> i32, ring.handles[SLOTS], &IID_ID3D11FENCE, &mut fence) >= 0);
+        assert!(
+            vcall!(
+                dev5,
+                67,
+                fn(HANDLE, *const Guid, *mut usize) -> i32,
+                ring.handles[SLOTS],
+                &IID_ID3D11FENCE,
+                &mut fence
+            ) >= 0
+        );
         let start = std::time::Instant::now();
         while vcall!(fence, 8, fn() -> u64) < p.ready && start.elapsed().as_secs() < 5 {
             std::thread::yield_now();
         }
-        assert!(vcall!(fence, 8, fn() -> u64) >= p.ready, "the content fence got there");
+        assert!(
+            vcall!(fence, 8, fn() -> u64) >= p.ready,
+            "the content fence got there"
+        );
         // Read through a typed copy (the shared texture is typeless).
         let typed_desc = Texture2dDesc { format: 87, ..desc };
         let mut plain = 0usize;
-        assert!(vcall!(other, 5, fn(*const Texture2dDesc, usize, *mut usize) -> i32, &typed_desc, 0, &mut plain) >= 0);
+        assert!(
+            vcall!(
+                other,
+                5,
+                fn(*const Texture2dDesc, usize, *mut usize) -> i32,
+                &typed_desc,
+                0,
+                &mut plain
+            ) >= 0
+        );
         vcall!(octx, 47, fn(usize, usize) -> (), plain, tex);
         let px = super::super::d3d11::read_pixels(other, octx, plain, w, h);
-        assert_eq!(px[(h / 2 * w + w / 2) as usize] & 0x00ff_ffff, 0x00ff00, "green arrived");
+        assert_eq!(
+            px[(h / 2 * w + w / 2) as usize] & 0x00ff_ffff,
+            0x00ff00,
+            "green arrived"
+        );
 
         // The next frame goes to slot 1 (slot 0 is newest); with the compositor then
         // sampling slot 1, the one after goes to slot 2.
@@ -1762,17 +2389,36 @@ pub(crate) mod tests {
 
         // The same buffers again (a game resizing them without changing anything) keep
         // the set; a resize makes a new generation.
-        assert_eq!(cap.ring.as_ref().unwrap().generation, p.generation, "the same set");
-        let small = Texture2dDesc { width: 8, height: 8, ..desc };
+        assert_eq!(
+            cap.ring.as_ref().unwrap().generation,
+            p.generation,
+            "the same set"
+        );
+        let small = Texture2dDesc {
+            width: 8,
+            height: 8,
+            ..desc
+        };
         let mut back2 = 0usize;
-        assert!(vcall!(device, 5, fn(*const Texture2dDesc, usize, *mut usize) -> i32, &small, 0, &mut back2) >= 0);
+        assert!(
+            vcall!(
+                device,
+                5,
+                fn(*const Texture2dDesc, usize, *mut usize) -> i32,
+                &small,
+                0,
+                &mut back2
+            ) >= 0
+        );
         cap.capture(device, back2, 0);
 
         let g2 = cap.ring.as_ref().unwrap().generation;
         assert!(g2 > p.generation);
         configure(false, None, None);
         drop(cap);
-        for o in [fence, dev5, plain, tex, dev1, octx, other, rtv, back, back2, ctx, device] {
+        for o in [
+            fence, dev5, plain, tex, dev1, octx, other, rtv, back, back2, ctx, device,
+        ] {
             release(o);
         }
     }
@@ -1788,12 +2434,48 @@ pub(crate) mod tests {
         assert!(pixel_dir().is_some_and(|d| !d.is_empty()));
         let (device, ctx) = warp();
         let (w, h) = (32u32, 16u32);
-        let desc = Texture2dDesc { width: w, height: h, mip_levels: 1, array_size: 1, format: 87, sample_count: 1, sample_quality: 0, usage: 0, bind_flags: 0x20, cpu_access: 0, misc: 0 };
+        let desc = Texture2dDesc {
+            width: w,
+            height: h,
+            mip_levels: 1,
+            array_size: 1,
+            format: 87,
+            sample_count: 1,
+            sample_quality: 0,
+            usage: 0,
+            bind_flags: 0x20,
+            cpu_access: 0,
+            misc: 0,
+        };
         let mut back = 0usize;
-        assert!(vcall!(device, 5, fn(*const Texture2dDesc, usize, *mut usize) -> i32, &desc, 0, &mut back) >= 0);
+        assert!(
+            vcall!(
+                device,
+                5,
+                fn(*const Texture2dDesc, usize, *mut usize) -> i32,
+                &desc,
+                0,
+                &mut back
+            ) >= 0
+        );
         let mut rtv = 0usize;
-        assert!(vcall!(device, 9, fn(usize, usize, *mut usize) -> i32, back, 0, &mut rtv) >= 0);
-        vcall!(ctx, 50, fn(usize, *const f32) -> (), rtv, [1.0f32, 0.0, 0.0, 1.0].as_ptr());
+        assert!(
+            vcall!(
+                device,
+                9,
+                fn(usize, usize, *mut usize) -> i32,
+                back,
+                0,
+                &mut rtv
+            ) >= 0
+        );
+        vcall!(
+            ctx,
+            50,
+            fn(usize, *const f32) -> (),
+            rtv,
+            [1.0f32, 0.0, 0.0, 1.0].as_ptr()
+        );
         let mut cap = D3d11Capture::default();
         let start = std::time::Instant::now();
         let p = loop {
@@ -1805,9 +2487,18 @@ pub(crate) mod tests {
             std::thread::sleep(std::time::Duration::from_millis(1));
         };
         assert!(cap.ring.is_none(), "no shared textures in pixel mode");
-        let bytes = pixel_slot(&dir.0, p.slot, peerparty_protocol::frame_ring::slot_bytes(w * 4, h).unwrap(), (w * h * 4) as usize);
+        let bytes = pixel_slot(
+            &dir.0,
+            p.slot,
+            peerparty_protocol::frame_ring::slot_bytes(w * 4, h).unwrap(),
+            (w * h * 4) as usize,
+        );
         let mid = ((h / 2 * w + w / 2) * 4) as usize;
-        assert_eq!(&bytes[mid..mid + 4], &[0, 0, 0xff, 0xff], "red (BGRA) in the pixel file");
+        assert_eq!(
+            &bytes[mid..mid + 4],
+            &[0, 0, 0xff, 0xff],
+            "red (BGRA) in the pixel file"
+        );
         configure(false, None, None);
         drop(cap);
         for o in [rtv, back, ctx, device] {
@@ -1820,48 +2511,168 @@ pub(crate) mod tests {
     /// shared committed texture that a Direct3D 11 device opens, as the session does.
     #[test]
     fn d3d12_frames_reach_a_d3d11_device() {
-        const IID_IDXGIFACTORY4: Guid = Guid(0x1bc6ea02, 0xef36, 0x464f, [0xbf, 0x0c, 0x21, 0xca, 0x39, 0xe5, 0x16, 0x8a]);
-        const IID_IDXGIADAPTER: Guid = Guid(0x2411e7e1, 0x12ac, 0x4ccf, [0xbd, 0x14, 0x97, 0x98, 0xe8, 0x53, 0x4d, 0xc0]);
-        const IID_ID3D12DESCRIPTORHEAP: Guid = Guid(0x8efb471d, 0x616c, 0x4f49, [0x90, 0xf7, 0x12, 0x7b, 0xb7, 0x63, 0xfa, 0x51]);
+        const IID_IDXGIFACTORY4: Guid = Guid(
+            0x1bc6ea02,
+            0xef36,
+            0x464f,
+            [0xbf, 0x0c, 0x21, 0xca, 0x39, 0xe5, 0x16, 0x8a],
+        );
+        const IID_IDXGIADAPTER: Guid = Guid(
+            0x2411e7e1,
+            0x12ac,
+            0x4ccf,
+            [0xbd, 0x14, 0x97, 0x98, 0xe8, 0x53, 0x4d, 0xc0],
+        );
+        const IID_ID3D12DESCRIPTORHEAP: Guid = Guid(
+            0x8efb471d,
+            0x616c,
+            0x4f49,
+            [0x90, 0xf7, 0x12, 0x7b, 0xb7, 0x63, 0xfa, 0x51],
+        );
         let _turn = crate::sys::lock(&SERIAL);
         let (_map, name) = session_ring();
         configure(true, Some(&name), None);
         let dxgi = com::load("dxgi.dll");
         type CreateFactory = unsafe extern "system" fn(*const Guid, *mut usize) -> i32;
-        let cf: CreateFactory = unsafe { std::mem::transmute(com::proc(dxgi, c"CreateDXGIFactory1").unwrap()) };
+        let cf: CreateFactory =
+            unsafe { std::mem::transmute(com::proc(dxgi, c"CreateDXGIFactory1").unwrap()) };
         let mut factory = 0usize;
         assert!(unsafe { cf(&IID_IDXGIFACTORY1, &mut factory) } >= 0);
         let f4 = query(factory, &IID_IDXGIFACTORY4);
         let mut adapter = 0usize;
-        assert!(vcall!(f4, 27, fn(*const Guid, *mut usize) -> i32, &IID_IDXGIADAPTER, &mut adapter) >= 0, "EnumWarpAdapter");
+        assert!(
+            vcall!(
+                f4,
+                27,
+                fn(*const Guid, *mut usize) -> i32,
+                &IID_IDXGIADAPTER,
+                &mut adapter
+            ) >= 0,
+            "EnumWarpAdapter"
+        );
         let d3d12 = com::load("d3d12.dll");
         type Create12 = unsafe extern "system" fn(usize, u32, *const Guid, *mut usize) -> i32;
-        let c12: Create12 = unsafe { std::mem::transmute(com::proc(d3d12, c"D3D12CreateDevice").unwrap()) };
+        let c12: Create12 =
+            unsafe { std::mem::transmute(com::proc(d3d12, c"D3D12CreateDevice").unwrap()) };
         let mut dev = 0usize;
-        assert!(unsafe { c12(adapter, 0xb000, &super::super::com::IID_ID3D12DEVICE, &mut dev) } >= 0);
+        assert!(
+            unsafe {
+                c12(
+                    adapter,
+                    0xb000,
+                    &super::super::com::IID_ID3D12DEVICE,
+                    &mut dev,
+                )
+            } >= 0
+        );
         let mut queue = 0usize;
-        assert!(vcall!(dev, 8, fn(*const u32, *const Guid, *mut usize) -> i32, [0u32; 4].as_ptr(), &super::super::com::IID_ID3D12COMMANDQUEUE, &mut queue) >= 0);
+        assert!(
+            vcall!(
+                dev,
+                8,
+                fn(*const u32, *const Guid, *mut usize) -> i32,
+                [0u32; 4].as_ptr(),
+                &super::super::com::IID_ID3D12COMMANDQUEUE,
+                &mut queue
+            ) >= 0
+        );
         let (w, h) = (32u32, 16u32);
-        let heap = HeapProperties { kind: 1, cpu_page: 0, pool: 0, creation_mask: 0, visible_mask: 0 };
-        let desc = ResourceDesc { dimension: 3, alignment: 0, width: w.into(), height: h, depth: 1, mips: 1, format: 87, sample_count: 1, sample_quality: 0, layout: 0, flags: 0x1 };
+        let heap = HeapProperties {
+            kind: 1,
+            cpu_page: 0,
+            pool: 0,
+            creation_mask: 0,
+            visible_mask: 0,
+        };
+        let desc = ResourceDesc {
+            dimension: 3,
+            alignment: 0,
+            width: w.into(),
+            height: h,
+            depth: 1,
+            mips: 1,
+            format: 87,
+            sample_count: 1,
+            sample_quality: 0,
+            layout: 0,
+            flags: 0x1,
+        };
         let mut buffer = 0usize;
-        let hr = vcall!(dev, 27, fn(*const HeapProperties, u32, *const ResourceDesc, u32, usize, *const Guid, *mut usize) -> i32, &heap, 0, &desc, 0x4, 0, &IID_ID3D12RESOURCE, &mut buffer);
+        let hr = vcall!(
+            dev,
+            27,
+            fn(
+                *const HeapProperties,
+                u32,
+                *const ResourceDesc,
+                u32,
+                usize,
+                *const Guid,
+                *mut usize,
+            ) -> i32,
+            &heap,
+            0,
+            &desc,
+            0x4,
+            0,
+            &IID_ID3D12RESOURCE,
+            &mut buffer
+        );
         assert!(hr >= 0, "the game's buffer {hr:#x}");
         let mut rtv_heap = 0usize;
-        assert!(vcall!(dev, 14, fn(*const u32, *const Guid, *mut usize) -> i32, [2u32, 1, 0, 0].as_ptr(), &IID_ID3D12DESCRIPTORHEAP, &mut rtv_heap) >= 0);
+        assert!(
+            vcall!(
+                dev,
+                14,
+                fn(*const u32, *const Guid, *mut usize) -> i32,
+                [2u32, 1, 0, 0].as_ptr(),
+                &IID_ID3D12DESCRIPTORHEAP,
+                &mut rtv_heap
+            ) >= 0
+        );
         let mut handle = 0usize;
         vcall!(rtv_heap, 9, fn(*mut usize) -> *mut usize, &mut handle);
         vcall!(dev, 20, fn(usize, usize, usize) -> (), buffer, 0, handle);
         let (mut alloc, mut list) = (0usize, 0usize);
-        assert!(vcall!(dev, 9, fn(u32, *const Guid, *mut usize) -> i32, 0, &IID_ID3D12COMMANDALLOCATOR, &mut alloc) >= 0);
-        assert!(vcall!(dev, 12, fn(u32, u32, usize, usize, *const Guid, *mut usize) -> i32, 0, 0, alloc, 0, &IID_ID3D12GRAPHICSCOMMANDLIST, &mut list) >= 0);
-        vcall!(list, 48, fn(usize, *const f32, u32, usize) -> (), handle, [1.0f32, 0.0, 0.0, 1.0].as_ptr(), 0, 0);
+        assert!(
+            vcall!(
+                dev,
+                9,
+                fn(u32, *const Guid, *mut usize) -> i32,
+                0,
+                &IID_ID3D12COMMANDALLOCATOR,
+                &mut alloc
+            ) >= 0
+        );
+        assert!(
+            vcall!(
+                dev,
+                12,
+                fn(u32, u32, usize, usize, *const Guid, *mut usize) -> i32,
+                0,
+                0,
+                alloc,
+                0,
+                &IID_ID3D12GRAPHICSCOMMANDLIST,
+                &mut list
+            ) >= 0
+        );
+        vcall!(
+            list,
+            48,
+            fn(usize, *const f32, u32, usize) -> (),
+            handle,
+            [1.0f32, 0.0, 0.0, 1.0].as_ptr(),
+            0,
+            0
+        );
         let to_present = barrier(buffer, 0x4, STATE_COMMON);
         vcall!(list, 26, fn(u32, *const Barrier) -> (), 1, &to_present);
         assert!(vcall!(list, 9, fn() -> i32) >= 0);
         vcall!(queue, 10, fn(u32, *const usize) -> (), 1, &list);
 
-        let mut cap = D3d12Capture::new(dev, queue, w, h, typeless(87)).expect("shared Direct3D 12 textures on WARP");
+        let mut cap = D3d12Capture::new(dev, queue, w, h, typeless(87))
+            .expect("shared Direct3D 12 textures on WARP");
         cap.capture(buffer);
         let p = with_ring(|r| r.published()).flatten().expect("published");
         assert_eq!((p.generation, p.slot, p.ready), (cap.generation, 0, 1));
@@ -1869,32 +2680,85 @@ pub(crate) mod tests {
         let (other, octx) = warp();
         let dev1 = query(other, &super::super::com::IID_ID3D11DEVICE1);
         let mut tex = 0usize;
-        let hr = vcall!(dev1, 48, fn(HANDLE, *const Guid, *mut usize) -> i32, cap.handles[p.slot], &super::super::com::IID_ID3D11TEXTURE2D, &mut tex);
+        let hr = vcall!(
+            dev1,
+            48,
+            fn(HANDLE, *const Guid, *mut usize) -> i32,
+            cap.handles[p.slot],
+            &super::super::com::IID_ID3D11TEXTURE2D,
+            &mut tex
+        );
         assert!(hr >= 0 && tex != 0, "OpenSharedResource1 {hr:#x}");
         let dev5 = query(other, &IID_ID3D11DEVICE5);
         let mut fence = 0usize;
-        assert!(vcall!(dev5, 67, fn(HANDLE, *const Guid, *mut usize) -> i32, cap.handles[SLOTS], &IID_ID3D11FENCE, &mut fence) >= 0);
+        assert!(
+            vcall!(
+                dev5,
+                67,
+                fn(HANDLE, *const Guid, *mut usize) -> i32,
+                cap.handles[SLOTS],
+                &IID_ID3D11FENCE,
+                &mut fence
+            ) >= 0
+        );
         let start = std::time::Instant::now();
         while vcall!(fence, 8, fn() -> u64) < p.ready && start.elapsed().as_secs() < 5 {
             std::thread::yield_now();
         }
         assert!(vcall!(fence, 8, fn() -> u64) >= p.ready);
-        let typed_desc = Texture2dDesc { width: w, height: h, mip_levels: 1, array_size: 1, format: 87, sample_count: 1, sample_quality: 0, usage: 0, bind_flags: 0x20, cpu_access: 0, misc: 0 };
+        let typed_desc = Texture2dDesc {
+            width: w,
+            height: h,
+            mip_levels: 1,
+            array_size: 1,
+            format: 87,
+            sample_count: 1,
+            sample_quality: 0,
+            usage: 0,
+            bind_flags: 0x20,
+            cpu_access: 0,
+            misc: 0,
+        };
         let mut plain = 0usize;
-        assert!(vcall!(other, 5, fn(*const Texture2dDesc, usize, *mut usize) -> i32, &typed_desc, 0, &mut plain) >= 0);
+        assert!(
+            vcall!(
+                other,
+                5,
+                fn(*const Texture2dDesc, usize, *mut usize) -> i32,
+                &typed_desc,
+                0,
+                &mut plain
+            ) >= 0
+        );
         vcall!(octx, 47, fn(usize, usize) -> (), plain, tex);
         let px = super::super::d3d11::read_pixels(other, octx, plain, w, h);
-        assert_eq!(px[(h / 2 * w + w / 2) as usize] & 0x00ff_ffff, 0xff0000, "red arrived");
+        assert_eq!(
+            px[(h / 2 * w + w / 2) as usize] & 0x00ff_ffff,
+            0xff0000,
+            "red arrived"
+        );
         configure(false, None, None);
         drop(cap);
-        for o in [fence, dev5, plain, tex, dev1, octx, other, list, alloc, rtv_heap, buffer, queue, dev, adapter, f4, factory] {
+        for o in [
+            fence, dev5, plain, tex, dev1, octx, other, list, alloc, rtv_heap, buffer, queue, dev,
+            adapter, f4, factory,
+        ] {
             release(o);
         }
     }
 
     #[test]
     fn typeless_families() {
-        for (f, t) in [(28, 27), (29, 27), (87, 90), (91, 90), (88, 92), (24, 23), (10, 9), (2, 2)] {
+        for (f, t) in [
+            (28, 27),
+            (29, 27),
+            (87, 90),
+            (91, 90),
+            (88, 92),
+            (24, 23),
+            (10, 9),
+            (2, 2),
+        ] {
             assert_eq!(typeless(f), t, "{f}");
         }
         for t in [27, 90, 92, 23, 9] {
@@ -1940,7 +2804,10 @@ pub(crate) mod tests {
         assert!(t1.elapsed().as_millis() < 100, "woke on pace signal");
 
         // Unsignalled safety timeout: returns in ~PACE_TIMEOUT_MS, never deadlocks.
-        assert_eq!((pace_timeout_ms(1), pace_timeout_ms(2), pace_timeout_ms(3)), (35, 70, 105));
+        assert_eq!(
+            (pace_timeout_ms(1), pace_timeout_ms(2), pace_timeout_ms(3)),
+            (35, 70, 105)
+        );
         let t2 = std::time::Instant::now();
         pace();
         let ms = t2.elapsed().as_millis();
@@ -1958,7 +2825,10 @@ pub(crate) mod tests {
         pace();
         signaler2.join().unwrap();
         let half_ms = t_half.elapsed().as_millis();
-        assert!(half_ms >= 38 && half_ms < 200, "half-rate divisor waited for signal ({half_ms} ms)");
+        assert!(
+            half_ms >= 38 && half_ms < 200,
+            "half-rate divisor waited for signal ({half_ms} ms)"
+        );
         with_ring(|h| h.set_sync_divisor(1));
 
         // Explicit FPS cap (40 FPS = 25 ms) paces even with VBlank sync turned off.
@@ -1971,7 +2841,10 @@ pub(crate) mod tests {
         let t3 = std::time::Instant::now();
         pace();
         let cap_ms = t3.elapsed().as_millis();
-        assert!(cap_ms >= 18 && cap_ms < 120, "FPS cap waited ~25 ms ({cap_ms} ms)");
+        assert!(
+            cap_ms >= 18 && cap_ms < 120,
+            "FPS cap waited ~25 ms ({cap_ms} ms)"
+        );
 
         // Hidden-pane throttle wakes cleanly when unhidden and pace is signalled.
         with_ring(|h| {
@@ -1984,7 +2857,9 @@ pub(crate) mod tests {
         let unhide = std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(5));
             if let Some(l) = open_link(&ring_name_wake, None, None)
-                && let Some(h) = unsafe { RingHeader::from_raw(l.view, peerparty_protocol::frame_ring::BLOCK_SIZE) }
+                && let Some(h) = unsafe {
+                    RingHeader::from_raw(l.view, peerparty_protocol::frame_ring::BLOCK_SIZE)
+                }
             {
                 h.set_flag(peerparty_protocol::frame_ring::FLAG_HIDDEN, false);
             }
@@ -1994,7 +2869,11 @@ pub(crate) mod tests {
         pace();
         unhide.join().unwrap();
         assert!(t4.elapsed().as_millis() < 200, "unhidden pane woke cleanly");
-        assert_eq!(NEXT_FRAME_US.load(Ordering::Acquire), 0, "unhide cleared hidden throttle state");
+        assert_eq!(
+            NEXT_FRAME_US.load(Ordering::Acquire),
+            0,
+            "unhide cleared hidden throttle state"
+        );
 
         // When Linux DMA-BUF capture is active, `vk_layer` owns pacing via futex so
         // `hook_video::capture::pace()` skips waiting while `pace_active()` stays true.
@@ -2005,7 +2884,10 @@ pub(crate) mod tests {
         assert!(pace_active());
         let t_dma = std::time::Instant::now();
         pace();
-        assert!(t_dma.elapsed().as_millis() < 15, "dmabuf_active skips Wine-side double pacing");
+        assert!(
+            t_dma.elapsed().as_millis() < 15,
+            "dmabuf_active skips Wine-side double pacing"
+        );
         with_ring(|h| h.set_flag(peerparty_protocol::frame_ring::FLAG_DMABUF_ACTIVE, false));
 
         configure(false, None, None);
@@ -2015,23 +2897,44 @@ pub(crate) mod tests {
     #[test]
     fn should_cloak_pane_requires_native_windows_live_pane_hwnd() {
         assert!(should_cloak_pane(false, true, true, 0x1234));
-        assert!(!should_cloak_pane(true, true, true, 0x1234), "Wine never DWM-cloaks");
-        assert!(!should_cloak_pane(false, false, true, 0x1234), "solo mode never cloaks");
-        assert!(!should_cloak_pane(false, true, false, 0x1234), "inactive/fallback compositor uncloaks");
-        assert!(!should_cloak_pane(false, true, true, 0), "null hwnd never cloaks");
+        assert!(
+            !should_cloak_pane(true, true, true, 0x1234),
+            "Wine never DWM-cloaks"
+        );
+        assert!(
+            !should_cloak_pane(false, false, true, 0x1234),
+            "solo mode never cloaks"
+        );
+        assert!(
+            !should_cloak_pane(false, true, false, 0x1234),
+            "inactive/fallback compositor uncloaks"
+        );
+        assert!(
+            !should_cloak_pane(false, true, true, 0),
+            "null hwnd never cloaks"
+        );
     }
 
     #[test]
     fn slot_wait_info_finds_lowest_pending_fence_and_reading_state() {
         let mut buf = [0u64; peerparty_protocol::frame_ring::BLOCK_SIZE / 8];
-        let hdr = unsafe { RingHeader::from_raw(buf.as_mut_ptr().cast(), peerparty_protocol::frame_ring::BLOCK_SIZE) }.unwrap();
+        let hdr = unsafe {
+            RingHeader::from_raw(
+                buf.as_mut_ptr().cast(),
+                peerparty_protocol::frame_ring::BLOCK_SIZE,
+            )
+        }
+        .unwrap();
         hdr.init();
         let ring_gen = 7u32;
 
         // Fresh ring: nothing pending, nothing reading.
         assert_eq!(
             slot_wait_info_in_ring(hdr, ring_gen, SLOTS, |_| true, 0),
-            SlotWaitInfo { min_release_fence: None, has_reading_only: false }
+            SlotWaitInfo {
+                min_release_fence: None,
+                has_reading_only: false
+            }
         );
 
         // Two unreleased slots in the current generation + one from an older generation.
@@ -2043,30 +2946,46 @@ pub(crate) mod tests {
         hdr.released[2].store(6, Ordering::SeqCst);
         assert_eq!(
             slot_wait_info_in_ring(hdr, ring_gen, SLOTS, |_| true, 4),
-            SlotWaitInfo { min_release_fence: Some(6), has_reading_only: false }
+            SlotWaitInfo {
+                min_release_fence: Some(6),
+                has_reading_only: false
+            }
         );
 
         // Excluding slot 2 selects slot 1's fence value (9); completed >= 9 yields None.
         assert_eq!(
             slot_wait_info_in_ring(hdr, ring_gen, SLOTS, |s| s != 2, 4),
-            SlotWaitInfo { min_release_fence: Some(9), has_reading_only: false }
+            SlotWaitInfo {
+                min_release_fence: Some(9),
+                has_reading_only: false
+            }
         );
         assert_eq!(
             slot_wait_info_in_ring(hdr, ring_gen, SLOTS, |_| true, 9),
-            SlotWaitInfo { min_release_fence: None, has_reading_only: false }
+            SlotWaitInfo {
+                min_release_fence: None,
+                has_reading_only: false
+            }
         );
 
         // Slot 1 marked in `reading` while slot 2 has pending fence 6: reports both.
-        hdr.reading.store((u64::from(ring_gen) << 32) | 1, Ordering::SeqCst);
+        hdr.reading
+            .store((u64::from(ring_gen) << 32) | 1, Ordering::SeqCst);
         assert_eq!(
             slot_wait_info_in_ring(hdr, ring_gen, SLOTS, |_| true, 4),
-            SlotWaitInfo { min_release_fence: Some(6), has_reading_only: true }
+            SlotWaitInfo {
+                min_release_fence: Some(6),
+                has_reading_only: true
+            }
         );
 
         // 2-buffer pool (slots 0..2) with slot 0 excluded leaves only slot 1 (`reading`-only).
         assert_eq!(
             slot_wait_info_in_ring(hdr, ring_gen, 2, |s| s != 0, 4),
-            SlotWaitInfo { min_release_fence: None, has_reading_only: true }
+            SlotWaitInfo {
+                min_release_fence: None,
+                has_reading_only: true
+            }
         );
     }
 }

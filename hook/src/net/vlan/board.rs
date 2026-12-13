@@ -1,8 +1,13 @@
 #[allow(unused_imports)]
 use super::*;
 use windows_sys::Win32::Foundation::{STILL_ACTIVE, WAIT_ABANDONED, WAIT_OBJECT_0};
-use windows_sys::Win32::System::Memory::{CreateFileMappingW, FILE_MAP_ALL_ACCESS, MapViewOfFile, PAGE_READWRITE};
-use windows_sys::Win32::System::Threading::{CreateMutexW, GetCurrentProcessId, GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, ReleaseMutex, WaitForSingleObject};
+use windows_sys::Win32::System::Memory::{
+    CreateFileMappingW, FILE_MAP_ALL_ACCESS, MapViewOfFile, PAGE_READWRITE,
+};
+use windows_sys::Win32::System::Threading::{
+    CreateMutexW, GetCurrentProcessId, GetExitCodeProcess, OpenProcess,
+    PROCESS_QUERY_LIMITED_INFORMATION, ReleaseMutex, WaitForSingleObject,
+};
 
 // --- Shared-memory board operations ---------------------------------------------------
 
@@ -23,7 +28,16 @@ pub(super) fn open_board(game_key: &str) -> Option<BoardMapping> {
         return None;
     }
     let size = size_of::<VlanBoardShm>() as u32;
-    let mapping = unsafe { CreateFileMappingW(INVALID_HANDLE_VALUE, std::ptr::null(), PAGE_READWRITE, 0, size, shm_name.as_ptr()) };
+    let mapping = unsafe {
+        CreateFileMappingW(
+            INVALID_HANDLE_VALUE,
+            std::ptr::null(),
+            PAGE_READWRITE,
+            0,
+            size,
+            shm_name.as_ptr(),
+        )
+    };
     if mapping.is_null() || mapping == INVALID_HANDLE_VALUE {
         unsafe { CloseHandle(mutex) };
         return None;
@@ -36,7 +50,11 @@ pub(super) fn open_board(game_key: &str) -> Option<BoardMapping> {
         }
         return None;
     }
-    let b = BoardMapping { _mapping: mapping, mutex, ptr: view.Value.cast() };
+    let b = BoardMapping {
+        _mapping: mapping,
+        mutex,
+        ptr: view.Value.cast(),
+    };
     with_board(&b, |shm| {
         if shm.magic != BOARD_MAGIC || shm.version != BOARD_VERSION {
             unsafe { std::ptr::write_bytes(shm as *mut VlanBoardShm, 0, 1) };
@@ -117,7 +135,13 @@ pub(super) fn claim_slot(board: Option<&BoardMapping>, preferred: Option<u32>) -
     .unwrap_or(0)
 }
 
-pub(super) fn register_in_board(b: &BoardMapping, slot: usize, peer_id: PeerId, virtual_ip: Ipv4Addr, backing_ip: Ipv4Addr) {
+pub(super) fn register_in_board(
+    b: &BoardMapping,
+    slot: usize,
+    peer_id: PeerId,
+    virtual_ip: Ipv4Addr,
+    backing_ip: Ipv4Addr,
+) {
     let pid = unsafe { GetCurrentProcessId() };
     with_board(b, |shm| {
         let s = &mut shm.slots[slot];
@@ -189,7 +213,11 @@ pub(super) fn board_mcast_op(st: &State, group: Ipv4Addr, port: u16, add: bool) 
             if !s.mcast.iter().any(|e| e.group == g && e.port == port)
                 && let Some(empty) = s.mcast.iter_mut().find(|e| e.port == 0)
             {
-                *empty = McastEntry { group: g, port, _pad: 0 };
+                *empty = McastEntry {
+                    group: g,
+                    port,
+                    _pad: 0,
+                };
             }
         } else {
             for e in &mut s.mcast {
@@ -237,9 +265,24 @@ pub(super) fn with_snapshot<R>(st: &State, force: bool, f: impl FnOnce(&[SlotSna
                 backing_ip: Ipv4Addr::from(s.backing_ip),
                 udp_ports: s.udp_ports.iter().copied().filter(|&p| p != 0).collect(),
                 tcp_ports: s.tcp_ports.iter().copied().filter(|&p| p != 0).collect(),
-                loopback_udp_ports: s.loopback_udp_ports.iter().copied().filter(|&p| p != 0).collect(),
-                loopback_tcp_ports: s.loopback_tcp_ports.iter().copied().filter(|&p| p != 0).collect(),
-                mcast: s.mcast.iter().filter(|e| e.port != 0).map(|e| (Ipv4Addr::from(e.group), e.port)).collect(),
+                loopback_udp_ports: s
+                    .loopback_udp_ports
+                    .iter()
+                    .copied()
+                    .filter(|&p| p != 0)
+                    .collect(),
+                loopback_tcp_ports: s
+                    .loopback_tcp_ports
+                    .iter()
+                    .copied()
+                    .filter(|&p| p != 0)
+                    .collect(),
+                mcast: s
+                    .mcast
+                    .iter()
+                    .filter(|e| e.port != 0)
+                    .map(|e| (Ipv4Addr::from(e.group), e.port))
+                    .collect(),
             });
         }
         out

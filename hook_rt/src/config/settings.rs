@@ -3,8 +3,8 @@
 //! changed afterwards by the launcher process over the pipe (ipc.rs), when the player
 //! flips a switch in the overlay or the launcher window.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Once;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::log;
 
@@ -23,7 +23,10 @@ fn init() {
 }
 
 fn parse_auto_accept(v: &str) -> bool {
-    matches!(v.trim().to_ascii_lowercase().as_str(), "auto" | "accept" | "on" | "1" | "lan")
+    matches!(
+        v.trim().to_ascii_lowercase().as_str(),
+        "auto" | "accept" | "on" | "1" | "lan"
+    )
 }
 
 pub fn auto_accept() -> bool {
@@ -39,7 +42,14 @@ pub fn set(key: &str, value: &str) -> bool {
         "auto_accept" => {
             let on = parse_auto_accept(value);
             if AUTO_ACCEPT.swap(on, Ordering::Relaxed) != on {
-                log!("settings: invites from other players are {}", if on { "accepted at once" } else { "asked about" });
+                log!(
+                    "settings: invites from other players are {}",
+                    if on {
+                        "accepted at once"
+                    } else {
+                        "asked about"
+                    }
+                );
             }
         }
         _ => return false,

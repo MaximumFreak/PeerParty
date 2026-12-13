@@ -28,14 +28,19 @@ fn tables() -> &'static Tables {
         let pq = (0..1024)
             .map(|c| {
                 let e = (c as f32 / 1023.0).powf(1.0 / 78.84375);
-                let y = ((e - 0.835_937_5).max(0.0) / (18.851_563 - 18.6875 * e)).powf(1.0 / 0.159_301_76);
+                let y = ((e - 0.835_937_5).max(0.0) / (18.851_563 - 18.6875 * e))
+                    .powf(1.0 / 0.159_301_76);
                 10000.0 * y / HDR_WHITE_NITS
             })
             .collect();
         let encode = (0..ENCODE_STEPS)
             .map(|i| {
                 let c = i as f32 / (ENCODE_STEPS - 1) as f32;
-                let e = if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
+                let e = if c <= 0.003_130_8 {
+                    c * 12.92
+                } else {
+                    1.055 * c.powf(1.0 / 2.4) - 0.055
+                };
                 (e * 255.0 + 0.5).clamp(0.0, 255.0) as u8
             })
             .collect();
@@ -79,7 +84,11 @@ fn from_2020(c: [f32; 3]) -> [f32; 3] {
 /// A normal half is the float with the same mantissa and the exponent rebased (no
 /// powers worked out: three per pixel, millions a frame).
 fn half(h: u16) -> f32 {
-    let (s, e, m) = ((h >> 15) & 1, u32::from((h >> 10) & 0x1f), u32::from(h & 0x3ff));
+    let (s, e, m) = (
+        (h >> 15) & 1,
+        u32::from((h >> 10) & 0x1f),
+        u32::from(h & 0x3ff),
+    );
     let v = match e {
         0 => m as f32 * (1.0 / 16_777_216.0),
         31 if m != 0 => return 0.0,
@@ -97,7 +106,15 @@ pub fn supported(format: u32) -> bool {
 /// `w x h` pixels of `format` and `color_space` (rows `stride` bytes apart in `src`)
 /// into `dst` as tight BGRA rows (`w * 4` bytes each), opaque (games often leave their
 /// back buffer's alpha at 0).
-pub fn to_bgra(format: u32, color_space: u32, src: &[u8], stride: usize, w: usize, h: usize, dst: &mut [u8]) {
+pub fn to_bgra(
+    format: u32,
+    color_space: u32,
+    src: &[u8],
+    stride: usize,
+    w: usize,
+    h: usize,
+    dst: &mut [u8],
+) {
     use peerparty_protocol::frame_ring::COLOR_SPACE_HDR10;
     let row = w * 4;
     if dst.len() < row * h {
@@ -105,7 +122,9 @@ pub fn to_bgra(format: u32, color_space: u32, src: &[u8], stride: usize, w: usiz
     }
     let t = tables();
     for y in 0..h {
-        let Some(s) = src.get(y * stride..) else { return };
+        let Some(s) = src.get(y * stride..) else {
+            return;
+        };
         let d = &mut dst[y * row..(y + 1) * row];
         match format {
             87 | 91 | 88 | 93 if s.len() >= row => {
@@ -118,7 +137,10 @@ pub fn to_bgra(format: u32, color_space: u32, src: &[u8], stride: usize, w: usiz
             28 | 29 if s.len() >= row => {
                 for (o, i) in d.chunks_exact_mut(4).zip(s[..row].chunks_exact(4)) {
                     let px = u32::from_le_bytes([i[0], i[1], i[2], i[3]]);
-                    let bgra = (px & 0x0000_FF00) | ((px & 0x0000_00FF) << 16) | ((px & 0x00FF_0000) >> 16) | 0xFF00_0000;
+                    let bgra = (px & 0x0000_FF00)
+                        | ((px & 0x0000_00FF) << 16)
+                        | ((px & 0x00FF_0000) >> 16)
+                        | 0xFF00_0000;
                     o.copy_from_slice(&bgra.to_le_bytes());
                 }
             }
@@ -126,8 +148,16 @@ pub fn to_bgra(format: u32, color_space: u32, src: &[u8], stride: usize, w: usiz
                 let hdr10 = color_space == COLOR_SPACE_HDR10;
                 for (o, i) in d.chunks_exact_mut(4).zip(s.chunks_exact(4)) {
                     let v = u32::from_le_bytes([i[0], i[1], i[2], i[3]]);
-                    let (r, g, b) = ((v & 0x3ff) as usize, ((v >> 10) & 0x3ff) as usize, ((v >> 20) & 0x3ff) as usize);
-                    let px = if hdr10 { encode(t, from_2020([t.pq[r], t.pq[g], t.pq[b]])) } else { [(b >> 2) as u8, (g >> 2) as u8, (r >> 2) as u8, 255] };
+                    let (r, g, b) = (
+                        (v & 0x3ff) as usize,
+                        ((v >> 10) & 0x3ff) as usize,
+                        ((v >> 20) & 0x3ff) as usize,
+                    );
+                    let px = if hdr10 {
+                        encode(t, from_2020([t.pq[r], t.pq[g], t.pq[b]]))
+                    } else {
+                        [(b >> 2) as u8, (g >> 2) as u8, (r >> 2) as u8, 255]
+                    };
                     o.copy_from_slice(&px);
                 }
             }
@@ -150,14 +180,22 @@ mod tests {
     #[test]
     fn halves_convert_exactly() {
         for h in 0..=u16::MAX {
-            let (s, e, m) = ((h >> 15) & 1, i32::from((h >> 10) & 0x1f), f32::from(h & 0x3ff));
+            let (s, e, m) = (
+                (h >> 15) & 1,
+                i32::from((h >> 10) & 0x1f),
+                f32::from(h & 0x3ff),
+            );
             let want = match e {
                 0 => m * f32::powi(2.0, -24),
                 31 if m != 0.0 => 0.0,
                 31 => 65504.0,
                 e => (1.0 + m / 1024.0) * f32::powi(2.0, e - 15),
             };
-            let want = if s == 1 && !(e == 31 && m != 0.0) { -want } else { want };
+            let want = if s == 1 && !(e == 31 && m != 0.0) {
+                -want
+            } else {
+                want
+            };
             assert_eq!(half(h).to_bits(), want.to_bits(), "{h:#06x}");
         }
     }
@@ -165,7 +203,8 @@ mod tests {
 
     fn pq_code(nits: f32) -> u32 {
         let y = (nits / 10000.0).powf(0.159_301_76);
-        ((((0.835_937_5 + 18.851_563 * y) / (1.0 + 18.6875 * y)).powf(78.84375)) * 1023.0).round() as u32
+        ((((0.835_937_5 + 18.851_563 * y) / (1.0 + 18.6875 * y)).powf(78.84375)) * 1023.0).round()
+            as u32
     }
 
     /// The same numbers the Windows window's shader gives for an SDR display (gpu.rs's
@@ -179,22 +218,48 @@ mod tests {
         to_bgra(24, 12, &px(pq_code(100.0)), 4, 1, 1, &mut out);
         assert!((183..=189).contains(&out[1]), "100 nits: {out:?}");
         // A BT.2020 red is a BT.709 red, out of gamut and clamped.
-        to_bgra(24, 12, &(pq_code(100.0) | 3 << 30).to_le_bytes(), 4, 1, 1, &mut out);
+        to_bgra(
+            24,
+            12,
+            &(pq_code(100.0) | 3 << 30).to_le_bytes(),
+            4,
+            1,
+            1,
+            &mut out,
+        );
         assert!(out[2] > 200 && out[1] == 0 && out[0] == 0, "red: {out:?}");
         // scRGB 2.5 (200 nits).
         let two_and_a_half = 0x4100u16.to_le_bytes();
-        let f = [two_and_a_half, two_and_a_half, two_and_a_half, 0x3c00u16.to_le_bytes()].concat();
+        let f = [
+            two_and_a_half,
+            two_and_a_half,
+            two_and_a_half,
+            0x3c00u16.to_le_bytes(),
+        ]
+        .concat();
         to_bgra(10, 10, &f, 8, 1, 1, &mut out);
         assert!((240..=245).contains(&out[0]), "200 nits of scRGB: {out:?}");
         // SDR 10-bit and 8-bit, put in BGRA order.
-        to_bgra(24, 0, &(0x3ffu32 | 3 << 30).to_le_bytes(), 4, 1, 1, &mut out);
+        to_bgra(
+            24,
+            0,
+            &(0x3ffu32 | 3 << 30).to_le_bytes(),
+            4,
+            1,
+            1,
+            &mut out,
+        );
         assert_eq!(out, [0, 0, 255, 255]);
         to_bgra(28, 0, &[1, 2, 3, 4], 4, 1, 1, &mut out);
         assert_eq!(out, [3, 2, 1, 255], "opaque");
         to_bgra(88, 0, &[1, 2, 3, 0], 4, 1, 1, &mut out);
         assert_eq!(out, [1, 2, 3, 255]);
         to_bgra(87, 0, &[1, 2, 3, 0], 4, 1, 1, &mut out);
-        assert_eq!(out, [1, 2, 3, 255], "a back buffer's alpha 0 doesn't make the pane transparent");
+        assert_eq!(
+            out,
+            [1, 2, 3, 255],
+            "a back buffer's alpha 0 doesn't make the pane transparent"
+        );
     }
 
     /// A float frame's infinite and NaN pixels come out white and black, not as NaN
@@ -202,14 +267,26 @@ mod tests {
     #[test]
     fn infinite_and_nan_pixels_stay_in_range() {
         let mut out = vec![0u8; 4];
-        let px = |h: u16| [h.to_le_bytes(), h.to_le_bytes(), h.to_le_bytes(), 0x3c00u16.to_le_bytes()].concat();
+        let px = |h: u16| {
+            [
+                h.to_le_bytes(),
+                h.to_le_bytes(),
+                h.to_le_bytes(),
+                0x3c00u16.to_le_bytes(),
+            ]
+            .concat()
+        };
         to_bgra(10, 10, &px(0x7c00), 8, 1, 1, &mut out);
         assert_eq!(out, [255, 255, 255, 255], "+infinity is white");
         to_bgra(10, 10, &px(0x7e00), 8, 1, 1, &mut out);
         assert_eq!(out, [0, 0, 0, 255], "NaN is black");
         to_bgra(10, 10, &px(0xfc00), 8, 1, 1, &mut out);
         assert_eq!(out, [0, 0, 0, 255], "-infinity is black");
-        assert!(roll_off([f32::INFINITY, 0.0, 0.0]).iter().all(|c| c.is_finite()));
+        assert!(
+            roll_off([f32::INFINITY, 0.0, 0.0])
+                .iter()
+                .all(|c| c.is_finite())
+        );
     }
 
     #[test]

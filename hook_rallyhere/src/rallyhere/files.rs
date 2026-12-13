@@ -49,17 +49,33 @@ impl TitleFile {
 }
 
 /// `GET /session/v1/template`: the session templates by session type (`templates_value`).
-pub const TEMPLATE_FILE: TitleFile = TitleFile { api: "session", name: "template.json" };
+pub const TEMPLATE_FILE: TitleFile = TitleFile {
+    api: "session",
+    name: "template.json",
+};
 /// `GET /config/v2/kv`: the key-values (`kv_value`).
-pub const KV_FILE: TitleFile = TitleFile { api: "config", name: "kv.json" };
+pub const KV_FILE: TitleFile = TitleFile {
+    api: "config",
+    name: "kv.json",
+};
 /// `GET /session/v1/regions`: the region list (`regions_value`).
-pub const REGIONS_FILE: TitleFile = TitleFile { api: "session", name: "regions.json" };
+pub const REGIONS_FILE: TitleFile = TitleFile {
+    api: "session",
+    name: "regions.json",
+};
 /// A session's instance: its fields' defaults (`instance_value`).
-pub const INSTANCE_FILE: TitleFile = TitleFile { api: "session", name: "instance.json" };
+pub const INSTANCE_FILE: TitleFile = TitleFile {
+    api: "session",
+    name: "instance.json",
+};
 
 /// The keys config.json had for title data before it moved to its own files: still there,
 /// they are not read, and the log says where each goes now.
-pub const MOVED_KEYS: [(&str, TitleFile); 3] = [("templates", TEMPLATE_FILE), ("kv", KV_FILE), ("instance", INSTANCE_FILE)];
+pub const MOVED_KEYS: [(&str, TitleFile); 3] = [
+    ("templates", TEMPLATE_FILE),
+    ("kv", KV_FILE),
+    ("instance", INSTANCE_FILE),
+];
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Config {
@@ -82,7 +98,10 @@ impl InstanceDefaults {
     pub fn to_json(&self) -> Json {
         let mut out = Vec::new();
         if !self.startup.is_empty() {
-            out.push(("instance_startup_params".to_string(), Json::Obj(self.startup.clone())));
+            out.push((
+                "instance_startup_params".to_string(),
+                Json::Obj(self.startup.clone()),
+            ));
         }
         if !self.join.is_empty() {
             out.push(("join_params".to_string(), Json::Obj(self.join.clone())));
@@ -93,17 +112,25 @@ impl InstanceDefaults {
 
 /// A host as compared: no port, no trailing dot, lowercase.
 pub fn normalize(host: &str) -> String {
-    host.trim().split(':').next().unwrap_or_default().trim_end_matches('.').to_ascii_lowercase()
+    host.trim()
+        .split(':')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches('.')
+        .to_ascii_lowercase()
 }
 
 pub fn parse(text: &str) -> Result<Config, String> {
-    let root = Json::parse(text.trim_start_matches('\u{feff}')).ok_or("isn't valid JSON (or nests too deeply)")?;
+    let root = Json::parse(text.trim_start_matches('\u{feff}'))
+        .ok_or("isn't valid JSON (or nests too deeply)")?;
     if !matches!(root, Json::Obj(_)) {
         return Err("isn't a JSON object".into());
     }
     let mut c = Config::default();
     if let Some(v) = field(&root, "hosts") {
-        let Json::Arr(items) = v else { return Err("hosts: expected a list of strings".into()) };
+        let Json::Arr(items) = v else {
+            return Err("hosts: expected a list of strings".into());
+        };
         if items.len() > MAX_HOSTS {
             return Err(format!("hosts: more than {MAX_HOSTS} entries"));
         }
@@ -115,13 +142,18 @@ pub fn parse(text: &str) -> Result<Config, String> {
             }
         }
     }
-    c.moved = MOVED_KEYS.into_iter().filter(|(k, _)| field(&root, k).is_some()).collect();
+    c.moved = MOVED_KEYS
+        .into_iter()
+        .filter(|(k, _)| field(&root, k).is_some())
+        .collect();
     Ok(c)
 }
 
 /// The `templates` section: session type to its template, each validated.
 pub fn templates_value(v: &Json) -> Result<Vec<(String, Json)>, String> {
-    let Json::Obj(pairs) = v else { return Err("templates: expected an object".into()) };
+    let Json::Obj(pairs) = v else {
+        return Err("templates: expected an object".into());
+    };
     let mut out: Vec<(String, Json)> = Vec::new();
     for (name, t) in pairs.iter().filter(|(k, _)| !k.starts_with('_')) {
         if out.len() >= MAX_TEMPLATES {
@@ -144,7 +176,9 @@ pub fn kv_value(v: &Json) -> Result<Vec<(String, String)>, String> {
 /// A region list, as `GET /session/v1/regions` answers it: at most `MAX_REGIONS`, each
 /// checked by `region`.
 pub fn regions_value(v: &Json) -> Result<Vec<Json>, String> {
-    let Json::Arr(items) = v else { return Err("regions: expected a list".into()) };
+    let Json::Arr(items) = v else {
+        return Err("regions: expected a list".into());
+    };
     if items.len() > MAX_REGIONS {
         return Err(format!("regions: more than {MAX_REGIONS} entries"));
     }
@@ -154,7 +188,9 @@ pub fn regions_value(v: &Json) -> Result<Vec<Json>, String> {
 /// One region: `region_id` (a string, required), `sort_order` (a whole number),
 /// `custom_only` (true or false) and `description` (a string); only these fields are kept.
 pub fn region(v: &Json) -> Result<Json, String> {
-    let Json::Obj(_) = v else { return Err("regions: expected objects".into()) };
+    let Json::Obj(_) = v else {
+        return Err("regions: expected objects".into());
+    };
     let id = field(v, "region_id").ok_or("regions: a region has no region_id")?;
     let id = string(id, "regions.region_id")?;
     if id.is_empty() {
@@ -162,25 +198,45 @@ pub fn region(v: &Json) -> Result<Json, String> {
     }
     let mut out = vec![("region_id".to_string(), Json::str(id))];
     if let Some(n) = field(v, "sort_order") {
-        let n = n.as_i64().filter(|n| (-MAX_SORT..=MAX_SORT).contains(n)).ok_or_else(|| format!("regions.sort_order: expected a whole number from -{MAX_SORT} to {MAX_SORT}"))?;
+        let n = n
+            .as_i64()
+            .filter(|n| (-MAX_SORT..=MAX_SORT).contains(n))
+            .ok_or_else(|| {
+                format!(
+                    "regions.sort_order: expected a whole number from -{MAX_SORT} to {MAX_SORT}"
+                )
+            })?;
         out.push(("sort_order".to_string(), Json::int(n)));
     }
     if let Some(b) = field(v, "custom_only") {
-        out.push(("custom_only".to_string(), Json::Bool(b.as_bool().ok_or("regions.custom_only: expected true or false")?)));
+        out.push((
+            "custom_only".to_string(),
+            Json::Bool(
+                b.as_bool()
+                    .ok_or("regions.custom_only: expected true or false")?,
+            ),
+        ));
     }
     if let Some(d) = field(v, "description") {
-        out.push(("description".to_string(), Json::str(string(d, "regions.description")?)));
+        out.push((
+            "description".to_string(),
+            Json::str(string(d, "regions.description")?),
+        ));
     }
     Ok(Json::Obj(out))
 }
 
 /// The `instance` section: each field's default, validated.
 pub fn instance_value(v: &Json) -> Result<InstanceDefaults, String> {
-    let Json::Obj(_) = v else { return Err("instance: expected an object".into()) };
+    let Json::Obj(_) = v else {
+        return Err("instance: expected an object".into());
+    };
     let mut d = InstanceDefaults::default();
     if let Some(p) = field(v, "instance_startup_params") {
         const WHAT: &str = "instance.instance_startup_params";
-        let Json::Obj(pairs) = p else { return Err(format!("{WHAT}: expected an object")) };
+        let Json::Obj(pairs) = p else {
+            return Err(format!("{WHAT}: expected an object"));
+        };
         for (k, x) in pairs.iter().filter(|(k, _)| !k.starts_with('_')) {
             if d.startup.len() >= MAX_KV {
                 return Err(format!("{WHAT}: more than {MAX_KV} entries"));
@@ -197,12 +253,16 @@ pub fn instance_value(v: &Json) -> Result<InstanceDefaults, String> {
         }
     }
     if let Some(p) = field(v, "join_params") {
-        let Json::Obj(_) = p else { return Err("instance.join_params: expected an object".into()) };
+        let Json::Obj(_) = p else {
+            return Err("instance.join_params: expected an object".into());
+        };
         for key in ["custom_data", "private_conn_str", "public_conn_str"] {
             let what = format!("instance.join_params.{key}");
             match field(p, key) {
                 None => {}
-                Some(x) if key == "custom_data" => d.join.push((key.to_string(), string_map_json(x, &what)?)),
+                Some(x) if key == "custom_data" => {
+                    d.join.push((key.to_string(), string_map_json(x, &what)?))
+                }
                 Some(x) => d.join.push((key.to_string(), Json::str(string(x, &what)?))),
             }
         }
@@ -223,14 +283,18 @@ fn bounded(s: &str, what: &str) -> Result<(), String> {
 }
 
 fn string<'a>(v: &'a Json, what: &str) -> Result<&'a str, String> {
-    let s = v.as_str().ok_or_else(|| format!("{what}: expected a string"))?;
+    let s = v
+        .as_str()
+        .ok_or_else(|| format!("{what}: expected a string"))?;
     bounded(s, what)?;
     Ok(s)
 }
 
 /// An object whose values are all strings, without its notes, at most `max` entries.
 fn string_map(v: &Json, what: &str, max: usize) -> Result<Vec<(String, String)>, String> {
-    let Json::Obj(pairs) = v else { return Err(format!("{what}: expected an object of strings")) };
+    let Json::Obj(pairs) = v else {
+        return Err(format!("{what}: expected an object of strings"));
+    };
     let mut out: Vec<(String, String)> = Vec::new();
     for (k, s) in pairs.iter().filter(|(k, _)| !k.starts_with('_')) {
         if out.len() >= max {
@@ -246,7 +310,12 @@ fn string_map(v: &Json, what: &str, max: usize) -> Result<Vec<(String, String)>,
 }
 
 fn string_map_json(v: &Json, what: &str) -> Result<Json, String> {
-    Ok(Json::Obj(string_map(v, what, MAX_KV)?.into_iter().map(|(k, s)| (k, Json::Str(s))).collect()))
+    Ok(Json::Obj(
+        string_map(v, what, MAX_KV)?
+            .into_iter()
+            .map(|(k, s)| (k, Json::Str(s)))
+            .collect(),
+    ))
 }
 
 const BOOLS: &[&str] = &[
@@ -261,37 +330,65 @@ const BOOLS: &[&str] = &[
     "can_change_own_team",
     "notify_on_reservation",
 ];
-const STRINGS: &[&str] = &["session_type", "engine_session_type", "auto_startup_instance_template_id"];
+const STRINGS: &[&str] = &[
+    "session_type",
+    "engine_session_type",
+    "auto_startup_instance_template_id",
+];
 const INTS: &[&str] = &["min_session_count", "num_teams", "players_per_team"];
 const STRING_MAPS: &[&str] = &["auto_browser_params", "custom_data"];
-const VISIBILITY: &[&str] = &["player_visibility", "admin_player_visibility", "player_notification_frequency", "admin_player_notification_frequency"];
+const VISIBILITY: &[&str] = &[
+    "player_visibility",
+    "admin_player_visibility",
+    "player_notification_frequency",
+    "admin_player_notification_frequency",
+];
 const VISIBILITY_VALUES: &[&str] = &["ALL", "TEAM", "SELF", "NONE"];
 const MAX_INT: i64 = 1_000_000;
 
 /// One template checked field by field; only its known fields are kept.
 pub fn template(name: &str, t: &Json) -> Result<Json, String> {
     let what = format!("templates.{name}");
-    let Json::Obj(_) = t else { return Err(format!("{what}: expected an object")) };
+    let Json::Obj(_) = t else {
+        return Err(format!("{what}: expected an object"));
+    };
     let mut out: Vec<(String, Json)> = Vec::new();
     for key in BOOLS {
         if let Some(v) = field(t, key) {
-            out.push((key.to_string(), Json::Bool(v.as_bool().ok_or_else(|| format!("{what}.{key}: expected true or false"))?)));
+            out.push((
+                key.to_string(),
+                Json::Bool(
+                    v.as_bool()
+                        .ok_or_else(|| format!("{what}.{key}: expected true or false"))?,
+                ),
+            ));
         }
     }
     for key in STRINGS {
         if let Some(v) = field(t, key) {
-            out.push((key.to_string(), Json::str(string(v, &format!("{what}.{key}"))?)));
+            out.push((
+                key.to_string(),
+                Json::str(string(v, &format!("{what}.{key}"))?),
+            ));
         }
     }
     for key in INTS {
         if let Some(v) = field(t, key) {
-            let n = v.as_i64().filter(|n| (0..=MAX_INT).contains(n)).ok_or_else(|| format!("{what}.{key}: expected a whole number from 0 to {MAX_INT}"))?;
+            let n = v
+                .as_i64()
+                .filter(|n| (0..=MAX_INT).contains(n))
+                .ok_or_else(|| {
+                    format!("{what}.{key}: expected a whole number from 0 to {MAX_INT}")
+                })?;
             out.push((key.to_string(), Json::int(n)));
         }
     }
     for key in STRING_MAPS {
         if let Some(v) = field(t, key) {
-            out.push((key.to_string(), string_map_json(v, &format!("{what}.{key}"))?));
+            out.push((
+                key.to_string(),
+                string_map_json(v, &format!("{what}.{key}"))?,
+            ));
         }
     }
     for key in VISIBILITY {
@@ -304,29 +401,45 @@ pub fn template(name: &str, t: &Json) -> Result<Json, String> {
         }
     }
     if let Some(v) = field(t, "platform_templates") {
-        let Json::Obj(pairs) = v else { return Err(format!("{what}.platform_templates: expected an object")) };
-        let pairs: Vec<&(String, Json)> = pairs.iter().filter(|(k, _)| !k.starts_with('_')).collect();
+        let Json::Obj(pairs) = v else {
+            return Err(format!("{what}.platform_templates: expected an object"));
+        };
+        let pairs: Vec<&(String, Json)> =
+            pairs.iter().filter(|(k, _)| !k.starts_with('_')).collect();
         if pairs.len() > MAX_PLATFORMS {
-            return Err(format!("{what}.platform_templates: more than {MAX_PLATFORMS} entries"));
+            return Err(format!(
+                "{what}.platform_templates: more than {MAX_PLATFORMS} entries"
+            ));
         }
         let mut platforms = Vec::new();
         for (p, pt) in pairs {
             bounded(p, &what)?;
-            platforms.push((p.clone(), platform_template(&format!("{what}.platform_templates.{p}"), pt)?));
+            platforms.push((
+                p.clone(),
+                platform_template(&format!("{what}.platform_templates.{p}"), pt)?,
+            ));
         }
         out.push(("platform_templates".into(), Json::Obj(platforms)));
     }
     if let Some(v) = field(t, "auto_startup_params") {
         let at = format!("{what}.auto_startup_params");
-        let Json::Obj(_) = v else { return Err(format!("{at}: expected an object")) };
+        let Json::Obj(_) = v else {
+            return Err(format!("{at}: expected an object"));
+        };
         let mut params = Vec::new();
         for key in ["map", "mode", "misc_params"] {
             if let Some(s) = field(v, key) {
-                params.push((key.to_string(), Json::str(string(s, &format!("{at}.{key}"))?)));
+                params.push((
+                    key.to_string(),
+                    Json::str(string(s, &format!("{at}.{key}"))?),
+                ));
             }
         }
         if let Some(m) = field(v, "custom_data") {
-            params.push(("custom_data".to_string(), string_map_json(m, &format!("{at}.custom_data"))?));
+            params.push((
+                "custom_data".to_string(),
+                string_map_json(m, &format!("{at}.custom_data"))?,
+            ));
         }
         out.push(("auto_startup_params".into(), Json::Obj(params)));
     }
@@ -334,21 +447,34 @@ pub fn template(name: &str, t: &Json) -> Result<Json, String> {
 }
 
 fn platform_template(what: &str, v: &Json) -> Result<Json, String> {
-    let Json::Obj(_) = v else { return Err(format!("{what}: expected an object")) };
+    let Json::Obj(_) = v else {
+        return Err(format!("{what}: expected an object"));
+    };
     let mut out = Vec::new();
     for key in ["platform", "platform_session_type"] {
         if let Some(s) = field(v, key) {
-            out.push((key.to_string(), Json::str(string(s, &format!("{what}.{key}"))?)));
+            out.push((
+                key.to_string(),
+                Json::str(string(s, &format!("{what}.{key}"))?),
+            ));
         }
     }
     for key in ["platform_id", "max_players"] {
         if let Some(n) = field(v, key) {
-            let n = n.as_i64().filter(|n| (0..=MAX_INT).contains(n)).ok_or_else(|| format!("{what}.{key}: expected a whole number from 0 to {MAX_INT}"))?;
+            let n = n
+                .as_i64()
+                .filter(|n| (0..=MAX_INT).contains(n))
+                .ok_or_else(|| {
+                    format!("{what}.{key}: expected a whole number from 0 to {MAX_INT}")
+                })?;
             out.push((key.to_string(), Json::int(n)));
         }
     }
     if let Some(m) = field(v, "custom_data") {
-        out.push(("custom_data".to_string(), string_map_json(m, &format!("{what}.custom_data"))?));
+        out.push((
+            "custom_data".to_string(),
+            string_map_json(m, &format!("{what}.custom_data"))?,
+        ));
     }
     Ok(Json::Obj(out))
 }

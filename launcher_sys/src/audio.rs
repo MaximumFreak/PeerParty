@@ -249,20 +249,25 @@ impl Drop for AudioMixer {
 /// `application.process.id` matches any PID in `pids` (and, when `only_needing_mute` is
 /// `Some(want)`, skips streams whose `Mute:` state already matches `want`).
 #[cfg(test)]
-fn parse_pactl_sink_inputs_filtered(output: &str, pids: &HashSet<u32>, only_needing_mute: Option<bool>) -> Vec<u32> {
+fn parse_pactl_sink_inputs_filtered(
+    output: &str,
+    pids: &HashSet<u32>,
+    only_needing_mute: Option<bool>,
+) -> Vec<u32> {
     let mut out = Vec::new();
     let mut cur_id: Option<u32> = None;
     let mut cur_muted: Option<bool> = None;
     let mut cur_pid_match = false;
-    let flush = |out: &mut Vec<u32>, cur_id: Option<u32>, cur_muted: Option<bool>, matched: bool| {
-        if let Some(id) = cur_id
-            && matched
-            && only_needing_mute.is_none_or(|want| cur_muted != Some(want))
-            && !out.contains(&id)
-        {
-            out.push(id);
-        }
-    };
+    let flush =
+        |out: &mut Vec<u32>, cur_id: Option<u32>, cur_muted: Option<bool>, matched: bool| {
+            if let Some(id) = cur_id
+                && matched
+                && only_needing_mute.is_none_or(|want| cur_muted != Some(want))
+                && !out.contains(&id)
+            {
+                out.push(id);
+            }
+        };
     for line in output.lines() {
         let trimmed = line.trim();
         if let Some(rest) = trimmed.strip_prefix("Sink Input #") {
@@ -292,12 +297,12 @@ fn parse_pactl_sink_inputs(output: &str, pids: &HashSet<u32>) -> Vec<u32> {
 
 #[cfg(unix)]
 mod unix_audio {
+    use peerparty_core::sync::{Condvar, Mutex};
     use std::collections::{HashMap, HashSet};
     use std::io::{BufRead, BufReader};
     use std::process::{Child, Command, Stdio};
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
-    use peerparty_core::sync::{Condvar, Mutex};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::thread::JoinHandle;
     use std::time::{Duration, Instant};
 
@@ -430,7 +435,12 @@ mod unix_audio {
             self.state.1.notify_all();
         }
 
-        pub(super) fn register_slot(&mut self, slot: usize, launch_pid: u32, monitor_name: Option<String>) {
+        pub(super) fn register_slot(
+            &mut self,
+            slot: usize,
+            launch_pid: u32,
+            monitor_name: Option<String>,
+        ) {
             {
                 let mut g = self.state.0.lock();
                 if g.slots.len() <= slot {
@@ -481,7 +491,9 @@ mod unix_audio {
                 }
             }
             if changed {
-                peerparty_launcher_rt::logging::shell_note("[audio-route] monitor assignment changed -> resyncing streams");
+                peerparty_launcher_rt::logging::shell_note(
+                    "[audio-route] monitor assignment changed -> resyncing streams",
+                );
                 self.ensure_started();
                 self.state.1.notify_all();
             }
@@ -504,7 +516,9 @@ mod unix_audio {
                 g.dirty_sinks = true;
                 g.dirty_streams = true;
             }
-            peerparty_launcher_rt::logging::shell_note(&format!("[audio-route] live toggle per_display={on}"));
+            peerparty_launcher_rt::logging::shell_note(&format!(
+                "[audio-route] live toggle per_display={on}"
+            ));
             self.ensure_started();
             self.state.1.notify_all();
         }
@@ -520,7 +534,11 @@ mod unix_audio {
                 g.slots[slot].pinned_missing_notified = false;
                 g.dirty_streams = true;
             }
-            peerparty_launcher_rt::logging::shell_note(&format!("[audio-route] P{} target set to {:?}", slot + 1, target));
+            peerparty_launcher_rt::logging::shell_note(&format!(
+                "[audio-route] P{} target set to {:?}",
+                slot + 1,
+                target
+            ));
             self.ensure_started();
             self.state.1.notify_all();
         }
@@ -528,8 +546,15 @@ mod unix_audio {
         pub(super) fn cycle_slot_target(&mut self, slot: usize) -> SlotAudioTarget {
             let next = {
                 let g = self.state.0.lock();
-                let cur = g.slots.get(slot).map(|s| s.target.clone()).unwrap_or_default();
-                let mut choices = vec![SlotAudioTarget::FollowDisplay, SlotAudioTarget::SystemDefault];
+                let cur = g
+                    .slots
+                    .get(slot)
+                    .map(|s| s.target.clone())
+                    .unwrap_or_default();
+                let mut choices = vec![
+                    SlotAudioTarget::FollowDisplay,
+                    SlotAudioTarget::SystemDefault,
+                ];
                 for s in &g.snapshot.sinks {
                     if s.active_port_available {
                         choices.push(SlotAudioTarget::Sink(s.name.clone()));
@@ -710,8 +735,12 @@ mod unix_audio {
                         continue;
                     }
                     let tag_match = si.peerparty_session == Some(host_pid)
-                        && si.peerparty_slot.is_some_and(|sl| muted_roots.iter().any(|(i, _)| *i == sl));
-                    let pid_match = si.process_id.is_some_and(|p| pid_trees.iter().any(|t| t.contains(&p)));
+                        && si
+                            .peerparty_slot
+                            .is_some_and(|sl| muted_roots.iter().any(|(i, _)| *i == sl));
+                    let pid_match = si
+                        .process_id
+                        .is_some_and(|p| pid_trees.iter().any(|t| t.contains(&p)));
                     if tag_match || pid_match {
                         let _ = Command::new("pactl")
                             .args(["set-sink-input-mute", &si.index.to_string(), "0"])
@@ -722,12 +751,7 @@ mod unix_audio {
                     }
                 }
             }
-            let saved_default_sink = self
-                .state
-                .0
-                .lock()
-                .saved_default_sink
-                .take();
+            let saved_default_sink = self.state.0.lock().saved_default_sink.take();
             if let Some(orig) = saved_default_sink {
                 let ok = Command::new("pactl")
                     .args(["set-default-sink", &orig])
@@ -741,11 +765,16 @@ mod unix_audio {
                     orig
                 ));
             }
-            peerparty_launcher_rt::logging::shell_note("[audio-route] worker & pactl subscribe shut down cleanly");
+            peerparty_launcher_rt::logging::shell_note(
+                "[audio-route] worker & pactl subscribe shut down cleanly",
+            );
         }
     }
 
-    fn subscribe_loop(state: Arc<(Mutex<SharedState>, Condvar)>, child_slot: Arc<Mutex<Option<Child>>>) {
+    fn subscribe_loop(
+        state: Arc<(Mutex<SharedState>, Condvar)>,
+        child_slot: Arc<Mutex<Option<Child>>>,
+    ) {
         if state.0.lock().stop {
             return;
         }
@@ -757,7 +786,9 @@ mod unix_audio {
             .stderr(Stdio::null())
             .spawn()
         else {
-            peerparty_launcher_rt::logging::shell_note("[audio-route] pactl subscribe unavailable; using periodic polling");
+            peerparty_launcher_rt::logging::shell_note(
+                "[audio-route] pactl subscribe unavailable; using periodic polling",
+            );
             return;
         };
         let Some(stdout) = child.stdout.take() else {
@@ -779,9 +810,13 @@ mod unix_audio {
         let reader = BufReader::new(stdout);
         for line in reader.lines().map_while(Result::ok) {
             let lower = line.to_ascii_lowercase();
-            let is_sink_input = lower.contains("on sink-input") && (lower.contains("'new'") || lower.contains("'change'"));
-            let is_sink = lower.contains("on sink ") && !lower.contains("on sink-input")
-                && (lower.contains("'new'") || lower.contains("'change'") || lower.contains("'remove'"));
+            let is_sink_input = lower.contains("on sink-input")
+                && (lower.contains("'new'") || lower.contains("'change'"));
+            let is_sink = lower.contains("on sink ")
+                && !lower.contains("on sink-input")
+                && (lower.contains("'new'")
+                    || lower.contains("'change'")
+                    || lower.contains("'remove'"));
             if !is_sink_input && !is_sink {
                 continue;
             }
@@ -840,8 +875,20 @@ mod unix_audio {
                     let sig = format!(
                         "{}|{}|{}",
                         snap.default_sink.as_deref().unwrap_or(""),
-                        snap.sinks.iter().map(|s| format!("{}:{}", s.name, s.active_port_available)).collect::<Vec<_>>().join(","),
-                        snap.routes.iter().map(|r| format!("{}={}", r.connector, r.sink_name.as_deref().unwrap_or(""))).collect::<Vec<_>>().join(",")
+                        snap.sinks
+                            .iter()
+                            .map(|s| format!("{}:{}", s.name, s.active_port_available))
+                            .collect::<Vec<_>>()
+                            .join(","),
+                        snap.routes
+                            .iter()
+                            .map(|r| format!(
+                                "{}={}",
+                                r.connector,
+                                r.sink_name.as_deref().unwrap_or("")
+                            ))
+                            .collect::<Vec<_>>()
+                            .join(",")
                     );
                     let mut g = lock.lock();
                     if g.stop {
@@ -890,7 +937,8 @@ mod unix_audio {
         };
 
         // Compute desired sink (index, name, short label) for each slot.
-        let mut desired: Vec<(Option<(u32, String)>, String, Option<String>)> = Vec::with_capacity(slots_cfg.len());
+        let mut desired: Vec<(Option<(u32, String)>, String, Option<String>)> =
+            Vec::with_capacity(slots_cfg.len());
         let any_routing_active = slots_cfg
             .iter()
             .any(|s| !matches!(s.target, SlotAudioTarget::SystemDefault) || s.restore_default);
@@ -904,12 +952,18 @@ mod unix_audio {
         for (i, st) in slots_cfg.iter().enumerate() {
             match &st.target {
                 SlotAudioTarget::SystemDefault => {
-                    let target = if st.restore_default { default_sink_pair.clone() } else { None };
+                    let target = if st.restore_default {
+                        default_sink_pair.clone()
+                    } else {
+                        None
+                    };
                     desired.push((target, "Default".into(), None));
                 }
                 SlotAudioTarget::FollowDisplay => {
                     let route = st.monitor_name.as_deref().and_then(|mon| {
-                        snap.routes.iter().find(|r| r.connector.eq_ignore_ascii_case(mon))
+                        snap.routes
+                            .iter()
+                            .find(|r| r.connector.eq_ignore_ascii_case(mon))
                     });
                     if let Some(r) = route
                         && let (Some(idx), Some(name)) = (r.sink_index, r.sink_name.as_ref())
@@ -926,7 +980,11 @@ mod unix_audio {
                     }
                 }
                 SlotAudioTarget::Sink(sink_name) => {
-                    if let Some(s) = snap.sinks.iter().find(|s| &s.name == sink_name && s.active_port_available) {
+                    if let Some(s) = snap
+                        .sinks
+                        .iter()
+                        .find(|s| &s.name == sink_name && s.active_port_available)
+                    {
                         desired.push((Some((s.index, s.name.clone())), short_sink_label(s), None));
                     } else {
                         let toast = (!st.pinned_missing_notified)
@@ -1068,7 +1126,10 @@ mod unix_audio {
                         .stdin(Stdio::null())
                         .output();
                     let (ok, err) = match out {
-                        Ok(o) => (o.status.success(), String::from_utf8_lossy(&o.stderr).trim().to_string()),
+                        Ok(o) => (
+                            o.status.success(),
+                            String::from_utf8_lossy(&o.stderr).trim().to_string(),
+                        ),
                         Err(e) => (false, e.to_string()),
                     };
                     peerparty_launcher_rt::logging::shell_note(&format!(
@@ -1079,7 +1140,11 @@ mod unix_audio {
                         si.process_id,
                         si.sink_index,
                         target_idx,
-                        if err.is_empty() { String::new() } else { format!(" err={err:?}") }
+                        if err.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" err={err:?}")
+                        }
                     ));
                     if ok {
                         let mut g = lock.lock();
@@ -1113,7 +1178,9 @@ mod unix_audio {
                     .stderr(Stdio::null())
                     .status();
             } else if !legacy_unmute_set.is_empty()
-                && si.process_id.is_some_and(|p| legacy_unmute_set.contains(&p))
+                && si
+                    .process_id
+                    .is_some_and(|p| legacy_unmute_set.contains(&p))
                 && si.muted
             {
                 let ok = Command::new("pactl")
@@ -1162,14 +1229,16 @@ mod unix_audio {
             let missing_any = slots_cfg.iter().enumerate().any(|(i, s)| {
                 s.launch_pid != 0
                     && !s.ever_matched
-                    && s.registered_at.is_some_and(|t| t.elapsed() >= Duration::from_secs(10))
+                    && s.registered_at
+                        .is_some_and(|t| t.elapsed() >= Duration::from_secs(10))
                     && desired[i].0.is_some()
                     && !matched_slots.contains(&i)
             });
             if missing_any {
                 let mut g = lock.lock();
                 let due = g.unmatched_log_count < 3
-                    && g.last_unmatched_log.is_none_or(|t| t.elapsed() >= Duration::from_secs(10));
+                    && g.last_unmatched_log
+                        .is_none_or(|t| t.elapsed() >= Duration::from_secs(10));
                 if due {
                     g.unmatched_log_count += 1;
                     g.last_unmatched_log = Some(Instant::now());
@@ -1209,7 +1278,9 @@ mod unix_audio {
                 continue;
             }
             let tasks = format!("/proc/{pid}/task");
-            let Ok(rd) = std::fs::read_dir(&tasks) else { continue };
+            let Ok(rd) = std::fs::read_dir(&tasks) else {
+                continue;
+            };
             for entry in rd.flatten() {
                 let children = entry.path().join("children");
                 if let Ok(text) = std::fs::read_to_string(&children) {
@@ -1263,7 +1334,11 @@ mod unix_audio {
             {
                 let g = m.router.state.0.lock();
                 assert!(g.slots[0].pending_unmute);
-                assert!(needs_mute_sync(&g.slots, &g.legacy_muted_pids, &g.legacy_unmute_pids));
+                assert!(needs_mute_sync(
+                    &g.slots,
+                    &g.legacy_muted_pids,
+                    &g.legacy_unmute_pids
+                ));
             }
 
             // Legacy PID handoff via follow_pid must migrate legacy_muted_pids,
@@ -1282,7 +1357,11 @@ mod unix_audio {
                 let g = m.router.state.0.lock();
                 assert!(!g.legacy_muted_pids.contains(&new_pid));
                 assert!(g.legacy_unmute_pids.contains(&new_pid));
-                assert!(needs_mute_sync(&g.slots, &g.legacy_muted_pids, &g.legacy_unmute_pids));
+                assert!(needs_mute_sync(
+                    &g.slots,
+                    &g.legacy_muted_pids,
+                    &g.legacy_unmute_pids
+                ));
             }
         }
     }
@@ -1292,7 +1371,9 @@ mod unix_audio {
 mod win {
     use std::sync::OnceLock;
 
-    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+    use windows_sys::Win32::System::LibraryLoader::{
+        GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+    };
 
     macro_rules! vcall {
         ($obj:expr, $slot:expr, fn($($t:ty),*) -> $r:ty $(, $arg:expr)* $(,)?) => {{
@@ -1305,28 +1386,64 @@ mod win {
 
     use peerparty_launcher_rt::os::windows::{Guid, com_release as release};
 
-    const CLSID_MM_DEVICE_ENUMERATOR: Guid = Guid(0xBCDE0395, 0xE52F, 0x467C, [0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E]);
-    const IID_IMM_DEVICE_ENUMERATOR: Guid = Guid(0xA95664D2, 0x9614, 0x4F35, [0xA7, 0x46, 0xDE, 0x8D, 0xB6, 0x36, 0x17, 0xE6]);
-    const IID_IAUDIO_SESSION_MANAGER2: Guid = Guid(0x77AA99A0, 0x1BD6, 0x484F, [0x8B, 0xC7, 0x2C, 0x65, 0x4C, 0x9A, 0x9B, 0x6F]);
-    const IID_IAUDIO_SESSION_CONTROL2: Guid = Guid(0xBFB7FF88, 0x7239, 0x4FC9, [0x8F, 0xA2, 0x07, 0xC9, 0x50, 0xBE, 0x9C, 0x6D]);
-    const IID_ISIMPLE_AUDIO_VOLUME: Guid = Guid(0x87CE5498, 0x68D6, 0x44E5, [0x92, 0x15, 0x6D, 0xA4, 0x7E, 0xF8, 0x83, 0xD8]);
+    const CLSID_MM_DEVICE_ENUMERATOR: Guid = Guid(
+        0xBCDE0395,
+        0xE52F,
+        0x467C,
+        [0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E],
+    );
+    const IID_IMM_DEVICE_ENUMERATOR: Guid = Guid(
+        0xA95664D2,
+        0x9614,
+        0x4F35,
+        [0xA7, 0x46, 0xDE, 0x8D, 0xB6, 0x36, 0x17, 0xE6],
+    );
+    const IID_IAUDIO_SESSION_MANAGER2: Guid = Guid(
+        0x77AA99A0,
+        0x1BD6,
+        0x484F,
+        [0x8B, 0xC7, 0x2C, 0x65, 0x4C, 0x9A, 0x9B, 0x6F],
+    );
+    const IID_IAUDIO_SESSION_CONTROL2: Guid = Guid(
+        0xBFB7FF88,
+        0x7239,
+        0x4FC9,
+        [0x8F, 0xA2, 0x07, 0xC9, 0x50, 0xBE, 0x9C, 0x6D],
+    );
+    const IID_ISIMPLE_AUDIO_VOLUME: Guid = Guid(
+        0x87CE5498,
+        0x68D6,
+        0x44E5,
+        [0x92, 0x15, 0x6D, 0xA4, 0x7E, 0xF8, 0x83, 0xD8],
+    );
 
     struct Ole32 {
         co_init: unsafe extern "system" fn(usize, u32) -> i32,
         co_uninit: unsafe extern "system" fn(),
-        co_create: unsafe extern "system" fn(*const Guid, usize, u32, *const Guid, *mut usize) -> i32,
+        co_create:
+            unsafe extern "system" fn(*const Guid, usize, u32, *const Guid, *mut usize) -> i32,
     }
 
     fn ole32() -> Option<&'static Ole32> {
         static OLE: OnceLock<Option<Ole32>> = OnceLock::new();
         OLE.get_or_init(|| {
             let name: Vec<u16> = "ole32.dll".encode_utf16().chain(Some(0)).collect();
-            let m = unsafe { LoadLibraryExW(name.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+            let m = unsafe {
+                LoadLibraryExW(
+                    name.as_ptr(),
+                    std::ptr::null_mut(),
+                    LOAD_LIBRARY_SEARCH_SYSTEM32,
+                )
+            };
             if m.is_null() {
                 return None;
             }
             let get = |f: &std::ffi::CStr| unsafe { GetProcAddress(m, f.as_ptr().cast()) };
-            let (init, uninit, create) = (get(c"CoInitializeEx")?, get(c"CoUninitialize")?, get(c"CoCreateInstance")?);
+            let (init, uninit, create) = (
+                get(c"CoInitializeEx")?,
+                get(c"CoUninitialize")?,
+                get(c"CoCreateInstance")?,
+            );
             unsafe {
                 Some(Ole32 {
                     co_init: std::mem::transmute(init),
@@ -1340,7 +1457,11 @@ mod win {
 
     fn query(obj: usize, iid: &Guid) -> usize {
         let mut out = 0usize;
-        if obj == 0 || vcall!(obj, 0, fn(*const Guid, *mut usize) -> i32, iid, &mut out) < 0 { 0 } else { out }
+        if obj == 0 || vcall!(obj, 0, fn(*const Guid, *mut usize) -> i32, iid, &mut out) < 0 {
+            0
+        } else {
+            out
+        }
     }
 
     /// Sets mute on every active WASAPI render session belonging to `pid`.
@@ -1351,9 +1472,11 @@ mod win {
     /// Runs a batched WASAPI mute pass off the main host thread so periodic refreshes
     /// never stall the 60 Hz / 1000 Hz compositor input loop.
     pub(super) fn apply_pids_mute_async(pids: Vec<u32>, mute: bool) {
-        let _ = std::thread::Builder::new().name("peerparty-audio-mute".into()).spawn(move || {
-            apply_pids_mute(&pids, mute);
-        });
+        let _ = std::thread::Builder::new()
+            .name("peerparty-audio-mute".into())
+            .spawn(move || {
+                apply_pids_mute(&pids, mute);
+            });
     }
 
     /// Sets mute on every active WASAPI render session belonging to any PID in `pids`
@@ -1369,13 +1492,42 @@ mod win {
         let did_init = init_hr == 0 || init_hr == 1;
         // CLSCTX_ALL = 0x17
         let mut enumerator = 0usize;
-        if unsafe { (ole.co_create)(&CLSID_MM_DEVICE_ENUMERATOR, 0, 0x17, &IID_IMM_DEVICE_ENUMERATOR, &mut enumerator) } >= 0 && enumerator != 0 {
+        if unsafe {
+            (ole.co_create)(
+                &CLSID_MM_DEVICE_ENUMERATOR,
+                0,
+                0x17,
+                &IID_IMM_DEVICE_ENUMERATOR,
+                &mut enumerator,
+            )
+        } >= 0
+            && enumerator != 0
+        {
             let mut device = 0usize;
             // IMMDeviceEnumerator::GetDefaultAudioEndpoint (slot 4): eRender=0, eConsole=0.
-            if vcall!(enumerator, 4, fn(u32, u32, *mut usize) -> i32, 0, 0, &mut device) >= 0 && device != 0 {
+            if vcall!(
+                enumerator,
+                4,
+                fn(u32, u32, *mut usize) -> i32,
+                0,
+                0,
+                &mut device
+            ) >= 0
+                && device != 0
+            {
                 let mut mgr = 0usize;
                 // IMMDevice::Activate (slot 3).
-                if vcall!(device, 3, fn(*const Guid, u32, usize, *mut usize) -> i32, &IID_IAUDIO_SESSION_MANAGER2, 0x17, 0, &mut mgr) >= 0 && mgr != 0 {
+                if vcall!(
+                    device,
+                    3,
+                    fn(*const Guid, u32, usize, *mut usize) -> i32,
+                    &IID_IAUDIO_SESSION_MANAGER2,
+                    0x17,
+                    0,
+                    &mut mgr
+                ) >= 0
+                    && mgr != 0
+                {
                     let mut list = 0usize;
                     // IAudioSessionManager2::GetSessionEnumerator (slot 5).
                     if vcall!(mgr, 5, fn(*mut usize) -> i32, &mut list) >= 0 && list != 0 {
@@ -1385,18 +1537,28 @@ mod win {
                             for i in 0..count.max(0) {
                                 let mut ctl = 0usize;
                                 // IAudioSessionEnumerator::GetSession (slot 4).
-                                if vcall!(list, 4, fn(i32, *mut usize) -> i32, i, &mut ctl) < 0 || ctl == 0 {
+                                if vcall!(list, 4, fn(i32, *mut usize) -> i32, i, &mut ctl) < 0
+                                    || ctl == 0
+                                {
                                     continue;
                                 }
                                 let ctl2 = query(ctl, &IID_IAUDIO_SESSION_CONTROL2);
                                 if ctl2 != 0 {
                                     let mut spid = 0u32;
                                     // IAudioSessionControl2::GetProcessId (slot 14).
-                                    if vcall!(ctl2, 14, fn(*mut u32) -> i32, &mut spid) >= 0 && pids.contains(&spid) {
+                                    if vcall!(ctl2, 14, fn(*mut u32) -> i32, &mut spid) >= 0
+                                        && pids.contains(&spid)
+                                    {
                                         let vol = query(ctl, &IID_ISIMPLE_AUDIO_VOLUME);
                                         if vol != 0 {
                                             // ISimpleAudioVolume::SetMute (slot 5).
-                                            vcall!(vol, 5, fn(i32, *const Guid) -> i32, i32::from(mute), std::ptr::null());
+                                            vcall!(
+                                                vol,
+                                                5,
+                                                fn(i32, *const Guid) -> i32,
+                                                i32::from(mute),
+                                                std::ptr::null()
+                                            );
                                             release(vol);
                                         }
                                     }
@@ -1441,10 +1603,22 @@ mod tests {
 
     #[test]
     fn slot_audio_target_tokens_round_trip() {
-        assert_eq!(SlotAudioTarget::from_token("", true), SlotAudioTarget::FollowDisplay);
-        assert_eq!(SlotAudioTarget::from_token("", false), SlotAudioTarget::SystemDefault);
-        assert_eq!(SlotAudioTarget::from_token("default", true), SlotAudioTarget::SystemDefault);
-        assert_eq!(SlotAudioTarget::from_token("display", false), SlotAudioTarget::FollowDisplay);
+        assert_eq!(
+            SlotAudioTarget::from_token("", true),
+            SlotAudioTarget::FollowDisplay
+        );
+        assert_eq!(
+            SlotAudioTarget::from_token("", false),
+            SlotAudioTarget::SystemDefault
+        );
+        assert_eq!(
+            SlotAudioTarget::from_token("default", true),
+            SlotAudioTarget::SystemDefault
+        );
+        assert_eq!(
+            SlotAudioTarget::from_token("display", false),
+            SlotAudioTarget::FollowDisplay
+        );
         assert_eq!(
             SlotAudioTarget::from_token("bluez_output.AA_BB", false),
             SlotAudioTarget::Sink("bluez_output.AA_BB".into())

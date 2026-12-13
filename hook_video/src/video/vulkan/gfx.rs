@@ -65,7 +65,11 @@ pub(super) fn memory_type(fx: &Funcs, phys: usize, bits: u64, wanted: u32) -> Op
     unsafe { (fx.mem_props)(phys, props.as_mut_ptr()) };
     let count = u32::from_le_bytes(props[0..4].try_into().ok()?);
     (0..count.min(32)).find(|i| {
-        let flags = u32::from_le_bytes(props[4 + *i as usize * 8..8 + *i as usize * 8].try_into().unwrap());
+        let flags = u32::from_le_bytes(
+            props[4 + *i as usize * 8..8 + *i as usize * 8]
+                .try_into()
+                .unwrap(),
+        );
         bits & (1 << i) != 0 && flags & wanted == wanted
     })
 }
@@ -81,10 +85,28 @@ pub(super) fn made(r: i32, out: &mut u64) -> bool {
 }
 
 /// A host-visible, coherent, mapped buffer; nothing left behind when it can't be made.
-pub(super) fn host_buffer(fx: &Funcs, dev: usize, phys: usize, size: usize, usage: u32) -> Option<(u64, u64, *mut u8)> {
-    let bi = BufferInfo { s_type: 12, next: 0, flags: 0, size: size as u64, usage, sharing: 0, family_count: 0, families: 0 };
+pub(super) fn host_buffer(
+    fx: &Funcs,
+    dev: usize,
+    phys: usize,
+    size: usize,
+    usage: u32,
+) -> Option<(u64, u64, *mut u8)> {
+    let bi = BufferInfo {
+        s_type: 12,
+        next: 0,
+        flags: 0,
+        size: size as u64,
+        usage,
+        sharing: 0,
+        family_count: 0,
+        families: 0,
+    };
     let mut buf = 0u64;
-    if !made(unsafe { (fx.create_buffer)(dev, &bi, 0, &mut buf) }, &mut buf) {
+    if !made(
+        unsafe { (fx.create_buffer)(dev, &bi, 0, &mut buf) },
+        &mut buf,
+    ) {
         return None;
     }
     let mut reqs = [0u64; 3]; // size, alignment, memoryTypeBits
@@ -93,7 +115,12 @@ pub(super) fn host_buffer(fx: &Funcs, dev: usize, phys: usize, size: usize, usag
     let mut ptr = std::ptr::null_mut();
     // HOST_VISIBLE | HOST_COHERENT
     let ok = memory_type(fx, phys, reqs[2], 0x2 | 0x4).is_some_and(|type_index| {
-        let ma = MemAlloc { s_type: 5, next: 0, size: reqs[0], type_index };
+        let ma = MemAlloc {
+            s_type: 5,
+            next: 0,
+            size: reqs[0],
+            type_index,
+        };
         made(unsafe { (fx.alloc_mem)(dev, &ma, 0, &mut mem) }, &mut mem)
             && unsafe { (fx.bind)(dev, buf, mem, 0) } == 0
             && unsafe { (fx.map)(dev, mem, 0, u64::MAX, 0, &mut ptr) } == 0
@@ -112,10 +139,28 @@ pub(super) fn host_buffer(fx: &Funcs, dev: usize, phys: usize, size: usize, usag
 /// A host-visible mapped buffer optimized for CPU readback (GPU writes, CPU reads):
 /// prefers `HOST_CACHED | HOST_COHERENT`, then `HOST_CACHED` (caller must invalidate),
 /// falling back to uncached `HOST_VISIBLE | HOST_COHERENT`. Returns `(buf, mem, ptr, coherent)`.
-pub(super) fn readback_buffer(fx: &Funcs, dev: usize, phys: usize, size: usize, usage: u32) -> Option<(u64, u64, *mut u8, bool)> {
-    let bi = BufferInfo { s_type: 12, next: 0, flags: 0, size: size as u64, usage, sharing: 0, family_count: 0, families: 0 };
+pub(super) fn readback_buffer(
+    fx: &Funcs,
+    dev: usize,
+    phys: usize,
+    size: usize,
+    usage: u32,
+) -> Option<(u64, u64, *mut u8, bool)> {
+    let bi = BufferInfo {
+        s_type: 12,
+        next: 0,
+        flags: 0,
+        size: size as u64,
+        usage,
+        sharing: 0,
+        family_count: 0,
+        families: 0,
+    };
     let mut buf = 0u64;
-    if !made(unsafe { (fx.create_buffer)(dev, &bi, 0, &mut buf) }, &mut buf) {
+    if !made(
+        unsafe { (fx.create_buffer)(dev, &bi, 0, &mut buf) },
+        &mut buf,
+    ) {
         return None;
     }
     let mut reqs = [0u64; 3]; // size, alignment, memoryTypeBits
@@ -130,7 +175,12 @@ pub(super) fn readback_buffer(fx: &Funcs, dev: usize, phys: usize, size: usize, 
         .or_else(|| memory_type(fx, phys, reqs[2], 0x2 | 0x4).map(|t| (t, true)));
     let coherent = picked.map(|(_, c)| c).unwrap_or(true);
     let ok = picked.is_some_and(|(type_index, _)| {
-        let ma = MemAlloc { s_type: 5, next: 0, size: reqs[0], type_index };
+        let ma = MemAlloc {
+            s_type: 5,
+            next: 0,
+            size: reqs[0],
+            type_index,
+        };
         made(unsafe { (fx.alloc_mem)(dev, &ma, 0, &mut mem) }, &mut mem)
             && unsafe { (fx.bind)(dev, buf, mem, 0) } == 0
             && unsafe { (fx.map)(dev, mem, 0, u64::MAX, 0, &mut ptr) } == 0
@@ -171,7 +221,9 @@ impl Gfx {
         if g.make(fx, dev) {
             Some(g)
         } else {
-            log!("video: the overlay's Vulkan objects couldn't be made; it isn't drawn into this device's frames");
+            log!(
+                "video: the overlay's Vulkan objects couldn't be made; it isn't drawn into this device's frames"
+            );
             g.destroy(fx, dev);
             None
         }
@@ -199,7 +251,13 @@ impl Gfx {
                 (fx.destroy_buffer)(dev, s.0, 0);
                 (fx.free_mem)(dev, s.1, 0);
             }
-            for m in [self.vert, self.frag, self.hdr_vert, self.scrgb_frag, self.pq_frag] {
+            for m in [
+                self.vert,
+                self.frag,
+                self.hdr_vert,
+                self.scrgb_frag,
+                self.pq_frag,
+            ] {
                 (fx.destroy_shader)(dev, m, 0);
             }
             (fx.destroy_pipeline_layout)(dev, self.layout, 0);
@@ -229,34 +287,94 @@ impl Gfx {
             border: 0,
             unnormalized: 0,
         };
-        if !made(unsafe { (fx.create_sampler)(dev, &si, 0, &mut self.sampler) }, &mut self.sampler) {
+        if !made(
+            unsafe { (fx.create_sampler)(dev, &si, 0, &mut self.sampler) },
+            &mut self.sampler,
+        ) {
             return false;
         }
         // For the fragment shaders: a combined image sampler (ImGui's), and the same texture
         // and sampler apart (PeerParty's HDR ones).
         let bindings = [
-            SetLayoutBinding { binding: 0, kind: 1, count: 1, stages: 0x10, immutable: 0 },
-            SetLayoutBinding { binding: 1, kind: 2, count: 1, stages: 0x10, immutable: 0 },
-            SetLayoutBinding { binding: 2, kind: 0, count: 1, stages: 0x10, immutable: 0 },
+            SetLayoutBinding {
+                binding: 0,
+                kind: 1,
+                count: 1,
+                stages: 0x10,
+                immutable: 0,
+            },
+            SetLayoutBinding {
+                binding: 1,
+                kind: 2,
+                count: 1,
+                stages: 0x10,
+                immutable: 0,
+            },
+            SetLayoutBinding {
+                binding: 2,
+                kind: 0,
+                count: 1,
+                stages: 0x10,
+                immutable: 0,
+            },
         ];
-        let sli = SetLayoutInfo { s_type: 32, next: 0, flags: 0, count: bindings.len() as u32, bindings: bindings.as_ptr() };
-        if !made(unsafe { (fx.create_set_layout)(dev, &sli, 0, &mut self.set_layout) }, &mut self.set_layout) {
+        let sli = SetLayoutInfo {
+            s_type: 32,
+            next: 0,
+            flags: 0,
+            count: bindings.len() as u32,
+            bindings: bindings.as_ptr(),
+        };
+        if !made(
+            unsafe { (fx.create_set_layout)(dev, &sli, 0, &mut self.set_layout) },
+            &mut self.set_layout,
+        ) {
             return false;
         }
         // (type, count): COMBINED_IMAGE_SAMPLER, SAMPLED_IMAGE, SAMPLER.
         let sizes = [[1u32, 1], [2, 1], [0, 1]];
-        let dpi = DescPoolInfo { s_type: 33, next: 0, flags: 0, max_sets: 1, size_count: sizes.len() as u32, sizes: sizes.as_ptr() };
-        if !made(unsafe { (fx.create_desc_pool)(dev, &dpi, 0, &mut self.desc_pool) }, &mut self.desc_pool) {
+        let dpi = DescPoolInfo {
+            s_type: 33,
+            next: 0,
+            flags: 0,
+            max_sets: 1,
+            size_count: sizes.len() as u32,
+            sizes: sizes.as_ptr(),
+        };
+        if !made(
+            unsafe { (fx.create_desc_pool)(dev, &dpi, 0, &mut self.desc_pool) },
+            &mut self.desc_pool,
+        ) {
             return false;
         }
-        let sai = SetAllocInfo { s_type: 34, next: 0, pool: self.desc_pool, count: 1, layouts: &self.set_layout };
-        if !made(unsafe { (fx.alloc_sets)(dev, &sai, &mut self.set) }, &mut self.set) {
+        let sai = SetAllocInfo {
+            s_type: 34,
+            next: 0,
+            pool: self.desc_pool,
+            count: 1,
+            layouts: &self.set_layout,
+        };
+        if !made(
+            unsafe { (fx.alloc_sets)(dev, &sai, &mut self.set) },
+            &mut self.set,
+        ) {
             return false;
         }
         // uScale, uTranslate for the vertex shader.
         let push = [0x1u32, 0, 16];
-        let pli = PipelineLayoutInfo { s_type: 30, next: 0, flags: 0, set_count: 1, sets: &self.set_layout, push_count: 1, pushes: &push };
-        if !made(unsafe { (fx.create_pipeline_layout)(dev, &pli, 0, &mut self.layout) }, &mut self.layout) {
+        let pli = PipelineLayoutInfo {
+            s_type: 30,
+            next: 0,
+            flags: 0,
+            set_count: 1,
+            sets: &self.set_layout,
+            push_count: 1,
+            pushes: &push,
+        };
+        if !made(
+            unsafe { (fx.create_pipeline_layout)(dev, &pli, 0, &mut self.layout) },
+            &mut self.layout,
+        ) {
             return false;
         }
         for (code, out) in [
@@ -266,7 +384,13 @@ impl Gfx {
             (&vkshaders::SCRGB_FRAG[..], &mut self.scrgb_frag),
             (&vkshaders::PQ_FRAG[..], &mut self.pq_frag),
         ] {
-            let info = ShaderInfo { s_type: 16, next: 0, flags: 0, size: code.len() * 4, code: code.as_ptr() };
+            let info = ShaderInfo {
+                s_type: 16,
+                next: 0,
+                flags: 0,
+                size: code.len() * 4,
+                code: code.as_ptr(),
+            };
             if !made(unsafe { (fx.create_shader)(dev, &info, 0, &mut *out) }, out) {
                 return false;
             }
@@ -276,7 +400,14 @@ impl Gfx {
 
     /// A render pass that keeps what's in the image (in `layout` before and after) and
     /// its pipeline, per format and encoding.
-    pub(super) fn pass(&mut self, fx: &Funcs, dev: usize, format: u32, layout: u32, enc: Encoding) -> Option<(u64, u64)> {
+    pub(super) fn pass(
+        &mut self,
+        fx: &Funcs,
+        dev: usize,
+        format: u32,
+        layout: u32,
+        enc: Encoding,
+    ) -> Option<(u64, u64)> {
         if let Some(p) = self.passes.get(&(format, layout, enc)) {
             return Some(*p);
         }
@@ -302,7 +433,15 @@ impl Gfx {
         };
         // After whatever the game (and the semaphores it handed to present) did; drawing
         // reads and writes the colour attachment.
-        let dependency = [u32::MAX, 0, 0x400 | 0x1000, 0x400, 0x100 | 0x1000, 0x80 | 0x100, 0];
+        let dependency = [
+            u32::MAX,
+            0,
+            0x400 | 0x1000,
+            0x400,
+            0x100 | 0x1000,
+            0x80 | 0x100,
+            0,
+        ];
         let rpi = RenderPassInfo {
             s_type: 38,
             next: 0,
@@ -315,20 +454,61 @@ impl Gfx {
             dependencies: &dependency,
         };
         let mut pass = 0u64;
-        if !made(unsafe { (fx.create_render_pass)(dev, &rpi, 0, &mut pass) }, &mut pass) {
+        if !made(
+            unsafe { (fx.create_render_pass)(dev, &rpi, 0, &mut pass) },
+            &mut pass,
+        ) {
             return None;
         }
         let main = c"main";
         let stages = [
-            StageInfo { s_type: 18, next: 0, flags: 0, stage: 0x1, module: vert, name: main.as_ptr(), specialization: 0 },
-            StageInfo { s_type: 18, next: 0, flags: 0, stage: 0x10, module: frag, name: main.as_ptr(), specialization: 0 },
+            StageInfo {
+                s_type: 18,
+                next: 0,
+                flags: 0,
+                stage: 0x1,
+                module: vert,
+                name: main.as_ptr(),
+                specialization: 0,
+            },
+            StageInfo {
+                s_type: 18,
+                next: 0,
+                flags: 0,
+                stage: 0x10,
+                module: frag,
+                name: main.as_ptr(),
+                specialization: 0,
+            },
         ];
         // Position and UV (2 floats each), colour (4 bytes): 20 bytes a vertex.
         let binding = [0u32, 20, 0];
         let attributes = [[0u32, 0, 103, 0], [1, 0, 103, 8], [2, 0, 37, 16]];
-        let vertex = VertexInput { s_type: 19, next: 0, flags: 0, binding_count: 1, bindings: &binding, attribute_count: 3, attributes: attributes.as_ptr() };
-        let assembly = InputAssembly { s_type: 20, next: 0, flags: 0, topology: 3, restart: 0 }; // TRIANGLE_LIST
-        let viewport = ViewportState { s_type: 22, next: 0, flags: 0, viewport_count: 1, viewports: 0, scissor_count: 1, scissors: 0 };
+        let vertex = VertexInput {
+            s_type: 19,
+            next: 0,
+            flags: 0,
+            binding_count: 1,
+            bindings: &binding,
+            attribute_count: 3,
+            attributes: attributes.as_ptr(),
+        };
+        let assembly = InputAssembly {
+            s_type: 20,
+            next: 0,
+            flags: 0,
+            topology: 3,
+            restart: 0,
+        }; // TRIANGLE_LIST
+        let viewport = ViewportState {
+            s_type: 22,
+            next: 0,
+            flags: 0,
+            viewport_count: 1,
+            viewports: 0,
+            scissor_count: 1,
+            scissors: 0,
+        };
         let raster = Raster {
             s_type: 23,
             next: 0,
@@ -355,9 +535,24 @@ impl Gfx {
         };
         // Premultiplied "over": ONE, ONE_MINUS_SRC_ALPHA, ADD, for colour and alpha.
         let blend_attachment = [1u32, 1, 7, 0, 1, 7, 0, 0xF];
-        let blend = BlendState { s_type: 26, next: 0, flags: 0, logic_enable: 0, logic_op: 0, count: 1, attachments: &blend_attachment, constants: [0.0; 4] };
+        let blend = BlendState {
+            s_type: 26,
+            next: 0,
+            flags: 0,
+            logic_enable: 0,
+            logic_op: 0,
+            count: 1,
+            attachments: &blend_attachment,
+            constants: [0.0; 4],
+        };
         let dynamic_states = [0u32, 1]; // VIEWPORT, SCISSOR
-        let dynamic = DynamicState { s_type: 27, next: 0, flags: 0, count: 2, states: dynamic_states.as_ptr() };
+        let dynamic = DynamicState {
+            s_type: 27,
+            next: 0,
+            flags: 0,
+            count: 2,
+            states: dynamic_states.as_ptr(),
+        };
         let pi = PipelineInfo {
             s_type: 28,
             next: 0,
@@ -385,7 +580,9 @@ impl Gfx {
             return None;
         }
         if enc != Encoding::Plain {
-            log!("video: the overlay is drawn into an HDR Vulkan swap chain (format {format}, {enc:?}): at SDR white, encoded for it");
+            log!(
+                "video: the overlay is drawn into an HDR Vulkan swap chain (format {format}, {enc:?}): at SDR white, encoded for it"
+            );
         }
         self.passes.insert((format, layout, enc), (pass, pipeline));
         Some((pass, pipeline))
@@ -393,7 +590,14 @@ impl Gfx {
 
     /// The texture (frame-sized, BGRA, viewable as UNORM or sRGB) and the quad's vertices.
     /// `wait` is called before anything the GPU may still be reading is replaced.
-    pub(super) fn ensure_frame_objects(&mut self, fx: &Funcs, dev: usize, w: u32, h: u32, wait: &dyn Fn()) -> bool {
+    pub(super) fn ensure_frame_objects(
+        &mut self,
+        fx: &Funcs,
+        dev: usize,
+        w: u32,
+        h: u32,
+        wait: &dyn Fn(),
+    ) -> bool {
         if self.tex.is_none_or(|t| (t.2, t.3) != (w, h)) {
             wait();
             if let Some((image, mem, _, _, views, _, _)) = self.tex.take() {
@@ -423,20 +627,44 @@ impl Gfx {
                 initial_layout: 0,
             };
             let mut image = 0u64;
-            if !made(unsafe { (fx.create_image)(dev, &ii, 0, &mut image) }, &mut image) {
+            if !made(
+                unsafe { (fx.create_image)(dev, &ii, 0, &mut image) },
+                &mut image,
+            ) {
                 return false;
             }
             let mut reqs = [0u64; 3];
             unsafe { (fx.image_reqs)(dev, image, &mut reqs) };
             let mut mem = 0u64;
             let mut views = [0u64; 2];
-            let ok = memory_type(fx, self.phys, reqs[2], 0x1).or_else(|| memory_type(fx, self.phys, reqs[2], 0)).is_some_and(|type_index| {
-                let ma = MemAlloc { s_type: 5, next: 0, size: reqs[0], type_index };
-                made(unsafe { (fx.alloc_mem)(dev, &ma, 0, &mut mem) }, &mut mem) && unsafe { (fx.bind_image)(dev, image, mem, 0) } == 0
-            }) && [BGRA_UNORM, BGRA_SRGB].into_iter().zip(views.iter_mut()).all(|(format, view)| {
-                let vi = ViewInfo { s_type: 15, next: 0, flags: 0, image, view_type: 1, format, components: [0; 4], range: [1, 0, 1, 0, 1] };
-                made(unsafe { (fx.create_view)(dev, &vi, 0, &mut *view) }, view)
-            });
+            let ok = memory_type(fx, self.phys, reqs[2], 0x1)
+                .or_else(|| memory_type(fx, self.phys, reqs[2], 0))
+                .is_some_and(|type_index| {
+                    let ma = MemAlloc {
+                        s_type: 5,
+                        next: 0,
+                        size: reqs[0],
+                        type_index,
+                    };
+                    made(unsafe { (fx.alloc_mem)(dev, &ma, 0, &mut mem) }, &mut mem)
+                        && unsafe { (fx.bind_image)(dev, image, mem, 0) } == 0
+                })
+                && [BGRA_UNORM, BGRA_SRGB]
+                    .into_iter()
+                    .zip(views.iter_mut())
+                    .all(|(format, view)| {
+                        let vi = ViewInfo {
+                            s_type: 15,
+                            next: 0,
+                            flags: 0,
+                            image,
+                            view_type: 1,
+                            format,
+                            components: [0; 4],
+                            range: [1, 0, 1, 0, 1],
+                        };
+                        made(unsafe { (fx.create_view)(dev, &vi, 0, &mut *view) }, view)
+                    });
             if !ok {
                 unsafe {
                     for v in views {
@@ -453,12 +681,23 @@ impl Gfx {
         if self.quad.is_none_or(|q| q.3 != (w, h)) {
             wait();
             if self.quad.is_none() {
-                let Some((buf, mem, ptr)) = host_buffer(fx, dev, self.phys, 6 * 20, 0x80) else { return false }; // VERTEX_BUFFER
+                let Some((buf, mem, ptr)) = host_buffer(fx, dev, self.phys, 6 * 20, 0x80) else {
+                    return false;
+                }; // VERTEX_BUFFER
                 self.quad = Some((buf, mem, ptr, (0, 0)));
             }
-            let Some(q) = self.quad.as_mut() else { return false };
+            let Some(q) = self.quad.as_mut() else {
+                return false;
+            };
             let (fw, fh) = (w as f32, h as f32);
-            let corners = [(0.0, 0.0), (fw, 0.0), (0.0, fh), (fw, 0.0), (fw, fh), (0.0, fh)];
+            let corners = [
+                (0.0, 0.0),
+                (fw, 0.0),
+                (0.0, fh),
+                (fw, 0.0),
+                (fw, fh),
+                (0.0, fh),
+            ];
             for (i, (x, y)) in corners.into_iter().enumerate() {
                 let v = [x, y, x / fw, y / fh];
                 unsafe {
@@ -483,18 +722,53 @@ impl Gfx {
         if t.6.is_some() {
             wait();
         }
-        let combined = ImageDesc { sampler: self.sampler, view: t.4[which], layout: SHADER_READ };
-        let texture = ImageDesc { sampler: 0, view: t.4[0], layout: SHADER_READ };
-        let sampler = ImageDesc { sampler: self.sampler, view: 0, layout: 0 };
-        let write = |binding, kind, image: &ImageDesc| WriteSet { s_type: 35, next: 0, set: self.set, binding, element: 0, count: 1, kind, images: image, buffers: 0, texel_views: 0 };
-        let writes = [write(0, 1, &combined), write(1, 2, &texture), write(2, 0, &sampler)];
+        let combined = ImageDesc {
+            sampler: self.sampler,
+            view: t.4[which],
+            layout: SHADER_READ,
+        };
+        let texture = ImageDesc {
+            sampler: 0,
+            view: t.4[0],
+            layout: SHADER_READ,
+        };
+        let sampler = ImageDesc {
+            sampler: self.sampler,
+            view: 0,
+            layout: 0,
+        };
+        let write = |binding, kind, image: &ImageDesc| WriteSet {
+            s_type: 35,
+            next: 0,
+            set: self.set,
+            binding,
+            element: 0,
+            count: 1,
+            kind,
+            images: image,
+            buffers: 0,
+            texel_views: 0,
+        };
+        let writes = [
+            write(0, 1, &combined),
+            write(1, 2, &texture),
+            write(2, 0, &sampler),
+        ];
         unsafe { (fx.update_sets)(dev, writes.len() as u32, writes.as_ptr(), 0, 0) };
         t.6 = Some(which);
     }
 
     /// Records into `cmd`: the texture upload from staging (when the frame changed), then
     /// the quad drawn over `framebuffer` (sw x sh) in `pass`.
-    pub(super) fn record(&mut self, fx: &Funcs, cmd: usize, pass: (u64, u64), framebuffer: u64, sw: u32, sh: u32) {
+    pub(super) fn record(
+        &mut self,
+        fx: &Funcs,
+        cmd: usize,
+        pass: (u64, u64),
+        framebuffer: u64,
+        sw: u32,
+        sh: u32,
+    ) {
         let Some(t) = self.tex.as_mut() else { return };
         let Some(quad) = self.quad else { return };
         let tex_image = t.0;
@@ -518,7 +792,11 @@ impl Gfx {
             && self.uploaded != Some(seq)
             && let Some(staging) = self.staging[slot]
         {
-            let (old, src_stage, src_access) = if t.5 { (SHADER_READ, 0x80, 0x20) } else { (0, 0x1, 0) };
+            let (old, src_stage, src_access) = if t.5 {
+                (SHADER_READ, 0x80, 0x20)
+            } else {
+                (0, 0x1, 0)
+            };
             let to_dst = barrier(old, TRANSFER_DST, src_access, 0x1000);
             let to_read = barrier(TRANSFER_DST, SHADER_READ, 0x1000, 0x20);
             let region = BufferImageCopy {
@@ -547,7 +825,15 @@ impl Gfx {
         if !t.5 {
             return;
         }
-        let begin = PassBegin { s_type: 43, next: 0, pass: pass.0, framebuffer, area: [0, 0, sw, sh], clear_count: 0, clears: 0 };
+        let begin = PassBegin {
+            s_type: 43,
+            next: 0,
+            pass: pass.0,
+            framebuffer,
+            area: [0, 0, sw, sh],
+            clear_count: 0,
+            clears: 0,
+        };
         let viewport = [0.0, 0.0, sw as f32, sh as f32, 0.0, 1.0];
         let scissor = [0, 0, sw, sh];
         // The quad's pixels to clip space, top-left at (-1, -1): the frame fills the
@@ -571,9 +857,20 @@ impl Gfx {
     /// Copies the shared frame into staging slot `slot` (already fence-waited by caller)
     /// when it's newer than what's staged. Never drains unrelated in-flight fences unless
     /// a buffer needs to grow.
-    pub(super) fn stage(&mut self, fx: &Funcs, dev: usize, f: &super::super::Frame, slot: usize, wait: &dyn Fn()) -> bool {
-        let Some(row) = (f.w as usize).checked_mul(4) else { return false };
-        let Some(need) = row.checked_mul(f.h as usize).filter(|&n| n > 0) else { return false };
+    pub(super) fn stage(
+        &mut self,
+        fx: &Funcs,
+        dev: usize,
+        f: &super::super::Frame,
+        slot: usize,
+        wait: &dyn Fn(),
+    ) -> bool {
+        let Some(row) = (f.w as usize).checked_mul(4) else {
+            return false;
+        };
+        let Some(need) = row.checked_mul(f.h as usize).filter(|&n| n > 0) else {
+            return false;
+        };
         if self.staged.is_some_and(|(seq, _)| seq == f.seq) {
             return true;
         }
@@ -582,8 +879,12 @@ impl Gfx {
             if self.staging[slot].is_some() {
                 wait();
             }
-            let Some((buf, mem, ptr)) = host_buffer(fx, dev, self.phys, need, 0x1) else { return false }; // TRANSFER_SRC
-            if let Some((old_buf, old_mem, _, _)) = self.staging[slot].replace((buf, mem, ptr, need)) {
+            let Some((buf, mem, ptr)) = host_buffer(fx, dev, self.phys, need, 0x1) else {
+                return false;
+            }; // TRANSFER_SRC
+            if let Some((old_buf, old_mem, _, _)) =
+                self.staging[slot].replace((buf, mem, ptr, need))
+            {
                 unsafe {
                     (fx.destroy_buffer)(dev, old_buf, 0);
                     (fx.free_mem)(dev, old_mem, 0);
@@ -640,7 +941,9 @@ pub(super) fn draw(queue: usize, info: &PresentInfo) -> Option<u64> {
     if flags != 0 && flags & 0x1 == 0 {
         // A queue that only presents: no drawing can be recorded for it.
         crate::log_throttled!(1, |_| {
-            log!("video: the game presents on a Vulkan queue without graphics (family {family}, flags {flags:#x}); the overlay isn't drawn into its frames")
+            log!(
+                "video: the game presents on a Vulkan queue without graphics (family {family}, flags {flags:#x}); the overlay isn't drawn into its frames"
+            )
         });
         return None;
     }
@@ -667,8 +970,18 @@ pub(super) fn draw(queue: usize, info: &PresentInfo) -> Option<u64> {
     unsafe { (fx.wait_fences)(dev, 1, &fence, 1, 1_000_000_000) };
     // Listed only when a full drain is needed (resize or texture recreation), not every frame.
     let wait = || unsafe {
-        let all_fences: Vec<u64> = d.pools.values().flat_map(|p| p.1.iter().map(|r| r.1)).collect();
-        (fx.wait_fences)(dev, all_fences.len() as u32, all_fences.as_ptr(), 1, 1_000_000_000);
+        let all_fences: Vec<u64> = d
+            .pools
+            .values()
+            .flat_map(|p| p.1.iter().map(|r| r.1))
+            .collect();
+        (fx.wait_fences)(
+            dev,
+            all_fences.len() as u32,
+            all_fences.as_ptr(),
+            1,
+            1_000_000_000,
+        );
     };
     if d.gfx.is_none() {
         d.gfx = Gfx::new(fx, dev, d.phys);
@@ -683,12 +996,37 @@ pub(super) fn draw(queue: usize, info: &PresentInfo) -> Option<u64> {
     // A view and framebuffer per swap chain image, made the first time it's drawn into.
     let target = swap.targets.get_mut(index)?;
     if target.1 == 0 {
-        let vi = ViewInfo { s_type: 15, next: 0, flags: 0, image, view_type: 1, format: swap.format, components: [0; 4], range: [1, 0, 1, 0, 1] };
-        if !made(unsafe { (fx.create_view)(dev, &vi, 0, &mut target.0) }, &mut target.0) {
+        let vi = ViewInfo {
+            s_type: 15,
+            next: 0,
+            flags: 0,
+            image,
+            view_type: 1,
+            format: swap.format,
+            components: [0; 4],
+            range: [1, 0, 1, 0, 1],
+        };
+        if !made(
+            unsafe { (fx.create_view)(dev, &vi, 0, &mut target.0) },
+            &mut target.0,
+        ) {
             return None;
         }
-        let fbi = FramebufferInfo { s_type: 37, next: 0, flags: 0, pass: pass.0, count: 1, attachments: &target.0, width: sw, height: sh, layers: 1 };
-        if !made(unsafe { (fx.create_framebuffer)(dev, &fbi, 0, &mut target.1) }, &mut target.1) {
+        let fbi = FramebufferInfo {
+            s_type: 37,
+            next: 0,
+            flags: 0,
+            pass: pass.0,
+            count: 1,
+            attachments: &target.0,
+            width: sw,
+            height: sh,
+            layers: 1,
+        };
+        if !made(
+            unsafe { (fx.create_framebuffer)(dev, &fbi, 0, &mut target.1) },
+            &mut target.1,
+        ) {
             unsafe { (fx.destroy_view)(dev, target.0, 0) };
             target.0 = 0;
             return None;
@@ -700,7 +1038,12 @@ pub(super) fn draw(queue: usize, info: &PresentInfo) -> Option<u64> {
     unsafe {
         (fx.reset_fences)(dev, 1, &fence);
         (fx.reset_cmd)(cmd, 0);
-        let begin = BeginInfo { s_type: 42, next: 0, flags: 0x1, inheritance: 0 }; // ONE_TIME_SUBMIT
+        let begin = BeginInfo {
+            s_type: 42,
+            next: 0,
+            flags: 0x1,
+            inheritance: 0,
+        }; // ONE_TIME_SUBMIT
         (fx.begin)(cmd, &begin);
     }
     g.record(fx, cmd, pass, framebuffer, sw, sh);
@@ -742,12 +1085,20 @@ pub(super) fn draw(queue: usize, info: &PresentInfo) -> Option<u64> {
         if let Some(d) = w.devices.get_mut(&dev)
             && let Some(fx) = d.funcs.as_ref()
         {
-            let fence_info = Flagged { s_type: 8, next: 0, flags: 1, extra: 0 };
+            let fence_info = Flagged {
+                s_type: 8,
+                next: 0,
+                flags: 1,
+                extra: 0,
+            };
             let mut fresh = 0u64;
             unsafe { (fx.destroy_fence)(dev, fence, 0) };
             let replaced = if let Some((_, ring, _)) = d.pools.get_mut(&family) {
                 ring[at].1 = 0;
-                if made(unsafe { (fx.create_fence)(dev, &fence_info, 0, &mut fresh) }, &mut fresh) {
+                if made(
+                    unsafe { (fx.create_fence)(dev, &fence_info, 0, &mut fresh) },
+                    &mut fresh,
+                ) {
                     ring[at].1 = fresh;
                     true
                 } else {
@@ -759,15 +1110,26 @@ pub(super) fn draw(queue: usize, info: &PresentInfo) -> Option<u64> {
             if !replaced {
                 // No fence: the ring goes, and is made again at the next frame.
                 if let Some((pool, ring, _)) = d.pools.remove(&family) {
-                    let remaining: Vec<u64> = ring.iter().map(|r| r.1).filter(|&f| f != 0).collect();
+                    let remaining: Vec<u64> =
+                        ring.iter().map(|r| r.1).filter(|&f| f != 0).collect();
                     if !remaining.is_empty() {
-                        unsafe { (fx.wait_fences)(dev, remaining.len() as u32, remaining.as_ptr(), 1, 1_000_000_000) };
+                        unsafe {
+                            (fx.wait_fences)(
+                                dev,
+                                remaining.len() as u32,
+                                remaining.as_ptr(),
+                                1,
+                                1_000_000_000,
+                            )
+                        };
                     }
                     destroy_ring(fx, dev, pool, ring);
                 }
             }
         }
-        crate::log_throttled!(3, |n| log!("video: the overlay's Vulkan commands couldn't be submitted (call {n}); the frame is shown without it"));
+        crate::log_throttled!(3, |n| log!(
+            "video: the overlay's Vulkan commands couldn't be submitted (call {n}); the frame is shown without it"
+        ));
         return None;
     }
     Some(sem)
@@ -776,22 +1138,60 @@ pub(super) fn draw(queue: usize, info: &PresentInfo) -> Option<u64> {
 /// A command pool on queue `family` (its buffers resettable) and `n` entries of a
 /// command buffer, a fence (`signalled` or not) and a semaphore; none of it left behind
 /// when something can't be made.
-pub(super) fn command_ring(fx: &Funcs, dev: usize, family: u32, n: usize, signalled: bool) -> Option<(u64, Vec<(usize, u64, u64)>, usize)> {
-    let pool_info = Flagged { s_type: 39, next: 0, flags: 0x2, extra: family };
+pub(super) fn command_ring(
+    fx: &Funcs,
+    dev: usize,
+    family: u32,
+    n: usize,
+    signalled: bool,
+) -> Option<(u64, Vec<(usize, u64, u64)>, usize)> {
+    let pool_info = Flagged {
+        s_type: 39,
+        next: 0,
+        flags: 0x2,
+        extra: family,
+    };
     let mut pool = 0u64;
-    if !made(unsafe { (fx.create_pool)(dev, &pool_info, 0, &mut pool) }, &mut pool) {
+    if !made(
+        unsafe { (fx.create_pool)(dev, &pool_info, 0, &mut pool) },
+        &mut pool,
+    ) {
         return None;
     }
     let mut ring = Vec::new();
     for _ in 0..n {
         let mut cmd = 0usize;
-        let ai = AllocInfo { s_type: 40, next: 0, pool, level: 0, count: 1 };
+        let ai = AllocInfo {
+            s_type: 40,
+            next: 0,
+            pool,
+            level: 0,
+            count: 1,
+        };
         let (mut fence, mut sem) = (0u64, 0u64);
-        let fence_info = Flagged { s_type: 8, next: 0, flags: u32::from(signalled), extra: 0 };
-        let sem_info = Flagged { s_type: 9, next: 0, flags: 0, extra: 0 };
+        let fence_info = Flagged {
+            s_type: 8,
+            next: 0,
+            flags: u32::from(signalled),
+            extra: 0,
+        };
+        let sem_info = Flagged {
+            s_type: 9,
+            next: 0,
+            flags: 0,
+            extra: 0,
+        };
         let ok = unsafe { (fx.alloc_cmd)(dev, &ai, &mut cmd) } == 0 && cmd != 0;
-        let ok = ok && made(unsafe { (fx.create_fence)(dev, &fence_info, 0, &mut fence) }, &mut fence);
-        let ok = ok && made(unsafe { (fx.create_semaphore)(dev, &sem_info, 0, &mut sem) }, &mut sem);
+        let ok = ok
+            && made(
+                unsafe { (fx.create_fence)(dev, &fence_info, 0, &mut fence) },
+                &mut fence,
+            );
+        let ok = ok
+            && made(
+                unsafe { (fx.create_semaphore)(dev, &sem_info, 0, &mut sem) },
+                &mut sem,
+            );
         if !ok {
             unsafe {
                 (fx.destroy_fence)(dev, fence, 0);
@@ -819,4 +1219,3 @@ pub(super) fn destroy_ring(fx: &Funcs, dev: usize, pool: u64, ring: Vec<(usize, 
         (fx.destroy_pool)(dev, pool, 0);
     }
 }
-

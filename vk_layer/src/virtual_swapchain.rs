@@ -21,8 +21,8 @@ use peerparty_protocol::env;
 use peerparty_protocol::frame_ring::SLOTS;
 
 use crate::capture::{
-    CaptureFuncs, LocalModifierSupport, SlotSync, close_fds, find_memory_type,
-    negotiate_modifiers, poll_sync_fd_signaled, should_upgrade_on_host_caps,
+    CaptureFuncs, LocalModifierSupport, SlotSync, close_fds, find_memory_type, negotiate_modifiers,
+    poll_sync_fd_signaled, should_upgrade_on_host_caps,
 };
 use crate::ipc::DmabufClient;
 use crate::vk;
@@ -35,7 +35,10 @@ const ALLOWED_SWAPCHAIN_FLAGS: vk::VkFlags = vk::VK_SWAPCHAIN_CREATE_MUTABLE_FOR
 pub(crate) fn is_virtual_swapchain_enabled_val(val: Option<&str>) -> bool {
     match val.map(str::trim) {
         None | Some("") => true,
-        Some(v) => !matches!(v.to_ascii_lowercase().as_str(), "0" | "false" | "off" | "no"),
+        Some(v) => !matches!(
+            v.to_ascii_lowercase().as_str(),
+            "0" | "false" | "off" | "no"
+        ),
     }
 }
 
@@ -189,11 +192,22 @@ impl VirtualSwapchain {
         let capture_vk_format = vk_format_raw_unorm(orig.image_format)?;
 
         let mutable = (orig.flags & vk::VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR) != 0;
-        let image_flags = if mutable { vk::VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT } else { 0 };
-        let view_formats = if mutable { unsafe { extract_format_list(orig.p_next) } } else { Vec::new() };
-        let queue_families: Vec<u32> = if orig.image_sharing_mode == vk::VK_SHARING_MODE_CONCURRENT {
+        let image_flags = if mutable {
+            vk::VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT
+        } else {
+            0
+        };
+        let view_formats = if mutable {
+            unsafe { extract_format_list(orig.p_next) }
+        } else {
+            Vec::new()
+        };
+        let queue_families: Vec<u32> = if orig.image_sharing_mode == vk::VK_SHARING_MODE_CONCURRENT
+        {
             let count = (orig.queue_family_index_count as usize).min(16);
-            (0..count).map(|i| unsafe { *orig.p_queue_family_indices.add(i) }).collect()
+            (0..count)
+                .map(|i| unsafe { *orig.p_queue_family_indices.add(i) })
+                .collect()
         } else {
             Vec::new()
         };
@@ -219,7 +233,12 @@ impl VirtualSwapchain {
         }
         let negotiated_with_caps = force_linear || !can_drm_mod || client.host_caps().is_some();
         let negotiated = if can_drm_mod {
-            negotiate_modifiers(local_mods, client.host_caps(), capture_vk_format, force_linear)
+            negotiate_modifiers(
+                local_mods,
+                client.host_caps(),
+                capture_vk_format,
+                force_linear,
+            )
         } else {
             Vec::new()
         };
@@ -227,13 +246,29 @@ impl VirtualSwapchain {
         // Try negotiated tiled/compressed modifiers first; fall back to linear seamlessly.
         let built = if !negotiated.is_empty() {
             unsafe {
-                Self::create_slot_set(device, funcs, mem_props, &spec, can_drm_mod, use_fence_fd, &negotiated)
+                Self::create_slot_set(
+                    device,
+                    funcs,
+                    mem_props,
+                    &spec,
+                    can_drm_mod,
+                    use_fence_fd,
+                    &negotiated,
+                )
             }
         } else {
             None
         }
         .or_else(|| unsafe {
-            Self::create_slot_set(device, funcs, mem_props, &spec, can_drm_mod, use_fence_fd, &[])
+            Self::create_slot_set(
+                device,
+                funcs,
+                mem_props,
+                &spec,
+                can_drm_mod,
+                use_fence_fd,
+                &[],
+            )
         });
 
         let (slots, export_fds, surface_modifier, surface_plane_count, surface_planes) = built?;
@@ -289,7 +324,13 @@ impl VirtualSwapchain {
         can_drm_mod: bool,
         use_fence_fd: bool,
         negotiated: &[(u64, u32)],
-    ) -> Option<(Vec<VirtualSlot>, Vec<RawFd>, u64, usize, [DmabufPlane; MAX_PLANES])> {
+    ) -> Option<(
+        Vec<VirtualSlot>,
+        Vec<RawFd>,
+        u64,
+        usize,
+        [DmabufPlane; MAX_PLANES],
+    )> {
         let mut slots = Vec::with_capacity(SLOTS);
         let mut export_fds = Vec::with_capacity(SLOTS);
         let mut surface_modifier = DRM_FORMAT_MOD_LINEAR;
@@ -298,7 +339,15 @@ impl VirtualSwapchain {
 
         for _ in 0..SLOTS {
             let Some((slot, fd, drm_mod, plane_count, planes)) = (unsafe {
-                Self::create_slot(device, funcs, mem_props, spec, can_drm_mod, use_fence_fd, negotiated)
+                Self::create_slot(
+                    device,
+                    funcs,
+                    mem_props,
+                    spec,
+                    can_drm_mod,
+                    use_fence_fd,
+                    negotiated,
+                )
             }) else {
                 close_fds(&export_fds);
                 for s in slots {
@@ -327,7 +376,13 @@ impl VirtualSwapchain {
             slots.push(slot);
             export_fds.push(fd);
         }
-        Some((slots, export_fds, surface_modifier, surface_plane_count, surface_planes))
+        Some((
+            slots,
+            export_fds,
+            surface_modifier,
+            surface_plane_count,
+            surface_planes,
+        ))
     }
 
     unsafe fn destroy_slot(device: vk::VkDevice, funcs: &CaptureFuncs, slot: VirtualSlot) {
@@ -357,15 +412,16 @@ impl VirtualSwapchain {
         let mut image: vk::VkImage = 0;
         let mut used_drm_mod = false;
 
-        let format_list_info = (!spec.view_formats.is_empty()).then_some(vk::VkImageFormatListCreateInfo {
-            s_type: vk::VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO,
-            p_next: ptr::null(),
-            view_format_count: spec.view_formats.len() as u32,
-            p_view_formats: spec.view_formats.as_ptr(),
+        let format_list_info =
+            (!spec.view_formats.is_empty()).then_some(vk::VkImageFormatListCreateInfo {
+                s_type: vk::VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO,
+                p_next: ptr::null(),
+                view_format_count: spec.view_formats.len() as u32,
+                p_view_formats: spec.view_formats.as_ptr(),
+            });
+        let format_list_ptr = format_list_info.as_ref().map_or(ptr::null(), |f| {
+            (f as *const vk::VkImageFormatListCreateInfo).cast::<c_void>()
         });
-        let format_list_ptr = format_list_info
-            .as_ref()
-            .map_or(ptr::null(), |f| (f as *const vk::VkImageFormatListCreateInfo).cast::<c_void>());
 
         if can_drm_mod {
             let (mod_ptr, mod_count) = if !mod_candidates.is_empty() {
@@ -503,7 +559,11 @@ impl VirtualSwapchain {
             } else {
                 vk::VK_IMAGE_ASPECT_COLOR_BIT
             };
-            let subres = vk::VkImageSubresource { aspect_mask, mip_level: 0, array_layer: 0 };
+            let subres = vk::VkImageSubresource {
+                aspect_mask,
+                mip_level: 0,
+                array_layer: 0,
+            };
             let mut layout = vk::VkSubresourceLayout::default();
             unsafe { (funcs.get_image_subresource_layout)(device, image, &subres, &mut layout) };
             let offset = u32::try_from(layout.offset).ok();
@@ -600,7 +660,10 @@ impl VirtualSwapchain {
         tiling: u32,
     ) -> vk::VkImageCreateInfo {
         let (q_count, q_ptr) = if spec.sharing_mode == vk::VK_SHARING_MODE_CONCURRENT {
-            (spec.queue_families.len() as u32, spec.queue_families.as_ptr())
+            (
+                spec.queue_families.len() as u32,
+                spec.queue_families.as_ptr(),
+            )
         } else {
             (0, ptr::null())
         };
@@ -610,7 +673,11 @@ impl VirtualSwapchain {
             flags: spec.flags,
             image_type: vk::VK_IMAGE_TYPE_2D,
             format: spec.vk_format,
-            extent: vk::VkExtent3D { width: spec.width, height: spec.height, depth: 1 },
+            extent: vk::VkExtent3D {
+                width: spec.width,
+                height: spec.height,
+                depth: 1,
+            },
             mip_levels: 1,
             array_layers: 1,
             samples: vk::VK_SAMPLE_COUNT_1_BIT,
@@ -668,7 +735,9 @@ impl VirtualSwapchain {
         host_caps: Option<&DmabufHostCaps>,
     ) -> DrainOutcome {
         if self.out_of_date {
-            return DrainOutcome::OutOfDate { force_linear: self.force_linear };
+            return DrainOutcome::OutOfDate {
+                force_linear: self.force_linear,
+            };
         }
         if !self.negotiated_with_caps && host_caps.is_some() {
             self.negotiated_with_caps = true;
@@ -706,7 +775,11 @@ impl VirtualSwapchain {
             unsafe { *p_images.add(i) = self.slots[i].image };
         }
         unsafe { *p_count = to_write as u32 };
-        if to_write < total { vk::VK_INCOMPLETE } else { vk::VK_SUCCESS }
+        if to_write < total {
+            vk::VK_INCOMPLETE
+        } else {
+            vk::VK_SUCCESS
+        }
     }
 
     /// Drains non-blocking host replies (`Release`, `SurfaceReject`, `HostCaps`) and
@@ -780,11 +853,13 @@ impl VirtualSwapchain {
             return None;
         }
         let start = self.next_acquire_idx % num_slots;
-        let idx = (0..num_slots).map(|off| (start + off) % num_slots).find(|&i| {
-            !self.slots[i].acquired
-                && !self.slots[i].host_busy
-                && self.is_slot_gpu_ready(device, funcs, i)
-        })?;
+        let idx = (0..num_slots)
+            .map(|off| (start + off) % num_slots)
+            .find(|&i| {
+                !self.slots[i].acquired
+                    && !self.slots[i].host_busy
+                    && self.is_slot_gpu_ready(device, funcs, i)
+            })?;
         self.slots[idx].acquired = true;
         self.next_acquire_idx = (idx + 1) % num_slots;
         Some(idx)
@@ -795,7 +870,8 @@ impl VirtualSwapchain {
     pub(crate) fn collect_wait_fds(&self) -> Vec<RawFd> {
         let mut out = Vec::with_capacity(self.slots.len());
         for slot in &self.slots {
-            if !slot.acquired && !slot.host_busy
+            if !slot.acquired
+                && !slot.host_busy
                 && let SlotSync::SyncFd(fd) = slot.sync
                 && fd >= 0
             {
@@ -918,7 +994,11 @@ impl VirtualSwapchain {
             has_sync_fd,
             seq: self.seq,
         });
-        let fds: &[RawFd] = if has_sync_fd { std::slice::from_ref(&sync_fd) } else { &[] };
+        let fds: &[RawFd] = if has_sync_fd {
+            std::slice::from_ref(&sync_fd)
+        } else {
+            &[]
+        };
         if client.send_msg(&frame_msg, fds).is_ok() {
             slot.host_busy = true;
         }
@@ -1029,7 +1109,11 @@ pub(crate) unsafe fn record_and_submit_present(
         return None;
     }
 
-    let wait_count = if wait_semaphores.is_null() { 0 } else { wait_semaphore_count };
+    let wait_count = if wait_semaphores.is_null() {
+        0
+    } else {
+        wait_semaphore_count
+    };
     let wait_stages_stack = [vk::VK_PIPELINE_STAGE_ALL_COMMANDS_BIT; 8];
     let wait_stages_heap;
     let wait_stages_ptr = if wait_count == 0 {
@@ -1045,12 +1129,20 @@ pub(crate) unsafe fn record_and_submit_present(
         s_type: vk::VK_STRUCTURE_TYPE_SUBMIT_INFO,
         p_next: ptr::null(),
         wait_semaphore_count: wait_count,
-        p_wait_semaphores: if wait_count > 0 { wait_semaphores } else { ptr::null() },
+        p_wait_semaphores: if wait_count > 0 {
+            wait_semaphores
+        } else {
+            ptr::null()
+        },
         p_wait_dst_stage_mask: wait_stages_ptr,
         command_buffer_count: 1,
         p_command_buffers: &prep.cmd,
         signal_semaphore_count: u32::from(signal_done_sem),
-        p_signal_semaphores: if signal_done_sem { &prep.done_semaphore } else { ptr::null() },
+        p_signal_semaphores: if signal_done_sem {
+            &prep.done_semaphore
+        } else {
+            ptr::null()
+        },
     };
 
     if unsafe { (funcs.queue_submit)(queue, 1, &submit_info, prep.export_fence) } != vk::VK_SUCCESS
@@ -1110,7 +1202,11 @@ mod tests {
         out: *mut vk::VkMemoryRequirements,
     ) {
         unsafe {
-            *out = vk::VkMemoryRequirements { size: 4096, alignment: 64, memory_type_bits: 1 };
+            *out = vk::VkMemoryRequirements {
+                size: 4096,
+                alignment: 64,
+                memory_type_bits: 1,
+            };
         }
     }
     unsafe extern "C" fn mock_get_layout(
@@ -1253,10 +1349,7 @@ mod tests {
     ) -> vk::VkResult {
         vk::VK_SUCCESS
     }
-    unsafe extern "C" fn mock_get_fence_status(
-        _: vk::VkDevice,
-        _: vk::VkFence,
-    ) -> vk::VkResult {
+    unsafe extern "C" fn mock_get_fence_status(_: vk::VkDevice, _: vk::VkFence) -> vk::VkResult {
         vk::VK_SUCCESS
     }
     unsafe extern "C" fn mock_get_fence_fd(
@@ -1331,7 +1424,10 @@ mod tests {
             min_image_count: 3,
             image_format: 44, // B8G8R8A8_UNORM
             image_color_space: 0,
-            image_extent: vk::VkExtent2D { width: 1280, height: 720 },
+            image_extent: vk::VkExtent2D {
+                width: 1280,
+                height: 720,
+            },
             image_array_layers: 1,
             image_usage: vk::VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
             image_sharing_mode: vk::VK_SHARING_MODE_EXCLUSIVE,
@@ -1413,7 +1509,18 @@ mod tests {
         let dev = 0x1000 as vk::VkDevice;
 
         let mut vsc = unsafe {
-            VirtualSwapchain::new(dev, &funcs, &mem_props, &info, 1, false, true, None, false, &mut client)
+            VirtualSwapchain::new(
+                dev,
+                &funcs,
+                &mem_props,
+                &info,
+                1,
+                false,
+                true,
+                None,
+                false,
+                &mut client,
+            )
         }
         .expect("virtual swapchain created");
 
@@ -1425,7 +1532,10 @@ mod tests {
 
         // Query count.
         let mut count = 0u32;
-        assert_eq!(unsafe { vsc.get_swapchain_images(&mut count, ptr::null_mut()) }, vk::VK_SUCCESS);
+        assert_eq!(
+            unsafe { vsc.get_swapchain_images(&mut count, ptr::null_mut()) },
+            vk::VK_SUCCESS
+        );
         assert_eq!(count as usize, SLOTS);
 
         // Partial buffer returns VK_INCOMPLETE and writes only capacity items.
@@ -1466,7 +1576,18 @@ mod tests {
         let queue = 0x2000 as vk::VkQueue;
 
         let mut vsc = unsafe {
-            VirtualSwapchain::new(dev, &funcs, &mem_props, &info, 7, false, true, None, false, &mut client)
+            VirtualSwapchain::new(
+                dev,
+                &funcs,
+                &mem_props,
+                &info,
+                7,
+                false,
+                true,
+                None,
+                false,
+                &mut client,
+            )
         }
         .expect("virtual swapchain created");
 
@@ -1490,22 +1611,31 @@ mod tests {
 
         // Verify zero-copy present: NO vkCmdCopyImage, exactly SLOTS barriers & submits.
         assert_eq!(COPY_CALLS.load(Ordering::Relaxed), copy_before);
-        assert_eq!(BARRIER_CALLS.load(Ordering::Relaxed) - barrier_before, SLOTS);
+        assert_eq!(
+            BARRIER_CALLS.load(Ordering::Relaxed) - barrier_before,
+            SLOTS
+        );
         assert_eq!(SUBMIT_CALLS.load(Ordering::Relaxed) - submit_before, SLOTS);
 
         // All slots are now host_busy -> acquire returns None.
         assert!(vsc.try_acquire_slot(dev, &funcs).is_none());
 
         // Host sends Release for slot 1 -> slot 1 becomes acquirable immediately.
-        let rel = DmabufMsg::Release(DmabufRelease { generation: 7, slot: 1 }).encode();
+        let rel = DmabufMsg::Release(DmabufRelease {
+            generation: 7,
+            slot: 1,
+        })
+        .encode();
         send_msg_with_fds(host_stream.as_raw_fd(), &rel, &[]).expect("send release");
         assert_eq!(vsc.drain_messages(None, &mut client), DrainOutcome::Ok);
         assert_eq!(vsc.try_acquire_slot(dev, &funcs), Some(1));
 
         // Host sends SurfaceReject(force_linear: true) -> OutOfDate { force_linear: true }.
-        let rej =
-            DmabufMsg::SurfaceReject(DmabufSurfaceReject { generation: 7, force_linear: true })
-                .encode();
+        let rej = DmabufMsg::SurfaceReject(DmabufSurfaceReject {
+            generation: 7,
+            force_linear: true,
+        })
+        .encode();
         send_msg_with_fds(host_stream.as_raw_fd(), &rej, &[]).expect("send reject");
         assert_eq!(
             vsc.drain_messages(None, &mut client),
@@ -1538,7 +1668,10 @@ mod tests {
         let local = LocalModifierSupport {
             device_uuid: [0x11; 16],
             driver_uuid: [0x22; 16],
-            formats: vec![(44, vec![(DRM_FORMAT_MOD_LINEAR, 1), (0x0200_0000_0000_0001, 1)])],
+            formats: vec![(
+                44,
+                vec![(DRM_FORMAT_MOD_LINEAR, 1), (0x0200_0000_0000_0001, 1)],
+            )],
         };
 
         let mut vsc = unsafe {
@@ -1567,9 +1700,16 @@ mod tests {
                 modifiers: vec![0x0200_0000_0000_0001, DRM_FORMAT_MOD_LINEAR],
             }],
         };
-        send_msg_with_fds(host_stream.as_raw_fd(), &DmabufMsg::HostCaps(caps).encode(), &[])
-            .expect("send host caps");
-        assert_eq!(vsc.drain_messages(Some(&local), &mut client), DrainOutcome::Ok);
+        send_msg_with_fds(
+            host_stream.as_raw_fd(),
+            &DmabufMsg::HostCaps(caps).encode(),
+            &[],
+        )
+        .expect("send host caps");
+        assert_eq!(
+            vsc.drain_messages(Some(&local), &mut client),
+            DrainOutcome::Ok
+        );
         assert!(vsc.is_suboptimal());
 
         unsafe { vsc.destroy(dev, &funcs) };
@@ -1593,7 +1733,10 @@ mod tests {
             barriers: *const vk::VkImageMemoryBarrier,
         ) {
             if count > 0 && !barriers.is_null() {
-                LAST_SRC_QF.store(unsafe { (*barriers).src_queue_family_index }, Ordering::SeqCst);
+                LAST_SRC_QF.store(
+                    unsafe { (*barriers).src_queue_family_index },
+                    Ordering::SeqCst,
+                );
             }
         }
 
@@ -1613,7 +1756,18 @@ mod tests {
         info.p_queue_family_indices = qf.as_ptr();
 
         let mut vsc = unsafe {
-            VirtualSwapchain::new(dev, &funcs, &mem_props, &info, 11, false, true, None, false, &mut client)
+            VirtualSwapchain::new(
+                dev,
+                &funcs,
+                &mem_props,
+                &info,
+                11,
+                false,
+                true,
+                None,
+                false,
+                &mut client,
+            )
         }
         .expect("concurrent virtual swapchain created");
 
@@ -1624,7 +1778,10 @@ mod tests {
             unsafe { record_and_submit_present(dev, queue, &funcs, &prep, ptr::null(), 0, false) }
                 .is_some()
         );
-        assert_eq!(LAST_SRC_QF.load(Ordering::SeqCst), vk::VK_QUEUE_FAMILY_IGNORED);
+        assert_eq!(
+            LAST_SRC_QF.load(Ordering::SeqCst),
+            vk::VK_QUEUE_FAMILY_IGNORED
+        );
 
         unsafe { vsc.destroy(dev, &funcs) };
     }
@@ -1640,17 +1797,32 @@ mod tests {
         let dev = 0x1000 as vk::VkDevice;
 
         let mut vsc = unsafe {
-            VirtualSwapchain::new(dev, &funcs, &mem_props, &info, 12, false, true, None, false, &mut client)
+            VirtualSwapchain::new(
+                dev,
+                &funcs,
+                &mem_props,
+                &info,
+                12,
+                false,
+                true,
+                None,
+                false,
+                &mut client,
+            )
         }
         .expect("virtual swapchain created");
 
-        let rej =
-            DmabufMsg::SurfaceReject(DmabufSurfaceReject { generation: 12, force_linear: false })
-                .encode();
+        let rej = DmabufMsg::SurfaceReject(DmabufSurfaceReject {
+            generation: 12,
+            force_linear: false,
+        })
+        .encode();
         send_msg_with_fds(host_stream.as_raw_fd(), &rej, &[]).expect("send reject");
         assert_eq!(
             vsc.drain_messages(None, &mut client),
-            DrainOutcome::OutOfDate { force_linear: false }
+            DrainOutcome::OutOfDate {
+                force_linear: false
+            }
         );
         assert!(!vsc.force_linear());
 

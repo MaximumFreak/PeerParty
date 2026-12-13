@@ -33,7 +33,11 @@ pub const BTN_EXTRA: u32 = 0x114;
 /// Computes the native physical Vulkan swapchain extent for a Wayland surface of logical
 /// size `(logical_w, logical_h)` under `wp_fractional_scale_v1` scale `scale_120 / 120.0`,
 /// using the protocol's halfway-away-from-zero rounding rule.
-pub fn physical_extent_for_fractional_scale(logical_w: u32, logical_h: u32, scale_120: u32) -> (u32, u32) {
+pub fn physical_extent_for_fractional_scale(
+    logical_w: u32,
+    logical_h: u32,
+    scale_120: u32,
+) -> (u32, u32) {
     let s = u64::from(scale_120.clamp(60, 480));
     let pw = ((u64::from(logical_w.max(1)) * s + 60) / 120).max(1) as u32;
     let ph = ((u64::from(logical_h.max(1)) * s + 60) / 120).max(1) as u32;
@@ -72,7 +76,11 @@ pub fn fullscreen_physical_extent(
 /// `1920x1080` (aspect-preserving, even pixels). KWin's hardware DRM plane scaler upscales
 /// 1080p -> 4K at 0% GPU shader cost, slashing compositor swapchain VRAM and CAS fragment
 /// shading by 4x without triggering TV mode switches. Returns `(swap_extent, capped)`.
-pub fn handheld_swapchain_extent(phys: (u32, u32), has_viewport: bool, low_power: bool) -> ((u32, u32), bool) {
+pub fn handheld_swapchain_extent(
+    phys: (u32, u32),
+    has_viewport: bool,
+    low_power: bool,
+) -> ((u32, u32), bool) {
     if !low_power || !has_viewport || phys.0 == 0 || phys.1 == 0 {
         return (phys, false);
     }
@@ -81,20 +89,32 @@ pub fn handheld_swapchain_extent(phys: (u32, u32), has_viewport: bool, low_power
     if u64::from(phys.0) * u64::from(phys.1) <= u64::from(MAX_W) * u64::from(MAX_H) {
         return (phys, false);
     }
-    let scale = (f64::from(MAX_W) / f64::from(phys.0)).min(f64::from(MAX_H) / f64::from(phys.1)).min(1.0);
-    let w = (((f64::from(phys.0) * scale).round() as u32) & !1).max(2).min(phys.0);
-    let h = (((f64::from(phys.1) * scale).round() as u32) & !1).max(2).min(phys.1);
+    let scale = (f64::from(MAX_W) / f64::from(phys.0))
+        .min(f64::from(MAX_H) / f64::from(phys.1))
+        .min(1.0);
+    let w = (((f64::from(phys.0) * scale).round() as u32) & !1)
+        .max(2)
+        .min(phys.0);
+    let h = (((f64::from(phys.1) * scale).round() as u32) & !1)
+        .max(2)
+        .min(phys.1);
     ((w, h), (w, h) != phys)
 }
 
 /// Effective scale numerator (in 120ths) mapping Wayland surface-local logical coordinates
 /// into actual swapchain pixels. Matches `fallback_scale_120` normally, and automatically
 /// reflects a `wp_viewporter`-capped 1080p swapchain on a 4K output (`1.0x` = 120/120).
-pub fn swapchain_scale_120(swap_size: (u32, u32), logical_size: (u32, u32), fallback_scale_120: u32) -> u32 {
+pub fn swapchain_scale_120(
+    swap_size: (u32, u32),
+    logical_size: (u32, u32),
+    fallback_scale_120: u32,
+) -> u32 {
     if swap_size.0 == 0 || logical_size.0 == 0 {
         return fallback_scale_120.clamp(60, 480);
     }
-    ((f64::from(swap_size.0) / f64::from(logical_size.0)) * 120.0).round().clamp(60.0, 480.0) as u32
+    ((f64::from(swap_size.0) / f64::from(logical_size.0)) * 120.0)
+        .round()
+        .clamp(60.0, 480.0) as u32
 }
 
 /// Present-mode bucket for detecting when a `sync_interval` change requires recreating the
@@ -111,14 +131,21 @@ pub fn wayland_focus_mask_update(mask: u64, monitor: usize, entered: bool) -> u6
 
 /// Pure decision predicate for whether PeerParty remains logically foreground when all
 /// native Wayland surfaces report `wl_keyboard::Leave` (`focus_mask == 0`).
-pub fn wayland_effective_focus(focus_mask: u64, xwayland_session_focused: bool, couch_fullscreen: bool) -> bool {
+pub fn wayland_effective_focus(
+    focus_mask: u64,
+    xwayland_session_focused: bool,
+    couch_fullscreen: bool,
+) -> bool {
     focus_mask != 0 || xwayland_session_focused || couch_fullscreen
 }
 
 /// Converts Wayland surface-local logical pointer coordinates to physical swapchain pixels.
 pub fn logical_to_physical_pos(surface_x: f64, surface_y: f64, scale_120: u32) -> (i32, i32) {
     let scale = f64::from(scale_120.clamp(60, 480)) / 120.0;
-    ((surface_x * scale).round() as i32, (surface_y * scale).round() as i32)
+    (
+        (surface_x * scale).round() as i32,
+        (surface_y * scale).round() as i32,
+    )
 }
 
 /// Converts physical swapchain client coordinates back to Wayland surface-local logical
@@ -169,14 +196,22 @@ pub fn select_target_output_index(
         return None;
     }
     if let Some(name) = target_name.filter(|s| !s.is_empty())
-        && let Some(idx) = outputs.iter().position(|(n, _, _, _, _)| n.eq_ignore_ascii_case(name))
+        && let Some(idx) = outputs
+            .iter()
+            .position(|(n, _, _, _, _)| n.eq_ignore_ascii_case(name))
     {
         return Some(idx);
     }
-    if let Some(idx) = outputs.iter().position(|(_, x, y, _, _)| *x == target_bounds.x && *y == target_bounds.y) {
+    if let Some(idx) = outputs
+        .iter()
+        .position(|(_, x, y, _, _)| *x == target_bounds.x && *y == target_bounds.y)
+    {
         return Some(idx);
     }
-    if let Some(idx) = outputs.iter().position(|(_, _, _, w, h)| *w == target_bounds.width && *h == target_bounds.height) {
+    if let Some(idx) = outputs
+        .iter()
+        .position(|(_, _, _, w, h)| *w == target_bounds.width && *h == target_bounds.height)
+    {
         return Some(idx);
     }
     Some(fallback_idx.min(outputs.len() - 1))
@@ -195,31 +230,40 @@ mod imp {
     use std::time::{Duration, Instant};
 
     use peerparty_protocol::input_shm::MOUSE_LEFT;
-    use wayland_client::protocol::{wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_registry, wl_seat, wl_surface};
+    use wayland_client::protocol::{
+        wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_registry, wl_seat, wl_surface,
+    };
     use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum, delegate_noop};
-    use wayland_protocols::wp::cursor_shape::v1::client::{wp_cursor_shape_device_v1, wp_cursor_shape_manager_v1};
-    use wayland_protocols::wp::fractional_scale::v1::client::{wp_fractional_scale_manager_v1, wp_fractional_scale_v1};
+    use wayland_protocols::wp::cursor_shape::v1::client::{
+        wp_cursor_shape_device_v1, wp_cursor_shape_manager_v1,
+    };
+    use wayland_protocols::wp::fractional_scale::v1::client::{
+        wp_fractional_scale_manager_v1, wp_fractional_scale_v1,
+    };
     use wayland_protocols::wp::pointer_warp::v1::client::wp_pointer_warp_v1;
-    use wayland_protocols::wp::relative_pointer::zv1::client::{zwp_relative_pointer_manager_v1, zwp_relative_pointer_v1};
+    use wayland_protocols::wp::relative_pointer::zv1::client::{
+        zwp_relative_pointer_manager_v1, zwp_relative_pointer_v1,
+    };
     use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
     use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
     use wayland_protocols::xdg::xdg_output::zv1::client::{zxdg_output_manager_v1, zxdg_output_v1};
 
     use super::{
-        fullscreen_physical_extent, handheld_swapchain_extent, logical_to_physical_pos, physical_extent_for_fractional_scale, physical_to_logical_pos,
-        select_target_output_index, swapchain_scale_120, wayland_axis_to_wheel, wayland_button_to_mouse, wayland_sync_bucket,
+        fullscreen_physical_extent, handheld_swapchain_extent, logical_to_physical_pos,
+        physical_extent_for_fractional_scale, physical_to_logical_pos, select_target_output_index,
+        swapchain_scale_120, wayland_axis_to_wheel, wayland_button_to_mouse, wayland_sync_bucket,
     };
-    use peerparty_launcher_rt::linux_display::wayland_outputs::WaylandOutputInfo;
-    use peerparty_launcher_rt::linux_display::{scale_to_dpi, wayland_fractional_scale};
-    use peerparty_launcher_rt::display::MonitorBounds;
     use crate::linux_present;
-    use peerparty_launcher_gfx::vkblit::{Blitter, vkfn};
     use crate::x11::{
         ForwardedInput, Shared, SwapFns, WaylandWindowGuard, apply_pending_bounds_update,
         demote_xwayland_game_windows, drop_swap, lock, make_swap_for, minimize_steam_windows,
         present_mode_name, push_forwarded, set_wayland_focus, should_hide_x11_cursor,
         sync_swap_extent, wayland_any_focused,
     };
+    use peerparty_launcher_gfx::vkblit::{Blitter, vkfn};
+    use peerparty_launcher_rt::display::MonitorBounds;
+    use peerparty_launcher_rt::linux_display::wayland_outputs::WaylandOutputInfo;
+    use peerparty_launcher_rt::linux_display::{scale_to_dpi, wayland_fractional_scale};
 
     #[repr(C)]
     #[allow(dead_code)]
@@ -281,10 +325,21 @@ mod imp {
         }
 
         fn resolve_swapchain_extent(&self) -> ((u32, u32), (u32, u32), (u32, u32), bool, bool) {
-            let raw = physical_extent_for_fractional_scale(self.logical_size.0, self.logical_size.1, self.scale_120);
+            let raw = physical_extent_for_fractional_scale(
+                self.logical_size.0,
+                self.logical_size.1,
+                self.scale_120,
+            );
             let (out_phys, out_log) = self.target_output_modes();
-            let (phys, snapped) = fullscreen_physical_extent(self.logical_size.0, self.logical_size.1, self.scale_120, out_phys, out_log);
-            let (swap_ext, capped) = handheld_swapchain_extent(phys, self.has_viewport, self.low_power);
+            let (phys, snapped) = fullscreen_physical_extent(
+                self.logical_size.0,
+                self.logical_size.1,
+                self.scale_120,
+                out_phys,
+                out_log,
+            );
+            let (swap_ext, capped) =
+                handheld_swapchain_extent(phys, self.has_viewport, self.low_power);
             (swap_ext, phys, raw, snapped, capped)
         }
 
@@ -331,25 +386,64 @@ mod imp {
             _: &Connection,
             qh: &QueueHandle<Self>,
         ) {
-            if let wl_registry::Event::Global { name, interface, version } = event {
+            if let wl_registry::Event::Global {
+                name,
+                interface,
+                version,
+            } = event
+            {
                 match interface.as_str() {
                     "wl_compositor" if state.compositor.is_none() => {
-                        state.compositor = Some(registry.bind::<wl_compositor::WlCompositor, _, _>(name, version.min(4), qh, ()));
+                        state.compositor =
+                            Some(registry.bind::<wl_compositor::WlCompositor, _, _>(
+                                name,
+                                version.min(4),
+                                qh,
+                                (),
+                            ));
                     }
                     "xdg_wm_base" if state.wm_base.is_none() => {
-                        state.wm_base = Some(registry.bind::<xdg_wm_base::XdgWmBase, _, _>(name, version.min(2), qh, ()));
+                        state.wm_base = Some(registry.bind::<xdg_wm_base::XdgWmBase, _, _>(
+                            name,
+                            version.min(2),
+                            qh,
+                            (),
+                        ));
                     }
                     "wl_seat" if state.seat.is_none() => {
-                        state.seat = Some(registry.bind::<wl_seat::WlSeat, _, _>(name, version.min(7), qh, ()));
+                        state.seat = Some(registry.bind::<wl_seat::WlSeat, _, _>(
+                            name,
+                            version.min(7),
+                            qh,
+                            (),
+                        ));
                     }
                     "wl_output" => {
                         let idx = state.outputs.len();
-                        let out = registry.bind::<wl_output::WlOutput, _, _>(name, version.min(4), qh, idx);
-                        let xdg = state.xdg_output_mgr.as_ref().map(|m| m.get_xdg_output(&out, qh, idx));
-                        state.outputs.push(WaylandOutputInfo { wl: Some(out), xdg, ..Default::default() });
+                        let out = registry.bind::<wl_output::WlOutput, _, _>(
+                            name,
+                            version.min(4),
+                            qh,
+                            idx,
+                        );
+                        let xdg = state
+                            .xdg_output_mgr
+                            .as_ref()
+                            .map(|m| m.get_xdg_output(&out, qh, idx));
+                        state.outputs.push(WaylandOutputInfo {
+                            wl: Some(out),
+                            xdg,
+                            ..Default::default()
+                        });
                     }
                     "zxdg_output_manager_v1" if state.xdg_output_mgr.is_none() => {
-                        let mgr = registry.bind::<zxdg_output_manager_v1::ZxdgOutputManagerV1, _, _>(name, version.min(3), qh, ());
+                        let mgr = registry
+                            .bind::<zxdg_output_manager_v1::ZxdgOutputManagerV1, _, _>(
+                                name,
+                                version.min(3),
+                                qh,
+                                (),
+                            );
                         for (idx, o) in state.outputs.iter_mut().enumerate() {
                             if o.xdg.is_none()
                                 && let Some(wl) = &o.wl
@@ -363,7 +457,9 @@ mod imp {
                         state.frac_scale_mgr = Some(registry.bind::<wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1, _, _>(name, 1, qh, ()));
                     }
                     "wp_viewporter" if state.viewporter.is_none() => {
-                        state.viewporter = Some(registry.bind::<wp_viewporter::WpViewporter, _, _>(name, 1, qh, ()));
+                        state.viewporter = Some(
+                            registry.bind::<wp_viewporter::WpViewporter, _, _>(name, 1, qh, ()),
+                        );
                     }
                     "zwp_relative_pointer_manager_v1" if state.rel_ptr_mgr.is_none() => {
                         let mgr = registry.bind::<zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1, _, _>(name, 1, qh, ());
@@ -375,10 +471,22 @@ mod imp {
                         state.rel_ptr_mgr = Some(mgr);
                     }
                     "wp_pointer_warp_v1" if state.ptr_warp.is_none() => {
-                        state.ptr_warp = Some(registry.bind::<wp_pointer_warp_v1::WpPointerWarpV1, _, _>(name, 1, qh, ()));
+                        state.ptr_warp =
+                            Some(registry.bind::<wp_pointer_warp_v1::WpPointerWarpV1, _, _>(
+                                name,
+                                1,
+                                qh,
+                                (),
+                            ));
                     }
                     "wp_cursor_shape_manager_v1" if state.cursor_shape_mgr.is_none() => {
-                        let mgr = registry.bind::<wp_cursor_shape_manager_v1::WpCursorShapeManagerV1, _, _>(name, 1, qh, ());
+                        let mgr = registry
+                            .bind::<wp_cursor_shape_manager_v1::WpCursorShapeManagerV1, _, _>(
+                                name,
+                                1,
+                                qh,
+                                (),
+                            );
                         if let Some(ptr) = &state.pointer
                             && state.cursor_shape_dev.is_none()
                         {
@@ -483,7 +591,10 @@ mod imp {
                     }
                 }
                 xdg_toplevel::Event::Close => {
-                    peerparty_launcher_rt::logging::shell_note(&format!("wayland: mon {} xdg_toplevel Close received", state.monitor));
+                    peerparty_launcher_rt::logging::shell_note(&format!(
+                        "wayland: mon {} xdg_toplevel Close received",
+                        state.monitor
+                    ));
                     state.shared.close.store(true, Ordering::Release);
                 }
                 _ => {}
@@ -507,7 +618,10 @@ mod imp {
                     state.scale_changed = true;
                     let (next_swap, _, _, _, _) = state.resolve_swapchain_extent();
                     let eff_s120 = swapchain_scale_120(next_swap, state.logical_size, s120);
-                    state.shared.live_scale_120.store(eff_s120, Ordering::Release);
+                    state
+                        .shared
+                        .live_scale_120
+                        .store(eff_s120, Ordering::Release);
                     let dpi = scale_to_dpi(eff_s120 as f32 / 120.0);
                     let mut bnd = lock(&state.shared.bounds);
                     if bnd.dpi != dpi {
@@ -528,7 +642,10 @@ mod imp {
             _: &Connection,
             qh: &QueueHandle<Self>,
         ) {
-            if let wl_seat::Event::Capabilities { capabilities: WEnum::Value(caps) } = event {
+            if let wl_seat::Event::Capabilities {
+                capabilities: WEnum::Value(caps),
+            } = event
+            {
                 if caps.contains(wl_seat::Capability::Keyboard) {
                     if state.keyboard.is_none() {
                         state.keyboard = Some(seat.get_keyboard(qh, ()));
@@ -607,10 +724,17 @@ mod imp {
                         WEnum::Value(wl_keyboard::KeyState::Released) => false,
                         _ => return,
                     };
-                    if let Some(vk) = peerparty_launcher_input::input_hub::linux_raw::evdev_key_to_vk(key as u16) {
-                        let captured = crate::unix::input::push_key_on(state.monitor, u32::from(vk), down);
+                    if let Some(vk) =
+                        peerparty_launcher_input::input_hub::linux_raw::evdev_key_to_vk(key as u16)
+                    {
+                        let captured =
+                            crate::unix::input::push_key_on(state.monitor, u32::from(vk), down);
                         if !captured {
-                            push_forwarded(ForwardedInput::Key { monitor: state.monitor, vk, down });
+                            push_forwarded(ForwardedInput::Key {
+                                monitor: state.monitor,
+                                vk,
+                                down,
+                            });
                         }
                     }
                 }
@@ -629,13 +753,22 @@ mod imp {
             _: &QueueHandle<Self>,
         ) {
             match event {
-                wl_pointer::Event::Enter { serial, surface_x, surface_y, .. } => {
+                wl_pointer::Event::Enter {
+                    serial,
+                    surface_x,
+                    surface_y,
+                    ..
+                } => {
                     state.pointer_enter_serial = Some(serial);
-                    let (cx, cy) = logical_to_physical_pos(surface_x, surface_y, state.effective_scale_120());
+                    let (cx, cy) =
+                        logical_to_physical_pos(surface_x, surface_y, state.effective_scale_120());
                     state.pointer_pos_phys = (cx, cy);
                     state.last_ptr_phys = Some((cx, cy));
                     let bnd = *lock(&state.shared.bounds);
-                    crate::unix::input::record_cursor_pos(bnd.x.saturating_add(cx), bnd.y.saturating_add(cy));
+                    crate::unix::input::record_cursor_pos(
+                        bnd.x.saturating_add(cx),
+                        bnd.y.saturating_add(cy),
+                    );
                     if state.cur_cursor_hidden {
                         ptr.set_cursor(serial, None, 0, 0);
                     } else if let Some(dev) = &state.cursor_shape_dev {
@@ -646,9 +779,14 @@ mod imp {
                     state.pointer_enter_serial = None;
                     state.last_ptr_phys = None;
                 }
-                wl_pointer::Event::Motion { surface_x, surface_y, .. } => {
+                wl_pointer::Event::Motion {
+                    surface_x,
+                    surface_y,
+                    ..
+                } => {
                     state.last_mouse_at = Instant::now();
-                    let (cx, cy) = logical_to_physical_pos(surface_x, surface_y, state.effective_scale_120());
+                    let (cx, cy) =
+                        logical_to_physical_pos(surface_x, surface_y, state.effective_scale_120());
                     state.pointer_pos_phys = (cx, cy);
                     let (dx, dy) = match state.last_ptr_phys.replace((cx, cy)) {
                         Some((px, py)) => (cx.saturating_sub(px), cy.saturating_sub(py)),
@@ -660,12 +798,26 @@ mod imp {
                     if crate::unix::input::is_captured_on(state.monitor) {
                         crate::unix::input::push_pos(abs_x, abs_y);
                     } else if state.rel_pointer.is_none() {
-                        push_forwarded(ForwardedInput::MouseMove { monitor: state.monitor, cx, cy, dx, dy });
+                        push_forwarded(ForwardedInput::MouseMove {
+                            monitor: state.monitor,
+                            cx,
+                            cy,
+                            dx,
+                            dy,
+                        });
                     } else {
-                        push_forwarded(ForwardedInput::MouseMove { monitor: state.monitor, cx, cy, dx: 0, dy: 0 });
+                        push_forwarded(ForwardedInput::MouseMove {
+                            monitor: state.monitor,
+                            cx,
+                            cy,
+                            dx: 0,
+                            dy: 0,
+                        });
                     }
                 }
-                wl_pointer::Event::Button { button, state: bs, .. } => {
+                wl_pointer::Event::Button {
+                    button, state: bs, ..
+                } => {
                     let down = match bs {
                         WEnum::Value(wl_pointer::ButtonState::Pressed) => true,
                         WEnum::Value(wl_pointer::ButtonState::Released) => false,
@@ -674,7 +826,9 @@ mod imp {
                     if down {
                         state.last_mouse_at = Instant::now();
                     }
-                    let Some((bit, shell_btn)) = wayland_button_to_mouse(button) else { return };
+                    let Some((bit, shell_btn)) = wayland_button_to_mouse(button) else {
+                        return;
+                    };
                     let (cx, cy) = state.pointer_pos_phys;
                     let bnd = *lock(&state.shared.bounds);
                     let (abs_x, abs_y) = (bnd.x.saturating_add(cx), bnd.y.saturating_add(cy));
@@ -689,7 +843,13 @@ mod imp {
                         if down && bit == MOUSE_LEFT {
                             *lock(&state.shared.click) = Some((cx, cy));
                         }
-                        push_forwarded(ForwardedInput::MouseButton { monitor: state.monitor, cx, cy, bit, down });
+                        push_forwarded(ForwardedInput::MouseButton {
+                            monitor: state.monitor,
+                            cx,
+                            cy,
+                            bit,
+                            down,
+                        });
                     }
                 }
                 wl_pointer::Event::Axis { axis, value, .. } => {
@@ -704,7 +864,12 @@ mod imp {
                         crate::unix::input::push_wheel(steps);
                     } else {
                         let (cx, cy) = state.pointer_pos_phys;
-                        push_forwarded(ForwardedInput::MouseWheel { monitor: state.monitor, cx, cy, delta });
+                        push_forwarded(ForwardedInput::MouseWheel {
+                            monitor: state.monitor,
+                            cx,
+                            cy,
+                            delta,
+                        });
                     }
                 }
                 _ => {}
@@ -721,9 +886,16 @@ mod imp {
             _: &Connection,
             _: &QueueHandle<Self>,
         ) {
-            if let zwp_relative_pointer_v1::Event::RelativeMotion { dx_unaccel, dy_unaccel, .. } = event {
+            if let zwp_relative_pointer_v1::Event::RelativeMotion {
+                dx_unaccel,
+                dy_unaccel,
+                ..
+            } = event
+            {
                 state.last_mouse_at = Instant::now();
-                if crate::unix::input::is_captured_on(state.monitor) || state.pointer_enter_serial.is_none() {
+                if crate::unix::input::is_captured_on(state.monitor)
+                    || state.pointer_enter_serial.is_none()
+                {
                     return;
                 }
                 state.rel_rem_x += dx_unaccel;
@@ -734,7 +906,13 @@ mod imp {
                 state.rel_rem_y -= f64::from(dy);
                 if dx != 0 || dy != 0 {
                     let (cx, cy) = state.pointer_pos_phys;
-                    push_forwarded(ForwardedInput::MouseMove { monitor: state.monitor, cx, cy, dx, dy });
+                    push_forwarded(ForwardedInput::MouseMove {
+                        monitor: state.monitor,
+                        cx,
+                        cy,
+                        dx,
+                        dy,
+                    });
                 }
             }
         }
@@ -750,8 +928,16 @@ mod imp {
         };
         let wl_fd = guard.connection_fd().as_raw_fd();
         let mut pfds = [
-            libc::pollfd { fd: wl_fd, events: libc::POLLIN, revents: 0 },
-            libc::pollfd { fd: -1, events: libc::POLLIN, revents: 0 },
+            libc::pollfd {
+                fd: wl_fd,
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: -1,
+                events: libc::POLLIN,
+                revents: 0,
+            },
         ];
         let mut nfds = 1usize;
         if let Some(w) = &shared.wake {
@@ -807,7 +993,9 @@ mod imp {
         let mut queue = conn.new_event_queue::<WlState>();
         let qh = queue.handle();
         let _reg = conn.display().get_registry(&qh, ());
-        let init_scale_120 = ((target_bounds.dpi.max(72) as f32 / 96.0) * 120.0).round().clamp(60.0, 480.0) as u32;
+        let init_scale_120 = ((target_bounds.dpi.max(72) as f32 / 96.0) * 120.0)
+            .round()
+            .clamp(60.0, 480.0) as u32;
         let mut state = WlState {
             monitor,
             shared: shared.clone(),
@@ -847,13 +1035,20 @@ mod imp {
             let _ = ready.send(false);
             return;
         }
-        let (Some(compositor), Some(wm_base)) = (state.compositor.clone(), state.wm_base.clone()) else {
+        let (Some(compositor), Some(wm_base)) = (state.compositor.clone(), state.wm_base.clone())
+        else {
             let _ = ready.send(false);
             return;
         };
         let surface = compositor.create_surface(&qh, ());
-        let frac_scale = state.frac_scale_mgr.as_ref().map(|m| m.get_fractional_scale(&surface, &qh, ()));
-        let viewport = state.viewporter.as_ref().map(|v| v.get_viewport(&surface, &qh, ()));
+        let frac_scale = state
+            .frac_scale_mgr
+            .as_ref()
+            .map(|m| m.get_fractional_scale(&surface, &qh, ()));
+        let viewport = state
+            .viewporter
+            .as_ref()
+            .map(|v| v.get_viewport(&surface, &qh, ()));
         state.has_viewport = viewport.is_some();
         let xdg_surf = wm_base.get_xdg_surface(&surface, &qh, ());
         let toplevel = xdg_surf.get_toplevel(&qh, ());
@@ -865,17 +1060,29 @@ mod imp {
             .iter()
             .map(|o| {
                 let rot = matches!(o.transform, 1 | 3 | 5 | 7);
-                let (pw, ph) = if rot { (o.phys_h, o.phys_w) } else { (o.phys_w, o.phys_h) };
+                let (pw, ph) = if rot {
+                    (o.phys_h, o.phys_w)
+                } else {
+                    (o.phys_w, o.phys_h)
+                };
                 (o.name.clone(), o.log_x, o.log_y, pw, ph)
             })
             .collect();
-        let target_idx = select_target_output_index(&out_summary, output_name, target_bounds, monitor);
+        let target_idx =
+            select_target_output_index(&out_summary, output_name, target_bounds, monitor);
         state.target_output_idx = target_idx;
         if let Some(o) = target_idx.and_then(|i| state.outputs.get(i)) {
             if o.log_w > 0 && o.log_h > 0 {
                 state.logical_size = (o.log_w as u32, o.log_h as u32);
             }
-            let est_scale = wayland_fractional_scale(o.phys_w, o.phys_h, o.transform, o.log_w, o.log_h, o.int_scale);
+            let est_scale = wayland_fractional_scale(
+                o.phys_w,
+                o.phys_h,
+                o.transform,
+                o.log_w,
+                o.log_h,
+                o.int_scale,
+            );
             state.scale_120 = (est_scale * 120.0).round().clamp(60.0, 480.0) as u32;
             toplevel.set_fullscreen(o.wl.as_ref());
         } else {
@@ -902,7 +1109,9 @@ mod imp {
         let (swap_req, phys_size, raw_phys, snapped, capped) = state.resolve_swapchain_extent();
         state.swap_size = swap_req;
         let eff_scale_120 = state.effective_scale_120();
-        shared.live_scale_120.store(eff_scale_120, Ordering::Release);
+        shared
+            .live_scale_120
+            .store(eff_scale_120, Ordering::Release);
         {
             let mut bnd = lock(&shared.bounds);
             bnd.width = swap_req.0;
@@ -916,13 +1125,21 @@ mod imp {
             return;
         }
 
-        type CreateWayland = unsafe extern "system" fn(usize, *const WaylandSurfaceCreateInfo, usize, *mut u64) -> i32;
+        type CreateWayland = unsafe extern "system" fn(
+            usize,
+            *const WaylandSurfaceCreateInfo,
+            usize,
+            *mut u64,
+        ) -> i32;
         type Support = unsafe extern "system" fn(usize, u32, u64, *mut u32) -> i32;
         let made = Blitter::new(
             &[c"VK_KHR_surface", c"VK_KHR_wayland_surface"],
             &[c"VK_KHR_swapchain"],
             |vk, instance| {
-                let Some(create) = vkfn!(vk.instance_fn(instance, c"vkCreateWaylandSurfaceKHR"), CreateWayland) else {
+                let Some(create) = vkfn!(
+                    vk.instance_fn(instance, c"vkCreateWaylandSurfaceKHR"),
+                    CreateWayland
+                ) else {
                     return 0;
                 };
                 let info = WaylandSurfaceCreateInfo {
@@ -937,7 +1154,10 @@ mod imp {
                 s
             },
             |vk, instance, phys, family, vk_surf| {
-                let Some(support) = vkfn!(vk.instance_fn(instance, c"vkGetPhysicalDeviceSurfaceSupportKHR"), Support) else {
+                let Some(support) = vkfn!(
+                    vk.instance_fn(instance, c"vkGetPhysicalDeviceSurfaceSupportKHR"),
+                    Support
+                ) else {
                     return false;
                 };
                 let mut yes = 0u32;
@@ -950,7 +1170,10 @@ mod imp {
         };
         let Some(f) = SwapFns::load(&b) else {
             type DestroySurface = unsafe extern "system" fn(usize, u64, usize);
-            if let Some(destroy_surface) = vkfn!(b.vk.instance_fn(b.instance, c"vkDestroySurfaceKHR"), DestroySurface) {
+            if let Some(destroy_surface) = vkfn!(
+                b.vk.instance_fn(b.instance, c"vkDestroySurfaceKHR"),
+                DestroySurface
+            ) {
                 unsafe { destroy_surface(b.instance, vk_surface, 0) };
             }
             drop(b);
@@ -966,7 +1189,10 @@ mod imp {
             let _ = ready.send(false);
             return;
         }
-        shared.supports_gpu_egui.store(b.has_gpu_egui() && swap.as_ref().is_some_and(|s| s.can_render_target), Ordering::Release);
+        shared.supports_gpu_egui.store(
+            b.has_gpu_egui() && swap.as_ref().is_some_and(|s| s.can_render_target),
+            Ordering::Release,
+        );
         shared.xid.store(wl_surface_ptr as u64, Ordering::Release);
         let _wl_guard = WaylandWindowGuard::register(monitor);
         let (actual_swap, mode_name, img_count) = if let Some(s) = &swap {
@@ -1010,14 +1236,18 @@ mod imp {
                 w.drain();
             }
             if let Err(e) = queue.dispatch_pending(&mut state) {
-                peerparty_launcher_rt::logging::shell_note(&format!("wayland: mon {monitor} dispatch_pending failed: {e}"));
+                peerparty_launcher_rt::logging::shell_note(&format!(
+                    "wayland: mon {monitor} dispatch_pending failed: {e}"
+                ));
                 shared.close.store(true, Ordering::Release);
                 break;
             }
             if let Some((wx, wy)) = lock(&shared.pending_warp).take() {
                 state.pointer_pos_phys = (wx, wy);
                 state.last_ptr_phys = Some((wx, wy));
-                if let (Some(warp), Some(ptr), Some(serial)) = (&state.ptr_warp, &state.pointer, state.pointer_enter_serial) {
+                if let (Some(warp), Some(ptr), Some(serial)) =
+                    (&state.ptr_warp, &state.pointer, state.pointer_enter_serial)
+                {
                     let (lx, ly) = physical_to_logical_pos(wx, wy, state.effective_scale_120());
                     warp.warp_pointer(&surface, ptr, lx, ly, serial);
                 }
@@ -1041,13 +1271,27 @@ mod imp {
                 if let Some(vp) = &viewport {
                     vp.set_destination(state.logical_size.0 as i32, state.logical_size.1 as i32);
                 }
-                let (next_swap, next_phys, raw_phys, snapped, capped) = state.resolve_swapchain_extent();
+                let (next_swap, next_phys, raw_phys, snapped, capped) =
+                    state.resolve_swapchain_extent();
                 if swap.as_ref().is_none_or(|s| s.size != next_swap) || sync_mode_changed {
                     b.wait();
-                    swap = make_swap_for(&mut b, &f, vk_surface, next_swap, cur_sync, swap.take(), true);
-                    shared.supports_gpu_egui.store(b.has_gpu_egui() && swap.as_ref().is_some_and(|s| s.can_render_target), Ordering::Release);
+                    swap = make_swap_for(
+                        &mut b,
+                        &f,
+                        vk_surface,
+                        next_swap,
+                        cur_sync,
+                        swap.take(),
+                        true,
+                    );
+                    shared.supports_gpu_egui.store(
+                        b.has_gpu_egui() && swap.as_ref().is_some_and(|s| s.can_render_target),
+                        Ordering::Release,
+                    );
                     let new_size = swap.as_ref().map_or(next_swap, |s| s.size);
-                    let mode_name = swap.as_ref().map_or("NONE", |s| present_mode_name(s.present_mode));
+                    let mode_name = swap
+                        .as_ref()
+                        .map_or("NONE", |s| present_mode_name(s.present_mode));
                     let img_count = swap.as_ref().map_or(0, |s| s.images.len());
                     state.swap_size = new_size;
                     let eff_s120 = state.effective_scale_120();
@@ -1108,7 +1352,9 @@ mod imp {
                 &mut swap,
                 |timeout_ms| {
                     if let Err(reason) = poll_wayland(&mut queue, shared, timeout_ms) {
-                        peerparty_launcher_rt::logging::shell_note(&format!("wayland: mon {monitor} {reason}; closing window"));
+                        peerparty_launcher_rt::logging::shell_note(&format!(
+                            "wayland: mon {monitor} {reason}; closing window"
+                        ));
                         shared.close.store(true, Ordering::Release);
                         return false;
                     }
@@ -1116,8 +1362,12 @@ mod imp {
                 },
                 |b, swap| {
                     let (next_swap, _, _, _, _) = state.resolve_swapchain_extent();
-                    *swap = make_swap_for(b, &f, vk_surface, next_swap, cur_sync, swap.take(), true);
-                    shared.supports_gpu_egui.store(b.has_gpu_egui() && swap.as_ref().is_some_and(|s| s.can_render_target), Ordering::Release);
+                    *swap =
+                        make_swap_for(b, &f, vk_surface, next_swap, cur_sync, swap.take(), true);
+                    shared.supports_gpu_egui.store(
+                        b.has_gpu_egui() && swap.as_ref().is_some_and(|s| s.can_render_target),
+                        Ordering::Release,
+                    );
                     swap.as_ref().is_some_and(|ns| {
                         state.swap_size = ns.size;
                         let eff_s120 = state.effective_scale_120();
@@ -1180,23 +1430,41 @@ mod tests {
     #[test]
     fn fractional_scale_extent_and_coordinate_transforms() {
         // 4K TV at 175% (210/120): logical 2194x1234 -> physical 3840x2160.
-        assert_eq!(physical_extent_for_fractional_scale(2194, 1234, 210), (3840, 2160));
+        assert_eq!(
+            physical_extent_for_fractional_scale(2194, 1234, 210),
+            (3840, 2160)
+        );
         // 1440p monitor at 125% (150/120): logical 2048x1152 -> physical 2560x1440.
-        assert_eq!(physical_extent_for_fractional_scale(2048, 1152, 150), (2560, 1440));
+        assert_eq!(
+            physical_extent_for_fractional_scale(2048, 1152, 150),
+            (2560, 1440)
+        );
         // 1080p at 150% (180/120): logical 1280x720 -> physical 1920x1080.
-        assert_eq!(physical_extent_for_fractional_scale(1280, 720, 180), (1920, 1080));
+        assert_eq!(
+            physical_extent_for_fractional_scale(1280, 720, 180),
+            (1920, 1080)
+        );
         // Steam Deck 1280x800 at 100% (120/120).
-        assert_eq!(physical_extent_for_fractional_scale(1280, 800, 120), (1280, 800));
+        assert_eq!(
+            physical_extent_for_fractional_scale(1280, 800, 120),
+            (1280, 800)
+        );
 
         // Fullscreen physical snapping eliminates off-by-1 fractional rounding (1280x801 -> 1280x800).
         // 150% (180/120): logical 853x534 -> raw 1280x801 -> snapped to exact 1280x800.
-        assert_eq!(physical_extent_for_fractional_scale(853, 534, 180), (1280, 801));
+        assert_eq!(
+            physical_extent_for_fractional_scale(853, 534, 180),
+            (1280, 801)
+        );
         assert_eq!(
             fullscreen_physical_extent(853, 534, 180, Some((1280, 800)), Some((853, 534))),
             ((1280, 800), true)
         );
         // 135% (162/120): logical 948x593 -> raw 1280x801 -> snapped to exact 1280x800.
-        assert_eq!(physical_extent_for_fractional_scale(948, 593, 162), (1280, 801));
+        assert_eq!(
+            physical_extent_for_fractional_scale(948, 593, 162),
+            (1280, 801)
+        );
         assert_eq!(
             fullscreen_physical_extent(948, 593, 162, Some((1280, 800)), None),
             ((1280, 800), true)
@@ -1213,12 +1481,30 @@ mod tests {
         );
 
         // Handheld wp_viewporter swapchain cap: 4K -> 1080p on SteamOS, untouched on desktop or <=1080p.
-        assert_eq!(handheld_swapchain_extent((3840, 2160), true, true), ((1920, 1080), true));
-        assert_eq!(handheld_swapchain_extent((2560, 1440), true, true), ((1920, 1080), true));
-        assert_eq!(handheld_swapchain_extent((1920, 1080), true, true), ((1920, 1080), false));
-        assert_eq!(handheld_swapchain_extent((1280, 800), true, true), ((1280, 800), false));
-        assert_eq!(handheld_swapchain_extent((3840, 2160), false, true), ((3840, 2160), false));
-        assert_eq!(handheld_swapchain_extent((3840, 2160), true, false), ((3840, 2160), false));
+        assert_eq!(
+            handheld_swapchain_extent((3840, 2160), true, true),
+            ((1920, 1080), true)
+        );
+        assert_eq!(
+            handheld_swapchain_extent((2560, 1440), true, true),
+            ((1920, 1080), true)
+        );
+        assert_eq!(
+            handheld_swapchain_extent((1920, 1080), true, true),
+            ((1920, 1080), false)
+        );
+        assert_eq!(
+            handheld_swapchain_extent((1280, 800), true, true),
+            ((1280, 800), false)
+        );
+        assert_eq!(
+            handheld_swapchain_extent((3840, 2160), false, true),
+            ((3840, 2160), false)
+        );
+        assert_eq!(
+            handheld_swapchain_extent((3840, 2160), true, false),
+            ((3840, 2160), false)
+        );
         assert_eq!(swapchain_scale_120((1920, 1080), (1920, 1080), 240), 120);
         assert_eq!(swapchain_scale_120((1280, 800), (948, 593), 162), 162);
 
@@ -1244,9 +1530,18 @@ mod tests {
         assert!((lx - 100.0).abs() < 1e-6 && (ly - 200.0).abs() < 1e-6);
 
         // Mouse buttons and scroll wheel polarity (Wayland + = down -> Win32 -120).
-        assert_eq!(wayland_button_to_mouse(BTN_LEFT), Some((MOUSE_LEFT, Some(true))));
-        assert_eq!(wayland_button_to_mouse(BTN_RIGHT), Some((MOUSE_RIGHT, Some(false))));
-        assert_eq!(wayland_button_to_mouse(BTN_MIDDLE), Some((MOUSE_MIDDLE, None)));
+        assert_eq!(
+            wayland_button_to_mouse(BTN_LEFT),
+            Some((MOUSE_LEFT, Some(true)))
+        );
+        assert_eq!(
+            wayland_button_to_mouse(BTN_RIGHT),
+            Some((MOUSE_RIGHT, Some(false)))
+        );
+        assert_eq!(
+            wayland_button_to_mouse(BTN_MIDDLE),
+            Some((MOUSE_MIDDLE, None))
+        );
         assert_eq!(wayland_button_to_mouse(BTN_SIDE), Some((MOUSE_X1, None)));
         assert_eq!(wayland_button_to_mouse(BTN_EXTRA), Some((MOUSE_X2, None)));
         assert_eq!(wayland_button_to_mouse(0x999), None);
@@ -1263,13 +1558,34 @@ mod tests {
             ("eDP-1".into(), 0, 0, 1280, 800),
             ("HDMI-A-1".into(), 1280, 0, 3840, 2160),
         ];
-        let tv = MonitorBounds { x: 1280, y: 0, width: 3840, height: 2160, dpi: 192 };
-        let deck = MonitorBounds { x: 0, y: 0, width: 1280, height: 800, dpi: 96 };
-        assert_eq!(select_target_output_index(&outputs, Some("HDMI-A-1"), deck, 0), Some(1));
-        assert_eq!(select_target_output_index(&outputs, Some("edp-1"), tv, 1), Some(0));
+        let tv = MonitorBounds {
+            x: 1280,
+            y: 0,
+            width: 3840,
+            height: 2160,
+            dpi: 192,
+        };
+        let deck = MonitorBounds {
+            x: 0,
+            y: 0,
+            width: 1280,
+            height: 800,
+            dpi: 96,
+        };
+        assert_eq!(
+            select_target_output_index(&outputs, Some("HDMI-A-1"), deck, 0),
+            Some(1)
+        );
+        assert_eq!(
+            select_target_output_index(&outputs, Some("edp-1"), tv, 1),
+            Some(0)
+        );
         assert_eq!(select_target_output_index(&outputs, None, tv, 0), Some(1));
         assert_eq!(select_target_output_index(&outputs, None, deck, 1), Some(0));
-        assert_eq!(select_target_output_index(&[], Some("HDMI-A-1"), tv, 0), None);
+        assert_eq!(
+            select_target_output_index(&[], Some("HDMI-A-1"), tv, 0),
+            None
+        );
         assert_eq!(wayland_sync_bucket(0), 0);
         assert_eq!(wayland_sync_bucket(1), 1);
         assert_eq!(wayland_sync_bucket(2), 1);

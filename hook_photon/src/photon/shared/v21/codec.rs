@@ -236,7 +236,14 @@ pub(super) fn put_ivar(w: &mut Vec<u8>, v: i32) {
 }
 
 pub(super) fn put_player(w: &mut Vec<u8>, raw: i32) {
-    put_uvar(w, if raw < MASTER_CLIENT { 0 } else { u64::from((raw as u32).wrapping_add(2)) });
+    put_uvar(
+        w,
+        if raw < MASTER_CLIENT {
+            0
+        } else {
+            u64::from((raw as u32).wrapping_add(2))
+        },
+    );
 }
 
 /// FloatUtils.Compress(v, 256): 1/256 s rounded half away from zero, zigzagged.
@@ -271,7 +278,11 @@ impl Msg {
         let flags = r.u8()?;
         let len = usize::try_from(r.ivar()?).ok()?;
         let source = r.player()?;
-        let target = if flags & mflag::HAS_TARGET_PLAYER != 0 { r.player()? } else { INVALID };
+        let target = if flags & mflag::HAS_TARGET_PLAYER != 0 {
+            r.player()?
+        } else {
+            INVALID
+        };
         let (mut kind, mut object, mut key) = (0, (0, 0), [0; 4]);
         if flags & mflag::RELIABLE_DATA != 0 {
             for k in key.iter_mut() {
@@ -283,10 +294,28 @@ impl Msg {
                 object = (r.uvar()? as u32, r.ivar()?);
             }
         }
-        let tick = if flags & mflag::TICK_ALIGNED != 0 { r.ivar()? } else { 0 };
-        let seq = if flags & mflag::RELIABLE != 0 { r.uvar()? } else { 0 };
+        let tick = if flags & mflag::TICK_ALIGNED != 0 {
+            r.ivar()?
+        } else {
+            0
+        };
+        let seq = if flags & mflag::RELIABLE != 0 {
+            r.uvar()?
+        } else {
+            0
+        };
         let payload = r.bytes(len)?.to_vec();
-        Some(Msg { flags, source, target, kind, object, key, tick, seq, payload })
+        Some(Msg {
+            flags,
+            source,
+            target,
+            kind,
+            object,
+            key,
+            tick,
+            seq,
+            payload,
+        })
     }
 
     pub(super) fn write(&self, w: &mut Vec<u8>) {
@@ -321,7 +350,9 @@ impl Msg {
     }
 
     pub(super) fn u32_at(&self, at: usize) -> Option<u32> {
-        self.payload.get(at..at + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+        self.payload
+            .get(at..at + 4)
+            .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
     }
 }
 
@@ -344,7 +375,9 @@ pub(super) fn read_object(r: &mut Rd, plugin_version: bool) -> Option<Option<(u3
         if step <= 0 {
             return (step == 0).then_some(Some((id, words)));
         }
-        at = at.checked_add(step as usize).filter(|a| *a < OBJECT_WORDS)?;
+        at = at
+            .checked_add(step as usize)
+            .filter(|a| *a < OBJECT_WORDS)?;
         if at == w::POSITION {
             for k in 0..3 {
                 words.push((at + k, r.ivar()?));
@@ -363,6 +396,8 @@ pub(super) fn read_object(r: &mut Rd, plugin_version: bool) -> Option<Option<(u3
         if step <= 0 {
             return (step == 0).then_some(Some((id, words)));
         }
-        at = at.checked_add(step as usize).filter(|a| *a < OBJECT_WORDS)?;
+        at = at
+            .checked_add(step as usize)
+            .filter(|a| *a < OBJECT_WORDS)?;
     }
 }

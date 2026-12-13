@@ -38,7 +38,9 @@ impl Rng {
 }
 
 /// Plausible first bytes, so inputs get past the first check and into the parser's body.
-const LEADS: [u8; 12] = [MAGIC, 0xFD, 0x00, 0x01, 0x02, 0x16, 0x17, 0x80, 0x81, 0x82, 0xFE, 0xFF];
+const LEADS: [u8; 12] = [
+    MAGIC, 0xFD, 0x00, 0x01, 0x02, 0x16, 0x17, 0x80, 0x81, 0x82, 0xFE, 0xFF,
+];
 
 fn inputs() -> Vec<Vec<u8>> {
     let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
@@ -73,17 +75,30 @@ fn survives_with(name: &str, extra: &[Vec<u8>], mut f: impl FnMut(&[u8])) {
             failed.push(format!("{} bytes: {}", b.len(), hex(&b)));
         }
     }
-    assert!(failed.is_empty(), "{name} panicked on {} inputs, e.g. {:?}", failed.len(), &failed[..failed.len().min(3)]);
+    assert!(
+        failed.is_empty(),
+        "{name} panicked on {} inputs, e.g. {:?}",
+        failed.len(),
+        &failed[..failed.len().min(3)]
+    );
 }
 
 #[test]
 fn photon_parsers_reject_hostile_bytes() {
     let key = Aes256::new(&[7u8; 32]);
-    survives("enet::parse", |b| { let _ = enet::parse(b); });
-    survives("fusion::decode", |b| { let _ = fusion::decode(b); });
-    survives("parse_hello", |b| { let _ = parse_hello(b); });
+    survives("enet::parse", |b| {
+        let _ = enet::parse(b);
+    });
+    survives("fusion::decode", |b| {
+        let _ = fusion::decode(b);
+    });
+    survives("parse_hello", |b| {
+        let _ = parse_hello(b);
+    });
     // A '%' followed by part of a character: the two bytes after it aren't text.
-    let hello = parse_hello("POST /?init&app=a%41%e\u{e9}%\u{e9}\u{e9}%4 HTTP/1.1\r\n\r\n".as_bytes()).unwrap();
+    let hello =
+        parse_hello("POST /?init&app=a%41%e\u{e9}%\u{e9}\u{e9}%4 HTTP/1.1\r\n\r\n".as_bytes())
+            .unwrap();
     assert_eq!(hello.init.app_id, "aA%e\u{e9}%\u{e9}\u{e9}%4");
     for proto in [Proto::V16, Proto::V18] {
         survives(proto.name(), |b| {
@@ -110,8 +125,12 @@ fn photon_parsers_reject_hostile_bytes() {
 
 #[test]
 fn ugs_parsers_reject_hostile_bytes() {
-    survives("ws::parse_frame", |b| { let _ = crate::util::ws::parse_frame(b); });
-    survives("relay::parse_connection_data", |b| { let _ = relay::parse_connection_data(b); });
+    survives("ws::parse_frame", |b| {
+        let _ = crate::util::ws::parse_frame(b);
+    });
+    survives("relay::parse_connection_data", |b| {
+        let _ = relay::parse_connection_data(b);
+    });
     survives("dtls records", |b| {
         let _ = dtls::is_dtls(b);
         for (_, _, _, frag) in dtls::records(b) {
@@ -221,7 +240,12 @@ fn feed_chunked(bytes: &[u8], max: usize) -> std::io::Result<bool> {
 }
 
 fn voice_edges() -> Vec<Vec<u8>> {
-    let mut v = vec![vec![], vec![voice::AUDIO], vec![voice::OPUS], vec![voice::AUDIO, 0, 0, 0]];
+    let mut v = vec![
+        vec![],
+        vec![voice::AUDIO],
+        vec![voice::OPUS],
+        vec![voice::AUDIO, 0, 0, 0],
+    ];
     for &(rate, ch, n) in &[
         (1u32, 1u8, 320u16),
         (7_999, 1, 160),
@@ -375,7 +399,11 @@ fn demonware_parsers_reject_hostile_bytes() {
 
     survives_with("demonware", &demonware_edges(), |b| {
         let _ = auth::read_app_ticket(b);
-        let path = if b.first().copied().unwrap_or(0) % 2 == 0 { "/auth/" } else { "/nope" };
+        let path = if b.first().copied().unwrap_or(0) % 2 == 0 {
+            "/auth/"
+        } else {
+            "/nope"
+        };
         let _ = crate::demonware::handle(&Request {
             method: "POST".into(),
             path: path.into(),
@@ -422,7 +450,10 @@ fn json_parser_rejects_hostile_text() {
     assert!(Json::parse(&nest("{\"a\":", "}", MAX_DEPTH - 1)).is_some());
     for n in [MAX_DEPTH, 256, 20_000] {
         assert!(Json::parse(&nest("[", "]", n)).is_none(), "array depth {n}");
-        assert!(Json::parse(&nest("{\"a\":", "}", n)).is_none(), "object depth {n}");
+        assert!(
+            Json::parse(&nest("{\"a\":", "}", n)).is_none(),
+            "object depth {n}"
+        );
         assert!(Json::parse(&"[".repeat(n)).is_none());
     }
     survives("json", |b| walk_json(&String::from_utf8_lossy(b)));
@@ -439,7 +470,13 @@ fn https_parsers_reject_hostile_bytes() {
     assert!(feed_chunked(b"-\r\n", 100).is_err());
     assert!(feed_chunked(&format!("{:x}\r\nab\r\n", usize::MAX).into_bytes(), 100).is_err());
     assert!(feed_chunked(&format!("{:x}\r\n", usize::MAX).into_bytes(), usize::MAX).is_err());
-    assert!(feed_chunked(&format!("{:x}\r\nab\r\n", usize::MAX - 1).into_bytes(), usize::MAX).is_err());
+    assert!(
+        feed_chunked(
+            &format!("{:x}\r\nab\r\n", usize::MAX - 1).into_bytes(),
+            usize::MAX
+        )
+        .is_err()
+    );
     assert!(!feed_chunked(b"5\r\nab", 100).unwrap());
     assert!(feed_chunked(b"0\r\n\r\n", 0).unwrap());
     assert!(feed_chunked(b"1\r\na\r\n", 0).is_err());
@@ -462,7 +499,10 @@ fn https_parsers_reject_hostile_bytes() {
         let _ = find(b, b"\r\n");
         let _ = find(b, b"\r\n\r\n");
         let _ = find(b, &[0xff, 0xfe]);
-        let status = u16::from_le_bytes([b.first().copied().unwrap_or(0), b.get(1).copied().unwrap_or(0)]);
+        let status = u16::from_le_bytes([
+            b.first().copied().unwrap_or(0),
+            b.get(1).copied().unwrap_or(0),
+        ]);
         let _ = crate::util::http::reason(status);
         // The request head, split the way https/server.rs splits it once the bytes are in.
         if let Some(end) = find(b, b"\r\n\r\n") {
@@ -475,7 +515,12 @@ fn https_parsers_reject_hostile_bytes() {
                 .filter_map(|l| l.split_once(':'))
                 .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
                 .collect();
-            let req = Request { method, path, headers, body: b[end..].to_vec() };
+            let req = Request {
+                method,
+                path,
+                headers,
+                body: b[end..].to_vec(),
+            };
             let _ = req.header("Host");
             let _ = req.header("Transfer-Encoding");
             if let Some(len) = req.header("Content-Length") {
@@ -521,7 +566,10 @@ fn steam_id_rewrite_rejects_hostile_bytes() {
     const A: u64 = 76561198000000000;
     const B: u64 = 76561198000000001;
     let mut empty = Vec::new();
-    assert_eq!(rewrite(&mut empty, &[(A, B)], true), ids::Swapped::default());
+    assert_eq!(
+        rewrite(&mut empty, &[(A, B)], true),
+        ids::Swapped::default()
+    );
     let mut odd = vec![0x31, 0x00, b'1'];
     odd.extend(utf16_le(&A.to_string()));
     odd.push(0);
@@ -529,27 +577,31 @@ fn steam_id_rewrite_rejects_hostile_bytes() {
     assert!(find_ids(&[], &[A, 0]).is_empty());
     assert_eq!(ids::hex_head(&[], 0), "");
 
-    survives_with("steam::ids::rewrite", &[vec![], vec![0], A.to_le_bytes().to_vec(), utf16_le("1")], |b| {
-        let mut raw = [0u8; 8];
-        let n = b.len().min(8);
-        raw[..n].copy_from_slice(&b[..n]);
-        let from = u64::from_le_bytes(raw);
-        let swaps = [(A, B), (B, A), (from, from.wrapping_add(1))];
-        let mut d = b.to_vec();
-        d.extend_from_slice(&A.to_le_bytes());
-        d.extend_from_slice(&A.to_be_bytes());
-        d.extend_from_slice(&(A as u32).to_le_bytes());
-        d.extend_from_slice(A.to_string().as_bytes());
-        d.extend_from_slice(&utf16_le(&A.to_string()));
-        d.extend_from_slice(b);
-        let _ = rewrite(&mut d, &swaps, true);
-        let mut plain = b.to_vec();
-        let _ = rewrite(&mut plain, &swaps, false);
-        let _ = rewrite(&mut plain, &[], true);
-        let _ = find_ids(b, &[A, B, from, 0]);
-        let _ = ids::hex_head(b, 0);
-        let _ = ids::hex_head(b, 8);
-    });
+    survives_with(
+        "steam::ids::rewrite",
+        &[vec![], vec![0], A.to_le_bytes().to_vec(), utf16_le("1")],
+        |b| {
+            let mut raw = [0u8; 8];
+            let n = b.len().min(8);
+            raw[..n].copy_from_slice(&b[..n]);
+            let from = u64::from_le_bytes(raw);
+            let swaps = [(A, B), (B, A), (from, from.wrapping_add(1))];
+            let mut d = b.to_vec();
+            d.extend_from_slice(&A.to_le_bytes());
+            d.extend_from_slice(&A.to_be_bytes());
+            d.extend_from_slice(&(A as u32).to_le_bytes());
+            d.extend_from_slice(A.to_string().as_bytes());
+            d.extend_from_slice(&utf16_le(&A.to_string()));
+            d.extend_from_slice(b);
+            let _ = rewrite(&mut d, &swaps, true);
+            let mut plain = b.to_vec();
+            let _ = rewrite(&mut plain, &swaps, false);
+            let _ = rewrite(&mut plain, &[], true);
+            let _ = find_ids(b, &[A, B, from, 0]);
+            let _ = ids::hex_head(b, 0);
+            let _ = ids::hex_head(b, 8);
+        },
+    );
 }
 
 /// A random lobby attribute value: text of every size, JSON of the shapes the session
@@ -566,8 +618,23 @@ fn lobby_value(rng: &mut Rng, key: &str) -> peerparty_core::Value {
         5 => {
             // A teams list, a custom data map or a players map with too many entries.
             let n = 1 + rng.next() as usize % 300;
-            let teams: Vec<String> = (0..n).map(|i| format!(r#"{{"team_id":{i},"max_size":{},"players":[]}}"#, rng.next() as i64)).collect();
-            let map: Vec<String> = (0..n).map(|i| format!(r#""{i}{}":"{}""#, "k".repeat(1 + rng.next() as usize % 150), "v".repeat(rng.next() as usize % 2000))).collect();
+            let teams: Vec<String> = (0..n)
+                .map(|i| {
+                    format!(
+                        r#"{{"team_id":{i},"max_size":{},"players":[]}}"#,
+                        rng.next() as i64
+                    )
+                })
+                .collect();
+            let map: Vec<String> = (0..n)
+                .map(|i| {
+                    format!(
+                        r#""{i}{}":"{}""#,
+                        "k".repeat(1 + rng.next() as usize % 150),
+                        "v".repeat(rng.next() as usize % 2000)
+                    )
+                })
+                .collect();
             match key {
                 "teams" => Value::Str(format!("[{}]", teams.join(","))),
                 "players" => Value::Str(format!("{{{}}}", map.join(","))),
@@ -580,7 +647,12 @@ fn lobby_value(rng: &mut Rng, key: &str) -> peerparty_core::Value {
                 )),
             }
         }
-        6 => Value::Str(format!(r#"{{"platform":"{}","input":{},"x":[{}]}}"#, "p".repeat(rng.next() as usize % 1000), rng.next() % 100, "1,".repeat(rng.next() as usize % 500) + "2")),
+        6 => Value::Str(format!(
+            r#"{{"platform":"{}","input":{},"x":[{}]}}"#,
+            "p".repeat(rng.next() as usize % 1000),
+            rng.next() % 100,
+            "1,".repeat(rng.next() as usize % 500) + "2"
+        )),
         7 => Value::Str(nest("[", "]", 5000)),
         _ => Value::Str(format!("{}", rng.next())),
     }
@@ -590,7 +662,19 @@ fn lobby_value(rng: &mut Rng, key: &str) -> peerparty_core::Value {
 fn rallyhere_sessions_rendered_from_hostile_lobbies_stay_within_bounds() {
     use crate::rallyhere::session::{NS, browser_entry, render};
     use peerparty_core::{Attr, Lobby, Member};
-    const KEYS: [&str; 11] = ["type", "region", "created", "joinability", "teams", "browser", "instance", "instance_state", "platform_session", "short_code", "players"];
+    const KEYS: [&str; 11] = [
+        "type",
+        "region",
+        "created",
+        "joinability",
+        "teams",
+        "browser",
+        "instance",
+        "instance_state",
+        "platform_session",
+        "short_code",
+        "players",
+    ];
     const MEMBER_KEYS: [&str; 5] = ["team", "status", "version", "client_settings", "joined"];
     let mut rng = Rng(0x1234_5678_9ABC_DEF1);
     for round in 0..300 {
@@ -599,7 +683,11 @@ fn rallyhere_sessions_rendered_from_hostile_lobbies_stay_within_bounds() {
         for k in KEYS {
             if rng.next() % 4 != 0 {
                 let value = lobby_value(&mut rng, k);
-                l.attrs.push(Attr { key: k.into(), value, public: true });
+                l.attrs.push(Attr {
+                    key: k.into(),
+                    value,
+                    public: true,
+                });
             }
         }
         let members = rng.next() as usize % 400;
@@ -607,38 +695,94 @@ fn rallyhere_sessions_rendered_from_hostile_lobbies_stay_within_bounds() {
             let mut attrs = Vec::new();
             for k in MEMBER_KEYS {
                 if rng.next() % 3 != 0 {
-                    attrs.push(Attr { key: k.into(), value: lobby_value(&mut rng, k), public: true });
+                    attrs.push(Attr {
+                        key: k.into(),
+                        value: lobby_value(&mut rng, k),
+                        public: true,
+                    });
                 }
             }
-            l.members.push(Member { id: PeerId([(i % 200) as u8; 16]), attrs });
+            l.members.push(Member {
+                id: PeerId([(i % 200) as u8; 16]),
+                attrs,
+            });
         }
         let out = catch_unwind(AssertUnwindSafe(|| (render(&l), browser_entry(&l))));
-        let (session, entry) = out.unwrap_or_else(|_| panic!("a hostile lobby (round {round}) panicked"));
+        let (session, entry) =
+            out.unwrap_or_else(|_| panic!("a hostile lobby (round {round}) panicked"));
         let teams = session.get("teams").as_arr();
-        assert!(!teams.is_empty() && teams.len() <= 16, "round {round}: {} teams", teams.len());
+        assert!(
+            !teams.is_empty() && teams.len() <= 16,
+            "round {round}: {} teams",
+            teams.len()
+        );
         let players: usize = teams.iter().map(|t| t.get("players").as_arr().len()).sum();
         assert!(players <= 64, "round {round}: {players} players");
-        assert!(teams.iter().all(|t| (0..=64).contains(&t.get("max_size").as_i64().unwrap_or(-1))), "round {round}: a team size over the bound");
-        assert!(session.get("short_code").as_str().is_none_or(|c| c.len() <= 8), "round {round}: short code");
+        assert!(
+            teams
+                .iter()
+                .all(|t| (0..=64).contains(&t.get("max_size").as_i64().unwrap_or(-1))),
+            "round {round}: a team size over the bound"
+        );
+        assert!(
+            session
+                .get("short_code")
+                .as_str()
+                .is_none_or(|c| c.len() <= 8),
+            "round {round}: short code"
+        );
         for field in ["type", "session_id", "region_id", "created"] {
-            assert!(session.get(field).as_str().is_none_or(|t| t.len() <= 128), "round {round}: {field}");
+            assert!(
+                session.get(field).as_str().is_none_or(|t| t.len() <= 128),
+                "round {round}: {field}"
+            );
         }
         for t in teams {
             for p in t.get("players").as_arr() {
-                assert!(["version", "joined"].iter().all(|f| p.get(f).as_str().is_none_or(|t| t.len() <= 128)));
+                assert!(
+                    ["version", "joined"]
+                        .iter()
+                        .all(|f| p.get(f).as_str().is_none_or(|t| t.len() <= 128))
+                );
                 let c = p.get("client_settings");
-                assert!(c.as_obj().len() <= 2 && c.as_obj().iter().all(|(_, v)| v.as_str().is_some_and(|v| v.len() <= 128)), "round {round}: client settings");
+                assert!(
+                    c.as_obj().len() <= 2
+                        && c.as_obj()
+                            .iter()
+                            .all(|(_, v)| v.as_str().is_some_and(|v| v.len() <= 128)),
+                    "round {round}: client settings"
+                );
             }
         }
         let i = session.get("instance");
         if !i.is_null() {
             let jp = i.get("join_params");
-            assert!(["public_conn_str", "private_conn_str"].iter().all(|f| jp.get(f).as_str().is_none_or(|t| t.len() <= 512)), "round {round}: connection string");
-            assert!(jp.get("custom_data").as_obj().len() <= 64, "round {round}: instance custom data");
+            assert!(
+                ["public_conn_str", "private_conn_str"]
+                    .iter()
+                    .all(|f| jp.get(f).as_str().is_none_or(|t| t.len() <= 512)),
+                "round {round}: connection string"
+            );
+            assert!(
+                jp.get("custom_data").as_obj().len() <= 64,
+                "round {round}: instance custom data"
+            );
         }
         let custom = entry.get("custom_data").as_obj();
-        assert!(custom.len() <= 64 && custom.iter().all(|(k, v)| k.len() <= 64 && v.as_str().is_some_and(|v| v.len() <= 1024)), "round {round}: browser custom data");
-        assert!(entry.get("instance_health").as_str().is_some_and(|h| h.len() <= 128), "round {round}: published health");
+        assert!(
+            custom.len() <= 64
+                && custom
+                    .iter()
+                    .all(|(k, v)| k.len() <= 64 && v.as_str().is_some_and(|v| v.len() <= 1024)),
+            "round {round}: browser custom data"
+        );
+        assert!(
+            entry
+                .get("instance_health")
+                .as_str()
+                .is_some_and(|h| h.len() <= 128),
+            "round {round}: published health"
+        );
         assert!(entry.get("player_count").as_i64().is_some_and(|n| n <= 64));
     }
 }
@@ -647,8 +791,22 @@ fn rallyhere_sessions_rendered_from_hostile_lobbies_stay_within_bounds() {
 /// harvest reads (and others), values of every type and size, nested a few levels.
 fn service_json(rng: &mut Rng, depth: usize) -> String {
     const KEYS: [&str; 16] = [
-        "templates", "kvs", "regions", "instance", "instance_startup_params", "join_params", "custom_data", "public_conn_str",
-        "region_id", "sort_order", "platform_templates", "num_teams", "joinable", "auto_startup_params", "error_code", "_note",
+        "templates",
+        "kvs",
+        "regions",
+        "instance",
+        "instance_startup_params",
+        "join_params",
+        "custom_data",
+        "public_conn_str",
+        "region_id",
+        "sort_order",
+        "platform_templates",
+        "num_teams",
+        "joinable",
+        "auto_startup_params",
+        "error_code",
+        "_note",
     ];
     let leaf = |rng: &mut Rng| match rng.next() % 8 {
         0 => "null".to_string(),
@@ -674,7 +832,11 @@ fn service_json(rng: &mut Rng, depth: usize) -> String {
     }
     let pairs: Vec<String> = (0..n)
         .map(|i| {
-            let k = if rng.next() % 3 == 0 { format!("k{i}{}", "x".repeat(rng.next() as usize % 1100)) } else { KEYS[rng.next() as usize % KEYS.len()].to_string() };
+            let k = if rng.next() % 3 == 0 {
+                format!("k{i}{}", "x".repeat(rng.next() as usize % 1100))
+            } else {
+                KEYS[rng.next() as usize % KEYS.len()].to_string()
+            };
             format!("\"{k}\":{}", service_json(rng, depth - 1))
         })
         .collect();
@@ -722,7 +884,14 @@ fn rallyhere_harvest_rejects_hostile_answers() {
     let mut shaped: Vec<Vec<u8>> = Vec::new();
     for _ in 0..1500 {
         let inner = service_json(&mut rng, 4);
-        let wrap = ["templates", "kvs", "regions", "instance", "instance_startup_params", "join_params"][rng.next() as usize % 6];
+        let wrap = [
+            "templates",
+            "kvs",
+            "regions",
+            "instance",
+            "instance_startup_params",
+            "join_params",
+        ][rng.next() as usize % 6];
         shaped.push(format!("{{\"{wrap}\":{inner}}}").into_bytes());
         shaped.push(inner.into_bytes());
     }
@@ -733,13 +902,21 @@ fn rallyhere_harvest_rejects_hostile_answers() {
             check(text.as_bytes());
         }
     }));
-    assert!(result.is_ok(), "the harvest's filter panicked or kept something it shouldn't");
+    assert!(
+        result.is_ok(),
+        "the harvest's filter panicked or kept something it shouldn't"
+    );
     // Deep nesting stays within a small stack.
     let deep = std::thread::Builder::new()
         .stack_size(256 * 1024)
         .spawn(move || {
             for n in [MAX_DEPTH - 2, MAX_DEPTH, 20_000] {
-                for wrap in ["{\"templates\":{\"t\":", "{\"instance_startup_params\":{\"m\":", "{\"regions\":[", "{\"kvs\":{\"a\":"] {
+                for wrap in [
+                    "{\"templates\":{\"t\":",
+                    "{\"instance_startup_params\":{\"m\":",
+                    "{\"regions\":[",
+                    "{\"kvs\":{\"a\":",
+                ] {
                     let body = format!("{wrap}{}", nest("{\"a\":", "}", n));
                     for (m, p) in ROUTES {
                         let _ = filter(m, p, body.as_bytes());

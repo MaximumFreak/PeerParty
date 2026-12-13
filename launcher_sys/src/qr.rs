@@ -23,18 +23,114 @@ struct VersionSpec {
 
 // ISO/IEC 18004 Table 9 (ECC Level L) and Annex E (alignment pattern centers), V1-V12.
 const VERSIONS: &[VersionSpec] = &[
-    VersionSpec { version: 1, ec_per_block: 7, g1_blocks: 1, g1_data: 19, g2_blocks: 0, g2_data: 0, align: &[] },
-    VersionSpec { version: 2, ec_per_block: 10, g1_blocks: 1, g1_data: 34, g2_blocks: 0, g2_data: 0, align: &[6, 18] },
-    VersionSpec { version: 3, ec_per_block: 15, g1_blocks: 1, g1_data: 55, g2_blocks: 0, g2_data: 0, align: &[6, 22] },
-    VersionSpec { version: 4, ec_per_block: 20, g1_blocks: 1, g1_data: 80, g2_blocks: 0, g2_data: 0, align: &[6, 26] },
-    VersionSpec { version: 5, ec_per_block: 26, g1_blocks: 1, g1_data: 108, g2_blocks: 0, g2_data: 0, align: &[6, 30] },
-    VersionSpec { version: 6, ec_per_block: 18, g1_blocks: 2, g1_data: 68, g2_blocks: 0, g2_data: 0, align: &[6, 34] },
-    VersionSpec { version: 7, ec_per_block: 20, g1_blocks: 2, g1_data: 78, g2_blocks: 0, g2_data: 0, align: &[6, 22, 38] },
-    VersionSpec { version: 8, ec_per_block: 24, g1_blocks: 2, g1_data: 97, g2_blocks: 0, g2_data: 0, align: &[6, 24, 42] },
-    VersionSpec { version: 9, ec_per_block: 30, g1_blocks: 2, g1_data: 116, g2_blocks: 0, g2_data: 0, align: &[6, 26, 46] },
-    VersionSpec { version: 10, ec_per_block: 18, g1_blocks: 2, g1_data: 68, g2_blocks: 2, g2_data: 69, align: &[6, 28, 50] },
-    VersionSpec { version: 11, ec_per_block: 20, g1_blocks: 4, g1_data: 81, g2_blocks: 0, g2_data: 0, align: &[6, 30, 54] },
-    VersionSpec { version: 12, ec_per_block: 24, g1_blocks: 2, g1_data: 92, g2_blocks: 2, g2_data: 93, align: &[6, 32, 58] },
+    VersionSpec {
+        version: 1,
+        ec_per_block: 7,
+        g1_blocks: 1,
+        g1_data: 19,
+        g2_blocks: 0,
+        g2_data: 0,
+        align: &[],
+    },
+    VersionSpec {
+        version: 2,
+        ec_per_block: 10,
+        g1_blocks: 1,
+        g1_data: 34,
+        g2_blocks: 0,
+        g2_data: 0,
+        align: &[6, 18],
+    },
+    VersionSpec {
+        version: 3,
+        ec_per_block: 15,
+        g1_blocks: 1,
+        g1_data: 55,
+        g2_blocks: 0,
+        g2_data: 0,
+        align: &[6, 22],
+    },
+    VersionSpec {
+        version: 4,
+        ec_per_block: 20,
+        g1_blocks: 1,
+        g1_data: 80,
+        g2_blocks: 0,
+        g2_data: 0,
+        align: &[6, 26],
+    },
+    VersionSpec {
+        version: 5,
+        ec_per_block: 26,
+        g1_blocks: 1,
+        g1_data: 108,
+        g2_blocks: 0,
+        g2_data: 0,
+        align: &[6, 30],
+    },
+    VersionSpec {
+        version: 6,
+        ec_per_block: 18,
+        g1_blocks: 2,
+        g1_data: 68,
+        g2_blocks: 0,
+        g2_data: 0,
+        align: &[6, 34],
+    },
+    VersionSpec {
+        version: 7,
+        ec_per_block: 20,
+        g1_blocks: 2,
+        g1_data: 78,
+        g2_blocks: 0,
+        g2_data: 0,
+        align: &[6, 22, 38],
+    },
+    VersionSpec {
+        version: 8,
+        ec_per_block: 24,
+        g1_blocks: 2,
+        g1_data: 97,
+        g2_blocks: 0,
+        g2_data: 0,
+        align: &[6, 24, 42],
+    },
+    VersionSpec {
+        version: 9,
+        ec_per_block: 30,
+        g1_blocks: 2,
+        g1_data: 116,
+        g2_blocks: 0,
+        g2_data: 0,
+        align: &[6, 26, 46],
+    },
+    VersionSpec {
+        version: 10,
+        ec_per_block: 18,
+        g1_blocks: 2,
+        g1_data: 68,
+        g2_blocks: 2,
+        g2_data: 69,
+        align: &[6, 28, 50],
+    },
+    VersionSpec {
+        version: 11,
+        ec_per_block: 20,
+        g1_blocks: 4,
+        g1_data: 81,
+        g2_blocks: 0,
+        g2_data: 0,
+        align: &[6, 30, 54],
+    },
+    VersionSpec {
+        version: 12,
+        ec_per_block: 24,
+        g1_blocks: 2,
+        g1_data: 92,
+        g2_blocks: 2,
+        g2_data: 93,
+        align: &[6, 32, 58],
+    },
 ];
 
 impl VersionSpec {
@@ -57,7 +153,9 @@ impl QrCode {
     /// Encodes `data` in Byte mode (ECC level L). Returns `None` if `data` exceeds V12
     /// capacity (367 bytes).
     pub fn encode(data: &[u8]) -> Option<Self> {
-        let spec = VERSIONS.iter().find(|v| data.len() <= v.max_payload_bytes())?;
+        let spec = VERSIONS
+            .iter()
+            .find(|v| data.len() <= v.max_payload_bytes())?;
         let size = spec.version * 4 + 17;
 
         let codewords = build_codewords(spec, data);
@@ -79,7 +177,10 @@ impl QrCode {
             }
         }
         let _ = best_mask;
-        Some(Self { size, modules: best_modules })
+        Some(Self {
+            size,
+            modules: best_modules,
+        })
     }
 
     pub fn size(&self) -> usize {
@@ -182,7 +283,8 @@ fn build_codewords(spec: &VersionSpec, data: &[u8]) -> Vec<u8> {
 
     // Interleave data codewords, then EC codewords.
     let max_data = spec.g1_data.max(spec.g2_data);
-    let mut out = Vec::with_capacity(total_data + (spec.g1_blocks + spec.g2_blocks) * spec.ec_per_block);
+    let mut out =
+        Vec::with_capacity(total_data + (spec.g1_blocks + spec.g2_blocks) * spec.ec_per_block);
     for i in 0..max_data {
         for blk in &data_blocks {
             if i < blk.len() {
@@ -252,7 +354,11 @@ fn build_function_matrix(spec: &VersionSpec, size: usize) -> (Vec<bool>, Vec<boo
     };
 
     // Finder patterns (7x7) + 1-module white separator.
-    for &(ox, oy) in &[(0isize, 0isize), (size as isize - 7, 0), (0, size as isize - 7)] {
+    for &(ox, oy) in &[
+        (0isize, 0isize),
+        (size as isize - 7, 0),
+        (0, size as isize - 7),
+    ] {
         for dy in -1isize..=7 {
             for dx in -1isize..=7 {
                 let (x, y) = (ox + dx, oy + dy);
@@ -261,7 +367,11 @@ fn build_function_matrix(spec: &VersionSpec, size: usize) -> (Vec<bool>, Vec<boo
                 }
                 let in_finder = (0..=6).contains(&dx) && (0..=6).contains(&dy);
                 let dark = in_finder
-                    && (dx == 0 || dx == 6 || dy == 0 || dy == 6 || ((2..=4).contains(&dx) && (2..=4).contains(&dy)));
+                    && (dx == 0
+                        || dx == 6
+                        || dy == 0
+                        || dy == 6
+                        || ((2..=4).contains(&dx) && (2..=4).contains(&dy)));
                 set(&mut m, &mut f, x as usize, y as usize, dark);
             }
         }
@@ -276,7 +386,13 @@ fn build_function_matrix(spec: &VersionSpec, size: usize) -> (Vec<bool>, Vec<boo
             for dy in -2isize..=2 {
                 for dx in -2isize..=2 {
                     let dark = dx.abs().max(dy.abs()) != 1;
-                    set(&mut m, &mut f, (cx as isize + dx) as usize, (cy as isize + dy) as usize, dark);
+                    set(
+                        &mut m,
+                        &mut f,
+                        (cx as isize + dx) as usize,
+                        (cy as isize + dy) as usize,
+                        dark,
+                    );
                 }
             }
         }
@@ -466,15 +582,22 @@ fn penalty_score(m: &[bool], size: usize) -> u32 {
     for y in 0..size - 1 {
         for x in 0..size - 1 {
             let c = m[y * size + x];
-            if c == m[y * size + x + 1] && c == m[(y + 1) * size + x] && c == m[(y + 1) * size + x + 1] {
+            if c == m[y * size + x + 1]
+                && c == m[(y + 1) * size + x]
+                && c == m[(y + 1) * size + x + 1]
+            {
                 score += 3;
             }
         }
     }
 
     // Rule 3: finder-like 1:1:3:1:1 patterns with 4 light modules on either side.
-    const P1: [bool; 11] = [true, false, true, true, true, false, true, false, false, false, false];
-    const P2: [bool; 11] = [false, false, false, false, true, false, true, true, true, false, true];
+    const P1: [bool; 11] = [
+        true, false, true, true, true, false, true, false, false, false, false,
+    ];
+    const P2: [bool; 11] = [
+        false, false, false, false, true, false, true, true, true, false, true,
+    ];
     for y in 0..size {
         for x in 0..=size.saturating_sub(11) {
             let slice = &m[y * size + x..y * size + x + 11];
@@ -521,7 +644,9 @@ mod tests {
         // Dark module at (8, size - 8).
         assert!(device.get(8, device.size() - 8));
 
-        let long = "https://github.com/MaximumFreak/PeerParty/issues/new?labels=bug&body=".to_string() + &"a".repeat(220);
+        let long = "https://github.com/MaximumFreak/PeerParty/issues/new?labels=bug&body="
+            .to_string()
+            + &"a".repeat(220);
         let issue = QrCode::encode(long.as_bytes()).unwrap();
         assert!(issue.size() >= 57); // V10+
         assert!(QrCode::encode(&vec![b'x'; 400]).is_none());

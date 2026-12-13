@@ -33,7 +33,6 @@
 //! here they're connections on socket indexes 6-8 (TCP) and 9-11 (WebSocket) whose
 //! redirects name TCP ports, or `ws://` addresses.
 
-
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::SocketAddr;
 
@@ -48,13 +47,13 @@ mod game_server;
 mod master;
 mod proto;
 
+use game::*;
+use game_server::{is_custom, uuid_like};
+use proto::*;
 pub use proto::{
     PORTS, Role, TCP_BASE, TCP_PORTS, WS_BASE, WS_NAME_PORT_OLD, WS_PORTS, err, ev, flag,
     is_region_ping, is_tcp, is_ws, key, op, prop, socket_index, socket_role,
 };
-use game::*;
-use game_server::{is_custom, uuid_like};
-use proto::*;
 
 /// A datagram to send.
 #[derive(Debug, Clone, PartialEq)]
@@ -101,19 +100,35 @@ fn fusion_trace() -> bool {
 /// A packet's length and first 160 bytes, in hex.
 fn head(b: &[u8]) -> String {
     let hex: Vec<String> = b.iter().take(160).map(|x| format!("{x:02x}")).collect();
-    format!("{} bytes {}{}", b.len(), hex.join(" "), if b.len() > 160 { " ..." } else { "" })
+    format!(
+        "{} bytes {}{}",
+        b.len(),
+        hex.join(" "),
+        if b.len() > 160 { " ..." } else { "" }
+    )
 }
 
 fn resp(code: u8, ret: i16, debug: Option<&str>, params: Params) -> Response {
-    Response { code, ret, debug: debug.map(str::to_owned), params }
+    Response {
+        code,
+        ret,
+        debug: debug.map(str::to_owned),
+        params,
+    }
 }
 
 fn random_string(n: usize, charset: &[u8]) -> String {
-    random_bytes(n).iter().map(|b| charset[*b as usize % charset.len()] as char).collect()
+    random_bytes(n)
+        .iter()
+        .map(|b| charset[*b as usize % charset.len()] as char)
+        .collect()
 }
 
 fn new_token() -> String {
-    random_string(32, b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")
+    random_string(
+        32,
+        b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",
+    )
 }
 
 pub struct Server {
@@ -160,7 +175,11 @@ impl Server {
             .actors
             .iter()
             .filter(|a| a.inactive_until.is_none())
-            .map(|a| self.conns.get(&a.conn).map_or(SocketAddr::new(a.ip, 0), |c| c.addr))
+            .map(|a| {
+                self.conns
+                    .get(&a.conn)
+                    .map_or(SocketAddr::new(a.ip, 0), |c| c.addr)
+            })
             .collect();
         super::room_changed(&gk.1, addrs, g.max_players);
     }
@@ -172,7 +191,11 @@ impl Server {
     fn address(&self, c: &Conn, role: Role) -> String {
         let alt = socket_role(c.sock).1;
         if is_ws(c.sock) {
-            return format!("ws://{}:{}", (self.cfg.advertise)(c.addr), self.cfg.ws_ports[socket_index(role, false)]);
+            return format!(
+                "ws://{}:{}",
+                (self.cfg.advertise)(c.addr),
+                self.cfg.ws_ports[socket_index(role, false)]
+            );
         }
         let port = if is_tcp(c.sock) {
             self.cfg.tcp_ports[socket_index(role, false)]
@@ -201,8 +224,16 @@ impl Server {
     }
 
     /// One datagram that arrived on socket `sock`. Returns what to send now.
-    pub fn on_datagram(&mut self, sock: usize, from: SocketAddr, data: &[u8], now: i64) -> Vec<Out> {
-        let Ok((hdr, cmds)) = enet::parse(data) else { return Vec::new() };
+    pub fn on_datagram(
+        &mut self,
+        sock: usize,
+        from: SocketAddr,
+        data: &[u8],
+        now: i64,
+    ) -> Vec<Out> {
+        let Ok((hdr, cmds)) = enet::parse(data) else {
+            return Vec::new();
+        };
         let id = match self.by_addr.get(&(sock, from)) {
             Some(id) => *id,
             None => {
@@ -211,7 +242,9 @@ impl Server {
                 }
                 let n = &mut self.next_peer_id[sock];
                 *n = if *n >= 32000 { 1 } else { *n + 1 };
-                let Some(peer) = Peer::accept(&hdr, &cmds, *n, now) else { return Vec::new() };
+                let Some(peer) = Peer::accept(&hdr, &cmds, *n, now) else {
+                    return Vec::new();
+                };
                 let id = self.next_conn;
                 self.next_conn += 1;
                 self.conns.insert(
@@ -249,8 +282,12 @@ impl Server {
 
     /// Timers: resends, pings, timeouts, list updates, stats, expiry.
     pub fn tick(&mut self, now: i64) -> Vec<Out> {
-        let due: Vec<u64> =
-            self.conns.iter().filter(|(_, c)| c.kill_at.is_some_and(|t| now >= t)).map(|(i, _)| *i).collect();
+        let due: Vec<u64> = self
+            .conns
+            .iter()
+            .filter(|(_, c)| c.kill_at.is_some_and(|t| now >= t))
+            .map(|(i, _)| *i)
+            .collect();
         for id in due {
             if let Some(c) = self.conns.get_mut(&id) {
                 let (sock, to) = (c.sock, c.addr);
@@ -268,10 +305,20 @@ impl Server {
             self.send_app_stats();
         }
         self.expire(now);
-        let keys: Vec<GameKey> = self.games.iter().filter(|(_, g)| g.fusion.is_some()).map(|(k, _)| k.clone()).collect();
+        let keys: Vec<GameKey> = self
+            .games
+            .iter()
+            .filter(|(_, g)| g.fusion.is_some())
+            .map(|(k, _)| k.clone())
+            .collect();
         for gk in keys {
             let mut lines = Vec::new();
-            let out = self.games.get_mut(&gk).and_then(|g| g.fusion.as_mut()).map(|f| f.tick(now, &mut lines)).unwrap_or_default();
+            let out = self
+                .games
+                .get_mut(&gk)
+                .and_then(|g| g.fusion.as_mut())
+                .map(|f| f.tick(now, &mut lines))
+                .unwrap_or_default();
             for l in lines {
                 self.log(&l);
             }
@@ -287,8 +334,14 @@ impl Server {
                 self.log(&format!("photon-trace relay 0 -> {to}: {}", head(&packet)));
             }
             // The sender (actor 0) is said outright: Fusion takes a packet's address from it.
-            let params = vec![(key::ACTOR_NR, Value::Int(0)), (key::DATA, Value::Bytes(packet))];
-            let e = EventMsg { code: super::fusion::RELAY_EVENT, params };
+            let params = vec![
+                (key::ACTOR_NR, Value::Int(0)),
+                (key::DATA, Value::Bytes(packet)),
+            ];
+            let e = EventMsg {
+                code: super::fusion::RELAY_EVENT,
+                params,
+            };
             self.deliver(gk, 0, Receivers::Actors(vec![to]), &e, 0, false);
         }
     }
@@ -337,10 +390,20 @@ impl Server {
     }
 
     fn drop_conn(&mut self, id: u64, now: i64) {
-        let Some(mut c) = self.conns.remove(&id) else { return };
+        let Some(mut c) = self.conns.remove(&id) else {
+            return;
+        };
         self.by_addr.remove(&(c.sock, c.addr));
-        let why = if c.enet.state == State::TimedOut { "timed out" } else { "disconnected" };
-        self.log(&format!("photon: {} client {} {why}", c.role().label(), c.addr));
+        let why = if c.enet.state == State::TimedOut {
+            "timed out"
+        } else {
+            "disconnected"
+        };
+        self.log(&format!(
+            "photon: {} client {} {why}",
+            c.role().label(),
+            c.addr
+        ));
         if let Some(t) = c.token.as_ref().and_then(|t| self.tokens.get_mut(t)) {
             t.refs = t.refs.saturating_sub(1);
             t.released = now;
@@ -359,12 +422,18 @@ impl Server {
     }
 
     fn expire(&mut self, now: i64) {
-        self.tokens.retain(|_, p| p.refs > 0 || now - p.released < TOKEN_GRACE);
+        self.tokens
+            .retain(|_, p| p.refs > 0 || now - p.released < TOKEN_GRACE);
         // Inactive actors whose PlayerTTL ran out leave for good.
         let lapsed: Vec<(GameKey, i32)> = self
             .games
             .iter()
-            .flat_map(|(k, g)| g.actors.iter().filter(|a| a.inactive_until.is_some_and(|t| now >= t)).map(move |a| (k.clone(), a.nr)))
+            .flat_map(|(k, g)| {
+                g.actors
+                    .iter()
+                    .filter(|a| a.inactive_until.is_some_and(|t| now >= t))
+                    .map(move |a| (k.clone(), a.nr))
+            })
             .collect();
         for (k, nr) in lapsed {
             self.remove_actor(&k, nr, now);
@@ -377,7 +446,9 @@ impl Server {
             }
         }
         for k in gone {
-            let Some(g) = self.games.remove(&k) else { continue };
+            let Some(g) = self.games.remove(&k) else {
+                continue;
+            };
             if g.created {
                 self.log(&format!("photon: room '{}' closed", k.1));
             }
@@ -388,13 +459,16 @@ impl Server {
                 self.queue_list_change(&g.lobby, &k.1, None);
             }
         }
-        self.lobbies.retain(|_, l| !l.members.is_empty() || !l.games.is_empty());
+        self.lobbies
+            .retain(|_, l| !l.members.is_empty() || !l.games.is_empty());
     }
 
     // ------------------------------------------------------------ sending
 
     fn send(&mut self, id: u64, msg: &Msg, channel: u8, reliable: bool, encrypt: bool) {
-        let Some(c) = self.conns.get_mut(&id) else { return };
+        let Some(c) = self.conns.get_mut(&id) else {
+            return;
+        };
         let Some(p) = c.proto else { return };
         let key = if encrypt { c.aes.as_ref() } else { None };
         match p.encode(msg, key) {
@@ -418,13 +492,12 @@ impl Server {
             c.kill_at = Some(now + 500);
         }
     }
-
 }
 
 #[cfg(test)]
 mod tests {
-    use std::net::IpAddr;
     use super::*;
+    use std::net::IpAddr;
 
     fn actor(nr: i32, user: &str, player: Option<Player>, inactive: bool) -> Actor {
         Actor {
@@ -447,8 +520,16 @@ mod tests {
         g.actors.push(actor(1, "alice", Some(alice), true));
         g.actors.push(actor(2, "nobody-knew", None, true));
         assert_eq!(g.validate_rejoin("alice", Some(alice)), Ok(1));
-        assert_eq!(g.validate_rejoin("alice", Some(mallory)).unwrap_err().0, err::REJOINER_NOT_FOUND, "another player with her user id");
-        assert_eq!(g.validate_rejoin("alice", None).unwrap_err().0, err::REJOINER_NOT_FOUND, "a client no player is known for");
+        assert_eq!(
+            g.validate_rejoin("alice", Some(mallory)).unwrap_err().0,
+            err::REJOINER_NOT_FOUND,
+            "another player with her user id"
+        );
+        assert_eq!(
+            g.validate_rejoin("alice", None).unwrap_err().0,
+            err::REJOINER_NOT_FOUND,
+            "a client no player is known for"
+        );
         // An actor that joined with no player known goes by its user id, as before.
         assert_eq!(g.validate_rejoin("nobody-knew", Some(mallory)), Ok(2));
     }

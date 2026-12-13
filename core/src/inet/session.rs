@@ -144,7 +144,9 @@ impl Handshake {
     pub(super) fn peer_and_keys(&self) -> Option<(&[u8; 48], &Keys)> {
         match self {
             Handshake::Init => None,
-            Handshake::Derived { peer, keys } | Handshake::Confirmed { peer, keys } => Some((peer, keys)),
+            Handshake::Derived { peer, keys } | Handshake::Confirmed { peer, keys } => {
+                Some((peer, keys))
+            }
         }
     }
 
@@ -187,7 +189,12 @@ impl BridgeState {
     }
 
     pub(super) fn take_bridge(&mut self) -> Option<Bridge> {
-        let prev = std::mem::replace(self, BridgeState::Idle { retry_at: Instant::now() });
+        let prev = std::mem::replace(
+            self,
+            BridgeState::Idle {
+                retry_at: Instant::now(),
+            },
+        );
         prev.into_bridge()
     }
 
@@ -204,7 +211,9 @@ impl BridgeState {
         match self {
             BridgeState::Finishing { since, .. } => Some(*since),
             BridgeState::Attached(_) => {
-                let BridgeState::Attached(bridge) = std::mem::replace(self, BridgeState::Connecting) else {
+                let BridgeState::Attached(bridge) =
+                    std::mem::replace(self, BridgeState::Connecting)
+                else {
                     unreachable!()
                 };
                 *self = BridgeState::Finishing { bridge, since: now };
@@ -302,7 +311,8 @@ impl ActBuf {
     pub(super) fn push_dgram(&mut self, mesh: SocketAddr, data: &[u8]) {
         let start = self.dgram_bytes.len();
         self.dgram_bytes.extend_from_slice(data);
-        self.acts.push(Act::Dgram(mesh, start..self.dgram_bytes.len()));
+        self.acts
+            .push(Act::Dgram(mesh, start..self.dgram_bytes.len()));
     }
 
     pub(super) fn clear_bytes(&mut self) {
@@ -335,7 +345,11 @@ impl TxBatch {
         }
     }
 
-    fn flush_queue(sock: &UdpSocket, bytes: &[u8], queue: &mut Vec<(std::ops::Range<usize>, SocketAddr)>) {
+    fn flush_queue(
+        sock: &UdpSocket,
+        bytes: &[u8],
+        queue: &mut Vec<(std::ops::Range<usize>, SocketAddr)>,
+    ) {
         if queue.is_empty() {
             return;
         }
@@ -404,7 +418,11 @@ impl Ctx<'_> {
             tx.push(to, d);
             return;
         }
-        let sock = if to.is_ipv6() { self.sock6.unwrap() } else { self.sock };
+        let sock = if to.is_ipv6() {
+            self.sock6.unwrap()
+        } else {
+            self.sock
+        };
         let _ = sock.send_to(d, to);
     }
 
@@ -457,7 +475,13 @@ pub(super) fn head(t: u8) -> [u8; HEAD] {
 }
 
 impl Session {
-    pub(super) fn new(addr: SocketAddr, epoch: u64, now: Instant, inbound: bool, mode: Mode) -> Session {
+    pub(super) fn new(
+        addr: SocketAddr,
+        epoch: u64,
+        now: Instant,
+        inbound: bool,
+        mode: Mode,
+    ) -> Session {
         Session {
             mode,
             addr,
@@ -516,7 +540,9 @@ impl Session {
     }
 
     pub(super) fn send_confirm(&mut self, cx: &mut Ctx, now: Instant) {
-        let Some((peer, keys)) = self.handshake.peer_and_keys() else { return };
+        let Some((peer, keys)) = self.handshake.peer_and_keys() else {
+            return;
+        };
         let mut p = head(T_CONFIRM).to_vec();
         p.extend_from_slice(&cx.room_id);
         p.extend_from_slice(&self.eph.blob);
@@ -534,7 +560,10 @@ impl Session {
     pub(super) fn set_peer(&mut self, cx: &Ctx, blob: [u8; 48]) -> bool {
         match Keys::derive(cx.psk, &self.eph, &blob) {
             Some(k) => {
-                self.handshake = Handshake::Derived { peer: blob, keys: k };
+                self.handshake = Handshake::Derived {
+                    peer: blob,
+                    keys: k,
+                };
                 true
             }
             None => false,
@@ -545,11 +574,23 @@ impl Session {
         self.send_plain_to(cx, self.path, plain, now);
     }
 
-    pub(super) fn send_plain_to(&mut self, cx: &mut Ctx, to: SocketAddr, plain: &[u8], now: Instant) {
-        let Some(keys) = self.handshake.keys() else { return };
+    pub(super) fn send_plain_to(
+        &mut self,
+        cx: &mut Ctx,
+        to: SocketAddr,
+        plain: &[u8],
+        now: Instant,
+    ) {
+        let Some(keys) = self.handshake.keys() else {
+            return;
+        };
         let c = self.counter;
         self.counter += 1;
-        let relay_tok = if to == self.addr { self.relay_token } else { None };
+        let relay_tok = if to == self.addr {
+            self.relay_token
+        } else {
+            None
+        };
         let ad = HEAD + 8;
         let total = ad + plain.len() + 16;
         let mut stack = [0u8; 2048];
@@ -578,13 +619,17 @@ impl Session {
 
     fn seal_and_send_pkt(&mut self, cx: &mut Ctx, buf: &mut [u8], plain_len: usize, now: Instant) {
         const AD: usize = HEAD + 8;
-        let Some(keys) = self.handshake.keys() else { return };
+        let Some(keys) = self.handshake.keys() else {
+            return;
+        };
         let c = self.counter;
         self.counter += 1;
         buf[..HEAD].copy_from_slice(&head(T_DATA));
         buf[HEAD..AD].copy_from_slice(&c.to_le_bytes());
         let n = keys.seal_in_place_slice(c, buf, AD, plain_len);
-        let relay_tok = (self.path == self.addr).then_some(self.relay_token).flatten();
+        let relay_tok = (self.path == self.addr)
+            .then_some(self.relay_token)
+            .flatten();
         cx.send_session(self.path, relay_tok, &buf[..n]);
         self.last_tx = now;
     }
@@ -603,7 +648,9 @@ impl Session {
             let item = self.tx_out[i];
             let frame_len = match item {
                 stream::TxItem::Seg { seq } => {
-                    let Some(data) = self.stream.segment_data(seq) else { continue };
+                    let Some(data) = self.stream.segment_data(seq) else {
+                        continue;
+                    };
                     7 + data.len()
                 }
                 stream::TxItem::Ack { .. } => 13,
@@ -616,7 +663,9 @@ impl Session {
                 let mut f = Vec::with_capacity(frame_len);
                 match item {
                     stream::TxItem::Seg { seq } => {
-                        let Some(data) = self.stream.segment_data(seq) else { continue };
+                        let Some(data) = self.stream.segment_data(seq) else {
+                            continue;
+                        };
                         f.push(F_SEG);
                         f.extend_from_slice(&seq.to_le_bytes());
                         f.extend_from_slice(&(data.len() as u16).to_le_bytes());
@@ -634,7 +683,9 @@ impl Session {
             let dst = &mut pkt[AD + plain_len..AD + plain_len + frame_len];
             match item {
                 stream::TxItem::Seg { seq } => {
-                    let Some(data) = self.stream.segment_data(seq) else { continue };
+                    let Some(data) = self.stream.segment_data(seq) else {
+                        continue;
+                    };
                     dst[0] = F_SEG;
                     dst[1..5].copy_from_slice(&seq.to_le_bytes());
                     dst[5..7].copy_from_slice(&(data.len() as u16).to_le_bytes());
@@ -654,14 +705,18 @@ impl Session {
     }
 
     pub(super) fn send_dgram(&mut self, cx: &mut Ctx, data: &[u8], now: Instant) {
-        let Some(keys) = self.handshake.keys() else { return };
+        let Some(keys) = self.handshake.keys() else {
+            return;
+        };
         let c = self.counter;
         self.counter += 1;
         let payload_len = data.len().min(u16::MAX as usize);
         let ad = HEAD + 8;
         let plain_len = 3 + payload_len;
         let total = ad + plain_len + 16;
-        let relay_tok = (self.path == self.addr).then_some(self.relay_token).flatten();
+        let relay_tok = (self.path == self.addr)
+            .then_some(self.relay_token)
+            .flatten();
         let mut stack = [0u8; 2048];
         if total <= stack.len() {
             stack[..HEAD].copy_from_slice(&head(T_DATA));
@@ -687,7 +742,11 @@ impl Session {
     }
 
     pub(super) fn send_close(&mut self, cx: &mut Ctx, now: Instant, leaving: bool) {
-        let frame: &[u8] = if leaving { &[F_CLOSE, CLOSE_LEAVING] } else { &[F_CLOSE] };
+        let frame: &[u8] = if leaving {
+            &[F_CLOSE, CLOSE_LEAVING]
+        } else {
+            &[F_CLOSE]
+        };
         for _ in 0..3 {
             self.send_plain(cx, frame, now);
         }
@@ -695,7 +754,14 @@ impl Session {
 
     /// In-order stream bytes from the peer, for our mesh (or kept until the bridge is up).
     pub(super) fn deliver(&mut self, data: &[u8]) -> Result<(), String> {
-        deliver_bytes(self.mode, self.info.as_ref(), &self.bridge, &mut self.early, &mut self.filter, data)
+        deliver_bytes(
+            self.mode,
+            self.info.as_ref(),
+            &self.bridge,
+            &mut self.early,
+            &mut self.filter,
+            data,
+        )
     }
 
     pub(super) fn status(&self) -> PeerStatus {
@@ -703,7 +769,11 @@ impl Session {
             tag: redact::addr(self.addr),
             key: self.fp.clone(),
             id: self.info.as_ref().map(|i| i.id),
-            name: self.info.as_ref().map(|i| i.name.clone()).unwrap_or_default(),
+            name: self
+                .info
+                .as_ref()
+                .map(|i| i.name.clone())
+                .unwrap_or_default(),
             connected: self.handshake.is_confirmed(),
             bridged: self.bridge.is_attached(),
             rtt: self.rtt.or(self.stream.rtt()),
@@ -728,7 +798,11 @@ fn deliver_bytes(
         return Ok(());
     }
     let (Some(b), Some(info)) = (bridge.bridge(), info) else {
-        let max = if mode == Mode::Public { PUBLIC_MAX_EARLY } else { MAX_EARLY };
+        let max = if mode == Mode::Public {
+            PUBLIC_MAX_EARLY
+        } else {
+            MAX_EARLY
+        };
         if early.len() + data.len() > max {
             return Err("too much data before the tunnel's mesh connection was up".into());
         }
@@ -769,7 +843,13 @@ pub(super) fn on_packet_into(
 }
 
 #[cfg(test)]
-pub(super) fn on_packet(sh: &Arc<Shared>, ss: &mut HashMap<SocketAddr, Session>, from: SocketAddr, d: &mut [u8], now: Instant) -> Vec<Act> {
+pub(super) fn on_packet(
+    sh: &Arc<Shared>,
+    ss: &mut HashMap<SocketAddr, Session>,
+    from: SocketAddr,
+    d: &mut [u8],
+    now: Instant,
+) -> Vec<Act> {
     let mut acts = ActBuf::default();
     let mut tx = TxBatch::default();
     on_packet_into(sh, ss, from, d, now, &mut acts, &mut tx);
@@ -807,8 +887,17 @@ pub(super) fn on_packet_relayed_into(
                 }
                 // Nothing is kept for an address until it shows it gets our packets
                 // (COOKIE_FOR): it's sent a cookie, and comes back with it.
-                if !ss.contains_key(&from) && !(n == INIT_COOKIE_LEN && sh.cookie_jar.verify(from, &blob, &d[INIT_LEN - 16..INIT_LEN], now)) {
-                    if sh.cookies.lock().allow(IpAddr::V4(Ipv4Addr::UNSPECIFIED), now) {
+                if !ss.contains_key(&from)
+                    && !(n == INIT_COOKIE_LEN
+                        && sh
+                            .cookie_jar
+                            .verify(from, &blob, &d[INIT_LEN - 16..INIT_LEN], now))
+                {
+                    if sh
+                        .cookies
+                        .lock()
+                        .allow(IpAddr::V4(Ipv4Addr::UNSPECIFIED), now)
+                    {
                         let mut p = head(T_COOKIE).to_vec();
                         p.extend_from_slice(&cx.room_id);
                         p.extend_from_slice(&blob);
@@ -817,7 +906,9 @@ pub(super) fn on_packet_relayed_into(
                     }
                     return;
                 }
-                let fresh = ss.get(&from).is_none_or(|s| s.handshake.peer() != Some(&blob));
+                let fresh = ss
+                    .get(&from)
+                    .is_none_or(|s| s.handshake.peer() != Some(&blob));
                 if fresh {
                     if !ss.contains_key(&from) {
                         // Half-open counts only handshakes it started: our own punches to
@@ -825,8 +916,15 @@ pub(super) fn on_packet_relayed_into(
                         // lock its live port out.
                         let same = || ss.values().filter(|s| s.addr.ip() == from.ip());
                         if same().count() >= PUBLIC_PER_IP
-                            || same().filter(|s| s.inbound && !s.handshake.is_confirmed()).count() >= PUBLIC_HALF_OPEN_PER_IP
-                            || ss.values().filter(|s| s.inbound && !s.handshake.is_confirmed()).count() >= PUBLIC_HALF_OPEN_TOTAL
+                            || same()
+                                .filter(|s| s.inbound && !s.handshake.is_confirmed())
+                                .count()
+                                >= PUBLIC_HALF_OPEN_PER_IP
+                            || ss
+                                .values()
+                                .filter(|s| s.inbound && !s.handshake.is_confirmed())
+                                .count()
+                                >= PUBLIC_HALF_OPEN_TOTAL
                         {
                             return;
                         }
@@ -842,7 +940,11 @@ pub(super) fn on_packet_relayed_into(
                     // never answered (often a stale DHT find): drop the oldest of those.
                     let stale = ss
                         .values()
-                        .filter(|s| !s.inbound && !s.handshake.is_confirmed() && s.handshake.peer().is_none())
+                        .filter(|s| {
+                            !s.inbound
+                                && !s.handshake.is_confirmed()
+                                && s.handshake.peer().is_none()
+                        })
                         .min_by_key(|s| s.created)
                         .map(|s| s.addr);
                     match stale {
@@ -897,10 +999,15 @@ pub(super) fn on_packet_relayed_into(
                 }
             }
             let Some(s) = ss.get_mut(&from) else { return };
-            if s.last_confirm.is_none_or(|t| now.duration_since(t) >= Duration::from_millis(100)) {
+            if s.last_confirm
+                .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(100))
+            {
                 s.send_confirm(&mut cx, now);
             }
-            if !s.handshake.is_confirmed() && s.last_init.is_none_or(|t| now.duration_since(t) >= Duration::from_millis(100)) {
+            if !s.handshake.is_confirmed()
+                && s.last_init
+                    .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(100))
+            {
                 s.send_init(&mut cx, now);
             }
         }
@@ -912,10 +1019,12 @@ pub(super) fn on_packet_relayed_into(
             let target = &d[HEAD + 8..HEAD + 56];
             let s = if let Some(s) = ss.get_mut(&from) {
                 s
-            } else if let Some(s) = ss
-                .values_mut()
-                .find(|s| !s.handshake.is_confirmed() && !s.inbound && s.eph.blob[..] == *target && s.punch_alts.contains(&from))
-            {
+            } else if let Some(s) = ss.values_mut().find(|s| {
+                !s.handshake.is_confirmed()
+                    && !s.inbound
+                    && s.eph.blob[..] == *target
+                    && s.punch_alts.contains(&from)
+            }) {
                 s
             } else {
                 return;
@@ -924,7 +1033,9 @@ pub(super) fn on_packet_relayed_into(
                 return;
             }
             s.cookie = Some(d[HEAD + 56..COOKIE_LEN].try_into().unwrap());
-            if s.last_init.is_none_or(|t| now.duration_since(t) >= Duration::from_millis(100)) {
+            if s.last_init
+                .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(100))
+            {
                 s.send_init(&mut cx, now);
             }
         }
@@ -938,7 +1049,12 @@ pub(super) fn on_packet_relayed_into(
                 from
             } else if let Some(old_addr) = ss
                 .iter()
-                .find(|(_, s)| !s.handshake.is_confirmed() && !s.inbound && s.eph.blob == target && s.punch_alts.contains(&from))
+                .find(|(_, s)| {
+                    !s.handshake.is_confirmed()
+                        && !s.inbound
+                        && s.eph.blob == target
+                        && s.punch_alts.contains(&from)
+                })
                 .map(|(a, _)| *a)
             {
                 old_addr
@@ -953,7 +1069,11 @@ pub(super) fn on_packet_relayed_into(
             // CONFIRM cannot poison a half-open session or block stale-punch eviction.
             let (ad, sealed) = d.split_at_mut(CONFIRM_AD);
             let (plain_len, derived) = if s.handshake.peer() == Some(&sender) {
-                let Some(plain) = s.handshake.keys().and_then(|k| k.open_in_place_slice(crypto::CONFIRM_COUNTER, ad, sealed)) else {
+                let Some(plain) = s
+                    .handshake
+                    .keys()
+                    .and_then(|k| k.open_in_place_slice(crypto::CONFIRM_COUNTER, ad, sealed))
+                else {
                     return;
                 };
                 (plain.len(), None)
@@ -976,7 +1096,9 @@ pub(super) fn on_packet_relayed_into(
             };
             // The body is signed with the player's own key, over both sides' fresh
             // keys, so it can't be replayed or moved to another session.
-            let Some((body, signed_by)) = public::open_advert(&plain, &cx.room_id, &sender, &s.eph.blob) else {
+            let Some((body, signed_by)) =
+                public::open_advert(&plain, &cx.room_id, &sender, &s.eph.blob)
+            else {
                 if sh.mode() == Mode::Room {
                     // In a room only an older PeerParty sends these: the code is right.
                     ban_session(ss, acts);
@@ -987,11 +1109,16 @@ pub(super) fn on_packet_relayed_into(
                 }
                 return;
             };
-            let Some(mut info) = PeerInfo::decode(body) else { return };
+            let Some(mut info) = PeerInfo::decode(body) else {
+                return;
+            };
             info.name = public::sanitize_name(&info.name);
             if info.id == cx.me.id || cx.signer.is_some_and(|k| k.public() == signed_by) {
                 ban_session(ss, acts);
-                acts.push(Act::Log(format!("{} is ourselves (our own announcement)", tag())));
+                acts.push(Act::Log(format!(
+                    "{} is ourselves (our own announcement)",
+                    tag()
+                )));
                 return;
             }
             // A player's id is its key's hash, in rooms and public sessions alike: the
@@ -1013,7 +1140,13 @@ pub(super) fn on_packet_relayed_into(
             let fp = key.as_ref().map(public::fingerprint);
             if info.game != cx.me.game {
                 ban_session(ss, acts);
-                acts.push(Act::Log(format!("{} ({}) is in this room but plays {}, not {}", tag(), info.name, info.game, cx.me.game)));
+                acts.push(Act::Log(format!(
+                    "{} ({}) is in this room but plays {}, not {}",
+                    tag(),
+                    info.name,
+                    info.game,
+                    cx.me.game
+                )));
                 return;
             }
             if let (Some(p), Some(k), Some(fp)) = (&sh.pubs, &key, &fp) {
@@ -1023,13 +1156,19 @@ pub(super) fn on_packet_relayed_into(
                         sh.block_addr(key_addr, Some(fp.as_str()), now);
                     }
                     ban_session(ss, acts);
-                    acts.push(Act::Log(format!("{} is {fp}, on the block list: ignored", tag())));
+                    acts.push(Act::Log(format!(
+                        "{} is {fp}, on the block list: ignored",
+                        tag()
+                    )));
                     return;
                 }
                 let friend = p.friends.is_blocked(fp);
                 if p.friends_only && !friend {
                     ban_session(ss, acts);
-                    acts.push(Act::Log(format!("{} is {fp}, not on the friends list (friends-only): refused", tag())));
+                    acts.push(Act::Log(format!(
+                        "{} is {fp}, not on the friends list (friends-only): refused",
+                        tag()
+                    )));
                     return;
                 }
                 if !friend && !p.pins.knows_key(k) && sh.new_keys_cooling(from.ip(), now) {
@@ -1042,14 +1181,23 @@ pub(super) fn on_packet_relayed_into(
                 }
                 // Written to the file once the sessions' lock is let go.
                 acts.push(Act::RememberPin(info.id, *k));
-                if ss.values().filter(|o| o.handshake.is_confirmed() && o.fp.as_deref() == Some(fp.as_str())).count() >= PUBLIC_PER_KEY {
+                if ss
+                    .values()
+                    .filter(|o| o.handshake.is_confirmed() && o.fp.as_deref() == Some(fp.as_str()))
+                    .count()
+                    >= PUBLIC_PER_KEY
+                {
                     ss.remove(&key_addr);
                     acts.push(Act::Log(format!("{} is {fp} again: {PUBLIC_PER_KEY} sessions with that key already, refused", tag())));
                     acts.push(Act::Ended(key_addr, false));
                     return;
                 }
             }
-            if let Some(other) = ss.values().find(|o| o.addr != from && o.handshake.is_confirmed() && o.info.as_ref().is_some_and(|i| i.id == info.id)) {
+            if let Some(other) = ss.values().find(|o| {
+                o.addr != from
+                    && o.handshake.is_confirmed()
+                    && o.info.as_ref().is_some_and(|i| i.id == info.id)
+            }) {
                 let at = redact::addr(other.addr);
                 let old = other.addr;
                 let quiet = now.duration_since(other.last_rx);
@@ -1058,7 +1206,11 @@ pub(super) fn on_packet_relayed_into(
                     // This address counts as one that didn't answer, so discovery backs off
                     // it (and lets a found one go) instead of a handshake every 2 s.
                     ss.remove(&key_addr);
-                    acts.push(Act::Log(format!("{} is {} again (already connected at {at})", tag(), info.name)));
+                    acts.push(Act::Log(format!(
+                        "{} is {} again (already connected at {at})",
+                        tag(),
+                        info.name
+                    )));
                     acts.push(Act::Ended(key_addr, false));
                     return;
                 }
@@ -1075,7 +1227,9 @@ pub(super) fn on_packet_relayed_into(
                 }
             }
             if key_addr != from {
-                let Some(mut migrated) = ss.remove(&key_addr) else { return };
+                let Some(mut migrated) = ss.remove(&key_addr) else {
+                    return;
+                };
                 migrated.addr = from;
                 migrated.path = from;
                 migrated.punch_alts.clear();
@@ -1088,8 +1242,18 @@ pub(super) fn on_packet_relayed_into(
             // public one can come from anyone, from any source address).
             acts.push(Act::Heard(from));
             match &fp {
-                Some(fp) => acts.push(Act::Log(format!("connected to public player {} ({}, key {fp}) at {}", info.name, info.id, tag()))),
-                None => acts.push(Act::Log(format!("connected to {} ({}) at {}", info.name, info.id, tag()))),
+                Some(fp) => acts.push(Act::Log(format!(
+                    "connected to public player {} ({}, key {fp}) at {}",
+                    info.name,
+                    info.id,
+                    tag()
+                ))),
+                None => acts.push(Act::Log(format!(
+                    "connected to {} ({}) at {}",
+                    info.name,
+                    info.id,
+                    tag()
+                ))),
             }
             s.info = Some(info);
             s.key = key;
@@ -1110,7 +1274,11 @@ pub(super) fn on_packet_relayed_into(
                 if !s.handshake.is_confirmed() || !s.replay.fresh(c) {
                     return;
                 }
-                let Some(plain) = s.handshake.keys().and_then(|k| k.open_in_place_slice(c, ad, sealed)) else {
+                let Some(plain) = s
+                    .handshake
+                    .keys()
+                    .and_then(|k| k.open_in_place_slice(c, ad, sealed))
+                else {
                     return;
                 };
                 (from, plain.len())
@@ -1120,7 +1288,11 @@ pub(super) fn on_packet_relayed_into(
                     if !s.handshake.is_confirmed() || !s.alt.contains(&from) || !s.replay.fresh(c) {
                         continue;
                     }
-                    if let Some(plain) = s.handshake.keys().and_then(|keys| keys.open_in_place_slice(c, ad, sealed)) {
+                    if let Some(plain) = s
+                        .handshake
+                        .keys()
+                        .and_then(|keys| keys.open_in_place_slice(c, ad, sealed))
+                    {
                         found = Some((*k, plain.len()));
                         break;
                     }
@@ -1143,7 +1315,11 @@ pub(super) fn on_packet_relayed_into(
                 s.path = from;
                 s.path_rx = now;
                 s.probe_until = None;
-                acts.push(Act::Log(format!("{}: direct over IPv6 now ({})", redact::addr(key), tag())));
+                acts.push(Act::Log(format!(
+                    "{}: direct over IPv6 now ({})",
+                    redact::addr(key),
+                    tag()
+                )));
             }
             let r = frames(s, &mut cx, plain, now, acts);
             // Acknowledgements may have opened the window for data waiting, or asked for a
@@ -1168,7 +1344,13 @@ pub(super) fn on_packet_relayed_into(
 }
 
 /// Handles a data packet's frames. `Err` ends the session (an empty one: a goodbye).
-pub(super) fn frames(s: &mut Session, cx: &mut Ctx, mut p: &[u8], now: Instant, acts: &mut ActBuf) -> Result<(), String> {
+pub(super) fn frames(
+    s: &mut Session,
+    cx: &mut Ctx,
+    mut p: &[u8],
+    now: Instant,
+    acts: &mut ActBuf,
+) -> Result<(), String> {
     // One pong per packet: a packet of nothing but pings would otherwise be thousands
     // of packets back, sealed and sent one by one under the sessions' lock.
     let mut ponged = false;
@@ -1176,7 +1358,9 @@ pub(super) fn frames(s: &mut Session, cx: &mut Ctx, mut p: &[u8], now: Instant, 
         p = &p[1..];
         match f {
             F_SEG => {
-                let (Some(seq), Some(len)) = (p.get(..4), p.get(4..6)) else { return Err("bad segment".into()) };
+                let (Some(seq), Some(len)) = (p.get(..4), p.get(4..6)) else {
+                    return Err("bad segment".into());
+                };
                 let seq = u32::from_le_bytes(seq.try_into().unwrap());
                 let len = u16::from_le_bytes(len.try_into().unwrap()) as usize;
                 if len > stream::MAX_SEG_IN {
@@ -1201,13 +1385,17 @@ pub(super) fn frames(s: &mut Session, cx: &mut Ctx, mut p: &[u8], now: Instant, 
                 s.stream.on_ack(next, sack, now);
             }
             F_DGRAM => {
-                let len = u16::from_le_bytes(p.get(..2).ok_or("bad datagram")?.try_into().unwrap()) as usize;
+                let len = u16::from_le_bytes(p.get(..2).ok_or("bad datagram")?.try_into().unwrap())
+                    as usize;
                 let data = p.get(2..2 + len).ok_or("bad datagram")?;
                 p = &p[2 + len..];
                 // A mesh datagram names its sender, and our mesh takes it at its word
                 // for this tunnel connection. Here is where it is known who sent it: the
                 // player this session was proved to be, and no other.
-                if s.info.as_ref().is_none_or(|i| !crate::mesh::datagram_is_from(data, i.id)) {
+                if s.info
+                    .as_ref()
+                    .is_none_or(|i| !crate::mesh::datagram_is_from(data, i.id))
+                {
                     continue;
                 }
                 if let Some(b) = s.bridge.bridge() {
@@ -1239,7 +1427,12 @@ pub(super) fn frames(s: &mut Session, cx: &mut Ctx, mut p: &[u8], now: Instant, 
                         .as_chunks::<18>()
                         .0
                         .iter()
-                        .map(|c| SocketAddr::from((Ipv6Addr::from(<[u8; 16]>::try_from(&c[..16]).unwrap()), u16::from_le_bytes([c[16], c[17]]))))
+                        .map(|c| {
+                            SocketAddr::from((
+                                Ipv6Addr::from(<[u8; 16]>::try_from(&c[..16]).unwrap()),
+                                u16::from_le_bytes([c[16], c[17]]),
+                            ))
+                        })
                         .filter(|a| usable_v6(*a, cx.allow_private))
                         .take(MAX_ALT)
                         .collect();
@@ -1252,7 +1445,13 @@ pub(super) fn frames(s: &mut Session, cx: &mut Ctx, mut p: &[u8], now: Instant, 
                     }
                 }
             }
-            F_CLOSE => return Err(if p.first() == Some(&CLOSE_LEAVING) { LEAVING.into() } else { String::new() }),
+            F_CLOSE => {
+                return Err(if p.first() == Some(&CLOSE_LEAVING) {
+                    LEAVING.into()
+                } else {
+                    String::new()
+                });
+            }
             _ => return Ok(()), // a newer frame: skip the rest
         }
     }
@@ -1268,10 +1467,16 @@ pub(super) fn tick_sessions_into(
 ) {
     let mut cx = sh.cx_batched(tx);
     let mut remove = Vec::new();
-    let own6 = if ss.values().any(|s| s.handshake.is_confirmed()) { sh.own_v6(now) } else { Vec::new() };
+    let own6 = if ss.values().any(|s| s.handshake.is_confirmed()) {
+        sh.own_v6(now)
+    } else {
+        Vec::new()
+    };
     for s in ss.values_mut() {
         if !s.handshake.is_confirmed() {
-            let half_open = sh.mode() == Mode::Public && s.inbound && now.duration_since(s.created) >= PUBLIC_HALF_OPEN;
+            let half_open = sh.mode() == Mode::Public
+                && s.inbound
+                && now.duration_since(s.created) >= PUBLIC_HALF_OPEN;
             if half_open || now.duration_since(s.created) >= s.punch_for {
                 // One-way failures show in the log: they reached us, we never got
                 // their confirmation (our packets aren't reaching them), or the other
@@ -1296,7 +1501,11 @@ pub(super) fn tick_sessions_into(
                 // Fast at first, then once a second: the DHT hands out some junk
                 // addresses, and a real peer that starts punching later gets an
                 // answer at once anyway (an INIT is answered within 100 ms).
-                let every = if now.duration_since(s.created) < INIT_FAST_FOR { INIT_EVERY } else { INIT_SLOW };
+                let every = if now.duration_since(s.created) < INIT_FAST_FOR {
+                    INIT_EVERY
+                } else {
+                    INIT_SLOW
+                };
                 if !s.punch_fanned
                     && !s.inbound
                     && s.handshake.peer().is_none()
@@ -1317,22 +1526,44 @@ pub(super) fn tick_sessions_into(
             continue;
         }
         if now.duration_since(s.last_rx) >= DEAD_AFTER {
-            remove.push((s.addr, true, format!("{} went quiet for {}s: dropped", redact::addr(s.addr), DEAD_AFTER.as_secs())));
+            remove.push((
+                s.addr,
+                true,
+                format!(
+                    "{} went quiet for {}s: dropped",
+                    redact::addr(s.addr),
+                    DEAD_AFTER.as_secs()
+                ),
+            ));
             continue;
         }
-        if s.bridge.bridge().is_some_and(|b| b.closed.load(Ordering::Relaxed)) {
+        if s.bridge
+            .bridge()
+            .is_some_and(|b| b.closed.load(Ordering::Relaxed))
+        {
             s.send_close(&mut cx, now, false);
-            remove.push((s.addr, true, format!("{}: the mesh connection closed", redact::addr(s.addr))));
+            remove.push((
+                s.addr,
+                true,
+                format!("{}: the mesh connection closed", redact::addr(s.addr)),
+            ));
             continue;
         }
-        if s.bridge.bridge().is_some_and(|b| b.eof.load(Ordering::Relaxed)) {
+        if s.bridge
+            .bridge()
+            .is_some_and(|b| b.eof.load(Ordering::Relaxed))
+        {
             // Our mesh is done with this connection: close once the peer has had all of
             // it (a goodbye straight away could drop the tail still in flight).
             if let Some(since) = s.bridge.mark_finishing(now)
                 && (s.stream.idle() || now.duration_since(since) >= FINISH_FOR)
             {
                 s.send_close(&mut cx, now, false);
-                remove.push((s.addr, true, format!("{}: the mesh connection finished", redact::addr(s.addr))));
+                remove.push((
+                    s.addr,
+                    true,
+                    format!("{}: the mesh connection finished", redact::addr(s.addr)),
+                ));
                 continue;
             }
         }
@@ -1348,7 +1579,10 @@ pub(super) fn tick_sessions_into(
             }
             if s.path != s.addr {
                 if now.duration_since(s.path_rx) >= PATH_QUIET {
-                    acts.push(Act::Log(format!("{}: the IPv6 path went quiet: back to IPv4", redact::addr(s.addr))));
+                    acts.push(Act::Log(format!(
+                        "{}: the IPv6 path went quiet: back to IPv4",
+                        redact::addr(s.addr)
+                    )));
                     s.path = s.addr;
                 } else if now.duration_since(s.v4_ping) >= KEEPALIVE {
                     let ping = ping_frame(s, now);
@@ -1392,11 +1626,21 @@ mod tests {
     struct DummyHost(PeerId);
 
     impl Host for DummyHost {
-        fn me(&self) -> PeerId { self.0 }
-        fn name(&self) -> String { "me".into() }
-        fn game(&self) -> String { "test:g".into() }
-        fn knows(&self, _: PeerId) -> bool { false }
-        fn attach_tunnel(&self, _: DirectTunnel, _: Option<PeerId>) -> io::Result<()> { Ok(()) }
+        fn me(&self) -> PeerId {
+            self.0
+        }
+        fn name(&self) -> String {
+            "me".into()
+        }
+        fn game(&self) -> String {
+            "test:g".into()
+        }
+        fn knows(&self, _: PeerId) -> bool {
+            false
+        }
+        fn attach_tunnel(&self, _: DirectTunnel, _: Option<PeerId>) -> io::Result<()> {
+            Ok(())
+        }
         fn tunnel_dgram(&self, _: SocketAddr, _: &[u8]) {}
         fn tunnel_up(&self, _: SocketAddr, _: Tunnel) {}
         fn tunnel_down(&self, _: SocketAddr, _: bool) {}
@@ -1442,7 +1686,11 @@ mod tests {
             sock6: None,
             own6: Mutex::new((None, Vec::new())),
             local_port,
-            me: PeerInfo { id: me_id, game: "test:g".into(), name: "me".into() },
+            me: PeerInfo {
+                id: me_id,
+                game: "test:g".into(),
+                name: "me".into(),
+            },
             stop: AtomicBool::new(false),
             sessions: Mutex::new(HashMap::new()),
             drained: Condvar::new(),
@@ -1461,7 +1709,9 @@ mod tests {
             map_note: Mutex::new(None),
             stop_mapping: AtomicBool::new(false),
             full_logged: Mutex::new(HashSet::new()),
-            room_sig: Some(RoomSig { key: Arc::new(public::IdentityKey::generate()) }),
+            room_sig: Some(RoomSig {
+                key: Arc::new(public::IdentityKey::generate()),
+            }),
             cookie_jar: super::CookieJar::new(now, COOKIE_FOR),
             cookies: Mutex::new(public::RateLimit::new(COOKIE_BURST, COOKIE_RATE)),
             relay_addr: Mutex::new(None),
@@ -1489,8 +1739,14 @@ mod tests {
 
         let acts = on_packet(&sh, &mut ss, from, &mut forged, now);
         assert!(acts.is_empty());
-        assert!(ss[&from].handshake.peer().is_none(), "forged CONFIRM must not set handshake peer");
-        assert!(ss[&from].handshake.keys().is_none(), "forged CONFIRM must not set handshake keys");
+        assert!(
+            ss[&from].handshake.peer().is_none(),
+            "forged CONFIRM must not set handshake peer"
+        );
+        assert!(
+            ss[&from].handshake.keys().is_none(),
+            "forged CONFIRM must not set handshake keys"
+        );
         assert!(!ss[&from].handshake.is_confirmed());
 
         // Even when a session already has a peer blob, a forged CONFIRM with another
@@ -1499,7 +1755,11 @@ mod tests {
         assert!(ss.get_mut(&from).unwrap().set_peer(&sh.cx(), real.blob));
         let acts = on_packet(&sh, &mut ss, from, &mut forged, now);
         assert!(acts.is_empty());
-        assert_eq!(ss[&from].handshake.peer(), Some(&real.blob), "forged CONFIRM must not overwrite handshake peer");
+        assert_eq!(
+            ss[&from].handshake.peer(),
+            Some(&real.blob),
+            "forged CONFIRM must not overwrite handshake peer"
+        );
         assert!(!ss[&from].handshake.is_confirmed());
     }
 
@@ -1517,12 +1777,26 @@ mod tests {
 
         let peer_eph = Ephemeral::new();
         let peer_key = public::IdentityKey::generate();
-        let peer_info = PeerInfo { id: PeerId::of_key(&peer_key.public()), game: "test:other".into(), name: "p".into() };
-        let body = public::advert(&peer_key, &sh.room_id, &peer_eph.blob, &our_blob, &peer_info.encode());
-        let mut confirm = crate::inet::testing::confirm(&sh.cfg.room, &peer_eph, &our_blob, &body).unwrap();
+        let peer_info = PeerInfo {
+            id: PeerId::of_key(&peer_key.public()),
+            game: "test:other".into(),
+            name: "p".into(),
+        };
+        let body = public::advert(
+            &peer_key,
+            &sh.room_id,
+            &peer_eph.blob,
+            &our_blob,
+            &peer_info.encode(),
+        );
+        let mut confirm =
+            crate::inet::testing::confirm(&sh.cfg.room, &peer_eph, &our_blob, &body).unwrap();
 
         let acts = on_packet(&sh, &mut ss, predicted, &mut confirm, now);
-        assert!(ss.is_empty(), "rejected predicted-port CONFIRM must remove the session stored under orig");
+        assert!(
+            ss.is_empty(),
+            "rejected predicted-port CONFIRM must remove the session stored under orig"
+        );
         let banned: Vec<SocketAddr> = acts
             .iter()
             .filter_map(|a| match a {
@@ -1531,7 +1805,10 @@ mod tests {
             })
             .collect();
         assert!(banned.contains(&predicted), "must ban predicted address");
-        assert!(banned.contains(&orig), "must also ban original candidate address");
+        assert!(
+            banned.contains(&orig),
+            "must also ban original candidate address"
+        );
     }
 
     #[test]
@@ -1540,7 +1817,11 @@ mod tests {
         let from: SocketAddr = "127.0.0.1:45680".parse().unwrap();
         let peer_id = PeerId::random();
         let mut sess = Session::new(from, 1, now, false, Mode::Room);
-        sess.info = Some(PeerInfo { id: peer_id, game: "test:g".into(), name: "peer".into() });
+        sess.info = Some(PeerInfo {
+            id: peer_id,
+            game: "test:g".into(),
+            name: "peer".into(),
+        });
         let half = PipeHalf::new();
         let w = PipeWriter { half };
         w.close_both();
@@ -1566,12 +1847,18 @@ mod tests {
         frame.extend_from_slice(&hello);
 
         assert!(sess.deliver(&frame).is_ok());
-        assert!(!closed.load(Ordering::Relaxed), "incoming data after graceful eof must not abort FINISH_FOR drain");
+        assert!(
+            !closed.load(Ordering::Relaxed),
+            "incoming data after graceful eof must not abort FINISH_FOR drain"
+        );
 
         // Without graceful eof, a closed pipe marks the bridge closed so tick_sessions tears it down.
         eof.store(false, Ordering::Relaxed);
         assert!(sess.deliver(b"more").is_ok());
-        assert!(closed.load(Ordering::Relaxed), "closed pipe without eof must mark bridge closed");
+        assert!(
+            closed.load(Ordering::Relaxed),
+            "closed pipe without eof must mark bridge closed"
+        );
     }
 
     #[test]
@@ -1583,11 +1870,21 @@ mod tests {
             down: Arc<AtomicBool>,
         }
         impl Host for OrderingHost {
-            fn me(&self) -> PeerId { self.id }
-            fn name(&self) -> String { "me".into() }
-            fn game(&self) -> String { "test:g".into() }
-            fn knows(&self, _: PeerId) -> bool { false }
-            fn attach_tunnel(&self, _: DirectTunnel, _: Option<PeerId>) -> io::Result<()> { Ok(()) }
+            fn me(&self) -> PeerId {
+                self.id
+            }
+            fn name(&self) -> String {
+                "me".into()
+            }
+            fn game(&self) -> String {
+                "test:g".into()
+            }
+            fn knows(&self, _: PeerId) -> bool {
+                false
+            }
+            fn attach_tunnel(&self, _: DirectTunnel, _: Option<PeerId>) -> io::Result<()> {
+                Ok(())
+            }
             fn tunnel_dgram(&self, _: SocketAddr, _: &[u8]) {}
             fn tunnel_up(&self, _: SocketAddr, _: Tunnel) {}
             fn tunnel_down(&self, _: SocketAddr, leaving: bool) {
@@ -1602,7 +1899,14 @@ mod tests {
         let now = Instant::now();
         let me_id = PeerId::random();
         let down = Arc::new(AtomicBool::new(false));
-        let sh = test_shared_with_host(now, me_id, Arc::new(OrderingHost { id: me_id, down: down.clone() }));
+        let sh = test_shared_with_host(
+            now,
+            me_id,
+            Arc::new(OrderingHost {
+                id: me_id,
+                down: down.clone(),
+            }),
+        );
         let half = PipeHalf::new();
         let bridge = Bridge {
             mesh: "127.128.0.1:3".parse().unwrap(),
@@ -1610,7 +1914,10 @@ mod tests {
             closed: Arc::new(AtomicBool::new(false)),
             eof: Arc::new(AtomicBool::new(false)),
         };
-        let mut reader = PipeReader { half, read_timeout: Some(Duration::from_secs(2)) };
+        let mut reader = PipeReader {
+            half,
+            read_timeout: Some(Duration::from_secs(2)),
+        };
         let down_r = down.clone();
         let t = thread::spawn(move || {
             let mut buf = [0u8; 8];
@@ -1623,7 +1930,10 @@ mod tests {
         super::run(&sh, &mut acts);
         let (n, saw_down) = t.join().unwrap();
         assert_eq!(n, 0);
-        assert!(saw_down, "reader must not observe EOF before tunnel_down(leaving=true) completes");
+        assert!(
+            saw_down,
+            "reader must not observe EOF before tunnel_down(leaving=true) completes"
+        );
     }
 
     #[test]
@@ -1633,11 +1943,21 @@ mod tests {
             got: Mutex<Vec<(SocketAddr, Vec<u8>)>>,
         }
         impl Host for CaptureHost {
-            fn me(&self) -> PeerId { self.id }
-            fn name(&self) -> String { "me".into() }
-            fn game(&self) -> String { "test:g".into() }
-            fn knows(&self, _: PeerId) -> bool { false }
-            fn attach_tunnel(&self, _: DirectTunnel, _: Option<PeerId>) -> io::Result<()> { Ok(()) }
+            fn me(&self) -> PeerId {
+                self.id
+            }
+            fn name(&self) -> String {
+                "me".into()
+            }
+            fn game(&self) -> String {
+                "test:g".into()
+            }
+            fn knows(&self, _: PeerId) -> bool {
+                false
+            }
+            fn attach_tunnel(&self, _: DirectTunnel, _: Option<PeerId>) -> io::Result<()> {
+                Ok(())
+            }
             fn tunnel_dgram(&self, mesh: SocketAddr, data: &[u8]) {
                 self.got.lock().push((mesh, data.to_vec()));
             }
@@ -1649,7 +1969,10 @@ mod tests {
 
         let now = Instant::now();
         let me_id = PeerId::random();
-        let host = Arc::new(CaptureHost { id: me_id, got: Mutex::new(Vec::new()) });
+        let host = Arc::new(CaptureHost {
+            id: me_id,
+            got: Mutex::new(Vec::new()),
+        });
         let sh = test_shared_with_host(now, me_id, host.clone());
         let mesh_a: SocketAddr = "127.128.0.1:10".parse().unwrap();
         let mesh_b: SocketAddr = "127.128.0.1:11".parse().unwrap();
@@ -1661,7 +1984,11 @@ mod tests {
         super::run(&sh, &mut acts);
         assert!(acts.acts.is_empty());
         assert!(acts.dgram_bytes.is_empty());
-        assert_eq!(acts.dgram_bytes.capacity(), cap_before, "arena capacity stays warm across batches");
+        assert_eq!(
+            acts.dgram_bytes.capacity(),
+            cap_before,
+            "arena capacity stays warm across batches"
+        );
 
         // Second batch reuses the same arena allocation.
         let ptr_before = acts.dgram_bytes.as_ptr();
@@ -1686,7 +2013,9 @@ mod tests {
         let sh = test_shared(now);
         let peer_rx = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         crate::sys::udp_buffers(&peer_rx, 1 << 20);
-        peer_rx.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        peer_rx
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
         let peer_addr = peer_rx.local_addr().unwrap();
 
         let peer_eph = Ephemeral::new();
@@ -1710,7 +2039,11 @@ mod tests {
         let ptr_before = tx.bytes.as_ptr();
         tx.flush(&sh.sock, sh.sock6.as_ref());
         assert!(tx.bytes.is_empty() && tx.v4.is_empty() && tx.v6.is_empty());
-        assert_eq!(tx.bytes.capacity(), cap_before, "arena capacity stays warm across flushes");
+        assert_eq!(
+            tx.bytes.capacity(),
+            cap_before,
+            "arena capacity stays warm across flushes"
+        );
 
         // Second push reuses the same arena allocation without reallocating.
         tx.push(peer_addr, b"reuse");
@@ -1727,7 +2060,9 @@ mod tests {
             assert_eq!(&buf[..HEAD], &head(T_DATA));
             let c = u64::from_le_bytes(buf[HEAD..HEAD + 8].try_into().unwrap());
             assert_eq!(c, expected_counter);
-            let plain = peer_keys.open(c, &buf[..HEAD + 8], &buf[HEAD + 8..n]).unwrap();
+            let plain = peer_keys
+                .open(c, &buf[..HEAD + 8], &buf[HEAD + 8..n])
+                .unwrap();
             assert_eq!(plain[0], F_SEG);
             let seg_len = u16::from_le_bytes([plain[5], plain[6]]) as usize;
             decrypted_len += seg_len;

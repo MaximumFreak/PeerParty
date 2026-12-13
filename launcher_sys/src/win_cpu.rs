@@ -9,7 +9,9 @@
 use std::collections::BTreeMap;
 
 use windows_sys::Win32::Foundation::HANDLE;
-use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+use windows_sys::Win32::System::LibraryLoader::{
+    GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+};
 
 use peerparty_launcher_rt::os::windows::wide;
 
@@ -33,12 +35,28 @@ pub fn query_cpu_sets() -> Vec<CpuSetEntry> {
     };
     let query: QueryFn = unsafe { std::mem::transmute(f) };
     let mut needed = 0u32;
-    unsafe { query(std::ptr::null_mut(), 0, &mut needed, std::ptr::null_mut(), 0) };
+    unsafe {
+        query(
+            std::ptr::null_mut(),
+            0,
+            &mut needed,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
     if needed < 20 || needed > 4 * 1024 * 1024 {
         return Vec::new();
     }
     let mut buf = vec![0u8; needed as usize];
-    let ok = unsafe { query(buf.as_mut_ptr(), needed, &mut needed, std::ptr::null_mut(), 0) };
+    let ok = unsafe {
+        query(
+            buf.as_mut_ptr(),
+            needed,
+            &mut needed,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
     if ok == 0 {
         return Vec::new();
     }
@@ -63,7 +81,14 @@ fn parse_cpu_sets(buf: &[u8]) -> Vec<CpuSetEntry> {
             let core_index = buf[off + 15];
             let llc_index = buf[off + 16];
             let efficiency_class = buf[off + 18];
-            out.push(CpuSetEntry { id, group, logical_index, core_index, llc_index, efficiency_class });
+            out.push(CpuSetEntry {
+                id,
+                group,
+                logical_index,
+                core_index,
+                llc_index,
+                efficiency_class,
+            });
         }
         off += size;
     }
@@ -84,12 +109,19 @@ pub fn partition_cpu_sets(sets: &[CpuSetEntry], instances: usize) -> Vec<Vec<u32
     let mut cores_by_domain: BTreeMap<(u16, u8), BTreeMap<u8, Vec<Vec<u32>>>> = BTreeMap::new();
     let mut phys: BTreeMap<(u16, u8, u8, u8), Vec<(u8, u32)>> = BTreeMap::new();
     for s in sets {
-        phys.entry((s.group, s.llc_index, s.efficiency_class, s.core_index)).or_default().push((s.logical_index, s.id));
+        phys.entry((s.group, s.llc_index, s.efficiency_class, s.core_index))
+            .or_default()
+            .push((s.logical_index, s.id));
     }
     for ((group, llc, eff, _core), mut threads) in phys {
         threads.sort_by_key(|(l, _)| *l);
         let ids: Vec<u32> = threads.into_iter().map(|(_, id)| id).collect();
-        cores_by_domain.entry((group, llc)).or_default().entry(eff).or_default().push(ids);
+        cores_by_domain
+            .entry((group, llc))
+            .or_default()
+            .entry(eff)
+            .or_default()
+            .push(ids);
     }
 
     let mut out = vec![Vec::<u32>::new(); instances];
@@ -100,7 +132,9 @@ pub fn partition_cpu_sets(sets: &[CpuSetEntry], instances: usize) -> Vec<Vec<u32
     if domains.len() >= 2 && domains.len() <= instances {
         for (d_idx, eff_map) in domains.iter().enumerate() {
             let start = d_idx * instances / domains.len();
-            let end = ((d_idx + 1) * instances / domains.len()).max(start + 1).min(instances);
+            let end = ((d_idx + 1) * instances / domains.len())
+                .max(start + 1)
+                .min(instances);
             let slice_len = end - start;
             // Distribute each efficiency class round-robin across the copies assigned to this domain.
             for cores in eff_map.values().rev() {
@@ -176,7 +210,13 @@ pub fn recommended_worker_cores(total_logical: u32, instances: u32) -> Option<u3
 }
 
 fn kernel32_proc(name: &std::ffi::CStr) -> Option<usize> {
-    let m = unsafe { LoadLibraryExW(wide("kernel32.dll").as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+    let m = unsafe {
+        LoadLibraryExW(
+            wide("kernel32.dll").as_ptr(),
+            std::ptr::null_mut(),
+            LOAD_LIBRARY_SEARCH_SYSTEM32,
+        )
+    };
     if m.is_null() {
         return None;
     }
@@ -188,7 +228,14 @@ mod tests {
     use super::*;
 
     fn entry(id: u32, logical: u8, core: u8, llc: u8, eff: u8) -> CpuSetEntry {
-        CpuSetEntry { id, group: 0, logical_index: logical, core_index: core, llc_index: llc, efficiency_class: eff }
+        CpuSetEntry {
+            id,
+            group: 0,
+            logical_index: logical,
+            core_index: core,
+            llc_index: llc,
+            efficiency_class: eff,
+        }
     }
 
     #[test]
@@ -208,14 +255,28 @@ mod tests {
         assert_eq!(p2.len(), 2);
         assert_eq!(p2[0].len(), 8);
         assert_eq!(p2[1].len(), 8);
-        assert!(p2[0].iter().all(|&id| id < 264), "copy 0 stays on CCD 0: {:?}", p2[0]);
-        assert!(p2[1].iter().all(|&id| id >= 264), "copy 1 stays on CCD 1: {:?}", p2[1]);
+        assert!(
+            p2[0].iter().all(|&id| id < 264),
+            "copy 0 stays on CCD 0: {:?}",
+            p2[0]
+        );
+        assert!(
+            p2[1].iter().all(|&id| id >= 264),
+            "copy 1 stays on CCD 1: {:?}",
+            p2[1]
+        );
 
         let p4 = partition_cpu_sets(&sets, 4);
         assert_eq!(p4.len(), 4);
         assert!(p4.iter().all(|g| g.len() == 4));
-        assert!(p4[0].iter().chain(&p4[1]).all(|&id| id < 264), "copies 0-1 on CCD 0");
-        assert!(p4[2].iter().chain(&p4[3]).all(|&id| id >= 264), "copies 2-3 on CCD 1");
+        assert!(
+            p4[0].iter().chain(&p4[1]).all(|&id| id < 264),
+            "copies 0-1 on CCD 0"
+        );
+        assert!(
+            p4[2].iter().chain(&p4[3]).all(|&id| id >= 264),
+            "copies 2-3 on CCD 1"
+        );
     }
 
     #[test]
@@ -237,7 +298,11 @@ mod tests {
         for slot in &p2 {
             let p_threads = slot.iter().filter(|&&id| id < 200).count();
             let e_threads = slot.iter().filter(|&&id| id >= 200).count();
-            assert_eq!((p_threads, e_threads), (4, 2), "each copy gets 2 P-cores (4T) + 2 E-cores (2T)");
+            assert_eq!(
+                (p_threads, e_threads),
+                (4, 2),
+                "each copy gets 2 P-cores (4T) + 2 E-cores (2T)"
+            );
         }
     }
 
@@ -257,6 +322,9 @@ mod tests {
     fn queries_live_host_cpu_sets() {
         let sets = query_cpu_sets();
         // Every modern Windows 10/11 test runner has at least 1 CPU set entry.
-        assert!(!sets.is_empty(), "GetSystemCpuSetInformation returned entries");
+        assert!(
+            !sets.is_empty(),
+            "GetSystemCpuSetInformation returned entries"
+        );
     }
 }

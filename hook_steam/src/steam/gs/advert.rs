@@ -50,7 +50,10 @@ pub(super) fn log_off() {
     net::set_presence("steamgs", Vec::new());
     log!("steam-lan game server logged off");
     // k_EResultOK: the game asked for it.
-    crate::steam::inject_server(STEAM_SERVERS_DISCONNECTED, bytes(&Disconnected { result: 1 }));
+    crate::steam::inject_server(
+        STEAM_SERVERS_DISCONNECTED,
+        bytes(&Disconnected { result: 1 }),
+    );
 }
 
 /// Whether our server is listed: logged on, and the game asked for it, or never said
@@ -94,7 +97,9 @@ pub(super) fn publish(s: &Server, listed: bool) {
 /// (`hand_server`). False when the game doesn't use Steam, the peer hosts no server, or
 /// it is joined through its lobby or rich presence (the invite path takes it then).
 pub fn join_server(peer: PeerId) -> bool {
-    let Some(address) = server_address(peer) else { return false };
+    let Some(address) = server_address(peer) else {
+        return false;
+    };
     hand_server(peer, &address);
     true
 }
@@ -115,14 +120,24 @@ pub(super) fn server_address(peer: PeerId) -> Option<String> {
 
 pub(super) fn server_address_of(lan: &Lan, peer: PeerId) -> Option<String> {
     let presence = lan.presence(peer);
-    let get = |key: &str| presence.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
-    let (Some(_), Some(port)) = (get(KEY_GS), get(KEY_GS_PORT).and_then(|p| p.parse::<u16>().ok())) else {
+    let get = |key: &str| {
+        presence
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.clone())
+    };
+    let (Some(_), Some(port)) = (
+        get(KEY_GS),
+        get(KEY_GS_PORT).and_then(|p| p.parse::<u16>().ok()),
+    ) else {
         return None;
     };
     // A listen server's game lets friends in through its lobby (or rich presence): a
     // "join this server" request to it may take the dedicated-server path instead.
     if crate::steam::lan::joined_by_lobby_or_connect(&presence) {
-        log!("steam-lan join: {peer} hosts a game server but is in a Steam lobby or gives a connect: asking them to invite us there instead");
+        log!(
+            "steam-lan join: {peer} hosts a game server but is in a Steam lobby or gives a connect: asking them to invite us there instead"
+        );
         return None;
     }
     if get(KEY_GS_LISTED).as_deref() == Some("1") {
@@ -135,7 +150,9 @@ pub(super) fn server_address_of(lan: &Lan, peer: PeerId) -> Option<String> {
         // lobby there advertises.
         let a = crate::playfab::api::lobby_address(peer, port);
         if a.is_none() {
-            log!("steam-lan join: {peer}'s game server isn't listed on Steam and advertises no address elsewhere");
+            log!(
+                "steam-lan join: {peer}'s game server isn't listed on Steam and advertises no address elsewhere"
+            );
         }
         a
     }
@@ -182,7 +199,12 @@ pub(super) struct PendingJoin {
 impl PendingJoin {
     pub(super) fn new(name: String, address: &str) -> Self {
         let (ip, port) = parse_ipv4_port(address);
-        Self { name, ip, port, started: None }
+        Self {
+            name,
+            ip,
+            port,
+            started: None,
+        }
     }
 
     /// Whether an outbound Winsock destination matches this pending server join.
@@ -209,7 +231,10 @@ pub(super) fn parse_ipv4_port(address: &str) -> (Option<std::net::Ipv4Addr>, u16
     if let Ok(a) = address.parse::<std::net::SocketAddrV4>() {
         return (Some(*a.ip()), a.port());
     }
-    let port = address.rsplit_once(':').and_then(|(_, p)| p.parse::<u16>().ok()).unwrap_or(0);
+    let port = address
+        .rsplit_once(':')
+        .and_then(|(_, p)| p.parse::<u16>().ok())
+        .unwrap_or(0);
     (None, port)
 }
 
@@ -219,7 +244,9 @@ pub(super) fn arm_pending_join(peer: PeerId, address: &str) {
     if !crate::net::ipfwd::hooks_connect() {
         return;
     }
-    let name = lan().and_then(|l| l.peer_name(peer)).unwrap_or_else(|| peer.to_string());
+    let name = lan()
+        .and_then(|l| l.peer_name(peer))
+        .unwrap_or_else(|| peer.to_string());
     let mut g = crate::sys::lock(&PENDING_JOIN);
     *g = Some(PendingJoin::new(name, address));
     HAS_PENDING_JOIN.store(true, Ordering::Release);
@@ -284,14 +311,19 @@ pub(super) fn check_pending_join() {
 
 /// Asks the game to join `peer`'s server at `address`.
 pub(super) fn hand_server(peer: PeerId, address: &str) {
-    match server_join(crate::steam::delivers(GAME_SERVER_CHANGE_REQUESTED), crate::steam::lan::takes_joins()) {
+    match server_join(
+        crate::steam::delivers(GAME_SERVER_CHANGE_REQUESTED),
+        crate::steam::lan::takes_joins(),
+    ) {
         ServerJoin::ChangeServer => {
             log!("steam-lan join: the game is asked to join {peer}'s game server at {address}");
             crate::steam::inject(GAME_SERVER_CHANGE_REQUESTED, change_server(address));
         }
         ServerJoin::Connect => {
             let connect = format!("+connect {address}");
-            log!("steam-lan join: the game doesn't listen for \"join this server\": it is handed {peer}'s game server as a rich presence join ({connect})");
+            log!(
+                "steam-lan join: the game doesn't listen for \"join this server\": it is handed {peer}'s game server as a rich presence join ({connect})"
+            );
             arm_pending_join(peer, address);
             crate::steam::lan::rich_presence_join(peer, &connect);
         }
@@ -299,7 +331,9 @@ pub(super) fn hand_server(peer: PeerId, address: &str) {
             log!(
                 "steam-lan join: the game listens for neither \"join this server\" nor a rich presence join: it joins {peer}'s game server at {address} only from its own server list (or when started with +connect)"
             );
-            let name = lan().and_then(|l| l.peer_name(peer)).unwrap_or_else(|| peer.to_string());
+            let name = lan()
+                .and_then(|l| l.peer_name(peer))
+                .unwrap_or_else(|| peer.to_string());
             crate::ipc::note_notice(peerparty_protocol::ipc::Notice::join_in_browser(&name));
         }
     }
@@ -324,7 +358,10 @@ pub fn server_invite() -> Option<String> {
         if crate::steam::lan::joined_by_lobby_or_connect(&presence) {
             continue;
         }
-        let gs = presence.iter().find(|(k, _)| k == KEY_GS).map(|(_, v)| v.as_str());
+        let gs = presence
+            .iter()
+            .find(|(k, _)| k == KEY_GS)
+            .map(|(_, v)| v.as_str());
         let port = presence
             .iter()
             .find(|(k, _)| k == KEY_GS_PORT)
@@ -342,11 +379,16 @@ pub fn server_invite() -> Option<String> {
 
 /// Whether `connect` is an invite to the sender's game server (`server_invite`).
 pub fn is_server_invite(connect: &str) -> bool {
-    connect.strip_prefix(SERVER_INVITE).is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+    connect
+        .strip_prefix(SERVER_INVITE)
+        .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
 }
 
 pub(super) fn change_server(address: &str) -> Vec<u8> {
-    let mut c = ChangeServer { server: [0; 64], password: [0; 64] };
+    let mut c = ChangeServer {
+        server: [0; 64],
+        password: [0; 64],
+    };
     copy(&mut c.server, address);
     bytes(&c)
 }
@@ -411,7 +453,9 @@ pub fn tick() {
     let Some(lan) = lan() else { return };
     let (want, server, advert) = {
         let mut st = crate::sys::lock(&S);
-        let Some(server) = st.server.as_ref() else { return };
+        let Some(server) = st.server.as_ref() else {
+            return;
+        };
         let want = listed(server);
         let due = st.last_advert.is_none_or(|t| t.elapsed() >= ADVERT_EVERY);
         if want && st.advert.is_some() && !(st.dirty && due) {
@@ -508,7 +552,11 @@ pub(super) fn players_of(l: &Lobby) -> Vec<(u64, u32, String)> {
         .lines()
         .filter_map(|line| {
             let mut it = line.splitn(3, '\t');
-            Some((it.next()?.parse().ok()?, it.next()?.parse().ok()?, it.next().unwrap_or("").to_string()))
+            Some((
+                it.next()?.parse().ok()?,
+                it.next()?.parse().ok()?,
+                it.next().unwrap_or("").to_string(),
+            ))
         })
         .collect()
 }
@@ -538,7 +586,9 @@ pub(super) fn item_of(l: &Lobby) -> ServerItem {
     let players = players_of(l);
     let bots: i32 = num(l, "bots");
     // A listing can only name its owner's server (`hosted_by`).
-    let sid = Some(num::<u64>(l, "sid")).filter(|sid| hosted_by(*sid, l.owner)).unwrap_or_else(|| new_server_id(l.owner, false));
+    let sid = Some(num::<u64>(l, "sid"))
+        .filter(|sid| hosted_by(*sid, l.owner))
+        .unwrap_or_else(|| new_server_id(l.owner, false));
     let mut item = ServerItem {
         connection_port: num(l, "port"),
         query_port: num(l, "qport"),
@@ -577,7 +627,11 @@ pub(super) fn item_of(l: &Lobby) -> ServerItem {
 
 /// Steam reports a version string "1.2.3.4" as the number 1234.
 pub(super) fn version_number(v: &str) -> i32 {
-    v.chars().filter(char::is_ascii_digit).collect::<String>().parse().unwrap_or(0)
+    v.chars()
+        .filter(char::is_ascii_digit)
+        .collect::<String>()
+        .parse()
+        .unwrap_or(0)
 }
 
 /// Steam's `*` wildcards, case-insensitive.
@@ -594,12 +648,16 @@ pub(super) fn wildcard(pattern: &str, text: &str) -> bool {
             continue;
         }
         if i == 0 {
-            let Some(r) = rest.strip_prefix(part) else { return false };
+            let Some(r) = rest.strip_prefix(part) else {
+                return false;
+            };
             rest = r;
         } else if i == parts.len() - 1 {
             return rest.ends_with(part);
         } else {
-            let Some(at) = rest.find(part) else { return false };
+            let Some(at) = rest.find(part) else {
+                return false;
+            };
             rest = &rest[at + part.len()..];
         }
     }
@@ -607,7 +665,10 @@ pub(super) fn wildcard(pattern: &str, text: &str) -> bool {
 }
 
 pub(super) fn tag_list(v: &str) -> Vec<String> {
-    v.split(',').map(|t| t.trim().to_ascii_lowercase()).filter(|t| !t.is_empty()).collect()
+    v.split(',')
+        .map(|t| t.trim().to_ascii_lowercase())
+        .filter(|t| !t.is_empty())
+        .collect()
 }
 
 /// Whether a server passes a request's filters: each in turn, all of them; "and",
@@ -633,8 +694,16 @@ pub(super) fn rejecting_filter(l: &Lobby, filters: &[(String, String)]) -> Optio
 }
 
 /// The filter at `*at` (with a group's members), moving `*at` past what it took.
-pub(super) fn one_filter(l: &Lobby, item: &ServerItem, filters: &[(String, String)], at: &mut usize, depth: u32) -> bool {
-    let Some((k, v)) = filters.get(*at) else { return true };
+pub(super) fn one_filter(
+    l: &Lobby,
+    item: &ServerItem,
+    filters: &[(String, String)],
+    at: &mut usize,
+    depth: u32,
+) -> bool {
+    let Some((k, v)) = filters.get(*at) else {
+        return true;
+    };
     *at += 1;
     let key = k.to_ascii_lowercase();
     if let "and" | "or" | "nand" | "nor" = key.as_str() {
@@ -668,7 +737,9 @@ pub(super) fn one_filter(l: &Lobby, item: &ServerItem, filters: &[(String, Strin
         "noplayers" => item.players == 0,
         "gameaddr" => {
             let ip = std::net::Ipv4Addr::from(item.ip).to_string();
-            v.split_once(':').map_or(v.trim() == ip, |(a, p)| a == ip && p.parse() == Ok(item.connection_port))
+            v.split_once(':').map_or(v.trim() == ip, |(a, p)| {
+                a == ip && p.parse() == Ok(item.connection_port)
+            })
         }
         "password" => (text(l, "password") == "1") == (v.trim() == "1"),
         "name_match" => wildcard(v, &text(l, "name")),
@@ -694,4 +765,3 @@ pub(super) fn one_filter(l: &Lobby, item: &ServerItem, filters: &[(String, Strin
         _ => true,
     }
 }
-

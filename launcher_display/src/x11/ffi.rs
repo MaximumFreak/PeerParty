@@ -1,8 +1,8 @@
 //! Raw `dlopen` bindings for libX11 and libXinerama, X11 event/attribute structs,
 //! EWMH property helpers, and Xinerama monitor matching.
 
-use std::ffi::{c_char, c_int, c_long, c_short, c_uint, c_ulong, c_void};
 use peerparty_core::sync::Mutex;
+use std::ffi::{c_char, c_int, c_long, c_short, c_uint, c_ulong, c_void};
 
 use peerparty_launcher_rt::display::MonitorBounds;
 
@@ -32,36 +32,96 @@ pub(super) struct X {
     pub(super) width: unsafe extern "C" fn(*mut Display, c_int) -> c_int,
     pub(super) height: unsafe extern "C" fn(*mut Display, c_int) -> c_int,
     pub(super) black: unsafe extern "C" fn(*mut Display, c_int) -> c_ulong,
-    pub(super) create: unsafe extern "C" fn(*mut Display, Window, c_int, c_int, u32, u32, u32, c_ulong, c_ulong) -> Window,
-    pub(super) move_resize: unsafe extern "C" fn(*mut Display, Window, c_int, c_int, u32, u32) -> c_int,
+    pub(super) create: unsafe extern "C" fn(
+        *mut Display,
+        Window,
+        c_int,
+        c_int,
+        u32,
+        u32,
+        u32,
+        c_ulong,
+        c_ulong,
+    ) -> Window,
+    pub(super) move_resize:
+        unsafe extern "C" fn(*mut Display, Window, c_int, c_int, u32, u32) -> c_int,
     pub(super) destroy: unsafe extern "C" fn(*mut Display, Window) -> c_int,
     pub(super) store_name: unsafe extern "C" fn(*mut Display, Window, *const c_char) -> c_int,
     pub(super) select_input: unsafe extern "C" fn(*mut Display, Window, c_long) -> c_int,
     pub(super) intern: unsafe extern "C" fn(*mut Display, *const c_char, c_int) -> Atom,
     pub(super) set_protocols: unsafe extern "C" fn(*mut Display, Window, *mut Atom, c_int) -> c_int,
-    pub(super) change_property: unsafe extern "C" fn(*mut Display, Window, Atom, Atom, c_int, c_int, *const u8, c_int) -> c_int,
+    pub(super) change_property: unsafe extern "C" fn(
+        *mut Display,
+        Window,
+        Atom,
+        Atom,
+        c_int,
+        c_int,
+        *const u8,
+        c_int,
+    ) -> c_int,
     pub(super) map: unsafe extern "C" fn(*mut Display, Window) -> c_int,
     pub(super) raise_window: Option<unsafe extern "C" fn(*mut Display, Window) -> c_int>,
     pub(super) lower_window: Option<unsafe extern "C" fn(*mut Display, Window) -> c_int>,
     pub(super) iconify_window: Option<unsafe extern "C" fn(*mut Display, Window, c_int) -> c_int>,
-    pub(super) set_input_focus: Option<unsafe extern "C" fn(*mut Display, Window, c_int, c_ulong) -> c_int>,
-    pub(super) get_window_attributes: Option<unsafe extern "C" fn(*mut Display, Window, *mut XWindowAttributes) -> c_int>,
+    pub(super) set_input_focus:
+        Option<unsafe extern "C" fn(*mut Display, Window, c_int, c_ulong) -> c_int>,
+    pub(super) get_window_attributes:
+        Option<unsafe extern "C" fn(*mut Display, Window, *mut XWindowAttributes) -> c_int>,
     pub(super) flush: unsafe extern "C" fn(*mut Display) -> c_int,
     pub(super) pending: unsafe extern "C" fn(*mut Display) -> c_int,
     pub(super) next_event: unsafe extern "C" fn(*mut Display, *mut [c_long; 24]) -> c_int,
     pub(super) lookup_keysym: Option<unsafe extern "C" fn(*mut [c_long; 24], c_int) -> KeySym>,
-    pub(super) get_input_focus: Option<unsafe extern "C" fn(*mut Display, *mut Window, *mut c_int) -> c_int>,
-    pub(super) query_tree: Option<unsafe extern "C" fn(*mut Display, Window, *mut Window, *mut Window, *mut *mut Window, *mut c_uint) -> c_int>,
+    pub(super) get_input_focus:
+        Option<unsafe extern "C" fn(*mut Display, *mut Window, *mut c_int) -> c_int>,
+    pub(super) query_tree: Option<
+        unsafe extern "C" fn(
+            *mut Display,
+            Window,
+            *mut Window,
+            *mut Window,
+            *mut *mut Window,
+            *mut c_uint,
+        ) -> c_int,
+    >,
     pub(super) xfree: Option<unsafe extern "C" fn(*mut c_void) -> c_int>,
-    pub(super) set_error_handler: Option<unsafe extern "C" fn(Option<unsafe extern "C" fn(*mut Display, *mut c_void) -> c_int>) -> *mut c_void>,
-    pub(super) create_bitmap_from_data: Option<unsafe extern "C" fn(*mut Display, Window, *const c_char, c_uint, c_uint) -> Pixmap>,
-    pub(super) create_pixmap_cursor: Option<unsafe extern "C" fn(*mut Display, Pixmap, Pixmap, *mut XColor, *mut XColor, c_uint, c_uint) -> Cursor>,
+    pub(super) set_error_handler: Option<
+        unsafe extern "C" fn(
+            Option<unsafe extern "C" fn(*mut Display, *mut c_void) -> c_int>,
+        ) -> *mut c_void,
+    >,
+    pub(super) create_bitmap_from_data:
+        Option<unsafe extern "C" fn(*mut Display, Window, *const c_char, c_uint, c_uint) -> Pixmap>,
+    pub(super) create_pixmap_cursor: Option<
+        unsafe extern "C" fn(
+            *mut Display,
+            Pixmap,
+            Pixmap,
+            *mut XColor,
+            *mut XColor,
+            c_uint,
+            c_uint,
+        ) -> Cursor,
+    >,
     pub(super) free_pixmap: Option<unsafe extern "C" fn(*mut Display, Pixmap) -> c_int>,
     pub(super) define_cursor: Option<unsafe extern "C" fn(*mut Display, Window, Cursor) -> c_int>,
     pub(super) undefine_cursor: Option<unsafe extern "C" fn(*mut Display, Window) -> c_int>,
     pub(super) free_cursor: Option<unsafe extern "C" fn(*mut Display, Cursor) -> c_int>,
-    pub(super) send_event: Option<unsafe extern "C" fn(*mut Display, Window, c_int, c_long, *mut [c_long; 24]) -> c_int>,
-    pub(super) translate_coordinates: Option<unsafe extern "C" fn(*mut Display, Window, Window, c_int, c_int, *mut c_int, *mut c_int, *mut Window) -> c_int>,
+    pub(super) send_event: Option<
+        unsafe extern "C" fn(*mut Display, Window, c_int, c_long, *mut [c_long; 24]) -> c_int,
+    >,
+    pub(super) translate_coordinates: Option<
+        unsafe extern "C" fn(
+            *mut Display,
+            Window,
+            Window,
+            c_int,
+            c_int,
+            *mut c_int,
+            *mut c_int,
+            *mut Window,
+        ) -> c_int,
+    >,
     pub(super) get_window_property: Option<
         unsafe extern "C" fn(
             *mut Display,
@@ -80,7 +140,19 @@ pub(super) struct X {
     >,
     pub(super) delete_property: Option<unsafe extern "C" fn(*mut Display, Window, Atom) -> c_int>,
     pub(super) connection_number: Option<unsafe extern "C" fn(*mut Display) -> c_int>,
-    pub(super) warp_pointer: Option<unsafe extern "C" fn(*mut Display, Window, Window, c_int, c_int, c_uint, c_uint, c_int, c_int) -> c_int>,
+    pub(super) warp_pointer: Option<
+        unsafe extern "C" fn(
+            *mut Display,
+            Window,
+            Window,
+            c_int,
+            c_int,
+            c_uint,
+            c_uint,
+            c_int,
+            c_int,
+        ) -> c_int,
+    >,
     _lib: Lib,
 }
 
@@ -102,7 +174,10 @@ impl X {
 
     fn load() -> Option<X> {
         peerparty_launcher_rt::linux_display::init_x11_threads();
-        let lib = [c"libX11.so.6", c"libX11.so"].iter().map(|n| unsafe { libc::dlopen(n.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) }).find(|h| !h.is_null())?;
+        let lib = [c"libX11.so.6", c"libX11.so"]
+            .iter()
+            .map(|n| unsafe { libc::dlopen(n.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) })
+            .find(|h| !h.is_null())?;
         let lib = Lib(lib);
         macro_rules! f {
             ($n:literal) => {{
@@ -124,9 +199,11 @@ impl X {
         let err_p = unsafe { libc::dlsym(lib.0, c"XSetErrorHandler".as_ptr()) };
         let set_error_handler = (!err_p.is_null()).then(|| unsafe { std::mem::transmute(err_p) });
         let bmp_p = unsafe { libc::dlsym(lib.0, c"XCreateBitmapFromData".as_ptr()) };
-        let create_bitmap_from_data = (!bmp_p.is_null()).then(|| unsafe { std::mem::transmute(bmp_p) });
+        let create_bitmap_from_data =
+            (!bmp_p.is_null()).then(|| unsafe { std::mem::transmute(bmp_p) });
         let pcur_p = unsafe { libc::dlsym(lib.0, c"XCreatePixmapCursor".as_ptr()) };
-        let create_pixmap_cursor = (!pcur_p.is_null()).then(|| unsafe { std::mem::transmute(pcur_p) });
+        let create_pixmap_cursor =
+            (!pcur_p.is_null()).then(|| unsafe { std::mem::transmute(pcur_p) });
         let fpm_p = unsafe { libc::dlsym(lib.0, c"XFreePixmap".as_ptr()) };
         let free_pixmap = (!fpm_p.is_null()).then(|| unsafe { std::mem::transmute(fpm_p) });
         let dcur_p = unsafe { libc::dlsym(lib.0, c"XDefineCursor".as_ptr()) };
@@ -138,7 +215,8 @@ impl X {
         let send_p = unsafe { libc::dlsym(lib.0, c"XSendEvent".as_ptr()) };
         let send_event = (!send_p.is_null()).then(|| unsafe { std::mem::transmute(send_p) });
         let trans_p = unsafe { libc::dlsym(lib.0, c"XTranslateCoordinates".as_ptr()) };
-        let translate_coordinates = (!trans_p.is_null()).then(|| unsafe { std::mem::transmute(trans_p) });
+        let translate_coordinates =
+            (!trans_p.is_null()).then(|| unsafe { std::mem::transmute(trans_p) });
         let gwp_p = unsafe { libc::dlsym(lib.0, c"XGetWindowProperty".as_ptr()) };
         let get_window_property = (!gwp_p.is_null()).then(|| unsafe { std::mem::transmute(gwp_p) });
         let del_p = unsafe { libc::dlsym(lib.0, c"XDeleteProperty".as_ptr()) };
@@ -152,11 +230,14 @@ impl X {
         let lower_p = unsafe { libc::dlsym(lib.0, c"XLowerWindow".as_ptr()) };
         let lower_window = (!lower_p.is_null()).then(|| unsafe { std::mem::transmute(lower_p) });
         let iconify_p = unsafe { libc::dlsym(lib.0, c"XIconifyWindow".as_ptr()) };
-        let iconify_window = (!iconify_p.is_null()).then(|| unsafe { std::mem::transmute(iconify_p) });
+        let iconify_window =
+            (!iconify_p.is_null()).then(|| unsafe { std::mem::transmute(iconify_p) });
         let set_focus_p = unsafe { libc::dlsym(lib.0, c"XSetInputFocus".as_ptr()) };
-        let set_input_focus = (!set_focus_p.is_null()).then(|| unsafe { std::mem::transmute(set_focus_p) });
+        let set_input_focus =
+            (!set_focus_p.is_null()).then(|| unsafe { std::mem::transmute(set_focus_p) });
         let attrs_p = unsafe { libc::dlsym(lib.0, c"XGetWindowAttributes".as_ptr()) };
-        let get_window_attributes = (!attrs_p.is_null()).then(|| unsafe { std::mem::transmute(attrs_p) });
+        let get_window_attributes =
+            (!attrs_p.is_null()).then(|| unsafe { std::mem::transmute(attrs_p) });
         Some(X {
             open: f!(c"XOpenDisplay"),
             close: f!(c"XCloseDisplay"),
@@ -226,7 +307,11 @@ pub(super) fn ensure_nonfatal_x11_errors(x: &X) {
 /// Creates a 1x1 transparent X11 cursor so the native OS arrow can be hidden over this
 /// compositor window while a software overlay cursor or controller-idle hide is active.
 pub(super) fn create_blank_cursor(x: &X, dpy: *mut Display, win: Window) -> Cursor {
-    let (Some(create_bmp), Some(create_cur), Some(free_pm)) = (x.create_bitmap_from_data, x.create_pixmap_cursor, x.free_pixmap) else {
+    let (Some(create_bmp), Some(create_cur), Some(free_pm)) = (
+        x.create_bitmap_from_data,
+        x.create_pixmap_cursor,
+        x.free_pixmap,
+    ) else {
         return 0;
     };
     let zero_bits: [c_char; 1] = [0];
@@ -234,7 +319,14 @@ pub(super) fn create_blank_cursor(x: &X, dpy: *mut Display, win: Window) -> Curs
     if pm == 0 {
         return 0;
     }
-    let mut color = XColor { pixel: 0, red: 0, green: 0, blue: 0, flags: 0, pad: 0 };
+    let mut color = XColor {
+        pixel: 0,
+        red: 0,
+        green: 0,
+        blue: 0,
+        flags: 0,
+        pad: 0,
+    };
     let cursor = unsafe { create_cur(dpy, pm, pm, &mut color, &mut color, 0, 0) };
     unsafe { free_pm(dpy, pm) };
     cursor
@@ -242,7 +334,12 @@ pub(super) fn create_blank_cursor(x: &X, dpy: *mut Display, win: Window) -> Curs
 
 /// Reads a 32-bit `CARDINAL`/`WINDOW` property from an X11 window (`AnyPropertyType = 0`),
 /// preserving explicit `0` values (`Some(0)`) vs absent properties (`None`).
-pub(super) fn read_cardinal_property_raw(x: &X, dpy: *mut Display, win: Window, prop_atom: Atom) -> Option<u32> {
+pub(super) fn read_cardinal_property_raw(
+    x: &X,
+    dpy: *mut Display,
+    win: Window,
+    prop_atom: Atom,
+) -> Option<u32> {
     let (Some(get_prop), Some(xfree)) = (x.get_window_property, x.xfree) else {
         return None;
     };
@@ -273,18 +370,30 @@ pub(super) fn read_cardinal_property_raw(x: &X, dpy: *mut Display, win: Window, 
     if status != 0 || prop.is_null() {
         return None;
     }
-    let val = (actual_format == 32 && nitems >= 1).then(|| unsafe { *(prop.cast::<c_ulong>()) as u32 });
+    let val =
+        (actual_format == 32 && nitems >= 1).then(|| unsafe { *(prop.cast::<c_ulong>()) as u32 });
     unsafe { xfree(prop.cast()) };
     val
 }
 
 /// Reads a non-zero 32-bit `CARDINAL` property from an X11 window (including root).
-pub(super) fn read_cardinal_property(x: &X, dpy: *mut Display, win: Window, prop_atom: Atom) -> Option<u32> {
+pub(super) fn read_cardinal_property(
+    x: &X,
+    dpy: *mut Display,
+    win: Window,
+    prop_atom: Atom,
+) -> Option<u32> {
     read_cardinal_property_raw(x, dpy, win, prop_atom).filter(|&v| v != 0)
 }
 
 /// Returns true if an `ATOM[]` property on `win` contains `target`.
-pub(super) fn window_has_atom(x: &X, dpy: *mut Display, win: Window, prop_atom: Atom, target: Atom) -> bool {
+pub(super) fn window_has_atom(
+    x: &X,
+    dpy: *mut Display,
+    win: Window,
+    prop_atom: Atom,
+    target: Atom,
+) -> bool {
     let (Some(get_prop), Some(xfree)) = (x.get_window_property, x.xfree) else {
         return false;
     };
@@ -326,7 +435,12 @@ pub(super) fn window_has_atom(x: &X, dpy: *mut Display, win: Window, prop_atom: 
 }
 
 /// Reads the `_NET_WM_PID` cardinal property from an X11 window, if present.
-pub(super) fn window_net_wm_pid(x: &X, dpy: *mut Display, win: Window, net_wm_pid: Atom) -> Option<u32> {
+pub(super) fn window_net_wm_pid(
+    x: &X,
+    dpy: *mut Display,
+    win: Window,
+    net_wm_pid: Atom,
+) -> Option<u32> {
     if win <= 1 {
         return None;
     }
@@ -494,7 +608,10 @@ struct XineramaScreenInfo {
 /// Finds the 0-based Xinerama screen index matching `target` (exact rectangle match first,
 /// otherwise the screen with the largest positive overlap area). Returns `None` when fewer
 /// than 2 screens are present or none overlap `target`.
-pub(super) fn match_xinerama_monitor(screens: &[(i32, i32, u32, u32)], target: MonitorBounds) -> Option<usize> {
+pub(super) fn match_xinerama_monitor(
+    screens: &[(i32, i32, u32, u32)],
+    target: MonitorBounds,
+) -> Option<usize> {
     if screens.len() < 2 || target.width == 0 || target.height == 0 {
         return None;
     }
@@ -550,7 +667,11 @@ fn xinerama_fns() -> Option<&'static XineramaFns> {
 
 /// Queries `libXinerama` for the active Xinerama screen list and resolves the monitor index
 /// corresponding to `target_bounds` for `_NET_WM_FULLSCREEN_MONITORS`.
-pub(super) fn xinerama_monitor_index(x: &X, dpy: *mut Display, target: MonitorBounds) -> Option<usize> {
+pub(super) fn xinerama_monitor_index(
+    x: &X,
+    dpy: *mut Display,
+    target: MonitorBounds,
+) -> Option<usize> {
     let xfree = x.xfree?;
     let fns = xinerama_fns()?;
     if unsafe { (fns.is_active)(dpy) } == 0 {
@@ -565,17 +686,34 @@ pub(super) fn xinerama_monitor_index(x: &X, dpy: *mut Display, target: MonitorBo
         unsafe { xfree(ptr.cast()) };
         return None;
     }
-    let screens: Vec<(i32, i32, u32, u32)> = unsafe { std::slice::from_raw_parts(ptr, count as usize) }
-        .iter()
-        .map(|s| (i32::from(s.x_org), i32::from(s.y_org), u32::try_from(s.width).unwrap_or(0), u32::try_from(s.height).unwrap_or(0)))
-        .collect();
+    let screens: Vec<(i32, i32, u32, u32)> =
+        unsafe { std::slice::from_raw_parts(ptr, count as usize) }
+            .iter()
+            .map(|s| {
+                (
+                    i32::from(s.x_org),
+                    i32::from(s.y_org),
+                    u32::try_from(s.width).unwrap_or(0),
+                    u32::try_from(s.height).unwrap_or(0),
+                )
+            })
+            .collect();
     unsafe { xfree(ptr.cast()) };
     match_xinerama_monitor(&screens, target)
 }
 
 /// Sends a 32-bit EWMH `ClientMessage` to the X11 root window for `win`.
-pub(super) fn send_ewmh_client_message(x: &X, dpy: *mut Display, root: Window, win: Window, message_type: Atom, data: [c_long; 5]) {
-    let Some(send_event) = x.send_event else { return };
+pub(super) fn send_ewmh_client_message(
+    x: &X,
+    dpy: *mut Display,
+    root: Window,
+    win: Window,
+    message_type: Atom,
+    data: [c_long; 5],
+) {
+    let Some(send_event) = x.send_event else {
+        return;
+    };
     let mut raw = [0 as c_long; 24];
     unsafe {
         std::ptr::write(
@@ -591,7 +729,13 @@ pub(super) fn send_ewmh_client_message(x: &X, dpy: *mut Display, root: Window, w
                 data,
             },
         );
-        send_event(dpy, root, 0, SUBSTRUCTURE_NOTIFY_MASK | SUBSTRUCTURE_REDIRECT_MASK, &mut raw);
+        send_event(
+            dpy,
+            root,
+            0,
+            SUBSTRUCTURE_NOTIFY_MASK | SUBSTRUCTURE_REDIRECT_MASK,
+            &mut raw,
+        );
     }
 }
 

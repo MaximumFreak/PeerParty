@@ -127,7 +127,10 @@ pub fn classify_filename(name: &str) -> Option<DetectedSdk> {
     if is_dll && (lower.starts_with("photon") || lower == "fusion.runtime.dll") {
         return Some(DetectedSdk::Photon);
     }
-    if lower.starts_with("vivoxsdk") || lower.starts_with("libvivoxsdk") || lower == "unity.services.vivox.dll" {
+    if lower.starts_with("vivoxsdk")
+        || lower.starts_with("libvivoxsdk")
+        || lower == "unity.services.vivox.dll"
+    {
         return Some(DetectedSdk::Vivox);
     }
     if is_dll
@@ -147,24 +150,35 @@ pub fn inspect(exe: &Path, dir: &Path) -> CompatInfo {
     let anticheat = peerparty_launcher_sys::anticheat::refuse(exe);
     let root = if !dir.as_os_str().is_empty() && dir.is_dir() {
         dir
-    } else if let Some(parent) = exe.parent().filter(|p| !p.as_os_str().is_empty() && p.is_dir()) {
+    } else if let Some(parent) = exe
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty() && p.is_dir())
+    {
         parent
     } else {
-        return CompatInfo { sdks: Vec::new(), anticheat };
+        return CompatInfo {
+            sdks: Vec::new(),
+            anticheat,
+        };
     };
 
     let mut found = BTreeSet::new();
     let mut queue: VecDeque<(PathBuf, usize)> = VecDeque::new();
     // Inspect the executable's own folder first when it lives in a subfolder so deep
     // sibling asset trees never starve the binary directory.
-    if let Some(parent) = exe.parent().filter(|p| !p.as_os_str().is_empty() && p.is_dir() && *p != root) {
+    if let Some(parent) = exe
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty() && p.is_dir() && *p != root)
+    {
         queue.push_back((parent.to_path_buf(), 0));
     }
     queue.push_back((root.to_path_buf(), 0));
     let mut visited: usize = 0;
 
     'walk: while let Some((cur, depth)) = queue.pop_front() {
-        let Ok(entries) = fs::read_dir(&cur) else { continue };
+        let Ok(entries) = fs::read_dir(&cur) else {
+            continue;
+        };
         for entry in entries.flatten() {
             visited += 1;
             if visited > MAX_ENTRIES {
@@ -188,7 +202,10 @@ pub fn inspect(exe: &Path, dir: &Path) -> CompatInfo {
         }
     }
 
-    CompatInfo { sdks: found.into_iter().collect(), anticheat }
+    CompatInfo {
+        sdks: found.into_iter().collect(),
+        anticheat,
+    }
 }
 
 #[cfg(test)]
@@ -196,7 +213,8 @@ mod tests {
     use super::*;
 
     fn temp_root(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("peerparty-compat-{tag}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("peerparty-compat-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
@@ -204,16 +222,43 @@ mod tests {
 
     #[test]
     fn classifies_supported_sdk_modules() {
-        assert_eq!(classify_filename("steam_api64.dll"), Some(DetectedSdk::Steamworks));
-        assert_eq!(classify_filename("STEAM_API.DLL"), Some(DetectedSdk::Steamworks));
-        assert_eq!(classify_filename("EOSSDK-Win64-Shipping.dll"), Some(DetectedSdk::Eos));
-        assert_eq!(classify_filename("libEOSSDK-Linux-Shipping.so"), Some(DetectedSdk::Eos));
-        assert_eq!(classify_filename("PartyWin.dll"), Some(DetectedSdk::PlayFab));
-        assert_eq!(classify_filename("PlayFabMultiplayerWin.dll"), Some(DetectedSdk::PlayFab));
+        assert_eq!(
+            classify_filename("steam_api64.dll"),
+            Some(DetectedSdk::Steamworks)
+        );
+        assert_eq!(
+            classify_filename("STEAM_API.DLL"),
+            Some(DetectedSdk::Steamworks)
+        );
+        assert_eq!(
+            classify_filename("EOSSDK-Win64-Shipping.dll"),
+            Some(DetectedSdk::Eos)
+        );
+        assert_eq!(
+            classify_filename("libEOSSDK-Linux-Shipping.so"),
+            Some(DetectedSdk::Eos)
+        );
+        assert_eq!(
+            classify_filename("PartyWin.dll"),
+            Some(DetectedSdk::PlayFab)
+        );
+        assert_eq!(
+            classify_filename("PlayFabMultiplayerWin.dll"),
+            Some(DetectedSdk::PlayFab)
+        );
         assert_eq!(classify_filename("Galaxy64.dll"), Some(DetectedSdk::Galaxy));
-        assert_eq!(classify_filename("Photon3Unity3D.dll"), Some(DetectedSdk::Photon));
-        assert_eq!(classify_filename("Fusion.Runtime.dll"), Some(DetectedSdk::Photon));
-        assert_eq!(classify_filename("Unity.Services.Relay.dll"), Some(DetectedSdk::Ugs));
+        assert_eq!(
+            classify_filename("Photon3Unity3D.dll"),
+            Some(DetectedSdk::Photon)
+        );
+        assert_eq!(
+            classify_filename("Fusion.Runtime.dll"),
+            Some(DetectedSdk::Photon)
+        );
+        assert_eq!(
+            classify_filename("Unity.Services.Relay.dll"),
+            Some(DetectedSdk::Ugs)
+        );
         assert_eq!(classify_filename("vivoxsdk.dll"), Some(DetectedSdk::Vivox));
         assert_eq!(classify_filename("kernel32.dll"), None);
         assert_eq!(classify_filename("steam_api64.txt"), None);
@@ -235,7 +280,10 @@ mod tests {
 
         let info = inspect(&exe, &root);
         assert_eq!(info.anticheat, None);
-        assert_eq!(info.sdks, vec![DetectedSdk::Steamworks, DetectedSdk::Photon]);
+        assert_eq!(
+            info.sdks,
+            vec![DetectedSdk::Steamworks, DetectedSdk::Photon]
+        );
         assert!(info.is_multiplayer_ready());
         assert_eq!(info.sdk_summary(), "Steamworks \u{00B7} Photon");
         let _ = fs::remove_dir_all(&root);
@@ -262,7 +310,13 @@ mod tests {
         let exe = root.join("SampleGame.exe");
         fs::write(&exe, b"MZ").unwrap();
         // Depth 6 exceeds MAX_DEPTH (5).
-        let deep = root.join("a").join("b").join("c").join("d").join("e").join("f");
+        let deep = root
+            .join("a")
+            .join("b")
+            .join("c")
+            .join("d")
+            .join("e")
+            .join("f");
         fs::create_dir_all(&deep).unwrap();
         fs::write(deep.join("steam_api64.dll"), b"").unwrap();
 

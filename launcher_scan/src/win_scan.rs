@@ -6,8 +6,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::win_reg::{Hive, reg_string, reg_subkeys};
 use crate::scan::{Game, Source, steam_games, steam_libraries};
+use crate::win_reg::{Hive, reg_string, reg_subkeys};
 
 /// Steam's folder, from the registry (or where its installer puts it).
 pub fn steam_dir() -> Option<PathBuf> {
@@ -34,21 +34,44 @@ pub fn scan_installed_games(send: &dyn Fn(Game)) {
 // ---- Epic ----
 
 fn epic(send: &dyn Fn(Game)) {
-    let data = reg_string(Hive::Machine, r"SOFTWARE\Epic Games\EpicGamesLauncher", "AppDataPath")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData\Epic\EpicGamesLauncher\Data"));
-    let Ok(entries) = fs::read_dir(data.join("Manifests")) else { return };
+    let data = reg_string(
+        Hive::Machine,
+        r"SOFTWARE\Epic Games\EpicGamesLauncher",
+        "AppDataPath",
+    )
+    .map(PathBuf::from)
+    .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData\Epic\EpicGamesLauncher\Data"));
+    let Ok(entries) = fs::read_dir(data.join("Manifests")) else {
+        return;
+    };
     for e in entries.flatten() {
-        if !e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("item")) {
+        if !e
+            .path()
+            .extension()
+            .is_some_and(|x| x.eq_ignore_ascii_case("item"))
+        {
             continue;
         }
-        let Ok(text) = fs::read_to_string(e.path()) else { continue };
-        let Ok(m) = serde_json::from_str::<serde_json::Value>(&text) else { continue };
-        let s = |k: &str| m.get(k).and_then(|v| v.as_str()).unwrap_or_default().to_string();
+        let Ok(text) = fs::read_to_string(e.path()) else {
+            continue;
+        };
+        let Ok(m) = serde_json::from_str::<serde_json::Value>(&text) else {
+            continue;
+        };
+        let s = |k: &str| {
+            m.get(k)
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string()
+        };
         if m.get("bIsIncompleteInstall").and_then(|v| v.as_bool()) == Some(true) {
             continue;
         }
-        let (name, location, launch) = (s("DisplayName"), s("InstallLocation"), s("LaunchExecutable"));
+        let (name, location, launch) = (
+            s("DisplayName"),
+            s("InstallLocation"),
+            s("LaunchExecutable"),
+        );
         if name.is_empty() || location.is_empty() || launch.is_empty() {
             continue;
         }
@@ -83,7 +106,11 @@ fn gog(send: &dyn Fn(Game)) {
         if !exe.is_file() {
             continue;
         }
-        let dir = if path.is_empty() { exe.parent().unwrap_or(Path::new("")).to_path_buf() } else { PathBuf::from(path) };
+        let dir = if path.is_empty() {
+            exe.parent().unwrap_or(Path::new("")).to_path_buf()
+        } else {
+            PathBuf::from(path)
+        };
         send(Game {
             name,
             exe,
@@ -104,22 +131,42 @@ fn xbox(send: &dyn Fn(Game)) {
     use crate::xml_config::{attr, main_program, read_config, tag};
     for drive in b'C'..=b'Z' {
         let root = PathBuf::from(format!(r"{}:\XboxGames", drive as char));
-        let Ok(entries) = fs::read_dir(&root) else { continue };
+        let Ok(entries) = fs::read_dir(&root) else {
+            continue;
+        };
         for e in entries.flatten() {
             let content = e.path().join("Content");
-            let Some(config) = read_config(&content) else { continue };
+            let Some(config) = read_config(&content) else {
+                continue;
+            };
             let name = e.file_name().to_string_lossy().into_owned();
             let Some(exe) = main_program(&config).map(|n| content.join(n)) else {
-                eprintln!("peerparty: library: Xbox app package {name} lists no program in its MicrosoftGame.config; left out");
+                eprintln!(
+                    "peerparty: library: Xbox app package {name} lists no program in its MicrosoftGame.config; left out"
+                );
                 continue;
             };
             if !exe.is_file() {
-                eprintln!("peerparty: library: Xbox app package {name}'s program {} isn't there (still installing?); left out", exe.display());
+                eprintln!(
+                    "peerparty: library: Xbox app package {name}'s program {} isn't there (still installing?); left out",
+                    exe.display()
+                );
                 continue;
             }
             let visuals = tag(&config, "ShellVisuals").unwrap_or_default();
-            let art = ["Square480x480Logo", "Square150x150Logo"].iter().find_map(|k| attr(visuals, k)).map(|p| content.join(p)).filter(|p| p.is_file());
-            send(Game { name, exe, dir: content, source: Source::Xbox, cover: None, art });
+            let art = ["Square480x480Logo", "Square150x150Logo"]
+                .iter()
+                .find_map(|k| attr(visuals, k))
+                .map(|p| content.join(p))
+                .filter(|p| p.is_file());
+            send(Game {
+                name,
+                exe,
+                dir: content,
+                source: Source::Xbox,
+                cover: None,
+                art,
+            });
         }
     }
 }

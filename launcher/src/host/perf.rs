@@ -84,12 +84,22 @@ fn active_pids(instances: &[InstanceConn]) -> Vec<u32> {
         instances
             .iter()
             .filter(|i| !i.gone)
-            .map(|i| if i.launch_pid != 0 { i.launch_pid } else { i.pid })
+            .map(|i| {
+                if i.launch_pid != 0 {
+                    i.launch_pid
+                } else {
+                    i.pid
+                }
+            })
             .filter(|&p| p != 0)
             .collect()
     }
     #[cfg(not(unix))]
     {
-        instances.iter().filter(|i| !i.gone && i.pid != 0).map(|i| i.pid).collect()
+        instances
+            .iter()
+            .filter(|i| !i.gone && i.pid != 0)
+            .map(|i| i.pid)
+            .collect()
     }
 }

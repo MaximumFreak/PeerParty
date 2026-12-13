@@ -36,18 +36,22 @@ use crate::util::json::Json;
 /// The game's RallyHere folder: `PEERPARTY_RALLYHERE_DIR`, else
 /// `%LOCALAPPDATA%\peerparty\rallyhere\<exe stem, lowercase>`.
 pub fn folder() -> Option<PathBuf> {
-    crate::config::HookConfig::global().rallyhere_dir().or_else(|| local_store::game_dir("rallyhere"))
+    crate::config::HookConfig::global()
+        .rallyhere_dir()
+        .or_else(|| local_store::game_dir("rallyhere"))
 }
 
 /// The player's config.json as the process reads it: once, at first use, with whether it
 /// was refused. Missing or refused gives an empty one.
 fn load_local() -> &'static (Config, bool) {
     static CONFIG: OnceLock<(Config, bool)> = OnceLock::new();
-    CONFIG.get_or_init(|| match folder().map(|dir| load_from(&dir, "config.json")) {
-        Some(Ok(c)) => (c, false),
-        Some(Err(())) => (Config::default(), true),
-        None => (Config::default(), false),
-    })
+    CONFIG.get_or_init(
+        || match folder().map(|dir| load_from(&dir, "config.json")) {
+            Some(Ok(c)) => (c, false),
+            Some(Err(())) => (Config::default(), true),
+            None => (Config::default(), false),
+        },
+    )
 }
 
 /// The player's config.json (`load_local`): empty when it is missing or refused.
@@ -69,7 +73,10 @@ pub fn load_from(dir: &Path, what: &str) -> Result<Config, ()> {
         Ok(Some(c)) => {
             log!("rallyhere: {what} read: {} hosts", c.hosts.len());
             for (key, file) in &c.moved {
-                log!("rallyhere: {what}'s \"{key}\" is no longer read: it goes in {CONFIG_FOLDER}\\{}", file.shown());
+                log!(
+                    "rallyhere: {what}'s \"{key}\" is no longer read: it goes in {CONFIG_FOLDER}\\{}",
+                    file.shown()
+                );
             }
             Ok(c)
         }
@@ -98,11 +105,15 @@ pub fn read_text(path: &Path) -> Result<Option<String>, String> {
         Err(e) => return Err(format!("can't be opened ({:?})", e.kind())),
     };
     let mut bytes = Vec::new();
-    file.take(MAX_FILE + 1).read_to_end(&mut bytes).map_err(|e| format!("can't be read ({:?})", e.kind()))?;
+    file.take(MAX_FILE + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("can't be read ({:?})", e.kind()))?;
     if bytes.len() as u64 > MAX_FILE {
         return Err(format!("is larger than {} KiB", MAX_FILE / 1024));
     }
-    String::from_utf8(bytes).map(Some).map_err(|_| "isn't UTF-8 text".to_string())
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|_| "isn't UTF-8 text".to_string())
 }
 
 #[cfg(test)]
@@ -125,9 +136,15 @@ mod tests {
         let section = |k: &str| Some(root.get(k)).filter(|v| !v.is_null());
         Ok(Old {
             hosts: c.hosts,
-            templates: section("templates").map(templates_value).transpose()?.unwrap_or_default(),
+            templates: section("templates")
+                .map(templates_value)
+                .transpose()?
+                .unwrap_or_default(),
             kv: section("kv").map(kv_value).transpose()?.unwrap_or_default(),
-            instance: section("instance").map(instance_value).transpose()?.unwrap_or_default(),
+            instance: section("instance")
+                .map(instance_value)
+                .transpose()?
+                .unwrap_or_default(),
         })
     }
 
@@ -149,98 +166,275 @@ mod tests {
 
     #[test]
     fn a_valid_file_is_read() {
-        let moved: Vec<&str> = parse(EXAMPLE).unwrap().moved.iter().map(|(k, _)| *k).collect();
-        assert_eq!(moved, ["templates", "kv"], "the title data it still has is not read, and said so");
+        let moved: Vec<&str> = parse(EXAMPLE)
+            .unwrap()
+            .moved
+            .iter()
+            .map(|(k, _)| *k)
+            .collect();
+        assert_eq!(
+            moved,
+            ["templates", "kv"],
+            "the title data it still has is not read, and said so"
+        );
         let c = old_parse(EXAMPLE).unwrap();
-        assert_eq!(c.hosts, ["api.example.test", "other.example.test"], "normalized, once each");
+        assert_eq!(
+            c.hosts,
+            ["api.example.test", "other.example.test"],
+            "normalized, once each"
+        );
         assert_eq!(c.templates.len(), 2, "the note is no template");
         let party = &c.templates[0];
         assert_eq!(party.0, "example_party");
         assert_eq!(party.1.get("can_join_matchmaking"), &Json::Bool(true));
-        assert!(party.1.get("mystery").is_null(), "unknown template fields are dropped");
+        assert!(
+            party.1.get("mystery").is_null(),
+            "unknown template fields are dropped"
+        );
         let m = &c.templates[1].1;
         assert_eq!(m.get("players_per_team").as_i64(), Some(4));
-        assert_eq!(m.get("platform_templates").get("Steam").get("platform_id").as_i64(), Some(5));
+        assert_eq!(
+            m.get("platform_templates")
+                .get("Steam")
+                .get("platform_id")
+                .as_i64(),
+            Some(5)
+        );
         assert_eq!(m.get("custom_data").get("k").as_str(), Some("v"));
-        assert_eq!(c.kv, [("example_key".to_string(), "example value".to_string())]);
+        assert_eq!(
+            c.kv,
+            [("example_key".to_string(), "example value".to_string())]
+        );
     }
 
     #[test]
     fn the_examples_load() {
-        let c = parse(include_str!("../../../docs/examples/rallyhere/config.json")).expect("the example loads");
+        let c = parse(include_str!("../../../docs/examples/rallyhere/config.json"))
+            .expect("the example loads");
         assert_eq!(c.hosts, ["api.example-game.invalid"]);
         assert!(c.moved.is_empty());
         let json = |text: &str| Json::parse(text).expect("an example is JSON");
-        assert!(kv_value(&json(include_str!("../../../docs/examples/rallyhere/config/config/kv.json"))).is_ok());
-        assert!(regions_value(&json(include_str!("../../../docs/examples/rallyhere/config/session/regions.json"))).is_ok());
-        let templates = templates_value(&Json::parse(include_str!("../../../docs/examples/rallyhere/config/session/template.json")).unwrap()).unwrap();
-        assert_eq!(templates.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["example_party", "example_match"], "the _note is no template");
-        let instance = instance_value(&Json::parse(include_str!("../../../docs/examples/rallyhere/config/session/instance.json")).unwrap()).unwrap();
+        assert!(
+            kv_value(&json(include_str!(
+                "../../../docs/examples/rallyhere/config/config/kv.json"
+            )))
+            .is_ok()
+        );
+        assert!(
+            regions_value(&json(include_str!(
+                "../../../docs/examples/rallyhere/config/session/regions.json"
+            )))
+            .is_ok()
+        );
+        let templates = templates_value(
+            &Json::parse(include_str!(
+                "../../../docs/examples/rallyhere/config/session/template.json"
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            templates
+                .iter()
+                .map(|(n, _)| n.as_str())
+                .collect::<Vec<_>>(),
+            ["example_party", "example_match"],
+            "the _note is no template"
+        );
+        let instance = instance_value(
+            &Json::parse(include_str!(
+                "../../../docs/examples/rallyhere/config/session/instance.json"
+            ))
+            .unwrap(),
+        )
+        .unwrap();
         assert_eq!((instance.startup.len(), instance.join.len()), (3, 3));
     }
 
     #[test]
     fn instance_defaults_are_read_validated_and_bounded() {
-        assert_eq!(old_parse("{}").unwrap().instance, InstanceDefaults::default(), "absent section = empty");
-        assert_eq!(old_parse(r#"{"instance": {}}"#).unwrap().instance, InstanceDefaults::default());
+        assert_eq!(
+            old_parse("{}").unwrap().instance,
+            InstanceDefaults::default(),
+            "absent section = empty"
+        );
+        assert_eq!(
+            old_parse(r#"{"instance": {}}"#).unwrap().instance,
+            InstanceDefaults::default()
+        );
         let c = old_parse(
             r#"{"instance": {"_note": "n", "unknown": 1,
               "instance_startup_params": {"_c": 1, "map": "", "misc_params": "", "mode": "", "extra": {"a": "b"}},
               "join_params": {"_c": 1, "custom_data": {"k": "v"}, "private_conn_str": "", "public_conn_str": "", "other": 5}}}"#,
         )
         .unwrap();
-        assert_eq!(c.instance.startup.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["map", "misc_params", "mode", "extra"]);
+        assert_eq!(
+            c.instance
+                .startup
+                .iter()
+                .map(|(k, _)| k.as_str())
+                .collect::<Vec<_>>(),
+            ["map", "misc_params", "mode", "extra"]
+        );
         assert_eq!(c.instance.startup[0].1, Json::str(""));
         assert_eq!(c.instance.startup[3].1.get("a").as_str(), Some("b"));
-        assert_eq!(c.instance.join.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["custom_data", "private_conn_str", "public_conn_str"]);
+        assert_eq!(
+            c.instance
+                .join
+                .iter()
+                .map(|(k, _)| k.as_str())
+                .collect::<Vec<_>>(),
+            ["custom_data", "private_conn_str", "public_conn_str"]
+        );
         assert_eq!(c.instance.join[0].1.get("k").as_str(), Some("v"));
-        assert!(old_parse(r#"{"instance": {"join_params": {}}}"#).unwrap().instance.join.is_empty(), "one object alone is fine");
+        assert!(
+            old_parse(r#"{"instance": {"join_params": {}}}"#)
+                .unwrap()
+                .instance
+                .join
+                .is_empty(),
+            "one object alone is fine"
+        );
     }
 
     #[test]
     fn instance_defaults_wrong_types_and_bounds_refuse_the_file() {
         assert!(refused(r#"{"instance": []}"#).starts_with("instance:"));
-        assert!(refused(r#"{"instance": {"instance_startup_params": []}}"#).starts_with("instance.instance_startup_params:"));
-        assert!(refused(r#"{"instance": {"instance_startup_params": {"map": 1}}}"#).starts_with("instance.instance_startup_params:"));
-        assert!(refused(r#"{"instance": {"instance_startup_params": {"map": {"a": 1}}}}"#).starts_with("instance.instance_startup_params:"));
-        assert!(refused(r#"{"instance": {"instance_startup_params": {"map": null}}}"#).starts_with("instance.instance_startup_params:"));
-        assert!(refused(r#"{"instance": {"join_params": 1}}"#).starts_with("instance.join_params:"));
-        assert!(refused(r#"{"instance": {"join_params": {"public_conn_str": 1}}}"#).starts_with("instance.join_params.public_conn_str:"));
-        assert!(refused(r#"{"instance": {"join_params": {"private_conn_str": {}}}}"#).starts_with("instance.join_params.private_conn_str:"));
-        assert!(refused(r#"{"instance": {"join_params": {"custom_data": "x"}}}"#).starts_with("instance.join_params.custom_data:"));
-        assert!(refused(r#"{"instance": {"join_params": {"custom_data": {"a": 1}}}}"#).starts_with("instance.join_params.custom_data:"));
+        assert!(
+            refused(r#"{"instance": {"instance_startup_params": []}}"#)
+                .starts_with("instance.instance_startup_params:")
+        );
+        assert!(
+            refused(r#"{"instance": {"instance_startup_params": {"map": 1}}}"#)
+                .starts_with("instance.instance_startup_params:")
+        );
+        assert!(
+            refused(r#"{"instance": {"instance_startup_params": {"map": {"a": 1}}}}"#)
+                .starts_with("instance.instance_startup_params:")
+        );
+        assert!(
+            refused(r#"{"instance": {"instance_startup_params": {"map": null}}}"#)
+                .starts_with("instance.instance_startup_params:")
+        );
+        assert!(
+            refused(r#"{"instance": {"join_params": 1}}"#).starts_with("instance.join_params:")
+        );
+        assert!(
+            refused(r#"{"instance": {"join_params": {"public_conn_str": 1}}}"#)
+                .starts_with("instance.join_params.public_conn_str:")
+        );
+        assert!(
+            refused(r#"{"instance": {"join_params": {"private_conn_str": {}}}}"#)
+                .starts_with("instance.join_params.private_conn_str:")
+        );
+        assert!(
+            refused(r#"{"instance": {"join_params": {"custom_data": "x"}}}"#)
+                .starts_with("instance.join_params.custom_data:")
+        );
+        assert!(
+            refused(r#"{"instance": {"join_params": {"custom_data": {"a": 1}}}}"#)
+                .starts_with("instance.join_params.custom_data:")
+        );
 
-        let startup = |n: usize| format!("{{\"instance\": {{\"instance_startup_params\": {{{}}}}}}}", (0..n).map(|i| format!("\"k{i}\": \"v\"")).collect::<Vec<_>>().join(","));
-        assert_eq!(old_parse(&startup(MAX_KV)).unwrap().instance.startup.len(), MAX_KV);
+        let startup = |n: usize| {
+            format!(
+                "{{\"instance\": {{\"instance_startup_params\": {{{}}}}}}}",
+                (0..n)
+                    .map(|i| format!("\"k{i}\": \"v\""))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )
+        };
+        assert_eq!(
+            old_parse(&startup(MAX_KV)).unwrap().instance.startup.len(),
+            MAX_KV
+        );
         assert!(refused(&startup(MAX_KV + 1)).contains("more than"));
-        let custom = |n: usize| format!("{{\"instance\": {{\"join_params\": {{\"custom_data\": {{{}}}}}}}}}", (0..n).map(|i| format!("\"k{i}\": \"v\"")).collect::<Vec<_>>().join(","));
-        assert_eq!(old_parse(&custom(MAX_KV)).unwrap().instance.join[0].1.as_obj().len(), MAX_KV);
+        let custom = |n: usize| {
+            format!(
+                "{{\"instance\": {{\"join_params\": {{\"custom_data\": {{{}}}}}}}}}",
+                (0..n)
+                    .map(|i| format!("\"k{i}\": \"v\""))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )
+        };
+        assert_eq!(
+            old_parse(&custom(MAX_KV)).unwrap().instance.join[0]
+                .1
+                .as_obj()
+                .len(),
+            MAX_KV
+        );
         assert!(refused(&custom(MAX_KV + 1)).contains("more than"));
 
         let (long, max) = ("x".repeat(MAX_STR + 1), "x".repeat(MAX_STR));
-        for field in [r#""instance_startup_params": {"map": "L"}"#, r#""instance_startup_params": {"L": "v"}"#, r#""instance_startup_params": {"m": {"a": "L"}}"#, r#""join_params": {"public_conn_str": "L"}"#, r#""join_params": {"custom_data": {"L": "v"}}"#] {
-            assert!(refused(&format!("{{\"instance\": {{{}}}}}", field.replace('L', &long))).contains("longer"), "{field}");
-            assert!(old_parse(&format!("{{\"instance\": {{{}}}}}", field.replace('L', &max))).is_ok(), "{field}");
+        for field in [
+            r#""instance_startup_params": {"map": "L"}"#,
+            r#""instance_startup_params": {"L": "v"}"#,
+            r#""instance_startup_params": {"m": {"a": "L"}}"#,
+            r#""join_params": {"public_conn_str": "L"}"#,
+            r#""join_params": {"custom_data": {"L": "v"}}"#,
+        ] {
+            assert!(
+                refused(&format!(
+                    "{{\"instance\": {{{}}}}}",
+                    field.replace('L', &long)
+                ))
+                .contains("longer"),
+                "{field}"
+            );
+            assert!(
+                old_parse(&format!(
+                    "{{\"instance\": {{{}}}}}",
+                    field.replace('L', &max)
+                ))
+                .is_ok(),
+                "{field}"
+            );
         }
     }
 
     #[test]
     fn a_folders_config_loads_empty_when_missing_and_is_refused_when_wrong() {
         let dir = crate::rallyhere::tests_support::temp_dir("cfg-from");
-        assert_eq!(load_from(&dir, "config.json"), Ok(Config::default()), "no file");
-        std::fs::write(dir.join("config.json"), r#"{"hosts": ["api.example.test"]}"#).unwrap();
-        assert_eq!(load_from(&dir, "config.json").unwrap().hosts, ["api.example.test"]);
+        assert_eq!(
+            load_from(&dir, "config.json"),
+            Ok(Config::default()),
+            "no file"
+        );
+        std::fs::write(
+            dir.join("config.json"),
+            r#"{"hosts": ["api.example.test"]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            load_from(&dir, "config.json").unwrap().hosts,
+            ["api.example.test"]
+        );
         std::fs::write(dir.join("config.json"), vec![b' '; MAX_FILE as usize + 1]).unwrap();
-        assert_eq!(load_from(&dir, "config.json"), Err(()), "a file over the bound is refused");
+        assert_eq!(
+            load_from(&dir, "config.json"),
+            Err(()),
+            "a file over the bound is refused"
+        );
         std::fs::write(dir.join("config.json"), r#"{"hosts": "api.example.test"}"#).unwrap();
-        assert_eq!(load_from(&dir, "config.json"), Err(()), "a wrong type is refused, not read as empty");
+        assert_eq!(
+            load_from(&dir, "config.json"),
+            Err(()),
+            "a wrong type is refused, not read as empty"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn an_empty_object_is_an_empty_config() {
         assert_eq!(parse("{}").unwrap(), Config::default());
-        assert_eq!(parse("\u{feff}{}").unwrap(), Config::default(), "a byte order mark is fine");
+        assert_eq!(
+            parse("\u{feff}{}").unwrap(),
+            Config::default(),
+            "a byte order mark is fine"
+        );
     }
 
     fn refused(text: &str) -> String {
@@ -255,30 +449,88 @@ mod tests {
         assert!(refused(r#"{"hosts": [1]}"#).starts_with("hosts:"));
         assert!(refused(r#"{"templates": []}"#).starts_with("templates:"));
         assert!(refused(r#"{"templates": {"t": 1}}"#).starts_with("templates.t:"));
-        assert!(refused(r#"{"templates": {"t": {"joinable": "yes"}}}"#).starts_with("templates.t.joinable:"));
-        assert!(refused(r#"{"templates": {"t": {"num_teams": "2"}}}"#).starts_with("templates.t.num_teams:"));
-        assert!(refused(r#"{"templates": {"t": {"num_teams": -1}}}"#).starts_with("templates.t.num_teams:"));
-        assert!(refused(r#"{"templates": {"t": {"num_teams": 1.5}}}"#).starts_with("templates.t.num_teams:"));
-        assert!(refused(r#"{"templates": {"t": {"player_visibility": "ALMOST"}}}"#).starts_with("templates.t.player_visibility:"));
-        assert!(refused(r#"{"templates": {"t": {"custom_data": {"a": 1}}}}"#).starts_with("templates.t.custom_data:"));
-        assert!(refused(r#"{"templates": {"t": {"platform_templates": {"Steam": {"platform_id": "5"}}}}}"#).contains("platform_id"));
-        assert!(refused(r#"{"templates": {"t": {"auto_startup_params": []}}}"#).contains("auto_startup_params"));
+        assert!(
+            refused(r#"{"templates": {"t": {"joinable": "yes"}}}"#)
+                .starts_with("templates.t.joinable:")
+        );
+        assert!(
+            refused(r#"{"templates": {"t": {"num_teams": "2"}}}"#)
+                .starts_with("templates.t.num_teams:")
+        );
+        assert!(
+            refused(r#"{"templates": {"t": {"num_teams": -1}}}"#)
+                .starts_with("templates.t.num_teams:")
+        );
+        assert!(
+            refused(r#"{"templates": {"t": {"num_teams": 1.5}}}"#)
+                .starts_with("templates.t.num_teams:")
+        );
+        assert!(
+            refused(r#"{"templates": {"t": {"player_visibility": "ALMOST"}}}"#)
+                .starts_with("templates.t.player_visibility:")
+        );
+        assert!(
+            refused(r#"{"templates": {"t": {"custom_data": {"a": 1}}}}"#)
+                .starts_with("templates.t.custom_data:")
+        );
+        assert!(
+            refused(
+                r#"{"templates": {"t": {"platform_templates": {"Steam": {"platform_id": "5"}}}}}"#
+            )
+            .contains("platform_id")
+        );
+        assert!(
+            refused(r#"{"templates": {"t": {"auto_startup_params": []}}}"#)
+                .contains("auto_startup_params")
+        );
         assert!(refused(r#"{"kv": {"a": 1}}"#).starts_with("kv:"));
         assert!(refused(r#"{"kv": []}"#).starts_with("kv:"));
     }
 
     #[test]
     fn every_bound_refuses_the_file() {
-        let hosts: Vec<String> = (0..=MAX_HOSTS).map(|i| format!("\"h{i}.example.test\"")).collect();
+        let hosts: Vec<String> = (0..=MAX_HOSTS)
+            .map(|i| format!("\"h{i}.example.test\""))
+            .collect();
         assert!(refused(&format!("{{\"hosts\": [{}]}}", hosts.join(","))).contains("hosts"));
-        let ok: Vec<String> = (0..MAX_HOSTS).map(|i| format!("\"h{i}.example.test\"")).collect();
-        assert_eq!(old_parse(&format!("{{\"hosts\": [{}]}}", ok.join(","))).unwrap().hosts.len(), MAX_HOSTS);
+        let ok: Vec<String> = (0..MAX_HOSTS)
+            .map(|i| format!("\"h{i}.example.test\""))
+            .collect();
+        assert_eq!(
+            old_parse(&format!("{{\"hosts\": [{}]}}", ok.join(",")))
+                .unwrap()
+                .hosts
+                .len(),
+            MAX_HOSTS
+        );
 
-        let templates = |n: usize| format!("{{\"templates\": {{{}}}}}", (0..n).map(|i| format!("\"t{i}\": {{}}")).collect::<Vec<_>>().join(","));
-        assert_eq!(old_parse(&templates(MAX_TEMPLATES)).unwrap().templates.len(), MAX_TEMPLATES);
+        let templates = |n: usize| {
+            format!(
+                "{{\"templates\": {{{}}}}}",
+                (0..n)
+                    .map(|i| format!("\"t{i}\": {{}}"))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )
+        };
+        assert_eq!(
+            old_parse(&templates(MAX_TEMPLATES))
+                .unwrap()
+                .templates
+                .len(),
+            MAX_TEMPLATES
+        );
         assert!(refused(&templates(MAX_TEMPLATES + 1)).contains("templates"));
 
-        let kv = |n: usize| format!("{{\"kv\": {{{}}}}}", (0..n).map(|i| format!("\"k{i}\": \"v\"")).collect::<Vec<_>>().join(","));
+        let kv = |n: usize| {
+            format!(
+                "{{\"kv\": {{{}}}}}",
+                (0..n)
+                    .map(|i| format!("\"k{i}\": \"v\""))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )
+        };
         assert_eq!(old_parse(&kv(MAX_KV)).unwrap().kv.len(), MAX_KV);
         assert!(refused(&kv(MAX_KV + 1)).contains("kv"));
 
@@ -287,18 +539,28 @@ mod tests {
         assert!(refused(&format!("{{\"kv\": {{\"k\": \"{long}\"}}}}")).contains("longer"));
         assert!(refused(&format!("{{\"kv\": {{\"{long}\": \"v\"}}}}")).contains("longer"));
         assert!(refused(&format!("{{\"templates\": {{\"{long}\": {{}}}}}}")).contains("longer"));
-        assert!(refused(&format!("{{\"templates\": {{\"t\": {{\"session_type\": \"{long}\"}}}}}}")).contains("longer"));
+        assert!(
+            refused(&format!(
+                "{{\"templates\": {{\"t\": {{\"session_type\": \"{long}\"}}}}}}"
+            ))
+            .contains("longer")
+        );
         let max = "x".repeat(MAX_STR);
         assert!(old_parse(&format!("{{\"kv\": {{\"k\": \"{max}\"}}}}")).is_ok());
     }
 
     #[test]
     fn a_file_is_read_from_disk_with_its_size_bound() {
-        let dir = std::env::temp_dir().join(format!("peerparty-rallyhere-config-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("peerparty-rallyhere-config-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.json");
-        assert_eq!(read(&path), Ok(None), "no file is no config and no complaint");
+        assert_eq!(
+            read(&path),
+            Ok(None),
+            "no file is no config and no complaint"
+        );
         std::fs::write(&path, EXAMPLE).unwrap();
         assert_eq!(read(&path).unwrap().unwrap().hosts.len(), 2);
         let padding = " ".repeat(MAX_FILE as usize);
@@ -313,14 +575,41 @@ mod tests {
     fn a_region_list_is_validated_and_bounded() {
         let regions = |text: &str| regions_value(&Json::parse(text).unwrap());
         let r = regions(r#"[{"region_id": "eu", "sort_order": -2, "custom_only": true, "description": "d", "ip": "x"}]"#).unwrap();
-        assert_eq!(Json::Arr(r).to_string(), r#"[{"region_id":"eu","sort_order":-2,"custom_only":true,"description":"d"}]"#, "unknown fields dropped");
-        for bad in [r#"{}"#, r#"[1]"#, r#"[{}]"#, r#"[{"region_id": ""}]"#, r#"[{"region_id": 1}]"#, r#"[{"region_id": "a", "sort_order": "1"}]"#, r#"[{"region_id": "a", "custom_only": 1}]"#, r#"[{"region_id": "a", "description": null}]"#] {
+        assert_eq!(
+            Json::Arr(r).to_string(),
+            r#"[{"region_id":"eu","sort_order":-2,"custom_only":true,"description":"d"}]"#,
+            "unknown fields dropped"
+        );
+        for bad in [
+            r#"{}"#,
+            r#"[1]"#,
+            r#"[{}]"#,
+            r#"[{"region_id": ""}]"#,
+            r#"[{"region_id": 1}]"#,
+            r#"[{"region_id": "a", "sort_order": "1"}]"#,
+            r#"[{"region_id": "a", "custom_only": 1}]"#,
+            r#"[{"region_id": "a", "description": null}]"#,
+        ] {
             assert!(regions(bad).is_err(), "{bad}");
         }
-        let list = |n: usize| format!("[{}]", (0..n).map(|i| format!("{{\"region_id\": \"r{i}\"}}")).collect::<Vec<_>>().join(","));
+        let list = |n: usize| {
+            format!(
+                "[{}]",
+                (0..n)
+                    .map(|i| format!("{{\"region_id\": \"r{i}\"}}"))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )
+        };
         assert_eq!(regions(&list(MAX_REGIONS)).unwrap().len(), MAX_REGIONS);
         assert!(regions(&list(MAX_REGIONS + 1)).is_err());
-        assert!(regions(&format!(r#"[{{"region_id": "{}"}}]"#, "x".repeat(MAX_STR + 1))).is_err());
+        assert!(
+            regions(&format!(
+                r#"[{{"region_id": "{}"}}]"#,
+                "x".repeat(MAX_STR + 1)
+            ))
+            .is_err()
+        );
     }
 
     #[test]

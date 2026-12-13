@@ -68,14 +68,18 @@ pub fn match_steam_app(exe: &Path, libraries: &[PathBuf]) -> Option<(String, Pat
     let exe_canon = fs::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf());
     for lib in libraries {
         let steamapps = lib.join("steamapps");
-        let Ok(rd) = fs::read_dir(&steamapps) else { continue };
+        let Ok(rd) = fs::read_dir(&steamapps) else {
+            continue;
+        };
         for entry in rd.flatten() {
             let name = entry.file_name();
             let s = name.to_string_lossy();
             if !(s.starts_with("appmanifest_") && s.ends_with(".acf")) {
                 continue;
             }
-            let Ok(text) = fs::read_to_string(entry.path()) else { continue };
+            let Ok(text) = fs::read_to_string(entry.path()) else {
+                continue;
+            };
             let mut appid = None;
             let mut installdir = None;
             for line in text.lines() {
@@ -148,7 +152,11 @@ pub fn parse_compat_tool_mapping(config_vdf: &str) -> HashMap<String, String> {
 /// Finds a Proton executable (`.../proton`) matching `preferred_tool` (e.g.
 /// `"proton_experimental"`, `"GE-Proton9-20"`, `"proton_9"`), or picks the newest
 /// installed Proton across Steam libraries and `compatibilitytools.d`.
-pub fn find_proton(steam_root: &Path, libraries: &[PathBuf], preferred_tool: Option<&str>) -> Option<(PathBuf, String)> {
+pub fn find_proton(
+    steam_root: &Path,
+    libraries: &[PathBuf],
+    preferred_tool: Option<&str>,
+) -> Option<(PathBuf, String)> {
     let mut candidates: Vec<(i32, PathBuf, String)> = Vec::new();
     let pref_norm = preferred_tool.map(normalize_tool_name);
 
@@ -172,7 +180,9 @@ pub fn find_proton(steam_root: &Path, libraries: &[PathBuf], preferred_tool: Opt
     // 2. Official Steam Proton installations across all libraries.
     for lib in libraries {
         let common = lib.join("steamapps").join("common");
-        let Ok(rd) = fs::read_dir(&common) else { continue };
+        let Ok(rd) = fs::read_dir(&common) else {
+            continue;
+        };
         for entry in rd.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             if !name.to_ascii_lowercase().starts_with("proton") {
@@ -194,7 +204,11 @@ pub fn find_proton(steam_root: &Path, libraries: &[PathBuf], preferred_tool: Opt
 pub fn find_steam_linux_runtime(libraries: &[PathBuf]) -> Option<PathBuf> {
     for dir_name in ["SteamLinuxRuntime_sniper", "SteamLinuxRuntime_soldier"] {
         for lib in libraries {
-            let entry = lib.join("steamapps").join("common").join(dir_name).join("_v2-entry-point");
+            let entry = lib
+                .join("steamapps")
+                .join("common")
+                .join(dir_name)
+                .join("_v2-entry-point");
             if entry.is_file() {
                 return Some(entry);
             }
@@ -205,7 +219,12 @@ pub fn find_steam_linux_runtime(libraries: &[PathBuf]) -> Option<PathBuf> {
 
 /// Resolves the best Proton / Steam Linux Runtime / Heroic / Lutris runner for `exe`.
 /// Returns `None` only when no Steam Proton, Heroic, or Lutris runner is installed.
-pub fn resolve_for_exe(exe: &Path, home: &Path, data_dir: &Path, steam_roots: &[PathBuf]) -> Option<ResolvedRunner> {
+pub fn resolve_for_exe(
+    exe: &Path,
+    home: &Path,
+    data_dir: &Path,
+    steam_roots: &[PathBuf],
+) -> Option<ResolvedRunner> {
     // 1. Steam / Proton across all discovered Steam roots & libraries.
     if let Some(steam_root) = steam_roots.first() {
         let mut libraries = Vec::new();
@@ -248,10 +267,19 @@ pub fn resolve_for_exe(exe: &Path, home: &Path, data_dir: &Path, steam_roots: &[
             prefix_args.push("waitforexitandrun".into());
 
             let mut env = vec![
-                ("STEAM_COMPAT_DATA_PATH".into(), compat_data.to_string_lossy().into_owned()),
-                ("STEAM_COMPAT_CLIENT_INSTALL_PATH".into(), steam_root.to_string_lossy().into_owned()),
+                (
+                    "STEAM_COMPAT_DATA_PATH".into(),
+                    compat_data.to_string_lossy().into_owned(),
+                ),
+                (
+                    "STEAM_COMPAT_CLIENT_INSTALL_PATH".into(),
+                    steam_root.to_string_lossy().into_owned(),
+                ),
                 ("STEAM_COMPAT_APP_ID".into(), app_id_str.clone()),
-                ("WINEPREFIX".into(), compat_data.join("pfx").to_string_lossy().into_owned()),
+                (
+                    "WINEPREFIX".into(),
+                    compat_data.join("pfx").to_string_lossy().into_owned(),
+                ),
             ];
             if app_id_str != "0" {
                 env.push(("SteamAppId".into(), app_id_str.clone()));
@@ -262,7 +290,12 @@ pub fn resolve_for_exe(exe: &Path, home: &Path, data_dir: &Path, steam_roots: &[
                 env.push(("SteamAppId".into(), "0".into()));
                 env.push(("SteamGameId".into(), "0".into()));
             }
-            return Some(ResolvedRunner { prefix_args, env, compat_data: Some(compat_data), label });
+            return Some(ResolvedRunner {
+                prefix_args,
+                env,
+                compat_data: Some(compat_data),
+                label,
+            });
         }
     }
 
@@ -278,7 +311,11 @@ pub fn resolve_for_exe(exe: &Path, home: &Path, data_dir: &Path, steam_roots: &[
 /// Searches standard Linux/SteamOS locations for the Windows `peerparty.exe` helper binary
 /// used inside Proton/Wine to inject `peerparty_hook.dll`.
 #[cfg_attr(not(unix), allow(dead_code))]
-pub fn find_windows_exe(env_var: Option<PathBuf>, self_exe: Option<PathBuf>, data_dir: &Path) -> Option<PathBuf> {
+pub fn find_windows_exe(
+    env_var: Option<PathBuf>,
+    self_exe: Option<PathBuf>,
+    data_dir: &Path,
+) -> Option<PathBuf> {
     let mut tries = Vec::new();
     if let Some(p) = env_var {
         tries.push(p);
@@ -308,7 +345,10 @@ pub fn stage_windows_exe_for_container(found: &Path, data_dir: &Path) -> PathBuf
     let up_to_date = match (fs::metadata(found), fs::metadata(&staged)) {
         (Ok(src), Ok(dst)) => {
             src.len() == dst.len()
-                && src.modified().ok().is_some_and(|sm| dst.modified().ok().is_some_and(|dm| dm >= sm))
+                && src
+                    .modified()
+                    .ok()
+                    .is_some_and(|sm| dst.modified().ok().is_some_and(|dm| dm >= sm))
         }
         _ => false,
     };
@@ -319,12 +359,19 @@ pub fn stage_windows_exe_for_container(found: &Path, data_dir: &Path) -> PathBuf
     let tmp = data_dir.join(format!(".peerparty.exe.tmp.{}", std::process::id()));
     match fs::copy(found, &tmp).and_then(|_| fs::rename(&tmp, &staged)) {
         Ok(()) => {
-            eprintln!("peerparty: staged Windows helper for Proton container: {}", staged.display());
+            eprintln!(
+                "peerparty: staged Windows helper for Proton container: {}",
+                staged.display()
+            );
             staged
         }
         Err(e) => {
             let _ = fs::remove_file(&tmp);
-            eprintln!("peerparty: couldn't stage {} to {}: {e}", found.display(), staged.display());
+            eprintln!(
+                "peerparty: couldn't stage {} to {}: {e}",
+                found.display(),
+                staged.display()
+            );
             found.to_path_buf()
         }
     }
@@ -338,7 +385,12 @@ pub fn stage_windows_exe_for_container(found: &Path, data_dir: &Path) -> PathBuf
 /// (and for all slots during simultaneous `--stagger 0` launches) lets every copy enter
 /// the active prefix concurrently without deadlocking.
 #[cfg_attr(not(unix), allow(dead_code))]
-pub fn command_for_split_slot(command: &[OsString], slot: u32, count: u32, simultaneous: bool) -> Vec<OsString> {
+pub fn command_for_split_slot(
+    command: &[OsString],
+    slot: u32,
+    count: u32,
+    simultaneous: bool,
+) -> Vec<OsString> {
     if count <= 1 || (slot == 0 && !simultaneous) {
         return command.to_vec();
     }
@@ -366,12 +418,20 @@ pub fn command_for_split_slot(command: &[OsString], slot: u32, count: u32, simul
 /// secondary slot its own compatdata directory under `data_dir/prefixes/` gives every
 /// container its own in-namespace `wineserver` without touching Steam's `compatdata/`.
 #[cfg_attr(not(unix), allow(dead_code))]
-pub fn compat_data_for_split_slot(exe: &Path, data_dir: &Path, slot: u32, count: u32, has_compat_data: bool) -> Option<(PathBuf, PathBuf)> {
+pub fn compat_data_for_split_slot(
+    exe: &Path,
+    data_dir: &Path,
+    slot: u32,
+    count: u32,
+    has_compat_data: bool,
+) -> Option<(PathBuf, PathBuf)> {
     if count <= 1 || slot == 0 || !has_compat_data {
         return None;
     }
     let slug = prefix_slug(exe);
-    let compat = data_dir.join("prefixes").join(format!("{slug}-p{}", slot + 1));
+    let compat = data_dir
+        .join("prefixes")
+        .join(format!("{slug}-p{}", slot + 1));
     let pfx = compat.join("pfx");
     Some((compat, pfx))
 }
@@ -382,22 +442,38 @@ fn resolve_heroic(exe: &Path, home: &Path) -> Option<ResolvedRunner> {
         home.join(".config/heroic/GamesConfig"),
         home.join(".var/app/com.heroicgameslauncher.hgl/config/heroic/GamesConfig"),
     ] {
-        let Ok(rd) = fs::read_dir(&base) else { continue };
+        let Ok(rd) = fs::read_dir(&base) else {
+            continue;
+        };
         for entry in rd.flatten() {
             if entry.path().extension().and_then(|e| e.to_str()) != Some("json") {
                 continue;
             }
-            let Ok(text) = fs::read_to_string(entry.path()) else { continue };
+            let Ok(text) = fs::read_to_string(entry.path()) else {
+                continue;
+            };
             if !text.contains(exe_str.as_ref()) {
                 continue;
             }
-            let Some(json) = peerparty_protocol::Json::parse(&text) else { continue };
+            let Some(json) = peerparty_protocol::Json::parse(&text) else {
+                continue;
+            };
             // Heroic stores `{ "<appname>": { "winePrefix": "...", "wineVersion": { "bin": "...", "type": "proton"|"wine" } } }`.
             for (_, val) in json.as_obj() {
                 let prefix = val.get("winePrefix").as_str().map(PathBuf::from);
-                let bin = val.get("wineVersion").get("bin").as_str().map(PathBuf::from);
-                let kind = val.get("wineVersion").get("type").as_str().unwrap_or("wine");
-                let Some(bin) = bin.filter(|b| b.is_file()) else { continue };
+                let bin = val
+                    .get("wineVersion")
+                    .get("bin")
+                    .as_str()
+                    .map(PathBuf::from);
+                let kind = val
+                    .get("wineVersion")
+                    .get("type")
+                    .as_str()
+                    .unwrap_or("wine");
+                let Some(bin) = bin.filter(|b| b.is_file()) else {
+                    continue;
+                };
                 let mut prefix_args = vec![bin.into_os_string()];
                 if kind.eq_ignore_ascii_case("proton") {
                     prefix_args.push("waitforexitandrun".into());
@@ -405,8 +481,14 @@ fn resolve_heroic(exe: &Path, home: &Path) -> Option<ResolvedRunner> {
                 let mut env = Vec::new();
                 if let Some(p) = &prefix {
                     if kind.eq_ignore_ascii_case("proton") {
-                        env.push(("STEAM_COMPAT_DATA_PATH".into(), p.to_string_lossy().into_owned()));
-                        env.push(("WINEPREFIX".into(), p.join("pfx").to_string_lossy().into_owned()));
+                        env.push((
+                            "STEAM_COMPAT_DATA_PATH".into(),
+                            p.to_string_lossy().into_owned(),
+                        ));
+                        env.push((
+                            "WINEPREFIX".into(),
+                            p.join("pfx").to_string_lossy().into_owned(),
+                        ));
                     } else {
                         env.push(("WINEPREFIX".into(), p.to_string_lossy().into_owned()));
                     }
@@ -426,9 +508,13 @@ fn resolve_heroic(exe: &Path, home: &Path) -> Option<ResolvedRunner> {
 fn resolve_lutris(exe: &Path, home: &Path) -> Option<ResolvedRunner> {
     let exe_str = exe.to_string_lossy();
     let dir = home.join(".config/lutris/games");
-    let Ok(rd) = fs::read_dir(&dir) else { return None };
+    let Ok(rd) = fs::read_dir(&dir) else {
+        return None;
+    };
     for entry in rd.flatten() {
-        let Ok(text) = fs::read_to_string(entry.path()) else { continue };
+        let Ok(text) = fs::read_to_string(entry.path()) else {
+            continue;
+        };
         if !text.contains(exe_str.as_ref()) {
             continue;
         }
@@ -443,7 +529,10 @@ fn resolve_lutris(exe: &Path, home: &Path) -> Option<ResolvedRunner> {
                 }
             } else if let Some(v) = trimmed.strip_prefix("version:") {
                 let v = v.trim().trim_matches(|c| c == '\'' || c == '"');
-                let cand = home.join(".local/share/lutris/runners/wine").join(v).join("bin/wine");
+                let cand = home
+                    .join(".local/share/lutris/runners/wine")
+                    .join(v)
+                    .join("bin/wine");
                 if cand.is_file() {
                     wine_bin = Some(cand);
                 }
@@ -466,15 +555,28 @@ fn resolve_lutris(exe: &Path, home: &Path) -> Option<ResolvedRunner> {
 }
 
 fn prefix_slug(exe: &Path) -> String {
-    let stem = exe.file_stem().map(|s| s.to_string_lossy()).unwrap_or_default();
+    let stem = exe
+        .file_stem()
+        .map(|s| s.to_string_lossy())
+        .unwrap_or_default();
     let clean: String = stem
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
         .take(32)
         .collect();
     let hash = fnv1a(exe.to_string_lossy().as_bytes());
     let clean = clean.trim_matches('-');
-    if clean.is_empty() { format!("game-{hash:08x}") } else { format!("{clean}-{hash:08x}") }
+    if clean.is_empty() {
+        format!("game-{hash:08x}")
+    } else {
+        format!("{clean}-{hash:08x}")
+    }
 }
 
 fn fnv1a(bytes: &[u8]) -> u32 {
@@ -482,7 +584,10 @@ fn fnv1a(bytes: &[u8]) -> u32 {
 }
 
 fn normalize_tool_name(s: &str) -> String {
-    s.chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_lowercase()).collect()
+    s.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
 }
 
 fn tool_score(dir_name: &str, preferred_norm: Option<&str>, is_custom: bool) -> i32 {
@@ -557,7 +662,8 @@ mod tests {
 
     #[test]
     fn resolves_steam_app_proton_slr_and_compatdata() {
-        let root = std::env::temp_dir().join(format!("peerparty-proton-test-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("peerparty-proton-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let steam = root.join("Steam");
         let extra_lib = root.join("ExtraLib");
@@ -575,9 +681,20 @@ mod tests {
             &steam.join("config/config.vdf"),
             "\"InstallConfigStore\"\n{\n  \"Software\"\n  {\n    \"Valve\"\n    {\n      \"Steam\"\n      {\n        \"CompatToolMapping\"\n        {\n          \"0\"\n          {\n            \"name\" \"proton_experimental\"\n          }\n          \"48000\"\n          {\n            \"name\" \"GE-Proton9-20\"\n          }\n        }\n      }\n    }\n  }\n}\n",
         );
-        let proton_exp = steam.join("steamapps").join("common").join("Proton - Experimental").join("proton");
-        let proton_ge = steam.join("compatibilitytools.d").join("GE-Proton9-20").join("proton");
-        let slr = steam.join("steamapps").join("common").join("SteamLinuxRuntime_sniper").join("_v2-entry-point");
+        let proton_exp = steam
+            .join("steamapps")
+            .join("common")
+            .join("Proton - Experimental")
+            .join("proton");
+        let proton_ge = steam
+            .join("compatibilitytools.d")
+            .join("GE-Proton9-20")
+            .join("proton");
+        let slr = steam
+            .join("steamapps")
+            .join("common")
+            .join("SteamLinuxRuntime_sniper")
+            .join("_v2-entry-point");
         mkfile(&proton_exp, "#!/bin/sh\n");
         mkfile(&proton_ge, "#!/bin/sh\n");
         mkfile(&slr, "#!/bin/sh\n");
@@ -587,26 +704,56 @@ mod tests {
             &extra_lib.join("steamapps").join("appmanifest_48000.acf"),
             "\"AppState\"\n{\n  \"appid\" \"48000\"\n  \"installdir\" \"SampleCoop\"\n}\n",
         );
-        let game_exe = extra_lib.join("steamapps").join("common").join("SampleCoop").join("SampleCoop.exe");
+        let game_exe = extra_lib
+            .join("steamapps")
+            .join("common")
+            .join("SampleCoop")
+            .join("SampleCoop.exe");
         mkfile(&game_exe, "MZ");
 
-        let resolved = resolve_for_exe(&game_exe, &root, &data_dir, std::slice::from_ref(&steam)).expect("resolved");
+        let resolved = resolve_for_exe(&game_exe, &root, &data_dir, std::slice::from_ref(&steam))
+            .expect("resolved");
         assert_eq!(PathBuf::from(&resolved.prefix_args[0]), slr);
         assert_eq!(PathBuf::from(&resolved.prefix_args[3]), proton_ge);
         assert_eq!(resolved.prefix_args[4], "waitforexitandrun");
         assert!(resolved.label.contains("GE-Proton9-20") && resolved.label.contains("48000"));
-        assert_eq!(resolved.compat_data, Some(extra_lib.join("steamapps").join("compatdata").join("48000")));
-        assert!(resolved.env.iter().any(|(k, v)| k == "STEAM_COMPAT_APP_ID" && v == "48000"));
+        assert_eq!(
+            resolved.compat_data,
+            Some(extra_lib.join("steamapps").join("compatdata").join("48000"))
+        );
+        assert!(
+            resolved
+                .env
+                .iter()
+                .any(|(k, v)| k == "STEAM_COMPAT_APP_ID" && v == "48000")
+        );
 
         // Non-Steam Windows .exe falls back to global default Proton - Experimental + PeerParty prefix
         // and explicitly zeroes SteamAppId/SteamGameId so Gaming Mode shortcut IDs never leak.
         let non_steam = root.join("OtherGames").join("Indie").join("Indie.exe");
         mkfile(&non_steam, "MZ");
-        let resolved2 = resolve_for_exe(&non_steam, &root, &data_dir, std::slice::from_ref(&steam)).expect("non-steam resolved");
+        let resolved2 = resolve_for_exe(&non_steam, &root, &data_dir, std::slice::from_ref(&steam))
+            .expect("non-steam resolved");
         assert_eq!(PathBuf::from(&resolved2.prefix_args[3]), proton_exp);
-        assert!(resolved2.compat_data.as_ref().unwrap().starts_with(data_dir.join("prefixes")));
-        assert!(resolved2.env.iter().any(|(k, v)| k == "SteamAppId" && v == "0"));
-        assert!(resolved2.env.iter().any(|(k, v)| k == "SteamGameId" && v == "0"));
+        assert!(
+            resolved2
+                .compat_data
+                .as_ref()
+                .unwrap()
+                .starts_with(data_dir.join("prefixes"))
+        );
+        assert!(
+            resolved2
+                .env
+                .iter()
+                .any(|(k, v)| k == "SteamAppId" && v == "0")
+        );
+        assert!(
+            resolved2
+                .env
+                .iter()
+                .any(|(k, v)| k == "SteamGameId" && v == "0")
+        );
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -639,9 +786,24 @@ mod tests {
         assert_eq!(sim0[4], "run");
 
         // Split `--verb waitforexitandrun` flag form is handled as well.
-        let split_flag: Vec<OsString> = vec!["entry".into(), "--verb".into(), "waitforexitandrun".into(), "proton".into(), "waitforexitandrun".into()];
+        let split_flag: Vec<OsString> = vec![
+            "entry".into(),
+            "--verb".into(),
+            "waitforexitandrun".into(),
+            "proton".into(),
+            "waitforexitandrun".into(),
+        ];
         let rewritten = command_for_split_slot(&split_flag, 1, 2, false);
-        assert_eq!(rewritten, vec![OsString::from("entry"), "--verb".into(), "run".into(), "proton".into(), "run".into()]);
+        assert_eq!(
+            rewritten,
+            vec![
+                OsString::from("entry"),
+                "--verb".into(),
+                "run".into(),
+                "proton".into(),
+                "run".into()
+            ]
+        );
     }
 
     #[test]
@@ -651,8 +813,10 @@ mod tests {
         assert_eq!(compat_data_for_split_slot(exe, data, 0, 1, true), None);
         assert_eq!(compat_data_for_split_slot(exe, data, 0, 2, true), None);
         assert_eq!(compat_data_for_split_slot(exe, data, 1, 2, false), None);
-        let (c1, p1) = compat_data_for_split_slot(exe, data, 1, 2, true).expect("slot 1 compatdata");
-        let (c2, p2) = compat_data_for_split_slot(exe, data, 2, 3, true).expect("slot 2 compatdata");
+        let (c1, p1) =
+            compat_data_for_split_slot(exe, data, 1, 2, true).expect("slot 1 compatdata");
+        let (c2, p2) =
+            compat_data_for_split_slot(exe, data, 2, 3, true).expect("slot 2 compatdata");
         assert!(c1.starts_with(data.join("prefixes")));
         assert!(c1.to_string_lossy().ends_with("-p2"));
         assert_eq!(p1, c1.join("pfx"));
@@ -663,12 +827,16 @@ mod tests {
 
     #[test]
     fn finds_windows_exe_across_fallback_locations() {
-        let root = std::env::temp_dir().join(format!("peerparty-winexe-test-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("peerparty-winexe-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let data = root.join("data");
         let helper = data.join("peerparty.exe");
         mkfile(&helper, "MZ");
-        assert_eq!(find_windows_exe(None, Some(root.join("bin/peerparty")), &data), Some(helper));
+        assert_eq!(
+            find_windows_exe(None, Some(root.join("bin/peerparty")), &data),
+            Some(helper)
+        );
         let _ = fs::remove_dir_all(&root);
     }
 }

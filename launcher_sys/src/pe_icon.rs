@@ -71,7 +71,14 @@ fn extract_from_reader<R: Read + Seek>(r: &mut R, target_size: u32) -> Option<Rg
         let Some(group_data) = first_leaf_data(r, file_len, &sections, rsrc_rva, group_off) else {
             continue;
         };
-        let Some(group_bytes) = read_rva_bytes(r, file_len, &sections, group_data.rva, group_data.size, 64 * 1024) else {
+        let Some(group_bytes) = read_rva_bytes(
+            r,
+            file_len,
+            &sections,
+            group_data.rva,
+            group_data.size,
+            64 * 1024,
+        ) else {
             continue;
         };
         let Some(mut entries) = parse_group_icon_dir(&group_bytes) else {
@@ -83,10 +90,18 @@ fn extract_from_reader<R: Read + Seek>(r: &mut R, target_size: u32) -> Option<Rg
             let Some(icon_off) = find_id_entry(&icon_nodes, u32::from(entry.id)) else {
                 continue;
             };
-            let Some(icon_data) = first_leaf_data(r, file_len, &sections, rsrc_rva, icon_off) else {
+            let Some(icon_data) = first_leaf_data(r, file_len, &sections, rsrc_rva, icon_off)
+            else {
                 continue;
             };
-            let Some(blob) = read_rva_bytes(r, file_len, &sections, icon_data.rva, icon_data.size, MAX_ICON_BYTES) else {
+            let Some(blob) = read_rva_bytes(
+                r,
+                file_len,
+                &sections,
+                icon_data.rva,
+                icon_data.size,
+                MAX_ICON_BYTES,
+            ) else {
                 continue;
             };
             if let Some(rgba) = decode_icon_blob(&blob, target_size) {
@@ -112,7 +127,12 @@ fn i32_le(b: &[u8], off: usize) -> Option<i32> {
     Some(i32::from_le_bytes([s[0], s[1], s[2], s[3]]))
 }
 
-fn read_exact_at<R: Read + Seek>(r: &mut R, file_len: u64, off: u64, len: usize) -> Option<Vec<u8>> {
+fn read_exact_at<R: Read + Seek>(
+    r: &mut R,
+    file_len: u64,
+    off: u64,
+    len: usize,
+) -> Option<Vec<u8>> {
     let end = off.checked_add(len as u64)?;
     if end > file_len {
         return None;
@@ -124,7 +144,10 @@ fn read_exact_at<R: Read + Seek>(r: &mut R, file_len: u64, off: u64, len: usize)
 }
 
 /// Reads the PE header, resource directory RVA, and section table.
-fn parse_pe_resource_table<R: Read + Seek>(r: &mut R, file_len: u64) -> Option<(u32, Vec<Section>)> {
+fn parse_pe_resource_table<R: Read + Seek>(
+    r: &mut R,
+    file_len: u64,
+) -> Option<(u32, Vec<Section>)> {
     let dos = read_exact_at(r, file_len, 0, 64)?;
     if &dos[0..2] != b"MZ" {
         return None;
@@ -143,7 +166,7 @@ fn parse_pe_resource_table<R: Read + Seek>(r: &mut R, file_len: u64) -> Option<(
     let opt = read_exact_at(r, file_len, pe_off.checked_add(24)?, opt_size)?;
     let magic = u16_le(&opt, 0)?;
     let (num_dd_off, dd_off) = match magic {
-        0x10b => (92usize, 96usize),  // PE32
+        0x10b => (92usize, 96usize),   // PE32
         0x20b => (108usize, 112usize), // PE32+
         _ => return None,
     };
@@ -222,7 +245,14 @@ fn read_dir_entries<R: Read + Seek>(
     if total == 0 {
         return Some(Vec::new());
     }
-    let list_bytes = read_rva_bytes(r, file_len, sections, dir_rva.checked_add(16)?, (total * 8) as u32, MAX_DIR_ENTRIES * 8)?;
+    let list_bytes = read_rva_bytes(
+        r,
+        file_len,
+        sections,
+        dir_rva.checked_add(16)?,
+        (total * 8) as u32,
+        MAX_DIR_ENTRIES * 8,
+    )?;
     let mut out = Vec::with_capacity(total);
     for c in list_bytes.chunks_exact(8) {
         out.push((u32_le(c, 0)?, u32_le(c, 4)?));
@@ -257,13 +287,26 @@ fn first_leaf_data<R: Read + Seek>(
     level2_off: u32,
 ) -> Option<DataEntry> {
     let data_rel = if (level2_off & 0x8000_0000) != 0 {
-        let lang_entries = read_dir_entries(r, file_len, sections, rsrc_rva, level2_off & 0x7fff_ffff)?;
-        lang_entries.iter().find_map(|&(_, off)| ((off & 0x8000_0000) == 0).then_some(off))?
+        let lang_entries =
+            read_dir_entries(r, file_len, sections, rsrc_rva, level2_off & 0x7fff_ffff)?;
+        lang_entries
+            .iter()
+            .find_map(|&(_, off)| ((off & 0x8000_0000) == 0).then_some(off))?
     } else {
         level2_off
     };
-    let raw = read_rva_bytes(r, file_len, sections, rsrc_rva.checked_add(data_rel)?, 16, 16)?;
-    Some(DataEntry { rva: u32_le(&raw, 0)?, size: u32_le(&raw, 4)? })
+    let raw = read_rva_bytes(
+        r,
+        file_len,
+        sections,
+        rsrc_rva.checked_add(data_rel)?,
+        16,
+        16,
+    )?;
+    Some(DataEntry {
+        rva: u32_le(&raw, 0)?,
+        size: u32_le(&raw, 4)?,
+    })
 }
 
 /// Parses `GRPICONDIR` + `GRPICONDIRENTRY` (14 bytes per entry).
@@ -280,7 +323,9 @@ fn parse_group_icon_dir(data: &[u8]) -> Option<Vec<GroupIconEntry>> {
     let mut out = Vec::with_capacity(count);
     for i in 0..count {
         let off = 6 + i * 14;
-        let Some(e) = data.get(off..off + 14) else { break };
+        let Some(e) = data.get(off..off + 14) else {
+            break;
+        };
         let w = if e[0] == 0 { 256 } else { u32::from(e[0]) };
         let h = if e[1] == 0 { 256 } else { u32::from(e[1]) };
         out.push(GroupIconEntry {
@@ -296,13 +341,26 @@ fn parse_group_icon_dir(data: &[u8]) -> Option<Vec<GroupIconEntry>> {
 
 /// Lower key is preferred: smallest icon `>= target_size` first, else largest available;
 /// ties break by higher bit depth (treating 0 as 32-bit, common for PNG entries) then size.
-fn icon_rank(e: &GroupIconEntry, target_size: u32) -> (u8, u32, std::cmp::Reverse<u16>, std::cmp::Reverse<u32>) {
+fn icon_rank(
+    e: &GroupIconEntry,
+    target_size: u32,
+) -> (u8, u32, std::cmp::Reverse<u16>, std::cmp::Reverse<u32>) {
     let dim = e.width.max(e.height);
     let bpp = if e.bit_count == 0 { 32 } else { e.bit_count };
     if dim >= target_size {
-        (0, dim - target_size, std::cmp::Reverse(bpp), std::cmp::Reverse(e.bytes_in_res))
+        (
+            0,
+            dim - target_size,
+            std::cmp::Reverse(bpp),
+            std::cmp::Reverse(e.bytes_in_res),
+        )
     } else {
-        (1, target_size - dim, std::cmp::Reverse(bpp), std::cmp::Reverse(e.bytes_in_res))
+        (
+            1,
+            target_size - dim,
+            std::cmp::Reverse(bpp),
+            std::cmp::Reverse(e.bytes_in_res),
+        )
     }
 }
 
@@ -342,7 +400,11 @@ fn decode_png(blob: &[u8]) -> Option<Rgba> {
     }
     let img = image::load_from_memory_with_format(blob, image::ImageFormat::Png).ok()?;
     let rgba = img.to_rgba8();
-    Some(Rgba { width: rgba.width() as usize, height: rgba.height() as usize, pixels: rgba.into_raw() })
+    Some(Rgba {
+        width: rgba.width() as usize,
+        height: rgba.height() as usize,
+        pixels: rgba.into_raw(),
+    })
 }
 
 /// Decodes a Windows `RT_ICON` DIB (`BITMAPINFOHEADER` + optional palette + XOR pixels +
@@ -376,7 +438,11 @@ fn decode_dib(blob: &[u8]) -> Option<Rgba> {
 
     let palette_entries: usize = if bpp <= 8 {
         let default_n = 1usize << bpp;
-        if clr_used > 0 { (clr_used as usize).min(256) } else { default_n }
+        if clr_used > 0 {
+            (clr_used as usize).min(256)
+        } else {
+            default_n
+        }
     } else {
         (clr_used as usize).min(256)
     };
@@ -462,7 +528,11 @@ fn decode_dib(blob: &[u8]) -> Option<Rgba> {
         }
     }
 
-    Some(Rgba { width: w_usize, height: h_usize, pixels })
+    Some(Rgba {
+        width: w_usize,
+        height: h_usize,
+        pixels,
+    })
 }
 
 #[cfg(test)]
@@ -523,29 +593,52 @@ mod tests {
             }
         };
 
-        put_dir(&mut rsrc, root_off, &[
-            (RT_ICON, 0x8000_0000 | icon_type_off as u32),
-            (RT_GROUP_ICON, 0x8000_0000 | group_type_off as u32),
-        ]);
+        put_dir(
+            &mut rsrc,
+            root_off,
+            &[
+                (RT_ICON, 0x8000_0000 | icon_type_off as u32),
+                (RT_GROUP_ICON, 0x8000_0000 | group_type_off as u32),
+            ],
+        );
 
         let icon_entries: Vec<(u32, u32)> = icons
             .iter()
             .enumerate()
-            .map(|(i, (id, ..))| (u32::from(*id), 0x8000_0000 | (icon_lang_base + i * 24) as u32))
+            .map(|(i, (id, ..))| {
+                (
+                    u32::from(*id),
+                    0x8000_0000 | (icon_lang_base + i * 24) as u32,
+                )
+            })
             .collect();
         put_dir(&mut rsrc, icon_type_off, &icon_entries);
-        put_dir(&mut rsrc, group_type_off, &[(1, 0x8000_0000 | group_lang_off as u32)]);
+        put_dir(
+            &mut rsrc,
+            group_type_off,
+            &[(1, 0x8000_0000 | group_lang_off as u32)],
+        );
 
         for i in 0..n {
-            put_dir(&mut rsrc, icon_lang_base + i * 24, &[(0x0409, (icon_data_base + i * 16) as u32)]);
+            put_dir(
+                &mut rsrc,
+                icon_lang_base + i * 24,
+                &[(0x0409, (icon_data_base + i * 16) as u32)],
+            );
         }
-        put_dir(&mut rsrc, group_lang_off, &[(0x0409, group_data_off as u32)]);
+        put_dir(
+            &mut rsrc,
+            group_lang_off,
+            &[(0x0409, group_data_off as u32)],
+        );
 
         // Append group payload
         let group_payload_rel = rsrc.len() as u32;
         rsrc.extend_from_slice(&group);
-        rsrc[group_data_off..group_data_off + 4].copy_from_slice(&(rsrc_rva + group_payload_rel).to_le_bytes());
-        rsrc[group_data_off + 4..group_data_off + 8].copy_from_slice(&(group.len() as u32).to_le_bytes());
+        rsrc[group_data_off..group_data_off + 4]
+            .copy_from_slice(&(rsrc_rva + group_payload_rel).to_le_bytes());
+        rsrc[group_data_off + 4..group_data_off + 8]
+            .copy_from_slice(&(group.len() as u32).to_le_bytes());
 
         // Append icon payloads
         for (i, (_, _, _, _, blob)) in icons.iter().enumerate() {
@@ -572,7 +665,8 @@ mod tests {
         let (num_dd_off, dd_off) = if pe64 { (108, 112) } else { (92, 96) };
         pe[opt_off + num_dd_off..opt_off + num_dd_off + 4].copy_from_slice(&16u32.to_le_bytes());
         pe[opt_off + dd_off + 16..opt_off + dd_off + 20].copy_from_slice(&rsrc_rva.to_le_bytes());
-        pe[opt_off + dd_off + 20..opt_off + dd_off + 24].copy_from_slice(&(rsrc.len() as u32).to_le_bytes());
+        pe[opt_off + dd_off + 20..opt_off + dd_off + 24]
+            .copy_from_slice(&(rsrc.len() as u32).to_le_bytes());
 
         let sec_off = opt_off + usize::from(opt_size);
         pe[sec_off..sec_off + 5].copy_from_slice(b".rsrc");
@@ -626,7 +720,11 @@ mod tests {
         let got = extract_from_reader(&mut Cursor::new(&pe), 128).expect("32bpp DIB");
         assert_eq!((got.width, got.height), (2, 2));
         assert_eq!(&got.pixels[0..4], &[255, 0, 0, 255], "top-left is red");
-        assert_eq!(&got.pixels[8..12], &[0, 255, 0, 200], "bottom-left is green");
+        assert_eq!(
+            &got.pixels[8..12],
+            &[0, 255, 0, 200],
+            "bottom-left is green"
+        );
 
         // Legacy 32-bpp with all-zero alpha: AND mask hides top-right pixel (bit 6 of top row).
         let zero_alpha = [
@@ -641,7 +739,11 @@ mod tests {
         let got2 = extract_from_reader(&mut Cursor::new(&pe2), 128).expect("legacy 32bpp DIB");
         assert_eq!(&got2.pixels[0..4], &[255, 0, 0, 255], "top-left opaque");
         assert_eq!(got2.pixels[7], 0, "top-right masked transparent");
-        assert_eq!(&got2.pixels[8..12], &[0, 0, 255, 255], "bottom-left opaque blue");
+        assert_eq!(
+            &got2.pixels[8..12],
+            &[0, 0, 255, 255],
+            "bottom-left opaque blue"
+        );
     }
 
     #[test]
@@ -679,7 +781,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("peerparty-pe-icon-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("sample.exe");
-        let pe = build_test_pe(true, &[(1, 48, 48, 32, png_bytes(48, 48, [30, 180, 90, 255]))]);
+        let pe = build_test_pe(
+            true,
+            &[(1, 48, 48, 32, png_bytes(48, 48, [30, 180, 90, 255]))],
+        );
         std::fs::write(&path, &pe).unwrap();
 
         let got = extract_exe_icon(&path, 128).expect("disk PE icon");

@@ -28,7 +28,8 @@ pub(super) enum WelcomeStep {
 }
 
 impl WelcomeStep {
-    pub(super) const ALL: [WelcomeStep; 3] = [WelcomeStep::Hello, WelcomeStep::Who, WelcomeStep::Done];
+    pub(super) const ALL: [WelcomeStep; 3] =
+        [WelcomeStep::Hello, WelcomeStep::Who, WelcomeStep::Done];
 
     pub(super) fn index(self) -> usize {
         self as usize
@@ -62,7 +63,10 @@ struct JoinPrompt {
     focus: bool,
 }
 
-#[expect(clippy::struct_excessive_bools, reason = "orthogonal onboarding form checkboxes")]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "orthogonal onboarding form checkboxes"
+)]
 pub struct Welcome {
     pub(super) step: WelcomeStep,
     name: String,
@@ -112,7 +116,9 @@ impl Welcome {
             // hook's invite.rs never takes one by itself).
             auto_accept: true,
             again: false,
-            phase: ModalPhase::Open { opened_at: Instant::now() },
+            phase: ModalPhase::Open {
+                opened_at: Instant::now(),
+            },
             step_anim_at: None,
             step_slide_dir: 0.0,
         }
@@ -122,7 +128,12 @@ impl Welcome {
     /// changed changes nothing (it used to turn auto-accept and the internet back on,
     /// and voice with strangers off).
     pub fn again(p: &Prefs) -> Welcome {
-        Welcome { public_voice: p.public_voice, auto_accept: p.auto_accept, again: true, ..Welcome::new(p) }
+        Welcome {
+            public_voice: p.public_voice,
+            auto_accept: p.auto_accept,
+            again: true,
+            ..Welcome::new(p)
+        }
     }
 
     /// The previews' answers: split screen, friends, strangers.
@@ -141,7 +152,10 @@ impl Welcome {
 
     pub(super) fn begin_close(&mut self, apply: bool) {
         if matches!(self.phase, ModalPhase::Open { .. }) {
-            self.phase = ModalPhase::Closing { at: Instant::now(), apply };
+            self.phase = ModalPhase::Closing {
+                at: Instant::now(),
+                apply,
+            };
         }
     }
 
@@ -169,7 +183,8 @@ impl Welcome {
         let had_room = RoomCode::parse(p.room.trim()).is_some();
         // Internet play newly chosen turns the internet on; run again with the same
         // answers, a pause the player chose stays.
-        let newly_online = (self.friends && (!had_room || self.joined)) || (self.public && !p.public);
+        let newly_online =
+            (self.friends && (!had_room || self.joined)) || (self.public && !p.public);
         let mut cleared = None;
         p.name = self.name.trim().to_string();
         p.language = self.language.clone();
@@ -221,46 +236,145 @@ impl Welcome {
 /// A big choice the setup offers: an icon, what it is, and whether it's picked. One
 /// that's always on (`fixed`) says so in a badge rather than a tick that can't be
 /// unticked.
-fn choice(ui: &mut egui::Ui, icon: Icon, color: Color32, title: &str, sub: &str, on: bool, fixed: Option<&str>) -> egui::Response {
+fn choice(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    color: Color32,
+    title: &str,
+    sub: &str,
+    on: bool,
+    fixed: Option<&str>,
+) -> egui::Response {
     let w = ui.available_width();
     let right_pad = if let Some(badge) = fixed {
-        ui.painter().layout_no_wrap(badge.to_string(), theme::strong(11.0), TEXT).size().x + 42.0
+        ui.painter()
+            .layout_no_wrap(badge.to_string(), theme::strong(11.0), TEXT)
+            .size()
+            .x
+            + 42.0
     } else {
         56.0
     };
     let text_w = (w - 72.0 - right_pad).max(80.0);
-    let title_galley = ui.painter().layout(title.to_string(), theme::strong(15.5), TEXT, text_w);
-    let galley = ui.painter().layout(sub.to_string(), theme::font(12.5), TEXT2, text_w);
+    let title_galley = ui
+        .painter()
+        .layout(title.to_string(), theme::strong(15.5), TEXT, text_w);
+    let galley = ui
+        .painter()
+        .layout(sub.to_string(), theme::font(12.5), TEXT2, text_w);
     let h = (title_galley.size().y + galley.size().y + 32.0).max(70.0);
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, h), if fixed.is_some() { Sense::hover() } else { Sense::click() });
-    let resp = if fixed.is_none() { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
+    let (rect, resp) = ui.allocate_exact_size(
+        vec2(w, h),
+        if fixed.is_some() {
+            Sense::hover()
+        } else {
+            Sense::click()
+        },
+    );
+    let resp = if fixed.is_none() {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    };
     let t = theme::anim(ui.ctx(), resp.id.with("on"), on);
-    let hot = theme::anim(ui.ctx(), resp.id.with("hot"), resp.hovered() && fixed.is_none());
-    let press = if fixed.is_none() && resp.is_pointer_button_down_on() { 0.8 } else { 0.0 };
+    let hot = theme::anim(
+        ui.ctx(),
+        resp.id.with("hot"),
+        resp.hovered() && fixed.is_none(),
+    );
+    let press = if fixed.is_none() && resp.is_pointer_button_down_on() {
+        0.8
+    } else {
+        0.0
+    };
     let rect = rect.translate(vec2(0.0, press));
     let p = ui.painter();
     if fixed.is_some() {
         p.rect_filled(rect, 14.0, theme::SURFACE);
-        let top_hi = egui::Rect::from_min_size(rect.min + vec2(14.0, 1.0), vec2((rect.width() - 28.0).max(0.0), 1.0));
+        let top_hi = egui::Rect::from_min_size(
+            rect.min + vec2(14.0, 1.0),
+            vec2((rect.width() - 28.0).max(0.0), 1.0),
+        );
         p.rect_filled(top_hi, 0.5, Color32::from_white_alpha(14));
-        p.rect_stroke(rect, 14.0, egui::Stroke::new(1.0, theme::line()), egui::StrokeKind::Inside);
+        p.rect_stroke(
+            rect,
+            14.0,
+            egui::Stroke::new(1.0, theme::line()),
+            egui::StrokeKind::Inside,
+        );
     } else {
         if t > 0.0 {
             fx::glow(p, rect, 14.0, color.gamma_multiply(0.28 * t), 16.0);
         }
-        fx::gradient(p, rect, 14.0, false, &[(0.0, theme::mix(theme::CARD_HI, color, 0.16 * t + 0.04 * hot)), (1.0, theme::CARD)]);
+        fx::gradient(
+            p,
+            rect,
+            14.0,
+            false,
+            &[
+                (
+                    0.0,
+                    theme::mix(theme::CARD_HI, color, 0.16 * t + 0.04 * hot),
+                ),
+                (1.0, theme::CARD),
+            ],
+        );
         if let Some(at) = super::hover_in(ui, rect) {
-            fx::spotlight(p, rect, 14.0, at, 260.0, Color32::from_white_alpha((14.0 * hot) as u8));
+            fx::spotlight(
+                p,
+                rect,
+                14.0,
+                at,
+                260.0,
+                Color32::from_white_alpha((14.0 * hot) as u8),
+            );
         }
-        let top_hi = egui::Rect::from_min_size(rect.min + vec2(14.0, 1.0), vec2((rect.width() - 28.0).max(0.0), 1.0));
-        p.rect_filled(top_hi, 0.5, Color32::from_white_alpha((16.0 + 16.0 * t.max(hot)) as u8));
-        p.rect_stroke(rect, 14.0, egui::Stroke::new(1.0 + t, theme::mix(theme::mix(Color32::from_white_alpha(18), theme::line_strong(), hot), color, t * 0.8)), egui::StrokeKind::Inside);
+        let top_hi = egui::Rect::from_min_size(
+            rect.min + vec2(14.0, 1.0),
+            vec2((rect.width() - 28.0).max(0.0), 1.0),
+        );
+        p.rect_filled(
+            top_hi,
+            0.5,
+            Color32::from_white_alpha((16.0 + 16.0 * t.max(hot)) as u8),
+        );
+        p.rect_stroke(
+            rect,
+            14.0,
+            egui::Stroke::new(
+                1.0 + t,
+                theme::mix(
+                    theme::mix(Color32::from_white_alpha(18), theme::line_strong(), hot),
+                    color,
+                    t * 0.8,
+                ),
+            ),
+            egui::StrokeKind::Inside,
+        );
     }
-    let tile = egui::Rect::from_center_size(pos2(rect.left() + 38.0, rect.center().y), Vec2::splat(40.0));
-    fx::gradient(p, tile, 11.0, true, &[(0.0, color.gamma_multiply(0.45)), (1.0, color.gamma_multiply(0.2))]);
-    let tile_hi = egui::Rect::from_min_size(tile.min + vec2(10.0, 1.0), vec2((tile.width() - 20.0).max(0.0), 1.0));
+    let tile =
+        egui::Rect::from_center_size(pos2(rect.left() + 38.0, rect.center().y), Vec2::splat(40.0));
+    fx::gradient(
+        p,
+        tile,
+        11.0,
+        true,
+        &[
+            (0.0, color.gamma_multiply(0.45)),
+            (1.0, color.gamma_multiply(0.2)),
+        ],
+    );
+    let tile_hi = egui::Rect::from_min_size(
+        tile.min + vec2(10.0, 1.0),
+        vec2((tile.width() - 20.0).max(0.0), 1.0),
+    );
     p.rect_filled(tile_hi, 0.5, Color32::from_white_alpha(40));
-    p.rect_stroke(tile, 11.0, egui::Stroke::new(1.0, color.gamma_multiply(0.45)), egui::StrokeKind::Inside);
+    p.rect_stroke(
+        tile,
+        11.0,
+        egui::Stroke::new(1.0, color.gamma_multiply(0.45)),
+        egui::StrokeKind::Inside,
+    );
     icon.paint(p, tile.center(), 19.0, Color32::WHITE);
     let title_top = rect.top() + 14.0;
     let sub_top = title_top + title_galley.size().y + 4.0;
@@ -269,11 +383,28 @@ fn choice(ui: &mut egui::Ui, icon: Icon, color: Color32, title: &str, sub: &str,
     // The tick on the right, or the badge.
     let c = pos2(rect.right() - 30.0, rect.center().y);
     if let Some(badge) = fixed {
-        let bw = p.layout_no_wrap(badge.to_string(), theme::strong(11.0), TEXT).size().x + 14.0;
-        widgets::badge(p, pos2(rect.right() - 18.0 - bw, rect.center().y - 10.0), badge, color, false);
+        let bw = p
+            .layout_no_wrap(badge.to_string(), theme::strong(11.0), TEXT)
+            .size()
+            .x
+            + 14.0;
+        widgets::badge(
+            p,
+            pos2(rect.right() - 18.0 - bw, rect.center().y - 10.0),
+            badge,
+            color,
+            false,
+        );
     } else {
         if t < 0.99 {
-            p.circle_stroke(c, 11.0, egui::Stroke::new(1.5, Color32::from_white_alpha(((60.0 + 30.0 * hot) * (1.0 - t)) as u8)));
+            p.circle_stroke(
+                c,
+                11.0,
+                egui::Stroke::new(
+                    1.5,
+                    Color32::from_white_alpha(((60.0 + 30.0 * hot) * (1.0 - t)) as u8),
+                ),
+            );
         }
         if t > 0.01 {
             fx::light(p, c, Vec2::splat(20.0), color.gamma_multiply(0.32 * t));
@@ -287,7 +418,9 @@ fn choice(ui: &mut egui::Ui, icon: Icon, color: Color32, title: &str, sub: &str,
 
 impl App {
     pub(super) fn welcome_modal(&mut self, ctx: &egui::Context) {
-        let Some(mut w) = self.welcome.take() else { return };
+        let Some(mut w) = self.welcome.take() else {
+            return;
+        };
         let mut done: Option<bool> = None;
         let screen = ctx.content_rect();
         let closing = w.is_closing();
@@ -350,136 +483,230 @@ impl App {
             (1.0, 0)
         };
         let mut request_close: Option<bool> = None;
-        let modal = egui::Modal::new(egui::Id::unique("welcome")).frame(egui::Frame::NONE).backdrop_color(Color32::from_black_alpha((175.0 * modal_ease) as u8)).show(ctx, |ui| {
-            ui.multiply_opacity(modal_ease);
-            if closing {
-                ui.disable();
-            }
-            // Clamp to the viewport width (accounting for the card's inner margins) so
-            // left/right edges never clip even when the window is resized narrow. Instead
-            // of using `widgets::bleed` inside the modal frame (which shifts the frame's
-            // outer rect leftward by `slide_pad` relative to the centered modal area),
-            // reduce the frame's horizontal margin by `slide_pad` and inset the header and
-            // footer rows by `slide_pad` so the card stays symmetrically centered.
-            let slide_pad: i8 = 10;
-            let card_margin: i8 = if screen.width() < 560.0 { 16 } else { 30 };
-            let outer_pad = if screen.width() < 560.0 { 24.0 } else { 40.0 };
-            let width = (screen.width() - outer_pad - f32::from(card_margin) * 2.0).clamp(200.0, 640.0);
-            let scroll_w = width + f32::from(slide_pad) * 2.0;
-            let frame_h_margin = (card_margin - slide_pad).max(0);
-            let frame = egui::Frame::new()
-                .fill(theme::SURFACE)
-                .corner_radius(18)
-                .inner_margin(egui::Margin { left: frame_h_margin, right: frame_h_margin, top: card_margin, bottom: card_margin })
-                .stroke(egui::Stroke::new(1.0, theme::line_strong()));
-            let shell = ui.painter().add(egui::Shape::Noop);
-            let out = frame.show(ui, |ui| {
-                super::nav::scope_trapped(ui, "modal-welcome", |ui| {
-                ui.set_width(scroll_w);
-                ui.set_max_width(scroll_w);
-                // Where you are in the setup: animated step pills + step counter.
-                egui::Frame::new().inner_margin(egui::Margin::symmetric(slide_pad, 0)).show(ui, |ui| {
-                    ui.set_width(width);
-                    ui.horizontal(|ui| {
-                        let dt = theme::anim_time();
-                        for s in WelcomeStep::ALL {
-                            let i = s.index();
-                            let target_w = if s == w.step { 26.0 } else { 8.0 };
-                            let cur_w = ui.ctx().animate_value_with_time(egui::Id::unique(("welcome-dot", i)), target_w, dt);
-                            let (r, _) = ui.allocate_exact_size(vec2(cur_w, 8.0), Sense::hover());
-                            let c = if s <= w.step { ACCENT_HI } else { Color32::from_white_alpha(40) };
-                            if s == w.step {
-                                fx::glow(ui.painter(), r, 4.0, ACCENT.gamma_multiply(0.6), 8.0);
-                            }
-                            ui.painter().rect_filled(r, 4.0, c);
-                        }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(RichText::new(format!("{} / 3", w.step.index() + 1)).font(theme::strong(11.5)).color(TEXT3));
-                        });
-                    });
-                });
-                if !closing && w.again && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-                    request_close = Some(false);
+        let modal = egui::Modal::new(egui::Id::unique("welcome"))
+            .frame(egui::Frame::NONE)
+            .backdrop_color(Color32::from_black_alpha((175.0 * modal_ease) as u8))
+            .show(ctx, |ui| {
+                ui.multiply_opacity(modal_ease);
+                if closing {
+                    ui.disable();
                 }
-                ui.add_space(16.0);
-                // The step scrolls when the window is too short for it (the smallest
-                // window, a large font, a long language); the dots and the buttons stay
-                // where they are. 220 is the card's margins, the dots, the buttons and a
-                // little air round the card. Each step starts at its top, with a gutter on
-                // the right for the scroll bar. Constant-sum margins keep content width
-                // identical in both forward and backward step transitions.
-                let left_m = (slide_pad + step_slide).max(0);
-                let right_m = (STEP_GUTTER + slide_pad - step_slide).max(0);
-                let content_w = (width - f32::from(STEP_GUTTER)).max(120.0);
-                widgets::vscroll()
-                    .id_salt(("welcome-step", w.step))
-                    .max_width(scroll_w)
-                    .max_height((screen.height() - 220.0).max(160.0))
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        egui::Frame::new().inner_margin(egui::Margin { left: left_m, right: right_m, top: 0, bottom: 0 }).show(ui, |ui| {
-                            ui.set_width(content_w);
-                            ui.set_max_width(content_w);
-                            if step_ease < 0.999 {
-                                ui.multiply_opacity(step_ease);
-                            }
-                            match w.step {
-                                WelcomeStep::Hello => self.welcome_hello(ui, &mut w, &mut request_close),
-                                WelcomeStep::Who => self.welcome_who(ui, &mut w),
-                                WelcomeStep::Done => self.welcome_done(ui, &mut w),
-                            }
-                        });
-                    });
-                ui.add_space(20.0);
-                egui::Frame::new().inner_margin(egui::Margin::symmetric(slide_pad, 0)).show(ui, |ui| {
-                    ui.set_width(width);
-                    ui.horizontal(|ui| {
-                        if w.step == WelcomeStep::Hello {
-                            // Skipped on the first run: the recommended answers, as Start
-                            // with nothing changed would save (and the name and language
-                            // given here). Run again from Settings, Skip changes nothing.
-                            if widgets::button(ui, None, t!("welcome.skip"), Kind::Ghost).clicked() {
-                                request_close = Some(!w.again);
-                            }
-                        } else if widgets::button(ui, Some(Icon::Back), t!("common.back"), Kind::Ghost).clicked() {
-                            w.back();
+                // Clamp to the viewport width (accounting for the card's inner margins) so
+                // left/right edges never clip even when the window is resized narrow. Instead
+                // of using `widgets::bleed` inside the modal frame (which shifts the frame's
+                // outer rect leftward by `slide_pad` relative to the centered modal area),
+                // reduce the frame's horizontal margin by `slide_pad` and inset the header and
+                // footer rows by `slide_pad` so the card stays symmetrically centered.
+                let slide_pad: i8 = 10;
+                let card_margin: i8 = if screen.width() < 560.0 { 16 } else { 30 };
+                let outer_pad = if screen.width() < 560.0 { 24.0 } else { 40.0 };
+                let width =
+                    (screen.width() - outer_pad - f32::from(card_margin) * 2.0).clamp(200.0, 640.0);
+                let scroll_w = width + f32::from(slide_pad) * 2.0;
+                let frame_h_margin = (card_margin - slide_pad).max(0);
+                let frame = egui::Frame::new()
+                    .fill(theme::SURFACE)
+                    .corner_radius(18)
+                    .inner_margin(egui::Margin {
+                        left: frame_h_margin,
+                        right: frame_h_margin,
+                        top: card_margin,
+                        bottom: card_margin,
+                    })
+                    .stroke(egui::Stroke::new(1.0, theme::line_strong()));
+                let shell = ui.painter().add(egui::Shape::Noop);
+                let out = frame.show(ui, |ui| {
+                    super::nav::scope_trapped(ui, "modal-welcome", |ui| {
+                        ui.set_width(scroll_w);
+                        ui.set_max_width(scroll_w);
+                        // Where you are in the setup: animated step pills + step counter.
+                        egui::Frame::new()
+                            .inner_margin(egui::Margin::symmetric(slide_pad, 0))
+                            .show(ui, |ui| {
+                                ui.set_width(width);
+                                ui.horizontal(|ui| {
+                                    let dt = theme::anim_time();
+                                    for s in WelcomeStep::ALL {
+                                        let i = s.index();
+                                        let target_w = if s == w.step { 26.0 } else { 8.0 };
+                                        let cur_w = ui.ctx().animate_value_with_time(
+                                            egui::Id::unique(("welcome-dot", i)),
+                                            target_w,
+                                            dt,
+                                        );
+                                        let (r, _) = ui
+                                            .allocate_exact_size(vec2(cur_w, 8.0), Sense::hover());
+                                        let c = if s <= w.step {
+                                            ACCENT_HI
+                                        } else {
+                                            Color32::from_white_alpha(40)
+                                        };
+                                        if s == w.step {
+                                            fx::glow(
+                                                ui.painter(),
+                                                r,
+                                                4.0,
+                                                ACCENT.gamma_multiply(0.6),
+                                                8.0,
+                                            );
+                                        }
+                                        ui.painter().rect_filled(r, 4.0, c);
+                                    }
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "{} / 3",
+                                                    w.step.index() + 1
+                                                ))
+                                                .font(theme::strong(11.5))
+                                                .color(TEXT3),
+                                            );
+                                        },
+                                    );
+                                });
+                            });
+                        if !closing && w.again && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            request_close = Some(false);
                         }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let last = w.step == WelcomeStep::Done;
-                            let label = if last { t!("welcome.start") } else { t!("common.next") };
-                            let r = widgets::button(ui, Some(if last { Icon::Play } else { Icon::ChevronRight }), label, Kind::Primary);
-                            if w.step != WelcomeStep::Hello {
-                                first_focus(&r, &mut self.nav.focus_first);
-                            }
-                            if r.clicked() {
-                                if let Some(next) = w.step.next() {
-                                    w.set_step(next);
-                                    self.nav.focus_first = true;
-                                } else {
-                                    request_close = Some(true);
-                                }
-                            }
-                        });
+                        ui.add_space(16.0);
+                        // The step scrolls when the window is too short for it (the smallest
+                        // window, a large font, a long language); the dots and the buttons stay
+                        // where they are. 220 is the card's margins, the dots, the buttons and a
+                        // little air round the card. Each step starts at its top, with a gutter on
+                        // the right for the scroll bar. Constant-sum margins keep content width
+                        // identical in both forward and backward step transitions.
+                        let left_m = (slide_pad + step_slide).max(0);
+                        let right_m = (STEP_GUTTER + slide_pad - step_slide).max(0);
+                        let content_w = (width - f32::from(STEP_GUTTER)).max(120.0);
+                        widgets::vscroll()
+                            .id_salt(("welcome-step", w.step))
+                            .max_width(scroll_w)
+                            .max_height((screen.height() - 220.0).max(160.0))
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                egui::Frame::new()
+                                    .inner_margin(egui::Margin {
+                                        left: left_m,
+                                        right: right_m,
+                                        top: 0,
+                                        bottom: 0,
+                                    })
+                                    .show(ui, |ui| {
+                                        ui.set_width(content_w);
+                                        ui.set_max_width(content_w);
+                                        if step_ease < 0.999 {
+                                            ui.multiply_opacity(step_ease);
+                                        }
+                                        match w.step {
+                                            WelcomeStep::Hello => {
+                                                self.welcome_hello(ui, &mut w, &mut request_close)
+                                            }
+                                            WelcomeStep::Who => self.welcome_who(ui, &mut w),
+                                            WelcomeStep::Done => self.welcome_done(ui, &mut w),
+                                        }
+                                    });
+                            });
+                        ui.add_space(20.0);
+                        egui::Frame::new()
+                            .inner_margin(egui::Margin::symmetric(slide_pad, 0))
+                            .show(ui, |ui| {
+                                ui.set_width(width);
+                                ui.horizontal(|ui| {
+                                    if w.step == WelcomeStep::Hello {
+                                        // Skipped on the first run: the recommended answers, as Start
+                                        // with nothing changed would save (and the name and language
+                                        // given here). Run again from Settings, Skip changes nothing.
+                                        if widgets::button(
+                                            ui,
+                                            None,
+                                            t!("welcome.skip"),
+                                            Kind::Ghost,
+                                        )
+                                        .clicked()
+                                        {
+                                            request_close = Some(!w.again);
+                                        }
+                                    } else if widgets::button(
+                                        ui,
+                                        Some(Icon::Back),
+                                        t!("common.back"),
+                                        Kind::Ghost,
+                                    )
+                                    .clicked()
+                                    {
+                                        w.back();
+                                    }
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            let last = w.step == WelcomeStep::Done;
+                                            let label = if last {
+                                                t!("welcome.start")
+                                            } else {
+                                                t!("common.next")
+                                            };
+                                            let r = widgets::button(
+                                                ui,
+                                                Some(if last {
+                                                    Icon::Play
+                                                } else {
+                                                    Icon::ChevronRight
+                                                }),
+                                                label,
+                                                Kind::Primary,
+                                            );
+                                            if w.step != WelcomeStep::Hello {
+                                                first_focus(&r, &mut self.nav.focus_first);
+                                            }
+                                            if r.clicked() {
+                                                if let Some(next) = w.step.next() {
+                                                    w.set_step(next);
+                                                    self.nav.focus_first = true;
+                                                } else {
+                                                    request_close = Some(true);
+                                                }
+                                            }
+                                        },
+                                    );
+                                });
+                            });
                     });
                 });
-                });
+                // The card's own light: a bloom round it and a glow from its top.
+                let r = out.response.rect;
+                ui.painter().set(
+                    shell,
+                    egui::Shape::Vec(vec![
+                        fx::glow_shape(r, 18.0, ACCENT.gamma_multiply(0.16), 46.0),
+                        egui::Shadow {
+                            offset: [0, 18],
+                            blur: 48,
+                            spread: 0,
+                            color: Color32::from_black_alpha(160),
+                        }
+                        .as_shape(r, 18.0)
+                        .into(),
+                    ]),
+                );
+                let p = ui.painter();
+                fx::spotlight(
+                    p,
+                    r,
+                    18.0,
+                    pos2(r.center().x, r.top() + 2.0),
+                    r.width() * 0.6,
+                    ACCENT.gamma_multiply(0.12),
+                );
+                let top_hi = egui::Rect::from_min_size(
+                    r.min + vec2(18.0, 1.0),
+                    vec2((r.width() - 36.0).max(0.0), 1.0),
+                );
+                p.rect_filled(top_hi, 0.5, Color32::from_white_alpha(28));
+                #[cfg(test)]
+                ui.ctx().data_mut(|d| d.insert_temp(tests::card_id(), r));
             });
-            // The card's own light: a bloom round it and a glow from its top.
-            let r = out.response.rect;
-            ui.painter().set(
-                shell,
-                egui::Shape::Vec(vec![
-                    fx::glow_shape(r, 18.0, ACCENT.gamma_multiply(0.16), 46.0),
-                    egui::Shadow { offset: [0, 18], blur: 48, spread: 0, color: Color32::from_black_alpha(160) }.as_shape(r, 18.0).into(),
-                ]),
-            );
-            let p = ui.painter();
-            fx::spotlight(p, r, 18.0, pos2(r.center().x, r.top() + 2.0), r.width() * 0.6, ACCENT.gamma_multiply(0.12));
-            let top_hi = egui::Rect::from_min_size(r.min + vec2(18.0, 1.0), vec2((r.width() - 36.0).max(0.0), 1.0));
-            p.rect_filled(top_hi, 0.5, Color32::from_white_alpha(28));
-            #[cfg(test)]
-            ui.ctx().data_mut(|d| d.insert_temp(tests::card_id(), r));
-        });
         let _ = modal;
         if let Some(apply) = request_close {
             if theme::effects() {
@@ -508,7 +735,14 @@ impl App {
             ui.add_space(8.0);
             ui.vertical(|ui| {
                 ui.set_max_width(ui.available_width().max(0.0));
-                ui.add(egui::Label::new(RichText::new(t!("welcome.title")).font(theme::strong(26.0)).color(TEXT)).wrap());
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(t!("welcome.title"))
+                            .font(theme::strong(26.0))
+                            .color(TEXT),
+                    )
+                    .wrap(),
+                );
                 ui.add_space(-6.0);
                 ui.add(egui::Label::new(RichText::new(t!("welcome.sub")).color(TEXT2)).wrap());
             });
@@ -516,39 +750,118 @@ impl App {
         ui.add_space(18.0);
         ui.add(egui::Label::new(RichText::new(t!("welcome.intro")).color(TEXT2)).wrap());
         ui.add_space(16.0);
-        ui.add(egui::Label::new(RichText::new(t!("settings.language")).font(theme::strong(14.0)).color(TEXT)).wrap());
+        ui.add(
+            egui::Label::new(
+                RichText::new(t!("settings.language"))
+                    .font(theme::strong(14.0))
+                    .color(TEXT),
+            )
+            .wrap(),
+        );
         let mut labels = vec![t!("settings.language_auto").to_string()];
         labels.extend(crate::i18n::LANGS.iter().map(|l| l.1.to_string()));
-        let mut i = crate::i18n::LANGS.iter().position(|l| l.0 == w.language).map_or(0, |i| i + 1);
+        let mut i = crate::i18n::LANGS
+            .iter()
+            .position(|l| l.0 == w.language)
+            .map_or(0, |i| i + 1);
         let r = widgets::stepper(ui, "welcome-lang", &labels, &mut i, ui.available_width());
         first_focus(&r, &mut self.nav.focus_first);
         if r.changed() {
-            w.language = if i == 0 { String::new() } else { crate::i18n::LANGS[i - 1].0.to_string() };
+            w.language = if i == 0 {
+                String::new()
+            } else {
+                crate::i18n::LANGS[i - 1].0.to_string()
+            };
             // Shown in the new language straight away (saved only on Start).
             crate::i18n::set(&w.language);
             theme::install_fonts(ui.ctx());
         }
         ui.add_space(12.0);
-        ui.add(egui::Label::new(RichText::new(t!("together.name")).font(theme::strong(14.0)).color(TEXT)).wrap());
-        widgets::text_field(ui, &mut w.name, &crate::platform::user_name(), (ui.available_width() - 24.0).max(80.0), 32);
-        ui.add(egui::Label::new(RichText::new(t!("welcome.name_sub")).size(12.5).color(TEXT3)).wrap());
+        ui.add(
+            egui::Label::new(
+                RichText::new(t!("together.name"))
+                    .font(theme::strong(14.0))
+                    .color(TEXT),
+            )
+            .wrap(),
+        );
+        widgets::text_field(
+            ui,
+            &mut w.name,
+            &crate::platform::user_name(),
+            (ui.available_width() - 24.0).max(80.0),
+            32,
+        );
+        ui.add(
+            egui::Label::new(
+                RichText::new(t!("welcome.name_sub"))
+                    .size(12.5)
+                    .color(TEXT3),
+            )
+            .wrap(),
+        );
     }
 
     fn welcome_who(&mut self, ui: &mut egui::Ui, w: &mut Welcome) {
-        ui.add(egui::Label::new(RichText::new(t!("welcome.who")).font(theme::strong(24.0)).color(TEXT)).wrap());
+        ui.add(
+            egui::Label::new(
+                RichText::new(t!("welcome.who"))
+                    .font(theme::strong(24.0))
+                    .color(TEXT),
+            )
+            .wrap(),
+        );
         ui.add(egui::Label::new(RichText::new(t!("welcome.who_sub")).color(TEXT2)).wrap());
         ui.add_space(14.0);
-        if choice(ui, Icon::Gamepad, WARN, t!("welcome.split_title"), t!("welcome.split"), w.split, None).clicked() {
+        if choice(
+            ui,
+            Icon::Gamepad,
+            WARN,
+            t!("welcome.split_title"),
+            t!("welcome.split"),
+            w.split,
+            None,
+        )
+        .clicked()
+        {
             w.split = !w.split;
         }
         ui.add_space(8.0);
-        choice(ui, Icon::Home, GOOD, t!("welcome.home_title"), t!("welcome.home"), true, Some(t!("together.home_sub")));
+        choice(
+            ui,
+            Icon::Home,
+            GOOD,
+            t!("welcome.home_title"),
+            t!("welcome.home"),
+            true,
+            Some(t!("together.home_sub")),
+        );
         ui.add_space(8.0);
-        if choice(ui, Icon::People, ACCENT, t!("together.room"), t!("welcome.friends"), w.friends, None).clicked() {
+        if choice(
+            ui,
+            Icon::People,
+            ACCENT,
+            t!("together.room"),
+            t!("welcome.friends"),
+            w.friends,
+            None,
+        )
+        .clicked()
+        {
             w.friends = !w.friends;
         }
         ui.add_space(8.0);
-        if choice(ui, Icon::Globe, VIOLET, t!("together.public"), t!("welcome.public_short"), w.public, None).clicked() {
+        if choice(
+            ui,
+            Icon::Globe,
+            VIOLET,
+            t!("together.public"),
+            t!("welcome.public_short"),
+            w.public,
+            None,
+        )
+        .clicked()
+        {
             w.public = !w.public;
         }
         // What strangers learn, once they're chosen.
@@ -563,28 +876,60 @@ impl App {
                 "" => crate::platform::user_name(),
                 n => n.to_string(),
             };
-            widgets::setting(ui, &t!("game.player_name", n = 2), t!("welcome.player2_sub"), |ui| {
-                widgets::text_field(ui, &mut w.player2, &format!("{main} (2)"), (ui.available_width() - 24.0).clamp(60.0, 200.0), 32);
-            });
+            widgets::setting(
+                ui,
+                &t!("game.player_name", n = 2),
+                t!("welcome.player2_sub"),
+                |ui| {
+                    widgets::text_field(
+                        ui,
+                        &mut w.player2,
+                        &format!("{main} (2)"),
+                        (ui.available_width() - 24.0).clamp(60.0, 200.0),
+                        32,
+                    );
+                },
+            );
         }
         if !w.split_only() {
             widgets::setting(ui, t!("together.voice"), t!("welcome.voice_sub"), |ui| {
                 widgets::switch(ui, &mut w.voice);
             });
             if w.public {
-                widgets::setting(ui, t!("together.public_voice"), t!("welcome.public_voice_sub"), |ui| {
-                    widgets::switch(ui, &mut w.public_voice);
-                });
+                widgets::setting(
+                    ui,
+                    t!("together.public_voice"),
+                    t!("welcome.public_voice_sub"),
+                    |ui| {
+                        widgets::switch(ui, &mut w.public_voice);
+                    },
+                );
             }
-            widgets::setting(ui, t!("together.auto_accept"), if w.public { t!("welcome.auto_accept_public") } else { t!("welcome.auto_accept_home") }, |ui| {
-                widgets::switch(ui, &mut w.auto_accept);
-            });
+            widgets::setting(
+                ui,
+                t!("together.auto_accept"),
+                if w.public {
+                    t!("welcome.auto_accept_public")
+                } else {
+                    t!("welcome.auto_accept_home")
+                },
+                |ui| {
+                    widgets::switch(ui, &mut w.auto_accept);
+                },
+            );
         }
     }
 
     /// What was chosen, as what to do next: no list of what's off.
     fn welcome_done(&mut self, ui: &mut egui::Ui, w: &mut Welcome) {
-        ui.add(egui::Label::new(RichText::new(t!("welcome.done")).font(theme::strong(24.0)).color(TEXT)).wrap());
+        ui.add(
+            egui::Label::new(
+                RichText::new(t!("welcome.done"))
+                    .font(theme::strong(24.0))
+                    .color(TEXT),
+            )
+            .wrap(),
+        );
         ui.add(egui::Label::new(RichText::new(t!("welcome.done_sub")).color(TEXT2)).wrap());
         ui.add_space(14.0);
         if w.split {
@@ -595,12 +940,23 @@ impl App {
         ui.add_space(4.0);
         if w.friends {
             let code = w.room_code(&self.settings.prefs);
-            let room = RoomCode::parse(&code).map(|c| t!("together.room_name", room = c.fingerprint())).unwrap_or_default();
+            let room = RoomCode::parse(&code)
+                .map(|c| t!("together.room_name", room = c.fingerprint()))
+                .unwrap_or_default();
             widgets::card_with(ui, Some(ACCENT), |ui| {
                 ui.set_width(ui.available_width());
                 if let Some(join) = &mut w.join {
-                    ui.add(egui::Label::new(RichText::new(t!("together.join_prompt")).color(TEXT2)).wrap());
-                    let r = widgets::text_field(ui, &mut join.code, "PP1-XXXX-XXXX-…", (ui.available_width() - 24.0).max(80.0), 64);
+                    ui.add(
+                        egui::Label::new(RichText::new(t!("together.join_prompt")).color(TEXT2))
+                            .wrap(),
+                    );
+                    let r = widgets::text_field(
+                        ui,
+                        &mut join.code,
+                        "PP1-XXXX-XXXX-…",
+                        (ui.available_width() - 24.0).max(80.0),
+                        64,
+                    );
                     if std::mem::take(&mut join.focus) {
                         r.request_focus();
                     }
@@ -610,7 +966,12 @@ impl App {
                     }
                     let mut finish = None;
                     if r.lost_focus() {
-                        let (enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
+                        let (enter, esc) = ui.input(|i| {
+                            (
+                                i.key_pressed(egui::Key::Enter),
+                                i.key_pressed(egui::Key::Escape),
+                            )
+                        });
                         if enter && valid {
                             finish = Some(Some(join.code.trim().to_string()));
                         } else if esc {
@@ -618,11 +979,30 @@ impl App {
                         }
                     }
                     ui.horizontal_wrapped(|ui| {
-                        if ui.add_enabled_ui(valid, |ui| widgets::button(ui, Some(Icon::Check), t!("together.join_go"), Kind::Primary)).inner.clicked() {
+                        if ui
+                            .add_enabled_ui(valid, |ui| {
+                                widgets::button(
+                                    ui,
+                                    Some(Icon::Check),
+                                    t!("together.join_go"),
+                                    Kind::Primary,
+                                )
+                            })
+                            .inner
+                            .clicked()
+                        {
                             finish = Some(Some(join.code.trim().to_string()));
                         }
-                        if widgets::button(ui, Some(Icon::Paste), t!("together.paste"), Kind::Secondary).clicked() {
-                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                        if widgets::button(
+                            ui,
+                            Some(Icon::Paste),
+                            t!("together.paste"),
+                            Kind::Secondary,
+                        )
+                        .clicked()
+                        {
+                            ui.ctx()
+                                .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
                             r.request_focus();
                         }
                         if widgets::button(ui, None, t!("common.cancel"), Kind::Ghost).clicked() {
@@ -637,22 +1017,56 @@ impl App {
                         w.join = None;
                     }
                 } else {
-                    ui.add(egui::Label::new(RichText::new(room).font(theme::strong(16.0)).color(TEXT)).wrap());
+                    ui.add(
+                        egui::Label::new(RichText::new(room).font(theme::strong(16.0)).color(TEXT))
+                            .wrap(),
+                    );
                     ui.add_space(2.0);
-                    if super::together::room_code_box(ui, "welcome-room-code", &super::together::masked(&code), 13.0).clicked() {
+                    if super::together::room_code_box(
+                        ui,
+                        "welcome-room-code",
+                        &super::together::masked(&code),
+                        13.0,
+                    )
+                    .clicked()
+                    {
                         ui.ctx().copy_text(code.clone());
                         self.say(t!("together.copied"), true);
                     }
                     ui.add_space(6.0);
                     ui.horizontal_wrapped(|ui| {
-                        if widgets::button(ui, Some(Icon::Copy), t!("together.copy_code"), Kind::Secondary).clicked() {
+                        if widgets::button(
+                            ui,
+                            Some(Icon::Copy),
+                            t!("together.copy_code"),
+                            Kind::Secondary,
+                        )
+                        .clicked()
+                        {
                             ui.ctx().copy_text(code.clone());
                             self.say(t!("together.copied"), true);
                         }
-                        if widgets::button(ui, Some(Icon::Link), t!("together.join"), Kind::Secondary).clicked() {
-                            w.join = Some(JoinPrompt { code: String::new(), focus: true });
+                        if widgets::button(
+                            ui,
+                            Some(Icon::Link),
+                            t!("together.join"),
+                            Kind::Secondary,
+                        )
+                        .clicked()
+                        {
+                            w.join = Some(JoinPrompt {
+                                code: String::new(),
+                                focus: true,
+                            });
                         }
-                        ui.add(egui::Label::new(RichText::new(t!("welcome.room_send")).size(12.5).color(TEXT3)).wrap());
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(t!("welcome.room_send"))
+                                    .size(12.5)
+                                    .color(TEXT3),
+                            )
+                            .wrap(),
+                        );
                     });
                 }
             });
@@ -670,8 +1084,8 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::store::Settings;
+    use super::*;
 
     /// Where the setup's card was last drawn (kept only in tests).
     pub(super) fn card_id() -> egui::Id {
@@ -701,15 +1115,25 @@ mod tests {
             for _ in 0..3 {
                 t += 0.4;
                 let input = egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(width, height))),
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        vec2(width, height),
+                    )),
                     time: Some(t),
                     ..Default::default()
                 };
-                ctx.run_ui(input, |ui| eframe::App::ui(&mut app, ui, &mut frame)).textures_delta.clear();
+                ctx.run_ui(input, |ui| eframe::App::ui(&mut app, ui, &mut frame))
+                    .textures_delta
+                    .clear();
             }
-            let card: egui::Rect = ctx.data(|d| d.get_temp(card_id())).expect("the setup wasn't drawn");
+            let card: egui::Rect = ctx
+                .data(|d| d.get_temp(card_id()))
+                .expect("the setup wasn't drawn");
             assert!(
-                card.left() >= 0.0 && card.right() <= width && card.top() >= 0.0 && card.bottom() <= height,
+                card.left() >= 0.0
+                    && card.right() <= width
+                    && card.top() >= 0.0
+                    && card.bottom() <= height,
                 "step {step:?}: the card is {card:?} in a {width}x{height} window"
             );
         }
@@ -736,15 +1160,25 @@ mod tests {
                 for _ in 0..3 {
                     t += 0.4;
                     let input = egui::RawInput {
-                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(width, height))),
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            vec2(width, height),
+                        )),
                         time: Some(t),
                         ..Default::default()
                     };
-                    ctx.run_ui(input, |ui| eframe::App::ui(&mut app, ui, &mut frame)).textures_delta.clear();
+                    ctx.run_ui(input, |ui| eframe::App::ui(&mut app, ui, &mut frame))
+                        .textures_delta
+                        .clear();
                 }
-                let card: egui::Rect = ctx.data(|d| d.get_temp(card_id())).expect("the setup wasn't drawn");
+                let card: egui::Rect = ctx
+                    .data(|d| d.get_temp(card_id()))
+                    .expect("the setup wasn't drawn");
                 assert!(
-                    card.left() >= 0.0 && card.right() <= width && card.top() >= 0.0 && card.bottom() <= height,
+                    card.left() >= 0.0
+                        && card.right() <= width
+                        && card.top() >= 0.0
+                        && card.bottom() <= height,
                     "step {step:?} at {width}x{height}: the card {card:?} clipped outside the viewport"
                 );
             }
@@ -775,11 +1209,23 @@ mod tests {
         let friend = RoomCode::generate().to_string();
         w.new_room = friend.clone();
         w.joined = true;
-        assert_eq!(w.room_code(&p), friend, "a joined code is shown before Start");
-        assert_eq!(w.apply(&mut p).as_deref(), Some(code.as_str()), "joining a friend's room hands back the replaced room");
+        assert_eq!(
+            w.room_code(&p),
+            friend,
+            "a joined code is shown before Start"
+        );
+        assert_eq!(
+            w.apply(&mut p).as_deref(),
+            Some(code.as_str()),
+            "joining a friend's room hands back the replaced room"
+        );
         assert_eq!(p.room, friend);
         w.friends = false;
-        assert_eq!(w.apply(&mut p).as_deref(), Some(friend.as_str()), "the room cleared is handed back");
+        assert_eq!(
+            w.apply(&mut p).as_deref(),
+            Some(friend.as_str()),
+            "the room cleared is handed back"
+        );
         assert!(p.room.is_empty());
         assert_eq!(w.apply(&mut p), None);
         // Split screen: Player 2's name; left out, the name stays as it was.
@@ -791,21 +1237,39 @@ mod tests {
         assert!(!w.split_only());
         w.apply(&mut p);
         assert_eq!(p.other_name, "Alex");
-        assert!(Welcome::again(&p).split, "a Player 2 name means split screen was chosen");
+        assert!(
+            Welcome::again(&p).split,
+            "a Player 2 name means split screen was chosen"
+        );
     }
 
     /// Run again from Settings, Start with every answer as it was changes no setting;
     /// only internet play newly chosen turns a paused internet back on.
     #[test]
     fn running_the_setup_again_keeps_the_settings() {
-        let mut p = Prefs { auto_accept: false, public: true, public_voice: true, internet: false, voice: true, ..Prefs::default() };
+        let mut p = Prefs {
+            auto_accept: false,
+            public: true,
+            public_voice: true,
+            internet: false,
+            voice: true,
+            ..Prefs::default()
+        };
         p.room = RoomCode::generate().to_string();
         let before = serde_json::to_value(&p).unwrap();
         let w = Welcome::again(&p);
         assert_eq!(w.apply(&mut p), None);
-        assert_eq!(serde_json::to_value(&p).unwrap(), before, "Start changed settings");
+        assert_eq!(
+            serde_json::to_value(&p).unwrap(),
+            before,
+            "Start changed settings"
+        );
         // At home only, auto-accept off: still off.
-        let mut p = Prefs { auto_accept: false, internet: false, ..Prefs::default() };
+        let mut p = Prefs {
+            auto_accept: false,
+            internet: false,
+            ..Prefs::default()
+        };
         let mut w = Welcome::again(&p);
         assert!(!w.auto_accept);
         w.apply(&mut p);
@@ -815,7 +1279,11 @@ mod tests {
         w.apply(&mut p);
         assert!(RoomCode::parse(&p.room).is_some() && p.internet);
         // The first run still recommends: auto-accept at home, and the internet on.
-        let mut p = Prefs { auto_accept: false, internet: false, ..Prefs::default() };
+        let mut p = Prefs {
+            auto_accept: false,
+            internet: false,
+            ..Prefs::default()
+        };
         Welcome::new(&p).apply(&mut p);
         assert!(p.auto_accept && p.internet);
     }

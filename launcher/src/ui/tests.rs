@@ -4,7 +4,14 @@ use crate::host::raster::{Canvas, Textures};
 
 fn game(name: &str, source: Source) -> Game {
     let exe = PathBuf::from(format!(r"C:\Games\{name}\{}.exe", name.replace(' ', "")));
-    Game { name: name.into(), dir: exe.parent().unwrap().to_path_buf(), exe, source, cover: None, art: None }
+    Game {
+        name: name.into(),
+        dir: exe.parent().unwrap().to_path_buf(),
+        exe,
+        source,
+        cover: None,
+        art: None,
+    }
 }
 
 #[test]
@@ -15,14 +22,35 @@ fn the_window_remembers_its_place_and_keeps_it_through_maximize_and_minimize() {
     info.inner_rect = Some(Rect::from_min_size(pos2(108.0, 81.0), vec2(1392.0, 861.0)));
     info.maximized = Some(false);
     let placed = window_place(None, &info).unwrap();
-    assert_eq!(placed, store::WindowPlace { x: 100.0, y: 50.0, w: 1392.0, h: 861.0, maximized: false, dpi: None });
+    assert_eq!(
+        placed,
+        store::WindowPlace {
+            x: 100.0,
+            y: 50.0,
+            w: 1392.0,
+            h: 861.0,
+            maximized: false,
+            dpi: None
+        }
+    );
 
     info.maximized = Some(true);
     info.outer_rect = Some(Rect::from_min_size(pos2(-8.0, -8.0), vec2(2768.0, 1120.0)));
-    assert_eq!(window_place(Some(placed), &info), Some(store::WindowPlace { maximized: true, ..placed }), "the size to go back to stays");
+    assert_eq!(
+        window_place(Some(placed), &info),
+        Some(store::WindowPlace {
+            maximized: true,
+            ..placed
+        }),
+        "the size to go back to stays"
+    );
 
     info.minimized = Some(true);
-    assert_eq!(window_place(Some(placed), &info), None, "a minimized window's place says nothing");
+    assert_eq!(
+        window_place(Some(placed), &info),
+        None,
+        "a minimized window's place says nothing"
+    );
 
     // Fullscreen (e.g. SteamOS Gaming Mode / couch fullscreen) never overwrites a saved desktop place.
     info.minimized = Some(false);
@@ -30,8 +58,16 @@ fn the_window_remembers_its_place_and_keeps_it_through_maximize_and_minimize() {
     info.fullscreen = Some(true);
     info.outer_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0)));
     info.inner_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0)));
-    assert_eq!(window_place(Some(placed), &info), None, "a fullscreen window's place says nothing");
-    assert_eq!(window_place(None, &info), None, "first-run fullscreen does not record a desktop place");
+    assert_eq!(
+        window_place(Some(placed), &info),
+        None,
+        "a fullscreen window's place says nothing"
+    );
+    assert_eq!(
+        window_place(None, &info),
+        None,
+        "first-run fullscreen does not record a desktop place"
+    );
     info.fullscreen = Some(false);
 
     // First run maximized (no prior saved place): remembers the default restore size.
@@ -40,7 +76,14 @@ fn the_window_remembers_its_place_and_keeps_it_through_maximize_and_minimize() {
     info.outer_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0)));
     assert_eq!(
         window_place(None, &info),
-        Some(store::WindowPlace { x: 0.0, y: 0.0, w: DEFAULT_WINDOW_SIZE[0], h: DEFAULT_WINDOW_SIZE[1], maximized: true, dpi: None }),
+        Some(store::WindowPlace {
+            x: 0.0,
+            y: 0.0,
+            w: DEFAULT_WINDOW_SIZE[0],
+            h: DEFAULT_WINDOW_SIZE[1],
+            maximized: true,
+            dpi: None
+        }),
         "first-run maximize keeps a sensible restore size"
     );
 
@@ -51,18 +94,49 @@ fn the_window_remembers_its_place_and_keeps_it_through_maximize_and_minimize() {
     info.inner_rect = Some(Rect::from_min_size(pos2(1920.0, 24.0), vec2(640.0, 376.0)));
     assert_eq!(
         window_place(None, &info),
-        Some(store::WindowPlace { x: 1920.0, y: 0.0, w: 640.0, h: 376.0, maximized: false, dpi: Some(192) }),
+        Some(store::WindowPlace {
+            x: 1920.0,
+            y: 0.0,
+            w: 640.0,
+            h: 376.0,
+            maximized: false,
+            dpi: Some(192)
+        }),
         "native_pixels_per_point is persisted as DPI"
     );
 }
 
 #[test]
 fn remember_window_clears_settling_on_fullscreen_and_skips_couch_mode() {
-    let saved = store::WindowPlace { x: 120.0, y: 60.0, w: 1120.0, h: 680.0, maximized: false, dpi: Some(96) };
-    let couch_rect = store::WindowPlace { x: 0.0, y: 0.0, w: 1280.0, h: 800.0, maximized: false, dpi: None };
-    let settled_at = Instant::now().checked_sub(Duration::from_secs(2)).unwrap_or_else(Instant::now);
+    let saved = store::WindowPlace {
+        x: 120.0,
+        y: 60.0,
+        w: 1120.0,
+        h: 680.0,
+        maximized: false,
+        dpi: Some(96),
+    };
+    let couch_rect = store::WindowPlace {
+        x: 0.0,
+        y: 0.0,
+        w: 1280.0,
+        h: 800.0,
+        maximized: false,
+        dpi: None,
+    };
+    let settled_at = Instant::now()
+        .checked_sub(Duration::from_secs(2))
+        .unwrap_or_else(Instant::now);
     let ctx = egui::Context::default();
-    let mut app = App::with(ctx.clone(), Settings { onboarded: true, window: Some(saved), ..Settings::default() }, false);
+    let mut app = App::with(
+        ctx.clone(),
+        Settings {
+            onboarded: true,
+            window: Some(saved),
+            ..Settings::default()
+        },
+        false,
+    );
 
     // Entering fullscreen clears any pending debounce and leaves the saved Desktop Mode place intact.
     app.window_settling = Some((couch_rect, settled_at));
@@ -94,7 +168,10 @@ fn remember_window_clears_settling_on_fullscreen_and_skips_couch_mode() {
 #[test]
 fn first_run_viewport_starts_maximized_and_preserves_saved_place() {
     // First run (no saved WindowPlace): maximized with a sensible 1080x700 restore size.
-    let (vp, centered) = configure_viewport(egui::ViewportBuilder::default(), false, None, |_, _, _| true);
+    let (vp, centered) =
+        configure_viewport(egui::ViewportBuilder::default(), false, None, |_, _, _| {
+            true
+        });
     assert_eq!(vp.maximized, Some(true));
     assert_eq!(vp.inner_size, Some(vec2(1080.0, 700.0)));
     assert_eq!(vp.min_inner_size, Some(vec2(900.0, 560.0)));
@@ -109,12 +186,24 @@ fn first_run_viewport_starts_maximized_and_preserves_saved_place() {
     assert_ne!(vp.maximized, Some(true));
 
     // Saved non-maximized window on screen: restores exact place, forwards saved DPI, and stays unmaximized.
-    let saved = store::WindowPlace { x: 120.0, y: 60.0, w: 1120.0, h: 680.0, maximized: false, dpi: Some(192) };
+    let saved = store::WindowPlace {
+        x: 120.0,
+        y: 60.0,
+        w: 1120.0,
+        h: 680.0,
+        maximized: false,
+        dpi: Some(192),
+    };
     let mut seen_dpi = None;
-    let (vp, centered) = configure_viewport(egui::ViewportBuilder::default(), false, Some(saved), |_, _, dpi| {
-        seen_dpi = dpi;
-        true
-    });
+    let (vp, centered) = configure_viewport(
+        egui::ViewportBuilder::default(),
+        false,
+        Some(saved),
+        |_, _, dpi| {
+            seen_dpi = dpi;
+            true
+        },
+    );
     assert_eq!(seen_dpi, Some(192));
     assert_eq!(vp.maximized, Some(false));
     assert_eq!(vp.inner_size, Some(vec2(1120.0, 680.0)));
@@ -122,8 +211,20 @@ fn first_run_viewport_starts_maximized_and_preserves_saved_place() {
     assert!(!centered);
 
     // Saved off-screen window: re-centred while preserving saved maximized state and clamped size.
-    let saved_tiny = store::WindowPlace { x: 9999.0, y: 9999.0, w: 500.0, h: 400.0, maximized: true, dpi: None };
-    let (vp, centered) = configure_viewport(egui::ViewportBuilder::default(), false, Some(saved_tiny), |_, _, _| false);
+    let saved_tiny = store::WindowPlace {
+        x: 9999.0,
+        y: 9999.0,
+        w: 500.0,
+        h: 400.0,
+        maximized: true,
+        dpi: None,
+    };
+    let (vp, centered) = configure_viewport(
+        egui::ViewportBuilder::default(),
+        false,
+        Some(saved_tiny),
+        |_, _, _| false,
+    );
     assert_eq!(vp.maximized, Some(true));
     assert_eq!(vp.inner_size, Some(vec2(900.0, 560.0)));
     assert_eq!(vp.position, None);
@@ -132,12 +233,25 @@ fn first_run_viewport_starts_maximized_and_preserves_saved_place() {
 
 #[test]
 fn a_reason_line_is_said_in_words_and_anything_else_is_shown_as_it_is() {
-    let said = why_text("peerparty: C:\\x.exe: The system cannot find the file specified. (os error 2)\npeerparty-why: missing\tC:\\x.exe\n");
-    assert_eq!(said.as_deref(), Some(t!("why.missing", path = "C:\\x.exe").as_str()));
-    let said = why_text("peerparty: game exited after 0.2 s with exit code 1 (0x00000001)\npeerparty-why: exit\t0x00000001\n");
-    assert_eq!(said.as_deref(), Some(t!("why.exit", code = "0x00000001").as_str()));
+    let said = why_text(
+        "peerparty: C:\\x.exe: The system cannot find the file specified. (os error 2)\npeerparty-why: missing\tC:\\x.exe\n",
+    );
+    assert_eq!(
+        said.as_deref(),
+        Some(t!("why.missing", path = "C:\\x.exe").as_str())
+    );
+    let said = why_text(
+        "peerparty: game exited after 0.2 s with exit code 1 (0x00000001)\npeerparty-why: exit\t0x00000001\n",
+    );
+    assert_eq!(
+        said.as_deref(),
+        Some(t!("why.exit", code = "0x00000001").as_str())
+    );
     // A reason this window doesn't know: the English line.
-    assert_eq!(why_text("peerparty: something new\npeerparty-why: later\t\n").as_deref(), Some("something new"));
+    assert_eq!(
+        why_text("peerparty: something new\npeerparty-why: later\t\n").as_deref(),
+        Some("something new")
+    );
     assert_eq!(why_text("\n"), None);
 }
 
@@ -148,21 +262,49 @@ fn a_reason_line_is_said_in_words_and_anything_else_is_shown_as_it_is() {
 fn options_follow_a_better_pick() {
     let found = PathBuf::from(r"C:\Games\Mallet Keep II\MK2.exe");
     let games = vec![
-        Game { name: "Mallet Keep II".into(), dir: found.parent().unwrap().to_path_buf(), exe: found.clone(), source: Source::Folder, cover: None, art: None },
+        Game {
+            name: "Mallet Keep II".into(),
+            dir: found.parent().unwrap().to_path_buf(),
+            exe: found.clone(),
+            source: Source::Folder,
+            cover: None,
+            art: None,
+        },
         scan::loose(Path::new(r"C:\Loose\Thing.exe"), Source::Added),
     ];
     let old = store::key_of(Path::new(r"C:\Games\Mallet Keep II\EDITOR.exe"));
     let loose_tool = store::key_of(Path::new(r"C:\Loose\sub\Tool.exe"));
     let mut s = Settings::default();
-    s.games.insert(old.clone(), GameOptions { players: 2, exe: Some(found.clone()), ..GameOptions::default() });
-    s.games.insert(loose_tool.clone(), GameOptions { players: 3, ..GameOptions::default() });
+    s.games.insert(
+        old.clone(),
+        GameOptions {
+            players: 2,
+            exe: Some(found.clone()),
+            ..GameOptions::default()
+        },
+    );
+    s.games.insert(
+        loose_tool.clone(),
+        GameOptions {
+            players: 3,
+            ..GameOptions::default()
+        },
+    );
     s.hidden.push(old.clone());
     assert_eq!(owner(&games, &old), Some(store::key_of(&found)));
-    assert_eq!(owner(&games, &store::key_of(&found)), None, "a game's own program is its own");
+    assert_eq!(
+        owner(&games, &store::key_of(&found)),
+        None,
+        "a game's own program is its own"
+    );
     assert_eq!(owner(&games, &loose_tool), None);
     assert!(rekey_moved(&mut s, &games));
     let o = &s.games[&store::key_of(&found)];
-    assert_eq!((o.players, o.exe.clone()), (2, None), "the pick by hand is now the one found");
+    assert_eq!(
+        (o.players, o.exe.clone()),
+        (2, None),
+        "the pick by hand is now the one found"
+    );
     assert!(!s.games.contains_key(&old));
     assert_eq!(s.games[&loose_tool].players, 3);
     assert_eq!(s.hidden, [store::key_of(&found)]);
@@ -194,11 +336,30 @@ fn sample() -> Vec<Game> {
 #[test]
 fn a_search_looks_through_all() {
     let ctx = egui::Context::default();
-    let mut app = App::with(ctx, Settings { onboarded: true, ..Settings::default() }, false);
+    let mut app = App::with(
+        ctx,
+        Settings {
+            onboarded: true,
+            ..Settings::default()
+        },
+        false,
+    );
     app.lib.scanned = sample();
     app.rebuild();
-    let names = |a: &App| a.visible().into_iter().map(|i| a.lib.entries[i].name.clone()).collect::<Vec<_>>();
-    let tide = store::key_of(&app.lib.entries.iter().find(|g| g.name == "Tidewatch").unwrap().exe);
+    let names = |a: &App| {
+        a.visible()
+            .into_iter()
+            .map(|i| a.lib.entries[i].name.clone())
+            .collect::<Vec<_>>()
+    };
+    let tide = store::key_of(
+        &app.lib
+            .entries
+            .iter()
+            .find(|g| g.name == "Tidewatch")
+            .unwrap()
+            .exe,
+    );
     app.lib.recent = HashMap::from([(tide.clone(), 1)]);
     app.lib.category = Category::Recent;
     assert_eq!(names(&app), ["Tidewatch"]);
@@ -225,7 +386,10 @@ fn a_search_looks_through_all() {
 fn bat_args_are_quoted_for_cmd_and_the_c_runtime() {
     assert_eq!(bat_arg("-windowed"), "-windowed");
     assert_eq!(bat_arg(""), r#""""#);
-    assert_eq!(bat_arg(r"C:\Games\Rock & Stone\x.exe"), r#""C:\Games\Rock & Stone\x.exe""#);
+    assert_eq!(
+        bat_arg(r"C:\Games\Rock & Stone\x.exe"),
+        r#""C:\Games\Rock & Stone\x.exe""#
+    );
     // A backslash before the closing quote is doubled; one not before a quote isn't.
     assert_eq!(bat_arg(r"-dir=C:\My Saves\"), r#""-dir=C:\My Saves\\""#);
     assert_eq!(bat_arg(r"C:\Saves\"), r"C:\Saves\");
@@ -249,11 +413,14 @@ static ARGV_ECHO: extern "C" fn() = argv_echo;
 
 #[cfg(windows)]
 extern "C" fn argv_echo() {
-    let Some(dir) = std::env::var_os("PEERPARTY_TEST_ARGV") else { return };
+    let Some(dir) = std::env::var_os("PEERPARTY_TEST_ARGV") else {
+        return;
+    };
     let args: Vec<String> = std::env::args().skip(1).collect();
     let path = Path::new(&dir).join(format!("{}.json", std::process::id()));
     let tmp = path.with_extension("tmp");
-    let _ = std::fs::write(&tmp, serde_json::to_string(&args).unwrap_or_default()).and_then(|_| std::fs::rename(&tmp, &path));
+    let _ = std::fs::write(&tmp, serde_json::to_string(&args).unwrap_or_default())
+        .and_then(|_| std::fs::rename(&tmp, &path));
     std::process::exit(0);
 }
 
@@ -269,24 +436,69 @@ fn a_bat_passes_its_arguments_intact() {
     std::fs::create_dir_all(&dir).unwrap();
     let marker = dir.join("ran.txt");
     let inject = format!("echo x>{}", marker.display());
-    assert!(!marker.display().to_string().contains(' '), "the test folder has a space in it: {}", marker.display());
+    assert!(
+        !marker.display().to_string().contains(' '),
+        "the test folder has a space in it: {}",
+        marker.display()
+    );
     let exe = std::env::current_exe().unwrap();
     let cases: Vec<Vec<String>> = vec![
         vec![r"C:\Games\Lantern Keep\LanternKeep.exe".into()],
         vec![r"C:\Games\Rock & Stone\x.exe".into(), "-windowed".into()],
-        vec![r"C:\Games\x.exe".into(), r"-savedir=C:\My Saves\".into(), "-next".into()],
-        vec![r"C:\Games\x.exe".into(), r"C:\Saves\".into(), r"\\server\share\".into()],
+        vec![
+            r"C:\Games\x.exe".into(),
+            r"-savedir=C:\My Saves\".into(),
+            "-next".into(),
+        ],
+        vec![
+            r"C:\Games\x.exe".into(),
+            r"C:\Saves\".into(),
+            r"\\server\share\".into(),
+        ],
         vec![r"C:\Games\x.exe".into(), format!(r#"a"&{inject}&"b"#)],
-        vec![r"C:\Games\x.exe".into(), format!(r#"-name="a" & {inject} & rem ""#)],
-        vec![r"C:\Games\x.exe".into(), r#"say \"hi\" \\"#.into(), r#"end\""#.into(), "\"".into()],
-        vec![r"C:\Games\x.exe".into(), "%USERNAME%".into(), "100%".into(), "%".into(), "".into()],
-        vec![r"C:\Games\x.exe".into(), "^caret^".into(), "(paren)".into(), "<in>|out".into(), "!bang!".into(), "a,b;c=d".into()],
-        vec![r"C:\Games\Nachtmarkt Größe\名前.exe".into(), "tab\there".into()],
+        vec![
+            r"C:\Games\x.exe".into(),
+            format!(r#"-name="a" & {inject} & rem ""#),
+        ],
+        vec![
+            r"C:\Games\x.exe".into(),
+            r#"say \"hi\" \\"#.into(),
+            r#"end\""#.into(),
+            "\"".into(),
+        ],
+        vec![
+            r"C:\Games\x.exe".into(),
+            "%USERNAME%".into(),
+            "100%".into(),
+            "%".into(),
+            "".into(),
+        ],
+        vec![
+            r"C:\Games\x.exe".into(),
+            "^caret^".into(),
+            "(paren)".into(),
+            "<in>|out".into(),
+            "!bang!".into(),
+            "a,b;c=d".into(),
+        ],
+        vec![
+            r"C:\Games\Nachtmarkt Größe\名前.exe".into(),
+            "tab\there".into(),
+        ],
     ];
     let bat = dir.join("start.bat");
     for (i, args) in cases.iter().enumerate() {
         for second in [None, Some(0)] {
-            std::fs::write(&bat, bat_file(&format!("Rock & {inject} ^ 100%"), &bat_text(&exe.display().to_string()), args, second)).unwrap();
+            std::fs::write(
+                &bat,
+                bat_file(
+                    &format!("Rock & {inject} ^ 100%"),
+                    &bat_text(&exe.display().to_string()),
+                    args,
+                    second,
+                ),
+            )
+            .unwrap();
             // Copies made with `start` run on their own: wait for both.
             let want = if second.is_some() { 2 } else { 1 };
             // Windows now and then fails to start a process while the other tests
@@ -310,21 +522,34 @@ fn a_bat_passes_its_arguments_intact() {
                     .unwrap();
                 let until = Instant::now() + Duration::from_secs(10);
                 let got = loop {
-                    let got: Vec<PathBuf> = std::fs::read_dir(&out).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json")).collect();
+                    let got: Vec<PathBuf> = std::fs::read_dir(&out)
+                        .unwrap()
+                        .flatten()
+                        .map(|e| e.path())
+                        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+                        .collect();
                     if got.len() >= want || Instant::now() > until {
                         break got;
                     }
                     std::thread::sleep(Duration::from_millis(50));
                 };
                 for p in &got {
-                    let seen: Vec<String> = serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap();
+                    let seen: Vec<String> =
+                        serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap();
                     assert_eq!(&seen, args, "case {i} ({second:?})");
                 }
-                assert!(!marker.exists(), "case {i} ({second:?}): an argument ran as a command");
+                assert!(
+                    !marker.exists(),
+                    "case {i} ({second:?}): an argument ran as a command"
+                );
                 if status.success() && got.len() == want {
                     break;
                 }
-                assert!(attempt < 3, "case {i} ({second:?}): cmd exited with {status}, {} of {want} copies started", got.len());
+                assert!(
+                    attempt < 3,
+                    "case {i} ({second:?}): cmd exited with {status}, {} of {want} copies started",
+                    got.len()
+                );
             }
         }
     }
@@ -339,7 +564,14 @@ fn a_problem_stays_until_dismissed() {
     crate::i18n::set("en");
     let ctx = egui::Context::default();
     theme::install_fonts(&ctx);
-    let mut app = App::with(ctx.clone(), Settings { onboarded: true, ..Settings::default() }, false);
+    let mut app = App::with(
+        ctx.clone(),
+        Settings {
+            onboarded: true,
+            ..Settings::default()
+        },
+        false,
+    );
     let mut frame = eframe::Frame::_new_kittest();
     let mut t = 0.0;
     let mut run = |app: &mut App, events: Vec<egui::Event>| {
@@ -356,7 +588,9 @@ fn a_problem_stays_until_dismissed() {
         });
         out.textures_delta.clear();
     };
-    let long_ago = Instant::now().checked_sub(Duration::from_secs(120)).unwrap();
+    let long_ago = Instant::now()
+        .checked_sub(Duration::from_secs(120))
+        .unwrap();
     app.say("saved", true);
     app.snack.as_mut().unwrap().at = long_ago;
     run(&mut app, vec![]);
@@ -366,9 +600,16 @@ fn a_problem_stays_until_dismissed() {
     run(&mut app, vec![]);
     run(&mut app, vec![]);
     assert!(app.snack.is_some(), "a problem stays");
-    let rect: Rect = ctx.data(|d| d.get_temp(egui::Id::unique("snack-rect"))).unwrap();
+    let rect: Rect = ctx
+        .data(|d| d.get_temp(egui::Id::unique("snack-rect")))
+        .unwrap();
     let at = rect.right_center() - vec2(20.0, 0.0);
-    let click = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    let click = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
     run(&mut app, vec![egui::Event::PointerMoved(at), click(true)]);
     run(&mut app, vec![click(false)]);
     assert!(app.snack.is_none(), "a click dismisses it");
@@ -381,8 +622,31 @@ fn every_card_in_the_grid_takes_a_click() {
     crate::i18n::set("en");
     let ctx = egui::Context::default();
     theme::install_fonts(&ctx);
-    let mut app = App::with(ctx.clone(), Settings { onboarded: true, ..Settings::default() }, false);
-    let names = ["Lantern Keep", "Orbit Couriers", "Moss and Mortar", "Tidewatch", "Paper Comets", "Glasshouse Derby", "Night Market Heist", "Cinder Valley", "Quiet Harbor", "Starfall Arcade", "Foxglove Rally", "Copper Lagoon", "Hollow Pines", "Sundial Run", "Velvet Circuit"];
+    let mut app = App::with(
+        ctx.clone(),
+        Settings {
+            onboarded: true,
+            ..Settings::default()
+        },
+        false,
+    );
+    let names = [
+        "Lantern Keep",
+        "Orbit Couriers",
+        "Moss and Mortar",
+        "Tidewatch",
+        "Paper Comets",
+        "Glasshouse Derby",
+        "Night Market Heist",
+        "Cinder Valley",
+        "Quiet Harbor",
+        "Starfall Arcade",
+        "Foxglove Rally",
+        "Copper Lagoon",
+        "Hollow Pines",
+        "Sundial Run",
+        "Velvet Circuit",
+    ];
     app.lib.scanned = names.iter().map(|n| game(n, Source::Steam)).collect();
     app.lib.scanning = false;
     app.rebuild();
@@ -393,7 +657,12 @@ fn every_card_in_the_grid_takes_a_click() {
             app.lib.selected = start_selected.then(|| store::key_of(&app.lib.scanned[0].exe));
             let mut run = |app: &mut App, events: Vec<egui::Event>| {
                 t += 0.2;
-                let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), time: Some(t), events, ..Default::default() };
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                    time: Some(t),
+                    events,
+                    ..Default::default()
+                };
                 let mut out = ctx.run_ui(input, |ui| {
                     eframe::App::logic(app, &ui.ctx().clone(), &mut frame);
                     eframe::App::ui(app, ui, &mut frame);
@@ -413,22 +682,35 @@ fn every_card_in_the_grid_takes_a_click() {
                 let id = egui::Id::unique(("card-rect", key.as_str()));
                 ctx.data_mut(|d| d.remove::<Rect>(id));
                 run(&mut app, vec![]);
-                let Some(rect) = ctx.data(|d| d.get_temp::<Rect>(id)) else { continue };
+                let Some(rect) = ctx.data(|d| d.get_temp::<Rect>(id)) else {
+                    continue;
+                };
                 if rect.bottom() > size.y - 60.0 {
                     continue;
                 }
                 let at = rect.center();
-                let click = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+                let click = |pressed| egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
                 run(&mut app, vec![egui::Event::PointerMoved(at)]);
                 let over = format!("{:?}", ctx.layer_id_at(at));
                 run(&mut app, vec![click(true)]);
                 run(&mut app, vec![click(false)]);
-                run(&mut app, vec![egui::Event::PointerMoved(pos2(1.0, size.y - 1.0))]);
+                run(
+                    &mut app,
+                    vec![egui::Event::PointerMoved(pos2(1.0, size.y - 1.0))],
+                );
                 if app.lib.selected.as_deref() != Some(key.as_str()) {
                     missed.push(format!("{} at {:?}: {over}", g.name, rect));
                 }
             }
-            assert!(missed.is_empty(), "{size:?}, selected first {start_selected}: no answer from {missed:#?}");
+            assert!(
+                missed.is_empty(),
+                "{size:?}, selected first {start_selected}: no answer from {missed:#?}"
+            );
         }
     }
 }
@@ -441,40 +723,136 @@ fn play_starts_one_copy_more() {
     let s = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let one = s(&[r"C:\g\a.exe"]);
     let two = s(&["--multi-instance", r"C:\g\a.exe"]);
-    assert_eq!(plan(one.clone(), 1, false, false, false), Plan { now: one.clone(), later: None });
-    assert_eq!(plan(two.clone(), 2, false, false, false), Plan { now: two.clone(), later: Some(two.clone()) });
+    assert_eq!(
+        plan(one.clone(), 1, false, false, false),
+        Plan {
+            now: one.clone(),
+            later: None
+        }
+    );
+    assert_eq!(
+        plan(two.clone(), 2, false, false, false),
+        Plan {
+            now: two.clone(),
+            later: Some(two.clone())
+        }
+    );
     for (cmd, players) in [(one.clone(), 1), (two.clone(), 2)] {
-        assert_eq!(plan(cmd, players, false, true, false), Plan { now: two.clone(), later: None }, "{players}");
+        assert_eq!(
+            plan(cmd, players, false, true, false),
+            Plan {
+                now: two.clone(),
+                later: None
+            },
+            "{players}"
+        );
     }
-    assert_eq!(plan(one.clone(), 1, false, true, true), Plan { now: one, later: None }, "an Xbox app game: one copy");
+    assert_eq!(
+        plan(one.clone(), 1, false, true, true),
+        Plan {
+            now: one,
+            later: None
+        },
+        "an Xbox app game: one copy"
+    );
     // Split screen: one peerparty.exe runs all copies. Adding another copy while
     // running strips the split flags and launches one --multi-instance copy.
-    let split = s(&["--split-screen", "--instances", "3", "--layout", "top2", "--no-kbm", "--no-sync", "--render-scale", "75", "--no-upscale", "--fps", "60", "--no-vram-budget", "--no-cpu-balance", "--monitor", "2", r"C:\g\a.exe"]);
-    assert_eq!(plan(split.clone(), 3, true, false, false), Plan { now: split.clone(), later: None });
-    assert_eq!(plan(split, 3, true, true, false), Plan { now: two, later: None });
+    let split = s(&[
+        "--split-screen",
+        "--instances",
+        "3",
+        "--layout",
+        "top2",
+        "--no-kbm",
+        "--no-sync",
+        "--render-scale",
+        "75",
+        "--no-upscale",
+        "--fps",
+        "60",
+        "--no-vram-budget",
+        "--no-cpu-balance",
+        "--monitor",
+        "2",
+        r"C:\g\a.exe",
+    ]);
+    assert_eq!(
+        plan(split.clone(), 3, true, false, false),
+        Plan {
+            now: split.clone(),
+            later: None
+        }
+    );
+    assert_eq!(
+        plan(split, 3, true, true, false),
+        Plan {
+            now: two,
+            later: None
+        }
+    );
     let ctx = egui::Context::default();
-    let mut app = App::with(ctx, Settings { onboarded: true, ..Settings::default() }, false);
+    let mut app = App::with(
+        ctx,
+        Settings {
+            onboarded: true,
+            ..Settings::default()
+        },
+        false,
+    );
     app.lib.scanned = sample();
     app.rebuild();
     let g = app.lib.entries[0].clone();
-    let o = GameOptions { players: 2, ..GameOptions::default() };
+    let o = GameOptions {
+        players: 2,
+        ..GameOptions::default()
+    };
     assert!(!app.command(&g, &o).iter().any(|a| a == "--copy-saves"));
-    let o_split = GameOptions { players: 4, split_screen: true, split_layout: "vertical".into(), ..GameOptions::default() };
+    let o_split = GameOptions {
+        players: 4,
+        split_screen: true,
+        split_layout: "vertical".into(),
+        ..GameOptions::default()
+    };
     let mut o_inputs = o_split.clone();
     o_inputs.set_split_input(1, "kbm");
-    assert_eq!(o_inputs.split_inputs_arg().as_deref(), Some("auto,kbm,auto,auto"));
+    assert_eq!(
+        o_inputs.split_inputs_arg().as_deref(),
+        Some("auto,kbm,auto,auto")
+    );
     assert_eq!(o_split.split_inputs_arg(), None, "all auto: no --inputs");
     o_inputs.players = 2;
     o_inputs.set_split_input(3, "pad");
-    assert_eq!(o_inputs.split_inputs_arg().as_deref(), Some("auto,kbm"), "only the players there are");
+    assert_eq!(
+        o_inputs.split_inputs_arg().as_deref(),
+        Some("auto,kbm"),
+        "only the players there are"
+    );
     let cmd = app.command(&g, &o_split);
-    assert_eq!(&cmd[..5], ["--split-screen", "--instances", "4", "--layout", "vertical"]);
+    assert_eq!(
+        &cmd[..5],
+        ["--split-screen", "--instances", "4", "--layout", "vertical"]
+    );
     assert!(!cmd.iter().any(|a| a == "--copy-saves"));
     // 3 players default to the 2+1 layout; --no-kbm is emitted only when no player
     // explicitly chose Keyboard and mouse.
-    let o3 = GameOptions { players: 3, split_screen: true, split_no_kbm: true, ..GameOptions::default() };
+    let o3 = GameOptions {
+        players: 3,
+        split_screen: true,
+        split_no_kbm: true,
+        ..GameOptions::default()
+    };
     let cmd3 = app.command(&g, &o3);
-    assert_eq!(&cmd3[..6], ["--split-screen", "--instances", "3", "--layout", "top2", "--no-kbm"]);
+    assert_eq!(
+        &cmd3[..6],
+        [
+            "--split-screen",
+            "--instances",
+            "3",
+            "--layout",
+            "top2",
+            "--no-kbm"
+        ]
+    );
     let mut o3_kbm = o3.clone();
     o3_kbm.set_split_input(0, "kbm");
     assert!(!app.command(&g, &o3_kbm).iter().any(|a| a == "--no-kbm"));
@@ -487,52 +865,109 @@ fn play_starts_one_copy_more() {
 fn a_waiting_copy_can_go_now_or_not() {
     crate::i18n::set("en");
     let ctx = egui::Context::default();
-    let mut settings = Settings { onboarded: true, after_launch: "keep".into(), ..Settings::default() };
+    let mut settings = Settings {
+        onboarded: true,
+        after_launch: "keep".into(),
+        ..Settings::default()
+    };
     let mut app = App::with(ctx.clone(), settings.clone(), false);
     app.lib.scanned = sample();
     app.rebuild();
     // Something harmless in peerparty.exe's place: it exits at once.
     app.sessions.peerparty = PathBuf::from(r"C:\Windows\System32\where.exe");
     let key = store::key_of(&app.lib.entries[0].exe);
-    settings.games.insert(key.clone(), GameOptions { players: 2, ..GameOptions::default() });
+    settings.games.insert(
+        key.clone(),
+        GameOptions {
+            players: 2,
+            ..GameOptions::default()
+        },
+    );
     app.settings.games = settings.games.clone();
     app.play(&key);
     assert_eq!(app.sessions.sessions.len(), 1);
     assert_eq!(app.sessions.pending.len(), 1);
-    assert!(!app.sessions.pending[0].args.iter().any(|a| a == "--copy-saves"));
+    assert!(
+        !app.sessions.pending[0]
+            .args
+            .iter()
+            .any(|a| a == "--copy-saves")
+    );
     // Too soon after the first: turned away. Then Play starts the waiting copy now.
     app.play(&key);
-    assert_eq!((app.sessions.sessions.len(), app.sessions.pending.len()), (1, 1));
+    assert_eq!(
+        (app.sessions.sessions.len(), app.sessions.pending.len()),
+        (1, 1)
+    );
     let long_ago = Instant::now().checked_sub(Duration::from_secs(60)).unwrap();
     app.sessions.sessions[0].started = long_ago;
     app.play(&key);
-    assert_eq!((app.sessions.sessions.len(), app.sessions.pending.len()), (2, 0));
+    assert_eq!(
+        (app.sessions.sessions.len(), app.sessions.pending.len()),
+        (2, 0)
+    );
     assert_eq!(app.sessions.sessions[1].player, 2);
     // Copies running with nothing pending: Play does not start another instance.
     app.sessions.sessions[1].started = long_ago;
     app.play(&key);
-    assert_eq!((app.sessions.sessions.len(), app.sessions.pending.len()), (2, 0));
+    assert_eq!(
+        (app.sessions.sessions.len(), app.sessions.pending.len()),
+        (2, 0)
+    );
     // Cancel drops a waiting copy.
-    app.sessions.pending.push(PendingStart { at: Instant::now() + Duration::from_secs(30), key: key.clone(), name: "x".into(), args: vec![], player: 4 });
+    app.sessions.pending.push(PendingStart {
+        at: Instant::now() + Duration::from_secs(30),
+        key: key.clone(),
+        name: "x".into(),
+        args: vec![],
+        player: 4,
+    });
     app.cancel_pending(&key);
     assert!(app.sessions.pending.is_empty());
     // The game's copies all close before copy 2's turn: it isn't started after.
-    app.sessions.pending.push(PendingStart { at: Instant::now() + Duration::from_secs(30), key: key.clone(), name: "x".into(), args: vec![], player: 4 });
+    app.sessions.pending.push(PendingStart {
+        at: Instant::now() + Duration::from_secs(30),
+        key: key.clone(),
+        name: "x".into(),
+        args: vec![],
+        player: 4,
+    });
     for s in &app.sessions.sessions {
         app.sessions.ended_tx.send((s.id, Some(0))).unwrap();
     }
     app.tick();
     assert!(app.sessions.sessions.is_empty());
-    assert!(app.sessions.pending.is_empty(), "nothing starts on its own after everything closed");
+    assert!(
+        app.sessions.pending.is_empty(),
+        "nothing starts on its own after everything closed"
+    );
 }
 
 /// A split-screen session counts all its players as running.
 #[test]
 fn a_sessions_players_are_all_running() {
     let ctx = egui::Context::default();
-    let mut app = App::with(ctx, Settings { onboarded: true, ..Settings::default() }, false);
+    let mut app = App::with(
+        ctx,
+        Settings {
+            onboarded: true,
+            ..Settings::default()
+        },
+        false,
+    );
     let at = Instant::now();
-    app.sessions.sessions.push(Session { id: 3, key: "k".into(), name: "x".into(), player: 1, split_players: 3, started: at, started_wall: SystemTime::now(), user_closed: false, stderr: Arc::default(), pid: 0 });
+    app.sessions.sessions.push(Session {
+        id: 3,
+        key: "k".into(),
+        name: "x".into(),
+        player: 1,
+        split_players: 3,
+        started: at,
+        started_wall: SystemTime::now(),
+        user_closed: false,
+        stderr: Arc::default(),
+        pid: 0,
+    });
     assert_eq!(app.sessions.running("k"), vec![1, 2, 3]);
 }
 
@@ -543,7 +978,10 @@ fn window_renders() {
     let ctx = egui::Context::default();
     theme::install_fonts(&ctx);
     theme::apply(&ctx);
-    let mut settings = Settings { onboarded: true, ..Settings::default() };
+    let mut settings = Settings {
+        onboarded: true,
+        ..Settings::default()
+    };
     settings.prefs.room = peerparty_core::inet::RoomCode::generate().to_string();
     let mut app = App::with(ctx.clone(), settings, false);
     app.checks.firewall = crate::firewall::Checker::letting_everything_in();
@@ -552,17 +990,28 @@ fn window_renders() {
     app.lib.category = Category::All;
     let (w, h) = std::env::var("PEERPARTY_PREVIEW_SIZE")
         .ok()
-        .and_then(|s| s.split_once('x').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?))))
+        .and_then(|s| {
+            s.split_once('x')
+                .and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))
+        })
         .unwrap_or((1440usize, 900usize));
     let mut tex = Textures::default();
     let mut frame = eframe::Frame::_new_kittest();
     let mut t = 0.0;
     let scenes: [(&str, &dyn Fn(&mut App)); 17] = [
         ("library", &|a: &mut App| a.lib.selected = None),
-        ("game", &|a: &mut App| a.lib.selected = Some(store::key_of(&a.lib.entries[3].exe))),
-        ("together", &|a: &mut App| a.open_view(View::Together, false)),
-        ("settings", &|a: &mut App| a.open_view(View::Settings, false)),
-        ("settings-overlay", &|a: &mut App| a.settings_tab = settings::Tab::Overlay),
+        ("game", &|a: &mut App| {
+            a.lib.selected = Some(store::key_of(&a.lib.entries[3].exe))
+        }),
+        ("together", &|a: &mut App| {
+            a.open_view(View::Together, false)
+        }),
+        ("settings", &|a: &mut App| {
+            a.open_view(View::Settings, false)
+        }),
+        ("settings-overlay", &|a: &mut App| {
+            a.settings_tab = settings::Tab::Overlay
+        }),
         ("welcome", &|a: &mut App| {
             a.view = View::Library;
             a.welcome = Some(welcome::Welcome::new(&a.settings.prefs));
@@ -572,7 +1021,9 @@ fn window_renders() {
             w.step = welcome::WelcomeStep::Who;
             w.preview_choices(true, true, false);
         }),
-        ("welcome-done", &|a: &mut App| a.welcome.as_mut().unwrap().step = welcome::WelcomeStep::Done),
+        ("welcome-done", &|a: &mut App| {
+            a.welcome.as_mut().unwrap().step = welcome::WelcomeStep::Done
+        }),
         ("list", &|a: &mut App| {
             a.welcome = None;
             a.settings.list_view = true;
@@ -582,40 +1033,91 @@ fn window_renders() {
             a.settings.list_view = false;
             a.nav.pad_mode = false;
             let key = store::key_of(&a.lib.entries[3].exe);
-            a.settings.games.insert(key.clone(), GameOptions { players: 2, ..GameOptions::default() });
+            a.settings.games.insert(
+                key.clone(),
+                GameOptions {
+                    players: 2,
+                    ..GameOptions::default()
+                },
+            );
             a.lib.selected = Some(key);
         }),
         ("game-saves", &|a: &mut App| {
             // A game that isn't an Xbox app's, two players: its Saves card.
             let key = store::key_of(&a.lib.entries[0].exe);
-            a.settings.games.insert(key.clone(), GameOptions { players: 2, split_screen: true, seed_saves: true, ..GameOptions::default() });
+            a.settings.games.insert(
+                key.clone(),
+                GameOptions {
+                    players: 2,
+                    split_screen: true,
+                    seed_saves: true,
+                    ..GameOptions::default()
+                },
+            );
             a.lib.selected = Some(key);
         }),
         ("game-split", &|a: &mut App| {
             // Three players (their layouts don't fit a row) in a game that isn't an
             // Xbox app's.
             let key = store::key_of(&a.lib.entries[1].exe);
-            a.settings.games.insert(key.clone(), GameOptions { players: 3, split_screen: true, split_layout: "top2".into(), ..GameOptions::default() });
+            a.settings.games.insert(
+                key.clone(),
+                GameOptions {
+                    players: 3,
+                    split_screen: true,
+                    split_layout: "top2".into(),
+                    ..GameOptions::default()
+                },
+            );
             a.lib.selected = Some(key);
         }),
         ("game-official", &|a: &mut App| {
             // Official Servers picked: the network switch on its second option, and
             // where online play goes in place of who can join.
             let key = store::key_of(&a.lib.entries[3].exe);
-            a.settings.games.insert(key.clone(), GameOptions { official_servers: true, ..GameOptions::default() });
+            a.settings.games.insert(
+                key.clone(),
+                GameOptions {
+                    official_servers: true,
+                    ..GameOptions::default()
+                },
+            );
             a.lib.selected = Some(key);
         }),
         ("game-waiting", &|a: &mut App| {
             let key = store::key_of(&a.lib.entries[3].exe);
             a.settings.games.remove(&key);
             let name = a.lib.entries[3].name.clone();
-            a.sessions.sessions.push(Session { id: 9_999, key: key.clone(), name: name.clone(), player: 1, split_players: 0, started: Instant::now(), started_wall: SystemTime::now(), user_closed: false, stderr: Arc::default(), pid: 0 });
-            a.sessions.pending.push(PendingStart { at: Instant::now() + Duration::from_secs(9), key, name, args: vec![], player: 2 });
+            a.sessions.sessions.push(Session {
+                id: 9_999,
+                key: key.clone(),
+                name: name.clone(),
+                player: 1,
+                split_players: 0,
+                started: Instant::now(),
+                started_wall: SystemTime::now(),
+                user_closed: false,
+                stderr: Arc::default(),
+                pid: 0,
+            });
+            a.sessions.pending.push(PendingStart {
+                at: Instant::now() + Duration::from_secs(9),
+                key,
+                name,
+                args: vec![],
+                player: 2,
+            });
         }),
         ("game-another", &|a: &mut App| {
             a.sessions.pending.clear();
             let key = store::key_of(&a.lib.entries[3].exe);
-            a.settings.games.insert(key, GameOptions { players: 1, ..GameOptions::default() });
+            a.settings.games.insert(
+                key,
+                GameOptions {
+                    players: 1,
+                    ..GameOptions::default()
+                },
+            );
         }),
         ("settings-update", &|a: &mut App| {
             a.sessions.sessions.clear();
@@ -640,7 +1142,10 @@ fn window_renders() {
                 events.push(egui::Event::PointerMoved(pos2(520.0, 230.0)));
             }
             let input = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(w as f32, h as f32))),
+                screen_rect: Some(Rect::from_min_size(
+                    Pos2::ZERO,
+                    egui::vec2(w as f32, h as f32),
+                )),
                 time: Some(t),
                 focused: i == 0,
                 events,
@@ -664,8 +1169,15 @@ fn window_renders() {
         let lit = canvas.px.iter().filter(|p| (**p & 0xff_ffff) != 0).count();
         assert!(lit > 100_000, "{name} drew {lit} pixels");
         if let Some(d) = &dir {
-            let rgba: Vec<u8> = canvas.px.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8, 255]).collect();
-            image::RgbaImage::from_raw(w as u32, h as u32, rgba).unwrap().save(std::path::Path::new(d).join(format!("window-{name}.png"))).unwrap();
+            let rgba: Vec<u8> = canvas
+                .px
+                .iter()
+                .flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8, 255])
+                .collect();
+            image::RgbaImage::from_raw(w as u32, h as u32, rgba)
+                .unwrap()
+                .save(std::path::Path::new(d).join(format!("window-{name}.png")))
+                .unwrap();
         }
     }
 }
@@ -683,22 +1195,49 @@ fn cover_art(seed: u32) -> image::RgbaImage {
         ([90, 40, 20], [250, 200, 120], [70, 35, 25], false),
     ];
     let (top, horizon, ground, stars) = palettes[(seed % 6) as usize];
-    let mix = |a: [u8; 3], b: [u8; 3], t: f32| -> [u8; 3] { [0, 1, 2].map(|i| (f32::from(a[i]) + (f32::from(b[i]) - f32::from(a[i])) * t.clamp(0.0, 1.0)) as u8) };
-    let sun = (150.0 + (seed * 97 % 300) as f32, 230.0 + (seed * 53 % 200) as f32, 50.0 + (seed * 31 % 50) as f32);
+    let mix = |a: [u8; 3], b: [u8; 3], t: f32| -> [u8; 3] {
+        [0, 1, 2].map(|i| {
+            (f32::from(a[i]) + (f32::from(b[i]) - f32::from(a[i])) * t.clamp(0.0, 1.0)) as u8
+        })
+    };
+    let sun = (
+        150.0 + (seed * 97 % 300) as f32,
+        230.0 + (seed * 53 % 200) as f32,
+        50.0 + (seed * 31 % 50) as f32,
+    );
     let mut img = image::RgbaImage::new(w, h);
     for y in 0..h {
         for x in 0..w {
             let (fx, fy) = (x as f32, y as f32 / h as f32);
             let mut c = mix(top, horizon, fy / 0.65);
             let d = ((fx - sun.0).powi(2) + (y as f32 - sun.1).powi(2)).sqrt();
-            c = if d < sun.2 { mix(c, [255, 245, 220], 0.9) } else { mix(c, horizon, (1.0 - (d - sun.2) / 220.0).max(0.0) * 0.5) };
-            if stars && fy < 0.5 && (x.wrapping_mul(73_856_093) ^ y.wrapping_mul(19_349_663) ^ seed.wrapping_mul(83_492_791)) % 1000 < 2 {
+            c = if d < sun.2 {
+                mix(c, [255, 245, 220], 0.9)
+            } else {
+                mix(c, horizon, (1.0 - (d - sun.2) / 220.0).max(0.0) * 0.5)
+            };
+            if stars
+                && fy < 0.5
+                && (x.wrapping_mul(73_856_093)
+                    ^ y.wrapping_mul(19_349_663)
+                    ^ seed.wrapping_mul(83_492_791))
+                    % 1000
+                    < 2
+            {
                 c = [230, 230, 255];
             }
             for layer in 0..3 {
                 let l = layer as f32;
-                let (base, amp, freq, phase) = (0.55 + l * 0.12, 0.06 - l * 0.012, 0.008 + l * 0.005 + (seed % 5) as f32 * 0.001, seed as f32 * 1.7 + l);
-                let hill = (base + amp * (fx * freq + phase).sin() + amp * 0.5 * (fx * freq * 2.3 + phase * 0.7).sin()) * h as f32;
+                let (base, amp, freq, phase) = (
+                    0.55 + l * 0.12,
+                    0.06 - l * 0.012,
+                    0.008 + l * 0.005 + (seed % 5) as f32 * 0.001,
+                    seed as f32 * 1.7 + l,
+                );
+                let hill = (base
+                    + amp * (fx * freq + phase).sin()
+                    + amp * 0.5 * (fx * freq * 2.3 + phase * 0.7).sin())
+                    * h as f32;
                 if y as f32 > hill {
                     c = mix(ground, [5, 5, 10], l * 0.3 + (fy - 0.55).max(0.0));
                 }
@@ -715,7 +1254,9 @@ fn cover_art(seed: u32) -> image::RgbaImage {
 #[test]
 #[ignore = "makes the README's screenshots; run by hand with PEERPARTY_PREVIEW_DIR"]
 fn readme_launcher_screenshot() {
-    let Some(dir) = std::env::var_os("PEERPARTY_PREVIEW_DIR") else { return };
+    let Some(dir) = std::env::var_os("PEERPARTY_PREVIEW_DIR") else {
+        return;
+    };
     crate::i18n::set("en");
     let ctx = egui::Context::default();
     covers::install(&ctx);
@@ -729,7 +1270,10 @@ fn readme_launcher_screenshot() {
         cover_art(i as u32).save(&p).unwrap();
         g.cover = Some(p);
     }
-    let mut settings = Settings { onboarded: true, ..Settings::default() };
+    let mut settings = Settings {
+        onboarded: true,
+        ..Settings::default()
+    };
     settings.prefs.name = "Robin".into();
     settings.prefs.room = peerparty_core::inet::RoomCode::generate().to_string();
     settings.prefs.public = true;
@@ -738,14 +1282,22 @@ fn readme_launcher_screenshot() {
     app.lib.scanned = games;
     app.rebuild();
     app.lib.category = Category::All;
-    app.lib.selected = app.lib.entries.iter().find(|g| g.name == "Cinder Valley").map(|g| store::key_of(&g.exe));
+    app.lib.selected = app
+        .lib
+        .entries
+        .iter()
+        .find(|g| g.name == "Cinder Valley")
+        .map(|g| store::key_of(&g.exe));
     let (w, h) = (1440usize, 900usize);
     let (mut tex, mut frame) = (Textures::default(), eframe::Frame::_new_kittest());
     let mut canvas = Canvas::new(w, h);
     // The covers load on a thread of their own: frames until they're in.
     for i in 0..60 {
         let input = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(w as f32, h as f32))),
+            screen_rect: Some(Rect::from_min_size(
+                Pos2::ZERO,
+                egui::vec2(w as f32, h as f32),
+            )),
             time: Some(f64::from(i) * 0.4),
             ..Default::default()
         };
@@ -762,8 +1314,15 @@ fn readme_launcher_screenshot() {
             std::thread::sleep(std::time::Duration::from_millis(25));
         }
     }
-    let rgb: Vec<u8> = canvas.px.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8]).collect();
-    image::RgbImage::from_raw(w as u32, h as u32, rgb).unwrap().save(std::path::Path::new(&dir).join("launcher.png")).unwrap();
+    let rgb: Vec<u8> = canvas
+        .px
+        .iter()
+        .flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8])
+        .collect();
+    image::RgbImage::from_raw(w as u32, h as u32, rgb)
+        .unwrap()
+        .save(std::path::Path::new(&dir).join("launcher.png"))
+        .unwrap();
 }
 
 #[test]
@@ -774,7 +1333,10 @@ fn steamos_prompt_state_and_ui_renders() {
     theme::install_fonts(&ctx);
     theme::apply(&ctx);
 
-    let mut settings = Settings { onboarded: true, ..Settings::default() };
+    let mut settings = Settings {
+        onboarded: true,
+        ..Settings::default()
+    };
     assert!(!settings.steamos_prompt_dismissed);
     let mut app = App::with(ctx.clone(), settings.clone(), false);
     app.checks.firewall = crate::firewall::Checker::letting_everything_in();
@@ -802,7 +1364,10 @@ fn steamos_prompt_state_and_ui_renders() {
     let json = serde_json::to_string(&app.settings).unwrap();
     let roundtrip: Settings = serde_json::from_str(&json).unwrap();
     assert!(roundtrip.steamos_prompt_dismissed);
-    assert_eq!(roundtrip.steamos_prompt_dismissed_version.as_deref(), Some(crate::steamos::current_build_id().as_str()));
+    assert_eq!(
+        roundtrip.steamos_prompt_dismissed_version.as_deref(),
+        Some(crate::steamos::current_build_id().as_str())
+    );
     let legacy: Settings = serde_json::from_str("{}").unwrap();
     assert!(!legacy.steamos_prompt_dismissed);
     assert_eq!(legacy.steamos_prompt_dismissed_version, None);
@@ -827,14 +1392,20 @@ fn steamos_prompt_state_and_ui_renders() {
     let mut tex = Textures::default();
     let mut frame = eframe::Frame::_new_kittest();
     let mut t = 0.0;
-    for (name, view) in [("steamos-prompt", View::Library), ("steamos-settings", View::Settings)] {
+    for (name, view) in [
+        ("steamos-prompt", View::Library),
+        ("steamos-settings", View::Settings),
+    ] {
         app.open_view(view, false);
         app.settings_tab = settings::Tab::General;
         let mut canvas = Canvas::new(w, h);
         for i in 0..4 {
             t += 0.4;
             let input = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(w as f32, h as f32))),
+                screen_rect: Some(Rect::from_min_size(
+                    Pos2::ZERO,
+                    egui::vec2(w as f32, h as f32),
+                )),
                 time: Some(t),
                 focused: i == 0,
                 ..Default::default()
@@ -853,8 +1424,15 @@ fn steamos_prompt_state_and_ui_renders() {
         let lit = canvas.px.iter().filter(|p| (**p & 0xff_ffff) != 0).count();
         assert!(lit > 100_000, "{name} drew {lit} pixels");
         if let Some(d) = &dir {
-            let rgba: Vec<u8> = canvas.px.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8, 255]).collect();
-            image::RgbaImage::from_raw(w as u32, h as u32, rgba).unwrap().save(std::path::Path::new(d).join(format!("window-{name}.png"))).unwrap();
+            let rgba: Vec<u8> = canvas
+                .px
+                .iter()
+                .flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8, 255])
+                .collect();
+            image::RgbaImage::from_raw(w as u32, h as u32, rgba)
+                .unwrap()
+                .save(std::path::Path::new(d).join(format!("window-{name}.png")))
+                .unwrap();
         }
     }
     let _ = &mut settings;
@@ -863,7 +1441,14 @@ fn steamos_prompt_state_and_ui_renders() {
 #[test]
 fn glyph_style_respects_user_override_and_falls_back_to_detected_pad() {
     let ctx = egui::Context::default();
-    let mut app = App::with(ctx, Settings { onboarded: true, ..Settings::default() }, false);
+    let mut app = App::with(
+        ctx,
+        Settings {
+            onboarded: true,
+            ..Settings::default()
+        },
+        false,
+    );
     app.nav.pads.style = crate::host::pad::Style::PlayStation;
     app.settings.prefs.glyphs = "auto".into();
     assert_eq!(app.glyph_style(), crate::host::pad::Style::PlayStation);
@@ -891,19 +1476,40 @@ fn handheld_zoom_and_steam_osk_rules() {
     assert_eq!(couch_target_ppp(true, 1280.0, 800.0, Some("bad")), 1.0);
 
     // Cancelling native XWayland/EDID scale prevents double-scaling on Deck and 4K TVs.
-    for (w, h, native_ppp) in [(1280.0, 800.0, 2.0), (1920.0, 1080.0, 3.0), (3840.0, 2160.0, 2.0), (1280.0, 720.0, 4.0)] {
+    for (w, h, native_ppp) in [
+        (1280.0, 800.0, 2.0),
+        (1920.0, 1080.0, 3.0),
+        (3840.0, 2160.0, 2.0),
+        (1280.0, 720.0, 4.0),
+    ] {
         let target = couch_target_ppp(true, w, h, None);
         let zoom = couch_zoom_for_native(target, native_ppp);
         let effective = native_ppp * zoom;
-        assert!((effective - target).abs() < 1e-4, "{w}x{h} native={native_ppp}: effective={effective} != target={target}");
-        assert!(w / effective >= 1099.0 && h / effective >= 639.0, "logical viewport too small on {w}x{h}");
+        assert!(
+            (effective - target).abs() < 1e-4,
+            "{w}x{h} native={native_ppp}: effective={effective} != target={target}"
+        );
+        assert!(
+            w / effective >= 1099.0 && h / effective >= 639.0,
+            "logical viewport too small on {w}x{h}"
+        );
     }
 
-    assert!(crate::steamos::should_open_steam_keyboard(true, true, false, true));
-    assert!(crate::steamos::should_open_steam_keyboard(true, false, true, true));
-    assert!(!crate::steamos::should_open_steam_keyboard(false, true, true, true));
-    assert!(!crate::steamos::should_open_steam_keyboard(true, false, false, true));
-    assert!(!crate::steamos::should_open_steam_keyboard(true, true, true, false));
+    assert!(crate::steamos::should_open_steam_keyboard(
+        true, true, false, true
+    ));
+    assert!(crate::steamos::should_open_steam_keyboard(
+        true, false, true, true
+    ));
+    assert!(!crate::steamos::should_open_steam_keyboard(
+        false, true, true, true
+    ));
+    assert!(!crate::steamos::should_open_steam_keyboard(
+        true, false, false, true
+    ));
+    assert!(!crate::steamos::should_open_steam_keyboard(
+        true, true, true, false
+    ));
 
     assert_eq!(icons::glyph_width(icons::Glyph::Back), 28.0);
     assert_eq!(icons::glyph_width(icons::Glyph::Start), 28.0);
@@ -911,7 +1517,8 @@ fn handheld_zoom_and_steam_osk_rules() {
     assert!((phys_deck - 1280.0).abs() < 0.01);
     let phys_4k = couch_physical_width(3840.0 / 2.0, 2.0).unwrap();
     assert!((phys_4k - 3840.0).abs() < 0.01);
-    let (sw, sh) = couch_physical_size(Rect::from_min_size(Pos2::ZERO, vec2(640.0, 400.0)), 2.0).unwrap();
+    let (sw, sh) =
+        couch_physical_size(Rect::from_min_size(Pos2::ZERO, vec2(640.0, 400.0)), 2.0).unwrap();
     assert!((sw - 1280.0).abs() < 0.01 && (sh - 800.0).abs() < 0.01);
     assert!(couch_physical_width(200.0, 1.0).is_none());
     assert!(couch_physical_width(f32::NAN, 1.0).is_none());
@@ -920,8 +1527,17 @@ fn handheld_zoom_and_steam_osk_rules() {
 #[test]
 fn library_controller_page_jump_and_search_selection_flow() {
     let ctx = egui::Context::default();
-    let mut app = App::with(ctx.clone(), Settings { onboarded: true, ..Settings::default() }, false);
-    app.lib.scanned = (0..20).map(|i| game(&format!("Game {i:02}"), Source::Folder)).collect();
+    let mut app = App::with(
+        ctx.clone(),
+        Settings {
+            onboarded: true,
+            ..Settings::default()
+        },
+        false,
+    );
+    app.lib.scanned = (0..20)
+        .map(|i| game(&format!("Game {i:02}"), Source::Folder))
+        .collect();
     app.rebuild();
     app.lib.category = Category::All;
     app.lib.grid_cols = 4;
@@ -974,23 +1590,35 @@ fn library_controller_page_jump_and_search_selection_flow() {
     app.lib.pick_category(Category::Recent);
     assert!(app.lib.pre_search_selected.is_none());
     app.ensure_visible_selection(None);
-    assert!(app.lib.selected.is_none(), "empty Recent category clears selection");
+    assert!(
+        app.lib.selected.is_none(),
+        "empty Recent category clears selection"
+    );
     app.lib.pick_category(Category::All);
     app.ensure_visible_selection(None);
     assert_eq!(app.lib.selected.as_deref(), Some(k0.as_str()));
 
     // SnackTone lifetimes & error classification for controller connect/disconnect toasts.
     app.say_tone("Connected", SnackTone::PadConnected);
-    assert_eq!(app.snack.as_ref().unwrap().lasts(), Some(Duration::from_secs(4)));
+    assert_eq!(
+        app.snack.as_ref().unwrap().lasts(),
+        Some(Duration::from_secs(4))
+    );
     assert!(!app.snack.as_ref().unwrap().tone.is_error());
     app.say_tone("Disconnected", SnackTone::PadDisconnected);
-    assert_eq!(app.snack.as_ref().unwrap().lasts(), Some(Duration::from_secs(4)));
+    assert_eq!(
+        app.snack.as_ref().unwrap().lasts(),
+        Some(Duration::from_secs(4))
+    );
     assert!(!app.snack.as_ref().unwrap().tone.is_error());
     app.say("Error", false);
     assert_eq!(app.snack.as_ref().unwrap().lasts(), None);
     assert!(app.snack.as_ref().unwrap().tone.is_error());
     app.say("Saved", true);
-    assert_eq!(app.snack.as_ref().unwrap().lasts(), Some(Duration::from_secs(5)));
+    assert_eq!(
+        app.snack.as_ref().unwrap().lasts(),
+        Some(Duration::from_secs(5))
+    );
     assert!(!app.snack.as_ref().unwrap().tone.is_error());
 }
 
@@ -1005,7 +1633,10 @@ fn focused_is_text_edit_distinguishes_buttons_from_text_inputs() {
     let ctx = egui::Context::default();
     let mut text = String::from("hello");
     let raw = egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 320.0))),
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(640.0, 320.0),
+        )),
         ..Default::default()
     };
     // Frame 1: render a button and a TextEdit, then focus the button.
@@ -1022,7 +1653,10 @@ fn focused_is_text_edit_distinguishes_buttons_from_text_inputs() {
         on_button = widgets::focused_is_text_edit(ui.ctx());
         e.request_focus();
     });
-    assert!(!on_button, "focused button must not be treated as a TextEdit");
+    assert!(
+        !on_button,
+        "focused button must not be treated as a TextEdit"
+    );
     // Frame 3: TextEdit holds focus -> focused_is_text_edit MUST be true.
     let mut on_edit = false;
     run_test_frame(&ctx, raw, |ui| {
@@ -1044,7 +1678,10 @@ fn top_bar_fits_within_viewport_at_1280x800_couch_zoom_and_1080p() {
     ] {
         let ctx = egui::Context::default();
         ctx.set_zoom_factor(zoom);
-        let mut settings = Settings { onboarded: true, ..Settings::default() };
+        let mut settings = Settings {
+            onboarded: true,
+            ..Settings::default()
+        };
         settings.prefs.room = "ABCD1234".into();
         let mut app = App::with(ctx.clone(), settings, false);
         app.nav.pad_mode = true;
@@ -1061,13 +1698,21 @@ fn top_bar_fits_within_viewport_at_1280x800_couch_zoom_and_1080p() {
             egui::Panel::top("unified-nav-test")
                 .resizable(false)
                 .exact_size(shell_chrome::TOP_BAR_H)
-                .frame(egui::Frame::new().fill(theme::SIDEBAR).inner_margin(egui::Margin::ZERO))
+                .frame(
+                    egui::Frame::new()
+                        .fill(theme::SIDEBAR)
+                        .inner_margin(egui::Margin::ZERO),
+                )
                 .show(ui, |ui| {
                     app.unified_top_bar(ui);
                     bar_rect = ui.min_rect();
                 });
         });
-        assert!((ctx.pixels_per_point() - zoom).abs() < 0.001, "expected zoom {zoom}, got {}", ctx.pixels_per_point());
+        assert!(
+            (ctx.pixels_per_point() - zoom).abs() < 0.001,
+            "expected zoom {zoom}, got {}",
+            ctx.pixels_per_point()
+        );
         assert!(
             bar_rect.width() <= logical.x + 1.0,
             "top bar overflowed at {w}x{h} @ {zoom}x: bar={} > logical={}",
@@ -1081,10 +1726,16 @@ fn top_bar_fits_within_viewport_at_1280x800_couch_zoom_and_1080p() {
 fn stepper_keyboard_traversal_and_value_change_signal() {
     let ctx = egui::Context::default();
     widgets::set_nav_mode(true);
-    let labels: Vec<String> = ["Auto", "Xbox", "PlayStation", "Nintendo"].into_iter().map(String::from).collect();
+    let labels: Vec<String> = ["Auto", "Xbox", "PlayStation", "Nintendo"]
+        .into_iter()
+        .map(String::from)
+        .collect();
     let mut idx = 0usize;
     let base_raw = egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(480.0, 240.0))),
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(480.0, 240.0),
+        )),
         ..Default::default()
     };
     // Frame 1: focus the stepper.
@@ -1107,8 +1758,14 @@ fn stepper_keyboard_traversal_and_value_change_signal() {
         let _ = widgets::stepper(ui, "glyph-test", &labels, &mut idx, 220.0);
     });
     assert_eq!(idx, 1);
-    assert!(widgets::take_value_changed(&ctx), "stepper change must signal focus-delta haptics");
-    assert!(!widgets::take_value_changed(&ctx), "signal must clear after consumption");
+    assert!(
+        widgets::take_value_changed(&ctx),
+        "stepper change must signal focus-delta haptics"
+    );
+    assert!(
+        !widgets::take_value_changed(&ctx),
+        "signal must clear after consumption"
+    );
 
     // Frame 3: idle frame keeps signal false.
     run_test_frame(&ctx, base_raw, |ui| {
@@ -1121,7 +1778,14 @@ fn stepper_keyboard_traversal_and_value_change_signal() {
 fn confirm_close_tracks_button_and_renders_hold_overlay() {
     let ctx = egui::Context::default();
     widgets::set_nav_mode(true);
-    let mut app = App::with(ctx.clone(), Settings { onboarded: true, ..Settings::default() }, false);
+    let mut app = App::with(
+        ctx.clone(),
+        Settings {
+            onboarded: true,
+            ..Settings::default()
+        },
+        false,
+    );
     app.nav.pad_mode = true;
     app.sessions.sessions.push(Session {
         id: 1,
@@ -1137,7 +1801,10 @@ fn confirm_close_tracks_button_and_renders_hold_overlay() {
     });
     app.sessions.confirm_close = Some(CloseConfirm { focus: false });
     let raw = egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))),
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1280.0, 800.0),
+        )),
         ..Default::default()
     };
     // Frame 1: records CloseAll danger button, then focus it.
@@ -1154,7 +1821,10 @@ fn confirm_close_tracks_button_and_renders_hold_overlay() {
     let t0 = Instant::now();
     let _ = app.nav.close_hold.step_target(Some(btn_id), false, t0);
     let _ = app.nav.close_hold.step_target(Some(btn_id), true, t0);
-    let _ = app.nav.close_hold.step_target(Some(btn_id), true, t0 + Duration::from_millis(280));
+    let _ = app
+        .nav
+        .close_hold
+        .step_target(Some(btn_id), true, t0 + Duration::from_millis(280));
     run_test_frame(&ctx, raw, |ui| {
         egui::Panel::top("unified-nav-confirm")
             .resizable(false)
@@ -1162,17 +1832,30 @@ fn confirm_close_tracks_button_and_renders_hold_overlay() {
             .show(ui, |ui| app.unified_top_bar(ui));
     });
     assert_eq!(ctx.memory(|m| m.focused()), Some(btn_id));
-    assert!(ctx.has_requested_repaint(), "active hold-confirm must keep repainting");
+    assert!(
+        ctx.has_requested_repaint(),
+        "active hold-confirm must keep repainting"
+    );
 }
 
 #[test]
 fn post_end_pass_focus_delta_detects_move_and_stays_silent_at_boundary() {
     let ctx = egui::Context::default();
     widgets::set_nav_mode(true);
-    let mut app = App::with(ctx.clone(), Settings { onboarded: true, ..Settings::default() }, false);
+    let mut app = App::with(
+        ctx.clone(),
+        Settings {
+            onboarded: true,
+            ..Settings::default()
+        },
+        false,
+    );
     app.nav.pad_mode = true;
     let base_raw = egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 320.0))),
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(640.0, 320.0),
+        )),
         ..Default::default()
     };
     let mut id_top = egui::Id::NULL;
@@ -1193,7 +1876,13 @@ fn post_end_pass_focus_delta_detects_move_and_stays_silent_at_boundary() {
     let mut raw_down = base_raw.clone();
     app.keys_for(&mut raw_down, crate::host::pad::DOWN, &|raw, k| {
         for pressed in [true, false] {
-            raw.events.push(egui::Event::Key { key: k, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE });
+            raw.events.push(egui::Event::Key {
+                key: k,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            });
         }
     });
     assert!(app.nav.nav_haptic_armed);
@@ -1205,7 +1894,11 @@ fn post_end_pass_focus_delta_detects_move_and_stays_silent_at_boundary() {
         });
     });
     assert_eq!(ctx.memory(|m| m.focused()), Some(id_bot));
-    assert_ne!(ctx.memory(|m| m.focused()), app.nav.nav_prev_focus, "focus moved -> post-end_pass delta must be true");
+    assert_ne!(
+        ctx.memory(|m| m.focused()),
+        app.nav.nav_prev_focus,
+        "focus moved -> post-end_pass delta must be true"
+    );
 
     // Frame 3: prepare_raw_input consumes nav_haptic_armed cleanly.
     let mut idle_raw = base_raw.clone();
@@ -1216,7 +1909,13 @@ fn post_end_pass_focus_delta_detects_move_and_stays_silent_at_boundary() {
     let mut raw_bound = base_raw;
     app.keys_for(&mut raw_bound, crate::host::pad::DOWN, &|raw, k| {
         for pressed in [true, false] {
-            raw.events.push(egui::Event::Key { key: k, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE });
+            raw.events.push(egui::Event::Key {
+                key: k,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            });
         }
     });
     assert_eq!(app.nav.nav_prev_focus, Some(id_bot));
@@ -1226,7 +1925,11 @@ fn post_end_pass_focus_delta_detects_move_and_stays_silent_at_boundary() {
             let _ = widgets::button(ui, None, "Second", widgets::Kind::Secondary);
         });
     });
-    assert_eq!(ctx.memory(|m| m.focused()), app.nav.nav_prev_focus, "at list boundary focus did not change");
+    assert_eq!(
+        ctx.memory(|m| m.focused()),
+        app.nav.nav_prev_focus,
+        "at list boundary focus did not change"
+    );
 }
 
 #[test]
@@ -1278,21 +1981,36 @@ fn bottom_hint_bar_fits_hold_confirm_across_verbose_locales_at_handheld_zoom() {
                     .exact_size(shell_chrome::BOTTOM_BAR_H)
                     .frame(egui::Frame::NONE)
                     .show(ui, |ui| {
-                        shell_shown = shell_chrome::bottom_hint_bar(ui, &shell_confirm_hints, crate::host::pad::Style::Xbox, &right_ver);
+                        shell_shown = shell_chrome::bottom_hint_bar(
+                            ui,
+                            &shell_confirm_hints,
+                            crate::host::pad::Style::Xbox,
+                            &right_ver,
+                        );
                     });
                 egui::Panel::bottom("app-hold-test")
                     .resizable(false)
                     .exact_size(shell_chrome::BOTTOM_BAR_H)
                     .frame(egui::Frame::NONE)
                     .show(ui, |ui| {
-                        app_shown = shell_chrome::bottom_hint_bar(ui, &app_confirm_hints, crate::host::pad::Style::Xbox, &right_ver);
+                        app_shown = shell_chrome::bottom_hint_bar(
+                            ui,
+                            &app_confirm_hints,
+                            crate::host::pad::Style::Xbox,
+                            &right_ver,
+                        );
                     });
                 egui::Panel::bottom("grid-hints-test")
                     .resizable(false)
                     .exact_size(shell_chrome::BOTTOM_BAR_H)
                     .frame(egui::Frame::NONE)
                     .show(ui, |ui| {
-                        grid_shown = shell_chrome::bottom_hint_bar(ui, &lib_grid_hints, crate::host::pad::Style::Xbox, "42 games");
+                        grid_shown = shell_chrome::bottom_hint_bar(
+                            ui,
+                            &lib_grid_hints,
+                            crate::host::pad::Style::Xbox,
+                            "42 games",
+                        );
                     });
             });
 
@@ -1320,7 +2038,14 @@ fn bottom_hint_bar_fits_hold_confirm_across_verbose_locales_at_handheld_zoom() {
         ..Default::default()
     };
     run_test_frame(&ctx, raw.clone(), |_| {});
-    let mut app = App::with(ctx.clone(), Settings { onboarded: true, ..Settings::default() }, false);
+    let mut app = App::with(
+        ctx.clone(),
+        Settings {
+            onboarded: true,
+            ..Settings::default()
+        },
+        false,
+    );
     app.nav.pad_mode = true;
     app.sessions.confirm_close = Some(CloseConfirm { focus: false });
     let fake_btn = egui::Id::unique("close-all-bottom-bar-test");
@@ -1336,21 +2061,37 @@ fn bottom_hint_bar_fits_hold_confirm_across_verbose_locales_at_handheld_zoom() {
                 live_shown = app.bottom_bar(ui);
             });
     });
-    assert!(live_shown >= 3, "live App::bottom_bar should fit hold-confirm hints at 1280x800@1.25x (got {live_shown})");
+    assert!(
+        live_shown >= 3,
+        "live App::bottom_bar should fit hold-confirm hints at 1280x800@1.25x (got {live_shown})"
+    );
 }
 
 #[test]
 fn embedded_library_input_stage_accepts_live_hub_devices() {
     let ctx = egui::Context::default();
     let raw = egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))),
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1280.0, 800.0),
+        )),
         ..Default::default()
     };
     let mut app = App::new_embedded(ctx.clone());
     app.library_scan_started = true;
-    app.input_stage = Some(super::input_stage::InputStage::open("demo-game".into(), "Demo Game".into(), 2));
-    assert!(app.has_input_stage_open(), "embedded App should report open InputStage to ShellUi");
-    assert!(app.input_stage_allows_scroll(), "idle InputStage should allow right-stick smooth scrolling");
+    app.input_stage = Some(super::input_stage::InputStage::open(
+        "demo-game".into(),
+        "Demo Game".into(),
+        2,
+    ));
+    assert!(
+        app.has_input_stage_open(),
+        "embedded App should report open InputStage to ShellUi"
+    );
+    assert!(
+        app.input_stage_allows_scroll(),
+        "idle InputStage should allow right-stick smooth scrolling"
+    );
     app.set_embedded_pad_scroll(420.0);
 
     let live_pads = vec![crate::host::pad::DeviceInfo {
@@ -1363,55 +2104,102 @@ fn embedded_library_input_stage_accepts_live_hub_devices() {
     }];
     let mut confirm_close = false;
     run_test_frame(&ctx, raw, |ui| {
-        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
-            let _ = app.draw_library_embedded(ui, "Demo Game", 2, 60.0, &mut confirm_close, &live_pads, &[]);
-        });
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE)
+            .show(ui, |ui| {
+                let _ = app.draw_library_embedded(
+                    ui,
+                    "Demo Game",
+                    2,
+                    60.0,
+                    &mut confirm_close,
+                    &live_pads,
+                    &[],
+                );
+            });
     });
-    assert!(app.has_input_stage_open(), "InputStage should remain open while rendering live pads");
-    assert_eq!(app.input_stage.as_ref().map(|s| s.pad_scroll_vel), Some(420.0), "embedded InputStage should receive forwarded right-stick scroll velocity");
+    assert!(
+        app.has_input_stage_open(),
+        "InputStage should remain open while rendering live pads"
+    );
+    assert_eq!(
+        app.input_stage.as_ref().map(|s| s.pad_scroll_vel),
+        Some(420.0),
+        "embedded InputStage should receive forwarded right-stick scroll velocity"
+    );
 }
 
 #[test]
 fn embedded_library_right_stick_scroll_targets_focused_pane() {
     let ctx = egui::Context::default();
     let raw = egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))),
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1280.0, 800.0),
+        )),
         ..Default::default()
     };
     let mut app = App::new_embedded(ctx.clone());
     app.library_scan_started = true;
     app.set_embedded_pad_mode(true);
-    assert!(app.nav.pad_mode, "set_embedded_pad_mode should sync pad_mode");
+    assert!(
+        app.nav.pad_mode,
+        "set_embedded_pad_mode should sync pad_mode"
+    );
 
     let mut card_id = egui::Id::NULL;
     let mut details_btn_id = egui::Id::NULL;
     run_test_frame(&ctx, raw.clone(), |ui| {
-        egui::Panel::right("test-details").exact_size(400.0).show(ui, |ui| {
-            app.lib.details_rect = Some(ui.max_rect());
-            details_btn_id = ui.button("Play").id;
-        });
+        egui::Panel::right("test-details")
+            .exact_size(400.0)
+            .show(ui, |ui| {
+                app.lib.details_rect = Some(ui.max_rect());
+                details_btn_id = ui.button("Play").id;
+            });
         egui::CentralPanel::default().show(ui, |ui| {
             card_id = ui.button("Game Card").id;
         });
     });
 
     ctx.memory_mut(|m| m.request_focus(card_id));
-    assert!(app.should_scroll_library(&ctx), "embedded Library card focus must allow right-stick scrolling of Library");
-    assert!(!app.focus_in_details(&ctx), "embedded Library card focus must not scroll Game Details");
+    assert!(
+        app.should_scroll_library(&ctx),
+        "embedded Library card focus must allow right-stick scrolling of Library"
+    );
+    assert!(
+        !app.focus_in_details(&ctx),
+        "embedded Library card focus must not scroll Game Details"
+    );
 
     ctx.memory_mut(|m| m.request_focus(details_btn_id));
-    assert!(app.focus_in_details(&ctx), "Game Details focus must allow right-stick scrolling of Game Details");
-    assert!(!app.should_scroll_library(&ctx), "Game Details focus must not scroll Library");
+    assert!(
+        app.focus_in_details(&ctx),
+        "Game Details focus must allow right-stick scrolling of Game Details"
+    );
+    assert!(
+        !app.should_scroll_library(&ctx),
+        "Game Details focus must not scroll Library"
+    );
 }
 
 #[test]
 fn empty_library_exposes_focusable_action_and_header_ids() {
     let ctx = egui::Context::default();
     let raw = egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))),
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1280.0, 800.0),
+        )),
         ..Default::default()
     };
-    let mut app = App::with(ctx.clone(), Settings { onboarded: true, ..Settings::default() }, false);
+    let mut app = App::with(
+        ctx.clone(),
+        Settings {
+            onboarded: true,
+            ..Settings::default()
+        },
+        false,
+    );
     app.lib.entries.clear();
     app.lib.search = "no-such-game".into();
     run_test_frame(&ctx, raw, |ui| {
@@ -1419,16 +2207,32 @@ fn empty_library_exposes_focusable_action_and_header_ids() {
             app.library(ui);
         });
     });
-    assert!(app.lib.empty_state_first.is_some(), "0-match search must register Clear button for controller focus recovery");
-    assert!(!app.lib.chip_ids.is_empty(), "Library chips must register in chip_ids");
+    assert!(
+        app.lib.empty_state_first.is_some(),
+        "0-match search must register Clear button for controller focus recovery"
+    );
+    assert!(
+        !app.lib.chip_ids.is_empty(),
+        "Library chips must register in chip_ids"
+    );
     let first_chip = *app.lib.chip_ids.iter().next().unwrap();
-    assert!(app.lib.is_header_id(first_chip), "chip_ids must be recognized as Library header IDs");
+    assert!(
+        app.lib.is_header_id(first_chip),
+        "chip_ids must be recognized as Library header IDs"
+    );
 }
 
 #[test]
 fn pad_mode_ignores_startup_pointer_and_jitter_but_exits_on_deliberate_move() {
     let ctx = egui::Context::default();
-    let mut app = App::with(ctx.clone(), Settings { onboarded: true, ..Settings::default() }, false);
+    let mut app = App::with(
+        ctx.clone(),
+        Settings {
+            onboarded: true,
+            ..Settings::default()
+        },
+        false,
+    );
     app.nav.pad_mode = true;
     widgets::set_nav_mode(true);
 
@@ -1442,21 +2246,59 @@ fn pad_mode_ignores_startup_pointer_and_jitter_but_exits_on_deliberate_move() {
     };
 
     // Synthetic initial PointerMoved on window map/focus establishes anchor without clearing pad_mode.
-    feed(&mut app, true, vec![egui::Event::PointerMoved(pos2(640.0, 400.0))]);
-    assert!(app.nav.pad_mode, "initial PointerMoved must not clear pad_mode");
+    feed(
+        &mut app,
+        true,
+        vec![egui::Event::PointerMoved(pos2(640.0, 400.0))],
+    );
+    assert!(
+        app.nav.pad_mode,
+        "initial PointerMoved must not clear pad_mode"
+    );
 
     // Sub-threshold jitter (< POINTER_EXIT_PAD_DIST) stays in pad_mode.
-    feed(&mut app, true, vec![egui::Event::PointerMoved(pos2(643.0, 402.0))]);
-    assert!(app.nav.pad_mode, "sub-threshold pointer jitter must not clear pad_mode");
+    feed(
+        &mut app,
+        true,
+        vec![egui::Event::PointerMoved(pos2(643.0, 402.0))],
+    );
+    assert!(
+        app.nav.pad_mode,
+        "sub-threshold pointer jitter must not clear pad_mode"
+    );
 
     // Losing focus clears the anchor so refocus synthetic PointerMoved stays in pad_mode.
-    feed(&mut app, false, vec![egui::Event::PointerMoved(pos2(20.0, 20.0)), egui::Event::PointerMoved(pos2(300.0, 300.0))]);
-    feed(&mut app, true, vec![egui::Event::PointerMoved(pos2(100.0, 100.0))]);
-    assert!(app.nav.pad_mode, "synthetic PointerMoved after refocus must not clear pad_mode");
+    feed(
+        &mut app,
+        false,
+        vec![
+            egui::Event::PointerMoved(pos2(20.0, 20.0)),
+            egui::Event::PointerMoved(pos2(300.0, 300.0)),
+        ],
+    );
+    feed(
+        &mut app,
+        true,
+        vec![egui::Event::PointerMoved(pos2(100.0, 100.0))],
+    );
+    assert!(
+        app.nav.pad_mode,
+        "synthetic PointerMoved after refocus must not clear pad_mode"
+    );
 
     // Deliberate pointer travel (>= POINTER_EXIT_PAD_DIST) exits pad_mode.
-    feed(&mut app, true, vec![egui::Event::PointerMoved(pos2(100.0 + POINTER_EXIT_PAD_DIST + 2.0, 100.0))]);
-    assert!(!app.nav.pad_mode, "deliberate pointer movement must exit pad_mode");
+    feed(
+        &mut app,
+        true,
+        vec![egui::Event::PointerMoved(pos2(
+            100.0 + POINTER_EXIT_PAD_DIST + 2.0,
+            100.0,
+        ))],
+    );
+    assert!(
+        !app.nav.pad_mode,
+        "deliberate pointer movement must exit pad_mode"
+    );
 
     // Re-entering pad_mode and clicking immediately exits pad_mode.
     app.nav.pad_mode = true;
@@ -1471,7 +2313,10 @@ fn pad_mode_ignores_startup_pointer_and_jitter_but_exits_on_deliberate_move() {
             modifiers: egui::Modifiers::NONE,
         }],
     );
-    assert!(!app.nav.pad_mode, "explicit pointer click must exit pad_mode");
+    assert!(
+        !app.nav.pad_mode,
+        "explicit pointer click must exit pad_mode"
+    );
 
     // Touch events also exit pad_mode cleanly.
     app.nav.pad_mode = true;
@@ -1493,7 +2338,14 @@ fn pad_mode_ignores_startup_pointer_and_jitter_but_exits_on_deliberate_move() {
 #[test]
 fn pointer_drag_scrolls_library_grid_without_touch_event() {
     let ctx = egui::Context::default();
-    let mut app = App::with(ctx.clone(), Settings { onboarded: true, ..Settings::default() }, false);
+    let mut app = App::with(
+        ctx.clone(),
+        Settings {
+            onboarded: true,
+            ..Settings::default()
+        },
+        false,
+    );
     // Populate enough games to overflow a 1280x800 viewport vertically.
     app.lib.entries = (0..36)
         .map(|i| Game {
@@ -1513,7 +2365,10 @@ fn pointer_drag_scrolls_library_grid_without_touch_event() {
     let mut step = |events: Vec<egui::Event>| {
         time += 0.016;
         let raw = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))),
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 800.0),
+            )),
             time: Some(time),
             events,
             ..Default::default()
@@ -1546,7 +2401,10 @@ fn pointer_drag_scrolls_library_grid_without_touch_event() {
         },
     ]);
     for step_i in 1..=6 {
-        step(vec![egui::Event::PointerMoved(pos2(start_pos.x, start_pos.y - step_i as f32 * 30.0))]);
+        step(vec![egui::Event::PointerMoved(pos2(
+            start_pos.x,
+            start_pos.y - step_i as f32 * 30.0,
+        ))]);
     }
     ctx.data_mut(|d| d.insert_temp(first_card_id, egui::Rect::NOTHING));
     step(vec![egui::Event::PointerButton {
@@ -1556,8 +2414,13 @@ fn pointer_drag_scrolls_library_grid_without_touch_event() {
         modifiers: egui::Modifiers::NONE,
     }]);
 
-    assert!(app.lib.selected.is_none(), "touch-dragging the library grid must not accidentally click/select a card");
-    let first_after = ctx.data(|d| d.get_temp::<egui::Rect>(first_card_id)).unwrap_or(egui::Rect::NOTHING);
+    assert!(
+        app.lib.selected.is_none(),
+        "touch-dragging the library grid must not accidentally click/select a card"
+    );
+    let first_after = ctx
+        .data(|d| d.get_temp::<egui::Rect>(first_card_id))
+        .unwrap_or(egui::Rect::NOTHING);
     assert!(
         first_after == egui::Rect::NOTHING || first_after.top() < first_top_before - 30.0,
         "pointer drag without Event::Touch must scroll the library grid upward (before={first_top_before}, after={first_after:?})"
@@ -1567,7 +2430,14 @@ fn pointer_drag_scrolls_library_grid_without_touch_event() {
 #[test]
 fn pad_mode_text_fields_do_not_trap_dpad_or_auto_open_osk() {
     let ctx = egui::Context::default();
-    let mut app = App::with(ctx.clone(), Settings { onboarded: true, ..Settings::default() }, false);
+    let mut app = App::with(
+        ctx.clone(),
+        Settings {
+            onboarded: true,
+            ..Settings::default()
+        },
+        false,
+    );
     app.steamos.on_steamos = true;
     app.nav.pad_mode = true;
     widgets::set_nav_mode(true);
@@ -1576,7 +2446,10 @@ fn pad_mode_text_fields_do_not_trap_dpad_or_auto_open_osk() {
     let mut p2 = "deck (2)".to_string();
     let mut p3 = "player3".to_string();
     let base_raw = egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 240.0))),
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(640.0, 240.0),
+        )),
         ..Default::default()
     };
     let mut id_p2 = egui::Id::NULL;
@@ -1593,13 +2466,22 @@ fn pad_mode_text_fields_do_not_trap_dpad_or_auto_open_osk() {
         });
     });
     assert_eq!(ctx.memory(|m| m.focused()), Some(id_p2));
-    assert!(app.nav.osk_last_at.is_none(), "focusing a text field must not auto-invoke the Steam OSK");
+    assert!(
+        app.nav.osk_last_at.is_none(),
+        "focusing a text field must not auto-invoke the Steam OSK"
+    );
 
     // Frame 2: D-pad Right in pad_mode must move focus to Player 3 instead of trapping in the caret.
     let mut raw_right = base_raw.clone();
     app.keys_for(&mut raw_right, crate::host::pad::RIGHT, &|raw, k| {
         for pressed in [true, false] {
-            raw.events.push(egui::Event::Key { key: k, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE });
+            raw.events.push(egui::Event::Key {
+                key: k,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            });
         }
     });
     run_test_frame(&ctx, raw_right, |ui| {
@@ -1608,7 +2490,11 @@ fn pad_mode_text_fields_do_not_trap_dpad_or_auto_open_osk() {
             let _ = widgets::text_field(ui, &mut p3, "Player 3", 180.0, 32);
         });
     });
-    assert_eq!(ctx.memory(|m| m.focused()), Some(id_p3), "D-pad Right must step from Player 2 to Player 3");
+    assert_eq!(
+        ctx.memory(|m| m.focused()),
+        Some(id_p3),
+        "D-pad Right must step from Player 2 to Player 3"
+    );
 
     // Frame 3: in desktop keyboard mode (pad_mode = false), ArrowLeft stays inside Player 3's caret.
     widgets::set_pad_mode(&ctx, false);
@@ -1634,7 +2520,11 @@ fn pad_mode_text_fields_do_not_trap_dpad_or_auto_open_osk() {
             let _ = widgets::text_field(ui, &mut p3, "Player 3", 180.0, 32);
         });
     });
-    assert_eq!(ctx.memory(|m| m.focused()), Some(id_p3), "physical keyboard ArrowLeft must keep focus inside TextEdit");
+    assert_eq!(
+        ctx.memory(|m| m.focused()),
+        Some(id_p3),
+        "physical keyboard ArrowLeft must keep focus inside TextEdit"
+    );
 }
 
 #[test]
@@ -1645,7 +2535,10 @@ fn dpad_navigation_scrolls_offscreen_buttons_into_view() {
     widgets::reset_focus_scroll(&ctx);
 
     let base_raw = egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 180.0))),
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(420.0, 180.0),
+        )),
         ..Default::default()
     };
     let mut time = 0.0;
@@ -1660,15 +2553,23 @@ fn dpad_navigation_scrolls_offscreen_buttons_into_view() {
         let mut scroll_y = 0.0f32;
         run_test_frame(&ctx, raw, |ui| {
             egui::CentralPanel::default().show(ui, |ui| {
-                let out = widgets::vscroll().id_salt("focus-scroll-test").auto_shrink([false, false]).show(ui, |ui| {
-                    for i in 0..12 {
-                        let r = widgets::button(ui, None, &format!("Action {i}"), widgets::Kind::Secondary);
-                        if focus_first && i == 0 {
-                            r.request_focus();
+                let out = widgets::vscroll()
+                    .id_salt("focus-scroll-test")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        for i in 0..12 {
+                            let r = widgets::button(
+                                ui,
+                                None,
+                                &format!("Action {i}"),
+                                widgets::Kind::Secondary,
+                            );
+                            if focus_first && i == 0 {
+                                r.request_focus();
+                            }
+                            ids.push(r.id);
                         }
-                        ids.push(r.id);
-                    }
-                });
+                    });
                 scroll_y = out.state.clamped_offset().y;
             });
         });
@@ -1678,7 +2579,10 @@ fn dpad_navigation_scrolls_offscreen_buttons_into_view() {
     step(vec![], true);
     let (ids, scroll_y) = step(vec![], false);
     assert_eq!(ctx.memory(|m| m.focused()), Some(ids[0]));
-    assert!(scroll_y < 1.0, "initial scroll offset should start near top, got {scroll_y}");
+    assert!(
+        scroll_y < 1.0,
+        "initial scroll offset should start near top, got {scroll_y}"
+    );
 
     // Navigate down 8 steps past the 180px viewport so focus lands on off-screen buttons.
     for _ in 0..8 {
@@ -1711,14 +2615,28 @@ fn dpad_navigation_scrolls_offscreen_buttons_into_view() {
         let (_, y) = step(vec![], false);
         final_scroll_y = y;
     }
-    assert_eq!(ctx.memory(|m| m.focused()), Some(ids[8]), "ArrowDown x8 must advance focus to Action 8");
-    assert!(final_scroll_y > 120.0, "ScrollArea must follow D-pad focus downward (scroll_y={final_scroll_y})");
+    assert_eq!(
+        ctx.memory(|m| m.focused()),
+        Some(ids[8]),
+        "ArrowDown x8 must advance focus to Action 8"
+    );
+    assert!(
+        final_scroll_y > 120.0,
+        "ScrollArea must follow D-pad focus downward (scroll_y={final_scroll_y})"
+    );
 }
 
 #[test]
 fn library_cache_tracks_mutations_and_lookups() {
     let ctx = egui::Context::default();
-    let mut app = App::with(ctx, Settings { onboarded: true, ..Settings::default() }, false);
+    let mut app = App::with(
+        ctx,
+        Settings {
+            onboarded: true,
+            ..Settings::default()
+        },
+        false,
+    );
     app.lib.scanned = sample();
     app.rebuild();
     app.lib.category = Category::All;
@@ -1728,13 +2646,20 @@ fn library_cache_tracks_mutations_and_lookups() {
     assert!(!app.visible_is_empty());
 
     let first_key = app.lib.entry_key(0).to_string();
-    assert_eq!(app.lib.game(&first_key).map(|g| g.name.as_str()), Some(app.lib.entries[0].name.as_str()));
+    assert_eq!(
+        app.lib.game(&first_key).map(|g| g.name.as_str()),
+        Some(app.lib.entries[0].name.as_str())
+    );
 
     // Hiding a game invalidates counts, visible, and hidden() immediately.
     app.settings.hidden.push(first_key.clone());
     assert!(app.hidden(&first_key));
     assert_eq!(app.visible_len(), initial_len - 1);
-    assert!(app.categories().iter().any(|&(c, n)| c == Category::Hidden && n == 1));
+    assert!(
+        app.categories()
+            .iter()
+            .any(|&(c, n)| c == Category::Hidden && n == 1)
+    );
 
     // Recent order updates invalidate cached Recent sort order.
     let k1 = app.lib.entry_key(1).to_string();

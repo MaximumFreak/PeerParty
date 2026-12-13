@@ -31,4 +31,3 @@ macro_rules! vcall {
     }};
 }
 pub(crate) use vcall;
-

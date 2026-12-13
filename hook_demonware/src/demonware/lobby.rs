@@ -21,9 +21,9 @@
 //! Tasks with no answer of their own here get success with no results, and are logged
 //! once each with their arguments, so a game's log says what it asked for.
 
+use peerparty_core::sync::traced::Mutex;
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
-use peerparty_core::sync::traced::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -183,8 +183,16 @@ pub fn task_error(task: u8, error: u32) -> Vec<u8> {
 /// How one lobby call was answered, with an optional throttle suffix (`detail`, such as a
 /// file name) so distinct files under one task each appear in the log.
 enum Dispatch {
-    Results { results: Vec<Vec<u8>>, detail: String, note: String },
-    Error { code: u32, detail: String, why: String },
+    Results {
+        results: Vec<Vec<u8>>,
+        detail: String,
+        note: String,
+    },
+    Error {
+        code: u32,
+        detail: String,
+        why: String,
+    },
     Empty,
 }
 
@@ -192,8 +200,18 @@ enum Dispatch {
 fn dispatch(service: u8, task: u8, args: &[u8]) -> Dispatch {
     if service == 10 {
         return match super::storage::handle(task, args) {
-            super::storage::StorageReply::Results { results, detail, note } => Dispatch::Results { results, detail, note },
-            super::storage::StorageReply::Error { code, detail, why } => Dispatch::Error { code, detail, why },
+            super::storage::StorageReply::Results {
+                results,
+                detail,
+                note,
+            } => Dispatch::Results {
+                results,
+                detail,
+                note,
+            },
+            super::storage::StorageReply::Error { code, detail, why } => {
+                Dispatch::Error { code, detail, why }
+            }
             super::storage::StorageReply::Unhandled => Dispatch::Empty,
         };
     }
@@ -209,24 +227,44 @@ fn dispatch(service: u8, task: u8, args: &[u8]) -> Dispatch {
             typed::f32(&mut r, 0.0);
             typed::u32(&mut r, 0);
             typed::string(&mut r, b"+00:00");
-            Dispatch::Results { results: vec![r], detail: String::new(), note: "1 result(s)".into() }
+            Dispatch::Results {
+                results: vec![r],
+                detail: String::new(),
+                note: "1 result(s)".into(),
+            }
         }
         // bdDML getUserHierarchicalData (3): empty success.
-        (27, 3) => Dispatch::Results { results: Vec::new(), detail: String::new(), note: "empty hierarchical data".into() },
+        (27, 3) => Dispatch::Results {
+            results: Vec::new(),
+            detail: String::new(),
+            note: "empty hierarchical data".into(),
+        },
         // bdPublisherVariables retrievePublisherVariables (1): empty variable set.
         (95, 1) => {
             let mut r = super::mm::Reader::new(args);
-            let group = r.string().map(|s| String::from_utf8_lossy(s).into_owned()).unwrap_or_default();
-            let ns = r.string().map(|s| String::from_utf8_lossy(s).into_owned()).unwrap_or_default();
+            let group = r
+                .string()
+                .map(|s| String::from_utf8_lossy(s).into_owned())
+                .unwrap_or_default();
+            let ns = r
+                .string()
+                .map(|s| String::from_utf8_lossy(s).into_owned())
+                .unwrap_or_default();
             let note = format!("group {group:?}, namespace {ns:?}: empty variable set");
-            Dispatch::Results { results: Vec::new(), detail: format!("{group}:{ns}"), note }
+            Dispatch::Results {
+                results: Vec::new(),
+                detail: format!("{group}:{ns}"),
+                note,
+            }
         }
         // bdDDL verifyDDLFiles: a count, then each DDL file's checksum. Every one matches
         // (a bdDDLChecksumResult: the checksum, then true): the server holds no other
         // copy of the game's data layouts to compare with.
         (96, 1) => {
             let mut r = super::mm::Reader::new(args);
-            let Some(n) = r.u32().map(|n| n.min(MAX_DDL_FILES)) else { return Dispatch::Empty };
+            let Some(n) = r.u32().map(|n| n.min(MAX_DDL_FILES)) else {
+                return Dispatch::Empty;
+            };
             let mut out = Vec::new();
             for _ in 0..n {
                 let Some(sum) = r.string() else { break };
@@ -236,19 +274,34 @@ fn dispatch(service: u8, task: u8, args: &[u8]) -> Dispatch {
                 out.push(v);
             }
             let note = format!("{} result(s)", out.len());
-            Dispatch::Results { results: out, detail: String::new(), note }
+            Dispatch::Results {
+                results: out,
+                detail: String::new(),
+                note,
+            }
         }
         // bdTitleUtilities getServerTime: a bdTimeStamp.
         (12, 6) => {
-            let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as u32).unwrap_or(0);
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs() as u32)
+                .unwrap_or(0);
             let mut r = Vec::new();
             typed::u32(&mut r, now);
-            Dispatch::Results { results: vec![r], detail: String::new(), note: "1 result(s)".into() }
+            Dispatch::Results {
+                results: vec![r],
+                detail: String::new(),
+                note: "1 result(s)".into(),
+            }
         }
         (21, _) => match super::mm::answer(task, args) {
             Some(results) => {
                 let note = format!("{} result(s)", results.len());
-                Dispatch::Results { results, detail: String::new(), note }
+                Dispatch::Results {
+                    results,
+                    detail: String::new(),
+                    note,
+                }
             }
             None => Dispatch::Empty,
         },
@@ -289,7 +342,11 @@ pub fn serve(mut conn: TcpStream) {
     let peer = conn.peer_addr().map(|a| a.to_string()).unwrap_or_default();
     log!("demonware lobby: a game connected from {peer}");
     let _ = conn.set_nodelay(true);
-    let mut c = Conn { transcript: Vec::new(), keys: None, sent: 0 };
+    let mut c = Conn {
+        transcript: Vec::new(),
+        keys: None,
+        sent: 0,
+    };
     match run(&mut conn, &mut c) {
         Ok(()) => log!("demonware lobby: the game closed its connection"),
         Err(e) => log!("demonware lobby: connection ended: {e}"),
@@ -310,11 +367,21 @@ fn read_burst(conn: &mut TcpStream) -> io::Result<Vec<u8>> {
         match conn.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => out.extend_from_slice(&buf[..n]),
-            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => break,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
+                break;
+            }
             Err(e) => return Err(e),
         }
         if out.len() > MAX_MESSAGE {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "client header too big"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "client header too big",
+            ));
         }
     }
     conn.set_read_timeout(None)?;
@@ -327,13 +394,19 @@ fn read_message(conn: &mut TcpStream) -> io::Result<(Vec<u8>, Vec<u8>)> {
     conn.read_exact(&mut len)?;
     let n = i32::from_le_bytes(len);
     if n < 0 {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("negative message length {n}")));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("negative message length {n}"),
+        ));
     }
     if n == 0 {
         return Ok((len.to_vec(), Vec::new()));
     }
     if n as usize > MAX_MESSAGE {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("message of {n} bytes")));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("message of {n} bytes"),
+        ));
     }
     let mut body = vec![0u8; n as usize];
     conn.read_exact(&mut body)?;
@@ -345,7 +418,10 @@ fn read_message(conn: &mut TcpStream) -> io::Result<(Vec<u8>, Vec<u8>)> {
 fn run(conn: &mut TcpStream, c: &mut Conn) -> io::Result<()> {
     // 1. The client's header.
     let header = read_burst(conn)?;
-    let first = header.get(..4).map(|b| u32::from_le_bytes(b.try_into().unwrap())).unwrap_or(0);
+    let first = header
+        .get(..4)
+        .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+        .unwrap_or(0);
     log!(
         "demonware lobby: client header ({} bytes, starts {first:#x}): {}",
         header.len(),
@@ -372,7 +448,11 @@ fn run(conn: &mut TcpStream, c: &mut Conn) -> io::Result<()> {
             continue;
         }
         if body.len() < 2 || body[0] != MARK {
-            log!("demonware lobby: unknown message ({} bytes): {}", body.len(), hex(&body[..body.len().min(64)]));
+            log!(
+                "demonware lobby: unknown message ({} bytes): {}",
+                body.len(),
+                hex(&body[..body.len().min(64)])
+            );
             continue;
         }
         match body[1] {
@@ -396,7 +476,10 @@ fn run(conn: &mut TcpStream, c: &mut Conn) -> io::Result<()> {
                 let mut done = vec![0x0A, 0, 0, 0, MARK, SERVER_AUTH_DONE];
                 done.extend_from_slice(&keys.response);
                 conn.write_all(&done)?;
-                log!("demonware lobby: client auth ({} bytes): signed in, keys derived", body.len());
+                log!(
+                    "demonware lobby: client auth ({} bytes): signed in, keys derived",
+                    body.len()
+                );
                 c.keys = Some(keys);
             }
             ENCRYPTED => {
@@ -405,7 +488,10 @@ fn run(conn: &mut TcpStream, c: &mut Conn) -> io::Result<()> {
                     continue;
                 };
                 let Some(plain) = open(&keys, &body) else {
-                    log!("demonware lobby: an encrypted message that doesn't decrypt ({} bytes)", body.len());
+                    log!(
+                        "demonware lobby: an encrypted message that doesn't decrypt ({} bytes)",
+                        body.len()
+                    );
                     continue;
                 };
                 call(conn, c, &keys, &plain)?;
@@ -422,14 +508,23 @@ fn run(conn: &mut TcpStream, c: &mut Conn) -> io::Result<()> {
 /// One decrypted call: u32 length, 0x86, service id, then the typed task id and args.
 fn call(conn: &mut TcpStream, c: &mut Conn, keys: &Keys, plain: &[u8]) -> io::Result<()> {
     if plain.len() < 6 || plain[4] != CALL {
-        log!("demonware lobby: a message that isn't a call: {}", hex(&plain[..plain.len().min(48)]));
+        log!(
+            "demonware lobby: a message that isn't a call: {}",
+            hex(&plain[..plain.len().min(48)])
+        );
         return Ok(());
     }
     // The length counts the service id and the task's bytes (after 0x86); the rest is
     // the cipher's zero padding.
     let len = u32::from_le_bytes(plain[..4].try_into().unwrap()) as usize;
-    let Some(end) = 5usize.checked_add(len).filter(|&end| (6..=plain.len()).contains(&end)) else {
-        log!("demonware lobby: invalid call length {len} for {} decrypted bytes", plain.len());
+    let Some(end) = 5usize
+        .checked_add(len)
+        .filter(|&end| (6..=plain.len()).contains(&end))
+    else {
+        log!(
+            "demonware lobby: invalid call length {len} for {} decrypted bytes",
+            plain.len()
+        );
         return Ok(());
     };
     let service = plain[5];
@@ -442,9 +537,21 @@ fn call(conn: &mut TcpStream, c: &mut Conn, keys: &Keys, plain: &[u8]) -> io::Re
     };
     let outcome = dispatch(service, task, args);
     let (detail, how, reply_body) = match outcome {
-        Dispatch::Error { code, detail, why } => (detail, format!(" (error {code}: {why})"), task_error(task, code)),
-        Dispatch::Results { results, detail, note } => (detail, format!(" ({note})"), task_reply(task, &results)),
-        Dispatch::Empty => (String::new(), " (no answer of its own: empty success)".to_string(), task_reply(task, &[])),
+        Dispatch::Error { code, detail, why } => (
+            detail,
+            format!(" (error {code}: {why})"),
+            task_error(task, code),
+        ),
+        Dispatch::Results {
+            results,
+            detail,
+            note,
+        } => (detail, format!(" ({note})"), task_reply(task, &results)),
+        Dispatch::Empty => (
+            String::new(),
+            " (no answer of its own: empty success)".to_string(),
+            task_reply(task, &[]),
+        ),
     };
     crate::log::throttled_key(("demonware call", service, task, &detail), 2, |n| {
         log!(
@@ -484,7 +591,10 @@ mod tests {
         let mut challenge = [0u8; 26];
         s.read_exact(&mut challenge).unwrap();
         assert_eq!(challenge[..6], [0x16, 0, 0, 0, MARK, SERVER_HEADER]);
-        assert_eq!(u32::from_le_bytes(challenge[6..10].try_into().unwrap()), SERVER_CHALLENGE);
+        assert_eq!(
+            u32::from_le_bytes(challenge[6..10].try_into().unwrap()),
+            SERVER_CHALLENGE
+        );
         transcript.extend_from_slice(&challenge);
 
         let mut ticket = [0u8; 128];
@@ -526,9 +636,13 @@ mod tests {
         assert_eq!(reply[..2], [MARK, ENCRYPTED]);
         let mut signed = len.to_vec();
         signed.extend_from_slice(&reply[..reply.len() - 8]);
-        assert_eq!(reply[reply.len() - 8..], crypto::hmac_sha1(&keys.hmac, &signed)[..8]);
+        assert_eq!(
+            reply[reply.len() - 8..],
+            crypto::hmac_sha1(&keys.hmac, &signed)[..8]
+        );
         let iv: [u8; 16] = reply[6..22].try_into().unwrap();
-        let plain = crypto::cbc_decrypt(&keys.server_to_client, &iv, &reply[22..reply.len() - 8]).unwrap();
+        let plain =
+            crypto::cbc_decrypt(&keys.server_to_client, &iv, &reply[22..reply.len() - 8]).unwrap();
         // Length, task reply, then typed transaction id, error 0, task 6, one result.
         assert_eq!(plain[4], TASK_REPLY);
         let body = &plain[5..];
@@ -547,7 +661,9 @@ mod tests {
         typed::string(&mut args, b"0123456789abcdef0123456789abcdef");
         typed::string(&mut args, b"fedcba9876543210fedcba9876543210");
         args.push(0);
-        let Dispatch::Results { results: got, .. } = dispatch(96, 1, &args) else { panic!("expected DDL results") };
+        let Dispatch::Results { results: got, .. } = dispatch(96, 1, &args) else {
+            panic!("expected DDL results")
+        };
         assert_eq!(got.len(), 2);
         let mut first = Vec::new();
         typed::string(&mut first, b"0123456789abcdef0123456789abcdef");
@@ -557,7 +673,12 @@ mod tests {
         let mut short = Vec::new();
         typed::u32(&mut short, u32::MAX);
         typed::string(&mut short, b"aa");
-        let Dispatch::Results { results: got_short, .. } = dispatch(96, 1, &short) else { panic!("expected DDL results") };
+        let Dispatch::Results {
+            results: got_short, ..
+        } = dispatch(96, 1, &short)
+        else {
+            panic!("expected DDL results")
+        };
         assert_eq!(got_short.len(), 1);
     }
 
@@ -567,7 +688,9 @@ mod tests {
         typed::string(&mut args, b"");
         typed::string(&mut args, b"nonexistent_keys_test.txt");
         args.push(0);
-        let Dispatch::Error { code, why, detail } = dispatch(10, 21, &args) else { panic!("expected BD_NO_FILE") };
+        let Dispatch::Error { code, why, detail } = dispatch(10, 21, &args) else {
+            panic!("expected BD_NO_FILE")
+        };
         assert_eq!(code, super::super::storage::NO_FILE);
         assert_eq!(detail, "nonexistent_keys_test.txt");
         assert!(why.contains("nonexistent_keys_test.txt"), "{why}");
@@ -581,20 +704,28 @@ mod tests {
 
     #[test]
     fn dml_and_publisher_variables_answer_cleanly() {
-        let Dispatch::Results { results: dml, .. } = dispatch(27, 2, &[]) else { panic!("expected bdDML result") };
+        let Dispatch::Results { results: dml, .. } = dispatch(27, 2, &[]) else {
+            panic!("expected bdDML result")
+        };
         assert_eq!(dml.len(), 1);
         let mut r = super::super::mm::Reader::new(&dml[0]);
         assert_eq!(r.string(), Some(&b"US"[..]));
         assert_eq!(r.string(), Some(&b"United States"[..]));
         assert_eq!(r.string(), Some(&b"New York"[..]));
         assert_eq!(r.string(), Some(&b"New York"[..]));
-        assert!(matches!(dispatch(27, 3, &[]), Dispatch::Results { results, .. } if results.is_empty()));
+        assert!(
+            matches!(dispatch(27, 3, &[]), Dispatch::Results { results, .. } if results.is_empty())
+        );
 
         let mut pv = Vec::new();
         typed::string(&mut pv, b"5446");
         typed::string(&mut pv, b"client");
         match dispatch(95, 1, &pv) {
-            Dispatch::Results { results, detail, note } => {
+            Dispatch::Results {
+                results,
+                detail,
+                note,
+            } => {
                 assert!(results.is_empty());
                 assert_eq!(detail, "5446:client");
                 assert!(note.contains("client"), "{note}");

@@ -1,7 +1,7 @@
 #[allow(unused_imports)]
-use super::*;
-#[allow(unused_imports)]
 use super::advert::*;
+#[allow(unused_imports)]
+use super::*;
 
 // ---- ISteamGameServer ----
 
@@ -9,7 +9,10 @@ pub fn server() -> Vec<(&'static str, usize)> {
     vec![
         ("InitGameServer", init_game_server as *const () as usize),
         ("SetProduct", set_product as *const () as usize),
-        ("SetGameDescription", set_game_description as *const () as usize),
+        (
+            "SetGameDescription",
+            set_game_description as *const () as usize,
+        ),
         ("SetModDir", set_mod_dir as *const () as usize),
         ("SetDedicatedServer", set_dedicated as *const () as usize),
         ("LogOn", log_on_token as *const () as usize),
@@ -28,25 +31,52 @@ pub fn server() -> Vec<(&'static str, usize)> {
         ("SetMapName", set_map_name as *const () as usize),
         ("SetPasswordProtected", set_password as *const () as usize),
         ("SetSpectatorPort", set_spectator_port as *const () as usize),
-        ("UpdateSpectatorPort~1", set_spectator_port as *const () as usize),
-        ("SetSpectatorServerName", set_spectator_name as *const () as usize),
+        (
+            "UpdateSpectatorPort~1",
+            set_spectator_port as *const () as usize,
+        ),
+        (
+            "SetSpectatorServerName",
+            set_spectator_name as *const () as usize,
+        ),
         ("ClearAllKeyValues", clear_key_values as *const () as usize),
         ("SetKeyValue", set_key_value as *const () as usize),
         ("SetGameTags", set_game_tags as *const () as usize),
         ("SetGameType~1", set_game_tags as *const () as usize),
         ("SetGameData", set_game_data as *const () as usize),
         ("SetRegion", set_region as *const () as usize),
-        ("SetAdvertiseServerActive", set_advertise as *const () as usize),
+        (
+            "SetAdvertiseServerActive",
+            set_advertise as *const () as usize,
+        ),
         ("EnableHeartbeats~1", set_advertise as *const () as usize),
         ("BeginAuthSession", begin_auth_session as *const () as usize),
         ("EndAuthSession", end_auth_session as *const () as usize),
-        ("UserHasLicenseForApp", user_has_license as *const () as usize),
-        ("SendUserConnectAndAuthenticate", send_user_connect as *const () as usize),
-        ("CreateUnauthenticatedUserConnection", create_unauthenticated as *const () as usize),
-        ("SendUserDisconnect", send_user_disconnect as *const () as usize),
+        (
+            "UserHasLicenseForApp",
+            user_has_license as *const () as usize,
+        ),
+        (
+            "SendUserConnectAndAuthenticate",
+            send_user_connect as *const () as usize,
+        ),
+        (
+            "CreateUnauthenticatedUserConnection",
+            create_unauthenticated as *const () as usize,
+        ),
+        (
+            "SendUserDisconnect",
+            send_user_disconnect as *const () as usize,
+        ),
         ("BUpdateUserData", update_user_data as *const () as usize),
-        ("BSetServerType~8", set_server_type_old as *const () as usize),
-        ("UpdateServerStatus~6", update_server_status_old as *const () as usize),
+        (
+            "BSetServerType~8",
+            set_server_type_old as *const () as usize,
+        ),
+        (
+            "UpdateServerStatus~6",
+            update_server_status_old as *const () as usize,
+        ),
     ]
 }
 
@@ -257,7 +287,11 @@ pub(super) fn resolve_connect_user(
 ) -> Result<Option<u64>, ()> {
     match crate::steam::p2p::verify_game_conn_blob(blob) {
         crate::steam::p2p::GameConnBlob::Valid(peer) => {
-            if is_known_peer(peer) { Ok(Some(steam_id(peer))) } else { Err(()) }
+            if is_known_peer(peer) {
+                Ok(Some(steam_id(peer)))
+            } else {
+                Err(())
+            }
         }
         crate::steam::p2p::GameConnBlob::Invalid => Err(()),
         crate::steam::p2p::GameConnBlob::NotOurs => Ok(by_ip()),
@@ -425,15 +459,27 @@ pub(super) fn player_at(ip: u32) -> Option<u64> {
     player_at_with(
         ip,
         crate::net::vlan::peer_for_vlan_ip,
-        |v4| crate::net::ipfwd::forwarded_peer(std::net::SocketAddr::new(std::net::IpAddr::V4(v4), 0)),
+        |v4| {
+            crate::net::ipfwd::forwarded_peer(std::net::SocketAddr::new(
+                std::net::IpAddr::V4(v4),
+                0,
+            ))
+        },
         |v4| {
             let lan = lan()?;
             let addr = std::net::IpAddr::V4(v4);
-            let known: Vec<u64> = crate::sys::lock(&S).server.as_ref().map(|s| s.players.keys().copied().collect()).unwrap_or_default();
+            let known: Vec<u64> = crate::sys::lock(&S)
+                .server
+                .as_ref()
+                .map(|s| s.players.keys().copied().collect())
+                .unwrap_or_default();
             let mut at: Vec<u64> = lan
                 .peers()
                 .into_iter()
-                .filter(|(p, _)| lan.peer_has_ip(*p, addr) || (addr.is_loopback() && lan.peer_ip(*p).is_some_and(|a| a.is_loopback())))
+                .filter(|(p, _)| {
+                    lan.peer_has_ip(*p, addr)
+                        || (addr.is_loopback() && lan.peer_ip(*p).is_some_and(|a| a.is_loopback()))
+                })
                 .map(|(p, _)| steam_id(p))
                 .collect();
             // Two players behind one real address (one PC, or one NAT): the one not on the
@@ -447,7 +493,8 @@ pub(super) fn player_at(ip: u32) -> Option<u64> {
 
 // ---- server init and dispatch exports ----
 
-pub(super) type InitV2Fn = unsafe extern "C" fn(u32, u16, u16, u32, *const c_char, *const c_char, *mut c_char) -> i32;
+pub(super) type InitV2Fn =
+    unsafe extern "C" fn(u32, u16, u16, u32, *const c_char, *const c_char, *mut c_char) -> i32;
 pub(super) type InitFn = unsafe extern "C" fn(u32, u16, u16, u16, u32, *const c_char) -> bool;
 pub(super) type VoidFn = unsafe extern "C" fn();
 pub(super) type IdFn = unsafe extern "C" fn() -> u64;
@@ -469,7 +516,11 @@ pub(super) fn started(ip: u32, game_port: u16, query_port: u16, version: &str) {
     let version = version.to_string();
     let mut changed = false;
     with_server(|s| {
-        if s.ip != ip || s.game_port != game_port || s.query_port != query_port || s.version != version {
+        if s.ip != ip
+            || s.game_port != game_port
+            || s.query_port != query_port
+            || s.version != version
+        {
             s.ip = ip;
             s.game_port = game_port;
             s.query_port = query_port;
@@ -478,7 +529,9 @@ pub(super) fn started(ip: u32, game_port: u16, query_port: u16, version: &str) {
         }
     });
     if changed {
-        log!("steam-lan game server started: ip={ip:#x} port={game_port} query={query_port} version={version}");
+        log!(
+            "steam-lan game server started: ip={ip:#x} port={game_port} query={query_port} version={version}"
+        );
     }
 }
 
@@ -506,7 +559,15 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-pub(super) unsafe fn run_init(slot: &OnceLock<GenericDetour<InitFn>>, ip: u32, steam_port: u16, game_port: u16, query_port: u16, mode: u32, version: *const c_char) -> bool {
+pub(super) unsafe fn run_init(
+    slot: &OnceLock<GenericDetour<InitFn>>,
+    ip: u32,
+    steam_port: u16,
+    game_port: u16,
+    query_port: u16,
+    mode: u32,
+    version: *const c_char,
+) -> bool {
     let Some(h) = slot.get() else { return false };
     SERVER_STARTED.store(true, Ordering::Relaxed);
     let ok = unsafe { h.call(ip, steam_port, game_port, query_port, mode, version) };
@@ -641,19 +702,31 @@ pub(super) fn sharing<'a>(exports: &'a [Export], name: &str, addr: usize) -> Vec
 pub fn attach(exports: &[Export]) -> Vec<usize> {
     let mut warned = Vec::new();
     for name in HOOKED {
-        let Some(e) = exports.iter().find(|e| e.name == name) else { continue };
+        let Some(e) = exports.iter().find(|e| e.name == name) else {
+            continue;
+        };
         let addr = e.addr as usize;
         let others = sharing(exports, name, addr);
         if !others.is_empty() && !warned.contains(&addr) {
             warned.push(addr);
-            let more = if others.len() > 4 { format!(", and {} more", others.len() - 4) } else { String::new() };
+            let more = if others.len() > 4 {
+                format!(", and {} more", others.len() - 4)
+            } else {
+                String::new()
+            };
             log!(
                 "steam-gs: {name}'s code is other exports' too ({}{more}): not hooked, since its hook would take their calls for its own; a game server it starts goes unseen by PeerParty",
                 others[..others.len().min(4)].join(", ")
             );
         }
     }
-    let find = |n: &str| exports.iter().find(|e| e.name == n).map(|e| e.addr as usize).filter(|&a| sharing(exports, n, a).is_empty());
+    let find = |n: &str| {
+        exports
+            .iter()
+            .find(|e| e.name == n)
+            .map(|e| e.addr as usize)
+            .filter(|&a| sharing(exports, n, a).is_empty())
+    };
     let mut patched = Vec::new();
     // The getters are hooked to see which pipe a dispatch asked for (`server_dispatch`).
     if let Some(a) = find("SteamGameServer_GetHSteamPipe") {
@@ -688,29 +761,51 @@ pub fn attach(exports: &[Export]) -> Vec<usize> {
             }
         }
     };
-    try_arm("SteamInternal_GameServer_Init_V2", &|a| arm(&INIT_V2, a, detour_init_v2 as InitV2Fn));
-    try_arm("SteamInternal_GameServer_Init", &|a| arm(&INIT, a, detour_init as InitFn));
-    try_arm("SteamGameServer_Init", &|a| arm(&INIT_LEGACY, a, detour_init_legacy as InitFn));
-    try_arm("SteamGameServer_InitSafe", &|a| arm(&INIT_SAFE, a, detour_init_safe as InitFn));
-    try_arm("SteamGameServer_Shutdown", &|a| arm(&SHUTDOWN, a, detour_shutdown as VoidFn));
-    let client_run_cb = exports.iter().find(|e| e.name == "SteamAPI_RunCallbacks").map(|e| e.addr as usize);
+    try_arm("SteamInternal_GameServer_Init_V2", &|a| {
+        arm(&INIT_V2, a, detour_init_v2 as InitV2Fn)
+    });
+    try_arm("SteamInternal_GameServer_Init", &|a| {
+        arm(&INIT, a, detour_init as InitFn)
+    });
+    try_arm("SteamGameServer_Init", &|a| {
+        arm(&INIT_LEGACY, a, detour_init_legacy as InitFn)
+    });
+    try_arm("SteamGameServer_InitSafe", &|a| {
+        arm(&INIT_SAFE, a, detour_init_safe as InitFn)
+    });
+    try_arm("SteamGameServer_Shutdown", &|a| {
+        arm(&SHUTDOWN, a, detour_shutdown as VoidFn)
+    });
+    let client_run_cb = exports
+        .iter()
+        .find(|e| e.name == "SteamAPI_RunCallbacks")
+        .map(|e| e.addr as usize);
     if find("SteamGameServer_RunCallbacks").is_some_and(|a| Some(a) == client_run_cb) {
         // steam/mod.rs hooks SteamAPI_RunCallbacks at this address (the RunCallbacks
         // family is one dispatch there), and delivers game server callbacks there too
         // (`piggyback_run_callbacks`); without that hook both are taken by name.
         if crate::steam::run_callbacks_hooked() {
-            log!("steam-gs: SteamGameServer_RunCallbacks shares SteamAPI_RunCallbacks: server callbacks go out there too");
+            log!(
+                "steam-gs: SteamGameServer_RunCallbacks shares SteamAPI_RunCallbacks: server callbacks go out there too"
+            );
         } else {
-            log!("steam-gs: SteamGameServer_RunCallbacks shares SteamAPI_RunCallbacks, whose code has no hook: both are taken by name, server callbacks go out after either");
+            log!(
+                "steam-gs: SteamGameServer_RunCallbacks shares SteamAPI_RunCallbacks, whose code has no hook: both are taken by name, server callbacks go out after either"
+            );
         }
     } else {
-        try_arm("SteamGameServer_RunCallbacks", &|a| arm(&RUN_CALLBACKS, a, detour_run_callbacks as VoidFn));
+        try_arm("SteamGameServer_RunCallbacks", &|a| {
+            arm(&RUN_CALLBACKS, a, detour_run_callbacks as VoidFn)
+        });
     }
-    try_arm("SteamGameServer_GetSteamID", &|a| arm(&GET_ID, a, detour_get_id as IdFn));
-    try_arm("SteamGameServer_BSecure", &|a| arm(&BSECURE, a, detour_bsecure as BoolFn));
+    try_arm("SteamGameServer_GetSteamID", &|a| {
+        arm(&GET_ID, a, detour_get_id as IdFn)
+    });
+    try_arm("SteamGameServer_BSecure", &|a| {
+        arm(&BSECURE, a, detour_bsecure as BoolFn)
+    });
     if !patched.is_empty() {
         log!("steam-lan game server exports hooked: {}", patched.len());
     }
     patched
 }
-

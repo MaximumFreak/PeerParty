@@ -24,9 +24,9 @@
 //!   on over and over.
 //! - `frame_ready`: the launcher's shared frame for drawing inside the game (present.rs).
 
-use peerparty_core::sync::traced;
 #[cfg(test)]
 use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -93,7 +93,8 @@ pub fn hid_reports_fresh() -> bool {
 
 /// What the game's invite dialog asked to invite to: used by the overlay's invite
 /// buttons until the overlay closes.
-static DIALOG: traced::Mutex<Option<(String, Option<Lobby>)>> = traced::Mutex::new("overlay.dialog", None);
+static DIALOG: traced::Mutex<Option<(String, Option<Lobby>)>> =
+    traced::Mutex::new("overlay.dialog", None);
 
 pub fn visible() -> bool {
     VISIBLE.load(Ordering::Relaxed)
@@ -115,10 +116,15 @@ pub fn pads_held_back() -> bool {
     // and what the input layers held for it goes, as when it says so. Off the game's
     // input call, which is where this is asked.
     if end_hold() {
-        log!("overlay: controllers reach the game again: the launcher didn't say the buttons were up within {} s", PADS_HELD_FOR.as_secs());
+        log!(
+            "overlay: controllers reach the game again: the launcher didn't say the buttons were up within {} s",
+            PADS_HELD_FOR.as_secs()
+        );
         // Not in tests: it would reset the input counters other tests read, out of turn.
         #[cfg(not(test))]
-        let _ = std::thread::Builder::new().name("peerparty-hold".into()).spawn(crate::input::hidden);
+        let _ = std::thread::Builder::new()
+            .name("peerparty-hold".into())
+            .spawn(crate::input::hidden);
     }
     false
 }
@@ -246,7 +252,9 @@ fn steam_page(dialog: &str, peer: bool) -> &'static str {
     match (d.as_str(), peer) {
         (_, true) => "profile",
         ("friends" | "players" | "community" | "chat" | "officialgamegroup", false) => "friends",
-        ("friendadd" | "friendrequestaccept" | "friendrequestignore" | "friendremove", false) => "friendadd",
+        ("friendadd" | "friendrequestaccept" | "friendrequestignore" | "friendremove", false) => {
+            "friendadd"
+        }
         ("lobbyinvite", false) => "invite",
         ("settings", false) => "settings",
         _ => "home",
@@ -304,7 +312,10 @@ mod tests {
         assert!(!h.end(), "nothing to end");
         h.start(now);
         assert!(h.on(now) && h.on(now + Duration::from_millis(1900)));
-        assert!(!h.on(now + PADS_HELD_FOR), "not held for ever if the launcher never says");
+        assert!(
+            !h.on(now + PADS_HELD_FOR),
+            "not held for ever if the launcher never says"
+        );
         assert!(h.end());
         assert!(!h.on(now) && !h.end());
         // Timed out, it still ends once.

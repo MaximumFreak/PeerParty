@@ -3,14 +3,14 @@
 //! without their loaders for every scheme and format. A picture larger than a card ever
 //! shows is scaled down before it's uploaded.
 
+use peerparty_core::sync::{Condvar, Mutex};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
-use peerparty_core::sync::{Condvar, Mutex};
 
 use eframe::egui;
-use egui::load::{ImageLoadResult, ImageLoader, ImagePoll, LoadError, SizeHint};
 use egui::ColorImage;
+use egui::load::{ImageLoadResult, ImageLoader, ImagePoll, LoadError, SizeHint};
 
 /// The longest side a picture is kept at (a tall cover at twice the display scale).
 const MAX_SIDE: u32 = 1024;
@@ -44,7 +44,11 @@ pub fn install(ctx: &egui::Context) {
 fn path_of(uri: &str) -> Option<PathBuf> {
     let rest = uri.strip_prefix("file://")?;
     let b = rest.as_bytes();
-    let rest = if b.len() > 2 && b[0] == b'/' && b[2] == b':' { &rest[1..] } else { rest };
+    let rest = if b.len() > 2 && b[0] == b'/' && b[2] == b':' {
+        &rest[1..]
+    } else {
+        rest
+    };
     Some(PathBuf::from(rest))
 }
 
@@ -57,7 +61,10 @@ fn decode(uri: &str) -> Result<ColorImage, String> {
         img = img.resize(MAX_SIDE, MAX_SIDE, image::imageops::FilterType::Triangle);
     }
     let rgba = img.to_rgba8();
-    Ok(ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw()))
+    Ok(ColorImage::from_rgba_unmultiplied(
+        [rgba.width() as usize, rgba.height() as usize],
+        rgba.as_raw(),
+    ))
 }
 
 impl FileImages {
@@ -65,27 +72,29 @@ impl FileImages {
         self.started.call_once(|| {
             for _ in 0..WORKERS {
                 let shared = self.shared.clone();
-                std::thread::spawn(move || loop {
-                    let (uri, ctx) = {
-                        let mut q = shared.queue.lock();
-                        loop {
-                            if let Some(job) = q.pop_front() {
-                                break job;
+                std::thread::spawn(move || {
+                    loop {
+                        let (uri, ctx) = {
+                            let mut q = shared.queue.lock();
+                            loop {
+                                if let Some(job) = q.pop_front() {
+                                    break job;
+                                }
+                                q = shared.wake.wait(q);
                             }
-                            q = shared.wake.wait(q);
+                        };
+                        let entry = match decode(&uri) {
+                            Ok(img) => Entry::Ready(Arc::new(img)),
+                            Err(e) => Entry::Failed(e),
+                        };
+                        let mut cache = shared.cache.lock();
+                        // Forgotten while it loaded: not put back.
+                        if let Some(slot) = cache.get_mut(&uri) {
+                            *slot = entry;
                         }
-                    };
-                    let entry = match decode(&uri) {
-                        Ok(img) => Entry::Ready(Arc::new(img)),
-                        Err(e) => Entry::Failed(e),
-                    };
-                    let mut cache = shared.cache.lock();
-                    // Forgotten while it loaded: not put back.
-                    if let Some(slot) = cache.get_mut(&uri) {
-                        *slot = entry;
+                        drop(cache);
+                        ctx.request_repaint();
                     }
-                    drop(cache);
-                    ctx.request_repaint();
                 });
             }
         });
@@ -111,7 +120,10 @@ impl ImageLoader for FileImages {
         cache.insert(uri.to_string(), Entry::Pending);
         drop(cache);
         self.start();
-        self.shared.queue.lock().push_back((uri.to_string(), ctx.clone()));
+        self.shared
+            .queue
+            .lock()
+            .push_back((uri.to_string(), ctx.clone()));
         self.shared.wake.notify_one();
         Ok(ImagePoll::Pending { size: None })
     }
@@ -126,11 +138,24 @@ impl ImageLoader for FileImages {
 
     fn byte_size(&self) -> usize {
         let cache = self.shared.cache.lock();
-        cache.values().map(|e| if let Entry::Ready(img) = e { img.pixels.len() * 4 } else { 0 }).sum()
+        cache
+            .values()
+            .map(|e| {
+                if let Entry::Ready(img) = e {
+                    img.pixels.len() * 4
+                } else {
+                    0
+                }
+            })
+            .sum()
     }
 
     fn has_pending(&self) -> bool {
-        self.shared.cache.lock().values().any(|e| matches!(e, Entry::Pending))
+        self.shared
+            .cache
+            .lock()
+            .values()
+            .any(|e| matches!(e, Entry::Pending))
     }
 }
 
@@ -141,8 +166,14 @@ mod tests {
     #[test]
     fn file_uris_name_their_files() {
         #[cfg(windows)]
-        assert_eq!(path_of("file:///C:/Games/x/cover.jpg"), Some(PathBuf::from("C:/Games/x/cover.jpg")));
-        assert_eq!(path_of("file:///home/kim/cover.png"), Some(PathBuf::from("/home/kim/cover.png")));
+        assert_eq!(
+            path_of("file:///C:/Games/x/cover.jpg"),
+            Some(PathBuf::from("C:/Games/x/cover.jpg"))
+        );
+        assert_eq!(
+            path_of("file:///home/kim/cover.png"),
+            Some(PathBuf::from("/home/kim/cover.png"))
+        );
         assert_eq!(path_of("https://example.com/a.png"), None);
     }
 
@@ -152,7 +183,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("peerparty-covers-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("big.png");
-        image::RgbaImage::from_pixel(1200, 1800, image::Rgba([10, 20, 30, 255])).save(&file).unwrap();
+        image::RgbaImage::from_pixel(1200, 1800, image::Rgba([10, 20, 30, 255]))
+            .save(&file)
+            .unwrap();
         let uri = format!("file:///{}", file.display().to_string().replace('\\', "/"));
         let img = decode(&uri).unwrap();
         assert_eq!(img.size[1], 1024);

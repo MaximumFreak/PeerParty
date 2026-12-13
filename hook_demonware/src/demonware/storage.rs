@@ -16,12 +16,12 @@
 //! account under `<demonware>\user\<title>\<account>\` and returned on reads (tasks 12,
 //! 13, 16), keeping each split-screen player's profile separate.
 
+use peerparty_core::sync::traced;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::LazyLock;
-use peerparty_core::sync::traced;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::log;
@@ -41,8 +41,16 @@ const MAX_LIST: usize = 256;
 /// Outcome of one `bdStorage` task call, with a short key (`detail`, usually the file
 /// name) so the lobby logger throttles per file rather than hiding later file names.
 pub enum StorageReply {
-    Results { results: Vec<Vec<u8>>, detail: String, note: String },
-    Error { code: u32, detail: String, why: String },
+    Results {
+        results: Vec<Vec<u8>>,
+        detail: String,
+        note: String,
+    },
+    Error {
+        code: u32,
+        detail: String,
+        why: String,
+    },
     Unhandled,
 }
 
@@ -63,7 +71,10 @@ fn game_dir() -> Option<PathBuf> {
             return Some(p);
         }
     }
-    std::env::current_exe().ok()?.parent().map(Path::to_path_buf)
+    std::env::current_exe()
+        .ok()?
+        .parent()
+        .map(Path::to_path_buf)
 }
 
 struct StorageDirs {
@@ -73,7 +84,10 @@ struct StorageDirs {
 
 impl StorageDirs {
     fn from_config() -> Self {
-        Self { dw: root(), game: game_dir() }
+        Self {
+            dw: root(),
+            game: game_dir(),
+        }
     }
 }
 
@@ -164,7 +178,11 @@ fn account_for(owner: u64) -> u64 {
 }
 
 fn user_dir_in(dw: Option<&Path>, owner: u64) -> Option<PathBuf> {
-    Some(dw?.join("user").join(title_folder()).join(account_for(owner).to_string()))
+    Some(
+        dw?.join("user")
+            .join(title_folder())
+            .join(account_for(owner).to_string()),
+    )
 }
 
 fn user_file_path_in(dw: Option<&Path>, owner: u64, name: &str) -> Option<PathBuf> {
@@ -193,7 +211,10 @@ fn file_id(name: &str) -> u64 {
 }
 
 fn unix_now() -> u32 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as u32).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as u32)
+        .unwrap_or(0)
 }
 
 fn file_mtime(path: &Path) -> u32 {
@@ -213,7 +234,14 @@ fn encode_file_data(data: &[u8]) -> Vec<u8> {
 }
 
 /// Serializes `bdFileInfo`: size, file_id, create_time, modified_time, priv, owner_id, filename.
-fn encode_file_info(name: &str, size: u32, created: u32, modified: u32, priv_flag: bool, owner_id: u64) -> Vec<u8> {
+fn encode_file_info(
+    name: &str,
+    size: u32,
+    created: u32,
+    modified: u32,
+    priv_flag: bool,
+    owner_id: u64,
+) -> Vec<u8> {
     let mut out = Vec::new();
     typed::u32(&mut out, size);
     typed::u64(&mut out, file_id(name));
@@ -226,7 +254,13 @@ fn encode_file_info(name: &str, size: u32, created: u32, modified: u32, priv_fla
 }
 
 /// Serializes `bdFileQueryResult`: user_id, platform, filename, error_code, data.
-fn encode_query_result(user_id: u64, platform: &[u8], name: &str, err: u32, data: &[u8]) -> Vec<u8> {
+fn encode_query_result(
+    user_id: u64,
+    platform: &[u8],
+    name: &str,
+    err: u32,
+    data: &[u8],
+) -> Vec<u8> {
     let mut out = Vec::with_capacity(data.len() + 32 + name.len());
     typed::u64(&mut out, user_id);
     typed::string(&mut out, platform);
@@ -237,7 +271,14 @@ fn encode_query_result(user_id: u64, platform: &[u8], name: &str, err: u32, data
 }
 
 /// Serializes `bdContextUserStorageFileInfo`: create_time, modified_time, priv, owner_id, account_type, filename.
-fn encode_context_file_info(created: u32, modified: u32, priv_flag: bool, owner_id: u64, platform: &[u8], name: &str) -> Vec<u8> {
+fn encode_context_file_info(
+    created: u32,
+    modified: u32,
+    priv_flag: bool,
+    owner_id: u64,
+    platform: &[u8],
+    name: &str,
+) -> Vec<u8> {
     let mut out = Vec::new();
     typed::u32(&mut out, created);
     typed::u32(&mut out, modified);
@@ -249,7 +290,13 @@ fn encode_context_file_info(created: u32, modified: u32, priv_flag: bool, owner_
 }
 
 /// Serializes `bdFile2`: 3x u32, priv, owner_id, platform, filename, data.
-fn encode_file2(priv_flag: bool, owner_id: u64, platform: &[u8], name: &str, data: &[u8]) -> Vec<u8> {
+fn encode_file2(
+    priv_flag: bool,
+    owner_id: u64,
+    platform: &[u8],
+    name: &str,
+    data: &[u8],
+) -> Vec<u8> {
     let mut out = Vec::with_capacity(data.len() + 48 + name.len());
     typed::u32(&mut out, 0);
     typed::u32(&mut out, 0);
@@ -294,14 +341,21 @@ fn glob_match(pattern: &str, text: &str) -> bool {
 }
 
 fn is_ignored_cache_file(name: &str) -> bool {
-    name.is_empty()
-        || name.starts_with('.')
-        || name.to_ascii_lowercase().ends_with(".tmp")
+    name.is_empty() || name.starts_with('.') || name.to_ascii_lowercase().ends_with(".tmp")
 }
 
 /// Lists matching publisher files across candidate folders (deduplicated by lowercase name).
-fn list_publisher_files_in(storage: &StorageDirs, pattern: &str, max_results: usize, offset: usize) -> Vec<Vec<u8>> {
-    let cap = if max_results == 0 { MAX_LIST } else { max_results.min(MAX_LIST) };
+fn list_publisher_files_in(
+    storage: &StorageDirs,
+    pattern: &str,
+    max_results: usize,
+    offset: usize,
+) -> Vec<Vec<u8>> {
+    let cap = if max_results == 0 {
+        MAX_LIST
+    } else {
+        max_results.min(MAX_LIST)
+    };
     // Exact name (no wildcards): check directly.
     if !pattern.is_empty() && !pattern.contains('*') && !pattern.contains('?') {
         if offset > 0 {
@@ -310,7 +364,14 @@ fn list_publisher_files_in(storage: &StorageDirs, pattern: &str, max_results: us
         return match read_publisher_file_in(storage, pattern) {
             Some((bytes, path)) => {
                 let ts = file_mtime(&path);
-                vec![encode_file_info(pattern, bytes.len() as u32, ts, ts, false, 0)]
+                vec![encode_file_info(
+                    pattern,
+                    bytes.len() as u32,
+                    ts,
+                    ts,
+                    false,
+                    0,
+                )]
             }
             None => Vec::new(),
         };
@@ -331,7 +392,12 @@ fn list_publisher_files_in(storage: &StorageDirs, pattern: &str, max_results: us
             if !seen.insert(name.to_ascii_lowercase()) {
                 continue;
             }
-            let ts = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs() as u32).unwrap_or(0);
+            let ts = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as u32)
+                .unwrap_or(0);
             entries.push((name, meta.len() as u32, ts));
         }
     }
@@ -367,29 +433,50 @@ fn handle_in(storage: &StorageDirs, task: u8, args: &[u8]) -> StorageReply {
         // setUserFile(context, filename, priv, data, [owner])
         10 => {
             let _context = r.string();
-            let Some(name_b) = r.string() else { return StorageReply::Unhandled };
+            let Some(name_b) = r.string() else {
+                return StorageReply::Unhandled;
+            };
             let name = String::from_utf8_lossy(name_b).into_owned();
             let priv_flag = r.bool().unwrap_or(false);
-            let Some(data) = r.blob() else { return StorageReply::Unhandled };
+            let Some(data) = r.blob() else {
+                return StorageReply::Unhandled;
+            };
             let owner = r.u64().unwrap_or(0);
             let now = unix_now();
             let note = match write_user_file_in(dw, owner, &name, data) {
                 Some(_) => format!("user file {name:?}: saved ({} bytes)", data.len()),
                 None => format!("user file {name:?}: not saved ({} bytes)", data.len()),
             };
-            let info = encode_file_info(&name, data.len() as u32, now, now, priv_flag, account_for(owner));
-            StorageReply::Results { results: vec![info], detail: name, note }
+            let info = encode_file_info(
+                &name,
+                data.len() as u32,
+                now,
+                now,
+                priv_flag,
+                account_for(owner),
+            );
+            StorageReply::Results {
+                results: vec![info],
+                detail: name,
+                note,
+            }
         }
         // getUserFile(context, filename, [owner, platform])
         12 => {
             let _context = r.string();
-            let Some(name_b) = r.string() else { return StorageReply::Unhandled };
+            let Some(name_b) = r.string() else {
+                return StorageReply::Unhandled;
+            };
             let name = String::from_utf8_lossy(name_b).into_owned();
             let owner = r.u64().unwrap_or(0);
             match read_user_file_in(dw, owner, &name) {
                 Some(bytes) => {
                     let note = format!("user file {name:?}: served ({} bytes)", bytes.len());
-                    StorageReply::Results { results: vec![encode_file_data(&bytes)], detail: name, note }
+                    StorageReply::Results {
+                        results: vec![encode_file_data(&bytes)],
+                        detail: name,
+                        note,
+                    }
                 }
                 None => StorageReply::Error {
                     code: NO_FILE,
@@ -413,35 +500,61 @@ fn handle_in(storage: &StorageDirs, task: u8, args: &[u8]) -> StorageReply {
                                 return None;
                             }
                             let name = e.file_name().to_string_lossy().into_owned();
-                            let ts = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs() as u32).unwrap_or(0);
+                            let ts = meta
+                                .modified()
+                                .ok()
+                                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                                .map(|d| d.as_secs() as u32)
+                                .unwrap_or(0);
                             Some((name, meta.len() as u32, ts))
                         })
                         .collect();
                     list.sort_by(|a, b| a.0.cmp(&b.0));
                     for (name, size, ts) in list.into_iter().take(MAX_LIST) {
-                        results.push(encode_file_info(&name, size, ts, ts, false, account_for(owner)));
+                        results.push(encode_file_info(
+                            &name,
+                            size,
+                            ts,
+                            ts,
+                            false,
+                            account_for(owner),
+                        ));
                     }
                 }
             }
             let note = format!("user file list: {} file(s)", results.len());
-            StorageReply::Results { results, detail: String::new(), note }
+            StorageReply::Results {
+                results,
+                detail: String::new(),
+                note,
+            }
         }
         // getFiles(context, user_count, [(user_id, platform)...], file_count, [filename...])
         16 => {
             let _context = r.string();
-            let Some(user_count) = r.u32() else { return StorageReply::Unhandled };
+            let Some(user_count) = r.u32() else {
+                return StorageReply::Unhandled;
+            };
             let mut users = Vec::new();
             for _ in 0..(user_count as usize).min(MAX_LIST) {
-                let (Some(uid), Some(plat)) = (r.u64(), r.string()) else { break };
+                let (Some(uid), Some(plat)) = (r.u64(), r.string()) else {
+                    break;
+                };
                 users.push((uid, plat.to_vec()));
             }
-            let Some(file_count) = r.u32() else { return StorageReply::Unhandled };
+            let Some(file_count) = r.u32() else {
+                return StorageReply::Unhandled;
+            };
             let mut results = Vec::new();
             let mut names = Vec::new();
             for i in 0..(file_count as usize).min(MAX_LIST) {
                 let Some(name_b) = r.string() else { break };
                 let name = String::from_utf8_lossy(name_b).into_owned();
-                let (uid, plat) = users.get(i).or_else(|| users.first()).map(|(u, p)| (*u, p.as_slice())).unwrap_or((0, b""));
+                let (uid, plat) = users
+                    .get(i)
+                    .or_else(|| users.first())
+                    .map(|(u, p)| (*u, p.as_slice()))
+                    .unwrap_or((0, b""));
                 match read_user_file_in(dw, uid, &name) {
                     Some(bytes) => results.push(encode_query_result(uid, plat, &name, 0, &bytes)),
                     None => results.push(encode_query_result(uid, plat, &name, NO_FILE, &[])),
@@ -449,16 +562,30 @@ fn handle_in(storage: &StorageDirs, task: u8, args: &[u8]) -> StorageReply {
                 names.push(name);
             }
             let detail = names.join(",");
-            let note = format!("batch user files ({}): {} entry(ies)", detail, results.len());
-            StorageReply::Results { results, detail, note }
+            let note = format!(
+                "batch user files ({}): {} entry(ies)",
+                detail,
+                results.len()
+            );
+            StorageReply::Results {
+                results,
+                detail,
+                note,
+            }
         }
         // uploadFilesNew(context, owner, platform, count, [(filename, data, version, priv)...])
         // uploadFiles(context, owner, platform, count, [(filename, data, unk, priv)...])
         18 | 24 => {
             let _context = r.string();
-            let Some(owner) = r.u64() else { return StorageReply::Unhandled };
-            let Some(platform) = r.string() else { return StorageReply::Unhandled };
-            let Some(count) = r.u32() else { return StorageReply::Unhandled };
+            let Some(owner) = r.u64() else {
+                return StorageReply::Unhandled;
+            };
+            let Some(platform) = r.string() else {
+                return StorageReply::Unhandled;
+            };
+            let Some(count) = r.u32() else {
+                return StorageReply::Unhandled;
+            };
             let now = unix_now();
             let mut results = Vec::new();
             let mut names = Vec::new();
@@ -470,15 +597,32 @@ fn handle_in(storage: &StorageDirs, task: u8, args: &[u8]) -> StorageReply {
                 let name = String::from_utf8_lossy(name_b).into_owned();
                 let _ = write_user_file_in(dw, owner, &name, data);
                 if task == 18 {
-                    results.push(encode_context_file_info(now, now, priv_flag, account_for(owner), platform, &name));
+                    results.push(encode_context_file_info(
+                        now,
+                        now,
+                        priv_flag,
+                        account_for(owner),
+                        platform,
+                        &name,
+                    ));
                 } else {
-                    results.push(encode_file2(priv_flag, account_for(owner), platform, &name, data));
+                    results.push(encode_file2(
+                        priv_flag,
+                        account_for(owner),
+                        platform,
+                        &name,
+                        data,
+                    ));
                 }
                 names.push(name);
             }
             let detail = names.join(",");
             let note = format!("uploaded {} user file(s): {detail}", results.len());
-            StorageReply::Results { results, detail, note }
+            StorageReply::Results {
+                results,
+                detail,
+                note,
+            }
         }
         // listPublisherFiles(context, date, num_results, offset, filename)
         20 => {
@@ -486,19 +630,40 @@ fn handle_in(storage: &StorageDirs, task: u8, args: &[u8]) -> StorageReply {
             let _date = r.u32();
             let num_results = r.u16().unwrap_or(0) as usize;
             let offset = r.u16().unwrap_or(0) as usize;
-            let pattern = r.string().map(|s| String::from_utf8_lossy(s).into_owned()).unwrap_or_default();
+            let pattern = r
+                .string()
+                .map(|s| String::from_utf8_lossy(s).into_owned())
+                .unwrap_or_default();
             let results = list_publisher_files_in(storage, &pattern, num_results, offset);
-            let note = format!("list publisher files {pattern:?}: {} match(es)", results.len());
-            StorageReply::Results { results, detail: pattern, note }
+            let note = format!(
+                "list publisher files {pattern:?}: {} match(es)",
+                results.len()
+            );
+            StorageReply::Results {
+                results,
+                detail: pattern,
+                note,
+            }
         }
         // getPublisherFile(context, filename)
         21 => {
             let _context = r.string();
-            let name = r.string().map(|n| String::from_utf8_lossy(n).into_owned()).unwrap_or_default();
+            let name = r
+                .string()
+                .map(|n| String::from_utf8_lossy(n).into_owned())
+                .unwrap_or_default();
             match read_publisher_file_in(storage, &name) {
                 Some((bytes, path)) => {
-                    let note = format!("publisher file {name:?}: served {} bytes from {}", bytes.len(), path.display());
-                    StorageReply::Results { results: vec![encode_file_data(&bytes)], detail: name, note }
+                    let note = format!(
+                        "publisher file {name:?}: served {} bytes from {}",
+                        bytes.len(),
+                        path.display()
+                    );
+                    StorageReply::Results {
+                        results: vec![encode_file_data(&bytes)],
+                        detail: name,
+                        note,
+                    }
                 }
                 None => {
                     log_missing_publisher_hint_in(dw);
@@ -517,13 +682,16 @@ fn handle_in(storage: &StorageDirs, task: u8, args: &[u8]) -> StorageReply {
 // --- Official-mode LPC harvester ------------------------------------------------------------
 
 /// Previously copied LPC files: lowercase filename -> (len, mtime secs).
-static HARVESTED: LazyLock<traced::Mutex<HashMap<String, (u64, u32)>>> = LazyLock::new(|| traced::Mutex::new("demonware.storage.harvested", Default::default()));
+static HARVESTED: LazyLock<traced::Mutex<HashMap<String, (u64, u32)>>> =
+    LazyLock::new(|| traced::Mutex::new("demonware.storage.harvested", Default::default()));
 static SWEEP_PENDING: AtomicBool = AtomicBool::new(false);
 
 /// Whether the Demonware layer is running against official servers and should snapshot
 /// verified files the game writes into its `LPC\` folder into PeerParty's publisher cache.
 pub fn harvest_wanted() -> bool {
-    crate::net::enabled() && !crate::net::skip("demonware") && crate::host::modes::official("demonware")
+    crate::net::enabled()
+        && !crate::net::skip("demonware")
+        && crate::host::modes::official("demonware")
 }
 
 /// Whether `path` is a file directly inside `<game_dir>\LPC\`.
@@ -537,8 +705,16 @@ fn lpc_file_in_game_dir(path: &str) -> Option<(PathBuf, String)> {
     }
     let parent = Path::new(&norm[..idx]);
     let g = game_dir()?;
-    let g_norm = g.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_ascii_lowercase();
-    let p_norm = parent.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_ascii_lowercase();
+    let g_norm = g
+        .to_string_lossy()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase();
+    let p_norm = parent
+        .to_string_lossy()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase();
     let p_norm = p_norm.strip_prefix(r"\\?\").unwrap_or(&p_norm);
     let g_norm = g_norm.strip_prefix(r"\\?\").unwrap_or(&g_norm);
     if p_norm != g_norm {
@@ -556,22 +732,34 @@ fn copy_lpc_file_to(lpc_dir: &Path, name: &str, dw: Option<&Path>) -> bool {
     if is_ignored_cache_file(name) {
         return false;
     }
-    let Some(safe) = local_store::file_name(name) else { return false };
+    let Some(safe) = local_store::file_name(name) else {
+        return false;
+    };
     let src = lpc_dir.join(&safe);
-    let Ok(meta) = fs::metadata(&src) else { return false };
+    let Ok(meta) = fs::metadata(&src) else {
+        return false;
+    };
     if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_FILE_SIZE as u64 {
         return false;
     }
-    let mtime = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs() as u32).unwrap_or(0);
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as u32)
+        .unwrap_or(0);
     let stamp = (meta.len(), mtime);
     let key = safe.to_ascii_lowercase();
     if crate::sys::lock(&HARVESTED).get(&key) == Some(&stamp) {
         return false;
     }
-    let Some(dst_dir) = dw.and_then(|r| Some(r.join("publisher").join(local_store::game_name()?))) else {
+    let Some(dst_dir) = dw.and_then(|r| Some(r.join("publisher").join(local_store::game_name()?)))
+    else {
         return false;
     };
-    let Ok(bytes) = fs::read(&src) else { return false };
+    let Ok(bytes) = fs::read(&src) else {
+        return false;
+    };
     if bytes.is_empty() || bytes.len() > MAX_FILE_SIZE {
         return false;
     }
@@ -592,7 +780,11 @@ fn copy_lpc_file_to(lpc_dir: &Path, name: &str, dw: Option<&Path>) -> bool {
         }
     }
     crate::sys::lock(&HARVESTED).insert(key, stamp);
-    log!("demonware storage: cached publisher file {safe} ({} bytes) from official session into {}", bytes.len(), dst.display());
+    log!(
+        "demonware storage: cached publisher file {safe} ({} bytes) from official session into {}",
+        bytes.len(),
+        dst.display()
+    );
     true
 }
 
@@ -602,7 +794,9 @@ pub fn harvest_lpc_dir(lpc_dir: &Path) -> usize {
 }
 
 fn harvest_lpc_dir_to(lpc_dir: &Path, dw: Option<&Path>) -> usize {
-    let Ok(rd) = fs::read_dir(lpc_dir) else { return 0 };
+    let Ok(rd) = fs::read_dir(lpc_dir) else {
+        return 0;
+    };
     let mut n = 0;
     for entry in rd.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -628,11 +822,13 @@ pub fn note_lpc_write(path: &str, finalized: bool) {
     }
     // Direct writes (without rename) finish after CreateFile returns: sweep shortly after.
     if !SWEEP_PENDING.swap(true, Ordering::AcqRel) {
-        let _ = std::thread::Builder::new().name("peerparty-dw-harvest".into()).spawn(move || {
-            std::thread::sleep(Duration::from_millis(600));
-            SWEEP_PENDING.store(false, Ordering::Release);
-            let _ = harvest_lpc_dir(&lpc_dir);
-        });
+        let _ = std::thread::Builder::new()
+            .name("peerparty-dw-harvest".into())
+            .spawn(move || {
+                std::thread::sleep(Duration::from_millis(600));
+                SWEEP_PENDING.store(false, Ordering::Release);
+                let _ = harvest_lpc_dir(&lpc_dir);
+            });
     }
 }
 
@@ -647,10 +843,14 @@ mod tests {
 
     impl TempEnv {
         fn new(tag: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!("peerparty-dw-storage-{tag}-{}", std::process::id()));
+            let dir = std::env::temp_dir()
+                .join(format!("peerparty-dw-storage-{tag}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&dir);
             fs::create_dir_all(&dir).unwrap();
-            let storage = StorageDirs { dw: Some(dir.join("dw")), game: Some(dir.join("game")) };
+            let storage = StorageDirs {
+                dw: Some(dir.join("dw")),
+                game: Some(dir.join("game")),
+            };
             Self { dir, storage }
         }
     }
@@ -684,7 +884,9 @@ mod tests {
         typed::string(&mut ask, b"");
         typed::string(&mut ask, b"playlists.gz");
         match handle_in(&env.storage, 21, &ask) {
-            StorageReply::Results { results, detail, .. } => {
+            StorageReply::Results {
+                results, detail, ..
+            } => {
                 assert_eq!(detail, "playlists.gz");
                 assert_eq!(results.len(), 1);
                 let mut r = Reader::new(&results[0]);
@@ -762,7 +964,9 @@ mod tests {
         mm::blob(&mut up, b"player-one-stats");
         typed::u64(&mut up, 111);
         match handle_in(&env.storage, 10, &up) {
-            StorageReply::Results { results, detail, .. } => {
+            StorageReply::Results {
+                results, detail, ..
+            } => {
                 assert_eq!(detail, "statsarchive00");
                 assert_eq!(results.len(), 1);
                 let mut r = Reader::new(&results[0]);
@@ -843,8 +1047,20 @@ mod tests {
         // Second pass skips unchanged files.
         assert_eq!(harvest_lpc_dir_to(&lpc, env.storage.dw.as_deref()), 0);
         let game = local_store::game_name().unwrap();
-        let cached = env.dir.join("dw").join("publisher").join(&game).join("playlists_tu23.gz");
+        let cached = env
+            .dir
+            .join("dw")
+            .join("publisher")
+            .join(&game)
+            .join("playlists_tu23.gz");
         assert_eq!(fs::read(&cached).unwrap(), b"SIGNED-PLAYLIST");
-        assert!(!env.dir.join("dw").join("publisher").join(&game).join(".manifest").exists());
+        assert!(
+            !env.dir
+                .join("dw")
+                .join("publisher")
+                .join(&game)
+                .join(".manifest")
+                .exists()
+        );
     }
 }

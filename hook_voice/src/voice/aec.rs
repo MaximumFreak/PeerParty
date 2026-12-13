@@ -21,17 +21,57 @@ use crate::log;
 
 use super::com::{self, CAPTURE, Guid, Hresult, IID_UNKNOWN, PropVariant, RENDER, release, vcall};
 
-const CLSID_AEC: Guid = Guid(0x745057C7, 0xF353, 0x4F2D, [0xA7, 0xEE, 0x58, 0x43, 0x44, 0x77, 0x73, 0x0E]);
-const IID_MEDIA_OBJECT: Guid = Guid(0xD8AD0F58, 0x5494, 0x4102, [0x97, 0xC5, 0xEC, 0x79, 0x8E, 0x59, 0xBC, 0xF4]);
-const IID_PROPERTY_STORE: Guid = Guid(0x886D8EEB, 0x8CF2, 0x4446, [0x8D, 0x02, 0xCD, 0xBA, 0x1D, 0xBD, 0xCF, 0x99]);
-const IID_MEDIA_BUFFER: Guid = Guid(0x59EFF8B9, 0x938C, 0x4A26, [0x82, 0xF2, 0x95, 0xCB, 0x84, 0xCD, 0xC8, 0x37]);
-const IID_AUDIO_CLIENT: Guid = Guid(0x1CB9AD4C, 0xDBFA, 0x4C32, [0xB1, 0x78, 0xC2, 0xF5, 0x68, 0xA7, 0x03, 0xB2]);
-const IID_RENDER_CLIENT: Guid = Guid(0xF294ACFC, 0x3146, 0x4483, [0xA7, 0xBF, 0xAD, 0xDC, 0xA7, 0xC2, 0x60, 0xE2]);
+const CLSID_AEC: Guid = Guid(
+    0x745057C7,
+    0xF353,
+    0x4F2D,
+    [0xA7, 0xEE, 0x58, 0x43, 0x44, 0x77, 0x73, 0x0E],
+);
+const IID_MEDIA_OBJECT: Guid = Guid(
+    0xD8AD0F58,
+    0x5494,
+    0x4102,
+    [0x97, 0xC5, 0xEC, 0x79, 0x8E, 0x59, 0xBC, 0xF4],
+);
+const IID_PROPERTY_STORE: Guid = Guid(
+    0x886D8EEB,
+    0x8CF2,
+    0x4446,
+    [0x8D, 0x02, 0xCD, 0xBA, 0x1D, 0xBD, 0xCF, 0x99],
+);
+const IID_MEDIA_BUFFER: Guid = Guid(
+    0x59EFF8B9,
+    0x938C,
+    0x4A26,
+    [0x82, 0xF2, 0x95, 0xCB, 0x84, 0xCD, 0xC8, 0x37],
+);
+const IID_AUDIO_CLIENT: Guid = Guid(
+    0x1CB9AD4C,
+    0xDBFA,
+    0x4C32,
+    [0xB1, 0x78, 0xC2, 0xF5, 0x68, 0xA7, 0x03, 0xB2],
+);
+const IID_RENDER_CLIENT: Guid = Guid(
+    0xF294ACFC,
+    0x3146,
+    0x4483,
+    [0xA7, 0xBF, 0xAD, 0xDC, 0xA7, 0xC2, 0x60, 0xE2],
+);
 const MEDIATYPE_AUDIO: Guid = Guid(0x73647561, 0, 0x10, [0x80, 0, 0, 0xAA, 0, 0x38, 0x9B, 0x71]);
 const SUBTYPE_PCM: Guid = Guid(1, 0, 0x10, [0x80, 0, 0, 0xAA, 0, 0x38, 0x9B, 0x71]);
-const FORMAT_WAVEFORMATEX: Guid = Guid(0x05589F81, 0xC356, 0x11CE, [0xBF, 0x01, 0x00, 0xAA, 0x00, 0x55, 0x59, 0x5A]);
+const FORMAT_WAVEFORMATEX: Guid = Guid(
+    0x05589F81,
+    0xC356,
+    0x11CE,
+    [0xBF, 0x01, 0x00, 0xAA, 0x00, 0x55, 0x59, 0x5A],
+);
 /// MFPKEY_WMAAECMA_*'s property set; the ids are PID_FIRST_USABLE (2) + n.
-const AEC_KEYS: Guid = Guid(0x6F52C567, 0x0360, 0x4BD2, [0x96, 0x17, 0xCC, 0xBF, 0x14, 0x21, 0xC9, 0x39]);
+const AEC_KEYS: Guid = Guid(
+    0x6F52C567,
+    0x0360,
+    0x4BD2,
+    [0x96, 0x17, 0xCC, 0xBF, 0x14, 0x21, 0xC9, 0x39],
+);
 const SYSTEM_MODE: u32 = 2;
 const DEVICE_INDEXES: u32 = 4;
 const FEATURE_MODE: u32 = 5;
@@ -42,15 +82,28 @@ fn set_prop(store: usize, pid: u32, vt: u16, value: i32) -> bool {
     #[repr(C)]
     struct Key(Guid, u32);
     let key = Key(AEC_KEYS, pid);
-    let mut v = PropVariant { vt, reserved: [0; 3], value: [0; 2] };
+    let mut v = PropVariant {
+        vt,
+        reserved: [0; 3],
+        value: [0; 2],
+    };
     v.value[0] = value as u32 as u64;
-    vcall!(store, 6, fn(*const Key, *const PropVariant) -> Hresult, &key, &v) >= 0
+    vcall!(
+        store,
+        6,
+        fn(*const Key, *const PropVariant) -> Hresult,
+        &key,
+        &v
+    ) >= 0
 }
 
 /// The place of endpoint `id` among the active endpoints of `flow`.
 fn index_of(enumerator: usize, flow: u32, id: &str) -> Option<u32> {
     let mut found = None;
-    for (i, dev) in com::active_devices(enumerator, flow).into_iter().enumerate() {
+    for (i, dev) in com::active_devices(enumerator, flow)
+        .into_iter()
+        .enumerate()
+    {
         if found.is_none() && com::device_id(dev).as_deref() == Some(id) {
             found = Some(i as u32);
         }
@@ -199,13 +252,33 @@ struct Silence {
 impl Silence {
     fn start(device: usize) -> Option<Silence> {
         let mut client = 0usize;
-        if vcall!(device, 3, fn(*const Guid, u32, *const c_void, *mut usize) -> Hresult, &IID_AUDIO_CLIENT, 0x17, std::ptr::null(), &mut client) < 0 || client == 0 {
+        if vcall!(
+            device,
+            3,
+            fn(*const Guid, u32, *const c_void, *mut usize) -> Hresult,
+            &IID_AUDIO_CLIENT,
+            0x17,
+            std::ptr::null(),
+            &mut client
+        ) < 0
+            || client == 0
+        {
             return None;
         }
         let mut format: *mut c_void = std::ptr::null_mut();
         let ok = vcall!(client, 8, fn(*mut *mut c_void) -> Hresult, &mut format) >= 0
             && !format.is_null()
-            && vcall!(client, 3, fn(u32, u32, i64, i64, *const c_void, *const Guid) -> Hresult, 0, 0, 1_000_000, 0, format, std::ptr::null()) >= 0;
+            && vcall!(
+                client,
+                3,
+                fn(u32, u32, i64, i64, *const c_void, *const Guid) -> Hresult,
+                0,
+                0,
+                1_000_000,
+                0,
+                format,
+                std::ptr::null()
+            ) >= 0;
         if !format.is_null() {
             unsafe { com::CoTaskMemFree(format) };
         }
@@ -213,13 +286,23 @@ impl Silence {
         let mut frames = 0u32;
         if !ok
             || vcall!(client, 4, fn(*mut u32) -> Hresult, &mut frames) < 0
-            || vcall!(client, 14, fn(*const Guid, *mut usize) -> Hresult, &IID_RENDER_CLIENT, &mut render) < 0
+            || vcall!(
+                client,
+                14,
+                fn(*const Guid, *mut usize) -> Hresult,
+                &IID_RENDER_CLIENT,
+                &mut render
+            ) < 0
             || render == 0
         {
             release(client);
             return None;
         }
-        let s = Silence { client, render, frames };
+        let s = Silence {
+            client,
+            render,
+            frames,
+        };
         s.top_up();
         vcall!(client, 10, fn() -> Hresult);
         Some(s)
@@ -233,7 +316,15 @@ impl Silence {
         }
         let free = self.frames.saturating_sub(padding);
         let mut data: *mut u8 = std::ptr::null_mut();
-        if free > 0 && vcall!(self.render, 3, fn(u32, *mut *mut u8) -> Hresult, free, &mut data) >= 0 {
+        if free > 0
+            && vcall!(
+                self.render,
+                3,
+                fn(u32, *mut *mut u8) -> Hresult,
+                free,
+                &mut data
+            ) >= 0
+        {
             vcall!(self.render, 4, fn(u32, u32) -> Hresult, free, 2); // AUDCLNT_BUFFERFLAGS_SILENT
         }
     }
@@ -264,19 +355,25 @@ impl Capture {
             log!("voice: no audio endpoints; echo cancellation off");
             return None;
         };
-        let silence = speakers.and_then(|id| com::device_by_id(enumerator, id)).and_then(|d| {
-            let s = Silence::start(d);
-            release(d);
-            s
-        });
+        let silence = speakers
+            .and_then(|id| com::device_by_id(enumerator, id))
+            .and_then(|d| {
+                let s = Silence::start(d);
+                release(d);
+                s
+            });
         let speakers = speakers.and_then(|id| index_of(enumerator, RENDER, id));
         let mic = index_of(enumerator, CAPTURE, mic);
         release(enumerator);
         let mic = mic?;
         let mut dmo = 0usize;
-        let hr = unsafe { com::CoCreateInstance(&CLSID_AEC, std::ptr::null(), 1, &IID_MEDIA_OBJECT, &mut dmo) };
+        let hr = unsafe {
+            com::CoCreateInstance(&CLSID_AEC, std::ptr::null(), 1, &IID_MEDIA_OBJECT, &mut dmo)
+        };
         if hr < 0 || dmo == 0 {
-            log!("voice: Windows' Voice Capture DSP isn't available ({hr:#x}); echo cancellation off");
+            log!(
+                "voice: Windows' Voice Capture DSP isn't available ({hr:#x}); echo cancellation off"
+            );
             return None;
         }
         let mut store = 0usize;
@@ -314,14 +411,23 @@ impl Capture {
             format: &wf,
         };
         let hr = vcall!(dmo, 9, fn(u32, *const MediaType, u32) -> Hresult, 0, &mt, 0);
-        let hr2 = if hr >= 0 { vcall!(dmo, 18, fn() -> Hresult) } else { hr };
+        let hr2 = if hr >= 0 {
+            vcall!(dmo, 18, fn() -> Hresult)
+        } else {
+            hr
+        };
         if hr2 < 0 {
             log!("voice: Voice Capture DSP didn't start ({hr2:#x}); echo cancellation off");
             release(dmo);
             return None;
         }
         // A second of audio; the DSP hands out 10 ms at a time.
-        let buf = Box::new(Buffer { vtbl: &BUFFER_VTBL, refs: 1, len: 0, data: vec![0; DEVICE_RATE as usize * 2] });
+        let buf = Box::new(Buffer {
+            vtbl: &BUFFER_VTBL,
+            refs: 1,
+            len: 0,
+            data: vec![0; DEVICE_RATE as usize * 2],
+        });
         Some(Capture { dmo, buf, silence })
     }
 
@@ -333,15 +439,31 @@ impl Capture {
         }
         for _ in 0..64 {
             self.buf.len = 0;
-            let mut ob = OutputBuffer { buffer: &mut *self.buf, status: 0, timestamp: 0, length: 0 };
+            let mut ob = OutputBuffer {
+                buffer: &mut *self.buf,
+                status: 0,
+                timestamp: 0,
+                length: 0,
+            };
             let mut status = 0u32;
-            let hr = vcall!(self.dmo, 22, fn(u32, u32, *mut OutputBuffer, *mut u32) -> Hresult, 0, 1, &mut ob, &mut status);
+            let hr = vcall!(
+                self.dmo,
+                22,
+                fn(u32, u32, *mut OutputBuffer, *mut u32) -> Hresult,
+                0,
+                1,
+                &mut ob,
+                &mut status
+            );
             if hr < 0 {
                 log!("voice: Voice Capture DSP stopped ({hr:#x})");
                 return false;
             }
             let n = self.buf.len as usize / 2;
-            out.extend((0..n).map(|i| i16::from_le_bytes([self.buf.data[i * 2], self.buf.data[i * 2 + 1]])));
+            out.extend(
+                (0..n)
+                    .map(|i| i16::from_le_bytes([self.buf.data[i * 2], self.buf.data[i * 2 + 1]])),
+            );
             // DMO_OUTPUT_DATA_BUFFERF_INCOMPLETE: more is ready.
             if ob.status & 0x0100_0000 == 0 || n == 0 {
                 return true;
@@ -368,7 +490,12 @@ mod tests {
     fn the_dsp_hands_out_16k_audio() {
         let snap = super::super::endpoints::snapshot();
         let speakers = snap.output.communications.clone();
-        let Some(mut c) = snap.input.communications.as_deref().and_then(|mic| Capture::open(mic, speakers.as_deref())) else {
+        let Some(mut c) = snap
+            .input
+            .communications
+            .as_deref()
+            .and_then(|mic| Capture::open(mic, speakers.as_deref()))
+        else {
             eprintln!("no microphone or no DSP: skipped");
             return;
         };
@@ -380,6 +507,10 @@ mod tests {
         }
         eprintln!("DSP: {} samples in {:?}", got.len(), start.elapsed());
         // Roughly real time once it's running (it may take a moment to start).
-        assert!(got.len() > DEVICE_RATE as usize / 10, "{} samples", got.len());
+        assert!(
+            got.len() > DEVICE_RATE as usize / 10,
+            "{} samples",
+            got.len()
+        );
     }
 }

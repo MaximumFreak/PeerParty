@@ -12,8 +12,8 @@
 //! sessions of some players (u64 ids; a session whose game fields hold one of them is
 //! an answer, all of them if none does, since on a LAN the one being joined is there).
 
-use std::collections::BTreeMap;
 use peerparty_core::sync::traced::Mutex;
+use std::collections::BTreeMap;
 
 use crate::log;
 
@@ -110,7 +110,12 @@ impl Session {
         r.u32()?;
         r.u32()?;
         let head = info[start..r.at].to_vec();
-        Some(Session { id, addr, head, game: r.rest().to_vec() })
+        Some(Session {
+            id,
+            addr,
+            head,
+            game: r.rest().to_vec(),
+        })
     }
 
     /// The find result: address, id, the two u32s, the player count, the game's fields.
@@ -135,13 +140,24 @@ impl Session {
 
     /// As text for LAN presence.
     pub fn encode(&self) -> String {
-        format!("{}.{}.{}.{}", hex(&self.id), hex(&self.addr), hex(&self.head), hex(&self.game))
+        format!(
+            "{}.{}.{}.{}",
+            hex(&self.id),
+            hex(&self.addr),
+            hex(&self.head),
+            hex(&self.game)
+        )
     }
 
     pub fn decode(text: &str) -> Option<Session> {
         let mut parts = text.split('.');
         let mut next = || unhex(parts.next()?);
-        Some(Session { id: next()?.try_into().ok()?, addr: next()?, head: next()?, game: next()? })
+        Some(Session {
+            id: next()?.try_into().ok()?,
+            addr: next()?,
+            head: next()?,
+            game: next()?,
+        })
     }
 }
 
@@ -149,7 +165,10 @@ fn unhex(s: &str) -> Option<Vec<u8>> {
     if s.len() % 2 != 0 {
         return None;
     }
-    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok())
+        .collect()
 }
 
 /// This copy's sessions, by id.
@@ -178,7 +197,9 @@ fn publish() {
 /// Every session of this title on the LAN, this copy's first.
 fn all_sessions() -> Vec<Session> {
     let mut out: Vec<Session> = crate::sys::lock(&MINE).values().cloned().collect();
-    let Some(lan) = crate::net::lan_if_started() else { return out };
+    let Some(lan) = crate::net::lan_if_started() else {
+        return out;
+    };
     let prefix = key_prefix();
     for (peer, _) in lan.peers() {
         for (k, v) in lan.presence(peer) {
@@ -219,7 +240,10 @@ pub fn answer(task: u8, args: &[u8]) -> Option<Vec<Vec<u8>>> {
         1 => {
             let id = new_id();
             let Some(s) = Session::from_info(id, args) else {
-                log!("demonware mm: a session this can't read: {}", hex(&args[..args.len().min(96)]));
+                log!(
+                    "demonware mm: a session this can't read: {}",
+                    hex(&args[..args.len().min(96)])
+                );
                 return Some(Vec::new());
             };
             log!(
@@ -262,7 +286,10 @@ pub fn answer(task: u8, args: &[u8]) -> Option<Vec<Vec<u8>>> {
         // findSessions(query): every session of this title.
         5 => {
             let found = all_sessions();
-            crate::log_throttled!(3, |n| log!("demonware mm: find sessions: {} on the LAN n={n}", found.len()));
+            crate::log_throttled!(3, |n| log!(
+                "demonware mm: find sessions: {} on the LAN n={n}",
+                found.len()
+            ));
             Some(found.iter().map(Session::result).collect())
         }
         // The sessions of some players (an array of u64 ids).
@@ -272,8 +299,15 @@ pub fn answer(task: u8, args: &[u8]) -> Option<Vec<Vec<u8>>> {
                 wanted.push(v);
             }
             let all = all_sessions();
-            let theirs: Vec<&Session> = all.iter().filter(|s| s.ids().iter().any(|i| wanted.contains(i))).collect();
-            let found: Vec<&Session> = if theirs.is_empty() { all.iter().collect() } else { theirs.clone() };
+            let theirs: Vec<&Session> = all
+                .iter()
+                .filter(|s| s.ids().iter().any(|i| wanted.contains(i)))
+                .collect();
+            let found: Vec<&Session> = if theirs.is_empty() {
+                all.iter().collect()
+            } else {
+                theirs.clone()
+            };
             log!(
                 "demonware mm: sessions of players {wanted:x?}: {} of theirs, answering {} of {} on the LAN",
                 theirs.len(),

@@ -43,6 +43,26 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v6
 
+      - name: Check formatting (rustfmt)
+        run: |
+          set -euo pipefail
+          CHANNEL="$(sed -nE 's/^channel[[:space:]]*=[[:space:]]*"([^"]+)"/\1/p' rust-toolchain.toml | head -n1)"
+          if [ -z "$CHANNEL" ]; then
+            echo "Failed to read channel from rust-toolchain.toml" >&2
+            exit 1
+          fi
+          for i in 1 2 3; do
+            if rustup toolchain install "$CHANNEL" --profile minimal --component rustfmt --no-self-update; then
+              break
+            fi
+            if [ "$i" -eq 3 ]; then
+              echo "rustup toolchain install failed" >&2
+              exit 1
+            fi
+            sleep $((i * 5))
+          done
+          RUSTUP_TOOLCHAIN="$CHANNEL" cargo fmt --all -- --check
+
       - name: Repository hygiene checks
         run: |
           python3 - << 'EOF'
@@ -312,7 +332,7 @@ jobs:
 
           non_code_re = re.compile(
               r"^(docs/|\.github/(ISSUE_TEMPLATE/|PULL_REQUEST_TEMPLATE\.md$|ci/|workflows/(nightly|release|auto-merge|ci-image)\.yml$)|"
-              r"[^/]+\.md$|LICENSE$|\.gitignore$)"
+              r"[^/]+\.md$|LICENSE$|\.gitignore$|\.git-blame-ignore-revs$)"
           )
           # Changes that affect packaging, linking, static CRT, DLL search safety, or CI itself
           # run full `testexe` binary builds on PRs; routine source PRs take the fast test+clippy path.

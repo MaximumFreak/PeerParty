@@ -164,7 +164,8 @@ pub mod demonware {
 
     pub mod auth {
         pub fn app_ticket(steam_id: u64, included: &[u8]) -> Vec<u8> {
-            super::super::host().map_or_else(Vec::new, |h| (h.demonware_app_ticket)(steam_id, included))
+            super::super::host()
+                .map_or_else(Vec::new, |h| (h.demonware_app_ticket)(steam_id, included))
         }
     }
 }
@@ -191,8 +192,8 @@ pub mod https {
     }
 
     pub mod client {
-        pub use super::super::Waits;
         use super::super::Request;
+        pub use super::super::Waits;
 
         pub fn pass_on(
             host: &'static str,
@@ -277,7 +278,9 @@ pub mod invite {
     }
 
     pub fn decision(from: PeerId, connect: &str, lobby: Option<&Lobby>) -> Decision {
-        super::host().map_or(Decision::Auto, |h| (h.invite_decision)(from, connect, lobby))
+        super::host().map_or(Decision::Auto, |h| {
+            (h.invite_decision)(from, connect, lobby)
+        })
     }
 
     pub fn send(to: Option<PeerId>, connect: &str) -> usize {
@@ -354,8 +357,10 @@ pub mod net {
     }
 
     pub fn enabled() -> bool {
-        super::host()
-            .map_or_else(|| crate::config::HookConfig::global().active, |h| (h.net_enabled)())
+        super::host().map_or_else(
+            || crate::config::HookConfig::global().active,
+            |h| (h.net_enabled)(),
+        )
     }
 
     pub fn skip(name: &str) -> bool {

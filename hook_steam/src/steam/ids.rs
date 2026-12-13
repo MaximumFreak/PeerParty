@@ -91,7 +91,11 @@ pub fn ordered_steam_id(mine: u64, me: PeerId, peer: PeerId) -> u64 {
     let key = u32::from_be_bytes(peer.0[0..4].try_into().unwrap()) as u64;
     let account = if peer.0 < me.0 {
         // Not below MIN_ACCOUNT where there's room, so account swaps still apply.
-        let low = if acc >= 2 * MIN_ACCOUNT { MIN_ACCOUNT } else { 1 };
+        let low = if acc >= 2 * MIN_ACCOUNT {
+            MIN_ACCOUNT
+        } else {
+            1
+        };
         if acc <= low {
             return lan_steam_id(peer);
         }
@@ -111,7 +115,12 @@ pub fn ordered_steam_id(mine: u64, me: PeerId, peer: PeerId) -> u64 {
 /// already shown that way (sticky: the game may have kept the SteamID). A player whose
 /// game uses our SteamID is shown under `ordered_steam_id`; other shared ones under
 /// their LAN SteamID.
-pub fn work_out(mine: u64, me: PeerId, told: &[Told], aliased: &HashSet<PeerId>) -> (HashMap<PeerId, Seen>, bool, Vec<PeerId>) {
+pub fn work_out(
+    mine: u64,
+    me: PeerId,
+    told: &[Told],
+    aliased: &HashSet<PeerId>,
+) -> (HashMap<PeerId, Seen>, bool, Vec<PeerId>) {
     let net_of = |t: &Told| t.net.unwrap_or_else(|| lan_steam_id(t.peer));
     let mut seen = HashMap::new();
     let mut clash = false;
@@ -121,7 +130,8 @@ pub fn work_out(mine: u64, me: PeerId, told: &[Told], aliased: &HashSet<PeerId>)
         let game = t.game.unwrap_or(net);
         let with_us = mine != 0 && (game == mine || net == mine);
         clash |= with_us;
-        let shared = (mine != 0 && net == mine) || told.iter().any(|o| o.peer != t.peer && net_of(o) == net);
+        let shared =
+            (mine != 0 && net == mine) || told.iter().any(|o| o.peer != t.peer && net_of(o) == net);
         if (with_us || shared) && !aliased.contains(&t.peer) {
             newly.push(t.peer);
         }
@@ -132,7 +142,15 @@ pub fn work_out(mine: u64, me: PeerId, told: &[Told], aliased: &HashSet<PeerId>)
         } else {
             net
         };
-        seen.insert(t.peer, Seen { shown, game, net, aware: t.game.is_some() });
+        seen.insert(
+            t.peer,
+            Seen {
+                shown,
+                game,
+                net,
+                aware: t.game.is_some(),
+            },
+        );
     }
     (seen, clash, newly)
 }
@@ -232,7 +250,11 @@ fn utf16_digit(data: &[u8], i: usize) -> bool {
 /// The byte order of the first whole SteamID in `data` (`bin` alternates little- and
 /// big-endian patterns): true for little-endian. A game writes one packet one way round.
 fn byte_order(data: &[u8], bin: &[([u8; 8], [u8; 8])]) -> Option<bool> {
-    (0..data.len()).find_map(|i| bin.iter().position(|(a, _)| data[i..].starts_with(a)).map(|k| k % 2 == 0))
+    (0..data.len()).find_map(|i| {
+        bin.iter()
+            .position(|(a, _)| data[i..].starts_with(a))
+            .map(|k| k % 2 == 0)
+    })
 }
 
 /// Whether the account ID matched at `i` (`le`: its little-endian pattern) is really a
@@ -241,9 +263,17 @@ fn byte_order(data: &[u8], bin: &[([u8; 8], [u8; 8])]) -> Option<bool> {
 /// the same account ID written the other way round 1..3 bytes on (`00 00 05 05 00 00`
 /// is both). The other reading wins when it is in the packet's byte order (`order`), or,
 /// with no whole SteamID to tell, when it starts 4-aligned and this one doesn't.
-fn read_across(data: &[u8], acc: &[([u8; 4], [u8; 4])], i: usize, le: bool, order: Option<bool>) -> bool {
+fn read_across(
+    data: &[u8],
+    acc: &[([u8; 4], [u8; 4])],
+    i: usize,
+    le: bool,
+    order: Option<bool>,
+) -> bool {
     let other = (i + 1..i + 4).find(|&j| {
-        acc.iter().enumerate().any(|(k, (a, _))| (k % 2 == 0) != le && data.get(j..).is_some_and(|d| d.starts_with(a)))
+        acc.iter().enumerate().any(|(k, (a, _))| {
+            (k % 2 == 0) != le && data.get(j..).is_some_and(|d| d.starts_with(a))
+        })
     });
     match (other, order) {
         (None, _) => false,
@@ -263,9 +293,18 @@ pub fn rewrite(data: &mut [u8], swaps: &[(u64, u64)], accounts: bool) -> Swapped
     }
     let bin: Vec<([u8; 8], [u8; 8])> = swaps
         .iter()
-        .flat_map(|(a, b)| [(a.to_le_bytes(), b.to_le_bytes()), (a.to_be_bytes(), b.to_be_bytes())])
+        .flat_map(|(a, b)| {
+            [
+                (a.to_le_bytes(), b.to_le_bytes()),
+                (a.to_be_bytes(), b.to_be_bytes()),
+            ]
+        })
         .collect();
-    let acc = if accounts { account_swaps(swaps) } else { Vec::new() };
+    let acc = if accounts {
+        account_swaps(swaps)
+    } else {
+        Vec::new()
+    };
     let wide: Vec<(Vec<u8>, Vec<u8>)> = swaps
         .iter()
         .map(|(a, b)| (utf16(&a.to_string()), utf16(&b.to_string())))
@@ -354,8 +393,14 @@ pub fn find_ids(data: &[u8], ids: &[u64]) -> Vec<String> {
             look(format!("{id} acc dec16"), utf16(&acc.to_string()));
         }
         if (0x100..=0xffff).contains(&acc) {
-            look(format!("{id} acc u16le"), (acc as u16).to_le_bytes().to_vec());
-            look(format!("{id} acc u16be"), (acc as u16).to_be_bytes().to_vec());
+            look(
+                format!("{id} acc u16le"),
+                (acc as u16).to_le_bytes().to_vec(),
+            );
+            look(
+                format!("{id} acc u16be"),
+                (acc as u16).to_be_bytes().to_vec(),
+            );
         }
         let mut v = Vec::new();
         let mut x = id;
@@ -375,7 +420,12 @@ pub fn find_ids(data: &[u8], ids: &[u64]) -> Vec<String> {
 
 /// The first `max` bytes of `data` as hex.
 pub fn hex_head(data: &[u8], max: usize) -> String {
-    let mut s: String = data.iter().take(max).map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ");
+    let mut s: String = data
+        .iter()
+        .take(max)
+        .map(|b| format!("{b:02x}"))
+        .collect::<Vec<_>>()
+        .join(" ");
     if data.len() > max {
         s.push_str(" ..");
     }
@@ -383,7 +433,9 @@ pub fn hex_head(data: &[u8], max: usize) -> String {
 }
 
 fn parse(kv: &[(String, String)], key: &str) -> Option<u64> {
-    kv.iter().find(|(k, _)| k == key).and_then(|(_, v)| v.parse().ok())
+    kv.iter()
+        .find(|(k, _)| k == key)
+        .and_then(|(_, v)| v.parse().ok())
 }
 
 /// One copy's SteamID book: what each LAN player is shown as, and whether we go by our
@@ -426,7 +478,11 @@ impl Book {
 
     /// The SteamID we go by on the network.
     pub fn net_id(&self) -> u64 {
-        if self.clashed && self.alias != 0 { self.alias } else { self.mine }
+        if self.clashed && self.alias != 0 {
+            self.alias
+        } else {
+            self.mine
+        }
     }
 
     /// Presence keys to publish (none until our SteamID is known).
@@ -452,14 +508,22 @@ impl Book {
             .into_iter()
             .map(|(peer, _)| {
                 let kv = lan.presence(peer);
-                Told { peer, net: parse(&kv, KEY_STEAM_ID), game: parse(&kv, KEY_STEAM_GAME) }
+                Told {
+                    peer,
+                    net: parse(&kv, KEY_STEAM_ID),
+                    game: parse(&kv, KEY_STEAM_GAME),
+                }
             })
             .collect();
         let (seen, clash, newly) = work_out(self.mine, lan.me(), &told, &self.aliased);
         for p in newly {
             let s = seen[&p];
             let name = lan.peer_name(p).unwrap_or_default();
-            let who = if self.mine != 0 && s.net == self.mine { "we".to_string() } else { "another player".to_string() };
+            let who = if self.mine != 0 && s.net == self.mine {
+                "we".to_string()
+            } else {
+                "another player".to_string()
+            };
             log!(
                 "steam-lan SteamID clash: {name} goes by SteamID {}, which {who} also use (one account on both PCs?); this game sees them as {} from now on",
                 s.net,
@@ -510,11 +574,20 @@ impl Book {
     }
 
     fn others(&self, but: PeerId) -> Vec<Seen> {
-        self.seen.iter().filter(|(p, _)| **p != but).map(|(_, s)| *s).collect()
+        self.seen
+            .iter()
+            .filter(|(p, _)| **p != but)
+            .map(|(_, s)| *s)
+            .collect()
     }
 
     pub fn swaps_in(&self, from: PeerId) -> Vec<(u64, u64)> {
-        swaps_in(self.seen(from), &self.others(from), self.mine, self.net_id())
+        swaps_in(
+            self.seen(from),
+            &self.others(from),
+            self.mine,
+            self.net_id(),
+        )
     }
 
     pub fn swaps_out(&self, to: PeerId) -> Vec<(u64, u64)> {
@@ -554,29 +627,76 @@ mod tests {
         let none = HashSet::new();
         let me = p(5);
         // An older copy telling our SteamID: shown under an ordered one, and we clash.
-        let (s, clash, newly) = work_out(SHARED, me, &[Told { peer: p(1), net: Some(SHARED), game: None }], &none);
+        let (s, clash, newly) = work_out(
+            SHARED,
+            me,
+            &[Told {
+                peer: p(1),
+                net: Some(SHARED),
+                game: None,
+            }],
+            &none,
+        );
         assert!(clash);
         assert_eq!(newly, vec![p(1)]);
         assert_eq!(s[&p(1)].shown, ordered_steam_id(SHARED, me, p(1)));
         // An aware copy that already moved to its LAN SteamID: its game is on ours, so
         // it's shown under an ordered one too, and we clash.
-        let (s, clash, newly) = work_out(SHARED, me, &[Told { peer: p(1), net: Some(lan_steam_id(p(1))), game: Some(SHARED) }], &none);
+        let (s, clash, newly) = work_out(
+            SHARED,
+            me,
+            &[Told {
+                peer: p(1),
+                net: Some(lan_steam_id(p(1))),
+                game: Some(SHARED),
+            }],
+            &none,
+        );
         assert!(clash);
         assert_eq!(newly, vec![p(1)]);
         assert_eq!(s[&p(1)].shown, ordered_steam_id(SHARED, me, p(1)));
         // Two others on one SteamID (we're someone else): both shown under LAN ones.
-        let told = [Told { peer: p(1), net: Some(SHARED), game: None }, Told { peer: p(2), net: Some(SHARED), game: None }];
+        let told = [
+            Told {
+                peer: p(1),
+                net: Some(SHARED),
+                game: None,
+            },
+            Told {
+                peer: p(2),
+                net: Some(SHARED),
+                game: None,
+            },
+        ];
         let (s, clash, _) = work_out(76561197960265729, me, &told, &none);
         assert!(!clash);
         assert_ne!(s[&p(1)].shown, s[&p(2)].shown);
         assert_ne!(s[&p(1)].shown, SHARED);
         // No clash: SteamIDs pass through.
-        let (s, clash, newly) = work_out(SHARED, me, &[Told { peer: p(1), net: Some(SHARED + 1), game: Some(SHARED + 1) }], &none);
+        let (s, clash, newly) = work_out(
+            SHARED,
+            me,
+            &[Told {
+                peer: p(1),
+                net: Some(SHARED + 1),
+                game: Some(SHARED + 1),
+            }],
+            &none,
+        );
         assert!(!clash && newly.is_empty());
         assert_eq!(s[&p(1)].shown, SHARED + 1);
         // Sticky: once shown under a LAN SteamID, it stays.
         let sticky: HashSet<PeerId> = [p(1)].into();
-        let (s, _, _) = work_out(SHARED, me, &[Told { peer: p(1), net: Some(SHARED + 1), game: None }], &sticky);
+        let (s, _, _) = work_out(
+            SHARED,
+            me,
+            &[Told {
+                peer: p(1),
+                net: Some(SHARED + 1),
+                game: None,
+            }],
+            &sticky,
+        );
         assert_eq!(s[&p(1)].shown, lan_steam_id(p(1)));
     }
 
@@ -585,14 +705,22 @@ mod tests {
         // Each copy's game is on SHARED (account 0x1234) and sees itself as SHARED. Whoever's
         // LAN id sorts first is below SHARED on the others' screens and they're above it on
         // its own: every screen has the same player first (a game's player 1 slot).
-        for (x, y) in [(p(1), p(2)), (p(0x80), p(0x7f)), (PeerId([0; 16]), PeerId([255; 16]))] {
+        for (x, y) in [
+            (p(1), p(2)),
+            (p(0x80), p(0x7f)),
+            (PeerId([0; 16]), PeerId([255; 16])),
+        ] {
             let (first, second) = if x.0 < y.0 { (x, y) } else { (y, x) };
             let second_on_first = ordered_steam_id(SHARED, first, second);
             let first_on_second = ordered_steam_id(SHARED, second, first);
             assert!(SHARED < second_on_first, "{second_on_first}");
             assert!(first_on_second < SHARED, "{first_on_second}");
             for id in [second_on_first, first_on_second] {
-                assert_eq!(id >> 32, SHARED >> 32, "same universe, type and instance as ours");
+                assert_eq!(
+                    id >> 32,
+                    SHARED >> 32,
+                    "same universe, type and instance as ours"
+                );
                 assert!(id as u32 >= MIN_ACCOUNT && id != SHARED);
                 assert_eq!(id.to_string().len(), SHARED.to_string().len());
             }
@@ -604,7 +732,10 @@ mod tests {
         assert!(ordered_steam_id(SHARED, c, a) < ordered_steam_id(SHARED, c, b));
         assert!(ordered_steam_id(SHARED, c, b) < SHARED);
         // No room below account 1: a LAN SteamID instead.
-        assert_eq!(ordered_steam_id(1 << 56 | 1 << 52 | 1 << 32 | 1, b, a), lan_steam_id(a));
+        assert_eq!(
+            ordered_steam_id(1 << 56 | 1 << 52 | 1 << 32 | 1, b, a),
+            lan_steam_id(a)
+        );
     }
 
     #[test]
@@ -614,8 +745,16 @@ mod tests {
         let (a, b, c) = (p(1), p(2), p(3));
         let real = 76561198000000001;
         let told_by = |x: PeerId| match x {
-            x if x == c => Told { peer: c, net: Some(real), game: Some(real) },
-            x => Told { peer: x, net: Some(lan_steam_id(x)), game: Some(SHARED) },
+            x if x == c => Told {
+                peer: c,
+                net: Some(real),
+                game: Some(real),
+            },
+            x => Told {
+                peer: x,
+                net: Some(lan_steam_id(x)),
+                game: Some(SHARED),
+            },
         };
         let none = HashSet::new();
         let (from_a, ..) = work_out(SHARED, a, &[told_by(b), told_by(c)], &none);
@@ -652,10 +791,21 @@ mod tests {
         d.extend_from_slice(&y.to_le_bytes());
         d.extend_from_slice(format!("|{x}|1{x}|").as_bytes());
         let n = rewrite(&mut d, &[(x, y), (y, x)], true);
-        assert_eq!(n, Swapped { ids: 3, accounts: 0 }, "a whole SteamID isn't also swapped as an account");
+        assert_eq!(
+            n,
+            Swapped {
+                ids: 3,
+                accounts: 0
+            },
+            "a whole SteamID isn't also swapped as an account"
+        );
         assert_eq!(&d[2..10], &y.to_le_bytes());
         assert_eq!(&d[10..18], &x.to_le_bytes());
-        assert_eq!(&d[18..], format!("|{y}|1{x}|").as_bytes(), "a longer number is left alone");
+        assert_eq!(
+            &d[18..],
+            format!("|{y}|1{x}|").as_bytes(),
+            "a longer number is left alone"
+        );
         assert_eq!(x.to_string().len(), y.to_string().len());
     }
 
@@ -671,10 +821,20 @@ mod tests {
         d.extend_from_slice(&4660u16.to_le_bytes());
         let mut text = d.clone();
         let n = rewrite(&mut d, &[(x, y), (y, x)], true);
-        assert_eq!(n, Swapped { ids: 0, accounts: 2 });
+        assert_eq!(
+            n,
+            Swapped {
+                ids: 0,
+                accounts: 2
+            }
+        );
         assert_eq!(&d[1..5], &ay.to_le_bytes());
         assert_eq!(&d[5..9], &ax.to_le_bytes());
-        assert_eq!(&d[9..], &4660u16.to_le_bytes(), "a 16-bit 4660 is left alone");
+        assert_eq!(
+            &d[9..],
+            &4660u16.to_le_bytes(),
+            "a 16-bit 4660 is left alone"
+        );
         // Text (lobby data, rich presence) and accounts off: untouched.
         assert!(!rewrite(&mut text, &[(x, y), (y, x)], false).any());
         // Tiny account IDs aren't swapped as 4 bytes.
@@ -691,11 +851,21 @@ mod tests {
         d.extend_from_slice(&utf16(&format!("<{x}>")));
         d.extend_from_slice(&utf16(&format!("1{x}")));
         let n = rewrite(&mut d, &[(x, y), (y, x)], true);
-        assert_eq!(n, Swapped { ids: 2, accounts: 1 });
+        assert_eq!(
+            n,
+            Swapped {
+                ids: 2,
+                accounts: 1
+            }
+        );
         assert_eq!(&d[0..8], &y.to_be_bytes());
         assert_eq!(&d[8..12], &(y as u32).to_be_bytes());
         assert_eq!(&d[12..12 + 2 * 19], &utf16(&format!("<{y}>"))[..]);
-        assert_eq!(&d[12 + 2 * 19..], &utf16(&format!("1{x}"))[..], "a longer number is left alone");
+        assert_eq!(
+            &d[12 + 2 * 19..],
+            &utf16(&format!("1{x}"))[..],
+            "a longer number is left alone"
+        );
     }
 
     #[test]
@@ -723,7 +893,11 @@ mod tests {
                 let n = rewrite(&mut d, &swaps, true);
                 let what = format!("order {order:?}, le {le}");
                 assert_eq!(n.accounts, 1, "{what}");
-                assert_eq!(&d[at..at + 4], &enc4(SHARED as u32), "{what}: the neighbour is untouched");
+                assert_eq!(
+                    &d[at..at + 4],
+                    &enc4(SHARED as u32),
+                    "{what}: the neighbour is untouched"
+                );
                 assert_eq!(&d[at + 4..at + 8], &enc4(y as u32), "{what}");
             }
         }
@@ -745,27 +919,72 @@ mod tests {
     #[test]
     fn swaps_for_old_and_new_copies() {
         let alias = lan_steam_id(p(7));
-        let aware = Seen { shown: lan_steam_id(p(1)), game: SHARED, net: lan_steam_id(p(1)), aware: true };
+        let aware = Seen {
+            shown: lan_steam_id(p(1)),
+            game: SHARED,
+            net: lan_steam_id(p(1)),
+            aware: true,
+        };
         // From an aware clashing copy: its SHARED is it, our alias is us.
-        assert_eq!(swaps_in(Some(aware), &[], SHARED, alias), vec![(SHARED, lan_steam_id(p(1))), (alias, SHARED)]);
+        assert_eq!(
+            swaps_in(Some(aware), &[], SHARED, alias),
+            vec![(SHARED, lan_steam_id(p(1))), (alias, SHARED)]
+        );
         // To an aware copy shown as its network SteamID: nothing, it swaps on its side.
         assert!(swaps_out(Some(aware), &[], SHARED, alias).is_empty());
         // Shown under an ordered SteamID: that goes as its network one, which it swaps
         // back to its own SHARED.
-        let ordered = Seen { shown: ordered_steam_id(SHARED, p(7), p(1)), ..aware };
-        assert_eq!(swaps_out(Some(ordered), &[], SHARED, alias), vec![(ordered.shown, ordered.net)]);
-        assert_eq!(swaps_in(Some(ordered), &[], SHARED, alias), vec![(SHARED, ordered.shown), (ordered.net, ordered.shown), (alias, SHARED)]);
+        let ordered = Seen {
+            shown: ordered_steam_id(SHARED, p(7), p(1)),
+            ..aware
+        };
+        assert_eq!(
+            swaps_out(Some(ordered), &[], SHARED, alias),
+            vec![(ordered.shown, ordered.net)]
+        );
+        assert_eq!(
+            swaps_in(Some(ordered), &[], SHARED, alias),
+            vec![
+                (SHARED, ordered.shown),
+                (ordered.net, ordered.shown),
+                (alias, SHARED)
+            ]
+        );
         // To an older copy shown here under its LAN id: our SHARED goes as our alias, its LAN id as its SHARED.
-        let old = Seen { shown: lan_steam_id(p(1)), game: SHARED, net: SHARED, aware: false };
-        assert_eq!(swaps_out(Some(old), &[], SHARED, alias), vec![(SHARED, alias), (lan_steam_id(p(1)), SHARED)]);
+        let old = Seen {
+            shown: lan_steam_id(p(1)),
+            game: SHARED,
+            net: SHARED,
+            aware: false,
+        };
+        assert_eq!(
+            swaps_out(Some(old), &[], SHARED, alias),
+            vec![(SHARED, alias), (lan_steam_id(p(1)), SHARED)]
+        );
         // ... and naming that older copy to someone else doesn't send our SteamID.
-        assert_eq!(swaps_out(Some(ordered), &[old], SHARED, alias), vec![(ordered.shown, ordered.net)]);
+        assert_eq!(
+            swaps_out(Some(ordered), &[old], SHARED, alias),
+            vec![(ordered.shown, ordered.net)]
+        );
         // Two older copies on one network SteamID: it isn't swapped in.
-        let old2 = Seen { shown: lan_steam_id(p(2)), game: 5 << 32, net: 5 << 32, aware: false };
-        let old3 = Seen { shown: lan_steam_id(p(3)), ..old2 };
+        let old2 = Seen {
+            shown: lan_steam_id(p(2)),
+            game: 5 << 32,
+            net: 5 << 32,
+            aware: false,
+        };
+        let old3 = Seen {
+            shown: lan_steam_id(p(3)),
+            ..old2
+        };
         assert!(swaps_in(None, &[old2, old3], SHARED, SHARED).is_empty());
         // No clash anywhere: nothing.
-        let fine = Seen { shown: SHARED + 1, game: SHARED + 1, net: SHARED + 1, aware: true };
+        let fine = Seen {
+            shown: SHARED + 1,
+            game: SHARED + 1,
+            net: SHARED + 1,
+            aware: true,
+        };
         assert!(swaps_in(Some(fine), &[], SHARED, SHARED).is_empty());
         assert!(swaps_out(Some(fine), &[], SHARED, SHARED).is_empty());
     }
@@ -787,7 +1006,12 @@ mod tests {
         .expect("start")
     }
 
-    fn pump(lans: &[&Lan], events: &mut [Vec<peerparty_core::Event>], what: &str, mut done: impl FnMut(&mut [Vec<peerparty_core::Event>]) -> bool) {
+    fn pump(
+        lans: &[&Lan],
+        events: &mut [Vec<peerparty_core::Event>],
+        what: &str,
+        mut done: impl FnMut(&mut [Vec<peerparty_core::Event>]) -> bool,
+    ) {
         let deadline = Instant::now() + Duration::from_secs(15);
         while !done(events) {
             for (l, e) in lans.iter().zip(events.iter_mut()) {
@@ -813,14 +1037,21 @@ mod tests {
         });
 
         // Both games are on account 0x1234.
-        let mut book_a = Book { mine: SHARED, ..Default::default() };
-        let mut book_b = Book { mine: SHARED, ..Default::default() };
+        let mut book_a = Book {
+            mine: SHARED,
+            ..Default::default()
+        };
+        let mut book_b = Book {
+            mine: SHARED,
+            ..Default::default()
+        };
         book_a.alias = lan_steam_id(a.me());
         book_b.alias = lan_steam_id(b.me());
         a.set_presence(book_a.presence());
         b.set_presence(book_b.presence());
         pump(&[&a, &b], &mut ev, "presence", |_| {
-            a.presence(b.me()).iter().any(|(k, _)| k == KEY_STEAM_GAME) && b.presence(a.me()).iter().any(|(k, _)| k == KEY_STEAM_GAME)
+            a.presence(b.me()).iter().any(|(k, _)| k == KEY_STEAM_GAME)
+                && b.presence(a.me()).iter().any(|(k, _)| k == KEY_STEAM_GAME)
         });
 
         // Each finds the clash, moves to its LAN SteamID on the network and republishes.
@@ -830,15 +1061,20 @@ mod tests {
         b.set_presence(book_b.presence());
         let (alias_a, alias_b) = (lan_steam_id(a.me()), lan_steam_id(b.me()));
         pump(&[&a, &b], &mut ev, "republished SteamIDs", |_| {
-            a.presence(b.me()).contains(&(KEY_STEAM_ID.into(), alias_b.to_string()))
-                && b.presence(a.me()).contains(&(KEY_STEAM_ID.into(), alias_a.to_string()))
+            a.presence(b.me())
+                .contains(&(KEY_STEAM_ID.into(), alias_b.to_string()))
+                && b.presence(a.me())
+                    .contains(&(KEY_STEAM_ID.into(), alias_a.to_string()))
         });
         assert!(!book_a.refresh(&a).clashed_now, "a clash is reported once");
         book_b.refresh(&b);
         // Each game keeps its own SteamID and sees the other under a different one, on
         // the same side of its own on both: one order of players everywhere.
         assert_eq!((book_a.mine, book_b.mine), (SHARED, SHARED));
-        let (shown_b, shown_a) = (ordered_steam_id(SHARED, a.me(), b.me()), ordered_steam_id(SHARED, b.me(), a.me()));
+        let (shown_b, shown_a) = (
+            ordered_steam_id(SHARED, a.me(), b.me()),
+            ordered_steam_id(SHARED, b.me(), a.me()),
+        );
         assert_eq!(book_a.shown(b.me()), Some(shown_b));
         assert_eq!(book_b.shown(a.me()), Some(shown_a));
         assert_ne!(book_b.shown(a.me()), Some(SHARED));
@@ -850,7 +1086,10 @@ mod tests {
         let search = b.search(Query::new("steam"));
         let mut found = None;
         pump(&[&a, &b], &mut ev, "B's lobby search", |e| {
-            if let Some(Event::SearchDone { results, .. }) = e[1].iter().find(|x| matches!(x, Event::SearchDone { search: s, .. } if *s == search)) {
+            if let Some(Event::SearchDone { results, .. }) = e[1]
+                .iter()
+                .find(|x| matches!(x, Event::SearchDone { search: s, .. } if *s == search))
+            {
                 found = results.first().cloned();
                 return true;
             }
@@ -863,8 +1102,14 @@ mod tests {
         assert_eq!(book_b.peer(owner_for_b), Some(a.me()));
         b.join(&found).unwrap();
         pump(&[&a, &b], &mut ev, "the join", |e| {
-            e[1].contains(&Event::JoinDone { lobby: hosted.id.clone(), result: JoinResult::Ok })
-                && e[0].contains(&Event::MemberStatus { lobby: hosted.id.clone(), member: b.me(), status: MemberStatus::Joined })
+            e[1].contains(&Event::JoinDone {
+                lobby: hosted.id.clone(),
+                result: JoinResult::Ok,
+            }) && e[0].contains(&Event::MemberStatus {
+                lobby: hosted.id.clone(),
+                member: b.me(),
+                status: MemberStatus::Joined,
+            })
         });
         // A's members: itself under its own SteamID, B under B's LAN one.
         assert_eq!(book_a.shown(b.me()), Some(shown_b));
@@ -880,7 +1125,11 @@ mod tests {
         body.extend_from_slice(&(shown_a as u32).to_le_bytes());
         body.extend_from_slice(format!("host={shown_a};me={SHARED}").as_bytes());
         let out = swapped_out(&book_b, to, &body, true);
-        assert_eq!(&out[8..16], &alias_a.to_le_bytes(), "A goes as its network SteamID; B's SHARED is left for A");
+        assert_eq!(
+            &out[8..16],
+            &alias_a.to_le_bytes(),
+            "A goes as its network SteamID; B's SHARED is left for A"
+        );
         assert_eq!(&out[0..8], &SHARED.to_le_bytes());
         b.send(to, "steam.p2p", 0, &out, true, true, true);
         let mut got = None;
@@ -888,13 +1137,25 @@ mod tests {
             if e[0].iter().any(|x| matches!(x, Event::ChanRequest { peer, socket } if *peer == b.me() && socket == "steam.p2p")) {
                 a.accept(b.me(), "steam.p2p");
             }
-            got = got.take().or_else(|| a.receive_where(Some(0), |s| s == "steam.p2p"));
+            got = got
+                .take()
+                .or_else(|| a.receive_where(Some(0), |s| s == "steam.p2p"));
             got.is_some()
         });
         let mut p = got.unwrap();
         assert_eq!(p.peer, b.me());
-        assert_eq!(book_a.shown(p.peer), Some(shown_b), "the sender is B, not A");
-        assert_eq!(swapped_in(&book_a, p.peer, &mut p.data, true), Swapped { ids: 4, accounts: 2 });
+        assert_eq!(
+            book_a.shown(p.peer),
+            Some(shown_b),
+            "the sender is B, not A"
+        );
+        assert_eq!(
+            swapped_in(&book_a, p.peer, &mut p.data, true),
+            Swapped {
+                ids: 4,
+                accounts: 2
+            }
+        );
         // A's game reads B as A shows B and itself as its own, account IDs too: B no
         // longer looks like A in a list of players' account IDs.
         assert_eq!(&p.data[0..8], &shown_b.to_le_bytes());
@@ -902,6 +1163,9 @@ mod tests {
         assert_eq!(&p.data[16..20], &(shown_b as u32).to_le_bytes());
         assert_eq!(&p.data[20..24], &(SHARED as u32).to_le_bytes());
         assert_ne!(shown_b as u32, SHARED as u32);
-        assert_eq!(&p.data[24..], format!("host={SHARED};me={shown_b}").as_bytes());
+        assert_eq!(
+            &p.data[24..],
+            format!("host={SHARED};me={shown_b}").as_bytes()
+        );
     }
 }

@@ -34,7 +34,12 @@ impl PaneRect {
     }
 
     pub fn from_json(v: &Json) -> Option<PaneRect> {
-        Some(PaneRect { x: v.get_i32("x")?, y: v.get_i32("y")?, width: v.get_u32("width")?, height: v.get_u32("height")? })
+        Some(PaneRect {
+            x: v.get_i32("x")?,
+            y: v.get_i32("y")?,
+            width: v.get_u32("width")?,
+            height: v.get_u32("height")?,
+        })
     }
 }
 
@@ -55,7 +60,12 @@ pub struct NormRect {
 }
 
 impl NormRect {
-    pub const FULL: NormRect = NormRect { x: 0, y: 0, w: NORM_SCALE, h: NORM_SCALE };
+    pub const FULL: NormRect = NormRect {
+        x: 0,
+        y: 0,
+        w: NORM_SCALE,
+        h: NORM_SCALE,
+    };
 
     /// Clamps `x, y, w, h` inside `[0, NORM_SCALE]` with at least `NORM_MIN` extent.
     pub fn clamped(x: u16, y: u16, w: u16, h: u16) -> NormRect {
@@ -87,12 +97,20 @@ impl NormRect {
     /// Resolves to physical client pixels using edge rounding so adjacent panes sharing a
     /// normalized edge share the exact same pixel boundary with zero 1 px seams.
     pub fn to_pane_rect(self, screen_w: u32, screen_h: u32) -> PaneRect {
-        let px = |v: u16, total: u32| ((u64::from(total) * u64::from(v) + u64::from(NORM_SCALE) / 2) / u64::from(NORM_SCALE)) as u32;
+        let px = |v: u16, total: u32| {
+            ((u64::from(total) * u64::from(v) + u64::from(NORM_SCALE) / 2) / u64::from(NORM_SCALE))
+                as u32
+        };
         let x0 = px(self.x, screen_w);
         let y0 = px(self.y, screen_h);
         let x1 = px(self.right(), screen_w);
         let y1 = px(self.bottom(), screen_h);
-        PaneRect { x: x0 as i32, y: y0 as i32, width: x1.saturating_sub(x0), height: y1.saturating_sub(y0) }
+        PaneRect {
+            x: x0 as i32,
+            y: y0 as i32,
+            width: x1.saturating_sub(x0),
+            height: y1.saturating_sub(y0),
+        }
     }
 
     pub fn to_json(&self) -> Json {
@@ -100,7 +118,12 @@ impl NormRect {
     }
 
     pub fn from_json(v: &Json) -> Option<NormRect> {
-        Some(Self::clamped(v.get_u16("x")?, v.get_u16("y")?, v.get_u16("w")?, v.get_u16("h")?))
+        Some(Self::clamped(
+            v.get_u16("x")?,
+            v.get_u16("y")?,
+            v.get_u16("w")?,
+            v.get_u16("h")?,
+        ))
     }
 }
 
@@ -179,18 +202,28 @@ impl VirtualAspect {
         let (a, b) = s.split_once(':')?;
         let num: u16 = a.parse().ok()?;
         let den: u16 = b.parse().ok()?;
-        (num >= 1 && den >= 1 && num <= 64 && den <= 64).then_some(VirtualAspect::Ratio { num, den })
+        (num >= 1 && den >= 1 && num <= 64 && den <= 64)
+            .then_some(VirtualAspect::Ratio { num, den })
     }
 
     pub fn next(self) -> VirtualAspect {
-        let i = Self::PRESETS.iter().position(|&a| a == self).map_or(0, |i| (i + 1) % Self::PRESETS.len());
+        let i = Self::PRESETS
+            .iter()
+            .position(|&a| a == self)
+            .map_or(0, |i| (i + 1) % Self::PRESETS.len());
         Self::PRESETS[i]
     }
 
     /// Computes the `(width, height)` the game is told to render at for a physical `pane`
     /// inside a `screen_w x screen_h` monitor. In `Fill` mode with an explicit ratio,
     /// scales up to cover the pane (clamped to the monitor) so cropped frames stay sharp.
-    pub fn size_for(self, pane: PaneRect, fit: PaneFit, screen_w: u32, screen_h: u32) -> (u32, u32) {
+    pub fn size_for(
+        self,
+        pane: PaneRect,
+        fit: PaneFit,
+        screen_w: u32,
+        screen_h: u32,
+    ) -> (u32, u32) {
         if pane.width == 0 || pane.height == 0 {
             return (pane.width, pane.height);
         }
@@ -199,7 +232,10 @@ impl VirtualAspect {
         };
         let (num, den) = (u64::from(num.max(1)), u64::from(den.max(1)));
         let (pw, ph) = (u64::from(pane.width), u64::from(pane.height));
-        let (mw, mh) = (u64::from(screen_w.max(pane.width)), u64::from(screen_h.max(pane.height)));
+        let (mw, mh) = (
+            u64::from(screen_w.max(pane.width)),
+            u64::from(screen_h.max(pane.height)),
+        );
         let lhs = pw * den;
         let rhs = ph * num;
         let (mut w, mut h) = if fit == PaneFit::Fill {
@@ -313,16 +349,25 @@ pub fn scale_dimensions_for(width: u32, height: u32, scale_pct: u8, players: usi
     if effective >= 100 {
         // Keep even dimensions even at 100% so off-by-1 fractional-scale rounding
         // never hands an odd swapchain height to D3D/Vulkan engines.
-        return ((width & !1).max(width.min(2)), (height & !1).max(height.min(2)));
+        return (
+            (width & !1).max(width.min(2)),
+            (height & !1).max(height.min(2)),
+        );
     }
     let min_w = width.min(320) & !1;
     let min_h = height.min(200) & !1;
     let (mut w, mut h) = if effective == MIN_RENDER_SCALE {
         // Treat 33% as exact 1/3 so 3840x2160 resolves to exact 1280x720 (3x integer upscale).
-        (((u64::from(width) + 1) / 3) as u32, ((u64::from(height) + 1) / 3) as u32)
+        (
+            ((u64::from(width) + 1) / 3) as u32,
+            ((u64::from(height) + 1) / 3) as u32,
+        )
     } else {
         let pct = u64::from(effective);
-        (((u64::from(width) * pct + 50) / 100) as u32, ((u64::from(height) * pct + 50) / 100) as u32)
+        (
+            ((u64::from(width) * pct + 50) / 100) as u32,
+            ((u64::from(height) * pct + 50) / 100) as u32,
+        )
     };
     w = (w & !1).clamp(min_w, width);
     h = (h & !1).clamp(min_h, height);
@@ -357,12 +402,23 @@ pub struct PaneSlot {
 
 impl PaneSlot {
     pub fn new(rect: NormRect) -> PaneSlot {
-        PaneSlot { rect, fit: PaneFit::Fit, aspect: VirtualAspect::MatchPane, z: 0, keep_picture: false, monitor: 0, rotation: 0 }
+        PaneSlot {
+            rect,
+            fit: PaneFit::Fit,
+            aspect: VirtualAspect::MatchPane,
+            z: 0,
+            keep_picture: false,
+            monitor: 0,
+            rotation: 0,
+        }
     }
 
     /// A pane on a specific 0-based monitor index.
     pub fn on_monitor(rect: NormRect, monitor: u8) -> PaneSlot {
-        PaneSlot { monitor, ..Self::new(rect) }
+        PaneSlot {
+            monitor,
+            ..Self::new(rect)
+        }
     }
 
     /// True when rotated 90° or 270° (virtual width and height swap so the game renders
@@ -407,10 +463,21 @@ impl PaneSlot {
     /// inside monitor `(mon_w, mon_h)`, swapping dimensions when rotated 90° or 270°.
     pub fn virtual_size_for(self, pane_w: u32, pane_h: u32, mon_w: u32, mon_h: u32) -> (u32, u32) {
         if self.is_quarter_turn() {
-            let p = PaneRect { x: 0, y: 0, width: pane_h, height: pane_w };
-            self.aspect.size_for(p, self.fit, mon_h.max(mon_w), mon_w.max(mon_h))
+            let p = PaneRect {
+                x: 0,
+                y: 0,
+                width: pane_h,
+                height: pane_w,
+            };
+            self.aspect
+                .size_for(p, self.fit, mon_h.max(mon_w), mon_w.max(mon_h))
         } else {
-            let p = PaneRect { x: 0, y: 0, width: pane_w, height: pane_h };
+            let p = PaneRect {
+                x: 0,
+                y: 0,
+                width: pane_w,
+                height: pane_h,
+            };
             self.aspect.size_for(p, self.fit, mon_w, mon_h)
         }
     }
@@ -437,8 +504,14 @@ impl PaneSlot {
     pub fn from_json(v: &Json) -> Option<PaneSlot> {
         Some(PaneSlot {
             rect: NormRect::from_json(v.get("rect"))?,
-            fit: v.get_str("fit").and_then(PaneFit::parse).unwrap_or_default(),
-            aspect: v.get_str("aspect").and_then(VirtualAspect::parse).unwrap_or_default(),
+            fit: v
+                .get_str("fit")
+                .and_then(PaneFit::parse)
+                .unwrap_or_default(),
+            aspect: v
+                .get_str("aspect")
+                .and_then(VirtualAspect::parse)
+                .unwrap_or_default(),
             z: v.get_u8("z").unwrap_or(0),
             keep_picture: v.get_bool("keep_picture").unwrap_or(false),
             monitor: v.get_u8("monitor").unwrap_or(0),
@@ -449,7 +522,16 @@ impl PaneSlot {
     /// Compact shell-safe wire encoding (`x,y,w,h,fit,aspect,z`, with optional `,p` for
     /// keep-picture, `,m<N>` when on monitor `N > 0`, and `,r90`/`,r180`/`,r270` when rotated).
     pub fn encode(&self) -> String {
-        let mut s = format!("{},{},{},{},{},{},{}", self.rect.x, self.rect.y, self.rect.w, self.rect.h, self.fit.as_str(), self.aspect.label(), self.z);
+        let mut s = format!(
+            "{},{},{},{},{},{},{}",
+            self.rect.x,
+            self.rect.y,
+            self.rect.w,
+            self.rect.h,
+            self.fit.as_str(),
+            self.aspect.label(),
+            self.z
+        );
         if self.keep_picture {
             s.push_str(",p");
         }
@@ -506,7 +588,15 @@ impl PaneSlot {
                 return None;
             }
         }
-        Some(PaneSlot { rect: NormRect::clamped(x, y, w, h), fit, aspect, z, keep_picture, monitor, rotation })
+        Some(PaneSlot {
+            rect: NormRect::clamped(x, y, w, h),
+            fit,
+            aspect,
+            z,
+            keep_picture,
+            monitor,
+            rotation,
+        })
     }
 }
 
@@ -590,24 +680,54 @@ impl LayoutPreset {
             return out;
         }
         let pad: u16 = if extras <= 6 { 250 } else { 150 };
-        let rows: u16 = if extras <= 6 { 2 } else if extras <= 9 { 3 } else { 4 };
+        let rows: u16 = if extras <= 6 {
+            2
+        } else if extras <= 9 {
+            3
+        } else {
+            4
+        };
         let cols: u16 = (extras as u16).div_ceil(rows).max(1);
         let max_w = (NORM_SCALE.saturating_sub(pad * (cols + 1)) / cols).max(NORM_MIN);
         let max_h = (NORM_SCALE.saturating_sub(pad * (rows + 1)) / rows).max(NORM_MIN);
-        let inset_w: u16 = if extras <= 6 { 3_200u16.min(max_w) } else { 2_400u16.min(max_w) };
-        let inset_h: u16 = if extras <= 6 { 3_200u16.min(max_h) } else { 2_200u16.min(max_h) };
+        let inset_w: u16 = if extras <= 6 {
+            3_200u16.min(max_w)
+        } else {
+            2_400u16.min(max_w)
+        };
+        let inset_h: u16 = if extras <= 6 {
+            3_200u16.min(max_h)
+        } else {
+            2_200u16.min(max_h)
+        };
         for i in 1..count {
             let idx = (i - 1) as u16;
             let col = idx / rows;
             let row = idx % rows;
-            let x = NORM_SCALE.saturating_sub(pad + inset_w).saturating_sub(col.saturating_mul(inset_w + pad));
+            let x = NORM_SCALE
+                .saturating_sub(pad + inset_w)
+                .saturating_sub(col.saturating_mul(inset_w + pad));
             let y = if rows == 2 {
-                if row == 0 { NORM_SCALE.saturating_sub(pad + inset_h) } else { pad }
+                if row == 0 {
+                    NORM_SCALE.saturating_sub(pad + inset_h)
+                } else {
+                    pad
+                }
             } else {
                 // Anchor bottom-to-top along the right edge so the top-left stays clear.
-                NORM_SCALE.saturating_sub(pad + inset_h).saturating_sub(row.saturating_mul(inset_h + pad))
+                NORM_SCALE
+                    .saturating_sub(pad + inset_h)
+                    .saturating_sub(row.saturating_mul(inset_h + pad))
             };
-            out.push(PaneSlot { rect: NormRect::clamped(x, y, inset_w, inset_h), fit: PaneFit::Fit, aspect: VirtualAspect::MatchPane, z: i.min(255) as u8, keep_picture: false, monitor: 0, rotation: 0 });
+            out.push(PaneSlot {
+                rect: NormRect::clamped(x, y, inset_w, inset_h),
+                fit: PaneFit::Fit,
+                aspect: VirtualAspect::MatchPane,
+                z: i.min(255) as u8,
+                keep_picture: false,
+                monitor: 0,
+                rotation: 0,
+            });
         }
         out
     }
@@ -631,7 +751,11 @@ impl LayoutPreset {
                 2 => grid_slots(2, 1, 2),
                 3 => two_rows_slots(2, 3),
                 g => {
-                    let cols = if g <= 4 { 2 } else { (1..).find(|c: &u32| c * c >= g as u32).unwrap_or(1) };
+                    let cols = if g <= 4 {
+                        2
+                    } else {
+                        (1..).find(|c: &u32| c * c >= g as u32).unwrap_or(1)
+                    };
                     let rows = if g <= 4 { 2 } else { (g as u32).div_ceil(cols) };
                     grid_slots(cols, rows, g)
                 }
@@ -655,7 +779,11 @@ impl LayoutPreset {
             LayoutPreset::Horizontal => grid_slots(n, 1, count),
             LayoutPreset::Vertical => grid_slots(1, n, count),
             LayoutPreset::Grid2x2 => {
-                let cols = if count <= 4 { 2 } else { (1..).find(|c: &u32| c * c >= n).unwrap_or(1) };
+                let cols = if count <= 4 {
+                    2
+                } else {
+                    (1..).find(|c: &u32| c * c >= n).unwrap_or(1)
+                };
                 let rows = if count <= 4 { 2 } else { n.div_ceil(cols) };
                 grid_slots(cols, rows, count)
             }
@@ -664,7 +792,10 @@ impl LayoutPreset {
             LayoutPreset::MultiMonitor => Self::per_monitor_slots(count, monitors),
             LayoutPreset::Slots(slots) => (0..count)
                 .map(|i| {
-                    let mut s = slots.get(i).copied().unwrap_or_else(|| PaneSlot::new(NormRect::FULL));
+                    let mut s = slots
+                        .get(i)
+                        .copied()
+                        .unwrap_or_else(|| PaneSlot::new(NormRect::FULL));
                     if s.monitor >= max_mon {
                         s.monitor = 0;
                     }
@@ -715,10 +846,20 @@ impl LayoutPreset {
     pub fn compute_panes(&self, screen_w: u32, screen_h: u32, count: usize) -> Vec<PaneRect> {
         let count = count.min(MAX_PANES);
         if let LayoutPreset::Custom(panes) = self {
-            let whole = PaneRect { x: 0, y: 0, width: screen_w, height: screen_h };
-            return (0..count).map(|i| panes.get(i).copied().unwrap_or(whole)).collect();
+            let whole = PaneRect {
+                x: 0,
+                y: 0,
+                width: screen_w,
+                height: screen_h,
+            };
+            return (0..count)
+                .map(|i| panes.get(i).copied().unwrap_or(whole))
+                .collect();
         }
-        self.to_slots(count).into_iter().map(|s| s.rect.to_pane_rect(screen_w, screen_h)).collect()
+        self.to_slots(count)
+            .into_iter()
+            .map(|s| s.rect.to_pane_rect(screen_w, screen_h))
+            .collect()
     }
 
     pub fn as_str(&self) -> &'static str {
@@ -738,8 +879,14 @@ impl LayoutPreset {
     pub fn to_json(&self) -> Json {
         let mut pairs = vec![("kind", Json::str(self.as_str()))];
         match self {
-            LayoutPreset::Slots(slots) => pairs.push(("slots", Json::Arr(slots.iter().map(PaneSlot::to_json).collect()))),
-            LayoutPreset::Custom(panes) => pairs.push(("panes", Json::Arr(panes.iter().map(PaneRect::to_json).collect()))),
+            LayoutPreset::Slots(slots) => pairs.push((
+                "slots",
+                Json::Arr(slots.iter().map(PaneSlot::to_json).collect()),
+            )),
+            LayoutPreset::Custom(panes) => pairs.push((
+                "panes",
+                Json::Arr(panes.iter().map(PaneRect::to_json).collect()),
+            )),
             _ => {}
         }
         Json::obj(pairs)
@@ -754,8 +901,22 @@ impl LayoutPreset {
             "top2" => LayoutPreset::TopTwo,
             "bottom2" => LayoutPreset::BottomTwo,
             "monitors" | "multi" | "screens" => LayoutPreset::MultiMonitor,
-            "slots" => LayoutPreset::Slots(v.get("slots").as_arr().iter().take(MAX_PANES).map(PaneSlot::from_json).collect::<Option<_>>()?),
-            "custom" => LayoutPreset::Custom(v.get("panes").as_arr().iter().take(MAX_PANES).map(PaneRect::from_json).collect::<Option<_>>()?),
+            "slots" => LayoutPreset::Slots(
+                v.get("slots")
+                    .as_arr()
+                    .iter()
+                    .take(MAX_PANES)
+                    .map(PaneSlot::from_json)
+                    .collect::<Option<_>>()?,
+            ),
+            "custom" => LayoutPreset::Custom(
+                v.get("panes")
+                    .as_arr()
+                    .iter()
+                    .take(MAX_PANES)
+                    .map(PaneRect::from_json)
+                    .collect::<Option<_>>()?,
+            ),
             _ => return None,
         })
     }
@@ -804,9 +965,15 @@ impl InputAssignment {
         match self {
             InputAssignment::All => json_obj!("kind" => "all"),
             InputAssignment::None => json_obj!("kind" => "none"),
-            InputAssignment::Controller { index } => json_obj!("kind" => "controller", "index" => *index),
-            InputAssignment::KeyboardMouse { device_id } => json_obj!("kind" => "keyboard_mouse", "device_id" => *device_id),
-            InputAssignment::Wheel { device_id } => json_obj!("kind" => "wheel", "device_id" => *device_id),
+            InputAssignment::Controller { index } => {
+                json_obj!("kind" => "controller", "index" => *index)
+            }
+            InputAssignment::KeyboardMouse { device_id } => {
+                json_obj!("kind" => "keyboard_mouse", "device_id" => *device_id)
+            }
+            InputAssignment::Wheel { device_id } => {
+                json_obj!("kind" => "wheel", "device_id" => *device_id)
+            }
         }
     }
 
@@ -814,9 +981,15 @@ impl InputAssignment {
         Some(match v.get_str("kind")? {
             "all" => InputAssignment::All,
             "none" => InputAssignment::None,
-            "controller" => InputAssignment::Controller { index: v.get_u32("index")? },
-            "keyboard_mouse" => InputAssignment::KeyboardMouse { device_id: v.get_u64("device_id")? },
-            "wheel" => InputAssignment::Wheel { device_id: v.get_u64("device_id")? },
+            "controller" => InputAssignment::Controller {
+                index: v.get_u32("index")?,
+            },
+            "keyboard_mouse" => InputAssignment::KeyboardMouse {
+                device_id: v.get_u64("device_id")?,
+            },
+            "wheel" => InputAssignment::Wheel {
+                device_id: v.get_u64("device_id")?,
+            },
             _ => return None,
         })
     }
@@ -890,7 +1063,9 @@ impl InstanceSpec {
         Some(InstanceSpec {
             id: InstanceId(v.get_u32("id")?),
             slot: v.get_u32("slot")?,
-            identity_override: v.get_str("identity_override").map(|s| s.chars().take(MAX_IDENTITY).collect()),
+            identity_override: v
+                .get_str("identity_override")
+                .map(|s| s.chars().take(MAX_IDENTITY).collect()),
             pane,
             virtual_width: v.get_opt_u32("virtual_width")?,
             virtual_height: v.get_opt_u32("virtual_height")?,
@@ -913,53 +1088,135 @@ mod tests {
     use super::*;
 
     fn r(x: i32, y: i32, width: u32, height: u32) -> PaneRect {
-        PaneRect { x, y, width, height }
+        PaneRect {
+            x,
+            y,
+            width,
+            height,
+        }
     }
 
     #[test]
     fn panes_tile_the_screen() {
-        assert_eq!(LayoutPreset::Single.compute_panes(1920, 1080, 1), [r(0, 0, 1920, 1080)]);
-        assert_eq!(LayoutPreset::Horizontal.compute_panes(1920, 1080, 2), [r(0, 0, 960, 1080), r(960, 0, 960, 1080)]);
-        assert_eq!(LayoutPreset::Vertical.compute_panes(1920, 1080, 2), [r(0, 0, 1920, 540), r(0, 540, 1920, 540)]);
+        assert_eq!(
+            LayoutPreset::Single.compute_panes(1920, 1080, 1),
+            [r(0, 0, 1920, 1080)]
+        );
+        assert_eq!(
+            LayoutPreset::Horizontal.compute_panes(1920, 1080, 2),
+            [r(0, 0, 960, 1080), r(960, 0, 960, 1080)]
+        );
+        assert_eq!(
+            LayoutPreset::Vertical.compute_panes(1920, 1080, 2),
+            [r(0, 0, 1920, 540), r(0, 540, 1920, 540)]
+        );
         // Odd sizes: the parts still add up to the whole.
         let three = LayoutPreset::Horizontal.compute_panes(1000, 600, 3);
-        assert_eq!(three, [r(0, 0, 333, 600), r(333, 0, 334, 600), r(667, 0, 333, 600)]);
+        assert_eq!(
+            three,
+            [r(0, 0, 333, 600), r(333, 0, 334, 600), r(667, 0, 333, 600)]
+        );
         assert_eq!(
             LayoutPreset::Grid2x2.compute_panes(1920, 1080, 4),
-            [r(0, 0, 960, 540), r(960, 0, 960, 540), r(0, 540, 960, 540), r(960, 540, 960, 540)]
+            [
+                r(0, 0, 960, 540),
+                r(960, 0, 960, 540),
+                r(0, 540, 960, 540),
+                r(960, 540, 960, 540)
+            ]
         );
-        assert_eq!(LayoutPreset::Grid2x2.compute_panes(1920, 1080, 3).len(), 3, "a quarter stays empty");
+        assert_eq!(
+            LayoutPreset::Grid2x2.compute_panes(1920, 1080, 3).len(),
+            3,
+            "a quarter stays empty"
+        );
         assert_eq!(
             LayoutPreset::TopTwo.compute_panes(1920, 1080, 3),
             [r(0, 0, 960, 540), r(960, 0, 960, 540), r(0, 540, 1920, 540)]
         );
         assert_eq!(
             LayoutPreset::BottomTwo.compute_panes(1920, 1080, 3),
-            [r(0, 0, 1920, 540), r(0, 540, 960, 540), r(960, 540, 960, 540)]
+            [
+                r(0, 0, 1920, 540),
+                r(0, 540, 960, 540),
+                r(960, 540, 960, 540)
+            ]
         );
-        assert_eq!(LayoutPreset::TopTwo.compute_panes(1920, 1080, 2), [r(0, 0, 960, 1080), r(960, 0, 960, 1080)]);
-        assert_eq!(LayoutPreset::BottomTwo.compute_panes(1920, 1080, 2), [r(0, 0, 1920, 540), r(0, 540, 1920, 540)]);
+        assert_eq!(
+            LayoutPreset::TopTwo.compute_panes(1920, 1080, 2),
+            [r(0, 0, 960, 1080), r(960, 0, 960, 1080)]
+        );
+        assert_eq!(
+            LayoutPreset::BottomTwo.compute_panes(1920, 1080, 2),
+            [r(0, 0, 1920, 540), r(0, 540, 1920, 540)]
+        );
         let five = LayoutPreset::Grid2x2.compute_panes(900, 900, 5);
         assert_eq!(five.len(), 5);
         assert_eq!(five[4], r(300, 450, 300, 450), "3x2 cells");
         let custom = LayoutPreset::Custom(vec![r(10, 10, 100, 100)]);
-        assert_eq!(custom.compute_panes(1920, 1080, 2), [r(10, 10, 100, 100), r(0, 0, 1920, 1080)]);
-        assert!(LayoutPreset::Horizontal.compute_panes(1920, 1080, 0).is_empty());
-        assert_eq!(LayoutPreset::Horizontal.compute_panes(1920, 1080, 1000).len(), MAX_PANES);
-        assert_eq!(LayoutPreset::Vertical.compute_panes(0, 0, 2), [r(0, 0, 0, 0), r(0, 0, 0, 0)]);
-        for l in [LayoutPreset::Single, LayoutPreset::Horizontal, LayoutPreset::Vertical, LayoutPreset::Grid2x2, LayoutPreset::TopTwo, LayoutPreset::BottomTwo, custom] {
+        assert_eq!(
+            custom.compute_panes(1920, 1080, 2),
+            [r(10, 10, 100, 100), r(0, 0, 1920, 1080)]
+        );
+        assert!(
+            LayoutPreset::Horizontal
+                .compute_panes(1920, 1080, 0)
+                .is_empty()
+        );
+        assert_eq!(
+            LayoutPreset::Horizontal
+                .compute_panes(1920, 1080, 1000)
+                .len(),
+            MAX_PANES
+        );
+        assert_eq!(
+            LayoutPreset::Vertical.compute_panes(0, 0, 2),
+            [r(0, 0, 0, 0), r(0, 0, 0, 0)]
+        );
+        for l in [
+            LayoutPreset::Single,
+            LayoutPreset::Horizontal,
+            LayoutPreset::Vertical,
+            LayoutPreset::Grid2x2,
+            LayoutPreset::TopTwo,
+            LayoutPreset::BottomTwo,
+            custom,
+        ] {
             assert_eq!(LayoutPreset::from_json(&l.to_json()), Some(l));
         }
-        assert_eq!(LayoutPreset::from_json(&Json::parse(r#"{"kind":"spiral"}"#).unwrap()), None);
+        assert_eq!(
+            LayoutPreset::from_json(&Json::parse(r#"{"kind":"spiral"}"#).unwrap()),
+            None
+        );
 
         // Normalized slots: resolution-independent, zero-seam edge rounding, fit/aspect/z.
         let slots = vec![
-            PaneSlot { rect: NormRect::clamped(0, 0, 6000, 10_000), fit: PaneFit::Fill, aspect: VirtualAspect::Ratio { num: 16, den: 9 }, z: 0, keep_picture: false, monitor: 0, rotation: 0 },
-            PaneSlot { rect: NormRect::clamped(6000, 0, 4000, 10_000), fit: PaneFit::Fit, aspect: VirtualAspect::MatchPane, z: 1, keep_picture: true, monitor: 0, rotation: 0 },
+            PaneSlot {
+                rect: NormRect::clamped(0, 0, 6000, 10_000),
+                fit: PaneFit::Fill,
+                aspect: VirtualAspect::Ratio { num: 16, den: 9 },
+                z: 0,
+                keep_picture: false,
+                monitor: 0,
+                rotation: 0,
+            },
+            PaneSlot {
+                rect: NormRect::clamped(6000, 0, 4000, 10_000),
+                fit: PaneFit::Fit,
+                aspect: VirtualAspect::MatchPane,
+                z: 1,
+                keep_picture: true,
+                monitor: 0,
+                rotation: 0,
+            },
         ];
         let preset = LayoutPreset::Slots(slots.clone());
         let p = preset.compute_panes(1920, 1080, 2);
-        assert_eq!(p[0].x + p[0].width as i32, p[1].x, "adjacent panes share exact boundary");
+        assert_eq!(
+            p[0].x + p[0].width as i32,
+            p[1].x,
+            "adjacent panes share exact boundary"
+        );
         assert_eq!(p[0].width + p[1].width, 1920);
         assert_eq!(LayoutPreset::from_json(&preset.to_json()), Some(preset));
         let wire = LayoutPreset::format_slots(&slots);
@@ -974,16 +1231,29 @@ mod tests {
         // in Fill mode covers up to monitor width (1920x1080).
         let tall = r(0, 0, 960, 1080);
         let aspect169 = VirtualAspect::Ratio { num: 16, den: 9 };
-        assert_eq!(aspect169.size_for(tall, PaneFit::Fit, 1920, 1080), (960, 540));
-        assert_eq!(aspect169.size_for(tall, PaneFit::Fill, 1920, 1080), (1920, 1080));
+        assert_eq!(
+            aspect169.size_for(tall, PaneFit::Fit, 1920, 1080),
+            (960, 540)
+        );
+        assert_eq!(
+            aspect169.size_for(tall, PaneFit::Fill, 1920, 1080),
+            (1920, 1080)
+        );
         assert_eq!(scale_dimensions(1920, 1080, 100), (1920, 1080));
         assert_eq!(scale_dimensions(1920, 1080, 0), (1920, 1080));
         assert_eq!(scale_dimensions(1920, 1080, 75), (1440, 810));
         assert_eq!(scale_dimensions(960, 1080, 50), (480, 540));
         assert_eq!(scale_dimensions(960, 540, 67), (642, 362));
-        assert_eq!(scale_dimensions(300, 180, 50), (300, 180), "never shrinks below safe floor when already small");
+        assert_eq!(
+            scale_dimensions(300, 180, 50),
+            (300, 180),
+            "never shrinks below safe floor when already small"
+        );
         assert_eq!(auto_low_power_render_scale_for(1280, 800, 1), 100);
-        assert_eq!(scale_dimensions_for(1280, 800, RENDER_SCALE_AUTO, 1), (1280, 800));
+        assert_eq!(
+            scale_dimensions_for(1280, 800, RENDER_SCALE_AUTO, 1),
+            (1280, 800)
+        );
         assert_eq!(auto_low_power_render_scale_for(1920, 1080, 1), 67);
         assert_eq!(auto_low_power_render_scale(3840, 2160), 33);
         assert_eq!(auto_low_power_render_scale(2560, 1440), 40);
@@ -996,9 +1266,15 @@ mod tests {
         assert_eq!(scale_dimensions(1280, 800, RENDER_SCALE_AUTO), (960, 600));
         assert_eq!(scale_dimensions(3840, 2160, 33), (1280, 720));
         assert_eq!(auto_low_power_render_scale_for(1280, 800, 4), 67);
-        assert_eq!(scale_dimensions_for(1280, 800, RENDER_SCALE_AUTO, 4), (858, 536));
+        assert_eq!(
+            scale_dimensions_for(1280, 800, RENDER_SCALE_AUTO, 4),
+            (858, 536)
+        );
         assert_eq!(auto_low_power_render_scale_for(1920, 1080, 4), 40);
-        assert_eq!(scale_dimensions_for(1920, 1080, RENDER_SCALE_AUTO, 4), (768, 432));
+        assert_eq!(
+            scale_dimensions_for(1920, 1080, RENDER_SCALE_AUTO, 4),
+            (768, 432)
+        );
         assert_eq!(auto_low_power_render_scale_for(2560, 1440, 4), 33);
         assert_eq!(auto_low_power_render_scale_for(640, 400, 4), 100);
     }
@@ -1017,22 +1293,57 @@ mod tests {
         for input in [
             InputAssignment::None,
             InputAssignment::Controller { index: 3 },
-            InputAssignment::KeyboardMouse { device_id: u64::MAX },
-            InputAssignment::Wheel { device_id: 76561198012345679 },
+            InputAssignment::KeyboardMouse {
+                device_id: u64::MAX,
+            },
+            InputAssignment::Wheel {
+                device_id: 76561198012345679,
+            },
         ] {
             spec.input_assignment = input;
             let text = spec.to_json().to_string();
-            assert_eq!(InstanceSpec::from_json(&Json::parse(&text).unwrap()), Some(spec.clone()), "{text}");
+            assert_eq!(
+                InstanceSpec::from_json(&Json::parse(&text).unwrap()),
+                Some(spec.clone()),
+                "{text}"
+            );
         }
-        assert_eq!(InputAssignment::Wheel { device_id: 1 }.kind(), Some(InputDeviceKind::Wheel));
+        assert_eq!(
+            InputAssignment::Wheel { device_id: 1 }.kind(),
+            Some(InputDeviceKind::Wheel)
+        );
         assert_eq!(InputAssignment::All.kind(), None);
         // The least a launcher writes.
-        assert_eq!(InstanceSpec::from_json(&Json::parse(r#"{"id":2,"slot":0}"#).unwrap()), Some(InstanceSpec::solo(InstanceId(2), 0)));
-        for bad in [r#"{"slot":0}"#, r#"{"id":1,"slot":-1}"#, r#"{"id":1,"slot":0,"dpi":"x"}"#, r#"{"id":1,"slot":0,"pane":{"x":0}}"#, r#"{"id":1,"slot":0,"input_assignment":{"kind":"wheel"}}"#, r#"{"id":4294967296,"slot":0}"#] {
-            assert_eq!(InstanceSpec::from_json(&Json::parse(bad).unwrap()), None, "{bad}");
+        assert_eq!(
+            InstanceSpec::from_json(&Json::parse(r#"{"id":2,"slot":0}"#).unwrap()),
+            Some(InstanceSpec::solo(InstanceId(2), 0))
+        );
+        for bad in [
+            r#"{"slot":0}"#,
+            r#"{"id":1,"slot":-1}"#,
+            r#"{"id":1,"slot":0,"dpi":"x"}"#,
+            r#"{"id":1,"slot":0,"pane":{"x":0}}"#,
+            r#"{"id":1,"slot":0,"input_assignment":{"kind":"wheel"}}"#,
+            r#"{"id":4294967296,"slot":0}"#,
+        ] {
+            assert_eq!(
+                InstanceSpec::from_json(&Json::parse(bad).unwrap()),
+                None,
+                "{bad}"
+            );
         }
-        let long = format!(r#"{{"id":1,"slot":0,"identity_override":"{}"}}"#, "x".repeat(10_000));
-        assert_eq!(InstanceSpec::from_json(&Json::parse(&long).unwrap()).unwrap().identity_override.unwrap().len(), MAX_IDENTITY);
+        let long = format!(
+            r#"{{"id":1,"slot":0,"identity_override":"{}"}}"#,
+            "x".repeat(10_000)
+        );
+        assert_eq!(
+            InstanceSpec::from_json(&Json::parse(&long).unwrap())
+                .unwrap()
+                .identity_override
+                .unwrap()
+                .len(),
+            MAX_IDENTITY
+        );
     }
 
     #[test]
@@ -1040,7 +1351,11 @@ mod tests {
         assert_eq!(scale_dimensions(1, 1080, 75), (1, 810));
         assert_eq!(scale_dimensions(1920, 1, 75), (1440, 1));
         assert_eq!(scale_dimensions(1, 1, 50), (1, 1));
-        assert_eq!(scale_dimensions(1280, 801, 100), (1280, 800), "odd native height snaps to even");
+        assert_eq!(
+            scale_dimensions(1280, 801, 100),
+            (1280, 800),
+            "odd native height snaps to even"
+        );
         assert_eq!(scale_dimensions(1, 801, 100), (1, 800));
         assert_eq!(scale_dimensions(0, 0, 100), (0, 0));
     }
@@ -1048,21 +1363,38 @@ mod tests {
     #[test]
     fn multi_monitor_slots_and_wire_format_round_trip() {
         // Legacy slot strings (no ,mN) default to monitor 0.
-        let legacy = LayoutPreset::parse_slots("slots:0,0,5000,10000,fit,match,0;5000,0,5000,10000,fill,16:9,1,p").unwrap();
+        let legacy = LayoutPreset::parse_slots(
+            "slots:0,0,5000,10000,fit,match,0;5000,0,5000,10000,fill,16:9,1,p",
+        )
+        .unwrap();
         assert_eq!(legacy[0].monitor, 0);
         assert_eq!(legacy[1].monitor, 0);
         assert!(legacy[1].keep_picture);
-        assert!(!legacy[0].encode().ends_with(",m0"), "monitor 0 omits ,m0 suffix for backward compatibility");
+        assert!(
+            !legacy[0].encode().ends_with(",m0"),
+            "monitor 0 omits ,m0 suffix for backward compatibility"
+        );
 
         // Secondary monitor round-trips through both compact wire format and JSON.
-        let s1 = PaneSlot { rect: NormRect::FULL, fit: PaneFit::Fill, aspect: VirtualAspect::Ratio { num: 16, den: 9 }, z: 2, keep_picture: true, monitor: 1, rotation: 0 };
+        let s1 = PaneSlot {
+            rect: NormRect::FULL,
+            fit: PaneFit::Fill,
+            aspect: VirtualAspect::Ratio { num: 16, den: 9 },
+            z: 2,
+            keep_picture: true,
+            monitor: 1,
+            rotation: 0,
+        };
         let s2 = PaneSlot::on_monitor(NormRect::clamped(0, 0, 5000, 10_000), 2);
         let wire = LayoutPreset::format_slots(&[s1, s2]);
         assert!(wire.contains(",p,m1") && wire.contains(",m2"), "{wire}");
         assert_eq!(LayoutPreset::parse_slots(&wire), Some(vec![s1, s2]));
         let preset = LayoutPreset::Slots(vec![s1, s2]);
         assert_eq!(LayoutPreset::from_json(&preset.to_json()), Some(preset));
-        assert_eq!(LayoutPreset::from_json(&LayoutPreset::MultiMonitor.to_json()), Some(LayoutPreset::MultiMonitor));
+        assert_eq!(
+            LayoutPreset::from_json(&LayoutPreset::MultiMonitor.to_json()),
+            Some(LayoutPreset::MultiMonitor)
+        );
 
         // Per-monitor distribution: 2p/2m -> 1 full each; 3p/2m -> 2 on m0 + 1 full on m1; 4p/2m -> 2+2.
         let two_two = LayoutPreset::per_monitor_slots(2, 2);
@@ -1070,11 +1402,17 @@ mod tests {
         assert_eq!((two_two[1].monitor, two_two[1].rect), (1, NormRect::FULL));
 
         let three_two = LayoutPreset::per_monitor_slots(3, 2);
-        assert_eq!(three_two.iter().map(|s| s.monitor).collect::<Vec<_>>(), vec![0, 0, 1]);
+        assert_eq!(
+            three_two.iter().map(|s| s.monitor).collect::<Vec<_>>(),
+            vec![0, 0, 1]
+        );
         assert_eq!(three_two[2].rect, NormRect::FULL);
 
         let four_two = LayoutPreset::per_monitor_slots(4, 2);
-        assert_eq!(four_two.iter().map(|s| s.monitor).collect::<Vec<_>>(), vec![0, 0, 1, 1]);
+        assert_eq!(
+            four_two.iter().map(|s| s.monitor).collect::<Vec<_>>(),
+            vec![0, 0, 1, 1]
+        );
 
         // Clamping when fewer monitors are connected than saved slots reference.
         let clamped = LayoutPreset::Slots(vec![s1, s2]).to_slots_for(2, 2);
@@ -1084,8 +1422,13 @@ mod tests {
         let pip16 = LayoutPreset::pip_slots(16);
         assert_eq!(pip16.len(), 16);
         assert_eq!(pip16[0].rect, NormRect::FULL);
-        let uniq: std::collections::HashSet<(u16, u16)> = pip16[1..].iter().map(|s| (s.rect.x, s.rect.y)).collect();
-        assert_eq!(uniq.len(), 15, "all 15 PiP insets should have distinct coordinates");
+        let uniq: std::collections::HashSet<(u16, u16)> =
+            pip16[1..].iter().map(|s| (s.rect.x, s.rect.y)).collect();
+        assert_eq!(
+            uniq.len(),
+            15,
+            "all 15 PiP insets should have distinct coordinates"
+        );
     }
 
     #[test]
@@ -1095,7 +1438,10 @@ mod tests {
         assert!(!s.is_quarter_turn());
         assert_eq!(s.virtual_size_for(960, 1080, 1920, 1080), (960, 1080));
         s.rotate_cw();
-        assert_eq!((s.rotation, s.rotation_degrees(), s.is_quarter_turn()), (1, 90, true));
+        assert_eq!(
+            (s.rotation, s.rotation_degrees(), s.is_quarter_turn()),
+            (1, 90, true)
+        );
         assert_eq!(s.virtual_size_for(960, 1080, 1920, 1080), (1080, 960));
         let wire = s.encode();
         assert!(wire.ends_with(",m1,r90"), "{wire}");

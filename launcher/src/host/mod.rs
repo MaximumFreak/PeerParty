@@ -67,20 +67,20 @@ pub(crate) use peerparty_launcher_gfx::raster;
 mod render;
 pub(crate) use peerparty_launcher_gfx::ring;
 // The Linux window's drawing (tested on Windows too, where Vulkan is).
-#[cfg(any(unix, test))]
-#[cfg_attr(not(unix), allow(unused_imports))]
-pub(crate) use peerparty_launcher_gfx::vkblit;
-#[cfg(unix)]
-pub(crate) use peerparty_launcher_display::x11;
-#[cfg(unix)]
-pub(crate) use x11::set_gamescope_launcher_focus;
-pub(crate) use peerparty_launcher_overlay as ui;
 #[cfg(unix)]
 pub(crate) use peerparty_launcher_display::unix;
 #[cfg(windows)]
 use peerparty_launcher_display::window;
 #[cfg(unix)]
+pub(crate) use peerparty_launcher_display::x11;
+#[cfg(any(unix, test))]
+#[cfg_attr(not(unix), allow(unused_imports))]
+pub(crate) use peerparty_launcher_gfx::vkblit;
+pub(crate) use peerparty_launcher_overlay as ui;
+#[cfg(unix)]
 use unix::{gamebar, input, window};
+#[cfg(unix)]
+pub(crate) use x11::set_gamescope_launcher_focus;
 
 use std::collections::VecDeque;
 use std::path::Path;
@@ -93,16 +93,18 @@ use peerparty_protocol::ipc::HostMsg;
 use peerparty_protocol::session::{InputAssignment, InstanceId, InstanceSpec, PaneRect, PaneSlot};
 
 pub use compositor::{CompositorWindow, MonitorBounds, MonitorInfo};
-pub use input_hub::InputBlock;
-pub use ring::pixel_frames;
 pub use desktop::Ended;
+use desktop::Rect;
 #[cfg(unix)]
 pub use desktop::notify_ended;
-use desktop::Rect;
+pub use input_hub::InputBlock;
 pub use peerparty_protocol::session::LayoutPreset;
+pub use ring::pixel_frames;
 
 use crate::firewall;
-use crate::launch::{InstanceInputMode, InstanceInputs, KbmDeviceBinding, PadPortBinding, SlotInput, StaggerMode};
+use crate::launch::{
+    InstanceInputMode, InstanceInputs, KbmDeviceBinding, PadPortBinding, SlotInput, StaggerMode,
+};
 use crate::ui::store::Prefs;
 use audio::AudioMixer;
 use firewall_watch::{FirewallEvent, FirewallWatcher};
@@ -134,8 +136,12 @@ fn current_cursor_rel_to(mon: MonitorBounds) -> Option<(i32, i32)> {
     #[cfg(not(windows))]
     {
         let (x, y) = unix::input::last_cursor_pos()?;
-        let right = mon.x.saturating_add(i32::try_from(mon.width).unwrap_or(i32::MAX));
-        let bottom = mon.y.saturating_add(i32::try_from(mon.height).unwrap_or(i32::MAX));
+        let right = mon
+            .x
+            .saturating_add(i32::try_from(mon.width).unwrap_or(i32::MAX));
+        let bottom = mon
+            .y
+            .saturating_add(i32::try_from(mon.height).unwrap_or(i32::MAX));
         (x >= mon.x && x < right && y >= mon.y && y < bottom).then_some((x - mon.x, y - mon.y))
     }
 }
@@ -146,8 +152,12 @@ fn is_gamebar_pid(pid: u32) -> bool {
     if pid == 0 {
         return false;
     }
-    let Some(exe) = crate::platform::process_exe(pid) else { return false };
-    let Some(name) = exe.file_name().and_then(|n| n.to_str()) else { return false };
+    let Some(exe) = crate::platform::process_exe(pid) else {
+        return false;
+    };
+    let Some(name) = exe.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
     name.eq_ignore_ascii_case("gamebar.exe")
         || name.eq_ignore_ascii_case("xboxgamebarwidgets.exe")
         || name.eq_ignore_ascii_case("gamebarftserver.exe")
@@ -174,20 +184,20 @@ const PADS_HELD_MAX: Duration = Duration::from_secs(1);
 const HOTKEY_NAMES: [&str; 4] = ["Shift+Tab", "Shift+F3", "Shift+F1", "Shift+F2"];
 /// The store whose own in-game overlay opens on each of `HOTKEY_NAMES` (the hook's
 /// `foreign` names), and its name for a player.
-const HOTKEY_OWNERS: [(&str, &str); 4] = [("steam", "Steam"), ("epic", "Epic"), ("ea", "EA"), ("ubisoft", "Ubisoft")];
+const HOTKEY_OWNERS: [(&str, &str); 4] = [
+    ("steam", "Steam"),
+    ("epic", "Epic"),
+    ("ea", "EA"),
+    ("ubisoft", "Ubisoft"),
+];
 /// A split-screen session's keys, with Ctrl+Alt held while its window or a copy is in
 /// front: L the next layout, Z the focused copy on the whole window, 1 to 9 and 0 (the
 /// number row's, then the number pad's) the focus to copies 1–10, E the live Layout
 /// Studio, `[` / `]` to step focus across all copies (including 11–16), and P to cycle
 /// the in-game performance HUD.
 const SESSION_KEYS: [i32; 26] = [
-    0x4C, 0x5A,
-    0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39,
-    0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69,
-    0x45,
-    0x30, 0x60,
-    0xDB, 0xDD,
-    0x50,
+    0x4C, 0x5A, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x61, 0x62, 0x63, 0x64, 0x65,
+    0x66, 0x67, 0x68, 0x69, 0x45, 0x30, 0x60, 0xDB, 0xDD, 0x50,
 ];
 
 /// Smart ready-gate launch staggering timings: wait for the previous copy to create its
@@ -195,7 +205,6 @@ const SESSION_KEYS: [i32; 26] = [
 const SMART_STAGGER_WINDOW_SETTLE: Duration = Duration::from_millis(500);
 const SMART_STAGGER_MAX: Duration = Duration::from_secs(8);
 const SMART_STAGGER_ABORT_WINDOW: Duration = Duration::from_secs(5);
-
 
 mod session_actions;
 mod session_input;
@@ -207,22 +216,22 @@ mod session_shell;
 #[cfg(test)]
 mod session_tests;
 
+pub(crate) use session_launch::RECORD_FOR;
+use session_launch::{PENDING_SWITCH_GAME, STASHED_APP, usable_hotkeys};
 pub use session_launch::{
-    PendingSpawner, PrewarmedInput, SessionLaunch, SessionLook,
-    create_input_block_for_slot, initial_session_monitors, run, run_session,
+    PendingSpawner, PrewarmedInput, SessionLaunch, SessionLook, create_input_block_for_slot,
+    initial_session_monitors, run, run_session,
+};
+#[cfg(windows)]
+pub(crate) use session_launch::{
+    clear_persistent_shell, has_pending_split_switch, is_unified_shell_mode, persistent_shell_hwnd,
+    register_persistent_shell, stash_launcher_app, take_pending_switch_game,
+    take_returned_launcher_app,
 };
 #[cfg(windows)]
 pub use session_launch::{
     desktop_dpi_aware, initial_session_bounds, primary_monitor_bounds, set_unified_shell_mode,
 };
-#[cfg(windows)]
-pub(crate) use session_launch::{
-    clear_persistent_shell, has_pending_split_switch, is_unified_shell_mode,
-    persistent_shell_hwnd, register_persistent_shell, stash_launcher_app,
-    take_pending_switch_game, take_returned_launcher_app,
-};
-pub(crate) use session_launch::RECORD_FOR;
-use session_launch::{PENDING_SWITCH_GAME, STASHED_APP, usable_hotkeys};
 
 pub use peerparty_launcher_rt::shell_state::{StopCopy, close_session};
 
@@ -231,8 +240,6 @@ const CLOSE_WAIT: Duration = Duration::from_secs(6);
 /// Hard cap after `terminate_instances` (`SIGKILL`/forced close) before the session loop
 /// detaches any wedged child so SteamOS handoff can always return to Gaming Mode.
 const FORCE_CLOSE_WAIT: Duration = Duration::from_secs(4);
-
-
 
 /// Keys and mouse buttons pressed in a player's pane, with no controller of theirs, that
 /// make them a keyboard player (`SessionHost::watch_keyboard`): one non-modifier keyboard
@@ -272,7 +279,14 @@ struct PaneOverlay {
 
 impl PaneOverlay {
     fn new(game: String) -> PaneOverlay {
-        PaneOverlay { overlay: Overlay::new(game), render: OverlayRenderer::new(), visible: false, nav: PaneNav::new(), toasts_held: None, sent_hotkeys: None }
+        PaneOverlay {
+            overlay: Overlay::new(game),
+            render: OverlayRenderer::new(),
+            visible: false,
+            nav: PaneNav::new(),
+            toasts_held: None,
+            sent_hotkeys: None,
+        }
     }
 }
 
@@ -281,7 +295,9 @@ impl PaneOverlay {
 enum ChordState {
     #[default]
     Idle,
-    Holding { since: Instant },
+    Holding {
+        since: Instant,
+    },
     Fired,
 }
 
@@ -400,7 +416,11 @@ const TWIN_HOME: Duration = Duration::from_millis(150);
 /// on both: a press on a controller no copy was given, with or just after one on a
 /// controller a copy was, is that one's (opened on the focused copy, it would open a
 /// second overlay on another player's pane).
-fn real_homes(homes: Vec<(Option<usize>, String, bool)>, given_at: &mut Option<Instant>, now: Instant) -> (Vec<(Option<usize>, String)>, Vec<String>) {
+fn real_homes(
+    homes: Vec<(Option<usize>, String, bool)>,
+    given_at: &mut Option<Instant>,
+    now: Instant,
+) -> (Vec<(Option<usize>, String)>, Vec<String>) {
     if homes.iter().any(|(_, _, given)| *given) {
         *given_at = Some(now);
     }
@@ -517,7 +537,13 @@ struct ShellState {
 }
 
 /// Live performance telemetry, in-game HUD rasterizer, FPS caps, and handheld fair-share pacing.
-#[cfg_attr(windows, expect(clippy::struct_excessive_bools, reason = "orthogonal launch/live performance toggle flags"))]
+#[cfg_attr(
+    windows,
+    expect(
+        clippy::struct_excessive_bools,
+        reason = "orthogonal launch/live performance toggle flags"
+    )
+)]
 struct PerfState {
     /// Live ~2 Hz performance telemetry & issue detector for the `Performance` tab and HUD.
     monitor: perf::PerfMonitor,
@@ -654,7 +680,6 @@ impl Drop for SessionHost {
     }
 }
 
-
 /// This process's part before a session starts: real pixels, the keyboard and mouse
 /// hooks, the player's language and effects.
 fn prepare(prefs: &Prefs) {
@@ -672,11 +697,22 @@ enum ShellPresentMode {
 }
 
 impl SessionHost {
-    fn new(instances: Vec<InstanceConn>, compositor: Option<CompositorWindow>, exe: &Path, prefs: Prefs, packaged: bool) -> SessionHost {
-        let name = exe.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    fn new(
+        instances: Vec<InstanceConn>,
+        compositor: Option<CompositorWindow>,
+        exe: &Path,
+        prefs: Prefs,
+        packaged: bool,
+    ) -> SessionHost {
+        let name = exe
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
         let pid = instances.first().map_or(0, |i| i.pid);
         let title = game_title(exe, &name);
-        let panes = (0..instances.len()).map(|_| PaneOverlay::new(title.clone())).collect();
+        let panes = (0..instances.len())
+            .map(|_| PaneOverlay::new(title.clone()))
+            .collect();
         let file = crate::ui::store::Settings::load();
         let total_count = instances.len();
         let mut host = SessionHost {
@@ -685,14 +721,19 @@ impl SessionHost {
             focus: 0,
             input: InputHub::new(),
             pads: PadFrame::default(),
-            firewall: FirewallWatcher::new(crate::platform::process_exe(pid).unwrap_or_else(|| exe.to_path_buf()), packaged),
+            firewall: FirewallWatcher::new(
+                crate::platform::process_exe(pid).unwrap_or_else(|| exe.to_path_buf()),
+                packaged,
+            ),
             saver: PrefsSync::start(&prefs),
             panes_stale: compositor.is_some(),
             close: ClosePhase::Idle,
             compositor,
             nav: NavState::new(),
             key: crate::ui::store::key_of(exe),
-            file_prefs: file.prefs.effective_for(&file.options(&crate::ui::store::key_of(exe))),
+            file_prefs: file
+                .prefs
+                .effective_for(&file.options(&crate::ui::store::key_of(exe))),
             file_seen: crate::ui::store::Settings::modified(),
             file_checked: Instant::now(),
             prefs,
@@ -708,7 +749,9 @@ impl SessionHost {
             #[cfg(unix)]
             studio_last_unix_mon: None,
             shell: ShellState {
-                ui: shell_ui::ShellUi::new(peerparty_launcher_rt::shell_state::is_unified_shell_mode()),
+                ui: shell_ui::ShellUi::new(
+                    peerparty_launcher_rt::shell_state::is_unified_shell_mode(),
+                ),
                 monitor: None,
                 invoker: None,
                 tex_cache: gpu_egui::EguiTextureCache::default(),
@@ -790,9 +833,15 @@ impl SessionHost {
         }
         if self.layout_studio.active {
             let studio_mon = self.compositor.as_ref().map_or(0, |c| {
-                self.layout_studio.active_monitor.min(c.monitors().len().saturating_sub(1))
+                self.layout_studio
+                    .active_monitor
+                    .min(c.monitors().len().saturating_sub(1))
             });
-            if self.compositor.as_ref().is_none_or(|c| c.pane_monitor(i) == studio_mon) {
+            if self
+                .compositor
+                .as_ref()
+                .is_none_or(|c| c.pane_monitor(i) == studio_mon)
+            {
                 return true;
             }
         }
@@ -800,7 +849,11 @@ impl SessionHost {
             return false;
         }
         let shell_mon = self.shell.monitor.unwrap_or(0);
-        if self.compositor.as_ref().is_none_or(|c| c.pane_monitor(i) == shell_mon) {
+        if self
+            .compositor
+            .as_ref()
+            .is_none_or(|c| c.pane_monitor(i) == shell_mon)
+        {
             return true;
         }
         if self.shell.invoker == Some(i) {
@@ -813,28 +866,43 @@ impl SessionHost {
     /// live controller-seated invoker (nor spare controller), so controller navigation
     /// falls back to all pads and all panes stay blocked to prevent input leaks.
     pub(super) fn shell_uses_all_pads_fallback(&self, target_mon: usize) -> bool {
-        if !self.shell.ui.is_visible() || self.shell.monitor != Some(target_mon) || self.has_running_pane_on(target_mon) {
+        if !self.shell.ui.is_visible()
+            || self.shell.monitor != Some(target_mon)
+            || self.has_running_pane_on(target_mon)
+        {
             return false;
         }
         let invoker_has_seat = self.shell.invoker.is_some_and(|inv| {
             self.instances.get(inv).is_some_and(|c| !c.gone)
-                && (self.routing.seat_map.get(inv).is_some_and(|p| !p.is_empty())
-                    || matches!(self.instances[inv].spec.input_assignment, InputAssignment::Controller { .. }))
+                && (self
+                    .routing
+                    .seat_map
+                    .get(inv)
+                    .is_some_and(|p| !p.is_empty())
+                    || matches!(
+                        self.instances[inv].spec.input_assignment,
+                        InputAssignment::Controller { .. }
+                    ))
         });
         !invoker_has_seat && self.pads.spare == 0
     }
 
     /// Whether at least one running (non-gone) pane currently lives on `target_mon`.
     pub(super) fn has_running_pane_on(&self, target_mon: usize) -> bool {
-        self.instances
-            .iter()
-            .enumerate()
-            .any(|(i, inst)| !inst.gone && self.compositor.as_ref().is_none_or(|c| c.pane_monitor(i) == target_mon))
+        self.instances.iter().enumerate().any(|(i, inst)| {
+            !inst.gone
+                && self
+                    .compositor
+                    .as_ref()
+                    .is_none_or(|c| c.pane_monitor(i) == target_mon)
+        })
     }
 
     /// Refresh rate (Hz) of the monitor hosting copy `i` (`60` if no compositor).
     pub(super) fn pane_refresh_hz(&self, i: usize) -> u32 {
-        self.compositor.as_ref().map_or(60, |c| c.pane_refresh_hz(i))
+        self.compositor
+            .as_ref()
+            .map_or(60, |c| c.pane_refresh_hz(i))
     }
 
     /// Builds diagnostic context flags for `PerfMonitor::sample`.
@@ -865,14 +933,19 @@ impl SessionHost {
         match self.perf.pane_fps_caps.get(i).copied().flatten() {
             Some(fps) if fps > 0 => crate::launch::FpsCap::Fixed(fps.clamp(15, 240)),
             _ if self.perf.fps_cap != crate::launch::FpsCap::Display => self.perf.fps_cap,
-            _ => self.perf.auto_fps_cap.map_or(self.perf.fps_cap, crate::launch::FpsCap::Fixed),
+            _ => self
+                .perf
+                .auto_fps_cap
+                .map_or(self.perf.fps_cap, crate::launch::FpsCap::Fixed),
         }
     }
 
     /// Resets any active handheld auto-pace cap when the player manually changes FPS or sync.
     pub(super) fn clear_auto_fps_cap(&mut self, reason: &str) {
         if let Some(prev) = self.perf.auto_fps_cap.take() {
-            crate::launch::shell_note(&format!("perf: handheld auto-pace {prev} FPS -> off ({reason})"));
+            crate::launch::shell_note(&format!(
+                "perf: handheld auto-pace {prev} FPS -> off ({reason})"
+            ));
         }
         self.perf.auto_pacer.reset_with_settle(Instant::now());
     }
@@ -882,11 +955,14 @@ impl SessionHost {
     pub(super) fn sync_all_fps_caps(&self) {
         for (i, inst) in self.instances.iter().enumerate() {
             if !inst.gone {
-                inst.set_fps_cap(self.effective_fps_cap_for(i), self.perf.sync_frames, self.pane_refresh_hz(i));
+                inst.set_fps_cap(
+                    self.effective_fps_cap_for(i),
+                    self.perf.sync_frames,
+                    self.pane_refresh_hz(i),
+                );
             }
         }
     }
-
 }
 
 /// Whether to draw the overlay inside the game's frames rather than in a window over
@@ -895,7 +971,13 @@ impl SessionHost {
 /// player set it (`draw`), automatically when the hook already draws there or the game
 /// is in exclusive fullscreen, where a window over it can't show. (Whether the hook can
 /// draw there isn't known until it has: `UNSEEN_FOR` in instance.rs.)
-fn draws_inside(over_games: bool, prefer_ingame: bool, draw: &str, hook_draws: bool, exclusive: impl FnOnce() -> bool) -> bool {
+fn draws_inside(
+    over_games: bool,
+    prefer_ingame: bool,
+    draw: &str,
+    hook_draws: bool,
+    exclusive: impl FnOnce() -> bool,
+) -> bool {
     if !over_games || prefer_ingame {
         return true;
     }
@@ -908,10 +990,16 @@ fn draws_inside(over_games: bool, prefer_ingame: bool, draw: &str, hook_draws: b
 
 /// A readable name for the game: its folder's, unless that's a generic one.
 fn game_title(exe: &Path, stem: &str) -> String {
-    let generic = ["bin", "binaries", "win64", "x64", "game", "content", "wingdk", "shipping"];
+    let generic = [
+        "bin", "binaries", "win64", "x64", "game", "content", "wingdk", "shipping",
+    ];
     for dir in exe.ancestors().skip(1).take(4) {
-        let n = dir.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        if !n.is_empty() && !generic.contains(&n.to_ascii_lowercase().as_str()) && !n.ends_with(':') {
+        let n = dir
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if !n.is_empty() && !generic.contains(&n.to_ascii_lowercase().as_str()) && !n.ends_with(':')
+        {
             return n;
         }
     }
@@ -935,7 +1023,11 @@ pub fn print_pads(seconds: u64) {
                 println!("  found  {name}");
             }
             if last.iter().find(|(n, _)| n == name).map(|(_, x)| *x) != Some(*b) && *b != 0 {
-                println!("  {:>5.1}s {name}: {}", start.elapsed().as_secs_f32(), pad::names(*b));
+                println!(
+                    "  {:>5.1}s {name}: {}",
+                    start.elapsed().as_secs_f32(),
+                    pad::names(*b)
+                );
             }
         }
         for (name, _) in &last {
@@ -989,7 +1081,12 @@ pub(super) fn effective_chord(prefs: &Prefs, couch: bool) -> u32 {
 /// Whether `run_session` should immediately open `ShellUi` in launching mode.
 /// On Windows this follows `UNIFIED_SHELL_MODE`; on Unix/SteamOS it opens automatically
 /// whenever overlays and the Vulkan split-screen compositor are active.
-pub(super) fn should_open_launching_shell(unified_mode: bool, is_unix: bool, overlay: bool, has_compositor: bool) -> bool {
+pub(super) fn should_open_launching_shell(
+    unified_mode: bool,
+    is_unix: bool,
+    overlay: bool,
+    has_compositor: bool,
+) -> bool {
     unified_mode || (is_unix && overlay && has_compositor)
 }
 
@@ -1018,8 +1115,14 @@ pub(super) fn full_shell_monitor_on_trigger(
     from_global_kbm: bool,
     couch: bool,
 ) -> Option<usize> {
-    should_open_full_shell_on_trigger(shell_visible, target_mon, panes_on_mon, from_global_kbm, couch)
-        .then_some(target_mon)
+    should_open_full_shell_on_trigger(
+        shell_visible,
+        target_mon,
+        panes_on_mon,
+        from_global_kbm,
+        couch,
+    )
+    .then_some(target_mon)
 }
 
 /// Whether Home / Guide opens the overlay.
@@ -1031,16 +1134,30 @@ pub(super) fn guide_opens(prefs: &Prefs) -> bool {
 fn firewall_row(v: &firewall::Verdict) -> Option<ui::Firewall> {
     use crate::t;
     let (title, detail) = if v.block_all {
-        (t!("overlay.fw_all").to_string(), t!("overlay.fw_all_detail").to_string())
+        (
+            t!("overlay.fw_all").to_string(),
+            t!("overlay.fw_all_detail").to_string(),
+        )
     } else if v.blocked() {
-        let title = if v.blocks.iter().all(|r| r.policy) { t!("overlay.fw_blocks_policy", exe = v.exe) } else { t!("overlay.fw_blocks", exe = v.exe) };
+        let title = if v.blocks.iter().all(|r| r.policy) {
+            t!("overlay.fw_blocks_policy", exe = v.exe)
+        } else {
+            t!("overlay.fw_blocks", exe = v.exe)
+        };
         (title, t!("overlay.fw_blocks_detail").to_string())
     } else if !v.allowed {
-        (t!("overlay.fw_not_allowed", exe = v.exe), t!("overlay.fw_not_allowed_detail").to_string())
+        (
+            t!("overlay.fw_not_allowed", exe = v.exe),
+            t!("overlay.fw_not_allowed_detail").to_string(),
+        )
     } else {
         return None;
     };
-    let detail = if v.public { t!("overlay.fw_public", detail = detail) } else { detail };
+    let detail = if v.public {
+        t!("overlay.fw_public", detail = detail)
+    } else {
+        detail
+    };
     Some(ui::Firewall { title, detail })
 }
 

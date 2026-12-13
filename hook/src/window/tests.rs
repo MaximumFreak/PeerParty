@@ -11,53 +11,150 @@ fn monitor_info_ex_a_layout_matches_win32_abi() {
 
 #[test]
 fn a_split_screen_copy_is_never_told_the_mouse_left() {
-    assert_eq!(track_mouse_flags(TME_LEAVE, true), None, "nothing left to ask");
-    assert_eq!(track_mouse_flags(TME_LEAVE | 0x0001, true), Some(0x0001), "hover stays");
-    assert_eq!(track_mouse_flags(TME_LEAVE | 0x0010, true), None, "non-client leave alone");
-    assert_eq!(track_mouse_flags(TME_LEAVE | TME_CANCEL, true), Some(TME_LEAVE | TME_CANCEL));
-    assert_eq!(track_mouse_flags(TME_LEAVE | TME_QUERY, true), Some(TME_LEAVE | TME_QUERY));
-    assert_eq!(track_mouse_flags(TME_LEAVE, false), Some(TME_LEAVE), "a copy alone: as asked");
+    assert_eq!(
+        track_mouse_flags(TME_LEAVE, true),
+        None,
+        "nothing left to ask"
+    );
+    assert_eq!(
+        track_mouse_flags(TME_LEAVE | 0x0001, true),
+        Some(0x0001),
+        "hover stays"
+    );
+    assert_eq!(
+        track_mouse_flags(TME_LEAVE | 0x0010, true),
+        None,
+        "non-client leave alone"
+    );
+    assert_eq!(
+        track_mouse_flags(TME_LEAVE | TME_CANCEL, true),
+        Some(TME_LEAVE | TME_CANCEL)
+    );
+    assert_eq!(
+        track_mouse_flags(TME_LEAVE | TME_QUERY, true),
+        Some(TME_LEAVE | TME_QUERY)
+    );
+    assert_eq!(
+        track_mouse_flags(TME_LEAVE, false),
+        Some(TME_LEAVE),
+        "a copy alone: as asked"
+    );
 }
 
 #[test]
 fn another_window_placed_on_the_screen_a_copy_is_told_of_goes_over_its_pane() {
-    let right = PaneRect { x: 1720, y: 0, width: 1720, height: 1440 };
+    let right = PaneRect {
+        x: 1720,
+        y: 0,
+        width: 1720,
+        height: 1440,
+    };
     // Centred on the 1720x1440 screen the copy is told of: over its own pane.
-    assert_eq!(pane_place(right, (1720, 1440), 459, 529, 802, 382), Some((2179, 529)));
+    assert_eq!(
+        pane_place(right, (1720, 1440), 459, 529, 802, 382),
+        Some((2179, 529))
+    );
     // Already on its pane (a place worked out from the real screen): left there.
     assert_eq!(pane_place(right, (1720, 1440), 2179, 529, 802, 382), None);
     // Not inside the screen it's told of.
     assert_eq!(pane_place(right, (1720, 1440), -10, 0, 802, 382), None);
     assert_eq!(pane_place(right, (1720, 1440), 1000, 0, 802, 382), None);
     // The first pane, at the top left: nothing to move.
-    assert_eq!(pane_place(PaneRect { x: 0, y: 0, width: 1720, height: 1440 }, (1720, 1440), 459, 529, 802, 382), None);
+    assert_eq!(
+        pane_place(
+            PaneRect {
+                x: 0,
+                y: 0,
+                width: 1720,
+                height: 1440
+            },
+            (1720, 1440),
+            459,
+            529,
+            802,
+            382
+        ),
+        None
+    );
     // A lower pane of a 2x2 grid.
-    let lower = PaneRect { x: 0, y: 720, width: 1720, height: 720 };
-    assert_eq!(pane_place(lower, (1720, 720), 100, 100, 400, 200), Some((100, 820)));
+    let lower = PaneRect {
+        x: 0,
+        y: 720,
+        width: 1720,
+        height: 720,
+    };
+    assert_eq!(
+        pane_place(lower, (1720, 720), 100, 100, 400, 200),
+        Some((100, 820))
+    );
     // A pane overlapping the screen it's told of: places can't be told apart.
-    let overlap = PaneRect { x: 500, y: 0, width: 1720, height: 1440 };
+    let overlap = PaneRect {
+        x: 500,
+        y: 0,
+        width: 1720,
+        height: 1440,
+    };
     assert_eq!(pane_place(overlap, (1720, 1440), 459, 529, 802, 382), None);
     // A pane on a second monitor, its own first pane included.
-    let second = PaneRect { x: 3440, y: 0, width: 1720, height: 1440 };
-    assert_eq!(pane_place(second, (1720, 1440), 0, 0, 1720, 1440), Some((3440, 0)));
+    let second = PaneRect {
+        x: 3440,
+        y: 0,
+        width: 1720,
+        height: 1440,
+    };
+    assert_eq!(
+        pane_place(second, (1720, 1440), 0, 0, 1720, 1440),
+        Some((3440, 0))
+    );
 }
 
 #[test]
 fn dialog_or_splash_dialog_is_kept_over_its_own_pane() {
-    let left = PaneRect { x: 0, y: 0, width: 1720, height: 1440 };
-    let right = PaneRect { x: 1720, y: 0, width: 1720, height: 1440 };
+    let left = PaneRect {
+        x: 0,
+        y: 0,
+        width: 1720,
+        height: 1440,
+    };
+    let right = PaneRect {
+        x: 1720,
+        y: 0,
+        width: 1720,
+        height: 1440,
+    };
     // Splash dialog centred on the spoofed 1720x1440 screen for pane 2 -> pane 2's centre.
-    assert_eq!(dialog_pane_place(right, (1720, 1440), 575, 490, 570, 460), Some((2295, 490)));
+    assert_eq!(
+        dialog_pane_place(right, (1720, 1440), 575, 490, 570, 460),
+        Some((2295, 490))
+    );
     // Already inside pane 2 -> untouched (idempotent).
-    assert_eq!(dialog_pane_place(right, (1720, 1440), 2295, 490, 570, 460), None);
+    assert_eq!(
+        dialog_pane_place(right, (1720, 1440), 2295, 490, 570, 460),
+        None
+    );
     // DS_CENTER on a 3440x1440 monitor straddles the seam at (1435, 490) -> centred in own pane.
-    assert_eq!(dialog_pane_place(right, (1720, 1440), 1435, 490, 570, 460), Some((2295, 490)));
-    assert_eq!(dialog_pane_place(left, (1720, 1440), 1435, 490, 570, 460), Some((575, 490)));
+    assert_eq!(
+        dialog_pane_place(right, (1720, 1440), 1435, 490, 570, 460),
+        Some((2295, 490))
+    );
+    assert_eq!(
+        dialog_pane_place(left, (1720, 1440), 1435, 490, 570, 460),
+        Some((575, 490))
+    );
     // Already inside pane 1 -> untouched.
-    assert_eq!(dialog_pane_place(left, (1720, 1440), 575, 490, 570, 460), None);
+    assert_eq!(
+        dialog_pane_place(left, (1720, 1440), 575, 490, 570, 460),
+        None
+    );
     // Wider than its pane: clamped to pane's left, then idempotent.
-    assert_eq!(dialog_pane_place(right, (1720, 1440), 0, 100, 1900, 400), Some((1720, 520)));
-    assert_eq!(dialog_pane_place(right, (1720, 1440), 1720, 520, 1900, 400), None);
+    assert_eq!(
+        dialog_pane_place(right, (1720, 1440), 0, 100, 1900, 400),
+        Some((1720, 520))
+    );
+    assert_eq!(
+        dialog_pane_place(right, (1720, 1440), 1720, 520, 1900, 400),
+        None
+    );
     // Zero size: only shifts via pane_place, never invents a centre.
     assert_eq!(dialog_pane_place(left, (1720, 1440), 1800, 0, 0, 0), None);
 }
@@ -85,15 +182,23 @@ fn created_window_promotes_over_hidden_helper_but_never_visible_or_drawn() {
     // First window claims an empty primary even while hidden.
     assert!(should_promote_created(0, false, false, 0x10, false, false));
     // A second hidden window does not displace a hidden primary until shown/configured.
-    assert!(!should_promote_created(0x10, false, false, 0x20, false, false));
+    assert!(!should_promote_created(
+        0x10, false, false, 0x20, false, false
+    ));
     // A visible or actively configured window replaces an earlier hidden helper window.
-    assert!(should_promote_created(0x10, false, false, 0x20, true, false));
-    assert!(should_promote_created(0x10, false, false, 0x20, false, true));
+    assert!(should_promote_created(
+        0x10, false, false, 0x20, true, false
+    ));
+    assert!(should_promote_created(
+        0x10, false, false, 0x20, false, true
+    ));
     // Never replaces a visible primary or a graphics-confirmed primary.
     assert!(!should_promote_created(0x10, true, false, 0x20, true, true));
     assert!(!should_promote_created(0x10, false, true, 0x20, true, true));
     // Same or null candidate is a no-op.
-    assert!(!should_promote_created(0x10, false, false, 0x10, true, true));
+    assert!(!should_promote_created(
+        0x10, false, false, 0x10, true, true
+    ));
     assert!(!should_promote_created(0, false, false, 0, true, true));
 }
 
@@ -119,7 +224,12 @@ fn a_window_hidden_or_minimized_leaves_the_front() {
 fn viewport_prefers_explicit_virtual_size_over_pane() {
     let mut spec = InstanceSpec::solo(InstanceId(0), 0);
     assert_eq!(viewport_of(&spec), None);
-    spec.pane = Some(PaneRect { x: 0, y: 0, width: 960, height: 1080 });
+    spec.pane = Some(PaneRect {
+        x: 0,
+        y: 0,
+        width: 960,
+        height: 1080,
+    });
     assert_eq!(viewport_of(&spec), Some((960, 1080)));
     spec.virtual_width = Some(1920);
     spec.virtual_height = Some(1080);
@@ -130,11 +240,27 @@ fn viewport_prefers_explicit_virtual_size_over_pane() {
 
 #[test]
 fn system_metrics_spoof_only_screen_dimensions() {
-    assert_eq!(spoof_system_metric(SM_CXSCREEN, 2560, Some((960, 540))), 960);
-    assert_eq!(spoof_system_metric(SM_CYSCREEN, 1440, Some((960, 540))), 540);
-    assert_eq!(spoof_system_metric(SM_CXVIRTUALSCREEN, 5120, Some((960, 540))), 960);
-    assert_eq!(spoof_system_metric(SM_CYVIRTUALSCREEN, 1440, Some((960, 540))), 540);
-    assert_eq!(spoof_system_metric(5, 1, Some((960, 540))), 1, "unrelated metrics stay real");
+    assert_eq!(
+        spoof_system_metric(SM_CXSCREEN, 2560, Some((960, 540))),
+        960
+    );
+    assert_eq!(
+        spoof_system_metric(SM_CYSCREEN, 1440, Some((960, 540))),
+        540
+    );
+    assert_eq!(
+        spoof_system_metric(SM_CXVIRTUALSCREEN, 5120, Some((960, 540))),
+        960
+    );
+    assert_eq!(
+        spoof_system_metric(SM_CYVIRTUALSCREEN, 1440, Some((960, 540))),
+        540
+    );
+    assert_eq!(
+        spoof_system_metric(5, 1, Some((960, 540))),
+        1,
+        "unrelated metrics stay real"
+    );
     assert_eq!(spoof_system_metric(SM_CXSCREEN, 2560, None), 2560);
     // The detours' quick check passes every metric the helper changes.
     for i in 0..200 {
@@ -148,8 +274,16 @@ fn system_metrics_spoof_only_screen_dimensions() {
 fn focus_spoofing_preserves_own_window_and_masks_loss() {
     assert_eq!(spoof_focus_hwnd(0x100, false, 0x200, true), 0x200);
     assert_eq!(spoof_focus_hwnd(0, false, 0x200, true), 0x200);
-    assert_eq!(spoof_focus_hwnd(0x300, true, 0x200, true), 0x300, "another window of ours stays focused");
-    assert_eq!(spoof_focus_hwnd(0x100, false, 0x200, false), 0x100, "off leaves real focus alone");
+    assert_eq!(
+        spoof_focus_hwnd(0x300, true, 0x200, true),
+        0x300,
+        "another window of ours stays focused"
+    );
+    assert_eq!(
+        spoof_focus_hwnd(0x100, false, 0x200, false),
+        0x100,
+        "off leaves real focus alone"
+    );
     assert!(should_suppress_focus_loss(WM_KILLFOCUS, 0, true));
     assert!(should_suppress_focus_loss(WM_ACTIVATE, 0, true));
     assert!(!should_suppress_focus_loss(WM_ACTIVATE, 1, true));
@@ -160,22 +294,62 @@ fn focus_spoofing_preserves_own_window_and_masks_loss() {
 
 #[test]
 fn containment_targets_only_top_level_game_windows() {
-    assert!(should_contain_created_window(0, WS_OVERLAPPEDWINDOW, 1920, 1080, 0));
+    assert!(should_contain_created_window(
+        0,
+        WS_OVERLAPPEDWINDOW,
+        1920,
+        1080,
+        0
+    ));
     assert!(should_contain_created_window(0, WS_POPUP, 1280, 720, 0));
-    assert!(should_contain_created_window(0, WS_OVERLAPPEDWINDOW, i32::MIN, i32::MIN, 0));
+    assert!(should_contain_created_window(
+        0,
+        WS_OVERLAPPEDWINDOW,
+        i32::MIN,
+        i32::MIN,
+        0
+    ));
     assert!(!should_contain_created_window(0, WS_CHILD, 1920, 1080, 0));
-    assert!(!should_contain_created_window(0, WS_OVERLAPPEDWINDOW, 1920, 1080, 0x1234));
-    assert!(!should_contain_created_window(WS_EX_TOOLWINDOW, WS_POPUP, 1920, 1080, 0));
+    assert!(!should_contain_created_window(
+        0,
+        WS_OVERLAPPEDWINDOW,
+        1920,
+        1080,
+        0x1234
+    ));
+    assert!(!should_contain_created_window(
+        WS_EX_TOOLWINDOW,
+        WS_POPUP,
+        1920,
+        1080,
+        0
+    ));
     assert!(!should_contain_created_window(0, WS_POPUP, 64, 64, 0));
 }
 
 #[test]
 fn create_visible_is_deferred_only_for_contained_top_level_windows_with_live_compositor() {
-    assert!(should_defer_create_visible(true, WS_POPUP | WS_VISIBLE, true));
-    assert!(!should_defer_create_visible(true, WS_POPUP, true), "not WS_VISIBLE");
-    assert!(!should_defer_create_visible(true, WS_CHILD | WS_VISIBLE, true), "child window");
-    assert!(!should_defer_create_visible(true, WS_POPUP | WS_VISIBLE, false), "no live compositor");
-    assert!(!should_defer_create_visible(false, WS_POPUP | WS_VISIBLE, true), "not contained");
+    assert!(should_defer_create_visible(
+        true,
+        WS_POPUP | WS_VISIBLE,
+        true
+    ));
+    assert!(
+        !should_defer_create_visible(true, WS_POPUP, true),
+        "not WS_VISIBLE"
+    );
+    assert!(
+        !should_defer_create_visible(true, WS_CHILD | WS_VISIBLE, true),
+        "child window"
+    );
+    assert!(
+        !should_defer_create_visible(true, WS_POPUP | WS_VISIBLE, false),
+        "no live compositor"
+    );
+    assert!(
+        !should_defer_create_visible(false, WS_POPUP | WS_VISIBLE, true),
+        "not contained"
+    );
 }
 
 #[test]
@@ -187,12 +361,30 @@ fn show_behind_compositor_returns_false_without_live_compositor() {
 /// The game's own moves, styles and show commands on its window keep it in its pane.
 #[test]
 fn the_window_stays_in_its_pane() {
-    let p = PaneRect { x: 960, y: 0, width: 960, height: 1080 };
-    assert_eq!(kept_window_pos(p, 0, 0, 1920, 1080, 0), (960, 0, 960, 1080, SWP_NOZORDER_FLAG));
-    assert_eq!(kept_window_pos(p, 5, 6, 7, 8, SWP_NOMOVE | SWP_NOSIZE), (5, 6, 7, 8, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER_FLAG), "only the z-order");
-    assert_eq!(kept_style(GWL_STYLE, WS_OVERLAPPEDWINDOW) & (WS_CAPTION | WS_THICKFRAME | WS_POPUP), WS_POPUP);
+    let p = PaneRect {
+        x: 960,
+        y: 0,
+        width: 960,
+        height: 1080,
+    };
+    assert_eq!(
+        kept_window_pos(p, 0, 0, 1920, 1080, 0),
+        (960, 0, 960, 1080, SWP_NOZORDER_FLAG)
+    );
+    assert_eq!(
+        kept_window_pos(p, 5, 6, 7, 8, SWP_NOMOVE | SWP_NOSIZE),
+        (5, 6, 7, 8, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER_FLAG),
+        "only the z-order"
+    );
+    assert_eq!(
+        kept_style(GWL_STYLE, WS_OVERLAPPEDWINDOW) & (WS_CAPTION | WS_THICKFRAME | WS_POPUP),
+        WS_POPUP
+    );
     let ex = kept_style_for(GWL_EXSTYLE, WS_EX_TOPMOST | WS_EX_APPWINDOW, false);
-    assert_eq!(ex & (WS_EX_TOPMOST | WS_EX_APPWINDOW | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE), WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE);
+    assert_eq!(
+        ex & (WS_EX_TOPMOST | WS_EX_APPWINDOW | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE),
+        WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
+    );
     let ex_wine = kept_style_for(GWL_EXSTYLE, WS_EX_TOPMOST, true);
     assert_eq!(
         ex_wine & (WS_EX_TOPMOST | WS_EX_APPWINDOW | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE),
@@ -200,7 +392,16 @@ fn the_window_stays_in_its_pane() {
         "Wine/Proton keeps WS_EX_APPWINDOW so winex11.drv creates a managed window instead of an override_redirect popup"
     );
     assert_eq!(kept_style(-21, 7), 7, "GWLP_USERDATA is the game's");
-    assert_eq!((kept_show(6), kept_show(3), kept_show(5), kept_show(0), kept_show(8)), (4, 4, 4, 0, 8));
+    assert_eq!(
+        (
+            kept_show(6),
+            kept_show(3),
+            kept_show(5),
+            kept_show(0),
+            kept_show(8)
+        ),
+        (4, 4, 4, 0, 8)
+    );
 }
 
 /// A window kept in its pane is told where it is once per burst of moves, and never
@@ -210,10 +411,19 @@ fn a_kept_window_is_told_its_place_without_going_round() {
     let t0 = Instant::now();
     let mut t = MoveTell::default();
     assert!(move_tell_due(&mut t, t0));
-    assert!(!move_tell_due(&mut t, t0 + Duration::from_millis(5)), "one is owed: it says where the window is then");
+    assert!(
+        !move_tell_due(&mut t, t0 + Duration::from_millis(5)),
+        "one is owed: it says where the window is then"
+    );
     t.owed = None;
-    assert!(move_tell_due(&mut t, t0 + Duration::from_millis(10)), "handled: the next move is told");
-    assert!(move_tell_due(&mut t, t0 + MOVE_OWED_FOR + Duration::from_millis(20)), "never handled: no longer held back");
+    assert!(
+        move_tell_due(&mut t, t0 + Duration::from_millis(10)),
+        "handled: the next move is told"
+    );
+    assert!(
+        move_tell_due(&mut t, t0 + MOVE_OWED_FOR + Duration::from_millis(20)),
+        "never handled: no longer held back"
+    );
     let mut u = MoveTell::default();
     let told = (0..20u64).filter(|i| {
         let due = move_tell_due(&mut u, t0 + Duration::from_millis(i * 10));
@@ -221,7 +431,10 @@ fn a_kept_window_is_told_its_place_without_going_round() {
         due
     });
     assert_eq!(told.count(), MOVE_TELLS_PER_SECOND as usize);
-    assert!(move_tell_due(&mut u, t0 + Duration::from_millis(1100)), "a second on");
+    assert!(
+        move_tell_due(&mut u, t0 + Duration::from_millis(1100)),
+        "a second on"
+    );
     assert_eq!(move_lparam((1720, 0)), 1720);
     assert_eq!(move_lparam((-8, 30)), ((0xfff8u32) | (30 << 16)) as isize);
 }
@@ -271,7 +484,9 @@ fn class_window() -> HWND {
             lpfnWndProc: Some(class_proc),
             cbClsExtra: 0,
             cbWndExtra: 0,
-            hInstance: unsafe { windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null()) },
+            hInstance: unsafe {
+                windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null())
+            },
             hIcon: std::ptr::null_mut(),
             hCursor: std::ptr::null_mut(),
             hbrBackground: std::ptr::null_mut(),
@@ -284,7 +499,22 @@ fn class_window() -> HWND {
     CLASS_SEEN.with(|c| c.set(0));
     SUB_PREV.with(|c| c.set(0));
     SUB_SEEN.with(|c| c.set(0));
-    let h = unsafe { CreateWindowExW(0, name.as_ptr(), name.as_ptr(), WS_POPUP, 0, 0, 64, 64, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null()) };
+    let h = unsafe {
+        CreateWindowExW(
+            0,
+            name.as_ptr(),
+            name.as_ptr(),
+            WS_POPUP,
+            0,
+            0,
+            64,
+            64,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        )
+    };
     assert!(!h.is_null());
     h
 }
@@ -310,12 +540,19 @@ fn a_window_wrapped_behind_another_is_told_it_is_active() {
     };
     drain(&mut posted);
     posted.clear();
-    assert_eq!(post_active_unless_front(h as usize, h as usize), None, "the window in front has the focus already");
+    assert_eq!(
+        post_active_unless_front(h as usize, h as usize),
+        None,
+        "the window in front has the focus already"
+    );
     drain(&mut posted);
     assert!(posted.is_empty());
     assert_eq!(post_active_unless_front(h as usize, 0), Some(true));
     drain(&mut posted);
-    assert_eq!(posted, [(WM_ACTIVATEAPP, 1), (WM_ACTIVATE, 1), (WM_SETFOCUS, 0)]);
+    assert_eq!(
+        posted,
+        [(WM_ACTIVATEAPP, 1), (WM_ACTIVATE, 1), (WM_SETFOCUS, 0)]
+    );
     unsafe { windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(h) };
 }
 
@@ -324,7 +561,9 @@ fn a_window_wrapped_behind_another_is_told_it_is_active() {
 /// shown.
 #[test]
 fn a_window_wrapped_while_hidden_is_told_it_is_active_once_shown() {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, ShowWindow};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, ShowWindow,
+    };
     let h = class_window();
     // A shown window's paint comes back until it's handled, so the rest is dispatched.
     let drain = |posted: &mut Vec<(u32, usize)>| {
@@ -353,12 +592,19 @@ fn a_window_wrapped_while_hidden_is_told_it_is_active_once_shown() {
     unsafe { ShowWindow(h, SW_SHOWNOACTIVATE) };
     send_test(h);
     drain(&mut posted);
-    assert_eq!(posted, [(WM_ACTIVATEAPP, 1), (WM_ACTIVATE, 1), (WM_SETFOCUS, 0)], "once, as it's shown");
+    assert_eq!(
+        posted,
+        [(WM_ACTIVATEAPP, 1), (WM_ACTIVATE, 1), (WM_SETFOCUS, 0)],
+        "once, as it's shown"
+    );
     posted.clear();
     send_test(h);
     drain(&mut posted);
     assert!(posted.is_empty(), "only once");
-    assert!(!owe_active_until_shown(h as usize), "a shown window is told at once");
+    assert!(
+        !owe_active_until_shown(h as usize),
+        "a shown window is told at once"
+    );
     unsafe { windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(h) };
 }
 
@@ -387,10 +633,20 @@ fn a_procedure_the_game_sets_goes_behind_the_wrapper() {
     let prev = proc_set_by_game(h as isize, true, sub_proc as Proc as usize as isize).unwrap();
     assert_eq!(prev, class_proc as Proc as usize as isize);
     SUB_PREV.with(|c| c.set(prev));
-    assert_eq!(unsafe { real_proc(h, true) }, wrapper(), "the wrapper stays in front");
-    assert_eq!(proc_seen_by_game(h as isize, true), Some(sub_proc as Proc as usize as isize));
+    assert_eq!(
+        unsafe { real_proc(h, true) },
+        wrapper(),
+        "the wrapper stays in front"
+    );
+    assert_eq!(
+        proc_seen_by_game(h as isize, true),
+        Some(sub_proc as Proc as usize as isize)
+    );
     send_test(h);
-    assert_eq!((SUB_SEEN.with(|c| c.get()), CLASS_SEEN.with(|c| c.get())), (1, 1));
+    assert_eq!(
+        (SUB_SEEN.with(|c| c.get()), CLASS_SEEN.with(|c| c.get())),
+        (1, 1)
+    );
     unsafe { windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(h) };
 }
 
@@ -409,7 +665,11 @@ fn a_procedure_handing_messages_back_to_the_wrapper_does_not_loop() {
     CLASS_PREV.with(|c| c.set(found));
     unsafe { SetWindowLongPtrW(h, GWLP_WNDPROC, class_proc as Proc as usize as _) };
     send_test(h);
-    assert_eq!(CLASS_SEEN.with(|c| c.get()), 2, "once from Windows, once from the wrapper");
+    assert_eq!(
+        CLASS_SEEN.with(|c| c.get()),
+        2,
+        "once from Windows, once from the wrapper"
+    );
     unsafe { windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(h) };
 }
 
@@ -432,31 +692,66 @@ fn the_other_character_set_keeps_the_wrapper_in_place() {
 
 #[test]
 fn raw_input_devices_get_inputsink() {
-    let mut kb = RawInputDevice { usage_page: 1, usage: 6, flags: 0, hwnd_target: 0x100 };
+    let mut kb = RawInputDevice {
+        usage_page: 1,
+        usage: 6,
+        flags: 0,
+        hwnd_target: 0x100,
+    };
     assert!(upgrade_raw_input_device(&mut kb, 0x200));
     assert_eq!(kb.flags, RIDEV_INPUTSINK);
     assert_eq!(kb.hwnd_target, 0x100);
     // Null target adopts fallback HWND so RIDEV_INPUTSINK is valid.
-    let mut ms = RawInputDevice { usage_page: 1, usage: 2, flags: 0, hwnd_target: 0 };
+    let mut ms = RawInputDevice {
+        usage_page: 1,
+        usage: 2,
+        flags: 0,
+        hwnd_target: 0,
+    };
     assert!(upgrade_raw_input_device(&mut ms, 0x200));
     assert_eq!((ms.flags, ms.hwnd_target), (RIDEV_INPUTSINK, 0x200));
     // Controllers too: a background pane's copy reads its own.
     for usage in [4, 5, 8] {
-        let mut pad = RawInputDevice { usage_page: 1, usage, flags: 0, hwnd_target: 0x100 };
+        let mut pad = RawInputDevice {
+            usage_page: 1,
+            usage,
+            flags: 0,
+            hwnd_target: 0x100,
+        };
         assert!(upgrade_raw_input_device(&mut pad, 0x200), "usage {usage}");
         assert_eq!(pad.flags, RIDEV_INPUTSINK);
     }
     // INPUTSINK can't go beside CAPTUREMOUSE or EXINPUTSINK: those go.
-    let mut cap = RawInputDevice { usage_page: 1, usage: 2, flags: RIDEV_CAPTUREMOUSE | 0x30, hwnd_target: 0x100 };
+    let mut cap = RawInputDevice {
+        usage_page: 1,
+        usage: 2,
+        flags: RIDEV_CAPTUREMOUSE | 0x30,
+        hwnd_target: 0x100,
+    };
     assert!(upgrade_raw_input_device(&mut cap, 0x200));
     assert_eq!(cap.flags, RIDEV_INPUTSINK | 0x30);
-    let mut ex = RawInputDevice { usage_page: 1, usage: 6, flags: RIDEV_EXINPUTSINK, hwnd_target: 0x100 };
+    let mut ex = RawInputDevice {
+        usage_page: 1,
+        usage: 6,
+        flags: RIDEV_EXINPUTSINK,
+        hwnd_target: 0x100,
+    };
     assert!(upgrade_raw_input_device(&mut ex, 0x200));
     assert_eq!(ex.flags, RIDEV_INPUTSINK);
     // Removals and other devices are left alone.
-    let mut rem = RawInputDevice { usage_page: 1, usage: 6, flags: RIDEV_REMOVE, hwnd_target: 0 };
+    let mut rem = RawInputDevice {
+        usage_page: 1,
+        usage: 6,
+        flags: RIDEV_REMOVE,
+        hwnd_target: 0,
+    };
     assert!(!upgrade_raw_input_device(&mut rem, 0x200));
-    let mut consumer = RawInputDevice { usage_page: 0x0C, usage: 1, flags: 0, hwnd_target: 0x100 };
+    let mut consumer = RawInputDevice {
+        usage_page: 0x0C,
+        usage: 1,
+        flags: 0,
+        hwnd_target: 0x100,
+    };
     assert!(!upgrade_raw_input_device(&mut consumer, 0x200));
 }
 
@@ -466,20 +761,38 @@ fn forwarded_key_mark_is_stripped_for_game_wndproc() {
     let marked = base | peerparty_protocol::session::FORWARDED_KEY;
     assert_eq!(clean_forwarded_key_lparam(WM_KEYDOWN, marked, true), base);
     assert_eq!(clean_forwarded_key_lparam(WM_KEYUP, marked, true), base);
-    assert_eq!(clean_forwarded_key_lparam(WM_SYSKEYDOWN, marked, true), base);
+    assert_eq!(
+        clean_forwarded_key_lparam(WM_SYSKEYDOWN, marked, true),
+        base
+    );
     assert_eq!(clean_forwarded_key_lparam(WM_SYSKEYUP, marked, true), base);
     // Untouched when not spoofing or on non-key messages (e.g. WM_CHAR).
-    assert_eq!(clean_forwarded_key_lparam(WM_KEYDOWN, marked, false), marked);
+    assert_eq!(
+        clean_forwarded_key_lparam(WM_KEYDOWN, marked, false),
+        marked
+    );
     assert_eq!(clean_forwarded_key_lparam(0x0102, marked, true), marked);
 }
 
 #[test]
 fn wm_input_inputsink_is_rewritten_to_foreground_when_spoofing() {
-    assert_eq!(spoof_raw_input_wparam(WM_INPUT, RIM_INPUTSINK, true), RIM_INPUT);
+    assert_eq!(
+        spoof_raw_input_wparam(WM_INPUT, RIM_INPUTSINK, true),
+        RIM_INPUT
+    );
     assert_eq!(spoof_raw_input_wparam(WM_INPUT, RIM_INPUT, true), RIM_INPUT);
-    assert_eq!(spoof_raw_input_wparam(WM_INPUT, 0x0300 | RIM_INPUTSINK, true), 0x0300 | RIM_INPUT);
-    assert_eq!(spoof_raw_input_wparam(WM_INPUT, RIM_INPUTSINK, false), RIM_INPUTSINK);
-    assert_eq!(spoof_raw_input_wparam(WM_KEYDOWN, RIM_INPUTSINK, true), RIM_INPUTSINK);
+    assert_eq!(
+        spoof_raw_input_wparam(WM_INPUT, 0x0300 | RIM_INPUTSINK, true),
+        0x0300 | RIM_INPUT
+    );
+    assert_eq!(
+        spoof_raw_input_wparam(WM_INPUT, RIM_INPUTSINK, false),
+        RIM_INPUTSINK
+    );
+    assert_eq!(
+        spoof_raw_input_wparam(WM_KEYDOWN, RIM_INPUTSINK, true),
+        RIM_INPUTSINK
+    );
 }
 
 #[test]
@@ -526,7 +839,8 @@ fn dev_broadcast_interface_delivers_nonempty_paths_to_ansi_and_unicode_windows()
 
     let (synth_buf, is_real) = build_dev_broadcast_w(None);
     assert!(!is_real);
-    let custom_str = r"\\?\HID#VID_045E&PID_028E&IG_00#7&1234&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+    let custom_str =
+        r"\\?\HID#VID_045E&PID_028E&IG_00#7&1234&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
     let custom_u16: Vec<u16> = custom_str.encode_utf16().chain(Some(0)).collect();
     let (real_buf, is_real) = build_dev_broadcast_w(Some(&custom_u16));
     assert!(is_real);
@@ -541,8 +855,38 @@ fn dev_broadcast_interface_delivers_nonempty_paths_to_ansi_and_unicode_windows()
     wcw.lpfnWndProc = Some(proc_w);
     wcw.lpszClassName = cls_w.as_ptr();
     unsafe { RegisterClassW(&wcw) };
-    let ha = unsafe { CreateWindowExA(0, cls_a.as_ptr(), c"".as_ptr().cast(), 0, 0, 0, 0, 0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null()) };
-    let hw = unsafe { CreateWindowExW(0, cls_w.as_ptr(), [0u16].as_ptr(), 0, 0, 0, 0, 0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null()) };
+    let ha = unsafe {
+        CreateWindowExA(
+            0,
+            cls_a.as_ptr(),
+            c"".as_ptr().cast(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        )
+    };
+    let hw = unsafe {
+        CreateWindowExW(
+            0,
+            cls_w.as_ptr(),
+            [0u16].as_ptr(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        )
+    };
     assert!(!ha.is_null() && !hw.is_null());
 
     GOT.with(|g| g.borrow_mut().clear());
@@ -576,13 +920,33 @@ fn dev_broadcast_interface_delivers_nonempty_paths_to_ansi_and_unicode_windows()
         let events = g.borrow();
         // Both ANSI and Unicode windows must receive DEVNODES_CHANGED, REMOVECOMPLETE, and ARRIVAL.
         for unicode in [false, true] {
-            assert!(events.iter().any(|e| e.0 == unicode && e.1 == DBT_DEVNODES_CHANGED));
-            let rem = events.iter().find(|e| e.0 == unicode && e.1 == DBT_DEVICEREMOVECOMPLETE).expect("DBT_DEVICEREMOVECOMPLETE delivered");
-            assert_eq!((rem.2, rem.3), (DBT_DEVTYP_DEVICEINTERFACE, GUID_DEVINTERFACE_HID));
-            let arr = events.iter().find(|e| e.0 == unicode && e.1 == DBT_DEVICEARRIVAL).expect("DBT_DEVICEARRIVAL delivered");
-            assert_eq!((arr.2, arr.3), (DBT_DEVTYP_DEVICEINTERFACE, GUID_DEVINTERFACE_HID));
+            assert!(
+                events
+                    .iter()
+                    .any(|e| e.0 == unicode && e.1 == DBT_DEVNODES_CHANGED)
+            );
+            let rem = events
+                .iter()
+                .find(|e| e.0 == unicode && e.1 == DBT_DEVICEREMOVECOMPLETE)
+                .expect("DBT_DEVICEREMOVECOMPLETE delivered");
+            assert_eq!(
+                (rem.2, rem.3),
+                (DBT_DEVTYP_DEVICEINTERFACE, GUID_DEVINTERFACE_HID)
+            );
+            let arr = events
+                .iter()
+                .find(|e| e.0 == unicode && e.1 == DBT_DEVICEARRIVAL)
+                .expect("DBT_DEVICEARRIVAL delivered");
+            assert_eq!(
+                (arr.2, arr.3),
+                (DBT_DEVTYP_DEVICEINTERFACE, GUID_DEVINTERFACE_HID)
+            );
             if unicode {
-                let units: Vec<u16> = arr.4.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+                let units: Vec<u16> = arr
+                    .4
+                    .chunks_exact(2)
+                    .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                    .collect();
                 let n = units.iter().position(|&c| c == 0).expect("wide NUL");
                 assert_eq!(String::from_utf16(&units[..n]).unwrap(), custom_str);
             } else {
@@ -601,7 +965,12 @@ fn dev_broadcast_interface_delivers_nonempty_paths_to_ansi_and_unicode_windows()
 
 #[test]
 fn kept_window_pos_zorder_shows_atomically_behind_live_compositor() {
-    let pane = PaneRect { x: 0, y: 0, width: 1720, height: 1440 };
+    let pane = PaneRect {
+        x: 0,
+        y: 0,
+        width: 1720,
+        height: 1440,
+    };
     let (_, _, _, _, nflags) = kept_window_pos(pane, 0, 0, 1720, 1440, SWP_SHOWWINDOW_FLAG);
     assert_ne!(nflags & SWP_NOZORDER_FLAG, 0);
 
@@ -619,20 +988,51 @@ fn kept_window_pos_zorder_shows_atomically_behind_live_compositor() {
 
     // Without SWP_SHOWWINDOW, preserve SWP_NOZORDER and after = 0.
     let (_, _, _, _, move_flags) = kept_window_pos(pane, 0, 0, 1720, 1440, 0);
-    assert_eq!(kept_window_pos_zorder(0x100, move_flags, 0x999), (0, move_flags));
+    assert_eq!(
+        kept_window_pos_zorder(0x100, move_flags, 0x999),
+        (0, move_flags)
+    );
 }
 
 #[test]
 fn helper_windows_sink_behind_compositor_without_sinking_dialogs_or_children() {
-    assert!(should_sink_helper_window(false, false, WS_POPUP | WS_VISIBLE, true, true));
-    assert!(!should_sink_helper_window(false, true, WS_POPUP | WS_VISIBLE, true, true), "dialogs stay over their pane");
-    assert!(!should_sink_helper_window(false, false, WS_CHILD | WS_VISIBLE, true, true), "child windows are never sunk");
-    assert!(!should_sink_helper_window(true, false, WS_POPUP | WS_VISIBLE, true, true), "contained windows use contained path");
-    assert!(!should_sink_helper_window(false, false, WS_POPUP | WS_VISIBLE, false, true));
-    assert!(!should_sink_helper_window(false, false, WS_POPUP | WS_VISIBLE, true, false));
+    assert!(should_sink_helper_window(
+        false,
+        false,
+        WS_POPUP | WS_VISIBLE,
+        true,
+        true
+    ));
+    assert!(
+        !should_sink_helper_window(false, true, WS_POPUP | WS_VISIBLE, true, true),
+        "dialogs stay over their pane"
+    );
+    assert!(
+        !should_sink_helper_window(false, false, WS_CHILD | WS_VISIBLE, true, true),
+        "child windows are never sunk"
+    );
+    assert!(
+        !should_sink_helper_window(true, false, WS_POPUP | WS_VISIBLE, true, true),
+        "contained windows use contained path"
+    );
+    assert!(!should_sink_helper_window(
+        false,
+        false,
+        WS_POPUP | WS_VISIBLE,
+        false,
+        true
+    ));
+    assert!(!should_sink_helper_window(
+        false,
+        false,
+        WS_POPUP | WS_VISIBLE,
+        true,
+        false
+    ));
 
     // Showing a helper window via SetWindowPos sinks it behind `comp`.
-    let (after, flags) = helper_window_pos_zorder(0x200, 0, SWP_NOZORDER_FLAG | SWP_SHOWWINDOW_FLAG, 0x999);
+    let (after, flags) =
+        helper_window_pos_zorder(0x200, 0, SWP_NOZORDER_FLAG | SWP_SHOWWINDOW_FLAG, 0x999);
     assert_eq!(after, 0x999);
     assert_eq!(flags & SWP_NOZORDER_FLAG, 0);
     assert_ne!(flags & SWP_NOACTIVATE_FLAG, 0);
@@ -644,19 +1044,39 @@ fn helper_windows_sink_behind_compositor_without_sinking_dialogs_or_children() {
     assert_eq!(flags2 & SWP_NOZORDER_FLAG, 0);
 
     // Moving without showing or changing z-order (or hiding) is left untouched.
-    assert_eq!(helper_window_pos_zorder(0x200, 0, SWP_NOZORDER_FLAG, 0x999), (0, SWP_NOZORDER_FLAG));
-    assert_eq!(helper_window_pos_zorder(0x200, 0, SWP_HIDEWINDOW_FLAG, 0x999), (0, SWP_HIDEWINDOW_FLAG));
-    assert_eq!(helper_window_pos_zorder(0x200, -2, SWP_NOMOVE, 0x999), (-2, SWP_NOMOVE));
-    assert_eq!(helper_window_pos_zorder(0x200, 0, SWP_SHOWWINDOW_FLAG, 0), (0, SWP_SHOWWINDOW_FLAG));
+    assert_eq!(
+        helper_window_pos_zorder(0x200, 0, SWP_NOZORDER_FLAG, 0x999),
+        (0, SWP_NOZORDER_FLAG)
+    );
+    assert_eq!(
+        helper_window_pos_zorder(0x200, 0, SWP_HIDEWINDOW_FLAG, 0x999),
+        (0, SWP_HIDEWINDOW_FLAG)
+    );
+    assert_eq!(
+        helper_window_pos_zorder(0x200, -2, SWP_NOMOVE, 0x999),
+        (-2, SWP_NOMOVE)
+    );
+    assert_eq!(
+        helper_window_pos_zorder(0x200, 0, SWP_SHOWWINDOW_FLAG, 0),
+        (0, SWP_SHOWWINDOW_FLAG)
+    );
 }
 
 #[test]
 fn forwarded_win_input_helpers_pack_mouse_and_key_messages() {
-    use peerparty_protocol::input_shm::{MOUSE_LEFT, MOUSE_MIDDLE, MOUSE_RIGHT, MOUSE_X1, MOUSE_X2};
+    use peerparty_protocol::input_shm::{
+        MOUSE_LEFT, MOUSE_MIDDLE, MOUSE_RIGHT, MOUSE_X1, MOUSE_X2,
+    };
     assert_eq!(mk_wparam(0), 0);
-    assert_eq!(mk_wparam(MOUSE_LEFT | MOUSE_RIGHT | MOUSE_MIDDLE | MOUSE_X1 | MOUSE_X2), 0x0073);
+    assert_eq!(
+        mk_wparam(MOUSE_LEFT | MOUSE_RIGHT | MOUSE_MIDDLE | MOUSE_X1 | MOUSE_X2),
+        0x0073
+    );
     assert_eq!(point_lparam(320, 400), ((320u32) | (400u32 << 16)) as isize);
-    assert_eq!(point_lparam(-5, -10), (((-5i16 as u16) as u32) | (((-10i16 as u16) as u32) << 16)) as isize);
+    assert_eq!(
+        point_lparam(-5, -10),
+        (((-5i16 as u16) as u32) | (((-10i16 as u16) as u32) << 16)) as isize
+    );
     assert_eq!(mouse_button_msg(MOUSE_LEFT, true), Some((0x0201, 0)));
     assert_eq!(mouse_button_msg(MOUSE_LEFT, false), Some((0x0202, 0)));
     assert_eq!(mouse_button_msg(MOUSE_RIGHT, true), Some((0x0204, 0)));
@@ -692,7 +1112,12 @@ fn mode_list_key_distinguishes_wide_flags_and_device() {
 fn forget_window_clears_raw_devnotify_and_virtual_capture() {
     let hwnd: usize = 0xDEAD_BEEF;
     record_raw_devnotify(
-        &[RawInputDevice { usage_page: 1, usage: 5, flags: RIDEV_DEVNOTIFY_FLAG, hwnd_target: hwnd as isize }],
+        &[RawInputDevice {
+            usage_page: 1,
+            usage: 5,
+            flags: RIDEV_DEVNOTIFY_FLAG,
+            hwnd_target: hwnd as isize,
+        }],
         0,
     );
     assert!(RAW_DEVNOTIFY_HWNDS.lock().contains(&hwnd));

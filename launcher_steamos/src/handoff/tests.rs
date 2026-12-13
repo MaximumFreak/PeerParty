@@ -9,21 +9,46 @@ fn ticket_roundtrip_ttl_and_atomic_consume() {
     let a_path = dir.join(AUTOSTART_FILENAME);
 
     let connectors = vec![
-        ConnectorTarget { name: "HDMI-A-1".into(), width: 3840, height: 2160 },
-        ConnectorTarget { name: "eDP-1".into(), width: 1280, height: 800 },
+        ConnectorTarget {
+            name: "HDMI-A-1".into(),
+            width: 3840,
+            height: 2160,
+        },
+        ConnectorTarget {
+            name: "eDP-1".into(),
+            width: 1280,
+            height: 800,
+        },
     ];
     let ticket = HandoffTicket::new(
         "Co-op Test".into(),
-        vec!["--split-screen".into(), "--layout".into(), "monitors".into(), "/games/test.exe".into()],
+        vec![
+            "--split-screen".into(),
+            "--layout".into(),
+            "monitors".into(),
+            "/games/test.exe".into(),
+        ],
         connectors.clone(),
         1_700_000_000,
     );
     assert!(ticket.is_valid_at(1_700_000_010));
     assert!(ticket.is_valid_at(1_700_000_180));
-    assert!(!ticket.is_valid_at(1_700_000_181), "expired ticket must be rejected");
-    assert!(!ticket.is_valid_at(1_699_999_900), "far-future ticket must be rejected");
+    assert!(
+        !ticket.is_valid_at(1_700_000_181),
+        "expired ticket must be rejected"
+    );
+    assert!(
+        !ticket.is_valid_at(1_699_999_900),
+        "far-future ticket must be rejected"
+    );
 
-    write_handoff_files(&ticket, &t_path, &a_path, Path::new("/home/deck/.local/share/peerparty/peerparty")).unwrap();
+    write_handoff_files(
+        &ticket,
+        &t_path,
+        &a_path,
+        Path::new("/home/deck/.local/share/peerparty/peerparty"),
+    )
+    .unwrap();
     assert!(t_path.is_file());
     assert!(a_path.is_file());
     let desktop = fs::read_to_string(&a_path).unwrap();
@@ -38,7 +63,13 @@ fn ticket_roundtrip_ttl_and_atomic_consume() {
 
     // Stale ticket still cleans up both files and returns None.
     let stale = HandoffTicket::new("Old".into(), vec!["/a.exe".into()], connectors, 1_000);
-    write_handoff_files(&stale, &t_path, &a_path, Path::new("/opt/My Apps/peerparty")).unwrap();
+    write_handoff_files(
+        &stale,
+        &t_path,
+        &a_path,
+        Path::new("/opt/My Apps/peerparty"),
+    )
+    .unwrap();
     let quoted = fs::read_to_string(&a_path).unwrap();
     assert!(quoted.contains("Exec=\"/opt/My Apps/peerparty\" --resume-handoff"));
     assert_eq!(consume_handoff_files(&t_path, &a_path, 2_000), None);
@@ -51,9 +82,21 @@ fn ticket_roundtrip_ttl_and_atomic_consume() {
 #[test]
 fn kscreen_doctor_args_and_handoff_predicates() {
     let targets = vec![
-        ConnectorTarget { name: "HDMI-A-1".into(), width: 3840, height: 2160 },
-        ConnectorTarget { name: "eDP-1".into(), width: 1280, height: 800 },
-        ConnectorTarget { name: "bad;rm -rf".into(), width: 1920, height: 1080 },
+        ConnectorTarget {
+            name: "HDMI-A-1".into(),
+            width: 3840,
+            height: 2160,
+        },
+        ConnectorTarget {
+            name: "eDP-1".into(),
+            width: 1280,
+            height: 800,
+        },
+        ConnectorTarget {
+            name: "bad;rm -rf".into(),
+            width: 1920,
+            height: 1080,
+        },
     ];
     let args = build_kscreen_doctor_args(&targets);
     assert_eq!(
@@ -71,13 +114,27 @@ fn kscreen_doctor_args_and_handoff_predicates() {
     assert!(layout_targets_multiple_monitors("horizontal", "", 2, 2, 2));
     assert!(!layout_targets_multiple_monitors("horizontal", "", 0, 2, 2));
     let custom_multi = peerparty_protocol::session::LayoutPreset::format_slots(
-        &peerparty_launcher_rt::launch_types::SplitScreen::layout_named("monitors").unwrap().to_slots_for(2, 2),
+        &peerparty_launcher_rt::launch_types::SplitScreen::layout_named("monitors")
+            .unwrap()
+            .to_slots_for(2, 2),
     );
     let custom_single = peerparty_protocol::session::LayoutPreset::format_slots(
         &peerparty_protocol::session::LayoutPreset::Horizontal.to_slots_for(2, 1),
     );
-    assert!(layout_targets_multiple_monitors("custom", &custom_multi, 0, 2, 2));
-    assert!(!layout_targets_multiple_monitors("custom", &custom_single, 0, 2, 2));
+    assert!(layout_targets_multiple_monitors(
+        "custom",
+        &custom_multi,
+        0,
+        2,
+        2
+    ));
+    assert!(!layout_targets_multiple_monitors(
+        "custom",
+        &custom_single,
+        0,
+        2,
+        2
+    ));
 
     assert!(needs_gamescope_handoff(true, true, 2, true, 2));
     assert!(!needs_gamescope_handoff(false, true, 2, true, 2));
@@ -89,14 +146,26 @@ fn kscreen_doctor_args_and_handoff_predicates() {
     // and falls back to steamos-session-select.
     assert_eq!(
         session_switch_commands(true, true, true),
-        vec![("steamosctl", "switch-to-desktop-mode"), ("steamos-session-select", "plasma")]
+        vec![
+            ("steamosctl", "switch-to-desktop-mode"),
+            ("steamos-session-select", "plasma")
+        ]
     );
     assert_eq!(
         session_switch_commands(true, true, false),
-        vec![("steamosctl", "switch-to-game-mode"), ("steamos-session-select", "gamescope")]
+        vec![
+            ("steamosctl", "switch-to-game-mode"),
+            ("steamos-session-select", "gamescope")
+        ]
     );
-    assert_eq!(session_switch_commands(false, true, true), vec![("steamos-session-select", "plasma")]);
-    assert_eq!(session_switch_commands(true, false, false), vec![("steamosctl", "switch-to-game-mode")]);
+    assert_eq!(
+        session_switch_commands(false, true, true),
+        vec![("steamos-session-select", "plasma")]
+    );
+    assert_eq!(
+        session_switch_commands(true, false, false),
+        vec![("steamosctl", "switch-to-game-mode")]
+    );
     assert!(session_switch_commands(false, false, true).is_empty());
 
     // AppImage path takes precedence over ephemeral mount current_exe.
@@ -108,15 +177,24 @@ fn kscreen_doctor_args_and_handoff_predicates() {
         Some(PathBuf::from("/home/deck/Applications/PeerParty.AppImage"))
     );
     assert_eq!(
-        handoff_exec_path(Some(Path::new("relative.AppImage")), Some(Path::new("/usr/bin/peerparty"))),
+        handoff_exec_path(
+            Some(Path::new("relative.AppImage")),
+            Some(Path::new("/usr/bin/peerparty"))
+        ),
         Some(PathBuf::from("/usr/bin/peerparty"))
     );
     assert_eq!(
-        handoff_exec_path(None, Some(Path::new("/home/deck/.local/share/peerparty/peerparty"))),
+        handoff_exec_path(
+            None,
+            Some(Path::new("/home/deck/.local/share/peerparty/peerparty"))
+        ),
         Some(PathBuf::from("/home/deck/.local/share/peerparty/peerparty"))
     );
     assert_eq!(
-        handoff_exec_path(Some(Path::new("/tmp/bad\nExec=evil")), Some(Path::new("/usr/bin/peerparty"))),
+        handoff_exec_path(
+            Some(Path::new("/tmp/bad\nExec=evil")),
+            Some(Path::new("/usr/bin/peerparty"))
+        ),
         Some(PathBuf::from("/usr/bin/peerparty"))
     );
 }
@@ -129,21 +207,46 @@ fn appliance_runtime_dropins_service_and_cleanup_roundtrip() {
 
     let exe = Path::new("/opt/My Apps/peerparty 100%");
     let exec_line = systemd_exec_start(exe);
-    assert_eq!(exec_line, "\"/opt/My Apps/peerparty 100%%\" --resume-handoff");
+    assert_eq!(
+        exec_line,
+        "\"/opt/My Apps/peerparty 100%%\" --resume-handoff"
+    );
 
     let desktop = autostart_desktop_content(Path::new("/usr/bin/peerparty"));
     assert!(desktop.contains("X-KDE-autostart-phase=0"));
 
-    let created = install_appliance_runtime(&dir, Path::new("/usr/bin/peerparty"), &["app-steam@autostart.service"]).unwrap();
-    assert!(created.len() >= 7, "sentinel + 4 drop-ins + service + 2 target wants: {created:?}");
+    let created = install_appliance_runtime(
+        &dir,
+        Path::new("/usr/bin/peerparty"),
+        &["app-steam@autostart.service"],
+    )
+    .unwrap();
+    assert!(
+        created.len() >= 7,
+        "sentinel + 4 drop-ins + service + 2 target wants: {created:?}"
+    );
     assert!(dir.join(APPLIANCE_SENTINEL_FILENAME).is_file());
-    let dropin = fs::read_to_string(dir.join("systemd/user/plasma-plasmashell.service.d").join(APPLIANCE_DROPIN_NAME)).unwrap();
+    let dropin = fs::read_to_string(
+        dir.join("systemd/user/plasma-plasmashell.service.d")
+            .join(APPLIANCE_DROPIN_NAME),
+    )
+    .unwrap();
     assert!(dropin.contains("ConditionPathExists=!%t/peerparty-handoff.active"));
-    assert!(dir.join("systemd/user/app-steam@autostart.service.d").join(APPLIANCE_DROPIN_NAME).is_file());
+    assert!(
+        dir.join("systemd/user/app-steam@autostart.service.d")
+            .join(APPLIANCE_DROPIN_NAME)
+            .is_file()
+    );
     let svc = fs::read_to_string(dir.join("systemd/user").join(APPLIANCE_SERVICE_NAME)).unwrap();
     assert!(svc.contains("After=plasma-kwin_wayland.service"));
-    assert!(svc.contains("Type=simple"), "service must not block plasma targets with Type=oneshot");
-    assert!(svc.contains("KillMode=none"), "service must survive cleanup without self-termination");
+    assert!(
+        svc.contains("Type=simple"),
+        "service must not block plasma targets with Type=oneshot"
+    );
+    assert!(
+        svc.contains("KillMode=none"),
+        "service must survive cleanup without self-termination"
+    );
     assert!(!svc.contains("PartOf=graphical-session.target"));
     assert!(svc.contains("ExecStart=/usr/bin/peerparty --resume-handoff"));
     assert!(svc.contains("ExecStopPost=-/bin/rm -f %t/peerparty-handoff.active"));
@@ -161,15 +264,28 @@ fn appliance_runtime_dropins_service_and_cleanup_roundtrip() {
     }
 
     remove_appliance_service(&dir);
-    assert!(!dir.join("systemd/user").join(APPLIANCE_SERVICE_NAME).exists());
-    assert!(dir.join(APPLIANCE_SENTINEL_FILENAME).exists(), "sentinel stays until full cleanup");
+    assert!(
+        !dir.join("systemd/user")
+            .join(APPLIANCE_SERVICE_NAME)
+            .exists()
+    );
+    assert!(
+        dir.join(APPLIANCE_SENTINEL_FILENAME).exists(),
+        "sentinel stays until full cleanup"
+    );
 
     fs::write(dir.join(CURTAIN_DISMISS_FILENAME), b"ready\n").unwrap();
     cleanup_appliance_runtime(&dir, &["app-steam@autostart.service"]);
     assert!(!dir.join(APPLIANCE_SENTINEL_FILENAME).exists());
     assert!(!dir.join(CURTAIN_DISMISS_FILENAME).exists());
-    assert!(!dir.join("systemd/user/plasma-plasmashell.service.d").exists());
-    assert!(!dir.join("systemd/user/app-steam@autostart.service.d").exists());
+    assert!(
+        !dir.join("systemd/user/plasma-plasmashell.service.d")
+            .exists()
+    );
+    assert!(
+        !dir.join("systemd/user/app-steam@autostart.service.d")
+            .exists()
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -207,7 +323,10 @@ fn classifies_steam_vs_standalone_and_roundtrips_handoff_exec() {
     assert!(parsed.requires_steam_client);
 
     // HandoffExec atomic write, consume, and TTL check.
-    let dir = std::env::temp_dir().join(format!("peerparty-handoff-exec-test-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "peerparty-handoff-exec-test-{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let exec_path = dir.join(HANDOFF_EXEC_FILENAME);
@@ -219,11 +338,18 @@ fn classifies_steam_vs_standalone_and_roundtrips_handoff_exec() {
     };
     write_handoff_exec(&exec, &exec_path).unwrap();
     assert!(exec_path.is_file());
-    assert_eq!(consume_handoff_exec(&exec_path, 1_700_000_010), Some(exec.clone()));
+    assert_eq!(
+        consume_handoff_exec(&exec_path, 1_700_000_010),
+        Some(exec.clone())
+    );
     assert!(!exec_path.exists());
 
     write_handoff_exec(&exec, &exec_path).unwrap();
-    assert_eq!(consume_handoff_exec(&exec_path, 1_700_000_200), None, "expired exec rejected");
+    assert_eq!(
+        consume_handoff_exec(&exec_path, 1_700_000_200),
+        None,
+        "expired exec rejected"
+    );
     assert!(!exec_path.exists());
     let _ = fs::remove_dir_all(&dir);
 }
@@ -231,8 +357,16 @@ fn classifies_steam_vs_standalone_and_roundtrips_handoff_exec() {
 #[test]
 fn selects_1080p60_override_only_for_30hz_external_4k_displays() {
     let targets = vec![
-        ConnectorTarget { name: "eDP-1".into(), width: 1280, height: 800 },
-        ConnectorTarget { name: "DP-1".into(), width: 3840, height: 2160 },
+        ConnectorTarget {
+            name: "eDP-1".into(),
+            width: 1280,
+            height: 800,
+        },
+        ConnectorTarget {
+            name: "DP-1".into(),
+            width: 3840,
+            height: 2160,
+        },
     ];
     // ANSI-colored kscreen-doctor -o output with DP-1 stuck at 4K@30Hz.
     let sample_30hz = "\
@@ -274,20 +408,31 @@ Output: 2 DP-1
     assert!(select_preferred_60hz_modes(sample_60hz, &targets).is_empty());
 
     // Sentinel owner parsing distinguishes active handoff owners from pending/stale sentinels.
-    assert_eq!(parse_running_sentinel_pid("phase=running\npid=26977\n"), Some(26977));
+    assert_eq!(
+        parse_running_sentinel_pid("phase=running\npid=26977\n"),
+        Some(26977)
+    );
     assert_eq!(parse_running_sentinel_pid("pid=26977\n"), None);
     assert_eq!(parse_running_sentinel_pid("phase=running\npid=1\n"), None);
     assert!(APPLIANCE_SUPPRESSED_UNITS.contains(&"plasma-xdg-desktop-portal-kde.service"));
 
     // Gaming Mode Steam cmdline detection distinguishes `-gamepadui` / `-steamos3`
     // teardown from a live Desktop Steam client, and ignores transient CLI wrappers.
-    assert!(cmdline_is_gamepadui(b"/home/deck/.local/share/Steam/ubuntu12_32/steam\0-gamepadui\0-steamos3\0"));
+    assert!(cmdline_is_gamepadui(
+        b"/home/deck/.local/share/Steam/ubuntu12_32/steam\0-gamepadui\0-steamos3\0"
+    ));
     assert!(cmdline_is_gamepadui(b"steam\0-tenfoot\0"));
-    assert!(!cmdline_is_gamepadui(b"/home/deck/.local/share/Steam/ubuntu12_32/steam\0-silent\0-nochatui\0"));
+    assert!(!cmdline_is_gamepadui(
+        b"/home/deck/.local/share/Steam/ubuntu12_32/steam\0-silent\0-nochatui\0"
+    ));
     assert!(!cmdline_is_gamepadui(b""));
-    assert!(cmdline_is_transient_steam(b"/usr/bin/steam\0-ifrunning\0steam://rungameid/1\0"));
+    assert!(cmdline_is_transient_steam(
+        b"/usr/bin/steam\0-ifrunning\0steam://rungameid/1\0"
+    ));
     assert!(cmdline_is_transient_steam(b"/usr/bin/steam\0-shutdown\0"));
-    assert!(!cmdline_is_transient_steam(b"/home/deck/.local/share/Steam/ubuntu12_32/steam\0-silent\0"));
+    assert!(!cmdline_is_transient_steam(
+        b"/home/deck/.local/share/Steam/ubuntu12_32/steam\0-silent\0"
+    ));
 }
 
 #[cfg(target_os = "linux")]

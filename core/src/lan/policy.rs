@@ -14,12 +14,17 @@ pub(super) struct Ration {
 
 impl Ration {
     pub(super) fn new(burst: f32, now: Instant) -> Ration {
-        Ration { tokens: burst, at: now }
+        Ration {
+            tokens: burst,
+            at: now,
+        }
     }
 
     /// Takes one if there's one to take.
     pub(super) fn take(&mut self, now: Instant, burst: f32, every: Duration) -> bool {
-        self.tokens = (self.tokens + now.saturating_duration_since(self.at).as_secs_f32() / every.as_secs_f32()).min(burst);
+        self.tokens = (self.tokens
+            + now.saturating_duration_since(self.at).as_secs_f32() / every.as_secs_f32())
+        .min(burst);
         self.at = now;
         if self.tokens >= 1.0 {
             self.tokens -= 1.0;
@@ -32,8 +37,12 @@ impl Ration {
 
 /// How good a path is: a better one replaces a worse one without the peer leaving.
 /// Peers ordered as `Lan::peers_by_standing` says: most trusted first, then longest here.
-pub(super) fn by_standing(peers: impl Iterator<Item = (Trust, bool, Instant, PeerId)>) -> Vec<PeerId> {
-    let mut v: Vec<_> = peers.map(|(t, relayed, joined, id)| (std::cmp::Reverse(rank(t, relayed)), joined, id)).collect();
+pub(super) fn by_standing(
+    peers: impl Iterator<Item = (Trust, bool, Instant, PeerId)>,
+) -> Vec<PeerId> {
+    let mut v: Vec<_> = peers
+        .map(|(t, relayed, joined, id)| (std::cmp::Reverse(rank(t, relayed)), joined, id))
+        .collect();
     v.sort();
     v.into_iter().map(|(_, _, id)| id).collect()
 }
@@ -88,7 +97,11 @@ impl ChannelKind {
 
     /// What the channel on `socket` carries.
     pub fn of(socket: &str) -> ChannelKind {
-        if socket.starts_with(Self::VOICE_PREFIX) { ChannelKind::Voice } else { ChannelKind::Data }
+        if socket.starts_with(Self::VOICE_PREFIX) {
+            ChannelKind::Voice
+        } else {
+            ChannelKind::Data
+        }
     }
 
     /// A voice channel's socket name for `room`.
@@ -99,7 +112,9 @@ impl ChannelKind {
 
 pub(super) fn msg_socket(m: &Msg) -> Option<&str> {
     match m {
-        Msg::ChanRequest { socket } | Msg::ChanAccept { socket } | Msg::ChanClose { socket } => Some(socket),
+        Msg::ChanRequest { socket } | Msg::ChanAccept { socket } | Msg::ChanClose { socket } => {
+            Some(socket)
+        }
         Msg::ChanData { socket, .. } => Some(socket),
         _ => None,
     }
@@ -151,13 +166,19 @@ pub fn allow_longer_public_values(namespace: &'static str, bytes: usize) {
 }
 
 pub(super) fn public_value_limit(namespace: &str) -> usize {
-    LONG_VALUES.lock().iter().find(|(n, _)| *n == namespace).map_or(PUBLIC_VALUE_BYTES, |(_, n)| *n)
+    LONG_VALUES
+        .lock()
+        .iter()
+        .find(|(n, _)| *n == namespace)
+        .map_or(PUBLIC_VALUE_BYTES, |(_, n)| *n)
 }
 
 /// The text cap for member attributes of `namespace`, or the usual cap when that lobby
 /// isn't one we know (a member update names the lobby, not its namespace).
 pub(super) fn member_value_limit(namespace: Option<&str>) -> usize {
-    namespace.map(public_value_limit).unwrap_or(PUBLIC_VALUE_BYTES)
+    namespace
+        .map(public_value_limit)
+        .unwrap_or(PUBLIC_VALUE_BYTES)
 }
 pub(super) const PUBLIC_MEMBERS: usize = 64;
 pub(super) const PUBLIC_ID_BYTES: usize = 256;
@@ -231,7 +252,14 @@ pub(super) fn cap_lobby(l: &mut Lobby) -> bool {
 pub(super) fn may_carry_addresses(msg: &Msg) -> bool {
     match msg {
         Msg::Numbered { msg, .. } => may_carry_addresses(msg),
-        m => matches!(m, Msg::Presence { .. } | Msg::SearchReply { .. } | Msg::State { .. } | Msg::MemberAttrs { .. } | Msg::Invite { .. }),
+        m => matches!(
+            m,
+            Msg::Presence { .. }
+                | Msg::SearchReply { .. }
+                | Msg::State { .. }
+                | Msg::MemberAttrs { .. }
+                | Msg::Invite { .. }
+        ),
     }
 }
 
@@ -260,7 +288,11 @@ pub(super) fn scrub_attrs(attrs: &mut [Attr], with: std::net::Ipv4Addr) {
 pub(super) fn scrub_lobby(l: &mut Lobby, with: std::net::Ipv4Addr) {
     scrub_attrs(&mut l.attrs, with);
     for m in &mut l.members {
-        let own = if m.id == PeerId::default() { with } else { crate::redact::stand_in(&m.id.0) };
+        let own = if m.id == PeerId::default() {
+            with
+        } else {
+            crate::redact::stand_in(&m.id.0)
+        };
         scrub_attrs(&mut m.attrs, own);
     }
 }
@@ -313,8 +345,14 @@ pub(super) fn scrub_public(msg: &mut Msg, with: std::net::Ipv4Addr) {
 /// stranger's must not carry a second command (`+exec ...`), a command separator,
 /// quotes or control characters.
 pub(super) fn plain_connect(connect: &str) -> bool {
-    let commands = connect.split_whitespace().filter(|w| w.starts_with('+') || w.starts_with('-')).count();
-    commands <= 1 && !connect.chars().any(|c| c.is_control() || matches!(c, ';' | '"' | '`' | '|' | '&'))
+    let commands = connect
+        .split_whitespace()
+        .filter(|w| w.starts_with('+') || w.starts_with('-'))
+        .count();
+    commands <= 1
+        && !connect
+            .chars()
+            .any(|c| c.is_control() || matches!(c, ';' | '"' | '`' | '|' | '&'))
 }
 
 pub(super) fn cap_public(msg: &mut Msg) -> bool {
@@ -353,20 +391,32 @@ impl Inner {
     /// or `Err` to drop it, with what to log (`note_drop`) if anything: voice and party
     /// chat unless that's turned on, channel names too long to be ours, and what
     /// `cap_public` refuses. Takes no lock of the state's (`receive` holds none).
-    pub(super) fn bound_public(&self, conn: &Conn, msg: &mut Msg) -> Result<(), Option<(String, &'static str)>> {
+    pub(super) fn bound_public(
+        &self,
+        conn: &Conn,
+        msg: &mut Msg,
+    ) -> Result<(), Option<(String, &'static str)>> {
         if !self.public_voice.load(std::sync::atomic::Ordering::Relaxed)
             && let Some(socket) = msg_socket(msg).filter(|s| voice_socket(s))
         {
-            return Err(Some((socket.to_string(), "voice from a public player ignored: voice chat with public players is off")));
+            return Err(Some((
+                socket.to_string(),
+                "voice from a public player ignored: voice chat with public players is off",
+            )));
         }
         if msg_socket(msg).is_some_and(|s| s.len() > PUBLIC_SOCKET_BYTES) {
-            return Err(Some(("a channel".to_string(), "ignored: its name is too long to be one of ours")));
+            return Err(Some((
+                "a channel".to_string(),
+                "ignored: its name is too long to be one of ours",
+            )));
         }
         // A member update names a lobby but not its namespace. `receive` holds no state
         // lock here, so this one is taken only to read that lobby, then let go.
         let member_limit = if let Msg::MemberAttrs { lobby, .. } = &msg {
             let s = self.state.lock();
-            Some(member_value_limit(s.lobbies.get(lobby).map(|h| h.lobby.namespace.as_str())))
+            Some(member_value_limit(
+                s.lobbies.get(lobby).map(|h| h.lobby.namespace.as_str()),
+            ))
         } else {
             None
         };
@@ -396,4 +446,3 @@ pub(super) fn describe(t: Trust) -> &'static str {
         Trust::Public => "a public session",
     }
 }
-

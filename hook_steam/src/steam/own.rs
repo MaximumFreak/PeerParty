@@ -29,19 +29,19 @@
 //! methods here map the SteamID and call the real object's. Not covered: SteamIDs inside
 //! other structs those return. `PEERPARTY_SKIP=steamown` turns all of this off.
 
-use std::collections::{HashMap, HashSet};
-use std::ffi::c_char;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::LazyLock;
-use peerparty_core::sync::{RwLock, traced};
 #[cfg(test)]
 use peerparty_core::sync::Mutex;
+use peerparty_core::sync::{RwLock, traced};
+use std::collections::{HashMap, HashSet};
+use std::ffi::c_char;
+use std::sync::LazyLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::log;
-use crate::sys::win::{executable, readable, writable};
-use crate::sys::pe::Export;
 use crate::steam::obj::{call_real, unwrap};
+use crate::sys::pe::Export;
 use crate::sys::vtable::vmethod;
+use crate::sys::win::{executable, readable, writable};
 
 /// The SteamID the game is shown, and steam_api's for the same player; 0 while unset.
 static OWN: AtomicU64 = AtomicU64::new(0);
@@ -54,7 +54,9 @@ pub fn set(own: u64, steam: u64) {
     }
     STEAM.store(steam, Ordering::SeqCst);
     if OWN.swap(own, Ordering::SeqCst) != own {
-        log!("steamown: steam_api's SteamID {steam} is {own} to the game, both ways (calls in, callbacks out)");
+        log!(
+            "steamown: steam_api's SteamID {steam} is {own} to the game, both ways (calls in, callbacks out)"
+        );
     }
 }
 
@@ -120,7 +122,9 @@ pub unsafe fn rewrite_raw(p: *mut u8, len: usize) -> usize {
     }
     let n = rewrite(unsafe { std::slice::from_raw_parts_mut(p, len) });
     if n > 0 {
-        crate::log_throttled!(4, |k| log!("steamown: steam_api's SteamID swapped for ours in a callback ({n}x, n={k})"));
+        crate::log_throttled!(4, |k| log!(
+            "steamown: steam_api's SteamID swapped for ours in a callback ({n}x, n={k})"
+        ));
     }
     n
 }
@@ -133,8 +137,10 @@ const W: usize = size_of::<usize>();
 const MAX_SLOTS: usize = 256;
 
 /// Original vtable -> PeerParty's copy (its slot 0).
-static COPIES: LazyLock<traced::Mutex<HashMap<usize, usize>>> = LazyLock::new(|| traced::Mutex::new("steam.own.copies", Default::default()));
-static OURS: LazyLock<traced::Mutex<HashSet<usize>>> = LazyLock::new(|| traced::Mutex::new("steam.own.ours", Default::default()));
+static COPIES: LazyLock<traced::Mutex<HashMap<usize, usize>>> =
+    LazyLock::new(|| traced::Mutex::new("steam.own.copies", Default::default()));
+static OURS: LazyLock<traced::Mutex<HashSet<usize>>> =
+    LazyLock::new(|| traced::Mutex::new("steam.own.ours", Default::default()));
 
 /// Whether registered callback objects get the swapping vtable: in a game started through PeerParty, unless
 /// the game keeps steam_api's SteamID (`steamlan::own_id_on`: `steamid` mode official,
@@ -335,11 +341,19 @@ pub fn resolve(name: &str) -> Option<usize> {
         "SteamAPI_ISteamUserStats_GetUserStatInt32" => get_user_stat_i32 as *const () as usize,
         "SteamAPI_ISteamUserStats_GetUserStatFloat" => get_user_stat_f32 as *const () as usize,
         "SteamAPI_ISteamUserStats_GetUserAchievement" => get_user_achievement as *const () as usize,
-        "SteamAPI_ISteamUserStats_GetUserAchievementAndUnlockTime" => get_user_achievement_time as *const () as usize,
-        "SteamAPI_ISteamUserStats_DownloadLeaderboardEntriesForUsers" => download_entries_for_users as *const () as usize,
-        "SteamAPI_ISteamUserStats_GetDownloadedLeaderboardEntry" => get_downloaded_entry as *const () as usize,
+        "SteamAPI_ISteamUserStats_GetUserAchievementAndUnlockTime" => {
+            get_user_achievement_time as *const () as usize
+        }
+        "SteamAPI_ISteamUserStats_DownloadLeaderboardEntriesForUsers" => {
+            download_entries_for_users as *const () as usize
+        }
+        "SteamAPI_ISteamUserStats_GetDownloadedLeaderboardEntry" => {
+            get_downloaded_entry as *const () as usize
+        }
         "SteamAPI_ISteamApps_GetAppOwner" => get_app_owner as *const () as usize,
-        "SteamAPI_ISteamUGC_CreateQueryUserUGCRequest" => create_query_user_ugc as *const () as usize,
+        "SteamAPI_ISteamUGC_CreateQueryUserUGCRequest" => {
+            create_query_user_ugc as *const () as usize
+        }
         _ => return None,
     };
     Some(f)
@@ -439,7 +453,11 @@ crate::sys::ffi::ffi_fn! {
 /// Managed wrappers (such as Steamworks.NET) allocate an uninitialized buffer and decode
 /// it whenever the return value isn't -1, so an underlying client that returns 0 without
 /// writing a NUL byte hands the game heap garbage as launch arguments.
-unsafe fn sanitize_launch_command_line(out: *mut c_char, max: i32, call: impl FnOnce() -> i32) -> i32 {
+unsafe fn sanitize_launch_command_line(
+    out: *mut c_char,
+    max: i32,
+    call: impl FnOnce() -> i32,
+) -> i32 {
     if !out.is_null() && max > 0 {
         unsafe { *out = 0 };
     }
@@ -503,18 +521,36 @@ pub fn user_stats() -> Vec<(&'static str, usize)> {
         return Vec::new();
     }
     vec![
-        ("RequestUserStats", v_request_user_stats as *const () as usize),
+        (
+            "RequestUserStats",
+            v_request_user_stats as *const () as usize,
+        ),
         ("GetUserStat~3@0", v_get_user_stat_0 as *const () as usize),
         ("GetUserStat~3@1", v_get_user_stat_1 as *const () as usize),
-        ("GetUserAchievement", v_get_user_achievement as *const () as usize),
-        ("GetUserAchievementAndUnlockTime", v_get_user_achievement_time as *const () as usize),
-        ("DownloadLeaderboardEntriesForUsers", v_download_entries_for_users as *const () as usize),
-        ("GetDownloadedLeaderboardEntry", v_get_downloaded_entry as *const () as usize),
+        (
+            "GetUserAchievement",
+            v_get_user_achievement as *const () as usize,
+        ),
+        (
+            "GetUserAchievementAndUnlockTime",
+            v_get_user_achievement_time as *const () as usize,
+        ),
+        (
+            "DownloadLeaderboardEntriesForUsers",
+            v_download_entries_for_users as *const () as usize,
+        ),
+        (
+            "GetDownloadedLeaderboardEntry",
+            v_get_downloaded_entry as *const () as usize,
+        ),
     ]
 }
 
 pub fn apps() -> Vec<(&'static str, usize)> {
-    let mut out = vec![("GetLaunchCommandLine", v_get_launch_command_line as *const () as usize)];
+    let mut out = vec![(
+        "GetLaunchCommandLine",
+        v_get_launch_command_line as *const () as usize,
+    )];
     if !crate::net::skip("steamown") {
         out.push(("GetAppOwner", v_get_app_owner as *const () as usize));
     }
@@ -525,7 +561,10 @@ pub fn ugc() -> Vec<(&'static str, usize)> {
     if crate::net::skip("steamown") {
         return Vec::new();
     }
-    vec![("CreateQueryUserUGCRequest", v_create_query_user_ugc as *const () as usize)]
+    vec![(
+        "CreateQueryUserUGCRequest",
+        v_create_query_user_ugc as *const () as usize,
+    )]
 }
 
 vmethod! {
@@ -727,7 +766,12 @@ mod tests {
         let own = 0x0110_0001_8000_0077u64;
         let steam = 0x0110_0001_0000_4321u64;
         // A CCallbackBase: vtable [run result, run, size], then a field the test reads.
-        let vt: &'static [usize] = Box::leak(Box::new([0usize, test_run_result as *const () as usize, test_run as *const () as usize, test_size as *const () as usize]));
+        let vt: &'static [usize] = Box::leak(Box::new([
+            0usize,
+            test_run_result as *const () as usize,
+            test_run as *const () as usize,
+            test_size as *const () as usize,
+        ]));
         let mut obj = Box::new([vt.as_ptr() as usize + W, 0usize]);
         let p = obj.as_mut_ptr() as usize;
         let copy = copy_vtable(vt.as_ptr() as usize + W).unwrap();
@@ -766,7 +810,11 @@ mod tests {
         );
         assert_eq!(obj[1], 9);
         crate::sys::lock(&OURS).remove(&copy);
-        assert_eq!(unsafe { original_vtable(p) }, copy, "unwrapped vtable returned unchanged");
+        assert_eq!(
+            unsafe { original_vtable(p) },
+            copy,
+            "unwrapped vtable returned unchanged"
+        );
         OWN.store(0, Ordering::SeqCst);
     }
 
@@ -774,7 +822,9 @@ mod tests {
     fn launch_command_line_is_always_nul_terminated() {
         // Underlying client returns 0 without touching an uninitialized buffer.
         let mut buf = [0xA5u8; 32];
-        let rc = unsafe { sanitize_launch_command_line(buf.as_mut_ptr().cast(), buf.len() as i32, || 0) };
+        let rc = unsafe {
+            sanitize_launch_command_line(buf.as_mut_ptr().cast(), buf.len() as i32, || 0)
+        };
         assert_eq!(rc, 0);
         assert_eq!(buf[0], 0, "empty return must NUL-terminate the buffer");
 
@@ -813,11 +863,23 @@ mod tests {
         assert_eq!(&buf, b"ABC\0");
 
         // Null pointer or non-positive capacity does not touch memory.
-        assert_eq!(unsafe { sanitize_launch_command_line(std::ptr::null_mut(), 16, || 0) }, 0);
-        assert_eq!(unsafe { sanitize_launch_command_line(buf.as_mut_ptr().cast(), 0, || 0) }, 0);
+        assert_eq!(
+            unsafe { sanitize_launch_command_line(std::ptr::null_mut(), 16, || 0) },
+            0
+        );
+        assert_eq!(
+            unsafe { sanitize_launch_command_line(buf.as_mut_ptr().cast(), 0, || 0) },
+            0
+        );
 
         // Both ISteamApps008 and 009 carry GetLaunchCommandLine in the vtable layout.
-        assert_eq!(crate::steam::obj::slot("STEAMAPPS_INTERFACE_VERSION008", "GetLaunchCommandLine"), Some(26));
-        assert!(crate::steam::obj::slot("STEAMAPPS_INTERFACE_VERSION009", "GetLaunchCommandLine").is_some());
+        assert_eq!(
+            crate::steam::obj::slot("STEAMAPPS_INTERFACE_VERSION008", "GetLaunchCommandLine"),
+            Some(26)
+        );
+        assert!(
+            crate::steam::obj::slot("STEAMAPPS_INTERFACE_VERSION009", "GetLaunchCommandLine")
+                .is_some()
+        );
     }
 }

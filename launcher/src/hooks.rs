@@ -47,7 +47,9 @@ pub fn extract(x86: bool) -> Result<PathBuf, String> {
     }
     let bytes = &blob[HEADER..];
     if bytes.len() as u64 != len || fnv1a(bytes) != hash {
-        return Err(format!("the embedded {name} is damaged (its length or hash doesn't match)"));
+        return Err(format!(
+            "the embedded {name} is damaged (its length or hash doesn't match)"
+        ));
     }
     fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     // Write beside it and rename, so a second launcher never loads a partial file.
@@ -78,16 +80,27 @@ pub fn clean_up() {
     std::thread::spawn(move || {
         let now = SystemTime::now();
         let old = |e: &fs::DirEntry, keep: Duration| {
-            e.metadata().and_then(|m| m.modified()).is_ok_and(|t| now.duration_since(t).is_ok_and(|age| age > keep))
+            e.metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|t| now.duration_since(t).is_ok_and(|age| age > keep))
         };
         for e in fs::read_dir(&hooks).into_iter().flatten().flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
-            if e.file_type().is_ok_and(|t| t.is_dir()) && name.len() == 16 && !current.contains(&name) && old(&e, KEEP_HOOKS) {
+            if e.file_type().is_ok_and(|t| t.is_dir())
+                && name.len() == 16
+                && !current.contains(&name)
+                && old(&e, KEEP_HOOKS)
+            {
                 let _ = fs::remove_dir_all(e.path());
             }
         }
         for e in fs::read_dir(&logs).into_iter().flatten().flatten() {
-            if e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("log")) && e.file_type().is_ok_and(|t| t.is_file()) && old(&e, KEEP_LOGS) {
+            if e.path()
+                .extension()
+                .is_some_and(|x| x.eq_ignore_ascii_case("log"))
+                && e.file_type().is_ok_and(|t| t.is_file())
+                && old(&e, KEEP_LOGS)
+            {
                 let _ = fs::remove_file(e.path());
             }
         }

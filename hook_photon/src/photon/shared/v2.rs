@@ -210,11 +210,26 @@ struct Head {
 
 impl Head {
     fn read(r: &mut BitReader) -> Option<Head> {
-        Some(Head { messages: r.u8()?, cells: r.u8()?, updates: r.u8()?, destroys: r.u8()?, tick: r.u32()? as i32 })
+        Some(Head {
+            messages: r.u8()?,
+            cells: r.u8()?,
+            updates: r.u8()?,
+            destroys: r.u8()?,
+            tick: r.u32()? as i32,
+        })
     }
     fn bytes(&self) -> [u8; 8] {
         let t = self.tick.to_le_bytes();
-        [self.messages, self.cells, self.updates, self.destroys, t[0], t[1], t[2], t[3]]
+        [
+            self.messages,
+            self.cells,
+            self.updates,
+            self.destroys,
+            t[0],
+            t[1],
+            t[2],
+            t[3],
+        ]
     }
 }
 
@@ -233,7 +248,12 @@ fn fixed(v: f64) -> u64 {
 impl Object {
     fn new_v2(words: Vec<i32>) -> Object {
         let n = words.len();
-        Object { words, changed: vec![0; n], authority_at: w::STATE_AUTHORITY, flags_at: w::FLAGS }
+        Object {
+            words,
+            changed: vec![0; n],
+            authority_at: w::STATE_AUTHORITY,
+            flags_at: w::FLAGS,
+        }
     }
 
     /// A struct object of the server's: `data` words after the header.
@@ -263,12 +283,20 @@ impl Server {
     pub fn new_v2(rates: [u32; 4], players: usize) -> Server {
         let rates = rates.map(|r| r.clamp(1, 1000));
         let mut s = Server::new(rates[2], players);
-        s.v2 = Some(State { rates, next_id: MAX_RESERVED_ID + 1, parse_failures: 0, scene: Vec::new(), refused: Default::default() });
+        s.v2 = Some(State {
+            rates,
+            next_id: MAX_RESERVED_ID + 1,
+            parse_failures: 0,
+            scene: Vec::new(),
+            refused: Default::default(),
+        });
         s
     }
 
     pub(super) fn joined_v2(&mut self, actor: i32) {
-        let Some(rates) = self.v2.as_ref().map(|v| v.rates) else { return };
+        let Some(rates) = self.v2.as_ref().map(|v| v.rates) else {
+            return;
+        };
         let tick = self.core.tick + 1;
         if !self.objects.contains_key(&RUNTIME_CONFIG) {
             let mut c = Object::struct_v2(RUNTIME_CONFIG, rc::WORDS, (0, 0), 0);
@@ -280,28 +308,41 @@ impl Server {
             c.set(rc::TOPOLOGY, TOPOLOGY_SHARED, tick);
             self.objects.insert(RUNTIME_CONFIG, c);
             // Their state authority is the master client, whoever that is at the time.
-            self.objects.insert(SCENE_INFO, Object::struct_v2(SCENE_INFO, 13, (0, 0), MASTER_CLIENT));
-            self.objects.insert(PHYSICS_INFO, Object::struct_v2(PHYSICS_INFO, 10, (0, 0), MASTER_CLIENT));
+            self.objects.insert(
+                SCENE_INFO,
+                Object::struct_v2(SCENE_INFO, 13, (0, 0), MASTER_CLIENT),
+            );
+            self.objects.insert(
+                PHYSICS_INFO,
+                Object::struct_v2(PHYSICS_INFO, 10, (0, 0), MASTER_CLIENT),
+            );
             self.log.push(format!(
                 "photon: Fusion 2 Shared: runtime config (tick rates client {} / send {}, server {} / send {}; {} players), scene info and physics info objects up",
                 rates[0], rates[1], rates[2], rates[3], self.core.players
             ));
         }
-        let Some(mut id) = self.v2.as_ref().map(|v| v.next_id) else { return };
+        let Some(mut id) = self.v2.as_ref().map(|v| v.next_id) else {
+            return;
+        };
         while id <= MAX_RESERVED_ID || self.objects.contains_key(&id) {
             id = id.wrapping_add(1);
         }
         if let Some(v2) = self.v2.as_mut() {
             v2.next_id = id.wrapping_add(1);
         }
-        let Some(c) = self.conns.get_mut(&actor) else { return };
+        let Some(c) = self.conns.get_mut(&actor) else {
+            return;
+        };
         c.player_data = id;
         let raw = c.raw_player();
         let mut o = Object::struct_v2(id, PLAYER_DATA_WORDS, PLAYER_DATA_TYPE, 0);
         o.set(w::HEADER, raw, tick);
         o.set(w::HEADER + 2, actor, tick);
         self.objects.insert(id, o);
-        self.log.push(format!("photon: Fusion 2 Shared: player {} (actor {actor}) has player data object {id}", raw - 1));
+        self.log.push(format!(
+            "photon: Fusion 2 Shared: player {} (actor {actor}) has player data object {id}",
+            raw - 1
+        ));
         self.sync_master_v2();
     }
 
@@ -316,12 +357,19 @@ impl Server {
     pub(super) fn sync_master_v2(&mut self) {
         let raw = self.master_raw();
         let tick = self.core.tick + 1;
-        let Some(o) = self.objects.get_mut(&RUNTIME_CONFIG) else { return };
+        let Some(o) = self.objects.get_mut(&RUNTIME_CONFIG) else {
+            return;
+        };
         if o.words[rc::MASTER] != raw {
             o.set(rc::MASTER, raw, tick);
-            let actor = self.conns.iter().find(|(_, c)| c.raw_player() == raw).map(|(a, _)| *a);
+            let actor = self
+                .conns
+                .iter()
+                .find(|(_, c)| c.raw_player() == raw)
+                .map(|(a, _)| *a);
             let who = self.core.master_who(raw, actor);
-            self.log.push(format!("photon: Fusion 2 Shared: master client is {who}"));
+            self.log
+                .push(format!("photon: Fusion 2 Shared: master client is {who}"));
         }
     }
 
@@ -329,7 +377,10 @@ impl Server {
     /// to Fusion, the one RuntimeConfig names if it still is, else the first player. A
     /// session without one has nobody to write its scene.
     fn master_raw(&self) -> i32 {
-        let named = self.objects.get(&RUNTIME_CONFIG).map_or(0, |o| o.words[rc::MASTER]);
+        let named = self
+            .objects
+            .get(&RUNTIME_CONFIG)
+            .map_or(0, |o| o.words[rc::MASTER]);
         self.core.resolve_master_raw(
             named,
             self.conns.get(&self.core.master).map(Conn::raw_player),
@@ -347,7 +398,14 @@ impl Server {
 
     // -------------------------------------------------------------- what clients send
 
-    pub(super) fn body_v2(&mut self, actor: i32, body: &[u8], now: i64, master: i32, out: &mut Out) {
+    pub(super) fn body_v2(
+        &mut self,
+        actor: i32,
+        body: &[u8],
+        now: i64,
+        master: i32,
+        out: &mut Out,
+    ) {
         let mut r = BitReader::new(body);
         let mut last = 0u32;
         let parsed = (|| {
@@ -392,7 +450,9 @@ impl Server {
     fn timing_v2(&mut self, actor: i32, tick: i32, now: i64) {
         let started = self.core.started_ms.unwrap_or(now);
         let client_tick_ms = self.tick_ms() / f64::from(self.tick_step());
-        let Some(c) = self.conns.get_mut(&actor) else { return };
+        let Some(c) = self.conns.get_mut(&actor) else {
+            return;
+        };
         if tick > c.input_tick {
             c.input_tick = tick;
             let due = started as f64 + f64::from(tick - 1) * client_tick_ms;
@@ -409,10 +469,17 @@ impl Server {
         }
     }
 
-    fn state_v2(&mut self, actor: i32, r: &mut BitReader, head: Head, last: &mut u32) -> Option<()> {
+    fn state_v2(
+        &mut self,
+        actor: i32,
+        r: &mut BitReader,
+        head: Head,
+        last: &mut u32,
+    ) -> Option<()> {
         let raw = self.conns[&actor].raw_player();
         let master_raw = self.master_raw();
-        let may_write = |authority: i32| authority == raw || (authority == MASTER_CLIENT && raw == master_raw);
+        let may_write =
+            |authority: i32| authority == raw || (authority == MASTER_CLIENT && raw == master_raw);
         let mut destroys = Vec::new();
         for _ in 0..head.destroys {
             destroys.push(r.varlen(8)? as u32);
@@ -478,7 +545,10 @@ impl Server {
             if let (Some(h), Some(o)) = (&header, self.objects.get(&oid))
                 && (h[w::COUNTS] != o.words[w::COUNTS] || h[w::FLAGS] != o.words[w::FLAGS])
             {
-                let (was, now) = ((o.words[w::COUNTS], o.words[w::FLAGS]), (h[w::COUNTS], h[w::FLAGS]));
+                let (was, now) = (
+                    (o.words[w::COUNTS], o.words[w::FLAGS]),
+                    (h[w::COUNTS], h[w::FLAGS]),
+                );
                 if let Some(s) = self.v2.as_mut()
                     && s.refused.len() < 512
                     && s.refused.insert((-raw, oid))
@@ -500,10 +570,16 @@ impl Server {
                 // The creator holds state authority (or the master client, for an object it
                 // gives the master client), until it says otherwise.
                 let a = h[w::STATE_AUTHORITY];
-                ws[w::STATE_AUTHORITY] = if a == MASTER_CLIENT && raw == master_raw { MASTER_CLIENT } else { raw };
+                ws[w::STATE_AUTHORITY] = if a == MASTER_CLIENT && raw == master_raw {
+                    MASTER_CLIENT
+                } else {
+                    raw
+                };
                 self.objects.insert(oid, Object::new_v2(ws));
             }
-            let Some(o) = self.objects.get_mut(&oid) else { continue };
+            let Some(o) = self.objects.get_mut(&oid) else {
+                continue;
+            };
             if !may_write(o.authority()) {
                 // The server's own structs come back from every client unchanged (Fusion
                 // writes them all); only a player writing another's object is news.
@@ -535,14 +611,19 @@ impl Server {
                     && s.scene != now
                 {
                     s.scene = now.clone();
-                    self.log.push(format!("photon: Fusion 2 Shared: scene info from player {} is {now:?}", raw - 1));
+                    self.log.push(format!(
+                        "photon: Fusion 2 Shared: scene info from player {} is {now:?}",
+                        raw - 1
+                    ));
                 }
             }
         }
         for id in destroys {
             // The server's own objects are its own: no player destroys them.
             let ours = id <= MAX_RESERVED_ID || self.conns.values().any(|c| c.player_data == id);
-            let Some(authority) = self.objects.get(&id).map(|o| o.authority()) else { continue };
+            let Some(authority) = self.objects.get(&id).map(|o| o.authority()) else {
+                continue;
+            };
             if !ours && (authority == 0 || may_write(authority)) {
                 self.destroy(id, Some(actor));
             } else {
@@ -564,19 +645,28 @@ impl Server {
         let tick = self.core.tick + 1;
         match k {
             kind::REQUEST_STATE_AUTHORITY => {
-                let (Some(id), Some(acquire)) = (m.i32_at(4), m.i32_at(8)) else { return };
+                let (Some(id), Some(acquire)) = (m.i32_at(4), m.i32_at(8)) else {
+                    return;
+                };
                 let id = id as u32;
-                let ours = id <= MAX_RESERVED_ID || self.conns.values().any(|c| c.player_data == id);
+                let ours =
+                    id <= MAX_RESERVED_ID || self.conns.values().any(|c| c.player_data == id);
                 if ours {
                     return;
                 }
-                let Some(o) = self.objects.get_mut(&id) else { return };
+                let Some(o) = self.objects.get_mut(&id) else {
+                    return;
+                };
                 let now = o.authority();
                 let mine = now == raw || (now == MASTER_CLIENT && raw == master_raw);
                 let next = if acquire != 0 {
                     if now == 0 || mine || o.flags() & f::ALLOW_STATE_AUTHORITY_OVERRIDE != 0 {
                         // A master client object stays the master client's.
-                        if now == MASTER_CLIENT && mine { now } else { raw }
+                        if now == MASTER_CLIENT && mine {
+                            now
+                        } else {
+                            raw
+                        }
                     } else {
                         now
                     }
@@ -589,7 +679,10 @@ impl Server {
                     o.set(w::STATE_AUTHORITY, next, tick);
                     self.log.push(format!("photon: Fusion 2 Shared: object {id}'s state authority {now} -> {next} (asked by player {})", raw - 1));
                 } else if acquire != 0 && !mine {
-                    self.log.push(format!("photon: Fusion 2 Shared: player {} may not take object {id} from {now}", raw - 1));
+                    self.log.push(format!(
+                        "photon: Fusion 2 Shared: player {} may not take object {id} from {now}",
+                        raw - 1
+                    ));
                 }
             }
             kind::SET_PLAYER_OBJECT => {
@@ -597,12 +690,18 @@ impl Server {
                 let pd = self.conns[&actor].player_data;
                 if let Some(o) = self.objects.get_mut(&pd) {
                     o.set(w::HEADER + 1, obj, tick);
-                    self.log.push(format!("photon: Fusion 2 Shared: player {}'s player object is {obj}", raw - 1));
+                    self.log.push(format!(
+                        "photon: Fusion 2 Shared: player {}'s player object is {obj}",
+                        raw - 1
+                    ));
                 }
             }
             // Interest management isn't done: everyone gets every object.
             kind::SET_ALWAYS_INTERESTED | kind::SET_AREA_OF_INTEREST => {}
-            other => self.log.push(format!("photon: Fusion 2 Shared: internal message {other} from player {} not served", raw - 1)),
+            other => self.log.push(format!(
+                "photon: Fusion 2 Shared: internal message {other} from player {} not served",
+                raw - 1
+            )),
         }
     }
 
@@ -610,8 +709,13 @@ impl Server {
 
     pub(super) fn send_state_v2(&mut self, actor: i32, out: &mut Out) {
         let tick = self.core.tick;
-        let Some(c) = self.conns.get_mut(&actor) else { return };
-        let mut head = Head { tick, ..Head::default() };
+        let Some(c) = self.conns.get_mut(&actor) else {
+            return;
+        };
+        let mut head = Head {
+            tick,
+            ..Head::default()
+        };
         let mut wr = BitWriter::default();
         wr.u64(0);
         // Messages.
@@ -631,7 +735,12 @@ impl Server {
         }
         wr.pad();
         head.messages = messages.len() as u8;
-        for v in [c.input_offset.val, c.input_offset.dev, c.packet_interval.val, c.packet_interval.dev] {
+        for v in [
+            c.input_offset.val,
+            c.input_offset.dev,
+            c.packet_interval.val,
+            c.packet_interval.dev,
+        ] {
             wr.varlen(fixed(v), 6);
         }
         let n = c.destroys.len().min(PER_PACKET);
@@ -648,7 +757,10 @@ impl Server {
             if sent.len() >= PER_PACKET || wr.bit_len() - state_at >= OBJECT_BITS {
                 break;
             }
-            let s = c.objects.entry(*id).or_insert(Sent { tick: 0, create_unconfirmed: true });
+            let s = c.objects.entry(*id).or_insert(Sent {
+                tick: 0,
+                create_unconfirmed: true,
+            });
             if s.tick == tick {
                 continue;
             }
@@ -709,7 +821,19 @@ impl Server {
         }
         head.updates = sent.len() as u8;
         wr.data[..8].copy_from_slice(&head.bytes());
-        self.send_notify(actor, &wr.data, Envelope { seq: 0, objects: sent, destroys, messages, globals: None, reliable: None }, out);
+        self.send_notify(
+            actor,
+            &wr.data,
+            Envelope {
+                seq: 0,
+                objects: sent,
+                destroys,
+                messages,
+                globals: None,
+                reliable: None,
+            },
+            out,
+        );
     }
 
     // -------------------------------------------------------------- reliable data
@@ -726,14 +850,21 @@ impl Server {
         };
         if slice_len == 0
             || id.total_len < id.slice_len
-            || RELIABLE_ID_SIZE.checked_add(slice_len).is_none_or(|end| end > body.len())
+            || RELIABLE_ID_SIZE
+                .checked_add(slice_len)
+                .is_none_or(|end| end > body.len())
         {
             self.parse_failed(actor, "reliable data payload", 0, body.len(), None);
             return;
         }
-        let slice = ReliableSlice { id, data: body[RELIABLE_ID_SIZE..RELIABLE_ID_SIZE + slice_len].to_vec() };
+        let slice = ReliableSlice {
+            id,
+            data: body[RELIABLE_ID_SIZE..RELIABLE_ID_SIZE + slice_len].to_vec(),
+        };
         let seq = id.sequence as u32;
-        let Some(c) = self.conns.get_mut(&actor) else { return };
+        let Some(c) = self.conns.get_mut(&actor) else {
+            return;
+        };
         let d = seq.wrapping_sub(c.reliable_in_seq) as i32;
         if d <= 0 || d > AHEAD_MAX as i32 {
             return;
@@ -741,7 +872,9 @@ impl Server {
         if d > 1 {
             if !c.reliable_in_waiting.contains_key(&seq) {
                 let held: usize = c.reliable_in_waiting.values().map(|s| s.data.len()).sum();
-                if c.reliable_in_waiting.len() < AHEAD_MAX as usize && held.saturating_add(slice.data.len()) <= RELIABLE_IN_BYTES_MAX {
+                if c.reliable_in_waiting.len() < AHEAD_MAX as usize
+                    && held.saturating_add(slice.data.len()) <= RELIABLE_IN_BYTES_MAX
+                {
                     c.reliable_in_waiting.insert(seq, slice);
                 }
             }
@@ -749,7 +882,10 @@ impl Server {
         }
         c.reliable_in_seq = seq;
         let mut ready = vec![slice];
-        while let Some(next) = c.reliable_in_waiting.remove(&c.reliable_in_seq.wrapping_add(1)) {
+        while let Some(next) = c
+            .reliable_in_waiting
+            .remove(&c.reliable_in_seq.wrapping_add(1))
+        {
             c.reliable_in_seq = c.reliable_in_seq.wrapping_add(1);
             ready.push(next);
         }
@@ -770,12 +906,18 @@ impl Server {
         let target_actor = if to_session {
             let master_raw = self.master_raw();
             if master_raw > 0 {
-                self.conns.iter().find(|(_, c)| c.raw_player() == master_raw).map(|(a, _)| *a)
+                self.conns
+                    .iter()
+                    .find(|(_, c)| c.raw_player() == master_raw)
+                    .map(|(a, _)| *a)
             } else {
                 None
             }
         } else if slice.id.target >= 0 {
-            self.conns.iter().find(|(_, c)| c.player as i32 == slice.id.target).map(|(a, _)| *a)
+            self.conns
+                .iter()
+                .find(|(_, c)| c.player as i32 == slice.id.target)
+                .map(|(a, _)| *a)
         } else {
             None
         };
@@ -796,9 +938,13 @@ impl Server {
             slice.id.target = to_player;
         }
         let chunks = slice.data.len().div_ceil(RELIABLE_SLICE_MAX);
-        let Some(to_conn) = self.conns.get_mut(&to_actor) else { return };
+        let Some(to_conn) = self.conns.get_mut(&to_actor) else {
+            return;
+        };
         let queued_bytes: usize = to_conn.reliable_out.iter().map(|s| s.data.len()).sum();
-        if to_conn.reliable_out.len() + chunks > OUT_MAX || queued_bytes.saturating_add(slice.data.len()) > RELIABLE_OUT_BYTES_MAX {
+        if to_conn.reliable_out.len() + chunks > OUT_MAX
+            || queued_bytes.saturating_add(slice.data.len()) > RELIABLE_OUT_BYTES_MAX
+        {
             self.log.push(format!(
                 "photon: Fusion 2 Shared: reliable data from player {from_player} to player {to_player} (actor {to_actor}) dropped (queue full): {size}, key {:?}, send #{}",
                 slice.id.key, slice.id.source_send
@@ -810,7 +956,10 @@ impl Server {
             let mut id = slice.id;
             id.sequence = u64::from(to_conn.reliable_out_seq);
             id.slice_len = chunk.len() as i32;
-            to_conn.reliable_out.push_back(ReliableSlice { id, data: chunk.to_vec() });
+            to_conn.reliable_out.push_back(ReliableSlice {
+                id,
+                data: chunk.to_vec(),
+            });
         }
         let via = if to_session {
             format!("session -> master player {to_player} (actor {to_actor})")
@@ -828,13 +977,22 @@ impl Server {
     /// `fragment == 0`, so slices are kept at or under `RELIABLE_SLICE_MAX`.
     pub(super) fn send_reliable_v2(&mut self, actor: i32, out: &mut Out) {
         for _ in 0..RELIABLE_PER_TICK {
-            let Some(c) = self.conns.get_mut(&actor) else { break };
+            let Some(c) = self.conns.get_mut(&actor) else {
+                break;
+            };
             let Some(slice) = c.reliable_out.pop_front() else {
                 break;
             };
             c.send_seq = c.send_seq.wrapping_add(1);
-            let h = Notify { kind: packet::NOTIFY_RELIABLE, fragment: 0, seq: c.send_seq, ack: c.recv_seq, mask: c.recv_mask };
-            let mut bytes = Vec::with_capacity(packet::HEADER + RELIABLE_ID_SIZE + slice.data.len());
+            let h = Notify {
+                kind: packet::NOTIFY_RELIABLE,
+                fragment: 0,
+                seq: c.send_seq,
+                ack: c.recv_seq,
+                mask: c.recv_mask,
+            };
+            let mut bytes =
+                Vec::with_capacity(packet::HEADER + RELIABLE_ID_SIZE + slice.data.len());
             bytes.extend_from_slice(&h.bytes());
             bytes.extend_from_slice(&slice.id.bytes());
             bytes.extend_from_slice(&slice.data);
@@ -877,10 +1035,14 @@ mod tests {
 
     impl Deref for Client {
         type Target = ClientBase;
-        fn deref(&self) -> &ClientBase { &self.base }
+        fn deref(&self) -> &ClientBase {
+            &self.base
+        }
     }
     impl DerefMut for Client {
-        fn deref_mut(&mut self) -> &mut ClientBase { &mut self.base }
+        fn deref_mut(&mut self) -> &mut ClientBase {
+            &mut self.base
+        }
     }
 
     impl Client {
@@ -899,14 +1061,32 @@ mod tests {
 
         /// Sends the objects this client holds (all words; with the header when `create`),
         /// destroys and messages, in one packet.
-        fn send(&mut self, s: &mut Server, now: i64, objects: &[(u32, Vec<i32>, bool)], destroys: &[u32], msgs: Vec<Message>) -> Out {
+        fn send(
+            &mut self,
+            s: &mut Server,
+            now: i64,
+            objects: &[(u32, Vec<i32>, bool)],
+            destroys: &[u32],
+            msgs: Vec<Message>,
+        ) -> Out {
             let pkts = self.packets(objects, destroys, msgs);
             self.base.send_packets(s, now, pkts)
         }
 
-        fn packets(&mut self, objects: &[(u32, Vec<i32>, bool)], destroys: &[u32], msgs: Vec<Message>) -> Vec<Vec<u8>> {
+        fn packets(
+            &mut self,
+            objects: &[(u32, Vec<i32>, bool)],
+            destroys: &[u32],
+            msgs: Vec<Message>,
+        ) -> Vec<Vec<u8>> {
             let mut wr = BitWriter::default();
-            let head = Head { messages: msgs.len() as u8, cells: 0, updates: objects.len() as u8, destroys: destroys.len() as u8, tick: self.tick + 1 };
+            let head = Head {
+                messages: msgs.len() as u8,
+                cells: 0,
+                updates: objects.len() as u8,
+                destroys: destroys.len() as u8,
+                tick: self.tick + 1,
+            };
             wr.bytes(&head.bytes());
             for mut m in msgs {
                 self.base.stamp_msg(&mut m);
@@ -958,7 +1138,13 @@ mod tests {
         /// Encodes one `NOTIFY_RELIABLE` slice packet as Fusion 2's client sends it.
         fn reliable_packet(&mut self, id: ReliableId, payload: &[u8]) -> Vec<u8> {
             self.seq = self.seq.wrapping_add(1);
-            let h = Notify { kind: packet::NOTIFY_RELIABLE, fragment: 0, seq: self.seq, ack: self.recv, mask: self.mask };
+            let h = Notify {
+                kind: packet::NOTIFY_RELIABLE,
+                fragment: 0,
+                seq: self.seq,
+                ack: self.recv,
+                mask: self.mask,
+            };
             let mut b = Vec::with_capacity(packet::HEADER + RELIABLE_ID_SIZE + payload.len());
             b.extend_from_slice(&h.bytes());
             b.extend_from_slice(&id.bytes());
@@ -968,7 +1154,15 @@ mod tests {
 
         /// Sends reliable data as Fusion 2's client does (`SendReliableDataToPlayer` when
         /// `target >= 0`, `SendReliableDataToServer` when `target == -1`).
-        fn send_reliable(&mut self, s: &mut Server, now: i64, master: i32, target: i32, key: [i32; 4], data: &[u8]) {
+        fn send_reliable(
+            &mut self,
+            s: &mut Server,
+            now: i64,
+            master: i32,
+            target: i32,
+            key: [i32; 4],
+            data: &[u8],
+        ) {
             self.reliable_send_id += 1;
             let send_id = self.reliable_send_id;
             for chunk in data.chunks(RELIABLE_SLICE_MAX) {
@@ -1005,13 +1199,20 @@ mod tests {
             let data = b[RELIABLE_ID_SIZE..RELIABLE_ID_SIZE + slice_len].to_vec();
             let seq = id.sequence as u32;
             let d = seq.wrapping_sub(self.reliable_recv_seq) as i32;
-            assert!(d > 0, "unexpected duplicate/old reliable seq {seq} (at {})", self.reliable_recv_seq);
+            assert!(
+                d > 0,
+                "unexpected duplicate/old reliable seq {seq} (at {})",
+                self.reliable_recv_seq
+            );
             let slice = ReliableSlice { id, data };
             let mut ready = Vec::new();
             if d == 1 {
                 self.reliable_recv_seq = seq;
                 ready.push(slice);
-                while let Some(next) = self.reliable_waiting.remove(&self.reliable_recv_seq.wrapping_add(1)) {
+                while let Some(next) = self
+                    .reliable_waiting
+                    .remove(&self.reliable_recv_seq.wrapping_add(1))
+                {
                     self.reliable_recv_seq = self.reliable_recv_seq.wrapping_add(1);
                     ready.push(next);
                 }
@@ -1024,7 +1225,8 @@ mod tests {
                 buf.extend_from_slice(&s.data);
                 if buf.len() == s.id.total_len as usize {
                     let full = self.reliable_parts.remove(&k).unwrap();
-                    self.reliable.push((s.id.source, s.id.target, s.id.key, full));
+                    self.reliable
+                        .push((s.id.source, s.id.target, s.id.key, full));
                 }
             }
         }
@@ -1043,7 +1245,9 @@ mod tests {
                 self.rpcs.push(m.data.clone());
             }
             r.align();
-            self.feedback = (0..4).map(|_| unzigzag(r.varlen(6).unwrap()) as f64 / 256.0).collect();
+            self.feedback = (0..4)
+                .map(|_| unzigzag(r.varlen(6).unwrap()) as f64 / 256.0)
+                .collect();
             for _ in 0..head.destroys {
                 let id = r.varlen(8).unwrap() as u32;
                 self.objects.remove(&id);
@@ -1067,7 +1271,10 @@ mod tests {
                     o[..w::HEADER].copy_from_slice(&h);
                     at = w::HEADER - 1;
                 }
-                let o = self.objects.get_mut(&oid).expect("object update before its create header");
+                let o = self
+                    .objects
+                    .get_mut(&oid)
+                    .expect("object update before its create header");
                 let block = trsp(o[w::FLAGS], o.len());
                 loop {
                     let step = r.varlen(4).unwrap() as i32;
@@ -1211,7 +1418,11 @@ mod tests {
         let out = s.tick(20);
         b.recv(&out);
         assert_eq!(b.objects[&SCENE_INFO][w::HEADER + 1], 42);
-        assert!(s.log.iter().any(|l| l.contains("scene info from player 0")), "{:?}", s.log);
+        assert!(
+            s.log.iter().any(|l| l.contains("scene info from player 0")),
+            "{:?}",
+            s.log
+        );
     }
 
     #[test]
@@ -1241,12 +1452,20 @@ mod tests {
         b.connect(&mut s, 0);
         c.connect(&mut s, 0);
         let id = a.counter << 19 | 1;
-        a.send(&mut s, 1, &[(id, object(id, a.player, 30, 5, 0), true)], &[], vec![rpc(b"all", None), rpc(b"to c", Some(c.player))]);
+        a.send(
+            &mut s,
+            1,
+            &[(id, object(id, a.player, 30, 5, 0), true)],
+            &[],
+            vec![rpc(b"all", None), rpc(b"to c", Some(c.player))],
+        );
         // The first state packet to b is lost: b never acknowledges it.
         let lost = s.tick(40);
         c.recv(&lost);
         let later = s.tick(80);
-        let Some((_, p)) = later.iter().find(|(to, _)| *to == b.actor) else { panic!() };
+        let Some((_, p)) = later.iter().find(|(to, _)| *to == b.actor) else {
+            panic!()
+        };
         let h = Notify::read(p).unwrap();
         b.recv = h.seq;
         b.mask = 1;
@@ -1265,7 +1484,17 @@ mod tests {
         a.connect(&mut s, 0);
         b.connect(&mut s, 0);
         let id = a.counter << 19 | 1;
-        a.send(&mut s, 1, &[(id, object(id, a.player, 30, 1, f::ALLOW_STATE_AUTHORITY_OVERRIDE), true)], &[], vec![]);
+        a.send(
+            &mut s,
+            1,
+            &[(
+                id,
+                object(id, a.player, 30, 1, f::ALLOW_STATE_AUTHORITY_OVERRIDE),
+                true,
+            )],
+            &[],
+            vec![],
+        );
         let out = s.tick(20);
         a.recv(&out);
         a.ack(&mut s, 21);
@@ -1276,8 +1505,20 @@ mod tests {
         a.recv(&out);
         assert_eq!(a.objects[&id][w::STATE_AUTHORITY], b.player);
         a.ack(&mut s, 41);
-        b.send(&mut s, 45, &[(id, object(id, b.player, 30, 9, 0x10), false)], &[], vec![]);
-        a.send(&mut s, 46, &[(id, object(id, a.player, 30, 2, 0x10), false)], &[], vec![]);
+        b.send(
+            &mut s,
+            45,
+            &[(id, object(id, b.player, 30, 9, 0x10), false)],
+            &[],
+            vec![],
+        );
+        a.send(
+            &mut s,
+            46,
+            &[(id, object(id, a.player, 30, 2, 0x10), false)],
+            &[],
+            vec![],
+        );
         let out = s.tick(60);
         a.recv(&out);
         assert_eq!(a.objects[&id][w::HEADER], 9);
@@ -1310,7 +1551,10 @@ mod tests {
             b.ack(&mut s, 25 + t * 20);
         }
         for (id, o, _) in &objects {
-            assert_eq!(b.objects.get(id).map(|x| x[w::HEADER + 5]), Some(o[w::HEADER + 5]));
+            assert_eq!(
+                b.objects.get(id).map(|x| x[w::HEADER + 5]),
+                Some(o[w::HEADER + 5])
+            );
         }
     }
 
@@ -1320,9 +1564,21 @@ mod tests {
         let mut a = Client::new(1);
         a.connect(&mut s, 0);
         let id = a.counter << 19 | 9;
-        a.send(&mut s, 1, &[(id, object(id, a.player, 30, 1, 0), false)], &[], vec![rpc(b"x", None)]);
+        a.send(
+            &mut s,
+            1,
+            &[(id, object(id, a.player, 30, 1, 0), false)],
+            &[],
+            vec![rpc(b"x", None)],
+        );
         assert!(!s.objects.contains_key(&id));
-        assert!(s.log.iter().any(|l| l.contains("didn't parse (its objects")), "{:?}", s.log);
+        assert!(
+            s.log
+                .iter()
+                .any(|l| l.contains("didn't parse (its objects")),
+            "{:?}",
+            s.log
+        );
     }
 
     #[test]
@@ -1341,7 +1597,8 @@ mod tests {
         b.connect(&mut s, 5);
         // Same wire shape Dumb Ways to Build sends: player 1 sends its account JSON to
         // player 0 (target = 0), and player 0 replies with the list to player 1 (target = 1).
-        let p1_info = br#"{"Platform":1,"Username":"Timbera","PlatformUserId":"76561201321775147"}"#;
+        let p1_info =
+            br#"{"Platform":1,"Username":"Timbera","PlatformUserId":"76561201321775147"}"#;
         b.send_reliable(&mut s, 10, 1, 0, [20, 0, 0, 1], p1_info);
         let out = s.tick(20);
         a.recv(&out);
@@ -1354,7 +1611,8 @@ mod tests {
             s.log
         );
 
-        let all_info = br#"[{"Platform":1,"Username":"Timber"},{"Platform":1,"Username":"Timbera"}]"#;
+        let all_info =
+            br#"[{"Platform":1,"Username":"Timber"},{"Platform":1,"Username":"Timbera"}]"#;
         a.send_reliable(&mut s, 30, 1, 1, [21, 0, 0, 0], all_info);
         let out = s.tick(40);
         a.recv(&out);
@@ -1378,9 +1636,13 @@ mod tests {
         let out = s.tick(20);
         a.recv(&out);
         b.recv(&out);
-        assert_eq!(a.reliable, vec![(1, 0, [20, 0, 0, 1], b"hello host".to_vec())]);
+        assert_eq!(
+            a.reliable,
+            vec![(1, 0, [20, 0, 0, 1], b"hello host".to_vec())]
+        );
         assert!(
-            s.log.iter().any(|l| l.contains("reliable data from player 1 to session -> master player 0 (actor 1)")),
+            s.log.iter().any(|l| l
+                .contains("reliable data from player 1 to session -> master player 0 (actor 1)")),
             "{:?}",
             s.log
         );
@@ -1392,7 +1654,10 @@ mod tests {
         c.send_reliable(&mut s, 35, 2, -1, [20, 0, 0, 0], b"to new master");
         let out = s.tick(40);
         b.recv(&out);
-        assert_eq!(b.reliable, vec![(0, 1, [20, 0, 0, 0], b"to new master".to_vec())]);
+        assert_eq!(
+            b.reliable,
+            vec![(0, 1, [20, 0, 0, 0], b"to new master".to_vec())]
+        );
     }
 
     #[test]
@@ -1404,8 +1669,26 @@ mod tests {
         c.connect(&mut s, 0);
 
         // b sends a 2-slice payload to a, but slice 2 arrives before slice 1.
-        let id1 = ReliableId { sequence: 1, slice_len: 5, total_len: 10, source: 1, source_send: 1, target: 0, key: [1, 2, 3, 4], padding: 0 };
-        let id2 = ReliableId { sequence: 2, slice_len: 5, total_len: 10, source: 1, source_send: 1, target: 0, key: [1, 2, 3, 4], padding: 0 };
+        let id1 = ReliableId {
+            sequence: 1,
+            slice_len: 5,
+            total_len: 10,
+            source: 1,
+            source_send: 1,
+            target: 0,
+            key: [1, 2, 3, 4],
+            padding: 0,
+        };
+        let id2 = ReliableId {
+            sequence: 2,
+            slice_len: 5,
+            total_len: 10,
+            source: 1,
+            source_send: 1,
+            target: 0,
+            key: [1, 2, 3, 4],
+            padding: 0,
+        };
         let p2 = b.reliable_packet(id2, b"world");
         let p1 = b.reliable_packet(id1, b"hello");
         s.packet(b.actor, &p2, 5, 1);
@@ -1442,7 +1725,10 @@ mod tests {
         assert_eq!(a.reliable_recv_seq, 3);
         assert_eq!(
             a.reliable,
-            vec![(1, 0, [1, 2, 3, 4], b"helloworld".to_vec()), (2, 0, [9, 0, 0, 0], b"from c".to_vec())]
+            vec![
+                (1, 0, [1, 2, 3, 4], b"helloworld".to_vec()),
+                (2, 0, [9, 0, 0, 0], b"from c".to_vec())
+            ]
         );
     }
 
@@ -1466,16 +1752,26 @@ mod tests {
         let p = b.reliable_packet(id, &big);
         s.packet(b.actor, &p, 5, 1);
         let out = s.tick(20);
-        let rel_pkts: Vec<&Vec<u8>> = out.iter().filter(|(to, p)| *to == a.actor && p[0] == packet::NOTIFY_RELIABLE).map(|(_, p)| p).collect();
-        assert_eq!(rel_pkts.len(), 3, "2500 bytes splits into 1088 + 1088 + 324");
-        assert!(rel_pkts.iter().all(|p| p[1] == 0 && p.len() <= packet::HEADER + RELIABLE_ID_SIZE + RELIABLE_SLICE_MAX));
+        let rel_pkts: Vec<&Vec<u8>> = out
+            .iter()
+            .filter(|(to, p)| *to == a.actor && p[0] == packet::NOTIFY_RELIABLE)
+            .map(|(_, p)| p)
+            .collect();
+        assert_eq!(
+            rel_pkts.len(),
+            3,
+            "2500 bytes splits into 1088 + 1088 + 324"
+        );
+        assert!(rel_pkts.iter().all(
+            |p| p[1] == 0 && p.len() <= packet::HEADER + RELIABLE_ID_SIZE + RELIABLE_SLICE_MAX
+        ));
         a.recv(&out);
         assert_eq!(a.reliable, vec![(1, 0, [7, 8, 9, 10], big)]);
     }
 
     #[test]
     fn fuzz_relayed_packets() {
-        use crate::photon::tests::{rounds, Rng};
+        use crate::photon::tests::{Rng, rounds};
         let mut s = server();
         let (mut a, mut b) = (Client::new(1), Client::new(2));
         a.connect(&mut s, 0);
@@ -1483,10 +1779,30 @@ mod tests {
         let base = a.counter << 19;
         let mut trsp_obj = object(base | 3, a.player, 40, 1, f::HAS_MAIN_TRSP);
         trsp_obj[w::TRSP] = 5;
-        let mut seeds = a.packets(&[(base | 1, object(base | 1, 1, 64, 5, 0), true), (base | 3, trsp_obj, true)], &[], vec![rpc(b"r", None)]);
+        let mut seeds = a.packets(
+            &[
+                (base | 1, object(base | 1, 1, 64, 5, 0), true),
+                (base | 3, trsp_obj, true),
+            ],
+            &[],
+            vec![rpc(b"r", None)],
+        );
         seeds.extend(b.packets(&[], &[base | 1], vec![]));
-        seeds.extend(a.packets(&[(base | 1, object(base | 1, 1, 64, 7, 0), false)], &[], vec![]));
-        let rel_id = ReliableId { sequence: 1, slice_len: 12, total_len: 12, source: 1, source_send: 1, target: 0, key: [20, 0, 0, 1], padding: 0 };
+        seeds.extend(a.packets(
+            &[(base | 1, object(base | 1, 1, 64, 7, 0), false)],
+            &[],
+            vec![],
+        ));
+        let rel_id = ReliableId {
+            sequence: 1,
+            slice_len: 12,
+            total_len: 12,
+            source: 1,
+            source_send: 1,
+            target: 0,
+            key: [20, 0, 0, 1],
+            padding: 0,
+        };
         seeds.push(b.reliable_packet(rel_id, b"reliablefuzz"));
         let mut rng = Rng(0x5eed_0205);
         for i in 0..rounds() {

@@ -4,11 +4,11 @@
 //! Neutrals lean slightly blue so the accent light reads warm against them; the accent
 //! is a clear blue with a violet partner for gradients. Text never sits on pure black.
 
+use peerparty_core::sync::Mutex;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use peerparty_core::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Stroke, vec2};
 
@@ -54,7 +54,10 @@ pub fn effects() -> bool {
 }
 
 pub fn set_effects(on: bool) {
-    EFFECTS.store(on && crate::sys_fonts::animations_enabled(), Ordering::Relaxed);
+    EFFECTS.store(
+        on && crate::sys_fonts::animations_enabled(),
+        Ordering::Relaxed,
+    );
 }
 
 /// How long transitions take (none with effects off).
@@ -140,21 +143,31 @@ pub fn install_fonts(ctx: &egui::Context) {
     // Each font file is read once and handed to every family that asks for it (egui asks
     // once per family and character, and keeps what it gets in that family's chain).
     let loaded: Mutex<HashMap<PathBuf, Option<egui::FontData>>> = Mutex::new(HashMap::new());
-    ctx.add_font_provider(Arc::new(move |req: &egui::FallbackRequest<'_>| -> Option<egui::FontInsert> {
-        let c = req.cluster.chars().next()?;
-        let f = crate::sys_fonts::fallback_font(c, peerparty_launcher_rt::i18n::font_lang())?;
-        let data = loaded
-            .lock()
-            .entry(f.path.clone())
-            .or_insert_with(|| load(&f))
-            .clone()?;
-        let name = format!("fallback-{}", f.path.file_name()?.to_string_lossy());
-        let families = [FontFamily::Proportional, semibold(), FontFamily::Monospace, icons()]
+    ctx.add_font_provider(Arc::new(
+        move |req: &egui::FallbackRequest<'_>| -> Option<egui::FontInsert> {
+            let c = req.cluster.chars().next()?;
+            let f = crate::sys_fonts::fallback_font(c, peerparty_launcher_rt::i18n::font_lang())?;
+            let data = loaded
+                .lock()
+                .entry(f.path.clone())
+                .or_insert_with(|| load(&f))
+                .clone()?;
+            let name = format!("fallback-{}", f.path.file_name()?.to_string_lossy());
+            let families = [
+                FontFamily::Proportional,
+                semibold(),
+                FontFamily::Monospace,
+                icons(),
+            ]
             .into_iter()
-            .map(|family| egui::InsertFontFamily { family, priority: egui::FontPriority::Lowest })
+            .map(|family| egui::InsertFontFamily {
+                family,
+                priority: egui::FontPriority::Lowest,
+            })
             .collect();
-        Some(egui::FontInsert::new(&name, data, families))
-    }));
+            Some(egui::FontInsert::new(&name, data, families))
+        },
+    ));
 }
 
 /// egui's own widgets (text fields, menus, scroll bars, tooltips) in the same look.
@@ -173,7 +186,12 @@ pub fn apply(ctx: &egui::Context) {
     v.hyperlink_color = ACCENT_HI;
     v.warn_fg_color = WARN;
     v.error_fg_color = BAD;
-    v.popup_shadow = egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(140) };
+    v.popup_shadow = egui::Shadow {
+        offset: [0, 8],
+        blur: 24,
+        spread: 0,
+        color: Color32::from_black_alpha(140),
+    };
     v.window_shadow = v.popup_shadow;
     for (w, fill, text) in [
         (&mut v.widgets.noninteractive, SURFACE, TEXT2),
@@ -217,12 +235,19 @@ pub fn apply(ctx: &egui::Context) {
 pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let t = t.clamp(0.0, 1.0);
     let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
-    Color32::from_rgba_premultiplied(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()), l(a.a(), b.a()))
+    Color32::from_rgba_premultiplied(
+        l(a.r(), b.r()),
+        l(a.g(), b.g()),
+        l(a.b(), b.b()),
+        l(a.a(), b.a()),
+    )
 }
 
 /// A muted colour from a name, so games without art still look apart.
 pub fn tint_for(name: &str) -> Color32 {
-    let h = name.bytes().fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619));
+    let h = name
+        .bytes()
+        .fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619));
     let hue = (h % 360) as f32 / 360.0;
     Color32::from(egui::ecolor::Hsva::new(hue, 0.50, 0.24, 1.0))
 }

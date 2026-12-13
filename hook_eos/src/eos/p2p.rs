@@ -247,7 +247,9 @@ unsafe fn optional_socket(s: *const abi::SocketId) -> Result<Option<String>, i32
     if s.is_null() {
         return Ok(None);
     }
-    unsafe { socket_name(s) }.map(Some).ok_or(INVALID_PARAMETERS)
+    unsafe { socket_name(s) }
+        .map(Some)
+        .ok_or(INVALID_PARAMETERS)
 }
 
 crate::sys::ffi::ffi_fn! {
@@ -630,11 +632,17 @@ mod tests {
     fn socket_name_and_socket_id_enforce_nul_and_max_length() {
         assert_eq!(unsafe { socket_name(std::ptr::null()) }, None);
 
-        let empty = abi::SocketId { ApiVersion: 1, SocketName: [0; abi::SOCKET_NAME_SIZE] };
+        let empty = abi::SocketId {
+            ApiVersion: 1,
+            SocketName: [0; abi::SOCKET_NAME_SIZE],
+        };
         assert_eq!(unsafe { socket_name(&empty) }, None);
 
         // Unterminated 33-byte array must be rejected safely.
-        let unterminated = abi::SocketId { ApiVersion: 1, SocketName: [b'A'; abi::SOCKET_NAME_SIZE] };
+        let unterminated = abi::SocketId {
+            ApiVersion: 1,
+            SocketName: [b'A'; abi::SOCKET_NAME_SIZE],
+        };
         assert_eq!(unsafe { socket_name(&unterminated) }, None);
 
         // 32-char name fits with trailing NUL.
@@ -642,20 +650,32 @@ mod tests {
         let sid = socket_id(&max_name);
         assert_eq!(sid.ApiVersion, abi::P2P_SOCKETID_API);
         assert_eq!(sid.SocketName[32], 0);
-        assert_eq!(unsafe { socket_name(&sid) }.as_deref(), Some(max_name.as_str()));
+        assert_eq!(
+            unsafe { socket_name(&sid) }.as_deref(),
+            Some(max_name.as_str())
+        );
 
         // Overlong name truncates cleanly to 32 bytes + NUL.
         let long_sid = socket_id(&"z".repeat(60));
         assert_eq!(long_sid.SocketName[32], 0);
-        assert_eq!(unsafe { socket_name(&long_sid) }.as_deref(), Some("z".repeat(32).as_str()));
+        assert_eq!(
+            unsafe { socket_name(&long_sid) }.as_deref(),
+            Some("z".repeat(32).as_str())
+        );
     }
 
     #[test]
     fn optional_socket_and_is_eos_socket_and_requested_channel() {
         assert_eq!(unsafe { optional_socket(std::ptr::null()) }, Ok(None));
         let valid = socket_id("GameSock");
-        assert_eq!(unsafe { optional_socket(&valid) }, Ok(Some("GameSock".into())));
-        let empty = abi::SocketId { ApiVersion: 1, SocketName: [0; abi::SOCKET_NAME_SIZE] };
+        assert_eq!(
+            unsafe { optional_socket(&valid) },
+            Ok(Some("GameSock".into()))
+        );
+        let empty = abi::SocketId {
+            ApiVersion: 1,
+            SocketName: [0; abi::SOCKET_NAME_SIZE],
+        };
         assert_eq!(unsafe { optional_socket(&empty) }, Err(INVALID_PARAMETERS));
 
         assert!(is_eos_socket("GameSock"));
@@ -676,28 +696,56 @@ mod tests {
     fn nat_relay_ports_and_queue_settings_round_trip_and_guard_nulls() {
         let _guard = super::super::test_lock();
         // Relay control.
-        assert_eq!(unsafe { set_relay(0, std::ptr::null()) }, INVALID_PARAMETERS);
-        assert_eq!(unsafe { get_relay(0, 0, std::ptr::null_mut()) }, INVALID_PARAMETERS);
-        let relay_in = abi::I32Options { ApiVersion: 1, Value: 2 };
+        assert_eq!(
+            unsafe { set_relay(0, std::ptr::null()) },
+            INVALID_PARAMETERS
+        );
+        assert_eq!(
+            unsafe { get_relay(0, 0, std::ptr::null_mut()) },
+            INVALID_PARAMETERS
+        );
+        let relay_in = abi::I32Options {
+            ApiVersion: 1,
+            Value: 2,
+        };
         let mut relay_out = 0;
         assert_eq!(unsafe { set_relay(0, &relay_in) }, SUCCESS);
         assert_eq!(unsafe { get_relay(0, 0, &mut relay_out) }, SUCCESS);
         assert_eq!(relay_out, 2);
 
         // Port range.
-        assert_eq!(unsafe { set_ports(0, std::ptr::null()) }, INVALID_PARAMETERS);
+        assert_eq!(
+            unsafe { set_ports(0, std::ptr::null()) },
+            INVALID_PARAMETERS
+        );
         let mut port = 0u16;
         let mut extra = 0u16;
-        assert_eq!(unsafe { get_ports(0, 0, std::ptr::null_mut(), &mut extra) }, INVALID_PARAMETERS);
-        assert_eq!(unsafe { get_ports(0, 0, &mut port, std::ptr::null_mut()) }, INVALID_PARAMETERS);
-        let ports_in = abi::PortRangeOptions { ApiVersion: 1, Port: 8888, MaxAdditionalPortsToTry: 12 };
+        assert_eq!(
+            unsafe { get_ports(0, 0, std::ptr::null_mut(), &mut extra) },
+            INVALID_PARAMETERS
+        );
+        assert_eq!(
+            unsafe { get_ports(0, 0, &mut port, std::ptr::null_mut()) },
+            INVALID_PARAMETERS
+        );
+        let ports_in = abi::PortRangeOptions {
+            ApiVersion: 1,
+            Port: 8888,
+            MaxAdditionalPortsToTry: 12,
+        };
         assert_eq!(unsafe { set_ports(0, &ports_in) }, SUCCESS);
         assert_eq!(unsafe { get_ports(0, 0, &mut port, &mut extra) }, SUCCESS);
         assert_eq!((port, extra), (8888, 12));
 
         // Queue limits and info.
-        assert_eq!(unsafe { set_queue_size(0, std::ptr::null()) }, INVALID_PARAMETERS);
-        assert_eq!(unsafe { queue_info(0, 0, std::ptr::null_mut()) }, INVALID_PARAMETERS);
+        assert_eq!(
+            unsafe { set_queue_size(0, std::ptr::null()) },
+            INVALID_PARAMETERS
+        );
+        assert_eq!(
+            unsafe { queue_info(0, 0, std::ptr::null_mut()) },
+            INVALID_PARAMETERS
+        );
         let q_in = abi::PacketQueueSizeOptions {
             ApiVersion: 1,
             IncomingPacketQueueMaxSizeBytes: 65_536,
@@ -717,7 +765,10 @@ mod tests {
         assert_eq!(info.OutgoingPacketQueueMaxSizeBytes, 32_768);
 
         // NAT query and get.
-        assert_eq!(unsafe { get_nat(0, 0, std::ptr::null_mut()) }, INVALID_PARAMETERS);
+        assert_eq!(
+            unsafe { get_nat(0, 0, std::ptr::null_mut()) },
+            INVALID_PARAMETERS
+        );
         static NAT_RES: AtomicI32 = AtomicI32::new(-1);
         static NAT_TYPE: AtomicI32 = AtomicI32::new(-1);
         unsafe extern "system" fn on_nat(info: *const abi::NatTypeInfo) {
@@ -751,10 +802,22 @@ mod tests {
             },
             NO_CONNECTION
         );
-        assert_eq!(unsafe { next_packet_size(0, std::ptr::null(), std::ptr::null_mut()) }, NO_CONNECTION);
-        assert_eq!(unsafe { accept_connection(0, std::ptr::null()) }, NO_CONNECTION);
-        assert_eq!(unsafe { close_connection(0, std::ptr::null()) }, NO_CONNECTION);
-        assert_eq!(unsafe { close_connections(0, std::ptr::null()) }, NO_CONNECTION);
+        assert_eq!(
+            unsafe { next_packet_size(0, std::ptr::null(), std::ptr::null_mut()) },
+            NO_CONNECTION
+        );
+        assert_eq!(
+            unsafe { accept_connection(0, std::ptr::null()) },
+            NO_CONNECTION
+        );
+        assert_eq!(
+            unsafe { close_connection(0, std::ptr::null()) },
+            NO_CONNECTION
+        );
+        assert_eq!(
+            unsafe { close_connections(0, std::ptr::null()) },
+            NO_CONNECTION
+        );
         assert_eq!(unsafe { clear_queue(0, std::ptr::null()) }, NO_CONNECTION);
     }
 
@@ -795,38 +858,123 @@ mod tests {
         }
 
         let target_sid = socket_id("GameOnly");
-        let filter_opts = abi::LocalSocketOptions { ApiVersion: 1, LocalUserId: 0, SocketId: &target_sid };
+        let filter_opts = abi::LocalSocketOptions {
+            ApiVersion: 1,
+            LocalUserId: 0,
+            SocketId: &target_sid,
+        };
         let id_req = unsafe { notify_request(0, &filter_opts, 1, on_req as *const () as usize) };
-        let id_est = unsafe { notify_established(0, std::ptr::null(), 2, on_est as *const () as usize) };
-        let id_int = unsafe { notify_interrupted(0, std::ptr::null(), 3, on_int as *const () as usize) };
-        let id_cls = unsafe { notify_closed(0, std::ptr::null(), 4, on_closed as *const () as usize) };
+        let id_est =
+            unsafe { notify_established(0, std::ptr::null(), 2, on_est as *const () as usize) };
+        let id_int =
+            unsafe { notify_interrupted(0, std::ptr::null(), 3, on_int as *const () as usize) };
+        let id_cls =
+            unsafe { notify_closed(0, std::ptr::null(), 4, on_closed as *const () as usize) };
 
         let peer = PeerId([0x33; 16]);
         // Non-EOS socket (contains ':') is ignored completely.
-        on_event(&lan, &Event::ChanRequest { peer, socket: "steam:99".into() });
-        on_event(&lan, &Event::ChanOpen { peer, socket: "steam:99".into() });
-        assert_eq!((REQ_COUNT.load(Ordering::SeqCst), EST_COUNT.load(Ordering::SeqCst)), (0, 0));
+        on_event(
+            &lan,
+            &Event::ChanRequest {
+                peer,
+                socket: "steam:99".into(),
+            },
+        );
+        on_event(
+            &lan,
+            &Event::ChanOpen {
+                peer,
+                socket: "steam:99".into(),
+            },
+        );
+        assert_eq!(
+            (
+                REQ_COUNT.load(Ordering::SeqCst),
+                EST_COUNT.load(Ordering::SeqCst)
+            ),
+            (0, 0)
+        );
 
         // Socket filter on request listener rejects mismatched socket, accepts matching socket.
-        on_event(&lan, &Event::ChanRequest { peer, socket: "OtherSock".into() });
+        on_event(
+            &lan,
+            &Event::ChanRequest {
+                peer,
+                socket: "OtherSock".into(),
+            },
+        );
         assert_eq!(REQ_COUNT.load(Ordering::SeqCst), 0);
-        on_event(&lan, &Event::ChanRequest { peer, socket: "GameOnly".into() });
+        on_event(
+            &lan,
+            &Event::ChanRequest {
+                peer,
+                socket: "GameOnly".into(),
+            },
+        );
         assert_eq!(REQ_COUNT.load(Ordering::SeqCst), 1);
 
-        on_event(&lan, &Event::ChanOpen { peer, socket: "GameOnly".into() });
+        on_event(
+            &lan,
+            &Event::ChanOpen {
+                peer,
+                socket: "GameOnly".into(),
+            },
+        );
         assert_eq!(EST_COUNT.load(Ordering::SeqCst), 1);
 
         // CloseReason::ByLocal -> Reason 1, no interrupted event.
-        on_event(&lan, &Event::ChanClosed { peer, socket: "GameOnly".into(), reason: CloseReason::ByLocal });
-        assert_eq!((CLOSED_COUNT.load(Ordering::SeqCst), CLOSED_REASON.load(Ordering::SeqCst), INT_COUNT.load(Ordering::SeqCst)), (1, 1, 0));
+        on_event(
+            &lan,
+            &Event::ChanClosed {
+                peer,
+                socket: "GameOnly".into(),
+                reason: CloseReason::ByLocal,
+            },
+        );
+        assert_eq!(
+            (
+                CLOSED_COUNT.load(Ordering::SeqCst),
+                CLOSED_REASON.load(Ordering::SeqCst),
+                INT_COUNT.load(Ordering::SeqCst)
+            ),
+            (1, 1, 0)
+        );
 
         // CloseReason::ByPeer -> Reason 2, no interrupted event.
-        on_event(&lan, &Event::ChanClosed { peer, socket: "GameOnly".into(), reason: CloseReason::ByPeer });
-        assert_eq!((CLOSED_COUNT.load(Ordering::SeqCst), CLOSED_REASON.load(Ordering::SeqCst), INT_COUNT.load(Ordering::SeqCst)), (2, 2, 0));
+        on_event(
+            &lan,
+            &Event::ChanClosed {
+                peer,
+                socket: "GameOnly".into(),
+                reason: CloseReason::ByPeer,
+            },
+        );
+        assert_eq!(
+            (
+                CLOSED_COUNT.load(Ordering::SeqCst),
+                CLOSED_REASON.load(Ordering::SeqCst),
+                INT_COUNT.load(Ordering::SeqCst)
+            ),
+            (2, 2, 0)
+        );
 
         // CloseReason::Lost -> fires interrupted AND closed with Reason 3.
-        on_event(&lan, &Event::ChanClosed { peer, socket: "GameOnly".into(), reason: CloseReason::Lost });
-        assert_eq!((CLOSED_COUNT.load(Ordering::SeqCst), CLOSED_REASON.load(Ordering::SeqCst), INT_COUNT.load(Ordering::SeqCst)), (3, 3, 1));
+        on_event(
+            &lan,
+            &Event::ChanClosed {
+                peer,
+                socket: "GameOnly".into(),
+                reason: CloseReason::Lost,
+            },
+        );
+        assert_eq!(
+            (
+                CLOSED_COUNT.load(Ordering::SeqCst),
+                CLOSED_REASON.load(Ordering::SeqCst),
+                INT_COUNT.load(Ordering::SeqCst)
+            ),
+            (3, 3, 1)
+        );
 
         for id in [id_req, id_est, id_int, id_cls] {
             unsafe { remove_notify(0, id) };

@@ -93,14 +93,20 @@ pub enum Nat {
 impl Nat {
     /// From the mapped addresses two or more servers reported, and our socket's address.
     pub fn classify(local: Option<SocketAddr>, mapped: &[SocketAddr]) -> Nat {
-        let Some(first) = mapped.first() else { return Nat::Unknown };
+        let Some(first) = mapped.first() else {
+            return Nat::Unknown;
+        };
         if local.is_some_and(|l| l == *first) {
             return Nat::Open;
         }
         if mapped.len() < 2 {
             return Nat::Unknown;
         }
-        if mapped.iter().all(|m| m == first) { Nat::Friendly } else { Nat::Symmetric }
+        if mapped.iter().all(|m| m == first) {
+            Nat::Friendly
+        } else {
+            Nat::Symmetric
+        }
     }
 
     /// When STUN servers report different ports on the same IPv4 address with a small

@@ -34,12 +34,12 @@
 //! learned where in it the game keeps its resolution (`Kind::Learned`): only those values
 //! read as the pane's, and they go back as they were on a write.
 
+use peerparty_core::sync::traced::Mutex;
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::LazyLock;
-use peerparty_core::sync::traced::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use super::vfs::Intent;
@@ -48,10 +48,14 @@ use crate::log;
 /// Whether `path` is Unreal's saved settings file, `…\Saved\Config\<Platform>\GameUserSettings.ini`.
 pub fn is_settings_ini(path: &str) -> bool {
     let mut parts = path.rsplit(['\\', '/']).filter(|p| !p.is_empty());
-    let (Some(file), Some(_platform), Some(config), Some(saved)) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
+    let (Some(file), Some(_platform), Some(config), Some(saved)) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
         return false;
     };
-    file.eq_ignore_ascii_case("GameUserSettings.ini") && config.eq_ignore_ascii_case("Config") && saved.eq_ignore_ascii_case("Saved")
+    file.eq_ignore_ascii_case("GameUserSettings.ini")
+        && config.eq_ignore_ascii_case("Config")
+        && saved.eq_ignore_ascii_case("Saved")
 }
 
 /// Which kind of screen settings file a path is.
@@ -80,7 +84,8 @@ impl Kind {
 /// only when it is two numbers, so another game's file of that name reads as it is.
 pub fn is_options_txt(path: &str) -> bool {
     let mut parts = path.rsplit(['\\', '/']).filter(|p| !p.is_empty());
-    let (Some(file), Some(settings), Some(_game)) = (parts.next(), parts.next(), parts.next()) else {
+    let (Some(file), Some(settings), Some(_game)) = (parts.next(), parts.next(), parts.next())
+    else {
         return false;
     };
     file.eq_ignore_ascii_case("options.txt") && settings.eq_ignore_ascii_case("Settings")
@@ -123,11 +128,23 @@ fn screen_key(kind: Kind, k: &str) -> Option<Key> {
             None
         };
     }
-    if is(&["FullscreenMode", "LastConfirmedFullscreenMode", "PreferredFullscreenMode"]) {
+    if is(&[
+        "FullscreenMode",
+        "LastConfirmedFullscreenMode",
+        "PreferredFullscreenMode",
+    ]) {
         Some(Key::Mode)
-    } else if is(&["ResolutionSizeX", "LastUserConfirmedResolutionSizeX", "DesiredScreenWidth"]) {
+    } else if is(&[
+        "ResolutionSizeX",
+        "LastUserConfirmedResolutionSizeX",
+        "DesiredScreenWidth",
+    ]) {
         Some(Key::Width)
-    } else if is(&["ResolutionSizeY", "LastUserConfirmedResolutionSizeY", "DesiredScreenHeight"]) {
+    } else if is(&[
+        "ResolutionSizeY",
+        "LastUserConfirmedResolutionSizeY",
+        "DesiredScreenHeight",
+    ]) {
         Some(Key::Height)
     } else if is(&["WindowPosX", "WindowPosY"]) {
         Some(Key::Position)
@@ -207,7 +224,9 @@ pub(crate) fn restore(kind: Kind, written: &str, before: &str) -> String {
     let mut saved: HashMap<String, String> = HashMap::new();
     rewrite(before, |k, v| {
         if screen_key(kind, k).is_some() {
-            saved.entry(k.to_ascii_lowercase()).or_insert_with(|| v.to_owned());
+            saved
+                .entry(k.to_ascii_lowercase())
+                .or_insert_with(|| v.to_owned());
         }
         Edit::Keep
     });
@@ -235,18 +254,28 @@ fn decode(b: &[u8]) -> Option<(Enc, String)> {
         if rest.len() % 2 != 0 {
             return None;
         }
-        let w: Vec<u16> = rest.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        let w: Vec<u16> = rest
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
         return String::from_utf16(&w).ok().map(|s| (Enc::Utf16, s));
     }
     if let Some(rest) = b.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
-        return std::str::from_utf8(rest).ok().map(|s| (Enc::Utf8Bom, s.to_owned()));
+        return std::str::from_utf8(rest)
+            .ok()
+            .map(|s| (Enc::Utf8Bom, s.to_owned()));
     }
-    std::str::from_utf8(b).ok().map(|s| (Enc::Plain, s.to_owned()))
+    std::str::from_utf8(b)
+        .ok()
+        .map(|s| (Enc::Plain, s.to_owned()))
 }
 
 fn encode(enc: Enc, s: &str) -> Vec<u8> {
     match enc {
-        Enc::Utf16 => [0xFF, 0xFE].into_iter().chain(s.encode_utf16().flat_map(u16::to_le_bytes)).collect(),
+        Enc::Utf16 => [0xFF, 0xFE]
+            .into_iter()
+            .chain(s.encode_utf16().flat_map(u16::to_le_bytes))
+            .collect(),
         Enc::Utf8Bom => [0xEF, 0xBB, 0xBF].into_iter().chain(s.bytes()).collect(),
         Enc::Plain => s.as_bytes().to_vec(),
     }
@@ -271,7 +300,8 @@ struct Entry {
     dirty: Option<Instant>,
 }
 
-static FILES: LazyLock<Mutex<HashMap<String, Entry>>> = LazyLock::new(|| Mutex::new("saves.screen_ini.files", Default::default()));
+static FILES: LazyLock<Mutex<HashMap<String, Entry>>> =
+    LazyLock::new(|| Mutex::new("saves.screen_ini.files", Default::default()));
 static USED: AtomicBool = AtomicBool::new(false);
 static MERGING: AtomicBool = AtomicBool::new(false);
 /// Our file is handed out to the game first and opened by it after: a merge waits this
@@ -281,16 +311,25 @@ const ERROR_SHARING_VIOLATION: i32 = 32;
 
 /// `<data>\screen\<pid>`: this copy's files.
 fn dir() -> Option<PathBuf> {
-    Some(crate::util::local_store::peerparty_dir()?.join("screen").join(std::process::id().to_string()))
+    Some(
+        crate::util::local_store::peerparty_dir()?
+            .join("screen")
+            .join(std::process::id().to_string()),
+    )
 }
 
 /// Folders of copies that ended a day or more ago (one killed before it cleared its own).
 fn clear_old(dir: &Path) {
     let Some(parent) = dir.parent() else { return };
-    let Ok(list) = std::fs::read_dir(parent) else { return };
+    let Ok(list) = std::fs::read_dir(parent) else {
+        return;
+    };
     let day = Duration::from_secs(24 * 3600);
     for d in list.flatten() {
-        let old = d.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e > day));
+        let old = d
+            .metadata()
+            .and_then(|m| m.modified())
+            .is_ok_and(|t| t.elapsed().is_ok_and(|e| e > day));
         if old && d.path() != dir {
             let _ = std::fs::remove_dir_all(d.path());
         }
@@ -340,13 +379,28 @@ pub fn route(path: &str, intent: Intent) -> Option<String> {
         clear_old(&dir);
     }
     if let Err(e) = std::fs::create_dir_all(&dir) {
-        log!("window: {} couldn't be made ({e}): the game reads its {} as they are", dir.display(), kind.what());
+        log!(
+            "window: {} couldn't be made ({e}): the game reads its {} as they are",
+            dir.display(),
+            kind.what()
+        );
         return None;
     }
     let mut files = crate::sys::lock(&FILES);
     let n = files.len();
-    let name = Path::new(&full).file_name().map_or_else(|| "settings".to_owned(), |f| f.to_string_lossy().into_owned());
-    let e = files.entry(full.to_lowercase()).or_insert_with(|| Entry { real: PathBuf::from(&full), kind, rules: Vec::new(), name, n, reads: 0, dirty: None });
+    let name = Path::new(&full).file_name().map_or_else(
+        || "settings".to_owned(),
+        |f| f.to_string_lossy().into_owned(),
+    );
+    let e = files.entry(full.to_lowercase()).or_insert_with(|| Entry {
+        real: PathBuf::from(&full),
+        kind,
+        rules: Vec::new(),
+        name,
+        n,
+        reads: 0,
+        dirty: None,
+    });
     if kind == Kind::Learned {
         e.rules = rules;
     }
@@ -360,7 +414,11 @@ pub fn route(path: &str, intent: Intent) -> Option<String> {
         // for reading and writing at once (OPEN_ALWAYS) is read from too: it starts as the
         // pane's view of it, and its screen values go back on the merge as for any write.
         let viewed = matches!(e.kind, Kind::Options | Kind::Learned)
-            .then(|| std::fs::read(&e.real).ok().and_then(|b| view_of(e, &b, w, h)))
+            .then(|| {
+                std::fs::read(&e.real)
+                    .ok()
+                    .and_then(|b| view_of(e, &b, w, h))
+            })
             .flatten()
             .is_some_and(|(out, _)| std::fs::write(&ours, out).is_ok());
         if !viewed {
@@ -378,7 +436,10 @@ pub fn route(path: &str, intent: Intent) -> Option<String> {
     drop(files);
     if first {
         crate::log_throttled!(3, |n| {
-            log!("window: the game saves its {what} ({full}) to {}: they go to its own file once it's written, {kept} as they were there (call {n})", ours.display())
+            log!(
+                "window: the game saves its {what} ({full}) to {}: they go to its own file once it's written, {kept} as they were there (call {n})",
+                ours.display()
+            )
         });
     }
     start_merger();
@@ -412,26 +473,42 @@ fn view(e: &mut Entry, dir: &Path, w: u32, h: u32) -> Option<String> {
         Ok(b) => b,
         Err(err) => {
             crate::log_throttled!(1, |_| {
-                log!("window: the game's {} ({}) aren't there yet ({err}): it starts from its defaults", e.kind.what(), e.real.display())
+                log!(
+                    "window: the game's {} ({}) aren't there yet ({err}): it starts from its defaults",
+                    e.kind.what(),
+                    e.real.display()
+                )
             });
             return None;
         }
     };
     let Some((out, changed)) = view_of(e, &bytes, w, h) else {
-        log!("window: the game's {} ({}) aren't text PeerParty reads: the game reads them as they are", e.kind.what(), e.real.display());
+        log!(
+            "window: the game's {} ({}) aren't text PeerParty reads: the game reads them as they are",
+            e.kind.what(),
+            e.real.display()
+        );
         return None;
     };
     e.reads += 1;
     let path = dir.join(format!("{}-read{}-{}", e.n, e.reads, e.name));
     if let Err(err) = std::fs::write(&path, out) {
-        log!("window: {} couldn't be written ({err}): the game reads its {} as they are", path.display(), e.kind.what());
+        log!(
+            "window: {} couldn't be written ({err}): the game reads its {} as they are",
+            path.display(),
+            e.kind.what()
+        );
         return None;
     }
     if e.reads > 1 {
         let _ = std::fs::remove_file(dir.join(format!("{}-read{}-{}", e.n, e.reads - 1, e.name)));
     }
     crate::log_throttled!(3, |n| {
-        let what = if changed.is_empty() { "already the pane's".to_owned() } else { changed.join(", ") };
+        let what = if changed.is_empty() {
+            "already the pane's".to_owned()
+        } else {
+            changed.join(", ")
+        };
         match e.kind {
             Kind::Unreal => log!(
                 "window: the game reads its Unreal settings ({}) with a fullscreen window at its pane's {w}x{h} ({what}): in exclusive fullscreen Unreal keeps its size when the pane is resized, in a fullscreen window it follows (call {n})",
@@ -462,7 +539,10 @@ fn merge(e: &mut Entry, dir: &Path, force: bool) -> bool {
     // Opened with no sharing: that fails while the game still has it open.
     let opened = {
         use std::os::windows::fs::OpenOptionsExt;
-        std::fs::OpenOptions::new().read(true).share_mode(0).open(&ours)
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&ours)
     };
     let mut bytes = Vec::new();
     match opened {
@@ -483,16 +563,28 @@ fn merge(e: &mut Entry, dir: &Path, force: bool) -> bool {
             return "nothing written: its own file left as it was".to_owned();
         }
         let before = std::fs::read(&e.real).unwrap_or_default();
-        let Some(merged) = restored(e, &bytes, &before) else { return "not text PeerParty reads: its own file left as it was".to_owned() };
+        let Some(merged) = restored(e, &bytes, &before) else {
+            return "not text PeerParty reads: its own file left as it was".to_owned();
+        };
         match super::write_whole(&e.real, &merged) {
-            Ok(()) if e.kind == Kind::Options => "in its own file, with its resolution and window place as they were".to_owned(),
-            Ok(()) if e.kind == Kind::Learned => "in its own file, with its resolution as it was".to_owned(),
-            Ok(()) => "in its own file, with its window mode and resolution as they were".to_owned(),
+            Ok(()) if e.kind == Kind::Options => {
+                "in its own file, with its resolution and window place as they were".to_owned()
+            }
+            Ok(()) if e.kind == Kind::Learned => {
+                "in its own file, with its resolution as it was".to_owned()
+            }
+            Ok(()) => {
+                "in its own file, with its window mode and resolution as they were".to_owned()
+            }
             Err(err) => format!("its own file couldn't be written ({err})"),
         }
     })();
     let _ = std::fs::remove_file(&ours);
-    log!("window: the game's saved {} ({}): {done}", e.kind.what(), e.real.display());
+    log!(
+        "window: the game's saved {} ({}): {done}",
+        e.kind.what(),
+        e.real.display()
+    );
     true
 }
 
@@ -514,21 +606,23 @@ fn start_merger() {
     if MERGING.swap(true, Ordering::AcqRel) {
         return;
     }
-    let spawned = std::thread::Builder::new().name("peerparty-unreal-ini".into()).spawn(|| {
-        super::BUSY.with(|b| b.set(true));
-        loop {
-            std::thread::sleep(Duration::from_millis(250));
-            if merge_all(false) {
-                continue;
+    let spawned = std::thread::Builder::new()
+        .name("peerparty-unreal-ini".into())
+        .spawn(|| {
+            super::BUSY.with(|b| b.set(true));
+            loop {
+                std::thread::sleep(Duration::from_millis(250));
+                if merge_all(false) {
+                    continue;
+                }
+                MERGING.store(false, Ordering::Release);
+                // One written between the look and the flag going down.
+                let waiting = crate::sys::lock(&FILES).values().any(|e| e.dirty.is_some());
+                if !waiting || MERGING.swap(true, Ordering::AcqRel) {
+                    break;
+                }
             }
-            MERGING.store(false, Ordering::Release);
-            // One written between the look and the flag going down.
-            let waiting = crate::sys::lock(&FILES).values().any(|e| e.dirty.is_some());
-            if !waiting || MERGING.swap(true, Ordering::AcqRel) {
-                break;
-            }
-        }
-    });
+        });
     if spawned.is_err() {
         MERGING.store(false, Ordering::Release);
     }
@@ -541,7 +635,10 @@ pub fn on_exit() {
     }
     let was = super::BUSY.with(|b| b.replace(true));
     if merge_all(true) {
-        log!("window: the game exits with its last screen settings still open: they're left in {}", dir().map(|d| d.display().to_string()).unwrap_or_default());
+        log!(
+            "window: the game exits with its last screen settings still open: they're left in {}",
+            dir().map(|d| d.display().to_string()).unwrap_or_default()
+        );
     } else if let Some(d) = dir() {
         let _ = std::fs::remove_dir_all(d);
     }
@@ -556,23 +653,45 @@ mod tests {
 
     #[test]
     fn finds_unreal_settings_files_only() {
-        assert!(is_settings_ini(r"C:\Users\p\AppData\Local\Lantern\Saved\Config\WindowsNoEditor\GameUserSettings.ini"));
-        assert!(is_settings_ini(r"\\?\C:\x\Saved\Config\Windows\gameusersettings.INI"));
-        assert!(is_settings_ini("C:/x/Saved/Config/Windows/GameUserSettings.ini"));
-        assert!(!is_settings_ini(r"C:\x\Saved\Config\WindowsNoEditor\Engine.ini"));
+        assert!(is_settings_ini(
+            r"C:\Users\p\AppData\Local\Lantern\Saved\Config\WindowsNoEditor\GameUserSettings.ini"
+        ));
+        assert!(is_settings_ini(
+            r"\\?\C:\x\Saved\Config\Windows\gameusersettings.INI"
+        ));
+        assert!(is_settings_ini(
+            "C:/x/Saved/Config/Windows/GameUserSettings.ini"
+        ));
+        assert!(!is_settings_ini(
+            r"C:\x\Saved\Config\WindowsNoEditor\Engine.ini"
+        ));
         assert!(!is_settings_ini(r"C:\x\Config\GameUserSettings.ini"));
-        assert!(!is_settings_ini(r"C:\x\Lantern\Config\DefaultGameUserSettings.ini"));
+        assert!(!is_settings_ini(
+            r"C:\x\Lantern\Config\DefaultGameUserSettings.ini"
+        ));
         assert!(!is_settings_ini("GameUserSettings.ini"));
     }
 
     #[test]
     fn pane_reads_a_fullscreen_window_of_its_size() {
         let (view, changed) = pane_view(Kind::Unreal, SAVED, 1147, 1440);
-        assert!(view.contains("ResolutionSizeX=1147\r\n") && view.contains("LastUserConfirmedResolutionSizeX=1147\r\n"), "{view}");
+        assert!(
+            view.contains("ResolutionSizeX=1147\r\n")
+                && view.contains("LastUserConfirmedResolutionSizeX=1147\r\n"),
+            "{view}"
+        );
         assert!(view.contains("ResolutionSizeY=1440\r\n"));
-        assert!(view.contains("\r\nFullscreenMode=1\r\n") && view.contains("LastConfirmedFullscreenMode=1") && view.contains("PreferredFullscreenMode=1"));
+        assert!(
+            view.contains("\r\nFullscreenMode=1\r\n")
+                && view.contains("LastConfirmedFullscreenMode=1")
+                && view.contains("PreferredFullscreenMode=1")
+        );
         // Everything else as it was, line endings too.
-        assert!(view.contains("WindowPosX=-1\r\n") && view.contains("sg.ShadowQuality=3\r\n") && view.contains("Version=5\r\n\r\n[Scal"));
+        assert!(
+            view.contains("WindowPosX=-1\r\n")
+                && view.contains("sg.ShadowQuality=3\r\n")
+                && view.contains("Version=5\r\n\r\n[Scal")
+        );
         assert_eq!(view.len(), SAVED.len());
         // Two widths and three modes; the height is the pane's already.
         assert_eq!(changed.len(), 5, "{changed:?}");
@@ -587,11 +706,20 @@ mod tests {
     fn saved_settings_keep_the_single_window_screen() {
         let (view, _) = pane_view(Kind::Unreal, SAVED, 1147, 1440);
         // The game saves what it has, a graphics setting changed and the pane's place.
-        let written = view.replace("sg.ShadowQuality=3", "sg.ShadowQuality=1").replace("WindowPosX=-1", "WindowPosX=1720");
+        let written = view
+            .replace("sg.ShadowQuality=3", "sg.ShadowQuality=1")
+            .replace("WindowPosX=-1", "WindowPosX=1720");
         let merged = restore(Kind::Unreal, &written, SAVED);
-        assert_eq!(merged, SAVED.replace("sg.ShadowQuality=3", "sg.ShadowQuality=1"));
+        assert_eq!(
+            merged,
+            SAVED.replace("sg.ShadowQuality=3", "sg.ShadowQuality=1")
+        );
         // A value the real file never had isn't added: the engine's default stays.
-        let fresh = restore(Kind::Unreal, "[S]\nFullscreenMode=1\nResolutionSizeX=1147\nbUseVSync=False\n", "");
+        let fresh = restore(
+            Kind::Unreal,
+            "[S]\nFullscreenMode=1\nResolutionSizeX=1147\nbUseVSync=False\n",
+            "",
+        );
         assert_eq!(fresh, "[S]\nbUseVSync=False\n");
     }
 
@@ -599,25 +727,44 @@ mod tests {
 
     #[test]
     fn finds_options_txt_settings_files_only() {
-        assert!(is_options_txt(r"C:\Users\p\Cloud\Documents\My Games\Some Game\Settings\options.txt"));
+        assert!(is_options_txt(
+            r"C:\Users\p\Cloud\Documents\My Games\Some Game\Settings\options.txt"
+        ));
         assert!(is_options_txt(r"\\?\C:\x\Some Game\settings\Options.TXT"));
-        assert!(is_options_txt("C:/x/Other Game - Expansion/Settings/options.txt"));
+        assert!(is_options_txt(
+            "C:/x/Other Game - Expansion/Settings/options.txt"
+        ));
         assert!(!is_options_txt(r"C:\x\Some Game\options.txt"));
         assert!(!is_options_txt(r"C:\x\Some Game\Settings\keybindings.txt"));
         assert!(!is_options_txt(r"Settings\options.txt"));
-        assert_eq!(settings_kind(r"C:\x\Some Game\Settings\options.txt"), Some(Kind::Options));
-        assert_eq!(settings_kind(r"C:\x\Saved\Config\Windows\GameUserSettings.ini"), Some(Kind::Unreal));
+        assert_eq!(
+            settings_kind(r"C:\x\Some Game\Settings\options.txt"),
+            Some(Kind::Options)
+        );
+        assert_eq!(
+            settings_kind(r"C:\x\Saved\Config\Windows\GameUserSettings.ini"),
+            Some(Kind::Unreal)
+        );
         assert_eq!(settings_kind(r"C:\x\Saved\Config\Windows\Engine.ini"), None);
         // Our own copies of a file aren't taken for the game's.
-        assert_eq!(settings_kind(r"C:\Users\p\AppData\Local\peerparty\screen\123\0-read1-options.txt"), None);
+        assert_eq!(
+            settings_kind(r"C:\Users\p\AppData\Local\peerparty\screen\123\0-read1-options.txt"),
+            None
+        );
     }
 
     #[test]
     fn options_txt_reads_the_pane_resolution_and_keeps_the_mode() {
         let (view, changed) = pane_view(Kind::Options, OPTIONS, 1720, 1440);
-        assert!(view.contains("resolution                = 1720 1440\r\n"), "{view}");
+        assert!(
+            view.contains("resolution                = 1720 1440\r\n"),
+            "{view}"
+        );
         // The window mode (borderless here), refresh rate and window place stay.
-        assert!(view.contains("screenMode                = 2\r\n") && view.contains("refreshRate               = 100 1\r\n"));
+        assert!(
+            view.contains("screenMode                = 2\r\n")
+                && view.contains("refreshRate               = 100 1\r\n")
+        );
         assert!(view.contains("windowPosition            = 0 0\r\n"));
         assert_eq!(changed, vec!["resolution 1024 768->1720 1440".to_owned()]);
         let (again, none) = pane_view(Kind::Options, &view, 1720, 1440);
@@ -628,7 +775,10 @@ mod tests {
         assert_eq!(pane_view(Kind::Options, odd, 1720, 1440).0, odd);
         // Unreal's keys mean nothing in an options.txt, and the other way round.
         let unreal_like = "ResolutionSizeX=2560\nFullscreenMode=0\n";
-        assert_eq!(pane_view(Kind::Options, unreal_like, 1720, 1440).0, unreal_like);
+        assert_eq!(
+            pane_view(Kind::Options, unreal_like, 1720, 1440).0,
+            unreal_like
+        );
         assert_eq!(pane_view(Kind::Unreal, OPTIONS, 1720, 1440).0, OPTIONS);
     }
 
@@ -636,11 +786,38 @@ mod tests {
     fn options_txt_saves_keep_the_single_window_resolution() {
         let (view, _) = pane_view(Kind::Options, OPTIONS, 1720, 1440);
         // The game saves a new window mode, the pane's place and a gameplay setting.
-        let written = view.replace("screenMode                = 2", "screenMode                = 0").replace("windowPosition            = 0 0", "windowPosition            = 1720 0").replace("displayDamage             = true", "displayDamage             = false");
+        let written = view
+            .replace(
+                "screenMode                = 2",
+                "screenMode                = 0",
+            )
+            .replace(
+                "windowPosition            = 0 0",
+                "windowPosition            = 1720 0",
+            )
+            .replace(
+                "displayDamage             = true",
+                "displayDamage             = false",
+            );
         let merged = restore(Kind::Options, &written, OPTIONS);
-        assert_eq!(merged, OPTIONS.replace("screenMode                = 2", "screenMode                = 0").replace("displayDamage             = true", "displayDamage             = false"));
+        assert_eq!(
+            merged,
+            OPTIONS
+                .replace(
+                    "screenMode                = 2",
+                    "screenMode                = 0"
+                )
+                .replace(
+                    "displayDamage             = true",
+                    "displayDamage             = false"
+                )
+        );
         // No real file yet (a later player's first run): what it wrote is kept.
-        let fresh = restore(Kind::Options, "resolution = 1720 1440\nscreenMode = 0\n", "");
+        let fresh = restore(
+            Kind::Options,
+            "resolution = 1720 1440\nscreenMode = 0\n",
+            "",
+        );
         assert_eq!(fresh, "resolution = 1720 1440\nscreenMode = 0\n");
     }
 

@@ -31,7 +31,12 @@ pub struct GameBar {
 
 impl GameBar {
     pub fn new() -> GameBar {
-        GameBar { open: false, checked: None, names: HashMap::new(), names_at: Instant::now() }
+        GameBar {
+            open: false,
+            checked: None,
+            names: HashMap::new(),
+            names_at: Instant::now(),
+        }
     }
 
     /// Whether Game Bar covers `area` (the game's client area on screen), looked at
@@ -46,7 +51,17 @@ impl GameBar {
             self.names.clear();
             self.names_at = now;
         }
-        self.open = area.is_some_and(|r| covered(RECT { left: r.left, top: r.top, right: r.right, bottom: r.bottom }, &mut self.names));
+        self.open = area.is_some_and(|r| {
+            covered(
+                RECT {
+                    left: r.left,
+                    top: r.top,
+                    right: r.right,
+                    bottom: r.bottom,
+                },
+                &mut self.names,
+            )
+        });
         self.open
     }
 }
@@ -69,7 +84,11 @@ fn covered(r: RECT, names: &mut HashMap<u32, bool>) -> bool {
                 GetWindowThreadProcessId(hwnd, &mut pid);
             }
         }
-        if pid != 0 && *names.entry(pid).or_insert_with(|| image_name(pid).is_some_and(|n| is_gamebar_exe(&n))) {
+        if pid != 0
+            && *names
+                .entry(pid)
+                .or_insert_with(|| image_name(pid).is_some_and(|n| is_gamebar_exe(&n)))
+        {
             hits += 1;
         }
         // Two misses: it can't reach 4.
@@ -104,7 +123,12 @@ mod tests {
 
     #[test]
     fn points_fall_inside_the_game() {
-        let r = RECT { left: 100, top: 50, right: 1100, bottom: 850 };
+        let r = RECT {
+            left: 100,
+            top: 50,
+            right: 1100,
+            bottom: 850,
+        };
         let p = points(r);
         assert_eq!(p[0], (600, 450));
         for (x, y) in p {

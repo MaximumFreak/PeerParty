@@ -17,8 +17,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::abi::result::*;
-use crate::util::crypto::md5_hex;
 use super::{call, hand_out, ids, lan, later, owned_str, release, trace};
+use crate::util::crypto::md5_hex;
 
 const CANCELED: i32 = 17;
 const REQUEST_IN_PROGRESS: i32 = 39;
@@ -43,23 +43,34 @@ pub fn resolve(name: &str) -> Option<usize> {
         "EOS_TitleStorage_CopyFileMetadataAtIndex" => title_copy_at as *const () as usize,
         "EOS_PlayerDataStorage_CopyFileMetadataAtIndex" => player_copy_at as *const () as usize,
         "EOS_TitleStorage_CopyFileMetadataByFilename" => title_copy_by_name as *const () as usize,
-        "EOS_PlayerDataStorage_CopyFileMetadataByFilename" => player_copy_by_name as *const () as usize,
-        "EOS_TitleStorage_FileMetadata_Release" | "EOS_PlayerDataStorage_FileMetadata_Release" => free as *const () as usize,
+        "EOS_PlayerDataStorage_CopyFileMetadataByFilename" => {
+            player_copy_by_name as *const () as usize
+        }
+        "EOS_TitleStorage_FileMetadata_Release" | "EOS_PlayerDataStorage_FileMetadata_Release" => {
+            free as *const () as usize
+        }
         "EOS_TitleStorage_ReadFile" => title_read as *const () as usize,
         "EOS_PlayerDataStorage_ReadFile" => player_read as *const () as usize,
         "EOS_PlayerDataStorage_WriteFile" => player_write as *const () as usize,
         "EOS_PlayerDataStorage_DeleteFile" => player_delete as *const () as usize,
         "EOS_PlayerDataStorage_DuplicateFile" => player_duplicate as *const () as usize,
-        "EOS_TitleStorage_DeleteCache" | "EOS_PlayerDataStorage_DeleteCache" => delete_cache as *const () as usize,
+        "EOS_TitleStorage_DeleteCache" | "EOS_PlayerDataStorage_DeleteCache" => {
+            delete_cache as *const () as usize
+        }
         "EOS_TitleStorageFileTransferRequest_GetFileRequestState"
-        | "EOS_PlayerDataStorageFileTransferRequest_GetFileRequestState" => request_state as *const () as usize,
-        "EOS_TitleStorageFileTransferRequest_GetFilename" | "EOS_PlayerDataStorageFileTransferRequest_GetFilename" => {
+        | "EOS_PlayerDataStorageFileTransferRequest_GetFileRequestState" => {
+            request_state as *const () as usize
+        }
+        "EOS_TitleStorageFileTransferRequest_GetFilename"
+        | "EOS_PlayerDataStorageFileTransferRequest_GetFilename" => {
             request_filename as *const () as usize
         }
-        "EOS_TitleStorageFileTransferRequest_CancelRequest" | "EOS_PlayerDataStorageFileTransferRequest_CancelRequest" => {
+        "EOS_TitleStorageFileTransferRequest_CancelRequest"
+        | "EOS_PlayerDataStorageFileTransferRequest_CancelRequest" => {
             request_cancel as *const () as usize
         }
-        "EOS_TitleStorageFileTransferRequest_Release" | "EOS_PlayerDataStorageFileTransferRequest_Release" => {
+        "EOS_TitleStorageFileTransferRequest_Release"
+        | "EOS_PlayerDataStorageFileTransferRequest_Release" => {
             request_release as *const () as usize
         }
         _ => return None,
@@ -75,7 +86,11 @@ enum Store {
 
 fn dir(store: Store) -> Option<PathBuf> {
     let product = super::product_id();
-    let product = if product.is_empty() { "unknown".to_string() } else { product };
+    let product = if product.is_empty() {
+        "unknown".to_string()
+    } else {
+        product
+    };
     let root = crate::util::local_store::sdk_dir("eos-storage")?.join(local_store_name(&product)?);
     Some(match store {
         Store::Title => root.join("title"),
@@ -99,7 +114,9 @@ fn path(store: Store, name: &str) -> Option<PathBuf> {
 
 /// The store's files, sorted by name.
 fn files(store: Store) -> Vec<String> {
-    let Some(d) = dir(store) else { return Vec::new() };
+    let Some(d) = dir(store) else {
+        return Vec::new();
+    };
     let mut v: Vec<String> = std::fs::read_dir(d)
         .into_iter()
         .flatten()
@@ -237,10 +254,21 @@ fn complete(cb: usize, info: Done) {
 // ---- queries and metadata ----
 
 fn query_file(store: Store, o: *const NameOptions, cd: usize, cb: usize) {
-    let name = if o.is_null() { String::new() } else { unsafe { text((*o).filename) } };
+    let name = if o.is_null() {
+        String::new()
+    } else {
+        unsafe { text((*o).filename) }
+    };
     let found = path(store, &name).is_some_and(|p| p.is_file());
     trace("EOS_*Storage_QueryFile", || format!("{name} found={found}"));
-    complete(cb, Done { result: if found { SUCCESS } else { NOT_FOUND }, client_data: cd, local: me_id() });
+    complete(
+        cb,
+        Done {
+            result: if found { SUCCESS } else { NOT_FOUND },
+            client_data: cd,
+            local: me_id(),
+        },
+    );
 }
 
 crate::sys::ffi::ffi_fn! {
@@ -258,7 +286,12 @@ crate::sys::ffi::ffi_fn! {
 fn query_list(store: Store, cd: usize, cb: usize) {
     let count = files(store).len() as u32;
     later(move || {
-        let info = ListDone { result: SUCCESS, client_data: cd, local: me_id(), count };
+        let info = ListDone {
+            result: SUCCESS,
+            client_data: cd,
+            local: me_id(),
+            count,
+        };
         unsafe { call(cb, &info) };
     });
 }
@@ -301,14 +334,33 @@ fn metadata(store: Store, name: &str) -> Option<usize> {
     let filename = owned_str(&mut keep, name);
     let size = data.len() as u32;
     Some(match store {
-        Store::Title => hand_out(TitleMetadata { api: 2, size, md5, filename, unencrypted: size }, keep),
+        Store::Title => hand_out(
+            TitleMetadata {
+                api: 2,
+                size,
+                md5,
+                filename,
+                unencrypted: size,
+            },
+            keep,
+        ),
         Store::Player => {
             let modified = std::fs::metadata(&p)
                 .and_then(|m| m.modified())
                 .ok()
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .map_or(-1, |d| d.as_secs() as i64);
-            hand_out(PlayerMetadata { api: 3, size, md5, filename, last_modified: modified, unencrypted: size }, keep)
+            hand_out(
+                PlayerMetadata {
+                    api: 3,
+                    size,
+                    md5,
+                    filename,
+                    last_modified: modified,
+                    unencrypted: size,
+                },
+                keep,
+            )
         }
     })
 }
@@ -318,7 +370,9 @@ fn copy_at(store: Store, o: *const IndexOptions, out: *mut usize) -> i32 {
         return INVALID_PARAMETERS;
     }
     unsafe { *out = 0 };
-    let Some(name) = files(store).into_iter().nth(unsafe { (*o).index } as usize) else { return NOT_FOUND };
+    let Some(name) = files(store).into_iter().nth(unsafe { (*o).index } as usize) else {
+        return NOT_FOUND;
+    };
     match metadata(store, &name) {
         Some(m) => {
             unsafe { *out = m };
@@ -386,10 +440,15 @@ crate::sys::ffi::ffi_fn! {
 /// transfer is still running (the SDK allows it), and may hand back one it never got.
 /// The transfer keeps its own share of the request, and a handle not in here is no
 /// request at all.
-static REQUESTS: peerparty_core::sync::Mutex<Vec<std::sync::Arc<Request>>> = peerparty_core::sync::Mutex::new(Vec::new());
+static REQUESTS: peerparty_core::sync::Mutex<Vec<std::sync::Arc<Request>>> =
+    peerparty_core::sync::Mutex::new(Vec::new());
 
 fn new_request(filename: &str) -> std::sync::Arc<Request> {
-    let r = std::sync::Arc::new(Request { filename: filename.to_string(), done: AtomicBool::new(false), canceled: AtomicBool::new(false) });
+    let r = std::sync::Arc::new(Request {
+        filename: filename.to_string(),
+        done: AtomicBool::new(false),
+        canceled: AtomicBool::new(false),
+    });
     crate::sys::lock(&REQUESTS).push(r.clone());
     r
 }
@@ -399,7 +458,10 @@ fn handle_of(r: &std::sync::Arc<Request>) -> usize {
 }
 
 fn request(h: usize) -> Option<std::sync::Arc<Request>> {
-    crate::sys::lock(&REQUESTS).iter().find(|r| handle_of(r) == h).cloned()
+    crate::sys::lock(&REQUESTS)
+        .iter()
+        .find(|r| handle_of(r) == h)
+        .cloned()
 }
 
 fn read(store: Store, o: *const TransferOptions, cd: usize, cb: usize) -> usize {
@@ -408,13 +470,28 @@ fn read(store: Store, o: *const TransferOptions, cd: usize, cb: usize) -> usize 
     }
     let o = unsafe { &*o };
     let name = unsafe { text(o.filename) };
-    let (chunk, data_cb, progress_cb) = (if o.chunk == 0 { 4096 } else { o.chunk } as usize, o.data_callback, o.progress_callback);
+    let (chunk, data_cb, progress_cb) = (
+        if o.chunk == 0 { 4096 } else { o.chunk } as usize,
+        o.data_callback,
+        o.progress_callback,
+    );
     let req = new_request(&name);
     let handle = handle_of(&req);
     let data = path(store, &name).and_then(|p| std::fs::read(p).ok());
-    trace(if store == Store::Title { "EOS_TitleStorage_ReadFile" } else { "EOS_PlayerDataStorage_ReadFile" }, || {
-        format!("{name}: {}", data.as_ref().map_or("not found".to_string(), |d| format!("{} bytes", d.len())))
-    });
+    trace(
+        if store == Store::Title {
+            "EOS_TitleStorage_ReadFile"
+        } else {
+            "EOS_PlayerDataStorage_ReadFile"
+        },
+        || {
+            format!(
+                "{name}: {}",
+                data.as_ref()
+                    .map_or("not found".to_string(), |d| format!("{} bytes", d.len()))
+            )
+        },
+    );
     later(move || {
         let c_name = std::ffi::CString::new(name.replace('\0', "")).unwrap_or_default();
         let local = me_id();
@@ -443,15 +520,26 @@ fn read(store: Store, o: *const TransferOptions, cd: usize, cb: usize) -> usize 
                     let answer = if data_cb == 0 {
                         READ_CONTINUE
                     } else {
-                        let f: unsafe extern "system" fn(*const ReadData) -> i32 = unsafe { std::mem::transmute(data_cb) };
+                        let f: unsafe extern "system" fn(*const ReadData) -> i32 =
+                            unsafe { std::mem::transmute(data_cb) };
                         unsafe { f(&info) }
                     };
                     if progress_cb != 0 {
-                        let p = Progress { client_data: cd, local, filename: c_name.as_ptr(), transferred: end as u32, total };
+                        let p = Progress {
+                            client_data: cd,
+                            local,
+                            filename: c_name.as_ptr(),
+                            transferred: end as u32,
+                            total,
+                        };
                         unsafe { call(progress_cb, &p) };
                     }
                     if answer != READ_CONTINUE {
-                        result = if answer == READ_CANCEL { CANCELED } else { FAILED };
+                        result = if answer == READ_CANCEL {
+                            CANCELED
+                        } else {
+                            FAILED
+                        };
                         break;
                     }
                     at = end;
@@ -463,7 +551,12 @@ fn read(store: Store, o: *const TransferOptions, cd: usize, cb: usize) -> usize 
             }
         };
         req.done.store(true, Ordering::Relaxed);
-        let info = FileDone { result, client_data: cd, local, filename: c_name.as_ptr() };
+        let info = FileDone {
+            result,
+            client_data: cd,
+            local,
+            filename: c_name.as_ptr(),
+        };
         unsafe { call(cb, &info) };
     });
     handle
@@ -612,7 +705,6 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     /// A handle is looked up, never read as an address: one the game released (the SDK
@@ -632,7 +724,10 @@ mod tests {
             assert_eq!(request_state(h), INVALID_PARAMETERS);
             assert_eq!(request_cancel(h), INVALID_PARAMETERS);
             let mut len = 0i32;
-            assert_eq!(request_filename(h, 0, std::ptr::null_mut(), &mut len), INVALID_PARAMETERS);
+            assert_eq!(
+                request_filename(h, 0, std::ptr::null_mut(), &mut len),
+                INVALID_PARAMETERS
+            );
         }
         // What the running transfer holds outlives the handle.
         req.done.store(true, Ordering::Relaxed);
@@ -658,15 +753,30 @@ mod tests {
         unsafe {
             assert_eq!(request_state(h), REQUEST_IN_PROGRESS);
             // Too small buffer -> LIMIT_EXCEEDED and reports required size (12).
-            assert_eq!(request_filename(h, 4, buf.as_mut_ptr(), &mut out_len), LIMIT_EXCEEDED);
+            assert_eq!(
+                request_filename(h, 4, buf.as_mut_ptr(), &mut out_len),
+                LIMIT_EXCEEDED
+            );
             assert_eq!(out_len, 12);
             // Null buffer -> LIMIT_EXCEEDED.
-            assert_eq!(request_filename(h, 32, std::ptr::null_mut(), &mut out_len), LIMIT_EXCEEDED);
+            assert_eq!(
+                request_filename(h, 32, std::ptr::null_mut(), &mut out_len),
+                LIMIT_EXCEEDED
+            );
             // Exact fit -> SUCCESS + NUL-terminated string.
-            assert_eq!(request_filename(h, 12, buf.as_mut_ptr(), &mut out_len), SUCCESS);
-            assert_eq!(std::ffi::CStr::from_ptr(buf.as_ptr()).to_str().unwrap(), "slot_01.sav");
+            assert_eq!(
+                request_filename(h, 12, buf.as_mut_ptr(), &mut out_len),
+                SUCCESS
+            );
+            assert_eq!(
+                std::ffi::CStr::from_ptr(buf.as_ptr()).to_str().unwrap(),
+                "slot_01.sav"
+            );
             // Null out_len is still tolerated safely.
-            assert_eq!(request_filename(h, 12, buf.as_mut_ptr(), std::ptr::null_mut()), SUCCESS);
+            assert_eq!(
+                request_filename(h, 12, buf.as_mut_ptr(), std::ptr::null_mut()),
+                SUCCESS
+            );
 
             assert_eq!(request_cancel(h), SUCCESS);
             assert_eq!(request_state(h), CANCELED);
@@ -695,11 +805,26 @@ mod tests {
         assert_eq!(safe_name("sub\\file").as_deref(), Some("sub_file"));
 
         let mut out = 0usize;
-        assert_eq!(unsafe { player_count(0, 0, std::ptr::null_mut()) }, INVALID_PARAMETERS);
-        assert_eq!(unsafe { title_copy_at(0, std::ptr::null(), &mut out) }, INVALID_PARAMETERS);
-        assert_eq!(unsafe { player_copy_at(0, std::ptr::null(), &mut out) }, INVALID_PARAMETERS);
-        assert_eq!(unsafe { title_copy_by_name(0, std::ptr::null(), &mut out) }, INVALID_PARAMETERS);
-        assert_eq!(unsafe { player_copy_by_name(0, std::ptr::null(), &mut out) }, INVALID_PARAMETERS);
+        assert_eq!(
+            unsafe { player_count(0, 0, std::ptr::null_mut()) },
+            INVALID_PARAMETERS
+        );
+        assert_eq!(
+            unsafe { title_copy_at(0, std::ptr::null(), &mut out) },
+            INVALID_PARAMETERS
+        );
+        assert_eq!(
+            unsafe { player_copy_at(0, std::ptr::null(), &mut out) },
+            INVALID_PARAMETERS
+        );
+        assert_eq!(
+            unsafe { title_copy_by_name(0, std::ptr::null(), &mut out) },
+            INVALID_PARAMETERS
+        );
+        assert_eq!(
+            unsafe { player_copy_by_name(0, std::ptr::null(), &mut out) },
+            INVALID_PARAMETERS
+        );
         assert_eq!(unsafe { title_read(0, std::ptr::null(), 0, 0) }, 0);
         assert_eq!(unsafe { player_read(0, std::ptr::null(), 0, 0) }, 0);
         assert_eq!(unsafe { player_write(0, std::ptr::null(), 0, 0) }, 0);
@@ -708,9 +833,11 @@ mod tests {
         unsafe extern "system" fn on_del(info: *const Done) {
             DEL_RES.store(unsafe { (*info).result }, Ordering::SeqCst);
         }
-        assert_eq!(unsafe { delete_cache(0, 0, 0x33, on_del as *const () as usize) }, SUCCESS);
+        assert_eq!(
+            unsafe { delete_cache(0, 0, 0x33, on_del as *const () as usize) },
+            SUCCESS
+        );
         super::super::run_later();
         assert_eq!(DEL_RES.load(Ordering::SeqCst), SUCCESS);
     }
-
 }

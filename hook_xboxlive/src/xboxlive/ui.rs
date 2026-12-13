@@ -21,21 +21,22 @@
 //! XNetworking objects are listed below; every hooked slot is checked to point inside
 //! xgameruntime.dll before it is hooked.
 
+use peerparty_core::sync::traced::Mutex;
 use std::collections::HashSet;
 use std::sync::OnceLock;
-use peerparty_core::sync::traced::Mutex;
 
 use retour::GenericDetour;
 
 use crate::log;
-use crate::sys::win::module_of;
 use crate::sys::pe::Export;
+use crate::sys::win::module_of;
 
 type QueryApi = unsafe extern "system" fn(*const [u8; 16], *const [u8; 16], *mut usize) -> i32;
 /// `XGameUiShowMultiplayerActivityGameInviteAsync(this, async, user)`.
 type ActivityInvite = unsafe extern "system" fn(usize, usize, usize) -> i32;
 /// `XGameUiShowSendGameInviteAsync(this, async, user, config, template, session, text, context)`.
-type SendInvite = unsafe extern "system" fn(usize, usize, usize, usize, usize, usize, usize, usize) -> i32;
+type SendInvite =
+    unsafe extern "system" fn(usize, usize, usize, usize, usize, usize, usize, usize) -> i32;
 /// The matching `...Result(this, async)`.
 type InviteResult = unsafe extern "system" fn(usize, usize) -> i32;
 type AsyncWork = unsafe extern "system" fn(usize) -> i32;
@@ -44,22 +45,65 @@ type VerifyCert = unsafe extern "system" fn(usize, usize, usize) -> i32;
 
 const fn guid(a: u32, b: u16, c: u16, d: [u8; 8]) -> [u8; 16] {
     let (a, b, c) = (a.to_le_bytes(), b.to_le_bytes(), c.to_le_bytes());
-    [a[0], a[1], a[2], a[3], b[0], b[1], c[0], c[1], d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]]
+    [
+        a[0], a[1], a[2], a[3], b[0], b[1], c[0], c[1], d[0], d[1], d[2], d[3], d[4], d[5], d[6],
+        d[7],
+    ]
 }
 
-const CLSID_UI: [u8; 16] = guid(0xdfcd4649, 0x4ff8, 0x4043, [0xba, 0x07, 0x35, 0xd6, 0x07, 0xdf, 0x98, 0xb0]);
-const IID_UI: [u8; 16] = guid(0x6eeaa73e, 0x9669, 0x43ad, [0xa2, 0xc7, 0xd0, 0xda, 0x4e, 0x1f, 0x50, 0xa1]);
+const CLSID_UI: [u8; 16] = guid(
+    0xdfcd4649,
+    0x4ff8,
+    0x4043,
+    [0xba, 0x07, 0x35, 0xd6, 0x07, 0xdf, 0x98, 0xb0],
+);
+const IID_UI: [u8; 16] = guid(
+    0x6eeaa73e,
+    0x9669,
+    0x43ad,
+    [0xa2, 0xc7, 0xd0, 0xda, 0x4e, 0x1f, 0x50, 0xa1],
+);
 /// IXGameUiImpl2..4 each extend the one before, so any of them has the activity invite.
 const IID_UI_2_TO_4: [[u8; 16]; 3] = [
-    guid(0x36a03122, 0x9ea3, 0x4a3a, [0xa8, 0xa4, 0x89, 0x9c, 0xfd, 0x85, 0xd7, 0xdb]),
-    guid(0xade7eba1, 0x2093, 0x42ce, [0xa5, 0x44, 0xa5, 0x23, 0xa6, 0x67, 0x90, 0xe0]),
-    guid(0xeaf669df, 0x5542, 0x4590, [0x99, 0xa3, 0x8d, 0xc0, 0x61, 0xf8, 0x37, 0xcc]),
+    guid(
+        0x36a03122,
+        0x9ea3,
+        0x4a3a,
+        [0xa8, 0xa4, 0x89, 0x9c, 0xfd, 0x85, 0xd7, 0xdb],
+    ),
+    guid(
+        0xade7eba1,
+        0x2093,
+        0x42ce,
+        [0xa5, 0x44, 0xa5, 0x23, 0xa6, 0x67, 0x90, 0xe0],
+    ),
+    guid(
+        0xeaf669df,
+        0x5542,
+        0x4590,
+        [0x99, 0xa3, 0x8d, 0xc0, 0x61, 0xf8, 0x37, 0xcc],
+    ),
 ];
 /// XNetworkingImpl's class shares its GUID with IXNetworkingImpl; IXNetworkingImpl2 extends it.
-const XNETWORKING: [u8; 16] = guid(0x37e56907, 0x2f10, 0x41e8, [0xb7, 0x2f, 0x36, 0xed, 0xb1, 0x85, 0x33, 0x1a]);
-const IID_XNETWORKING_2: [u8; 16] = guid(0xbf2346b2, 0x39af, 0x4658, [0xb5, 0xea, 0x44, 0x71, 0x3c, 0x7e, 0x83, 0xb3]);
+const XNETWORKING: [u8; 16] = guid(
+    0x37e56907,
+    0x2f10,
+    0x41e8,
+    [0xb7, 0x2f, 0x36, 0xed, 0xb1, 0x85, 0x33, 0x1a],
+);
+const IID_XNETWORKING_2: [u8; 16] = guid(
+    0xbf2346b2,
+    0x39af,
+    0x4658,
+    [0xb5, 0xea, 0x44, 0x71, 0x3c, 0x7e, 0x83, 0xb3],
+);
 /// XThreadingImpl's class and interface share one GUID.
-const THREADING: [u8; 16] = guid(0x073b7dcb, 0x1fcf, 0x4030, [0x94, 0xbe, 0xe3, 0xc9, 0xeb, 0x62, 0x34, 0x28]);
+const THREADING: [u8; 16] = guid(
+    0x073b7dcb,
+    0x1fcf,
+    0x4030,
+    [0x94, 0xbe, 0xe3, 0xc9, 0xeb, 0x62, 0x34, 0x28],
+);
 
 // IXGameUiImpl: IUnknown's 3, then ShowMessageDialog Async/Result (3, 4), ShowSendGameInvite
 // Async/Result (5, 6), ... 27 methods in all; IXGameUiImpl2 starts at 30.
@@ -101,7 +145,8 @@ fn arm<T>(slot: &OnceLock<GenericDetour<T>>, target: T, detour: T, label: &str) 
 where
     T: retour::Function + Copy + Send + Sync + 'static,
 {
-    crate::sys::detour::try_arm(slot, target, detour, "xgameui", label, true) == crate::sys::detour::Armed::Hooked
+    crate::sys::detour::try_arm(slot, target, detour, "xgameui", label, true)
+        == crate::sys::detour::Armed::Hooked
 }
 unsafe fn slot(obj: usize, i: usize) -> usize {
     let vtbl = unsafe { *(obj as *const *const usize) };
@@ -144,19 +189,35 @@ crate::sys::ffi::ffi_fn! {
 
 /// The server certificate of a WinHTTP request (`WINHTTP_OPTION_SERVER_CERT_CONTEXT`),
 /// for the pin check; XCurl and libHttpClient both run on WinHTTP.
-fn server_cert(request: usize) -> Option<*const windows_sys::Win32::Security::Cryptography::CERT_CONTEXT> {
+fn server_cert(
+    request: usize,
+) -> Option<*const windows_sys::Win32::Security::Cryptography::CERT_CONTEXT> {
     use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
-    type QueryOption = unsafe extern "system" fn(usize, u32, *mut core::ffi::c_void, *mut u32) -> i32;
+    type QueryOption =
+        unsafe extern "system" fn(usize, u32, *mut core::ffi::c_void, *mut u32) -> i32;
     const WINHTTP_OPTION_SERVER_CERT_CONTEXT: u32 = 78;
     let name: Vec<u16> = "winhttp.dll".encode_utf16().chain(Some(0)).collect();
     let module = unsafe { GetModuleHandleW(name.as_ptr()) };
     if module.is_null() || request == 0 {
         return None;
     }
-    let query: QueryOption = unsafe { std::mem::transmute(GetProcAddress(module, c"WinHttpQueryOption".as_ptr().cast())?) };
-    let mut cert: *const windows_sys::Win32::Security::Cryptography::CERT_CONTEXT = std::ptr::null();
+    let query: QueryOption = unsafe {
+        std::mem::transmute(GetProcAddress(
+            module,
+            c"WinHttpQueryOption".as_ptr().cast(),
+        )?)
+    };
+    let mut cert: *const windows_sys::Win32::Security::Cryptography::CERT_CONTEXT =
+        std::ptr::null();
     let mut len = size_of::<usize>() as u32;
-    let ok = unsafe { query(request, WINHTTP_OPTION_SERVER_CERT_CONTEXT, (&raw mut cert).cast(), &mut len) };
+    let ok = unsafe {
+        query(
+            request,
+            WINHTTP_OPTION_SERVER_CERT_CONTEXT,
+            (&raw mut cert).cast(),
+            &mut len,
+        )
+    };
     (ok != 0 && !cert.is_null()).then_some(cert)
 }
 
@@ -179,17 +240,43 @@ crate::sys::ffi::ffi_fn! {
 unsafe fn hook_methods(obj: usize, extended: bool) {
     let mut n = 0;
     if SEND.get().is_none()
-        && let (Some(a), Some(r)) = unsafe { (method(obj, SLOT_SEND), method(obj, SLOT_SEND_RESULT)) }
+        && let (Some(a), Some(r)) =
+            unsafe { (method(obj, SLOT_SEND), method(obj, SLOT_SEND_RESULT)) }
     {
-        n += usize::from(arm(&SEND, unsafe { std::mem::transmute::<usize, SendInvite>(a) }, send_invite, "ShowSendGameInviteAsync"));
-        n += usize::from(arm(&SEND_RESULT, unsafe { std::mem::transmute::<usize, InviteResult>(r) }, send_result, "ShowSendGameInviteResult"));
+        n += usize::from(arm(
+            &SEND,
+            unsafe { std::mem::transmute::<usize, SendInvite>(a) },
+            send_invite,
+            "ShowSendGameInviteAsync",
+        ));
+        n += usize::from(arm(
+            &SEND_RESULT,
+            unsafe { std::mem::transmute::<usize, InviteResult>(r) },
+            send_result,
+            "ShowSendGameInviteResult",
+        ));
     }
     if extended
         && ACTIVITY.get().is_none()
-        && let (Some(a), Some(r)) = unsafe { (method(obj, SLOT_ACTIVITY), method(obj, SLOT_ACTIVITY_RESULT)) }
+        && let (Some(a), Some(r)) = unsafe {
+            (
+                method(obj, SLOT_ACTIVITY),
+                method(obj, SLOT_ACTIVITY_RESULT),
+            )
+        }
     {
-        n += usize::from(arm(&ACTIVITY, unsafe { std::mem::transmute::<usize, ActivityInvite>(a) }, activity_invite, "ShowMultiplayerActivityGameInviteAsync"));
-        n += usize::from(arm(&ACTIVITY_RESULT, unsafe { std::mem::transmute::<usize, InviteResult>(r) }, activity_result, "ShowMultiplayerActivityGameInviteResult"));
+        n += usize::from(arm(
+            &ACTIVITY,
+            unsafe { std::mem::transmute::<usize, ActivityInvite>(a) },
+            activity_invite,
+            "ShowMultiplayerActivityGameInviteAsync",
+        ));
+        n += usize::from(arm(
+            &ACTIVITY_RESULT,
+            unsafe { std::mem::transmute::<usize, InviteResult>(r) },
+            activity_result,
+            "ShowMultiplayerActivityGameInviteResult",
+        ));
     }
     if n > 0 {
         log!("xgameui: Xbox invite screens hooked ({n})");
@@ -228,17 +315,24 @@ fn take(async_block: usize, what: &str) -> Option<i32> {
         return None;
     }
     // Marked before it starts: the game may ask for the result as soon as it's done.
-    crate::sys::lock(&OURS).get_or_insert_with(HashSet::new).insert(async_block);
+    crate::sys::lock(&OURS)
+        .get_or_insert_with(HashSet::new)
+        .insert(async_block);
     let hr = unsafe {
         threading(|t| {
-            let Some(run_addr) = method(t, SLOT_RUN) else { return E_FAIL };
-            let run: unsafe extern "system" fn(usize, usize, AsyncWork) -> i32 = std::mem::transmute(run_addr);
+            let Some(run_addr) = method(t, SLOT_RUN) else {
+                return E_FAIL;
+            };
+            let run: unsafe extern "system" fn(usize, usize, AsyncWork) -> i32 =
+                std::mem::transmute(run_addr);
             run(t, async_block, done)
         })
     }
     .unwrap_or(E_FAIL);
     if hr < 0 {
-        crate::sys::lock(&OURS).as_mut().map(|s| s.remove(&async_block));
+        crate::sys::lock(&OURS)
+            .as_mut()
+            .map(|s| s.remove(&async_block));
     }
     log!("xgameui: {what}: PeerParty's invite page instead ({hr:#x})");
     Some(hr)
@@ -246,13 +340,19 @@ fn take(async_block: usize, what: &str) -> Option<i32> {
 
 /// The result of a request PeerParty finished, or None for one Xbox's screen took.
 fn result(async_block: usize) -> Option<i32> {
-    if !crate::sys::lock(&OURS).as_mut().is_some_and(|s| s.remove(&async_block)) {
+    if !crate::sys::lock(&OURS)
+        .as_mut()
+        .is_some_and(|s| s.remove(&async_block))
+    {
         return None;
     }
     unsafe {
         threading(|t| {
-            let Some(status_addr) = method(t, SLOT_GET_STATUS) else { return 0 };
-            let status: unsafe extern "system" fn(usize, usize, u8) -> i32 = std::mem::transmute(status_addr);
+            let Some(status_addr) = method(t, SLOT_GET_STATUS) else {
+                return 0;
+            };
+            let status: unsafe extern "system" fn(usize, usize, u8) -> i32 =
+                std::mem::transmute(status_addr);
             status(t, async_block, 0)
         })
     }

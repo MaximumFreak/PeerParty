@@ -1,9 +1,9 @@
 #[allow(unused_imports)]
-use super::*;
-#[allow(unused_imports)]
 use super::events::*;
 #[allow(unused_imports)]
 use super::exports::{begin_join, insert_joining, member_attrs, new_lobby, with_view};
+#[allow(unused_imports)]
+use super::*;
 
 // ---- lobby operations ----
 
@@ -49,7 +49,13 @@ pub(crate) fn rest_update(id: &str, u: RestUpdate) -> Result<(), &'static str> {
     }
     let mut edited = None;
     let mut promote = None;
-    if u.max.is_some() || u.access.is_some() || u.locked.is_some() || !u.search.is_empty() || !u.props.is_empty() || u.owner.is_some() {
+    if u.max.is_some()
+        || u.access.is_some()
+        || u.locked.is_some()
+        || !u.search.is_empty()
+        || !u.props.is_empty()
+        || u.owner.is_some()
+    {
         if !lan.is_owner(id) {
             return Err("LobbyPlayerNotOwner");
         }
@@ -60,21 +66,42 @@ pub(crate) fn rest_update(id: &str, u: RestUpdate) -> Result<(), &'static str> {
         if let Some(a) = &u.access {
             let access = access_of(a);
             now.permission = permission_of(access);
-            peerparty_core::set_attr(&mut now.attrs, str_attr("acc".into(), &access.to_string(), true));
+            peerparty_core::set_attr(
+                &mut now.attrs,
+                str_attr("acc".into(), &access.to_string(), true),
+            );
         }
         if let Some(locked) = u.locked {
-            peerparty_core::set_attr(&mut now.attrs, str_attr("lock".into(), if locked { "1" } else { "0" }, true));
+            peerparty_core::set_attr(
+                &mut now.attrs,
+                str_attr("lock".into(), if locked { "1" } else { "0" }, true),
+            );
         }
         apply(&mut now.attrs, "s:", true, &u.search);
         apply(&mut now.attrs, "l:", false, &u.props);
         if let Some(owner) = &u.owner {
-            promote = View::of(&now).members.iter().find(|m| &m.entity == owner).map(|m| m.peer);
+            promote = View::of(&now)
+                .members
+                .iter()
+                .find(|m| &m.entity == owner)
+                .map(|m| m.peer);
         }
-        trace("UpdateLobby (web API)", || format!("{id} search={:?} props={:?}", u.search, u.props));
+        trace("UpdateLobby (web API)", || {
+            format!("{id} search={:?} props={:?}", u.search, u.props)
+        });
         edited = Some(now);
     }
-    let set: Vec<Attr> = u.member.iter().filter_map(|(k, v)| v.as_ref().map(|v| str_attr(format!("m:{k}"), v, false))).collect();
-    let remove: Vec<String> = u.member.iter().filter(|(_, v)| v.is_none()).map(|(k, _)| format!("m:{k}")).collect();
+    let set: Vec<Attr> = u
+        .member
+        .iter()
+        .filter_map(|(k, v)| v.as_ref().map(|v| str_attr(format!("m:{k}"), v, false)))
+        .collect();
+    let remove: Vec<String> = u
+        .member
+        .iter()
+        .filter(|(_, v)| v.is_none())
+        .map(|(k, _)| format!("m:{k}"))
+        .collect();
     if let Some(obj) = h.and_then(|h| s.lobbies.get_mut(&h)) {
         for a in &set {
             peerparty_core::set_attr(&mut obj.member_attrs, a.clone());
@@ -84,7 +111,8 @@ pub(crate) fn rest_update(id: &str, u: RestUpdate) -> Result<(), &'static str> {
         }
         obj.dirty = true;
     }
-    lan.update(id, edited.as_ref(), &set, &remove).map_err(|_| "LobbyNotFound")?;
+    lan.update(id, edited.as_ref(), &set, &remove)
+        .map_err(|_| "LobbyNotFound")?;
     if let Some(peer) = promote {
         let _ = lan.promote(id, peer);
     }
@@ -133,10 +161,24 @@ pub(crate) fn rest_create(c: RestCreate) -> Result<String, &'static str> {
     let lan = net::lan().ok_or("ServiceUnavailable")?;
     let id = new_guid();
     let mine = member_attrs(&c.member, &c.member_data);
-    let lobby = new_lobby(&id, lan, c.max, migration_of(&c.migration), access_of(&c.access), &c.search, &c.props, mine);
+    let lobby = new_lobby(
+        &id,
+        lan,
+        c.max,
+        migration_of(&c.migration),
+        access_of(&c.access),
+        &c.search,
+        &c.props,
+        mine,
+    );
     match lan.create_lobby(lobby) {
         Ok(_) => {
-            log!("pfmp-lan create lobby {id} through the web API max={} access={} search={:?}", c.max, c.access, c.search);
+            log!(
+                "pfmp-lan create lobby {id} through the web API max={} access={} search={:?}",
+                c.max,
+                c.access,
+                c.search
+            );
             Ok(id)
         }
         Err(e) => {
@@ -151,12 +193,17 @@ pub(super) fn wait_joined(lan: &Lan, id: &str, wait: Duration) -> Result<(), &'s
     net::subscribe(net::Front::PlayFab);
     let deadline = Instant::now() + wait;
     while Instant::now() < deadline {
-        if lan.lobby(id).is_some_and(|l| l.members.iter().any(|m| m.id == lan.me())) {
+        if lan
+            .lobby(id)
+            .is_some_and(|l| l.members.iter().any(|m| m.id == lan.me()))
+        {
             return Ok(());
         }
         // Other requests' searches and joins wait in the same queue (net::take_one).
         let mine = |e: &Event| matches!(e, Event::JoinDone { lobby, .. } if lobby == id);
-        if let Some(Event::JoinDone { result, .. }) = net::take_one(net::Front::PlayFab, mine, crate::playfab::api::waited_for) {
+        if let Some(Event::JoinDone { result, .. }) =
+            net::take_one(net::Front::PlayFab, mine, crate::playfab::api::waited_for)
+        {
             if result != JoinResult::Ok {
                 return Err(match result {
                     JoinResult::Full => "LobbyFull",
@@ -171,9 +218,16 @@ pub(super) fn wait_joined(lan: &Lan, id: &str, wait: Duration) -> Result<(), &'s
 }
 
 /// `JoinLobby`: joins the LAN lobby a connection string names. Its id.
-pub(crate) fn rest_join(connection: &str, member: (String, String), data: Vec<(String, Option<String>)>) -> Result<String, &'static str> {
+pub(crate) fn rest_join(
+    connection: &str,
+    member: (String, String),
+    data: Vec<(String, Option<String>)>,
+) -> Result<String, &'static str> {
     let lan = net::lan().ok_or("ServiceUnavailable")?;
-    let id = connection.strip_prefix(CONNECT_PREFIX).unwrap_or(connection).to_string();
+    let id = connection
+        .strip_prefix(CONNECT_PREFIX)
+        .unwrap_or(connection)
+        .to_string();
     if id.is_empty() {
         return Err("InvalidParams");
     }
@@ -186,7 +240,10 @@ pub(crate) fn rest_join(connection: &str, member: (String, String), data: Vec<(S
     }
     wait_joined(lan, &id, Duration::from_secs(10))?;
     let _ = lan.update(&id, None, &member_attrs(&member, &data), &[]);
-    log!("pfmp-lan joined lobby {id} through the web API as {}", member.0);
+    log!(
+        "pfmp-lan joined lobby {id} through the web API as {}",
+        member.0
+    );
     Ok(id)
 }
 
@@ -198,30 +255,56 @@ pub(crate) fn rest_join_arranged(arrangement: &str, c: RestCreate) -> Result<Str
     if arrangement.is_empty() {
         return Err("InvalidParams");
     }
-    let (creator, id) = match arrangement.strip_prefix(ARRANGED_PREFIX).and_then(|r| r.split_once('-')) {
+    let (creator, id) = match arrangement
+        .strip_prefix(ARRANGED_PREFIX)
+        .and_then(|r| r.split_once('-'))
+    {
         Some((_, "")) => return Err("InvalidParams"),
         Some((creator, m)) => (Some(creator.to_string()), format!("arranged-{m}")),
         None => (None, format!("arranged-{arrangement}")),
     };
     let mine = member_attrs(&c.member, &c.member_data);
     let create = || {
-        let lobby = new_lobby(&id, lan, c.max, migration_of(&c.migration), access_of(&c.access), &[], &[], mine.clone());
+        let lobby = new_lobby(
+            &id,
+            lan,
+            c.max,
+            migration_of(&c.migration),
+            access_of(&c.access),
+            &[],
+            &[],
+            mine.clone(),
+        );
         match lan.create_lobby(lobby) {
             Ok(_) | Err(peerparty_core::LobbyError::AlreadyIn) => Ok(()),
             Err(_) => Err("LobbyCreateFailed"),
         }
     };
-    log!("pfmp-lan join arranged lobby {id} through the web API (creator {})", creator.as_deref().unwrap_or("whoever is first"));
+    log!(
+        "pfmp-lan join arranged lobby {id} through the web API (creator {})",
+        creator.as_deref().unwrap_or("whoever is first")
+    );
     if creator.as_deref() == Some(c.member.0.as_str()) {
         create()?;
         return Ok(id);
     }
-    let deadline = Instant::now() + if creator.is_some() { ARRANGED_WAIT } else { ARRANGED_HEAD_START };
-    let member = |lan: &Lan| lan.lobby(&id).is_some_and(|l| l.members.iter().any(|m| m.id == lan.me()));
+    let deadline = Instant::now()
+        + if creator.is_some() {
+            ARRANGED_WAIT
+        } else {
+            ARRANGED_HEAD_START
+        };
+    let member = |lan: &Lan| {
+        lan.lobby(&id)
+            .is_some_and(|l| l.members.iter().any(|m| m.id == lan.me()))
+    };
     loop {
         // A join still in flight from the last try is held as `AlreadyIn`: keep waiting
         // on it rather than skipping the wait until the deadline.
-        let asked = matches!(lan.join_by_id(NS, &id), Ok(()) | Err(peerparty_core::LobbyError::AlreadyIn));
+        let asked = matches!(
+            lan.join_by_id(NS, &id),
+            Ok(()) | Err(peerparty_core::LobbyError::AlreadyIn)
+        );
         if asked && wait_joined(lan, &id, Duration::from_secs(1)).is_ok() {
             let _ = lan.update(&id, None, &mine, &[]);
             return Ok(id);
@@ -266,7 +349,10 @@ pub(crate) fn rest_delete(id: &str) -> Result<(), &'static str> {
 /// `RemoveMember`: the owner removes a member (a member removing itself leaves).
 pub(crate) fn rest_remove(id: &str, entity: &str) -> Result<(), &'static str> {
     let lan = net::lan().ok_or("ServiceUnavailable")?;
-    let l = lan.lobby(id).filter(|l| l.namespace == NS).ok_or("LobbyNotFound")?;
+    let l = lan
+        .lobby(id)
+        .filter(|l| l.namespace == NS)
+        .ok_or("LobbyNotFound")?;
     let target = l
         .members
         .iter()
@@ -288,7 +374,12 @@ pub(crate) fn rest_remove(id: &str, entity: &str) -> Result<(), &'static str> {
 /// `InviteToLobby`: a LAN invite to the lobby for the player with that entity id.
 pub(crate) fn rest_invite(id: &str, invitee: &str) -> Result<(), &'static str> {
     let lan = net::lan().ok_or("ServiceUnavailable")?;
-    let peer = lan.peers().into_iter().map(|(p, _)| p).find(|p| api::entity_of(*p) == invitee).ok_or("InvalidParams")?;
+    let peer = lan
+        .peers()
+        .into_iter()
+        .map(|(p, _)| p)
+        .find(|p| api::entity_of(*p) == invitee)
+        .ok_or("InvalidParams")?;
     let connect = format!("{CONNECT_PREFIX}{id}");
     lan.invite(Some(peer), &connect, None);
     log!("pfmp-lan invite {invitee} to {connect} through the web API");
@@ -310,7 +401,12 @@ pub(crate) fn rest_leave(id: &str) {
     }
 }
 
-pub(super) fn apply(attrs: &mut Vec<Attr>, prefix: &str, public: bool, changes: &[(String, Option<String>)]) {
+pub(super) fn apply(
+    attrs: &mut Vec<Attr>,
+    prefix: &str,
+    public: bool,
+    changes: &[(String, Option<String>)],
+) {
     for (k, v) in changes {
         let key = format!("{prefix}{k}");
         match v {
@@ -495,4 +591,3 @@ crate::sys::ffi::ffi_fn! {
         S_OK
     }
 }
-

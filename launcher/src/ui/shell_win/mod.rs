@@ -8,20 +8,28 @@
 
 #![cfg(windows)]
 
-use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, Ordering};
-use std::sync::Arc;
 use peerparty_core::sync::Mutex;
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
-use eframe::egui::{self, CursorIcon, Modifiers, OutputCommand, PointerButton, Pos2, Rect, pos2, vec2};
+use eframe::egui::{
+    self, CursorIcon, Modifiers, OutputCommand, PointerButton, Pos2, Rect, pos2, vec2,
+};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{ScreenToClient, ValidateRect};
-use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData};
-use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+use windows_sys::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
+};
+use windows_sys::Win32::System::LibraryLoader::{
+    GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+};
 use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetCapture, GetKeyState, ReleaseCapture, VK_CONTROL, VK_MENU, VK_SHIFT};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetCapture, GetKeyState, ReleaseCapture, VK_CONTROL, VK_MENU, VK_SHIFT,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::host::compositor::win::{COMPOSITOR_STYLE, WindowData};
@@ -34,17 +42,17 @@ use crate::ui::{App, covers, theme};
 
 mod dwm;
 mod morph;
-mod wnd_proc;
 #[cfg(test)]
 mod tests;
+mod wnd_proc;
 
 pub(crate) use crate::host::shell_ui::vk_to_key as vk_to_egui_key;
-pub(crate) use dwm::{open_url, read_clipboard_text, write_clipboard_text};
 use dwm::*;
+pub(crate) use dwm::{open_url, read_clipboard_text, write_clipboard_text};
+use morph::*;
 pub(crate) use morph::{
     MorphParams, RestoreParams, finish_session_morph_transition, launch_elapsed_ms,
 };
-use morph::*;
 use wnd_proc::wnd_proc;
 
 pub(crate) const WM_APP_REPAINT: u32 = WM_APP + 101;
@@ -260,7 +268,8 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
     state.dpi.store(sys_dpi, Ordering::Release);
     let sys_scale = sys_dpi as f32 / 96.0;
     let monitors = crate::host::MonitorBounds::all();
-    let (style, x, y, w, h, maximize) = compute_initial_window_on(couch, settings.window, &monitors, mon, sys_scale);
+    let (style, x, y, w, h, maximize) =
+        compute_initial_window_on(couch, settings.window, &monitors, mon, sys_scale);
     crate::launch::shell_note(&format!(
         "startup: couch={couch} primary={}x{} at ({},{}) mon_dpi={} sys_dpi={} saved={:?} -> create {}x{} at ({},{}) max={maximize}",
         mon.width, mon.height, mon.x, mon.y, mon.dpi, sys_dpi, settings.window, w, h, x, y
@@ -294,15 +303,33 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
         SendMessageW(hwnd, WM_SETICON, ICON_SMALL as WPARAM, icon_small as LPARAM);
         if !couch {
             // Apply WM_NCCALCSIZE before showing so the native title bar never flashes.
-            SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
+            );
         }
-        ShowWindow(hwnd, if maximize { SW_SHOWMAXIMIZED } else { SW_SHOWNORMAL });
+        ShowWindow(
+            hwnd,
+            if maximize {
+                SW_SHOWMAXIMIZED
+            } else {
+                SW_SHOWNORMAL
+            },
+        );
         windows_sys::Win32::Graphics::Gdi::UpdateWindow(hwnd);
     }
     let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
     state.dpi.store(dpi, Ordering::Release);
     let (cw0, ch0) = client_size(hwnd);
-    crate::launch::shell_note(&format!("window created: hwnd={:#x} dpi={dpi} client={cw0}x{ch0}", hwnd as usize));
+    crate::launch::shell_note(&format!(
+        "window created: hwnd={:#x} dpi={dpi} client={cw0}x{ch0}",
+        hwnd as usize
+    ));
 
     let mut ctx = make_egui_context(hwnd);
 
@@ -310,7 +337,13 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
     if let Some(app) = app_slot.as_mut() {
         app.enable_inprocess_split();
         if moved {
-            app.say(t!("settings.portable_moved", folder = platform::data_dir().display()), true);
+            app.say(
+                t!(
+                    "settings.portable_moved",
+                    folder = platform::data_dir().display()
+                ),
+                true,
+            );
         }
     }
 
@@ -327,10 +360,26 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
     let mut last_place_check = Instant::now();
 
     struct ActiveSession {
-        launch_meta: Arc<Mutex<(String, u8, Vec<peerparty_protocol::session::PaneSlot>, bool, Instant)>>,
+        launch_meta: Arc<
+            Mutex<(
+                String,
+                u8,
+                Vec<peerparty_protocol::session::PaneSlot>,
+                bool,
+                Instant,
+            )>,
+        >,
         lib_count: usize,
         overlay_scale: f32,
-        done_rx: std::sync::mpsc::Receiver<(String, String, u8, SystemTime, Duration, Result<u32, String>, Option<crate::ui::SwitchGameRequest>)>,
+        done_rx: std::sync::mpsc::Receiver<(
+            String,
+            String,
+            u8,
+            SystemTime,
+            Duration,
+            Result<u32, String>,
+            Option<crate::ui::SwitchGameRequest>,
+        )>,
         join: Option<std::thread::JoinHandle<()>>,
     }
     let mut active_session: Option<ActiveSession> = None;
@@ -361,16 +410,23 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
         // window stays visible, renders the Launching `Session` tab, and morphs in-place
         // into the live GPU compositor with zero vanish or D3D11 teardown.
         if active_session.is_none()
-            && let Some((key, name, args, split_players)) = app_slot.as_mut().and_then(|a| a.take_inprocess_split())
+            && let Some((key, name, args, split_players)) =
+                app_slot.as_mut().and_then(|a| a.take_inprocess_split())
         {
             mark_launch_start();
             let lib_count = app_slot.as_ref().map_or(0, |a| a.library_count());
             let overlay_scale = app_slot.as_ref().map_or(1.0, |a| a.overlay_scale());
             let target_bounds = target_monitor_from_args(&args);
-            let launching_slots = crate::ui::shell_chrome::launching_slots_from_args(&args, usize::from(split_players));
-            let staggered = crate::ui::shell_chrome::launching_is_staggered(&args, usize::from(split_players));
+            let launching_slots = crate::ui::shell_chrome::launching_slots_from_args(
+                &args,
+                usize::from(split_players),
+            );
+            let staggered =
+                crate::ui::shell_chrome::launching_is_staggered(&args, usize::from(split_players));
             state.session_restored.clear();
-            crate::launch::shell_note(&format!("in-process split-screen start: t+0ms players={split_players} staggered={staggered}"));
+            crate::launch::shell_note(&format!(
+                "in-process split-screen start: t+0ms players={split_players} staggered={staggered}"
+            ));
             ctx.forget_all_images();
             if let Some(mut app) = app_slot.take() {
                 if !couch {
@@ -400,7 +456,13 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
             crate::host::register_persistent_shell(hwnd as usize);
             let (tx, rx) = std::sync::mpsc::channel();
             let hwnd_raw = hwnd as usize;
-            let launch_meta = Arc::new(Mutex::new((name.clone(), split_players, launching_slots, staggered, Instant::now())));
+            let launch_meta = Arc::new(Mutex::new((
+                name.clone(),
+                split_players,
+                launching_slots,
+                staggered,
+                Instant::now(),
+            )));
             let t_meta = launch_meta.clone();
             let t_name = name;
             match std::thread::Builder::new().name("peerparty-session".into()).spawn(move || {
@@ -508,7 +570,15 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                     let g = sess.launch_meta.lock();
                     (g.0.clone(), g.1)
                 };
-                let (key, name, split_players, started_wall, run_duration, res, pending_non_split_switch) = match outcome {
+                let (
+                    key,
+                    name,
+                    split_players,
+                    started_wall,
+                    run_duration,
+                    res,
+                    pending_non_split_switch,
+                ) = match outcome {
                     Ok(v) => v,
                     Err(()) => (
                         String::new(),
@@ -523,7 +593,9 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                 let evicted = state.underlay_evicted.take();
                 crate::launch::shell_note(&format!(
                     "in-process split-screen ended: result={res:?} evicted={evicted} switch={}",
-                    pending_non_split_switch.as_ref().map_or("none", |r| r.name.as_str())
+                    pending_non_split_switch
+                        .as_ref()
+                        .map_or("none", |r| r.name.as_str())
                 ));
                 // Ensure the persistent `Gpu` is present (it was returned by `HostWindow::drop`;
                 // only fall back to recreating it if the session thread panicked without returning it).
@@ -551,7 +623,14 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                     ctx = make_egui_context(hwnd);
                 }
                 app.reset_gpu_context(ctx.clone());
-                app.on_inprocess_split_ended(&key, &name, split_players, started_wall, run_duration, res);
+                app.on_inprocess_split_ended(
+                    &key,
+                    &name,
+                    split_players,
+                    started_wall,
+                    run_duration,
+                    res,
+                );
                 if let Some(req) = pending_non_split_switch {
                     app.queue_inprocess_switch(req);
                 }
@@ -573,7 +652,10 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                             focused: state.focused.load(Ordering::Acquire),
                             ..Default::default()
                         };
-                        raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
+                        raw.viewports
+                            .entry(egui::ViewportId::ROOT)
+                            .or_default()
+                            .native_pixels_per_point = Some(ppp);
                         app.set_window_chrome(!couch, unsafe { IsZoomed(hwnd) != 0 });
                         app.step_logic(&ctx);
                         let out = ctx.run_ui(raw, |ui| app.draw_frame(ui));
@@ -587,7 +669,9 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                             // Give background cover-art decoders up to ~45 ms to finish
                             // visible thumbnails before pass 1 settles Frame 0 layout.
                             while warm_start.elapsed() < Duration::from_millis(45) {
-                                if !ctx.has_requested_repaint() && !state.repaint.swap(false, Ordering::AcqRel) {
+                                if !ctx.has_requested_repaint()
+                                    && !state.repaint.swap(false, Ordering::AcqRel)
+                                {
                                     break;
                                 }
                                 std::thread::sleep(Duration::from_millis(6));
@@ -598,38 +682,51 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
 
                 // Helper to paint one Library frame and optionally wait for DXGI Present()
                 // at the current client size.
-                let mut paint_library = |wait_timeout: Option<Duration>, maximized_override: Option<bool>| {
-                    if unsafe { IsIconic(hwnd) } != 0 {
-                        return;
-                    }
-                    let (cw, ch) = client_size(hwnd);
-                    let dpi_cur = unsafe { GetDpiForWindow(hwnd) }.max(96);
-                    state.dpi.store(dpi_cur, Ordering::Release);
-                    let ppp = dpi_cur as f32 / 96.0;
-                    let screen = vec2(cw as f32 / ppp, ch as f32 / ppp);
-                    let mut raw = egui::RawInput {
-                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen)),
-                        time: Some(started.elapsed().as_secs_f64()),
-                        focused: state.focused.load(Ordering::Acquire),
-                        ..Default::default()
-                    };
-                    raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
-                    app.set_window_chrome(!couch, maximized_override.unwrap_or_else(|| unsafe { IsZoomed(hwnd) != 0 }));
-                    app.step_logic(&ctx);
-                    let out = ctx.run_ui(raw, |ui| app.draw_frame(ui));
-                    let shapes = ctx.tessellate(out.shapes, ppp);
-                    let guard = state.gpu.lock();
-                    if let Some(g) = guard.as_ref() {
-                        let before = g.present_seq();
-                        g.set_underlay(Some(EguiLayer { shapes, pixels_per_point: ppp }), out.textures_delta);
-                        if let Some(timeout) = wait_timeout {
-                            g.wait_for_present_size(hwnd, before, (cw, ch), timeout);
+                let mut paint_library =
+                    |wait_timeout: Option<Duration>, maximized_override: Option<bool>| {
+                        if unsafe { IsIconic(hwnd) } != 0 {
+                            return;
                         }
-                    } else {
-                        let mut td = out.textures_delta;
-                        td.clear();
-                    }
-                };
+                        let (cw, ch) = client_size(hwnd);
+                        let dpi_cur = unsafe { GetDpiForWindow(hwnd) }.max(96);
+                        state.dpi.store(dpi_cur, Ordering::Release);
+                        let ppp = dpi_cur as f32 / 96.0;
+                        let screen = vec2(cw as f32 / ppp, ch as f32 / ppp);
+                        let mut raw = egui::RawInput {
+                            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen)),
+                            time: Some(started.elapsed().as_secs_f64()),
+                            focused: state.focused.load(Ordering::Acquire),
+                            ..Default::default()
+                        };
+                        raw.viewports
+                            .entry(egui::ViewportId::ROOT)
+                            .or_default()
+                            .native_pixels_per_point = Some(ppp);
+                        app.set_window_chrome(
+                            !couch,
+                            maximized_override.unwrap_or_else(|| unsafe { IsZoomed(hwnd) != 0 }),
+                        );
+                        app.step_logic(&ctx);
+                        let out = ctx.run_ui(raw, |ui| app.draw_frame(ui));
+                        let shapes = ctx.tessellate(out.shapes, ppp);
+                        let guard = state.gpu.lock();
+                        if let Some(g) = guard.as_ref() {
+                            let before = g.present_seq();
+                            g.set_underlay(
+                                Some(EguiLayer {
+                                    shapes,
+                                    pixels_per_point: ppp,
+                                }),
+                                out.textures_delta,
+                            );
+                            if let Some(timeout) = wait_timeout {
+                                g.wait_for_present_size(hwnd, before, (cw, ch), timeout);
+                            }
+                        } else {
+                            let mut td = out.textures_delta;
+                            td.clear();
+                        }
+                    };
 
                 // Restore desktop window chrome & placement (if morphed and not couch) without
                 // black flashes or DWM bounce animations.
@@ -642,7 +739,10 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                         paint_library(Some(Duration::from_millis(120)), Some(false));
                         let mut src: RECT = unsafe { std::mem::zeroed() };
                         if unsafe { GetWindowRect(hwnd, &mut src) } != 0
-                            && (src.left != dst.left || src.top != dst.top || src.right != dst.right || src.bottom != dst.bottom)
+                            && (src.left != dst.left
+                                || src.top != dst.top
+                                || src.right != dst.right
+                                || src.bottom != dst.bottom)
                         {
                             // Smooth 180 ms cubic ease-out glide from fullscreen down to the saved
                             // screen-space windowed rect while continuously rendering the live Library.
@@ -650,18 +750,33 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                             let glide_start = Instant::now();
                             let glide_dur = Duration::from_millis(180);
                             loop {
-                                let t = (glide_start.elapsed().as_secs_f32() / glide_dur.as_secs_f32()).clamp(0.0, 1.0);
+                                let t = (glide_start.elapsed().as_secs_f32()
+                                    / glide_dur.as_secs_f32())
+                                .clamp(0.0, 1.0);
                                 let ease = 1.0 - (1.0 - t).powi(3);
-                                let lerp_i = |a: i32, b: i32| (a as f32 + (b - a) as f32 * ease).round() as i32;
+                                let lerp_i = |a: i32, b: i32| {
+                                    (a as f32 + (b - a) as f32 * ease).round() as i32
+                                };
                                 let x = lerp_i(src.left, dst.left);
                                 let y = lerp_i(src.top, dst.top);
                                 let w = (lerp_i(src.right, dst.right) - x).max(MIN_W);
                                 let h = (lerp_i(src.bottom, dst.bottom) - y).max(MIN_H);
                                 unsafe {
-                                    SetWindowPos(hwnd, std::ptr::null_mut(), x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+                                    SetWindowPos(
+                                        hwnd,
+                                        std::ptr::null_mut(),
+                                        x,
+                                        y,
+                                        w,
+                                        h,
+                                        SWP_NOZORDER | SWP_NOACTIVATE,
+                                    );
                                 }
                                 let mut m: MSG = unsafe { std::mem::zeroed() };
-                                while unsafe { PeekMessageW(&mut m, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
+                                while unsafe {
+                                    PeekMessageW(&mut m, std::ptr::null_mut(), 0, 0, PM_REMOVE)
+                                } != 0
+                                {
                                     if m.message == WM_QUIT {
                                         state.close_requested.store(true, Ordering::Release);
                                     }
@@ -738,7 +853,9 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
             // the animated Launching `Session` tab at 60 FPS on our live `Gpu`.
             let (cw, ch) = client_size(hwnd);
             let ppp = launching_ppp(state.dpi.load(Ordering::Relaxed), sess.overlay_scale);
-            state.launching_ppp_bits.store(ppp.to_bits(), Ordering::Release);
+            state
+                .launching_ppp_bits
+                .store(ppp.to_bits(), Ordering::Release);
             let screen = vec2(cw as f32 / ppp, ch as f32 / ppp);
             let events: Vec<egui::Event> = state.events.lock().drain(..).collect();
             let mut raw = egui::RawInput {
@@ -748,7 +865,10 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                 events,
                 ..Default::default()
             };
-            raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
+            raw.viewports
+                .entry(egui::ViewportId::ROOT)
+                .or_default()
+                .native_pixels_per_point = Some(ppp);
             let maximized = unsafe { IsZoomed(hwnd) != 0 };
             let show_controls = !couch && !state.fullscreen_morphed.load(Ordering::Acquire);
             let mut cancel = false;
@@ -784,7 +904,9 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                         unsafe { ShowWindow(hwnd, SW_MINIMIZE) };
                     }
                     crate::ui::shell_chrome::WindowChromeAction::ToggleMaximize => {
-                        unsafe { ShowWindow(hwnd, if maximized { SW_RESTORE } else { SW_MAXIMIZE }) };
+                        unsafe {
+                            ShowWindow(hwnd, if maximized { SW_RESTORE } else { SW_MAXIMIZE })
+                        };
                     }
                     crate::ui::shell_chrome::WindowChromeAction::Close => {
                         state.close_requested.store(true, Ordering::Release);
@@ -793,7 +915,13 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
             }
             let shapes = ctx.tessellate(out.shapes, ppp);
             if let Some(g) = state.gpu.lock().as_ref() {
-                g.set_underlay(Some(EguiLayer { shapes, pixels_per_point: ppp }), out.textures_delta);
+                g.set_underlay(
+                    Some(EguiLayer {
+                        shapes,
+                        pixels_per_point: ppp,
+                    }),
+                    out.textures_delta,
+                );
             } else {
                 let mut td = out.textures_delta;
                 td.clear();
@@ -812,7 +940,9 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
             next_repaint = Some(next_repaint.map_or(at, |t| t.min(at)));
         }
         let due = next_repaint.is_some_and(|t| Instant::now() >= t);
-        let need_paint = state.repaint.swap(false, Ordering::AcqRel) || state.resized.swap(false, Ordering::AcqRel) || due;
+        let need_paint = state.repaint.swap(false, Ordering::AcqRel)
+            || state.resized.swap(false, Ordering::AcqRel)
+            || due;
         if need_paint && unsafe { IsIconic(hwnd) } == 0 {
             let (cw, ch) = client_size(hwnd);
             let ppp = (state.dpi.load(Ordering::Relaxed).max(96) as f32) / 96.0;
@@ -825,19 +955,25 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                 events,
                 ..Default::default()
             };
-            raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
+            raw.viewports
+                .entry(egui::ViewportId::ROOT)
+                .or_default()
+                .native_pixels_per_point = Some(ppp);
 
             app.set_window_chrome(!couch, unsafe { IsZoomed(hwnd) != 0 });
             app.prepare_raw_input(&ctx, &mut raw);
             app.step_logic(&ctx);
             let out = ctx.run_ui(raw, |ui| app.draw_frame(ui));
             let popup_open = egui::Popup::is_any_open(&ctx);
-            *state.drag_rect_px.lock() =
-                if !couch && !state.fullscreen_morphed.load(Ordering::Acquire) && !popup_open && !app.has_modal() {
-                    app.titlebar_drag_rect().map(|r| rect_to_px(r, ppp))
-                } else {
-                    None
-                };
+            *state.drag_rect_px.lock() = if !couch
+                && !state.fullscreen_morphed.load(Ordering::Acquire)
+                && !popup_open
+                && !app.has_modal()
+            {
+                app.titlebar_drag_rect().map(|r| rect_to_px(r, ppp))
+            } else {
+                None
+            };
 
             // Apply cursor, clipboard copy, open URL, and viewport commands.
             *state.cursor.lock() = out.platform_output.cursor_icon;
@@ -867,7 +1003,9 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                             state.repaint.store(true, Ordering::Release);
                         }
                         egui::ViewportCommand::Maximized(want) => {
-                            unsafe { ShowWindow(hwnd, if *want { SW_MAXIMIZE } else { SW_RESTORE }) };
+                            unsafe {
+                                ShowWindow(hwnd, if *want { SW_MAXIMIZE } else { SW_RESTORE })
+                            };
                         }
                         egui::ViewportCommand::Minimized(true) => {
                             ctx.forget_all_images();
@@ -907,7 +1045,13 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
 
             let shapes = ctx.tessellate(out.shapes, ppp);
             if let Some(g) = state.gpu.lock().as_ref() {
-                g.set_underlay(Some(EguiLayer { shapes, pixels_per_point: ppp }), out.textures_delta);
+                g.set_underlay(
+                    Some(EguiLayer {
+                        shapes,
+                        pixels_per_point: ppp,
+                    }),
+                    out.textures_delta,
+                );
             } else {
                 let mut td = out.textures_delta;
                 td.clear();
@@ -921,7 +1065,10 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
         } else {
             // Sleep cleanly with 0% CPU until the next Win32 message or egui repaint timer.
             let wait_ms = match next_repaint {
-                Some(t) => t.saturating_duration_since(Instant::now()).as_millis().min(250) as u32,
+                Some(t) => t
+                    .saturating_duration_since(Instant::now())
+                    .as_millis()
+                    .min(250) as u32,
                 None => 250,
             };
             unsafe {
@@ -931,7 +1078,10 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
     }
 
     crate::host::clear_persistent_shell();
-    if !couch && !state.fullscreen_morphed.load(Ordering::Acquire) && let Some(app) = app_slot.as_mut() {
+    if !couch
+        && !state.fullscreen_morphed.load(Ordering::Acquire)
+        && let Some(app) = app_slot.as_mut()
+    {
         app.save_window_place(window_place(hwnd));
     }
     let shutdown_gpu = state.gpu.lock().take();
@@ -1014,7 +1164,9 @@ fn morph_for_launch(
         state.dpi.store(dpi_now, Ordering::Release);
         let (cw, ch) = size;
         let ppp = launching_ppp(dpi_now, overlay_scale);
-        state.launching_ppp_bits.store(ppp.to_bits(), Ordering::Release);
+        state
+            .launching_ppp_bits
+            .store(ppp.to_bits(), Ordering::Release);
         let screen = vec2(cw as f32 / ppp, ch as f32 / ppp);
         let mut raw = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen)),
@@ -1022,7 +1174,10 @@ fn morph_for_launch(
             focused: state.focused.load(Ordering::Acquire),
             ..Default::default()
         };
-        raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
+        raw.viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .native_pixels_per_point = Some(ppp);
         let out = ctx.run_ui(raw, |ui| {
             let _ = crate::ui::shell_chrome::draw_launching_shell(
                 ui,
@@ -1037,10 +1192,20 @@ fn morph_for_launch(
             );
         });
         let shapes = ctx.tessellate(out.shapes, ppp);
-        Some((EguiLayer { shapes, pixels_per_point: ppp }, out.textures_delta))
+        Some((
+            EguiLayer {
+                shapes,
+                pixels_per_point: ppp,
+            },
+            out.textures_delta,
+        ))
     };
-    let present_launching = |frame: Option<(EguiLayer, egui::TexturesDelta)>, size: (u32, u32), dcomp_override: bool| {
-        let Some((layer, mut delta)) = frame else { return };
+    let present_launching = |frame: Option<(EguiLayer, egui::TexturesDelta)>,
+                             size: (u32, u32),
+                             dcomp_override: bool| {
+        let Some((layer, mut delta)) = frame else {
+            return;
+        };
         let guard = state.gpu.lock();
         if let Some(g) = guard.as_ref() {
             let before = g.present_seq();
@@ -1060,7 +1225,11 @@ fn morph_for_launch(
     // `Present(0, 0)` + `Commit()` + `SetWindowLongPtrW` + `SetWindowPos` inside
     // that single DWM frame so the taskbar hides and the expanded Launching frame
     // land atomically on the exact same VSync (zero 1-frame taskbar clip/jump).
-    let pre_size = if use_dcomp_pre_resize { target_size } else { client_size(hwnd) };
+    let pre_size = if use_dcomp_pre_resize {
+        target_size
+    } else {
+        client_size(hwnd)
+    };
     if let Some((_, mut warm_delta)) = build_launching(pre_size) {
         if let Some(g) = state.gpu.lock().as_ref() {
             g.queue_underlay_delta(warm_delta);
@@ -1088,7 +1257,11 @@ fn morph_for_launch(
     unsafe {
         let was_visible = IsWindowVisible(hwnd) != 0;
         let is_fg = was_visible && GetForegroundWindow() == hwnd;
-        let style = if was_visible { COMPOSITOR_STYLE } else { COMPOSITOR_STYLE & !WS_VISIBLE };
+        let style = if was_visible {
+            COMPOSITOR_STYLE
+        } else {
+            COMPOSITOR_STYLE & !WS_VISIBLE
+        };
         SetWindowLongPtrW(hwnd, GWL_STYLE, style as isize);
         let (insert_after, flags) = early_morph_swp_target(was_visible, is_fg);
         SetWindowPos(
@@ -1124,6 +1297,5 @@ fn morph_for_launch(
         from_size.1,
     ));
 }
-
 
 struct PointCheck(#[allow(dead_code)] POINT);

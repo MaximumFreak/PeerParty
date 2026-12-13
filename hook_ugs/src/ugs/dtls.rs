@@ -28,7 +28,7 @@
 
 use std::time::Instant;
 
-use crate::util::crypto::{hmac_sha256, random_bytes, sha256, Aes};
+use crate::util::crypto::{Aes, hmac_sha256, random_bytes, sha256};
 
 const CT_CCS: u8 = 20;
 const CT_ALERT: u8 = 21;
@@ -81,17 +81,30 @@ fn cookie(secret: &[u8], peer: &[u8], random: &[u8; 32]) -> Vec<u8> {
 /// The cookie exchange (RFC 6347 4.2.1), statelessly: `peer` is the sender's address
 /// (any stable bytes), `secret` the relay's.
 pub fn check_hello(secret: &[u8], peer: &[u8], d: &[u8]) -> Hello {
-    let Some(&(kind, _, seq, frag)) = records(d).first() else { return Hello::Other };
+    let Some(&(kind, _, seq, frag)) = records(d).first() else {
+        return Hello::Other;
+    };
     if kind != CT_HANDSHAKE || seq >> 48 != 0 {
         return Hello::Other;
     }
-    let Some(&(t, msg_seq, body, _)) = handshake_msgs(frag).as_ref().and_then(|m| m.first()) else { return Hello::Other };
+    let Some(&(t, msg_seq, body, _)) = handshake_msgs(frag).as_ref().and_then(|m| m.first()) else {
+        return Hello::Other;
+    };
     if t != HS_CLIENT_HELLO {
         return Hello::Other;
     }
-    let Some(hello) = ClientHello::parse(body) else { return Hello::Other };
+    let Some(hello) = ClientHello::parse(body) else {
+        return Hello::Other;
+    };
     let want = cookie(secret, peer, &hello.random);
-    if hello.cookie.len() == want.len() && hello.cookie.iter().zip(&want).fold(0u8, |a, (x, y)| a | (x ^ y)) == 0 {
+    if hello.cookie.len() == want.len()
+        && hello
+            .cookie
+            .iter()
+            .zip(&want)
+            .fold(0u8, |a, (x, y)| a | (x ^ y))
+            == 0
+    {
         return Hello::Verified;
     }
     let mut b = DTLS10.to_vec();
@@ -144,14 +157,22 @@ impl Cipher {
     pub fn seal(&self, seq: u64, kind: u8, version: [u8; 2], data: &[u8]) -> Vec<u8> {
         let explicit = seq.to_be_bytes();
         let mut out = explicit.to_vec();
-        out.extend_from_slice(&self.aes.gcm_seal(&self.nonce(&explicit), &aad(seq, kind, version, data.len()), data));
+        out.extend_from_slice(&self.aes.gcm_seal(
+            &self.nonce(&explicit),
+            &aad(seq, kind, version, data.len()),
+            data,
+        ));
         out
     }
 
     pub fn open(&self, seq: u64, kind: u8, version: [u8; 2], frag: &[u8]) -> Option<Vec<u8>> {
         let explicit: [u8; 8] = frag.get(..8)?.try_into().ok()?;
         let len = frag.len().checked_sub(8 + 16)?;
-        self.aes.gcm_open(&self.nonce(&explicit), &aad(seq, kind, version, len), &frag[8..])
+        self.aes.gcm_open(
+            &self.nonce(&explicit),
+            &aad(seq, kind, version, len),
+            &frag[8..],
+        )
     }
 
     fn nonce(&self, explicit: &[u8; 8]) -> [u8; 12] {
@@ -171,12 +192,22 @@ fn aad(seq: u64, kind: u8, version: [u8; 2], len: usize) -> Vec<u8> {
 }
 
 /// Master secret -> (client write, server write) ciphers.
-pub fn ciphers(master: &[u8], client_random: &[u8; 32], server_random: &[u8; 32]) -> (Cipher, Cipher) {
+pub fn ciphers(
+    master: &[u8],
+    client_random: &[u8; 32],
+    server_random: &[u8; 32],
+) -> (Cipher, Cipher) {
     let mut seed = server_random.to_vec();
     seed.extend_from_slice(client_random);
     let kb = prf(master, "key expansion", &seed, 40);
-    let c = Cipher { aes: Aes::new(&kb[..16]), salt: kb[32..36].try_into().unwrap() };
-    let s = Cipher { aes: Aes::new(&kb[16..32]), salt: kb[36..40].try_into().unwrap() };
+    let c = Cipher {
+        aes: Aes::new(&kb[..16]),
+        salt: kb[32..36].try_into().unwrap(),
+    };
+    let s = Cipher {
+        aes: Aes::new(&kb[16..32]),
+        salt: kb[36..40].try_into().unwrap(),
+    };
     (c, s)
 }
 
@@ -199,7 +230,9 @@ pub fn records(d: &[u8]) -> Vec<(u8, [u8; 2], u64, &[u8])> {
         let version = [d[at + 1], d[at + 2]];
         let seq = u64::from_be_bytes(d[at + 3..at + 11].try_into().unwrap());
         let len = u16::from_be_bytes([d[at + 11], d[at + 12]]) as usize;
-        let Some(frag) = d.get(at + 13..at + 13 + len) else { break };
+        let Some(frag) = d.get(at + 13..at + 13 + len) else {
+            break;
+        };
         out.push((kind, version, seq, frag));
         at += 13 + len;
     }
@@ -303,11 +336,17 @@ impl Session {
     /// Whether `d` starts with a ClientHello carrying this session's `client_random`
     /// (a replay or retransmission of the handshake that opened it).
     pub fn is_own_hello(&self, d: &[u8]) -> bool {
-        let Some(&(CT_HANDSHAKE, _, seq, frag)) = records(d).first() else { return false };
+        let Some(&(CT_HANDSHAKE, _, seq, frag)) = records(d).first() else {
+            return false;
+        };
         if seq >> 48 != 0 {
             return false;
         }
-        let Some(&(HS_CLIENT_HELLO, _, body, _)) = handshake_msgs(frag).as_ref().and_then(|m| m.first()) else { return false };
+        let Some(&(HS_CLIENT_HELLO, _, body, _)) =
+            handshake_msgs(frag).as_ref().and_then(|m| m.first())
+        else {
+            return false;
+        };
         ClientHello::parse(body).is_some_and(|h| h.random == self.client_random)
     }
 
@@ -323,7 +362,11 @@ impl Session {
             }
             Some(top) if n > top => {
                 let shift = n - top;
-                self.replay_bits = if shift >= 64 { 1 } else { self.replay_bits << shift | 1 };
+                self.replay_bits = if shift >= 64 {
+                    1
+                } else {
+                    self.replay_bits << shift | 1
+                };
                 self.replay_top = Some(n);
                 false
             }
@@ -339,7 +382,12 @@ impl Session {
     }
 
     /// A datagram from the client. `psk_for` gives the key for a PSK identity.
-    pub fn recv(&mut self, d: &[u8], now: Instant, psk_for: &dyn Fn(&[u8]) -> Option<Vec<u8>>) -> Received {
+    pub fn recv(
+        &mut self,
+        d: &[u8],
+        now: Instant,
+        psk_for: &dyn Fn(&[u8]) -> Option<Vec<u8>>,
+    ) -> Received {
         let mut r = Received::default();
         if self.state == State::Closed {
             r.closed = true;
@@ -361,7 +409,11 @@ impl Session {
                     // The first encrypted record is the client's Finished: if it doesn't
                     // open, the two sides derived different keys.
                     None if self.state == State::Finished => {
-                        self.fail(&mut r, ALERT_BAD_RECORD_MAC, "the client's Finished doesn't decrypt (wrong PSK?)".into());
+                        self.fail(
+                            &mut r,
+                            ALERT_BAD_RECORD_MAC,
+                            "the client's Finished doesn't decrypt (wrong PSK?)".into(),
+                        );
                         return r;
                     }
                     None => continue,
@@ -395,7 +447,10 @@ impl Session {
                 CT_ALERT if self.state != State::Open || epoch == 1 => {
                     // close_notify, or any fatal alert, ends the session.
                     if body.len() >= 2 && (body[1] == 0 || body[0] == 2) {
-                        r.problem = Some(format!("the client sent alert {} (level {})", body[1], body[0]));
+                        r.problem = Some(format!(
+                            "the client sent alert {} (level {})",
+                            body[1], body[0]
+                        ));
                         self.state = State::Closed;
                         r.closed = true;
                         return r;
@@ -437,7 +492,11 @@ impl Session {
                     if self.state != State::Hello {
                         return false;
                     }
-                    return self.fail(r, ALERT_HANDSHAKE_FAILURE, "an unreadable ClientHello".into());
+                    return self.fail(
+                        r,
+                        ALERT_HANDSHAKE_FAILURE,
+                        "an unreadable ClientHello".into(),
+                    );
                 };
                 if self.state != State::Hello {
                     if hello.random == self.client_random {
@@ -448,22 +507,30 @@ impl Session {
                     *self = Session::new(self.last_seen);
                 }
                 if msg_seq > u16::MAX - 2 {
-                    return self.fail(r, ALERT_HANDSHAKE_FAILURE, "ClientHello message_seq out of range".into());
-                }
-                if !hello.suites.contains(&PSK_AES_128_GCM_SHA256) {
-                    let offered: Vec<String> = hello.suites.iter().map(|s| format!("{s:04x}")).collect();
                     return self.fail(
                         r,
                         ALERT_HANDSHAKE_FAILURE,
-                        format!("the client doesn't offer TLS_PSK_WITH_AES_128_GCM_SHA256 (offers {})", offered.join(" ")),
+                        "ClientHello message_seq out of range".into(),
+                    );
+                }
+                if !hello.suites.contains(&PSK_AES_128_GCM_SHA256) {
+                    let offered: Vec<String> =
+                        hello.suites.iter().map(|s| format!("{s:04x}")).collect();
+                    return self.fail(
+                        r,
+                        ALERT_HANDSHAKE_FAILURE,
+                        format!(
+                            "the client doesn't offer TLS_PSK_WITH_AES_128_GCM_SHA256 (offers {})",
+                            offered.join(" ")
+                        ),
                     );
                 }
                 self.client_random = hello.random;
                 self.msg_seq = msg_seq;
                 self.server_random = random_bytes(32).try_into().unwrap();
                 self.ems = hello.extensions.contains(&EXT_EMS);
-                self.renegotiation =
-                    hello.extensions.contains(&EXT_RENEGOTIATION) || hello.suites.contains(&SCSV_RENEGOTIATION);
+                self.renegotiation = hello.extensions.contains(&EXT_RENEGOTIATION)
+                    || hello.suites.contains(&SCSV_RENEGOTIATION);
                 self.transcript.extend_from_slice(whole);
 
                 let mut sh = DTLS12.to_vec();
@@ -496,18 +563,34 @@ impl Session {
                 false
             }
             (HS_CLIENT_KEY_EXCHANGE, State::KeyExchange) if epoch == 0 => {
-                let n = body.get(..2).map(|b| u16::from_be_bytes([b[0], b[1]]) as usize).unwrap_or(usize::MAX);
+                let n = body
+                    .get(..2)
+                    .map(|b| u16::from_be_bytes([b[0], b[1]]) as usize)
+                    .unwrap_or(usize::MAX);
                 let Some(identity) = body.get(2..2usize.saturating_add(n)) else {
-                    return self.fail(r, ALERT_HANDSHAKE_FAILURE, "an unreadable ClientKeyExchange".into());
+                    return self.fail(
+                        r,
+                        ALERT_HANDSHAKE_FAILURE,
+                        "an unreadable ClientKeyExchange".into(),
+                    );
                 };
                 let Some(psk) = psk_for(identity) else {
-                    return self.fail(r, ALERT_UNKNOWN_PSK_IDENTITY, format!("unknown PSK identity {}", hex(identity)));
+                    return self.fail(
+                        r,
+                        ALERT_UNKNOWN_PSK_IDENTITY,
+                        format!("unknown PSK identity {}", hex(identity)),
+                    );
                 };
                 self.identity = identity.to_vec();
                 self.transcript.extend_from_slice(whole);
                 let pms = psk_premaster(&psk);
                 self.master = if self.ems {
-                    prf(&pms, "extended master secret", &sha256(&self.transcript), 48)
+                    prf(
+                        &pms,
+                        "extended master secret",
+                        &sha256(&self.transcript),
+                        48,
+                    )
                 } else {
                     let mut seed = self.client_random.to_vec();
                     seed.extend_from_slice(&self.server_random);
@@ -520,13 +603,28 @@ impl Session {
                 false
             }
             (HS_FINISHED, State::Finished) if epoch == 1 => {
-                let want = prf(&self.master, "client finished", &sha256(&self.transcript), 12);
-                let ok = body.len() == want.len() && body.iter().zip(&want).fold(0u8, |a, (x, y)| a | (x ^ y)) == 0;
+                let want = prf(
+                    &self.master,
+                    "client finished",
+                    &sha256(&self.transcript),
+                    12,
+                );
+                let ok = body.len() == want.len()
+                    && body.iter().zip(&want).fold(0u8, |a, (x, y)| a | (x ^ y)) == 0;
                 if !ok {
-                    return self.fail(r, ALERT_DECRYPT_ERROR, "the client's Finished doesn't match (wrong PSK?)".into());
+                    return self.fail(
+                        r,
+                        ALERT_DECRYPT_ERROR,
+                        "the client's Finished doesn't match (wrong PSK?)".into(),
+                    );
                 }
                 self.transcript.extend_from_slice(whole);
-                let verify = prf(&self.master, "server finished", &sha256(&self.transcript), 12);
+                let verify = prf(
+                    &self.master,
+                    "server finished",
+                    &sha256(&self.transcript),
+                    12,
+                );
                 let fin = handshake_msg(HS_FINISHED, self.msg_seq + 2, &verify);
                 let mut flight = self.record(CT_CCS, 0, &[1]);
                 flight.extend_from_slice(&self.record(CT_HANDSHAKE, 1, &fin));
@@ -596,7 +694,12 @@ impl ClientHello {
         let cookie = b.get(at + 1..at + 1 + n)?.to_vec();
         at += 1 + n;
         let n = u16::from_be_bytes(b.get(at..at + 2)?.try_into().ok()?) as usize;
-        let suites = b.get(at + 2..at + 2 + n)?.chunks(2).filter(|c| c.len() == 2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+        let suites = b
+            .get(at + 2..at + 2 + n)?
+            .chunks(2)
+            .filter(|c| c.len() == 2)
+            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .collect();
         at += 2 + n;
         let comp = *b.get(at)? as usize;
         at += 1 + comp;
@@ -609,7 +712,12 @@ impl ClientHello {
                 at += 4 + u16::from_be_bytes([b[at + 2], b[at + 3]]) as usize;
             }
         }
-        Some(ClientHello { random, cookie, suites, extensions })
+        Some(ClientHello {
+            random,
+            cookie,
+            suites,
+            extensions,
+        })
     }
 }
 
@@ -681,7 +789,12 @@ pub mod client {
             b.push(0); // session id
             b.push(self.cookie.len() as u8);
             b.extend_from_slice(&self.cookie);
-            let suites = [0xC02Bu16, PSK_AES_128_GCM_SHA256, 0x00A9, SCSV_RENEGOTIATION];
+            let suites = [
+                0xC02Bu16,
+                PSK_AES_128_GCM_SHA256,
+                0x00A9,
+                SCSV_RENEGOTIATION,
+            ];
             b.extend_from_slice(&((suites.len() * 2) as u16).to_be_bytes());
             for s in suites {
                 b.extend_from_slice(&s.to_be_bytes());
@@ -705,7 +818,15 @@ pub mod client {
             let mut reply = None;
             let mut data = vec![];
             for (kind, version, seq, frag) in records(d) {
-                let body = if seq >> 48 == 0 { frag.to_vec() } else { self.inn.as_ref().unwrap().open(seq, kind, version, frag).expect("server record opens") };
+                let body = if seq >> 48 == 0 {
+                    frag.to_vec()
+                } else {
+                    self.inn
+                        .as_ref()
+                        .unwrap()
+                        .open(seq, kind, version, frag)
+                        .expect("server record opens")
+                };
                 match kind {
                     CT_HANDSHAKE => {
                         for (t, ms, b, whole) in handshake_msgs(&body).unwrap() {
@@ -716,23 +837,36 @@ pub mod client {
                                     reply = Some(self.hello());
                                 }
                                 HS_SERVER_HELLO => {
-                                    assert_eq!(ms, self.msg_seq - 1, "ServerHello's message_seq is the ClientHello's");
+                                    assert_eq!(
+                                        ms,
+                                        self.msg_seq - 1,
+                                        "ServerHello's message_seq is the ClientHello's"
+                                    );
                                     self.transcript.extend_from_slice(whole);
                                     let sr: [u8; 32] = b[2..34].try_into().unwrap();
-                                    assert_eq!(u16::from_be_bytes([b[35], b[36]]), PSK_AES_128_GCM_SHA256);
+                                    assert_eq!(
+                                        u16::from_be_bytes([b[35], b[36]]),
+                                        PSK_AES_128_GCM_SHA256
+                                    );
                                     self.master = sr.to_vec(); // server random, until the key exchange
                                 }
                                 HS_SERVER_HELLO_DONE => {
                                     self.transcript.extend_from_slice(whole);
                                     let sr: [u8; 32] = self.master[..32].try_into().unwrap();
-                                    let mut cke = (self.identity.len() as u16).to_be_bytes().to_vec();
+                                    let mut cke =
+                                        (self.identity.len() as u16).to_be_bytes().to_vec();
                                     cke.extend_from_slice(&self.identity);
                                     let ms = self.next_msg();
                                     let m = handshake_msg(HS_CLIENT_KEY_EXCHANGE, ms, &cke);
                                     self.transcript.extend_from_slice(&m);
                                     let pms = psk_premaster(&self.psk);
                                     self.master = if self.ems {
-                                        prf(&pms, "extended master secret", &sha256(&self.transcript), 48)
+                                        prf(
+                                            &pms,
+                                            "extended master secret",
+                                            &sha256(&self.transcript),
+                                            48,
+                                        )
                                     } else {
                                         let mut seed = self.random.to_vec();
                                         seed.extend_from_slice(&sr);
@@ -743,7 +877,12 @@ pub mod client {
                                     out.extend_from_slice(&self.record(CT_CCS, 0, &[1]));
                                     self.out = Some(c);
                                     self.inn = Some(s);
-                                    let v = prf(&self.master, "client finished", &sha256(&self.transcript), 12);
+                                    let v = prf(
+                                        &self.master,
+                                        "client finished",
+                                        &sha256(&self.transcript),
+                                        12,
+                                    );
                                     let ms = self.next_msg();
                                     let fin = handshake_msg(HS_FINISHED, ms, &v);
                                     self.transcript.extend_from_slice(&fin);
@@ -751,7 +890,12 @@ pub mod client {
                                     reply = Some(out);
                                 }
                                 HS_FINISHED => {
-                                    let v = prf(&self.master, "server finished", &sha256(&self.transcript), 12);
+                                    let v = prf(
+                                        &self.master,
+                                        "server finished",
+                                        &sha256(&self.transcript),
+                                        12,
+                                    );
                                     assert_eq!(b, v.as_slice(), "server Finished");
                                     self.open = true;
                                 }
@@ -782,13 +926,21 @@ mod tests {
     use super::*;
 
     fn unhex(s: &str) -> Vec<u8> {
-        (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
     }
 
     #[test]
     fn prf_matches_the_published_tls12_sha256_vector() {
         // The TLS 1.2 PRF (SHA-256) test vector posted to the IETF TLS list.
-        let out = prf(&unhex("9bbe436ba940f017b17652849a71db35"), "test label", &unhex("a0ba9f936cda311827a6f796ffd5198c"), 100);
+        let out = prf(
+            &unhex("9bbe436ba940f017b17652849a71db35"),
+            "test label",
+            &unhex("a0ba9f936cda311827a6f796ffd5198c"),
+            100,
+        );
         assert_eq!(hex(&out[..16]), "e3f229ba727be17b8d122620557cd453");
         assert_eq!(out.len(), 100);
     }
@@ -823,9 +975,16 @@ mod tests {
         assert!(s.recv(&first, now, &lookup).data.is_empty(), "replayed");
         let later: Vec<Vec<u8>> = (0..70).map(|i| c.seal(&[i])).collect();
         assert_eq!(s.recv(&later[69], now, &lookup).data, vec![vec![69u8]]);
-        assert_eq!(s.recv(&later[10], now, &lookup).data, vec![vec![10u8]], "late but inside the window");
+        assert_eq!(
+            s.recv(&later[10], now, &lookup).data,
+            vec![vec![10u8]],
+            "late but inside the window"
+        );
         assert!(s.recv(&later[10], now, &lookup).data.is_empty(), "replayed");
-        assert!(s.recv(&later[2], now, &lookup).data.is_empty(), "older than the window");
+        assert!(
+            s.recv(&later[2], now, &lookup).data.is_empty(),
+            "older than the window"
+        );
         let down = s.seal(&[0xDA, 0x72, 0, 1]).unwrap();
         assert_eq!(c.recv(&down).1, vec![vec![0xDA, 0x72, 0, 1]]);
         assert_eq!(s.identity, id);
@@ -836,14 +995,32 @@ mod tests {
         let secret = [5u8; 32];
         let mut c = Client::new(&[3u8; 16], &[7u8; 64], true);
         let first = c.hello();
-        let Hello::Verify(hvr) = check_hello(&secret, b"10.0.0.2:5000", &first) else { panic!("no HelloVerifyRequest") };
+        let Hello::Verify(hvr) = check_hello(&secret, b"10.0.0.2:5000", &first) else {
+            panic!("no HelloVerifyRequest")
+        };
         let (again, _) = c.recv(&hvr);
         let again = again.unwrap();
-        assert_eq!(check_hello(&secret, b"10.0.0.2:5000", &again), Hello::Verified);
+        assert_eq!(
+            check_hello(&secret, b"10.0.0.2:5000", &again),
+            Hello::Verified
+        );
         // The same cookie from another address, or under another secret, isn't one.
-        assert!(matches!(check_hello(&secret, b"10.0.0.9:5000", &again), Hello::Verify(_)));
-        assert!(matches!(check_hello(&[6u8; 32], b"10.0.0.2:5000", &again), Hello::Verify(_)));
-        assert_eq!(check_hello(&secret, b"x", &[23, 0xFE, 0xFD, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0]), Hello::Other);
+        assert!(matches!(
+            check_hello(&secret, b"10.0.0.9:5000", &again),
+            Hello::Verify(_)
+        ));
+        assert!(matches!(
+            check_hello(&[6u8; 32], b"10.0.0.2:5000", &again),
+            Hello::Verify(_)
+        ));
+        assert_eq!(
+            check_hello(
+                &secret,
+                b"x",
+                &[23, 0xFE, 0xFD, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0]
+            ),
+            Hello::Other
+        );
         // The session then completes with message_seq following the second ClientHello.
         let lookup = |i: &[u8]| (i == [3u8; 16]).then(|| vec![7u8; 64]);
         let now = Instant::now();
@@ -915,7 +1092,8 @@ mod tests {
         let psk: Vec<u8> = (0..64u8).collect();
         let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
         let port = sock.local_addr().unwrap().port();
-        sock.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+        sock.set_read_timeout(Some(Duration::from_millis(200)))
+            .unwrap();
         let server = {
             let psk = psk.clone();
             std::thread::spawn(move || {
@@ -927,7 +1105,9 @@ mod tests {
                 let deadline = Instant::now() + Duration::from_secs(20);
                 let mut buf = [0u8; 2048];
                 while Instant::now() < deadline && !got.ends_with(b"\n") {
-                    let Ok((n, from)) = sock.recv_from(&mut buf) else { continue };
+                    let Ok((n, from)) = sock.recv_from(&mut buf) else {
+                        continue;
+                    };
                     // As the relay does: a session only for an address that echoed its cookie.
                     if session.is_none() {
                         match check_hello(&secret, from.to_string().as_bytes(), &buf[..n]) {
@@ -965,8 +1145,21 @@ mod tests {
         let mut child = Command::new(openssl)
             // No console window of its own (tests mustn't flash one on screen).
             .creation_flags(0x0800_0000)
-            .args(["s_client", "-dtls1_2", "-connect", &format!("127.0.0.1:{port}"), "-cipher", "PSK-AES128-GCM-SHA256"])
-            .args(["-psk", &psk_hex, "-psk_identity", std::str::from_utf8(identity).unwrap(), "-quiet"])
+            .args([
+                "s_client",
+                "-dtls1_2",
+                "-connect",
+                &format!("127.0.0.1:{port}"),
+                "-cipher",
+                "PSK-AES128-GCM-SHA256",
+            ])
+            .args([
+                "-psk",
+                &psk_hex,
+                "-psk_identity",
+                std::str::from_utf8(identity).unwrap(),
+                "-quiet",
+            ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -974,7 +1167,12 @@ mod tests {
             .unwrap();
         // s_client sends stdin once the handshake is done; give it a moment.
         std::thread::sleep(Duration::from_millis(1500));
-        child.stdin.as_mut().unwrap().write_all(b"hello relay\n").unwrap();
+        child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(b"hello relay\n")
+            .unwrap();
         child.stdin.as_mut().unwrap().flush().unwrap();
         let (open, ems, got) = server.join().unwrap();
         let mut stdout = child.stdout.take().unwrap();
@@ -1070,14 +1268,30 @@ mod tests {
 
         // Epoch-0 ClientHello at max 48-bit sequence must not spill into epoch 1.
         let m = handshake_msg(HS_CLIENT_HELLO, 0, &b);
-        let mut pkt = vec![CT_HANDSHAKE, DTLS12[0], DTLS12[1], 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF];
+        let mut pkt = vec![
+            CT_HANDSHAKE,
+            DTLS12[0],
+            DTLS12[1],
+            0,
+            0,
+            0xFF,
+            0xFF,
+            0xFF,
+            0xFF,
+            0xFF,
+            0xFF,
+        ];
         pkt.extend_from_slice(&(m.len() as u16).to_be_bytes());
         pkt.extend_from_slice(&m);
         let mut s = Session::new(now);
         let r = s.recv(&pkt, now, &lookup);
         assert_eq!(r.send.len(), 1);
         for (_, _, seq, _) in records(&r.send[0]) {
-            assert_eq!(seq >> 48, 0, "epoch-0 handshake record must stay in epoch 0");
+            assert_eq!(
+                seq >> 48,
+                0,
+                "epoch-0 handshake record must stay in epoch 0"
+            );
         }
     }
 }

@@ -33,11 +33,11 @@
 //! and the size it starts at is made the pane's where it comes from: the display modes
 //! it's offered and its saved settings (saves/screen_learn.rs).
 
+use peerparty_core::sync::traced::Mutex;
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{LazyLock, OnceLock};
-use peerparty_core::sync::traced::Mutex;
 use std::time::{Duration, Instant};
 
 use retour::GenericDetour;
@@ -49,13 +49,26 @@ use crate::log;
 type SetFullscreen = unsafe extern "system" fn(usize, i32, usize) -> i32;
 type GetFullscreen = unsafe extern "system" fn(usize, *mut i32, *mut usize) -> i32;
 type ResizeTarget = unsafe extern "system" fn(usize, usize) -> i32;
-type CreateSwapChain = unsafe extern "system" fn(usize, usize, *mut SwapChainDesc, *mut usize) -> i32;
-type CreateForHwnd = unsafe extern "system" fn(usize, usize, usize, usize, *const FullscreenDesc, usize, *mut usize) -> i32;
+type CreateSwapChain =
+    unsafe extern "system" fn(usize, usize, *mut SwapChainDesc, *mut usize) -> i32;
+type CreateForHwnd = unsafe extern "system" fn(
+    usize,
+    usize,
+    usize,
+    usize,
+    *const FullscreenDesc,
+    usize,
+    *mut usize,
+) -> i32;
 type OutputGetDesc = unsafe extern "system" fn(usize, *mut OutputDesc) -> i32;
-type GetDisplayModeList = unsafe extern "system" fn(usize, u32, u32, *mut u32, *mut ModeDesc) -> i32;
-type GetDisplayModeList1 = unsafe extern "system" fn(usize, u32, u32, *mut u32, *mut ModeDesc1) -> i32;
-type FindClosestMode = unsafe extern "system" fn(usize, *const ModeDesc, *mut ModeDesc, usize) -> i32;
-type FindClosestMode1 = unsafe extern "system" fn(usize, *const ModeDesc1, *mut ModeDesc1, usize) -> i32;
+type GetDisplayModeList =
+    unsafe extern "system" fn(usize, u32, u32, *mut u32, *mut ModeDesc) -> i32;
+type GetDisplayModeList1 =
+    unsafe extern "system" fn(usize, u32, u32, *mut u32, *mut ModeDesc1) -> i32;
+type FindClosestMode =
+    unsafe extern "system" fn(usize, *const ModeDesc, *mut ModeDesc, usize) -> i32;
+type FindClosestMode1 =
+    unsafe extern "system" fn(usize, *const ModeDesc1, *mut ModeDesc1, usize) -> i32;
 
 static SET_FULLSCREEN: OnceLock<GenericDetour<SetFullscreen>> = OnceLock::new();
 static GET_FULLSCREEN: OnceLock<GenericDetour<GetFullscreen>> = OnceLock::new();
@@ -69,7 +82,8 @@ static OUTPUT_CLOSEST: OnceLock<GenericDetour<FindClosestMode>> = OnceLock::new(
 static OUTPUT_CLOSEST1: OnceLock<GenericDetour<FindClosestMode1>> = OnceLock::new();
 
 /// Swap chains the game asked to be fullscreen, kept windowed.
-static WANTED: LazyLock<Mutex<HashSet<usize>>> = LazyLock::new(|| Mutex::new("video.fullscreen.wanted", Default::default()));
+static WANTED: LazyLock<Mutex<HashSet<usize>>> =
+    LazyLock::new(|| Mutex::new("video.fullscreen.wanted", Default::default()));
 static WANTED_ANY: AtomicBool = AtomicBool::new(false);
 /// Packed `(w | (h << 32))` backbuffer size of an exclusive-fullscreen swap chain when it
 /// differs from the pane's virtual size (0 when inactive or matching the pane).
@@ -82,7 +96,8 @@ static STRETCHED_SIZE: AtomicU64 = AtomicU64::new(0);
 /// A frames/window mismatch being watched: the frames' packed size, and since when.
 static MISMATCH: Mutex<Option<(u64, Instant)>> = Mutex::new("video.fullscreen.mismatch", None);
 /// Recent `swapchain_fit` transitions for the active game window (`SwapchainFit`).
-static SWAPCHAIN_FIT: Mutex<SwapchainFit> = Mutex::new("video.fullscreen.swapchain_fit", SwapchainFit::new());
+static SWAPCHAIN_FIT: Mutex<SwapchainFit> =
+    Mutex::new("video.fullscreen.swapchain_fit", SwapchainFit::new());
 /// Fast-path flag: true while `SWAPCHAIN_FIT` has a pending non-pane size awaiting
 /// presentation confirmation (avoids locking on the steady-state present hot path).
 static HAS_PENDING_RESIZE: AtomicBool = AtomicBool::new(false);
@@ -113,9 +128,24 @@ thread_local! {
 
 const S_OK: i32 = 0;
 const DXGI_ERROR_MORE_DATA: i32 = 0x887A_0003u32 as i32;
-const IID_IDXGIFACTORY: Guid = Guid(0x7b7166ec, 0x21c7, 0x44ae, [0xb2, 0x1a, 0xc9, 0xae, 0x32, 0x1a, 0xe3, 0x69]);
-const IID_IDXGIFACTORY2: Guid = Guid(0x50c83a1c, 0xe072, 0x4c48, [0x87, 0xb0, 0x36, 0x30, 0xfa, 0x36, 0xa6, 0xd0]);
-const IID_IDXGIOUTPUT1: Guid = Guid(0x00cddea8, 0x939b, 0x4b83, [0xa3, 0x40, 0xa6, 0x85, 0x22, 0x66, 0x66, 0xcc]);
+const IID_IDXGIFACTORY: Guid = Guid(
+    0x7b7166ec,
+    0x21c7,
+    0x44ae,
+    [0xb2, 0x1a, 0xc9, 0xae, 0x32, 0x1a, 0xe3, 0x69],
+);
+const IID_IDXGIFACTORY2: Guid = Guid(
+    0x50c83a1c,
+    0xe072,
+    0x4c48,
+    [0x87, 0xb0, 0x36, 0x30, 0xfa, 0x36, 0xa6, 0xd0],
+);
+const IID_IDXGIOUTPUT1: Guid = Guid(
+    0x00cddea8,
+    0x939b,
+    0x4b83,
+    [0xa3, 0x40, 0xa6, 0x85, 0x22, 0x66, 0x66, 0xcc],
+);
 
 /// `DXGI_OUTPUT_DESC`.
 #[repr(C)]
@@ -218,12 +248,21 @@ pub(crate) enum Stretch {
 /// Pure helper: a windowed swap chain's `frames` presented to the game's window of client
 /// size `client` in a pane of size `pane`, with the window held at `held` (None: the
 /// pane). Frames too small to be the game's (a throwaway, a splash) say nothing.
-pub(crate) fn stretch_decision(frames: (u32, u32), client: (u32, u32), pane: (u32, u32), held: Option<(u32, u32)>) -> Stretch {
+pub(crate) fn stretch_decision(
+    frames: (u32, u32),
+    client: (u32, u32),
+    pane: (u32, u32),
+    held: Option<(u32, u32)>,
+) -> Stretch {
     if frames.0 < 320 || frames.1 < 200 || client.0 == 0 || client.1 == 0 {
         return Stretch::Fits;
     }
     if frames == pane {
-        return if held.is_some() { Stretch::Release } else { Stretch::Fits };
+        return if held.is_some() {
+            Stretch::Release
+        } else {
+            Stretch::Fits
+        };
     }
     if held == Some(frames) || frames == client {
         return Stretch::Fits;
@@ -256,7 +295,10 @@ struct PendingResize {
 
 #[derive(Clone, Copy, Debug)]
 enum FitGuard {
-    Active { window_start: Option<Instant>, flips: u32 },
+    Active {
+        window_start: Option<Instant>,
+        flips: u32,
+    },
     Suppressed,
 }
 
@@ -274,7 +316,10 @@ impl SwapchainFit {
     pub(crate) const fn new() -> Self {
         Self {
             hwnd: 0,
-            guard: FitGuard::Active { window_start: None, flips: 0 },
+            guard: FitGuard::Active {
+                window_start: None,
+                flips: 0,
+            },
             pending: None,
             last_pane_resize: None,
         }
@@ -303,8 +348,14 @@ impl SwapchainFit {
     /// Cancels any pending resize for `chain` (or unconditionally when `chain == 0`).
     /// Returns the cancelled pending size, if any.
     pub(crate) fn cancel_pending(&mut self, chain: usize) -> Option<(u32, u32)> {
-        let matches = self.pending.is_some_and(|p| chain == 0 || p.chain == 0 || p.chain == chain);
-        if matches { self.pending.take().map(|p| p.size) } else { None }
+        let matches = self
+            .pending
+            .is_some_and(|p| chain == 0 || p.chain == 0 || p.chain == chain);
+        if matches {
+            self.pending.take().map(|p| p.size)
+        } else {
+            None
+        }
     }
 
     /// Pure helper: decides how `swapchain_fit` should react to a confirmed or pane-sized
@@ -321,7 +372,11 @@ impl SwapchainFit {
     ) -> SwapchainAction {
         if self.hwnd != hwnd {
             let last_pane_resize = self.last_pane_resize;
-            *self = Self { hwnd, last_pane_resize, ..Self::new() };
+            *self = Self {
+                hwnd,
+                last_pane_resize,
+                ..Self::new()
+            };
         }
         if self.is_suppressed() {
             return SwapchainAction::Ignore;
@@ -337,7 +392,11 @@ impl SwapchainFit {
             }
             Some(frames)
         };
-        if let FitGuard::Active { window_start, flips } = &mut self.guard {
+        if let FitGuard::Active {
+            window_start,
+            flips,
+        } = &mut self.guard
+        {
             let within_window = matches!(
                 *window_start,
                 Some(start) if now.saturating_duration_since(start) < OSCILLATION_WINDOW
@@ -374,7 +433,11 @@ impl SwapchainFit {
     ) -> SwapchainAction {
         if self.hwnd != hwnd {
             let last_pane_resize = self.last_pane_resize;
-            *self = Self { hwnd, last_pane_resize, ..Self::new() };
+            *self = Self {
+                hwnd,
+                last_pane_resize,
+                ..Self::new()
+            };
         }
         if self.is_suppressed() {
             self.pending = None;
@@ -481,7 +544,9 @@ pub(super) fn cancel_pending_resize(chain: usize) {
     };
     if let Some((w, h)) = cancelled {
         crate::log_throttled!(4, |_| {
-            log!("video: cancelled pending {w}x{h} swapchain_fit resize (buffers matched window or swap chain released)");
+            log!(
+                "video: cancelled pending {w}x{h} swapchain_fit resize (buffers matched window or swap chain released)"
+            );
         });
     }
 }
@@ -497,7 +562,9 @@ pub(super) fn note_pane_resized() {
     };
     if let Some((w, h)) = cancelled {
         crate::log_throttled!(4, |_| {
-            log!("video: cancelled pending {w}x{h} swapchain_fit resize because the pane was resized");
+            log!(
+                "video: cancelled pending {w}x{h} swapchain_fit resize because the pane was resized"
+            );
         });
     }
 }
@@ -515,7 +582,9 @@ fn set_stretched(size: Option<(u32, u32)>, client: (u32, u32)) {
         ),
         None => {
             if let Some((vw, vh)) = crate::window::virtual_size() {
-                log!("video: the game's frames are the pane's {vw}x{vh} again (or its window went): restoring window client size to pane");
+                log!(
+                    "video: the game's frames are the pane's {vw}x{vh} again (or its window went): restoring window client size to pane"
+                );
             }
         }
     }
@@ -533,11 +602,21 @@ fn epoch_ms() -> u64 {
 /// The client size of window `hwnd`.
 fn client_size(hwnd: usize) -> Option<(u32, u32)> {
     use windows_sys::Win32::Foundation::RECT;
-    let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-    if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd as _, &mut rc) } == 0 {
+    let mut rc = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd as _, &mut rc) }
+        == 0
+    {
         return None;
     }
-    Some(((rc.right - rc.left).max(0) as u32, (rc.bottom - rc.top).max(0) as u32))
+    Some((
+        (rc.right - rc.left).max(0) as u32,
+        (rc.bottom - rc.top).max(0) as u32,
+    ))
 }
 
 /// Advances or cancels any pending `swapchain_fit` resize when `chain` presents `w`×`h`
@@ -553,19 +632,39 @@ pub(super) fn note_swapchain_present(chain: usize, w: u32, h: u32, hwnd: usize) 
     if hwnd != crate::window::game_window() {
         return;
     }
-    let Some(pane) = crate::window::virtual_size() else { return };
-    let Some(client) = client_size(hwnd) else { return };
+    let Some(pane) = crate::window::virtual_size() else {
+        return;
+    };
+    let Some(client) = client_size(hwnd) else {
+        return;
+    };
     let (confirmed, cancelled) = {
         let mut fit = crate::sys::lock(&SWAPCHAIN_FIT);
         let prev = fit.pending.map(|p| p.size);
-        let res = fit.on_present(hwnd, chain, (w, h), client, pane, stretched_size(), Instant::now());
+        let res = fit.on_present(
+            hwnd,
+            chain,
+            (w, h),
+            client,
+            pane,
+            stretched_size(),
+            Instant::now(),
+        );
         HAS_PENDING_RESIZE.store(fit.has_pending(), Ordering::Release);
-        let cancelled = if res.is_none() && !fit.has_pending() { prev } else { None };
+        let cancelled = if res.is_none() && !fit.has_pending() {
+            prev
+        } else {
+            None
+        };
         (res, cancelled)
     };
     if let Some((pw, ph)) = cancelled {
         crate::log_throttled!(4, |_| {
-            log!("video: pending {pw}x{ph} swapchain_fit resize cancelled before settling (presented {w}x{h}; window stays {}x{})", client.0, client.1);
+            log!(
+                "video: pending {pw}x{ph} swapchain_fit resize cancelled before settling (presented {w}x{h}; window stays {}x{})",
+                client.0,
+                client.1
+            );
         });
     }
     if let Some((api, action)) = confirmed {
@@ -592,8 +691,12 @@ pub(crate) fn note_presented(w: u32, h: u32, hwnd: usize) {
     if hwnd != crate::window::game_window() {
         return;
     }
-    let Some(pane) = crate::window::virtual_size() else { return };
-    let Some(client) = client_size(hwnd) else { return };
+    let Some(pane) = crate::window::virtual_size() else {
+        return;
+    };
+    let Some(client) = client_size(hwnd) else {
+        return;
+    };
     match stretch_decision((w, h), client, pane, stretched_size()) {
         Stretch::Fits => *crate::sys::lock(&MISMATCH) = None,
         Stretch::Release => {
@@ -628,7 +731,13 @@ pub(crate) fn note_presented(w: u32, h: u32, hwnd: usize) {
     }
 }
 
-fn apply_swapchain_action(action: SwapchainAction, hwnd: usize, client: (u32, u32), pane: (u32, u32), api: &str) {
+fn apply_swapchain_action(
+    action: SwapchainAction,
+    hwnd: usize,
+    client: (u32, u32),
+    pane: (u32, u32),
+    api: &str,
+) {
     match action {
         SwapchainAction::Ignore => {}
         SwapchainAction::Apply(None) => {
@@ -679,8 +788,12 @@ pub(crate) fn note_requested(chain: usize, w: u32, h: u32, hwnd: usize, api: &'s
     if api != "Direct3D 9" && crate::sys::lock(&WANTED).contains(&chain) {
         return;
     }
-    let Some(pane) = crate::window::virtual_size() else { return };
-    let Some(client) = client_size(hwnd) else { return };
+    let Some(pane) = crate::window::virtual_size() else {
+        return;
+    };
+    let Some(client) = client_size(hwnd) else {
+        return;
+    };
     let now = Instant::now();
     let (action, armed, cancelled, deferred_grace) = {
         let mut fit = crate::sys::lock(&SWAPCHAIN_FIT);
@@ -691,8 +804,17 @@ pub(crate) fn note_requested(chain: usize, w: u32, h: u32, hwnd: usize, api: &'s
         let next = fit.pending.map(|p| (p.chain, p.size));
         HAS_PENDING_RESIZE.store(fit.has_pending(), Ordering::Release);
         let armed = next.is_some() && next != prev;
-        let cancelled = if next.is_none() { prev.map(|(_, s)| s) } else { None };
-        let deferred_grace = in_grace && next.is_none() && (w, h) != pane && (w, h) != client && held != Some((w, h)) && !fit.is_suppressed();
+        let cancelled = if next.is_none() {
+            prev.map(|(_, s)| s)
+        } else {
+            None
+        };
+        let deferred_grace = in_grace
+            && next.is_none()
+            && (w, h) != pane
+            && (w, h) != client
+            && held != Some((w, h))
+            && !fit.is_suppressed();
         (action, armed, cancelled, deferred_grace)
     };
     if armed {
@@ -720,7 +842,11 @@ pub(crate) fn note_requested(chain: usize, w: u32, h: u32, hwnd: usize, api: &'s
         && matches!(action, SwapchainAction::Ignore)
     {
         crate::log_throttled!(4, |_| {
-            log!("video: pending {pw}x{ph} swapchain_fit resize cancelled by {w}x{h} {api} request (window stays {}x{})", client.0, client.1);
+            log!(
+                "video: pending {pw}x{ph} swapchain_fit resize cancelled by {w}x{h} {api} request (window stays {}x{})",
+                client.0,
+                client.1
+            );
         });
     }
     apply_swapchain_action(action, hwnd, client, pane, api);
@@ -739,12 +865,16 @@ fn set_exclusive_size(size: Option<(u32, u32)>) {
         match size {
             Some((w, h)) if packed != 0 => {
                 if let Some((vw, vh)) = crate::window::virtual_size() {
-                    log!("video: exclusive-fullscreen backbuffer is {w}x{h} (pane {vw}x{vh}): matching window client size to {w}x{h} so cursor coordinates stay 1:1");
+                    log!(
+                        "video: exclusive-fullscreen backbuffer is {w}x{h} (pane {vw}x{vh}): matching window client size to {w}x{h} so cursor coordinates stay 1:1"
+                    );
                 }
             }
             _ => {
                 if let Some((vw, vh)) = crate::window::virtual_size() {
-                    log!("video: swap chain matches pane {vw}x{vh} (or left exclusive fullscreen): restoring window client size to pane");
+                    log!(
+                        "video: swap chain matches pane {vw}x{vh} (or left exclusive fullscreen): restoring window client size to pane"
+                    );
                 }
             }
         }
@@ -765,7 +895,8 @@ pub(super) fn note_backbuffer_size(swap: usize, w: u32, h: u32) {
         }
         return;
     }
-    let is_exclusive = crate::sys::lock(&WANTED).contains(&swap) && crate::config::screen_on("exclusive_fit");
+    let is_exclusive =
+        crate::sys::lock(&WANTED).contains(&swap) && crate::config::screen_on("exclusive_fit");
     if !is_exclusive {
         return;
     }
@@ -780,7 +911,9 @@ pub(super) fn note_backbuffer_size(swap: usize, w: u32, h: u32) {
 /// Says once that the game asked for fullscreen.
 pub fn told(how: &str) {
     if !TOLD.swap(true, Ordering::Relaxed) {
-        log!("video: the game asks for exclusive fullscreen ({how}): it stays windowed in its pane");
+        log!(
+            "video: the game asks for exclusive fullscreen ({how}): it stays windowed in its pane"
+        );
     }
 }
 
@@ -792,7 +925,10 @@ where
         return 0;
     }
     let target: T = unsafe { T::from_ptr(addr as *const ()) };
-    usize::from(crate::sys::detour::try_arm(slot, target, detour, "video", label, true) == crate::sys::detour::Armed::Hooked)
+    usize::from(
+        crate::sys::detour::try_arm(slot, target, detour, "video", label, true)
+            == crate::sys::detour::Armed::Hooked,
+    )
 }
 
 /// Hooks `IDXGIOutput` and `IDXGIOutput1` display-mode/bounds calls so DX11/DX12 games
@@ -802,7 +938,9 @@ fn install_dxgi_output() -> usize {
     if dxgi.is_null() {
         return 0;
     }
-    let Some(create_ptr) = com::proc(dxgi, c"CreateDXGIFactory1") else { return 0 };
+    let Some(create_ptr) = com::proc(dxgi, c"CreateDXGIFactory1") else {
+        return 0;
+    };
     type CreateFactory1 = unsafe extern "system" fn(*const Guid, *mut usize) -> i32;
     let create: CreateFactory1 = unsafe { std::mem::transmute(create_ptr) };
     let mut factory = 0usize;
@@ -828,13 +966,38 @@ fn install_dxgi_output() -> usize {
         return 0;
     }
     let mut n = 0;
-    n += arm(&OUTPUT_GET_DESC, com::slot(output, 7), output_get_desc as OutputGetDesc, "IDXGIOutput::GetDesc");
-    n += arm(&OUTPUT_MODES, com::slot(output, 8), output_get_modes as GetDisplayModeList, "IDXGIOutput::GetDisplayModeList");
-    n += arm(&OUTPUT_CLOSEST, com::slot(output, 9), output_find_closest as FindClosestMode, "IDXGIOutput::FindClosestMatchingMode");
+    n += arm(
+        &OUTPUT_GET_DESC,
+        com::slot(output, 7),
+        output_get_desc as OutputGetDesc,
+        "IDXGIOutput::GetDesc",
+    );
+    n += arm(
+        &OUTPUT_MODES,
+        com::slot(output, 8),
+        output_get_modes as GetDisplayModeList,
+        "IDXGIOutput::GetDisplayModeList",
+    );
+    n += arm(
+        &OUTPUT_CLOSEST,
+        com::slot(output, 9),
+        output_find_closest as FindClosestMode,
+        "IDXGIOutput::FindClosestMatchingMode",
+    );
     let out1 = com::query(output, &IID_IDXGIOUTPUT1);
     if out1 != 0 {
-        n += arm(&OUTPUT_MODES1, com::slot(out1, 19), output_get_modes1 as GetDisplayModeList1, "IDXGIOutput1::GetDisplayModeList1");
-        n += arm(&OUTPUT_CLOSEST1, com::slot(out1, 20), output_find_closest1 as FindClosestMode1, "IDXGIOutput1::FindClosestMatchingMode1");
+        n += arm(
+            &OUTPUT_MODES1,
+            com::slot(out1, 19),
+            output_get_modes1 as GetDisplayModeList1,
+            "IDXGIOutput1::GetDisplayModeList1",
+        );
+        n += arm(
+            &OUTPUT_CLOSEST1,
+            com::slot(out1, 20),
+            output_find_closest1 as FindClosestMode1,
+            "IDXGIOutput1::FindClosestMatchingMode1",
+        );
         release(out1);
     }
     release(output);
@@ -845,17 +1008,55 @@ fn install_dxgi_output() -> usize {
 /// the throwaway swap chain `swap` (dxgi.rs): every swap chain, factory and output shares them.
 pub fn install_dxgi(swap: usize) -> usize {
     let mut n = 0;
-    n += arm(&SET_FULLSCREEN, com::slot(swap, 10), set_fullscreen as SetFullscreen, "IDXGISwapChain::SetFullscreenState");
-    n += arm(&GET_FULLSCREEN, com::slot(swap, 11), get_fullscreen as GetFullscreen, "IDXGISwapChain::GetFullscreenState");
-    n += arm(&RESIZE_TARGET, com::slot(swap, 14), resize_target as ResizeTarget, "IDXGISwapChain::ResizeTarget");
+    n += arm(
+        &SET_FULLSCREEN,
+        com::slot(swap, 10),
+        set_fullscreen as SetFullscreen,
+        "IDXGISwapChain::SetFullscreenState",
+    );
+    n += arm(
+        &GET_FULLSCREEN,
+        com::slot(swap, 11),
+        get_fullscreen as GetFullscreen,
+        "IDXGISwapChain::GetFullscreenState",
+    );
+    n += arm(
+        &RESIZE_TARGET,
+        com::slot(swap, 14),
+        resize_target as ResizeTarget,
+        "IDXGISwapChain::ResizeTarget",
+    );
     let mut factory = 0usize;
     // IDXGIObject::GetParent.
-    if vcall!(swap, 6, fn(*const Guid, *mut usize) -> i32, &IID_IDXGIFACTORY, &mut factory) >= 0 && factory != 0 {
-        n += arm(&CREATE_SWAP_CHAIN, com::slot(factory, 10), create_swap_chain as CreateSwapChain, "IDXGIFactory::CreateSwapChain");
-        n += arm(&MAKE_ASSOCIATION, com::slot(factory, 8), make_window_association as MakeWindowAssociation, "IDXGIFactory::MakeWindowAssociation");
+    if vcall!(
+        swap,
+        6,
+        fn(*const Guid, *mut usize) -> i32,
+        &IID_IDXGIFACTORY,
+        &mut factory
+    ) >= 0
+        && factory != 0
+    {
+        n += arm(
+            &CREATE_SWAP_CHAIN,
+            com::slot(factory, 10),
+            create_swap_chain as CreateSwapChain,
+            "IDXGIFactory::CreateSwapChain",
+        );
+        n += arm(
+            &MAKE_ASSOCIATION,
+            com::slot(factory, 8),
+            make_window_association as MakeWindowAssociation,
+            "IDXGIFactory::MakeWindowAssociation",
+        );
         let f2 = com::query(factory, &IID_IDXGIFACTORY2);
         if f2 != 0 {
-            n += arm(&CREATE_FOR_HWND, com::slot(f2, 15), create_for_hwnd as CreateForHwnd, "IDXGIFactory2::CreateSwapChainForHwnd");
+            n += arm(
+                &CREATE_FOR_HWND,
+                com::slot(f2, 15),
+                create_for_hwnd as CreateForHwnd,
+                "IDXGIFactory2::CreateSwapChainForHwnd",
+            );
             release(f2);
         }
         release(factory);
@@ -876,22 +1077,44 @@ trait DxgiMode: Copy + Default {
     fn set_dims(&mut self, w: u32, h: u32);
     fn scanline(&self) -> u32;
     fn refresh(&self) -> (u32, u32);
-    fn stereo(&self) -> i32 { 0 }
+    fn stereo(&self) -> i32 {
+        0
+    }
 }
 
 impl DxgiMode for ModeDesc {
-    fn dims(&self) -> (u32, u32) { (self.width, self.height) }
-    fn set_dims(&mut self, w: u32, h: u32) { self.width = w; self.height = h; }
-    fn scanline(&self) -> u32 { self.scanline }
-    fn refresh(&self) -> (u32, u32) { (self.refresh_num, self.refresh_den) }
+    fn dims(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+    fn set_dims(&mut self, w: u32, h: u32) {
+        self.width = w;
+        self.height = h;
+    }
+    fn scanline(&self) -> u32 {
+        self.scanline
+    }
+    fn refresh(&self) -> (u32, u32) {
+        (self.refresh_num, self.refresh_den)
+    }
 }
 
 impl DxgiMode for ModeDesc1 {
-    fn dims(&self) -> (u32, u32) { (self.width, self.height) }
-    fn set_dims(&mut self, w: u32, h: u32) { self.width = w; self.height = h; }
-    fn scanline(&self) -> u32 { self.scanline }
-    fn refresh(&self) -> (u32, u32) { (self.refresh_num, self.refresh_den) }
-    fn stereo(&self) -> i32 { self.stereo }
+    fn dims(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+    fn set_dims(&mut self, w: u32, h: u32) {
+        self.width = w;
+        self.height = h;
+    }
+    fn scanline(&self) -> u32 {
+        self.scanline
+    }
+    fn refresh(&self) -> (u32, u32) {
+        (self.refresh_num, self.refresh_den)
+    }
+    fn stereo(&self) -> i32 {
+        self.stereo
+    }
 }
 
 fn pane_modes<M: DxgiMode>(raw: &[M], vw: u32, vh: u32) -> Vec<M> {
@@ -946,7 +1169,13 @@ pub fn pane_display_modes1(raw: &[ModeDesc1], vw: u32, vh: u32) -> Vec<ModeDesc1
 fn closest_in_pane(want: (u32, u32), closest: &mut (u32, u32), vw: u32, vh: u32) {
     if *closest != (vw, vh) {
         crate::log_throttled!(4, |n| {
-            log!("video: the game asks DXGI for the display mode closest to {}x{}: told the pane's {vw}x{vh}, not {}x{} (call {n})", want.0, want.1, closest.0, closest.1);
+            log!(
+                "video: the game asks DXGI for the display mode closest to {}x{}: told the pane's {vw}x{vh}, not {}x{} (call {n})",
+                want.0,
+                want.1,
+                closest.0,
+                closest.1
+            );
         });
     }
     *closest = (vw, vh);
@@ -1017,7 +1246,10 @@ unsafe fn get_modes_impl<M: DxgiMode>(
     raw.truncate(got as usize);
     let modes = pane_modes(&raw, vw, vh);
     crate::log_throttled!(2, |_| {
-        log!("video: DXGI {label} modes for pane {vw}x{vh}: {got} monitor mode(s) -> {} pane mode(s) (format {format})", modes.len());
+        log!(
+            "video: DXGI {label} modes for pane {vw}x{vh}: {got} monitor mode(s) -> {} pane mode(s) (format {format})",
+            modes.len()
+        );
     });
     if desc.is_null() {
         unsafe { *num_modes = modes.len() as u32 };
@@ -1188,7 +1420,11 @@ const ALLOW_MODE_SWITCH: u32 = 0x2;
 /// Strips `DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH` while the copy is kept windowed so
 /// DXGI cannot change the display mode on a swap chain create or resize.
 pub(super) fn keep_flags(flags: u32, windowed: bool) -> u32 {
-    if windowed { flags & !ALLOW_MODE_SWITCH } else { flags }
+    if windowed {
+        flags & !ALLOW_MODE_SWITCH
+    } else {
+        flags
+    }
 }
 
 /// Drops any remembered fullscreen wish for `swap` (when its window is destroyed), and
@@ -1253,7 +1489,15 @@ fn finish_create(swap: usize, device: usize, want_fs: bool, dims: Option<(u32, u
     }
 }
 
-unsafe fn finish_virtual_create(out: *mut usize, swap: usize, device: usize, w: u32, h: u32, hwnd: usize, want_fs: bool) -> i32 {
+unsafe fn finish_virtual_create(
+    out: *mut usize,
+    swap: usize,
+    device: usize,
+    w: u32,
+    h: u32,
+    hwnd: usize,
+    want_fs: bool,
+) -> i32 {
     if want_fs {
         told("a fullscreen swap chain");
     }
@@ -1391,7 +1635,15 @@ mod tests {
     use super::*;
 
     fn mode(w: u32, h: u32, num: u32, den: u32) -> ModeDesc {
-        ModeDesc { width: w, height: h, refresh_num: num, refresh_den: den, format: 28, scanline: 1, scaling: 0 }
+        ModeDesc {
+            width: w,
+            height: h,
+            refresh_num: num,
+            refresh_den: den,
+            format: 28,
+            scanline: 1,
+            scaling: 0,
+        }
     }
 
     #[test]
@@ -1400,10 +1652,16 @@ mod tests {
         // Creating a fullscreen swap chain must record it as wanted after clearing stale
         // state for that address (not wipe the wish immediately after setting it).
         finish_create(swap, 0, true, None);
-        assert!(crate::sys::lock(&WANTED).contains(&swap), "fullscreen wish stays recorded");
+        assert!(
+            crate::sys::lock(&WANTED).contains(&swap),
+            "fullscreen wish stays recorded"
+        );
         // A later windowed swap chain at the same address clears the old wish.
         finish_create(swap, 0, false, None);
-        assert!(!crate::sys::lock(&WANTED).contains(&swap), "windowed swap chain clears stale wish");
+        assert!(
+            !crate::sys::lock(&WANTED).contains(&swap),
+            "windowed swap chain clears stale wish"
+        );
         // Explicit cleanup on window destroy also removes the entry.
         finish_create(swap, 0, true, None);
         forget_swap(swap);
@@ -1450,7 +1708,19 @@ mod tests {
         assert!(exact.iter().all(|m| (m.width, m.height) == (1280, 720)));
         // Empty (unsupported format) stays empty.
         assert!(pane_display_modes(&[], 1720, 1440).is_empty());
-        let raw1: Vec<ModeDesc1> = raw.iter().map(|m| ModeDesc1 { width: m.width, height: m.height, refresh_num: m.refresh_num, refresh_den: m.refresh_den, format: m.format, scanline: m.scanline, scaling: m.scaling, stereo: 0 }).collect();
+        let raw1: Vec<ModeDesc1> = raw
+            .iter()
+            .map(|m| ModeDesc1 {
+                width: m.width,
+                height: m.height,
+                refresh_num: m.refresh_num,
+                refresh_den: m.refresh_den,
+                format: m.format,
+                scanline: m.scanline,
+                scaling: m.scaling,
+                stereo: 0,
+            })
+            .collect();
         let got1 = pane_display_modes1(&raw1, 1793, 1440);
         assert_eq!(got1.len(), 2);
         assert!(got1.iter().all(|m| (m.width, m.height) == (1793, 1440)));
@@ -1459,7 +1729,12 @@ mod tests {
     #[test]
     fn closest_mode_in_a_pane_is_the_pane() {
         // A saved low mode, one larger than the pane and "any size" all come back as the pane.
-        for (want, real) in [((720, 540), (720, 576)), ((2560, 1080), (2560, 1080)), ((0, 0), (3440, 1440)), ((1720, 1440), (1600, 1200))] {
+        for (want, real) in [
+            ((720, 540), (720, 576)),
+            ((2560, 1080), (2560, 1080)),
+            ((0, 0), (3440, 1440)),
+            ((1720, 1440), (1600, 1200)),
+        ] {
             let mut c = real;
             closest_in_pane(want, &mut c, 1720, 1440);
             assert_eq!(c, (1720, 1440), "asked {want:?}");
@@ -1470,22 +1745,49 @@ mod tests {
     fn stretched_frames_size_the_window_only_when_they_differ() {
         let pane = (1720, 1440);
         // A game borderless at 1024x768: a window the pane's size, frames stretched.
-        assert_eq!(stretch_decision((1024, 768), (1720, 1440), pane, None), Stretch::Mismatch);
+        assert_eq!(
+            stretch_decision((1024, 768), (1720, 1440), pane, None),
+            Stretch::Mismatch
+        );
         // Once held at the frames' size, nothing more to do, even if the game later sizes
         // its buffers to that window (ResizeBuffers(0, 0)).
-        assert_eq!(stretch_decision((1024, 768), (1024, 768), pane, Some((1024, 768))), Stretch::Fits);
+        assert_eq!(
+            stretch_decision((1024, 768), (1024, 768), pane, Some((1024, 768))),
+            Stretch::Fits
+        );
         // Another resolution picked while held: the window follows it.
-        assert_eq!(stretch_decision((1280, 960), (1024, 768), pane, Some((1024, 768))), Stretch::Mismatch);
+        assert_eq!(
+            stretch_decision((1280, 960), (1024, 768), pane, Some((1024, 768))),
+            Stretch::Mismatch
+        );
         // The pane's resolution again: back to the pane.
-        assert_eq!(stretch_decision((1720, 1440), (1024, 768), pane, Some((1024, 768))), Stretch::Release);
+        assert_eq!(
+            stretch_decision((1720, 1440), (1024, 768), pane, Some((1024, 768))),
+            Stretch::Release
+        );
         // Frames the pane's size, or the game's own smaller window drawn 1:1: fine as it is.
-        assert_eq!(stretch_decision((1720, 1440), (1720, 1440), pane, None), Stretch::Fits);
-        assert_eq!(stretch_decision((1280, 720), (1280, 720), pane, None), Stretch::Fits);
+        assert_eq!(
+            stretch_decision((1720, 1440), (1720, 1440), pane, None),
+            Stretch::Fits
+        );
+        assert_eq!(
+            stretch_decision((1280, 720), (1280, 720), pane, None),
+            Stretch::Fits
+        );
         // A throwaway or splash swap chain, or a minimized window, says nothing.
-        assert_eq!(stretch_decision((64, 64), (1720, 1440), pane, None), Stretch::Fits);
-        assert_eq!(stretch_decision((1024, 768), (0, 0), pane, None), Stretch::Fits);
+        assert_eq!(
+            stretch_decision((64, 64), (1720, 1440), pane, None),
+            Stretch::Fits
+        );
+        assert_eq!(
+            stretch_decision((1024, 768), (0, 0), pane, None),
+            Stretch::Fits
+        );
         // Frames larger than the pane (a saved native resolution): the window takes them too.
-        assert_eq!(stretch_decision((3440, 1440), (1720, 1440), pane, None), Stretch::Mismatch);
+        assert_eq!(
+            stretch_decision((3440, 1440), (1720, 1440), pane, None),
+            Stretch::Mismatch
+        );
     }
 
     #[test]
@@ -1496,18 +1798,61 @@ mod tests {
         let mut fit = SwapchainFit::new();
 
         // Single non-pane resolution change (e.g. from settings menu) applies immediately.
-        assert_eq!(fit.step(hwnd, (1920, 1080), pane, pane, None, t0), SwapchainAction::Apply(Some((1920, 1080))));
+        assert_eq!(
+            fit.step(hwnd, (1920, 1080), pane, pane, None, t0),
+            SwapchainAction::Apply(Some((1920, 1080)))
+        );
         // Redundant requests for the already-held size are ignored and don't count as flips.
         for i in 1..=10 {
             let t = t0 + Duration::from_millis(i * 16);
-            assert_eq!(fit.step(hwnd, (1920, 1080), (1920, 1080), pane, Some((1920, 1080)), t), SwapchainAction::Ignore);
+            assert_eq!(
+                fit.step(
+                    hwnd,
+                    (1920, 1080),
+                    (1920, 1080),
+                    pane,
+                    Some((1920, 1080)),
+                    t
+                ),
+                SwapchainAction::Ignore
+            );
         }
         // Returning to the pane releases immediately.
-        assert_eq!(fit.step(hwnd, pane, (1920, 1080), pane, Some((1920, 1080)), t0 + Duration::from_millis(500)), SwapchainAction::Apply(None));
+        assert_eq!(
+            fit.step(
+                hwnd,
+                pane,
+                (1920, 1080),
+                pane,
+                Some((1920, 1080)),
+                t0 + Duration::from_millis(500)
+            ),
+            SwapchainAction::Apply(None)
+        );
         // Redundant pane requests while already at pane are ignored.
-        assert_eq!(fit.step(hwnd, pane, pane, pane, None, t0 + Duration::from_millis(520)), SwapchainAction::Ignore);
+        assert_eq!(
+            fit.step(
+                hwnd,
+                pane,
+                pane,
+                pane,
+                None,
+                t0 + Duration::from_millis(520)
+            ),
+            SwapchainAction::Ignore
+        );
         // Switching to another resolution still works.
-        assert_eq!(fit.step(hwnd, (1280, 720), pane, pane, None, t0 + Duration::from_millis(600)), SwapchainAction::Apply(Some((1280, 720))));
+        assert_eq!(
+            fit.step(
+                hwnd,
+                (1280, 720),
+                pane,
+                pane,
+                None,
+                t0 + Duration::from_millis(600)
+            ),
+            SwapchainAction::Apply(Some((1280, 720)))
+        );
     }
 
     #[test]
@@ -1519,21 +1864,72 @@ mod tests {
         let mut fit = SwapchainFit::new();
 
         // Simulate ~50 Hz ResizeBuffers <-> async SetWindowPos oscillation.
-        assert_eq!(fit.step(hwnd, alt, pane, pane, None, t0), SwapchainAction::Apply(Some(alt)));
-        assert_eq!(fit.step(hwnd, pane, pane, pane, Some(alt), t0 + Duration::from_millis(13)), SwapchainAction::Apply(None));
-        assert_eq!(fit.step(hwnd, alt, pane, pane, None, t0 + Duration::from_millis(33)), SwapchainAction::Apply(Some(alt)));
-        assert_eq!(fit.step(hwnd, pane, alt, pane, Some(alt), t0 + Duration::from_millis(53)), SwapchainAction::BackOff);
+        assert_eq!(
+            fit.step(hwnd, alt, pane, pane, None, t0),
+            SwapchainAction::Apply(Some(alt))
+        );
+        assert_eq!(
+            fit.step(
+                hwnd,
+                pane,
+                pane,
+                pane,
+                Some(alt),
+                t0 + Duration::from_millis(13)
+            ),
+            SwapchainAction::Apply(None)
+        );
+        assert_eq!(
+            fit.step(hwnd, alt, pane, pane, None, t0 + Duration::from_millis(33)),
+            SwapchainAction::Apply(Some(alt))
+        );
+        assert_eq!(
+            fit.step(
+                hwnd,
+                pane,
+                alt,
+                pane,
+                Some(alt),
+                t0 + Duration::from_millis(53)
+            ),
+            SwapchainAction::BackOff
+        );
         // Once backed off, further requests on the same window are ignored even after the window elapses.
-        assert_eq!(fit.step(hwnd, alt, pane, pane, None, t0 + Duration::from_millis(73)), SwapchainAction::Ignore);
-        assert_eq!(fit.step(hwnd, alt, pane, pane, None, t0 + Duration::from_secs(10)), SwapchainAction::Ignore);
+        assert_eq!(
+            fit.step(hwnd, alt, pane, pane, None, t0 + Duration::from_millis(73)),
+            SwapchainAction::Ignore
+        );
+        assert_eq!(
+            fit.step(hwnd, alt, pane, pane, None, t0 + Duration::from_secs(10)),
+            SwapchainAction::Ignore
+        );
 
         // Oscillation starting while already held at a non-pane size also triggers BackOff
         // (even when the 4th transition itself is a non-pane request).
         let mut fit2 = SwapchainFit::new();
-        assert_eq!(fit2.step(hwnd, pane, alt, pane, Some(alt), t0), SwapchainAction::Apply(None));
-        assert_eq!(fit2.step(hwnd, alt, pane, pane, None, t0 + Duration::from_millis(20)), SwapchainAction::Apply(Some(alt)));
-        assert_eq!(fit2.step(hwnd, pane, alt, pane, Some(alt), t0 + Duration::from_millis(40)), SwapchainAction::Apply(None));
-        assert_eq!(fit2.step(hwnd, alt, pane, pane, None, t0 + Duration::from_millis(60)), SwapchainAction::BackOff);
+        assert_eq!(
+            fit2.step(hwnd, pane, alt, pane, Some(alt), t0),
+            SwapchainAction::Apply(None)
+        );
+        assert_eq!(
+            fit2.step(hwnd, alt, pane, pane, None, t0 + Duration::from_millis(20)),
+            SwapchainAction::Apply(Some(alt))
+        );
+        assert_eq!(
+            fit2.step(
+                hwnd,
+                pane,
+                alt,
+                pane,
+                Some(alt),
+                t0 + Duration::from_millis(40)
+            ),
+            SwapchainAction::Apply(None)
+        );
+        assert_eq!(
+            fit2.step(hwnd, alt, pane, pane, None, t0 + Duration::from_millis(60)),
+            SwapchainAction::BackOff
+        );
     }
 
     #[test]
@@ -1548,8 +1944,14 @@ mod tests {
         for cycle in 0..5u64 {
             let t_stretch = t0 + Duration::from_secs(cycle * 10);
             let t_release = t_stretch + Duration::from_secs(5);
-            assert_eq!(fit.step(hwnd, alt, pane, pane, None, t_stretch), SwapchainAction::Apply(Some(alt)));
-            assert_eq!(fit.step(hwnd, pane, alt, pane, Some(alt), t_release), SwapchainAction::Apply(None));
+            assert_eq!(
+                fit.step(hwnd, alt, pane, pane, None, t_stretch),
+                SwapchainAction::Apply(Some(alt))
+            );
+            assert_eq!(
+                fit.step(hwnd, pane, alt, pane, Some(alt), t_release),
+                SwapchainAction::Apply(None)
+            );
         }
     }
 
@@ -1561,24 +1963,103 @@ mod tests {
         let mut fit = SwapchainFit::new();
 
         // Suppress swapchain_fit on the first window.
-        assert_eq!(fit.step(0x100, alt, pane, pane, None, t0), SwapchainAction::Apply(Some(alt)));
-        assert_eq!(fit.step(0x100, pane, alt, pane, Some(alt), t0 + Duration::from_millis(20)), SwapchainAction::Apply(None));
-        assert_eq!(fit.step(0x100, alt, pane, pane, None, t0 + Duration::from_millis(40)), SwapchainAction::Apply(Some(alt)));
-        assert_eq!(fit.step(0x100, pane, alt, pane, Some(alt), t0 + Duration::from_millis(60)), SwapchainAction::BackOff);
+        assert_eq!(
+            fit.step(0x100, alt, pane, pane, None, t0),
+            SwapchainAction::Apply(Some(alt))
+        );
+        assert_eq!(
+            fit.step(
+                0x100,
+                pane,
+                alt,
+                pane,
+                Some(alt),
+                t0 + Duration::from_millis(20)
+            ),
+            SwapchainAction::Apply(None)
+        );
+        assert_eq!(
+            fit.step(0x100, alt, pane, pane, None, t0 + Duration::from_millis(40)),
+            SwapchainAction::Apply(Some(alt))
+        );
+        assert_eq!(
+            fit.step(
+                0x100,
+                pane,
+                alt,
+                pane,
+                Some(alt),
+                t0 + Duration::from_millis(60)
+            ),
+            SwapchainAction::BackOff
+        );
 
         // Destroying an unrelated secondary window does NOT lift suppression.
         fit.forget_window(0x999);
-        assert_eq!(fit.step(0x100, alt, pane, pane, None, t0 + Duration::from_millis(80)), SwapchainAction::Ignore);
+        assert_eq!(
+            fit.step(0x100, alt, pane, pane, None, t0 + Duration::from_millis(80)),
+            SwapchainAction::Ignore
+        );
 
         // Destroying the tracked window clears suppression (even if Windows recycles the same HWND).
         fit.forget_window(0x100);
-        assert_eq!(fit.step(0x100, alt, pane, pane, None, t0 + Duration::from_millis(100)), SwapchainAction::Apply(Some(alt)));
+        assert_eq!(
+            fit.step(
+                0x100,
+                alt,
+                pane,
+                pane,
+                None,
+                t0 + Duration::from_millis(100)
+            ),
+            SwapchainAction::Apply(Some(alt))
+        );
 
         // Re-suppress and verify a different HWND also starts clean.
-        assert_eq!(fit.step(0x100, pane, alt, pane, Some(alt), t0 + Duration::from_millis(120)), SwapchainAction::Apply(None));
-        assert_eq!(fit.step(0x100, alt, pane, pane, None, t0 + Duration::from_millis(140)), SwapchainAction::Apply(Some(alt)));
-        assert_eq!(fit.step(0x100, pane, alt, pane, Some(alt), t0 + Duration::from_millis(160)), SwapchainAction::BackOff);
-        assert_eq!(fit.step(0x200, alt, pane, pane, None, t0 + Duration::from_millis(180)), SwapchainAction::Apply(Some(alt)));
+        assert_eq!(
+            fit.step(
+                0x100,
+                pane,
+                alt,
+                pane,
+                Some(alt),
+                t0 + Duration::from_millis(120)
+            ),
+            SwapchainAction::Apply(None)
+        );
+        assert_eq!(
+            fit.step(
+                0x100,
+                alt,
+                pane,
+                pane,
+                None,
+                t0 + Duration::from_millis(140)
+            ),
+            SwapchainAction::Apply(Some(alt))
+        );
+        assert_eq!(
+            fit.step(
+                0x100,
+                pane,
+                alt,
+                pane,
+                Some(alt),
+                t0 + Duration::from_millis(160)
+            ),
+            SwapchainAction::BackOff
+        );
+        assert_eq!(
+            fit.step(
+                0x200,
+                alt,
+                pane,
+                pane,
+                None,
+                t0 + Duration::from_millis(180)
+            ),
+            SwapchainAction::Apply(Some(alt))
+        );
     }
 
     #[test]
@@ -1591,23 +2072,84 @@ mod tests {
         let mut fit = SwapchainFit::new();
 
         // A non-pane request arms pending without resizing immediately.
-        assert_eq!(fit.request(hwnd, chain, alt, pane, pane, None, "DXGI", t0), SwapchainAction::Ignore);
+        assert_eq!(
+            fit.request(hwnd, chain, alt, pane, pane, None, "DXGI", t0),
+            SwapchainAction::Ignore
+        );
         assert!(fit.has_pending());
         // 1 present at the non-pane size is not enough to settle.
-        assert_eq!(fit.on_present(hwnd, chain, alt, pane, pane, None, t0 + Duration::from_millis(13)), None);
+        assert_eq!(
+            fit.on_present(
+                hwnd,
+                chain,
+                alt,
+                pane,
+                pane,
+                None,
+                t0 + Duration::from_millis(13)
+            ),
+            None
+        );
         assert!(fit.has_pending());
         // Reverting to pane size via ResizeBuffers(pane) cancels cleanly.
-        assert_eq!(fit.request(hwnd, chain, pane, pane, pane, None, "DXGI", t0 + Duration::from_millis(14)), SwapchainAction::Ignore);
+        assert_eq!(
+            fit.request(
+                hwnd,
+                chain,
+                pane,
+                pane,
+                pane,
+                None,
+                "DXGI",
+                t0 + Duration::from_millis(14)
+            ),
+            SwapchainAction::Ignore
+        );
         assert!(!fit.has_pending());
 
         // Reverting via pane-sized present also cancels cleanly.
-        assert_eq!(fit.request(hwnd, chain, alt, pane, pane, None, "DXGI", t0 + Duration::from_millis(100)), SwapchainAction::Ignore);
+        assert_eq!(
+            fit.request(
+                hwnd,
+                chain,
+                alt,
+                pane,
+                pane,
+                None,
+                "DXGI",
+                t0 + Duration::from_millis(100)
+            ),
+            SwapchainAction::Ignore
+        );
         assert!(fit.has_pending());
-        assert_eq!(fit.on_present(hwnd, chain, pane, pane, pane, None, t0 + Duration::from_millis(113)), None);
+        assert_eq!(
+            fit.on_present(
+                hwnd,
+                chain,
+                pane,
+                pane,
+                pane,
+                None,
+                t0 + Duration::from_millis(113)
+            ),
+            None
+        );
         assert!(!fit.has_pending());
 
         // Explicit cancel (e.g. ResizeBuffers(0, 0) or swap chain destroyed) only clears its own chain.
-        assert_eq!(fit.request(hwnd, chain, alt, pane, pane, None, "DXGI", t0 + Duration::from_millis(200)), SwapchainAction::Ignore);
+        assert_eq!(
+            fit.request(
+                hwnd,
+                chain,
+                alt,
+                pane,
+                pane,
+                None,
+                "DXGI",
+                t0 + Duration::from_millis(200)
+            ),
+            SwapchainAction::Ignore
+        );
         assert_eq!(fit.cancel_pending(0xDEAD), None);
         assert!(fit.has_pending());
         assert_eq!(fit.cancel_pending(chain), Some(alt));
@@ -1623,14 +2165,50 @@ mod tests {
         let t0 = Instant::now();
         let mut fit = SwapchainFit::new();
 
-        assert_eq!(fit.request(hwnd, chain, alt, pane, pane, None, "DXGI", t0), SwapchainAction::Ignore);
+        assert_eq!(
+            fit.request(hwnd, chain, alt, pane, pane, None, "DXGI", t0),
+            SwapchainAction::Ignore
+        );
         // Even if frame 1 hitched past RESIZE_SETTLE, 1 present must NOT confirm.
-        assert_eq!(fit.on_present(hwnd, chain, alt, pane, pane, None, t0 + Duration::from_millis(500)), None);
+        assert_eq!(
+            fit.on_present(
+                hwnd,
+                chain,
+                alt,
+                pane,
+                pane,
+                None,
+                t0 + Duration::from_millis(500)
+            ),
+            None
+        );
         assert!(fit.has_pending());
         // 2nd present is still below RESIZE_SETTLE_FRAMES (3).
-        assert_eq!(fit.on_present(hwnd, chain, alt, pane, pane, None, t0 + Duration::from_millis(516)), None);
+        assert_eq!(
+            fit.on_present(
+                hwnd,
+                chain,
+                alt,
+                pane,
+                pane,
+                None,
+                t0 + Duration::from_millis(516)
+            ),
+            None
+        );
         // Reverting on the next frame cancels without ever resizing the window.
-        assert_eq!(fit.on_present(hwnd, chain, pane, pane, pane, None, t0 + Duration::from_millis(532)), None);
+        assert_eq!(
+            fit.on_present(
+                hwnd,
+                chain,
+                pane,
+                pane,
+                pane,
+                None,
+                t0 + Duration::from_millis(532)
+            ),
+            None
+        );
         assert!(!fit.has_pending());
     }
 
@@ -1643,13 +2221,61 @@ mod tests {
         let t0 = Instant::now();
         let mut fit = SwapchainFit::new();
 
-        assert_eq!(fit.request(hwnd, chain, alt, pane, pane, None, "DXGI", t0), SwapchainAction::Ignore);
+        assert_eq!(
+            fit.request(hwnd, chain, alt, pane, pane, None, "DXGI", t0),
+            SwapchainAction::Ignore
+        );
         // Redundant identical request keeps the original pending timer.
-        assert_eq!(fit.request(hwnd, chain, alt, pane, pane, None, "DXGI", t0 + Duration::from_millis(10)), SwapchainAction::Ignore);
+        assert_eq!(
+            fit.request(
+                hwnd,
+                chain,
+                alt,
+                pane,
+                pane,
+                None,
+                "DXGI",
+                t0 + Duration::from_millis(10)
+            ),
+            SwapchainAction::Ignore
+        );
         // Presents before RESIZE_SETTLE elapses do not confirm even once >= 3 frames.
-        assert_eq!(fit.on_present(hwnd, chain, alt, pane, pane, None, t0 + Duration::from_millis(16)), None);
-        assert_eq!(fit.on_present(hwnd, chain, alt, pane, pane, None, t0 + Duration::from_millis(32)), None);
-        assert_eq!(fit.on_present(hwnd, chain, alt, pane, pane, None, t0 + Duration::from_millis(48)), None);
+        assert_eq!(
+            fit.on_present(
+                hwnd,
+                chain,
+                alt,
+                pane,
+                pane,
+                None,
+                t0 + Duration::from_millis(16)
+            ),
+            None
+        );
+        assert_eq!(
+            fit.on_present(
+                hwnd,
+                chain,
+                alt,
+                pane,
+                pane,
+                None,
+                t0 + Duration::from_millis(32)
+            ),
+            None
+        );
+        assert_eq!(
+            fit.on_present(
+                hwnd,
+                chain,
+                alt,
+                pane,
+                pane,
+                None,
+                t0 + Duration::from_millis(48)
+            ),
+            None
+        );
         // Once both RESIZE_SETTLE and RESIZE_SETTLE_FRAMES are met, confirms and applies.
         assert_eq!(
             fit.on_present(hwnd, chain, alt, pane, pane, None, t0 + RESIZE_SETTLE),
@@ -1658,7 +2284,16 @@ mod tests {
         assert!(!fit.has_pending());
         // Returning to pane size releases immediately without waiting.
         assert_eq!(
-            fit.request(hwnd, chain, pane, alt, pane, Some(alt), "DXGI", t0 + Duration::from_secs(1)),
+            fit.request(
+                hwnd,
+                chain,
+                pane,
+                alt,
+                pane,
+                Some(alt),
+                "DXGI",
+                t0 + Duration::from_secs(1)
+            ),
             SwapchainAction::Apply(None)
         );
     }
@@ -1674,24 +2309,63 @@ mod tests {
         let mut fit = SwapchainFit::new();
 
         // Pending resize is cancelled when a live pane resize happens.
-        assert_eq!(fit.request(hwnd, chain, old_pane, new_pane, new_pane, None, "DXGI", t0), SwapchainAction::Ignore);
+        assert_eq!(
+            fit.request(hwnd, chain, old_pane, new_pane, new_pane, None, "DXGI", t0),
+            SwapchainAction::Ignore
+        );
         assert!(fit.has_pending());
-        assert_eq!(fit.note_pane_resized(t0 + Duration::from_millis(20)), Some(old_pane));
+        assert_eq!(
+            fit.note_pane_resized(t0 + Duration::from_millis(20)),
+            Some(old_pane)
+        );
         assert!(!fit.has_pending());
 
         // Stale intermediate drag size during the grace window does not arm swapchain_fit.
-        assert_eq!(fit.request(hwnd, chain, mid_pane, new_pane, new_pane, None, "DXGI", t0 + Duration::from_millis(50)), SwapchainAction::Ignore);
+        assert_eq!(
+            fit.request(
+                hwnd,
+                chain,
+                mid_pane,
+                new_pane,
+                new_pane,
+                None,
+                "DXGI",
+                t0 + Duration::from_millis(50)
+            ),
+            SwapchainAction::Ignore
+        );
         assert!(!fit.has_pending());
 
         // Returning to the new pane size still releases immediately even inside the grace window.
         assert_eq!(
-            fit.request(hwnd, chain, new_pane, old_pane, new_pane, Some(old_pane), "DXGI", t0 + Duration::from_millis(100)),
+            fit.request(
+                hwnd,
+                chain,
+                new_pane,
+                old_pane,
+                new_pane,
+                Some(old_pane),
+                "DXGI",
+                t0 + Duration::from_millis(100)
+            ),
             SwapchainAction::Apply(None)
         );
 
         // Once the grace window elapses, normal presentation confirmation works again.
         let t_after = t0 + Duration::from_millis(20) + STRETCH_SETTLE;
-        assert_eq!(fit.request(hwnd, chain, (1280, 720), new_pane, new_pane, None, "DXGI", t_after), SwapchainAction::Ignore);
+        assert_eq!(
+            fit.request(
+                hwnd,
+                chain,
+                (1280, 720),
+                new_pane,
+                new_pane,
+                None,
+                "DXGI",
+                t_after
+            ),
+            SwapchainAction::Ignore
+        );
         assert!(fit.has_pending());
     }
 
@@ -1705,18 +2379,55 @@ mod tests {
         let t0 = Instant::now();
         let mut fit = SwapchainFit::new();
 
-        assert_eq!(fit.request(hwnd, chain_a, alt, pane, pane, None, "DXGI", t0), SwapchainAction::Ignore);
+        assert_eq!(
+            fit.request(hwnd, chain_a, alt, pane, pane, None, "DXGI", t0),
+            SwapchainAction::Ignore
+        );
         // Presents on another swap chain at the same size do not count toward chain_a's settle.
         for i in 1..=5u64 {
-            assert_eq!(fit.on_present(hwnd, chain_b, alt, pane, pane, None, t0 + Duration::from_millis(i * 100)), None);
+            assert_eq!(
+                fit.on_present(
+                    hwnd,
+                    chain_b,
+                    alt,
+                    pane,
+                    pane,
+                    None,
+                    t0 + Duration::from_millis(i * 100)
+                ),
+                None
+            );
         }
         assert!(fit.has_pending());
         // Another swap chain on the same HWND presenting pane size cancels pending cleanly.
-        assert_eq!(fit.on_present(hwnd, chain_b, pane, pane, pane, None, t0 + Duration::from_millis(600)), None);
+        assert_eq!(
+            fit.on_present(
+                hwnd,
+                chain_b,
+                pane,
+                pane,
+                pane,
+                None,
+                t0 + Duration::from_millis(600)
+            ),
+            None
+        );
         assert!(!fit.has_pending());
 
         // forget_window clears pending only for the destroyed HWND.
-        assert_eq!(fit.request(hwnd, chain_a, alt, pane, pane, None, "Direct3D 9", t0 + Duration::from_secs(1)), SwapchainAction::Ignore);
+        assert_eq!(
+            fit.request(
+                hwnd,
+                chain_a,
+                alt,
+                pane,
+                pane,
+                None,
+                "Direct3D 9",
+                t0 + Duration::from_secs(1)
+            ),
+            SwapchainAction::Ignore
+        );
         fit.forget_window(0x9999);
         assert!(fit.has_pending());
         fit.forget_window(hwnd);

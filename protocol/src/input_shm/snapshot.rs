@@ -1,7 +1,6 @@
 use super::{
     INPUT_FLAG_CLAIM_PRESS, INPUT_FLAG_PAD_STANDBY, KEY_WORDS, MAX_PADS_PER_INSTANCE,
-    POINTER_COMPOSITOR_FRONT,
-    POINTER_LIVE_OS,
+    POINTER_COMPOSITOR_FRONT, POINTER_LIVE_OS,
 };
 
 /// What the hook does with the game's input calls.
@@ -80,14 +79,20 @@ pub fn hid_key(vid: u16, pid: u16, serial: &str) -> u64 {
 /// wireless receivers never collapse to the same key. None for a path that isn't a HID one.
 pub fn hid_instance(path: &str) -> Option<String> {
     let lower = path.trim_end_matches('\0').to_ascii_lowercase();
-    let rest = lower.strip_prefix(r"\\?\").or_else(|| lower.strip_prefix(r"\\.\")).unwrap_or(&lower);
+    let rest = lower
+        .strip_prefix(r"\\?\")
+        .or_else(|| lower.strip_prefix(r"\\.\"))
+        .unwrap_or(&lower);
     let mut parts = rest.split('#');
     if parts.next()? != "hid" {
         return None;
     }
     let raw_device: Vec<&str> = parts.next()?.split('&').filter(|p| !p.is_empty()).collect();
     let has_col = raw_device.iter().any(|p| p.starts_with("col"));
-    let device: Vec<&str> = raw_device.into_iter().filter(|p| !p.starts_with("col")).collect();
+    let device: Vec<&str> = raw_device
+        .into_iter()
+        .filter(|p| !p.starts_with("col"))
+        .collect();
     let mut instance: Vec<&str> = parts.next()?.split('&').collect();
     if device.is_empty() || instance.iter().all(|p| p.is_empty()) {
         return None;
@@ -132,7 +137,10 @@ pub fn kbm_device_key(path: &str) -> u64 {
         return 0;
     }
     let lower = trimmed.to_ascii_lowercase();
-    let rest = lower.strip_prefix(r"\\?\").or_else(|| lower.strip_prefix(r"\\.\")).unwrap_or(&lower);
+    let rest = lower
+        .strip_prefix(r"\\?\")
+        .or_else(|| lower.strip_prefix(r"\\.\"))
+        .unwrap_or(&lower);
     let core = match rest.rfind("#{") {
         Some(at) => &rest[..at],
         None => rest,
@@ -191,7 +199,11 @@ pub struct VirtualMouse {
 impl VirtualMouse {
     /// The motion (x, y) and wheel between an earlier snapshot and this one.
     pub fn motion_since(&self, earlier: &VirtualMouse) -> (i32, i32, i32) {
-        (self.delta_x.wrapping_sub(earlier.delta_x), self.delta_y.wrapping_sub(earlier.delta_y), self.wheel_delta.wrapping_sub(earlier.wheel_delta))
+        (
+            self.delta_x.wrapping_sub(earlier.delta_x),
+            self.delta_y.wrapping_sub(earlier.delta_y),
+            self.wheel_delta.wrapping_sub(earlier.wheel_delta),
+        )
     }
 
     pub fn is_down(&self, button: u32) -> bool {
@@ -256,7 +268,12 @@ pub struct PaneProjection {
 
 impl PaneProjection {
     pub fn uv_to_bits(uv: [f32; 4]) -> [u32; 4] {
-        [uv[0].to_bits(), uv[1].to_bits(), uv[2].to_bits(), uv[3].to_bits()]
+        [
+            uv[0].to_bits(),
+            uv[1].to_bits(),
+            uv[2].to_bits(),
+            uv[3].to_bits(),
+        ]
     }
 
     /// Source UV sub-rectangle `[u0, v0, u1, v1]` in `0.0..=1.0`.
@@ -286,8 +303,10 @@ impl PaneProjection {
         if !uv.iter().all(|v| v.is_finite()) {
             return None;
         }
-        let rx = ((f64::from(sx) - f64::from(self.dest_x)) / f64::from(self.dest_w)).clamp(0.0, 1.0);
-        let ry = ((f64::from(sy) - f64::from(self.dest_y)) / f64::from(self.dest_h)).clamp(0.0, 1.0);
+        let rx =
+            ((f64::from(sx) - f64::from(self.dest_x)) / f64::from(self.dest_w)).clamp(0.0, 1.0);
+        let ry =
+            ((f64::from(sy) - f64::from(self.dest_y)) / f64::from(self.dest_h)).clamp(0.0, 1.0);
         let u = f64::from(uv[0]) + rx * f64::from(uv[2] - uv[0]);
         let v = f64::from(uv[1]) + ry * f64::from(uv[3] - uv[1]);
         let gx = (u * f64::from(cw)).floor().clamp(0.0, f64::from(cw - 1)) as i32;
@@ -316,8 +335,12 @@ impl PaneProjection {
         let ry = ((v - f64::from(uv[1])) / vh).clamp(0.0, 1.0);
         let max_x = f64::from(self.dest_w - 1);
         let max_y = f64::from(self.dest_h - 1);
-        let sx = self.dest_x.saturating_add((rx * f64::from(self.dest_w)).floor().clamp(0.0, max_x) as i32);
-        let sy = self.dest_y.saturating_add((ry * f64::from(self.dest_h)).floor().clamp(0.0, max_y) as i32);
+        let sx = self
+            .dest_x
+            .saturating_add((rx * f64::from(self.dest_w)).floor().clamp(0.0, max_x) as i32);
+        let sy = self
+            .dest_y
+            .saturating_add((ry * f64::from(self.dest_h)).floor().clamp(0.0, max_y) as i32);
         Some((sx, sy))
     }
 
@@ -336,24 +359,33 @@ impl PaneProjection {
         if !(uw > 1e-6 && vh > 1e-6) {
             return None;
         }
-        let max_r = (i64::from(self.dest_x) + i64::from(self.dest_w)).min(i64::from(i32::MAX)) as i32;
-        let max_b = (i64::from(self.dest_y) + i64::from(self.dest_h)).min(i64::from(i32::MAX)) as i32;
+        let max_r =
+            (i64::from(self.dest_x) + i64::from(self.dest_w)).min(i64::from(i32::MAX)) as i32;
+        let max_b =
+            (i64::from(self.dest_y) + i64::from(self.dest_h)).min(i64::from(i32::MAX)) as i32;
         if max_r <= self.dest_x || max_b <= self.dest_y {
             return None;
         }
         let map_x = |u: f32| {
             let rx = ((f64::from(u) - f64::from(uv[0])) / uw).clamp(0.0, 1.0);
-            self.dest_x.saturating_add((rx * f64::from(self.dest_w)).round() as i32)
+            self.dest_x
+                .saturating_add((rx * f64::from(self.dest_w)).round() as i32)
         };
         let map_y = |v: f32| {
             let ry = ((f64::from(v) - f64::from(uv[1])) / vh).clamp(0.0, 1.0);
-            self.dest_y.saturating_add((ry * f64::from(self.dest_h)).round() as i32)
+            self.dest_y
+                .saturating_add((ry * f64::from(self.dest_h)).round() as i32)
         };
         let l = map_x(norm[0].min(norm[2]));
         let t = map_y(norm[1].min(norm[3]));
         let r = map_x(norm[0].max(norm[2])).max(l.saturating_add(1));
         let b = map_y(norm[1].max(norm[3])).max(t.saturating_add(1));
-        Some([l.clamp(self.dest_x, max_r - 1), t.clamp(self.dest_y, max_b - 1), r.clamp(self.dest_x + 1, max_r), b.clamp(self.dest_y + 1, max_b)])
+        Some([
+            l.clamp(self.dest_x, max_r - 1),
+            t.clamp(self.dest_y, max_b - 1),
+            r.clamp(self.dest_x + 1, max_r),
+            b.clamp(self.dest_y + 1, max_b),
+        ])
     }
 }
 
@@ -387,14 +419,22 @@ impl InputSnapshot {
             *dst = *src;
         }
         self.pad_count = n as u8;
-        self.pad = if n > 0 { self.pads[0] } else { VirtualPad::default() };
+        self.pad = if n > 0 {
+            self.pads[0]
+        } else {
+            VirtualPad::default()
+        };
         self
     }
 
     /// Number of controller ports configured on this copy (honors legacy single-`pad` snapshots).
     pub fn effective_pad_count(&self) -> usize {
         let n = usize::from(self.pad_count).min(MAX_PADS_PER_INSTANCE);
-        if n > 0 { n } else { usize::from(self.pad.connected) }
+        if n > 0 {
+            n
+        } else {
+            usize::from(self.pad.connected)
+        }
     }
 
     /// Controller at in-game `port` (`0..MAX_PADS_PER_INSTANCE`), if present.
@@ -427,7 +467,10 @@ impl InputSnapshot {
         if key == 0 {
             return None;
         }
-        (0..self.effective_pad_count()).find(|&i| self.pad_at(i).is_some_and(|p| p.connected && p.hid_key == key))
+        (0..self.effective_pad_count()).find(|&i| {
+            self.pad_at(i)
+                .is_some_and(|p| p.connected && p.hid_key == key)
+        })
     }
 
     /// Port index of the connected pad matching `wgi_id`, if any.
@@ -435,12 +478,18 @@ impl InputSnapshot {
         if id == 0 {
             return None;
         }
-        (0..self.effective_pad_count()).find(|&i| self.pad_at(i).is_some_and(|p| p.connected && p.wgi_id == id))
+        (0..self.effective_pad_count()).find(|&i| {
+            self.pad_at(i)
+                .is_some_and(|p| p.connected && p.wgi_id == id)
+        })
     }
 
     /// Port index of the connected pad matching real XInput slot `slot`, if any.
     pub fn port_for_xinput(&self, slot: u8) -> Option<usize> {
-        (0..self.effective_pad_count()).find(|&i| self.pad_at(i).is_some_and(|p| p.connected && p.xinput_slot == Some(slot)))
+        (0..self.effective_pad_count()).find(|&i| {
+            self.pad_at(i)
+                .is_some_and(|p| p.connected && p.xinput_slot == Some(slot))
+        })
     }
 
     /// Whether port `port` currently has a first-use claim press active.
@@ -448,6 +497,7 @@ impl InputSnapshot {
         if port >= MAX_PADS_PER_INSTANCE {
             return false;
         }
-        (self.pad_claim_mask & (1u32 << port) != 0) || (port == 0 && self.flags & INPUT_FLAG_CLAIM_PRESS != 0)
+        (self.pad_claim_mask & (1u32 << port) != 0)
+            || (port == 0 && self.flags & INPUT_FLAG_CLAIM_PRESS != 0)
     }
 }

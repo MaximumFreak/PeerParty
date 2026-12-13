@@ -15,19 +15,38 @@ impl GpCodec for Codec18 {
     const NULL_CODE: u8 = NULL;
     const STR_CODE: u8 = STR;
 
-    fn write_typed(w: &mut Vec<u8>, v: &Value, depth: usize) -> R<()> { write_typed(w, v, depth) }
-    fn read_typed(r: &mut Rd, depth: usize) -> R<Value> { read_typed(r, depth) }
-    fn write_count(w: &mut Vec<u8>, n: usize) -> R<()> { w_len(w, n); Ok(()) }
-    fn read_count(r: &mut Rd) -> R<usize> { r_len(r) }
+    fn write_typed(w: &mut Vec<u8>, v: &Value, depth: usize) -> R<()> {
+        write_typed(w, v, depth)
+    }
+    fn read_typed(r: &mut Rd, depth: usize) -> R<Value> {
+        read_typed(r, depth)
+    }
+    fn write_count(w: &mut Vec<u8>, n: usize) -> R<()> {
+        w_len(w, n);
+        Ok(())
+    }
+    fn read_count(r: &mut Rd) -> R<usize> {
+        r_len(r)
+    }
     fn write_param_count(w: &mut Vec<u8>, n: usize) -> R<()> {
-        if n > 255 { return Err("more than 255 parameters"); }
+        if n > 255 {
+            return Err("more than 255 parameters");
+        }
         w.push(n as u8);
         Ok(())
     }
-    fn read_param_count(r: &mut Rd) -> R<usize> { Ok(r.u8()? as usize) }
-    fn write_i16(w: &mut Vec<u8>, v: i16) { w.extend_from_slice(&v.to_le_bytes()); }
-    fn read_i16(r: &mut Rd) -> R<i16> { Ok(r.u16le()? as i16) }
-    fn write_str(w: &mut Vec<u8>, s: &str) -> R<()> { w_str(w, s) }
+    fn read_param_count(r: &mut Rd) -> R<usize> {
+        Ok(r.u8()? as usize)
+    }
+    fn write_i16(w: &mut Vec<u8>, v: i16) {
+        w.extend_from_slice(&v.to_le_bytes());
+    }
+    fn read_i16(r: &mut Rd) -> R<i16> {
+        Ok(r.u16le()? as i16)
+    }
+    fn write_str(w: &mut Vec<u8>, s: &str) -> R<()> {
+        w_str(w, s)
+    }
 }
 
 gp_common::gp_public_api!(Codec18);
@@ -339,10 +358,15 @@ fn dict_body(w: &mut Vec<u8>, ty: &DictTy, entries: &[(Value, Value)], depth: us
 /// Declared types v1.8 can carry; anything else becomes `object` (typed elements).
 fn norm(ty: &DictTy) -> DictTy {
     let key = match ty.key {
-        Ty::Bool | Ty::Byte | Ty::Short | Ty::Float | Ty::Double | Ty::Str | Ty::Int | Ty::Long => ty.key.clone(),
+        Ty::Bool | Ty::Byte | Ty::Short | Ty::Float | Ty::Double | Ty::Str | Ty::Int | Ty::Long => {
+            ty.key.clone()
+        }
         _ => Ty::Any,
     };
-    DictTy { key, val: norm_val(&ty.val) }
+    DictTy {
+        key,
+        val: norm_val(&ty.val),
+    }
 }
 
 fn norm_val(t: &Ty) -> Ty {
@@ -413,7 +437,11 @@ fn val_ty(w: &mut Vec<u8>, t: &Ty) {
             }
             w.push(array_code(t).unwrap_or(OBJECTS));
         }
-        other => w.push(scalar_ty_code(other).or_else(|| array_code(other)).unwrap_or(0)),
+        other => w.push(
+            scalar_ty_code(other)
+                .or_else(|| array_code(other))
+                .unwrap_or(0),
+        ),
     }
 }
 
@@ -512,12 +540,21 @@ fn read_payload(r: &mut Rd, tc: u8, depth: usize) -> R<Value> {
         }
         REQUEST => {
             let code = r.u8()?;
-            Value::Request(Box::new(Request { code, params: gp_common::read_params_at::<Codec18>(r, depth + 1)? }))
+            Value::Request(Box::new(Request {
+                code,
+                params: gp_common::read_params_at::<Codec18>(r, depth + 1)?,
+            }))
         }
-        RESPONSE => Value::Response(Box::new(gp_common::read_response_at::<Codec18>(r, depth + 1)?)),
+        RESPONSE => Value::Response(Box::new(gp_common::read_response_at::<Codec18>(
+            r,
+            depth + 1,
+        )?)),
         EVENT => {
             let code = r.u8()?;
-            Value::Event(Box::new(EventMsg { code, params: gp_common::read_params_at::<Codec18>(r, depth + 1)? }))
+            Value::Event(Box::new(EventMsg {
+                code,
+                params: gp_common::read_params_at::<Codec18>(r, depth + 1)?,
+            }))
         }
         ARRAY => {
             let n = r_len(r)?;
@@ -539,17 +576,29 @@ fn read_payload(r: &mut Rd, tc: u8, depth: usize) -> R<Value> {
         SHORTS => {
             let n = r_len(r)?;
             let b = r.take(n.checked_mul(2).ok_or("truncated")?)?;
-            Value::Shorts(b.chunks(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect())
+            Value::Shorts(
+                b.chunks(2)
+                    .map(|c| i16::from_le_bytes([c[0], c[1]]))
+                    .collect(),
+            )
         }
         FLOATS => {
             let n = r_len(r)?;
             let b = r.take(n.checked_mul(4).ok_or("truncated")?)?;
-            Value::Floats(b.chunks(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect())
+            Value::Floats(
+                b.chunks(4)
+                    .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
+                    .collect(),
+            )
         }
         DOUBLES => {
             let n = r_len(r)?;
             let b = r.take(n.checked_mul(8).ok_or("truncated")?)?;
-            Value::Doubles(b.chunks(8).map(|c| f64::from_le_bytes(c.try_into().unwrap())).collect())
+            Value::Doubles(
+                b.chunks(8)
+                    .map(|c| f64::from_le_bytes(c.try_into().unwrap()))
+                    .collect(),
+            )
         }
         STRS => {
             let n = r_len(r)?;
@@ -696,7 +745,9 @@ fn read_declared(r: &mut Rd, ty: &Ty, depth: usize) -> R<Value> {
         Ty::Long => {
             return Ok(Value::Long(r_long(r)?));
         }
-        other => scalar_ty_code(other).or_else(|| array_code(other)).ok_or("bad declared type")?,
+        other => scalar_ty_code(other)
+            .or_else(|| array_code(other))
+            .ok_or("bad declared type")?,
     };
     read_payload(r, code, depth)
 }

@@ -70,7 +70,10 @@ mod tests {
         let (a, b) = (tcp(7), tcp(7));
         let u = udp(9);
         assert!(is_held(true, 7) && is_held(false, 9));
-        assert!(!is_held(false, 7) && !is_held(true, 9), "TCP and UDP ports are apart");
+        assert!(
+            !is_held(false, 7) && !is_held(true, 9),
+            "TCP and UDP ports are apart"
+        );
         drop(a);
         assert!(is_held(true, 7), "a second holder still has it");
         drop(b);

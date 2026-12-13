@@ -30,7 +30,11 @@ pub(super) fn unpack_size_override(packed: u64) -> Option<(u32, u32)> {
 /// Pure helper: chooses the swap-chain render size. DirectComposition swap chains are
 /// independent of the HWND client rect, so a positive `size_override` takes precedence
 /// over `client`; non-composition swap chains always track `client`.
-pub(super) fn resolve_target_size(composition: bool, client: (u32, u32), size_override: Option<(u32, u32)>) -> (u32, u32) {
+pub(super) fn resolve_target_size(
+    composition: bool,
+    client: (u32, u32),
+    size_override: Option<(u32, u32)>,
+) -> (u32, u32) {
     if composition
         && let Some((ow, oh)) = size_override
         && ow > 0
@@ -48,7 +52,10 @@ pub(super) fn client_size(hwnd: HWND) -> (u32, u32) {
     if unsafe { GetClientRect(hwnd, &mut r) } == 0 {
         return (0, 0);
     }
-    ((r.right - r.left).max(0) as u32, (r.bottom - r.top).max(0) as u32)
+    (
+        (r.right - r.left).max(0) as u32,
+        (r.bottom - r.top).max(0) as u32,
+    )
 }
 
 /// Notes once when an external OSD hook DLL (such as RTSS) is loaded in the compositor
@@ -64,7 +71,9 @@ pub(super) fn note_external_osd() {
         let w = wide(dll);
         if !unsafe { GetModuleHandleW(w.as_ptr()) }.is_null() {
             if !NOTED.swap(true, Ordering::Relaxed) {
-                eprintln!("peerparty: session: {dll} is loaded in the compositor process; pipeline state is rebound every frame");
+                eprintln!(
+                    "peerparty: session: {dll} is loaded in the compositor process; pipeline state is rebound every frame"
+                );
             }
             return;
         }
@@ -101,8 +110,18 @@ impl Default for Pane {
     fn default() -> Pane {
         Pane {
             draw: PaneDraw {
-                dest: PaneRect { x: 0, y: 0, width: 0, height: 0 },
-                pane: PaneRect { x: 0, y: 0, width: 0, height: 0 },
+                dest: PaneRect {
+                    x: 0,
+                    y: 0,
+                    width: 0,
+                    height: 0,
+                },
+                pane: PaneRect {
+                    x: 0,
+                    y: 0,
+                    width: 0,
+                    height: 0,
+                },
                 uv: FULL_UV,
                 z: 0,
                 rotation: 0,
@@ -181,7 +200,11 @@ impl Shown {
             self.missed,
             self.presents as f32 / secs
         );
-        *self = Shown { since: Some(now), last: self.last, ..Shown::default() };
+        *self = Shown {
+            since: Some(now),
+            last: self.last,
+            ..Shown::default()
+        };
         Some(line)
     }
 }
@@ -205,7 +228,11 @@ impl Pane {
     /// The set drawn: the newest one with a frame (the previous one until the new one
     /// has its first).
     pub(super) fn shown(&self) -> Option<&Opened> {
-        self.opened.as_ref().filter(|o| o.last.is_some()).or(self.previous.as_ref()).or(self.opened.as_ref())
+        self.opened
+            .as_ref()
+            .filter(|o| o.last.is_some())
+            .or(self.previous.as_ref())
+            .or(self.opened.as_ref())
     }
 }
 
@@ -277,7 +304,11 @@ pub(super) fn pipelined_fence_limit(
 /// for wake-up. Also reports whether every pane marked in `expected_mask` has a fresh
 /// frame ready (used by VBlank-aligned late-latch compositing to present early once all
 /// active synced panes submit/finish rendering).
-pub(super) fn any_fresh_with_expected(panes: &mut [Pane], frames: HANDLE, expected_mask: u64) -> (bool, bool) {
+pub(super) fn any_fresh_with_expected(
+    panes: &mut [Pane],
+    frames: HANDLE,
+    expected_mask: u64,
+) -> (bool, bool) {
     let mut fresh = false;
     let mut all_expected = expected_mask != 0;
     for (i, p) in panes.iter_mut().enumerate() {
@@ -290,7 +321,11 @@ pub(super) fn any_fresh_with_expected(panes: &mut [Pane], frames: HANDLE, expect
             if o.last.is_some() && p.previous.is_some() {
                 pane_fresh = true;
             } else if o.pixels {
-                if ring.header().peek(o.surface.generation).is_some_and(|f| o.last != Some(f)) {
+                if ring
+                    .header()
+                    .peek(o.surface.generation)
+                    .is_some_and(|f| o.last != Some(f))
+                {
                     pane_fresh = true;
                 }
             } else if let Some(done) = content_completed(o) {
@@ -298,9 +333,14 @@ pub(super) fn any_fresh_with_expected(panes: &mut [Pane], frames: HANDLE, expect
                 if o.last_submitted_fence > done {
                     arm_content_fence(o, done, o.last_submitted_fence, frames);
                 } else {
-                    let (newest_completed, earliest_pending) = ring.header().inspect_slots(generation, done);
+                    let (newest_completed, earliest_pending) =
+                        ring.header().inspect_slots(generation, done);
                     let has_fresh_completed = newest_completed.is_some_and(|f| o.last != Some(f));
-                    let pub_ready = ring.header().published().filter(|pub_f| pub_f.generation == generation).map(|pub_f| pub_f.ready);
+                    let pub_ready = ring
+                        .header()
+                        .published()
+                        .filter(|pub_f| pub_f.generation == generation)
+                        .map(|pub_f| pub_f.ready);
                     let limit = pipelined_fence_limit(
                         !p.draw.preview,
                         done,
@@ -310,7 +350,8 @@ pub(super) fn any_fresh_with_expected(panes: &mut [Pane], frames: HANDLE, expect
                         pub_ready,
                     );
                     if limit > done {
-                        let (newest_pipe, next_pending) = ring.header().inspect_slots(generation, limit);
+                        let (newest_pipe, next_pending) =
+                            ring.header().inspect_slots(generation, limit);
                         if newest_pipe.is_some_and(|f| o.last != Some(f)) {
                             pane_fresh = true;
                         }
@@ -333,7 +374,12 @@ pub(super) fn any_fresh_with_expected(panes: &mut [Pane], frames: HANDLE, expect
         } else if i < 64 && (expected_mask & (1u64 << i)) != 0 {
             all_expected = false;
         }
-        if p.draw.input.as_ref().and_then(|m| m.fast_mouse()).is_some_and(|fm| fm.is_virtual_cursor() && fm.generation() != p.last_cursor_gen) {
+        if p.draw
+            .input
+            .as_ref()
+            .and_then(|m| m.fast_mouse())
+            .is_some_and(|fm| fm.is_virtual_cursor() && fm.generation() != p.last_cursor_gen)
+        {
             fresh = true;
         }
     }
@@ -352,7 +398,10 @@ fn any_synced_visible_pane(panes: &[Pane]) -> bool {
             && p.draw.dest.width > 0
             && p.draw.dest.height > 0
             && p.opened.is_some()
-            && p.draw.ring.as_ref().is_some_and(|r| r.header().sync_active())
+            && p.draw
+                .ring
+                .as_ref()
+                .is_some_and(|r| r.header().sync_active())
     })
 }
 
@@ -391,7 +440,12 @@ fn wait_for_events(frames: HANDLE, wake: HANDLE, timer: HANDLE, timeout: std::ti
 pub(super) fn note_all(panes: &[Pane], line: &str) {
     let mut seen = Vec::new();
     for p in panes {
-        let pid = p.opened.as_ref().map(|o| o.surface.pid).or_else(|| p.draw.surface.as_ref().map(|s| s.pid)).unwrap_or(0);
+        let pid = p
+            .opened
+            .as_ref()
+            .map(|o| o.surface.pid)
+            .or_else(|| p.draw.surface.as_ref().map(|s| s.pid))
+            .unwrap_or(0);
         if pid != 0 && !seen.contains(&pid) {
             seen.push(pid);
             peerparty_launcher_rt::logging::note(pid, line);
@@ -404,7 +458,12 @@ pub(super) fn note_all(panes: &[Pane], line: &str) {
 /// that's its current set's frame taken now (only those are released: an old set's fence
 /// means nothing to the copy now), and a bitmask of visible synced panes that advanced
 /// to a fresh frame on this draw.
-pub(super) fn take_frames_with_mask(r: &mut Renderer, panes: &mut [Pane], dirty: &mut bool, frames: HANDLE) -> (bool, Vec<Option<(usize, u64)>>, Vec<bool>, u64) {
+pub(super) fn take_frames_with_mask(
+    r: &mut Renderer,
+    panes: &mut [Pane],
+    dirty: &mut bool,
+    frames: HANDLE,
+) -> (bool, Vec<Option<(usize, u64)>>, Vec<bool>, u64) {
     let mut fresh = false;
     let mut synced_fresh_mask = 0u64;
     let mut take: Vec<Option<(usize, u64)>> = Vec::with_capacity(panes.len());
@@ -447,12 +506,21 @@ pub(super) fn take_frames_with_mask(r: &mut Renderer, panes: &mut [Pane], dirty:
                     arm_content_fence(o, done, o.last_submitted_fence, frames);
                     if let Some((slot, _)) = o.last {
                         t = Some((slot, o.last_submitted_fence));
-                        now = !preview && ring.header().published().is_some_and(|p| p.generation == generation);
+                        now = !preview
+                            && ring
+                                .header()
+                                .published()
+                                .is_some_and(|p| p.generation == generation);
                     }
                 } else {
-                    let (newest_completed, earliest_pending) = ring.header().inspect_slots(generation, done);
+                    let (newest_completed, earliest_pending) =
+                        ring.header().inspect_slots(generation, done);
                     let has_fresh_completed = newest_completed.is_some_and(|f| o.last != Some(f));
-                    let pub_ready = ring.header().published().filter(|pub_f| pub_f.generation == generation).map(|pub_f| pub_f.ready);
+                    let pub_ready = ring
+                        .header()
+                        .published()
+                        .filter(|pub_f| pub_f.generation == generation)
+                        .map(|pub_f| pub_f.ready);
                     let limit = pipelined_fence_limit(
                         !preview,
                         done,
@@ -462,9 +530,11 @@ pub(super) fn take_frames_with_mask(r: &mut Renderer, panes: &mut [Pane], dirty:
                         pub_ready,
                     );
                     let frame = if preview {
-                        ring.header().peek_ready(generation, |ready| ready == 0 || ready <= limit)
+                        ring.header()
+                            .peek_ready(generation, |ready| ready == 0 || ready <= limit)
                     } else {
-                        ring.header().take_ready(generation, |ready| ready == 0 || ready <= limit)
+                        ring.header()
+                            .take_ready(generation, |ready| ready == 0 || ready <= limit)
                     };
                     if let Some(f) = frame {
                         let wait_fence = if f.ready > done { f.ready } else { 0 };
@@ -488,7 +558,11 @@ pub(super) fn take_frames_with_mask(r: &mut Renderer, panes: &mut [Pane], dirty:
                         if let Some((slot, _)) = o.last {
                             t = Some((slot, 0));
                             // Signal release only if this generation is still active in the ring.
-                            now = !preview && ring.header().published().is_some_and(|p| p.generation == generation);
+                            now = !preview
+                                && ring
+                                    .header()
+                                    .published()
+                                    .is_some_and(|p| p.generation == generation);
                         }
                     }
                 }
@@ -513,12 +587,23 @@ pub(super) fn take_frames_with_mask(r: &mut Renderer, panes: &mut [Pane], dirty:
 }
 
 #[cfg(test)]
-pub(super) fn take_frames(r: &mut Renderer, panes: &mut [Pane], dirty: &mut bool, frames: HANDLE) -> (bool, Vec<Option<(usize, u64)>>, Vec<bool>) {
+pub(super) fn take_frames(
+    r: &mut Renderer,
+    panes: &mut [Pane],
+    dirty: &mut bool,
+    frames: HANDLE,
+) -> (bool, Vec<Option<(usize, u64)>>, Vec<bool>) {
     let (fresh, take, taken, _) = take_frames_with_mask(r, panes, dirty, frames);
     (fresh, take, taken)
 }
 
-pub(super) fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pause_on_occluded: bool) {
+pub(super) fn run(
+    hwnd: usize,
+    shared: &Shared,
+    frames: HANDLE,
+    wake: HANDLE,
+    pause_on_occluded: bool,
+) {
     let hwnd = hwnd as HWND;
     let mut panes: Vec<Pane> = Vec::new();
     let mut seen = u64::MAX;
@@ -587,7 +672,9 @@ pub(super) fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pa
                 wait_timeouts += 1;
                 set_live(shared, &panes, false);
                 if wait_timeouts == 1 || wait_timeouts == MAX_WAIT_TIMEOUTS {
-                    let msg = format!("session: compositor frame waitable timed out (rc={rc:#x}, count={wait_timeouts})");
+                    let msg = format!(
+                        "session: compositor frame waitable timed out (rc={rc:#x}, count={wait_timeouts})"
+                    );
                     eprintln!("peerparty: {msg}");
                     note_all(&panes, &msg);
                 }
@@ -597,7 +684,10 @@ pub(super) fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pa
                     && !r.fallbacks.dcomp_failed
                 {
                     r.fallbacks.hwnd_flip_failed = true;
-                    note_all(&panes, "session: compositor HWND flip waitable timed out under VSync; falling back to DirectComposition");
+                    note_all(
+                        &panes,
+                        "session: compositor HWND flip waitable timed out under VSync; falling back to DirectComposition",
+                    );
                 }
                 if wait_timeouts >= MAX_WAIT_TIMEOUTS {
                     reset_gpu(&mut panes);
@@ -653,12 +743,20 @@ pub(super) fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pa
             }
         }
         let size_override = unpack_size_override(override_packed);
-        let has_ui = underlay.is_some() || overlay.is_some() || panes.iter().any(|p| p.draw.toast.is_some() || p.draw.hud.is_some());
+        let has_ui = underlay.is_some()
+            || overlay.is_some()
+            || panes
+                .iter()
+                .any(|p| p.draw.toast.is_some() || p.draw.hud.is_some());
         // A device on the copies' adapter (or default adapter when GPU UI is active).
         if gpu.is_none()
             && let Some(luid) = prefer.take().or_else(|| {
                 if let Some(s) = panes.iter().find_map(|p| p.draw.surface.clone()) {
-                    if s.pixels.is_some() { default_luid() } else { luid_of(s.textures[0]) }
+                    if s.pixels.is_some() {
+                        default_luid()
+                    } else {
+                        luid_of(s.textures[0])
+                    }
                 } else if has_ui {
                     default_luid()
                 } else {
@@ -678,7 +776,13 @@ pub(super) fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pa
             expected_mask = 0;
             if let Some(r) = &gpu {
                 let mode = r.swap_mode_desc();
-                note_all(&panes, &format!("session: compositor swap chain ready ({mode}, 3 buffers, {})", if r.display.hdr { "HDR scRGB" } else { "SDR" }));
+                note_all(
+                    &panes,
+                    &format!(
+                        "session: compositor swap chain ready ({mode}, 3 buffers, {})",
+                        if r.display.hdr { "HDR scRGB" } else { "SDR" }
+                    ),
+                );
             } else {
                 failed_luid = Some(luid);
             }
@@ -690,7 +794,9 @@ pub(super) fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pa
             set_failed_with_uninit(shared, &panes, failed_luid.is_some(), true);
             continue;
         };
-        shared.composition_active.store(r.composition && r.dcomp_dev != 0, Ordering::Release);
+        shared
+            .composition_active
+            .store(r.composition && r.dcomp_dev != 0, Ordering::Release);
         if shared.hold_frame.load(Ordering::Acquire) && panes.is_empty() {
             waiting_for_vblank = false;
             vblank_at = None;
@@ -717,10 +823,19 @@ pub(super) fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pa
                 r.allow_tearing,
                 r.display.hdr,
             );
-        if r.composition != want_comp && if want_comp { !r.fallbacks.dcomp_failed } else { !r.fallbacks.hwnd_flip_failed } {
+        if r.composition != want_comp
+            && if want_comp {
+                !r.fallbacks.dcomp_failed
+            } else {
+                !r.fallbacks.hwnd_flip_failed
+            }
+        {
             if r.switch_swap_chain_for(want_comp, sync_interval > 0) {
                 let mode = r.swap_mode_desc();
-                note_all(&panes, &format!("session: compositor swap chain switched to {mode}"));
+                note_all(
+                    &panes,
+                    &format!("session: compositor swap chain switched to {mode}"),
+                );
                 if waiting_for_vblank {
                     signal_pace_all(&panes);
                 }
@@ -728,10 +843,15 @@ pub(super) fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pa
                 waitable_ready = false;
                 vblank_at = None;
                 hwnd_flip_stalls = 0;
-                shared.composition_active.store(r.composition && r.dcomp_dev != 0, Ordering::Release);
+                shared
+                    .composition_active
+                    .store(r.composition && r.dcomp_dev != 0, Ordering::Release);
                 dirty = true;
             } else if r.swap == 0 {
-                note_all(&panes, "session: compositor swap chain switch lost the swap chain; making a new device");
+                note_all(
+                    &panes,
+                    "session: compositor swap chain switch lost the swap chain; making a new device",
+                );
                 if waiting_for_vblank {
                     signal_pace_all(&panes);
                 }
@@ -748,10 +868,16 @@ pub(super) fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pa
             } else {
                 if want_comp {
                     r.fallbacks.dcomp_failed = true;
-                    note_all(&panes, "session: compositor DirectComposition swap chain unavailable; staying on HWND flip");
+                    note_all(
+                        &panes,
+                        "session: compositor DirectComposition swap chain unavailable; staying on HWND flip",
+                    );
                 } else {
                     r.fallbacks.hwnd_flip_failed = true;
-                    note_all(&panes, "session: compositor HWND flip swap chain unavailable; staying on DirectComposition");
+                    note_all(
+                        &panes,
+                        "session: compositor HWND flip swap chain unavailable; staying on DirectComposition",
+                    );
                 }
                 // `switch_swap_chain_for` already tore down and recreated the fallback swap
                 // chain (with a fresh waitable handle), so reset VBlank pacing state and redraw.
@@ -762,17 +888,26 @@ pub(super) fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pa
                 waitable_ready = false;
                 vblank_at = None;
                 hwnd_flip_stalls = 0;
-                shared.composition_active.store(r.composition && r.dcomp_dev != 0, Ordering::Release);
+                shared
+                    .composition_active
+                    .store(r.composition && r.dcomp_dev != 0, Ordering::Release);
                 dirty = true;
             }
         }
         open_pane_surfaces(r, &mut panes, &mut dirty);
         // The copies' frames moved to another adapter (a splash screen on one GPU, the
         // game on the other): with nothing drawn from this device, move to that one.
-        if panes.iter().all(|p| p.opened.is_none() && p.previous.is_none())
-            && let Some(other) = panes.iter().find_map(|p| p.failed_on).filter(|l| failed_luid != Some(*l))
+        if panes
+            .iter()
+            .all(|p| p.opened.is_none() && p.previous.is_none())
+            && let Some(other) = panes
+                .iter()
+                .find_map(|p| p.failed_on)
+                .filter(|l| failed_luid != Some(*l))
         {
-            eprintln!("peerparty: session: the copies' frames are on another graphics adapter now; the window's device moves there");
+            eprintln!(
+                "peerparty: session: the copies' frames are on another graphics adapter now; the window's device moves there"
+            );
             reset_gpu(&mut panes);
             gpu = None;
             prefer = Some(other);
@@ -805,7 +940,10 @@ pub(super) fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pa
             }
             waiting_for_vblank = false;
             vblank_at = None;
-            if since.elapsed() < OCCLUDED_RETRY || vcall!(r.swap, 8, fn(u32, u32) -> i32, 0, DXGI_PRESENT_TEST) == DXGI_STATUS_OCCLUDED {
+            if since.elapsed() < OCCLUDED_RETRY
+                || vcall!(r.swap, 8, fn(u32, u32) -> i32, 0, DXGI_PRESENT_TEST)
+                    == DXGI_STATUS_OCCLUDED
+            {
                 if since.elapsed() >= OCCLUDED_RETRY {
                     occluded = Some(std::time::Instant::now());
                 }
@@ -813,7 +951,10 @@ pub(super) fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pa
                 continue;
             }
             eprintln!("peerparty: session: the window can be seen again; drawing resumes");
-            note_all(&panes, "session: the window can be seen again; drawing resumes");
+            note_all(
+                &panes,
+                "session: the window can be seen again; drawing resumes",
+            );
             occluded = None;
             dirty = true;
         }
@@ -829,7 +970,8 @@ pub(super) fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pa
         }
         let (fresh, all_expected) = any_fresh_with_expected(&mut panes, frames, expected_mask);
         set_live(shared, &panes, true);
-        let late_latch = sync_interval > 0 && !r.waitable.is_null() && any_synced_visible_pane(&panes);
+        let late_latch =
+            sync_interval > 0 && !r.waitable.is_null() && any_synced_visible_pane(&panes);
         if let Some(vb) = vblank_at {
             let deadline = vb + late_latch_window(r.display.refresh_hz, sync_interval.max(1));
             let past_deadline = std::time::Instant::now() >= deadline;
@@ -853,13 +995,22 @@ pub(super) fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pa
                 // swap chain isn't signalling its latency waitable.
                 set_live(shared, &panes, false);
                 if wait_timeouts == 1 || wait_timeouts == MAX_WAIT_TIMEOUTS {
-                    let msg = format!("session: compositor frame waitable timed out (rc={rc:#x}, count={wait_timeouts})");
+                    let msg = format!(
+                        "session: compositor frame waitable timed out (rc={rc:#x}, count={wait_timeouts})"
+                    );
                     eprintln!("peerparty: {msg}");
                     note_all(&panes, &msg);
                 }
-                if !r.composition && sync_interval > 0 && wait_timeouts >= 2 && !r.fallbacks.dcomp_failed {
+                if !r.composition
+                    && sync_interval > 0
+                    && wait_timeouts >= 2
+                    && !r.fallbacks.dcomp_failed
+                {
                     r.fallbacks.hwnd_flip_failed = true;
-                    note_all(&panes, "session: compositor HWND flip waitable timed out under VSync; falling back to DirectComposition");
+                    note_all(
+                        &panes,
+                        "session: compositor HWND flip waitable timed out under VSync; falling back to DirectComposition",
+                    );
                 }
                 if wait_timeouts >= MAX_WAIT_TIMEOUTS {
                     reset_gpu(&mut panes);
@@ -879,14 +1030,17 @@ pub(super) fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pa
         // while waiting, is drawn now. Taken only before the wait, the copy that published
         // second each refresh had its frame drawn a refresh late, shown twice and skipped
         // as the games' timing drifted; taken both times, each frame was copied twice.
-        let (_, take, taken, new_expected_mask) = take_frames_with_mask(r, &mut panes, &mut dirty, frames);
+        let (_, take, taken, new_expected_mask) =
+            take_frames_with_mask(r, &mut panes, &mut dirty, frames);
         if new_expected_mask != 0 {
             expected_mask = new_expected_mask;
         }
         let Some(rtv) = r.target(size_override) else {
             lost += 1;
             if lost <= 5 {
-                let msg = format!("session: the window's swap chain couldn't be resized; making a new device (time {lost})");
+                let msg = format!(
+                    "session: the window's swap chain couldn't be resized; making a new device (time {lost})"
+                );
                 eprintln!("peerparty: {msg}");
                 note_all(&panes, &msg);
             }
@@ -900,7 +1054,17 @@ pub(super) fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pa
             vblank_at = None;
             continue;
         };
-        let _drawn = r.draw_layered(rtv, &mut panes, &take, underlay.as_ref(), &underlay_cache, overlay.as_ref(), &overlay_cache, ui_seen, stage);
+        let _drawn = r.draw_layered(
+            rtv,
+            &mut panes,
+            &take,
+            underlay.as_ref(),
+            &underlay_cache,
+            overlay.as_ref(),
+            &overlay_cache,
+            ui_seen,
+            stage,
+        );
         // IDXGISwapChain::Present (8): 0 = immediate/tearing, 1 = full, 2 = 1/2, 3 = 1/3.
         // A one-shot `instant_present` on DirectComposition uses `Present(0, 0)` (legal and
         // tear-free under DComp) so a VSync-aligned morph finishes `ResizeBuffers` + `Commit`
@@ -919,7 +1083,10 @@ pub(super) fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pa
                 vcall!(r.dcomp_dev, 3, fn() -> i32); // Commit
                 r.needs_dcomp_commit = false;
             }
-            shared.presented_size.store(((r.size.0 as u64) << 32) | (r.size.1 as u64), Ordering::Release);
+            shared.presented_size.store(
+                ((r.size.0 as u64) << 32) | (r.size.1 as u64),
+                Ordering::Release,
+            );
             shared.presented_rev.fetch_add(1, Ordering::Release);
         }
         vblank_at = None;
@@ -935,7 +1102,8 @@ pub(super) fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pa
             }
             stall_logs += 1;
             if stall_logs <= 5 {
-                let msg = format!("session: compositor Present stalled for {present_ms} ms (hr={hr:#x})");
+                let msg =
+                    format!("session: compositor Present stalled for {present_ms} ms (hr={hr:#x})");
                 eprintln!("peerparty: {msg}");
                 note_all(&panes, &msg);
             }
@@ -943,7 +1111,10 @@ pub(super) fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pa
                 hwnd_flip_stalls += 1;
                 if hwnd_flip_stalls >= 2 && !r.fallbacks.dcomp_failed {
                     r.fallbacks.hwnd_flip_failed = true;
-                    note_all(&panes, "session: compositor HWND flip stalled repeatedly under VSync; falling back to DirectComposition");
+                    note_all(
+                        &panes,
+                        "session: compositor HWND flip stalled repeatedly under VSync; falling back to DirectComposition",
+                    );
                 }
             }
         } else {
@@ -984,7 +1155,9 @@ pub(super) fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pa
         dirty = false;
         // DXGI_ERROR_DEVICE_REMOVED / DEVICE_RESET: start over on a new device.
         if hr == 0x887A_0005_u32 as i32 || hr == 0x887A_0007_u32 as i32 {
-            let msg = format!("session: the window's graphics device was lost ({hr:#x}); making a new one");
+            let msg = format!(
+                "session: the window's graphics device was lost ({hr:#x}); making a new one"
+            );
             eprintln!("peerparty: {msg}");
             note_all(&panes, &msg);
             set_live(shared, &panes, false);
@@ -1015,22 +1188,28 @@ pub(super) fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pa
 }
 
 fn release_ring(r: &RingBlock) {
-    let wake_copy = r.header().set_flag(FLAG_COMPOSITOR_LIVE, false)
-        | r.header().set_flag(FLAG_HIDDEN, false);
+    let wake_copy =
+        r.header().set_flag(FLAG_COMPOSITOR_LIVE, false) | r.header().set_flag(FLAG_HIDDEN, false);
     if wake_copy {
         r.signal_pace();
     }
     r.header().stop_reading();
 }
 
-pub(super) fn sync_shared_want(shared: &Shared, panes: &mut Vec<Pane>, seen: &mut u64, dirty: &mut bool) {
+pub(super) fn sync_shared_want(
+    shared: &Shared,
+    panes: &mut Vec<Pane>,
+    seen: &mut u64,
+    dirty: &mut bool,
+) {
     let w = shared.want.lock();
     if w.0 == *seen {
         return;
     }
     *seen = w.0;
     let still_owned = |ring: &Arc<RingBlock>| {
-        w.1.iter().any(|x| !x.preview && x.ring.as_ref().is_some_and(|r| Arc::ptr_eq(r, ring)))
+        w.1.iter()
+            .any(|x| !x.preview && x.ring.as_ref().is_some_and(|r| Arc::ptr_eq(r, ring)))
     };
     if w.1.len() < panes.len() {
         for p in panes.drain(w.1.len()..) {
@@ -1071,11 +1250,16 @@ pub(super) fn sync_shared_want(shared: &Shared, panes: &mut Vec<Pane>, seen: &mu
         } else if !same_surface {
             // A new set: the old one's last frame stays up meanwhile.
             let old = p.opened.take().filter(|o| o.last.is_some());
-            p.previous = if d.surface.is_some() { old.or(p.previous.take()) } else { None };
+            p.previous = if d.surface.is_some() {
+                old.or(p.previous.take())
+            } else {
+                None
+            };
             p.failed = None;
             p.failed_on = None;
             if !p.draw.preview
-                && (d.surface.is_none() || (d.preview && p.draw.ring.as_ref().is_none_or(|r| !still_owned(r))))
+                && (d.surface.is_none()
+                    || (d.preview && p.draw.ring.as_ref().is_none_or(|r| !still_owned(r))))
                 && let Some(r) = &p.draw.ring
             {
                 release_ring(r);
@@ -1148,13 +1332,21 @@ fn open_pane_surfaces(r: &mut Renderer, panes: &mut [Pane], dirty: &mut bool) {
         {
             p.opened = r.open(&s);
             if p.opened.is_none() {
-                let on = if s.pixels.is_some() { None } else { luid_of(s.textures[0]).filter(|l| *l != r.luid) };
+                let on = if s.pixels.is_some() {
+                    None
+                } else {
+                    luid_of(s.textures[0]).filter(|l| *l != r.luid)
+                };
                 eprintln!(
                     "peerparty: session: copy {}'s frames (set {}, format {}) can't be drawn by the window's device{}; its window is shown instead",
                     i + 1,
                     s.generation,
                     s.format,
-                    if on.is_some() { " (they're on another graphics adapter)" } else { "" }
+                    if on.is_some() {
+                        " (they're on another graphics adapter)"
+                    } else {
+                        ""
+                    }
                 );
                 p.failed = Some(s);
                 p.failed_on = on;
@@ -1186,22 +1378,29 @@ fn signal_post_present(
     // including panes occluded by full-screen shell tabs (such as Library's 1x1 stage)
     // whose quads were skipped — so running games keep their exact native framerate.
     for (i, slot_opt) in take.iter().enumerate() {
-        let Some(&(slot, _)) = slot_opt.as_ref() else { continue };
+        let Some(&(slot, _)) = slot_opt.as_ref() else {
+            continue;
+        };
         let p = &mut panes[i];
         if p.draw.preview || p.draw.dest.width == 0 || p.draw.dest.height == 0 {
             continue;
         }
-        let Some(ring) = p.draw.ring.as_ref() else { continue };
+        let Some(ring) = p.draw.ring.as_ref() else {
+            continue;
+        };
         if !defer_pace {
             ring.header().presented();
             ring.signal_pace();
         }
         // The previous set's frame (drawn while the new one has none), or the last
         // frame of a set the copy has moved on from, isn't released.
-        let Some(o) = p.opened.as_mut().filter(|o| !o.pixels && taken[i]) else { continue };
+        let Some(o) = p.opened.as_mut().filter(|o| !o.pixels && taken[i]) else {
+            continue;
+        };
         o.released += 1;
         vcall!(r.ctx4, 147, fn(usize, u64) -> i32, o.release, o.released);
-        ring.header().release(o.surface.generation, slot, o.released);
+        ring.header()
+            .release(o.surface.generation, slot, o.released);
     }
     vcall!(r.ctx, 111, fn() -> ());
     // Each pane's frames as shown, in its copy's log now and then.
@@ -1213,14 +1412,24 @@ fn signal_post_present(
         let Some(o) = p.opened.as_ref() else { continue };
         p.shown.presented(o.last.map(|(_, seq)| seq));
         if let Some(line) = p.shown.report(now) {
-            peerparty_launcher_rt::logging::note(o.surface.pid, &format!("session: player {}'s pane over the last {} s: {line}", i + 1, SHOWN_EVERY.as_secs()));
+            peerparty_launcher_rt::logging::note(
+                o.surface.pid,
+                &format!(
+                    "session: player {}'s pane over the last {} s: {line}",
+                    i + 1,
+                    SHOWN_EVERY.as_secs()
+                ),
+            );
         }
     }
 }
 
 pub(super) fn set_live(shared: &Shared, panes: &[Pane], presenting: bool) {
     let has_frame = |p: &Pane| p.shown().is_some_and(|o| o.last.is_some());
-    let any_visible = shared.session_any_visible.load(Ordering::Acquire) || panes.iter().any(|p| p.draw.dest.width > 0 && p.draw.dest.height > 0);
+    let any_visible = shared.session_any_visible.load(Ordering::Acquire)
+        || panes
+            .iter()
+            .any(|p| p.draw.dest.width > 0 && p.draw.dest.height > 0);
     for p in panes {
         let has_frame = has_frame(p);
         if !p.draw.preview
@@ -1250,7 +1459,12 @@ pub(super) fn set_failed(shared: &Shared, panes: &[Pane], device_failed: bool) {
     set_failed_with_uninit(shared, panes, device_failed, false);
 }
 
-pub(super) fn set_failed_with_uninit(shared: &Shared, panes: &[Pane], device_failed: bool, uninit_gpu: bool) {
+pub(super) fn set_failed_with_uninit(
+    shared: &Shared,
+    panes: &[Pane],
+    device_failed: bool,
+    uninit_gpu: bool,
+) {
     let mut changed = false;
     if shared.device_failed.load(Ordering::Acquire) != device_failed {
         shared.device_failed.store(device_failed, Ordering::Release);
@@ -1260,7 +1474,11 @@ pub(super) fn set_failed_with_uninit(shared: &Shared, panes: &[Pane], device_fai
         p.opened.is_none()
             && p.previous.is_none()
             && (p.failed.is_some()
-                || (uninit_gpu && p.draw.surface.as_ref().is_some_and(|s| s.pixels.is_none() && luid_of(s.textures[0]).is_none())))
+                || (uninit_gpu
+                    && p.draw
+                        .surface
+                        .as_ref()
+                        .is_some_and(|s| s.pixels.is_none() && luid_of(s.textures[0]).is_none())))
     };
     let mut f = shared.failed.lock();
     if f.len() != panes.len() || f.iter().zip(panes).any(|(&was, p)| was != is_failed(p)) {
@@ -1271,4 +1489,3 @@ pub(super) fn set_failed_with_uninit(shared: &Shared, panes: &[Pane], device_fai
         shared.state_rev.fetch_add(1, Ordering::Release);
     }
 }
-

@@ -12,9 +12,9 @@ pub(crate) mod dns;
 pub(crate) mod ipfwd;
 pub(crate) mod vlan;
 
+use peerparty_core::sync::Mutex;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{LazyLock, OnceLock};
-use peerparty_core::sync::Mutex;
 
 use peerparty_core::{Event, Lan};
 use peerparty_protocol::catalog;
@@ -48,7 +48,18 @@ pub enum Front {
 
 impl Front {
     #[cfg(test)]
-    pub const ALL: [Front; 10] = [Front::Eos, Front::Steam, Front::Party, Front::PlayFab, Front::PfLobby, Front::Galaxy, Front::Ugs, Front::RallyHere, Front::Vivox, Front::Gfwl];
+    pub const ALL: [Front; 10] = [
+        Front::Eos,
+        Front::Steam,
+        Front::Party,
+        Front::PlayFab,
+        Front::PfLobby,
+        Front::Galaxy,
+        Front::Ugs,
+        Front::RallyHere,
+        Front::Vivox,
+        Front::Gfwl,
+    ];
 
     /// Its name in the overlay state's `sdks` and in the catalog (`catalog::FRONTS`).
     pub fn name(self) -> &'static str {
@@ -113,8 +124,12 @@ pub(crate) fn game_key() -> String {
     let stem = exe_stem();
     let env = crate::config::HookConfig::global().game.as_deref();
     let key = key_for(&stem, env);
-    if env.is_none_or(|e| e.trim().is_empty()) && key != format!("exe:{}", stem.to_ascii_lowercase()) {
-        log!("lan game key {key} (a dedicated server's exe, {stem}, under its client's name; PEERPARTY_GAME overrides)");
+    if env.is_none_or(|e| e.trim().is_empty())
+        && key != format!("exe:{}", stem.to_ascii_lowercase())
+    {
+        log!(
+            "lan game key {key} (a dedicated server's exe, {stem}, under its client's name; PEERPARTY_GAME overrides)"
+        );
     }
     key
 }
@@ -156,15 +171,41 @@ pub(crate) enum ServerExe {
 
 /// Build words after a name (Unreal's `-Win64-Shipping`, `-Cmd`, `_x64`,
 /// `_nullrenderer`), looked past to find the server word before them.
-const BUILD_TAIL: &[&str] =
-    &["win64", "win32", "x64", "x86", "shipping", "cmd", "test", "development", "debuggame", "debug", "nullrenderer"];
+const BUILD_TAIL: &[&str] = &[
+    "win64",
+    "win32",
+    "x64",
+    "x86",
+    "shipping",
+    "cmd",
+    "test",
+    "development",
+    "debuggame",
+    "debug",
+    "nullrenderer",
+];
 
 /// Endings that make a name a server's, longest first.
-const SERVER_WORD: &[&str] = &["dedicatedserver", "dedicated_server", "dedicated-server", "dedicated server", "dedicated", "server"];
+const SERVER_WORD: &[&str] = &[
+    "dedicatedserver",
+    "dedicated_server",
+    "dedicated-server",
+    "dedicated server",
+    "dedicated",
+    "server",
+];
 
 /// Names that are a dedicated server's whole: Valve's Source and GoldSrc servers, and
 /// servers named only for what they are.
-const SERVER_ONLY: &[&str] = &["srcds", "hlds", "server", "dedicated", "dedicatedserver", "dedicated_server", "dedicated server"];
+const SERVER_ONLY: &[&str] = &[
+    "srcds",
+    "hlds",
+    "server",
+    "dedicated",
+    "dedicatedserver",
+    "dedicated_server",
+    "dedicated server",
+];
 
 const SEPARATORS: [char; 4] = ['_', '-', ' ', '.'];
 
@@ -197,7 +238,11 @@ pub(crate) fn server_exe(stem: &str) -> ServerExe {
     for word in SERVER_WORD {
         if let Some(before) = base.strip_suffix(word) {
             let client = before.trim_end_matches(SEPARATORS);
-            return if client.len() >= 3 { ServerExe::Of(format!("{client}{tail}")) } else { ServerExe::No };
+            return if client.len() >= 3 {
+                ServerExe::Of(format!("{client}{tail}"))
+            } else {
+                ServerExe::No
+            };
         }
     }
     ServerExe::No
@@ -228,7 +273,14 @@ pub fn dedicated() -> bool {
         let env = crate::config::HookConfig::global().dedicated.clone();
         let steam_alone = crate::steam::gs::server_started() && !crate::steam::client_started();
         let (on, why) = dedicated_for(&stem, env.as_deref(), steam_alone);
-        log!("lan: {} ({why})", if on { "a dedicated server" } else { "a player's copy" });
+        log!(
+            "lan: {} ({why})",
+            if on {
+                "a dedicated server"
+            } else {
+                "a player's copy"
+            }
+        );
         on
     })
 }
@@ -243,14 +295,21 @@ fn dedicated_for(stem: &str, env: Option<&str>, steam_alone: bool) -> (bool, &'s
         return (true, "it started a Steam game server and no Steam client");
     }
     match server_exe(&stem.to_ascii_lowercase()) {
-        ServerExe::No => (false, "neither its exe's name nor a Steam game server says server"),
+        ServerExe::No => (
+            false,
+            "neither its exe's name nor a Steam game server says server",
+        ),
         _ => (true, "its exe's name is a dedicated server's"),
     }
 }
 
 /// Whether a LAN peer is a dedicated server (its presence says so).
 pub fn is_server_peer(peer: peerparty_core::PeerId) -> bool {
-    lan_if_started().is_some_and(|l| l.presence(peer).iter().any(|(k, v)| k == SERVER_KEY && v == "1"))
+    lan_if_started().is_some_and(|l| {
+        l.presence(peer)
+            .iter()
+            .any(|(k, v)| k == SERVER_KEY && v == "1")
+    })
 }
 
 /// The host peer id (hex) a companion server advertises in `peerparty:host`, if any.
@@ -264,28 +323,43 @@ pub fn companion_host(peer: peerparty_core::PeerId) -> Option<String> {
 
 /// Companion server peers spawned by `host` that are currently on the LAN.
 pub fn companions_of(host: peerparty_core::PeerId) -> Vec<peerparty_core::PeerId> {
-    let Some(lan) = lan_if_started() else { return Vec::new() };
+    let Some(lan) = lan_if_started() else {
+        return Vec::new();
+    };
     let wanted = host.hex();
     lan.peers()
         .into_iter()
         .map(|(p, _)| p)
-        .filter(|&p| lan.presence(p).iter().any(|(k, v)| k == HOST_KEY && v.eq_ignore_ascii_case(&wanted)))
+        .filter(|&p| {
+            lan.presence(p)
+                .iter()
+                .any(|(k, v)| k == HOST_KEY && v.eq_ignore_ascii_case(&wanted))
+        })
         .collect()
 }
 
 /// Companion server peers spawned by this process that are currently on the LAN.
 pub fn my_companions() -> Vec<peerparty_core::PeerId> {
-    let Some(lan) = lan_if_started() else { return Vec::new() };
+    let Some(lan) = lan_if_started() else {
+        return Vec::new();
+    };
     companions_of(lan.me())
 }
 
 /// Whether `peer` is a companion server whose host player (`peerparty:host`) is this
 /// process or another live peer on the LAN.
 pub fn has_live_host(peer: peerparty_core::PeerId) -> bool {
-    let Some(lan) = lan_if_started() else { return false };
-    let Some(host) = companion_host(peer) else { return false };
+    let Some(lan) = lan_if_started() else {
+        return false;
+    };
+    let Some(host) = companion_host(peer) else {
+        return false;
+    };
     lan.me().hex().eq_ignore_ascii_case(&host)
-        || lan.peers().iter().any(|(p, _)| p.hex().eq_ignore_ascii_case(&host))
+        || lan
+            .peers()
+            .iter()
+            .any(|(p, _)| p.hex().eq_ignore_ascii_case(&host))
 }
 
 /// Whether `PEERPARTY_SKIP` (a list of `catalog::LAYERS` ids: swap, invite, eos, steam,
@@ -321,7 +395,9 @@ pub fn needed_but_off(layer: &'static str) {
     let mut v = crate::sys::lock(&OFF_NEEDED);
     if !v.contains(&layer) {
         v.push(layer);
-        log!("{layer}: the game uses it, but it's turned off for this game (PEERPARTY_SKIP), so peerparty leaves it alone");
+        log!(
+            "{layer}: the game uses it, but it's turned off for this game (PEERPARTY_SKIP), so peerparty leaves it alone"
+        );
     }
 }
 
@@ -332,7 +408,10 @@ pub fn off_layers() -> Vec<&'static str> {
         return Vec::new();
     }
     // The layers that touch every game: whenever one is off, the overlay says so.
-    let mut v: Vec<&'static str> = catalog::always_reported_layers().map(|l| l.id).filter(|l| skip(l)).collect();
+    let mut v: Vec<&'static str> = catalog::always_reported_layers()
+        .map(|l| l.id)
+        .filter(|l| skip(l))
+        .collect();
     v.extend(crate::sys::lock(&OFF_NEEDED).iter().copied());
     v
 }
@@ -379,7 +458,13 @@ pub fn lan() -> Option<&'static Lan> {
             let version = version();
             log!("lan: this copy is peerparty {version}");
             crate::sys::lock(&PRESENCE).insert("version", vec![(VERSION_KEY.into(), version)]);
-            l.set_presence(crate::sys::lock(&PRESENCE).values().flatten().cloned().collect());
+            l.set_presence(
+                crate::sys::lock(&PRESENCE)
+                    .values()
+                    .flatten()
+                    .cloned()
+                    .collect(),
+            );
             std::thread::spawn(|| {
                 for wait in [0, 3, 10] {
                     std::thread::sleep(std::time::Duration::from_secs(wait));
@@ -403,8 +488,8 @@ pub fn lan() -> Option<&'static Lan> {
 /// through it too and may fail, so it's named once as a gap.
 fn connect_patched_by() -> Option<String> {
     use windows_sys::Win32::System::LibraryLoader::{
-        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW,
-        GetModuleHandleExW, GetModuleHandleW, GetProcAddress,
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        GetModuleFileNameW, GetModuleHandleExW, GetModuleHandleW, GetProcAddress,
     };
     let ws2: Vec<u16> = "ws2_32.dll\0".encode_utf16().collect();
     let module = unsafe { GetModuleHandleW(ws2.as_ptr()) };
@@ -421,12 +506,16 @@ fn connect_patched_by() -> Option<String> {
         return None;
     }
     let target = match code[0] {
-        0xE9 => Some(f.wrapping_add(5).wrapping_add(i32::from_le_bytes(code[1..5].try_into().ok()?) as isize as usize)),
+        0xE9 => Some(
+            f.wrapping_add(5)
+                .wrapping_add(i32::from_le_bytes(code[1..5].try_into().ok()?) as isize as usize),
+        ),
         #[cfg(target_arch = "x86_64")]
         0xFF if code[1] == 0x25 => {
             let rel = i32::from_le_bytes(code[2..6].try_into().ok()?) as isize as usize;
             let slot = f.wrapping_add(6).wrapping_add(rel);
-            crate::sys::read::readable(slot, 8).then(|| unsafe { std::ptr::read_unaligned(slot as *const usize) })
+            crate::sys::read::readable(slot, 8)
+                .then(|| unsafe { std::ptr::read_unaligned(slot as *const usize) })
         }
         _ => None,
     };
@@ -435,7 +524,10 @@ fn connect_patched_by() -> Option<String> {
             let hex: Vec<String> = code.iter().map(|b| format!("{b:02x}")).collect();
             crate::log::gap(
                 "network",
-                &format!("Winsock's connect prologue changed after PeerParty hooked it ({})", hex.join(" ")),
+                &format!(
+                    "Winsock's connect prologue changed after PeerParty hooked it ({})",
+                    hex.join(" ")
+                ),
             );
             return Some("unknown patch".to_string());
         }
@@ -443,22 +535,30 @@ fn connect_patched_by() -> Option<String> {
     };
     let owner = |addr: usize| {
         let mut m = std::ptr::null_mut();
-        let flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
-        (unsafe { GetModuleHandleExW(flags, addr as *const u16, &mut m) } != 0).then_some(m as usize)
+        let flags =
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+        (unsafe { GetModuleHandleExW(flags, addr as *const u16, &mut m) } != 0)
+            .then_some(m as usize)
     };
     let by = owner(target);
     let ours = by.is_some() && by == owner(connect_patched_by as *const () as usize);
     // When ipfwd hooks connect without a saved prologue, its trampoline sits in our DLL or
     // in unowned heap memory; if we saved our prologue and it changed, any non-PeerParty
     // target (even in heap memory) is a later overwrite on top of ours.
-    if ours || by == Some(module as usize) || (crate::net::ipfwd::hooks_connect() && crate::net::ipfwd::connect_prologue().is_none() && by.is_none()) {
+    if ours
+        || by == Some(module as usize)
+        || (crate::net::ipfwd::hooks_connect()
+            && crate::net::ipfwd::connect_prologue().is_none()
+            && by.is_none())
+    {
         return None;
     }
     // The patch's code is often in memory of its own, outside any module.
     let name = match by {
         Some(by) => {
             let mut buf = [0u16; 260];
-            let len = unsafe { GetModuleFileNameW(by as _, buf.as_mut_ptr(), buf.len() as u32) } as usize;
+            let len =
+                unsafe { GetModuleFileNameW(by as _, buf.as_mut_ptr(), buf.len() as u32) } as usize;
             let path = String::from_utf16_lossy(&buf[..len]);
             path.rsplit('\\').next().unwrap_or(&path).to_string()
         }
@@ -466,7 +566,9 @@ fn connect_patched_by() -> Option<String> {
     };
     crate::log::gap(
         "network",
-        &format!("Winsock's connect is patched by {name}: PeerParty's LAN connections may fail while it blocks or redirects them"),
+        &format!(
+            "Winsock's connect is patched by {name}: PeerParty's LAN connections may fail while it blocks or redirects them"
+        ),
     );
     Some(name)
 }
@@ -507,20 +609,34 @@ pub fn version() -> String {
 /// one that says none is older): messages older copies would take for something else go
 /// only to newer ones.
 pub fn peer_at_least(lan: &Lan, peer: peerparty_core::PeerId, at_least: (u32, u32, u32)) -> bool {
-    let theirs = lan.presence(peer).into_iter().find(|(k, _)| k == VERSION_KEY).map(|(_, v)| v);
-    theirs.as_deref().and_then(version_numbers).is_some_and(|v| v >= at_least)
+    let theirs = lan
+        .presence(peer)
+        .into_iter()
+        .find(|(k, _)| k == VERSION_KEY)
+        .map(|(_, v)| v);
+    theirs
+        .as_deref()
+        .and_then(version_numbers)
+        .is_some_and(|v| v >= at_least)
 }
 
 /// The numbers a version string starts with ("0.4.7 (abc1234)" is 0, 4, 7).
 fn version_numbers(v: &str) -> Option<(u32, u32, u32)> {
-    let head = v.trim().split(|c: char| !(c.is_ascii_digit() || c == '.')).next()?;
+    let head = v
+        .trim()
+        .split(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .next()?;
     let mut n = head.split('.').map(|p| p.parse::<u32>().ok());
     Some((n.next()??, n.next()??, n.next().flatten().unwrap_or(0)))
 }
 
 fn check_version(lan: &Lan, peer: peerparty_core::PeerId) {
     static SEEN: Mutex<Vec<Said>> = Mutex::new(Vec::new());
-    let theirs = lan.presence(peer).into_iter().find(|(k, _)| k == VERSION_KEY).map(|(_, v)| v);
+    let theirs = lan
+        .presence(peer)
+        .into_iter()
+        .find(|(k, _)| k == VERSION_KEY)
+        .map(|(_, v)| v);
     let here = lan.peers().iter().any(|(p, _)| *p == peer);
     if !says_version(here, theirs.as_deref()) {
         return;
@@ -532,7 +648,9 @@ fn check_version(lan: &Lan, peer: peerparty_core::PeerId) {
     match theirs {
         Some(t) if t == mine => log!("lan: {peer} runs the same peerparty ({t})"),
         Some(t) => log!("lan: {peer} runs a different peerparty: {t} (this copy: {mine})"),
-        None => log!("lan: {peer} doesn't say its peerparty version (older than this copy: {mine})"),
+        None => {
+            log!("lan: {peer} doesn't say its peerparty version (older than this copy: {mine})")
+        }
     }
 }
 
@@ -549,7 +667,11 @@ const VERSION_PEERS: usize = 1024;
 
 /// Records what `peer` says its version is. Whether to log it: it's new for that peer,
 /// and the peer hasn't used up its lines.
-fn note_version(seen: &mut Vec<Said>, peer: peerparty_core::PeerId, theirs: &Option<String>) -> bool {
+fn note_version(
+    seen: &mut Vec<Said>,
+    peer: peerparty_core::PeerId,
+    theirs: &Option<String>,
+) -> bool {
     if let Some(s) = seen.iter_mut().find(|s| s.peer == peer) {
         if s.version == *theirs {
             return false;
@@ -561,7 +683,11 @@ fn note_version(seen: &mut Vec<Said>, peer: peerparty_core::PeerId, theirs: &Opt
     if seen.len() >= VERSION_PEERS {
         seen.remove(0);
     }
-    seen.push(Said { peer, version: theirs.clone(), times: 1 });
+    seen.push(Said {
+        peer,
+        version: theirs.clone(),
+        times: 1,
+    });
     true
 }
 
@@ -576,13 +702,23 @@ fn says_version(connected: bool, theirs: Option<&str>) -> bool {
 /// versions (the exe, and for Unity games GameAssembly.dll / Assembly-CSharp.dll, whose
 /// player exe never changes). Sizes, not dates, so copies of one install agree.
 pub fn build_id() -> String {
-    let Ok(exe) = std::env::current_exe() else { return String::new() };
-    let dir = exe.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
-    let stem = exe.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let Ok(exe) = std::env::current_exe() else {
+        return String::new();
+    };
+    let dir = exe
+        .parent()
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_default();
+    let stem = exe
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let files = [
         exe.clone(),
         dir.join("GameAssembly.dll"),
-        dir.join(format!("{stem}_Data")).join("Managed").join("Assembly-CSharp.dll"),
+        dir.join(format!("{stem}_Data"))
+            .join("Managed")
+            .join("Assembly-CSharp.dll"),
     ];
     let mut h = peerparty_core::hash::Fnv1a64::new();
     for f in files {
@@ -596,12 +732,20 @@ pub fn build_id() -> String {
 /// PeerParty doesn't say). A dedicated server and its clients are different programs,
 /// so their builds are never compared.
 pub fn same_build(peer: peerparty_core::PeerId) -> bool {
-    let Some(lan) = lan_if_started() else { return true };
+    let Some(lan) = lan_if_started() else {
+        return true;
+    };
     if lan.server() || is_server_peer(peer) {
         return true;
     }
-    let theirs = lan.presence(peer).into_iter().find(|(k, _)| k == BUILD_KEY).map(|(_, v)| v);
-    let mine = crate::sys::lock(&PRESENCE).get("build").and_then(|v| v.first().map(|(_, b)| b.clone()));
+    let theirs = lan
+        .presence(peer)
+        .into_iter()
+        .find(|(k, _)| k == BUILD_KEY)
+        .map(|(_, v)| v);
+    let mine = crate::sys::lock(&PRESENCE)
+        .get("build")
+        .and_then(|v| v.first().map(|(_, b)| b.clone()));
     match (theirs, mine) {
         (Some(t), Some(m)) => t == m,
         _ => true,
@@ -643,7 +787,11 @@ pub fn take(front: Front) -> Vec<Event> {
 /// `take` would hand one waiter, and so lose, the others' answers. Events neither
 /// `want` nor `others` cares for are dropped; of those `others` keeps, the newest
 /// `SHARED_KEEP` stay (an answer nobody waits for any more goes in time).
-pub fn take_one(front: Front, want: impl Fn(&Event) -> bool, others: impl Fn(&Event) -> bool) -> Option<Event> {
+pub fn take_one(
+    front: Front,
+    want: impl Fn(&Event) -> bool,
+    others: impl Fn(&Event) -> bool,
+) -> Option<Event> {
     let lan = LAN.get().and_then(|l| l.as_ref())?;
     let mut q = crate::sys::lock(&QUEUES);
     tick_into(lan, &mut q);
@@ -652,7 +800,11 @@ pub fn take_one(front: Front, want: impl Fn(&Event) -> bool, others: impl Fn(&Ev
 
 const SHARED_KEEP: usize = 64;
 
-fn pick(q: &mut VecDeque<Event>, want: impl Fn(&Event) -> bool, others: impl Fn(&Event) -> bool) -> Option<Event> {
+fn pick(
+    q: &mut VecDeque<Event>,
+    want: impl Fn(&Event) -> bool,
+    others: impl Fn(&Event) -> bool,
+) -> Option<Event> {
     let found = q.iter().position(&want).and_then(|i| q.remove(i));
     q.retain(|e| others(e));
     while q.len() > SHARED_KEEP {
@@ -679,7 +831,12 @@ fn tick_into(lan: &Lan, q: &mut HashMap<Front, VecDeque<Event>>) {
         if let Event::PresenceChanged(peer) = &ev {
             check_version(lan, *peer);
         }
-        if let Event::Invite { from, connect, lobby } = &ev {
+        if let Event::Invite {
+            from,
+            connect,
+            lobby,
+        } = &ev
+        {
             if connect == crate::invite::JOIN_REQUEST {
                 crate::invite::join_requested(*from);
                 continue;
@@ -695,7 +852,11 @@ fn tick_into(lan: &Lan, q: &mut HashMap<Front, VecDeque<Event>>) {
                 }
                 // An older copy sent a Photon room code alongside a real lobby: strip
                 // the code so the real lobby invite reaches the game.
-                let ev = Event::Invite { from: *from, connect: String::new(), lobby: lobby.clone() };
+                let ev = Event::Invite {
+                    from: *from,
+                    connect: String::new(),
+                    lobby: lobby.clone(),
+                };
                 if already_there("", lobby.as_ref()) {
                     continue;
                 }
@@ -740,7 +901,8 @@ fn already_there(connect: &str, lobby: Option<&peerparty_core::Lobby>) -> bool {
     };
     let mine = crate::invite::my_carrier_lobbies(lan);
     let in_lobby = lobby.is_some_and(|l| mine.iter().any(|m| m.id == l.id));
-    let in_connect = !connect.is_empty() && (crate::invite::is_my_connect(connect) || mine.iter().any(|m| m.id == connect));
+    let in_connect = !connect.is_empty()
+        && (crate::invite::is_my_connect(connect) || mine.iter().any(|m| m.id == connect));
     if in_lobby || in_connect {
         log!("invite ignored: already there ({connect})");
     }
@@ -765,7 +927,10 @@ fn wants(front: Front, ev: &Event, fronts: &[Front]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Front, Said, ServerExe, VERSION_LINES, VERSION_PEERS, dedicated_for, key_for, note_version, says_version, server_exe, version_numbers};
+    use super::{
+        Front, Said, ServerExe, VERSION_LINES, VERSION_PEERS, dedicated_for, key_for, note_version,
+        says_version, server_exe, version_numbers,
+    };
 
     /// Each front end is the catalog's, under the name the overlay's state gives it, and
     /// the catalog has no front end the hook lacks.
@@ -777,8 +942,14 @@ mod tests {
         }
         assert_eq!(peerparty_protocol::catalog::FRONTS.len(), Front::ALL.len());
         assert_eq!(Front::Party.label(), "PlayFab Party");
-        let carriers: Vec<Front> = Front::ALL.into_iter().filter(|f| f.carries_invites()).collect();
-        assert_eq!(carriers, [Front::Eos, Front::Steam, Front::PfLobby, Front::Galaxy]);
+        let carriers: Vec<Front> = Front::ALL
+            .into_iter()
+            .filter(|f| f.carries_invites())
+            .collect();
+        assert_eq!(
+            carriers,
+            [Front::Eos, Front::Steam, Front::PfLobby, Front::Galaxy]
+        );
     }
 
     /// Versions as copies say them, with their commit after.
@@ -796,14 +967,37 @@ mod tests {
     fn a_shared_queue_keeps_the_other_waiters_answers() {
         use peerparty_core::{Event, JoinResult, PeerId};
         use std::collections::VecDeque;
-        let search = |n: u64| Event::SearchDone { search: n, results: Vec::new() };
-        let join = |l: &str| Event::JoinDone { lobby: l.into(), result: JoinResult::Ok };
+        let search = |n: u64| Event::SearchDone {
+            search: n,
+            results: Vec::new(),
+        };
+        let join = |l: &str| Event::JoinDone {
+            lobby: l.into(),
+            result: JoinResult::Ok,
+        };
         let others = |e: &Event| matches!(e, Event::SearchDone { .. } | Event::JoinDone { .. });
-        let mut q: VecDeque<Event> = VecDeque::from([search(1), Event::PresenceChanged(PeerId([1; 16])), join("x"), search(2)]);
-        let mine = super::pick(&mut q, |e| matches!(e, Event::SearchDone { search: 2, .. }), others);
+        let mut q: VecDeque<Event> = VecDeque::from([
+            search(1),
+            Event::PresenceChanged(PeerId([1; 16])),
+            join("x"),
+            search(2),
+        ]);
+        let mine = super::pick(
+            &mut q,
+            |e| matches!(e, Event::SearchDone { search: 2, .. }),
+            others,
+        );
         assert!(matches!(mine, Some(Event::SearchDone { search: 2, .. })));
-        assert_eq!(q.len(), 2, "the other search's answer and the join's stay; the rest goes");
-        let theirs = super::pick(&mut q, |e| matches!(e, Event::JoinDone { lobby, .. } if lobby == "x"), others);
+        assert_eq!(
+            q.len(),
+            2,
+            "the other search's answer and the join's stay; the rest goes"
+        );
+        let theirs = super::pick(
+            &mut q,
+            |e| matches!(e, Event::JoinDone { lobby, .. } if lobby == "x"),
+            others,
+        );
         assert!(theirs.is_some());
         assert!(super::pick(&mut q, |e| matches!(e, Event::JoinDone { .. }), others).is_none());
         // Answers nobody takes don't pile up.
@@ -812,7 +1006,10 @@ mod tests {
         }
         assert!(super::pick(&mut q, |_| false, others).is_none());
         assert_eq!(q.len(), super::SHARED_KEEP);
-        assert!(matches!(q.back(), Some(Event::SearchDone { search: 1099, .. })));
+        assert!(matches!(
+            q.back(),
+            Some(Event::SearchDone { search: 1099, .. })
+        ));
     }
 
     #[test]
@@ -821,10 +1018,15 @@ mod tests {
         let p = peerparty_core::PeerId([1; 16]);
         let v = |s: &str| Some(s.to_string());
         assert!(note_version(&mut seen, p, &v("1")));
-        assert!(!note_version(&mut seen, p, &v("1")), "the same again says nothing new");
+        assert!(
+            !note_version(&mut seen, p, &v("1")),
+            "the same again says nothing new"
+        );
         assert!(note_version(&mut seen, p, &v("2")));
         // A peer that keeps changing it stops being logged, and takes no more room.
-        let logged = (0..1000).filter(|i| note_version(&mut seen, p, &v(&format!("x{i}")))).count();
+        let logged = (0..1000)
+            .filter(|i| note_version(&mut seen, p, &v(&format!("x{i}"))))
+            .count();
         assert_eq!(logged as u32, VERSION_LINES - 2);
         assert_eq!(seen.len(), 1);
         // Many peers: the oldest are forgotten.
@@ -848,13 +1050,25 @@ mod tests {
         assert_eq!(key_for("xserver", None), "exe:xserver");
         assert_eq!(key_for("SomeLongGameName", None), "exe:somelonggamename");
         // A build tail stays on the client's name, so Unreal and 64-bit builds meet.
-        assert_eq!(key_for("HammerfallServer-Win64-Shipping", None), "exe:hammerfall-win64-shipping");
-        assert_eq!(key_for("Hammerfall-Win64-Shipping", None), "exe:hammerfall-win64-shipping");
+        assert_eq!(
+            key_for("HammerfallServer-Win64-Shipping", None),
+            "exe:hammerfall-win64-shipping"
+        );
+        assert_eq!(
+            key_for("Hammerfall-Win64-Shipping", None),
+            "exe:hammerfall-win64-shipping"
+        );
         assert_eq!(key_for("DuskvaleServer_x64", None), "exe:duskvale_x64");
         assert_eq!(key_for("orbit3server_x64", None), "exe:orbit3_x64");
-        assert_eq!(key_for("ForgeServer-Win64-Shipping-Cmd", None), "exe:forge-win64-shipping");
+        assert_eq!(
+            key_for("ForgeServer-Win64-Shipping-Cmd", None),
+            "exe:forge-win64-shipping"
+        );
         // A game's own build tail with no server word is left alone.
-        assert_eq!(key_for("Game-Win64-Shipping", None), "exe:game-win64-shipping");
+        assert_eq!(
+            key_for("Game-Win64-Shipping", None),
+            "exe:game-win64-shipping"
+        );
         // PEERPARTY_GAME wins, as before; blank is unset.
         assert_eq!(key_for("mygame_server", Some("MyGame.exe")), "exe:mygame");
         assert_eq!(key_for("mygame_server", Some("other ")), "exe:other");
@@ -867,28 +1081,79 @@ mod tests {
     #[test]
     fn dedicated_server_exe_shapes_read_as_servers() {
         let servers = [
-            "mygame_server", "ember_server", "hollow_server", "trucker_server", "trucker2_server",
-            "SkyGameServer", "SkyAscendedServer", "NightfallServer", "9DaysServer", "TerraformServer",
-            "CaveServer", "VoidServer", "EchoServer", "OutpostServer", "QRXServer", "FjordServer",
-            "TeamGameServer", "PostwarServer", "OrbitReforgerServer", "XYZGameServer", "orbit3server",
-            "orbit3server_x64", "DuskvaleServer_x64", "IronDedicated", "StarEngineersDedicated",
-            "CastleEngineersDedicated", "EmpireDedicated", "TheGroveDedicatedServer",
-            "shipyard_DedicatedServer", "dontsleep_dedicated_server_nullrenderer_x64",
-            "PalaceServer", "PalaceServer-Win64-Shipping-Cmd", "PalaceServer-Win64-Test-Cmd",
-            "SandboxServer-Win64-Shipping", "ForgeServer-Win64-Shipping-Cmd", "AstralServer-Win64-Shipping",
-            "MinesServer-Win64-Shipping", "HammerfallServer-Win64-Shipping", "SiegeServer-Win64-Shipping",
-            "LabFactorServer-Win64-Shipping", "WingsServer-Win64-Shipping", "IsleServer-Win64-Shipping",
-            "TinylandServer-Win64-Shipping", "FogServer-Win64-Shipping", "FieldOpsServer-Win64-Shipping",
-            "PathOfBeastsServer-Win64-Shipping", "srcds", "srcds_win64", "srcds_x64", "hlds", "DedicatedServer",
+            "mygame_server",
+            "ember_server",
+            "hollow_server",
+            "trucker_server",
+            "trucker2_server",
+            "SkyGameServer",
+            "SkyAscendedServer",
+            "NightfallServer",
+            "9DaysServer",
+            "TerraformServer",
+            "CaveServer",
+            "VoidServer",
+            "EchoServer",
+            "OutpostServer",
+            "QRXServer",
+            "FjordServer",
+            "TeamGameServer",
+            "PostwarServer",
+            "OrbitReforgerServer",
+            "XYZGameServer",
+            "orbit3server",
+            "orbit3server_x64",
+            "DuskvaleServer_x64",
+            "IronDedicated",
+            "StarEngineersDedicated",
+            "CastleEngineersDedicated",
+            "EmpireDedicated",
+            "TheGroveDedicatedServer",
+            "shipyard_DedicatedServer",
+            "dontsleep_dedicated_server_nullrenderer_x64",
+            "PalaceServer",
+            "PalaceServer-Win64-Shipping-Cmd",
+            "PalaceServer-Win64-Test-Cmd",
+            "SandboxServer-Win64-Shipping",
+            "ForgeServer-Win64-Shipping-Cmd",
+            "AstralServer-Win64-Shipping",
+            "MinesServer-Win64-Shipping",
+            "HammerfallServer-Win64-Shipping",
+            "SiegeServer-Win64-Shipping",
+            "LabFactorServer-Win64-Shipping",
+            "WingsServer-Win64-Shipping",
+            "IsleServer-Win64-Shipping",
+            "TinylandServer-Win64-Shipping",
+            "FogServer-Win64-Shipping",
+            "FieldOpsServer-Win64-Shipping",
+            "PathOfBeastsServer-Win64-Shipping",
+            "srcds",
+            "srcds_win64",
+            "srcds_x64",
+            "hlds",
+            "DedicatedServer",
             "Server",
         ];
         for s in servers {
             assert_ne!(server_exe(&s.to_ascii_lowercase()), ServerExe::No, "{s}");
         }
         let clients = [
-            "mygame", "SkyGame", "IronClient", "Palace-Win64-Shipping", "ForgeGame-Win64-Shipping",
-            "game2", "hlgame", "game_win64", "Wanderer", "Duskvale_x64", "orbit3_x64", "Observer", "xserver",
-            "StarEngineers", "Game-Win64-Test", "LateShift",
+            "mygame",
+            "SkyGame",
+            "IronClient",
+            "Palace-Win64-Shipping",
+            "ForgeGame-Win64-Shipping",
+            "game2",
+            "hlgame",
+            "game_win64",
+            "Wanderer",
+            "Duskvale_x64",
+            "orbit3_x64",
+            "Observer",
+            "xserver",
+            "StarEngineers",
+            "Game-Win64-Test",
+            "LateShift",
         ];
         for c in clients {
             assert_eq!(server_exe(&c.to_ascii_lowercase()), ServerExe::No, "{c}");

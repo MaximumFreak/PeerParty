@@ -1,13 +1,13 @@
 use std::collections::HashMap;
 
 use peerparty_protocol::input_shm::{
-    INPUT_FLAG_CLAIM_PRESS, InputMode, InputSnapshot,
-    MAX_PADS_PER_INSTANCE, PaneProjection, VirtualKeyboard, VirtualMouse, VirtualPad, VirtualWheel,
+    INPUT_FLAG_CLAIM_PRESS, InputMode, InputSnapshot, MAX_PADS_PER_INSTANCE, PaneProjection,
+    VirtualKeyboard, VirtualMouse, VirtualPad, VirtualWheel,
 };
 use peerparty_protocol::session::InputAssignment;
 
-use super::shm::InputMapping;
 use super::super::pad;
+use super::shm::InputMapping;
 use peerparty_launcher_rt::launch_types::{InstanceInputMode, InstanceInputs, KbmDeviceBinding};
 
 /// The devices of a session as they are now, each apart.
@@ -50,7 +50,10 @@ pub(super) fn combined_excluding(
     exclude_kbs: &[u64],
     exclude_mice: &[u64],
 ) -> (VirtualKeyboard, VirtualMouse) {
-    let mut kb = VirtualKeyboard { active: true, ..Default::default() };
+    let mut kb = VirtualKeyboard {
+        active: true,
+        ..Default::default()
+    };
     for (&dev_key, k) in keyboards {
         if exclude_kbs.contains(&dev_key) {
             continue;
@@ -59,7 +62,10 @@ pub(super) fn combined_excluding(
             *dst |= *src;
         }
     }
-    let mut ms = VirtualMouse { active: true, ..Default::default() };
+    let mut ms = VirtualMouse {
+        active: true,
+        ..Default::default()
+    };
     let mut any_cursor = false;
     for (&dev_key, m) in mice {
         if exclude_mice.contains(&dev_key) {
@@ -168,11 +174,19 @@ pub fn compute_pad_standby(
         *latched = false;
         return false;
     }
-    let has_any_pad_binding = profile.pads.iter().any(|p| matches!(p, peerparty_launcher_rt::launch_types::PadPortBinding::AnyPad));
-    let has_open_pad = profile
-        .pads
-        .iter()
-        .any(|p| matches!(p, peerparty_launcher_rt::launch_types::PadPortBinding::Auto | peerparty_launcher_rt::launch_types::PadPortBinding::AnyPad));
+    let has_any_pad_binding = profile.pads.iter().any(|p| {
+        matches!(
+            p,
+            peerparty_launcher_rt::launch_types::PadPortBinding::AnyPad
+        )
+    });
+    let has_open_pad = profile.pads.iter().any(|p| {
+        matches!(
+            p,
+            peerparty_launcher_rt::launch_types::PadPortBinding::Auto
+                | peerparty_launcher_rt::launch_types::PadPortBinding::AnyPad
+        )
+    });
     if any_pad_connected {
         if has_open_pad {
             *latched = true;
@@ -201,7 +215,19 @@ pub fn route_profile(
     idle_pane: PaneProjection,
     d: &Devices,
 ) -> InputSnapshot {
-    route_profile_excluding(profile, flat_seats, overlay_open, is_focus, multi_mouse, focus_cursor, focus_pane, idle_pane, d, &[], &[])
+    route_profile_excluding(
+        profile,
+        flat_seats,
+        overlay_open,
+        is_focus,
+        multi_mouse,
+        focus_cursor,
+        focus_pane,
+        idle_pane,
+        d,
+        &[],
+        &[],
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -258,7 +284,10 @@ pub(super) fn route_profile_from(
     // Preserve `idle_pane` (carrying `compositor_hwnd`) even in `BlockAll` so newly
     // created/shown game windows stay tucked behind the fullscreen compositor while the
     // launching shell or overlay is open.
-    let mut s = InputSnapshot { pane: idle_pane, ..Default::default() };
+    let mut s = InputSnapshot {
+        pane: idle_pane,
+        ..Default::default()
+    };
     if overlay_open || profile.mode == InstanceInputMode::WatchOnly {
         s.mode = InputMode::BlockAll;
         return s;
@@ -291,9 +320,16 @@ pub(super) fn route_profile_from(
     s.wheel = wheel;
 
     let shared_kbm = if is_focus
-        && (profile.keyboard == KbmDeviceBinding::Shared || profile.mouse == KbmDeviceBinding::Shared)
+        && (profile.keyboard == KbmDeviceBinding::Shared
+            || profile.mouse == KbmDeviceBinding::Shared)
     {
-        Some(combined_excluding(keyboards, mice, focus_cursor, pinned_kbs, pinned_mice))
+        Some(combined_excluding(
+            keyboards,
+            mice,
+            focus_cursor,
+            pinned_kbs,
+            pinned_mice,
+        ))
     } else {
         None
     };
@@ -367,12 +403,27 @@ pub fn route(assignment: &InputAssignment, overlay_open: bool, d: &Devices) -> I
         }
         InputAssignment::KeyboardMouse { device_id } => {
             s.mode = InputMode::Virtual;
-            s.keyboard = d.keyboards.get(&device_id).map(|k| VirtualKeyboard { active: true, ..*k }).unwrap_or_default();
-            s.mouse = d.mice.get(&d.mouse_of(device_id)).map(|m| VirtualMouse { active: true, ..*m }).unwrap_or_default();
+            s.keyboard = d
+                .keyboards
+                .get(&device_id)
+                .map(|k| VirtualKeyboard { active: true, ..*k })
+                .unwrap_or_default();
+            s.mouse = d
+                .mice
+                .get(&d.mouse_of(device_id))
+                .map(|m| VirtualMouse { active: true, ..*m })
+                .unwrap_or_default();
         }
         InputAssignment::Wheel { device_id } => {
             s.mode = InputMode::Virtual;
-            s.wheel = d.wheels.get(&device_id).map(|w| VirtualWheel { connected: true, ..*w }).unwrap_or_default();
+            s.wheel = d
+                .wheels
+                .get(&device_id)
+                .map(|w| VirtualWheel {
+                    connected: true,
+                    ..*w
+                })
+                .unwrap_or_default();
         }
     }
     s
@@ -398,7 +449,9 @@ pub fn xinput_buttons(logical: u32) -> u32 {
         (pad::WEST, 0x4000),
         (pad::NORTH, 0x8000),
     ];
-    MAP.iter().filter(|(l, _)| logical & l != 0).fold(0, |b, (_, x)| b | x)
+    MAP.iter()
+        .filter(|(l, _)| logical & l != 0)
+        .fold(0, |b, (_, x)| b | x)
 }
 
 /// A stick value, -1..1, as XInput's.
@@ -417,7 +470,11 @@ pub(super) fn trigger(v: f32) -> u8 {
 /// (`virtual_pad`), with its HID key (the game's reads of that device go through).
 pub fn reading_pad(r: &pad::Reading, packet: u32) -> VirtualPad {
     let Some((slot, raw)) = r.xinput else {
-        return VirtualPad { hid_key: r.hid_key, wgi_id: r.wgi_id, ..virtual_pad(&r.state, packet) };
+        return VirtualPad {
+            hid_key: r.hid_key,
+            wgi_id: r.wgi_id,
+            ..virtual_pad(&r.state, packet)
+        };
     };
     let i16_at = |at: usize| i16::from_le_bytes([raw[at], raw[at + 1]]);
     VirtualPad {
@@ -497,12 +554,27 @@ pub(super) fn modifier(vk: u8) -> bool {
 #[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum RawEvent {
-    Key { device: u64, vk: u8, down: bool },
+    Key {
+        device: u64,
+        vk: u8,
+        down: bool,
+    },
     /// Relative motion.
-    Motion { device: u64, dx: i32, dy: i32 },
+    Motion {
+        device: u64,
+        dx: i32,
+        dy: i32,
+    },
     /// `MOUSE_*` buttons gone down and up.
-    Buttons { device: u64, down: u32, up: u32 },
-    Wheel { device: u64, delta: i32 },
+    Buttons {
+        device: u64,
+        down: u32,
+        up: u32,
+    },
+    Wheel {
+        device: u64,
+        delta: i32,
+    },
 }
 
 impl Kbm {
@@ -512,7 +584,8 @@ impl Kbm {
                 self.others += 1;
                 let k = self.keyboards.entry(device).or_default();
                 // A session hotkey (Ctrl+Alt+1-4, Ctrl+Alt+E) isn't playing either.
-                let chord = (k.is_down(0x11) && k.is_down(0x12)) || k.is_down(0x5B) || k.is_down(0x5C);
+                let chord =
+                    (k.is_down(0x11) && k.is_down(0x12)) || k.is_down(0x5B) || k.is_down(0x5C);
                 if down && !k.is_down(vk) && !modifier(vk) && !chord {
                     self.presses += 1;
                     self.key_presses += 1;
@@ -522,7 +595,10 @@ impl Kbm {
                 // as (VK_SHIFT ...), down while either is.
                 if let 0xA0..=0xA5 = vk {
                     let left = vk & !1;
-                    k.set(0x10 + (vk - 0xA0) / 2, k.is_down(left) || k.is_down(left + 1));
+                    k.set(
+                        0x10 + (vk - 0xA0) / 2,
+                        k.is_down(left) || k.is_down(left + 1),
+                    );
                 }
             }
             RawEvent::Motion { device, dx, dy } => {
@@ -554,9 +630,12 @@ impl Kbm {
     pub fn set_bounds(&mut self, device: u64, w: u32, h: u32) {
         self.bounds.insert(device, (w, h));
         if let Some(m) = self.mice.get_mut(&device) {
-            m.cursor_x = m.cursor_x.clamp(0, i32::try_from(w.saturating_sub(1)).unwrap_or(i32::MAX));
-            m.cursor_y = m.cursor_y.clamp(0, i32::try_from(h.saturating_sub(1)).unwrap_or(i32::MAX));
+            m.cursor_x = m
+                .cursor_x
+                .clamp(0, i32::try_from(w.saturating_sub(1)).unwrap_or(i32::MAX));
+            m.cursor_y = m
+                .cursor_y
+                .clamp(0, i32::try_from(h.saturating_sub(1)).unwrap_or(i32::MAX));
         }
     }
 }
-

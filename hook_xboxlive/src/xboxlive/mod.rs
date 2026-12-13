@@ -44,10 +44,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use peerparty_core::PeerId;
 
-use crate::util::json::Json;
+use crate::https::server::Request;
 use crate::log;
 use crate::net;
-use crate::https::server::Request;
+use crate::util::json::Json;
 
 /// The hosts PeerParty answers, and the service name api.rs routes on.
 pub const HOSTS: &[(&str, &str)] = &[
@@ -59,7 +59,12 @@ pub const HOSTS: &[(&str, &str)] = &[
 
 /// The service a host (or a `Host` header, port and case aside) is, if it's one of ours.
 pub fn service_of(host: &str) -> Option<&'static str> {
-    let h = host.split(':').next().unwrap_or_default().trim_end_matches('.').to_ascii_lowercase();
+    let h = host
+        .split(':')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
     HOSTS.iter().find(|(name, _)| *name == h).map(|(_, s)| *s)
 }
 
@@ -106,9 +111,19 @@ pub fn title() -> Option<&'static Title> {
     TITLE
         .get_or_init(|| {
             let exe = std::env::current_exe().ok()?;
-            let config = exe.ancestors().skip(1).take(6).map(|d| d.join("MicrosoftGame.config")).find(|p| p.is_file())?;
+            let config = exe
+                .ancestors()
+                .skip(1)
+                .take(6)
+                .map(|d| d.join("MicrosoftGame.config"))
+                .find(|p| p.is_file())?;
             let t = parse_config(&std::fs::read_to_string(&config).ok()?)?;
-            log!("xboxlive: {} is title {:08X} ({})", config.display(), t.id, t.name);
+            log!(
+                "xboxlive: {} is title {:08X} ({})",
+                config.display(),
+                t.id,
+                t.name
+            );
             Some(t)
         })
         .as_ref()
@@ -116,7 +131,12 @@ pub fn title() -> Option<&'static Title> {
 
 /// `<TitleId>66CF167C</TitleId>` and `<ShellVisuals DefaultDisplayName="...">`.
 fn parse_config(xml: &str) -> Option<Title> {
-    let id = xml.split("<TitleId>").nth(1)?.split("</TitleId>").next()?.trim();
+    let id = xml
+        .split("<TitleId>")
+        .nth(1)?
+        .split("</TitleId>")
+        .next()?
+        .trim();
     let id = u32::from_str_radix(id, 16).ok()?;
     let name = xml
         .split("DefaultDisplayName=\"")
@@ -142,7 +162,11 @@ pub fn my_xuid() -> Option<u64> {
 
 /// Notes the player's XUID (the first one seen sticks) and publishes it on the LAN.
 pub fn learn(xuid: u64) {
-    if xuid == 0 || ME.compare_exchange(0, xuid, Ordering::Relaxed, Ordering::Relaxed).is_err() {
+    if xuid == 0
+        || ME
+            .compare_exchange(0, xuid, Ordering::Relaxed, Ordering::Relaxed)
+            .is_err()
+    {
         return;
     }
     log!("xboxlive: this copy's Xbox user is xuid {xuid}; it goes out in LAN presence");
@@ -154,21 +178,41 @@ pub fn learn(xuid: u64) {
 pub fn own_xuid_in(host: &str, path: &str) -> Option<u64> {
     let path = path.split('?').next().unwrap_or_default();
     let segs: Vec<&str> = path.trim_matches('/').split('/').collect();
-    let host = host.split(':').next().unwrap_or_default().trim_end_matches('.').to_ascii_lowercase();
+    let host = host
+        .split(':')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
     let mine = matches!(
         (host.as_str(), segs.as_slice()),
         ("social.xboxlive.com", ["users", _, "people"])
-            | ("profile.xboxlive.com", ["users", _, "profile", "settings", "people", _])
-            | ("userpresence.xboxlive.com", ["users", _, "devices", "current", ..] | ["users", _, "groups", _])
-            | ("privacy.xboxlive.com", ["users", _, "people", "avoid" | "mute"] | ["users", _, "permission", "validate"])
-            | ("achievements.xboxlive.com", ["users", _, "achievements", ..])
+            | (
+                "profile.xboxlive.com",
+                ["users", _, "profile", "settings", "people", _]
+            )
+            | (
+                "userpresence.xboxlive.com",
+                ["users", _, "devices", "current", ..] | ["users", _, "groups", _]
+            )
+            | (
+                "privacy.xboxlive.com",
+                ["users", _, "people", "avoid" | "mute"] | ["users", _, "permission", "validate"]
+            )
+            | (
+                "achievements.xboxlive.com",
+                ["users", _, "achievements", ..]
+            )
     );
     if mine { api::parse_xuid(segs[1]) } else { None }
 }
 
 /// A stand-in XUID for a LAN player, from their LAN id.
 fn stand_in(peer: PeerId) -> u64 {
-    STAND_IN_HIGH | u64::from(u32::from_le_bytes([peer.0[0], peer.0[1], peer.0[2], peer.0[3]]))
+    STAND_IN_HIGH
+        | u64::from(u32::from_le_bytes([
+            peer.0[0], peer.0[1], peer.0[2], peer.0[3],
+        ]))
 }
 
 /// The XUID a LAN player is listed under (see the module comment): their stand-in when
@@ -182,7 +226,10 @@ fn xuid_given(peer: PeerId, published: Option<u64>, mine: Option<u64>, shared: b
 }
 
 fn published_xuid(lan: &peerparty_core::Lan, peer: PeerId) -> Option<u64> {
-    lan.presence(peer).iter().find(|(k, _)| k == XUID_KEY).and_then(|(_, v)| v.parse().ok())
+    lan.presence(peer)
+        .iter()
+        .find(|(k, _)| k == XUID_KEY)
+        .and_then(|(_, v)| v.parse().ok())
 }
 
 pub fn xuid_of(peer: PeerId) -> u64 {
@@ -192,7 +239,11 @@ pub fn xuid_of(peer: PeerId) -> u64 {
     }
     let published = lan.and_then(|l| published_xuid(l, peer));
     let shared = published.is_some_and(|x| {
-        lan.is_some_and(|l| l.peers().into_iter().any(|(q, _)| q != peer && published_xuid(l, q) == Some(x)))
+        lan.is_some_and(|l| {
+            l.peers()
+                .into_iter()
+                .any(|(q, _)| q != peer && published_xuid(l, q) == Some(x))
+        })
     });
     let mine = my_xuid();
     if published.is_some_and(|x| shared || Some(x) == mine) {
@@ -200,7 +251,11 @@ pub fn xuid_of(peer: PeerId) -> u64 {
             log!(
                 "xboxlive: XUID clash: a LAN player publishes xuid {}, which {} also uses; listed under stand-in {} here",
                 published.unwrap_or(0),
-                if shared { "another LAN player" } else { "this copy" },
+                if shared {
+                    "another LAN player"
+                } else {
+                    "this copy"
+                },
                 stand_in(peer)
             )
         });
@@ -217,23 +272,45 @@ pub fn peer_of(xuid: u64) -> Option<PeerId> {
     if xuid == xuid_of(lan.me()) {
         return Some(lan.me());
     }
-    lan.peers().into_iter().map(|(p, _)| p).find(|p| xuid_of(*p) == xuid)
+    lan.peers()
+        .into_iter()
+        .map(|(p, _)| p)
+        .find(|p| xuid_of(*p) == xuid)
 }
 
 fn directory() -> api::Directory {
     let lan = net::lan();
     let me = api::Player {
-        xuid: lan.map(|l| xuid_of(l.me())).unwrap_or_else(|| my_xuid().unwrap_or(0)),
+        xuid: lan
+            .map(|l| xuid_of(l.me()))
+            .unwrap_or_else(|| my_xuid().unwrap_or(0)),
         name: lan.map(|l| l.name().to_string()).unwrap_or_default(),
         quiet: false,
     };
     // The same switch that keeps PeerParty's own voice rooms from public players.
-    let quiet = |l: &peerparty_core::Lan, p: PeerId| !l.public_voice() && l.peer_trust(p) == Some(peerparty_core::Trust::Public);
+    let quiet = |l: &peerparty_core::Lan, p: PeerId| {
+        !l.public_voice() && l.peer_trust(p) == Some(peerparty_core::Trust::Public)
+    };
     let peers = lan
-        .map(|l| l.peers().into_iter().map(|(p, name)| api::Player { xuid: xuid_of(p), name, quiet: quiet(l, p) }).collect())
+        .map(|l| {
+            l.peers()
+                .into_iter()
+                .map(|(p, name)| api::Player {
+                    xuid: xuid_of(p),
+                    name,
+                    quiet: quiet(l, p),
+                })
+                .collect()
+        })
         .unwrap_or_default();
     let (title_id, title_name) = title().map(|t| (t.id, t.name.clone())).unwrap_or_default();
-    api::Directory { me, peers, title_id, title_name, now: crate::util::time::now_iso() }
+    api::Directory {
+        me,
+        peers,
+        title_id,
+        title_name,
+        now: crate::util::time::now_iso(),
+    }
 }
 
 /// A path with its digits folded, for throttling log lines per kind of request.
@@ -255,7 +332,9 @@ pub fn shape(path: &str) -> String {
 /// Answers one request to an Xbox Live host: (HTTP status, JSON body).
 pub fn handle(req: &Request) -> (u16, String) {
     let host = req.header("Host").unwrap_or_default().to_ascii_lowercase();
-    let Some(service) = service_of(&host) else { return (404, String::new()) };
+    let Some(service) = service_of(&host) else {
+        return (404, String::new());
+    };
     if net::lan().is_none() {
         return (503, String::new());
     }
@@ -278,7 +357,12 @@ pub fn handle(req: &Request) -> (u16, String) {
     });
     if status == 404 {
         crate::log::throttled_key(("xboxlive unanswered", &host, &shape), 1, |_| {
-            log!("xboxlive: no LAN answer for {} {host}{} (body {} bytes); the game gets 404", req.method, req.path, req.body.len());
+            log!(
+                "xboxlive: no LAN answer for {} {host}{} (body {} bytes); the game gets 404",
+                req.method,
+                req.path,
+                req.body.len()
+            );
         });
     }
     (status, out)
@@ -292,42 +376,109 @@ mod tests {
     fn hosts_are_only_the_friends_screens() {
         assert_eq!(service_of("social.xboxlive.com"), Some("social"));
         assert_eq!(service_of("Profile.XboxLive.com:443"), Some("profile"));
-        assert_eq!(service_of("userpresence.xboxlive.com."), Some("userpresence"));
+        assert_eq!(
+            service_of("userpresence.xboxlive.com."),
+            Some("userpresence")
+        );
         assert_eq!(service_of("privacy.xboxlive.com"), Some("privacy"));
-        for real in ["achievements.xboxlive.com", "userstats.xboxlive.com", "rta.xboxlive.com", "sessiondirectory.xboxlive.com", "xboxlive.com"] {
+        for real in [
+            "achievements.xboxlive.com",
+            "userstats.xboxlive.com",
+            "rta.xboxlive.com",
+            "sessiondirectory.xboxlive.com",
+            "xboxlive.com",
+        ] {
             assert_eq!(service_of(real), None, "{real} stays on Xbox Live");
         }
     }
 
     #[test]
     fn learns_the_requester_from_their_own_requests() {
-        assert_eq!(own_xuid_in("social.xboxlive.com", "/users/xuid(2533274812345678)/people?view=FriendList"), Some(2533274812345678));
-        assert_eq!(own_xuid_in("userpresence.xboxlive.com", "/users/xuid(7)/devices/current/titles/current"), Some(7));
-        assert_eq!(own_xuid_in("privacy.xboxlive.com", "/users/xuid(7)/permission/validate"), Some(7));
-        assert_eq!(own_xuid_in("achievements.xboxlive.com", "/users/xuid(7)/achievements?titleId=1&maxItems=100"), Some(7));
-        assert_eq!(own_xuid_in("profile.xboxlive.com.", "/users/xuid(7)/profile/settings/people/People?settings=Gamertag"), Some(7));
-        assert_eq!(own_xuid_in("userpresence.xboxlive.com:443", "/users/xuid(7)/groups/People?level=all"), Some(7));
+        assert_eq!(
+            own_xuid_in(
+                "social.xboxlive.com",
+                "/users/xuid(2533274812345678)/people?view=FriendList"
+            ),
+            Some(2533274812345678)
+        );
+        assert_eq!(
+            own_xuid_in(
+                "userpresence.xboxlive.com",
+                "/users/xuid(7)/devices/current/titles/current"
+            ),
+            Some(7)
+        );
+        assert_eq!(
+            own_xuid_in("privacy.xboxlive.com", "/users/xuid(7)/permission/validate"),
+            Some(7)
+        );
+        assert_eq!(
+            own_xuid_in(
+                "achievements.xboxlive.com",
+                "/users/xuid(7)/achievements?titleId=1&maxItems=100"
+            ),
+            Some(7)
+        );
+        assert_eq!(
+            own_xuid_in(
+                "profile.xboxlive.com.",
+                "/users/xuid(7)/profile/settings/people/People?settings=Gamertag"
+            ),
+            Some(7)
+        );
+        assert_eq!(
+            own_xuid_in(
+                "userpresence.xboxlive.com:443",
+                "/users/xuid(7)/groups/People?level=all"
+            ),
+            Some(7)
+        );
         // Someone else's presence, a batch, or another host: no.
-        assert_eq!(own_xuid_in("userpresence.xboxlive.com", "/users/xuid(7)?level=all"), None);
-        assert_eq!(own_xuid_in("profile.xboxlive.com", "/users/batch/profile/settings"), None);
+        assert_eq!(
+            own_xuid_in("userpresence.xboxlive.com", "/users/xuid(7)?level=all"),
+            None
+        );
+        assert_eq!(
+            own_xuid_in("profile.xboxlive.com", "/users/batch/profile/settings"),
+            None
+        );
         assert_eq!(own_xuid_in("social.xboxlive.com", "/users/me/people"), None);
     }
 
     #[test]
     fn players_keep_their_real_xuid_unless_it_is_ours() {
         let peer = PeerId([0x78, 0x56, 0x34, 0x12, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9]);
-        assert_eq!(xuid_given(peer, Some(2533274800000002), Some(2533274800000001), false), 2533274800000002);
-        assert_eq!(xuid_given(peer, Some(2533274800000002), Some(2533274800000001), true), 0x0009_FFFF_1234_5678, "shared with another LAN player");
+        assert_eq!(
+            xuid_given(peer, Some(2533274800000002), Some(2533274800000001), false),
+            2533274800000002
+        );
+        assert_eq!(
+            xuid_given(peer, Some(2533274800000002), Some(2533274800000001), true),
+            0x0009_FFFF_1234_5678,
+            "shared with another LAN player"
+        );
         // Same Xbox account on both copies, or nothing published yet: a stand-in.
-        assert_eq!(xuid_given(peer, Some(2533274800000001), Some(2533274800000001), false), 0x0009_FFFF_1234_5678);
+        assert_eq!(
+            xuid_given(peer, Some(2533274800000001), Some(2533274800000001), false),
+            0x0009_FFFF_1234_5678
+        );
         assert_eq!(xuid_given(peer, None, None, false), 0x0009_FFFF_1234_5678);
     }
 
     #[test]
     fn reads_the_title_from_microsoftgame_config() {
         let xml = r#"<Game><ShellVisuals DefaultDisplayName="Sample Game" PublisherDisplayName="Contoso" /><TitleId>12345678</TitleId></Game>"#;
-        assert_eq!(parse_config(xml), Some(Title { id: 0x12345678, name: "Sample Game".into() }));
+        assert_eq!(
+            parse_config(xml),
+            Some(Title {
+                id: 0x12345678,
+                name: "Sample Game".into()
+            })
+        );
         assert_eq!(parse_config("<Game/>"), None);
-        assert_eq!(shape("/users/xuid(2533274812345678)/people?view=All"), "/users/xuid(#)/people");
+        assert_eq!(
+            shape("/users/xuid(2533274812345678)/people?view=All"),
+            "/users/xuid(#)/people"
+        );
     }
 }

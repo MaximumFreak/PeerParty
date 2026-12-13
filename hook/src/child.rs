@@ -34,10 +34,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use retour::GenericDetour;
 
-use crate::sys::hook::with_lock;
 use crate::log;
-use crate::sys::win::wide;
+use crate::sys::hook::with_lock;
 use crate::sys::pe::Export;
+use crate::sys::win::wide;
 
 type CreateInternal = unsafe extern "system" fn(
     usize,
@@ -57,7 +57,8 @@ type CreateInternal = unsafe extern "system" fn(
 static CREATE: OnceLock<GenericDetour<CreateInternal>> = OnceLock::new();
 
 /// The grant events made for followed children, by pid, until their claim is answered.
-static GRANTS: peerparty_core::sync::Mutex<Vec<(u32, usize)>> = peerparty_core::sync::Mutex::new(Vec::new());
+static GRANTS: peerparty_core::sync::Mutex<Vec<(u32, usize)>> =
+    peerparty_core::sync::Mutex::new(Vec::new());
 /// Whether a child's claim to be the game was granted (the first one only).
 static GRANTED: AtomicBool = AtomicBool::new(false);
 /// Whether this process itself was started by a followed starter (`claim_later`).
@@ -90,7 +91,10 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// its own (CREATE_NEW_CONSOLE) or for none (DETACHED_PROCESS) is started as it asked, and
 /// one started from a process with a console shares that console, window or not.
 fn hidden_console(flags: u32, split: bool, has_console: bool) -> Option<u32> {
-    (split && !has_console && flags & (CREATE_NEW_CONSOLE | DETACHED_PROCESS | CREATE_NO_WINDOW) == 0).then_some(flags | CREATE_NO_WINDOW)
+    (split
+        && !has_console
+        && flags & (CREATE_NEW_CONSOLE | DETACHED_PROCESS | CREATE_NO_WINDOW) == 0)
+        .then_some(flags | CREATE_NO_WINDOW)
 }
 
 /// Whether this process has a console (shown or not).
@@ -104,14 +108,20 @@ fn has_console() -> bool {
 fn console_program(path: &str) -> Option<bool> {
     use std::io::Read;
     let mut head = Vec::with_capacity(1024);
-    std::fs::File::open(path.trim_matches('"')).ok()?.take(1024).read_to_end(&mut head).ok()?;
+    std::fs::File::open(path.trim_matches('"'))
+        .ok()?
+        .take(1024)
+        .read_to_end(&mut head)
+        .ok()?;
     console_subsystem(&head)
 }
 
 /// Whether a PE file starting with `head` is a console program.
 fn console_subsystem(head: &[u8]) -> Option<bool> {
     let rd16 = |o: usize| head.get(o..o + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
-    let nt = head.get(0x3c..0x40).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))? as usize;
+    let nt = head
+        .get(0x3c..0x40)
+        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))? as usize;
     if rd16(0)? != 0x5a4d || head.get(nt..nt.checked_add(4)?)? != b"PE\0\0" {
         return None;
     }
@@ -122,21 +132,33 @@ fn console_subsystem(head: &[u8]) -> Option<bool> {
 /// What a child's log line adds when it was started without a console window.
 fn console_note(image: &str) -> &'static str {
     match console_program(image) {
-        Some(true) => "; a console program: its console has no window (one would cover the split-screen session's window)",
+        Some(true) => {
+            "; a console program: its console has no window (one would cover the split-screen session's window)"
+        }
         Some(false) => "",
-        None => "; if it's a console program, its console has no window (one would cover the split-screen session's window)",
+        None => {
+            "; if it's a console program, its console has no window (one would cover the split-screen session's window)"
+        }
     }
 }
 
 /// Says in a split-screen copy's log whether it's a console program, and so whether the
 /// launcher started it with its console's window hidden (launcher launch.rs).
 pub fn note_own_console() {
-    let Ok(exe) = std::env::current_exe() else { return };
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
     if console_program(&exe.to_string_lossy()) == Some(true) {
         log!(
             "child: {} is a console program: {} (in split screen a console window would cover the session's window, and closing it would close the game)",
-            exe.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-            if has_console() { "its console has no window (the launcher started it so)" } else { "it has no console" }
+            exe.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            if has_console() {
+                "its console has no window (the launcher started it so)"
+            } else {
+                "it has no console"
+            }
         );
     }
 }
@@ -150,7 +172,11 @@ enum Block {
 /// Whether an environment entry ("NAME=value") is one of PeerParty's.
 fn is_ours<T: Copy + Into<u32>>(entry: &[T]) -> bool {
     const PREFIX: &[u8] = b"PEERPARTY_";
-    entry.len() >= PREFIX.len() && entry.iter().zip(PREFIX).all(|(&c, &p)| c.into() < 128 && (c.into() as u8).to_ascii_uppercase() == p)
+    entry.len() >= PREFIX.len()
+        && entry
+            .iter()
+            .zip(PREFIX)
+            .all(|(&c, &p)| c.into() < 128 && (c.into() as u8).to_ascii_uppercase() == p)
 }
 
 /// PeerParty variables stripped when spawning a companion server child: UI, overlay
@@ -193,7 +219,10 @@ const COMPANION_STRIP: &[&str] = &[
 
 /// Whether an environment entry ("NAME=value") has a name in `COMPANION_STRIP`.
 fn is_companion_strip<T: Copy + Into<u32>>(entry: &[T]) -> bool {
-    let eq = entry.iter().position(|&c| c.into() == b'=' as u32).unwrap_or(entry.len());
+    let eq = entry
+        .iter()
+        .position(|&c| c.into() == b'=' as u32)
+        .unwrap_or(entry.len());
     let name = &entry[..eq];
     COMPANION_STRIP.iter().any(|&strip| {
         name.len() == strip.len()
@@ -212,12 +241,19 @@ fn is_companion_strip<T: Copy + Into<u32>>(entry: &[T]) -> bool {
 /// Case-insensitive ASCII/Unicode key sort for Win32 environment blocks (`CreateProcessW`
 /// expects entries sorted alphabetically by variable name).
 fn env_key_upper<T: Copy + Into<u32>>(entry: &[T]) -> Vec<u32> {
-    let eq = entry.iter().position(|&c| c.into() == b'=' as u32).unwrap_or(entry.len());
+    let eq = entry
+        .iter()
+        .position(|&c| c.into() == b'=' as u32)
+        .unwrap_or(entry.len());
     entry[..eq]
         .iter()
         .map(|&c| {
             let u = c.into();
-            if u < 128 { (u as u8).to_ascii_uppercase() as u32 } else { u }
+            if u < 128 {
+                (u as u8).to_ascii_uppercase() as u32
+            } else {
+                u
+            }
         })
         .collect()
 }
@@ -230,7 +266,9 @@ unsafe fn companion_block<T: Copy + Into<u32> + From<u8>>(
     let mut entries: Vec<Vec<T>> = Vec::new();
     let mut at = block;
     loop {
-        let len = (0..).take_while(|&i| unsafe { *at.add(i) }.into() != 0).count();
+        let len = (0..)
+            .take_while(|&i| unsafe { *at.add(i) }.into() != 0)
+            .count();
         if len == 0 {
             break;
         }
@@ -263,7 +301,9 @@ unsafe fn companion_block<T: Copy + Into<u32> + From<u8>>(
 /// The environment a companion server child gets: the caller's (or this process's)
 /// environment without split-screen/IPC vars, plus `extras`.
 fn companion_env(env: usize, unicode: bool, extras: &[(&str, String)]) -> Option<Block> {
-    use windows_sys::Win32::System::Environment::{FreeEnvironmentStringsW, GetEnvironmentStringsW};
+    use windows_sys::Win32::System::Environment::{
+        FreeEnvironmentStringsW, GetEnvironmentStringsW,
+    };
     let push_wide = |s: &str, out: &mut Vec<u16>| out.extend(s.encode_utf16());
     let push_ansi = |s: &str, out: &mut Vec<u8>| out.extend_from_slice(s.as_bytes());
     if env != 0 {
@@ -292,7 +332,9 @@ unsafe fn filter_block<T: Copy + Into<u32>>(block: *const T) -> Option<Vec<T>> {
     let mut dropped = false;
     let mut at = block;
     loop {
-        let len = (0..).take_while(|&i| unsafe { *at.add(i) }.into() != 0).count();
+        let len = (0..)
+            .take_while(|&i| unsafe { *at.add(i) }.into() != 0)
+            .count();
         if len == 0 {
             break;
         }
@@ -317,7 +359,9 @@ unsafe fn filter_block<T: Copy + Into<u32>>(block: *const T) -> Option<Vec<T>> {
 /// The environment a child left alone gets: the one it was given (wide or ANSI), else
 /// this process's, without PeerParty's variables. None: nothing to take out.
 fn scrubbed_env(env: usize, unicode: bool) -> Option<Block> {
-    use windows_sys::Win32::System::Environment::{FreeEnvironmentStringsW, GetEnvironmentStringsW};
+    use windows_sys::Win32::System::Environment::{
+        FreeEnvironmentStringsW, GetEnvironmentStringsW,
+    };
     if env != 0 {
         return if unicode {
             unsafe { filter_block(env as *const u16) }.map(Block::Wide)
@@ -341,7 +385,13 @@ fn follow_all() -> bool {
 /// Whether this process's children get the hook.
 pub fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| is_helper() || follow_all() || !package_roots().is_empty() || game_root().is_some() || unreal_root().is_some())
+    *ON.get_or_init(|| {
+        is_helper()
+            || follow_all()
+            || !package_roots().is_empty()
+            || game_root().is_some()
+            || unreal_root().is_some()
+    })
 }
 
 /// A folder as the comparisons here want it: lower case, backslashes, a trailing one,
@@ -358,7 +408,11 @@ fn norm_dir(s: &str) -> Option<String> {
 }
 
 fn norm_path(s: &str) -> String {
-    let s = s.trim().trim_matches('"').replace('/', "\\").to_ascii_lowercase();
+    let s = s
+        .trim()
+        .trim_matches('"')
+        .replace('/', "\\")
+        .to_ascii_lowercase();
     let s = if let Some(rest) = s.strip_prefix(r"\\?\unc\") {
         format!(r"\\{rest}")
     } else {
@@ -374,9 +428,15 @@ fn norm_path(s: &str) -> String {
             _ => return s,
         }
     } else if s.len() >= 2 && s.as_bytes()[0].is_ascii_alphabetic() && s.as_bytes()[1] == b':' {
-        (s[..2].to_string(), s[2..].split('\\').filter(|c| !c.is_empty()).collect())
+        (
+            s[..2].to_string(),
+            s[2..].split('\\').filter(|c| !c.is_empty()).collect(),
+        )
     } else {
-        (String::new(), s.split('\\').filter(|c| !c.is_empty()).collect())
+        (
+            String::new(),
+            s.split('\\').filter(|c| !c.is_empty()).collect(),
+        )
     };
     let rooted = !prefix.is_empty() || s.starts_with('\\');
     let mut stack: Vec<&str> = Vec::with_capacity(rest.len());
@@ -394,7 +454,11 @@ fn norm_path(s: &str) -> String {
         }
     }
     if prefix.is_empty() {
-        if rooted { format!(r"\{}", stack.join(r"\")) } else { stack.join(r"\") }
+        if rooted {
+            format!(r"\{}", stack.join(r"\"))
+        } else {
+            stack.join(r"\")
+        }
     } else if stack.is_empty() {
         format!(r"{prefix}\")
     } else {
@@ -405,7 +469,13 @@ fn norm_path(s: &str) -> String {
 /// The game's install folder, as the launcher found it (`PEERPARTY_GAME_ROOT`).
 fn game_root() -> Option<&'static str> {
     static ROOT: OnceLock<Option<String>> = OnceLock::new();
-    ROOT.get_or_init(|| crate::config::HookConfig::global().game_root.as_deref().and_then(norm_dir)).as_deref()
+    ROOT.get_or_init(|| {
+        crate::config::HookConfig::global()
+            .game_root
+            .as_deref()
+            .and_then(norm_dir)
+    })
+    .as_deref()
 }
 
 /// Set once this process loads a game SDK: it is the game, so what it starts from then
@@ -427,7 +497,9 @@ pub fn starter_pending() -> bool {
 /// A game SDK loaded here (watch.rs).
 pub fn sdk_loaded(name: &str) {
     if !SDK_SEEN.swap(true, Ordering::Relaxed) && enabled() && !follow_all() && !is_helper() {
-        log!("child: {name} is a game SDK, so this process is the game; programs it starts from now on aren't followed");
+        log!(
+            "child: {name} is a game SDK, so this process is the game; programs it starts from now on aren't followed"
+        );
     }
 }
 
@@ -441,11 +513,17 @@ fn unreal_root() -> Option<&'static str> {
         if !is_unreal_starter_dir(dir) {
             return None;
         }
-        let mut s = dir.to_string_lossy().to_ascii_lowercase().replace('/', "\\");
+        let mut s = dir
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .replace('/', "\\");
         if !s.ends_with('\\') {
             s.push('\\');
         }
-        log!("child: {} is Unreal's starter; the game it starts gets peerparty", exe.display());
+        log!(
+            "child: {} is Unreal's starter; the game it starts gets peerparty",
+            exe.display()
+        );
         Some(s)
     })
     .as_deref()
@@ -458,14 +536,28 @@ fn is_unreal_starter_dir(dir: &std::path::Path) -> bool {
     if !dir.join("Engine").is_dir() {
         return false;
     }
-    let Ok(projects) = std::fs::read_dir(dir) else { return false };
-    projects.flatten().filter(|p| p.path().is_dir()).any(|project| {
-        let Ok(platforms) = std::fs::read_dir(project.path().join("Binaries")) else { return false };
-        platforms.flatten().any(|platform| {
-            let Ok(files) = std::fs::read_dir(platform.path()) else { return false };
-            files.flatten().any(|f| f.file_name().to_string_lossy().to_ascii_lowercase().ends_with("-shipping.exe"))
+    let Ok(projects) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    projects
+        .flatten()
+        .filter(|p| p.path().is_dir())
+        .any(|project| {
+            let Ok(platforms) = std::fs::read_dir(project.path().join("Binaries")) else {
+                return false;
+            };
+            platforms.flatten().any(|platform| {
+                let Ok(files) = std::fs::read_dir(platform.path()) else {
+                    return false;
+                };
+                files.flatten().any(|f| {
+                    f.file_name()
+                        .to_string_lossy()
+                        .to_ascii_lowercase()
+                        .ends_with("-shipping.exe")
+                })
+            })
         })
-    })
 }
 
 /// Whether this process only launches the game (GameLaunchHelper): nothing but child
@@ -475,7 +567,10 @@ pub fn is_helper() -> bool {
     *HELPER.get_or_init(|| {
         std::env::current_exe()
             .ok()
-            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()))
+            .and_then(|p| {
+                p.file_name()
+                    .map(|n| n.to_string_lossy().to_ascii_lowercase())
+            })
             .is_some_and(|n| n == "gamelaunchhelper.exe")
     })
 }
@@ -493,10 +588,16 @@ fn package_roots() -> &'static [String] {
             return Vec::new();
         }
         let k32: Vec<u16> = "kernel32.dll".encode_utf16().chain(Some(0)).collect();
-        let Some(f) = (unsafe { GetProcAddress(GetModuleHandleW(k32.as_ptr()), c"GetCurrentPackagePath".as_ptr().cast()) }) else {
+        let Some(f) = (unsafe {
+            GetProcAddress(
+                GetModuleHandleW(k32.as_ptr()),
+                c"GetCurrentPackagePath".as_ptr().cast(),
+            )
+        }) else {
             return Vec::new();
         };
-        let get: unsafe extern "system" fn(*mut u32, *mut u16) -> i32 = unsafe { std::mem::transmute(f) };
+        let get: unsafe extern "system" fn(*mut u32, *mut u16) -> i32 =
+            unsafe { std::mem::transmute(f) };
         let mut buf = vec![0u16; 1024];
         let mut len = buf.len() as u32;
         if unsafe { get(&mut len, buf.as_mut_ptr()) } != 0 {
@@ -509,8 +610,13 @@ fn package_roots() -> &'static [String] {
             }
             s
         };
-        let mut roots = vec![norm(String::from_utf16_lossy(&buf[..len.saturating_sub(1) as usize]))];
-        if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_string_lossy().into_owned())) {
+        let mut roots = vec![norm(String::from_utf16_lossy(
+            &buf[..len.saturating_sub(1) as usize],
+        ))];
+        if let Some(dir) = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.to_string_lossy().into_owned()))
+        {
             let dir = norm(dir);
             if !roots.iter().any(|r| dir.starts_with(r.as_str())) {
                 roots.push(dir);
@@ -561,7 +667,10 @@ fn program_of(line: &str, exists: &dyn Fn(&str) -> bool) -> Option<String> {
         return (!p.is_empty()).then(|| with_exe(p));
     }
     let mut first = None;
-    for (i, c) in line.char_indices().chain(std::iter::once((line.len(), ' '))) {
+    for (i, c) in line
+        .char_indices()
+        .chain(std::iter::once((line.len(), ' ')))
+    {
         if c == ' ' || c == '\t' {
             let candidate = &line[..i];
             if candidate.is_empty() {
@@ -577,7 +686,11 @@ fn program_of(line: &str, exists: &dyn Fn(&str) -> bool) -> Option<String> {
 }
 
 fn with_exe(p: &str) -> String {
-    if std::path::Path::new(p).extension().is_none() { format!("{p}.exe") } else { p.to_string() }
+    if std::path::Path::new(p).extension().is_none() {
+        format!("{p}.exe")
+    } else {
+        p.to_string()
+    }
 }
 
 /// Programs a game starts beside itself that are never the game: crash reporters and
@@ -585,35 +698,91 @@ fn with_exe(p: &str) -> String {
 /// reporter before it has a window), and some games end themselves when their crash
 /// reporter is interfered with.
 const NOT_GAMES: [&str; 17] = [
-    "crashreportclient", "unitycrashhandler", "crashpad_handler", "epiconlineservices", "crashreporter", "crashsender", "crashhandler", "crashrpt",
-    "bssndrpt", "bugsplat", "sentry_", "werfault", "steamerrorreporter", "backtrace", "bugreporter", "errorreporter", "minidump",
+    "crashreportclient",
+    "unitycrashhandler",
+    "crashpad_handler",
+    "epiconlineservices",
+    "crashreporter",
+    "crashsender",
+    "crashhandler",
+    "crashrpt",
+    "bssndrpt",
+    "bugsplat",
+    "sentry_",
+    "werfault",
+    "steamerrorreporter",
+    "backtrace",
+    "bugreporter",
+    "errorreporter",
+    "minidump",
 ];
 
 /// Programs that only show a page or a store inside a game (embedded browsers, store
 /// and launcher helpers): a window of theirs can be game-sized, so following one could
 /// hand it the overlay.
 const HELPERS: [&str; 10] = [
-    "cefsharp.browsersubprocess", "cefprocess", "qtwebengineprocess", "msedgewebview2", "steamwebhelper", "upc.exe", "uplaywebcore", "ubisoftconnect",
-    "eaconnect", "eabackgroundservice",
+    "cefsharp.browsersubprocess",
+    "cefprocess",
+    "qtwebengineprocess",
+    "msedgewebview2",
+    "steamwebhelper",
+    "upc.exe",
+    "uplaywebcore",
+    "ubisoftconnect",
+    "eaconnect",
+    "eabackgroundservice",
 ];
 
 /// Anti-cheat starters: the game refuses anti-cheat (watch.rs), and touching these is
 /// what gets a player flagged.
 const ANTICHEAT: [&str; 14] = [
-    "start_protected_game", "easyanticheat", "eac_launcher", "battleye", "beservice", "beclient", "eac_", "gameguard", "gamemon", "xigncode",
-    "xxd-", "vgc.exe", "vgtray", "ace-",
+    "start_protected_game",
+    "easyanticheat",
+    "eac_launcher",
+    "battleye",
+    "beservice",
+    "beclient",
+    "eac_",
+    "gameguard",
+    "gamemon",
+    "xigncode",
+    "xxd-",
+    "vgc.exe",
+    "vgtray",
+    "ace-",
 ];
 
 /// Installers of what a game needs (run on its first start by some stores and
 /// starters), and uninstallers.
 const INSTALLERS: [&str; 16] = [
-    "vcredist", "vc_redist", "dxsetup", "dxwebsetup", "dotnetfx", "ndp4", "windowsdesktop-runtime", "dotnet-runtime", "physx", "oalinst",
-    "ue4prereqsetup", "ue5prereqsetup", "ueprereqsetup", "ue3redist", "unins", "setup",
+    "vcredist",
+    "vc_redist",
+    "dxsetup",
+    "dxwebsetup",
+    "dotnetfx",
+    "ndp4",
+    "windowsdesktop-runtime",
+    "dotnet-runtime",
+    "physx",
+    "oalinst",
+    "ue4prereqsetup",
+    "ue5prereqsetup",
+    "ueprereqsetup",
+    "ue3redist",
+    "unins",
+    "setup",
 ];
 
 /// Folders inside a game's that hold installers or anti-cheat, never the game.
 const NOT_GAME_DIRS: [&str; 12] = [
-    "\\_commonredist\\", "\\redist\\", "\\redistributables\\", "\\directx\\", "\\prerequisites\\", "\\prereqs\\", "\\__installer\\", "\\easyanticheat\\",
+    "\\_commonredist\\",
+    "\\redist\\",
+    "\\redistributables\\",
+    "\\directx\\",
+    "\\prerequisites\\",
+    "\\prereqs\\",
+    "\\__installer\\",
+    "\\easyanticheat\\",
     "\\battleye\\",
     "\\gameguard\\",
     "\\xigncode\\",
@@ -694,7 +863,8 @@ fn long_path_name(s: &str) -> Option<String> {
         return None;
     }
     let mut buf = vec![0u16; need];
-    let got = unsafe { GetLongPathNameW(src.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    let got =
+        unsafe { GetLongPathNameW(src.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
     if got == 0 || got >= buf.len() {
         return None;
     }
@@ -706,7 +876,10 @@ fn long_path_name(s: &str) -> Option<String> {
 /// which `GetTempPathW` falls back to when `TEMP`/`TMP` are unset).
 fn safe_temp_dir(path: &str, windir: Option<&str>, userprofile: Option<&str>) -> Option<String> {
     let dir = norm_dir(path)?;
-    let is_deep_drive = dir.len() > 3 && dir.as_bytes()[0].is_ascii_alphabetic() && dir.as_bytes()[1] == b':' && dir.as_bytes()[2] == b'\\';
+    let is_deep_drive = dir.len() > 3
+        && dir.as_bytes()[0].is_ascii_alphabetic()
+        && dir.as_bytes()[1] == b':'
+        && dir.as_bytes()[2] == b'\\';
     let is_deep_unc = dir
         .strip_prefix(r"\\")
         .is_some_and(|rest| rest.split('\\').filter(|c| !c.is_empty()).count() >= 3);
@@ -729,7 +902,9 @@ fn safe_temp_dir(path: &str, windir: Option<&str>, userprofile: Option<&str>) ->
 fn temp_roots() -> &'static [String] {
     static ROOTS: OnceLock<Vec<String>> = OnceLock::new();
     ROOTS.get_or_init(|| {
-        let windir = std::env::var("SystemRoot").or_else(|_| std::env::var("WINDIR")).ok();
+        let windir = std::env::var("SystemRoot")
+            .or_else(|_| std::env::var("WINDIR"))
+            .ok();
         let userprofile = std::env::var("USERPROFILE").ok();
         let mut out = Vec::new();
         let mut push = |raw: String| {
@@ -765,10 +940,19 @@ fn follow_verdict(image: &str, cmdline: &str) -> Result<Follow, &'static str> {
     {
         path = norm_path(&long);
     }
-    if is_peerparty(&path, crate::config::HookConfig::global().exe.as_deref().map(norm_path).as_deref()) {
+    if is_peerparty(
+        &path,
+        crate::config::HookConfig::global()
+            .exe
+            .as_deref()
+            .map(norm_path)
+            .as_deref(),
+    ) {
         return Err("PeerParty itself");
     }
-    let self_path = std::env::current_exe().ok().map(|p| norm_path(&p.to_string_lossy()));
+    let self_path = std::env::current_exe()
+        .ok()
+        .map(|p| norm_path(&p.to_string_lossy()));
     verdict(
         &path,
         cmdline,
@@ -853,14 +1037,21 @@ fn full_image(image: &str, dir: *const u16) -> String {
     // Where CreateProcess looks for a relative name: this program's folder, then the
     // current folder (the child's `dir` isn't searched, but is the best guess left).
     let bases: Vec<std::path::PathBuf> = [
-        std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_path_buf())),
+        std::env::current_exe()
+            .ok()
+            .and_then(|e| e.parent().map(|d| d.to_path_buf())),
         std::env::current_dir().ok(),
-        Some(long_wstr(dir)).filter(|d| !d.is_empty()).map(std::path::PathBuf::from),
+        Some(long_wstr(dir))
+            .filter(|d| !d.is_empty())
+            .map(std::path::PathBuf::from),
     ]
     .into_iter()
     .flatten()
     .collect();
-    let found = bases.iter().map(|b| b.join(p)).find(|f| f.is_file() || (f.extension().is_none() && f.with_extension("exe").is_file()));
+    let found = bases
+        .iter()
+        .map(|b| b.join(p))
+        .find(|f| f.is_file() || (f.extension().is_none() && f.with_extension("exe").is_file()));
     match found.or_else(|| bases.last().map(|b| b.join(p))) {
         Some(f) => f.to_string_lossy().into_owned(),
         None => image.to_string(),
@@ -882,15 +1073,35 @@ fn grant_event(pid: u32) -> Vec<u16> {
 /// In the parent, before the child `pid` runs: the event it signals once it is the game
 /// (and its grant, `grant_event`, made with it).
 fn make_follow_event(pid: u32) -> Option<usize> {
-    let grant = unsafe { windows_sys::Win32::System::Threading::CreateEventW(std::ptr::null(), 1, 0, grant_event(pid).as_ptr()) };
+    let grant = unsafe {
+        windows_sys::Win32::System::Threading::CreateEventW(
+            std::ptr::null(),
+            1,
+            0,
+            grant_event(pid).as_ptr(),
+        )
+    };
     if grant.is_null() {
-        log!("child: no grant event for pid {pid}: {}", std::io::Error::last_os_error());
+        log!(
+            "child: no grant event for pid {pid}: {}",
+            std::io::Error::last_os_error()
+        );
         return None;
     }
     crate::sys::lock(&GRANTS).push((pid, grant as usize));
-    let event = unsafe { windows_sys::Win32::System::Threading::CreateEventW(std::ptr::null(), 1, 0, follow_event(pid).as_ptr()) };
+    let event = unsafe {
+        windows_sys::Win32::System::Threading::CreateEventW(
+            std::ptr::null(),
+            1,
+            0,
+            follow_event(pid).as_ptr(),
+        )
+    };
     if event.is_null() {
-        log!("child: no hand-over event for pid {pid}: {}", std::io::Error::last_os_error());
+        log!(
+            "child: no hand-over event for pid {pid}: {}",
+            std::io::Error::last_os_error()
+        );
         // Nothing will hand over to this child, so nothing would ever take its grant
         // back: left listed, a starter would look pending for the whole run.
         crate::sys::lock(&GRANTS).retain(|&(p, _)| p != pid);
@@ -903,12 +1114,26 @@ fn make_follow_event(pid: u32) -> Option<usize> {
 /// In the parent: once the child `pid` signals `event` (it is the game), let the
 /// launcher's pipe go to it. A child that ends without becoming the game ends the wait.
 fn hand_over_when_claimed(event: usize, process: usize, pid: u32, image: &str) {
-    use windows_sys::Win32::Foundation::{CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE};
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, INFINITE, WaitForMultipleObjects};
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE,
+    };
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, INFINITE, WaitForMultipleObjects,
+    };
     // Our own handle to the child: the caller may close the one CreateProcess gave it.
     let mut child: HANDLE = std::ptr::null_mut();
     let me = unsafe { GetCurrentProcess() };
-    let dup = unsafe { DuplicateHandle(me, process as _, me, &mut child, 0, 0, DUPLICATE_SAME_ACCESS) } != 0;
+    let dup = unsafe {
+        DuplicateHandle(
+            me,
+            process as _,
+            me,
+            &mut child,
+            0,
+            0,
+            DUPLICATE_SAME_ACCESS,
+        )
+    } != 0;
     let child = if dup { child as usize } else { 0 };
     let image = image.to_string();
     let _ = std::thread::Builder::new().name("peerparty-follow".into()).spawn(move || {
@@ -950,10 +1175,16 @@ fn hand_over_when_claimed(event: usize, process: usize, pid: u32, image: &str) {
 /// internet play set up) lets it go: its player slot goes to the game, which waits for
 /// it (core's `take_slot_from`), and its peers see it leave.
 fn give_up_lan() {
-    let Some(lan) = crate::net::lan_if_started() else { return };
+    let Some(lan) = crate::net::lan_if_started() else {
+        return;
+    };
     // A starter that loaded a game SDK itself still holds its slot, which the game waits
     // for: it goes all the same, as the game is the other program now.
-    let sdk = if sdk_seen() { " (it loaded a game SDK, but the game is the program it started)" } else { "" };
+    let sdk = if sdk_seen() {
+        " (it loaded a game SDK, but the game is the program it started)"
+    } else {
+        ""
+    };
     log!("child: this starter's LAN goes, so the game it started is this PC's player{sdk}");
     lan.release_port_maps();
     lan.shutdown();
@@ -963,7 +1194,9 @@ fn give_up_lan() {
 /// The process that started this one, opened to wait on (None if it is gone already).
 fn parent_process() -> Option<usize> {
     use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcess, PROCESS_SYNCHRONIZE};
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, OpenProcess, PROCESS_SYNCHRONIZE,
+    };
     #[repr(C)]
     struct BasicInfo {
         exit_status: isize,
@@ -975,15 +1208,31 @@ fn parent_process() -> Option<usize> {
     }
     let ntdll = unsafe { GetModuleHandleW(wide("ntdll.dll").as_ptr()) };
     let f = unsafe { GetProcAddress(ntdll, c"NtQueryInformationProcess".as_ptr().cast()) }?;
-    let query: unsafe extern "system" fn(isize, u32, *mut BasicInfo, u32, *mut u32) -> i32 = unsafe { std::mem::transmute(f) };
+    let query: unsafe extern "system" fn(isize, u32, *mut BasicInfo, u32, *mut u32) -> i32 =
+        unsafe { std::mem::transmute(f) };
     let mut info: BasicInfo = unsafe { std::mem::zeroed() };
-    if unsafe { query(GetCurrentProcess() as isize, 0, &mut info, std::mem::size_of::<BasicInfo>() as u32, std::ptr::null_mut()) } != 0 {
+    if unsafe {
+        query(
+            GetCurrentProcess() as isize,
+            0,
+            &mut info,
+            std::mem::size_of::<BasicInfo>() as u32,
+            std::ptr::null_mut(),
+        )
+    } != 0
+    {
         return None;
     }
     // Query rights too: `claim_later` asks the handle for the parent's id, and
     // GetProcessId answers 0 on a handle that can only be waited on.
     use windows_sys::Win32::System::Threading::PROCESS_QUERY_LIMITED_INFORMATION;
-    let mut h = unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, 0, info.parent as u32) };
+    let mut h = unsafe {
+        OpenProcess(
+            PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+            0,
+            info.parent as u32,
+        )
+    };
     if h.is_null() {
         h = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, info.parent as u32) };
     }
@@ -1001,7 +1250,9 @@ fn game_window_min(pane: Option<(u32, u32)>) -> (i32, i32) {
 /// helper's).
 fn game_window() -> bool {
     use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible,
+    };
     struct Look {
         min: (i32, i32),
         found: bool,
@@ -1013,14 +1264,25 @@ fn game_window() -> bool {
         if pid != std::process::id() || unsafe { IsWindowVisible(w) } == 0 {
             return 1;
         }
-        let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-        if unsafe { GetWindowRect(w, &mut r) } != 0 && r.right - r.left >= look.min.0 && r.bottom - r.top >= look.min.1 {
+        let mut r = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        if unsafe { GetWindowRect(w, &mut r) } != 0
+            && r.right - r.left >= look.min.0
+            && r.bottom - r.top >= look.min.1
+        {
             look.found = true;
             return 0;
         }
         1
     }
-    let mut look = Look { min: game_window_min(crate::window::virtual_size()), found: false };
+    let mut look = Look {
+        min: game_window_min(crate::window::virtual_size()),
+        found: false,
+    };
     unsafe { EnumWindows(Some(each), &mut look as *mut Look as LPARAM) };
     look.found
 }
@@ -1030,9 +1292,17 @@ fn game_window() -> bool {
 /// or the parent gone), then connects. False otherwise: connect now.
 pub fn claim_later() -> bool {
     use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::System::Threading::{EVENT_MODIFY_STATE, OpenEventW, SetEvent, WaitForMultipleObjects, WaitForSingleObject};
+    use windows_sys::Win32::System::Threading::{
+        EVENT_MODIFY_STATE, OpenEventW, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
+    };
     const SYNCHRONIZE: u32 = 0x0010_0000;
-    let event = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, follow_event(std::process::id()).as_ptr()) };
+    let event = unsafe {
+        OpenEventW(
+            EVENT_MODIFY_STATE,
+            0,
+            follow_event(std::process::id()).as_ptr(),
+        )
+    };
     if event.is_null() {
         return false;
     }
@@ -1046,60 +1316,65 @@ pub fn claim_later() -> bool {
             peerparty_core::take_slot_from(pid);
         }
     }
-    log!("child: started by a starter that passed peerparty on; the overlay comes here once this is the game");
-    let _ = std::thread::Builder::new().name("peerparty-claim".into()).spawn(move || {
-        let why = loop {
-            // A program this one started took the pipe first: nothing to claim.
-            if crate::ipc::handed_over() {
-                unsafe {
-                    CloseHandle(event as _);
-                    if let Some(p) = parent {
-                        CloseHandle(p as _);
+    log!(
+        "child: started by a starter that passed peerparty on; the overlay comes here once this is the game"
+    );
+    let _ = std::thread::Builder::new()
+        .name("peerparty-claim".into())
+        .spawn(move || {
+            let why = loop {
+                // A program this one started took the pipe first: nothing to claim.
+                if crate::ipc::handed_over() {
+                    unsafe {
+                        CloseHandle(event as _);
+                        if let Some(p) = parent {
+                            CloseHandle(p as _);
+                        }
                     }
+                    return;
                 }
+                if SDK_SEEN.load(Ordering::Relaxed) {
+                    break "a game SDK loaded";
+                }
+                if game_window() {
+                    break "it shows a game-sized window";
+                }
+                if parent.is_none_or(|p| unsafe { WaitForSingleObject(p as _, 0) } == 0) {
+                    break "the program that started it has ended";
+                }
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            };
+            log!("child: this is the game ({why}): asking for the launcher's pipe");
+            // The parent's answer: its grant (no other program took the overlay first), or
+            // its end (then nothing else holds the pipe).
+            let grant =
+                unsafe { OpenEventW(SYNCHRONIZE, 0, grant_event(std::process::id()).as_ptr()) };
+            unsafe {
+                SetEvent(event as _);
+                CloseHandle(event as _);
+            }
+            let granted = match (grant.is_null(), parent) {
+                (true, _) | (_, None) => true,
+                (false, Some(p)) => {
+                    let handles = [grant, p as _];
+                    let r = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, 10_000) };
+                    r == 0 || r == 1
+                }
+            };
+            unsafe {
+                if !grant.is_null() {
+                    CloseHandle(grant);
+                }
+                if let Some(p) = parent {
+                    CloseHandle(p as _);
+                }
+            }
+            if !granted {
+                log!("child: the overlay went to another program; this one goes without it");
                 return;
             }
-            if SDK_SEEN.load(Ordering::Relaxed) {
-                break "a game SDK loaded";
-            }
-            if game_window() {
-                break "it shows a game-sized window";
-            }
-            if parent.is_none_or(|p| unsafe { WaitForSingleObject(p as _, 0) } == 0) {
-                break "the program that started it has ended";
-            }
-            std::thread::sleep(std::time::Duration::from_millis(250));
-        };
-        log!("child: this is the game ({why}): asking for the launcher's pipe");
-        // The parent's answer: its grant (no other program took the overlay first), or
-        // its end (then nothing else holds the pipe).
-        let grant = unsafe { OpenEventW(SYNCHRONIZE, 0, grant_event(std::process::id()).as_ptr()) };
-        unsafe {
-            SetEvent(event as _);
-            CloseHandle(event as _);
-        }
-        let granted = match (grant.is_null(), parent) {
-            (true, _) | (_, None) => true,
-            (false, Some(p)) => {
-                let handles = [grant, p as _];
-                let r = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, 10_000) };
-                r == 0 || r == 1
-            }
-        };
-        unsafe {
-            if !grant.is_null() {
-                CloseHandle(grant);
-            }
-            if let Some(p) = parent {
-                CloseHandle(p as _);
-            }
-        }
-        if !granted {
-            log!("child: the overlay went to another program; this one goes without it");
-            return;
-        }
-        crate::ipc::start();
-    });
+            crate::ipc::start();
+        });
     true
 }
 
@@ -1126,7 +1401,8 @@ pub fn attach_kernelbase(exports: &[Export]) -> usize {
 /// This DLL's own path (the child loads the same file).
 fn own_path() -> Option<Vec<u16>> {
     use windows_sys::Win32::System::LibraryLoader::{
-        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW, GetModuleHandleExW,
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        GetModuleFileNameW, GetModuleHandleExW,
     };
     let mut m = std::ptr::null_mut();
     let ok = unsafe {
@@ -1174,18 +1450,37 @@ fn is_x86(process: usize) -> Option<bool> {
 /// sole `ResumeThread`.
 fn attach_from_outside(pi: &ProcessInformation) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
-    let exe = crate::config::HookConfig::global().exe.clone().ok_or("no PEERPARTY_EXE to attach to child")?;
+    let exe = crate::config::HookConfig::global()
+        .exe
+        .clone()
+        .ok_or("no PEERPARTY_EXE to attach to child")?;
     let mut cmd = std::process::Command::new(exe);
-    cmd.args(["--attach", "-p", &pi.pid.to_string(), "-tid", &pi.tid.to_string(), "--keep-suspended"]);
+    cmd.args([
+        "--attach",
+        "-p",
+        &pi.pid.to_string(),
+        "-tid",
+        &pi.tid.to_string(),
+        "--keep-suspended",
+    ]);
     // CREATE_NO_WINDOW.
-    let status = cmd.creation_flags(0x0800_0000).status().map_err(|e| format!("running peerparty --attach: {e}"))?;
-    if status.success() { Ok(()) } else { Err(format!("peerparty --attach failed ({status})")) }
+    let status = cmd
+        .creation_flags(0x0800_0000)
+        .status()
+        .map_err(|e| format!("running peerparty --attach: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("peerparty --attach failed ({status})"))
+    }
 }
 
 /// Whether the PE32 image at `path` statically imports `target` (ASCII case-insensitive).
 fn pe_imports_dll(path: &std::path::Path, target: &str) -> bool {
     use std::io::{Read, Seek, SeekFrom};
-    let Ok(mut f) = std::fs::File::open(path) else { return false };
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return false;
+    };
     let mut dos = [0u8; 64];
     if f.read_exact(&mut dos).is_err() || u16::from_le_bytes([dos[0], dos[1]]) != 0x5A4D {
         return false;
@@ -1246,7 +1541,9 @@ fn pe_imports_dll(path: &std::path::Path, target: &str) -> bool {
         }
         None
     };
-    let Some(imp_off) = rva_to_off(import_rva) else { return false };
+    let Some(imp_off) = rva_to_off(import_rva) else {
+        return false;
+    };
     if f.seek(SeekFrom::Start(imp_off)).is_err() {
         return false;
     }
@@ -1261,7 +1558,9 @@ fn pe_imports_dll(path: &std::path::Path, target: &str) -> bool {
         if name_rva == 0 {
             break;
         }
-        let Some(name_off) = rva_to_off(name_rva) else { continue };
+        let Some(name_off) = rva_to_off(name_rva) else {
+            continue;
+        };
         if f.seek(SeekFrom::Start(name_off)).is_err() {
             continue;
         }
@@ -1286,11 +1585,17 @@ fn needs_xlive_bypass(image: &str) -> bool {
     if path.parent().is_some_and(|d| d.join("xlive.dll").is_file()) {
         return false;
     }
-    let sys_root = std::env::var_os("SystemRoot").unwrap_or_else(|| std::ffi::OsString::from(r"C:\Windows"));
-    if std::path::Path::new(&sys_root).join(r"SysWOW64\xlive.dll").is_file() {
+    let sys_root =
+        std::env::var_os("SystemRoot").unwrap_or_else(|| std::ffi::OsString::from(r"C:\Windows"));
+    if std::path::Path::new(&sys_root)
+        .join(r"SysWOW64\xlive.dll")
+        .is_file()
+    {
         return false;
     }
-    if std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("xlive.dll").is_file())) {
+    if std::env::var_os("PATH")
+        .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("xlive.dll").is_file()))
+    {
         return false;
     }
     pe_imports_dll(path, "xlive.dll")
@@ -1301,7 +1606,9 @@ fn needs_xlive_bypass(image: &str) -> bool {
 fn inject(pi: &ProcessInformation, image: &str) -> Result<(), String> {
     use windows_sys::Win32::System::Diagnostics::Debug::WriteProcessMemory;
     use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
-    use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAllocEx};
+    use windows_sys::Win32::System::Memory::{
+        MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAllocEx,
+    };
     use windows_sys::Win32::System::Threading::QueueUserAPC;
     let child_x86 = is_x86(pi.process).ok_or("its bitness is unknown")?;
     if child_x86 != cfg!(target_arch = "x86") || (child_x86 && needs_xlive_bypass(image)) {
@@ -1309,15 +1616,45 @@ fn inject(pi: &ProcessInformation, image: &str) -> Result<(), String> {
     }
     let path = own_path().ok_or("own path unknown")?;
     let bytes: Vec<u8> = path.iter().flat_map(|u| u.to_le_bytes()).collect();
-    let remote = unsafe { VirtualAllocEx(pi.process as _, std::ptr::null(), bytes.len(), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) };
-    if remote.is_null() || unsafe { WriteProcessMemory(pi.process as _, remote, bytes.as_ptr().cast(), bytes.len(), std::ptr::null_mut()) } == 0 {
-        return Err(format!("writing the path failed: {}", std::io::Error::last_os_error()));
+    let remote = unsafe {
+        VirtualAllocEx(
+            pi.process as _,
+            std::ptr::null(),
+            bytes.len(),
+            MEM_COMMIT | MEM_RESERVE,
+            PAGE_READWRITE,
+        )
+    };
+    if remote.is_null()
+        || unsafe {
+            WriteProcessMemory(
+                pi.process as _,
+                remote,
+                bytes.as_ptr().cast(),
+                bytes.len(),
+                std::ptr::null_mut(),
+            )
+        } == 0
+    {
+        return Err(format!(
+            "writing the path failed: {}",
+            std::io::Error::last_os_error()
+        ));
     }
     let k32: Vec<u16> = "kernel32.dll".encode_utf16().chain(Some(0)).collect();
-    let load = unsafe { GetProcAddress(GetModuleHandleW(k32.as_ptr()), c"LoadLibraryW".as_ptr().cast()) }.ok_or("no LoadLibraryW")?;
+    let load = unsafe {
+        GetProcAddress(
+            GetModuleHandleW(k32.as_ptr()),
+            c"LoadLibraryW".as_ptr().cast(),
+        )
+    }
+    .ok_or("no LoadLibraryW")?;
     let apc: unsafe extern "system" fn(usize) = unsafe { std::mem::transmute(load) };
     if unsafe { QueueUserAPC(Some(apc), pi.thread as _, remote as usize) } == 0 {
-        return Err(format!("QueueUserAPC failed: {}", std::io::Error::last_os_error()));
+        return Err(format!(
+            "QueueUserAPC failed: {}",
+            std::io::Error::last_os_error()
+        ));
     }
     Ok(())
 }
@@ -1446,8 +1783,12 @@ crate::sys::ffi::ffi_fn! {
 
 #[cfg(test)]
 mod tests {
-    use super::{Follow, companion_block, console_program, console_subsystem, filter_block, game_window_min, has_server_arg, hidden_console, is_peerparty, program_of, is_unreal_starter_dir, norm_dir, norm_path, safe_temp_dir, verdict};
     use super::{CREATE_NEW_CONSOLE, CREATE_NO_WINDOW, CREATE_SUSPENDED, DETACHED_PROCESS};
+    use super::{
+        Follow, companion_block, console_program, console_subsystem, filter_block, game_window_min,
+        has_server_arg, hidden_console, is_peerparty, is_unreal_starter_dir, norm_dir, norm_path,
+        program_of, safe_temp_dir, verdict,
+    };
     use std::fs;
 
     /// A split-screen copy without a console starts console programs without a window;
@@ -1455,18 +1796,32 @@ mod tests {
     /// are started as they asked.
     #[test]
     fn a_split_screen_copys_consoles_have_no_window() {
-        assert_eq!(hidden_console(CREATE_SUSPENDED, true, false), Some(CREATE_SUSPENDED | CREATE_NO_WINDOW));
+        assert_eq!(
+            hidden_console(CREATE_SUSPENDED, true, false),
+            Some(CREATE_SUSPENDED | CREATE_NO_WINDOW)
+        );
         assert_eq!(hidden_console(0, false, false), None, "not split screen");
-        assert_eq!(hidden_console(0, true, true), None, "it shares this process's console");
+        assert_eq!(
+            hidden_console(0, true, true),
+            None,
+            "it shares this process's console"
+        );
         assert_eq!(hidden_console(CREATE_NEW_CONSOLE, true, false), None);
         assert_eq!(hidden_console(DETACHED_PROCESS, true, false), None);
-        assert_eq!(hidden_console(CREATE_NO_WINDOW, true, false), None, "already without one");
+        assert_eq!(
+            hidden_console(CREATE_NO_WINDOW, true, false),
+            None,
+            "already without one"
+        );
     }
 
     #[test]
     fn console_programs_are_told_from_windowed_ones() {
         // The test binary is a console program.
-        assert_eq!(console_program(&std::env::current_exe().unwrap().to_string_lossy()), Some(true));
+        assert_eq!(
+            console_program(&std::env::current_exe().unwrap().to_string_lossy()),
+            Some(true)
+        );
         let mut pe = vec![0u8; 0x200];
         pe[..2].copy_from_slice(b"MZ");
         pe[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
@@ -1478,12 +1833,26 @@ mod tests {
         assert_eq!(console_subsystem(&pe[..0x90]), None, "cut short");
         assert_eq!(console_subsystem(b"not a program"), None);
         pe[0x3c..0x40].copy_from_slice(&u32::MAX.to_le_bytes());
-        assert_eq!(console_subsystem(&pe), None, "a header pointing past the file");
+        assert_eq!(
+            console_subsystem(&pe),
+            None,
+            "a header pointing past the file"
+        );
         assert_eq!(console_program(r"C:\no such folder\game.exe"), None);
     }
 
     fn follows(image: &str, root: &str, sdk_seen: bool) -> bool {
-        verdict(&norm_path(image), "", None, false, &[], norm_dir(root).as_deref(), &[], sdk_seen).is_ok()
+        verdict(
+            &norm_path(image),
+            "",
+            None,
+            false,
+            &[],
+            norm_dir(root).as_deref(),
+            &[],
+            sdk_seen,
+        )
+        .is_ok()
     }
 
     /// A split-screen copy's window is its pane's size: a quarter of a small screen is
@@ -1500,20 +1869,38 @@ mod tests {
     fn an_unquoted_command_line_is_read_as_windows_reads_it() {
         let game = r"C:\Program Files\Some Game\Game.exe";
         let exists = |c: &str| c == game;
-        assert_eq!(program_of(r"C:\Program Files\Some Game\Game.exe -windowed", &exists).as_deref(), Some(game));
-        assert_eq!(program_of(r#""C:\Program Files\Some Game\Game.exe" -x"#, &|_| false).as_deref(), Some(game));
-        assert_eq!(program_of("  Game -x", &|_| false).as_deref(), Some("Game.exe"), "the first word, with .exe");
-        assert_eq!(program_of("Game.exe\t-x", &|_| false).as_deref(), Some("Game.exe"));
+        assert_eq!(
+            program_of(r"C:\Program Files\Some Game\Game.exe -windowed", &exists).as_deref(),
+            Some(game)
+        );
+        assert_eq!(
+            program_of(r#""C:\Program Files\Some Game\Game.exe" -x"#, &|_| false).as_deref(),
+            Some(game)
+        );
+        assert_eq!(
+            program_of("  Game -x", &|_| false).as_deref(),
+            Some("Game.exe"),
+            "the first word, with .exe"
+        );
+        assert_eq!(
+            program_of("Game.exe\t-x", &|_| false).as_deref(),
+            Some("Game.exe")
+        );
         assert_eq!(program_of("", &|_| false), None);
     }
 
     #[test]
     fn a_child_left_alone_gets_no_peerparty_variables() {
-        let block: Vec<u16> = "A=1\0peerparty_room=PP1-x\0PEERPARTY_PIPE=p\0B=2\0\0".encode_utf16().collect();
+        let block: Vec<u16> = "A=1\0peerparty_room=PP1-x\0PEERPARTY_PIPE=p\0B=2\0\0"
+            .encode_utf16()
+            .collect();
         let out = unsafe { filter_block(block.as_ptr()) }.expect("ours were in it");
         assert_eq!(String::from_utf16(&out).unwrap(), "A=1\0B=2\0\0");
         let ansi = b"A=1\0B=2\0\0";
-        assert!(unsafe { filter_block(ansi.as_ptr()) }.is_none(), "nothing to take out");
+        assert!(
+            unsafe { filter_block(ansi.as_ptr()) }.is_none(),
+            "nothing to take out"
+        );
         let only = b"PEERPARTY_ROOM=x\0\0";
         assert_eq!(unsafe { filter_block(only.as_ptr()) }.unwrap(), b"\0\0");
     }
@@ -1523,14 +1910,24 @@ mod tests {
         let exe = norm_path(r"C:\Tools\PeerParty\peerparty.exe");
         assert!(is_peerparty(&exe, Some(&exe)));
         assert!(is_peerparty(&norm_path(r"C:\Games\X\PeerParty.exe"), None));
-        assert!(is_peerparty(&norm_path(r"C:\Tools\pp-renamed.exe"), Some(&norm_path(r"c:\tools\PP-renamed.exe"))));
-        assert!(!is_peerparty(&norm_path(r"C:\Games\X\game.exe"), Some(&exe)));
+        assert!(is_peerparty(
+            &norm_path(r"C:\Tools\pp-renamed.exe"),
+            Some(&norm_path(r"c:\tools\PP-renamed.exe"))
+        ));
+        assert!(!is_peerparty(
+            &norm_path(r"C:\Games\X\game.exe"),
+            Some(&exe)
+        ));
     }
 
     #[test]
     fn follows_the_games_own_programs_only() {
         let root = r"D:\Games\Some Game";
-        assert!(follows(r"D:\Games\Some Game\Binaries\Win64\Game-Win64-Shipping.exe", root, false));
+        assert!(follows(
+            r"D:\Games\Some Game\Binaries\Win64\Game-Win64-Shipping.exe",
+            root,
+            false
+        ));
         assert!(follows(r"d:/games/some game/Game.exe", root, false));
         assert!(follows(r"\\?\D:\Games\Some Game\Game.exe", root, false));
         // Outside the folder, or a folder that only starts the same.
@@ -1540,21 +1937,72 @@ mod tests {
         // companion servers (by exe name or same-exe server flags) are.
         assert!(!follows(r"D:\Games\Some Game\Tool.exe", root, true));
         assert_eq!(
-            verdict(&norm_path(r"D:\Games\Some Game\TerrariaServer.exe"), "", None, false, &[], norm_dir(root).as_deref(), &[], true),
+            verdict(
+                &norm_path(r"D:\Games\Some Game\TerrariaServer.exe"),
+                "",
+                None,
+                false,
+                &[],
+                norm_dir(root).as_deref(),
+                &[],
+                true
+            ),
             Ok(Follow::CompanionServer)
         );
         assert_eq!(
-            verdict(&norm_path(r"D:\Games\Some Game\Server.exe"), "", None, false, &[], norm_dir(root).as_deref(), &[], true),
+            verdict(
+                &norm_path(r"D:\Games\Some Game\Server.exe"),
+                "",
+                None,
+                false,
+                &[],
+                norm_dir(root).as_deref(),
+                &[],
+                true
+            ),
             Ok(Follow::CompanionServer)
         );
         let me = norm_path(r"D:\Games\Some Game\Game.exe");
         assert_eq!(
-            verdict(&me, r#""D:\Games\Some Game\Game.exe" -server -port 7777"#, Some(&me), false, &[], norm_dir(root).as_deref(), &[], true),
+            verdict(
+                &me,
+                r#""D:\Games\Some Game\Game.exe" -server -port 7777"#,
+                Some(&me),
+                false,
+                &[],
+                norm_dir(root).as_deref(),
+                &[],
+                true
+            ),
             Ok(Follow::CompanionServer)
         );
-        assert!(verdict(&me, r#""D:\Games\Some Game\Game.exe" --help"#, Some(&me), false, &[], norm_dir(root).as_deref(), &[], true).is_err());
+        assert!(
+            verdict(
+                &me,
+                r#""D:\Games\Some Game\Game.exe" --help"#,
+                Some(&me),
+                false,
+                &[],
+                norm_dir(root).as_deref(),
+                &[],
+                true
+            )
+            .is_err()
+        );
         // No folder: nothing.
-        assert!(verdict(&norm_path(r"D:\Games\Some Game\Game.exe"), "", None, false, &[], None, &[], false).is_err());
+        assert!(
+            verdict(
+                &norm_path(r"D:\Games\Some Game\Game.exe"),
+                "",
+                None,
+                false,
+                &[],
+                None,
+                &[],
+                false
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -1564,15 +2012,45 @@ mod tests {
         // Self-extracting wrapper (e.g. IExpress, 7-Zip SFX, single-file bundle)
         // unpacking the real game into %TEMP% before any SDK loads.
         assert_eq!(
-            verdict(&norm_path(r"C:\Users\player\AppData\Local\Temp\IXP000.TMP\game.exe"), "", None, false, &[], root.as_deref(), &temps, false),
+            verdict(
+                &norm_path(r"C:\Users\player\AppData\Local\Temp\IXP000.TMP\game.exe"),
+                "",
+                None,
+                false,
+                &[],
+                root.as_deref(),
+                &temps,
+                false
+            ),
             Ok(Follow::HandOver)
         );
         assert_eq!(
-            verdict(&norm_path(r"C:\Users\player\AppData\Local\Temp\unpacked.exe"), "", None, false, &[], root.as_deref(), &temps, false),
+            verdict(
+                &norm_path(r"C:\Users\player\AppData\Local\Temp\unpacked.exe"),
+                "",
+                None,
+                false,
+                &[],
+                root.as_deref(),
+                &temps,
+                false
+            ),
             Ok(Follow::HandOver)
         );
         // Once this process is already the game (SDK loaded), temp children are left alone.
-        assert!(verdict(&norm_path(r"C:\Users\player\AppData\Local\Temp\IXP000.TMP\game.exe"), "", None, false, &[], root.as_deref(), &temps, true).is_err());
+        assert!(
+            verdict(
+                &norm_path(r"C:\Users\player\AppData\Local\Temp\IXP000.TMP\game.exe"),
+                "",
+                None,
+                false,
+                &[],
+                root.as_deref(),
+                &temps,
+                true
+            )
+            .is_err()
+        );
         // Installers, crash reporters, helpers, and anti-cheat in %TEMP% are still never followed.
         for blocked in [
             r"C:\Users\player\AppData\Local\Temp\IXP000.TMP\setup.exe",
@@ -1580,17 +2058,63 @@ mod tests {
             r"C:\Users\player\AppData\Local\Temp\CrashHandler.exe",
             r"C:\Users\player\AppData\Local\Temp\start_protected_game.exe",
         ] {
-            assert!(verdict(&norm_path(blocked), "", None, false, &[], root.as_deref(), &temps, false).is_err(), "{blocked}");
+            assert!(
+                verdict(
+                    &norm_path(blocked),
+                    "",
+                    None,
+                    false,
+                    &[],
+                    root.as_deref(),
+                    &temps,
+                    false
+                )
+                .is_err(),
+                "{blocked}"
+            );
         }
         // Prefix boundary: a sibling folder starting with the temp path is not temp.
-        assert!(verdict(&norm_path(r"C:\Users\player\AppData\Local\Temp2\game.exe"), "", None, false, &[], root.as_deref(), &temps, false).is_err());
+        assert!(
+            verdict(
+                &norm_path(r"C:\Users\player\AppData\Local\Temp2\game.exe"),
+                "",
+                None,
+                false,
+                &[],
+                root.as_deref(),
+                &temps,
+                false
+            )
+            .is_err()
+        );
         // Packaged games follow temp-unpacked children too, while no-root/no-package doesn't.
         let packages = vec![norm_dir(r"C:\XboxGames\Some Game\Content").unwrap()];
         assert_eq!(
-            verdict(&norm_path(r"C:\Users\player\AppData\Local\Temp\IXP000.TMP\game.exe"), "", None, false, &packages, None, &temps, false),
+            verdict(
+                &norm_path(r"C:\Users\player\AppData\Local\Temp\IXP000.TMP\game.exe"),
+                "",
+                None,
+                false,
+                &packages,
+                None,
+                &temps,
+                false
+            ),
             Ok(Follow::HandOver)
         );
-        assert!(verdict(&norm_path(r"C:\Users\player\AppData\Local\Temp\IXP000.TMP\game.exe"), "", None, false, &[], None, &temps, false).is_err());
+        assert!(
+            verdict(
+                &norm_path(r"C:\Users\player\AppData\Local\Temp\IXP000.TMP\game.exe"),
+                "",
+                None,
+                false,
+                &[],
+                None,
+                &temps,
+                false
+            )
+            .is_err()
+        );
 
         // Overly broad temp candidates (roots, relative paths, %WINDIR%, %USERPROFILE%) are rejected.
         let win = Some(r"C:\Windows");
@@ -1603,7 +2127,15 @@ mod tests {
             safe_temp_dir(r"\\server\share\temp", win, prof).as_deref(),
             Some(r"\\server\share\temp\")
         );
-        for bad in [r"C:\", r"\\server\share", "tmp", ".", r"\temp", r"C:\Windows", r"C:\Users\player"] {
+        for bad in [
+            r"C:\",
+            r"\\server\share",
+            "tmp",
+            ".",
+            r"\temp",
+            r"C:\Windows",
+            r"C:\Users\player",
+        ] {
             assert!(safe_temp_dir(bad, win, prof).is_none(), "{bad}");
         }
     }
@@ -1632,19 +2164,85 @@ mod tests {
         ] {
             assert!(!follows(image, root, false), "{image}");
         }
-        assert!(follows(r"D:\Games\Some Game\Sentry Tower.exe", root, false), "a game's own name");
-        assert!(follows(r"D:\Games\Some Game\Upcoming.exe", root, false), "a game's own name");
+        assert!(
+            follows(r"D:\Games\Some Game\Sentry Tower.exe", root, false),
+            "a game's own name"
+        );
+        assert!(
+            follows(r"D:\Games\Some Game\Upcoming.exe", root, false),
+            "a game's own name"
+        );
         // Even when following everything.
-        assert!(verdict(&norm_path(r"C:\x\start_protected_game.exe"), "", None, true, &[], None, &[], false).is_err());
-        assert!(verdict(&norm_path(r"C:\x\Game.exe"), "", None, true, &[], None, &[], false).is_ok());
+        assert!(
+            verdict(
+                &norm_path(r"C:\x\start_protected_game.exe"),
+                "",
+                None,
+                true,
+                &[],
+                None,
+                &[],
+                false
+            )
+            .is_err()
+        );
+        assert!(
+            verdict(
+                &norm_path(r"C:\x\Game.exe"),
+                "",
+                None,
+                true,
+                &[],
+                None,
+                &[],
+                false
+            )
+            .is_ok()
+        );
     }
 
     #[test]
     fn packaged_games_follow_their_package() {
         let packages = vec![norm_dir(r"C:\XboxGames\Some Game\Content").unwrap()];
-        assert_eq!(verdict(&norm_path(r"C:\XboxGames\Some Game\Content\Game.exe"), "", None, false, &packages, None, &[], false), Ok(Follow::HandOver));
-        assert_eq!(verdict(&norm_path(r"C:\XboxGames\Some Game\Content\GameServer.exe"), "", None, false, &packages, None, &[], true), Ok(Follow::CompanionServer));
-        assert!(verdict(&norm_path(r"C:\Windows\GamingServicesUI.exe"), "", None, false, &packages, None, &[], false).is_err());
+        assert_eq!(
+            verdict(
+                &norm_path(r"C:\XboxGames\Some Game\Content\Game.exe"),
+                "",
+                None,
+                false,
+                &packages,
+                None,
+                &[],
+                false
+            ),
+            Ok(Follow::HandOver)
+        );
+        assert_eq!(
+            verdict(
+                &norm_path(r"C:\XboxGames\Some Game\Content\GameServer.exe"),
+                "",
+                None,
+                false,
+                &packages,
+                None,
+                &[],
+                true
+            ),
+            Ok(Follow::CompanionServer)
+        );
+        assert!(
+            verdict(
+                &norm_path(r"C:\Windows\GamingServicesUI.exe"),
+                "",
+                None,
+                false,
+                &packages,
+                None,
+                &[],
+                false
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -1656,7 +2254,8 @@ mod tests {
             ("PEERPARTY_GAME", "terraria".to_string()),
             ("PEERPARTY_COMPANION_OF", "a1b2c3".to_string()),
         ];
-        let out = unsafe { companion_block(wide.as_ptr(), &extras, |s, o| o.extend(s.encode_utf16())) };
+        let out =
+            unsafe { companion_block(wide.as_ptr(), &extras, |s, o| o.extend(s.encode_utf16())) };
         let text = String::from_utf16_lossy(&out);
         let entries: Vec<&str> = text.split('\0').filter(|s| !s.is_empty()).collect();
         assert!(entries.contains(&"PATH=C:\\Win"));
@@ -1665,13 +2264,33 @@ mod tests {
         assert!(entries.contains(&"PEERPARTY_DEDICATED=1"));
         assert!(entries.contains(&"PEERPARTY_GAME=terraria"));
         assert!(entries.contains(&"PEERPARTY_COMPANION_OF=a1b2c3"));
-        assert!(!entries.iter().any(|e| e.to_ascii_uppercase().starts_with("PEERPARTY_PIPE=")));
+        assert!(
+            !entries
+                .iter()
+                .any(|e| e.to_ascii_uppercase().starts_with("PEERPARTY_PIPE="))
+        );
         assert!(!entries.iter().any(|e| e.starts_with("PEERPARTY_INSTANCE=")));
-        assert!(!entries.iter().any(|e| e.starts_with("PEERPARTY_INPUT_SHM=")));
-        assert!(!entries.iter().any(|e| e.starts_with("PEERPARTY_DMABUF_SOCK=")));
+        assert!(
+            !entries
+                .iter()
+                .any(|e| e.starts_with("PEERPARTY_INPUT_SHM="))
+        );
+        assert!(
+            !entries
+                .iter()
+                .any(|e| e.starts_with("PEERPARTY_DMABUF_SOCK="))
+        );
         assert!(!entries.iter().any(|e| e.starts_with("PEERPARTY_VK_LAYER=")));
-        assert!(!entries.iter().any(|e| e.starts_with("PEERPARTY_SAVE_WATCH=")));
-        assert!(!entries.iter().any(|e| e.starts_with("PEERPARTY_COPY_SAVES=")));
+        assert!(
+            !entries
+                .iter()
+                .any(|e| e.starts_with("PEERPARTY_SAVE_WATCH="))
+        );
+        assert!(
+            !entries
+                .iter()
+                .any(|e| e.starts_with("PEERPARTY_COPY_SAVES="))
+        );
         assert!(!entries.iter().any(|e| e.starts_with("PEERPARTY_PUBLIC=")));
         assert!(!entries.contains(&"PEERPARTY_GAME=old"));
         // Sorted case-insensitively by key (PATH < PEERPARTY_* < Z_LAST).
@@ -1682,10 +2301,16 @@ mod tests {
 
         // ANSI block + empty-result double-NUL termination.
         let ansi = b"PEERPARTY_PIPE=x\0KEEP=1\0\0";
-        let out_ansi = unsafe { companion_block(ansi.as_ptr(), &[], |s, o| o.extend_from_slice(s.as_bytes())) };
+        let out_ansi = unsafe {
+            companion_block(ansi.as_ptr(), &[], |s, o| o.extend_from_slice(s.as_bytes()))
+        };
         assert_eq!(out_ansi, b"KEEP=1\0\0");
         let all_stripped = b"PEERPARTY_PIPE=x\0\0";
-        let out_empty = unsafe { companion_block(all_stripped.as_ptr(), &[], |s, o| o.extend_from_slice(s.as_bytes())) };
+        let out_empty = unsafe {
+            companion_block(all_stripped.as_ptr(), &[], |s, o| {
+                o.extend_from_slice(s.as_bytes())
+            })
+        };
         assert_eq!(out_empty, b"\0\0");
 
         // Server CLI flag edge cases.
@@ -1699,18 +2324,57 @@ mod tests {
         // Additional verdict edge cases: PEERPARTY_FOLLOW=1 + sdk_seen, and pre-SDK server exe.
         let root = norm_dir(r"D:\Games\Some Game");
         assert_eq!(
-            verdict(&norm_path(r"D:\Games\Some Game\TerrariaServer.exe"), "", None, false, &[], root.as_deref(), &[], false),
+            verdict(
+                &norm_path(r"D:\Games\Some Game\TerrariaServer.exe"),
+                "",
+                None,
+                false,
+                &[],
+                root.as_deref(),
+                &[],
+                false
+            ),
             Ok(Follow::HandOver)
         );
         assert_eq!(
-            verdict(&norm_path(r"C:\Other\TerrariaServer.exe"), "", None, true, &[], None, &[], true),
+            verdict(
+                &norm_path(r"C:\Other\TerrariaServer.exe"),
+                "",
+                None,
+                true,
+                &[],
+                None,
+                &[],
+                true
+            ),
             Ok(Follow::CompanionServer)
         );
         assert_eq!(
-            verdict(&norm_path(r"C:\Other\Tool.exe"), "", None, true, &[], None, &[], true),
+            verdict(
+                &norm_path(r"C:\Other\Tool.exe"),
+                "",
+                None,
+                true,
+                &[],
+                None,
+                &[],
+                true
+            ),
             Ok(Follow::HandOver)
         );
-        assert!(verdict(&norm_path(r"C:\Other\TerrariaServer.exe"), "", None, false, &[], root.as_deref(), &[], true).is_err());
+        assert!(
+            verdict(
+                &norm_path(r"C:\Other\TerrariaServer.exe"),
+                "",
+                None,
+                false,
+                &[],
+                root.as_deref(),
+                &[],
+                true
+            )
+            .is_err()
+        );
     }
 
     #[test]

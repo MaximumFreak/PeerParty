@@ -1,6 +1,6 @@
+use super::seat::*;
 #[allow(unused_imports)]
 use super::*;
-use super::seat::*;
 
 pub(super) fn reset_xinput_shm_fallback() {
     for i in 0..4 {
@@ -38,19 +38,24 @@ pub(super) fn in_xinput() -> bool {
     IN_XINPUT.with(std::cell::Cell::get)
 }
 
-
 pub(super) fn hook_xinput(dll: &str) -> usize {
     let Some(m) = module(dll) else { return 0 };
     let mut n = 0;
     let mut names = Vec::new();
     for (name, label, is_ex) in [
-        (c"XInputGetState".as_ptr() as *const u8, "XInputGetState", false),
+        (
+            c"XInputGetState".as_ptr() as *const u8,
+            "XInputGetState",
+            false,
+        ),
         (100 as *const u8, "XInputGetStateEx", true),
     ] {
         if let Some(a) = proc_addr(m, name) {
             if arm_slot(&STATES, a, state_detours(), label, |slot| {
                 STATES_IS_EX[slot].store(is_ex, Ordering::Relaxed);
-            }).is_some() {
+            })
+            .is_some()
+            {
                 names.push(format!("{label} at {a:#x}"));
                 n += 1;
             }
@@ -60,10 +65,20 @@ pub(super) fn hook_xinput(dll: &str) -> usize {
         n += arm(&KEYSTROKES, a, keystroke_detours(), "XInputGetKeystroke");
     }
     if let Some(a) = proc_addr(m, c"XInputSetState".as_ptr().cast()) {
-        n += arm(&SET_STATES, a, per_slot!(SetState, [0, 1, 2, 3, 4, 5], set_state, (pad: u32, v: *mut u8) -> u32), "XInputSetState");
+        n += arm(
+            &SET_STATES,
+            a,
+            per_slot!(SetState, [0, 1, 2, 3, 4, 5], set_state, (pad: u32, v: *mut u8) -> u32),
+            "XInputSetState",
+        );
     }
     if let Some(a) = proc_addr(m, c"XInputGetCapabilities".as_ptr().cast()) {
-        n += arm(&CAPABILITIES, a, per_slot!(GetCapabilities, [0, 1, 2, 3, 4, 5], capabilities, (pad: u32, flags: u32, out: *mut u8) -> u32), "XInputGetCapabilities");
+        n += arm(
+            &CAPABILITIES,
+            a,
+            per_slot!(GetCapabilities, [0, 1, 2, 3, 4, 5], capabilities, (pad: u32, flags: u32, out: *mut u8) -> u32),
+            "XInputGetCapabilities",
+        );
     }
     if let Some(a) = proc_addr(m, 108 as *const u8) {
         n += arm(
@@ -74,16 +89,36 @@ pub(super) fn hook_xinput(dll: &str) -> usize {
         );
     }
     if let Some(a) = proc_addr(m, c"XInputEnable".as_ptr().cast()) {
-        n += arm(&ENABLES, a, per_slot!(XInputEnableFn, [0, 1, 2, 3, 4, 5], xinput_enable, (enable: i32) -> ()), "XInputEnable");
+        n += arm(
+            &ENABLES,
+            a,
+            per_slot!(XInputEnableFn, [0, 1, 2, 3, 4, 5], xinput_enable, (enable: i32) -> ()),
+            "XInputEnable",
+        );
     }
     if let Some(a) = proc_addr(m, c"XInputGetBatteryInformation".as_ptr().cast()) {
-        n += arm(&BATTERIES, a, per_slot!(GetBattery, [0, 1, 2, 3, 4, 5], battery, (pad: u32, kind: u8, out: *mut u8) -> u32), "XInputGetBatteryInformation");
+        n += arm(
+            &BATTERIES,
+            a,
+            per_slot!(GetBattery, [0, 1, 2, 3, 4, 5], battery, (pad: u32, kind: u8, out: *mut u8) -> u32),
+            "XInputGetBatteryInformation",
+        );
     }
     if let Some(a) = proc_addr(m, c"XInputGetAudioDeviceIds".as_ptr().cast()) {
-        n += arm(&AUDIO_IDS, a, per_slot!(GetAudioDeviceIds, [0, 1, 2, 3, 4, 5], audio_ids, (pad: u32, render: *mut u16, render_n: *mut u32, capture: *mut u16, capture_n: *mut u32) -> u32), "XInputGetAudioDeviceIds");
+        n += arm(
+            &AUDIO_IDS,
+            a,
+            per_slot!(GetAudioDeviceIds, [0, 1, 2, 3, 4, 5], audio_ids, (pad: u32, render: *mut u16, render_n: *mut u32, capture: *mut u16, capture_n: *mut u32) -> u32),
+            "XInputGetAudioDeviceIds",
+        );
     }
     if let Some(a) = proc_addr(m, c"XInputGetDSoundAudioDeviceGuids".as_ptr().cast()) {
-        n += arm(&DSOUND_GUIDS, a, per_slot!(GetDSoundGuids, [0, 1, 2, 3, 4, 5], dsound_guids, (pad: u32, render: *mut [u8; 16], capture: *mut [u8; 16]) -> u32), "XInputGetDSoundAudioDeviceGuids");
+        n += arm(
+            &DSOUND_GUIDS,
+            a,
+            per_slot!(GetDSoundGuids, [0, 1, 2, 3, 4, 5], dsound_guids, (pad: u32, render: *mut [u8; 16], capture: *mut [u8; 16]) -> u32),
+            "XInputGetDSoundAudioDeviceGuids",
+        );
     }
     if !names.is_empty() {
         log!("input: {dll}: {}", names.join(", "));
@@ -108,7 +143,12 @@ pub(crate) fn pack_xinput_state(pad: &VirtualPad, out: &mut [u8; 16]) {
     out[14..16].copy_from_slice(&pad.thumb_ry.to_le_bytes());
 }
 
-pub(super) fn pack_xinput_state_for_slot(pad: &VirtualPad, is_ex: bool, pkt_offset: u32, out: &mut [u8; 16]) {
+pub(super) fn pack_xinput_state_for_slot(
+    pad: &VirtualPad,
+    is_ex: bool,
+    pkt_offset: u32,
+    out: &mut [u8; 16],
+) {
     pack_xinput_state(pad, out);
     if pkt_offset != 0 {
         let pkt = pad.packet_number.wrapping_add(pkt_offset);
@@ -123,7 +163,11 @@ pub(super) fn pack_xinput_state_for_slot(pad: &VirtualPad, is_ex: bool, pkt_offs
 /// Whether the SHM virtual pad has live input that the given XInput export would report
 /// (non-Ex `XInputGetState` masks out the `0x0400` Guide bit).
 pub(super) fn virtual_pad_active(pad: &VirtualPad, is_ex: bool) -> bool {
-    let btns = if is_ex { pad.xinput_buttons() } else { pad.xinput_buttons() & !XINPUT_GUIDE_BIT };
+    let btns = if is_ex {
+        pad.xinput_buttons()
+    } else {
+        pad.xinput_buttons() & !XINPUT_GUIDE_BIT
+    };
     btns != 0
         || pad.left_trigger > 16
         || pad.right_trigger > 16
@@ -135,7 +179,12 @@ pub(super) fn virtual_pad_active(pad: &VirtualPad, is_ex: bool) -> bool {
 
 /// Returns `true` once in-process XInput has read at rest while SHM had live input for
 /// at least `XINPUT_SHM_FALLBACK_MS`, avoiding false latches from single-tick poll skew.
-pub(super) fn should_latch_shm_fallback(real_active: bool, shm_active: bool, now_ms: u64, dead_since_ms: &AtomicU64) -> bool {
+pub(super) fn should_latch_shm_fallback(
+    real_active: bool,
+    shm_active: bool,
+    now_ms: u64,
+    dead_since_ms: &AtomicU64,
+) -> bool {
     if real_active || !shm_active {
         if dead_since_ms.load(Ordering::Relaxed) != 0 {
             dead_since_ms.store(0, Ordering::Relaxed);
@@ -161,7 +210,13 @@ pub(super) fn xinput_inspect(out: *mut u8) -> Option<(u32, u16, u8, u8, i16, i16
     let (lt, rt) = (s[6], s[7]);
     let i16_at = |at: usize| i16::from_le_bytes([s[at], s[at + 1]]);
     let (lx, ly, rx, ry) = (i16_at(8), i16_at(10), i16_at(12), i16_at(14));
-    let active = btns != 0 || lt > 16 || rt > 16 || lx.unsigned_abs() > 8000 || ly.unsigned_abs() > 8000 || rx.unsigned_abs() > 8000 || ry.unsigned_abs() > 8000;
+    let active = btns != 0
+        || lt > 16
+        || rt > 16
+        || lx.unsigned_abs() > 8000
+        || ly.unsigned_abs() > 8000
+        || rx.unsigned_abs() > 8000
+        || ry.unsigned_abs() > 8000;
     Some((pkt, btns, lt, rt, lx, ly, rx, ry, active))
 }
 
@@ -170,7 +225,9 @@ pub(super) fn note_xinput_active(out: *mut u8) {
         XINPUT_ACTIVE.fetch_add(1, Ordering::Relaxed);
         static FIRST_ACTIVE: AtomicBool = AtomicBool::new(false);
         if !FIRST_ACTIVE.swap(true, Ordering::Relaxed) {
-            log!("input: XInput delivered first active input to the game (buttons={btns:#06x}, lt={lt}, rt={rt}, L=({lx},{ly}), R=({rx},{ry}))");
+            log!(
+                "input: XInput delivered first active input to the game (buttons={btns:#06x}, lt={lt}, rt={rt}, L=({lx},{ly}), R=({rx},{ry}))"
+            );
         }
     }
 }
@@ -178,17 +235,23 @@ pub(super) fn note_xinput_active(out: *mut u8) {
 pub(super) fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
     if in_xinput() {
         XINPUT_REENTRANT.fetch_add(1, Ordering::Relaxed);
-        let Some(h) = STATES.hooks[i].get() else { return ERROR_DEVICE_NOT_CONNECTED };
+        let Some(h) = STATES.hooks[i].get() else {
+            return ERROR_DEVICE_NOT_CONNECTED;
+        };
         return unsafe { h.call(pad, out) };
     }
     match pad_policy() {
         Policy::PassThrough => {
-            let Some(h) = STATES.hooks[i].get() else { return ERROR_DEVICE_NOT_CONNECTED };
+            let Some(h) = STATES.hooks[i].get() else {
+                return ERROR_DEVICE_NOT_CONNECTED;
+            };
             let _g = XInputCall::enter();
             unsafe { h.call(pad, out) }
         }
         Policy::BlockAll => {
-            let Some(h) = STATES.hooks[i].get() else { return ERROR_DEVICE_NOT_CONNECTED };
+            let Some(h) = STATES.hooks[i].get() else {
+                return ERROR_DEVICE_NOT_CONNECTED;
+            };
             // A split-screen copy's controllers stay the ones it has (`seat_or_nothing`), at rest.
             let real = match seat_or_nothing().map(|snap| route(pad, &snap)) {
                 None => pad,
@@ -213,7 +276,13 @@ pub(super) fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                     prime_xinput14();
                     if !out.is_null() {
                         let mut buf = [0u8; 16];
-                        pack_xinput_state(&VirtualPad { connected: true, ..Default::default() }, &mut buf);
+                        pack_xinput_state(
+                            &VirtualPad {
+                                connected: true,
+                                ..Default::default()
+                            },
+                            &mut buf,
+                        );
                         unsafe { std::ptr::copy_nonoverlapping(buf.as_ptr(), out, 16) };
                     }
                     HELD_XINPUT.fetch_add(1, Ordering::Relaxed);
@@ -242,14 +311,19 @@ pub(super) fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                     let vp = snap.pad_at(port).copied().unwrap_or(snap.pad);
                     let is_ex = STATES_IS_EX[i].load(Ordering::Relaxed);
                     if port == 0 && WAS_STANDBY.swap(false, Ordering::Relaxed) {
-                        log!("input: XInput controller 0 transitioned from cloaked standby to real XInput slot {k}");
+                        log!(
+                            "input: XInput controller 0 transitioned from cloaked standby to real XInput slot {k}"
+                        );
                     }
                     if XINPUT_USE_SHM[port].load(Ordering::Acquire) {
                         if !out.is_null() {
                             let mut buf = [0u8; 16];
                             let off = XINPUT_SHM_PKT_OFFSET[port].load(Ordering::Relaxed);
                             pack_xinput_state_for_slot(&vp, is_ex, off, &mut buf);
-                            LAST_XINPUT_PKT[port].store(u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]), Ordering::Relaxed);
+                            LAST_XINPUT_PKT[port].store(
+                                u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]),
+                                Ordering::Relaxed,
+                            );
                             unsafe { std::ptr::copy_nonoverlapping(buf.as_ptr(), out, 16) };
                             if port == 0 {
                                 replay_opening(out);
@@ -259,7 +333,9 @@ pub(super) fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                         note_xinput_active(out);
                         return 0;
                     }
-                    let Some(h) = STATES.hooks[i].get() else { return ERROR_DEVICE_NOT_CONNECTED };
+                    let Some(h) = STATES.hooks[i].get() else {
+                        return ERROR_DEVICE_NOT_CONNECTED;
+                    };
                     let rc = {
                         let _g = XInputCall::enter();
                         unsafe { h.call(k, out) }
@@ -270,7 +346,12 @@ pub(super) fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                             XINPUT_REAL_PKT[port].store(pkt, Ordering::Relaxed);
                             LAST_XINPUT_PKT[port].store(pkt, Ordering::Relaxed);
                             if (port != 0 || OPENING.load(Ordering::Relaxed) == 0)
-                                && should_latch_shm_fallback(real_active, virtual_pad_active(&vp, is_ex), since_start_ms(), &XINPUT_DEAD_SINCE_MS[port])
+                                && should_latch_shm_fallback(
+                                    real_active,
+                                    virtual_pad_active(&vp, is_ex),
+                                    since_start_ms(),
+                                    &XINPUT_DEAD_SINCE_MS[port],
+                                )
                             {
                                 let off = pkt.wrapping_add(1).wrapping_sub(vp.packet_number);
                                 XINPUT_SHM_PKT_OFFSET[port].store(off, Ordering::Relaxed);
@@ -278,11 +359,16 @@ pub(super) fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                                     XINPUT_PHYS_USE_SHM[k as usize].store(true, Ordering::Release);
                                 }
                                 if !XINPUT_USE_SHM[port].swap(true, Ordering::Release) {
-                                    log!("input: in-process XInput slot {k} (port {port}) read at rest while the session's input block had live input; serving XInput state from the virtual pad");
+                                    log!(
+                                        "input: in-process XInput slot {k} (port {port}) read at rest while the session's input block had live input; serving XInput state from the virtual pad"
+                                    );
                                 }
                                 let mut buf = [0u8; 16];
                                 pack_xinput_state_for_slot(&vp, is_ex, off, &mut buf);
-                                LAST_XINPUT_PKT[port].store(u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]), Ordering::Relaxed);
+                                LAST_XINPUT_PKT[port].store(
+                                    u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]),
+                                    Ordering::Relaxed,
+                                );
                                 unsafe { std::ptr::copy_nonoverlapping(buf.as_ptr(), out, 16) };
                             }
                         }
@@ -294,15 +380,24 @@ pub(super) fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                         XINPUT_ERR.fetch_add(1, Ordering::Relaxed);
                         static ERR_TOLD: AtomicBool = AtomicBool::new(false);
                         if !ERR_TOLD.swap(true, Ordering::Relaxed) {
-                            log!("input: XInput real slot {k} (from controller {pad}, hook slot {i}) returned error {rc}");
+                            log!(
+                                "input: XInput real slot {k} (from controller {pad}, hook slot {i}) returned error {rc}"
+                            );
                         }
                     }
                     if !USED_XINPUT.load(Ordering::Relaxed) {
                         let detail = match (rc, xinput_inspect(out)) {
-                            (0, Some((pkt, btns, ..))) => format!("rc=0, pkt={pkt}, buttons={btns:#06x}"),
+                            (0, Some((pkt, btns, ..))) => {
+                                format!("rc=0, pkt={pkt}, buttons={btns:#06x}")
+                            }
                             _ => format!("rc={rc}"),
                         };
-                        first_use(&USED_XINPUT, &format!("XInput (hook slot {i}): controller {pad} -> XInput slot {k} as it is ({detail})"));
+                        first_use(
+                            &USED_XINPUT,
+                            &format!(
+                                "XInput (hook slot {i}): controller {pad} -> XInput slot {k} as it is ({detail})"
+                            ),
+                        );
                     }
                     rc
                 }
@@ -311,13 +406,30 @@ pub(super) fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                     let port = (pad as usize).min(3);
                     let vp = snap.pad_at(port).copied().unwrap_or(snap.pad);
                     if port == 0 && WAS_STANDBY.swap(false, Ordering::Relaxed) {
-                        log!("input: XInput controller 0 transitioned from cloaked standby to virtual pad (wgi_id={:#x}, hid_key={:#x})", vp.wgi_id, vp.hid_key);
+                        log!(
+                            "input: XInput controller 0 transitioned from cloaked standby to virtual pad (wgi_id={:#x}, hid_key={:#x})",
+                            vp.wgi_id,
+                            vp.hid_key
+                        );
                     }
-                    first_use_with(&USED_XINPUT, || format!("XInput (hook slot {i}): controller {pad} is a virtual pad (wgi_id={:#x}, hid_key={:#x})", vp.wgi_id, vp.hid_key));
+                    first_use_with(&USED_XINPUT, || {
+                        format!(
+                            "XInput (hook slot {i}): controller {pad} is a virtual pad (wgi_id={:#x}, hid_key={:#x})",
+                            vp.wgi_id, vp.hid_key
+                        )
+                    });
                     if !out.is_null() {
                         let mut buf = [0u8; 16];
-                        pack_xinput_state_for_slot(&vp, STATES_IS_EX[i].load(Ordering::Relaxed), 0, &mut buf);
-                        LAST_XINPUT_PKT[port].store(u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]), Ordering::Relaxed);
+                        pack_xinput_state_for_slot(
+                            &vp,
+                            STATES_IS_EX[i].load(Ordering::Relaxed),
+                            0,
+                            &mut buf,
+                        );
+                        LAST_XINPUT_PKT[port].store(
+                            u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]),
+                            Ordering::Relaxed,
+                        );
                         unsafe { std::ptr::copy_nonoverlapping(buf.as_ptr(), out, 16) };
                         if port == 0 {
                             replay_opening(out);
@@ -333,7 +445,9 @@ pub(super) fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                     let pkt = LAST_XINPUT_PKT[0].load(Ordering::Relaxed).max(1);
                     static STANDBY_TOLD: AtomicBool = AtomicBool::new(false);
                     if !STANDBY_TOLD.swap(true, Ordering::Relaxed) {
-                        log!("input: XInput (hook slot {i}): controller 0 serving cloaked standby pad at rest (frozen pkt={pkt})");
+                        log!(
+                            "input: XInput (hook slot {i}): controller 0 serving cloaked standby pad at rest (frozen pkt={pkt})"
+                        );
                     }
                     if !out.is_null() {
                         let mut buf = [0u8; 16];
@@ -352,12 +466,17 @@ pub(super) fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                         if !snap.any_pad_connected() {
                             static NO_SEAT_TOLD: AtomicBool = AtomicBool::new(false);
                             if !NO_SEAT_TOLD.swap(true, Ordering::Relaxed) {
-                                log!("input: XInput controller 0 polled before a controller took this copy's seat (returning 1167)");
+                                log!(
+                                    "input: XInput controller 0 polled before a controller took this copy's seat (returning 1167)"
+                                );
                             }
                         } else if snap.pad.xinput_slot.is_none() && own_hid_read(snap.pad.hid_key) {
                             static YIELD_TOLD: AtomicBool = AtomicBool::new(false);
                             if !YIELD_TOLD.swap(true, Ordering::Relaxed) {
-                                log!("input: XInput controller 0 yields to this copy's native HID controller (hid_key={:#x})", snap.pad.hid_key);
+                                log!(
+                                    "input: XInput controller 0 yields to this copy's native HID controller (hid_key={:#x})",
+                                    snap.pad.hid_key
+                                );
                             }
                         }
                     }
@@ -387,11 +506,17 @@ pub(super) fn prime_xinput14() {
         return;
     }
     use windows_sys::Win32::Foundation::{GetLastError, SetLastError};
-    use windows_sys::Win32::System::LibraryLoader::{LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
+    use windows_sys::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
     let saved_err = unsafe { GetLastError() };
     if module("xinput1_4.dll").is_none() {
         let wide: Vec<u16> = "xinput1_4.dll".encode_utf16().chain(Some(0)).collect();
-        let m = unsafe { LoadLibraryExW(wide.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+        let m = unsafe {
+            LoadLibraryExW(
+                wide.as_ptr(),
+                std::ptr::null_mut(),
+                LOAD_LIBRARY_SEARCH_SYSTEM32,
+            )
+        };
         if !m.is_null() {
             let n = hook_xinput("xinput1_4.dll");
             log!("input: primed xinput1_4.dll (extra_hooked={n}) while serving early XInput calls");
@@ -407,12 +532,21 @@ pub(super) struct RealXInputCache {
     pub(super) state: Option<[u8; 16]>,
 }
 
-pub(super) static REAL_XINPUT_CACHE: [Mutex<RealXInputCache>; 4] = [const { Mutex::new(RealXInputCache { at_us: 0, state: None }) }; 4];
+pub(super) static REAL_XINPUT_CACHE: [Mutex<RealXInputCache>; 4] = [const {
+    Mutex::new(RealXInputCache {
+        at_us: 0,
+        state: None,
+    })
+}; 4];
 pub(super) const REAL_XINPUT_TTL_US: u64 = 2_000;
 
 pub(super) fn since_start_us() -> u64 {
     static START: OnceLock<std::time::Instant> = OnceLock::new();
-    START.get_or_init(std::time::Instant::now).elapsed().as_micros() as u64 + 1
+    START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_micros() as u64
+        + 1
 }
 
 /// XInput slot `slot`'s state as it is now, `XINPUT_STATE`'s 16 bytes (through the
@@ -448,7 +582,9 @@ pub(super) fn real_xinput(slot: u32) -> Option<[u8; 16]> {
 /// Shakes XInput slot `slot`'s motors (`XINPUT_VIBRATION`), through the detour's own way
 /// to the real call.
 pub(super) fn real_xinput_vibrate(slot: u32, left: u16, right: u16) {
-    let Some(h) = SET_STATES.hooks.iter().find_map(|h| h.get()) else { return };
+    let Some(h) = SET_STATES.hooks.iter().find_map(|h| h.get()) else {
+        return;
+    };
     let mut v = [0u8; 4];
     v[0..2].copy_from_slice(&left.to_le_bytes());
     v[2..4].copy_from_slice(&right.to_le_bytes());
@@ -502,7 +638,11 @@ pub(super) fn note_own_hid_read(key: u64) {
         if cur == key {
             return;
         }
-        if cur == 0 && slot.compare_exchange(0, key, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+        if cur == 0
+            && slot
+                .compare_exchange(0, key, Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok()
+        {
             return;
         }
     }
@@ -510,7 +650,10 @@ pub(super) fn note_own_hid_read(key: u64) {
 }
 
 pub(super) fn own_hid_read(key: u64) -> bool {
-    key != 0 && OWN_HID_READ.iter().any(|s| s.load(Ordering::Relaxed) == key)
+    key != 0
+        && OWN_HID_READ
+            .iter()
+            .any(|s| s.load(Ordering::Relaxed) == key)
 }
 
 pub(super) fn route(pad: u32, snap: &InputSnapshot) -> Route {
@@ -534,12 +677,22 @@ pub(super) fn route(pad: u32, snap: &InputSnapshot) -> Route {
     if waiting && pad == 0 {
         static TOLD: AtomicBool = AtomicBool::new(false);
         if !TOLD.swap(true, Ordering::Relaxed) {
-            log!("input: XInput controller 0 waits for the game to open this copy's HID controller itself (it opens controllers), up to {} s", NATIVE_WAIT.as_secs());
+            log!(
+                "input: XInput controller 0 waits for the game to open this copy's HID controller itself (it opens controllers), up to {} s",
+                NATIVE_WAIT.as_secs()
+            );
         }
     }
-    route_with(pad, snap, if waiting || already_native { vp.hid_key } else { 0 })
+    route_with(
+        pad,
+        snap,
+        if waiting || already_native {
+            vp.hid_key
+        } else {
+            0
+        },
+    )
 }
-
 
 pub(super) fn route_with(pad: u32, snap: &InputSnapshot, own_hid: u64) -> Route {
     if pad >= 4 {
@@ -561,7 +714,9 @@ pub(super) fn route_with(pad: u32, snap: &InputSnapshot, own_hid: u64) -> Route 
 /// Vibration: a split-screen copy's goes to its own controller (none for a virtual pad:
 /// it would shake another player's).
 pub(super) fn set_state(i: usize, pad: u32, v: *mut u8) -> u32 {
-    let Some(h) = SET_STATES.hooks[i].get() else { return ERROR_DEVICE_NOT_CONNECTED };
+    let Some(h) = SET_STATES.hooks[i].get() else {
+        return ERROR_DEVICE_NOT_CONNECTED;
+    };
     if in_xinput() {
         return unsafe { h.call(pad, v) };
     }
@@ -607,7 +762,9 @@ pub(super) fn caps_log_tag(r: Route, rc: u32) -> u64 {
 }
 
 pub(super) fn capabilities(i: usize, pad: u32, flags: u32, out: *mut u8) -> u32 {
-    let Some(h) = CAPABILITIES.hooks[i].get() else { return ERROR_DEVICE_NOT_CONNECTED };
+    let Some(h) = CAPABILITIES.hooks[i].get() else {
+        return ERROR_DEVICE_NOT_CONNECTED;
+    };
     if in_xinput() {
         return unsafe { h.call(pad, flags, out) };
     }
@@ -654,7 +811,9 @@ pub(super) fn capabilities(i: usize, pad: u32, flags: u32, out: *mut u8) -> u32 
 /// (`XINPUT_CAPABILITIES` + VID, PID, version, unk). Routed like `XInputGetCapabilities`
 /// so games and input libraries don't see other players' controllers through ordinal 108.
 pub(super) fn capabilities_ex(i: usize, reserved: u32, pad: u32, flags: u32, out: *mut u8) -> u32 {
-    let Some(h) = CAPABILITIES_EX.hooks[i].get() else { return ERROR_DEVICE_NOT_CONNECTED };
+    let Some(h) = CAPABILITIES_EX.hooks[i].get() else {
+        return ERROR_DEVICE_NOT_CONNECTED;
+    };
     if in_xinput() {
         return unsafe { h.call(reserved, pad, flags, out) };
     }
@@ -677,7 +836,9 @@ pub(super) fn capabilities_ex(i: usize, reserved: u32, pad: u32, flags: u32, out
                         caps_ex[0..20].copy_from_slice(&caps);
                         caps_ex[20..22].copy_from_slice(&0x045Eu16.to_le_bytes());
                         caps_ex[22..24].copy_from_slice(&0x028Eu16.to_le_bytes());
-                        unsafe { std::ptr::copy_nonoverlapping(caps_ex.as_ptr(), out, caps_ex.len()) };
+                        unsafe {
+                            std::ptr::copy_nonoverlapping(caps_ex.as_ptr(), out, caps_ex.len())
+                        };
                     }
                     0
                 }
@@ -701,7 +862,9 @@ pub(super) fn capabilities_ex(i: usize, reserved: u32, pad: u32, flags: u32, out
 /// `XInputEnable(FALSE)` on focus loss would silently zero every `XInputGetState` read
 /// across the process. Ignore `FALSE` in split-screen.
 pub(super) fn xinput_enable(i: usize, enable: i32) {
-    let Some(h) = ENABLES.hooks[i].get() else { return };
+    let Some(h) = ENABLES.hooks[i].get() else {
+        return;
+    };
     if in_xinput() {
         unsafe { h.call(enable) };
         return;
@@ -709,7 +872,9 @@ pub(super) fn xinput_enable(i: usize, enable: i32) {
     if enable == 0 && (shm::attached() || crate::window::focus_spoofed()) {
         static TOLD: AtomicBool = AtomicBool::new(false);
         if !TOLD.swap(true, Ordering::Relaxed) {
-            log!("input: game called XInputEnable(FALSE) in split screen: ignored so controllers stay responsive");
+            log!(
+                "input: game called XInputEnable(FALSE) in split screen: ignored so controllers stay responsive"
+            );
         }
         return;
     }
@@ -718,7 +883,9 @@ pub(super) fn xinput_enable(i: usize, enable: i32) {
 }
 
 pub(super) fn battery(i: usize, pad: u32, kind: u8, out: *mut u8) -> u32 {
-    let Some(h) = BATTERIES.hooks[i].get() else { return ERROR_DEVICE_NOT_CONNECTED };
+    let Some(h) = BATTERIES.hooks[i].get() else {
+        return ERROR_DEVICE_NOT_CONNECTED;
+    };
     if in_xinput() {
         return unsafe { h.call(pad, kind, out) };
     }
@@ -746,8 +913,17 @@ pub(super) fn battery(i: usize, pad: u32, kind: u8, out: *mut u8) -> u32 {
 
 /// A controller's headset (its sound devices): a split-screen copy's goes to its own
 /// controller's, a virtual pad has none, the others' aren't there.
-pub(super) fn audio_ids(i: usize, pad: u32, render: *mut u16, render_n: *mut u32, capture: *mut u16, capture_n: *mut u32) -> u32 {
-    let Some(h) = AUDIO_IDS.hooks[i].get() else { return ERROR_DEVICE_NOT_CONNECTED };
+pub(super) fn audio_ids(
+    i: usize,
+    pad: u32,
+    render: *mut u16,
+    render_n: *mut u32,
+    capture: *mut u16,
+    capture_n: *mut u32,
+) -> u32 {
+    let Some(h) = AUDIO_IDS.hooks[i].get() else {
+        return ERROR_DEVICE_NOT_CONNECTED;
+    };
     if in_xinput() {
         return unsafe { h.call(pad, render, render_n, capture, capture_n) };
     }
@@ -780,8 +956,15 @@ pub(super) fn audio_ids(i: usize, pad: u32, render: *mut u16, render_n: *mut u32
 
 /// `XInputGetDSoundAudioDeviceGuids` (the older XInputs'): as `audio_ids`, GUID_NULL for
 /// none.
-pub(super) fn dsound_guids(i: usize, pad: u32, render: *mut [u8; 16], capture: *mut [u8; 16]) -> u32 {
-    let Some(h) = DSOUND_GUIDS.hooks[i].get() else { return ERROR_DEVICE_NOT_CONNECTED };
+pub(super) fn dsound_guids(
+    i: usize,
+    pad: u32,
+    render: *mut [u8; 16],
+    capture: *mut [u8; 16],
+) -> u32 {
+    let Some(h) = DSOUND_GUIDS.hooks[i].get() else {
+        return ERROR_DEVICE_NOT_CONNECTED;
+    };
     if in_xinput() {
         return unsafe { h.call(pad, render, capture) };
     }
@@ -817,7 +1000,9 @@ pub(super) const ERROR_EMPTY: u32 = 0x10D2;
 pub(super) const ANY_USER: u32 = 0xFF;
 
 pub(super) fn get_keystroke(i: usize, pad: u32, reserved: u32, out: *mut u8) -> u32 {
-    let Some(h) = KEYSTROKES.hooks[i].get() else { return ERROR_EMPTY };
+    let Some(h) = KEYSTROKES.hooks[i].get() else {
+        return ERROR_EMPTY;
+    };
     if in_xinput() {
         return unsafe { h.call(pad, reserved, out) };
     }
@@ -864,4 +1049,3 @@ pub(super) fn get_keystroke(i: usize, pad: u32, reserved: u32, out: *mut u8) -> 
         }
     }
 }
-

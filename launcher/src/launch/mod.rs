@@ -27,18 +27,16 @@ use peerparty_launcher_rt::logging;
 #[cfg(test)]
 mod tests;
 
-pub use child_env::{apply_set, connect, crt_quote, set_screen_method};
 use child_env::*;
-pub use logging::{
-    install_crash_handlers, note, remember, report_exit, set_log_dir, shell_note,
-};
+pub use child_env::{apply_set, connect, crt_quote, set_screen_method};
 #[cfg(windows)]
 pub use logging::log_exit;
+#[cfg(all(test, not(windows)))]
+use logging::log_exit;
 use logging::{MAX_KEPT_LOGS, prune_logs};
 #[cfg(test)]
 use logging::{exit_line, find_log, note_recent};
-#[cfg(all(test, not(windows)))]
-use logging::log_exit;
+pub use logging::{install_crash_handlers, note, remember, report_exit, set_log_dir, shell_note};
 pub use types::{
     ChildEnv, Exited, FpsCap, InstanceInputMode, InstanceInputs, KbmDeviceBinding, Launch,
     LaunchError, PadPortBinding, SlotInput, SplitScreen, StaggerMode, why_line,
@@ -58,14 +56,20 @@ pub fn start(l: Launch) -> Result<Exited, LaunchError> {
     }
 
     // Hosted, the logs go where the peerparty outside Proton keeps them.
-    let outside = l.hosted.then(|| env.get(penv::LOG_DIR).map(PathBuf::from)).flatten();
+    let outside = l
+        .hosted
+        .then(|| env.get(penv::LOG_DIR).map(PathBuf::from))
+        .flatten();
     let custom_log_dir = l.log_dir.is_some() || outside.is_some();
     let log_dir = l.log_dir.or(outside).unwrap_or_else(platform::logs_dir);
     fs::create_dir_all(&log_dir).map_err(|e| format!("{}: {e}", log_dir.display()))?;
     if !custom_log_dir {
         let removed = prune_logs(&log_dir, MAX_KEPT_LOGS);
         if removed > 0 {
-            eprintln!("peerparty: pruned {removed} old log file(s) in {}", log_dir.display());
+            eprintln!(
+                "peerparty: pruned {removed} old log file(s) in {}",
+                log_dir.display()
+            );
         }
     }
     // Where the game's saves with PeerParty's stand-ins go, when not the usual place.
@@ -99,7 +103,11 @@ pub fn start(l: Launch) -> Result<Exited, LaunchError> {
     };
     // Steam sets SteamAppId itself; started outside Steam, the game needs it (steamid.rs).
     let id_known = env.is_set("SteamAppId") || packaged;
-    let steam = if id_known { steamid::Game::none() } else { steamid::Game::look(&exe, root.as_deref()) };
+    let steam = if id_known {
+        steamid::Game::none()
+    } else {
+        steamid::Game::look(&exe, root.as_deref())
+    };
     let appid = if id_known { None } else { steam.app_id(&exe) };
     if let Some(id) = &appid {
         eprintln!("peerparty: Steam app id {id}");
@@ -112,7 +120,9 @@ pub fn start(l: Launch) -> Result<Exited, LaunchError> {
         );
     }
     let mut prefs = settings.prefs.effective_for(&game);
-    for (k, v) in l.sets.iter().filter(|(k, _)| !k.eq_ignore_ascii_case("network") && !k.to_ascii_lowercase().starts_with("screen.")) {
+    for (k, v) in l.sets.iter().filter(|(k, _)| {
+        !k.eq_ignore_ascii_case("network") && !k.to_ascii_lowercase().starts_with("screen.")
+    }) {
         apply_set(&mut prefs, k, v);
     }
     if !l.hosted {
@@ -120,7 +130,14 @@ pub fn start(l: Launch) -> Result<Exited, LaunchError> {
     }
     env.set(penv::LOG_DIR, &log_dir);
     // The hook tells its LAN peers which PeerParty it is, commit included (net.rs).
-    env.set_default(penv::VERSION, format!("{} ({})", env!("CARGO_PKG_VERSION"), option_env!("PEERPARTY_DESCRIBE").unwrap_or("no git")));
+    env.set_default(
+        penv::VERSION,
+        format!(
+            "{} ({})",
+            env!("CARGO_PKG_VERSION"),
+            option_env!("PEERPARTY_DESCRIBE").unwrap_or("no git")
+        ),
+    );
     // For the hook's child following, which needs us for a child of the other bitness.
     if let Ok(me) = env::current_exe() {
         env.set(penv::EXE, me);
@@ -145,7 +162,21 @@ pub fn start(l: Launch) -> Result<Exited, LaunchError> {
 
         // Players' saves (saves.rs): which player this run is, its saves set up before the
         // game starts, held while it runs.
-        let (held, lone) = players_saves(Want { split: l.split.as_ref(), player: l.player, multi: l.multi_instance, copy_saves: l.copy_saves }, &listed, &exe, root.as_deref(), &game, &prefs, &mut env).map_err(|e| log_failure(&log_dir, &exe, e))?;
+        let (held, lone) = players_saves(
+            Want {
+                split: l.split.as_ref(),
+                player: l.player,
+                multi: l.multi_instance,
+                copy_saves: l.copy_saves,
+            },
+            &listed,
+            &exe,
+            root.as_deref(),
+            &game,
+            &prefs,
+            &mut env,
+        )
+        .map_err(|e| log_failure(&log_dir, &exe, e))?;
         if let Some(slot) = lone {
             env.set(penv::PLAYER_SLOT, slot.to_string());
         } else {
@@ -161,15 +192,19 @@ pub fn start(l: Launch) -> Result<Exited, LaunchError> {
         peerparty_core::Identity::ensure_first(&peerparty_core::Identity::default_dir());
         let mut split = split.clone();
         split.fill_names(&prefs);
-        return backend::start_session(target, env, &split, prefs, &log_dir, root.as_deref()).map_err(|e| log_failure(&log_dir, &exe, e));
+        return backend::start_session(target, env, &split, prefs, &log_dir, root.as_deref())
+            .map_err(|e| log_failure(&log_dir, &exe, e));
     }
     // The overlay's connection to the hook. On Linux it is also how `--invite` reaches
     // the game (backend/linux/control.rs), so it is made whether the overlay is on or not.
-    let pipe = (!l.hosted && (prefs.overlay || cfg!(unix))).then(|| host::pipe::Pipe::for_game(env.get(penv::IPC).as_deref())).flatten();
+    let pipe = (!l.hosted && (prefs.overlay || cfg!(unix)))
+        .then(|| host::pipe::Pipe::for_game(env.get(penv::IPC).as_deref()))
+        .flatten();
     if let Some(p) = &pipe {
         connect(&mut env, p);
     }
-    backend::start(target, env, pipe, prefs, &log_dir, root.as_deref()).map_err(|e| log_failure(&log_dir, &exe, e))
+    backend::start(target, env, pipe, prefs, &log_dir, root.as_deref())
+        .map_err(|e| log_failure(&log_dir, &exe, e))
 }
 
 /// Writes why the game didn't start to a log of its own in the log folder
@@ -177,10 +212,18 @@ pub fn start(l: Launch) -> Result<Exited, LaunchError> {
 /// launcher window or another program, PeerParty's output is seen by no one, and the
 /// hook, which writes the game's log, never ran.
 fn log_failure(log_dir: &Path, exe: &Path, e: LaunchError) -> LaunchError {
-    let stem = exe.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let stem = exe
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let [year, month, day, hour, minute, second] = platform::local_time();
-    let path = log_dir.join(format!("{stem}-{year:04}{month:02}{day:02}-{hour:02}{minute:02}{second:02}-launcher.log"));
-    let why = e.why().map(|(r, v)| format!(" [{r}{}{v}]", if v.is_empty() { "" } else { ": " })).unwrap_or_default();
+    let path = log_dir.join(format!(
+        "{stem}-{year:04}{month:02}{day:02}-{hour:02}{minute:02}{second:02}-launcher.log"
+    ));
+    let why = e
+        .why()
+        .map(|(r, v)| format!(" [{r}{}{v}]", if v.is_empty() { "" } else { ": " }))
+        .unwrap_or_default();
     let text = format!(
         "[launcher {hour:02}:{minute:02}:{second:02}] PeerParty {} ({})
 [launcher {hour:02}:{minute:02}:{second:02}] {} didn't start: {e}{why}
@@ -261,18 +304,42 @@ fn players_saves(
     if let Some(n) = session {
         let mut held = Vec::new();
         for p in 0..n {
-            held.push(saves.lock_player(p).map_err(|e| LaunchError::Other(format!("player {}: {e}", p + 1)))?);
+            held.push(
+                saves
+                    .lock_player(p)
+                    .map_err(|e| LaunchError::Other(format!("player {}: {e}", p + 1)))?,
+            );
         }
         return Ok((held, None));
     }
     if let Some(p) = l.player {
-        let lock = saves.lock_player(p).map_err(|_| LaunchError::Other(format!("player {} is already playing this game; start another player (--player)", p + 1)))?;
+        let lock = saves.lock_player(p).map_err(|_| {
+            LaunchError::Other(format!(
+                "player {} is already playing this game; start another player (--player)",
+                p + 1
+            ))
+        })?;
         // Its name: the one set for that player, else the PC's numbering of copies.
-        let name = if p == 0 { "" } else { prefs.local_name(p).trim() };
-        let mut spec = peerparty_protocol::session::InstanceSpec::solo(peerparty_protocol::session::InstanceId(0), p);
+        let name = if p == 0 {
+            ""
+        } else {
+            prefs.local_name(p).trim()
+        };
+        let mut spec = peerparty_protocol::session::InstanceSpec::solo(
+            peerparty_protocol::session::InstanceId(0),
+            p,
+        );
         spec.identity_override = (!name.is_empty()).then(|| name.to_string());
         env.set(penv::INSTANCE, spec.to_json().to_string());
-        eprintln!("peerparty: playing as player {} ({}): that player's saves, registry and Steam Cloud files", p + 1, if name.is_empty() { "its usual name" } else { name });
+        eprintln!(
+            "peerparty: playing as player {} ({}): that player's saves, registry and Steam Cloud files",
+            p + 1,
+            if name.is_empty() {
+                "its usual name"
+            } else {
+                name
+            }
+        );
         return Ok((vec![lock], Some(p)));
     }
     if l.multi {
@@ -281,11 +348,16 @@ fn players_saves(
                 if p > 0 && !shared {
                     copy_from_first(&saves, p, l.copy_saves, seed);
                 }
-                eprintln!("peerparty: this copy is player {} (the first no other copy of the game is)", p + 1);
+                eprintln!(
+                    "peerparty: this copy is player {} (the first no other copy of the game is)",
+                    p + 1
+                );
                 (vec![lock], Some(p))
             }
             None => {
-                eprintln!("peerparty: every player ({MAX_PLAYERS}) is playing this game already; this copy's saves are the ones its LAN slot gives");
+                eprintln!(
+                    "peerparty: every player ({MAX_PLAYERS}) is playing this game already; this copy's saves are the ones its LAN slot gives"
+                );
                 (Vec::new(), None)
             }
         });
@@ -305,13 +377,22 @@ fn copy_from_first(saves: &crate::saves::GameSaves, slot: u32, replace: bool, se
     if !replace && !seed {
         return;
     }
-    let has = saves.inspect().get(slot as usize).is_some_and(|p| p.has_saves());
+    let has = saves
+        .inspect()
+        .get(slot as usize)
+        .is_some_and(|p| p.has_saves());
     if !replace && has {
-        eprintln!("peerparty: player {} has saves of its own; player 1's aren't copied over them", slot + 1);
+        eprintln!(
+            "peerparty: player {} has saves of its own; player 1's aren't copied over them",
+            slot + 1
+        );
         return;
     }
     if saves.discovered().is_empty() {
-        eprintln!("peerparty: where player 1's saves are isn't known yet: player {}'s start as a copy of player 1's as the game opens them", slot + 1);
+        eprintln!(
+            "peerparty: where player 1's saves are isn't known yet: player {}'s start as a copy of player 1's as the game opens them",
+            slot + 1
+        );
         return;
     }
     match saves.copy(0, slot) {
@@ -320,10 +401,18 @@ fn copy_from_first(saves: &crate::saves::GameSaves, slot: u32, replace: bool, se
             slot + 1,
             r.files,
             r.keys,
-            r.backup.map(|b| format!("; its own kept as backup {b}")).unwrap_or_default(),
-            if r.notes.is_empty() { String::new() } else { format!(": {}", r.notes.join("; ")) }
+            r.backup
+                .map(|b| format!("; its own kept as backup {b}"))
+                .unwrap_or_default(),
+            if r.notes.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", r.notes.join("; "))
+            }
         ),
-        Err(e) => eprintln!("peerparty: player 1's saves weren't copied to player {} ({e}); the game copies them as it opens them", slot + 1),
+        Err(e) => eprintln!(
+            "peerparty: player 1's saves weren't copied to player {} ({e}); the game copies them as it opens them",
+            slot + 1
+        ),
     }
 }
-

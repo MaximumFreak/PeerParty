@@ -33,28 +33,85 @@ const IMAGE_FILE_MACHINE_AMD64: u16 = 0x8664;
 
 /// Programs that are never the game. Whole names, case ignored, no ".exe".
 const UTILITY_NAMES: &[&str] = &[
-    r"unins\d*", r"uninstall.*",
+    r"unins\d*",
+    r"uninstall.*",
     r".*crash[ _-]?(handler|report|pad|uploader|sender|dump|rpt).*",
-    r"dxsetup", r"dxwebsetup", r"dsetup", r"vc_?redist.*", r"vcredist.*", r"dotnet.*", r"ndp\d.*", r"netfx.*",
-    r"windowsdesktop-runtime.*", r"physx.*", r"oalinst", r"ue[345]?prereqsetup.*", r"easyanticheat_(eos_)?setup",
-    r"7z.*", r"dosbox.*",
+    r"dxsetup",
+    r"dxwebsetup",
+    r"dsetup",
+    r"vc_?redist.*",
+    r"vcredist.*",
+    r"dotnet.*",
+    r"ndp\d.*",
+    r"netfx.*",
+    r"windowsdesktop-runtime.*",
+    r"physx.*",
+    r"oalinst",
+    r"ue[345]?prereqsetup.*",
+    r"easyanticheat_(eos_)?setup",
+    r"7z.*",
+    r"dosbox.*",
 ];
 
 /// Never the main program of an installed game, on top of UTILITY_NAMES.
 const MAIN_NOT_EXTRA: &[&str] = &[
-    r"(.*[ _-])?(setup|installer)([ _-].*)?", r"(.*[ _-])?(updater|patcher)(64)?", r".*redist.*", r"directx.*",
-    r"visualc.*", r"xnafx.*", r"crs-.*", r".*breakpad.*", r".*language[ ._-]?(changer|select(or)?|setup).*",
-    r".*selector", r".*webhelper.*", r".*subprocess.*", r".*overlay.*", r".*injector.*", r".*bootstrap.*",
-    r".*mod ?manager.*", r".*artbook.*", r"pbsvc.*", r"eacoreserver", r"eaproxyinstaller", r"eaappinstaller.*",
-    r"activationui", r"cleanup", r"touchup", r"battle\.net-setup.*", r"blizzardbrowser", r"ubisoftgamelauncher.*",
-    r"installermessage", r"patchprogress", r"dxwnd.*", r"gamingrepair.*", r"netimguiserver", r"cdb",
+    r"(.*[ _-])?(setup|installer)([ _-].*)?",
+    r"(.*[ _-])?(updater|patcher)(64)?",
+    r".*redist.*",
+    r"directx.*",
+    r"visualc.*",
+    r"xnafx.*",
+    r"crs-.*",
+    r".*breakpad.*",
+    r".*language[ ._-]?(changer|select(or)?|setup).*",
+    r".*selector",
+    r".*webhelper.*",
+    r".*subprocess.*",
+    r".*overlay.*",
+    r".*injector.*",
+    r".*bootstrap.*",
+    r".*mod ?manager.*",
+    r".*artbook.*",
+    r"pbsvc.*",
+    r"eacoreserver",
+    r"eaproxyinstaller",
+    r"eaappinstaller.*",
+    r"activationui",
+    r"cleanup",
+    r"touchup",
+    r"battle\.net-setup.*",
+    r"blizzardbrowser",
+    r"ubisoftgamelauncher.*",
+    r"installermessage",
+    r"patchprogress",
+    r"dxwnd.*",
+    r"gamingrepair.*",
+    r"netimguiserver",
+    r"cdb",
 ];
 
 /// Folders whose programs are never the game.
 const REDIST_DIRS: &[&str] = &[
-    r"_?commonredist", r"redist", r"redistributables?", r"_redist", r"_?redsit", r"directx", r"vcredist", r"vc_?redist",
-    r"dotnet", r"\.net", r"physx", r"prerequisites", r"prereqs?", r"support", r"__installer", r"installers?",
-    r"_installer", r"__macosx", r"artbook", r"gamingrepair",
+    r"_?commonredist",
+    r"redist",
+    r"redistributables?",
+    r"_redist",
+    r"_?redsit",
+    r"directx",
+    r"vcredist",
+    r"vc_?redist",
+    r"dotnet",
+    r"\.net",
+    r"physx",
+    r"prerequisites",
+    r"prereqs?",
+    r"support",
+    r"__installer",
+    r"installers?",
+    r"_installer",
+    r"__macosx",
+    r"artbook",
+    r"gamingrepair",
 ];
 
 /// Subdirectories holding fallback compatibility or legacy builds; ranked after normal
@@ -70,7 +127,9 @@ const TOOL_NAMES: &[&str] = &[
 ];
 
 /// Words of a program's name that say how it was built, not what it is.
-const BUILD_WORDS: &[&str] = &["win64", "win32", "x64", "x86", "64", "32", "shipping", "release", "final"];
+const BUILD_WORDS: &[&str] = &[
+    "win64", "win32", "x64", "x86", "64", "32", "shipping", "release", "final",
+];
 
 /// A stub (a launcher that starts the real program) is smaller than this share of the
 /// biggest program, so naming the folder doesn't make it the game.
@@ -91,7 +150,10 @@ fn whole(names: &[&[&str]], suffix: &str) -> Pattern {
 /// A renderer tag at the end of a name or before a separator. (The C# original uses a
 /// lookahead for the separator; here it's matched and put back, `without_tags`.)
 fn tag(tags: &[&str]) -> Pattern {
-    Pattern::new(&format!(r"(?i)[ _.-]?({})(?P<sep>$|[ _.-])", tags.join("|")))
+    Pattern::new(&format!(
+        r"(?i)[ _.-]?({})(?P<sep>$|[ _.-])",
+        tags.join("|")
+    ))
 }
 
 /// `name` with each renderer tag taken out (its separator kept).
@@ -112,7 +174,8 @@ fn without_tags(tags: &Pattern, name: &str) -> String {
     out
 }
 
-static MAIN_NOT: LazyLock<Pattern> = LazyLock::new(|| whole(&[UTILITY_NAMES, MAIN_NOT_EXTRA], r"\.exe"));
+static MAIN_NOT: LazyLock<Pattern> =
+    LazyLock::new(|| whole(&[UTILITY_NAMES, MAIN_NOT_EXTRA], r"\.exe"));
 static TOOL: LazyLock<Pattern> = LazyLock::new(|| whole(&[TOOL_NAMES], ""));
 static NOT_GAME_DIR: LazyLock<Pattern> = LazyLock::new(|| whole(&[REDIST_DIRS], ""));
 static COMPAT_DIR: LazyLock<Pattern> = LazyLock::new(|| whole(&[COMPAT_DIRS], ""));
@@ -133,19 +196,28 @@ pub fn find_with_shortcuts(folder: &Path, shortcuts: Option<&HashSet<String>>) -
 /// Every program in `folder` that could be the game, the likeliest first (the one
 /// `find` picks), for picking another by hand.
 pub fn programs(folder: &Path) -> Vec<PathBuf> {
-    rank(folder, &executables(folder), None).into_iter().map(|c| c.path).collect()
+    rank(folder, &executables(folder), None)
+        .into_iter()
+        .map(|c| c.path)
+        .collect()
 }
 
 /// Non-tool, non-excluded `.exe` files directly in `folder` (depth 1), best first.
 pub fn root_programs(folder: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = fs::read_dir(folder) else { return Vec::new() };
+    let Ok(entries) = fs::read_dir(folder) else {
+        return Vec::new();
+    };
     let root_exes: Vec<PathBuf> = entries
         .flatten()
         .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("exe")))
         .collect();
-    rank(folder, &root_exes, None).into_iter().filter(|c| !c.tool).map(|c| c.path).collect()
+    rank(folder, &root_exes, None)
+        .into_iter()
+        .filter(|c| !c.tool)
+        .map(|c| c.path)
+        .collect()
 }
 
 /// A name's words for matching: lower case, letters and digits only, a roman numeral
@@ -170,7 +242,10 @@ fn words(name: &str) -> Vec<String> {
 /// ("-Win64-Shipping") don't count.
 fn names_folder(stem: &str, folder: &str) -> bool {
     let folder: String = words(&crate::scan::clean_name(folder)).concat();
-    let stem: String = words(stem).into_iter().filter(|w| !BUILD_WORDS.contains(&w.as_str())).collect();
+    let stem: String = words(stem)
+        .into_iter()
+        .filter(|w| !BUILD_WORDS.contains(&w.as_str()))
+        .collect();
     if stem.chars().count() < 2 || folder.is_empty() {
         return false;
     }
@@ -189,7 +264,9 @@ pub fn executables(folder: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut stack = vec![(folder.to_path_buf(), 0usize)];
     while let Some((dir, depth)) = stack.pop() {
-        let Ok(entries) = fs::read_dir(&dir) else { continue };
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
         for e in entries.flatten() {
             let Ok(ft) = e.file_type() else { continue };
             let path = e.path();
@@ -198,7 +275,10 @@ pub fn executables(folder: &Path) -> Vec<PathBuf> {
                 if depth < MAX_DEPTH && !NOT_GAME_DIR.is_match(&name) {
                     stack.push((path, depth + 1));
                 }
-            } else if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("exe")) {
+            } else if path
+                .extension()
+                .is_some_and(|x| x.eq_ignore_ascii_case("exe"))
+            {
                 out.push(path);
             }
         }
@@ -217,9 +297,16 @@ struct Build {
 /// `exe`'s build, from its PE headers (`len` bytes long), or None if it isn't a PE file.
 fn build(exe: &Path, len: u64) -> Option<Build> {
     let mut head = Vec::with_capacity(4096);
-    fs::File::open(exe).ok()?.take(4096).read_to_end(&mut head).ok()?;
+    fs::File::open(exe)
+        .ok()?
+        .take(4096)
+        .read_to_end(&mut head)
+        .ok()?;
     let rd16 = |o: usize| head.get(o..o + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
-    let rd32 = |o: usize| head.get(o..o + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let rd32 = |o: usize| {
+        head.get(o..o + 4)
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    };
     let nt = rd32(0x3c)? as usize;
     if rd16(0)? != 0x5a4d || rd32(nt)? != 0x4550 {
         return None;
@@ -235,10 +322,17 @@ fn build(exe: &Path, len: u64) -> Option<Build> {
         let (at, size) = (rd32(dirs + 32)?, rd32(dirs + 36)?);
         size > 0 && u64::from(at) + u64::from(size) <= len
     };
-    Some(Build { machine: rd16(nt + 4)?, stamp: rd32(nt + 8)?, certificate })
+    Some(Build {
+        machine: rd16(nt + 4)?,
+        stamp: rd32(nt + 8)?,
+        certificate,
+    })
 }
 
-#[expect(clippy::struct_excessive_bools, reason = "orthogonal executable scoring attributes")]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "orthogonal executable scoring attributes"
+)]
 struct Candidate {
     path: PathBuf,
     size: u64,
@@ -269,12 +363,20 @@ pub fn choose(folder: &Path, exes: &[PathBuf]) -> Option<PathBuf> {
 }
 
 /// Like `choose`, preferring a non-excluded program targeted by `shortcuts`.
-pub fn choose_with_shortcuts(folder: &Path, exes: &[PathBuf], shortcuts: Option<&HashSet<String>>) -> Option<PathBuf> {
+pub fn choose_with_shortcuts(
+    folder: &Path,
+    exes: &[PathBuf],
+    shortcuts: Option<&HashSet<String>>,
+) -> Option<PathBuf> {
     let ranked = rank(folder, exes, shortcuts);
     let first = ranked.first()?;
     // Said only where these rules beat the importer's (largest wins), so a game's log
     // shows why its program isn't the biggest one in its folder.
-    if let Some(largest) = ranked.iter().filter(|c| c.unity == first.unity).max_by_key(|c| c.size) {
+    if let Some(largest) = ranked
+        .iter()
+        .filter(|c| c.unity == first.unity)
+        .max_by_key(|c| c.size)
+    {
         if largest.path != first.path {
             let why = if first.shortcut && !largest.shortcut {
                 "a Desktop or Start Menu shortcut points to it"
@@ -304,18 +406,38 @@ pub fn choose_with_shortcuts(folder: &Path, exes: &[PathBuf], shortcuts: Option<
 
 /// `choose`'s candidates, best first.
 fn rank(folder: &Path, exes: &[PathBuf], shortcuts: Option<&HashSet<String>>) -> Vec<Candidate> {
-    let folder_name = folder.file_name().unwrap_or_default().to_string_lossy().to_string();
+    let folder_name = folder
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_string();
     let mut candidates = Vec::new();
     for exe in exes {
-        let Ok(rel) = exe.strip_prefix(folder) else { continue };
-        let parts: Vec<String> = rel.iter().map(|p| p.to_string_lossy().to_string()).collect();
-        let Some((file, dirs)) = parts.split_last() else { continue };
-        if dirs.len() > MAX_DEPTH || dirs.iter().any(|d| NOT_GAME_DIR.is_match(d)) || MAIN_NOT.is_match(file) {
+        let Ok(rel) = exe.strip_prefix(folder) else {
+            continue;
+        };
+        let parts: Vec<String> = rel
+            .iter()
+            .map(|p| p.to_string_lossy().to_string())
+            .collect();
+        let Some((file, dirs)) = parts.split_last() else {
+            continue;
+        };
+        if dirs.len() > MAX_DEPTH
+            || dirs.iter().any(|d| NOT_GAME_DIR.is_match(d))
+            || MAIN_NOT.is_match(file)
+        {
             continue;
         }
-        let Ok(meta) = fs::metadata(exe) else { continue };
+        let Ok(meta) = fs::metadata(exe) else {
+            continue;
+        };
         let dir = exe.parent().unwrap_or(folder).to_path_buf();
-        let stem = exe.file_stem().unwrap_or_default().to_string_lossy().to_string();
+        let stem = exe
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
         let b = build(exe, meta.len());
         let shortcut = shortcuts.is_some_and(|s| !s.is_empty() && s.contains(&norm_path(exe)));
         candidates.push(Candidate {
@@ -352,14 +474,22 @@ fn rank(folder: &Path, exes: &[PathBuf], shortcuts: Option<&HashSet<String>>) ->
         .zip(keep)
         .filter_map(|(c, k)| k.then_some(c))
         .collect();
-    let superseded: Vec<bool> = candidates.iter().map(|c| candidates.iter().any(|o| changed_copy_of(o, c))).collect();
+    let superseded: Vec<bool> = candidates
+        .iter()
+        .map(|c| candidates.iter().any(|o| changed_copy_of(o, c)))
+        .collect();
     for (c, s) in candidates.iter_mut().zip(superseded) {
         c.superseded = s;
     }
     // A Unity game's program first (the importer drops the rest; they stay here, after
     // it, to be picked by hand).
     let unity = candidates.iter().any(|c| c.unity);
-    let biggest = candidates.iter().filter(|c| !c.tool && c.unity == unity).map(|c| c.size).max().unwrap_or(0);
+    let biggest = candidates
+        .iter()
+        .filter(|c| !c.tool && c.unity == unity)
+        .map(|c| c.size)
+        .max()
+        .unwrap_or(0);
     for c in &mut candidates {
         let non_stub = c.size.saturating_mul(STUB_SHARE) >= biggest;
         c.named &= non_stub;
@@ -384,7 +514,9 @@ fn rank(folder: &Path, exes: &[PathBuf], shortcuts: Option<&HashSet<String>>) ->
 /// Whether `copy` is `of` (another program in its folder, from the same link) changed
 /// after it shipped.
 fn changed_copy_of(copy: &Candidate, of: &Candidate) -> bool {
-    let (Some(a), Some(b)) = (copy.build, of.build) else { return false };
+    let (Some(a), Some(b)) = (copy.build, of.build) else {
+        return false;
+    };
     if copy.path == of.path
         || copy.dir != of.dir
         || a.stamp == 0
@@ -409,7 +541,9 @@ mod tests {
 
     /// The tree in a folder of this name (in a folder of its own, for this test run).
     fn tree_in(name: &str, files: &[(&str, usize)], dirs: &[&str]) -> PathBuf {
-        let root = std::env::temp_dir().join(format!("peerparty-mainexe-{}", std::process::id())).join(name);
+        let root = std::env::temp_dir()
+            .join(format!("peerparty-mainexe-{}", std::process::id()))
+            .join(name);
         let _ = fs::remove_dir_all(&root);
         for d in dirs {
             fs::create_dir_all(root.join(d)).unwrap();
@@ -426,7 +560,11 @@ mod tests {
     fn picks_like_the_game_bar_importer() {
         // Unity: the program beside its _Data folder beats the bigger crash handler.
         let root = tree(
-            &[("Game.exe", 10), ("UnityCrashHandler64.exe", 500), ("Tool.exe", 400)],
+            &[
+                ("Game.exe", 10),
+                ("UnityCrashHandler64.exe", 500),
+                ("Tool.exe", 400),
+            ],
             &["Game_Data"],
         );
         assert_eq!(find(&root).unwrap().file_name().unwrap(), "Game.exe");
@@ -454,29 +592,63 @@ mod tests {
     fn tools_beside_the_game_lose() {
         let root = tree_in(
             "Mallet Keep II",
-            &[("EDITOR.exe", 1250), ("MK2.exe", 700), ("MK2Toolkit.exe", 650), ("PACKAGER.exe", 640)],
+            &[
+                ("EDITOR.exe", 1250),
+                ("MK2.exe", 700),
+                ("MK2Toolkit.exe", 650),
+                ("PACKAGER.exe", 640),
+            ],
             &[],
         );
         assert_eq!(find(&root).unwrap().file_name().unwrap(), "MK2.exe");
-        let names: Vec<String> = programs(&root).iter().map(|p| p.file_name().unwrap().to_string_lossy().to_string()).collect();
-        assert_eq!(names, ["MK2.exe", "EDITOR.exe", "MK2Toolkit.exe", "PACKAGER.exe"]);
+        let names: Vec<String> = programs(&root)
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(
+            names,
+            ["MK2.exe", "EDITOR.exe", "MK2Toolkit.exe", "PACKAGER.exe"]
+        );
 
         // Without the folder's name to go by, the tools still lose.
-        let root = tree_in("Elsewhere", &[("LevelEditor.exe", 900), ("Run.exe", 500), ("DedicatedServer.exe", 800)], &[]);
+        let root = tree_in(
+            "Elsewhere",
+            &[
+                ("LevelEditor.exe", 900),
+                ("Run.exe", 500),
+                ("DedicatedServer.exe", 800),
+            ],
+            &[],
+        );
         assert_eq!(find(&root).unwrap().file_name().unwrap(), "Run.exe");
         // Only tools: the biggest.
-        let root = tree_in("Tools only", &[("Editor.exe", 900), ("Packer.exe", 500)], &[]);
+        let root = tree_in(
+            "Tools only",
+            &[("Editor.exe", 900), ("Packer.exe", 500)],
+            &[],
+        );
         assert_eq!(find(&root).unwrap().file_name().unwrap(), "Editor.exe");
 
         // A stub named after the folder doesn't beat the real program; a shipping build
         // is named after it too.
         let root = tree_in(
             "Copper Tide",
-            &[("CopperTide.exe", 10), ("Binaries/Win64/CopperTide-Win64-Shipping.exe", 900), ("Benchmark.exe", 950)],
+            &[
+                ("CopperTide.exe", 10),
+                ("Binaries/Win64/CopperTide-Win64-Shipping.exe", 900),
+                ("Benchmark.exe", 950),
+            ],
             &[],
         );
-        assert_eq!(find(&root).unwrap().file_name().unwrap(), "CopperTide-Win64-Shipping.exe");
-        let root = tree_in("Copper Tide 2", &[("CopperTide.exe", 10), ("Other.exe", 900)], &[]);
+        assert_eq!(
+            find(&root).unwrap().file_name().unwrap(),
+            "CopperTide-Win64-Shipping.exe"
+        );
+        let root = tree_in(
+            "Copper Tide 2",
+            &[("CopperTide.exe", 10), ("Other.exe", 900)],
+            &[],
+        );
         assert_eq!(find(&root).unwrap().file_name().unwrap(), "Other.exe");
         let _ = fs::remove_dir_all(root.parent().unwrap());
     }
@@ -501,14 +673,17 @@ mod tests {
     /// Writes `files` (name, bytes, seconds after a fixed time) into a folder `name`, in
     /// a folder of its own (the other tests here remove theirs while it runs).
     fn programs_in(name: &str, files: &[(&str, Vec<u8>, u64)]) -> PathBuf {
-        let root = std::env::temp_dir().join(format!("peerparty-mainexe-copies-{}", std::process::id())).join(name);
+        let root = std::env::temp_dir()
+            .join(format!("peerparty-mainexe-copies-{}", std::process::id()))
+            .join(name);
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         let base = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_500_000_000);
         for (f, bytes, at) in files {
             fs::write(root.join(f), bytes).unwrap();
             let file = fs::File::options().write(true).open(root.join(f)).unwrap();
-            file.set_modified(base + std::time::Duration::from_secs(*at)).unwrap();
+            file.set_modified(base + std::time::Duration::from_secs(*at))
+                .unwrap();
         }
         root
     }
@@ -520,26 +695,56 @@ mod tests {
         let shipped = pe(1_509_000_000, (9000, 1000), 10_000);
         let mut cut = pe(1_509_000_000, (9000, 1000), 9_400);
         cut[0x200] = 1;
-        let root = programs_in("Iron Vale", &[("iv_sp64_ship.exe", shipped.clone(), 100), ("Play.exe", cut, 50)]);
+        let root = programs_in(
+            "Iron Vale",
+            &[
+                ("iv_sp64_ship.exe", shipped.clone(), 100),
+                ("Play.exe", cut, 50),
+            ],
+        );
         assert_eq!(find(&root).unwrap().file_name().unwrap(), "Play.exe");
-        let names: Vec<String> = programs(&root).iter().map(|p| p.file_name().unwrap().to_string_lossy().to_string()).collect();
+        let names: Vec<String> = programs(&root)
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().to_string())
+            .collect();
         assert_eq!(names, ["Play.exe", "iv_sp64_ship.exe"]);
 
         // The certificate table gone, not cut off.
-        let root = programs_in("Iron Vale 2", &[("Ship.exe", shipped.clone(), 100), ("Play.exe", pe(1_509_000_000, (0, 0), 9_000), 50)]);
+        let root = programs_in(
+            "Iron Vale 2",
+            &[
+                ("Ship.exe", shipped.clone(), 100),
+                ("Play.exe", pe(1_509_000_000, (0, 0), 9_000), 50),
+            ],
+        );
         assert_eq!(find(&root).unwrap().file_name().unwrap(), "Play.exe");
 
         // No certificates: the copy written later.
         let root = programs_in(
             "Iron Vale 3",
-            &[("Run.exe", pe(1_509_000_000, (0, 0), 10_000), 50), ("Start.exe", pe(1_509_000_000, (0, 0), 9_800), 100)],
+            &[
+                ("Run.exe", pe(1_509_000_000, (0, 0), 10_000), 50),
+                ("Start.exe", pe(1_509_000_000, (0, 0), 9_800), 100),
+            ],
         );
         assert_eq!(find(&root).unwrap().file_name().unwrap(), "Start.exe");
 
         // Another link, or too far apart in size to be a copy: the biggest, as before.
-        let root = programs_in("Iron Vale 4", &[("Ship.exe", shipped.clone(), 100), ("Play.exe", pe(1_509_000_001, (0, 0), 9_400), 50)]);
+        let root = programs_in(
+            "Iron Vale 4",
+            &[
+                ("Ship.exe", shipped.clone(), 100),
+                ("Play.exe", pe(1_509_000_001, (0, 0), 9_400), 50),
+            ],
+        );
         assert_eq!(find(&root).unwrap().file_name().unwrap(), "Ship.exe");
-        let root = programs_in("Iron Vale 5", &[("Ship.exe", shipped, 100), ("Play.exe", pe(1_509_000_000, (0, 0), 5_000), 50)]);
+        let root = programs_in(
+            "Iron Vale 5",
+            &[
+                ("Ship.exe", shipped, 100),
+                ("Play.exe", pe(1_509_000_000, (0, 0), 5_000), 50),
+            ],
+        );
         assert_eq!(find(&root).unwrap().file_name().unwrap(), "Ship.exe");
         let _ = fs::remove_dir_all(root.parent().unwrap());
     }
@@ -553,8 +758,14 @@ mod tests {
         assert!(names_folder("MalletKeep-Win64-Shipping", "Mallet Keep"));
         assert!(!names_folder("MK2Toolkit", "Mallet Keep II"));
         assert!(!names_folder("EDITOR", "Mallet Keep II"));
-        assert!(!names_folder("K2", "Mallet Keep II"), "an abbreviation starts where the name does");
-        assert!(!names_folder("M", "Mallet Keep II"), "one letter says nothing");
+        assert!(
+            !names_folder("K2", "Mallet Keep II"),
+            "an abbreviation starts where the name does"
+        );
+        assert!(
+            !names_folder("M", "Mallet Keep II"),
+            "one letter says nothing"
+        );
         assert!(TOOL.is_match("MK2Toolkit"));
         assert!(TOOL.is_match("Map Maker x64"));
         assert!(!TOOL.is_match("MK2"));
@@ -563,23 +774,66 @@ mod tests {
     /// The rules as built, against the regex crate's reading of the same patterns.
     #[test]
     fn rules_match_like_regex() {
-        let all: Vec<&str> = [UTILITY_NAMES, MAIN_NOT_EXTRA].iter().flat_map(|n| n.iter().copied()).collect();
+        let all: Vec<&str> = [UTILITY_NAMES, MAIN_NOT_EXTRA]
+            .iter()
+            .flat_map(|n| n.iter().copied())
+            .collect();
         let main_not = regex::Regex::new(&format!(r"(?i)^({})\.exe$", all.join("|"))).unwrap();
         let dirs = regex::Regex::new(&format!("(?i)^({})$", REDIST_DIRS.join("|"))).unwrap();
         let tool = regex::Regex::new(&format!("(?i)^({})$", TOOL_NAMES.join("|"))).unwrap();
-        let renderer = regex::Regex::new(&format!(r"(?i)[ _.-]?({})(?P<sep>$|[ _.-])", RENDERER_TAGS.join("|"))).unwrap();
+        let renderer = regex::Regex::new(&format!(
+            r"(?i)[ _.-]?({})(?P<sep>$|[ _.-])",
+            RENDERER_TAGS.join("|")
+        ))
+        .unwrap();
         let names = [
-            "unins000.exe", "UnityCrashHandler64.exe", "game.exe", "Game_dx11.exe", "setup.exe", "my setup tool.exe",
-            "dxwnd.exe", "cdb.exe", "cdbx.exe", "Overlay64.exe", "GameLauncher.exe", "Battle.net-Setup.exe", "redist",
-            "_CommonRedist", "Support", "supporting", "__MACOSX", "game_dx11_vk", "Game-D3D12", "game.vulkan.x", "dx9",
-            "game dx10 ", "game_dx13", "game__dx11", "über_dx11", "日本_dx9", "pbsvc_r.exe", "Touchup.exe", "",
-            "EDITOR", "MK2Toolkit", "Map Maker x64", "LevelBuilder_64", "DedicatedServer", "Settings", "tool", "mk2",
+            "unins000.exe",
+            "UnityCrashHandler64.exe",
+            "game.exe",
+            "Game_dx11.exe",
+            "setup.exe",
+            "my setup tool.exe",
+            "dxwnd.exe",
+            "cdb.exe",
+            "cdbx.exe",
+            "Overlay64.exe",
+            "GameLauncher.exe",
+            "Battle.net-Setup.exe",
+            "redist",
+            "_CommonRedist",
+            "Support",
+            "supporting",
+            "__MACOSX",
+            "game_dx11_vk",
+            "Game-D3D12",
+            "game.vulkan.x",
+            "dx9",
+            "game dx10 ",
+            "game_dx13",
+            "game__dx11",
+            "über_dx11",
+            "日本_dx9",
+            "pbsvc_r.exe",
+            "Touchup.exe",
+            "",
+            "EDITOR",
+            "MK2Toolkit",
+            "Map Maker x64",
+            "LevelBuilder_64",
+            "DedicatedServer",
+            "Settings",
+            "tool",
+            "mk2",
         ];
         for n in names {
             assert_eq!(MAIN_NOT.is_match(n), main_not.is_match(n), "main-not {n:?}");
             assert_eq!(NOT_GAME_DIR.is_match(n), dirs.is_match(n), "dir {n:?}");
             assert_eq!(TOOL.is_match(n), tool.is_match(n), "tool {n:?}");
-            assert_eq!(without_tags(&RENDERER_TAG, n), renderer.replace_all(n, "${sep}"), "tags {n:?}");
+            assert_eq!(
+                without_tags(&RENDERER_TAG, n),
+                renderer.replace_all(n, "${sep}"),
+                "tags {n:?}"
+            );
         }
     }
 
@@ -598,7 +852,9 @@ mod tests {
     }
 
     fn write_bytes_tree(tag: &str, name: &str, files: &[(&str, Vec<u8>)]) -> PathBuf {
-        let root = std::env::temp_dir().join(format!("peerparty-mainexe-{tag}-{}", std::process::id())).join(name);
+        let root = std::env::temp_dir()
+            .join(format!("peerparty-mainexe-{tag}-{}", std::process::id()))
+            .join(name);
         let _ = fs::remove_dir_all(&root);
         for (f, bytes) in files {
             let p = root.join(f);
@@ -614,7 +870,10 @@ mod tests {
         let root = write_bytes_tree(
             "x64",
             "Bramble Hollow",
-            &[("Game32.exe", pe32(0, 10_000)), ("Game64.exe", pe(0, (0, 0), 8_000))],
+            &[
+                ("Game32.exe", pe32(0, 10_000)),
+                ("Game64.exe", pe(0, (0, 0), 8_000)),
+            ],
         );
         assert_eq!(find(&root).unwrap().file_name().unwrap(), "Game64.exe");
 
@@ -622,7 +881,10 @@ mod tests {
         let root = write_bytes_tree(
             "x64",
             "Bramble Hollow 2",
-            &[("Game32.exe", pe32(1, 20_000)), ("Helper64.exe", pe(1, (0, 0), 500))],
+            &[
+                ("Game32.exe", pe32(1, 20_000)),
+                ("Helper64.exe", pe(1, (0, 0), 500)),
+            ],
         );
         assert_eq!(find(&root).unwrap().file_name().unwrap(), "Game32.exe");
 
@@ -635,7 +897,10 @@ mod tests {
                 ("x64/BrambleHollow_x64.exe", pe(1, (0, 0), 4_500)),
             ],
         );
-        assert_eq!(find(&root).unwrap().file_name().unwrap(), "BrambleHollow_x64.exe");
+        assert_eq!(
+            find(&root).unwrap().file_name().unwrap(),
+            "BrambleHollow_x64.exe"
+        );
 
         // Named x86 root exe vs unnamed x64 subdir exe: `named` stays ahead of x64.
         let root = write_bytes_tree(
@@ -646,7 +911,10 @@ mod tests {
                 ("x64/Engine.exe", pe(1, (0, 0), 4_500)),
             ],
         );
-        assert_eq!(find(&root).unwrap().file_name().unwrap(), "BrambleHollow.exe");
+        assert_eq!(
+            find(&root).unwrap().file_name().unwrap(),
+            "BrambleHollow.exe"
+        );
 
         // `compat/` and `legacy/` lose to sibling `x64/` even when identical in size
         // (and alphabetically earlier).
@@ -696,14 +964,22 @@ mod tests {
         .into_iter()
         .collect();
         assert_eq!(
-            find_with_shortcuts(&root, Some(&shortcuts)).unwrap().file_name().unwrap(),
+            find_with_shortcuts(&root, Some(&shortcuts))
+                .unwrap()
+                .file_name()
+                .unwrap(),
             "RUN_GAME.exe"
         );
 
         // If a shortcut points only to an excluded uninstaller, normal ranking applies.
-        let bad_only: HashSet<String> = [norm_path(&root.join("unins000.exe"))].into_iter().collect();
+        let bad_only: HashSet<String> = [norm_path(&root.join("unins000.exe"))]
+            .into_iter()
+            .collect();
         assert_eq!(
-            find_with_shortcuts(&root, Some(&bad_only)).unwrap().file_name().unwrap(),
+            find_with_shortcuts(&root, Some(&bad_only))
+                .unwrap()
+                .file_name()
+                .unwrap(),
             "Game.exe"
         );
 
@@ -715,7 +991,10 @@ mod tests {
         .into_iter()
         .collect();
         assert_eq!(
-            find_with_shortcuts(&root, Some(&both)).unwrap().file_name().unwrap(),
+            find_with_shortcuts(&root, Some(&both))
+                .unwrap()
+                .file_name()
+                .unwrap(),
             "Game.exe"
         );
 
@@ -732,9 +1011,13 @@ mod tests {
                 ("System/Game.exe", vec![0u8; 200]),
             ],
         );
-        let shortcuts: HashSet<String> = [norm_path(&root.join("Config.exe"))].into_iter().collect();
+        let shortcuts: HashSet<String> =
+            [norm_path(&root.join("Config.exe"))].into_iter().collect();
         assert_eq!(
-            find_with_shortcuts(&root, Some(&shortcuts)).unwrap().file_name().unwrap(),
+            find_with_shortcuts(&root, Some(&shortcuts))
+                .unwrap()
+                .file_name()
+                .unwrap(),
             "Game.exe"
         );
         let _ = fs::remove_dir_all(root.parent().unwrap());

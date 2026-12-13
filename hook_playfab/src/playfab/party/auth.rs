@@ -74,7 +74,11 @@ pub(super) struct Pending {
 pub(super) fn invitation_attr(id: &str, entities: &[String], revocability: u32) -> Attr {
     Attr {
         key: format!("{INVITATION_PREFIX}{id}"),
-        value: Value::Str(format!("{};{}", revocability.min(REVOCABLE_BY_ANYONE), entities.join(","))),
+        value: Value::Str(format!(
+            "{};{}",
+            revocability.min(REVOCABLE_BY_ANYONE),
+            entities.join(",")
+        )),
         public: false,
     }
 }
@@ -89,15 +93,22 @@ pub(super) struct Made {
 /// The invitation `id` as a member that is in made it, revoked or not.
 fn made(l: &Lobby, id: &str) -> Option<Made> {
     let key = format!("{INVITATION_PREFIX}{id}");
-    l.members.iter().filter(|m| admitted(l, m.id)).find_map(|m| {
-        let v = find_attr(&m.attrs, &key)?.value.text();
-        let (r, entities) = v.split_once(';')?;
-        Some(Made {
-            creator: m.id,
-            revocability: if r == "1" { REVOCABLE_BY_ANYONE } else { 0 },
-            entities: entities.split(',').filter(|e| !e.is_empty()).map(str::to_string).collect(),
+    l.members
+        .iter()
+        .filter(|m| admitted(l, m.id))
+        .find_map(|m| {
+            let v = find_attr(&m.attrs, &key)?.value.text();
+            let (r, entities) = v.split_once(';')?;
+            Some(Made {
+                creator: m.id,
+                revocability: if r == "1" { REVOCABLE_BY_ANYONE } else { 0 },
+                entities: entities
+                    .split(',')
+                    .filter(|e| !e.is_empty())
+                    .map(str::to_string)
+                    .collect(),
+            })
         })
-    })
 }
 
 /// Whether our own invitation `id` (in `attrs`, our member's) was revoked by another.
@@ -105,7 +116,15 @@ fn ours_revoked(l: &Lobby, attrs: &[Attr], id: &str) -> bool {
     find_attr(attrs, &format!("{INVITATION_PREFIX}{id}")).is_some_and(|a| {
         let v = a.value.text();
         let anyone = v.split_once(';').is_some_and(|(r, _)| r == "1");
-        revoked(l, id, &Made { creator: PeerId([0; 16]), revocability: if anyone { REVOCABLE_BY_ANYONE } else { 0 }, entities: Vec::new() })
+        revoked(
+            l,
+            id,
+            &Made {
+                creator: PeerId([0; 16]),
+                revocability: if anyone { REVOCABLE_BY_ANYONE } else { 0 },
+                entities: Vec::new(),
+            },
+        )
     })
 }
 
@@ -113,7 +132,9 @@ fn ours_revoked(l: &Lobby, attrs: &[Attr], id: &str) -> bool {
 fn revoked(l: &Lobby, id: &str, m: &Made) -> bool {
     let key = format!("{REVOKED_PREFIX}{id}");
     m.revocability == REVOCABLE_BY_ANYONE
-        && l.members.iter().any(|r| admitted(l, r.id) && find_attr(&r.attrs, &key).is_some())
+        && l.members
+            .iter()
+            .any(|r| admitted(l, r.id) && find_attr(&r.attrs, &key).is_some())
 }
 
 /// The invitation `id` while it counts: made by a member that is in, not revoked.
@@ -143,21 +164,31 @@ pub(super) fn valid(l: &Lobby, entity: &str, invitation: &str) -> bool {
     if invitation.is_empty() {
         return false;
     }
-    live(l, invitation).is_some_and(|m| m.entities.is_empty() || m.entities.iter().any(|e| e.eq_ignore_ascii_case(entity)))
+    live(l, invitation).is_some_and(|m| {
+        m.entities.is_empty() || m.entities.iter().any(|e| e.eq_ignore_ascii_case(entity))
+    })
 }
 
 /// The owner's verdicts on the lobby's members as they stand: the lobby's attributes
 /// with each new attempt judged and the verdicts of members who left gone. None: no
 /// change.
-pub(super) fn verdicts(l: &Lobby, me: PeerId, real_entity: impl Fn(PeerId) -> Option<String>) -> Option<Vec<Attr>> {
+pub(super) fn verdicts(
+    l: &Lobby,
+    me: PeerId,
+    real_entity: impl Fn(PeerId) -> Option<String>,
+) -> Option<Vec<Attr>> {
     let mut attrs = l.attrs.clone();
     let mut changed = false;
     for m in &l.members {
         if m.id == me {
             continue;
         }
-        let Some(auth) = find_attr(&m.attrs, AUTH_KEY).map(|a| a.value.text()) else { continue };
-        let Some((claimed, invitation)) = auth.split_once('\n') else { continue };
+        let Some(auth) = find_attr(&m.attrs, AUTH_KEY).map(|a| a.value.text()) else {
+            continue;
+        };
+        let Some((claimed, invitation)) = auth.split_once('\n') else {
+            continue;
+        };
         match verdict(l, m.id) {
             // Let in already, or this attempt judged.
             Some((true, _)) => continue,
@@ -170,13 +201,28 @@ pub(super) fn verdicts(l: &Lobby, me: PeerId, real_entity: impl Fn(PeerId) -> Op
             "party-lan {} authenticating in network {} with invitation {invitation}: {}",
             m.id,
             l.id,
-            if ok { "let in" } else { "refused (not one of the network's invitations for them)" }
+            if ok {
+                "let in"
+            } else {
+                "refused (not one of the network's invitations for them)"
+            }
         );
-        set_attr(&mut attrs, Attr { key: verdict_key(m.id), value: Value::Str(format!("{}\n{invitation}", if ok { "ok" } else { "no" })), public: false });
+        set_attr(
+            &mut attrs,
+            Attr {
+                key: verdict_key(m.id),
+                value: Value::Str(format!("{}\n{invitation}", if ok { "ok" } else { "no" })),
+                public: false,
+            },
+        );
         changed = true;
     }
     let before = attrs.len();
-    attrs.retain(|a| a.key.strip_prefix(VERDICT_PREFIX).is_none_or(|h| l.members.iter().any(|m| m.id.hex() == h)));
+    attrs.retain(|a| {
+        a.key
+            .strip_prefix(VERDICT_PREFIX)
+            .is_none_or(|h| l.members.iter().any(|m| m.id.hex() == h))
+    });
     changed |= attrs.len() != before;
     changed.then_some(attrs)
 }
@@ -186,19 +232,31 @@ impl State {
     /// ours waiting on a verdict. Runs from each pump, at most every JUDGE_EVERY.
     pub(super) fn auth_tick(&mut self, lan: &Lan) {
         let now = Instant::now();
-        if self.auth_ticked.is_some_and(|t| now.duration_since(t) < JUDGE_EVERY) {
+        if self
+            .auth_ticked
+            .is_some_and(|t| now.duration_since(t) < JUDGE_EVERY)
+        {
             return;
         }
         self.auth_ticked = Some(now);
-        let nets: Vec<usize> = self.networks.iter().filter(|(h, n)| n.connected && !self.forgotten(**h)).map(|(h, _)| *h).collect();
+        let nets: Vec<usize> = self
+            .networks
+            .iter()
+            .filter(|(h, n)| n.connected && !self.forgotten(**h))
+            .map(|(h, _)| *h)
+            .collect();
         let me = lan.me();
         let mut present = HashSet::new();
         for net in nets {
             let guid = self.networks[&net].guid.clone();
-            let Some(mut l) = lan.lobby(&guid) else { continue };
+            let Some(mut l) = lan.lobby(&guid) else {
+                continue;
+            };
             if lan.is_owner(&guid) {
                 let serving = crate::https::serving();
-                if let Some(attrs) = verdicts(&l, me, |p| serving.then(|| crate::playfab::entity_of(p))) {
+                if let Some(attrs) =
+                    verdicts(&l, me, |p| serving.then(|| crate::playfab::entity_of(p)))
+                {
                     l.attrs = attrs;
                     match lan.update(&guid, Some(&l), &[], &[]) {
                         // Our own edit raises no lobby event here, so nothing else would
@@ -214,7 +272,11 @@ impl State {
                     present.insert((guid.clone(), m.id));
                     let since = *self.unadmitted.entry((guid.clone(), m.id)).or_insert(now);
                     if now.duration_since(since) >= UNADMITTED_KICK {
-                        log!("party-lan {} connected to network {guid} but wasn't let in within {}s: dropped", m.id, UNADMITTED_KICK.as_secs());
+                        log!(
+                            "party-lan {} connected to network {guid} but wasn't let in within {}s: dropped",
+                            m.id,
+                            UNADMITTED_KICK.as_secs()
+                        );
                         let _ = lan.kick(&guid, m.id);
                     }
                 }
@@ -229,17 +291,30 @@ impl State {
     /// anyone may revoke. The PARTY_STATE_CHANGE_RESULT.
     pub(super) fn revoke(&mut self, lan: &Lan, guid: &str, id: &str) -> u32 {
         let me = lan.me();
-        let Some(l) = lan.lobby(guid) else { return NETWORK_NO_LONGER_EXISTS };
+        let Some(l) = lan.lobby(guid) else {
+            return NETWORK_NO_LONGER_EXISTS;
+        };
         let key = format!("{INVITATION_PREFIX}{id}");
-        let (set, remove) = if l.members.iter().any(|m| m.id == me && find_attr(&m.attrs, &key).is_some()) {
+        let (set, remove) = if l
+            .members
+            .iter()
+            .any(|m| m.id == me && find_attr(&m.attrs, &key).is_some())
+        {
             (Vec::new(), vec![key])
         } else {
             match live(&l, id) {
-                Some(m) if m.revocability == REVOCABLE_BY_ANYONE && admitted(&l, me) => {
-                    (vec![Attr { key: format!("{REVOKED_PREFIX}{id}"), value: Value::Str(String::new()), public: false }], Vec::new())
-                }
+                Some(m) if m.revocability == REVOCABLE_BY_ANYONE && admitted(&l, me) => (
+                    vec![Attr {
+                        key: format!("{REVOKED_PREFIX}{id}"),
+                        value: Value::Str(String::new()),
+                        public: false,
+                    }],
+                    Vec::new(),
+                ),
                 Some(_) => {
-                    log!("party-lan revoking invitation {id} in network {guid}: not ours, and only its creator may revoke it");
+                    log!(
+                        "party-lan revoking invitation {id} in network {guid}: not ours, and only its creator may revoke it"
+                    );
                     return USER_NOT_AUTHORIZED;
                 }
                 // Gone already (its creator left, or someone revoked it).
@@ -284,10 +359,14 @@ impl State {
                 }
             }
         }
-        let Some(n) = self.networks.get(&net) else { return };
+        let Some(n) = self.networks.get(&net) else {
+            return;
+        };
         let mut gone = Vec::new();
         for h in n.invitations.clone() {
-            let Some(i) = self.invitations.get_mut(&h) else { continue };
+            let Some(i) = self.invitations.get_mut(&h) else {
+                continue;
+            };
             if live(l, &i.id).is_some() {
                 i.seen = true;
             } else if i.seen {
@@ -308,7 +387,13 @@ impl State {
         if let Some(i) = self.invitations.get(&h) {
             log!("party-lan invitation {} gone from network {net:#x}", i.id);
         }
-        self.push(InvitationDestroyed { ty: INVITATION_DESTROYED, network: net, invitation: h, reason: INVITATION_REVOKED, detail: 0 });
+        self.push(InvitationDestroyed {
+            ty: INVITATION_DESTROYED,
+            network: net,
+            invitation: h,
+            reason: INVITATION_REVOKED,
+            detail: 0,
+        });
         self.forget.push(h);
     }
 
@@ -316,10 +401,16 @@ impl State {
     /// has judged it.
     fn settle_auth(&mut self, lan: &Lan, net: usize, l: &Lobby) {
         let me = lan.me();
-        let Some(n) = self.networks.get_mut(&net) else { return };
+        let Some(n) = self.networks.get_mut(&net) else {
+            return;
+        };
         let Some(p) = n.auth.as_mut() else { return };
         if !p.published {
-            let a = Attr { key: AUTH_KEY.into(), value: Value::Str(format!("{}\n{}", p.entity, p.invitation)), public: false };
+            let a = Attr {
+                key: AUTH_KEY.into(),
+                value: Value::Str(format!("{}\n{}", p.entity, p.invitation)),
+                public: false,
+            };
             match lan.update(&n.guid, None, &[a], &[]) {
                 Ok(()) => p.published = true,
                 Err(e) => log!("party-lan authenticating on {}: {e:?}", n.guid),
@@ -327,7 +418,11 @@ impl State {
         }
         let outcome = if l.owner == me {
             // Ours now (made by us, or handed to us): our own invitations decide.
-            Some(if valid(l, &p.entity, &p.invitation) { SUCCEEDED } else { USER_NOT_AUTHORIZED })
+            Some(if valid(l, &p.entity, &p.invitation) {
+                SUCCEEDED
+            } else {
+                USER_NOT_AUTHORIZED
+            })
         } else {
             match verdict(l, me) {
                 Some((true, _)) => Some(SUCCEEDED),
@@ -345,11 +440,18 @@ impl State {
 
     /// Tells the game how its authentication went.
     pub(super) fn auth_done(&mut self, lan: &Lan, net: usize, p: Pending, result: u32) {
-        let guid = self.networks.get(&net).map(|n| n.guid.clone()).unwrap_or_default();
+        let guid = self
+            .networks
+            .get(&net)
+            .map(|n| n.guid.clone())
+            .unwrap_or_default();
         if result == SUCCEEDED {
             log!("party-lan authenticated in network {guid}");
         } else {
-            log!("party-lan authentication in network {guid} failed ({result}): invitation {}", p.invitation);
+            log!(
+                "party-lan authentication in network {guid} failed ({result}): invitation {}",
+                p.invitation
+            );
             if let Some(n) = self.networks.get_mut(&net) {
                 if n.user == p.user {
                     n.user = 0;
@@ -374,7 +476,12 @@ impl State {
         );
         self.release_endpoint(Some(lan), net, result);
         if result != SUCCEEDED {
-            self.push(LocalUserRemoved { ty: LOCAL_USER_REMOVED, network: net, user: p.user, reason: REMOVED_AUTHENTICATION_FAILED });
+            self.push(LocalUserRemoved {
+                ty: LOCAL_USER_REMOVED,
+                network: net,
+                user: p.user,
+                reason: REMOVED_AUTHENTICATION_FAILED,
+            });
         } else {
             self.add_joined_invitation(lan, net, &p.invitation);
             self.reconcile(lan, net);
@@ -396,14 +503,28 @@ mod tests {
         l.id = "g".into();
         l.owner = peer(1);
         l.members = vec![
-            Member { id: peer(1), attrs: vec![invitation_attr("open", &[], 0)] },
-            Member { id: peer(2), attrs: vec![invitation_attr("for-3", &["E3".into()], REVOCABLE_BY_ANYONE)] },
+            Member {
+                id: peer(1),
+                attrs: vec![invitation_attr("open", &[], 0)],
+            },
+            Member {
+                id: peer(2),
+                attrs: vec![invitation_attr(
+                    "for-3",
+                    &["E3".into()],
+                    REVOCABLE_BY_ANYONE,
+                )],
+            },
         ];
         l
     }
 
     fn join(l: &mut Lobby, b: u8, entity: &str, invitation: &str) {
-        let attrs = vec![Attr { key: AUTH_KEY.into(), value: Value::Str(format!("{entity}\n{invitation}")), public: false }];
+        let attrs = vec![Attr {
+            key: AUTH_KEY.into(),
+            value: Value::Str(format!("{entity}\n{invitation}")),
+            public: false,
+        }];
         match l.members.iter_mut().find(|m| m.id == peer(b)) {
             Some(m) => m.attrs = attrs,
             None => l.members.push(Member { id: peer(b), attrs }),
@@ -461,7 +582,10 @@ mod tests {
         judged(&mut l, |_| None);
         join(&mut l, 3, "E3", "made-up");
         judged(&mut l, |_| None);
-        assert!(admitted(&l, peer(3)), "a second attempt doesn't undo the first");
+        assert!(
+            admitted(&l, peer(3)),
+            "a second attempt doesn't undo the first"
+        );
         l.members.retain(|m| m.id != peer(3));
         judged(&mut l, |_| None);
         assert!(verdict(&l, peer(3)).is_none());
@@ -469,25 +593,42 @@ mod tests {
 
     #[test]
     fn a_revoked_invitation_lets_nobody_else_in() {
-        let rev = |id: &str| Attr { key: format!("rev:{id}"), value: Value::Str(String::new()), public: false };
+        let rev = |id: &str| Attr {
+            key: format!("rev:{id}"),
+            value: Value::Str(String::new()),
+            public: false,
+        };
         let mut l = network();
         join(&mut l, 2, "E2", "open");
         judged(&mut l, |_| None);
-        l.members[1].attrs.push(invitation_attr("for-3", &["E3".into()], REVOCABLE_BY_ANYONE));
+        l.members[1].attrs.push(invitation_attr(
+            "for-3",
+            &["E3".into()],
+            REVOCABLE_BY_ANYONE,
+        ));
         assert!(valid(&l, "E3", "for-3"));
         // Member 3 (not in) revoking counts for nothing.
-        l.members.push(Member { id: peer(3), attrs: vec![rev("for-3")] });
+        l.members.push(Member {
+            id: peer(3),
+            attrs: vec![rev("for-3")],
+        });
         assert!(valid(&l, "E3", "for-3"));
         // The owner, in, may revoke it: anyone may.
         l.members[0].attrs.push(rev("for-3"));
         assert!(!valid(&l, "E3", "for-3"));
         assert!(live(&l, "for-3").is_none());
-        assert!(ours_revoked(&l, &l.members[1].attrs.clone(), "for-3"), "its creator's copy drops it");
+        assert!(
+            ours_revoked(&l, &l.members[1].attrs.clone(), "for-3"),
+            "its creator's copy drops it"
+        );
         // The owner's own invitation is the creator's to revoke: another's `rev:` is ignored.
         l.members[1].attrs.push(rev("open"));
         assert!(valid(&l, "E9", "open"));
         assert!(!ours_revoked(&l, &l.members[0].attrs.clone(), "open"));
         let m = live(&l, "open").unwrap();
-        assert_eq!((m.creator, m.revocability, m.entities.len()), (peer(1), 0, 0));
+        assert_eq!(
+            (m.creator, m.revocability, m.entities.len()),
+            (peer(1), 0, 0)
+        );
     }
 }

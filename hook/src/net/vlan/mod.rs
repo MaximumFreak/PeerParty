@@ -28,31 +28,33 @@ mod tests;
 
 pub use hooks::{attach_iphlpapi, attach_winsock};
 pub use routing::{
-    ConnectAction, UdpSendAction, fix_interface_list, local_dns_ip,
-    plan_udp_send, rewrite_connect, rewrite_inbound_addr, rewrite_local_addr,
+    ConnectAction, UdpSendAction, fix_interface_list, local_dns_ip, plan_udp_send, rewrite_connect,
+    rewrite_inbound_addr, rewrite_local_addr,
 };
 
-
+use peerparty_core::sync::Mutex;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
 use std::os::windows::io::AsRawSocket;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, OnceLock};
-use peerparty_core::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use peerparty_core::fwd::{self, Forwarder};
 use peerparty_core::{Identity, PeerId, redact};
 use retour::GenericDetour;
-use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, INVALID_HANDLE_VALUE, SetLastError};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, GetLastError, HANDLE, INVALID_HANDLE_VALUE, SetLastError,
+};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     IF_TYPE_SOFTWARE_LOOPBACK, IP_ADAPTER_ADDRESSES_LH, IP_ADAPTER_INFO, MIB_IPADDRTABLE,
 };
 use windows_sys::Win32::Networking::WinSock::{
-    AF_INET, AF_INET6, IN_ADDR, IP_ADD_MEMBERSHIP, IP_DROP_MEMBERSHIP, IP_MULTICAST_IF, IP_MULTICAST_LOOP,
-    IPPROTO_IP, SOCKADDR, SOCKADDR_IN, SO_BROADCAST, SO_RCVBUF, SO_TYPE, SOCK_DGRAM, SOL_SOCKET,
-    WSAGetLastError, WSAIoctl, WSASetLastError, getsockname, getsockopt, setsockopt,
+    AF_INET, AF_INET6, IN_ADDR, IP_ADD_MEMBERSHIP, IP_DROP_MEMBERSHIP, IP_MULTICAST_IF,
+    IP_MULTICAST_LOOP, IPPROTO_IP, SO_BROADCAST, SO_RCVBUF, SO_TYPE, SOCK_DGRAM, SOCKADDR,
+    SOCKADDR_IN, SOL_SOCKET, WSAGetLastError, WSAIoctl, WSASetLastError, getsockname, getsockopt,
+    setsockopt,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace;
 use windows_sys::Win32::System::LibraryLoader::{
@@ -63,7 +65,6 @@ use windows_sys::Win32::System::Memory::UnmapViewOfFile;
 
 use crate::log;
 use crate::sys::pe::Export;
-
 
 use board::{claim_slot, open_board, register_in_board, unregister_from_board, with_snapshot};
 use hooks::GET_ADAPTERS_ADDRESSES;
@@ -137,7 +138,11 @@ impl Drop for BoardMapping {
     fn drop(&mut self) {
         unsafe {
             if !self.ptr.is_null() {
-                UnmapViewOfFile(windows_sys::Win32::System::Memory::MEMORY_MAPPED_VIEW_ADDRESS { Value: self.ptr.cast() });
+                UnmapViewOfFile(
+                    windows_sys::Win32::System::Memory::MEMORY_MAPPED_VIEW_ADDRESS {
+                        Value: self.ptr.cast(),
+                    },
+                );
             }
             if !self.mutex.is_null() && self.mutex != INVALID_HANDLE_VALUE {
                 CloseHandle(self.mutex);
@@ -190,9 +195,18 @@ enum SockKind {
     /// TCP socket whose `bind(0.0.0.0:0)` was deferred so external `ConnectEx` stays native.
     DeferredTcp { v6: bool },
     /// Socket bound to `backing_ip:port` on the virtual LAN.
-    VlanBound { is_udp: bool, port: u16, v6: bool, mcast_loop: bool },
+    VlanBound {
+        is_udp: bool,
+        port: u16,
+        v6: bool,
+        mcast_loop: bool,
+    },
     /// Socket bound to this slot's namespaced loopback `127.(base+a).b.c:port`.
-    LoopbackBound { is_udp: bool, orig_ip: Ipv4Addr, port: u16 },
+    LoopbackBound {
+        is_udp: bool,
+        orig_ip: Ipv4Addr,
+        port: u16,
+    },
 }
 
 struct ExtAlias {
@@ -220,7 +234,8 @@ impl ExtUdp {
     /// Returns a bidirectional loopback alias for a connected `VlanBound` UDP socket so
     /// `connect(external_ip:port)` + `send()`/`recv()`/`getpeername()` work natively.
     fn connect_alias(&self, dest: SocketAddrV4) -> Option<SocketAddrV4> {
-        let (asock, alocal, already_connected) = get_or_alloc_ext_alias(&self.aliases, &self.by_local, dest, self.slot, true)?;
+        let (asock, alocal, already_connected) =
+            get_or_alloc_ext_alias(&self.aliases, &self.by_local, dest, self.slot, true)?;
         if !already_connected {
             let _bypass = BypassGuard::enter();
             let started = (|| -> Option<()> {
@@ -234,7 +249,9 @@ impl ExtUdp {
                         let _bypass = BypassGuard::enter();
                         let mut buf = vec![0u8; 65536];
                         while !dead.load(Ordering::Relaxed) {
-                            let Ok(n) = rx_local.recv(&mut buf) else { continue };
+                            let Ok(n) = rx_local.recv(&mut buf) else {
+                                continue;
+                            };
                             let _ = tx_ext.send_to(&buf[..n], dest);
                         }
                     })
@@ -255,14 +272,17 @@ impl ExtUdp {
 static SOCKETS: LazyLock<Mutex<HashMap<usize, SockKind>>> = LazyLock::new(Mutex::default);
 /// Per-socket peer-address aliases kept separately from `SOCKETS` so dialing a local slot
 /// via `127.0.0.1` or the PC's real LAN IP never overwrites a socket's `VlanBound` state.
-static ALIASED_PEERS: LazyLock<Mutex<HashMap<usize, HashMap<SocketAddrV4, Ipv4Addr>>>> = LazyLock::new(Mutex::default);
+static ALIASED_PEERS: LazyLock<Mutex<HashMap<usize, HashMap<SocketAddrV4, Ipv4Addr>>>> =
+    LazyLock::new(Mutex::default);
 /// Cached socket ownership (`true` = PeerParty's own socket, never rewritten by `vlan` on
 /// send or receive; `false` = game socket, avoiding repeated stack walks on unbound sends).
 static OWN_SOCKETS: LazyLock<Mutex<HashMap<usize, bool>>> = LazyLock::new(Mutex::default);
 static EXT_UDP: LazyLock<Mutex<HashMap<usize, Arc<ExtUdp>>>> = LazyLock::new(Mutex::default);
-static EXT_BY_LOCAL: LazyLock<Mutex<HashMap<SocketAddrV4, SocketAddrV4>>> = LazyLock::new(Mutex::default);
+static EXT_BY_LOCAL: LazyLock<Mutex<HashMap<SocketAddrV4, SocketAddrV4>>> =
+    LazyLock::new(Mutex::default);
 static OVERLAPPED_SINK: OnceLock<Option<SocketAddrV4>> = OnceLock::new();
-static DNS_IPS: LazyLock<Mutex<(HashSet<Ipv4Addr>, VecDeque<Ipv4Addr>)>> = LazyLock::new(Mutex::default);
+static DNS_IPS: LazyLock<Mutex<(HashSet<Ipv4Addr>, VecDeque<Ipv4Addr>)>> =
+    LazyLock::new(Mutex::default);
 static HOOK_RANGE: OnceLock<(usize, usize)> = OnceLock::new();
 static MODULE_NET_CACHE: LazyLock<Mutex<Vec<(usize, bool)>>> = LazyLock::new(Mutex::default);
 static START_TIME: OnceLock<Instant> = OnceLock::new();
@@ -287,7 +307,9 @@ fn note_aliased_peer(s: usize, target_backing: SocketAddrV4, shown_ip: Ipv4Addr)
 }
 
 fn aliased_peer_ip(s: usize, src: SocketAddrV4) -> Option<Ipv4Addr> {
-    crate::sys::lock(&ALIASED_PEERS).get(&s).and_then(|m| m.get(&src).copied())
+    crate::sys::lock(&ALIASED_PEERS)
+        .get(&s)
+        .and_then(|m| m.get(&src).copied())
 }
 
 /// Process-wide bound loopback UDP discard socket used to complete overlapped `WSASendTo` /
@@ -297,10 +319,18 @@ pub fn overlapped_sink_addr() -> Option<SocketAddrV4> {
     *OVERLAPPED_SINK.get_or_init(|| {
         let _bypass = BypassGuard::enter();
         let sock = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).ok()?;
-        let SocketAddr::V4(addr) = sock.local_addr().ok()? else { return None };
+        let SocketAddr::V4(addr) = sock.local_addr().ok()? else {
+            return None;
+        };
         let small: i32 = 4096;
         unsafe {
-            setsockopt(sock.as_raw_socket() as usize, SOL_SOCKET, SO_RCVBUF, (&small as *const i32).cast(), 4);
+            setsockopt(
+                sock.as_raw_socket() as usize,
+                SOL_SOCKET,
+                SO_RCVBUF,
+                (&small as *const i32).cast(),
+                4,
+            );
         }
         peerparty_core::own::udp(addr.port()).forever();
         // Keep open for the life of the process so loopback sends never trigger ICMP
@@ -436,8 +466,14 @@ fn peer_for_vlan_ip_in(st: &State, ip: Ipv4Addr) -> Option<PeerId> {
     if ip == st.virtual_ip {
         return Some(st.peer_id);
     }
-    with_snapshot(st, false, |snap| snap.iter().find(|e| e.virtual_ip == ip).map(|e| e.peer_id))
-        .or_else(|| with_snapshot(st, true, |snap| snap.iter().find(|e| e.virtual_ip == ip).map(|e| e.peer_id)))
+    with_snapshot(st, false, |snap| {
+        snap.iter().find(|e| e.virtual_ip == ip).map(|e| e.peer_id)
+    })
+    .or_else(|| {
+        with_snapshot(st, true, |snap| {
+            snap.iter().find(|e| e.virtual_ip == ip).map(|e| e.peer_id)
+        })
+    })
 }
 
 /// Resolves a local virtual LAN IP (`10.240.0.0/12`) to its slot's `PeerId`.
@@ -449,8 +485,18 @@ fn vlan_ip_for_peer_in(st: &State, peer: PeerId) -> Option<Ipv4Addr> {
     if peer == st.peer_id {
         return Some(st.virtual_ip);
     }
-    with_snapshot(st, false, |snap| snap.iter().find(|e| e.peer_id == peer).map(|e| e.virtual_ip))
-        .or_else(|| with_snapshot(st, true, |snap| snap.iter().find(|e| e.peer_id == peer).map(|e| e.virtual_ip)))
+    with_snapshot(st, false, |snap| {
+        snap.iter()
+            .find(|e| e.peer_id == peer)
+            .map(|e| e.virtual_ip)
+    })
+    .or_else(|| {
+        with_snapshot(st, true, |snap| {
+            snap.iter()
+                .find(|e| e.peer_id == peer)
+                .map(|e| e.virtual_ip)
+        })
+    })
 }
 
 /// Resolves a local slot's `PeerId` to its virtual LAN IP (`10.240.0.0/12`).
@@ -470,8 +516,14 @@ pub fn other_slot_peer_for_backing(ip: std::net::IpAddr) -> Option<PeerId> {
     if slot == st.slot as usize {
         return None;
     }
-    with_snapshot(st, false, |snap| snap.iter().find(|e| e.slot == slot).map(|e| e.peer_id))
-        .or_else(|| with_snapshot(st, true, |snap| snap.iter().find(|e| e.slot == slot).map(|e| e.peer_id)))
+    with_snapshot(st, false, |snap| {
+        snap.iter().find(|e| e.slot == slot).map(|e| e.peer_id)
+    })
+    .or_else(|| {
+        with_snapshot(st, true, |snap| {
+            snap.iter().find(|e| e.slot == slot).map(|e| e.peer_id)
+        })
+    })
 }
 
 pub fn lan_wanted() -> bool {
@@ -561,8 +613,12 @@ pub(crate) fn slot_of_backing(ip: Ipv4Addr) -> Option<usize> {
 fn hook_image_range() -> (usize, usize) {
     *HOOK_RANGE.get_or_init(|| {
         let mut m = std::ptr::null_mut();
-        let flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
-        if unsafe { GetModuleHandleExW(flags, hook_image_range as *const () as *const u16, &mut m) } == 0 || m.is_null() {
+        let flags =
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+        if unsafe { GetModuleHandleExW(flags, hook_image_range as *const () as *const u16, &mut m) }
+            == 0
+            || m.is_null()
+        {
             return (0, 0);
         }
         let base = m as usize;
@@ -577,12 +633,16 @@ fn hook_image_range() -> (usize, usize) {
 
 fn is_system_net_module(addr: usize) -> bool {
     let mut m = std::ptr::null_mut();
-    let flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+    let flags =
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
     if unsafe { GetModuleHandleExW(flags, addr as *const u16, &mut m) } == 0 || m.is_null() {
         return false;
     }
     let base = m as usize;
-    if let Some((_, is_net)) = crate::sys::lock(&MODULE_NET_CACHE).iter().find(|(b, _)| *b == base) {
+    if let Some((_, is_net)) = crate::sys::lock(&MODULE_NET_CACHE)
+        .iter()
+        .find(|(b, _)| *b == base)
+    {
         return *is_net;
     }
     let mut buf = [0u16; 260];
@@ -591,7 +651,13 @@ fn is_system_net_module(addr: usize) -> bool {
     let file = name.rsplit('\\').next().unwrap_or(&name);
     let is_net = matches!(
         file,
-        "ws2_32.dll" | "mswsock.dll" | "iphlpapi.dll" | "dnsapi.dll" | "nsi.dll" | "winnsi.dll" | "fwpuclnt.dll"
+        "ws2_32.dll"
+            | "mswsock.dll"
+            | "iphlpapi.dll"
+            | "dnsapi.dll"
+            | "nsi.dll"
+            | "winnsi.dll"
+            | "fwpuclnt.dll"
     );
     let mut cache = crate::sys::lock(&MODULE_NET_CACHE);
     if cache.len() < 128 {
@@ -618,7 +684,14 @@ pub fn caller_is_peerparty() -> bool {
     let mut frames = [std::ptr::null_mut(); 10];
     // Skip `caller_is_peerparty` itself (`frames[0]` is our `#[inline(never)]` detour,
     // `frames[1]` is the detour's caller).
-    let n = unsafe { RtlCaptureStackBackTrace(1, frames.len() as u32, frames.as_mut_ptr(), std::ptr::null_mut()) } as usize;
+    let n = unsafe {
+        RtlCaptureStackBackTrace(
+            1,
+            frames.len() as u32,
+            frames.as_mut_ptr(),
+            std::ptr::null_mut(),
+        )
+    } as usize;
     let start = 1.min(n);
     for &f in &frames[start..n] {
         let a = f as usize;
@@ -712,7 +785,8 @@ pub fn sync_forwarder(f: &Arc<Forwarder>) {
         return;
     }
     LAST_FWD_SYNC_MS.store(now_ms, Ordering::Relaxed);
-    let locals: Vec<PeerId> = with_snapshot(st, false, |snap| snap.iter().map(|s| s.peer_id).collect());
+    let locals: Vec<PeerId> =
+        with_snapshot(st, false, |snap| snap.iter().map(|s| s.peer_id).collect());
     f.set_local_peers(&locals);
 }
 
@@ -735,7 +809,11 @@ fn public_synthetic_hostname(peer: &PeerId) -> Option<String> {
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
         .take(24)
         .collect();
-    Some(if clean.is_empty() { format!("player-{}", &peer.hex()[..6]) } else { clean })
+    Some(if clean.is_empty() {
+        format!("player-{}", &peer.hex()[..6])
+    } else {
+        clean
+    })
 }
 
 fn real_hostname() -> String {
@@ -772,7 +850,10 @@ fn real_interfaces(st: &State) -> (&[Ipv4Addr], &[Ipv4Addr]) {
 }
 
 fn snapshot_real_interfaces() -> (Vec<Ipv4Addr>, Vec<Ipv4Addr>) {
-    use windows_sys::Win32::NetworkManagement::IpHelper::{GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, GetAdaptersAddresses};
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST,
+        GetAdaptersAddresses,
+    };
     let mut ips = Vec::new();
     let mut subnets = Vec::new();
     let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
@@ -780,8 +861,24 @@ fn snapshot_real_interfaces() -> (Vec<Ipv4Addr>, Vec<Ipv4Addr>) {
     let mut buf = vec![0u8; len as usize];
     let call_gaa = |buf: &mut [u8], len: &mut u32| -> u32 {
         match GET_ADAPTERS_ADDRESSES.get() {
-            Some(real) => unsafe { real.call(AF_INET as u32, flags, std::ptr::null_mut(), buf.as_mut_ptr().cast(), len) },
-            None => unsafe { GetAdaptersAddresses(AF_INET as u32, flags, std::ptr::null_mut(), buf.as_mut_ptr().cast(), len) },
+            Some(real) => unsafe {
+                real.call(
+                    AF_INET as u32,
+                    flags,
+                    std::ptr::null_mut(),
+                    buf.as_mut_ptr().cast(),
+                    len,
+                )
+            },
+            None => unsafe {
+                GetAdaptersAddresses(
+                    AF_INET as u32,
+                    flags,
+                    std::ptr::null_mut(),
+                    buf.as_mut_ptr().cast(),
+                    len,
+                )
+            },
         }
     };
     let mut rc = call_gaa(&mut buf, &mut len);
@@ -797,10 +894,13 @@ fn snapshot_real_interfaces() -> (Vec<Ipv4Addr>, Vec<Ipv4Addr>) {
                 let mut u = a.FirstUnicastAddress;
                 while !u.is_null() {
                     let ua = unsafe { &*u };
-                    if !ua.Address.lpSockaddr.is_null() && ua.Address.iSockaddrLength >= size_of::<SOCKADDR_IN>() as i32 {
+                    if !ua.Address.lpSockaddr.is_null()
+                        && ua.Address.iSockaddrLength >= size_of::<SOCKADDR_IN>() as i32
+                    {
                         let sin = unsafe { &*(ua.Address.lpSockaddr.cast::<SOCKADDR_IN>()) };
                         if sin.sin_family == AF_INET {
-                            let ip = Ipv4Addr::from(unsafe { sin.sin_addr.S_un.S_addr }.to_ne_bytes());
+                            let ip =
+                                Ipv4Addr::from(unsafe { sin.sin_addr.S_un.S_addr }.to_ne_bytes());
                             if !ip.is_loopback() && !ip.is_unspecified() && !ips.contains(&ip) {
                                 ips.push(ip);
                             }

@@ -97,7 +97,14 @@ impl Chan {
     }
 
     /// Holds a packet until the channel opens; false when the hold is full.
-    pub(super) fn hold(&mut self, channel: u8, reliable: bool, data: &[u8], max_n: usize, max_bytes: usize) -> bool {
+    pub(super) fn hold(
+        &mut self,
+        channel: u8,
+        reliable: bool,
+        data: &[u8],
+        max_n: usize,
+        max_bytes: usize,
+    ) -> bool {
         if self.delayed.len() >= max_n || self.delayed_bytes + data.len() > max_bytes {
             return false;
         }
@@ -155,13 +162,23 @@ impl ChanTraffic {
 
     /// The counts start again (a report went out); the times stay.
     fn reset(&mut self) {
-        *self = ChanTraffic { last_sent: self.last_sent, last_got: self.last_got, last_read: self.last_read, ..ChanTraffic::default() };
+        *self = ChanTraffic {
+            last_sent: self.last_sent,
+            last_got: self.last_got,
+            last_read: self.last_read,
+            ..ChanTraffic::default()
+        };
     }
 
     /// "sent 120 (4.1 KB), got 118 (3.9 KB, the last 15 ms ago), read 118 (the last 15
     /// ms ago)" as of `now`.
     pub fn describe(&self, now: Instant) -> String {
-        let ago = |t: Option<Instant>| t.map_or_else(|| "never".to_string(), |t| format!("{} ago", ago(now.saturating_duration_since(t))));
+        let ago = |t: Option<Instant>| {
+            t.map_or_else(
+                || "never".to_string(),
+                |t| format!("{} ago", ago(now.saturating_duration_since(t))),
+            )
+        };
         format!(
             "sent {} ({}, the last {}), got {} ({}, the last {}), read {} (the last {})",
             self.sent,
@@ -256,13 +273,16 @@ impl Inbox {
         if let Some(q) = self.queues.get_mut(by(&(p.channel, p.socket.as_str()))) {
             q.push_back((n, p));
         } else {
-            self.queues.insert((p.channel, p.socket.clone()), VecDeque::from([(n, p)]));
+            self.queues
+                .insert((p.channel, p.socket.clone()), VecDeque::from([(n, p)]));
         }
         if self.waiting > 0 {
             self.arrived.notify_all();
         }
         while self.len > max_n || (self.bytes > max_bytes && self.len > 1) {
-            let Some(old) = self.take(None, |_| true) else { break };
+            let Some(old) = self.take(None, |_| true) else {
+                break;
+            };
             self.dropped += 1;
             drop(old);
         }
@@ -270,26 +290,44 @@ impl Inbox {
 
     /// The queue holding the oldest packet on a socket `want` accepts (and `channel`,
     /// if given).
-    pub(super) fn oldest(&self, channel: Option<u8>, want: impl Fn(&str) -> bool) -> Option<&VecDeque<(u64, Packet)>> {
+    pub(super) fn oldest(
+        &self,
+        channel: Option<u8>,
+        want: impl Fn(&str) -> bool,
+    ) -> Option<&VecDeque<(u64, Packet)>> {
         self.queues
             .iter()
-            .filter(|((ch, socket), q)| !q.is_empty() && channel.is_none_or(|c| c == *ch) && want(socket))
+            .filter(|((ch, socket), q)| {
+                !q.is_empty() && channel.is_none_or(|c| c == *ch) && want(socket)
+            })
             .min_by_key(|(_, q)| q.front().map(|(n, _)| *n))
             .map(|(_, q)| q)
     }
 
     /// The size of the packet `take` would hand out.
-    pub(super) fn peek_len(&self, channel: Option<u8>, want: impl Fn(&str) -> bool) -> Option<usize> {
-        self.oldest(channel, want)?.front().map(|(_, p)| p.data.len())
+    pub(super) fn peek_len(
+        &self,
+        channel: Option<u8>,
+        want: impl Fn(&str) -> bool,
+    ) -> Option<usize> {
+        self.oldest(channel, want)?
+            .front()
+            .map(|(_, p)| p.data.len())
     }
 
     /// The oldest packet on a socket `want` accepts (and `channel`, if given).
-    pub(super) fn take(&mut self, channel: Option<u8>, want: impl Fn(&str) -> bool) -> Option<Packet> {
+    pub(super) fn take(
+        &mut self,
+        channel: Option<u8>,
+        want: impl Fn(&str) -> bool,
+    ) -> Option<Packet> {
         let many = self.queues.len() > KEPT_EMPTY_QUEUES;
         let (k, q) = self
             .queues
             .iter_mut()
-            .filter(|((ch, socket), q)| !q.is_empty() && channel.is_none_or(|c| c == *ch) && want(socket))
+            .filter(|((ch, socket), q)| {
+                !q.is_empty() && channel.is_none_or(|c| c == *ch) && want(socket)
+            })
             .min_by_key(|(_, q)| q.front().map(|(n, _)| *n))?;
         let (_, p) = q.pop_front()?;
         if q.is_empty() && many {
@@ -359,7 +397,11 @@ impl Lan {
             && s.peers.get(&peer).is_some_and(|p| p.trust == Trust::Public)
         {
             drop(s);
-            self.inner.note_drop(peer, socket, "not sent: voice to a public player, and voice chat with public players is off");
+            self.inner.note_drop(
+                peer,
+                socket,
+                "not sent: voice to a public player, and voice chat with public players is off",
+            );
             return SendResult::Dropped;
         }
         // Bigger than one message to this peer can be (`Conn::frame_max`, with room for
@@ -377,10 +419,8 @@ impl Lan {
             if !auto_accept {
                 return SendResult::NoChannel;
             }
-            s.chans.insert(
-                (peer, socket.to_string()),
-                Chan::new(ChanState::Pending),
-            );
+            s.chans
+                .insert((peer, socket.to_string()), Chan::new(ChanState::Pending));
             s.send_to(
                 peer,
                 &Msg::ChanRequest {
@@ -391,7 +431,13 @@ impl Lan {
         let chan = s.chans.get_mut(by(&(peer, socket))).unwrap();
         if chan.state != ChanState::Open {
             if !allow_delayed
-                || !chan.hold(channel, reliable, data, DELAYED_MAX_PACKETS, DELAYED_MAX_BYTES)
+                || !chan.hold(
+                    channel,
+                    reliable,
+                    data,
+                    DELAYED_MAX_PACKETS,
+                    DELAYED_MAX_BYTES,
+                )
             {
                 let why = if allow_delayed {
                     "not sent: the channel isn't open yet and its hold buffer is full"
@@ -407,12 +453,21 @@ impl Lan {
         }
         chan.traffic.note_sent(data.len());
         if reliable {
-            let msg = Msg::ChanData { socket: socket.into(), channel, reliable, data: data.to_vec() };
+            let msg = Msg::ChanData {
+                socket: socket.into(),
+                channel,
+                reliable,
+                data: data.to_vec(),
+            };
             s.send_to(peer, &msg);
         } else {
             // A datagram has no number to take under the lock, and its send_to (or
             // the TCP queue it falls back to) needn't hold every other thread up.
-            let conn = s.peers.get(&peer).filter(|p| p.phase.is_live()).map(|p| p.conn.clone());
+            let conn = s
+                .peers
+                .get(&peer)
+                .filter(|p| p.phase.is_live())
+                .map(|p| p.conn.clone());
             drop(s);
             if let Some(conn) = conn {
                 conn.send_unreliable_chan(socket, channel, reliable, data);
@@ -424,13 +479,17 @@ impl Lan {
     /// Whether unreliable data to `peer` travels over UDP yet.
     pub fn udp_ready(&self, peer: PeerId) -> bool {
         let s = self.inner.state.lock();
-        s.peers.get(&peer).is_some_and(|p| p.phase.is_live() && p.conn.udp_ready())
+        s.peers
+            .get(&peer)
+            .is_some_and(|p| p.phase.is_live() && p.conn.udp_ready())
     }
 
     /// Whether our datagrams to `peer` carry sequence numbers (it runs this version too).
     pub fn udp_sequenced(&self, peer: PeerId) -> bool {
         let s = self.inner.state.lock();
-        s.peers.get(&peer).is_some_and(|p| p.phase.is_live() && p.conn.udp_sequenced())
+        s.peers
+            .get(&peer)
+            .is_some_and(|p| p.phase.is_live() && p.conn.udp_sequenced())
     }
 
     pub fn accept(&self, peer: PeerId, socket: &str) {
@@ -454,10 +513,7 @@ impl Lan {
                 },
             ),
             None => {
-                s.chans.insert(
-                    key,
-                    Chan::new(ChanState::Pending),
-                );
+                s.chans.insert(key, Chan::new(ChanState::Pending));
                 s.send_to(
                     peer,
                     &Msg::ChanRequest {
@@ -546,7 +602,11 @@ impl Lan {
         }
     }
 
-    pub fn receive_where(&self, channel: Option<u8>, want: impl Fn(&str) -> bool) -> Option<Packet> {
+    pub fn receive_where(
+        &self,
+        channel: Option<u8>,
+        want: impl Fn(&str) -> bool,
+    ) -> Option<Packet> {
         let mut s = self.inner.state.lock();
         let p = s.inbox.take(channel, want)?;
         if let Some(c) = s.chans.get_mut(by(&(p.peer, p.socket.as_str()))) {
@@ -560,7 +620,10 @@ impl Lan {
     /// one text for the log: for a front end to log when the game ends a session (had
     /// the link gone quiet first?).
     pub fn describe_link(&self, peer: PeerId) -> String {
-        self.inner.state.lock().link_text(peer, Instant::now(), false)
+        self.inner
+            .state
+            .lock()
+            .link_text(peer, Instant::now(), false)
     }
 
     /// Drops queued packets, both received and held for sending.
@@ -603,8 +666,15 @@ impl State {
         peers.sort_by_key(|p| p.to_string());
         peers.dedup();
         let span = ago(now.saturating_duration_since(since));
-        let mut lines: Vec<String> =
-            peers.iter().map(|p| format!("lan traffic over the last {span} with {}", self.link_text(*p, now, true))).collect();
+        let mut lines: Vec<String> = peers
+            .iter()
+            .map(|p| {
+                format!(
+                    "lan traffic over the last {span} with {}",
+                    self.link_text(*p, now, true)
+                )
+            })
+            .collect();
         for c in self.chans.values_mut() {
             c.traffic.reset();
         }
@@ -633,18 +703,31 @@ impl State {
         }
         let (unread, unread_bytes) = self.inbox.per_peer.get(&peer).copied().unwrap_or_default();
         let link = match self.peers.get(&peer) {
-            Some(p) if !p.phase.is_live() => format!("{}: its connection dropped, waiting for it to come back", p.name),
+            Some(p) if !p.phase.is_live() => format!(
+                "{}: its connection dropped, waiting for it to come back",
+                p.name
+            ),
             Some(p) => format!(
                 "{}: connected {} ago, {}, {} queued to send, {} stale datagrams dropped",
                 p.name,
                 ago(now.saturating_duration_since(p.joined)),
-                if p.conn.udp_ready() { "datagrams over UDP" } else { "everything over TCP" },
+                if p.conn.udp_ready() {
+                    "datagrams over UDP"
+                } else {
+                    "everything over TCP"
+                },
                 size_text(p.conn.queued_bytes() as u64),
-                p.conn.dgram_drops.load(std::sync::atomic::Ordering::Relaxed)
+                p.conn
+                    .dgram_drops
+                    .load(std::sync::atomic::Ordering::Relaxed)
             ),
             None => "no longer connected".to_string(),
         };
-        format!("{peer} ({link}): {}; {unread} packet(s) ({}) wait unread", chans.join("; "), size_text(unread_bytes as u64))
+        format!(
+            "{peer} ({link}): {}; {unread} packet(s) ({}) wait unread",
+            chans.join("; "),
+            size_text(unread_bytes as u64)
+        )
     }
 
     pub(super) fn open_chan(&mut self, key: &(PeerId, String)) {
@@ -676,8 +759,9 @@ impl State {
         if self.closed_unread.is_empty() {
             return;
         }
-        let (old, keep): (Vec<_>, Vec<_>) =
-            std::mem::take(&mut self.closed_unread).into_iter().partition(|(_, at)| now.duration_since(*at) >= CLOSED_KEEP);
+        let (old, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.closed_unread)
+            .into_iter()
+            .partition(|(_, at)| now.duration_since(*at) >= CLOSED_KEEP);
         self.closed_unread = keep;
         let drop_keys: HashSet<(PeerId, String)> = old
             .into_iter()
@@ -685,7 +769,8 @@ impl State {
             .filter(|k| !self.chans.contains_key(k))
             .collect();
         if !drop_keys.is_empty() {
-            self.inbox.retain(|p| !drop_keys.contains(&(p.peer, p.socket.clone())));
+            self.inbox
+                .retain(|p| !drop_keys.contains(&(p.peer, p.socket.clone())));
         }
     }
 
@@ -705,13 +790,13 @@ impl State {
         // before closing stays readable, as on a TCP stream: a game's last message
         // (a disconnect) is often sent just before it leaves.
         if local {
-            self.inbox.retain(|p| !(p.peer == key.0 && p.socket == key.1));
+            self.inbox
+                .retain(|p| !(p.peer == key.0 && p.socket == key.1));
         } else {
-            let has_unread = self
-                .inbox
-                .queues
-                .iter()
-                .any(|((_, socket), q)| socket == &key.1 && q.iter().any(|(_, p)| p.peer == key.0));
+            let has_unread =
+                self.inbox.queues.iter().any(|((_, socket), q)| {
+                    socket == &key.1 && q.iter().any(|(_, p)| p.peer == key.0)
+                });
             if has_unread {
                 let now = Instant::now();
                 if let Some((_, at)) = self.closed_unread.iter_mut().find(|(k, _)| *k == key) {
@@ -742,10 +827,7 @@ impl State {
                 let key = (from, socket.clone());
                 match self.chans.get(&key).map(|c| c.state) {
                     None => {
-                        self.chans.insert(
-                            key,
-                            Chan::new(ChanState::Requested),
-                        );
+                        self.chans.insert(key, Chan::new(ChanState::Requested));
                         self.events
                             .push_back(Event::ChanRequest { peer: from, socket });
                     }
@@ -773,28 +855,30 @@ impl State {
                 channel,
                 data,
                 ..
-            } => {
-                match self.chans.get_mut(by(&(from, socket.as_str()))) {
-                    Some(c) if c.state == ChanState::Open => {
-                        c.traffic.note_got(data.len());
-                        let p = Packet { peer: from, socket, channel, data, ordered };
-                        if self.peers.get(&from).is_some_and(|p| p.stranger) {
-                            self.inbox.push_stranger(p);
-                        } else {
-                            self.inbox.push(p);
-                        }
+            } => match self.chans.get_mut(by(&(from, socket.as_str()))) {
+                Some(c) if c.state == ChanState::Open => {
+                    c.traffic.note_got(data.len());
+                    let p = Packet {
+                        peer: from,
+                        socket,
+                        channel,
+                        data,
+                        ordered,
+                    };
+                    if self.peers.get(&from).is_some_and(|p| p.stranger) {
+                        self.inbox.push_stranger(p);
+                    } else {
+                        self.inbox.push(p);
                     }
-                    None => {
-                        self.chans.insert(
-                            (from, socket.clone()),
-                            Chan::new(ChanState::Requested),
-                        );
-                        self.events
-                            .push_back(Event::ChanRequest { peer: from, socket });
-                    }
-                    Some(_) => {}
                 }
-            }
+                None => {
+                    self.chans
+                        .insert((from, socket.clone()), Chan::new(ChanState::Requested));
+                    self.events
+                        .push_back(Event::ChanRequest { peer: from, socket });
+                }
+                Some(_) => {}
+            },
             Msg::ChanClose { socket } => self.close_chan((from, socket), false),
             _ => {}
         }
@@ -802,11 +886,20 @@ impl State {
 
     /// Borrowed fast path for `Msg::ChanData`, avoiding `String`/`Vec<u8>` allocations
     /// when the channel isn't open or a public player's inbox share is full.
-    pub(super) fn handle_chan_data(&mut self, from: PeerId, socket: &str, channel: u8, data: &[u8], ordered: bool) {
+    pub(super) fn handle_chan_data(
+        &mut self,
+        from: PeerId,
+        socket: &str,
+        channel: u8,
+        data: &[u8],
+        ordered: bool,
+    ) {
         match self.chans.get_mut(by(&(from, socket))) {
             Some(c) if c.state == ChanState::Open => {
                 c.traffic.note_got(data.len());
-                if self.peers.get(&from).is_some_and(|p| p.stranger) && !self.inbox.stranger_fits(from, data.len()) {
+                if self.peers.get(&from).is_some_and(|p| p.stranger)
+                    && !self.inbox.stranger_fits(from, data.len())
+                {
                     self.inbox.over_share += 1;
                     return;
                 }
@@ -821,10 +914,8 @@ impl State {
             }
             None => {
                 let socket = socket.to_owned();
-                self.chans.insert(
-                    (from, socket.clone()),
-                    Chan::new(ChanState::Requested),
-                );
+                self.chans
+                    .insert((from, socket.clone()), Chan::new(ChanState::Requested));
                 self.events
                     .push_back(Event::ChanRequest { peer: from, socket });
             }

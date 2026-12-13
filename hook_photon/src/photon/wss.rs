@@ -24,7 +24,12 @@ pub const PORTS: [u16; 4] = [443, 19093, 19090, 19091];
 
 /// Certificate SANs for Photon's hosts on the local HTTPS server.
 pub fn cert_names() -> Vec<&'static str> {
-    vec!["*.photonengine.io", "*.exitgames.com", "*.exitgamescloud.com", "*.photonengine.cn"]
+    vec![
+        "*.photonengine.io",
+        "*.exitgames.com",
+        "*.exitgamescloud.com",
+        "*.photonengine.cn",
+    ]
 }
 
 /// Whether a `Host` header (with optional port) belongs to Photon.
@@ -39,7 +44,9 @@ pub fn reads_root_early() -> bool {
 
 /// A `Host` header without its port.
 fn host_name(h: &str) -> &str {
-    h.rsplit_once(':').filter(|(_, p)| p.bytes().all(|b| b.is_ascii_digit())).map_or(h, |(n, _)| n)
+    h.rsplit_once(':')
+        .filter(|(_, p)| p.bytes().all(|b| b.is_ascii_digit()))
+        .map_or(h, |(n, _)| n)
 }
 
 /// Whether the game ships Photon's v5 client, whose name server is `wss://` (a Mono
@@ -74,7 +81,10 @@ pub fn tcp_target(dest: SocketAddrV4) -> Option<SocketAddrV4> {
         return None;
     }
     let ip = crate::https::server()?;
-    crate::log_throttled!(4, |n| log!("photon: a wss:// connection to port {} is served by peerparty (n={n})", dest.port()));
+    crate::log_throttled!(4, |n| log!(
+        "photon: a wss:// connection to port {} is served by peerparty (n={n})",
+        dest.port()
+    ));
     Some(SocketAddrV4::new(ip, 443))
 }
 
@@ -93,7 +103,12 @@ pub fn ws_port(host: Option<&str>) -> u16 {
 }
 
 /// The upgrade request again, as the client sent it.
-pub fn request_bytes(method: &str, path: &str, headers: &[(String, String)], body: &[u8]) -> Vec<u8> {
+pub fn request_bytes(
+    method: &str,
+    path: &str,
+    headers: &[(String, String)],
+    body: &[u8],
+) -> Vec<u8> {
     let mut s = format!("{method} {path} HTTP/1.1\r\n");
     for (k, v) in headers {
         s += &format!("{k}: {v}\r\n");
@@ -126,7 +141,11 @@ pub fn connect_upstream(
     let up = match TcpStream::connect_timeout(&to, Duration::from_secs(5)) {
         Ok(s) => s,
         Err(e) => {
-            log!("photon: a wss:// connection couldn't reach {} port {}: {e}", redact(ip), to.port());
+            log!(
+                "photon: a wss:// connection couldn't reach {} port {}: {e}",
+                redact(ip),
+                to.port()
+            );
             return None;
         }
     };
@@ -142,7 +161,13 @@ pub fn connect_upstream(
 /// A LAN, loopback or stand-in address as it is; a public one isn't logged.
 fn redact(ip: IpAddr) -> String {
     match ip {
-        IpAddr::V4(v) if v.is_loopback() || v.is_private() || v.octets()[0] == 198 && (v.octets()[1] & 0xFE) == 18 => v.to_string(),
+        IpAddr::V4(v)
+            if v.is_loopback()
+                || v.is_private()
+                || v.octets()[0] == 198 && (v.octets()[1] & 0xFE) == 18 =>
+        {
+            v.to_string()
+        }
         _ => "an internet address".to_string(),
     }
 }
@@ -153,23 +178,27 @@ pub const POLL: Duration = Duration::from_millis(4);
 /// Copies both ways until either side closes. `client` has a read timeout (POLL); the
 /// host's side is read on a thread of its own.
 pub fn splice(client: &mut (impl Read + Write), up: TcpStream) {
-    let Ok(mut reader) = up.try_clone() else { return };
+    let Ok(mut reader) = up.try_clone() else {
+        return;
+    };
     let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(64);
-    let pump = std::thread::Builder::new().name("peerparty-photon-wss".into()).spawn(move || {
-        let mut buf = vec![0u8; 16 << 10];
-        loop {
-            match reader.read(&mut buf) {
-                Ok(0) => return,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(_) => return,
-                Ok(n) => {
-                    if tx.send(buf[..n].to_vec()).is_err() {
-                        return;
+    let pump = std::thread::Builder::new()
+        .name("peerparty-photon-wss".into())
+        .spawn(move || {
+            let mut buf = vec![0u8; 16 << 10];
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) => return,
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(_) => return,
+                    Ok(n) => {
+                        if tx.send(buf[..n].to_vec()).is_err() {
+                            return;
+                        }
                     }
                 }
             }
-        }
-    });
+        });
     if pump.is_err() {
         return;
     }
@@ -194,7 +223,13 @@ pub fn splice(client: &mut (impl Read + Write), up: TcpStream) {
                     break;
                 }
             }
-            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted) => {}
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock
+                        | io::ErrorKind::TimedOut
+                        | io::ErrorKind::Interrupted
+                ) => {}
             Err(_) => break,
         }
     }
@@ -208,7 +243,12 @@ mod tests {
 
     #[test]
     fn wss_hosts_are_photons() {
-        for h in ["ns.photonengine.io", "ns.photonengine.io:443", "NS.EXITGAMES.COM:19093", "ns.photonengine.cn"] {
+        for h in [
+            "ns.photonengine.io",
+            "ns.photonengine.io:443",
+            "NS.EXITGAMES.COM:19093",
+            "ns.photonengine.cn",
+        ] {
             assert!(is_wss_host(h), "{h}");
         }
         assert!(!is_wss_host("lobby.services.api.unity.com"));
@@ -268,7 +308,10 @@ mod tests {
         let server = std::thread::spawn(move || {
             let (mut s, _) = host.accept().unwrap();
             let hs = ws::accept(&mut s).unwrap();
-            assert!(hs.init.is_some(), "a v5 URL without xInit gets its Init made");
+            assert!(
+                hs.init.is_some(),
+                "a v5 URL without xInit gets its Init made"
+            );
             let (_, op, data) = ws::read_frame(&mut s).unwrap();
             assert_eq!(op, ws::OP_BINARY);
             s.write_all(&ws::frame(ws::OP_BINARY, &data)).unwrap();
@@ -283,7 +326,10 @@ mod tests {
                 ("Host".into(), "ns.photonengine.io".into()),
                 ("Upgrade".into(), "websocket".into()),
                 ("Connection".into(), "Upgrade".into()),
-                ("Sec-WebSocket-Key".into(), "dGhlIHNhbXBsZSBub25jZQ==".into()),
+                (
+                    "Sec-WebSocket-Key".into(),
+                    "dGhlIHNhbXBsZSBub25jZQ==".into(),
+                ),
                 ("Sec-WebSocket-Version".into(), "13".into()),
                 ("Sec-WebSocket-Protocol".into(), "GpBinaryV18".into()),
             ];
@@ -299,7 +345,9 @@ mod tests {
             splice(&mut c, up);
         });
         let mut client = TcpStream::connect(front_addr).unwrap();
-        client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
         let mut head = Vec::new();
         let mut b = [0u8; 1];
         while !head.ends_with(b"\r\n\r\n") {
@@ -309,7 +357,10 @@ mod tests {
         let head = String::from_utf8(head).unwrap();
         assert!(head.starts_with("HTTP/1.1 101"), "{head}");
         assert!(head.contains("s3pPLMBiTxaQ9kYGzzhZRbK+xOo="), "{head}");
-        assert!(head.contains("Sec-WebSocket-Protocol: GpBinaryV18"), "{head}");
+        assert!(
+            head.contains("Sec-WebSocket-Protocol: GpBinaryV18"),
+            "{head}"
+        );
         // A masked client frame.
         let payload = [0xF3u8, 2, 1, 0, 0];
         let mask = [1u8, 2, 3, 4];

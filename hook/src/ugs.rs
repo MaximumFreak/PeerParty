@@ -7,7 +7,13 @@ pub use peerparty_hook_ugs::{dtls, relay};
 /// connection over.
 pub static HTTPS: crate::https::HttpsService = crate::https::HttpsService {
     name: "ugs",
-    cert_names: || vec!["*.services.api.unity.com", "wire.unity3d.com", "config.unity3d.com"],
+    cert_names: || {
+        vec![
+            "*.services.api.unity.com",
+            "wire.unity3d.com",
+            "config.unity3d.com",
+        ]
+    },
     is_host: peerparty_hook_ugs::is_host,
     handle,
     upgrade: Some(serve),

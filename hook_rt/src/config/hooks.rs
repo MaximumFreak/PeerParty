@@ -40,13 +40,28 @@ pub enum Function {
 impl Function {
     /// Its key in an entry, and its name in the log.
     const ALL: [(Function, &'static str, &'static str); 3] = [
-        (Function::CurlEasySetopt, "curl_easy_setopt_patterns", "curl_easy_setopt"),
-        (Function::CurlEasyCleanup, "curl_easy_cleanup_patterns", "curl_easy_cleanup"),
-        (Function::CurlEasyReset, "curl_easy_reset_patterns", "curl_easy_reset"),
+        (
+            Function::CurlEasySetopt,
+            "curl_easy_setopt_patterns",
+            "curl_easy_setopt",
+        ),
+        (
+            Function::CurlEasyCleanup,
+            "curl_easy_cleanup_patterns",
+            "curl_easy_cleanup",
+        ),
+        (
+            Function::CurlEasyReset,
+            "curl_easy_reset_patterns",
+            "curl_easy_reset",
+        ),
     ];
 
     pub fn name(self) -> &'static str {
-        Function::ALL.iter().find(|(f, _, _)| *f == self).map_or("?", |(_, _, n)| n)
+        Function::ALL
+            .iter()
+            .find(|(f, _, _)| *f == self)
+            .map_or("?", |(_, _, n)| n)
     }
 }
 
@@ -61,7 +76,10 @@ pub struct ModuleHooks {
 
 impl ModuleHooks {
     pub fn patterns(&self, f: Function) -> &[Pattern] {
-        self.functions.iter().find(|(g, _)| *g == f).map_or(&[], |(_, p)| p)
+        self.functions
+            .iter()
+            .find(|(g, _)| *g == f)
+            .map_or(&[], |(_, p)| p)
     }
 
     /// How sure a match is: 2 by SHA-256, 1 by version, 0 for any build.
@@ -82,7 +100,10 @@ const MAX_PATTERNS: usize = 16;
 
 /// The folder the files are in.
 fn dir() -> Option<PathBuf> {
-    super::HookConfig::global().patterns_dir.clone().or_else(|| Some(crate::util::local_store::peerparty_dir()?.join("patterns")))
+    super::HookConfig::global()
+        .patterns_dir
+        .clone()
+        .or_else(|| Some(crate::util::local_store::peerparty_dir()?.join("patterns")))
 }
 
 /// The entry for the module loaded at `base` from `path`, named `name`, if its file
@@ -100,7 +121,10 @@ fn for_module_in(dir: &Path, name: &str, base: usize, path: &str) -> Option<Modu
     let file = dir.join(format!("{name}.json"));
     let size = std::fs::metadata(&file).ok().filter(|m| m.is_file())?.len();
     if size > MAX_FILE {
-        log!("hooks: {} is over {MAX_FILE} bytes; not read", file.display());
+        log!(
+            "hooks: {} is over {MAX_FILE} bytes; not read",
+            file.display()
+        );
         return None;
     }
     let Ok(text) = std::fs::read_to_string(&file) else {
@@ -113,14 +137,25 @@ fn for_module_in(dir: &Path, name: &str, base: usize, path: &str) -> Option<Modu
     }
     let version = unsafe { crate::sys::pe::file_version(base as *const u8) };
     let mut hash = None;
-    let mut sha = || hash.get_or_insert_with(|| sha256_of(Path::new(path))).clone();
+    let mut sha = || {
+        hash.get_or_insert_with(|| sha256_of(Path::new(path)))
+            .clone()
+    };
     let wants_hash = entries.iter().any(|e| e.sha256.is_some());
-    let found = choose(&entries, version.as_deref(), || if wants_hash { sha() } else { None });
+    let found = choose(&entries, version.as_deref(), || {
+        if wants_hash { sha() } else { None }
+    });
     let shown = |h: Option<String>| h.map(|h| format!(", sha256 {h}")).unwrap_or_default();
     match found {
         Some(i) => {
-            let by = ["for any build", "by its version", "by its sha256"][entries[i].rank() as usize];
-            log!("hooks: {name} (version {}): entry {} of {} applies, {by}", version.as_deref().unwrap_or("none"), i + 1, file.display());
+            let by =
+                ["for any build", "by its version", "by its sha256"][entries[i].rank() as usize];
+            log!(
+                "hooks: {name} (version {}): entry {} of {} applies, {by}",
+                version.as_deref().unwrap_or("none"),
+                i + 1,
+                file.display()
+            );
             Some(entries[i].clone())
         }
         None => {
@@ -137,7 +172,11 @@ fn for_module_in(dir: &Path, name: &str, base: usize, path: &str) -> Option<Modu
 
 /// The entry that applies (its index), for a module with `version` and the SHA-256
 /// `hash` gives (asked only when an entry names one).
-pub fn choose(entries: &[ModuleHooks], version: Option<&str>, hash: impl FnOnce() -> Option<String>) -> Option<usize> {
+pub fn choose(
+    entries: &[ModuleHooks],
+    version: Option<&str>,
+    hash: impl FnOnce() -> Option<String>,
+) -> Option<usize> {
     let mut hash = Some(hash);
     let mut known: Option<Option<String>> = None;
     let mut best: Option<usize> = None;
@@ -185,7 +224,9 @@ pub fn parse(text: &str) -> (Vec<ModuleHooks>, Vec<String>) {
     for (n, entry) in root.get("versions").as_arr().iter().enumerate() {
         let at = format!("versions[{n}]");
         if out.len() == MAX_ENTRIES {
-            problems.push(format!("more than {MAX_ENTRIES} entries; the rest are left out"));
+            problems.push(format!(
+                "more than {MAX_ENTRIES} entries; the rest are left out"
+            ));
             break;
         }
         let mut hooks = ModuleHooks::default();
@@ -196,7 +237,9 @@ pub fn parse(text: &str) -> (Vec<ModuleHooks>, Vec<String>) {
             }
             if key == "sha256" {
                 match value.as_str().map(|s| s.trim().to_ascii_lowercase()) {
-                    Some(h) if h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()) => hooks.sha256 = Some(h),
+                    Some(h) if h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()) => {
+                        hooks.sha256 = Some(h)
+                    }
                     _ => {
                         problems.push(format!("{at}: sha256 isn't 64 hex digits"));
                         usable = false;
@@ -221,7 +264,9 @@ pub fn parse(text: &str) -> (Vec<ModuleHooks>, Vec<String>) {
             let mut patterns = Vec::new();
             for (i, p) in value.as_arr().iter().enumerate() {
                 if patterns.len() == MAX_PATTERNS {
-                    problems.push(format!("{at}: {key}: more than {MAX_PATTERNS} patterns; the rest are left out"));
+                    problems.push(format!(
+                        "{at}: {key}: more than {MAX_PATTERNS} patterns; the rest are left out"
+                    ));
                     break;
                 }
                 match p.as_str().map(Pattern::parse) {
@@ -257,7 +302,10 @@ mod tests {
         ModuleHooks {
             sha256: sha256.map(str::to_string),
             file_version: version.map(str::to_string),
-            functions: vec![(Function::CurlEasySetopt, vec![Pattern::parse(SETOPT).unwrap()])],
+            functions: vec![(
+                Function::CurlEasySetopt,
+                vec![Pattern::parse(SETOPT).unwrap()],
+            )],
         }
     }
 
@@ -289,27 +337,51 @@ mod tests {
     #[test]
     fn the_most_specific_matching_entry_applies() {
         let h = "ab".repeat(32);
-        let entries = vec![entry(None, None), entry(None, Some("1.0.0.0")), entry(Some(&h), None), entry(Some(&h), Some("2.0.0.0"))];
+        let entries = vec![
+            entry(None, None),
+            entry(None, Some("1.0.0.0")),
+            entry(Some(&h), None),
+            entry(Some(&h), Some("2.0.0.0")),
+        ];
         // By hash, over the version and the catch-all.
-        assert_eq!(choose(&entries, Some("1.0.0.0"), || Some(h.clone())), Some(2));
+        assert_eq!(
+            choose(&entries, Some("1.0.0.0"), || Some(h.clone())),
+            Some(2)
+        );
         // An entry needs all it names: hash right, version wrong.
-        assert_eq!(choose(&entries[3..], Some("1.0.0.0"), || Some(h.clone())), None);
-        assert_eq!(choose(&entries[3..], Some("2.0.0.0"), || Some(h.clone())), Some(0));
+        assert_eq!(
+            choose(&entries[3..], Some("1.0.0.0"), || Some(h.clone())),
+            None
+        );
+        assert_eq!(
+            choose(&entries[3..], Some("2.0.0.0"), || Some(h.clone())),
+            Some(0)
+        );
         // Another build: by version, else the catch-all.
-        assert_eq!(choose(&entries, Some("1.0.0.0"), || Some("cd".repeat(32))), Some(1));
+        assert_eq!(
+            choose(&entries, Some("1.0.0.0"), || Some("cd".repeat(32))),
+            Some(1)
+        );
         assert_eq!(choose(&entries, Some("9.9.9.9"), || None), Some(0));
         assert_eq!(choose(&entries, None, || None), Some(0));
         // No catch-all: nothing for an unknown build.
         assert_eq!(choose(&entries[1..], Some("9.9.9.9"), || None), None);
         // The hash is worked out only when an entry names one.
-        assert_eq!(choose(&entries[..2], Some("1.0.0.0"), || panic!("hashed")), Some(1));
+        assert_eq!(
+            choose(&entries[..2], Some("1.0.0.0"), || panic!("hashed")),
+            Some(1)
+        );
     }
 
     #[test]
     fn a_files_sha256_is_its_contents() {
-        let path = std::env::temp_dir().join(format!("peerparty-hooks-test-{}", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("peerparty-hooks-test-{}", std::process::id()));
         std::fs::write(&path, b"abc").unwrap();
-        assert_eq!(sha256_of(&path).as_deref(), Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
+        assert_eq!(
+            sha256_of(&path).as_deref(),
+            Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        );
         std::fs::remove_file(&path).unwrap();
         assert_eq!(sha256_of(&path), None);
     }
@@ -317,11 +389,21 @@ mod tests {
     /// docs/examples/patterns/ reads as the docs say, with nothing left out.
     #[test]
     fn the_example_file_reads() {
-        let (hooks, problems) = parse(include_str!("../../../docs/examples/patterns/MyGame-Win64-Shipping.exe.json"));
+        let (hooks, problems) = parse(include_str!(
+            "../../../docs/examples/patterns/MyGame-Win64-Shipping.exe.json"
+        ));
         assert!(problems.is_empty(), "{problems:?}");
         assert_eq!(hooks.len(), 3);
-        assert!(hooks.iter().all(|m| !m.patterns(Function::CurlEasySetopt).is_empty() && !m.patterns(Function::CurlEasyCleanup).is_empty()));
-        assert_eq!(hooks.iter().map(ModuleHooks::rank).collect::<Vec<_>>(), [2, 1, 0]);
+        assert!(
+            hooks
+                .iter()
+                .all(|m| !m.patterns(Function::CurlEasySetopt).is_empty()
+                    && !m.patterns(Function::CurlEasyCleanup).is_empty())
+        );
+        assert_eq!(
+            hooks.iter().map(ModuleHooks::rank).collect::<Vec<_>>(),
+            [2, 1, 0]
+        );
     }
 
     #[test]
@@ -329,7 +411,10 @@ mod tests {
         assert_eq!(parse("{").0, Vec::new());
         assert_eq!(parse("[]").0, Vec::new());
         assert_eq!(parse("{\"versions\": 3}").0, Vec::new());
-        assert_eq!(parse("{\"Modules\": {}}").1, vec!["no \"versions\" list".to_string()]);
+        assert_eq!(
+            parse("{\"Modules\": {}}").1,
+            vec!["no \"versions\" list".to_string()]
+        );
     }
 
     /// A loaded module's file in a folder of hooks files: its entry by its version, then by
@@ -339,25 +424,53 @@ mod tests {
         use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
         let wide: Vec<u16> = "kernel32.dll".encode_utf16().chain(Some(0)).collect();
         let base = unsafe { GetModuleHandleW(wide.as_ptr()) } as usize;
-        let path = Path::new(&std::env::var("SystemRoot").unwrap()).join("System32").join("kernel32.dll");
+        let path = Path::new(&std::env::var("SystemRoot").unwrap())
+            .join("System32")
+            .join("kernel32.dll");
         let path = path.to_str().unwrap();
         let version = unsafe { crate::sys::pe::file_version(base as *const u8) }.unwrap();
         let hash = sha256_of(Path::new(path)).unwrap();
         let dir = std::env::temp_dir().join(format!("peerparty-hooks-dir-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         // The file's name in any case, as Windows finds it.
-        let write = |entries: &[String]| std::fs::write(dir.join("KERNEL32.DLL.json"), format!("{{\"versions\": [{}]}}", entries.join(","))).unwrap();
-        let e = |cond: String, byte: &str| format!(r#"{{ {cond} "curl_easy_setopt_patterns": [ "{byte} 01 02 03 04 05" ] }}"#);
-        let first = |m: Option<ModuleHooks>| m.map(|m| m.patterns(Function::CurlEasySetopt)[0].clone());
+        let write = |entries: &[String]| {
+            std::fs::write(
+                dir.join("KERNEL32.DLL.json"),
+                format!("{{\"versions\": [{}]}}", entries.join(",")),
+            )
+            .unwrap()
+        };
+        let e = |cond: String, byte: &str| {
+            format!(r#"{{ {cond} "curl_easy_setopt_patterns": [ "{byte} 01 02 03 04 05" ] }}"#)
+        };
+        let first =
+            |m: Option<ModuleHooks>| m.map(|m| m.patterns(Function::CurlEasySetopt)[0].clone());
         let p = |byte: &str| Some(Pattern::parse(&format!("{byte} 01 02 03 04 05")).unwrap());
         let by_version = |v: &str| format!(r#""file_version": "{v}","#);
-        write(&[e(by_version("0.0.0.1"), "AA"), e(by_version(&version), "BB"), e(String::new(), "CC")]);
-        assert_eq!(first(for_module_in(&dir, "kernel32.dll", base, path)), p("BB"));
-        write(&[e(by_version(&version), "BB"), e(format!(r#""sha256": "{}","#, hash.to_uppercase()), "DD")]);
-        assert_eq!(first(for_module_in(&dir, "kernel32.dll", base, path)), p("DD"));
+        write(&[
+            e(by_version("0.0.0.1"), "AA"),
+            e(by_version(&version), "BB"),
+            e(String::new(), "CC"),
+        ]);
+        assert_eq!(
+            first(for_module_in(&dir, "kernel32.dll", base, path)),
+            p("BB")
+        );
+        write(&[
+            e(by_version(&version), "BB"),
+            e(format!(r#""sha256": "{}","#, hash.to_uppercase()), "DD"),
+        ]);
+        assert_eq!(
+            first(for_module_in(&dir, "kernel32.dll", base, path)),
+            p("DD")
+        );
         write(&[e(by_version("0.0.0.1"), "AA")]);
         assert_eq!(for_module_in(&dir, "kernel32.dll", base, path), None);
-        assert_eq!(for_module_in(&dir, "user32.dll", base, path), None, "no file");
+        assert_eq!(
+            for_module_in(&dir, "user32.dll", base, path),
+            None,
+            "no file"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

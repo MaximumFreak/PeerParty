@@ -8,9 +8,9 @@ use std::time::{Duration, Instant};
 
 use peerparty_protocol::input_shm::{MOUSE_LEFT, MOUSE_MIDDLE, MOUSE_RIGHT, MOUSE_X1, MOUSE_X2};
 
-use peerparty_launcher_rt::display::MonitorBounds;
 use crate::linux_present;
 use peerparty_launcher_gfx::vkblit::{Blitter, vkfn};
+use peerparty_launcher_rt::display::MonitorBounds;
 
 use super::ffi::{
     Atom, BUTTON_PRESS, BUTTON_PRESS_MASK, BUTTON_RELEASE, BUTTON_RELEASE_MASK, CLIENT_MESSAGE,
@@ -28,9 +28,9 @@ use super::focus::{
     should_ignore_focus_in, should_ignore_focus_out_mode,
 };
 use super::gamescope::{
-    GAMESCOPE_NON_STEAM_GAME_ID, GamescopeAtoms, demote_gamescope_child_window,
-    parse_launcher_pid, raise_compositor_window, resolve_gamescope_steam_game_id,
-    set_gamescope_pid_window_focus, should_reclaim_stacking, sweep_gamescope_windows,
+    GAMESCOPE_NON_STEAM_GAME_ID, GamescopeAtoms, demote_gamescope_child_window, parse_launcher_pid,
+    raise_compositor_window, resolve_gamescope_steam_game_id, set_gamescope_pid_window_focus,
+    should_reclaim_stacking, sweep_gamescope_windows,
 };
 use super::input::{ForwardedInput, keysym_to_vk, push_forwarded};
 use super::swapchain::{SwapFns, drop_swap, make_swap};
@@ -58,7 +58,11 @@ struct X11Win {
 }
 
 impl X11Win {
-    fn create(x: &'static X, target_bounds: MonitorBounds, title: &CStr) -> Option<(Self, u32, u32)> {
+    fn create(
+        x: &'static X,
+        target_bounds: MonitorBounds,
+        title: &CStr,
+    ) -> Option<(Self, u32, u32)> {
         ensure_nonfatal_x11_errors(x);
         let dpy = unsafe { (x.open)(std::ptr::null()) };
         if dpy.is_null() {
@@ -68,10 +72,28 @@ impl X11Win {
         let root_win = unsafe { (x.root)(dpy, screen) };
         let dpy_w = unsafe { (x.width)(dpy, screen).max(1) as u32 };
         let dpy_h = unsafe { (x.height)(dpy, screen).max(1) as u32 };
-        let w = if target_bounds.width > 0 { target_bounds.width } else { dpy_w };
-        let h = if target_bounds.height > 0 { target_bounds.height } else { dpy_h };
+        let w = if target_bounds.width > 0 {
+            target_bounds.width
+        } else {
+            dpy_w
+        };
+        let h = if target_bounds.height > 0 {
+            target_bounds.height
+        } else {
+            dpy_h
+        };
         let win = unsafe {
-            (x.create)(dpy, root_win, target_bounds.x, target_bounds.y, w, h, 0, 0, (x.black)(dpy, screen))
+            (x.create)(
+                dpy,
+                root_win,
+                target_bounds.x,
+                target_bounds.y,
+                w,
+                h,
+                0,
+                0,
+                (x.black)(dpy, screen),
+            )
         };
         let atom = |n: &CStr| unsafe { (x.intern)(dpy, n.as_ptr(), 0) };
         let mut delete = atom(c"WM_DELETE_WINDOW");
@@ -91,7 +113,16 @@ impl X11Win {
             // borderless on their exact target monitor even before EWMH fullscreen applies.
             let motif_hints: [c_ulong; 5] = [2, 0, 0, 0, 0]; // flags = MWM_HINTS_DECORATIONS (2), decorations = 0
             let motif_atom = atom(c"_MOTIF_WM_HINTS");
-            (x.change_property)(dpy, win, motif_atom, motif_atom, 32, 0, motif_hints.as_ptr().cast(), 5);
+            (x.change_property)(
+                dpy,
+                win,
+                motif_atom,
+                motif_atom,
+                32,
+                0,
+                motif_hints.as_ptr().cast(),
+                5,
+            );
             // Publish explicit ICCCM WM_NORMAL_HINTS (USPosition | USSize | PPosition | PSize)
             // before mapping so KWin/Mutter fullscreen this window on its exact target monitor
             // rather than clamping or stacking multi-monitor outputs onto Monitor 0.
@@ -101,32 +132,80 @@ impl X11Win {
             size_hints[2] = target_bounds.y as c_long;
             size_hints[3] = w as c_long;
             size_hints[4] = h as c_long;
-            (x.change_property)(dpy, win, XA_WM_NORMAL_HINTS, XA_WM_SIZE_HINTS, 32, 0, size_hints.as_ptr().cast(), 18);
+            (x.change_property)(
+                dpy,
+                win,
+                XA_WM_NORMAL_HINTS,
+                XA_WM_SIZE_HINTS,
+                32,
+                0,
+                size_hints.as_ptr().cast(),
+                18,
+            );
             // Set _NET_WM_STATE_FULLSCREEN on every monitor output so desktop panels/taskbars
             // (e.g. KDE Plasma in SteamOS Desktop Mode) never cover multi-monitor game panes.
             let xinerama_idx = xinerama_monitor_index(x, dpy, target_bounds);
             if let Some(idx) = xinerama_idx {
                 let fs_mons: [c_ulong; 4] = [idx as c_ulong; 4];
-                (x.change_property)(dpy, win, fs_mons_atom, XA_CARDINAL, 32, 0, fs_mons.as_ptr().cast(), 4);
+                (x.change_property)(
+                    dpy,
+                    win,
+                    fs_mons_atom,
+                    XA_CARDINAL,
+                    32,
+                    0,
+                    fs_mons.as_ptr().cast(),
+                    4,
+                );
             }
             if in_gs && above_atom != 0 {
                 let states: [Atom; 2] = [fullscreen, above_atom];
-                (x.change_property)(dpy, win, net_wm_state, XA_ATOM, 32, 0, states.as_ptr().cast(), 2);
+                (x.change_property)(
+                    dpy,
+                    win,
+                    net_wm_state,
+                    XA_ATOM,
+                    32,
+                    0,
+                    states.as_ptr().cast(),
+                    2,
+                );
             } else {
-                (x.change_property)(dpy, win, net_wm_state, XA_ATOM, 32, 0, (&fullscreen as *const Atom).cast(), 1);
+                (x.change_property)(
+                    dpy,
+                    win,
+                    net_wm_state,
+                    XA_ATOM,
+                    32,
+                    0,
+                    (&fullscreen as *const Atom).cast(),
+                    1,
+                );
             }
             let self_pid = self_pid_u32 as c_ulong;
-            (x.change_property)(dpy, win, net_wm_pid, XA_CARDINAL, 32, 0, (&self_pid as *const c_ulong).cast(), 1);
+            (x.change_property)(
+                dpy,
+                win,
+                net_wm_pid,
+                XA_CARDINAL,
+                32,
+                0,
+                (&self_pid as *const c_ulong).cast(),
+                1,
+            );
             let focused_app = if in_gs {
-                read_cardinal_property(x, dpy, root_win, atom(c"GAMESCOPE_FOCUSED_APP"))
-                    .or_else(|| read_cardinal_property(x, dpy, root_win, atom(c"GAMESCOPE_FOCUSED_APP_GFX")))
+                read_cardinal_property(x, dpy, root_win, atom(c"GAMESCOPE_FOCUSED_APP")).or_else(
+                    || read_cardinal_property(x, dpy, root_win, atom(c"GAMESCOPE_FOCUSED_APP_GFX")),
+                )
             } else {
                 None
             };
             if in_gs {
                 let drm_n = peerparty_launcher_rt::linux_display::connected_drm_count();
                 if drm_n >= 2 {
-                    eprintln!("peerparty: session: Gamescope exposes 1 virtual output ({drm_n} physical displays detected); switch to SteamOS Desktop Mode for multi-monitor split screen");
+                    eprintln!(
+                        "peerparty: session: Gamescope exposes 1 virtual output ({drm_n} physical displays detected); switch to SteamOS Desktop Mode for multi-monitor split screen"
+                    );
                 }
             }
             // Stamp STEAM_GAME with Gamescope's live focused app ID (or decoded SteamAppId /
@@ -140,7 +219,16 @@ impl X11Win {
             );
             if let Some(app) = steam_game_app {
                 let app_ul = app as c_ulong;
-                (x.change_property)(dpy, win, atom(c"STEAM_GAME"), XA_CARDINAL, 32, 0, (&app_ul as *const c_ulong).cast(), 1);
+                (x.change_property)(
+                    dpy,
+                    win,
+                    atom(c"STEAM_GAME"),
+                    XA_CARDINAL,
+                    32,
+                    0,
+                    (&app_ul as *const c_ulong).cast(),
+                    1,
+                );
             }
             (x.select_input)(
                 dpy,
@@ -170,7 +258,16 @@ impl X11Win {
                 eprintln!("peerparty: session: {msg}");
                 peerparty_launcher_rt::logging::shell_note(&msg);
                 if let Some(gs) = gs_atoms.as_ref() {
-                    sweep_gamescope_windows(x, dpy, root_win, win, gs, self_pid_u32, false, Some("compositor_mapped"));
+                    sweep_gamescope_windows(
+                        x,
+                        dpy,
+                        root_win,
+                        win,
+                        gs,
+                        self_pid_u32,
+                        false,
+                        Some("compositor_mapped"),
+                    );
                 }
             }
             if let Some(idx) = xinerama_idx {
@@ -178,11 +275,21 @@ impl X11Win {
                 // Send post-map EWMH ClientMessages so WMs like Mutter and KWin Wayland/XWayland
                 // bind fullscreen to the exact Xinerama monitor even if pre-map USPosition was ignored.
                 send_ewmh_client_message(x, dpy, root_win, win, fs_mons_atom, [i, i, i, i, 1]);
-                send_ewmh_client_message(x, dpy, root_win, win, net_wm_state, [1, fullscreen as c_long, 0, 1, 0]);
+                send_ewmh_client_message(
+                    x,
+                    dpy,
+                    root_win,
+                    win,
+                    net_wm_state,
+                    [1, fullscreen as c_long, 0, 1, 0],
+                );
             }
             (x.flush)(dpy);
         }
-        let x11_fd = x.connection_number.map(|cf| unsafe { cf(dpy) }).unwrap_or(-1);
+        let x11_fd = x
+            .connection_number
+            .map(|cf| unsafe { cf(dpy) })
+            .unwrap_or(-1);
         Some((
             Self {
                 x,
@@ -243,24 +350,63 @@ impl X11Win {
             unsafe {
                 // Temporarily remove EWMH fullscreen so KWin/Mutter honor XMoveResizeWindow
                 // when Monitor 0 changes geometry (e.g. Steam Deck dock/undock).
-                send_ewmh_client_message(self.x, self.dpy, self.root_win, self.win, self.net_wm_state, [0, self.fullscreen as c_long, 0, 1, 0]);
+                send_ewmh_client_message(
+                    self.x,
+                    self.dpy,
+                    self.root_win,
+                    self.win,
+                    self.net_wm_state,
+                    [0, self.fullscreen as c_long, 0, 1, 0],
+                );
                 let mut size_hints: [c_long; 18] = [0; 18];
                 size_hints[0] = 0x0F; // USPosition | USSize | PPosition | PSize
                 size_hints[1] = nb.x as c_long;
                 size_hints[2] = nb.y as c_long;
                 size_hints[3] = nw as c_long;
                 size_hints[4] = nh as c_long;
-                (self.x.change_property)(self.dpy, self.win, XA_WM_NORMAL_HINTS, XA_WM_SIZE_HINTS, 32, 0, size_hints.as_ptr().cast(), 18);
+                (self.x.change_property)(
+                    self.dpy,
+                    self.win,
+                    XA_WM_NORMAL_HINTS,
+                    XA_WM_SIZE_HINTS,
+                    32,
+                    0,
+                    size_hints.as_ptr().cast(),
+                    18,
+                );
                 (self.x.move_resize)(self.dpy, self.win, nb.x, nb.y, nw, nh);
                 if let Some(idx) = xinerama_monitor_index(self.x, self.dpy, nb) {
                     let fs_mons: [c_ulong; 4] = [idx as c_ulong; 4];
-                    (self.x.change_property)(self.dpy, self.win, self.fs_mons_atom, XA_CARDINAL, 32, 0, fs_mons.as_ptr().cast(), 4);
+                    (self.x.change_property)(
+                        self.dpy,
+                        self.win,
+                        self.fs_mons_atom,
+                        XA_CARDINAL,
+                        32,
+                        0,
+                        fs_mons.as_ptr().cast(),
+                        4,
+                    );
                     let i = idx as c_long;
-                    send_ewmh_client_message(self.x, self.dpy, self.root_win, self.win, self.fs_mons_atom, [i, i, i, i, 1]);
+                    send_ewmh_client_message(
+                        self.x,
+                        self.dpy,
+                        self.root_win,
+                        self.win,
+                        self.fs_mons_atom,
+                        [i, i, i, i, 1],
+                    );
                 } else if let Some(delete_prop) = self.x.delete_property {
                     delete_prop(self.dpy, self.win, self.fs_mons_atom);
                 }
-                send_ewmh_client_message(self.x, self.dpy, self.root_win, self.win, self.net_wm_state, [1, self.fullscreen as c_long, 0, 1, 0]);
+                send_ewmh_client_message(
+                    self.x,
+                    self.dpy,
+                    self.root_win,
+                    self.win,
+                    self.net_wm_state,
+                    [1, self.fullscreen as c_long, 0, 1, 0],
+                );
                 (self.x.flush)(self.dpy);
             }
         }
@@ -311,7 +457,11 @@ impl X11Win {
         unsafe {
             if self.in_gs
                 && let Some(gs) = self.gs_atoms.as_ref()
-                && let Some(launcher_pid) = parse_launcher_pid(std::env::var(peerparty_protocol::env::LAUNCHER_PID).ok().as_deref())
+                && let Some(launcher_pid) = parse_launcher_pid(
+                    std::env::var(peerparty_protocol::env::LAUNCHER_PID)
+                        .ok()
+                        .as_deref(),
+                )
             {
                 // Hand STEAM_GAME and focus directly back to the parent PeerParty launcher window
                 // before destroying the compositor so Gamescope never sees a zero-appID gap.
@@ -351,7 +501,12 @@ fn init_vulkan(xwin: &X11Win) -> Option<(Blitter, u64, SwapFns)> {
         &[c"VK_KHR_surface", c"VK_KHR_xlib_surface"],
         &[c"VK_KHR_swapchain"],
         |vk, instance| {
-            let Some(create) = vkfn!(vk.instance_fn(instance, c"vkCreateXlibSurfaceKHR"), CreateXlib) else { return 0 };
+            let Some(create) = vkfn!(
+                vk.instance_fn(instance, c"vkCreateXlibSurfaceKHR"),
+                CreateXlib
+            ) else {
+                return 0;
+            };
             // VkXlibSurfaceCreateInfoKHR: sType, pNext, flags, dpy, window.
             let info: [usize; 5] = [1000004000, 0, 0, xwin.dpy as usize, xwin.win as usize];
             let mut s = 0u64;
@@ -359,7 +514,12 @@ fn init_vulkan(xwin: &X11Win) -> Option<(Blitter, u64, SwapFns)> {
             s
         },
         |vk, instance, phys, family, surface| {
-            let Some(support) = vkfn!(vk.instance_fn(instance, c"vkGetPhysicalDeviceSurfaceSupportKHR"), Support) else { return false };
+            let Some(support) = vkfn!(
+                vk.instance_fn(instance, c"vkGetPhysicalDeviceSurfaceSupportKHR"),
+                Support
+            ) else {
+                return false;
+            };
             let mut yes = 0u32;
             surface != 0 && unsafe { support(phys, family, surface, &mut yes) } == 0 && yes != 0
         },
@@ -369,7 +529,11 @@ fn init_vulkan(xwin: &X11Win) -> Option<(Blitter, u64, SwapFns)> {
 }
 
 fn poll_wait(x11_fd: c_int, shared: &Shared, timeout_ms: c_int) {
-    let mut pfds = [libc::pollfd { fd: -1, events: libc::POLLIN, revents: 0 }; 2];
+    let mut pfds = [libc::pollfd {
+        fd: -1,
+        events: libc::POLLIN,
+        revents: 0,
+    }; 2];
     let mut nfds = 0usize;
     if x11_fd >= 0 {
         pfds[nfds].fd = x11_fd;
@@ -392,7 +556,13 @@ struct InputTrack {
     last_raise: Option<Instant>,
 }
 
-fn handle_button_event(shared: &Shared, monitor: usize, ev: &XButtonEvent, down: bool, track: &mut InputTrack) {
+fn handle_button_event(
+    shared: &Shared,
+    monitor: usize,
+    ev: &XButtonEvent,
+    down: bool,
+    track: &mut InputTrack,
+) {
     let (cx, cy) = (ev.x, ev.y);
     if down {
         track.last_mouse_at = Instant::now();
@@ -412,43 +582,83 @@ fn handle_button_event(shared: &Shared, monitor: usize, ev: &XButtonEvent, down:
             if captured_here {
                 crate::unix::input::push_button(true, down);
             } else {
-                push_forwarded(ForwardedInput::MouseButton { monitor, cx, cy, bit: MOUSE_LEFT, down });
+                push_forwarded(ForwardedInput::MouseButton {
+                    monitor,
+                    cx,
+                    cy,
+                    bit: MOUSE_LEFT,
+                    down,
+                });
             }
         }
         2 => {
             if !captured_here {
-                push_forwarded(ForwardedInput::MouseButton { monitor, cx, cy, bit: MOUSE_MIDDLE, down });
+                push_forwarded(ForwardedInput::MouseButton {
+                    monitor,
+                    cx,
+                    cy,
+                    bit: MOUSE_MIDDLE,
+                    down,
+                });
             }
         }
         3 => {
             if captured_here {
                 crate::unix::input::push_button(false, down);
             } else {
-                push_forwarded(ForwardedInput::MouseButton { monitor, cx, cy, bit: MOUSE_RIGHT, down });
+                push_forwarded(ForwardedInput::MouseButton {
+                    monitor,
+                    cx,
+                    cy,
+                    bit: MOUSE_RIGHT,
+                    down,
+                });
             }
         }
         4 if down => {
             if captured_here {
                 crate::unix::input::push_wheel(1.0);
             } else {
-                push_forwarded(ForwardedInput::MouseWheel { monitor, cx, cy, delta: 120 });
+                push_forwarded(ForwardedInput::MouseWheel {
+                    monitor,
+                    cx,
+                    cy,
+                    delta: 120,
+                });
             }
         }
         5 if down => {
             if captured_here {
                 crate::unix::input::push_wheel(-1.0);
             } else {
-                push_forwarded(ForwardedInput::MouseWheel { monitor, cx, cy, delta: -120 });
+                push_forwarded(ForwardedInput::MouseWheel {
+                    monitor,
+                    cx,
+                    cy,
+                    delta: -120,
+                });
             }
         }
         8 => {
             if !captured_here {
-                push_forwarded(ForwardedInput::MouseButton { monitor, cx, cy, bit: MOUSE_X1, down });
+                push_forwarded(ForwardedInput::MouseButton {
+                    monitor,
+                    cx,
+                    cy,
+                    bit: MOUSE_X1,
+                    down,
+                });
             }
         }
         9 => {
             if !captured_here {
-                push_forwarded(ForwardedInput::MouseButton { monitor, cx, cy, bit: MOUSE_X2, down });
+                push_forwarded(ForwardedInput::MouseButton {
+                    monitor,
+                    cx,
+                    cy,
+                    bit: MOUSE_X2,
+                    down,
+                });
             }
         }
         _ => {}
@@ -468,11 +678,22 @@ fn handle_motion_event(shared: &Shared, monitor: usize, ev: &XMotionEvent, track
     if captured_here {
         crate::unix::input::push_pos(abs_x, abs_y);
     } else {
-        push_forwarded(ForwardedInput::MouseMove { monitor, cx: ev.x, cy: ev.y, dx, dy });
+        push_forwarded(ForwardedInput::MouseMove {
+            monitor,
+            cx: ev.x,
+            cy: ev.y,
+            dx,
+            dy,
+        });
     }
 }
 
-fn handle_focus_out(xwin: &X11Win, ev: &XFocusChangeEvent, overlay_open: bool, track: &mut InputTrack) {
+fn handle_focus_out(
+    xwin: &X11Win,
+    ev: &XFocusChangeEvent,
+    overlay_open: bool,
+    track: &mut InputTrack,
+) {
     if should_ignore_focus_out_mode(ev.mode) {
         return;
     }
@@ -490,7 +711,9 @@ fn handle_focus_out(xwin: &X11Win, ev: &XFocusChangeEvent, overlay_open: bool, t
     } else if focus_win > 1
         && !is_peer_xid(focus_win)
         && should_reclaim_stacking(xwin.in_gs, overlay_open, true)
-        && track.last_raise.is_none_or(|t| t.elapsed() >= Duration::from_millis(100))
+        && track
+            .last_raise
+            .is_none_or(|t| t.elapsed() >= Duration::from_millis(100))
     {
         // A child Proton/Wine game window stole focus/stacking (including containers
         // with namespace-local `_NET_WM_PID` under Gamescope): raise PeerParty's
@@ -536,7 +759,17 @@ fn pump_events(
                 if let Some(gs) = xwin.gs_atoms.as_ref() {
                     let ev = unsafe { &*(event.as_ptr().cast::<XMapEvent>()) };
                     if ev.window != xwin.win
-                        && unsafe { demote_gamescope_child_window(xwin.x, xwin.dpy, ev.window, xwin.win, gs, xwin.self_pid_u32, true) }
+                        && unsafe {
+                            demote_gamescope_child_window(
+                                xwin.x,
+                                xwin.dpy,
+                                ev.window,
+                                xwin.win,
+                                gs,
+                                xwin.self_pid_u32,
+                                true,
+                            )
+                        }
                     {
                         unsafe {
                             raise_compositor_window(
@@ -568,7 +801,11 @@ fn pump_events(
                         let down = kind == KEY_PRESS;
                         let captured_here = crate::unix::input::push_key_on(monitor, vk, down);
                         if !captured_here && vk <= 0xFF {
-                            push_forwarded(ForwardedInput::Key { monitor, vk: vk as u8, down });
+                            push_forwarded(ForwardedInput::Key {
+                                monitor,
+                                vk: vk as u8,
+                                down,
+                            });
                         }
                     }
                 }
@@ -597,8 +834,14 @@ fn pump_events(
             VISIBILITY_NOTIFY => {
                 let ev = unsafe { &*(event.as_ptr().cast::<XVisibilityEvent>()) };
                 if ev.state != VISIBILITY_UNOBSCURED
-                    && should_reclaim_stacking(xwin.in_gs, overlay_open, PEER_FOCUSED.load(Ordering::Acquire))
-                    && track.last_raise.is_none_or(|t| t.elapsed() >= Duration::from_millis(100))
+                    && should_reclaim_stacking(
+                        xwin.in_gs,
+                        overlay_open,
+                        PEER_FOCUSED.load(Ordering::Acquire),
+                    )
+                    && track
+                        .last_raise
+                        .is_none_or(|t| t.elapsed() >= Duration::from_millis(100))
                 {
                     xwin.reclaim_stacking(false, None, xwin.in_gs || overlay_open);
                     track.last_raise = Some(Instant::now());
@@ -607,13 +850,22 @@ fn pump_events(
             _ => {}
         }
     }
-    if need_translate
-        && let Some(translate) = xwin.x.translate_coordinates
-    {
+    if need_translate && let Some(translate) = xwin.x.translate_coordinates {
         let mut rx: c_int = 0;
         let mut ry: c_int = 0;
         let mut child: Window = 0;
-        let ok = unsafe { translate(xwin.dpy, xwin.win, xwin.root_win, 0, 0, &mut rx, &mut ry, &mut child) };
+        let ok = unsafe {
+            translate(
+                xwin.dpy,
+                xwin.win,
+                xwin.root_win,
+                0,
+                0,
+                &mut rx,
+                &mut ry,
+                &mut child,
+            )
+        };
         if ok != 0 {
             configure_pos = Some((rx, ry));
         }
@@ -626,7 +878,13 @@ fn pump_events(
 
 /// The window's thread: creates the X11 window at `target_bounds`, sets up Vulkan
 /// presentation, pumps X11 input/configure/close events, and blits panes + overlay.
-pub(super) fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CStr, ready: &mpsc::Sender<bool>) {
+pub(super) fn run(
+    shared: &Shared,
+    monitor: usize,
+    target_bounds: MonitorBounds,
+    title: &CStr,
+    ready: &mpsc::Sender<bool>,
+) {
     let Some(x) = X::get() else {
         let _ = ready.send(false);
         return;
@@ -652,7 +910,10 @@ pub(super) fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds,
     let mut cur_sync = shared.sync_interval.load(Ordering::Acquire);
     let mut cur_upscale = shared.upscale.load(Ordering::Acquire);
     let mut swap = make_swap(&mut b, &f, surface, (w, h), cur_sync, None);
-    shared.supports_gpu_egui.store(b.has_gpu_egui() && swap.as_ref().is_some_and(|s| s.can_render_target), Ordering::Release);
+    shared.supports_gpu_egui.store(
+        b.has_gpu_egui() && swap.as_ref().is_some_and(|s| s.can_render_target),
+        Ordering::Release,
+    );
     let _ = ready.send(swap.is_some());
     if swap.is_none() {
         unsafe { (f.destroy_surface)(b.instance, surface, 0) };
@@ -670,14 +931,25 @@ pub(super) fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds,
     let mut pl = linux_present::PresentLoop::new();
     let mut blank_cursor: Cursor = 0;
     let mut cur_cursor_hidden = false;
-    let mut track = InputTrack { last_mouse_at: Instant::now(), last_ptr: None, last_raise: None };
+    let mut track = InputTrack {
+        last_mouse_at: Instant::now(),
+        last_ptr: None,
+        last_raise: None,
+    };
     let mut event = [0 as c_long; 24];
 
     while !shared.quit.load(Ordering::Acquire) {
         if let Some(w) = &shared.wake {
             w.drain();
         }
-        let resize = pump_events(&xwin, shared, monitor, pl.overlay_open(), &mut event, &mut track);
+        let resize = pump_events(
+            &xwin,
+            shared,
+            monitor,
+            pl.overlay_open(),
+            &mut event,
+            &mut track,
+        );
         if let Some((wx, wy)) = lock(&shared.pending_warp).take() {
             track.last_ptr = Some((wx, wy));
             if let Some(warp) = xwin.x.warp_pointer {
@@ -696,7 +968,11 @@ pub(super) fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds,
             shared.idle_hide_cursor.load(Ordering::Acquire),
             track.last_mouse_at.elapsed(),
         );
-        xwin.update_cursor(&mut blank_cursor, &mut cur_cursor_hidden, want_cursor_hidden);
+        xwin.update_cursor(
+            &mut blank_cursor,
+            &mut cur_cursor_hidden,
+            want_cursor_hidden,
+        );
 
         let want_sync = shared.sync_interval.load(Ordering::Acquire);
         let sync_mode_changed = (want_sync == 0) != (cur_sync == 0);
@@ -706,7 +982,10 @@ pub(super) fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds,
         {
             b.wait();
             swap = make_swap(&mut b, &f, surface, size, cur_sync, swap.take());
-            shared.supports_gpu_egui.store(b.has_gpu_egui() && swap.as_ref().is_some_and(|s| s.can_render_target), Ordering::Release);
+            shared.supports_gpu_egui.store(
+                b.has_gpu_egui() && swap.as_ref().is_some_and(|s| s.can_render_target),
+                Ordering::Release,
+            );
             let new_size = swap.as_ref().map_or(size, |s| s.size);
             {
                 let mut bnd = lock(&shared.bounds);
@@ -726,7 +1005,10 @@ pub(super) fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds,
             );
             b.wait();
             swap = make_swap(&mut b, &f, surface, size, cur_sync, swap.take());
-            shared.supports_gpu_egui.store(b.has_gpu_egui() && swap.as_ref().is_some_and(|s| s.can_render_target), Ordering::Release);
+            shared.supports_gpu_egui.store(
+                b.has_gpu_egui() && swap.as_ref().is_some_and(|s| s.can_render_target),
+                Ordering::Release,
+            );
             pl.last_present = None;
             pl.dirty = true;
         }
@@ -743,7 +1025,13 @@ pub(super) fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds,
         let (poll, live_change) = pl.sync_wants_and_poll(shared, &mut b);
         if let Some((newly_live, _)) = live_change {
             let overlay_active = pl.overlay_open();
-            if newly_live && should_reclaim_stacking(xwin.in_gs, overlay_active, PEER_FOCUSED.load(Ordering::Acquire)) {
+            if newly_live
+                && should_reclaim_stacking(
+                    xwin.in_gs,
+                    overlay_active,
+                    PEER_FOCUSED.load(Ordering::Acquire),
+                )
+            {
                 xwin.reclaim_stacking(true, Some("pane_live"), xwin.in_gs || overlay_active);
                 track.last_raise = Some(Instant::now());
             }
@@ -764,9 +1052,20 @@ pub(super) fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds,
             },
             |b, swap| {
                 let bnd = *lock(&shared.bounds);
-                *swap = make_swap(b, &f, surface, (bnd.width, bnd.height), cur_sync, swap.take());
-                shared.supports_gpu_egui.store(b.has_gpu_egui() && swap.as_ref().is_some_and(|s| s.can_render_target), Ordering::Release);
-                swap.as_ref().is_some_and(|ns| sync_swap_extent(shared, ns.size))
+                *swap = make_swap(
+                    b,
+                    &f,
+                    surface,
+                    (bnd.width, bnd.height),
+                    cur_sync,
+                    swap.take(),
+                );
+                shared.supports_gpu_egui.store(
+                    b.has_gpu_egui() && swap.as_ref().is_some_and(|s| s.can_render_target),
+                    Ordering::Release,
+                );
+                swap.as_ref()
+                    .is_some_and(|ns| sync_swap_extent(shared, ns.size))
             },
         ) {
             break;

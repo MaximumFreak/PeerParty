@@ -6,11 +6,19 @@ fn main() {
     #[cfg(windows)]
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let n = |k: &str| std::env::var(k).unwrap();
-        let (major, minor, patch) = (n("CARGO_PKG_VERSION_MAJOR"), n("CARGO_PKG_VERSION_MINOR"), n("CARGO_PKG_VERSION_PATCH"));
+        let (major, minor, patch) = (
+            n("CARGO_PKG_VERSION_MAJOR"),
+            n("CARGO_PKG_VERSION_MINOR"),
+            n("CARGO_PKG_VERSION_PATCH"),
+        );
         let nums = format!("{major},{minor},{patch},0");
         let ver = format!("{major}.{minor}.{patch}.0");
         let arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
-        let orig = if arch == "x86" { "peerparty_hook32.dll" } else { "peerparty_hook.dll" };
+        let orig = if arch == "x86" {
+            "peerparty_hook32.dll"
+        } else {
+            "peerparty_hook.dll"
+        };
         let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
         let rc = format!(
             r#"1 VERSIONINFO

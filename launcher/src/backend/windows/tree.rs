@@ -9,23 +9,33 @@
 //! the game is over when none is. Programs from elsewhere (a store's client the game
 //! woke up) and crash reporters aren't waited for.
 
+use peerparty_core::sync::Mutex;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use peerparty_core::sync::Mutex;
 use std::time::Duration;
 
-use windows_sys::Win32::Foundation::{CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE, WAIT_FAILED, WAIT_OBJECT_0};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE, WAIT_FAILED, WAIT_OBJECT_0,
+};
 use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_BREAKAWAY_OK, JobObjectBasicProcessIdList,
-    JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicProcessIdList,
+    JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
+    TerminateJobObject,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, GetCurrentProcess, GetExitCodeProcess, INFINITE, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, SetEvent, TerminateProcess, WaitForMultipleObjects, WaitForSingleObject,
+    CreateEventW, GetCurrentProcess, GetExitCodeProcess, INFINITE, OpenProcess, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, SetEvent,
+    TerminateProcess, WaitForMultipleObjects, WaitForSingleObject,
 };
 
 /// Programs that outlive a crash on purpose: not the game.
-const NOT_WAITED: [&str; 4] = ["crashreportclient", "unitycrashhandler", "crashpad_handler", "crashreporter"];
+const NOT_WAITED: [&str; 4] = [
+    "crashreportclient",
+    "unitycrashhandler",
+    "crashpad_handler",
+    "crashreporter",
+];
 
 /// How the game ended: the last of its programs to end.
 #[derive(Clone, Debug)]
@@ -57,8 +67,16 @@ impl Tree {
             }
             let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
             limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_BREAKAWAY_OK;
-            SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits as *const _ as *const _, std::mem::size_of_val(&limits) as u32);
-            Some(Tree { job, root: root.map(|r| lower(&r.to_string_lossy()) + "\\") })
+            SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                &limits as *const _ as *const _,
+                std::mem::size_of_val(&limits) as u32,
+            );
+            Some(Tree {
+                job,
+                root: root.map(|r| lower(&r.to_string_lossy()) + "\\"),
+            })
         }
     }
 
@@ -69,7 +87,12 @@ impl Tree {
 
     /// Waits on another thread for the game to end, starting with `first`. Returns an
     /// event set when it has, and where the result will be.
-    pub fn watch(self, first: HANDLE, pid: u32, exe: PathBuf) -> (HANDLE, Arc<Mutex<Option<Ended>>>) {
+    pub fn watch(
+        self,
+        first: HANDLE,
+        pid: u32,
+        exe: PathBuf,
+    ) -> (HANDLE, Arc<Mutex<Option<Ended>>>) {
         let done = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
         let result = Arc::new(Mutex::new(None));
         let (out, first, ev) = (result.clone(), first as usize, done as usize);
@@ -84,12 +107,24 @@ impl Tree {
     fn wait(self, first: HANDLE, pid: u32, exe: PathBuf) -> Ended {
         let mut ended = unsafe {
             WaitForSingleObject(first, INFINITE);
-            Ended { pid, code: exit_code(first), ran: super::launch::run_time(first), exe, starter: None }
+            Ended {
+                pid,
+                code: exit_code(first),
+                ran: super::launch::run_time(first),
+                exe,
+                starter: None,
+            }
         };
-        let Some(root) = self.root.clone() else { return ended };
+        let Some(root) = self.root.clone() else {
+            return ended;
+        };
         let mut first_done = false;
         loop {
-            let left: Vec<(u32, PathBuf, HANDLE)> = self.members().into_iter().filter_map(|p| self.waitable(p, &root)).collect();
+            let left: Vec<(u32, PathBuf, HANDLE)> = self
+                .members()
+                .into_iter()
+                .filter_map(|p| self.waitable(p, &root))
+                .collect();
             if left.is_empty() {
                 break;
             }
@@ -98,7 +133,10 @@ impl Tree {
                 eprintln!(
                     "peerparty: {} ended; the game goes on in {}",
                     ended.exe.display(),
-                    left.iter().map(|(p, e, _)| format!("{} (pid {p})", e.display())).collect::<Vec<_>>().join(", ")
+                    left.iter()
+                        .map(|(p, e, _)| format!("{} (pid {p})", e.display()))
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 );
                 ended.starter = Some((ended.pid, ended.exe.clone(), ended.code));
             }
@@ -106,7 +144,8 @@ impl Tree {
             // which one ended would never be seen. The rest are watched on later looks.
             let handles: Vec<HANDLE> = left.iter().take(64).map(|l| l.2).collect();
             // A program started meanwhile shows up on the next look.
-            let r = unsafe { WaitForMultipleObjects(handles.len() as u32, handles.as_ptr(), 0, 2000) };
+            let r =
+                unsafe { WaitForMultipleObjects(handles.len() as u32, handles.as_ptr(), 0, 2000) };
             if r != WAIT_FAILED && (r as usize) < WAIT_OBJECT_0 as usize + handles.len() {
                 let (p, e, h) = &left[(r - WAIT_OBJECT_0) as usize];
                 ended.pid = *p;
@@ -131,7 +170,10 @@ impl Tree {
     /// What closes the whole game later (the window's Close all), with handles of its own:
     /// `watch` takes the tree. `first` is the program PeerParty started.
     pub fn closer(&self, first: HANDLE) -> Closer {
-        Closer { job: duplicate(self.job), first: duplicate(first) }
+        Closer {
+            job: duplicate(self.job),
+            first: duplicate(first),
+        }
     }
 }
 
@@ -151,12 +193,17 @@ const CLOSE_WAIT: Duration = Duration::from_secs(6);
 impl Closer {
     /// For a game PeerParty couldn't put in a job: only the program it started.
     pub fn process(first: HANDLE) -> Closer {
-        Closer { job: std::ptr::null_mut(), first: duplicate(first) }
+        Closer {
+            job: std::ptr::null_mut(),
+            first: duplicate(first),
+        }
     }
 
     pub fn close(&self) {
         let asked = self.ask(0);
-        eprintln!("peerparty: closing the game (Close all in PeerParty's window): {asked} window(s) asked to close");
+        eprintln!(
+            "peerparty: closing the game (Close all in PeerParty's window): {asked} window(s) asked to close"
+        );
         let until = std::time::Instant::now() + CLOSE_WAIT;
         while std::time::Instant::now() < until {
             if !self.runs() {
@@ -164,7 +211,10 @@ impl Closer {
             }
             std::thread::sleep(Duration::from_millis(200));
         }
-        eprintln!("peerparty: the game still ran {}s after being asked to close: ended", CLOSE_WAIT.as_secs());
+        eprintln!(
+            "peerparty: the game still ran {}s after being asked to close: ended",
+            CLOSE_WAIT.as_secs()
+        );
         self.force();
     }
 
@@ -172,14 +222,24 @@ impl Closer {
     /// and `known` (a split-screen copy's window, hidden while another pane is zoomed),
     /// which would otherwise be ended without the chance to save. How many were asked.
     pub fn ask(&self, known: u64) -> usize {
-        let pids: Vec<u32> = if self.job.is_null() { Vec::new() } else { members(self.job) };
+        let pids: Vec<u32> = if self.job.is_null() {
+            Vec::new()
+        } else {
+            members(self.job)
+        };
         ask_windows_to_close(&pids, self.first, known)
     }
 
     /// Whether any program of the game still runs.
     pub fn runs(&self) -> bool {
-        let left = if self.job.is_null() { 0 } else { members(self.job).len() };
-        left > 0 || (!self.first.is_null() && unsafe { WaitForSingleObject(self.first, 0) } != WAIT_OBJECT_0)
+        let left = if self.job.is_null() {
+            0
+        } else {
+            members(self.job).len()
+        };
+        left > 0
+            || (!self.first.is_null()
+                && unsafe { WaitForSingleObject(self.first, 0) } != WAIT_OBJECT_0)
     }
 
     /// Ends every program of the game now, with exit code 1 (ended, not finished).
@@ -233,7 +293,9 @@ fn duplicate(h: HANDLE) -> HANDLE {
 /// returns how many.
 fn ask_windows_to_close(pids: &[u32], first: HANDLE, known: u64) -> usize {
     use windows_sys::Win32::Foundation::{HWND, LPARAM, WPARAM};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE,
+    };
     let mut want: Vec<u32> = pids.to_vec();
     if !first.is_null() {
         let pid = unsafe { windows_sys::Win32::System::Threading::GetProcessId(first) };
@@ -252,13 +314,18 @@ fn ask_windows_to_close(pids: &[u32], first: HANDLE, known: u64) -> usize {
             let mut pid = 0u32;
             GetWindowThreadProcessId(hwnd, &mut pid);
             let shown = IsWindowVisible(hwnd) != 0 || hwnd as u64 == ctx.known;
-            if ctx.want.contains(&pid) && shown && PostMessageW(hwnd, WM_CLOSE, 0 as WPARAM, 0) != 0 {
+            if ctx.want.contains(&pid) && shown && PostMessageW(hwnd, WM_CLOSE, 0 as WPARAM, 0) != 0
+            {
                 ctx.asked += 1;
             }
         }
         1
     }
-    let mut ctx = Ctx { want, known, asked: 0 };
+    let mut ctx = Ctx {
+        want,
+        known,
+        asked: 0,
+    };
     unsafe { EnumWindows(Some(each), &mut ctx as *mut Ctx as LPARAM) };
     ctx.asked
 }
@@ -269,22 +336,36 @@ fn members(job: HANDLE) -> Vec<u32> {
     const MAX: usize = 1024;
     let w = std::mem::size_of::<usize>();
     let mut buf = vec![0usize; 8 / w + MAX];
-    let ok = unsafe { QueryInformationJobObject(job, JobObjectBasicProcessIdList, buf.as_mut_ptr().cast(), (buf.len() * w) as u32, std::ptr::null_mut()) };
+    let ok = unsafe {
+        QueryInformationJobObject(
+            job,
+            JobObjectBasicProcessIdList,
+            buf.as_mut_ptr().cast(),
+            (buf.len() * w) as u32,
+            std::ptr::null_mut(),
+        )
+    };
     if ok == 0 {
         return Vec::new();
     }
     let bytes: &[u8] = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast(), buf.len() * w) };
     let listed = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
-    buf[8 / w..8 / w + listed.min(MAX)].iter().map(|&p| p as u32).collect()
+    buf[8 / w..8 / w + listed.min(MAX)]
+        .iter()
+        .map(|&p| p as u32)
+        .collect()
 }
 
 impl Tree {
-
     /// A running program of the job worth waiting for: inside the game's folder, not a
     /// crash reporter.
     fn waitable(&self, pid: u32, root: &str) -> Option<(u32, PathBuf, HANDLE)> {
         unsafe {
-            let h = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            let h = OpenProcess(
+                PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+                0,
+                pid,
+            );
             if h.is_null() {
                 return None;
             }
@@ -310,7 +391,9 @@ impl Drop for Tree {
 }
 
 fn lower(s: &str) -> String {
-    s.replace('/', "\\").trim_end_matches('\\').to_ascii_lowercase()
+    s.replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase()
 }
 
 unsafe fn exit_code(h: HANDLE) -> Option<u32> {
@@ -321,10 +404,13 @@ unsafe fn exit_code(h: HANDLE) -> Option<u32> {
 unsafe fn image(h: HANDLE) -> Option<PathBuf> {
     let mut buf = [0u16; 1024];
     let mut len = buf.len() as u32;
-    if unsafe { QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len) } == 0 {
+    if unsafe { QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len) } == 0
+    {
         return None;
     }
-    Some(PathBuf::from(String::from_utf16_lossy(&buf[..len as usize])))
+    Some(PathBuf::from(String::from_utf16_lossy(
+        &buf[..len as usize],
+    )))
 }
 
 #[cfg(test)]
@@ -338,8 +424,11 @@ mod tests {
     fn close_ends_what_doesnt_answer() {
         let tree = Tree::new(None).expect("a job");
         let mut cmd = std::process::Command::new("ping");
-        cmd.args(["-n", "60", "127.0.0.1"]).stdout(std::process::Stdio::null());
-        let mut child = crate::platform::quiet(&mut cmd).spawn().expect("ping starts");
+        cmd.args(["-n", "60", "127.0.0.1"])
+            .stdout(std::process::Stdio::null());
+        let mut child = crate::platform::quiet(&mut cmd)
+            .spawn()
+            .expect("ping starts");
         let h = child.as_raw_handle() as HANDLE;
         assert!(tree.add(h));
         let closer = tree.closer(h);

@@ -26,7 +26,9 @@ pub(super) fn proc_live_start_time(pid: u32) -> Option<u64> {
 #[cfg(target_os = "linux")]
 pub(super) fn fifo_has_reader(path: &Path) -> bool {
     use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
-    let Ok(meta) = fs::metadata(path) else { return false };
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
     if !meta.file_type().is_fifo() {
         return false;
     }
@@ -52,9 +54,9 @@ pub(super) fn steam_ipc_pipe_ready() -> bool {
 /// Steam (`-gamepadui`, `-tenfoot`, or `-steamos3`).
 #[cfg(any(target_os = "linux", test))]
 pub(super) fn cmdline_is_gamepadui(cmdline: &[u8]) -> bool {
-    cmdline.split(|&b| b == 0).any(|arg| {
-        matches!(arg, b"-gamepadui" | b"-tenfoot" | b"-steamos3")
-    })
+    cmdline
+        .split(|&b| b == 0)
+        .any(|arg| matches!(arg, b"-gamepadui" | b"-tenfoot" | b"-steamos3"))
 }
 
 /// Returns true for short-lived `/usr/bin/steam` CLI wrappers (`-ifrunning`, `-shutdown`)
@@ -86,7 +88,9 @@ pub(super) fn detect_steam_state() -> (bool, bool) {
             continue;
         }
         let Ok(pid) = s.parse::<u32>() else { continue };
-        let Ok(comm) = fs::read_to_string(entry.path().join("comm")) else { continue };
+        let Ok(comm) = fs::read_to_string(entry.path().join("comm")) else {
+            continue;
+        };
         if comm.trim() != "steam" {
             continue;
         }
@@ -114,7 +118,10 @@ pub(super) fn spawn_steam_silent(steam_bin: &Path, uri: Option<&str>) -> std::io
     if let Some(u) = uri {
         cmd.arg(u);
     }
-    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
     Ok(())
 }
 
@@ -140,7 +147,9 @@ pub(super) fn ensure_steam_client_ready_for_direct_launch() {
                     steam_bin.display()
                 ));
                 if let Err(e) = spawn_steam_silent(&steam_bin, None) {
-                    handoff_log(&format!("handoff: failed starting Steam for direct launch: {e}"));
+                    handoff_log(&format!(
+                        "handoff: failed starting Steam for direct launch: {e}"
+                    ));
                     break;
                 }
             } else {
@@ -169,7 +178,10 @@ pub(super) fn ensure_steam_client_ready_for_direct_launch() {
 /// once the Steam-launched session finishes, or `None` if unavailable/timed out so the
 /// caller falls back cleanly to direct launch.
 #[cfg(unix)]
-pub(super) fn try_launch_via_steam_rungameid(args: &[String], rt_dir: Option<&Path>) -> Option<bool> {
+pub(super) fn try_launch_via_steam_rungameid(
+    args: &[String],
+    rt_dir: Option<&Path>,
+) -> Option<bool> {
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
@@ -188,7 +200,10 @@ pub(super) fn try_launch_via_steam_rungameid(args: &[String], rt_dir: Option<&Pa
         pid_file: Some(pid_path.to_string_lossy().into_owned()),
     };
     if let Err(e) = write_handoff_exec(&payload, &exec_path) {
-        handoff_log(&format!("handoff: failed writing {}: {e}", exec_path.display()));
+        handoff_log(&format!(
+            "handoff: failed writing {}: {e}",
+            exec_path.display()
+        ));
         return None;
     }
 
@@ -228,7 +243,10 @@ pub(super) fn try_launch_via_steam_rungameid(args: &[String], rt_dir: Option<&Pa
         let (mut desktop_running, mut gamepadui_running) = detect_steam_state();
         if gamepadui_running && !desktop_running {
             let shutdown_wait = Instant::now();
-            while gamepadui_running && !desktop_running && shutdown_wait.elapsed() < Duration::from_secs(8) {
+            while gamepadui_running
+                && !desktop_running
+                && shutdown_wait.elapsed() < Duration::from_secs(8)
+            {
                 std::thread::sleep(Duration::from_millis(150));
                 let state = detect_steam_state();
                 desktop_running = state.0;
@@ -319,14 +337,18 @@ pub(super) fn try_launch_via_steam_rungameid(args: &[String], rt_dir: Option<&Pa
             // The Steam process we saw at t=0 was exiting and just vanished, so
             // `-ifrunning` went nowhere. Cold-start Desktop Steam once and give it a
             // fresh 20s boot window.
-            handoff_log("handoff: Steam exited while waiting on -ifrunning; recovering with cold start");
+            handoff_log(
+                "handoff: Steam exited while waiting on -ifrunning; recovering with cold start",
+            );
             match spawn_cold_steam() {
                 Ok(()) => {
                     launched_steam = true;
                     wait_start = Instant::now();
                 }
                 Err(e) => {
-                    handoff_log(&format!("handoff: failed recovering with steam -silent: {e}"));
+                    handoff_log(&format!(
+                        "handoff: failed recovering with steam -silent: {e}"
+                    ));
                     break;
                 }
             }
@@ -346,7 +368,9 @@ pub(super) fn try_launch_via_steam_rungameid(args: &[String], rt_dir: Option<&Pa
         let reclaimed = fs::rename(&exec_path, &cancel_path).is_ok();
         let _ = fs::remove_file(&cancel_path);
         if !reclaimed {
-            handoff_log("handoff: handoff-exec.json already claimed at timeout; waiting 2s grace for session pid");
+            handoff_log(
+                "handoff: handoff-exec.json already claimed at timeout; waiting 2s grace for session pid",
+            );
             let grace = Instant::now();
             while grace.elapsed() < Duration::from_secs(2) {
                 if let Some(pid) = read_pid() {
@@ -378,7 +402,8 @@ pub(super) fn try_launch_via_steam_rungameid(args: &[String], rt_dir: Option<&Pa
         }
     }
     let _ = fs::remove_file(&pid_path);
-    handoff_log(&format!("handoff: Steam-launched session pid={child_pid} exited"));
+    handoff_log(&format!(
+        "handoff: Steam-launched session pid={child_pid} exited"
+    ));
     Some(true)
 }
-

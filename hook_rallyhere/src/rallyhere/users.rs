@@ -45,8 +45,14 @@ pub struct Platform {
     pub portal_id: Option<u32>,
 }
 
-pub const ANON: Platform = Platform { name: "Anon", portal_id: None };
-pub const STEAM: Platform = Platform { name: "Steam", portal_id: Some(5) };
+pub const ANON: Platform = Platform {
+    name: "Anon",
+    portal_id: None,
+};
+pub const STEAM: Platform = Platform {
+    name: "Steam",
+    portal_id: Some(5),
+};
 
 /// The platform a grant names; an unknown grant is `Anon`.
 pub fn platform_of(grant: &str) -> Platform {
@@ -106,7 +112,10 @@ fn title_uuid(tag: u8) -> String {
 
 /// The LAN peer (us included) whose player uuid this is.
 pub fn peer_of(world: &World, uuid: &str) -> Option<PeerId> {
-    world.everyone().map(|(p, _)| p).find(|p| player_uuid(*p).eq_ignore_ascii_case(uuid))
+    world
+        .everyone()
+        .map(|(p, _)| p)
+        .find(|p| player_uuid(*p).eq_ignore_ascii_case(uuid))
 }
 
 // ---- tokens ----
@@ -114,8 +123,16 @@ pub fn peer_of(world: &World, uuid: &str) -> Option<PeerId> {
 /// The access token: header and payload as a JWT's, no signature (`alg` is `none`).
 fn access_token(world: &World, platform: Platform, portal_user_id: &str, iat: i64) -> String {
     let b64 = |j: Json| encoding::base64url(j.to_string().as_bytes());
-    let header = Json::obj(vec![("alg", Json::str("none")), ("kid", Json::str("peerparty")), ("typ", Json::str("at+JWT"))]);
-    format!("{}.{}.", b64(header), b64(claims(world, platform, portal_user_id, iat)))
+    let header = Json::obj(vec![
+        ("alg", Json::str("none")),
+        ("kid", Json::str("peerparty")),
+        ("typ", Json::str("at+JWT")),
+    ]);
+    format!(
+        "{}.{}.",
+        b64(header),
+        b64(claims(world, platform, portal_user_id, iat))
+    )
 }
 
 fn claims(world: &World, platform: Platform, portal_user_id: &str, iat: i64) -> Json {
@@ -131,7 +148,10 @@ fn claims(world: &World, platform: Platform, portal_user_id: &str, iat: i64) -> 
     }
     c.extend([
         ("portal_user_id", Json::str(portal_user_id)),
-        ("permissions", Json::Arr(permissions().into_iter().map(Json::str).collect())),
+        (
+            "permissions",
+            Json::Arr(permissions().into_iter().map(Json::str).collect()),
+        ),
         ("publisher_uuid", Json::str(title_uuid(0x11))),
         ("tenant_uuid", Json::str(title_uuid(0x22))),
         ("config_elector_uuid", Json::str(title_uuid(0x33))),
@@ -163,18 +183,36 @@ pub fn check_bearer(st: &State, header: Option<&str>) -> Option<Reply> {
     if st.access.iter().any(|a| a == token) {
         return None;
     }
-    Some(Reply::err(401, "error_no_auth", "the token was not issued here", false))
+    Some(Reply::err(
+        401,
+        "error_no_auth",
+        "the token was not issued here",
+        false,
+    ))
 }
 
 // ---- routes ----
 
 /// `POST /users/v1/login`: every grant succeeds, always as this copy's player.
 pub fn login(world: &World, st: &mut State, body: &Json) -> Reply {
-    let grant = body.get("grant_type").as_str().unwrap_or_default().to_ascii_lowercase();
+    let grant = body
+        .get("grant_type")
+        .as_str()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
     let platform = if grant == "refresh" {
         // The platform the refreshed sign-in had, else the last one this copy signed in with.
-        let token = body.get("portal_access_token").as_str().or_else(|| body.get("refresh_token").as_str()).unwrap_or_default();
-        st.refresh.iter().find(|(t, _)| t == token).map(|(_, p)| *p).or(st.platform).unwrap_or(ANON)
+        let token = body
+            .get("portal_access_token")
+            .as_str()
+            .or_else(|| body.get("refresh_token").as_str())
+            .unwrap_or_default();
+        st.refresh
+            .iter()
+            .find(|(t, _)| t == token)
+            .map(|(_, p)| *p)
+            .or(st.platform)
+            .unwrap_or(ANON)
     } else {
         platform_of(&grant)
     };
@@ -190,7 +228,10 @@ pub fn login(world: &World, st: &mut State, body: &Json) -> Reply {
     st.refresh.push((refresh.clone(), platform));
     st.publish();
     let mut j = vec![
-        ("permissions", Json::Arr(permissions().into_iter().map(Json::str).collect())),
+        (
+            "permissions",
+            Json::Arr(permissions().into_iter().map(Json::str).collect()),
+        ),
         ("active_player_id", Json::int(player_id(world.me))),
         ("active_player_uuid", Json::str(player_uuid(world.me))),
         ("platform", Json::str(platform.name)),
@@ -217,7 +258,11 @@ pub fn login(world: &World, st: &mut State, body: &Json) -> Reply {
 
 /// The id a platform knows the player by: the SteamID on Steam, the player uuid elsewhere.
 fn portal_user_id(peer: PeerId, platform: Platform) -> String {
-    if platform == STEAM { crate::hub::accounts::steam_id(peer).to_string() } else { player_uuid(peer) }
+    if platform == STEAM {
+        crate::hub::accounts::steam_id(peer).to_string()
+    } else {
+        player_uuid(peer)
+    }
 }
 
 /// `POST /users/v1/logout`.
@@ -269,10 +314,13 @@ mod tests {
     fn token_payload(token: &str) -> Json {
         let parts: Vec<&str> = token.split('.').collect();
         assert_eq!(parts.len(), 3, "header.payload.signature");
-        let header = Json::parse(&String::from_utf8(encoding::base64_decode(parts[0]).unwrap()).unwrap()).unwrap();
+        let header =
+            Json::parse(&String::from_utf8(encoding::base64_decode(parts[0]).unwrap()).unwrap())
+                .unwrap();
         assert_eq!(header.get("alg").as_str(), Some("none"));
         assert_eq!(header.get("typ").as_str(), Some("at+JWT"));
-        Json::parse(&String::from_utf8(encoding::base64_decode(parts[1]).unwrap()).unwrap()).unwrap()
+        Json::parse(&String::from_utf8(encoding::base64_decode(parts[1]).unwrap()).unwrap())
+            .unwrap()
     }
 
     #[test]
@@ -291,7 +339,10 @@ mod tests {
         assert_eq!(person_id(a), person_id(a));
         // Any copy computes any player's uuid and finds the peer again, in any case.
         let world = test_world(a, "Me", &[(b, "Other")]);
-        assert_eq!(peer_of(&world, &player_uuid(b).to_ascii_uppercase()), Some(b));
+        assert_eq!(
+            peer_of(&world, &player_uuid(b).to_ascii_uppercase()),
+            Some(b)
+        );
         assert_eq!(peer_of(&world, &player_uuid(a)), Some(a));
         assert_eq!(peer_of(&world, &player_uuid(PeerId([9; 16]))), None);
     }
@@ -301,28 +352,71 @@ mod tests {
         let me = PeerId([0x42; 16]);
         let world = test_world(me, "Player One", &[]);
         let mut st = State::new(None);
-        let r = login(&world, &mut st, &Json::parse(r#"{"grant_type":"steam","portal_access_token":"abcd","portal_display_name":"x"}"#).unwrap());
+        let r = login(
+            &world,
+            &mut st,
+            &Json::parse(
+                r#"{"grant_type":"steam","portal_access_token":"abcd","portal_display_name":"x"}"#,
+            )
+            .unwrap(),
+        );
         assert_eq!(r.status, 200);
         let j = Json::parse(&r.body).unwrap();
-        assert_eq!(j.get("active_player_uuid").as_str(), Some(player_uuid(me).as_str()));
+        assert_eq!(
+            j.get("active_player_uuid").as_str(),
+            Some(player_uuid(me).as_str())
+        );
         assert_eq!(j.get("active_player_id").as_i64(), Some(player_id(me)));
         assert_eq!(j.get("person_id").as_str(), Some(person_id(me).as_str()));
         assert_eq!(j.get("display_name").as_str(), Some("Player One"));
         assert_eq!(j.get("platform").as_str(), Some("Steam"));
         assert_eq!(j.get("portal_id").as_i64(), Some(5));
-        assert_eq!(j.get("portal_user_id").as_str(), Some(crate::hub::accounts::steam_id(me).to_string().as_str()));
+        assert_eq!(
+            j.get("portal_user_id").as_str(),
+            Some(crate::hub::accounts::steam_id(me).to_string().as_str())
+        );
         assert_eq!(j.get("token_type").as_str(), Some("Bearer"));
         assert_eq!(j.get("expires_in").as_i64(), Some(21600));
         assert_eq!(j.get("permissions").as_arr().len(), 59);
         let access = j.get("access_token").as_str().unwrap();
         let c = token_payload(access);
-        for k in ["active_player_id", "active_player_uuid", "person_id", "display_name", "platform", "portal_id", "portal_user_id", "permissions", "publisher_uuid", "tenant_uuid", "config_elector_uuid", "client_uuid", "azp", "iss", "jti", "iat", "nbf", "exp", "rhv"] {
+        for k in [
+            "active_player_id",
+            "active_player_uuid",
+            "person_id",
+            "display_name",
+            "platform",
+            "portal_id",
+            "portal_user_id",
+            "permissions",
+            "publisher_uuid",
+            "tenant_uuid",
+            "config_elector_uuid",
+            "client_uuid",
+            "azp",
+            "iss",
+            "jti",
+            "iat",
+            "nbf",
+            "exp",
+            "rhv",
+        ] {
             assert!(!c.get(k).is_null(), "claim {k}");
         }
-        assert_eq!(c.get("active_player_uuid").as_str(), j.get("active_player_uuid").as_str());
-        assert_eq!(c.get("exp").as_i64().unwrap() - c.get("iat").as_i64().unwrap(), 21600);
+        assert_eq!(
+            c.get("active_player_uuid").as_str(),
+            j.get("active_player_uuid").as_str()
+        );
+        assert_eq!(
+            c.get("exp").as_i64().unwrap() - c.get("iat").as_i64().unwrap(),
+            21600
+        );
         assert_eq!(c.get("rhv").as_i64(), Some(1));
-        assert!(j.get("refresh_token").as_str().is_some_and(|t| t.len() == 36));
+        assert!(
+            j.get("refresh_token")
+                .as_str()
+                .is_some_and(|t| t.len() == 36)
+        );
         assert!(st.access.iter().any(|t| t == access), "remembered");
     }
 
@@ -330,14 +424,32 @@ mod tests {
     fn every_grant_succeeds_with_its_platform_and_unknown_is_anon() {
         let world = test_world(PeerId([7; 16]), "Me", &[]);
         let mut st = State::new(None);
-        for (grant, platform, id) in [("epic", "Epic", Some(28)), ("PSN", "PSN", Some(9)), ("xboxlive", "XboxLive", Some(10)), ("google", "Google", None), ("something-new", "Anon", None), ("", "Anon", None)] {
-            let r = login(&world, &mut st, &Json::parse(&format!(r#"{{"grant_type":"{grant}"}}"#)).unwrap());
+        for (grant, platform, id) in [
+            ("epic", "Epic", Some(28)),
+            ("PSN", "PSN", Some(9)),
+            ("xboxlive", "XboxLive", Some(10)),
+            ("google", "Google", None),
+            ("something-new", "Anon", None),
+            ("", "Anon", None),
+        ] {
+            let r = login(
+                &world,
+                &mut st,
+                &Json::parse(&format!(r#"{{"grant_type":"{grant}"}}"#)).unwrap(),
+            );
             assert_eq!(r.status, 200, "{grant}");
             let j = Json::parse(&r.body).unwrap();
             assert_eq!(j.get("platform").as_str(), Some(platform), "{grant}");
             assert_eq!(j.get("portal_id").as_i64(), id, "{grant}");
-            assert_eq!(j.get("portal_user_id").as_str(), Some(player_uuid(world.me).as_str()));
-            assert_eq!(j.get("active_player_uuid").as_str(), Some(player_uuid(world.me).as_str()), "always the same player");
+            assert_eq!(
+                j.get("portal_user_id").as_str(),
+                Some(player_uuid(world.me).as_str())
+            );
+            assert_eq!(
+                j.get("active_player_uuid").as_str(),
+                Some(player_uuid(world.me).as_str()),
+                "always the same player"
+            );
         }
         // A body that isn't JSON at all still signs in.
         assert_eq!(login(&world, &mut st, &Json::Null).status, 200);
@@ -351,27 +463,86 @@ mod tests {
         let bad = check_bearer(&st, Some("Bearer nope")).unwrap();
         assert_eq!(bad.status, 401);
         let j = Json::parse(&bad.body).unwrap();
-        assert_eq!((j.get("auth_success"), j.get("error_code").as_str()), (&Json::Bool(false), Some("error_no_auth")));
-        let r = login(&world, &mut st, &Json::parse(r#"{"grant_type":"steam"}"#).unwrap());
-        let access = Json::parse(&r.body).unwrap().get("access_token").as_str().unwrap().to_string();
+        assert_eq!(
+            (j.get("auth_success"), j.get("error_code").as_str()),
+            (&Json::Bool(false), Some("error_no_auth"))
+        );
+        let r = login(
+            &world,
+            &mut st,
+            &Json::parse(r#"{"grant_type":"steam"}"#).unwrap(),
+        );
+        let access = Json::parse(&r.body)
+            .unwrap()
+            .get("access_token")
+            .as_str()
+            .unwrap()
+            .to_string();
         assert!(check_bearer(&st, Some(&format!("Bearer {access}"))).is_none());
         assert!(check_bearer(&st, Some(&format!("bearer {access}"))).is_none());
-        assert!(check_bearer(&st, Some("Bearer")).is_none() && check_bearer(&st, Some("Bearer ")).is_none(), "no token part: not a bearer to check");
-        for other in ["Basic dGVzdDpzZWNyZXQ=", "basic dGVzdDpzZWNyZXQ=", "Digest x", &access] {
+        assert!(
+            check_bearer(&st, Some("Bearer")).is_none()
+                && check_bearer(&st, Some("Bearer ")).is_none(),
+            "no token part: not a bearer to check"
+        );
+        for other in [
+            "Basic dGVzdDpzZWNyZXQ=",
+            "basic dGVzdDpzZWNyZXQ=",
+            "Digest x",
+            &access,
+        ] {
             assert!(check_bearer(&st, Some(other)).is_none(), "{other}");
         }
         // Through the router: any route gets the same answer.
-        let (s, _) = call(&world, &mut st, "GET", "/config/v1/time/utc", Some("Bearer nope"), "");
+        let (s, _) = call(
+            &world,
+            &mut st,
+            "GET",
+            "/config/v1/time/utc",
+            Some("Bearer nope"),
+            "",
+        );
         assert_eq!(s, 401);
-        let (s, _) = call(&world, &mut st, "GET", "/config/v1/time/utc", Some(&format!("Bearer {access}")), "");
+        let (s, _) = call(
+            &world,
+            &mut st,
+            "GET",
+            "/config/v1/time/utc",
+            Some(&format!("Bearer {access}")),
+            "",
+        );
         assert_eq!(s, 200);
         // A login sent with the client's Basic credentials signs in, and so does any other route.
         let basic = Some("Basic dGVzdF9jbGllbnQ6c2VjcmV0");
-        let (s, b) = call(&world, &mut st, "POST", "/users/v1/login", basic, r#"{"grant_type":"steam"}"#);
+        let (s, b) = call(
+            &world,
+            &mut st,
+            "POST",
+            "/users/v1/login",
+            basic,
+            r#"{"grant_type":"steam"}"#,
+        );
         assert_eq!(s, 200);
-        assert!(Json::parse(&b).unwrap().get("access_token").as_str().is_some());
-        assert_eq!(call(&world, &mut st, "GET", "/config/v1/time/utc", basic, "").0, 200, "Basic passes on any route");
-        let (s, _) = call(&world, &mut st, "GET", "/session/v1/session/x", Some("Bearer nope"), "");
+        assert!(
+            Json::parse(&b)
+                .unwrap()
+                .get("access_token")
+                .as_str()
+                .is_some()
+        );
+        assert_eq!(
+            call(&world, &mut st, "GET", "/config/v1/time/utc", basic, "").0,
+            200,
+            "Basic passes on any route"
+        );
+        let (s, _) = call(
+            &world,
+            &mut st,
+            "GET",
+            "/session/v1/session/x",
+            Some("Bearer nope"),
+            "",
+        );
         assert_eq!(s, 401, "even an unknown route is checked first");
     }
 
@@ -379,19 +550,66 @@ mod tests {
     fn refresh_keeps_the_platform_and_logout_forgets_the_token() {
         let world = test_world(PeerId([7; 16]), "Me", &[]);
         let mut st = State::new(None);
-        let first = Json::parse(&login(&world, &mut st, &Json::parse(r#"{"grant_type":"epic"}"#).unwrap()).body).unwrap();
+        let first = Json::parse(
+            &login(
+                &world,
+                &mut st,
+                &Json::parse(r#"{"grant_type":"epic"}"#).unwrap(),
+            )
+            .body,
+        )
+        .unwrap();
         let refresh = first.get("refresh_token").as_str().unwrap().to_string();
-        let r = login(&world, &mut st, &Json::parse(&format!(r#"{{"grant_type":"refresh","portal_access_token":"{refresh}"}}"#)).unwrap());
+        let r = login(
+            &world,
+            &mut st,
+            &Json::parse(&format!(
+                r#"{{"grant_type":"refresh","portal_access_token":"{refresh}"}}"#
+            ))
+            .unwrap(),
+        );
         let j = Json::parse(&r.body).unwrap();
         assert_eq!((r.status, j.get("platform").as_str()), (200, Some("Epic")));
-        assert_ne!(j.get("refresh_token").as_str(), Some(refresh.as_str()), "a new one");
+        assert_ne!(
+            j.get("refresh_token").as_str(),
+            Some(refresh.as_str()),
+            "a new one"
+        );
         // The other field a refresh may use, and a token never issued: still signs in.
-        let r = login(&world, &mut st, &Json::parse(&format!(r#"{{"grant_type":"refresh","refresh_token":"{refresh}"}}"#)).unwrap());
-        assert_eq!(Json::parse(&r.body).unwrap().get("platform").as_str(), Some("Epic"));
-        assert_eq!(login(&world, &mut st, &Json::parse(r#"{"grant_type":"refresh","portal_access_token":"never"}"#).unwrap()).status, 200);
-        let out = logout(&mut st, &Json::parse(&format!(r#"{{"refresh_token":"{refresh}"}}"#)).unwrap());
+        let r = login(
+            &world,
+            &mut st,
+            &Json::parse(&format!(
+                r#"{{"grant_type":"refresh","refresh_token":"{refresh}"}}"#
+            ))
+            .unwrap(),
+        );
+        assert_eq!(
+            Json::parse(&r.body).unwrap().get("platform").as_str(),
+            Some("Epic")
+        );
+        assert_eq!(
+            login(
+                &world,
+                &mut st,
+                &Json::parse(r#"{"grant_type":"refresh","portal_access_token":"never"}"#).unwrap()
+            )
+            .status,
+            200
+        );
+        let out = logout(
+            &mut st,
+            &Json::parse(&format!(r#"{{"refresh_token":"{refresh}"}}"#)).unwrap(),
+        );
         assert_eq!((out.status, out.body.as_str()), (200, "{}"));
-        assert_eq!(logout(&mut st, &Json::parse(&format!(r#"{{"refresh_token":"{refresh}"}}"#)).unwrap()).status, 404);
+        assert_eq!(
+            logout(
+                &mut st,
+                &Json::parse(&format!(r#"{{"refresh_token":"{refresh}"}}"#)).unwrap()
+            )
+            .status,
+            404
+        );
     }
 
     #[test]
@@ -399,9 +617,16 @@ mod tests {
         let world = test_world(PeerId([7; 16]), "Me", &[]);
         let mut st = State::new(None);
         for _ in 0..(MAX_TOKENS + 10) {
-            login(&world, &mut st, &Json::parse(r#"{"grant_type":"steam"}"#).unwrap());
+            login(
+                &world,
+                &mut st,
+                &Json::parse(r#"{"grant_type":"steam"}"#).unwrap(),
+            );
         }
-        assert_eq!((st.access.len(), st.refresh.len()), (MAX_TOKENS, MAX_TOKENS));
+        assert_eq!(
+            (st.access.len(), st.refresh.len()),
+            (MAX_TOKENS, MAX_TOKENS)
+        );
     }
 
     #[test]
@@ -413,19 +638,47 @@ mod tests {
         let r = links(&world, &st, &player_uuid(me));
         assert_eq!(r.status, 200);
         let j = Json::parse(&r.body).unwrap();
-        assert_eq!(j.get("player").get("player_uuid").as_str(), Some(player_uuid(me).as_str()));
-        assert_eq!(j.get("player").get("player_id").as_i64(), Some(player_id(me)));
-        assert_eq!(j.get("player").get("person_id").as_str(), Some(person_id(me).as_str()));
+        assert_eq!(
+            j.get("player").get("player_uuid").as_str(),
+            Some(player_uuid(me).as_str())
+        );
+        assert_eq!(
+            j.get("player").get("player_id").as_i64(),
+            Some(player_id(me))
+        );
+        assert_eq!(
+            j.get("player").get("person_id").as_str(),
+            Some(person_id(me).as_str())
+        );
         let p = &j.get("linked_portals").as_arr()[0];
         assert_eq!(p.get("display_name").as_str(), Some("Me"));
-        assert_eq!(p.get("platform").as_str(), Some("Anon"), "before any sign-in");
-        login(&world, &mut st, &Json::parse(r#"{"grant_type":"steam"}"#).unwrap());
+        assert_eq!(
+            p.get("platform").as_str(),
+            Some("Anon"),
+            "before any sign-in"
+        );
+        login(
+            &world,
+            &mut st,
+            &Json::parse(r#"{"grant_type":"steam"}"#).unwrap(),
+        );
         let j = Json::parse(&links(&world, &st, &player_uuid(me)).body).unwrap();
-        assert_eq!(j.get("linked_portals").as_arr()[0].get("platform").as_str(), Some("Steam"));
+        assert_eq!(
+            j.get("linked_portals").as_arr()[0].get("platform").as_str(),
+            Some("Steam")
+        );
         let j = Json::parse(&links(&world, &st, &player_uuid(other)).body).unwrap();
-        assert_eq!(j.get("linked_portals").as_arr()[0].get("display_name").as_str(), Some("Other"));
+        assert_eq!(
+            j.get("linked_portals").as_arr()[0]
+                .get("display_name")
+                .as_str(),
+            Some("Other")
+        );
         let r = links(&world, &st, "00000000-0000-4000-8000-000000000000");
         let j = Json::parse(&r.body).unwrap();
-        assert_eq!((r.status, j.get("error_code").as_str()), (404, Some("user_not_found")));
+        assert_eq!(
+            (r.status, j.get("error_code").as_str()),
+            (404, Some("user_not_found"))
+        );
     }
 }

@@ -71,8 +71,7 @@ pub(crate) fn with_internal_vk_alloc<R>(f: impl FnOnce() -> R) -> R {
 }
 
 fn check_enabled(vk_layer: Option<&str>, dmabuf_sock: Option<&str>) -> bool {
-    vk_layer.is_some_and(|v| v.trim() == "1")
-        && dmabuf_sock.is_some_and(|s| !s.trim().is_empty())
+    vk_layer.is_some_and(|v| v.trim() == "1") && dmabuf_sock.is_some_and(|s| !s.trim().is_empty())
 }
 
 /// Returns `true` when `PEERPARTY_VK_LAYER=1` and `PEERPARTY_DMABUF_SOCK` is non-empty.
@@ -343,7 +342,8 @@ mod linux {
         phys_dev: vk::VkPhysicalDevice,
     ) -> Vec<String> {
         let mut count = 0u32;
-        if unsafe { enumerate(phys_dev, ptr::null(), &mut count, ptr::null_mut()) } != vk::VK_SUCCESS
+        if unsafe { enumerate(phys_dev, ptr::null(), &mut count, ptr::null_mut()) }
+            != vk::VK_SUCCESS
             || count == 0
         {
             return Vec::new();
@@ -369,7 +369,8 @@ mod linux {
     }
 
     fn ext_list_has(list: &[*const c_char], name: &CStr) -> bool {
-        list.iter().any(|&p| !p.is_null() && unsafe { CStr::from_ptr(p) } == name)
+        list.iter()
+            .any(|&p| !p.is_null() && unsafe { CStr::from_ptr(p) } == name)
     }
 
     fn supported_has(supported: &[String], name: &CStr) -> bool {
@@ -430,7 +431,10 @@ mod linux {
             unsafe { get_fmt2(phys, vk_format, &mut fmt_props2) };
 
             let mut supported_mods = Vec::new();
-            for entry in entries.iter().take(mod_list.drm_format_modifier_count as usize) {
+            for entry in entries
+                .iter()
+                .take(mod_list.drm_format_modifier_count as usize)
+            {
                 let m = entry.drm_format_modifier;
                 let planes = entry.drm_format_modifier_plane_count;
                 if m == DRM_FORMAT_MOD_INVALID
@@ -440,7 +444,8 @@ mod linux {
                     continue;
                 }
                 let mod_info = vk::VkPhysicalDeviceImageDrmFormatModifierInfoEXT {
-                    s_type: vk::VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT,
+                    s_type:
+                        vk::VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT,
                     p_next: ptr::null(),
                     drm_format_modifier: m,
                     sharing_mode: vk::VK_SHARING_MODE_EXCLUSIVE,
@@ -475,7 +480,9 @@ mod linux {
                     image_format_properties: vk::VkImageFormatProperties::default(),
                 };
                 if unsafe { get_img_fmt2(phys, &img_info, &mut img_props2) } == vk::VK_SUCCESS
-                    && (ext_props.external_memory_properties.external_memory_features
+                    && (ext_props
+                        .external_memory_properties
+                        .external_memory_features
                         & vk::VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT)
                         != 0
                 {
@@ -902,9 +909,13 @@ mod linux {
     }
 
     fn refresh_has_virtual_swapchain(state: &DeviceState, inner: &DeviceInner) {
-        let any_virtual =
-            inner.swapchains.values().any(|e| matches!(e, SwapchainEntry::Virtual(_)));
-        state.has_virtual_swapchain.store(any_virtual, Ordering::Release);
+        let any_virtual = inner
+            .swapchains
+            .values()
+            .any(|e| matches!(e, SwapchainEntry::Virtual(_)));
+        state
+            .has_virtual_swapchain
+            .store(any_virtual, Ordering::Release);
     }
 
     /// Drains the shared device-level `DmabufClient` and dispatches `Release` and
@@ -915,7 +926,12 @@ mod linux {
         local_mods: Option<&LocalModifierSupport>,
         target_sc: vk::VkSwapchainKHR,
     ) -> DrainOutcome {
-        let DeviceInner { swapchains, surface_force_linear, client, .. } = inner;
+        let DeviceInner {
+            swapchains,
+            surface_force_linear,
+            client,
+            ..
+        } = inner;
         let Some(client_ref) = client.as_mut() else {
             return DrainOutcome::SocketDead;
         };
@@ -952,7 +968,9 @@ mod linux {
         }
         let host_caps = client.as_ref().and_then(DmabufClient::host_caps);
         let Some(SwapchainEntry::Virtual(vsc)) = swapchains.get_mut(&target_sc) else {
-            return DrainOutcome::OutOfDate { force_linear: false };
+            return DrainOutcome::OutOfDate {
+                force_linear: false,
+            };
         };
         vsc.evaluate_status(local_mods, host_caps)
     }
@@ -1280,7 +1298,11 @@ mod linux {
             command_buffer_count: 0,
             p_command_buffers: ptr::null(),
             signal_semaphore_count: u32::from(semaphore != 0),
-            p_signal_semaphores: if semaphore != 0 { &semaphore } else { ptr::null() },
+            p_signal_semaphores: if semaphore != 0 {
+                &semaphore
+            } else {
+                ptr::null()
+            },
         };
         let _qguard = state.queue_submit_lock.lock();
         if semaphore != 0 {
@@ -1301,7 +1323,10 @@ mod linux {
     ) -> Option<vk::VkResult> {
         {
             let inner = state.inner.lock();
-            if !matches!(inner.swapchains.get(&swapchain), Some(SwapchainEntry::Virtual(_))) {
+            if !matches!(
+                inner.swapchains.get(&swapchain),
+                Some(SwapchainEntry::Virtual(_))
+            ) {
                 return None;
             }
         }
@@ -1337,14 +1362,20 @@ mod linux {
                         return Some(vk::VK_ERROR_OUT_OF_DATE_KHR);
                     }
                 }
-                let DeviceInner { swapchains, client, default_queue, .. } = &mut *inner;
+                let DeviceInner {
+                    swapchains,
+                    client,
+                    default_queue,
+                    ..
+                } = &mut *inner;
                 let Some(SwapchainEntry::Virtual(vsc)) = swapchains.get_mut(&swapchain) else {
                     return Some(vk::VK_ERROR_OUT_OF_DATE_KHR);
                 };
                 if let Some(slot_idx) = vsc.try_acquire_slot(device, funcs) {
                     let suboptimal = vsc.is_suboptimal();
-                    let signal_queue =
-                        vsc.present_queue().or_else(|| default_queue.map(|(q, _)| q));
+                    let signal_queue = vsc
+                        .present_queue()
+                        .or_else(|| default_queue.map(|(q, _)| q));
                     Some((slot_idx, suboptimal, signal_queue))
                 } else {
                     if timeout == 0 {
@@ -1361,7 +1392,11 @@ mod linux {
                         });
                     }
                     for fd in vsc.collect_wait_fds() {
-                        poll_fds.push(libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
+                        poll_fds.push(libc::pollfd {
+                            fd,
+                            events: libc::POLLIN,
+                            revents: 0,
+                        });
                     }
                     None
                 }
@@ -1380,7 +1415,11 @@ mod linux {
                     return Some(sync_res);
                 }
                 unsafe { *p_image_index = slot_idx as u32 };
-                return Some(if suboptimal { vk::VK_SUBOPTIMAL_KHR } else { vk::VK_SUCCESS });
+                return Some(if suboptimal {
+                    vk::VK_SUBOPTIMAL_KHR
+                } else {
+                    vk::VK_SUCCESS
+                });
             }
 
             let wait_ms = match deadline {
@@ -1392,7 +1431,11 @@ mod linux {
             };
             if !poll_fds.is_empty() {
                 unsafe {
-                    libc::poll(poll_fds.as_mut_ptr(), poll_fds.len() as libc::nfds_t, wait_ms);
+                    libc::poll(
+                        poll_fds.as_mut_ptr(),
+                        poll_fds.len() as libc::nfds_t,
+                        wait_ms,
+                    );
                 }
             }
         }
@@ -2058,14 +2101,19 @@ mod linux {
             unsafe { *out = MOCK_HANDLE_SEQ.fetch_add(1, Ordering::Relaxed) as u64 };
             vk::VK_SUCCESS
         }
-        unsafe extern "C" fn mock_destroy_image(_: vk::VkDevice, _: vk::VkImage, _: *const c_void) {}
+        unsafe extern "C" fn mock_destroy_image(_: vk::VkDevice, _: vk::VkImage, _: *const c_void) {
+        }
         unsafe extern "C" fn mock_get_reqs(
             _: vk::VkDevice,
             _: vk::VkImage,
             out: *mut vk::VkMemoryRequirements,
         ) {
             unsafe {
-                *out = vk::VkMemoryRequirements { size: 4096, alignment: 64, memory_type_bits: 1 };
+                *out = vk::VkMemoryRequirements {
+                    size: 4096,
+                    alignment: 64,
+                    memory_type_bits: 1,
+                };
             }
         }
         unsafe extern "C" fn mock_get_layout(
@@ -2093,7 +2141,11 @@ mod linux {
             unsafe { *out = MOCK_HANDLE_SEQ.fetch_add(1, Ordering::Relaxed) as u64 };
             vk::VK_SUCCESS
         }
-        unsafe extern "C" fn mock_free_mem(_: vk::VkDevice, _: vk::VkDeviceMemory, _: *const c_void) {
+        unsafe extern "C" fn mock_free_mem(
+            _: vk::VkDevice,
+            _: vk::VkDeviceMemory,
+            _: *const c_void,
+        ) {
         }
         unsafe extern "C" fn mock_bind_mem(
             _: vk::VkDevice,
@@ -2147,7 +2199,10 @@ mod linux {
             }
             vk::VK_SUCCESS
         }
-        unsafe extern "C" fn mock_reset_cmd(_: vk::VkCommandBuffer, _: vk::VkFlags) -> vk::VkResult {
+        unsafe extern "C" fn mock_reset_cmd(
+            _: vk::VkCommandBuffer,
+            _: vk::VkFlags,
+        ) -> vk::VkResult {
             vk::VK_SUCCESS
         }
         unsafe extern "C" fn mock_begin_cmd(
@@ -2201,7 +2256,8 @@ mod linux {
             unsafe { *out = MOCK_HANDLE_SEQ.fetch_add(1, Ordering::Relaxed) as u64 };
             vk::VK_SUCCESS
         }
-        unsafe extern "C" fn mock_destroy_fence(_: vk::VkDevice, _: vk::VkFence, _: *const c_void) {}
+        unsafe extern "C" fn mock_destroy_fence(_: vk::VkDevice, _: vk::VkFence, _: *const c_void) {
+        }
         unsafe extern "C" fn mock_reset_fences(
             _: vk::VkDevice,
             _: u32,
@@ -2283,7 +2339,10 @@ mod linux {
                 min_image_count: 3,
                 image_format: 44,
                 image_color_space: 0,
-                image_extent: vk::VkExtent2D { width: 640, height: 480 },
+                image_extent: vk::VkExtent2D {
+                    width: 640,
+                    height: 480,
+                },
                 image_array_layers: 1,
                 image_usage: vk::VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
                 image_sharing_mode: vk::VK_SHARING_MODE_EXCLUSIVE,
@@ -2373,7 +2432,10 @@ mod linux {
                 min_image_count: 3,
                 image_format: 44,
                 image_color_space: 0,
-                image_extent: vk::VkExtent2D { width: 1280, height: 720 },
+                image_extent: vk::VkExtent2D {
+                    width: 1280,
+                    height: 720,
+                },
                 image_array_layers: 1,
                 image_usage: vk::VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
                 image_sharing_mode: vk::VK_SHARING_MODE_EXCLUSIVE,
@@ -2437,12 +2499,18 @@ mod linux {
                     p_image_indices: &idx,
                     p_results: &mut result,
                 };
-                assert_eq!(unsafe { queue_present_khr(fake_queue, &present_info) }, vk::VK_SUCCESS);
+                assert_eq!(
+                    unsafe { queue_present_khr(fake_queue, &present_info) },
+                    vk::VK_SUCCESS
+                );
                 assert_eq!(result, vk::VK_SUCCESS);
             }
 
             // Zero next_present and zero vkCmdCopyImage calls on virtual swapchains!
-            assert_eq!(NEXT_PRESENT_CALLS.load(Ordering::SeqCst), next_present_before);
+            assert_eq!(
+                NEXT_PRESENT_CALLS.load(Ordering::SeqCst),
+                next_present_before
+            );
             assert_eq!(COPY_IMAGE_CALLS.load(Ordering::SeqCst), copy_before);
             // Each acquire (signaling semaphore/fence) + each present submitted to the queue.
             assert!(SUBMIT_CALLS.load(Ordering::SeqCst) - submit_before >= SLOTS * 2);
@@ -2461,7 +2529,11 @@ mod linux {
             // Release slot 0 -> acquire succeeds again.
             send_msg_with_fds(
                 host_stream.as_raw_fd(),
-                &DmabufMsg::Release(DmabufRelease { generation: 1, slot: 0 }).encode(),
+                &DmabufMsg::Release(DmabufRelease {
+                    generation: 1,
+                    slot: 0,
+                })
+                .encode(),
                 &[],
             )
             .expect("send release");
@@ -2494,7 +2566,9 @@ mod linux {
             fallback_info.old_swapchain = sc;
             let mut real_sc: vk::VkSwapchainKHR = 0;
             assert_eq!(
-                unsafe { create_swapchain_khr(fake_dev, &fallback_info, ptr::null(), &mut real_sc) },
+                unsafe {
+                    create_swapchain_khr(fake_dev, &fallback_info, ptr::null(), &mut real_sc)
+                },
                 vk::VK_SUCCESS
             );
             assert_eq!(real_sc, 0x9999);
@@ -2502,7 +2576,10 @@ mod linux {
 
             // Destroying virtual swapchain must NOT call next_destroy.
             unsafe { destroy_swapchain_khr(fake_dev, sc, ptr::null()) };
-            assert_eq!(NEXT_DESTROY_CALLS.load(Ordering::SeqCst), next_destroy_before);
+            assert_eq!(
+                NEXT_DESTROY_CALLS.load(Ordering::SeqCst),
+                next_destroy_before
+            );
             assert!(!state.has_virtual_swapchain.load(Ordering::Acquire));
 
             devices().lock().remove(&dispatch_key_val);
@@ -2575,7 +2652,10 @@ mod linux {
                 min_image_count: 3,
                 image_format: 44,
                 image_color_space: 0,
-                image_extent: vk::VkExtent2D { width: 640, height: 360 },
+                image_extent: vk::VkExtent2D {
+                    width: 640,
+                    height: 360,
+                },
                 image_array_layers: 1,
                 image_usage: vk::VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
                 image_sharing_mode: vk::VK_SHARING_MODE_EXCLUSIVE,
@@ -2618,7 +2698,10 @@ mod linux {
                     p_image_indices: &idx,
                     p_results: ptr::null_mut(),
                 };
-                assert_eq!(unsafe { queue_present_khr(fake_queue, &present_info) }, vk::VK_SUCCESS);
+                assert_eq!(
+                    unsafe { queue_present_khr(fake_queue, &present_info) },
+                    vk::VK_SUCCESS
+                );
             }
             let mut idx = 0u32;
             assert_eq!(
@@ -2629,7 +2712,11 @@ mod linux {
             // Host sends Release for sc2 (generation 2, slot 0), but sc1 drains the socket first.
             send_msg_with_fds(
                 host_stream.as_raw_fd(),
-                &DmabufMsg::Release(DmabufRelease { generation: 2, slot: 0 }).encode(),
+                &DmabufMsg::Release(DmabufRelease {
+                    generation: 2,
+                    slot: 0,
+                })
+                .encode(),
                 &[],
             )
             .expect("send release");
@@ -2668,7 +2755,7 @@ mod linux {
 
         #[test]
         fn prepare_connected_client_drops_dead_client_and_create_swapchain_clears_stale_dead_client()
-        {
+         {
             // 1. If the peer disconnects during the HostCaps wait, prepare_connected_client
             //    must discard the dead DmabufClient instead of storing it in DeviceInner.
             let (client_stream, host_stream) = UnixStream::pair().expect("pair");
@@ -2751,7 +2838,10 @@ mod linux {
                 min_image_count: 3,
                 image_format: 44,
                 image_color_space: 0,
-                image_extent: vk::VkExtent2D { width: 640, height: 360 },
+                image_extent: vk::VkExtent2D {
+                    width: 640,
+                    height: 360,
+                },
                 image_array_layers: 1,
                 image_usage: vk::VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
                 image_sharing_mode: vk::VK_SHARING_MODE_EXCLUSIVE,
@@ -2769,7 +2859,10 @@ mod linux {
                 unsafe { create_swapchain_khr(fake_dev, &info, ptr::null(), &mut sc) },
                 vk::VK_SUCCESS
             );
-            assert!(sc != 0 && sc < VIRTUAL_SWAPCHAIN_HANDLE_BASE, "expected real WSI fallback");
+            assert!(
+                sc != 0 && sc < VIRTUAL_SWAPCHAIN_HANDLE_BASE,
+                "expected real WSI fallback"
+            );
             assert!(
                 state.inner.lock().client.is_none(),
                 "stale dead DmabufClient must be cleared from DeviceInner"
@@ -2849,17 +2942,66 @@ mod tests {
         assert!(iface.pfn_get_device_proc_addr.is_some());
         assert!(iface.pfn_get_physical_device_proc_addr.is_none());
 
-        assert!(unsafe { peerparty_vkGetInstanceProcAddr(ptr::null_mut(), c"vkCreateInstance".as_ptr()) }.is_some());
-        assert!(unsafe { peerparty_vkGetInstanceProcAddr(ptr::null_mut(), c"vkGetInstanceProcAddr".as_ptr()) }.is_some());
-        assert!(unsafe { peerparty_vkGetInstanceProcAddr(ptr::null_mut(), c"vkDestroyInstance".as_ptr()) }.is_none());
-        assert!(unsafe { peerparty_vkGetInstanceProcAddr(ptr::null_mut(), c"vkCreateDevice".as_ptr()) }.is_none());
-        assert!(unsafe { peerparty_vkGetInstanceProcAddr(ptr::null_mut(), c"vkGetDeviceProcAddr".as_ptr()) }.is_none());
-        assert!(unsafe { peerparty_vkGetInstanceProcAddr(ptr::null_mut(), c"vkDestroyDevice".as_ptr()) }.is_none());
-        assert!(unsafe { peerparty_vkGetInstanceProcAddr(ptr::null_mut(), c"vkQueuePresentKHR".as_ptr()) }.is_none());
-        assert!(unsafe { peerparty_vkGetInstanceProcAddr(ptr::null_mut(), c"vkCreateSwapchainKHR".as_ptr()) }.is_none());
-        assert!(unsafe { peerparty_vkGetInstanceProcAddr(ptr::null_mut(), c"vkDoesNotExist".as_ptr()) }.is_none());
-        assert!(unsafe { peerparty_vkGetDeviceProcAddr(ptr::null_mut(), c"vkGetDeviceProcAddr".as_ptr()) }.is_some());
-        assert!(unsafe { peerparty_vkGetDeviceProcAddr(ptr::null_mut(), c"vkDoesNotExist".as_ptr()) }.is_none());
+        assert!(
+            unsafe {
+                peerparty_vkGetInstanceProcAddr(ptr::null_mut(), c"vkCreateInstance".as_ptr())
+            }
+            .is_some()
+        );
+        assert!(
+            unsafe {
+                peerparty_vkGetInstanceProcAddr(ptr::null_mut(), c"vkGetInstanceProcAddr".as_ptr())
+            }
+            .is_some()
+        );
+        assert!(
+            unsafe {
+                peerparty_vkGetInstanceProcAddr(ptr::null_mut(), c"vkDestroyInstance".as_ptr())
+            }
+            .is_none()
+        );
+        assert!(
+            unsafe { peerparty_vkGetInstanceProcAddr(ptr::null_mut(), c"vkCreateDevice".as_ptr()) }
+                .is_none()
+        );
+        assert!(
+            unsafe {
+                peerparty_vkGetInstanceProcAddr(ptr::null_mut(), c"vkGetDeviceProcAddr".as_ptr())
+            }
+            .is_none()
+        );
+        assert!(
+            unsafe {
+                peerparty_vkGetInstanceProcAddr(ptr::null_mut(), c"vkDestroyDevice".as_ptr())
+            }
+            .is_none()
+        );
+        assert!(
+            unsafe {
+                peerparty_vkGetInstanceProcAddr(ptr::null_mut(), c"vkQueuePresentKHR".as_ptr())
+            }
+            .is_none()
+        );
+        assert!(
+            unsafe {
+                peerparty_vkGetInstanceProcAddr(ptr::null_mut(), c"vkCreateSwapchainKHR".as_ptr())
+            }
+            .is_none()
+        );
+        assert!(
+            unsafe { peerparty_vkGetInstanceProcAddr(ptr::null_mut(), c"vkDoesNotExist".as_ptr()) }
+                .is_none()
+        );
+        assert!(
+            unsafe {
+                peerparty_vkGetDeviceProcAddr(ptr::null_mut(), c"vkGetDeviceProcAddr".as_ptr())
+            }
+            .is_some()
+        );
+        assert!(
+            unsafe { peerparty_vkGetDeviceProcAddr(ptr::null_mut(), c"vkDoesNotExist".as_ptr()) }
+                .is_none()
+        );
     }
 
     #[cfg(target_os = "linux")]

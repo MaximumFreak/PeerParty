@@ -26,13 +26,13 @@
 //! the first time a game's folder is used here with none of its own yet, such a folder
 //! is copied in, so that progress carries over.
 
+#[cfg(test)]
+use peerparty_core::sync::Mutex;
+use peerparty_core::sync::{RwLock, traced};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
-use peerparty_core::sync::{RwLock, traced};
-#[cfg(test)]
-use peerparty_core::sync::Mutex;
 
 use peerparty_protocol::saves::{self as layout, Discovered, Roots, Zone};
 
@@ -93,7 +93,8 @@ pub struct State {
 static STATE: RwLock<Option<Arc<State>>> = RwLock::new(None);
 static VFS_ACTIVE: AtomicBool = AtomicBool::new(false);
 /// Seed roots handled this run (lowercase `zone\rel`).
-static SEEDED: LazyLock<traced::Mutex<HashSet<String>>> = LazyLock::new(|| traced::Mutex::new("saves.vfs.seeded", Default::default()));
+static SEEDED: LazyLock<traced::Mutex<HashSet<String>>> =
+    LazyLock::new(|| traced::Mutex::new("saves.vfs.seeded", Default::default()));
 /// Paths in the game's folder (lowercase rel) the player has a file or folder of its own
 /// for, and the ones it deleted.
 static OWN: LazyLock<RwLock<HashSet<String>>> = LazyLock::new(RwLock::default);
@@ -101,7 +102,8 @@ static OWN_ANY: AtomicBool = AtomicBool::new(false);
 static WHITEOUTS: LazyLock<RwLock<HashSet<String>>> = LazyLock::new(RwLock::default);
 static WHITEOUTS_ANY: AtomicBool = AtomicBool::new(false);
 /// Player 1's lines noted this run (`discovered.txt` holds them all).
-static NOTED: LazyLock<traced::Mutex<HashSet<Discovered>>> = LazyLock::new(|| traced::Mutex::new("saves.vfs.noted", Default::default()));
+static NOTED: LazyLock<traced::Mutex<HashSet<Discovered>>> =
+    LazyLock::new(|| traced::Mutex::new("saves.vfs.noted", Default::default()));
 static LISTING_GAP: AtomicBool = AtomicBool::new(false);
 /// A file in the game's folder bigger than this isn't copied in on a write (a game
 /// opening its archives for writing): the player shares the game's.
@@ -119,10 +121,15 @@ pub fn state() -> Option<Arc<State>> {
 
 /// This game's id for its saves: the launcher's, else one from the exe's path.
 pub fn game_id() -> String {
-    crate::config::HookConfig::global().save_game.clone().unwrap_or_else(|| {
-        let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-        layout::game_id(&exe)
-    })
+    crate::config::HookConfig::global()
+        .save_game
+        .clone()
+        .unwrap_or_else(|| {
+            let exe = std::env::current_exe()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            layout::game_id(&exe)
+        })
 }
 
 /// The real folders the zones start at, in this process.
@@ -130,18 +137,43 @@ pub fn roots() -> Roots {
     let c = crate::config::HookConfig::global();
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
     let profile = env("USERPROFILE");
-    let under_profile = |rest: &str| profile.as_ref().map(|p| format!("{}\\{rest}", p.trim_end_matches('\\')));
+    let under_profile = |rest: &str| {
+        profile
+            .as_ref()
+            .map(|p| format!("{}\\{rest}", p.trim_end_matches('\\')))
+    };
     let mut shared: Vec<String> = ["TEMP", "TMP"].iter().filter_map(|k| env(k)).collect();
-    shared.extend(crate::util::local_store::peerparty_dir().map(|d| d.to_string_lossy().into_owned()));
-    shared.extend([&c.galaxy_dir, &c.playfab_dir, &c.ugs_dir, &c.rallyhere_dir, &c.demonware_dir, &c.log_dir].into_iter().flatten().map(|d| d.to_string_lossy().into_owned()));
+    shared.extend(
+        crate::util::local_store::peerparty_dir().map(|d| d.to_string_lossy().into_owned()),
+    );
+    shared.extend(
+        [
+            &c.galaxy_dir,
+            &c.playfab_dir,
+            &c.ugs_dir,
+            &c.rallyhere_dir,
+            &c.demonware_dir,
+            &c.log_dir,
+        ]
+        .into_iter()
+        .flatten()
+        .map(|d| d.to_string_lossy().into_owned()),
+    );
     shared.extend(c.shared_save_paths.iter().cloned());
-    let game_dir = c.game_root.clone().or_else(|| std::env::current_exe().ok()?.parent().map(|p| p.to_string_lossy().into_owned()));
+    let game_dir = c.game_root.clone().or_else(|| {
+        std::env::current_exe()
+            .ok()?
+            .parent()
+            .map(|p| p.to_string_lossy().into_owned())
+    });
     Roots {
-        local_low: shell_folder("{A520A1A4-1780-4FF6-BD18-167343C5AF16}").or_else(|| under_profile(r"AppData\LocalLow")),
+        local_low: shell_folder("{A520A1A4-1780-4FF6-BD18-167343C5AF16}")
+            .or_else(|| under_profile(r"AppData\LocalLow")),
         local: env("LOCALAPPDATA").or_else(|| shell_folder("Local AppData")),
         roaming: env("APPDATA").or_else(|| shell_folder("AppData")),
         documents: shell_folder("Personal").or_else(|| under_profile("Documents")),
-        saved_games: shell_folder("{4C5C32FF-BB9D-43B0-B5B4-2D72E54EAAA4}").or_else(|| under_profile("Saved Games")),
+        saved_games: shell_folder("{4C5C32FF-BB9D-43B0-B5B4-2D72E54EAAA4}")
+            .or_else(|| under_profile("Saved Games")),
         game_dir,
         extra: c.save_paths.clone(),
         shared,
@@ -152,18 +184,32 @@ pub fn roots() -> Roots {
 /// Documents folder may be moved (to another drive, a synced folder) and still be the one
 /// games use.
 fn shell_folder(name: &str) -> Option<String> {
-    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegGetValueW};
+    use windows_sys::Win32::System::Registry::{
+        HKEY_CURRENT_USER, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegGetValueW,
+    };
     let w = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
     let key = w(r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders");
     let value = w(name);
     let mut buf = vec![0u16; 1024];
     let mut len = (buf.len() * 2) as u32;
-    let rc = unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), value.as_ptr(), RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ, std::ptr::null_mut(), buf.as_mut_ptr().cast(), &mut len) };
+    let rc = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
+            std::ptr::null_mut(),
+            buf.as_mut_ptr().cast(),
+            &mut len,
+        )
+    };
     if rc != 0 {
         return None;
     }
     let n = (len as usize / 2).min(buf.len());
-    let s = String::from_utf16_lossy(&buf[..n]).trim_end_matches('\0').to_string();
+    let s = String::from_utf16_lossy(&buf[..n])
+        .trim_end_matches('\0')
+        .to_string();
     (!s.is_empty() && !s.contains('%')).then_some(s)
 }
 
@@ -172,7 +218,10 @@ fn shell_folder(name: &str) -> Option<String> {
 pub fn start(slot: u32) {
     let _busy = Busy::enter();
     let Some(data) = crate::util::local_store::peerparty_dir() else {
-        log!("saves: no folder for PeerParty's data; player {}'s saves aren't kept apart", slot + 1);
+        log!(
+            "saves: no folder for PeerParty's data; player {}'s saves aren't kept apart",
+            slot + 1
+        );
         return;
     };
     let c = crate::config::HookConfig::global();
@@ -189,7 +238,10 @@ pub fn start(slot: u32) {
     };
     let show = |o: &Option<String>| o.clone().unwrap_or_else(|| "unknown".into());
     if slot == 0 {
-        log!("saves: player 1 keeps the real folders; where the game writes its saves is noted in {}", st.first.join(layout::DISCOVERED).display());
+        log!(
+            "saves: player 1 keeps the real folders; where the game writes its saves is noted in {}",
+            st.first.join(layout::DISCOVERED).display()
+        );
     } else {
         log!(
             "saves: player {}'s saves are its own, in {} (game {}): LocalLow {}, Local {}, Roaming {}, Documents {}, Saved Games {}; the game's folder {} is read through; {}",
@@ -202,10 +254,18 @@ pub fn start(slot: u32) {
             show(&st.roots.documents),
             show(&st.roots.saved_games),
             show(&st.roots.game_dir),
-            if st.seed { "a game folder it has none of yet starts as a copy of player 1's" } else { "it starts with none of player 1's (fresh)" }
+            if st.seed {
+                "a game folder it has none of yet starts as a copy of player 1's"
+            } else {
+                "it starts with none of player 1's (fresh)"
+            }
         );
         if !st.roots.extra.is_empty() {
-            log!("saves: player {}'s folders named for the game: {}", slot + 1, st.roots.extra.join("; "));
+            log!(
+                "saves: player {}'s folders named for the game: {}",
+                slot + 1,
+                st.roots.extra.join("; ")
+            );
         }
         load_game_dir_files(&st);
     }
@@ -239,11 +299,21 @@ fn load_game_dir_files(st: &State) {
     let mut w = WHITEOUTS.write();
     w.clear();
     if let Ok(text) = std::fs::read_to_string(st.player.join(layout::WHITEOUTS)) {
-        w.extend(text.lines().map(|l| l.trim().to_lowercase()).filter(|l| !l.is_empty()).take(20_000));
+        w.extend(
+            text.lines()
+                .map(|l| l.trim().to_lowercase())
+                .filter(|l| !l.is_empty())
+                .take(20_000),
+        );
     }
     WHITEOUTS_ANY.store(!w.is_empty(), Ordering::Release);
     if !own.is_empty() || !w.is_empty() {
-        log!("saves: player {} has {} files of its own in the game's folder, and deleted {} there", st.slot + 1, own.len(), w.len());
+        log!(
+            "saves: player {} has {} files of its own in the game's folder, and deleted {} there",
+            st.slot + 1,
+            own.len(),
+            w.len()
+        );
     }
 }
 
@@ -255,7 +325,9 @@ fn save_whiteouts(st: &State) {
         v.into_iter().map(|l| format!("{l}\r\n")).collect()
     };
     let path = st.player.join(layout::WHITEOUTS);
-    if let Err(e) = std::fs::create_dir_all(&st.player).and_then(|()| super::write_whole(&path, text.as_bytes())) {
+    if let Err(e) = std::fs::create_dir_all(&st.player)
+        .and_then(|()| super::write_whole(&path, text.as_bytes()))
+    {
         log!("saves: {} couldn't be written ({e})", path.display());
     }
 }
@@ -265,7 +337,14 @@ fn save_whiteouts(st: &State) {
 unsafe fn full_path_raw(w: *const u16) -> Option<String> {
     use windows_sys::Win32::Storage::FileSystem::GetFullPathNameW;
     let mut stack = [0u16; 1024];
-    let n = unsafe { GetFullPathNameW(w, stack.len() as u32, stack.as_mut_ptr(), std::ptr::null_mut()) } as usize;
+    let n = unsafe {
+        GetFullPathNameW(
+            w,
+            stack.len() as u32,
+            stack.as_mut_ptr(),
+            std::ptr::null_mut(),
+        )
+    } as usize;
     if n == 0 {
         return None;
     }
@@ -277,7 +356,9 @@ unsafe fn full_path_raw(w: *const u16) -> Option<String> {
     }
     let mut buf = vec![0u16; n + 1];
     loop {
-        let m = unsafe { GetFullPathNameW(w, buf.len() as u32, buf.as_mut_ptr(), std::ptr::null_mut()) } as usize;
+        let m = unsafe {
+            GetFullPathNameW(w, buf.len() as u32, buf.as_mut_ptr(), std::ptr::null_mut())
+        } as usize;
         if m == 0 || m > 1 << 16 {
             return None;
         }
@@ -298,7 +379,11 @@ pub fn full_path(path: &str) -> Option<String> {
 /// path that fit for player 1 still opens for player 2 under a deeper folder.
 fn as_game_path(p: &Path) -> String {
     let s = p.to_string_lossy().into_owned();
-    if s.len() >= 248 && !s.starts_with(r"\\") { format!(r"\\?\{s}") } else { s }
+    if s.len() >= 248 && !s.starts_with(r"\\") {
+        format!(r"\\?\{s}")
+    } else {
+        s
+    }
 }
 
 fn ensure_parent(p: &Path) {
@@ -331,7 +416,9 @@ impl Drop for Busy {
 /// Where the game's call with `path` goes (module comment). The file calls made here
 /// pass straight through (`Busy`).
 pub fn route(path: &str, intent: Intent) -> Route {
-    let Some(st) = state() else { return Route::Same };
+    let Some(st) = state() else {
+        return Route::Same;
+    };
     let _busy = Busy::enter();
     if st.slot == 0 {
         if intent.writes() {
@@ -339,14 +426,18 @@ pub fn route(path: &str, intent: Intent) -> Route {
         }
         return Route::Same;
     }
-    let Some(full) = full_path(path) else { return Route::Same };
+    let Some(full) = full_path(path) else {
+        return Route::Same;
+    };
     route_full(&st, &full, intent)
 }
 
 /// Wide-string fast path for `route`, avoiding the UTF-16 -> UTF-8 -> UTF-16 round-trip
 /// (and skipping string decoding completely on Player 1 read-only calls).
 pub unsafe fn route_w(name: *const u16, intent: Intent) -> Route {
-    let Some(st) = state() else { return Route::Same };
+    let Some(st) = state() else {
+        return Route::Same;
+    };
     let _busy = Busy::enter();
     if st.slot == 0 {
         if intent.writes()
@@ -356,16 +447,23 @@ pub unsafe fn route_w(name: *const u16, intent: Intent) -> Route {
         }
         return Route::Same;
     }
-    let Some(full) = (unsafe { full_path_raw(name) }) else { return Route::Same };
+    let Some(full) = (unsafe { full_path_raw(name) }) else {
+        return Route::Same;
+    };
     route_full(&st, &full, intent)
 }
 
 fn route_full(st: &State, full: &str, intent: Intent) -> Route {
-    let Some((zone, rel)) = layout::classify(&st.roots, full) else { return Route::Same };
+    let Some((zone, rel)) = layout::classify(&st.roots, full) else {
+        return Route::Same;
+    };
     if zone != Zone::GameDir {
         let sandbox = layout::sandbox_path(&st.fs, zone, &rel);
         first_use(st, zone, &rel, full);
-        if matches!(intent, Intent::Write | Intent::Create | Intent::Mkdir | Intent::MoveFrom) {
+        if matches!(
+            intent,
+            Intent::Write | Intent::Create | Intent::Mkdir | Intent::MoveFrom
+        ) {
             ensure_parent(&sandbox);
         }
         return Route::To(as_game_path(&sandbox));
@@ -377,7 +475,11 @@ fn route_full(st: &State, full: &str, intent: Intent) -> Route {
 fn game_dir_route(st: &State, rel: &str, real: &str, intent: Intent) -> Route {
     if matches!(intent, Intent::Read) {
         if layout::strict_in_game_dir(rel) {
-            return Route::To(as_game_path(&layout::sandbox_path(&st.fs, Zone::GameDir, rel)));
+            return Route::To(as_game_path(&layout::sandbox_path(
+                &st.fs,
+                Zone::GameDir,
+                rel,
+            )));
         }
         let any_noted = NOTED_GAME_DIR_ANY.load(Ordering::Acquire);
         let any_own = OWN_ANY.load(Ordering::Acquire);
@@ -390,14 +492,19 @@ fn game_dir_route(st: &State, rel: &str, real: &str, intent: Intent) -> Route {
             || (any_own && OWN.read().contains(&key))
             || (any_white && WHITEOUTS.read().contains(&key));
         return if redirect {
-            Route::To(as_game_path(&layout::sandbox_path(&st.fs, Zone::GameDir, rel)))
+            Route::To(as_game_path(&layout::sandbox_path(
+                &st.fs,
+                Zone::GameDir,
+                rel,
+            )))
         } else {
             Route::Same
         };
     }
     let sandbox = layout::sandbox_path(&st.fs, Zone::GameDir, rel);
     let key = rel.to_lowercase();
-    let strict = layout::strict_in_game_dir(rel) || (NOTED_GAME_DIR_ANY.load(Ordering::Acquire) && NOTED_GAME_DIR.read().contains(&key));
+    let strict = layout::strict_in_game_dir(rel)
+        || (NOTED_GAME_DIR_ANY.load(Ordering::Acquire) && NOTED_GAME_DIR.read().contains(&key));
     let own = OWN_ANY.load(Ordering::Acquire) && OWN.read().contains(&key);
     let deleted = WHITEOUTS_ANY.load(Ordering::Acquire) && WHITEOUTS.read().contains(&key);
     let to = || Route::To(as_game_path(&sandbox));
@@ -440,7 +547,11 @@ fn game_dir_route(st: &State, rel: &str, real: &str, intent: Intent) -> Route {
                 }
                 Ok(m) if m.len() > COPY_UP_MAX => {
                     crate::log_throttled!(8, |_| {
-                        log!("gap: saves: {real} is {} MB, too big to copy for player {}: it writes the game's own", m.len() >> 20, st.slot + 1)
+                        log!(
+                            "gap: saves: {real} is {} MB, too big to copy for player {}: it writes the game's own",
+                            m.len() >> 20,
+                            st.slot + 1
+                        )
                     });
                     Route::Same
                 }
@@ -448,12 +559,19 @@ fn game_dir_route(st: &State, rel: &str, real: &str, intent: Intent) -> Route {
                     ensure_parent(&sandbox);
                     match std::fs::copy(real, &sandbox) {
                         Ok(_) => {
-                            log!("saves: player {} writes {real}: copied into its own folder first ({})", st.slot + 1, sandbox.display());
+                            log!(
+                                "saves: player {} writes {real}: copied into its own folder first ({})",
+                                st.slot + 1,
+                                sandbox.display()
+                            );
                             mine(st);
                             to()
                         }
                         Err(e) => {
-                            log!("gap: saves: {real} couldn't be copied for player {} ({e}); it starts as a new file there", st.slot + 1);
+                            log!(
+                                "gap: saves: {real} couldn't be copied for player {} ({e}); it starts as a new file there",
+                                st.slot + 1
+                            );
                             mine(st);
                             to()
                         }
@@ -491,7 +609,10 @@ fn game_dir_route(st: &State, rel: &str, real: &str, intent: Intent) -> Route {
                     inserted
                 };
                 if inserted {
-                    log!("saves: player {} deleted {real}: gone for it, kept for player 1", st.slot + 1);
+                    log!(
+                        "saves: player {} deleted {real}: gone for it, kept for player 1",
+                        st.slot + 1
+                    );
                     save_whiteouts(st);
                 }
                 if !own {
@@ -507,7 +628,9 @@ fn game_dir_route(st: &State, rel: &str, real: &str, intent: Intent) -> Route {
 /// is now gone for the player too.
 pub fn gone(path: &str) {
     let _busy = Busy::enter();
-    let Some(st) = state().filter(|s| s.slot != 0) else { return };
+    let Some(st) = state().filter(|s| s.slot != 0) else {
+        return;
+    };
     let Some(full) = full_path(path) else { return };
     if let Some((Zone::GameDir, rel)) = layout::classify(&st.roots, &full) {
         let key = rel.to_lowercase();
@@ -541,7 +664,9 @@ static NOTED_GAME_DIR_ANY: AtomicBool = AtomicBool::new(false);
 /// The first time a game's folder (`seed_root`) is used this run: an older PeerParty's
 /// twin of it is copied in, or (`seed`) player 1's, if the player has none of its own.
 fn first_use(st: &State, zone: Zone, rel: &str, full: &str) {
-    let Some(seed) = layout::seed_root(zone, rel) else { return };
+    let Some(seed) = layout::seed_root(zone, rel) else {
+        return;
+    };
     let key = format!("{}\\{}", zone.dir_name(), seed).to_lowercase();
     if crate::sys::lock(&SEEDED).contains(&key) {
         return;
@@ -553,33 +678,66 @@ fn first_use(st: &State, zone: Zone, rel: &str, full: &str) {
     let real_root = real_root(&layout::normalize(full), rel, &seed);
     let mine = layout::sandbox_path(&st.fs, zone, &seed);
     if mine.exists() {
-        log!("saves: player {}: {} is its own already ({})", st.slot + 1, real_root.as_deref().unwrap_or(&seed), mine.display());
+        log!(
+            "saves: player {}: {} is its own already ({})",
+            st.slot + 1,
+            real_root.as_deref().unwrap_or(&seed),
+            mine.display()
+        );
         return;
     }
     let Some(real_root) = real_root else { return };
     if let Some(old) = legacy_twin(&real_root, st.slot) {
         match super::copy_fresh(&old, &mine) {
-            Ok(n) => log!("saves: player {}: an older PeerParty's {} is now its own ({n} files copied to {})", st.slot + 1, old.display(), mine.display()),
-            Err(e) => log!("saves: player {}: copying an older PeerParty's {} failed ({e})", st.slot + 1, old.display()),
+            Ok(n) => log!(
+                "saves: player {}: an older PeerParty's {} is now its own ({n} files copied to {})",
+                st.slot + 1,
+                old.display(),
+                mine.display()
+            ),
+            Err(e) => log!(
+                "saves: player {}: copying an older PeerParty's {} failed ({e})",
+                st.slot + 1,
+                old.display()
+            ),
         }
         return;
     }
     if !st.seed {
-        log!("saves: player {}: {real_root} starts empty for it ({})", st.slot + 1, mine.display());
+        log!(
+            "saves: player {}: {real_root} starts empty for it ({})",
+            st.slot + 1,
+            mine.display()
+        );
         return;
     }
     let from = PathBuf::from(&real_root);
     if !from.exists() {
-        log!("saves: player {}: player 1 has no {real_root} to start from", st.slot + 1);
+        log!(
+            "saves: player {}: player 1 has no {real_root} to start from",
+            st.slot + 1
+        );
         return;
     }
     if super::size_of_tree(&from, super::MAX_COPY) > super::MAX_COPY {
-        log!("saves: player {}: player 1's {real_root} is over {} MB; player {} starts without it", st.slot + 1, super::MAX_COPY >> 20, st.slot + 1);
+        log!(
+            "saves: player {}: player 1's {real_root} is over {} MB; player {} starts without it",
+            st.slot + 1,
+            super::MAX_COPY >> 20,
+            st.slot + 1
+        );
         return;
     }
     match super::copy_fresh(&from, &mine) {
-        Ok(n) => log!("saves: player {}: {real_root} starts as a copy of player 1's ({n} files copied to {})", st.slot + 1, mine.display()),
-        Err(e) => log!("saves: player {}: copying player 1's {real_root} failed ({e}); it starts empty", st.slot + 1),
+        Ok(n) => log!(
+            "saves: player {}: {real_root} starts as a copy of player 1's ({n} files copied to {})",
+            st.slot + 1,
+            mine.display()
+        ),
+        Err(e) => log!(
+            "saves: player {}: copying player 1's {real_root} failed ({e}); it starts empty",
+            st.slot + 1
+        ),
     }
 }
 
@@ -603,22 +761,36 @@ fn legacy_twin(real: &str, slot: u32) -> Option<PathBuf> {
 /// Player 1 wrote `path`: notes the game's folder for it in `discovered.txt`.
 fn watch(st: &State, path: &str) {
     let Some(full) = full_path(path) else { return };
-    let Some((zone, rel)) = layout::classify(&st.roots, &full) else { return };
+    let Some((zone, rel)) = layout::classify(&st.roots, &full) else {
+        return;
+    };
     let norm = layout::normalize(&full);
     let line = if zone == Zone::GameDir {
         // Logs and caches aren't saves: noted, the save manager would list a mod
         // loader's log as player 1's saves and open its folder.
         if layout::noise_in_game_dir(&rel) {
-            crate::log_throttled!(4, |_| log!("saves: player 1 wrote {norm} in the game's folder: a log or cache, not noted as saves"));
+            crate::log_throttled!(4, |_| log!(
+                "saves: player 1 wrote {norm} in the game's folder: a log or cache, not noted as saves"
+            ));
             return;
         }
         // A file the game wrote in its folder, as it is (a whole folder there could be
         // the game's data).
-        Discovered::Files { zone, rel: rel.clone(), real: norm }
+        Discovered::Files {
+            zone,
+            rel: rel.clone(),
+            real: norm,
+        }
     } else {
-        let Some(seed) = layout::seed_root(zone, &rel) else { return };
+        let Some(seed) = layout::seed_root(zone, &rel) else {
+            return;
+        };
         let real = real_root(&norm, &rel, &seed).unwrap_or_default();
-        Discovered::Files { zone, rel: seed, real }
+        Discovered::Files {
+            zone,
+            rel: seed,
+            real,
+        }
     };
     note(st, line);
 }
@@ -644,15 +816,21 @@ pub fn note(st: &State, line: Discovered) {
     }
     all.push(line.clone());
     let out: String = all.iter().map(|d| d.to_line() + "\r\n").collect();
-    match std::fs::create_dir_all(&st.first).and_then(|()| super::write_whole(&path, out.as_bytes())) {
-        Ok(()) => log!("saves: player 1's saves seen at {}", line.to_line().replace('\t', " ")),
+    match std::fs::create_dir_all(&st.first)
+        .and_then(|()| super::write_whole(&path, out.as_bytes()))
+    {
+        Ok(()) => log!(
+            "saves: player 1's saves seen at {}",
+            line.to_line().replace('\t', " ")
+        ),
         Err(e) => log!("saves: {} couldn't be written ({e})", path.display()),
     }
 }
 
 /// Registry keys player 1's game was seen writing (`Software\<vendor>\<product>`,
 /// lowercase): a later player never reads them through (registry.rs).
-static NOTED_REGISTRY: LazyLock<traced::Mutex<HashSet<String>>> = LazyLock::new(|| traced::Mutex::new("saves.vfs.noted_registry", Default::default()));
+static NOTED_REGISTRY: LazyLock<traced::Mutex<HashSet<String>>> =
+    LazyLock::new(|| traced::Mutex::new("saves.vfs.noted_registry", Default::default()));
 
 /// Player 1's notes, read once by a later player (its game-folder saves and the keys its
 /// game writes aren't read through).
@@ -663,7 +841,11 @@ pub fn load_noted() {
     let mut r = crate::sys::lock(&NOTED_REGISTRY);
     for d in Discovered::parse_all(&text) {
         match d {
-            Discovered::Files { zone: Zone::GameDir, rel, .. } => {
+            Discovered::Files {
+                zone: Zone::GameDir,
+                rel,
+                ..
+            } => {
                 g.insert(rel.to_lowercase());
             }
             Discovered::Registry(k) => {
@@ -684,7 +866,9 @@ pub fn noted_registry() -> Vec<String> {
 /// above or below it.
 pub fn written_by_first(path: &str) -> bool {
     let p = path.trim_matches('\\').to_lowercase();
-    crate::sys::lock(&NOTED_REGISTRY).iter().any(|k| p == *k || p.starts_with(&format!("{k}\\")) || k.starts_with(&format!("{p}\\")))
+    crate::sys::lock(&NOTED_REGISTRY)
+        .iter()
+        .any(|k| p == *k || p.starts_with(&format!("{k}\\")) || k.starts_with(&format!("{p}\\")))
 }
 
 /// A listing in the game's folder shows the game's files, not a later player's own
@@ -693,7 +877,9 @@ pub fn listing_gap(path: &str) {
     if LISTING_GAP.swap(true, Ordering::Relaxed) {
         return;
     }
-    log!("gap: saves: a listing of {path} in the game's folder shows the game's files; files player 2+ made there are left out of it");
+    log!(
+        "gap: saves: a listing of {path} in the game's folder shows the game's files; files player 2+ made there are left out of it"
+    );
 }
 
 #[cfg(test)]
@@ -705,11 +891,25 @@ pub(crate) mod tests {
     #[test]
     fn a_seed_root_named_with_a_trailing_backslash_is_found() {
         let (rel, seed) = ("Some Game", "Some Game");
-        assert_eq!(real_root(r"C:\Users\p\AppData\Local\Some Game", rel, seed).as_deref(), Some(r"C:\Users\p\AppData\Local\Some Game"));
-        assert_eq!(real_root(r"C:\Users\p\AppData\Local\Some Game\", rel, seed).as_deref(), Some(r"C:\Users\p\AppData\Local\Some Game"));
-        assert_eq!(real_root(r"C:\Users\p\AppData\Local\Some Game\\", rel, seed).as_deref(), Some(r"C:\Users\p\AppData\Local\Some Game"));
         assert_eq!(
-            real_root(r"C:\Users\p\AppData\Local\Some Game\Saves\slot1.sav", r"Some Game\Saves\slot1.sav", seed).as_deref(),
+            real_root(r"C:\Users\p\AppData\Local\Some Game", rel, seed).as_deref(),
+            Some(r"C:\Users\p\AppData\Local\Some Game")
+        );
+        assert_eq!(
+            real_root(r"C:\Users\p\AppData\Local\Some Game\", rel, seed).as_deref(),
+            Some(r"C:\Users\p\AppData\Local\Some Game")
+        );
+        assert_eq!(
+            real_root(r"C:\Users\p\AppData\Local\Some Game\\", rel, seed).as_deref(),
+            Some(r"C:\Users\p\AppData\Local\Some Game")
+        );
+        assert_eq!(
+            real_root(
+                r"C:\Users\p\AppData\Local\Some Game\Saves\slot1.sav",
+                r"Some Game\Saves\slot1.sav",
+                seed
+            )
+            .as_deref(),
             Some(r"C:\Users\p\AppData\Local\Some Game")
         );
         assert_eq!(real_root("short", "a longer rel", seed), None);
@@ -788,19 +988,43 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&real).unwrap();
         std::fs::write(real.join("data_full_-99.data"), "player 1").unwrap();
         install(test_state(&b, 1, false));
-        let p = real.join("data_full_-99.data").to_string_lossy().into_owned();
+        let p = real
+            .join("data_full_-99.data")
+            .to_string_lossy()
+            .into_owned();
         let read = to(route(&p, Intent::Read));
-        assert_eq!(read, b.join(r"data\saves\test-game-00000000\player-2\fs\LocalLow\Co\Game\data_full_-99.data"));
+        assert_eq!(
+            read,
+            b.join(
+                r"data\saves\test-game-00000000\player-2\fs\LocalLow\Co\Game\data_full_-99.data"
+            )
+        );
         assert!(!read.exists(), "nothing of player 1's read through");
         assert!(!read.parent().unwrap().exists(), "a read makes no folder");
         let write = to(route(&p, Intent::Create));
         assert!(write.parent().unwrap().is_dir(), "a write's folder is made");
         std::fs::write(&write, "player 2").unwrap();
-        assert_eq!(std::fs::read_to_string(real.join("data_full_-99.data")).unwrap(), "player 1");
+        assert_eq!(
+            std::fs::read_to_string(real.join("data_full_-99.data")).unwrap(),
+            "player 1"
+        );
         // Shared folders and the zone's root pass through.
-        assert_eq!(route(&b.join(r"real\LocalLow").to_string_lossy(), Intent::Read), Route::Same);
-        assert_eq!(route(&b.join(r"real\Local\NVIDIA\x").to_string_lossy(), Intent::Create), Route::Same);
-        assert_eq!(route(&b.join(r"data\saves\x").to_string_lossy(), Intent::Create), Route::Same, "its own folder isn't redirected again");
+        assert_eq!(
+            route(&b.join(r"real\LocalLow").to_string_lossy(), Intent::Read),
+            Route::Same
+        );
+        assert_eq!(
+            route(
+                &b.join(r"real\Local\NVIDIA\x").to_string_lossy(),
+                Intent::Create
+            ),
+            Route::Same
+        );
+        assert_eq!(
+            route(&b.join(r"data\saves\x").to_string_lossy(), Intent::Create),
+            Route::Same,
+            "its own folder isn't redirected again"
+        );
         uninstall();
         let _ = std::fs::remove_dir_all(&b);
     }
@@ -817,12 +1041,22 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&real).unwrap();
         std::fs::write(real.join("save.dat"), "player 1").unwrap();
         install(test_state(&b, 1, true));
-        let got = to(route(&real.join("save.dat").to_string_lossy(), Intent::Read));
+        let got = to(route(
+            &real.join("save.dat").to_string_lossy(),
+            Intent::Read,
+        ));
         assert_eq!(std::fs::read_to_string(&got).unwrap(), "player 1");
         std::fs::write(&got, "player 2").unwrap();
         install(test_state(&b, 1, true));
-        let again = to(route(&real.join("save.dat").to_string_lossy(), Intent::Read));
-        assert_eq!(std::fs::read_to_string(again).unwrap(), "player 2", "its own stays");
+        let again = to(route(
+            &real.join("save.dat").to_string_lossy(),
+            Intent::Read,
+        ));
+        assert_eq!(
+            std::fs::read_to_string(again).unwrap(),
+            "player 2",
+            "its own stays"
+        );
         // An older build's twin beside player 1's save.
         let docs = b.join(r"real\Documents\My Games\Foo");
         std::fs::create_dir_all(&docs).unwrap();
@@ -830,7 +1064,10 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&twin).unwrap();
         std::fs::write(twin.join("slot0.sav"), "old player 3").unwrap();
         install(test_state(&b, 2, false));
-        let got = to(route(&docs.join("slot0.sav").to_string_lossy(), Intent::Read));
+        let got = to(route(
+            &docs.join("slot0.sav").to_string_lossy(),
+            Intent::Read,
+        ));
         assert_eq!(std::fs::read_to_string(got).unwrap(), "old player 3");
         uninstall();
         let _ = std::fs::remove_dir_all(&b);
@@ -853,31 +1090,68 @@ pub(crate) mod tests {
         std::fs::write(game.join(r"Saves\slot1.dat"), "p1 save").unwrap();
         install(test_state(&b, 1, false));
         let s = |p: &Path| p.to_string_lossy().into_owned();
-        assert_eq!(route(&s(&game.join("data.pak")), Intent::Read), Route::Same, "assets read through");
+        assert_eq!(
+            route(&s(&game.join("data.pak")), Intent::Read),
+            Route::Same,
+            "assets read through"
+        );
         let cfg = to(route(&s(&game.join("config.ini")), Intent::Write));
-        assert_eq!(std::fs::read_to_string(&cfg).unwrap(), "p1 config", "copied in first");
+        assert_eq!(
+            std::fs::read_to_string(&cfg).unwrap(),
+            "p1 config",
+            "copied in first"
+        );
         std::fs::write(&cfg, "p2 config").unwrap();
-        assert_eq!(to(route(&s(&game.join("config.ini")), Intent::Read)), cfg, "read from its own now");
-        assert_eq!(std::fs::read_to_string(game.join("config.ini")).unwrap(), "p1 config");
+        assert_eq!(
+            to(route(&s(&game.join("config.ini")), Intent::Read)),
+            cfg,
+            "read from its own now"
+        );
+        assert_eq!(
+            std::fs::read_to_string(game.join("config.ini")).unwrap(),
+            "p1 config"
+        );
         // Saves folders: its own or nothing.
         let slot = to(route(&s(&game.join(r"Saves\slot1.dat")), Intent::Read));
         assert!(!slot.exists());
-        let stats = to(route(&s(&game.join(r"SteamData\user_stats.ini")), Intent::Write));
+        let stats = to(route(
+            &s(&game.join(r"SteamData\user_stats.ini")),
+            Intent::Write,
+        ));
         assert!(!stats.exists(), "not copied from player 1's");
         // Delete: gone for player 2, kept for player 1, and remembered.
-        assert_eq!(route(&s(&game.join("data.pak")), Intent::Delete), Route::Done);
+        assert_eq!(
+            route(&s(&game.join("data.pak")), Intent::Delete),
+            Route::Done
+        );
         assert!(game.join("data.pak").exists());
         assert!(!to(route(&s(&game.join("data.pak")), Intent::Read)).exists());
-        assert!(std::fs::read_to_string(b.join(r"data\saves\test-game-00000000\player-2\whiteouts.txt")).unwrap().contains("data.pak"));
+        assert!(
+            std::fs::read_to_string(
+                b.join(r"data\saves\test-game-00000000\player-2\whiteouts.txt")
+            )
+            .unwrap()
+            .contains("data.pak")
+        );
         install(test_state(&b, 1, false));
         load_game_dir_files(&state().unwrap());
-        assert!(!to(route(&s(&game.join("data.pak")), Intent::Read)).exists(), "still gone next run");
-        assert_eq!(to(route(&s(&game.join("config.ini")), Intent::Read)), cfg, "its own still found next run");
+        assert!(
+            !to(route(&s(&game.join("data.pak")), Intent::Read)).exists(),
+            "still gone next run"
+        );
+        assert_eq!(
+            to(route(&s(&game.join("config.ini")), Intent::Read)),
+            cfg,
+            "its own still found next run"
+        );
         // Made anew: the whiteout goes.
         let again = to(route(&s(&game.join("data.pak")), Intent::Create));
         std::fs::write(&again, "p2 pak").unwrap();
         assert_eq!(to(route(&s(&game.join("data.pak")), Intent::Read)), again);
-        assert_eq!(std::fs::read_to_string(game.join("data.pak")).unwrap(), "asset");
+        assert_eq!(
+            std::fs::read_to_string(game.join("data.pak")).unwrap(),
+            "asset"
+        );
         uninstall();
         let _ = std::fs::remove_dir_all(&b);
     }
@@ -898,11 +1172,40 @@ pub(crate) mod tests {
         // Trailing backslash on a directory create must not shift the cut past the zone root.
         let dir_slash = format!("{}\\", real.display());
         assert_eq!(route(&dir_slash, Intent::Create), Route::Same);
-        assert_eq!(route(&b.join(r"real\Games\Test Game\Saves\a.sav").to_string_lossy(), Intent::Create), Route::Same);
-        let text = std::fs::read_to_string(b.join(r"data\saves\test-game-00000000\player-1\discovered.txt")).unwrap();
+        assert_eq!(
+            route(
+                &b.join(r"real\Games\Test Game\Saves\a.sav")
+                    .to_string_lossy(),
+                Intent::Create
+            ),
+            Route::Same
+        );
+        let text = std::fs::read_to_string(
+            b.join(r"data\saves\test-game-00000000\player-1\discovered.txt"),
+        )
+        .unwrap();
         let seen = Discovered::parse_all(&text);
-        assert!(seen.contains(&Discovered::Files { zone: Zone::LocalLow, rel: r"Co\Game".into(), real: real.to_string_lossy().into_owned() }), "{text}");
-        assert_eq!(seen.iter().filter(|d| matches!(d, Discovered::Files { zone: Zone::LocalLow, .. })).count(), 1, "{text}");
+        assert!(
+            seen.contains(&Discovered::Files {
+                zone: Zone::LocalLow,
+                rel: r"Co\Game".into(),
+                real: real.to_string_lossy().into_owned()
+            }),
+            "{text}"
+        );
+        assert_eq!(
+            seen.iter()
+                .filter(|d| matches!(
+                    d,
+                    Discovered::Files {
+                        zone: Zone::LocalLow,
+                        ..
+                    }
+                ))
+                .count(),
+            1,
+            "{text}"
+        );
         assert!(seen.iter().any(|d| matches!(d, Discovered::Files { zone: Zone::GameDir, rel, .. } if rel == r"Saves\a.sav")), "{text}");
         // A later player doesn't read through to player 1's noted game-folder saves.
         install(test_state(&b, 1, false));
@@ -910,7 +1213,10 @@ pub(crate) mod tests {
         let game = b.join(r"real\Games\Test Game");
         std::fs::create_dir_all(&game).unwrap();
         std::fs::write(game.join("progress.bin"), "p1").unwrap();
-        assert_eq!(route(&game.join("progress.bin").to_string_lossy(), Intent::Read), Route::Same);
+        assert_eq!(
+            route(&game.join("progress.bin").to_string_lossy(), Intent::Read),
+            Route::Same
+        );
         uninstall();
         let _ = std::fs::remove_dir_all(&b);
     }

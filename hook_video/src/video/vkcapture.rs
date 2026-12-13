@@ -26,16 +26,28 @@ use peerparty_protocol::frame_ring::SLOTS;
 
 use super::super::capture::{self, D3d11Ring, Kind, private_device};
 use super::super::pixels::{CpuFrames, PixelFile};
-use super::{BeginInfo, Funcs, ImageBarrier, ImageInfo, MemAlloc, Pfn, PresentInfo, SubmitInfo, WORLD, com, command_ring, destroy_ring, made, memory_type};
+use super::{
+    BeginInfo, Funcs, ImageBarrier, ImageInfo, MemAlloc, Pfn, PresentInfo, SubmitInfo, WORLD, com,
+    command_ring, destroy_ring, made, memory_type,
+};
 use crate::log;
 
 /// What importing a Direct3D 11 texture takes, by name (core from Vulkan 1.1 but the
 /// last; asked for when the device has them, so a 1.0 device works too).
-const EXTENSIONS: [&CStr; 4] = [c"VK_KHR_external_memory", c"VK_KHR_external_memory_win32", c"VK_KHR_dedicated_allocation", c"VK_KHR_get_memory_requirements2"];
+const EXTENSIONS: [&CStr; 4] = [
+    c"VK_KHR_external_memory",
+    c"VK_KHR_external_memory_win32",
+    c"VK_KHR_dedicated_allocation",
+    c"VK_KHR_get_memory_requirements2",
+];
 const WIN32: &CStr = c"VK_KHR_external_memory_win32";
 /// What signalling the shared Direct3D 11 content fence directly from `vkQueueSubmit`
 /// takes (GPU-to-GPU sync without a CPU `vkWaitForFences` thread).
-const SEMAPHORE_EXTENSIONS: [&CStr; 3] = [c"VK_KHR_external_semaphore", c"VK_KHR_external_semaphore_win32", c"VK_KHR_timeline_semaphore"];
+const SEMAPHORE_EXTENSIONS: [&CStr; 3] = [
+    c"VK_KHR_external_semaphore",
+    c"VK_KHR_external_semaphore_win32",
+    c"VK_KHR_timeline_semaphore",
+];
 const WIN32_SEMAPHORE: &CStr = c"VK_KHR_external_semaphore_win32";
 const TIMELINE_SEMAPHORE: &CStr = c"VK_KHR_timeline_semaphore";
 
@@ -117,17 +129,23 @@ fn asked(info: &DeviceCreateInfo) -> Vec<*const c_char> {
     if info.exts.is_null() {
         return Vec::new();
     }
-    (0..info.ext_count as usize).map(|i| unsafe { *info.exts.add(i) }).collect()
+    (0..info.ext_count as usize)
+        .map(|i| unsafe { *info.exts.add(i) })
+        .collect()
 }
 
 fn has(list: &[*const c_char], name: &CStr) -> bool {
-    list.iter().any(|p| !p.is_null() && unsafe { CStr::from_ptr(*p) } == name)
+    list.iter()
+        .any(|p| !p.is_null() && unsafe { CStr::from_ptr(*p) } == name)
 }
 
 /// The physical device's extensions.
 fn device_extensions(phys: usize) -> Vec<String> {
-    type Enumerate = unsafe extern "system" fn(usize, *const c_char, *mut u32, *mut [u8; 260]) -> i32;
-    let Some(f) = com::proc(super::module(), c"vkEnumerateDeviceExtensionProperties") else { return Vec::new() };
+    type Enumerate =
+        unsafe extern "system" fn(usize, *const c_char, *mut u32, *mut [u8; 260]) -> i32;
+    let Some(f) = com::proc(super::module(), c"vkEnumerateDeviceExtensionProperties") else {
+        return Vec::new();
+    };
     let f: Enumerate = unsafe { std::mem::transmute(f) };
     let mut n = 0u32;
     if unsafe { f(phys, std::ptr::null(), &mut n, std::ptr::null_mut()) } != 0 {
@@ -137,7 +155,12 @@ fn device_extensions(phys: usize) -> Vec<String> {
     if unsafe { f(phys, std::ptr::null(), &mut n, props.as_mut_ptr()) } < 0 {
         return Vec::new();
     }
-    props.iter().take(n as usize).filter_map(|p| CStr::from_bytes_until_nul(&p[..256]).ok()).map(|c| c.to_string_lossy().into_owned()).collect()
+    props
+        .iter()
+        .take(n as usize)
+        .filter_map(|p| CStr::from_bytes_until_nul(&p[..256]).ok())
+        .map(|c| c.to_string_lossy().into_owned())
+        .collect()
 }
 
 /// The extension plan for a split-screen copy's device: the game's extensions plus what
@@ -147,8 +170,15 @@ pub(super) fn extensions_for(phys: usize, info: &DeviceCreateInfo) -> ExtensionP
     let mut mem_list = asked(info);
     let have = device_extensions(phys);
     if !have.iter().any(|e| e.as_bytes() == WIN32.to_bytes()) {
-        log!("video: this Vulkan device can't import shared textures; the session shows the copy's window instead");
-        return ExtensionPlan { list: None, mem_only: None, can_import: false, can_timeline: false };
+        log!(
+            "video: this Vulkan device can't import shared textures; the session shows the copy's window instead"
+        );
+        return ExtensionPlan {
+            list: None,
+            mem_only: None,
+            can_import: false,
+            can_timeline: false,
+        };
     }
     let before = mem_list.len();
     for e in EXTENSIONS {
@@ -157,8 +187,12 @@ pub(super) fn extensions_for(phys: usize, info: &DeviceCreateInfo) -> ExtensionP
         }
     }
     let mem_only = (mem_list.len() > before).then(|| mem_list.clone());
-    let can_timeline = have.iter().any(|e| e.as_bytes() == WIN32_SEMAPHORE.to_bytes())
-        && have.iter().any(|e| e.as_bytes() == TIMELINE_SEMAPHORE.to_bytes());
+    let can_timeline = have
+        .iter()
+        .any(|e| e.as_bytes() == WIN32_SEMAPHORE.to_bytes())
+        && have
+            .iter()
+            .any(|e| e.as_bytes() == TIMELINE_SEMAPHORE.to_bytes());
     let mut full = mem_list;
     if can_timeline {
         for e in SEMAPHORE_EXTENSIONS {
@@ -168,14 +202,20 @@ pub(super) fn extensions_for(phys: usize, info: &DeviceCreateInfo) -> ExtensionP
         }
     }
     let list = (full.len() > before).then_some(full);
-    ExtensionPlan { list, mem_only, can_import: true, can_timeline }
+    ExtensionPlan {
+        list,
+        mem_only,
+        can_import: true,
+        can_timeline,
+    }
 }
 
 /// The adapter's LUID, for a Direct3D 11 device on the same one (Vulkan 1.1 devices).
 pub(super) fn luid(phys: usize) -> Option<(u32, i32)> {
     let m = super::module();
     type Props = unsafe extern "system" fn(usize, *mut [u64; 128]);
-    let props: Props = unsafe { std::mem::transmute(com::proc(m, c"vkGetPhysicalDeviceProperties")?) };
+    let props: Props =
+        unsafe { std::mem::transmute(com::proc(m, c"vkGetPhysicalDeviceProperties")?) };
     let mut p = [0u64; 128];
     unsafe { props(phys, &mut p) };
     let api = p[0] as u32;
@@ -199,11 +239,29 @@ pub(super) fn luid(phys: usize) -> Option<(u32, i32)> {
         props: [u64; 128],
     }
     type Props2Fn = unsafe extern "system" fn(usize, *mut Props2);
-    let props2: Props2Fn = unsafe { std::mem::transmute(com::proc(m, c"vkGetPhysicalDeviceProperties2")?) };
-    let mut id = IdProps { s_type: 1000071004, next: 0, device_uuid: [0; 16], driver_uuid: [0; 16], luid: [0; 8], node_mask: 0, luid_valid: 0 };
-    let mut p2 = Props2 { s_type: 1000059001, next: &mut id, props: [0; 128] };
+    let props2: Props2Fn =
+        unsafe { std::mem::transmute(com::proc(m, c"vkGetPhysicalDeviceProperties2")?) };
+    let mut id = IdProps {
+        s_type: 1000071004,
+        next: 0,
+        device_uuid: [0; 16],
+        driver_uuid: [0; 16],
+        luid: [0; 8],
+        node_mask: 0,
+        luid_valid: 0,
+    };
+    let mut p2 = Props2 {
+        s_type: 1000059001,
+        next: &mut id,
+        props: [0; 128],
+    };
     unsafe { props2(phys, &mut p2) };
-    (id.luid_valid != 0).then(|| (u32::from_le_bytes(id.luid[0..4].try_into().unwrap()), i32::from_le_bytes(id.luid[4..8].try_into().unwrap())))
+    (id.luid_valid != 0).then(|| {
+        (
+            u32::from_le_bytes(id.luid[0..4].try_into().unwrap()),
+            i32::from_le_bytes(id.luid[4..8].try_into().unwrap()),
+        )
+    })
 }
 
 /// A swap chain format's Direct3D 11 twin (a texture of it imports as that Vulkan format,
@@ -242,13 +300,17 @@ fn pixel_format(vk: u32) -> Option<(u32, u32)> {
 /// The few device functions the copy needs that the overlay's `Funcs` doesn't.
 pub(super) struct More {
     copy_image: unsafe extern "system" fn(usize, u64, u32, u64, u32, u32, *const [u32; 17]),
-    copy_to_buffer: unsafe extern "system" fn(usize, u64, u32, u64, u32, *const super::BufferImageCopy),
+    copy_to_buffer:
+        unsafe extern "system" fn(usize, u64, u32, u64, u32, *const super::BufferImageCopy),
     /// Only for importing shared textures.
-    pub(super) win32_props: Option<unsafe extern "system" fn(usize, u32, usize, *mut Win32Props) -> i32>,
+    pub(super) win32_props:
+        Option<unsafe extern "system" fn(usize, u32, usize, *mut Win32Props) -> i32>,
     /// Imports `D3d11Ring`'s shared `ID3D11Fence` as a Vulkan timeline semaphore.
-    pub(super) import_sem_win32: Option<unsafe extern "system" fn(usize, *const ImportSemaphoreWin32) -> i32>,
+    pub(super) import_sem_win32:
+        Option<unsafe extern "system" fn(usize, *const ImportSemaphoreWin32) -> i32>,
     /// Waits on one or more timeline semaphores (`vkWaitSemaphores` / `vkWaitSemaphoresKHR`).
-    pub(super) wait_semaphores: Option<unsafe extern "system" fn(usize, *const SemaphoreWaitInfo, u64) -> i32>,
+    pub(super) wait_semaphores:
+        Option<unsafe extern "system" fn(usize, *const SemaphoreWaitInfo, u64) -> i32>,
     /// Invalidates non-coherent `HOST_CACHED` readback memory before CPU reads.
     invalidate_mem: Option<unsafe extern "system" fn(usize, u32, *const MappedMemoryRange) -> i32>,
 }
@@ -358,12 +420,29 @@ struct Entry {
 /// What the thread does once a copy's fence is signalled.
 enum Done {
     /// Publish the slot it went into, and let it go (`in_flight`).
-    Publish { generation: u32, slot: usize, in_flight: Arc<[AtomicU32; SLOTS]> },
+    Publish {
+        generation: u32,
+        slot: usize,
+        in_flight: Arc<[AtomicU32; SLOTS]>,
+    },
     /// Hand the rows read back (at `bits`, `stride` apart) straight to the pixel file
     /// without locking `CpuFrames` across the multi-MB memcpy.
-    DeliverFile { bits: usize, stride: u32, mem: u64, coherent: bool, file: Arc<PixelFile> },
+    DeliverFile {
+        bits: usize,
+        stride: u32,
+        mem: u64,
+        coherent: bool,
+        file: Arc<PixelFile>,
+    },
     /// Fallback when `CpuFrames` writes into a non-file target.
-    Deliver { bits: usize, kind: Kind, stride: u32, mem: u64, coherent: bool, frames: Arc<peerparty_core::sync::Mutex<CpuFrames>> },
+    Deliver {
+        bits: usize,
+        kind: Kind,
+        stride: u32,
+        mem: u64,
+        coherent: bool,
+        frames: Arc<peerparty_core::sync::Mutex<CpuFrames>>,
+    },
 }
 
 struct Job {
@@ -479,7 +558,11 @@ impl VkCapture {
         self.free_images(fx, dev);
         self.free_readback(fx, dev);
         if let Some((_, pool)) = self.pool.take() {
-            let ring = self.entries.drain(..).map(|e| (e.cmd, e.fence, e.sem)).collect();
+            let ring = self
+                .entries
+                .drain(..)
+                .map(|e| (e.cmd, e.fence, e.sem))
+                .collect();
             destroy_ring(fx, dev, pool, ring);
         }
     }
@@ -514,7 +597,14 @@ impl VkCapture {
     }
 
     /// Pixel mode's buffers, one per copy in flight, for frames of `kind`.
-    fn ensure_readback(&mut self, fx: &Funcs, dev: usize, phys: usize, kind: Kind, bpp: u32) -> bool {
+    fn ensure_readback(
+        &mut self,
+        fx: &Funcs,
+        dev: usize,
+        phys: usize,
+        kind: Kind,
+        bpp: u32,
+    ) -> bool {
         if self.readback.as_ref().is_some_and(|r| r.kind == kind) {
             return true;
         }
@@ -522,8 +612,15 @@ impl VkCapture {
         if !self.drop_readback(fx, dev) {
             return false;
         }
-        let Some(stride) = kind.width.checked_mul(bpp) else { return false };
-        let Some(size) = (stride as usize).checked_mul(kind.height as usize).filter(|&s| s > 0) else { return false };
+        let Some(stride) = kind.width.checked_mul(bpp) else {
+            return false;
+        };
+        let Some(size) = (stride as usize)
+            .checked_mul(kind.height as usize)
+            .filter(|&s| s > 0)
+        else {
+            return false;
+        };
         let mut buffers = Vec::new();
         for _ in 0..SLOTS + 1 {
             // TRANSFER_DST, preferring HOST_CACHED for fast CPU readback.
@@ -541,8 +638,18 @@ impl VkCapture {
                 }
             }
         }
-        let frames = frames.unwrap_or_else(|| Arc::new(peerparty_core::sync::Mutex::new(CpuFrames::new(self.luid, "vulkan"))));
-        self.readback = Some(Readback { buffers, kind, stride, frames, cached_file: None });
+        let frames = frames.unwrap_or_else(|| {
+            Arc::new(peerparty_core::sync::Mutex::new(CpuFrames::new(
+                self.luid, "vulkan",
+            )))
+        });
+        self.readback = Some(Readback {
+            buffers,
+            kind,
+            stride,
+            frames,
+            cached_file: None,
+        });
         true
     }
 
@@ -609,7 +716,17 @@ impl VkCapture {
     /// The ring and its images for frames of `swap` (w x h, Vulkan `format` and
     /// `color_space`).
     #[allow(clippy::too_many_arguments)]
-    fn ensure(&mut self, fx: &Funcs, dev: usize, phys: usize, swap: u64, w: u32, h: u32, format: u32, color_space: u32) -> bool {
+    fn ensure(
+        &mut self,
+        fx: &Funcs,
+        dev: usize,
+        phys: usize,
+        swap: u64,
+        w: u32,
+        h: u32,
+        format: u32,
+        color_space: u32,
+    ) -> bool {
         let want = (swap, w, h, format, color_space, capture::epoch());
         if self.made_for == want {
             return self.ring.is_some();
@@ -619,16 +736,24 @@ impl VkCapture {
         }
         self.made_for = want;
         let Some((dxgi, vk)) = twin(format) else {
-            log!("video: Vulkan frames in format {format} can't be shared; the session shows the copy's window instead");
+            log!(
+                "video: Vulkan frames in format {format} can't be shared; the session shows the copy's window instead"
+            );
             return false;
         };
         if self.private.is_none() {
             self.private = private_device(self.luid);
         }
-        let Some((device, _)) = self.private else { return false };
-        let Some(mut ring) = D3d11Ring::new(device, w, h, dxgi, 0x08 | 0x20) else { return false };
+        let Some((device, _)) = self.private else {
+            return false;
+        };
+        let Some(mut ring) = D3d11Ring::new(device, w, h, dxgi, 0x08 | 0x20) else {
+            return false;
+        };
         ring.color_space = dxgi_color_space(color_space);
-        let Some(more) = self.more.as_ref() else { return false };
+        let Some(more) = self.more.as_ref() else {
+            return false;
+        };
         for slot in 0..SLOTS {
             match import(fx, more, dev, phys, ring.handle(slot) as usize, w, h, vk) {
                 Some(im) => self.images.push(im),
@@ -659,12 +784,25 @@ impl VkCapture {
         if self.pool.is_some() {
             // Presents from another family: kept simple, not copied.
             crate::log_throttled!(1, |_| {
-                log!("video: the game presents on Vulkan queues of more than one family; frames presented on family {family} aren't copied for the session")
+                log!(
+                    "video: the game presents on Vulkan queues of more than one family; frames presented on family {family} aren't copied for the session"
+                )
             });
             return false;
         }
-        let Some((pool, ring, _)) = command_ring(fx, dev, family, SLOTS + 1, false) else { return false };
-        self.entries = ring.into_iter().map(|(cmd, fence, sem)| Entry { cmd, fence, sem, busy: Arc::new(AtomicBool::new(false)), gpu_pending: false }).collect();
+        let Some((pool, ring, _)) = command_ring(fx, dev, family, SLOTS + 1, false) else {
+            return false;
+        };
+        self.entries = ring
+            .into_iter()
+            .map(|(cmd, fence, sem)| Entry {
+                cmd,
+                fence,
+                sem,
+                busy: Arc::new(AtomicBool::new(false)),
+                gpu_pending: false,
+            })
+            .collect();
         self.pool = Some((family, pool));
         true
     }
@@ -677,51 +815,96 @@ impl VkCapture {
         }
         let (tx, rx) = mpsc::channel::<Job>();
         let wait = fx.wait_fences as usize;
-        let invalidate = self.more.as_ref().and_then(|m| m.invalidate_mem).map_or(0usize, |f| f as usize);
+        let invalidate = self
+            .more
+            .as_ref()
+            .and_then(|m| m.invalidate_mem)
+            .map_or(0usize, |f| f as usize);
         let stop = self.stop.clone();
-        let spawned = std::thread::Builder::new().name("peerparty-vkframes".into()).spawn(move || {
-            let wait: unsafe extern "system" fn(usize, u32, *const u64, u32, u64) -> i32 = unsafe { std::mem::transmute(wait) };
-            let invalidate: Option<unsafe extern "system" fn(usize, u32, *const MappedMemoryRange) -> i32> =
-                (invalidate != 0).then(|| unsafe { std::mem::transmute(invalidate) });
-            for job in rx {
-                loop {
-                    let r = unsafe { wait(dev, 1, &job.fence, 1, 100_000_000) };
-                    if r == 0 {
-                        match &job.done {
-                            Done::Publish { generation, slot, .. } => capture::publish(*generation, *slot, 0),
-                            Done::DeliverFile { bits, stride, mem, coherent, file } => {
-                                if !*coherent
-                                    && let Some(inv) = invalidate
-                                {
-                                    let range = MappedMemoryRange { s_type: 6, next: 0, memory: *mem, offset: 0, size: u64::MAX };
-                                    unsafe { inv(dev, 1, &range) };
+        let spawned = std::thread::Builder::new()
+            .name("peerparty-vkframes".into())
+            .spawn(move || {
+                let wait: unsafe extern "system" fn(usize, u32, *const u64, u32, u64) -> i32 =
+                    unsafe { std::mem::transmute(wait) };
+                let invalidate: Option<
+                    unsafe extern "system" fn(usize, u32, *const MappedMemoryRange) -> i32,
+                > = (invalidate != 0).then(|| unsafe { std::mem::transmute(invalidate) });
+                for job in rx {
+                    loop {
+                        let r = unsafe { wait(dev, 1, &job.fence, 1, 100_000_000) };
+                        if r == 0 {
+                            match &job.done {
+                                Done::Publish {
+                                    generation, slot, ..
+                                } => capture::publish(*generation, *slot, 0),
+                                Done::DeliverFile {
+                                    bits,
+                                    stride,
+                                    mem,
+                                    coherent,
+                                    file,
+                                } => {
+                                    if !*coherent && let Some(inv) = invalidate {
+                                        let range = MappedMemoryRange {
+                                            s_type: 6,
+                                            next: 0,
+                                            memory: *mem,
+                                            offset: 0,
+                                            size: u64::MAX,
+                                        };
+                                        unsafe { inv(dev, 1, &range) };
+                                    }
+                                    unsafe {
+                                        file.deliver_slot(*bits as *const u8, *stride as usize)
+                                    };
                                 }
-                                unsafe { file.deliver_slot(*bits as *const u8, *stride as usize) };
-                            }
-                            Done::Deliver { bits, kind, stride, mem, coherent, frames } => {
-                                if !*coherent
-                                    && let Some(inv) = invalidate
-                                {
-                                    let range = MappedMemoryRange { s_type: 6, next: 0, memory: *mem, offset: 0, size: u64::MAX };
-                                    unsafe { inv(dev, 1, &range) };
+                                Done::Deliver {
+                                    bits,
+                                    kind,
+                                    stride,
+                                    mem,
+                                    coherent,
+                                    frames,
+                                } => {
+                                    if !*coherent && let Some(inv) = invalidate {
+                                        let range = MappedMemoryRange {
+                                            s_type: 6,
+                                            next: 0,
+                                            memory: *mem,
+                                            offset: 0,
+                                            size: u64::MAX,
+                                        };
+                                        unsafe { inv(dev, 1, &range) };
+                                    }
+                                    let mut f = crate::sys::lock(frames);
+                                    unsafe {
+                                        f.deliver(*kind, *bits as *const u8, *stride as usize)
+                                    };
                                 }
-                                let mut f = crate::sys::lock(frames);
-                                unsafe { f.deliver(*kind, *bits as *const u8, *stride as usize) };
                             }
+                            break;
                         }
-                        break;
+                        // The device is lost, or going (`end_thread`): not waited on any more.
+                        if r < 0 || stop.load(Ordering::Acquire) {
+                            break;
+                        }
                     }
-                    // The device is lost, or going (`end_thread`): not waited on any more.
-                    if r < 0 || stop.load(Ordering::Acquire) {
-                        break;
+                    if let Done::Publish {
+                        generation,
+                        slot,
+                        in_flight,
+                    } = &job.done
+                    {
+                        let _ = in_flight[*slot].compare_exchange(
+                            *generation,
+                            0,
+                            Ordering::AcqRel,
+                            Ordering::Acquire,
+                        );
                     }
+                    job.busy.store(false, Ordering::Release);
                 }
-                if let Done::Publish { generation, slot, in_flight } = &job.done {
-                    let _ = in_flight[*slot].compare_exchange(*generation, 0, Ordering::AcqRel, Ordering::Acquire);
-                }
-                job.busy.store(false, Ordering::Release);
-            }
-        });
+            });
         let Ok(thread) = spawned else {
             return false;
         };
@@ -746,8 +929,31 @@ impl Drop for VkCapture {
 }
 
 /// An image of `w x h` in `format` on the memory of the Direct3D 11 texture `handle`.
-fn import(fx: &Funcs, more: &More, dev: usize, phys: usize, handle: usize, w: u32, h: u32, format: u32) -> Option<(u64, u64)> {
-    import_image(fx, more, dev, phys, handle, w, h, format, 0, 0x1 | 0x2, 0, &[], &[])
+fn import(
+    fx: &Funcs,
+    more: &More,
+    dev: usize,
+    phys: usize,
+    handle: usize,
+    w: u32,
+    h: u32,
+    format: u32,
+) -> Option<(u64, u64)> {
+    import_image(
+        fx,
+        more,
+        dev,
+        phys,
+        handle,
+        w,
+        h,
+        format,
+        0,
+        0x1 | 0x2,
+        0,
+        &[],
+        &[],
+    )
 }
 
 /// Imports a shared Direct3D 11 texture NT `handle` into `dev` as a `VkImage` with the
@@ -777,11 +983,16 @@ pub(super) fn import_image(
     });
     let external = ExternalImage {
         s_type: 1000072001,
-        next: format_list.as_ref().map_or(0, |f| f as *const super::ImageFormatListInfo as usize),
+        next: format_list
+            .as_ref()
+            .map_or(0, |f| f as *const super::ImageFormatListInfo as usize),
         handle_types: D3D11_TEXTURE,
     };
     let (family_count, families) = if sharing == 1 && !queue_families.is_empty() {
-        (queue_families.len() as u32, queue_families.as_ptr() as usize)
+        (
+            queue_families.len() as u32,
+            queue_families.as_ptr() as usize,
+        )
     } else {
         (0, 0)
     };
@@ -803,24 +1014,54 @@ pub(super) fn import_image(
         initial_layout: 0,
     };
     let mut image = 0u64;
-    if !made(unsafe { (fx.create_image)(dev, &ii, 0, &mut image) }, &mut image) {
+    if !made(
+        unsafe { (fx.create_image)(dev, &ii, 0, &mut image) },
+        &mut image,
+    ) {
         return None;
     }
     let mut reqs = [0u64; 3];
     unsafe { (fx.image_reqs)(dev, image, &mut reqs) };
-    let mut props = Win32Props { s_type: 1000073002, next: 0, bits: 0 };
+    let mut props = Win32Props {
+        s_type: 1000073002,
+        next: 0,
+        bits: 0,
+    };
     let Some(win32_props) = more.win32_props else {
         unsafe { (fx.destroy_image)(dev, image, 0) };
         return None;
     };
-    let bits = if unsafe { win32_props(dev, D3D11_TEXTURE, handle, &mut props) } == 0 && props.bits != 0 { reqs[2] & u64::from(props.bits) } else { reqs[2] };
-    let Some(type_index) = memory_type(fx, phys, bits, 0x1).or_else(|| memory_type(fx, phys, bits, 0)) else {
+    let bits =
+        if unsafe { win32_props(dev, D3D11_TEXTURE, handle, &mut props) } == 0 && props.bits != 0 {
+            reqs[2] & u64::from(props.bits)
+        } else {
+            reqs[2]
+        };
+    let Some(type_index) =
+        memory_type(fx, phys, bits, 0x1).or_else(|| memory_type(fx, phys, bits, 0))
+    else {
         unsafe { (fx.destroy_image)(dev, image, 0) };
         return None;
     };
-    let dedicated = Dedicated { s_type: 1000127001, next: 0, image, buffer: 0 };
-    let import = Import { s_type: 1000073000, next: &dedicated as *const Dedicated as usize, handle_type: D3D11_TEXTURE, handle, name: 0 };
-    let ma = MemAlloc { s_type: 5, next: &import as *const Import as usize, size: reqs[0], type_index };
+    let dedicated = Dedicated {
+        s_type: 1000127001,
+        next: 0,
+        image,
+        buffer: 0,
+    };
+    let import = Import {
+        s_type: 1000073000,
+        next: &dedicated as *const Dedicated as usize,
+        handle_type: D3D11_TEXTURE,
+        handle,
+        name: 0,
+    };
+    let ma = MemAlloc {
+        s_type: 5,
+        next: &import as *const Import as usize,
+        size: reqs[0],
+        type_index,
+    };
     let mut mem = 0u64;
     if unsafe { (fx.alloc_mem)(dev, &ma, 0, &mut mem) } != 0 {
         unsafe { (fx.destroy_image)(dev, image, 0) };
@@ -839,13 +1080,34 @@ pub(super) fn import_image(
 /// Imports `D3d11Ring`'s shared `ID3D11Fence` NT handle as a Vulkan timeline semaphore.
 pub(super) fn import_fence(fx: &Funcs, more: &More, dev: usize, handle: usize) -> Option<u64> {
     let import_sem = more.import_sem_win32?;
-    let sem_type = SemaphoreTypeInfo { s_type: 1000207002, next: 0, semaphore_type: SEMAPHORE_TYPE_TIMELINE, initial_value: 0 };
-    let sci = super::Flagged { s_type: 9, next: &sem_type as *const SemaphoreTypeInfo as usize, flags: 0, extra: 0 };
+    let sem_type = SemaphoreTypeInfo {
+        s_type: 1000207002,
+        next: 0,
+        semaphore_type: SEMAPHORE_TYPE_TIMELINE,
+        initial_value: 0,
+    };
+    let sci = super::Flagged {
+        s_type: 9,
+        next: &sem_type as *const SemaphoreTypeInfo as usize,
+        flags: 0,
+        extra: 0,
+    };
     let mut sem = 0u64;
-    if !made(unsafe { (fx.create_semaphore)(dev, &sci, 0, &mut sem) }, &mut sem) {
+    if !made(
+        unsafe { (fx.create_semaphore)(dev, &sci, 0, &mut sem) },
+        &mut sem,
+    ) {
         return None;
     }
-    let info = ImportSemaphoreWin32 { s_type: 1000078000, next: 0, semaphore: sem, flags: 0, handle_type: D3D12_FENCE, handle, name: 0 };
+    let info = ImportSemaphoreWin32 {
+        s_type: 1000078000,
+        next: 0,
+        semaphore: sem,
+        flags: 0,
+        handle_type: D3D12_FENCE,
+        handle,
+        name: 0,
+    };
     if unsafe { import_sem(dev, &info) } != 0 {
         unsafe { (fx.destroy_semaphore)(dev, sem, 0) };
         return None;
@@ -863,7 +1125,11 @@ pub(super) fn more(get: impl Fn(&CStr) -> Pfn) -> Option<More> {
     );
     let wait_sem = {
         let core = get(c"vkWaitSemaphores");
-        if core != 0 { core } else { get(c"vkWaitSemaphoresKHR") }
+        if core != 0 {
+            core
+        } else {
+            get(c"vkWaitSemaphoresKHR")
+        }
     };
     (c != 0 && b != 0).then(|| unsafe {
         More {
@@ -956,14 +1222,41 @@ pub(super) fn capture(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Op
         base_layer: 0,
         layers: 1,
     };
-    let before = [bar(image, PRESENT_SRC, TRANSFER_SRC, 0, 0x800, IGNORED, IGNORED), bar(dst, 0, TRANSFER_DST, 0, 0x1000, QUEUE_FAMILY_EXTERNAL, family)];
-    let after = [bar(image, TRANSFER_SRC, PRESENT_SRC, 0x800, 0, IGNORED, IGNORED), bar(dst, TRANSFER_DST, GENERAL, 0x1000, 0, family, QUEUE_FAMILY_EXTERNAL)];
+    let before = [
+        bar(image, PRESENT_SRC, TRANSFER_SRC, 0, 0x800, IGNORED, IGNORED),
+        bar(
+            dst,
+            0,
+            TRANSFER_DST,
+            0,
+            0x1000,
+            QUEUE_FAMILY_EXTERNAL,
+            family,
+        ),
+    ];
+    let after = [
+        bar(image, TRANSFER_SRC, PRESENT_SRC, 0x800, 0, IGNORED, IGNORED),
+        bar(
+            dst,
+            TRANSFER_DST,
+            GENERAL,
+            0x1000,
+            0,
+            family,
+            QUEUE_FAMILY_EXTERNAL,
+        ),
+    ];
     // VkImageCopy: colour layer 0 of mip 0 both sides, offsets 0, the whole extent.
     let region: [u32; 17] = [1, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, sw, sh, 1];
     unsafe {
         (fx.reset_fences)(dev, 1, &fence);
         (fx.reset_cmd)(cmd, 0);
-        let begin = BeginInfo { s_type: 42, next: 0, flags: 0x1, inheritance: 0 };
+        let begin = BeginInfo {
+            s_type: 42,
+            next: 0,
+            flags: 0x1,
+            inheritance: 0,
+        };
         (fx.begin)(cmd, &begin);
         (fx.barrier)(cmd, 0x1000, 0x1000, 0, 0, 0, 0, 0, 2, before.as_ptr());
         (more.copy_image)(cmd, image, TRANSFER_SRC, dst, TRANSFER_DST, 1, &region);
@@ -1006,22 +1299,44 @@ pub(super) fn capture(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Op
             signals: signals.as_ptr(),
         };
         if unsafe { (fx.submit)(queue, 1, &submit, fence) } != 0 {
-            crate::log_throttled!(3, |n| log!("video: a Vulkan frame's copy couldn't be submitted (call {n}); the session keeps the one before"));
+            crate::log_throttled!(3, |n| log!(
+                "video: a Vulkan frame's copy couldn't be submitted (call {n}); the session keeps the one before"
+            ));
             return None;
         }
         c.entries[e].gpu_pending = true;
         capture::publish(generation, slot, ready);
         return Some(sem);
     }
-    let submit = SubmitInfo { s_type: 4, next: 0, wait_count, waits, stages: stages.as_ptr(), cmd_count: 1, cmds: &cmd, signal_count: 1, signals: &sem };
+    let submit = SubmitInfo {
+        s_type: 4,
+        next: 0,
+        wait_count,
+        waits,
+        stages: stages.as_ptr(),
+        cmd_count: 1,
+        cmds: &cmd,
+        signal_count: 1,
+        signals: &sem,
+    };
     in_flight[slot].store(generation, Ordering::Release);
     if unsafe { (fx.submit)(queue, 1, &submit, fence) } != 0 {
         in_flight[slot].store(0, Ordering::Release);
-        crate::log_throttled!(3, |n| log!("video: a Vulkan frame's copy couldn't be submitted (call {n}); the session keeps the one before"));
+        crate::log_throttled!(3, |n| log!(
+            "video: a Vulkan frame's copy couldn't be submitted (call {n}); the session keeps the one before"
+        ));
         return None;
     }
     c.entries[e].busy.store(true, Ordering::Release);
-    let job = Job { fence, done: Done::Publish { generation, slot, in_flight: in_flight.clone() }, busy: c.entries[e].busy.clone() };
+    let job = Job {
+        fence,
+        done: Done::Publish {
+            generation,
+            slot,
+            in_flight: in_flight.clone(),
+        },
+        busy: c.entries[e].busy.clone(),
+    };
     if c.tx.as_ref().is_none_or(|tx| tx.send(job).is_err()) {
         c.entries[e].busy.store(false, Ordering::Release);
         in_flight[slot].store(0, Ordering::Release);
@@ -1035,7 +1350,9 @@ fn copies_on(d: &mut super::Dev, family: u32) -> bool {
     let flags = d.family_flags(family);
     if flags != 0 && flags & 0x7 == 0 {
         crate::log_throttled!(1, |_| {
-            log!("video: the game presents on a Vulkan queue that can't copy (family {family}, flags {flags:#x}); its frames aren't copied for the session")
+            log!(
+                "video: the game presents on a Vulkan queue that can't copy (family {family}, flags {flags:#x}); its frames aren't copied for the session"
+            )
         });
         return false;
     }
@@ -1098,11 +1415,21 @@ fn read_back(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Option<u64>
         c.more = more(|n| unsafe { gdpa.call(dev, n.as_ptr()) });
     }
     let Some((dxgi, bpp)) = pixel_format(format) else {
-        crate::log_throttled!(1, |_| log!("video: Vulkan frames in format {format} can't be read back for the session"));
+        crate::log_throttled!(1, |_| log!(
+            "video: Vulkan frames in format {format} can't be read back for the session"
+        ));
         return None;
     };
-    let kind = Kind { width: sw, height: sh, format: dxgi, color_space: dxgi_color_space(space) };
-    if !c.ensure_readback(fx, dev, phys, kind, bpp) || !c.ensure_pool(fx, dev, family) || !c.ensure_worker(fx, dev) {
+    let kind = Kind {
+        width: sw,
+        height: sh,
+        format: dxgi,
+        color_space: dxgi_color_space(space),
+    };
+    if !c.ensure_readback(fx, dev, phys, kind, bpp)
+        || !c.ensure_pool(fx, dev, family)
+        || !c.ensure_worker(fx, dev)
+    {
         return None;
     }
     c.reclaim_gpu(fx, dev);
@@ -1112,9 +1439,13 @@ fn read_back(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Option<u64>
     // never blocks on the worker thread's multi-MB memcpy.
     let file_target = if capture::pixels() {
         if !r.cached_file.as_ref().is_some_and(|(e, _)| *e == epoch) {
-            r.cached_file = crate::sys::lock(&r.frames).prepare_file(kind).map(|f| (epoch, f));
+            r.cached_file = crate::sys::lock(&r.frames)
+                .prepare_file(kind)
+                .map(|f| (epoch, f));
         }
-        let Some((_, file)) = r.cached_file.as_ref() else { return None };
+        let Some((_, file)) = r.cached_file.as_ref() else {
+            return None;
+        };
         if !capture::has_free_slot(file.generation, u64::MAX, u64::MAX) {
             return None;
         }
@@ -1160,16 +1491,57 @@ fn read_back(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Option<u64>
         offset: 0,
         size: u64::MAX,
     };
-    let region = super::BufferImageCopy { offset: 0, row_length: 0, image_height: 0, aspect: 1, mip: 0, base_layer: 0, layers: 1, x: 0, y: 0, z: 0, w: sw, h: sh, d: 1 };
+    let region = super::BufferImageCopy {
+        offset: 0,
+        row_length: 0,
+        image_height: 0,
+        aspect: 1,
+        mip: 0,
+        base_layer: 0,
+        layers: 1,
+        x: 0,
+        y: 0,
+        z: 0,
+        w: sw,
+        h: sh,
+        d: 1,
+    };
     unsafe {
         (fx.reset_fences)(dev, 1, &fence);
         (fx.reset_cmd)(cmd, 0);
-        let begin = BeginInfo { s_type: 42, next: 0, flags: 0x1, inheritance: 0 };
+        let begin = BeginInfo {
+            s_type: 42,
+            next: 0,
+            flags: 0x1,
+            inheritance: 0,
+        };
         (fx.begin)(cmd, &begin);
-        (fx.barrier)(cmd, 0x1000, 0x1000, 0, 0, 0, 0, 0, 1, &bar(PRESENT_SRC, TRANSFER_SRC, 0, 0x800));
+        (fx.barrier)(
+            cmd,
+            0x1000,
+            0x1000,
+            0,
+            0,
+            0,
+            0,
+            0,
+            1,
+            &bar(PRESENT_SRC, TRANSFER_SRC, 0, 0x800),
+        );
         (more.copy_to_buffer)(cmd, image, TRANSFER_SRC, buffer, 1, &region);
         // Make transfer writes visible to host reads (required for HOST_CACHED) and restore image layout.
-        (fx.barrier)(cmd, 0x1000, 0x2000 | 0x4000, 0, 0, 0, 1, &buf_bar as *const BufferBarrier as usize, 1, &bar(TRANSFER_SRC, PRESENT_SRC, 0x800, 0));
+        (fx.barrier)(
+            cmd,
+            0x1000,
+            0x2000 | 0x4000,
+            0,
+            0,
+            0,
+            1,
+            &buf_bar as *const BufferBarrier as usize,
+            1,
+            &bar(TRANSFER_SRC, PRESENT_SRC, 0x800, 0),
+        );
         (fx.end)(cmd);
     }
     let (wait_count, waits) = match wait.as_ref() {
@@ -1184,16 +1556,43 @@ fn read_back(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Option<u64>
         long = vec![0x1000u32; wait_count as usize];
         &long
     };
-    let submit = SubmitInfo { s_type: 4, next: 0, wait_count, waits, stages: stages.as_ptr(), cmd_count: 1, cmds: &cmd, signal_count: 1, signals: &sem };
+    let submit = SubmitInfo {
+        s_type: 4,
+        next: 0,
+        wait_count,
+        waits,
+        stages: stages.as_ptr(),
+        cmd_count: 1,
+        cmds: &cmd,
+        signal_count: 1,
+        signals: &sem,
+    };
     if unsafe { (fx.submit)(queue, 1, &submit, fence) } != 0 {
         return None;
     }
     c.entries[e].busy.store(true, Ordering::Release);
     let done = match file_target {
-        Some(file) => Done::DeliverFile { bits: bits as usize, stride: r.stride, mem, coherent, file },
-        None => Done::Deliver { bits: bits as usize, kind, stride: r.stride, mem, coherent, frames: r.frames.clone() },
+        Some(file) => Done::DeliverFile {
+            bits: bits as usize,
+            stride: r.stride,
+            mem,
+            coherent,
+            file,
+        },
+        None => Done::Deliver {
+            bits: bits as usize,
+            kind,
+            stride: r.stride,
+            mem,
+            coherent,
+            frames: r.frames.clone(),
+        },
     };
-    let job = Job { fence, done, busy: c.entries[e].busy.clone() };
+    let job = Job {
+        fence,
+        done,
+        busy: c.entries[e].busy.clone(),
+    };
     if c.tx.as_ref().is_none_or(|tx| tx.send(job).is_err()) {
         c.entries[e].busy.store(false, Ordering::Release);
     }
@@ -1212,12 +1611,32 @@ mod tests {
     #[test]
     fn vulkan_frames_reach_a_d3d11_device() {
         let _turn = crate::sys::lock(&capture::tests::SERIAL);
-        let Some(vk) = TestInstance::open(1 << 22 | 1 << 12) else { return };
+        let Some(vk) = TestInstance::open(1 << 22 | 1 << 12) else {
+            return;
+        };
         let (m, phys, family) = (vk.module, vk.phys, vk.family);
         let priority = 1.0f32;
-        let qi = QueueInfo { s_type: 2, next: 0, flags: 0, family, count: 1, priorities: &priority };
+        let qi = QueueInfo {
+            s_type: 2,
+            next: 0,
+            flags: 0,
+            family,
+            count: 1,
+            priorities: &priority,
+        };
         let game = [c"VK_KHR_swapchain".as_ptr()];
-        let given = DeviceCreateInfo { s_type: 3, next: 0, flags: 0, queue_count: 1, queues: &qi as *const QueueInfo as usize, layer_count: 0, layers: 0, ext_count: 1, exts: game.as_ptr(), features: 0 };
+        let given = DeviceCreateInfo {
+            s_type: 3,
+            next: 0,
+            flags: 0,
+            queue_count: 1,
+            queues: &qi as *const QueueInfo as usize,
+            layer_count: 0,
+            layers: 0,
+            ext_count: 1,
+            exts: game.as_ptr(),
+            features: 0,
+        };
         let plan = extensions_for(phys, &given);
         if !plan.can_import {
             eprintln!("this Vulkan device can't import shared textures: skipped");
@@ -1225,9 +1644,17 @@ mod tests {
         }
         let list = plan.list.expect("the import extensions added");
         assert!(has(&list, WIN32) && has(&list, c"VK_KHR_swapchain"));
-        let mut tl = TimelineSemaphoreFeatures { s_type: 1000207000, next: 0, timeline_semaphore: 1 };
+        let mut tl = TimelineSemaphoreFeatures {
+            s_type: 1000207000,
+            next: 0,
+            timeline_semaphore: 1,
+        };
         let di = DeviceCreateInfo {
-            next: if plan.can_timeline { &mut tl as *mut _ as usize } else { 0 },
+            next: if plan.can_timeline {
+                &mut tl as *mut _ as usize
+            } else {
+                0
+            },
             ext_count: list.len() as u32,
             exts: list.as_ptr(),
             ..given
@@ -1237,32 +1664,130 @@ mod tests {
 
         // The "swap chain image": 64x32 BGRA, cleared green, left in PRESENT_SRC.
         let (w, h) = (64u32, 32u32);
-        let ii = ImageInfo { s_type: 14, next: 0, flags: 0, image_type: 1, format: 44, extent: [w, h, 1], mips: 1, layers: 1, samples: 1, tiling: 0, usage: 0x1 | 0x2, sharing: 0, family_count: 0, families: 0, initial_layout: 0 };
+        let ii = ImageInfo {
+            s_type: 14,
+            next: 0,
+            flags: 0,
+            image_type: 1,
+            format: 44,
+            extent: [w, h, 1],
+            mips: 1,
+            layers: 1,
+            samples: 1,
+            tiling: 0,
+            usage: 0x1 | 0x2,
+            sharing: 0,
+            family_count: 0,
+            families: 0,
+            initial_layout: 0,
+        };
         let mut image = 0u64;
         assert_eq!(unsafe { (fx.create_image)(dev, &ii, 0, &mut image) }, 0);
         let mut reqs = [0u64; 3];
         unsafe { (fx.image_reqs)(dev, image, &mut reqs) };
-        let ma = MemAlloc { s_type: 5, next: 0, size: reqs[0], type_index: memory_type(&fx, phys, reqs[2], 0x1).unwrap() };
+        let ma = MemAlloc {
+            s_type: 5,
+            next: 0,
+            size: reqs[0],
+            type_index: memory_type(&fx, phys, reqs[2], 0x1).unwrap(),
+        };
         let mut mem = 0u64;
         assert_eq!(unsafe { (fx.alloc_mem)(dev, &ma, 0, &mut mem) }, 0);
         assert_eq!(unsafe { (fx.bind_image)(dev, image, mem, 0) }, 0);
-        let pool_info = Flagged { s_type: 39, next: 0, flags: 0x2, extra: family };
+        let pool_info = Flagged {
+            s_type: 39,
+            next: 0,
+            flags: 0x2,
+            extra: family,
+        };
         let mut pool = 0u64;
-        assert_eq!(unsafe { (fx.create_pool)(dev, &pool_info, 0, &mut pool) }, 0);
-        let ai = AllocInfo { s_type: 40, next: 0, pool, level: 0, count: 1 };
+        assert_eq!(
+            unsafe { (fx.create_pool)(dev, &pool_info, 0, &mut pool) },
+            0
+        );
+        let ai = AllocInfo {
+            s_type: 40,
+            next: 0,
+            pool,
+            level: 0,
+            count: 1,
+        };
         let mut cmd = 0usize;
         assert_eq!(unsafe { (fx.alloc_cmd)(dev, &ai, &mut cmd) }, 0);
-        let bar = |old, new, src, dst| ImageBarrier { s_type: 45, next: 0, src_access: src, dst_access: dst, old_layout: old, new_layout: new, src_family: IGNORED, dst_family: IGNORED, image, aspect: 1, base_mip: 0, mips: 1, base_layer: 0, layers: 1 };
-        type Clear = unsafe extern "system" fn(usize, u64, u32, *const [f32; 4], u32, *const [u32; 5]);
+        let bar = |old, new, src, dst| ImageBarrier {
+            s_type: 45,
+            next: 0,
+            src_access: src,
+            dst_access: dst,
+            old_layout: old,
+            new_layout: new,
+            src_family: IGNORED,
+            dst_family: IGNORED,
+            image,
+            aspect: 1,
+            base_mip: 0,
+            mips: 1,
+            base_layer: 0,
+            layers: 1,
+        };
+        type Clear =
+            unsafe extern "system" fn(usize, u64, u32, *const [f32; 4], u32, *const [u32; 5]);
         let clear: Clear = unsafe { std::mem::transmute(dp(c"vkCmdClearColorImage")) };
         unsafe {
-            (fx.begin)(cmd, &BeginInfo { s_type: 42, next: 0, flags: 0x1, inheritance: 0 });
-            (fx.barrier)(cmd, 0x1, 0x1000, 0, 0, 0, 0, 0, 1, &bar(0, TRANSFER_DST, 0, 0x1000));
-            clear(cmd, image, TRANSFER_DST, &[0.0, 1.0, 0.0, 1.0], 1, &[1, 0, 1, 0, 1]);
-            (fx.barrier)(cmd, 0x1000, 0x2000, 0, 0, 0, 0, 0, 1, &bar(TRANSFER_DST, PRESENT_SRC, 0x1000, 0));
+            (fx.begin)(
+                cmd,
+                &BeginInfo {
+                    s_type: 42,
+                    next: 0,
+                    flags: 0x1,
+                    inheritance: 0,
+                },
+            );
+            (fx.barrier)(
+                cmd,
+                0x1,
+                0x1000,
+                0,
+                0,
+                0,
+                0,
+                0,
+                1,
+                &bar(0, TRANSFER_DST, 0, 0x1000),
+            );
+            clear(
+                cmd,
+                image,
+                TRANSFER_DST,
+                &[0.0, 1.0, 0.0, 1.0],
+                1,
+                &[1, 0, 1, 0, 1],
+            );
+            (fx.barrier)(
+                cmd,
+                0x1000,
+                0x2000,
+                0,
+                0,
+                0,
+                0,
+                0,
+                1,
+                &bar(TRANSFER_DST, PRESENT_SRC, 0x1000, 0),
+            );
             (fx.end)(cmd);
         }
-        let submit = SubmitInfo { s_type: 4, next: 0, wait_count: 0, waits: std::ptr::null(), stages: std::ptr::null(), cmd_count: 1, cmds: &cmd, signal_count: 0, signals: std::ptr::null() };
+        let submit = SubmitInfo {
+            s_type: 4,
+            next: 0,
+            wait_count: 0,
+            waits: std::ptr::null(),
+            stages: std::ptr::null(),
+            cmd_count: 1,
+            cmds: &cmd,
+            signal_count: 0,
+            signals: std::ptr::null(),
+        };
         assert_eq!(unsafe { (fx.submit)(queue, 1, &submit, 0) }, 0);
         type WaitIdle = unsafe extern "system" fn(usize) -> i32;
         let idle: WaitIdle = unsafe { std::mem::transmute(dp(c"vkQueueWaitIdle")) };
@@ -1280,11 +1805,36 @@ mod tests {
             d.funcs = funcs_with(dp, m);
             world.devices.insert(dev, d);
             world.queues.insert(queue, (dev, family));
-            world.swaps.insert(swap_id, Swap { dev, format: 44, color_space: 0, width: w, height: h, drawable: true, capturable: true, images: vec![image], targets: vec![(0, 0)] });
+            world.swaps.insert(
+                swap_id,
+                Swap {
+                    dev,
+                    format: 44,
+                    color_space: 0,
+                    width: w,
+                    height: h,
+                    drawable: true,
+                    capturable: true,
+                    images: vec![image],
+                    targets: vec![(0, 0)],
+                },
+            );
         }
         let index = 0u32;
-        let info = PresentInfo { s_type: 1000001001, next: 0, wait_count: 0, waits: std::ptr::null(), swap_count: 1, swaps: &swap_id, indices: &index, results: std::ptr::null_mut() };
-        assert!(capture(queue, &info, None).is_some(), "the frame was copied");
+        let info = PresentInfo {
+            s_type: 1000001001,
+            next: 0,
+            wait_count: 0,
+            waits: std::ptr::null(),
+            swap_count: 1,
+            swaps: &swap_id,
+            indices: &index,
+            results: std::ptr::null_mut(),
+        };
+        assert!(
+            capture(queue, &info, None).is_some(),
+            "the frame was copied"
+        );
         let start = std::time::Instant::now();
         let p = loop {
             if let Some(p) = capture::published() {
@@ -1301,36 +1851,81 @@ mod tests {
         assert_eq!(p.slot, 0, "published into slot 0");
         if has_timeline {
             assert_eq!(p.ready, 1, "GPU timeline fence value published immediately");
-            assert!(!has_worker, "GPU-to-GPU timeline fence skips spawning peerparty-vkframes worker");
+            assert!(
+                !has_worker,
+                "GPU-to-GPU timeline fence skips spawning peerparty-vkframes worker"
+            );
         } else {
             assert_eq!(p.ready, 0, "published once finished on CPU worker fallback");
         }
         unsafe { idle(queue) };
         if has_timeline {
-            let done = crate::sys::lock(&WORLD).devices[&dev].capture.as_ref().unwrap().ring.as_ref().unwrap().content_done();
-            assert!(done >= p.ready, "D3D11 content fence signalled by Vulkan queue (done={done}, ready={})", p.ready);
+            let done = crate::sys::lock(&WORLD).devices[&dev]
+                .capture
+                .as_ref()
+                .unwrap()
+                .ring
+                .as_ref()
+                .unwrap()
+                .content_done();
+            assert!(
+                done >= p.ready,
+                "D3D11 content fence signalled by Vulkan queue (done={done}, ready={})",
+                p.ready
+            );
         } else {
             let start = std::time::Instant::now();
-            while crate::sys::lock(&WORLD).devices[&dev].capture.as_ref().unwrap().in_flight.iter().any(|g| g.load(Ordering::Acquire) != 0) {
-                assert!(start.elapsed().as_secs() < 5, "the published slot is let go");
+            while crate::sys::lock(&WORLD).devices[&dev]
+                .capture
+                .as_ref()
+                .unwrap()
+                .in_flight
+                .iter()
+                .any(|g| g.load(Ordering::Acquire) != 0)
+            {
+                assert!(
+                    start.elapsed().as_secs() < 5,
+                    "the published slot is let go"
+                );
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
         }
 
-        let handle = crate::sys::lock(&WORLD).devices[&dev].capture.as_ref().unwrap().ring.as_ref().unwrap().handle(p.slot);
+        let handle = crate::sys::lock(&WORLD).devices[&dev]
+            .capture
+            .as_ref()
+            .unwrap()
+            .ring
+            .as_ref()
+            .unwrap()
+            .handle(p.slot);
         let (other, octx) = private_device(luid).expect("a Direct3D 11 device on the adapter");
         let dev1 = com::query(other, &com::IID_ID3D11DEVICE1);
         let mut tex = 0usize;
-        let hr = com::vcall!(dev1, 48, fn(windows_sys::Win32::Foundation::HANDLE, *const com::Guid, *mut usize) -> i32, handle, &com::IID_ID3D11TEXTURE2D, &mut tex);
+        let hr = com::vcall!(
+            dev1,
+            48,
+            fn(windows_sys::Win32::Foundation::HANDLE, *const com::Guid, *mut usize) -> i32,
+            handle,
+            &com::IID_ID3D11TEXTURE2D,
+            &mut tex
+        );
         assert!(hr >= 0 && tex != 0, "OpenSharedResource1 {hr:#x}");
         let px = super::super::super::d3d11::read_pixels(other, octx, tex, w, h);
-        assert_eq!(px[(h / 2 * w + w / 2) as usize] & 0x00ff_ffff, 0x00ff00, "green arrived");
+        assert_eq!(
+            px[(h / 2 * w + w / 2) as usize] & 0x00ff_ffff,
+            0x00ff00,
+            "green arrived"
+        );
         capture::configure(false, None, None);
 
         // Asked for pixels: read back into the pixel file instead.
         let (ring, dir) = capture::tests::session_ring_file();
         capture::configure_as(true, Some(&ring), None, None, true);
-        assert!(capture(queue, &info, None).is_some(), "the frame was read back");
+        assert!(
+            capture(queue, &info, None).is_some(),
+            "the frame was read back"
+        );
         let start = std::time::Instant::now();
         let p = loop {
             if let Some(p) = capture::published() {
@@ -1340,9 +1935,18 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(1));
         };
         unsafe { idle(queue) };
-        let bytes = capture::tests::pixel_slot(&dir.0, p.slot, peerparty_protocol::frame_ring::slot_bytes(w * 4, h).unwrap(), (w * h * 4) as usize);
+        let bytes = capture::tests::pixel_slot(
+            &dir.0,
+            p.slot,
+            peerparty_protocol::frame_ring::slot_bytes(w * 4, h).unwrap(),
+            (w * h * 4) as usize,
+        );
         let mid = ((h / 2 * w + w / 2) * 4) as usize;
-        assert_eq!(&bytes[mid..mid + 4], &[0, 0xff, 0, 0xff], "green (BGRA) in the pixel file");
+        assert_eq!(
+            &bytes[mid..mid + 4],
+            &[0, 0xff, 0, 0xff],
+            "green (BGRA) in the pixel file"
+        );
 
         capture::configure(false, None, None);
         // The game destroys its device: PeerParty's objects on it go first, its copies'
@@ -1350,14 +1954,19 @@ mod tests {
         super::super::forget_device(dev);
         {
             let world = crate::sys::lock(&WORLD);
-            assert!(!world.devices.contains_key(&dev) && !world.queues.contains_key(&queue) && !world.swaps.contains_key(&swap_id));
+            assert!(
+                !world.devices.contains_key(&dev)
+                    && !world.queues.contains_key(&queue)
+                    && !world.swaps.contains_key(&swap_id)
+            );
         }
         unsafe {
             (fx.destroy_pool)(dev, pool, 0);
             (fx.destroy_image)(dev, image, 0);
             (fx.free_mem)(dev, mem, 0);
         }
-        let destroy_dev: unsafe extern "system" fn(usize, usize) = unsafe { std::mem::transmute(dp(c"vkDestroyDevice")) };
+        let destroy_dev: unsafe extern "system" fn(usize, usize) =
+            unsafe { std::mem::transmute(dp(c"vkDestroyDevice")) };
         unsafe { destroy_dev(dev, 0) };
         for o in [tex, dev1, octx, other] {
             com::release(o);
@@ -1373,16 +1982,38 @@ mod tests {
         }
         assert!(!has_timeline_feature_struct(0));
 
-        let other = Dummy { s_type: 999, next: 0 };
-        assert!(!has_timeline_feature_struct(&other as *const Dummy as usize));
+        let other = Dummy {
+            s_type: 999,
+            next: 0,
+        };
+        assert!(!has_timeline_feature_struct(
+            &other as *const Dummy as usize
+        ));
 
-        let tl = TimelineSemaphoreFeatures { s_type: 1000207000, next: 0, timeline_semaphore: 1 };
-        let head_tl = Dummy { s_type: 999, next: &tl as *const TimelineSemaphoreFeatures as usize };
-        assert!(has_timeline_feature_struct(&head_tl as *const Dummy as usize));
+        let tl = TimelineSemaphoreFeatures {
+            s_type: 1000207000,
+            next: 0,
+            timeline_semaphore: 1,
+        };
+        let head_tl = Dummy {
+            s_type: 999,
+            next: &tl as *const TimelineSemaphoreFeatures as usize,
+        };
+        assert!(has_timeline_feature_struct(
+            &head_tl as *const Dummy as usize
+        ));
 
-        let vk12 = Dummy { s_type: 51, next: 0 };
-        let head_vk12 = Dummy { s_type: 999, next: &vk12 as *const Dummy as usize };
-        assert!(has_timeline_feature_struct(&head_vk12 as *const Dummy as usize));
+        let vk12 = Dummy {
+            s_type: 51,
+            next: 0,
+        };
+        let head_vk12 = Dummy {
+            s_type: 999,
+            next: &vk12 as *const Dummy as usize,
+        };
+        assert!(has_timeline_feature_struct(
+            &head_vk12 as *const Dummy as usize
+        ));
     }
 
     #[test]

@@ -46,12 +46,12 @@ pub mod session;
 pub mod users;
 mod voip;
 
+use peerparty_core::sync::Mutex;
 use std::path::PathBuf;
 use std::sync::{LazyLock, OnceLock};
-use peerparty_core::sync::Mutex;
 
-use peerparty_core::{Lan, PeerId};
 use config::Config;
+use peerparty_core::{Lan, PeerId};
 use services::Presence;
 use users::Platform;
 
@@ -83,7 +83,11 @@ fn pick_hosts(env: &[String], file: &[String]) -> Vec<String> {
     let mut hosts: Vec<String> = Vec::new();
     for h in if env.is_empty() { file } else { env } {
         let h = config::normalize(h);
-        if !h.is_empty() && h.len() <= config::MAX_STR && !hosts.contains(&h) && hosts.len() < config::MAX_HOSTS {
+        if !h.is_empty()
+            && h.len() <= config::MAX_STR
+            && !hosts.contains(&h)
+            && hosts.len() < config::MAX_HOSTS
+        {
             hosts.push(h);
         }
     }
@@ -94,7 +98,9 @@ fn pick_hosts(env: &[String], file: &[String]) -> Vec<String> {
 /// `local` is None when the player's config.json is there but refused: the layer then
 /// stays off whatever the environment says.
 fn choose_hosts(env: &[String], local: Option<&Config>) -> Vec<String> {
-    let Some(local) = local else { return Vec::new() };
+    let Some(local) = local else {
+        return Vec::new();
+    };
     pick_hosts(env, &local.hosts)
 }
 
@@ -136,7 +142,10 @@ fn matches(hosts: &[String], host: &str) -> bool {
 pub fn wanted() -> bool {
     let on = net::enabled()
         && !net::skip("rallyhere")
-        && decide(crate::config::HookConfig::global().rallyhere, !hosts().is_empty()) == Decision::On
+        && decide(
+            crate::config::HookConfig::global().rallyhere,
+            !hosts().is_empty(),
+        ) == Decision::On
         && !crate::host::config_modes_official("rallyhere");
     if on {
         // Only this namespace, and only while the stand-in is on. Other lobbies stay
@@ -150,7 +159,12 @@ pub fn wanted() -> bool {
 /// Once: `wanted` is asked on every lookup of a title host.
 fn note_public_values() {
     static ONCE: OnceLock<()> = OnceLock::new();
-    ONCE.get_or_init(|| peerparty_core::allow_longer_public_values(session::NS, peerparty_core::PUBLIC_VALUE_BYTES_LONG));
+    ONCE.get_or_init(|| {
+        peerparty_core::allow_longer_public_values(
+            session::NS,
+            peerparty_core::PUBLIC_VALUE_BYTES_LONG,
+        )
+    });
 }
 
 /// The address a lookup of `host` resolves to instead, or None to leave it alone.
@@ -160,7 +174,9 @@ pub fn redirect(host: &str) -> Option<String> {
     }
     let h = config::normalize(host);
     let ip = crate::https::server()?;
-    crate::log::throttled_key(("rallyhere redirect", &h), 2, |n| log!("rallyhere {h} -> {ip} (PeerParty's RallyHere) n={n}"));
+    crate::log::throttled_key(("rallyhere redirect", &h), 2, |n| {
+        log!("rallyhere {h} -> {ip} (PeerParty's RallyHere) n={n}")
+    });
     Some(ip.to_string())
 }
 
@@ -193,19 +209,32 @@ impl World {
             .map(|(id, name)| WorldPeer {
                 id,
                 name,
-                published: lan.presence(id).iter().find(|(k, _)| k == PRESENCE_KEY).and_then(|(_, v)| Presence::decode(v)),
+                published: lan
+                    .presence(id)
+                    .iter()
+                    .find(|(k, _)| k == PRESENCE_KEY)
+                    .and_then(|(_, v)| Presence::decode(v)),
             })
             .collect();
-        Some(World { me: lan.me(), name: lan.name().to_string(), peers, lan: Some(lan.clone()) })
+        Some(World {
+            me: lan.me(),
+            name: lan.name().to_string(),
+            peers,
+            lan: Some(lan.clone()),
+        })
     }
 
     /// Every LAN player, us first.
     pub fn everyone(&self) -> impl Iterator<Item = (PeerId, &str)> {
-        std::iter::once((self.me, self.name.as_str())).chain(self.peers.iter().map(|p| (p.id, p.name.as_str())))
+        std::iter::once((self.me, self.name.as_str()))
+            .chain(self.peers.iter().map(|p| (p.id, p.name.as_str())))
     }
 
     pub fn name_of(&self, peer: PeerId) -> &str {
-        self.everyone().find(|(p, _)| *p == peer).map(|(_, n)| n).unwrap_or_default()
+        self.everyone()
+            .find(|(p, _)| *p == peer)
+            .map(|(_, n)| n)
+            .unwrap_or_default()
     }
 
     /// A player's presence: ours as set, a peer's as it published it (online until it does).
@@ -213,13 +242,21 @@ impl World {
         if peer == self.me {
             return st.my_presence();
         }
-        self.peers.iter().find(|p| p.id == peer).and_then(|p| p.published.clone()).unwrap_or_default()
+        self.peers
+            .iter()
+            .find(|p| p.id == peer)
+            .and_then(|p| p.published.clone())
+            .unwrap_or_default()
     }
 
     /// The platform and the id on it a player is known by.
     pub fn identity_of(&self, st: &State, peer: PeerId) -> (Platform, String) {
         let p = self.presence_of(st, peer);
-        let id = if p.portal_user_id.is_empty() { users::player_uuid(peer) } else { p.portal_user_id };
+        let id = if p.portal_user_id.is_empty() {
+            users::player_uuid(peer)
+        } else {
+            p.portal_user_id
+        };
         (users::platform_of(&p.platform), id)
     }
 }
@@ -271,7 +308,9 @@ impl State {
     }
 
     fn open() -> State {
-        let dir = crate::config::HookConfig::global().rallyhere_dir().or_else(|| crate::util::local_store::game_dir("rallyhere"));
+        let dir = crate::config::HookConfig::global()
+            .rallyhere_dir()
+            .or_else(|| crate::util::local_store::game_dir("rallyhere"));
         let mut st = State::new(dir);
         let title = harvest::title_data();
         st.kv = title.kv.clone();
@@ -287,25 +326,45 @@ impl State {
 
     /// Our presence, with who we signed in as.
     pub fn my_presence(&self) -> Presence {
-        Presence { platform: self.platform.unwrap_or(users::ANON).name.to_string(), portal_user_id: self.portal_user_id.clone(), ..self.presence.clone() }
+        Presence {
+            platform: self.platform.unwrap_or(users::ANON).name.to_string(),
+            portal_user_id: self.portal_user_id.clone(),
+            ..self.presence.clone()
+        }
     }
 
     /// Tells the LAN our presence.
     pub fn publish(&self) {
-        net::set_presence("rallyhere", vec![(PRESENCE_KEY.to_string(), self.my_presence().encode())]);
+        net::set_presence(
+            "rallyhere",
+            vec![(PRESENCE_KEY.to_string(), self.my_presence().encode())],
+        );
     }
 
     fn load_matches(&mut self) {
-        let Some(path) = self.dir.as_ref().map(|d| d.join("matches.json")) else { return };
-        let Ok(file) = std::fs::File::open(&path) else { return };
+        let Some(path) = self.dir.as_ref().map(|d| d.join("matches.json")) else {
+            return;
+        };
+        let Ok(file) = std::fs::File::open(&path) else {
+            return;
+        };
         let mut text = String::new();
-        if std::io::Read::read_to_string(&mut std::io::Read::take(file, MAX_MATCHES_FILE + 1), &mut text).is_err() || text.len() as u64 > MAX_MATCHES_FILE {
+        if std::io::Read::read_to_string(
+            &mut std::io::Read::take(file, MAX_MATCHES_FILE + 1),
+            &mut text,
+        )
+        .is_err()
+            || text.len() as u64 > MAX_MATCHES_FILE
+        {
             log!("rallyhere: matches.json is unreadable or too big: ignored");
             return;
         }
         match Json::parse(&text) {
             Some(Json::Arr(a)) => {
-                let valid: Vec<Json> = a.into_iter().filter(|m| matches!(m, Json::Obj(_)) && m.get("match_id").as_str().is_some()).collect();
+                let valid: Vec<Json> = a
+                    .into_iter()
+                    .filter(|m| matches!(m, Json::Obj(_)) && m.get("match_id").as_str().is_some())
+                    .collect();
                 let skip = valid.len().saturating_sub(services::MAX_MATCHES);
                 self.matches = valid.into_iter().skip(skip).collect();
             }
@@ -316,7 +375,9 @@ impl State {
     fn save_matches(&self) {
         let Some(dir) = &self.dir else { return };
         let text = Json::Arr(self.matches.clone()).to_string();
-        if let Err(e) = std::fs::create_dir_all(dir).and_then(|_| std::fs::write(dir.join("matches.json"), text)) {
+        if let Err(e) = std::fs::create_dir_all(dir)
+            .and_then(|_| std::fs::write(dir.join("matches.json"), text))
+        {
             log!("rallyhere: the matches could not be kept: {e}");
         }
     }
@@ -335,22 +396,38 @@ pub struct Reply {
 
 impl Reply {
     pub fn ok(j: Json) -> Reply {
-        Reply { status: 200, body: j.to_string(), etag: None }
+        Reply {
+            status: 200,
+            body: j.to_string(),
+            etag: None,
+        }
     }
 
     pub fn empty(status: u16) -> Reply {
-        Reply { status, body: String::new(), etag: None }
+        Reply {
+            status,
+            body: String::new(),
+            etag: None,
+        }
     }
 
     pub fn err(status: u16, code: &str, desc: &str, auth_success: bool) -> Reply {
-        Reply { status, body: error_body(auth_success, code, desc), etag: None }
+        Reply {
+            status,
+            body: error_body(auth_success, code, desc),
+            etag: None,
+        }
     }
 
     /// `body` with its ETag, or an empty 304 when the caller already has it.
     pub fn cached(body: String, if_none_match: Option<&str>) -> Reply {
         let etag = etag_of(&body);
         let same = if_none_match.is_some_and(|h| h.split(',').any(|t| t.trim() == etag));
-        Reply { status: if same { 304 } else { 200 }, body: if same { String::new() } else { body }, etag: Some(etag) }
+        Reply {
+            status: if same { 304 } else { 200 },
+            body: if same { String::new() } else { body },
+            etag: Some(etag),
+        }
     }
 }
 
@@ -374,7 +451,10 @@ fn url_decode(s: &str, plus: bool) -> String {
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'%'
-            && let (Some(h), Some(l)) = (b.get(i + 1).and_then(|c| hex(*c)), b.get(i + 2).and_then(|c| hex(*c)))
+            && let (Some(h), Some(l)) = (
+                b.get(i + 1).and_then(|c| hex(*c)),
+                b.get(i + 2).and_then(|c| hex(*c)),
+            )
         {
             out.push((h * 16 + l) as u8);
             i += 3;
@@ -388,7 +468,9 @@ fn url_decode(s: &str, plus: bool) -> String {
 
 /// The decoded query of a request path.
 pub fn query(path: &str) -> Vec<(String, String)> {
-    let Some((_, q)) = path.split_once('?') else { return Vec::new() };
+    let Some((_, q)) = path.split_once('?') else {
+        return Vec::new();
+    };
     q.split('&')
         .filter(|p| !p.is_empty())
         .take(32)
@@ -402,16 +484,24 @@ pub fn query(path: &str) -> Vec<(String, String)> {
 /// The decoded segments of a request path, without its query.
 fn segments(path: &str) -> Vec<String> {
     let bare = path.split('?').next().unwrap_or_default();
-    bare.split('/').filter(|s| !s.is_empty()).map(|s| url_decode(s, false)).collect()
+    bare.split('/')
+        .filter(|s| !s.is_empty())
+        .map(|s| url_decode(s, false))
+        .collect()
 }
 
 /// Answers one request to a RallyHere host: (HTTP status, JSON body).
 pub fn handle(req: &Request) -> (u16, String) {
     let host = config::normalize(req.header("Host").unwrap_or_default());
     let path = req.path.split('?').next().unwrap_or_default().to_string();
-    crate::log::throttled_key(("rallyhere", &req.method, &host, &path), 3, |n| log!("rallyhere {} {host}{path} n={n}", req.method));
+    crate::log::throttled_key(("rallyhere", &req.method, &host, &path), 3, |n| {
+        log!("rallyhere {} {host}{path} n={n}", req.method)
+    });
     let Some(world) = World::current() else {
-        return (503, error_body(true, "service_unavailable", "PeerParty's LAN isn't running"));
+        return (
+            503,
+            error_body(true, "service_unavailable", "PeerParty's LAN isn't running"),
+        );
     };
     session::start_pump();
     let reply = route(&world, &STATE, req);
@@ -449,67 +539,209 @@ pub fn route(world: &World, state: &Mutex<State>, req: &Request) -> Reply {
         ("GET", ["config", "v2", "kv"]) => services::kv(&st(), inm),
         ("POST", ["events", "v1", "events"]) => services::events(&json()),
         ("GET", ["events", "v1", "events"]) => services::time(),
-        ("GET", ["friends", "v2", "player", uuid, kind @ ("friend" | "block")]) => services::friends(world, uuid, *kind == "block", &query(&req.path)),
-        ("GET", ["presence", "v1", "player", "uuid", uuid, "presence"]) => services::get_presence(world, &st(), uuid, inm),
-        ("PATCH", ["presence", "v1", "player", "me", "presence"]) => services::patch_presence(&mut st(), &json()),
-        ("PATCH", ["match", "v1", "match", id]) => services::patch_match(&mut st(), id, &json(), size),
-        ("PATCH", ["match", "v1", "player", uuid, "match", id]) => services::patch_player(&mut st(), uuid, id, &json(), size),
-        ("GET", ["match", "v1", "player", uuid, "recently-played"]) => services::recently_played(&st(), uuid),
+        ("GET", ["friends", "v2", "player", uuid, kind @ ("friend" | "block")]) => {
+            services::friends(world, uuid, *kind == "block", &query(&req.path))
+        }
+        ("GET", ["presence", "v1", "player", "uuid", uuid, "presence"]) => {
+            services::get_presence(world, &st(), uuid, inm)
+        }
+        ("PATCH", ["presence", "v1", "player", "me", "presence"]) => {
+            services::patch_presence(&mut st(), &json())
+        }
+        ("PATCH", ["match", "v1", "match", id]) => {
+            services::patch_match(&mut st(), id, &json(), size)
+        }
+        ("PATCH", ["match", "v1", "player", uuid, "match", id]) => {
+            services::patch_player(&mut st(), uuid, id, &json(), size)
+        }
+        ("GET", ["match", "v1", "player", uuid, "recently-played"]) => {
+            services::recently_played(&st(), uuid)
+        }
         ("POST", ["match", "v1", "pex", which @ ("host" | "client")]) => services::pex(which),
-        ("PUT", ["file", "v1", "developer-file", "match", id, name]) => services::put_file(id, name, &req.body),
+        ("PUT", ["file", "v1", "developer-file", "match", id, name]) => {
+            services::put_file(id, name, &req.body)
+        }
         ("GET", ["session", "v1", "template"]) => session::templates(&st(), inm),
         ("POST", ["session", "v1", "session"]) => session::create(world, state, &json()),
         ("GET", ["session", "v1", "session", id]) => session::get(world, id, inm),
         ("PATCH", ["session", "v1", "session", id]) => session::patch(world, id, &json()),
-        ("POST", ["session", "v1", "session", id_action]) if id_action.contains(':') => session::action(world, id_action),
-        ("POST", ["session", "v1", "session", id, "player", "me"]) => session::join(world, state, id, &json()),
-        ("POST", ["session", "v1", "session", id, "browser"]) => session::browser_set(world, id, &json(), false),
-        ("PATCH", ["session", "v1", "session", id, "browser"]) => session::browser_set(world, id, &json(), true),
-        ("POST", ["session", "v1", "session", id, "instance"]) => instance::create(world, id, &json()),
-        ("PATCH", ["session", "v1", "session", id, "instance"]) => instance::patch(world, id, &json()),
+        ("POST", ["session", "v1", "session", id_action]) if id_action.contains(':') => {
+            session::action(world, id_action)
+        }
+        ("POST", ["session", "v1", "session", id, "player", "me"]) => {
+            session::join(world, state, id, &json())
+        }
+        ("POST", ["session", "v1", "session", id, "browser"]) => {
+            session::browser_set(world, id, &json(), false)
+        }
+        ("PATCH", ["session", "v1", "session", id, "browser"]) => {
+            session::browser_set(world, id, &json(), true)
+        }
+        ("POST", ["session", "v1", "session", id, "instance"]) => {
+            instance::create(world, id, &json())
+        }
+        ("PATCH", ["session", "v1", "session", id, "instance"]) => {
+            instance::patch(world, id, &json())
+        }
         ("GET", ["session", "v1", "session", id, "instance"]) => instance::get(world, id, inm),
         ("DELETE", ["session", "v1", "session", id, "instance"]) => instance::delete(world, id),
-        ("POST", ["session", "v1", "session", id, "instance", "health"]) => instance::health(world, id, &json()),
-        ("POST", ["session", "v1", "platform", platform, "platform-session", psid, "session", id]) => platform::link(world, platform, psid, id),
-        ("DELETE", ["session", "v1", "platform", platform, "platform-session", psid, "session", id]) => platform::unlink(world, platform, psid, id),
-        ("POST", ["session", "v1", "platform", platform, "platform-session", psid, "player", "me"]) => platform::join_linked(world, state, platform, psid, &json()),
-        ("DELETE", ["session", "v1", "platform", platform, "platform-session", psid, "player", "me"]) => platform::leave_linked(world, platform, psid),
-        ("GET", ["session", "v1", "platform", platform, "session", psid]) => platform::lookup(world, platform, psid),
+        ("POST", ["session", "v1", "session", id, "instance", "health"]) => {
+            instance::health(world, id, &json())
+        }
+        (
+            "POST",
+            [
+                "session",
+                "v1",
+                "platform",
+                platform,
+                "platform-session",
+                psid,
+                "session",
+                id,
+            ],
+        ) => platform::link(world, platform, psid, id),
+        (
+            "DELETE",
+            [
+                "session",
+                "v1",
+                "platform",
+                platform,
+                "platform-session",
+                psid,
+                "session",
+                id,
+            ],
+        ) => platform::unlink(world, platform, psid, id),
+        (
+            "POST",
+            [
+                "session",
+                "v1",
+                "platform",
+                platform,
+                "platform-session",
+                psid,
+                "player",
+                "me",
+            ],
+        ) => platform::join_linked(world, state, platform, psid, &json()),
+        (
+            "DELETE",
+            [
+                "session",
+                "v1",
+                "platform",
+                platform,
+                "platform-session",
+                psid,
+                "player",
+                "me",
+            ],
+        ) => platform::leave_linked(world, platform, psid),
+        ("GET", ["session", "v1", "platform", platform, "session", psid]) => {
+            platform::lookup(world, platform, psid)
+        }
         ("GET", ["session", "v1", "browser"]) => session::browser(world, &query(&req.path)),
-        ("GET", ["session", "v1", "session", id, "player", "me", "voip", "epic:join"]) => {
+        (
+            "GET",
+            [
+                "session",
+                "v1",
+                "session",
+                id,
+                "player",
+                "me",
+                "voip",
+                "epic:join",
+            ],
+        ) => {
             let q = query(&req.path);
-            let kind = q.iter().find(|(k, _)| k == "voip_session_type").map(|(_, v)| v.as_str());
-            voip::epic_join(world, id, kind, &config::normalize(req.header("Host").unwrap_or_default()), bare)
+            let kind = q
+                .iter()
+                .find(|(k, _)| k == "voip_session_type")
+                .map(|(_, v)| v.as_str());
+            voip::epic_join(
+                world,
+                id,
+                kind,
+                &config::normalize(req.header("Host").unwrap_or_default()),
+                bare,
+            )
         }
         ("GET", ["session", "v1", "regions"]) => session::regions(&st()),
         ("GET", ["session", "v2", "queues"]) => session::queues(inm),
         ("POST", ["session", "v1", "audit"]) => session::audit(),
         ("GET", ["session", "v1", "instance", "health", "config"]) => session::health_config(),
         ("DELETE", ["session", "v1", "session", id, "player", "me"]) => session::leave(world, id),
-        ("DELETE", ["session", "v1", "session", id, "player", "uuid", uuid]) => session::kick(world, id, uuid),
-        ("GET", ["session", "v1", "player", "me", "session"]) => session::my_sessions(world, &mut st(), inm),
-        ("GET", ["notification", "v1", "player", uuid, "stream", "notification", "lp"]) => notify::long_poll(&users::player_uuid(world.me), uuid, &query(&req.path)),
+        ("DELETE", ["session", "v1", "session", id, "player", "uuid", uuid]) => {
+            session::kick(world, id, uuid)
+        }
+        ("GET", ["session", "v1", "player", "me", "session"]) => {
+            session::my_sessions(world, &mut st(), inm)
+        }
+        (
+            "GET",
+            [
+                "notification",
+                "v1",
+                "player",
+                uuid,
+                "stream",
+                "notification",
+                "lp",
+            ],
+        ) => notify::long_poll(&users::player_uuid(world.me), uuid, &query(&req.path)),
         (_, ["inventory", ..]) => {
-            let (status, body) = inventory::handle(&req.method, &req.path, &json(), &users::player_uuid(world.me));
-            Reply { status, body, etag: None }
+            let (status, body) = inventory::handle(
+                &req.method,
+                &req.path,
+                &json(),
+                &users::player_uuid(world.me),
+            );
+            Reply {
+                status,
+                body,
+                etag: None,
+            }
         }
         _ => {
             let host = config::normalize(req.header("Host").unwrap_or_default());
             let (status, body) = not_implemented(&req.method, &host, bare);
-            Reply { status, body, etag: None }
+            Reply {
+                status,
+                body,
+                etag: None,
+            }
         }
     }
 }
 
 /// The answer to a route this layer doesn't answer, with the log line that names it.
 pub(crate) fn not_implemented(method: &str, host: &str, path: &str) -> (u16, String) {
-    crate::log::gap("rallyhere", &format!("{method} {host}{path} (not implemented, 404)"));
-    (404, error_body(true, "not_implemented", "not a route this PeerParty answers"))
+    crate::log::gap(
+        "rallyhere",
+        &format!("{method} {host}{path} (not implemented, 404)"),
+    );
+    (
+        404,
+        error_body(
+            true,
+            "not_implemented",
+            "not a route this PeerParty answers",
+        ),
+    )
 }
 
 /// RallyHere's error envelope; `auth_success` is false only for authentication failures.
 pub fn error_body(auth_success: bool, code: &str, desc: &str) -> String {
-    Json::obj(vec![("auth_success", Json::Bool(auth_success)), ("error_code", Json::str(code)), ("desc", Json::str(desc))]).to_string()
+    Json::obj(vec![
+        ("auth_success", Json::Bool(auth_success)),
+        ("error_code", Json::str(code)),
+        ("desc", Json::str(desc)),
+    ])
+    .to_string()
 }
 
 /// Builders the layer's tests share.
@@ -530,18 +762,42 @@ pub mod tests_support {
     }
 
     pub fn test_world(me: PeerId, name: &str, peers: &[(PeerId, &str)]) -> World {
-        World { me, name: name.into(), peers: peers.iter().map(|(id, n)| WorldPeer { id: *id, name: n.to_string(), published: None }).collect(), lan: None }
+        World {
+            me,
+            name: name.into(),
+            peers: peers
+                .iter()
+                .map(|(id, n)| WorldPeer {
+                    id: *id,
+                    name: n.to_string(),
+                    published: None,
+                })
+                .collect(),
+            lan: None,
+        }
     }
 
     /// A request to the test host; `headers` are extra ones.
     pub fn request(method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> Request {
         let mut h: Vec<(String, String)> = vec![("Host".into(), "api.example.test".into())];
         h.extend(headers.iter().map(|(k, v)| (k.to_string(), v.to_string())));
-        Request { method: method.into(), path: path.into(), headers: h, body: body.as_bytes().to_vec() }
+        Request {
+            method: method.into(),
+            path: path.into(),
+            headers: h,
+            body: body.as_bytes().to_vec(),
+        }
     }
 
     /// Runs one request through the router, with `st` as the copy's state.
-    pub fn call_with(world: &World, st: &mut State, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> Reply {
+    pub fn call_with(
+        world: &World,
+        st: &mut State,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: &str,
+    ) -> Reply {
         let shared = Mutex::new(std::mem::replace(st, State::new(None)));
         let r = route(world, &shared, &request(method, path, headers, body));
         *st = shared.into_inner();
@@ -549,15 +805,26 @@ pub mod tests_support {
     }
 
     /// Runs one request, with a bearer header when `auth` is given; (status, body).
-    pub fn call(world: &World, st: &mut State, method: &str, path: &str, auth: Option<&str>, body: &str) -> (u16, String) {
+    pub fn call(
+        world: &World,
+        st: &mut State,
+        method: &str,
+        path: &str,
+        auth: Option<&str>,
+        body: &str,
+    ) -> (u16, String) {
         let headers: Vec<(&str, &str)> = auth.map(|a| ("Authorization", a)).into_iter().collect();
         let r = call_with(world, st, method, path, &headers, body);
         (r.status, r.body)
     }
 
     pub fn temp_dir(tag: &str) -> PathBuf {
-        let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-        let dir = std::env::temp_dir().join(format!("peerparty-rh-{tag}-{}-{n}", std::process::id()));
+        let n = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir =
+            std::env::temp_dir().join(format!("peerparty-rh-{tag}-{}-{n}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -587,7 +854,10 @@ mod tests {
         let file = list(&["File.Example.Test"]);
         assert_eq!(pick_hosts(&[], &file), ["file.example.test"]);
         assert_eq!(
-            pick_hosts(&list(&["a.example.test", "B.Example.Test:443", "a.example.test."]), &file),
+            pick_hosts(
+                &list(&["a.example.test", "B.Example.Test:443", "a.example.test."]),
+                &file
+            ),
             ["a.example.test", "b.example.test"],
             "the environment replaces the file's"
         );
@@ -598,10 +868,19 @@ mod tests {
 
     #[test]
     fn a_refused_config_keeps_the_layer_off() {
-        let local = Config { hosts: list(&["local.example.test"]), ..Config::default() };
-        assert!(choose_hosts(&[], Some(&Config::default())).is_empty(), "no hosts anywhere");
+        let local = Config {
+            hosts: list(&["local.example.test"]),
+            ..Config::default()
+        };
+        assert!(
+            choose_hosts(&[], Some(&Config::default())).is_empty(),
+            "no hosts anywhere"
+        );
         assert_eq!(choose_hosts(&[], Some(&local)), ["local.example.test"]);
-        assert_eq!(choose_hosts(&list(&["env.example.test"]), Some(&local)), ["env.example.test"]);
+        assert_eq!(
+            choose_hosts(&list(&["env.example.test"]), Some(&local)),
+            ["env.example.test"]
+        );
         // config.json there but refused: off, whatever the environment says.
         assert!(choose_hosts(&list(&["env.example.test"]), None).is_empty());
     }
@@ -609,10 +888,21 @@ mod tests {
     #[test]
     fn hosts_match_without_case_port_or_trailing_dot() {
         let hosts = list(&["api.example.test"]);
-        for h in ["api.example.test", "API.Example.TEST", "api.example.test:8443", "api.example.test.", "Api.Example.Test.:443"] {
+        for h in [
+            "api.example.test",
+            "API.Example.TEST",
+            "api.example.test:8443",
+            "api.example.test.",
+            "Api.Example.Test.:443",
+        ] {
             assert!(matches(&hosts, h), "{h}");
         }
-        for h in ["", "example.test", "x.api.example.test", "api.example.test.evil.test"] {
+        for h in [
+            "",
+            "example.test",
+            "x.api.example.test",
+            "api.example.test.evil.test",
+        ] {
             assert!(!matches(&hosts, h), "{h}");
         }
         assert!(!matches(&[], "api.example.test"));
@@ -631,7 +921,11 @@ mod tests {
         assert_eq!(url_decode("a%20b+c%2", false), "a b+c%2");
         assert_eq!(url_decode("a%20b+c", true), "a b c");
         assert_eq!(url_decode("%zz%", true), "%zz%");
-        assert_eq!(query("/x?a=1&b=x%20y+z&c&d=%41"), [("a", "1"), ("b", "x y z"), ("c", ""), ("d", "A")].map(|(k, v)| (k.to_string(), v.to_string())));
+        assert_eq!(
+            query("/x?a=1&b=x%20y+z&c&d=%41"),
+            [("a", "1"), ("b", "x y z"), ("c", ""), ("d", "A")]
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+        );
         assert!(query("/x").is_empty());
     }
 
@@ -650,6 +944,9 @@ mod tests {
         assert_eq!(j.get("auth_success"), &Json::Bool(true));
         assert_eq!(j.get("error_code").as_str(), Some("not_implemented"));
         assert!(j.get("desc").as_str().is_some_and(|d| !d.is_empty()));
-        assert_eq!(error_body(false, "error_no_auth", "x"), r#"{"auth_success":false,"error_code":"error_no_auth","desc":"x"}"#);
+        assert_eq!(
+            error_body(false, "error_no_auth", "x"),
+            r#"{"auth_success":false,"error_code":"error_no_auth","desc":"x"}"#
+        );
     }
 }

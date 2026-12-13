@@ -119,7 +119,11 @@ pub struct Claim {
 
 impl Default for Claim {
     fn default() -> Claim {
-        Claim { key: [0; 32], term: 0, sig: [0; 64] }
+        Claim {
+            key: [0; 32],
+            term: 0,
+            sig: [0; 64],
+        }
     }
 }
 
@@ -128,7 +132,11 @@ impl std::fmt::Debug for Claim {
         if self.is_none() {
             return f.write_str("Claim(none)");
         }
-        write!(f, "Claim({:02x}{:02x}{:02x}{:02x}.., term {})", self.key[0], self.key[1], self.key[2], self.key[3], self.term)
+        write!(
+            f,
+            "Claim({:02x}{:02x}{:02x}{:02x}.., term {})",
+            self.key[0], self.key[1], self.key[2], self.key[3], self.term
+        )
     }
 }
 
@@ -142,14 +150,22 @@ impl Claim {
         use ed25519_dalek::Signer;
         let sk = ed25519_dalek::SigningKey::from_bytes(secret);
         let key = sk.verifying_key().to_bytes();
-        Claim { key, term, sig: sk.sign(&transcript(&key, id, owner, term)).to_bytes() }
+        Claim {
+            key,
+            term,
+            sig: sk.sign(&transcript(&key, id, owner, term)).to_bytes(),
+        }
     }
 
     /// Whether this is the lobby key's own word that `owner` owns lobby `id`.
     pub fn holds(&self, id: &str, owner: PeerId) -> bool {
         !self.is_none()
             && ed25519_dalek::VerifyingKey::from_bytes(&self.key).is_ok_and(|vk| {
-                vk.verify_strict(&transcript(&self.key, id, owner, self.term), &ed25519_dalek::Signature::from_bytes(&self.sig)).is_ok()
+                vk.verify_strict(
+                    &transcript(&self.key, id, owner, self.term),
+                    &ed25519_dalek::Signature::from_bytes(&self.sig),
+                )
+                .is_ok()
             })
     }
 }
@@ -161,7 +177,9 @@ pub fn new_lobby_secret() -> [u8; 32] {
 
 /// The public half of a lobby's secret key, as its claims carry it.
 pub fn lobby_key(secret: &[u8; 32]) -> [u8; 32] {
-    ed25519_dalek::SigningKey::from_bytes(secret).verifying_key().to_bytes()
+    ed25519_dalek::SigningKey::from_bytes(secret)
+        .verifying_key()
+        .to_bytes()
 }
 
 fn transcript(key: &[u8; 32], id: &str, owner: PeerId, term: u64) -> Vec<u8> {
@@ -315,7 +333,9 @@ pub fn matches(lobby: &Lobby, q: &Query) -> bool {
     // which finds an unlisted lobby too.
     let aimed = q.lobby_id.is_some() || q.member.is_some();
     let by_code = !lobby.bucket.is_empty()
-        && q.filters.iter().any(|f| matches!(f, Filter::Bucket { op: Op::Eq, value } if !value.is_empty()));
+        && q.filters
+            .iter()
+            .any(|f| matches!(f, Filter::Bucket { op: Op::Eq, value } if !value.is_empty()));
     let found = match lobby.permission {
         Permission::Public | Permission::Friends => true,
         Permission::Unlisted => aimed || by_code,
@@ -448,7 +468,13 @@ mod tests {
         // A friends lobby is listed like a public one (who may ask is the engine's part).
         l.permission = Permission::Friends;
         assert!(matches(&l, &Query::new("eos.lobby")));
-        for p in [Permission::Public, Permission::Presence, Permission::InviteOnly, Permission::Friends, Permission::Unlisted] {
+        for p in [
+            Permission::Public,
+            Permission::Presence,
+            Permission::InviteOnly,
+            Permission::Friends,
+            Permission::Unlisted,
+        ] {
             assert_eq!(Permission::from_u8(p as u8), Some(p));
         }
         assert_eq!(Permission::from_u8(5), None);
@@ -483,16 +509,25 @@ mod tests {
         let open = Query::new(&l.namespace);
         assert!(!matches(&l, &open), "an open search doesn't list it");
         let mut by_code = Query::new(&l.namespace);
-        by_code.filters.push(Filter::Bucket { op: Op::Eq, value: "abc123".into() });
+        by_code.filters.push(Filter::Bucket {
+            op: Op::Eq,
+            value: "abc123".into(),
+        });
         assert!(matches(&l, &by_code));
         let mut other_code = Query::new(&l.namespace);
-        other_code.filters.push(Filter::Bucket { op: Op::Ne, value: "XYZ".into() });
+        other_code.filters.push(Filter::Bucket {
+            op: Op::Ne,
+            value: "XYZ".into(),
+        });
         assert!(!matches(&l, &other_code), "only an exact code finds it");
         let mut by_id = Query::new(&l.namespace);
         by_id.lobby_id = Some(l.id.clone());
         assert!(matches(&l, &by_id));
         l.permission = Permission::InviteOnly;
-        assert!(!matches(&l, &by_code), "invite-only lobbies stay unfound by bucket");
+        assert!(
+            !matches(&l, &by_code),
+            "invite-only lobbies stay unfound by bucket"
+        );
     }
 
     #[test]
@@ -501,7 +536,10 @@ mod tests {
         l.bucket.clear();
         l.permission = Permission::Unlisted;
         let mut empty_code = Query::new(&l.namespace);
-        empty_code.filters.push(Filter::Bucket { op: Op::Eq, value: String::new() });
+        empty_code.filters.push(Filter::Bucket {
+            op: Op::Eq,
+            value: String::new(),
+        });
         assert!(!matches(&l, &empty_code));
         let mut by_id = Query::new(&l.namespace);
         by_id.lobby_id = Some(l.id.clone());
@@ -512,12 +550,27 @@ mod tests {
     fn large_int_attributes_compare_without_f64_precision_loss() {
         let mut l = lobby();
         let big = (1i64 << 53) + 1;
-        set_attr(&mut l.attrs, Attr { key: "BIG".into(), value: Value::Int(big), public: true });
+        set_attr(
+            &mut l.attrs,
+            Attr {
+                key: "BIG".into(),
+                value: Value::Int(big),
+                public: true,
+            },
+        );
         let mut eq = Query::new(&l.namespace);
-        eq.filters.push(Filter::Attr { key: "big".into(), op: Op::Eq, value: Value::Int(1i64 << 53) });
+        eq.filters.push(Filter::Attr {
+            key: "big".into(),
+            op: Op::Eq,
+            value: Value::Int(1i64 << 53),
+        });
         assert!(!matches(&l, &eq));
         let mut gt = Query::new(&l.namespace);
-        gt.filters.push(Filter::Attr { key: "big".into(), op: Op::Gt, value: Value::Int(1i64 << 53) });
+        gt.filters.push(Filter::Attr {
+            key: "big".into(),
+            op: Op::Gt,
+            value: Value::Int(1i64 << 53),
+        });
         assert!(matches(&l, &gt));
     }
 }

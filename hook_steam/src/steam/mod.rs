@@ -22,11 +22,11 @@ pub(crate) mod remote;
 pub(crate) mod vt;
 pub(crate) mod web;
 
+use peerparty_core::sync::Mutex;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::mem;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{LazyLock, OnceLock};
-use peerparty_core::sync::Mutex;
 
 use retour::GenericDetour;
 
@@ -76,7 +76,13 @@ pub fn client_started() -> bool {
 }
 
 /// The exports that start Steam's client API, in any of its forms.
-const CLIENT_INITS: &[&str] = &["SteamAPI_Init", "SteamAPI_InitSafe", "SteamAPI_InitFlat", "SteamInternal_SteamAPI_Init", "SteamAPI_InitAnonymousUser"];
+const CLIENT_INITS: &[&str] = &[
+    "SteamAPI_Init",
+    "SteamAPI_InitSafe",
+    "SteamAPI_InitFlat",
+    "SteamInternal_SteamAPI_Init",
+    "SteamAPI_InitAnonymousUser",
+];
 
 /// A call the by-name call log saw (sys/hook.rs `on_enter`), before it runs: one of
 /// `CLIENT_INITS` starts Steam's client. Their typed hooks aren't put in when a DLL
@@ -84,8 +90,12 @@ const CLIENT_INITS: &[&str] = &["SteamAPI_Init", "SteamAPI_InitSafe", "SteamAPI_
 /// without this a game that starts both the client and a game server (a player hosting
 /// a listen server) would read as a dedicated server, and take a server's name.
 pub fn note_call(name: &str) {
-    if CLIENT_INITS.contains(&name) && !CLIENT_STARTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-        log!("steam: the game starts Steam's client ({name}, seen by name): a player's copy, even if it starts a game server too");
+    if CLIENT_INITS.contains(&name)
+        && !CLIENT_STARTED.swap(true, std::sync::atomic::Ordering::Relaxed)
+    {
+        log!(
+            "steam: the game starts Steam's client ({name}, seen by name): a player's copy, even if it starts a game server too"
+        );
     }
 }
 
@@ -196,7 +206,8 @@ static OUTSTANDING_N: AtomicUsize = AtomicUsize::new(0);
 static MANUAL: AtomicBool = AtomicBool::new(false);
 /// Callback id -> CCallbackBase objects the game registered (classic dispatch), each
 /// with whether it's a game server's.
-static REGISTERED: LazyLock<Mutex<HashMap<i32, Vec<(usize, bool)>>>> = LazyLock::new(Mutex::default);
+static REGISTERED: LazyLock<Mutex<HashMap<i32, Vec<(usize, bool)>>>> =
+    LazyLock::new(Mutex::default);
 
 /// Queues a callback for the game, delivered on its next dispatch.
 pub fn inject(id: i32, data: Vec<u8>) {
@@ -228,14 +239,19 @@ pub fn clear_server_callbacks() -> usize {
 /// pipe, never run as the server's: `gs::server_dispatch`) gets it through the game's.
 pub fn inject_to(server: bool, id: i32, data: Vec<u8>) {
     let server = server
-        && (!MANUAL.load(Ordering::Relaxed) || crate::steam::gs::server_pipe().is_some() || crate::steam::gs::shared_server_dispatch_seen());
+        && (!MANUAL.load(Ordering::Relaxed)
+            || crate::steam::gs::server_pipe().is_some()
+            || crate::steam::gs::shared_server_dispatch_seen());
     push(0, id, data, server);
 }
 
 /// The injected callbacks waiting, oldest first: (id, for the game server, data).
 #[cfg(any(test, feature = "test-util"))]
 pub fn injected() -> Vec<(i32, bool, Vec<u8>)> {
-    crate::sys::lock(&INJECT).iter().map(|p| (p.id, p.server, p.data.clone())).collect()
+    crate::sys::lock(&INJECT)
+        .iter()
+        .map(|p| (p.id, p.server, p.data.clone()))
+        .collect()
 }
 
 /// A new handle for an async call PeerParty answers itself.
@@ -267,9 +283,16 @@ fn push(call: u64, id: i32, data: Vec<u8>, server: bool) {
             .or_else(|| q.iter().position(|p| p.server != server))
             .unwrap_or(0);
         if let Some(gone) = q.remove(at) {
-            let kind = if gone.call == 0 { "callback" } else { "call result" };
+            let kind = if gone.call == 0 {
+                "callback"
+            } else {
+                "call result"
+            };
             crate::log_throttled!(4, |n| {
-                log!("steam-lan: 256 callbacks wait undelivered: the oldest {kind} {} was dropped (n={n})", gone.id)
+                log!(
+                    "steam-lan: 256 callbacks wait undelivered: the oldest {kind} {} was dropped (n={n})",
+                    gone.id
+                )
             });
         }
     }
@@ -394,10 +417,16 @@ const INIT_ALIASES: &[&str] = &["SteamAPI_Init", "SteamAPI_InitSafe"];
 /// too, and gs.rs delivers the game server's callbacks there (`piggyback_run_callbacks`).
 /// Left unhooked, nothing of PeerParty's ever reached such a game: no server list, lobby,
 /// invite or join, and a hosted game server never listed on the LAN.
-const RUN_CALLBACKS_ALIASES: &[&str] = &["SteamAPI_RunCallbacks", "SteamGameServer_RunCallbacks", "SteamContentServer_RunCallbacks", "Steam_RunCallbacks"];
+const RUN_CALLBACKS_ALIASES: &[&str] = &[
+    "SteamAPI_RunCallbacks",
+    "SteamGameServer_RunCallbacks",
+    "SteamContentServer_RunCallbacks",
+    "Steam_RunCallbacks",
+];
 
 fn same_alias_group(a: &str, b: &str) -> bool {
-    (INIT_ALIASES.contains(&a) && INIT_ALIASES.contains(&b)) || (RUN_CALLBACKS_ALIASES.contains(&a) && RUN_CALLBACKS_ALIASES.contains(&b))
+    (INIT_ALIASES.contains(&a) && INIT_ALIASES.contains(&b))
+        || (RUN_CALLBACKS_ALIASES.contains(&a) && RUN_CALLBACKS_ALIASES.contains(&b))
 }
 
 /// Other exports whose code is at `addr` too, excluding known aliases of `name`.
@@ -420,7 +449,11 @@ fn find<'a>(out: &Typed, exports: &'a [Export], name: &str) -> Option<&'a Export
     }
     let others = sharing(exports, name, addr);
     if !others.is_empty() {
-        let more = if others.len() > 4 { format!(", and {} more", others.len() - 4) } else { String::new() };
+        let more = if others.len() > 4 {
+            format!(", and {} more", others.len() - 4)
+        } else {
+            String::new()
+        };
         log!(
             "steam: {name}'s code is other exports' too ({}{more}): not hooked, since its hook would take their calls for its own",
             others[..others.len().min(4)].join(", ")
@@ -450,11 +483,20 @@ where
 {
     use crate::sys::detour::{Armed as A, try_arm};
     match try_arm(slot, target, detour, "typed", label, false) {
-        A::Hooked => Armed { skip: true, hooked: true },
+        A::Hooked => Armed {
+            skip: true,
+            hooked: true,
+        },
         // enable may have written the prologue. Don't patch it again.
-        A::Failed => Armed { skip: true, hooked: false },
+        A::Failed => Armed {
+            skip: true,
+            hooked: false,
+        },
         // Nothing was patched. The generic pass can still log the call.
-        A::Untouched => Armed { skip: false, hooked: false },
+        A::Untouched => Armed {
+            skip: false,
+            hooked: false,
+        },
     }
 }
 
@@ -563,7 +605,9 @@ fn try_typed<T>(
 unsafe extern "C" fn detour_free_last(pipe: i32) {
     // Our injected callback isn't the SDK's to free. (A game frees every callback it
     // takes: the lock only when one of ours is out.)
-    if OUTSTANDING_N.load(Ordering::Acquire) > 0 && crate::sys::lock(&OUTSTANDING).remove(&pipe).is_some() {
+    if OUTSTANDING_N.load(Ordering::Acquire) > 0
+        && crate::sys::lock(&OUTSTANDING).remove(&pipe).is_some()
+    {
         OUTSTANDING_N.fetch_sub(1, Ordering::AcqRel);
         return;
     }
@@ -590,7 +634,10 @@ static DISPATCH_SEEN: AtomicU64 = AtomicU64::new(0);
 static DISPATCH_EPOCH: LazyLock<std::time::Instant> = LazyLock::new(std::time::Instant::now);
 
 fn dispatched() {
-    DISPATCH_SEEN.store(DISPATCH_EPOCH.elapsed().as_millis() as u64 + 1, Ordering::Relaxed);
+    DISPATCH_SEEN.store(
+        DISPATCH_EPOCH.elapsed().as_millis() as u64 + 1,
+        Ordering::Relaxed,
+    );
 }
 
 /// When the game last dispatched, if it has.
@@ -614,7 +661,9 @@ unsafe extern "C" fn detour_run_frame(pipe: i32) {
         return;
     }
     if !MANUAL.swap(true, Ordering::Relaxed) {
-        log!("steam: the game dispatches Steam callbacks itself (SteamAPI_ManualDispatch_RunFrame): PeerParty's go out through GetNextCallback");
+        log!(
+            "steam: the game dispatches Steam callbacks itself (SteamAPI_ManualDispatch_RunFrame): PeerParty's go out through GetNextCallback"
+        );
     }
     dispatched();
     if let Some(hook) = RUN_FRAME.get() {
@@ -653,7 +702,9 @@ fn after_run_callbacks() {
 
 unsafe extern "C" fn detour_run_callbacks() {
     static SAID: std::sync::Once = std::sync::Once::new();
-    SAID.call_once(|| log!("steam: the game dispatches Steam callbacks with SteamAPI_RunCallbacks"));
+    SAID.call_once(|| {
+        log!("steam: the game dispatches Steam callbacks with SteamAPI_RunCallbacks")
+    });
     if let Some(hook) = RUN_CALLBACKS.get() {
         run_steam_dispatch(|| unsafe { hook.call() });
     }
@@ -667,7 +718,12 @@ static SERVER_RUN_CALLBACKS_EXPORT: AtomicUsize = AtomicUsize::new(0);
 
 /// Notes steam_api's dispatch exports (steam/lan.rs `attach`), for `dispatch_swap`.
 pub fn note_dispatch(exports: &[Export]) {
-    let addr = |n: &str| exports.iter().find(|e| e.name == n).map_or(0, |e| e.addr as usize);
+    let addr = |n: &str| {
+        exports
+            .iter()
+            .find(|e| e.name == n)
+            .map_or(0, |e| e.addr as usize)
+    };
     RUN_CALLBACKS_EXPORT.store(addr("SteamAPI_RunCallbacks"), Ordering::Relaxed);
     SERVER_RUN_CALLBACKS_EXPORT.store(addr("SteamGameServer_RunCallbacks"), Ordering::Relaxed);
 }
@@ -685,17 +741,23 @@ pub fn dispatch_swap(name: &str) -> Option<usize> {
     let client = RUN_CALLBACKS_EXPORT.load(Ordering::Relaxed);
     let server = SERVER_RUN_CALLBACKS_EXPORT.load(Ordering::Relaxed);
     let f = match name {
-        "SteamAPI_RunCallbacks" if client != 0 && !run_callbacks_hooked() => run_callbacks_by_name as *const () as usize,
+        "SteamAPI_RunCallbacks" if client != 0 && !run_callbacks_hooked() => {
+            run_callbacks_by_name as *const () as usize
+        }
         // A game server's dispatch sharing the game's hooked code goes through that hook.
         "SteamGameServer_RunCallbacks"
-            if server != 0 && !crate::steam::gs::run_callbacks_hooked() && !(server == client && run_callbacks_hooked()) =>
+            if server != 0
+                && !crate::steam::gs::run_callbacks_hooked()
+                && !(server == client && run_callbacks_hooked()) =>
         {
             server_run_callbacks_by_name as *const () as usize
         }
         _ => return None,
     };
     log::throttled_key(("steam dispatch swap", name), 1, |_| {
-        log!("steam: {name} is taken by name (its code has no hook of PeerParty's): PeerParty's callbacks go out after steam_api's own")
+        log!(
+            "steam: {name} is taken by name (its code has no hook of PeerParty's): PeerParty's callbacks go out after steam_api's own"
+        )
     });
     Some(f)
 }
@@ -763,12 +825,18 @@ unsafe extern "C" fn detour_register(obj: usize, id: i32) {
         // set before the object registers.
         let flags = unsafe { *((obj + size_of::<usize>()) as *const u8) };
         gs = flags & 2 != 0;
-        crate::sys::lock(&REGISTERED).entry(id).or_default().push((obj, gs));
+        crate::sys::lock(&REGISTERED)
+            .entry(id)
+            .or_default()
+            .push((obj, gs));
         // steam_api's own callbacks name the player as the game knows it (steamown.rs).
         unsafe { crate::steam::own::wrap(obj) };
     }
     log::throttled_key(("SteamAPI_RegisterCallback", id), 4, |n| {
-        log!("call SteamAPI_RegisterCallback n={n} id={id} obj={obj:#x}{}", if gs { " (game server)" } else { "" })
+        log!(
+            "call SteamAPI_RegisterCallback n={n} id={id} obj={obj:#x}{}",
+            if gs { " (game server)" } else { "" }
+        )
     });
     if let Some(hook) = REGISTER.get() {
         unsafe { hook.call(obj, id) };
@@ -795,7 +863,8 @@ fn deliver_registered(server: bool) {
         if !q.iter().any(|p| p.server == server) {
             return;
         }
-        let (mine, rest): (VecDeque<Pending>, VecDeque<Pending>) = q.drain(..).partition(|p| p.server == server);
+        let (mine, rest): (VecDeque<Pending>, VecDeque<Pending>) =
+            q.drain(..).partition(|p| p.server == server);
         *q = rest;
         mine.into_iter().collect()
     };
@@ -818,12 +887,19 @@ fn deliver_registered(server: bool) {
         // server one the game server's.
         let objs: Vec<usize> = crate::sys::lock(&REGISTERED)
             .get(&p.id)
-            .map(|v| v.iter().filter(|(_, gs)| *gs == server).map(|(o, _)| *o).collect())
+            .map(|v| {
+                v.iter()
+                    .filter(|(_, gs)| *gs == server)
+                    .map(|(o, _)| *o)
+                    .collect()
+            })
             .unwrap_or_default();
         for obj in &objs {
             // One listener's callback can unregister (and delete) another: only one
             // still registered is called.
-            let still = crate::sys::lock(&REGISTERED).get(&p.id).is_some_and(|v| v.iter().any(|(o, gs)| o == obj && *gs == server));
+            let still = crate::sys::lock(&REGISTERED)
+                .get(&p.id)
+                .is_some_and(|v| v.iter().any(|(o, gs)| o == obj && *gs == server));
             if still {
                 unsafe { run_callback(*obj, &mut p.data) };
             }
@@ -872,9 +948,7 @@ unsafe extern "C" fn detour_init() -> bool {
     active::ensure();
     CLIENT_STARTED.store(true, std::sync::atomic::Ordering::Relaxed);
     let ok = unsafe { hook.call() };
-    crate::log_throttled!(4, |n| {
-        log!("call SteamAPI_Init n={n} -> {ok}")
-    });
+    crate::log_throttled!(4, |n| { log!("call SteamAPI_Init n={n} -> {ok}") });
     ok
 }
 
@@ -885,9 +959,7 @@ unsafe extern "C" fn detour_init_safe() -> bool {
     active::ensure();
     CLIENT_STARTED.store(true, std::sync::atomic::Ordering::Relaxed);
     let ok = unsafe { hook.call() };
-    crate::log_throttled!(4, |n| {
-        log!("call SteamAPI_InitSafe n={n} -> {ok}")
-    });
+    crate::log_throttled!(4, |n| { log!("call SteamAPI_InitSafe n={n} -> {ok}") });
     ok
 }
 
@@ -926,16 +998,12 @@ unsafe extern "C" fn detour_internal_init(versions: *const i8, err: *mut i8) -> 
         read::cstr(err as usize)
     };
     let listed = interfaces.unwrap_or_else(|| "-".into());
-    log::throttled_key(
-        ("SteamInternal_SteamAPI_Init", rc, &listed),
-        4,
-        |n| {
-            log!(
-                "call SteamInternal_SteamAPI_Init n={n} -> {rc} interfaces={listed} err={}",
-                msg.as_deref().unwrap_or("-")
-            );
-        },
-    );
+    log::throttled_key(("SteamInternal_SteamAPI_Init", rc, &listed), 4, |n| {
+        log!(
+            "call SteamInternal_SteamAPI_Init n={n} -> {rc} interfaces={listed} err={}",
+            msg.as_deref().unwrap_or("-")
+        );
+    });
     rc
 }
 
@@ -970,7 +1038,9 @@ unsafe extern "C" fn detour_next(pipe: i32, msg: *mut CallbackMsg) -> bool {
             let server = crate::steam::gs::server_dispatch(pipe);
             let next = {
                 let mut q = crate::sys::lock(&INJECT);
-                q.iter().position(|p| p.server == server).and_then(|i| q.remove(i))
+                q.iter()
+                    .position(|p| p.server == server)
+                    .and_then(|i| q.remove(i))
             };
             if let Some(p) = next {
                 let (id, mut data) = if p.call == 0 {
@@ -997,7 +1067,10 @@ unsafe extern "C" fn detour_next(pipe: i32, msg: *mut CallbackMsg) -> bool {
                     (*msg).param_size = data.len() as i32;
                 }
                 log::throttled_key(("steam-lan manual", id), 8, |n| {
-                    log!("steam-lan delivered callback {id} ({} bytes, n={n})", data.len())
+                    log!(
+                        "steam-lan delivered callback {id} ({} bytes, n={n})",
+                        data.len()
+                    )
                 });
                 e.insert(data);
                 OUTSTANDING_N.fetch_add(1, Ordering::AcqRel);
@@ -1068,7 +1141,13 @@ unsafe extern "C" fn detour_manual_result(
 
 /// Hands the game PeerParty's completed call `call` (`GetAPICallResult`). Kept when asked
 /// for the wrong callback, as Steam does: the game can still ask again with the right one.
-unsafe fn take_result(call: u64, buf: *mut core::ffi::c_void, cub: i32, expected: i32, failed: *mut bool) -> bool {
+unsafe fn take_result(
+    call: u64,
+    buf: *mut core::ffi::c_void,
+    cub: i32,
+    expected: i32,
+    failed: *mut bool,
+) -> bool {
     let mut completed = crate::sys::lock(&COMPLETED);
     let Some((id, _)) = completed.get(&call) else {
         return false;
@@ -1079,7 +1158,9 @@ unsafe fn take_result(call: u64, buf: *mut core::ffi::c_void, cub: i32, expected
         }
         return false;
     }
-    let Some((id, data)) = completed.remove(&call) else { return false };
+    let Some((id, data)) = completed.remove(&call) else {
+        return false;
+    };
     drop(completed);
     let n = data.len().min(cub.max(0) as usize);
     unsafe {
@@ -1103,7 +1184,9 @@ fn polled(call: u64) -> bool {
     }
     let found = {
         let mut q = crate::sys::lock(&INJECT);
-        q.iter().position(|p| p.call == call).and_then(|i| q.remove(i))
+        q.iter()
+            .position(|p| p.call == call)
+            .and_then(|i| q.remove(i))
     };
     match found {
         Some(p) => {
@@ -1126,9 +1209,15 @@ const CALL_FAILURE_NONE: i32 = -1;
 pub fn utils() -> Vec<(&'static str, usize)> {
     vec![
         ("IsAPICallCompleted", utils_completed as *const () as usize),
-        ("GetAPICallFailureReason", utils_failure as *const () as usize),
+        (
+            "GetAPICallFailureReason",
+            utils_failure as *const () as usize,
+        ),
         ("GetAPICallResult", utils_result as *const () as usize),
-        ("IsOverlayEnabled", utils_overlay_enabled as *const () as usize),
+        (
+            "IsOverlayEnabled",
+            utils_overlay_enabled as *const () as usize,
+        ),
     ]
 }
 
@@ -1250,10 +1339,22 @@ mod tests {
     /// sharing one stub between them gets no typed hooks); a game server's start doesn't.
     #[test]
     fn a_client_start_seen_by_name_counts() {
-        for name in ["SteamAPI_Init", "SteamAPI_InitSafe", "SteamAPI_InitFlat", "SteamInternal_SteamAPI_Init", "SteamAPI_InitAnonymousUser"] {
+        for name in [
+            "SteamAPI_Init",
+            "SteamAPI_InitSafe",
+            "SteamAPI_InitFlat",
+            "SteamInternal_SteamAPI_Init",
+            "SteamAPI_InitAnonymousUser",
+        ] {
             assert!(is_client_init(name), "{name}");
         }
-        for name in ["SteamGameServer_Init", "SteamInternal_GameServer_Init", "SteamInternal_GameServer_Init_V2", "SteamAPI_RunCallbacks", "SteamAPI_Init2"] {
+        for name in [
+            "SteamGameServer_Init",
+            "SteamInternal_GameServer_Init",
+            "SteamInternal_GameServer_Init_V2",
+            "SteamAPI_RunCallbacks",
+            "SteamAPI_Init2",
+        ] {
             assert!(!is_client_init(name), "{name}");
         }
     }
@@ -1271,7 +1372,10 @@ mod tests {
 
     #[test]
     fn shared_folded_exports_are_not_typed_hooked() {
-        let exp = |name: &str, addr: usize| Export { name: name.into(), addr: addr as *const () };
+        let exp = |name: &str, addr: usize| Export {
+            name: name.into(),
+            addr: addr as *const (),
+        };
         let exports = vec![
             exp("SteamAPI_Init", 0x1000),
             exp("SteamAPI_InitSafe", 0x1000),
@@ -1279,15 +1383,24 @@ mod tests {
             exp("SteamAPI_ISteamApps_BIsAppInstalled", 0x2000),
             exp("SteamAPI_RunCallbacks", 0x3000),
         ];
-        let mut out = Typed { skip: HashSet::new(), hooked: 0 };
+        let mut out = Typed {
+            skip: HashSet::new(),
+            hooked: 0,
+        };
         // SteamAPI_Init / SteamAPI_InitSafe share an entry point as aliases: hooked once.
-        assert_eq!(find(&out, &exports, "SteamAPI_Init").map(|e| e.addr as usize), Some(0x1000));
+        assert_eq!(
+            find(&out, &exports, "SteamAPI_Init").map(|e| e.addr as usize),
+            Some(0x1000)
+        );
         out.skip.insert(0x1000);
         assert!(find(&out, &exports, "SteamAPI_InitSafe").is_none());
         // Unrelated folded exports are skipped so their calls aren't taken for manual dispatch.
         assert!(find(&out, &exports, "SteamAPI_ManualDispatch_GetAPICallResult").is_none());
         // Unique exports are still found.
-        assert_eq!(find(&out, &exports, "SteamAPI_RunCallbacks").map(|e| e.addr as usize), Some(0x3000));
+        assert_eq!(
+            find(&out, &exports, "SteamAPI_RunCallbacks").map(|e| e.addr as usize),
+            Some(0x3000)
+        );
     }
 
     /// A steam_api that folded every RunCallbacks export into one body still gets its
@@ -1295,15 +1408,24 @@ mod tests {
     /// when an unrelated export shares it too.
     #[test]
     fn folded_run_callbacks_exports_are_one_dispatch() {
-        let exp = |name: &str, addr: usize| Export { name: name.into(), addr: addr as *const () };
-        let out = Typed { skip: HashSet::new(), hooked: 0 };
+        let exp = |name: &str, addr: usize| Export {
+            name: name.into(),
+            addr: addr as *const (),
+        };
+        let out = Typed {
+            skip: HashSet::new(),
+            hooked: 0,
+        };
         let folded = vec![
             exp("SteamAPI_RunCallbacks", 0x3000),
             exp("SteamGameServer_RunCallbacks", 0x3000),
             exp("SteamContentServer_RunCallbacks", 0x3000),
             exp("Steam_RunCallbacks", 0x3000),
         ];
-        assert_eq!(find(&out, &folded, "SteamAPI_RunCallbacks").map(|e| e.addr as usize), Some(0x3000));
+        assert_eq!(
+            find(&out, &folded, "SteamAPI_RunCallbacks").map(|e| e.addr as usize),
+            Some(0x3000)
+        );
         let mut shared = folded.clone();
         shared.push(exp("SteamAPI_ISteamApps_BIsAppInstalled", 0x3000));
         assert!(find(&out, &shared, "SteamAPI_RunCallbacks").is_none());
@@ -1313,11 +1435,23 @@ mod tests {
     /// only for steam_api's dispatch exports.
     #[test]
     fn dispatch_is_taken_by_name_only_without_a_hook() {
-        let exp = |name: &str, addr: usize| Export { name: name.into(), addr: addr as *const () };
-        note_dispatch(&[exp("SteamAPI_RunCallbacks", 0x3000), exp("SteamGameServer_RunCallbacks", 0x3000)]);
+        let exp = |name: &str, addr: usize| Export {
+            name: name.into(),
+            addr: addr as *const (),
+        };
+        note_dispatch(&[
+            exp("SteamAPI_RunCallbacks", 0x3000),
+            exp("SteamGameServer_RunCallbacks", 0x3000),
+        ]);
         assert!(!run_callbacks_hooked(), "no test arms the real hook");
-        assert_eq!(dispatch_swap("SteamAPI_RunCallbacks"), Some(run_callbacks_by_name as *const () as usize));
-        assert_eq!(dispatch_swap("SteamGameServer_RunCallbacks"), Some(server_run_callbacks_by_name as *const () as usize));
+        assert_eq!(
+            dispatch_swap("SteamAPI_RunCallbacks"),
+            Some(run_callbacks_by_name as *const () as usize)
+        );
+        assert_eq!(
+            dispatch_swap("SteamGameServer_RunCallbacks"),
+            Some(server_run_callbacks_by_name as *const () as usize)
+        );
         assert!(dispatch_swap("SteamAPI_Init").is_none());
         assert!(dispatch_swap("SteamAPI_ISteamFriends_ActivateGameOverlay").is_none());
         note_dispatch(&[]);

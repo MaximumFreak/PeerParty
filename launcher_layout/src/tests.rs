@@ -1,11 +1,17 @@
-use eframe::egui::{pos2, vec2};
 use super::geometry::*;
 use super::*;
+use eframe::egui::{pos2, vec2};
 
 fn test_info(n: usize) -> StudioInfo {
     StudioInfo {
         players: (0..n)
-            .map(|i| PlayerInfo { name: format!("Player{}", i + 1), muted: false, starting: false, gone: false, input_summary: String::new() })
+            .map(|i| PlayerInfo {
+                name: format!("Player{}", i + 1),
+                muted: false,
+                starting: false,
+                gone: false,
+                input_summary: String::new(),
+            })
             .collect(),
         screen: (1280, 720),
         monitor_count: 1,
@@ -25,12 +31,33 @@ fn a_letterboxed_pane_is_known_by_its_picture() {
     let pic = picture_rect(&slots[0], Some((1280, 720)), screen).expect("bars above and below");
     let px = pic.to_pane_rect(screen.0, screen.1);
     assert_eq!((px.x, px.width), (0, 1720));
-    assert!(px.height.abs_diff(968) <= 1 && px.y.abs_diff(236) <= 1, "{px:?}");
-    let trimmed = PaneSlot { rect: pic, ..slots[0] };
-    assert_eq!(picture_rect(&trimmed, Some((1280, 720)), screen), None, "nothing left to trim");
-    assert_eq!(picture_rect(&slots[0], None, screen), None, "picture not known yet");
-    let crop = PaneSlot { fit: PaneFit::Fill, ..slots[0] };
-    assert_eq!(picture_rect(&crop, Some((1280, 720)), screen), None, "a cropped pane has no bars");
+    assert!(
+        px.height.abs_diff(968) <= 1 && px.y.abs_diff(236) <= 1,
+        "{px:?}"
+    );
+    let trimmed = PaneSlot {
+        rect: pic,
+        ..slots[0]
+    };
+    assert_eq!(
+        picture_rect(&trimmed, Some((1280, 720)), screen),
+        None,
+        "nothing left to trim"
+    );
+    assert_eq!(
+        picture_rect(&slots[0], None, screen),
+        None,
+        "picture not known yet"
+    );
+    let crop = PaneSlot {
+        fit: PaneFit::Fill,
+        ..slots[0]
+    };
+    assert_eq!(
+        picture_rect(&crop, Some((1280, 720)), screen),
+        None,
+        "a cropped pane has no bars"
+    );
 }
 
 /// Resizing a trimmed pane keeps its picture's shape, from the corner dragged, and
@@ -39,16 +66,45 @@ fn a_letterboxed_pane_is_known_by_its_picture() {
 fn a_trimmed_pane_resizes_as_its_picture() {
     let screen = (3440, 1440);
     let start = NormRect::clamped(0, 1639, 5000, 6722);
-    let corner = Edges { right: true, bottom: true, ..Default::default() };
-    let next = keep_aspect(start, NormRect::clamped(0, 1639, 4000, 6722), corner, 16.0 / 9.0, screen);
+    let corner = Edges {
+        right: true,
+        bottom: true,
+        ..Default::default()
+    };
+    let next = keep_aspect(
+        start,
+        NormRect::clamped(0, 1639, 4000, 6722),
+        corner,
+        16.0 / 9.0,
+        screen,
+    );
     let px = next.to_pane_rect(screen.0, screen.1);
-    assert!((px.width as f32 / px.height as f32 - 16.0 / 9.0).abs() < 0.02, "{px:?}");
-    assert_eq!((next.x, next.y), (start.x, start.y), "the opposite corner stays");
+    assert!(
+        (px.width as f32 / px.height as f32 - 16.0 / 9.0).abs() < 0.02,
+        "{px:?}"
+    );
+    assert_eq!(
+        (next.x, next.y),
+        (start.x, start.y),
+        "the opposite corner stays"
+    );
     // Grown past the screen's bottom: as big as fits.
-    let big = keep_aspect(start, NormRect::clamped(0, 1639, 9000, 6722), corner, 16.0 / 9.0, screen);
-    assert!(big.bottom() <= NORM_SCALE && big.right() <= NORM_SCALE, "{big:?}");
+    let big = keep_aspect(
+        start,
+        NormRect::clamped(0, 1639, 9000, 6722),
+        corner,
+        16.0 / 9.0,
+        screen,
+    );
+    assert!(
+        big.bottom() <= NORM_SCALE && big.right() <= NORM_SCALE,
+        "{big:?}"
+    );
     let px = big.to_pane_rect(screen.0, screen.1);
-    assert!((px.width as f32 / px.height as f32 - 16.0 / 9.0).abs() < 0.02, "{px:?}");
+    assert!(
+        (px.width as f32 / px.height as f32 - 16.0 / 9.0).abs() < 0.02,
+        "{px:?}"
+    );
 }
 
 /// The aspect of a pane in pixels on `screen`.
@@ -67,26 +123,51 @@ fn the_dpad_resizes_kept_pictures_as_pictures() {
     let pics = [Some((1280, 720)), Some((1280, 720))];
     let mut slots = fit_pictures(&LayoutPreset::Horizontal.to_slots(2), &pics, screen).unwrap();
     assert!(slots.iter().all(|s| s.keep_picture));
-    assert!(resize_pane_step(&mut slots, 0, 1, 0, false, false, &pics, screen, 1), "right: the divider moves");
+    assert!(
+        resize_pane_step(&mut slots, 0, 1, 0, false, false, &pics, screen, 1),
+        "right: the divider moves"
+    );
     for s in &slots {
         assert!((shape(s.rect, screen) - 16.0 / 9.0).abs() < 0.02, "{s:?}");
-        assert_eq!(picture_rect(s, Some((1280, 720)), screen), None, "no bars: {s:?}");
+        assert_eq!(
+            picture_rect(s, Some((1280, 720)), screen),
+            None,
+            "no bars: {s:?}"
+        );
     }
-    assert_eq!(slots[0].rect.right(), slots[1].rect.x, "flush against the divider");
+    assert_eq!(
+        slots[0].rect.right(),
+        slots[1].rect.x,
+        "flush against the divider"
+    );
     assert!(slots[0].rect.w > slots[1].rect.w);
     // Down: player 1 shrinks, as a picture, where it is.
     let before = slots[0].rect;
-    assert!(resize_pane_step(&mut slots, 0, 0, -1, false, false, &pics, screen, 1));
+    assert!(resize_pane_step(
+        &mut slots, 0, 0, -1, false, false, &pics, screen, 1
+    ));
     let after = slots[0].rect;
-    assert!(after.w < before.w && after.h < before.h, "{before:?} -> {after:?}");
+    assert!(
+        after.w < before.w && after.h < before.h,
+        "{before:?} -> {after:?}"
+    );
     assert!((shape(after, screen) - 16.0 / 9.0).abs() < 0.02);
     assert!(!rects_overlap(slots[0].rect, slots[1].rect));
     // Up again: it grows back without covering player 2.
-    assert!(resize_pane_step(&mut slots, 0, 0, 1, false, false, &pics, screen, 1));
-    assert!(!rects_overlap(slots[0].rect, slots[1].rect), "{:?} {:?}", slots[0].rect, slots[1].rect);
+    assert!(resize_pane_step(
+        &mut slots, 0, 0, 1, false, false, &pics, screen, 1
+    ));
+    assert!(
+        !rects_overlap(slots[0].rect, slots[1].rect),
+        "{:?} {:?}",
+        slots[0].rect,
+        slots[1].rect
+    );
     // A pane that doesn't keep its picture's shape resizes as before: its width alone.
     let mut free = LayoutPreset::Horizontal.to_slots(2);
-    assert!(resize_pane_step(&mut free, 0, 1, 0, false, false, &pics, screen, 1));
+    assert!(resize_pane_step(
+        &mut free, 0, 1, 0, false, false, &pics, screen, 1
+    ));
     assert_eq!(free[0].rect.h, NORM_SCALE);
 }
 
@@ -97,7 +178,10 @@ fn a_divider_between_kept_pictures_keeps_them() {
     let screen = (3440, 1440);
     let pics = [Some((1280, 720)), Some((1280, 720))];
     let start = fit_pictures(&LayoutPreset::Horizontal.to_slots(2), &pics, screen).unwrap();
-    let d = find_shared_dividers(&start).into_iter().find(|d| d.axis == Axis::Vertical).expect("a divider between them");
+    let d = find_shared_dividers(&start)
+        .into_iter()
+        .find(|d| d.axis == Axis::Vertical)
+        .expect("a divider between them");
     let mut next = apply_divider_drag(&start, &d, pos2(700.0, 300.0), vec2(1720.0, 720.0), false);
     relock_divider(&start, &mut next, &d, &pics, screen);
     for s in &next {
@@ -128,7 +212,11 @@ fn fit_pictures_arranges_for_the_biggest_pictures() {
     assert_eq!(got.len(), 2);
     for (i, s) in got.iter().enumerate() {
         assert_eq!(s.rect.w, 5_000, "half the width each: {s:?}");
-        assert_eq!(picture_rect(s, pics[i], screen), None, "no bars left: {s:?}");
+        assert_eq!(
+            picture_rect(s, pics[i], screen),
+            None,
+            "no bars left: {s:?}"
+        );
     }
     assert!(got[0].rect.x != got[1].rect.x, "side by side");
     assert_eq!(fit_pictures(&slots, &[None, None], screen), None);
@@ -148,11 +236,18 @@ fn fit_pictures_on_scopes_to_active_monitor_and_preserves_other_monitors() {
     let pics = [Some((1280, 720)), Some((1280, 720)), Some((1920, 1080))];
 
     // Fit on Monitor 0 (ultrawide 3440x1440): panes 0 and 1 go side-by-side; pane 2 on Monitor 1 stays untouched.
-    let got = fit_pictures_on(&slots, &pics, (3440, 1440), 0, 2).expect("active monitor pictures known");
+    let got =
+        fit_pictures_on(&slots, &pics, (3440, 1440), 0, 2).expect("active monitor pictures known");
     assert_eq!(got[0].monitor, 0);
     assert_eq!(got[1].monitor, 0);
-    assert_eq!(got[0].rect.w, 5_000, "panes on Monitor 0 tile across Monitor 0 only");
-    assert_ne!(got[0].rect.x, got[1].rect.x, "panes on Monitor 0 arrange side by side");
+    assert_eq!(
+        got[0].rect.w, 5_000,
+        "panes on Monitor 0 tile across Monitor 0 only"
+    );
+    assert_ne!(
+        got[0].rect.x, got[1].rect.x,
+        "panes on Monitor 0 arrange side by side"
+    );
     assert_eq!(got[2], s2, "pane on Monitor 1 is completely untouched");
 
     // On a 2-monitor layout with 1 fullscreen 16:9 pane per monitor on 1920x1080, L3 must not
@@ -162,8 +257,19 @@ fn fit_pictures_on_scopes_to_active_monitor_and_preserves_other_monitors() {
     let mut p1 = PaneSlot::new(NormRect::FULL);
     p1.monitor = 1;
     let two_mon = vec![p0, p1];
-    let got2 = fit_pictures_on(&two_mon, &[Some((1920, 1080)), Some((1920, 1080))], (1920, 1080), 0, 2).unwrap();
-    assert_eq!(got2[0].rect, NormRect::FULL, "single pane on Monitor 0 keeps full screen");
+    let got2 = fit_pictures_on(
+        &two_mon,
+        &[Some((1920, 1080)), Some((1920, 1080))],
+        (1920, 1080),
+        0,
+        2,
+    )
+    .unwrap();
+    assert_eq!(
+        got2[0].rect,
+        NormRect::FULL,
+        "single pane on Monitor 0 keeps full screen"
+    );
     assert_eq!(got2[1], p1, "pane on Monitor 1 stays full screen");
 }
 
@@ -175,7 +281,13 @@ fn shared_divider_drag_slides_both_sides_without_gaps() {
     assert_eq!(divs[0].axis, Axis::Vertical);
     assert_eq!(divs[0].pos, 5_000);
     // Drag to ~66.5% -> magnetically snaps to 2/3 (6667).
-    let moved = apply_divider_drag(&slots, &divs[0], pos2(1278.0, 500.0), vec2(1920.0, 1080.0), true);
+    let moved = apply_divider_drag(
+        &slots,
+        &divs[0],
+        pos2(1278.0, 500.0),
+        vec2(1920.0, 1080.0),
+        true,
+    );
     assert_eq!(moved[0].rect.w, 6_667);
     assert_eq!(moved[1].rect.x, 6_667);
     assert_eq!(moved[1].rect.w, 3_333);
@@ -186,7 +298,11 @@ fn shared_divider_drag_slides_both_sides_without_gaps() {
 fn top_two_has_both_horizontal_and_vertical_dividers() {
     let slots = LayoutPreset::TopTwo.to_slots(3);
     let divs = find_shared_dividers(&slots);
-    assert_eq!(divs.len(), 2, "one vertical seam on top row, one horizontal seam across middle");
+    assert_eq!(
+        divs.len(),
+        2,
+        "one vertical seam on top row, one horizontal seam across middle"
+    );
     let h = divs.iter().find(|d| d.axis == Axis::Horizontal).unwrap();
     assert_eq!(h.neg, vec![0, 1]);
     assert_eq!(h.pos_panes, vec![2]);
@@ -210,19 +326,48 @@ fn spatial_selection_navigates_grid_and_wraps() {
 fn controller_browse_and_adjust_modes_work_end_to_end() {
     peerparty_launcher_rt::i18n::set("en");
     let mut s = LayoutStudio::new();
-    let bounds = ScreenRect { left: 0, top: 0, right: 1280, bottom: 720 };
-    let idle = StudioPad { connected: true, style: pad::Style::Xbox, ..Default::default() };
+    let bounds = ScreenRect {
+        left: 0,
+        top: 0,
+        right: 1280,
+        bottom: 720,
+    };
+    let idle = StudioPad {
+        connected: true,
+        style: pad::Style::Xbox,
+        ..Default::default()
+    };
     // Opened from the keyboard or a click (no controller button down): the pointer's
     // hints, though a controller is connected.
-    s.open(LayoutPreset::Horizontal.to_slots(2), 0, StudioSync::Full, bounds, 1.0, idle);
+    s.open(
+        LayoutPreset::Horizontal.to_slots(2),
+        0,
+        StudioSync::Full,
+        bounds,
+        1.0,
+        idle,
+    );
     assert!(!s.pad.using_pad);
     s.active = false;
     // Opened with a controller (the press that opened it still down).
-    s.open(LayoutPreset::Horizontal.to_slots(2), 0, StudioSync::Full, bounds, 1.0, StudioPad { buttons: pad::SOUTH, ..idle });
+    s.open(
+        LayoutPreset::Horizontal.to_slots(2),
+        0,
+        StudioSync::Full,
+        bounds,
+        1.0,
+        StudioPad {
+            buttons: pad::SOUTH,
+            ..idle
+        },
+    );
     assert!(s.pad.using_pad);
     let mut actions = Vec::new();
     s.handle_pad(idle, &test_info(2), &mut actions);
-    assert!(actions.is_empty(), "letting go of the press that opened it does nothing: {actions:?}");
+    assert!(
+        actions.is_empty(),
+        "letting go of the press that opened it does nothing: {actions:?}"
+    );
     let info = test_info(2);
     let mut actions = Vec::new();
 
@@ -234,7 +379,14 @@ fn controller_browse_and_adjust_modes_work_end_to_end() {
     assert_eq!(actions, vec![StudioAction::ToggleZoom(0)]);
     actions.clear();
     assert_eq!(s.slots[0].rotation_degrees(), 0);
-    assert!(!s.handle_pad(StudioPad { buttons: pad::BACK, ..idle }, &info, &mut actions));
+    assert!(!s.handle_pad(
+        StudioPad {
+            buttons: pad::BACK,
+            ..idle
+        },
+        &info,
+        &mut actions
+    ));
     assert_eq!(s.slots[0].rotation_degrees(), 90);
     assert!(matches!(actions.last(), Some(StudioAction::Commit(_))));
     actions.clear();
@@ -243,37 +395,100 @@ fn controller_browse_and_adjust_modes_work_end_to_end() {
     s.slots[0].rotation = 0;
 
     // Browse: D-pad Up when no pane is above moves focus into the floating top toolbar.
-    assert!(!s.handle_pad(StudioPad { buttons: pad::UP, ..idle }, &info, &mut actions));
+    assert!(!s.handle_pad(
+        StudioPad {
+            buttons: pad::UP,
+            ..idle
+        },
+        &info,
+        &mut actions
+    ));
     assert!(s.is_pad_toolbar());
     assert!(!s.handle_pad(idle, &info, &mut actions));
     // Right + A selects the next layout preset (Top / bottom).
-    assert!(!s.handle_pad(StudioPad { buttons: pad::RIGHT, ..idle }, &info, &mut actions));
+    assert!(!s.handle_pad(
+        StudioPad {
+            buttons: pad::RIGHT,
+            ..idle
+        },
+        &info,
+        &mut actions
+    ));
     assert!(!s.handle_pad(idle, &info, &mut actions));
-    assert!(!s.handle_pad(StudioPad { buttons: pad::SOUTH, ..idle }, &info, &mut actions));
+    assert!(!s.handle_pad(
+        StudioPad {
+            buttons: pad::SOUTH,
+            ..idle
+        },
+        &info,
+        &mut actions
+    ));
     assert_eq!(actions, vec![StudioAction::Preset(LayoutPreset::Vertical)]);
     actions.clear();
     assert!(!s.handle_pad(idle, &info, &mut actions));
     // Left + A returns to Side by side, then Down returns to Browse mode.
-    assert!(!s.handle_pad(StudioPad { buttons: pad::LEFT, ..idle }, &info, &mut actions));
+    assert!(!s.handle_pad(
+        StudioPad {
+            buttons: pad::LEFT,
+            ..idle
+        },
+        &info,
+        &mut actions
+    ));
     assert!(!s.handle_pad(idle, &info, &mut actions));
-    assert!(!s.handle_pad(StudioPad { buttons: pad::SOUTH, ..idle }, &info, &mut actions));
-    assert_eq!(actions, vec![StudioAction::Preset(LayoutPreset::Horizontal)]);
+    assert!(!s.handle_pad(
+        StudioPad {
+            buttons: pad::SOUTH,
+            ..idle
+        },
+        &info,
+        &mut actions
+    ));
+    assert_eq!(
+        actions,
+        vec![StudioAction::Preset(LayoutPreset::Horizontal)]
+    );
     actions.clear();
     assert!(!s.handle_pad(idle, &info, &mut actions));
-    assert!(!s.handle_pad(StudioPad { buttons: pad::DOWN, ..idle }, &info, &mut actions));
+    assert!(!s.handle_pad(
+        StudioPad {
+            buttons: pad::DOWN,
+            ..idle
+        },
+        &info,
+        &mut actions
+    ));
     assert_eq!(s.pad.mode, PadMode::Browse);
     // Release buttons before entering Adjust mode.
     assert!(!s.handle_pad(idle, &info, &mut actions));
 
     // Press A -> enters Adjust mode.
-    assert!(!s.handle_pad(StudioPad { buttons: pad::SOUTH, ..idle }, &info, &mut actions));
+    assert!(!s.handle_pad(
+        StudioPad {
+            buttons: pad::SOUTH,
+            ..idle
+        },
+        &info,
+        &mut actions
+    ));
     assert_eq!(s.pad.mode, PadMode::Adjust);
     assert!(!s.handle_pad(idle, &info, &mut actions));
 
     // D-Pad Right in Adjust mode slides the shared center divider cleanly with zero gap.
-    assert!(!s.handle_pad(StudioPad { buttons: pad::RIGHT, ..idle }, &info, &mut actions));
+    assert!(!s.handle_pad(
+        StudioPad {
+            buttons: pad::RIGHT,
+            ..idle
+        },
+        &info,
+        &mut actions
+    ));
     assert!(s.slots[0].rect.w > 5_000);
-    assert_eq!(s.slots[0].rect.right(), s.slots[1].rect.x, "zero seam after controller resize");
+    assert_eq!(
+        s.slots[0].rect.right(),
+        s.slots[1].rect.x,
+        "zero seam after controller resize"
+    );
     assert!(matches!(actions.last(), Some(StudioAction::Commit(_))));
     actions.clear();
     assert!(!s.handle_pad(idle, &info, &mut actions));
@@ -281,19 +496,40 @@ fn controller_browse_and_adjust_modes_work_end_to_end() {
     // X in Adjust mode swaps pane 0 and pane 1's slots.
     let before0 = s.slots[0].rect;
     let before1 = s.slots[1].rect;
-    assert!(!s.handle_pad(StudioPad { buttons: pad::WEST, ..idle }, &info, &mut actions));
+    assert!(!s.handle_pad(
+        StudioPad {
+            buttons: pad::WEST,
+            ..idle
+        },
+        &info,
+        &mut actions
+    ));
     assert_eq!(s.slots[0].rect, before1);
     assert_eq!(s.slots[1].rect, before0);
     actions.clear();
     assert!(!s.handle_pad(idle, &info, &mut actions));
 
     // B in Adjust mode returns to Browse (does NOT close Studio yet).
-    assert!(!s.handle_pad(StudioPad { buttons: pad::EAST, ..idle }, &info, &mut actions));
+    assert!(!s.handle_pad(
+        StudioPad {
+            buttons: pad::EAST,
+            ..idle
+        },
+        &info,
+        &mut actions
+    ));
     assert_eq!(s.pad.mode, PadMode::Browse);
     assert!(!s.handle_pad(idle, &info, &mut actions));
 
     // B in Browse mode closes Studio.
-    assert!(s.handle_pad(StudioPad { buttons: pad::EAST, ..idle }, &info, &mut actions));
+    assert!(s.handle_pad(
+        StudioPad {
+            buttons: pad::EAST,
+            ..idle
+        },
+        &info,
+        &mut actions
+    ));
 }
 
 #[test]
@@ -301,16 +537,28 @@ fn pip_drag_moves_freely_without_swapping_into_background() {
     let mut slots = LayoutPreset::pip_slots(3);
     let screen = vec2(1920.0, 1080.0);
     // Dragging PiP pane 1 across the middle of fullscreen pane 0 does NOT swap with pane 0.
-    assert_eq!(find_swap_target(&slots, 1, slots[1].rect, pos2(960.0, 540.0), screen, 1), None);
+    assert_eq!(
+        find_swap_target(&slots, 1, slots[1].rect, pos2(960.0, 540.0), screen, 1),
+        None
+    );
     // Dragging PiP pane 1 directly onto PiP pane 2 DOES swap them.
     let p2_center = norm_to_egui(slots[2].rect, screen).center();
-    assert_eq!(find_swap_target(&slots, 1, slots[1].rect, p2_center, screen, 1), Some(2));
+    assert_eq!(
+        find_swap_target(&slots, 1, slots[1].rect, p2_center, screen, 1),
+        Some(2)
+    );
     // Dragging fullscreen pane 0 onto PiP pane 1 DOES swap them, and clicking pane 0
     // never buries the enclosed PiP panes behind it.
     bring_to_front(&mut slots, 0, 1);
-    assert!(slots[1].z > slots[0].z && slots[2].z > slots[0].z, "PiP panes stay above fullscreen background");
+    assert!(
+        slots[1].z > slots[0].z && slots[2].z > slots[0].z,
+        "PiP panes stay above fullscreen background"
+    );
     let p1_center = norm_to_egui(slots[1].rect, screen).center();
-    assert_eq!(find_swap_target(&slots, 0, slots[0].rect, p1_center, screen, 1), Some(1));
+    assert_eq!(
+        find_swap_target(&slots, 0, slots[0].rect, p1_center, screen, 1),
+        Some(1)
+    );
 }
 
 #[test]
@@ -327,25 +575,53 @@ fn clamped_monitor_slots_snap_and_swap_on_shared_monitor() {
     let screen = vec2(1000.0, 1000.0);
 
     let vx = peer_edges(&slots, 2, Axis::Vertical, 2);
-    assert!(vx.contains(&4_200), "clamped pane 2 must see pane 1's right edge: {vx:?}");
-    assert!(!vx.contains(&1_234), "pane 0 on monitor 0 must not leak into monitor 1's peer edges: {vx:?}");
+    assert!(
+        vx.contains(&4_200),
+        "clamped pane 2 must see pane 1's right edge: {vx:?}"
+    );
+    assert!(
+        !vx.contains(&1_234),
+        "pane 0 on monitor 0 must not leak into monitor 1's peer edges: {vx:?}"
+    );
 
     // Dragging pane 2 near pane 1's right edge (x = 4_250 -> snaps to 4_200).
     let moved = apply_move_drag(&slots, 2, slots[2].rect, vec2(-175.0, 0.0), screen, true, 2);
-    assert_eq!(moved.x, 4_200, "pane 2 snaps cleanly to clamped peer pane 1's edge");
+    assert_eq!(
+        moved.x, 4_200,
+        "pane 2 snaps cleanly to clamped peer pane 1's edge"
+    );
 
     // Dragging pane 2 onto pane 1's center finds pane 1 as swap target.
     let p1_center = norm_to_egui(slots[1].rect, screen).center();
-    assert_eq!(find_swap_target(&slots, 2, slots[2].rect, p1_center, screen, 2), Some(1));
+    assert_eq!(
+        find_swap_target(&slots, 2, slots[2].rect, p1_center, screen, 2),
+        Some(1)
+    );
 }
 
 #[test]
 fn external_info_change_marks_studio_dirty_immediately() {
     peerparty_launcher_rt::i18n::set("en");
     let mut s = LayoutStudio::new();
-    let bounds = ScreenRect { left: 0, top: 0, right: 1280, bottom: 720 };
-    let idle = StudioPad { connected: true, style: pad::Style::Xbox, ..Default::default() };
-    s.open(LayoutPreset::Horizontal.to_slots(2), 0, StudioSync::Full, bounds, 1.0, idle);
+    let bounds = ScreenRect {
+        left: 0,
+        top: 0,
+        right: 1280,
+        bottom: 720,
+    };
+    let idle = StudioPad {
+        connected: true,
+        style: pad::Style::Xbox,
+        ..Default::default()
+    };
+    s.open(
+        LayoutPreset::Horizontal.to_slots(2),
+        0,
+        StudioSync::Full,
+        bounds,
+        1.0,
+        idle,
+    );
     let mut info = test_info(2);
     s.last_info = Some(info.clone());
     s.dirty = false;
@@ -362,7 +638,12 @@ fn external_info_change_marks_studio_dirty_immediately() {
 fn studio_renders_to_software_canvas_in_mouse_and_controller_modes() {
     peerparty_launcher_rt::i18n::set("en");
     let mut s = LayoutStudio::new();
-    let bounds = ScreenRect { left: 0, top: 0, right: 1280, bottom: 720 };
+    let bounds = ScreenRect {
+        left: 0,
+        top: 0,
+        right: 1280,
+        bottom: 720,
+    };
     let info = test_info(3);
 
     for (using_pad, pad_mode, style) in [
@@ -370,21 +651,47 @@ fn studio_renders_to_software_canvas_in_mouse_and_controller_modes() {
         (true, PadMode::Browse, pad::Style::Xbox),
         (true, PadMode::Adjust, pad::Style::PlayStation),
     ] {
-        let pad = StudioPad { connected: using_pad, style, ..Default::default() };
-        s.open(LayoutPreset::TopTwo.to_slots(3), 0, StudioSync::Full, bounds, 1.0, pad);
+        let pad = StudioPad {
+            connected: using_pad,
+            style,
+            ..Default::default()
+        };
+        s.open(
+            LayoutPreset::TopTwo.to_slots(3),
+            0,
+            StudioSync::Full,
+            bounds,
+            1.0,
+            pad,
+        );
         s.pad.using_pad = using_pad;
         s.pad.mode = pad_mode;
         s.ensure_fonts();
         let screen = s.screen_points();
         let mut actions = Vec::new();
-        let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen)), time: Some(1.0), ..Default::default() };
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen)),
+            time: Some(1.0),
+            ..Default::default()
+        };
         let ctx = s.ctx.clone();
         ctx.set_pixels_per_point(s.ppp);
-        let out = ctx.run_ui(raw, |ui| s.draw_ui(ui, screen, &info, false, false, &mut actions));
+        let out = ctx.run_ui(raw, |ui| {
+            s.draw_ui(ui, screen, &info, false, false, &mut actions)
+        });
         let mut rects = Vec::new();
         s.render.draw(&ctx, out, |_| Vec::new(), &mut rects);
-        let lit = s.render.canvas.px.iter().filter(|&&px| (px >> 24) > 0).count();
-        assert!(lit > 5_000, "studio canvas drew {lit} visible pixels (pad={using_pad}, mode={pad_mode:?})");
+        let lit = s
+            .render
+            .canvas
+            .px
+            .iter()
+            .filter(|&&px| (px >> 24) > 0)
+            .count();
+        assert!(
+            lit > 5_000,
+            "studio canvas drew {lit} visible pixels (pad={using_pad}, mode={pad_mode:?})"
+        );
     }
 }
 
@@ -403,7 +710,10 @@ fn fixed_res_panes_flags_stale_pictures_only_when_settled() {
     resized[1].rect.x = 7000;
     resized[1].rect.w = 3000;
     info.pictures = vec![Some((1720, 1440)), Some((1720, 1440))];
-    assert!(fixed_res_panes(&resized, &info, 0, false).is_empty(), "suppressed while settling");
+    assert!(
+        fixed_res_panes(&resized, &info, 0, false).is_empty(),
+        "suppressed while settling"
+    );
     let stale = fixed_res_panes(&resized, &info, 0, true);
     assert_eq!(stale.len(), 2);
     assert_eq!(stale[0].0, 0);
@@ -421,7 +731,11 @@ fn move_pane_to_monitor_rebalances_source_and_destination() {
     let mut slots = LayoutPreset::Horizontal.to_slots(2);
     move_pane_to_monitor(&mut slots, 1, 1, 2);
     assert_eq!(slots[0].monitor, 0);
-    assert_eq!(slots[0].rect, NormRect::FULL, "remaining pane expands to full monitor 0");
+    assert_eq!(
+        slots[0].rect,
+        NormRect::FULL,
+        "remaining pane expands to full monitor 0"
+    );
     assert_eq!(slots[1].monitor, 1);
     assert_eq!(slots[1].rect, NormRect::FULL, "moved pane fills monitor 1");
     // Dividers are isolated per monitor.
@@ -433,18 +747,44 @@ fn move_pane_to_monitor_rebalances_source_and_destination() {
 fn multi_monitor_pad_ops_and_fixed_res_stay_isolated_per_monitor() {
     // Monitor 0 has P1+P2 side-by-side; Monitor 1 has P3+P4 side-by-side (same x=5000 seam).
     let mut slots = vec![
-        PaneSlot { monitor: 0, ..PaneSlot::new(NormRect::clamped(0, 0, 5000, NORM_SCALE)) },
-        PaneSlot { monitor: 0, ..PaneSlot::new(NormRect::clamped(5000, 0, 5000, NORM_SCALE)) },
-        PaneSlot { monitor: 1, ..PaneSlot::new(NormRect::clamped(0, 0, 5000, NORM_SCALE)) },
-        PaneSlot { monitor: 1, ..PaneSlot::new(NormRect::clamped(5000, 0, 5000, NORM_SCALE)) },
+        PaneSlot {
+            monitor: 0,
+            ..PaneSlot::new(NormRect::clamped(0, 0, 5000, NORM_SCALE))
+        },
+        PaneSlot {
+            monitor: 0,
+            ..PaneSlot::new(NormRect::clamped(5000, 0, 5000, NORM_SCALE))
+        },
+        PaneSlot {
+            monitor: 1,
+            ..PaneSlot::new(NormRect::clamped(0, 0, 5000, NORM_SCALE))
+        },
+        PaneSlot {
+            monitor: 1,
+            ..PaneSlot::new(NormRect::clamped(5000, 0, 5000, NORM_SCALE))
+        },
     ];
     let pics = [None, None, None, None];
     let m1_before = (slots[2].rect, slots[3].rect);
 
     // Resizing P1 on Monitor 0 moves only Monitor 0's divider; Monitor 1 is untouched.
-    assert!(resize_pane_step(&mut slots, 0, 1, 0, false, false, &pics, (1920, 1080), 2));
+    assert!(resize_pane_step(
+        &mut slots,
+        0,
+        1,
+        0,
+        false,
+        false,
+        &pics,
+        (1920, 1080),
+        2
+    ));
     assert!(slots[0].rect.w > 5000 && slots[1].rect.x == slots[0].rect.right());
-    assert_eq!((slots[2].rect, slots[3].rect), m1_before, "Monitor 1 panes untouched");
+    assert_eq!(
+        (slots[2].rect, slots[3].rect),
+        m1_before,
+        "Monitor 1 panes untouched"
+    );
 
     // Spatial selection on Monitor 0 stays strictly on Monitor 0.
     assert_eq!(select_pane_dir(&slots, 0, 1, 0, 2), Some(1));
@@ -467,8 +807,16 @@ fn multi_monitor_pad_ops_and_fixed_res_stay_isolated_per_monitor() {
 
     // bring_to_front does not mutate Z-order of panes on another monitor.
     let mut z_slots = vec![
-        PaneSlot { monitor: 0, z: 0, ..PaneSlot::new(NormRect::FULL) },
-        PaneSlot { monitor: 1, z: 5, ..PaneSlot::new(NormRect::FULL) },
+        PaneSlot {
+            monitor: 0,
+            z: 0,
+            ..PaneSlot::new(NormRect::FULL)
+        },
+        PaneSlot {
+            monitor: 1,
+            z: 5,
+            ..PaneSlot::new(NormRect::FULL)
+        },
     ];
     bring_to_front(&mut z_slots, 0, 2);
     assert_eq!(z_slots[1].z, 5);
@@ -479,7 +827,10 @@ fn multi_monitor_pad_ops_and_fixed_res_stay_isolated_per_monitor() {
     info.screen = (1920, 1080);
     info.pictures = vec![Some((1920, 1080)), Some((1280, 800))];
     let mm = LayoutPreset::MultiMonitor.to_slots_for(2, 2);
-    assert!(fixed_res_panes(&mm, &info, 0, true).is_empty(), "Deck's 1280x800 on M2 is not compared to TV's 1920x1080 on M1");
+    assert!(
+        fixed_res_panes(&mm, &info, 0, true).is_empty(),
+        "Deck's 1280x800 on M2 is not compared to TV's 1920x1080 on M1"
+    );
 }
 
 #[test]
@@ -523,7 +874,10 @@ fn empty_monitor_blocks_per_pane_controller_and_keyboard_actions() {
     // Per-pane keyboard actions must be no-ops on an empty monitor.
     studio.rotate_selected(2, &mut actions);
     studio.move_selected_monitor(2, &mut actions);
-    assert!(actions.is_empty(), "keyboard rotate/move must not mutate off-screen panes");
+    assert!(
+        actions.is_empty(),
+        "keyboard rotate/move must not mutate off-screen panes"
+    );
     assert_eq!(studio.slots, initial);
 
     // Per-pane controller Browse actions (South/Adjust, North/Fit, West/Aspect, LT/Mute, RT/Zoom, D-pad)
@@ -538,16 +892,44 @@ fn empty_monitor_blocks_per_pane_controller_and_keyboard_actions() {
     ] {
         // Release between presses so edge triggers fire cleanly.
         studio.handle_pad(StudioPad::default(), &info, &mut actions);
-        studio.handle_pad(StudioPad { buttons, lt, rt, connected: true, ..StudioPad::default() }, &info, &mut actions);
+        studio.handle_pad(
+            StudioPad {
+                buttons,
+                lt,
+                rt,
+                connected: true,
+                ..StudioPad::default()
+            },
+            &info,
+            &mut actions,
+        );
     }
-    assert!(actions.is_empty(), "controller actions on empty monitor must not mutate off-screen panes: {actions:?}");
-    assert_eq!(studio.pad.mode, PadMode::Browse, "South on empty monitor must not enter Adjust mode");
+    assert!(
+        actions.is_empty(),
+        "controller actions on empty monitor must not mutate off-screen panes: {actions:?}"
+    );
+    assert_eq!(
+        studio.pad.mode,
+        PadMode::Browse,
+        "South on empty monitor must not enter Adjust mode"
+    );
     assert_eq!(studio.slots, initial);
 
     // Monitor-level preset cycling (RB) still works on an empty monitor.
     studio.handle_pad(StudioPad::default(), &info, &mut actions);
-    studio.handle_pad(StudioPad { buttons: pad::RB, connected: true, ..StudioPad::default() }, &info, &mut actions);
-    assert!(!actions.is_empty(), "preset cycling remains active on an empty monitor");
+    studio.handle_pad(
+        StudioPad {
+            buttons: pad::RB,
+            connected: true,
+            ..StudioPad::default()
+        },
+        &info,
+        &mut actions,
+    );
+    assert!(
+        !actions.is_empty(),
+        "preset cycling remains active on an empty monitor"
+    );
 }
 
 #[test]
@@ -565,15 +947,37 @@ fn adjust_mode_lb_rb_moves_pane_across_monitors() {
     let mut actions = Vec::new();
 
     studio.handle_pad(StudioPad::default(), &info, &mut actions);
-    studio.handle_pad(StudioPad { buttons: pad::RB, connected: true, ..StudioPad::default() }, &info, &mut actions);
-    assert_eq!(studio.slots[0].monitor, 1, "RB in Adjust mode moves selected pane to Monitor 1");
+    studio.handle_pad(
+        StudioPad {
+            buttons: pad::RB,
+            connected: true,
+            ..StudioPad::default()
+        },
+        &info,
+        &mut actions,
+    );
+    assert_eq!(
+        studio.slots[0].monitor, 1,
+        "RB in Adjust mode moves selected pane to Monitor 1"
+    );
     assert_eq!(studio.active_monitor, 1);
     assert!(matches!(actions.last(), Some(StudioAction::Commit(_))));
 
     actions.clear();
     studio.handle_pad(StudioPad::default(), &info, &mut actions);
-    studio.handle_pad(StudioPad { buttons: pad::LB, connected: true, ..StudioPad::default() }, &info, &mut actions);
-    assert_eq!(studio.slots[0].monitor, 0, "LB in Adjust mode moves selected pane back to Monitor 0");
+    studio.handle_pad(
+        StudioPad {
+            buttons: pad::LB,
+            connected: true,
+            ..StudioPad::default()
+        },
+        &info,
+        &mut actions,
+    );
+    assert_eq!(
+        studio.slots[0].monitor, 0,
+        "LB in Adjust mode moves selected pane back to Monitor 0"
+    );
     assert_eq!(studio.active_monitor, 0);
 }
 
@@ -591,16 +995,31 @@ fn take_overlay_pixels_returns_none_while_idle_until_marked_dirty() {
 
     studio.overlay_rgba = Some(built);
     studio.overlay_dirty = true;
-    assert!(studio.take_overlay_pixels().is_some(), "first take yields updated overlay");
-    assert!(studio.take_overlay_pixels().is_none(), "idle second take avoids redundant upload");
+    assert!(
+        studio.take_overlay_pixels().is_some(),
+        "first take yields updated overlay"
+    );
+    assert!(
+        studio.take_overlay_pixels().is_none(),
+        "idle second take avoids redundant upload"
+    );
 
     studio.mark_dirty();
-    assert!(studio.take_overlay_pixels().is_some(), "mark_dirty re-arms overlay upload");
-    assert!(studio.take_overlay_pixels().is_none(), "subsequent idle take returns None again");
+    assert!(
+        studio.take_overlay_pixels().is_some(),
+        "mark_dirty re-arms overlay upload"
+    );
+    assert!(
+        studio.take_overlay_pixels().is_none(),
+        "subsequent idle take returns None again"
+    );
 
     // Canvas resize via fit() invalidates the cached overlay until the next draw.
     studio.fit(4, 4, 1.0);
-    assert!(studio.take_overlay_pixels().is_none(), "fit invalidates stale cached overlay");
+    assert!(
+        studio.take_overlay_pixels().is_none(),
+        "fit invalidates stale cached overlay"
+    );
 }
 
 #[cfg(unix)]
@@ -624,10 +1043,22 @@ fn off_monitor_esc_does_not_dismiss_layout_studio() {
 
     let mut studio = LayoutStudio::new();
     let slots = LayoutPreset::MultiMonitor.to_slots_for(2, 2);
-    let bounds = ScreenRect { left: 0, top: 0, right: 1280, bottom: 720 };
+    let bounds = ScreenRect {
+        left: 0,
+        top: 0,
+        right: 1280,
+        bottom: 720,
+    };
     let mut info = test_info(2);
     info.monitor_count = 2;
-    studio.open(slots, 1, StudioSync::Full, bounds, 1.0, StudioPad::default());
+    studio.open(
+        slots,
+        1,
+        StudioSync::Full,
+        bounds,
+        1.0,
+        StudioPad::default(),
+    );
     studio.last_frame = Instant::now() - FRAME_GAP - Duration::from_millis(1);
 
     // Esc on unblocked Monitor 0 sets KEYS_DOWN[0x1B] but must not close Monitor 1's LayoutStudio.
@@ -638,7 +1069,10 @@ fn off_monitor_esc_does_not_dismiss_layout_studio() {
     if let Some((_, mut td)) = layer {
         td.clear();
     }
-    assert!(!actions.iter().any(|a| matches!(a, StudioAction::Close)), "Monitor 0 Esc must not close LayoutStudio: {actions:?}");
+    assert!(
+        !actions.iter().any(|a| matches!(a, StudioAction::Close)),
+        "Monitor 0 Esc must not close LayoutStudio: {actions:?}"
+    );
     assert!(studio.active);
     assert!(!input::push_key_on(0, 0x1B, false));
 
@@ -649,7 +1083,10 @@ fn off_monitor_esc_does_not_dismiss_layout_studio() {
     if let Some((_, mut td)) = layer {
         td.clear();
     }
-    assert!(actions.iter().any(|a| matches!(a, StudioAction::Close)), "Monitor 1 Esc must close LayoutStudio: {actions:?}");
+    assert!(
+        actions.iter().any(|a| matches!(a, StudioAction::Close)),
+        "Monitor 1 Esc must close LayoutStudio: {actions:?}"
+    );
 }
 
 #[cfg(unix)]
@@ -677,18 +1114,36 @@ fn off_monitor_alt_does_not_leak_into_layout_studio() {
 
     let mut studio = LayoutStudio::new();
     let slots = LayoutPreset::MultiMonitor.to_slots_for(2, 2);
-    let bounds = ScreenRect { left: 0, top: 0, right: 1280, bottom: 720 };
+    let bounds = ScreenRect {
+        left: 0,
+        top: 0,
+        right: 1280,
+        bottom: 720,
+    };
     let mut info = test_info(2);
     info.monitor_count = 2;
-    studio.open(slots, 1, StudioSync::Full, bounds, 1.0, StudioPad::default());
-    assert!(!studio.kbm.alt_down, "Monitor 0 Alt must not leak into LayoutStudio::open()");
+    studio.open(
+        slots,
+        1,
+        StudioSync::Full,
+        bounds,
+        1.0,
+        StudioPad::default(),
+    );
+    assert!(
+        !studio.kbm.alt_down,
+        "Monitor 0 Alt must not leak into LayoutStudio::open()"
+    );
 
     studio.last_frame = Instant::now() - FRAME_GAP - Duration::from_millis(1);
     let (_, layer) = studio.tick_gpu(bounds, 1.0, 1.0, StudioPad::default(), &info);
     if let Some((_, mut td)) = layer {
         td.clear();
     }
-    assert!(!studio.kbm.alt_down, "Monitor 0 Alt must not leak into LayoutStudio::tick_gpu()");
+    assert!(
+        !studio.kbm.alt_down,
+        "Monitor 0 Alt must not leak into LayoutStudio::tick_gpu()"
+    );
 
     // Monitor 1's own Alt key press/release still toggles snapping cleanly.
     studio.last_frame = Instant::now() - FRAME_GAP - Duration::from_millis(1);
@@ -697,7 +1152,10 @@ fn off_monitor_alt_does_not_leak_into_layout_studio() {
     if let Some((_, mut td)) = layer {
         td.clear();
     }
-    assert!(studio.kbm.alt_down, "Monitor 1 Alt press must set studio.kbm.alt_down");
+    assert!(
+        studio.kbm.alt_down,
+        "Monitor 1 Alt press must set studio.kbm.alt_down"
+    );
 
     studio.last_frame = Instant::now() - FRAME_GAP - Duration::from_millis(1);
     assert!(input::push_key_on(1, 0xA4, false));
@@ -705,18 +1163,36 @@ fn off_monitor_alt_does_not_leak_into_layout_studio() {
     if let Some((_, mut td)) = layer {
         td.clear();
     }
-    assert!(!studio.kbm.alt_down, "Monitor 1 Alt release must clear studio.kbm.alt_down");
+    assert!(
+        !studio.kbm.alt_down,
+        "Monitor 1 Alt release must clear studio.kbm.alt_down"
+    );
 }
 
 #[test]
 fn pane_interior_hover_uses_move_cursor_icon() {
-    assert_eq!(controls::edges_cursor(Edges::default()), egui::CursorIcon::Move);
+    assert_eq!(
+        controls::edges_cursor(Edges::default()),
+        egui::CursorIcon::Move
+    );
 
     let mut studio = LayoutStudio::new();
     let slots = LayoutPreset::Vertical.to_slots(2);
-    let bounds = ScreenRect { left: 0, top: 0, right: 1280, bottom: 720 };
+    let bounds = ScreenRect {
+        left: 0,
+        top: 0,
+        right: 1280,
+        bottom: 720,
+    };
     let info = test_info(2);
-    studio.open(slots, 0, StudioSync::Full, bounds, 1.0, StudioPad::default());
+    studio.open(
+        slots,
+        0,
+        StudioSync::Full,
+        bounds,
+        1.0,
+        StudioPad::default(),
+    );
     let ctx = egui::Context::default();
     let screen = egui::vec2(1280.0, 720.0);
     let stage_rect = egui::Rect::from_min_max(egui::pos2(0.0, 62.0), egui::pos2(1280.0, 680.0));
@@ -729,8 +1205,24 @@ fn pane_interior_hover_uses_move_cursor_icon() {
         ..Default::default()
     };
     let mut out = ctx.run_ui(raw, |ui| {
-        studio.draw_embedded(ui, screen, stage_rect, 62.0, &info, cursor, false, false, false, false, &mut actions);
+        studio.draw_embedded(
+            ui,
+            screen,
+            stage_rect,
+            62.0,
+            &info,
+            cursor,
+            false,
+            false,
+            false,
+            false,
+            &mut actions,
+        );
     });
     out.textures_delta.clear();
-    assert_eq!(out.platform_output.cursor_icon, egui::CursorIcon::Move, "hovering a draggable pane interior should show the Move cursor");
+    assert_eq!(
+        out.platform_output.cursor_icon,
+        egui::CursorIcon::Move,
+        "hovering a draggable pane interior should show the Move cursor"
+    );
 }

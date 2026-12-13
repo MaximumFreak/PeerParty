@@ -48,13 +48,19 @@ pub(crate) fn resolve(name: &str) -> Option<usize> {
         }
         "EOS_UI_AddNotifyDisplaySettingsUpdated" => notify_display as *const () as usize,
         "EOS_UI_RemoveNotifyDisplaySettingsUpdated" => remove_notify as *const () as usize,
-        "EOS_UI_SetToggleFriendsKey" | "EOS_UI_SetToggleFriendsButton" => success as *const () as usize,
+        "EOS_UI_SetToggleFriendsKey" | "EOS_UI_SetToggleFriendsButton" => {
+            success as *const () as usize
+        }
         _ => return None,
     })
 }
 
 fn user(o: *const LocalUserOptions) -> usize {
-    if o.is_null() { 0 } else { unsafe { (*o).LocalUserId } }
+    if o.is_null() {
+        0
+    } else {
+        unsafe { (*o).LocalUserId }
+    }
 }
 
 crate::sys::ffi::ffi_fn! {
@@ -111,7 +117,11 @@ crate::sys::ffi::ffi_fn! {
 pub(crate) fn overlay_visible(on: bool) {
     later(move || {
         for (f, cd) in listeners(Kind::DisplaySettings, None) {
-            let info = DisplaySettingsInfo { ClientData: cd, bIsVisible: i32::from(on), bIsExclusiveInput: i32::from(on) };
+            let info = DisplaySettingsInfo {
+                ClientData: cd,
+                bIsVisible: i32::from(on),
+                bIsExclusiveInput: i32::from(on),
+            };
             unsafe { call(f, &info) };
         }
     });
@@ -155,7 +165,10 @@ mod tests {
             GOT_CD.store(info.ClientData, Ordering::SeqCst);
             GOT_ID.store(info.Id, Ordering::SeqCst);
         }
-        let opts = LocalUserOptions { ApiVersion: 1, LocalUserId: 0x42 };
+        let opts = LocalUserOptions {
+            ApiVersion: 1,
+            LocalUserId: 0x42,
+        };
         unsafe { hide_friends(0, &opts, 0x99, cb as *const () as usize) };
         super::super::run_later();
         assert_eq!(GOT_RES.load(Ordering::SeqCst), SUCCESS);
@@ -185,12 +198,24 @@ mod tests {
         overlay_visible(true);
         super::super::run_later();
         assert_eq!(CALLS.load(Ordering::SeqCst), 1);
-        assert_eq!((LAST_VIS.load(Ordering::SeqCst), LAST_EXCL.load(Ordering::SeqCst)), (1, 1));
+        assert_eq!(
+            (
+                LAST_VIS.load(Ordering::SeqCst),
+                LAST_EXCL.load(Ordering::SeqCst)
+            ),
+            (1, 1)
+        );
 
         overlay_visible(false);
         super::super::run_later();
         assert_eq!(CALLS.load(Ordering::SeqCst), 2);
-        assert_eq!((LAST_VIS.load(Ordering::SeqCst), LAST_EXCL.load(Ordering::SeqCst)), (0, 0));
+        assert_eq!(
+            (
+                LAST_VIS.load(Ordering::SeqCst),
+                LAST_EXCL.load(Ordering::SeqCst)
+            ),
+            (0, 0)
+        );
 
         unsafe { remove_notify(0, id) };
         overlay_visible(true);

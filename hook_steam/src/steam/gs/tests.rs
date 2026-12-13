@@ -10,7 +10,10 @@ use super::*;
 /// (`SteamAPI_` in front) doesn't count as sharing.
 #[test]
 fn folded_exports_are_told_apart_from_other_names() {
-    let ex = |name: &str, addr: usize| Export { name: name.into(), addr: addr as *const () };
+    let ex = |name: &str, addr: usize| Export {
+        name: name.into(),
+        addr: addr as *const (),
+    };
     let exports = [
         ex("SteamInternal_GameServer_Init_V2", 0x100),
         ex("SteamAPI_InitFlat", 0x100),
@@ -26,7 +29,10 @@ fn folded_exports_are_told_apart_from_other_names() {
         ex("SteamContentServer_RunCallbacks", 0x500),
         ex("Steam_RunCallbacks", 0x500),
     ];
-    assert_eq!(sharing(&exports, "SteamInternal_GameServer_Init_V2", 0x100), vec!["SteamAPI_InitFlat", "Steam_GetHSteamUserCurrent"]);
+    assert_eq!(
+        sharing(&exports, "SteamInternal_GameServer_Init_V2", 0x100),
+        vec!["SteamAPI_InitFlat", "Steam_GetHSteamUserCurrent"]
+    );
     assert!(sharing(&exports, "GetHSteamPipe", 0x200).is_empty());
     assert!(sharing(&exports, "SteamGameServer_Shutdown", 0x300).is_empty());
     assert!(sharing(&exports, "SteamInternal_GameServer_Init", 0x400).is_empty());
@@ -43,10 +49,19 @@ fn advert(kv: &[(&str, &str)]) -> Lobby {
 
 #[test]
 fn a_server_is_listed_when_asked_or_once_named() {
-    let mut s = Server { logged_on: true, ..Server::default() };
-    assert!(!listed(&s), "a nameless server the game never listed (a crossplay server's Steam side)");
+    let mut s = Server {
+        logged_on: true,
+        ..Server::default()
+    };
+    assert!(
+        !listed(&s),
+        "a nameless server the game never listed (a crossplay server's Steam side)"
+    );
     s.name = "My World".into();
-    assert!(listed(&s), "a game that never says, once its server has a name");
+    assert!(
+        listed(&s),
+        "a game that never says, once its server has a name"
+    );
     s.advertise = Some(false);
     assert!(!listed(&s));
     s.name.clear();
@@ -98,7 +113,10 @@ fn a_join_request_carries_the_servers_address() {
     assert_eq!(b.len(), 128);
     assert_eq!(&b[..17], b"192.168.1.20:2456");
     assert_eq!(b[17], 0);
-    assert!(b[64..].iter().all(|c| *c == 0), "no password: the game asks for one");
+    assert!(
+        b[64..].iter().all(|c| *c == 0),
+        "no password: the game asks for one"
+    );
 }
 
 #[test]
@@ -159,7 +177,10 @@ fn items_carry_steams_layout_and_values() {
         ("gamedir", "mygame"),
         ("max", "8"),
         ("bots", "1"),
-        ("players", "76561197960287930\t5\tAlice\n76561197960287931\t2\tBob"),
+        (
+            "players",
+            "76561197960287930\t5\tAlice\n76561197960287931\t2\tBob",
+        ),
         ("version", "1.0.2.3"),
         ("tags", "coop,hard"),
     ]);
@@ -171,15 +192,27 @@ fn items_carry_steams_layout_and_values() {
     assert_eq!(item.max_players, 8);
     assert_eq!(item.version, 1023);
     assert_eq!(&item.map[..7], b"de_lan\0");
-    assert_eq!(u64::from_le_bytes(item.steam_id), new_server_id(owner, false));
+    assert_eq!(
+        u64::from_le_bytes(item.steam_id),
+        new_server_id(owner, false)
+    );
     // A listing naming someone else's server gets its owner's id instead.
     let mut other = l.clone();
     other.attrs.retain(|a| a.key != "sid");
-    other.attrs.push(attr("sid", new_server_id(PeerId([8; 16]), false)));
-    assert_eq!(u64::from_le_bytes(item_of(&other).steam_id), new_server_id(owner, false));
+    other
+        .attrs
+        .push(attr("sid", new_server_id(PeerId([8; 16]), false)));
+    assert_eq!(
+        u64::from_le_bytes(item_of(&other).steam_id),
+        new_server_id(owner, false)
+    );
     let bytes = unsafe { std::slice::from_raw_parts(&item as *const ServerItem as *const u8, 380) };
     assert_eq!(&bytes[172..181], b"LAN game\0", "name at Steam's offset");
-    assert_eq!(&bytes[0..2], &27015u16.to_le_bytes(), "connection port first");
+    assert_eq!(
+        &bytes[0..2],
+        &27015u16.to_le_bytes(),
+        "connection port first"
+    );
 }
 
 #[test]
@@ -193,24 +226,85 @@ fn filters_work_like_the_master_server() {
         ("name", "Kim's server"),
         ("dedicated", "0"),
     ]);
-    let f = |v: &[(&str, &str)]| v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>();
+    let f = |v: &[(&str, &str)]| {
+        v.iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect::<Vec<_>>()
+    };
     assert!(passes(&l, &f(&[("gamedir", "MyGame"), ("map", "forest")])));
     assert!(!passes(&l, &f(&[("gamedir", "other")])));
-    assert!(passes(&l, &f(&[("gametagsand", "coop,hard"), ("notfull", "")])));
+    assert!(passes(
+        &l,
+        &f(&[("gametagsand", "coop,hard"), ("notfull", "")])
+    ));
     assert!(!passes(&l, &f(&[("gametagsand", "coop,pvp")])));
     assert!(!passes(&l, &f(&[("gametagsnor", "hard")])));
-    assert!(passes(&l, &f(&[("hasplayers", ""), ("name_match", "*server")])));
+    assert!(passes(
+        &l,
+        &f(&[("hasplayers", ""), ("name_match", "*server")])
+    ));
     assert!(!passes(&l, &f(&[("noplayers", "")])));
     assert!(!passes(&l, &f(&[("dedicated", "1")])));
     // Groups take the next N filters, as the master server reads them.
-    assert!(!passes(&l, &f(&[("or", "2"), ("map", "Desert"), ("map", "Snow"), ("gamedir", "mygame")])));
-    assert!(passes(&l, &f(&[("or", "2"), ("map", "Desert"), ("map", "forest"), ("gamedir", "mygame")])));
+    assert!(!passes(
+        &l,
+        &f(&[
+            ("or", "2"),
+            ("map", "Desert"),
+            ("map", "Snow"),
+            ("gamedir", "mygame")
+        ])
+    ));
+    assert!(passes(
+        &l,
+        &f(&[
+            ("or", "2"),
+            ("map", "Desert"),
+            ("map", "forest"),
+            ("gamedir", "mygame")
+        ])
+    ));
     assert!(passes(&l, &f(&[("nor", "1"), ("map", "Desert")])));
-    assert!(!passes(&l, &f(&[("nand", "2"), ("map", "forest"), ("gamedir", "mygame")])));
-    assert!(passes(&l, &f(&[("and", "2"), ("or", "2"), ("map", "x"), ("map", "forest"), ("gamedir", "mygame")])), "a group in a group");
-    assert!(passes(&l, &f(&[("full", "1"), ("empty", "1")])), "Steam's own keys");
-    assert_eq!(rejecting_filter(&l, &f(&[("gamedir", "mygame"), ("gametagsand", "coop,pvp")])).as_deref(), Some("gametagsand=\"coop,pvp\""));
-    assert_eq!(rejecting_filter(&l, &f(&[("gamedir", "mygame"), ("gametagsand", "coop"), ("gametagsand", "hard")])), None);
+    assert!(!passes(
+        &l,
+        &f(&[("nand", "2"), ("map", "forest"), ("gamedir", "mygame")])
+    ));
+    assert!(
+        passes(
+            &l,
+            &f(&[
+                ("and", "2"),
+                ("or", "2"),
+                ("map", "x"),
+                ("map", "forest"),
+                ("gamedir", "mygame")
+            ])
+        ),
+        "a group in a group"
+    );
+    assert!(
+        passes(&l, &f(&[("full", "1"), ("empty", "1")])),
+        "Steam's own keys"
+    );
+    assert_eq!(
+        rejecting_filter(
+            &l,
+            &f(&[("gamedir", "mygame"), ("gametagsand", "coop,pvp")])
+        )
+        .as_deref(),
+        Some("gametagsand=\"coop,pvp\"")
+    );
+    assert_eq!(
+        rejecting_filter(
+            &l,
+            &f(&[
+                ("gamedir", "mygame"),
+                ("gametagsand", "coop"),
+                ("gametagsand", "hard")
+            ])
+        ),
+        None
+    );
 }
 
 #[test]
@@ -221,10 +315,17 @@ fn server_ids_are_game_servers() {
     assert_eq!((anon >> 52) & 0xf, 4, "anonymous game server");
     assert_ne!(anon as u32, 0, "account id");
     assert_eq!((new_server_id(host, false) >> 52) & 0xf, 3, "game server");
-    assert_eq!(new_server_id(host, false), new_server_id(PeerId([7; 16]), false), "the same every run");
+    assert_eq!(
+        new_server_id(host, false),
+        new_server_id(PeerId([7; 16]), false),
+        "the same every run"
+    );
     assert!(hosted_by(anon, host) && hosted_by(new_server_id(host, false), host));
     assert!(!hosted_by(anon, PeerId([8; 16])), "another player's");
-    assert_ne!(new_server_id(host, false), crate::steam::ids::lan_steam_id(host));
+    assert_ne!(
+        new_server_id(host, false),
+        crate::steam::ids::lan_steam_id(host)
+    );
     assert_eq!(size_of::<ClientApprove>(), 16);
     assert_eq!(size_of::<KeyValue>(), 512);
 }
@@ -248,17 +349,29 @@ fn public_ip_reports_zero_before_logon_and_ipv4_after() {
     let saved = crate::sys::lock(&S).server.clone();
     {
         let mut st = crate::sys::lock(&S);
-        st.server = Some(Server { logged_on: false, ip: 0x0a00_0002, ..Server::default() });
+        st.server = Some(Server {
+            logged_on: false,
+            ip: 0x0a00_0002,
+            ..Server::default()
+        });
     }
     assert_eq!(public_ip_v4(), 0);
     {
         let mut st = crate::sys::lock(&S);
-        st.server = Some(Server { logged_on: true, ip: 0x0a00_0002, ..Server::default() });
+        st.server = Some(Server {
+            logged_on: true,
+            ip: 0x0a00_0002,
+            ..Server::default()
+        });
     }
     assert_eq!(public_ip_v4(), 0x0a00_0002);
     {
         let mut st = crate::sys::lock(&S);
-        st.server = Some(Server { logged_on: true, ip: 0, ..Server::default() });
+        st.server = Some(Server {
+            logged_on: true,
+            ip: 0,
+            ..Server::default()
+        });
     }
     assert_ne!(public_ip_v4(), 0);
     crate::sys::lock(&S).server = saved;
@@ -266,8 +379,14 @@ fn public_ip_reports_zero_before_logon_and_ipv4_after() {
 
 #[test]
 fn public_ip_slots_resolve_across_game_server_versions() {
-    assert_eq!(crate::steam::obj::slot("SteamGameServer014", "GetPublicIP"), Some(33));
-    assert_eq!(crate::steam::obj::slot("SteamGameServer012", "GetPublicIP_old~0"), Some(36));
+    assert_eq!(
+        crate::steam::obj::slot("SteamGameServer014", "GetPublicIP"),
+        Some(33)
+    );
+    assert_eq!(
+        crate::steam::obj::slot("SteamGameServer012", "GetPublicIP_old~0"),
+        Some(36)
+    );
 }
 
 #[test]
@@ -308,10 +427,7 @@ fn player_at_resolves_vlan_and_loopback_self_connect() {
         Some(self_id)
     );
     // Loopback with my_steam_id == 0 returns None.
-    assert_eq!(
-        player_at_with(lo, |_| None, |_| None, |_| None, || 0),
-        None
-    );
+    assert_eq!(player_at_with(lo, |_| None, |_| None, |_| None, || 0), None);
     // Loopback with a matching remote loopback peer prefers that peer over self.
     assert_eq!(
         player_at_with(lo, |_| None, |_| None, |_| Some(remote_lo_id), || self_id),
@@ -333,7 +449,12 @@ fn send_user_connect_auth_blob_round_trip() {
     proof.extend_from_slice(&sig);
 
     let mut blob = [0u8; 256];
-    let n = crate::steam::p2p::write_game_conn_blob(blob.as_mut_ptr(), blob.len() as i32, expected_id, &proof);
+    let n = crate::steam::p2p::write_game_conn_blob(
+        blob.as_mut_ptr(),
+        blob.len() as i32,
+        expected_id,
+        &proof,
+    );
     assert_eq!(n as usize, crate::steam::p2p::GAME_CONN_LEN);
 
     // Valid PeerParty ticket from a known peer resolves exact SteamID without needing IP lookup.
@@ -351,9 +472,15 @@ fn send_user_connect_auth_blob_round_trip() {
     // Tampered PeerParty ticket is rejected (never falls back to IP).
     let mut bad = blob;
     bad[n as usize - 1] ^= 0x01;
-    assert_eq!(resolve_connect_user(&bad[..n as usize], |_| true, || Some(12345)), Err(()));
+    assert_eq!(
+        resolve_connect_user(&bad[..n as usize], |_| true, || Some(12345)),
+        Err(())
+    );
 
     // Non-PeerParty ticket falls back cleanly to IP lookup.
-    assert_eq!(resolve_connect_user(b"other-ticket", |_| true, || Some(98765)), Ok(Some(98765)));
+    assert_eq!(
+        resolve_connect_user(b"other-ticket", |_| true, || Some(98765)),
+        Ok(Some(98765))
+    );
     assert_eq!(resolve_connect_user(&[], |_| true, || None), Ok(None));
 }

@@ -18,7 +18,13 @@ const WRITE_CHUNK: usize = 64 * 1024;
 /// The peer's side of a tunnel's mesh connection: its Hello must be from `expect`; its
 /// UDP port becomes our non-zero marker (when the peer advertised UDP), and its name the
 /// cleaned-up one (for a public player, the one its signed handshake gave).
-pub(super) fn peer_hello(filter: &mut HelloRewriter, data: &[u8], expect: PeerId, relay: u16, name: Option<&str>) -> Result<Option<Vec<u8>>, String> {
+pub(super) fn peer_hello(
+    filter: &mut HelloRewriter,
+    data: &[u8],
+    expect: PeerId,
+    relay: u16,
+    name: Option<&str>,
+) -> Result<Option<Vec<u8>>, String> {
     filter.edit(data, &mut |id, n, udp| {
         if id != expect {
             return Err(format!("the tunnel's hello is from {id}, not {expect}"));
@@ -188,7 +194,11 @@ impl Read for PipeReader {
                     if now >= dl {
                         return Err(io::Error::new(io::ErrorKind::TimedOut, "timed out"));
                     }
-                    s = self.half.wake_read.wait_timeout(s, dl.saturating_duration_since(now)).0;
+                    s = self
+                        .half
+                        .wake_read
+                        .wait_timeout(s, dl.saturating_duration_since(now))
+                        .0;
                 }
             }
         }
@@ -258,7 +268,10 @@ impl DirectWriter {
                 return Err(io::Error::new(io::ErrorKind::BrokenPipe, "tunnel closed"));
             }
             let Some(s) = ss.get_mut(&self.addr).filter(|s| s.epoch == self.epoch) else {
-                return Err(io::Error::new(io::ErrorKind::BrokenPipe, "tunnel session gone"));
+                return Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "tunnel session gone",
+                ));
             };
             if s.stream.backlog() < stream::MAX_QUEUED {
                 for slice in slices {
@@ -280,7 +293,8 @@ impl DirectWriter {
                     if now >= dl {
                         return Err(io::Error::new(io::ErrorKind::TimedOut, "timed out"));
                     }
-                    dl.saturating_duration_since(now).min(Duration::from_millis(50))
+                    dl.saturating_duration_since(now)
+                        .min(Duration::from_millis(50))
                 }
                 None => Duration::from_millis(50),
             };
@@ -413,10 +427,17 @@ pub(super) fn start_bridge(sh: &Arc<Shared>, addr: SocketAddr, epoch: u64, id: P
             return;
         };
         let Some(info) = &s.info else {
-            s.bridge = BridgeState::Idle { retry_at: Instant::now() };
+            s.bridge = BridgeState::Idle {
+                retry_at: Instant::now(),
+            };
             return;
         };
-        Tunnel { id: info.id, public: s.mode == Mode::Public, key: s.fp.clone(), name: info.name.clone() }
+        Tunnel {
+            id: info.id,
+            public: s.mode == Mode::Public,
+            key: s.fp.clone(),
+            name: info.name.clone(),
+        }
     };
     let mesh = next_direct_addr();
     let in_half = PipeHalf::new();
@@ -434,7 +455,9 @@ pub(super) fn start_bridge(sh: &Arc<Shared>, addr: SocketAddr, epoch: u64, id: P
         };
         s.bridge = BridgeState::Attached(Bridge {
             mesh,
-            in_pipe: PipeWriter { half: in_half.clone() },
+            in_pipe: PipeWriter {
+                half: in_half.clone(),
+            },
             closed: closed.clone(),
             eof: eof.clone(),
         });
@@ -477,13 +500,18 @@ pub(super) fn start_bridge(sh: &Arc<Shared>, addr: SocketAddr, epoch: u64, id: P
                 return;
             }
             let mut ss = sh.sessions.lock();
-            let Some(s) = ss.get_mut(&addr).filter(|s| s.epoch == epoch) else { return };
+            let Some(s) = ss.get_mut(&addr).filter(|s| s.epoch == epoch) else {
+                return;
+            };
             s.send_dgram(&mut sh.cx(), data, Instant::now());
         })
     };
     let direct = DirectTunnel {
         addr: mesh,
-        rx: PipeReader { half: in_half, read_timeout: None },
+        rx: PipeReader {
+            half: in_half,
+            read_timeout: None,
+        },
         tx,
         control,
         dgram_tx,
@@ -492,11 +520,18 @@ pub(super) fn start_bridge(sh: &Arc<Shared>, addr: SocketAddr, epoch: u64, id: P
     if let Err(e) = sh.host.attach_tunnel(direct, expect) {
         sh.log(&format!("{tag}: tunnel bridge failed: {e}"));
         closed.store(true, Ordering::Relaxed);
-        let bridge = sh.sessions.lock().get_mut(&addr).filter(|s| s.epoch == epoch).and_then(|s| {
-            let b = s.bridge.take_bridge();
-            s.bridge = BridgeState::Idle { retry_at: Instant::now() + Duration::from_secs(10) };
-            b
-        });
+        let bridge = sh
+            .sessions
+            .lock()
+            .get_mut(&addr)
+            .filter(|s| s.epoch == epoch)
+            .and_then(|s| {
+                let b = s.bridge.take_bridge();
+                s.bridge = BridgeState::Idle {
+                    retry_at: Instant::now() + Duration::from_secs(10),
+                };
+                b
+            });
         if let Some(b) = bridge {
             sh.host.tunnel_down(b.mesh, false);
             b.shut();
@@ -504,7 +539,9 @@ pub(super) fn start_bridge(sh: &Arc<Shared>, addr: SocketAddr, epoch: u64, id: P
         }
         return;
     }
-    sh.log(&format!("{tag}: the mesh connection to {id} now runs through the tunnel"));
+    sh.log(&format!(
+        "{tag}: the mesh connection to {id} now runs through the tunnel"
+    ));
 }
 
 #[cfg(test)]
@@ -515,7 +552,10 @@ mod tests {
     fn pipe_streams_chunks_and_drains_on_graceful_close() {
         let half = PipeHalf::new();
         let w = PipeWriter { half: half.clone() };
-        let mut r = PipeReader { half, read_timeout: None };
+        let mut r = PipeReader {
+            half,
+            read_timeout: None,
+        };
 
         w.push_slice(b"hello ", 1024).unwrap();
         w.push_slice(b"world", 1024).unwrap();
@@ -537,7 +577,10 @@ mod tests {
     fn pipe_enforces_backpressure_and_hard_close() {
         let half = PipeHalf::new();
         let w = PipeWriter { half: half.clone() };
-        let mut r = PipeReader { half, read_timeout: None };
+        let mut r = PipeReader {
+            half,
+            read_timeout: None,
+        };
 
         w.push_slice(&[1u8; 8], 10).unwrap();
         assert_eq!(w.push_slice(&[2u8; 4], 10), Err(PushError::Full));
@@ -545,7 +588,11 @@ mod tests {
 
         w.close_both();
         let mut buf = [0u8; 16];
-        assert_eq!(r.read(&mut buf).unwrap(), 0, "hard close drops unread bytes and returns EOF");
+        assert_eq!(
+            r.read(&mut buf).unwrap(),
+            0,
+            "hard close drops unread bytes and returns EOF"
+        );
         assert_eq!(w.push_slice(&[4u8; 1], 10), Err(PushError::Closed));
     }
 
@@ -553,7 +600,10 @@ mod tests {
     fn pipe_read_timeout_returns_timed_out() {
         let half = PipeHalf::new();
         let _w = PipeWriter { half: half.clone() };
-        let mut r = PipeReader { half, read_timeout: Some(Duration::from_millis(25)) };
+        let mut r = PipeReader {
+            half,
+            read_timeout: Some(Duration::from_millis(25)),
+        };
         let mut buf = [0u8; 8];
         let err = r.read(&mut buf).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::TimedOut);

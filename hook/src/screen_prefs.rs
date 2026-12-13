@@ -32,10 +32,29 @@ use retour::GenericDetour;
 use crate::log;
 use crate::sys::pe::Export;
 
-type QueryW = unsafe extern "system" fn(isize, *const u16, *mut u32, *mut u32, *mut u8, *mut u32) -> i32;
-type QueryA = unsafe extern "system" fn(isize, *const u8, *mut u32, *mut u32, *mut u8, *mut u32) -> i32;
-type GetValueW = unsafe extern "system" fn(isize, *const u16, *const u16, u32, *mut u32, *mut u8, *mut u32) -> i32;
-type EnumW = unsafe extern "system" fn(isize, u32, *mut u16, *mut u32, *mut u32, *mut u32, *mut u8, *mut u32) -> i32;
+type QueryW =
+    unsafe extern "system" fn(isize, *const u16, *mut u32, *mut u32, *mut u8, *mut u32) -> i32;
+type QueryA =
+    unsafe extern "system" fn(isize, *const u8, *mut u32, *mut u32, *mut u8, *mut u32) -> i32;
+type GetValueW = unsafe extern "system" fn(
+    isize,
+    *const u16,
+    *const u16,
+    u32,
+    *mut u32,
+    *mut u8,
+    *mut u32,
+) -> i32;
+type EnumW = unsafe extern "system" fn(
+    isize,
+    u32,
+    *mut u16,
+    *mut u32,
+    *mut u32,
+    *mut u32,
+    *mut u8,
+    *mut u32,
+) -> i32;
 type SetW = unsafe extern "system" fn(isize, *const u16, u32, u32, *const u8, u32) -> i32;
 type SetA = unsafe extern "system" fn(isize, *const u8, u32, u32, *const u8, u32) -> i32;
 
@@ -74,19 +93,23 @@ pub fn screen_value(name: &str) -> Option<Screen> {
     if rest.contains(" Default_h") {
         return Some(Screen::Default);
     }
-    Some(if rest.starts_with("Resolution Width_h") || rest.starts_with("Resolution Window Width_h") {
-        Screen::Width
-    } else if rest.starts_with("Resolution Height_h") || rest.starts_with("Resolution Window Height_h") {
-        Screen::Height
-    } else if rest.starts_with("Resolution Use Native_h") {
-        Screen::UseNative
-    } else if rest.starts_with("Fullscreen mode_h") {
-        Screen::FullscreenMode
-    } else if rest.starts_with("Is Fullscreen mode_h") {
-        Screen::IsFullscreen
-    } else {
-        Screen::Other
-    })
+    Some(
+        if rest.starts_with("Resolution Width_h") || rest.starts_with("Resolution Window Width_h") {
+            Screen::Width
+        } else if rest.starts_with("Resolution Height_h")
+            || rest.starts_with("Resolution Window Height_h")
+        {
+            Screen::Height
+        } else if rest.starts_with("Resolution Use Native_h") {
+            Screen::UseNative
+        } else if rest.starts_with("Fullscreen mode_h") {
+            Screen::FullscreenMode
+        } else if rest.starts_with("Is Fullscreen mode_h") {
+            Screen::IsFullscreen
+        } else {
+            Screen::Other
+        },
+    )
 }
 
 fn name_w(p: *const u16) -> Option<String> {
@@ -149,9 +172,15 @@ static TOLD_WRITE: AtomicBool = AtomicBool::new(false);
 /// A read of value `name` succeeded with `data` (`len` bytes of type `kind`): the pane's
 /// size goes in its place when it's the saved width or height.
 fn patch(name: Option<String>, kind: *const u32, data: *mut u8, len: *const u32) {
-    let Some(which) = name.as_deref().and_then(screen_value) else { return };
+    let Some(which) = name.as_deref().and_then(screen_value) else {
+        return;
+    };
     let Some(v) = pane_value(which) else { return };
-    if data.is_null() || len.is_null() || unsafe { *len } < 4 || (!kind.is_null() && unsafe { *kind } != REG_DWORD) {
+    if data.is_null()
+        || len.is_null()
+        || unsafe { *len } < 4
+        || (!kind.is_null() && unsafe { *kind } != REG_DWORD)
+    {
         return;
     }
     let saved = unsafe { (data as *const u32).read_unaligned() };
@@ -161,11 +190,16 @@ fn patch(name: Option<String>, kind: *const u32, data: *mut u8, len: *const u32)
             Screen::FullscreenMode | Screen::IsFullscreen => {
                 static TOLD_MODE: AtomicBool = AtomicBool::new(false);
                 if !TOLD_MODE.swap(true, Ordering::Relaxed) {
-                    log!("window: the game's saved fullscreen setting ({saved}) reads as windowed: a pane is a window");
+                    log!(
+                        "window: the game's saved fullscreen setting ({saved}) reads as windowed: a pane is a window"
+                    );
                 }
             }
             Screen::Width | Screen::Height if !TOLD_READ.swap(true, Ordering::Relaxed) => {
-                log!("window: the game's saved resolution ({saved} on one side) reads as its pane's {:?}", crate::window::virtual_size().unwrap_or_default());
+                log!(
+                    "window: the game's saved resolution ({saved} on one side) reads as its pane's {:?}",
+                    crate::window::virtual_size().unwrap_or_default()
+                );
             }
             _ => {}
         }
@@ -180,7 +214,9 @@ fn skip_write(name: Option<String>) -> bool {
         return false;
     }
     if !TOLD_WRITE.swap(true, Ordering::Relaxed) {
-        log!("window: the game's screen settings aren't saved from split screen (the single-window ones stay; first: {n})");
+        log!(
+            "window: the game's screen settings aren't saved from split screen (the single-window ones stay; first: {n})"
+        );
     }
     true
 }
@@ -189,17 +225,29 @@ fn skip_write(name: Option<String>) -> bool {
 /// screen value all the same (a later player's own registry starts empty, and the
 /// engine's default is the build's size or the whole monitor). Handles existence probes
 /// (`data == null`, `len == null`) as well as size and value queries. `rc` otherwise.
-fn missing_with(name: Option<String>, pane: Option<(u32, u32)>, kind: *mut u32, data: *mut u8, len: *mut u32, rc: i32) -> i32 {
+fn missing_with(
+    name: Option<String>,
+    pane: Option<(u32, u32)>,
+    kind: *mut u32,
+    data: *mut u8,
+    len: *mut u32,
+    rc: i32,
+) -> i32 {
     const ERROR_FILE_NOT_FOUND: i32 = 2;
     const ERROR_MORE_DATA: i32 = 234;
     if rc != ERROR_FILE_NOT_FOUND {
         return rc;
     }
-    let Some(which) = name.as_deref().and_then(screen_value) else { return rc };
+    let Some(which) = name.as_deref().and_then(screen_value) else {
+        return rc;
+    };
     let Some(v) = pane_value_for(which, pane) else {
         static TOLD_NONE: AtomicBool = AtomicBool::new(false);
         if which == Screen::Default && !TOLD_NONE.swap(true, Ordering::Relaxed) {
-            log!("window: the game has no record of the build's screen defaults ({}): the engine may start at the build's size, not its pane's", name.unwrap_or_default());
+            log!(
+                "window: the game has no record of the build's screen defaults ({}): the engine may start at the build's size, not its pane's",
+                name.unwrap_or_default()
+            );
         }
         return rc;
     };
@@ -219,7 +267,8 @@ fn missing_with(name: Option<String>, pane: Option<(u32, u32)>, kind: *mut u32, 
     }
     unsafe { (data as *mut u32).write_unaligned(v) };
     // Each value once: which ones the engine asks for tells how it picks its size.
-    static TOLD_MISSING: peerparty_core::sync::Mutex<Vec<String>> = peerparty_core::sync::Mutex::new(Vec::new());
+    static TOLD_MISSING: peerparty_core::sync::Mutex<Vec<String>> =
+        peerparty_core::sync::Mutex::new(Vec::new());
     let name = name.unwrap_or_default();
     let first = {
         let mut told = crate::sys::lock(&TOLD_MISSING);
@@ -229,7 +278,9 @@ fn missing_with(name: Option<String>, pane: Option<(u32, u32)>, kind: *mut u32, 
         }
     };
     if first {
-        log!("window: the game has no saved screen setting {name} yet; it reads as its pane's ({v})");
+        log!(
+            "window: the game has no saved screen setting {name} yet; it reads as its pane's ({v})"
+        );
     }
     ERROR_SUCCESS
 }
@@ -315,12 +366,60 @@ pub fn attach_kernelbase(exports: &[Export]) -> usize {
     }
     use crate::sys::detour::{arm, hook_one};
     let mut n = 0;
-    n += hook_one(exports, "screen", "RegQueryValueExW", |a| arm(&QUERY_W, unsafe { std::mem::transmute::<*const (), QueryW>(a) }, query_w, "screen", "RegQueryValueExW"));
-    n += hook_one(exports, "screen", "RegQueryValueExA", |a| arm(&QUERY_A, unsafe { std::mem::transmute::<*const (), QueryA>(a) }, query_a, "screen", "RegQueryValueExA"));
-    n += hook_one(exports, "screen", "RegGetValueW", |a| arm(&GET_W, unsafe { std::mem::transmute::<*const (), GetValueW>(a) }, get_w, "screen", "RegGetValueW"));
-    n += hook_one(exports, "screen", "RegEnumValueW", |a| arm(&ENUM_W, unsafe { std::mem::transmute::<*const (), EnumW>(a) }, enum_w, "screen", "RegEnumValueW"));
-    n += hook_one(exports, "screen", "RegSetValueExW", |a| arm(&SET_W, unsafe { std::mem::transmute::<*const (), SetW>(a) }, set_w, "screen", "RegSetValueExW"));
-    n += hook_one(exports, "screen", "RegSetValueExA", |a| arm(&SET_A, unsafe { std::mem::transmute::<*const (), SetA>(a) }, set_a, "screen", "RegSetValueExA"));
+    n += hook_one(exports, "screen", "RegQueryValueExW", |a| {
+        arm(
+            &QUERY_W,
+            unsafe { std::mem::transmute::<*const (), QueryW>(a) },
+            query_w,
+            "screen",
+            "RegQueryValueExW",
+        )
+    });
+    n += hook_one(exports, "screen", "RegQueryValueExA", |a| {
+        arm(
+            &QUERY_A,
+            unsafe { std::mem::transmute::<*const (), QueryA>(a) },
+            query_a,
+            "screen",
+            "RegQueryValueExA",
+        )
+    });
+    n += hook_one(exports, "screen", "RegGetValueW", |a| {
+        arm(
+            &GET_W,
+            unsafe { std::mem::transmute::<*const (), GetValueW>(a) },
+            get_w,
+            "screen",
+            "RegGetValueW",
+        )
+    });
+    n += hook_one(exports, "screen", "RegEnumValueW", |a| {
+        arm(
+            &ENUM_W,
+            unsafe { std::mem::transmute::<*const (), EnumW>(a) },
+            enum_w,
+            "screen",
+            "RegEnumValueW",
+        )
+    });
+    n += hook_one(exports, "screen", "RegSetValueExW", |a| {
+        arm(
+            &SET_W,
+            unsafe { std::mem::transmute::<*const (), SetW>(a) },
+            set_w,
+            "screen",
+            "RegSetValueExW",
+        )
+    });
+    n += hook_one(exports, "screen", "RegSetValueExA", |a| {
+        arm(
+            &SET_A,
+            unsafe { std::mem::transmute::<*const (), SetA>(a) },
+            set_a,
+            "screen",
+            "RegSetValueExA",
+        )
+    });
     n
 }
 
@@ -336,8 +435,10 @@ static REAL_SET_RESOLUTION: AtomicUsize = AtomicUsize::new(0);
 
 /// Pure helper: whether `name` is Unity's `Screen.SetResolution` internal call.
 pub fn is_set_resolution(name: &str) -> bool {
-    matches!(name, "UnityEngine.Screen::SetResolution_Injected" | "UnityEngine.Screen::SetResolution")
-        || name.starts_with("UnityEngine.Screen::SetResolution(")
+    matches!(
+        name,
+        "UnityEngine.Screen::SetResolution_Injected" | "UnityEngine.Screen::SetResolution"
+    ) || name.starts_with("UnityEngine.Screen::SetResolution(")
 }
 
 /// Pure helper: the `(width, height)` passed to `Screen.SetResolution` for a copy in a
@@ -351,14 +452,21 @@ pub fn pane_resolution(w: i32, h: i32, pane: Option<(u32, u32)>) -> (i32, i32) {
     let Some((pw, ph)) = pane.filter(|&(pw, ph)| pw > 0 && ph > 0) else {
         return (w, h);
     };
-    (pw.min(i32::MAX as u32) as i32, ph.min(i32::MAX as u32) as i32)
+    (
+        pw.min(i32::MAX as u32) as i32,
+        ph.min(i32::MAX as u32) as i32,
+    )
 }
 
 /// Called from `sys::swap`'s `GetProcAddress` detours: in a copy with a pane, wraps
 /// Unity's `il2cpp_add_internal_call` / `mono_add_internal_call` lookups so
 /// `Screen.SetResolution` receives the pane's size.
 pub fn swap_lookup(name: *const u8, addr: usize) -> usize {
-    if addr == 0 || (name as usize) <= 0xffff || crate::window::virtual_size().is_none() || !crate::config::screen_on("unity_setres") {
+    if addr == 0
+        || (name as usize) <= 0xffff
+        || crate::window::virtual_size().is_none()
+        || !crate::config::screen_on("unity_setres")
+    {
         return addr;
     }
     wrap_lookup(name, addr)
@@ -373,7 +481,15 @@ fn wrap_lookup(name: *const u8, addr: usize) -> usize {
         b"mono_add_internal_call" => (&REAL_ADD_MONO, add_mono, "mono_add_internal_call"),
         _ => return addr,
     };
-    let (answer, first) = note_real(slot, addr, &[wrapper as usize, add_il2cpp as AddInternalCall as usize, add_mono as AddInternalCall as usize]);
+    let (answer, first) = note_real(
+        slot,
+        addr,
+        &[
+            wrapper as usize,
+            add_il2cpp as AddInternalCall as usize,
+            add_mono as AddInternalCall as usize,
+        ],
+    );
     if first {
         log!("window: the engine looks up {label}: Screen.SetResolution will be the pane's size");
     }
@@ -411,7 +527,9 @@ unsafe fn register_call(real: usize, name: *const u8, mut f: usize) {
         }
     }
     // Never call a wrapper as the real call (it would call itself); noted above too.
-    if real == add_il2cpp as AddInternalCall as usize || real == add_mono as AddInternalCall as usize {
+    if real == add_il2cpp as AddInternalCall as usize
+        || real == add_mono as AddInternalCall as usize
+    {
         return;
     }
     let real: AddInternalCall = unsafe { std::mem::transmute(real) };
@@ -473,20 +591,36 @@ mod tests {
         }
         let name: *const u8 = c"mono_add_internal_call".as_ptr().cast();
         let got = peerparty_get_proc(name, loader_redirect);
-        assert_eq!(got, add_mono as AddInternalCall as usize, "the engine gets the wrapper");
+        assert_eq!(
+            got, add_mono as AddInternalCall as usize,
+            "the engine gets the wrapper"
+        );
         // Checked before calling: noting the wrapper as the real call makes it call
         // itself until the stack runs out.
-        assert_eq!(REAL_ADD_MONO.load(Ordering::Acquire), runtime_add as AddInternalCall as usize);
+        assert_eq!(
+            REAL_ADD_MONO.load(Ordering::Acquire),
+            runtime_add as AddInternalCall as usize
+        );
         let add: AddInternalCall = unsafe { std::mem::transmute(got) };
         unsafe { add(c"UnityEngine.Object::GetName".as_ptr().cast(), 0x5678) };
-        assert_eq!(CALLS.load(Ordering::Acquire), 1, "registered with the runtime once");
+        assert_eq!(
+            CALLS.load(Ordering::Acquire),
+            1,
+            "registered with the runtime once"
+        );
         // A plain lookup later (no redirect) answers the same and keeps the real call.
         assert_eq!(peerparty_get_proc(name, real_get_proc), got);
         assert_eq!(peerparty_get_proc(name, loader_redirect), got);
-        assert_eq!(REAL_ADD_MONO.load(Ordering::Acquire), runtime_add as AddInternalCall as usize);
+        assert_eq!(
+            REAL_ADD_MONO.load(Ordering::Acquire),
+            runtime_add as AddInternalCall as usize
+        );
         // Other names pass through untouched.
         let other: *const u8 = c"mono_jit_init_version".as_ptr().cast();
-        assert_eq!(peerparty_get_proc(other, loader_redirect), real_get_proc(other));
+        assert_eq!(
+            peerparty_get_proc(other, loader_redirect),
+            real_get_proc(other)
+        );
     }
 
     #[test]
@@ -498,7 +632,11 @@ mod tests {
         assert_eq!(note_real(&slot, real, &ours), (wrapper, true));
         // The outer pass gets the wrapper back: the real one stays noted.
         assert_eq!(note_real(&slot, wrapper, &ours), (wrapper, false));
-        assert_eq!(note_real(&slot, other, &ours), (wrapper, false), "any of ours");
+        assert_eq!(
+            note_real(&slot, other, &ours),
+            (wrapper, false),
+            "any of ours"
+        );
         assert_eq!(slot.load(Ordering::Acquire), real);
         // A later plain lookup notes the real one again, not as the first.
         assert_eq!(note_real(&slot, real, &ours), (wrapper, false));
@@ -507,30 +645,77 @@ mod tests {
 
     #[test]
     fn the_wrappers_are_never_noted_as_the_real_calls() {
-        let (mono, il2cpp) = (add_mono as AddInternalCall as usize, add_il2cpp as AddInternalCall as usize);
+        let (mono, il2cpp) = (
+            add_mono as AddInternalCall as usize,
+            add_il2cpp as AddInternalCall as usize,
+        );
         let slot = AtomicUsize::new(0);
         assert_eq!(note_real(&slot, mono, &[mono, il2cpp, mono]), (mono, false));
         assert_eq!(slot.load(Ordering::Acquire), 0);
         let res = set_resolution as SetResolution as usize;
         let slot = AtomicUsize::new(0x4000);
-        assert_eq!(note_real(&slot, res, &[res]), (res, false), "an engine function already wrapped");
+        assert_eq!(
+            note_real(&slot, res, &[res]),
+            (res, false),
+            "an engine function already wrapped"
+        );
         assert_eq!(slot.load(Ordering::Acquire), 0x4000);
     }
 
     #[test]
     fn the_engines_screen_values_are_told_apart() {
-        assert_eq!(screen_value("Screenmanager Resolution Width_h182942802"), Some(Screen::Width));
-        assert_eq!(screen_value("Screenmanager Resolution Height_h2627697771"), Some(Screen::Height));
-        assert_eq!(screen_value("Screenmanager Resolution Window Width_h2524650974"), Some(Screen::Width), "the windowed size");
-        assert_eq!(screen_value("Screenmanager Resolution Window Height_h1684712807"), Some(Screen::Height));
-        assert_eq!(screen_value("Screenmanager Resolution Use Native_h1405027254"), Some(Screen::UseNative));
-        assert_eq!(screen_value("Screenmanager Resolution Width Default_h680557497"), Some(Screen::Default), "the build's default");
-        assert_eq!(screen_value("Screenmanager Resolution Use Native Default_h1405981789"), Some(Screen::Default));
-        assert_eq!(screen_value("Screenmanager Fullscreen mode_h3630240806"), Some(Screen::FullscreenMode));
-        assert_eq!(screen_value("Screenmanager Is Fullscreen mode_h3981298716"), Some(Screen::IsFullscreen));
-        assert_eq!(screen_value("Screenmanager Fullscreen mode Default_h401710285"), Some(Screen::Default), "the build's default");
-        assert_eq!(screen_value("Screenmanager Window Position X_h4088080503"), Some(Screen::Other));
-        assert_eq!(screen_value("VSyncSetting_h1635279426"), None, "the game's own");
+        assert_eq!(
+            screen_value("Screenmanager Resolution Width_h182942802"),
+            Some(Screen::Width)
+        );
+        assert_eq!(
+            screen_value("Screenmanager Resolution Height_h2627697771"),
+            Some(Screen::Height)
+        );
+        assert_eq!(
+            screen_value("Screenmanager Resolution Window Width_h2524650974"),
+            Some(Screen::Width),
+            "the windowed size"
+        );
+        assert_eq!(
+            screen_value("Screenmanager Resolution Window Height_h1684712807"),
+            Some(Screen::Height)
+        );
+        assert_eq!(
+            screen_value("Screenmanager Resolution Use Native_h1405027254"),
+            Some(Screen::UseNative)
+        );
+        assert_eq!(
+            screen_value("Screenmanager Resolution Width Default_h680557497"),
+            Some(Screen::Default),
+            "the build's default"
+        );
+        assert_eq!(
+            screen_value("Screenmanager Resolution Use Native Default_h1405981789"),
+            Some(Screen::Default)
+        );
+        assert_eq!(
+            screen_value("Screenmanager Fullscreen mode_h3630240806"),
+            Some(Screen::FullscreenMode)
+        );
+        assert_eq!(
+            screen_value("Screenmanager Is Fullscreen mode_h3981298716"),
+            Some(Screen::IsFullscreen)
+        );
+        assert_eq!(
+            screen_value("Screenmanager Fullscreen mode Default_h401710285"),
+            Some(Screen::Default),
+            "the build's default"
+        );
+        assert_eq!(
+            screen_value("Screenmanager Window Position X_h4088080503"),
+            Some(Screen::Other)
+        );
+        assert_eq!(
+            screen_value("VSyncSetting_h1635279426"),
+            None,
+            "the game's own"
+        );
     }
 
     #[test]
@@ -541,15 +726,36 @@ mod tests {
 
         // HasKey-style existence probe: both data and len are null.
         assert_eq!(
-            missing_with(Some("Screenmanager Resolution Window Width_h2524650974".into()), pane, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), NOT_FOUND),
+            missing_with(
+                Some("Screenmanager Resolution Window Width_h2524650974".into()),
+                pane,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                NOT_FOUND
+            ),
             ERROR_SUCCESS
         );
         assert_eq!(
-            missing_with(Some("Screenmanager Resolution Use Native_h1405027254".into()), pane, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), NOT_FOUND),
+            missing_with(
+                Some("Screenmanager Resolution Use Native_h1405027254".into()),
+                pane,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                NOT_FOUND
+            ),
             ERROR_SUCCESS
         );
         assert_eq!(
-            missing_with(Some("Screenmanager Window Position X_h4088080503".into()), pane, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), NOT_FOUND),
+            missing_with(
+                Some("Screenmanager Window Position X_h4088080503".into()),
+                pane,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                NOT_FOUND
+            ),
             NOT_FOUND,
             "unhandled screen values stay missing"
         );
@@ -557,7 +763,14 @@ mod tests {
         // Size query: data null, len non-null.
         let (mut kind, mut len) = (0u32, 0u32);
         assert_eq!(
-            missing_with(Some("Screenmanager Resolution Width_h182942802".into()), pane, &mut kind, std::ptr::null_mut(), &mut len, NOT_FOUND),
+            missing_with(
+                Some("Screenmanager Resolution Width_h182942802".into()),
+                pane,
+                &mut kind,
+                std::ptr::null_mut(),
+                &mut len,
+                NOT_FOUND
+            ),
             ERROR_SUCCESS
         );
         assert_eq!((kind, len), (REG_DWORD, 4));
@@ -566,7 +779,14 @@ mod tests {
         let mut small = [0u8; 2];
         let mut small_len = 2u32;
         assert_eq!(
-            missing_with(Some("Screenmanager Resolution Height_h2627697771".into()), pane, std::ptr::null_mut(), small.as_mut_ptr(), &mut small_len, NOT_FOUND),
+            missing_with(
+                Some("Screenmanager Resolution Height_h2627697771".into()),
+                pane,
+                std::ptr::null_mut(),
+                small.as_mut_ptr(),
+                &mut small_len,
+                NOT_FOUND
+            ),
             MORE_DATA
         );
         assert_eq!(small_len, 4);
@@ -580,7 +800,14 @@ mod tests {
         ] {
             let (mut kind, mut val, mut len) = (0u32, u32::MAX, 4u32);
             assert_eq!(
-                missing_with(Some(name.into()), pane, &mut kind, (&mut val as *mut u32).cast(), &mut len, NOT_FOUND),
+                missing_with(
+                    Some(name.into()),
+                    pane,
+                    &mut kind,
+                    (&mut val as *mut u32).cast(),
+                    &mut len,
+                    NOT_FOUND
+                ),
                 ERROR_SUCCESS,
                 "{name}"
             );
@@ -590,26 +817,54 @@ mod tests {
 
     #[test]
     fn the_engines_set_resolution_is_found_and_sized_to_the_pane() {
-        assert!(is_set_resolution("UnityEngine.Screen::SetResolution_Injected"));
+        assert!(is_set_resolution(
+            "UnityEngine.Screen::SetResolution_Injected"
+        ));
         assert!(is_set_resolution("UnityEngine.Screen::SetResolution"));
-        assert!(is_set_resolution("UnityEngine.Screen::SetResolution(int,int,bool,int)"));
+        assert!(is_set_resolution(
+            "UnityEngine.Screen::SetResolution(int,int,bool,int)"
+        ));
         assert!(!is_set_resolution("UnityEngine.Screen::set_fullScreenMode"));
         assert!(!is_set_resolution("UnityEngine.Screen::SetResolutionX"));
 
-        assert_eq!(pane_resolution(1280, 720, Some((3440, 720))), (3440, 720), "fresh save's smaller default promoted to pane");
-        assert_eq!(pane_resolution(3840, 2160, Some((3440, 720))), (3440, 720), "larger saved size matches pane");
-        assert_eq!(pane_resolution(1280, 720, Some((1720, 1440))), (1720, 1440), "tall side-by-side pane");
-        assert_eq!(pane_resolution(1280, 720, Some((1152, 720))), (1152, 720), "custom ratio pane");
+        assert_eq!(
+            pane_resolution(1280, 720, Some((3440, 720))),
+            (3440, 720),
+            "fresh save's smaller default promoted to pane"
+        );
+        assert_eq!(
+            pane_resolution(3840, 2160, Some((3440, 720))),
+            (3440, 720),
+            "larger saved size matches pane"
+        );
+        assert_eq!(
+            pane_resolution(1280, 720, Some((1720, 1440))),
+            (1720, 1440),
+            "tall side-by-side pane"
+        );
+        assert_eq!(
+            pane_resolution(1280, 720, Some((1152, 720))),
+            (1152, 720),
+            "custom ratio pane"
+        );
         assert_eq!(pane_resolution(1280, 720, None), (1280, 720), "no pane");
-        assert_eq!(pane_resolution(0, 0, Some((3440, 720))), (0, 0), "invalid size untouched");
+        assert_eq!(
+            pane_resolution(0, 0, Some((3440, 720))),
+            (0, 0),
+            "invalid size untouched"
+        );
     }
 
     #[test]
     fn only_set_resolution_is_registered_through_the_wrapper() {
-        static SEEN: peerparty_core::sync::Mutex<Vec<(String, usize)>> = peerparty_core::sync::Mutex::new(Vec::new());
-        static ASKED: peerparty_core::sync::Mutex<Vec<(i32, i32, usize, usize)>> = peerparty_core::sync::Mutex::new(Vec::new());
+        static SEEN: peerparty_core::sync::Mutex<Vec<(String, usize)>> =
+            peerparty_core::sync::Mutex::new(Vec::new());
+        static ASKED: peerparty_core::sync::Mutex<Vec<(i32, i32, usize, usize)>> =
+            peerparty_core::sync::Mutex::new(Vec::new());
         unsafe extern "C" fn runtime_add(name: *const u8, f: usize) {
-            let n = unsafe { std::ffi::CStr::from_ptr(name.cast()) }.to_string_lossy().into_owned();
+            let n = unsafe { std::ffi::CStr::from_ptr(name.cast()) }
+                .to_string_lossy()
+                .into_owned();
             SEEN.lock().push((n, f));
         }
         unsafe extern "C" fn engine_set_resolution(w: i32, h: i32, mode: usize, rate: usize) {
@@ -619,7 +874,12 @@ mod tests {
         let engine = engine_set_resolution as SetResolution as usize;
         unsafe {
             add_il2cpp(c"UnityEngine.Screen::get_width".as_ptr().cast(), 0x1234);
-            add_il2cpp(c"UnityEngine.Screen::SetResolution_Injected".as_ptr().cast(), engine);
+            add_il2cpp(
+                c"UnityEngine.Screen::SetResolution_Injected"
+                    .as_ptr()
+                    .cast(),
+                engine,
+            );
         }
         let seen = SEEN.lock().clone();
         assert_eq!(seen[0], ("UnityEngine.Screen::get_width".into(), 0x1234));

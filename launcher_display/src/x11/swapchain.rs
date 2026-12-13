@@ -110,7 +110,11 @@ pub fn present_mode_name(mode: u32) -> &'static str {
 ///   (tear-free VSync with zero stale-frame FIFO backlog and no KWin/Mesa `wl_surface.frame`
 ///   `vkQueuePresentKHR` deadlocks when focus or Unified Shell moves to another monitor) -> `FIFO`;
 /// - X11 uses `FIFO` for `>= 1`.
-pub(super) fn choose_present_mode_for(sync_interval: u8, supported: &[u32], prefer_mailbox_vsync: bool) -> u32 {
+pub(super) fn choose_present_mode_for(
+    sync_interval: u8,
+    supported: &[u32],
+    prefer_mailbox_vsync: bool,
+) -> u32 {
     if sync_interval == 0 {
         if supported.contains(&VK_PRESENT_MODE_IMMEDIATE_KHR) {
             return VK_PRESENT_MODE_IMMEDIATE_KHR;
@@ -135,7 +139,11 @@ pub(super) fn choose_present_mode(sync_interval: u8, supported: &[u32]) -> u32 {
 ///   snaps cleanly onto the `n`-th vblank without slipping to `n + 1`.
 /// - `mailbox == true` (native Wayland `MAILBOX`): targets `n / hz` directly since
 ///   `MAILBOX` never blocks on `wl_surface.frame` and latches the latest buffer at vblank.
-pub fn vsync_divisor_interval_for(sync_interval: u8, refresh_hz: u32, mailbox: bool) -> Option<Duration> {
+pub fn vsync_divisor_interval_for(
+    sync_interval: u8,
+    refresh_hz: u32,
+    mailbox: bool,
+) -> Option<Duration> {
     if sync_interval <= 1 {
         return None;
     }
@@ -158,7 +166,14 @@ pub(super) fn vsync_divisor_interval(sync_interval: u8, refresh_hz: u32) -> Opti
 
 /// A swap chain for `surface` at `size` (the surface's own size where it says), after
 /// `old` (whose objects go). Uses `FIFO` for VSync (X11/XWayland path).
-pub(super) fn make_swap(b: &mut Blitter, f: &SwapFns, surface: u64, size: (u32, u32), sync_interval: u8, old: Option<Swap>) -> Option<Swap> {
+pub(super) fn make_swap(
+    b: &mut Blitter,
+    f: &SwapFns,
+    surface: u64,
+    size: (u32, u32),
+    sync_interval: u8,
+    old: Option<Swap>,
+) -> Option<Swap> {
     make_swap_for(b, f, surface, size, sync_interval, old, false)
 }
 
@@ -187,7 +202,9 @@ pub fn make_swap_for(
     let can_render_target = (caps[12] & 0x10 != 0) && b.has_gpu_compositor();
     let can_transfer_dst = caps[12] & 0x2 != 0;
     if !can_render_target && !can_transfer_dst {
-        eprintln!("peerparty: session: the window's swap chain supports neither render target nor transfer");
+        eprintln!(
+            "peerparty: session: the window's swap chain supports neither render target nor transfer"
+        );
         cleanup_old(b, &mut old);
         return None;
     }
@@ -212,16 +229,25 @@ pub fn make_swap_for(
         cleanup_old(b, &mut old);
         return None;
     };
-    let extent = if caps[2] != u32::MAX { (caps[2], caps[3]) } else { (size.0.clamp(caps[4], caps[6].max(1)), size.1.clamp(caps[5], caps[7].max(1))) };
+    let extent = if caps[2] != u32::MAX {
+        (caps[2], caps[3])
+    } else {
+        (
+            size.0.clamp(caps[4], caps[6].max(1)),
+            size.1.clamp(caps[5], caps[7].max(1)),
+        )
+    };
     if extent.0 == 0 || extent.1 == 0 {
         cleanup_old(b, &mut old);
         return None;
     }
-    let alpha = if caps[11] & 1 != 0 { 1 } else { caps[11] & caps[11].wrapping_neg() };
+    let alpha = if caps[11] & 1 != 0 {
+        1
+    } else {
+        caps[11] & caps[11].wrapping_neg()
+    };
     let need_query = sync_interval == 0 || prefer_mailbox_vsync;
-    let mode = if need_query
-        && let Some(get_modes) = f.present_modes
-    {
+    let mode = if need_query && let Some(get_modes) = f.present_modes {
         let mut mc = 0u32;
         let mut modes = Vec::new();
         if unsafe { get_modes(b.phys, surface, &mut mc, std::ptr::null_mut()) } >= 0 && mc > 0 {
@@ -244,7 +270,8 @@ pub fn make_swap_for(
     if caps[1] != 0 {
         min_images = min_images.min(caps[1]);
     }
-    let usage = (if can_render_target { 0x10 } else { 0 }) | (if can_transfer_dst { 0x2 } else { 0 });
+    let usage =
+        (if can_render_target { 0x10 } else { 0 }) | (if can_transfer_dst { 0x2 } else { 0 });
     let old_swap = old.as_ref().map_or(0, |o| o.swap);
     let info = SwapchainInfo {
         s_type: 1000001000,
@@ -307,7 +334,10 @@ pub fn make_swap_for(
     while built_acq < FRAMES {
         let Some(s) = sem() else {
             unsafe {
-                for r in rendered.into_iter().chain(acquired[..built_acq].iter().copied()) {
+                for r in rendered
+                    .into_iter()
+                    .chain(acquired[..built_acq].iter().copied())
+                {
                     (b.fx.destroy_semaphore)(b.dev, r, 0);
                 }
                 (f.destroy)(b.dev, swap, 0);
@@ -317,7 +347,16 @@ pub fn make_swap_for(
         acquired[built_acq] = s;
         built_acq += 1;
     }
-    Some(Swap { swap, images, rendered, acquired, format: format[0], present_mode: mode, can_render_target, size: extent })
+    Some(Swap {
+        swap,
+        images,
+        rendered,
+        acquired,
+        format: format[0],
+        present_mode: mode,
+        can_render_target,
+        size: extent,
+    })
 }
 
 pub fn drop_swap(b: &mut Blitter, f: &SwapFns, s: Swap) {

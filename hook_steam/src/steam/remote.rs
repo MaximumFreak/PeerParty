@@ -9,12 +9,12 @@
 //! is kept as folders. `FileShare` answers no call (k_uAPICallInvalid): sharing a later
 //! player's file through player 1's account isn't offered.
 
+use peerparty_core::sync::traced::Mutex;
 use std::collections::HashMap;
 use std::ffi::{CString, c_char};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::LazyLock;
-use peerparty_core::sync::traced::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::log;
 use crate::steam::obj::call_real;
@@ -34,7 +34,11 @@ const READ_ASYNC_DONE: i32 = 1332;
 /// The stand-in's methods, for a copy whose saves may be kept apart.
 pub fn remote_storage() -> Vec<(&'static str, usize)> {
     let c = crate::config::HookConfig::global();
-    if !(crate::saves::own_saves() || crate::saves::watching() || c.multi_instance || c.player_slot.is_some()) {
+    if !(crate::saves::own_saves()
+        || crate::saves::watching()
+        || c.multi_instance
+        || c.player_slot.is_some())
+    {
         return Vec::new();
     }
     vec![
@@ -42,15 +46,24 @@ pub fn remote_storage() -> Vec<(&'static str, usize)> {
         ("FileRead", v_read as *const () as usize),
         ("FileWriteAsync", v_write_async as *const () as usize),
         ("FileReadAsync", v_read_async as *const () as usize),
-        ("FileReadAsyncComplete", v_read_async_complete as *const () as usize),
+        (
+            "FileReadAsyncComplete",
+            v_read_async_complete as *const () as usize,
+        ),
         ("FileForget", v_forget as *const () as usize),
         ("FileDelete", v_delete as *const () as usize),
         ("FileShare", v_share as *const () as usize),
         ("SetSyncPlatforms", v_set_sync as *const () as usize),
         ("FileWriteStreamOpen", v_stream_open as *const () as usize),
-        ("FileWriteStreamWriteChunk", v_stream_chunk as *const () as usize),
+        (
+            "FileWriteStreamWriteChunk",
+            v_stream_chunk as *const () as usize,
+        ),
         ("FileWriteStreamClose", v_stream_close as *const () as usize),
-        ("FileWriteStreamCancel", v_stream_cancel as *const () as usize),
+        (
+            "FileWriteStreamCancel",
+            v_stream_cancel as *const () as usize,
+        ),
         ("FileExists", v_exists as *const () as usize),
         ("FilePersisted", v_persisted as *const () as usize),
         ("GetFileSize", v_size as *const () as usize),
@@ -59,12 +72,18 @@ pub fn remote_storage() -> Vec<(&'static str, usize)> {
         ("GetFileCount", v_count as *const () as usize),
         ("GetFileNameAndSize", v_name_and_size as *const () as usize),
         ("GetQuota", v_quota as *const () as usize),
-        ("IsCloudEnabledForAccount", v_enabled_account as *const () as usize),
+        (
+            "IsCloudEnabledForAccount",
+            v_enabled_account as *const () as usize,
+        ),
         ("IsCloudEnabledForApp", v_enabled_app as *const () as usize),
         ("SetCloudEnabledForApp", v_set_enabled as *const () as usize),
         ("BeginFileWriteBatch", v_batch as *const () as usize),
         ("EndFileWriteBatch", v_batch as *const () as usize),
-        ("GetLocalFileChangeCount", v_change_count as *const () as usize),
+        (
+            "GetLocalFileChangeCount",
+            v_change_count as *const () as usize,
+        ),
     ]
 }
 
@@ -74,7 +93,11 @@ fn dir() -> Option<PathBuf> {
     let d = player.join(peerparty_protocol::saves::STEAM_REMOTE);
     static TOLD: AtomicBool = AtomicBool::new(false);
     if !TOLD.swap(true, Ordering::Relaxed) {
-        log!("steam-remote: player {}'s Steam Remote Storage files are its own, in {}", slot + 1, d.display());
+        log!(
+            "steam-remote: player {}'s Steam Remote Storage files are its own, in {}",
+            slot + 1,
+            d.display()
+        );
     }
     Some(d)
 }
@@ -102,7 +125,11 @@ fn file_in(dir: &Path, name: &str) -> Option<PathBuf> {
 }
 
 fn name_of(p: *const c_char) -> Option<String> {
-    if p.is_null() { None } else { crate::sys::read::cstr(p as usize) }
+    if p.is_null() {
+        None
+    } else {
+        crate::sys::read::cstr(p as usize)
+    }
 }
 
 /// The player's files, by the game's names (`a/b.sav`), sorted.
@@ -137,9 +164,18 @@ fn list(dir: &Path) -> Vec<(String, u64)> {
 }
 
 fn write_file(dir: &Path, name: &str, data: &[u8]) -> bool {
-    let Some(p) = file_in(dir, name) else { return false };
-    let ok = p.parent().is_some_and(|d| std::fs::create_dir_all(d).is_ok()) && crate::saves::write_whole(&p, data).is_ok();
-    crate::log_throttled!(6, |_| log!("steam-remote: {name} ({} bytes) {}", data.len(), if ok { "written" } else { "couldn't be written" }));
+    let Some(p) = file_in(dir, name) else {
+        return false;
+    };
+    let ok = p
+        .parent()
+        .is_some_and(|d| std::fs::create_dir_all(d).is_ok())
+        && crate::saves::write_whole(&p, data).is_ok();
+    crate::log_throttled!(6, |_| log!(
+        "steam-remote: {name} ({} bytes) {}",
+        data.len(),
+        if ok { "written" } else { "couldn't be written" }
+    ));
     ok
 }
 
@@ -236,7 +272,8 @@ vmethod! {
 }
 
 /// Async reads done, waiting for `FileReadAsyncComplete`: call -> the bytes read.
-static READS: LazyLock<Mutex<HashMap<u64, Vec<u8>>>> = LazyLock::new(|| Mutex::new("steam.remote.reads", Default::default()));
+static READS: LazyLock<Mutex<HashMap<u64, Vec<u8>>>> =
+    LazyLock::new(|| Mutex::new("steam.remote.reads", Default::default()));
 
 vmethod! {
     fn v_read_async(this: usize, file: *const c_char, offset: u32, len: u32) -> u64 {
@@ -333,7 +370,8 @@ vmethod! {
 }
 
 /// Write streams open: handle -> (the game's name, the bytes so far).
-static STREAMS: LazyLock<Mutex<HashMap<u64, (String, Vec<u8>)>>> = LazyLock::new(|| Mutex::new("steam.remote.streams", Default::default()));
+static STREAMS: LazyLock<Mutex<HashMap<u64, (String, Vec<u8>)>>> =
+    LazyLock::new(|| Mutex::new("steam.remote.streams", Default::default()));
 static NEXT_STREAM: AtomicU64 = AtomicU64::new(0x5050_0000_0000_0001);
 
 vmethod! {
@@ -463,7 +501,8 @@ vmethod! {
 }
 
 /// Names handed out by `GetFileNameAndSize`: the game reads them after the call.
-static NAMES: LazyLock<Mutex<HashMap<String, CString>>> = LazyLock::new(|| Mutex::new("steam.remote.names", Default::default()));
+static NAMES: LazyLock<Mutex<HashMap<String, CString>>> =
+    LazyLock::new(|| Mutex::new("steam.remote.names", Default::default()));
 
 vmethod! {
     fn v_name_and_size(this: usize, i: i32, size: *mut i32) -> *const c_char {
@@ -562,32 +601,58 @@ mod tests {
 
     #[test]
     fn a_later_players_files_are_its_own() {
-        let base = std::env::temp_dir().join(format!("peerparty-steam-remote-{}", std::process::id()));
+        let base =
+            std::env::temp_dir().join(format!("peerparty-steam-remote-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         crate::saves::set_test_vfs(Some((1, base.join("player-2"))));
         let d = dir().unwrap();
         assert!(d.ends_with(r"player-2\steam-remote"));
         assert!(write_file(&d, "saves/slot1.sav", b"one"));
         assert!(write_file(&d, "settings.cfg", b"two!"));
-        assert_eq!(read_file(&d, "saves/slot1.sav").as_deref(), Some(&b"one"[..]));
-        assert_eq!(list(&d), [("saves/slot1.sav".to_string(), 3), ("settings.cfg".to_string(), 4)]);
+        assert_eq!(
+            read_file(&d, "saves/slot1.sav").as_deref(),
+            Some(&b"one"[..])
+        );
+        assert_eq!(
+            list(&d),
+            [
+                ("saves/slot1.sav".to_string(), 3),
+                ("settings.cfg".to_string(), 4)
+            ]
+        );
         assert!(file_in(&d, "../../x").is_none(), "never outside its folder");
         assert!(file_in(&d, "a/./b").is_none());
         assert!(file_in(&d, "/").is_none());
         // Async: the read completes as a call result with the struct's layout.
         let call = unsafe { v_read_async(0, c"saves/slot1.sav".as_ptr(), 1, 10) };
-        let (_, _, data) = crate::steam::injected().into_iter().find(|p| p.0 == READ_ASYNC_DONE).unwrap();
+        let (_, _, data) = crate::steam::injected()
+            .into_iter()
+            .find(|p| p.0 == READ_ASYNC_DONE)
+            .unwrap();
         assert_eq!(data.len(), 24);
         assert_eq!(u64::from_le_bytes(data[0..8].try_into().unwrap()), call);
-        assert_eq!(i32::from_le_bytes(data[8..12].try_into().unwrap()), RESULT_OK);
-        assert_eq!(u32::from_le_bytes(data[16..20].try_into().unwrap()), 2, "bytes read from offset 1");
+        assert_eq!(
+            i32::from_le_bytes(data[8..12].try_into().unwrap()),
+            RESULT_OK
+        );
+        assert_eq!(
+            u32::from_le_bytes(data[16..20].try_into().unwrap()),
+            2,
+            "bytes read from offset 1"
+        );
         let mut buf = [0u8; 8];
         assert!(unsafe { v_read_async_complete(0, call, buf.as_mut_ptr(), 8) } != 0);
         assert_eq!(&buf[..2], b"ne");
         let missing_call = unsafe { v_read_async(0, c"saves/missing.sav".as_ptr(), 0, 8) };
-        assert_eq!(unsafe { v_read_async_complete(0, missing_call, buf.as_mut_ptr(), 8) }, 0);
+        assert_eq!(
+            unsafe { v_read_async_complete(0, missing_call, buf.as_mut_ptr(), 8) },
+            0
+        );
         // Streams.
-        assert_eq!(unsafe { v_stream_open(0, c"../escape.bin".as_ptr()) }, u64::MAX);
+        assert_eq!(
+            unsafe { v_stream_open(0, c"../escape.bin".as_ptr()) },
+            u64::MAX
+        );
         let h = unsafe { v_stream_open(0, c"big.bin".as_ptr()) };
         assert!(unsafe { v_stream_chunk(0, h, b"ab".as_ptr(), 2) } != 0);
         assert!(unsafe { v_stream_chunk(0, h, b"cd".as_ptr(), 2) } != 0);
@@ -596,7 +661,10 @@ mod tests {
         assert_eq!(unsafe { v_count(0) }, 3);
         let mut size = 0;
         let name = unsafe { v_name_and_size(0, 0, &mut size) };
-        assert_eq!((crate::sys::read::cstr(name as usize).as_deref(), size), (Some("big.bin"), 4));
+        assert_eq!(
+            (crate::sys::read::cstr(name as usize).as_deref(), size),
+            (Some("big.bin"), 4)
+        );
         assert!(unsafe { v_delete(0, c"big.bin".as_ptr()) } != 0);
         assert!(unsafe { v_exists(0, c"big.bin".as_ptr()) } == 0);
         crate::saves::set_test_vfs(None);

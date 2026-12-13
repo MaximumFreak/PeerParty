@@ -1,16 +1,29 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use super::*;
 use crate::steam::obj::{call_real, unwrap};
 use crate::sys::vtable::vmethod;
-use super::*;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// A host in a Steam lobby, or with a rich presence `connect`, is joined that way;
 /// one with only a game server through the server.
 #[test]
 fn a_lobby_or_connect_in_presence_is_joined_before_a_server() {
-    let kv = |v: &[(&str, &str)]| v.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<Vec<_>>();
-    assert!(joined_by_lobby_or_connect(&kv(&[("peerparty:gs", "1"), (KEY_STEAM_LOBBY, "109775241000000001")])));
-    assert!(joined_by_lobby_or_connect(&kv(&[("connect", "+connect_lobby 1")])));
-    assert!(!joined_by_lobby_or_connect(&kv(&[("peerparty:gs", "1"), ("peerparty:gsport", "8766")])));
+    let kv = |v: &[(&str, &str)]| {
+        v.iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect::<Vec<_>>()
+    };
+    assert!(joined_by_lobby_or_connect(&kv(&[
+        ("peerparty:gs", "1"),
+        (KEY_STEAM_LOBBY, "109775241000000001")
+    ])));
+    assert!(joined_by_lobby_or_connect(&kv(&[(
+        "connect",
+        "+connect_lobby 1"
+    )])));
+    assert!(!joined_by_lobby_or_connect(&kv(&[
+        ("peerparty:gs", "1"),
+        ("peerparty:gsport", "8766")
+    ])));
     assert!(!joined_by_lobby_or_connect(&kv(&[("connect", "")])));
 }
 
@@ -27,20 +40,41 @@ fn second_copy_maps_steam_api_id_without_adopting_first_copy_saves() {
     let lan_id = lan_steam_id(PeerId([9; 16]));
     let real_id = 0x0110_0001_0000_56BA;
     // First copy with own_id on: gets LAN ID, maps steam_api's ID, adopts saves.
-    assert_eq!(resolve_steam_id(true, false, true, lan_id, Some(real_id)), (lan_id, Some(real_id), true));
+    assert_eq!(
+        resolve_steam_id(true, false, true, lan_id, Some(real_id)),
+        (lan_id, Some(real_id), true)
+    );
     // First copy keeping steam_api's ID: no mapping, no adoption.
-    assert_eq!(resolve_steam_id(true, false, false, lan_id, Some(real_id)), (real_id, None, false));
+    assert_eq!(
+        resolve_steam_id(true, false, false, lan_id, Some(real_id)),
+        (real_id, None, false)
+    );
     // Second+ copy always gets its LAN ID and maps steam_api's ID (even when own_id is off),
     // without adopting the first copy's saves.
-    assert_eq!(resolve_steam_id(false, false, true, lan_id, Some(real_id)), (lan_id, Some(real_id), false));
-    assert_eq!(resolve_steam_id(false, false, false, lan_id, Some(real_id)), (lan_id, Some(real_id), false));
+    assert_eq!(
+        resolve_steam_id(false, false, true, lan_id, Some(real_id)),
+        (lan_id, Some(real_id), false)
+    );
+    assert_eq!(
+        resolve_steam_id(false, false, false, lan_id, Some(real_id)),
+        (lan_id, Some(real_id), false)
+    );
     // Second+ copy when ISteamUser hasn't been seen yet: still gets LAN ID, no mapping yet.
-    assert_eq!(resolve_steam_id(false, false, true, lan_id, None), (lan_id, None, false));
+    assert_eq!(
+        resolve_steam_id(false, false, true, lan_id, None),
+        (lan_id, None, false)
+    );
     // Dedicated/companion server gets its LAN ID and maps steam_api's ID when it uses
     // Steam's client API (ISteamUser), without adopting player saves; pure game servers
     // (real = None) set no mapping.
-    assert_eq!(resolve_steam_id(false, true, true, lan_id, Some(real_id)), (lan_id, Some(real_id), false));
-    assert_eq!(resolve_steam_id(false, true, true, lan_id, None), (lan_id, None, false));
+    assert_eq!(
+        resolve_steam_id(false, true, true, lan_id, Some(real_id)),
+        (lan_id, Some(real_id), false)
+    );
+    assert_eq!(
+        resolve_steam_id(false, true, true, lan_id, None),
+        (lan_id, None, false)
+    );
 }
 
 #[test]
@@ -70,9 +104,11 @@ unsafe extern "C" fn flat_for_015(obj: usize, id: u64, name_only: bool) -> bool 
     let i = crate::steam::obj::slot("SteamFriends015", "RequestUserInformation").unwrap();
     let vt = unsafe { *(obj as *const *const usize) };
     #[cfg(target_arch = "x86")]
-    let f: unsafe extern "thiscall" fn(usize, u64, bool) -> bool = unsafe { std::mem::transmute(*vt.add(i)) };
+    let f: unsafe extern "thiscall" fn(usize, u64, bool) -> bool =
+        unsafe { std::mem::transmute(*vt.add(i)) };
     #[cfg(not(target_arch = "x86"))]
-    let f: unsafe extern "C" fn(usize, u64, bool) -> bool = unsafe { std::mem::transmute(*vt.add(i)) };
+    let f: unsafe extern "C" fn(usize, u64, bool) -> bool =
+        unsafe { std::mem::transmute(*vt.add(i)) };
     unsafe { f(obj, id, name_only) }
 }
 
@@ -88,15 +124,21 @@ fn calls_on_to_an_older_interface_use_its_own_slots() {
     // The case this guards: the flat API's slot is another method in this version.
     let flat_slot = crate::steam::obj::slot("SteamFriends015", "RequestUserInformation").unwrap();
     assert_ne!(at, flat_slot);
-    assert_eq!(crate::steam::obj::slot(v, "SetRichPresence"), Some(flat_slot));
+    assert_eq!(
+        crate::steam::obj::slot(v, "SetRichPresence"),
+        Some(flat_slot)
+    );
 
-    let mut vt = vec![fake_other as *const () as usize; crate::steam::obj::layout(v).unwrap().1.len()];
+    let mut vt =
+        vec![fake_other as *const () as usize; crate::steam::obj::layout(v).unwrap().1.len()];
     vt[at] = fake_request_user_information as *const () as usize;
     let real = Box::leak(Box::new(vt.as_ptr() as usize)) as *const usize as usize;
     let proxy = crate::steam::obj::wrap_for_test(real, v);
     assert_ne!(proxy, real, "ISteamFriends is a stand-in");
-    REAL.write()
-        .insert("SteamAPI_ISteamFriends_RequestUserInformation".into(), flat_for_015 as *const () as usize);
+    REAL.write().insert(
+        "SteamAPI_ISteamFriends_RequestUserInformation".into(),
+        flat_for_015 as *const () as usize,
+    );
 
     let id = 0x0110_0001_0BED_6549;
     let ok = real_call!(
@@ -107,9 +149,16 @@ fn calls_on_to_an_older_interface_use_its_own_slots() {
         id,
         false
     );
-    assert!(!WRONG.load(Ordering::SeqCst), "another method of the older version was called");
+    assert!(
+        !WRONG.load(Ordering::SeqCst),
+        "another method of the older version was called"
+    );
     assert!(ok);
-    assert_eq!(GOT.load(Ordering::SeqCst), id, "the older version's own RequestUserInformation got the SteamID");
+    assert_eq!(
+        GOT.load(Ordering::SeqCst),
+        id,
+        "the older version's own RequestUserInformation got the SteamID"
+    );
     std::mem::forget(vt);
 }
 
@@ -120,7 +169,11 @@ fn lan_steam_ids_are_valid_individuals_and_map_back() {
     assert_eq!(id, lan_steam_id(p));
     assert_eq!(id >> 56, 1, "public universe");
     assert_eq!((id >> 52) & 0xf, 1, "individual");
-    assert_eq!((id >> 32) & 0xfffff, 1, "instance: the desktop one, which games accept");
+    assert_eq!(
+        (id >> 32) & 0xfffff,
+        1,
+        "instance: the desktop one, which games accept"
+    );
     assert!(id as u32 >= 0x8000_0000, "account above every real one");
     assert_eq!(lan_peer(id), Some(p));
     assert_eq!(size_of::<JoinRequested>(), 264);

@@ -24,8 +24,8 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use super::fusion::{BitReader, BitWriter};
 
-pub mod v21;
 mod v2;
+pub mod v21;
 pub use v2::resolve_rates;
 
 // ------------------------------------------------------------------ bits
@@ -34,7 +34,11 @@ impl BitWriter {
     /// `WriteUInt64VarLength(v, block)`: a unary block count, then the blocks.
     pub fn varlen(&mut self, v: u64, block: usize) {
         let block = block.clamp(2, 16);
-        let high = if v == 0 { 0 } else { 63 - v.leading_zeros() as usize };
+        let high = if v == 0 {
+            0
+        } else {
+            63 - v.leading_zeros() as usize
+        };
         let k = (high + block) / block;
         self.bits(1 << (k - 1), k);
         self.bits(v, k * block);
@@ -235,7 +239,12 @@ struct Object {
 impl Object {
     fn new(words: Vec<i32>) -> Object {
         let n = words.len();
-        Object { words, changed: vec![0; n], authority_at: word::STATE_AUTHORITY, flags_at: word::FLAGS }
+        Object {
+            words,
+            changed: vec![0; n],
+            authority_at: word::STATE_AUTHORITY,
+            flags_at: word::FLAGS,
+        }
     }
     fn authority(&self) -> i32 {
         self.words.get(self.authority_at).copied().unwrap_or(0)
@@ -289,9 +298,25 @@ impl Message {
             // A user-flags bit; Fusion reads no value after it (`ReadInt32(-12)`).
             r.bool()?;
         }
-        let seq = if flags & msg::UNRELIABLE == 0 { r.varlen(16)? } else { 0 };
-        let data = if bits > 0 { r.aligned(bits.div_ceil(8) as usize)? } else { Vec::new() };
-        Some(Message { bits, tick, source, target, flags, seq, data })
+        let seq = if flags & msg::UNRELIABLE == 0 {
+            r.varlen(16)?
+        } else {
+            0
+        };
+        let data = if bits > 0 {
+            r.aligned(bits.div_ceil(8) as usize)?
+        } else {
+            Vec::new()
+        };
+        Some(Message {
+            bits,
+            tick,
+            source,
+            target,
+            flags,
+            seq,
+            data,
+        })
     }
     fn write(&self, w: &mut BitWriter) {
         w.varlen(u64::from(self.bits), 10);
@@ -322,13 +347,24 @@ impl Message {
         if target.is_some() {
             flags |= msg::TARGET_PLAYER;
         }
-        Message { bits: data.len() as u32 * 8, tick, source: 0, target: 0, flags, seq: 0, data }
+        Message {
+            bits: data.len() as u32 * 8,
+            tick,
+            source: 0,
+            target: 0,
+            flags,
+            seq: 0,
+            data,
+        }
     }
     fn internal_kind(&self) -> Option<i32> {
-        (self.flags & msg::INTERNAL != 0 && self.data.len() >= 4).then(|| i32::from_le_bytes(self.data[..4].try_into().unwrap()))
+        (self.flags & msg::INTERNAL != 0 && self.data.len() >= 4)
+            .then(|| i32::from_le_bytes(self.data[..4].try_into().unwrap()))
     }
     fn i32_at(&self, at: usize) -> Option<i32> {
-        self.data.get(at..at + 4).map(|b| i32::from_le_bytes(b.try_into().unwrap()))
+        self.data
+            .get(at..at + 4)
+            .map(|b| i32::from_le_bytes(b.try_into().unwrap()))
     }
 }
 
@@ -345,7 +381,11 @@ struct Ema {
 impl Ema {
     fn add(&mut self, x: f64) {
         if !self.started {
-            *self = Ema { val: x, dev: 0.0, started: true };
+            *self = Ema {
+                val: x,
+                dev: 0.0,
+                started: true,
+            };
             return;
         }
         const A: f64 = 0.1;
@@ -474,7 +514,9 @@ impl RoomCore {
     }
 
     fn advance_tick(&mut self, now: i64, tick_ms: f64, tick_step: i32) -> bool {
-        let Some(started) = self.started_ms else { return false };
+        let Some(started) = self.started_ms else {
+            return false;
+        };
         let steps = ((now - started) as f64 / tick_ms).floor() as i32;
         let due = 1 + steps * tick_step;
         if due <= self.tick {
@@ -495,12 +537,23 @@ impl RoomCore {
 
     fn alloc_local_id(&mut self, player: usize) -> (u64, u32) {
         self.counter += 1;
-        self.generation = self.generation.wrapping_mul(1_103_515_245).wrapping_add(12345) | 1;
+        self.generation = self
+            .generation
+            .wrapping_mul(1_103_515_245)
+            .wrapping_add(12345)
+            | 1;
         let local_id = (player as u64) << 16 | u64::from(self.generation) << 32;
         (local_id, self.counter)
     }
 
-    fn log_unknown(&mut self, log: &mut Vec<String>, label: &str, actor: i32, why: &str, data: &[u8]) {
+    fn log_unknown(
+        &mut self,
+        log: &mut Vec<String>,
+        label: &str,
+        actor: i32,
+        why: &str,
+        data: &[u8],
+    ) {
         self.unknown_packets = self.unknown_packets.saturating_add(1);
         let n = self.unknown_packets;
         if n <= 8 || n.is_power_of_two() {
@@ -517,21 +570,42 @@ impl RoomCore {
 
     /// Assigns a player slot for `actor`, preferring its Join-reserved slot.
     /// `one_based` is false for Fusion 1/2 (`0..players`) and true for Fusion 2.1 (`1..`).
-    fn assign_player(&self, actor: i32, used: &std::collections::HashSet<usize>, one_based: bool, label: &str, log: &mut Vec<String>) -> Option<usize> {
+    fn assign_player(
+        &self,
+        actor: i32,
+        used: &std::collections::HashSet<usize>,
+        one_based: bool,
+        label: &str,
+        log: &mut Vec<String>,
+    ) -> Option<usize> {
         if used.len() >= self.players {
-            log.push(format!("photon: {label} session is full ({}); refusing actor {actor}", self.players));
+            log.push(format!(
+                "photon: {label} session is full ({}); refusing actor {actor}",
+                self.players
+            ));
             return None;
         }
         let asked = self.reserved.get(&actor).copied();
-        let valid = asked.filter(|p| !used.contains(p) && if one_based { *p >= 1 } else { *p < self.players });
+        let valid = asked.filter(|p| {
+            !used.contains(p)
+                && if one_based {
+                    *p >= 1
+                } else {
+                    *p < self.players
+                }
+        });
         if let Some(p) = valid {
             return Some(p);
         }
         let player = if one_based {
-            (1..).find(|p| !used.contains(p) && !self.reserved.iter().any(|(a, r)| *a != actor && r == p))?
+            (1..).find(|p| {
+                !used.contains(p) && !self.reserved.iter().any(|(a, r)| *a != actor && r == p)
+            })?
         } else {
             (0..self.players)
-                .find(|p| !used.contains(p) && !self.reserved.iter().any(|(a, r)| *a != actor && r == p))
+                .find(|p| {
+                    !used.contains(p) && !self.reserved.iter().any(|(a, r)| *a != actor && r == p)
+                })
                 .or_else(|| (0..self.players).find(|p| !used.contains(p)))?
         };
         if let Some(r) = asked {
@@ -546,7 +620,12 @@ impl RoomCore {
 
     /// Resolves the master client's PlayerRef: the room's master if connected, else the
     /// currently named one if still connected, else the lowest connected PlayerRef.
-    fn resolve_master_raw(&self, named: i32, master_conn_raw: Option<i32>, all_raws: impl Iterator<Item = i32> + Clone) -> i32 {
+    fn resolve_master_raw(
+        &self,
+        named: i32,
+        master_conn_raw: Option<i32>,
+        all_raws: impl Iterator<Item = i32> + Clone,
+    ) -> i32 {
         if let Some(raw) = master_conn_raw {
             return raw;
         }
@@ -558,8 +637,14 @@ impl RoomCore {
 
     fn master_who(&self, raw: i32, actor: Option<i32>) -> String {
         match actor {
-            Some(a) if a == self.master => format!("player {} (actor {a}, the room's master)", raw - 1),
-            Some(a) => format!("player {} (actor {a}; the room's master, actor {}, isn't connected to Fusion)", raw - 1, self.master),
+            Some(a) if a == self.master => {
+                format!("player {} (actor {a}, the room's master)", raw - 1)
+            }
+            Some(a) => format!(
+                "player {} (actor {a}; the room's master, actor {}, isn't connected to Fusion)",
+                raw - 1,
+                self.master
+            ),
             None => "nobody (no player is connected)".into(),
         }
     }
@@ -615,14 +700,21 @@ impl Server {
 
     /// When the next server tick is due.
     pub fn next_tick(&self, now: i64) -> i64 {
-        self.core.next_tick(now, !self.conns.is_empty(), self.tick_step(), self.tick_ms())
+        self.core.next_tick(
+            now,
+            !self.conns.is_empty(),
+            self.tick_step(),
+            self.tick_ms(),
+        )
     }
 
     /// A relayed packet from `actor`.
     pub fn packet(&mut self, actor: i32, data: &[u8], now: i64, master: i32) -> Out {
         let mut out = Out::new();
         self.core.master = master;
-        let Some(&kind) = data.first() else { return out };
+        let Some(&kind) = data.first() else {
+            return out;
+        };
         if kind == packet::COMMAND {
             self.command(actor, data, now, &mut out);
             return out;
@@ -637,7 +729,9 @@ impl Server {
             return out;
         }
         match kind {
-            packet::NOTIFY_DATA | packet::NOTIFY_RELIABLE => self.notify(actor, data, now, master, &mut out),
+            packet::NOTIFY_DATA | packet::NOTIFY_RELIABLE => {
+                self.notify(actor, data, now, master, &mut out)
+            }
             packet::NOTIFY_ACKS => {
                 if let Some(h) = Notify::read(data) {
                     self.acks(actor, h, now);
@@ -649,7 +743,8 @@ impl Server {
     }
 
     fn log_unknown(&mut self, actor: i32, why: &str, data: &[u8]) {
-        self.core.log_unknown(&mut self.log, "Fusion Shared", actor, why, data);
+        self.core
+            .log_unknown(&mut self.log, "Fusion Shared", actor, why, data);
     }
 
     fn command(&mut self, actor: i32, data: &[u8], now: i64, out: &mut Out) {
@@ -660,9 +755,16 @@ impl Server {
                     out.push((actor, accepted(c.local_id, c.remote_id, c.counter)));
                     return;
                 }
-                let used: std::collections::HashSet<usize> = self.conns.values().map(|c| c.player).collect();
-                let Some(player) = self.core.assign_player(actor, &used, false, "Fusion Shared", &mut self.log) else {
-                    out.push((actor, vec![packet::COMMAND, packet::REFUSED, packet::SERVER_FULL]));
+                let used: std::collections::HashSet<usize> =
+                    self.conns.values().map(|c| c.player).collect();
+                let Some(player) =
+                    self.core
+                        .assign_player(actor, &used, false, "Fusion Shared", &mut self.log)
+                else {
+                    out.push((
+                        actor,
+                        vec![packet::COMMAND, packet::REFUSED, packet::SERVER_FULL],
+                    ));
                     return;
                 };
                 let (local_id, counter) = self.core.alloc_local_id(player);
@@ -702,7 +804,9 @@ impl Server {
                 // Fusion.Sockets' reasons: Unknown 1, Timeout 2, Requested 3,
                 // SequenceOutOfBounds 4, SendWindowFull 5, ByRemote 6.
                 let reason = data.get(2).copied().unwrap_or(0);
-                self.log.push(format!("photon: Fusion Shared actor {actor} disconnects (Fusion reason {reason})"));
+                self.log.push(format!(
+                    "photon: Fusion Shared actor {actor} disconnects (Fusion reason {reason})"
+                ));
                 if self.conns.contains_key(&actor) {
                     self.left(actor);
                 }
@@ -718,7 +822,9 @@ impl Server {
         }
         let player = self.conns[&actor].player;
         let raw = player as i32 + 1;
-        self.log.push(format!("photon: Fusion Shared player {player} is actor {actor}"));
+        self.log.push(format!(
+            "photon: Fusion Shared player {player} is actor {actor}"
+        ));
         if self.v2.is_some() {
             self.joined_v2(actor);
             return;
@@ -736,26 +842,53 @@ impl Server {
         });
         state.set(word::HEADER + players + player, actor + 1, tick);
         // The newcomer hears of everyone already here, then everyone of the newcomer.
-        let others: Vec<i32> = self.conns.iter().filter(|(a, _)| **a != actor).map(|(_, c)| c.raw_player()).collect();
+        let others: Vec<i32> = self
+            .conns
+            .iter()
+            .filter(|(a, _)| **a != actor)
+            .map(|(_, c)| c.raw_player())
+            .collect();
         let t = self.core.tick;
-        let Some(c) = self.conns.get_mut(&actor) else { return };
+        let Some(c) = self.conns.get_mut(&actor) else {
+            return;
+        };
         for o in others {
-            c.queue(Message::internal(msg::PLAYER_JOINED_LEFT, &[o, 1], t, Some(raw)));
+            c.queue(Message::internal(
+                msg::PLAYER_JOINED_LEFT,
+                &[o, 1],
+                t,
+                Some(raw),
+            ));
         }
         for c in self.conns.values_mut() {
-            c.queue(Message::internal(msg::PLAYER_JOINED_LEFT, &[raw, 1], t, None));
+            c.queue(Message::internal(
+                msg::PLAYER_JOINED_LEFT,
+                &[raw, 1],
+                t,
+                None,
+            ));
         }
     }
 
     /// `actor` left (its Disconnect, a timeout, or it left the room).
     pub fn left(&mut self, actor: i32) {
         self.core.reserved.remove(&actor);
-        let Some(c) = self.conns.remove(&actor) else { return };
+        let Some(c) = self.conns.remove(&actor) else {
+            return;
+        };
         let raw = c.raw_player();
-        self.log.push(format!("photon: Fusion Shared player {} (actor {actor}) left", c.player));
+        self.log.push(format!(
+            "photon: Fusion Shared player {} (actor {actor}) left",
+            c.player
+        ));
         let tick = self.core.tick + 1;
         // Both versions' DestroyWhenStateAuthorityLeaves flag is 2.
-        let owned: Vec<u32> = self.objects.iter().filter(|(_, o)| o.authority() == raw).map(|(id, _)| *id).collect();
+        let owned: Vec<u32> = self
+            .objects
+            .iter()
+            .filter(|(_, o)| o.authority() == raw)
+            .map(|(id, _)| *id)
+            .collect();
         let (mut gone, mut kept) = (0, 0);
         for id in owned {
             if self.objects[&id].flags() & flags::DESTROY_WHEN_STATE_AUTHORITY_LEAVES != 0 {
@@ -788,7 +921,12 @@ impl Server {
         }
         let t = self.core.tick;
         for c in self.conns.values_mut() {
-            c.queue(Message::internal(msg::PLAYER_JOINED_LEFT, &[raw, 0], t, None));
+            c.queue(Message::internal(
+                msg::PLAYER_JOINED_LEFT,
+                &[raw, 0],
+                t,
+                None,
+            ));
         }
         if self.conns.is_empty() {
             self.core.started_ms = None;
@@ -820,7 +958,9 @@ impl Server {
         if data.len() <= packet::HEADER {
             return;
         }
-        let Some(c) = self.conns.get_mut(&actor) else { return };
+        let Some(c) = self.conns.get_mut(&actor) else {
+            return;
+        };
         let d = distance(h.seq, c.recv_seq);
         if d <= 0 || d > 1024 {
             return;
@@ -830,7 +970,10 @@ impl Server {
             if index == 1 {
                 c.fragments = Some((h.seq, 1, data.to_vec()));
             } else if let Some((seq, last, buf)) = c.fragments.as_mut() {
-                if *seq == h.seq && *last + 1 == index && buf.len() + data.len() <= FRAGMENTS_MAX * packet::MTU {
+                if *seq == h.seq
+                    && *last + 1 == index
+                    && buf.len() + data.len() <= FRAGMENTS_MAX * packet::MTU
+                {
                     *last = index;
                     buf.extend_from_slice(&data[packet::HEADER..]);
                 } else {
@@ -861,7 +1004,9 @@ impl Server {
     }
 
     fn acks(&mut self, actor: i32, h: Notify, _now: i64) {
-        let Some(c) = self.conns.get_mut(&actor) else { return };
+        let Some(c) = self.conns.get_mut(&actor) else {
+            return;
+        };
         let mut delivered = Vec::new();
         let mut lost = Vec::new();
         while let Some(e) = c.window.front() {
@@ -922,7 +1067,9 @@ impl Server {
         let mut r = BitReader::new(body);
         let Some(has_state) = r.bool() else { return };
         if has_state && self.state(actor, &mut r, now).is_none() {
-            self.log.push(format!("photon: Fusion Shared packet from actor {actor} didn't parse"));
+            self.log.push(format!(
+                "photon: Fusion Shared packet from actor {actor} didn't parse"
+            ));
             return;
         }
         r.align();
@@ -969,8 +1116,16 @@ impl Server {
                 let count = r.varlen(8)? as usize;
                 let transform = r.varlen(8)? as i32;
                 let fl = r.varlen(8)? as i32;
-                let (root, key) = if r.bool()? { (r.varlen(8)? as i32, r.varlen(8)? as i32) } else { (0, 0) };
-                let guid = if r.bool()? { Some(r.aligned(16)?) } else { None };
+                let (root, key) = if r.bool()? {
+                    (r.varlen(8)? as i32, r.varlen(8)? as i32)
+                } else {
+                    (0, 0)
+                };
+                let guid = if r.bool()? {
+                    Some(r.aligned(16)?)
+                } else {
+                    None
+                };
                 create = Some((ty, count, transform, fl, root, key, guid));
             }
             let mut words = Vec::new();
@@ -985,7 +1140,9 @@ impl Server {
                 continue;
             }
             if !self.objects.contains_key(&id) {
-                let Some((ty, count, transform, fl, root, key, guid)) = create else { continue };
+                let Some((ty, count, transform, fl, root, key, guid)) = create else {
+                    continue;
+                };
                 // The client says how big its object is, and each word is kept twice (its
                 // value and when it changed): a short packet naming many objects of the
                 // biggest size took hundreds of megabytes.
@@ -1010,7 +1167,9 @@ impl Server {
                 o.set(word::STATE_AUTHORITY, raw, tick);
                 self.objects.insert(id, o);
             }
-            let Some(o) = self.objects.get_mut(&id) else { continue };
+            let Some(o) = self.objects.get_mut(&id) else {
+                continue;
+            };
             if o.authority() != raw {
                 continue;
             }
@@ -1022,14 +1181,21 @@ impl Server {
         }
         for id in destroys {
             // The room's own state object is the server's: no player destroys it.
-            if id != INTERNAL_STATE && self.objects.get(&id).is_some_and(|o| o.authority() == raw || o.authority() == 0) {
+            if id != INTERNAL_STATE
+                && self
+                    .objects
+                    .get(&id)
+                    .is_some_and(|o| o.authority() == raw || o.authority() == 0)
+            {
                 self.destroy(id, Some(actor));
             }
         }
         // Timing feedback.
         let started = self.core.started_ms.unwrap_or(now);
         let tick_ms = self.tick_ms();
-        let Some(c) = self.conns.get_mut(&actor) else { return None };
+        let Some(c) = self.conns.get_mut(&actor) else {
+            return None;
+        };
         for t in ticks {
             if t > c.input_tick {
                 c.input_tick = t;
@@ -1049,7 +1215,9 @@ impl Server {
     }
 
     fn incoming(&mut self, actor: i32, mut m: Message, master: i32, out: &mut Out) {
-        let Some(c) = self.conns.get_mut(&actor) else { return };
+        let Some(c) = self.conns.get_mut(&actor) else {
+            return;
+        };
         m.source = c.raw_player();
         if m.flags & msg::UNRELIABLE != 0 {
             self.route(actor, m, master, out);
@@ -1082,7 +1250,11 @@ impl Server {
         if m.flags & msg::TARGET_PLAYER != 0 {
             let target = m.target;
             let mut full = Vec::new();
-            if let Some((a, c)) = self.conns.iter_mut().find(|(_, c)| c.raw_player() == target) {
+            if let Some((a, c)) = self
+                .conns
+                .iter_mut()
+                .find(|(_, c)| c.raw_player() == target)
+            {
                 let mut f = m;
                 f.target = 0;
                 if !c.queue(f) {
@@ -1118,13 +1290,18 @@ impl Server {
         match kind {
             msg::SCENE_LOAD => {
                 if let Some(scene) = m.i32_at(4) {
-                    self.log.push(format!("photon: Fusion Shared scene {scene} (from actor {actor})"));
+                    self.log.push(format!(
+                        "photon: Fusion Shared scene {scene} (from actor {actor})"
+                    ));
                     self.globals[0] = scene;
                 }
             }
             msg::SCENE_OBJECT_DATA if actor == master || master == 0 => {
                 let body = &m.data[4.min(m.data.len())..];
-                let words: Vec<i32> = body.chunks_exact(4).map(|b| i32::from_le_bytes(b.try_into().unwrap())).collect();
+                let words: Vec<i32> = body
+                    .chunks_exact(4)
+                    .map(|b| i32::from_le_bytes(b.try_into().unwrap()))
+                    .collect();
                 if words.len() < word::HEADER || words[word::WORD_COUNT] as usize != words.len() {
                     return;
                 }
@@ -1135,7 +1312,10 @@ impl Server {
                 if !self.objects.contains_key(&id) && !self.room_for(words.len()) {
                     return;
                 }
-                let o = self.objects.entry(id).or_insert_with(|| Object::new(vec![0; words.len()]));
+                let o = self
+                    .objects
+                    .entry(id)
+                    .or_insert_with(|| Object::new(vec![0; words.len()]));
                 for (i, v) in words.into_iter().enumerate() {
                     if i < word::FIRST_DELTA {
                         // An object there already may be shorter than this one says.
@@ -1148,15 +1328,22 @@ impl Server {
                 }
             }
             msg::REQUEST_STATE_AUTHORITY => {
-                let (Some(id), Some(acquire)) = (m.i32_at(4), m.i32_at(8)) else { return };
+                let (Some(id), Some(acquire)) = (m.i32_at(4), m.i32_at(8)) else {
+                    return;
+                };
                 let id = id as u32;
                 if id == INTERNAL_STATE {
                     return;
                 }
-                let Some(o) = self.objects.get_mut(&id) else { return };
+                let Some(o) = self.objects.get_mut(&id) else {
+                    return;
+                };
                 let now = o.authority();
                 if acquire != 0 {
-                    if now == 0 || now == raw || o.flags() & flags::ALLOW_STATE_AUTHORITY_OVERRIDE != 0 {
+                    if now == 0
+                        || now == raw
+                        || o.flags() & flags::ALLOW_STATE_AUTHORITY_OVERRIDE != 0
+                    {
                         o.set(word::STATE_AUTHORITY, raw, tick);
                     }
                 } else if now == raw {
@@ -1177,10 +1364,23 @@ impl Server {
     /// Timers: the server tick (state to everyone) and timeouts.
     pub fn tick(&mut self, now: i64) -> Out {
         let mut out = Out::new();
-        let dead: Vec<i32> = self.conns.iter().filter(|(_, c)| now - c.last_recv_ms > TIMEOUT_MS).map(|(a, _)| *a).collect();
+        let dead: Vec<i32> = self
+            .conns
+            .iter()
+            .filter(|(_, c)| now - c.last_recv_ms > TIMEOUT_MS)
+            .map(|(a, _)| *a)
+            .collect();
         for a in dead {
-            self.log.push(format!("photon: Fusion Shared actor {a} timed out"));
-            out.push((a, vec![packet::COMMAND, packet::DISCONNECT, packet::DISCONNECT_REQUESTED]));
+            self.log
+                .push(format!("photon: Fusion Shared actor {a} timed out"));
+            out.push((
+                a,
+                vec![
+                    packet::COMMAND,
+                    packet::DISCONNECT,
+                    packet::DISCONNECT_REQUESTED,
+                ],
+            ));
             self.left(a);
         }
         let (tick_ms, tick_step) = (self.tick_ms(), self.tick_step());
@@ -1191,9 +1391,17 @@ impl Server {
             self.sync_master_v2();
         }
         if self.core.status_due(now) {
-            let mut who: Vec<String> = self.conns.iter().map(|(a, c)| format!("{} (actor {a})", c.player)).collect();
+            let mut who: Vec<String> = self
+                .conns
+                .iter()
+                .map(|(a, c)| format!("{} (actor {a})", c.player))
+                .collect();
             who.sort();
-            let scene = if self.v2.is_some() { self.scene_v2() } else { self.globals[0].to_string() };
+            let scene = if self.v2.is_some() {
+                self.scene_v2()
+            } else {
+                self.globals[0].to_string()
+            };
             self.log.push(format!(
                 "photon: Fusion Shared tick {}: players {}, {} objects, scene {scene}",
                 self.core.tick,
@@ -1217,10 +1425,18 @@ impl Server {
     /// acknowledged or lost.
     /// `carried` gets its sequence here.
     fn send_notify(&mut self, actor: i32, body: &[u8], mut carried: Envelope, out: &mut Out) {
-        let Some(c) = self.conns.get_mut(&actor) else { return };
+        let Some(c) = self.conns.get_mut(&actor) else {
+            return;
+        };
         carried.messages.retain(|m| m.flags & msg::UNRELIABLE == 0);
         c.send_seq = c.send_seq.wrapping_add(1);
-        let h = Notify { kind: packet::NOTIFY_DATA, fragment: 0, seq: c.send_seq, ack: c.recv_seq, mask: c.recv_mask };
+        let h = Notify {
+            kind: packet::NOTIFY_DATA,
+            fragment: 0,
+            seq: c.send_seq,
+            ack: c.recv_seq,
+            mask: c.recv_mask,
+        };
         carried.seq = c.send_seq;
         c.window.push_back(carried);
         while c.window.len() > 1024 {
@@ -1230,7 +1446,10 @@ impl Server {
         bytes.extend_from_slice(body);
         let parts = fragments(&bytes);
         if parts.is_empty() {
-            self.log.push(format!("photon: Fusion Shared packet for actor {actor} too big to send ({} bytes)", bytes.len()));
+            self.log.push(format!(
+                "photon: Fusion Shared packet for actor {actor} too big to send ({} bytes)",
+                bytes.len()
+            ));
         }
         for p in parts {
             out.push((actor, p));
@@ -1240,7 +1459,9 @@ impl Server {
     fn send_state(&mut self, actor: i32, out: &mut Out) {
         let tick = self.core.tick;
         let globals = self.globals;
-        let Some(c) = self.conns.get_mut(&actor) else { return };
+        let Some(c) = self.conns.get_mut(&actor) else {
+            return;
+        };
         let mut w = BitWriter::default();
         w.bool(true);
         w.f64(c.input_offset.val);
@@ -1268,7 +1489,10 @@ impl Server {
             if w.bit_len() >= OBJECT_BITS {
                 break;
             }
-            let s = c.objects.entry(*id).or_insert(Sent { tick: 0, create_unconfirmed: true });
+            let s = c.objects.entry(*id).or_insert(Sent {
+                tick: 0,
+                create_unconfirmed: true,
+            });
             if s.tick == tick {
                 continue;
             }
@@ -1339,7 +1563,19 @@ impl Server {
         w.data[count_at / 8] = n as u8;
         w.data[count_at / 8 + 1] = (n >> 8) as u8;
         w.pad();
-        self.send_notify(actor, &w.data, Envelope { seq: 0, objects: sent, destroys, messages, globals: Some(globals), reliable: None }, out);
+        self.send_notify(
+            actor,
+            &w.data,
+            Envelope {
+                seq: 0,
+                objects: sent,
+                destroys,
+                messages,
+                globals: Some(globals),
+                reliable: None,
+            },
+            out,
+        );
     }
 }
 
@@ -1474,7 +1710,13 @@ mod test_client {
 
         pub(super) fn wrap_notify(&mut self, kind: u8, body: &[u8]) -> Vec<Vec<u8>> {
             self.seq = self.seq.wrapping_add(1);
-            let h = Notify { kind, fragment: 0, seq: self.seq, ack: self.recv, mask: self.mask };
+            let h = Notify {
+                kind,
+                fragment: 0,
+                seq: self.seq,
+                ack: self.recv,
+                mask: self.mask,
+            };
             let mut b = Vec::with_capacity(packet::HEADER + body.len());
             b.extend_from_slice(&h.bytes());
             b.extend_from_slice(body);
@@ -1483,15 +1725,25 @@ mod test_client {
 
         /// Reassembles incoming `NOTIFY_DATA` (and optionally `NOTIFY_RELIABLE`) packets
         /// for this actor, updates ack state, and returns `(kind, body)` pairs in order.
-        pub(super) fn drain_notify(&mut self, out: &Out, allow_reliable: bool) -> Vec<(u8, Vec<u8>)> {
+        pub(super) fn drain_notify(
+            &mut self,
+            out: &Out,
+            allow_reliable: bool,
+        ) -> Vec<(u8, Vec<u8>)> {
             let mut ready = Vec::new();
             for (to, p) in out {
-                if *to != self.actor || (p[0] != packet::NOTIFY_DATA && !(allow_reliable && p[0] == packet::NOTIFY_RELIABLE)) {
+                if *to != self.actor
+                    || (p[0] != packet::NOTIFY_DATA
+                        && !(allow_reliable && p[0] == packet::NOTIFY_RELIABLE))
+                {
                     continue;
                 }
                 let h = Notify::read(p).unwrap();
                 if h.kind == packet::NOTIFY_RELIABLE {
-                    assert_eq!(h.fragment, 0, "Fusion 2 only dispatches unfragmented NOTIFY_RELIABLE packets");
+                    assert_eq!(
+                        h.fragment, 0,
+                        "Fusion 2 only dispatches unfragmented NOTIFY_RELIABLE packets"
+                    );
                 }
                 let whole = if h.fragment != 0 {
                     if h.fragment & 0x7f == 1 {
@@ -1516,7 +1768,13 @@ mod test_client {
         }
 
         pub(super) fn ack(&mut self, s: &mut Server, now: i64) {
-            let h = Notify { kind: packet::NOTIFY_ACKS, fragment: 0, seq: 0, ack: self.recv, mask: self.mask };
+            let h = Notify {
+                kind: packet::NOTIFY_ACKS,
+                fragment: 0,
+                seq: 0,
+                ack: self.recv,
+                mask: self.mask,
+            };
             s.packet(self.actor, &h.bytes(), now, 1);
         }
     }
@@ -1560,26 +1818,46 @@ mod tests {
 
     impl Deref for Client {
         type Target = ClientBase;
-        fn deref(&self) -> &ClientBase { &self.base }
+        fn deref(&self) -> &ClientBase {
+            &self.base
+        }
     }
     impl DerefMut for Client {
-        fn deref_mut(&mut self) -> &mut ClientBase { &mut self.base }
+        fn deref_mut(&mut self) -> &mut ClientBase {
+            &mut self.base
+        }
     }
 
     impl Client {
         fn new(actor: i32) -> Client {
-            Client { base: ClientBase::new(actor), globals: [0; 32], joined: Vec::new() }
+            Client {
+                base: ClientBase::new(actor),
+                globals: [0; 32],
+                joined: Vec::new(),
+            }
         }
 
         /// Sends a notify packet: owned objects (all words, created when `create`),
         /// destroys and messages.
-        fn send(&mut self, s: &mut Server, now: i64, objects: &[(u32, Vec<i32>, bool)], destroys: &[u32], msgs: Vec<Message>) -> Out {
+        fn send(
+            &mut self,
+            s: &mut Server,
+            now: i64,
+            objects: &[(u32, Vec<i32>, bool)],
+            destroys: &[u32],
+            msgs: Vec<Message>,
+        ) -> Out {
             let pkts = self.packets(objects, destroys, msgs);
             self.base.send_packets(s, now, pkts)
         }
 
         /// The packets (fragments) `send` sends.
-        fn packets(&mut self, objects: &[(u32, Vec<i32>, bool)], destroys: &[u32], msgs: Vec<Message>) -> Vec<Vec<u8>> {
+        fn packets(
+            &mut self,
+            objects: &[(u32, Vec<i32>, bool)],
+            destroys: &[u32],
+            msgs: Vec<Message>,
+        ) -> Vec<Vec<u8>> {
             let mut w = BitWriter::default();
             w.bool(true);
             w.u32(1);
@@ -1668,7 +1946,10 @@ mod tests {
                         }
                         self.objects.entry(id).or_insert_with(|| vec![0; n]);
                     }
-                    let o = self.objects.get_mut(&id).expect("object update before its create header");
+                    let o = self
+                        .objects
+                        .get_mut(&id)
+                        .expect("object update before its create header");
                     let mut at = word::FIRST_DELTA;
                     while r.bool().unwrap() {
                         at += r.varlen(4).unwrap() as usize;
@@ -1683,7 +1964,8 @@ mod tests {
                     continue;
                 }
                 if m.internal_kind() == Some(msg::PLAYER_JOINED_LEFT) {
-                    self.joined.push((m.i32_at(4).unwrap(), m.i32_at(8).unwrap()));
+                    self.joined
+                        .push((m.i32_at(4).unwrap(), m.i32_at(8).unwrap()));
                 } else {
                     self.rpcs.push(m.data.clone());
                 }
@@ -1733,10 +2015,17 @@ mod tests {
         let mut a = Client::new(1);
         a.connect(&mut s, 0);
         let base = a.counter << 19;
-        let sized = |n: usize| -> Vec<(u32, Vec<i32>, bool)> { (1..=40).map(|i| (base | (n as u32 % 4096 + i), vec![0; n], true)).collect() };
+        let sized = |n: usize| -> Vec<(u32, Vec<i32>, bool)> {
+            (1..=40)
+                .map(|i| (base | (n as u32 % 4096 + i), vec![0; n], true))
+                .collect()
+        };
         let huge = sized(1 << 20);
         // The server's own state object is there from the start.
-        let (had, words) = (s.objects.len(), s.objects.values().map(|o| o.words.len()).sum::<usize>());
+        let (had, words) = (
+            s.objects.len(),
+            s.objects.values().map(|o| o.words.len()).sum::<usize>(),
+        );
         a.send(&mut s, 10, &huge, &[], vec![]);
         assert_eq!(s.objects.len(), had, "past an object's limit");
         let big = sized(OBJECT_WORDS);
@@ -1752,13 +2041,20 @@ mod tests {
     /// (see photon/tests.rs): the server neither panics nor holds more than its limits.
     #[test]
     fn fuzz_relayed_packets() {
-        use crate::photon::tests::{rounds, Rng};
+        use crate::photon::tests::{Rng, rounds};
         let mut s = Server::new(60, 4);
         let (mut a, mut b) = (Client::new(1), Client::new(2));
         a.connect(&mut s, 0);
         b.connect(&mut s, 0);
         let base = a.counter << 19;
-        let mut seeds = a.packets(&[(base | 1, vec![5; 64], true), (base | 2, vec![-3; 600], true)], &[], vec![]);
+        let mut seeds = a.packets(
+            &[
+                (base | 1, vec![5; 64], true),
+                (base | 2, vec![-3; 600], true),
+            ],
+            &[],
+            vec![],
+        );
         seeds.extend(b.packets(&[], &[base | 1], vec![]));
         seeds.extend(a.packets(&[(base | 1, vec![7; 64], false)], &[], vec![]));
         let mut connect = vec![0u8; 152];
@@ -1785,14 +2081,28 @@ mod tests {
         let mut a = Client::new(1);
         let v2_pkt = [250u8, 1, 2, 3, 4, 5, 6, 7];
         s.packet(1, &v2_pkt, 0, 1);
-        assert!(s.log.iter().any(|l| l.contains("gap:") && l.contains("before Connect") && l.contains("0xfa/250")), "{:?}", s.log);
+        assert!(
+            s.log.iter().any(|l| l.contains("gap:")
+                && l.contains("before Connect")
+                && l.contains("0xfa/250")),
+            "{:?}",
+            s.log
+        );
         a.connect(&mut s, 10);
         s.log.clear();
         for i in 0..20 {
             s.packet(1, &v2_pkt, 20 + i, 1);
         }
-        let logged = s.log.iter().filter(|l| l.contains("unknown packet type") && l.contains("0xfa/250")).count();
-        assert!(logged > 0 && logged < 20, "expected rate-limited gap logs, got {logged}: {:?}", s.log);
+        let logged = s
+            .log
+            .iter()
+            .filter(|l| l.contains("unknown packet type") && l.contains("0xfa/250"))
+            .count();
+        assert!(
+            logged > 0 && logged < 20,
+            "expected rate-limited gap logs, got {logged}: {:?}",
+            s.log
+        );
     }
 
     #[test]
@@ -1805,7 +2115,13 @@ mod tests {
         assert_ne!(a.counter, b.counter);
 
         let id = a.counter << 19 | 1;
-        let o = object(id, a.player, 40, 77, flags::DESTROY_WHEN_STATE_AUTHORITY_LEAVES);
+        let o = object(
+            id,
+            a.player,
+            40,
+            77,
+            flags::DESTROY_WHEN_STATE_AUTHORITY_LEAVES,
+        );
         a.send(&mut s, 10, &[(id, o.clone(), true)], &[], vec![]);
         let out = s.tick(20);
         a.recv(&out);
@@ -1851,7 +2167,13 @@ mod tests {
         b.connect(&mut s, 0);
         c.connect(&mut s, 0);
         let id = a.counter << 19 | 1;
-        a.send(&mut s, 1, &[(id, object(id, a.player, 30, 5, 0), true)], &[], vec![rpc(b"all", None), rpc(b"to c", Some(c.player))]);
+        a.send(
+            &mut s,
+            1,
+            &[(id, object(id, a.player, 30, 5, 0), true)],
+            &[],
+            vec![rpc(b"all", None), rpc(b"to c", Some(c.player))],
+        );
         // The first state packet to b is lost: b never acknowledges it.
         let lost = s.tick(40);
         c.recv(&lost);
@@ -1859,7 +2181,9 @@ mod tests {
         assert!(!b.objects.contains_key(&id));
         // b's next packet acknowledges a later sequence only, so the lost one is resent.
         let later = s.tick(80);
-        let Some((_, p)) = later.iter().find(|(to, _)| *to == b.actor) else { panic!() };
+        let Some((_, p)) = later.iter().find(|(to, _)| *to == b.actor) else {
+            panic!()
+        };
         let h = Notify::read(p).unwrap();
         b.recv = h.seq;
         b.mask = 1;
@@ -1891,7 +2215,9 @@ mod tests {
 
         // b receives and acknowledges only the third tick, marking both earlier packets lost.
         let third = s.tick(160);
-        let Some((_, p)) = third.iter().find(|(to, _)| *to == b.actor) else { panic!() };
+        let Some((_, p)) = third.iter().find(|(to, _)| *to == b.actor) else {
+            panic!()
+        };
         let h = Notify::read(p).unwrap();
         b.recv = h.seq;
         b.mask = 1;
@@ -1919,7 +2245,17 @@ mod tests {
         a.connect(&mut s, 0);
         b.connect(&mut s, 0);
         let id = a.counter << 19 | 1;
-        a.send(&mut s, 1, &[(id, object(id, a.player, 30, 1, flags::ALLOW_STATE_AUTHORITY_OVERRIDE), true)], &[], vec![]);
+        a.send(
+            &mut s,
+            1,
+            &[(
+                id,
+                object(id, a.player, 30, 1, flags::ALLOW_STATE_AUTHORITY_OVERRIDE),
+                true,
+            )],
+            &[],
+            vec![],
+        );
         s.tick(20);
         let mut req = Message::internal(msg::REQUEST_STATE_AUTHORITY, &[id as i32, 1], 3, None);
         req.flags |= msg::TARGET_SERVER;
@@ -1928,8 +2264,20 @@ mod tests {
         a.recv(&out);
         assert_eq!(a.objects[&id][word::STATE_AUTHORITY], b.player);
         // Now b's updates count and a's don't.
-        b.send(&mut s, 45, &[(id, object(id, b.player, 30, 9, 0x10), false)], &[], vec![]);
-        a.send(&mut s, 46, &[(id, object(id, a.player, 30, 2, 0x10), false)], &[], vec![]);
+        b.send(
+            &mut s,
+            45,
+            &[(id, object(id, b.player, 30, 9, 0x10), false)],
+            &[],
+            vec![],
+        );
+        a.send(
+            &mut s,
+            46,
+            &[(id, object(id, a.player, 30, 2, 0x10), false)],
+            &[],
+            vec![],
+        );
         let out = s.tick(60);
         a.recv(&out);
         assert_eq!(a.objects[&id][word::HEADER], 9);
@@ -1963,7 +2311,10 @@ mod tests {
             b.recv(&out);
         }
         for (id, w, _) in &objects {
-            assert_eq!(b.objects.get(id).map(|o| o[word::HEADER]), Some(w[word::HEADER]));
+            assert_eq!(
+                b.objects.get(id).map(|o| o[word::HEADER]),
+                Some(w[word::HEADER])
+            );
         }
     }
 }

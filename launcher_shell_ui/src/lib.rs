@@ -13,28 +13,30 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Color32, Key, Modifiers, Pos2, Rect, pos2, vec2};
 use peerparty_protocol::session::PaneSlot;
 
-#[cfg(test)]
-use peerparty_launcher_input::input_hub::{KbmDeviceInfo, KbmKind};
-use peerparty_launcher_layout::{LayoutStudio, PLAYER_COLORS, StudioInfo, StudioPad, StudioSync};
-#[cfg(test)]
-use peerparty_launcher_input::pad::{DeviceInfo, Style};
-use peerparty_launcher_perf::{IssueKind, PerfIssue, PerfSnapshot};
+pub use embedded::{
+    EmbeddedApp, EmbeddedLibraryOutcome, NoopEmbeddedApp, SnackTone, SwitchGameRequest,
+};
 use peerparty_launcher_gfx::render;
 #[cfg(test)]
-use peerparty_launcher_rt::launch_types::InstanceInputs;
-use peerparty_launcher_rt::t;
+use peerparty_launcher_input::input_hub::{KbmDeviceInfo, KbmKind};
+#[cfg(test)]
+use peerparty_launcher_input::pad::{DeviceInfo, Style};
 use peerparty_launcher_input::stage::StageDevice;
+use peerparty_launcher_layout::{LayoutStudio, PLAYER_COLORS, StudioInfo, StudioPad, StudioSync};
+use peerparty_launcher_perf::{IssueKind, PerfIssue, PerfSnapshot};
+#[cfg(test)]
+use peerparty_launcher_rt::launch_types::InstanceInputs;
+use peerparty_launcher_rt::store::Prefs;
+use peerparty_launcher_rt::t;
 #[cfg(test)]
 use peerparty_launcher_ui_kit::shell_chrome::TOP_BAR_H;
-use peerparty_launcher_rt::store::Prefs;
 use peerparty_launcher_ui_kit::theme::{self, ACCENT_HI};
 use peerparty_launcher_ui_kit::widgets;
-pub use embedded::{EmbeddedApp, EmbeddedLibraryOutcome, NoopEmbeddedApp, SnackTone, SwitchGameRequest};
 
-#[cfg(windows)]
-use peerparty_launcher_input::input;
 #[cfg(unix)]
 use peerparty_launcher_display::unix::input;
+#[cfg(windows)]
+use peerparty_launcher_input::input;
 
 const ZOOM_OUT_MS: f32 = 190.0;
 const ZOOM_IN_MS: f32 = 155.0;
@@ -111,7 +113,6 @@ struct SnapBack {
     started_at: Instant,
 }
 
-
 mod chrome;
 mod embedded;
 mod geometry;
@@ -124,14 +125,16 @@ mod perf_stage;
 mod platform;
 mod players;
 mod players_rows;
-mod tick;
-mod types;
 #[cfg(test)]
 mod tests;
+mod tick;
+mod types;
 
-pub use geometry::{compute_stage_rect, compute_stage_rect_for_aspect};
 pub use geometry::map_slot_to_stage;
-pub use types::{PaneVisualState, ShellAction, ShellInviteRow, ShellPlayerRow, ShellSessionView, ShellTab};
+pub use geometry::{compute_stage_rect, compute_stage_rect_for_aspect};
+pub use types::{
+    PaneVisualState, ShellAction, ShellInviteRow, ShellPlayerRow, ShellSessionView, ShellTab,
+};
 
 use inputs::{owner_of_device, step_target_pane};
 
@@ -153,9 +156,7 @@ pub(crate) enum ShellPhase {
         ready_since: Option<Instant>,
     },
     /// Zooming back into fullscreen from the captured `from` stage rect.
-    Closing {
-        from: Option<Rect>,
-    },
+    Closing { from: Option<Rect> },
 }
 
 impl ShellPhase {
@@ -168,7 +169,10 @@ impl ShellPhase {
     }
 
     pub(crate) fn is_gliding(self) -> bool {
-        matches!(self, Self::Open { gliding: true, .. } | Self::AutoZoom { gliding: true, .. })
+        matches!(
+            self,
+            Self::Open { gliding: true, .. } | Self::AutoZoom { gliding: true, .. }
+        )
     }
 
     pub(crate) fn launch_started(self) -> Option<Instant> {
@@ -194,8 +198,16 @@ impl ShellPhase {
     }
 
     pub(crate) fn cancel_auto_zoom(&mut self) {
-        if let Self::AutoZoom { gliding, launch_started, .. } = *self {
-            *self = Self::Open { gliding, launch_started: Some(launch_started) };
+        if let Self::AutoZoom {
+            gliding,
+            launch_started,
+            ..
+        } = *self
+        {
+            *self = Self::Open {
+                gliding,
+                launch_started: Some(launch_started),
+            };
         }
     }
 }
@@ -217,7 +229,10 @@ struct PointerState {
 }
 
 /// Keyboard modifier tracking, controller navigation repeat, and focus haptics.
-#[expect(clippy::struct_excessive_bools, reason = "orthogonal modifier/edge latches for shell input")]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "orthogonal modifier/edge latches for shell input"
+)]
 struct InputState {
     shift_down: bool,
     ctrl_down: bool,
@@ -462,7 +477,11 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
         self.cache.dirty = true;
     }
 
-    pub(crate) fn emit_haptic(&self, haptic: peerparty_launcher_input::pad::Haptic, actions: &mut Vec<ShellAction>) {
+    pub(crate) fn emit_haptic(
+        &self,
+        haptic: peerparty_launcher_input::pad::Haptic,
+        actions: &mut Vec<ShellAction>,
+    ) {
         if self.haptics {
             actions.push(ShellAction::Haptic(haptic));
         }
@@ -488,7 +507,11 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
 
     /// True while the embedded Library's Input Stage modal is open and allows right-stick scrolling.
     pub(crate) fn input_stage_allows_scroll(&self) -> bool {
-        self.tab == ShellTab::Library && self.app.as_ref().is_some_and(|a| a.input_stage_allows_scroll())
+        self.tab == ShellTab::Library
+            && self
+                .app
+                .as_ref()
+                .is_some_and(|a| a.input_stage_allows_scroll())
     }
 
     /// Configures whether the OS hardware cursor is driving the shell pointer on Windows,
@@ -550,13 +573,22 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
             || (opening && self.cache.egui_fast_anim)
             || (self.animations
                 && opening
-                && self.phase.launch_started().is_some_and(|t| t.elapsed() < Duration::from_millis(180)))
+                && self
+                    .phase
+                    .launch_started()
+                    .is_some_and(|t| t.elapsed() < Duration::from_millis(180)))
             || (self.animations
                 && opening
-                && self.tab_anim_at.is_some_and(|t| t.elapsed() < Duration::from_secs_f32(TAB_TRANSITION_SECS + 0.015)))
+                && self.tab_anim_at.is_some_and(|t| {
+                    t.elapsed() < Duration::from_secs_f32(TAB_TRANSITION_SECS + 0.015)
+                }))
             || (opening
                 && self.tab == ShellTab::Inputs
-                && (self.inputs_tab.input_drag.as_ref().is_some_and(InputDrag::is_active)
+                && (self
+                    .inputs_tab
+                    .input_drag
+                    .as_ref()
+                    .is_some_and(InputDrag::is_active)
                     || (self.animations
                         && (self.inputs_tab.pad_target_pane.is_some()
                             || self.inputs_tab.selected_device.is_some()
@@ -567,7 +599,9 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
                 && opening
                 && self.toast.as_ref().is_some_and(|t| {
                     let age = t.at.elapsed().as_secs_f32();
-                    age < TOAST_IN_SECS + 0.015 || (age >= TOAST_SHOW_SECS - TOAST_OUT_SECS - 0.015 && age < TOAST_SHOW_SECS + 0.015)
+                    age < TOAST_IN_SECS + 0.015
+                        || (age >= TOAST_SHOW_SECS - TOAST_OUT_SECS - 0.015
+                            && age < TOAST_SHOW_SECS + 0.015)
                 }))
     }
 
@@ -589,8 +623,18 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
             fold(self.studio.notice_due());
         }
         if self.phase.is_opening() && self.tab == ShellTab::Players {
-            fold(self.players_tab.block_armed.as_ref().map(|(_, at)| *at + Duration::from_secs(5)));
-            fold(self.players_tab.blocked_undo.as_ref().map(|(_, _, _, at)| *at + Duration::from_secs(30)));
+            fold(
+                self.players_tab
+                    .block_armed
+                    .as_ref()
+                    .map(|(_, at)| *at + Duration::from_secs(5)),
+            );
+            fold(
+                self.players_tab
+                    .blocked_undo
+                    .as_ref()
+                    .map(|(_, _, _, at)| *at + Duration::from_secs(30)),
+            );
         }
         due
     }
@@ -604,8 +648,18 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
         self.show_toast_with_icon(text, color, peerparty_launcher_ui_kit::icons::Icon::Check);
     }
 
-    pub fn show_toast_with_icon(&mut self, text: impl Into<String>, color: Color32, icon: peerparty_launcher_ui_kit::icons::Icon) {
-        self.toast = Some(ShellToast { text: text.into(), color, icon, at: Instant::now() });
+    pub fn show_toast_with_icon(
+        &mut self,
+        text: impl Into<String>,
+        color: Color32,
+        icon: peerparty_launcher_ui_kit::icons::Icon,
+    ) {
+        self.toast = Some(ShellToast {
+            text: text.into(),
+            color,
+            icon,
+            at: Instant::now(),
+        });
         self.cache.dirty = true;
     }
 
@@ -616,11 +670,20 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
         let in_gamescope = peerparty_launcher_rt::linux_display::in_gamescope();
         #[cfg(not(unix))]
         let in_gamescope = false;
-        if !peerparty_launcher_rt::steamos::should_open_steam_keyboard(self.input.last_nav_was_pad, in_gamescope, self.on_steamos, true) {
+        if !peerparty_launcher_rt::steamos::should_open_steam_keyboard(
+            self.input.last_nav_was_pad,
+            in_gamescope,
+            self.on_steamos,
+            true,
+        ) {
             return false;
         }
         let now = Instant::now();
-        if self.input.osk_last_at.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_millis(600)) {
+        if self
+            .input
+            .osk_last_at
+            .is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_millis(600))
+        {
             self.input.osk_last_at = Some(now);
             peerparty_launcher_rt::steamos::open_steam_keyboard(in_gamescope);
         }
@@ -643,18 +706,37 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
             return;
         }
         let c = center
-            .or_else(|| self.inputs_tab.pane_rects.iter().find(|(i, _)| *i == pane).map(|(_, r)| r.center()))
+            .or_else(|| {
+                self.inputs_tab
+                    .pane_rects
+                    .iter()
+                    .find(|(i, _)| *i == pane)
+                    .map(|(_, r)| r.center())
+            })
             .unwrap_or(self.pointer.cursor);
         let color = PLAYER_COLORS[pane % PLAYER_COLORS.len()];
-        self.inputs_tab.drop_ripples.push(DropRipple { pane, center: c, color, started_at: Instant::now() });
+        self.inputs_tab.drop_ripples.push(DropRipple {
+            pane,
+            center: c,
+            color,
+            started_at: Instant::now(),
+        });
         self.cache.dirty = true;
     }
 
-    fn commit_target_pane_assign(&mut self, target: usize, view: &ShellSessionView, actions: &mut Vec<ShellAction>) {
+    fn commit_target_pane_assign(
+        &mut self,
+        target: usize,
+        view: &ShellSessionView,
+        actions: &mut Vec<ShellAction>,
+    ) {
         if let Some(dev) = self.inputs_tab.selected_device.take() {
             let (_, label) = dev.name_entry();
             let prev_owner = owner_of_device(&view.profiles, &dev).map(|(p, _)| p);
-            actions.push(ShellAction::AssignInputDevice { target, device: dev });
+            actions.push(ShellAction::AssignInputDevice {
+                target,
+                device: dev,
+            });
             self.spawn_drop_ripple(target, None);
             let msg = if prev_owner.is_some_and(|p| p != target) {
                 t!("shell.inputs_toast_moved", dev = label, n = target + 1)
@@ -687,9 +769,21 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
                 app.dismiss_embedded_modal();
             }
         } else if popup_open {
-            events.push(egui::Event::Key { key: Key::Escape, physical_key: Some(Key::Escape), pressed: true, repeat: false, modifiers: Modifiers::NONE });
+            events.push(egui::Event::Key {
+                key: Key::Escape,
+                physical_key: Some(Key::Escape),
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            });
             if push_release {
-                events.push(egui::Event::Key { key: Key::Escape, physical_key: Some(Key::Escape), pressed: false, repeat: false, modifiers: Modifiers::NONE });
+                events.push(egui::Event::Key {
+                    key: Key::Escape,
+                    physical_key: Some(Key::Escape),
+                    pressed: false,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                });
             }
         } else if wants_kb {
             if let Some(id) = self.ctx.memory(|m| m.focused()) {
@@ -697,7 +791,9 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
             }
         } else if self.inputs_tab.input_drag.take().is_some() {
             self.cache.dirty = true;
-        } else if self.inputs_tab.pad_target_pane.is_some() || self.inputs_tab.selected_device.is_some() {
+        } else if self.inputs_tab.pad_target_pane.is_some()
+            || self.inputs_tab.selected_device.is_some()
+        {
             self.inputs_tab.pad_target_pane = None;
             self.inputs_tab.selected_device = None;
             self.arm_panel_focus();
@@ -708,7 +804,9 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
             self.close_perf_notices();
             self.arm_panel_focus();
             self.cache.dirty = true;
-        } else if self.players_tab.block_armed.take().is_some() || self.players_tab.expanded_peer.take().is_some() {
+        } else if self.players_tab.block_armed.take().is_some()
+            || self.players_tab.expanded_peer.take().is_some()
+        {
             self.cache.dirty = true;
         } else {
             *close_reason = Some("Esc");
@@ -719,13 +817,31 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
         self.perf_tab.notices = None;
     }
 
-    fn handle_inputs_targeting_key(&mut self, vk: u32, view: &ShellSessionView, actions: &mut Vec<ShellAction>) -> bool {
-        if self.tab != ShellTab::Inputs || self.inputs_tab.pad_target_pane.is_none() || self.inputs_tab.selected_device.is_none() {
+    fn handle_inputs_targeting_key(
+        &mut self,
+        vk: u32,
+        view: &ShellSessionView,
+        actions: &mut Vec<ShellAction>,
+    ) -> bool {
+        if self.tab != ShellTab::Inputs
+            || self.inputs_tab.pad_target_pane.is_none()
+            || self.inputs_tab.selected_device.is_none()
+        {
             return false;
         }
         let total_players = view.total_players.max(view.player_count).max(1);
-        let mut cur_pane = self.inputs_tab.pad_target_pane.unwrap_or(0).min(total_players - 1);
-        if !self.inputs_tab.pane_rects.is_empty() && !self.inputs_tab.pane_rects.iter().any(|(i, _)| *i == cur_pane) {
+        let mut cur_pane = self
+            .inputs_tab
+            .pad_target_pane
+            .unwrap_or(0)
+            .min(total_players - 1);
+        if !self.inputs_tab.pane_rects.is_empty()
+            && !self
+                .inputs_tab
+                .pane_rects
+                .iter()
+                .any(|(i, _)| *i == cur_pane)
+        {
             cur_pane = self.inputs_tab.pane_rects[0].0;
             self.inputs_tab.pad_target_pane = Some(cur_pane);
         }
@@ -754,13 +870,23 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
         false
     }
 
-    fn commit_target_pane_unassign(&mut self, view: &ShellSessionView, actions: &mut Vec<ShellAction>) {
+    fn commit_target_pane_unassign(
+        &mut self,
+        view: &ShellSessionView,
+        actions: &mut Vec<ShellAction>,
+    ) {
         if let Some(dev) = self.inputs_tab.selected_device.clone()
             && let Some((owner, _)) = owner_of_device(&view.profiles, &dev)
         {
             let (_, label) = dev.name_entry();
-            actions.push(ShellAction::UnassignInputDevice { target: owner, device: dev });
-            self.show_toast(t!("shell.inputs_toast_unassigned", dev = label, n = owner + 1), ACCENT_HI);
+            actions.push(ShellAction::UnassignInputDevice {
+                target: owner,
+                device: dev,
+            });
+            self.show_toast(
+                t!("shell.inputs_toast_unassigned", dev = label, n = owner + 1),
+                ACCENT_HI,
+            );
             self.inputs_tab.selected_device = None;
             self.inputs_tab.pad_target_pane = None;
             self.arm_panel_focus();
@@ -826,7 +952,18 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
         initial_pad: u32,
         show_pointer: bool,
     ) {
-        self.open(ShellTab::Players, slots, sync, animations, screen_px, dpi_scale, overlay_scale, cursor_rel_px, initial_pad, show_pointer);
+        self.open(
+            ShellTab::Players,
+            slots,
+            sync,
+            animations,
+            screen_px,
+            dpi_scale,
+            overlay_scale,
+            cursor_rel_px,
+            initial_pad,
+            show_pointer,
+        );
         self.stage_t = 1.0;
         let w = screen_px.0.max(1);
         let h = screen_px.1.max(1);
@@ -866,7 +1003,10 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
     ) {
         self.tab = tab;
         self.active = true;
-        self.phase = ShellPhase::Open { gliding: false, launch_started: None };
+        self.phase = ShellPhase::Open {
+            gliding: false,
+            launch_started: None,
+        };
         self.animations = animations;
         self.visual_stage = None;
         self.anim_at = Instant::now();
@@ -879,9 +1019,10 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
         self.ppp = ppp;
         let screen = vec2(w as f32 / ppp, h as f32 / ppp);
         self.pointer.cursor = match cursor_rel_px {
-            Some((cx, cy)) if cx >= 0 && cy >= 0 && (cx as u32) < w && (cy as u32) < h => {
-                pos2((cx as f32 / ppp).clamp(0.0, (screen.x - 1.0).max(0.0)), (cy as f32 / ppp).clamp(0.0, (screen.y - 1.0).max(0.0)))
-            }
+            Some((cx, cy)) if cx >= 0 && cy >= 0 && (cx as u32) < w && (cy as u32) < h => pos2(
+                (cx as f32 / ppp).clamp(0.0, (screen.x - 1.0).max(0.0)),
+                (cy as f32 / ppp).clamp(0.0, (screen.y - 1.0).max(0.0)),
+            ),
             _ => pos2(screen.x * 0.5, screen.y * 0.5),
         };
         let start_pad = !show_pointer || self.on_steamos;
@@ -908,9 +1049,19 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
         self.players_tab.active_copy_synced = false;
         self.clear_inputs_interaction();
         self.input.esc_prev = input::global_esc_down();
-        let dummy = peerparty_launcher_display::desktop::Rect { left: 0, top: 0, right: w as i32, bottom: h as i32 };
-        let init_pad = StudioPad { connected: start_pad || initial_pad != 0, buttons: initial_pad, ..StudioPad::default() };
-        self.studio.open(slots, 0, sync, dummy, overlay_scale, init_pad);
+        let dummy = peerparty_launcher_display::desktop::Rect {
+            left: 0,
+            top: 0,
+            right: w as i32,
+            bottom: h as i32,
+        };
+        let init_pad = StudioPad {
+            connected: start_pad || initial_pad != 0,
+            buttons: initial_pad,
+            ..StudioPad::default()
+        };
+        self.studio
+            .open(slots, 0, sync, dummy, overlay_scale, init_pad);
         if start_pad {
             self.studio.set_using_pad(true);
         }
@@ -939,7 +1090,8 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
             self.input.ctrl_down = peerparty_launcher_display::desktop::key_down(0x11);
             self.input.shift_from_os = self.input.shift_down;
             self.input.ctrl_from_os = self.input.ctrl_down;
-            self.input.alt_down = input::alt_down() || peerparty_launcher_display::desktop::key_down(0x12);
+            self.input.alt_down =
+                input::alt_down() || peerparty_launcher_display::desktop::key_down(0x12);
             self.input.tab_armed = !peerparty_launcher_display::desktop::key_down(0x09);
         } else {
             self.input.shift_down = false;
@@ -964,7 +1116,10 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
         }
         let ppp = self.ppp.max(0.75);
         let screen = vec2(w as f32 / ppp, h as f32 / ppp);
-        self.pointer.cursor = pos2((cx as f32 / ppp).clamp(0.0, (screen.x - 1.0).max(0.0)), (cy as f32 / ppp).clamp(0.0, (screen.y - 1.0).max(0.0)));
+        self.pointer.cursor = pos2(
+            (cx as f32 / ppp).clamp(0.0, (screen.x - 1.0).max(0.0)),
+            (cy as f32 / ppp).clamp(0.0, (screen.y - 1.0).max(0.0)),
+        );
         if self.input.last_nav_was_pad {
             self.pointer.pad_pointer_anchor = Some(self.pointer.cursor);
         }
@@ -979,8 +1134,15 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
 
     /// Begins zooming back into fullscreen; returns any pending Layout Studio save actions.
     pub fn begin_close(&mut self, info: &StudioInfo) -> Vec<ShellAction> {
-        let mut out: Vec<ShellAction> = self.studio.save_actions(info).into_iter().map(ShellAction::Studio).collect();
-        self.phase = ShellPhase::Closing { from: self.visual_stage };
+        let mut out: Vec<ShellAction> = self
+            .studio
+            .save_actions(info)
+            .into_iter()
+            .map(ShellAction::Studio)
+            .collect();
+        self.phase = ShellPhase::Closing {
+            from: self.visual_stage,
+        };
         self.confirm_close = None;
         self.players_tab.expanded_peer = None;
         self.players_tab.block_armed = None;
@@ -1059,9 +1221,17 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
     /// Advances the zoom animation clock and smooth tab-to-tab stage glide, returning
     /// `(stage_rect_pt, stage_rect_px)` for `CompositorWindow::set_stage_transform`,
     /// or `None` once fully zoomed back in.
-    fn advance_stage(&mut self, screen_px: (u32, u32), stage_screen_px: (u32, u32), ppp: f32) -> Option<(Rect, [f32; 4])> {
+    fn advance_stage(
+        &mut self,
+        screen_px: (u32, u32),
+        stage_screen_px: (u32, u32),
+        ppp: f32,
+    ) -> Option<(Rect, [f32; 4])> {
         let now = Instant::now();
-        let dt_s = now.saturating_duration_since(self.anim_at).as_secs_f32().min(0.1);
+        let dt_s = now
+            .saturating_duration_since(self.anim_at)
+            .as_secs_f32()
+            .min(0.1);
         let dt_ms = dt_s * 1000.0;
         self.anim_at = now;
         if self.phase.is_opening() {
@@ -1085,7 +1255,10 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
                 return None;
             }
         }
-        let screen_pt = vec2(screen_px.0.max(1) as f32 / ppp, screen_px.1.max(1) as f32 / ppp);
+        let screen_pt = vec2(
+            screen_px.0.max(1) as f32 / ppp,
+            screen_px.1.max(1) as f32 / ppp,
+        );
         let stage_aspect = if stage_screen_px.0 > 0 && stage_screen_px.1 > 0 {
             stage_screen_px.0 as f32 / stage_screen_px.1 as f32
         } else {
@@ -1099,24 +1272,37 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
                 ShellPhase::Closing { from } => from,
                 _ => None,
             };
-            let from = close_from.unwrap_or_else(|| compute_stage_rect_for_aspect(screen_pt, stage_aspect, ShellTab::Players, 1.0));
+            let from = close_from.unwrap_or_else(|| {
+                compute_stage_rect_for_aspect(screen_pt, stage_aspect, ShellTab::Players, 1.0)
+            });
             let ease = 1.0 - (1.0 - self.stage_t.clamp(0.0, 1.0)).powi(3);
             let lerp = |a: f32, b: f32| a + (b - a) * ease;
             Rect::from_min_max(
                 pos2(lerp(full.left(), from.left()), lerp(full.top(), from.top())),
-                pos2(lerp(full.right(), from.right()), lerp(full.bottom(), from.bottom())),
+                pos2(
+                    lerp(full.right(), from.right()),
+                    lerp(full.bottom(), from.bottom()),
+                ),
             )
         } else {
-            let target = compute_stage_rect_for_aspect(screen_pt, stage_aspect, self.tab, self.stage_t);
+            let target =
+                compute_stage_rect_for_aspect(screen_pt, stage_aspect, self.tab, self.stage_t);
             if self.animations && self.stage_t >= 0.999 && self.tab != ShellTab::Library {
                 if let Some(cur) = self.visual_stage {
                     let alpha = 1.0 - (-dt_s * 18.0).exp();
                     let lerp = |a: f32, b: f32| a + (b - a) * alpha;
                     let next = Rect::from_min_max(
-                        pos2(lerp(cur.left(), target.left()), lerp(cur.top(), target.top())),
-                        pos2(lerp(cur.right(), target.right()), lerp(cur.bottom(), target.bottom())),
+                        pos2(
+                            lerp(cur.left(), target.left()),
+                            lerp(cur.top(), target.top()),
+                        ),
+                        pos2(
+                            lerp(cur.right(), target.right()),
+                            lerp(cur.bottom(), target.bottom()),
+                        ),
                     );
-                    let delta = (next.left() - target.left()).abs()
+                    let delta = (next.left() - target.left())
+                        .abs()
                         .max((next.top() - target.top()).abs())
                         .max((next.right() - target.right()).abs())
                         .max((next.bottom() - target.bottom()).abs());
@@ -1139,29 +1325,48 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
         if self.phase.is_opening() && self.tab != ShellTab::Library {
             self.visual_stage = Some(r);
         }
-        Some((r, [r.left() * ppp, r.top() * ppp, r.width() * ppp, r.height() * ppp]))
+        Some((
+            r,
+            [
+                r.left() * ppp,
+                r.top() * ppp,
+                r.width() * ppp,
+                r.height() * ppp,
+            ],
+        ))
     }
 
     /// Premultiplied RGBA8 snapshot built from the software fallback canvas (Linux Vulkan overlay).
     #[cfg(unix)]
-    pub(crate) fn build_overlay_rgba(c: &peerparty_launcher_gfx::raster::Canvas) -> Option<std::sync::Arc<peerparty_launcher_gfx::vkblit::OverlayPixels>> {
+    pub(crate) fn build_overlay_rgba(
+        c: &peerparty_launcher_gfx::raster::Canvas,
+    ) -> Option<std::sync::Arc<peerparty_launcher_gfx::vkblit::OverlayPixels>> {
         if c.w == 0 || c.h == 0 || c.px.len() != c.w * c.h {
             return None;
         }
         let mut rgba = vec![0u8; c.px.len() * 4];
         for (dst, &px) in rgba.chunks_exact_mut(4).zip(&c.px) {
             // Canvas stores little-endian BGRA (0xAA_RR_GG_BB); swap R and B in one word op.
-            let swizzled = (px & 0xFF00_FF00) | ((px & 0x00FF_0000) >> 16) | ((px & 0x0000_00FF) << 16);
+            let swizzled =
+                (px & 0xFF00_FF00) | ((px & 0x00FF_0000) >> 16) | ((px & 0x0000_00FF) << 16);
             dst.copy_from_slice(&swizzled.to_le_bytes());
         }
-        Some(std::sync::Arc::new(peerparty_launcher_gfx::vkblit::OverlayPixels { width: c.w as u32, height: c.h as u32, rgba }))
+        Some(std::sync::Arc::new(
+            peerparty_launcher_gfx::vkblit::OverlayPixels {
+                width: c.w as u32,
+                height: c.h as u32,
+                rgba,
+            },
+        ))
     }
 
     /// Returns the cached premultiplied RGBA8 overlay pixels only when the software canvas
     /// was redrawn or invalidated since the last call, avoiding per-tick CPU swizzling and
     /// full-screen Vulkan re-uploads while idle on Linux/SteamOS.
     #[cfg(unix)]
-    pub fn take_overlay_pixels(&mut self) -> Option<std::sync::Arc<peerparty_launcher_gfx::vkblit::OverlayPixels>> {
+    pub fn take_overlay_pixels(
+        &mut self,
+    ) -> Option<std::sync::Arc<peerparty_launcher_gfx::vkblit::OverlayPixels>> {
         if !self.cache.overlay_dirty {
             return None;
         }
@@ -1181,10 +1386,19 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
 
     fn current_modifiers(&self) -> Modifiers {
         let global = input::allow_global_key_poll();
-        let ctrl = self.input.ctrl_down || (global && peerparty_launcher_display::desktop::key_down(0x11));
-        let shift = self.input.shift_down || (global && peerparty_launcher_display::desktop::key_down(0x10));
-        let alt = self.input.alt_down || (global && (input::alt_down() || peerparty_launcher_display::desktop::key_down(0x12)));
-        Modifiers { alt, ctrl, shift, mac_cmd: false, command: ctrl }
+        let ctrl =
+            self.input.ctrl_down || (global && peerparty_launcher_display::desktop::key_down(0x11));
+        let shift = self.input.shift_down
+            || (global && peerparty_launcher_display::desktop::key_down(0x10));
+        let alt = self.input.alt_down
+            || (global
+                && (input::alt_down() || peerparty_launcher_display::desktop::key_down(0x12)));
+        Modifiers {
+            alt,
+            ctrl,
+            shift,
+            mac_cmd: false,
+            command: ctrl,
+        }
     }
-
 }

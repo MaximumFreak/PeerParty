@@ -13,7 +13,10 @@ use std::time::{Duration, Instant};
 
 use peerparty_core::{Attr, Filter, Lan, Lobby, Op, Query, Value, find_attr};
 
-use super::session::{LINK, join, leave, MAX_TEXT, NS, Session, Why, apply, find, no_lan, not_found, not_owner, render, render_for, search, short, told};
+use super::session::{
+    LINK, MAX_TEXT, NS, Session, Why, apply, find, join, leave, no_lan, not_found, not_owner,
+    render, render_for, search, short, told,
+};
 use super::{Reply, State, World};
 use crate::log;
 use crate::util::encoding;
@@ -29,7 +32,12 @@ fn bad_request(what: &str) -> Reply {
 }
 
 fn link_not_found() -> Reply {
-    Reply::err(404, "platform_session_not_found", "Platform session not found.", true)
+    Reply::err(
+        404,
+        "platform_session_not_found",
+        "Platform session not found.",
+        true,
+    )
 }
 
 /// The platform session id a `psid_b64` names: text, without control characters, at most
@@ -52,7 +60,10 @@ fn key(decoded: &str) -> String {
 
 /// A platform name from a path: short, letters, digits, `-` and `_`.
 fn platform_ok(p: &str) -> bool {
-    !p.is_empty() && p.len() <= 32 && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    !p.is_empty()
+        && p.len() <= 32
+        && p.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 /// The `platform_session` entry (`API §6.6`) for a session of `kind`.
@@ -67,19 +78,34 @@ fn entry(platform: &str, kind: &str, psid_b64: &str) -> Json {
 
 /// The link attribute of a session's `platform_session` list: its first entry's id.
 pub fn link_attr(list: &Json) -> Option<Attr> {
-    let psid = list.as_arr().first()?.get("platform_session_id_base64").as_str()?.to_string();
-    Some(Attr { key: LINK.into(), value: Value::Str(key(&decode(&psid)?)), public: true })
+    let psid = list
+        .as_arr()
+        .first()?
+        .get("platform_session_id_base64")
+        .as_str()?
+        .to_string();
+    Some(Attr {
+        key: LINK.into(),
+        value: Value::Str(key(&decode(&psid)?)),
+        public: true,
+    })
 }
 
 /// The link a lobby carries.
 fn link_of(l: &Lobby) -> Option<String> {
-    find_attr(&l.attrs, LINK).map(|a| a.value.text()).filter(|k| !k.is_empty())
+    find_attr(&l.attrs, LINK)
+        .map(|a| a.value.text())
+        .filter(|k| !k.is_empty())
 }
 
 /// The session among `found` that carries `link`: a lobby of ours (what a stranger
 /// answers is checked again) whose attribute and `platform_session` list agree.
 pub fn pick(found: Vec<Lobby>, link: &str) -> Option<Lobby> {
-    found.into_iter().find(|l| l.namespace == NS && link_of(l).as_deref() == Some(link) && Session::from_lobby(l).platform_session.is_some())
+    found.into_iter().find(|l| {
+        l.namespace == NS
+            && link_of(l).as_deref() == Some(link)
+            && Session::from_lobby(l).platform_session.is_some()
+    })
 }
 
 /// The session linked to `link` on the LAN: one we are in, else a search.
@@ -89,21 +115,29 @@ fn locate(lan: &Lan, link: &str, deadline: Instant) -> Option<Lobby> {
     }
     let mut q = Query::new(NS);
     q.max_results = 8;
-    q.filters.push(Filter::Attr { key: LINK.into(), op: Op::Eq, value: Value::Str(link.into()) });
+    q.filters.push(Filter::Attr {
+        key: LINK.into(),
+        op: Op::Eq,
+        value: Value::Str(link.into()),
+    });
     pick(search(lan, q, deadline), link)
 }
 
 /// `POST /session/v1/platform/{platform}/platform-session/{psid_b64}/session/{id}` (the
 /// leader): links the platform session to the session, replacing the list.
 pub fn link(world: &World, platform: &str, psid_b64: &str, id: &str) -> Reply {
-    let Some(lan) = &world.lan else { return no_lan() };
+    let Some(lan) = &world.lan else {
+        return no_lan();
+    };
     if !platform_ok(platform) {
         return bad_request("The platform is not valid.");
     }
     if decode(psid_b64).is_none() {
         return bad_request("The platform session id is not valid.");
     }
-    let Some(l) = find(lan, id) else { return not_found() };
+    let Some(l) = find(lan, id) else {
+        return not_found();
+    };
     if l.owner != lan.me() {
         return not_owner();
     }
@@ -122,12 +156,18 @@ pub fn link(world: &World, platform: &str, psid_b64: &str, id: &str) -> Reply {
 /// `DELETE` of the same path (the leader): `404 platform_session_not_found` when the
 /// session isn't linked to that platform session.
 pub fn unlink(world: &World, platform: &str, psid_b64: &str, id: &str) -> Reply {
-    let Some(lan) = &world.lan else { return no_lan() };
-    let Some(l) = find(lan, id) else { return not_found() };
+    let Some(lan) = &world.lan else {
+        return no_lan();
+    };
+    let Some(l) = find(lan, id) else {
+        return not_found();
+    };
     if l.owner != lan.me() {
         return not_owner();
     }
-    let linked = decode(psid_b64).map(|d| key(&d)).is_some_and(|k| link_of(&l).as_deref() == Some(k.as_str()));
+    let linked = decode(psid_b64)
+        .map(|d| key(&d))
+        .is_some_and(|k| link_of(&l).as_deref() == Some(k.as_str()));
     if !platform_ok(platform) || !linked {
         return link_not_found();
     }
@@ -138,18 +178,27 @@ pub fn unlink(world: &World, platform: &str, psid_b64: &str, id: &str) -> Reply 
     if let Err(r) = told(lan, &l.id, Why::Other, || apply(lan, &l.id, &edited)) {
         return r;
     }
-    log!("rallyhere: session {} unlinked from its platform session", l.id);
+    log!(
+        "rallyhere: session {} unlinked from its platform session",
+        l.id
+    );
     Reply::empty(204)
 }
 
 /// `GET /session/v1/platform/{platform}/session/{psid_b64}`: the session linked to the
 /// platform session, found on the LAN, or `404 session_not_found`.
 pub fn lookup(world: &World, platform: &str, psid_b64: &str) -> Reply {
-    let Some(lan) = &world.lan else { return no_lan() };
-    let Some(decoded) = decode(psid_b64).filter(|_| platform_ok(platform)) else { return not_found() };
+    let Some(lan) = &world.lan else {
+        return no_lan();
+    };
+    let Some(decoded) = decode(psid_b64).filter(|_| platform_ok(platform)) else {
+        return not_found();
+    };
     let link = key(&decoded);
     match locate(lan, &link, Instant::now() + LOOKUP_WAIT) {
-        Some(l) if lan.my_lobbies(NS).iter().any(|m| m.id == l.id) => Reply::ok(render_for(lan, &l)),
+        Some(l) if lan.my_lobbies(NS).iter().any(|m| m.id == l.id) => {
+            Reply::ok(render_for(lan, &l))
+        }
         Some(l) => Reply::ok(render(&l)),
         None => not_found(),
     }
@@ -160,10 +209,22 @@ pub fn lookup(world: &World, platform: &str, psid_b64: &str) -> Reply {
 /// joined as `POST /session/v1/session/{id}/player/me` does, and answered as the joiner's
 /// own GET of it (the real answer isn't captured). `404 session_not_found` when nothing
 /// is linked to the id.
-pub fn join_linked(world: &World, state: &Mutex<State>, platform: &str, psid_b64: &str, body: &Json) -> Reply {
-    let Some(lan) = &world.lan else { return no_lan() };
-    let Some(decoded) = decode(psid_b64).filter(|_| platform_ok(platform)) else { return bad_request("The platform session id is not valid.") };
-    let Some(found) = locate(lan, &key(&decoded), Instant::now() + LOOKUP_WAIT) else { return not_found() };
+pub fn join_linked(
+    world: &World,
+    state: &Mutex<State>,
+    platform: &str,
+    psid_b64: &str,
+    body: &Json,
+) -> Reply {
+    let Some(lan) = &world.lan else {
+        return no_lan();
+    };
+    let Some(decoded) = decode(psid_b64).filter(|_| platform_ok(platform)) else {
+        return bad_request("The platform session id is not valid.");
+    };
+    let Some(found) = locate(lan, &key(&decoded), Instant::now() + LOOKUP_WAIT) else {
+        return not_found();
+    };
     let r = join(world, state, &found.id, body);
     if r.status != 200 {
         return r;
@@ -177,8 +238,12 @@ pub fn join_linked(world: &World, state: &Mutex<State>, platform: &str, psid_b64
 /// `DELETE` of the same path: the player leaves the session linked to the platform
 /// session (one it is in); `404 session_not_found` when it is in none.
 pub fn leave_linked(world: &World, platform: &str, psid_b64: &str) -> Reply {
-    let Some(lan) = &world.lan else { return no_lan() };
-    let Some(decoded) = decode(psid_b64).filter(|_| platform_ok(platform)) else { return bad_request("The platform session id is not valid.") };
+    let Some(lan) = &world.lan else {
+        return no_lan();
+    };
+    let Some(decoded) = decode(psid_b64).filter(|_| platform_ok(platform)) else {
+        return bad_request("The platform session id is not valid.");
+    };
     match pick(lan.my_lobbies(NS), &key(&decoded)) {
         Some(l) => leave(world, &l.id),
         None => not_found(),
@@ -206,7 +271,8 @@ mod tests {
             teams: vec![super::super::session::Team { id: 0, max_size: 4 }],
             browser: None,
             instance: None,
-            platform_session: psid.map(|p| Json::Arr(vec![entry("Steam", "example_match", &b64(p))])),
+            platform_session: psid
+                .map(|p| Json::Arr(vec![entry("Steam", "example_match", &b64(p))])),
             short_code: None,
             overrides: Vec::new(),
         };
@@ -216,10 +282,24 @@ mod tests {
 
     #[test]
     fn a_steam_lobby_id_decodes_and_garbage_does_not() {
-        assert_eq!(decode(&b64("STEAM:109775244200441988")).as_deref(), Some("STEAM:109775244200441988"));
+        assert_eq!(
+            decode(&b64("STEAM:109775244200441988")).as_deref(),
+            Some("STEAM:109775244200441988")
+        );
         // Unpadded reads the same.
-        assert_eq!(decode(b64("STEAM:1").trim_end_matches('=')).as_deref(), Some("STEAM:1"));
-        for bad in ["", "!!!", "a b", "/w==", &b64("a\u{0}b"), &b64("   "), &"QUJD".repeat(33)] {
+        assert_eq!(
+            decode(b64("STEAM:1").trim_end_matches('=')).as_deref(),
+            Some("STEAM:1")
+        );
+        for bad in [
+            "",
+            "!!!",
+            "a b",
+            "/w==",
+            &b64("a\u{0}b"),
+            &b64("   "),
+            &"QUJD".repeat(33),
+        ] {
             assert_eq!(decode(bad), None, "{bad:?}");
         }
         // Exactly the bound passes, one past it doesn't.
@@ -234,7 +314,13 @@ mod tests {
         let j = render(&l);
         let p = j.get("platform_session");
         assert_eq!(p.as_arr().len(), 1);
-        assert_eq!(p.as_arr()[0].to_string(), format!(r#"{{"platform":"Steam","platform_session_type":"example_match","platform_session_id_base64":"{}","players":[]}}"#, b64("STEAM:42")));
+        assert_eq!(
+            p.as_arr()[0].to_string(),
+            format!(
+                r#"{{"platform":"Steam","platform_session_type":"example_match","platform_session_id_base64":"{}","players":[]}}"#,
+                b64("STEAM:42")
+            )
+        );
         // Unlinked: no attribute and no field.
         let none = lobby("s2", NS, None);
         assert_eq!(link_of(&none), None);
@@ -243,8 +329,16 @@ mod tests {
 
     #[test]
     fn a_lookup_picks_the_linked_session_only() {
-        let found = vec![lobby("other", NS, Some("STEAM:1")), lobby("foreign", "something.else", Some("STEAM:42")), lobby("mine", NS, Some("STEAM:42")), lobby("plain", NS, None)];
-        assert_eq!(pick(found.clone(), "steam:42").map(|l| l.id).as_deref(), Some("mine"));
+        let found = vec![
+            lobby("other", NS, Some("STEAM:1")),
+            lobby("foreign", "something.else", Some("STEAM:42")),
+            lobby("mine", NS, Some("STEAM:42")),
+            lobby("plain", NS, None),
+        ];
+        assert_eq!(
+            pick(found.clone(), "steam:42").map(|l| l.id).as_deref(),
+            Some("mine")
+        );
         assert!(pick(found, "steam:7").is_none());
         assert!(pick(Vec::new(), "steam:42").is_none());
     }

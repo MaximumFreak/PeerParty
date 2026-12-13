@@ -2,12 +2,12 @@
 //! identity, notification queue, overlapped completion, enumerators, XNet/LAN session
 //! mapping, and protected buffers.
 
+use peerparty_core::sync::{Mutex, traced};
 use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
 use std::net::{IpAddr, Ipv4Addr};
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, Ordering};
 use std::sync::LazyLock;
-use peerparty_core::sync::{Mutex, traced};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use peerparty_core::{Attr, Event, Lobby, PeerId, Permission, Query, Value};
@@ -145,7 +145,8 @@ pub struct AcceptedInvite {
     pub host_ip: Ipv4Addr,
 }
 
-static ACCEPTED_INVITE: LazyLock<traced::Mutex<Option<AcceptedInvite>>> = LazyLock::new(|| traced::Mutex::new("gfwl.state.accepted_invite", Default::default()));
+static ACCEPTED_INVITE: LazyLock<traced::Mutex<Option<AcceptedInvite>>> =
+    LazyLock::new(|| traced::Mutex::new("gfwl.state.accepted_invite", Default::default()));
 
 /// Resolves the IPv4 address a GFWL peer should be reached at, preferring its virtual
 /// LAN address when split-screen/multi-instance isolation is active so same-PC slots
@@ -177,7 +178,8 @@ pub fn poll_lan_events() {
         |e| keep(e) || matches!(e, Event::Invite { .. }),
     ) {
         let host_ip = peer_v4(from);
-        let session_id = u64::from_str_radix(connect.trim(), 16).unwrap_or_else(|_| peer_xuid(from));
+        let session_id =
+            u64::from_str_radix(connect.trim(), 16).unwrap_or_else(|_| peer_xuid(from));
         *crate::sys::lock(&ACCEPTED_INVITE) = Some(AcceptedInvite {
             inviter_xuid: peer_xuid(from),
             session_id,
@@ -226,7 +228,10 @@ pub unsafe fn invite_get_accepted_info(out_info: *mut u8) -> u32 {
     unsafe {
         std::ptr::write_bytes(out_info, 0, 88);
         out_info.cast::<u64>().write_unaligned(local_xuid());
-        out_info.add(8).cast::<u64>().write_unaligned(inv.inviter_xuid);
+        out_info
+            .add(8)
+            .cast::<u64>()
+            .write_unaligned(inv.inviter_xuid);
         std::ptr::copy_nonoverlapping(inv.session_id.to_le_bytes().as_ptr(), out_info.add(20), 8);
         fill_xnaddr(out_info.add(28), inv.host_ip, inv.inviter_xuid);
         out_info.add(80).cast::<u32>().write_unaligned(1);
@@ -236,8 +241,10 @@ pub unsafe fn invite_get_accepted_info(out_info: *mut u8) -> u32 {
 
 // --- Per-user contexts & properties -----------------------------------------------------
 
-static USER_CONTEXTS: LazyLock<traced::Mutex<HashMap<u32, u32>>> = LazyLock::new(|| traced::Mutex::new("gfwl.state.user_contexts", Default::default()));
-static USER_PROPS: LazyLock<traced::Mutex<HashMap<u32, Vec<u8>>>> = LazyLock::new(|| traced::Mutex::new("gfwl.state.user_props", Default::default()));
+static USER_CONTEXTS: LazyLock<traced::Mutex<HashMap<u32, u32>>> =
+    LazyLock::new(|| traced::Mutex::new("gfwl.state.user_contexts", Default::default()));
+static USER_PROPS: LazyLock<traced::Mutex<HashMap<u32, Vec<u8>>>> =
+    LazyLock::new(|| traced::Mutex::new("gfwl.state.user_props", Default::default()));
 
 pub fn set_user_context(ctx_id: u32, val: u32) {
     let mut map = crate::sys::lock(&USER_CONTEXTS);
@@ -276,8 +283,8 @@ pub unsafe fn complete_overlapped(overlapped: *mut c_void, status: u32, count: u
     unsafe {
         let words = overlapped.cast::<u32>();
         words.add(0).write_unaligned(status); // InternalLow
-        words.add(1).write_unaligned(count);  // InternalHigh
-        words.add(2).write_unaligned(0);      // InternalContext
+        words.add(1).write_unaligned(count); // InternalHigh
+        words.add(2).write_unaligned(0); // InternalContext
         let event = words.add(3).read_unaligned() as usize as HANDLE;
         words.add(6).write_unaligned(status); // dwExtendedError
         if !event.is_null() {
@@ -313,12 +320,19 @@ pub unsafe fn overlapped_extended_error(overlapped: *mut c_void) -> u32 {
 
 #[derive(Clone)]
 pub enum EnumKind {
-    Friends { items: Vec<(u64, String)>, pos: usize },
-    Presence { items: Vec<u64>, pos: usize },
+    Friends {
+        items: Vec<(u64, String)>,
+        pos: usize,
+    },
+    Presence {
+        items: Vec<u64>,
+        pos: usize,
+    },
     Empty,
 }
 
-static ENUMS: LazyLock<traced::Mutex<HashMap<usize, EnumKind>>> = LazyLock::new(|| traced::Mutex::new("gfwl.state.enums", Default::default()));
+static ENUMS: LazyLock<traced::Mutex<HashMap<usize, EnumKind>>> =
+    LazyLock::new(|| traced::Mutex::new("gfwl.state.enums", Default::default()));
 
 pub fn create_empty_enum(buf_size: *mut u32, out_handle: *mut usize) -> u32 {
     if !buf_size.is_null() {
@@ -405,13 +419,19 @@ pub unsafe fn enumerate(
                         unsafe {
                             std::ptr::write_bytes(dst, 0, ENTRY_SIZE);
                             dst.cast::<u64>().write_unaligned(xuid);
-                            dst.add(8).cast::<u32>().write_unaligned(0x0000_0001 | 0x0000_0002);
+                            dst.add(8)
+                                .cast::<u32>()
+                                .write_unaligned(0x0000_0001 | 0x0000_0002);
                         }
                         *pos += 1;
                         n += 1;
                     }
                 }
-                let st = if n == 0 { ERROR_NO_MORE_FILES } else { ERROR_SUCCESS };
+                let st = if n == 0 {
+                    ERROR_NO_MORE_FILES
+                } else {
+                    ERROR_SUCCESS
+                };
                 (st, n as u32)
             }
         }
@@ -432,13 +452,19 @@ pub unsafe fn enumerate(
                             let bytes = name.as_bytes();
                             let copy_len = bytes.len().min(15);
                             std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst.add(8), copy_len);
-                            dst.add(24).cast::<u32>().write_unaligned(0x0000_0001 | 0x0000_0002);
+                            dst.add(24)
+                                .cast::<u32>()
+                                .write_unaligned(0x0000_0001 | 0x0000_0002);
                         }
                         *pos += 1;
                         n += 1;
                     }
                 }
-                let st = if n == 0 { ERROR_NO_MORE_FILES } else { ERROR_SUCCESS };
+                let st = if n == 0 {
+                    ERROR_NO_MORE_FILES
+                } else {
+                    ERROR_SUCCESS
+                };
                 (st, n as u32)
             }
         }
@@ -456,7 +482,8 @@ pub struct SessionState {
     pub lobby_id: Option<String>,
 }
 
-static SESSIONS: LazyLock<traced::Mutex<HashMap<usize, SessionState>>> = LazyLock::new(|| traced::Mutex::new("gfwl.state.sessions", Default::default()));
+static SESSIONS: LazyLock<traced::Mutex<HashMap<usize, SessionState>>> =
+    LazyLock::new(|| traced::Mutex::new("gfwl.state.sessions", Default::default()));
 
 pub unsafe fn session_create(
     flags: u32,
@@ -512,16 +539,16 @@ pub unsafe fn session_create(
                 claim: Default::default(),
             };
             if let Ok(created) = lan.create_lobby(lobby) {
-                log!("gfwl: XSessionCreate host lobby={} sid={session_id:016x}", created.id);
+                log!(
+                    "gfwl: XSessionCreate host lobby={} sid={session_id:016x}",
+                    created.id
+                );
                 lobby_id = Some(created.id);
             }
         }
     }
     let h = alloc_handle();
-    crate::sys::lock(&SESSIONS).insert(
-        h,
-        SessionState { lobby_id },
-    );
+    crate::sys::lock(&SESSIONS).insert(h, SessionState { lobby_id });
     if !out_handle.is_null() {
         unsafe { out_handle.write_unaligned(h) };
     }
@@ -540,7 +567,8 @@ fn search_lan_sessions(max_results: u32) -> Vec<Lobby> {
     let keep = |e: &Event| matches!(e, Event::SearchDone { .. } | Event::Invite { .. });
     while Instant::now() < deadline {
         let mine = |e: &Event| matches!(e, Event::SearchDone { search, .. } if *search == id);
-        if let Some(Event::SearchDone { results, .. }) = net::take_one(net::Front::Gfwl, mine, keep) {
+        if let Some(Event::SearchDone { results, .. }) = net::take_one(net::Front::Gfwl, mine, keep)
+        {
             return results;
         }
         std::thread::sleep(Duration::from_millis(15));
@@ -560,7 +588,10 @@ pub unsafe fn session_search_filtered(
         return ERROR_INVALID_PARAMETER;
     }
     let capped = max_results.min(100) as usize;
-    let Some(max_needed) = capped.checked_mul(SEARCH_RESULT_SIZE).and_then(|n| n.checked_add(8)) else {
+    let Some(max_needed) = capped
+        .checked_mul(SEARCH_RESULT_SIZE)
+        .and_then(|n| n.checked_add(8))
+    else {
         return ERROR_INVALID_PARAMETER;
     };
     let provided = unsafe { cb_buf.read_unaligned() } as usize;
@@ -570,8 +601,16 @@ pub unsafe fn session_search_filtered(
         unsafe { cb_buf.write_unaligned(max_needed as u32) };
         return ERROR_INSUFFICIENT_BUFFER;
     }
-    let query_limit = if filter_sid.is_some() { 100 } else { capped as u32 };
-    let mut lobbies = if capped == 0 { Vec::new() } else { search_lan_sessions(query_limit) };
+    let query_limit = if filter_sid.is_some() {
+        100
+    } else {
+        capped as u32
+    };
+    let mut lobbies = if capped == 0 {
+        Vec::new()
+    } else {
+        search_lan_sessions(query_limit)
+    };
     if let Some(want_sid) = filter_sid {
         lobbies.retain(|l| {
             let sid = l
@@ -582,7 +621,10 @@ pub unsafe fn session_search_filtered(
         });
     }
     let count = lobbies.len().min(capped);
-    let Some(needed) = count.checked_mul(SEARCH_RESULT_SIZE).and_then(|n| n.checked_add(8)) else {
+    let Some(needed) = count
+        .checked_mul(SEARCH_RESULT_SIZE)
+        .and_then(|n| n.checked_add(8))
+    else {
         return ERROR_INVALID_PARAMETER;
     };
     unsafe { cb_buf.write_unaligned(needed as u32) };
@@ -594,7 +636,11 @@ pub unsafe fn session_search_filtered(
         std::ptr::write_bytes(base, 0, needed);
         let hdr = base.cast::<u32>();
         hdr.add(0).write_unaligned(count as u32);
-        hdr.add(1).write_unaligned(if count > 0 { base.add(8) as usize as u32 } else { 0 });
+        hdr.add(1).write_unaligned(if count > 0 {
+            base.add(8) as usize as u32
+        } else {
+            0
+        });
         for (idx, lobby) in lobbies.iter().take(count).enumerate() {
             let entry = base.add(8 + idx * SEARCH_RESULT_SIZE);
             let sid = lobby
@@ -652,7 +698,8 @@ pub fn close_handle(h: usize) -> i32 {
 
 // --- Protected Buffers ------------------------------------------------------------------
 
-static PBUFFERS: LazyLock<traced::Mutex<HashMap<usize, Vec<u8>>>> = LazyLock::new(|| traced::Mutex::new("gfwl.state.pbuffers", Default::default()));
+static PBUFFERS: LazyLock<traced::Mutex<HashMap<usize, Vec<u8>>>> =
+    LazyLock::new(|| traced::Mutex::new("gfwl.state.pbuffers", Default::default()));
 
 pub unsafe fn pbuffer_alloc(size: u32, out_ptr: *mut *mut u8) -> u32 {
     const MAX_PBUFFER_SIZE: u32 = 64 * 1024 * 1024;
@@ -724,8 +771,10 @@ pub unsafe fn pbuffer_set_bytes(ptr: *mut u8, offset: u32, src: *const u8, size:
 
 pub const WSAEINVAL: i32 = 10022;
 
-static XNET_ADDRS: LazyLock<traced::Mutex<HashMap<u32, ([u8; 36], [u8; 8])>>> = LazyLock::new(|| traced::Mutex::new("gfwl.state.xnet_addrs", Default::default()));
-static XNET_QOS: LazyLock<traced::Mutex<HashMap<usize, Vec<u8>>>> = LazyLock::new(|| traced::Mutex::new("gfwl.state.xnet_qos", Default::default()));
+static XNET_ADDRS: LazyLock<traced::Mutex<HashMap<u32, ([u8; 36], [u8; 8])>>> =
+    LazyLock::new(|| traced::Mutex::new("gfwl.state.xnet_addrs", Default::default()));
+static XNET_QOS: LazyLock<traced::Mutex<HashMap<usize, Vec<u8>>>> =
+    LazyLock::new(|| traced::Mutex::new("gfwl.state.xnet_qos", Default::default()));
 
 /// XNADDR is 36 bytes:
 ///   +0: ina (4), +4: inaOnline (4), +8: wPortOnline (2, big-endian),
@@ -751,10 +800,24 @@ pub fn fill_xnaddr(dst: *mut u8, ip: Ipv4Addr, id: u64) -> u32 {
 pub unsafe fn create_key(pxnkid: *mut u8, pxnkey: *mut u8) -> i32 {
     const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
     if !pxnkid.is_null() {
-        let _ = unsafe { BCryptGenRandom(std::ptr::null_mut(), pxnkid, 8, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
+        let _ = unsafe {
+            BCryptGenRandom(
+                std::ptr::null_mut(),
+                pxnkid,
+                8,
+                BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+            )
+        };
     }
     if !pxnkey.is_null() {
-        let _ = unsafe { BCryptGenRandom(std::ptr::null_mut(), pxnkey, 16, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
+        let _ = unsafe {
+            BCryptGenRandom(
+                std::ptr::null_mut(),
+                pxnkey,
+                16,
+                BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+            )
+        };
     }
     0
 }

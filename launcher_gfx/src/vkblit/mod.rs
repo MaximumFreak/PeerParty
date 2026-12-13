@@ -41,18 +41,17 @@ mod render;
 #[cfg(test)]
 mod tests;
 
+pub use crate::vkfn;
 use cpu::*;
 #[cfg(unix)]
 use dmabuf_import::*;
-pub use ffi::{
-    AllocInfo, B8G8R8A8_UNORM, COLOR_ATTACHMENT, DeviceFns, FRAMES, ImageBarrier,
-    PRESENT_SRC, Pfn, SHADER_READ, SubmitInfo, TRANSFER_DST, TRANSFER_SRC, UNDEFINED, Vk,
-    cas_strength_for_pane,
-};
 #[cfg(test)]
 pub use ffi::CAS_STRENGTH;
-pub use crate::vkfn;
 use ffi::*;
+pub use ffi::{
+    AllocInfo, B8G8R8A8_UNORM, COLOR_ATTACHMENT, DeviceFns, FRAMES, ImageBarrier, PRESENT_SRC, Pfn,
+    SHADER_READ, SubmitInfo, TRANSFER_DST, TRANSFER_SRC, UNDEFINED, Vk, cas_strength_for_pane,
+};
 use gfx::*;
 
 /// A pane's image and double-buffered staging buffers, for frames of one generation.
@@ -167,7 +166,8 @@ impl Blitter {
         can_present: impl Fn(&Vk, usize, usize, u32, u64) -> bool,
     ) -> Option<(Blitter, u64)> {
         let vk = Vk::load()?;
-        type CreateInstance = unsafe extern "system" fn(*const InstanceInfo, usize, *mut usize) -> i32;
+        type CreateInstance =
+            unsafe extern "system" fn(*const InstanceInfo, usize, *mut usize) -> i32;
         let create_instance = vkfn!(vk.instance_fn(0, c"vkCreateInstance"), CreateInstance)?;
         let exts: Vec<*const c_char> = instance_exts.iter().map(|e| e.as_ptr()).collect();
         let mut instance = 0usize;
@@ -176,8 +176,25 @@ impl Blitter {
         #[cfg(not(unix))]
         let apis = [1u32 << 22];
         for api in apis {
-            let app = AppInfo { s_type: 0, next: 0, name: c"PeerParty".as_ptr(), version: 1, engine: std::ptr::null(), engine_version: 0, api };
-            let ii = InstanceInfo { s_type: 1, next: 0, flags: 0, app: &app, layer_count: 0, layers: 0, ext_count: exts.len() as u32, exts: exts.as_ptr() };
+            let app = AppInfo {
+                s_type: 0,
+                next: 0,
+                name: c"PeerParty".as_ptr(),
+                version: 1,
+                engine: std::ptr::null(),
+                engine_version: 0,
+                api,
+            };
+            let ii = InstanceInfo {
+                s_type: 1,
+                next: 0,
+                flags: 0,
+                app: &app,
+                layer_count: 0,
+                layers: 0,
+                ext_count: exts.len() as u32,
+                exts: exts.as_ptr(),
+            };
             if unsafe { create_instance(&ii, 0, &mut instance) } == 0 && instance != 0 {
                 break;
             }
@@ -186,7 +203,10 @@ impl Blitter {
         if instance == 0 {
             return None;
         }
-        let destroy_instance = vkfn!(vk.instance_fn(instance, c"vkDestroyInstance"), unsafe extern "system" fn(usize, usize))?;
+        let destroy_instance = vkfn!(
+            vk.instance_fn(instance, c"vkDestroyInstance"),
+            unsafe extern "system" fn(usize, usize)
+        )?;
         let s = surface(&vk, instance);
         let made = Self::with_instance(vk, instance, destroy_instance, s, device_exts, can_present);
         if made.is_none() {
@@ -206,9 +226,18 @@ impl Blitter {
         type Enumerate = unsafe extern "system" fn(usize, *mut u32, *mut usize) -> i32;
         type Families = unsafe extern "system" fn(usize, *mut u32, *mut [u32; 6]);
         type MemProps = unsafe extern "system" fn(usize, *mut u8);
-        let enumerate = vkfn!(vk.instance_fn(instance, c"vkEnumeratePhysicalDevices"), Enumerate)?;
-        let families = vkfn!(vk.instance_fn(instance, c"vkGetPhysicalDeviceQueueFamilyProperties"), Families)?;
-        let mem_props = vkfn!(vk.instance_fn(instance, c"vkGetPhysicalDeviceMemoryProperties"), MemProps)?;
+        let enumerate = vkfn!(
+            vk.instance_fn(instance, c"vkEnumeratePhysicalDevices"),
+            Enumerate
+        )?;
+        let families = vkfn!(
+            vk.instance_fn(instance, c"vkGetPhysicalDeviceQueueFamilyProperties"),
+            Families
+        )?;
+        let mem_props = vkfn!(
+            vk.instance_fn(instance, c"vkGetPhysicalDeviceMemoryProperties"),
+            MemProps
+        )?;
         let mut n = 0u32;
         unsafe { enumerate(instance, &mut n, std::ptr::null_mut()) };
         let mut physs = vec![0usize; n as usize];
@@ -218,26 +247,52 @@ impl Blitter {
             unsafe { families(p, &mut fc, std::ptr::null_mut()) };
             let mut props = vec![[0u32; 6]; fc as usize];
             unsafe { families(p, &mut fc, props.as_mut_ptr()) };
-            (0..fc).find(|&f| props[f as usize][0] & 1 != 0 && can_present(&vk, instance, p, f, surface)).map(|f| (p, f))
+            (0..fc)
+                .find(|&f| {
+                    props[f as usize][0] & 1 != 0 && can_present(&vk, instance, p, f, surface)
+                })
+                .map(|f| (p, f))
         })?;
         let priority = 1.0f32;
-        let qi = QueueInfo { s_type: 2, next: 0, flags: 0, family, count: 1, priorities: &priority };
+        let qi = QueueInfo {
+            s_type: 2,
+            next: 0,
+            flags: 0,
+            family,
+            count: 1,
+            priorities: &priority,
+        };
         let base_exts: Vec<*const c_char> = device_exts.iter().map(|e| e.as_ptr()).collect();
         #[cfg(unix)]
         let (mut dmabuf_ext, mut exts, mut want_ext_sem_fd) = {
-            type EnumDevExts = unsafe extern "system" fn(usize, *const c_char, *mut u32, *mut ExtProp) -> i32;
+            type EnumDevExts =
+                unsafe extern "system" fn(usize, *const c_char, *mut u32, *mut ExtProp) -> i32;
             let mut ext_flags = DmabufExt::default();
             let mut all_exts = base_exts.clone();
             let mut has_ext_sem_fd = false;
-            if let Some(enum_exts) = vkfn!(vk.instance_fn(instance, c"vkEnumerateDeviceExtensionProperties"), EnumDevExts) {
+            if let Some(enum_exts) = vkfn!(
+                vk.instance_fn(instance, c"vkEnumerateDeviceExtensionProperties"),
+                EnumDevExts
+            ) {
                 let mut ec = 0u32;
-                if unsafe { enum_exts(phys, std::ptr::null(), &mut ec, std::ptr::null_mut()) } == 0 && ec > 0 {
-                    let mut props = vec![ExtProp { name: [0; 256], spec_version: 0 }; ec as usize];
-                    if unsafe { enum_exts(phys, std::ptr::null(), &mut ec, props.as_mut_ptr()) } == 0 {
+                if unsafe { enum_exts(phys, std::ptr::null(), &mut ec, std::ptr::null_mut()) } == 0
+                    && ec > 0
+                {
+                    let mut props = vec![
+                        ExtProp {
+                            name: [0; 256],
+                            spec_version: 0
+                        };
+                        ec as usize
+                    ];
+                    if unsafe { enum_exts(phys, std::ptr::null(), &mut ec, props.as_mut_ptr()) }
+                        == 0
+                    {
                         let has = |target: &CStr| {
-                            props.iter().take(ec as usize).any(|p| {
-                                unsafe { CStr::from_ptr(p.name.as_ptr()) == target }
-                            })
+                            props
+                                .iter()
+                                .take(ec as usize)
+                                .any(|p| unsafe { CStr::from_ptr(p.name.as_ptr()) == target })
                         };
                         let mut push_ext = |target: &'static CStr| {
                             if !device_exts.contains(&target) {
@@ -277,8 +332,20 @@ impl Blitter {
         };
         #[cfg(not(unix))]
         let exts = base_exts;
-        let di = DeviceInfo { s_type: 3, next: 0, flags: 0, queue_count: 1, queues: &qi, layer_count: 0, layers: 0, ext_count: exts.len() as u32, exts: exts.as_ptr(), features: 0 };
-        type CreateDevice = unsafe extern "system" fn(usize, *const DeviceInfo, usize, *mut usize) -> i32;
+        let di = DeviceInfo {
+            s_type: 3,
+            next: 0,
+            flags: 0,
+            queue_count: 1,
+            queues: &qi,
+            layer_count: 0,
+            layers: 0,
+            ext_count: exts.len() as u32,
+            exts: exts.as_ptr(),
+            features: 0,
+        };
+        type CreateDevice =
+            unsafe extern "system" fn(usize, *const DeviceInfo, usize, *mut usize) -> i32;
         let create_device = vkfn!(vk.instance_fn(instance, c"vkCreateDevice"), CreateDevice)?;
         let mut dev = 0usize;
         if unsafe { create_device(phys, &di, 0, &mut dev) } != 0 || dev == 0 {
@@ -287,7 +354,18 @@ impl Blitter {
                 exts = base_exts;
                 dmabuf_ext = DmabufExt::default();
                 want_ext_sem_fd = false;
-                let di_base = DeviceInfo { s_type: 3, next: 0, flags: 0, queue_count: 1, queues: &qi, layer_count: 0, layers: 0, ext_count: exts.len() as u32, exts: exts.as_ptr(), features: 0 };
+                let di_base = DeviceInfo {
+                    s_type: 3,
+                    next: 0,
+                    flags: 0,
+                    queue_count: 1,
+                    queues: &qi,
+                    layer_count: 0,
+                    layers: 0,
+                    ext_count: exts.len() as u32,
+                    exts: exts.as_ptr(),
+                    features: 0,
+                };
                 if unsafe { create_device(phys, &di_base, 0, &mut dev) } != 0 || dev == 0 {
                     return None;
                 }
@@ -354,7 +432,9 @@ impl Blitter {
         let mut props = [0u8; 520];
         unsafe { mem_props(phys, props.as_mut_ptr()) };
         let count = u32::from_le_bytes(props[0..4].try_into().ok()?).min(32);
-        let mem_types = (0..count as usize).map(|i| u32::from_le_bytes(props[4 + i * 8..8 + i * 8].try_into().unwrap())).collect();
+        let mem_types = (0..count as usize)
+            .map(|i| u32::from_le_bytes(props[4 + i * 8..8 + i * 8].try_into().unwrap()))
+            .collect();
         let gfx = Gfx::new(dev, &d);
         #[cfg(unix)]
         let host_dmabuf_caps = query_host_dmabuf_caps(
@@ -416,7 +496,13 @@ impl Blitter {
                 return None;
             }
         }
-        let ai = AllocInfo { s_type: 40, next: 0, pool: b.pool, level: 0, count: FRAMES as u32 };
+        let ai = AllocInfo {
+            s_type: 40,
+            next: 0,
+            pool: b.pool,
+            level: 0,
+            count: FRAMES as u32,
+        };
         if unsafe { (b.fx.alloc_cmd)(dev, &ai, b.cmds.as_mut_ptr()) } != 0 {
             return None;
         }
@@ -456,26 +542,51 @@ impl Blitter {
     }
 
     pub(super) fn memory_type(&self, bits: u64, wanted: u32) -> Option<u32> {
-        (0..self.mem_types.len() as u32).find(|&i| bits & (1 << i) != 0 && self.mem_types[i as usize] & wanted == wanted)
+        (0..self.mem_types.len() as u32)
+            .find(|&i| bits & (1 << i) != 0 && self.mem_types[i as usize] & wanted == wanted)
     }
 
     pub(super) fn alloc(&self, reqs: [u64; 3], wanted: &[u32]) -> Option<u64> {
         let type_index = wanted.iter().find_map(|w| self.memory_type(reqs[2], *w))?;
-        let ma = MemAlloc { s_type: 5, next: 0, size: reqs[0], type_index };
+        let ma = MemAlloc {
+            s_type: 5,
+            next: 0,
+            size: reqs[0],
+            type_index,
+        };
         let mut mem = 0u64;
         (unsafe { (self.fx.alloc_mem)(self.dev, &ma, 0, &mut mem) } == 0).then_some(mem)
     }
 
     /// An image of `w x h` in `format` (`usage`), in device memory.
     pub(super) fn image_fmt(&self, w: u32, h: u32, format: u32, usage: u32) -> Option<(u64, u64)> {
-        let ii = ImageInfo { s_type: 14, next: 0, flags: 0, image_type: 1, format, extent: [w, h, 1], mips: 1, layers: 1, samples: 1, tiling: 0, usage, sharing: 0, family_count: 0, families: 0, initial_layout: 0 };
+        let ii = ImageInfo {
+            s_type: 14,
+            next: 0,
+            flags: 0,
+            image_type: 1,
+            format,
+            extent: [w, h, 1],
+            mips: 1,
+            layers: 1,
+            samples: 1,
+            tiling: 0,
+            usage,
+            sharing: 0,
+            family_count: 0,
+            families: 0,
+            initial_layout: 0,
+        };
         let mut image = 0u64;
         if unsafe { (self.fx.create_image)(self.dev, &ii, 0, &mut image) } != 0 {
             return None;
         }
         let mut reqs = [0u64; 3];
         unsafe { (self.fx.image_reqs)(self.dev, image, &mut reqs) };
-        let Some(mem) = self.alloc(reqs, &[0x1, 0]).filter(|m| unsafe { (self.fx.bind_image)(self.dev, image, *m, 0) } == 0) else {
+        let Some(mem) = self
+            .alloc(reqs, &[0x1, 0])
+            .filter(|m| unsafe { (self.fx.bind_image)(self.dev, image, *m, 0) } == 0)
+        else {
             unsafe { (self.fx.destroy_image)(self.dev, image, 0) };
             return None;
         };
@@ -486,14 +597,28 @@ impl Blitter {
     /// `TRANSFER_DST` is requested so target images work with the GPU render pass too.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn image(&self, w: u32, h: u32, usage: u32) -> Option<(u64, u64)> {
-        let u = if usage & 0x2 != 0 && self.gfx.is_some() { usage | 0x10 } else { usage };
-        self.image_fmt(w, h, B8G8R8A8_UNORM, u).or_else(|| self.image_fmt(w, h, B8G8R8A8_UNORM, usage))
+        let u = if usage & 0x2 != 0 && self.gfx.is_some() {
+            usage | 0x10
+        } else {
+            usage
+        };
+        self.image_fmt(w, h, B8G8R8A8_UNORM, u)
+            .or_else(|| self.image_fmt(w, h, B8G8R8A8_UNORM, usage))
     }
 
     /// A host-visible, coherent, mapped buffer of `size` bytes (`usage`), cached where
     /// there's such memory (fast for both CPU writes and test readbacks).
     pub fn buffer(&self, size: usize, usage: u32) -> Option<(u64, u64, *mut u8)> {
-        let bi = BufferInfo { s_type: 12, next: 0, flags: 0, size: size as u64, usage, sharing: 0, family_count: 0, families: 0 };
+        let bi = BufferInfo {
+            s_type: 12,
+            next: 0,
+            flags: 0,
+            size: size as u64,
+            usage,
+            sharing: 0,
+            family_count: 0,
+            families: 0,
+        };
         let mut buf = 0u64;
         if unsafe { (self.fx.create_buffer)(self.dev, &bi, 0, &mut buf) } != 0 {
             return None;
@@ -501,9 +626,12 @@ impl Blitter {
         let mut reqs = [0u64; 3];
         unsafe { (self.fx.buffer_reqs)(self.dev, buf, &mut reqs) };
         let mut ptr = std::ptr::null_mut();
-        let mem = self.alloc(reqs, &[0x2 | 0x4 | 0x8, 0x2 | 0x4]).filter(|m| {
-            unsafe { (self.fx.bind_buffer)(self.dev, buf, *m, 0) == 0 && (self.fx.map)(self.dev, *m, 0, u64::MAX, 0, &mut ptr) == 0 }
-        });
+        let mem = self
+            .alloc(reqs, &[0x2 | 0x4 | 0x8, 0x2 | 0x4])
+            .filter(|m| unsafe {
+                (self.fx.bind_buffer)(self.dev, buf, *m, 0) == 0
+                    && (self.fx.map)(self.dev, *m, 0, u64::MAX, 0, &mut ptr) == 0
+            });
         match mem {
             Some(m) => Some((buf, m, ptr)),
             None => {
@@ -553,7 +681,8 @@ impl Blitter {
         const FENCE_WAIT_NS: u64 = 1_000_000_000;
         let s = self.slot;
         if self.in_flight[s] {
-            let r = unsafe { (self.fx.wait_fences)(self.dev, 1, &self.fences[s], 1, FENCE_WAIT_NS) };
+            let r =
+                unsafe { (self.fx.wait_fences)(self.dev, 1, &self.fences[s], 1, FENCE_WAIT_NS) };
             if r != 0 {
                 return false;
             }
@@ -571,7 +700,9 @@ impl Blitter {
         const FENCE_WAIT_NS: u64 = 1_000_000_000;
         for s in 0..FRAMES {
             if self.in_flight[s] {
-                let r = unsafe { (self.fx.wait_fences)(self.dev, 1, &self.fences[s], 1, FENCE_WAIT_NS) };
+                let r = unsafe {
+                    (self.fx.wait_fences)(self.dev, 1, &self.fences[s], 1, FENCE_WAIT_NS)
+                };
                 if r == 0 {
                     self.in_flight[s] = false;
                     #[cfg(unix)]
@@ -614,7 +745,14 @@ impl Blitter {
         unsafe {
             (self.fx.reset_cmd)(cmd, 0);
             (self.fx.begin)(cmd, &[42, 0, 1, 0]);
-            let region = BufferImageCopy { offset: 0, row_length: 0, image_height: 0, sub: [1, 0, 0, 1], offset3: [0; 3], extent: [w, h, 1] };
+            let region = BufferImageCopy {
+                offset: 0,
+                row_length: 0,
+                image_height: 0,
+                sub: [1, 0, 0, 1],
+                offset3: [0; 3],
+                extent: [w, h, 1],
+            };
             (self.fx.copy_to_buffer)(cmd, image, TRANSFER_SRC, buffer, 1, &region);
         }
         self.submit(0, 0);
@@ -672,4 +810,3 @@ impl Drop for Blitter {
         }
     }
 }
-

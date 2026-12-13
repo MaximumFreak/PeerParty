@@ -27,7 +27,8 @@ use retour::GenericDetour;
 use crate::log;
 
 type AdapterCount = unsafe extern "system" fn(usize) -> u32;
-type AdapterIdentifier = unsafe extern "system" fn(usize, u32, u32, *mut AdapterIdentifierPrefix) -> i32;
+type AdapterIdentifier =
+    unsafe extern "system" fn(usize, u32, u32, *mut AdapterIdentifierPrefix) -> i32;
 type AdapterMonitor = unsafe extern "system" fn(usize, u32) -> isize;
 type ModeCount = unsafe extern "system" fn(usize, u32, u32) -> u32;
 type EnumModes = unsafe extern "system" fn(usize, u32, u32, u32, *mut DisplayMode) -> i32;
@@ -69,9 +70,12 @@ pub(super) struct DisplayModeEx {
 const D3DERR_INVALIDCALL: i32 = 0x8876_086C_u32 as i32;
 
 /// Per object kind (0: `IDirect3D9`'s, 1: a 9Ex object's own, when they differ).
-static ADAPTER_COUNT: [OnceLock<GenericDetour<AdapterCount>>; 2] = [OnceLock::new(), OnceLock::new()];
-static ADAPTER_IDENT: [OnceLock<GenericDetour<AdapterIdentifier>>; 2] = [OnceLock::new(), OnceLock::new()];
-static ADAPTER_MON: [OnceLock<GenericDetour<AdapterMonitor>>; 2] = [OnceLock::new(), OnceLock::new()];
+static ADAPTER_COUNT: [OnceLock<GenericDetour<AdapterCount>>; 2] =
+    [OnceLock::new(), OnceLock::new()];
+static ADAPTER_IDENT: [OnceLock<GenericDetour<AdapterIdentifier>>; 2] =
+    [OnceLock::new(), OnceLock::new()];
+static ADAPTER_MON: [OnceLock<GenericDetour<AdapterMonitor>>; 2] =
+    [OnceLock::new(), OnceLock::new()];
 static COUNT: [OnceLock<GenericDetour<ModeCount>>; 2] = [OnceLock::new(), OnceLock::new()];
 static ENUM: [OnceLock<GenericDetour<EnumModes>>; 2] = [OnceLock::new(), OnceLock::new()];
 static CURRENT: [OnceLock<GenericDetour<DisplayModeOf>>; 2] = [OnceLock::new(), OnceLock::new()];
@@ -124,7 +128,9 @@ fn patch_device_name(dst: &mut [u8; 32], src: &[u8; 32]) {
 fn told(what: &str, (w, h): (u32, u32)) {
     static TOLD: AtomicBool = AtomicBool::new(false);
     if !TOLD.swap(true, Ordering::Relaxed) {
-        log!("video: the game asks Direct3D 9 for display modes ({what}): it's told its pane's {w}x{h}, the one fullscreen mode, so a fullscreen device it makes is the pane's size");
+        log!(
+            "video: the game asks Direct3D 9 for display modes ({what}): it's told its pane's {w}x{h}, the one fullscreen mode, so a fullscreen device it makes is the pane's size"
+        );
     }
 }
 
@@ -135,9 +141,19 @@ fn pane_count(real: u32) -> u32 {
 
 /// Mode `index` as told in a pane: the first real mode's format and the screen's refresh
 /// rate (`refresh`, 0 when unknown: the real mode's), at the pane's size; none past it.
-fn pane_mode(index: u32, real_first: Option<DisplayMode>, refresh: u32, pane: (u32, u32)) -> Option<DisplayMode> {
+fn pane_mode(
+    index: u32,
+    real_first: Option<DisplayMode>,
+    refresh: u32,
+    pane: (u32, u32),
+) -> Option<DisplayMode> {
     let m = real_first.filter(|_| index == 0)?;
-    Some(DisplayMode { width: pane.0, height: pane.1, refresh: if refresh != 0 { refresh } else { m.refresh }, format: m.format })
+    Some(DisplayMode {
+        width: pane.0,
+        height: pane.1,
+        refresh: if refresh != 0 { refresh } else { m.refresh },
+        format: m.format,
+    })
 }
 
 /// Where the plain object's slots 4–8 and 15 are (0: not hooked yet).
@@ -159,24 +175,84 @@ pub(super) fn install(d3d: usize, ex: bool) -> usize {
             PLAIN[i].store(at, Ordering::Release);
         }
         n += match (s, k) {
-            (4, 0) => super::arm(&ADAPTER_COUNT[0], at, adapter_count0 as AdapterCount, "GetAdapterCount"),
-            (4, _) => super::arm(&ADAPTER_COUNT[1], at, adapter_count1 as AdapterCount, "GetAdapterCount (9Ex)"),
-            (5, 0) => super::arm(&ADAPTER_IDENT[0], at, adapter_ident0 as AdapterIdentifier, "GetAdapterIdentifier"),
-            (5, _) => super::arm(&ADAPTER_IDENT[1], at, adapter_ident1 as AdapterIdentifier, "GetAdapterIdentifier (9Ex)"),
+            (4, 0) => super::arm(
+                &ADAPTER_COUNT[0],
+                at,
+                adapter_count0 as AdapterCount,
+                "GetAdapterCount",
+            ),
+            (4, _) => super::arm(
+                &ADAPTER_COUNT[1],
+                at,
+                adapter_count1 as AdapterCount,
+                "GetAdapterCount (9Ex)",
+            ),
+            (5, 0) => super::arm(
+                &ADAPTER_IDENT[0],
+                at,
+                adapter_ident0 as AdapterIdentifier,
+                "GetAdapterIdentifier",
+            ),
+            (5, _) => super::arm(
+                &ADAPTER_IDENT[1],
+                at,
+                adapter_ident1 as AdapterIdentifier,
+                "GetAdapterIdentifier (9Ex)",
+            ),
             (6, 0) => super::arm(&COUNT[0], at, count0 as ModeCount, "GetAdapterModeCount"),
-            (6, _) => super::arm(&COUNT[1], at, count1 as ModeCount, "GetAdapterModeCount (9Ex)"),
+            (6, _) => super::arm(
+                &COUNT[1],
+                at,
+                count1 as ModeCount,
+                "GetAdapterModeCount (9Ex)",
+            ),
             (7, 0) => super::arm(&ENUM[0], at, enum0 as EnumModes, "EnumAdapterModes"),
             (7, _) => super::arm(&ENUM[1], at, enum1 as EnumModes, "EnumAdapterModes (9Ex)"),
-            (8, 0) => super::arm(&CURRENT[0], at, current0 as DisplayModeOf, "GetAdapterDisplayMode"),
-            (8, _) => super::arm(&CURRENT[1], at, current1 as DisplayModeOf, "GetAdapterDisplayMode (9Ex)"),
-            (_, 0) => super::arm(&ADAPTER_MON[0], at, adapter_mon0 as AdapterMonitor, "GetAdapterMonitor"),
-            _ => super::arm(&ADAPTER_MON[1], at, adapter_mon1 as AdapterMonitor, "GetAdapterMonitor (9Ex)"),
+            (8, 0) => super::arm(
+                &CURRENT[0],
+                at,
+                current0 as DisplayModeOf,
+                "GetAdapterDisplayMode",
+            ),
+            (8, _) => super::arm(
+                &CURRENT[1],
+                at,
+                current1 as DisplayModeOf,
+                "GetAdapterDisplayMode (9Ex)",
+            ),
+            (_, 0) => super::arm(
+                &ADAPTER_MON[0],
+                at,
+                adapter_mon0 as AdapterMonitor,
+                "GetAdapterMonitor",
+            ),
+            _ => super::arm(
+                &ADAPTER_MON[1],
+                at,
+                adapter_mon1 as AdapterMonitor,
+                "GetAdapterMonitor (9Ex)",
+            ),
         };
     }
     if ex {
-        n += super::arm(&COUNT_EX, slot(d3d, 17), count_ex as ModeCountEx, "GetAdapterModeCountEx");
-        n += super::arm(&ENUM_EX, slot(d3d, 18), enum_ex as EnumModesEx, "EnumAdapterModesEx");
-        n += super::arm(&CURRENT_EX, slot(d3d, 19), current_ex as DisplayModeOfEx, "GetAdapterDisplayModeEx");
+        n += super::arm(
+            &COUNT_EX,
+            slot(d3d, 17),
+            count_ex as ModeCountEx,
+            "GetAdapterModeCountEx",
+        );
+        n += super::arm(
+            &ENUM_EX,
+            slot(d3d, 18),
+            enum_ex as EnumModesEx,
+            "EnumAdapterModesEx",
+        );
+        n += super::arm(
+            &CURRENT_EX,
+            slot(d3d, 19),
+            current_ex as DisplayModeOfEx,
+            "GetAdapterDisplayModeEx",
+        );
     }
     n
 }
@@ -188,7 +264,9 @@ fn adapter_count(k: usize, this: usize) -> u32 {
         if real > clamped {
             static TOLD: AtomicBool = AtomicBool::new(false);
             if !TOLD.swap(true, Ordering::Relaxed) {
-                log!("video: the game asks Direct3D 9 for its adapters (GetAdapterCount={real}): told {clamped} (matching its pane's single enumerated monitor)");
+                log!(
+                    "video: the game asks Direct3D 9 for its adapters (GetAdapterCount={real}): told {clamped} (matching its pane's single enumerated monitor)"
+                );
             }
         }
         return clamped;
@@ -196,8 +274,19 @@ fn adapter_count(k: usize, this: usize) -> u32 {
     real
 }
 
-fn adapter_ident(k: usize, this: usize, adapter: u32, flags: u32, out: *mut AdapterIdentifierPrefix) -> i32 {
-    let hr = unsafe { ADAPTER_IDENT[k].get().unwrap().call(this, adapter, flags, out) };
+fn adapter_ident(
+    k: usize,
+    this: usize,
+    adapter: u32,
+    flags: u32,
+    out: *mut AdapterIdentifierPrefix,
+) -> i32 {
+    let hr = unsafe {
+        ADAPTER_IDENT[k]
+            .get()
+            .unwrap()
+            .call(this, adapter, flags, out)
+    };
     if hr >= 0
         && !out.is_null()
         && adapter == 0
@@ -226,9 +315,20 @@ fn count(k: usize, this: usize, adapter: u32, format: u32) -> u32 {
     }
 }
 
-fn enum_modes(k: usize, this: usize, adapter: u32, format: u32, index: u32, out: *mut DisplayMode) -> i32 {
-    let real = |i: u32, out: *mut DisplayMode| unsafe { ENUM[k].get().unwrap().call(this, adapter, format, i, out) };
-    let Some(p) = pane() else { return real(index, out) };
+fn enum_modes(
+    k: usize,
+    this: usize,
+    adapter: u32,
+    format: u32,
+    index: u32,
+    out: *mut DisplayMode,
+) -> i32 {
+    let real = |i: u32, out: *mut DisplayMode| unsafe {
+        ENUM[k].get().unwrap().call(this, adapter, format, i, out)
+    };
+    let Some(p) = pane() else {
+        return real(index, out);
+    };
     told("EnumAdapterModes", p);
     if out.is_null() {
         return real(index, out);
@@ -379,25 +479,49 @@ mod tests {
 
     #[test]
     fn a_pane_is_the_one_mode() {
-        let first = DisplayMode { width: 640, height: 480, refresh: 60, format: 22 };
+        let first = DisplayMode {
+            width: 640,
+            height: 480,
+            refresh: 60,
+            format: 22,
+        };
         let m = pane_mode(0, Some(first), 144, (1720, 1440)).unwrap();
-        assert_eq!((m.width, m.height, m.refresh, m.format), (1720, 1440, 144, 22));
+        assert_eq!(
+            (m.width, m.height, m.refresh, m.format),
+            (1720, 1440, 144, 22)
+        );
         let m = pane_mode(0, Some(first), 0, (1720, 1440)).unwrap();
         assert_eq!(m.refresh, 60, "the screen's rate unknown: the real mode's");
-        assert!(pane_mode(1, Some(first), 144, (1720, 1440)).is_none(), "no second mode");
-        assert!(pane_mode(0, None, 144, (1720, 1440)).is_none(), "no mode in that format: none");
+        assert!(
+            pane_mode(1, Some(first), 144, (1720, 1440)).is_none(),
+            "no second mode"
+        );
+        assert!(
+            pane_mode(0, None, 144, (1720, 1440)).is_none(),
+            "no mode in that format: none"
+        );
         assert_eq!((pane_count(0), pane_count(1), pane_count(57)), (0, 1, 1));
     }
 
     #[test]
     fn adapter_identifier_device_name_offset_matches_d3d9_abi() {
-        assert_eq!(std::mem::offset_of!(AdapterIdentifierPrefix, device_name), 1024);
+        assert_eq!(
+            std::mem::offset_of!(AdapterIdentifierPrefix, device_name),
+            1024
+        );
         assert_eq!(std::mem::size_of::<AdapterIdentifierPrefix>(), 1056);
     }
 
     #[test]
     fn single_monitor_pane_reports_one_adapter_mapped_to_pane_monitor() {
-        assert_eq!((pane_adapter_count(0), pane_adapter_count(1), pane_adapter_count(3)), (0, 1, 1));
+        assert_eq!(
+            (
+                pane_adapter_count(0),
+                pane_adapter_count(1),
+                pane_adapter_count(3)
+            ),
+            (0, 1, 1)
+        );
         // Adapter 0 maps to the pane's monitor (including when the pane sits on a secondary monitor).
         assert_eq!(pane_adapter_monitor(0, 0x1001, Some(0x2002)), 0x2002);
         // Outside a single-monitor pane view, or for invalid/other adapters, pass through.

@@ -18,17 +18,17 @@
 //!   only resolved once its load finishes, so `patch_imports` runs when the SDK is
 //!   first used and then now and again, not as modules map.
 
+use peerparty_core::sync::traced::Mutex;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{LazyLock, OnceLock};
-use peerparty_core::sync::traced::Mutex;
 
 use retour::GenericDetour;
 
-use crate::sys::hook::with_lock;
 use crate::log;
-use crate::sys::win::module_of;
+use crate::sys::hook::with_lock;
 use crate::sys::pe::Export;
+use crate::sys::win::module_of;
 
 pub type Resolver = fn(&str) -> Option<usize>;
 
@@ -39,9 +39,11 @@ struct Module {
 }
 
 static MODULES: Mutex<Vec<Module>> = Mutex::new("sys.swap.modules", Vec::new());
-static PATCHED: LazyLock<Mutex<HashSet<(usize, usize)>>> = LazyLock::new(|| Mutex::new("sys.swap.patched", Default::default()));
+static PATCHED: LazyLock<Mutex<HashSet<(usize, usize)>>> =
+    LazyLock::new(|| Mutex::new("sys.swap.patched", Default::default()));
 /// (importer, SDK) pairs whose imports point here.
-static IMPORTERS: LazyLock<Mutex<HashSet<(usize, usize)>>> = LazyLock::new(|| Mutex::new("sys.swap.importers", Default::default()));
+static IMPORTERS: LazyLock<Mutex<HashSet<(usize, usize)>>> =
+    LazyLock::new(|| Mutex::new("sys.swap.importers", Default::default()));
 
 type GetProcAddressFn = unsafe extern "system" fn(usize, *const u8) -> usize;
 type GetProcAddressForCallerFn = unsafe extern "system" fn(usize, *const u8, usize) -> usize;
@@ -52,8 +54,10 @@ static GET_PROC_FOR_CALLER: OnceLock<GenericDetour<GetProcAddressForCallerFn>> =
 /// kernelbase's own GetProcAddress, which the import-table detour calls.
 static REAL_GET_PROC: AtomicUsize = AtomicUsize::new(0);
 /// Modules whose GetProcAddress imports point here, and modules never to touch.
-static IAT_DONE: LazyLock<Mutex<HashSet<usize>>> = LazyLock::new(|| Mutex::new("sys.swap.iat_done", Default::default()));
-static LEAVE_ALONE: LazyLock<Mutex<HashSet<usize>>> = LazyLock::new(|| Mutex::new("sys.swap.leave_alone", Default::default()));
+static IAT_DONE: LazyLock<Mutex<HashSet<usize>>> =
+    LazyLock::new(|| Mutex::new("sys.swap.iat_done", Default::default()));
+static LEAVE_ALONE: LazyLock<Mutex<HashSet<usize>>> =
+    LazyLock::new(|| Mutex::new("sys.swap.leave_alone", Default::default()));
 
 fn inline() -> bool {
     static INLINE: OnceLock<bool> = OnceLock::new();
@@ -90,14 +94,24 @@ pub fn patch_get_proc_imports() {
         return;
     }
     static WINDOWS: OnceLock<String> = OnceLock::new();
-    let windows = WINDOWS.get_or_init(|| std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into()).to_ascii_lowercase());
+    let windows = WINDOWS.get_or_init(|| {
+        std::env::var("SystemRoot")
+            .unwrap_or_else(|_| r"C:\Windows".into())
+            .to_ascii_lowercase()
+    });
     let mut pending = false;
     for (base, full) in crate::watch::modules_full() {
-        if crate::sys::lock(&IAT_DONE).contains(&base) || crate::sys::lock(&LEAVE_ALONE).contains(&base) {
+        if crate::sys::lock(&IAT_DONE).contains(&base)
+            || crate::sys::lock(&LEAVE_ALONE).contains(&base)
+        {
             continue;
         }
         let lower = full.to_ascii_lowercase();
-        let file = lower.rsplit(['\\', '/']).next().unwrap_or_default().to_string();
+        let file = lower
+            .rsplit(['\\', '/'])
+            .next()
+            .unwrap_or_default()
+            .to_string();
         let system = (lower.starts_with(windows.as_str()) && !lower.contains(r"\microsoft.net\"))
             || lower.contains(r"\microsoft\windows defender\")
             || lower.contains(r"\windows defender\");
@@ -110,7 +124,10 @@ pub fn patch_get_proc_imports() {
         let mut n = 0;
         let mut chained = Vec::new();
         let mut unbound = false;
-        for imp in imports.iter().filter(|i| i.name == "GetProcAddress" && loader_dll(&i.dll)) {
+        for imp in imports
+            .iter()
+            .filter(|i| i.name == "GetProcAddress" && loader_dll(&i.dll))
+        {
             let now = unsafe { imp.slot.read() };
             // An unbound slot still holds its ILT value; a bound one an address in a DLL.
             if now == imp.unbound || now < 0x1_0000 {
@@ -133,7 +150,9 @@ pub fn patch_get_proc_imports() {
                         f
                     }
                     None => {
-                        log!("swap {full}: GetProcAddress already redirected and no chain slot left; left as it is");
+                        log!(
+                            "swap {full}: GetProcAddress already redirected and no chain slot left; left as it is"
+                        );
                         continue;
                     }
                 }
@@ -151,7 +170,9 @@ pub fn patch_get_proc_imports() {
             log!("swap {full}: GetProcAddress comes to peerparty");
         }
         for by in chained {
-            log!("swap {full}: GetProcAddress was already redirected to {by}; peerparty passes it what it doesn't answer");
+            log!(
+                "swap {full}: GetProcAddress was already redirected to {by}; peerparty passes it what it doesn't answer"
+            );
         }
     }
     if !pending {
@@ -181,7 +202,8 @@ static CHAIN_LOCK: Mutex<()> = Mutex::new("sys.swap.chain_lock", ());
 macro_rules! chained_detours {
     ($($n:literal)*) => { [$(chained_get_proc::<$n> as GetProcAddressFn),*] };
 }
-static CHAINED: [GetProcAddressFn; CHAINS] = chained_detours!(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15);
+static CHAINED: [GetProcAddressFn; CHAINS] =
+    chained_detours!(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15);
 
 /// The detour that answers what PeerParty answers and hands everything else to `next`
 /// (another module's GetProcAddress redirect). The same `next` shares one detour.
@@ -275,7 +297,11 @@ pub fn pause(paused: bool) {
 
 fn substitute(module: usize, name: *const u8) -> Option<usize> {
     // Hooked for VR lookups alone (vr.rs), nothing else is swapped.
-    if module == 0 || (name as usize) <= 0xffff || !crate::net::enabled() || crate::net::skip("swap") {
+    if module == 0
+        || (name as usize) <= 0xffff
+        || !crate::net::enabled()
+        || crate::net::skip("swap")
+    {
         return None;
     }
     let resolve = {
@@ -302,8 +328,13 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-unsafe extern "system" fn chained_get_proc<const N: usize>(module: usize, name: *const u8) -> usize {
-    crate::sys::ffi::catch_ffi(0, || unsafe { get_proc(module, name, CHAIN_NEXT[N].load(Ordering::Acquire)) })
+unsafe extern "system" fn chained_get_proc<const N: usize>(
+    module: usize,
+    name: *const u8,
+) -> usize {
+    crate::sys::ffi::catch_ffi(0, || unsafe {
+        get_proc(module, name, CHAIN_NEXT[N].load(Ordering::Acquire))
+    })
 }
 
 /// GetProcAddress as the game sees it: PeerParty's swaps, else `next` (another
@@ -376,7 +407,10 @@ crate::sys::ffi::ffi_fn! {
 /// asks; there's no 32-bit Vivox stand-in.)
 #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
 pub fn importers_patched(base: usize) -> usize {
-    crate::sys::lock(&IMPORTERS).iter().filter(|(_, b)| *b == base).count()
+    crate::sys::lock(&IMPORTERS)
+        .iter()
+        .filter(|(_, b)| *b == base)
+        .count()
 }
 
 /// Points every module's static imports of a registered SDK at the resolver's
@@ -408,7 +442,10 @@ pub fn patch_imports() {
             let mut cache: HashMap<String, Option<usize>> = HashMap::new();
             let mut n = 0;
             let imports = unsafe { crate::sys::pe::imports(module as *const u8) };
-            let theirs: Vec<_> = imports.iter().filter(|i| i.dll.eq_ignore_ascii_case(sdk)).collect();
+            let theirs: Vec<_> = imports
+                .iter()
+                .filter(|i| i.dll.eq_ignore_ascii_case(sdk))
+                .collect();
             if theirs.iter().any(|i| unsafe { i.slot.read() } == i.unbound) {
                 crate::sys::lock(&PATCHED).remove(&(module, *base));
                 pending = true;
@@ -416,7 +453,11 @@ pub fn patch_imports() {
             }
             // Only patch imports bound to this loaded instance of `sdk`, so a second
             // module with the same file name never overwrites slots bound to the first.
-            if !theirs.is_empty() && !theirs.iter().any(|i| module_of(unsafe { i.slot.read() }) == *base) {
+            if !theirs.is_empty()
+                && !theirs
+                    .iter()
+                    .any(|i| module_of(unsafe { i.slot.read() }) == *base)
+            {
                 continue;
             }
             if !theirs.is_empty() {

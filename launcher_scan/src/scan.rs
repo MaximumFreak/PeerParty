@@ -21,7 +21,6 @@ pub enum Source {
     Added,
 }
 
-
 #[derive(Clone, Debug)]
 pub struct Game {
     pub name: String,
@@ -41,8 +40,17 @@ pub enum Found {
 
 /// Folder names under a Games folder that are never games (the importer's list).
 const NOT_GAME_FOLDERS: &[&str] = &[
-    "artbook", "GamingRepair", "_Redist", "Redist", "redsit", "_redsit", "update_folder", "_CommonRedist",
-    "Support", "__MACOSX", "Prefixes",
+    "artbook",
+    "GamingRepair",
+    "_Redist",
+    "Redist",
+    "redsit",
+    "_redsit",
+    "update_folder",
+    "_CommonRedist",
+    "Support",
+    "__MACOSX",
+    "Prefixes",
 ];
 
 /// Subfolders of a Games folder that group other games rather than being a game
@@ -50,7 +58,10 @@ const NOT_GAME_FOLDERS: &[&str] = &[
 const CONTAINER_FOLDERS: &[&str] = &["Heroic"];
 
 pub fn is_not_game_folder(name: &str) -> bool {
-    name.starts_with('.') || NOT_GAME_FOLDERS.iter().any(|n| n.eq_ignore_ascii_case(name))
+    name.starts_with('.')
+        || NOT_GAME_FOLDERS
+            .iter()
+            .any(|n| n.eq_ignore_ascii_case(name))
 }
 
 /// Steam entries that are tools, not games.
@@ -73,7 +84,11 @@ pub fn scan(folders: Vec<PathBuf>, tx: Sender<Found>) {
     if let Some(shown) = shown_library() {
         // A recording's library: the stores and game folders of this PC would show its
         // owner's games.
-        eprintln!("peerparty: library: only the Steam games in {} ({}); the PC's stores and game folders aren't read", shown.display(), peerparty_protocol::env::LIBRARY);
+        eprintln!(
+            "peerparty: library: only the Steam games in {} ({}); the PC's stores and game folders aren't read",
+            shown.display(),
+            peerparty_protocol::env::LIBRARY
+        );
         steam_games(&shown, &steam_libraries(&shown), &send);
     } else {
         let store_exes = std::cell::RefCell::new(HashSet::new());
@@ -88,7 +103,11 @@ pub fn scan(folders: Vec<PathBuf>, tx: Sender<Found>) {
         crate::scan_installed_games(&record_and_send);
         let store_exes = store_exes.into_inner();
         let store_dirs = store_dirs.into_inner();
-        let shortcuts = if folders.is_empty() { HashSet::new() } else { crate::lnk::collect_shortcut_targets(&folders) };
+        let shortcuts = if folders.is_empty() {
+            HashSet::new()
+        } else {
+            crate::lnk::collect_shortcut_targets(&folders)
+        };
         for root in folders {
             folder_inner(&root, &shortcuts, &store_exes, &store_dirs, false, &send);
         }
@@ -98,7 +117,9 @@ pub fn scan(folders: Vec<PathBuf>, tx: Sender<Found>) {
 
 /// `PEERPARTY_LIBRARY`'s folder, when it names one.
 fn shown_library() -> Option<PathBuf> {
-    std::env::var_os(peerparty_protocol::env::LIBRARY).map(PathBuf::from).filter(|p| p.is_absolute() && p.is_dir())
+    std::env::var_os(peerparty_protocol::env::LIBRARY)
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute() && p.is_dir())
 }
 
 /// Strips `(v1.2)` and `[GOG]` style tags from a folder name.
@@ -114,7 +135,11 @@ pub fn clean_name(folder: &str) -> String {
         }
     }
     let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
-    if out.is_empty() { folder.to_string() } else { out }
+    if out.is_empty() {
+        folder.to_string()
+    } else {
+        out
+    }
 }
 
 // ---- Steam ----
@@ -140,7 +165,10 @@ pub fn steam_libraries(steam: &Path) -> Vec<PathBuf> {
         for line in vdf.lines() {
             if let Some(path) = acf_value(line, "path") {
                 let lib = PathBuf::from(path).join("steamapps");
-                if !libs.iter().any(|l| l.as_os_str().eq_ignore_ascii_case(lib.as_os_str())) {
+                if !libs
+                    .iter()
+                    .any(|l| l.as_os_str().eq_ignore_ascii_case(lib.as_os_str()))
+                {
                     libs.push(lib);
                 }
             }
@@ -154,7 +182,10 @@ fn steam_art(steam: &Path, id: &str) -> (Option<PathBuf>, Option<PathBuf>) {
     let cache = steam.join("appcache").join("librarycache");
     let mut cover = None;
     let mut header = None;
-    for (name, slot) in [("library_600x900.jpg", &mut cover), ("header.jpg", &mut header)] {
+    for (name, slot) in [
+        ("library_600x900.jpg", &mut cover),
+        ("header.jpg", &mut header),
+    ] {
         let flat = cache.join(format!("{id}_{name}"));
         if flat.is_file() {
             *slot = Some(flat);
@@ -180,16 +211,22 @@ fn steam_art(steam: &Path, id: &str) -> (Option<PathBuf>, Option<PathBuf>) {
 /// The games in Steam's libraries `libs` (`steam`: Steam's own folder, for the art).
 pub fn steam_games(steam: &Path, libs: &[PathBuf], send: &dyn Fn(Game)) {
     for lib in libs {
-        let Ok(entries) = fs::read_dir(lib) else { continue };
+        let Ok(entries) = fs::read_dir(lib) else {
+            continue;
+        };
         for e in entries.flatten() {
             let file = e.file_name().to_string_lossy().to_lowercase();
             if !(file.starts_with("appmanifest_") && file.ends_with(".acf")) {
                 continue;
             }
-            let Ok(text) = fs::read_to_string(e.path()) else { continue };
-            let (Some(id), Some(name), Some(installdir)) =
-                (acf_value(&text, "appid"), acf_value(&text, "name"), acf_value(&text, "installdir"))
-            else {
+            let Ok(text) = fs::read_to_string(e.path()) else {
+                continue;
+            };
+            let (Some(id), Some(name), Some(installdir)) = (
+                acf_value(&text, "appid"),
+                acf_value(&text, "name"),
+                acf_value(&text, "installdir"),
+            ) else {
                 continue;
             };
             if id == STEAMWORKS_SAMPLE || STEAM_TOOLS.iter().any(|t| name.starts_with(t)) {
@@ -198,7 +235,9 @@ pub fn steam_games(steam: &Path, libs: &[PathBuf], send: &dyn Fn(Game)) {
             // A full path stays as it is (`join` replaces): a recording's library
             // (PEERPARTY_LIBRARY) lists a game installed in the real one that way.
             let dir = lib.join("common").join(&installdir);
-            let Some(exe) = mainexe::find(&dir) else { continue };
+            let Some(exe) = mainexe::find(&dir) else {
+                continue;
+            };
             let (cover, art) = steam_art(steam, &id);
             send(Game {
                 name,
@@ -223,7 +262,9 @@ fn record_path(set: &mut HashSet<String>, path: &Path) {
 
 fn has_path(set: &HashSet<String>, path: &Path) -> bool {
     set.contains(&peerparty_launcher_rt::store::key_of(path))
-        || fs::canonicalize(path).ok().is_some_and(|real| set.contains(&peerparty_launcher_rt::store::key_of(&real)))
+        || fs::canonicalize(path)
+            .ok()
+            .is_some_and(|real| set.contains(&peerparty_launcher_rt::store::key_of(&real)))
 }
 
 fn folder_inner(
@@ -234,7 +275,9 @@ fn folder_inner(
     in_container: bool,
     send: &dyn Fn(Game),
 ) {
-    let Ok(entries) = fs::read_dir(root) else { return };
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
     let mut dirs: Vec<PathBuf> = entries
         .flatten()
         .map(|e| e.path())
@@ -242,18 +285,28 @@ fn folder_inner(
         .collect();
     dirs.sort();
     for dir in dirs {
-        let name = dir.file_name().unwrap_or_default().to_string_lossy().to_string();
+        let name = dir
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
         if is_not_game_folder(&name) {
             continue;
         }
-        if !in_container && CONTAINER_FOLDERS.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
+        if !in_container
+            && CONTAINER_FOLDERS
+                .iter()
+                .any(|n| n.eq_ignore_ascii_case(&name))
+        {
             folder_inner(&dir, shortcuts, store_exes, store_dirs, true, send);
             continue;
         }
         if in_container && has_path(store_dirs, &dir) {
             continue;
         }
-        let Some(exe) = mainexe::find_with_shortcuts(&dir, Some(shortcuts)) else { continue };
+        let Some(exe) = mainexe::find_with_shortcuts(&dir, Some(shortcuts)) else {
+            continue;
+        };
         if in_container && has_path(store_exes, &exe) {
             continue;
         }
@@ -273,10 +326,19 @@ fn folder_inner(
 pub fn loose(exe: &Path, source: Source) -> Game {
     let dir = exe.parent().unwrap_or(Path::new("")).to_path_buf();
     // A program called Game.exe or Launcher.exe says less than its folder does.
-    let stem = exe.file_stem().unwrap_or_default().to_string_lossy().to_string();
+    let stem = exe
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_string();
     let folder = dir.file_name().map(|f| f.to_string_lossy().to_string());
     let name = match folder {
-        Some(f) if !f.eq_ignore_ascii_case("bin") && !f.eq_ignore_ascii_case("win64") && !f.eq_ignore_ascii_case("x64") && !f.eq_ignore_ascii_case("compat") => {
+        Some(f)
+            if !f.eq_ignore_ascii_case("bin")
+                && !f.eq_ignore_ascii_case("win64")
+                && !f.eq_ignore_ascii_case("x64")
+                && !f.eq_ignore_ascii_case("compat") =>
+        {
             clean_name(&f)
         }
         _ => stem,
@@ -306,13 +368,17 @@ mod tests {
     fn reads_acf_values() {
         let acf = "\"AppState\"\n{\n\t\"appid\"\t\t\"1234570\"\n\t\"name\"\t\t\"Some Game's Sequel 3\"\n\t\"installdir\"\t\t\"Some Game 3\"\n}";
         assert_eq!(acf_value(acf, "appid").as_deref(), Some("1234570"));
-        assert_eq!(acf_value(acf, "name").as_deref(), Some("Some Game's Sequel 3"));
+        assert_eq!(
+            acf_value(acf, "name").as_deref(),
+            Some("Some Game's Sequel 3")
+        );
         assert_eq!(acf_value(acf, "path"), None);
     }
 
     #[test]
     fn a_recordings_library_lists_its_own_games_and_one_installed_elsewhere() {
-        let root = std::env::temp_dir().join(format!("peerparty-shown-library-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("peerparty-shown-library-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let (shown, real) = (root.join("shown"), root.join("real").join("Lantern"));
         let apps = shown.join("steamapps");
@@ -321,15 +387,43 @@ mod tests {
         fs::create_dir_all(shown.join("appcache").join("librarycache")).unwrap();
         fs::write(apps.join("common").join("Made Up").join("MadeUp.exe"), "MZ").unwrap();
         fs::write(real.join("Lantern.exe"), "MZ").unwrap();
-        fs::write(shown.join("appcache").join("librarycache").join("11_library_600x900.jpg"), "").unwrap();
-        let acf = |id: &str, name: &str, dir: &str| format!("\"AppState\"\n{{\n\t\"appid\"\t\t\"{id}\"\n\t\"name\"\t\t\"{name}\"\n\t\"installdir\"\t\t\"{dir}\"\n}}");
-        fs::write(apps.join("appmanifest_11.acf"), acf("11", "Made Up", "Made Up")).unwrap();
-        fs::write(apps.join("appmanifest_12.acf"), acf("12", "Lantern", &real.display().to_string().replace('\\', "\\\\"))).unwrap();
+        fs::write(
+            shown
+                .join("appcache")
+                .join("librarycache")
+                .join("11_library_600x900.jpg"),
+            "",
+        )
+        .unwrap();
+        let acf = |id: &str, name: &str, dir: &str| {
+            format!(
+                "\"AppState\"\n{{\n\t\"appid\"\t\t\"{id}\"\n\t\"name\"\t\t\"{name}\"\n\t\"installdir\"\t\t\"{dir}\"\n}}"
+            )
+        };
+        fs::write(
+            apps.join("appmanifest_11.acf"),
+            acf("11", "Made Up", "Made Up"),
+        )
+        .unwrap();
+        fs::write(
+            apps.join("appmanifest_12.acf"),
+            acf(
+                "12",
+                "Lantern",
+                &real.display().to_string().replace('\\', "\\\\"),
+            ),
+        )
+        .unwrap();
         let found = std::cell::RefCell::new(Vec::new());
-        steam_games(&shown, &steam_libraries(&shown), &|g| found.borrow_mut().push(g));
+        steam_games(&shown, &steam_libraries(&shown), &|g| {
+            found.borrow_mut().push(g)
+        });
         let mut found = found.into_inner();
         found.sort_by(|a, b| a.name.cmp(&b.name));
-        assert_eq!(found.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), ["Lantern", "Made Up"]);
+        assert_eq!(
+            found.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(),
+            ["Lantern", "Made Up"]
+        );
         assert_eq!(found[0].exe, real.join("Lantern.exe"));
         assert!(found[1].cover.is_some());
         let _ = fs::remove_dir_all(&root);
@@ -337,7 +431,8 @@ mod tests {
 
     #[test]
     fn heroic_container_folder_scans_games_inside_and_never_itself() {
-        let root = std::env::temp_dir().join(format!("peerparty-heroic-container-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("peerparty-heroic-container-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let heroic = root.join("Heroic");
         fs::create_dir_all(heroic.join("Lantern")).unwrap();
@@ -355,10 +450,21 @@ mod tests {
         record_path(&mut store_dirs, &heroic.join("AlreadyEpic"));
 
         let found = std::cell::RefCell::new(Vec::new());
-        folder_inner(&root, &HashSet::new(), &store_exes, &store_dirs, false, &|g| found.borrow_mut().push(g));
+        folder_inner(
+            &root,
+            &HashSet::new(),
+            &store_exes,
+            &store_dirs,
+            false,
+            &|g| found.borrow_mut().push(g),
+        );
         let mut names: Vec<String> = found.into_inner().into_iter().map(|g| g.name).collect();
         names.sort();
-        assert_eq!(names, ["DirectGame", "Lantern"], "Heroic folder itself, Prefixes, and store-claimed games must not be emitted");
+        assert_eq!(
+            names,
+            ["DirectGame", "Lantern"],
+            "Heroic folder itself, Prefixes, and store-claimed games must not be emitted"
+        );
         let _ = fs::remove_dir_all(&root);
     }
 }

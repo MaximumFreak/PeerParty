@@ -36,7 +36,7 @@ use std::io::Write;
 use std::ops::{Deref, DerefMut};
 use std::panic::Location;
 use std::ptr;
-use std::sync::atomic::{fence, AtomicPtr, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, Ordering, fence};
 use std::sync::{OnceLock, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
@@ -49,7 +49,10 @@ pub struct Thresholds {
     pub repeat: Duration,
 }
 
-pub const DEFAULT_THRESHOLDS: Thresholds = Thresholds { report_after: Duration::from_secs(2), repeat: Duration::from_secs(10) };
+pub const DEFAULT_THRESHOLDS: Thresholds = Thresholds {
+    report_after: Duration::from_secs(2),
+    repeat: Duration::from_secs(10),
+};
 
 /// Polls without sleeping (spin, then yield) before a waiter enters the registry.
 const SPIN_POLLS: u32 = 32;
@@ -113,8 +116,11 @@ struct Registry {
     waits: BTreeMap<u64, Wait>,
 }
 
-static REGISTRY: std::sync::Mutex<Registry> =
-    std::sync::Mutex::new(Registry { threads: BTreeMap::new(), dead: VecDeque::new(), waits: BTreeMap::new() });
+static REGISTRY: std::sync::Mutex<Registry> = std::sync::Mutex::new(Registry {
+    threads: BTreeMap::new(),
+    dead: VecDeque::new(),
+    waits: BTreeMap::new(),
+});
 
 fn registry() -> std::sync::MutexGuard<'static, Registry> {
     REGISTRY.lock().unwrap_or_else(PoisonError::into_inner)
@@ -135,7 +141,14 @@ impl Slot {
     fn register() -> Slot {
         let id = NEXT_THREAD.fetch_add(1, Ordering::Relaxed);
         let name = std::thread::current().name().unwrap_or("?").to_owned();
-        registry().threads.insert(id, ThreadInfo { name, tid: os_thread_id(), alive: true });
+        registry().threads.insert(
+            id,
+            ThreadInfo {
+                name,
+                tid: os_thread_id(),
+                alive: true,
+            },
+        );
         Slot(id)
     }
 }
@@ -261,7 +274,8 @@ impl<T> Mutex<T> {
     pub fn lock_within(&self, within: Duration) -> Option<MutexGuard<'_, T>> {
         let site = Location::caller();
         let me = current_thread_id();
-        self.acquire(me, site).or_else(|| self.wait(me, site, Some(within)))
+        self.acquire(me, site)
+            .or_else(|| self.wait(me, site, Some(within)))
     }
 
     /// The thread (see `current_thread_id`) and place that hold it, if any.
@@ -282,12 +296,16 @@ impl<T> Mutex<T> {
             Err(TryLockError::WouldBlock) => return None,
         };
         self.mark(me, site);
-        Some(MutexGuard { lock: self, inner: Some(g) })
+        Some(MutexGuard {
+            lock: self,
+            inner: Some(g),
+        })
     }
 
     fn mark(&self, me: u64, site: &'static Location<'static>) {
         self.since_ns.store(now_ns(), Ordering::Relaxed);
-        self.site.store(ptr::from_ref(site).cast_mut(), Ordering::Relaxed);
+        self.site
+            .store(ptr::from_ref(site).cast_mut(), Ordering::Relaxed);
         self.owner.store(me, Ordering::Release);
     }
 
@@ -308,7 +326,12 @@ impl<T> Mutex<T> {
     }
 
     /// Sleeps until an unlock wakes it or `nap` has passed; the lock if it is free first.
-    fn sleep(&self, me: u64, site: &'static Location<'static>, nap: Duration) -> Option<MutexGuard<'_, T>> {
+    fn sleep(
+        &self,
+        me: u64,
+        site: &'static Location<'static>,
+        nap: Duration,
+    ) -> Option<MutexGuard<'_, T>> {
         let gate = self.gate.lock();
         self.sleepers.fetch_add(1, Ordering::Relaxed);
         fence(Ordering::SeqCst);
@@ -331,12 +354,21 @@ impl<T> Mutex<T> {
         let thread = self.owner.load(Ordering::Acquire);
         // SAFETY: only ever null or a `&'static Location` stored by `mark`.
         let site = unsafe { self.site.load(Ordering::Relaxed).as_ref() };
-        Holder { thread, site, since_ns: self.since_ns.load(Ordering::Relaxed) }
+        Holder {
+            thread,
+            site,
+            since_ns: self.since_ns.load(Ordering::Relaxed),
+        }
     }
 
     /// The slow path: poll with a backoff, report what the registry shows. `None` after `within`.
     #[cold]
-    fn wait(&self, me: u64, site: &'static Location<'static>, within: Option<Duration>) -> Option<MutexGuard<'_, T>> {
+    fn wait(
+        &self,
+        me: u64,
+        site: &'static Location<'static>,
+        within: Option<Duration>,
+    ) -> Option<MutexGuard<'_, T>> {
         self.contended.fetch_add(1, Ordering::Relaxed);
         let start = Instant::now();
         let deadline = within.and_then(|d| start.checked_add(d));
@@ -350,7 +382,12 @@ impl<T> Mutex<T> {
                 return Some(g);
             }
         }
-        let mut turn = Turn { me, registered: false, pending: None, last: None };
+        let mut turn = Turn {
+            me,
+            registered: false,
+            pending: None,
+            last: None,
+        };
         let mut sleep = FIRST_SLEEP;
         loop {
             if let Some(g) = self.acquire(me, site) {
@@ -378,7 +415,13 @@ impl<T> Mutex<T> {
     }
 
     /// Publishes this wait and decides whether to report something about it now.
-    fn examine(&self, turn: &mut Turn, site: &'static Location<'static>, start: Instant, holder: Holder) -> Option<String> {
+    fn examine(
+        &self,
+        turn: &mut Turn,
+        site: &'static Location<'static>,
+        start: Instant,
+        holder: Holder,
+    ) -> Option<String> {
         let now = Instant::now();
         let waited = now.duration_since(start);
         let me = turn.me;
@@ -386,7 +429,14 @@ impl<T> Mutex<T> {
         let known = me != UNKNOWN;
         // Exiting threads would all share the UNKNOWN entry: they stay out of the cycle search.
         if known {
-            reg.waits.insert(me, Wait { lock: self.name, site, holder });
+            reg.waits.insert(
+                me,
+                Wait {
+                    lock: self.name,
+                    site,
+                    holder,
+                },
+            );
             turn.registered = true;
         }
         let kind;
@@ -403,7 +453,9 @@ impl<T> Mutex<T> {
             sig[0] = 2;
             sig[1..=n].copy_from_slice(&path[..n]);
             sig_len = n + 1;
-        } else if holder.thread != UNKNOWN && !reg.threads.get(&holder.thread).is_some_and(|t| t.alive) {
+        } else if holder.thread != UNKNOWN
+            && !reg.threads.get(&holder.thread).is_some_and(|t| t.alive)
+        {
             kind = Kind::DeadHolder;
             sig[0] = 3;
             sig[1] = holder.thread;
@@ -446,7 +498,10 @@ impl<T> Mutex<T> {
                 place(holder.site)
             ),
             Kind::Cycle(n) => {
-                let mut text = format!("deadlock: cycle of {n} thread{}: ", if n == 1 { "" } else { "s" });
+                let mut text = format!(
+                    "deadlock: cycle of {n} thread{}: ",
+                    if n == 1 { "" } else { "s" }
+                );
                 for (i, t) in path[..n].iter().enumerate() {
                     if let Some(w) = reg.waits.get(t) {
                         if i > 0 {
@@ -536,7 +591,9 @@ fn cycle(reg: &Registry, me: u64) -> Option<([u64; MAX_CYCLE], usize)> {
 }
 
 fn fnv(words: &[u64]) -> u64 {
-    words.iter().fold(0xcbf29ce484222325, |h, w| (h ^ w).wrapping_mul(0x100000001b3))
+    words.iter().fold(0xcbf29ce484222325, |h, w| {
+        (h ^ w).wrapping_mul(0x100000001b3)
+    })
 }
 
 fn who(reg: &Registry, id: u64) -> String {
@@ -560,7 +617,11 @@ fn age(now_ns: u64, since_ns: u64) -> String {
 }
 
 fn fmt_duration(d: Duration) -> String {
-    if d < Duration::from_secs(1) { format!("{} ms", d.as_millis()) } else { format!("{:.1} s", d.as_secs_f64()) }
+    if d < Duration::from_secs(1) {
+        format!("{} ms", d.as_millis())
+    } else {
+        format!("{:.1} s", d.as_secs_f64())
+    }
 }
 
 // ---- the guard
@@ -626,7 +687,10 @@ mod tests {
     static CAPTURED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
     fn capture(line: &str) {
-        CAPTURED.lock().unwrap_or_else(|e| e.into_inner()).push(line.to_owned());
+        CAPTURED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(line.to_owned());
     }
 
     /// Every test installs the same capturing reporter and reads back only the lines naming its own
@@ -638,7 +702,11 @@ mod tests {
     fn reports_of(lock: &str) -> Vec<String> {
         let quoted = format!("\"{lock}\"");
         let all = CAPTURED.lock().unwrap_or_else(|e| e.into_inner());
-        let lines: Vec<String> = all.iter().filter(|l| l.contains(&quoted)).cloned().collect();
+        let lines: Vec<String> = all
+            .iter()
+            .filter(|l| l.contains(&quoted))
+            .cloned()
+            .collect();
         for l in &lines {
             assert!(!l.contains("0x"), "an address in a report: {l}");
             assert!(!l.contains('\n'), "a report is one line: {l}");
@@ -646,7 +714,10 @@ mod tests {
         lines
     }
 
-    const FAST: Thresholds = Thresholds { report_after: Duration::from_millis(50), repeat: Duration::from_millis(150) };
+    const FAST: Thresholds = Thresholds {
+        report_after: Duration::from_millis(50),
+        repeat: Duration::from_millis(150),
+    };
 
     #[test]
     fn two_threads_in_a_cycle_are_described() {
@@ -672,14 +743,20 @@ mod tests {
         a.join().unwrap();
         b.join().unwrap();
         let lines = reports_of("cyc.one");
-        let cycle: Vec<_> = lines.iter().filter(|l| l.starts_with("deadlock:")).collect();
+        let cycle: Vec<_> = lines
+            .iter()
+            .filter(|l| l.starts_with("deadlock:"))
+            .collect();
         assert!(!cycle.is_empty(), "no cycle reported: {lines:?}");
         let l = cycle[0];
         for want in ["\"cyc.one\"", "\"cyc.two\"", "\"cyc-a\"", "\"cyc-b\""] {
             assert!(l.contains(want), "{want} missing from {l}");
         }
         // Each of the two threads: where it holds, where it waits.
-        assert!(l.matches("traced.rs:").count() >= 4, "places missing from {l}");
+        assert!(
+            l.matches("traced.rs:").count() >= 4,
+            "places missing from {l}"
+        );
         // The locks are free again.
         assert!(one.lock_within(Duration::from_millis(200)).is_some());
         assert!(two.lock_within(Duration::from_millis(200)).is_some());
@@ -700,9 +777,15 @@ mod tests {
             .join()
             .unwrap();
         let lines = reports_of("self.dl");
-        let l = lines.iter().find(|l| l.starts_with("deadlock:")).unwrap_or_else(|| panic!("not reported: {lines:?}"));
+        let l = lines
+            .iter()
+            .find(|l| l.starts_with("deadlock:"))
+            .unwrap_or_else(|| panic!("not reported: {lines:?}"));
         assert!(l.contains("\"self-deadlocker\""), "{l}");
-        assert!(l.matches("traced.rs:").count() >= 2, "places missing from {l}");
+        assert!(
+            l.matches("traced.rs:").count() >= 2,
+            "places missing from {l}"
+        );
         // Reported once, not at each turn of the wait.
         assert_eq!(lines.len(), 1, "{lines:?}");
     }
@@ -720,11 +803,22 @@ mod tests {
             .unwrap();
         assert!(m.lock_within(Duration::from_millis(400)).is_none());
         let lines = reports_of("dead.holder");
-        let l = lines.iter().find(|l| l.starts_with("lock:")).unwrap_or_else(|| panic!("not reported: {lines:?}"));
+        let l = lines
+            .iter()
+            .find(|l| l.starts_with("lock:"))
+            .unwrap_or_else(|| panic!("not reported: {lines:?}"));
         assert!(l.contains("no longer exists"), "{l}");
         assert!(l.contains("\"leaker\""), "{l}");
         // Confirmed at the second poll, then again at each interval: never one per poll.
-        assert!((1..=3).contains(&lines.iter().filter(|l| l.contains("no longer exists")).count()), "{lines:?}");
+        assert!(
+            (1..=3).contains(
+                &lines
+                    .iter()
+                    .filter(|l| l.contains("no longer exists"))
+                    .count()
+            ),
+            "{lines:?}"
+        );
     }
 
     #[test]
@@ -838,7 +932,10 @@ mod tests {
     #[test]
     fn waiting_on_a_condvar_releases_the_lock() {
         install();
-        let pair = Arc::new((Mutex::with_thresholds("cv.state", false, FAST), crate::sync::Condvar::new()));
+        let pair = Arc::new((
+            Mutex::with_thresholds("cv.state", false, FAST),
+            crate::sync::Condvar::new(),
+        ));
         let waiter = {
             let pair = pair.clone();
             std::thread::spawn(move || {
@@ -848,11 +945,17 @@ mod tests {
                     g = g.wait_timeout(&pair.1, Duration::from_millis(500));
                     turns += 1;
                 }
-                (*g, pair.0.holder().map(|h| h.0) == Some(current_thread_id()))
+                (
+                    *g,
+                    pair.0.holder().map(|h| h.0) == Some(current_thread_id()),
+                )
             })
         };
         std::thread::sleep(Duration::from_millis(80));
-        assert!(pair.0.holder().is_none(), "no holder while the waiter sleeps in the condvar");
+        assert!(
+            pair.0.holder().is_none(),
+            "no holder while the waiter sleeps in the condvar"
+        );
         *pair.0.lock() = true;
         pair.1.notify_all();
         let (seen, holder_back) = waiter.join().unwrap();
@@ -881,12 +984,14 @@ mod tests {
     fn a_condvar_wait_on_a_poisoned_lock_goes_on() {
         let m = Arc::new(Mutex::new("poisoned.cv", 7u32));
         let m2 = m.clone();
-        assert!(std::thread::spawn(move || {
-            let _g = m2.lock();
-            panic!("poisons it");
-        })
-        .join()
-        .is_err());
+        assert!(
+            std::thread::spawn(move || {
+                let _g = m2.lock();
+                panic!("poisons it");
+            })
+            .join()
+            .is_err()
+        );
         let cv = crate::sync::Condvar::new();
         let g = m.lock().wait_timeout(&cv, Duration::from_millis(10));
         assert_eq!(*g, 7);
@@ -910,7 +1015,10 @@ mod tests {
             // Past the spinning, asleep on the lock's condvar.
             let asleep = Instant::now();
             while m.sleepers.load(Ordering::Relaxed) == 0 {
-                assert!(asleep.elapsed() < Duration::from_secs(5), "the waiter never went to sleep");
+                assert!(
+                    asleep.elapsed() < Duration::from_secs(5),
+                    "the waiter never went to sleep"
+                );
                 std::thread::yield_now();
             }
             let released = Instant::now();
@@ -943,7 +1051,11 @@ mod tests {
                 *std::hint::black_box(&ours).lock() += 1;
             }
             let b = t.elapsed();
-            println!("round {round}: std {:.1} ns, checked {:.1} ns per lock+unlock", a.as_nanos() as f64 / N as f64, b.as_nanos() as f64 / N as f64);
+            println!(
+                "round {round}: std {:.1} ns, checked {:.1} ns per lock+unlock",
+                a.as_nanos() as f64 / N as f64,
+                b.as_nanos() as f64 / N as f64
+            );
         }
     }
 }

@@ -7,9 +7,9 @@
 //! needs its own handler; const generics give one per (class, slots). On x64 the caller
 //! cleans up, so one ten-argument handler per class serves every count.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::OnceLock;
 use peerparty_core::sync::traced::Mutex;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use super::abi::result;
 
@@ -68,7 +68,8 @@ unsafe fn run(class: u8, a: &[usize]) -> usize {
             if callback != 0 {
                 super::later(move || {
                     let info = failed_info(client_data, at);
-                    let f: unsafe extern "system" fn(*const usize) = unsafe { std::mem::transmute(callback) };
+                    let f: unsafe extern "system" fn(*const usize) =
+                        unsafe { std::mem::transmute(callback) };
                     unsafe { f(info.as_ptr()) };
                 });
             }
@@ -222,7 +223,9 @@ fn thunk_code(id: usize, handler: usize) -> Vec<u8> {
         c.extend((id as u64).to_le_bytes());
         c.extend([0x48, 0xB8]); // mov rax, called
         c.extend((note as u64).to_le_bytes());
-        c.extend([0xFF, 0xD0, 0x48, 0x83, 0xC4, 0x28, 0x41, 0x59, 0x41, 0x58, 0x5A, 0x59]); // call rax; add rsp,0x28; pop r9, r8, rdx, rcx
+        c.extend([
+            0xFF, 0xD0, 0x48, 0x83, 0xC4, 0x28, 0x41, 0x59, 0x41, 0x58, 0x5A, 0x59,
+        ]); // call rax; add rsp,0x28; pop r9, r8, rdx, rcx
         c.extend([0x48, 0xB8]); // mov rax, handler
         c.extend((handler as u64).to_le_bytes());
         c.extend([0xFF, 0xE0]); // jmp rax
@@ -248,7 +251,9 @@ pub fn noted(name: &str, handler: usize) -> usize {
     if name.ends_with("_Release") || name.contains("_RemoveNotify") {
         return handler;
     }
-    let Some((write, base)) = block() else { return handler };
+    let Some((write, base)) = block() else {
+        return handler;
+    };
     let mut names = crate::sys::lock(&NAMES);
     if let Some(i) = names.iter().position(|n| *n == name) {
         return base + i * THUNK;
@@ -259,7 +264,9 @@ pub fn noted(name: &str, handler: usize) -> usize {
     }
     let code = thunk_code(id, handler);
     debug_assert!(code.len() <= THUNK);
-    unsafe { std::ptr::copy_nonoverlapping(code.as_ptr(), (write + id * THUNK) as *mut u8, code.len()) };
+    unsafe {
+        std::ptr::copy_nonoverlapping(code.as_ptr(), (write + id * THUNK) as *mut u8, code.len())
+    };
     names.push(Box::leak(name.to_string().into_boxed_str()));
     base + id * THUNK
 }
@@ -274,11 +281,20 @@ mod tests {
         let f: unsafe extern "system" fn(usize, usize, usize, usize) -> usize =
             unsafe { std::mem::transmute(noted("EOS_Test_CopyThing", h)) };
         let mut out = 0x5678usize;
-        assert_eq!(unsafe { f(1, 2, 3, &mut out as *mut usize as usize) }, result::NOT_FOUND as usize);
+        assert_eq!(
+            unsafe { f(1, 2, 3, &mut out as *mut usize as usize) },
+            result::NOT_FOUND as usize
+        );
         assert_eq!(out, 0, "the fourth argument came through");
-        let id = crate::sys::lock(&NAMES).iter().position(|n| *n == "EOS_Test_CopyThing").unwrap();
+        let id = crate::sys::lock(&NAMES)
+            .iter()
+            .position(|n| *n == "EOS_Test_CopyThing")
+            .unwrap();
         assert!(CALLED[id].load(Ordering::Relaxed));
-        assert_eq!(noted("EOS_Test_CopyThing", h), noted("EOS_Test_CopyThing", h));
+        assert_eq!(
+            noted("EOS_Test_CopyThing", h),
+            noted("EOS_Test_CopyThing", h)
+        );
         assert_eq!(noted("EOS_Test_Release", h), h);
         // Six arguments: two on the stack past the shadow space.
         let z = handler(Class::Async, 6).unwrap();
@@ -333,10 +349,16 @@ mod tests {
         let read = |class: u8| failed_info(0xC0DE, client_data_slot(class));
         let i = read(ASYNC_AFTER_PTR);
         let s = unsafe { &*(i.as_ptr() as *const AfterPtr) };
-        assert_eq!((s.result, s.user, s.client_data), (result::NO_CONNECTION, 0, 0xC0DE));
+        assert_eq!(
+            (s.result, s.user, s.client_data),
+            (result::NO_CONNECTION, 0, 0xC0DE)
+        );
         let i = read(ASYNC_AFTER_U32);
         let s = unsafe { &*(i.as_ptr() as *const AfterU32) };
-        assert_eq!((s.result, s.snapshot, s.client_data), (result::NO_CONNECTION, 0, 0xC0DE));
+        assert_eq!(
+            (s.result, s.snapshot, s.client_data),
+            (result::NO_CONNECTION, 0, 0xC0DE)
+        );
         let i = read(ASYNC);
         let s = unsafe { &*(i.as_ptr() as *const Plain) };
         assert_eq!((s.result, s.client_data), (result::NO_CONNECTION, 0xC0DE));
@@ -373,7 +395,10 @@ mod tests {
         // Copy(i) where i >= slots returns NOT_FOUND without touching memory.
         let copy_oob: unsafe extern "system" fn(usize, usize, usize) -> usize =
             unsafe { std::mem::transmute(handler(Class::Copy(3), 3).unwrap()) };
-        assert_eq!(unsafe { copy_oob(1, 2, 0x1234) }, result::NOT_FOUND as usize);
+        assert_eq!(
+            unsafe { copy_oob(1, 2, 0x1234) },
+            result::NOT_FOUND as usize
+        );
 
         // Copy(i) with null out pointer returns NOT_FOUND safely.
         let copy_null: unsafe extern "system" fn(usize, usize, usize) -> usize =
@@ -383,7 +408,10 @@ mod tests {
         // Copy with unsupported index falls back to Result (NO_CONNECTION).
         let copy_other: unsafe extern "system" fn(usize, usize, usize) -> usize =
             unsafe { std::mem::transmute(handler(Class::Copy(9), 3).unwrap()) };
-        assert_eq!(unsafe { copy_other(1, 2, 3) }, result::NO_CONNECTION as usize);
+        assert_eq!(
+            unsafe { copy_other(1, 2, 3) },
+            result::NO_CONNECTION as usize
+        );
     }
 
     #[test]

@@ -142,10 +142,7 @@ fn glyph(ch: char) -> (f32, &'static [Prim]) {
         Seg(0.35, 0.06, 0.64, 0.94),
         Seg(0.16, 0.66, 0.54, 0.66),
     ];
-    const T: &[Prim] = &[
-        Seg(0.04, 0.06, 0.58, 0.06),
-        Seg(0.31, 0.06, 0.31, 0.94),
-    ];
+    const T: &[Prim] = &[Seg(0.04, 0.06, 0.58, 0.06), Seg(0.31, 0.06, 0.31, 0.94)];
     const Y: &[Prim] = &[
         Seg(0.06, 0.06, 0.33, 0.50),
         Seg(0.60, 0.06, 0.33, 0.50),
@@ -166,10 +163,7 @@ fn glyph(ch: char) -> (f32, &'static [Prim]) {
         Arc(0.31, 0.28, 0.22, 0.5 * PI, 1.85 * PI),
         Arc(0.31, 0.72, 0.22, -0.5 * PI, 0.85 * PI),
     ];
-    const L: &[Prim] = &[
-        Seg(0.08, 0.06, 0.08, 0.94),
-        Seg(0.08, 0.94, 0.49, 0.94),
-    ];
+    const L: &[Prim] = &[Seg(0.08, 0.06, 0.08, 0.94), Seg(0.08, 0.94, 0.49, 0.94)];
     const I: &[Prim] = &[Seg(0.13, 0.06, 0.13, 0.94)];
     const N: &[Prim] = &[
         Seg(0.08, 0.94, 0.08, 0.06),
@@ -253,8 +247,14 @@ fn draw_text(
         let (gw_norm, prims) = glyph(ch);
         let gw = gw_norm * height;
         if !prims.is_empty()
-            && let Some((x_min, x_max, y_min, y_max)) =
-                clamp_bbox(x_cursor - pad, x_cursor + gw + pad, y0_box - pad, y0_box + height + pad, w, h)
+            && let Some((x_min, x_max, y_min, y_max)) = clamp_bbox(
+                x_cursor - pad,
+                x_cursor + gw + pad,
+                y0_box - pad,
+                y0_box + height + pad,
+                w,
+                h,
+            )
         {
             for y in y_min..=y_max {
                 let fy = y as f32;
@@ -307,7 +307,11 @@ fn draw_backdrop(buf: &mut [u8], w: u32, h: u32, focal_x: f32, focal_y: f32) {
             let fx = x as f32;
             let nx = fx * inv_wf;
             let diag = nx * 0.55 + ny * 0.45;
-            let mut col = [mix(11.0, 29.0, diag), mix(16.0, 20.0, diag), mix(38.0, 62.0, diag)];
+            let mut col = [
+                mix(11.0, 29.0, diag),
+                mix(16.0, 20.0, diag),
+                mix(38.0, 62.0, diag),
+            ];
 
             let d1 = (fx - c1.0).hypot(fy - c1.1) / r1;
             if d1 < 1.0 {
@@ -337,7 +341,8 @@ fn draw_backdrop(buf: &mut [u8], w: u32, h: u32, focal_x: f32, focal_y: f32) {
             let dx_line = (fx - focal_x).abs();
             if dx_line < 1.5 || dy_line < 1.5 {
                 let fade = smoothstep(min_dim * 0.90, min_dim * 0.20, dist_f);
-                let line_a = smoothstep(1.5, 0.0, dx_line).max(smoothstep(1.5, 0.0, dy_line)) * 0.06 * fade;
+                let line_a =
+                    smoothstep(1.5, 0.0, dx_line).max(smoothstep(1.5, 0.0, dy_line)) * 0.06 * fade;
                 col = mix3(col, [210.0, 225.0, 255.0], line_a);
             }
 
@@ -360,14 +365,23 @@ fn draw_split_cards(buf: &mut [u8], w: u32, h: u32, cx: f32, cy: f32, scale: f32
     let rad = scale * 0.055;
     let panes = [
         (cx - gap * 0.5 - pw * 0.5, cy - gap * 0.5 - ph * 0.5, CYAN),
-        (cx + gap * 0.5 + pw * 0.5, cy - gap * 0.5 - ph * 0.5, MAGENTA),
+        (
+            cx + gap * 0.5 + pw * 0.5,
+            cy - gap * 0.5 - ph * 0.5,
+            MAGENTA,
+        ),
         (cx - gap * 0.5 - pw * 0.5, cy + gap * 0.5 + ph * 0.5, GOLD),
         (cx + gap * 0.5 + pw * 0.5, cy + gap * 0.5 + ph * 0.5, VIOLET),
     ];
     for (pcx, pcy, col) in panes {
-        let Some((x_min, x_max, y_min, y_max)) =
-            clamp_bbox(pcx - pw * 0.5 - 6.0, pcx + pw * 0.5 + 6.0, pcy - ph * 0.5 - 6.0, pcy + ph * 0.5 + 6.0, w, h)
-        else {
+        let Some((x_min, x_max, y_min, y_max)) = clamp_bbox(
+            pcx - pw * 0.5 - 6.0,
+            pcx + pw * 0.5 + 6.0,
+            pcy - ph * 0.5 - 6.0,
+            pcy + ph * 0.5 + 6.0,
+            w,
+            h,
+        ) else {
             continue;
         };
         for y in y_min..=y_max {
@@ -385,13 +399,27 @@ fn draw_split_cards(buf: &mut [u8], w: u32, h: u32, cx: f32, cy: f32, scale: f32
 }
 
 /// Renders the PeerParty 3-node constellation, orbital rings, halos, and party sparks.
-fn draw_emblem(buf: &mut [u8], w: u32, h: u32, cx: f32, cy: f32, size: f32, opacity: f32, ring_boost: f32) {
+fn draw_emblem(
+    buf: &mut [u8],
+    w: u32,
+    h: u32,
+    cx: f32,
+    cy: f32,
+    size: f32,
+    opacity: f32,
+    ring_boost: f32,
+) {
     let r_outer = size * 0.58;
     let r_inner = size * 0.45;
 
-    if let Some((x_min, x_max, y_min, y_max)) =
-        clamp_bbox(cx - r_outer - 12.0, cx + r_outer + 12.0, cy - r_outer - 12.0, cy + r_outer + 12.0, w, h)
-    {
+    if let Some((x_min, x_max, y_min, y_max)) = clamp_bbox(
+        cx - r_outer - 12.0,
+        cx + r_outer + 12.0,
+        cy - r_outer - 12.0,
+        cy + r_outer + 12.0,
+        w,
+        h,
+    ) {
         for y in y_min..=y_max {
             for x in x_min..=x_max {
                 let dist = (x as f32 - cx).hypot(y as f32 - cy);
@@ -423,7 +451,9 @@ fn draw_emblem(buf: &mut [u8], w: u32, h: u32, cx: f32, cy: f32, size: f32, opac
 
     for (nx, ny, col) in nodes {
         let hr = node_r * 3.4;
-        let Some((x0, x1, y0, y1)) = clamp_bbox(nx - hr, nx + hr, ny - hr, ny + hr, w, h) else { continue };
+        let Some((x0, x1, y0, y1)) = clamp_bbox(nx - hr, nx + hr, ny - hr, ny + hr, w, h) else {
+            continue;
+        };
         for y in y0..=y1 {
             for x in x0..=x1 {
                 let d = (x as f32 - nx).hypot(y as f32 - ny) / hr;
@@ -435,7 +465,14 @@ fn draw_emblem(buf: &mut [u8], w: u32, h: u32, cx: f32, cy: f32, size: f32, opac
         }
     }
 
-    if let Some((lx0, lx1, ly0, ly1)) = clamp_bbox(cx - size * 0.55, cx + size * 0.55, cy - size * 0.55, cy + size * 0.55, w, h) {
+    if let Some((lx0, lx1, ly0, ly1)) = clamp_bbox(
+        cx - size * 0.55,
+        cx + size * 0.55,
+        cy - size * 0.55,
+        cy + size * 0.55,
+        w,
+        h,
+    ) {
         for y in ly0..=ly1 {
             let fy = y as f32;
             for x in lx0..=lx1 {
@@ -451,8 +488,12 @@ fn draw_emblem(buf: &mut [u8], w: u32, h: u32, cx: f32, cy: f32, size: f32, opac
                     continue;
                 }
                 let d = seg_dist(fx, fy, nodes[0].0, nodes[0].1, nodes[1].0, nodes[1].1)
-                    .min(seg_dist(fx, fy, nodes[1].0, nodes[1].1, nodes[2].0, nodes[2].1))
-                    .min(seg_dist(fx, fy, nodes[2].0, nodes[2].1, nodes[0].0, nodes[0].1))
+                    .min(seg_dist(
+                        fx, fy, nodes[1].0, nodes[1].1, nodes[2].0, nodes[2].1,
+                    ))
+                    .min(seg_dist(
+                        fx, fy, nodes[2].0, nodes[2].1, nodes[0].0, nodes[0].1,
+                    ))
                     - link_w;
                 if d < 1.2 {
                     let cov = smoothstep(1.2, -0.6, d) * gap_cov * opacity;
@@ -464,7 +505,9 @@ fn draw_emblem(buf: &mut [u8], w: u32, h: u32, cx: f32, cy: f32, size: f32, opac
 
     for (nx, ny, col) in nodes {
         let rr = node_r + 2.0;
-        let Some((x0, x1, y0, y1)) = clamp_bbox(nx - rr, nx + rr, ny - rr, ny + rr, w, h) else { continue };
+        let Some((x0, x1, y0, y1)) = clamp_bbox(nx - rr, nx + rr, ny - rr, ny + rr, w, h) else {
+            continue;
+        };
         for y in y0..=y1 {
             let fy = y as f32;
             for x in x0..=x1 {
@@ -472,7 +515,8 @@ fn draw_emblem(buf: &mut [u8], w: u32, h: u32, cx: f32, cy: f32, size: f32, opac
                 let d = (fx - nx).hypot(fy - ny) - node_r;
                 if d < 1.2 {
                     let cov = smoothstep(1.2, -0.6, d) * opacity;
-                    let hd = (fx - (nx - node_r * 0.25)).hypot(fy - (ny - node_r * 0.25)) / (node_r * 1.15);
+                    let hd = (fx - (nx - node_r * 0.25)).hypot(fy - (ny - node_r * 0.25))
+                        / (node_r * 1.15);
                     let hi = (1.0 - hd).clamp(0.0, 1.0).powf(1.6) * 0.48;
                     let c = mix3(col, [255.0, 255.0, 255.0], hi);
                     blend_over(buf, w, x, y, c, cov);
@@ -492,7 +536,10 @@ fn draw_emblem(buf: &mut [u8], w: u32, h: u32, cx: f32, cy: f32, size: f32, opac
     ];
     for (fx0, fy0, fr, col) in confetti {
         let rr = fr + 2.0;
-        let Some((x0, x1, y0, y1)) = clamp_bbox(fx0 - rr, fx0 + rr, fy0 - rr, fy0 + rr, w, h) else { continue };
+        let Some((x0, x1, y0, y1)) = clamp_bbox(fx0 - rr, fx0 + rr, fy0 - rr, fy0 + rr, w, h)
+        else {
+            continue;
+        };
         for y in y0..=y1 {
             for x in x0..=x1 {
                 let d = (x as f32 - fx0).hypot(y as f32 - fy0) - fr;
@@ -506,7 +553,14 @@ fn draw_emblem(buf: &mut [u8], w: u32, h: u32, cx: f32, cy: f32, size: f32, opac
 }
 
 fn draw_accent_bar(buf: &mut [u8], w: u32, h: u32, cx: f32, cy: f32, half_w: f32, half_h: f32) {
-    let Some((x0, x1, y0, y1)) = clamp_bbox(cx - half_w - 2.0, cx + half_w + 2.0, cy - half_h - 2.0, cy + half_h + 2.0, w, h) else {
+    let Some((x0, x1, y0, y1)) = clamp_bbox(
+        cx - half_w - 2.0,
+        cx + half_w + 2.0,
+        cy - half_h - 2.0,
+        cy + half_h + 2.0,
+        w,
+        h,
+    ) else {
         return;
     };
     for y in y0..=y1 {
@@ -515,7 +569,11 @@ fn draw_accent_bar(buf: &mut [u8], w: u32, h: u32, cx: f32, cy: f32, half_w: f32
             if d < 1.2 {
                 let cov = smoothstep(1.2, -0.6, d);
                 let t = ((x as f32 - (cx - half_w)) / (2.0 * half_w)).clamp(0.0, 1.0);
-                let col = if t < 0.5 { mix3(CYAN, MAGENTA, t * 2.0) } else { mix3(MAGENTA, GOLD, (t - 0.5) * 2.0) };
+                let col = if t < 0.5 {
+                    mix3(CYAN, MAGENTA, t * 2.0)
+                } else {
+                    mix3(MAGENTA, GOLD, (t - 0.5) * 2.0)
+                };
                 blend_over(buf, w, x, y, col, cov * 0.92);
             }
         }
@@ -527,7 +585,14 @@ fn draw_border(buf: &mut [u8], w: u32, h: u32) {
     let corner_r = 14.0f32;
     let wf = w as f32;
     let hf = h as f32;
-    let Some((min_x, max_x, min_y, max_y)) = clamp_bbox(margin - 2.0, wf - margin + 2.0, margin - 2.0, hf - margin + 2.0, w, h) else {
+    let Some((min_x, max_x, min_y, max_y)) = clamp_bbox(
+        margin - 2.0,
+        wf - margin + 2.0,
+        margin - 2.0,
+        hf - margin + 2.0,
+        w,
+        h,
+    ) else {
         return;
     };
     let inset = margin + corner_r + 2.0;
@@ -542,7 +607,15 @@ fn draw_border(buf: &mut [u8], w: u32, h: u32) {
             if in_y_band && x > inner_x0 && x < inner_x1 {
                 continue;
             }
-            let d = rrect_sdf(x as f32, y as f32, wf * 0.5, hf * 0.5, wf * 0.5 - margin, hf * 0.5 - margin, corner_r);
+            let d = rrect_sdf(
+                x as f32,
+                y as f32,
+                wf * 0.5,
+                hf * 0.5,
+                wf * 0.5 - margin,
+                hf * 0.5 - margin,
+                corner_r,
+            );
             if d.abs() < 1.5 {
                 let a = smoothstep(1.5, 0.0, d.abs()) * 0.14;
                 blend_over(buf, w, x, y, [200.0, 220.0, 255.0], a);
@@ -559,7 +632,11 @@ fn wordmark_color(ch_idx: usize, t_x: f32, ny: f32) -> Rgb {
         let base = if u < 0.52 {
             mix3([96.0, 228.0, 255.0], [255.0, 112.0, 186.0], u / 0.52)
         } else {
-            mix3([255.0, 112.0, 186.0], [255.0, 216.0, 84.0], (u - 0.52) / 0.48)
+            mix3(
+                [255.0, 112.0, 186.0],
+                [255.0, 216.0, 84.0],
+                (u - 0.52) / 0.48,
+            )
         };
         mix3([255.0, 255.0, 255.0], base, 0.68 + 0.24 * ny)
     }
@@ -571,10 +648,43 @@ pub fn render_capsule() -> Vec<u8> {
     let mut buf = vec![0u8; (w * h * 4) as usize];
     draw_backdrop(&mut buf, w, h, w as f32 * 0.5, h as f32 * 0.37);
     draw_split_cards(&mut buf, w, h, w as f32 * 0.5, h as f32 * 0.37, 470.0);
-    draw_emblem(&mut buf, w, h, w as f32 * 0.5, h as f32 * 0.37, 300.0, 1.0, 1.0);
-    draw_text(&mut buf, w, h, "PEERPARTY", w as f32 * 0.5, 678.0, 68.0, 0.095, 7.0, true, wordmark_color);
+    draw_emblem(
+        &mut buf,
+        w,
+        h,
+        w as f32 * 0.5,
+        h as f32 * 0.37,
+        300.0,
+        1.0,
+        1.0,
+    );
+    draw_text(
+        &mut buf,
+        w,
+        h,
+        "PEERPARTY",
+        w as f32 * 0.5,
+        678.0,
+        68.0,
+        0.095,
+        7.0,
+        true,
+        wordmark_color,
+    );
     draw_accent_bar(&mut buf, w, h, w as f32 * 0.5, 738.0, 130.0, 2.5);
-    draw_text(&mut buf, w, h, "CO-OP · SPLIT SCREEN · LAN", w as f32 * 0.5, 782.0, 20.0, 0.085, 5.5, false, |_, _, _| [184.0, 198.0, 232.0]);
+    draw_text(
+        &mut buf,
+        w,
+        h,
+        "CO-OP · SPLIT SCREEN · LAN",
+        w as f32 * 0.5,
+        782.0,
+        20.0,
+        0.085,
+        5.5,
+        false,
+        |_, _, _| [184.0, 198.0, 232.0],
+    );
     draw_border(&mut buf, w, h);
     buf
 }
@@ -586,9 +696,33 @@ pub fn render_wide() -> Vec<u8> {
     draw_backdrop(&mut buf, w, h, 240.0, h as f32 * 0.5);
     draw_split_cards(&mut buf, w, h, 240.0, h as f32 * 0.5, 310.0);
     draw_emblem(&mut buf, w, h, 240.0, h as f32 * 0.5, 225.0, 1.0, 1.0);
-    draw_text(&mut buf, w, h, "PEERPARTY", 625.0, 182.0, 64.0, 0.095, 6.5, true, wordmark_color);
+    draw_text(
+        &mut buf,
+        w,
+        h,
+        "PEERPARTY",
+        625.0,
+        182.0,
+        64.0,
+        0.095,
+        6.5,
+        true,
+        wordmark_color,
+    );
     draw_accent_bar(&mut buf, w, h, 625.0, 238.0, 140.0, 2.5);
-    draw_text(&mut buf, w, h, "CO-OP · SPLIT SCREEN · LAN", 625.0, 278.0, 19.0, 0.085, 5.0, false, |_, _, _| [184.0, 198.0, 232.0]);
+    draw_text(
+        &mut buf,
+        w,
+        h,
+        "CO-OP · SPLIT SCREEN · LAN",
+        625.0,
+        278.0,
+        19.0,
+        0.085,
+        5.0,
+        false,
+        |_, _, _| [184.0, 198.0, 232.0],
+    );
     draw_border(&mut buf, w, h);
     buf
 }
@@ -599,7 +733,16 @@ pub fn render_hero() -> Vec<u8> {
     let mut buf = vec![0u8; (w * h * 4) as usize];
     draw_backdrop(&mut buf, w, h, w as f32 * 0.72, h as f32 * 0.48);
     draw_split_cards(&mut buf, w, h, w as f32 * 0.72, h as f32 * 0.48, 520.0);
-    draw_emblem(&mut buf, w, h, w as f32 * 0.72, h as f32 * 0.48, 340.0, 0.42, 1.0);
+    draw_emblem(
+        &mut buf,
+        w,
+        h,
+        w as f32 * 0.72,
+        h as f32 * 0.48,
+        340.0,
+        0.42,
+        1.0,
+    );
     buf
 }
 
@@ -608,9 +751,33 @@ pub fn render_logo() -> Vec<u8> {
     let (w, h) = LOGO_SIZE;
     let mut buf = vec![0u8; (w * h * 4) as usize];
     draw_emblem(&mut buf, w, h, 128.0, h as f32 * 0.5, 168.0, 1.0, 1.45);
-    draw_text(&mut buf, w, h, "PEERPARTY", 495.0, 102.0, 68.0, 0.095, 6.5, true, wordmark_color);
+    draw_text(
+        &mut buf,
+        w,
+        h,
+        "PEERPARTY",
+        495.0,
+        102.0,
+        68.0,
+        0.095,
+        6.5,
+        true,
+        wordmark_color,
+    );
     draw_accent_bar(&mut buf, w, h, 495.0, 156.0, 130.0, 2.5);
-    draw_text(&mut buf, w, h, "CO-OP · SPLIT SCREEN · LAN", 495.0, 192.0, 18.0, 0.085, 4.5, true, |_, _, _| [218.0, 228.0, 250.0]);
+    draw_text(
+        &mut buf,
+        w,
+        h,
+        "CO-OP · SPLIT SCREEN · LAN",
+        495.0,
+        192.0,
+        18.0,
+        0.085,
+        4.5,
+        true,
+        |_, _, _| [218.0, 228.0, 250.0],
+    );
     buf
 }
 
@@ -635,7 +802,10 @@ mod tests {
     #[test]
     fn renders_all_steamos_grid_assets_with_expected_layout() {
         let capsule = render_capsule();
-        assert_eq!(capsule.len(), (CAPSULE_SIZE.0 * CAPSULE_SIZE.1 * 4) as usize);
+        assert_eq!(
+            capsule.len(),
+            (CAPSULE_SIZE.0 * CAPSULE_SIZE.1 * 4) as usize
+        );
         assert_eq!(capsule[3], 255, "capsule corners are opaque");
         assert!(
             bright_pixel_count(&capsule, CAPSULE_SIZE.0, 60, 540, 635, 725) > 2_000,

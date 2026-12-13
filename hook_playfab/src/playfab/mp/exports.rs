@@ -1,11 +1,11 @@
 #[allow(unused_imports)]
-use super::*;
-#[allow(unused_imports)]
 use super::events::*;
 #[allow(unused_imports)]
 use super::lobby::*;
 #[allow(unused_imports)]
 use super::search::*;
+#[allow(unused_imports)]
+use super::*;
 use crate::playfab::{pf_exports, pf_getter, pf_stubs};
 
 // ---- the exports ----
@@ -67,7 +67,10 @@ pub(super) static NOTED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex:
 
 pub(super) fn note(name: &str) {
     if crate::sys::lock(&NOTED).insert(name.to_string()) {
-        crate::log::gap("pfmp", &format!("{name} (not carried on the LAN, reports E_NOTIMPL)"));
+        crate::log::gap(
+            "pfmp",
+            &format!("{name} (not carried on the LAN, reports E_NOTIMPL)"),
+        );
     }
 }
 
@@ -260,7 +263,10 @@ pf_getter! {
 }
 
 /// Our member attributes: our entity, then the game's member properties.
-pub(super) fn member_attrs(entity: &(String, String), props: &[(String, Option<String>)]) -> Vec<Attr> {
+pub(super) fn member_attrs(
+    entity: &(String, String),
+    props: &[(String, Option<String>)],
+) -> Vec<Attr> {
     let mut out = vec![
         str_attr("pf".into(), &entity.0, true),
         str_attr("pft".into(), &entity.1, true),
@@ -305,7 +311,10 @@ pub(super) fn new_lobby(
             l.attrs.push(str_attr(format!("l:{k}"), v, false));
         }
     }
-    l.members = vec![Member { id: lan.me(), attrs: mine }];
+    l.members = vec![Member {
+        id: lan.me(),
+        attrs: mine,
+    }];
     l
 }
 
@@ -690,17 +699,29 @@ unsafe fn put_view<T>(lobby: usize, out: *mut T, f: impl FnOnce(&View) -> T) -> 
     }
 }
 
-unsafe fn put_keys(lobby: usize, count: *mut u32, out: *mut usize, f: impl FnOnce(&View) -> Option<&Vec<usize>>) -> i32 {
+unsafe fn put_keys(
+    lobby: usize,
+    count: *mut u32,
+    out: *mut usize,
+    f: impl FnOnce(&View) -> Option<&Vec<usize>>,
+) -> i32 {
     match with_view(lobby, |v| f(v).map(|k| (k.len() as u32, ptr_of(k)))) {
         Some(Some((n, p))) => {
-            unsafe { put(count, n); put(out, p); }
+            unsafe {
+                put(count, n);
+                put(out, p);
+            }
             S_OK
         }
         _ => E_INVALIDARG,
     }
 }
 
-unsafe fn put_value(lobby: usize, out: *mut usize, f: impl FnOnce(&View) -> Option<Option<usize>>) -> i32 {
+unsafe fn put_value(
+    lobby: usize,
+    out: *mut usize,
+    f: impl FnOnce(&View) -> Option<Option<usize>>,
+) -> i32 {
     match with_view(lobby, f) {
         Some(Some(v)) => {
             unsafe { put(out, v.unwrap_or(0)) };

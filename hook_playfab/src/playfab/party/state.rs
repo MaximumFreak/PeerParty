@@ -1,6 +1,6 @@
+use super::endpoints::publish_endpoint;
 #[allow(unused_imports)]
 use super::*;
-use super::endpoints::publish_endpoint;
 
 impl State {
     /// An array for a Get* function to hand out, valid until the next
@@ -48,7 +48,11 @@ impl State {
         let ptrs: Vec<usize> = changes.iter().map(|c| c.ptr).collect();
         let n = ptrs.len() as u32;
         let p = ptrs.as_ptr() as usize;
-        self.in_flight.push_back(Batch { _ptrs: ptrs, changes, forget });
+        self.in_flight.push_back(Batch {
+            _ptrs: ptrs,
+            changes,
+            forget,
+        });
         (n, p)
     }
 
@@ -94,9 +98,18 @@ impl State {
     /// Queues the data-buffers-returned change for a DontCopyDataBuffers send: PeerParty
     /// copied the buffers while sending, so the game gets them straight back. The change
     /// points at a copy of the game's buffer array (the same buffers, as Party does).
-    pub(super) fn buffers_returned(&mut self, network: usize, sender: usize, buffers: &[DataBuffer], message_id: usize) {
+    pub(super) fn buffers_returned(
+        &mut self,
+        network: usize,
+        sender: usize,
+        buffers: &[DataBuffer],
+        message_id: usize,
+    ) {
         // PARTY_DATA_BUFFER is a pointer and a u32, padded to two pointers.
-        let ptrs: Vec<usize> = buffers.iter().flat_map(|b| [b.buffer, b.len as usize]).collect();
+        let ptrs: Vec<usize> = buffers
+            .iter()
+            .flat_map(|b| [b.buffer, b.len as usize])
+            .collect();
         let count = buffers.len() as u32;
         self.push_with(
             DataBuffersReturned {
@@ -152,7 +165,9 @@ impl State {
     /// is device created/joined, endpoint created, chat control created/joined, and
     /// the reverse when they go; without chat that's exactly the order from before.
     pub(super) fn reconcile(&mut self, lan: &Lan, net: usize) {
-        let Some(n) = self.networks.get(&net) else { return };
+        let Some(n) = self.networks.get(&net) else {
+            return;
+        };
         if !n.connected {
             return;
         }
@@ -163,8 +178,9 @@ impl State {
             return;
         }
         let me = lan.me();
-        let text_of =
-            |attrs: &[Attr], key: &str| peerparty_core::find_attr(attrs, key).map(|a| a.value.text());
+        let text_of = |attrs: &[Attr], key: &str| {
+            peerparty_core::find_attr(attrs, key).map(|a| a.value.text())
+        };
         type Wanted = (PeerId, Option<String>, Option<(String, String)>);
         let members: Vec<Wanted> = lan
             .lobby(&n.guid)
@@ -175,7 +191,10 @@ impl State {
                     .filter(|m| m.id != me && auth::admitted(&l, m.id))
                     .map(|m| {
                         let chat = text_of(&m.attrs, chat::CHAT_KEY).map(|e| {
-                            (e, text_of(&m.attrs, chat::CHAT_LANGUAGE_KEY).unwrap_or_default())
+                            (
+                                e,
+                                text_of(&m.attrs, chat::CHAT_LANGUAGE_KEY).unwrap_or_default(),
+                            )
                         });
                         (m.id, text_of(&m.attrs, ENTITY_KEY), chat)
                     })
@@ -202,9 +221,17 @@ impl State {
             let m = members.iter().find(|m| m.0 == peer);
             let ep = ep_of(self, peer);
             let chat = chat_of(self, peer);
-            let want_ep = if show_eps { m.is_some_and(|m| m.1.is_some()) } else { ep.is_some() };
+            let want_ep = if show_eps {
+                m.is_some_and(|m| m.1.is_some())
+            } else {
+                ep.is_some()
+            };
             let announced = m.and_then(|m| m.2.as_ref());
-            let want_chat = if show_chats { announced.is_some() } else { chat.is_some() };
+            let want_chat = if show_chats {
+                announced.is_some()
+            } else {
+                chat.is_some()
+            };
             if let Some(ep) = ep.filter(|_| !want_ep) {
                 self.drop_endpoint(net, ep, REASON_DISCONNECTED);
             }
@@ -226,7 +253,11 @@ impl State {
             if !want_ep && !want_chat {
                 continue;
             }
-            let shown = self.networks[&net].devices.iter().find(|d| d.1 == peer).map(|d| d.0);
+            let shown = self.networks[&net]
+                .devices
+                .iter()
+                .find(|d| d.1 == peer)
+                .map(|d| d.0);
             let device = match shown {
                 Some(d) => d,
                 None => {
@@ -250,10 +281,19 @@ impl State {
             };
             // With PeerParty's PlayFab, a player's entity is the one their id gives
             // (pfmp.rs `member_entity`): an endpoint can't claim another player's.
-            let ep_entity = ep_entity.map(|e| if crate::https::serving() { crate::playfab::entity_of(peer) } else { e });
+            let ep_entity = ep_entity.map(|e| {
+                if crate::https::serving() {
+                    crate::playfab::entity_of(peer)
+                } else {
+                    e
+                }
+            });
             if let Some(entity) = ep_entity.filter(|_| want_ep && ep_of(self, peer).is_none()) {
                 let ep = handle();
-                let uid = published_uids(lan, &self.networks[&net].guid).get(&peer).copied().unwrap_or_else(|| uid_of(peer));
+                let uid = published_uids(lan, &self.networks[&net].guid)
+                    .get(&peer)
+                    .copied()
+                    .unwrap_or_else(|| uid_of(peer));
                 self.endpoints.insert(
                     ep,
                     Endpoint {
@@ -273,9 +313,14 @@ impl State {
                     network: net,
                     endpoint: ep,
                 });
-                log!("party-lan {entity} joined network {}", self.networks[&net].guid);
+                log!(
+                    "party-lan {entity} joined network {}",
+                    self.networks[&net].guid
+                );
             }
-            if let Some((entity, language)) = chat.filter(|_| want_chat && chat_of(self, peer).is_none()) {
+            if let Some((entity, language)) =
+                chat.filter(|_| want_chat && chat_of(self, peer).is_none())
+            {
                 let (c, fresh) = self.remote_chat_for(peer, &entity, &language, device);
                 if fresh {
                     self.remote_chat_created(c);
@@ -284,14 +329,19 @@ impl State {
                     n.chats.push(c);
                 }
                 self.chat_joined(net, c);
-                log!("party-lan chat control {entity} ({language}) joined network {}", self.networks[&net].guid);
+                log!(
+                    "party-lan chat control {entity} ({language}) joined network {}",
+                    self.networks[&net].guid
+                );
                 self.apply_audio(net);
             }
         }
     }
 
     pub(super) fn drop_endpoint(&mut self, net: usize, ep: usize, reason: u32) {
-        let Some(e) = self.endpoints.get(&ep) else { return };
+        let Some(e) = self.endpoints.get(&ep) else {
+            return;
+        };
         log!("party-lan {} left", e.entity.to_string_lossy());
         if let Some(n) = self.networks.get_mut(&net) {
             n.remote.retain(|x| *x != ep);
@@ -333,9 +383,19 @@ impl State {
 
     /// Everything of one player's in `net`: endpoint, chat control, device.
     pub(super) fn drop_peer(&mut self, net: usize, device: usize, peer: PeerId, reason: u32) {
-        let Some(n) = self.networks.get(&net) else { return };
-        let ep = n.remote.iter().copied().find(|e| self.endpoints.get(e).is_some_and(|x| x.peer == Some(peer)));
-        let chat = n.chats.iter().copied().find(|c| self.chats.get(c).is_some_and(|x| x.peer == Some(peer)));
+        let Some(n) = self.networks.get(&net) else {
+            return;
+        };
+        let ep = n
+            .remote
+            .iter()
+            .copied()
+            .find(|e| self.endpoints.get(e).is_some_and(|x| x.peer == Some(peer)));
+        let chat = n
+            .chats
+            .iter()
+            .copied()
+            .find(|c| self.chats.get(c).is_some_and(|x| x.peer == Some(peer)));
         if let Some(ep) = ep {
             self.drop_endpoint(net, ep, reason);
         }
@@ -346,8 +406,16 @@ impl State {
     }
     /// Tears a network down for the game: endpoints, then (for a requested leave)
     /// leave completed, then network destroyed.
-    pub(super) fn end_network(&mut self, lan: &Lan, net: usize, reason: u32, async_id: Option<usize>) {
-        let Some(n) = self.networks.get(&net) else { return };
+    pub(super) fn end_network(
+        &mut self,
+        lan: &Lan,
+        net: usize,
+        reason: u32,
+        async_id: Option<usize>,
+    ) {
+        let Some(n) = self.networks.get(&net) else {
+            return;
+        };
         let guid = n.guid.clone();
         let devices = n.devices.clone();
         for (device, peer) in devices {
@@ -358,7 +426,11 @@ impl State {
             self.drop_endpoint(net, ep, reason);
         }
         // A pending auth or held endpoint was never completed: fail them before tearing down.
-        let cancel_code = if async_id.is_some() { LEAVE_NETWORK_CALLED } else { CANCELED_BY_TITLE };
+        let cancel_code = if async_id.is_some() {
+            LEAVE_NETWORK_CALLED
+        } else {
+            CANCELED_BY_TITLE
+        };
         if let Some(p) = self.networks.get_mut(&net).and_then(|n| n.auth.take()) {
             self.auth_done(lan, net, p, cancel_code);
         }
@@ -398,12 +470,17 @@ impl State {
             n.connected = false;
         }
         // The last one out: the network is gone, and so is its descriptor from our lobbies.
-        let alone = lan.lobby(&guid).is_none_or(|l| l.members.iter().all(|m| m.id == lan.me()));
+        let alone = lan
+            .lobby(&guid)
+            .is_none_or(|l| l.members.iter().all(|m| m.id == lan.me()));
         let _ = lan.leave(&guid);
         if alone {
             let n = crate::playfab::mp::forget_value(lan, &format!("{DESCRIPTOR_PREFIX}{guid}"));
             if n > 0 {
-                log!("party-lan network {guid} is gone: its descriptor is off {n} lobby propert{} of ours", if n == 1 { "y" } else { "ies" });
+                log!(
+                    "party-lan network {guid} is gone: its descriptor is off {n} lobby propert{} of ours",
+                    if n == 1 { "y" } else { "ies" }
+                );
             }
         }
         lan.close_socket(&format!("{SOCKET_PREFIX}{guid}"));
@@ -414,14 +491,24 @@ impl State {
     /// The invitation our user got in with, listed in the network as its creator's
     /// member attribute has it (auth.rs), unless it is there already.
     pub(super) fn add_joined_invitation(&mut self, lan: &Lan, net: usize, id: &str) {
-        let Some(n) = self.networks.get(&net) else { return };
-        if id.is_empty() || n.invitations.iter().any(|h| self.invitations.get(h).is_some_and(|i| i.id == id)) {
+        let Some(n) = self.networks.get(&net) else {
+            return;
+        };
+        if id.is_empty()
+            || n.invitations
+                .iter()
+                .any(|h| self.invitations.get(h).is_some_and(|i| i.id == id))
+        {
             return;
         }
         let made = lan.lobby(&n.guid).and_then(|l| auth::live(&l, id));
         let (creator, entities, revocability) = match made {
             Some(m) => (
-                if crate::https::serving() { crate::playfab::entity_of(m.creator) } else { String::new() },
+                if crate::https::serving() {
+                    crate::playfab::entity_of(m.creator)
+                } else {
+                    String::new()
+                },
                 m.entities,
                 m.revocability,
             ),
@@ -430,7 +517,14 @@ impl State {
         self.add_invitation(net, id, &creator, &entities, revocability);
     }
 
-    pub(super) fn add_invitation(&mut self, net: usize, id: &str, creator: &str, entities: &[String], revocability: u32) -> usize {
+    pub(super) fn add_invitation(
+        &mut self,
+        net: usize,
+        id: &str,
+        creator: &str,
+        entities: &[String],
+        revocability: u32,
+    ) -> usize {
         let id_c = cstring(id);
         let h = handle();
         let names: Vec<CString> = entities.iter().map(|e| cstring(e)).collect();
@@ -439,7 +533,11 @@ impl State {
             identifier: id_c.as_ptr() as usize,
             revocability,
             entity_count: ptrs.len() as u32,
-            entity_ids: if ptrs.is_empty() { 0 } else { ptrs.as_ptr() as usize },
+            entity_ids: if ptrs.is_empty() {
+                0
+            } else {
+                ptrs.as_ptr() as usize
+            },
         });
         self.invitations.insert(
             h,
@@ -486,7 +584,9 @@ pub(super) fn pump(s: &mut State) {
         }
         match ev {
             Event::JoinDone { lobby, result } => {
-                let Some(h) = s.network_of_guid(&lobby) else { continue };
+                let Some(h) = s.network_of_guid(&lobby) else {
+                    continue;
+                };
                 if s.networks[&h].connected {
                     continue;
                 }
@@ -505,7 +605,10 @@ pub(super) fn pump(s: &mut State) {
                     log!("party-lan could not join network {lobby}: {result:?}");
                     connect_failed(s, lan, h, NETWORK_NOT_JOINABLE);
                 } else {
-                    log!("party-lan could not join network {lobby}: {result:?}; the game is told in {}s", GONE_WAIT.as_secs());
+                    log!(
+                        "party-lan could not join network {lobby}: {result:?}; the game is told in {}s",
+                        GONE_WAIT.as_secs()
+                    );
                     s.gone.push((h, Instant::now() + GONE_WAIT));
                 }
             }
@@ -514,8 +617,12 @@ pub(super) fn pump(s: &mut State) {
                 member,
                 status,
             } => {
-                let Some(h) = s.network_of_guid(&lobby) else { continue };
-                if member == lan.me() && matches!(status, MemberStatus::Closed | MemberStatus::Kicked) {
+                let Some(h) = s.network_of_guid(&lobby) else {
+                    continue;
+                };
+                if member == lan.me()
+                    && matches!(status, MemberStatus::Closed | MemberStatus::Kicked)
+                {
                     let reason = if status == MemberStatus::Kicked {
                         REASON_KICKED
                     } else {
@@ -599,7 +706,9 @@ pub(super) fn receive(
         sender = find(s);
     }
     // Not before the game is told its user got in: a game can drop what comes before.
-    let local = s.networks[&net].local_endpoint.filter(|_| signed_in(&s.networks[&net]));
+    let local = s.networks[&net]
+        .local_endpoint
+        .filter(|_| signed_in(&s.networks[&net]));
     let (Some(sender), Some(local)) = (sender, local) else {
         if came.elapsed() >= EARLY_WAIT {
             s.drop_message(&p, "no endpoint was shown for it in time");
@@ -622,7 +731,11 @@ pub(super) fn receive(
         s.traffic.waited += 1;
     }
     trace("EndpointMessageReceived", || {
-        format!("from={} bytes={} options={flags:#x} waited={waited}", p.peer, bytes.len())
+        format!(
+            "from={} bytes={} options={flags:#x} waited={waited}",
+            p.peer,
+            bytes.len()
+        )
     });
     {
         let size = bytes.len() as u32;
@@ -721,4 +834,3 @@ pub(super) fn connected(s: &mut State, net: usize, descriptor: Descriptor, async
         config,
     });
 }
-

@@ -220,8 +220,14 @@ mod tests {
         assert_eq!(g.filter_triggers(true, pad::TRIG_RT, ms(t, 600)), (0, 0));
         // Release then press fires once.
         assert_eq!(g.filter_triggers(true, 0, ms(t, 650)), (0, 0));
-        assert_eq!(g.filter_triggers(true, pad::TRIG_RT, ms(t, 700)), (pad::TRIG_RT, pad::TRIG_RT));
-        assert_eq!(g.filter_triggers(true, pad::TRIG_RT, ms(t, 750)), (pad::TRIG_RT, 0));
+        assert_eq!(
+            g.filter_triggers(true, pad::TRIG_RT, ms(t, 700)),
+            (pad::TRIG_RT, pad::TRIG_RT)
+        );
+        assert_eq!(
+            g.filter_triggers(true, pad::TRIG_RT, ms(t, 750)),
+            (pad::TRIG_RT, 0)
+        );
     }
 
     #[test]
@@ -235,6 +241,9 @@ mod tests {
         assert_eq!(g.filter_triggers(true, pad::TRIG_RT, ms(t, 600)), (0, 0));
         // Releasing clears the latch; next press fires cleanly.
         assert_eq!(g.filter_triggers(true, 0, ms(t, 650)), (0, 0));
-        assert_eq!(g.filter_triggers(true, pad::TRIG_RT, ms(t, 700)), (pad::TRIG_RT, pad::TRIG_RT));
+        assert_eq!(
+            g.filter_triggers(true, pad::TRIG_RT, ms(t, 700)),
+            (pad::TRIG_RT, pad::TRIG_RT)
+        );
     }
 }

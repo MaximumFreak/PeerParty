@@ -4,8 +4,7 @@ use crate::shm::{SeqLock, map_at};
 
 use super::{
     CURSOR_BITMAP_OFFSET, FAST_KB_OFFSET, FAST_KB_SIZE, FAST_MOUSE_OFFSET, FAST_MOUSE_SIZE,
-    KB_FLAG_ACTIVE,
-    KEY_WORDS, MAX_PADS_PER_INSTANCE, MOUSE_FLAG_ACTIVE, MOUSE_FLAG_VIRTUAL_CURSOR,
+    KB_FLAG_ACTIVE, KEY_WORDS, MAX_PADS_PER_INSTANCE, MOUSE_FLAG_ACTIVE, MOUSE_FLAG_VIRTUAL_CURSOR,
     MULTI_PADS_OFFSET, MULTI_PADS_SIZE, PadWords, VirtualKeyboard, VirtualMouse, VirtualPad, get,
     put,
 };
@@ -60,18 +59,22 @@ impl FastMouseBlock {
 
     pub fn is_virtual_cursor(&self) -> bool {
         let f = self.flags.load(Ordering::Acquire);
-        f & (MOUSE_FLAG_ACTIVE | MOUSE_FLAG_VIRTUAL_CURSOR) == (MOUSE_FLAG_ACTIVE | MOUSE_FLAG_VIRTUAL_CURSOR)
+        f & (MOUSE_FLAG_ACTIVE | MOUSE_FLAG_VIRTUAL_CURSOR)
+            == (MOUSE_FLAG_ACTIVE | MOUSE_FLAG_VIRTUAL_CURSOR)
     }
 
     /// Publishes a full `VirtualMouse` lock-free.
     pub fn write(&self, m: &VirtualMouse) {
-        self.cursor_packed.store(Self::pack_xy(m.cursor_x, m.cursor_y), Ordering::Release);
+        self.cursor_packed
+            .store(Self::pack_xy(m.cursor_x, m.cursor_y), Ordering::Release);
         self.delta_x.store(m.delta_x, Ordering::Release);
         self.delta_y.store(m.delta_y, Ordering::Release);
         self.wheel_delta.store(m.wheel_delta, Ordering::Release);
         self.buttons.store(m.buttons, Ordering::Release);
-        self.device_key_lo.store(m.device_key as u32, Ordering::Release);
-        self.device_key_hi.store((m.device_key >> 32) as u32, Ordering::Release);
+        self.device_key_lo
+            .store(m.device_key as u32, Ordering::Release);
+        self.device_key_hi
+            .store((m.device_key >> 32) as u32, Ordering::Release);
         let mut f = 0u32;
         if m.active {
             f |= MOUSE_FLAG_ACTIVE;
@@ -86,8 +89,10 @@ impl FastMouseBlock {
     /// Updates only routing metadata (`device_key` and `flags`) without touching cursor
     /// coordinates, deltas, wheel, or button bits owned by the Raw Input thread.
     pub fn write_meta(&self, active: bool, virtual_cursor: bool, device_key: u64) {
-        self.device_key_lo.store(device_key as u32, Ordering::Release);
-        self.device_key_hi.store((device_key >> 32) as u32, Ordering::Release);
+        self.device_key_lo
+            .store(device_key as u32, Ordering::Release);
+        self.device_key_hi
+            .store((device_key >> 32) as u32, Ordering::Release);
         let mut f = 0u32;
         if active {
             f |= MOUSE_FLAG_ACTIVE;
@@ -101,8 +106,16 @@ impl FastMouseBlock {
 
     /// Updates routing metadata (`device_key` and `flags`) and cursor coordinates without
     /// touching `delta_x`, `delta_y`, `wheel_delta`, or `buttons` owned by the Raw Input thread.
-    pub fn write_cursor_and_meta(&self, cx: i32, cy: i32, active: bool, virtual_cursor: bool, device_key: u64) {
-        self.cursor_packed.store(Self::pack_xy(cx, cy), Ordering::Release);
+    pub fn write_cursor_and_meta(
+        &self,
+        cx: i32,
+        cy: i32,
+        active: bool,
+        virtual_cursor: bool,
+        device_key: u64,
+    ) {
+        self.cursor_packed
+            .store(Self::pack_xy(cx, cy), Ordering::Release);
         self.write_meta(active, virtual_cursor, device_key);
     }
 
@@ -116,7 +129,8 @@ impl FastMouseBlock {
 
     /// Lock-free hot-path motion update directly from the Raw Input thread.
     pub fn record_motion(&self, dx: i32, dy: i32, cx: i32, cy: i32) {
-        self.cursor_packed.store(Self::pack_xy(cx, cy), Ordering::Release);
+        self.cursor_packed
+            .store(Self::pack_xy(cx, cy), Ordering::Release);
         self.delta_x.fetch_add(dx, Ordering::Release);
         self.delta_y.fetch_add(dy, Ordering::Release);
         self.generation.fetch_add(1, Ordering::Release);
@@ -124,7 +138,8 @@ impl FastMouseBlock {
 
     /// Lock-free hot-path cursor position update (e.g. `SetCursorPos` warp or bounds clamp).
     pub fn set_cursor(&self, cx: i32, cy: i32) {
-        self.cursor_packed.store(Self::pack_xy(cx, cy), Ordering::Release);
+        self.cursor_packed
+            .store(Self::pack_xy(cx, cy), Ordering::Release);
         self.generation.fetch_add(1, Ordering::Release);
     }
 
@@ -152,7 +167,8 @@ impl FastMouseBlock {
         }
         let (cursor_x, cursor_y) = self.cursor_xy();
         let flags = self.flags.load(Ordering::Acquire);
-        let device_key = u64::from(self.device_key_lo.load(Ordering::Acquire)) | (u64::from(self.device_key_hi.load(Ordering::Acquire)) << 32);
+        let device_key = u64::from(self.device_key_lo.load(Ordering::Acquire))
+            | (u64::from(self.device_key_hi.load(Ordering::Acquire)) << 32);
         Some(VirtualMouse {
             active: flags & MOUSE_FLAG_ACTIVE != 0,
             cursor_x,
@@ -197,18 +213,24 @@ impl FastKeyboardBlock {
         for (dst, &src) in self.keys.iter().zip(&k.keys) {
             dst.store(src, Ordering::Release);
         }
-        self.device_key_lo.store(k.device_key as u32, Ordering::Release);
-        self.device_key_hi.store((k.device_key >> 32) as u32, Ordering::Release);
-        self.flags.store(if k.active { KB_FLAG_ACTIVE } else { 0 }, Ordering::Release);
+        self.device_key_lo
+            .store(k.device_key as u32, Ordering::Release);
+        self.device_key_hi
+            .store((k.device_key >> 32) as u32, Ordering::Release);
+        self.flags
+            .store(if k.active { KB_FLAG_ACTIVE } else { 0 }, Ordering::Release);
         self.generation.fetch_add(1, Ordering::Release);
     }
 
     /// Updates only routing metadata (`device_key` and `flags`) without touching key bits
     /// owned by the Raw Input thread.
     pub fn write_meta(&self, active: bool, device_key: u64) {
-        self.device_key_lo.store(device_key as u32, Ordering::Release);
-        self.device_key_hi.store((device_key >> 32) as u32, Ordering::Release);
-        self.flags.store(if active { KB_FLAG_ACTIVE } else { 0 }, Ordering::Release);
+        self.device_key_lo
+            .store(device_key as u32, Ordering::Release);
+        self.device_key_hi
+            .store((device_key >> 32) as u32, Ordering::Release);
+        self.flags
+            .store(if active { KB_FLAG_ACTIVE } else { 0 }, Ordering::Release);
         self.generation.fetch_add(1, Ordering::Release);
     }
 
@@ -241,8 +263,13 @@ impl FastKeyboardBlock {
             *dst = src.load(Ordering::Acquire);
         }
         let flags = self.flags.load(Ordering::Acquire);
-        let device_key = u64::from(self.device_key_lo.load(Ordering::Acquire)) | (u64::from(self.device_key_hi.load(Ordering::Acquire)) << 32);
-        Some(VirtualKeyboard { active: flags & KB_FLAG_ACTIVE != 0, keys, device_key })
+        let device_key = u64::from(self.device_key_lo.load(Ordering::Acquire))
+            | (u64::from(self.device_key_hi.load(Ordering::Acquire)) << 32);
+        Some(VirtualKeyboard {
+            active: flags & KB_FLAG_ACTIVE != 0,
+            keys,
+            device_key,
+        })
     }
 }
 
@@ -306,7 +333,8 @@ impl MultiPadsBlock {
             let claim_mask = get(&self.claim_mask);
             let mut out = [VirtualPad::default(); MAX_PADS_PER_INSTANCE];
             for (dst, src) in out.iter_mut().take(usize::from(count)).zip(&self.pads) {
-                let wgi_id = u64::from(get(&src.wgi_id_lo)) | (u64::from(get(&src.wgi_id_hi)) << 32);
+                let wgi_id =
+                    u64::from(get(&src.wgi_id_lo)) | (u64::from(get(&src.wgi_id_hi)) << 32);
                 *dst = src.base.read(wgi_id);
             }
             (seq, count, out, claim_mask)

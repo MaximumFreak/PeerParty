@@ -18,9 +18,9 @@
 //! PeerParty's own voice chat sees every endpoint (`unfiltered`): the echo canceller
 //! numbers them as Windows does.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::OnceLock;
 use peerparty_core::sync::traced::Mutex;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use retour::GenericDetour;
 
@@ -69,14 +69,30 @@ static FILTERED: Mutex<Vec<(usize, Vec<u32>)>> = Mutex::new("input.audio.filtere
 const E_NOTFOUND: i32 = 0x8007_0490_u32 as i32;
 const E_INVALIDARG: i32 = 0x8007_0057_u32 as i32;
 
-const CLSID_MM_ENUMERATOR: Guid = Guid(0xBCDE0395, 0xE52F, 0x467C, [0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E]);
-const IID_MM_ENUMERATOR: Guid = Guid(0xA95664D2, 0x9614, 0x4F35, [0xA7, 0x46, 0xDE, 0x8D, 0xB6, 0x36, 0x17, 0xE6]);
+const CLSID_MM_ENUMERATOR: Guid = Guid(
+    0xBCDE0395,
+    0xE52F,
+    0x467C,
+    [0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E],
+);
+const IID_MM_ENUMERATOR: Guid = Guid(
+    0xA95664D2,
+    0x9614,
+    0x4F35,
+    [0xA7, 0x46, 0xDE, 0x8D, 0xB6, 0x36, 0x17, 0xE6],
+);
 
 #[link(name = "ole32")]
 unsafe extern "system" {
     fn CoInitializeEx(reserved: *const std::ffi::c_void, flags: u32) -> i32;
     fn CoUninitialize();
-    fn CoCreateInstance(clsid: *const Guid, outer: *const std::ffi::c_void, ctx: u32, iid: *const Guid, out: *mut usize) -> i32;
+    fn CoCreateInstance(
+        clsid: *const Guid,
+        outer: *const std::ffi::c_void,
+        ctx: u32,
+        iid: *const Guid,
+        out: *mut usize,
+    ) -> i32;
     fn PropVariantClear(v: *mut PropVariant) -> i32;
 }
 
@@ -92,11 +108,35 @@ struct PropVariant {
 struct Key(Guid, u32);
 
 /// PKEY_Device_ContainerId (DEVPKEY_Device_ContainerId): which physical device it's in.
-const CONTAINER_ID: Key = Key(Guid(0x8C7ED206, 0x3F8A, 0x4827, [0xB3, 0xAB, 0xAE, 0x9E, 0x1F, 0xAE, 0xFC, 0x6C]), 2);
+const CONTAINER_ID: Key = Key(
+    Guid(
+        0x8C7ED206,
+        0x3F8A,
+        0x4827,
+        [0xB3, 0xAB, 0xAE, 0x9E, 0x1F, 0xAE, 0xFC, 0x6C],
+    ),
+    2,
+);
 /// DEVPKEY_Device_InstanceId.
-const INSTANCE_ID: Key = Key(Guid(0x78C34FC8, 0x104A, 0x4ACA, [0x9E, 0xA4, 0x52, 0x4D, 0x52, 0x99, 0x6E, 0x57]), 256);
+const INSTANCE_ID: Key = Key(
+    Guid(
+        0x78C34FC8,
+        0x104A,
+        0x4ACA,
+        [0x9E, 0xA4, 0x52, 0x4D, 0x52, 0x99, 0x6E, 0x57],
+    ),
+    256,
+);
 /// PKEY_Device_FriendlyName, for the log.
-const FRIENDLY_NAME: Key = Key(Guid(0xA45C254E, 0xDF1C, 0x4EFD, [0x80, 0x20, 0x67, 0xD1, 0x46, 0xA8, 0x50, 0xE0]), 14);
+const FRIENDLY_NAME: Key = Key(
+    Guid(
+        0xA45C254E,
+        0xDF1C,
+        0x4EFD,
+        [0x80, 0x20, 0x67, 0xD1, 0x46, 0xA8, 0x50, 0xE0],
+    ),
+    14,
+);
 
 /// Hooks the endpoint enumerator: mmdevapi.dll's `DllGetClassObject` at once (by export:
 /// nothing in it is called, and mmdevapi.dll may just be loading), so the game's first
@@ -105,9 +145,16 @@ const FRIENDLY_NAME: Key = Key(Guid(0xA45C254E, 0xDF1C, 0x4EFD, [0x80, 0x20, 0x6
 pub fn install() {
     if let Some(m) = module("mmdevapi.dll")
         && let Some(a) = proc_addr(m, c"DllGetClassObject".as_ptr().cast())
-        && arm(&CLASS_OBJECT, a, class_object as GetClassObject, "mmdevapi DllGetClassObject") > 0
+        && arm(
+            &CLASS_OBJECT,
+            a,
+            class_object as GetClassObject,
+            "mmdevapi DllGetClassObject",
+        ) > 0
     {
-        log!("input: sound devices: mmdevapi's class object hooked (the game's first enumerator leaves out other players' controllers' sound devices)");
+        log!(
+            "input: sound devices: mmdevapi's class object hooked (the game's first enumerator leaves out other players' controllers' sound devices)"
+        );
     }
     if ENUM.get().is_some() || BUSY.swap(true, Ordering::Relaxed) {
         return;
@@ -128,7 +175,17 @@ unsafe fn install_on_own_thread() -> usize {
     // S_OK or S_FALSE: this call's to undo.
     let inited = unsafe { CoInitializeEx(std::ptr::null(), 0) } >= 0;
     let mut e = 0usize;
-    let n = if unsafe { CoCreateInstance(&CLSID_MM_ENUMERATOR, std::ptr::null(), 1, &IID_MM_ENUMERATOR, &mut e) } >= 0 && e != 0 {
+    let n = if unsafe {
+        CoCreateInstance(
+            &CLSID_MM_ENUMERATOR,
+            std::ptr::null(),
+            1,
+            &IID_MM_ENUMERATOR,
+            &mut e,
+        )
+    } >= 0
+        && e != 0
+    {
         let n = hook_enumerator(e);
         release(e);
         n
@@ -145,9 +202,24 @@ unsafe fn install_on_own_thread() -> usize {
 /// GetDevice 5) and of its collections (GetCount 3, Item 4).
 fn hook_enumerator(e: usize) -> usize {
     let mut n = 0;
-    n += arm(&ENUM, slot(e, 3), enum_endpoints as EnumEndpoints, "EnumAudioEndpoints");
-    n += arm(&DEFAULT, slot(e, 4), default_endpoint as GetDefault, "GetDefaultAudioEndpoint");
-    n += arm(&GET_DEVICE, slot(e, 5), get_device as GetDevice, "GetDevice");
+    n += arm(
+        &ENUM,
+        slot(e, 3),
+        enum_endpoints as EnumEndpoints,
+        "EnumAudioEndpoints",
+    );
+    n += arm(
+        &DEFAULT,
+        slot(e, 4),
+        default_endpoint as GetDefault,
+        "GetDefaultAudioEndpoint",
+    );
+    n += arm(
+        &GET_DEVICE,
+        slot(e, 5),
+        get_device as GetDevice,
+        "GetDevice",
+    );
     if COUNT.get().is_none() {
         // A collection, for its class's methods: every endpoint, any state (through the
         // real call: the hooked one may leave some out).
@@ -157,8 +229,18 @@ fn hook_enumerator(e: usize) -> usize {
             None => vcall!(e, 3, fn(u32, u32, *mut usize) -> i32, 2, 0xF, &mut coll),
         };
         if coll != 0 {
-            n += arm(&COUNT, slot(coll, 3), get_count as GetCount, "IMMDeviceCollection::GetCount");
-            n += arm(&ITEM, slot(coll, 4), item as Item, "IMMDeviceCollection::Item");
+            n += arm(
+                &COUNT,
+                slot(coll, 3),
+                get_count as GetCount,
+                "IMMDeviceCollection::GetCount",
+            );
+            n += arm(
+                &ITEM,
+                slot(coll, 4),
+                item as Item,
+                "IMMDeviceCollection::Item",
+            );
             release(coll);
         }
     }
@@ -217,7 +299,9 @@ static CACHE: Mutex<Cached> = Mutex::new("input.audio.cache", None);
 /// The container of devices built into the PC (`GUID_CONTAINER_ID_BASE`,
 /// {00000000-0000-0000-FFFF-FFFFFFFFFFFF}): a handheld's own controller is in it, and so
 /// are its speakers and microphone.
-const BUILT_IN: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF];
+const BUILT_IN: [u8; 16] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+];
 
 /// Whether endpoints in container `c` may be left out: not one no device names
 /// (GUID_NULL), nor the PC's own.
@@ -267,16 +351,35 @@ fn others_containers() -> Vec<[u8; 16]> {
 /// The device container of the device interface `path` (NUL-terminated), from
 /// cfgmgr32.dll.
 fn container_of_interface(path: &[u16]) -> Option<[u8; 16]> {
-    type IfaceProp = unsafe extern "system" fn(*const u16, *const Key, *mut u32, *mut u8, *mut u32, u32) -> u32;
+    type IfaceProp =
+        unsafe extern "system" fn(*const u16, *const Key, *mut u32, *mut u8, *mut u32, u32) -> u32;
     type Locate = unsafe extern "system" fn(*mut u32, *const u16, u32) -> u32;
-    type NodeProp = unsafe extern "system" fn(u32, *const Key, *mut u32, *mut u8, *mut u32, u32) -> u32;
+    type NodeProp =
+        unsafe extern "system" fn(u32, *const Key, *mut u32, *mut u8, *mut u32, u32) -> u32;
     let m = module("cfgmgr32.dll")?;
-    let iface: IfaceProp = unsafe { std::mem::transmute(proc_addr(m, c"CM_Get_Device_Interface_PropertyW".as_ptr().cast())?) };
-    let locate: Locate = unsafe { std::mem::transmute(proc_addr(m, c"CM_Locate_DevNodeW".as_ptr().cast())?) };
-    let node: NodeProp = unsafe { std::mem::transmute(proc_addr(m, c"CM_Get_DevNode_PropertyW".as_ptr().cast())?) };
+    let iface: IfaceProp = unsafe {
+        std::mem::transmute(proc_addr(
+            m,
+            c"CM_Get_Device_Interface_PropertyW".as_ptr().cast(),
+        )?)
+    };
+    let locate: Locate =
+        unsafe { std::mem::transmute(proc_addr(m, c"CM_Locate_DevNodeW".as_ptr().cast())?) };
+    let node: NodeProp =
+        unsafe { std::mem::transmute(proc_addr(m, c"CM_Get_DevNode_PropertyW".as_ptr().cast())?) };
     let mut id = [0u16; 512];
     let (mut ty, mut size) = (0u32, (id.len() * 2) as u32);
-    if unsafe { iface(path.as_ptr(), &INSTANCE_ID, &mut ty, id.as_mut_ptr().cast(), &mut size, 0) } != 0 {
+    if unsafe {
+        iface(
+            path.as_ptr(),
+            &INSTANCE_ID,
+            &mut ty,
+            id.as_mut_ptr().cast(),
+            &mut size,
+            0,
+        )
+    } != 0
+    {
         return None;
     }
     let mut inst = 0u32;
@@ -285,7 +388,18 @@ fn container_of_interface(path: &[u16]) -> Option<[u8; 16]> {
     }
     let mut guid = [0u8; 16];
     let mut size = 16u32;
-    (unsafe { node(inst, &CONTAINER_ID, &mut ty, guid.as_mut_ptr(), &mut size, 0) } == 0 && size == 16).then_some(guid)
+    (unsafe {
+        node(
+            inst,
+            &CONTAINER_ID,
+            &mut ty,
+            guid.as_mut_ptr(),
+            &mut size,
+            0,
+        )
+    } == 0
+        && size == 16)
+        .then_some(guid)
 }
 
 /// A property of endpoint `dev` (IMMDevice::OpenPropertyStore, IPropertyStore::GetValue):
@@ -295,8 +409,18 @@ fn endpoint_prop(dev: usize, key: &Key) -> (Option<[u8; 16]>, Option<String>) {
     if vcall!(dev, 4, fn(u32, *mut usize) -> i32, 0, &mut store) < 0 || store == 0 {
         return (None, None);
     }
-    let mut v = PropVariant { vt: 0, reserved: [0; 3], value: [0; 2] };
-    let ok = vcall!(store, 5, fn(*const Key, *mut PropVariant) -> i32, key, &mut v) >= 0;
+    let mut v = PropVariant {
+        vt: 0,
+        reserved: [0; 3],
+        value: [0; 2],
+    };
+    let ok = vcall!(
+        store,
+        5,
+        fn(*const Key, *mut PropVariant) -> i32,
+        key,
+        &mut v
+    ) >= 0;
     release(store);
     let p = v.value[0] as usize;
     let out = match (ok, v.vt) {
@@ -307,7 +431,12 @@ fn endpoint_prop(dev: usize, key: &Key) -> (Option<[u8; 16]>, Option<String>) {
             while unsafe { *s.add(n) } != 0 && n < 512 {
                 n += 1;
             }
-            (None, Some(String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(s, n) })))
+            (
+                None,
+                Some(String::from_utf16_lossy(unsafe {
+                    std::slice::from_raw_parts(s, n)
+                })),
+            )
         }
         _ => (None, None),
     };
@@ -317,13 +446,20 @@ fn endpoint_prop(dev: usize, key: &Key) -> (Option<[u8; 16]>, Option<String>) {
 
 /// Whether endpoint `dev` is in one of `containers`.
 fn hidden(dev: usize, containers: &[[u8; 16]]) -> bool {
-    !containers.is_empty() && endpoint_prop(dev, &CONTAINER_ID).0.is_some_and(|c| containers.contains(&c))
+    !containers.is_empty()
+        && endpoint_prop(dev, &CONTAINER_ID)
+            .0
+            .is_some_and(|c| containers.contains(&c))
 }
 
 fn left_out(dev: usize) {
-    let name = endpoint_prop(dev, &FRIENDLY_NAME).1.unwrap_or_else(|| "a sound device".into());
+    let name = endpoint_prop(dev, &FRIENDLY_NAME)
+        .1
+        .unwrap_or_else(|| "a sound device".into());
     crate::log::throttled_key(("input: audio left out", &name), 1, |_| {
-        log!("input: sound devices: \"{name}\" is another player's controller's (or a controller while this copy has none): left out for this copy's game");
+        log!(
+            "input: sound devices: \"{name}\" is another player's controller's (or a controller while this copy has none): left out for this copy's game"
+        );
     });
 }
 

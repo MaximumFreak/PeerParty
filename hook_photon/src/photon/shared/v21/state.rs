@@ -16,11 +16,24 @@ pub(super) struct Obj {
 impl Obj {
     /// An object whose set words changed at `tick`.
     pub(super) fn new(words: Vec<i32>, tick: i32) -> Obj {
-        let changed = words.iter().map(|v| if *v != 0 { tick } else { 0 }).collect();
-        Obj { words, changed, authority_tick: tick }
+        let changed = words
+            .iter()
+            .map(|v| if *v != 0 { tick } else { 0 })
+            .collect();
+        Obj {
+            words,
+            changed,
+            authority_tick: tick,
+        }
     }
     /// A struct object of the server's: `data` words from STRUCT_DATA.
-    pub(super) fn structure(id: u32, data: usize, ty: (i32, i32), authority: i32, tick: i32) -> Obj {
+    pub(super) fn structure(
+        id: u32,
+        data: usize,
+        ty: (i32, i32),
+        authority: i32,
+        tick: i32,
+    ) -> Obj {
         let n = w::STRUCT_DATA + data;
         let mut words = vec![0; n];
         words[w::ID] = id as i32;
@@ -56,7 +69,14 @@ pub(super) fn may_write(authority: i32, raw: i32, master_raw: i32) -> bool {
 
 /// Writes an object update for a client: the words changed after `since` (the state
 /// authority's own words left out); false (and nothing written) when there are none.
-pub(super) fn write_object(b: &mut Vec<u8>, id: u32, o: &Obj, since: i32, owner: bool, create: bool) -> bool {
+pub(super) fn write_object(
+    b: &mut Vec<u8>,
+    id: u32,
+    o: &Obj,
+    since: i32,
+    owner: bool,
+    create: bool,
+) -> bool {
     let at = b.len();
     put_uvar(b, u64::from(id));
     let n = o.words.len();
@@ -74,11 +94,23 @@ pub(super) fn write_object(b: &mut Vec<u8>, id: u32, o: &Obj, since: i32, owner:
             }
             continue;
         }
-        let changed = if i == w::POSITION { o.changed[i..(i + 3).min(n)].iter().copied().max().unwrap_or(0) } else { o.changed[i] };
+        let changed = if i == w::POSITION {
+            o.changed[i..(i + 3).min(n)]
+                .iter()
+                .copied()
+                .max()
+                .unwrap_or(0)
+        } else {
+            o.changed[i]
+        };
         if changed <= since {
             continue;
         }
-        if owner && !create && i != w::STATE_AUTHORITY && (i < w::HEADER || changed > o.authority_tick) {
+        if owner
+            && !create
+            && i != w::STATE_AUTHORITY
+            && (i < w::HEADER || changed > o.authority_tick)
+        {
             continue;
         }
         put_uvar(b, (i - p) as u64);
@@ -171,7 +203,13 @@ pub(super) struct Conn {
 }
 
 impl Conn {
-    pub(super) fn new(player: usize, local_id: u64, remote_id: u64, counter: u32, now: i64) -> Conn {
+    pub(super) fn new(
+        player: usize,
+        local_id: u64,
+        remote_id: u64,
+        counter: u32,
+        now: i64,
+    ) -> Conn {
         Conn {
             player,
             local_id,
@@ -238,9 +276,18 @@ impl Conn {
         let packets = (0..n)
             .map(|k| {
                 let last = if k + 1 == n { wire::LAST_FRAG } else { 0 };
-                let h = Header { kind: wire::NOTIFY_DATA | last, channel, group, index: k as u32, ..Header::default() };
+                let h = Header {
+                    kind: wire::NOTIFY_DATA | last,
+                    channel,
+                    group,
+                    index: k as u32,
+                    ..Header::default()
+                };
                 let mut p = h.bytes().to_vec();
-                p.extend_from_slice(&body[(k * wire::MTU_DATA).min(body.len())..((k + 1) * wire::MTU_DATA).min(body.len())]);
+                p.extend_from_slice(
+                    &body[(k * wire::MTU_DATA).min(body.len())
+                        ..((k + 1) * wire::MTU_DATA).min(body.len())],
+                );
                 p
             })
             .collect();
@@ -255,13 +302,26 @@ impl Conn {
         p[8..16].copy_from_slice(&self.recv_mask.to_le_bytes());
         let channel = p[2];
         let group = u32::from_le_bytes(p[16..20].try_into().unwrap());
-        let packet = if channel == wire::STREAMING { p.clone() } else { Vec::new() };
-        self.window.push_back(Flight { seq: self.send_seq, channel, group, packet });
+        let packet = if channel == wire::STREAMING {
+            p.clone()
+        } else {
+            Vec::new()
+        };
+        self.window.push_back(Flight {
+            seq: self.send_seq,
+            channel,
+            group,
+            packet,
+        });
         out.push((actor, p));
     }
 
     pub(super) fn stream_bytes(&self) -> usize {
-        self.stream_out.iter().chain(self.stream_resend.iter()).map(|p| p.len()).sum()
+        self.stream_out
+            .iter()
+            .chain(self.stream_resend.iter())
+            .map(|p| p.len())
+            .sum()
     }
 }
 

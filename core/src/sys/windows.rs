@@ -27,13 +27,23 @@ pub fn user_name() -> Option<String> {
 /// Opens (creating) `path` shared with nobody: fails while another handle has it open,
 /// and holds it so until the `File` is dropped.
 pub fn lock_exclusive(path: &Path) -> io::Result<File> {
-    OpenOptions::new().create(true).write(true).truncate(false).share_mode(0).open(path)
+    OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .share_mode(0)
+        .open(path)
 }
 
 /// Creates (or empties) a peer board file for this copy to write. FILE_SHARE_READ only:
 /// others may read it, nobody may delete it while we run.
 pub fn open_board(path: &Path) -> io::Result<File> {
-    OpenOptions::new().create(true).write(true).truncate(true).share_mode(1).open(path)
+    OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .share_mode(1)
+        .open(path)
 }
 
 /// Deletes a peer board file whose copy has gone; false while its copy still has it.
@@ -45,11 +55,15 @@ pub fn remove_if_unheld(path: &Path) -> bool {
 pub fn process_exe(pid: u32) -> Option<String> {
     use windows_sys::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
     use windows_sys::Win32::System::Threading::{
-        OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW,
-        WaitForSingleObject,
+        OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+        QueryFullProcessImageNameW, WaitForSingleObject,
     };
     unsafe {
-        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, 0, pid);
+        let h = OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+            0,
+            pid,
+        );
         if h.is_null() {
             return None;
         }
@@ -65,8 +79,10 @@ pub fn process_exe(pid: u32) -> Option<String> {
 /// Whether the process has a visible top-level window.
 pub fn has_visible_window(pid: u32) -> bool {
     use windows_sys::Win32::Foundation::{HWND, LPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowThreadProcessId, IsWindowVisible,
+    };
     use windows_sys::core::BOOL;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId, IsWindowVisible};
     struct Find {
         pid: u32,
         found: bool,
@@ -132,11 +148,16 @@ fn read_table(fill: impl Fn(*mut core::ffi::c_void, &mut u32) -> u32) -> (Vec<u6
 
 /// The (address, mask) of each IPv4 address this PC has, as the bytes are on the wire.
 pub fn ipv4_networks() -> Vec<([u8; 4], [u8; 4])> {
-    use windows_sys::Win32::NetworkManagement::IpHelper::{GetIpAddrTable, MIB_IPADDRROW_XP, MIB_IPADDRTABLE};
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        GetIpAddrTable, MIB_IPADDRROW_XP, MIB_IPADDRTABLE,
+    };
     let (buf, len) = read_table(|buf, len| unsafe { GetIpAddrTable(buf.cast(), len, 0) });
     // SAFETY: the table's own row type, all integers.
-    let rows: Vec<MIB_IPADDRROW_XP> = unsafe { table_rows(&buf, len, offset_of!(MIB_IPADDRTABLE, table)) };
-    rows.iter().map(|r| (r.dwAddr.to_ne_bytes(), r.dwMask.to_ne_bytes())).collect()
+    let rows: Vec<MIB_IPADDRROW_XP> =
+        unsafe { table_rows(&buf, len, offset_of!(MIB_IPADDRTABLE, table)) };
+    rows.iter()
+        .map(|r| (r.dwAddr.to_ne_bytes(), r.dwMask.to_ne_bytes()))
+        .collect()
 }
 
 /// The next hop toward the internet (the route to 8.8.8.8). Sends nothing.
@@ -153,7 +174,10 @@ pub fn default_gateway() -> Option<Ipv4Addr> {
 /// An IPv4 row's address (in network order in memory) and port (in network order in
 /// the low 16 bits).
 fn v4(addr: u32, port: u32) -> SocketAddr {
-    SocketAddr::from((Ipv4Addr::from(addr.to_ne_bytes()), u16::from_be(port as u16)))
+    SocketAddr::from((
+        Ipv4Addr::from(addr.to_ne_bytes()),
+        u16::from_be(port as u16),
+    ))
 }
 
 fn v6(addr: [u8; 16], port: u32) -> SocketAddr {
@@ -178,26 +202,50 @@ pub fn sockets_of(pid: u32, tcp: bool) -> Option<Vec<SocketAddr>> {
         })
     };
     let (v4t, v6t) = (table(AF_INET), table(AF_INET6));
-    Some(if tcp { tcp_rows(&v4t, &v6t, pid) } else { udp_rows(&v4t, &v6t, pid) })
+    Some(if tcp {
+        tcp_rows(&v4t, &v6t, pid)
+    } else {
+        udp_rows(&v4t, &v6t, pid)
+    })
 }
 
 /// `pid`'s rows of the TCP tables (`MIB_TCPTABLE_OWNER_PID`, `MIB_TCP6TABLE_OWNER_PID`).
 fn tcp_rows(v4t: &(Vec<u64>, usize), v6t: &(Vec<u64>, usize), pid: u32) -> Vec<SocketAddr> {
     // SAFETY: the tables' own row types, all integers and byte arrays.
-    let r4: Vec<MIB_TCPROW_OWNER_PID> = unsafe { table_rows(&v4t.0, v4t.1, offset_of!(MIB_TCPTABLE_OWNER_PID, table)) };
-    let r6: Vec<MIB_TCP6ROW_OWNER_PID> = unsafe { table_rows(&v6t.0, v6t.1, offset_of!(MIB_TCP6TABLE_OWNER_PID, table)) };
-    let mut out: Vec<SocketAddr> = r4.iter().filter(|r| r.dwOwningPid == pid).map(|r| v4(r.dwLocalAddr, r.dwLocalPort)).collect();
-    out.extend(r6.iter().filter(|r| r.dwOwningPid == pid).map(|r| v6(r.ucLocalAddr, r.dwLocalPort)));
+    let r4: Vec<MIB_TCPROW_OWNER_PID> =
+        unsafe { table_rows(&v4t.0, v4t.1, offset_of!(MIB_TCPTABLE_OWNER_PID, table)) };
+    let r6: Vec<MIB_TCP6ROW_OWNER_PID> =
+        unsafe { table_rows(&v6t.0, v6t.1, offset_of!(MIB_TCP6TABLE_OWNER_PID, table)) };
+    let mut out: Vec<SocketAddr> = r4
+        .iter()
+        .filter(|r| r.dwOwningPid == pid)
+        .map(|r| v4(r.dwLocalAddr, r.dwLocalPort))
+        .collect();
+    out.extend(
+        r6.iter()
+            .filter(|r| r.dwOwningPid == pid)
+            .map(|r| v6(r.ucLocalAddr, r.dwLocalPort)),
+    );
     out
 }
 
 /// `pid`'s rows of the UDP tables (`MIB_UDPTABLE_OWNER_PID`, `MIB_UDP6TABLE_OWNER_PID`).
 fn udp_rows(v4t: &(Vec<u64>, usize), v6t: &(Vec<u64>, usize), pid: u32) -> Vec<SocketAddr> {
     // SAFETY: the tables' own row types, all integers and byte arrays.
-    let r4: Vec<MIB_UDPROW_OWNER_PID> = unsafe { table_rows(&v4t.0, v4t.1, offset_of!(MIB_UDPTABLE_OWNER_PID, table)) };
-    let r6: Vec<MIB_UDP6ROW_OWNER_PID> = unsafe { table_rows(&v6t.0, v6t.1, offset_of!(MIB_UDP6TABLE_OWNER_PID, table)) };
-    let mut out: Vec<SocketAddr> = r4.iter().filter(|r| r.dwOwningPid == pid).map(|r| v4(r.dwLocalAddr, r.dwLocalPort)).collect();
-    out.extend(r6.iter().filter(|r| r.dwOwningPid == pid).map(|r| v6(r.ucLocalAddr, r.dwLocalPort)));
+    let r4: Vec<MIB_UDPROW_OWNER_PID> =
+        unsafe { table_rows(&v4t.0, v4t.1, offset_of!(MIB_UDPTABLE_OWNER_PID, table)) };
+    let r6: Vec<MIB_UDP6ROW_OWNER_PID> =
+        unsafe { table_rows(&v6t.0, v6t.1, offset_of!(MIB_UDP6TABLE_OWNER_PID, table)) };
+    let mut out: Vec<SocketAddr> = r4
+        .iter()
+        .filter(|r| r.dwOwningPid == pid)
+        .map(|r| v4(r.dwLocalAddr, r.dwLocalPort))
+        .collect();
+    out.extend(
+        r6.iter()
+            .filter(|r| r.dwOwningPid == pid)
+            .map(|r| v6(r.ucLocalAddr, r.dwLocalPort)),
+    );
     out
 }
 
@@ -234,7 +282,11 @@ pub fn keepalive(stream: &TcpStream, idle: Duration, every: Duration) -> io::Res
             None,
         )
     };
-    if r != 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+    if r != 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
 }
 
 /// A UDP socket on `ip:port` that every copy on this machine can share (SO_REUSEADDR),
@@ -243,17 +295,34 @@ pub fn keepalive(stream: &TcpStream, idle: Duration, every: Duration) -> io::Res
 pub fn udp_buffers(sock: &UdpSocket, bytes: i32) {
     use windows_sys::Win32::Networking::WinSock::{SO_RCVBUF, SO_SNDBUF, SOL_SOCKET, setsockopt};
     for opt in [SO_RCVBUF, SO_SNDBUF] {
-        unsafe { setsockopt(sock.as_raw_socket() as usize, SOL_SOCKET, opt, (&bytes as *const i32).cast(), 4) };
+        unsafe {
+            setsockopt(
+                sock.as_raw_socket() as usize,
+                SOL_SOCKET,
+                opt,
+                (&bytes as *const i32).cast(),
+                4,
+            )
+        };
     }
 }
 
 /// Drains up to `bufs.len()` immediately-available datagrams from `sock` without blocking
 /// or mutating socket flags, appending `(base_idx + i, len, from)` to `out`.
-pub fn recv_batch_nonblocking(sock: &UdpSocket, bufs: &mut [Vec<u8>], base_idx: usize, out: &mut Vec<(usize, usize, SocketAddr)>) {
+pub fn recv_batch_nonblocking(
+    sock: &UdpSocket,
+    bufs: &mut [Vec<u8>],
+    base_idx: usize,
+    out: &mut Vec<(usize, usize, SocketAddr)>,
+) {
     use windows_sys::Win32::Networking::WinSock::{POLLRDNORM, SOCKET, WSAPOLLFD, WSAPoll};
     let fd = sock.as_raw_socket() as SOCKET;
     for (i, buf) in bufs.iter_mut().enumerate() {
-        let mut pfd = WSAPOLLFD { fd, events: POLLRDNORM, revents: 0 };
+        let mut pfd = WSAPOLLFD {
+            fd,
+            events: POLLRDNORM,
+            revents: 0,
+        };
         let ready = unsafe { WSAPoll(&mut pfd, 1, 0) };
         if ready <= 0 || (pfd.revents & POLLRDNORM) == 0 {
             break;
@@ -394,11 +463,20 @@ mod tests {
     }
 
     fn udp4(ip: [u8; 4], port: u16, pid: u32) -> MIB_UDPROW_OWNER_PID {
-        MIB_UDPROW_OWNER_PID { dwLocalAddr: u32::from_ne_bytes(ip), dwLocalPort: port.to_be() as u32, dwOwningPid: pid }
+        MIB_UDPROW_OWNER_PID {
+            dwLocalAddr: u32::from_ne_bytes(ip),
+            dwLocalPort: port.to_be() as u32,
+            dwOwningPid: pid,
+        }
     }
 
     fn udp6(ip: Ipv6Addr, port: u16, pid: u32) -> MIB_UDP6ROW_OWNER_PID {
-        MIB_UDP6ROW_OWNER_PID { ucLocalAddr: ip.octets(), dwLocalScopeId: 0, dwLocalPort: port.to_be() as u32, dwOwningPid: pid }
+        MIB_UDP6ROW_OWNER_PID {
+            ucLocalAddr: ip.octets(),
+            dwLocalScopeId: 0,
+            dwLocalPort: port.to_be() as u32,
+            dwOwningPid: pid,
+        }
     }
 
     /// Only our own rows, IPv4 first, addresses and ports out of network order.
@@ -407,8 +485,15 @@ mod tests {
         let me = 4242;
         let at4 = offset_of!(MIB_TCPTABLE_OWNER_PID, table);
         let at6 = offset_of!(MIB_TCP6TABLE_OWNER_PID, table);
-        let r4 = [tcp4([127, 0, 0, 1], 1000, me), tcp4([10, 1, 2, 3], 1002, me + 1), tcp4([0; 4], 1001, me)];
-        let r6 = [tcp6(Ipv6Addr::LOCALHOST, 1003, me), tcp6(Ipv6Addr::UNSPECIFIED, 1004, me + 1)];
+        let r4 = [
+            tcp4([127, 0, 0, 1], 1000, me),
+            tcp4([10, 1, 2, 3], 1002, me + 1),
+            tcp4([0; 4], 1001, me),
+        ];
+        let r6 = [
+            tcp6(Ipv6Addr::LOCALHOST, 1003, me),
+            tcp6(Ipv6Addr::UNSPECIFIED, 1004, me + 1),
+        ];
         let got = tcp_rows(&table(3, &r4, at4), &table(2, &r6, at6), me);
         assert_eq!(
             got,
@@ -423,7 +508,13 @@ mod tests {
         let r4 = [udp4([192, 168, 1, 5], 27015, me), udp4([0; 4], 1, me + 1)];
         let r6 = [udp6(Ipv6Addr::UNSPECIFIED, 27016, me)];
         let got = udp_rows(&table(2, &r4, at4), &table(1, &r6, at6), me);
-        assert_eq!(got, vec![SocketAddr::from(([192, 168, 1, 5], 27015)), SocketAddr::from((Ipv6Addr::UNSPECIFIED, 27016))]);
+        assert_eq!(
+            got,
+            vec![
+                SocketAddr::from(([192, 168, 1, 5], 27015)),
+                SocketAddr::from((Ipv6Addr::UNSPECIFIED, 27016))
+            ]
+        );
     }
 
     /// A table whose count claims more rows than its bytes hold is read as far as the
@@ -435,12 +526,32 @@ mod tests {
         let rows = [tcp4([127, 0, 0, 1], 1, me), tcp4([127, 0, 0, 1], 2, me)];
         let none = (Vec::new(), 0);
         let (buf, len) = table(1000, &rows, at);
-        assert_eq!(tcp_rows(&(buf.clone(), len), &none, me).len(), 2, "the count is more than the bytes");
-        assert_eq!(tcp_rows(&(buf.clone(), len - 1), &none, me).len(), 1, "a row cut short isn't read");
-        assert_eq!(tcp_rows(&(buf.clone(), 3), &none, me).len(), 0, "not even a count");
-        assert_eq!(tcp_rows(&(buf.clone(), usize::MAX), &none, me).len(), 2, "never past the buffer");
+        assert_eq!(
+            tcp_rows(&(buf.clone(), len), &none, me).len(),
+            2,
+            "the count is more than the bytes"
+        );
+        assert_eq!(
+            tcp_rows(&(buf.clone(), len - 1), &none, me).len(),
+            1,
+            "a row cut short isn't read"
+        );
+        assert_eq!(
+            tcp_rows(&(buf.clone(), 3), &none, me).len(),
+            0,
+            "not even a count"
+        );
+        assert_eq!(
+            tcp_rows(&(buf.clone(), usize::MAX), &none, me).len(),
+            2,
+            "never past the buffer"
+        );
         let (buf, len) = table(1, &rows, at);
-        assert_eq!(tcp_rows(&(buf, len), &none, me).len(), 1, "no more than the count");
+        assert_eq!(
+            tcp_rows(&(buf, len), &none, me).len(),
+            1,
+            "no more than the count"
+        );
         assert!(tcp_rows(&none, &none, me).is_empty());
         assert!(udp_rows(&none, &none, me).is_empty());
     }
@@ -448,7 +559,11 @@ mod tests {
     #[test]
     fn this_pc_has_networks() {
         // Loopback at least, which the API lists too.
-        assert!(ipv4_networks().iter().any(|(a, _)| Ipv4Addr::from(*a).is_loopback()));
+        assert!(
+            ipv4_networks()
+                .iter()
+                .any(|(a, _)| Ipv4Addr::from(*a).is_loopback())
+        );
     }
 
     #[test]
@@ -477,6 +592,9 @@ mod tests {
     fn keepalive_ms_clamps_zero_and_overflow() {
         assert_eq!(keepalive_ms(Duration::ZERO), 1);
         assert_eq!(keepalive_ms(Duration::from_millis(500)), 500);
-        assert_eq!(keepalive_ms(Duration::from_secs(u64::from(u32::MAX))), u32::MAX);
+        assert_eq!(
+            keepalive_ms(Duration::from_secs(u64::from(u32::MAX))),
+            u32::MAX
+        );
     }
 }

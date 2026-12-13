@@ -14,8 +14,12 @@ fn base_port(offset: u16) -> u16 {
     // This file's own block of ports, claimed for this process from every other test
     // on this PC (core/src/test_ports.rs).
     static BASE: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
-    assert!(offset < peerparty_core::test_ports::BLOCK, "port offset {offset} is past the block");
-    *BASE.get_or_init(|| peerparty_core::test_ports::claim(peerparty_core::test_ports::BLOCK)) + offset
+    assert!(
+        offset < peerparty_core::test_ports::BLOCK,
+        "port offset {offset} is past the block"
+    );
+    *BASE.get_or_init(|| peerparty_core::test_ports::claim(peerparty_core::test_ports::BLOCK))
+        + offset
 }
 
 fn start(game: &str, port: u16, name: &str) -> Lan {
@@ -70,7 +74,11 @@ fn typed_ip_tcp_and_udp_cross_the_mesh() {
     let (sa, sb) = (Forwarder::address_of(a.me()), Forwarder::address_of(b.me()));
     assert!(is_stand_in(sa) && is_stand_in(sb) && sa != sb);
     assert_eq!(fa.peer_at(sb), Some(b.me()));
-    assert_eq!(fa.peer_at(Ipv4Addr::new(198, 18, 0, 0)).filter(|p| *p != b.me()), None);
+    assert_eq!(
+        fa.peer_at(Ipv4Addr::new(198, 18, 0, 0))
+            .filter(|p| *p != b.me()),
+        None
+    );
     assert_eq!(fa.peer_at(Ipv4Addr::new(10, 0, 0, 1)), None);
 
     // TCP: B's game listens; A's game connects to B's stand-in. 3 MiB each way exceeds
@@ -91,12 +99,16 @@ fn typed_ip_tcp_and_udp_cross_the_mesh() {
         }
         total
     });
-    let to = fa.tcp_dest(SocketAddrV4::new(sb, sport)).expect("a stand-in");
+    let to = fa
+        .tcp_dest(SocketAddrV4::new(sb, sport))
+        .expect("a stand-in");
     assert!(to.ip().is_loopback());
     let mut c = TcpStream::connect(to).unwrap();
     c.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
     // Large enough to span many mesh chunks and TCP windows without starving contended CI runners.
-    let data: Vec<u8> = (0..512 * 1024u32).map(|i| (i * 7 + i / 251) as u8).collect();
+    let data: Vec<u8> = (0..512 * 1024u32)
+        .map(|i| (i * 7 + i / 251) as u8)
+        .collect();
     let mut w = c.try_clone().unwrap();
     let sent = data.clone();
     let writer = std::thread::spawn(move || {
@@ -107,7 +119,12 @@ fn typed_ip_tcp_and_udp_cross_the_mesh() {
     c.read_to_end(&mut back).unwrap();
     writer.join().unwrap();
     assert_eq!(echo.join().unwrap(), data.len());
-    assert!(back == data, "the echo came back different ({} of {} bytes)", back.len(), data.len());
+    assert!(
+        back == data,
+        "the echo came back different ({} of {} bytes)",
+        back.len(),
+        data.len()
+    );
 
     // Nobody listens on this port at B: the stream is refused and closes.
     let unused = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
@@ -117,7 +134,10 @@ fn typed_ip_tcp_and_udp_cross_the_mesh() {
     let mut c = TcpStream::connect(to).unwrap();
     c.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
     let mut buf = [0u8; 16];
-    assert!(matches!(c.read(&mut buf), Ok(0) | Err(_)), "a refused stream stayed open");
+    assert!(
+        matches!(c.read(&mut buf), Ok(0) | Err(_)),
+        "a refused stream stayed open"
+    );
 
     // B's engine listens in B's process too, but its listener isn't B's game: a peer the
     // forwarder connected there would arrive from loopback, like a player on B's own PC,
@@ -127,15 +147,27 @@ fn typed_ip_tcp_and_udp_cross_the_mesh() {
     let to = fa.tcp_dest(SocketAddrV4::new(sb, b.tcp_port())).unwrap();
     let mut c = TcpStream::connect(to).unwrap();
     c.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
-    assert!(matches!(c.read(&mut buf), Ok(0) | Err(_)), "the forwarder reached the engine's own listener");
-    assert_eq!(b.peers().len(), 1, "nobody new joined B through the forwarder");
+    assert!(
+        matches!(c.read(&mut buf), Ok(0) | Err(_)),
+        "the forwarder reached the engine's own listener"
+    );
+    assert_eq!(
+        b.peers().len(),
+        1,
+        "nobody new joined B through the forwarder"
+    );
 
     // UDP: A's game sends to B's stand-in; B's game sees A's stand-in and answers it.
     let ga = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let gb = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    ga.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
-    gb.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
-    let (pa, pb) = (ga.local_addr().unwrap().port(), gb.local_addr().unwrap().port());
+    ga.set_read_timeout(Some(Duration::from_millis(300)))
+        .unwrap();
+    gb.set_read_timeout(Some(Duration::from_millis(300)))
+        .unwrap();
+    let (pa, pb) = (
+        ga.local_addr().unwrap().port(),
+        gb.local_addr().unwrap().port(),
+    );
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut buf = [0u8; 2048];
     let from = loop {
@@ -162,7 +194,10 @@ fn typed_ip_tcp_and_udp_cross_the_mesh() {
     assert_eq!(fa.udp_from(from), Some(SocketAddrV4::new(sb, pb)));
 
     // A datagram for a port B's game doesn't have is dropped, not delivered anywhere.
-    assert!(fa.udp_from(SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 9))).is_none());
+    assert!(
+        fa.udp_from(SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 9)))
+            .is_none()
+    );
 }
 
 /// Another PC's server reached over the mesh by a game whose UDP socket is connected
@@ -184,7 +219,9 @@ fn a_connected_udp_socket_reaches_a_server_on_the_other_pc() {
 
     // B's "server" answers each datagram to its sender.
     let server = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    server.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+    server
+        .set_read_timeout(Some(Duration::from_millis(200)))
+        .unwrap();
     let sport = server.local_addr().unwrap().port();
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let stop2 = stop.clone();
@@ -201,9 +238,13 @@ fn a_connected_udp_socket_reaches_a_server_on_the_other_pc() {
 
     // A's game: bound, then connected where ipfwd's connect detour sends it.
     let client = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
-    client.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_millis(300)))
+        .unwrap();
     let local = client.local_addr().unwrap().port();
-    let via = fa.udp_dest(SocketAddrV4::new(sb, sport), local).expect("a stand-in");
+    let via = fa
+        .udp_dest(SocketAddrV4::new(sb, sport), local)
+        .expect("a stand-in");
     assert!(via.ip().is_loopback());
     client.connect(via).unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -214,7 +255,10 @@ fn a_connected_udp_socket_reaches_a_server_on_the_other_pc() {
             assert_eq!(&buf[..n], b"re:hello");
             break;
         }
-        assert!(Instant::now() < deadline, "no answer reached the connected socket");
+        assert!(
+            Instant::now() < deadline,
+            "no answer reached the connected socket"
+        );
     }
     // Several in a row, as a session would.
     for i in 0..20u8 {

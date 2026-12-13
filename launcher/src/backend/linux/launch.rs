@@ -34,12 +34,18 @@ pub const WINE_VAR: &str = peerparty_protocol::env::WINE;
 /// keeps its place, with Windows' separators.
 pub fn linux_to_wine_path(p: &Path) -> String {
     let s = p.to_string_lossy();
-    if s.starts_with('/') && !s.starts_with("//") { format!("Z:{}", s.replace('/', "\\")) } else { s.replace('/', "\\") }
+    if s.starts_with('/') && !s.starts_with("//") {
+        format!("Z:{}", s.replace('/', "\\"))
+    } else {
+        s.replace('/', "\\")
+    }
 }
 
 /// Whether `name` is a Windows program's (by its name: `.exe`, any case).
 fn is_exe_name(name: &OsStr) -> bool {
-    Path::new(name).extension().is_some_and(|x| x.eq_ignore_ascii_case("exe"))
+    Path::new(name)
+        .extension()
+        .is_some_and(|x| x.eq_ignore_ascii_case("exe"))
 }
 
 /// The bytes a Windows program starts with (`MZ`).
@@ -50,13 +56,20 @@ pub fn is_windows_program(head: &[u8]) -> bool {
 /// Which argument of Steam's `command` is the game: the first `.exe` that is a file
 /// (`exists`). Proton's tools come before it; the game's own arguments after.
 pub fn game_exe_in(command: &[OsString], exists: impl Fn(&Path) -> bool) -> Option<usize> {
-    command.iter().position(|a| is_exe_name(a) && exists(Path::new(a)))
+    command
+        .iter()
+        .position(|a| is_exe_name(a) && exists(Path::new(a)))
 }
 
 /// The command with Windows' peerparty.exe starting the game at `game`: the game's
 /// program becomes `peerparty.exe --hosted <game, as Wine names it>`. A plain Windows
 /// program (not inside Proton's command) runs under `wine` (the runner) as well.
-pub fn inject_via(command: &[OsString], game: usize, windows_exe: &Path, wine: Option<&OsStr>) -> Vec<OsString> {
+pub fn inject_via(
+    command: &[OsString],
+    game: usize,
+    windows_exe: &Path,
+    wine: Option<&OsStr>,
+) -> Vec<OsString> {
     let mut out: Vec<OsString> = Vec::with_capacity(command.len() + 3);
     if game == 0 {
         out.push(wine.unwrap_or(OsStr::new("wine")).to_os_string());
@@ -76,7 +89,8 @@ pub fn wine_paths(vars: &[&str], get: impl Fn(&str) -> Option<OsString>) -> Vec<
         .filter_map(|k| {
             let v = get(k)?;
             let p = Path::new(&v);
-            p.is_absolute().then(|| (k.to_string(), linux_to_wine_path(p)))
+            p.is_absolute()
+                .then(|| (k.to_string(), linux_to_wine_path(p)))
         })
         .filter(|(_, v)| v.starts_with("Z:"))
         .collect()
@@ -87,13 +101,22 @@ pub fn wine_paths(vars: &[&str], get: impl Fn(&str) -> Option<OsString>) -> Vec<
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn parse_proc_ppid(stat: &str) -> Option<u32> {
     let after_comm = stat.rsplit_once(')')?.1;
-    after_comm.split_whitespace().nth(1)?.parse::<u32>().ok().filter(|&p| p > 0)
+    after_comm
+        .split_whitespace()
+        .nth(1)?
+        .parse::<u32>()
+        .ok()
+        .filter(|&p| p > 0)
 }
 
 /// Collects all descendant PIDs of `root_pid` from a `ppid -> children` map, skipping
 /// PIDs `<= 1`, `self_pid`, and cycles.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn collect_descendants(root_pid: u32, self_pid: u32, children: &std::collections::HashMap<u32, Vec<u32>>) -> Vec<u32> {
+fn collect_descendants(
+    root_pid: u32,
+    self_pid: u32,
+    children: &std::collections::HashMap<u32, Vec<u32>>,
+) -> Vec<u32> {
     let mut stack = vec![root_pid];
     let mut seen = std::collections::HashSet::from([root_pid]);
     let mut out = Vec::new();
@@ -128,7 +151,10 @@ mod run {
     use peerparty_protocol::ipc::HostMsg;
     use peerparty_protocol::session::{InstanceId, InstanceSpec};
 
-    use super::{WINDOWS_EXE_VAR, WINE_VAR, game_exe_in, inject_via, is_windows_program, linux_to_wine_path, wine_paths};
+    use super::{
+        WINDOWS_EXE_VAR, WINE_VAR, game_exe_in, inject_via, is_windows_program, linux_to_wine_path,
+        wine_paths,
+    };
     use crate::backend::linux::control;
     use crate::host::{self, SessionLaunch};
     use crate::launch::{self, ChildEnv, Exited, LaunchError, SplitScreen};
@@ -154,21 +180,37 @@ mod run {
 
     fn windows_program(p: &Path) -> bool {
         let mut head = [0u8; 2];
-        std::fs::File::open(p).and_then(|mut f| f.read_exact(&mut head)).is_ok() && is_windows_program(&head)
+        std::fs::File::open(p)
+            .and_then(|mut f| f.read_exact(&mut head))
+            .is_ok()
+            && is_windows_program(&head)
     }
 
     /// `first` and `args`: Steam's command, or a Windows program and its arguments.
-    pub fn resolve(first: PathBuf, args: Vec<OsString>, _env: &mut ChildEnv) -> Result<Target, LaunchError> {
-        let command: Vec<OsString> = std::iter::once(first.into_os_string()).chain(args).collect();
+    pub fn resolve(
+        first: PathBuf,
+        args: Vec<OsString>,
+        _env: &mut ChildEnv,
+    ) -> Result<Target, LaunchError> {
+        let command: Vec<OsString> = std::iter::once(first.into_os_string())
+            .chain(args)
+            .collect();
         let game = game_exe_in(&command, |p| p.is_file() && windows_program(p));
         let named = PathBuf::from(&command[game.unwrap_or(0)]);
         let exe = std::fs::canonicalize(&named).map_err(|e| LaunchError::missing(&named, &e))?;
-        Ok(Target { listed: exe.clone(), exe, command, game })
+        Ok(Target {
+            listed: exe.clone(),
+            exe,
+            command,
+            game,
+        })
     }
 
     /// `--attach` is Windows' (packaged games).
     pub fn attach(_rest: &[String]) -> Result<u32, LaunchError> {
-        Err(LaunchError::Other("--attach is for Windows' packaged games".into()))
+        Err(LaunchError::Other(
+            "--attach is for Windows' packaged games".into(),
+        ))
     }
 
     /// Windows' peerparty.exe, which starts the game with the hook inside Proton.
@@ -187,7 +229,9 @@ mod run {
     fn prepare_command(t: &Target, env: &mut ChildEnv) -> Vec<OsString> {
         // PeerParty's folder too when it was named (portable.rs: `peerparty-data` beside
         // this program, so the hook keeps its saves there as well).
-        for (k, v) in wine_paths(&[penv::LOG_DIR, penv::GAME_ROOT, penv::DATA_DIR], |k| env.get(k)) {
+        for (k, v) in wine_paths(&[penv::LOG_DIR, penv::GAME_ROOT, penv::DATA_DIR], |k| {
+            env.get(k)
+        }) {
             env.set(&k, v);
         }
         // This program's path means nothing inside Wine; peerparty.exe's does (the hook
@@ -195,7 +239,10 @@ mod run {
         env.remove(penv::EXE);
         match (t.game, windows_exe()) {
             (Some(game), Some(pp)) => {
-                let pp = crate::backend::linux::proton::stage_windows_exe_for_container(&pp, &crate::platform::data_dir());
+                let pp = crate::backend::linux::proton::stage_windows_exe_for_container(
+                    &pp,
+                    &crate::platform::data_dir(),
+                );
                 env.set(penv::EXE, linux_to_wine_path(&pp));
                 // Plain `.exe` launch (`game == 0`) with no explicit `PEERPARTY_WINE`: auto-resolve
                 // Proton + Steam Linux Runtime + compatdata (or Heroic/Lutris) so SteamOS/Linux
@@ -226,7 +273,11 @@ mod run {
                 inject_via(&t.command, game, &pp, env.get(WINE_VAR).as_deref())
             }
             (game, _) => {
-                let what = if game.is_some() { "no Windows peerparty.exe beside this program (or in PEERPARTY_WINDOWS_EXE)" } else { "no Windows program in the command" };
+                let what = if game.is_some() {
+                    "no Windows peerparty.exe beside this program (or in PEERPARTY_WINDOWS_EXE)"
+                } else {
+                    "no Windows program in the command"
+                };
                 eprintln!("peerparty: {what}: the game runs without PeerParty's hook");
                 t.command.clone()
             }
@@ -235,23 +286,43 @@ mod run {
 
     /// Runs the game (`env` is its environment), hosts the overlay on `pipe`, and
     /// returns how it ended.
-    pub fn start(t: Target, mut env: ChildEnv, pipe: Option<host::pipe::Pipe>, prefs: Prefs, log_dir: &Path, _root: Option<&Path>) -> Result<Exited, LaunchError> {
+    pub fn start(
+        t: Target,
+        mut env: ChildEnv,
+        pipe: Option<host::pipe::Pipe>,
+        prefs: Prefs,
+        log_dir: &Path,
+        _root: Option<&Path>,
+    ) -> Result<Exited, LaunchError> {
         let command = prepare_command(&t, &mut env);
         let mut cmd = std::process::Command::new(&command[0]);
         cmd.args(&command[1..]);
         env.apply(&mut cmd);
         // Its own process group: Close all ends the game and everything it started.
         cmd.process_group(0);
-        let mut child = cmd.spawn().map_err(|e| LaunchError::os(format!("{}: {e}", Path::new(&command[0]).display()), &e))?;
+        let mut child = cmd.spawn().map_err(|e| {
+            LaunchError::os(format!("{}: {e}", Path::new(&command[0]).display()), &e)
+        })?;
         let pid = child.id();
         let started = Instant::now();
         launch::remember(&t.listed);
-        eprintln!("peerparty: started {} (pid {pid}), logs in {}", t.exe.display(), log_dir.display());
+        eprintln!(
+            "peerparty: started {} (pid {pid}), logs in {}",
+            t.exe.display(),
+            log_dir.display()
+        );
 
         let ended = Arc::new(AtomicBool::new(false));
         let commands = pipe.as_ref().map(|p| p.commands());
         let closing = ended.clone();
-        let _control = control::listen(move || commands.as_ref().is_some_and(|c| c.send(&HostMsg::Invite { to: None })), move || close_group(pid, closing.clone()));
+        let _control = control::listen(
+            move || {
+                commands
+                    .as_ref()
+                    .is_some_and(|c| c.send(&HostMsg::Invite { to: None }))
+            },
+            move || close_group(pid, closing.clone()),
+        );
         let done = ended.clone();
         let waiter = std::thread::spawn(move || {
             let status = child.wait();
@@ -260,7 +331,9 @@ mod run {
             status
         });
         match pipe {
-            Some(pipe) if prefs.overlay => host::run(ended.clone(), pid, pipe, &t.exe, prefs, false),
+            Some(pipe) if prefs.overlay => {
+                host::run(ended.clone(), pid, pipe, &t.exe, prefs, false)
+            }
             // The overlay is off: the hook's messages are only read (and the connection
             // kept for `--invite`).
             Some(pipe) => {
@@ -271,10 +344,22 @@ mod run {
             }
             None => {}
         }
-        let status = waiter.join().map_err(|_| LaunchError::Other("waiting for the game failed".into()))?.map_err(|e| LaunchError::Other(format!("waiting for the game: {e}")))?;
+        let status = waiter
+            .join()
+            .map_err(|_| LaunchError::Other("waiting for the game failed".into()))?
+            .map_err(|e| LaunchError::Other(format!("waiting for the game: {e}")))?;
         // A game ended by a signal reports it as a shell does (128 + the signal).
-        let code = status.code().map(|c| c as u32).or_else(|| status.signal().map(|s| 128 + s as u32));
-        Ok(launch::report_exit(log_dir, &t.exe, pid, code, Some(started.elapsed())))
+        let code = status
+            .code()
+            .map(|c| c as u32)
+            .or_else(|| status.signal().map(|s| 128 + s as u32));
+        Ok(launch::report_exit(
+            log_dir,
+            &t.exe,
+            pid,
+            code,
+            Some(started.elapsed()),
+        ))
     }
 
     /// Applies topology-aware physical-core CPU affinity (`sched_setaffinity`) for copy
@@ -299,14 +384,23 @@ mod run {
     /// Runs `split.instances` copies in one `SessionHost` (`run_session`), with prewarmed
     /// controller seating, smart ready-gate launch staggering, multi-monitor pane sizing,
     /// and fair-share CPU affinity matching the Windows launcher.
-    pub fn start_session(t: Target, mut base_env: ChildEnv, split: &SplitScreen, prefs: Prefs, log_dir: &Path, _root: Option<&Path>) -> Result<Exited, LaunchError> {
+    pub fn start_session(
+        t: Target,
+        mut base_env: ChildEnv,
+        split: &SplitScreen,
+        prefs: Prefs,
+        log_dir: &Path,
+        _root: Option<&Path>,
+    ) -> Result<Exited, LaunchError> {
         launch::set_log_dir(log_dir);
         let count = split.instances.clamp(1, SplitScreen::MAX_INSTANCES);
         let command = prepare_command(&t, &mut base_env);
 
         let monitors = host::initial_session_monitors(split.monitor);
         let bounds = monitors[0];
-        let compositor = base_env.get(penv::COMPOSITOR).map(|v| v.to_string_lossy().into_owned());
+        let compositor = base_env
+            .get(penv::COMPOSITOR)
+            .map(|v| v.to_string_lossy().into_owned());
         let slots = split.layout.to_slots_for(count as usize, monitors.len());
         let panes: Vec<(host::MonitorBounds, peerparty_protocol::session::PaneRect)> = slots
             .iter()
@@ -321,18 +415,31 @@ mod run {
         let simultaneous = count <= 1 || split.stagger == launch::StaggerMode::Fixed(0);
         let initial_count = if simultaneous { count } else { 1 };
 
-        let shared_waiters: Arc<peerparty_core::sync::Mutex<Vec<(u32, Waiter)>>> = Arc::new(peerparty_core::sync::Mutex::new(Vec::with_capacity(count as usize)));
-        let shared_pids: Arc<peerparty_core::sync::Mutex<Vec<(u32, Arc<AtomicBool>)>>> = Arc::new(peerparty_core::sync::Mutex::new(Vec::with_capacity(count as usize)));
+        let shared_waiters: Arc<peerparty_core::sync::Mutex<Vec<(u32, Waiter)>>> = Arc::new(
+            peerparty_core::sync::Mutex::new(Vec::with_capacity(count as usize)),
+        );
+        let shared_pids: Arc<peerparty_core::sync::Mutex<Vec<(u32, Arc<AtomicBool>)>>> = Arc::new(
+            peerparty_core::sync::Mutex::new(Vec::with_capacity(count as usize)),
+        );
 
-        let audio_routing_any = split.audio_per_display || split.audio_outputs.iter().any(|s| !s.trim().is_empty());
+        let audio_routing_any =
+            split.audio_per_display || split.audio_outputs.iter().any(|s| !s.trim().is_empty());
         let initial_audio_snap = (audio_routing_any || monitors.len() >= 2)
             .then(crate::backend::linux::audio_map::resolve_live_snapshot);
         let host_pid = std::process::id();
         let use_dmabuf = !compositor.as_deref().is_some_and(|v| {
-            matches!(v.trim().to_ascii_lowercase().as_str(), "pixels" | "dwm" | "off" | "none")
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "pixels" | "dwm" | "off" | "none"
+            )
         });
         let vk_layer_dir = use_dmabuf
-            .then(|| crate::backend::linux::vk_layer::stage_layer(env::current_exe().ok().as_deref(), &crate::platform::data_dir()))
+            .then(|| {
+                crate::backend::linux::vk_layer::stage_layer(
+                    env::current_exe().ok().as_deref(),
+                    &crate::platform::data_dir(),
+                )
+            })
             .flatten();
 
         let spawn_slot = {
@@ -356,14 +463,24 @@ mod run {
                 if slot == 0 {
                     env.remove(penv::COPY_SAVES);
                 }
-                let pipe = host::pipe::Pipe::for_game(env.get(penv::IPC).as_deref())
-                    .ok_or_else(|| LaunchError::Other(format!("couldn't create IPC socket for player {}", slot + 1)))?;
+                let pipe =
+                    host::pipe::Pipe::for_game(env.get(penv::IPC).as_deref()).ok_or_else(|| {
+                        LaunchError::Other(format!(
+                            "couldn't create IPC socket for player {}",
+                            slot + 1
+                        ))
+                    })?;
                 launch::connect(&mut env, &pipe);
                 let mut spec = InstanceSpec::solo(InstanceId(slot), slot);
                 spec.focus_spoof = count > 1;
                 // The session's window draws the copy's frames itself (host/x11.rs), read back
                 // into a file by its hook, unless told to leave the copies' windows be.
-                spec.compositor_capture = !compositor.as_deref().is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "dwm" | "off" | "none"));
+                spec.compositor_capture = !compositor.as_deref().is_some_and(|v| {
+                    matches!(
+                        v.trim().to_ascii_lowercase().as_str(),
+                        "dwm" | "off" | "none"
+                    )
+                });
                 spec.input_assignment = split.input(slot).assignment(slot);
                 spec.identity_override = split.name(slot);
                 env.set(penv::PLAYER_SLOT, slot.to_string());
@@ -373,15 +490,32 @@ mod run {
                 if let Some(pane) = pane {
                     let players = count as usize;
                     let (vw, vh) = virt.unwrap_or_else(|| {
-                        peerparty_protocol::session::scale_dimensions_for(pane.width, pane.height, split.render_scale, players)
+                        peerparty_protocol::session::scale_dimensions_for(
+                            pane.width,
+                            pane.height,
+                            split.render_scale,
+                            players,
+                        )
                     });
-                    let eff = peerparty_protocol::session::resolve_render_scale_for(pane.width, pane.height, split.render_scale, players);
-                    let cfg = if split.render_scale == peerparty_protocol::session::RENDER_SCALE_AUTO {
-                        format!("auto(budget={}px)", peerparty_protocol::session::auto_low_power_pixel_budget(players))
-                    } else {
-                        format!("{}%", split.render_scale)
-                    };
-                    let mon = slots.get(slot as usize).map_or(0, |s| usize::from(s.monitor)).min(monitors.len().saturating_sub(1));
+                    let eff = peerparty_protocol::session::resolve_render_scale_for(
+                        pane.width,
+                        pane.height,
+                        split.render_scale,
+                        players,
+                    );
+                    let cfg =
+                        if split.render_scale == peerparty_protocol::session::RENDER_SCALE_AUTO {
+                            format!(
+                                "auto(budget={}px)",
+                                peerparty_protocol::session::auto_low_power_pixel_budget(players)
+                            )
+                        } else {
+                            format!("{}%", split.render_scale)
+                        };
+                    let mon = slots
+                        .get(slot as usize)
+                        .map_or(0, |s| usize::from(s.monitor))
+                        .min(monitors.len().saturating_sub(1));
                     let dpi = monitors.get(mon).map_or(96, |b| b.dpi);
                     crate::launch::shell_note(&format!(
                         "scale: launch P{} mon={mon} pane={}x{} players={players} cfg={cfg} -> {eff}% virtual={vw}x{vh} cas={}",
@@ -390,13 +524,20 @@ mod run {
                         pane.height,
                         !split.no_upscale && (vw < pane.width || vh < pane.height),
                     ));
-                    spec.pane = Some(peerparty_protocol::session::PaneRect { x: pane.x, y: pane.y, width: vw, height: vh });
+                    spec.pane = Some(peerparty_protocol::session::PaneRect {
+                        x: pane.x,
+                        y: pane.y,
+                        width: vw,
+                        height: vh,
+                    });
                     spec.virtual_width = Some(vw);
                     spec.virtual_height = Some(vh);
                     spec.dpi = Some(dpi);
                 }
                 env.set(penv::INSTANCE, spec.to_json().to_string());
-                let mut input_block = (count > 1).then(|| host::create_input_block_for_slot(slot, &pipe)).flatten();
+                let mut input_block = (count > 1)
+                    .then(|| host::create_input_block_for_slot(slot, &pipe))
+                    .flatten();
                 if let Some(b) = &mut input_block {
                     if let Some(snap) = &initial_snap {
                         b.publish(snap);
@@ -404,18 +545,38 @@ mod run {
                     env.set(penv::INPUT_SHM, b.name.clone());
                 }
                 let dmabuf = if let Some(layer_dir) = &vk_layer_dir {
-                    match host::dmabuf::DmabufReceiver::create(&crate::backend::linux::shared_frame_dir(), host_pid, slot) {
+                    match host::dmabuf::DmabufReceiver::create(
+                        &crate::backend::linux::shared_frame_dir(),
+                        host_pid,
+                        slot,
+                    ) {
                         Some(rx) => {
                             env.set(penv::DMABUF_SOCK, rx.sock_path());
                             env.set(penv::VK_LAYER, "1");
-                            let existing = env.get("VK_ADD_IMPLICIT_LAYER_PATH").map(|v| v.to_string_lossy().into_owned());
-                            let merged = crate::backend::linux::vk_layer::append_vk_layer_path(existing.as_deref(), layer_dir);
+                            let existing = env
+                                .get("VK_ADD_IMPLICIT_LAYER_PATH")
+                                .map(|v| v.to_string_lossy().into_owned());
+                            let merged = crate::backend::linux::vk_layer::append_vk_layer_path(
+                                existing.as_deref(),
+                                layer_dir,
+                            );
                             env.set("VK_ADD_IMPLICIT_LAYER_PATH", merged);
-                            let gl_layer_env = env.get(penv::GL_LAYER).map(|v| v.to_string_lossy().into_owned());
-                            if crate::backend::linux::vk_layer::should_preload_gl_layer(gl_layer_env.as_deref()) {
-                                let staged_so = layer_dir.join(crate::backend::linux::vk_layer::LAYER_SO_NAME);
-                                let existing_preload = env.get("LD_PRELOAD").map(|v| v.to_string_lossy().into_owned());
-                                let merged_preload = crate::backend::linux::vk_layer::append_ld_preload(existing_preload.as_deref(), &staged_so);
+                            let gl_layer_env = env
+                                .get(penv::GL_LAYER)
+                                .map(|v| v.to_string_lossy().into_owned());
+                            if crate::backend::linux::vk_layer::should_preload_gl_layer(
+                                gl_layer_env.as_deref(),
+                            ) {
+                                let staged_so =
+                                    layer_dir.join(crate::backend::linux::vk_layer::LAYER_SO_NAME);
+                                let existing_preload = env
+                                    .get("LD_PRELOAD")
+                                    .map(|v| v.to_string_lossy().into_owned());
+                                let merged_preload =
+                                    crate::backend::linux::vk_layer::append_ld_preload(
+                                        existing_preload.as_deref(),
+                                        &staged_so,
+                                    );
                                 env.set("LD_PRELOAD", merged_preload);
                             }
                             Some(rx)
@@ -423,7 +584,9 @@ mod run {
                         None => {
                             env.remove(penv::VK_LAYER);
                             env.remove(penv::DMABUF_SOCK);
-                            eprintln!("peerparty: dmabuf: couldn't create socket for slot {slot}; using CPU SHM frame path");
+                            eprintln!(
+                                "peerparty: dmabuf: couldn't create socket for slot {slot}; using CPU SHM frame path"
+                            );
                             None
                         }
                     }
@@ -433,13 +596,29 @@ mod run {
                     None
                 };
 
-                let slot_cmd = crate::backend::linux::proton::command_for_split_slot(&command, slot, count, simultaneous);
-                let has_compat = env.get("STEAM_COMPAT_DATA_PATH").is_some_and(|v| !v.is_empty());
+                let slot_cmd = crate::backend::linux::proton::command_for_split_slot(
+                    &command,
+                    slot,
+                    count,
+                    simultaneous,
+                );
+                let has_compat = env
+                    .get("STEAM_COMPAT_DATA_PATH")
+                    .is_some_and(|v| !v.is_empty());
                 if let Some((slot_compat, slot_pfx)) =
-                    crate::backend::linux::proton::compat_data_for_split_slot(&game_exe, &crate::platform::data_dir(), slot, count, has_compat)
+                    crate::backend::linux::proton::compat_data_for_split_slot(
+                        &game_exe,
+                        &crate::platform::data_dir(),
+                        slot,
+                        count,
+                        has_compat,
+                    )
                 {
                     let _ = std::fs::create_dir_all(&slot_compat);
-                    env.set("STEAM_COMPAT_DATA_PATH", slot_compat.to_string_lossy().into_owned());
+                    env.set(
+                        "STEAM_COMPAT_DATA_PATH",
+                        slot_compat.to_string_lossy().into_owned(),
+                    );
                     env.set("WINEPREFIX", slot_pfx.to_string_lossy().into_owned());
                 }
                 let mut cmd = std::process::Command::new(&slot_cmd[0]);
@@ -447,25 +626,39 @@ mod run {
                 // Stamp each split-screen copy with session+slot PipeWire/PulseAudio metadata
                 // so streams survive `pressure-vessel` PID namespaces and never pollute
                 // WirePlumber's solo-launch `restore-stream` profile.
-                let pulse_tag = format!("peerparty.session={host_pid} peerparty.slot={slot} application.id=peerparty.slot.{slot}");
+                let pulse_tag = format!(
+                    "peerparty.session={host_pid} peerparty.slot={slot} application.id=peerparty.slot.{slot}"
+                );
                 let merged_pulse_prop = match env.get("PULSE_PROP") {
-                    Some(prev) if !prev.is_empty() => format!("{} {pulse_tag}", prev.to_string_lossy()),
+                    Some(prev) if !prev.is_empty() => {
+                        format!("{} {pulse_tag}", prev.to_string_lossy())
+                    }
                     _ => pulse_tag,
                 };
                 env.set("PULSE_PROP", merged_pulse_prop.clone());
-                let pw_props = format!("{{ peerparty.session = {host_pid} peerparty.slot = {slot} }}");
+                let pw_props =
+                    format!("{{ peerparty.session = {host_pid} peerparty.slot = {slot} }}");
                 env.set_default("PIPEWIRE_PROPS", pw_props.clone());
 
                 let mut chosen_sink: Option<String> = None;
-                let slot_tok = split.audio_outputs.get(slot as usize).map(String::as_str).unwrap_or("");
-                let target = crate::host::audio::SlotAudioTarget::from_token(slot_tok, split.audio_per_display);
+                let slot_tok = split
+                    .audio_outputs
+                    .get(slot as usize)
+                    .map(String::as_str)
+                    .unwrap_or("");
+                let target = crate::host::audio::SlotAudioTarget::from_token(
+                    slot_tok,
+                    split.audio_per_display,
+                );
                 match &target {
                     crate::host::audio::SlotAudioTarget::Sink(s) => {
                         chosen_sink = Some(s.clone());
                     }
                     crate::host::audio::SlotAudioTarget::FollowDisplay => {
                         if let Some(snap) = &initial_audio_snap {
-                            let mon_idx = slots.get(slot as usize).map_or(0, |s| usize::from(s.monitor));
+                            let mon_idx = slots
+                                .get(slot as usize)
+                                .map_or(0, |s| usize::from(s.monitor));
                             if let Some(route) = snap.routes.get(mon_idx) {
                                 chosen_sink = route.sink_name.clone();
                             }
@@ -480,7 +673,9 @@ mod run {
 
                 env.apply(&mut cmd);
                 cmd.process_group(0);
-                let mut child = cmd.spawn().map_err(|e| LaunchError::os(format!("{}: {e}", Path::new(&slot_cmd[0]).display()), &e))?;
+                let mut child = cmd.spawn().map_err(|e| {
+                    LaunchError::os(format!("{}: {e}", Path::new(&slot_cmd[0]).display()), &e)
+                })?;
                 let pid = child.id();
                 if audio_routing_any {
                     crate::launch::shell_note(&format!(
@@ -495,8 +690,15 @@ mod run {
                 eprintln!(
                     "peerparty: session: started player {}/{count} (pid {pid}, bin={}{})",
                     slot + 1,
-                    Path::new(&slot_cmd[0]).file_name().map(|n| n.to_string_lossy()).unwrap_or_default(),
-                    if slot_cmd != command { ", proton verb=run" } else { "" },
+                    Path::new(&slot_cmd[0])
+                        .file_name()
+                        .map(|n| n.to_string_lossy())
+                        .unwrap_or_default(),
+                    if slot_cmd != command {
+                        ", proton verb=run"
+                    } else {
+                        ""
+                    },
                 );
                 if !split.no_cpu_balance && count >= 2 {
                     apply_cpu_affinity(pid, slot, count);
@@ -513,25 +715,52 @@ mod run {
                 });
                 shared_pids.lock().push((pid, ended.clone()));
                 shared_waiters.lock().push((pid, waiter));
-                let stop = GroupStop { pid, ended: ended.clone() };
-                Ok(SessionLaunch { process: ended, pid, pipe, spec, input: split.input(slot), input_block, dmabuf, stop: Some(Box::new(stop)) })
+                let stop = GroupStop {
+                    pid,
+                    ended: ended.clone(),
+                };
+                Ok(SessionLaunch {
+                    process: ended,
+                    pid,
+                    pipe,
+                    spec,
+                    input: split.input(slot),
+                    input_block,
+                    dmabuf,
+                    stop: Some(Box::new(stop)),
+                })
             }
         };
 
         let mut launches = Vec::with_capacity(initial_count as usize);
         for slot in 0..initial_count {
-            let pane = panes.get(slot as usize).map(|&(b, p)| peerparty_protocol::session::PaneRect {
-                x: b.x.saturating_add(p.x),
-                y: b.y.saturating_add(p.y),
-                width: p.width,
-                height: p.height,
-            });
+            let pane =
+                panes
+                    .get(slot as usize)
+                    .map(|&(b, p)| peerparty_protocol::session::PaneRect {
+                        x: b.x.saturating_add(p.x),
+                        y: b.y.saturating_add(p.y),
+                        width: p.width,
+                        height: p.height,
+                    });
             let virt = pane.and_then(|p| {
                 let b = panes.get(slot as usize)?.0;
-                let (w, h) = slots.get(slot as usize)?.aspect.size_for(p, slots[slot as usize].fit, b.width, b.height);
-                Some(peerparty_protocol::session::scale_dimensions_for(w, h, split.render_scale, count as usize))
+                let (w, h) = slots.get(slot as usize)?.aspect.size_for(
+                    p,
+                    slots[slot as usize].fit,
+                    b.width,
+                    b.height,
+                );
+                Some(peerparty_protocol::session::scale_dimensions_for(
+                    w,
+                    h,
+                    split.render_scale,
+                    count as usize,
+                ))
             });
-            let initial_snap = prewarmed_input.as_mut().map(|p| p.initial_snapshot(slot as usize));
+            let initial_snap = prewarmed_input
+                .as_mut()
+                .map(|p| p.initial_snapshot(slot as usize));
             match spawn_slot(slot, pane, virt, initial_snap) {
                 Ok(l) => launches.push(l),
                 Err(e) => {
@@ -543,7 +772,9 @@ mod run {
         }
 
         let spawner: Option<host::PendingSpawner> = (!simultaneous).then(|| {
-            Box::new(move |slot, pane, virt, initial_snap| spawn_slot(slot, pane, virt, initial_snap).map_err(|e| e.to_string())) as host::PendingSpawner
+            Box::new(move |slot, pane, virt, initial_snap| {
+                spawn_slot(slot, pane, virt, initial_snap).map_err(|e| e.to_string())
+            }) as host::PendingSpawner
         });
 
         launch::remember(&t.listed);
@@ -552,7 +783,9 @@ mod run {
             layout: split.layout.clone(),
             bounds,
             monitors,
-            dwm: compositor.as_deref().is_some_and(|v| v.trim().eq_ignore_ascii_case("dwm")),
+            dwm: compositor
+                .as_deref()
+                .is_some_and(|v| v.trim().eq_ignore_ascii_case("dwm")),
             pixels: host::pixel_frames(compositor.as_deref()),
             no_kbm: split.no_kbm,
             stagger: split.stagger,
@@ -592,16 +825,30 @@ mod run {
                 exits.push(launch::report_exit(log_dir, &t.exe, pid, Some(137), None));
                 continue;
             }
-            let (status, ran) = waiter.join().map_err(|_| LaunchError::Other("waiting for the game failed".into()))?;
-            let status = status.map_err(|e| LaunchError::Other(format!("waiting for the game: {e}")))?;
-            let code = status.code().map(|c| c as u32).or_else(|| status.signal().map(|s| 128 + s as u32));
+            let (status, ran) = waiter
+                .join()
+                .map_err(|_| LaunchError::Other("waiting for the game failed".into()))?;
+            let status =
+                status.map_err(|e| LaunchError::Other(format!("waiting for the game: {e}")))?;
+            let code = status
+                .code()
+                .map(|c| c as u32)
+                .or_else(|| status.signal().map(|s| 128 + s as u32));
             if code != Some(0) {
-                eprintln!("peerparty: player {}'s game ended with {}", i + 1, code.map_or("no exit code".into(), |c| format!("exit code {c}")));
+                eprintln!(
+                    "peerparty: player {}'s game ended with {}",
+                    i + 1,
+                    code.map_or("no exit code".into(), |c| format!("exit code {c}"))
+                );
             }
             exits.push(launch::report_exit(log_dir, &t.exe, pid, code, Some(ran)));
         }
         let first = exits.first().map_or(Exited(Some(0)), |e| Exited(e.0));
-        Ok(if first.0 == Some(0) { exits.into_iter().find(|e| e.0 != Some(0)).unwrap_or(first) } else { first })
+        Ok(if first.0 == Some(0) {
+            exits.into_iter().find(|e| e.0 != Some(0)).unwrap_or(first)
+        } else {
+            first
+        })
     }
 
     type Waiter = std::thread::JoinHandle<(std::io::Result<std::process::ExitStatus>, Duration)>;
@@ -612,10 +859,19 @@ mod run {
     #[cfg(target_os = "linux")]
     fn kill_descendants(root_pid: u32, sig: libc::c_int) {
         let self_pid = std::process::id();
-        let Ok(rd) = std::fs::read_dir("/proc") else { return };
-        let mut children: std::collections::HashMap<u32, Vec<u32>> = std::collections::HashMap::new();
+        let Ok(rd) = std::fs::read_dir("/proc") else {
+            return;
+        };
+        let mut children: std::collections::HashMap<u32, Vec<u32>> =
+            std::collections::HashMap::new();
         for entry in rd.flatten() {
-            let Some(pid) = entry.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else { continue };
+            let Some(pid) = entry
+                .file_name()
+                .to_str()
+                .and_then(|s| s.parse::<u32>().ok())
+            else {
+                continue;
+            };
             if pid <= 1 || pid == self_pid {
                 continue;
             }
@@ -635,7 +891,11 @@ mod run {
 
     /// A session that couldn't start every copy: the ones started go (their whole process
     /// groups), and are waited for.
-    fn abandon(pids: &[(u32, Arc<AtomicBool>)], waiters: Vec<(u32, Waiter)>, e: LaunchError) -> LaunchError {
+    fn abandon(
+        pids: &[(u32, Arc<AtomicBool>)],
+        waiters: Vec<(u32, Waiter)>,
+        e: LaunchError,
+    ) -> LaunchError {
         for (pid, _) in pids {
             unsafe { libc::kill(-(*pid as libc::pid_t), libc::SIGKILL) };
             kill_descendants(*pid, libc::SIGKILL);
@@ -703,10 +963,19 @@ mod tests {
 
     #[test]
     fn unix_paths_are_on_wines_drive_z() {
-        assert_eq!(linux_to_wine_path(Path::new("/run/user/1000/peerparty/frame-1.bin")), r"Z:\run\user\1000\peerparty\frame-1.bin");
-        assert_eq!(linux_to_wine_path(Path::new("/home/player/Games/Lantern Keep/Lantern.exe")), r"Z:\home\player\Games\Lantern Keep\Lantern.exe");
+        assert_eq!(
+            linux_to_wine_path(Path::new("/run/user/1000/peerparty/frame-1.bin")),
+            r"Z:\run\user\1000\peerparty\frame-1.bin"
+        );
+        assert_eq!(
+            linux_to_wine_path(Path::new("/home/player/Games/Lantern Keep/Lantern.exe")),
+            r"Z:\home\player\Games\Lantern Keep\Lantern.exe"
+        );
         assert_eq!(linux_to_wine_path(Path::new("logs/today")), r"logs\today");
-        assert_eq!(linux_to_wine_path(Path::new("//server/share")), r"\\server\share");
+        assert_eq!(
+            linux_to_wine_path(Path::new("//server/share")),
+            r"\\server\share"
+        );
     }
 
     /// In Steam's Proton chain the game is the first Windows program; its own arguments
@@ -728,8 +997,20 @@ mod tests {
         assert_eq!(game_exe_in(&command, exists), Some(6));
         let wrapped = inject_via(&command, 6, &test_exe(), None);
         assert_eq!(&wrapped[..6], &command[..6], "Proton's part is as it was");
-        assert_eq!(&wrapped[6..], &os(&["/opt/peerparty/peerparty.exe", "--hosted", r"Z:\home\player\Games\Lantern Keep\Lantern.exe", "-windowed", "save.exe"])[..]);
-        assert_eq!(game_exe_in(&os(&["/usr/bin/native-game", "--fast"]), |_| true), None);
+        assert_eq!(
+            &wrapped[6..],
+            &os(&[
+                "/opt/peerparty/peerparty.exe",
+                "--hosted",
+                r"Z:\home\player\Games\Lantern Keep\Lantern.exe",
+                "-windowed",
+                "save.exe"
+            ])[..]
+        );
+        assert_eq!(
+            game_exe_in(&os(&["/usr/bin/native-game", "--fast"]), |_| true),
+            None
+        );
     }
 
     /// A Windows program on its own runs under Wine (or the runner named).
@@ -737,8 +1018,25 @@ mod tests {
     fn a_plain_windows_program_runs_under_wine() {
         let command = os(&["/games/Tidewatch/Tidewatch.EXE", "-x"]);
         assert_eq!(game_exe_in(&command, |_| true), Some(0));
-        assert_eq!(inject_via(&command, 0, &test_exe(), None), os(&["wine", "/opt/peerparty/peerparty.exe", "--hosted", r"Z:\games\Tidewatch\Tidewatch.EXE", "-x"]));
-        assert_eq!(inject_via(&command, 0, &test_exe(), Some(OsStr::new("/opt/wine/bin/wine")))[0], "/opt/wine/bin/wine");
+        assert_eq!(
+            inject_via(&command, 0, &test_exe(), None),
+            os(&[
+                "wine",
+                "/opt/peerparty/peerparty.exe",
+                "--hosted",
+                r"Z:\games\Tidewatch\Tidewatch.EXE",
+                "-x"
+            ])
+        );
+        assert_eq!(
+            inject_via(
+                &command,
+                0,
+                &test_exe(),
+                Some(OsStr::new("/opt/wine/bin/wine"))
+            )[0],
+            "/opt/wine/bin/wine"
+        );
         assert!(is_windows_program(b"MZ\x90\0") && !is_windows_program(b"\x7fELF"));
     }
 
@@ -752,15 +1050,32 @@ mod tests {
             _ => None,
         };
         assert_eq!(
-            wine_paths(&["PEERPARTY_LOG_DIR", "PEERPARTY_GAME_ROOT", "PEERPARTY_OTHER"], get),
+            wine_paths(
+                &[
+                    "PEERPARTY_LOG_DIR",
+                    "PEERPARTY_GAME_ROOT",
+                    "PEERPARTY_OTHER"
+                ],
+                get
+            ),
             // On Windows a path starting with `/` isn't absolute: nothing to change there.
-            if cfg!(unix) { vec![("PEERPARTY_LOG_DIR".to_string(), r"Z:\tmp\peerparty\logs".to_string())] } else { vec![] }
+            if cfg!(unix) {
+                vec![(
+                    "PEERPARTY_LOG_DIR".to_string(),
+                    r"Z:\tmp\peerparty\logs".to_string(),
+                )]
+            } else {
+                vec![]
+            }
         );
     }
 
     #[test]
     fn proc_ppid_and_descendants_handle_parens_cycles_and_self() {
-        assert_eq!(parse_proc_ppid("4200 (foo (bar)) S 3100 3100 3100"), Some(3100));
+        assert_eq!(
+            parse_proc_ppid("4200 (foo (bar)) S 3100 3100 3100"),
+            Some(3100)
+        );
         assert_eq!(parse_proc_ppid("1 (init) S 0 0 0"), None);
         assert_eq!(parse_proc_ppid("malformed"), None);
 

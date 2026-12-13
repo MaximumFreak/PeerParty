@@ -27,19 +27,19 @@
 //! id and the other adopts it. PlayFab's real rules live on its servers, per title;
 //! `compatible` approximates the common ones (see there).
 
+use peerparty_core::sync::traced::Mutex;
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::LazyLock;
-use peerparty_core::sync::traced::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 
 use peerparty_core::{Attr, Event, Lobby, PeerId, Query, Value};
 
 use crate::https::server::Request;
-use crate::util::time::{iso, millis};
-use crate::util::json::Json;
 use crate::log;
 use crate::net::{self, Front};
+use crate::util::json::Json;
+use crate::util::time::{iso, millis};
 
 const NS: &str = "playfab.ticket";
 const ENTITY_TYPE: &str = "title_player_account";
@@ -108,13 +108,18 @@ fn saved_path() -> Option<PathBuf> {
     if id.is_empty() {
         return None;
     }
-    let dir = crate::config::HookConfig::global().playfab_dir().or_else(|| local_store::game_dir("playfab"))?;
+    let dir = crate::config::HookConfig::global()
+        .playfab_dir()
+        .or_else(|| local_store::game_dir("playfab"))?;
     Some(dir.join(format!("{id}.json")))
 }
 
 fn strings_of(j: &Json) -> BTreeMap<String, String> {
     match j {
-        Json::Obj(pairs) => pairs.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect(),
+        Json::Obj(pairs) => pairs
+            .iter()
+            .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
+            .collect(),
         _ => BTreeMap::new(),
     }
 }
@@ -127,7 +132,9 @@ fn with_saved<T>(f: impl FnOnce(&mut Saved) -> T) -> T {
     {
         s.loaded = true;
         let text = std::fs::read(&path).ok();
-        let parsed = text.as_ref().and_then(|t| Json::parse(std::str::from_utf8(t).ok()?));
+        let parsed = text
+            .as_ref()
+            .and_then(|t| Json::parse(std::str::from_utf8(t).ok()?));
         if text.is_some() && parsed.is_none() {
             crate::saves::set_aside_unreadable(&path, "playfab");
         }
@@ -135,12 +142,18 @@ fn with_saved<T>(f: impl FnOnce(&mut Saved) -> T) -> T {
             if let Json::Obj(pairs) = j.get("Statistics") {
                 s.stats = pairs
                     .iter()
-                    .filter_map(|(k, v)| v.as_f64().filter(|n| n.is_finite()).map(|n| (k.clone(), n)))
+                    .filter_map(|(k, v)| {
+                        v.as_f64().filter(|n| n.is_finite()).map(|n| (k.clone(), n))
+                    })
                     .collect();
             }
             s.user = strings_of(j.get("UserData"));
             s.publisher = strings_of(j.get("UserPublisherData"));
-            s.version = j.get("DataVersion").as_f64().filter(|n| n.is_finite()).unwrap_or(0.0);
+            s.version = j
+                .get("DataVersion")
+                .as_f64()
+                .filter(|n| n.is_finite())
+                .unwrap_or(0.0);
         }
     }
     f(s)
@@ -148,9 +161,23 @@ fn with_saved<T>(f: impl FnOnce(&mut Saved) -> T) -> T {
 
 fn save(s: &Saved) {
     let Some(p) = saved_path() else { return };
-    let map = |m: &BTreeMap<String, String>| Json::Obj(m.iter().map(|(k, v)| (k.clone(), Json::str(v.clone()))).collect());
+    let map = |m: &BTreeMap<String, String>| {
+        Json::Obj(
+            m.iter()
+                .map(|(k, v)| (k.clone(), Json::str(v.clone())))
+                .collect(),
+        )
+    };
     let j = Json::obj(vec![
-        ("Statistics", Json::Obj(s.stats.iter().map(|(k, v)| (k.clone(), Json::Num(*v))).collect())),
+        (
+            "Statistics",
+            Json::Obj(
+                s.stats
+                    .iter()
+                    .map(|(k, v)| (k.clone(), Json::Num(*v)))
+                    .collect(),
+            ),
+        ),
         ("UserData", map(&s.user)),
         ("UserPublisherData", map(&s.publisher)),
         ("DataVersion", Json::Num(s.version)),
@@ -160,11 +187,15 @@ fn save(s: &Saved) {
     }
     crate::ipc::local_store("PlayFab", &p);
     if crate::saves::write_whole(&p, j.to_string().as_bytes()).is_err() {
-        log!("playfab: couldn't save the player's data to {}", p.display());
+        log!(
+            "playfab: couldn't save the player's data to {}",
+            p.display()
+        );
     }
 }
 
-static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| Mutex::new("playfab.api.state", Default::default()));
+static STATE: LazyLock<Mutex<State>> =
+    LazyLock::new(|| Mutex::new("playfab.api.state", Default::default()));
 /// Matchmaking decides one ticket at a time (the LAN search before it runs without it:
 /// each search takes only its own answer from the shared event queue).
 static MATCHING: Mutex<()> = Mutex::new("playfab.api.matching", ());
@@ -199,7 +230,10 @@ fn entity_key(id: &str) -> Json {
 
 fn entity_token() -> Json {
     Json::obj(vec![
-        ("EntityToken", Json::str(format!("peerparty-{}", entity_id()))),
+        (
+            "EntityToken",
+            Json::str(format!("peerparty-{}", entity_id())),
+        ),
         ("TokenExpiration", Json::str("2099-12-31T00:00:00.000Z")),
         ("Entity", entity_key(&entity_id())),
     ])
@@ -213,17 +247,38 @@ fn entity_token() -> Json {
 /// empty success other unimplemented calls get. Names are matched without regard to case.
 fn store_call(path: &str) -> bool {
     const VERBS: &[&str] = &[
-        "purchaseitem", "startpurchase", "payforpurchase", "confirmpurchase", "getpurchase", "getpaymenttoken",
-        "restoreiospurchases", "refundpurchase", "resolvepurchasedispute", "redeem", "unlockcontainer",
-        "consume", "validate", "grant", "opentrade", "accepttrade", "canceltrade", "modifyitemuses", "moveitemto",
-        "revokeinventoryitem", "updateuserinventoryitem",
+        "purchaseitem",
+        "startpurchase",
+        "payforpurchase",
+        "confirmpurchase",
+        "getpurchase",
+        "getpaymenttoken",
+        "restoreiospurchases",
+        "refundpurchase",
+        "resolvepurchasedispute",
+        "redeem",
+        "unlockcontainer",
+        "consume",
+        "validate",
+        "grant",
+        "opentrade",
+        "accepttrade",
+        "canceltrade",
+        "modifyitemuses",
+        "moveitemto",
+        "revokeinventoryitem",
+        "updateuserinventoryitem",
     ];
     let path = path.to_ascii_lowercase();
-    let Some((service, name)) = path.trim_start_matches('/').split_once('/') else { return false };
+    let Some((service, name)) = path.trim_start_matches('/').split_once('/') else {
+        return false;
+    };
     match service {
         "client" | "server" => {
             // The legacy matchmaker's ticket, not a store item.
-            name != "redeemmatchmakerticket" && (VERBS.iter().any(|p| name.starts_with(p)) || (name.ends_with("virtualcurrency") && !name.starts_with("get")))
+            name != "redeemmatchmakerticket"
+                && (VERBS.iter().any(|p| name.starts_with(p))
+                    || (name.ends_with("virtualcurrency") && !name.starts_with("get")))
         }
         "admin" => true,
         "inventory" => !name.starts_with("get"),
@@ -235,19 +290,29 @@ fn store_call(path: &str) -> bool {
 pub fn handle(req: &Request) -> (u16, String) {
     let path = req.path.split('?').next().unwrap_or_default().to_string();
     if store_call(&path) {
-        crate::log::throttled_key(("playfab store", &path), 3, |n| log!("playfab {path} n={n}: a store call, answered as unavailable"));
+        crate::log::throttled_key(("playfab store", &path), 3, |n| {
+            log!("playfab {path} n={n}: a store call, answered as unavailable")
+        });
         return error(503, "ServiceUnavailable", 1123, "The store isn't reachable");
     }
     let body = Json::parse(&String::from_utf8_lossy(&req.body)).unwrap_or(Json::Null);
     if net::lan().is_none() {
-        return error(503, "ServiceUnavailable", 1123, "PeerParty's LAN isn't running");
+        return error(
+            503,
+            "ServiceUnavailable",
+            1123,
+            "PeerParty's LAN isn't running",
+        );
     }
     crate::log::throttled_key(("playfab", &path), 3, |n| log!("playfab {path} n={n}"));
     let now = iso(SystemTime::now());
     match path.as_str() {
         p if p.starts_with("/Client/LoginWith") => ok(Json::obj(vec![
             ("PlayFabId", Json::str(playfab_id())),
-            ("SessionTicket", Json::str(format!("{}-peerparty", playfab_id()))),
+            (
+                "SessionTicket",
+                Json::str(format!("{}-peerparty", playfab_id())),
+            ),
             ("NewlyCreated", Json::Bool(false)),
             ("LastLoginTime", Json::str(now)),
             ("EntityToken", entity_token()),
@@ -261,17 +326,25 @@ pub fn handle(req: &Request) -> (u16, String) {
             ),
             (
                 "TreatmentAssignment",
-                Json::obj(vec![("Variants", Json::Arr(vec![])), ("Variables", Json::Arr(vec![]))]),
+                Json::obj(vec![
+                    ("Variants", Json::Arr(vec![])),
+                    ("Variables", Json::Arr(vec![])),
+                ]),
             ),
         ])),
         "/Authentication/GetEntityToken" => ok(entity_token()),
-        "/Authentication/ValidateEntityToken" => ok(Json::obj(vec![("Entity", entity_key(&entity_id()))])),
+        "/Authentication/ValidateEntityToken" => {
+            ok(Json::obj(vec![("Entity", entity_key(&entity_id()))]))
+        }
         "/Client/GetUserData" => user_data(&body, false, &now),
         "/Client/GetUserPublisherData" => user_data(&body, true, &now),
         "/Client/UpdateUserData" => update_user_data(&body, false),
         "/Client/UpdateUserPublisherData" => update_user_data(&body, true),
-        "/Client/GetTitleData" | "/Client/GetUserReadOnlyData" | "/Client/GetTitleNews"
-        | "/Client/GetUserPublisherReadOnlyData" | "/Client/GetTitleInternalData" => ok(Json::obj(vec![
+        "/Client/GetTitleData"
+        | "/Client/GetUserReadOnlyData"
+        | "/Client/GetTitleNews"
+        | "/Client/GetUserPublisherReadOnlyData"
+        | "/Client/GetTitleInternalData" => ok(Json::obj(vec![
             ("Data", Json::Obj(vec![])),
             ("DataVersion", Json::Num(0.0)),
             ("News", Json::Arr(vec![])),
@@ -301,28 +374,39 @@ pub fn handle(req: &Request) -> (u16, String) {
             "DisplayName",
             Json::str(body.get("DisplayName").as_str().unwrap_or_default()),
         )])),
-        "/Client/ExecuteCloudScript" | "/CloudScript/ExecuteEntityCloudScript" => ok(Json::obj(vec![
-            ("FunctionName", body.get("FunctionName").clone()),
-            ("Revision", Json::Num(0.0)),
-            ("FunctionResult", script_result(body.get("FunctionName").as_str().unwrap_or_default())),
-            ("Logs", Json::Arr(vec![])),
-            ("ExecutionTimeSeconds", Json::Num(0.0)),
-            ("ProcessorTimeSeconds", Json::Num(0.0)),
-            ("MemoryConsumedBytes", Json::Num(0.0)),
-            ("APIRequestsIssued", Json::Num(0.0)),
-            ("HttpRequestsIssued", Json::Num(0.0)),
-        ])),
+        "/Client/ExecuteCloudScript" | "/CloudScript/ExecuteEntityCloudScript" => {
+            ok(Json::obj(vec![
+                ("FunctionName", body.get("FunctionName").clone()),
+                ("Revision", Json::Num(0.0)),
+                (
+                    "FunctionResult",
+                    script_result(body.get("FunctionName").as_str().unwrap_or_default()),
+                ),
+                ("Logs", Json::Arr(vec![])),
+                ("ExecutionTimeSeconds", Json::Num(0.0)),
+                ("ProcessorTimeSeconds", Json::Num(0.0)),
+                ("MemoryConsumedBytes", Json::Num(0.0)),
+                ("APIRequestsIssued", Json::Num(0.0)),
+                ("HttpRequestsIssued", Json::Num(0.0)),
+            ]))
+        }
         "/CloudScript/ExecuteFunction" => ok(Json::obj(vec![
             ("FunctionName", body.get("FunctionName").clone()),
-            ("FunctionResult", script_result(body.get("FunctionName").as_str().unwrap_or_default())),
+            (
+                "FunctionResult",
+                script_result(body.get("FunctionName").as_str().unwrap_or_default()),
+            ),
             ("ExecutionTimeMilliseconds", Json::Num(0.0)),
         ])),
         "/Client/GetLeaderboard" | "/Client/GetFriendLeaderboard" => leaderboard(&body, true),
-        "/Client/GetLeaderboardAroundPlayer" | "/Client/GetFriendLeaderboardAroundPlayer" => leaderboard(&body, false),
+        "/Client/GetLeaderboardAroundPlayer" | "/Client/GetFriendLeaderboardAroundPlayer" => {
+            leaderboard(&body, false)
+        }
         "/Client/UpdatePlayerStatistics" => {
             with_saved(|s| {
                 for st in body.get("Statistics").as_arr() {
-                    if let (Some(name), Some(value)) = (st.get("StatisticName").as_str(), st.get("Value").as_f64())
+                    if let (Some(name), Some(value)) =
+                        (st.get("StatisticName").as_str(), st.get("Value").as_f64())
                         && value.is_finite()
                     {
                         s.stats.insert(name.to_string(), value);
@@ -333,12 +417,23 @@ pub fn handle(req: &Request) -> (u16, String) {
             ok(Json::Obj(vec![]))
         }
         "/Client/GetPlayerStatistics" => {
-            let want: Vec<&str> = body.get("StatisticNames").as_arr().iter().filter_map(|n| n.as_str()).collect();
+            let want: Vec<&str> = body
+                .get("StatisticNames")
+                .as_arr()
+                .iter()
+                .filter_map(|n| n.as_str())
+                .collect();
             let stats: Vec<Json> = with_saved(|s| {
                 s.stats
                     .iter()
                     .filter(|(k, _)| want.is_empty() || want.contains(&k.as_str()))
-                    .map(|(k, v)| Json::obj(vec![("StatisticName", Json::str(k.clone())), ("Value", Json::Num(*v)), ("Version", Json::Num(0.0))]))
+                    .map(|(k, v)| {
+                        Json::obj(vec![
+                            ("StatisticName", Json::str(k.clone())),
+                            ("Value", Json::Num(*v)),
+                            ("Version", Json::Num(0.0)),
+                        ])
+                    })
                     .collect()
             });
             ok(Json::obj(vec![("Statistics", Json::Arr(stats))]))
@@ -349,7 +444,13 @@ pub fn handle(req: &Request) -> (u16, String) {
                 let stats: Vec<Json> = s
                     .stats
                     .iter()
-                    .map(|(k, v)| Json::obj(vec![("StatisticName", Json::str(k.clone())), ("Value", Json::Num(*v)), ("Version", Json::Num(0.0))]))
+                    .map(|(k, v)| {
+                        Json::obj(vec![
+                            ("StatisticName", Json::str(k.clone())),
+                            ("Value", Json::Num(*v)),
+                            ("Version", Json::Num(0.0)),
+                        ])
+                    })
                     .collect();
                 (stats, data_json(&s.user, &now), s.version)
             });
@@ -390,23 +491,35 @@ pub fn handle(req: &Request) -> (u16, String) {
             ("CharacterId", body.get("CharacterId").clone()),
         ])),
         "/Client/GetAllUsersCharacters" => ok(Json::obj(vec![("Characters", Json::Arr(vec![]))])),
-        "/Inventory/GetInventoryItems" | "/Inventory/GetInventoryCollectionIds" => ok(Json::obj(vec![
-            ("Items", Json::Arr(vec![])),
-            ("CollectionIds", Json::Arr(vec![])),
-            ("ETag", Json::str("1")),
-        ])),
-        "/Catalog/SearchItems" | "/Catalog/GetItems" => ok(Json::obj(vec![("Items", Json::Arr(vec![]))])),
-        "/Group/ListMembership" | "/Group/ListMembershipOpportunities" => {
-            ok(Json::obj(vec![("Groups", Json::Arr(vec![])), ("Invitations", Json::Arr(vec![])), ("Applications", Json::Arr(vec![]))]))
+        "/Inventory/GetInventoryItems" | "/Inventory/GetInventoryCollectionIds" => {
+            ok(Json::obj(vec![
+                ("Items", Json::Arr(vec![])),
+                ("CollectionIds", Json::Arr(vec![])),
+                ("ETag", Json::str("1")),
+            ]))
         }
+        "/Catalog/SearchItems" | "/Catalog/GetItems" => {
+            ok(Json::obj(vec![("Items", Json::Arr(vec![]))]))
+        }
+        "/Group/ListMembership" | "/Group/ListMembershipOpportunities" => ok(Json::obj(vec![
+            ("Groups", Json::Arr(vec![])),
+            ("Invitations", Json::Arr(vec![])),
+            ("Applications", Json::Arr(vec![])),
+        ])),
         "/Client/WritePlayerEvent" | "/Client/WriteTitleEvent" => ok(Json::Obj(vec![])),
-        "/Profile/GetProfile" => ok(Json::obj(vec![("Profile", entity_profile(&entity_id(), &display_name(), &playfab_id()))])),
+        "/Profile/GetProfile" => ok(Json::obj(vec![(
+            "Profile",
+            entity_profile(&entity_id(), &display_name(), &playfab_id()),
+        )])),
         "/Profile/GetProfiles" => ok(Json::obj(vec![("Profiles", profiles(&body))])),
         "/Event/WriteTelemetryEvents" | "/Event/WriteEvents" => {
             ok(Json::obj(vec![("AssignedEventIds", Json::Arr(vec![]))]))
         }
         "/MultiplayerServer/ListQosServersForTitle" | "/MultiplayerServer/ListQosServers" => {
-            ok(Json::obj(vec![("QosServers", Json::Arr(vec![])), ("PageSize", Json::Num(0.0))]))
+            ok(Json::obj(vec![
+                ("QosServers", Json::Arr(vec![])),
+                ("PageSize", Json::Num(0.0)),
+            ]))
         }
         // A reachability check (some games ask for the bare host).
         "/" => ok(Json::Obj(vec![])),
@@ -414,35 +527,57 @@ pub fn handle(req: &Request) -> (u16, String) {
         "/Lobby/FindLobbies" | "/Lobby/FindFriendLobbies" => find_lobbies(&body),
         "/Lobby/GetLobby" => get_lobby(&body),
         // Lobby changes reach the library through the LAN, not PlayFab's PubSub.
-        "/Lobby/SubscribeToLobbyResource" => ok(Json::obj(vec![("Topic", Json::str(format!(
-            "peerparty/{}",
-            body.get("ResourceId").as_str().unwrap_or_default()
-        )))])),
+        "/Lobby/SubscribeToLobbyResource" => ok(Json::obj(vec![(
+            "Topic",
+            Json::str(format!(
+                "peerparty/{}",
+                body.get("ResourceId").as_str().unwrap_or_default()
+            )),
+        )])),
         "/Lobby/UnsubscribeFromLobbyResource" => ok(Json::Obj(vec![])),
         "/Lobby/UpdateLobby" => update_lobby(&body),
         "/Lobby/CreateLobby" => create_lobby(&body),
         "/Lobby/JoinLobby" => {
             let (member, data) = member_of(&body);
             let connection = body.get("ConnectionString").as_str().unwrap_or_default();
-            lobby_result(crate::playfab::mp::rest_join(connection, member, data).map(|id| Json::obj(vec![("LobbyId", Json::str(id))])))
+            lobby_result(
+                crate::playfab::mp::rest_join(connection, member, data)
+                    .map(|id| Json::obj(vec![("LobbyId", Json::str(id))])),
+            )
         }
         "/Lobby/JoinArrangedLobby" => {
-            let arrangement = body.get("ArrangementString").as_str().unwrap_or_default().to_string();
+            let arrangement = body
+                .get("ArrangementString")
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
             let c = create_settings(&body);
-            lobby_result(crate::playfab::mp::rest_join_arranged(&arrangement, c).map(|id| Json::obj(vec![("LobbyId", Json::str(id))])))
+            lobby_result(
+                crate::playfab::mp::rest_join_arranged(&arrangement, c)
+                    .map(|id| Json::obj(vec![("LobbyId", Json::str(id))])),
+            )
         }
-        "/Lobby/DeleteLobby" => lobby_result(crate::playfab::mp::rest_delete(body.get("LobbyId").as_str().unwrap_or_default()).map(|()| Json::Obj(vec![]))),
+        "/Lobby/DeleteLobby" => lobby_result(
+            crate::playfab::mp::rest_delete(body.get("LobbyId").as_str().unwrap_or_default())
+                .map(|()| Json::Obj(vec![])),
+        ),
         "/Lobby/RemoveMember" => lobby_result(
             crate::playfab::mp::rest_remove(
                 body.get("LobbyId").as_str().unwrap_or_default(),
-                body.get("MemberEntity").get("Id").as_str().unwrap_or_default(),
+                body.get("MemberEntity")
+                    .get("Id")
+                    .as_str()
+                    .unwrap_or_default(),
             )
             .map(|()| Json::Obj(vec![])),
         ),
         "/Lobby/InviteToLobby" => lobby_result(
             crate::playfab::mp::rest_invite(
                 body.get("LobbyId").as_str().unwrap_or_default(),
-                body.get("InviteeEntity").get("Id").as_str().unwrap_or_default(),
+                body.get("InviteeEntity")
+                    .get("Id")
+                    .as_str()
+                    .unwrap_or_default(),
             )
             .map(|()| Json::Obj(vec![])),
         ),
@@ -454,12 +589,20 @@ pub fn handle(req: &Request) -> (u16, String) {
         "/Match/GetMatchmakingTicket" => get_ticket(&body),
         "/Match/GetMatch" => get_match(&body),
         "/Match/CancelMatchmakingTicket" => {
-            let id = body.get("TicketId").as_str().unwrap_or_default().to_string();
+            let id = body
+                .get("TicketId")
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
             cancel(|tid, _| tid == id, "Requested");
             ok(Json::Obj(vec![]))
         }
         "/Match/CancelAllMatchmakingTicketsForPlayer" => {
-            let queue = body.get("QueueName").as_str().unwrap_or_default().to_string();
+            let queue = body
+                .get("QueueName")
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
             cancel(|_, t| queue.is_empty() || t.queue == queue, "Requested");
             ok(Json::Obj(vec![]))
         }
@@ -475,8 +618,15 @@ pub fn handle(req: &Request) -> (u16, String) {
         }
         other => {
             let data = empty_result(other, &body, &now);
-            let shaped = if matches!(&data, Json::Obj(p) if !p.is_empty()) { "its result's empty fields" } else { "an empty success" };
-            crate::log::gap("playfab", &format!("{other} (no stand-in, answered with {shaped})"));
+            let shaped = if matches!(&data, Json::Obj(p) if !p.is_empty()) {
+                "its result's empty fields"
+            } else {
+                "an empty success"
+            };
+            crate::log::gap(
+                "playfab",
+                &format!("{other} (no stand-in, answered with {shaped})"),
+            );
             ok(data)
         }
     }
@@ -490,75 +640,147 @@ pub fn handle(req: &Request) -> (u16, String) {
 /// result model doesn't have are ignored by PlayFab's SDKs. Anything else gets `{}`.
 fn empty_result(path: &str, body: &Json, now: &str) -> Json {
     let lower = path.to_ascii_lowercase();
-    let Some((service, name)) = lower.trim_start_matches('/').split_once('/') else { return Json::Obj(vec![]) };
+    let Some((service, name)) = lower.trim_start_matches('/').split_once('/') else {
+        return Json::Obj(vec![]);
+    };
     let arr = || Json::Arr(vec![]);
     let map = || Json::Obj(vec![]);
     let echo = |k: &str| body.get(k).clone();
-    let rankings = || Json::obj(vec![("Rankings", arr()), ("EntryCount", Json::Num(0.0)), ("Version", Json::Num(0.0))]);
+    let rankings = || {
+        Json::obj(vec![
+            ("Rankings", arr()),
+            ("EntryCount", Json::Num(0.0)),
+            ("Version", Json::Num(0.0)),
+        ])
+    };
     let known = match (service, name) {
         ("client" | "server", n) => match n {
             "getadplacements" => Some(Json::obj(vec![("AdPlacements", arr())])),
             "getcharacterdata" | "getcharacterreadonlydata" | "getcharacterinternaldata" => {
-                Some(Json::obj(vec![("CharacterId", echo("CharacterId")), ("Data", map()), ("DataVersion", Json::Num(0.0))]))
+                Some(Json::obj(vec![
+                    ("CharacterId", echo("CharacterId")),
+                    ("Data", map()),
+                    ("DataVersion", Json::Num(0.0)),
+                ]))
             }
-            "getcharacterleaderboard" | "getleaderboardaroundcharacter" | "getleaderboardforusercharacters" => {
-                Some(Json::obj(vec![("Leaderboard", arr())]))
-            }
+            "getcharacterleaderboard"
+            | "getleaderboardaroundcharacter"
+            | "getleaderboardforusercharacters" => Some(Json::obj(vec![("Leaderboard", arr())])),
             "getcharacterstatistics" => Some(Json::obj(vec![("CharacterStatistics", map())])),
-            "getcurrentgames" => Some(Json::obj(vec![("Games", arr()), ("GameCount", Json::Num(0.0)), ("PlayerCount", Json::Num(0.0))])),
+            "getcurrentgames" => Some(Json::obj(vec![
+                ("Games", arr()),
+                ("GameCount", Json::Num(0.0)),
+                ("PlayerCount", Json::Num(0.0)),
+            ])),
             "getgameserverregions" => Some(Json::obj(vec![("Regions", arr())])),
-            "getplayersegments" | "getplayersinsegment" => {
-                Some(Json::obj(vec![("Segments", arr()), ("PlayerProfiles", arr()), ("ProfilesInSegment", Json::Num(0.0))]))
-            }
+            "getplayersegments" | "getplayersinsegment" => Some(Json::obj(vec![
+                ("Segments", arr()),
+                ("PlayerProfiles", arr()),
+                ("ProfilesInSegment", Json::Num(0.0)),
+            ])),
             "getplayerstatisticversions" => Some(Json::obj(vec![("StatisticVersions", arr())])),
             "getplayertags" => Some(Json::obj(vec![
-                ("PlayFabId", if body.get("PlayFabId").is_null() { Json::str(playfab_id()) } else { echo("PlayFabId") }),
+                (
+                    "PlayFabId",
+                    if body.get("PlayFabId").is_null() {
+                        Json::str(playfab_id())
+                    } else {
+                        echo("PlayFabId")
+                    },
+                ),
                 ("Tags", arr()),
             ])),
-            "getplayertrades" => Some(Json::obj(vec![("AcceptedTrades", arr()), ("OpenedTrades", arr())])),
+            "getplayertrades" => Some(Json::obj(vec![
+                ("AcceptedTrades", arr()),
+                ("OpenedTrades", arr()),
+            ])),
             n if n.starts_with("getplayfabidsfrom") => Some(Json::obj(vec![("Data", arr())])),
-            "getpublisherdata" | "gettitleinternaldata" | "getuserinternaldata" | "getuserpublisherinternaldata" => {
-                Some(Json::obj(vec![("Data", map()), ("DataVersion", Json::Num(0.0))]))
-            }
+            "getpublisherdata"
+            | "gettitleinternaldata"
+            | "getuserinternaldata"
+            | "getuserpublisherinternaldata" => Some(Json::obj(vec![
+                ("Data", map()),
+                ("DataVersion", Json::Num(0.0)),
+            ])),
             "getsharedgroupdata" => Some(Json::obj(vec![("Data", map()), ("Members", arr())])),
             "gettime" => Some(Json::obj(vec![("Time", Json::str(now))])),
-            "getphotonauthenticationtoken" => Some(Json::obj(vec![("PhotonCustomAuthenticationToken", Json::str(""))])),
+            "getphotonauthenticationtoken" => Some(Json::obj(vec![(
+                "PhotonCustomAuthenticationToken",
+                Json::str(""),
+            )])),
             "getuserbans" => Some(Json::obj(vec![("BanData", arr())])),
             _ => None,
         },
-        ("object", "getobjects") => Some(Json::obj(vec![("Objects", map()), ("ProfileVersion", Json::Num(0.0)), ("Entity", entity_key(&entity_id()))])),
-        ("file", "getfiles") => Some(Json::obj(vec![("Metadata", map()), ("ProfileVersion", Json::Num(0.0)), ("Entity", entity_key(&entity_id()))])),
-        ("profile", "gettitleplayersfrommasterplayeraccountids") => Some(Json::obj(vec![("TitlePlayerAccounts", map())])),
+        ("object", "getobjects") => Some(Json::obj(vec![
+            ("Objects", map()),
+            ("ProfileVersion", Json::Num(0.0)),
+            ("Entity", entity_key(&entity_id())),
+        ])),
+        ("file", "getfiles") => Some(Json::obj(vec![
+            ("Metadata", map()),
+            ("ProfileVersion", Json::Num(0.0)),
+            ("Entity", entity_key(&entity_id())),
+        ])),
+        ("profile", "gettitleplayersfrommasterplayeraccountids") => {
+            Some(Json::obj(vec![("TitlePlayerAccounts", map())]))
+        }
         ("group", "listgroupmembers") => Some(Json::obj(vec![("Members", arr())])),
         ("group", "listgroupinvitations") => Some(Json::obj(vec![("Invitations", arr())])),
         ("group", "listgroupapplications") => Some(Json::obj(vec![("Applications", arr())])),
         ("group", "listgroupblocks") => Some(Json::obj(vec![("BlockedEntities", arr())])),
-        ("experimentation", "gettreatmentassignment") => {
-            Some(Json::obj(vec![("TreatmentAssignment", Json::obj(vec![("Variants", arr()), ("Variables", arr())]))]))
+        ("experimentation", "gettreatmentassignment") => Some(Json::obj(vec![(
+            "TreatmentAssignment",
+            Json::obj(vec![("Variants", arr()), ("Variables", arr())]),
+        )])),
+        (
+            "leaderboard",
+            "getleaderboard"
+            | "getleaderboardaroundentity"
+            | "getleaderboardforentities"
+            | "getfriendleaderboardforentity",
+        ) => Some(rankings()),
+        ("statistic", "getstatistics") => Some(Json::obj(vec![
+            ("Statistics", map()),
+            ("Entity", entity_key(&entity_id())),
+        ])),
+        ("statistic", "getstatisticsforentities") => {
+            Some(Json::obj(vec![("EntitiesStatistics", arr())]))
         }
-        ("leaderboard", "getleaderboard" | "getleaderboardaroundentity" | "getleaderboardforentities" | "getfriendleaderboardforentity") => {
-            Some(rankings())
-        }
-        ("statistic", "getstatistics") => Some(Json::obj(vec![("Statistics", map()), ("Entity", entity_key(&entity_id()))])),
-        ("statistic", "getstatisticsforentities") => Some(Json::obj(vec![("EntitiesStatistics", arr())])),
         ("catalog", "getitemreviews") => Some(Json::obj(vec![("Reviews", arr())])),
         ("inventory", "gettransactionhistory") => Some(Json::obj(vec![("Transactions", arr())])),
         ("localization", "getlanguagelist") => Some(Json::obj(vec![("LanguageList", arr())])),
-        ("cloudscript", n) if n.starts_with("list") && n.ends_with("functions") => Some(Json::obj(vec![("Functions", arr())])),
-        ("match", "listserverbackfillticketsforplayer") => Some(Json::obj(vec![("TicketIds", arr())])),
-        ("match", "getqueuestatistics") => Some(Json::obj(vec![("NumberOfPlayersMatching", Json::Num(0.0))])),
+        ("cloudscript", n) if n.starts_with("list") && n.ends_with("functions") => {
+            Some(Json::obj(vec![("Functions", arr())]))
+        }
+        ("match", "listserverbackfillticketsforplayer") => {
+            Some(Json::obj(vec![("TicketIds", arr())]))
+        }
+        ("match", "getqueuestatistics") => {
+            Some(Json::obj(vec![("NumberOfPlayersMatching", Json::Num(0.0))]))
+        }
         _ => None,
     };
     if let Some(j) = known {
         return j;
     }
     // Any other read: the plural noun at the end of its name, whole and as its last word.
-    let original = path.trim_start_matches('/').split_once('/').map_or("", |(_, n)| n);
-    let Some(noun) = ["Get", "List", "Find", "Search"].iter().find_map(|v| original.strip_prefix(v)).filter(|n| !n.is_empty()) else {
+    let original = path
+        .trim_start_matches('/')
+        .split_once('/')
+        .map_or("", |(_, n)| n);
+    let Some(noun) = ["Get", "List", "Find", "Search"]
+        .iter()
+        .find_map(|v| original.strip_prefix(v))
+        .filter(|n| !n.is_empty())
+    else {
         return Json::Obj(vec![]);
     };
-    let plural = |w: &str| w.ends_with('s') && !(w.ends_with("ss") || w.ends_with("us") || w.ends_with("is"));
-    let last = noun.rfind(|c: char| c.is_ascii_uppercase()).map_or(noun, |i| &noun[i..]);
+    let plural = |w: &str| {
+        w.ends_with('s') && !(w.ends_with("ss") || w.ends_with("us") || w.ends_with("is"))
+    };
+    let last = noun
+        .rfind(|c: char| c.is_ascii_uppercase())
+        .map_or(noun, |i| &noun[i..]);
     let mut fields: Vec<(&str, Json)> = Vec::new();
     for w in [noun, last] {
         if plural(w) && !fields.iter().any(|(k, _)| *k == w) {
@@ -574,7 +796,14 @@ fn player_profile() -> Json {
         ("PlayerId", Json::str(playfab_id())),
         ("TitleId", Json::str("")),
         ("DisplayName", Json::str(display_name())),
-        ("AvatarUrl", if avatar.is_empty() { Json::Null } else { Json::str(avatar) }),
+        (
+            "AvatarUrl",
+            if avatar.is_empty() {
+                Json::Null
+            } else {
+                Json::str(avatar)
+            },
+        ),
         ("Origination", Json::str("Steam")),
         ("Created", Json::str("2020-01-01T00:00:00.000Z")),
     ])
@@ -584,9 +813,15 @@ fn player_profile() -> Json {
 
 fn new_ticket_id() -> String {
     let h = PeerId::random().hex();
-    format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
+    format!(
+        "{}-{}-{}-{}-{}",
+        &h[0..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..32]
+    )
 }
-
 
 fn create_ticket(body: &Json) -> (u16, String) {
     let attrs = body.get("Creator").get("Attributes");
@@ -613,13 +848,26 @@ pub(crate) enum Poll {
 }
 
 /// Puts a ticket on the LAN. `data` is its attributes, a JSON object.
-pub(crate) fn open_ticket(queue: &str, entity: &str, data: &str, give_up: f64) -> Result<String, String> {
+pub(crate) fn open_ticket(
+    queue: &str,
+    entity: &str,
+    data: &str,
+    give_up: f64,
+) -> Result<String, String> {
     let Some(lan) = net::lan() else {
         return Err("no LAN".into());
     };
     net::subscribe(Front::PlayFab);
-    let give_up = if give_up.is_finite() && give_up > 0.0 { give_up } else { 120.0 };
-    let data = if data.trim().is_empty() { "{}".to_string() } else { data.to_string() };
+    let give_up = if give_up.is_finite() && give_up > 0.0 {
+        give_up
+    } else {
+        120.0
+    };
+    let data = if data.trim().is_empty() {
+        "{}".to_string()
+    } else {
+        data.to_string()
+    };
     let queue = queue.to_string();
     let id = new_ticket_id();
     let created = SystemTime::now();
@@ -672,7 +920,9 @@ pub(crate) fn poll_ticket(id: &str) -> Option<Poll> {
     let s = crate::sys::lock(&STATE);
     let t = s.tickets.get(id)?;
     Some(match (&t.matched, t.canceled) {
-        (Some((m, _)), _) => Poll::Matched(m.clone(), s.matches.get(m).cloned().unwrap_or_default()),
+        (Some((m, _)), _) => {
+            Poll::Matched(m.clone(), s.matches.get(m).cloned().unwrap_or_default())
+        }
         (None, Some(reason)) => Poll::Ended(reason),
         (None, None) => Poll::Waiting,
     })
@@ -699,7 +949,11 @@ fn tidy(lan: &peerparty_core::Lan) {
         s.tickets
             .iter_mut()
             .filter_map(|(id, t)| {
-                if !t.cleaned && t.matched.as_ref().is_some_and(|(_, at)| at.elapsed() > MATCH_LINGER) {
+                if !t.cleaned
+                    && t.matched
+                        .as_ref()
+                        .is_some_and(|(_, at)| at.elapsed() > MATCH_LINGER)
+                {
                     t.cleaned = true;
                     Some(id.clone())
                 } else {
@@ -728,7 +982,14 @@ fn data_json(m: &BTreeMap<String, String>, now: &str) -> Json {
     Json::Obj(
         m.iter()
             .map(|(k, v)| {
-                (k.clone(), Json::obj(vec![("Value", Json::str(v.clone())), ("LastUpdated", Json::str(now)), ("Permission", Json::str("Private"))]))
+                (
+                    k.clone(),
+                    Json::obj(vec![
+                        ("Value", Json::str(v.clone())),
+                        ("LastUpdated", Json::str(now)),
+                        ("Permission", Json::str("Private")),
+                    ]),
+                )
             })
             .collect(),
     )
@@ -737,23 +998,41 @@ fn data_json(m: &BTreeMap<String, String>, now: &str) -> Json {
 /// `GetUserData` / `GetUserPublisherData`: this player's, from disk; anyone else's is
 /// empty.
 fn user_data(body: &Json, publisher: bool, now: &str) -> (u16, String) {
-    let other = body.get("PlayFabId").as_str().is_some_and(|id| !id.is_empty() && id != playfab_id());
-    let keys: Vec<&str> = body.get("Keys").as_arr().iter().filter_map(|k| k.as_str()).collect();
+    let other = body
+        .get("PlayFabId")
+        .as_str()
+        .is_some_and(|id| !id.is_empty() && id != playfab_id());
+    let keys: Vec<&str> = body
+        .get("Keys")
+        .as_arr()
+        .iter()
+        .filter_map(|k| k.as_str())
+        .collect();
     let (data, version) = with_saved(|s| {
         let m = if publisher { &s.publisher } else { &s.user };
         let picked: BTreeMap<String, String> = if other {
             BTreeMap::new()
         } else {
-            m.iter().filter(|(k, _)| keys.is_empty() || keys.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect()
+            m.iter()
+                .filter(|(k, _)| keys.is_empty() || keys.contains(&k.as_str()))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect()
         };
         (data_json(&picked, now), s.version)
     });
-    ok(Json::obj(vec![("Data", data), ("DataVersion", Json::Num(version))]))
+    ok(Json::obj(vec![
+        ("Data", data),
+        ("DataVersion", Json::Num(version)),
+    ]))
 }
 
 fn update_user_data(body: &Json, publisher: bool) -> (u16, String) {
     let version = with_saved(|s| {
-        let m = if publisher { &mut s.publisher } else { &mut s.user };
+        let m = if publisher {
+            &mut s.publisher
+        } else {
+            &mut s.user
+        };
         for (k, v) in strings_of(body.get("Data")) {
             m.insert(k, v);
         }
@@ -765,7 +1044,12 @@ fn update_user_data(body: &Json, publisher: bool) -> (u16, String) {
                 }
             }
         }
-        for k in body.get("KeysToRemove").as_arr().iter().filter_map(|k| k.as_str()) {
+        for k in body
+            .get("KeysToRemove")
+            .as_arr()
+            .iter()
+            .filter_map(|k| k.as_str())
+        {
             m.remove(k);
         }
         s.version += 1.0;
@@ -777,7 +1061,11 @@ fn update_user_data(body: &Json, publisher: bool) -> (u16, String) {
 
 /// A leaderboard of this player's own score (other players' scores live on PlayFab).
 fn leaderboard(body: &Json, from_top: bool) -> (u16, String) {
-    let name = body.get("StatisticName").as_str().unwrap_or_default().to_string();
+    let name = body
+        .get("StatisticName")
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
     let start = body.get("StartPosition").as_f64().unwrap_or(0.0);
     let value = with_saved(|s| s.stats.get(&name).copied());
     let entries = match value {
@@ -790,7 +1078,10 @@ fn leaderboard(body: &Json, from_top: bool) -> (u16, String) {
         ])],
         _ => Vec::new(),
     };
-    ok(Json::obj(vec![("Leaderboard", Json::Arr(entries)), ("Version", Json::Num(0.0))]))
+    ok(Json::obj(vec![
+        ("Leaderboard", Json::Arr(entries)),
+        ("Version", Json::Num(0.0)),
+    ]))
 }
 
 /// An entity's profile, as the Profile API gives it.
@@ -799,7 +1090,13 @@ fn entity_profile(entity: &str, name: &str, master: &str) -> Json {
         ("Entity", entity_key(entity)),
         ("DisplayName", Json::str(name)),
         ("Created", Json::str("2020-01-01T00:00:00.000Z")),
-        ("Lineage", Json::obj(vec![("TitlePlayerAccountId", Json::str(entity)), ("MasterPlayerAccountId", Json::str(master))])),
+        (
+            "Lineage",
+            Json::obj(vec![
+                ("TitlePlayerAccountId", Json::str(entity)),
+                ("MasterPlayerAccountId", Json::str(master)),
+            ]),
+        ),
         ("VersionNumber", Json::Num(1.0)),
     ])
 }
@@ -815,7 +1112,9 @@ fn profiles(body: &Json) -> Json {
         if !mine.is_empty() && id.eq_ignore_ascii_case(&mine) {
             return Some(entity_profile(&mine, &display_name(), &playfab_id()));
         }
-        let (p, name) = peers.iter().find(|(p, _)| entity_of(*p).eq_ignore_ascii_case(id))?;
+        let (p, name) = peers
+            .iter()
+            .find(|(p, _)| entity_of(*p).eq_ignore_ascii_case(id))?;
         Some(entity_profile(&entity_of(*p), name, &playfab_of(*p)))
     });
     Json::Arr(found.collect())
@@ -823,7 +1122,9 @@ fn profiles(body: &Json) -> Json {
 
 /// LAN players, as PlayFab friends.
 fn friends() -> Json {
-    let Some(lan) = net::lan() else { return Json::Arr(vec![]) };
+    let Some(lan) = net::lan() else {
+        return Json::Arr(vec![]);
+    };
     Json::Arr(
         lan.peers()
             .into_iter()
@@ -852,10 +1153,28 @@ fn friends() -> Json {
 /// The member a lobby call is for (`MemberEntity`, or the first of `Members`) and its
 /// member data. This player when the call doesn't say.
 fn member_of(body: &Json) -> ((String, String), Vec<(String, Option<String>)>) {
-    let m = if matches!(body.get("MemberEntity"), Json::Null) { body.get("Members").as_arr().first().cloned().unwrap_or(Json::Null) } else { body.clone() };
+    let m = if matches!(body.get("MemberEntity"), Json::Null) {
+        body.get("Members")
+            .as_arr()
+            .first()
+            .cloned()
+            .unwrap_or(Json::Null)
+    } else {
+        body.clone()
+    };
     let e = m.get("MemberEntity");
-    let id = e.get("Id").as_str().filter(|s| !s.is_empty()).map(str::to_string).unwrap_or_else(entity_id);
-    let ty = e.get("Type").as_str().filter(|s| !s.is_empty()).unwrap_or(ENTITY_TYPE).to_string();
+    let id = e
+        .get("Id")
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(entity_id);
+    let ty = e
+        .get("Type")
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(ENTITY_TYPE)
+        .to_string();
     let data = changes(m.get("MemberData"), &Json::Null);
     ((id, ty), data)
 }
@@ -865,8 +1184,16 @@ fn create_settings(body: &Json) -> crate::playfab::mp::RestCreate {
     crate::playfab::mp::RestCreate {
         member,
         max: body.get("MaxPlayers").as_f64().map_or(8, |n| n as u32),
-        access: body.get("AccessPolicy").as_str().unwrap_or("Public").to_string(),
-        migration: body.get("OwnerMigrationPolicy").as_str().unwrap_or("Automatic").to_string(),
+        access: body
+            .get("AccessPolicy")
+            .as_str()
+            .unwrap_or("Public")
+            .to_string(),
+        migration: body
+            .get("OwnerMigrationPolicy")
+            .as_str()
+            .unwrap_or("Automatic")
+            .to_string(),
         search: changes(body.get("SearchData"), &Json::Null),
         props: changes(body.get("LobbyData"), &Json::Null),
         member_data,
@@ -874,9 +1201,17 @@ fn create_settings(body: &Json) -> crate::playfab::mp::RestCreate {
 }
 
 fn create_lobby(body: &Json) -> (u16, String) {
-    lobby_result(crate::playfab::mp::rest_create(create_settings(body)).map(|id| {
-        Json::obj(vec![("LobbyId", Json::str(id.clone())), ("ConnectionString", Json::str(format!("{}{id}", crate::playfab::mp::CONNECT_PREFIX)))])
-    }))
+    lobby_result(
+        crate::playfab::mp::rest_create(create_settings(body)).map(|id| {
+            Json::obj(vec![
+                ("LobbyId", Json::str(id.clone())),
+                (
+                    "ConnectionString",
+                    Json::str(format!("{}{id}", crate::playfab::mp::CONNECT_PREFIX)),
+                ),
+            ])
+        }),
+    )
 }
 
 /// A web API lobby call's answer: its data, or PlayFab's error by name.
@@ -926,7 +1261,9 @@ fn lan_lobbies(lan: &peerparty_core::Lan, ns: &str) -> Vec<Lobby> {
     while Instant::now() < deadline {
         // Other requests' searches and joins wait in the same queue (net::take_one).
         let mine = |e: &Event| matches!(e, Event::SearchDone { search, .. } if *search == id);
-        if let Some(Event::SearchDone { results, .. }) = net::take_one(Front::PlayFab, mine, waited_for) {
+        if let Some(Event::SearchDone { results, .. }) =
+            net::take_one(Front::PlayFab, mine, waited_for)
+        {
             return results;
         }
         std::thread::sleep(Duration::from_millis(20));
@@ -942,7 +1279,10 @@ pub fn lobby_address(owner: PeerId, port: u16) -> Option<String> {
     let lan = net::lan()?;
     let lobbies = lan_lobbies(lan, crate::playfab::mp::NS);
     let found = address_in(lobbies.iter().filter(|l| l.owner == owner), port);
-    log!("playfab lobby address of {owner} for port {port}: {}", found.as_deref().unwrap_or("none"));
+    log!(
+        "playfab lobby address of {owner} for port {port}: {}",
+        found.as_deref().unwrap_or("none")
+    );
     found
 }
 
@@ -951,7 +1291,11 @@ fn address_in<'a>(lobbies: impl Iterator<Item = &'a Lobby>, port: u16) -> Option
         .flat_map(|l| l.attrs.iter())
         .filter(|a| a.key.starts_with("s:"))
         .map(|a| a.value.text())
-        .find(|v| v.trim().parse::<std::net::SocketAddrV4>().is_ok_and(|a| a.port() == port))
+        .find(|v| {
+            v.trim()
+                .parse::<std::net::SocketAddrV4>()
+                .is_ok_and(|a| a.port() == port)
+        })
         .map(|v| v.trim().to_string())
 }
 
@@ -965,16 +1309,28 @@ pub(crate) fn waited_for(e: &Event) -> bool {
 /// A JSON object of strings and a list of keys to delete, as (key, Some(value) / None).
 fn changes(set: &Json, delete: &Json) -> Vec<(String, Option<String>)> {
     let mut v: Vec<(String, Option<String>)> = match set {
-        Json::Obj(pairs) => pairs.iter().map(|(k, v)| (k.clone(), v.as_str().map(str::to_string))).collect(),
+        Json::Obj(pairs) => pairs
+            .iter()
+            .map(|(k, v)| (k.clone(), v.as_str().map(str::to_string)))
+            .collect(),
         _ => Vec::new(),
     };
-    v.extend(delete.as_arr().iter().filter_map(|k| k.as_str()).map(|k| (k.to_string(), None)));
+    v.extend(
+        delete
+            .as_arr()
+            .iter()
+            .filter_map(|k| k.as_str())
+            .map(|k| (k.to_string(), None)),
+    );
     v
 }
 
 fn owner_json(owner: &Option<(String, String)>) -> Json {
     match owner {
-        Some((id, ty)) => Json::obj(vec![("Id", Json::str(id.clone())), ("Type", Json::str(ty.clone()))]),
+        Some((id, ty)) => Json::obj(vec![
+            ("Id", Json::str(id.clone())),
+            ("Type", Json::str(ty.clone())),
+        ]),
         None => Json::Null,
     }
 }
@@ -1012,7 +1368,10 @@ fn get_lobby(body: &Json) -> (u16, String) {
         .into_iter()
         .map(|(id, ty, data)| {
             Json::obj(vec![
-                ("MemberEntity", Json::obj(vec![("Id", Json::str(id)), ("Type", Json::str(ty))])),
+                (
+                    "MemberEntity",
+                    Json::obj(vec![("Id", Json::str(id)), ("Type", Json::str(ty))]),
+                ),
                 ("MemberData", string_map(data)),
             ])
         })
@@ -1023,9 +1382,15 @@ fn get_lobby(body: &Json) -> (u16, String) {
             ("LobbyId", Json::str(l.id)),
             ("ConnectionString", Json::str(l.connection)),
             ("MaxPlayers", Json::Num(l.max_members as f64)),
-            ("MembershipLock", Json::str(if l.locked { "Locked" } else { "Unlocked" })),
+            (
+                "MembershipLock",
+                Json::str(if l.locked { "Locked" } else { "Unlocked" }),
+            ),
             ("AccessPolicy", Json::str(access_name(l.access))),
-            ("OwnerMigrationPolicy", Json::str(migration_name(l.migration))),
+            (
+                "OwnerMigrationPolicy",
+                Json::str(migration_name(l.migration)),
+            ),
             ("UseConnections", Json::Bool(true)),
             ("ChangeNumber", Json::Num(1.0)),
             ("Owner", owner_json(&l.owner)),
@@ -1063,9 +1428,23 @@ fn find_lobbies(body: &Json) -> (u16, String) {
     };
     let filter = body.get("Filter").as_str().unwrap_or_default();
     let sort = body.get("OrderBy").as_str().unwrap_or_default();
-    let count = body.get("Pagination").get("PageSizeRequested").as_f64().map_or(50, |n| n as usize).clamp(1, 200);
-    let found = crate::playfab::mp::summaries(lan_lobbies(lan, crate::playfab::mp::NS), lan.me(), filter, sort, count);
-    log!("playfab FindLobbies filter={filter:?} sort={sort:?}: {} on the LAN", found.len());
+    let count = body
+        .get("Pagination")
+        .get("PageSizeRequested")
+        .as_f64()
+        .map_or(50, |n| n as usize)
+        .clamp(1, 200);
+    let found = crate::playfab::mp::summaries(
+        lan_lobbies(lan, crate::playfab::mp::NS),
+        lan.me(),
+        filter,
+        sort,
+        count,
+    );
+    log!(
+        "playfab FindLobbies filter={filter:?} sort={sort:?}: {} on the LAN",
+        found.len()
+    );
     let lobbies: Vec<Json> = found
         .into_iter()
         .map(|l| {
@@ -1074,7 +1453,10 @@ fn find_lobbies(body: &Json) -> (u16, String) {
                 ("CurrentPlayers", Json::Num(l.members as f64)),
                 ("LobbyId", Json::str(l.id)),
                 ("MaxPlayers", Json::Num(l.max_members as f64)),
-                ("MembershipLock", Json::str(if l.locked { "Locked" } else { "Unlocked" })),
+                (
+                    "MembershipLock",
+                    Json::str(if l.locked { "Locked" } else { "Unlocked" }),
+                ),
                 ("Owner", owner_json(&l.owner)),
                 ("SearchData", string_map(l.search)),
             ])
@@ -1083,7 +1465,10 @@ fn find_lobbies(body: &Json) -> (u16, String) {
     let total = lobbies.len();
     ok(Json::obj(vec![
         ("Lobbies", Json::Arr(lobbies)),
-        ("Pagination", Json::obj(vec![("TotalMatchedLobbyCount", Json::Num(total as f64))])),
+        (
+            "Pagination",
+            Json::obj(vec![("TotalMatchedLobbyCount", Json::Num(total as f64))]),
+        ),
     ]))
 }
 
@@ -1091,7 +1476,11 @@ fn get_ticket(body: &Json) -> (u16, String) {
     let Some(lan) = net::lan() else {
         return error(503, "ServiceUnavailable", 1123, "no LAN");
     };
-    let id = body.get("TicketId").as_str().unwrap_or_default().to_string();
+    let id = body
+        .get("TicketId")
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
     if !advance(lan, &id) {
         return error(400, "MatchmakingTicketNotFound", 2053, "Ticket not found.");
     }
@@ -1110,7 +1499,15 @@ fn advance(lan: &peerparty_core::Lan, id: &str) -> bool {
         let s = crate::sys::lock(&STATE);
         let t = s.tickets.get(&id)?;
         let open = t.canceled.is_none() && t.matched.is_none();
-        Some(open.then(|| (t.queue.clone(), t.entity.clone(), t.data.clone(), t.created, t.started.elapsed().as_secs_f64() > t.give_up)))
+        Some(open.then(|| {
+            (
+                t.queue.clone(),
+                t.entity.clone(),
+                t.data.clone(),
+                t.created,
+                t.started.elapsed().as_secs_f64() > t.give_up,
+            )
+        }))
     };
     {
         let _one = crate::sys::lock(&MATCHING);
@@ -1185,7 +1582,10 @@ fn find_match(me: &View, all: &[View]) -> Option<(String, Vec<View>)> {
         members.sort_by(|a, b| a.id.cmp(&b.id));
         return Some((named.matched.clone(), members));
     }
-    let mut open: Vec<&View> = others.into_iter().filter(|v| v.matched.is_empty()).collect();
+    let mut open: Vec<&View> = others
+        .into_iter()
+        .filter(|v| v.matched.is_empty())
+        .collect();
     open.push(me);
     let oldest_for = |x: &View| -> Option<View> {
         open.iter()
@@ -1217,8 +1617,8 @@ fn names_me(named: &View, me: &View) -> bool {
 
 /// Keys that describe a player rather than what they're looking for.
 const NOT_CRITERIA: &[&str] = &[
-    "NAME", "LOBBYID", "REGIONS", "ISHOST", "ISJOINER", "ROLE", "ROLES", "FACTION", "PLAT",
-    "PCNT", "LEVEL", "UPGRADE", "SEED", "MAPS", "INVADER",
+    "NAME", "LOBBYID", "REGIONS", "ISHOST", "ISJOINER", "ROLE", "ROLES", "FACTION", "PLAT", "PCNT",
+    "LEVEL", "UPGRADE", "SEED", "MAPS", "INVADER",
 ];
 
 fn is_host(d: &Json) -> bool {
@@ -1276,7 +1676,9 @@ pub(crate) fn compatible(a: &str, b: &str) -> bool {
         }
         match (va.as_str(), b.get(k).as_str()) {
             // One marker `j`, not every trailing one ("ha" and "hajj" differ).
-            (Some(x), Some(y)) => x.strip_suffix('j').unwrap_or(x) == y.strip_suffix('j').unwrap_or(y),
+            (Some(x), Some(y)) => {
+                x.strip_suffix('j').unwrap_or(x) == y.strip_suffix('j').unwrap_or(y)
+            }
             _ => true,
         }
     })
@@ -1297,7 +1699,10 @@ fn ticket_json(id: &str, t: &Ticket) -> Json {
         ("Created", Json::str(iso(t.created))),
         ("GiveUpAfterSeconds", Json::Num(t.give_up)),
         ("Creator", member_json(&t.entity, &t.data, true)),
-        ("Members", Json::Arr(vec![member_json(&t.entity, &t.data, true)])),
+        (
+            "Members",
+            Json::Arr(vec![member_json(&t.entity, &t.data, true)]),
+        ),
     ];
     if let Some((m, _)) = &t.matched {
         pairs.push(("MatchId", Json::str(m.clone())));
@@ -1312,10 +1717,19 @@ fn member_json(entity: &str, data: &str, escaped: bool) -> Json {
     let attrs = if escaped {
         Json::obj(vec![("EscapedDataObject", Json::str(data))])
     } else {
-        Json::obj(vec![("DataObject", Json::parse(data).unwrap_or(Json::Obj(vec![])))])
+        Json::obj(vec![(
+            "DataObject",
+            Json::parse(data).unwrap_or(Json::Obj(vec![])),
+        )])
     };
     Json::obj(vec![
-        ("Entity", Json::obj(vec![("Id", Json::str(entity)), ("Type", Json::str(ENTITY_TYPE))])),
+        (
+            "Entity",
+            Json::obj(vec![
+                ("Id", Json::str(entity)),
+                ("Type", Json::str(ENTITY_TYPE)),
+            ]),
+        ),
         ("Attributes", attrs),
     ])
 }
@@ -1334,7 +1748,13 @@ fn get_match(body: &Json) -> (u16, String) {
             if with_attrs {
                 member_json(e, d, escaped)
             } else {
-                Json::obj(vec![("Entity", Json::obj(vec![("Id", Json::str(e.clone())), ("Type", Json::str(ENTITY_TYPE))]))])
+                Json::obj(vec![(
+                    "Entity",
+                    Json::obj(vec![
+                        ("Id", Json::str(e.clone())),
+                        ("Type", Json::str(ENTITY_TYPE)),
+                    ]),
+                )])
             }
         })
         .collect();
@@ -1344,7 +1764,6 @@ fn get_match(body: &Json) -> (u16, String) {
         ("RegionPreferences", Json::Arr(vec![Json::str("LAN")])),
     ]))
 }
-
 
 /// What a game is told when it asks a CloudScript function to delete the player's
 /// account: in English, as games show a script's text as it comes.
@@ -1373,9 +1792,20 @@ mod tests {
     #[test]
     fn a_lobby_advertises_the_address_for_its_game_port() {
         let mut l = Lobby::new(crate::playfab::mp::NS);
-        let s = |k: &str, v: &str| Attr { key: format!("s:{k}"), value: Value::Str(v.into()), public: true };
-        l.attrs = vec![s("string_key5", "My World"), s("string_key9", "1.2.3.4:99"), s("string_key10", "203.0.113.5:2456")];
-        assert_eq!(address_in([&l].into_iter(), 2456).as_deref(), Some("203.0.113.5:2456"));
+        let s = |k: &str, v: &str| Attr {
+            key: format!("s:{k}"),
+            value: Value::Str(v.into()),
+            public: true,
+        };
+        l.attrs = vec![
+            s("string_key5", "My World"),
+            s("string_key9", "1.2.3.4:99"),
+            s("string_key10", "203.0.113.5:2456"),
+        ];
+        assert_eq!(
+            address_in([&l].into_iter(), 2456).as_deref(),
+            Some("203.0.113.5:2456")
+        );
         assert_eq!(address_in([&l].into_iter(), 2457), None);
     }
 
@@ -1393,11 +1823,23 @@ mod tests {
     fn unknown_reads_get_their_results_empty_fields() {
         let body = Json::parse(r#"{"CharacterId":"C1"}"#).unwrap();
         let get = |path: &str| empty_result(path, &body, "2026-01-01T00:00:00.000Z").to_string();
-        assert_eq!(get("/Client/GetPlayerTrades"), r#"{"AcceptedTrades":[],"OpenedTrades":[]}"#);
-        assert_eq!(get("/Server/GetSharedGroupData"), r#"{"Data":{},"Members":[]}"#);
+        assert_eq!(
+            get("/Client/GetPlayerTrades"),
+            r#"{"AcceptedTrades":[],"OpenedTrades":[]}"#
+        );
+        assert_eq!(
+            get("/Server/GetSharedGroupData"),
+            r#"{"Data":{},"Members":[]}"#
+        );
         assert_eq!(get("/Client/GetPlayFabIDsFromSteamIDs"), r#"{"Data":[]}"#);
-        assert_eq!(get("/client/getcharacterdata"), r#"{"CharacterId":"C1","Data":{},"DataVersion":0}"#);
-        assert_eq!(get("/Client/GetTime"), r#"{"Time":"2026-01-01T00:00:00.000Z"}"#);
+        assert_eq!(
+            get("/client/getcharacterdata"),
+            r#"{"CharacterId":"C1","Data":{},"DataVersion":0}"#
+        );
+        assert_eq!(
+            get("/Client/GetTime"),
+            r#"{"Time":"2026-01-01T00:00:00.000Z"}"#
+        );
         assert!(get("/Leaderboard/GetLeaderboardAroundEntity").starts_with(r#"{"Rankings":[]"#));
         assert_eq!(get("/CloudScript/ListHttpFunctions"), r#"{"Functions":[]}"#);
         // Not named: a plural noun is a list; anything else is a bare success.
@@ -1446,10 +1888,18 @@ mod tests {
             "/Inventory/ExecuteInventoryOperations",
         ] {
             assert!(store_call(path), "{path}");
-            let req = Request { method: "POST".into(), path: format!("{path}?sdk=x"), headers: vec![], body: b"{}".to_vec() };
+            let req = Request {
+                method: "POST".into(),
+                path: format!("{path}?sdk=x"),
+                headers: vec![],
+                body: b"{}".to_vec(),
+            };
             let (status, body) = handle(&req);
             assert_eq!(status, 503, "{path}");
-            assert!(body.contains("ServiceUnavailable") && !body.contains("\"data\""), "{path}: {body}");
+            assert!(
+                body.contains("ServiceUnavailable") && !body.contains("\"data\""),
+                "{path}: {body}"
+            );
         }
         for path in [
             "/Client/GetUserInventory",
@@ -1470,10 +1920,16 @@ mod tests {
 
     #[test]
     fn update_lobby_reads_sets_and_deletes() {
-        let body = Json::parse(r#"{"SearchData":{"string_key2":"False"},"SearchDataToDelete":["string_key5"]}"#).unwrap();
+        let body = Json::parse(
+            r#"{"SearchData":{"string_key2":"False"},"SearchDataToDelete":["string_key5"]}"#,
+        )
+        .unwrap();
         assert_eq!(
             changes(body.get("SearchData"), body.get("SearchDataToDelete")),
-            vec![("string_key2".to_string(), Some("False".to_string())), ("string_key5".to_string(), None)]
+            vec![
+                ("string_key2".to_string(), Some("False".to_string())),
+                ("string_key5".to_string(), None)
+            ]
         );
         assert!(changes(body.get("LobbyData"), body.get("LobbyDataToDelete")).is_empty());
     }
@@ -1535,19 +1991,35 @@ mod tests {
             c
         };
         let honest = claim("a", HOST, "a+b");
-        assert_eq!(find_match(&joiner, &[honest.clone(), joiner.clone()]).map(|m| m.0), Some("a+b".into()));
+        assert_eq!(
+            find_match(&joiner, &[honest.clone(), joiner.clone()]).map(|m| m.0),
+            Some("a+b".into())
+        );
         // A different password, a different role, or a second host.
         for data in [WRONG_PASS, INVADER] {
-            let bad = claim("a", &data.replace("\"ISJOINER\":1", "\"ISHOST\":1,\"LOBBYID\":\"x\""), "a+b");
-            assert!(find_match(&joiner, &[bad, joiner.clone()]).is_none(), "{data}");
+            let bad = claim(
+                "a",
+                &data.replace("\"ISJOINER\":1", "\"ISHOST\":1,\"LOBBYID\":\"x\""),
+                "a+b",
+            );
+            assert!(
+                find_match(&joiner, &[bad, joiner.clone()]).is_none(),
+                "{data}"
+            );
         }
         let host = v("h", 1, HOST);
-        assert!(find_match(&host, &[claim("a", HOST, "a+h"), host.clone()]).is_none(), "two hosts");
+        assert!(
+            find_match(&host, &[claim("a", HOST, "a+h"), host.clone()]).is_none(),
+            "two hosts"
+        );
         // Not exactly the two ids, sorted: other tickets named too, the order swapped,
         // ours named twice, or only ours.
         for matched in ["a+b+c", "b+a", "a+b+b", "b", "a+b+", "+a+b", "a++b"] {
             let bad = claim("a", HOST, matched);
-            assert!(find_match(&joiner, &[bad, joiner.clone()]).is_none(), "{matched}");
+            assert!(
+                find_match(&joiner, &[bad, joiner.clone()]).is_none(),
+                "{matched}"
+            );
         }
         // A refused claim doesn't stop the usual matching: an honest open host still
         // pairs with us.
@@ -1555,7 +2027,10 @@ mod tests {
         let open = v("c", 3, HOST);
         let (m, members) = find_match(&joiner, &[squatter, open, joiner.clone()]).expect("matched");
         assert_eq!(m, "b+c");
-        assert_eq!(members.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), ["b", "c"]);
+        assert_eq!(
+            members.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(),
+            ["b", "c"]
+        );
     }
 
     #[test]
@@ -1583,5 +2058,4 @@ mod tests {
         assert_eq!(migration_name(2), "None");
         assert_eq!(migration_name(3), "Server");
     }
-
 }

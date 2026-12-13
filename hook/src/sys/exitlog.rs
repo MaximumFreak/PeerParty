@@ -20,7 +20,12 @@ pub fn attach(kernelbase: &[crate::sys::pe::Export]) -> usize {
     let mut n = 0;
     let ntdll: Vec<u16> = "ntdll.dll".encode_utf16().chain(Some(0)).collect();
     let m = unsafe { windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(ntdll.as_ptr()) };
-    if let Some(f) = unsafe { windows_sys::Win32::System::LibraryLoader::GetProcAddress(m, c"RtlExitUserProcess".as_ptr().cast()) } {
+    if let Some(f) = unsafe {
+        windows_sys::Win32::System::LibraryLoader::GetProcAddress(
+            m,
+            c"RtlExitUserProcess".as_ptr().cast(),
+        )
+    } {
         // It never returns; declared returning nothing so the detour can carry on to it.
         let target: unsafe extern "system" fn(u32) = unsafe { std::mem::transmute(f) };
         n += arm(&EXIT, target, exit_hook as unsafe extern "system" fn(u32));
@@ -36,20 +41,37 @@ fn arm<T>(cell: &OnceLock<GenericDetour<T>>, target: T, detour: T) -> usize
 where
     T: retour::Function + Copy + Send + Sync + 'static,
 {
-    usize::from(crate::sys::detour::arm(cell, target, detour, "exitlog:", "exit"))
+    usize::from(crate::sys::detour::arm(
+        cell, target, detour, "exitlog:", "exit",
+    ))
 }
 
 /// "module+offset" for each return address on the caller's stack.
 fn stack() -> String {
     use windows_sys::Win32::System::LibraryLoader::{
-        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW, GetModuleHandleExW,
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        GetModuleFileNameW, GetModuleHandleExW,
     };
     let mut frames = [std::ptr::null_mut(); 40];
-    let n = unsafe { windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace(2, frames.len() as u32, frames.as_mut_ptr(), std::ptr::null_mut()) } as usize;
+    let n = unsafe {
+        windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace(
+            2,
+            frames.len() as u32,
+            frames.as_mut_ptr(),
+            std::ptr::null_mut(),
+        )
+    } as usize;
     let mut out = Vec::new();
     for &f in &frames[..n] {
         let mut m = std::ptr::null_mut();
-        let ok = unsafe { GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, f as *const u16, &mut m) };
+        let ok = unsafe {
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+                    | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                f as *const u16,
+                &mut m,
+            )
+        };
         if ok == 0 {
             out.push(format!("{f:?}"));
             continue;

@@ -1,14 +1,14 @@
+use crate::embedded::SwitchGameRequest;
 use peerparty_launcher_input::input_hub::KbmDeviceInfo;
-use peerparty_launcher_layout::{StudioAction, StudioSync};
 use peerparty_launcher_input::pad::DeviceInfo;
-use peerparty_launcher_perf::{PerfFix, PerfHudMode, PerfPreset};
+use peerparty_launcher_input::stage::StageDevice;
+use peerparty_launcher_layout::{StudioAction, StudioSync};
 use peerparty_launcher_overlay as ui;
+use peerparty_launcher_perf::{PerfFix, PerfHudMode, PerfPreset};
 use peerparty_launcher_rt::launch_types::InstanceInputs;
+use peerparty_launcher_rt::store::Prefs;
 use peerparty_launcher_rt::t;
 use peerparty_launcher_ui_kit::icons::Icon;
-use peerparty_launcher_input::stage::StageDevice;
-use peerparty_launcher_rt::store::Prefs;
-use crate::embedded::SwitchGameRequest;
 
 /// Unified top-level tabs in the in-game shell: global launcher tabs stay pinned on the
 /// left in their exact idle positions, with live session tabs appearing to their right.
@@ -61,7 +61,10 @@ impl ShellTab {
 
 /// Snapshot of live session state displayed across the unified shell tabs.
 #[derive(Clone, Debug, Default, PartialEq)]
-#[expect(clippy::struct_excessive_bools, reason = "read-only UI snapshot of orthogonal session toggles")]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "read-only UI snapshot of orthogonal session toggles"
+)]
 pub struct ShellSessionView {
     pub game_name: String,
     pub player_count: usize,
@@ -120,9 +123,7 @@ impl ShellSessionView {
                 || g.other_version > 0
                 || !g.layers_off.is_empty()
         };
-        self.firewall.is_some()
-            || game_alert(&self.game)
-            || self.copies.iter().any(game_alert)
+        self.firewall.is_some() || game_alert(&self.game) || self.copies.iter().any(game_alert)
     }
 }
 
@@ -177,24 +178,55 @@ pub enum ShellAction {
     AcceptInvite(usize, u64),
     DeclineInvite(usize, u64),
     InviteAll(usize),
-    InvitePeer { from_copy: usize, peer_id: String },
-    JoinPeer { copy_idx: usize, peer_id: String },
+    InvitePeer {
+        from_copy: usize,
+        peer_id: String,
+    },
+    JoinPeer {
+        copy_idx: usize,
+        peer_id: String,
+    },
     PasteCode(usize),
-    TogglePeerMute { copy_idx: usize, peer_id: String, on: bool },
-    BlockPeer { copy_idx: usize, peer_id: String },
-    UnblockPeer { copy_idx: usize, peer_id: String },
+    TogglePeerMute {
+        copy_idx: usize,
+        peer_id: String,
+        on: bool,
+    },
+    BlockPeer {
+        copy_idx: usize,
+        peer_id: String,
+    },
+    UnblockPeer {
+        copy_idx: usize,
+        peer_id: String,
+    },
     FixFirewall(bool),
     ToggleKbmOff,
-    AssignInputDevice { target: usize, device: StageDevice },
-    UnassignInputDevice { target: usize, device: StageDevice },
-    SetLiveProfile { target: usize, profile: InstanceInputs },
+    AssignInputDevice {
+        target: usize,
+        device: StageDevice,
+    },
+    UnassignInputDevice {
+        target: usize,
+        device: StageDevice,
+    },
+    SetLiveProfile {
+        target: usize,
+        profile: InstanceInputs,
+    },
     ApplyLivePreset(Vec<InstanceInputs>),
     SetSync(StudioSync),
     SetFpsCap(u16),
     SetUpscale(bool),
     SetRenderScale(u8),
-    SetPaneRenderScale { index: usize, scale: Option<u8> },
-    SetPaneFpsCap { index: usize, cap: Option<u16> },
+    SetPaneRenderScale {
+        index: usize,
+        scale: Option<u8>,
+    },
+    SetPaneFpsCap {
+        index: usize,
+        cap: Option<u16>,
+    },
     SetVramBudget(bool),
     SetCpuBalance(bool),
     SetPriorityBoost(bool),
@@ -207,4 +239,3 @@ pub enum ShellAction {
     SwitchStageMonitor(usize),
     Haptic(peerparty_launcher_input::pad::Haptic),
 }
-

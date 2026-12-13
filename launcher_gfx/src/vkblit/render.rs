@@ -6,16 +6,28 @@ impl Blitter {
     /// Stages pane `i`'s newest frame into the current slot's staging buffer (`self.slot`).
     /// When the full-GPU shader compositor is active, copies raw game pixels via `memcpy`
     /// with zero CPU pixel conversion or tone mapping.
-    fn stage(&mut self, i: usize, frames: &Arc<PixelFrames>, take: (usize, u32), use_gpu: bool) -> bool {
+    fn stage(
+        &mut self,
+        i: usize,
+        frames: &Arc<PixelFrames>,
+        take: (usize, u32),
+        use_gpu: bool,
+    ) -> bool {
         if !super::super::tonemap::supported(frames.format) {
             return false;
         }
         if self.panes.len() <= i {
             self.panes.resize_with(i + 1, || None);
         }
-        let raw_info = if use_gpu { raw_vk_format(frames.format, frames.color_space) } else { None };
+        let raw_info = if use_gpu {
+            raw_vk_format(frames.format, frames.color_space)
+        } else {
+            None
+        };
         let want_raw = raw_info.is_some();
-        let same = self.panes[i].as_ref().is_some_and(|p| Arc::ptr_eq(&p.frames, frames) && p.raw_gpu == want_raw);
+        let same = self.panes[i]
+            .as_ref()
+            .is_some_and(|p| Arc::ptr_eq(&p.frames, frames) && p.raw_gpu == want_raw);
         if !same {
             // Ensure neither in-flight frame is still referencing the old pane's buffers/image.
             if self.panes[i].is_some() {
@@ -27,11 +39,17 @@ impl Blitter {
             let (w, h) = (frames.width, frames.height);
             let (vk_fmt, bpp, shader_mode, usage) = match raw_info {
                 Some((fmt, bpp, mode)) => (fmt, bpp, mode, 0x2 | 0x4), // TRANSFER_DST | SAMPLED
-                None => (B8G8R8A8_UNORM, 4, 0, 0x1 | 0x2),             // TRANSFER_SRC | TRANSFER_DST
+                None => (B8G8R8A8_UNORM, 4, 0, 0x1 | 0x2), // TRANSFER_SRC | TRANSFER_DST
             };
-            let Some((image, image_mem)) = self.image_fmt(w, h, vk_fmt, usage) else { return false };
+            let Some((image, image_mem)) = self.image_fmt(w, h, vk_fmt, usage) else {
+                return false;
+            };
             let (view, set) = if want_raw {
-                let Some(vs) = self.gfx.as_ref().and_then(|g| g.alloc_image_set(self.dev, image, vk_fmt)) else {
+                let Some(vs) = self
+                    .gfx
+                    .as_ref()
+                    .and_then(|g| g.alloc_image_set(self.dev, image, vk_fmt))
+                else {
                     unsafe {
                         (self.fx.destroy_image)(self.dev, image, 0);
                         (self.fx.free_mem)(self.dev, image_mem, 0);
@@ -69,7 +87,9 @@ impl Blitter {
             });
         }
         let slot = self.slot;
-        let Some(p) = self.panes[i].as_mut() else { return false };
+        let Some(p) = self.panes[i].as_mut() else {
+            return false;
+        };
         if p.staged != Some(take) {
             let (w, h) = (frames.width as usize, frames.height as usize);
             let dst_ptr = p.buffers[slot].2;
@@ -83,13 +103,27 @@ impl Blitter {
                     for y in 0..h {
                         let off = y * stride;
                         if off + row <= src.len() {
-                            unsafe { std::ptr::copy_nonoverlapping(src.as_ptr().add(off), dst_ptr.add(y * row), row) };
+                            unsafe {
+                                std::ptr::copy_nonoverlapping(
+                                    src.as_ptr().add(off),
+                                    dst_ptr.add(y * row),
+                                    row,
+                                )
+                            };
                         }
                     }
                 }
             } else {
                 let dst = unsafe { std::slice::from_raw_parts_mut(dst_ptr, w * h * 4) };
-                super::super::tonemap::to_bgra(frames.format, frames.color_space, frames.slot(take.0), frames.stride as usize, w, h, dst);
+                super::super::tonemap::to_bgra(
+                    frames.format,
+                    frames.color_space,
+                    frames.slot(take.0),
+                    frames.stride as usize,
+                    w,
+                    h,
+                    dst,
+                );
             }
             p.staged = Some(take);
             p.staged_buf = slot;
@@ -100,22 +134,37 @@ impl Blitter {
 
     /// Ensures the GPU overlay texture matches `ov`'s size and stages new bytes only when
     /// `overlay_key` changes. Returns `(desc_set, needs_upload)`.
-    fn stage_overlay_gpu(&mut self, ov: &OverlayPixels, overlay_key: (u64, usize)) -> Option<(u64, bool)> {
-        let need_recreate = self.gfx.as_ref()?.overlay.as_ref().is_none_or(|o| o.width != ov.width || o.height != ov.height);
+    fn stage_overlay_gpu(
+        &mut self,
+        ov: &OverlayPixels,
+        overlay_key: (u64, usize),
+    ) -> Option<(u64, bool)> {
+        let need_recreate = self
+            .gfx
+            .as_ref()?
+            .overlay
+            .as_ref()
+            .is_none_or(|o| o.width != ov.width || o.height != ov.height);
         if need_recreate {
             self.wait();
             if let Some(g) = self.gfx.as_mut() {
                 g.drop_overlay(self.dev, &self.fx);
             }
-            let (image, image_mem) = self.image_fmt(ov.width, ov.height, R8G8B8A8_UNORM, 0x2 | 0x4)?;
-            let Some((view, set)) = self.gfx.as_ref().and_then(|g| g.alloc_image_set(self.dev, image, R8G8B8A8_UNORM)) else {
+            let (image, image_mem) =
+                self.image_fmt(ov.width, ov.height, R8G8B8A8_UNORM, 0x2 | 0x4)?;
+            let Some((view, set)) = self
+                .gfx
+                .as_ref()
+                .and_then(|g| g.alloc_image_set(self.dev, image, R8G8B8A8_UNORM))
+            else {
                 unsafe {
                     (self.fx.destroy_image)(self.dev, image, 0);
                     (self.fx.free_mem)(self.dev, image_mem, 0);
                 }
                 return None;
             };
-            let Some(buffers) = self.alloc_staging_pair(ov.width as usize * ov.height as usize * 4) else {
+            let Some(buffers) = self.alloc_staging_pair(ov.width as usize * ov.height as usize * 4)
+            else {
                 if let Some(g) = self.gfx.as_ref() {
                     g.free_image_set(self.dev, view, set);
                 }
@@ -155,7 +204,14 @@ impl Blitter {
     /// cleared black, each pane composited with UV crop, Z-order, rotation, and tone mapping,
     /// and the target left in `final_layout`. Returns the panes drawn.
     #[cfg_attr(not(test), allow(dead_code))]
-    pub fn record(&mut self, target: u64, size: (u32, u32), layout: u32, final_layout: u32, panes: &[BlitPane]) -> Vec<usize> {
+    pub fn record(
+        &mut self,
+        target: u64,
+        size: (u32, u32),
+        layout: u32,
+        final_layout: u32,
+        panes: &[BlitPane],
+    ) -> Vec<usize> {
         self.record_with_overlay(target, size, layout, final_layout, panes, None, false)
     }
 
@@ -175,8 +231,22 @@ impl Blitter {
         overlay: Option<&OverlayPixels>,
         target_is_rgba: bool,
     ) -> Vec<usize> {
-        let fmt = if target_is_rgba { R8G8B8A8_UNORM } else { B8G8R8A8_UNORM };
-        self.record_with_overlay_fmt(target, size, fmt, true, layout, final_layout, panes, overlay, 0)
+        let fmt = if target_is_rgba {
+            R8G8B8A8_UNORM
+        } else {
+            B8G8R8A8_UNORM
+        };
+        self.record_with_overlay_fmt(
+            target,
+            size,
+            fmt,
+            true,
+            layout,
+            final_layout,
+            panes,
+            overlay,
+            0,
+        )
     }
 
     /// Full-control entry point used by `x11.rs` / `wayland.rs`: specifies the swapchain's
@@ -195,7 +265,18 @@ impl Blitter {
         overlay: Option<&OverlayPixels>,
         overlay_rev: u64,
     ) -> Vec<usize> {
-        self.record_with_egui_fmt(target, size, target_format, can_render_target, layout, final_layout, panes, overlay, overlay_rev, None)
+        self.record_with_egui_fmt(
+            target,
+            size,
+            target_format,
+            can_render_target,
+            layout,
+            final_layout,
+            panes,
+            overlay,
+            overlay_rev,
+            None,
+        )
     }
 
     /// Same as `record_with_overlay_fmt`, plus an optional native GPU `egui` UI layer
@@ -213,17 +294,43 @@ impl Blitter {
         panes: &[BlitPane],
         overlay: Option<&OverlayPixels>,
         overlay_rev: u64,
-        egui_layer: Option<(&super::super::gpu_egui::EguiLayer, u64, &super::super::gpu_egui::EguiTextureCache)>,
+        egui_layer: Option<(
+            &super::super::gpu_egui::EguiLayer,
+            u64,
+            &super::super::gpu_egui::EguiTextureCache,
+        )>,
     ) -> Vec<usize> {
-        let valid_ov = overlay.filter(|ov| ov.width > 0 && ov.height > 0 && ov.rgba.len() >= (ov.width as usize * ov.height as usize * 4));
+        let valid_ov = overlay.filter(|ov| {
+            ov.width > 0
+                && ov.height > 0
+                && ov.rgba.len() >= (ov.width as usize * ov.height as usize * 4)
+        });
         let use_gpu = can_render_target && size.0 > 0 && size.1 > 0 && self.gfx.is_some();
 
         if use_gpu {
-            if let Some(drawn) = self.record_gpu(target, size, target_format, layout, final_layout, panes, valid_ov, overlay_rev, egui_layer) {
+            if let Some(drawn) = self.record_gpu(
+                target,
+                size,
+                target_format,
+                layout,
+                final_layout,
+                panes,
+                valid_ov,
+                overlay_rev,
+                egui_layer,
+            ) {
                 return drawn;
             }
         }
-        self.record_fallback(target, size, target_format == R8G8B8A8_UNORM, layout, final_layout, panes, valid_ov)
+        self.record_fallback(
+            target,
+            size,
+            target_format == R8G8B8A8_UNORM,
+            layout,
+            final_layout,
+            panes,
+            valid_ov,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -237,13 +344,21 @@ impl Blitter {
         panes: &[BlitPane],
         valid_ov: Option<&OverlayPixels>,
         overlay_rev: u64,
-        egui_layer: Option<(&super::super::gpu_egui::EguiLayer, u64, &super::super::gpu_egui::EguiTextureCache)>,
+        egui_layer: Option<(
+            &super::super::gpu_egui::EguiLayer,
+            u64,
+            &super::super::gpu_egui::EguiTextureCache,
+        )>,
     ) -> Option<Vec<usize>> {
         #[cfg(unix)]
         self.pending_wait_sems.clear();
 
-        let (pass, opaque_pipe, blend_pipe) = self.gfx.as_mut()?.pass_for(self.dev, target_format)?;
-        let framebuffer = self.gfx.as_mut()?.framebuffer_for(self.dev, target, size, target_format, pass)?;
+        let (pass, opaque_pipe, blend_pipe) =
+            self.gfx.as_mut()?.pass_for(self.dev, target_format)?;
+        let framebuffer =
+            self.gfx
+                .as_mut()?
+                .framebuffer_for(self.dev, target, size, target_format, pass)?;
         // Stage the GPU overlay before mutating any pane or DMA-BUF sync/release state so
         // an overlay allocation failure falls back to `record_fallback` cleanly without
         // leaving dangling DMA-BUF wait semaphores or slot releases queued on this slot.
@@ -252,9 +367,7 @@ impl Blitter {
         } else {
             false
         };
-        let ov_staged = if !egui_ready
-            && let Some(ov) = valid_ov
-        {
+        let ov_staged = if !egui_ready && let Some(ov) = valid_ov {
             let key = (overlay_rev, ov.rgba.as_ptr() as usize);
             Some(self.stage_overlay_gpu(ov, key)?)
         } else {
@@ -308,15 +421,15 @@ impl Blitter {
                 && !p.copied
             {
                 let src_acc = if p.layout == SHADER_READ { 0x20 } else { 0 };
-                self.barriers_scratch.push(bar(p.image, p.layout, TRANSFER_DST, src_acc, 0x1000));
+                self.barriers_scratch
+                    .push(bar(p.image, p.layout, TRANSFER_DST, src_acc, 0x1000));
             }
         }
         let ov_upload = ov_staged.is_some_and(|(_, u)| u);
-        if ov_upload
-            && let Some(o) = self.gfx.as_ref().and_then(|g| g.overlay.as_ref())
-        {
+        if ov_upload && let Some(o) = self.gfx.as_ref().and_then(|g| g.overlay.as_ref()) {
             let src_acc = if o.layout == SHADER_READ { 0x20 } else { 0 };
-            self.barriers_scratch.push(bar(o.image, o.layout, TRANSFER_DST, src_acc, 0x1000));
+            self.barriers_scratch
+                .push(bar(o.image, o.layout, TRANSFER_DST, src_acc, 0x1000));
         }
 
         unsafe {
@@ -325,7 +438,18 @@ impl Blitter {
             (self.fx.begin)(cmd, &begin);
 
             if !self.barriers_scratch.is_empty() {
-                (self.fx.barrier)(cmd, 0x80 | 0x1, 0x1000, 0, 0, 0, 0, 0, self.barriers_scratch.len() as u32, self.barriers_scratch.as_ptr());
+                (self.fx.barrier)(
+                    cmd,
+                    0x80 | 0x1,
+                    0x1000,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    self.barriers_scratch.len() as u32,
+                    self.barriers_scratch.as_ptr(),
+                );
             }
 
             // 2. Copy newly staged panes (zero copy for DMA-BUF panes) and (only when dirty) the overlay texture.
@@ -338,7 +462,8 @@ impl Blitter {
                         && let Some(slot_img) = dp.slots.get(cur)
                         && dp.needs_barrier
                     {
-                        self.barriers_scratch.push(dmabuf_acquire_barrier(slot_img.image, self.family));
+                        self.barriers_scratch
+                            .push(dmabuf_acquire_barrier(slot_img.image, self.family));
                         dp.needs_barrier = false;
                     }
                     continue;
@@ -347,23 +472,60 @@ impl Blitter {
                     && !p.copied
                 {
                     let (w, h) = (p.frames.width, p.frames.height);
-                    let region = BufferImageCopy { offset: 0, row_length: 0, image_height: 0, sub: [1, 0, 0, 1], offset3: [0; 3], extent: [w, h, 1] };
-                    (self.fx.copy_to_image)(cmd, p.buffers[p.staged_buf].0, p.image, TRANSFER_DST, 1, &region);
+                    let region = BufferImageCopy {
+                        offset: 0,
+                        row_length: 0,
+                        image_height: 0,
+                        sub: [1, 0, 0, 1],
+                        offset3: [0; 3],
+                        extent: [w, h, 1],
+                    };
+                    (self.fx.copy_to_image)(
+                        cmd,
+                        p.buffers[p.staged_buf].0,
+                        p.image,
+                        TRANSFER_DST,
+                        1,
+                        &region,
+                    );
                     p.layout = SHADER_READ;
                     p.copied = true;
-                    self.barriers_scratch.push(bar(p.image, TRANSFER_DST, SHADER_READ, 0x1000, 0x20));
+                    self.barriers_scratch.push(bar(
+                        p.image,
+                        TRANSFER_DST,
+                        SHADER_READ,
+                        0x1000,
+                        0x20,
+                    ));
                 }
             }
-            if ov_upload
-                && let Some(o) = self.gfx.as_mut().and_then(|g| g.overlay.as_mut())
-            {
-                let region = BufferImageCopy { offset: 0, row_length: 0, image_height: 0, sub: [1, 0, 0, 1], offset3: [0; 3], extent: [o.width, o.height, 1] };
+            if ov_upload && let Some(o) = self.gfx.as_mut().and_then(|g| g.overlay.as_mut()) {
+                let region = BufferImageCopy {
+                    offset: 0,
+                    row_length: 0,
+                    image_height: 0,
+                    sub: [1, 0, 0, 1],
+                    offset3: [0; 3],
+                    extent: [o.width, o.height, 1],
+                };
                 (self.fx.copy_to_image)(cmd, o.buffers[slot].0, o.image, TRANSFER_DST, 1, &region);
                 o.layout = SHADER_READ;
-                self.barriers_scratch.push(bar(o.image, TRANSFER_DST, SHADER_READ, 0x1000, 0x20));
+                self.barriers_scratch
+                    .push(bar(o.image, TRANSFER_DST, SHADER_READ, 0x1000, 0x20));
             }
             if !self.barriers_scratch.is_empty() {
-                (self.fx.barrier)(cmd, 0x1000 | 0x80 | 0x1, 0x80, 0, 0, 0, 0, 0, self.barriers_scratch.len() as u32, self.barriers_scratch.as_ptr());
+                (self.fx.barrier)(
+                    cmd,
+                    0x1000 | 0x80 | 0x1,
+                    0x80,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    self.barriers_scratch.len() as u32,
+                    self.barriers_scratch.as_ptr(),
+                );
             }
         }
         if egui_ready {
@@ -376,7 +538,15 @@ impl Blitter {
 
             let g = self.gfx.as_ref().expect("gfx checked");
             let clear = [0.0f32, 0.0, 0.0, 1.0];
-            let pb = PassBegin { s_type: 43, next: 0, pass, framebuffer, area: [0, 0, size.0, size.1], clear_count: 1, clears: &clear };
+            let pb = PassBegin {
+                s_type: 43,
+                next: 0,
+                pass,
+                framebuffer,
+                area: [0, 0, size.0, size.1],
+                clear_count: 1,
+                clears: &clear,
+            };
             (g.f.begin_pass)(cmd, &pb, 0);
             let vp: [f32; 6] = [0.0, 0.0, size.0 as f32, size.1 as f32, 0.0, 1.0];
             let sc: [u32; 4] = [0, 0, size.0, size.1];
@@ -390,18 +560,26 @@ impl Blitter {
                 for &(i, is_dmabuf) in &drawn {
                     #[cfg(unix)]
                     let (desc_set, src_size, shader_mode) = if is_dmabuf {
-                        let Some(dp) = self.dmabuf_panes[i].as_ref() else { continue };
+                        let Some(dp) = self.dmabuf_panes[i].as_ref() else {
+                            continue;
+                        };
                         let Some(cur) = dp.current_slot else { continue };
-                        let Some(slot_img) = dp.slots.get(cur) else { continue };
+                        let Some(slot_img) = dp.slots.get(cur) else {
+                            continue;
+                        };
                         (slot_img.set, (dp.width, dp.height), dp.shader_mode)
                     } else {
-                        let Some(p) = self.panes[i].as_ref() else { continue };
+                        let Some(p) = self.panes[i].as_ref() else {
+                            continue;
+                        };
                         (p.set, (p.frames.width, p.frames.height), p.shader_mode)
                     };
                     #[cfg(not(unix))]
                     let (desc_set, src_size, shader_mode) = {
                         let _ = is_dmabuf;
-                        let Some(p) = self.panes[i].as_ref() else { continue };
+                        let Some(p) = self.panes[i].as_ref() else {
+                            continue;
+                        };
                         (p.set, (p.frames.width, p.frames.height), p.shader_mode)
                     };
                     let d = panes[i].dest;
@@ -415,10 +593,19 @@ impl Blitter {
                     let du = (uv[2] - uv[0]).clamp(0.0, 1.0);
                     let dv = (uv[3] - uv[1]).clamp(0.0, 1.0);
                     let src_inv = [
-                        if src_size.0 > 0 { 1.0 / src_size.0 as f32 } else { 0.0 },
-                        if src_size.1 > 0 { 1.0 / src_size.1 as f32 } else { 0.0 },
+                        if src_size.0 > 0 {
+                            1.0 / src_size.0 as f32
+                        } else {
+                            0.0
+                        },
+                        if src_size.1 > 0 {
+                            1.0 / src_size.1 as f32
+                        } else {
+                            0.0
+                        },
                     ];
-                    let sharpen = cas_strength_for_pane(uv, src_size, d, panes[i].sharpen, panes[i].rotation);
+                    let sharpen =
+                        cas_strength_for_pane(uv, src_size, d, panes[i].sharpen, panes[i].rotation);
                     let push = Push {
                         dest_ndc: [x0, y0, x1, y1],
                         uv_rect: [u0, v0, du, dv],
@@ -428,7 +615,14 @@ impl Blitter {
                         rotation: u32::from(panes[i].rotation & 3),
                     };
                     (g.f.bind_sets)(cmd, 0, g.pipeline_layout, 0, 1, &desc_set, 0, 0);
-                    (g.f.push)(cmd, g.pipeline_layout, 0x1 | 0x10, 0, std::mem::size_of::<Push>() as u32, &push);
+                    (g.f.push)(
+                        cmd,
+                        g.pipeline_layout,
+                        0x1 | 0x10,
+                        0,
+                        std::mem::size_of::<Push>() as u32,
+                        &push,
+                    );
                     (g.f.draw)(cmd, 4, 1, 0, 0);
                 }
             }
@@ -447,7 +641,14 @@ impl Blitter {
                 };
                 (g.f.bind_pipeline)(cmd, 0, blend_pipe);
                 (g.f.bind_sets)(cmd, 0, g.pipeline_layout, 0, 1, &ov_set, 0, 0);
-                (g.f.push)(cmd, g.pipeline_layout, 0x1 | 0x10, 0, std::mem::size_of::<Push>() as u32, &push);
+                (g.f.push)(
+                    cmd,
+                    g.pipeline_layout,
+                    0x1 | 0x10,
+                    0,
+                    std::mem::size_of::<Push>() as u32,
+                    &push,
+                );
                 (g.f.draw)(cmd, 4, 1, 0, 0);
             }
         }
@@ -459,7 +660,11 @@ impl Blitter {
             (g.f.end_pass)(cmd);
 
             // 4. Transition target out to `final_layout` (PRESENT_SRC or TRANSFER_SRC).
-            let (dst_stage, dst_acc) = if final_layout == PRESENT_SRC { (0x2000, 0) } else { (0x1000, 0x800) };
+            let (dst_stage, dst_acc) = if final_layout == PRESENT_SRC {
+                (0x2000, 0)
+            } else {
+                (0x1000, 0x800)
+            };
             let to_final = bar(target, COLOR_ATTACHMENT, final_layout, 0x100, dst_acc);
             (self.fx.barrier)(cmd, 0x400, dst_stage, 0, 0, 0, 0, 0, 1, &to_final);
         }
@@ -493,7 +698,11 @@ impl Blitter {
         let slot = self.slot;
         let cmd = self.cmds[slot];
         let any_rotated = drawn.iter().any(|&i| (panes[i].rotation & 3) != 0);
-        if (valid_ov.is_some() || any_rotated) && size.0 > 0 && size.1 > 0 && self.ensure_overlay_stage(slot, size) {
+        if (valid_ov.is_some() || any_rotated)
+            && size.0 > 0
+            && size.1 > 0
+            && self.ensure_overlay_stage(slot, size)
+        {
             let stage = self.overlay_stage[slot].as_ref().expect("ensured");
             let stage_ptr = stage.mapped;
             let stage_buf = stage.buffer;
@@ -503,11 +712,24 @@ impl Blitter {
                 px.copy_from_slice(&[0, 0, 0, 255]);
             }
             for &i in &drawn {
-                let Some(p) = self.panes[i].as_ref() else { continue };
+                let Some(p) = self.panes[i].as_ref() else {
+                    continue;
+                };
                 let sw = p.frames.width as usize;
                 let sh = p.frames.height as usize;
-                let src = unsafe { std::slice::from_raw_parts(p.buffers[p.staged_buf].2, sw * sh * 4) };
-                blit_bgra_cpu(src, sw, sh, panes[i].uv, panes[i].rotation, dst, size.0 as usize, size.1 as usize, panes[i].dest);
+                let src =
+                    unsafe { std::slice::from_raw_parts(p.buffers[p.staged_buf].2, sw * sh * 4) };
+                blit_bgra_cpu(
+                    src,
+                    sw,
+                    sh,
+                    panes[i].uv,
+                    panes[i].rotation,
+                    dst,
+                    size.0 as usize,
+                    size.1 as usize,
+                    panes[i].dest,
+                );
             }
             if let Some(ov) = valid_ov {
                 blend_overlay_rgba_over_bgra(ov, dst, size.0 as usize, size.1 as usize);
@@ -537,11 +759,44 @@ impl Blitter {
                 (fx.reset_cmd)(cmd, 0);
                 let begin: [usize; 4] = [42, 0, 0x1, 0];
                 (fx.begin)(cmd, &begin);
-                (fx.barrier)(cmd, 0x1000, 0x1000, 0, 0, 0, 0, 0, 1, &bar(target, layout, TRANSFER_DST, 0, 0x1000));
-                let region = BufferImageCopy { offset: 0, row_length: 0, image_height: 0, sub: [1, 0, 0, 1], offset3: [0; 3], extent: [size.0, size.1, 1] };
+                (fx.barrier)(
+                    cmd,
+                    0x1000,
+                    0x1000,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    1,
+                    &bar(target, layout, TRANSFER_DST, 0, 0x1000),
+                );
+                let region = BufferImageCopy {
+                    offset: 0,
+                    row_length: 0,
+                    image_height: 0,
+                    sub: [1, 0, 0, 1],
+                    offset3: [0; 3],
+                    extent: [size.0, size.1, 1],
+                };
                 (fx.copy_to_image)(cmd, stage_buf, target, TRANSFER_DST, 1, &region);
-                let to = if final_layout == PRESENT_SRC { 0 } else { 0x800 };
-                (fx.barrier)(cmd, 0x1000, 0x1000 | 0x2000, 0, 0, 0, 0, 0, 1, &bar(target, TRANSFER_DST, final_layout, 0x1000, to));
+                let to = if final_layout == PRESENT_SRC {
+                    0
+                } else {
+                    0x800
+                };
+                (fx.barrier)(
+                    cmd,
+                    0x1000,
+                    0x1000 | 0x2000,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    1,
+                    &bar(target, TRANSFER_DST, final_layout, 0x1000, to),
+                );
             }
             return drawn;
         }
@@ -568,18 +823,67 @@ impl Blitter {
             (fx.reset_cmd)(cmd, 0);
             let begin: [usize; 4] = [42, 0, 0x1, 0];
             (fx.begin)(cmd, &begin);
-            (fx.barrier)(cmd, 0x1000, 0x1000, 0, 0, 0, 0, 0, 1, &bar(target, layout, TRANSFER_DST, 0, 0x1000));
+            (fx.barrier)(
+                cmd,
+                0x1000,
+                0x1000,
+                0,
+                0,
+                0,
+                0,
+                0,
+                1,
+                &bar(target, layout, TRANSFER_DST, 0, 0x1000),
+            );
             (fx.clear)(cmd, target, TRANSFER_DST, &[0.0, 0.0, 0.0, 1.0], 1, &range);
         }
         for &i in &drawn {
-            let Some(p) = self.panes[i].as_mut() else { continue };
+            let Some(p) = self.panes[i].as_mut() else {
+                continue;
+            };
             let (w, h) = (p.frames.width, p.frames.height);
             unsafe {
                 if !p.copied {
-                    (fx.barrier)(cmd, 0x1000, 0x1000, 0, 0, 0, 0, 0, 1, &bar(p.image, p.layout, TRANSFER_DST, 0, 0x1000));
-                    let region = BufferImageCopy { offset: 0, row_length: 0, image_height: 0, sub: [1, 0, 0, 1], offset3: [0; 3], extent: [w, h, 1] };
-                    (fx.copy_to_image)(cmd, p.buffers[p.staged_buf].0, p.image, TRANSFER_DST, 1, &region);
-                    (fx.barrier)(cmd, 0x1000, 0x1000, 0, 0, 0, 0, 0, 1, &bar(p.image, TRANSFER_DST, TRANSFER_SRC, 0x1000, 0x800));
+                    (fx.barrier)(
+                        cmd,
+                        0x1000,
+                        0x1000,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        1,
+                        &bar(p.image, p.layout, TRANSFER_DST, 0, 0x1000),
+                    );
+                    let region = BufferImageCopy {
+                        offset: 0,
+                        row_length: 0,
+                        image_height: 0,
+                        sub: [1, 0, 0, 1],
+                        offset3: [0; 3],
+                        extent: [w, h, 1],
+                    };
+                    (fx.copy_to_image)(
+                        cmd,
+                        p.buffers[p.staged_buf].0,
+                        p.image,
+                        TRANSFER_DST,
+                        1,
+                        &region,
+                    );
+                    (fx.barrier)(
+                        cmd,
+                        0x1000,
+                        0x1000,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        1,
+                        &bar(p.image, TRANSFER_DST, TRANSFER_SRC, 0x1000, 0x800),
+                    );
                     p.layout = TRANSFER_SRC;
                     p.copied = true;
                 }
@@ -593,15 +897,45 @@ impl Blitter {
                 let uv = panes[i].uv;
                 let sx0 = (uv[0].clamp(0.0, 1.0) * w as f32).round() as i32;
                 let sy0 = (uv[1].clamp(0.0, 1.0) * h as f32).round() as i32;
-                let sx1 = ((uv[2].clamp(0.0, 1.0) * w as f32).round() as i32).max(sx0 + 1).min(w as i32);
-                let sy1 = ((uv[3].clamp(0.0, 1.0) * h as f32).round() as i32).max(sy0 + 1).min(h as i32);
-                let blit: [i32; 20] = [1, 0, 0, 1, sx0, sy0, 0, sx1, sy1, 1, 1, 0, 0, 1, x0, y0, 0, x1, y1, 1];
-                (fx.blit)(cmd, p.image, TRANSFER_SRC, target, TRANSFER_DST, 1, &blit, 1);
+                let sx1 = ((uv[2].clamp(0.0, 1.0) * w as f32).round() as i32)
+                    .max(sx0 + 1)
+                    .min(w as i32);
+                let sy1 = ((uv[3].clamp(0.0, 1.0) * h as f32).round() as i32)
+                    .max(sy0 + 1)
+                    .min(h as i32);
+                let blit: [i32; 20] = [
+                    1, 0, 0, 1, sx0, sy0, 0, sx1, sy1, 1, 1, 0, 0, 1, x0, y0, 0, x1, y1, 1,
+                ];
+                (fx.blit)(
+                    cmd,
+                    p.image,
+                    TRANSFER_SRC,
+                    target,
+                    TRANSFER_DST,
+                    1,
+                    &blit,
+                    1,
+                );
             }
         }
         unsafe {
-            let to = if final_layout == PRESENT_SRC { 0 } else { 0x800 };
-            (fx.barrier)(cmd, 0x1000, 0x1000 | 0x2000, 0, 0, 0, 0, 0, 1, &bar(target, TRANSFER_DST, final_layout, 0x1000, to));
+            let to = if final_layout == PRESENT_SRC {
+                0
+            } else {
+                0x800
+            };
+            (fx.barrier)(
+                cmd,
+                0x1000,
+                0x1000 | 0x2000,
+                0,
+                0,
+                0,
+                0,
+                0,
+                1,
+                &bar(target, TRANSFER_DST, final_layout, 0x1000, to),
+            );
         }
         drawn
     }
@@ -614,7 +948,10 @@ impl Blitter {
     }
 
     fn ensure_overlay_stage(&mut self, slot: usize, size: (u32, u32)) -> bool {
-        if self.overlay_stage[slot].as_ref().is_some_and(|s| s.size == size) {
+        if self.overlay_stage[slot]
+            .as_ref()
+            .is_some_and(|s| s.size == size)
+        {
             return true;
         }
         if self.overlay_stage[slot].is_some() {
@@ -624,8 +961,15 @@ impl Blitter {
             }
         }
         let bytes = size.0 as usize * size.1 as usize * 4;
-        let Some((buffer, memory, mapped)) = self.buffer(bytes, 0x1) else { return false };
-        self.overlay_stage[slot] = Some(OverlayStage { size, buffer, memory, mapped });
+        let Some((buffer, memory, mapped)) = self.buffer(bytes, 0x1) else {
+            return false;
+        };
+        self.overlay_stage[slot] = Some(OverlayStage {
+            size,
+            buffer,
+            memory,
+            mapped,
+        });
         true
     }
 
@@ -657,8 +1001,16 @@ impl Blitter {
                 s_type: 4,
                 next: 0,
                 wait_count: self.wait_sems_scratch.len() as u32,
-                waits: if self.wait_sems_scratch.is_empty() { std::ptr::null() } else { self.wait_sems_scratch.as_ptr() },
-                stages: if self.wait_stages_scratch.is_empty() { std::ptr::null() } else { self.wait_stages_scratch.as_ptr() },
+                waits: if self.wait_sems_scratch.is_empty() {
+                    std::ptr::null()
+                } else {
+                    self.wait_sems_scratch.as_ptr()
+                },
+                stages: if self.wait_stages_scratch.is_empty() {
+                    std::ptr::null()
+                } else {
+                    self.wait_stages_scratch.as_ptr()
+                },
                 cmd_count: 1,
                 cmds: &cmd,
                 signal_count: u32::from(signal != 0),
@@ -682,5 +1034,4 @@ impl Blitter {
         self.slot = (s + 1) % FRAMES;
         ok
     }
-
 }

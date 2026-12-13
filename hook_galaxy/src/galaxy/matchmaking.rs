@@ -7,34 +7,76 @@ pub(super) fn matchmaking() -> Vec<(&'static str, usize)> {
     vec![
         ("CreateLobby", create_lobby as *const () as usize),
         ("RequestLobbyList", request_lobby_list as *const () as usize),
-        ("AddRequestLobbyListResultCountFilter", add_count_filter as *const () as usize),
-        ("AddRequestLobbyListStringFilter", add_string_filter as *const () as usize),
-        ("AddRequestLobbyListNumericalFilter", add_numerical_filter as *const () as usize),
-        ("AddRequestLobbyListNearValueFilter", add_near_filter as *const () as usize),
+        (
+            "AddRequestLobbyListResultCountFilter",
+            add_count_filter as *const () as usize,
+        ),
+        (
+            "AddRequestLobbyListStringFilter",
+            add_string_filter as *const () as usize,
+        ),
+        (
+            "AddRequestLobbyListNumericalFilter",
+            add_numerical_filter as *const () as usize,
+        ),
+        (
+            "AddRequestLobbyListNearValueFilter",
+            add_near_filter as *const () as usize,
+        ),
         ("GetLobbyByIndex", get_lobby_by_index as *const () as usize),
         ("JoinLobby", join_lobby as *const () as usize),
         ("LeaveLobby", leave_lobby as *const () as usize),
-        ("SetMaxNumLobbyMembers", set_max_members as *const () as usize),
-        ("GetMaxNumLobbyMembers", get_max_members as *const () as usize),
+        (
+            "SetMaxNumLobbyMembers",
+            set_max_members as *const () as usize,
+        ),
+        (
+            "GetMaxNumLobbyMembers",
+            get_max_members as *const () as usize,
+        ),
         ("GetNumLobbyMembers", get_num_members as *const () as usize),
-        ("GetLobbyMemberByIndex", get_member_by_index as *const () as usize),
+        (
+            "GetLobbyMemberByIndex",
+            get_member_by_index as *const () as usize,
+        ),
         ("SetLobbyType", set_lobby_type as *const () as usize),
         ("GetLobbyType", get_lobby_type as *const () as usize),
         ("SetLobbyJoinable", set_lobby_joinable as *const () as usize),
         ("IsLobbyJoinable", is_lobby_joinable as *const () as usize),
         ("RequestLobbyData", request_lobby_data as *const () as usize),
         ("GetLobbyData", get_lobby_data as *const () as usize),
-        ("GetLobbyDataCopy", get_lobby_data_copy as *const () as usize),
+        (
+            "GetLobbyDataCopy",
+            get_lobby_data_copy as *const () as usize,
+        ),
         ("SetLobbyData", set_lobby_data as *const () as usize),
-        ("GetLobbyDataCount", get_lobby_data_count as *const () as usize),
-        ("GetLobbyDataByIndex", get_lobby_data_by_index as *const () as usize),
+        (
+            "GetLobbyDataCount",
+            get_lobby_data_count as *const () as usize,
+        ),
+        (
+            "GetLobbyDataByIndex",
+            get_lobby_data_by_index as *const () as usize,
+        ),
         ("DeleteLobbyData", delete_lobby_data as *const () as usize),
         ("GetLobbyMemberData", get_member_data as *const () as usize),
-        ("GetLobbyMemberDataCopy", get_member_data_copy as *const () as usize),
+        (
+            "GetLobbyMemberDataCopy",
+            get_member_data_copy as *const () as usize,
+        ),
         ("SetLobbyMemberData", set_member_data as *const () as usize),
-        ("GetLobbyMemberDataCount", get_member_data_count as *const () as usize),
-        ("GetLobbyMemberDataByIndex", get_member_data_by_index as *const () as usize),
-        ("DeleteLobbyMemberData", delete_member_data as *const () as usize),
+        (
+            "GetLobbyMemberDataCount",
+            get_member_data_count as *const () as usize,
+        ),
+        (
+            "GetLobbyMemberDataByIndex",
+            get_member_data_by_index as *const () as usize,
+        ),
+        (
+            "DeleteLobbyMemberData",
+            delete_member_data as *const () as usize,
+        ),
         ("GetLobbyOwner", get_lobby_owner as *const () as usize),
         ("SendLobbyMessage", send_lobby_message as *const () as usize),
         ("GetLobbyMessage", get_lobby_message as *const () as usize),
@@ -55,19 +97,32 @@ pub(super) fn new_lobby_id() -> u64 {
 }
 
 pub(super) fn view(lobby: u64) -> Option<Lobby> {
-    lan().and_then(|l| l.lobby(&core_id(lobby))).or_else(|| crate::sys::lock(&S).known.get(&lobby).cloned())
+    lan()
+        .and_then(|l| l.lobby(&core_id(lobby)))
+        .or_else(|| crate::sys::lock(&S).known.get(&lobby).cloned())
 }
 
 pub(super) fn is_hidden(key: &str) -> bool {
-    key.len() >= HIDDEN.len() && key.as_bytes()[..HIDDEN.len()].eq_ignore_ascii_case(HIDDEN.as_bytes())
+    key.len() >= HIDDEN.len()
+        && key.as_bytes()[..HIDDEN.len()].eq_ignore_ascii_case(HIDDEN.as_bytes())
 }
 
 pub(super) fn text(l: &Lobby, key: &str) -> Option<String> {
-    l.attrs.iter().find(|a| a.key == key).map(|a| a.value.text())
+    l.attrs
+        .iter()
+        .find(|a| a.key == key)
+        .map(|a| a.value.text())
 }
 
 pub(super) fn visible_text(l: &Lobby, key: &str) -> Option<String> {
-    (!is_hidden(key)).then(|| l.attrs.iter().find(|a| a.key.eq_ignore_ascii_case(key) && !is_hidden(&a.key)).map(|a| a.value.text())).flatten()
+    (!is_hidden(key))
+        .then(|| {
+            l.attrs
+                .iter()
+                .find(|a| a.key.eq_ignore_ascii_case(key) && !is_hidden(&a.key))
+                .map(|a| a.value.text())
+        })
+        .flatten()
 }
 
 pub(super) fn visible(attrs: &[Attr]) -> Vec<&Attr> {
@@ -83,7 +138,14 @@ pub(super) fn permission(kind: u32, joinable: bool) -> Permission {
 }
 
 pub(super) fn set_hidden(l: &mut Lobby, key: &str, value: String) {
-    peerparty_core::set_attr(&mut l.attrs, Attr { key: key.into(), value: Value::Str(value), public: true });
+    peerparty_core::set_attr(
+        &mut l.attrs,
+        Attr {
+            key: key.into(),
+            value: Value::Str(value),
+            public: true,
+        },
+    );
 }
 
 /// Applies an owner's edit to a lobby we host.
@@ -93,7 +155,9 @@ pub(super) fn edit(lobby: u64, f: impl FnOnce(&mut Lobby)) -> bool {
     if !lan.is_owner(&core) {
         return false;
     }
-    let Some(mut l) = lan.lobby(&core) else { return false };
+    let Some(mut l) = lan.lobby(&core) else {
+        return false;
+    };
     f(&mut l);
     let joinable = text(&l, KEY_JOINABLE).is_none_or(|v| v != "0");
     let kind = text(&l, KEY_TYPE).and_then(|v| v.parse().ok()).unwrap_or(2);
@@ -105,7 +169,11 @@ pub(super) fn edit(lobby: u64, f: impl FnOnce(&mut Lobby)) -> bool {
 /// global data listener that the lobby's data changed.
 pub(super) fn data_updated(lobby: u64, ok: bool, listener: usize) {
     listener_live(listener);
-    let to = if listener != 0 { vec![listener] } else { targets(LOBBY_DATA_UPDATE, 0) };
+    let to = if listener != 0 {
+        vec![listener]
+    } else {
+        targets(LOBBY_DATA_UPDATE, 0)
+    };
     let data = targets(LOBBY_DATA, 0);
     later(move || {
         for l in to {
@@ -229,10 +297,12 @@ pub(super) fn passes(l: &Lobby, f: &Filter) -> bool {
             Some(have) => compare(have.as_str().cmp(v.as_str()), *cmp),
             None => *cmp == 1,
         },
-        Filter::Num(k, v, cmp) => match visible_text(l, k).and_then(|t| t.trim().parse::<i64>().ok()) {
-            Some(have) => compare(have.cmp(v), *cmp),
-            None => *cmp == 1,
-        },
+        Filter::Num(k, v, cmp) => {
+            match visible_text(l, k).and_then(|t| t.trim().parse::<i64>().ok()) {
+                Some(have) => compare(have.cmp(v), *cmp),
+                None => *cmp == 1,
+            }
+        }
         Filter::Near(..) => true,
     }
 }
@@ -448,13 +518,25 @@ pub(super) fn member_attr(lobby: u64, member: u64, key: &str) -> Option<String> 
     }
     let l = view(lobby)?;
     let p = peer_of(member)?;
-    l.member(p)?.attrs.iter().find(|a| a.key.eq_ignore_ascii_case(key) && !is_hidden(&a.key)).map(|a| a.value.text())
+    l.member(p)?
+        .attrs
+        .iter()
+        .find(|a| a.key.eq_ignore_ascii_case(key) && !is_hidden(&a.key))
+        .map(|a| a.value.text())
 }
 
 pub(super) fn member_attrs(lobby: u64, member: u64) -> Vec<(String, String)> {
-    let (Some(l), Some(p)) = (view(lobby), peer_of(member)) else { return Vec::new() };
+    let (Some(l), Some(p)) = (view(lobby), peer_of(member)) else {
+        return Vec::new();
+    };
     l.member(p)
-        .map(|m| m.attrs.iter().filter(|a| !is_hidden(&a.key)).map(|a| (a.key.clone(), a.value.text())).collect())
+        .map(|m| {
+            m.attrs
+                .iter()
+                .filter(|a| !is_hidden(&a.key))
+                .map(|a| (a.key.clone(), a.value.text()))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -475,7 +557,11 @@ vmethod! {
 pub(super) fn member_data_updated(lobby: u64, ok: bool, listener: usize) {
     let me = my_id();
     listener_live(listener);
-    let to = if listener != 0 { vec![listener] } else { targets(LOBBY_MEMBER_DATA_UPDATE, 0) };
+    let to = if listener != 0 {
+        vec![listener]
+    } else {
+        targets(LOBBY_MEMBER_DATA_UPDATE, 0)
+    };
     later(move || {
         for l in to {
             if ok {
@@ -588,7 +674,15 @@ pub(super) fn received_message(lobby: u64, sender: u64, body: Vec<u8>) {
     let to = targets(LOBBY_MESSAGE, 0);
     later(move || {
         for l in to {
-            virt!(l, 1, fn(*const u64, *const u64, u32, u32), &lobby, &sender, msg, len);
+            virt!(
+                l,
+                1,
+                fn(*const u64, *const u64, u32, u32),
+                &lobby,
+                &sender,
+                msg,
+                len
+            );
         }
     });
 }
@@ -611,8 +705,6 @@ vmethod! {
         n as u32
     }
 }
-
-
 
 pub(super) fn matchmaking_old_shape(base: &str, args: usize) -> Option<usize> {
     let f: usize = match (base, args) {

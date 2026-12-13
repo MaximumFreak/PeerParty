@@ -16,8 +16,7 @@ use std::path::{Path, PathBuf};
 const HEADER_SIZE: u32 = 0x4C;
 #[cfg(any(windows, test))]
 const LINK_CLSID: [u8; 16] = [
-    0x01, 0x14, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46,
+    0x01, 0x14, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46,
 ];
 
 #[cfg(any(windows, test))]
@@ -130,7 +129,9 @@ fn parse_link_info(li: &[u8]) -> Option<String> {
         let suffix_off = rd32(li, 32)? as usize;
         if base_off != 0 {
             if let Some(base) = read_utf16_z(li, base_off).filter(|s| !s.is_empty()) {
-                let suffix = (suffix_off != 0).then(|| read_utf16_z(li, suffix_off)).flatten();
+                let suffix = (suffix_off != 0)
+                    .then(|| read_utf16_z(li, suffix_off))
+                    .flatten();
                 return Some(join_base_suffix(base, suffix));
             }
         }
@@ -141,7 +142,9 @@ fn parse_link_info(li: &[u8]) -> Option<String> {
         return None;
     }
     let base = read_ansi_z(li, base_off).filter(|s| !s.is_empty())?;
-    let suffix = (suffix_off != 0).then(|| read_ansi_z(li, suffix_off)).flatten();
+    let suffix = (suffix_off != 0)
+        .then(|| read_ansi_z(li, suffix_off))
+        .flatten();
     Some(join_base_suffix(base, suffix))
 }
 
@@ -149,12 +152,19 @@ fn parse_link_info(li: &[u8]) -> Option<String> {
 fn read_string_data(data: &[u8], pos: &mut usize, unicode: bool) -> Option<String> {
     let count = usize::from(rd16(data, *pos)?);
     let start = pos.checked_add(2)?;
-    let byte_len = if unicode { count.checked_mul(2)? } else { count };
+    let byte_len = if unicode {
+        count.checked_mul(2)?
+    } else {
+        count
+    };
     let end = start.checked_add(byte_len)?;
     let slice = data.get(start..end)?;
     *pos = end;
     if unicode {
-        let units: Vec<u16> = slice.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        let units: Vec<u16> = slice
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
         Some(String::from_utf16_lossy(&units))
     } else {
         match std::str::from_utf8(slice) {
@@ -226,7 +236,13 @@ fn parse_lnk(data: &[u8]) -> Option<ParsedLnk> {
 
     let unicode = flags & IS_UNICODE != 0;
     let mut relative_path = None;
-    for flag in [HAS_NAME, HAS_RELATIVE_PATH, HAS_WORKING_DIR, HAS_ARGUMENTS, HAS_ICON_LOCATION] {
+    for flag in [
+        HAS_NAME,
+        HAS_RELATIVE_PATH,
+        HAS_WORKING_DIR,
+        HAS_ARGUMENTS,
+        HAS_ICON_LOCATION,
+    ] {
         if flags & flag != 0 {
             let s = read_string_data(data, &mut pos, unicode)?;
             if flag == HAS_RELATIVE_PATH && !s.is_empty() {
@@ -242,7 +258,9 @@ fn parse_lnk(data: &[u8]) -> Option<ParsedLnk> {
             if block_size < 4 {
                 break;
             }
-            let Some(block_end) = pos.checked_add(block_size) else { break };
+            let Some(block_end) = pos.checked_add(block_size) else {
+                break;
+            };
             if block_end > data.len() {
                 break;
             }
@@ -263,7 +281,10 @@ fn parse_lnk(data: &[u8]) -> Option<ParsedLnk> {
         }
     }
 
-    Some(ParsedLnk { target, relative_path })
+    Some(ParsedLnk {
+        target,
+        relative_path,
+    })
 }
 
 /// Extracts the target path from a `.lnk` byte buffer (from `LinkInfo` or
@@ -281,7 +302,11 @@ pub fn target_from_file(lnk_path: &Path) -> Option<PathBuf> {
         return None;
     }
     let mut data = Vec::with_capacity(meta.len() as usize);
-    fs::File::open(lnk_path).ok()?.take(MAX_LNK_BYTES + 1).read_to_end(&mut data).ok()?;
+    fs::File::open(lnk_path)
+        .ok()?
+        .take(MAX_LNK_BYTES + 1)
+        .read_to_end(&mut data)
+        .ok()?;
     if data.len() as u64 > MAX_LNK_BYTES {
         return None;
     }
@@ -293,7 +318,9 @@ pub fn target_from_file(lnk_path: &Path) -> Option<PathBuf> {
             lnk_path.parent()?.join(rel)
         }
     };
-    path.extension().is_some_and(|x| x.eq_ignore_ascii_case("exe")).then_some(path)
+    path.extension()
+        .is_some_and(|x| x.eq_ignore_ascii_case("exe"))
+        .then_some(path)
 }
 
 /// Normalizes a path for case-insensitive matching against shortcut targets: strips the
@@ -310,10 +337,19 @@ pub fn norm_path(path: &Path) -> String {
     };
     let is_unc = raw.starts_with(r"\\");
     let mut parts: Vec<&str> = Vec::new();
-    let trimmed = if is_unc { raw.trim_start_matches('\\') } else { raw.as_str() };
+    let trimmed = if is_unc {
+        raw.trim_start_matches('\\')
+    } else {
+        raw.as_str()
+    };
     let mut drive: Option<&str> = None;
     for (i, seg) in trimmed.split('\\').enumerate() {
-        if i == 0 && !is_unc && seg.len() == 2 && seg.as_bytes()[0].is_ascii_alphabetic() && seg.as_bytes()[1] == b':' {
+        if i == 0
+            && !is_unc
+            && seg.len() == 2
+            && seg.as_bytes()[0].is_ascii_alphabetic()
+            && seg.as_bytes()[1] == b':'
+        {
             drive = Some(seg);
             continue;
         }
@@ -332,7 +368,11 @@ pub fn norm_path(path: &Path) -> String {
     let joined = if is_unc {
         format!(r"\\{}", parts.join("\\"))
     } else if let Some(d) = drive {
-        if parts.is_empty() { format!("{d}\\") } else { format!("{d}\\{}", parts.join("\\")) }
+        if parts.is_empty() {
+            format!("{d}\\")
+        } else {
+            format!("{d}\\{}", parts.join("\\"))
+        }
     } else {
         parts.join("\\")
     };
@@ -346,7 +386,11 @@ fn folder_prefixes(folders: &[PathBuf]) -> Vec<String> {
         if p.is_empty() || p.starts_with(r"\\") {
             return;
         }
-        let pref = if p.ends_with('\\') { p } else { format!("{p}\\") };
+        let pref = if p.ends_with('\\') {
+            p
+        } else {
+            format!("{p}\\")
+        };
         if !out.contains(&pref) {
             out.push(pref);
         }
@@ -389,13 +433,16 @@ fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
     use windows_sys::Win32::System::Com::CoTaskMemFree;
     use windows_sys::Win32::UI::Shell::SHGetKnownFolderPath;
     let mut p: windows_sys::core::PWSTR = std::ptr::null_mut();
-    let ok = unsafe { SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut p) } >= 0 && !p.is_null();
+    let ok =
+        unsafe { SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut p) } >= 0 && !p.is_null();
     let path = ok.then(|| {
         let mut n = 0;
         while unsafe { *p.add(n) } != 0 {
             n += 1;
         }
-        PathBuf::from(String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(p, n) }))
+        PathBuf::from(String::from_utf16_lossy(unsafe {
+            std::slice::from_raw_parts(p, n)
+        }))
     });
     if !p.is_null() {
         unsafe { CoTaskMemFree(p.cast()) };
@@ -405,9 +452,16 @@ fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
 
 #[cfg(windows)]
 fn shortcut_roots() -> Vec<PathBuf> {
-    use windows_sys::Win32::UI::Shell::{FOLDERID_CommonPrograms, FOLDERID_Desktop, FOLDERID_Programs, FOLDERID_PublicDesktop};
+    use windows_sys::Win32::UI::Shell::{
+        FOLDERID_CommonPrograms, FOLDERID_Desktop, FOLDERID_Programs, FOLDERID_PublicDesktop,
+    };
     let mut candidates = Vec::new();
-    for id in [&FOLDERID_Desktop, &FOLDERID_PublicDesktop, &FOLDERID_Programs, &FOLDERID_CommonPrograms] {
+    for id in [
+        &FOLDERID_Desktop,
+        &FOLDERID_PublicDesktop,
+        &FOLDERID_Programs,
+        &FOLDERID_CommonPrograms,
+    ] {
         if let Some(p) = known_folder(id) {
             candidates.push(p);
         }
@@ -419,10 +473,20 @@ fn shortcut_roots() -> Vec<PathBuf> {
         candidates.push(p.join("Desktop"));
     }
     if let Some(p) = std::env::var_os("APPDATA").map(PathBuf::from) {
-        candidates.push(p.join("Microsoft").join("Windows").join("Start Menu").join("Programs"));
+        candidates.push(
+            p.join("Microsoft")
+                .join("Windows")
+                .join("Start Menu")
+                .join("Programs"),
+        );
     }
     if let Some(p) = std::env::var_os("PROGRAMDATA").map(PathBuf::from) {
-        candidates.push(p.join("Microsoft").join("Windows").join("Start Menu").join("Programs"));
+        candidates.push(
+            p.join("Microsoft")
+                .join("Windows")
+                .join("Start Menu")
+                .join("Programs"),
+        );
     }
     let mut seen = HashSet::new();
     let mut out = Vec::new();
@@ -444,7 +508,9 @@ fn collect_windows_shortcuts(folders: &[PathBuf]) -> HashSet<String> {
     let mut seen_files = 0usize;
     let mut stack: Vec<(PathBuf, usize)> = shortcut_roots().into_iter().map(|d| (d, 0)).collect();
     while let Some((dir, depth)) = stack.pop() {
-        let Ok(entries) = fs::read_dir(&dir) else { continue };
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
         for e in entries.flatten() {
             let Ok(ft) = e.file_type() else { continue };
             if ft.is_symlink() {
@@ -455,7 +521,10 @@ fn collect_windows_shortcuts(folders: &[PathBuf]) -> HashSet<String> {
                 if depth < MAX_LNK_DEPTH {
                     stack.push((path, depth + 1));
                 }
-            } else if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")) {
+            } else if path
+                .extension()
+                .is_some_and(|x| x.eq_ignore_ascii_case("lnk"))
+            {
                 seen_files += 1;
                 if seen_files > MAX_LNK_FILES {
                     return targets;
@@ -515,8 +584,16 @@ mod tests {
     fn link_info_unicode(base: &str, suffix: &str) -> Vec<u8> {
         let header_size: u32 = 0x24;
         let vol_size: u32 = 16;
-        let base_u: Vec<u8> = base.encode_utf16().chain(Some(0)).flat_map(u16::to_le_bytes).collect();
-        let suffix_u: Vec<u8> = suffix.encode_utf16().chain(Some(0)).flat_map(u16::to_le_bytes).collect();
+        let base_u: Vec<u8> = base
+            .encode_utf16()
+            .chain(Some(0))
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let suffix_u: Vec<u8> = suffix
+            .encode_utf16()
+            .chain(Some(0))
+            .flat_map(u16::to_le_bytes)
+            .collect();
         let base_off = header_size + vol_size;
         let suffix_off = base_off + base_u.len() as u32;
         let total = suffix_off + suffix_u.len() as u32;
@@ -544,12 +621,18 @@ mod tests {
         buf.extend_from_slice(&4u16.to_le_bytes());
         buf.extend_from_slice(&[1, 2, 0, 0]);
         buf.extend_from_slice(&link_info_ansi(r"C:\Games\Amber Forge", "RUN_GAME.exe"));
-        assert_eq!(parse_target(&buf).as_deref(), Some(r"C:\Games\Amber Forge\RUN_GAME.exe"));
+        assert_eq!(
+            parse_target(&buf).as_deref(),
+            Some(r"C:\Games\Amber Forge\RUN_GAME.exe")
+        );
 
         // Unicode LinkInfo with non-ASCII folder name.
         let mut ubuf = header(HAS_LINK_INFO);
         ubuf.extend_from_slice(&link_info_unicode(r"C:\Games\Café Quest\Launch.exe", ""));
-        assert_eq!(parse_target(&ubuf).as_deref(), Some(r"C:\Games\Café Quest\Launch.exe"));
+        assert_eq!(
+            parse_target(&ubuf).as_deref(),
+            Some(r"C:\Games\Café Quest\Launch.exe")
+        );
     }
 
     #[test]
@@ -564,11 +647,18 @@ mod tests {
         let mut block = vec![0u8; ENV_VAR_BLOCK_SIZE];
         block[0..4].copy_from_slice(&(ENV_VAR_BLOCK_SIZE as u32).to_le_bytes());
         block[4..8].copy_from_slice(&ENV_VAR_BLOCK_SIG.to_le_bytes());
-        let target_u: Vec<u8> = r"C:\Games\Pebble Drift\Start.exe".encode_utf16().chain(Some(0)).flat_map(u16::to_le_bytes).collect();
+        let target_u: Vec<u8> = r"C:\Games\Pebble Drift\Start.exe"
+            .encode_utf16()
+            .chain(Some(0))
+            .flat_map(u16::to_le_bytes)
+            .collect();
         block[0x10C..0x10C + target_u.len()].copy_from_slice(&target_u);
         buf.extend_from_slice(&block);
         buf.extend_from_slice(&0u32.to_le_bytes()); // terminal block
-        assert_eq!(parse_target(&buf).as_deref(), Some(r"C:\Games\Pebble Drift\Start.exe"));
+        assert_eq!(
+            parse_target(&buf).as_deref(),
+            Some(r"C:\Games\Pebble Drift\Start.exe")
+        );
     }
 
     #[test]
@@ -619,18 +709,45 @@ mod tests {
 
     #[test]
     fn normalizes_paths_consistently() {
-        assert_eq!(norm_path(Path::new(r"\\?\C:\Games\Foo\..\Bar/Run.EXE")), r"c:\games\bar\run.exe");
-        assert_eq!(norm_path(Path::new(r"\\?\UNC\Server\Share\Game\Play.exe")), r"\\server\share\game\play.exe");
-        assert_eq!(norm_path(Path::new(r"\\?\unc\Server\Share\Game\Play.exe")), r"\\server\share\game\play.exe");
-        assert_eq!(join_base_suffix(r"C:\Games\".to_string(), Some(r"\Run.exe".to_string())), r"C:\Games\Run.exe");
+        assert_eq!(
+            norm_path(Path::new(r"\\?\C:\Games\Foo\..\Bar/Run.EXE")),
+            r"c:\games\bar\run.exe"
+        );
+        assert_eq!(
+            norm_path(Path::new(r"\\?\UNC\Server\Share\Game\Play.exe")),
+            r"\\server\share\game\play.exe"
+        );
+        assert_eq!(
+            norm_path(Path::new(r"\\?\unc\Server\Share\Game\Play.exe")),
+            r"\\server\share\game\play.exe"
+        );
+        assert_eq!(
+            join_base_suffix(r"C:\Games\".to_string(), Some(r"\Run.exe".to_string())),
+            r"C:\Games\Run.exe"
+        );
     }
 
     #[test]
     fn filters_targets_to_scanned_folders_and_skips_unc() {
-        let prefixes = folder_prefixes(&[PathBuf::from(r"C:\Games"), PathBuf::from(r"\\Offline\Share")]);
-        assert!(target_in_folders(&norm_path(Path::new(r"C:\Games\Amber\Run.exe")), &prefixes));
-        assert!(!target_in_folders(&norm_path(Path::new(r"C:\Games2\Amber\Run.exe")), &prefixes));
-        assert!(!target_in_folders(&norm_path(Path::new(r"\\Offline\Share\Game\Run.exe")), &prefixes));
-        assert!(!target_in_folders(&norm_path(Path::new(r"Z:\Disconnected\Game.exe")), &prefixes));
+        let prefixes = folder_prefixes(&[
+            PathBuf::from(r"C:\Games"),
+            PathBuf::from(r"\\Offline\Share"),
+        ]);
+        assert!(target_in_folders(
+            &norm_path(Path::new(r"C:\Games\Amber\Run.exe")),
+            &prefixes
+        ));
+        assert!(!target_in_folders(
+            &norm_path(Path::new(r"C:\Games2\Amber\Run.exe")),
+            &prefixes
+        ));
+        assert!(!target_in_folders(
+            &norm_path(Path::new(r"\\Offline\Share\Game\Run.exe")),
+            &prefixes
+        ));
+        assert!(!target_in_folders(
+            &norm_path(Path::new(r"Z:\Disconnected\Game.exe")),
+            &prefixes
+        ));
     }
 }

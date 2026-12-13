@@ -50,7 +50,10 @@ pub struct LastGoodRun {
 
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
-#[expect(clippy::struct_excessive_bools, reason = "orthogonal persisted per-game option toggles")]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "orthogonal persisted per-game option toggles"
+)]
 pub struct GameOptions {
     /// Copies on this PC: 1, or 2–4 for local multiplayer / split screen.
     pub players: u8,
@@ -147,8 +150,12 @@ impl GameOptions {
 
     /// Whether a saved Layout Studio custom layout exists for the current player count.
     pub fn has_custom_layout(&self) -> bool {
-        let want = usize::from(self.players.clamp(2, crate::launch_types::SplitScreen::MAX_INSTANCES as u8));
-        peerparty_protocol::session::LayoutPreset::parse_slots(&self.split_custom_layout).is_some_and(|s| s.len() == want)
+        let want = usize::from(
+            self.players
+                .clamp(2, crate::launch_types::SplitScreen::MAX_INSTANCES as u8),
+        );
+        peerparty_protocol::session::LayoutPreset::parse_slots(&self.split_custom_layout)
+            .is_some_and(|s| s.len() == want)
     }
 
     /// The layout preset name selected on the game page.
@@ -179,7 +186,10 @@ impl GameOptions {
     /// Whether any active split-screen player is explicitly assigned keyboard and mouse
     /// (shared or pinned).
     pub fn has_kbm_player(&self) -> bool {
-        let n = usize::from(self.players.clamp(2, crate::launch_types::SplitScreen::MAX_INSTANCES as u8));
+        let n = usize::from(
+            self.players
+                .clamp(2, crate::launch_types::SplitScreen::MAX_INSTANCES as u8),
+        );
         (0..n).any(|k| {
             let p = self.split_profile(k);
             p.is_kbm_only() || p.has_pinned_kbm()
@@ -189,12 +199,17 @@ impl GameOptions {
     /// Split-screen player `k`'s input token: "auto", "kbm", "pad", a device pin, or a
     /// compound `+`-joined profile token (`kb:...`, `mouse:...`, `xinput:0+xinput:1`, ...).
     pub fn split_input(&self, k: usize) -> String {
-        crate::launch_types::SlotInput::named(self.split_inputs.get(k).map_or("", String::as_str)).unwrap_or_default().to_arg()
+        crate::launch_types::SlotInput::named(self.split_inputs.get(k).map_or("", String::as_str))
+            .unwrap_or_default()
+            .to_arg()
     }
 
     /// Split-screen player `k`'s parsed composable `InstanceInputs` profile.
     pub fn split_profile(&self, k: usize) -> crate::launch_types::InstanceInputs {
-        crate::launch_types::InstanceInputs::parse(self.split_inputs.get(k).map_or("", String::as_str)).unwrap_or_default()
+        crate::launch_types::InstanceInputs::parse(
+            self.split_inputs.get(k).map_or("", String::as_str),
+        )
+        .unwrap_or_default()
     }
 
     /// Saves composable `profile` for player `k`, automatically clearing any duplicate
@@ -224,11 +239,15 @@ impl GameOptions {
             }
             let mut other = self.split_profile(j);
             let mut changed = false;
-            if let Some(id) = pinned_kb && other.keyboard == KbmDeviceBinding::Pinned(id) {
+            if let Some(id) = pinned_kb
+                && other.keyboard == KbmDeviceBinding::Pinned(id)
+            {
                 other.keyboard = KbmDeviceBinding::None;
                 changed = true;
             }
-            if let Some(id) = pinned_ms && other.mouse == KbmDeviceBinding::Pinned(id) {
+            if let Some(id) = pinned_ms
+                && other.mouse == KbmDeviceBinding::Pinned(id)
+            {
                 other.mouse = KbmDeviceBinding::None;
                 changed = true;
             }
@@ -237,7 +256,9 @@ impl GameOptions {
                     && other.keyboard == KbmDeviceBinding::Shared
                     && other.mouse == KbmDeviceBinding::Shared;
                 let before = other.pads.len();
-                other.pads.retain(|p| !matches!(p, PadPortBinding::Pinned(pin) if pinned_pads.contains(pin)));
+                other.pads.retain(
+                    |p| !matches!(p, PadPortBinding::Pinned(pin) if pinned_pads.contains(pin)),
+                );
                 if other.pads.len() != before {
                     if was_single_pad_only && other.pads.is_empty() {
                         other = crate::launch_types::InstanceInputs::auto();
@@ -262,7 +283,8 @@ impl GameOptions {
     pub fn remember_input_name(&mut self, token: &str, friendly_name: &str) {
         let name = friendly_name.trim();
         if !token.is_empty() && !name.is_empty() {
-            self.split_input_names.insert(token.to_string(), name.to_string());
+            self.split_input_names
+                .insert(token.to_string(), name.to_string());
         }
     }
 
@@ -286,7 +308,10 @@ impl GameOptions {
 
     /// `--inputs`' value for the players there are, or None when they're all "auto".
     pub fn split_inputs_arg(&self) -> Option<String> {
-        let n = usize::from(self.players.clamp(2, crate::launch_types::SplitScreen::MAX_INSTANCES as u8));
+        let n = usize::from(
+            self.players
+                .clamp(2, crate::launch_types::SplitScreen::MAX_INSTANCES as u8),
+        );
         let v: Vec<String> = (0..n).map(|k| self.split_input(k)).collect();
         v.iter().any(|i| i != "auto").then(|| v.join(","))
     }
@@ -307,7 +332,8 @@ impl GameOptions {
         } else if self.split_render_scale >= 100 {
             100
         } else {
-            self.split_render_scale.clamp(peerparty_protocol::session::MIN_RENDER_SCALE, 100)
+            self.split_render_scale
+                .clamp(peerparty_protocol::session::MIN_RENDER_SCALE, 100)
         }
     }
 
@@ -385,7 +411,14 @@ pub struct Hotkeys {
 
 impl Default for Hotkeys {
     fn default() -> Self {
-        Hotkeys { shift_tab: true, shift_f3: true, shift_f1: false, shift_f2: false, guide: true, chord: 0 }
+        Hotkeys {
+            shift_tab: true,
+            shift_f3: true,
+            shift_f1: false,
+            shift_f2: false,
+            guide: true,
+            chord: 0,
+        }
     }
 }
 
@@ -393,7 +426,10 @@ impl Default for Hotkeys {
 /// overlay. A game started from a shortcut or Steam reads them too.
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
-#[expect(clippy::struct_excessive_bools, reason = "orthogonal persisted user preference toggles")]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "orthogonal persisted user preference toggles"
+)]
 pub struct Prefs {
     /// The name other players see, in every service (Steam's persona name, EOS and GOG
     /// display names, PlayFab, Unity). Empty: the Windows user name.
@@ -536,7 +572,12 @@ impl Prefs {
             .get(sdk)
             .or_else(|| self.modes.get(sdk))
             .cloned()
-            .unwrap_or_else(|| sdk_modes().find(|m| m.0 == sdk).map_or("lan", |m| m.2).to_string())
+            .unwrap_or_else(|| {
+                sdk_modes()
+                    .find(|m| m.0 == sdk)
+                    .map_or("lan", |m| m.2)
+                    .to_string()
+            })
     }
 
     /// Configured name for local player `slot` (0 = player 1, 1 = player 2, ... up to 15).
@@ -547,7 +588,10 @@ impl Prefs {
             1 => self.other_name.as_str(),
             2 => self.third_name.as_str(),
             3 => self.fourth_name.as_str(),
-            s => self.extra_names.get((s - 4) as usize).map_or("", String::as_str),
+            s => self
+                .extra_names
+                .get((s - 4) as usize)
+                .map_or("", String::as_str),
         }
     }
 
@@ -690,7 +734,10 @@ impl Settings {
             Ok(s) => s,
             // No file is a first run. Anything else is a file we mustn't replace.
             Err(Unread::Missing) => Settings::default(),
-            Err(Unread::Held) => Settings { unread: true, ..Settings::default() },
+            Err(Unread::Held) => Settings {
+                unread: true,
+                ..Settings::default()
+            },
             Err(Unread::Broken(text)) => {
                 if !text.trim().is_empty() {
                     let _ = fs::write(path.with_extension("json.bad"), &text);
@@ -702,8 +749,16 @@ impl Settings {
 
     /// The settings at `path` as they are, brought up to `UI_VERSION`.
     fn read(path: &Path) -> Result<Settings, Unread> {
-        let text = fs::read_to_string(path).map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { Unread::Missing } else { Unread::Held })?;
-        let Some(mut s) = Self::parse(&text) else { return Err(Unread::Broken(text)) };
+        let text = fs::read_to_string(path).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                Unread::Missing
+            } else {
+                Unread::Held
+            }
+        })?;
+        let Some(mut s) = Self::parse(&text) else {
+            return Err(Unread::Broken(text));
+        };
         if s.ui_version == 0 {
             // Someone who used PeerParty before the first-run setup existed: they've set
             // it up already.
@@ -717,7 +772,11 @@ impl Settings {
         // second copy still waited the whole time: past the last choice it is the 12 s
         // shown, between two choices the longer one.
         if !SECOND_DELAYS.contains(&s.second_delay) {
-            s.second_delay = SECOND_DELAYS.iter().copied().find(|d| *d >= s.second_delay).unwrap_or(Settings::default().second_delay);
+            s.second_delay = SECOND_DELAYS
+                .iter()
+                .copied()
+                .find(|d| *d >= s.second_delay)
+                .unwrap_or(Settings::default().second_delay);
         }
         s.ui_version = UI_VERSION;
         Ok(s)
@@ -817,7 +876,11 @@ impl Settings {
         if let Some(o) = self.games.get(key) {
             return o.clone();
         }
-        self.games.values().find(|o| o.exe.as_deref().is_some_and(|e| key_of(e) == key)).cloned().unwrap_or_default()
+        self.games
+            .values()
+            .find(|o| o.exe.as_deref().is_some_and(|e| key_of(e) == key))
+            .cloned()
+            .unwrap_or_default()
     }
 }
 
@@ -842,7 +905,12 @@ fn locked<T>(path: &Path, f: impl FnOnce() -> T) -> std::io::Result<T> {
     if let Some(dir) = lock.parent() {
         let _ = fs::create_dir_all(dir);
     }
-    let file = File::options().read(true).write(true).create(true).truncate(false).open(&lock)?;
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock)?;
     file.lock()?;
     let out = f();
     let _ = file.unlock();
@@ -851,7 +919,11 @@ fn locked<T>(path: &Path, f: impl FnOnce() -> T) -> std::io::Result<T> {
 
 /// `merge3` on values of a type, as that type again (None if the merge doesn't read
 /// back as one).
-fn merge3_into<T: Serialize + serde::de::DeserializeOwned>(base: &T, ours: &T, theirs: &T) -> Option<T> {
+fn merge3_into<T: Serialize + serde::de::DeserializeOwned>(
+    base: &T,
+    ours: &T,
+    theirs: &T,
+) -> Option<T> {
     let v = |x: &T| serde_json::to_value(x).ok();
     serde_json::from_value(merge3(&v(base)?, &v(ours)?, &v(theirs)?)).ok()
 }
@@ -861,7 +933,11 @@ fn merge3_into<T: Serialize + serde::de::DeserializeOwned>(base: &T, ours: &T, t
 /// key by key; anything else (a list, a number) is taken whole.
 fn merge3(base: &Value, ours: &Value, theirs: &Value) -> Value {
     let (Value::Object(b), Value::Object(o), Value::Object(t)) = (base, ours, theirs) else {
-        return if ours == base { theirs.clone() } else { ours.clone() };
+        return if ours == base {
+            theirs.clone()
+        } else {
+            ours.clone()
+        };
     };
     let mut out = t.clone();
     for k in b.keys().chain(o.keys()).collect::<BTreeSet<_>>() {
@@ -894,7 +970,9 @@ pub fn recent() -> Vec<Recent> {
     let mut out: Vec<Recent> = Vec::new();
     for line in text.lines().rev() {
         let mut parts = line.split('\t');
-        let (Some(when), Some(exe)) = (parts.next(), parts.next()) else { continue };
+        let (Some(when), Some(exe)) = (parts.next(), parts.next()) else {
+            continue;
+        };
         let Ok(when) = when.parse() else { continue };
         let exe = PathBuf::from(exe);
         if out.iter().any(|r| key_of(&r.exe) == key_of(&exe)) {
@@ -955,10 +1033,21 @@ mod tests {
         let mut ours = base.clone();
         ours.second_delay = 30;
         let mut disk = base.clone();
-        disk.games.insert("game.exe".into(), GameOptions { split_screen: true, split_fps: crate::launch_types::FpsCap::Divisor(2), ..GameOptions::default() });
+        disk.games.insert(
+            "game.exe".into(),
+            GameOptions {
+                split_screen: true,
+                split_fps: crate::launch_types::FpsCap::Divisor(2),
+                ..GameOptions::default()
+            },
+        );
         let merged = ours.merged_with(&base, &disk);
         assert_eq!(merged.second_delay, 30, "our edit");
-        assert_eq!(merged.games.get("game.exe").map(|g| g.split_fps), Some(crate::launch_types::FpsCap::Divisor(2)), "the session's save");
+        assert_eq!(
+            merged.games.get("game.exe").map(|g| g.split_fps),
+            Some(crate::launch_types::FpsCap::Divisor(2)),
+            "the session's save"
+        );
     }
 
     /// Settings that don't read are set aside, not lost to the next save.
@@ -977,7 +1066,12 @@ mod tests {
         fs::write(&path, r#"{"ui_version": 2, "prefs": {"name": "Robin"}}"#).unwrap();
         assert_eq!(Settings::load_from(&path).prefs.name, "Robin");
         assert!(!dir.join("ui.json.bad").exists());
-        assert!(Settings::load_from(&dir.join("none.json")).prefs.name.is_empty());
+        assert!(
+            Settings::load_from(&dir.join("none.json"))
+                .prefs
+                .name
+                .is_empty()
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -999,7 +1093,11 @@ mod tests {
         s.prefs.name = "Robin".into();
         s.save_over_at(&fresh, &base);
         assert_eq!(Settings::load_from(&fresh).prefs.name, "Robin");
-        let tmp = fs::read_dir(&dir).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".tmp")).count();
+        let tmp = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .count();
         assert_eq!(tmp, 0, "no temporary file left behind");
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1011,11 +1109,19 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("peerparty-voice-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("ui.json");
-        fs::write(&path, r#"{"ui_version": 2, "prefs": {"public_voice": true, "voice": true}}"#).unwrap();
+        fs::write(
+            &path,
+            r#"{"ui_version": 2, "prefs": {"public_voice": true, "voice": true}}"#,
+        )
+        .unwrap();
         let s = Settings::load_from(&path);
         assert!(!s.prefs.public_voice && s.prefs.voice && s.ui_version == UI_VERSION);
         // Turned on since, it stays on.
-        fs::write(&path, format!(r#"{{"ui_version": {UI_VERSION}, "prefs": {{"public_voice": true}}}}"#)).unwrap();
+        fs::write(
+            &path,
+            format!(r#"{{"ui_version": {UI_VERSION}, "prefs": {{"public_voice": true}}}}"#),
+        )
+        .unwrap();
         assert!(Settings::load_from(&path).prefs.public_voice);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1034,7 +1140,10 @@ mod tests {
         assert_eq!((o.players, o.args.as_str()), (2, "-windowed"));
         s.save_over_at(&path, &s);
         let text = fs::read_to_string(&path).unwrap();
-        assert!(!text.contains("copy_saves") && text.contains("-windowed"), "{text}");
+        assert!(
+            !text.contains("copy_saves") && text.contains("-windowed"),
+            "{text}"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1046,7 +1155,11 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("ui.json");
         for (stored, read) in [(100, 12), (7, 8), (0, 3), (45, 45)] {
-            fs::write(&path, format!(r#"{{"ui_version": {UI_VERSION}, "second_delay": {stored}}}"#)).unwrap();
+            fs::write(
+                &path,
+                format!(r#"{{"ui_version": {UI_VERSION}, "second_delay": {stored}}}"#),
+            )
+            .unwrap();
             assert_eq!(Settings::load_from(&path).second_delay, read, "{stored}");
         }
         let _ = fs::remove_dir_all(&dir);
@@ -1055,8 +1168,17 @@ mod tests {
     /// A game's own answers go over the settings for every game; the rest follow them.
     #[test]
     fn a_games_own_answers_go_on_top() {
-        let p = Prefs { auto_accept: false, voice: true, overlay_scale: 1.25, ..Prefs::default() };
-        let game = GameOptions { auto_accept: Some(true), voice: Some(false), ..GameOptions::default() };
+        let p = Prefs {
+            auto_accept: false,
+            voice: true,
+            overlay_scale: 1.25,
+            ..Prefs::default()
+        };
+        let game = GameOptions {
+            auto_accept: Some(true),
+            voice: Some(false),
+            ..GameOptions::default()
+        };
         let e = p.effective_for(&game);
         assert!(e.auto_accept && !e.voice && e.overlay && e.steam_saves);
         assert_eq!(e.overlay_scale, 1.25);
@@ -1071,22 +1193,40 @@ mod tests {
         let mut s = Settings::default();
         s.prefs.auto_accept = false;
         s.prefs.voice = true;
-        s.games.insert("game".into(), GameOptions { auto_accept: Some(true), ..Default::default() });
+        s.games.insert(
+            "game".into(),
+            GameOptions {
+                auto_accept: Some(true),
+                ..Default::default()
+            },
+        );
         // The overlay's prefs: this game's (its own answer on top) with `--set voice=off`.
-        let base = Prefs { voice: false, ..s.prefs.effective_for(&s.options("game")) };
+        let base = Prefs {
+            voice: false,
+            ..s.prefs.effective_for(&s.options("game"))
+        };
         // Meanwhile the window changed the name.
         s.prefs.name = "Robin".into();
         let mut edited = base.clone();
         edited.auto_accept = false;
         edited.overlay_scale = 1.5;
         s.apply_overlay_edit("game", &base, &edited);
-        assert!(!s.prefs.auto_accept, "the game has its own answer: the global one stays");
-        assert!(s.prefs.voice, "the overlay didn't change voice: --set's answer stays this run's");
+        assert!(
+            !s.prefs.auto_accept,
+            "the game has its own answer: the global one stays"
+        );
+        assert!(
+            s.prefs.voice,
+            "the overlay didn't change voice: --set's answer stays this run's"
+        );
         assert_eq!(s.prefs.overlay_scale, 1.5);
         assert_eq!(s.prefs.name, "Robin", "the window's change stays");
         // Another game's overlay changes the global answer.
         let base = s.prefs.clone();
-        let edited = Prefs { auto_accept: true, ..base.clone() };
+        let edited = Prefs {
+            auto_accept: true,
+            ..base.clone()
+        };
         s.apply_overlay_edit("other", &base, &edited);
         assert!(s.prefs.auto_accept);
     }
@@ -1096,8 +1236,12 @@ mod tests {
         let v = |t: &str| serde_json::from_str::<Value>(t).unwrap();
         let base = v(r#"{"a": 1, "b": {"x": 1, "y": 1}, "list": [1], "gone": 1}"#);
         let ours = v(r#"{"a": 2, "b": {"x": 2, "y": 1}, "list": [1], "new": 1}"#);
-        let theirs = v(r#"{"a": 1, "b": {"x": 1, "y": 3}, "list": [1, 2], "gone": 1, "theirs": 1}"#);
-        assert_eq!(merge3(&base, &ours, &theirs), v(r#"{"a": 2, "b": {"x": 2, "y": 3}, "list": [1, 2], "new": 1, "theirs": 1}"#));
+        let theirs =
+            v(r#"{"a": 1, "b": {"x": 1, "y": 3}, "list": [1, 2], "gone": 1, "theirs": 1}"#);
+        assert_eq!(
+            merge3(&base, &ours, &theirs),
+            v(r#"{"a": 2, "b": {"x": 2, "y": 3}, "list": [1, 2], "new": 1, "theirs": 1}"#)
+        );
         // The same field changed on both sides: ours, the later save, wins.
         assert_eq!(merge3(&v("1"), &v("2"), &v("3")), v("2"));
     }
@@ -1107,11 +1251,15 @@ mod tests {
     /// reads whole.
     #[test]
     fn saves_at_once_keep_every_change() {
-        let dir = std::env::temp_dir().join(format!("peerparty-locked-save-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("peerparty-locked-save-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("ui.json");
-        let first = Settings { onboarded: true, ..Settings::default() };
+        let first = Settings {
+            onboarded: true,
+            ..Settings::default()
+        };
         first.save_over_at(&path, &first);
         let start = std::sync::Barrier::new(8);
         std::thread::scope(|sc| {
@@ -1123,7 +1271,13 @@ mod tests {
                     start.wait();
                     for i in 0..10 {
                         let mut ours = base.clone();
-                        ours.games.insert(format!("game-{t}-{i}"), GameOptions { players: 2, ..GameOptions::default() });
+                        ours.games.insert(
+                            format!("game-{t}-{i}"),
+                            GameOptions {
+                                players: 2,
+                                ..GameOptions::default()
+                            },
+                        );
                         base = ours.save_over_at(path, &base);
                     }
                 });
@@ -1144,28 +1298,49 @@ mod tests {
         assert!(s.onboarded);
         for t in 0..4 {
             for i in 0..10 {
-                assert_eq!(s.options(&format!("game-{t}-{i}")).players, 2, "game-{t}-{i} lost");
+                assert_eq!(
+                    s.options(&format!("game-{t}-{i}")).players,
+                    2,
+                    "game-{t}-{i} lost"
+                );
             }
-            assert_eq!(s.prefs.modes.get(&format!("sdk-{t}")).map(String::as_str), Some("mode-9"), "overlay {t} lost");
+            assert_eq!(
+                s.prefs.modes.get(&format!("sdk-{t}")).map(String::as_str),
+                Some("mode-9"),
+                "overlay {t} lost"
+            );
         }
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn splits_like_a_command_line() {
-        assert_eq!(split_args(r#"-windowed  "-name=A B" -x"#), ["-windowed", "-name=A B", "-x"]);
+        assert_eq!(
+            split_args(r#"-windowed  "-name=A B" -x"#),
+            ["-windowed", "-name=A B", "-x"]
+        );
         assert!(split_args("   ").is_empty());
         assert_eq!(split_args(r#""""#), [""]);
     }
 
     #[test]
     fn split_device_pinning_moves_duplicates_and_remembers_names() {
-        let mut o = GameOptions { players: 3, split_screen: true, ..GameOptions::default() };
+        let mut o = GameOptions {
+            players: 3,
+            split_screen: true,
+            ..GameOptions::default()
+        };
         o.set_split_device(0, "kbm", None);
         o.set_split_device(1, "xinput:0", Some("Xbox Wireless Controller"));
         o.set_split_device(2, "hid:0000000000000042", Some("Racing Wheel"));
-        assert_eq!(o.split_inputs_arg().as_deref(), Some("kbm,xinput:0,hid:0000000000000042"));
-        assert_eq!(o.split_input_names.get("xinput:0").map(String::as_str), Some("Xbox Wireless Controller"));
+        assert_eq!(
+            o.split_inputs_arg().as_deref(),
+            Some("kbm,xinput:0,hid:0000000000000042")
+        );
+        assert_eq!(
+            o.split_input_names.get("xinput:0").map(String::as_str),
+            Some("Xbox Wireless Controller")
+        );
         // Reassigning xinput:0 to player 3 clears it from player 2 cleanly.
         o.set_split_device(2, "xinput:0", Some("Xbox Wireless Controller"));
         assert_eq!(o.split_input(1), "auto");

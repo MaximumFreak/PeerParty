@@ -9,9 +9,9 @@
 //!
 //! Nothing a request does is changed.
 
+use peerparty_core::sync::traced::Mutex;
 use std::collections::HashMap;
 use std::sync::{LazyLock, OnceLock};
-use peerparty_core::sync::traced::Mutex;
 
 use retour::GenericDetour;
 
@@ -19,8 +19,17 @@ use crate::log;
 use crate::sys::pe::Export;
 
 type Connect = unsafe extern "system" fn(usize, *const u16, u16, u32) -> usize;
-type OpenRequest = unsafe extern "system" fn(usize, *const u16, *const u16, *const u16, *const u16, usize, u32) -> usize;
-type SendRequest = unsafe extern "system" fn(usize, *const u16, u32, *const u8, u32, u32, usize) -> i32;
+type OpenRequest = unsafe extern "system" fn(
+    usize,
+    *const u16,
+    *const u16,
+    *const u16,
+    *const u16,
+    usize,
+    u32,
+) -> usize;
+type SendRequest =
+    unsafe extern "system" fn(usize, *const u16, u32, *const u8, u32, u32, usize) -> i32;
 type WriteData = unsafe extern "system" fn(usize, *const u8, u32, *mut u32) -> i32;
 
 static CONNECT: OnceLock<GenericDetour<Connect>> = OnceLock::new();
@@ -41,10 +50,15 @@ struct Handles {
     requests: HashMap<usize, String>,
 }
 
-static H: LazyLock<Mutex<Handles>> = LazyLock::new(|| Mutex::new("xboxlive.winhttp.h", Default::default()));
+static H: LazyLock<Mutex<Handles>> =
+    LazyLock::new(|| Mutex::new("xboxlive.winhttp.h", Default::default()));
 
 fn wstr(p: *const u16) -> String {
-    if p.is_null() { String::new() } else { crate::sys::read::wstr(p as usize).unwrap_or_default() }
+    if p.is_null() {
+        String::new()
+    } else {
+        crate::sys::read::wstr(p as usize).unwrap_or_default()
+    }
 }
 
 /// winhttp.dll loaded (watch.rs). The number of functions hooked.
@@ -52,17 +66,37 @@ pub fn attach(exports: &[Export]) -> usize {
     let find = |name: &str| exports.iter().find(|e| e.name == name).map(|e| e.addr);
     let mut n = 0;
     if let Some(a) = find("WinHttpConnect") {
-        n += usize::from(arm(&CONNECT, unsafe { std::mem::transmute::<*const (), Connect>(a) }, connect as Connect, "WinHttpConnect"));
+        n += usize::from(arm(
+            &CONNECT,
+            unsafe { std::mem::transmute::<*const (), Connect>(a) },
+            connect as Connect,
+            "WinHttpConnect",
+        ));
     }
     if let Some(a) = find("WinHttpOpenRequest") {
-        n += usize::from(arm(&OPEN, unsafe { std::mem::transmute::<*const (), OpenRequest>(a) }, open as OpenRequest, "WinHttpOpenRequest"));
+        n += usize::from(arm(
+            &OPEN,
+            unsafe { std::mem::transmute::<*const (), OpenRequest>(a) },
+            open as OpenRequest,
+            "WinHttpOpenRequest",
+        ));
     }
     if crate::curl::trace() {
         if let Some(a) = find("WinHttpSendRequest") {
-            n += usize::from(arm(&SEND, unsafe { std::mem::transmute::<*const (), SendRequest>(a) }, send as SendRequest, "WinHttpSendRequest"));
+            n += usize::from(arm(
+                &SEND,
+                unsafe { std::mem::transmute::<*const (), SendRequest>(a) },
+                send as SendRequest,
+                "WinHttpSendRequest",
+            ));
         }
         if let Some(a) = find("WinHttpWriteData") {
-            n += usize::from(arm(&WRITE, unsafe { std::mem::transmute::<*const (), WriteData>(a) }, write as WriteData, "WinHttpWriteData"));
+            n += usize::from(arm(
+                &WRITE,
+                unsafe { std::mem::transmute::<*const (), WriteData>(a) },
+                write as WriteData,
+                "WinHttpWriteData",
+            ));
         }
     }
     n
@@ -144,12 +178,15 @@ crate::sys::ffi::ffi_fn! {
 }
 
 fn trace_body(request: usize, data: *const u8, len: u32, what: &str) {
-    let Some(call) = crate::sys::lock(&H).requests.get(&request).cloned() else { return };
+    let Some(call) = crate::sys::lock(&H).requests.get(&request).cloned() else {
+        return;
+    };
     let len = (len as usize).min(BODY_MAX);
     let body = if data.is_null() || len == 0 {
         String::new()
     } else {
-        String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(data, len) }).replace(['\r', '\n'], " ")
+        String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(data, len) })
+            .replace(['\r', '\n'], " ")
     };
     log!("xbl-trace {call} {what} {body}");
 }

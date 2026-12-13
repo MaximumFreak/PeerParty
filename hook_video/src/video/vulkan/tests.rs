@@ -1,5 +1,5 @@
-use super::*;
 use super::test_vk::{DeviceInfo, QueueInfo, TestInstance};
+use super::*;
 
 fn swapchain_info(surface: u64, old: u64) -> SwapchainInfo {
     SwapchainInfo {
@@ -32,13 +32,25 @@ fn swapchain_info(surface: u64, old: u64) -> SwapchainInfo {
 fn a_swap_chain_replacing_another_is_tried_once() {
     let calls = std::cell::RefCell::new(Vec::new());
     let failing = |_: usize, i: *const SwapchainInfo, _: usize, _: *mut u64| {
-        calls.borrow_mut().push((unsafe { (*i).usage }, unsafe { (*i).old }));
+        calls
+            .borrow_mut()
+            .push((unsafe { (*i).usage }, unsafe { (*i).old }));
         -1000001004 // VK_ERROR_OUT_OF_DATE_KHR
     };
     let mut out = 0u64;
-    let info = SwapchainInfo { usage: 0x1, ..swapchain_info(0x51, 0x77) };
-    assert_eq!(creating_swapchain(&failing, 0xd1, &info, 0, &mut out), -1000001004);
-    assert_eq!(*calls.borrow(), vec![(0x11, 0x77)], "one try, with COLOR_ATTACHMENT");
+    let info = SwapchainInfo {
+        usage: 0x1,
+        ..swapchain_info(0x51, 0x77)
+    };
+    assert_eq!(
+        creating_swapchain(&failing, 0xd1, &info, 0, &mut out),
+        -1000001004
+    );
+    assert_eq!(
+        *calls.borrow(),
+        vec![(0x11, 0x77)],
+        "one try, with COLOR_ATTACHMENT"
+    );
 
     // A surface that takes only what the game asked for (how many tries before it
     // depends on whether capture is wanted, which another test may have turned on).
@@ -52,14 +64,27 @@ fn a_swap_chain_replacing_another_is_tried_once() {
         unsafe { *o = 0x5a5a };
         0
     };
-    let info = SwapchainInfo { usage: 0x2, ..swapchain_info(0x52, 0) };
+    let info = SwapchainInfo {
+        usage: 0x2,
+        ..swapchain_info(0x52, 0)
+    };
     assert_eq!(creating_swapchain(&exact, 0xd2, &info, 0, &mut out), 0);
     let usages: Vec<u32> = calls.borrow().iter().map(|c| c.0).collect();
-    assert!(usages.len() >= 2 && usages[0] & 0x12 == 0x12, "with COLOR_ATTACHMENT first: {usages:x?}");
-    assert_eq!(*usages.last().unwrap(), 0x2, "as the game asked, the last try");
+    assert!(
+        usages.len() >= 2 && usages[0] & 0x12 == 0x12,
+        "with COLOR_ATTACHMENT first: {usages:x?}"
+    );
+    assert_eq!(
+        *usages.last().unwrap(),
+        0x2,
+        "as the game asked, the last try"
+    );
     let world = crate::sys::lock(&WORLD);
     let s = &world.swaps[&0x5a5a];
-    assert!(!s.drawable && !s.capturable && s.dev == 0xd2, "known, and not drawn into");
+    assert!(
+        !s.drawable && !s.capturable && s.dev == 0xd2,
+        "known, and not drawn into"
+    );
     drop(world);
     forget_swapchain(0xd2, 0x5a5a);
 }
@@ -71,7 +96,13 @@ fn a_swap_chain_replacing_another_is_tried_once() {
 fn a_vulkan_swap_chain_latches_its_window() {
     let hwnd = 0x7e57_0001usize;
     let mut surface = 0xabc0_0001u64;
-    let si = SurfaceInfo { s_type: 1000009000, next: 0, flags: 0, instance: 0, hwnd };
+    let si = SurfaceInfo {
+        s_type: 1000009000,
+        next: 0,
+        flags: 0,
+        instance: 0,
+        hwnd,
+    };
     note_surface(0, &si, &mut surface);
     assert!(!presents_to(hwnd));
     assert_eq!(surface_window(surface), hwnd);
@@ -79,7 +110,10 @@ fn a_vulkan_swap_chain_latches_its_window() {
     // What `note_swapchain` does, without reporting a made-up window as the game's.
     note_window(swap, surface_window(surface));
     assert!(presents_to(hwnd) && presents_anywhere());
-    assert!(super::super::lower_layer_presents(|| hwnd), "latched, without a present yet");
+    assert!(
+        super::super::lower_layer_presents(|| hwnd),
+        "latched, without a present yet"
+    );
     assert!(!presents_to(hwnd + 1), "another window isn't");
     forget_swapchain(0xd3, swap);
     assert!(!presents_to(hwnd), "let go with the swap chain");
@@ -89,12 +123,19 @@ fn a_vulkan_swap_chain_latches_its_window() {
 /// an image of `format` (`bpp` bytes a pixel) cleared to `clear`, with the pipeline for
 /// `enc`, on a device of the PC's own; the image's bytes after. None (skipped) without
 /// a Vulkan driver, or one that can't blend into `format`.
-fn draw_once(format: u32, bpp: u32, enc: Encoding, clear_to: [f32; 4], frame: impl Fn(usize, usize) -> u32) -> Option<Vec<u8>> {
+fn draw_once(
+    format: u32,
+    bpp: u32,
+    enc: Encoding,
+    clear_to: [f32; 4],
+    frame: impl Fn(usize, usize) -> u32,
+) -> Option<Vec<u8>> {
     let vk = TestInstance::open(1 << 22)?;
     let (phys, family) = (vk.phys, vk.family);
     // optimalTilingFeatures: COLOR_ATTACHMENT_BLEND and TRANSFER_SRC.
     type FormatProps = unsafe extern "system" fn(usize, u32, *mut [u32; 3]);
-    let format_props: FormatProps = unsafe { std::mem::transmute(vk.ip(c"vkGetPhysicalDeviceFormatProperties")) };
+    let format_props: FormatProps =
+        unsafe { std::mem::transmute(vk.ip(c"vkGetPhysicalDeviceFormatProperties")) };
     let mut fp = [0u32; 3];
     unsafe { format_props(phys, format, &mut fp) };
     if fp[1] & 0x100 == 0 {
@@ -102,10 +143,28 @@ fn draw_once(format: u32, bpp: u32, enc: Encoding, clear_to: [f32; 4], frame: im
         return None;
     }
     let priority = 1.0f32;
-    let qi = QueueInfo { s_type: 2, next: 0, flags: 0, family, count: 1, priorities: &priority };
+    let qi = QueueInfo {
+        s_type: 2,
+        next: 0,
+        flags: 0,
+        family,
+        count: 1,
+        priorities: &priority,
+    };
     // The swap chain extension: PeerParty's drawing looks its functions up with the rest.
     let exts = [c"VK_KHR_swapchain".as_ptr()];
-    let di = DeviceInfo { s_type: 3, next: 0, flags: 0, queue_count: 1, queues: &qi, layer_count: 0, layers: 0, ext_count: 1, exts: exts.as_ptr() as usize, features: 0 };
+    let di = DeviceInfo {
+        s_type: 3,
+        next: 0,
+        flags: 0,
+        queue_count: 1,
+        queues: &qi,
+        layer_count: 0,
+        layers: 0,
+        ext_count: 1,
+        exts: exts.as_ptr() as usize,
+        features: 0,
+    };
     let (dev, queue, gdpa, fx) = vk.create_device(&di);
     let dp = |n: &CStr| unsafe { gdpa(dev, n.as_ptr()) };
 
@@ -132,11 +191,25 @@ fn draw_once(format: u32, bpp: u32, enc: Encoding, clear_to: [f32; 4], frame: im
     assert_eq!(unsafe { (fx.create_image)(dev, &ii, 0, &mut target) }, 0);
     let mut reqs = [0u64; 3];
     unsafe { (fx.image_reqs)(dev, target, &mut reqs) };
-    let ma = MemAlloc { s_type: 5, next: 0, size: reqs[0], type_index: memory_type(&fx, phys, reqs[2], 0x1).unwrap() };
+    let ma = MemAlloc {
+        s_type: 5,
+        next: 0,
+        size: reqs[0],
+        type_index: memory_type(&fx, phys, reqs[2], 0x1).unwrap(),
+    };
     let mut tmem = 0u64;
     assert_eq!(unsafe { (fx.alloc_mem)(dev, &ma, 0, &mut tmem) }, 0);
     assert_eq!(unsafe { (fx.bind_image)(dev, target, tmem, 0) }, 0);
-    let vi = ViewInfo { s_type: 15, next: 0, flags: 0, image: target, view_type: 1, format, components: [0; 4], range: [1, 0, 1, 0, 1] };
+    let vi = ViewInfo {
+        s_type: 15,
+        next: 0,
+        flags: 0,
+        image: target,
+        view_type: 1,
+        format,
+        components: [0; 4],
+        range: [1, 0, 1, 0, 1],
+    };
     let mut tview = 0u64;
     assert_eq!(unsafe { (fx.create_view)(dev, &vi, 0, &mut tview) }, 0);
 
@@ -156,20 +229,51 @@ fn draw_once(format: u32, bpp: u32, enc: Encoding, clear_to: [f32; 4], frame: im
     g.staged = Some((2, 0));
     g.bind_view(&fx, dev, false, &wait);
     let general = 1;
-    let pass = g.pass(&fx, dev, format, general, enc).expect("render pass and pipeline");
-    let fbi = FramebufferInfo { s_type: 37, next: 0, flags: 0, pass: pass.0, count: 1, attachments: &tview, width: w, height: h, layers: 1 };
+    let pass = g
+        .pass(&fx, dev, format, general, enc)
+        .expect("render pass and pipeline");
+    let fbi = FramebufferInfo {
+        s_type: 37,
+        next: 0,
+        flags: 0,
+        pass: pass.0,
+        count: 1,
+        attachments: &tview,
+        width: w,
+        height: h,
+        layers: 1,
+    };
     let mut fb = 0u64;
     assert_eq!(unsafe { (fx.create_framebuffer)(dev, &fbi, 0, &mut fb) }, 0);
     let size = (w * h * bpp) as usize;
     let (rbuf, _, rptr) = host_buffer(&fx, dev, phys, size, 0x2).unwrap();
 
-    let pool_info = Flagged { s_type: 39, next: 0, flags: 0x2, extra: family };
+    let pool_info = Flagged {
+        s_type: 39,
+        next: 0,
+        flags: 0x2,
+        extra: family,
+    };
     let mut pool = 0u64;
-    assert_eq!(unsafe { (fx.create_pool)(dev, &pool_info, 0, &mut pool) }, 0);
-    let ai = AllocInfo { s_type: 40, next: 0, pool, level: 0, count: 1 };
+    assert_eq!(
+        unsafe { (fx.create_pool)(dev, &pool_info, 0, &mut pool) },
+        0
+    );
+    let ai = AllocInfo {
+        s_type: 40,
+        next: 0,
+        pool,
+        level: 0,
+        count: 1,
+    };
     let mut cmd = 0usize;
     assert_eq!(unsafe { (fx.alloc_cmd)(dev, &ai, &mut cmd) }, 0);
-    let begin = BeginInfo { s_type: 42, next: 0, flags: 0x1, inheritance: 0 };
+    let begin = BeginInfo {
+        s_type: 42,
+        next: 0,
+        flags: 0x1,
+        inheritance: 0,
+    };
     let barrier = |old, new, src, dst| ImageBarrier {
         s_type: 45,
         next: 0,
@@ -190,16 +294,63 @@ fn draw_once(format: u32, bpp: u32, enc: Encoding, clear_to: [f32; 4], frame: im
     let clear: Clear = unsafe { std::mem::transmute(dp(c"vkCmdClearColorImage")) };
     type CopyOut = unsafe extern "system" fn(usize, u64, u32, u64, u32, *const BufferImageCopy);
     let copy_out: CopyOut = unsafe { std::mem::transmute(dp(c"vkCmdCopyImageToBuffer")) };
-    let region = BufferImageCopy { offset: 0, row_length: w, image_height: h, aspect: 1, mip: 0, base_layer: 0, layers: 1, x: 0, y: 0, z: 0, w, h, d: 1 };
+    let region = BufferImageCopy {
+        offset: 0,
+        row_length: w,
+        image_height: h,
+        aspect: 1,
+        mip: 0,
+        base_layer: 0,
+        layers: 1,
+        x: 0,
+        y: 0,
+        z: 0,
+        w,
+        h,
+        d: 1,
+    };
     unsafe {
         (fx.begin)(cmd, &begin);
-        (fx.barrier)(cmd, 0x1, 0x1000, 0, 0, 0, 0, 0, 1, &barrier(0, general, 0, 0x1000));
+        (fx.barrier)(
+            cmd,
+            0x1,
+            0x1000,
+            0,
+            0,
+            0,
+            0,
+            0,
+            1,
+            &barrier(0, general, 0, 0x1000),
+        );
         clear(cmd, target, general, &clear_to, 1, &[1, 0, 1, 0, 1]);
-        (fx.barrier)(cmd, 0x1000, 0x400, 0, 0, 0, 0, 0, 1, &barrier(general, general, 0x1000, 0x80 | 0x100));
+        (fx.barrier)(
+            cmd,
+            0x1000,
+            0x400,
+            0,
+            0,
+            0,
+            0,
+            0,
+            1,
+            &barrier(general, general, 0x1000, 0x80 | 0x100),
+        );
     }
     g.record(&fx, cmd, pass, fb, w, h);
     unsafe {
-        (fx.barrier)(cmd, 0x400, 0x1000, 0, 0, 0, 0, 0, 1, &barrier(general, general, 0x100, 0x800));
+        (fx.barrier)(
+            cmd,
+            0x400,
+            0x1000,
+            0,
+            0,
+            0,
+            0,
+            0,
+            1,
+            &barrier(general, general, 0x100, 0x800),
+        );
         copy_out(cmd, target, general, rbuf, 1, &region);
         (fx.end)(cmd);
     }
@@ -215,12 +366,14 @@ fn draw_once(format: u32, bpp: u32, enc: Encoding, clear_to: [f32; 4], frame: im
         signals: std::ptr::null(),
     };
     assert_eq!(unsafe { (fx.submit)(queue, 1, &submit, 0) }, 0);
-    let idle: unsafe extern "system" fn(usize) -> i32 = unsafe { std::mem::transmute(dp(c"vkQueueWaitIdle")) };
+    let idle: unsafe extern "system" fn(usize) -> i32 =
+        unsafe { std::mem::transmute(dp(c"vkQueueWaitIdle")) };
     assert_eq!(unsafe { idle(queue) }, 0);
     let out = unsafe { std::slice::from_raw_parts(rptr as *const u8, size) }.to_vec();
     unsafe { (fx.device_wait_idle)(dev) };
     g.destroy(&fx, dev);
-    let destroy_dev: unsafe extern "system" fn(usize, usize) = unsafe { std::mem::transmute(dp(c"vkDestroyDevice")) };
+    let destroy_dev: unsafe extern "system" fn(usize, usize) =
+        unsafe { std::mem::transmute(dp(c"vkDestroyDevice")) };
     unsafe { destroy_dev(dev, 0) };
     Some(out)
 }
@@ -233,8 +386,16 @@ fn pixel(out: &[u8], x: usize, y: usize, bpp: usize) -> &[u8] {
 
 fn half(b: &[u8]) -> f32 {
     let h = u16::from_le_bytes([b[0], b[1]]);
-    let (sign, exp, frac) = ((h >> 15) as i32, ((h >> 10) & 0x1f) as i32, (h & 0x3ff) as f32);
-    let v = if exp == 0 { frac * 2f32.powi(-24) } else { (1.0 + frac / 1024.0) * 2f32.powi(exp - 15) };
+    let (sign, exp, frac) = (
+        (h >> 15) as i32,
+        ((h >> 10) & 0x1f) as i32,
+        (h & 0x3ff) as f32,
+    );
+    let v = if exp == 0 {
+        frac * 2f32.powi(-24)
+    } else {
+        (1.0 + frac / 1024.0) * 2f32.powi(exp - 15)
+    };
     if sign == 1 { -v } else { v }
 }
 
@@ -242,11 +403,22 @@ fn half(b: &[u8]) -> f32 {
 /// blend leaves blue on the clear half and mixes the other.
 #[test]
 fn draws_a_blended_frame_over_an_image() {
-    let Some(out) = draw_once(BGRA_UNORM, 4, Encoding::Plain, [0.0, 0.0, 1.0, 1.0], |x, _| if x >= 32 { 0x8080_0000 } else { 0 }) else { return };
+    let Some(out) = draw_once(
+        BGRA_UNORM,
+        4,
+        Encoding::Plain,
+        [0.0, 0.0, 1.0, 1.0],
+        |x, _| if x >= 32 { 0x8080_0000 } else { 0 },
+    ) else {
+        return;
+    };
     let (left, right) = (pixel(&out, 4, 16, 4), pixel(&out, 60, 16, 4));
     eprintln!("Vulkan blend: left {left:?}, right {right:?} (BGRA)");
     assert_eq!(&left[..3], &[0xff, 0, 0], "left {left:?}");
-    assert!((right[2] as i32 - 128).abs() <= 2 && (right[0] as i32 - 127).abs() <= 2, "right {right:?}");
+    assert!(
+        (right[2] as i32 - 128).abs() <= 2 && (right[0] as i32 - 127).abs() <= 2,
+        "right {right:?}"
+    );
 }
 
 /// An scRGB image (float, linear light) cleared to half blue: where the frame is 50%
@@ -254,17 +426,35 @@ fn draws_a_blended_frame_over_an_image() {
 /// in linear light; where it's clear (the bottom) the image is as it was.
 #[test]
 fn draws_the_frame_into_an_scrgb_image_at_sdr_white() {
-    let Some(out) = draw_once(97, 8, Encoding::ScRgb, [0.0, 0.0, 0.5, 1.0], |_, y| if y < 16 { 0x8080_0000 } else { 0 }) else { return };
+    let Some(out) = draw_once(97, 8, Encoding::ScRgb, [0.0, 0.0, 0.5, 1.0], |_, y| {
+        if y < 16 { 0x8080_0000 } else { 0 }
+    }) else {
+        return;
+    };
     let rgba = |x, y| {
         let p = pixel(&out, x, y, 8);
-        [half(&p[0..2]), half(&p[2..4]), half(&p[4..6]), half(&p[6..8])]
+        [
+            half(&p[0..2]),
+            half(&p[2..4]),
+            half(&p[4..6]),
+            half(&p[6..8]),
+        ]
     };
     let (top, bottom) = (rgba(32, 4), rgba(32, 28));
     eprintln!("Vulkan scRGB: top {top:?}, bottom {bottom:?}");
     let a = 128.0 / 255.0;
     let near = |v: f32, want: f32| (v - want).abs() < 0.01;
-    assert!(near(top[0], 2.5 * a) && near(top[1], 0.0) && near(top[2], 0.5 * (1.0 - a)) && near(top[3], 1.0), "top {top:?}");
-    assert!(near(bottom[0], 0.0) && near(bottom[2], 0.5) && near(bottom[3], 1.0), "bottom (not flipped) {bottom:?}");
+    assert!(
+        near(top[0], 2.5 * a)
+            && near(top[1], 0.0)
+            && near(top[2], 0.5 * (1.0 - a))
+            && near(top[3], 1.0),
+        "top {top:?}"
+    );
+    assert!(
+        near(bottom[0], 0.0) && near(bottom[2], 0.5) && near(bottom[3], 1.0),
+        "bottom (not flipped) {bottom:?}"
+    );
 }
 
 /// An HDR10 image (A2B10G10R10, PQ): the frame's opaque white (the top half) arrives
@@ -272,7 +462,11 @@ fn draws_the_frame_into_an_scrgb_image_at_sdr_white() {
 /// black.
 #[test]
 fn draws_the_frame_into_an_hdr10_image_pq_encoded() {
-    let Some(out) = draw_once(64, 4, Encoding::Pq, [0.0, 0.0, 0.0, 0.0], |_, y| if y < 16 { 0xffff_ffff } else { 0 }) else { return };
+    let Some(out) = draw_once(64, 4, Encoding::Pq, [0.0, 0.0, 0.0, 0.0], |_, y| {
+        if y < 16 { 0xffff_ffff } else { 0 }
+    }) else {
+        return;
+    };
     let rgb = |x, y| {
         let v = u32::from_le_bytes(pixel(&out, x, y, 4).try_into().unwrap());
         [v & 0x3ff, (v >> 10) & 0x3ff, (v >> 20) & 0x3ff]
@@ -280,9 +474,13 @@ fn draws_the_frame_into_an_hdr10_image_pq_encoded() {
     let (top, bottom) = (rgb(32, 4), rgb(32, 28));
     // PQ of 200 / 10000 (BT.709 white is BT.2020 white).
     let y = (200.0f64 / 10000.0).powf(0.1593017578125);
-    let want = (((0.8359375 + 18.8515625 * y) / (1.0 + 18.6875 * y)).powf(78.84375) * 1023.0).round() as i32;
+    let want = (((0.8359375 + 18.8515625 * y) / (1.0 + 18.6875 * y)).powf(78.84375) * 1023.0)
+        .round() as i32;
     eprintln!("Vulkan HDR10: top {top:?}, bottom {bottom:?}, white wanted {want}");
-    assert!(top.iter().all(|c| (*c as i32 - want).abs() <= 2), "top {top:?}, want {want}");
+    assert!(
+        top.iter().all(|c| (*c as i32 - want).abs() <= 2),
+        "top {top:?}, want {want}"
+    );
     assert_eq!(bottom, [0, 0, 0], "bottom (not flipped)");
 }
 
@@ -313,28 +511,59 @@ fn virtual_swapchain_eligibility_gating() {
     let base = swapchain_info(0x100, 0);
     // Supported formats: BGRA8 (44/50), RGBA8 (37/43), A2B10G10R10 (64), RGBA16F (97).
     for fmt in [44u32, 50, 37, 43, 64, 97] {
-        assert!(is_eligible_info(&SwapchainInfo { format: fmt, ..base }), "format {fmt} should be eligible");
+        assert!(
+            is_eligible_info(&SwapchainInfo {
+                format: fmt,
+                ..base
+            }),
+            "format {fmt} should be eligible"
+        );
     }
     // Unsupported formats must fall back.
     for fmt in [0u32, 4, 58, 100, 122] {
-        assert!(!is_eligible_info(&SwapchainInfo { format: fmt, ..base }), "format {fmt} must be rejected");
+        assert!(
+            !is_eligible_info(&SwapchainInfo {
+                format: fmt,
+                ..base
+            }),
+            "format {fmt} must be rejected"
+        );
     }
 
     // Zero or oversized dimensions must fall back.
     assert!(!is_eligible_info(&SwapchainInfo { width: 0, ..base }));
     assert!(!is_eligible_info(&SwapchainInfo { height: 0, ..base }));
-    assert!(!is_eligible_info(&SwapchainInfo { width: 16_385, ..base }));
-    assert!(!is_eligible_info(&SwapchainInfo { height: 16_385, ..base }));
-    assert!(is_eligible_info(&SwapchainInfo { width: 16_384, height: 16_384, ..base }));
+    assert!(!is_eligible_info(&SwapchainInfo {
+        width: 16_385,
+        ..base
+    }));
+    assert!(!is_eligible_info(&SwapchainInfo {
+        height: 16_385,
+        ..base
+    }));
+    assert!(is_eligible_info(&SwapchainInfo {
+        width: 16_384,
+        height: 16_384,
+        ..base
+    }));
 
     // Multi-layer, min_images > SLOTS, or zero usage must fall back.
     assert!(!is_eligible_info(&SwapchainInfo { layers: 2, ..base }));
-    assert!(!is_eligible_info(&SwapchainInfo { min_images: (SLOTS + 1) as u32, ..base }));
-    assert!(is_eligible_info(&SwapchainInfo { min_images: SLOTS as u32, ..base }));
+    assert!(!is_eligible_info(&SwapchainInfo {
+        min_images: (SLOTS + 1) as u32,
+        ..base
+    }));
+    assert!(is_eligible_info(&SwapchainInfo {
+        min_images: SLOTS as u32,
+        ..base
+    }));
     assert!(!is_eligible_info(&SwapchainInfo { usage: 0, ..base }));
 
     // MUTABLE_FORMAT_BIT_KHR is supported; other swapchain create flags (e.g. protected) are not.
-    assert!(is_eligible_info(&SwapchainInfo { flags: VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR, ..base }));
+    assert!(is_eligible_info(&SwapchainInfo {
+        flags: VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR,
+        ..base
+    }));
     assert!(!is_eligible_info(&SwapchainInfo { flags: 0x1, ..base }));
     assert!(!is_eligible_info(&SwapchainInfo { flags: 0x2, ..base }));
 
@@ -346,8 +575,18 @@ fn virtual_swapchain_eligibility_gating() {
         families: fams.as_ptr() as usize,
         ..base
     }));
-    assert!(!is_eligible_info(&SwapchainInfo { sharing: 1, family_count: 1, families: fams.as_ptr() as usize, ..base }));
-    assert!(!is_eligible_info(&SwapchainInfo { sharing: 1, family_count: 2, families: 0, ..base }));
+    assert!(!is_eligible_info(&SwapchainInfo {
+        sharing: 1,
+        family_count: 1,
+        families: fams.as_ptr() as usize,
+        ..base
+    }));
+    assert!(!is_eligible_info(&SwapchainInfo {
+        sharing: 1,
+        family_count: 2,
+        families: 0,
+        ..base
+    }));
     assert!(!is_eligible_info(&SwapchainInfo { sharing: 2, ..base }));
 }
 
@@ -359,11 +598,20 @@ fn virtual_swapchain_bind_flags_and_image_usage() {
     assert_eq!(d3d11_bind_flags(0x1 | 0x2 | 0x4), 0x28);
     // STORAGE_BIT adds D3D11_BIND_UNORDERED_ACCESS (0x80) -> 0xA8.
     assert_eq!(d3d11_bind_flags(VK_IMAGE_USAGE_STORAGE_BIT), 0xA8);
-    assert_eq!(d3d11_bind_flags(VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT), 0xA8);
+    assert_eq!(
+        d3d11_bind_flags(VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT),
+        0xA8
+    );
 
     // Requested usage is preserved and COLOR_ATTACHMENT_BIT is always ensured.
-    assert_eq!(virtual_image_usage(0x2), 0x2 | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
-    assert_eq!(virtual_image_usage(0x1 | 0x2 | 0x10 | 0x8), 0x1 | 0x2 | 0x10 | 0x8);
+    assert_eq!(
+        virtual_image_usage(0x2),
+        0x2 | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
+    );
+    assert_eq!(
+        virtual_image_usage(0x1 | 0x2 | 0x10 | 0x8),
+        0x1 | 0x2 | 0x10 | 0x8
+    );
 }
 
 #[test]
@@ -372,19 +620,37 @@ fn virtual_swapchain_slot_selection_and_pacing() {
 
     let mut slots = [SlotState::default(); 3];
     // Round-robin starting at 0, 1, 2.
-    assert_eq!(pick_virtual_slot(&slots, 0, true, false, |_| false), Some(0));
-    assert_eq!(pick_virtual_slot(&slots, 1, true, false, |_| false), Some(1));
-    assert_eq!(pick_virtual_slot(&slots, 2, true, false, |_| false), Some(2));
+    assert_eq!(
+        pick_virtual_slot(&slots, 0, true, false, |_| false),
+        Some(0)
+    );
+    assert_eq!(
+        pick_virtual_slot(&slots, 1, true, false, |_| false),
+        Some(1)
+    );
+    assert_eq!(
+        pick_virtual_slot(&slots, 2, true, false, |_| false),
+        Some(2)
+    );
 
     // Never pick an acquired or gpu_pending slot.
     slots[0].acquired = true;
     slots[1].gpu_pending = true;
-    assert_eq!(pick_virtual_slot(&slots, 0, true, false, |_| false), Some(2));
+    assert_eq!(
+        pick_virtual_slot(&slots, 0, true, false, |_| false),
+        Some(2)
+    );
 
     // When compositor holds slot 2, wait (None) unless allow_busy_fallback is set or compositor isn't live.
     assert_eq!(pick_virtual_slot(&slots, 0, true, false, |s| s == 2), None);
-    assert_eq!(pick_virtual_slot(&slots, 0, true, true, |s| s == 2), Some(2));
-    assert_eq!(pick_virtual_slot(&slots, 0, false, false, |s| s == 2), Some(2));
+    assert_eq!(
+        pick_virtual_slot(&slots, 0, true, true, |s| s == 2),
+        Some(2)
+    );
+    assert_eq!(
+        pick_virtual_slot(&slots, 0, false, false, |s| s == 2),
+        Some(2)
+    );
 
     // If all slots are acquired or gpu_pending, even busy fallback cannot pick one.
     slots[2].acquired = true;
@@ -408,20 +674,29 @@ fn virtual_swapchain_copy_images_contract() {
 
     // Count query (p_images == null) writes total count and returns VK_SUCCESS.
     let mut count = 0u32;
-    assert_eq!(unsafe { copy_swapchain_images(&imgs, &mut count, std::ptr::null_mut()) }, VK_SUCCESS);
+    assert_eq!(
+        unsafe { copy_swapchain_images(&imgs, &mut count, std::ptr::null_mut()) },
+        VK_SUCCESS
+    );
     assert_eq!(count, 3);
 
     // Truncated buffer returns VK_INCOMPLETE and writes only capacity items.
     let mut out_small = [0u64; 2];
     count = 2;
-    assert_eq!(unsafe { copy_swapchain_images(&imgs, &mut count, out_small.as_mut_ptr()) }, VK_INCOMPLETE);
+    assert_eq!(
+        unsafe { copy_swapchain_images(&imgs, &mut count, out_small.as_mut_ptr()) },
+        VK_INCOMPLETE
+    );
     assert_eq!(count, 2);
     assert_eq!(out_small, [0x1111, 0x2222]);
 
     // Full or oversized buffer returns VK_SUCCESS and sets count to total.
     let mut out_full = [0u64; 4];
     count = 4;
-    assert_eq!(unsafe { copy_swapchain_images(&imgs, &mut count, out_full.as_mut_ptr()) }, VK_SUCCESS);
+    assert_eq!(
+        unsafe { copy_swapchain_images(&imgs, &mut count, out_full.as_mut_ptr()) },
+        VK_SUCCESS
+    );
     assert_eq!(count, 3);
     assert_eq!(&out_full[..3], &imgs);
     assert_eq!(out_full[3], 0);
@@ -431,14 +706,32 @@ fn virtual_swapchain_copy_images_contract() {
 fn virtual_swapchain_merge_present_result_precedence() {
     // First error wins over subsequent errors and successes.
     assert_eq!(merge_present_result(VK_SUCCESS, VK_SUCCESS), VK_SUCCESS);
-    assert_eq!(merge_present_result(VK_SUCCESS, VK_ERROR_OUT_OF_DATE_KHR), VK_ERROR_OUT_OF_DATE_KHR);
-    assert_eq!(merge_present_result(VK_ERROR_OUT_OF_DATE_KHR, VK_SUCCESS), VK_ERROR_OUT_OF_DATE_KHR);
-    assert_eq!(merge_present_result(VK_ERROR_INITIALIZATION_FAILED, VK_ERROR_OUT_OF_DATE_KHR), VK_ERROR_INITIALIZATION_FAILED);
+    assert_eq!(
+        merge_present_result(VK_SUCCESS, VK_ERROR_OUT_OF_DATE_KHR),
+        VK_ERROR_OUT_OF_DATE_KHR
+    );
+    assert_eq!(
+        merge_present_result(VK_ERROR_OUT_OF_DATE_KHR, VK_SUCCESS),
+        VK_ERROR_OUT_OF_DATE_KHR
+    );
+    assert_eq!(
+        merge_present_result(VK_ERROR_INITIALIZATION_FAILED, VK_ERROR_OUT_OF_DATE_KHR),
+        VK_ERROR_INITIALIZATION_FAILED
+    );
     // Non-zero positive status (e.g. VK_SUBOPTIMAL_KHR = 1000001003) yields to errors, preserved over VK_SUCCESS.
     const VK_SUBOPTIMAL_KHR: i32 = 1000001003;
-    assert_eq!(merge_present_result(VK_SUCCESS, VK_SUBOPTIMAL_KHR), VK_SUBOPTIMAL_KHR);
-    assert_eq!(merge_present_result(VK_SUBOPTIMAL_KHR, VK_SUCCESS), VK_SUBOPTIMAL_KHR);
-    assert_eq!(merge_present_result(VK_SUBOPTIMAL_KHR, VK_ERROR_OUT_OF_DATE_KHR), VK_ERROR_OUT_OF_DATE_KHR);
+    assert_eq!(
+        merge_present_result(VK_SUCCESS, VK_SUBOPTIMAL_KHR),
+        VK_SUBOPTIMAL_KHR
+    );
+    assert_eq!(
+        merge_present_result(VK_SUBOPTIMAL_KHR, VK_SUCCESS),
+        VK_SUBOPTIMAL_KHR
+    );
+    assert_eq!(
+        merge_present_result(VK_SUBOPTIMAL_KHR, VK_ERROR_OUT_OF_DATE_KHR),
+        VK_ERROR_OUT_OF_DATE_KHR
+    );
 }
 
 #[test]
@@ -447,24 +740,57 @@ fn virtual_swapchain_ffi_struct_layouts() {
     // VkAcquireNextImageInfoKHR layout.
     assert_eq!(offset_of!(AcquireNextImageInfo, s_type), 0);
     assert_eq!(offset_of!(AcquireNextImageInfo, next), size_of::<usize>());
-    assert_eq!(offset_of!(AcquireNextImageInfo, swapchain), size_of::<usize>() * 2);
-    assert_eq!(offset_of!(AcquireNextImageInfo, timeout), size_of::<usize>() * 2 + 8);
-    assert_eq!(offset_of!(AcquireNextImageInfo, semaphore), size_of::<usize>() * 2 + 16);
-    assert_eq!(offset_of!(AcquireNextImageInfo, fence), size_of::<usize>() * 2 + 24);
-    assert_eq!(offset_of!(AcquireNextImageInfo, device_mask), size_of::<usize>() * 2 + 32);
+    assert_eq!(
+        offset_of!(AcquireNextImageInfo, swapchain),
+        size_of::<usize>() * 2
+    );
+    assert_eq!(
+        offset_of!(AcquireNextImageInfo, timeout),
+        size_of::<usize>() * 2 + 8
+    );
+    assert_eq!(
+        offset_of!(AcquireNextImageInfo, semaphore),
+        size_of::<usize>() * 2 + 16
+    );
+    assert_eq!(
+        offset_of!(AcquireNextImageInfo, fence),
+        size_of::<usize>() * 2 + 24
+    );
+    assert_eq!(
+        offset_of!(AcquireNextImageInfo, device_mask),
+        size_of::<usize>() * 2 + 32
+    );
 
     // VkImageFormatListCreateInfo layout.
     assert_eq!(offset_of!(ImageFormatListInfo, s_type), 0);
     assert_eq!(offset_of!(ImageFormatListInfo, next), size_of::<usize>());
-    assert_eq!(offset_of!(ImageFormatListInfo, view_format_count), size_of::<usize>() * 2);
+    assert_eq!(
+        offset_of!(ImageFormatListInfo, view_format_count),
+        size_of::<usize>() * 2
+    );
 
     // VkSemaphoreWaitInfo layout.
     assert_eq!(offset_of!(vkcapture::SemaphoreWaitInfo, s_type), 0);
-    assert_eq!(offset_of!(vkcapture::SemaphoreWaitInfo, next), size_of::<usize>());
-    assert_eq!(offset_of!(vkcapture::SemaphoreWaitInfo, flags), size_of::<usize>() * 2);
-    assert_eq!(offset_of!(vkcapture::SemaphoreWaitInfo, semaphore_count), size_of::<usize>() * 2 + 4);
-    assert_eq!(offset_of!(vkcapture::SemaphoreWaitInfo, semaphores), size_of::<usize>() * 2 + 8);
-    assert_eq!(offset_of!(vkcapture::SemaphoreWaitInfo, values), size_of::<usize>() * 3 + 8);
+    assert_eq!(
+        offset_of!(vkcapture::SemaphoreWaitInfo, next),
+        size_of::<usize>()
+    );
+    assert_eq!(
+        offset_of!(vkcapture::SemaphoreWaitInfo, flags),
+        size_of::<usize>() * 2
+    );
+    assert_eq!(
+        offset_of!(vkcapture::SemaphoreWaitInfo, semaphore_count),
+        size_of::<usize>() * 2 + 4
+    );
+    assert_eq!(
+        offset_of!(vkcapture::SemaphoreWaitInfo, semaphores),
+        size_of::<usize>() * 2 + 8
+    );
+    assert_eq!(
+        offset_of!(vkcapture::SemaphoreWaitInfo, values),
+        size_of::<usize>() * 3 + 8
+    );
 }
 
 #[test]
@@ -476,12 +802,21 @@ fn creating_swapchain_falls_back_cleanly_when_virtual_unavailable() {
         unsafe { *o = 0x5a5b };
         VK_SUCCESS
     };
-    let info = SwapchainInfo { format: 122, ..swapchain_info(0x53, 0) };
+    let info = SwapchainInfo {
+        format: 122,
+        ..swapchain_info(0x53, 0)
+    };
     let mut out = 0u64;
-    assert_eq!(creating_swapchain(&real, 0xd4, &info, 0, &mut out), VK_SUCCESS);
+    assert_eq!(
+        creating_swapchain(&real, 0xd4, &info, 0, &mut out),
+        VK_SUCCESS
+    );
     assert_eq!(called_with.get(), Some(122));
     assert_eq!(out, 0x5a5b);
-    assert!(!forget_swapchain(0xd4, 0x5a5b), "real fallback swapchain is not virtual");
+    assert!(
+        !forget_swapchain(0xd4, 0x5a5b),
+        "real fallback swapchain is not virtual"
+    );
 }
 
 #[test]
@@ -494,13 +829,37 @@ fn virtual_swapchain_submit_lock_reentrancy_guard() {
 
 #[test]
 fn default_queue_family_parses_first_unflagged_queue() {
-    assert_eq!(default_queue_family_from_create_info(std::ptr::null()), None);
+    assert_eq!(
+        default_queue_family_from_create_info(std::ptr::null()),
+        None
+    );
 
     let prio = 1.0f32;
     let queues = [
-        test_vk::QueueInfo { s_type: 2, next: 0, flags: 1, family: 0, count: 1, priorities: &prio },
-        test_vk::QueueInfo { s_type: 2, next: 0, flags: 0, family: 2, count: 0, priorities: &prio },
-        test_vk::QueueInfo { s_type: 2, next: 0, flags: 0, family: 3, count: 1, priorities: &prio },
+        test_vk::QueueInfo {
+            s_type: 2,
+            next: 0,
+            flags: 1,
+            family: 0,
+            count: 1,
+            priorities: &prio,
+        },
+        test_vk::QueueInfo {
+            s_type: 2,
+            next: 0,
+            flags: 0,
+            family: 2,
+            count: 0,
+            priorities: &prio,
+        },
+        test_vk::QueueInfo {
+            s_type: 2,
+            next: 0,
+            flags: 0,
+            family: 3,
+            count: 1,
+            priorities: &prio,
+        },
     ];
     let dev_info = vkcapture::DeviceCreateInfo {
         s_type: 3,

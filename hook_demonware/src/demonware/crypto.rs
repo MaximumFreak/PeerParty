@@ -60,7 +60,12 @@ pub fn derive(session_key: &[u8], transcript: &[u8]) -> Keys {
     let secret = hmac_sha1(&digest, session_key);
     let chal = expand(&secret, b"CLIENTCHAL", 16);
     let data = expand(&secret, b"BDDATA", 72);
-    let mut k = Keys { response: [0; 8], hmac: [0; 20], client_to_server: [0; 16], server_to_client: [0; 16] };
+    let mut k = Keys {
+        response: [0; 8],
+        hmac: [0; 20],
+        client_to_server: [0; 16],
+        server_to_client: [0; 16],
+    };
     k.response.copy_from_slice(&chal[8..16]);
     k.hmac.copy_from_slice(&data[20..40]);
     k.client_to_server.copy_from_slice(&data[40..56]);
@@ -112,27 +117,41 @@ mod tests {
     use super::*;
 
     fn unhex(s: &str) -> Vec<u8> {
-        (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
     }
 
     #[test]
     fn hmac_sha1_matches_rfc_2202() {
-        assert_eq!(hmac_sha1(&[0x0b; 20], b"Hi There").to_vec(), unhex("b617318655057264e28bc0b6fb378c8ef146be00"));
+        assert_eq!(
+            hmac_sha1(&[0x0b; 20], b"Hi There").to_vec(),
+            unhex("b617318655057264e28bc0b6fb378c8ef146be00")
+        );
         assert_eq!(
             hmac_sha1(b"Jefe", b"what do ya want for nothing?").to_vec(),
             unhex("effcdf6ae5eb2fa2d27416d5f184df9c259a7c79")
         );
         // A key longer than a block is hashed first.
         assert_eq!(
-            hmac_sha1(&[0xaa; 80], b"Test Using Larger Than Block-Size Key - Hash Key First").to_vec(),
+            hmac_sha1(
+                &[0xaa; 80],
+                b"Test Using Larger Than Block-Size Key - Hash Key First"
+            )
+            .to_vec(),
             unhex("aa4ae5e15272d00e95705637ce8a3b55ed402112")
         );
     }
 
     #[test]
     fn aes_128_cbc_matches_sp_800_38a() {
-        let key: [u8; 16] = unhex("2b7e151628aed2a6abf7158809cf4f3c").try_into().unwrap();
-        let iv: [u8; 16] = unhex("000102030405060708090a0b0c0d0e0f").try_into().unwrap();
+        let key: [u8; 16] = unhex("2b7e151628aed2a6abf7158809cf4f3c")
+            .try_into()
+            .unwrap();
+        let iv: [u8; 16] = unhex("000102030405060708090a0b0c0d0e0f")
+            .try_into()
+            .unwrap();
         let plain = unhex("6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e51");
         let cipher = unhex("7649abac8119b246cee98e9b12e9197d5086cb9b507219ee95db113a917678b2");
         assert_eq!(cbc_encrypt(&key, &iv, &plain), cipher);
@@ -153,6 +172,9 @@ mod tests {
         let k = derive(&[0x13; 24], b"transcript");
         let secret = hmac_sha1(&sha1(b"transcript"), &[0x13; 24]);
         assert_eq!(k.response[..], expand(&secret, b"CLIENTCHAL", 16)[8..16]);
-        assert_eq!(k.server_to_client[..], expand(&secret, b"BDDATA", 72)[56..72]);
+        assert_eq!(
+            k.server_to_client[..],
+            expand(&secret, b"BDDATA", 72)[56..72]
+        );
     }
 }

@@ -12,13 +12,13 @@
 
 pub(crate) mod sdk;
 
+use peerparty_core::sync::traced::Mutex;
 use std::cell::{Cell, RefCell};
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::sync::LazyLock;
-use peerparty_core::sync::traced::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::{collections::HashMap, collections::HashSet, mem, ptr};
 
 use windows_sys::Win32::System::LibraryLoader::{
@@ -27,8 +27,8 @@ use windows_sys::Win32::System::LibraryLoader::{
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 
 use crate::log;
-use crate::sys::win::wide;
 use crate::sys::pe;
+use crate::sys::win::wide;
 
 struct Mod {
     base: *mut core::ffi::c_void,
@@ -36,7 +36,8 @@ struct Mod {
     name: String,
 }
 
-static SEEN: LazyLock<Mutex<HashSet<usize>>> = LazyLock::new(|| Mutex::new("watch.seen", HashSet::new()));
+static SEEN: LazyLock<Mutex<HashSet<usize>>> =
+    LazyLock::new(|| Mutex::new("watch.seen", HashSet::new()));
 /// SDK kinds already hooked in this process, with the first module's base and path.
 /// A wrapper DLL that loads the real SDK DLL behind it must find the second copy
 /// untouched, or its lookups into it bounce back into the first copy's detours and
@@ -101,9 +102,18 @@ pub fn init(module: *mut core::ffi::c_void) {
         }
         // Where the stand-ins keep this game's saves: a portable PeerParty's are beside
         // peerparty.exe (PEERPARTY_DATA_DIR), not in the usual folder.
-        let named = std::env::var_os(peerparty_protocol::env::DATA_DIR).is_some_and(|d| Path::new(&d).is_absolute());
+        let named = std::env::var_os(peerparty_protocol::env::DATA_DIR)
+            .is_some_and(|d| Path::new(&d).is_absolute());
         if let Some(d) = crate::util::local_store::peerparty_dir() {
-            log!("peerparty folder: {} ({})", d.display(), if named { peerparty_protocol::env::DATA_DIR } else { "the usual one" });
+            log!(
+                "peerparty folder: {} ({})",
+                d.display(),
+                if named {
+                    peerparty_protocol::env::DATA_DIR
+                } else {
+                    "the usual one"
+                }
+            );
         }
     }
     crate::sys::wine::log_if_present();
@@ -129,7 +139,10 @@ pub fn init(module: *mut core::ffi::c_void) {
     {
         refuse(m);
     }
-    let gfwl_mods: Vec<(usize, String)> = mods.iter().map(|m| (m.base as usize, m.full.clone())).collect();
+    let gfwl_mods: Vec<(usize, String)> = mods
+        .iter()
+        .map(|m| (m.base as usize, m.full.clone()))
+        .collect();
     for m in mods {
         watch_module(m);
     }
@@ -148,13 +161,19 @@ fn register_notification() -> bool {
         .collect();
     let ntdll = unsafe { GetModuleHandleW(wide.as_ptr()) };
     if ntdll.is_null() {
-        log!("LdrRegisterDllNotification: ntdll not loaded{}", crate::sys::wine::tag());
+        log!(
+            "LdrRegisterDllNotification: ntdll not loaded{}",
+            crate::sys::wine::tag()
+        );
         return false;
     }
     let Some(proc) =
         (unsafe { GetProcAddress(ntdll, c"LdrRegisterDllNotification".as_ptr().cast()) })
     else {
-        log!("LdrRegisterDllNotification missing{}", crate::sys::wine::tag());
+        log!(
+            "LdrRegisterDllNotification missing{}",
+            crate::sys::wine::tag()
+        );
         return false;
     };
     type Reg = unsafe extern "system" fn(
@@ -174,7 +193,10 @@ fn register_notification() -> bool {
         )
     };
     if status < 0 {
-        log!("LdrRegisterDllNotification failed {status:#x}{}", crate::sys::wine::tag());
+        log!(
+            "LdrRegisterDllNotification failed {status:#x}{}",
+            crate::sys::wine::tag()
+        );
         return false;
     }
     COOKIE.store(cookie, Ordering::Relaxed);
@@ -186,25 +208,30 @@ fn register_notification() -> bool {
 /// hooked, if a little after its load rather than before LoadLibrary returns.
 fn poll_modules() {
     const EVERY: std::time::Duration = std::time::Duration::from_millis(200);
-    log!("module watch: no load notifications; checking the loaded modules every {} ms instead", EVERY.as_millis());
+    log!(
+        "module watch: no load notifications; checking the loaded modules every {} ms instead",
+        EVERY.as_millis()
+    );
     let _ = std::thread::Builder::new()
         .name("peerparty-modules".into())
-        .spawn(|| loop {
-            std::thread::sleep(EVERY);
-            let mods = loaded_modules();
-            let live: HashSet<usize> = mods.iter().map(|m| m.base as usize).collect();
-            let seen = {
-                let mut s = crate::sys::lock(&SEEN);
-                s.retain(|b| live.contains(b));
-                s.clone()
-            };
-            crate::sys::lock(&ATTACHED_SDKS).retain(|_, (b, _)| live.contains(b));
-            for m in mods {
-                if sdk::is_anticheat(&m.name) || sdk::is_anticheat(&m.full) {
-                    refuse(&m);
-                }
-                if !seen.contains(&(m.base as usize)) {
-                    watch_module(m);
+        .spawn(|| {
+            loop {
+                std::thread::sleep(EVERY);
+                let mods = loaded_modules();
+                let live: HashSet<usize> = mods.iter().map(|m| m.base as usize).collect();
+                let seen = {
+                    let mut s = crate::sys::lock(&SEEN);
+                    s.retain(|b| live.contains(b));
+                    s.clone()
+                };
+                crate::sys::lock(&ATTACHED_SDKS).retain(|_, (b, _)| live.contains(b));
+                for m in mods {
+                    if sdk::is_anticheat(&m.name) || sdk::is_anticheat(&m.full) {
+                        refuse(&m);
+                    }
+                    if !seen.contains(&(m.base as usize)) {
+                        watch_module(m);
+                    }
                 }
             }
         });
@@ -234,7 +261,13 @@ fn already_attached_sdk(kind: sdk::Sdk, base: usize, full: &str, claim: bool) ->
     if !single_instance_sdk(kind) {
         return None;
     }
-    claim_sdk(&mut crate::sys::lock(&ATTACHED_SDKS), kind, base, full, claim)
+    claim_sdk(
+        &mut crate::sys::lock(&ATTACHED_SDKS),
+        kind,
+        base,
+        full,
+        claim,
+    )
 }
 
 fn claim_sdk(
@@ -290,7 +323,11 @@ fn consider(m: Mod) {
     crate::gfwl::on_module_loaded(m.base as usize, &m.full);
     // A module with a hooks file entry for its build (config/hooks.rs): its curl is found
     // by its bytes, exports or not.
-    let listed = if crate::curl::enabled() { crate::config::hooks::for_module(&m.name, m.base as usize, &m.full) } else { None };
+    let listed = if crate::curl::enabled() {
+        crate::config::hooks::for_module(&m.name, m.base as usize, &m.full)
+    } else {
+        None
+    };
     let listed = listed.is_some_and(|hooks| {
         crate::curl::attach_listed(m.base as usize, &m.name, hooks);
         true
@@ -322,10 +359,16 @@ fn consider(m: Mod) {
         }
     }
     if kind.is_some() && still_packed(&table.code) {
-        log!("module {} is packed: hooking it once it has unpacked", m.full);
+        log!(
+            "module {} is packed: hooking it once it has unpacked",
+            m.full
+        );
         crate::sys::swap::leave_alone(m.base as usize);
         if wrap_entry(m.base as usize) {
-            log!("module {} starts through peerparty: hooked as soon as its start-up returns", m.full);
+            log!(
+                "module {} starts through peerparty: hooked as soon as its start-up returns",
+                m.full
+            );
         }
         crate::sys::lock(&SEEN).remove(&(m.base as usize));
         {
@@ -358,11 +401,15 @@ fn consider(m: Mod) {
         // The call-logging hooks are diagnostics only. Steam's own client DLL is never
         // patched: PeerParty's Steam layer works through steam_api.
         // Nor is Vivox's: its calls are taken over by name only (vivox.rs).
-        let watch = kind != sdk::Sdk::SteamClient && kind != sdk::Sdk::Vivox && !crate::net::skip("calls");
+        let watch =
+            kind != sdk::Sdk::SteamClient && kind != sdk::Sdk::Vivox && !crate::net::skip("calls");
         let mut typed = if watch {
             crate::steam::attach(kind, &table.code)
         } else {
-            crate::steam::Typed { skip: Default::default(), hooked: 0 }
+            crate::steam::Typed {
+                skip: Default::default(),
+                hooked: 0,
+            }
         };
         if crate::net::enabled() {
             // A service the player turned off: the overlay says what that costs.
@@ -382,29 +429,55 @@ fn consider(m: Mod) {
         }
         if kind == sdk::Sdk::Eos && crate::net::enabled() {
             // In every mode: a game PeerParty started stays PeerParty's.
-            typed.skip.extend(crate::eos::answer_restart_check(&table.code));
+            typed
+                .skip
+                .extend(crate::eos::answer_restart_check(&table.code));
         }
-        if kind == sdk::Sdk::Eos && crate::eos::enabled() && !crate::net::skip("eos") && !crate::config::modes::official_now("eos") {
+        if kind == sdk::Sdk::Eos
+            && crate::eos::enabled()
+            && !crate::net::skip("eos")
+            && !crate::config::modes::official_now("eos")
+        {
             let mine = crate::eos::attach(m.base as usize, &m.name, &table.code);
             typed.hooked += mine.len();
             typed.skip.extend(mine);
         }
-        if kind == sdk::Sdk::Party && crate::net::enabled() && !crate::net::skip("party") && !crate::config::modes::official_now("playfab") {
+        if kind == sdk::Sdk::Party
+            && crate::net::enabled()
+            && !crate::net::skip("party")
+            && !crate::config::modes::official_now("playfab")
+        {
             let mine = crate::playfab::party::attach(m.base as usize, &m.name, &table.code);
             typed.skip.extend(mine);
         }
-        if kind == sdk::Sdk::PartyXbl && crate::net::enabled() && !crate::net::skip("party") && !crate::config::modes::official_now("playfab") {
+        if kind == sdk::Sdk::PartyXbl
+            && crate::net::enabled()
+            && !crate::net::skip("party")
+            && !crate::config::modes::official_now("playfab")
+        {
             let mine = crate::playfab::party::xbl::attach(m.base as usize, &m.name, &table.code);
             typed.skip.extend(mine);
         }
-        if kind == sdk::Sdk::PlayFabCore && crate::net::enabled() && !crate::net::skip("playfab") && !crate::config::modes::official_now("playfab") {
+        if kind == sdk::Sdk::PlayFabCore
+            && crate::net::enabled()
+            && !crate::net::skip("playfab")
+            && !crate::config::modes::official_now("playfab")
+        {
             crate::playfab::core_loaded(&m.name);
         }
-        if kind == sdk::Sdk::PlayFabMultiplayer && crate::net::enabled() && !crate::net::skip("pfmp") && !crate::config::modes::official_now("playfab") {
+        if kind == sdk::Sdk::PlayFabMultiplayer
+            && crate::net::enabled()
+            && !crate::net::skip("pfmp")
+            && !crate::config::modes::official_now("playfab")
+        {
             let mine = crate::playfab::mp::attach(m.base as usize, &m.name, &table.code);
             typed.skip.extend(mine);
         }
-        if kind == sdk::Sdk::Galaxy && crate::net::enabled() && !crate::net::skip("galaxy") && !crate::config::modes::official_now("galaxy") {
+        if kind == sdk::Sdk::Galaxy
+            && crate::net::enabled()
+            && !crate::net::skip("galaxy")
+            && !crate::config::modes::official_now("galaxy")
+        {
             let mine = crate::galaxy::attach(m.base as usize, &m.name, &table.code);
             typed.hooked += mine.len();
             typed.skip.extend(mine);
@@ -412,9 +485,17 @@ fn consider(m: Mod) {
         // Whether PeerParty answers is decided at the game's first Vivox call, not here
         // under the loader lock (it asks whether the game's Unity sign-in is ours).
         if kind == sdk::Sdk::Vivox && crate::net::enabled() && !crate::net::skip("vivox") {
-            typed.skip.extend(crate::voice::vivox::attach(m.base as usize, &m.name, &table.code));
+            typed.skip.extend(crate::voice::vivox::attach(
+                m.base as usize,
+                &m.name,
+                &table.code,
+            ));
         }
-        if kind == sdk::Sdk::SteamApi && crate::net::enabled() && !crate::net::skip("steam") && !crate::config::modes::official_now("steam") {
+        if kind == sdk::Sdk::SteamApi
+            && crate::net::enabled()
+            && !crate::net::skip("steam")
+            && !crate::config::modes::official_now("steam")
+        {
             crate::steam::lan::attach(m.base as usize, &m.name, &table.code);
             let mine = crate::steam::obj::attach(m.base as usize, &table.code);
             typed.hooked += mine.len();
@@ -425,7 +506,11 @@ fn consider(m: Mod) {
         let summary = if watch {
             crate::sys::hook::install(&table.code, &typed.skip, swapped.then_some(m.base as usize))
         } else {
-            crate::sys::hook::Summary { hooked: 0, failed: 0, samples: Vec::new() }
+            crate::sys::hook::Summary {
+                hooked: 0,
+                failed: 0,
+                samples: Vec::new(),
+            }
         };
         if swapped {
             // After hook::install so unreplaced static imports receive its call-logging stubs.
@@ -445,7 +530,13 @@ fn consider(m: Mod) {
             summary.hooked,
             typed.hooked,
             summary.failed,
-            if !watch { "off" } else if swapped { "by name (code untouched)" } else { "in the code" }
+            if !watch {
+                "off"
+            } else if swapped {
+                "by name (code untouched)"
+            } else {
+                "in the code"
+            }
         );
         for sample in &summary.samples {
             log!("hook failed {sample}");
@@ -455,7 +546,9 @@ fn consider(m: Mod) {
                 "eos anti-cheat exports present: not detoured; with the EOS layer on, starting a session stops the game and the rest fail as offline"
             );
         }
-    } else if let Some(kinds) = Some(crate::vr::identify(names.iter().copied())).filter(|k| !k.is_empty()) {
+    } else if let Some(kinds) =
+        Some(crate::vr::identify(names.iter().copied())).filter(|k| !k.is_empty())
+    {
         for vr in kinds {
             crate::vr::attach(&m.full, vr, &table.code);
         }
@@ -486,7 +579,11 @@ fn consider(m: Mod) {
         if vlan_on {
             crate::net::vlan::init();
         }
-        let n = if crate::net::skip("dns") && !vlan_on { 0 } else { crate::net::dns::attach_winsock(&table.code) };
+        let n = if crate::net::skip("dns") && !vlan_on {
+            0
+        } else {
+            crate::net::dns::attach_winsock(&table.code)
+        };
         log!("dns {} hooked {n}", m.full);
         let n = crate::net::ipfwd::attach_winsock(&table.code);
         if n > 0 {
@@ -514,11 +611,15 @@ fn consider(m: Mod) {
             let n = crate::instance::attach_kernelbase(&table.code);
             log!("instance {} hooked {n}", m.full);
         }
-        let saves = crate::saves::enabled() || crate::saves::own_saves() || crate::saves::watching();
+        let saves =
+            crate::saves::enabled() || crate::saves::own_saves() || crate::saves::watching();
         // A copy in a pane opens an Unreal game's settings file as saves/screen_ini.rs
         // says, from the game's first read of it; official Demonware sessions snapshot
         // finalized files from the game's LPC cache for later LAN runs.
-        if saves || crate::window::virtual_size().is_some() || crate::demonware::storage::harvest_wanted() {
+        if saves
+            || crate::window::virtual_size().is_some()
+            || crate::demonware::storage::harvest_wanted()
+        {
             let n = crate::saves::attach_kernelbase(&table.code);
             log!("saves {} file hooks {n}", m.full);
         }
@@ -532,7 +633,14 @@ fn consider(m: Mod) {
             if swaps {
                 log!("swap ready for {} ({n})", m.full);
             } else {
-                log!("swap: GetProcAddress hooked for VR lookups only (split screen, the network layer {}) ({n})", if crate::net::enabled() { "with swaps skipped" } else { "off" });
+                log!(
+                    "swap: GetProcAddress hooked for VR lookups only (split screen, the network layer {}) ({n})",
+                    if crate::net::enabled() {
+                        "with swaps skipped"
+                    } else {
+                        "off"
+                    }
+                );
             }
         }
         if crate::net::enabled() && !crate::net::skip("invite") && !crate::child::is_helper() {
@@ -549,7 +657,10 @@ fn consider(m: Mod) {
             if crate::child::enabled() {
                 log!("child: following the processes {} starts ({n})", m.full);
             } else {
-                log!("child: the processes {} starts are watched for console windows only (a split-screen copy) ({n})", m.full);
+                log!(
+                    "child: the processes {} starts are watched for console windows only (a split-screen copy) ({n})",
+                    m.full
+                );
             }
         }
         if split {
@@ -559,14 +670,23 @@ fn consider(m: Mod) {
         // PeerParty's HTTPS server answers the services in `https::services()`: its
         // certificate check is needed unless every one of them is off for this game, its
         // layer turned off or its mode set to the official servers.
-        let https = crate::https::services().iter().any(|s| !crate::net::skip(s.name) && crate::config::modes::mode(s.name) != crate::config::modes::Mode::Official);
+        let https = crate::https::services().iter().any(|s| {
+            !crate::net::skip(s.name)
+                && crate::config::modes::mode(s.name) != crate::config::modes::Mode::Official
+        });
         if https && crate::https::attach_crypt32(&table.code) {
-            log!("tls {} certificate check noted (hooked only once PeerParty's HTTPS server starts)", m.full);
+            log!(
+                "tls {} certificate check noted (hooked only once PeerParty's HTTPS server starts)",
+                m.full
+            );
         }
     } else if m.name.eq_ignore_ascii_case("sspicli.dll") {
         if crate::demonware::wanted() {
             let n = crate::demonware::schannel::attach(&table.code);
-            log!("demonware {} hooked {n} (SChannel's certificate check, for Demonware hosts only)", m.full);
+            log!(
+                "demonware {} hooked {n} (SChannel's certificate check, for Demonware hosts only)",
+                m.full
+            );
         }
     } else if m.name.eq_ignore_ascii_case("xcurl.dll") {
         if crate::net::enabled() && !crate::net::skip("xboxlive") && crate::curl::trace() {
@@ -578,9 +698,16 @@ fn consider(m: Mod) {
             crate::curl::attach_library(&m.name, &table.code);
         }
     } else if m.name.eq_ignore_ascii_case("winhttp.dll") {
-        if crate::net::enabled() && !crate::net::skip("xboxlive") && crate::curl::trace() && crate::xboxlive::title().is_some() {
+        if crate::net::enabled()
+            && !crate::net::skip("xboxlive")
+            && crate::curl::trace()
+            && crate::xboxlive::title().is_some()
+        {
             let n = crate::xboxlive::winhttp::attach(&table.code);
-            log!("xboxlive {} hooked {n} (the game's Xbox Live calls are traced)", m.full);
+            log!(
+                "xboxlive {} hooked {n} (the game's Xbox Live calls are traced)",
+                m.full
+            );
         }
     } else if m.name.eq_ignore_ascii_case("user32.dll") {
         if crate::instance::enabled() {
@@ -592,7 +719,11 @@ fn consider(m: Mod) {
             log!("window {} hooked {n}", m.full);
         }
     } else if m.name.eq_ignore_ascii_case("dnsapi.dll") {
-        let n = if crate::net::skip("dns") { 0 } else { crate::net::dns::attach_dnsapi(&table.code) };
+        let n = if crate::net::skip("dns") {
+            0
+        } else {
+            crate::net::dns::attach_dnsapi(&table.code)
+        };
         log!("dns {} hooked {n}", m.full);
     } else if noteworthy(&m.name) {
         log!(
@@ -606,7 +737,11 @@ fn consider(m: Mod) {
 /// Whether a module's code hasn't been unpacked yet: the first bytes of several of its
 /// exports are all zero (real code never starts with `add [rax], al` everywhere).
 fn still_packed(exports: &[pe::Export]) -> bool {
-    let sample: Vec<&pe::Export> = exports.iter().step_by((exports.len() / 8).max(1)).take(8).collect();
+    let sample: Vec<&pe::Export> = exports
+        .iter()
+        .step_by((exports.len() / 8).max(1))
+        .take(8)
+        .collect();
     !sample.is_empty()
         && sample.iter().all(|e| {
             let addr = e.addr as usize;
@@ -639,7 +774,14 @@ fn unpacked(base: usize) -> bool {
         None
     } else {
         let mut h = ptr::null_mut();
-        if unsafe { GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, base as *const u16, &mut h) } == 0 {
+        if unsafe {
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                base as *const u16,
+                &mut h,
+            )
+        } == 0
+        {
             return false;
         }
         let guard = Pinned(h);
@@ -651,7 +793,12 @@ fn unpacked(base: usize) -> bool {
     let Ok(t) = (unsafe { pe::exports(base as *const u8) }) else {
         return false;
     };
-    let sample: Vec<&pe::Export> = t.code.iter().step_by((t.code.len() / 8).max(1)).take(8).collect();
+    let sample: Vec<&pe::Export> = t
+        .code
+        .iter()
+        .step_by((t.code.len() / 8).max(1))
+        .take(8)
+        .collect();
     !sample.is_empty()
         && sample.iter().all(|e| {
             let addr = e.addr as usize;
@@ -664,7 +811,8 @@ fn unpacked(base: usize) -> bool {
 }
 
 /// Packed modules whose entry point (DllMain) PeerParty stands in for: base -> theirs.
-static WRAPPED: LazyLock<Mutex<HashMap<usize, usize>>> = LazyLock::new(|| Mutex::new("watch.wrapped", HashMap::new()));
+static WRAPPED: LazyLock<Mutex<HashMap<usize, usize>>> =
+    LazyLock::new(|| Mutex::new("watch.wrapped", HashMap::new()));
 
 type DllMain = unsafe extern "system" fn(usize, u32, usize) -> i32;
 
@@ -673,7 +821,9 @@ type DllMain = unsafe extern "system" fn(usize, u32, usize) -> i32;
 /// `LoadLibrary` returns to the game. The module's own code isn't touched.
 fn wrap_entry(base: usize) -> bool {
     under_loader_lock(|| {
-        let Some(ptr) = ldr_entry(base) else { return false };
+        let Some(ptr) = ldr_entry(base) else {
+            return false;
+        };
         let entry = unsafe { &mut *ptr };
         let original = entry.entry_point as usize;
         if original == 0 || original == packed_entry as *const () as usize {
@@ -718,13 +868,19 @@ pub fn looked_up(module: usize) {
 fn recheck(module: Option<usize>) {
     // Checked with PACKED let go: `unpacked` pins the module, and its last FreeLibrary can
     // unload it on this thread, whose unload notice (`on_dll`) takes PACKED.
-    let bases: Vec<usize> = crate::sys::lock(&PACKED).iter().map(|(b, _, _, _)| *b).filter(|b| module.is_none_or(|m| m == *b)).collect();
+    let bases: Vec<usize> = crate::sys::lock(&PACKED)
+        .iter()
+        .map(|(b, _, _, _)| *b)
+        .filter(|b| module.is_none_or(|m| m == *b))
+        .collect();
     let now: HashMap<usize, bool> = bases.into_iter().map(|b| (b, unpacked(b))).collect();
     let ready: Vec<(usize, String, String)> = {
         let mut list = crate::sys::lock(&PACKED);
         let mut ready = Vec::new();
         list.retain_mut(|(base, full, name, seen)| {
-            let Some(&now) = now.get(base) else { return true };
+            let Some(&now) = now.get(base) else {
+                return true;
+            };
             let done = match module {
                 Some(_) => now,
                 None => {
@@ -899,11 +1055,18 @@ fn under_loader_lock<R>(f: impl FnOnce() -> R) -> R {
         }
         let lock = unsafe { GetProcAddress(ntdll, c"LdrLockLoaderLock".as_ptr().cast()) }?;
         let unlock = unsafe { GetProcAddress(ntdll, c"LdrUnlockLoaderLock".as_ptr().cast()) }?;
-        Some(unsafe { (mem::transmute::<_, Lock>(lock), mem::transmute::<_, Unlock>(unlock)) })
+        Some(unsafe {
+            (
+                mem::transmute::<_, Lock>(lock),
+                mem::transmute::<_, Unlock>(unlock),
+            )
+        })
     });
     const TRY_ONLY: u32 = 2;
     const ACQUIRED: u32 = 1;
-    let Some((lock, unlock)) = *FNS else { return f() };
+    let Some((lock, unlock)) = *FNS else {
+        return f();
+    };
     let mut cookie = 0usize;
     let mut held = false;
     for attempt in 0..200 {
@@ -916,7 +1079,11 @@ fn under_loader_lock<R>(f: impl FnOnce() -> R) -> R {
             held = true;
             break;
         }
-        std::thread::sleep(std::time::Duration::from_millis(if attempt < 20 { 0 } else { 1 }));
+        std::thread::sleep(std::time::Duration::from_millis(if attempt < 20 {
+            0
+        } else {
+            1
+        }));
     }
     struct Guard(Unlock, usize);
     impl Drop for Guard {
@@ -990,7 +1157,10 @@ fn file_name(name: String, full: &str) -> String {
     if !name.is_empty() {
         return name;
     }
-    full.rsplit(['\\', '/']).next().unwrap_or_default().to_string()
+    full.rsplit(['\\', '/'])
+        .next()
+        .unwrap_or_default()
+        .to_string()
 }
 
 fn utf16(u: &UnicodeString) -> String {
@@ -1046,27 +1216,91 @@ mod tests {
     #[test]
     fn second_copy_of_a_hooked_sdk_is_left_untouched() {
         let mut attached = HashMap::new();
-        assert_eq!(claim_sdk(&mut attached, sdk::Sdk::SteamApi, 0x1000, r"C:\game\steam_api64.dll", false), None);
-        assert_eq!(claim_sdk(&mut attached, sdk::Sdk::SteamApi, 0x1000, r"C:\game\steam_api64.dll", true), None);
         assert_eq!(
-            claim_sdk(&mut attached, sdk::Sdk::SteamApi, 0x2000, r"C:\game\wrapper\steam_api64.dll", false).as_deref(),
+            claim_sdk(
+                &mut attached,
+                sdk::Sdk::SteamApi,
+                0x1000,
+                r"C:\game\steam_api64.dll",
+                false
+            ),
+            None
+        );
+        assert_eq!(
+            claim_sdk(
+                &mut attached,
+                sdk::Sdk::SteamApi,
+                0x1000,
+                r"C:\game\steam_api64.dll",
+                true
+            ),
+            None
+        );
+        assert_eq!(
+            claim_sdk(
+                &mut attached,
+                sdk::Sdk::SteamApi,
+                0x2000,
+                r"C:\game\wrapper\steam_api64.dll",
+                false
+            )
+            .as_deref(),
             Some(r"C:\game\steam_api64.dll")
         );
         assert_eq!(
-            claim_sdk(&mut attached, sdk::Sdk::SteamApi, 0x2000, r"C:\game\wrapper\steam_api64.dll", true).as_deref(),
+            claim_sdk(
+                &mut attached,
+                sdk::Sdk::SteamApi,
+                0x2000,
+                r"C:\game\wrapper\steam_api64.dll",
+                true
+            )
+            .as_deref(),
             Some(r"C:\game\steam_api64.dll")
         );
-        assert_eq!(claim_sdk(&mut attached, sdk::Sdk::Eos, 0x3000, r"C:\game\EOSSDK-Win64-Shipping.dll", true), None);
+        assert_eq!(
+            claim_sdk(
+                &mut attached,
+                sdk::Sdk::Eos,
+                0x3000,
+                r"C:\game\EOSSDK-Win64-Shipping.dll",
+                true
+            ),
+            None
+        );
         // Unloading an unrelated module keeps the hooked one; unloading the hooked one frees it.
         release_attached_sdk(&mut attached, 0x2000);
         assert_eq!(
-            claim_sdk(&mut attached, sdk::Sdk::SteamApi, 0x4000, r"C:\game\steam_api64.dll", false).as_deref(),
+            claim_sdk(
+                &mut attached,
+                sdk::Sdk::SteamApi,
+                0x4000,
+                r"C:\game\steam_api64.dll",
+                false
+            )
+            .as_deref(),
             Some(r"C:\game\steam_api64.dll")
         );
         release_attached_sdk(&mut attached, 0x1000);
-        assert_eq!(claim_sdk(&mut attached, sdk::Sdk::SteamApi, 0x4000, r"C:\game\steam_api64.dll", true), None);
         assert_eq!(
-            claim_sdk(&mut attached, sdk::Sdk::Eos, 0x5000, r"C:\game\other\EOSSDK-Win64-Shipping.dll", false).as_deref(),
+            claim_sdk(
+                &mut attached,
+                sdk::Sdk::SteamApi,
+                0x4000,
+                r"C:\game\steam_api64.dll",
+                true
+            ),
+            None
+        );
+        assert_eq!(
+            claim_sdk(
+                &mut attached,
+                sdk::Sdk::Eos,
+                0x5000,
+                r"C:\game\other\EOSSDK-Win64-Shipping.dll",
+                false
+            )
+            .as_deref(),
             Some(r"C:\game\EOSSDK-Win64-Shipping.dll")
         );
         assert!(!single_instance_sdk(sdk::Sdk::SteamClient));
@@ -1078,9 +1312,18 @@ mod tests {
     /// at either slash (Wine paths).
     #[test]
     fn a_module_without_a_name_takes_its_paths() {
-        assert_eq!(file_name("steam_api64.dll".into(), r"C:\x\other.dll"), "steam_api64.dll");
-        assert_eq!(file_name(String::new(), r"Z:\home\me\Game\sdk.dll"), "sdk.dll");
-        assert_eq!(file_name(String::new(), r"Z:\home/me/Game/sdk.dll"), "sdk.dll");
+        assert_eq!(
+            file_name("steam_api64.dll".into(), r"C:\x\other.dll"),
+            "steam_api64.dll"
+        );
+        assert_eq!(
+            file_name(String::new(), r"Z:\home\me\Game\sdk.dll"),
+            "sdk.dll"
+        );
+        assert_eq!(
+            file_name(String::new(), r"Z:\home/me/Game/sdk.dll"),
+            "sdk.dll"
+        );
         assert_eq!(file_name(String::new(), "/home/me/Game/sdk.dll"), "sdk.dll");
         assert_eq!(file_name(String::new(), ""), "");
     }
@@ -1097,16 +1340,38 @@ mod tests {
         let client = r"C:\Program Files (x86)\Steam\steamclient.dll";
         #[cfg(target_arch = "x86_64")]
         let client = r"C:\Program Files (x86)\Steam\steamclient64.dll";
-        let listed = std::env::var(if cfg!(target_arch = "x86") { "PPTEST_SDK_DLLS_X86" } else { "PPTEST_SDK_DLLS" }).unwrap_or_default();
-        let mut cases: Vec<(String, Option<sdk::Sdk>)> = vec![(client.to_string(), Some(sdk::Sdk::SteamClient))];
-        cases.extend(listed.split(';').map(str::trim).filter(|s| !s.is_empty()).map(|s| (s.to_string(), None)));
+        let listed = std::env::var(if cfg!(target_arch = "x86") {
+            "PPTEST_SDK_DLLS_X86"
+        } else {
+            "PPTEST_SDK_DLLS"
+        })
+        .unwrap_or_default();
+        let mut cases: Vec<(String, Option<sdk::Sdk>)> =
+            vec![(client.to_string(), Some(sdk::Sdk::SteamClient))];
+        cases.extend(
+            listed
+                .split(';')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| (s.to_string(), None)),
+        );
         // Earlier runs' copies (made over ten minutes ago: a run going now may be about to
         // load its own) go, unless a process still has one loaded.
         let old = |e: &std::fs::DirEntry| {
-            e.metadata().and_then(|m| m.created()).is_ok_and(|t| t.elapsed().is_ok_and(|a| a.as_secs() > 600))
+            e.metadata()
+                .and_then(|m| m.created())
+                .is_ok_and(|t| t.elapsed().is_ok_and(|a| a.as_secs() > 600))
         };
-        for e in std::fs::read_dir(std::env::temp_dir()).into_iter().flatten().flatten() {
-            if e.file_name().to_string_lossy().starts_with("peerparty-probe-") && old(&e) {
+        for e in std::fs::read_dir(std::env::temp_dir())
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            if e.file_name()
+                .to_string_lossy()
+                .starts_with("peerparty-probe-")
+                && old(&e)
+            {
                 let _ = std::fs::remove_file(e.path());
             }
         }
@@ -1137,7 +1402,10 @@ mod tests {
             let table = unsafe { pe::exports(base.cast()).unwrap() };
             let names: Vec<&str> = table.code.iter().map(|e| e.name.as_str()).collect();
             let found = sdk::identify(names);
-            assert!(found.is_some() && (expect.is_none() || found == *expect), "{path}: {found:?}");
+            assert!(
+                found.is_some() && (expect.is_none() || found == *expect),
+                "{path}: {found:?}"
+            );
             let expect = found.unwrap();
             let typed = crate::steam::attach(expect, &table.code);
             let summary = crate::sys::hook::install(&table.code, &typed.skip, None);
@@ -1164,7 +1432,9 @@ mod tests {
             }
         }
         if ran == 0 {
-            crate::skip("no SDK image to probe: no Steam client here and PPTEST_SDK_DLLS names none");
+            crate::skip(
+                "no SDK image to probe: no Steam client here and PPTEST_SDK_DLLS names none",
+            );
         }
     }
 }

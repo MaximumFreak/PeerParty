@@ -58,7 +58,11 @@ pub(super) fn portmap_loop(weak: std::sync::Weak<Shared>) {
                 Err(e) => {
                     fails += 1;
                     next = Instant::now() + Duration::from_secs((60u64 << fails.min(5)).min(1800));
-                    let note = if renewing { format!("lost: {e}") } else { format!("none ({e})") };
+                    let note = if renewing {
+                        format!("lost: {e}")
+                    } else {
+                        format!("none ({e})")
+                    };
                     set_mapping(&sh, None, Some(note));
                 }
             }
@@ -76,7 +80,10 @@ pub(super) fn set_mapping(sh: &Arc<Shared>, m: Option<portmap::Mapping>, why: Op
     let note = match &m {
         Some(m) => match m.external() {
             Some(e) => format!("{}: external port {}", m.method.name(), e.port()),
-            None => format!("{}: mapped, but the router is behind another NAT (not announced)", m.method.name()),
+            None => format!(
+                "{}: mapped, but the router is behind another NAT (not announced)",
+                m.method.name()
+            ),
         },
         None => format!("none ({})", why.as_deref().unwrap_or("?")),
     };
@@ -93,7 +100,10 @@ pub(super) fn set_mapping(sh: &Arc<Shared>, m: Option<portmap::Mapping>, why: Op
     }
     let mut n = sh.map_note.lock();
     if n.as_deref() != Some(note.as_str()) {
-        sh.log(&format!("port mapping: {}", why.map(|w| w.to_string()).unwrap_or(note.clone())));
+        sh.log(&format!(
+            "port mapping: {}",
+            why.map(|w| w.to_string()).unwrap_or(note.clone())
+        ));
         *n = Some(note);
         drop(n);
         let mut d = sh.disc.lock();
@@ -166,7 +176,14 @@ pub fn probe(stun_servers: &[String], bootstrap: &[String]) -> io::Result<Probe>
     for name in stun_servers {
         let m = got.get(name).copied();
         p.lines.push(match m {
-            Some(m) => format!("stun {name}: we are {}", if redact::debug() { m.to_string() } else { redact::own(m) }),
+            Some(m) => format!(
+                "stun {name}: we are {}",
+                if redact::debug() {
+                    m.to_string()
+                } else {
+                    redact::own(m)
+                }
+            ),
             None => format!("stun {name}: no answer"),
         });
         p.stun.push((name.clone(), m));
@@ -187,8 +204,15 @@ pub fn probe(stun_servers: &[String], bootstrap: &[String]) -> io::Result<Probe>
         Ok(m) => {
             p.port_mapped = m.external().is_some();
             let line = match m.external() {
-                Some(e) => format!("port mapping: {} forwards external port {} to us", m.method.name(), e.port()),
-                None => format!("port mapping: {} works, but this router is behind another NAT (carrier NAT?)", m.method.name()),
+                Some(e) => format!(
+                    "port mapping: {} forwards external port {} to us",
+                    m.method.name(),
+                    e.port()
+                ),
+                None => format!(
+                    "port mapping: {} works, but this router is behind another NAT (carrier NAT?)",
+                    m.method.name()
+                ),
             };
             m.remove();
             line
@@ -198,7 +222,8 @@ pub fn probe(stun_servers: &[String], bootstrap: &[String]) -> io::Result<Probe>
     // DHT: announce from a, then look up from b.
     let seeds = resolve(bootstrap);
     p.dht_seeds = seeds.len();
-    p.lines.push(format!("dht: {} bootstrap address(es)", seeds.len()));
+    p.lines
+        .push(format!("dht: {} bootstrap address(es)", seeds.len()));
     let topic: [u8; 20] = crypto::random_array();
     let run = |sock: &UdpSocket, announce: bool, buf: &mut [u8]| -> (Dht, Vec<dht::Done>) {
         let mut d = Dht::new(seeds.clone(), Vec::new());
@@ -236,17 +261,30 @@ pub fn probe(stun_servers: &[String], bootstrap: &[String]) -> io::Result<Probe>
         "dht: {} replies, {} nodes, external address {}, announced to {} node(s)",
         da.replies,
         da.good_nodes().len(),
-        da.external.map(|e| if redact::debug() { e.to_string() } else { redact::own(e) }).unwrap_or("unknown".into()),
+        da.external
+            .map(|e| if redact::debug() {
+                e.to_string()
+            } else {
+                redact::own(e)
+            })
+            .unwrap_or("unknown".into()),
         p.announced_to
     ));
     let (mut db, _) = run(&b, false, &mut buf);
     let found: Vec<SocketAddr> = db.drain_found().into_iter().map(|(_, a)| a).collect();
-    let want_port = da.external.map(|e| e.port()).or(mapped.first().map(|m| m.port()));
+    let want_port = da
+        .external
+        .map(|e| e.port())
+        .or(mapped.first().map(|m| m.port()));
     p.found_own_announce = found.iter().any(|f| Some(f.port()) == want_port);
     p.lines.push(format!(
         "dht: a second socket found {} address(es) under the test topic{}",
         found.len(),
-        if p.found_own_announce { ", including the first socket's" } else { "" }
+        if p.found_own_announce {
+            ", including the first socket's"
+        } else {
+            ""
+        }
     ));
     Ok(p)
 }

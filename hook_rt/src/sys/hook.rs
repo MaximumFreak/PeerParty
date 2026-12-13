@@ -2,11 +2,11 @@
 //! ABI treats as volatile (Win64, or all of them on x86), logs the call, then jumps
 //! to retour's trampoline. The original function still runs unchanged.
 
+use peerparty_core::sync::Mutex;
 use std::collections::{HashMap, HashSet};
 use std::ffi::CStr;
 use std::panic::AssertUnwindSafe;
 use std::sync::{LazyLock, OnceLock};
-use peerparty_core::sync::Mutex;
 
 use retour::RawDetour;
 
@@ -50,7 +50,9 @@ pub struct Paused(Vec<(windows_sys::Win32::Foundation::HANDLE, bool)>);
 impl Paused {
     fn suspend_all(&mut self) {
         for (h, paused) in &mut self.0 {
-            if !*paused && unsafe { windows_sys::Win32::System::Threading::SuspendThread(*h) } != u32::MAX {
+            if !*paused
+                && unsafe { windows_sys::Win32::System::Threading::SuspendThread(*h) } != u32::MAX
+            {
                 *paused = true;
             }
         }
@@ -119,7 +121,11 @@ pub fn freeze(at: &[usize]) -> Option<Paused> {
     // A thread caught in those bytes runs on for a moment, then all are paused again.
     for attempt in 0..100 {
         threads.suspend_all();
-        if !threads.0.iter().any(|(h, paused)| *paused && at.iter().any(|&a| inside(*h, a))) {
+        if !threads
+            .0
+            .iter()
+            .any(|(h, paused)| *paused && at.iter().any(|&a| inside(*h, a)))
+        {
             break;
         }
         if attempt + 1 < 100 {
@@ -185,7 +191,14 @@ pub fn wx_block(size: usize) -> Option<(usize, usize)> {
         return None;
     }
     unsafe {
-        let section = CreateFileMappingW(INVALID_HANDLE_VALUE, std::ptr::null(), PAGE_EXECUTE_READWRITE, (size as u64 >> 32) as u32, size as u32, std::ptr::null());
+        let section = CreateFileMappingW(
+            INVALID_HANDLE_VALUE,
+            std::ptr::null(),
+            PAGE_EXECUTE_READWRITE,
+            (size as u64 >> 32) as u32,
+            size as u32,
+            std::ptr::null(),
+        );
         if section.is_null() {
             return None;
         }
@@ -242,14 +255,20 @@ static SWAPPED: LazyLock<Mutex<HashMap<(usize, String), usize>>> = LazyLock::new
 /// The call-logging stub of export `name` of the SDK at `base`, when its calls are
 /// logged through the swap.
 pub fn stub_for(base: usize, name: &str) -> Option<usize> {
-    crate::sys::lock(&SWAPPED).get(&(base, name.to_string())).copied()
+    crate::sys::lock(&SWAPPED)
+        .get(&(base, name.to_string()))
+        .copied()
 }
 
 /// Whether `name` is left without call logging by `PEERPARTY_CALLS_SKIP` (name prefixes,
 /// comma-separated; `*` for every export): for finding which hooked export a game
 /// objects to, a few at a time.
 fn calls_skipped(name: &str, prefixes: &str) -> bool {
-    prefixes.split(',').map(str::trim).filter(|p| !p.is_empty()).any(|p| p == "*" || name.starts_with(p))
+    prefixes
+        .split(',')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .any(|p| p == "*" || name.starts_with(p))
 }
 
 fn install_locked(exports: &[Export], skip: &HashSet<usize>, swapped: Option<usize>) -> Summary {
@@ -330,7 +349,9 @@ fn install_locked(exports: &[Export], skip: &HashSet<usize>, swapped: Option<usi
         summary.hooked += 1;
     }
     if left > 0 {
-        log!("calls: {left} export(s) left without call logging (PEERPARTY_CALLS_SKIP={skip_names})");
+        log!(
+            "calls: {left} export(s) left without call logging (PEERPARTY_CALLS_SKIP={skip_names})"
+        );
     }
     summary
 }
@@ -529,8 +550,16 @@ unsafe extern "C" fn on_enter(
                 log!("call {text} n={n} {extra}");
             }
         });
-        if let Some(method) = CALL_OBSERVER.get().and_then(|obs| (obs.check_bypass)(&text, a1)) {
-            log::gap("steam", &format!("{method} ran on steam_api's own object, not PeerParty's stand-in: the game got that object some way PeerParty doesn't wrap, so this never reaches the LAN"));
+        if let Some(method) = CALL_OBSERVER
+            .get()
+            .and_then(|obs| (obs.check_bypass)(&text, a1))
+        {
+            log::gap(
+                "steam",
+                &format!(
+                    "{method} ran on steam_api's own object, not PeerParty's stand-in: the game got that object some way PeerParty doesn't wrap, so this never reaches the LAN"
+                ),
+            );
         }
     }));
 }
@@ -615,7 +644,16 @@ mod tests {
         if SEAM_THREAD.load(Ordering::Acquire) != me {
             return;
         }
-        let h = unsafe { CreateThread(std::ptr::null(), 0, Some(watchdog), std::ptr::null(), 0, std::ptr::null_mut()) };
+        let h = unsafe {
+            CreateThread(
+                std::ptr::null(),
+                0,
+                Some(watchdog),
+                std::ptr::null(),
+                0,
+                std::ptr::null_mut(),
+            )
+        };
         WATCHDOG_HANDLE.store(h as usize, Ordering::Release);
         // Nothing is paused yet, so the watchdog can't end these waits: they are bounded
         // (a few seconds each, up to ~78 s at the default 15.6 ms timer resolution) and a failed set-up is reported by the test, never a hang.
@@ -660,8 +698,14 @@ mod tests {
 
     #[test]
     fn calls_skip_takes_name_prefixes() {
-        assert!(calls_skipped("SteamAPI_RunCallbacks", "SteamInternal_, SteamAPI_Run"));
-        assert!(!calls_skipped("SteamAPI_Init", "SteamInternal_,SteamAPI_Run"));
+        assert!(calls_skipped(
+            "SteamAPI_RunCallbacks",
+            "SteamInternal_, SteamAPI_Run"
+        ));
+        assert!(!calls_skipped(
+            "SteamAPI_Init",
+            "SteamInternal_,SteamAPI_Run"
+        ));
         assert!(calls_skipped("anything", "*"));
         assert!(!calls_skipped("SteamAPI_Init", ""));
         assert!(!calls_skipped("SteamAPI_Init", " , "));
@@ -700,7 +744,15 @@ mod tests {
 
     /// `sum7` again, a function of its own for the swap path.
     #[inline(never)]
-    unsafe extern "C" fn sum8(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g: usize) -> usize {
+    unsafe extern "C" fn sum8(
+        a: usize,
+        b: usize,
+        c: usize,
+        d: usize,
+        e: usize,
+        f: usize,
+        g: usize,
+    ) -> usize {
         black_box(a + b + c + d + e + f) + g
     }
 
@@ -724,7 +776,9 @@ mod tests {
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn relocates_rip_operand_with_trailing_immediate() {
-        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc};
+        use windows_sys::Win32::System::Memory::{
+            MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc,
+        };
         let code = unsafe {
             VirtualAlloc(
                 std::ptr::null(),
@@ -810,9 +864,19 @@ mod tests {
         // Through the swap: the function's code stays as it was, and its stub (what the
         // game is handed by name) logs, then runs it.
         let before: Vec<u8> = unsafe { std::slice::from_raw_parts(sum8 as *const u8, 16) }.to_vec();
-        let summary = install(&[Export { name: "SumEight".into(), addr: sum8 as *const () }], &HashSet::new(), Some(0x5eed));
+        let summary = install(
+            &[Export {
+                name: "SumEight".into(),
+                addr: sum8 as *const (),
+            }],
+            &HashSet::new(),
+            Some(0x5eed),
+        );
         assert_eq!(summary.hooked, 1);
-        assert_eq!(unsafe { std::slice::from_raw_parts(sum8 as *const u8, 16) }, &before[..]);
+        assert_eq!(
+            unsafe { std::slice::from_raw_parts(sum8 as *const u8, 16) },
+            &before[..]
+        );
         assert_eq!(stub_for(0x5eed, "Other"), None);
         let stub: unsafe extern "C" fn(usize, usize, usize, usize, usize, usize, usize) -> usize =
             unsafe { std::mem::transmute(stub_for(0x5eed, "SumEight").expect("stub")) };
@@ -841,8 +905,8 @@ mod tests {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicBool, Ordering};
         use windows_sys::Win32::System::Memory::{
-            GetProcessHeap, HeapLock, HeapUnlock, MEMORY_BASIC_INFORMATION, MEM_COMMIT,
-            MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, VirtualAlloc,
+            GetProcessHeap, HeapLock, HeapUnlock, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE,
+            MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, VirtualAlloc,
             VirtualFree, VirtualProtect, VirtualQuery,
         };
 
@@ -863,14 +927,20 @@ mod tests {
         unsafe { std::ptr::copy_nonoverlapping(body.as_ptr(), entry, body.len()) };
 
         let mut old = 0u32;
-        assert_ne!(unsafe { VirtualProtect(pages.cast(), 0x1000, PAGE_EXECUTE_READ, &mut old) }, 0);
+        assert_ne!(
+            unsafe { VirtualProtect(pages.cast(), 0x1000, PAGE_EXECUTE_READ, &mut old) },
+            0
+        );
 
         let func: unsafe extern "C" fn() -> u32 = unsafe { std::mem::transmute(entry) };
         assert_eq!(unsafe { black_box(func)() }, 11);
 
         let prot = |p: *const u8| -> u32 {
             let mut mbi: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
-            assert_ne!(unsafe { VirtualQuery(p.cast(), &mut mbi, size_of::<MEMORY_BASIC_INFORMATION>()) }, 0);
+            assert_ne!(
+                unsafe { VirtualQuery(p.cast(), &mut mbi, size_of::<MEMORY_BASIC_INFORMATION>()) },
+                0
+            );
             mbi.Protect
         };
 
@@ -944,7 +1014,10 @@ mod tests {
         let body: [u8; 6] = [0xB8, 11, 0, 0, 0, 0xC3];
         unsafe { std::ptr::copy_nonoverlapping(body.as_ptr(), code, body.len()) };
         let mut old = 0u32;
-        assert_ne!(unsafe { VirtualProtect(code.cast(), 0x1000, PAGE_EXECUTE_READ, &mut old) }, 0);
+        assert_ne!(
+            unsafe { VirtualProtect(code.cast(), 0x1000, PAGE_EXECUTE_READ, &mut old) },
+            0
+        );
 
         let stop = Arc::new(AtomicBool::new(false));
         let workers: Vec<_> = (0..4)
@@ -1030,14 +1103,21 @@ mod tests {
 
             SEAM_THREAD.store(0, Ordering::Release);
             DONE.store(true, Ordering::Release);
-            let w = WATCHDOG_HANDLE.load(Ordering::Acquire) as windows_sys::Win32::Foundation::HANDLE;
+            let w =
+                WATCHDOG_HANDLE.load(Ordering::Acquire) as windows_sys::Win32::Foundation::HANDLE;
             if !w.is_null() {
                 unsafe { WaitForSingleObject(w, 5000) };
                 unsafe { CloseHandle(w) };
             }
             holder.join().unwrap();
-            assert!(!SETUP_FAILED.load(Ordering::Acquire), "test set-up failed (watchdog or HeapLock)");
-            assert!(!TIMED_OUT.load(Ordering::Acquire), "freeze blocked on the heap lock held by a paused thread");
+            assert!(
+                !SETUP_FAILED.load(Ordering::Acquire),
+                "test set-up failed (watchdog or HeapLock)"
+            );
+            assert!(
+                !TIMED_OUT.load(Ordering::Acquire),
+                "freeze blocked on the heap lock held by a paused thread"
+            );
             assert_eq!(got, 42);
         });
     }

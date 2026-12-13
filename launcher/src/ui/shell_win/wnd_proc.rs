@@ -2,9 +2,16 @@
 
 use super::*;
 
-pub(super) unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { wnd_proc_inner(hwnd, msg, wp, lp) }))
-        .unwrap_or_else(|_| unsafe { DefWindowProcW(hwnd, msg, wp, lp) })
+pub(super) unsafe extern "system" fn wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        wnd_proc_inner(hwnd, msg, wp, lp)
+    }))
+    .unwrap_or_else(|_| unsafe { DefWindowProcW(hwnd, msg, wp, lp) })
 }
 
 unsafe fn wnd_proc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -31,7 +38,15 @@ unsafe fn wnd_proc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESUL
             if lp != 0 {
                 let params = unsafe { &mut *(lp as *mut RestoreParams) };
                 let gpu = params.gpu.take();
-                unsafe { restore_to_launcher(hwnd, st, params.keep_fullscreen, params.defer_geometry, gpu) };
+                unsafe {
+                    restore_to_launcher(
+                        hwnd,
+                        st,
+                        params.keep_fullscreen,
+                        params.defer_geometry,
+                        gpu,
+                    )
+                };
             }
             return 0;
         }
@@ -39,9 +54,15 @@ unsafe fn wnd_proc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESUL
             if st.mode() == ShellMode::Session {
                 let wd_ptr = st.session_wdata.load(Ordering::Acquire);
                 let wd = (!wd_ptr.is_null()).then(|| unsafe { &*wd_ptr });
-                let overlay_owns = wp != 0 || wd.is_some_and(|d| d.overlay_owns_pointer.load(Ordering::Relaxed));
+                let overlay_owns =
+                    wp != 0 || wd.is_some_and(|d| d.overlay_owns_pointer.load(Ordering::Relaxed));
                 let mut pt = POINT { x: 0, y: 0 };
-                let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+                let mut rc = RECT {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                };
                 unsafe {
                     let inside = GetCursorPos(&mut pt) != 0
                         && ScreenToClient(hwnd, &mut pt) != 0
@@ -55,7 +76,9 @@ unsafe fn wnd_proc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESUL
                         SetCursor(cur);
                         crate::host::compositor::win::drain_deferred_cursors_except(cur as usize);
                     } else {
-                        crate::host::compositor::win::drain_deferred_cursors_except(GetCursor() as usize);
+                        crate::host::compositor::win::drain_deferred_cursors_except(
+                            GetCursor() as usize
+                        );
                     }
                 }
             } else {
@@ -83,7 +106,9 @@ unsafe fn wnd_proc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESUL
             if new_dpi >= 96 {
                 st.dpi.store(new_dpi, Ordering::Release);
             }
-            return unsafe { crate::host::compositor::win::handle_session_msg(hwnd, msg, wp, lp, wd) };
+            return unsafe {
+                crate::host::compositor::win::handle_session_msg(hwnd, msg, wp, lp, wd)
+            };
         }
         if msg == WM_GETMINMAXINFO {
             return unsafe { DefWindowProcW(hwnd, msg, wp, lp) };
@@ -92,22 +117,36 @@ unsafe fn wnd_proc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESUL
     }
 
     let ppp_bits = st.launching_ppp_bits.load(Ordering::Acquire);
-    let ppp = if ppp_bits != 0 { f32::from_bits(ppp_bits) } else { (st.dpi.load(Ordering::Relaxed).max(96) as f32) / 96.0 };
+    let ppp = if ppp_bits != 0 {
+        f32::from_bits(ppp_bits)
+    } else {
+        (st.dpi.load(Ordering::Relaxed).max(96) as f32) / 96.0
+    };
     let push = |ev: egui::Event| {
         st.events.lock().push_back(ev);
         st.repaint.store(true, Ordering::Release);
     };
 
     match msg {
-        WM_NCCALCSIZE if wp != 0 && !st.couch.load(Ordering::Relaxed) && !st.fullscreen_morphed.load(Ordering::Acquire) => {
+        WM_NCCALCSIZE
+            if wp != 0
+                && !st.couch.load(Ordering::Relaxed)
+                && !st.fullscreen_morphed.load(Ordering::Acquire) =>
+        {
             // Remove the native Windows title bar so our unified 52px top bar IS the title
             // bar, while keeping WS_OVERLAPPEDWINDOW's native Aero Snap, resize, and shadow.
             let params = unsafe { &mut *(lp as *mut NCCALCSIZE_PARAMS) };
             if unsafe { IsZoomed(hwnd) } != 0 {
                 let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
-                let pad = unsafe { windows_sys::Win32::UI::HiDpi::GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi) };
-                let fx = unsafe { windows_sys::Win32::UI::HiDpi::GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) } + pad;
-                let fy = unsafe { windows_sys::Win32::UI::HiDpi::GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) } + pad;
+                let pad = unsafe {
+                    windows_sys::Win32::UI::HiDpi::GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi)
+                };
+                let fx = unsafe {
+                    windows_sys::Win32::UI::HiDpi::GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi)
+                } + pad;
+                let fy = unsafe {
+                    windows_sys::Win32::UI::HiDpi::GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi)
+                } + pad;
                 params.rgrc[0].left += fx;
                 params.rgrc[0].top += fy;
                 params.rgrc[0].right -= fx;
@@ -122,12 +161,18 @@ unsafe fn wnd_proc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESUL
             unsafe { ValidateRect(hwnd, std::ptr::null()) };
             0
         }
-        WM_NCACTIVATE if !st.couch.load(Ordering::Relaxed) && !st.fullscreen_morphed.load(Ordering::Acquire) => {
+        WM_NCACTIVATE
+            if !st.couch.load(Ordering::Relaxed)
+                && !st.fullscreen_morphed.load(Ordering::Acquire) =>
+        {
             // Pass lParam = -1 so Win32 updates activation state without painting default
             // non-client titlebar/border chrome over our custom D3D11 top bar.
             unsafe { DefWindowProcW(hwnd, msg, wp, -1) }
         }
-        WM_NCHITTEST if !st.couch.load(Ordering::Relaxed) && !st.fullscreen_morphed.load(Ordering::Acquire) => {
+        WM_NCHITTEST
+            if !st.couch.load(Ordering::Relaxed)
+                && !st.fullscreen_morphed.load(Ordering::Acquire) =>
+        {
             let hit = unsafe { DefWindowProcW(hwnd, msg, wp, lp) };
             if hit != HTCLIENT as isize {
                 return hit;
@@ -192,10 +237,20 @@ unsafe fn wnd_proc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESUL
             if new_dpi >= 96 {
                 st.dpi.store(new_dpi, Ordering::Release);
             }
-            if !st.restoring_placement.load(Ordering::Acquire) && !st.fullscreen_morphed.load(Ordering::Acquire) {
+            if !st.restoring_placement.load(Ordering::Acquire)
+                && !st.fullscreen_morphed.load(Ordering::Acquire)
+            {
                 let r = unsafe { &*(lp as *const RECT) };
                 unsafe {
-                    SetWindowPos(hwnd, std::ptr::null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+                    SetWindowPos(
+                        hwnd,
+                        std::ptr::null_mut(),
+                        r.left,
+                        r.top,
+                        r.right - r.left,
+                        r.bottom - r.top,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
                 }
             }
             st.resized.store(true, Ordering::Release);
@@ -215,12 +270,16 @@ unsafe fn wnd_proc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESUL
         WM_MOUSEMOVE => {
             if !st.pointer_in_client.swap(true, Ordering::AcqRel) {
                 let mut tme = windows_sys::Win32::UI::Input::KeyboardAndMouse::TRACKMOUSEEVENT {
-                    cbSize: std::mem::size_of::<windows_sys::Win32::UI::Input::KeyboardAndMouse::TRACKMOUSEEVENT>() as u32,
+                    cbSize: std::mem::size_of::<
+                        windows_sys::Win32::UI::Input::KeyboardAndMouse::TRACKMOUSEEVENT,
+                    >() as u32,
                     dwFlags: windows_sys::Win32::UI::Input::KeyboardAndMouse::TME_LEAVE,
                     hwndTrack: hwnd,
                     dwHoverTime: 0,
                 };
-                unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::TrackMouseEvent(&mut tme) };
+                unsafe {
+                    windows_sys::Win32::UI::Input::KeyboardAndMouse::TrackMouseEvent(&mut tme)
+                };
             }
             push(egui::Event::PointerMoved(lparam_pos(lp, ppp)));
             0
@@ -238,28 +297,58 @@ unsafe fn wnd_proc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESUL
         }
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
             unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::SetCapture(hwnd) };
-            push(egui::Event::PointerButton { pos: lparam_pos(lp, ppp), button: PointerButton::Primary, pressed: true, modifiers: current_modifiers() });
+            push(egui::Event::PointerButton {
+                pos: lparam_pos(lp, ppp),
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: current_modifiers(),
+            });
             0
         }
         WM_LBUTTONUP => {
             unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture() };
-            push(egui::Event::PointerButton { pos: lparam_pos(lp, ppp), button: PointerButton::Primary, pressed: false, modifiers: current_modifiers() });
+            push(egui::Event::PointerButton {
+                pos: lparam_pos(lp, ppp),
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: current_modifiers(),
+            });
             0
         }
         WM_RBUTTONDOWN | WM_RBUTTONDBLCLK => {
-            push(egui::Event::PointerButton { pos: lparam_pos(lp, ppp), button: PointerButton::Secondary, pressed: true, modifiers: current_modifiers() });
+            push(egui::Event::PointerButton {
+                pos: lparam_pos(lp, ppp),
+                button: PointerButton::Secondary,
+                pressed: true,
+                modifiers: current_modifiers(),
+            });
             0
         }
         WM_RBUTTONUP => {
-            push(egui::Event::PointerButton { pos: lparam_pos(lp, ppp), button: PointerButton::Secondary, pressed: false, modifiers: current_modifiers() });
+            push(egui::Event::PointerButton {
+                pos: lparam_pos(lp, ppp),
+                button: PointerButton::Secondary,
+                pressed: false,
+                modifiers: current_modifiers(),
+            });
             0
         }
         WM_MBUTTONDOWN => {
-            push(egui::Event::PointerButton { pos: lparam_pos(lp, ppp), button: PointerButton::Middle, pressed: true, modifiers: current_modifiers() });
+            push(egui::Event::PointerButton {
+                pos: lparam_pos(lp, ppp),
+                button: PointerButton::Middle,
+                pressed: true,
+                modifiers: current_modifiers(),
+            });
             0
         }
         WM_MBUTTONUP => {
-            push(egui::Event::PointerButton { pos: lparam_pos(lp, ppp), button: PointerButton::Middle, pressed: false, modifiers: current_modifiers() });
+            push(egui::Event::PointerButton {
+                pos: lparam_pos(lp, ppp),
+                button: PointerButton::Middle,
+                pressed: false,
+                modifiers: current_modifiers(),
+            });
             0
         }
         WM_MOUSEWHEEL => {
@@ -301,7 +390,13 @@ unsafe fn wnd_proc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESUL
                 }
             }
             if let Some(key) = vk_to_egui_key(vk) {
-                push(egui::Event::Key { key, physical_key: Some(key), pressed: true, repeat, modifiers: mods });
+                push(egui::Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed: true,
+                    repeat,
+                    modifiers: mods,
+                });
             }
             if msg == WM_SYSKEYDOWN && vk == 0x73 {
                 return unsafe { DefWindowProcW(hwnd, msg, wp, lp) }; // Alt+F4
@@ -310,7 +405,13 @@ unsafe fn wnd_proc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESUL
         }
         WM_KEYUP | WM_SYSKEYUP => {
             if let Some(key) = vk_to_egui_key(wp as u32) {
-                push(egui::Event::Key { key, physical_key: Some(key), pressed: false, repeat: false, modifiers: current_modifiers() });
+                push(egui::Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed: false,
+                    repeat: false,
+                    modifiers: current_modifiers(),
+                });
             }
             0
         }
@@ -321,7 +422,8 @@ unsafe fn wnd_proc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESUL
                 *sur = Some(unit);
                 None
             } else if (0xDC00..=0xDFFF).contains(&unit) {
-                sur.take().and_then(|hi| char::decode_utf16([hi, unit]).next()?.ok())
+                sur.take()
+                    .and_then(|hi| char::decode_utf16([hi, unit]).next()?.ok())
             } else {
                 *sur = None;
                 char::from_u32(u32::from(unit))
@@ -344,4 +446,3 @@ unsafe fn wnd_proc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESUL
         _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
     }
 }
-

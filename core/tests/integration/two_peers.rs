@@ -11,8 +11,12 @@ fn base_port(offset: u16) -> u16 {
     // This file's own block of ports, claimed for this process from every other test
     // on this PC (core/src/test_ports.rs).
     static BASE: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
-    assert!(offset < peerparty_core::test_ports::BLOCK, "port offset {offset} is past the block");
-    *BASE.get_or_init(|| peerparty_core::test_ports::claim(peerparty_core::test_ports::BLOCK)) + offset
+    assert!(
+        offset < peerparty_core::test_ports::BLOCK,
+        "port offset {offset} is past the block"
+    );
+    *BASE.get_or_init(|| peerparty_core::test_ports::claim(peerparty_core::test_ports::BLOCK))
+        + offset
 }
 
 fn start(game: &str, port: u16, name: &str) -> Lan {
@@ -49,7 +53,10 @@ fn two_copies_meet_lobby_and_talk() {
     // Production waits 5s for a Hello. An idle connection must outlive that, because the
     // timeout is cleared once the Hello is done. A shorter one proves the same thing.
     let handshake = Duration::from_millis(250);
-    let _timing = TestTiming::install(TestIntervals { handshake: Some(handshake), ..TestIntervals::NONE });
+    let _timing = TestTiming::install(TestIntervals {
+        handshake: Some(handshake),
+        ..TestIntervals::NONE
+    });
     let port = base_port(0);
     let game = format!("test:{}", std::process::id());
     let a = start(&game, port, "a");
@@ -128,7 +135,8 @@ fn two_copies_meet_lobby_and_talk() {
         value: Value::Bool(true),
         public: true,
     };
-    b.update(&hosted.id, None, std::slice::from_ref(&ready), &[]).unwrap();
+    b.update(&hosted.id, None, std::slice::from_ref(&ready), &[])
+        .unwrap();
     wait(&a, &mut ea, |e| {
         *e == Event::MemberUpdated {
             lobby: hosted.id.clone(),
@@ -179,8 +187,7 @@ fn two_copies_meet_lobby_and_talk() {
     a.accept(b.me(), "game");
     wait(&a, &mut ea, |e| matches!(e, Event::ChanOpen { .. }));
     wait(&b, &mut eb, |e| matches!(e, Event::ChanOpen { .. }));
-    let packet = super::wait_for(Duration::from_secs(5), || a.receive(Some(1)))
-        .expect("no packet");
+    let packet = super::wait_for(Duration::from_secs(5), || a.receive(Some(1))).expect("no packet");
     assert_eq!(packet.data, b"hello");
     assert_eq!(packet.peer, b.me());
     assert!(packet.ordered, "reliable data comes off the TCP stream");
@@ -206,27 +213,51 @@ fn two_copies_meet_lobby_and_talk() {
             assert!(!p.ordered, "unreliable data came as a datagram");
             got.push(p.data[1]);
         }
-        assert!(Instant::now() < deadline, "unreliable packets lost: {got:?}");
+        assert!(
+            Instant::now() < deadline,
+            "unreliable packets lost: {got:?}"
+        );
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(got.len(), 5);
 
     // On a channel of its own, B sends a last message and closes at once: A still
     // reads it after the close.
-    assert_eq!(b.send(a.me(), "last", 2, b"first", true, true, true), SendResult::Held);
-    wait(&a, &mut ea, |e| *e == Event::ChanRequest { peer: b.me(), socket: "last".into() });
-    a.accept(b.me(), "last");
-    wait(&b, &mut eb, |e| matches!(e, Event::ChanOpen { socket, .. } if socket == "last"));
-    assert_eq!(b.send(a.me(), "last", 2, b"bye", true, true, true), SendResult::Sent);
-    b.close_socket("last");
+    assert_eq!(
+        b.send(a.me(), "last", 2, b"first", true, true, true),
+        SendResult::Held
+    );
     wait(&a, &mut ea, |e| {
-        matches!(e, Event::ChanClosed { reason: CloseReason::ByPeer, socket, .. } if socket == "last")
+        *e == Event::ChanRequest {
+            peer: b.me(),
+            socket: "last".into(),
+        }
     });
+    a.accept(b.me(), "last");
+    wait(
+        &b,
+        &mut eb,
+        |e| matches!(e, Event::ChanOpen { socket, .. } if socket == "last"),
+    );
+    assert_eq!(
+        b.send(a.me(), "last", 2, b"bye", true, true, true),
+        SendResult::Sent
+    );
+    b.close_socket("last");
+    wait(
+        &a,
+        &mut ea,
+        |e| matches!(e, Event::ChanClosed { reason: CloseReason::ByPeer, socket, .. } if socket == "last"),
+    );
     let mut read = Vec::new();
     while let Some(p) = a.receive(Some(2)) {
         read.push(p.data);
     }
-    assert_eq!(read, [b"first".to_vec(), b"bye".to_vec()], "what B sent before closing");
+    assert_eq!(
+        read,
+        [b"first".to_vec(), b"bye".to_vec()],
+        "what B sent before closing"
+    );
 
     // A vanishes: B's channel closes and B inherits the lobby.
     let a_port = a.tcp_port();
@@ -271,10 +302,14 @@ fn a_silent_caller_learns_nothing() {
     let port = base_port(2);
     let a = start(&format!("test:silent:{}", std::process::id()), port, "a");
     let mut s = std::net::TcpStream::connect(("127.0.0.1", a.tcp_port())).unwrap();
-    s.set_read_timeout(Some(Duration::from_millis(600))).unwrap();
+    s.set_read_timeout(Some(Duration::from_millis(600)))
+        .unwrap();
     let mut buf = [0u8; 256];
     // Nothing comes: the read times out, or the engine hangs up; no bytes either way.
-    assert!(matches!(s.read(&mut buf), Ok(0) | Err(_)), "the engine spoke first");
+    assert!(
+        matches!(s.read(&mut buf), Ok(0) | Err(_)),
+        "the engine spoke first"
+    );
     a.shutdown();
 }
 
@@ -289,7 +324,11 @@ fn an_auth_ticket_proves_its_maker() {
     let mut ticket = b"steam_api's own ticket bytes".to_vec();
     ticket.extend(a.auth_ticket().expect("a proof"));
     assert_eq!(b.check_auth_ticket(&ticket, a.me()), Some(true));
-    assert_eq!(b.check_auth_ticket(&ticket, b.me()), Some(false), "a's ticket claimed as b's");
+    assert_eq!(
+        b.check_auth_ticket(&ticket, b.me()),
+        Some(false),
+        "a's ticket claimed as b's"
+    );
     let mut altered = ticket.clone();
     let last = altered.len() - 1;
     altered[last] ^= 1;
@@ -315,7 +354,18 @@ fn an_id_cant_be_claimed_without_its_key() {
     let a = start(&game, port, "a");
     let ben = Identity::ephemeral("ben");
     let (ben_id, ben_key) = (ben.id, ben.key.public());
-    let b = Lan::start(Options { game: game.clone(), identity: ben, discovery_port: port, extra_targets: Vec::new(), log: quiet, internet: None, public: None, lan_discovery: true, public_voice: None }).expect("start");
+    let b = Lan::start(Options {
+        game: game.clone(),
+        identity: ben,
+        discovery_port: port,
+        extra_targets: Vec::new(),
+        log: quiet,
+        internet: None,
+        public: None,
+        lan_discovery: true,
+        public_voice: None,
+    })
+    .expect("start");
     let (mut ea, mut eb) = (Vec::new(), Vec::new());
     wait(&a, &mut ea, |e| *e == Event::PeerJoined(ben_id));
     wait(&b, &mut eb, |e| *e == Event::PeerJoined(a.me()));
@@ -335,7 +385,12 @@ fn an_id_cant_be_claimed_without_its_key() {
         s.read_exact(&mut body).unwrap();
         let (a_id, a_nonce) = mesh_hello_read(&body).expect("a hello");
         assert_eq!(a_id, a.me());
-        s.write_all(&mesh_proof(signer.sign_hello(&game, (id, &mine), (a_id, &a_nonce)))).unwrap();
+        s.write_all(&mesh_proof(signer.sign_hello(
+            &game,
+            (id, &mine),
+            (a_id, &a_nonce),
+        )))
+        .unwrap();
         // The engine's own proof comes either way; after it, a connection that was let
         // in stays open and quiet, and one that wasn't is closed.
         s.read_exact(&mut len).expect("the engine's proof");
@@ -347,22 +402,42 @@ fn an_id_cant_be_claimed_without_its_key() {
             Ok(0) => false,
             Ok(_) => true,
             // Hung up on, with a reset rather than an end.
-            Err(e) if !matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => false,
+            Err(e)
+                if !matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                false
+            }
             Err(_) => true,
         }
     };
 
     let eve = IdentityKey::generate();
     // Ben's id with Eve's own key: the id isn't that key's.
-    assert!(!claim(ben_id, eve.public(), &eve, Duration::from_secs(10)), "an id was taken with another key");
+    assert!(
+        !claim(ben_id, eve.public(), &eve, Duration::from_secs(10)),
+        "an id was taken with another key"
+    );
     // Ben's id and Ben's (public) key, signed by Eve.
-    assert!(!claim(ben_id, ben_key, &eve, Duration::from_secs(10)), "an id was taken without its key");
+    assert!(
+        !claim(ben_id, ben_key, &eve, Duration::from_secs(10)),
+        "an id was taken without its key"
+    );
     // Ben is still Ben: nothing left, nothing joined, and they still talk.
     a.tick();
     ea.extend(a.poll());
-    assert!(!ea.iter().any(|e| matches!(e, Event::PeerLeft(_) | Event::PeerJoined(_))), "{ea:?}");
+    assert!(
+        !ea.iter()
+            .any(|e| matches!(e, Event::PeerLeft(_) | Event::PeerJoined(_))),
+        "{ea:?}"
+    );
     assert_eq!(a.peers().len(), 1);
-    assert_ne!(b.send(a.me(), "game:x", 0, b"still ben", true, true, true), SendResult::Dropped);
+    assert_ne!(
+        b.send(a.me(), "game:x", 0, b"still ben", true, true, true),
+        SendResult::Dropped
+    );
     let deadline = Instant::now() + Duration::from_secs(10);
     let got = loop {
         for l in [&a, &b] {
@@ -383,8 +458,18 @@ fn an_id_cant_be_claimed_without_its_key() {
 
     // The same steps with a key of one's own get in: the refusals above were for the
     // claim, not for how the test shakes hands.
-    assert!(claim(PeerId::of_key(&eve.public()), eve.public(), &eve, Duration::from_millis(1500)), "an honest hello was refused");
-    wait(&a, &mut Vec::new(), |e| *e == Event::PeerJoined(PeerId::of_key(&eve.public())));
+    assert!(
+        claim(
+            PeerId::of_key(&eve.public()),
+            eve.public(),
+            &eve,
+            Duration::from_millis(1500)
+        ),
+        "an honest hello was refused"
+    );
+    wait(&a, &mut Vec::new(), |e| {
+        *e == Event::PeerJoined(PeerId::of_key(&eve.public()))
+    });
     a.shutdown();
     b.shutdown();
 }
@@ -396,7 +481,10 @@ fn an_id_cant_be_claimed_without_its_key() {
 #[test]
 fn member_searches_abandoned_joins_and_channels_asked_for_early() {
     // A break counts as leaving here (no grace: see core/tests/integration/link_drop.rs for one).
-    let _timing = TestTiming::install(TestIntervals { link_grace: Some(Duration::ZERO), ..TestIntervals::NONE });
+    let _timing = TestTiming::install(TestIntervals {
+        link_grace: Some(Duration::ZERO),
+        ..TestIntervals::NONE
+    });
     let port = base_port(8);
     let game = format!("test:small:{}", std::process::id());
     let a = start(&game, port, "a");
@@ -421,17 +509,32 @@ fn member_searches_abandoned_joins_and_channels_asked_for_early() {
     spec.max_members = 2;
     let lobby = a.create_lobby(spec).unwrap();
     b.join(&lobby).unwrap();
-    wait(&b, &mut eb, |e| matches!(e, Event::JoinDone { result: JoinResult::Ok, .. }));
+    wait(&b, &mut eb, |e| {
+        matches!(
+            e,
+            Event::JoinDone {
+                result: JoinResult::Ok,
+                ..
+            }
+        )
+    });
     let mut q = Query::new("test.lobby");
     q.member = Some(b.me());
     let search = c.search(q);
     let found = loop {
         pump_all();
-        if let Event::SearchDone { results, .. } = wait(&c, &mut ec, |e| matches!(e, Event::SearchDone { search: s, .. } if *s == search)) {
+        if let Event::SearchDone { results, .. } = wait(
+            &c,
+            &mut ec,
+            |e| matches!(e, Event::SearchDone { search: s, .. } if *s == search),
+        ) {
             break results;
         }
     };
-    assert_eq!(found.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(), [lobby.id.as_str()]);
+    assert_eq!(
+        found.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(),
+        [lobby.id.as_str()]
+    );
 
     // B leaves; C asks to join by id and changes its mind at once. A must not keep C.
     b.leave(&lobby.id).unwrap();
@@ -455,12 +558,27 @@ fn member_searches_abandoned_joins_and_channels_asked_for_early() {
         c.poll();
         std::thread::sleep(Duration::from_millis(10));
     }
-    assert_eq!(a.lobby(&lobby.id).unwrap().members.len(), 1, "a join given up on left a ghost member");
+    assert_eq!(
+        a.lobby(&lobby.id).unwrap().members.len(),
+        1,
+        "a join given up on left a ghost member"
+    );
 
     // The connection between A and B breaks for a moment, and A's game sends through it.
     a.cut_connection(b.me());
     wait(&a, &mut ea, |e| *e == Event::PeerLeft(b.me()));
-    assert_eq!(a.send(b.me(), "game:early", 0, b"sent while away", true, true, true), SendResult::Held);
+    assert_eq!(
+        a.send(
+            b.me(),
+            "game:early",
+            0,
+            b"sent while away",
+            true,
+            true,
+            true
+        ),
+        SendResult::Held
+    );
     let until = Instant::now() + Duration::from_secs(20);
     let got = loop {
         for (l, e) in [(&a, &mut ea), (&b, &mut eb)] {
@@ -475,7 +593,10 @@ fn member_searches_abandoned_joins_and_channels_asked_for_early() {
         if let Some(p) = b.receive_where(None, |s| s == "game:early") {
             break p.data;
         }
-        assert!(Instant::now() < until, "what was sent during the break never arrived\n  a: {ea:?}\n  b: {eb:?}");
+        assert!(
+            Instant::now() < until,
+            "what was sent during the break never arrived\n  a: {ea:?}\n  b: {eb:?}"
+        );
         std::thread::sleep(Duration::from_millis(10));
     };
     assert_eq!(got, b"sent while away");
@@ -494,7 +615,11 @@ fn a_join_sent_to_an_owner_that_handed_the_lobby_on_reaches_the_new_one() {
     let b = start(&game, port, "b");
     let c = start(&game, port, "c");
     let (mut ea, mut eb, mut ec) = (Vec::new(), Vec::new(), Vec::new());
-    for (me, seen, others) in [(&a, &mut ea, [b.me(), c.me()]), (&b, &mut eb, [a.me(), c.me()]), (&c, &mut ec, [a.me(), b.me()])] {
+    for (me, seen, others) in [
+        (&a, &mut ea, [b.me(), c.me()]),
+        (&b, &mut eb, [a.me(), c.me()]),
+        (&c, &mut ec, [a.me(), b.me()]),
+    ] {
         for o in others {
             wait(me, seen, |e| *e == Event::PeerJoined(o));
         }
@@ -503,12 +628,32 @@ fn a_join_sent_to_an_owner_that_handed_the_lobby_on_reaches_the_new_one() {
     spec.bucket = "handed".into();
     let hosted = a.create_lobby(spec).unwrap();
     b.join(&hosted).unwrap();
-    wait(&b, &mut eb, |e| matches!(e, Event::JoinDone { result: JoinResult::Ok, .. }));
-    wait(&a, &mut ea, |e| matches!(e, Event::MemberStatus { status: MemberStatus::Joined, .. }));
+    wait(&b, &mut eb, |e| {
+        matches!(
+            e,
+            Event::JoinDone {
+                result: JoinResult::Ok,
+                ..
+            }
+        )
+    });
+    wait(&a, &mut ea, |e| {
+        matches!(
+            e,
+            Event::MemberStatus {
+                status: MemberStatus::Joined,
+                ..
+            }
+        )
+    });
 
     // A leaves: B owns it now. C still has the listing that names A.
     a.leave(&hosted.id).unwrap();
-    wait(&b, &mut eb, |e| matches!(e, Event::MemberStatus { member, status: MemberStatus::Promoted, .. } if *member == b.me()));
+    wait(
+        &b,
+        &mut eb,
+        |e| matches!(e, Event::MemberStatus { member, status: MemberStatus::Promoted, .. } if *member == b.me()),
+    );
     let asked = Instant::now();
     c.join(&hosted).unwrap();
     let pump = |l: &Lan| {
@@ -519,11 +664,23 @@ fn a_join_sent_to_an_owner_that_handed_the_lobby_on_reaches_the_new_one() {
         ea.extend(pump(&a));
         eb.extend(pump(&b));
         ec.extend(pump(&c));
-        ec.iter().position(|e| matches!(e, Event::JoinDone { .. })).map(|i| ec.remove(i))
+        ec.iter()
+            .position(|e| matches!(e, Event::JoinDone { .. }))
+            .map(|i| ec.remove(i))
     })
     .unwrap_or_else(|| panic!("no answer: {ec:#?}"));
-    assert_eq!(done, Event::JoinDone { lobby: hosted.id.clone(), result: JoinResult::Ok });
-    assert!(asked.elapsed() < Duration::from_secs(3), "answered by the new owner, not timed out ({:?})", asked.elapsed());
+    assert_eq!(
+        done,
+        Event::JoinDone {
+            lobby: hosted.id.clone(),
+            result: JoinResult::Ok
+        }
+    );
+    assert!(
+        asked.elapsed() < Duration::from_secs(3),
+        "answered by the new owner, not timed out ({:?})",
+        asked.elapsed()
+    );
     let l = c.lobby(&hosted.id).unwrap();
     assert_eq!(l.owner, b.me());
     assert!(l.member(c.me()).is_some() && l.member(a.me()).is_none());

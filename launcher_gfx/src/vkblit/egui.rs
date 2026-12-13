@@ -12,9 +12,9 @@ use eframe::egui;
 
 use super::super::gpu_egui::{EguiLayer, EguiTextureCache};
 use super::super::vkblit_shaders::{EGUI_FRAG, EGUI_VERT};
+use super::Blitter;
 use super::ffi::*;
 use super::gfx::Gfx;
-use super::Blitter;
 
 /// Dedicated descriptor pool capacity for egui textures (font atlas, covers, icons).
 const EGUI_MAX_DESC_SETS: u32 = 256;
@@ -95,7 +95,9 @@ pub(super) fn build_batches(
     let (tw, th) = (target_size.0 as i32, target_size.1 as i32);
 
     for clipped in &layer.shapes {
-        let egui::epaint::Primitive::Mesh(mesh) = &clipped.primitive else { continue };
+        let egui::epaint::Primitive::Mesh(mesh) = &clipped.primitive else {
+            continue;
+        };
         if mesh.vertices.is_empty() || mesh.indices.is_empty() {
             continue;
         }
@@ -107,9 +109,15 @@ pub(super) fn build_batches(
         if right <= left || bottom <= top {
             continue;
         }
-        let Ok(base) = u32::try_from(verts.len()) else { break };
-        let Ok(index_start) = u32::try_from(idxs.len()) else { break };
-        let Some(max_idx) = mesh.indices.iter().copied().max() else { continue };
+        let Ok(base) = u32::try_from(verts.len()) else {
+            break;
+        };
+        let Ok(index_start) = u32::try_from(idxs.len()) else {
+            break;
+        };
+        let Some(max_idx) = mesh.indices.iter().copied().max() else {
+            continue;
+        };
         if base.checked_add(max_idx).is_none() {
             break;
         }
@@ -125,7 +133,12 @@ pub(super) fn build_batches(
         for &idx in &mesh.indices {
             idxs.push(base + idx);
         }
-        let scissor = [left as u32, top as u32, (right - left) as u32, (bottom - top) as u32];
+        let scissor = [
+            left as u32,
+            top as u32,
+            (right - left) as u32,
+            (bottom - top) as u32,
+        ];
         if let Some(prev) = batches.last_mut()
             && prev.scissor == scissor
             && prev.tex_id == mesh.texture_id
@@ -242,11 +255,23 @@ impl VulkanEgui {
             if unsafe { (g.f.create_pipeline_layout)(dev, &pli, 0, &mut e.pipeline_layout) } != 0 {
                 return None;
             }
-            let vi = ShaderInfo { s_type: 16, next: 0, flags: 0, size: std::mem::size_of_val(&EGUI_VERT), code: EGUI_VERT.as_ptr() };
+            let vi = ShaderInfo {
+                s_type: 16,
+                next: 0,
+                flags: 0,
+                size: std::mem::size_of_val(&EGUI_VERT),
+                code: EGUI_VERT.as_ptr(),
+            };
             if unsafe { (g.f.create_shader)(dev, &vi, 0, &mut e.vert) } != 0 {
                 return None;
             }
-            let fi = ShaderInfo { s_type: 16, next: 0, flags: 0, size: std::mem::size_of_val(&EGUI_FRAG), code: EGUI_FRAG.as_ptr() };
+            let fi = ShaderInfo {
+                s_type: 16,
+                next: 0,
+                flags: 0,
+                size: std::mem::size_of_val(&EGUI_FRAG),
+                code: EGUI_FRAG.as_ptr(),
+            };
             if unsafe { (g.f.create_shader)(dev, &fi, 0, &mut e.frag) } != 0 {
                 return None;
             }
@@ -275,18 +300,58 @@ impl VulkanEgui {
         if unsafe { (g.f.create_view)(dev, &vi, 0, &mut view) } != 0 {
             return None;
         }
-        let ai = SetAllocInfo { s_type: 34, next: 0, pool: self.desc_pool, count: 1, layouts: &g.set_layout };
+        let ai = SetAllocInfo {
+            s_type: 34,
+            next: 0,
+            pool: self.desc_pool,
+            count: 1,
+            layouts: &g.set_layout,
+        };
         let mut set = 0u64;
         if unsafe { (g.f.alloc_sets)(dev, &ai, &mut set) } != 0 {
             unsafe { (g.f.destroy_view)(dev, view, 0) };
             return None;
         }
-        let sampler = if linear { self.linear_sampler } else { self.nearest_sampler };
-        let img_desc = ImageDesc { sampler: 0, view, layout: SHADER_READ };
-        let samp_desc = ImageDesc { sampler, view: 0, layout: 0 };
+        let sampler = if linear {
+            self.linear_sampler
+        } else {
+            self.nearest_sampler
+        };
+        let img_desc = ImageDesc {
+            sampler: 0,
+            view,
+            layout: SHADER_READ,
+        };
+        let samp_desc = ImageDesc {
+            sampler,
+            view: 0,
+            layout: 0,
+        };
         let writes = [
-            WriteSet { s_type: 35, next: 0, set, binding: 0, elem: 0, count: 1, desc_type: 2, image: &img_desc, buffer: 0, texel: 0 },
-            WriteSet { s_type: 35, next: 0, set, binding: 1, elem: 0, count: 1, desc_type: 0, image: &samp_desc, buffer: 0, texel: 0 },
+            WriteSet {
+                s_type: 35,
+                next: 0,
+                set,
+                binding: 0,
+                elem: 0,
+                count: 1,
+                desc_type: 2,
+                image: &img_desc,
+                buffer: 0,
+                texel: 0,
+            },
+            WriteSet {
+                s_type: 35,
+                next: 0,
+                set,
+                binding: 1,
+                elem: 0,
+                count: 1,
+                desc_type: 0,
+                image: &samp_desc,
+                buffer: 0,
+                texel: 0,
+            },
         ];
         unsafe { (g.f.update_sets)(dev, 2, writes.as_ptr(), 0, 0) };
         Some((view, set))
@@ -297,8 +362,24 @@ impl VulkanEgui {
             return Some(pipe);
         }
         let stages = [
-            StageInfo { s_type: 18, next: 0, flags: 0, stage: 0x1, module: self.vert, name: c"main".as_ptr(), specialization: 0 },
-            StageInfo { s_type: 18, next: 0, flags: 0, stage: 0x10, module: self.frag, name: c"main".as_ptr(), specialization: 0 },
+            StageInfo {
+                s_type: 18,
+                next: 0,
+                flags: 0,
+                stage: 0x1,
+                module: self.vert,
+                name: c"main".as_ptr(),
+                specialization: 0,
+            },
+            StageInfo {
+                s_type: 18,
+                next: 0,
+                flags: 0,
+                stage: 0x10,
+                module: self.frag,
+                name: c"main".as_ptr(),
+                specialization: 0,
+            },
         ];
         let binding = VertexBinding {
             binding: 0,
@@ -306,9 +387,24 @@ impl VulkanEgui {
             input_rate: 0, // VK_VERTEX_INPUT_RATE_VERTEX
         };
         let attrs = [
-            VertexAttribute { location: 0, binding: 0, format: R32G32_SFLOAT, offset: 0 },
-            VertexAttribute { location: 1, binding: 0, format: R32G32_SFLOAT, offset: 8 },
-            VertexAttribute { location: 2, binding: 0, format: R8G8B8A8_UNORM, offset: 16 },
+            VertexAttribute {
+                location: 0,
+                binding: 0,
+                format: R32G32_SFLOAT,
+                offset: 0,
+            },
+            VertexAttribute {
+                location: 1,
+                binding: 0,
+                format: R32G32_SFLOAT,
+                offset: 8,
+            },
+            VertexAttribute {
+                location: 2,
+                binding: 0,
+                format: R8G8B8A8_UNORM,
+                offset: 16,
+            },
         ];
         let vertex = VertexInput {
             s_type: 19,
@@ -319,15 +415,66 @@ impl VulkanEgui {
             attribute_count: attrs.len() as u32,
             attributes: attrs.as_ptr() as usize,
         };
-        let assembly = InputAssembly { s_type: 20, next: 0, flags: 0, topology: VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, restart: 0 };
-        let viewport = ViewportState { s_type: 22, next: 0, flags: 0, viewport_count: 1, viewports: 0, scissor_count: 1, scissors: 0 };
-        let raster = Raster { s_type: 23, next: 0, flags: 0, depth_clamp: 0, discard: 0, polygon: 0, cull: 0, front: 0, depth_bias: 0, bias: [0.0; 3], line_width: 1.0 };
-        let multi = Multisample { s_type: 24, next: 0, flags: 0, samples: 1, sample_shading: 0, min_sample_shading: 0.0, mask: 0, alpha_to_coverage: 0, alpha_to_one: 0 };
+        let assembly = InputAssembly {
+            s_type: 20,
+            next: 0,
+            flags: 0,
+            topology: VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+            restart: 0,
+        };
+        let viewport = ViewportState {
+            s_type: 22,
+            next: 0,
+            flags: 0,
+            viewport_count: 1,
+            viewports: 0,
+            scissor_count: 1,
+            scissors: 0,
+        };
+        let raster = Raster {
+            s_type: 23,
+            next: 0,
+            flags: 0,
+            depth_clamp: 0,
+            discard: 0,
+            polygon: 0,
+            cull: 0,
+            front: 0,
+            depth_bias: 0,
+            bias: [0.0; 3],
+            line_width: 1.0,
+        };
+        let multi = Multisample {
+            s_type: 24,
+            next: 0,
+            flags: 0,
+            samples: 1,
+            sample_shading: 0,
+            min_sample_shading: 0.0,
+            mask: 0,
+            alpha_to_coverage: 0,
+            alpha_to_one: 0,
+        };
         let dyn_states: [u32; 2] = [0, 1]; // VIEWPORT, SCISSOR
-        let dynamic = DynamicState { s_type: 27, next: 0, flags: 0, count: 2, states: dyn_states.as_ptr() };
+        let dynamic = DynamicState {
+            s_type: 27,
+            next: 0,
+            flags: 0,
+            count: 2,
+            states: dyn_states.as_ptr(),
+        };
         // Premultiplied alpha blending: (ONE, ONE_MINUS_SRC_ALPHA, ADD) matching egui & D3d11Egui.
         let blend_att: [u32; 8] = [1, 1, 7, 0, 1, 7, 0, 0xF];
-        let blend = BlendState { s_type: 26, next: 0, flags: 0, logic_enable: 0, logic_op: 0, count: 1, attachments: &blend_att, constants: [0.0; 4] };
+        let blend = BlendState {
+            s_type: 26,
+            next: 0,
+            flags: 0,
+            logic_enable: 0,
+            logic_op: 0,
+            count: 1,
+            attachments: &blend_att,
+            constants: [0.0; 4],
+        };
         let pi = PipelineInfo {
             s_type: 28,
             next: 0,
@@ -376,7 +523,14 @@ impl VulkanEgui {
         if let Some(fx) = fx {
             for s in 0..FRAMES {
                 self.finish_slot(s, dev, fx, g);
-                for buf in [self.upload_stage[s].take(), self.vb[s].take(), self.ib[s].take()].into_iter().flatten() {
+                for buf in [
+                    self.upload_stage[s].take(),
+                    self.vb[s].take(),
+                    self.ib[s].take(),
+                ]
+                .into_iter()
+                .flatten()
+                {
                     unsafe {
                         (fx.destroy_buffer)(dev, buf.buffer, 0);
                         (fx.free_mem)(dev, buf.memory, 0);
@@ -422,7 +576,12 @@ impl VulkanEgui {
     }
 }
 
-fn ensure_host_buf(blitter: &Blitter, slot_buf: &mut Option<HostBuf>, min_bytes: usize, usage: u32) -> bool {
+fn ensure_host_buf(
+    blitter: &Blitter,
+    slot_buf: &mut Option<HostBuf>,
+    min_bytes: usize,
+    usage: u32,
+) -> bool {
     if slot_buf.as_ref().is_some_and(|b| b.capacity >= min_bytes) {
         return true;
     }
@@ -436,7 +595,12 @@ fn ensure_host_buf(blitter: &Blitter, slot_buf: &mut Option<HostBuf>, min_bytes:
     let Some((buffer, memory, mapped)) = blitter.buffer(cap, usage) else {
         return false;
     };
-    *slot_buf = Some(HostBuf { buffer, memory, mapped, capacity: cap });
+    *slot_buf = Some(HostBuf {
+        buffer,
+        memory,
+        mapped,
+        capacity: cap,
+    });
     true
 }
 
@@ -483,7 +647,12 @@ impl Blitter {
             .collect();
         for key in stale {
             if let Some(old) = egui.textures.remove(&key) {
-                egui.retired[slot].push(RetiredTex { image: old.image, mem: old.mem, view: old.view, set: old.set });
+                egui.retired[slot].push(RetiredTex {
+                    image: old.image,
+                    mem: old.mem,
+                    view: old.view,
+                    set: old.set,
+                });
             }
         }
 
@@ -495,7 +664,9 @@ impl Blitter {
             if c.width == 0 || c.height == 0 {
                 continue;
             }
-            let bytes = (c.width as usize).saturating_mul(c.height as usize).saturating_mul(4);
+            let bytes = (c.width as usize)
+                .saturating_mul(c.height as usize)
+                .saturating_mul(4);
             if c.rgba.len() < bytes {
                 continue;
             }
@@ -507,14 +678,22 @@ impl Blitter {
             if up_to_date {
                 continue;
             }
-            let need_alloc = egui.textures.get(&tex_key).is_none_or(|t| {
-                t.width != c.width || t.height != c.height || t.linear != linear
-            });
+            let need_alloc = egui
+                .textures
+                .get(&tex_key)
+                .is_none_or(|t| t.width != c.width || t.height != c.height || t.linear != linear);
             if need_alloc {
                 if let Some(old) = egui.textures.remove(&tex_key) {
-                    egui.retired[slot].push(RetiredTex { image: old.image, mem: old.mem, view: old.view, set: old.set });
+                    egui.retired[slot].push(RetiredTex {
+                        image: old.image,
+                        mem: old.mem,
+                        view: old.view,
+                        set: old.set,
+                    });
                 }
-                let Some((image, mem)) = self.image_fmt(c.width, c.height, R8G8B8A8_UNORM, 0x2 | 0x4) else {
+                let Some((image, mem)) =
+                    self.image_fmt(c.width, c.height, R8G8B8A8_UNORM, 0x2 | 0x4)
+                else {
                     continue;
                 };
                 let Some((view, set)) = egui.alloc_tex_set(self.dev, g, image, linear) else {
@@ -543,14 +722,33 @@ impl Blitter {
             total_bytes = total_bytes.saturating_add(bytes);
         }
 
-        if total_bytes > 0 && ensure_host_buf(self, &mut egui.upload_stage[slot], total_bytes, VK_BUFFER_USAGE_TRANSFER_SRC) {
-            let dst_base = egui.upload_stage[slot].as_ref().expect("upload_stage").mapped;
+        if total_bytes > 0
+            && ensure_host_buf(
+                self,
+                &mut egui.upload_stage[slot],
+                total_bytes,
+                VK_BUFFER_USAGE_TRANSFER_SRC,
+            )
+        {
+            let dst_base = egui.upload_stage[slot]
+                .as_ref()
+                .expect("upload_stage")
+                .mapped;
             let mut off: usize = 0;
             for (id, w, h, bytes) in dirty_ids {
-                if let (Some(c), Some(t)) = (cache.get(&id), egui.textures.get_mut(&(cache_id, id))) {
-                    unsafe { std::ptr::copy_nonoverlapping(c.rgba.as_ptr(), dst_base.add(off), bytes) };
+                if let (Some(c), Some(t)) = (cache.get(&id), egui.textures.get_mut(&(cache_id, id)))
+                {
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(c.rgba.as_ptr(), dst_base.add(off), bytes)
+                    };
                     t.rev = c.rev;
-                    egui.pending_uploads.push(PendingUpload { cache_id, tex_id: id, width: w, height: h, offset: off as u64 });
+                    egui.pending_uploads.push(PendingUpload {
+                        cache_id,
+                        tex_id: id,
+                        width: w,
+                        height: h,
+                        offset: off as u64,
+                    });
                     off += bytes;
                 }
             }
@@ -558,18 +756,35 @@ impl Blitter {
 
         // 3. Build and upload vertex/index buffers only when `cache_id`, `layer_rev`, or `size` changed.
         let key = (cache_id, layer_rev, size.0, size.1);
-        let hit = layer_rev != 0 && egui.slot_key[slot] == key && egui.vb[slot].is_some() && egui.ib[slot].is_some();
+        let hit = layer_rev != 0
+            && egui.slot_key[slot] == key
+            && egui.vb[slot].is_some()
+            && egui.ib[slot].is_some();
         if !hit {
-            build_batches(layer, size, &mut egui.verts_scratch, &mut egui.idxs_scratch, &mut egui.slot_batches[slot]);
+            build_batches(
+                layer,
+                size,
+                &mut egui.verts_scratch,
+                &mut egui.idxs_scratch,
+                &mut egui.slot_batches[slot],
+            );
             if egui.slot_batches[slot].is_empty() {
                 egui.slot_key[slot] = key;
                 return true;
             }
             let vb_bytes = egui.verts_scratch.len() * std::mem::size_of::<EguiVertex>();
             let ib_bytes = egui.idxs_scratch.len() * std::mem::size_of::<u32>();
-            if !ensure_host_buf(self, &mut egui.vb[slot], vb_bytes, VK_BUFFER_USAGE_VERTEX_BUFFER)
-                || !ensure_host_buf(self, &mut egui.ib[slot], ib_bytes, VK_BUFFER_USAGE_INDEX_BUFFER)
-            {
+            if !ensure_host_buf(
+                self,
+                &mut egui.vb[slot],
+                vb_bytes,
+                VK_BUFFER_USAGE_VERTEX_BUFFER,
+            ) || !ensure_host_buf(
+                self,
+                &mut egui.ib[slot],
+                ib_bytes,
+                VK_BUFFER_USAGE_INDEX_BUFFER,
+            ) {
                 egui.slot_batches[slot].clear();
                 egui.slot_key[slot] = (0, 0, 0, 0);
                 return false;
@@ -593,7 +808,9 @@ impl Blitter {
 
     /// Records pre-render-pass texture uploads for any dirty `EguiTextureCache` entries.
     pub(super) fn record_egui_uploads(&mut self, cmd: usize, slot: usize) {
-        let Some(egui) = self.egui.as_mut() else { return };
+        let Some(egui) = self.egui.as_mut() else {
+            return;
+        };
         if egui.pending_uploads.is_empty() {
             return;
         }
@@ -621,12 +838,24 @@ impl Blitter {
         for u in &egui.pending_uploads {
             if let Some(t) = egui.textures.get(&(u.cache_id, u.tex_id)) {
                 let src_acc = if t.layout == SHADER_READ { 0x20 } else { 0 };
-                self.barriers_scratch.push(bar(t.image, t.layout, TRANSFER_DST, src_acc, 0x1000));
+                self.barriers_scratch
+                    .push(bar(t.image, t.layout, TRANSFER_DST, src_acc, 0x1000));
             }
         }
         unsafe {
             if !self.barriers_scratch.is_empty() {
-                (self.fx.barrier)(cmd, 0x80 | 0x1, 0x1000, 0, 0, 0, 0, 0, self.barriers_scratch.len() as u32, self.barriers_scratch.as_ptr());
+                (self.fx.barrier)(
+                    cmd,
+                    0x80 | 0x1,
+                    0x1000,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    self.barriers_scratch.len() as u32,
+                    self.barriers_scratch.as_ptr(),
+                );
             }
             self.barriers_scratch.clear();
             for u in egui.pending_uploads.drain(..) {
@@ -641,18 +870,44 @@ impl Blitter {
                     };
                     (self.fx.copy_to_image)(cmd, stage_buf, t.image, TRANSFER_DST, 1, &region);
                     t.layout = SHADER_READ;
-                    self.barriers_scratch.push(bar(t.image, TRANSFER_DST, SHADER_READ, 0x1000, 0x20));
+                    self.barriers_scratch.push(bar(
+                        t.image,
+                        TRANSFER_DST,
+                        SHADER_READ,
+                        0x1000,
+                        0x20,
+                    ));
                 }
             }
             if !self.barriers_scratch.is_empty() {
-                (self.fx.barrier)(cmd, 0x1000, 0x80, 0, 0, 0, 0, 0, self.barriers_scratch.len() as u32, self.barriers_scratch.as_ptr());
+                (self.fx.barrier)(
+                    cmd,
+                    0x1000,
+                    0x80,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    self.barriers_scratch.len() as u32,
+                    self.barriers_scratch.as_ptr(),
+                );
             }
         }
     }
 
     /// Draws the prepared `EguiLayer` batches inside the active Vulkan render pass.
-    pub(super) fn record_egui_draw(&mut self, cmd: usize, slot: usize, target_format: u32, pass: u64, size: (u32, u32)) {
-        let (Some(g), Some(egui)) = (self.gfx.as_ref(), self.egui.as_mut()) else { return };
+    pub(super) fn record_egui_draw(
+        &mut self,
+        cmd: usize,
+        slot: usize,
+        target_format: u32,
+        pass: u64,
+        size: (u32, u32),
+    ) {
+        let (Some(g), Some(egui)) = (self.gfx.as_ref(), self.egui.as_mut()) else {
+            return;
+        };
         if egui.slot_batches[slot].is_empty() {
             return;
         }
@@ -670,13 +925,26 @@ impl Blitter {
         let zero_off = 0u64;
         unsafe {
             (g.f.bind_pipeline)(cmd, 0, pipe);
-            (g.f.push_raw)(cmd, egui.pipeline_layout, 0x1, 0, 8, screen_size.as_ptr().cast::<c_void>());
+            (g.f.push_raw)(
+                cmd,
+                egui.pipeline_layout,
+                0x1,
+                0,
+                8,
+                screen_size.as_ptr().cast::<c_void>(),
+            );
             (g.f.bind_vertex_buffers)(cmd, 0, 1, &vb_buf, &zero_off);
             (g.f.bind_index_buffer)(cmd, ib_buf, 0, VK_INDEX_TYPE_UINT32);
             let mut last_scissor: Option<[u32; 4]> = None;
             let mut last_tex: Option<egui::TextureId> = None;
             for batch in &egui.slot_batches[slot] {
-                let Some(tex) = egui.textures.get(&(cache_id, batch.tex_id)).filter(|t| t.layout == SHADER_READ) else { continue };
+                let Some(tex) = egui
+                    .textures
+                    .get(&(cache_id, batch.tex_id))
+                    .filter(|t| t.layout == SHADER_READ)
+                else {
+                    continue;
+                };
                 if last_scissor != Some(batch.scissor) {
                     (g.f.set_scissor)(cmd, 0, 1, &batch.scissor);
                     last_scissor = Some(batch.scissor);

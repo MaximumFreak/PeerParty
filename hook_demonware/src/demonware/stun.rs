@@ -47,7 +47,9 @@ pub fn serve(sock: UdpSocket) {
     let server = sock.local_addr().ok();
     let mut buf = [0u8; 2048];
     loop {
-        let Ok((n, from)) = sock.recv_from(&mut buf) else { continue };
+        let Ok((n, from)) = sock.recv_from(&mut buf) else {
+            continue;
+        };
         let packet = &buf[..n];
         let kind = packet.first().copied().unwrap_or(0);
         let Some(server) = server else { continue };
@@ -64,7 +66,10 @@ pub fn serve(sock: UdpSocket) {
                 let _ = sock.send_to(&reply, from);
             }
             None => crate::log::throttled_key(("demonware stun unknown", &kind), 5, |c| {
-                log!("demonware stun: unknown packet from {from}: {} n={c}", hex(packet))
+                log!(
+                    "demonware stun: unknown packet from {from}: {} n={c}",
+                    hex(packet)
+                )
             }),
         }
     }

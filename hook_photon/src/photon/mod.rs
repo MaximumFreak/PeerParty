@@ -52,28 +52,28 @@ pub mod gp18;
 mod gp_common;
 #[cfg_attr(not(test), allow(dead_code))]
 pub mod host;
+#[cfg(test)]
+mod loopback;
 #[cfg_attr(not(test), allow(dead_code))]
 pub mod message;
 #[cfg_attr(not(test), allow(dead_code))]
 pub mod server;
-/// SQL lobby filters.
-pub mod sql;
 /// Fusion's Shared mode server (actor 0 in a Shared room).
 pub mod shared;
+/// SQL lobby filters.
+pub mod sql;
+#[cfg(test)]
+mod tests;
 #[cfg_attr(not(test), allow(dead_code))]
 pub mod value;
 /// Photon's WebSocket transport (host.rs serves it).
 pub mod ws;
 /// Photon's secure WebSockets (`wss://`), through the local HTTPS server.
 pub mod wss;
-#[cfg(test)]
-mod loopback;
-#[cfg(test)]
-mod tests;
 
+use peerparty_core::sync::Mutex;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::Arc;
-use peerparty_core::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use peerparty_core::PeerId;
@@ -89,9 +89,14 @@ const DISCOVERY_WAIT: Duration = Duration::from_secs(3);
 /// servers, and the China cloud).
 pub fn is_photon_host(host: &str) -> bool {
     let h = host.trim_end_matches('.').to_ascii_lowercase();
-    ["exitgames.com", "exitgamescloud.com", "photonengine.io", "photonengine.cn"]
-        .iter()
-        .any(|d| h == *d || h.ends_with(&format!(".{d}")))
+    [
+        "exitgames.com",
+        "exitgamescloud.com",
+        "photonengine.io",
+        "photonengine.cn",
+    ]
+    .iter()
+    .any(|d| h == *d || h.ends_with(&format!(".{d}")))
 }
 
 pub fn wanted() -> bool {
@@ -152,7 +157,9 @@ static LOCAL_ROOM: Mutex<Option<(String, i32)>> = Mutex::new(None);
 
 /// The room this PC's game is in on PeerParty's Photon servers, if any.
 pub fn local_room() -> Option<String> {
-    crate::sys::lock(&LOCAL_ROOM).as_ref().map(|(r, _)| r.clone())
+    crate::sys::lock(&LOCAL_ROOM)
+        .as_ref()
+        .map(|(r, _)| r.clone())
 }
 
 /// Whether a client is this PC's own game: from loopback, and not another PC's
@@ -172,7 +179,9 @@ pub(crate) fn joined_locally(room: &str, nr: i32) {
 /// Actor `nr` left `room` (server.rs): if it was this PC's game, it's in no room now.
 pub(crate) fn left(room: &str, nr: i32) {
     let mut r = crate::sys::lock(&LOCAL_ROOM);
-    if r.as_ref().is_some_and(|(name, actor)| name == room && *actor == nr) {
+    if r.as_ref()
+        .is_some_and(|(name, actor)| name == room && *actor == nr)
+    {
         *r = None;
     }
 }
@@ -215,7 +224,10 @@ fn peer_at(lan: &peerparty_core::Lan, addr: SocketAddr) -> Option<PeerId> {
     if addr.ip().is_loopback() {
         return Some(lan.me());
     }
-    lan.peers().into_iter().map(|(p, _)| p).find(|p| lan.peer_has_ip(*p, addr.ip()))
+    lan.peers()
+        .into_iter()
+        .map(|(p, _)| p)
+        .find(|p| lan.peer_has_ip(*p, addr.ip()))
 }
 
 /// Who is in a room of ours now (server.rs). Empty `addrs`: the room is gone.
@@ -224,7 +236,11 @@ pub(crate) fn room_changed(code: &str, addrs: Vec<SocketAddr>, max: u8) {
         let mut r = crate::sys::lock(&ROOMS);
         r.retain(|x| x.code != code);
         if !addrs.is_empty() {
-            r.push(RoomSnap { code: code.to_string(), addrs, max });
+            r.push(RoomSnap {
+                code: code.to_string(),
+                addrs,
+                max,
+            });
         }
     }
     publish_room();
@@ -245,18 +261,33 @@ fn members_of(lan: &peerparty_core::Lan, r: &RoomSnap) -> Vec<PeerId> {
 /// The room to show: ours with this PC's game in it, else any of ours.
 fn hosted_room(lan: &peerparty_core::Lan) -> Option<(RoomSnap, Vec<PeerId>)> {
     let rooms = crate::sys::lock(&ROOMS).clone();
-    let all: Vec<(RoomSnap, Vec<PeerId>)> = rooms.into_iter().map(|r| { let m = members_of(lan, &r); (r, m) }).collect();
+    let all: Vec<(RoomSnap, Vec<PeerId>)> = rooms
+        .into_iter()
+        .map(|r| {
+            let m = members_of(lan, &r);
+            (r, m)
+        })
+        .collect();
     let me = lan.me();
-    all.iter().find(|(_, m)| m.contains(&me)).or_else(|| all.first()).cloned()
+    all.iter()
+        .find(|(_, m)| m.contains(&me))
+        .or_else(|| all.first())
+        .cloned()
 }
 
 fn publish_room() {
-    let Some(lan) = crate::net::lan_if_started() else { return };
+    let Some(lan) = crate::net::lan_if_started() else {
+        return;
+    };
     let text = hosted_room(lan).map(|(r, m)| {
         let ids: Vec<String> = m.iter().map(|p| p.hex()).collect();
         format!("{}|{}|{}", r.code, r.max, ids.join(","))
     });
-    crate::net::set_presence("photon_room", text.map(|t| vec![(ROOM_PRESENCE.to_string(), t)]).unwrap_or_default());
+    crate::net::set_presence(
+        "photon_room",
+        text.map(|t| vec![(ROOM_PRESENCE.to_string(), t)])
+            .unwrap_or_default(),
+    );
 }
 
 /// The Photon room this PC's game is in, if it is in one: hosted here, or on the
@@ -267,15 +298,33 @@ pub fn room_view() -> Option<RoomView> {
     if let Some((r, members)) = hosted_room(lan)
         && members.contains(&me)
     {
-        return Some(RoomView { code: r.code, max: r.max as u32, host: me, members });
+        return Some(RoomView {
+            code: r.code,
+            max: r.max as u32,
+            host: me,
+            members,
+        });
     }
     for (peer, _) in lan.peers() {
-        let Some((_, v)) = lan.presence(peer).into_iter().find(|(k, _)| k == ROOM_PRESENCE) else { continue };
+        let Some((_, v)) = lan
+            .presence(peer)
+            .into_iter()
+            .find(|(k, _)| k == ROOM_PRESENCE)
+        else {
+            continue;
+        };
         let mut it = v.splitn(3, '|');
-        let (Some(code), Some(max), Some(ids)) = (it.next(), it.next(), it.next()) else { continue };
+        let (Some(code), Some(max), Some(ids)) = (it.next(), it.next(), it.next()) else {
+            continue;
+        };
         let members: Vec<PeerId> = ids.split(',').filter_map(PeerId::from_hex).collect();
         if members.contains(&me) {
-            return Some(RoomView { code: code.to_string(), max: max.parse().unwrap_or(0), host: peer, members });
+            return Some(RoomView {
+                code: code.to_string(),
+                max: max.parse().unwrap_or(0),
+                host: peer,
+                members,
+            });
         }
     }
     None
@@ -308,7 +357,9 @@ static STATE: Mutex<State> = Mutex::new(State {
 fn local_target(state: &HostState, ip: Ipv4Addr) -> Option<(IpAddr, String)> {
     match state {
         HostState::Running(_) => Some((IpAddr::V4(ip), "PeerParty's Photon servers".into())),
-        HostState::ExistingLocal => Some((IpAddr::V4(ip), "Photon servers already on this PC".into())),
+        HostState::ExistingLocal => {
+            Some((IpAddr::V4(ip), "Photon servers already on this PC".into()))
+        }
         HostState::Idle | HostState::Failed => None,
     }
 }
@@ -361,7 +412,11 @@ fn pick_host(hosts: Vec<Candidate>, forwarding: bool) -> Option<Chosen> {
     let lan = hosts
         .iter()
         .filter_map(|c| {
-            let ip = if forwarding { IpAddr::V4(peerparty_core::fwd::Forwarder::vlan_address_of(c.id)) } else { c.direct? };
+            let ip = if forwarding {
+                IpAddr::V4(peerparty_core::fwd::Forwarder::vlan_address_of(c.id))
+            } else {
+                c.direct?
+            };
             c.direct.map(|_| (c.id, ip, c.name.clone(), false))
         })
         .min_by_key(|h| h.0);
@@ -373,9 +428,12 @@ fn pick_host(hosts: Vec<Candidate>, forwarding: bool) -> Option<Chosen> {
             .iter()
             .filter(|c| c.direct.is_none())
             .filter_map(|c| match c.shown {
-                Some(IpAddr::V4(v4)) if peerparty_core::fwd::is_routable(v4) => {
-                    Some((c.id, IpAddr::V4(peerparty_core::fwd::Forwarder::vlan_address_of(c.id)), c.name.clone(), c.public))
-                }
+                Some(IpAddr::V4(v4)) if peerparty_core::fwd::is_routable(v4) => Some((
+                    c.id,
+                    IpAddr::V4(peerparty_core::fwd::Forwarder::vlan_address_of(c.id)),
+                    c.name.clone(),
+                    c.public,
+                )),
                 _ => None,
             })
             .min_by_key(|h| (h.3, h.0))
@@ -388,12 +446,29 @@ fn peer_host() -> Option<Chosen> {
     let hosts = lan
         .peers()
         .into_iter()
-        .filter(|(id, _)| lan.presence(*id).iter().any(|(k, v)| k == PRESENCE && v == "host"))
+        .filter(|(id, _)| {
+            lan.presence(*id)
+                .iter()
+                .any(|(k, v)| k == PRESENCE && v == "host")
+        })
         .map(|(id, name)| {
             let trust = lan.peer_trust(id);
-            let direct = if trust == Some(peerparty_core::Trust::Lan) { lan.peer_direct_ip(id) } else { None };
-            let public = !matches!(trust, Some(peerparty_core::Trust::Lan | peerparty_core::Trust::Room));
-            Candidate { id, name, direct, shown: lan.peer_ip(id), public }
+            let direct = if trust == Some(peerparty_core::Trust::Lan) {
+                lan.peer_direct_ip(id)
+            } else {
+                None
+            };
+            let public = !matches!(
+                trust,
+                Some(peerparty_core::Trust::Lan | peerparty_core::Trust::Room)
+            );
+            Candidate {
+                id,
+                name,
+                direct,
+                shown: lan.peer_ip(id),
+                public,
+            }
         })
         .collect();
     pick_host(hosts, crate::net::ipfwd::active())
@@ -426,15 +501,26 @@ fn target() -> Option<(IpAddr, String)> {
     if matches!(st.host, HostState::Failed) {
         return None;
     }
-    let bind = crate::config::HookConfig::global().photon_ip.unwrap_or_else(peerparty_core::bind_ip);
+    let bind = crate::config::HookConfig::global()
+        .photon_ip
+        .unwrap_or_else(peerparty_core::bind_ip);
     if bind != peerparty_core::bind_ip() {
         log!("photon: serving on {bind} (PEERPARTY_PHOTON_IP)");
     }
     let opts = host::Options::standard(
         IpAddr::V4(bind),
         Box::new(advertise),
-        Box::new(|addr| crate::net::lan().and_then(|lan| peer_at(lan, addr)).map(|p| p.0)),
-        Arc::new(|addr: SocketAddr| addr.ip().is_loopback() || crate::net::lan().and_then(|lan| peer_at(lan, addr)).is_some()),
+        Box::new(|addr| {
+            crate::net::lan()
+                .and_then(|lan| peer_at(lan, addr))
+                .map(|p| p.0)
+        }),
+        Arc::new(|addr: SocketAddr| {
+            addr.ip().is_loopback()
+                || crate::net::lan()
+                    .and_then(|lan| peer_at(lan, addr))
+                    .is_some()
+        }),
         Arc::new(|s: &str| log!("{s}")),
     );
     match host::Host::start(opts) {
@@ -448,7 +534,10 @@ fn target() -> Option<(IpAddr, String)> {
             // Another copy on this PC (or a local Photon server) has the ports.
             st.host = HostState::ExistingLocal;
             log!("photon ports already in use on this PC ({e}); using the servers already there");
-            Some((IpAddr::V4(own_ip()), "Photon servers already on this PC".into()))
+            Some((
+                IpAddr::V4(own_ip()),
+                "Photon servers already on this PC".into(),
+            ))
         }
         Err(e) => {
             st.host = HostState::Failed;
@@ -461,7 +550,9 @@ fn target() -> Option<(IpAddr, String)> {
 /// The loopback address this PC's own clients reach the servers at: 127.0.0.1, or
 /// `PEERPARTY_PHOTON_IP`'s.
 fn own_ip() -> Ipv4Addr {
-    crate::config::HookConfig::global().photon_ip.unwrap_or(Ipv4Addr::LOCALHOST)
+    crate::config::HookConfig::global()
+        .photon_ip
+        .unwrap_or(Ipv4Addr::LOCALHOST)
 }
 
 /// The address of this PC that a client at `client` reaches.
@@ -500,10 +591,21 @@ mod glue_tests {
 
     #[test]
     fn photon_hosts_are_recognised() {
-        for h in ["ns.photonengine.io", "NS.EXITGAMES.COM", "ns.exitgames.com.", "app-eu.exitgamescloud.com", "ns.photonengine.cn"] {
+        for h in [
+            "ns.photonengine.io",
+            "NS.EXITGAMES.COM",
+            "ns.exitgames.com.",
+            "app-eu.exitgamescloud.com",
+            "ns.photonengine.cn",
+        ] {
             assert!(is_photon_host(h), "{h}");
         }
-        for h in ["photonengine.io.evil.com", "example.com", "notexitgames.com", "steamcommunity.com"] {
+        for h in [
+            "photonengine.io.evil.com",
+            "example.com",
+            "notexitgames.com",
+            "steamcommunity.com",
+        ] {
             assert!(!is_photon_host(h), "{h}");
         }
     }
@@ -517,9 +619,15 @@ mod glue_tests {
     fn internet_clients_get_our_vlan_address() {
         let me = PeerId::random();
         let shown = advertise_for((Ipv4Addr::LOCALHOST, 50000).into(), Some(me));
-        assert_eq!(shown, peerparty_core::fwd::Forwarder::vlan_address_of(me).to_string());
+        assert_eq!(
+            shown,
+            peerparty_core::fwd::Forwarder::vlan_address_of(me).to_string()
+        );
         assert!(peerparty_core::fwd::is_vlan_ip(shown.parse().unwrap()));
-        assert_eq!(advertise_for((Ipv4Addr::LOCALHOST, 50000).into(), None), "127.0.0.1");
+        assert_eq!(
+            advertise_for((Ipv4Addr::LOCALHOST, 50000).into(), None),
+            "127.0.0.1"
+        );
     }
 
     #[test]
@@ -528,41 +636,103 @@ mod glue_tests {
         ids.sort();
         let at_stand_in = |id| IpAddr::V4(peerparty_core::fwd::Forwarder::address_of(id));
         let at_vlan = |id| IpAddr::V4(peerparty_core::fwd::Forwarder::vlan_address_of(id));
-        let lan_host = Candidate { id: ids[2], name: "lan".into(), direct: Some("192.168.1.9".parse().unwrap()), shown: Some("192.168.1.9".parse().unwrap()), public: false };
-        let far = |id, name: &str| Candidate { id, name: name.into(), direct: None, shown: Some(at_stand_in(id)), public: false };
+        let lan_host = Candidate {
+            id: ids[2],
+            name: "lan".into(),
+            direct: Some("192.168.1.9".parse().unwrap()),
+            shown: Some("192.168.1.9".parse().unwrap()),
+            public: false,
+        };
+        let far = |id, name: &str| Candidate {
+            id,
+            name: name.into(),
+            direct: None,
+            shown: Some(at_stand_in(id)),
+            public: false,
+        };
         let hosts = vec![far(ids[0], "far0"), far(ids[1], "far1"), lan_host.clone()];
-        assert_eq!(pick_host(hosts.clone(), true).map(|h| h.2), Some("lan".into()));
+        assert_eq!(
+            pick_host(hosts.clone(), true).map(|h| h.2),
+            Some("lan".into())
+        );
         // Reached at its RFC 1918 virtual LAN address while the forwarder runs, else directly.
-        assert_eq!(pick_host(hosts.clone(), true).map(|h| h.1), Some(at_vlan(ids[2])));
-        assert_eq!(pick_host(hosts.clone(), false).map(|h| h.1), Some("192.168.1.9".parse().unwrap()));
+        assert_eq!(
+            pick_host(hosts.clone(), true).map(|h| h.1),
+            Some(at_vlan(ids[2]))
+        );
+        assert_eq!(
+            pick_host(hosts.clone(), false).map(|h| h.1),
+            Some("192.168.1.9".parse().unwrap())
+        );
         let only_far = vec![far(ids[1], "far1"), far(ids[0], "far0")];
-        assert_eq!(pick_host(only_far.clone(), true), Some((ids[0], at_vlan(ids[0]), "far0".into(), false)));
+        assert_eq!(
+            pick_host(only_far.clone(), true),
+            Some((ids[0], at_vlan(ids[0]), "far0".into(), false))
+        );
         assert_eq!(pick_host(only_far, false), None);
         // A peer whose address isn't routable (nothing forwards to it) is never picked.
-        let odd = Candidate { id: ids[0], name: "odd".into(), direct: None, shown: Some("203.0.113.5".parse().unwrap()), public: false };
+        let odd = Candidate {
+            id: ids[0],
+            name: "odd".into(),
+            direct: None,
+            shown: Some("203.0.113.5".parse().unwrap()),
+            public: false,
+        };
         assert_eq!(pick_host(vec![odd], true), None);
         // A public player with the lowest id doesn't beat a room player who hosts; alone,
         // it's the host (and said to be public, so ours isn't given up for it).
-        let stranger = Candidate { public: true, ..far(ids[0], "stranger") };
-        assert_eq!(pick_host(vec![stranger.clone(), far(ids[1], "friend")], true).map(|h| h.2), Some("friend".into()));
-        assert_eq!(pick_host(vec![stranger], true), Some((ids[0], at_vlan(ids[0]), "stranger".into(), true)));
+        let stranger = Candidate {
+            public: true,
+            ..far(ids[0], "stranger")
+        };
+        assert_eq!(
+            pick_host(vec![stranger.clone(), far(ids[1], "friend")], true).map(|h| h.2),
+            Some("friend".into())
+        );
+        assert_eq!(
+            pick_host(vec![stranger], true),
+            Some((ids[0], at_vlan(ids[0]), "stranger".into(), true))
+        );
     }
 
     #[test]
     fn server_target_matches_given_photon_ports_only() {
         let ip = Ipv4Addr::new(10, 240, 12, 34);
-        assert!(!is_server_target(std::net::SocketAddrV4::new(ip, 27000), true));
+        assert!(!is_server_target(
+            std::net::SocketAddrV4::new(ip, 27000),
+            true
+        ));
         note_given(ip);
         for p in [5058, 5055, 5056, 27000, 27001, 27002] {
-            assert!(is_server_target(std::net::SocketAddrV4::new(ip, p), true), "udp {p}");
-            assert!(!is_server_target(std::net::SocketAddrV4::new(ip, p), false), "tcp {p}");
+            assert!(
+                is_server_target(std::net::SocketAddrV4::new(ip, p), true),
+                "udp {p}"
+            );
+            assert!(
+                !is_server_target(std::net::SocketAddrV4::new(ip, p), false),
+                "tcp {p}"
+            );
         }
-        for p in [4533, 4530, 4531, 9093, 9090, 9091, 80, 443, 19093, 19090, 19091] {
-            assert!(is_server_target(std::net::SocketAddrV4::new(ip, p), false), "tcp {p}");
-            assert!(!is_server_target(std::net::SocketAddrV4::new(ip, p), true), "udp {p}");
+        for p in [
+            4533, 4530, 4531, 9093, 9090, 9091, 80, 443, 19093, 19090, 19091,
+        ] {
+            assert!(
+                is_server_target(std::net::SocketAddrV4::new(ip, p), false),
+                "tcp {p}"
+            );
+            assert!(
+                !is_server_target(std::net::SocketAddrV4::new(ip, p), true),
+                "udp {p}"
+            );
         }
-        assert!(!is_server_target(std::net::SocketAddrV4::new(ip, 7777), true));
-        assert!(!is_server_target(std::net::SocketAddrV4::new(ip, 7777), false));
+        assert!(!is_server_target(
+            std::net::SocketAddrV4::new(ip, 7777),
+            true
+        ));
+        assert!(!is_server_target(
+            std::net::SocketAddrV4::new(ip, 7777),
+            false
+        ));
     }
 
     #[test]

@@ -24,16 +24,16 @@
 //! Every method here has the newest SDK's signature; a slot whose signature differs in
 //! an older SDK (`name~args` in galaxyvt.rs) stays with Galaxy.
 
+use peerparty_core::sync::traced::Mutex;
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::{CString, c_char};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::LazyLock;
-use peerparty_core::sync::traced::Mutex;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use super::{
-    Gid, SIGNED_IN, by_value, c_str, copy_out, friends_list, galaxy_id, gid, lan, later, my_id, my_name, name_of, ours, peer_of, real_method,
-    s, targets,
+    Gid, SIGNED_IN, by_value, c_str, copy_out, friends_list, galaxy_id, gid, lan, later, my_id,
+    my_name, name_of, ours, peer_of, real_method, s, targets,
 };
 use crate::log;
 use crate::sys::vtable::vmethod;
@@ -108,11 +108,17 @@ fn owned(text: &str) -> CString {
 }
 
 fn bytes<'a>(p: *const u8, n: u32) -> &'a [u8] {
-    if p.is_null() || n == 0 { &[] } else { unsafe { std::slice::from_raw_parts(p, n as usize) } }
+    if p.is_null() || n == 0 {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(p, n as usize) }
+    }
 }
 
 fn now() -> u32 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as u32)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as u32)
 }
 
 // ---- on disk ----
@@ -137,7 +143,12 @@ fn storage_path(name: &str) -> Option<PathBuf> {
 }
 
 fn cloud_path(container: &str, name: &str) -> Option<PathBuf> {
-    Some(root()?.join("cloud").join(safe(container)?).join(safe(name)?))
+    Some(
+        root()?
+            .join("cloud")
+            .join(safe(container)?)
+            .join(safe(name)?),
+    )
 }
 
 /// Files in a folder: (name, size, modified), sorted by name.
@@ -149,8 +160,17 @@ fn listing(dir: Option<PathBuf>) -> Vec<(String, u32, u32)> {
         .flatten()
         .filter_map(|e| {
             let m = e.metadata().ok().filter(|m| m.is_file())?;
-            let t = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as u32;
-            Some((e.file_name().to_string_lossy().into_owned(), m.len() as u32, t))
+            let t = m
+                .modified()
+                .ok()?
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()?
+                .as_secs() as u32;
+            Some((
+                e.file_name().to_string_lossy().into_owned(),
+                m.len() as u32,
+                t,
+            ))
         })
         .collect();
     v.sort();
@@ -201,7 +221,9 @@ static X: LazyLock<Mutex<Ext>> = LazyLock::new(|| Mutex::new("galaxy.ext.x", Def
 static NEXT_INDEX: AtomicU32 = AtomicU32::new(0);
 static NEXT_MESSAGE: AtomicU64 = AtomicU64::new(1);
 static SESSION: LazyLock<u64> = LazyLock::new(|| {
-    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+    let t = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64);
     (t ^ (std::process::id() as u64).rotate_left(32)) | 1
 });
 
@@ -219,10 +241,14 @@ fn load(st: &mut Stats) {
 }
 
 fn load_from(dir: Option<&std::path::Path>, st: &mut Stats) {
-    let Some(text) = dir.and_then(|r| std::fs::read_to_string(r.join("stats.tsv")).ok()) else { return };
+    let Some(text) = dir.and_then(|r| std::fs::read_to_string(r.join("stats.tsv")).ok()) else {
+        return;
+    };
     for line in text.lines() {
         let mut it = line.splitn(3, '\t');
-        let (Some(kind), Some(name), Some(value)) = (it.next(), it.next(), it.next()) else { continue };
+        let (Some(kind), Some(name), Some(value)) = (it.next(), it.next(), it.next()) else {
+            continue;
+        };
         let name = name.to_string();
         match kind {
             "i" => {
@@ -233,7 +259,8 @@ fn load_from(dir: Option<&std::path::Path>, st: &mut Stats) {
             }
             "r" => {
                 let (c, l) = value.split_once('\t').unwrap_or((value, "0"));
-                st.rates.insert(name, (c.parse().unwrap_or(0.0), l.parse().unwrap_or(0.0)));
+                st.rates
+                    .insert(name, (c.parse().unwrap_or(0.0), l.parse().unwrap_or(0.0)));
             }
             "a" => {
                 st.achievements.insert(name, value.parse().unwrap_or(0));
@@ -341,14 +368,23 @@ macro_rules! legacy_forward {
 // ---- IStats ----
 
 fn achievement_at(index: u32) -> String {
-    with_stats(|st| st.achievements.keys().nth(index as usize).cloned().unwrap_or_default())
+    with_stats(|st| {
+        st.achievements
+            .keys()
+            .nth(index as usize)
+            .cloned()
+            .unwrap_or_default()
+    })
 }
 
 fn stored(listener: usize, reset: bool) {
     let (ok, unlocked) = with_stats(|st| {
         if reset {
             let keep: Vec<String> = st.achievements.keys().cloned().collect();
-            *st = Stats { loaded: true, ..Default::default() };
+            *st = Stats {
+                loaded: true,
+                ..Default::default()
+            };
             for k in keep {
                 st.achievements.insert(k, 0);
             }
@@ -362,7 +398,9 @@ fn stored(listener: usize, reset: bool) {
         log!("galaxy achievement unlocked: {a}");
         crate::ipc::note_notice(peerparty_protocol::ipc::Notice::achievement(a));
     }
-    notify(STATS_AND_ACHIEVEMENTS_STORE, listener, |l| virt!(l, 1, fn()));
+    notify(STATS_AND_ACHIEVEMENTS_STORE, listener, |l| {
+        virt!(l, 1, fn())
+    });
     if !unlocked.is_empty() {
         let names: Vec<CString> = unlocked.iter().map(|a| owned(a)).collect();
         notify(ACHIEVEMENT_CHANGE, 0, move |l| {
@@ -383,21 +421,46 @@ fn entries_failed(name: *const c_char, listener: usize) {
     ours();
     leaderboard_gap();
     let n = owned(&s(name));
-    notify(LEADERBOARD_ENTRIES_RETRIEVE, listener, move |l| virt!(l, 2, fn(*const c_char, u32), n.as_ptr(), ENTRIES_CONNECTION_FAILURE));
+    notify(LEADERBOARD_ENTRIES_RETRIEVE, listener, move |l| {
+        virt!(
+            l,
+            2,
+            fn(*const c_char, u32),
+            n.as_ptr(),
+            ENTRIES_CONNECTION_FAILURE
+        )
+    });
 }
 
 fn score_failed(name: *const c_char, score: i32, listener: usize) {
     ours();
     leaderboard_gap();
     let n = owned(&s(name));
-    notify(LEADERBOARD_SCORE_UPDATE, listener, move |l| virt!(l, 2, fn(*const c_char, i32, u32), n.as_ptr(), score, SCORE_CONNECTION_FAILURE));
+    notify(LEADERBOARD_SCORE_UPDATE, listener, move |l| {
+        virt!(
+            l,
+            2,
+            fn(*const c_char, i32, u32),
+            n.as_ptr(),
+            score,
+            SCORE_CONNECTION_FAILURE
+        )
+    });
 }
 
 fn leaderboard_failed(name: *const c_char, listener: usize) {
     ours();
     leaderboard_gap();
     let n = owned(&s(name));
-    notify(LEADERBOARD_RETRIEVE, listener, move |l| virt!(l, 2, fn(*const c_char, u32), n.as_ptr(), STATS_CONNECTION_FAILURE));
+    notify(LEADERBOARD_RETRIEVE, listener, move |l| {
+        virt!(
+            l,
+            2,
+            fn(*const c_char, u32),
+            n.as_ptr(),
+            STATS_CONNECTION_FAILURE
+        )
+    });
 }
 
 vtable_group! {
@@ -611,7 +674,9 @@ fn web_url(u: &str) -> bool {
     let lower = u.to_ascii_lowercase();
     (lower.starts_with("https://") || lower.starts_with("http://"))
         && u.len() > "http://".len()
-        && !u.chars().any(|c| c.is_whitespace() || c.is_control() || c == '"' || c == '\'' || c == '`')
+        && !u
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == '"' || c == '\'' || c == '`')
 }
 
 /// Opens a web address with the default browser through the shell's URL handler (not a
@@ -620,7 +685,14 @@ fn web_url(u: &str) -> bool {
 fn open_in_browser(url: String) {
     #[link(name = "shell32")]
     unsafe extern "system" {
-        fn ShellExecuteW(hwnd: usize, op: *const u16, file: *const u16, params: *const u16, dir: *const u16, show: i32) -> isize;
+        fn ShellExecuteW(
+            hwnd: usize,
+            op: *const u16,
+            file: *const u16,
+            params: *const u16,
+            dir: *const u16,
+            show: i32,
+        ) -> isize;
     }
     #[link(name = "ole32")]
     unsafe extern "system" {
@@ -630,26 +702,44 @@ fn open_in_browser(url: String) {
     const COINIT_APARTMENTTHREADED: u32 = 0x2;
     const COINIT_DISABLE_OLE1DDE: u32 = 0x4;
     const SW_SHOWNORMAL: i32 = 1;
-    let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
-    let _ = std::thread::Builder::new().name("peerparty-url".into()).spawn(move || {
-        let (op, file) = (wide("open"), wide(&url));
-        unsafe {
-            let hr = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-            let r = ShellExecuteW(0, op.as_ptr(), file.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL);
-            if r <= 32 {
-                log!("galaxy: the browser didn't open {url} (error {r})");
+    let wide = |s: &str| {
+        s.encode_utf16()
+            .chain(std::iter::once(0))
+            .collect::<Vec<u16>>()
+    };
+    let _ = std::thread::Builder::new()
+        .name("peerparty-url".into())
+        .spawn(move || {
+            let (op, file) = (wide("open"), wide(&url));
+            unsafe {
+                let hr = CoInitializeEx(
+                    std::ptr::null(),
+                    COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE,
+                );
+                let r = ShellExecuteW(
+                    0,
+                    op.as_ptr(),
+                    file.as_ptr(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    SW_SHOWNORMAL,
+                );
+                if r <= 32 {
+                    log!("galaxy: the browser didn't open {url} (error {r})");
+                }
+                if hr >= 0 {
+                    CoUninitialize();
+                }
             }
-            if hr >= 0 {
-                CoUninitialize();
-            }
-        }
-    });
+        });
 }
 
 /// PeerParty's overlay showed or hid: Galaxy's overlay visibility listeners hear it.
 pub fn overlay_changed(on: bool) {
     if SIGNED_IN.load(Ordering::Relaxed) {
-        notify(OVERLAY_VISIBILITY_CHANGE, 0, move |l| virt!(l, 1, fn(bool), on));
+        notify(OVERLAY_VISIBILITY_CHANGE, 0, move |l| {
+            virt!(l, 1, fn(bool), on)
+        });
     }
 }
 
@@ -672,7 +762,11 @@ fn storage_entry(name: *const c_char) -> Option<(String, u32, u32)> {
 }
 
 fn storage_name_at(index: u32) -> String {
-    storage_files().into_iter().nth(index as usize).map(|e| e.0).unwrap_or_default()
+    storage_files()
+        .into_iter()
+        .nth(index as usize)
+        .map(|e| e.0)
+        .unwrap_or_default()
 }
 
 vtable_group! {
@@ -758,16 +852,42 @@ fn get_succeeded(container: &str, name: &str, size: u32, listener: usize) {
     let short = super::sdk() < (1, 148, 14);
     notify(CLOUD_STORAGE_GET_FILE, listener, move |l| {
         if short {
-            virt!(l, 1, fn(*const c_char, *const c_char, u32, u32), c.as_ptr(), n.as_ptr(), size, 0)
+            virt!(
+                l,
+                1,
+                fn(*const c_char, *const c_char, u32, u32),
+                c.as_ptr(),
+                n.as_ptr(),
+                size,
+                0
+            )
         } else {
-            virt!(l, 1, fn(*const c_char, *const c_char, u32, u32, *const c_char), c.as_ptr(), n.as_ptr(), size, 0, id.as_ptr())
+            virt!(
+                l,
+                1,
+                fn(*const c_char, *const c_char, u32, u32, *const c_char),
+                c.as_ptr(),
+                n.as_ptr(),
+                size,
+                0,
+                id.as_ptr()
+            )
         }
     });
 }
 
 fn get_failed(container: &str, name: &str, reason: u32, listener: usize) {
     let (c, n) = (owned(container), owned(name));
-    notify(CLOUD_STORAGE_GET_FILE, listener, move |l| virt!(l, 2, fn(*const c_char, *const c_char, u32), c.as_ptr(), n.as_ptr(), reason));
+    notify(CLOUD_STORAGE_GET_FILE, listener, move |l| {
+        virt!(
+            l,
+            2,
+            fn(*const c_char, *const c_char, u32),
+            c.as_ptr(),
+            n.as_ptr(),
+            reason
+        )
+    });
 }
 
 fn cloud_read(container: &str, name: &str) -> Option<Vec<u8>> {
@@ -777,12 +897,29 @@ fn cloud_read(container: &str, name: &str) -> Option<Vec<u8>> {
 fn put_done(container: &str, name: &str, data: Option<&[u8]>, listener: usize) {
     let ok = data.is_some_and(|d| write_file(cloud_path(container, name), d));
     let (c, n) = (owned(container), owned(name));
-    let reason = if data.is_some() { CLOUD_PUT_CONNECTION_FAILURE } else { CLOUD_READ_FUNC_ERROR };
+    let reason = if data.is_some() {
+        CLOUD_PUT_CONNECTION_FAILURE
+    } else {
+        CLOUD_READ_FUNC_ERROR
+    };
     notify(CLOUD_STORAGE_PUT_FILE, listener, move |l| {
         if ok {
-            virt!(l, 1, fn(*const c_char, *const c_char), c.as_ptr(), n.as_ptr())
+            virt!(
+                l,
+                1,
+                fn(*const c_char, *const c_char),
+                c.as_ptr(),
+                n.as_ptr()
+            )
         } else {
-            virt!(l, 2, fn(*const c_char, *const c_char, u32), c.as_ptr(), n.as_ptr(), reason)
+            virt!(
+                l,
+                2,
+                fn(*const c_char, *const c_char, u32),
+                c.as_ptr(),
+                n.as_ptr(),
+                reason
+            )
         }
     });
 }
@@ -998,7 +1135,11 @@ fn push_history(x: &mut Ext, room: u64, m: (u64, u64, u32, String)) {
 
 fn longest(v: &[(u64, u64, u32, String)]) -> u32 {
     v.iter()
-        .map(|m| u32::try_from(m.3.len()).unwrap_or(u32::MAX).saturating_add(1))
+        .map(|m| {
+            u32::try_from(m.3.len())
+                .unwrap_or(u32::MAX)
+                .saturating_add(1)
+        })
         .max()
         .unwrap_or(0)
 }
@@ -1106,7 +1247,9 @@ vtable_group! {
 pub fn pump() {
     let Some(lan) = lan() else { return };
     for _ in 0..MAX_CHAT_PUMP {
-        let Some(p) = lan.receive_where(None, |s| s == IM) else { break };
+        let Some(p) = lan.receive_where(None, |s| s == IM) else {
+            break;
+        };
         if p.data.len() < 8 {
             continue;
         }
@@ -1119,7 +1262,12 @@ pub fn pump() {
         crate::log_throttled!(4, |n| log!("galaxy chat message n={n} from {from}"));
         let raw = &p.data[8..p.data.len().min(8 + MAX_CHAT_BYTES)];
         let text = String::from_utf8_lossy(raw).into_owned();
-        let m = (NEXT_MESSAGE.fetch_add(1, Ordering::Relaxed), from, now(), text);
+        let m = (
+            NEXT_MESSAGE.fetch_add(1, Ordering::Relaxed),
+            from,
+            now(),
+            text,
+        );
         {
             let mut x = crate::sys::lock(&X);
             if !x.rooms.contains_key(&room) && x.rooms.len() >= MAX_CHAT_ROOMS {
@@ -1175,7 +1323,9 @@ fn b64url(data: &[u8]) -> String {
     const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let mut out = String::new();
     for c in data.chunks(3) {
-        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        let n = (c[0] as u32) << 16
+            | (*c.get(1).unwrap_or(&0) as u32) << 8
+            | *c.get(2).unwrap_or(&0) as u32;
         for i in 0..=c.len() {
             out.push(A[(n >> (18 - 6 * i) & 63) as usize] as char);
         }
@@ -1192,7 +1342,13 @@ fn token(kind: &str) -> String {
             let header = b64url(br#"{"alg":"none","typ":"JWT"}"#);
             let name = my_name().replace(['"', '\\'], "");
             let t = now() as u64;
-            let body = b64url(format!(r#"{{"iss":"peerparty","sub":"{id}","name":"{name}","iat":{t},"exp":{}}}"#, t + 86400).as_bytes());
+            let body = b64url(
+                format!(
+                    r#"{{"iss":"peerparty","sub":"{id}","name":"{name}","iat":{t},"exp":{}}}"#,
+                    t + 86400
+                )
+                .as_bytes(),
+            );
             format!("{header}.{body}.")
         }
         k => format!("peerparty-{k}-{id}"),
@@ -1262,7 +1418,10 @@ fn find(spec: &str) -> Option<u64> {
     if spec.eq_ignore_ascii_case(&my_name()) {
         return Some(my_id());
     }
-    friends_list().into_iter().map(|(p, _)| galaxy_id(p)).find(|id| name_of(*id).is_some_and(|n| n.eq_ignore_ascii_case(spec)))
+    friends_list()
+        .into_iter()
+        .map(|(p, _)| galaxy_id(p))
+        .find(|id| name_of(*id).is_some_and(|n| n.eq_ignore_ascii_case(spec)))
 }
 
 vtable_group! {
@@ -1377,9 +1536,13 @@ mod tests {
 
     #[test]
     fn stats_round_trip_through_their_file() {
-        let dir = std::env::temp_dir().join(format!("peerparty-galaxy-stats-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("peerparty-galaxy-stats-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let mut st = Stats { loaded: true, ..Default::default() };
+        let mut st = Stats {
+            loaded: true,
+            ..Default::default()
+        };
         st.ints.insert("kills".into(), 7);
         st.floats.insert("distance".into(), 1.5);
         st.rates.insert("rate".into(), (3.0, 2.0));

@@ -48,7 +48,12 @@ pub const PORT: u16 = 3074;
 
 /// Whether `host` is one of Demonware's (port and case aside).
 pub fn is_host(host: &str) -> bool {
-    let h = host.split(':').next().unwrap_or_default().trim_end_matches('.').to_ascii_lowercase();
+    let h = host
+        .split(':')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
     h.ends_with(HOST_SUFFIX)
 }
 
@@ -96,13 +101,15 @@ fn start(ip: Ipv4Addr) {
             Ok(listener) => {
                 peerparty_core::own::tcp(PORT).forever();
                 log!("demonware lobby service on {ip}:{PORT} (tcp)");
-                let _ = std::thread::Builder::new().name("peerparty-demonware-lobby".into()).spawn(move || {
-                    for conn in listener.incoming().flatten() {
-                        let _ = std::thread::Builder::new()
-                            .name("peerparty-demonware-conn".into())
-                            .spawn(move || lobby::serve(conn));
-                    }
-                });
+                let _ = std::thread::Builder::new()
+                    .name("peerparty-demonware-lobby".into())
+                    .spawn(move || {
+                        for conn in listener.incoming().flatten() {
+                            let _ = std::thread::Builder::new()
+                                .name("peerparty-demonware-conn".into())
+                                .spawn(move || lobby::serve(conn));
+                        }
+                    });
             }
             Err(e) => log!("demonware lobby service could not listen on {ip}:{PORT}: {e}"),
         }

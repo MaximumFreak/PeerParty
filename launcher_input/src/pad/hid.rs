@@ -1,8 +1,8 @@
+use super::*;
+use peerparty_core::sync::Mutex;
+use std::sync::Arc;
 #[cfg(windows)]
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use peerparty_core::sync::Mutex;
-use super::*;
 
 /// XInput is Windows' alone.
 #[cfg(not(windows))]
@@ -13,13 +13,21 @@ pub(super) fn xinput() -> Option<GetStateFn> {
 #[cfg(windows)]
 pub(super) fn xinput_pair() -> (Option<GetStateFn>, Option<SetStateFn>) {
     use std::sync::OnceLock;
-    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+    use windows_sys::Win32::System::LibraryLoader::{
+        GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+    };
     static PAIR: OnceLock<(Option<GetStateFn>, Option<SetStateFn>)> = OnceLock::new();
     *PAIR.get_or_init(|| {
         for dll in ["xinput1_4.dll", "xinput1_3.dll"] {
             let wide: Vec<u16> = dll.encode_utf16().chain(Some(0)).collect();
             // From System32 and nowhere else (see `only_system_dlls` in main.rs).
-            let m = unsafe { LoadLibraryExW(wide.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+            let m = unsafe {
+                LoadLibraryExW(
+                    wide.as_ptr(),
+                    std::ptr::null_mut(),
+                    LOAD_LIBRARY_SEARCH_SYSTEM32,
+                )
+            };
             if m.is_null() {
                 continue;
             }
@@ -28,7 +36,10 @@ pub(super) fn xinput_pair() -> (Option<GetStateFn>, Option<SetStateFn>) {
             if let Some(f) = get {
                 let set = unsafe { GetProcAddress(m, c"XInputSetState".as_ptr().cast()) }
                     .map(|s| unsafe { std::mem::transmute::<_, SetStateFn>(s) });
-                return (Some(unsafe { std::mem::transmute::<_, GetStateFn>(f) }), set);
+                return (
+                    Some(unsafe { std::mem::transmute::<_, GetStateFn>(f) }),
+                    set,
+                );
             }
         }
         (None, None)
@@ -54,10 +65,21 @@ pub(super) fn from_xinput(s: &[u8; STATE_LEN]) -> State {
         (0x4000, WEST),
         (0x8000, NORTH),
     ];
-    let buttons = map.iter().filter(|(x, _)| w & x != 0).fold(0, |b, (_, l)| b | l);
+    let buttons = map
+        .iter()
+        .filter(|(x, _)| w & x != 0)
+        .fold(0, |b, (_, l)| b | l);
     let thumb = |at: usize| (i16::from_le_bytes([s[at], s[at + 1]]) as f32 / 32767.0).max(-1.0);
     let trigger = |v: u8| f32::from(v) / 255.0;
-    State { buttons, lx: thumb(8), ly: thumb(10), rx: thumb(12), ry: thumb(14), lt: trigger(s[6]), rt: trigger(s[7]) }
+    State {
+        buttons,
+        lx: thumb(8),
+        ly: thumb(10),
+        rx: thumb(12),
+        ry: thumb(14),
+        lt: trigger(s[6]),
+        rt: trigger(s[7]),
+    }
 }
 
 /// A d-pad hat value (0 = up, clockwise, 8 or more = centred).
@@ -107,7 +129,11 @@ impl Range {
     pub(super) fn new(min: i32, max: i32, bits: u16) -> Range {
         // A maximum written in too few bytes (65535 as two) comes back negative: it
         // means the field's unsigned top.
-        let max = if max < min && min >= 0 && (1..32).contains(&bits) { ((1i64 << bits) - 1) as i32 } else { max };
+        let max = if max < min && min >= 0 && (1..32).contains(&bits) {
+            ((1i64 << bits) - 1) as i32
+        } else {
+            max
+        };
         Range { min, max, bits }
     }
 
@@ -165,7 +191,9 @@ pub(super) fn stick(v: u32, r: Option<Range>) -> f32 {
 /// for released, not a direction.
 #[cfg(any(windows, test))]
 pub(super) fn hat_in(v: u32, r: Option<Range>) -> u32 {
-    let Some(r) = r else { return hat(v.min(255) as u8) };
+    let Some(r) = r else {
+        return hat(v.min(255) as u8);
+    };
     let v = r.signed(v);
     let span = i64::from(r.max) - i64::from(r.min);
     if v < i64::from(r.min) || v > i64::from(r.max) || span > 8 {
@@ -178,11 +206,16 @@ pub(super) fn hat_in(v: u32, r: Option<Range>) -> u32 {
 /// The logical range of usage `page`:`usage` in a pad's input reports.
 #[cfg(windows)]
 pub(super) fn value_range(pre: isize, page: u16, usage: u16) -> Option<Range> {
-    use windows_sys::Win32::Devices::HumanInterfaceDevice::{HIDP_VALUE_CAPS, HidP_GetSpecificValueCaps, HidP_Input};
+    use windows_sys::Win32::Devices::HumanInterfaceDevice::{
+        HIDP_VALUE_CAPS, HidP_GetSpecificValueCaps, HidP_Input,
+    };
     let mut caps: [HIDP_VALUE_CAPS; 4] = unsafe { std::mem::zeroed() };
     let mut n = caps.len() as u16;
-    let rc = unsafe { HidP_GetSpecificValueCaps(HidP_Input, page, 0, usage, caps.as_mut_ptr(), &mut n, pre) };
-    (rc == 0x0011_0000 && n >= 1).then(|| Range::new(caps[0].LogicalMin, caps[0].LogicalMax, caps[0].BitSize))
+    let rc = unsafe {
+        HidP_GetSpecificValueCaps(HidP_Input, page, 0, usage, caps.as_mut_ptr(), &mut n, pre)
+    };
+    (rc == 0x0011_0000 && n >= 1)
+        .then(|| Range::new(caps[0].LogicalMin, caps[0].LogicalMax, caps[0].BitSize))
 }
 
 /// DualShock 4 / DualSense in their common layout: sticks at 0..4, buttons from `b`,
@@ -195,13 +228,34 @@ pub(super) fn playstation(r: &[u8], b: usize, t: usize) -> Option<State> {
     let (b0, b1, b2) = (r[b], r[b + 1], r[b + 2]);
     let mut buttons = hat(b0 & 0x0f);
     let face = [(0x10, WEST), (0x20, SOUTH), (0x40, EAST), (0x80, NORTH)];
-    buttons |= face.iter().filter(|(x, _)| b0 & x != 0).fold(0, |a, (_, l)| a | l);
-    let more = [(0x01, LB), (0x02, RB), (0x10, BACK), (0x20, START), (0x40, LSTICK), (0x80, RSTICK)];
-    buttons |= more.iter().filter(|(x, _)| b1 & x != 0).fold(0, |a, (_, l)| a | l);
+    buttons |= face
+        .iter()
+        .filter(|(x, _)| b0 & x != 0)
+        .fold(0, |a, (_, l)| a | l);
+    let more = [
+        (0x01, LB),
+        (0x02, RB),
+        (0x10, BACK),
+        (0x20, START),
+        (0x40, LSTICK),
+        (0x80, RSTICK),
+    ];
+    buttons |= more
+        .iter()
+        .filter(|(x, _)| b1 & x != 0)
+        .fold(0, |a, (_, l)| a | l);
     if b2 & 0x01 != 0 {
         buttons |= HOME;
     }
-    Some(State { buttons, lx: axis(r[0]), ly: -axis(r[1]), rx: axis(r[2]), ry: -axis(r[3]), lt: trigger(r[t]), rt: trigger(r[t + 1]) })
+    Some(State {
+        buttons,
+        lx: axis(r[0]),
+        ly: -axis(r[1]),
+        rx: axis(r[2]),
+        ry: -axis(r[3]),
+        lt: trigger(r[t]),
+        rt: trigger(r[t + 1]),
+    })
 }
 
 /// Parses one input report from a known pad. `report` starts with the report id.
@@ -231,15 +285,49 @@ pub(super) fn parse_known(vid: u16, pid: u16, report: &[u8]) -> Option<State> {
                 let (b0, b1) = (r[0], r[1]);
                 let mut buttons = hat(r[2]);
                 // Nintendo's positions: B south, A east, Y west, X north.
-                let map0 = [(0x01, SOUTH), (0x02, EAST), (0x04, WEST), (0x08, NORTH), (0x10, LB), (0x20, RB)];
-                buttons |= map0.iter().filter(|(x, _)| b0 & x != 0).fold(0, |a, (_, l)| a | l);
-                let map1 = [(0x01, BACK), (0x02, START), (0x04, LSTICK), (0x08, RSTICK), (0x10, HOME)];
-                buttons |= map1.iter().filter(|(x, _)| b1 & x != 0).fold(0, |a, (_, l)| a | l);
+                let map0 = [
+                    (0x01, SOUTH),
+                    (0x02, EAST),
+                    (0x04, WEST),
+                    (0x08, NORTH),
+                    (0x10, LB),
+                    (0x20, RB),
+                ];
+                buttons |= map0
+                    .iter()
+                    .filter(|(x, _)| b0 & x != 0)
+                    .fold(0, |a, (_, l)| a | l);
+                let map1 = [
+                    (0x01, BACK),
+                    (0x02, START),
+                    (0x04, LSTICK),
+                    (0x08, RSTICK),
+                    (0x10, HOME),
+                ];
+                buttons |= map1
+                    .iter()
+                    .filter(|(x, _)| b1 & x != 0)
+                    .fold(0, |a, (_, l)| a | l);
                 // The sticks after the hat: four 16-bit values, centred on 0x8000, down
                 // positive.
-                let at = |i: usize| ((f32::from(u16::from_le_bytes([r[i], r[i + 1]])) - 32768.0) / 32767.0).clamp(-1.0, 1.0);
-                let (lx, ly, rx, ry) = if r.len() >= 11 { (at(3), -at(5), at(7), -at(9)) } else { (0.0, 0.0, 0.0, 0.0) };
-                Some(State { buttons, lx, ly, rx, ry, lt: pulled(b0 & 0x40 != 0), rt: pulled(b0 & 0x80 != 0) })
+                let at = |i: usize| {
+                    ((f32::from(u16::from_le_bytes([r[i], r[i + 1]])) - 32768.0) / 32767.0)
+                        .clamp(-1.0, 1.0)
+                };
+                let (lx, ly, rx, ry) = if r.len() >= 11 {
+                    (at(3), -at(5), at(7), -at(9))
+                } else {
+                    (0.0, 0.0, 0.0, 0.0)
+                };
+                Some(State {
+                    buttons,
+                    lx,
+                    ly,
+                    rx,
+                    ry,
+                    lt: pulled(b0 & 0x40 != 0),
+                    rt: pulled(b0 & 0x80 != 0),
+                })
             }
             0x30 if r.len() >= 11 => {
                 let (right, shared, left) = (r[2], r[3], r[4]);
@@ -260,7 +348,10 @@ pub(super) fn parse_known(vid: u16, pid: u16, report: &[u8]) -> Option<State> {
                     (left, 0x08, LEFT),
                     (left, 0x40, LB),
                 ];
-                let buttons = map.iter().filter(|(v, x, _)| v & x != 0).fold(0, |a, (_, _, l)| a | l);
+                let buttons = map
+                    .iter()
+                    .filter(|(v, x, _)| v & x != 0)
+                    .fold(0, |a, (_, _, l)| a | l);
                 // Each stick: two 12-bit values packed in three bytes, up positive.
                 let stick_at = |at: usize| {
                     let raw_x = u16::from(r[at]) | (u16::from(r[at + 1] & 0x0f) << 8);
@@ -270,7 +361,15 @@ pub(super) fn parse_known(vid: u16, pid: u16, report: &[u8]) -> Option<State> {
                 };
                 let (lx, ly) = stick_at(5);
                 let (rx, ry) = stick_at(8);
-                Some(State { buttons, lx, ly, rx, ry, lt: pulled(left & 0x80 != 0), rt: pulled(right & 0x80 != 0) })
+                Some(State {
+                    buttons,
+                    lx,
+                    ly,
+                    rx,
+                    ry,
+                    lt: pulled(left & 0x80 != 0),
+                    rt: pulled(right & 0x80 != 0),
+                })
             }
             _ => None,
         },
@@ -280,7 +379,13 @@ pub(super) fn parse_known(vid: u16, pid: u16, report: &[u8]) -> Option<State> {
 
 /// Classifies a HID controller by its top-level usage, simulation axes, and product name.
 #[cfg(any(windows, test))]
-pub(super) fn classify_kind(usage_page: u16, usage: u16, product: &str, has_steering: bool, has_throttle: bool) -> DeviceKind {
+pub(super) fn classify_kind(
+    usage_page: u16,
+    usage: u16,
+    product: &str,
+    has_steering: bool,
+    has_throttle: bool,
+) -> DeviceKind {
     if usage_page == 0x02 {
         return match usage {
             0x02 => DeviceKind::Wheel,
@@ -290,15 +395,21 @@ pub(super) fn classify_kind(usage_page: u16, usage: u16, product: &str, has_stee
     }
     let lower = product.to_ascii_lowercase();
     if has_steering
-        || ["wheel", "driving", "racing", "pedals", "g29", "g920", "g923", "t300", "t150", "t248", "fanatec", "moza", "simagic"]
-            .iter()
-            .any(|k| lower.contains(k))
+        || [
+            "wheel", "driving", "racing", "pedals", "g29", "g920", "g923", "t300", "t150", "t248",
+            "fanatec", "moza", "simagic",
+        ]
+        .iter()
+        .any(|k| lower.contains(k))
     {
         return DeviceKind::Wheel;
     }
-    if ["flight", "hotas", "throttle", "yoke", "rudder", "t.16000", "warthog", "virpil", "vkb", "x52", "x56"]
-        .iter()
-        .any(|k| lower.contains(k))
+    if [
+        "flight", "hotas", "throttle", "yoke", "rudder", "t.16000", "warthog", "virpil", "vkb",
+        "x52", "x56",
+    ]
+    .iter()
+    .any(|k| lower.contains(k))
     {
         return DeviceKind::FlightStick;
     }
@@ -339,12 +450,21 @@ pub(super) fn scan_hid(list: &Arc<Mutex<Vec<Hid>>>, threads: &Arc<Threads>) {
 /// Metadata-only (`!readable`) entries have no reader thread to clear `alive` on
 /// disconnect, so they must be pruned once their device path disappears from `hid_paths()`.
 #[cfg(any(windows, test))]
-pub(super) fn should_keep_ig(alive: bool, readable: bool, path: &str, present_paths: &[String]) -> bool {
+pub(super) fn should_keep_ig(
+    alive: bool,
+    readable: bool,
+    path: &str,
+    present_paths: &[String],
+) -> bool {
     alive && (readable || present_paths.iter().any(|p| p == path))
 }
 
 #[cfg(windows)]
-pub(super) fn scan_hid(list: &Arc<Mutex<Vec<Hid>>>, x_ig: &Arc<Mutex<Vec<IgHid>>>, threads: &Arc<Threads>) {
+pub(super) fn scan_hid(
+    list: &Arc<Mutex<Vec<Hid>>>,
+    x_ig: &Arc<Mutex<Vec<IgHid>>>,
+    threads: &Arc<Threads>,
+) {
     let paths = hid_paths();
     {
         let mut ig = x_ig.lock();
@@ -361,12 +481,20 @@ pub(super) fn scan_hid(list: &Arc<Mutex<Vec<Hid>>>, x_ig: &Arc<Mutex<Vec<IgHid>>
             return;
         }
         if path.to_ascii_lowercase().contains("ig_") {
-            if !x_ig.lock().iter().any(|h| h.path == path && h.alive.load(Ordering::Acquire) && h.readable) {
+            if !x_ig
+                .lock()
+                .iter()
+                .any(|h| h.path == path && h.alive.load(Ordering::Acquire) && h.readable)
+            {
                 open_ig_hid(x_ig, threads, path);
             }
             continue;
         }
-        if list.lock().iter().any(|h| h.alive.load(Ordering::Acquire) && h.path == path) {
+        if list
+            .lock()
+            .iter()
+            .any(|h| h.alive.load(Ordering::Acquire) && h.path == path)
+        {
             continue;
         }
         open_hid(list, threads, path);
@@ -388,17 +516,40 @@ pub(super) fn ig_index_in_path(path: &str) -> Option<u8> {
 #[cfg(windows)]
 pub(super) fn open_ig_hid(list: &Arc<Mutex<Vec<IgHid>>>, threads: &Arc<Threads>, path: String) {
     use windows_sys::Win32::Devices::HumanInterfaceDevice::{
-        HIDD_ATTRIBUTES, HIDP_CAPS, HidD_FreePreparsedData, HidD_GetAttributes, HidD_GetPreparsedData, HidP_GetCaps,
+        HIDD_ATTRIBUTES, HIDP_CAPS, HidD_FreePreparsedData, HidD_GetAttributes,
+        HidD_GetPreparsedData, HidP_GetCaps,
     };
     use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_READ, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
     let wide: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
     let (h, readable) = {
-        let rw = unsafe { CreateFileW(wide.as_ptr(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut()) };
+        let rw = unsafe {
+            CreateFileW(
+                wide.as_ptr(),
+                GENERIC_READ,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                0,
+                std::ptr::null_mut(),
+            )
+        };
         if rw != INVALID_HANDLE_VALUE {
             (rw, true)
         } else {
-            let ro = unsafe { CreateFileW(wide.as_ptr(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut()) };
+            let ro = unsafe {
+                CreateFileW(
+                    wide.as_ptr(),
+                    0,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    std::ptr::null(),
+                    OPEN_EXISTING,
+                    0,
+                    std::ptr::null_mut(),
+                )
+            };
             if ro == INVALID_HANDLE_VALUE {
                 return;
             }
@@ -408,7 +559,9 @@ pub(super) fn open_ig_hid(list: &Arc<Mutex<Vec<IgHid>>>, threads: &Arc<Threads>,
     let mut attr: HIDD_ATTRIBUTES = unsafe { std::mem::zeroed() };
     attr.Size = size_of::<HIDD_ATTRIBUTES>() as u32;
     let mut pre = 0isize;
-    if !unsafe { HidD_GetAttributes(h, &mut attr) } || !unsafe { HidD_GetPreparsedData(h, &mut pre) } {
+    if !unsafe { HidD_GetAttributes(h, &mut attr) }
+        || !unsafe { HidD_GetPreparsedData(h, &mut pre) }
+    {
         unsafe { CloseHandle(h) };
         return;
     }
@@ -419,7 +572,9 @@ pub(super) fn open_ig_hid(list: &Arc<Mutex<Vec<IgHid>>>, threads: &Arc<Threads>,
         unsafe { CloseHandle(h) };
         return;
     }
-    let inst_key = peerparty_protocol::input_shm::hid_instance_key(attr.VendorID, attr.ProductID, &path).unwrap_or(0);
+    let inst_key =
+        peerparty_protocol::input_shm::hid_instance_key(attr.VendorID, attr.ProductID, &path)
+            .unwrap_or(0);
     if inst_key == 0 {
         unsafe { HidD_FreePreparsedData(pre) };
         unsafe { CloseHandle(h) };
@@ -433,8 +588,21 @@ pub(super) fn open_ig_hid(list: &Arc<Mutex<Vec<IgHid>>>, threads: &Arc<Threads>,
         unsafe { HidD_FreePreparsedData(pre) };
         unsafe { CloseHandle(h) };
         let mut ig = list.lock();
-        if !ig.iter().any(|e| e.path == path && e.alive.load(Ordering::Acquire)) {
-            ig.push(IgHid { path, vid: attr.VendorID, pid: attr.ProductID, product, ig_index, inst_key, state, alive, readable: false });
+        if !ig
+            .iter()
+            .any(|e| e.path == path && e.alive.load(Ordering::Acquire))
+        {
+            ig.push(IgHid {
+                path,
+                vid: attr.VendorID,
+                pid: attr.ProductID,
+                product,
+                ig_index,
+                inst_key,
+                state,
+                alive,
+                readable: false,
+            });
         }
         return;
     }
@@ -453,17 +621,36 @@ pub(super) fn open_ig_hid(list: &Arc<Mutex<Vec<IgHid>>>, threads: &Arc<Threads>,
         clutch: None,
     };
     let len = caps.InputReportByteLength as usize;
-    let (h_raw, stop, reader_alive, reader_state) = (h as usize, threads.clone(), alive.clone(), state.clone());
+    let (h_raw, stop, reader_alive, reader_state) =
+        (h as usize, threads.clone(), alive.clone(), state.clone());
     {
         let mut ig = list.lock();
         ig.retain(|e| e.path != path || e.readable);
-        ig.push(IgHid { path, vid: attr.VendorID, pid: attr.ProductID, product, ig_index, inst_key, state, alive: alive.clone(), readable: true });
+        ig.push(IgHid {
+            path,
+            vid: attr.VendorID,
+            pid: attr.ProductID,
+            product,
+            ig_index,
+            inst_key,
+            state,
+            alive: alive.clone(),
+            readable: true,
+        });
     }
     let read = move || {
         let mut buf = vec![0u8; len.max(64)];
         while !stop.stopping() {
             let mut got = 0u32;
-            let ok = unsafe { windows_sys::Win32::Storage::FileSystem::ReadFile(h_raw as _, buf.as_mut_ptr(), len as u32, &mut got, std::ptr::null_mut()) };
+            let ok = unsafe {
+                windows_sys::Win32::Storage::FileSystem::ReadFile(
+                    h_raw as _,
+                    buf.as_mut_ptr(),
+                    len as u32,
+                    &mut got,
+                    std::ptr::null_mut(),
+                )
+            };
             if ok == 0 || got == 0 {
                 break;
             }
@@ -486,13 +673,21 @@ pub(super) fn open_ig_hid(list: &Arc<Mutex<Vec<IgHid>>>, threads: &Arc<Threads>,
 #[cfg(windows)]
 pub(super) fn hid_paths() -> Vec<String> {
     use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
-        DIGCF_DEVICEINTERFACE, DIGCF_PRESENT, SP_DEVICE_INTERFACE_DATA, SP_DEVICE_INTERFACE_DETAIL_DATA_W,
-        SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInterfaces, SetupDiGetClassDevsW, SetupDiGetDeviceInterfaceDetailW,
+        DIGCF_DEVICEINTERFACE, DIGCF_PRESENT, SP_DEVICE_INTERFACE_DATA,
+        SP_DEVICE_INTERFACE_DETAIL_DATA_W, SetupDiDestroyDeviceInfoList,
+        SetupDiEnumDeviceInterfaces, SetupDiGetClassDevsW, SetupDiGetDeviceInterfaceDetailW,
     };
     use windows_sys::Win32::Devices::HumanInterfaceDevice::HidD_GetHidGuid;
     let mut guid = unsafe { std::mem::zeroed() };
     unsafe { HidD_GetHidGuid(&mut guid) };
-    let set = unsafe { SetupDiGetClassDevsW(&guid, std::ptr::null(), std::ptr::null_mut(), DIGCF_PRESENT | DIGCF_DEVICEINTERFACE) };
+    let set = unsafe {
+        SetupDiGetClassDevsW(
+            &guid,
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            DIGCF_PRESENT | DIGCF_DEVICEINTERFACE,
+        )
+    };
     if set as isize == -1 {
         return Vec::new();
     }
@@ -500,14 +695,22 @@ pub(super) fn hid_paths() -> Vec<String> {
     for i in 0.. {
         let mut iface: SP_DEVICE_INTERFACE_DATA = unsafe { std::mem::zeroed() };
         iface.cbSize = size_of::<SP_DEVICE_INTERFACE_DATA>() as u32;
-        if unsafe { SetupDiEnumDeviceInterfaces(set, std::ptr::null(), &guid, i, &mut iface) } == 0 {
+        if unsafe { SetupDiEnumDeviceInterfaces(set, std::ptr::null(), &guid, i, &mut iface) } == 0
+        {
             break;
         }
         let mut buf = vec![0u8; 1024];
         let detail = buf.as_mut_ptr() as *mut SP_DEVICE_INTERFACE_DETAIL_DATA_W;
         unsafe { (*detail).cbSize = size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>() as u32 };
         if unsafe {
-            SetupDiGetDeviceInterfaceDetailW(set, &iface, detail, buf.len() as u32, std::ptr::null_mut(), std::ptr::null_mut())
+            SetupDiGetDeviceInterfaceDetailW(
+                set,
+                &iface,
+                detail,
+                buf.len() as u32,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
         } == 0
         {
             continue;
@@ -517,7 +720,9 @@ pub(super) fn hid_paths() -> Vec<String> {
         while unsafe { *p.add(n) } != 0 && n < 500 {
             n += 1;
         }
-        paths.push(String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(p, n) }));
+        paths.push(String::from_utf16_lossy(unsafe {
+            std::slice::from_raw_parts(p, n)
+        }));
     }
     unsafe { SetupDiDestroyDeviceInfoList(set) };
     paths
@@ -526,13 +731,24 @@ pub(super) fn hid_paths() -> Vec<String> {
 #[cfg(windows)]
 pub(super) fn open_hid(list: &Arc<Mutex<Vec<Hid>>>, threads: &Arc<Threads>, path: String) {
     use windows_sys::Win32::Devices::HumanInterfaceDevice::{
-        HIDD_ATTRIBUTES, HIDP_CAPS, HidD_FreePreparsedData, HidD_GetAttributes, HidD_GetPreparsedData, HidP_GetCaps,
+        HIDD_ATTRIBUTES, HIDP_CAPS, HidD_FreePreparsedData, HidD_GetAttributes,
+        HidD_GetPreparsedData, HidP_GetCaps,
     };
     use windows_sys::Win32::Foundation::{GENERIC_READ, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
     let wide: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
     let h = unsafe {
-        CreateFileW(wide.as_ptr(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut())
+        CreateFileW(
+            wide.as_ptr(),
+            GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            0,
+            std::ptr::null_mut(),
+        )
     };
     if h == INVALID_HANDLE_VALUE {
         return;
@@ -541,7 +757,9 @@ pub(super) fn open_hid(list: &Arc<Mutex<Vec<Hid>>>, threads: &Arc<Threads>, path
     let mut attr: HIDD_ATTRIBUTES = unsafe { std::mem::zeroed() };
     attr.Size = size_of::<HIDD_ATTRIBUTES>() as u32;
     let mut pre = 0isize;
-    if !unsafe { HidD_GetAttributes(h, &mut attr) } || !unsafe { HidD_GetPreparsedData(h, &mut pre) } {
+    if !unsafe { HidD_GetAttributes(h, &mut attr) }
+        || !unsafe { HidD_GetPreparsedData(h, &mut pre) }
+    {
         close();
         return;
     }
@@ -555,8 +773,14 @@ pub(super) fn open_hid(list: &Arc<Mutex<Vec<Hid>>>, threads: &Arc<Threads>, path
     let state = Arc::new(Mutex::new(State::default()));
     let alive = Arc::new(AtomicBool::new(true));
     let serial = serial_of(h);
-    let serial_key = if serial.trim().is_empty() { 0 } else { peerparty_protocol::input_shm::hid_key(attr.VendorID, attr.ProductID, &serial) };
-    let inst_key = peerparty_protocol::input_shm::hid_instance_key(attr.VendorID, attr.ProductID, &path).unwrap_or(0);
+    let serial_key = if serial.trim().is_empty() {
+        0
+    } else {
+        peerparty_protocol::input_shm::hid_key(attr.VendorID, attr.ProductID, &serial)
+    };
+    let inst_key =
+        peerparty_protocol::input_shm::hid_instance_key(attr.VendorID, attr.ProductID, &path)
+            .unwrap_or(0);
     let product = product_of(h);
     let ranges = Ranges {
         x: value_range(pre, 0x01, 0x30),
@@ -572,10 +796,34 @@ pub(super) fn open_hid(list: &Arc<Mutex<Vec<Hid>>>, threads: &Arc<Threads>, path
         accel: value_range(pre, 0x02, 0xC4),
         clutch: value_range(pre, 0x02, 0xC6),
     };
-    let kind = classify_kind(caps.UsagePage, caps.Usage, &product, ranges.steering.is_some(), ranges.throttle.is_some());
+    let kind = classify_kind(
+        caps.UsagePage,
+        caps.Usage,
+        &product,
+        ranges.steering.is_some(),
+        ranges.throttle.is_some(),
+    );
     let name: Arc<str> = Arc::from(format!("HID {:04x}:{:04x}", attr.VendorID, attr.ProductID));
-    let entry = Hid { path, vid: attr.VendorID, pid: attr.ProductID, name, product, style: style_of(attr.VendorID), kind, state: state.clone(), alive: alive.clone(), home: true, stick: 0, serial_key, inst_key };
-    let (vid, pid, len) = (attr.VendorID, attr.ProductID, caps.InputReportByteLength as usize);
+    let entry = Hid {
+        path,
+        vid: attr.VendorID,
+        pid: attr.ProductID,
+        name,
+        product,
+        style: style_of(attr.VendorID),
+        kind,
+        state: state.clone(),
+        alive: alive.clone(),
+        home: true,
+        stick: 0,
+        serial_key,
+        inst_key,
+    };
+    let (vid, pid, len) = (
+        attr.VendorID,
+        attr.ProductID,
+        caps.InputReportByteLength as usize,
+    );
     let (h, pre) = (h as usize, pre);
     let stop = threads.clone();
     let reader_alive = alive.clone();
@@ -592,7 +840,13 @@ pub(super) fn open_hid(list: &Arc<Mutex<Vec<Hid>>>, threads: &Arc<Threads>, path
         while !stop.stopping() {
             let mut got = 0u32;
             let ok = unsafe {
-                windows_sys::Win32::Storage::FileSystem::ReadFile(h as _, buf.as_mut_ptr(), len as u32, &mut got, std::ptr::null_mut())
+                windows_sys::Win32::Storage::FileSystem::ReadFile(
+                    h as _,
+                    buf.as_mut_ptr(),
+                    len as u32,
+                    &mut got,
+                    std::ptr::null_mut(),
+                )
             };
             if ok == 0 || got == 0 {
                 break;
@@ -643,7 +897,13 @@ pub(super) fn open_hid(list: &Arc<Mutex<Vec<Hid>>>, threads: &Arc<Threads>, path
 #[cfg(windows)]
 pub(super) fn product_of(h: windows_sys::Win32::Foundation::HANDLE) -> String {
     let mut buf = [0u16; 128];
-    let ok = unsafe { windows_sys::Win32::Devices::HumanInterfaceDevice::HidD_GetProductString(h, buf.as_mut_ptr().cast(), (buf.len() * 2) as u32) };
+    let ok = unsafe {
+        windows_sys::Win32::Devices::HumanInterfaceDevice::HidD_GetProductString(
+            h,
+            buf.as_mut_ptr().cast(),
+            (buf.len() * 2) as u32,
+        )
+    };
     if !ok {
         return String::new();
     }
@@ -655,12 +915,20 @@ pub(super) fn product_of(h: windows_sys::Win32::Foundation::HANDLE) -> String {
 /// 108, which XInputGetCapabilities lacks them in).
 #[cfg(windows)]
 pub(super) fn xinput_ids(slot: u32) -> Option<(u16, u16)> {
-    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+    use windows_sys::Win32::System::LibraryLoader::{
+        GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+    };
     type CapsEx = unsafe extern "system" fn(u32, u32, u32, *mut [u8; 32]) -> u32;
     static CAPS_EX: std::sync::OnceLock<Option<CapsEx>> = std::sync::OnceLock::new();
     let f = (*CAPS_EX.get_or_init(|| {
         let wide: Vec<u16> = "xinput1_4.dll".encode_utf16().chain(Some(0)).collect();
-        let m = unsafe { LoadLibraryExW(wide.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+        let m = unsafe {
+            LoadLibraryExW(
+                wide.as_ptr(),
+                std::ptr::null_mut(),
+                LOAD_LIBRARY_SEARCH_SYSTEM32,
+            )
+        };
         if m.is_null() {
             return None;
         }
@@ -668,7 +936,12 @@ pub(super) fn xinput_ids(slot: u32) -> Option<(u16, u16)> {
     }))?;
     // XINPUT_CAPABILITIES_EX (32 bytes): XINPUT_CAPABILITIES (20), VID (2), PID (2), version (2), unk1 (2), unk2 (4).
     let mut caps = [0u8; 32];
-    (unsafe { f(1, slot, 0, &mut caps) } == 0).then(|| (u16::from_le_bytes([caps[20], caps[21]]), u16::from_le_bytes([caps[22], caps[23]])))
+    (unsafe { f(1, slot, 0, &mut caps) } == 0).then(|| {
+        (
+            u16::from_le_bytes([caps[20], caps[21]]),
+            u16::from_le_bytes([caps[22], caps[23]]),
+        )
+    })
 }
 
 /// The product name of the XInput-side HID device (`IG_` in its path) with these ids:
@@ -677,28 +950,49 @@ pub(super) fn xinput_ids(slot: u32) -> Option<(u16, u16)> {
 pub(super) fn xinput_product(vid: u16, pid: u16) -> Option<String> {
     use windows_sys::Win32::Devices::HumanInterfaceDevice::{HIDD_ATTRIBUTES, HidD_GetAttributes};
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
-    hid_paths().into_iter().filter(|p| p.to_ascii_lowercase().contains("ig_")).find_map(|path| {
-        let wide: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
-        // No access asked: enough for its attributes and strings, and never refused.
-        let h = unsafe { CreateFileW(wide.as_ptr(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut()) };
-        if h == INVALID_HANDLE_VALUE {
-            return None;
-        }
-        let mut attr: HIDD_ATTRIBUTES = unsafe { std::mem::zeroed() };
-        attr.Size = size_of::<HIDD_ATTRIBUTES>() as u32;
-        let ok = unsafe { HidD_GetAttributes(h, &mut attr) } && attr.VendorID == vid && attr.ProductID == pid;
-        let name = if ok { product_of(h) } else { String::new() };
-        unsafe { CloseHandle(h) };
-        (!name.is_empty()).then_some(name)
-    })
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+    hid_paths()
+        .into_iter()
+        .filter(|p| p.to_ascii_lowercase().contains("ig_"))
+        .find_map(|path| {
+            let wide: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
+            // No access asked: enough for its attributes and strings, and never refused.
+            let h = unsafe {
+                CreateFileW(
+                    wide.as_ptr(),
+                    0,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    std::ptr::null(),
+                    OPEN_EXISTING,
+                    0,
+                    std::ptr::null_mut(),
+                )
+            };
+            if h == INVALID_HANDLE_VALUE {
+                return None;
+            }
+            let mut attr: HIDD_ATTRIBUTES = unsafe { std::mem::zeroed() };
+            attr.Size = size_of::<HIDD_ATTRIBUTES>() as u32;
+            let ok = unsafe { HidD_GetAttributes(h, &mut attr) }
+                && attr.VendorID == vid
+                && attr.ProductID == pid;
+            let name = if ok { product_of(h) } else { String::new() };
+            unsafe { CloseHandle(h) };
+            (!name.is_empty()).then_some(name)
+        })
 }
 
 /// A controller's name for a player: its product name without the "Controller ( )"
 /// Windows wraps some in, else one for its kind (gamepad, wheel, flight stick, joystick).
 pub fn friendly_name_for(product: &str, style: Style, kind: DeviceKind) -> String {
     let p = product.trim();
-    let p = p.strip_prefix("Controller (").and_then(|r| r.strip_suffix(')')).unwrap_or(p).trim();
+    let p = p
+        .strip_prefix("Controller (")
+        .and_then(|r| r.strip_suffix(')'))
+        .unwrap_or(p)
+        .trim();
     if !p.is_empty() {
         return p.to_string();
     }
@@ -720,7 +1014,13 @@ pub fn friendly_name_for(product: &str, style: Style, kind: DeviceKind) -> Strin
 #[cfg(windows)]
 pub(super) fn serial_of(h: windows_sys::Win32::Foundation::HANDLE) -> String {
     let mut buf = [0u16; 128];
-    let ok = unsafe { windows_sys::Win32::Devices::HumanInterfaceDevice::HidD_GetSerialNumberString(h, buf.as_mut_ptr().cast(), (buf.len() * 2) as u32) };
+    let ok = unsafe {
+        windows_sys::Win32::Devices::HumanInterfaceDevice::HidD_GetSerialNumberString(
+            h,
+            buf.as_mut_ptr().cast(),
+            (buf.len() * 2) as u32,
+        )
+    };
     if !ok {
         return String::new();
     }
@@ -741,11 +1041,22 @@ pub(super) fn serial_of(h: windows_sys::Win32::Foundation::HANDLE) -> String {
 /// `ranges`: a centred stick isn't always 128, and a released hat isn't always 8.
 #[cfg(windows)]
 pub(super) fn parse_generic(pre: isize, ranges: Ranges, report: &[u8]) -> Option<State> {
-    use windows_sys::Win32::Devices::HumanInterfaceDevice::{HidP_GetUsageValue, HidP_GetUsages, HidP_Input};
+    use windows_sys::Win32::Devices::HumanInterfaceDevice::{
+        HidP_GetUsageValue, HidP_GetUsages, HidP_Input,
+    };
     let mut usages = [0u16; 32];
     let mut n = usages.len() as u32;
     let rc = unsafe {
-        HidP_GetUsages(HidP_Input, 0x09, 0, usages.as_mut_ptr(), &mut n, pre, report.as_ptr() as *mut _, report.len() as u32)
+        HidP_GetUsages(
+            HidP_Input,
+            0x09,
+            0,
+            usages.as_mut_ptr(),
+            &mut n,
+            pre,
+            report.as_ptr() as *mut _,
+            report.len() as u32,
+        )
     };
     if rc != 0x0011_0000 {
         return None;
@@ -773,7 +1084,16 @@ pub(super) fn parse_generic(pre: isize, ranges: Ranges, report: &[u8]) -> Option
         let mut other = [0u16; 16];
         let mut m = other.len() as u32;
         let rc = unsafe {
-            HidP_GetUsages(HidP_Input, page, 0, other.as_mut_ptr(), &mut m, pre, report.as_ptr() as *mut _, report.len() as u32)
+            HidP_GetUsages(
+                HidP_Input,
+                page,
+                0,
+                other.as_mut_ptr(),
+                &mut m,
+                pre,
+                report.as_ptr() as *mut _,
+                report.len() as u32,
+            )
         };
         if rc == 0x0011_0000 && other[..m as usize].contains(&usage) {
             buttons |= HOME;
@@ -781,7 +1101,18 @@ pub(super) fn parse_generic(pre: isize, ranges: Ranges, report: &[u8]) -> Option
     }
     let value = |usage: u16| -> Option<u32> {
         let mut v = 0u32;
-        let rc = unsafe { HidP_GetUsageValue(HidP_Input, 0x01, 0, usage, &mut v, pre, report.as_ptr() as *mut _, report.len() as u32) };
+        let rc = unsafe {
+            HidP_GetUsageValue(
+                HidP_Input,
+                0x01,
+                0,
+                usage,
+                &mut v,
+                pre,
+                report.as_ptr() as *mut _,
+                report.len() as u32,
+            )
+        };
         (rc == 0x0011_0000).then_some(v)
     };
     if let Some(h) = value(0x39) {
@@ -793,7 +1124,18 @@ pub(super) fn parse_generic(pre: isize, ranges: Ranges, report: &[u8]) -> Option
     };
     let sim_raw = |usage: u16| -> Option<u32> {
         let mut v = 0u32;
-        let rc = unsafe { HidP_GetUsageValue(HidP_Input, 0x02, 0, usage, &mut v, pre, report.as_ptr() as *mut _, report.len() as u32) };
+        let rc = unsafe {
+            HidP_GetUsageValue(
+                HidP_Input,
+                0x02,
+                0,
+                usage,
+                &mut v,
+                pre,
+                report.as_ptr() as *mut _,
+                report.len() as u32,
+            )
+        };
         (rc == 0x0011_0000).then_some(v)
     };
     let (mut lx, ly) = pair(0x30, ranges.x, 0x31, ranges.y).unwrap_or_else(|| {
@@ -801,7 +1143,9 @@ pub(super) fn parse_generic(pre: isize, ranges: Ranges, report: &[u8]) -> Option
         let y = value(0x31).map(|v| -stick(v, ranges.y)).unwrap_or(0.0);
         (x, y)
     });
-    if ranges.x.is_none() && let Some(sv) = sim_raw(0xC8) {
+    if ranges.x.is_none()
+        && let Some(sv) = sim_raw(0xC8)
+    {
         lx = stick(sv, ranges.steering);
     }
     let rxry = ranges.rx.is_some() && ranges.ry.is_some();
@@ -811,21 +1155,37 @@ pub(super) fn parse_generic(pre: isize, ranges: Ranges, report: &[u8]) -> Option
         pair(0x33, ranges.rx, 0x34, ranges.ry)
     };
     let (rx, ry) = right.unwrap_or_default();
-    let sim = |usage: u16, r: Option<Range>| -> Option<f32> {
-        sim_raw(usage).map(|v| pulled_by(v, r))
-    };
+    let sim =
+        |usage: u16, r: Option<Range>| -> Option<f32> { sim_raw(usage).map(|v| pulled_by(v, r)) };
     let (lt, rt) = if ranges.brake.is_some() || ranges.accel.is_some() {
-        (sim(0xC5, ranges.brake).unwrap_or(0.0), sim(0xC4, ranges.accel).unwrap_or(0.0))
+        (
+            sim(0xC5, ranges.brake).unwrap_or(0.0),
+            sim(0xC4, ranges.accel).unwrap_or(0.0),
+        )
     } else if ranges.throttle.is_some() {
-        (sim(0xC6, ranges.clutch).unwrap_or(0.0), sim(0xBB, ranges.throttle).unwrap_or(0.0))
+        (
+            sim(0xC6, ranges.clutch).unwrap_or(0.0),
+            sim(0xBB, ranges.throttle).unwrap_or(0.0),
+        )
     } else if rxry && ranges.z.is_some() && ranges.rz.is_some() {
-        (value(0x32).map_or(0.0, |v| pulled_by(v, ranges.z)), value(0x35).map_or(0.0, |v| pulled_by(v, ranges.rz)))
+        (
+            value(0x32).map_or(0.0, |v| pulled_by(v, ranges.z)),
+            value(0x35).map_or(0.0, |v| pulled_by(v, ranges.rz)),
+        )
     } else if rxry && ranges.z.is_some() {
         value(0x32).map_or((0.0, 0.0), |v| shared_triggers(stick(v, ranges.z)))
     } else {
         (0.0, 0.0)
     };
-    Some(State { buttons, lx, ly, rx, ry, lt, rt })
+    Some(State {
+        buttons,
+        lx,
+        ly,
+        rx,
+        ry,
+        lt,
+        rt,
+    })
 }
 
 /// A trigger axis, 0 at the bottom of its range to 1 at the top. Without a range, a
@@ -833,7 +1193,10 @@ pub(super) fn parse_generic(pre: isize, ranges: Ranges, report: &[u8]) -> Option
 #[cfg(any(windows, test))]
 pub(super) fn pulled_by(v: u32, r: Option<Range>) -> f32 {
     match r {
-        Some(r) if r.max > r.min => ((r.signed(v).clamp(r.min as i64, r.max as i64) - r.min as i64) as f64 / (r.max as f64 - r.min as f64)) as f32,
+        Some(r) if r.max > r.min => {
+            ((r.signed(v).clamp(r.min as i64, r.max as i64) - r.min as i64) as f64
+                / (r.max as f64 - r.min as f64)) as f32
+        }
         _ if v <= 255 => trigger(v as u8),
         _ => (v as f32 / 65535.0).clamp(0.0, 1.0),
     }
@@ -845,4 +1208,3 @@ pub(super) fn pulled_by(v: u32, r: Option<Range>) -> f32 {
 pub(super) fn shared_triggers(z: f32) -> (f32, f32) {
     (z.max(0.0), (-z).max(0.0))
 }
-

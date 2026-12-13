@@ -98,8 +98,16 @@ pub fn identify<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<Sdk> {
 /// PeerParty hooks, whatever else it exports. steamclient stays untouched.
 pub fn identify_module(file: &str, names: &[&str]) -> Option<Sdk> {
     let kind = identify(names.iter().copied());
-    let api = || names.iter().any(|n| matches!(*n, "SteamAPI_Init" | "SteamAPI_InitSafe" | "SteamInternal_SteamAPI_Init"));
-    if kind == Some(Sdk::SteamClient) && file.to_ascii_lowercase().starts_with("steam_api") && api() {
+    let api = || {
+        names.iter().any(|n| {
+            matches!(
+                *n,
+                "SteamAPI_Init" | "SteamAPI_InitSafe" | "SteamInternal_SteamAPI_Init"
+            )
+        })
+    };
+    if kind == Some(Sdk::SteamClient) && file.to_ascii_lowercase().starts_with("steam_api") && api()
+    {
         return Some(Sdk::SteamApi);
     }
     kind
@@ -134,8 +142,14 @@ mod tests {
         // The file name decides when the exports fit both: steam_api's name is steam_api.
         let both = ["CreateInterface", "Steam_BGetCallback", "SteamAPI_Init"];
         assert_eq!(identify_module("steam_api.dll", &both), Some(Sdk::SteamApi));
-        assert_eq!(identify_module("steamclient.dll", &both), Some(Sdk::SteamClient));
-        assert_eq!(identify_module("steam_api.dll", &both[..2]), Some(Sdk::SteamClient));
+        assert_eq!(
+            identify_module("steamclient.dll", &both),
+            Some(Sdk::SteamClient)
+        );
+        assert_eq!(
+            identify_module("steam_api.dll", &both[..2]),
+            Some(Sdk::SteamClient)
+        );
         assert_eq!(
             identify(["PartyInitialize", "PartyCreateNewNetwork"]),
             Some(Sdk::Party)
@@ -153,7 +167,10 @@ mod tests {
             Some(Sdk::Eos)
         );
         assert_eq!(
-            identify(["?ProcessData@api@galaxy@@YAXXZ", "?User@api@galaxy@@YAPEAVIUser@12@XZ"]),
+            identify([
+                "?ProcessData@api@galaxy@@YAXXZ",
+                "?User@api@galaxy@@YAPEAVIUser@12@XZ"
+            ]),
             Some(Sdk::Galaxy)
         );
         assert_eq!(identify(["GetProcAddress"]), None);

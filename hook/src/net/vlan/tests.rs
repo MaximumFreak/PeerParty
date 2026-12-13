@@ -11,8 +11,14 @@ fn slot_loopback_namespaces_are_bijective_and_disjoint() {
         assert!(span >= 4);
         for a in 0..span {
             let second = base + a;
-            assert!(seen.insert(second), "collision at 127.{second}.x.y for slot {slot}");
-            assert!(!(80..=95).contains(&second), "must not overlap PeerParty HTTPS range");
+            assert!(
+                seen.insert(second),
+                "collision at 127.{second}.x.y for slot {slot}"
+            );
+            assert!(
+                !(80..=95).contains(&second),
+                "must not overlap PeerParty HTTPS range"
+            );
             assert_ne!(second, 100, "must not overlap virtual LAN backing range");
             let orig = Ipv4Addr::new(127, a, 1, 5);
             let shifted = to_slot_loopback(orig, base, span).unwrap();
@@ -25,7 +31,10 @@ fn slot_loopback_namespaces_are_bijective_and_disjoint() {
             }
         }
         // PeerParty's own HTTPS address is never shifted.
-        assert_eq!(to_slot_loopback(Ipv4Addr::new(127, 80, 1, 2), base, span), None);
+        assert_eq!(
+            to_slot_loopback(Ipv4Addr::new(127, 80, 1, 2), base, span),
+            None
+        );
     }
 }
 
@@ -55,22 +64,32 @@ fn four_slots_bind_same_port_and_exchange_packets_with_distinct_ips() {
         s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         socks.push(s);
     }
-    socks[0].set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    socks[0]
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
 
     // Players 2, 3, 4 each send to Player 1 on the same port.
     let host_addr = SocketAddrV4::new(backing_for_slot(0), port);
     for slot in 1..4usize {
-        socks[slot].send_to(format!("p{}", slot + 1).as_bytes(), host_addr).unwrap();
+        socks[slot]
+            .send_to(format!("p{}", slot + 1).as_bytes(), host_addr)
+            .unwrap();
     }
     let mut senders = HashSet::new();
     let mut buf = [0u8; 32];
     for _ in 0..3 {
-        let (n, SocketAddr::V4(from)) = socks[0].recv_from(&mut buf).unwrap() else { panic!() };
+        let (n, SocketAddr::V4(from)) = socks[0].recv_from(&mut buf).unwrap() else {
+            panic!()
+        };
         let slot = slot_of_backing(*from.ip()).expect("distinct backing IP per player");
         assert_eq!(&buf[..n], format!("p{}", slot + 1).as_bytes());
         senders.insert(*from.ip());
     }
-    assert_eq!(senders.len(), 3, "all three joining players have distinct source IPs");
+    assert_eq!(
+        senders.len(),
+        3,
+        "all three joining players have distinct source IPs"
+    );
 }
 
 #[test]
@@ -79,7 +98,11 @@ fn slot_loopback_bridges_isolate_identical_hardcoded_ports() {
     // shifted loopback address simultaneously with zero port collisions.
     let hardcoded = Ipv4Addr::new(127, 3, 1, 2);
     let (b0, s0) = slot_loopback_range(0);
-    let first = UdpSocket::bind(SocketAddrV4::new(to_slot_loopback(hardcoded, b0, s0).unwrap(), 0)).unwrap();
+    let first = UdpSocket::bind(SocketAddrV4::new(
+        to_slot_loopback(hardcoded, b0, s0).unwrap(),
+        0,
+    ))
+    .unwrap();
     let port = first.local_addr().unwrap().port();
     let mut socks = vec![first];
     for slot in 1..4u32 {
@@ -103,7 +126,11 @@ fn shared_memory_vlan_board_tracks_multiple_slots_and_ports() {
     with_board(&b, |shm| {
         shm.slots[0].udp_ports[0] = 11774;
         shm.slots[1].udp_ports[0] = 11774;
-        shm.slots[1].mcast[0] = McastEntry { group: [224, 0, 2, 60], port: 4445, _pad: 0 };
+        shm.slots[1].mcast[0] = McastEntry {
+            group: [224, 0, 2, 60],
+            port: 4445,
+            _pad: 0,
+        };
     });
     let found = with_board(&b, |shm| {
         (
@@ -127,16 +154,32 @@ fn aliased_peer_does_not_overwrite_vlan_bound_socket() {
     let fake_sock = 0x7FFF_0001usize;
     let host_a = SocketAddrV4::new(backing_for_slot(0), 11774);
     let host_b = SocketAddrV4::new(backing_for_slot(0), 11775);
-    crate::sys::lock(&SOCKETS).insert(fake_sock, SockKind::VlanBound { is_udp: true, port: 61818, v6: false, mcast_loop: false });
+    crate::sys::lock(&SOCKETS).insert(
+        fake_sock,
+        SockKind::VlanBound {
+            is_udp: true,
+            port: 61818,
+            v6: false,
+            mcast_loop: false,
+        },
+    );
     note_aliased_peer(fake_sock, host_a, Ipv4Addr::LOCALHOST);
 
     // Socket must still be tracked as VlanBound so subsequent external server queries
     // on the same socket still route via ExtUdp.
     assert_eq!(
         crate::sys::lock(&SOCKETS).get(&fake_sock).copied(),
-        Some(SockKind::VlanBound { is_udp: true, port: 61818, v6: false, mcast_loop: false })
+        Some(SockKind::VlanBound {
+            is_udp: true,
+            port: 61818,
+            v6: false,
+            mcast_loop: false
+        })
     );
-    assert_eq!(aliased_peer_ip(fake_sock, host_a), Some(Ipv4Addr::LOCALHOST));
+    assert_eq!(
+        aliased_peer_ip(fake_sock, host_a),
+        Some(Ipv4Addr::LOCALHOST)
+    );
     assert_eq!(aliased_peer_ip(fake_sock, host_b), None);
 
     crate::sys::lock(&SOCKETS).remove(&fake_sock);
@@ -151,9 +194,13 @@ fn ext_udp_aliases_scale_past_32_and_reuse_idle_entries() {
     // Verify a server browser querying >32 distinct external servers gets distinct aliases.
     for i in 0..80u16 {
         let remote = SocketAddrV4::new(Ipv4Addr::new(198, 51, 100, (i % 200) as u8 + 1), 27015 + i);
-        let (_, local, connected) = get_or_alloc_ext_alias(&aliases, &by_local, remote, 1, false).expect("alias allocated");
+        let (_, local, connected) =
+            get_or_alloc_ext_alias(&aliases, &by_local, remote, 1, false).expect("alias allocated");
         assert!(!connected);
-        assert_eq!(crate::sys::lock(&EXT_BY_LOCAL).get(&local).copied(), Some(remote));
+        assert_eq!(
+            crate::sys::lock(&EXT_BY_LOCAL).get(&local).copied(),
+            Some(remote)
+        );
         locals.push(local);
     }
     assert_eq!(crate::sys::lock(&aliases).len(), 80);
@@ -174,7 +221,9 @@ fn overlapped_sink_is_bound_and_registered_as_own() {
 
 #[test]
 fn deferred_tcp_getsockname_materializes_without_deadlocking() {
-    use windows_sys::Win32::Networking::WinSock::{INVALID_SOCKET, IPPROTO_TCP, SOCK_STREAM, closesocket, socket};
+    use windows_sys::Win32::Networking::WinSock::{
+        INVALID_SOCKET, IPPROTO_TCP, SOCK_STREAM, closesocket, socket,
+    };
 
     // Ensure WinSock is initialized via std::net.
     let _wsa = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();
@@ -199,9 +248,17 @@ fn deferred_tcp_getsockname_materializes_without_deadlocking() {
     assert_ne!(port, 0);
     assert_eq!(
         crate::sys::lock(&SOCKETS).get(&s).copied(),
-        Some(SockKind::VlanBound { is_udp: false, port, v6: false, mcast_loop: false })
+        Some(SockKind::VlanBound {
+            is_udp: false,
+            port,
+            v6: false,
+            mcast_loop: false
+        })
     );
-    assert_eq!(unsafe { real_sockname(s) }, Some((SocketAddrV4::new(backing, port), false)));
+    assert_eq!(
+        unsafe { real_sockname(s) },
+        Some((SocketAddrV4::new(backing, port), false))
+    );
     // Subsequent call sees `VlanBound`, not `DeferredTcp`.
     assert_eq!(unsafe { materialize_deferred_tcp(s, backing) }, None);
 }
@@ -209,7 +266,9 @@ fn deferred_tcp_getsockname_materializes_without_deadlocking() {
 #[test]
 fn deferred_tcp_listen_materializes_and_accepts_connections() {
     use std::net::TcpStream;
-    use windows_sys::Win32::Networking::WinSock::{INVALID_SOCKET, IPPROTO_TCP, SOCK_STREAM, closesocket, listen, socket};
+    use windows_sys::Win32::Networking::WinSock::{
+        INVALID_SOCKET, IPPROTO_TCP, SOCK_STREAM, closesocket, listen, socket,
+    };
 
     let _wsa = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();
     let s = unsafe { socket(AF_INET as i32, SOCK_STREAM, IPPROTO_TCP) };
@@ -233,12 +292,27 @@ fn deferred_tcp_listen_materializes_and_accepts_connections() {
     assert_ne!(port, 0);
     assert_eq!(
         crate::sys::lock(&SOCKETS).get(&s).copied(),
-        Some(SockKind::VlanBound { is_udp: false, port, v6: false, mcast_loop: false })
+        Some(SockKind::VlanBound {
+            is_udp: false,
+            port,
+            v6: false,
+            mcast_loop: false
+        })
     );
-    assert_eq!(unsafe { listen(s, 1) }, 0, "listen succeeds on materialized socket");
+    assert_eq!(
+        unsafe { listen(s, 1) },
+        0,
+        "listen succeeds on materialized socket"
+    );
 
-    let client = TcpStream::connect_timeout(&SocketAddr::V4(SocketAddrV4::new(backing, port)), Duration::from_secs(2));
-    assert!(client.is_ok(), "TCP client connects to materialized listener on {backing}:{port}");
+    let client = TcpStream::connect_timeout(
+        &SocketAddr::V4(SocketAddrV4::new(backing, port)),
+        Duration::from_secs(2),
+    );
+    assert!(
+        client.is_ok(),
+        "TCP client connects to materialized listener on {backing}:{port}"
+    );
 }
 
 #[test]
@@ -281,7 +355,10 @@ fn peer_and_vlan_ip_helpers_resolve_self_and_board_slots() {
     assert_eq!(vlan_ip_for_peer_in(&st, p2), Some(vip2));
     // Non-VLAN or unknown addresses return None.
     assert_eq!(peer_for_vlan_ip_in(&st, Ipv4Addr::LOCALHOST), None);
-    assert_eq!(peer_for_vlan_ip_in(&st, Ipv4Addr::new(10, 240, 250, 250)), None);
+    assert_eq!(
+        peer_for_vlan_ip_in(&st, Ipv4Addr::new(10, 240, 250, 250)),
+        None
+    );
     assert_eq!(vlan_ip_for_peer_in(&st, PeerId([0x99; 16])), None);
 
     let b = st.board.as_ref().unwrap();
@@ -334,7 +411,10 @@ fn own_socket_skips_vlan_udp_rewrite_for_local_slot_vlan_ip() {
     assert!(!is_own_socket(raw));
     match unsafe { plan_udp_send_in(&st, raw, to.as_ptr(), to.len() as i32) } {
         UdpSendAction::Rewrite(buf) => {
-            assert_eq!(unsafe { parse_sa(buf.as_ptr(), 16) }, Some((SocketAddrV4::new(backing1, 51234), false)));
+            assert_eq!(
+                unsafe { parse_sa(buf.as_ptr(), 16) },
+                Some((SocketAddrV4::new(backing1, 51234), false))
+            );
         }
         _ => panic!("expected unmarked socket to rewrite to local slot backing IP"),
     }
@@ -344,7 +424,10 @@ fn own_socket_skips_vlan_udp_rewrite_for_local_slot_vlan_ip() {
     note_own_socket(raw);
     assert_eq!(own_socket_cached(raw), Some(true));
     assert!(is_own_socket(raw));
-    assert!(matches!(unsafe { plan_udp_send_in(&st, raw, to.as_ptr(), to.len() as i32) }, UdpSendAction::Pass));
+    assert!(matches!(
+        unsafe { plan_udp_send_in(&st, raw, to.as_ptr(), to.len() as i32) },
+        UdpSendAction::Pass
+    ));
 
     clear_own_socket(raw);
     let b = st.board.as_ref().unwrap();
@@ -361,7 +444,10 @@ fn game_caller_guard_marks_hook_wrappers_as_game_while_bypass_wins() {
         assert!(!caller_is_peerparty());
         {
             let _b = BypassGuard::enter();
-            assert!(caller_is_peerparty(), "internal BypassGuard must override GameCallerGuard");
+            assert!(
+                caller_is_peerparty(),
+                "internal BypassGuard must override GameCallerGuard"
+            );
         }
         assert!(!caller_is_peerparty());
     }
@@ -373,24 +459,50 @@ fn synthetic_hostname_never_falls_through_on_small_or_null_buffers() {
     use super::hooks::{write_synthetic_hostname_a, write_synthetic_hostname_w};
 
     let mut small_a = [0xAAu8; 6];
-    assert_eq!(unsafe { write_synthetic_hostname_a("player-123456", small_a.as_mut_ptr(), small_a.len() as i32) }, -1);
+    assert_eq!(
+        unsafe {
+            write_synthetic_hostname_a("player-123456", small_a.as_mut_ptr(), small_a.len() as i32)
+        },
+        -1
+    );
     assert_eq!(unsafe { WSAGetLastError() }, 10014);
     assert_eq!(small_a, [0xAAu8; 6]);
-    assert_eq!(unsafe { write_synthetic_hostname_a("player-123456", std::ptr::null_mut(), 32) }, -1);
-    assert_eq!(unsafe { write_synthetic_hostname_a("player-123456", small_a.as_mut_ptr(), 0) }, -1);
+    assert_eq!(
+        unsafe { write_synthetic_hostname_a("player-123456", std::ptr::null_mut(), 32) },
+        -1
+    );
+    assert_eq!(
+        unsafe { write_synthetic_hostname_a("player-123456", small_a.as_mut_ptr(), 0) },
+        -1
+    );
 
     let mut exact_a = [0u8; 14];
-    assert_eq!(unsafe { write_synthetic_hostname_a("player-123456", exact_a.as_mut_ptr(), exact_a.len() as i32) }, 0);
+    assert_eq!(
+        unsafe {
+            write_synthetic_hostname_a("player-123456", exact_a.as_mut_ptr(), exact_a.len() as i32)
+        },
+        0
+    );
     assert_eq!(&exact_a[..13], b"player-123456");
     assert_eq!(exact_a[13], 0);
 
     let mut small_w = [0xAAAAu16; 6];
-    assert_eq!(unsafe { write_synthetic_hostname_w("player-123456", small_w.as_mut_ptr(), small_w.len() as i32) }, -1);
+    assert_eq!(
+        unsafe {
+            write_synthetic_hostname_w("player-123456", small_w.as_mut_ptr(), small_w.len() as i32)
+        },
+        -1
+    );
     assert_eq!(unsafe { WSAGetLastError() }, 10014);
     assert_eq!(small_w, [0xAAAAu16; 6]);
 
     let mut exact_w = [0u16; 14];
-    assert_eq!(unsafe { write_synthetic_hostname_w("player-123456", exact_w.as_mut_ptr(), exact_w.len() as i32) }, 0);
+    assert_eq!(
+        unsafe {
+            write_synthetic_hostname_w("player-123456", exact_w.as_mut_ptr(), exact_w.len() as i32)
+        },
+        0
+    );
     let decoded = String::from_utf16_lossy(&exact_w[..13]);
     assert_eq!(decoded, "player-123456");
     assert_eq!(exact_w[13], 0);

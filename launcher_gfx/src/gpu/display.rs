@@ -29,7 +29,12 @@ pub(super) const PRESENT_STALL_MS: u128 = 200;
 /// was requested without DXGI tearing support. When all visible panes are GPU-drawn on
 /// SDR, uses an opaque HWND flip-model swap chain for both VSync (Independent Flip,
 /// bypassing DWM composition) and unsynced tearing.
-pub(super) fn want_composition(need_transparency: bool, sync_interval: u32, allow_tearing: bool, hdr: bool) -> bool {
+pub(super) fn want_composition(
+    need_transparency: bool,
+    sync_interval: u32,
+    allow_tearing: bool,
+    hdr: bool,
+) -> bool {
     need_transparency || hdr || (sync_interval == 0 && !allow_tearing)
 }
 
@@ -47,9 +52,17 @@ pub(super) fn late_latch_window(refresh_hz: u32, sync_interval: u32) -> std::tim
 
 /// DXGI `Present(sync_interval, flags)` arguments: tearing is only legal when
 /// `sync_interval == 0` on an HWND flip-model swap chain created with `ALLOW_TEARING`.
-pub(super) fn present_args(sync_interval: u32, composition: bool, allow_tearing: bool) -> (u32, u32) {
+pub(super) fn present_args(
+    sync_interval: u32,
+    composition: bool,
+    allow_tearing: bool,
+) -> (u32, u32) {
     let interval = sync_interval.min(4);
-    let flags = if interval == 0 && !composition && allow_tearing { DXGI_PRESENT_ALLOW_TEARING } else { 0 };
+    let flags = if interval == 0 && !composition && allow_tearing {
+        DXGI_PRESENT_ALLOW_TEARING
+    } else {
+        0
+    };
     (interval, flags)
 }
 
@@ -192,10 +205,37 @@ pub(super) fn input_of(format: u32, color_space: u32) -> u32 {
 }
 
 pub(super) fn compile(entry: &std::ffi::CStr, target: &std::ffi::CStr) -> Option<Vec<u8>> {
-    type Compile = unsafe extern "system" fn(*const u8, usize, *const i8, usize, usize, *const i8, *const i8, u32, u32, *mut usize, *mut usize) -> i32;
-    let f: Compile = unsafe { std::mem::transmute(system_proc("d3dcompiler_47.dll", c"D3DCompile")?) };
+    type Compile = unsafe extern "system" fn(
+        *const u8,
+        usize,
+        *const i8,
+        usize,
+        usize,
+        *const i8,
+        *const i8,
+        u32,
+        u32,
+        *mut usize,
+        *mut usize,
+    ) -> i32;
+    let f: Compile =
+        unsafe { std::mem::transmute(system_proc("d3dcompiler_47.dll", c"D3DCompile")?) };
     let (mut code, mut errors) = (0usize, 0usize);
-    let hr = unsafe { f(HLSL.as_ptr(), HLSL.len(), std::ptr::null(), 0, 0, entry.as_ptr(), target.as_ptr(), 0, 0, &mut code, &mut errors) };
+    let hr = unsafe {
+        f(
+            HLSL.as_ptr(),
+            HLSL.len(),
+            std::ptr::null(),
+            0,
+            0,
+            entry.as_ptr(),
+            target.as_ptr(),
+            0,
+            0,
+            &mut code,
+            &mut errors,
+        )
+    };
     release(errors);
     if hr < 0 || code == 0 {
         return None;
@@ -270,12 +310,16 @@ pub(super) struct Opened {
 
 impl Drop for Opened {
     fn drop(&mut self) {
-        for o in self.srv.into_iter().chain(self.tex).chain([self.content, self.release]) {
+        for o in self
+            .srv
+            .into_iter()
+            .chain(self.tex)
+            .chain([self.content, self.release])
+        {
             release(o);
         }
     }
 }
-
 
 pub(super) struct DisplayProbe {
     pub(super) monitor: std::sync::atomic::AtomicUsize,
@@ -286,28 +330,36 @@ use super::renderer::Renderer;
 
 impl DisplayProbe {
     pub(super) fn start(monitor: usize) -> Arc<DisplayProbe> {
-        let p = Arc::new(DisplayProbe { monitor: monitor.into(), seen: Mutex::new(None) });
-        let weak = Arc::downgrade(&p);
-        let _ = std::thread::Builder::new().name("peerparty-display-probe".into()).spawn(move || {
-            loop {
-                std::thread::sleep(std::time::Duration::from_secs(1));
-                let Some(p) = weak.upgrade() else { break };
-                let m = p.monitor.load(std::sync::atomic::Ordering::Acquire);
-                let d = display_of(m);
-                *p.seen.lock() = Some((m, d));
-            }
+        let p = Arc::new(DisplayProbe {
+            monitor: monitor.into(),
+            seen: Mutex::new(None),
         });
+        let weak = Arc::downgrade(&p);
+        let _ = std::thread::Builder::new()
+            .name("peerparty-display-probe".into())
+            .spawn(move || {
+                loop {
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                    let Some(p) = weak.upgrade() else { break };
+                    let m = p.monitor.load(std::sync::atomic::Ordering::Acquire);
+                    let d = display_of(m);
+                    *p.seen.lock() = Some((m, d));
+                }
+            });
         p
     }
 
     /// The newest look at `monitor` since the last call, if there is one.
     pub(super) fn take(&self, monitor: usize) -> Option<Display> {
-        self.seen.lock().take().filter(|(m, _)| *m == monitor).map(|(_, d)| d)
+        self.seen
+            .lock()
+            .take()
+            .filter(|(m, _)| *m == monitor)
+            .map(|(_, d)| d)
     }
 }
 
 unsafe impl Send for Renderer {}
-
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct Display {
@@ -317,41 +369,90 @@ pub(super) struct Display {
 }
 
 impl Display {
-    pub(super) const SDR: Display = Display { hdr: false, sdr_white: 1.0, refresh_hz: 60 };
+    pub(super) const SDR: Display = Display {
+        hdr: false,
+        sdr_white: 1.0,
+        refresh_hz: 60,
+    };
 
     /// The swap chain's format and colour space for it: 16-bit float scRGB on an HDR
     /// display, 8-bit BGRA sRGB otherwise.
     pub(super) fn swap_format(&self) -> (u32, u32) {
-        if self.hdr { (10, peerparty_protocol::frame_ring::COLOR_SPACE_SCRGB) } else { (87, peerparty_protocol::frame_ring::COLOR_SPACE_SRGB) }
+        if self.hdr {
+            (10, peerparty_protocol::frame_ring::COLOR_SPACE_SCRGB)
+        } else {
+            (87, peerparty_protocol::frame_ring::COLOR_SPACE_SRGB)
+        }
     }
 
     /// `cbuffer Pane` for a pane of frames encoded as `input` with source UV `[u0, v0, u1, v1]`,
     /// source texture dimensions `src_size`, destination pixel rect `dest`, and whether
     /// Contrast Adaptive Sharpening is enabled when upscaling.
-    pub(super) fn params(&self, input: u32, uv: [f32; 4], src_size: (u32, u32), dest: PaneRect, sharpen_on: bool, rotation: u8) -> PaneParams {
+    pub(super) fn params(
+        &self,
+        input: u32,
+        uv: [f32; 4],
+        src_size: (u32, u32),
+        dest: PaneRect,
+        sharpen_on: bool,
+        rotation: u8,
+    ) -> PaneParams {
         let rot = u32::from(rotation & 3);
         let uv_w = (uv[2] - uv[0]).abs();
         let uv_h = (uv[3] - uv[1]).abs();
         let eff_w = (src_size.0 as f32 * uv_w).round() as u32;
         let eff_h = (src_size.1 as f32 * uv_h).round() as u32;
-        let (cmp_w, cmp_h) = if rot % 2 == 1 { (eff_h, eff_w) } else { (eff_w, eff_h) };
-        let upscaling = sharpen_on && src_size.0 > 0 && src_size.1 > 0 && (dest.width > cmp_w || dest.height > cmp_h);
+        let (cmp_w, cmp_h) = if rot % 2 == 1 {
+            (eff_h, eff_w)
+        } else {
+            (eff_w, eff_h)
+        };
+        let upscaling = sharpen_on
+            && src_size.0 > 0
+            && src_size.1 > 0
+            && (dest.width > cmp_w || dest.height > cmp_h);
         PaneParams {
             input,
             output: u32::from(self.hdr),
             sdr_white: self.sdr_white,
             hdr_white: HDR_WHITE_NITS,
             uv_rect: [uv[0], uv[1], uv[2] - uv[0], uv[3] - uv[1]],
-            src_inv: [if src_size.0 > 0 { 1.0 / src_size.0 as f32 } else { 0.0 }, if src_size.1 > 0 { 1.0 / src_size.1 as f32 } else { 0.0 }],
+            src_inv: [
+                if src_size.0 > 0 {
+                    1.0 / src_size.0 as f32
+                } else {
+                    0.0
+                },
+                if src_size.1 > 0 {
+                    1.0 / src_size.1 as f32
+                } else {
+                    0.0
+                },
+            ],
             sharpen: if upscaling { CAS_STRENGTH } else { 0.0 },
             rotation: rot,
         }
     }
 }
 
-pub(super) const IID_IDXGIFACTORY5: Guid = Guid(0x7632e1f5, 0xee65, 0x4dca, [0x87, 0xfd, 0x84, 0xcd, 0x75, 0xf8, 0x83, 0x8d]);
-pub(super) const IID_IDXGIOUTPUT6: Guid = Guid(0x068346e8, 0xaaec, 0x4b84, [0xad, 0xd7, 0x13, 0x7f, 0x51, 0x3f, 0x77, 0xa1]);
-pub(super) const IID_IDXGISWAPCHAIN3: Guid = Guid(0x94d99bdb, 0xf1f8, 0x4ab0, [0xb2, 0x36, 0x7d, 0xa0, 0x17, 0x0e, 0xda, 0xb1]);
+pub(super) const IID_IDXGIFACTORY5: Guid = Guid(
+    0x7632e1f5,
+    0xee65,
+    0x4dca,
+    [0x87, 0xfd, 0x84, 0xcd, 0x75, 0xf8, 0x83, 0x8d],
+);
+pub(super) const IID_IDXGIOUTPUT6: Guid = Guid(
+    0x068346e8,
+    0xaaec,
+    0x4b84,
+    [0xad, 0xd7, 0x13, 0x7f, 0x51, 0x3f, 0x77, 0xa1],
+);
+pub(super) const IID_IDXGISWAPCHAIN3: Guid = Guid(
+    0x94d99bdb,
+    0xf1f8,
+    0x4ab0,
+    [0xb2, 0x36, 0x7d, 0xa0, 0x17, 0x0e, 0xda, 0xb1],
+);
 
 /// Queries `IDXGIFactory5::CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING)`.
 pub(super) fn query_allow_tearing(factory: usize) -> bool {
@@ -385,7 +486,9 @@ pub(super) struct OutputDesc1 {
 /// What `monitor` shows, from a fresh factory (an old one's outputs keep the colour space
 /// they had when it was made).
 pub(super) fn display_of(monitor: usize) -> Display {
-    let Some(f) = factory() else { return Display::SDR };
+    let Some(f) = factory() else {
+        return Display::SDR;
+    };
     let mut found = None;
     'adapters: for a in 0..16u32 {
         let mut adapter = 0usize;
@@ -420,14 +523,24 @@ pub(super) fn display_of(monitor: usize) -> Display {
     // DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020: Windows' HDR mode.
     let hdr = d.color_space == peerparty_protocol::frame_ring::COLOR_SPACE_HDR10;
     // 200 nits when Windows won't say: about where it puts SDR content by default.
-    let sdr_white = if hdr { sdr_white_level(&d.device_name).unwrap_or(2.5) } else { 1.0 };
+    let sdr_white = if hdr {
+        sdr_white_level(&d.device_name).unwrap_or(2.5)
+    } else {
+        1.0
+    };
     let refresh_hz = refresh_hz_of(&d.device_name).unwrap_or(60);
-    Display { hdr, sdr_white, refresh_hz }
+    Display {
+        hdr,
+        sdr_white,
+        refresh_hz,
+    }
 }
 
 /// Active refresh rate (Hz) of the Windows display `device` (`\\.\DISPLAY1`).
 fn refresh_hz_of(device: &[u16; 32]) -> Option<u32> {
-    use windows_sys::Win32::Graphics::Gdi::{DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW};
+    use windows_sys::Win32::Graphics::Gdi::{
+        DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW,
+    };
     let mut dm: DEVMODEW = unsafe { std::mem::zeroed() };
     dm.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
     if unsafe { EnumDisplaySettingsW(device.as_ptr(), ENUM_CURRENT_SETTINGS, &mut dm) } != 0
@@ -442,9 +555,10 @@ fn refresh_hz_of(device: &[u16; 32]) -> Option<u32> {
 /// Windows' SDR white level on the display `device` (`\\.\DISPLAY1`), in scRGB.
 pub(super) fn sdr_white_level(device: &[u16; 32]) -> Option<f32> {
     use windows_sys::Win32::Devices::Display::{
-        DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL, DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO,
-        DISPLAYCONFIG_SDR_WHITE_LEVEL, DISPLAYCONFIG_SOURCE_DEVICE_NAME, DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QDC_ONLY_ACTIVE_PATHS,
-        QueryDisplayConfig,
+        DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL, DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+        DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SDR_WHITE_LEVEL,
+        DISPLAYCONFIG_SOURCE_DEVICE_NAME, DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes,
+        QDC_ONLY_ACTIVE_PATHS, QueryDisplayConfig,
     };
     let (mut np, mut nm) = (0u32, 0u32);
     if unsafe { GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut np, &mut nm) } != 0 {
@@ -452,10 +566,25 @@ pub(super) fn sdr_white_level(device: &[u16; 32]) -> Option<f32> {
     }
     let mut paths: Vec<DISPLAYCONFIG_PATH_INFO> = vec![unsafe { std::mem::zeroed() }; np as usize];
     let mut modes: Vec<DISPLAYCONFIG_MODE_INFO> = vec![unsafe { std::mem::zeroed() }; nm as usize];
-    if unsafe { QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &mut np, paths.as_mut_ptr(), &mut nm, modes.as_mut_ptr(), std::ptr::null_mut()) } != 0 {
+    if unsafe {
+        QueryDisplayConfig(
+            QDC_ONLY_ACTIVE_PATHS,
+            &mut np,
+            paths.as_mut_ptr(),
+            &mut nm,
+            modes.as_mut_ptr(),
+            std::ptr::null_mut(),
+        )
+    } != 0
+    {
         return None;
     }
-    let name = |n: &[u16]| n.iter().take_while(|c| **c != 0).copied().collect::<Vec<u16>>();
+    let name = |n: &[u16]| {
+        n.iter()
+            .take_while(|c| **c != 0)
+            .copied()
+            .collect::<Vec<u16>>()
+    };
     let want = name(device);
     for p in paths.iter().take(np as usize) {
         let mut source: DISPLAYCONFIG_SOURCE_DEVICE_NAME = unsafe { std::mem::zeroed() };
@@ -463,7 +592,9 @@ pub(super) fn sdr_white_level(device: &[u16; 32]) -> Option<f32> {
         source.header.size = std::mem::size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32;
         source.header.adapterId = p.sourceInfo.adapterId;
         source.header.id = p.sourceInfo.id;
-        if unsafe { DisplayConfigGetDeviceInfo(&mut source.header) } != 0 || name(&source.viewGdiDeviceName) != want {
+        if unsafe { DisplayConfigGetDeviceInfo(&mut source.header) } != 0
+            || name(&source.viewGdiDeviceName) != want
+        {
             continue;
         }
         let mut white: DISPLAYCONFIG_SDR_WHITE_LEVEL = unsafe { std::mem::zeroed() };
@@ -472,7 +603,8 @@ pub(super) fn sdr_white_level(device: &[u16; 32]) -> Option<f32> {
         white.header.adapterId = p.targetInfo.adapterId;
         white.header.id = p.targetInfo.id;
         // SDRWhiteLevel: 1000 is 80 nits.
-        if unsafe { DisplayConfigGetDeviceInfo(&mut white.header) } == 0 && white.SDRWhiteLevel > 0 {
+        if unsafe { DisplayConfigGetDeviceInfo(&mut white.header) } == 0 && white.SDRWhiteLevel > 0
+        {
             return Some(white.SDRWhiteLevel as f32 / 1000.0);
         }
     }
@@ -486,7 +618,8 @@ pub(super) fn monitor_of(hwnd: HWND) -> usize {
 
 pub(super) fn factory() -> Option<usize> {
     type Create = unsafe extern "system" fn(*const Guid, *mut usize) -> i32;
-    let create: Create = unsafe { std::mem::transmute(system_proc("dxgi.dll", c"CreateDXGIFactory1")?) };
+    let create: Create =
+        unsafe { std::mem::transmute(system_proc("dxgi.dll", c"CreateDXGIFactory1")?) };
     let mut f = 0usize;
     (unsafe { create(&IID_IDXGIFACTORY1, &mut f) } >= 0).then_some(f)
 }
@@ -507,7 +640,10 @@ pub(super) fn default_luid() -> Option<Luid> {
     let ok = vcall!(adapter, 10, fn(*mut u8) -> i32, d.as_mut_ptr()) >= 0;
     release(adapter);
     let at = 128 * 2 + 16 + 3 * std::mem::size_of::<usize>();
-    ok.then(|| Luid { low: u32::from_le_bytes(d[at..at + 4].try_into().unwrap()), high: i32::from_le_bytes(d[at + 4..at + 8].try_into().unwrap()) })
+    ok.then(|| Luid {
+        low: u32::from_le_bytes(d[at..at + 4].try_into().unwrap()),
+        high: i32::from_le_bytes(d[at + 4..at + 8].try_into().unwrap()),
+    })
 }
 
 /// The adapter a shared texture lives on.
@@ -524,4 +660,3 @@ pub(super) fn luid_of(handle: HANDLE) -> Option<Luid> {
     release(f2);
     (hr >= 0).then_some(l)
 }
-

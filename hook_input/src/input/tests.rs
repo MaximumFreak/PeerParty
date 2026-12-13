@@ -15,10 +15,26 @@ use peerparty_protocol::input_shm::{VirtualKeyboard, VirtualMouse};
 #[test]
 fn a_game_that_stopped_asking_for_its_controller_is_told() {
     assert_eq!(pad0_unasked(true, 22_000, 4_500, 35_000), Some((13, 18)));
-    assert_eq!(pad0_unasked(true, 22_000, 22_400, 35_000), None, "asked since");
-    assert_eq!(pad0_unasked(true, 22_000, 0, 35_000), None, "never asked: read some other way");
-    assert_eq!(pad0_unasked(true, 22_000, 4_500, 24_000), None, "the seat is new");
-    assert_eq!(pad0_unasked(false, 22_000, 4_500, 35_000), None, "no controller");
+    assert_eq!(
+        pad0_unasked(true, 22_000, 22_400, 35_000),
+        None,
+        "asked since"
+    );
+    assert_eq!(
+        pad0_unasked(true, 22_000, 0, 35_000),
+        None,
+        "never asked: read some other way"
+    );
+    assert_eq!(
+        pad0_unasked(true, 22_000, 4_500, 24_000),
+        None,
+        "the seat is new"
+    );
+    assert_eq!(
+        pad0_unasked(false, 22_000, 4_500, 35_000),
+        None,
+        "no controller"
+    );
     assert_eq!(pad0_unasked(true, 0, 4_500, 35_000), None, "no seat yet");
 }
 
@@ -27,14 +43,33 @@ fn a_game_that_stopped_asking_for_its_controller_is_told() {
 #[test]
 fn the_press_that_took_the_seat_reaches_the_game() {
     let _turn = crate::overlay::test_turn();
-    note_seat(&VirtualPad { connected: false, ..Default::default() }, 0, false);
-    note_seat(&VirtualPad { connected: true, xinput_slot: Some(2), buttons: 0x1000, ..Default::default() }, INPUT_FLAG_CLAIM_PRESS, true);
+    note_seat(
+        &VirtualPad {
+            connected: false,
+            ..Default::default()
+        },
+        0,
+        false,
+    );
+    note_seat(
+        &VirtualPad {
+            connected: true,
+            xinput_slot: Some(2),
+            buttons: 0x1000,
+            ..Default::default()
+        },
+        INPUT_FLAG_CLAIM_PRESS,
+        true,
+    );
     // The game reads the controller once the press is over: buttons up, packet 7.
     let read = || {
         let mut s = [0u8; 16];
         s[..4].copy_from_slice(&7u32.to_le_bytes());
         replay_opening(s.as_mut_ptr());
-        (u32::from_le_bytes(s[..4].try_into().unwrap()), u16::from_le_bytes([s[4], s[5]]))
+        (
+            u32::from_le_bytes(s[..4].try_into().unwrap()),
+            u16::from_le_bytes([s[4], s[5]]),
+        )
     };
     let first = read();
     assert_eq!(first.1, 0x1000, "the press is given");
@@ -49,18 +84,49 @@ fn the_press_that_took_the_seat_reaches_the_game() {
 #[test]
 fn note_seat_replays_only_on_claim_press_and_blocks_when_pad_held() {
     let _turn = crate::overlay::test_turn();
-    note_seat(&VirtualPad { connected: false, ..Default::default() }, 0, false);
+    note_seat(
+        &VirtualPad {
+            connected: false,
+            ..Default::default()
+        },
+        0,
+        false,
+    );
     // Seat change without INPUT_FLAG_CLAIM_PRESS (e.g. overlay swap or pre-seating) never replays.
-    note_seat(&VirtualPad { connected: true, xinput_slot: Some(1), buttons: 0x1000, ..Default::default() }, 0, true);
+    note_seat(
+        &VirtualPad {
+            connected: true,
+            xinput_slot: Some(1),
+            buttons: 0x1000,
+            ..Default::default()
+        },
+        0,
+        true,
+    );
     assert_eq!(OPENING.load(Ordering::Relaxed), 0);
     // Seat change with INPUT_FLAG_CLAIM_PRESS latches OPENING.
-    note_seat(&VirtualPad { connected: true, xinput_slot: Some(2), buttons: 0x2000, ..Default::default() }, INPUT_FLAG_CLAIM_PRESS, true);
+    note_seat(
+        &VirtualPad {
+            connected: true,
+            xinput_slot: Some(2),
+            buttons: 0x2000,
+            ..Default::default()
+        },
+        INPUT_FLAG_CLAIM_PRESS,
+        true,
+    );
     assert_eq!(OPENING.load(Ordering::Relaxed), 0x2000);
     // INPUT_FLAG_PAD_HELD suppresses OPENING, updates seat, and yields Policy::BlockAll.
     let held_snap = InputSnapshot {
         mode: InputMode::Virtual,
         flags: INPUT_FLAG_CLAIM_PRESS | INPUT_FLAG_PAD_HELD,
-        pad: VirtualPad { connected: true, xinput_slot: Some(3), hid_key: 0x55, buttons: 0x1000, ..Default::default() },
+        pad: VirtualPad {
+            connected: true,
+            xinput_slot: Some(3),
+            hid_key: 0x55,
+            buttons: 0x1000,
+            ..Default::default()
+        },
         ..Default::default()
     };
     assert_eq!(virtual_policy(held_snap), Policy::BlockAll);
@@ -68,7 +134,10 @@ fn note_seat_replays_only_on_claim_press_and_blocks_when_pad_held() {
     assert_eq!(SEAT_SLOT.load(Ordering::Relaxed), 4);
     assert_eq!(SEAT_KEY.load(Ordering::Relaxed), 0x55);
     // Releasing PAD_HELD returns Policy::Virtual with the same seat.
-    let live_snap = InputSnapshot { flags: 0, ..held_snap };
+    let live_snap = InputSnapshot {
+        flags: 0,
+        ..held_snap
+    };
     assert_eq!(virtual_policy(live_snap), Policy::Virtual(live_snap));
     OPENING.store(0, Ordering::Relaxed);
 }
@@ -90,17 +159,38 @@ fn shm_fallback_latches_only_on_sustained_mismatch() {
     assert!(!should_latch_shm_fallback(false, false, 230, &dead));
     assert_eq!(dead.load(Ordering::Relaxed), 0);
     // Guide-only (0x0400) on non-Ex XInputGetState is not active and never latches.
-    let guide_only = VirtualPad { connected: true, buttons: u32::from(XINPUT_GUIDE_BIT), ..Default::default() };
+    let guide_only = VirtualPad {
+        connected: true,
+        buttons: u32::from(XINPUT_GUIDE_BIT),
+        ..Default::default()
+    };
     assert!(!virtual_pad_active(&guide_only, false));
     assert!(virtual_pad_active(&guide_only, true));
-    assert!(!should_latch_shm_fallback(false, virtual_pad_active(&guide_only, false), 300, &dead));
-    assert!(!should_latch_shm_fallback(false, virtual_pad_active(&guide_only, false), 400, &dead));
+    assert!(!should_latch_shm_fallback(
+        false,
+        virtual_pad_active(&guide_only, false),
+        300,
+        &dead
+    ));
+    assert!(!should_latch_shm_fallback(
+        false,
+        virtual_pad_active(&guide_only, false),
+        400,
+        &dead
+    ));
     // Packing masks 0x0400 on non-Ex and preserves it on Ex.
-    let combo = VirtualPad { connected: true, buttons: 0x1000 | u32::from(XINPUT_GUIDE_BIT), ..Default::default() };
+    let combo = VirtualPad {
+        connected: true,
+        buttons: 0x1000 | u32::from(XINPUT_GUIDE_BIT),
+        ..Default::default()
+    };
     let (mut non_ex, mut ex) = ([0u8; 16], [0u8; 16]);
     pack_xinput_state_for_slot(&combo, false, 0, &mut non_ex);
     pack_xinput_state_for_slot(&combo, true, 10, &mut ex);
-    assert_eq!(u32::from_le_bytes([ex[0], ex[1], ex[2], ex[3]]), combo.packet_number.wrapping_add(10));
+    assert_eq!(
+        u32::from_le_bytes([ex[0], ex[1], ex[2], ex[3]]),
+        combo.packet_number.wrapping_add(10)
+    );
     assert_eq!(u16::from_le_bytes([non_ex[4], non_ex[5]]), 0x1000);
     assert_eq!(u16::from_le_bytes([ex[4], ex[5]]), 0x1400);
 }
@@ -117,9 +207,20 @@ pub(super) static GAMEINPUT_TESTS: Mutex<()> = Mutex::new(());
 #[test]
 fn key_state_low_bits_follow_presses() {
     let seen = AtomicBool::new(false);
-    assert_eq!((pressed_since(true, &seen), pressed_since(true, &seen), pressed_since(false, &seen), pressed_since(true, &seen)), (1, 0, 0, 1));
+    assert_eq!(
+        (
+            pressed_since(true, &seen),
+            pressed_since(true, &seen),
+            pressed_since(false, &seen),
+            pressed_since(true, &seen)
+        ),
+        (1, 0, 0, 1)
+    );
     let (seen, toggled) = (AtomicBool::new(false), AtomicBool::new(false));
-    let t: Vec<i16> = [true, true, false, true, false].iter().map(|d| toggle_on_press(*d, &seen, &toggled)).collect();
+    let t: Vec<i16> = [true, true, false, true, false]
+        .iter()
+        .map(|d| toggle_on_press(*d, &seen, &toggled))
+        .collect();
     assert_eq!(t, [1, 1, 1, 0, 0]);
 }
 
@@ -131,8 +232,14 @@ fn a_copy_without_the_keyboard_still_sees_keys_let_go() {
         r[RAW_HEADER + 2..RAW_HEADER + 4].copy_from_slice(&flags.to_le_bytes());
         r
     };
-    assert!(releases_only(RIM_TYPEKEYBOARD, &mut key(RI_KEY_BREAK)), "a key up");
-    assert!(!releases_only(RIM_TYPEKEYBOARD, &mut key(0)), "a key down is held back");
+    assert!(
+        releases_only(RIM_TYPEKEYBOARD, &mut key(RI_KEY_BREAK)),
+        "a key up"
+    );
+    assert!(
+        !releases_only(RIM_TYPEKEYBOARD, &mut key(0)),
+        "a key down is held back"
+    );
     assert!(!releases_only(RIM_TYPEKEYBOARD, &mut [0u8; 8]), "too short");
     let mouse = |flags: u16, buttons: u16, dx: i32| {
         let mut r = vec![0u8; RAW_HEADER + 24];
@@ -148,14 +255,27 @@ fn a_copy_without_the_keyboard_still_sees_keys_let_go() {
     assert!(releases_only(RIM_TYPEMOUSE, &mut r));
     let m = RAW_HEADER;
     assert_eq!(u16::from_le_bytes([r[m + 4], r[m + 5]]), 0x0002);
-    assert_eq!(&r[m + 6..m + 20], &[0u8; 14], "no wheel data, buttons or motion");
+    assert_eq!(
+        &r[m + 6..m + 20],
+        &[0u8; 14],
+        "no wheel data, buttons or motion"
+    );
     let mut r = mouse(0, 0x0001, 5);
-    assert!(releases_only(RIM_TYPEMOUSE, &mut r), "a press goes as nothing");
+    assert!(
+        releases_only(RIM_TYPEMOUSE, &mut r),
+        "a press goes as nothing"
+    );
     assert_eq!(&r[m + 4..m + 20], &[0u8; 16], "no press, no motion");
     let mut r = mouse(0, 0, 5);
-    assert!(releases_only(RIM_TYPEMOUSE, &mut r), "motion alone goes as nothing");
+    assert!(
+        releases_only(RIM_TYPEMOUSE, &mut r),
+        "motion alone goes as nothing"
+    );
     assert_eq!(&r[m + 12..m + 16], &[0u8; 4]);
-    assert!(!releases_only(RIM_TYPEMOUSE, &mut mouse(MOUSE_MOVE_ABSOLUTE, 0x0002, 5)), "an absolute mouse would jump");
+    assert!(
+        !releases_only(RIM_TYPEMOUSE, &mut mouse(MOUSE_MOVE_ABSOLUTE, 0x0002, 5)),
+        "an absolute mouse would jump"
+    );
     assert!(!releases_only(RIM_TYPEHID, &mut [0u8; 64]));
 }
 
@@ -168,7 +288,10 @@ fn raw_header_inputsink_is_rewritten_to_foreground() {
         assert_eq!(r[off], 0, "RIM_INPUT for {header}-byte header");
         assert!(!spoof_raw_foreground(&mut r, header), "already RIM_INPUT");
     }
-    assert!(!spoof_raw_foreground(&mut [1u8; 8], 16), "short buffer ignored");
+    assert!(
+        !spoof_raw_foreground(&mut [1u8; 8], 16),
+        "short buffer ignored"
+    );
 }
 
 /// A 32-bit game on 64-bit Windows gets its batches with 64-bit headers on 8-byte
@@ -191,9 +314,21 @@ fn batches_keep_their_layout() {
             buf[r + header + 6] = 0x41 + i as u8;
         }
         let room = buf.len() - at;
-        let kept = unsafe { filter_batch(buf.as_mut_ptr().add(at), room, 3, (header, align), |r, h| r[h + 2] & RI_KEY_BREAK as u8 != 0) };
+        let kept = unsafe {
+            filter_batch(
+                buf.as_mut_ptr().add(at),
+                room,
+                3,
+                (header, align),
+                |r, h| r[h + 2] & RI_KEY_BREAK as u8 != 0,
+            )
+        };
         assert_eq!(kept, 2);
-        assert_eq!((buf[at + header + 6], buf[at + step + header + 6]), (0x41, 0x43), "the third moved up to the second's place");
+        assert_eq!(
+            (buf[at + header + 6], buf[at + step + header + 6]),
+            (0x41, 0x43),
+            "the third moved up to the second's place"
+        );
     }
 }
 
@@ -229,29 +364,58 @@ fn xinput_calls_go_to_the_copys_own_controller() {
     let _reset = PolicyReset;
     let snap = |connected, xinput_slot| InputSnapshot {
         mode: InputMode::Virtual,
-        pad: VirtualPad { connected, xinput_slot, ..Default::default() },
+        pad: VirtualPad {
+            connected,
+            xinput_slot,
+            ..Default::default()
+        },
         ..Default::default()
     };
     assert_eq!(route(0, &snap(true, Some(2))), Route::Real(2));
     assert_eq!(route(1, &snap(true, Some(2))), Route::Absent);
     assert_eq!(route(0, &snap(true, None)), Route::Virtual);
-    assert_eq!(route(0, &snap(false, Some(2))), Route::Absent, "its controller is gone");
+    assert_eq!(
+        route(0, &snap(false, Some(2))),
+        Route::Absent,
+        "its controller is gone"
+    );
     let hid_snap = InputSnapshot {
         mode: InputMode::Virtual,
-        pad: VirtualPad { connected: true, xinput_slot: None, hid_key: 0xbeef, ..Default::default() },
+        pad: VirtualPad {
+            connected: true,
+            xinput_slot: None,
+            hid_key: 0xbeef,
+            ..Default::default()
+        },
         ..Default::default()
     };
-    assert_eq!(route_with(0, &hid_snap, 0), Route::Virtual, "HID pad not read natively falls back to virtual XInput");
-    assert_eq!(route_with(0, &hid_snap, 0xbeef), Route::Absent, "HID pad read natively yields in XInput");
-    assert_eq!(route_with(0, &hid_snap, 0xcafe), Route::Virtual, "another HID key does not suppress this one");
+    assert_eq!(
+        route_with(0, &hid_snap, 0),
+        Route::Virtual,
+        "HID pad not read natively falls back to virtual XInput"
+    );
+    assert_eq!(
+        route_with(0, &hid_snap, 0xbeef),
+        Route::Absent,
+        "HID pad read natively yields in XInput"
+    );
+    assert_eq!(
+        route_with(0, &hid_snap, 0xcafe),
+        Route::Virtual,
+        "another HID key does not suppress this one"
+    );
     let mut caps = [0u8; 20];
     virtual_capabilities(&mut caps);
-    assert_eq!((caps[0], caps[1], u16::from_le_bytes([caps[4], caps[5]])), (1, 1, 0xF3FF));
+    assert_eq!(
+        (caps[0], caps[1], u16::from_le_bytes([caps[4], caps[5]])),
+        (1, 1, 0xF3FF)
+    );
     // Vibration from a virtual pad shakes nobody's controller; a real slot gets it.
     load("xinput1_4.dll");
     hook_xinput("xinput1_4.dll");
     let m = module("xinput1_4.dll").unwrap();
-    let set: SetState = unsafe { std::mem::transmute(proc_addr(m, c"XInputSetState".as_ptr().cast()).unwrap()) };
+    let set: SetState =
+        unsafe { std::mem::transmute(proc_addr(m, c"XInputSetState".as_ptr().cast()).unwrap()) };
     let mut v = [0u8; 4];
     *TEST_POLICY.lock() = Some(Policy::Virtual(snap(true, None)));
     let virtual_rc = unsafe { set(0, v.as_mut_ptr()) };
@@ -266,7 +430,9 @@ fn xinput_calls_go_to_the_copys_own_controller() {
         && let Some(a13) = proc_addr(m13, c"XInputGetState".as_ptr().cast())
     {
         let get13: GetState = unsafe { std::mem::transmute(a13) };
-        let get14: GetState = unsafe { std::mem::transmute(proc_addr(m, c"XInputGetState".as_ptr().cast()).unwrap()) };
+        let get14: GetState = unsafe {
+            std::mem::transmute(proc_addr(m, c"XInputGetState".as_ptr().cast()).unwrap())
+        };
         for slot in 0..4u32 {
             let mut direct = [0u8; 16];
             let expected = {
@@ -282,15 +448,21 @@ fn xinput_calls_go_to_the_copys_own_controller() {
     }
 }
 
-
 #[test]
 fn virtual_kbm_async_key_state() {
-    let mut kb = VirtualKeyboard { active: true, ..Default::default() };
+    let mut kb = VirtualKeyboard {
+        active: true,
+        ..Default::default()
+    };
     kb.set(0x57, true); // 'W'
     let snap = InputSnapshot {
         mode: InputMode::Virtual,
         keyboard: kb,
-        mouse: VirtualMouse { active: true, buttons: MOUSE_LEFT | MOUSE_X2, ..Default::default() },
+        mouse: VirtualMouse {
+            active: true,
+            buttons: MOUSE_LEFT | MOUSE_X2,
+            ..Default::default()
+        },
         ..Default::default()
     };
     assert_eq!(virtual_async_key_state(0x57, &snap), i16::MIN);
@@ -305,16 +477,23 @@ fn gameinput_readings_hold_still() {
     let _turn = crate::overlay::test_turn();
     let _turn = GAMEINPUT_TESTS.lock();
     load("GameInput.dll");
-    let Some(m) = module("gameinput.dll") else { return };
+    let Some(m) = module("gameinput.dll") else {
+        return;
+    };
     gameinput::install();
-    assert!(gameinput::reads_hooked() >= 2, "every version's reads hooked");
+    assert!(
+        gameinput::reads_hooked() >= 2,
+        "every version's reads hooked"
+    );
     let create: unsafe extern "system" fn(*mut usize) -> i32 =
         unsafe { std::mem::transmute(proc_addr(m, c"GameInputCreate".as_ptr().cast()).unwrap()) };
     let mut gi = 0usize;
     assert!(unsafe { create(&mut gi) } >= 0);
     let vt = unsafe { *(gi as *const *const usize) };
-    let current: unsafe extern "system" fn(usize, u32, usize, *mut usize) -> i32 = unsafe { std::mem::transmute(*vt.add(4)) };
-    let next: unsafe extern "system" fn(usize, usize, u32, usize, *mut usize) -> i32 = unsafe { std::mem::transmute(*vt.add(5)) };
+    let current: unsafe extern "system" fn(usize, u32, usize, *mut usize) -> i32 =
+        unsafe { std::mem::transmute(*vt.add(4)) };
+    let next: unsafe extern "system" fn(usize, usize, u32, usize, *mut usize) -> i32 =
+        unsafe { std::mem::transmute(*vt.add(5)) };
     crate::overlay::set_visible_for_test(true);
     let kind = 0;
     let (mut a, mut b, mut c) = (0usize, 0usize, 1usize);
@@ -350,7 +529,10 @@ fn reset_raw_counts() {
 /// Nothing raw reached the game: the overlay's hold took every press and motion out.
 fn assert_no_raw_reached() {
     let line = take_reached();
-    assert!(line.contains(" 0 raw-input keyboard reports, 0 raw-input mouse reports"), "{line}");
+    assert!(
+        line.contains(" 0 raw-input keyboard reports, 0 raw-input mouse reports"),
+        "{line}"
+    );
 }
 
 /// `reports` read as one batch while the overlay shows: the buffer, where the reports
@@ -368,7 +550,15 @@ fn read_batch_while_shown(reports: &[Vec<u8>]) -> (Vec<u8>, usize, usize, u32) {
     let room = buf.len() - at;
     reset_raw_counts();
     crate::overlay::set_visible_for_test(true);
-    let kept = unsafe { filter_batch(buf.as_mut_ptr().add(at), room, reports.len() as u32, (header, align), keep_raw) };
+    let kept = unsafe {
+        filter_batch(
+            buf.as_mut_ptr().add(at),
+            room,
+            reports.len() as u32,
+            (header, align),
+            keep_raw,
+        )
+    };
     crate::overlay::set_visible_for_test(false);
     (buf, at, len, kept)
 }
@@ -426,16 +616,36 @@ fn raw_keyboard_and_mouse_held_while_shown() {
         }
     }
     *TEST_POLICY.lock() = None;
-    assert_eq!((HELD_RAW_KEYS.load(Ordering::Relaxed), HELD_RAW_MOUSE.load(Ordering::Relaxed)), (0, 0), "hidden: nothing held");
+    assert_eq!(
+        (
+            HELD_RAW_KEYS.load(Ordering::Relaxed),
+            HELD_RAW_MOUSE.load(Ordering::Relaxed)
+        ),
+        (0, 0),
+        "hidden: nothing held"
+    );
 
     crate::overlay::set_visible_for_test(true);
     for (report, kept, out, held) in &cases {
-        let before = [HELD_RAW_KEYS.load(Ordering::Relaxed), HELD_RAW_MOUSE.load(Ordering::Relaxed)];
+        let before = [
+            HELD_RAW_KEYS.load(Ordering::Relaxed),
+            HELD_RAW_MOUSE.load(Ordering::Relaxed),
+        ];
         let mut c = report.clone();
         assert_eq!(keep_raw(&mut c, header), *kept, "{report:?}");
         assert_eq!(&c, out, "{report:?}");
-        let now = [HELD_RAW_KEYS.load(Ordering::Relaxed), HELD_RAW_MOUSE.load(Ordering::Relaxed)];
-        assert_eq!([now[0].wrapping_sub(before[0]), now[1].wrapping_sub(before[1])], *held, "{report:?}");
+        let now = [
+            HELD_RAW_KEYS.load(Ordering::Relaxed),
+            HELD_RAW_MOUSE.load(Ordering::Relaxed),
+        ];
+        assert_eq!(
+            [
+                now[0].wrapping_sub(before[0]),
+                now[1].wrapping_sub(before[1])
+            ],
+            *held,
+            "{report:?}"
+        );
     }
     assert_eq!(HELD_RAW.load(Ordering::Relaxed), 0, "not as a controller's");
     crate::overlay::set_visible_for_test(false);
@@ -459,11 +669,20 @@ fn raw_batch_of_every_kind_while_shown() {
     assert_eq!(HELD_RAW_KEYS.load(Ordering::Relaxed), 1, "the key press");
     assert_eq!(HELD_RAW_MOUSE.load(Ordering::Relaxed), 1, "the mouse move");
     assert_eq!(HELD_RAW.load(Ordering::Relaxed), 1, "the HID report");
-    let kind_at = |i: usize| u32::from_le_bytes(buf[at + i * len..at + i * len + 4].try_into().unwrap());
+    let kind_at =
+        |i: usize| u32::from_le_bytes(buf[at + i * len..at + i * len + 4].try_into().unwrap());
     assert_eq!(kind_at(0), RIM_TYPEKEYBOARD);
-    assert_eq!(buf[at + header + 2], RI_KEY_BREAK as u8, "the release, moved up over the press");
+    assert_eq!(
+        buf[at + header + 2],
+        RI_KEY_BREAK as u8,
+        "the release, moved up over the press"
+    );
     assert_eq!(kind_at(1), RIM_TYPEMOUSE);
-    assert_eq!(buf[at + len + header + 4..at + 2 * len], [0u8; 20], "the move is held, left empty");
+    assert_eq!(
+        buf[at + len + header + 4..at + 2 * len],
+        [0u8; 20],
+        "the move is held, left empty"
+    );
     assert_no_raw_reached();
 }
 
@@ -484,14 +703,33 @@ fn raw_mouse_batch_is_held_and_packed() {
         raw_report(RIM_TYPEMOUSE, 4, &MOUSE_UPS.to_le_bytes()),
         raw_report(RIM_TYPEKEYBOARD, 2, &0u16.to_le_bytes()),
     ]);
-    assert_eq!(kept, 3, "the absolute report and the key press are taken out");
-    assert_eq!(HELD_RAW_MOUSE.load(Ordering::Relaxed), 3, "the moved, the released-with-motion and the absolute report");
+    assert_eq!(
+        kept, 3,
+        "the absolute report and the key press are taken out"
+    );
+    assert_eq!(
+        HELD_RAW_MOUSE.load(Ordering::Relaxed),
+        3,
+        "the moved, the released-with-motion and the absolute report"
+    );
     assert_eq!(HELD_RAW.load(Ordering::Relaxed), 0);
     let body = |i: usize| &buf[at + i * len + header..at + (i + 1) * len];
-    assert_eq!(body(0)[4..20], [0u8; 16], "the move with a press is held, left empty");
-    assert_eq!(u16::from_le_bytes([body(1)[4], body(1)[5]]), 0x0002, "the release alone");
+    assert_eq!(
+        body(0)[4..20],
+        [0u8; 16],
+        "the move with a press is held, left empty"
+    );
+    assert_eq!(
+        u16::from_le_bytes([body(1)[4], body(1)[5]]),
+        0x0002,
+        "the release alone"
+    );
     assert_eq!(body(1)[12..20], [0u8; 8]);
-    assert_eq!(u16::from_le_bytes([body(2)[4], body(2)[5]]), MOUSE_UPS, "the plain release, moved up over the absolute one");
+    assert_eq!(
+        u16::from_le_bytes([body(2)[4], body(2)[5]]),
+        MOUSE_UPS,
+        "the plain release, moved up over the absolute one"
+    );
     assert_no_raw_reached();
 }
 
@@ -511,7 +749,12 @@ fn hide_reports_held_raw_keyboard_and_mouse() {
         take_held(),
         "input: held back while the overlay showed: 1 XInput reads, 2 raw-input reports, 4 raw-input keyboard reports, 3 raw-input mouse reports, 0 DirectInput reads, 0 HID reads"
     );
-    assert!(take_held().contains("0 raw-input reports, 0 raw-input keyboard reports, 0 raw-input mouse reports, "), "reset");
+    assert!(
+        take_held().contains(
+            "0 raw-input reports, 0 raw-input keyboard reports, 0 raw-input mouse reports, "
+        ),
+        "reset"
+    );
 }
 
 /// A key held from before the opening never counts; one that went up and down counts
@@ -538,7 +781,9 @@ fn key_state_counts_a_press_during_the_opening() {
     for vk in [0x42, 0x43] {
         assert!(!key_pressed(2, vk, false));
     }
-    let pressed = [0x42, 0x43].iter().fold(false, |any, &vk| key_pressed(2, vk, true) | any);
+    let pressed = [0x42, 0x43]
+        .iter()
+        .fold(false, |any, &vk| key_pressed(2, vk, true) | any);
     assert!(pressed);
     crate::overlay::set_visible_for_test(false);
     assert!(take_reached().contains(" 1 key-state presses"));
@@ -559,7 +804,11 @@ fn cursor_counts_a_move_during_the_opening() {
     crate::overlay::set_visible_for_test(true);
     note_cursor_answer(10, 10);
     note_cursor_answer(10, 10);
-    assert_eq!(REACHED_CURSOR.load(Ordering::Relaxed), 0, "the first answer is where it was");
+    assert_eq!(
+        REACHED_CURSOR.load(Ordering::Relaxed),
+        0,
+        "the first answer is where it was"
+    );
     note_cursor_answer(11, 10);
     note_cursor_answer(11, 10);
     note_cursor_answer(10, 10);
@@ -600,9 +849,16 @@ fn xinput_reads_rest_while_the_overlay_shows() {
     load("xinput1_4.dll");
     hook_xinput("xinput1_4.dll");
     let m = module("xinput1_4.dll").unwrap();
-    let get: GetState = unsafe { std::mem::transmute(proc_addr(m, c"XInputGetState".as_ptr().cast()).unwrap()) };
+    let get: GetState =
+        unsafe { std::mem::transmute(proc_addr(m, c"XInputGetState".as_ptr().cast()).unwrap()) };
     // Also test Virtual mode regardless of physical pad presence.
-    let vpad = VirtualPad { connected: true, buttons: 0x2000, thumb_lx: 10000, packet_number: 9, ..Default::default() };
+    let vpad = VirtualPad {
+        connected: true,
+        buttons: 0x2000,
+        thumb_lx: 10000,
+        packet_number: 9,
+        ..Default::default()
+    };
     *TEST_POLICY.lock() = Some(Policy::Virtual(InputSnapshot {
         mode: InputMode::Virtual,
         pad: vpad,
@@ -612,7 +868,11 @@ fn xinput_reads_rest_while_the_overlay_shows() {
     assert_eq!(unsafe { get(0, s.as_mut_ptr()) }, 0);
     assert_eq!(u32::from_le_bytes(s[0..4].try_into().unwrap()), 9);
     assert_eq!(u16::from_le_bytes(s[4..6].try_into().unwrap()), 0x2000);
-    assert_eq!(unsafe { get(1, s.as_mut_ptr()) }, ERROR_DEVICE_NOT_CONNECTED, "slots 1..3 hidden");
+    assert_eq!(
+        unsafe { get(1, s.as_mut_ptr()) },
+        ERROR_DEVICE_NOT_CONNECTED,
+        "slots 1..3 hidden"
+    );
     *TEST_POLICY.lock() = None;
 
     let mut s = [0xAAu8; 16];
@@ -626,7 +886,11 @@ fn xinput_reads_rest_while_the_overlay_shows() {
     let rc = unsafe { get(0, s.as_mut_ptr()) };
     crate::overlay::set_visible_for_test(false);
     assert_eq!(rc, 0);
-    assert_eq!(&s[4..16], &[0u8; 12], "buttons, triggers and sticks at rest");
+    assert_eq!(
+        &s[4..16],
+        &[0u8; 12],
+        "buttons, triggers and sticks at rest"
+    );
     assert!(HELD_XINPUT.load(Ordering::Relaxed) > before);
 }
 
@@ -636,7 +900,10 @@ fn focus_gain_suppresses_only_mouse_buttons_and_nests() {
     {
         let _g1 = suppress_focus_click_buttons();
         for vk in [0x01, 0x02, 0x04, 0x05, 0x06] {
-            assert!(suppress_mouse_button(vk), "mouse vk 0x{vk:x} suppressed during focus gain");
+            assert!(
+                suppress_mouse_button(vk),
+                "mouse vk 0x{vk:x} suppressed during focus gain"
+            );
         }
         assert!(!suppress_mouse_button(0x10), "keyboard shift unaffected");
         assert!(!suppress_mouse_button(0x41), "keyboard A unaffected");
@@ -655,7 +922,11 @@ fn steam_input_native_mode_and_xinput_capabilities_ex() {
     let _reset = PolicyReset;
     let snap = |connected, xinput_slot| InputSnapshot {
         mode: InputMode::Virtual,
-        pad: VirtualPad { connected, xinput_slot, ..Default::default() },
+        pad: VirtualPad {
+            connected,
+            xinput_slot,
+            ..Default::default()
+        },
         ..Default::default()
     };
     // XInput slot match vs native action mode (`-1`) fallback by connected handle index.
@@ -683,24 +954,60 @@ fn steam_input_native_mode_and_xinput_capabilities_ex() {
         assert_eq!(unsafe { caps_ex(1, 0, 0, out.as_mut_ptr()) }, 0);
         assert_eq!(u16::from_le_bytes([out[20], out[21]]), 0x045E);
         assert_eq!(u16::from_le_bytes([out[22], out[23]]), 0x028E);
-        assert_eq!(unsafe { caps_ex(1, 1, 0, out.as_mut_ptr()) }, ERROR_DEVICE_NOT_CONNECTED);
+        assert_eq!(
+            unsafe { caps_ex(1, 1, 0, out.as_mut_ptr()) },
+            ERROR_DEVICE_NOT_CONNECTED
+        );
     }
     *TEST_POLICY.lock() = None;
 }
 
 #[test]
 fn seat_change_classification_and_caps_log_tags() {
-    assert_eq!(classify_seat_change((false, 0, 0), (true, 1, 0x10)), (true, false));
-    assert_eq!(classify_seat_change((true, 1, 0x10), (false, 0, 0)), (false, true));
-    assert_eq!(classify_seat_change((false, 0, 0), (false, 0, 0)), (false, true));
-    assert_eq!(classify_seat_change((true, 1, 0x10), (true, 2, 0x20)), (true, true));
-    assert_eq!(classify_seat_change((true, 0, 0x10), (true, 0, 0x20)), (true, true));
-    assert_eq!(classify_seat_change((true, 1, 0), (true, 1, 0x10)), (true, false));
-    assert_eq!(classify_seat_change((true, 1, 0x10), (true, 1, 0x10)), (true, false));
-    assert_ne!(caps_log_tag(Route::Absent, ERROR_DEVICE_NOT_CONNECTED), caps_log_tag(Route::Real(0), 0));
-    assert_ne!(caps_log_tag(Route::Real(0), 0), caps_log_tag(Route::Real(1), 0));
-    assert_ne!(caps_log_tag(Route::Real(0), 0), caps_log_tag(Route::Virtual, 0));
-    assert_ne!(caps_log_tag(Route::Virtual, 0), caps_log_tag(Route::Standby, 0));
+    assert_eq!(
+        classify_seat_change((false, 0, 0), (true, 1, 0x10)),
+        (true, false)
+    );
+    assert_eq!(
+        classify_seat_change((true, 1, 0x10), (false, 0, 0)),
+        (false, true)
+    );
+    assert_eq!(
+        classify_seat_change((false, 0, 0), (false, 0, 0)),
+        (false, true)
+    );
+    assert_eq!(
+        classify_seat_change((true, 1, 0x10), (true, 2, 0x20)),
+        (true, true)
+    );
+    assert_eq!(
+        classify_seat_change((true, 0, 0x10), (true, 0, 0x20)),
+        (true, true)
+    );
+    assert_eq!(
+        classify_seat_change((true, 1, 0), (true, 1, 0x10)),
+        (true, false)
+    );
+    assert_eq!(
+        classify_seat_change((true, 1, 0x10), (true, 1, 0x10)),
+        (true, false)
+    );
+    assert_ne!(
+        caps_log_tag(Route::Absent, ERROR_DEVICE_NOT_CONNECTED),
+        caps_log_tag(Route::Real(0), 0)
+    );
+    assert_ne!(
+        caps_log_tag(Route::Real(0), 0),
+        caps_log_tag(Route::Real(1), 0)
+    );
+    assert_ne!(
+        caps_log_tag(Route::Real(0), 0),
+        caps_log_tag(Route::Virtual, 0)
+    );
+    assert_ne!(
+        caps_log_tag(Route::Virtual, 0),
+        caps_log_tag(Route::Standby, 0)
+    );
 }
 
 #[test]
@@ -711,24 +1018,46 @@ fn route_standby_transitions_and_ig_anchor_selection() {
         ..Default::default()
     };
     assert_eq!(route_with(0, &standby_snap, 0), Route::Standby);
-    assert_eq!(route_with(1, &standby_snap, 0), Route::Absent, "Standby only anchors port 0");
+    assert_eq!(
+        route_with(1, &standby_snap, 0),
+        Route::Absent,
+        "Standby only anchors port 0"
+    );
 
     // Transition Standby -> Real XInput slot 1.
-    standby_snap.pad = VirtualPad { connected: true, xinput_slot: Some(1), ..Default::default() };
+    standby_snap.pad = VirtualPad {
+        connected: true,
+        xinput_slot: Some(1),
+        ..Default::default()
+    };
     assert_eq!(route_with(0, &standby_snap, 0), Route::Real(1));
 
     // Transition Standby -> Native HID controller yields XInput once own_hid matches.
-    standby_snap.pad = VirtualPad { connected: true, xinput_slot: None, hid_key: 0x1234, ..Default::default() };
+    standby_snap.pad = VirtualPad {
+        connected: true,
+        xinput_slot: None,
+        hid_key: 0x1234,
+        ..Default::default()
+    };
     assert_eq!(route_with(0, &standby_snap, 0), Route::Virtual);
     assert_eq!(route_with(0, &standby_snap, 0x1234), Route::Absent);
 
     // Without standby flag, unseated port 0 is Absent.
-    let plain = InputSnapshot { mode: InputMode::Virtual, ..Default::default() };
+    let plain = InputSnapshot {
+        mode: InputMode::Virtual,
+        ..Default::default()
+    };
     assert_eq!(route_with(0, &plain, 0), Route::Absent);
 
     // Anchor selection prefers `&IG_00` over `&IG_01` and unindexed `&IG_`.
-    assert_eq!(pick_standby_ig_anchor(&[(0x20, Some(1)), (0x10, Some(0)), (0x30, None)]), Some(0x10));
-    assert_eq!(pick_standby_ig_anchor(&[(0x30, None), (0x20, Some(2))]), Some(0x20));
+    assert_eq!(
+        pick_standby_ig_anchor(&[(0x20, Some(1)), (0x10, Some(0)), (0x30, None)]),
+        Some(0x10)
+    );
+    assert_eq!(
+        pick_standby_ig_anchor(&[(0x30, None), (0x20, Some(2))]),
+        Some(0x20)
+    );
     assert_eq!(pick_standby_ig_anchor(&[]), None);
 }
 
@@ -750,22 +1079,45 @@ fn overlay_hotkey_mask_suppresses_claimed_shift_chords_only() {
     set_overlay_hotkeys(&[0x09, 0x72]); // VK_TAB, VK_F3
     assert!(suppress_key_state_hotkey(0x09, || true));
     assert!(suppress_key_state_hotkey(0x72, || true));
-    assert!(!suppress_key_state_hotkey(0x09, || false), "plain Tab passes");
-    assert!(!suppress_key_state_hotkey(0x10, || panic!("shift probe must not run for unclaimed key")), "Shift itself passes");
-    assert!(!suppress_key_state_hotkey(0x41, || panic!("shift probe must not run for unclaimed key")), "unclaimed Shift+A passes");
+    assert!(
+        !suppress_key_state_hotkey(0x09, || false),
+        "plain Tab passes"
+    );
+    assert!(
+        !suppress_key_state_hotkey(0x10, || panic!(
+            "shift probe must not run for unclaimed key"
+        )),
+        "Shift itself passes"
+    );
+    assert!(
+        !suppress_key_state_hotkey(0x41, || panic!(
+            "shift probe must not run for unclaimed key"
+        )),
+        "unclaimed Shift+A passes"
+    );
 
     // Raw Input: press with Shift down is dropped, matching release is dropped even if
     // Shift was released first, and a subsequent plain Tab press/release passes.
     assert!(suppress_raw_keyboard_hotkey(0x09, false, || true));
-    assert!(suppress_raw_keyboard_hotkey(0x09, true, || panic!("shift probe must not run on key release")));
-    assert!(!suppress_raw_keyboard_hotkey(0x09, true, || panic!("shift probe must not run on key release")));
+    assert!(suppress_raw_keyboard_hotkey(0x09, true, || panic!(
+        "shift probe must not run on key release"
+    )));
+    assert!(!suppress_raw_keyboard_hotkey(0x09, true, || panic!(
+        "shift probe must not run on key release"
+    )));
     assert!(!suppress_raw_keyboard_hotkey(0x09, false, || false));
-    assert!(!suppress_raw_keyboard_hotkey(0x41, false, || panic!("shift probe must not run for unclaimed key")));
+    assert!(!suppress_raw_keyboard_hotkey(0x41, false, || panic!(
+        "shift probe must not run for unclaimed key"
+    )));
 
     // Clearing hotkeys restores pass-through immediately without probing Shift.
     set_overlay_hotkeys(&[]);
-    assert!(!suppress_key_state_hotkey(0x09, || panic!("shift probe must not run when hotkeys are empty")));
-    assert!(!suppress_raw_keyboard_hotkey(0x09, false, || panic!("shift probe must not run when hotkeys are empty")));
+    assert!(!suppress_key_state_hotkey(0x09, || panic!(
+        "shift probe must not run when hotkeys are empty"
+    )));
+    assert!(!suppress_raw_keyboard_hotkey(0x09, false, || panic!(
+        "shift probe must not run when hotkeys are empty"
+    )));
 }
 
 #[test]
@@ -777,12 +1129,20 @@ fn note_seat_snap_preserves_standby_flag_for_block_all() {
         ..Default::default()
     };
     note_seat_snap(&standby_snap, standby_snap.flags);
-    assert_eq!(seat::SEAT_FLAGS.load(Ordering::Relaxed), peerparty_protocol::input_shm::INPUT_FLAG_PAD_STANDBY);
+    assert_eq!(
+        seat::SEAT_FLAGS.load(Ordering::Relaxed),
+        peerparty_protocol::input_shm::INPUT_FLAG_PAD_STANDBY
+    );
 
     let active_snap = InputSnapshot {
         mode: InputMode::Virtual,
         flags: 0,
-        pad: VirtualPad { connected: true, xinput_slot: None, hid_key: 0, ..Default::default() },
+        pad: VirtualPad {
+            connected: true,
+            xinput_slot: None,
+            hid_key: 0,
+            ..Default::default()
+        },
         ..Default::default()
     };
     note_seat_snap(&active_snap, active_snap.flags);

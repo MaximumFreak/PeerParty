@@ -102,7 +102,12 @@ pub(crate) fn read_response_at<C: GpCodec>(r: &mut Rd, depth: usize) -> R<Respon
         Value::Str(s) => Some(s),
         _ => None,
     };
-    Ok(Response { code, ret, debug, params: read_params_at::<C>(r, depth)? })
+    Ok(Response {
+        code,
+        ret,
+        debug,
+        params: read_params_at::<C>(r, depth)?,
+    })
 }
 
 pub(crate) fn write_disconnect_body<C: GpCodec>(w: &mut Vec<u8>, d: &Response) -> R<()> {
@@ -117,7 +122,12 @@ pub(crate) fn read_disconnect_body<C: GpCodec>(r: &mut Rd) -> R<Response> {
         Value::Str(s) => Some(s),
         _ => None,
     };
-    Ok(Response { code: 0, ret, debug, params: read_params_at::<C>(r, 1)? })
+    Ok(Response {
+        code: 0,
+        ret,
+        debug,
+        params: read_params_at::<C>(r, 1)?,
+    })
 }
 
 macro_rules! gp_public_api {
@@ -151,7 +161,13 @@ macro_rules! gp_public_api {
 pub(crate) use gp_public_api;
 
 #[cfg(test)]
-pub(crate) fn test_nested_messages<C: GpCodec>(request: u8, event: u8, response: u8, null: u8, one_param: &'static [u8]) {
+pub(crate) fn test_nested_messages<C: GpCodec>(
+    request: u8,
+    event: u8,
+    response: u8,
+    null: u8,
+    one_param: &'static [u8],
+) {
     let level = move |outer: u8| {
         let mut v = vec![outer, 1];
         if outer == response {
@@ -174,10 +190,16 @@ pub(crate) fn test_nested_messages<C: GpCodec>(request: u8, event: u8, response:
                 };
                 assert!(C::read_typed(&mut Rd::new(&nested(MAX_DEPTH - 1)), 0).is_ok());
                 for levels in [MAX_DEPTH + 2, 3000, 100_000] {
-                    assert_eq!(C::read_typed(&mut Rd::new(&nested(levels)), 0), Err("value nested too deep"));
+                    assert_eq!(
+                        C::read_typed(&mut Rd::new(&nested(levels)), 0),
+                        Err("value nested too deep")
+                    );
                     let mut params = one_param.to_vec();
                     params.extend_from_slice(&nested(levels));
-                    assert_eq!(read_params_at::<C>(&mut Rd::new(&params), 1), Err("value nested too deep"));
+                    assert_eq!(
+                        read_params_at::<C>(&mut Rd::new(&params), 1),
+                        Err("value nested too deep")
+                    );
                 }
                 let build = |levels: usize, mut v: Value| {
                     for _ in 0..levels {
@@ -187,18 +209,39 @@ pub(crate) fn test_nested_messages<C: GpCodec>(request: u8, event: u8, response:
                         } else if outer == event {
                             Value::Event(Box::new(EventMsg { code: 1, params }))
                         } else {
-                            Value::Response(Box::new(Response { code: 1, ret: 0, debug: None, params }))
+                            Value::Response(Box::new(Response {
+                                code: 1,
+                                ret: 0,
+                                debug: None,
+                                params,
+                            }))
                         };
                     }
                     v
                 };
-                assert!(C::write_typed(&mut Vec::new(), &build(MAX_DEPTH - 1, Value::Null), 0).is_ok());
+                assert!(
+                    C::write_typed(&mut Vec::new(), &build(MAX_DEPTH - 1, Value::Null), 0).is_ok()
+                );
                 let deep = build(MAX_DEPTH + 2, Value::Null);
-                assert_eq!(C::write_typed(&mut Vec::new(), &deep, 0), Err("value nested too deep"));
-                assert_eq!(write_params_at::<C>(&mut Vec::new(), &vec![(9, deep)], 1), Err("value nested too deep"));
+                assert_eq!(
+                    C::write_typed(&mut Vec::new(), &deep, 0),
+                    Err("value nested too deep")
+                );
+                assert_eq!(
+                    write_params_at::<C>(&mut Vec::new(), &vec![(9, deep)], 1),
+                    Err("value nested too deep")
+                );
                 if outer == response {
-                    let empty_leaf = Value::Response(Box::new(Response { code: 1, ret: 0, debug: None, params: vec![] }));
-                    assert_eq!(C::write_typed(&mut Vec::new(), &build(MAX_DEPTH, empty_leaf), 0), Err("value nested too deep"));
+                    let empty_leaf = Value::Response(Box::new(Response {
+                        code: 1,
+                        ret: 0,
+                        debug: None,
+                        params: vec![],
+                    }));
+                    assert_eq!(
+                        C::write_typed(&mut Vec::new(), &build(MAX_DEPTH, empty_leaf), 0),
+                        Err("value nested too deep")
+                    );
                 }
             }
         })

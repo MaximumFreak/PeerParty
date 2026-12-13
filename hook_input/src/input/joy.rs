@@ -29,7 +29,9 @@ const JOYERR_UNPLUGGED: u32 = 167;
 const POV_CENTRED: u32 = 0xFFFF;
 
 pub(super) fn module_loaded() -> usize {
-    let Some(m) = module("winmm.dll") else { return 0 };
+    let Some(m) = module("winmm.dll") else {
+        return 0;
+    };
     let mut n = 0;
     if let Some(a) = proc_addr(m, c"joyGetPosEx".as_ptr().cast()) {
         n += arm_once(&POS_EX, a, get_pos_ex as GetPosEx, "joyGetPosEx");
@@ -71,12 +73,17 @@ fn which(id: u32) -> Joy {
         Policy::BlockAll => Joy::Rest,
         Policy::Virtual(snap) => {
             super::WINMM_PROBES.fetch_add(1, Ordering::Relaxed);
-            super::first_use(&super::USED_WINMM, "winmm joysticks (this copy's assigned controllers, the others aren't there)");
+            super::first_use(
+                &super::USED_WINMM,
+                "winmm joysticks (this copy's assigned controllers, the others aren't there)",
+            );
             let joy = which_for(id, &snap, &super::policy());
             if joy == Joy::Rest && id == 0 && !snap.any_pad_connected() && snap.is_pad_standby() {
                 static TOLD: AtomicBool = AtomicBool::new(false);
                 if !TOLD.swap(true, Ordering::Relaxed) {
-                    log!("input: winmm joystick 0 serving cloaked standby pad at rest until a controller claims this seat");
+                    log!(
+                        "input: winmm joystick 0 serving cloaked standby pad at rest until a controller claims this seat"
+                    );
                 }
             }
             joy
@@ -91,10 +98,18 @@ fn axis(norm: f64) -> u32 {
 
 /// `JOYINFOEX`'s words from `dwXpos` on: X, Y, Z, R, U, V, buttons, button number, POV.
 pub(super) fn pack_ex(pad: Option<&VirtualPad>) -> [u32; 9] {
-    let Some(p) = pad else { return [32767, 32767, 32767, 32767, 32767, 32767, 0, 0, POV_CENTRED] };
+    let Some(p) = pad else {
+        return [32767, 32767, 32767, 32767, 32767, 32767, 0, 0, POV_CENTRED];
+    };
     let b = p.xinput_buttons();
-    const ORDER: [u16; 10] = [0x1000, 0x2000, 0x4000, 0x8000, 0x0100, 0x0200, 0x0020, 0x0010, 0x0040, 0x0080];
-    let buttons = ORDER.iter().enumerate().filter(|(_, m)| b & **m != 0).fold(0u32, |acc, (i, _)| acc | (1 << i));
+    const ORDER: [u16; 10] = [
+        0x1000, 0x2000, 0x4000, 0x8000, 0x0100, 0x0200, 0x0020, 0x0010, 0x0040, 0x0080,
+    ];
+    let buttons = ORDER
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| b & **m != 0)
+        .fold(0u32, |acc, (i, _)| acc | (1 << i));
     let pov = match (b & 1 != 0, b & 2 != 0, b & 4 != 0, b & 8 != 0) {
         (true, false, false, false) => 0,
         (true, false, false, true) => 4500,
@@ -176,7 +191,11 @@ fn fill_standby_caps(out: *mut u8, size: u32, wide: bool) -> bool {
     // wPeriodMin(64), wPeriodMax(68), wRmin..wVmax(72..96), wCaps(96), wMaxAxes(100),
     // wNumAxes(104), wMaxButtons(108), ... (total 404).
     // JOYCAPSW: szPname is [u16; 32] (4..68), so numeric fields shift by +32 (total 728).
-    let (min_size, base) = if wide { (728usize, 68usize) } else { (404usize, 36usize) };
+    let (min_size, base) = if wide {
+        (728usize, 68usize)
+    } else {
+        (404usize, 36usize)
+    };
     if out.is_null() || (size as usize) < min_size {
         return false;
     }
@@ -228,7 +247,10 @@ fn caps(h: &GenericDetour<GetDevCaps>, id: usize, caps: *mut u8, size: u32, wide
             return JOYERR_UNPLUGGED;
         }
         let rc = unsafe { h.call(id, caps, size) };
-        if rc != JOYERR_NOERROR && matches!(joy, Joy::Rest | Joy::Pad(_)) && fill_standby_caps(caps, size, wide) {
+        if rc != JOYERR_NOERROR
+            && matches!(joy, Joy::Rest | Joy::Pad(_))
+            && fill_standby_caps(caps, size, wide)
+        {
             return JOYERR_NOERROR;
         }
         return rc;
@@ -254,11 +276,24 @@ mod tests {
 
     #[test]
     fn a_winmm_joystick_reads_the_pad() {
-        assert_eq!(pack_ex(None), [32767, 32767, 32767, 32767, 32767, 32767, 0, 0, POV_CENTRED]);
-        let pad = VirtualPad { connected: true, buttons: 0x1000 | 0x2000 | 0x0008, thumb_lx: 32767, thumb_ly: 32767, ..Default::default() };
+        assert_eq!(
+            pack_ex(None),
+            [32767, 32767, 32767, 32767, 32767, 32767, 0, 0, POV_CENTRED]
+        );
+        let pad = VirtualPad {
+            connected: true,
+            buttons: 0x1000 | 0x2000 | 0x0008,
+            thumb_lx: 32767,
+            thumb_ly: 32767,
+            ..Default::default()
+        };
         let w = pack_ex(Some(&pad));
         assert_eq!((w[0], w[1]), (65535, 0), "right, and up (Y grows down)");
-        assert_eq!((w[6], w[7], w[8]), (0b11, 2, 9000), "A and B, the d-pad right");
+        assert_eq!(
+            (w[6], w[7], w[8]),
+            (0b11, 2, 9000),
+            "A and B, the d-pad right"
+        );
     }
 
     #[test]
@@ -271,7 +306,10 @@ mod tests {
         let pol = Policy::Virtual(standby);
         assert_eq!(which_for(0, &standby, &pol), Joy::Rest);
         assert_eq!(which_for(1, &standby, &pol), Joy::Absent);
-        let plain = InputSnapshot { mode: peerparty_protocol::input_shm::InputMode::Virtual, ..Default::default() };
+        let plain = InputSnapshot {
+            mode: peerparty_protocol::input_shm::InputMode::Virtual,
+            ..Default::default()
+        };
         assert_eq!(which_for(0, &plain, &Policy::Virtual(plain)), Joy::Absent);
     }
 }

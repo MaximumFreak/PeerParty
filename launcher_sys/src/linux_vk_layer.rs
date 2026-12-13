@@ -71,7 +71,8 @@ pub fn find_layer_so(self_exe: Option<&Path>) -> Option<PathBuf> {
 /// User-wide Khronos Vulkan implicit layer manifest directory:
 /// `${XDG_DATA_HOME:-$HOME/.local/share}/vulkan/implicit_layer.d`.
 pub fn default_implicit_layer_dir() -> Option<PathBuf> {
-    peerparty_launcher_rt::os::linux::xdg_dir("XDG_DATA_HOME", ".local/share").map(|d| d.join("vulkan").join("implicit_layer.d"))
+    peerparty_launcher_rt::os::linux::xdg_dir("XDG_DATA_HOME", ".local/share")
+        .map(|d| d.join("vulkan").join("implicit_layer.d"))
 }
 
 fn write_manifest_atomic(dir: &Path, manifest: &str) -> io::Result<()> {
@@ -80,7 +81,9 @@ fn write_manifest_atomic(dir: &Path, manifest: &str) -> io::Result<()> {
     let manifest_current = fs::read_to_string(&manifest_path).ok().as_deref() == Some(manifest);
     if !manifest_current {
         let tmp_json = unique_tmp_path(dir, LAYER_MANIFEST_NAME);
-        if let Err(e) = fs::write(&tmp_json, manifest).and_then(|_| fs::rename(&tmp_json, &manifest_path)) {
+        if let Err(e) =
+            fs::write(&tmp_json, manifest).and_then(|_| fs::rename(&tmp_json, &manifest_path))
+        {
             let _ = fs::remove_file(&tmp_json);
             return Err(e);
         }
@@ -93,7 +96,11 @@ fn write_manifest_atomic(dir: &Path, manifest: &str) -> io::Result<()> {
 /// files, and best-effort mirrors the manifest into `implicit_dir` (normally
 /// `${XDG_DATA_HOME:-$HOME/.local/share}/vulkan/implicit_layer.d`). Skips copying the
 /// `.so` when the staged copy already matches length and mtime.
-pub fn stage_layer_from(src_so: &Path, data_dir: &Path, implicit_dir: Option<&Path>) -> io::Result<PathBuf> {
+pub fn stage_layer_from(
+    src_so: &Path,
+    data_dir: &Path,
+    implicit_dir: Option<&Path>,
+) -> io::Result<PathBuf> {
     let layer_dir = data_dir.join(LAYER_DIR_NAME);
     fs::create_dir_all(&layer_dir)?;
 
@@ -209,7 +216,10 @@ mod tests {
 
     fn temp_test_dir(tag: &str) -> PathBuf {
         let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("peerparty-vklayer-test-{tag}-{}-{seq}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "peerparty-vklayer-test-{tag}-{}-{seq}",
+            std::process::id()
+        ));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("create temp dir");
         dir
@@ -217,28 +227,51 @@ mod tests {
 
     #[test]
     fn manifest_json_has_expected_fields_and_escapes_path() {
-        let lib = Path::new("/home/player/.local/share/peerparty/vk_layer/libpeerparty_vk_layer.so");
+        let lib =
+            Path::new("/home/player/.local/share/peerparty/vk_layer/libpeerparty_vk_layer.so");
         let text = manifest_json(lib);
         let json = peerparty_protocol::Json::parse(&text).expect("valid manifest JSON");
         assert_eq!(json.get("file_format_version").as_str(), Some("1.2.1"));
         let layer = json.get("layer");
         assert_eq!(layer.get("name").as_str(), Some(LAYER_NAME));
         assert_eq!(layer.get("type").as_str(), Some("GLOBAL"));
-        assert_eq!(layer.get("library_path").as_str(), Some(lib.to_string_lossy().as_ref()));
+        assert_eq!(
+            layer.get("library_path").as_str(),
+            Some(lib.to_string_lossy().as_ref())
+        );
         assert_eq!(layer.get("library_arch").as_str(), Some("64"));
         let funcs = layer.get("functions");
         assert_eq!(
             funcs.get("vkNegotiateLoaderLayerInterfaceVersion").as_str(),
             Some("peerparty_vkNegotiateLoaderLayerInterfaceVersion")
         );
-        assert_eq!(funcs.get("vkGetInstanceProcAddr").as_str(), Some("peerparty_vkGetInstanceProcAddr"));
-        assert_eq!(funcs.get("vkGetDeviceProcAddr").as_str(), Some("peerparty_vkGetDeviceProcAddr"));
-        assert_eq!(layer.get("enable_environment").get("PEERPARTY_VK_LAYER").as_str(), Some("1"));
-        assert_eq!(layer.get("disable_environment").get("DISABLE_PEERPARTY_VK_LAYER").as_str(), Some("1"));
+        assert_eq!(
+            funcs.get("vkGetInstanceProcAddr").as_str(),
+            Some("peerparty_vkGetInstanceProcAddr")
+        );
+        assert_eq!(
+            funcs.get("vkGetDeviceProcAddr").as_str(),
+            Some("peerparty_vkGetDeviceProcAddr")
+        );
+        assert_eq!(
+            layer
+                .get("enable_environment")
+                .get("PEERPARTY_VK_LAYER")
+                .as_str(),
+            Some("1")
+        );
+        assert_eq!(
+            layer
+                .get("disable_environment")
+                .get("DISABLE_PEERPARTY_VK_LAYER")
+                .as_str(),
+            Some("1")
+        );
 
         // Verify backslashes and quotes in paths escape cleanly into valid JSON.
         let tricky = Path::new(r#"C:\Users\p "1"\vk_layer\libpeerparty_vk_layer.so"#);
-        let tricky_json = peerparty_protocol::Json::parse(&manifest_json(tricky)).expect("escaped JSON");
+        let tricky_json =
+            peerparty_protocol::Json::parse(&manifest_json(tricky)).expect("escaped JSON");
         assert_eq!(
             tricky_json.get("layer").get("library_path").as_str(),
             Some(tricky.to_string_lossy().as_ref())
@@ -284,7 +317,8 @@ mod tests {
         let implicit_dir = root.join("xdg_data/vulkan/implicit_layer.d");
         fs::write(&src_so, b"\x7fELF-v1").unwrap();
 
-        let staged_dir = stage_layer_from(&src_so, &data_dir, Some(&implicit_dir)).expect("initial stage");
+        let staged_dir =
+            stage_layer_from(&src_so, &data_dir, Some(&implicit_dir)).expect("initial stage");
         assert_eq!(staged_dir, data_dir.join(LAYER_DIR_NAME));
         let staged_so = staged_dir.join(LAYER_SO_NAME);
         let manifest_path = staged_dir.join(LAYER_MANIFEST_NAME);
@@ -307,7 +341,8 @@ mod tests {
         }
 
         // Re-staging an unchanged .so succeeds and leaves no stray temp files.
-        let staged_dir2 = stage_layer_from(&src_so, &data_dir, Some(&implicit_dir)).expect("repeat stage");
+        let staged_dir2 =
+            stage_layer_from(&src_so, &data_dir, Some(&implicit_dir)).expect("repeat stage");
         assert_eq!(staged_dir2, staged_dir);
         let entries: Vec<String> = fs::read_dir(&staged_dir)
             .unwrap()
@@ -333,15 +368,23 @@ mod tests {
     #[test]
     fn append_vk_layer_path_handles_empty_existing_and_duplicate() {
         let dir = Path::new("/home/player/.local/share/peerparty/vk_layer");
-        assert_eq!(append_vk_layer_path(None, dir), "/home/player/.local/share/peerparty/vk_layer");
-        assert_eq!(append_vk_layer_path(Some("   "), dir), "/home/player/.local/share/peerparty/vk_layer");
+        assert_eq!(
+            append_vk_layer_path(None, dir),
+            "/home/player/.local/share/peerparty/vk_layer"
+        );
+        assert_eq!(
+            append_vk_layer_path(Some("   "), dir),
+            "/home/player/.local/share/peerparty/vk_layer"
+        );
         assert_eq!(
             append_vk_layer_path(Some("/usr/share/vulkan/implicit_layer.d"), dir),
             "/usr/share/vulkan/implicit_layer.d:/home/player/.local/share/peerparty/vk_layer"
         );
         assert_eq!(
             append_vk_layer_path(
-                Some("/usr/share/vulkan/implicit_layer.d:/home/player/.local/share/peerparty/vk_layer"),
+                Some(
+                    "/usr/share/vulkan/implicit_layer.d:/home/player/.local/share/peerparty/vk_layer"
+                ),
                 dir
             ),
             "/usr/share/vulkan/implicit_layer.d:/home/player/.local/share/peerparty/vk_layer"
@@ -364,7 +407,8 @@ mod tests {
 
     #[test]
     fn append_ld_preload_merges_and_deduplicates_colon_and_space_lists() {
-        let lib = Path::new("/home/player/.local/share/peerparty/vk_layer/libpeerparty_vk_layer.so");
+        let lib =
+            Path::new("/home/player/.local/share/peerparty/vk_layer/libpeerparty_vk_layer.so");
         assert_eq!(append_ld_preload(None, lib), lib.to_string_lossy());
         assert_eq!(append_ld_preload(Some("   "), lib), lib.to_string_lossy());
         assert_eq!(

@@ -26,16 +26,19 @@
 //! LobbyApiClient and models and services.docs.unity.com/lobby/v1. Heartbeats are
 //! accepted and change nothing: a LAN lobby lives as long as its host's copy does.
 
+use peerparty_core::sync::traced::Mutex;
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
-use peerparty_core::sync::traced::Mutex;
 use std::time::Duration;
 
-use peerparty_core::{find_attr, remove_attr, set_attr, Attr, Filter, JoinResult, Lobby, LobbyError, Member, MemberStatus, Op, PeerId, Query, Value};
+use peerparty_core::{
+    Attr, Filter, JoinResult, Lobby, LobbyError, Member, MemberStatus, Op, PeerId, Query, Value,
+    find_attr, remove_attr, set_attr,
+};
 
-use crate::util::json::Json;
 use crate::log;
 use crate::net;
+use crate::util::json::Json;
 
 use super::{error_body, peer_of, player_id, wire};
 use crate::util::encoding::random_text;
@@ -65,7 +68,12 @@ fn err(status: u16, code: u32, title: &str, detail: &str) -> Reply {
 }
 
 fn not_found() -> Reply {
-    err(404, NOT_FOUND, "Lobby Not Found", "no such lobby on the LAN")
+    err(
+        404,
+        NOT_FOUND,
+        "Lobby Not Found",
+        "no such lobby on the LAN",
+    )
 }
 
 // ---- attributes ----
@@ -77,7 +85,11 @@ fn jattr(attrs: &[Attr], key: &str) -> Json {
 }
 
 fn attr_json(key: &str, json: &Json, public: bool) -> Attr {
-    Attr { key: key.into(), value: Value::Str(json.to_string()), public }
+    Attr {
+        key: key.into(),
+        value: Value::Str(json.to_string()),
+        public,
+    }
 }
 
 fn meta(l: &Lobby) -> Json {
@@ -125,7 +137,11 @@ fn password_hash(lobby: &str, password: &str) -> String {
 }
 
 fn password_attr(lobby: &str, password: &str) -> Attr {
-    Attr { key: PASSWORD_KEY.into(), value: Value::Str(password_hash(lobby, password)), public: false }
+    Attr {
+        key: PASSWORD_KEY.into(),
+        value: Value::Str(password_hash(lobby, password)),
+        public: false,
+    }
 }
 
 /// The host's say on a join of one of its lobbies (`Lan::set_join_check`), with the
@@ -135,7 +151,9 @@ fn join_check(l: &Lobby, _joiner: PeerId, secret: &str) -> Option<JoinResult> {
     if flag(&meta(l), "isLocked") {
         return Some(JoinResult::NotAllowed);
     }
-    let pwh = find_attr(&l.attrs, PASSWORD_KEY).map(|a| a.value.text()).unwrap_or_default();
+    let pwh = find_attr(&l.attrs, PASSWORD_KEY)
+        .map(|a| a.value.text())
+        .unwrap_or_default();
     if !pwh.is_empty() && password_hash(&l.id, secret) != pwh {
         return Some(JoinResult::WrongSecret);
     }
@@ -155,7 +173,11 @@ fn data_entry(v: &Json, lobby_data: bool) -> Json {
         Json::Null => Json::Null,
         other => Json::str(other.to_string()),
     };
-    let vis = v.get("visibility").as_str().unwrap_or("public").to_ascii_lowercase();
+    let vis = v
+        .get("visibility")
+        .as_str()
+        .unwrap_or("public")
+        .to_ascii_lowercase();
     let mut e = vec![("value", value), ("visibility", Json::str(vis))];
     if lobby_data {
         if let Some(i) = v.get("index").as_str() {
@@ -177,12 +199,20 @@ fn bad_data(data: &Json, lobby_data: bool) -> Option<String> {
         if v.is_null() {
             continue;
         }
-        let Json::Obj(_) = v else { return Some(format!("data '{k}' isn't an object")) };
-        let vis = v.get("visibility").as_str().unwrap_or("public").to_ascii_lowercase();
+        let Json::Obj(_) = v else {
+            return Some(format!("data '{k}' isn't an object"));
+        };
+        let vis = v
+            .get("visibility")
+            .as_str()
+            .unwrap_or("public")
+            .to_ascii_lowercase();
         if !["public", "member", "private"].contains(&vis.as_str()) {
             return Some(format!("data '{k}' has visibility '{vis}'"));
         }
-        let Some(index) = v.get("index").as_str().filter(|_| lobby_data) else { continue };
+        let Some(index) = v.get("index").as_str().filter(|_| lobby_data) else {
+            continue;
+        };
         let index = index.to_ascii_uppercase();
         let b = index.as_bytes();
         if !(b.len() == 2 && matches!(b[0], b'S' | b'N') && (b'1'..=b'5').contains(&b[1])) {
@@ -197,7 +227,9 @@ fn bad_data(data: &Json, lobby_data: bool) -> Option<String> {
             return Some(format!("data '{k}' is indexed and 128 bytes or longer"));
         }
         if b[0] == b'N' && !value.trim().parse::<f64>().is_ok_and(f64::is_finite) {
-            return Some(format!("data '{k}' is under a numeric index but isn't a number"));
+            return Some(format!(
+                "data '{k}' is under a numeric index but isn't a number"
+            ));
         }
     }
     None
@@ -217,7 +249,10 @@ fn visible(vis: &str, member: bool, owner: bool) -> bool {
 
 /// A joining or creating player's member attributes, from the request's `player`.
 fn player_attrs(player: &Json, joined: &str) -> Vec<Attr> {
-    let mut p = vec![("joined", Json::str(joined)), ("lastUpdated", Json::str(joined))];
+    let mut p = vec![
+        ("joined", Json::str(joined)),
+        ("lastUpdated", Json::str(joined)),
+    ];
     if let Json::Obj(_) = player.get("profile") {
         p.push(("profile", player.get("profile").clone()));
     }
@@ -268,8 +303,16 @@ fn render_player(m: &Member, viewer_member: bool, is_self: bool) -> Json {
         }
     }
     out.push(("data", Json::Obj(data)));
-    let joined = p.get("joined").as_str().unwrap_or("2026-01-01T00:00:00.000Z").to_string();
-    let updated = p.get("lastUpdated").as_str().map(str::to_string).unwrap_or_else(|| joined.clone());
+    let joined = p
+        .get("joined")
+        .as_str()
+        .unwrap_or("2026-01-01T00:00:00.000Z")
+        .to_string();
+    let updated = p
+        .get("lastUpdated")
+        .as_str()
+        .map(str::to_string)
+        .unwrap_or_else(|| joined.clone());
     out.push(("joined", Json::str(joined)));
     out.push(("lastUpdated", Json::str(updated)));
     Json::obj(out)
@@ -290,7 +333,11 @@ pub fn render(l: &Lobby, viewer: PeerId) -> Json {
             }
         }
     }
-    let players: Vec<Json> = l.members.iter().map(|mm| render_player(mm, member, mm.id == viewer)).collect();
+    let players: Vec<Json> = l
+        .members
+        .iter()
+        .map(|mm| render_player(mm, member, mm.id == viewer))
+        .collect();
     let mut out = vec![("id", Json::str(l.id.clone()))];
     if member {
         out.push(("lobbyCode", Json::str(l.bucket.clone())));
@@ -307,7 +354,14 @@ pub fn render(l: &Lobby, viewer: PeerId) -> Json {
         ("players", Json::Arr(players)),
         ("data", Json::Obj(data)),
         ("hostId", Json::str(player_id(l.owner))),
-        ("created", Json::str(m.get("created").as_str().unwrap_or("2026-01-01T00:00:00.000Z"))),
+        (
+            "created",
+            Json::str(
+                m.get("created")
+                    .as_str()
+                    .unwrap_or("2026-01-01T00:00:00.000Z"),
+            ),
+        ),
     ]);
     Json::obj(out)
 }
@@ -326,8 +380,10 @@ struct Tracked {
     updated: String,
 }
 
-static TRACK: LazyLock<Mutex<HashMap<String, Tracked>>> = LazyLock::new(|| Mutex::new("ugs.lobby.track", Default::default()));
-static KICKED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new("ugs.lobby.kicked", Default::default()));
+static TRACK: LazyLock<Mutex<HashMap<String, Tracked>>> =
+    LazyLock::new(|| Mutex::new("ugs.lobby.track", Default::default()));
+static KICKED: LazyLock<Mutex<HashSet<String>>> =
+    LazyLock::new(|| Mutex::new("ugs.lobby.kicked", Default::default()));
 
 pub fn channel(id: &str) -> String {
     format!("lobby:{id}")
@@ -404,7 +460,10 @@ fn version_of(id: &str) -> (i64, String) {
 }
 
 fn publish(id: &str, version: i64, patches: Vec<Json>) {
-    let payload = Json::obj(vec![("version", Json::Num(version as f64)), ("patches", Json::Arr(patches))]);
+    let payload = Json::obj(vec![
+        ("version", Json::Num(version as f64)),
+        ("patches", Json::Arr(patches)),
+    ]);
     wire::publish(&channel(id), &payload.to_string());
 }
 
@@ -421,7 +480,11 @@ fn diff_data(old: &Json, new: &Json, prefix: &str, out: &mut Vec<Json>) {
     for (k, v) in n {
         match o.iter().find(|(ok, _)| ok == k) {
             None => out.push(patch("add", &format!("{prefix}/data/{k}"), Some(v.clone()))),
-            Some((_, ov)) if ov != v => out.push(patch("replace", &format!("{prefix}/data/{k}"), Some(v.clone()))),
+            Some((_, ov)) if ov != v => out.push(patch(
+                "replace",
+                &format!("{prefix}/data/{k}"),
+                Some(v.clone()),
+            )),
             _ => {}
         }
     }
@@ -435,14 +498,26 @@ fn diff_data(old: &Json, new: &Json, prefix: &str, out: &mut Vec<Json>) {
 /// The patches that turn `old` into `new` (two renderings), as the SDK applies them.
 pub fn diff(old: &Json, new: &Json, updated: &str) -> Vec<Json> {
     let mut out = Vec::new();
-    for k in ["name", "isPrivate", "isLocked", "hasPassword", "availableSlots", "maxPlayers", "hostId"] {
+    for k in [
+        "name",
+        "isPrivate",
+        "isLocked",
+        "hasPassword",
+        "availableSlots",
+        "maxPlayers",
+        "hostId",
+    ] {
         if old.get(k) != new.get(k) && !new.get(k).is_null() {
             out.push(patch("replace", &format!("/{k}"), Some(new.get(k).clone())));
         }
     }
     diff_data(old.get("data"), new.get("data"), "", &mut out);
     let ids = |j: &Json| -> Vec<String> {
-        j.get("players").as_arr().iter().map(|p| text(p, "id")).collect()
+        j.get("players")
+            .as_arr()
+            .iter()
+            .map(|p| text(p, "id"))
+            .collect()
     };
     let (oid, nid) = (ids(old), ids(new));
     let kept_old: Vec<&String> = oid.iter().filter(|i| nid.contains(i)).collect();
@@ -464,23 +539,44 @@ pub fn diff(old: &Json, new: &Json, updated: &str) -> Vec<Json> {
         }
         for (j, id) in nid.iter().enumerate() {
             if !oid.contains(id) {
-                out.push(patch("add", &format!("/players/{j}"), Some(newp[j].clone())));
+                out.push(patch(
+                    "add",
+                    &format!("/players/{j}"),
+                    Some(newp[j].clone()),
+                ));
             }
         }
         for (j, id) in nid.iter().enumerate() {
-            let Some(i) = oid.iter().position(|o| o == id) else { continue };
+            let Some(i) = oid.iter().position(|o| o == id) else {
+                continue;
+            };
             let (po, pn) = (&oldp[i], &newp[j]);
-            diff_data(po.get("data"), pn.get("data"), &format!("/players/{j}"), &mut out);
+            diff_data(
+                po.get("data"),
+                pn.get("data"),
+                &format!("/players/{j}"),
+                &mut out,
+            );
             for field in ["connectionInfo", "allocationId"] {
                 if po.get(field) != pn.get(field) {
                     match pn.get(field) {
-                        Json::Null => out.push(patch("remove", &format!("/players/{j}/{field}"), None)),
-                        v => out.push(patch("replace", &format!("/players/{j}/{field}"), Some(v.clone()))),
+                        Json::Null => {
+                            out.push(patch("remove", &format!("/players/{j}/{field}"), None))
+                        }
+                        v => out.push(patch(
+                            "replace",
+                            &format!("/players/{j}/{field}"),
+                            Some(v.clone()),
+                        )),
                     }
                 }
             }
             if po.get("lastUpdated") != pn.get("lastUpdated") {
-                out.push(patch("replace", &format!("/players/{j}/lastUpdated"), Some(pn.get("lastUpdated").clone())));
+                out.push(patch(
+                    "replace",
+                    &format!("/players/{j}/lastUpdated"),
+                    Some(pn.get("lastUpdated").clone()),
+                ));
             }
         }
     }
@@ -491,7 +587,9 @@ pub fn diff(old: &Json, new: &Json, updated: &str) -> Vec<Json> {
 // ---- LAN lookups ----
 
 fn find(q: Query) -> Option<Lobby> {
-    super::search(q, SEARCH_WAIT).into_iter().find(|l| l.namespace == NS)
+    super::search(q, SEARCH_WAIT)
+        .into_iter()
+        .find(|l| l.namespace == NS)
 }
 
 fn find_by_id(id: &str) -> Option<Lobby> {
@@ -505,7 +603,10 @@ fn find_by_id(id: &str) -> Option<Lobby> {
 
 fn find_by_code(code: &str) -> Option<Lobby> {
     let mut q = Query::new(NS);
-    q.filters.push(Filter::Bucket { op: Op::Eq, value: code.to_string() });
+    q.filters.push(Filter::Bucket {
+        op: Op::Eq,
+        value: code.to_string(),
+    });
     find(q)
 }
 
@@ -535,7 +636,9 @@ fn field_value(view: &Json, field: &str) -> Option<Json> {
         "ID" => Some(view.get("id").clone()),
         f => pairs(view.get("data"))
             .iter()
-            .find(|(_, e)| e.get("index").as_str() == Some(f) && e.get("visibility").as_str() == Some("public"))
+            .find(|(_, e)| {
+                e.get("index").as_str() == Some(f) && e.get("visibility").as_str() == Some("public")
+            })
             .map(|(_, e)| e.get("value").clone()),
     }
 }
@@ -547,7 +650,11 @@ fn numeric(field: &str) -> bool {
 /// Lobby's QueryFilter: field, op (CONTAINS, EQ, NE, LT, LE, GT, GE), value.
 pub fn passes(view: &Json, filter: &Json) -> bool {
     let field = filter.get("field").as_str().unwrap_or_default();
-    let op = filter.get("op").as_str().unwrap_or("EQ").to_ascii_uppercase();
+    let op = filter
+        .get("op")
+        .as_str()
+        .unwrap_or("EQ")
+        .to_ascii_uppercase();
     let want = text(filter, "value");
     let Some(have) = field_value(view, field).filter(|h| !h.is_null()) else {
         return op == "NE";
@@ -589,10 +696,17 @@ fn sort(views: &mut [Json], order: &[Json]) {
         for o in order {
             let field = o.get("field").as_str().unwrap_or("Created");
             let asc = !matches!(o.get("asc"), Json::Bool(false));
-            let (x, y) = (field_value(a, field).unwrap_or(Json::Null), field_value(b, field).unwrap_or(Json::Null));
+            let (x, y) = (
+                field_value(a, field).unwrap_or(Json::Null),
+                field_value(b, field).unwrap_or(Json::Null),
+            );
             let c = if numeric(field) {
                 // Indexed numbers are stored as text (`data_entry`), so read them as `passes` does.
-                let num = |j: &Json| j.as_f64().or_else(|| j.as_str().and_then(|s| s.trim().parse().ok())).unwrap_or(0.0);
+                let num = |j: &Json| {
+                    j.as_f64()
+                        .or_else(|| j.as_str().and_then(|s| s.trim().parse().ok()))
+                        .unwrap_or(0.0)
+                };
                 num(&x).total_cmp(&num(&y))
             } else {
                 x.to_string().cmp(&y.to_string())
@@ -623,7 +737,9 @@ fn listed(l: &Lobby) -> bool {
 }
 
 fn query(body: &Json) -> Reply {
-    let Some(lan) = net::lan() else { return not_found() };
+    let Some(lan) = net::lan() else {
+        return not_found();
+    };
     let count = body.get("count").as_f64().unwrap_or(10.0).clamp(1.0, 100.0) as usize;
     let skip = body.get("skip").as_f64().unwrap_or(0.0).max(0.0) as usize;
     let filters = body.get("filter").as_arr();
@@ -639,31 +755,59 @@ fn query(body: &Json) -> Reply {
     sort(&mut views, body.get("order").as_arr());
     let results: Vec<Json> = views.into_iter().skip(skip).take(count).collect();
     log!("ugs lobby query: {} found", results.len());
-    (200, Json::obj(vec![("results", Json::Arr(results)), ("continuationToken", Json::Null)]).to_string())
+    (
+        200,
+        Json::obj(vec![
+            ("results", Json::Arr(results)),
+            ("continuationToken", Json::Null),
+        ])
+        .to_string(),
+    )
 }
 
 // ---- create and join ----
 
 fn create(body: &Json, id: Option<&str>) -> Reply {
-    let Some(lan) = net::lan() else { return not_found() };
-    let name = body.get("name").as_str().unwrap_or_default().trim().to_string();
+    let Some(lan) = net::lan() else {
+        return not_found();
+    };
+    let name = body
+        .get("name")
+        .as_str()
+        .unwrap_or_default()
+        .trim()
+        .to_string();
     if name.is_empty() {
         return err(400, VALIDATION, "Validation Error", "a lobby needs a name");
     }
     let max = body.get("maxPlayers").as_f64().unwrap_or(0.0);
     if !(1.0..=100.0).contains(&max) {
-        return err(400, VALIDATION, "Validation Error", "maxPlayers must be 1 to 100");
+        return err(
+            400,
+            VALIDATION,
+            "Validation Error",
+            "maxPlayers must be 1 to 100",
+        );
     }
     let password = body.get("password").as_str().filter(|p| !p.is_empty());
     if password.is_some_and(|p| p.len() < 8 || p.len() > 64) {
-        return err(400, VALIDATION, "Validation Error", "a password is 8 to 64 characters");
+        return err(
+            400,
+            VALIDATION,
+            "Validation Error",
+            "a password is 8 to 64 characters",
+        );
     }
-    if let Some(why) = bad_data(body.get("data"), true).or_else(|| bad_data(body.get("player").get("data"), false)) {
+    if let Some(why) =
+        bad_data(body.get("data"), true).or_else(|| bad_data(body.get("player").get("data"), false))
+    {
         return bad_request(why);
     }
     let now = now_iso();
     let mut l = Lobby::new(NS);
-    l.id = id.map(str::to_string).unwrap_or_else(|| random_text(22, ID_ALPHABET));
+    l.id = id
+        .map(str::to_string)
+        .unwrap_or_else(|| random_text(22, ID_ALPHABET));
     l.bucket = random_text(6, CODE_ALPHABET);
     l.max_members = max as u32;
     l.join_by_id = true;
@@ -688,22 +832,37 @@ fn create(body: &Json, id: Option<&str>) -> Reply {
             l.attrs.push(attr_json(&format!("d:{k}"), &e, public));
         }
     }
-    l.members = vec![Member { id: lan.me(), attrs: player_attrs(body.get("player"), &now) }];
+    l.members = vec![Member {
+        id: lan.me(),
+        attrs: player_attrs(body.get("player"), &now),
+    }];
     check_joins(lan);
     match lan.create_lobby(l) {
         Ok(l) => {
-            log!("ugs created lobby {} '{name}' code {} for {}", l.id, l.bucket, l.max_members);
+            log!(
+                "ugs created lobby {} '{name}' code {} for {}",
+                l.id,
+                l.bucket,
+                l.max_members
+            );
             match refresh(&l.id) {
                 Some(view) => (201, view.to_string()),
                 None => not_found(),
             }
         }
-        Err(_) => err(409, ALREADY_EXISTS, "Lobby Already Exists", "a lobby with this id exists"),
+        Err(_) => err(
+            409,
+            ALREADY_EXISTS,
+            "Lobby Already Exists",
+            "a lobby with this id exists",
+        ),
     }
 }
 
 fn join_found(target: Lobby, body: &Json) -> Reply {
-    let Some(lan) = net::lan() else { return not_found() };
+    let Some(lan) = net::lan() else {
+        return not_found();
+    };
     let id = target.id.clone();
     if lan.lobby(&id).is_some() {
         return match refresh(&id) {
@@ -721,7 +880,12 @@ fn join_found(target: Lobby, body: &Json) -> Reply {
     }
     let password = body.get("password").as_str().unwrap_or_default();
     if flag(&m, "hasPassword") && password.is_empty() {
-        return err(403, BAD_PASSWORD, "Incorrect Password", "the lobby needs a password");
+        return err(
+            403,
+            BAD_PASSWORD,
+            "Incorrect Password",
+            "the lobby needs a password",
+        );
     }
     if let Some(why) = bad_data(body.get("player").get("data"), false) {
         return bad_request(why);
@@ -742,7 +906,14 @@ fn join_found(target: Lobby, body: &Json) -> Reply {
         JoinResult::Ok => {}
         JoinResult::Full => return err(409, FULL, "Lobby Full", "the lobby is full"),
         JoinResult::NotAllowed => return err(409, LOCKED, "Lobby Locked", "the host refused"),
-        JoinResult::WrongSecret => return err(403, BAD_PASSWORD, "Incorrect Password", "the password is wrong"),
+        JoinResult::WrongSecret => {
+            return err(
+                403,
+                BAD_PASSWORD,
+                "Incorrect Password",
+                "the password is wrong",
+            );
+        }
         JoinResult::NotFound => return not_found(),
         JoinResult::TimedOut => {
             let _ = lan.leave(&id);
@@ -759,11 +930,18 @@ fn join_found(target: Lobby, body: &Json) -> Reply {
 }
 
 fn quick_join(body: &Json) -> Reply {
-    let Some(lan) = net::lan() else { return not_found() };
+    let Some(lan) = net::lan() else {
+        return not_found();
+    };
     let filters = body.get("filter").as_arr();
     let mut candidates: Vec<(Json, Lobby)> = all_lobbies()
         .into_iter()
-        .filter(|l| listed(l) && l.open_slots() > 0 && !flag(&meta(l), "hasPassword") && l.member(lan.me()).is_none())
+        .filter(|l| {
+            listed(l)
+                && l.open_slots() > 0
+                && !flag(&meta(l), "hasPassword")
+                && l.member(lan.me()).is_none()
+        })
         .map(|l| (with_version(render(&l, lan.me()), 1, &now_iso()), l))
         .filter(|(v, _)| filters.iter().all(|f| passes(v, f)))
         .collect();
@@ -774,7 +952,12 @@ fn quick_join(body: &Json) -> Reply {
             return r;
         }
     }
-    err(404, NO_OPEN, "No Open Lobbies", "no lobby on the LAN matches")
+    err(
+        404,
+        NO_OPEN,
+        "No Open Lobbies",
+        "no lobby on the LAN matches",
+    )
 }
 
 fn create_or_join(id: &str, body: &Json) -> Reply {
@@ -787,10 +970,19 @@ fn create_or_join(id: &str, body: &Json) -> Reply {
 // ---- changes ----
 
 fn update(id: &str, body: &Json) -> Reply {
-    let Some(lan) = net::lan() else { return not_found() };
-    let Some(mut l) = lan.lobby(id).filter(|l| l.namespace == NS) else { return not_found() };
+    let Some(lan) = net::lan() else {
+        return not_found();
+    };
+    let Some(mut l) = lan.lobby(id).filter(|l| l.namespace == NS) else {
+        return not_found();
+    };
     if !lan.is_owner(id) {
-        return err(403, FORBIDDEN, "Forbidden", "only the host changes the lobby");
+        return err(
+            403,
+            FORBIDDEN,
+            "Forbidden",
+            "only the host changes the lobby",
+        );
     }
     let mut m = meta(&l);
     if let Some(n) = body.get("name").as_str().filter(|n| !n.trim().is_empty()) {
@@ -804,7 +996,12 @@ fn update(id: &str, body: &Json) -> Reply {
     l.permission = permission(&m);
     if let Some(p) = body.get("password").as_str() {
         if !p.is_empty() && (p.len() < 8 || p.len() > 64) {
-            return err(400, VALIDATION, "Validation Error", "a password is 8 to 64 characters");
+            return err(
+                400,
+                VALIDATION,
+                "Validation Error",
+                "a password is 8 to 64 characters",
+            );
         }
         set(&mut m, "hasPassword", Json::Bool(!p.is_empty()));
         if p.is_empty() {
@@ -815,11 +1012,19 @@ fn update(id: &str, body: &Json) -> Reply {
     }
     if let Some(n) = body.get("maxPlayers").as_f64() {
         if !(1.0..=100.0).contains(&n) {
-            return err(400, VALIDATION, "Validation Error", "maxPlayers must be 1 to 100");
+            return err(
+                400,
+                VALIDATION,
+                "Validation Error",
+                "maxPlayers must be 1 to 100",
+            );
         }
         // UpdateRequest: "Must be greater than or equal to the current number of players".
         if (n as usize) < l.members.len() {
-            return bad_request(format!("maxPlayers can't be below the {} players in the lobby", l.members.len()));
+            return bad_request(format!(
+                "maxPlayers can't be below the {} players in the lobby",
+                l.members.len()
+            ));
         }
         l.max_members = n as u32;
     }
@@ -838,10 +1043,21 @@ fn update(id: &str, body: &Json) -> Reply {
             set_attr(&mut l.attrs, attr_json(&key, &e, public));
         }
     }
-    let new_host = match body.get("hostId").as_str().filter(|h| !h.eq_ignore_ascii_case(&player_id(lan.me()))) {
+    let new_host = match body
+        .get("hostId")
+        .as_str()
+        .filter(|h| !h.eq_ignore_ascii_case(&player_id(lan.me())))
+    {
         Some(host) => match peer_of(host).filter(|p| l.member(*p).is_some()) {
             Some(peer) => Some((host, peer)),
-            None => return err(404, PLAYER_NOT_FOUND, "Player Not Found", "no such player in the lobby"),
+            None => {
+                return err(
+                    404,
+                    PLAYER_NOT_FOUND,
+                    "Player Not Found",
+                    "no such player in the lobby",
+                );
+            }
         },
         None => None,
     };
@@ -850,7 +1066,12 @@ fn update(id: &str, body: &Json) -> Reply {
     }
     if let Some((host, peer)) = new_host {
         if lan.promote(id, peer).is_err() {
-            return err(404, PLAYER_NOT_FOUND, "Player Not Found", "no such player in the lobby");
+            return err(
+                404,
+                PLAYER_NOT_FOUND,
+                "Player Not Found",
+                "no such player in the lobby",
+            );
         }
         log!("ugs lobby {id}: host is now {host}");
     }
@@ -861,12 +1082,23 @@ fn update(id: &str, body: &Json) -> Reply {
 }
 
 fn update_player(id: &str, player: &str, body: &Json) -> Reply {
-    let Some(lan) = net::lan() else { return not_found() };
-    let Some(l) = lan.lobby(id).filter(|l| l.namespace == NS) else { return not_found() };
+    let Some(lan) = net::lan() else {
+        return not_found();
+    };
+    let Some(l) = lan.lobby(id).filter(|l| l.namespace == NS) else {
+        return not_found();
+    };
     if !player.eq_ignore_ascii_case(&player_id(lan.me())) {
-        return err(403, FORBIDDEN, "Forbidden", "players change only their own data");
+        return err(
+            403,
+            FORBIDDEN,
+            "Forbidden",
+            "players change only their own data",
+        );
     }
-    let Some(me) = l.member(lan.me()) else { return not_found() };
+    let Some(me) = l.member(lan.me()) else {
+        return not_found();
+    };
     if let Some(why) = bad_data(body.get("data"), false) {
         return bad_request(why);
     }
@@ -912,7 +1144,9 @@ fn update_player(id: &str, player: &str, body: &Json) -> Reply {
 }
 
 fn remove_player(id: &str, player: &str) -> Reply {
-    let Some(lan) = net::lan() else { return not_found() };
+    let Some(lan) = net::lan() else {
+        return not_found();
+    };
     if lan.lobby(id).filter(|l| l.namespace == NS).is_none() {
         return not_found();
     }
@@ -923,7 +1157,12 @@ fn remove_player(id: &str, player: &str) -> Reply {
         return (204, String::new());
     }
     if !lan.is_owner(id) {
-        return err(403, FORBIDDEN, "Forbidden", "only the host removes other players");
+        return err(
+            403,
+            FORBIDDEN,
+            "Forbidden",
+            "only the host removes other players",
+        );
     }
     match peer_of(player).map(|p| lan.kick(id, p)) {
         Some(Ok(())) => {
@@ -931,17 +1170,29 @@ fn remove_player(id: &str, player: &str) -> Reply {
             refresh(id);
             (204, String::new())
         }
-        _ => err(404, PLAYER_NOT_FOUND, "Player Not Found", "no such player in the lobby"),
+        _ => err(
+            404,
+            PLAYER_NOT_FOUND,
+            "Player Not Found",
+            "no such player in the lobby",
+        ),
     }
 }
 
 fn delete(id: &str) -> Reply {
-    let Some(lan) = net::lan() else { return not_found() };
+    let Some(lan) = net::lan() else {
+        return not_found();
+    };
     if lan.lobby(id).filter(|l| l.namespace == NS).is_none() {
         return not_found();
     }
     if !lan.is_owner(id) {
-        return err(403, FORBIDDEN, "Forbidden", "only the host deletes the lobby");
+        return err(
+            403,
+            FORBIDDEN,
+            "Forbidden",
+            "only the host deletes the lobby",
+        );
     }
     forget(id);
     let _ = lan.destroy(id);
@@ -953,15 +1204,22 @@ fn get(id: &str) -> Reply {
     if let Some(v) = refresh(id) {
         return (200, v.to_string());
     }
-    let Some(lan) = net::lan() else { return not_found() };
+    let Some(lan) = net::lan() else {
+        return not_found();
+    };
     match find_by_id(id) {
-        Some(l) => (200, with_version(render(&l, lan.me()), 1, &now_iso()).to_string()),
+        Some(l) => (
+            200,
+            with_version(render(&l, lan.me()), 1, &now_iso()).to_string(),
+        ),
         None => not_found(),
     }
 }
 
 fn joined(hosted: bool) -> Reply {
-    let Some(lan) = net::lan() else { return not_found() };
+    let Some(lan) = net::lan() else {
+        return not_found();
+    };
     let ids: Vec<Json> = lan
         .my_lobbies(NS)
         .into_iter()
@@ -972,18 +1230,41 @@ fn joined(hosted: bool) -> Reply {
 }
 
 fn tokens(id: &str, body: &Json) -> Reply {
-    let Some(lan) = net::lan() else { return not_found() };
+    let Some(lan) = net::lan() else {
+        return not_found();
+    };
     if lan.lobby(id).filter(|l| l.namespace == NS).is_none() {
         return not_found();
     }
     let wanted: Vec<String> = match body {
-        Json::Arr(a) => a.iter().filter_map(|t| t.get("tokenType").as_str().map(str::to_string)).collect(),
-        other => other.get("tokenType").as_str().map(|s| vec![s.to_string()]).unwrap_or_default(),
+        Json::Arr(a) => a
+            .iter()
+            .filter_map(|t| t.get("tokenType").as_str().map(str::to_string))
+            .collect(),
+        other => other
+            .get("tokenType")
+            .as_str()
+            .map(|s| vec![s.to_string()])
+            .unwrap_or_default(),
     };
     let mut out = Vec::new();
-    for t in if wanted.is_empty() { vec!["wireJoin".to_string()] } else { wanted } {
-        let uri = if t == "vivoxJoin" { format!("sip:confctl-g-peerparty.{id}@peerparty.invalid") } else { channel(id) };
-        out.push((t, Json::obj(vec![("tokenValue", Json::str("peerparty")), ("uri", Json::str(uri))])));
+    for t in if wanted.is_empty() {
+        vec!["wireJoin".to_string()]
+    } else {
+        wanted
+    } {
+        let uri = if t == "vivoxJoin" {
+            format!("sip:confctl-g-peerparty.{id}@peerparty.invalid")
+        } else {
+            channel(id)
+        };
+        out.push((
+            t,
+            Json::obj(vec![
+                ("tokenValue", Json::str("peerparty")),
+                ("uri", Json::str(uri)),
+            ]),
+        ));
     }
     (200, Json::Obj(out).to_string())
 }
@@ -1005,7 +1286,11 @@ fn bulk(id: &str, body: &Json) -> Reply {
         }
     }
     for p in body.get("playersToRemove").as_arr() {
-        if let Some(p) = p.as_str().map(str::to_string).or_else(|| p.get("id").as_str().map(str::to_string)) {
+        if let Some(p) = p
+            .as_str()
+            .map(str::to_string)
+            .or_else(|| p.get("id").as_str().map(str::to_string))
+        {
             last = remove_player(id, &p);
             if last.0 / 100 != 2 {
                 return last;
@@ -1013,7 +1298,9 @@ fn bulk(id: &str, body: &Json) -> Reply {
         }
     }
     if !body.get("playersToAdd").as_arr().is_empty() {
-        log!("ugs lobby {id}: bulk update's playersToAdd isn't supported (players join themselves on the LAN)");
+        log!(
+            "ugs lobby {id}: bulk update's playersToAdd isn't supported (players join themselves on the LAN)"
+        );
     }
     match refresh(id) {
         Some(v) => (200, v.to_string()),
@@ -1022,7 +1309,10 @@ fn bulk(id: &str, body: &Json) -> Reply {
 }
 
 fn heartbeat(id: &str) -> Reply {
-    match net::lan().and_then(|l| l.lobby(id)).filter(|l| l.namespace == NS) {
+    match net::lan()
+        .and_then(|l| l.lobby(id))
+        .filter(|l| l.namespace == NS)
+    {
         Some(_) => (204, String::new()),
         None => not_found(),
     }
@@ -1031,13 +1321,22 @@ fn heartbeat(id: &str) -> Reply {
 /// Lobby's routes (the SDK's base path ends in /v1).
 pub fn handle(method: &str, path: &str, body: &Json) -> Reply {
     let p = path.strip_prefix("/v1").unwrap_or(path);
-    let segs: Vec<&str> = p.trim_matches('/').split('/').filter(|s| !s.is_empty()).collect();
+    let segs: Vec<&str> = p
+        .trim_matches('/')
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .collect();
     match (method, segs.as_slice()) {
         ("POST", ["create"]) => create(body, None),
         ("POST", ["query"]) => query(body),
         ("POST", ["quickjoin"]) => quick_join(body),
         ("POST", ["joinbycode"]) => {
-            let code = body.get("lobbyCode").as_str().unwrap_or_default().trim().to_ascii_uppercase();
+            let code = body
+                .get("lobbyCode")
+                .as_str()
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_uppercase();
             if code.is_empty() {
                 return err(400, VALIDATION, "Validation Error", "a join code is needed");
             }
@@ -1062,7 +1361,12 @@ pub fn handle(method: &str, path: &str, body: &Json) -> Reply {
         ("GET", [id]) => get(id),
         ("POST", [id]) => update(id, body),
         ("DELETE", [id]) => delete(id),
-        _ => err(404, 16404, "Not Found", "PeerParty doesn't answer this Lobby call"),
+        _ => err(
+            404,
+            16404,
+            "Not Found",
+            "PeerParty doesn't answer this Lobby call",
+        ),
     }
 }
 
@@ -1073,8 +1377,22 @@ mod tests {
     #[test]
     fn data_the_service_would_refuse_is_refused() {
         let d = |s: &str| Json::parse(s).unwrap();
-        assert_eq!(bad_data(&d(r#"{"map":{"value":"forest","visibility":"public","index":"S1"},"gone":null,"blank":{"visibility":"member"}}"#), true), None);
-        assert_eq!(bad_data(&d(r#"{"level":{"value":"12.5","visibility":"public","index":"n2"}}"#), true), None);
+        assert_eq!(
+            bad_data(
+                &d(
+                    r#"{"map":{"value":"forest","visibility":"public","index":"S1"},"gone":null,"blank":{"visibility":"member"}}"#
+                ),
+                true
+            ),
+            None
+        );
+        assert_eq!(
+            bad_data(
+                &d(r#"{"level":{"value":"12.5","visibility":"public","index":"n2"}}"#),
+                true
+            ),
+            None
+        );
         for bad in [
             r#"{"x":{"value":"a","visibility":"everyone"}}"#,
             r#"{"x":{"value":"a","visibility":"public","index":"S6"}}"#,
@@ -1085,12 +1403,27 @@ mod tests {
         ] {
             assert!(bad_data(&d(bad), true).is_some(), "{bad}");
         }
-        let long = format!(r#"{{"x":{{"value":"{}","visibility":"public","index":"S1"}}}}"#, "a".repeat(128));
-        assert!(bad_data(&d(&long), true).is_some(), "an indexed value of 128 bytes");
-        let long = format!(r#"{{"x":{{"value":"{}","visibility":"public"}}}}"#, "a".repeat(128));
+        let long = format!(
+            r#"{{"x":{{"value":"{}","visibility":"public","index":"S1"}}}}"#,
+            "a".repeat(128)
+        );
+        assert!(
+            bad_data(&d(&long), true).is_some(),
+            "an indexed value of 128 bytes"
+        );
+        let long = format!(
+            r#"{{"x":{{"value":"{}","visibility":"public"}}}}"#,
+            "a".repeat(128)
+        );
         assert_eq!(bad_data(&d(&long), true), None, "not indexed: any length");
         // Player data has no index: one sent is ignored.
-        assert_eq!(bad_data(&d(r#"{"x":{"value":"a","visibility":"private","index":"Q9"}}"#), false), None);
+        assert_eq!(
+            bad_data(
+                &d(r#"{"x":{"value":"a","visibility":"private","index":"Q9"}}"#),
+                false
+            ),
+            None
+        );
     }
 
     fn peer(b: u8) -> PeerId {
@@ -1101,12 +1434,21 @@ mod tests {
         let mut p = Json::obj(vec![]);
         let mut d = Vec::new();
         for (k, v, vis) in data {
-            d.push((k.to_string(), Json::obj(vec![("value", Json::str(*v)), ("visibility", Json::str(*vis))])));
+            d.push((
+                k.to_string(),
+                Json::obj(vec![
+                    ("value", Json::str(*v)),
+                    ("visibility", Json::str(*vis)),
+                ]),
+            ));
         }
         if let Json::Obj(o) = &mut p {
             o.push(("data".into(), Json::Obj(d)));
         }
-        Member { id: peer(b), attrs: player_attrs(&p, "2026-10-31T00:00:00.000Z") }
+        Member {
+            id: peer(b),
+            attrs: player_attrs(&p, "2026-10-31T00:00:00.000Z"),
+        }
     }
 
     fn lobby() -> Lobby {
@@ -1115,16 +1457,34 @@ mod tests {
         l.bucket = "ABC123".into();
         l.owner = peer(1);
         l.max_members = 4;
-        let meta = Json::obj(vec![("name", Json::str("Room")), ("isPrivate", Json::Bool(false)), ("isLocked", Json::Bool(false)), ("created", Json::str("2026-10-31T00:00:00.000Z")), ("hasPassword", Json::Bool(false))]);
+        let meta = Json::obj(vec![
+            ("name", Json::str("Room")),
+            ("isPrivate", Json::Bool(false)),
+            ("isLocked", Json::Bool(false)),
+            ("created", Json::str("2026-10-31T00:00:00.000Z")),
+            ("hasPassword", Json::Bool(false)),
+        ]);
         l.attrs.push(attr_json("ugs", &meta, true));
-        for (k, v, vis, idx) in [("map", "forest", "public", Some("S1")), ("secret", "x", "private", None), ("team", "red", "member", None), ("level", "7", "public", Some("N1"))] {
+        for (k, v, vis, idx) in [
+            ("map", "forest", "public", Some("S1")),
+            ("secret", "x", "private", None),
+            ("team", "red", "member", None),
+            ("level", "7", "public", Some("N1")),
+        ] {
             let mut e = vec![("value", Json::str(v)), ("visibility", Json::str(vis))];
             if let Some(i) = idx {
                 e.push(("index", Json::str(i)));
             }
-            l.attrs.push(attr_json(&format!("d:{k}"), &data_entry(&Json::obj(e), true), vis == "public"));
+            l.attrs.push(attr_json(
+                &format!("d:{k}"),
+                &data_entry(&Json::obj(e), true),
+                vis == "public",
+            ));
         }
-        l.members = vec![member(1, &[("ready", "1", "public")]), member(2, &[("ready", "0", "public"), ("hidden", "h", "private")])];
+        l.members = vec![
+            member(1, &[("ready", "1", "public")]),
+            member(2, &[("ready", "0", "public"), ("hidden", "h", "private")]),
+        ];
         l
     }
 
@@ -1132,28 +1492,49 @@ mod tests {
     fn rendering_applies_visibility_per_viewer() {
         let l = lobby();
         let host = render(&l, peer(1));
-        assert_eq!(pairs(host.get("data")).len(), 4, "the host sees private lobby data");
+        assert_eq!(
+            pairs(host.get("data")).len(),
+            4,
+            "the host sees private lobby data"
+        );
         assert_eq!(host.get("lobbyCode").as_str(), Some("ABC123"));
         let guest = render(&l, peer(2));
         assert!(pairs(guest.get("data")).iter().all(|(k, _)| k != "secret"));
         assert!(pairs(guest.get("data")).iter().any(|(k, _)| k == "team"));
         // Private player data: only its owner sees it.
         let p2_for_2 = &guest.get("players").as_arr()[1];
-        assert!(pairs(p2_for_2.get("data")).iter().any(|(k, _)| k == "hidden"));
+        assert!(
+            pairs(p2_for_2.get("data"))
+                .iter()
+                .any(|(k, _)| k == "hidden")
+        );
         let p2_for_1 = &host.get("players").as_arr()[1];
-        assert!(pairs(p2_for_1.get("data")).iter().all(|(k, _)| k != "hidden"));
+        assert!(
+            pairs(p2_for_1.get("data"))
+                .iter()
+                .all(|(k, _)| k != "hidden")
+        );
         // Outsiders: public data only, no code.
         let out = render(&l.public_view(), peer(9));
         assert_eq!(pairs(out.get("data")).len(), 2);
         assert!(out.get("lobbyCode").is_null());
-        assert_eq!(out.get("hostId").as_str(), Some(player_id(peer(1)).as_str()));
+        assert_eq!(
+            out.get("hostId").as_str(),
+            Some(player_id(peer(1)).as_str())
+        );
         assert_eq!(out.get("availableSlots").as_f64(), Some(2.0));
     }
 
     #[test]
     fn query_filters_follow_lobbys_fields_and_ops() {
         let v = with_version(render(&lobby(), peer(9)), 1, "2026-10-31T00:00:00.000Z");
-        let f = |field: &str, op: &str, value: &str| Json::obj(vec![("field", Json::str(field)), ("op", Json::str(op)), ("value", Json::str(value))]);
+        let f = |field: &str, op: &str, value: &str| {
+            Json::obj(vec![
+                ("field", Json::str(field)),
+                ("op", Json::str(op)),
+                ("value", Json::str(value)),
+            ])
+        };
         assert!(passes(&v, &f("AvailableSlots", "GT", "0")));
         assert!(!passes(&v, &f("AvailableSlots", "GT", "2")));
         assert!(passes(&v, &f("MaxPlayers", "EQ", "4")));
@@ -1235,7 +1616,8 @@ mod tests {
         fn norm(j: &Json) -> Json {
             match j {
                 Json::Obj(p) => {
-                    let mut p: Vec<(String, Json)> = p.iter().map(|(k, v)| (k.clone(), norm(v))).collect();
+                    let mut p: Vec<(String, Json)> =
+                        p.iter().map(|(k, v)| (k.clone(), norm(v))).collect();
                     p.sort_by(|x, y| x.0.cmp(&y.0));
                     Json::Obj(p)
                 }
@@ -1256,22 +1638,90 @@ mod tests {
         let mut m = meta(&after);
         set(&mut m, "name", Json::str("Renamed"));
         set_attr(&mut after.attrs, attr_json("ugs", &m, true));
-        set_attr(&mut after.attrs, attr_json("d:map", &data_entry(&Json::obj(vec![("value", Json::str("cave")), ("visibility", Json::str("public")), ("index", Json::str("S1"))]), true), true));
+        set_attr(
+            &mut after.attrs,
+            attr_json(
+                "d:map",
+                &data_entry(
+                    &Json::obj(vec![
+                        ("value", Json::str("cave")),
+                        ("visibility", Json::str("public")),
+                        ("index", Json::str("S1")),
+                    ]),
+                    true,
+                ),
+                true,
+            ),
+        );
         remove_attr(&mut after.attrs, "d:team");
-        after.attrs.push(attr_json("d:mode", &data_entry(&Json::obj(vec![("value", Json::str("ctf")), ("visibility", Json::str("public"))]), true), true));
+        after.attrs.push(attr_json(
+            "d:mode",
+            &data_entry(
+                &Json::obj(vec![
+                    ("value", Json::str("ctf")),
+                    ("visibility", Json::str("public")),
+                ]),
+                true,
+            ),
+            true,
+        ));
         after.members.remove(1);
         after.members.push(member(3, &[("ready", "1", "public")]));
         after.members.push(member(4, &[]));
         let me = after.member_mut(viewer).unwrap();
-        set_attr(&mut me.attrs, attr_json("pd:ready", &data_entry(&Json::obj(vec![("value", Json::str("0")), ("visibility", Json::str("public"))]), false), true));
-        set_attr(&mut me.attrs, attr_json("c", &Json::obj(vec![("connectionInfo", Json::str("udp://x")), ("allocationId", Json::str("alloc-1"))]), false));
-        set_attr(&mut me.attrs, attr_json("pd:new", &data_entry(&Json::obj(vec![("value", Json::str("n")), ("visibility", Json::str("member"))]), false), false));
+        set_attr(
+            &mut me.attrs,
+            attr_json(
+                "pd:ready",
+                &data_entry(
+                    &Json::obj(vec![
+                        ("value", Json::str("0")),
+                        ("visibility", Json::str("public")),
+                    ]),
+                    false,
+                ),
+                true,
+            ),
+        );
+        set_attr(
+            &mut me.attrs,
+            attr_json(
+                "c",
+                &Json::obj(vec![
+                    ("connectionInfo", Json::str("udp://x")),
+                    ("allocationId", Json::str("alloc-1")),
+                ]),
+                false,
+            ),
+        );
+        set_attr(
+            &mut me.attrs,
+            attr_json(
+                "pd:new",
+                &data_entry(
+                    &Json::obj(vec![
+                        ("value", Json::str("n")),
+                        ("visibility", Json::str("member")),
+                    ]),
+                    false,
+                ),
+                false,
+            ),
+        );
         let (old, new) = (render(&before, viewer), render(&after, viewer));
         let patches = diff(&old, &new, "2026-10-31T01:00:00.000Z");
         let replayed = apply(&old, &patches);
         let mut want = new.clone();
-        set(&mut want, "lastUpdated", Json::str("2026-10-31T01:00:00.000Z"));
-        assert!(same(&replayed, &want), "replayed {replayed}\nwant {want}\npatches {}", Json::Arr(patches.clone()));
+        set(
+            &mut want,
+            "lastUpdated",
+            Json::str("2026-10-31T01:00:00.000Z"),
+        );
+        assert!(
+            same(&replayed, &want),
+            "replayed {replayed}\nwant {want}\npatches {}",
+            Json::Arr(patches.clone())
+        );
         // Every path is one the SDK's LobbyPatcher parses.
         for p in &patches {
             let path = p.get("path").as_str().unwrap();
@@ -1279,7 +1729,11 @@ mod tests {
                 || path.starts_with("/data/")
                 || (path.starts_with("/players/") && {
                     let rest: Vec<&str> = path.split('/').collect();
-                    rest.len() == 3 || rest[3] == "data" || rest[3] == "connectionInfo" || rest[3] == "allocationId" || rest[3] == "lastUpdated"
+                    rest.len() == 3
+                        || rest[3] == "data"
+                        || rest[3] == "connectionInfo"
+                        || rest[3] == "allocationId"
+                        || rest[3] == "lastUpdated"
                 });
             assert!(ok, "LobbyPatcher doesn't know {path}");
         }
@@ -1303,13 +1757,22 @@ mod tests {
         // Tests run outside a game started through PeerParty: every route answers in Lobby's error shape.
         let (status, body) = handle("GET", "/v1/abc", &Json::Null);
         assert_eq!(status, 404);
-        assert_eq!(Json::parse(&body).unwrap().get("code").as_f64(), Some(NOT_FOUND as f64));
-        assert_eq!(handle("POST", "/v1/nope/nope/nope/nope", &Json::Null).0, 404);
+        assert_eq!(
+            Json::parse(&body).unwrap().get("code").as_f64(),
+            Some(NOT_FOUND as f64)
+        );
+        assert_eq!(
+            handle("POST", "/v1/nope/nope/nope/nope", &Json::Null).0,
+            404
+        );
     }
 
     #[test]
     fn password_hashes_depend_on_the_lobby() {
-        assert_ne!(password_hash("a", "password1"), password_hash("b", "password1"));
+        assert_ne!(
+            password_hash("a", "password1"),
+            password_hash("b", "password1")
+        );
         assert_eq!(password_hash("a", "password1").len(), 64);
     }
 
@@ -1319,13 +1782,19 @@ mod tests {
         assert_eq!(join_check(&l, peer(9), ""), None);
         l.attrs.push(password_attr(&l.id, "password1"));
         assert_eq!(join_check(&l, peer(9), "password1"), None);
-        assert_eq!(join_check(&l, peer(9), "password2"), Some(JoinResult::WrongSecret));
+        assert_eq!(
+            join_check(&l, peer(9), "password2"),
+            Some(JoinResult::WrongSecret)
+        );
         assert_eq!(join_check(&l, peer(9), ""), Some(JoinResult::WrongSecret));
         // The hash is for members only: a search result doesn't carry it.
         assert!(find_attr(&l.public_view().attrs, PASSWORD_KEY).is_none());
         let mut m = meta(&l);
         set(&mut m, "isLocked", Json::Bool(true));
         set_attr(&mut l.attrs, attr_json("ugs", &m, true));
-        assert_eq!(join_check(&l, peer(9), "password1"), Some(JoinResult::NotAllowed));
+        assert_eq!(
+            join_check(&l, peer(9), "password1"),
+            Some(JoinResult::NotAllowed)
+        );
     }
 }

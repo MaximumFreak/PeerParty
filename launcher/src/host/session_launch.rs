@@ -42,19 +42,31 @@ impl PrewarmedInput {
                         seat_map.push(vec![idx]);
                         pins.push(None);
                         explicit.push(false);
-                        open.push(if is_watch { pad::Open::No } else { pad::Open::Yes });
+                        open.push(if is_watch {
+                            pad::Open::No
+                        } else {
+                            pad::Open::Yes
+                        });
                     }
                     Some(PadPortBinding::AnyPad) => {
                         seat_map.push(vec![idx]);
                         pins.push(None);
                         explicit.push(true);
-                        open.push(if is_watch { pad::Open::No } else { pad::Open::Yes });
+                        open.push(if is_watch {
+                            pad::Open::No
+                        } else {
+                            pad::Open::Yes
+                        });
                     }
                     Some(PadPortBinding::Pinned(pin)) => {
                         seat_map.push(vec![idx]);
                         pins.push(Some(pin));
                         explicit.push(true);
-                        open.push(if is_watch { pad::Open::No } else { pad::Open::Yes });
+                        open.push(if is_watch {
+                            pad::Open::No
+                        } else {
+                            pad::Open::Yes
+                        });
                     }
                     None => {
                         seat_map.push(Vec::new());
@@ -68,24 +80,40 @@ impl PrewarmedInput {
             for prof in &profiles {
                 let is_watch = prof.mode == InstanceInputMode::WatchOnly;
                 let mut ports = Vec::with_capacity(prof.pads.len());
-                for binding in prof.pads.iter().take(peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE) {
+                for binding in prof
+                    .pads
+                    .iter()
+                    .take(peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE)
+                {
                     let flat = pins.len();
                     ports.push(flat);
                     match *binding {
                         PadPortBinding::Auto => {
                             pins.push(None);
                             explicit.push(false);
-                            open.push(if is_watch { pad::Open::No } else { pad::Open::Yes });
+                            open.push(if is_watch {
+                                pad::Open::No
+                            } else {
+                                pad::Open::Yes
+                            });
                         }
                         PadPortBinding::AnyPad => {
                             pins.push(None);
                             explicit.push(true);
-                            open.push(if is_watch { pad::Open::No } else { pad::Open::Yes });
+                            open.push(if is_watch {
+                                pad::Open::No
+                            } else {
+                                pad::Open::Yes
+                            });
                         }
                         PadPortBinding::Pinned(pin) => {
                             pins.push(Some(pin));
                             explicit.push(true);
-                            open.push(if is_watch { pad::Open::No } else { pad::Open::Yes });
+                            open.push(if is_watch {
+                                pad::Open::No
+                            } else {
+                                pad::Open::Yes
+                            });
                         }
                     }
                 }
@@ -102,11 +130,19 @@ impl PrewarmedInput {
             }
             pads.scan_initial(Duration::from_millis(300));
         }
-        PrewarmedInput { input, profiles, seat_map }
+        PrewarmedInput {
+            input,
+            profiles,
+            seat_map,
+        }
     }
 
-    pub fn initial_snapshot(&mut self, slot: usize) -> peerparty_protocol::input_shm::InputSnapshot {
-        self.input.initial_snapshot_for_slot(slot, &self.profiles, &self.seat_map)
+    pub fn initial_snapshot(
+        &mut self,
+        slot: usize,
+    ) -> peerparty_protocol::input_shm::InputSnapshot {
+        self.input
+            .initial_snapshot_for_slot(slot, &self.profiles, &self.seat_map)
     }
 }
 
@@ -116,8 +152,13 @@ impl PrewarmedInput {
 /// one press opened both), unless nothing else would open PeerParty's: no other key,
 /// and no controller button or chord (`other`).
 pub(super) fn usable_hotkeys(on: [bool; 4], foreign: &[String], other: bool) -> [bool; 4] {
-    let free: [bool; 4] = std::array::from_fn(|i| on[i] && !foreign.iter().any(|f| f == HOTKEY_OWNERS[i].0));
-    if free.contains(&true) || other { free } else { on }
+    let free: [bool; 4] =
+        std::array::from_fn(|i| on[i] && !foreign.iter().any(|f| f == HOTKEY_OWNERS[i].0));
+    if free.contains(&true) || other {
+        free
+    } else {
+        on
+    }
 }
 /// Recording a chord gives up after this long with no chord held.
 pub(crate) const RECORD_FOR: Duration = Duration::from_secs(10);
@@ -127,9 +168,13 @@ pub(crate) const RECORD_FOR: Duration = Duration::from_secs(10);
 /// child environment before `main()` runs.
 pub fn create_input_block_for_slot(slot: u32, pipe: &pipe::Pipe) -> Option<InputBlock> {
     match pipe.endpoint {
-        peerparty_protocol::transport::IpcEndpoint::TcpToken { .. } => InputBlock::create_file_for_slot(&desktop::frame_dir(), slot),
+        peerparty_protocol::transport::IpcEndpoint::TcpToken { .. } => {
+            InputBlock::create_file_for_slot(&desktop::frame_dir(), slot)
+        }
         #[cfg(windows)]
-        peerparty_protocol::transport::IpcEndpoint::WinPipe { .. } => InputBlock::create_for_slot(slot),
+        peerparty_protocol::transport::IpcEndpoint::WinPipe { .. } => {
+            InputBlock::create_for_slot(slot)
+        }
         #[cfg(not(windows))]
         peerparty_protocol::transport::IpcEndpoint::WinPipe { .. } => None,
     }
@@ -155,9 +200,11 @@ pub struct SessionLaunch {
     pub stop: Option<Box<dyn StopCopy>>,
 }
 
-
-pub(super) static STASHED_APP: peerparty_core::sync::Mutex<Option<Box<crate::ui::App>>> = peerparty_core::sync::Mutex::new(None);
-pub(super) static PENDING_SWITCH_GAME: peerparty_core::sync::Mutex<Option<crate::ui::SwitchGameRequest>> = peerparty_core::sync::Mutex::new(None);
+pub(super) static STASHED_APP: peerparty_core::sync::Mutex<Option<Box<crate::ui::App>>> =
+    peerparty_core::sync::Mutex::new(None);
+pub(super) static PENDING_SWITCH_GAME: peerparty_core::sync::Mutex<
+    Option<crate::ui::SwitchGameRequest>,
+> = peerparty_core::sync::Mutex::new(None);
 
 /// Marks whether `SessionHost` is running inside the unified GPU shell process.
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -245,7 +292,11 @@ pub fn initial_session_monitors(monitor: Option<u32>) -> Vec<MonitorBounds> {
     desktop::dpi_aware();
     let all = MonitorBounds::all();
     let (chosen, why) = MonitorBounds::numbered(monitor);
-    let n = if why.is_some() { 1 } else { monitor.unwrap_or(1) };
+    let n = if why.is_some() {
+        1
+    } else {
+        monitor.unwrap_or(1)
+    };
     if let Some(why) = why {
         eprintln!("peerparty: {why}");
     }
@@ -272,13 +323,25 @@ pub fn initial_session_monitors(monitor: Option<u32>) -> Vec<MonitorBounds> {
 /// (`--monitor`'s number, else the main one) before the copies start.
 #[allow(dead_code)]
 pub fn initial_session_bounds(monitor: Option<u32>) -> MonitorBounds {
-    initial_session_monitors(monitor).into_iter().next().unwrap_or(MonitorBounds { x: 0, y: 0, width: 1920, height: 1080, dpi: 96 })
+    initial_session_monitors(monitor)
+        .into_iter()
+        .next()
+        .unwrap_or(MonitorBounds {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+            dpi: 96,
+        })
 }
 
 /// How a split-screen session's window looks: its layout, where it opens (the bounds
 /// `initial_session_monitors` gave the copies' panes), whether the copies' frames come
 /// as pixels (`ring::pixel_frames`), KBM lockout, launch staggering, and total copy count.
-#[expect(clippy::struct_excessive_bools, reason = "orthogonal split-screen launch configuration flags")]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "orthogonal split-screen launch configuration flags"
+)]
 pub struct SessionLook {
     pub layout: LayoutPreset,
     pub bounds: MonitorBounds,
@@ -312,7 +375,14 @@ pub struct SessionLook {
 /// in panes cut by `layout` (each copy told its pane and given a virtual input block),
 /// and each copy has an overlay of its own, as `run` gives one. Copies beyond the initial
 /// batch are started lazily via `spawner` according to `look.stagger`.
-pub fn run_session(instances: Vec<SessionLaunch>, look: SessionLook, spawner: Option<PendingSpawner>, exe: &Path, prefs: Prefs, packaged: bool) {
+pub fn run_session(
+    instances: Vec<SessionLaunch>,
+    look: SessionLook,
+    spawner: Option<PendingSpawner>,
+    exe: &Path,
+    prefs: Prefs,
+    packaged: bool,
+) {
     if instances.is_empty() {
         return;
     }
@@ -344,14 +414,25 @@ pub fn run_session(instances: Vec<SessionLaunch>, look: SessionLook, spawner: Op
         }
         return;
     }
-    let name = exe.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = exe
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let title = game_title(exe, &name);
     // The window(s) are made on this thread, which hands them their messages (desktop::wait).
-    let monitors = if look.monitors.is_empty() { vec![look.bounds] } else { look.monitors };
+    let monitors = if look.monitors.is_empty() {
+        vec![look.bounds]
+    } else {
+        look.monitors
+    };
     let mut compositor = CompositorWindow::open_multi(look.layout, monitors, total, &title, exe);
     compositor.set_dwm_mode(look.dwm);
     compositor.set_quality(look.render_scale, look.upscale);
-    compositor.set_sync_interval(if look.sync { look.fps.sync_divisor() } else { 0 });
+    compositor.set_sync_interval(if look.sync {
+        look.fps.sync_divisor()
+    } else {
+        0
+    });
     let mut host = SessionHost::new(copies, Some(compositor), exe, prefs, packaged);
     if let Some(pre) = look.prewarmed_input {
         host.input = pre.input;
@@ -374,20 +455,33 @@ pub fn run_session(instances: Vec<SessionLaunch>, look: SessionLook, spawner: Op
         host.stagger.spawner = Some(sp);
         host.stagger.last_spawned_at = Instant::now();
     }
-    let all_inputs = if look.all_inputs.is_empty() { inputs } else { look.all_inputs };
+    let all_inputs = if look.all_inputs.is_empty() {
+        inputs
+    } else {
+        look.all_inputs
+    };
     host.set_inputs(all_inputs);
     host.set_kbm_off(look.no_kbm);
     #[cfg(unix)]
     {
         let targets: Vec<audio::SlotAudioTarget> = (0..total)
             .map(|slot| {
-                let raw = look.audio_outputs.get(slot).map(String::as_str).unwrap_or("");
+                let raw = look
+                    .audio_outputs
+                    .get(slot)
+                    .map(String::as_str)
+                    .unwrap_or("");
                 audio::SlotAudioTarget::from_token(raw, look.audio_per_display)
             })
             .collect();
-        host.audio.configure_routing(look.audio_per_display, targets);
+        host.audio
+            .configure_routing(look.audio_per_display, targets);
         for i in 0..host.instances.len() {
-            let mon_name = host.compositor.as_ref().and_then(|c| c.pane_monitor_name(i)).map(str::to_string);
+            let mon_name = host
+                .compositor
+                .as_ref()
+                .and_then(|c| c.pane_monitor_name(i))
+                .map(str::to_string);
             let lpid = host.instances[i].launch_pid;
             host.audio.register_slot(i, lpid, mon_name);
         }
@@ -408,9 +502,7 @@ pub fn run_session(instances: Vec<SessionLaunch>, look: SessionLook, spawner: Op
             inst.send_capture(event.as_deref());
         }
         #[cfg(unix)]
-        if draws
-            && let Some(dmabuf) = inst.dmabuf.clone()
-        {
+        if draws && let Some(dmabuf) = inst.dmabuf.clone() {
             let ring = inst.ring.clone();
             if let Some(comp) = host.compositor.as_mut() {
                 comp.set_dmabuf(i, Some(dmabuf), ring);
@@ -450,4 +542,3 @@ pub fn run_session(instances: Vec<SessionLaunch>, look: SessionLook, spawner: Op
     }
     host.run();
 }
-

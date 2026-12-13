@@ -5,11 +5,14 @@
 
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData};
+use windows_sys::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
+};
 use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC,
-    MapVirtualKeyW, SendInput, VK_CAPITAL, VK_SHIFT, VkKeyScanW,
+    GetKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE,
+    KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput, VK_CAPITAL, VK_SHIFT,
+    VkKeyScanW,
 };
 
 use crate::log;
@@ -22,7 +25,11 @@ const MAX_CODE: usize = 64;
 /// letters, digits, `-` and `_`; anything else, or too long, is no code.
 pub fn clean_code(s: &str) -> Option<String> {
     let t = s.trim();
-    (!t.is_empty() && t.chars().count() <= MAX_CODE && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')).then(|| t.to_string())
+    (!t.is_empty()
+        && t.chars().count() <= MAX_CODE
+        && t.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+    .then(|| t.to_string())
 }
 
 /// The clipboard's text, if it has any.
@@ -74,11 +81,28 @@ pub fn set_clipboard(text: &str) -> bool {
 }
 
 fn key(vk: u16, scan: u16, flags: u32) -> INPUT {
-    INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, wScan: scan, dwFlags: flags, time: 0, dwExtraInfo: 0 } } }
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                wScan: scan,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    }
 }
 
 fn send(inputs: &[INPUT]) {
-    unsafe { SendInput(inputs.len() as u32, inputs.as_ptr(), std::mem::size_of::<INPUT>() as i32) };
+    unsafe {
+        SendInput(
+            inputs.len() as u32,
+            inputs.as_ptr(),
+            std::mem::size_of::<INPUT>() as i32,
+        )
+    };
 }
 
 fn scan(vk: u32) -> u16 {
@@ -91,13 +115,20 @@ fn scan(vk: u32) -> u16 {
 fn type_char(c: char) {
     let mut utf16 = [0u16; 2];
     let units = c.encode_utf16(&mut utf16);
-    let found = if units.len() == 1 { unsafe { VkKeyScanW(units[0]) } } else { -1 };
+    let found = if units.len() == 1 {
+        unsafe { VkKeyScanW(units[0]) }
+    } else {
+        -1
+    };
     let (vk, mods) = ((found & 0xff) as u32, (found >> 8) & 0xff);
     let sc = if found == -1 { 0 } else { scan(vk) };
     // Only Shift is handled; Ctrl / Alt combinations are sent as Unicode.
     if found == -1 || mods & !1 != 0 || sc == 0 {
         for u in units.iter() {
-            send(&[key(0, *u, KEYEVENTF_UNICODE), key(0, *u, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)]);
+            send(&[
+                key(0, *u, KEYEVENTF_UNICODE),
+                key(0, *u, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP),
+            ]);
         }
         return;
     }
@@ -108,14 +139,19 @@ fn type_char(c: char) {
     if shift {
         send(&[key(0, shift_scan, KEYEVENTF_SCANCODE)]);
     }
-    send(&[key(0, sc, KEYEVENTF_SCANCODE), key(0, sc, KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP)]);
+    send(&[
+        key(0, sc, KEYEVENTF_SCANCODE),
+        key(0, sc, KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP),
+    ]);
     if shift {
         send(&[key(0, shift_scan, KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP)]);
     }
 }
 
 fn game_in_front() -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetWindowThreadProcessId,
+    };
     let mut pid = 0u32;
     unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut pid) };
     pid == std::process::id()
@@ -132,11 +168,21 @@ fn key_lparam(sc: u16, up: bool) -> isize {
 /// key down (marked as already translated, window.rs `forwarded_key`), its character,
 /// the key up.
 fn post_char(hwnd: usize, c: char) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CHAR, WM_KEYDOWN, WM_KEYUP};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        PostMessageW, WM_CHAR, WM_KEYDOWN, WM_KEYUP,
+    };
     let mut utf16 = [0u16; 2];
     let units = c.encode_utf16(&mut utf16);
-    let found = if units.len() == 1 { unsafe { VkKeyScanW(units[0]) } } else { -1 };
-    let vk = if found == -1 { 0 } else { (found & 0xff) as usize };
+    let found = if units.len() == 1 {
+        unsafe { VkKeyScanW(units[0]) }
+    } else {
+        -1
+    };
+    let vk = if found == -1 {
+        0
+    } else {
+        (found & 0xff) as usize
+    };
     let sc = if vk == 0 { 0 } else { scan(vk as u32) };
     // An uppercase letter or `_` is its key with Shift: a game reading the keys (not the
     // characters) sees Shift go down around it.
@@ -146,7 +192,12 @@ fn post_char(hwnd: usize, c: char) {
     let h = hwnd as windows_sys::Win32::Foundation::HWND;
     unsafe {
         if shift {
-            PostMessageW(h, WM_KEYDOWN, usize::from(VK_SHIFT), key_lparam(shift_sc, false) | mark);
+            PostMessageW(
+                h,
+                WM_KEYDOWN,
+                usize::from(VK_SHIFT),
+                key_lparam(shift_sc, false) | mark,
+            );
         }
         if vk != 0 {
             PostMessageW(h, WM_KEYDOWN, vk, key_lparam(sc, false) | mark);
@@ -158,7 +209,12 @@ fn post_char(hwnd: usize, c: char) {
             PostMessageW(h, WM_KEYUP, vk, key_lparam(sc, true) | mark);
         }
         if shift {
-            PostMessageW(h, WM_KEYUP, usize::from(VK_SHIFT), key_lparam(shift_sc, true) | mark);
+            PostMessageW(
+                h,
+                WM_KEYUP,
+                usize::from(VK_SHIFT),
+                key_lparam(shift_sc, true) | mark,
+            );
         }
     }
 }
@@ -245,8 +301,17 @@ mod tests {
     fn key_messages_carry_their_scan_code() {
         assert_eq!(key_lparam(0x1e, false), 0x001e_0001);
         assert_eq!(key_lparam(0x1e, true) as u32, 0xc01e_0001);
-        assert!(crate::window::forwarded_key(0x0100, key_lparam(0x1e, false) | peerparty_protocol::session::FORWARDED_KEY));
-        assert!(!crate::window::forwarded_key(0x0100, key_lparam(0x1e, false)), "a real key press is translated");
-        assert!(!crate::window::forwarded_key(0x0102, peerparty_protocol::session::FORWARDED_KEY), "WM_CHAR isn't a key");
+        assert!(crate::window::forwarded_key(
+            0x0100,
+            key_lparam(0x1e, false) | peerparty_protocol::session::FORWARDED_KEY
+        ));
+        assert!(
+            !crate::window::forwarded_key(0x0100, key_lparam(0x1e, false)),
+            "a real key press is translated"
+        );
+        assert!(
+            !crate::window::forwarded_key(0x0102, peerparty_protocol::session::FORWARDED_KEY),
+            "WM_CHAR isn't a key"
+        );
     }
 }

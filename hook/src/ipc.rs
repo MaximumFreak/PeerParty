@@ -22,20 +22,22 @@
 //! Without either variable (a game started some other way) none of this runs, and the
 //! game calls that would open the overlay do what they did before it existed.
 
+use peerparty_core::sync::traced::Mutex;
 use std::io::{BufReader, Read, Write};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Once};
-use peerparty_core::sync::traced::Mutex;
 use std::time::{Duration, Instant};
 
 use peerparty_core::PeerId;
 use peerparty_protocol::env;
-use peerparty_protocol::ipc::{HookMsg, HostMsg, MAX_HOST_LINE, Notice, msg_type, read_line_capped};
+use peerparty_protocol::ipc::{
+    HookMsg, HostMsg, MAX_HOST_LINE, Notice, msg_type, read_line_capped,
+};
 use peerparty_protocol::transport::{IpcEndpoint, IpcStreams, TcpIpcClient, launcher_pid};
 
-use crate::util::json::Json;
 use crate::log;
+use crate::util::json::Json;
 
 /// Lifecycle phase of the hook-to-launcher IPC link.
 #[repr(u8)]
@@ -151,9 +153,14 @@ pub fn local_store(service: &'static str, path: &std::path::Path) {
         said.push(service);
     }
     let folder = path.parent().unwrap_or(path).display().to_string();
-    log!("saves: {service}'s cloud saves and player data are kept on this PC, in {folder}: the real {service} service and other PCs don't see them");
+    log!(
+        "saves: {service}'s cloud saves and player data are kept on this PC, in {folder}: the real {service} service and other PCs don't see them"
+    );
     if connected() {
-        send(HookMsg::LocalSaves { service: service.into(), path: folder });
+        send(HookMsg::LocalSaves {
+            service: service.into(),
+            path: folder,
+        });
     }
 }
 
@@ -163,7 +170,10 @@ pub fn open(page: &str, peer: Option<PeerId>) -> bool {
         return false;
     }
     log!("overlay: the game asked for the {page} page");
-    send(HookMsg::Open { page: page.into(), peer: peer.map(|p| p.hex()) });
+    send(HookMsg::Open {
+        page: page.into(),
+        peer: peer.map(|p| p.hex()),
+    });
     true
 }
 
@@ -183,7 +193,10 @@ fn open_pipe(name: &str, write: bool) -> Option<std::fs::File> {
 /// (the read end is a second handle on the same socket, so dropping this alone wouldn't).
 enum Up {
     Pipe(std::fs::File),
-    Tcp { stream: std::net::TcpStream, _held: Arc<peerparty_core::own::Held> },
+    Tcp {
+        stream: std::net::TcpStream,
+        _held: Arc<peerparty_core::own::Held>,
+    },
 }
 
 impl Write for Up {
@@ -245,9 +258,16 @@ fn run_pipes(base: &str) {
         use std::os::windows::io::AsRawHandle;
         for (side, handle) in [("up", up.as_raw_handle()), ("down", down.as_raw_handle())] {
             let mut got = 0u32;
-            let ok = unsafe { windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId(handle as _, &mut got) } != 0;
+            let ok = unsafe {
+                windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId(
+                    handle as _,
+                    &mut got,
+                )
+            } != 0;
             if !ok || got != want {
-                log!("ipc: the {side} pipe {base} is served by process {got}, not the launcher ({want}); the overlay is off");
+                log!(
+                    "ipc: the {side} pipe {base} is served by process {got}, not the launcher ({want}); the overlay is off"
+                );
                 return;
             }
         }
@@ -266,11 +286,17 @@ fn run_tcp(addr: std::net::SocketAddr, token: &str) {
             Ok(s) => break s,
             // The launcher refused the token: trying again won't change that.
             Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-                log!("ipc: the launcher on port {} refused us ({e}); the overlay is off", addr.port());
+                log!(
+                    "ipc: the launcher on port {} refused us ({e}); the overlay is off",
+                    addr.port()
+                );
                 return;
             }
             Err(e) if Instant::now() > deadline => {
-                log!("ipc: no launcher on port {} ({e}); the overlay is off", addr.port());
+                log!(
+                    "ipc: no launcher on port {} ({e}); the overlay is off",
+                    addr.port()
+                );
                 return;
             }
             Err(_) => std::thread::sleep(Duration::from_millis(100)),
@@ -280,7 +306,13 @@ fn run_tcp(addr: std::net::SocketAddr, token: &str) {
     // Our socket is ours, not the game's: the forwarder never hands a peer to its port.
     let held = Arc::new(peerparty_core::own::tcp(local.port()));
     log!("ipc: connected to the launcher on port {}", addr.port());
-    serve(Up::Tcp { stream: write, _held: held.clone() }, read);
+    serve(
+        Up::Tcp {
+            stream: write,
+            _held: held.clone(),
+        },
+        read,
+    );
     drop(held);
 }
 
@@ -307,7 +339,10 @@ fn serve(up: Up, down: impl Read) {
         if let Some(msg) = std::str::from_utf8(&line).ok().and_then(Json::parse) {
             match HostMsg::from_json(&msg) {
                 Some(cmd) => command(cmd),
-                None => log!("ipc: unknown command {:?}", msg_type(&msg).unwrap_or_default()),
+                None => log!(
+                    "ipc: unknown command {:?}",
+                    msg_type(&msg).unwrap_or_default()
+                ),
             }
         }
     }
@@ -315,7 +350,12 @@ fn serve(up: Up, down: impl Read) {
         return;
     }
     log!("ipc: the launcher went away");
-    let _ = PHASE.compare_exchange(IpcPhase::Connected as u8, IpcPhase::Disconnected as u8, Ordering::AcqRel, Ordering::Relaxed);
+    let _ = PHASE.compare_exchange(
+        IpcPhase::Connected as u8,
+        IpcPhase::Disconnected as u8,
+        Ordering::AcqRel,
+        Ordering::Relaxed,
+    );
     *crate::sys::lock(&OUT) = None;
     crate::overlay::set_visible(false);
     crate::overlay::pads_released();
@@ -420,7 +460,10 @@ fn command(cmd: HostMsg) {
         HostMsg::Mute { peer, on } => {
             if let Some(p) = peer_of(&peer) {
                 crate::voice::set_player_muted(p, on);
-                log!("ipc: {p}'s voice {}", if on { "muted" } else { "heard again" });
+                log!(
+                    "ipc: {p}'s voice {}",
+                    if on { "muted" } else { "heard again" }
+                );
             }
         }
         // The overlay's Undo, for a player blocked from it in this run.
@@ -428,7 +471,10 @@ fn command(cmd: HostMsg) {
             if let Some(p) = peer_of(&peer)
                 && let Some(lan) = crate::net::lan_if_started()
             {
-                let fp = crate::sys::lock(&BLOCKED).iter().find(|(q, _)| *q == p).map(|(_, f)| f.clone());
+                let fp = crate::sys::lock(&BLOCKED)
+                    .iter()
+                    .find(|(q, _)| *q == p)
+                    .map(|(_, f)| f.clone());
                 match fp.map(|fp| lan.unblock(&fp)) {
                     Some(Ok(_)) => log!("ipc: unblocked public player {p}"),
                     Some(Err(e)) => log!("ipc: can't unblock {p}: {e}"),
@@ -443,7 +489,11 @@ fn command(cmd: HostMsg) {
                 crate::config::settings::set(&key, &value);
             }
         }
-        HostMsg::Overlay { visible, why, pads_held } => {
+        HostMsg::Overlay {
+            visible,
+            why,
+            pads_held,
+        } => {
             if let Some(why) = why.filter(|_| visible && !crate::overlay::visible()) {
                 log!("overlay: opened by {why}");
             }
@@ -471,8 +521,20 @@ fn command(cmd: HostMsg) {
         HostMsg::InputShm { name } => {
             crate::input::attach_shm(&name);
         }
-        HostMsg::Capture { enabled, ring, event, pace, pixels } => {
-            crate::video::set_capture(enabled, ring.as_deref(), event.as_deref(), pace.as_deref(), pixels);
+        HostMsg::Capture {
+            enabled,
+            ring,
+            event,
+            pace,
+            pixels,
+        } => {
+            crate::video::set_capture(
+                enabled,
+                ring.as_deref(),
+                event.as_deref(),
+                pace.as_deref(),
+                pixels,
+            );
         }
         HostMsg::DevicesChanged => {
             // What the hook knows of devices first, so the game's own look finds it fresh.
@@ -492,15 +554,23 @@ fn set_internet(value: &str) {
     let Some(lan) = crate::net::lan_if_started() else {
         // Not started yet: it starts that way.
         peerparty_core::choose_internet(on);
-        log!("ipc: internet play will start {}", if on { "on" } else { "off" });
+        log!(
+            "ipc: internet play will start {}",
+            if on { "on" } else { "off" }
+        );
         return;
     };
     peerparty_core::choose_internet(on);
-    let _ = std::thread::Builder::new().name("peerparty-internet".into()).spawn(move || {
-        if lan.set_internet(on) {
-            log!("ipc: internet play switched {}", if on { "on" } else { "off" });
-        }
-    });
+    let _ = std::thread::Builder::new()
+        .name("peerparty-internet".into())
+        .spawn(move || {
+            if lan.set_internet(on) {
+                log!(
+                    "ipc: internet play switched {}",
+                    if on { "on" } else { "off" }
+                );
+            }
+        });
 }
 
 /// Other stores' overlays loaded in the game: their hotkeys stay theirs.
@@ -526,7 +596,13 @@ fn foreign_overlays() -> Vec<&'static str> {
     )
 }
 
-fn detect_foreign_overlays(split_screen: bool, steam_overlay_env: bool, steam_dll: bool, epic_dll: bool, ea_dll: bool) -> Vec<&'static str> {
+fn detect_foreign_overlays(
+    split_screen: bool,
+    steam_overlay_env: bool,
+    steam_dll: bool,
+    epic_dll: bool,
+    ea_dll: bool,
+) -> Vec<&'static str> {
     if split_screen {
         return Vec::new();
     }
@@ -546,7 +622,8 @@ fn detect_foreign_overlays(split_screen: bool, steam_overlay_env: bool, steam_dl
 /// This PC's primary private LAN IPv4 address (never a public internet address), cached
 /// briefly so `state()` doesn't re-enumerate adapters every second.
 fn own_lan_ip() -> Option<std::net::Ipv4Addr> {
-    static CACHE: peerparty_core::sync::Mutex<Option<(Instant, Option<std::net::Ipv4Addr>)>> = peerparty_core::sync::Mutex::new(None);
+    static CACHE: peerparty_core::sync::Mutex<Option<(Instant, Option<std::net::Ipv4Addr>)>> =
+        peerparty_core::sync::Mutex::new(None);
     let now = Instant::now();
     if let Some((at, ip)) = *crate::sys::lock(&CACHE)
         && now.saturating_duration_since(at) < Duration::from_secs(10)
@@ -574,9 +651,18 @@ fn own_lan_ip() -> Option<std::net::Ipv4Addr> {
 fn state() -> String {
     let mut fields: Vec<(&str, Json)> = Vec::new();
     fields.push(("pid", Json::u64(u64::from(std::process::id()))));
-    fields.push(("lan", Json::Bool(crate::net::enabled() && !crate::net::official_servers())));
-    fields.push(("official_servers", Json::Bool(crate::net::official_servers())));
-    let sdks: Vec<Json> = crate::net::fronts().iter().map(|f| Json::str(f.name())).collect();
+    fields.push((
+        "lan",
+        Json::Bool(crate::net::enabled() && !crate::net::official_servers()),
+    ));
+    fields.push((
+        "official_servers",
+        Json::Bool(crate::net::official_servers()),
+    ));
+    let sdks: Vec<Json> = crate::net::fronts()
+        .iter()
+        .map(|f| Json::str(f.name()))
+        .collect();
     fields.push(("sdks", Json::Arr(sdks)));
     // Whether the game joins by room code (Photon): the overlay offers to copy and paste codes.
     fields.push(("codes", Json::Bool(crate::photon::in_use())));
@@ -584,10 +670,19 @@ fn state() -> String {
     // Why there's nothing to invite to: its English, and its code and arguments for the
     // launcher to say in the player's language.
     let why_not = crate::invite::why_not();
-    fields.push(("invite_note", Json::str(why_not.as_ref().map(|b| b.english()).unwrap_or_default())));
-    fields.push(("invite_block", why_not.as_ref().map_or(Json::Null, |b| b.to_json())));
+    fields.push((
+        "invite_note",
+        Json::str(why_not.as_ref().map(|b| b.english()).unwrap_or_default()),
+    ));
+    fields.push((
+        "invite_block",
+        why_not.as_ref().map_or(Json::Null, |b| b.to_json()),
+    ));
     // Layers the player turned off that this game needs: the overlay says what each costs.
-    let off: Vec<Json> = crate::net::off_layers().into_iter().map(Json::str).collect();
+    let off: Vec<Json> = crate::net::off_layers()
+        .into_iter()
+        .map(Json::str)
+        .collect();
     fields.push(("layers_off", Json::Arr(off)));
     let foreign: Vec<Json> = foreign_overlays().into_iter().map(Json::str).collect();
     fields.push(("foreign", Json::Arr(foreign)));
@@ -598,21 +693,42 @@ fn state() -> String {
     fields.push(("wine", crate::sys::wine::to_json()));
     fields.push((
         "settings",
-        Json::obj(vec![
-            ("auto_accept", Json::Bool(crate::config::settings::auto_accept())),
-        ]),
+        Json::obj(vec![(
+            "auto_accept",
+            Json::Bool(crate::config::settings::auto_accept()),
+        )]),
     ));
     let lan = crate::net::lan_if_started();
     // The overlay's internet switch: whether it's on, and whether there's anything
     // (a room code or public sessions) for it to switch.
-    fields.push(("internet_on", Json::Bool(lan.map_or_else(peerparty_core::internet_wanted, |l| l.internet_on()))));
-    fields.push(("internet_configured", Json::Bool(lan.map_or_else(crate::net::ipfwd::internet_configured, |l| l.internet_configured()))));
+    fields.push((
+        "internet_on",
+        Json::Bool(lan.map_or_else(peerparty_core::internet_wanted, |l| l.internet_on())),
+    ));
+    fields.push((
+        "internet_configured",
+        Json::Bool(
+            lan.map_or_else(crate::net::ipfwd::internet_configured, |l| {
+                l.internet_configured()
+            }),
+        ),
+    ));
     let vlan_on = crate::net::vlan::active();
-    let name_of = |p: PeerId| lan.and_then(|l| l.peer_name(p)).unwrap_or_else(|| format!("Player {}", &p.hex()[..6]));
+    let name_of = |p: PeerId| {
+        lan.and_then(|l| l.peer_name(p))
+            .unwrap_or_else(|| format!("Player {}", &p.hex()[..6]))
+    };
     if let Some(l) = lan {
         // Which of this PC's player slots this copy holds (0: the first player).
-        let slot = if l.server() || l.slot() == u32::MAX { 0 } else { l.slot() };
-        let me_ip = crate::net::vlan::own_virtual_ip().or_else(own_lan_ip).map(|ip| ip.to_string()).unwrap_or_default();
+        let slot = if l.server() || l.slot() == u32::MAX {
+            0
+        } else {
+            l.slot()
+        };
+        let me_ip = crate::net::vlan::own_virtual_ip()
+            .or_else(own_lan_ip)
+            .map(|ip| ip.to_string())
+            .unwrap_or_default();
         // In virtual LAN mode, `me_ip` (`10.240/12`) already routes for local, LAN and
         // internet peers alike. In single-copy mode, internet friends reach us at our
         // `198.18/15` stand-in instead of our real IP.
@@ -652,7 +768,14 @@ fn state() -> String {
             .map(|m| {
                 Json::obj(vec![
                     ("id", Json::str(m.id.hex())),
-                    ("name", Json::str(if lan.is_some_and(|l| l.me() == m.id) { lan.map(|l| l.name().to_string()).unwrap_or_default() } else { name_of(m.id) })),
+                    (
+                        "name",
+                        Json::str(if lan.is_some_and(|l| l.me() == m.id) {
+                            lan.map(|l| l.name().to_string()).unwrap_or_default()
+                        } else {
+                            name_of(m.id)
+                        }),
+                    ),
                     ("owner", Json::Bool(m.id == lobby.owner)),
                 ])
             })
@@ -674,7 +797,8 @@ fn state() -> String {
             .map(|(p, name)| {
                 // In our lobby, or with us in a session whose lobbies don't say so
                 // (demonware/mm.rs `together`).
-                let with_me = here.as_ref().is_some_and(|h| h.member(p).is_some()) || crate::invite::in_our_session(p);
+                let with_me = here.as_ref().is_some_and(|h| h.member(p).is_some())
+                    || crate::invite::in_our_session(p);
                 let presence = l.presence(p);
                 let status = presence
                     .iter()
@@ -708,7 +832,9 @@ fn state() -> String {
                 let this_pc = on_this_pc(p);
                 let name = presence
                     .iter()
-                    .find(|(k, v)| server && k == crate::net::SERVER_NAME_KEY && !v.trim().is_empty())
+                    .find(|(k, v)| {
+                        server && k == crate::net::SERVER_NAME_KEY && !v.trim().is_empty()
+                    })
                     .map_or(name, |(_, v)| v.clone());
                 Json::obj(vec![
                     ("id", Json::str(p.hex())),
@@ -750,49 +876,68 @@ fn state() -> String {
         Vec::new()
     };
     fields.push(("peers", Json::Arr(peers)));
-    fields.push(("voice", Json::obj(vec![("in_use", Json::Bool(crate::voice::in_use())), ("mic", Json::Bool(crate::voice::mic_on()))])));
+    fields.push((
+        "voice",
+        Json::obj(vec![
+            ("in_use", Json::Bool(crate::voice::in_use())),
+            ("mic", Json::Bool(crate::voice::mic_on())),
+        ]),
+    ));
     // The overlay's Internet page: how internet play is doing, with no addresses (the
     // status keeps them out already; ports and counts only).
     let mut internet = Vec::new();
     if let Some(l) = lan {
         for (mode, st) in [("room", l.internet_status()), ("public", l.public_status())] {
             let Some(st) = st else { continue };
-            let peers: Vec<Json> = st
-                .peers
-                .iter()
-                .filter(|p| p.connected)
-                .map(|p| {
-                    Json::obj(vec![
-                        ("name", Json::str(p.id.map(name_of).unwrap_or_else(|| p.name.clone()))),
-                        ("rtt_ms", Json::int(p.rtt.map_or(-1, |r| i64::try_from(r.as_millis()).unwrap_or(i64::MAX)))),
-                        ("bridged", Json::Bool(p.bridged)),
-                        ("resent", Json::u64(p.resent)),
-                        ("ipv6", Json::Bool(p.ipv6)),
-                        // What to type in a game that asks for an IP (ipfwd.rs): a
-                        // synthetic virtual LAN (`10.240/12`) or stand-in (`198.18/15`)
-                        // address, never the player's real address.
-                        (
-                            "address",
-                            Json::str(
-                                p.id.map(|id| {
-                                    if vlan_on {
-                                        peerparty_core::fwd::Forwarder::vlan_address_of(id).to_string()
-                                    } else {
-                                        peerparty_core::fwd::Forwarder::address_of(id).to_string()
-                                    }
-                                })
-                                .unwrap_or_default(),
+            let peers: Vec<Json> =
+                st.peers
+                    .iter()
+                    .filter(|p| p.connected)
+                    .map(|p| {
+                        Json::obj(vec![
+                            (
+                                "name",
+                                Json::str(p.id.map(name_of).unwrap_or_else(|| p.name.clone())),
                             ),
-                        ),
-                    ])
-                })
-                .collect();
+                            (
+                                "rtt_ms",
+                                Json::int(p.rtt.map_or(-1, |r| {
+                                    i64::try_from(r.as_millis()).unwrap_or(i64::MAX)
+                                })),
+                            ),
+                            ("bridged", Json::Bool(p.bridged)),
+                            ("resent", Json::u64(p.resent)),
+                            ("ipv6", Json::Bool(p.ipv6)),
+                            // What to type in a game that asks for an IP (ipfwd.rs): a
+                            // synthetic virtual LAN (`10.240/12`) or stand-in (`198.18/15`)
+                            // address, never the player's real address.
+                            (
+                                "address",
+                                Json::str(
+                                    p.id.map(|id| {
+                                        if vlan_on {
+                                            peerparty_core::fwd::Forwarder::vlan_address_of(id)
+                                                .to_string()
+                                        } else {
+                                            peerparty_core::fwd::Forwarder::address_of(id)
+                                                .to_string()
+                                        }
+                                    })
+                                    .unwrap_or_default(),
+                                ),
+                            ),
+                        ])
+                    })
+                    .collect();
             internet.push(Json::obj(vec![
                 ("mode", Json::str(mode)),
                 ("room", Json::str(st.room.clone())),
                 ("online", Json::Bool(st.public.is_some())),
                 ("nat", Json::str(st.nat.describe())),
-                ("port_map", Json::str(st.port_map.clone().unwrap_or_default())),
+                (
+                    "port_map",
+                    Json::str(st.port_map.clone().unwrap_or_default()),
+                ),
                 ("dht_nodes", Json::u64(st.dht_nodes as u64)),
                 ("found", Json::u64(st.candidates as u64)),
                 ("blocked", Json::u64(st.blocked as u64)),
@@ -810,7 +955,10 @@ fn state() -> String {
         // says why (and who should update).
         let other = l.other_versions();
         fields.push(("lan_other_version", Json::u64(other.len() as u64)));
-        fields.push(("lan_newer_version", Json::Bool(other.iter().any(|newer| *newer))));
+        fields.push((
+            "lan_newer_version",
+            Json::Bool(other.iter().any(|newer| *newer)),
+        ));
     }
     let pending: Vec<Json> = crate::invite::pending()
         .into_iter()
@@ -836,7 +984,8 @@ pub(crate) fn on_this_pc(peer: peerparty_core::PeerId) -> bool {
     if crate::net::vlan::vlan_ip_for_peer(peer).is_some() {
         return true;
     }
-    static SEEN: peerparty_core::sync::Mutex<Vec<(peerparty_core::PeerId, bool)>> = peerparty_core::sync::Mutex::new(Vec::new());
+    static SEEN: peerparty_core::sync::Mutex<Vec<(peerparty_core::PeerId, bool)>> =
+        peerparty_core::sync::Mutex::new(Vec::new());
     let mut seen = crate::sys::lock(&SEEN);
     if let Some((_, here)) = seen.iter().find(|(p, _)| *p == peer) {
         return *here;
@@ -856,7 +1005,10 @@ mod tests {
 
     #[test]
     fn the_launcher_pid_comes_from_the_pipe_name() {
-        assert_eq!(launcher_pid(r"\\.\pipe\peerparty-4242-0011aabbccddeeff"), Some(4242));
+        assert_eq!(
+            launcher_pid(r"\\.\pipe\peerparty-4242-0011aabbccddeeff"),
+            Some(4242)
+        );
         assert_eq!(launcher_pid(r"\\.\pipe\something-else"), None);
         let mut r = std::io::Cursor::new(b"{\"t\":\"note\"}\nxxxxxxxxxx\n".to_vec());
         let mut line = Vec::new();
@@ -877,7 +1029,8 @@ mod tests {
         let addr = server.local_addr().unwrap();
         let launcher = std::thread::spawn(move || {
             let IpcStreams { read, .. } = server.accept().unwrap();
-            read.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            read.set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
             let mut r = BufReader::new(read);
             let mut line = String::new();
             r.read_line(&mut line).unwrap();
@@ -886,14 +1039,22 @@ mod tests {
             line.clear();
             assert_eq!(r.read_line(&mut line).unwrap(), 0);
         });
-        let IpcStreams { read, write } = TcpIpcClient::connect(addr, token, CONNECT_TIMEOUT).unwrap();
+        let IpcStreams { read, write } =
+            TcpIpcClient::connect(addr, token, CONNECT_TIMEOUT).unwrap();
         let port = read.local_addr().unwrap().port();
         let held = Arc::new(peerparty_core::own::tcp(port));
-        let mut up = Up::Tcp { stream: write, _held: held.clone() };
+        let mut up = Up::Tcp {
+            stream: write,
+            _held: held.clone(),
+        };
         assert!(peerparty_core::own::is_held(true, port));
-        up.write_all(format!("{}\n", HookMsg::Close.to_line()).as_bytes()).unwrap();
+        up.write_all(format!("{}\n", HookMsg::Close.to_line()).as_bytes())
+            .unwrap();
         drop(held);
-        assert!(peerparty_core::own::is_held(true, port), "the writer's end still lives");
+        assert!(
+            peerparty_core::own::is_held(true, port),
+            "the writer's end still lives"
+        );
         drop(up);
         assert!(!peerparty_core::own::is_held(true, port));
         launcher.join().unwrap();
@@ -903,8 +1064,17 @@ mod tests {
     /// What the launcher sends comes in typed, ids exact.
     #[test]
     fn commands_are_typed() {
-        assert_eq!(HostMsg::from_line(r#"{"t":"accept","id":18446744073709551615}"#), Some(HostMsg::Accept { id: u64::MAX }));
-        assert_eq!(HostMsg::from_line(r#"{"t":"mute","peer":"00aa","on":true}"#), Some(HostMsg::Mute { peer: "00aa".into(), on: true }));
+        assert_eq!(
+            HostMsg::from_line(r#"{"t":"accept","id":18446744073709551615}"#),
+            Some(HostMsg::Accept { id: u64::MAX })
+        );
+        assert_eq!(
+            HostMsg::from_line(r#"{"t":"mute","peer":"00aa","on":true}"#),
+            Some(HostMsg::Mute {
+                peer: "00aa".into(),
+                on: true
+            })
+        );
         assert_eq!(peer_of("not hex"), None);
     }
 
@@ -912,9 +1082,21 @@ mod tests {
     /// Steam) isn't an active overlay, and split screen never yields keys to one.
     #[test]
     fn foreign_overlays_need_an_active_overlay() {
-        assert_eq!(detect_foreign_overlays(false, false, true, false, false), Vec::<&str>::new());
-        assert_eq!(detect_foreign_overlays(false, true, true, false, false), vec!["steam"]);
-        assert_eq!(detect_foreign_overlays(false, false, true, true, true), vec!["epic", "ea"]);
-        assert_eq!(detect_foreign_overlays(true, true, true, true, true), Vec::<&str>::new());
+        assert_eq!(
+            detect_foreign_overlays(false, false, true, false, false),
+            Vec::<&str>::new()
+        );
+        assert_eq!(
+            detect_foreign_overlays(false, true, true, false, false),
+            vec!["steam"]
+        );
+        assert_eq!(
+            detect_foreign_overlays(false, false, true, true, true),
+            vec!["epic", "ea"]
+        );
+        assert_eq!(
+            detect_foreign_overlays(true, true, true, true, true),
+            Vec::<&str>::new()
+        );
     }
 }

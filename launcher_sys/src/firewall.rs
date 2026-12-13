@@ -53,9 +53,11 @@ const ALL: u32 = DOMAIN | PRIVATE | PUBLIC;
 /// What the Allow rules we add are called, so another fix replaces them.
 const OURS: &str = "peerparty: ";
 
-const RULES_KEY: &str = r"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules";
+const RULES_KEY: &str =
+    r"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules";
 const POLICY_RULES_KEY: &str = r"SOFTWARE\Policies\Microsoft\WindowsFirewall\FirewallRules";
-const PROFILES_KEY: &str = r"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy";
+const PROFILES_KEY: &str =
+    r"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy";
 
 /// One firewall rule, as far as it matters here.
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -85,10 +87,17 @@ pub fn parse(id: &str, text: &str, policy: bool, expand: &dyn Fn(&str) -> String
     if !fields.next()?.starts_with("v2.") {
         return None;
     }
-    let mut r = Rule { id: id.into(), policy, active: true, ..Default::default() };
+    let mut r = Rule {
+        id: id.into(),
+        policy,
+        active: true,
+        ..Default::default()
+    };
     let (mut action, mut dir, mut profiles) = (None, None, 0);
     for f in fields {
-        let Some((k, v)) = f.split_once('=') else { continue };
+        let Some((k, v)) = f.split_once('=') else {
+            continue;
+        };
         match k {
             // "ByPass" (allow if secure) counts as an allow.
             "Action" => action = Some(!v.eq_ignore_ascii_case("Block")),
@@ -105,8 +114,14 @@ pub fn parse(id: &str, text: &str, policy: bool, expand: &dyn Fn(&str) -> String
             }
             "App" => r.app = Some(normalize(&expand(v))),
             "Name" => r.name = v.into(),
-            "IF" | "IFType" | "Svc" | "PFN" | "AppPkgId" | "LUAuth" | "RUAuth" | "RMauth" | "LUOwn" => r.narrowed = true,
-            k if k.starts_with("LPort") || k.starts_with("RPort") || k.starts_with("LA") || k.starts_with("RA") || k.starts_with("Security") => {
+            "IF" | "IFType" | "Svc" | "PFN" | "AppPkgId" | "LUAuth" | "RUAuth" | "RMauth"
+            | "LUOwn" => r.narrowed = true,
+            k if k.starts_with("LPort")
+                || k.starts_with("RPort")
+                || k.starts_with("LA")
+                || k.starts_with("RA")
+                || k.starts_with("Security") =>
+            {
                 r.narrowed = true
             }
             _ => {}
@@ -197,32 +212,60 @@ impl Verdict {
         if self.blocks.is_empty() {
             return None;
         }
-        Some(if self.blocks.iter().all(|r| r.policy) { peerparty_launcher_rt::t!("firewall.blocks_policy", exe = self.exe) } else { peerparty_launcher_rt::t!("firewall.blocks", exe = self.exe) })
+        Some(if self.blocks.iter().all(|r| r.policy) {
+            peerparty_launcher_rt::t!("firewall.blocks_policy", exe = self.exe)
+        } else {
+            peerparty_launcher_rt::t!("firewall.blocks", exe = self.exe)
+        })
     }
 
     /// A gentler note: nothing blocks it, but Windows hasn't been told to let it in yet
     /// (it asks when the game first goes online).
     pub fn note(&self) -> Option<String> {
-        (!self.blocked() && !self.allowed).then(|| peerparty_launcher_rt::t!("firewall.not_allowed", exe = self.exe))
+        (!self.blocked() && !self.allowed)
+            .then(|| peerparty_launcher_rt::t!("firewall.not_allowed", exe = self.exe))
     }
 }
 
 /// Matches the rules against a game's exe.
 pub fn assess(rules: &[Rule], exe: &Path, p: Profiles) -> Verdict {
-    let name = exe.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| exe.display().to_string());
+    let name = exe
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| exe.display().to_string());
     let on = p.current & p.enabled;
     if on == 0 {
-        return Verdict { exe: name, allowed: true, ..Default::default() };
+        return Verdict {
+            exe: name,
+            allowed: true,
+            ..Default::default()
+        };
     }
     let target = normalize(&exe.to_string_lossy());
     let ours = |r: &&Rule| {
-        r.inbound && r.active && !r.narrowed && r.profiles & on != 0 && r.app.as_deref() == Some(target.as_str()) && r.protocol.is_none_or(|x| x == 6 || x == 17)
+        r.inbound
+            && r.active
+            && !r.narrowed
+            && r.profiles & on != 0
+            && r.app.as_deref() == Some(target.as_str())
+            && r.protocol.is_none_or(|x| x == 6 || x == 17)
     };
-    let blocks: Vec<Rule> = rules.iter().filter(ours).filter(|r| !r.allow).cloned().collect();
+    let blocks: Vec<Rule> = rules
+        .iter()
+        .filter(ours)
+        .filter(|r| !r.allow)
+        .cloned()
+        .collect();
     // Every profile in use that drops what isn't allowed needs its own allow rules, for
     // TCP and UDP: one for Private alone leaves the game deaf on a Public network.
     let need = on & p.default_block;
-    let covered = |proto: u8| rules.iter().filter(ours).filter(|r| r.allow && r.protocol.is_none_or(|x| x == proto)).fold(0, |m, r| m | r.profiles);
+    let covered = |proto: u8| {
+        rules
+            .iter()
+            .filter(ours)
+            .filter(|r| r.allow && r.protocol.is_none_or(|x| x == proto))
+            .fold(0, |m, r| m | r.profiles)
+    };
     Verdict {
         exe: name,
         blocks,
@@ -258,12 +301,21 @@ pub fn rules() -> Vec<Rule> {
 pub fn profiles() -> Profiles {
     com_profiles().unwrap_or_else(|| {
         let mut enabled = 0;
-        for (bit, name) in [(DOMAIN, "DomainProfile"), (PRIVATE, "StandardProfile"), (PUBLIC, "PublicProfile")] {
+        for (bit, name) in [
+            (DOMAIN, "DomainProfile"),
+            (PRIVATE, "StandardProfile"),
+            (PUBLIC, "PublicProfile"),
+        ] {
             if reg_dword(&format!(r"{PROFILES_KEY}\{name}"), "EnableFirewall").unwrap_or(1) != 0 {
                 enabled |= bit;
             }
         }
-        Profiles { current: ALL, enabled, block_all: 0, default_block: ALL }
+        Profiles {
+            current: ALL,
+            enabled,
+            block_all: 0,
+            default_block: ALL,
+        }
     })
 }
 
@@ -287,7 +339,11 @@ impl Checker {
     const FRESH: Duration = Duration::from_secs(10);
 
     pub fn verdict(&mut self, exe: &Path) -> Verdict {
-        if self.seen.as_ref().is_none_or(|(at, _, _)| at.elapsed() >= Self::FRESH) {
+        if self
+            .seen
+            .as_ref()
+            .is_none_or(|(at, _, _)| at.elapsed() >= Self::FRESH)
+        {
             self.seen = Some((Instant::now(), rules(), profiles()));
             self.refresh = RefreshState::Idle;
         }
@@ -298,7 +354,11 @@ impl Checker {
     /// Matches the rules against `exe` without blocking the UI thread: refreshes the
     /// firewall rules and profiles on a background thread when missing or stale, calling
     /// `wake` when fresh data arrives. Returns `None` only while the first read is in flight.
-    pub fn verdict_nonblocking(&mut self, exe: &Path, wake: impl FnOnce() + Send + 'static) -> Option<Verdict> {
+    pub fn verdict_nonblocking(
+        &mut self,
+        exe: &Path,
+        wake: impl FnOnce() + Send + 'static,
+    ) -> Option<Verdict> {
         if let RefreshState::InFlight(rx) = &self.refresh {
             match rx.try_recv() {
                 Ok((r, p)) => {
@@ -316,7 +376,12 @@ impl Checker {
             RefreshState::Cooldown(at) => at.elapsed() >= Self::FRESH,
             RefreshState::InFlight(_) => false,
         };
-        if ready && self.seen.as_ref().is_none_or(|(at, _, _)| at.elapsed() >= Self::FRESH) {
+        if ready
+            && self
+                .seen
+                .as_ref()
+                .is_none_or(|(at, _, _)| at.elapsed() >= Self::FRESH)
+        {
             let (tx, rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
                 let _ = tx.send((rules(), profiles()));
@@ -324,15 +389,25 @@ impl Checker {
             });
             self.refresh = RefreshState::InFlight(rx);
         }
-        self.seen.as_ref().map(|(_, rules, p)| assess(rules, exe, *p))
+        self.seen
+            .as_ref()
+            .map(|(_, rules, p)| assess(rules, exe, *p))
     }
 
     /// A checker that sees every game let in (no firewall on the network in use): for
     /// pictures of the window, which mustn't show this PC's own firewall or network.
     /// Test helper: a checker that always reports no firewall blocks.
     pub fn letting_everything_in() -> Checker {
-        let open = Profiles { current: 0, enabled: 0, block_all: 0, default_block: 0 };
-        Checker { seen: Some((Instant::now() + Duration::from_secs(3600), Vec::new(), open)), refresh: RefreshState::Idle }
+        let open = Profiles {
+            current: 0,
+            enabled: 0,
+            block_all: 0,
+            default_block: 0,
+        };
+        Checker {
+            seen: Some((Instant::now() + Duration::from_secs(3600), Vec::new(), open)),
+            refresh: RefreshState::Idle,
+        }
     }
 
     /// Reads them again next time (after a fix).
@@ -380,18 +455,33 @@ pub fn ps_literal_name(s: &str) -> String {
 /// rules), and adds an Allow rule for `exe` on `profiles`.
 pub fn fix_script(disable: &[&str], remove: &[&str], exe: &str, profiles: u32) -> String {
     let q = ps_quote;
-    let list = |ids: &[&str]| ids.iter().map(|i| ps_literal_name(i)).collect::<Vec<_>>().join(",");
+    let list = |ids: &[&str]| {
+        ids.iter()
+            .map(|i| ps_literal_name(i))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
     // Windows' own NetSecurity module, by its path: a module of that name in the user's
     // Documents would otherwise be found first, by a prompt running as administrator.
     let mut s = String::from(IMPORT);
     if !disable.is_empty() {
-        s.push_str(&format!("Disable-NetFirewallRule -Name {}; ", list(disable)));
+        s.push_str(&format!(
+            "Disable-NetFirewallRule -Name {}; ",
+            list(disable)
+        ));
     }
     if !remove.is_empty() {
         s.push_str(&format!("Remove-NetFirewallRule -Name {}; ", list(remove)));
     }
-    let names: Vec<&str> = [(DOMAIN, "Domain"), (PRIVATE, "Private"), (PUBLIC, "Public")].into_iter().filter(|(b, _)| profiles & b != 0).map(|(_, n)| n).collect();
-    let file = Path::new(exe).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| exe.to_string());
+    let names: Vec<&str> = [(DOMAIN, "Domain"), (PRIVATE, "Private"), (PUBLIC, "Public")]
+        .into_iter()
+        .filter(|(b, _)| profiles & b != 0)
+        .map(|(_, n)| n)
+        .collect();
+    let file = Path::new(exe)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| exe.to_string());
     // TCP and UDP only, what games and PeerParty use (not every protocol there is).
     for proto in ["TCP", "UDP"] {
         s.push_str(&format!(
@@ -416,15 +506,29 @@ const IMPORT: &str = r"$ErrorActionPreference='Stop'; $m = Join-Path $PSHOME 'Mo
 /// answers, and turning them back on would lock the players out again). How many went.
 #[cfg(windows)]
 pub fn remove_all() -> Result<String, String> {
-    let script = format!("{IMPORT}$r = @(Get-NetFirewallRule -Group 'peerparty' -ErrorAction SilentlyContinue); if ($r.Count) {{ $r | Remove-NetFirewallRule }}; $r.Count");
+    let script = format!(
+        "{IMPORT}$r = @(Get-NetFirewallRule -Group 'peerparty' -ErrorAction SilentlyContinue); if ($r.Count) {{ $r | Remove-NetFirewallRule }}; $r.Count"
+    );
     let out = std::process::Command::new(powershell())
-        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &script])
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            &script,
+        ])
         .creation_flags_no_window()
         .output()
         .map_err(|e| format!("PowerShell: {e}"))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
-        return Err(err.lines().find(|l| !l.trim().is_empty()).unwrap_or("PowerShell").trim().to_string());
+        return Err(err
+            .lines()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("PowerShell")
+            .trim()
+            .to_string());
     }
     let n = String::from_utf8_lossy(&out.stdout).trim().to_string();
     Ok(format!("removed {n} firewall rule(s) peerparty had added"))
@@ -432,12 +536,30 @@ pub fn remove_all() -> Result<String, String> {
 
 /// What `--fix-firewall` changes for an exe: the Block rules to turn off (local ones on
 /// the profiles being opened), and our own earlier Allow rules to replace.
-pub fn plan<'a>(rules: &'a [Rule], exe: &Path, profiles: u32) -> (Vec<&'a str>, Vec<&'a str>, usize) {
+pub fn plan<'a>(
+    rules: &'a [Rule],
+    exe: &Path,
+    profiles: u32,
+) -> (Vec<&'a str>, Vec<&'a str>, usize) {
     let target = normalize(&exe.to_string_lossy());
     let for_exe = |r: &&Rule| r.inbound && r.app.as_deref() == Some(target.as_str());
-    let disable = rules.iter().filter(for_exe).filter(|r| !r.allow && r.active && !r.policy && !r.narrowed && r.profiles & profiles != 0).map(|r| r.id.as_str()).collect();
-    let remove = rules.iter().filter(for_exe).filter(|r| r.allow && !r.policy && r.name.starts_with(OURS)).map(|r| r.id.as_str()).collect();
-    let policy = rules.iter().filter(for_exe).filter(|r| !r.allow && r.active && r.policy).count();
+    let disable = rules
+        .iter()
+        .filter(for_exe)
+        .filter(|r| !r.allow && r.active && !r.policy && !r.narrowed && r.profiles & profiles != 0)
+        .map(|r| r.id.as_str())
+        .collect();
+    let remove = rules
+        .iter()
+        .filter(for_exe)
+        .filter(|r| r.allow && !r.policy && r.name.starts_with(OURS))
+        .map(|r| r.id.as_str())
+        .collect();
+    let policy = rules
+        .iter()
+        .filter(for_exe)
+        .filter(|r| !r.allow && r.active && r.policy)
+        .count();
     (disable, remove, policy)
 }
 
@@ -449,16 +571,32 @@ pub fn fix(exe: &Path, public: bool) -> Result<String, String> {
     let (disable, remove, policy) = plan(&all, exe, profiles);
     let script = fix_script(&disable, &remove, &exe.to_string_lossy(), profiles);
     let out = std::process::Command::new(powershell())
-        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &script])
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            &script,
+        ])
         .creation_flags_no_window()
         .output()
         .map_err(|e| format!("PowerShell: {e}"))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
-        let line = err.lines().find(|l| !l.trim().is_empty()).unwrap_or("PowerShell").trim().to_string();
+        let line = err
+            .lines()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("PowerShell")
+            .trim()
+            .to_string();
         return Err(line);
     }
-    let mut msg = format!("turned off {} block rule(s) and allowed {} in", disable.len(), exe.display());
+    let mut msg = format!(
+        "turned off {} block rule(s) and allowed {} in",
+        disable.len(),
+        exe.display()
+    );
     if policy > 0 {
         msg.push_str(&format!("; {policy} rule(s) from Group Policy still block it (only its administrator can change those)"));
     }
@@ -473,8 +611,15 @@ fn powershell() -> PathBuf {
     use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
     let mut buf = [0u16; 260];
     let n = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
-    let system = if n > 0 && n < buf.len() { PathBuf::from(String::from_utf16_lossy(&buf[..n])) } else { PathBuf::from(r"C:\Windows\System32") };
-    system.join("WindowsPowerShell").join("v1.0").join("powershell.exe")
+    let system = if n > 0 && n < buf.len() {
+        PathBuf::from(String::from_utf16_lossy(&buf[..n]))
+    } else {
+        PathBuf::from(r"C:\Windows\System32")
+    };
+    system
+        .join("WindowsPowerShell")
+        .join("v1.0")
+        .join("powershell.exe")
 }
 
 #[cfg(windows)]
@@ -516,14 +661,29 @@ impl Report {
     /// another user's program can't write the reason the window shows.
     fn new() -> Option<Report> {
         use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
-        use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_INBOUND};
-        use windows_sys::Win32::System::Pipes::{CreateNamedPipeW, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE};
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_INBOUND,
+        };
+        use windows_sys::Win32::System::Pipes::{
+            CreateNamedPipeW, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
+        };
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos());
         let name = format!("{REPORT_PIPE}{}-{nanos}", std::process::id());
         let sd = owner_and(&["BA"])?;
         let sa = sd.attributes();
         let h = unsafe {
-            CreateNamedPipeW(wide(&name).as_ptr(), PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS, 1, 0, 4096, 0, &sa)
+            CreateNamedPipeW(
+                wide(&name).as_ptr(),
+                PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS,
+                1,
+                0,
+                4096,
+                0,
+                &sa,
+            )
         };
         (h != INVALID_HANDLE_VALUE).then(|| Report(h, name))
     }
@@ -533,15 +693,37 @@ impl Report {
         use windows_sys::Win32::Storage::FileSystem::ReadFile;
         use windows_sys::Win32::System::Pipes::PeekNamedPipe;
         let mut avail = 0u32;
-        if unsafe { PeekNamedPipe(self.0, std::ptr::null_mut(), 0, std::ptr::null_mut(), &mut avail, std::ptr::null_mut()) } == 0 || avail == 0 {
+        if unsafe {
+            PeekNamedPipe(
+                self.0,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                &mut avail,
+                std::ptr::null_mut(),
+            )
+        } == 0
+            || avail == 0
+        {
             return None;
         }
         let mut buf = vec![0u8; avail.min(4096) as usize];
         let mut got = 0u32;
-        if unsafe { ReadFile(self.0, buf.as_mut_ptr(), buf.len() as u32, &mut got, std::ptr::null_mut()) } == 0 {
+        if unsafe {
+            ReadFile(
+                self.0,
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+                &mut got,
+                std::ptr::null_mut(),
+            )
+        } == 0
+        {
             return None;
         }
-        let text = String::from_utf8_lossy(&buf[..got as usize]).trim().to_string();
+        let text = String::from_utf8_lossy(&buf[..got as usize])
+            .trim()
+            .to_string();
         (!text.is_empty()).then_some(text)
     }
 }
@@ -560,7 +742,11 @@ pub fn report(pipe: &str, why: &str) -> bool {
     use std::io::Write;
     pipe.starts_with(REPORT_PIPE)
         && !pipe[REPORT_PIPE.len()..].contains(['\\', '/', '.'])
-        && std::fs::OpenOptions::new().write(true).open(pipe).and_then(|mut f| f.write_all(why.as_bytes())).is_ok()
+        && std::fs::OpenOptions::new()
+            .write(true)
+            .open(pipe)
+            .and_then(|mut f| f.write_all(why.as_bytes()))
+            .is_ok()
 }
 
 /// Quotes a single argument for Windows `CommandLineToArgvW` (escaping `"` and any
@@ -601,8 +787,12 @@ fn quote_win_arg(arg: &str) -> String {
 #[cfg(windows)]
 pub fn fix_elevated(peerparty: &Path, exe: &Path, public: bool) -> Outcome {
     use windows_sys::Win32::Foundation::{CloseHandle, GetLastError};
-    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
-    use windows_sys::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, INFINITE, WaitForSingleObject,
+    };
+    use windows_sys::Win32::UI::Shell::{
+        SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
+    };
     let verb = wide("runas");
     let file = wide(peerparty);
     let mut params = format!("--fix-firewall {}", quote_win_arg(&exe.to_string_lossy()));
@@ -623,10 +813,20 @@ pub fn fix_elevated(peerparty: &Path, exe: &Path, public: bool) -> Outcome {
     info.nShow = 0; // SW_HIDE
     if unsafe { ShellExecuteExW(&mut info) } == 0 {
         let e = unsafe { GetLastError() };
-        return if e == 1223 { Outcome::Declined } else { Outcome::Failed(peerparty_launcher_rt::t!("firewall.fix_not_started", error = e)) };
+        return if e == 1223 {
+            Outcome::Declined
+        } else {
+            Outcome::Failed(peerparty_launcher_rt::t!(
+                "firewall.fix_not_started",
+                error = e
+            ))
+        };
     }
     if info.hProcess.is_null() {
-        return Outcome::Failed(peerparty_launcher_rt::t!("firewall.fix_not_started", error = unsafe { GetLastError() }));
+        return Outcome::Failed(peerparty_launcher_rt::t!(
+            "firewall.fix_not_started",
+            error = unsafe { GetLastError() }
+        ));
     }
     let mut code = 1u32;
     unsafe {
@@ -636,24 +836,46 @@ pub fn fix_elevated(peerparty: &Path, exe: &Path, public: bool) -> Outcome {
     }
     match (code, report.and_then(|r| r.read())) {
         (0, _) => Outcome::Fixed,
-        (_, Some(why)) => Outcome::Failed(peerparty_launcher_rt::t!("firewall.fix_failed", error = why)),
+        (_, Some(why)) => Outcome::Failed(peerparty_launcher_rt::t!(
+            "firewall.fix_failed",
+            error = why
+        )),
         // peerparty.exe started from a drive the administrator can't see (a mapped network
         // drive, say) never gets as far as the fix, or saying why.
-        _ => Outcome::Failed(peerparty_launcher_rt::t!("firewall.fix_exit", code = if code > 0xffff { format!("0x{code:08X}") } else { code.to_string() })),
+        _ => Outcome::Failed(peerparty_launcher_rt::t!(
+            "firewall.fix_exit",
+            code = if code > 0xffff {
+                format!("0x{code:08X}")
+            } else {
+                code.to_string()
+            }
+        )),
     }
 }
 
 /// Opens the firewall's "Allowed apps" settings (or, failing that, its full rules).
 #[cfg(windows)]
 pub fn open_settings() -> bool {
-    shell_open("control.exe", "/name Microsoft.WindowsFirewall /page pageConfigureApps") || shell_open("wf.msc", "")
+    shell_open(
+        "control.exe",
+        "/name Microsoft.WindowsFirewall /page pageConfigureApps",
+    ) || shell_open("wf.msc", "")
 }
 
 #[cfg(windows)]
 fn shell_open(file: &str, params: &str) -> bool {
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     let (verb, file, params) = (wide("open"), wide(file), wide(params));
-    let r = unsafe { ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), file.as_ptr(), params.as_ptr(), std::ptr::null(), 1) };
+    let r = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            file.as_ptr(),
+            params.as_ptr(),
+            std::ptr::null(),
+            1,
+        )
+    };
     r as usize > 32
 }
 
@@ -662,7 +884,10 @@ fn shell_open(file: &str, params: &str) -> bool {
 /// what to tell the player, and whether it was fixed.
 #[cfg(windows)]
 pub fn fix_or_open(peerparty: &Path, exe: &Path, public: bool) -> (String, bool) {
-    let name = exe.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = exe
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     // The network in use is always covered: on one Windows calls public, a fix for
     // private networks only leaves the game shut out of the very network it's on (and
     // Windows asks again when it goes online).
@@ -671,10 +896,20 @@ pub fn fix_or_open(peerparty: &Path, exe: &Path, public: bool) -> (String, bool)
         Outcome::Fixed => {
             let v = assess(&rules(), exe, profiles());
             if !v.blocked() && v.allowed {
-                return (peerparty_launcher_rt::t!("firewall.fixed", exe = name), true);
+                return (
+                    peerparty_launcher_rt::t!("firewall.fixed", exe = name),
+                    true,
+                );
             }
             if !v.blocked() {
-                return (peerparty_launcher_rt::t!("firewall.still_blocked", exe = name, why = peerparty_launcher_rt::t!("firewall.left_not_allowed")), false);
+                return (
+                    peerparty_launcher_rt::t!(
+                        "firewall.still_blocked",
+                        exe = name,
+                        why = peerparty_launcher_rt::t!("firewall.left_not_allowed")
+                    ),
+                    false,
+                );
             }
             let left = if v.block_all {
                 peerparty_launcher_rt::t!("firewall.left_block_all")
@@ -685,31 +920,62 @@ pub fn fix_or_open(peerparty: &Path, exe: &Path, public: bool) -> (String, bool)
             } else {
                 peerparty_launcher_rt::t!("firewall.left_rules")
             };
-            return (peerparty_launcher_rt::t!("firewall.still_blocked", exe = name, why = left), false);
+            return (
+                peerparty_launcher_rt::t!("firewall.still_blocked", exe = name, why = left),
+                false,
+            );
         }
-        Outcome::Declined => return (peerparty_launcher_rt::t!("firewall.not_changed", exe = name, why = peerparty_launcher_rt::t!("firewall.declined")), false),
+        Outcome::Declined => {
+            return (
+                peerparty_launcher_rt::t!(
+                    "firewall.not_changed",
+                    exe = name,
+                    why = peerparty_launcher_rt::t!("firewall.declined")
+                ),
+                false,
+            );
+        }
         Outcome::Failed(e) => e,
     };
     if open_settings() {
-        (peerparty_launcher_rt::t!("firewall.opened_settings", exe = name, why = why), false)
+        (
+            peerparty_launcher_rt::t!("firewall.opened_settings", exe = name, why = why),
+            false,
+        )
     } else {
-        (peerparty_launcher_rt::t!("firewall.open_yourself", exe = name, why = why), false)
+        (
+            peerparty_launcher_rt::t!("firewall.open_yourself", exe = name, why = why),
+            false,
+        )
     }
 }
 
 #[cfg(windows)]
 fn hklm(key: &str) -> Option<windows_sys::Win32::System::Registry::HKEY> {
-    use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY, RegOpenKeyExW};
+    use windows_sys::Win32::System::Registry::{
+        HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY, RegOpenKeyExW,
+    };
     let k = wide(key);
     let mut h = std::ptr::null_mut();
-    (unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, k.as_ptr(), 0, KEY_READ | KEY_WOW64_64KEY, &mut h) } == 0).then_some(h)
+    (unsafe {
+        RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            k.as_ptr(),
+            0,
+            KEY_READ | KEY_WOW64_64KEY,
+            &mut h,
+        )
+    } == 0)
+        .then_some(h)
 }
 
 /// A key's string values, as (name, text).
 #[cfg(windows)]
 fn reg_values(key: &str) -> Vec<(String, String)> {
     use windows_sys::Win32::System::Registry::{REG_EXPAND_SZ, REG_SZ, RegCloseKey, RegEnumValueW};
-    let Some(h) = hklm(key) else { return Vec::new() };
+    let Some(h) = hklm(key) else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
     let mut name = vec![0u16; 16384];
     let mut data = vec![0u8; 65536];
@@ -717,7 +983,18 @@ fn reg_values(key: &str) -> Vec<(String, String)> {
         let mut name_len = name.len() as u32;
         let mut data_len = data.len() as u32;
         let mut kind = 0u32;
-        let r = unsafe { RegEnumValueW(h, i, name.as_mut_ptr(), &mut name_len, std::ptr::null(), &mut kind, data.as_mut_ptr(), &mut data_len) };
+        let r = unsafe {
+            RegEnumValueW(
+                h,
+                i,
+                name.as_mut_ptr(),
+                &mut name_len,
+                std::ptr::null(),
+                &mut kind,
+                data.as_mut_ptr(),
+                &mut data_len,
+            )
+        };
         match r {
             0 => {}
             234 => continue, // ERROR_MORE_DATA: too big to be a rule
@@ -726,8 +1003,15 @@ fn reg_values(key: &str) -> Vec<(String, String)> {
         if kind != REG_SZ && kind != REG_EXPAND_SZ {
             continue;
         }
-        let units: Vec<u16> = data[..data_len as usize].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|u| *u != 0).collect();
-        out.push((String::from_utf16_lossy(&name[..name_len as usize]), String::from_utf16_lossy(&units)));
+        let units: Vec<u16> = data[..data_len as usize]
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .take_while(|u| *u != 0)
+            .collect();
+        out.push((
+            String::from_utf16_lossy(&name[..name_len as usize]),
+            String::from_utf16_lossy(&units),
+        ));
     }
     unsafe { RegCloseKey(h) };
     out
@@ -735,22 +1019,47 @@ fn reg_values(key: &str) -> Vec<(String, String)> {
 
 #[cfg(windows)]
 fn reg_dword(key: &str, value: &str) -> Option<u32> {
-    use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_SUBKEY_WOW6464KEY, RegGetValueW};
+    use windows_sys::Win32::System::Registry::{
+        HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_SUBKEY_WOW6464KEY, RegGetValueW,
+    };
     let (k, v) = (wide(key), wide(value));
     let mut out = 0u32;
     let mut len = 4u32;
-    let r = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, k.as_ptr(), v.as_ptr(), RRF_RT_REG_DWORD | RRF_SUBKEY_WOW6464KEY, std::ptr::null_mut(), (&mut out as *mut u32).cast(), &mut len) };
+    let r = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            k.as_ptr(),
+            v.as_ptr(),
+            RRF_RT_REG_DWORD | RRF_SUBKEY_WOW6464KEY,
+            std::ptr::null_mut(),
+            (&mut out as *mut u32).cast(),
+            &mut len,
+        )
+    };
     (r == 0).then_some(out)
 }
 
 #[cfg(windows)]
-const CLSID_NET_FW_POLICY2: Guid = Guid(0xE2B3C97F, 0x6AE1, 0x41AC, [0x81, 0x7A, 0xF6, 0xF9, 0x21, 0x66, 0xD7, 0xDD]);
+const CLSID_NET_FW_POLICY2: Guid = Guid(
+    0xE2B3C97F,
+    0x6AE1,
+    0x41AC,
+    [0x81, 0x7A, 0xF6, 0xF9, 0x21, 0x66, 0xD7, 0xDD],
+);
 #[cfg(windows)]
-const IID_INET_FW_POLICY2: Guid = Guid(0x98325047, 0xC671, 0x4174, [0x8D, 0x81, 0xDE, 0xFC, 0xD3, 0xF0, 0x31, 0x86]);
+const IID_INET_FW_POLICY2: Guid = Guid(
+    0x98325047,
+    0xC671,
+    0x4174,
+    [0x8D, 0x81, 0xDE, 0xFC, 0xD3, 0xF0, 0x31, 0x86],
+);
 
 #[cfg(windows)]
 fn com_profiles() -> Option<Profiles> {
-    use windows_sys::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize};
+    use windows_sys::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+        CoUninitialize,
+    };
     let init = unsafe { CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32) };
     let result = (|| {
         let mut obj = std::ptr::null_mut();
@@ -771,7 +1080,12 @@ fn com_profiles() -> Option<Profiles> {
         // 8 get_FirewallEnabled, 12 get_BlockAllInboundTraffic, 23 get_DefaultInboundAction.
         let mut current = 0i32;
         let ok = vcall!(obj, 7, fn(*mut i32) -> i32, &mut current) >= 0;
-        let mut p = Profiles { current: current as u32 & ALL, enabled: 0, block_all: 0, default_block: 0 };
+        let mut p = Profiles {
+            current: current as u32 & ALL,
+            enabled: 0,
+            block_all: 0,
+            default_block: 0,
+        };
         for bit in [DOMAIN, PRIVATE, PUBLIC] {
             let (mut on, mut all, mut action) = (0i16, 0i16, 0i32);
             if vcall!(obj, 8, fn(i32, *mut i16) -> i32, bit as i32, &mut on) >= 0 && on != 0 {
@@ -781,7 +1095,8 @@ fn com_profiles() -> Option<Profiles> {
                 p.block_all |= bit;
             }
             // NET_FW_ACTION_BLOCK is 0; a failed read counts as Block, the default.
-            if vcall!(obj, 23, fn(i32, *mut i32) -> i32, bit as i32, &mut action) < 0 || action == 0 {
+            if vcall!(obj, 23, fn(i32, *mut i32) -> i32, bit as i32, &mut action) < 0 || action == 0
+            {
                 p.default_block |= bit;
             }
         }
@@ -802,7 +1117,12 @@ pub fn rules() -> Vec<Rule> {
 
 #[cfg(not(windows))]
 pub fn profiles() -> Profiles {
-    Profiles { current: 0, enabled: 0, block_all: 0, default_block: 0 }
+    Profiles {
+        current: 0,
+        enabled: 0,
+        block_all: 0,
+        default_block: 0,
+    }
 }
 
 #[cfg(not(windows))]
@@ -825,7 +1145,10 @@ pub fn report(_pipe: &str, _why: &str) -> bool {
 
 #[cfg(not(windows))]
 pub fn fix_or_open(_peerparty: &Path, exe: &Path, _public: bool) -> (String, bool) {
-    let name = exe.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = exe
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     (format!("{name}: {NOT_HERE}"), false)
 }
 
@@ -840,9 +1163,13 @@ mod tests {
         assert_eq!(r.read(), None);
         assert!(super::report(&r.1, "Access is denied.\r\n"));
         assert_eq!(r.read().as_deref(), Some("Access is denied."));
-        let file = std::env::temp_dir().join(format!("peerparty-report-{}.txt", std::process::id()));
+        let file =
+            std::env::temp_dir().join(format!("peerparty-report-{}.txt", std::process::id()));
         assert!(!super::report(&file.to_string_lossy(), "x"));
-        assert!(!super::report(&format!(r"{}..\..\x", super::REPORT_PIPE), "x"));
+        assert!(!super::report(
+            &format!(r"{}..\..\x", super::REPORT_PIPE),
+            "x"
+        ));
         assert!(!file.exists());
     }
 
@@ -856,11 +1183,18 @@ mod tests {
         parse("id", text, false, &none).unwrap()
     }
 
-    const PRIVATE_ONLY: Profiles = Profiles { current: PRIVATE, enabled: ALL, block_all: 0, default_block: ALL };
+    const PRIVATE_ONLY: Profiles = Profiles {
+        current: PRIVATE,
+        enabled: ALL,
+        block_all: 0,
+        default_block: ALL,
+    };
 
     #[test]
     fn parses_what_windows_leaves_when_its_prompt_is_cancelled() {
-        let r = rule(r"v2.10|Action=Block|Active=TRUE|Dir=In|Protocol=6|Profile=Private|App=C:\games\some game\game.exe|Name=game|Desc=game|");
+        let r = rule(
+            r"v2.10|Action=Block|Active=TRUE|Dir=In|Protocol=6|Profile=Private|App=C:\games\some game\game.exe|Name=game|Desc=game|",
+        );
         assert_eq!(
             r,
             Rule {
@@ -879,7 +1213,10 @@ mod tests {
         // No Profile: all of them; no Protocol: any; repeated Profile fields add up.
         let r = rule(r"v2.33|Action=Allow|Active=TRUE|Dir=In|App=C:\x.exe|Name=x|Defer=User|");
         assert_eq!((r.profiles, r.protocol, r.allow), (ALL, None, true));
-        assert_eq!(rule(r"v2.10|Action=Allow|Dir=In|Profile=Domain|Profile=Public|App=C:\x.exe|").profiles, DOMAIN | PUBLIC);
+        assert_eq!(
+            rule(r"v2.10|Action=Allow|Dir=In|Profile=Domain|Profile=Public|App=C:\x.exe|").profiles,
+            DOMAIN | PUBLIC
+        );
         // Ports, a service or a package narrow it.
         assert!(rule(r"v2.33|Action=Allow|Active=FALSE|Dir=In|Protocol=17|LPort=3389|App=%SystemRoot%\system32\svchost.exe|Svc=termservice|").narrowed);
         assert!(parse("id", "not a rule", false, &none).is_none());
@@ -890,28 +1227,55 @@ mod tests {
     #[test]
     fn expands_environment_variables_in_programs() {
         let e = |s: &str| s.replace("%SystemRoot%", r"C:\Windows");
-        assert_eq!(parse("id", r"v2.10|Action=Allow|Dir=In|App=%SystemRoot%\System32\x.exe|", false, &e).unwrap().app.as_deref(), Some(r"c:\windows\system32\x.exe"));
+        assert_eq!(
+            parse(
+                "id",
+                r"v2.10|Action=Allow|Dir=In|App=%SystemRoot%\System32\x.exe|",
+                false,
+                &e
+            )
+            .unwrap()
+            .app
+            .as_deref(),
+            Some(r"c:\windows\system32\x.exe")
+        );
         // SAFETY of the test: only reads.
         let root = std::env::var("SystemRoot").unwrap_or_default();
         assert_eq!(expand_env(r"%SystemRoot%\a"), format!(r"{root}\a"));
-        assert_eq!(expand_env("%PEERPARTY_NOT_SET_ANYWHERE%x"), "%PEERPARTY_NOT_SET_ANYWHERE%x");
+        assert_eq!(
+            expand_env("%PEERPARTY_NOT_SET_ANYWHERE%x"),
+            "%PEERPARTY_NOT_SET_ANYWHERE%x"
+        );
         assert_eq!(expand_env("50% off"), "50% off");
     }
 
     #[test]
     fn a_block_rule_for_the_game_on_the_network_in_use_is_a_warning() {
         let rules = vec![
-            rule(r"v2.10|Action=Block|Active=TRUE|Dir=In|Protocol=6|Profile=Private|App=C:\Games\Puzzler\puzzler.exe|Name=k|"),
-            rule(r"v2.10|Action=Block|Active=TRUE|Dir=In|Protocol=17|Profile=Private|App=C:\games\puzzler\PUZZLER.EXE|Name=k|"),
-            rule(r"v2.10|Action=Allow|Active=TRUE|Dir=In|Protocol=6|Profile=Public|App=c:\games\puzzler\puzzler.exe|Name=k|"),
+            rule(
+                r"v2.10|Action=Block|Active=TRUE|Dir=In|Protocol=6|Profile=Private|App=C:\Games\Puzzler\puzzler.exe|Name=k|",
+            ),
+            rule(
+                r"v2.10|Action=Block|Active=TRUE|Dir=In|Protocol=17|Profile=Private|App=C:\games\puzzler\PUZZLER.EXE|Name=k|",
+            ),
+            rule(
+                r"v2.10|Action=Allow|Active=TRUE|Dir=In|Protocol=6|Profile=Public|App=c:\games\puzzler\puzzler.exe|Name=k|",
+            ),
         ];
-        let v = assess(&rules, Path::new(r"C:\GAMES\Puzzler\Puzzler.exe"), PRIVATE_ONLY);
+        let v = assess(
+            &rules,
+            Path::new(r"C:\GAMES\Puzzler\Puzzler.exe"),
+            PRIVATE_ONLY,
+        );
         assert_eq!(v.blocks.len(), 2);
         assert!(v.blocked());
         assert!(v.warning().unwrap().contains("Puzzler.exe"));
         assert!(v.note().is_none());
         // On a public network, those Private rules don't apply; the Public allow is only TCP.
-        let public = Profiles { current: PUBLIC, ..PRIVATE_ONLY };
+        let public = Profiles {
+            current: PUBLIC,
+            ..PRIVATE_ONLY
+        };
         let v = assess(&rules, Path::new(r"C:\Games\Puzzler\puzzler.exe"), public);
         assert!(!v.blocked());
         assert!(!v.allowed);
@@ -922,37 +1286,65 @@ mod tests {
             rule(r"v2.10|Action=Block|Active=TRUE|Dir=In|App=C:\Games\Other\puzzler.exe|"),
             rule(r"v2.10|Action=Block|Active=FALSE|Dir=In|App=C:\Games\Puzzler\puzzler.exe|"),
             rule(r"v2.10|Action=Block|Active=TRUE|Dir=Out|App=C:\Games\Puzzler\puzzler.exe|"),
-            rule(r"v2.10|Action=Block|Active=TRUE|Dir=In|LPort=27015|App=C:\Games\Puzzler\puzzler.exe|"),
-            rule(r"v2.10|Action=Block|Active=TRUE|Dir=In|Protocol=1|App=C:\Games\Puzzler\puzzler.exe|"),
+            rule(
+                r"v2.10|Action=Block|Active=TRUE|Dir=In|LPort=27015|App=C:\Games\Puzzler\puzzler.exe|",
+            ),
+            rule(
+                r"v2.10|Action=Block|Active=TRUE|Dir=In|Protocol=1|App=C:\Games\Puzzler\puzzler.exe|",
+            ),
         ];
-        assert!(!assess(&others, Path::new(r"C:\Games\Puzzler\puzzler.exe"), PRIVATE_ONLY).blocked());
+        assert!(
+            !assess(
+                &others,
+                Path::new(r"C:\Games\Puzzler\puzzler.exe"),
+                PRIVATE_ONLY
+            )
+            .blocked()
+        );
     }
 
     #[test]
     fn block_beats_allow_and_allow_needs_tcp_and_udp() {
         let exe = Path::new(r"D:\g\game.exe");
         let allow = vec![
-            rule(r"v2.10|Action=Allow|Active=TRUE|Dir=In|Protocol=6|Profile=Private|App=D:\g\game.exe|"),
-            rule(r"v2.10|Action=Allow|Active=TRUE|Dir=In|Protocol=17|Profile=Private|App=D:\g\game.exe|"),
+            rule(
+                r"v2.10|Action=Allow|Active=TRUE|Dir=In|Protocol=6|Profile=Private|App=D:\g\game.exe|",
+            ),
+            rule(
+                r"v2.10|Action=Allow|Active=TRUE|Dir=In|Protocol=17|Profile=Private|App=D:\g\game.exe|",
+            ),
         ];
         let v = assess(&allow, exe, PRIVATE_ONLY);
         assert!(v.allowed && !v.blocked() && v.warning().is_none() && v.note().is_none());
         assert!(!assess(&allow[..1], exe, PRIVATE_ONLY).allowed);
         let mut both = allow.clone();
-        both.push(rule(r"v2.10|Action=Block|Active=TRUE|Dir=In|App=D:\g\game.exe|"));
+        both.push(rule(
+            r"v2.10|Action=Block|Active=TRUE|Dir=In|App=D:\g\game.exe|",
+        ));
         assert!(assess(&both, exe, PRIVATE_ONLY).blocked());
     }
 
     #[test]
     fn firewall_off_or_open_by_default_or_shut_tight() {
         let exe = Path::new(r"D:\g\game.exe");
-        let block = vec![rule(r"v2.10|Action=Block|Active=TRUE|Dir=In|App=D:\g\game.exe|")];
-        let off = Profiles { enabled: PUBLIC, ..PRIVATE_ONLY };
+        let block = vec![rule(
+            r"v2.10|Action=Block|Active=TRUE|Dir=In|App=D:\g\game.exe|",
+        )];
+        let off = Profiles {
+            enabled: PUBLIC,
+            ..PRIVATE_ONLY
+        };
         let v = assess(&block, exe, off);
         assert!(!v.blocked() && v.allowed);
-        let open = Profiles { default_block: PUBLIC, ..PRIVATE_ONLY };
+        let open = Profiles {
+            default_block: PUBLIC,
+            ..PRIVATE_ONLY
+        };
         assert!(assess(&[], exe, open).allowed);
-        let tight = Profiles { block_all: PRIVATE, ..PRIVATE_ONLY };
+        let tight = Profiles {
+            block_all: PRIVATE,
+            ..PRIVATE_ONLY
+        };
         let v = assess(&[], exe, tight);
         assert!(v.blocked() && v.warning().unwrap().contains("all incoming"));
     }
@@ -970,26 +1362,58 @@ mod tests {
         let only_gp = assess(&rules[..1], exe, PRIVATE_ONLY);
         assert!(only_gp.warning().unwrap().contains("policy"));
         // Private and domain: the public-only block stays; public too: it goes.
-        assert_eq!(plan(&rules, exe, PRIVATE | DOMAIN), (vec!["mine"], vec!["old"], 1));
+        assert_eq!(
+            plan(&rules, exe, PRIVATE | DOMAIN),
+            (vec!["mine"], vec!["old"], 1)
+        );
         assert_eq!(plan(&rules, exe, ALL).0, vec!["mine", "pub"]);
     }
 
     #[cfg(windows)]
     #[test]
     fn the_fix_script_quotes_and_names_profiles() {
-        let s = fix_script(&["TCP Query User{X}c:\\it's\\game.exe"], &["old"], r"C:\it's\game.exe", PRIVATE | DOMAIN);
-        assert!(s.contains(r"Disable-NetFirewallRule -Name 'TCP Query User{X}c:\it''s\game.exe';"), "{s}");
+        let s = fix_script(
+            &["TCP Query User{X}c:\\it's\\game.exe"],
+            &["old"],
+            r"C:\it's\game.exe",
+            PRIVATE | DOMAIN,
+        );
+        assert!(
+            s.contains(r"Disable-NetFirewallRule -Name 'TCP Query User{X}c:\it''s\game.exe';"),
+            "{s}"
+        );
         assert!(s.contains("Remove-NetFirewallRule -Name 'old';"), "{s}");
-        assert!(s.contains(r"-Program 'C:\it''s\game.exe' -Protocol TCP -Profile Domain,Private"), "{s}");
-        assert!(s.contains(r"-Program 'C:\it''s\game.exe' -Protocol UDP -Profile Domain,Private | Out-Null"), "{s}");
+        assert!(
+            s.contains(r"-Program 'C:\it''s\game.exe' -Protocol TCP -Profile Domain,Private"),
+            "{s}"
+        );
+        assert!(
+            s.contains(
+                r"-Program 'C:\it''s\game.exe' -Protocol UDP -Profile Domain,Private | Out-Null"
+            ),
+            "{s}"
+        );
         assert!(!s.ends_with(';'), "{s}");
         assert!(s.contains("-DisplayName 'peerparty: game.exe'"), "{s}");
         let s = fix_script(&[], &[], r"C:\g.exe", ALL);
-        assert!(!s.contains("Disable-") && !s.contains("Remove-") && s.contains("-Profile Domain,Private,Public"), "{s}");
+        assert!(
+            !s.contains("Disable-")
+                && !s.contains("Remove-")
+                && s.contains("-Profile Domain,Private,Public"),
+            "{s}"
+        );
         // A rule named after a path with brackets means that rule, not a pattern.
-        let s = fix_script(&[r"TCP Query User{X}c:\games\some game [v1.2]\game.exe"], &[], r"C:\Games\Some Game [v1.2]\game.exe", PRIVATE);
+        let s = fix_script(
+            &[r"TCP Query User{X}c:\games\some game [v1.2]\game.exe"],
+            &[],
+            r"C:\Games\Some Game [v1.2]\game.exe",
+            PRIVATE,
+        );
         assert!(s.contains(r"Disable-NetFirewallRule -Name 'TCP Query User{X}c:\games\some game `[v1.2`]\game.exe';"), "{s}");
-        assert!(s.contains(r"-Program 'C:\Games\Some Game [v1.2]\game.exe'"), "{s}");
+        assert!(
+            s.contains(r"-Program 'C:\Games\Some Game [v1.2]\game.exe'"),
+            "{s}"
+        );
     }
 
     /// Runs `script` in Windows PowerShell the way the fix does; what it printed.
@@ -1000,7 +1424,11 @@ mod tests {
             .creation_flags_no_window()
             .output()
             .expect("Windows PowerShell runs");
-        assert!(out.status.success(), "{script}: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "{script}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 
@@ -1022,7 +1450,11 @@ mod tests {
         for s in nasty {
             // As UTF-16 code units, so the console's code page has no say.
             let got = run_ps(&format!("([int[]][char[]]{}) -join ','", ps_quote(s)));
-            let units: Vec<u16> = got.split(',').filter(|n| !n.is_empty()).map(|n| n.parse().unwrap()).collect();
+            let units: Vec<u16> = got
+                .split(',')
+                .filter(|n| !n.is_empty())
+                .map(|n| n.parse().unwrap())
+                .collect();
             assert_eq!(String::from_utf16_lossy(&units), s);
         }
     }
@@ -1031,8 +1463,17 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn powershell_takes_escaped_rule_names_literally() {
-        for (pattern, text, matches) in [("a[bc]d", "a[bc]d", true), ("a[bc]d", "abd", false), ("x*y?z`", "x*y?z`", true), ("x*y", "xAAy", false)] {
-            let got = run_ps(&format!("{} -like {}", ps_quote(text), ps_literal_name(pattern)));
+        for (pattern, text, matches) in [
+            ("a[bc]d", "a[bc]d", true),
+            ("a[bc]d", "abd", false),
+            ("x*y?z`", "x*y?z`", true),
+            ("x*y", "xAAy", false),
+        ] {
+            let got = run_ps(&format!(
+                "{} -like {}",
+                ps_quote(text),
+                ps_literal_name(pattern)
+            ));
             assert_eq!(got == "True", matches, "{text} -like {pattern}: {got}");
         }
     }
@@ -1044,7 +1485,11 @@ mod tests {
     fn reads_this_pcs_firewall() {
         let rules = rules();
         let total = reg_values(RULES_KEY).len();
-        assert!(total == 0 || rules.len() * 10 >= total * 9, "{} of {total} rules parsed", rules.len());
+        assert!(
+            total == 0 || rules.len() * 10 >= total * 9,
+            "{} of {total} rules parsed",
+            rules.len()
+        );
         let p = profiles();
         assert!(p.current != 0 && p.current & !ALL == 0, "{p:?}");
     }

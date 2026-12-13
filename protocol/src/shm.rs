@@ -163,7 +163,11 @@ impl SeqLock<'_> {
 
     /// Reads once, returning `Some` if `seq` was even (and non-zero when `require_nonzero`)
     /// and unchanged across `f`.
-    pub(crate) fn read_once<T>(&self, require_nonzero: bool, f: impl FnOnce(u32) -> T) -> Option<T> {
+    pub(crate) fn read_once<T>(
+        &self,
+        require_nonzero: bool,
+        f: impl FnOnce(u32) -> T,
+    ) -> Option<T> {
         let seq = self.0.load(Ordering::Acquire);
         if (require_nonzero && seq == 0) || seq & 1 != 0 {
             return None;
@@ -174,7 +178,11 @@ impl SeqLock<'_> {
     }
 
     /// Spins up to `attempts` times while a writer is active or tears a read.
-    pub(crate) fn read_retry<T>(&self, attempts: usize, mut f: impl FnMut(u32) -> Option<T>) -> Option<T> {
+    pub(crate) fn read_retry<T>(
+        &self,
+        attempts: usize,
+        mut f: impl FnMut(u32) -> Option<T>,
+    ) -> Option<T> {
         for _ in 0..attempts {
             let seq = self.0.load(Ordering::Acquire);
             if seq == 0 {
@@ -279,7 +287,11 @@ impl FrameHeader {
     /// Fast path for hook present threads: reads only `seq`, `w`, and `h` (3 atomic loads
     /// instead of 41 including all 32 dirty-rect words).
     pub fn read_dims(&self) -> (u32, u32, u32) {
-        (self.seq.load(Ordering::Acquire), self.w.load(Ordering::Acquire), self.h.load(Ordering::Acquire))
+        (
+            self.seq.load(Ordering::Acquire),
+            self.w.load(Ordering::Acquire),
+            self.h.load(Ordering::Acquire),
+        )
     }
 
     /// The header's words now (`writing` says whether they're mid-change).
@@ -341,7 +353,20 @@ mod tests {
         let h = FrameHeader::new();
         let base = &h as *const FrameHeader as usize;
         let at = |p: &AtomicU32| p as *const AtomicU32 as usize - base;
-        assert_eq!([at(&h.magic), at(&h.seq), at(&h.visible), at(&h.x), at(&h.y), at(&h.w), at(&h.h), at(&h.capacity), at(&h.rect_count)], [0, 4, 8, 12, 16, 20, 24, 28, 32]);
+        assert_eq!(
+            [
+                at(&h.magic),
+                at(&h.seq),
+                at(&h.visible),
+                at(&h.x),
+                at(&h.y),
+                at(&h.w),
+                at(&h.h),
+                at(&h.capacity),
+                at(&h.rect_count)
+            ],
+            [0, 4, 8, 12, 16, 20, 24, 28, 32]
+        );
         assert_eq!(at(&h.rects[1][2]), 36 + 16 + 8);
         assert_eq!(at(&h.flags), 164);
         assert_eq!(MAGIC.to_le_bytes(), *b"LBOV");
@@ -366,12 +391,35 @@ mod tests {
         assert!(h.valid_magic());
         let rects: Vec<[u32; 4]> = (0..10).map(|i| [i, i + 1, i + 2, i + 3]).collect();
         let mut seen_odd = false;
-        h.publish(&FrameWrite { visible: true, x: -5, y: 7, w: 640, h: 480, rects: &rects, flags: FLAG_COMPOSITOR_OUT }, || {
-            seen_odd = h.read().writing();
-        });
+        h.publish(
+            &FrameWrite {
+                visible: true,
+                x: -5,
+                y: 7,
+                w: 640,
+                h: 480,
+                rects: &rects,
+                flags: FLAG_COMPOSITOR_OUT,
+            },
+            || {
+                seen_odd = h.read().writing();
+            },
+        );
         assert!(seen_odd, "odd while the pixels are written");
         let f = h.read();
-        assert_eq!((f.seq, f.visible, f.x, f.y, f.w, f.h, f.capacity, f.flags), (2, true, -5, 7, 640, 480, MIN_CAPACITY as u32, FLAG_COMPOSITOR_OUT));
+        assert_eq!(
+            (f.seq, f.visible, f.x, f.y, f.w, f.h, f.capacity, f.flags),
+            (
+                2,
+                true,
+                -5,
+                7,
+                640,
+                480,
+                MIN_CAPACITY as u32,
+                FLAG_COMPOSITOR_OUT
+            )
+        );
         assert_eq!(f.opaque().len(), MAX_RECTS, "the rest are dropped");
         assert_eq!(f.opaque()[7], [7, 8, 9, 10]);
         h.hide();
@@ -385,7 +433,12 @@ mod tests {
     fn a_frame_rewritten_during_its_copy_is_not_taken() {
         let h = FrameHeader::new();
         h.init(1);
-        let frame = FrameWrite { visible: true, w: 1, h: 1, ..Default::default() };
+        let frame = FrameWrite {
+            visible: true,
+            w: 1,
+            h: 1,
+            ..Default::default()
+        };
         h.publish(&frame, || {});
         assert_eq!(h.read_stable(|f| f.w), Some(1));
         // The writer starts another frame during the copy.
@@ -412,8 +465,14 @@ mod tests {
         h.init(4);
         assert_eq!(words[0].load(Ordering::Acquire), MAGIC);
         assert_eq!(words[7].load(Ordering::Acquire), 4, "capacity at 28");
-        assert!(unsafe { FrameHeader::from_raw(base, 255) }.is_none(), "too short");
-        assert!(unsafe { FrameHeader::from_raw(base.wrapping_add(1), 512) }.is_none(), "misaligned");
+        assert!(
+            unsafe { FrameHeader::from_raw(base, 255) }.is_none(),
+            "too short"
+        );
+        assert!(
+            unsafe { FrameHeader::from_raw(base.wrapping_add(1), 512) }.is_none(),
+            "misaligned"
+        );
         assert!(unsafe { FrameHeader::from_raw(std::ptr::null(), 512) }.is_none());
         // A writer and a reader on two threads: the reader only ever takes whole frames.
         let shared = std::sync::Arc::new(FrameHeader::new());
@@ -422,13 +481,29 @@ mod tests {
         let (w, p) = (shared.clone(), pixels.clone());
         let writer = std::thread::spawn(move || {
             for i in 1..=20_000u32 {
-                w.publish(&FrameWrite { visible: true, w: i, h: 1, ..Default::default() }, || {
-                    p[0].store(i, Ordering::Relaxed);
-                    p[1].store(i, Ordering::Relaxed);
-                });
+                w.publish(
+                    &FrameWrite {
+                        visible: true,
+                        w: i,
+                        h: 1,
+                        ..Default::default()
+                    },
+                    || {
+                        p[0].store(i, Ordering::Relaxed);
+                        p[1].store(i, Ordering::Relaxed);
+                    },
+                );
             }
         });
-        let read = || shared.read_stable(|f| (pixels[0].load(Ordering::Relaxed), pixels[1].load(Ordering::Relaxed), f.w));
+        let read = || {
+            shared.read_stable(|f| {
+                (
+                    pixels[0].load(Ordering::Relaxed),
+                    pixels[1].load(Ordering::Relaxed),
+                    f.w,
+                )
+            })
+        };
         while !writer.is_finished() {
             if let Some((a, b, w)) = read() {
                 assert_eq!((a, b), (w, w), "a frame from one write");

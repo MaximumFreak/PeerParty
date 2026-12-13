@@ -13,7 +13,8 @@ use crate::sys::hook::with_lock;
 use crate::sys::win::{proc_addr, wide};
 
 fn module(name: &str) -> Option<windows_sys::Win32::Foundation::HMODULE> {
-    let m = unsafe { windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(wide(name).as_ptr()) };
+    let m =
+        unsafe { windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(wide(name).as_ptr()) };
     (!m.is_null()).then_some(m)
 }
 
@@ -28,18 +29,30 @@ static RESULT_EX: OnceLock<GenericDetour<GetResultEx>> = OnceLock::new();
 /// Hooks `GetOverlappedResult` and `GetOverlappedResultEx` in `kernelbase.dll` once.
 /// Returns the number of entry points newly hooked.
 pub fn install() -> usize {
-    let Some(kb) = module("kernelbase.dll") else { return 0 };
+    let Some(kb) = module("kernelbase.dll") else {
+        return 0;
+    };
     let mut n = 0;
     if let Some(a) = proc_addr(kb, c"GetOverlappedResult") {
         n += arm(&RESULT, a, get_result as GetResult, "GetOverlappedResult");
     }
     if let Some(a) = proc_addr(kb, c"GetOverlappedResultEx") {
-        n += arm(&RESULT_EX, a, get_result_ex as GetResultEx, "GetOverlappedResultEx");
+        n += arm(
+            &RESULT_EX,
+            a,
+            get_result_ex as GetResultEx,
+            "GetOverlappedResultEx",
+        );
     }
     n
 }
 
-fn arm<T: retour::Function + Copy>(cell: &OnceLock<GenericDetour<T>>, addr: usize, detour: T, label: &str) -> usize {
+fn arm<T: retour::Function + Copy>(
+    cell: &OnceLock<GenericDetour<T>>,
+    addr: usize,
+    detour: T,
+    label: &str,
+) -> usize {
     with_lock(|| {
         if cell.get().is_some() {
             return 0;
@@ -48,7 +61,10 @@ fn arm<T: retour::Function + Copy>(cell: &OnceLock<GenericDetour<T>>, addr: usiz
         match unsafe { GenericDetour::new(target, detour) } {
             Ok(h) => {
                 let _ = cell.set(h);
-                usize::from(crate::sys::hook::frozen(addr, || unsafe { cell.get().unwrap().enable() }).is_ok())
+                usize::from(
+                    crate::sys::hook::frozen(addr, || unsafe { cell.get().unwrap().enable() })
+                        .is_ok(),
+                )
             }
             Err(e) => {
                 log!("overlapped {label} not hooked: {e}");

@@ -21,17 +21,44 @@ use crate::invite::InviteCarrier;
 use crate::net::dns::DnsService;
 use crate::overlay::OverlayListener;
 
-pub static DNS: &[&DnsService] =
-    &[&crate::playfab::DNS, &crate::ugs::DNS, &crate::rallyhere::DNS, &crate::xboxlive::DNS, &crate::photon::DNS, &crate::demonware::DNS, &crate::steam::web::DNS];
+pub static DNS: &[&DnsService] = &[
+    &crate::playfab::DNS,
+    &crate::ugs::DNS,
+    &crate::rallyhere::DNS,
+    &crate::xboxlive::DNS,
+    &crate::photon::DNS,
+    &crate::demonware::DNS,
+    &crate::steam::web::DNS,
+];
 
-pub static HTTPS: &[&HttpsService] =
-    &[&crate::ugs::HTTPS, &crate::demonware::HTTPS, &crate::xboxlive::HTTPS, &crate::steam::web::HTTPS, &crate::photon::wss::HTTPS, &crate::rallyhere::HTTPS, &crate::playfab::HTTPS];
+pub static HTTPS: &[&HttpsService] = &[
+    &crate::ugs::HTTPS,
+    &crate::demonware::HTTPS,
+    &crate::xboxlive::HTTPS,
+    &crate::steam::web::HTTPS,
+    &crate::photon::wss::HTTPS,
+    &crate::rallyhere::HTTPS,
+    &crate::playfab::HTTPS,
+];
 
-pub static INVITES: &[&InviteCarrier] = &[&crate::steam::INVITES, &crate::eos::INVITES, &crate::playfab::mp::INVITES, &crate::galaxy::INVITES];
+pub static INVITES: &[&InviteCarrier] = &[
+    &crate::steam::INVITES,
+    &crate::eos::INVITES,
+    &crate::playfab::mp::INVITES,
+    &crate::galaxy::INVITES,
+];
 
-pub static OTHER_LOBBIES: &[&str] = &[crate::playfab::party::NS, crate::ugs::lobby::NS, crate::rallyhere::session::NS];
+pub static OTHER_LOBBIES: &[&str] = &[
+    crate::playfab::party::NS,
+    crate::ugs::lobby::NS,
+    crate::rallyhere::session::NS,
+];
 
-pub static OVERLAY: &[&OverlayListener] = &[&crate::steam::OVERLAY, &crate::eos::OVERLAY, &crate::galaxy::OVERLAY];
+pub static OVERLAY: &[&OverlayListener] = &[
+    &crate::steam::OVERLAY,
+    &crate::eos::OVERLAY,
+    &crate::galaxy::OVERLAY,
+];
 
 #[cfg(test)]
 mod tests {
@@ -49,11 +76,18 @@ mod tests {
         assert_eq!(https, listed);
         // Every DNS layer is a catalog layer.
         for d in DNS {
-            assert!(catalog::LAYERS.iter().any(|l| l.id == d.layer), "{}", d.layer);
+            assert!(
+                catalog::LAYERS.iter().any(|l| l.id == d.layer),
+                "{}",
+                d.layer
+            );
         }
         // The invite carriers are the fronts that carry invites, each once.
         let mut fronts: Vec<Front> = INVITES.iter().map(|c| c.front).collect();
-        let mut carry: Vec<Front> = Front::ALL.into_iter().filter(|f| f.carries_invites()).collect();
+        let mut carry: Vec<Front> = Front::ALL
+            .into_iter()
+            .filter(|f| f.carries_invites())
+            .collect();
         fronts.sort_by_key(|f| f.label());
         carry.sort_by_key(|f| f.label());
         assert_eq!(fronts, carry);
@@ -70,7 +104,11 @@ mod tests {
             ("title-pc-auth3.prod.demonware.net", "demonware"),
             ("api.steampowered.com", "steam"),
         ] {
-            let owners: Vec<&str> = DNS.iter().filter(|d| (d.is_host)(host)).map(|d| d.layer).collect();
+            let owners: Vec<&str> = DNS
+                .iter()
+                .filter(|d| (d.is_host)(host))
+                .map(|d| d.layer)
+                .collect();
             assert_eq!(owners, [layer], "{host}");
         }
         assert!(DNS.iter().all(|d| !(d.is_host)("www.example.com")));

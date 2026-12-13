@@ -1,7 +1,7 @@
 #[allow(unused_imports)]
-use super::*;
-#[allow(unused_imports)]
 use super::matchmaking::*;
+#[allow(unused_imports)]
+use super::*;
 
 // ---- INetworking ----
 
@@ -13,7 +13,10 @@ pub(super) fn networking() -> Vec<(&'static str, usize)> {
         ("ReadP2PPacket", read_p2p as *const () as usize),
         ("PopP2PPacket", pop_p2p as *const () as usize),
         ("GetPingWith", ping_with as *const () as usize),
-        ("RequestNatTypeDetection", nat_detection as *const () as usize),
+        (
+            "RequestNatTypeDetection",
+            nat_detection as *const () as usize,
+        ),
         ("GetNatType", nat_type as *const () as usize),
         ("GetConnectionType", connection_type as *const () as usize),
     ]
@@ -35,7 +38,10 @@ pub(super) fn take_packets() {
         let dropped = hold_packet(&mut st.packets, &mut st.packet_bytes, channel, from, p.data);
         if dropped > 0 {
             crate::log_throttled!(2, |n| {
-                log!("galaxy: {P2P_HELD_PACKETS} packets / {} MiB unread; channel {channel}'s oldest dropped (n={n})", P2P_HELD_BYTES >> 20)
+                log!(
+                    "galaxy: {P2P_HELD_PACKETS} packets / {} MiB unread; channel {channel}'s oldest dropped (n={n})",
+                    P2P_HELD_BYTES >> 20
+                )
             });
         }
         st.unannounced.push((channel, len));
@@ -45,7 +51,13 @@ pub(super) fn take_packets() {
 /// Queues a packet on its channel; returns how many oldest packets went to keep within
 /// `P2P_HELD_*`: its own channel's first, then other channels' (the limits are for all
 /// channels together, so a channel nobody reads can't hold the rest past them).
-pub(super) fn hold_packet(packets: &mut HashMap<u8, VecDeque<(u64, Vec<u8>)>>, bytes: &mut usize, channel: u8, from: u64, data: Vec<u8>) -> usize {
+pub(super) fn hold_packet(
+    packets: &mut HashMap<u8, VecDeque<(u64, Vec<u8>)>>,
+    bytes: &mut usize,
+    channel: u8,
+    from: u64,
+    data: Vec<u8>,
+) -> usize {
     let mut held: usize = packets.values().map(VecDeque::len).sum();
     let len = data.len();
     let mut dropped = 0;
@@ -55,7 +67,12 @@ pub(super) fn hold_packet(packets: &mut HashMap<u8, VecDeque<(u64, Vec<u8>)>>, b
         } else {
             packets.iter().find(|(_, q)| !q.is_empty()).map(|(c, _)| *c)
         };
-        let Some((_, old)) = from_channel.and_then(|c| packets.get_mut(&c)).and_then(VecDeque::pop_front) else { break };
+        let Some((_, old)) = from_channel
+            .and_then(|c| packets.get_mut(&c))
+            .and_then(VecDeque::pop_front)
+        else {
+            break;
+        };
         *bytes -= old.len();
         held -= 1;
         dropped += 1;
@@ -95,7 +112,13 @@ pub(super) fn front(channel: u8, take: bool) -> Option<(u64, Vec<u8>)> {
     Some(p)
 }
 
-pub(super) fn hand_out(p: Option<(u64, Vec<u8>)>, dest: *mut u8, cap: u32, size: *mut u32, from: *mut u64) -> bool {
+pub(super) fn hand_out(
+    p: Option<(u64, Vec<u8>)>,
+    dest: *mut u8,
+    cap: u32,
+    size: *mut u32,
+    from: *mut u64,
+) -> bool {
     let Some((who, data)) = p else { return false };
     let n = data.len().min(cap as usize);
     unsafe {
@@ -187,9 +210,18 @@ pub(super) fn on_event(ev: &Event) {
         Event::LobbyUpdated { lobby } => {
             let Some(id) = lobby_of(lobby) else { return };
             let owner = lan().and_then(|l| l.lobby(lobby)).map(|l| l.owner);
-            let changed = owner.is_some_and(|o| crate::sys::lock(&S).owners.insert(id, o).is_some_and(|was| was != o));
+            let changed = owner.is_some_and(|o| {
+                crate::sys::lock(&S)
+                    .owners
+                    .insert(id, o)
+                    .is_some_and(|was| was != o)
+            });
             let data = targets(LOBBY_DATA, 0);
-            let owners = if changed { targets(LOBBY_OWNER_CHANGE, 0) } else { Vec::new() };
+            let owners = if changed {
+                targets(LOBBY_OWNER_CHANGE, 0)
+            } else {
+                Vec::new()
+            };
             let new_owner = owner.map(galaxy_id).unwrap_or(0);
             later(move || {
                 let none = 0u64;
@@ -211,7 +243,11 @@ pub(super) fn on_event(ev: &Event) {
                 }
             });
         }
-        Event::MemberStatus { lobby, member, status } => {
+        Event::MemberStatus {
+            lobby,
+            member,
+            status,
+        } => {
             let Some(id) = lobby_of(lobby) else { return };
             let who = galaxy_id(*member);
             let me = lan().map(|l| l.me()) == Some(*member);
@@ -243,7 +279,9 @@ pub(super) fn on_event(ev: &Event) {
                 }
             });
         }
-        Event::ChanRequest { peer, socket } if socket == P2P || socket == CHAT || socket == ext::IM => {
+        Event::ChanRequest { peer, socket }
+            if socket == P2P || socket == CHAT || socket == ext::IM =>
+        {
             // Galaxy has no sessions to accept.
             if let Some(lan) = lan() {
                 lan.accept(*peer, socket);
@@ -252,7 +290,11 @@ pub(super) fn on_event(ev: &Event) {
         Event::PeerJoined(p) | Event::PresenceChanged(p) => {
             let id = galaxy_id(*p);
             let persona = targets(PERSONA_DATA_CHANGED, 0);
-            let rich = if matches!(ev, Event::PresenceChanged(_)) { targets(RICH_PRESENCE, 0) } else { Vec::new() };
+            let rich = if matches!(ev, Event::PresenceChanged(_)) {
+                targets(RICH_PRESENCE, 0)
+            } else {
+                Vec::new()
+            };
             later(move || {
                 for l in persona {
                     virt!(l, 1, fn(Gid, u32), by_value(&id), PERSONA_CHANGE_NAME);
@@ -262,14 +304,29 @@ pub(super) fn on_event(ev: &Event) {
                 }
             });
         }
-        Event::Invite { from, connect, lobby } if !connect.is_empty() => {
+        Event::Invite {
+            from,
+            connect,
+            lobby,
+        } if !connect.is_empty() => {
             let id = galaxy_id(*from);
             let decision = crate::invite::decision(*from, connect, lobby.as_ref());
             log!(
                 "galaxy invite from {id} {}: connect={connect}",
-                if decision.accept() { "accepted" } else { "passed to the game; waiting for the player" }
+                if decision.accept() {
+                    "accepted"
+                } else {
+                    "passed to the game; waiting for the player"
+                }
             );
-            let to = targets(if decision.accept() { GAME_JOIN_REQUESTED } else { GAME_INVITATION_RECEIVED }, 0);
+            let to = targets(
+                if decision.accept() {
+                    GAME_JOIN_REQUESTED
+                } else {
+                    GAME_INVITATION_RECEIVED
+                },
+                0,
+            );
             let c = CString::new(connect.clone()).unwrap_or_default();
             later(move || {
                 for l in to {
@@ -284,12 +341,19 @@ pub(super) fn on_event(ev: &Event) {
 pub(super) fn search_done(search: u64, results: &[Lobby]) {
     let mut st = crate::sys::lock(&S);
     if let Some((id, listener)) = st.data_requests.remove(&search) {
-        let found = results.iter().find(|l| lobby_of(&l.id) == Some(id)).cloned();
+        let found = results
+            .iter()
+            .find(|l| lobby_of(&l.id) == Some(id))
+            .cloned();
         if let Some(l) = &found {
             st.known.insert(id, l.clone());
         }
         let to = targets_locked(&st, LOBBY_DATA_RETRIEVE, listener);
-        let data = if found.is_some() { targets_locked(&st, LOBBY_DATA, 0) } else { Vec::new() };
+        let data = if found.is_some() {
+            targets_locked(&st, LOBBY_DATA, 0)
+        } else {
+            Vec::new()
+        };
         st.queue.push_back(Box::new(move || {
             let none = 0u64;
             for l in to {
@@ -306,7 +370,15 @@ pub(super) fn search_done(search: u64, results: &[Lobby]) {
         }));
         return;
     }
-    let Some(Search { listener, allow_full, filters, count }) = st.searches.remove(&search) else { return };
+    let Some(Search {
+        listener,
+        allow_full,
+        filters,
+        count,
+    }) = st.searches.remove(&search)
+    else {
+        return;
+    };
     let hits = list_hits(results, allow_full, &filters, count);
     st.results = hits.iter().filter_map(|l| lobby_of(&l.id)).collect();
     for l in hits {
@@ -327,7 +399,12 @@ pub(super) fn search_done(search: u64, results: &[Lobby]) {
 
 /// A lobby list request's answer: the lobbies its filters pass, nearest first (the
 /// first near filter deciding first), at most its count.
-pub(super) fn list_hits(results: &[Lobby], allow_full: bool, filters: &[Filter], count: Option<usize>) -> Vec<Lobby> {
+pub(super) fn list_hits(
+    results: &[Lobby],
+    allow_full: bool,
+    filters: &[Filter],
+    count: Option<usize>,
+) -> Vec<Lobby> {
     let mut hits: Vec<Lobby> = results
         .iter()
         .filter(|l| l.namespace == NS && lobby_of(&l.id).is_some())
@@ -346,7 +423,11 @@ pub(super) fn list_hits(results: &[Lobby], allow_full: bool, filters: &[Filter],
     if !near.is_empty() {
         hits.sort_by_cached_key(|l| {
             near.iter()
-                .map(|(k, target)| visible_text(l, k).and_then(|t| t.trim().parse::<i64>().ok()).map_or(u64::MAX, |v| v.abs_diff(*target)))
+                .map(|(k, target)| {
+                    visible_text(l, k)
+                        .and_then(|t| t.trim().parse::<i64>().ok())
+                        .map_or(u64::MAX, |v| v.abs_diff(*target))
+                })
                 .collect::<Vec<u64>>()
         });
     }
@@ -388,9 +469,15 @@ pub(super) fn pump() {
         // Only from members of lobbies we're in (lobbychat.rs).
         let mut inbox = std::mem::take(&mut crate::sys::lock(&S).inbox);
         let me = lan.me();
-        let heard = inbox.sort(fresh, std::time::Instant::now(), MESSAGE_MAX, |lobby, who| {
-            lan.lobby(&core_id(lobby)).is_some_and(|l| l.member(me).is_some() && l.member(who).is_some())
-        });
+        let heard = inbox.sort(
+            fresh,
+            std::time::Instant::now(),
+            MESSAGE_MAX,
+            |lobby, who| {
+                lan.lobby(&core_id(lobby))
+                    .is_some_and(|l| l.member(me).is_some() && l.member(who).is_some())
+            },
+        );
         crate::sys::lock(&S).inbox = inbox;
         for (lobby, who, body) in heard {
             received_message(lobby, galaxy_id(who), body);
@@ -427,7 +514,12 @@ pub(super) static PROCESS: OnceLock<GenericDetour<VoidFn>> = OnceLock::new();
 pub(super) static GET_ERROR: OnceLock<GenericDetour<ErrorFn>> = OnceLock::new();
 
 pub(super) fn accessor(iface: Iface) -> usize {
-    let Some((_, h)) = ACCESSORS.get().and_then(|v| v.iter().find(|(i, _)| *i == iface)) else { return 0 };
+    let Some((_, h)) = ACCESSORS
+        .get()
+        .and_then(|v| v.iter().find(|(i, _)| *i == iface))
+    else {
+        return 0;
+    };
     let real = unsafe { h.call() };
     wrap(real, iface)
 }
@@ -533,23 +625,68 @@ crate::sys::ffi::ffi_fn! {
 /// Hooks Galaxy's accessors, ProcessData and GetError. Returns the addresses patched.
 pub fn attach(base: usize, name: &str, exports: &[Export]) -> Vec<usize> {
     MODULE.store(base, Ordering::Relaxed);
-    let find = |prefix: &str| exports.iter().find(|e| e.name.starts_with(prefix)).map(|e| e.addr as usize);
+    let find = |prefix: &str| {
+        exports
+            .iter()
+            .find(|e| e.name.starts_with(prefix))
+            .map(|e| e.addr as usize)
+    };
     let mut patched = Vec::new();
     let mut accessors = Vec::new();
     for (prefix, iface, f) in [
-        ("?ListenerRegistrar@api@galaxy@@", Iface::Registrar, detour_registrar as AccessorFn),
+        (
+            "?ListenerRegistrar@api@galaxy@@",
+            Iface::Registrar,
+            detour_registrar as AccessorFn,
+        ),
         ("?User@api@galaxy@@", Iface::User, detour_user as AccessorFn),
-        ("?Friends@api@galaxy@@", Iface::Friends, detour_friends as AccessorFn),
-        ("?Matchmaking@api@galaxy@@", Iface::Matchmaking, detour_matchmaking as AccessorFn),
-        ("?Networking@api@galaxy@@", Iface::Networking, detour_networking as AccessorFn),
-        ("?Stats@api@galaxy@@", Iface::Stats, detour_stats as AccessorFn),
-        ("?Utils@api@galaxy@@", Iface::Utils, detour_utils as AccessorFn),
+        (
+            "?Friends@api@galaxy@@",
+            Iface::Friends,
+            detour_friends as AccessorFn,
+        ),
+        (
+            "?Matchmaking@api@galaxy@@",
+            Iface::Matchmaking,
+            detour_matchmaking as AccessorFn,
+        ),
+        (
+            "?Networking@api@galaxy@@",
+            Iface::Networking,
+            detour_networking as AccessorFn,
+        ),
+        (
+            "?Stats@api@galaxy@@",
+            Iface::Stats,
+            detour_stats as AccessorFn,
+        ),
+        (
+            "?Utils@api@galaxy@@",
+            Iface::Utils,
+            detour_utils as AccessorFn,
+        ),
         ("?Apps@api@galaxy@@", Iface::Apps, detour_apps as AccessorFn),
-        ("?Storage@api@galaxy@@", Iface::Storage, detour_storage as AccessorFn),
-        ("?CloudStorage@api@galaxy@@", Iface::CloudStorage, detour_cloud_storage as AccessorFn),
-        ("?Telemetry@api@galaxy@@", Iface::Telemetry, detour_telemetry as AccessorFn),
+        (
+            "?Storage@api@galaxy@@",
+            Iface::Storage,
+            detour_storage as AccessorFn,
+        ),
+        (
+            "?CloudStorage@api@galaxy@@",
+            Iface::CloudStorage,
+            detour_cloud_storage as AccessorFn,
+        ),
+        (
+            "?Telemetry@api@galaxy@@",
+            Iface::Telemetry,
+            detour_telemetry as AccessorFn,
+        ),
         ("?Chat@api@galaxy@@", Iface::Chat, detour_chat as AccessorFn),
-        ("?CustomNetworking@api@galaxy@@", Iface::CustomNetworking, detour_custom_networking as AccessorFn),
+        (
+            "?CustomNetworking@api@galaxy@@",
+            Iface::CustomNetworking,
+            detour_custom_networking as AccessorFn,
+        ),
     ] {
         let Some(a) = find(prefix) else { continue };
         let target: AccessorFn = unsafe { std::mem::transmute(a) };
@@ -578,7 +715,10 @@ pub fn attach(base: usize, name: &str, exports: &[Export]) -> Vec<usize> {
         }
     }
     net::subscribe(Front::Galaxy);
-    log!("galaxy on for {name}: LAN players are friends, lobbies and P2P go over the LAN ({} exports hooked)", patched.len());
+    log!(
+        "galaxy on for {name}: LAN players are friends, lobbies and P2P go over the LAN ({} exports hooked)",
+        patched.len()
+    );
     patched
 }
 
@@ -588,4 +728,3 @@ where
 {
     crate::sys::detour::arm_at(slot, addr, detour, "galaxy", "detour")
 }
-

@@ -49,8 +49,9 @@ use std::ffi::{CString, c_char};
 use peerparty_core::{Attr, Lan, PeerId, Value};
 
 use super::{
-    CANCELED_BY_TITLE, DataBuffer, E_BAD_ARG, E_BAD_HANDLE, E_NO_BUFFER, E_UNSUPPORTED, NETWORK_NO_LONGER_EXISTS, OK,
-    REASON_REQUESTED, STATE, SUCCEEDED, State, cstring, handle, put, text, trace,
+    CANCELED_BY_TITLE, DataBuffer, E_BAD_ARG, E_BAD_HANDLE, E_NO_BUFFER, E_UNSUPPORTED,
+    NETWORK_NO_LONGER_EXISTS, OK, REASON_REQUESTED, STATE, SUCCEEDED, State, cstring, handle, put,
+    text, trace,
 };
 use crate::log;
 use crate::net;
@@ -475,9 +476,15 @@ fn to_frame(f: &AudioFormat, bytes: &[u8]) -> Frame {
     let samples: Vec<i16> = match (f.sample_type, f.bits_per_sample) {
         (SAMPLE_FLOAT, 32) => bytes
             .chunks_exact(4)
-            .map(|c| (f32::from_le_bytes([c[0], c[1], c[2], c[3]]) * 32767.0).clamp(-32768.0, 32767.0) as i16)
+            .map(|c| {
+                (f32::from_le_bytes([c[0], c[1], c[2], c[3]]) * 32767.0).clamp(-32768.0, 32767.0)
+                    as i16
+            })
             .collect(),
-        (SAMPLE_INTEGER, 16) => bytes.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect(),
+        (SAMPLE_INTEGER, 16) => bytes
+            .chunks_exact(2)
+            .map(|c| i16::from_le_bytes([c[0], c[1]]))
+            .collect(),
         (SAMPLE_INTEGER, 32) => bytes
             .chunks_exact(4)
             .map(|c| (i32::from_le_bytes([c[0], c[1], c[2], c[3]]) >> 16) as i16)
@@ -488,7 +495,9 @@ fn to_frame(f: &AudioFormat, bytes: &[u8]) -> Frame {
     let samples = if ch > 1 && f.interleaved == 0 {
         // Planar: all of channel 0, then channel 1...
         let n = samples.len() / ch;
-        (0..n * ch).map(|i| samples[(i % ch) * n + i / ch]).collect()
+        (0..n * ch)
+            .map(|i| samples[(i % ch) * n + i / ch])
+            .collect()
     } else {
         samples
     };
@@ -523,7 +532,10 @@ fn decode_text(b: &[u8]) -> Option<(String, Vec<u8>)> {
     if body.len() < n {
         return None;
     }
-    Some((String::from_utf8_lossy(&body[..n]).into_owned(), body[n..].to_vec()))
+    Some((
+        String::from_utf8_lossy(&body[..n]).into_owned(),
+        body[n..].to_vec(),
+    ))
 }
 
 #[link(name = "kernel32")]
@@ -550,7 +562,13 @@ impl State {
     }
 
     /// The remote chat control `peer` announced as `entity`, made if new.
-    pub(super) fn remote_chat_for(&mut self, peer: PeerId, entity: &str, language: &str, device: usize) -> (usize, bool) {
+    pub(super) fn remote_chat_for(
+        &mut self,
+        peer: PeerId,
+        entity: &str,
+        language: &str,
+        device: usize,
+    ) -> (usize, bool) {
         let found = self
             .chats
             .iter()
@@ -560,7 +578,8 @@ impl State {
             return (h, false);
         }
         let h = handle();
-        self.chats.insert(h, Chat::new(device, Some(peer), 0, entity, language));
+        self.chats
+            .insert(h, Chat::new(device, Some(peer), 0, entity, language));
         self.chat_order.push(h);
         (h, true)
     }
@@ -596,7 +615,9 @@ impl State {
             network: net,
             chat,
         });
-        let Some(c) = self.chats.get_mut(&chat) else { return };
+        let Some(c) = self.chats.get_mut(&chat) else {
+            return;
+        };
         c.networks.retain(|n| *n != net);
         if !c.networks.is_empty() {
             return;
@@ -622,7 +643,9 @@ impl State {
     /// Announces the network's first connected local chat control (or none) to the
     /// other copies.
     fn advertise(&self, lan: &Lan, net: usize) {
-        let Some(n) = self.networks.get(&net) else { return };
+        let Some(n) = self.networks.get(&net) else {
+            return;
+        };
         let r = match n.local_chats.first().and_then(|c| self.chats.get(c)) {
             Some(c) => {
                 let attrs = [
@@ -639,7 +662,12 @@ impl State {
                 ];
                 lan.update(&n.guid, None, &attrs, &[])
             }
-            None => lan.update(&n.guid, None, &[], &[CHAT_KEY.to_string(), CHAT_LANGUAGE_KEY.to_string()]),
+            None => lan.update(
+                &n.guid,
+                None,
+                &[],
+                &[CHAT_KEY.to_string(), CHAT_LANGUAGE_KEY.to_string()],
+            ),
         };
         if let Err(e) = r {
             log!("party-lan chat announcement on {}: {e:?}", n.guid);
@@ -647,7 +675,9 @@ impl State {
     }
 
     fn connect_chat(&mut self, lan: &Lan, net: usize, chat: usize, async_id: usize) {
-        let Some(n) = self.networks.get_mut(&net) else { return };
+        let Some(n) = self.networks.get_mut(&net) else {
+            return;
+        };
         let room = room_of(&n.guid);
         n.local_chats.push(chat);
         let guid = n.guid.clone();
@@ -671,7 +701,9 @@ impl State {
 
     /// A local chat control leaves `net` (disconnected, destroyed, or the network ended).
     fn disconnect_chat(&mut self, lan: &Lan, net: usize, chat: usize, reason: u32) {
-        let Some(n) = self.networks.get_mut(&net) else { return };
+        let Some(n) = self.networks.get_mut(&net) else {
+            return;
+        };
         n.local_chats.retain(|c| *c != chat);
         let room = room_of(&n.guid);
         let guid = n.guid.clone();
@@ -711,7 +743,9 @@ impl State {
     /// The network failed or ended: chat connections waiting for it fail, connected
     /// local chat controls leave it.
     pub(super) fn chats_network_ended(&mut self, lan: &Lan, net: usize, reason: u32) {
-        let Some(n) = self.networks.get_mut(&net) else { return };
+        let Some(n) = self.networks.get_mut(&net) else {
+            return;
+        };
         let pending = std::mem::take(&mut n.pending_chats);
         let local = n.local_chats.clone();
         let room = room_of(&n.guid);
@@ -741,7 +775,9 @@ impl State {
     /// Tells the network's voice room who may hear us and whom we hear, from the
     /// connected local chat controls' permissions, mutes, volumes, devices and streams.
     pub(super) fn apply_audio(&self, net: usize) {
-        let Some(n) = self.networks.get(&net) else { return };
+        let Some(n) = self.networks.get(&net) else {
+            return;
+        };
         let room = room_of(&n.guid);
         if !voice::joined(&room) {
             return;
@@ -751,13 +787,17 @@ impl State {
         let mut no_play = HashSet::new();
         let (mut device_in, mut device_out, mut sending) = (false, false, false);
         for l in &n.local_chats {
-            let Some(lc) = self.chats.get(l) else { continue };
+            let Some(lc) = self.chats.get(l) else {
+                continue;
+            };
             let input_on = lc.input.state == DEVICE_INITIALIZED;
             device_in |= input_on && lc.capture.is_none() && !lc.input_muted;
             device_out |= lc.output.state == DEVICE_INITIALIZED;
             sending |= (input_on || lc.capture.is_some()) && !lc.input_muted;
             for r in &n.chats {
-                let Some(rc) = self.chats.get(r) else { continue };
+                let Some(rc) = self.chats.get(r) else {
+                    continue;
+                };
                 let Some(peer) = rc.peer else { continue };
                 let perm = lc.permissions.get(r).copied().unwrap_or(0);
                 if perm & SEND_MICROPHONE_AUDIO != 0 {
@@ -788,9 +828,17 @@ impl State {
     }
 
     fn text_arrived(&mut self, net: usize, peer: PeerId, bytes: &[u8]) {
-        let Some((text, data)) = decode_text(bytes) else { return };
-        let Some(n) = self.networks.get(&net) else { return };
-        let sender = n.chats.iter().copied().find(|c| self.chats.get(c).is_some_and(|x| x.peer == Some(peer)));
+        let Some((text, data)) = decode_text(bytes) else {
+            return;
+        };
+        let Some(n) = self.networks.get(&net) else {
+            return;
+        };
+        let sender = n
+            .chats
+            .iter()
+            .copied()
+            .find(|c| self.chats.get(c).is_some_and(|x| x.peer == Some(peer)));
         let Some(sender) = sender else {
             log!("party-lan chat text from a player without a chat control here; dropped");
             return;
@@ -801,12 +849,18 @@ impl State {
             .copied()
             .filter(|l| {
                 self.chats.get(l).is_some_and(|lc| {
-                    lc.permissions.get(&sender).copied().unwrap_or(0) & RECEIVE_TEXT != 0 && !lc.text_muted.contains(&sender)
+                    lc.permissions.get(&sender).copied().unwrap_or(0) & RECEIVE_TEXT != 0
+                        && !lc.text_muted.contains(&sender)
                 })
             })
             .collect();
         trace("chat text received", || {
-            format!("{} chars, {} data bytes, {} receivers", text.chars().count(), data.len(), receivers.len())
+            format!(
+                "{} chars, {} data bytes, {} receivers",
+                text.chars().count(),
+                data.len(),
+                receivers.len()
+            )
         });
         if receivers.is_empty() {
             return;
@@ -845,7 +899,12 @@ impl State {
     }
 
     fn voice_arrived(&mut self, peer: PeerId, f: &Frame) {
-        let streams: Vec<usize> = self.chats.values().filter(|c| c.peer == Some(peer)).filter_map(|c| c.voice).collect();
+        let streams: Vec<usize> = self
+            .chats
+            .values()
+            .filter(|c| c.peer == Some(peer))
+            .filter_map(|c| c.voice)
+            .collect();
         if streams.is_empty() {
             return;
         }
@@ -863,7 +922,12 @@ impl State {
 pub(super) fn pump_chat(s: &mut State, lan: &Lan) {
     voice::pump(lan);
     // Live networks only (see `apply_all`): a left one would take the rejoined one's text.
-    let nets: Vec<(usize, String)> = s.networks.iter().filter(|(h, _)| !s.forgotten(**h)).map(|(h, n)| (*h, room_of(&n.guid))).collect();
+    let nets: Vec<(usize, String)> = s
+        .networks
+        .iter()
+        .filter(|(h, _)| !s.forgotten(**h))
+        .map(|(h, n)| (*h, room_of(&n.guid)))
+        .collect();
     for (net, room) in nets {
         if !voice::joined(&room) {
             continue;
@@ -974,7 +1038,13 @@ macro_rules! try_party {
     };
 }
 
-unsafe fn give_list(s: &mut State, kind: &'static str, items: Vec<usize>, count: *mut u32, out: *mut usize) -> u32 {
+unsafe fn give_list(
+    s: &mut State,
+    kind: &'static str,
+    items: Vec<usize>,
+    count: *mut u32,
+    out: *mut usize,
+) -> u32 {
     let (n, p) = s.list(kind, items);
     unsafe {
         put(count, n);
@@ -990,7 +1060,12 @@ unsafe fn local_get<T>(chat: usize, out: *mut T, f: impl FnOnce(&Chat) -> T) -> 
     OK
 }
 
-unsafe fn local_remote_get<T>(chat: usize, target: usize, out: *mut T, f: impl FnOnce(&Chat) -> T) -> u32 {
+unsafe fn local_remote_get<T>(
+    chat: usize,
+    target: usize,
+    out: *mut T,
+    f: impl FnOnce(&Chat) -> T,
+) -> u32 {
     let mut s = crate::sys::lock(&STATE);
     try_party!(check_remote(&s, target));
     let c = try_party!(local_mut(&mut s, chat));
@@ -1313,7 +1388,13 @@ crate::sys::ffi::ffi_fn! {
 }
 
 /// Input and output selections share their rules.
-unsafe fn set_device(chat: usize, ty: u32, context: *const c_char, async_id: usize, input: bool) -> u32 {
+unsafe fn set_device(
+    chat: usize,
+    ty: u32,
+    context: *const c_char,
+    async_id: usize,
+    input: bool,
+) -> u32 {
     if ty > SELECTION_MANUAL {
         return E_BAD_ARG;
     }
@@ -1336,7 +1417,10 @@ unsafe fn set_device(chat: usize, ty: u32, context: *const c_char, async_id: usi
     let found = if ty == SELECTION_NONE || !voice::devices_allowed() {
         None
     } else {
-        voice::snapshot().side(!input).resolve(&choice).map(|e| e.id.clone())
+        voice::snapshot()
+            .side(!input)
+            .resolve(&choice)
+            .map(|e| e.id.clone())
     };
     let state = match (ty, &found) {
         (SELECTION_NONE, _) => DEVICE_NONE,
@@ -1361,14 +1445,22 @@ unsafe fn set_device(chat: usize, ty: u32, context: *const c_char, async_id: usi
         voice::devices_allowed()
     );
     s.push(DeviceChanged {
-        ty: if input { LOCAL_CHAT_AUDIO_INPUT_CHANGED } else { LOCAL_CHAT_AUDIO_OUTPUT_CHANGED },
+        ty: if input {
+            LOCAL_CHAT_AUDIO_INPUT_CHANGED
+        } else {
+            LOCAL_CHAT_AUDIO_OUTPUT_CHANGED
+        },
         chat,
         state,
         detail: 0,
     });
     s.push_with(
         SetDeviceCompleted {
-            ty: if input { SET_CHAT_AUDIO_INPUT_COMPLETED } else { SET_CHAT_AUDIO_OUTPUT_COMPLETED },
+            ty: if input {
+                SET_CHAT_AUDIO_INPUT_COMPLETED
+            } else {
+                SET_CHAT_AUDIO_OUTPUT_COMPLETED
+            },
             result: SUCCEEDED,
             detail: 0,
             chat,
@@ -1385,7 +1477,13 @@ unsafe fn set_device(chat: usize, ty: u32, context: *const c_char, async_id: usi
     OK
 }
 
-unsafe fn get_selection(chat: usize, ty: *mut u32, context: *mut usize, device_id: *mut usize, input: bool) -> u32 {
+unsafe fn get_selection(
+    chat: usize,
+    ty: *mut u32,
+    context: *mut usize,
+    device_id: *mut usize,
+    input: bool,
+) -> u32 {
     let mut s = crate::sys::lock(&STATE);
     let c = try_party!(local_mut(&mut s, chat));
     let sel = if input { &c.input } else { &c.output };
@@ -1557,7 +1655,11 @@ fn set_incoming_muted(chat: usize, target: usize, muted: u8, audio: bool) -> u32
     }
     try_party!(check_remote(&s, target));
     let c = try_party!(local_mut(&mut s, chat));
-    let set = if audio { &mut c.audio_muted } else { &mut c.text_muted };
+    let set = if audio {
+        &mut c.audio_muted
+    } else {
+        &mut c.text_muted
+    };
     if muted != 0 {
         set.insert(target);
     } else {
@@ -1674,12 +1776,18 @@ fn slot(c: &mut Chat, kind: StreamKind) -> &mut Option<usize> {
 }
 
 /// Makes, replaces or (null configuration) removes a chat control's stream.
-unsafe fn configure_stream(chat: usize, config: *const StreamConfig, async_id: usize, kind: StreamKind) -> u32 {
+unsafe fn configure_stream(
+    chat: usize,
+    config: *const StreamConfig,
+    async_id: usize,
+    kind: StreamKind,
+) -> u32 {
     let requested = if config.is_null() {
         None
     } else {
         let c = unsafe { config.read_unaligned() };
-        let format = (c.format != 0).then(|| unsafe { (c.format as *const AudioFormat).read_unaligned() });
+        let format =
+            (c.format != 0).then(|| unsafe { (c.format as *const AudioFormat).read_unaligned() });
         Some((format, c.max_total_ms))
     };
     let mut guard = crate::sys::lock(&STATE);
@@ -1695,7 +1803,9 @@ unsafe fn configure_stream(chat: usize, config: *const StreamConfig, async_id: u
         // A local chat control's own voice stream (its processed microphone audio
         // handed to the game) isn't carried.
         StreamKind::Voice if local => {
-            super::note("PartyChatControlConfigureAudioManipulationVoiceStream for a local chat control");
+            super::note(
+                "PartyChatControlConfigureAudioManipulationVoiceStream for a local chat control",
+            );
             return E_UNSUPPORTED;
         }
         StreamKind::Capture | StreamKind::Render if !local => return E_BAD_ARG,
@@ -1703,7 +1813,9 @@ unsafe fn configure_stream(chat: usize, config: *const StreamConfig, async_id: u
     }
     let format = match (kind, requested.as_ref().and_then(|r| r.0)) {
         (StreamKind::Voice, Some(f)) if f != voice_format(false) => return E_BAD_ARG,
-        (StreamKind::Capture, Some(f)) if !format_supported(&f) || f.channel_count != 1 => return E_BAD_ARG,
+        (StreamKind::Capture, Some(f)) if !format_supported(&f) || f.channel_count != 1 => {
+            return E_BAD_ARG;
+        }
         (StreamKind::Render, Some(f)) if !format_supported(&f) => return E_BAD_ARG,
         (_, Some(f)) => f,
         (StreamKind::Voice, None) => voice_format(false),
@@ -1719,7 +1831,8 @@ unsafe fn configure_stream(chat: usize, config: *const StreamConfig, async_id: u
     };
     let new = requested.map(|(_, max_ms)| {
         let h = handle();
-        s.streams.insert(h, Stream::new(chat, kind, format, max_ms.max(40)));
+        s.streams
+            .insert(h, Stream::new(chat, kind, format, max_ms.max(40)));
         h
     });
     let Some(c) = s.chats.get_mut(&chat) else {
@@ -1728,7 +1841,9 @@ unsafe fn configure_stream(chat: usize, config: *const StreamConfig, async_id: u
     let old = std::mem::replace(slot(c, kind), new);
     // The old stream stays valid until the game has seen this batch.
     s.forget.extend(old);
-    let config_ptr = new.and_then(|h| s.streams.get(&h)).map_or(0, |st| &*st.config as *const StreamConfig as usize);
+    let config_ptr = new
+        .and_then(|h| s.streams.get(&h))
+        .map_or(0, |st| &*st.config as *const StreamConfig as usize);
     let ty = match kind {
         StreamKind::Voice => CONFIGURE_VOICE_STREAM_COMPLETED,
         StreamKind::Capture => CONFIGURE_CAPTURE_STREAM_COMPLETED,
@@ -1763,9 +1878,18 @@ unsafe fn get_stream(chat: usize, out: *mut usize, kind: StreamKind) -> u32 {
     if h.is_some() { OK } else { E_BAD_ARG }
 }
 
-unsafe fn stream_get<T>(stream: usize, out: *mut T, voice_only: bool, f: impl FnOnce(&Stream) -> T) -> u32 {
+unsafe fn stream_get<T>(
+    stream: usize,
+    out: *mut T,
+    voice_only: bool,
+    f: impl FnOnce(&Stream) -> T,
+) -> u32 {
     let s = crate::sys::lock(&STATE);
-    let Some(st) = s.streams.get(&stream).filter(|st| !voice_only || st.kind == StreamKind::Voice) else {
+    let Some(st) = s
+        .streams
+        .get(&stream)
+        .filter(|st| !voice_only || st.kind == StreamKind::Voice)
+    else {
         return E_BAD_HANDLE;
     };
     unsafe { put(out, f(st)) };
@@ -1881,9 +2005,15 @@ mod tests {
         assert_eq!(std::mem::size_of::<AudioFormat>(), 20);
         assert_eq!(std::mem::size_of::<StreamConfig>(), 2 * p);
         assert_eq!(std::mem::offset_of!(CreateChatCompleted, device), o(12));
-        assert_eq!(std::mem::offset_of!(CreateChatCompleted, chat), o(12) + 4 * p);
+        assert_eq!(
+            std::mem::offset_of!(CreateChatCompleted, chat),
+            o(12) + 4 * p
+        );
         assert_eq!(std::mem::offset_of!(ChatDestroyed, reason), p * 2);
-        assert_eq!(std::mem::offset_of!(SetBitrateCompleted, async_id), o(o(12) + p + 4));
+        assert_eq!(
+            std::mem::offset_of!(SetBitrateCompleted, async_id),
+            o(o(12) + p + 4)
+        );
         if p == 8 {
             // x64, as the PlayFab Party DLLs games ship are.
             assert_eq!(std::mem::offset_of!(TextReceived, receiver_count), 16);
@@ -1908,8 +2038,14 @@ mod tests {
     #[test]
     fn chat_text_round_trips() {
         let m = encode_text("hello, LAN \u{2713}", &[1, 2, 3]);
-        assert_eq!(decode_text(&m), Some(("hello, LAN \u{2713}".to_string(), vec![1, 2, 3])));
-        assert_eq!(decode_text(&encode_text("", &[])), Some((String::new(), Vec::new())));
+        assert_eq!(
+            decode_text(&m),
+            Some(("hello, LAN \u{2713}".to_string(), vec![1, 2, 3]))
+        );
+        assert_eq!(
+            decode_text(&encode_text("", &[])),
+            Some((String::new(), Vec::new()))
+        );
         assert_eq!(decode_text(&[TEXT_MESSAGE, 9, 0, 0, 0, b'x']), None);
         assert_eq!(decode_text(&[7]), None);
     }
@@ -1918,7 +2054,10 @@ mod tests {
     fn game_audio_becomes_pcm() {
         // Party's capture format: 24 kHz mono float.
         let f = voice_format(true);
-        let bytes: Vec<u8> = [0.5f32, -1.0, 0.0].iter().flat_map(|x| x.to_le_bytes()).collect();
+        let bytes: Vec<u8> = [0.5f32, -1.0, 0.0]
+            .iter()
+            .flat_map(|x| x.to_le_bytes())
+            .collect();
         let fr = to_frame(&f, &bytes);
         assert_eq!((fr.rate, fr.channels), (24_000, 1));
         assert_eq!(fr.samples, vec![16383, -32767, 0]);
@@ -1931,10 +2070,16 @@ mod tests {
             sample_type: SAMPLE_INTEGER,
             interleaved: 0,
         };
-        let bytes: Vec<u8> = [1i16, 2, 3, -1, -2, -3].iter().flat_map(|x| x.to_le_bytes()).collect();
+        let bytes: Vec<u8> = [1i16, 2, 3, -1, -2, -3]
+            .iter()
+            .flat_map(|x| x.to_le_bytes())
+            .collect();
         assert_eq!(to_frame(&planar, &bytes).samples, vec![1, -1, 2, -2, 3, -3]);
         assert!(format_supported(&planar));
-        assert!(!format_supported(&AudioFormat { bits_per_sample: 8, ..planar }));
+        assert!(!format_supported(&AudioFormat {
+            bits_per_sample: 8,
+            ..planar
+        }));
     }
 
     #[test]
@@ -1955,7 +2100,10 @@ mod tests {
     #[test]
     fn the_default_language_is_bcp47() {
         let l = default_language();
-        assert!(!l.is_empty() && l.len() <= MAX_LANGUAGE && !l.contains('\0'), "{l}");
+        assert!(
+            !l.is_empty() && l.len() <= MAX_LANGUAGE && !l.contains('\0'),
+            "{l}"
+        );
     }
 
     #[test]

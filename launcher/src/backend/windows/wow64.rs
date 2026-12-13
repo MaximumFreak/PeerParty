@@ -68,15 +68,24 @@ pub unsafe fn inject(pi: &PROCESS_INFORMATION, dll: &Path, hide_xlive: bool) -> 
         // When xlive.dll is absent from disk, hide its static import descriptor while
         // the loader maps the remaining imports so it doesn't abort with 0xC0000135,
         // then restore the descriptor before loading the hook DLL.
-        let hidden = if hide_xlive { hide_import(h, base, lfanew, "xlive.dll")? } else { None };
+        let hidden = if hide_xlive {
+            hide_import(h, base, lfanew, "xlive.dll")?
+        } else {
+            None
+        };
 
         let parked = if managed {
-            eprintln!("peerparty: the game is a 32-bit .NET program: PeerParty attaches before its runtime starts");
+            eprintln!(
+                "peerparty: the game is a 32-bit .NET program: PeerParty attaches before its runtime starts"
+            );
             park_on_stub(pi, &mut ctx, Start::Eip)
         } else if ctx.Eax == entry {
             park_on_stub(pi, &mut ctx, Start::Eax)
         } else {
-            eprintln!("peerparty: the game's start address ({:#x}) isn't its entry point ({entry:#x}): attaching at the entry point", ctx.Eax);
+            eprintln!(
+                "peerparty: the game's start address ({:#x}) isn't its entry point ({entry:#x}): attaching at the entry point",
+                ctx.Eax
+            );
             park_on_entry(pi, entry)
         };
         if let Some(h_imp) = hidden {
@@ -134,7 +143,11 @@ enum Start {
 /// The stub sets a flag before it spins: a thread that hasn't run yet reads back the
 /// eip it was given, so with the stub at eip, eip alone said "parked" before the loader
 /// had run.
-unsafe fn park_on_stub(pi: &PROCESS_INFORMATION, ctx: &mut WOW64_CONTEXT, start: Start) -> Result<(), String> {
+unsafe fn park_on_stub(
+    pi: &PROCESS_INFORMATION,
+    ctx: &mut WOW64_CONTEXT,
+    start: Start,
+) -> Result<(), String> {
     unsafe {
         let h = pi.hProcess;
         let flag = VirtualAllocEx(h, ptr::null(), 4, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
@@ -164,13 +177,14 @@ unsafe fn park_on_stub(pi: &PROCESS_INFORMATION, ctx: &mut WOW64_CONTEXT, start:
         // Whatever happened, the game must not keep spinning on our stub.
         let mut jump = [0xE9, 0, 0, 0, 0];
         jump[1..].copy_from_slice(&target.wrapping_sub(spin + 5).to_le_bytes());
-        let released = if VirtualProtectEx(h, stub as *const c_void, 12, PAGE_READWRITE, &mut old) == 0 {
-            Err(os_error("VirtualProtectEx(start stub write)"))
-        } else {
-            let w = write_code(h, spin, &jump);
-            VirtualProtectEx(h, stub as *const c_void, 12, PAGE_EXECUTE_READ, &mut old);
-            w
-        };
+        let released =
+            if VirtualProtectEx(h, stub as *const c_void, 12, PAGE_READWRITE, &mut old) == 0 {
+                Err(os_error("VirtualProtectEx(start stub write)"))
+            } else {
+                let w = write_code(h, spin, &jump);
+                VirtualProtectEx(h, stub as *const c_void, 12, PAGE_EXECUTE_READ, &mut old);
+                w
+            };
         parked?;
         released
     }
@@ -193,13 +207,14 @@ unsafe fn park_on_entry(pi: &PROCESS_INFORMATION, entry: u32) -> Result<(), Stri
         let parked = park(pi, entry, None);
         // Whatever happened, the game must not keep spinning on our patch.
         let mut cur = 0u32;
-        let restored = if VirtualProtectEx(h, entry as *const c_void, 2, PAGE_READWRITE, &mut cur) == 0 {
-            Err(os_error("VirtualProtectEx(entry point restore)"))
-        } else {
-            let w = write_code(h, entry, &saved);
-            VirtualProtectEx(h, entry as *const c_void, 2, old, &mut cur);
-            w
-        };
+        let restored =
+            if VirtualProtectEx(h, entry as *const c_void, 2, PAGE_READWRITE, &mut cur) == 0 {
+                Err(os_error("VirtualProtectEx(entry point restore)"))
+            } else {
+                let w = write_code(h, entry, &saved);
+                VirtualProtectEx(h, entry as *const c_void, 2, old, &mut cur);
+                w
+            };
         parked?;
         restored
     }
@@ -221,21 +236,37 @@ unsafe fn park(pi: &PROCESS_INFORMATION, at: u32, flag: Option<u32>) -> Result<(
                 // past the stub, so the game started without the hook, and has quit.
                 let why = os_error("SuspendThread");
                 let mut code = 0u32;
-                let ended = GetExitCodeProcess(pi.hProcess, &mut code) != 0 && code != STILL_ACTIVE as u32;
-                let state = if ended { format!("the game had already ended with exit code {code} ({code:#010X})") } else { "the game's main thread was ending".into() };
-                return Err(format!("{why}: {state} {:.1} s after it started, without stopping where PeerParty waits for it (at {at:#x}; last seen at {last:#x})", started.elapsed().as_secs_f64()));
+                let ended =
+                    GetExitCodeProcess(pi.hProcess, &mut code) != 0 && code != STILL_ACTIVE as u32;
+                let state = if ended {
+                    format!("the game had already ended with exit code {code} ({code:#010X})")
+                } else {
+                    "the game's main thread was ending".into()
+                };
+                return Err(format!(
+                    "{why}: {state} {:.1} s after it started, without stopping where PeerParty waits for it (at {at:#x}; last seen at {last:#x})",
+                    started.elapsed().as_secs_f64()
+                ));
             }
             let mut ctx: WOW64_CONTEXT = mem::zeroed();
             ctx.ContextFlags = WOW64_CONTEXT_CONTROL;
             if Wow64GetThreadContext(pi.hThread, &mut ctx) != 0 {
-                if ctx.Eip == at && flag.is_none_or(|f| read_bytes::<1>(pi.hProcess, f).is_ok_and(|b| b[0] == 1)) {
-                    eprintln!("peerparty: the game's main thread stopped for the hook after {:.2} s", started.elapsed().as_secs_f64());
+                if ctx.Eip == at
+                    && flag.is_none_or(|f| read_bytes::<1>(pi.hProcess, f).is_ok_and(|b| b[0] == 1))
+                {
+                    eprintln!(
+                        "peerparty: the game's main thread stopped for the hook after {:.2} s",
+                        started.elapsed().as_secs_f64()
+                    );
                     return Ok(());
                 }
                 last = ctx.Eip;
             }
             if started.elapsed() > LOADER_TIMEOUT {
-                return Err(format!("the game never reached its entry point within {} s (waited at {at:#x}; last seen at {last:#x})", LOADER_TIMEOUT.as_secs()));
+                return Err(format!(
+                    "the game never reached its entry point within {} s (waited at {at:#x}; last seen at {last:#x})",
+                    LOADER_TIMEOUT.as_secs()
+                ));
             }
             ResumeThread(pi.hThread);
         }
@@ -358,9 +389,17 @@ struct HiddenImport {
 
 /// Temporarily splices `dll_name` out of the suspended PE32 image's import descriptor
 /// array (shifting later descriptors down) so Windows' loader skips it.
-unsafe fn hide_import(h: HANDLE, base: u32, lfanew: u32, dll_name: &str) -> Result<Option<HiddenImport>, String> {
+unsafe fn hide_import(
+    h: HANDLE,
+    base: u32,
+    lfanew: u32,
+    dll_name: &str,
+) -> Result<Option<HiddenImport>, String> {
     unsafe {
-        let opt = base.checked_add(lfanew).and_then(|a| a.checked_add(24)).ok_or("PE header overflow")?;
+        let opt = base
+            .checked_add(lfanew)
+            .and_then(|a| a.checked_add(24))
+            .ok_or("PE header overflow")?;
         if read_u16(h, opt)? != 0x10b {
             return Ok(None);
         }
@@ -376,7 +415,9 @@ unsafe fn hide_import(h: HANDLE, base: u32, lfanew: u32, dll_name: &str) -> Resu
         let mut matches = Vec::new();
         let mut end = None;
         for i in 0..256u32 {
-            let Some(desc) = imp_base.checked_add(i * 20) else { break };
+            let Some(desc) = imp_base.checked_add(i * 20) else {
+                break;
+            };
             let name_rva = read_u32(h, desc + 12)?;
             if name_rva == 0 {
                 end = Some(i);
@@ -394,7 +435,14 @@ unsafe fn hide_import(h: HANDLE, base: u32, lfanew: u32, dll_name: &str) -> Resu
         let addr = imp_base + first * 20;
         let len = (end - first + 1) as usize * 20;
         let mut saved = vec![0u8; len];
-        if ReadProcessMemory(h, addr as usize as *const c_void, saved.as_mut_ptr().cast(), len, ptr::null_mut()) == 0 {
+        if ReadProcessMemory(
+            h,
+            addr as usize as *const c_void,
+            saved.as_mut_ptr().cast(),
+            len,
+            ptr::null_mut(),
+        ) == 0
+        {
             return Err(os_error("ReadProcessMemory(import descriptor)"));
         }
         let mut patched = Vec::with_capacity(len);
@@ -406,7 +454,14 @@ unsafe fn hide_import(h: HANDLE, base: u32, lfanew: u32, dll_name: &str) -> Resu
         }
         patched.resize(len, 0);
         let mut old = 0u32;
-        if VirtualProtectEx(h, addr as usize as *const c_void, len, PAGE_READWRITE, &mut old) == 0 {
+        if VirtualProtectEx(
+            h,
+            addr as usize as *const c_void,
+            len,
+            PAGE_READWRITE,
+            &mut old,
+        ) == 0
+        {
             return Err(os_error("VirtualProtectEx(import descriptor)"));
         }
         let w = write_raw(h, addr, &patched);
@@ -422,7 +477,14 @@ unsafe fn hide_import(h: HANDLE, base: u32, lfanew: u32, dll_name: &str) -> Resu
             let b_bytes = read_bytes::<8>(h, b_addr)?;
             if b_bytes != [0u8; 8] {
                 let mut b_old = 0u32;
-                if VirtualProtectEx(h, b_addr as usize as *const c_void, 8, PAGE_READWRITE, &mut b_old) != 0 {
+                if VirtualProtectEx(
+                    h,
+                    b_addr as usize as *const c_void,
+                    8,
+                    PAGE_READWRITE,
+                    &mut b_old,
+                ) != 0
+                {
                     let _ = write_raw(h, b_addr, &[0u8; 8]);
                     let mut b_cur = 0u32;
                     VirtualProtectEx(h, b_addr as usize as *const c_void, 8, b_old, &mut b_cur);
@@ -430,7 +492,11 @@ unsafe fn hide_import(h: HANDLE, base: u32, lfanew: u32, dll_name: &str) -> Resu
                 }
             }
         }
-        Ok(Some(HiddenImport { addr, saved, bound_dir }))
+        Ok(Some(HiddenImport {
+            addr,
+            saved,
+            bound_dir,
+        }))
     }
 }
 
@@ -439,26 +505,53 @@ unsafe fn restore_import(h: HANDLE, hidden: &HiddenImport) -> Result<(), String>
     unsafe {
         if let Some((b_addr, b_bytes)) = hidden.bound_dir {
             let mut b_old = 0u32;
-            if VirtualProtectEx(h, b_addr as usize as *const c_void, 8, PAGE_READWRITE, &mut b_old) != 0 {
+            if VirtualProtectEx(
+                h,
+                b_addr as usize as *const c_void,
+                8,
+                PAGE_READWRITE,
+                &mut b_old,
+            ) != 0
+            {
                 let _ = write_raw(h, b_addr, &b_bytes);
                 let mut b_cur = 0u32;
                 VirtualProtectEx(h, b_addr as usize as *const c_void, 8, b_old, &mut b_cur);
             }
         }
         let mut old = 0u32;
-        if VirtualProtectEx(h, hidden.addr as usize as *const c_void, hidden.saved.len(), PAGE_READWRITE, &mut old) == 0 {
+        if VirtualProtectEx(
+            h,
+            hidden.addr as usize as *const c_void,
+            hidden.saved.len(),
+            PAGE_READWRITE,
+            &mut old,
+        ) == 0
+        {
             return Err(os_error("VirtualProtectEx(import descriptor restore)"));
         }
         let w = write_raw(h, hidden.addr, &hidden.saved);
         let mut cur = 0u32;
-        VirtualProtectEx(h, hidden.addr as usize as *const c_void, hidden.saved.len(), old, &mut cur);
+        VirtualProtectEx(
+            h,
+            hidden.addr as usize as *const c_void,
+            hidden.saved.len(),
+            old,
+            &mut cur,
+        );
         w
     }
 }
 
 unsafe fn write_raw(h: HANDLE, addr: u32, bytes: &[u8]) -> Result<(), String> {
     unsafe {
-        if WriteProcessMemory(h, addr as usize as *const c_void, bytes.as_ptr().cast(), bytes.len(), ptr::null_mut()) == 0 {
+        if WriteProcessMemory(
+            h,
+            addr as usize as *const c_void,
+            bytes.as_ptr().cast(),
+            bytes.len(),
+            ptr::null_mut(),
+        ) == 0
+        {
             return Err(os_error("WriteProcessMemory(import descriptor)"));
         }
         Ok(())

@@ -33,7 +33,14 @@ pub enum Armed {
 /// freezing are in `enable`, one copy for every hook there is (hundreds of signatures
 /// each had a whole copy of all of it).
 #[inline]
-pub fn try_arm<T>(slot: &OnceLock<GenericDetour<T>>, target: T, detour: T, tag: &str, label: &str, freeze: bool) -> Armed
+pub fn try_arm<T>(
+    slot: &OnceLock<GenericDetour<T>>,
+    target: T,
+    detour: T,
+    tag: &str,
+    label: &str,
+    freeze: bool,
+) -> Armed
 where
     T: retour::Function + Copy + Send + Sync + 'static,
 {
@@ -49,10 +56,24 @@ where
         return Armed::Untouched;
     }
     let hook = slot.get().unwrap();
-    if freeze && defer(target.to_ptr() as usize, (hook as *const GenericDetour<T>).cast(), enable_one::<T>, tag, label) {
+    if freeze
+        && defer(
+            target.to_ptr() as usize,
+            (hook as *const GenericDetour<T>).cast(),
+            enable_one::<T>,
+            tag,
+            label,
+        )
+    {
         return Armed::Hooked;
     }
-    enable(&|| unsafe { hook.enable() }, target.to_ptr() as usize, freeze, tag, label)
+    enable(
+        &|| unsafe { hook.enable() },
+        target.to_ptr() as usize,
+        freeze,
+        tag,
+        label,
+    )
 }
 
 /// Enables the detour at `hook` (a `GenericDetour<T>` in a slot, which lives as long
@@ -76,10 +97,21 @@ thread_local! {
 
 /// Inside `batch`: notes a detour to enable at its end (true), else false.
 #[inline(never)]
-fn defer(at: usize, hook: *const (), enable: unsafe fn(*const ()) -> retour::Result<()>, tag: &str, label: &str) -> bool {
+fn defer(
+    at: usize,
+    hook: *const (),
+    enable: unsafe fn(*const ()) -> retour::Result<()>,
+    tag: &str,
+    label: &str,
+) -> bool {
     BATCH.with(|b| match b.borrow_mut().as_mut() {
         Some(list) => {
-            list.push(Deferred { at, hook, enable, name: format!("{tag} {label}") });
+            list.push(Deferred {
+                at,
+                hook,
+                enable,
+                name: format!("{tag} {label}"),
+            });
             true
         }
         None => false,
@@ -129,7 +161,10 @@ fn finish() {
             None => n += 1,
         }
     }
-    log!("hooks: {n} of {} enabled with the game's threads paused once", list.len());
+    log!(
+        "hooks: {n} of {} enabled with the game's threads paused once",
+        list.len()
+    );
 }
 
 /// A detour not made: already there (`None`), or retour's reason.
@@ -145,7 +180,13 @@ fn untouched(tag: &str, label: &str, why: Option<&retour::Error>) -> Armed {
 /// Enables a detour just made on the function at `at` (with the other threads paused
 /// when `freeze`), under the hook lock the caller holds.
 #[inline(never)]
-fn enable(on: &dyn Fn() -> retour::Result<()>, at: usize, freeze: bool, tag: &str, label: &str) -> Armed {
+fn enable(
+    on: &dyn Fn() -> retour::Result<()>,
+    at: usize,
+    freeze: bool,
+    tag: &str,
+    label: &str,
+) -> Armed {
     let enabled = if freeze { frozen(at, on) } else { on() };
     match enabled {
         Ok(()) => Armed::Hooked,
@@ -158,7 +199,13 @@ fn enable(on: &dyn Fn() -> retour::Result<()>, at: usize, freeze: bool, tag: &st
 
 /// `try_arm` without freezing: whether the detour is in place now.
 #[inline]
-pub fn arm<T>(slot: &OnceLock<GenericDetour<T>>, target: T, detour: T, tag: &str, label: &str) -> bool
+pub fn arm<T>(
+    slot: &OnceLock<GenericDetour<T>>,
+    target: T,
+    detour: T,
+    tag: &str,
+    label: &str,
+) -> bool
 where
     T: retour::Function + Copy + Send + Sync + 'static,
 {
@@ -167,7 +214,13 @@ where
 
 /// `arm` for a function known by its address.
 #[inline]
-pub fn arm_at<T>(slot: &OnceLock<GenericDetour<T>>, addr: usize, detour: T, tag: &str, label: &str) -> bool
+pub fn arm_at<T>(
+    slot: &OnceLock<GenericDetour<T>>,
+    addr: usize,
+    detour: T,
+    tag: &str,
+    label: &str,
+) -> bool
 where
     T: retour::Function + Copy + Send + Sync + 'static,
 {
@@ -191,7 +244,9 @@ impl Source<'_> {
     #[inline(never)]
     pub fn addr(&self, tag: &str, name: &std::ffi::CStr) -> Option<usize> {
         match self {
-            Source::Exports(exports) => export_addr(exports, tag, name.to_str().unwrap_or("")).map(|a| a as usize),
+            Source::Exports(exports) => {
+                export_addr(exports, tag, name.to_str().unwrap_or("")).map(|a| a as usize)
+            }
             Source::Loaded(find) => find(name),
         }
     }
@@ -199,18 +254,40 @@ impl Source<'_> {
 
 /// Arms `detour` on `name` from `src` into `slot`: 1 when hooked.
 #[inline]
-pub fn arm_from<T>(src: &Source, slot: &OnceLock<GenericDetour<T>>, name: &std::ffi::CStr, detour: T, tag: &str) -> usize
+pub fn arm_from<T>(
+    src: &Source,
+    slot: &OnceLock<GenericDetour<T>>,
+    name: &std::ffi::CStr,
+    detour: T,
+    tag: &str,
+) -> usize
 where
     T: retour::Function + Copy + Send + Sync + 'static,
 {
-    let Some(a) = src.addr(tag, name) else { return 0 };
+    let Some(a) = src.addr(tag, name) else {
+        return 0;
+    };
     let target: T = unsafe { T::from_ptr(a as *const ()) };
-    usize::from(try_arm(slot, target, detour, tag, name.to_str().unwrap_or(""), matches!(src, Source::Loaded(_))) == Armed::Hooked)
+    usize::from(
+        try_arm(
+            slot,
+            target,
+            detour,
+            tag,
+            name.to_str().unwrap_or(""),
+            matches!(src, Source::Loaded(_)),
+        ) == Armed::Hooked,
+    )
 }
 
 /// Finds the export `name` and hands its address to `install`: 1 when that hooked it.
 #[inline]
-pub fn hook_one(exports: &[Export], tag: &str, name: &str, install: impl FnOnce(*const ()) -> bool) -> usize {
+pub fn hook_one(
+    exports: &[Export],
+    tag: &str,
+    name: &str,
+    install: impl FnOnce(*const ()) -> bool,
+) -> usize {
     export_addr(exports, tag, name).map_or(0, |a| usize::from(install(a)))
 }
 
@@ -233,7 +310,11 @@ mod tests {
     /// Long enough a prologue for a detour, with no jump back into it.
     #[inline(never)]
     extern "system" fn target(a: u64, b: u64, c: u64) -> u64 {
-        let (a, b, c) = (std::hint::black_box(a), std::hint::black_box(b), std::hint::black_box(c));
+        let (a, b, c) = (
+            std::hint::black_box(a),
+            std::hint::black_box(b),
+            std::hint::black_box(c),
+        );
         a.wrapping_mul(1_000_003).wrapping_add(b.rotate_left(7)) ^ c.wrapping_mul(31)
     }
 
@@ -245,7 +326,11 @@ mod tests {
 
     #[inline(never)]
     extern "system" fn other(a: u64, b: u64, c: u64) -> u64 {
-        let (a, b, c) = (std::hint::black_box(a), std::hint::black_box(b), std::hint::black_box(c));
+        let (a, b, c) = (
+            std::hint::black_box(a),
+            std::hint::black_box(b),
+            std::hint::black_box(c),
+        );
         a.wrapping_mul(7_000_001).wrapping_sub(b.rotate_right(5)) ^ c.wrapping_mul(17)
     }
 
@@ -281,7 +366,11 @@ mod tests {
         assert_ne!(first, Armed::Failed);
         if first == Armed::Hooked {
             assert_eq!(std::hint::black_box(f)(3, 4, 5), want.wrapping_mul(2));
-            assert_eq!(try_arm(&SLOT, f, doubled as F, "test", "target", true), Armed::Untouched, "taken");
+            assert_eq!(
+                try_arm(&SLOT, f, doubled as F, "test", "target", true),
+                Armed::Untouched,
+                "taken"
+            );
         }
         assert!(!arm_at(&SLOT, 0, doubled as F, "test", "nothing"));
         assert_eq!(hook_one(&[], "test", "missing", |_| true), 0);

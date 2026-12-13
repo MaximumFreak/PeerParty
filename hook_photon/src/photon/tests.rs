@@ -2,10 +2,10 @@
 //! (Luxon doc/gp_binary_v18.md) plus round trips of
 //! every value shape in both protocols.
 
-use crate::util::crypto::Aes256;
 use super::message::*;
 use super::value::*;
 use super::{gp16, gp18};
+use crate::util::crypto::Aes256;
 
 fn enc(p: Proto, v: &Value) -> Vec<u8> {
     let mut w = Vec::new();
@@ -33,23 +33,52 @@ fn v16_vectors() {
     assert_eq!(enc(p, &Value::Null), [b'*']);
     assert_eq!(enc(p, &Value::Float(1.0)), [b'f', 0x3F, 0x80, 0, 0]);
     assert_eq!(enc(p, &Value::Bytes(vec![7, 8])), [b'x', 0, 0, 0, 2, 7, 8]);
-    assert_eq!(enc(p, &Value::Ints(vec![1, 2])), [b'y', 0, 2, b'i', 0, 0, 0, 1, 0, 0, 0, 2]);
-    assert_eq!(enc(p, &Value::Strs(vec!["a".into()])), [b'a', 0, 1, 0, 1, b'a']);
     assert_eq!(
-        enc(p, &Value::Hashtable(vec![(Value::Byte(1), Value::Bool(true))])),
+        enc(p, &Value::Ints(vec![1, 2])),
+        [b'y', 0, 2, b'i', 0, 0, 0, 1, 0, 0, 0, 2]
+    );
+    assert_eq!(
+        enc(p, &Value::Strs(vec!["a".into()])),
+        [b'a', 0, 1, 0, 1, b'a']
+    );
+    assert_eq!(
+        enc(
+            p,
+            &Value::Hashtable(vec![(Value::Byte(1), Value::Bool(true))])
+        ),
         [b'h', 0, 1, b'b', 1, b'o', 1]
     );
     assert_eq!(
-        enc(p, &Value::Dict(DictTy { key: Ty::Str, val: Ty::Any }, vec![(s("a"), Value::Int(1))])),
+        enc(
+            p,
+            &Value::Dict(
+                DictTy {
+                    key: Ty::Str,
+                    val: Ty::Any
+                },
+                vec![(s("a"), Value::Int(1))]
+            )
+        ),
         [b'D', b's', 0, 0, 1, 0, 1, b'a', b'i', 0, 0, 0, 1]
     );
-    assert_eq!(enc(p, &Value::Custom(b'V', vec![1, 2])), [b'c', b'V', 0, 2, 1, 2]);
+    assert_eq!(
+        enc(p, &Value::Custom(b'V', vec![1, 2])),
+        [b'c', b'V', 0, 2, 1, 2]
+    );
     // string[] is written as its own type code, as the client does. What the real client writes for int[]: 'n' with an i32 count is read too.
-    assert_eq!(dec(p, &[b'n', 0, 0, 0, 1, 0, 0, 0, 9]), Value::Ints(vec![9]));
+    assert_eq!(
+        dec(p, &[b'n', 0, 0, 0, 1, 0, 0, 0, 9]),
+        Value::Ints(vec![9])
+    );
     let mut w = Vec::new();
     gp16::write_response_body(
         &mut w,
-        &Response { code: 230, ret: -2, debug: Some("x".into()), params: vec![(1, Value::Null)] },
+        &Response {
+            code: 230,
+            ret: -2,
+            debug: Some("x".into()),
+            params: vec![(1, Value::Null)],
+        },
     )
     .unwrap();
     assert_eq!(w, [230, 0xFF, 0xFE, b's', 0, 1, b'x', 0, 1, 1, b'*']);
@@ -64,7 +93,10 @@ fn v18_vectors() {
     assert_eq!(enc(p, &Value::Int(300)), [0x0D, 0x2C, 0x01]);
     // 70000 zigzags to 140000 = 0x222E0 -> varint E0 C5 08.
     assert_eq!(enc(p, &Value::Int(70000)), [0x09, 0xE0, 0xC5, 0x08]);
-    assert_eq!(enc(p, &Value::Int(i32::MIN)), [0x09, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F]);
+    assert_eq!(
+        enc(p, &Value::Int(i32::MIN)),
+        [0x09, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F]
+    );
     assert_eq!(enc(p, &Value::Long(0)), [0x1F]);
     assert_eq!(enc(p, &Value::Long(-70000)), [0x0A, 0xDF, 0xC5, 0x08]);
     assert_eq!(enc(p, &Value::Bool(true)), [0x1C]);
@@ -75,48 +107,111 @@ fn v18_vectors() {
     assert_eq!(enc(p, &s("ab")), [0x07, 2, b'a', b'b']);
     assert_eq!(enc(p, &Value::Null), [0x08]);
     assert_eq!(enc(p, &Value::Ints(vec![1, -1])), [0x49, 2, 2, 1]);
-    assert_eq!(enc(p, &Value::Bools(vec![true, false, true])), [0x42, 3, 0b101]);
+    assert_eq!(
+        enc(p, &Value::Bools(vec![true, false, true])),
+        [0x42, 3, 0b101]
+    );
     assert_eq!(enc(p, &Value::Bytes(vec![7])), [0x43, 1, 7]);
     assert_eq!(enc(p, &Value::Custom(1, vec![9])), [0x81, 1, 9]);
     assert_eq!(enc(p, &Value::Custom(150, vec![9])), [0x13, 150, 1, 9]);
-    assert_eq!(enc(p, &Value::Hashtable(vec![(Value::Byte(1), Value::Bool(true))])), [0x15, 1, 0x03, 1, 0x1C]);
     assert_eq!(
-        enc(p, &Value::Dict(DictTy { key: Ty::Str, val: Ty::Any }, vec![(s("a"), Value::Int(1))])),
+        enc(
+            p,
+            &Value::Hashtable(vec![(Value::Byte(1), Value::Bool(true))])
+        ),
+        [0x15, 1, 0x03, 1, 0x1C]
+    );
+    assert_eq!(
+        enc(
+            p,
+            &Value::Dict(
+                DictTy {
+                    key: Ty::Str,
+                    val: Ty::Any
+                },
+                vec![(s("a"), Value::Int(1))]
+            )
+        ),
         [0x14, 0x07, 0x00, 1, 1, b'a', 0x0B, 1]
     );
     assert_eq!(
-        enc(p, &Value::Dict(DictTy { key: Ty::Byte, val: Ty::Int }, vec![(Value::Byte(2), Value::Int(-1))])),
+        enc(
+            p,
+            &Value::Dict(
+                DictTy {
+                    key: Ty::Byte,
+                    val: Ty::Int
+                },
+                vec![(Value::Byte(2), Value::Int(-1))]
+            )
+        ),
         [0x14, 0x03, 0x09, 1, 2, 1]
     );
-    assert_eq!(enc(p, &Value::Jagged(vec![Value::Ints(vec![1])])), [0x40, 1, 0x49, 1, 2]);
-    assert_eq!(enc(p, &Value::Objects(vec![Value::Int(1), Value::Null])), [0x17, 2, 0x0B, 1, 0x08]);
+    assert_eq!(
+        enc(p, &Value::Jagged(vec![Value::Ints(vec![1])])),
+        [0x40, 1, 0x49, 1, 2]
+    );
+    assert_eq!(
+        enc(p, &Value::Objects(vec![Value::Int(1), Value::Null])),
+        [0x17, 2, 0x0B, 1, 0x08]
+    );
     let mut w = Vec::new();
     gp18::write_response_body(
         &mut w,
-        &Response { code: 230, ret: -2, debug: Some("x".into()), params: vec![(1, Value::Null)] },
+        &Response {
+            code: 230,
+            ret: -2,
+            debug: Some("x".into()),
+            params: vec![(1, Value::Null)],
+        },
     )
     .unwrap();
     assert_eq!(w, [230, 0xFE, 0xFF, 0x07, 1, b'x', 1, 1, 0x08]);
     let mut w = Vec::new();
-    gp18::write_response_body(&mut w, &Response { code: 1, ret: 0, debug: Some(String::new()), params: vec![] })
-        .unwrap();
+    gp18::write_response_body(
+        &mut w,
+        &Response {
+            code: 1,
+            ret: 0,
+            debug: Some(String::new()),
+            params: vec![],
+        },
+    )
+    .unwrap();
     assert_eq!(w, [1, 0, 0, 0x08, 0]);
 }
 
 #[test]
 fn v18_nested_dictionary_values_carry_their_header() {
-    let inner = DictTy { key: Ty::Byte, val: Ty::Any };
+    let inner = DictTy {
+        key: Ty::Byte,
+        val: Ty::Any,
+    };
     let v = Value::Dict(
-        DictTy { key: Ty::Str, val: Ty::Dict(Box::new(inner.clone())) },
-        vec![(s("k"), Value::Dict(inner, vec![(Value::Byte(1), Value::Int(2))]))],
+        DictTy {
+            key: Ty::Str,
+            val: Ty::Dict(Box::new(inner.clone())),
+        },
+        vec![(
+            s("k"),
+            Value::Dict(inner, vec![(Value::Byte(1), Value::Int(2))]),
+        )],
     );
     let b = enc(Proto::V18, &v);
-    assert_eq!(b, [0x14, 0x07, 0x14, 0x03, 0x00, 1, 1, b'k', 0x03, 0x00, 1, 1, 0x0B, 2]);
+    assert_eq!(
+        b,
+        [
+            0x14, 0x07, 0x14, 0x03, 0x00, 1, 1, b'k', 0x03, 0x00, 1, 1, 0x0B, 2
+        ]
+    );
     assert_eq!(dec(Proto::V18, &b), v);
 }
 
 fn every_shape() -> Value {
-    let dt = DictTy { key: Ty::Str, val: Ty::Int };
+    let dt = DictTy {
+        key: Ty::Str,
+        val: Ty::Int,
+    };
     let nested = Value::Hashtable(vec![
         (Value::Byte(255), Value::Byte(4)),
         (s("name"), s("room")),
@@ -137,20 +232,50 @@ fn every_shape() -> Value {
         (Value::Byte(12), Value::Longs(vec![1 << 40, -3])),
         (Value::Byte(13), Value::Floats(vec![0.5])),
         (Value::Byte(14), Value::Doubles(vec![0.25, -0.0])),
-        (Value::Byte(15), Value::Strs(vec!["a".into(), String::new()])),
-        (Value::Byte(16), Value::Objects(vec![Value::Null, Value::Int(1), nested.clone()])),
+        (
+            Value::Byte(15),
+            Value::Strs(vec!["a".into(), String::new()]),
+        ),
+        (
+            Value::Byte(16),
+            Value::Objects(vec![Value::Null, Value::Int(1), nested.clone()]),
+        ),
         (Value::Byte(17), nested.clone()),
-        (Value::Byte(18), Value::Hashtables(vec![vec![], vec![(Value::Byte(1), Value::Null)]])),
-        (Value::Byte(19), Value::Dict(dt.clone(), vec![(s("x"), Value::Int(-9))])),
-        (Value::Byte(20), Value::Dict(DictTy::any(), vec![(Value::Int(1), s("y"))])),
-        (Value::Byte(21), Value::Dicts(dt.clone(), vec![vec![(s("z"), Value::Int(3))], vec![]])),
+        (
+            Value::Byte(18),
+            Value::Hashtables(vec![vec![], vec![(Value::Byte(1), Value::Null)]]),
+        ),
+        (
+            Value::Byte(19),
+            Value::Dict(dt.clone(), vec![(s("x"), Value::Int(-9))]),
+        ),
+        (
+            Value::Byte(20),
+            Value::Dict(DictTy::any(), vec![(Value::Int(1), s("y"))]),
+        ),
+        (
+            Value::Byte(21),
+            Value::Dicts(dt.clone(), vec![vec![(s("z"), Value::Int(3))], vec![]]),
+        ),
         (Value::Byte(22), Value::Custom(b'W', vec![1, 2, 3])),
-        (Value::Byte(23), Value::Customs(b'P', vec![vec![1], vec![2, 3]])),
-        (Value::Byte(24), Value::Jagged(vec![Value::Bytes(vec![1]), Value::Bytes(vec![])])),
-        (Value::Byte(25), Value::Jagged(vec![Value::Ints(vec![1]), Value::Ints(vec![2, 3])])),
+        (
+            Value::Byte(23),
+            Value::Customs(b'P', vec![vec![1], vec![2, 3]]),
+        ),
+        (
+            Value::Byte(24),
+            Value::Jagged(vec![Value::Bytes(vec![1]), Value::Bytes(vec![])]),
+        ),
+        (
+            Value::Byte(25),
+            Value::Jagged(vec![Value::Ints(vec![1]), Value::Ints(vec![2, 3])]),
+        ),
         (
             Value::Byte(26),
-            Value::Event(Box::new(EventMsg { code: 200, params: vec![(245, Value::Objects(vec![Value::Int(1)]))] })),
+            Value::Event(Box::new(EventMsg {
+                code: 200,
+                params: vec![(245, Value::Objects(vec![Value::Int(1)]))],
+            })),
         ),
         (Value::Byte(27), Value::Null),
     ])
@@ -170,16 +295,29 @@ fn truncated_and_hostile_input_fails_cleanly() {
     for p in [Proto::V16, Proto::V18] {
         let b = enc(p, &every_shape());
         for n in 0..b.len() {
-            assert!(p.read_value(&mut Rd::new(&b[..n])).is_err(), "{p:?} prefix {n} decoded");
+            assert!(
+                p.read_value(&mut Rd::new(&b[..n])).is_err(),
+                "{p:?} prefix {n} decoded"
+            );
         }
     }
     // Huge declared counts mustn't allocate.
-    assert!(Proto::V16.read_value(&mut Rd::new(&[b'y', 0xFF, 0xFF, b's'])).is_err());
-    assert!(Proto::V18.read_value(&mut Rd::new(&[0x47, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F])).is_err());
+    assert!(
+        Proto::V16
+            .read_value(&mut Rd::new(&[b'y', 0xFF, 0xFF, b's']))
+            .is_err()
+    );
+    assert!(
+        Proto::V18
+            .read_value(&mut Rd::new(&[0x47, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F]))
+            .is_err()
+    );
     // Deep nesting is refused instead of overflowing the stack.
     let deep: Vec<u8> = std::iter::repeat_n([0x17u8, 1], 10_000).flatten().collect();
     assert!(Proto::V18.read_value(&mut Rd::new(&deep)).is_err());
-    let deep: Vec<u8> = std::iter::repeat_n([b'z', 0, 1], 10_000).flatten().collect();
+    let deep: Vec<u8> = std::iter::repeat_n([b'z', 0, 1], 10_000)
+        .flatten()
+        .collect();
     assert!(Proto::V16.read_value(&mut Rd::new(&deep)).is_err());
 }
 
@@ -187,12 +325,36 @@ fn truncated_and_hostile_input_fails_cleanly() {
 fn messages_round_trip_plain_and_encrypted() {
     let aes = Aes256::new(&[3u8; 32]);
     let msgs = vec![
-        Msg::Request(Request { code: 230, params: vec![(220, s("1.0")), (224, s("app"))] }),
-        Msg::Response(Response { code: 230, ret: 0, debug: None, params: vec![(221, s("tok"))] }),
-        Msg::Event(EventMsg { code: 255, params: vec![(254, Value::Int(1))] }),
-        Msg::InternalRequest(Request { code: 0, params: vec![(1, Value::Bytes(vec![1; 96]))] }),
-        Msg::InternalResponse(Response { code: 0, ret: 0, debug: None, params: vec![(1, Value::Bytes(vec![2]))] }),
-        Msg::Disconnect(Response { code: 0, ret: 32767, debug: Some("bye".into()), params: vec![] }),
+        Msg::Request(Request {
+            code: 230,
+            params: vec![(220, s("1.0")), (224, s("app"))],
+        }),
+        Msg::Response(Response {
+            code: 230,
+            ret: 0,
+            debug: None,
+            params: vec![(221, s("tok"))],
+        }),
+        Msg::Event(EventMsg {
+            code: 255,
+            params: vec![(254, Value::Int(1))],
+        }),
+        Msg::InternalRequest(Request {
+            code: 0,
+            params: vec![(1, Value::Bytes(vec![1; 96]))],
+        }),
+        Msg::InternalResponse(Response {
+            code: 0,
+            ret: 0,
+            debug: None,
+            params: vec![(1, Value::Bytes(vec![2]))],
+        }),
+        Msg::Disconnect(Response {
+            code: 0,
+            ret: 32767,
+            debug: Some("bye".into()),
+            params: vec![],
+        }),
         Msg::InitResponse,
     ];
     for p in [Proto::V16, Proto::V18] {
@@ -209,8 +371,14 @@ fn messages_round_trip_plain_and_encrypted() {
             }
         }
     }
-    assert_eq!(Proto::V16.encode(&Msg::InitResponse, None).unwrap(), [0xF3, 1]);
-    assert_eq!(Proto::V18.encode(&Msg::InitResponse, None).unwrap(), [0xF3, 1, 0]);
+    assert_eq!(
+        Proto::V16.encode(&Msg::InitResponse, None).unwrap(),
+        [0xF3, 1]
+    );
+    assert_eq!(
+        Proto::V18.encode(&Msg::InitResponse, None).unwrap(),
+        [0xF3, 1, 0]
+    );
 }
 
 #[test]
@@ -316,19 +484,48 @@ impl Rng {
 
 /// Rounds per decoder: 4000, or PPTEST_FUZZ_ROUNDS for a longer run.
 pub(super) fn rounds() -> usize {
-    std::env::var("PPTEST_FUZZ_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(4000)
+    std::env::var("PPTEST_FUZZ_ROUNDS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(4000)
 }
 
 #[test]
 fn fuzz_messages_and_hellos() {
     let aes = Aes256::new(&[7u8; 32]);
     let msgs = [
-        Msg::Request(Request { code: 230, params: vec![(220, s("1.0")), (224, s("app")), (1, every_shape())] }),
-        Msg::Response(Response { code: 226, ret: -2, debug: Some("no".into()), params: vec![(249, every_shape())] }),
-        Msg::Event(EventMsg { code: 253, params: vec![(251, every_shape())] }),
-        Msg::InternalRequest(Request { code: 0, params: vec![(1, Value::Bytes(vec![1; 96]))] }),
-        Msg::Disconnect(Response { code: 0, ret: 32767, debug: Some("bye".into()), params: vec![] }),
-        Msg::Init(Init { proto_major: 1, proto_minor: 8, sdk: 15, version: [4, 1, 8, 4], ipv6: false, app_id: "NameServer".into() }),
+        Msg::Request(Request {
+            code: 230,
+            params: vec![(220, s("1.0")), (224, s("app")), (1, every_shape())],
+        }),
+        Msg::Response(Response {
+            code: 226,
+            ret: -2,
+            debug: Some("no".into()),
+            params: vec![(249, every_shape())],
+        }),
+        Msg::Event(EventMsg {
+            code: 253,
+            params: vec![(251, every_shape())],
+        }),
+        Msg::InternalRequest(Request {
+            code: 0,
+            params: vec![(1, Value::Bytes(vec![1; 96]))],
+        }),
+        Msg::Disconnect(Response {
+            code: 0,
+            ret: 32767,
+            debug: Some("bye".into()),
+            params: vec![],
+        }),
+        Msg::Init(Init {
+            proto_major: 1,
+            proto_minor: 8,
+            sdk: 15,
+            version: [4, 1, 8, 4],
+            ipv6: false,
+            app_id: "NameServer".into(),
+        }),
     ];
     let mut rng = Rng(0x5eed_0001);
     for p in [Proto::V16, Proto::V18] {
@@ -369,7 +566,9 @@ fn fuzz_enet_datagrams() {
     for i in 0..rounds() {
         let b = rng.mutate(&seeds[i % seeds.len()]);
         let now = i as i64;
-        let Ok((hdr, cmds)) = enet::parse(&b) else { continue };
+        let Ok((hdr, cmds)) = enet::parse(&b) else {
+            continue;
+        };
         let _ = enet::build(&hdr, &cmds);
         if server.is_none() || i % 97 == 0 {
             server = Peer::accept(&hdr, &cmds, 0, now);
@@ -385,15 +584,53 @@ fn fuzz_enet_datagrams() {
 #[test]
 fn fuzz_fusion_messages_and_plugin() {
     use super::fusion::*;
-    let v = Version { protocol: 6, fusion: (2, 0, 6) };
+    let v = Version {
+        protocol: 6,
+        fusion: (2, 0, 6),
+    };
     let seeds: Vec<Vec<u8>> = [
-        Body::Join { kind: 1, game_mode: CLIENT_SERVER, peer_mode: PEER_SERVER, requests: 6, unique_id: Some(vec![1; 8]), player_ref: -1, player_counter: 0 },
-        Body::Join { kind: 1, game_mode: SHARED, peer_mode: PEER_CLIENT, requests: 0, unique_id: None, player_ref: -1, player_counter: 0 },
-        Body::NetworkConfig { kind: 1, config: Some("{\"Simulation\":{\"TickRate\":60,\"PlayerCount\":4}}".into()) },
-        Body::ReflexiveInfo { actor: 2, public: [1, 2, 3], private: [4, 5, 6], nat: 2, unique_id: Some(vec![2; 8]) },
+        Body::Join {
+            kind: 1,
+            game_mode: CLIENT_SERVER,
+            peer_mode: PEER_SERVER,
+            requests: 6,
+            unique_id: Some(vec![1; 8]),
+            player_ref: -1,
+            player_counter: 0,
+        },
+        Body::Join {
+            kind: 1,
+            game_mode: SHARED,
+            peer_mode: PEER_CLIENT,
+            requests: 0,
+            unique_id: None,
+            player_ref: -1,
+            player_counter: 0,
+        },
+        Body::NetworkConfig {
+            kind: 1,
+            config: Some("{\"Simulation\":{\"TickRate\":60,\"PlayerCount\":4}}".into()),
+        },
+        Body::ReflexiveInfo {
+            actor: 2,
+            public: [1, 2, 3],
+            private: [4, 5, 6],
+            nat: 2,
+            unique_id: Some(vec![2; 8]),
+        },
         Body::Disconnect { reason: 5 },
-        Body::Start { remote_server: 1, requests: 4 },
-        Body::Snapshot { tick: 50, network_id: 3, kind: 1, size: 64, crc: 1, data: Some(vec![1; 64]) },
+        Body::Start {
+            remote_server: 1,
+            requests: 4,
+        },
+        Body::Snapshot {
+            tick: 50,
+            network_id: 3,
+            kind: 1,
+            size: 64,
+            crc: 1,
+            data: Some(vec![1; 64]),
+        },
         Body::HostMigration { peer_mode: 1 },
     ]
     .into_iter()
@@ -444,7 +681,12 @@ fn fuzz_sql_filters_and_websocket_frames() {
             let _ = f.matches(&prop);
         }
     }
-    let frames = [ws::frame(2, &[1; 10]), ws::frame(2, &[2; 300]), ws::frame(2, &[3; 70_000]), ws::frame(8, &[])];
+    let frames = [
+        ws::frame(2, &[1; 10]),
+        ws::frame(2, &[2; 300]),
+        ws::frame(2, &[3; 70_000]),
+        ws::frame(8, &[]),
+    ];
     for i in 0..rounds() / 4 {
         let b = rng.mutate(&frames[i % frames.len()]);
         let mut c = std::io::Cursor::new(b);

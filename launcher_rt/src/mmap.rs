@@ -20,13 +20,28 @@ impl Mmap {
     /// what is written reaches every other mapping of it.
     pub fn shared(file: &std::fs::File, len: usize) -> std::io::Result<Mmap> {
         if len == 0 {
-            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "an empty mapping"));
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "an empty mapping",
+            ));
         }
-        let ptr = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, file.as_raw_fd(), 0) };
+        let ptr = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                len,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                file.as_raw_fd(),
+                0,
+            )
+        };
         if ptr == libc::MAP_FAILED {
             return Err(std::io::Error::last_os_error());
         }
-        Ok(Mmap { ptr: ptr.cast(), len })
+        Ok(Mmap {
+            ptr: ptr.cast(),
+            len,
+        })
     }
 
     /// The mapping's first byte (page aligned).

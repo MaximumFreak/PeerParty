@@ -95,7 +95,22 @@ pub fn download_to_file(
         return Err("only https".into());
     }
     let mut child = curl_cmd()
-        .args(["--silent", "--show-error", "--fail", "--location", "--max-redirs", "5", "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "15", "--max-time", "600"])
+        .args([
+            "--silent",
+            "--show-error",
+            "--fail",
+            "--location",
+            "--max-redirs",
+            "5",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--connect-timeout",
+            "15",
+            "--max-time",
+            "600",
+        ])
         .arg("--max-filesize")
         .arg(max.to_string())
         .arg("--user-agent")
@@ -122,7 +137,11 @@ pub fn download_to_file(
     });
     let file = {
         use std::os::unix::fs::OpenOptionsExt;
-        std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(dest)
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(dest)
     }
     .map_err(|e| {
         let _ = child.kill();
@@ -165,7 +184,9 @@ pub fn download_to_file(
     writer.flush().map_err(|e| format!("flush: {e}"))?;
     drop(writer);
     let status = child.wait().map_err(|e| format!("curl wait: {e}"))?;
-    let err_buf = stderr_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+    let err_buf = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
     if !status.success() {
         return Err(curl_error(&err_buf));
     }
@@ -173,7 +194,12 @@ pub fn download_to_file(
 }
 
 #[cfg(unix)]
-pub fn post(url: &str, headers: &[(&str, &str)], body: &[u8], max: usize) -> Result<Vec<u8>, String> {
+pub fn post(
+    url: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+    max: usize,
+) -> Result<Vec<u8>, String> {
     use std::os::unix::fs::OpenOptionsExt;
     use std::sync::atomic::AtomicU64;
 
@@ -212,11 +238,20 @@ pub fn post(url: &str, headers: &[(&str, &str)], body: &[u8], max: usize) -> Res
             .mode(0o600)
             .open(&cfg_path)
             .map_err(|e| format!("http config: {e}"))?;
-        f.write_all(cfg_text.as_bytes()).map_err(|e| format!("http config: {e}"))?;
+        f.write_all(cfg_text.as_bytes())
+            .map_err(|e| format!("http config: {e}"))?;
     }
 
     let mut child = curl_cmd()
-        .args(["--silent", "--show-error", "--fail", "--proto", "=https", "--max-time", "30"])
+        .args([
+            "--silent",
+            "--show-error",
+            "--fail",
+            "--proto",
+            "=https",
+            "--max-time",
+            "30",
+        ])
         .arg("--max-filesize")
         .arg(max.to_string())
         .arg("--user-agent")
@@ -232,7 +267,9 @@ pub fn post(url: &str, headers: &[(&str, &str)], body: &[u8], max: usize) -> Res
         .spawn()
         .map_err(|e| format!("curl: {e}"))?;
     if let Some(mut stdin) = child.stdin.take() {
-        if let Err(e) = stdin.write_all(body) && e.kind() != std::io::ErrorKind::BrokenPipe {
+        if let Err(e) = stdin.write_all(body)
+            && e.kind() != std::io::ErrorKind::BrokenPipe
+        {
             let _ = child.wait();
             return Err(format!("curl stdin: {e}"));
         }
@@ -257,7 +294,10 @@ mod tests {
 ERROR: ld.so: object '/home/user/.local/share/Steam/steamrt32/gameoverlayrenderer.so' from LD_PRELOAD cannot be preloaded (wrong ELF class: ELFCLASS32): ignored.
 curl: (22) The requested URL returned error: 401
 ";
-        assert_eq!(curl_error(stderr), "curl: (22) The requested URL returned error: 401");
+        assert_eq!(
+            curl_error(stderr),
+            "curl: (22) The requested URL returned error: 401"
+        );
         assert_eq!(curl_error(""), "curl failed");
     }
 
@@ -269,7 +309,14 @@ curl: (22) The requested URL returned error: 401
         assert!(has_pair("--proto-redir", "=https"));
         assert!(has_pair("--max-redirs", "5"));
         assert!(get_args("http://example.com/", "application/json", 1024).is_err());
-        assert!(get_args("https://example.com/", "application/json\r\nX-Evil: 1", 1024).is_err());
+        assert!(
+            get_args(
+                "https://example.com/",
+                "application/json\r\nX-Evil: 1",
+                1024
+            )
+            .is_err()
+        );
         assert!(get_args("https://example.com/", "application/json\0", 1024).is_err());
     }
 }

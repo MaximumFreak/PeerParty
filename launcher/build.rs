@@ -63,10 +63,19 @@ fn embed(out: &Path, key: &str, dll: &Path) {
     let blob = out.join(format!("{}.bin", key.to_ascii_lowercase()));
     let seen = out.join(format!("{}.bin.src", key.to_ascii_lowercase()));
     let meta = std::fs::metadata(dll).unwrap_or_else(|e| panic!("{}: {e}", dll.display()));
-    let stamp = format!("{} {:?} {}", meta.len(), meta.modified().ok(), dll.display());
+    let stamp = format!(
+        "{} {:?} {}",
+        meta.len(),
+        meta.modified().ok(),
+        dll.display()
+    );
     if !(blob.is_file() && std::fs::read_to_string(&seen).is_ok_and(|s| s == stamp)) {
         let bytes = std::fs::read(dll).unwrap_or_else(|e| panic!("{}: {e}", dll.display()));
-        let tag: &[u8; 8] = if key.ends_with("32") { b"PPHK32\0\0" } else { b"PPHK64\0\0" };
+        let tag: &[u8; 8] = if key.ends_with("32") {
+            b"PPHK32\0\0"
+        } else {
+            b"PPHK64\0\0"
+        };
         let mut out_bytes = Vec::with_capacity(24 + bytes.len());
         out_bytes.extend_from_slice(tag);
         out_bytes.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
@@ -80,7 +89,9 @@ fn embed(out: &Path, key: &str, dll: &Path) {
 
 /// The same hash as `hooks::fnv1a` in the launcher.
 fn fnv1a(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3))
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
+        (h ^ b as u64).wrapping_mul(0x0100_0000_01b3)
+    })
 }
 
 /// Parses `[workspace] members` from root `Cargo.toml` (pure std, single- or multi-line)
@@ -211,13 +222,18 @@ fn main() {
         if build_rs.is_file() {
             println!("cargo:rerun-if-changed={}", build_rs.display());
         }
-        println!("cargo:rerun-if-changed={}", dir.join("Cargo.toml").display());
+        println!(
+            "cargo:rerun-if-changed={}",
+            dir.join("Cargo.toml").display()
+        );
     }
     for p in ["vendor", "Cargo.toml", "Cargo.lock", ".cargo/config.toml"] {
         println!("cargo:rerun-if-changed={}", root.join(p).display());
     }
     let windows = env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
-    let hook_dir = env::var_os("PEERPARTY_HOOK_DIR").map(PathBuf::from).filter(|d| !d.as_os_str().is_empty());
+    let hook_dir = env::var_os("PEERPARTY_HOOK_DIR")
+        .map(PathBuf::from)
+        .filter(|d| !d.as_os_str().is_empty());
     if env::var("PEERPARTY_HOOKS").ok().as_deref() == Some("none") {
         for (_, key) in HOOKS {
             stub(&out, key);
@@ -232,14 +248,19 @@ fn main() {
                 println!("cargo:rerun-if-changed={}", dll.display());
                 embed(&out, key, &dll);
             } else if key == "PEERPARTY_HOOK32" {
-                println!("cargo:warning=no {} in PEERPARTY_HOOK_DIR: 32-bit games won't run with this build", dll.display());
+                println!(
+                    "cargo:warning=no {} in PEERPARTY_HOOK_DIR: 32-bit games won't run with this build",
+                    dll.display()
+                );
                 stub(&out, key);
             } else {
                 panic!("PEERPARTY_HOOK_DIR has no {}", dll.display());
             }
         }
     } else if !windows {
-        println!("cargo:warning=no hook DLLs for this target (set PEERPARTY_HOOK_DIR to embed ones built for Windows): games won't get the hook");
+        println!(
+            "cargo:warning=no hook DLLs for this target (set PEERPARTY_HOOK_DIR to embed ones built for Windows): games won't get the hook"
+        );
         for (_, key) in HOOKS {
             stub(&out, key);
         }
@@ -261,7 +282,17 @@ fn main() {
         println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
         // advapi32 is a known DLL itself, but its random number function is another
         // DLL's under its name, and that one is fetched when the name is looked up.
-        for dll in ["dwmapi", "uxtheme", "opengl32", "hid", "iphlpapi", "bcrypt", "bcryptprimitives", "advapi32", "crypt32"] {
+        for dll in [
+            "dwmapi",
+            "uxtheme",
+            "opengl32",
+            "hid",
+            "iphlpapi",
+            "bcrypt",
+            "bcryptprimitives",
+            "advapi32",
+            "crypt32",
+        ] {
             println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{dll}.dll");
         }
         println!("cargo:rustc-link-arg-bins=delayimp.lib");
@@ -278,7 +309,9 @@ fn build_hooks(root: &Path, out: &Path) {
     // marks only some of its folders with it). Without the config's `..` hops: cl.exe
     // and link.exe, which the hook's build runs, can't open a file whose path as written
     // passes MAX_PATH, and those hops did once the nested build sat deeper.
-    let nested = target_dir_of(out).map(|t| normalized(&t).join("hook")).unwrap_or_else(|| normalized(out).join("hook"));
+    let nested = target_dir_of(out)
+        .map(|t| normalized(&t).join("hook"))
+        .unwrap_or_else(|| normalized(out).join("hook"));
     let profile = env::var("PROFILE").unwrap();
     let cargo = env::var("CARGO").unwrap();
     // PROFILE is `debug` for dev and test, and `release` for every profile that
@@ -287,12 +320,16 @@ fn build_hooks(root: &Path, out: &Path) {
     let profile_dir = profile_dir_of(out).unwrap_or(profile);
     let x64_only = env::var("PEERPARTY_HOOKS").ok().as_deref() == Some("x64");
 
-    let built: Vec<(&str, &str)> = HOOKS.into_iter().filter(|(triple, _)| !(x64_only && triple.starts_with("i686"))).collect();
+    let built: Vec<(&str, &str)> = HOOKS
+        .into_iter()
+        .filter(|(triple, _)| !(x64_only && triple.starts_with("i686")))
+        .collect();
     // Both architectures in one cargo run, so they compile side by side (one after the
     // other, each hook's single-unit link-time optimization kept most cores idle).
     let mut cmd = Command::new(&cargo);
     no_window(&mut cmd);
-    cmd.current_dir(root).args(["build", "-p", "peerparty_hook"]);
+    cmd.current_dir(root)
+        .args(["build", "-p", "peerparty_hook"]);
     for (triple, _) in &built {
         cmd.args(["--target", triple]);
     }
@@ -321,14 +358,21 @@ fn build_hooks(root: &Path, out: &Path) {
     assert!(
         status.success(),
         "building peerparty_hook failed (rustup target add {}?)",
-        built.iter().map(|(t, _)| *t).collect::<Vec<_>>().join(" / ")
+        built
+            .iter()
+            .map(|(t, _)| *t)
+            .collect::<Vec<_>>()
+            .join(" / ")
     );
     for (triple, key) in HOOKS {
         if x64_only && triple.starts_with("i686") {
             stub(out, key);
             continue;
         }
-        let dll = nested.join(triple).join(&profile_dir).join("peerparty_hook.dll");
+        let dll = nested
+            .join(triple)
+            .join(&profile_dir)
+            .join("peerparty_hook.dll");
         assert!(dll.is_file(), "{} missing", dll.display());
         embed(out, key, &dll);
     }
@@ -337,7 +381,10 @@ fn build_hooks(root: &Path, out: &Path) {
 /// The `build` folder OUT_DIR is in: `<profile>/build/<pkg>-<hash>/out` (Cargo up to
 /// 1.99), or `<profile>/build/<pkg>/<hash>/out` (1.100's build-dir layout).
 fn build_dir_of(out: &Path) -> Option<&Path> {
-    out.ancestors().skip(2).take(2).find(|p| p.file_name().and_then(|n| n.to_str()) == Some("build"))
+    out.ancestors()
+        .skip(2)
+        .take(2)
+        .find(|p| p.file_name().and_then(|n| n.to_str()) == Some("build"))
 }
 
 /// The target directory, from `target/<profile>/build/...` or
@@ -373,7 +420,11 @@ fn normalized(p: &Path) -> PathBuf {
 /// The profile's output directory (`debug`, `release`, `testexe`): the folder that holds
 /// `build` (`build_dir_of`).
 fn profile_dir_of(out: &Path) -> Option<String> {
-    build_dir_of(out)?.parent()?.file_name()?.to_str().map(str::to_string)
+    build_dir_of(out)?
+        .parent()?
+        .file_name()?
+        .to_str()
+        .map(str::to_string)
 }
 
 /// Embeds the current commit SHA (`PEERPARTY_BUILD_SHA`) on every target so the
@@ -393,7 +444,10 @@ fn emit_build_sha(root: &Path) {
         return;
     }
     println!("cargo:rerun-if-env-changed=GITHUB_SHA");
-    let from_env = env::var("GITHUB_SHA").ok().map(|s| s.trim().to_ascii_lowercase()).filter(|s| s.len() >= 7 && s.bytes().all(|b| b.is_ascii_hexdigit()));
+    let from_env = env::var("GITHUB_SHA")
+        .ok()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| s.len() >= 7 && s.bytes().all(|b| b.is_ascii_hexdigit()));
     let sha = from_env.unwrap_or_else(|| {
         let mut git = Command::new("git");
         no_window(&mut git);
@@ -402,7 +456,11 @@ fn emit_build_sha(root: &Path) {
             .output()
             .ok()
             .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_ascii_lowercase())
+            .map(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .trim()
+                    .to_ascii_lowercase()
+            })
             .filter(|s| s.len() >= 7 && s.bytes().all(|b| b.is_ascii_hexdigit()))
             .unwrap_or_default()
     });
@@ -412,7 +470,9 @@ fn emit_build_sha(root: &Path) {
 /// Optional build-time 256x256 PNG icon export (used by Linux AppImage packaging in CI).
 fn emit_icon_png() {
     println!("cargo:rerun-if-env-changed=PEERPARTY_ICON_OUT");
-    let Ok(path) = env::var("PEERPARTY_ICON_OUT") else { return };
+    let Ok(path) = env::var("PEERPARTY_ICON_OUT") else {
+        return;
+    };
     if path.is_empty() {
         return;
     }
@@ -440,7 +500,10 @@ fn build_number(root: &Path, version: &str) -> (u32, String) {
     // whenever file times have moved, so the build after nearly any git command ran this
     // script again and relinked the exe (a minute) with nothing changed.
     let git = root.join(".git");
-    let mut watch: Vec<PathBuf> = ["HEAD", "refs/tags", "packed-refs"].iter().map(|p| git.join(p)).collect();
+    let mut watch: Vec<PathBuf> = ["HEAD", "refs/tags", "packed-refs"]
+        .iter()
+        .map(|p| git.join(p))
+        .collect();
     if let Ok(head) = std::fs::read_to_string(git.join("HEAD"))
         && let Some(r) = head.trim().strip_prefix("ref: ")
     {
@@ -455,7 +518,15 @@ fn build_number(root: &Path, version: &str) -> (u32, String) {
     let out = git
         .current_dir(root)
         // Reads only: the index's refreshed file times aren't written back.
-        .args(["--no-optional-locks", "describe", "--tags", "--long", "--dirty", "--match", &tag])
+        .args([
+            "--no-optional-locks",
+            "describe",
+            "--tags",
+            "--long",
+            "--dirty",
+            "--match",
+            &tag,
+        ])
         .output()
         .ok()
         .filter(|o| o.status.success());
@@ -470,7 +541,14 @@ fn build_number(root: &Path, version: &str) -> (u32, String) {
         println!("cargo:rustc-env=PEERPARTY_DESCRIBE={}", text.trim());
     }
     let clean = text.trim().trim_end_matches("-dirty");
-    (clean.rsplit('-').nth(1).and_then(|n| n.parse().ok()).unwrap_or(0), text.trim().to_string())
+    (
+        clean
+            .rsplit('-')
+            .nth(1)
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(0),
+        text.trim().to_string(),
+    )
 }
 
 /// The exe's icon, manifest and VERSIONINFO (the package version plus the build
@@ -481,13 +559,22 @@ fn version_resource(root: &Path, out: &Path) {
     }
     let n = |k: &str| env::var(k).unwrap();
     let (build, describe) = build_number(root, &n("CARGO_PKG_VERSION"));
-    let (major, minor, patch) = (n("CARGO_PKG_VERSION_MAJOR"), n("CARGO_PKG_VERSION_MINOR"), n("CARGO_PKG_VERSION_PATCH"));
+    let (major, minor, patch) = (
+        n("CARGO_PKG_VERSION_MAJOR"),
+        n("CARGO_PKG_VERSION_MINOR"),
+        n("CARGO_PKG_VERSION_PATCH"),
+    );
     let nums = format!("{major},{minor},{patch},{build}");
     // The strings name the commit too (the numbers can't).
-    let v = if describe.is_empty() { format!("{major}.{minor}.{patch}.{build}") } else { format!("{major}.{minor}.{patch}.{build} ({describe})") };
+    let v = if describe.is_empty() {
+        format!("{major}.{minor}.{patch}.{build}")
+    } else {
+        format!("{major}.{minor}.{patch}.{build} ({describe})")
+    };
     println!("cargo:rerun-if-changed=../launcher_rt/src/icon_art.rs");
     let ico = out.join("peerparty.ico");
-    std::fs::write(&ico, ico_file(&[16, 20, 24, 32, 40, 48, 64, 256])).expect("writing peerparty.ico");
+    std::fs::write(&ico, ico_file(&[16, 20, 24, 32, 40, 48, 64, 256]))
+        .expect("writing peerparty.ico");
     let manifest = out.join("peerparty.manifest");
     std::fs::write(&manifest, MANIFEST).expect("writing peerparty.manifest");
     // rc.exe strings: backslashes doubled.
@@ -583,7 +670,10 @@ const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?
 /// ones, PNG (which an icon may hold since Windows Vista) from 64 pixels up, where an
 /// uncompressed bitmap was most of the exe's resources (the 256-pixel one alone 270 KB).
 fn ico_file(sizes: &[usize]) -> Vec<u8> {
-    let images: Vec<Vec<u8>> = sizes.iter().map(|&s| if s >= 64 { png_image(s) } else { bmp_image(s) }).collect();
+    let images: Vec<Vec<u8>> = sizes
+        .iter()
+        .map(|&s| if s >= 64 { png_image(s) } else { bmp_image(s) })
+        .collect();
     let mut f = Vec::new();
     // ICONDIR: reserved, type 1 (icon), count.
     f.extend_from_slice(&0u16.to_le_bytes());
@@ -614,7 +704,8 @@ fn png_image(size: usize) -> Vec<u8> {
     enc.set_depth(png::BitDepth::Eight);
     enc.set_compression(png::Compression::High);
     let mut w = enc.write_header().expect("writing the icon's PNG header");
-    w.write_image_data(&icon_art::icon_rgba(size)).expect("writing the icon's PNG");
+    w.write_image_data(&icon_art::icon_rgba(size))
+        .expect("writing the icon's PNG");
     w.finish().expect("finishing the icon's PNG");
     out
 }

@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 
 use super::desktop::Rect;
-use super::instance::InstanceConn;
 use super::gpu_egui::EguiLayer;
+use super::instance::InstanceConn;
 use super::ui::{Cmd, Nav, Overlay};
 use super::{raster, render, window};
 
@@ -91,13 +91,17 @@ impl OverlayRenderer {
 
     /// The canvas's size in points.
     pub fn screen_points(&self) -> egui::Vec2 {
-        egui::vec2(self.render.canvas.w as f32 / self.ppp, self.render.canvas.h as f32 / self.ppp)
+        egui::vec2(
+            self.render.canvas.w as f32 / self.ppp,
+            self.render.canvas.h as f32 / self.ppp,
+        )
     }
 
     /// The canvas fits a game `w` by `h` at scale `ppp`: resized (and redrawn whole) when
     /// it didn't.
     pub fn fit(&mut self, w: usize, h: usize, ppp: f32) {
-        if (ppp - self.ppp).abs() > 0.001 || self.render.canvas.w != w || self.render.canvas.h != h {
+        if (ppp - self.ppp).abs() > 0.001 || self.render.canvas.w != w || self.render.canvas.h != h
+        {
             self.ppp = ppp;
             self.render.resize(w, h);
             self.render.invalidate();
@@ -121,7 +125,15 @@ impl OverlayRenderer {
 
     /// Shows the canvas: inside the game's frames when `ingame` (and the copy has a frame
     /// block), else in a window over it at (`x`, `y`). `dirty` is what changed.
-    pub fn present(&mut self, inst: &mut InstanceConn, overlay: &Overlay, ingame: bool, x: i32, y: i32, dirty: &[[i32; 4]]) {
+    pub fn present(
+        &mut self,
+        inst: &mut InstanceConn,
+        overlay: &Overlay,
+        ingame: bool,
+        x: i32,
+        y: i32,
+        dirty: &[[i32; 4]],
+    ) {
         if ingame {
             inst.frame_for(self.render.canvas.w * self.render.canvas.h);
             if let Some(f) = inst.frame.as_mut() {
@@ -145,9 +157,21 @@ impl OverlayRenderer {
     /// whole canvas, mostly clear, `frames` big when their size is known), else in a
     /// small window of their own. Only drawn again when what they show changed.
     #[allow(clippy::too_many_arguments)]
-    pub fn toasts(&mut self, inst: &mut InstanceConn, overlay: &mut Overlay, ingame: bool, r: Rect, frames: Option<(u32, u32)>, overlay_scale: f32, time: f64) {
+    pub fn toasts(
+        &mut self,
+        inst: &mut InstanceConn,
+        overlay: &mut Overlay,
+        ingame: bool,
+        r: Rect,
+        frames: Option<(u32, u32)>,
+        overlay_scale: f32,
+        time: f64,
+    ) {
         self.fonts();
-        let pane = (u32::try_from(r.right - r.left).unwrap_or(0), u32::try_from(r.bottom - r.top).unwrap_or(0));
+        let pane = (
+            u32::try_from(r.right - r.left).unwrap_or(0),
+            u32::try_from(r.bottom - r.top).unwrap_or(0),
+        );
         let inside = ingame && {
             let (fw, fh) = frames.unwrap_or(pane);
             inst.frame_for(fw as usize * fh as usize);
@@ -156,19 +180,34 @@ impl OverlayRenderer {
         let size = if inside { frames.unwrap_or(pane) } else { pane };
         let (w, h) = (size.0 as f32, size.1 as f32);
         let ppp = scale_for(h, overlay_scale);
-        let target = if inside { ToastTarget::InGame } else { ToastTarget::Window };
-        let key = ToastKey { toasts: overlay.toast_list(), rect: (r.left, r.top, r.right, r.bottom), size, ppp: (ppp * 1000.0) as u32, target };
+        let target = if inside {
+            ToastTarget::InGame
+        } else {
+            ToastTarget::Window
+        };
+        let key = ToastKey {
+            toasts: overlay.toast_list(),
+            rect: (r.left, r.top, r.right, r.bottom),
+            size,
+            ppp: (ppp * 1000.0) as u32,
+            target,
+        };
         if self.toast_key.as_ref() == Some(&key) {
             return;
         }
         let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w / ppp, h / ppp))),
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(w / ppp, h / ppp),
+            )),
             time: Some(time),
             ..Default::default()
         };
         self.toast_ctx.set_pixels_per_point(ppp);
         let mut area = None;
-        let out = self.toast_ctx.run_ui(input, |ui| area = overlay.toasts_frame(ui));
+        let out = self
+            .toast_ctx
+            .run_ui(input, |ui| area = overlay.toasts_frame(ui));
         self.toast_textures.apply(out.textures_delta);
         let Some(area) = area else {
             self.hide_toast_window();
@@ -188,7 +227,8 @@ impl OverlayRenderer {
             self.render.invalidate();
             let canvas = &mut self.render.canvas;
             canvas.clear(egui::Color32::TRANSPARENT);
-            self.toast_textures.draw(canvas, &prims, out.pixels_per_point, (0.0, 0.0));
+            self.toast_textures
+                .draw(canvas, &prims, out.pixels_per_point, (0.0, 0.0));
             let rect = [x0 as u32, y0 as u32, cw as u32, ch as u32];
             if let Some(f) = inst.frame.as_mut() {
                 f.write(&self.render.canvas, 0, 0, true, &[rect], None);
@@ -197,13 +237,23 @@ impl OverlayRenderer {
         }
         self.toast_canvas.resize(cw, ch);
         self.toast_canvas.clear(egui::Color32::TRANSPARENT);
-        self.toast_textures.draw(&mut self.toast_canvas, &prims, out.pixels_per_point, (x0, y0));
+        self.toast_textures.draw(
+            &mut self.toast_canvas,
+            &prims,
+            out.pixels_per_point,
+            (x0, y0),
+        );
         if self.toast_window.is_none() {
             self.toast_window = window::Layered::new();
         }
         if let Some(win) = self.toast_window.as_mut() {
             let all = [0, 0, self.toast_canvas.w as i32, self.toast_canvas.h as i32];
-            win.present(&self.toast_canvas, r.left + x0 as i32, r.top + y0 as i32, &[all]);
+            win.present(
+                &self.toast_canvas,
+                r.left + x0 as i32,
+                r.top + y0 as i32,
+                &[all],
+            );
             self.toast_key = Some(key);
         }
     }
@@ -223,24 +273,38 @@ impl OverlayRenderer {
         if let Some(w) = self.toast_window.as_mut() {
             w.hide();
         }
-        let pane = (u32::try_from(r.right - r.left).unwrap_or(0), u32::try_from(r.bottom - r.top).unwrap_or(0));
+        let pane = (
+            u32::try_from(r.right - r.left).unwrap_or(0),
+            u32::try_from(r.bottom - r.top).unwrap_or(0),
+        );
         if pane.0 == 0 || pane.1 == 0 {
             return self.toast_key.take().map(|_| None);
         }
         let (w, h) = (pane.0 as f32, pane.1 as f32);
         let ppp = scale_for(h, overlay_scale);
-        let key = ToastKey { toasts: overlay.toast_list(), rect: (0, 0, pane.0 as i32, pane.1 as i32), size: pane, ppp: (ppp * 1000.0) as u32, target: ToastTarget::Compositor };
+        let key = ToastKey {
+            toasts: overlay.toast_list(),
+            rect: (0, 0, pane.0 as i32, pane.1 as i32),
+            size: pane,
+            ppp: (ppp * 1000.0) as u32,
+            target: ToastTarget::Compositor,
+        };
         if self.toast_key.as_ref() == Some(&key) {
             return None;
         }
         let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w / ppp, h / ppp))),
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(w / ppp, h / ppp),
+            )),
             time: Some(time),
             ..Default::default()
         };
         self.toast_ctx.set_pixels_per_point(ppp);
         let mut area = None;
-        let out = self.toast_ctx.run_ui(input, |ui| area = overlay.toasts_frame(ui));
+        let out = self
+            .toast_ctx
+            .run_ui(input, |ui| area = overlay.toasts_frame(ui));
         self.toast_textures.apply(out.textures_delta);
         let Some(area) = area else {
             self.toast_key = None;
@@ -253,7 +317,12 @@ impl OverlayRenderer {
         let ch = ((area.max.y * ppp).ceil() - y0).max(1.0) as usize;
         self.toast_canvas.resize(cw, ch);
         self.toast_canvas.clear(egui::Color32::TRANSPARENT);
-        self.toast_textures.draw(&mut self.toast_canvas, &prims, out.pixels_per_point, (x0, y0));
+        self.toast_textures.draw(
+            &mut self.toast_canvas,
+            &prims,
+            out.pixels_per_point,
+            (x0, y0),
+        );
         let mut bgra = Vec::with_capacity(self.toast_canvas.px.len() * 4);
         for &px in &self.toast_canvas.px {
             bgra.extend_from_slice(&px.to_le_bytes());
@@ -289,7 +358,11 @@ impl OverlayRenderer {
         prefs: &mut crate::ui::store::Prefs,
         cmds: &mut Vec<Cmd>,
     ) -> Option<(EguiLayer, egui::TexturesDelta)> {
-        if monitor_size[0] == 0 || monitor_size[1] == 0 || pane_rect[2] <= 0.0 || pane_rect[3] <= 0.0 {
+        if monitor_size[0] == 0
+            || monitor_size[1] == 0
+            || pane_rect[2] <= 0.0
+            || pane_rect[3] <= 0.0
+        {
             return None;
         }
         self.fonts();
@@ -316,7 +389,10 @@ impl OverlayRenderer {
             events,
             ..Default::default()
         };
-        raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
+        raw.viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .native_pixels_per_point = Some(ppp);
         self.ctx.set_pixels_per_point(ppp);
         overlay.paints_background = true;
         let out = self.ctx.run_ui(raw, |ui| {
@@ -332,16 +408,25 @@ impl OverlayRenderer {
                 if !shapes.is_empty() {
                     let p = ui
                         .ctx()
-                        .layer_painter(egui::LayerId::new(egui::Order::Debug, egui::Id::unique("overlay-gpu-cursor")))
+                        .layer_painter(egui::LayerId::new(
+                            egui::Order::Debug,
+                            egui::Id::unique("overlay-gpu-cursor"),
+                        ))
                         .with_clip_rect(pane_pt);
                     p.extend(shapes);
                 }
             }
         });
         self.cursor_icon = out.platform_output.cursor_icon;
-        self.dirty = out.viewport_output.values().any(|v| v.repaint_delay < Duration::from_millis(100));
+        self.dirty = out
+            .viewport_output
+            .values()
+            .any(|v| v.repaint_delay < Duration::from_millis(100));
         let shapes = self.ctx.tessellate(out.shapes, ppp);
-        let layer = EguiLayer { shapes, pixels_per_point: ppp };
+        let layer = EguiLayer {
+            shapes,
+            pixels_per_point: ppp,
+        };
         Some((layer, out.textures_delta))
     }
 }
@@ -366,9 +451,15 @@ mod tests {
         r.dirty = false;
         r.fit(1920, 1080, 1.2);
         assert!(r.dirty);
-        assert_eq!((r.render.canvas.w, r.render.canvas.h, r.ppp), (1920, 1080, 1.2));
+        assert_eq!(
+            (r.render.canvas.w, r.render.canvas.h, r.ppp),
+            (1920, 1080, 1.2)
+        );
         let points = r.screen_points();
-        assert!((points.x - 1600.0).abs() < 0.01 && (points.y - 900.0).abs() < 0.01, "{points:?}");
+        assert!(
+            (points.x - 1600.0).abs() < 0.01 && (points.y - 900.0).abs() < 0.01,
+            "{points:?}"
+        );
         r.dirty = false;
         r.fit(1920, 1080, 1.2);
         assert!(!r.dirty, "nothing changed");
@@ -379,17 +470,30 @@ mod tests {
     fn compositor_toasts_cache_and_clear() {
         let mut r = OverlayRenderer::new();
         let mut ov = Overlay::new("Game".into());
-        let rect = Rect { left: 0, top: 0, right: 960, bottom: 1080 };
+        let rect = Rect {
+            left: 0,
+            top: 0,
+            right: 960,
+            bottom: 1080,
+        };
         ov.toast("Xbox Controller connected", "Assigned to Player 1");
         let first = r.toasts_compositor(&mut ov, rect, 1.0, 1.0);
-        let bmp = first.expect("first render produces update").expect("bitmap present");
+        let bmp = first
+            .expect("first render produces update")
+            .expect("bitmap present");
         assert!(bmp.width > 0 && bmp.height > 0);
         assert_eq!(bmp.bgra.len(), (bmp.width * bmp.height * 4) as usize);
         assert!(bmp.x >= 0 && bmp.y >= 0);
-        assert!(r.toasts_compositor(&mut ov, rect, 1.0, 1.1).is_none(), "unchanged toast is cached");
+        assert!(
+            r.toasts_compositor(&mut ov, rect, 1.0, 1.1).is_none(),
+            "unchanged toast is cached"
+        );
         ov.toasts.clear();
         let cleared = r.toasts_compositor(&mut ov, rect, 1.0, 1.2);
-        assert!(matches!(cleared, Some(None)), "clearing toasts emits Some(None)");
+        assert!(
+            matches!(cleared, Some(None)),
+            "clearing toasts emits Some(None)"
+        );
     }
 
     #[test]
@@ -404,17 +508,51 @@ mod tests {
         let mut cmds = Vec::new();
         let pane_rect = [960.0, 0.0, 960.0, 1080.0];
         let (layer, mut delta) = r
-            .draw_gpu(&mut ov, pane_rect, [1920, 1080], 1.0, 1.0, Nav::default(), Vec::new(), None, &mut prefs, &mut cmds)
+            .draw_gpu(
+                &mut ov,
+                pane_rect,
+                [1920, 1080],
+                1.0,
+                1.0,
+                Nav::default(),
+                Vec::new(),
+                None,
+                &mut prefs,
+                &mut cmds,
+            )
             .expect("valid pane produces GPU EguiLayer");
         delta.clear();
-        assert!(!layer.shapes.is_empty(), "GPU layer contains tessellated shapes");
+        assert!(
+            !layer.shapes.is_empty(),
+            "GPU layer contains tessellated shapes"
+        );
         assert!((layer.pixels_per_point - 1.0).abs() < 0.001);
         for clipped in &layer.shapes {
-            assert!(clipped.clip_rect.min.x >= 959.5, "clip rect must not bleed left of pane: {:?}", clipped.clip_rect);
-            assert!(clipped.clip_rect.max.x <= 1920.5, "clip rect must not bleed right of pane: {:?}", clipped.clip_rect);
+            assert!(
+                clipped.clip_rect.min.x >= 959.5,
+                "clip rect must not bleed left of pane: {:?}",
+                clipped.clip_rect
+            );
+            assert!(
+                clipped.clip_rect.max.x <= 1920.5,
+                "clip rect must not bleed right of pane: {:?}",
+                clipped.clip_rect
+            );
         }
         assert!(
-            r.draw_gpu(&mut ov, [0.0, 0.0, 0.0, 1080.0], [1920, 1080], 1.0, 1.0, Nav::default(), Vec::new(), None, &mut prefs, &mut cmds).is_none(),
+            r.draw_gpu(
+                &mut ov,
+                [0.0, 0.0, 0.0, 1080.0],
+                [1920, 1080],
+                1.0,
+                1.0,
+                Nav::default(),
+                Vec::new(),
+                None,
+                &mut prefs,
+                &mut cmds
+            )
+            .is_none(),
             "empty pane returns None"
         );
     }

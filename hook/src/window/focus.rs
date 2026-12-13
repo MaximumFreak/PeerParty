@@ -31,7 +31,9 @@ pub(super) fn keep_focus(hwnd: usize) {
         }
         if w.len() >= MAX_WRAPPED {
             drop(w);
-            crate::log_throttled!(1, |_| log!("window: {MAX_WRAPPED} game windows wrapped already: window 0x{hwnd:x} is told of its focus losses"));
+            crate::log_throttled!(1, |_| log!(
+                "window: {MAX_WRAPPED} game windows wrapped already: window 0x{hwnd:x} is told of its focus losses"
+            ));
             return;
         }
     }
@@ -49,10 +51,17 @@ pub(super) fn keep_focus(hwnd: usize) {
         }
         if w.len() >= MAX_WRAPPED {
             drop(w);
-            crate::log_throttled!(1, |_| log!("window: {MAX_WRAPPED} game windows wrapped already: window 0x{hwnd:x} is told of its focus losses"));
+            crate::log_throttled!(1, |_| log!(
+                "window: {MAX_WRAPPED} game windows wrapped already: window 0x{hwnd:x} is told of its focus losses"
+            ));
             return;
         }
-        w.push(Wrapped { hwnd, old: old as usize, unicode, owed_active: false });
+        w.push(Wrapped {
+            hwnd,
+            old: old as usize,
+            unicode,
+            owed_active: false,
+        });
     }
     let was = unsafe { set_real_proc(h, unicode, wrap) };
     {
@@ -65,7 +74,10 @@ pub(super) fn keep_focus(hwnd: usize) {
             x.old = was as usize;
         }
     }
-    log!("window: the game's window (0x{hwnd:x}, {}) isn't told when it loses the focus (split screen: every copy keeps it)", if unicode { "Unicode" } else { "ANSI" });
+    log!(
+        "window: the game's window (0x{hwnd:x}, {}) isn't told when it loses the focus (split screen: every copy keeps it)",
+        if unicode { "Unicode" } else { "ANSI" }
+    );
     tell_active_after_wrap(hwnd);
 }
 
@@ -101,10 +113,14 @@ pub(super) fn owe_active_until_shown(hwnd: usize) -> bool {
         return false;
     }
     let mut w = crate::sys::lock(&WRAPPED);
-    let Some(x) = w.iter_mut().find(|x| x.hwnd == hwnd) else { return false };
+    let Some(x) = w.iter_mut().find(|x| x.hwnd == hwnd) else {
+        return false;
+    };
     x.owed_active = true;
     drop(w);
-    log!("window: the game's window 0x{hwnd:x} isn't shown yet as it's wrapped: it's told it's active once it is");
+    log!(
+        "window: the game's window 0x{hwnd:x} isn't shown yet as it's wrapped: it's told it's active once it is"
+    );
     true
 }
 
@@ -117,7 +133,9 @@ pub(super) fn tell_active_owed(h: usize) {
     }
     {
         let mut w = crate::sys::lock(&WRAPPED);
-        let Some(x) = w.iter_mut().find(|x| x.hwnd == h && x.owed_active) else { return };
+        let Some(x) = w.iter_mut().find(|x| x.hwnd == h && x.owed_active) else {
+            return;
+        };
         x.owed_active = false;
     }
     tell_active_now(h);
@@ -125,11 +143,20 @@ pub(super) fn tell_active_owed(h: usize) {
 
 pub(super) fn tell_active_now(hwnd: usize) {
     use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
-    let front = GET_FOREGROUND.get().map_or_else(|| unsafe { GetForegroundWindow() } as isize, |h| unsafe { h.call() }) as usize;
-    let Some(posted) = post_active_unless_front(hwnd, front) else { return };
+    let front = GET_FOREGROUND.get().map_or_else(
+        || unsafe { GetForegroundWindow() } as isize,
+        |h| unsafe { h.call() },
+    ) as usize;
+    let Some(posted) = post_active_unless_front(hwnd, front) else {
+        return;
+    };
     log!(
         "window: the game's window 0x{hwnd:x} isn't in front as it's wrapped (0x{front:x} is): {} (a focus loss before the wrapper may have reached it)",
-        if posted { "told it's active again" } else { "telling it it's active failed" }
+        if posted {
+            "told it's active again"
+        } else {
+            "telling it it's active failed"
+        }
     );
 }
 
@@ -142,13 +169,23 @@ pub(super) fn post_active_unless_front(hwnd: usize, front: usize) -> Option<bool
         return None;
     }
     let h = hwnd as HWND;
-    Some(unsafe { PostMessageW(h, WM_ACTIVATEAPP, 1, 0) != 0 && PostMessageW(h, WM_ACTIVATE, 1, 0) != 0 && PostMessageW(h, WM_SETFOCUS, 0, 0) != 0 })
+    Some(unsafe {
+        PostMessageW(h, WM_ACTIVATEAPP, 1, 0) != 0
+            && PostMessageW(h, WM_ACTIVATE, 1, 0) != 0
+            && PostMessageW(h, WM_SETFOCUS, 0, 0) != 0
+    })
 }
 
-#[cfg(target_pointer_width = "64")]
-use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrA as get_window_long_ptr_a, GetWindowLongPtrW as get_window_long_ptr_w, SetWindowLongPtrA as set_window_long_ptr_a, SetWindowLongPtrW as set_window_long_ptr_w};
 #[cfg(target_pointer_width = "32")]
-use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowLongA as get_window_long_ptr_a, GetWindowLongW as get_window_long_ptr_w, SetWindowLongA as set_window_long_ptr_a, SetWindowLongW as set_window_long_ptr_w};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetWindowLongA as get_window_long_ptr_a, GetWindowLongW as get_window_long_ptr_w,
+    SetWindowLongA as set_window_long_ptr_a, SetWindowLongW as set_window_long_ptr_w,
+};
+#[cfg(target_pointer_width = "64")]
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetWindowLongPtrA as get_window_long_ptr_a, GetWindowLongPtrW as get_window_long_ptr_w,
+    SetWindowLongPtrA as set_window_long_ptr_a, SetWindowLongPtrW as set_window_long_ptr_w,
+};
 
 pub(super) type Proc = unsafe extern "system" fn(HWND, u32, usize, isize) -> isize;
 
@@ -158,19 +195,45 @@ pub(super) fn wrapper() -> isize {
 
 /// Window `h`'s procedure as Windows has it, past PeerParty's hooks on the calls.
 pub(super) unsafe fn real_proc(h: HWND, unicode: bool) -> isize {
-    match (if unicode { &GET_LONG_PTR_W } else { &GET_LONG_PTR_A }).get() {
+    match (if unicode {
+        &GET_LONG_PTR_W
+    } else {
+        &GET_LONG_PTR_A
+    })
+    .get()
+    {
         Some(d) => unsafe { d.call(h as isize, GWLP_WNDPROC) },
-        None => unsafe { (if unicode { get_window_long_ptr_w(h, GWLP_WNDPROC) } else { get_window_long_ptr_a(h, GWLP_WNDPROC) }) as isize },
+        None => unsafe {
+            (if unicode {
+                get_window_long_ptr_w(h, GWLP_WNDPROC)
+            } else {
+                get_window_long_ptr_a(h, GWLP_WNDPROC)
+            }) as isize
+        },
     }
 }
 
 /// Sets window `h`'s procedure past PeerParty's hooks on the call; the one it had.
 pub(super) unsafe fn set_real_proc(h: HWND, unicode: bool, v: isize) -> isize {
     #[cfg(target_pointer_width = "64")]
-    let hook = (if unicode { &SET_LONG_PTR_W } else { &SET_LONG_PTR_A }).get().map(|d| unsafe { d.call(h as isize, GWLP_WNDPROC, v) });
+    let hook = (if unicode {
+        &SET_LONG_PTR_W
+    } else {
+        &SET_LONG_PTR_A
+    })
+    .get()
+    .map(|d| unsafe { d.call(h as isize, GWLP_WNDPROC, v) });
     #[cfg(target_pointer_width = "32")]
-    let hook = (if unicode { &SET_LONG_W } else { &SET_LONG_A }).get().map(|d| unsafe { d.call(h as isize, GWLP_WNDPROC, v as i32) as isize });
-    hook.unwrap_or_else(|| unsafe { (if unicode { set_window_long_ptr_w(h, GWLP_WNDPROC, v as _) } else { set_window_long_ptr_a(h, GWLP_WNDPROC, v as _) }) as isize })
+    let hook = (if unicode { &SET_LONG_W } else { &SET_LONG_A })
+        .get()
+        .map(|d| unsafe { d.call(h as isize, GWLP_WNDPROC, v as i32) as isize });
+    hook.unwrap_or_else(|| unsafe {
+        (if unicode {
+            set_window_long_ptr_w(h, GWLP_WNDPROC, v as _)
+        } else {
+            set_window_long_ptr_a(h, GWLP_WNDPROC, v as _)
+        }) as isize
+    })
 }
 
 /// What the game reads as wrapped window `h`'s procedure (`unicode`: through the W call):
@@ -180,7 +243,10 @@ pub(super) unsafe fn set_real_proc(h: HWND, unicode: bool, v: isize) -> isize {
 /// game's again (SDL2 subclasses so a window whose procedure isn't its own after
 /// CreateWindowEx), until the stack runs out.
 pub(super) fn proc_seen_by_game(h: isize, unicode: bool) -> Option<isize> {
-    let x = crate::sys::lock(&WRAPPED).iter().find(|x| x.hwnd == h as usize).copied()?;
+    let x = crate::sys::lock(&WRAPPED)
+        .iter()
+        .find(|x| x.hwnd == h as usize)
+        .copied()?;
     if x.unicode != unicode {
         // The other character set's GetWindowLongPtr returns a Windows conversion handle,
         // not a raw WNDPROC. Keep the focus wrapper in place and let Windows return its
@@ -205,7 +271,10 @@ pub(super) fn proc_seen_by_game(h: isize, unicode: bool) -> Option<isize> {
 /// The game setting wrapped window `h`'s procedure to `v`: the wrapper stays in front and
 /// calls `v` from now on; the procedure the game had read before (None: Windows sets it).
 pub(super) fn proc_set_by_game(h: isize, unicode: bool, v: isize) -> Option<isize> {
-    let x = crate::sys::lock(&WRAPPED).iter().find(|x| x.hwnd == h as usize).copied()?;
+    let x = crate::sys::lock(&WRAPPED)
+        .iter()
+        .find(|x| x.hwnd == h as usize)
+        .copied()?;
     if x.unicode != unicode {
         // Let Windows install the other-charset subclass in front of `focus_proc` and
         // return its conversion handle to `focus_proc`; `focus_proc` stays in the chain
@@ -222,7 +291,9 @@ pub(super) fn proc_set_by_game(h: isize, unicode: bool, v: isize) -> Option<isiz
     // Something set its procedure past these hooks: the wrapper isn't in front to stay.
     if unsafe { real_proc(h as HWND, unicode) } != wrapper() {
         crate::log_throttled!(1, |_| {
-            log!("window: the game sets window 0x{h:x}'s procedure while PeerParty's focus wrapper isn't the one in front: set as asked");
+            log!(
+                "window: the game sets window 0x{h:x}'s procedure while PeerParty's focus wrapper isn't the one in front: set as asked"
+            );
         });
         return None;
     }
@@ -237,7 +308,9 @@ pub(super) fn proc_set_by_game(h: isize, unicode: bool, v: isize) -> Option<isiz
     let prev = std::mem::replace(&mut e.old, v as usize);
     drop(w);
     crate::log_throttled!(3, |_| {
-        log!("window: the game set window 0x{h:x}'s procedure (0x{prev:x} -> 0x{v:x}); PeerParty's focus wrapper stays in front and calls it");
+        log!(
+            "window: the game set window 0x{h:x}'s procedure (0x{prev:x} -> 0x{v:x}); PeerParty's focus wrapper stays in front and calls it"
+        );
     });
     Some(prev as isize)
 }
@@ -456,7 +529,11 @@ pub fn upgrade_raw_input_device(dev: &mut RawInputDevice, fallback_hwnd: isize) 
     if dev.usage_page != HID_USAGE_PAGE_GENERIC
         || !matches!(
             dev.usage,
-            HID_USAGE_GENERIC_MOUSE | HID_USAGE_GENERIC_KEYBOARD | HID_USAGE_GENERIC_JOYSTICK | HID_USAGE_GENERIC_GAMEPAD | HID_USAGE_GENERIC_MULTI_AXIS
+            HID_USAGE_GENERIC_MOUSE
+                | HID_USAGE_GENERIC_KEYBOARD
+                | HID_USAGE_GENERIC_JOYSTICK
+                | HID_USAGE_GENERIC_GAMEPAD
+                | HID_USAGE_GENERIC_MULTI_AXIS
         )
         || (dev.flags & RIDEV_REMOVE) != 0
     {
@@ -482,7 +559,9 @@ pub(super) fn sinks_skipped() -> bool {
     let skipped = crate::net::skip("input") || crate::net::skip("padblock");
     if skipped {
         crate::log_throttled!(1, |_| {
-            log!("window: PEERPARTY_SKIP=input: Raw Input stays foreground-only (no RIDEV_INPUTSINK)");
+            log!(
+                "window: PEERPARTY_SKIP=input: Raw Input stays foreground-only (no RIDEV_INPUTSINK)"
+            );
         });
     }
     skipped
@@ -492,8 +571,12 @@ pub(super) fn upgrade_registered_raw_input_sinks(fallback_hwnd: isize) {
     if sinks_skipped() {
         return;
     }
-    let Some(u32_mod) = module("user32.dll") else { return };
-    let Some(get_addr) = proc_addr(u32_mod, c"GetRegisteredRawInputDevices") else { return };
+    let Some(u32_mod) = module("user32.dll") else {
+        return;
+    };
+    let Some(get_addr) = proc_addr(u32_mod, c"GetRegisteredRawInputDevices") else {
+        return;
+    };
     type GetRegisteredFn = unsafe extern "system" fn(*mut RawInputDevice, *mut u32, u32) -> u32;
     let get_registered: GetRegisteredFn = unsafe { std::mem::transmute(get_addr) };
     let cb = std::mem::size_of::<RawInputDevice>() as u32;
@@ -502,7 +585,15 @@ pub(super) fn upgrade_registered_raw_input_sinks(fallback_hwnd: isize) {
     if rc == u32::MAX || count == 0 {
         return;
     }
-    let mut devs = vec![RawInputDevice { usage_page: 0, usage: 0, flags: 0, hwnd_target: 0 }; count as usize];
+    let mut devs = vec![
+        RawInputDevice {
+            usage_page: 0,
+            usage: 0,
+            flags: 0,
+            hwnd_target: 0
+        };
+        count as usize
+    ];
     let got = unsafe { get_registered(devs.as_mut_ptr(), &mut count, cb) };
     if got == u32::MAX || got == 0 {
         return;
@@ -528,7 +619,10 @@ pub(super) fn upgrade_registered_raw_input_sinks(fallback_hwnd: isize) {
     };
     if ok != 0 {
         RAW_SINKS_UPGRADED.store(true, Ordering::Relaxed);
-        log!("window: enabled RIDEV_INPUTSINK on {} raw input device(s)", changed.len());
+        log!(
+            "window: enabled RIDEV_INPUTSINK on {} raw input device(s)",
+            changed.len()
+        );
     }
 }
 
@@ -553,7 +647,12 @@ pub fn should_suppress_focus_loss(msg: u32, wparam: usize, focus_spoof: bool) ->
 /// Pure helper: chooses the returned HWND for `GetForegroundWindow` / `GetActiveWindow` /
 /// `GetFocus`. When `focus_spoof` is active and `real` is null or belongs to another
 /// process (`real_is_ours == false`), returns `primary` if known.
-pub fn spoof_focus_hwnd(real: isize, real_is_ours: bool, primary: isize, focus_spoof: bool) -> isize {
+pub fn spoof_focus_hwnd(
+    real: isize,
+    real_is_ours: bool,
+    primary: isize,
+    focus_spoof: bool,
+) -> isize {
     if focus_spoof && !real_is_ours && primary != 0 {
         primary
     } else {
@@ -570,11 +669,12 @@ pub(super) fn is_our_window(hwnd: isize) -> bool {
     pid != 0 && pid == unsafe { GetCurrentProcessId() }
 }
 
-
 pub(super) fn real_foreground_is_ours() -> bool {
     let real = match GET_FOREGROUND.get() {
         Some(h) => unsafe { h.call() },
-        None => unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() as isize },
+        None => unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() as isize
+        },
     };
     is_our_window(real)
 }
@@ -704,4 +804,3 @@ crate::sys::ffi::ffi_fn! {
         rc
     }
 }
-

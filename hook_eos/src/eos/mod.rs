@@ -29,10 +29,10 @@ mod table;
 mod ui;
 mod users;
 
+use peerparty_core::sync::traced::Mutex;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{LazyLock, OnceLock};
-use peerparty_core::sync::traced::Mutex;
 use std::time::{Duration, Instant};
 
 use peerparty_core::{Event, Lan, Lobby, PeerId};
@@ -121,7 +121,8 @@ struct Listener {
     socket: Option<String>,
 }
 
-static LISTENERS: LazyLock<Mutex<BTreeMap<u64, Listener>>> = LazyLock::new(|| Mutex::new("eos.listeners", Default::default()));
+static LISTENERS: LazyLock<Mutex<BTreeMap<u64, Listener>>> =
+    LazyLock::new(|| Mutex::new("eos.listeners", Default::default()));
 
 pub(crate) fn add_listener(
     kind: Kind,
@@ -189,7 +190,8 @@ struct Owned {
 unsafe impl Send for Owned {}
 
 /// Handed-out values by start address.
-static OWNED: LazyLock<Mutex<BTreeMap<usize, Owned>>> = LazyLock::new(|| Mutex::new("eos.owned", Default::default()));
+static OWNED: LazyLock<Mutex<BTreeMap<usize, Owned>>> =
+    LazyLock::new(|| Mutex::new("eos.owned", Default::default()));
 
 /// Keeps `value` (and the strings it points into) alive until `release`. The game may
 /// be given a field inside it (an attribute with its data beside it), so `release`
@@ -211,7 +213,11 @@ pub(crate) fn hand_out<T: 'static>(value: T, strings: Vec<std::ffi::CString>) ->
 /// Frees the handed-out value `p` points into (the game's `*_Release`).
 pub(crate) fn release(p: usize) {
     let mut owned = crate::sys::lock(&OWNED);
-    let start = owned.range(..=p).next_back().filter(|(s, o)| p < **s + o.len).map(|(s, _)| *s);
+    let start = owned
+        .range(..=p)
+        .next_back()
+        .filter(|(s, o)| p < **s + o.len)
+        .map(|(s, _)| *s);
     if let Some(s) = start {
         owned.remove(&s);
     }
@@ -289,7 +295,8 @@ pub(super) fn run_later() {
 #[cfg(test)]
 pub(super) fn test_lock() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    LOCK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn dispatch(lan: &Lan, ev: Event) {
@@ -383,7 +390,10 @@ pub(crate) fn resolve(name: &str) -> Option<usize> {
     // A game that starts an EOS Anti-Cheat session uses anti-cheat: it is stopped, as when
     // an EasyAntiCheat module loads. The SDK exports these functions in every game, so
     // only the session start counts, not the export or the interface.
-    if matches!(name, "EOS_AntiCheatClient_BeginSession" | "EOS_AntiCheatServer_BeginSession") {
+    if matches!(
+        name,
+        "EOS_AntiCheatClient_BeginSession" | "EOS_AntiCheatServer_BeginSession"
+    ) {
         note(name, "stops the game (anti-cheat)");
         return Some(anticheat_begin_session as *const () as usize);
     }
@@ -406,7 +416,12 @@ pub(crate) fn resolve(name: &str) -> Option<usize> {
         // name suggests (x64 only: on x86 the argument count is part of the handler).
         None if cfg!(target_pointer_width = "64") && lan_interface(name) => {
             let (class, slots) = guess(name);
-            note(name, &format!("unknown, on an interface the LAN layer answers: fails fast ({class:?}, guessed from its name)"));
+            note(
+                name,
+                &format!(
+                    "unknown, on an interface the LAN layer answers: fails fast ({class:?}, guessed from its name)"
+                ),
+            );
             return fail::handler(class, slots).map(|h| fail::noted(name, h));
         }
         None => {
@@ -445,12 +460,18 @@ fn interface_of(name: &str) -> Option<&str> {
 /// Whether the LAN layer answers functions of `name`'s interface (so its handles there
 /// are PeerParty's): some function of the table with that prefix is answered.
 fn lan_interface(name: &str) -> bool {
-    static OURS: LazyLock<Mutex<std::collections::HashMap<String, bool>>> = LazyLock::new(|| Mutex::new("eos.ours", Default::default()));
-    let Some(prefix) = interface_of(name) else { return false };
+    static OURS: LazyLock<Mutex<std::collections::HashMap<String, bool>>> =
+        LazyLock::new(|| Mutex::new("eos.ours", Default::default()));
+    let Some(prefix) = interface_of(name) else {
+        return false;
+    };
     if let Some(v) = crate::sys::lock(&OURS).get(prefix) {
         return *v;
     }
-    let v = table::TABLE.iter().filter(|(n, _, _)| n.starts_with(prefix)).any(|(n, _, _)| lan_answer(n).is_some());
+    let v = table::TABLE
+        .iter()
+        .filter(|(n, _, _)| n.starts_with(prefix))
+        .any(|(n, _, _)| lan_answer(n).is_some());
     crate::sys::lock(&OURS).insert(prefix.to_string(), v);
     v
 }
@@ -469,7 +490,8 @@ fn guess(name: &str) -> (fail::Class, u8) {
     }
 }
 
-static NOTED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new("eos.noted", Default::default()));
+static NOTED: LazyLock<Mutex<HashSet<String>>> =
+    LazyLock::new(|| Mutex::new("eos.noted", Default::default()));
 
 fn note(name: &str, what: &str) {
     if crate::sys::lock(&NOTED).insert(name.to_string()) {
@@ -494,9 +516,17 @@ static RESTART_CHECK: OnceLock<GenericDetour<RestartCheckFn>> = OnceLock::new();
 /// the answer there is "carry on" (EOS_NoChange), in every mode. Returns the hooked
 /// function, for the call logging to leave alone.
 pub fn answer_restart_check(exports: &[Export]) -> Option<usize> {
-    let e = exports.iter().find(|e| e.name == "EOS_Platform_CheckForLauncherAndRestart")?;
+    let e = exports
+        .iter()
+        .find(|e| e.name == "EOS_Platform_CheckForLauncherAndRestart")?;
     let target: RestartCheckFn = unsafe { std::mem::transmute(e.addr) };
-    arm(&RESTART_CHECK, target, detour_restart_check, "EOS_Platform_CheckForLauncherAndRestart").then_some(e.addr as usize)
+    arm(
+        &RESTART_CHECK,
+        target,
+        detour_restart_check,
+        "EOS_Platform_CheckForLauncherAndRestart",
+    )
+    .then_some(e.addr as usize)
 }
 
 crate::sys::ffi::ffi_fn! {
@@ -534,7 +564,10 @@ pub fn attach(base: usize, module_name: &str, exports: &[Export]) -> HashSet<usi
     }
     log!(
         "eos-lan on for {module_name}: {} functions are PeerParty's, the rest of the multiplayer surface fails fast",
-        exports.iter().filter(|e| lan_answer(&e.name).is_some()).count()
+        exports
+            .iter()
+            .filter(|e| lan_answer(&e.name).is_some())
+            .count()
     );
     skip
 }
@@ -582,7 +615,10 @@ mod tests {
         assert_eq!(interface_of("EOS_Initialize"), None);
         assert!(lan_interface("EOS_Lobby_SomethingNew"));
         assert!(!lan_interface("EOS_Achievements_SomethingNew"));
-        assert_eq!(guess("EOS_Lobby_CopyThingByIndex"), (fail::Class::Copy(2), 3));
+        assert_eq!(
+            guess("EOS_Lobby_CopyThingByIndex"),
+            (fail::Class::Copy(2), 3)
+        );
         assert_eq!(guess("EOS_Lobby_GetThingCount"), (fail::Class::Zero, 4));
         assert_eq!(guess("EOS_Lobby_DoThing"), (fail::Class::Result, 4));
         if cfg!(target_pointer_width = "64") {
@@ -615,7 +651,13 @@ mod tests {
             info: u32,
         }
         let held = |p: usize| crate::sys::lock(&OWNED).contains_key(&p);
-        let p = hand_out(Pair { data: [0; 4], info: 1 }, Vec::new());
+        let p = hand_out(
+            Pair {
+                data: [0; 4],
+                info: 1,
+            },
+            Vec::new(),
+        );
         let info = unsafe { &(*(p as *const Pair)).info } as *const u32 as usize;
         assert_ne!(info, p);
         let q = hand_out(7u64, Vec::new());
@@ -635,7 +677,11 @@ mod tests {
         assert_eq!(resolve("EOS_AntiCheatClient_BeginSession"), Some(stop));
         assert_eq!(resolve("EOS_AntiCheatServer_BeginSession"), Some(stop));
         // The rest of the anti-cheat API is exported by every SDK build: not a reason.
-        for name in ["EOS_AntiCheatClient_AddNotifyMessageToServer", "EOS_AntiCheatClient_EndSession", "EOS_Platform_GetAntiCheatClientInterface"] {
+        for name in [
+            "EOS_AntiCheatClient_AddNotifyMessageToServer",
+            "EOS_AntiCheatClient_EndSession",
+            "EOS_Platform_GetAntiCheatClientInterface",
+        ] {
             assert_ne!(resolve(name), Some(stop), "{name}");
         }
     }

@@ -52,7 +52,13 @@ impl SessionHost {
                 .homes
                 .iter()
                 .map(|(k, name)| {
-                    let seated = k.and_then(|k| self.instance_for_flat_seat(k).map(|(inst, _)| inst).or_else(|| self.instance_for_pad(k))).is_some();
+                    let seated = k
+                        .and_then(|k| {
+                            self.instance_for_flat_seat(k)
+                                .map(|(inst, _)| inst)
+                                .or_else(|| self.instance_for_pad(k))
+                        })
+                        .is_some();
                     (*k, name.clone(), split && seated)
                 })
                 .collect();
@@ -63,12 +69,21 @@ impl SessionHost {
                 });
             }
             for (k, name) in homes {
-                opens.push((self.pane_for_pad(k), format!("Home / Guide on {name}"), true, false));
+                opens.push((
+                    self.pane_for_pad(k),
+                    format!("Home / Guide on {name}"),
+                    true,
+                    false,
+                ));
             }
         }
         let chord = self.effective_chord();
         let chord_on = self.chord_opens();
-        let chord_hold = if is_couch_session() { COUCH_CHORD_HOLD } else { CHORD_HOLD };
+        let chord_hold = if is_couch_session() {
+            COUCH_CHORD_HOLD
+        } else {
+            CHORD_HOLD
+        };
         for i in 0..self.panes.len() {
             if self.instances[i].gone || self.panes[i].visible {
                 continue;
@@ -76,7 +91,11 @@ impl SessionHost {
             let held = chord_on && self.pane_pad(i) & chord == chord;
             let nav = &mut self.panes[i].nav;
             match (held, nav.chord) {
-                (true, ChordState::Idle) => nav.chord = ChordState::Holding { since: Instant::now() },
+                (true, ChordState::Idle) => {
+                    nav.chord = ChordState::Holding {
+                        since: Instant::now(),
+                    }
+                }
                 (true, ChordState::Holding { since }) if since.elapsed() >= chord_hold => {
                     nav.chord = ChordState::Fired;
                     opens.push((i, format!("{} held", pad::names(chord)), false, false));
@@ -96,21 +115,40 @@ impl SessionHost {
         #[cfg(not(unix))]
         let qam_allowed = false;
         let qam_held = qam_allowed
-            && (self.pads.per.iter().copied().fold(self.pads.spare, |a, b| a | b) & pad::QUICK_ACCESS != 0);
-        if qam_held && !self.nav.qam_down && self.compositor.as_ref().is_some_and(|c| c.hwnd() != 0) {
+            && (self
+                .pads
+                .per
+                .iter()
+                .copied()
+                .fold(self.pads.spare, |a, b| a | b)
+                & pad::QUICK_ACCESS
+                != 0);
+        if qam_held && !self.nav.qam_down && self.compositor.as_ref().is_some_and(|c| c.hwnd() != 0)
+        {
             self.nav.qam_down = true;
-            self.open_shell_on(0, Some(self.focus), shell_ui::ShellTab::Performance, "Quick Access (...) button", true, false);
+            self.open_shell_on(
+                0,
+                Some(self.focus),
+                shell_ui::ShellTab::Performance,
+                "Quick Access (...) button",
+                true,
+                false,
+            );
             return;
         }
         self.nav.qam_down = qam_held;
 
         let opens = self.collect_open_triggers();
         for (i, why, home, from_global_kbm) in opens {
-            if let Some((target_mon, panes_on_mon)) = self.compositor.as_ref().filter(|c| c.hwnd() != 0).map(|c| {
-                let m = c.pane_monitor(i);
-                let count = (0..self.instances.len()).filter(|&k| !self.instances[k].gone && c.pane_monitor(k) == m).count();
-                (m, count)
-            }) {
+            if let Some((target_mon, panes_on_mon)) =
+                self.compositor.as_ref().filter(|c| c.hwnd() != 0).map(|c| {
+                    let m = c.pane_monitor(i);
+                    let count = (0..self.instances.len())
+                        .filter(|&k| !self.instances[k].gone && c.pane_monitor(k) == m)
+                        .count();
+                    (m, count)
+                })
+            {
                 // Ignore triggers for panes on the monitor already hosting `ShellUi`.
                 if self.shell_active() && self.shell.monitor == Some(target_mon) {
                     continue;
@@ -119,8 +157,21 @@ impl SessionHost {
                 // couch sessions on any monitor open the Full Unified Shell (`ShellUi`) on
                 // `target_mon`; desktop secondary monitors and desktop multi-pane monitors
                 // open the Per-Pane Compact Overlay so sibling monitors and panes stay unblocked.
-                if let Some(shell_mon) = full_shell_monitor_on_trigger(self.shell.ui.is_visible(), target_mon, panes_on_mon, from_global_kbm, is_couch_session()) {
-                    self.open_shell_on(shell_mon, Some(i), shell_ui::ShellTab::Players, &why, !home, home);
+                if let Some(shell_mon) = full_shell_monitor_on_trigger(
+                    self.shell.ui.is_visible(),
+                    target_mon,
+                    panes_on_mon,
+                    from_global_kbm,
+                    is_couch_session(),
+                ) {
+                    self.open_shell_on(
+                        shell_mon,
+                        Some(i),
+                        shell_ui::ShellTab::Players,
+                        &why,
+                        !home,
+                        home,
+                    );
                     break;
                 }
                 if self.panes[i].visible {
@@ -156,10 +207,23 @@ impl SessionHost {
     /// mouse and controller go to it; the overlays and Unified Shell stay open underneath
     /// (also when the same Guide press opened both) and take them back once Game Bar closes.
     pub(super) fn gamebar_changed(&mut self, open: bool) {
-        let text = if open { "overlay: Game Bar opened over the game; input goes to it" } else { "overlay: Game Bar closed" };
-        crate::launch::shell_note(&format!("{text} (shell_visible={})", self.shell.ui.is_visible()));
+        let text = if open {
+            "overlay: Game Bar opened over the game; input goes to it"
+        } else {
+            "overlay: Game Bar closed"
+        };
+        crate::launch::shell_note(&format!(
+            "{text} (shell_visible={})",
+            self.shell.ui.is_visible()
+        ));
         self.cur().send(&HostMsg::Note { text: text.into() });
-        if open && self.shell.ui.is_visible() && self.shell.opened_by_guide_at.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) {
+        if open
+            && self.shell.ui.is_visible()
+            && self
+                .shell
+                .opened_by_guide_at
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(3))
+        {
             self.shell.ui.show_gamebar_tip();
         }
         if !self.any_open() && !self.shell_active() {
@@ -192,7 +256,10 @@ impl SessionHost {
         } else {
             "overlay: SteamOS menu closed; resuming PeerParty input"
         };
-        crate::launch::shell_note(&format!("{text} (shell_visible={})", self.shell.ui.is_visible()));
+        crate::launch::shell_note(&format!(
+            "{text} (shell_visible={})",
+            self.shell.ui.is_visible()
+        ));
         self.update_capture();
         if !open {
             if self.shell.ui.is_visible() {
@@ -257,11 +324,25 @@ impl SessionHost {
                 }
             )*};
         }
-        take!(overlay, overlay_scale, glyphs, hotkeys, toasts, auto_accept, perf_hud, perf_hud_graph);
+        take!(
+            overlay,
+            overlay_scale,
+            glyphs,
+            hotkeys,
+            toasts,
+            auto_accept,
+            perf_hud,
+            perf_hud_graph
+        );
         if what.is_empty() {
             return;
         }
-        self.cur().send(&HostMsg::Note { text: format!("overlay: settings changed in the PeerParty window, applied now: {}", what.join(", ")) });
+        self.cur().send(&HostMsg::Note {
+            text: format!(
+                "overlay: settings changed in the PeerParty window, applied now: {}",
+                what.join(", ")
+            ),
+        });
         let accept = p.auto_accept != self.prefs.auto_accept;
         self.prefs = p;
         if accept {
@@ -282,9 +363,21 @@ impl SessionHost {
         }
         // In composited mode, keep at most one Compact Overlay open per monitor so sibling
         // panes sharing a display never clobber each other's GPU Layer 2 or font atlas.
-        if let Some(mon) = self.compositor.as_ref().filter(|c| c.hwnd() != 0).map(|c| c.pane_monitor(i)) {
+        if let Some(mon) = self
+            .compositor
+            .as_ref()
+            .filter(|c| c.hwnd() != 0)
+            .map(|c| c.pane_monitor(i))
+        {
             let others: Vec<usize> = (0..self.panes.len())
-                .filter(|&k| k != i && self.panes[k].visible && self.compositor.as_ref().is_some_and(|c| c.pane_monitor(k) == mon))
+                .filter(|&k| {
+                    k != i
+                        && self.panes[k].visible
+                        && self
+                            .compositor
+                            .as_ref()
+                            .is_some_and(|c| c.pane_monitor(k) == mon)
+                })
                 .collect();
             for k in others {
                 self.hide(k);
@@ -332,7 +425,12 @@ impl SessionHost {
                 self.nav.shift = down(VK_SHIFT);
                 self.nav.alt = down(VK_MENU);
                 self.nav.esc_down = down(VK_ESCAPE);
-                self.nav.close_keys_down = [down(VK_TAB as i32), down(VK_F3 as i32), down(VK_F1 as i32), down(VK_F2 as i32)];
+                self.nav.close_keys_down = [
+                    down(VK_TAB as i32),
+                    down(VK_F3 as i32),
+                    down(VK_F1 as i32),
+                    down(VK_F2 as i32),
+                ];
             } else {
                 self.nav.shift = false;
                 self.nav.alt = false;
@@ -340,7 +438,11 @@ impl SessionHost {
                 self.nav.close_keys_down = [true; 4];
             }
         }
-        self.instances[i].send(&HostMsg::Overlay { visible: true, why: Some(why.to_string()), pads_held: held });
+        self.instances[i].send(&HostMsg::Overlay {
+            visible: true,
+            why: Some(why.to_string()),
+            pads_held: held,
+        });
     }
 
     /// Closes copy `i`'s overlay.
@@ -360,7 +462,8 @@ impl SessionHost {
         p.overlay.tip = None;
         let clear_mon = self.compositor.as_ref().and_then(|c| {
             let mon = c.pane_monitor(i);
-            let other_open_on_mon = (0..self.panes.len()).any(|k| k != i && self.panes[k].visible && c.pane_monitor(k) == mon);
+            let other_open_on_mon = (0..self.panes.len())
+                .any(|k| k != i && self.panes[k].visible && c.pane_monitor(k) == mon);
             let shell_owns_mon = self.shell.monitor == Some(mon)
                 || (self.layout_studio.active && self.layout_studio.active_monitor == mon);
             if !other_open_on_mon && !shell_owns_mon {
@@ -387,7 +490,11 @@ impl SessionHost {
         self.update_capture();
         let inst = &mut self.instances[i];
         inst.unseen.reset();
-        inst.send(&HostMsg::Overlay { visible: false, why: None, pads_held: held });
+        inst.send(&HostMsg::Overlay {
+            visible: false,
+            why: None,
+            pads_held: held,
+        });
         if let Some(f) = inst.frame.as_mut() {
             f.hide();
         }
@@ -401,10 +508,16 @@ impl SessionHost {
     /// visible panes dirty so they redraw on their new monitor.
     pub(super) fn reconcile_pane_overlay_monitors(&mut self) {
         let to_hide: Vec<usize> = {
-            let Some(c) = self.compositor.as_ref() else { return };
+            let Some(c) = self.compositor.as_ref() else {
+                return;
+            };
             let shell_mon = self.shell_active().then_some(self.shell.monitor).flatten();
-            let studio_mon = self.layout_studio.active.then_some(self.layout_studio.active_monitor);
-            let mut by_mon: std::collections::BTreeMap<usize, Vec<usize>> = std::collections::BTreeMap::new();
+            let studio_mon = self
+                .layout_studio
+                .active
+                .then_some(self.layout_studio.active_monitor);
+            let mut by_mon: std::collections::BTreeMap<usize, Vec<usize>> =
+                std::collections::BTreeMap::new();
             let mut hide = Vec::new();
             for (k, p) in self.panes.iter().enumerate() {
                 if !p.visible {
@@ -438,7 +551,9 @@ impl SessionHost {
         }
 
         let stale: Vec<(usize, Vec<usize>, bool)> = {
-            let Some(c) = self.compositor.as_ref() else { return };
+            let Some(c) = self.compositor.as_ref() else {
+                return;
+            };
             let mon_count = c.monitors().len();
             let mut out = Vec::new();
             for (mon, slot) in self.shell.monitor_overlay_owner.iter().enumerate() {
@@ -457,7 +572,8 @@ impl SessionHost {
                         }
                         let should_clear = !another_open_here
                             && !(self.shell.ui.is_visible() && self.shell.monitor == Some(mon))
-                            && !(self.layout_studio.active && self.layout_studio.active_monitor == mon);
+                            && !(self.layout_studio.active
+                                && self.layout_studio.active_monitor == mon);
                         out.push((mon, dirty_panes, should_clear));
                     }
                 }
@@ -465,9 +581,7 @@ impl SessionHost {
             out
         };
         for (mon, dirty_panes, should_clear) in stale {
-            if should_clear
-                && let Some(c) = self.compositor.as_ref()
-            {
+            if should_clear && let Some(c) = self.compositor.as_ref() {
                 c.clear_overlay_ui(mon);
             }
             self.set_monitor_overlay_owner(mon, None);
@@ -489,7 +603,15 @@ impl SessionHost {
     /// The overlay's settings the hook in copy `i` acts on.
     pub(super) fn send_settings(&self, i: usize) {
         let inst = &self.instances[i];
-        inst.send(&HostMsg::Set { key: "auto_accept".into(), value: if self.prefs.auto_accept { "auto" } else { "ask" }.into() });
+        inst.send(&HostMsg::Set {
+            key: "auto_accept".into(),
+            value: if self.prefs.auto_accept {
+                "auto"
+            } else {
+                "ask"
+            }
+            .into(),
+        });
     }
 
     /// Navigation for copy `i`'s open overlay: from the keyboard (through the hooks) and
@@ -501,7 +623,10 @@ impl SessionHost {
         let mut moved = false;
         let screen = self.panes[i].render.screen_points();
         let ppp = self.panes[i].render.ppp;
-        let canvas = (self.panes[i].render.render.canvas.w, self.panes[i].render.render.canvas.h);
+        let canvas = (
+            self.panes[i].render.render.canvas.w,
+            self.panes[i].render.render.canvas.h,
+        );
         let hotkeys = self.hotkeys();
         // The PC's keyboard and mouse belong to the focused copy only when Unified Shell
         // / Layout Studio is not active (otherwise `ShellUi` owns the shared input queue
@@ -583,7 +708,11 @@ impl SessionHost {
                     }
                     events.push(egui::Event::PointerButton {
                         pos: n.cursor,
-                        button: if left { egui::PointerButton::Primary } else { egui::PointerButton::Secondary },
+                        button: if left {
+                            egui::PointerButton::Primary
+                        } else {
+                            egui::PointerButton::Secondary
+                        },
                         pressed: down,
                         modifiers: egui::Modifiers::NONE,
                     });
@@ -610,7 +739,12 @@ impl SessionHost {
             events.insert(0, egui::Event::PointerMoved(n.cursor));
         }
         if kbm_owner && global_poll {
-            let keys_now = [down(VK_TAB as i32), down(VK_F3 as i32), down(VK_F1 as i32), down(VK_F2 as i32)];
+            let keys_now = [
+                down(VK_TAB as i32),
+                down(VK_F3 as i32),
+                down(VK_F1 as i32),
+                down(VK_F2 as i32),
+            ];
             let (poll_back, poll_close) = poll_dismiss_keys(
                 hotkeys,
                 down(VK_SHIFT),
@@ -680,13 +814,20 @@ impl SessionHost {
         let scale = scale_for(h as f32, self.prefs.overlay_scale);
         {
             let canvas = &self.panes[i].render.render.canvas;
-            let pane = (usize::try_from(r.right - r.left).unwrap_or(0), usize::try_from(r.bottom - r.top).unwrap_or(0));
+            let pane = (
+                usize::try_from(r.right - r.left).unwrap_or(0),
+                usize::try_from(r.bottom - r.top).unwrap_or(0),
+            );
             if (canvas.w, canvas.h) != (w, h) && (w, h) != pane {
                 self.instances[i].send(&HostMsg::Note { text: format!("overlay: drawn inside the game's {w}x{h} frames (its pane on screen is {}x{})", pane.0, pane.1) });
             }
             let p = &mut self.panes[i];
             p.render.fit(w, h, scale);
-            if p.overlay.notice.as_ref().is_some_and(|(_, until)| *until <= Instant::now()) {
+            if p.overlay
+                .notice
+                .as_ref()
+                .is_some_and(|(_, until)| *until <= Instant::now())
+            {
                 p.overlay.notice = None;
                 p.render.dirty = true;
             }
@@ -698,32 +839,44 @@ impl SessionHost {
         }
         let audio_muted = self.audio.is_slot_muted(i, self.instances[i].pid);
         #[cfg(unix)]
-        let audio_output = (self.audio.per_display_enabled() || self.compositor.as_ref().is_some_and(|c| c.monitors().len() > 1))
-            .then(|| self.audio.slot_output_label(i));
+        let audio_output = (self.audio.per_display_enabled()
+            || self
+                .compositor
+                .as_ref()
+                .is_some_and(|c| c.monitors().len() > 1))
+        .then(|| self.audio.slot_output_label(i));
         #[cfg(not(unix))]
         let audio_output: Option<String> = None;
         let pane_mon = self.compositor.as_ref().map_or(0, |c| c.pane_monitor(i));
         let target_hz = self.cached_monitor_refresh_hz(pane_mon);
         let diag = self.diag_context();
         let (fps, frame_ms) = {
-            let snap = perf::sample_instances(&mut self.perf.monitor, &self.instances, self.compositor.as_ref(), target_hz, &self.perf.monitor_refresh_hz, diag);
+            let snap = perf::sample_instances(
+                &mut self.perf.monitor,
+                &self.instances,
+                self.compositor.as_ref(),
+                target_hz,
+                &self.perf.monitor_refresh_hz,
+                diag,
+            );
             snap.copies
                 .get(i)
                 .filter(|c| !c.gone && c.fps > 0.0)
                 .map_or((None, None), |c| (Some(c.fps), Some(c.frame_ms)))
         };
-        let (can_open_full_menu, monitor_label) = match self.compositor.as_ref().filter(|c| c.hwnd() != 0) {
-            Some(c) => {
-                let mon = c.pane_monitor(i);
-                let label = if c.monitors().len() > 1 {
-                    Some(format!("Monitor {}", mon + 1))
-                } else {
-                    None
-                };
-                (true, label)
-            }
-            None => (false, None),
-        };
+        let (can_open_full_menu, monitor_label) =
+            match self.compositor.as_ref().filter(|c| c.hwnd() != 0) {
+                Some(c) => {
+                    let mon = c.pane_monitor(i);
+                    let label = if c.monitors().len() > 1 {
+                        Some(format!("Monitor {}", mon + 1))
+                    } else {
+                        None
+                    };
+                    (true, label)
+                }
+                None => (false, None),
+            };
         {
             let ov = &mut self.panes[i].overlay;
             if ov.audio_muted != audio_muted
@@ -746,16 +899,20 @@ impl SessionHost {
         let mut cmds = Vec::new();
         let mut prefs = self.prefs.clone();
         let started = self.started;
-        let gpu_target = self.compositor.as_ref().filter(|c| c.hwnd() != 0).and_then(|c| {
-            let mon = c.pane_monitor(i);
-            if c.supports_gpu_overlay(mon) && self.shell.monitor != Some(mon) {
-                let pane = c.display_panes().get(i).copied()?;
-                let mon_b = c.monitors().get(mon).copied().unwrap_or_else(|| c.bounds());
-                Some((mon, pane, [mon_b.width, mon_b.height]))
-            } else {
-                None
-            }
-        });
+        let gpu_target = self
+            .compositor
+            .as_ref()
+            .filter(|c| c.hwnd() != 0)
+            .and_then(|c| {
+                let mon = c.pane_monitor(i);
+                if c.supports_gpu_overlay(mon) && self.shell.monitor != Some(mon) {
+                    let pane = c.display_panes().get(i).copied()?;
+                    let mon_b = c.monitors().get(mon).copied().unwrap_or_else(|| c.bounds());
+                    Some((mon, pane, [mon_b.width, mon_b.height]))
+                } else {
+                    None
+                }
+            });
         if let Some((mon, pane_local, mon_size)) = gpu_target {
             let gpu_frame = {
                 let p = &mut self.panes[i];
@@ -765,16 +922,29 @@ impl SessionHost {
                 if !p.render.dirty {
                     None
                 } else {
-                    let PaneOverlay { overlay, render: draw, nav: pnav, .. } = p;
+                    let PaneOverlay {
+                        overlay,
+                        render: draw,
+                        nav: pnav,
+                        ..
+                    } = p;
                     let ppp = draw.ppp.clamp(0.5, 4.0);
                     let off = egui::vec2(pane_local.x as f32 / ppp, pane_local.y as f32 / ppp);
                     let mon_events: Vec<egui::Event> = events
                         .into_iter()
                         .map(|ev| match ev {
                             egui::Event::PointerMoved(pos) => egui::Event::PointerMoved(pos + off),
-                            egui::Event::PointerButton { pos, button, pressed, modifiers } => {
-                                egui::Event::PointerButton { pos: pos + off, button, pressed, modifiers }
-                            }
+                            egui::Event::PointerButton {
+                                pos,
+                                button,
+                                pressed,
+                                modifiers,
+                            } => egui::Event::PointerButton {
+                                pos: pos + off,
+                                button,
+                                pressed,
+                                modifiers,
+                            },
                             other => other,
                         })
                         .collect();
@@ -801,13 +971,17 @@ impl SessionHost {
             };
             if let Some((layer, delta)) = gpu_frame {
                 let owner = OverlayOwner::Pane(i);
-                let need_snapshot = self.shell.monitor_overlay_owner.get(mon).copied().flatten() != Some(owner);
+                let need_snapshot =
+                    self.shell.monitor_overlay_owner.get(mon).copied().flatten() != Some(owner);
                 let mut out_delta = if need_snapshot {
                     self.panes[i].render.gpu_tex_cache.snapshot_delta()
                 } else {
                     eframe::egui::TexturesDelta::default()
                 };
-                self.panes[i].render.gpu_tex_cache.apply_delta(delta.clone());
+                self.panes[i]
+                    .render
+                    .gpu_tex_cache
+                    .apply_delta(delta.clone());
                 out_delta.append(delta);
                 if let Some(c) = self.compositor.as_ref() {
                     c.set_overlay_ui(mon, Some(layer), out_delta);
@@ -821,13 +995,17 @@ impl SessionHost {
             let needs_unix_recomposite = self.uses_unix_compositor_overlay(i)
                 && self.compositor.as_ref().is_some_and(|c| {
                     let mon = c.pane_monitor(i);
-                    matches!(self.shell.monitor_overlay_owner.get(mon).copied().flatten(), None | Some(OverlayOwner::Shell))
+                    matches!(
+                        self.shell.monitor_overlay_owner.get(mon).copied().flatten(),
+                        None | Some(OverlayOwner::Shell)
+                    )
                 });
             let p = &mut self.panes[i];
             if nav.any() || !events.is_empty() {
                 p.render.dirty = true;
             }
-            let want_pointer = p.nav.pointer && !matches!(p.render.cursor_icon, egui::CursorIcon::None);
+            let want_pointer =
+                p.nav.pointer && !matches!(p.render.cursor_icon, egui::CursorIcon::None);
             let pointer_changed = moved || want_pointer != p.render.render.pointer_shown();
             #[cfg(unix)]
             let skip_frame = !p.render.dirty && !pointer_changed && !needs_unix_recomposite;
@@ -840,26 +1018,51 @@ impl SessionHost {
             let mut rects: Vec<[i32; 4]> = Vec::new();
             // The pointer comes off first: what's under it is the frame without it.
             p.render.render.pointer_off(&mut rects);
-            let PaneOverlay { overlay, render: draw, nav: pnav, .. } = p;
+            let PaneOverlay {
+                overlay,
+                render: draw,
+                nav: pnav,
+                ..
+            } = p;
             if draw.dirty {
                 draw.dirty = false;
                 let input = egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, draw.screen_points())),
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        draw.screen_points(),
+                    )),
                     time: Some(started.elapsed().as_secs_f64()),
                     events,
                     ..Default::default()
                 };
                 draw.ctx.set_pixels_per_point(draw.ppp);
                 overlay.paints_background = false;
-                let out = draw.ctx.run_ui(input, |ui| overlay.frame(ui, nav, &mut prefs, &mut cmds));
+                let out = draw
+                    .ctx
+                    .run_ui(input, |ui| overlay.frame(ui, nav, &mut prefs, &mut cmds));
                 draw.cursor_icon = out.platform_output.cursor_icon;
-                if out.viewport_output.values().any(|v| v.repaint_delay < Duration::from_millis(100)) {
+                if out
+                    .viewport_output
+                    .values()
+                    .any(|v| v.repaint_delay < Duration::from_millis(100))
+                {
                     draw.dirty = true;
                 }
-                draw.render.draw(&draw.ctx, out, |screen| ui::background(ui::panel_rect(screen)), &mut rects);
+                draw.render.draw(
+                    &draw.ctx,
+                    out,
+                    |screen| ui::background(ui::panel_rect(screen)),
+                    &mut rects,
+                );
             }
             if pnav.pointer {
-                draw.render.pointer_on(&draw.ctx, pnav.cursor, draw.ppp, draw.cursor_icon, &mut rects);
+                draw.render.pointer_on(
+                    &draw.ctx,
+                    pnav.cursor,
+                    draw.ppp,
+                    draw.cursor_icon,
+                    &mut rects,
+                );
             }
             #[cfg(unix)]
             let should_present = !rects.is_empty() || needs_unix_recomposite;
@@ -882,10 +1085,21 @@ impl SessionHost {
                                 && c.pane_monitor(k) == mon
                                 && let Some(pr) = display_panes.get(k)
                             {
-                                blit_canvas_into_monitor_rgba(&mut rgba, mw, mh, &pane_ov.render.render.canvas, pr.x, pr.y);
+                                blit_canvas_into_monitor_rgba(
+                                    &mut rgba,
+                                    mw,
+                                    mh,
+                                    &pane_ov.render.render.canvas,
+                                    pr.x,
+                                    pr.y,
+                                );
                             }
                         }
-                        let ov = std::sync::Arc::new(super::vkblit::OverlayPixels { width: mon_b.width, height: mon_b.height, rgba });
+                        let ov = std::sync::Arc::new(super::vkblit::OverlayPixels {
+                            width: mon_b.width,
+                            height: mon_b.height,
+                            rgba,
+                        });
                         c.set_overlay_pixels(mon, Some(ov));
                         Some(mon)
                     })
@@ -902,13 +1116,27 @@ impl SessionHost {
                 } else {
                     let ingame = self.use_ingame_for(i);
                     let p = &mut self.panes[i];
-                    p.render.present(&mut self.instances[i], &p.overlay, ingame, r.left, r.top, &rects);
+                    p.render.present(
+                        &mut self.instances[i],
+                        &p.overlay,
+                        ingame,
+                        r.left,
+                        r.top,
+                        &rects,
+                    );
                 }
                 #[cfg(not(unix))]
                 {
                     let ingame = self.use_ingame_for(i);
                     let p = &mut self.panes[i];
-                    p.render.present(&mut self.instances[i], &p.overlay, ingame, r.left, r.top, &rects);
+                    p.render.present(
+                        &mut self.instances[i],
+                        &p.overlay,
+                        ingame,
+                        r.left,
+                        r.top,
+                        &rects,
+                    );
                 }
             }
         }
@@ -939,7 +1167,10 @@ impl SessionHost {
                     if desktop::exclusive_fullscreen() {
                         // Windows' permission prompt would hide behind the game.
                         let p = &mut self.panes[i];
-                        p.overlay.notice = Some((crate::t!("toast.fullscreen_fix").into(), Instant::now() + Duration::from_secs(10)));
+                        p.overlay.notice = Some((
+                            crate::t!("toast.fullscreen_fix").into(),
+                            Instant::now() + Duration::from_secs(10),
+                        ));
                         p.render.dirty = true;
                     } else {
                         self.hide(i);
@@ -958,16 +1189,31 @@ impl SessionHost {
                 }
                 Cmd::KeyboardStep(d) => self.keyboard_step(d),
                 Cmd::OpenLayoutStudio => {
-                    if let Some(target_mon) = self.compositor.as_ref().filter(|c| c.hwnd() != 0).map(|c| c.pane_monitor(i)) {
-                        if self.shell_active() && self.shell.monitor.is_some_and(|m| m != target_mon) {
+                    if let Some(target_mon) = self
+                        .compositor
+                        .as_ref()
+                        .filter(|c| c.hwnd() != 0)
+                        .map(|c| c.pane_monitor(i))
+                    {
+                        if self.shell_active()
+                            && self.shell.monitor.is_some_and(|m| m != target_mon)
+                        {
                             let other = self.shell.monitor.unwrap_or(0);
                             let msg = format!("Full Menu is open on Monitor {}", other + 1);
-                            self.panes[i].overlay.notice = Some((msg.clone(), Instant::now() + Duration::from_secs(4)));
+                            self.panes[i].overlay.notice =
+                                Some((msg.clone(), Instant::now() + Duration::from_secs(4)));
                             self.panes[i].overlay.toast(msg, String::new());
                             self.panes[i].render.dirty = true;
                         } else {
                             self.hide(i);
-                            self.open_shell_on(target_mon, Some(i), shell_ui::ShellTab::Layout, "compact-overlay", false, false);
+                            self.open_shell_on(
+                                target_mon,
+                                Some(i),
+                                shell_ui::ShellTab::Layout,
+                                "compact-overlay",
+                                false,
+                                false,
+                            );
                         }
                     } else {
                         self.open_layout_studio();
@@ -987,16 +1233,31 @@ impl SessionHost {
                     }
                 }
                 Cmd::OpenFullMenu => {
-                    if let Some(target_mon) = self.compositor.as_ref().filter(|c| c.hwnd() != 0).map(|c| c.pane_monitor(i)) {
-                        if self.shell_active() && self.shell.monitor.is_some_and(|m| m != target_mon) {
+                    if let Some(target_mon) = self
+                        .compositor
+                        .as_ref()
+                        .filter(|c| c.hwnd() != 0)
+                        .map(|c| c.pane_monitor(i))
+                    {
+                        if self.shell_active()
+                            && self.shell.monitor.is_some_and(|m| m != target_mon)
+                        {
                             let other = self.shell.monitor.unwrap_or(0);
                             let msg = format!("Full Menu is open on Monitor {}", other + 1);
-                            self.panes[i].overlay.notice = Some((msg.clone(), Instant::now() + Duration::from_secs(4)));
+                            self.panes[i].overlay.notice =
+                                Some((msg.clone(), Instant::now() + Duration::from_secs(4)));
                             self.panes[i].overlay.toast(msg, String::new());
                             self.panes[i].render.dirty = true;
                         } else {
                             self.hide(i);
-                            self.open_shell_on(target_mon, Some(i), shell_ui::ShellTab::Players, "compact-overlay", false, false);
+                            self.open_shell_on(
+                                target_mon,
+                                Some(i),
+                                shell_ui::ShellTab::Players,
+                                "compact-overlay",
+                                false,
+                                false,
+                            );
                         }
                     }
                 }
@@ -1008,26 +1269,45 @@ impl SessionHost {
     /// runs in it), and picks up a fix's result.
     pub(super) fn firewall_tick(&mut self) {
         let f = self.focus;
-        match self.firewall.tick(self.panes[f].overlay.state.lan_unreachable.is_some()) {
+        match self
+            .firewall
+            .tick(self.panes[f].overlay.state.lan_unreachable.is_some())
+        {
             Some(FirewallEvent::Fixed { message, ok }) => {
                 if self.shell.ui.is_visible() {
-                    let col = if ok { crate::ui::theme::GOOD } else { crate::ui::theme::WARN };
+                    let col = if ok {
+                        crate::ui::theme::GOOD
+                    } else {
+                        crate::ui::theme::WARN
+                    };
                     self.shell.ui.show_toast(message.clone(), col);
                 }
                 let p = &mut self.panes[f];
                 if p.visible {
                     p.overlay.notice = Some((message, Instant::now() + Duration::from_secs(10)));
                 } else {
-                    p.overlay.toast(if ok { crate::t!("toast.firewall_fixed") } else { crate::t!("toast.firewall") }, message);
+                    p.overlay.toast(
+                        if ok {
+                            crate::t!("toast.firewall_fixed")
+                        } else {
+                            crate::t!("toast.firewall")
+                        },
+                        message,
+                    );
                 }
                 p.render.dirty = true;
             }
-            Some(FirewallEvent::Checked { verdict, newly_blocked }) => {
+            Some(FirewallEvent::Checked {
+                verdict,
+                newly_blocked,
+            }) => {
                 let fw = firewall_row(&verdict);
                 if newly_blocked && !self.panes[f].visible {
                     let hint = self.open_hint();
                     let title = fw.as_ref().map(|f| f.title.clone()).unwrap_or_default();
-                    self.panes[f].overlay.toast(title, crate::t!("toast.firewall_blocks", keys = hint));
+                    self.panes[f]
+                        .overlay
+                        .toast(title, crate::t!("toast.firewall_blocks", keys = hint));
                 }
                 for p in &mut self.panes {
                     if p.overlay.firewall != fw {
@@ -1043,7 +1323,13 @@ impl SessionHost {
     /// Whether to draw inside copy `i`'s frames (`draws_inside`).
     pub(super) fn use_ingame_for(&self, i: usize) -> bool {
         let c = &self.instances[i];
-        draws_inside(desktop::DRAWS_OVER_GAMES, c.prefer_ingame, &self.prefs.draw, c.ingame, desktop::exclusive_fullscreen)
+        draws_inside(
+            desktop::DRAWS_OVER_GAMES,
+            c.prefer_ingame,
+            &self.prefs.draw,
+            c.ingame,
+            desktop::exclusive_fullscreen,
+        )
     }
 
     /// Whether copy `i`'s Compact Overlay composites directly onto its Linux/SteamOS
@@ -1114,7 +1400,11 @@ impl SessionHost {
                 continue;
             }
             #[cfg(unix)]
-            if self.compositor.as_ref().is_some_and(|c| c.has_unix_toast_output(c.pane_monitor(i))) {
+            if self
+                .compositor
+                .as_ref()
+                .is_some_and(|c| c.has_unix_toast_output(c.pane_monitor(i)))
+            {
                 self.panes[i].toasts_held = None;
                 if let Some(f) = self.instances[i].frame.as_mut() {
                     f.hide();
@@ -1140,10 +1430,22 @@ impl SessionHost {
                 self.panes[i].render.hide_toast_window();
                 continue;
             };
-            let frames = self.instances[i].viewport.as_ref().filter(|v| ingame && v.width > 100 && v.height > 100).map(|v| (v.width, v.height));
+            let frames = self.instances[i]
+                .viewport
+                .as_ref()
+                .filter(|v| ingame && v.width > 100 && v.height > 100)
+                .map(|v| (v.width, v.height));
             let p = &mut self.panes[i];
             p.render.fonts();
-            p.render.toasts(&mut self.instances[i], &mut p.overlay, ingame, r, frames, scale, time);
+            p.render.toasts(
+                &mut self.instances[i],
+                &mut p.overlay,
+                ingame,
+                r,
+                frames,
+                scale,
+                time,
+            );
         }
     }
 
@@ -1169,13 +1471,25 @@ impl SessionHost {
             if self.compositor.as_ref().is_none_or(|c| c.hwnd() == 0) {
                 return;
             }
-            if self.perf.hud_at.is_some_and(|t| t.elapsed() < perf::SAMPLE_INTERVAL) {
+            if self
+                .perf
+                .hud_at
+                .is_some_and(|t| t.elapsed() < perf::SAMPLE_INTERVAL)
+            {
                 return;
             }
             self.perf.hud_at = Some(Instant::now());
             let target_hz = self.cached_monitor_refresh_hz(0);
             let diag = self.diag_context();
-            let snap = perf::sample_instances(&mut self.perf.monitor, &self.instances, self.compositor.as_ref(), target_hz, &self.perf.monitor_refresh_hz, diag).clone();
+            let snap = perf::sample_instances(
+                &mut self.perf.monitor,
+                &self.instances,
+                self.compositor.as_ref(),
+                target_hz,
+                &self.perf.monitor_refresh_hz,
+                diag,
+            )
+            .clone();
             let scale = self.prefs.overlay_scale;
             let time = self.started.elapsed().as_secs_f64();
             let show_graph = self.prefs.perf_hud_graph;
@@ -1184,16 +1498,25 @@ impl SessionHost {
                 crate::launch::FpsCap::Fixed(n) => n,
                 _ => 0,
             };
-            let Some((display_panes, upscale)) = self.compositor.as_ref().map(|c| (c.display_panes(), c.upscale())) else {
+            let Some((display_panes, upscale)) = self
+                .compositor
+                .as_ref()
+                .map(|c| (c.display_panes(), c.upscale()))
+            else {
                 return;
             };
-            let mut updates: Vec<(usize, Option<std::sync::Arc<super::gpu::PaneToast>>)> = Vec::with_capacity(self.instances.len());
+            let mut updates: Vec<(usize, Option<std::sync::Arc<super::gpu::PaneToast>>)> =
+                Vec::with_capacity(self.instances.len());
             for (i, inst) in self.instances.iter().enumerate() {
                 if inst.gone || self.panes.get(i).is_some_and(|p| p.visible) {
                     updates.push((i, None));
                     continue;
                 }
-                let Some(pr) = display_panes.get(i).copied().filter(|p| p.width >= 120 && p.height >= 60) else {
+                let Some(pr) = display_panes
+                    .get(i)
+                    .copied()
+                    .filter(|p| p.width >= 120 && p.height >= 60)
+                else {
                     updates.push((i, None));
                     continue;
                 };
@@ -1201,7 +1524,13 @@ impl SessionHost {
                     updates.push((i, None));
                     continue;
                 };
-                let cap = self.perf.pane_fps_caps.get(i).copied().flatten().unwrap_or(global_cap);
+                let cap = self
+                    .perf
+                    .pane_fps_caps
+                    .get(i)
+                    .copied()
+                    .flatten()
+                    .unwrap_or(global_cap);
                 let tfps = if cap > 0 {
                     f32::from(cap)
                 } else {
@@ -1212,7 +1541,9 @@ impl SessionHost {
                         _ => hz,
                     }
                 };
-                let hud = self.perf.hud_renderer.render_win_hud(pr.width, pr.height, scale, time, copy, tfps, mode, show_graph, upscale);
+                let hud = self.perf.hud_renderer.render_win_hud(
+                    pr.width, pr.height, scale, time, copy, tfps, mode, show_graph, upscale,
+                );
                 updates.push((i, hud));
             }
             if let Some(c) = self.compositor.as_mut() {
@@ -1238,27 +1569,44 @@ impl SessionHost {
         let hud_mode = perf::PerfHudMode::from_pref(&self.prefs.perf_hud);
         let hud_active = hud_mode != perf::PerfHudMode::Off;
         let hud_tick = if hud_active {
-            if self.perf.hud_at.is_none_or(|t| t.elapsed() >= perf::SAMPLE_INTERVAL) {
+            if self
+                .perf
+                .hud_at
+                .is_none_or(|t| t.elapsed() >= perf::SAMPLE_INTERVAL)
+            {
                 self.perf.hud_at = Some(Instant::now());
                 let target_hz = self.cached_monitor_refresh_hz(0);
                 let diag = self.diag_context();
-                perf::sample_instances(&mut self.perf.monitor, &self.instances, self.compositor.as_ref(), target_hz, &self.perf.monitor_refresh_hz, diag);
+                perf::sample_instances(
+                    &mut self.perf.monitor,
+                    &self.instances,
+                    self.compositor.as_ref(),
+                    target_hz,
+                    &self.perf.monitor_refresh_hz,
+                    diag,
+                );
             }
             // Bucket into 500ms ticks so toast_key only invalidates at 2 Hz!
             Some((time * 2.0) as u64)
         } else {
             None
         };
-        let Some((monitors, display_panes, pane_monitors, upscale)) = self.compositor.as_ref().map(|c| {
-            let mons = c.monitors().to_vec();
-            let panes = c.display_panes();
-            let p_mons: Vec<usize> = (0..self.panes.len()).map(|i| c.pane_monitor(i)).collect();
-            (mons, panes, p_mons, c.upscale())
-        }) else {
+        let Some((monitors, display_panes, pane_monitors, upscale)) =
+            self.compositor.as_ref().map(|c| {
+                let mons = c.monitors().to_vec();
+                let panes = c.display_panes();
+                let p_mons: Vec<usize> = (0..self.panes.len()).map(|i| c.pane_monitor(i)).collect();
+                (mons, panes, p_mons, c.upscale())
+            })
+        else {
             return;
         };
         let mon_count = monitors.len();
-        let studio_mon = self.layout_studio.active.then(|| self.layout_studio.active_monitor.min(mon_count.saturating_sub(1)));
+        let studio_mon = self.layout_studio.active.then(|| {
+            self.layout_studio
+                .active_monitor
+                .min(mon_count.saturating_sub(1))
+        });
         let sync = self.studio_sync();
         let global_cap = match self.perf.fps_cap {
             crate::launch::FpsCap::Fixed(n) => n,
@@ -1277,15 +1625,28 @@ impl SessionHost {
             };
             let owner = self.shell.monitor_overlay_owner.get(mon).copied().flatten();
             let (mw, mh) = (mon_b.width as usize, mon_b.height as usize);
-            let allowed = unix_monitor_allows_toast(mon, self.shell.monitor, studio_mon, owner) && mw > 0 && mh > 0;
-            let mut active_panes: Vec<(usize, peerparty_protocol::session::PaneRect, Vec<(String, String)>)> = Vec::new();
+            let allowed = unix_monitor_allows_toast(mon, self.shell.monitor, studio_mon, owner)
+                && mw > 0
+                && mh > 0;
+            let mut active_panes: Vec<(
+                usize,
+                peerparty_protocol::session::PaneRect,
+                Vec<(String, String)>,
+            )> = Vec::new();
             let mut hud_panes: Vec<(usize, peerparty_protocol::session::PaneRect)> = Vec::new();
             if allowed {
                 for (i, pane_ov) in self.panes.iter_mut().enumerate() {
-                    if pane_monitors.get(i).copied() != Some(mon) || pane_ov.visible || self.instances[i].gone {
+                    if pane_monitors.get(i).copied() != Some(mon)
+                        || pane_ov.visible
+                        || self.instances[i].gone
+                    {
                         continue;
                     }
-                    let Some(pr) = display_panes.get(i).copied().filter(|p| p.width > 0 && p.height > 0) else {
+                    let Some(pr) = display_panes
+                        .get(i)
+                        .copied()
+                        .filter(|p| p.width > 0 && p.height > 0)
+                    else {
                         continue;
                     };
                     if hud_active && pr.width >= 120 && pr.height >= 60 {
@@ -1304,10 +1665,17 @@ impl SessionHost {
                 mon_b.height,
                 scale,
                 &active_panes,
-                if hud_panes.is_empty() { None } else { hud_tick.map(|t| (t, hud_mode as u8, u8::from(show_graph))) },
+                if hud_panes.is_empty() {
+                    None
+                } else {
+                    hud_tick.map(|t| (t, hud_mode as u8, u8::from(show_graph)))
+                },
                 use_gpu_egui,
             );
-            let changed = self.compositor.as_mut().is_some_and(|c| c.update_unix_toast_key(mon, key));
+            let changed = self
+                .compositor
+                .as_mut()
+                .is_some_and(|c| c.update_unix_toast_key(mon, key));
             if !changed {
                 continue;
             }
@@ -1318,27 +1686,31 @@ impl SessionHost {
                 continue;
             }
             if use_gpu_egui {
-                let need_snapshot = self.compositor.as_ref().is_none_or(|c| c.needs_unix_toast_gpu_snapshot(mon));
+                let need_snapshot = self
+                    .compositor
+                    .as_ref()
+                    .is_none_or(|c| c.needs_unix_toast_gpu_snapshot(mon));
                 let toast_rects: Vec<(usize, peerparty_protocol::session::PaneRect)> =
                     active_panes.iter().map(|&(i, pr, _)| (i, pr)).collect();
                 let panes = &mut self.panes;
-                let (layer, mut out_delta, raw_delta_non_empty) = self.perf.unix_toast_gpu.render_monitor(
-                    mon_b.width,
-                    mon_b.height,
-                    scale,
-                    time,
-                    &hud_panes,
-                    perf_snap.as_ref(),
-                    &self.perf.pane_fps_caps,
-                    global_cap,
-                    sync,
-                    hud_mode,
-                    show_graph,
-                    upscale,
-                    &toast_rects,
-                    |i, ui| panes[i].overlay.toasts_frame(ui),
-                    need_snapshot,
-                );
+                let (layer, mut out_delta, raw_delta_non_empty) =
+                    self.perf.unix_toast_gpu.render_monitor(
+                        mon_b.width,
+                        mon_b.height,
+                        scale,
+                        time,
+                        &hud_panes,
+                        perf_snap.as_ref(),
+                        &self.perf.pane_fps_caps,
+                        global_cap,
+                        sync,
+                        hud_mode,
+                        show_graph,
+                        upscale,
+                        &toast_rects,
+                        |i, ui| panes[i].overlay.toasts_frame(ui),
+                        need_snapshot,
+                    );
                 if let Some(c) = self.compositor.as_mut() {
                     c.set_toast_ui(mon, layer, out_delta);
                     c.mark_unix_toast_gpu_seeded(mon, true);
@@ -1358,8 +1730,16 @@ impl SessionHost {
             let mut any_drawn = false;
             if let Some(snap) = perf_snap.as_ref() {
                 for &(i, pr) in &hud_panes {
-                    let Some(copy) = snap.copies.get(i) else { continue };
-                    let cap = self.perf.pane_fps_caps.get(i).copied().flatten().unwrap_or(global_cap);
+                    let Some(copy) = snap.copies.get(i) else {
+                        continue;
+                    };
+                    let cap = self
+                        .perf
+                        .pane_fps_caps
+                        .get(i)
+                        .copied()
+                        .flatten()
+                        .unwrap_or(global_cap);
                     let tfps = if cap > 0 {
                         f32::from(cap)
                     } else {
@@ -1370,8 +1750,17 @@ impl SessionHost {
                             _ => hz,
                         }
                     };
-                    if let Some((ox, oy, _, _)) = self.perf.hud_renderer.rasterize_pane(pr.width, pr.height, scale, time, copy, tfps, hud_mode, show_graph, upscale) {
-                        blend_canvas_into_monitor_rgba(&mut rgba, mw, mh, self.perf.hud_renderer.canvas(), pr.x + ox, pr.y + oy);
+                    if let Some((ox, oy, _, _)) = self.perf.hud_renderer.rasterize_pane(
+                        pr.width, pr.height, scale, time, copy, tfps, hud_mode, show_graph, upscale,
+                    ) {
+                        blend_canvas_into_monitor_rgba(
+                            &mut rgba,
+                            mw,
+                            mh,
+                            self.perf.hud_renderer.canvas(),
+                            pr.x + ox,
+                            pr.y + oy,
+                        );
                         any_drawn = true;
                     }
                 }
@@ -1382,13 +1771,19 @@ impl SessionHost {
                 let (w, h) = (pr.width as f32, pr.height as f32);
                 let ppp = overlay_render::scale_for(h, scale);
                 let input = egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w / ppp, h / ppp))),
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(w / ppp, h / ppp),
+                    )),
                     time: Some(time),
                     ..Default::default()
                 };
                 p.render.ctx.set_pixels_per_point(ppp);
                 let mut area = None;
-                let out = p.render.ctx.run_ui(input, |ui| area = p.overlay.toasts_frame(ui));
+                let out = p
+                    .render
+                    .ctx
+                    .run_ui(input, |ui| area = p.overlay.toasts_frame(ui));
                 p.render.render.textures.apply(out.textures_delta);
                 p.render.render.invalidate();
                 if let Some(area) = area {
@@ -1399,12 +1794,30 @@ impl SessionHost {
                     let ch = ((area.max.y * ppp).ceil() - y0).max(1.0) as usize;
                     let mut canvas = super::raster::Canvas::new(cw, ch);
                     canvas.clear(egui::Color32::TRANSPARENT);
-                    p.render.render.textures.draw(&mut canvas, &prims, out.pixels_per_point, (x0, y0));
-                    blend_canvas_into_monitor_rgba(&mut rgba, mw, mh, &canvas, pr.x + x0 as i32, pr.y + y0 as i32);
+                    p.render.render.textures.draw(
+                        &mut canvas,
+                        &prims,
+                        out.pixels_per_point,
+                        (x0, y0),
+                    );
+                    blend_canvas_into_monitor_rgba(
+                        &mut rgba,
+                        mw,
+                        mh,
+                        &canvas,
+                        pr.x + x0 as i32,
+                        pr.y + y0 as i32,
+                    );
                     any_drawn = true;
                 }
             }
-            let ov = any_drawn.then(|| std::sync::Arc::new(super::vkblit::OverlayPixels { width: mon_b.width, height: mon_b.height, rgba }));
+            let ov = any_drawn.then(|| {
+                std::sync::Arc::new(super::vkblit::OverlayPixels {
+                    width: mon_b.width,
+                    height: mon_b.height,
+                    rgba,
+                })
+            });
             if let Some(c) = self.compositor.as_ref() {
                 c.set_toast_pixels(mon, ov);
             }
@@ -1415,15 +1828,33 @@ impl SessionHost {
 /// Maps a virtual-desktop pointer position `(x, y)` into pane `r`'s logical egui
 /// coordinates (`screen` points at scale `ppp`), scaling if the overlay canvas differs
 /// from the physical pane size (e.g. in-game frame rendering).
-fn map_desktop_pos_to_pane(x: i32, y: i32, r: Rect, canvas: (usize, usize), ppp: f32, screen: egui::Vec2) -> egui::Pos2 {
+fn map_desktop_pos_to_pane(
+    x: i32,
+    y: i32,
+    r: Rect,
+    canvas: (usize, usize),
+    ppp: f32,
+    screen: egui::Vec2,
+) -> egui::Pos2 {
     let pane_w = (r.right - r.left).max(1) as f32;
     let pane_h = (r.bottom - r.top).max(1) as f32;
-    let sx = if canvas.0 > 0 { canvas.0 as f32 / pane_w } else { 1.0 };
-    let sy = if canvas.1 > 0 { canvas.1 as f32 / pane_h } else { 1.0 };
+    let sx = if canvas.0 > 0 {
+        canvas.0 as f32 / pane_w
+    } else {
+        1.0
+    };
+    let sy = if canvas.1 > 0 {
+        canvas.1 as f32 / pane_h
+    } else {
+        1.0
+    };
     let scale = ppp.max(0.01);
     let px = (x - r.left) as f32 * sx / scale;
     let py = (y - r.top) as f32 * sy / scale;
-    egui::pos2(px.clamp(0.0, (screen.x - 1.0).max(0.0)), py.clamp(0.0, (screen.y - 1.0).max(0.0)))
+    egui::pos2(
+        px.clamp(0.0, (screen.x - 1.0).max(0.0)),
+        py.clamp(0.0, (screen.y - 1.0).max(0.0)),
+    )
 }
 
 /// Copies or premultiplied source-over blends a pane's BGRA software `canvas` into a
@@ -1439,12 +1870,21 @@ fn composite_canvas_into_monitor_rgba(
     pane_y: i32,
     blend: bool,
 ) {
-    if mon_w == 0 || mon_h == 0 || canvas.w == 0 || canvas.h == 0 || canvas.px.len() != canvas.w * canvas.h || dst.len() < mon_w * mon_h * 4 {
+    if mon_w == 0
+        || mon_h == 0
+        || canvas.w == 0
+        || canvas.h == 0
+        || canvas.px.len() != canvas.w * canvas.h
+        || dst.len() < mon_w * mon_h * 4
+    {
         return;
     }
     let sx_start = (-pane_x).max(0) as usize;
     let dx_start = pane_x.max(0) as usize;
-    let copy_w = canvas.w.saturating_sub(sx_start).min(mon_w.saturating_sub(dx_start));
+    let copy_w = canvas
+        .w
+        .saturating_sub(sx_start)
+        .min(mon_w.saturating_sub(dx_start));
     if copy_w == 0 {
         return;
     }
@@ -1473,10 +1913,18 @@ fn composite_canvas_into_monitor_rgba(
                 dst[o + 3] = sa;
             } else {
                 let inv = 255u16 - u16::from(sa);
-                dst[o] = u16::from(sr).saturating_add((u16::from(dst[o]) * inv + 127) / 255).min(255) as u8;
-                dst[o + 1] = u16::from(sg).saturating_add((u16::from(dst[o + 1]) * inv + 127) / 255).min(255) as u8;
-                dst[o + 2] = u16::from(sb).saturating_add((u16::from(dst[o + 2]) * inv + 127) / 255).min(255) as u8;
-                dst[o + 3] = u16::from(sa).saturating_add((u16::from(dst[o + 3]) * inv + 127) / 255).min(255) as u8;
+                dst[o] = u16::from(sr)
+                    .saturating_add((u16::from(dst[o]) * inv + 127) / 255)
+                    .min(255) as u8;
+                dst[o + 1] = u16::from(sg)
+                    .saturating_add((u16::from(dst[o + 1]) * inv + 127) / 255)
+                    .min(255) as u8;
+                dst[o + 2] = u16::from(sb)
+                    .saturating_add((u16::from(dst[o + 2]) * inv + 127) / 255)
+                    .min(255) as u8;
+                dst[o + 3] = u16::from(sa)
+                    .saturating_add((u16::from(dst[o + 3]) * inv + 127) / 255)
+                    .min(255) as u8;
             }
         }
     }
@@ -1485,7 +1933,14 @@ fn composite_canvas_into_monitor_rgba(
 /// Blits a pane's premultiplied BGRA software overlay `canvas` into a monitor-sized
 /// premultiplied RGBA8 `dst` buffer at `(pane_x, pane_y)`, clipped safely to `(mon_w, mon_h)`.
 #[cfg(any(unix, test))]
-fn blit_canvas_into_monitor_rgba(dst: &mut [u8], mon_w: usize, mon_h: usize, canvas: &super::raster::Canvas, pane_x: i32, pane_y: i32) {
+fn blit_canvas_into_monitor_rgba(
+    dst: &mut [u8],
+    mon_w: usize,
+    mon_h: usize,
+    canvas: &super::raster::Canvas,
+    pane_x: i32,
+    pane_y: i32,
+) {
     composite_canvas_into_monitor_rgba(dst, mon_w, mon_h, canvas, pane_x, pane_y, false);
 }
 
@@ -1540,7 +1995,8 @@ impl UnixToastHudRenderer {
             crate::ui::theme::apply(&self.ctx);
             self.fonts_ready = true;
         }
-        let ppp = ((mon_h as f32 / 900.0).clamp(0.85, 2.0) * scale.clamp(0.75, 1.5)).clamp(0.75, 2.5);
+        let ppp =
+            ((mon_h as f32 / 900.0).clamp(0.85, 2.0) * scale.clamp(0.75, 1.5)).clamp(0.75, 2.5);
         let mon_rect = egui::Rect::from_min_size(
             egui::Pos2::ZERO,
             egui::vec2(mon_w as f32 / ppp, mon_h as f32 / ppp),
@@ -1550,14 +2006,19 @@ impl UnixToastHudRenderer {
             time: Some(time),
             ..Default::default()
         };
-        raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
+        raw.viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .native_pixels_per_point = Some(ppp);
         self.ctx.set_pixels_per_point(ppp);
 
         let mut any_drawn = false;
         let out = self.ctx.run_ui(raw, |ui| {
             if let Some(snap) = perf_snap {
                 for &(i, pr) in hud_panes {
-                    let Some(copy) = snap.copies.get(i) else { continue };
+                    let Some(copy) = snap.copies.get(i) else {
+                        continue;
+                    };
                     let pane_pt = egui::Rect::from_min_size(
                         egui::pos2(pr.x as f32 / ppp, pr.y as f32 / ppp),
                         egui::vec2(pr.width as f32 / ppp, pr.height as f32 / ppp),
@@ -1566,7 +2027,11 @@ impl UnixToastHudRenderer {
                     if !pane_pt.is_positive() {
                         continue;
                     }
-                    let cap = pane_fps_caps.get(i).copied().flatten().unwrap_or(global_cap);
+                    let cap = pane_fps_caps
+                        .get(i)
+                        .copied()
+                        .flatten()
+                        .unwrap_or(global_cap);
                     let tfps = if cap > 0 {
                         f32::from(cap)
                     } else {
@@ -1593,7 +2058,8 @@ impl UnixToastHudRenderer {
                         1.0,
                         false,
                     );
-                    if drawn != egui::Rect::NOTHING && drawn.width() >= 4.0 && drawn.height() >= 4.0 {
+                    if drawn != egui::Rect::NOTHING && drawn.width() >= 4.0 && drawn.height() >= 4.0
+                    {
                         any_drawn = true;
                     }
                 }
@@ -1626,7 +2092,10 @@ impl UnixToastHudRenderer {
 
         let layer = if any_drawn {
             let shapes = self.ctx.tessellate(out.shapes, out.pixels_per_point);
-            (!shapes.is_empty()).then_some(gpu_egui::EguiLayer { shapes, pixels_per_point: out.pixels_per_point })
+            (!shapes.is_empty()).then_some(gpu_egui::EguiLayer {
+                shapes,
+                pixels_per_point: out.pixels_per_point,
+            })
         } else {
             None
         };
@@ -1642,7 +2111,11 @@ fn unix_monitor_toast_key(
     mon_w: u32,
     mon_h: u32,
     overlay_scale: f32,
-    panes: &[(usize, peerparty_protocol::session::PaneRect, Vec<(String, String)>)],
+    panes: &[(
+        usize,
+        peerparty_protocol::session::PaneRect,
+        Vec<(String, String)>,
+    )],
 ) -> Option<u64> {
     unix_monitor_toast_key_with_hud(mon_w, mon_h, overlay_scale, panes, None, true)
 }
@@ -1655,7 +2128,11 @@ fn unix_monitor_toast_key_with_hud(
     mon_w: u32,
     mon_h: u32,
     overlay_scale: f32,
-    panes: &[(usize, peerparty_protocol::session::PaneRect, Vec<(String, String)>)],
+    panes: &[(
+        usize,
+        peerparty_protocol::session::PaneRect,
+        Vec<(String, String)>,
+    )],
     hud_tag: Option<(u64, u8, u8)>,
     use_gpu_egui: bool,
 ) -> Option<u64> {
@@ -1685,7 +2162,14 @@ fn unix_monitor_toast_key_with_hud(
 /// monitor-sized premultiplied RGBA8 `dst` buffer at `(pane_x, pane_y)`, clipping safely
 /// to `(mon_w, mon_h)` and preserving any underlying pane's non-transparent pixels.
 #[cfg(any(unix, test))]
-fn blend_canvas_into_monitor_rgba(dst: &mut [u8], mon_w: usize, mon_h: usize, canvas: &super::raster::Canvas, pane_x: i32, pane_y: i32) {
+fn blend_canvas_into_monitor_rgba(
+    dst: &mut [u8],
+    mon_w: usize,
+    mon_h: usize,
+    canvas: &super::raster::Canvas,
+    pane_x: i32,
+    pane_y: i32,
+) {
     composite_canvas_into_monitor_rgba(dst, mon_w, mon_h, canvas, pane_x, pane_y, true);
 }
 
@@ -1695,7 +2179,12 @@ mod overlay_unit_tests {
 
     #[test]
     fn map_desktop_pos_to_pane_handles_secondary_monitor_offset_and_dpi() {
-        let r = Rect { left: 1920, top: 100, right: 2880, bottom: 1180 };
+        let r = Rect {
+            left: 1920,
+            top: 100,
+            right: 2880,
+            bottom: 1180,
+        };
         let screen = egui::vec2(640.0, 720.0);
         // 960x1080 pane at ppp=1.5 -> 640x720 logical points.
         let pos = map_desktop_pos_to_pane(1920 + 480, 100 + 540, r, (960, 1080), 1.5, screen);
@@ -1731,36 +2220,79 @@ mod overlay_unit_tests {
         assert!(unix_monitor_allows_toast(0, None, Some(1), None));
         assert!(!unix_monitor_allows_toast(1, None, Some(1), None));
         // Compact Overlay on Monitor 1 suppresses Monitor 1.
-        assert!(!unix_monitor_allows_toast(1, None, None, Some(OverlayOwner::Pane(1))));
+        assert!(!unix_monitor_allows_toast(
+            1,
+            None,
+            None,
+            Some(OverlayOwner::Pane(1))
+        ));
         // With no overlays open, toasts are allowed.
         assert!(unix_monitor_allows_toast(0, None, None, None));
     }
 
     #[test]
     fn unix_monitor_toast_key_tracks_changes_and_expiry() {
-        let pane = peerparty_protocol::session::PaneRect { x: 0, y: 0, width: 960, height: 1080 };
+        let pane = peerparty_protocol::session::PaneRect {
+            x: 0,
+            y: 0,
+            width: 960,
+            height: 1080,
+        };
         assert_eq!(unix_monitor_toast_key(1920, 1080, 1.0, &[]), None);
         assert_eq!(
-            unix_monitor_toast_key(0, 1080, 1.0, &[(1, pane, vec![("VSync updated".into(), "On".into())])]),
+            unix_monitor_toast_key(
+                0,
+                1080,
+                1.0,
+                &[(1, pane, vec![("VSync updated".into(), "On".into())])]
+            ),
             None
         );
-        let k1 = unix_monitor_toast_key(1920, 1080, 1.0, &[(1, pane, vec![("VSync updated".into(), "On".into())])]);
-        let k2 = unix_monitor_toast_key(1920, 1080, 1.0, &[(1, pane, vec![("VSync updated".into(), "On".into())])]);
-        let k3 = unix_monitor_toast_key(1920, 1080, 1.0, &[(1, pane, vec![("VSync updated".into(), "Off".into())])]);
+        let k1 = unix_monitor_toast_key(
+            1920,
+            1080,
+            1.0,
+            &[(1, pane, vec![("VSync updated".into(), "On".into())])],
+        );
+        let k2 = unix_monitor_toast_key(
+            1920,
+            1080,
+            1.0,
+            &[(1, pane, vec![("VSync updated".into(), "On".into())])],
+        );
+        let k3 = unix_monitor_toast_key(
+            1920,
+            1080,
+            1.0,
+            &[(1, pane, vec![("VSync updated".into(), "Off".into())])],
+        );
         assert!(k1.is_some());
         assert_eq!(k1, k2);
         assert_ne!(k1, k3);
         let k_gpu = unix_monitor_toast_key_with_hud(1920, 1080, 1.0, &[], Some((1, 2, 1)), true);
         let k_cpu = unix_monitor_toast_key_with_hud(1920, 1080, 1.0, &[], Some((1, 2, 1)), false);
         assert!(k_gpu.is_some() && k_cpu.is_some());
-        assert_ne!(k_gpu, k_cpu, "switching between GPU egui and CPU fallback must invalidate toast key");
+        assert_ne!(
+            k_gpu, k_cpu,
+            "switching between GPU egui and CPU fallback must invalidate toast key"
+        );
     }
 
     #[test]
     fn unix_toast_hud_renderer_tessellates_hud_and_toasts_with_cached_textures() {
         let mut renderer = UnixToastHudRenderer::default();
-        let pane0 = peerparty_protocol::session::PaneRect { x: 0, y: 0, width: 960, height: 1080 };
-        let pane1 = peerparty_protocol::session::PaneRect { x: 960, y: 0, width: 960, height: 1080 };
+        let pane0 = peerparty_protocol::session::PaneRect {
+            x: 0,
+            y: 0,
+            width: 960,
+            height: 1080,
+        };
+        let pane1 = peerparty_protocol::session::PaneRect {
+            x: 960,
+            y: 0,
+            width: 960,
+            height: 1080,
+        };
         let snap = perf::PerfSnapshot {
             copies: vec![perf::CopyPerf {
                 index: 0,
@@ -1811,8 +2343,14 @@ mod overlay_unit_tests {
         );
         let d1_non_empty = !delta1.is_empty();
         delta1.clear();
-        assert!(layer1.as_ref().is_some_and(|l| !l.shapes.is_empty()), "initial GPU HUD+toast layer has shapes");
-        assert!(d1_non_empty && raw_non_empty1, "initial render uploads font atlas");
+        assert!(
+            layer1.as_ref().is_some_and(|l| !l.shapes.is_empty()),
+            "initial GPU HUD+toast layer has shapes"
+        );
+        assert!(
+            d1_non_empty && raw_non_empty1,
+            "initial render uploads font atlas"
+        );
 
         // Second pass lets egui's deferred `set_fonts` atlas settle; subsequent steady-state
         // ticks on an already-seeded monitor must emit zero texture uploads.
@@ -1855,7 +2393,10 @@ mod overlay_unit_tests {
         let d2_empty = delta2.is_empty();
         delta2.clear();
         assert!(layer2.as_ref().is_some_and(|l| !l.shapes.is_empty()));
-        assert!(d2_empty && !raw_non_empty2, "steady-state tick emits zero texture uploads");
+        assert!(
+            d2_empty && !raw_non_empty2,
+            "steady-state tick emits zero texture uploads"
+        );
 
         // Requesting a snapshot (new/recreated monitor) re-emits the cached font atlas cleanly.
         let (layer3, mut delta3, _) = renderer.render_monitor(
@@ -1878,7 +2419,10 @@ mod overlay_unit_tests {
         let d3_non_empty = !delta3.is_empty();
         delta3.clear();
         assert!(layer3.as_ref().is_some_and(|l| !l.shapes.is_empty()));
-        assert!(d3_non_empty, "snapshot request re-emits canonical font atlas");
+        assert!(
+            d3_non_empty,
+            "snapshot request re-emits canonical font atlas"
+        );
 
         // Empty HUD + no active toasts produces None cleanly.
         let (empty_layer, mut empty_delta, _) = renderer.render_monitor(

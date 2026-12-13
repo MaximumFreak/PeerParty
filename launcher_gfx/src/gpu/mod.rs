@@ -25,7 +25,6 @@
 //! again when the window moves to another and once a second (HDR turned on or off, the
 //! SDR white level moved).
 
-
 /// Calls method `slot` of COM object `obj` (stdcall, `this` first).
 macro_rules! vcall {
     ($obj:expr, $slot:expr, fn($($t:ty),*) -> $r:ty $(, $arg:expr)* $(,)?) => {{
@@ -43,9 +42,9 @@ mod renderer;
 #[cfg(test)]
 mod tests;
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::Arc;
 use peerparty_core::sync::Mutex;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread::JoinHandle;
 
 use peerparty_protocol::frame_ring::SLOTS;
@@ -59,22 +58,86 @@ use render_loop::{pack_size_override, run};
 use peerparty_core::wide_str as wide;
 use peerparty_launcher_rt::os::windows::{Guid, com_release as release};
 
-const IID_IDXGIFACTORY1: Guid = Guid(0x770aae78, 0xf26f, 0x4dba, [0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87]);
-const IID_IDXGIFACTORY2: Guid = Guid(0x50c83a1c, 0xe072, 0x4c48, [0x87, 0xb0, 0x36, 0x30, 0xfa, 0x36, 0xa6, 0xd0]);
-const IID_IDXGIFACTORY4: Guid = Guid(0x1bc6ea02, 0xef36, 0x464f, [0xbf, 0x0c, 0x21, 0xca, 0x39, 0xe5, 0x16, 0x8a]);
-const IID_IDXGIADAPTER: Guid = Guid(0x2411e7e1, 0x12ac, 0x4ccf, [0xbd, 0x14, 0x97, 0x98, 0xe8, 0x53, 0x4d, 0xc0]);
-const IID_IDXGISWAPCHAIN2: Guid = Guid(0xa8be2ac4, 0x199f, 0x4946, [0xb3, 0x31, 0x79, 0x59, 0x9f, 0xb9, 0x8d, 0xe7]);
-const IID_ID3D11DEVICE1: Guid = Guid(0xa04bfb29, 0x08ef, 0x43d6, [0xa4, 0x9c, 0xa9, 0xbd, 0xbd, 0xcb, 0xe6, 0x86]);
-const IID_ID3D11DEVICE5: Guid = Guid(0x8ffde202, 0xa0e7, 0x45df, [0x9e, 0x01, 0xe8, 0x37, 0x80, 0x1b, 0x5e, 0xa0]);
-const IID_ID3D11DEVICECONTEXT4: Guid = Guid(0x917600da, 0xf58c, 0x4c33, [0x98, 0xd8, 0x3e, 0x15, 0xb3, 0x90, 0xfa, 0x24]);
-const IID_ID3D11FENCE: Guid = Guid(0xaffde9d1, 0x1df7, 0x4bb7, [0x8a, 0x34, 0x0f, 0x46, 0x25, 0x1d, 0xab, 0x80]);
-const IID_ID3D11TEXTURE2D: Guid = Guid(0x6f15aaf2, 0xd208, 0x4e89, [0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c]);
-const IID_IDXGIDEVICE: Guid = Guid(0x54ec77fa, 0x1377, 0x44e6, [0x8c, 0x32, 0x88, 0xfd, 0x5f, 0x44, 0xc8, 0x4c]);
-const IID_IDCOMPOSITIONDEVICE: Guid = Guid(0xc37ea93a, 0xe7aa, 0x450d, [0xb1, 0x6f, 0x97, 0x46, 0xcb, 0x04, 0x07, 0xf3]);
+const IID_IDXGIFACTORY1: Guid = Guid(
+    0x770aae78,
+    0xf26f,
+    0x4dba,
+    [0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87],
+);
+const IID_IDXGIFACTORY2: Guid = Guid(
+    0x50c83a1c,
+    0xe072,
+    0x4c48,
+    [0x87, 0xb0, 0x36, 0x30, 0xfa, 0x36, 0xa6, 0xd0],
+);
+const IID_IDXGIFACTORY4: Guid = Guid(
+    0x1bc6ea02,
+    0xef36,
+    0x464f,
+    [0xbf, 0x0c, 0x21, 0xca, 0x39, 0xe5, 0x16, 0x8a],
+);
+const IID_IDXGIADAPTER: Guid = Guid(
+    0x2411e7e1,
+    0x12ac,
+    0x4ccf,
+    [0xbd, 0x14, 0x97, 0x98, 0xe8, 0x53, 0x4d, 0xc0],
+);
+const IID_IDXGISWAPCHAIN2: Guid = Guid(
+    0xa8be2ac4,
+    0x199f,
+    0x4946,
+    [0xb3, 0x31, 0x79, 0x59, 0x9f, 0xb9, 0x8d, 0xe7],
+);
+const IID_ID3D11DEVICE1: Guid = Guid(
+    0xa04bfb29,
+    0x08ef,
+    0x43d6,
+    [0xa4, 0x9c, 0xa9, 0xbd, 0xbd, 0xcb, 0xe6, 0x86],
+);
+const IID_ID3D11DEVICE5: Guid = Guid(
+    0x8ffde202,
+    0xa0e7,
+    0x45df,
+    [0x9e, 0x01, 0xe8, 0x37, 0x80, 0x1b, 0x5e, 0xa0],
+);
+const IID_ID3D11DEVICECONTEXT4: Guid = Guid(
+    0x917600da,
+    0xf58c,
+    0x4c33,
+    [0x98, 0xd8, 0x3e, 0x15, 0xb3, 0x90, 0xfa, 0x24],
+);
+const IID_ID3D11FENCE: Guid = Guid(
+    0xaffde9d1,
+    0x1df7,
+    0x4bb7,
+    [0x8a, 0x34, 0x0f, 0x46, 0x25, 0x1d, 0xab, 0x80],
+);
+const IID_ID3D11TEXTURE2D: Guid = Guid(
+    0x6f15aaf2,
+    0xd208,
+    0x4e89,
+    [0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c],
+);
+const IID_IDXGIDEVICE: Guid = Guid(
+    0x54ec77fa,
+    0x1377,
+    0x44e6,
+    [0x8c, 0x32, 0x88, 0xfd, 0x5f, 0x44, 0xc8, 0x4c],
+);
+const IID_IDCOMPOSITIONDEVICE: Guid = Guid(
+    0xc37ea93a,
+    0xe7aa,
+    0x450d,
+    [0xb1, 0x6f, 0x97, 0x46, 0xcb, 0x04, 0x07, 0xf3],
+);
 
 fn query(obj: usize, iid: &Guid) -> usize {
     let mut out = 0usize;
-    if obj == 0 || vcall!(obj, 0, fn(*const Guid, *mut usize) -> i32, iid, &mut out) < 0 { 0 } else { out }
+    if obj == 0 || vcall!(obj, 0, fn(*const Guid, *mut usize) -> i32, iid, &mut out) < 0 {
+        0
+    } else {
+        out
+    }
 }
 
 pub fn system_proc_pub(dll: &str, name: &std::ffi::CStr) -> Option<usize> {
@@ -86,7 +149,9 @@ pub fn system_proc_pub(dll: &str, name: &std::ffi::CStr) -> Option<usize> {
 /// reference every time).
 fn system_proc(dll: &str, name: &std::ffi::CStr) -> Option<usize> {
     use std::collections::HashMap;
-    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+    use windows_sys::Win32::System::LibraryLoader::{
+        GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+    };
     static LOADED: Mutex<Option<HashMap<String, usize>>> = Mutex::new(None);
     let m = {
         let mut l = LOADED.lock();
@@ -94,7 +159,13 @@ fn system_proc(dll: &str, name: &std::ffi::CStr) -> Option<usize> {
         match l.get(dll) {
             Some(&m) => m,
             None => {
-                let m = unsafe { LoadLibraryExW(wide(dll).as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) } as usize;
+                let m = unsafe {
+                    LoadLibraryExW(
+                        wide(dll).as_ptr(),
+                        std::ptr::null_mut(),
+                        LOAD_LIBRARY_SEARCH_SYSTEM32,
+                    )
+                } as usize;
                 if m == 0 {
                     return None;
                 }
@@ -108,7 +179,10 @@ fn system_proc(dll: &str, name: &std::ffi::CStr) -> Option<usize> {
 
 /// A random suffix for the names nothing should guess.
 fn token() -> String {
-    peerparty_core::inet::crypto::random_array::<8>().iter().map(|b| format!("{b:02x}")).collect()
+    peerparty_core::inet::crypto::random_array::<8>()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 // --- What the session and its copies' hooks share -------------------------------------
@@ -139,7 +213,9 @@ impl SharedSurface {
     /// The handles of a `surface`, duplicated out of the copy's process `pid`.
     pub fn duplicate(m: &SurfaceMsg) -> Option<SharedSurface> {
         use windows_sys::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle};
-        use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcess, PROCESS_DUP_HANDLE};
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentProcess, OpenProcess, PROCESS_DUP_HANDLE,
+        };
         if m.pixels.is_some() {
             let p = super::ring::PixelFrames::open(m)?;
             return Some(SharedSurface {
@@ -160,7 +236,17 @@ impl SharedSurface {
         }
         let dup = |h: u64| -> Option<HANDLE> {
             let mut out: HANDLE = std::ptr::null_mut();
-            let ok = unsafe { DuplicateHandle(process, h as usize as HANDLE, GetCurrentProcess(), &mut out, 0, 0, DUPLICATE_SAME_ACCESS) } != 0;
+            let ok = unsafe {
+                DuplicateHandle(
+                    process,
+                    h as usize as HANDLE,
+                    GetCurrentProcess(),
+                    &mut out,
+                    0,
+                    0,
+                    DUPLICATE_SAME_ACCESS,
+                )
+            } != 0;
             (ok && !out.is_null()).then_some(out)
         };
         let mut s = SharedSurface {
@@ -197,7 +283,11 @@ impl SharedSurface {
 
 impl Drop for SharedSurface {
     fn drop(&mut self) {
-        for h in self.textures.into_iter().chain([self.content, self.release]) {
+        for h in self
+            .textures
+            .into_iter()
+            .chain([self.content, self.release])
+        {
             if !h.is_null() {
                 unsafe { CloseHandle(h) };
             }
@@ -220,7 +310,10 @@ pub struct StageTransform {
 impl StageTransform {
     /// Maps a pane's full-monitor destination rect into the zoomed stage viewport.
     pub fn map_rect(&self, d: PaneRect) -> PaneRect {
-        let (sw, sh) = (self.source_size.0.max(1) as f32, self.source_size.1.max(1) as f32);
+        let (sw, sh) = (
+            self.source_size.0.max(1) as f32,
+            self.source_size.1.max(1) as f32,
+        );
         let sx = self.dest_rect[2].max(1.0) / sw;
         let sy = self.dest_rect[3].max(1.0) / sh;
         let x0 = (self.dest_rect[0] + d.x as f32 * sx).round();
@@ -464,8 +557,18 @@ impl Gpu {
         });
         let (frames, wake) = (Arc::new(Handle(frames)), Arc::new(WakeHandle::new(wake)));
         let (s, f, w, h) = (shared.clone(), frames.clone(), wake.clone(), hwnd as usize);
-        let thread = std::thread::Builder::new().name("peerparty-compositor".into()).spawn(move || run(h, &s, f.0, w.0, pause_on_occluded)).ok()?;
-        Some(Gpu { shared, wake, _frames: frames, event_name, thread: Some(thread), left_running: false })
+        let thread = std::thread::Builder::new()
+            .name("peerparty-compositor".into())
+            .spawn(move || run(h, &s, f.0, w.0, pause_on_occluded))
+            .ok()?;
+        Some(Gpu {
+            shared,
+            wake,
+            _frames: frames,
+            event_name,
+            thread: Some(thread),
+            left_running: false,
+        })
     }
 
     /// Sets whether any monitor in the session currently shows a visible pane (so hidden
@@ -557,7 +660,11 @@ impl Gpu {
 
     /// Updates GPU Layer 0 (underlay / launcher shell) and queues any `egui` texture deltas.
     #[allow(dead_code)]
-    pub fn set_underlay(&self, layer: Option<super::gpu_egui::EguiLayer>, delta: eframe::egui::TexturesDelta) {
+    pub fn set_underlay(
+        &self,
+        layer: Option<super::gpu_egui::EguiLayer>,
+        delta: eframe::egui::TexturesDelta,
+    ) {
         let mut ui = self.shared.ui.lock();
         ui.underlay = layer;
         if !delta.is_empty() {
@@ -584,7 +691,9 @@ impl Gpu {
             ui.underlay_deltas.push(delta);
         }
         ui.rev = ui.rev.wrapping_add(1);
-        self.shared.target_size_override.store(pack_size_override(size_override), Ordering::Release);
+        self.shared
+            .target_size_override
+            .store(pack_size_override(size_override), Ordering::Release);
         self.shared.instant_present.store(true, Ordering::Release);
         self.shared.hold_frame.store(false, Ordering::Release);
         drop(ui);
@@ -593,7 +702,11 @@ impl Gpu {
 
     /// Updates GPU Layer 2 (live overlay / Layout Studio / Input Stage) and queues any
     /// `egui` texture deltas.
-    pub fn set_overlay(&self, layer: Option<super::gpu_egui::EguiLayer>, delta: eframe::egui::TexturesDelta) {
+    pub fn set_overlay(
+        &self,
+        layer: Option<super::gpu_egui::EguiLayer>,
+        delta: eframe::egui::TexturesDelta,
+    ) {
         let mut ui = self.shared.ui.lock();
         ui.overlay = layer;
         if !delta.is_empty() {
@@ -647,7 +760,9 @@ impl Gpu {
                 w.1.clear();
             }
         }
-        self.shared.session_any_visible.store(false, Ordering::Release);
+        self.shared
+            .session_any_visible
+            .store(false, Ordering::Release);
         {
             let mut s = self.shared.stage.lock();
             if s.1.take().is_some() {
@@ -665,7 +780,9 @@ impl Gpu {
             ui.underlay.is_some()
         };
         self.shared.sync_interval.store(1, Ordering::Release);
-        self.shared.need_transparency.store(false, Ordering::Release);
+        self.shared
+            .need_transparency
+            .store(false, Ordering::Release);
         self.shared.hold_frame.store(true, Ordering::Release);
         // Do not wake the render thread to present an empty black frame while `underlay` is
         // `None`; the reset and overlay eviction will apply atomically when `shell_win` submits
@@ -725,7 +842,9 @@ impl Gpu {
     pub fn wait_for_present(&self, after: u64, timeout: std::time::Duration) {
         let start = std::time::Instant::now();
         let deadline = start + timeout;
-        while self.shared.presented_rev.load(Ordering::Acquire) <= after && std::time::Instant::now() < deadline {
+        while self.shared.presented_rev.load(Ordering::Acquire) <= after
+            && std::time::Instant::now() < deadline
+        {
             // Yield briefly during the first 4 ms so a VSync-aligned instant Present wakes
             // in sub-millisecond time instead of burning a full 15.6 ms OS timer tick.
             if start.elapsed() < std::time::Duration::from_millis(4) {
@@ -741,10 +860,22 @@ impl Gpu {
     /// render thread never stall the window thread, and returning early if minimized or
     /// resized again mid-wait.
     #[allow(clippy::not_unsafe_ptr_arg_deref)]
-    pub fn wait_for_present_size(&self, hwnd: HWND, after: u64, size: (u32, u32), timeout: std::time::Duration) {
+    pub fn wait_for_present_size(
+        &self,
+        hwnd: HWND,
+        after: u64,
+        size: (u32, u32),
+        timeout: std::time::Duration,
+    ) {
         use windows_sys::Win32::Foundation::RECT;
-        use windows_sys::Win32::UI::WindowsAndMessaging::{GetClientRect, IsIconic, MSG, PM_NOREMOVE, PeekMessageW};
-        let want = if size.0 > 0 && size.1 > 0 { ((size.0 as u64) << 32) | (size.1 as u64) } else { 0 };
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetClientRect, IsIconic, MSG, PM_NOREMOVE, PeekMessageW,
+        };
+        let want = if size.0 > 0 && size.1 > 0 {
+            ((size.0 as u64) << 32) | (size.1 as u64)
+        } else {
+            0
+        };
         let start = std::time::Instant::now();
         let deadline = start + timeout;
         while std::time::Instant::now() < deadline {
@@ -772,7 +903,8 @@ impl Gpu {
                 } else {
                     let mut r: RECT = unsafe { std::mem::zeroed() };
                     if unsafe { GetClientRect(hwnd, &mut r) } != 0 {
-                        let cur = (((r.right - r.left).max(1) as u64) << 32) | ((r.bottom - r.top).max(1) as u64);
+                        let cur = (((r.right - r.left).max(1) as u64) << 32)
+                            | ((r.bottom - r.top).max(1) as u64);
                         if cur != want {
                             break;
                         }
@@ -800,10 +932,14 @@ impl Gpu {
     /// Ends the drawing thread, waiting a few seconds at most: whether it has ended (and
     /// no longer draws in the window). Once is enough; later calls say the same.
     pub fn stop(&mut self) -> bool {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,
+        };
         self.shared.quit.store(true, Ordering::Release);
         unsafe { SetEvent(self.wake.0) };
-        let Some(t) = self.thread.take() else { return !self.left_running };
+        let Some(t) = self.thread.take() else {
+            return !self.left_running;
+        };
         // DXGI may be sending the window a message from that thread: this one (the
         // window's) keeps answering them while it waits, for a few seconds at most.
         let start = std::time::Instant::now();
@@ -822,9 +958,10 @@ impl Gpu {
             return true;
         }
         // Else it's left to finish on its own, with its events.
-        eprintln!("peerparty: session: the window's drawing thread hasn't stopped after 3 s; it is left to finish on its own");
+        eprintln!(
+            "peerparty: session: the window's drawing thread hasn't stopped after 3 s; it is left to finish on its own"
+        );
         self.left_running = true;
         false
     }
 }
-

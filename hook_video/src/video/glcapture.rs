@@ -104,14 +104,14 @@ fn fns() -> Option<Fns> {
         read_buffer: x!(c"glReadBuffer"),
         get_integer: x!(c"glGetIntegerv"),
         get_error: x!(c"glGetError"),
-        attachment: ext(c"glGetFramebufferAttachmentParameteriv").map(|p| unsafe { std::mem::transmute(p) }),
+        attachment: ext(c"glGetFramebufferAttachmentParameteriv")
+            .map(|p| unsafe { std::mem::transmute(p) }),
         luid: ext(c"glGetUnsignedBytevEXT").map(|p| unsafe { std::mem::transmute(p) }),
     })
 }
 /// How many frames a new multisampled resolve is checked for GL errors: it works from the
 /// first or not at all, and each check (glGetError) waits for the GL pipeline.
 const RESOLVE_CHECKS: u32 = 3;
-
 
 /// Outcome of a single `GlCapture::capture` attempt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,7 +134,10 @@ pub enum CaptureOutcome {
 ///   NT-shared textures.
 enum Target {
     Direct([(u32, usize); SLOTS]),
-    Staging { pair: [(usize, u32, usize); 2], idx: usize },
+    Staging {
+        pair: [(usize, u32, usize); 2],
+        idx: usize,
+    },
 }
 
 /// One device context's capture, inside PeerParty's own context on it.
@@ -166,13 +169,18 @@ impl GlCapture {
     /// Made with PeerParty's context current. None when the driver can't share textures.
     pub fn new() -> Option<GlCapture> {
         let Some(fns) = fns() else {
-            log!("video: this OpenGL driver can't share textures with Direct3D; the session shows the copy's window instead");
+            log!(
+                "video: this OpenGL driver can't share textures with Direct3D; the session shows the copy's window instead"
+            );
             return None;
         };
         let luid = fns.luid.map(|f| {
             let mut b = [0u8; 8];
             unsafe { f(DEVICE_LUID_EXT, b.as_mut_ptr()) };
-            (u32::from_le_bytes(b[0..4].try_into().unwrap()), i32::from_le_bytes(b[4..8].try_into().unwrap()))
+            (
+                u32::from_le_bytes(b[0..4].try_into().unwrap()),
+                i32::from_le_bytes(b[4..8].try_into().unwrap()),
+            )
         });
         let (device, ctx) = private_device(luid.filter(|l| *l != (0, 0)))?;
         // D3d11Ring acquires its own immediate context reference on `device`.
@@ -263,11 +271,11 @@ impl GlCapture {
             unsafe { a(FRAMEBUFFER, BACK_LEFT, COLOR_ENCODING, &mut encoding) };
         }
         Some(match (red, alpha > 0, encoding == SRGB) {
-            (16, _, _) => 0x881A,    // RGBA16F
-            (10, _, _) => 0x8059,    // RGB10_A2
-            (_, true, true) => 0x8C43, // SRGB8_ALPHA8
-            (_, false, true) => 0x8C41, // SRGB8
-            (_, true, false) => 0x8058, // RGBA8
+            (16, _, _) => 0x881A,        // RGBA16F
+            (10, _, _) => 0x8059,        // RGB10_A2
+            (_, true, true) => 0x8C43,   // SRGB8_ALPHA8
+            (_, false, true) => 0x8C41,  // SRGB8
+            (_, true, false) => 0x8058,  // RGBA8
             (_, false, false) => 0x8051, // RGB8
         })
     }
@@ -281,7 +289,15 @@ impl GlCapture {
         for (idx, entry) in slots.iter_mut().enumerate() {
             let mut name = 0u32;
             unsafe { (self.fns.gen_textures)(1, &mut name) };
-            let obj = unsafe { (self.fns.register)(self.interop, ring.textures[idx], name, TEXTURE_2D, WGL_ACCESS_WRITE_DISCARD_NV) };
+            let obj = unsafe {
+                (self.fns.register)(
+                    self.interop,
+                    ring.textures[idx],
+                    name,
+                    TEXTURE_2D,
+                    WGL_ACCESS_WRITE_DISCARD_NV,
+                )
+            };
             if obj == 0 {
                 unsafe { (self.fns.delete_textures)(1, &name) };
                 for &(n, o) in &slots[..idx] {
@@ -312,12 +328,32 @@ impl GlCapture {
     /// Creates double-buffered non-shared D3D11 textures registered with `WGL_NV_DX_interop2`
     /// as a fallback when the driver refuses direct interop on NT-shared ring textures.
     fn create_staging(&self, w: u32, h: u32) -> Option<[(usize, u32, usize); 2]> {
-        let desc = Texture2dDesc { width: w, height: h, mip_levels: 1, array_size: 1, format: 87, sample_count: 1, sample_quality: 0, usage: 0, bind_flags: 0x08 | 0x20, cpu_access: 0, misc: 0 };
+        let desc = Texture2dDesc {
+            width: w,
+            height: h,
+            mip_levels: 1,
+            array_size: 1,
+            format: 87,
+            sample_count: 1,
+            sample_quality: 0,
+            usage: 0,
+            bind_flags: 0x08 | 0x20,
+            cpu_access: 0,
+            misc: 0,
+        };
         let mut pair = [(0usize, 0u32, 0usize); 2];
         for (idx, entry) in pair.iter_mut().enumerate() {
             let mut tex11 = 0usize;
             // ID3D11Device::CreateTexture2D is slot 5.
-            if vcall!(self.device, 5, fn(*const Texture2dDesc, usize, *mut usize) -> i32, &desc, 0, &mut tex11) < 0 {
+            if vcall!(
+                self.device,
+                5,
+                fn(*const Texture2dDesc, usize, *mut usize) -> i32,
+                &desc,
+                0,
+                &mut tex11
+            ) < 0
+            {
                 for &(t11, name, obj) in &pair[..idx] {
                     unsafe {
                         (self.fns.unregister)(self.interop, obj);
@@ -329,7 +365,15 @@ impl GlCapture {
             }
             let mut name = 0u32;
             unsafe { (self.fns.gen_textures)(1, &mut name) };
-            let obj = unsafe { (self.fns.register)(self.interop, tex11, name, TEXTURE_2D, WGL_ACCESS_WRITE_DISCARD_NV) };
+            let obj = unsafe {
+                (self.fns.register)(
+                    self.interop,
+                    tex11,
+                    name,
+                    TEXTURE_2D,
+                    WGL_ACCESS_WRITE_DISCARD_NV,
+                )
+            };
             if obj == 0 {
                 unsafe { (self.fns.delete_textures)(1, &name) };
                 super::com::release(tex11);
@@ -373,7 +417,17 @@ impl GlCapture {
                 (f.bind_texture)(TEXTURE_2D, tex);
                 (f.tex_parameteri)(TEXTURE_2D, 0x2801, NEAREST as i32);
                 (f.tex_parameteri)(TEXTURE_2D, 0x2800, NEAREST as i32);
-                (f.tex_image)(TEXTURE_2D, 0, format, w as i32, h as i32, 0, 0x1908, 0x1401, std::ptr::null()); // RGBA, UNSIGNED_BYTE
+                (f.tex_image)(
+                    TEXTURE_2D,
+                    0,
+                    format,
+                    w as i32,
+                    h as i32,
+                    0,
+                    0x1908,
+                    0x1401,
+                    std::ptr::null(),
+                ); // RGBA, UNSIGNED_BYTE
                 (f.bind_texture)(TEXTURE_2D, 0);
                 (f.gen_framebuffers)(1, &mut fbo);
                 (f.bind_framebuffer)(DRAW_FRAMEBUFFER, fbo);
@@ -382,16 +436,24 @@ impl GlCapture {
             }
             self.resolve = Some((tex, fbo));
             self.resolve_checks = 0;
-            log!("video: the OpenGL back buffer is multisampled: resolved (format {format:#x}) before it's copied");
+            log!(
+                "video: the OpenGL back buffer is multisampled: resolved (format {format:#x}) before it's copied"
+            );
         }
-        let Some(ring) = D3d11Ring::new(self.device, w, h, 87, 0x08 | 0x20) else { return false };
+        let Some(ring) = D3d11Ring::new(self.device, w, h, 87, 0x08 | 0x20) else {
+            return false;
+        };
         let allow_direct = self.allow_direct();
         let target = if allow_direct && let Some(slots) = self.try_register_direct(&ring) {
-            log!("video: OpenGL capture registered D3D11 ring textures directly via WGL_NV_DX_interop2 (zero extra GPU copy)");
+            log!(
+                "video: OpenGL capture registered D3D11 ring textures directly via WGL_NV_DX_interop2 (zero extra GPU copy)"
+            );
             Target::Direct(slots)
         } else if let Some(pair) = self.create_staging(w, h) {
             if allow_direct {
-                log!("video: OpenGL driver rejected direct WGL_NV_DX_interop2 on NT-shared textures; using staging CopyResource fallback");
+                log!(
+                    "video: OpenGL driver rejected direct WGL_NV_DX_interop2 on NT-shared textures; using staging CopyResource fallback"
+                );
             }
             Target::Staging { pair, idx: 0 }
         } else {
@@ -435,7 +497,9 @@ impl GlCapture {
         let (wi, hi) = (w as i32, h as i32);
         unsafe {
             if (f.lock)(self.interop, 1, &obj) == 0 {
-                crate::log_throttled!(2, |n| log!("video: the shared texture couldn't be locked for OpenGL (call {n}); the frame isn't copied"));
+                crate::log_throttled!(2, |n| log!(
+                    "video: the shared texture couldn't be locked for OpenGL (call {n}); the frame isn't copied"
+                ));
                 return CaptureOutcome::Skipped;
             }
             (f.bind_framebuffer)(READ_FRAMEBUFFER, 0);
@@ -460,7 +524,9 @@ impl GlCapture {
                 if e != 0 {
                     (f.bind_framebuffer)(DRAW_FRAMEBUFFER, 0);
                     (f.unlock)(self.interop, 1, &obj);
-                    log!("video: the multisampled OpenGL back buffer couldn't be resolved (error {e:#x})");
+                    log!(
+                        "video: the multisampled OpenGL back buffer couldn't be resolved (error {e:#x})"
+                    );
                     return CaptureOutcome::Failed;
                 }
                 (f.bind_framebuffer)(READ_FRAMEBUFFER, resolve);
@@ -583,12 +649,22 @@ impl GlReadback {
     /// (OpenGL 3.2).
     pub fn new() -> Option<GlReadback> {
         let Some(fns) = read_fns() else {
-            log!("video: this OpenGL driver can't read frames back without waiting; no frames for the session");
+            log!(
+                "video: this OpenGL driver can't read frames back without waiting; no frames for the session"
+            );
             return None;
         };
         let mut names = [0u32; 2];
         unsafe { (fns.gen_buffers)(2, names.as_mut_ptr()) };
-        Some(GlReadback { fns, buffers: [(names[0], 0, 0), (names[1], 0, 0)], next: 0, size: (0, 0), rows: Vec::new(), frames: CpuFrames::new(None, "opengl"), gl_gone: false })
+        Some(GlReadback {
+            fns,
+            buffers: [(names[0], 0, 0), (names[1], 0, 0)],
+            next: 0,
+            size: (0, 0),
+            rows: Vec::new(),
+            frames: CpuFrames::new(None, "opengl"),
+            gl_gone: false,
+        })
     }
 
     /// Lets go of it without a GL call (`GlCapture::abandon`).
@@ -597,15 +673,27 @@ impl GlReadback {
     }
 
     fn kind(&self) -> Kind {
-        Kind { width: self.size.0, height: self.size.1, format: 87, color_space: 0 }
+        Kind {
+            width: self.size.0,
+            height: self.size.1,
+            format: 87,
+            color_space: 0,
+        }
     }
 
     /// Hands over the reads the GPU finished, oldest first.
     fn collect(&mut self) {
         let f = &self.fns;
-        let order = if self.buffers[1].2 < self.buffers[0].2 { [1, 0] } else { [0, 1] };
+        let order = if self.buffers[1].2 < self.buffers[0].2 {
+            [1, 0]
+        } else {
+            [0, 1]
+        };
         let busy = order.map(|i| self.buffers[i].1 != 0);
-        let order = order.into_iter().zip(busy).filter_map(|(i, b)| b.then_some(i));
+        let order = order
+            .into_iter()
+            .zip(busy)
+            .filter_map(|(i, b)| b.then_some(i));
         let (w, h) = self.size;
         let row = w as usize * 4;
         for i in order {
@@ -615,7 +703,9 @@ impl GlReadback {
                 // Its read will never be known finished: the buffer is free again.
                 unsafe { (f.delete_sync)(sync) };
                 self.buffers[i].1 = 0;
-                crate::log_throttled!(2, |n| log!("video: an OpenGL fence for a frame read back failed (call {n}); that frame is dropped"));
+                crate::log_throttled!(2, |n| log!(
+                    "video: an OpenGL fence for a frame read back failed (call {n}); that frame is dropped"
+                ));
                 continue;
             }
             if r != ALREADY_SIGNALED && r != CONDITION_SATISFIED {
@@ -623,7 +713,12 @@ impl GlReadback {
             }
             unsafe { (f.delete_sync)(sync) };
             self.buffers[i].1 = 0;
-            let Some(bytes) = row.checked_mul(h as usize).filter(|&n| n <= isize::MAX as usize) else { continue };
+            let Some(bytes) = row
+                .checked_mul(h as usize)
+                .filter(|&n| n <= isize::MAX as usize)
+            else {
+                continue;
+            };
             let kind = self.kind();
             unsafe {
                 (f.bind_buffer)(PIXEL_PACK_BUFFER, name);
@@ -644,7 +739,11 @@ impl GlReadback {
         if w == 0 || h == 0 || w > i32::MAX as u32 || h > i32::MAX as u32 {
             return;
         }
-        let Some(bytes) = (w as usize).checked_mul(h as usize).and_then(|n| n.checked_mul(4)).filter(|&n| n <= isize::MAX as usize) else {
+        let Some(bytes) = (w as usize)
+            .checked_mul(h as usize)
+            .and_then(|n| n.checked_mul(4))
+            .filter(|&n| n <= isize::MAX as usize)
+        else {
             return;
         };
         if self.size != (w, h) {
@@ -665,7 +764,9 @@ impl GlReadback {
             unsafe { (self.fns.bind_buffer)(PIXEL_PACK_BUFFER, 0) };
         }
         self.collect();
-        let Some(i) = (0..2).find(|&i| self.buffers[i].1 == 0) else { return };
+        let Some(i) = (0..2).find(|&i| self.buffers[i].1 == 0) else {
+            return;
+        };
         let kind = self.kind();
         if !self.frames.wants(kind) {
             return;
@@ -732,9 +833,18 @@ mod tests {
         let gdi = com::load("gdi32.dll");
         type Choose = unsafe extern "system" fn(usize, *const Pfd) -> i32;
         type SetFormat = unsafe extern "system" fn(usize, i32, *const Pfd) -> i32;
-        let choose: Choose = unsafe { std::mem::transmute(com::proc(gdi, c"ChoosePixelFormat").unwrap()) };
-        let set: SetFormat = unsafe { std::mem::transmute(com::proc(gdi, c"SetPixelFormat").unwrap()) };
-        let mut pfd = Pfd { size: std::mem::size_of::<Pfd>() as u16, version: 1, flags: 0x4 | 0x20 | 0x1, pixel_type: 0, color_bits: 32, ..Default::default() };
+        let choose: Choose =
+            unsafe { std::mem::transmute(com::proc(gdi, c"ChoosePixelFormat").unwrap()) };
+        let set: SetFormat =
+            unsafe { std::mem::transmute(com::proc(gdi, c"SetPixelFormat").unwrap()) };
+        let mut pfd = Pfd {
+            size: std::mem::size_of::<Pfd>() as u16,
+            version: 1,
+            flags: 0x4 | 0x20 | 0x1,
+            pixel_type: 0,
+            color_bits: 32,
+            ..Default::default()
+        };
         pfd.rest[14] = 24; // depth bits
         let format = unsafe { choose(dc, &pfd) };
         assert!(format > 0 && unsafe { set(dc, format, &pfd) } != 0);
@@ -742,9 +852,12 @@ mod tests {
         type Create = unsafe extern "system" fn(usize) -> usize;
         type MakeCurrent = unsafe extern "system" fn(usize, usize) -> i32;
         type Delete = unsafe extern "system" fn(usize) -> i32;
-        let create: Create = unsafe { std::mem::transmute(com::proc(gl, c"wglCreateContext").unwrap()) };
-        let make_current: MakeCurrent = unsafe { std::mem::transmute(com::proc(gl, c"wglMakeCurrent").unwrap()) };
-        let delete_ctx: Delete = unsafe { std::mem::transmute(com::proc(gl, c"wglDeleteContext").unwrap()) };
+        let create: Create =
+            unsafe { std::mem::transmute(com::proc(gl, c"wglCreateContext").unwrap()) };
+        let make_current: MakeCurrent =
+            unsafe { std::mem::transmute(com::proc(gl, c"wglMakeCurrent").unwrap()) };
+        let delete_ctx: Delete =
+            unsafe { std::mem::transmute(com::proc(gl, c"wglDeleteContext").unwrap()) };
         let game = unsafe { create(dc) };
         if game == 0 || unsafe { make_current(dc, game) } == 0 {
             eprintln!("no usable WGL context: skipped");
@@ -768,7 +881,8 @@ mod tests {
         type Scissor = unsafe extern "system" fn(i32, i32, i32, i32);
         type Enable = unsafe extern "system" fn(u32);
         type Finish = unsafe extern "system" fn();
-        let clear_color: ClearColor = unsafe { std::mem::transmute(com::proc(gl, c"glClearColor").unwrap()) };
+        let clear_color: ClearColor =
+            unsafe { std::mem::transmute(com::proc(gl, c"glClearColor").unwrap()) };
         let clear: Clear = unsafe { std::mem::transmute(com::proc(gl, c"glClear").unwrap()) };
         let scissor: Scissor = unsafe { std::mem::transmute(com::proc(gl, c"glScissor").unwrap()) };
         let enable: Enable = unsafe { std::mem::transmute(com::proc(gl, c"glEnable").unwrap()) };
@@ -791,17 +905,37 @@ mod tests {
         copy_only(dc);
         let p = capture::published().expect("published");
         let all = crate::sys::lock(&super::super::CTX);
-        let cap = all.iter().find(|c| c.dc == dc).and_then(|c| c.capture.as_ref()).and_then(|c| c.as_ref()).expect("a capture");
+        let cap = all
+            .iter()
+            .find(|c| c.dc == dc)
+            .and_then(|c| c.capture.as_ref())
+            .and_then(|c| c.as_ref())
+            .expect("a capture");
         let ring = cap.ring.as_ref().unwrap();
         assert_eq!((ring.width, ring.height), (w, h), "the client area's size");
         let (other, octx) = capture::private_device(None).unwrap();
         let dev1 = com::query(other, &com::IID_ID3D11DEVICE1);
         let mut tex = 0usize;
-        let hr = com::vcall!(dev1, 48, fn(windows_sys::Win32::Foundation::HANDLE, *const com::Guid, *mut usize) -> i32, ring.handle(p.slot), &com::IID_ID3D11TEXTURE2D, &mut tex);
+        let hr = com::vcall!(
+            dev1,
+            48,
+            fn(windows_sys::Win32::Foundation::HANDLE, *const com::Guid, *mut usize) -> i32,
+            ring.handle(p.slot),
+            &com::IID_ID3D11TEXTURE2D,
+            &mut tex
+        );
         assert!(hr >= 0 && tex != 0, "OpenSharedResource1 {hr:#x}");
         let px = super::super::super::d3d11::read_pixels(other, octx, tex, w, h);
-        assert_eq!(px[(w / 2) as usize] & 0x00ff_ffff, 0x0000ff, "the top row is the top: blue");
-        assert_eq!(px[(h / 2 * w + w / 2) as usize] & 0x00ff_ffff, 0xff00ff, "magenta below");
+        assert_eq!(
+            px[(w / 2) as usize] & 0x00ff_ffff,
+            0x0000ff,
+            "the top row is the top: blue"
+        );
+        assert_eq!(
+            px[(h / 2 * w + w / 2) as usize] & 0x00ff_ffff,
+            0xff00ff,
+            "magenta below"
+        );
         drop(all);
         capture::configure(false, None, None);
 
@@ -817,9 +951,19 @@ mod tests {
             assert!(start.elapsed().as_secs() < 5, "read back within 5 s");
             std::thread::sleep(std::time::Duration::from_millis(2));
         };
-        let bytes = capture::tests::pixel_slot(&dir.0, p.slot, peerparty_protocol::frame_ring::slot_bytes(w * 4, h).unwrap(), (w * h * 4) as usize);
-        let at = |x: u32, y: u32| &bytes[((y * w + x) * 4) as usize..((y * w + x) * 4 + 3) as usize];
-        assert_eq!(at(w / 2, 0), &[0xff, 0, 0], "the top row is the top: blue (BGRA)");
+        let bytes = capture::tests::pixel_slot(
+            &dir.0,
+            p.slot,
+            peerparty_protocol::frame_ring::slot_bytes(w * 4, h).unwrap(),
+            (w * h * 4) as usize,
+        );
+        let at =
+            |x: u32, y: u32| &bytes[((y * w + x) * 4) as usize..((y * w + x) * 4 + 3) as usize];
+        assert_eq!(
+            at(w / 2, 0),
+            &[0xff, 0, 0],
+            "the top row is the top: blue (BGRA)"
+        );
         assert_eq!(at(w / 2, h / 2), &[0xff, 0, 0xff], "magenta below");
         capture::configure(false, None, None);
         for o in [tex, dev1, octx, other] {
@@ -835,13 +979,16 @@ mod tests {
     /// A swap's copy for the session, without the overlay (another test in this process
     /// may have one attached, which would be drawn into the frame first).
     fn copy_only(dc: usize) {
-        let _ = super::super::swap_turn(dc, super::super::client_size(dc), None, true, false, false);
+        let _ =
+            super::super::swap_turn(dc, super::super::client_size(dc), None, true, false, false);
     }
 
     type MakeCurrent = unsafe extern "system" fn(usize, usize) -> i32;
 
     fn make_current() -> MakeCurrent {
-        unsafe { std::mem::transmute(com::proc(com::load("opengl32.dll"), c"wglMakeCurrent").unwrap()) }
+        unsafe {
+            std::mem::transmute(com::proc(com::load("opengl32.dll"), c"wglMakeCurrent").unwrap())
+        }
     }
 
     /// A hidden window with pixel format `format` (0: a plain double-buffered RGBA one),
@@ -854,11 +1001,23 @@ mod tests {
         type Describe = unsafe extern "system" fn(usize, i32, u32, *mut Pfd) -> i32;
         type SetFormat = unsafe extern "system" fn(usize, i32, *const Pfd) -> i32;
         let choose: Choose = unsafe { std::mem::transmute(com::proc(gdi, c"ChoosePixelFormat")?) };
-        let describe: Describe = unsafe { std::mem::transmute(com::proc(gdi, c"DescribePixelFormat")?) };
+        let describe: Describe =
+            unsafe { std::mem::transmute(com::proc(gdi, c"DescribePixelFormat")?) };
         let set: SetFormat = unsafe { std::mem::transmute(com::proc(gdi, c"SetPixelFormat")?) };
-        let mut pfd = Pfd { size: std::mem::size_of::<Pfd>() as u16, version: 1, flags: 0x4 | 0x20 | 0x1, pixel_type: 0, color_bits: 32, ..Default::default() };
+        let mut pfd = Pfd {
+            size: std::mem::size_of::<Pfd>() as u16,
+            version: 1,
+            flags: 0x4 | 0x20 | 0x1,
+            pixel_type: 0,
+            color_bits: 32,
+            ..Default::default()
+        };
         pfd.rest[14] = 24; // depth bits
-        let format = if format != 0 { format } else { unsafe { choose(dc, &pfd) } };
+        let format = if format != 0 {
+            format
+        } else {
+            unsafe { choose(dc, &pfd) }
+        };
         if format <= 0 {
             return None;
         }
@@ -867,7 +1026,9 @@ mod tests {
             return None;
         }
         type Create = unsafe extern "system" fn(usize) -> usize;
-        let create: Create = unsafe { std::mem::transmute(com::proc(com::load("opengl32.dll"), c"wglCreateContext")?) };
+        let create: Create = unsafe {
+            std::mem::transmute(com::proc(com::load("opengl32.dll"), c"wglCreateContext")?)
+        };
         let ctx = unsafe { create(dc) };
         (ctx != 0 && unsafe { make_current()(dc, ctx) } != 0).then_some((win, dc, ctx))
     }
@@ -881,7 +1042,8 @@ mod tests {
         type Scissor = unsafe extern "system" fn(i32, i32, i32, i32);
         type Enable = unsafe extern "system" fn(u32);
         type Finish = unsafe extern "system" fn();
-        let clear_color: ClearColor = unsafe { std::mem::transmute(com::proc(gl, c"glClearColor").unwrap()) };
+        let clear_color: ClearColor =
+            unsafe { std::mem::transmute(com::proc(gl, c"glClearColor").unwrap()) };
         let clear: Clear = unsafe { std::mem::transmute(com::proc(gl, c"glClear").unwrap()) };
         let scissor: Scissor = unsafe { std::mem::transmute(com::proc(gl, c"glScissor").unwrap()) };
         let enable: Enable = unsafe { std::mem::transmute(com::proc(gl, c"glEnable").unwrap()) };
@@ -905,28 +1067,55 @@ mod tests {
     #[test]
     fn multisampled_opengl_frames_are_resolved_first() {
         let _turn = crate::sys::lock(&capture::tests::SERIAL);
-        let Some((_plain, _, _)) = gl_window(0) else { return };
+        let Some((_plain, _, _)) = gl_window(0) else {
+            return;
+        };
         type GetProc = unsafe extern "system" fn(*const u8) -> usize;
-        let get: GetProc = unsafe { std::mem::transmute(com::proc(com::load("opengl32.dll"), c"wglGetProcAddress").unwrap()) };
+        let get: GetProc = unsafe {
+            std::mem::transmute(com::proc(com::load("opengl32.dll"), c"wglGetProcAddress").unwrap())
+        };
         let p = unsafe { get(c"wglChoosePixelFormatARB".as_ptr().cast()) };
         if p <= 3 || p == usize::MAX || super::fns().is_none() {
             eprintln!("no wglChoosePixelFormatARB or no WGL_NV_DX_interop2: skipped");
             unsafe { make_current()(0, 0) };
             return;
         }
-        type ChooseArb = unsafe extern "system" fn(usize, *const i32, *const f32, u32, *mut i32, *mut u32) -> i32;
+        type ChooseArb = unsafe extern "system" fn(
+            usize,
+            *const i32,
+            *const f32,
+            u32,
+            *mut i32,
+            *mut u32,
+        ) -> i32;
         let choose: ChooseArb = unsafe { std::mem::transmute(p) };
         // Window, OpenGL, double-buffered, RGBA, 32 colour bits, 8 alpha, 24 depth, 4 samples.
-        let attribs = [0x2001, 1, 0x2010, 1, 0x2011, 1, 0x2013, 0x202B, 0x2014, 32, 0x201B, 8, 0x2022, 24, 0x2041, 1, 0x2042, 4, 0];
+        let attribs = [
+            0x2001, 1, 0x2010, 1, 0x2011, 1, 0x2013, 0x202B, 0x2014, 32, 0x201B, 8, 0x2022, 24,
+            0x2041, 1, 0x2042, 4, 0,
+        ];
         let probe = com::HiddenWindow::new().unwrap();
         let pdc = unsafe { windows_sys::Win32::Graphics::Gdi::GetDC(probe.0) } as usize;
         let (mut format, mut n) = (0i32, 0u32);
-        if unsafe { choose(pdc, attribs.as_ptr(), std::ptr::null(), 1, &mut format, &mut n) } == 0 || n == 0 {
+        if unsafe {
+            choose(
+                pdc,
+                attribs.as_ptr(),
+                std::ptr::null(),
+                1,
+                &mut format,
+                &mut n,
+            )
+        } == 0
+            || n == 0
+        {
             eprintln!("no multisampled pixel format: skipped");
             unsafe { make_current()(0, 0) };
             return;
         }
-        let Some((win, dc, _game)) = gl_window(format) else { panic!("a multisampled window") };
+        let Some((win, dc, _game)) = gl_window(format) else {
+            panic!("a multisampled window")
+        };
         let (w, h) = (64u32, 64u32);
         paint(w as i32, h as i32);
         let (_map, name) = capture::tests::session_ring();
@@ -934,18 +1123,41 @@ mod tests {
         copy_only(dc);
         let p = capture::published().expect("published");
         let all = crate::sys::lock(&super::super::CTX);
-        let cap = all.iter().find(|c| c.hwnd == win.0 as usize).and_then(|c| c.capture.as_ref()).and_then(|c| c.as_ref()).expect("shared textures");
-        assert!(cap.resolve.is_some(), "resolved through a texture of its own");
+        let cap = all
+            .iter()
+            .find(|c| c.hwnd == win.0 as usize)
+            .and_then(|c| c.capture.as_ref())
+            .and_then(|c| c.as_ref())
+            .expect("shared textures");
+        assert!(
+            cap.resolve.is_some(),
+            "resolved through a texture of its own"
+        );
         let handle = cap.ring.as_ref().unwrap().handle(p.slot);
         drop(all);
         let (other, octx) = capture::private_device(None).unwrap();
         let dev1 = com::query(other, &com::IID_ID3D11DEVICE1);
         let mut tex = 0usize;
-        let hr = com::vcall!(dev1, 48, fn(windows_sys::Win32::Foundation::HANDLE, *const com::Guid, *mut usize) -> i32, handle, &com::IID_ID3D11TEXTURE2D, &mut tex);
+        let hr = com::vcall!(
+            dev1,
+            48,
+            fn(windows_sys::Win32::Foundation::HANDLE, *const com::Guid, *mut usize) -> i32,
+            handle,
+            &com::IID_ID3D11TEXTURE2D,
+            &mut tex
+        );
         assert!(hr >= 0 && tex != 0, "OpenSharedResource1 {hr:#x}");
         let px = super::super::super::d3d11::read_pixels(other, octx, tex, w, h);
-        assert_eq!(px[(w / 2) as usize] & 0x00ff_ffff, 0x0000ff, "the top row is the top: blue");
-        assert_eq!(px[(h / 2 * w + w / 2) as usize] & 0x00ff_ffff, 0xff00ff, "magenta below");
+        assert_eq!(
+            px[(w / 2) as usize] & 0x00ff_ffff,
+            0x0000ff,
+            "the top row is the top: blue"
+        );
+        assert_eq!(
+            px[(h / 2 * w + w / 2) as usize] & 0x00ff_ffff,
+            0xff00ff,
+            "magenta below"
+        );
         capture::configure(false, None, None);
         for o in [tex, dev1, octx, other] {
             com::release(o);
@@ -958,17 +1170,31 @@ mod tests {
     #[test]
     fn opengl_contexts_follow_windows() {
         let _turn = crate::sys::lock(&capture::tests::SERIAL);
-        let Some((a, dc_a, _)) = gl_window(0) else { return };
+        let Some((a, dc_a, _)) = gl_window(0) else {
+            return;
+        };
         let (_map, name) = capture::tests::session_ring();
         capture::configure(true, Some(&name), None);
         let hwnd_a = a.0 as usize;
-        let of = |hwnd: usize| crate::sys::lock(&super::super::CTX).iter().filter(|c| c.hwnd == hwnd).count();
+        let of = |hwnd: usize| {
+            crate::sys::lock(&super::super::CTX)
+                .iter()
+                .filter(|c| c.hwnd == hwnd)
+                .count()
+        };
         copy_only(dc_a);
         let dc_a2 = unsafe { windows_sys::Win32::Graphics::Gdi::GetDC(a.0) } as usize;
         copy_only(dc_a2);
         assert_eq!(of(hwnd_a), 1, "one context for the window");
-        assert!(crate::sys::lock(&super::super::CTX).iter().any(|c| c.hwnd == hwnd_a && c.dc == dc_a2), "made current on the latest device context");
-        let Some((b, dc_b, _)) = gl_window(0) else { panic!("a second window") };
+        assert!(
+            crate::sys::lock(&super::super::CTX)
+                .iter()
+                .any(|c| c.hwnd == hwnd_a && c.dc == dc_a2),
+            "made current on the latest device context"
+        );
+        let Some((b, dc_b, _)) = gl_window(0) else {
+            panic!("a second window")
+        };
         drop(a);
         copy_only(dc_b);
         assert_eq!(of(hwnd_a), 0, "the gone window's context went");
@@ -983,7 +1209,9 @@ mod tests {
     #[test]
     fn opengl_staging_fallback_reaches_a_d3d11_device() {
         let _turn = crate::sys::lock(&capture::tests::SERIAL);
-        let Some((win, dc, _game)) = gl_window(0) else { return };
+        let Some((win, dc, _game)) = gl_window(0) else {
+            return;
+        };
         if super::fns().is_none() {
             eprintln!("no WGL_NV_DX_interop2: skipped");
             unsafe { make_current()(0, 0) };
@@ -997,7 +1225,12 @@ mod tests {
         copy_only(dc);
         {
             let mut all = crate::sys::lock(&super::super::CTX);
-            let cap = all.iter_mut().find(|c| c.hwnd == win.0 as usize).and_then(|c| c.capture.as_mut()).and_then(|c| c.as_mut()).expect("a capture");
+            let cap = all
+                .iter_mut()
+                .find(|c| c.hwnd == win.0 as usize)
+                .and_then(|c| c.capture.as_mut())
+                .and_then(|c| c.as_mut())
+                .expect("a capture");
             cap.force_staging = true;
             cap.made_for = (0, 0, 0);
         }
@@ -1006,20 +1239,46 @@ mod tests {
         copy_only(dc);
         let p = capture::published().expect("published");
         let all = crate::sys::lock(&super::super::CTX);
-        let cap = all.iter().find(|c| c.hwnd == win.0 as usize).and_then(|c| c.capture.as_ref()).and_then(|c| c.as_ref()).expect("a capture");
-        assert!(matches!(cap.target, Some(super::Target::Staging { .. })), "forced staging fallback active");
+        let cap = all
+            .iter()
+            .find(|c| c.hwnd == win.0 as usize)
+            .and_then(|c| c.capture.as_ref())
+            .and_then(|c| c.as_ref())
+            .expect("a capture");
+        assert!(
+            matches!(cap.target, Some(super::Target::Staging { .. })),
+            "forced staging fallback active"
+        );
         let ring = cap.ring.as_ref().unwrap();
-        assert_eq!(p.generation, ring.generation, "published from the staging ring");
+        assert_eq!(
+            p.generation, ring.generation,
+            "published from the staging ring"
+        );
         let handle = ring.handle(p.slot);
         drop(all);
         let (other, octx) = capture::private_device(None).unwrap();
         let dev1 = com::query(other, &com::IID_ID3D11DEVICE1);
         let mut tex = 0usize;
-        let hr = com::vcall!(dev1, 48, fn(windows_sys::Win32::Foundation::HANDLE, *const com::Guid, *mut usize) -> i32, handle, &com::IID_ID3D11TEXTURE2D, &mut tex);
+        let hr = com::vcall!(
+            dev1,
+            48,
+            fn(windows_sys::Win32::Foundation::HANDLE, *const com::Guid, *mut usize) -> i32,
+            handle,
+            &com::IID_ID3D11TEXTURE2D,
+            &mut tex
+        );
         assert!(hr >= 0 && tex != 0, "OpenSharedResource1 {hr:#x}");
         let px = super::super::super::d3d11::read_pixels(other, octx, tex, w, h);
-        assert_eq!(px[(w / 2) as usize] & 0x00ff_ffff, 0x0000ff, "staging top row is blue");
-        assert_eq!(px[(h / 2 * w + w / 2) as usize] & 0x00ff_ffff, 0xff00ff, "staging bottom is magenta");
+        assert_eq!(
+            px[(w / 2) as usize] & 0x00ff_ffff,
+            0x0000ff,
+            "staging top row is blue"
+        );
+        assert_eq!(
+            px[(h / 2 * w + w / 2) as usize] & 0x00ff_ffff,
+            0xff00ff,
+            "staging bottom is magenta"
+        );
         capture::configure(false, None, None);
         for o in [tex, dev1, octx, other] {
             com::release(o);

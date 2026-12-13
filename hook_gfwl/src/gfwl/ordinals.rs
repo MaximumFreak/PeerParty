@@ -2,32 +2,33 @@
 //! Every function here must match the exact 32-bit `stdcall` parameter byte count of
 //! the corresponding `xlive.dll` export so the callee cleans the stack identically.
 
+use peerparty_core::sync::traced::Mutex;
 use std::collections::HashSet;
 use std::ffi::c_void;
 use std::sync::LazyLock;
-use peerparty_core::sync::traced::Mutex;
 
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Networking::WinSock::{
-    accept, bind, closesocket, connect, getpeername, getsockname, getsockopt, htonl, htons,
-    inet_addr, ioctlsocket, listen, ntohl, ntohs, recv, recvfrom, select, send, sendto,
-    setsockopt, shutdown, socket, WSACleanup, WSACloseEvent, WSACreateEvent, WSAEventSelect,
-    WSAGetLastError, WSAGetOverlappedResult, WSARecv, WSARecvFrom, WSAResetEvent, WSASend,
-    WSASendTo, WSASetEvent, WSASetLastError, WSAStartup, WSAWaitForMultipleEvents,
-    __WSAFDIsSet, FD_SET, SOCKADDR, SOCKET, TIMEVAL, WSABUF, WSADATA, WSAEVENT,
+    __WSAFDIsSet, FD_SET, SOCKADDR, SOCKET, TIMEVAL, WSABUF, WSACleanup, WSACloseEvent,
+    WSACreateEvent, WSADATA, WSAEVENT, WSAEventSelect, WSAGetLastError, WSAGetOverlappedResult,
+    WSARecv, WSARecvFrom, WSAResetEvent, WSASend, WSASendTo, WSASetEvent, WSASetLastError,
+    WSAStartup, WSAWaitForMultipleEvents, accept, bind, closesocket, connect, getpeername,
+    getsockname, getsockopt, htonl, htons, inet_addr, ioctlsocket, listen, ntohl, ntohs, recv,
+    recvfrom, select, send, sendto, setsockopt, shutdown, socket,
 };
 use windows_sys::Win32::Security::Cryptography::BCryptGenRandom;
 
 use super::state::{
-    self, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_PARAMETER,
-    ERROR_NO_MORE_FILES, ERROR_SUCCESS, E_INVALIDARG, HRESULT_INSUFFICIENT_BUFFER,
-    XNET_CONNECT_STATUS_CONNECTED, XNOTIFY_SYS_UI, XONLINE_NAT_OPEN,
-    XUSER_SIGNIN_STATE_SIGNED_IN_TO_LIVE,
+    self, E_INVALIDARG, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_PARAMETER,
+    ERROR_NO_MORE_FILES, ERROR_SUCCESS, HRESULT_INSUFFICIENT_BUFFER, XNET_CONNECT_STATUS_CONNECTED,
+    XNOTIFY_SYS_UI, XONLINE_NAT_OPEN, XUSER_SIGNIN_STATE_SIGNED_IN_TO_LIVE,
 };
 use crate::log;
 
-static LOGGED_MISSING: LazyLock<Mutex<HashSet<u16>>> = LazyLock::new(|| Mutex::new("gfwl.ordinals.logged_missing", Default::default()));
-static LOGGED_MISSING_NAMES: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new("gfwl.ordinals.logged_missing_names", Default::default()));
+static LOGGED_MISSING: LazyLock<Mutex<HashSet<u16>>> =
+    LazyLock::new(|| Mutex::new("gfwl.ordinals.logged_missing", Default::default()));
+static LOGGED_MISSING_NAMES: LazyLock<Mutex<HashSet<String>>> =
+    LazyLock::new(|| Mutex::new("gfwl.ordinals.logged_missing_names", Default::default()));
 
 pub fn log_missing_ordinal(ord: u16) {
     if crate::sys::lock(&LOGGED_MISSING).insert(ord) {
@@ -457,23 +458,35 @@ struct XhvEngineVtbl {
     add_ref: unsafe extern "system" fn(*mut XhvEngine) -> i32,
     release: unsafe extern "system" fn(*mut XhvEngine) -> i32,
     lock: unsafe extern "system" fn(*mut XhvEngine, u32) -> i32,
-    start_local_processing_modes: unsafe extern "system" fn(*mut XhvEngine, u32, *const c_void, u32) -> i32,
-    stop_local_processing_modes: unsafe extern "system" fn(*mut XhvEngine, u32, *const c_void, u32) -> i32,
-    start_remote_processing_modes: unsafe extern "system" fn(*mut XhvEngine, u64, *const c_void, u32) -> i32,
-    stop_remote_processing_modes: unsafe extern "system" fn(*mut XhvEngine, u64, *const c_void, u32) -> i32,
+    start_local_processing_modes:
+        unsafe extern "system" fn(*mut XhvEngine, u32, *const c_void, u32) -> i32,
+    stop_local_processing_modes:
+        unsafe extern "system" fn(*mut XhvEngine, u32, *const c_void, u32) -> i32,
+    start_remote_processing_modes:
+        unsafe extern "system" fn(*mut XhvEngine, u64, *const c_void, u32) -> i32,
+    stop_remote_processing_modes:
+        unsafe extern "system" fn(*mut XhvEngine, u64, *const c_void, u32) -> i32,
     set_max_decode_packets: unsafe extern "system" fn(*mut XhvEngine, u32) -> i32,
     register_local_talker: unsafe extern "system" fn(*mut XhvEngine, u32) -> i32,
     unregister_local_talker: unsafe extern "system" fn(*mut XhvEngine, u32) -> i32,
-    register_remote_talker: unsafe extern "system" fn(*mut XhvEngine, u64, *mut c_void, *mut c_void, *mut c_void) -> i32,
+    register_remote_talker: unsafe extern "system" fn(
+        *mut XhvEngine,
+        u64,
+        *mut c_void,
+        *mut c_void,
+        *mut c_void,
+    ) -> i32,
     unregister_remote_talker: unsafe extern "system" fn(*mut XhvEngine, u64) -> i32,
     get_remote_talkers: unsafe extern "system" fn(*mut XhvEngine, *mut u32, *mut u64) -> i32,
     is_local_talking: unsafe extern "system" fn(*mut XhvEngine, u32) -> i32,
     is_remote_talking: unsafe extern "system" fn(*mut XhvEngine, u64) -> i32,
     is_headset_present: unsafe extern "system" fn(*mut XhvEngine, u32) -> i32,
     get_data_ready_flags: unsafe extern "system" fn(*mut XhvEngine) -> u32,
-    get_local_chat_data: unsafe extern "system" fn(*mut XhvEngine, u32, *mut u8, *mut u32, *mut u32) -> i32,
+    get_local_chat_data:
+        unsafe extern "system" fn(*mut XhvEngine, u32, *mut u8, *mut u32, *mut u32) -> i32,
     set_playback_priority: unsafe extern "system" fn(*mut XhvEngine, u64, u32, u32) -> i32,
-    submit_incoming_chat_data: unsafe extern "system" fn(*mut XhvEngine, u64, *const u8, *mut u32) -> i32,
+    submit_incoming_chat_data:
+        unsafe extern "system" fn(*mut XhvEngine, u64, *const u8, *mut u32) -> i32,
 }
 
 #[repr(C)]
@@ -969,7 +982,11 @@ crate::sys::ffi::ffi_fn! {
 }
 
 unsafe fn write_empty_wstr(out_buf: *mut u16, out_len: *mut u32, rc: u32) -> u32 {
-    let cap = if out_len.is_null() { 1 } else { unsafe { out_len.read_unaligned() } };
+    let cap = if out_len.is_null() {
+        1
+    } else {
+        unsafe { out_len.read_unaligned() }
+    };
     if !out_buf.is_null() && cap > 0 {
         unsafe { out_buf.write_unaligned(0) };
     }
@@ -1307,12 +1324,23 @@ mod tests {
 
     #[test]
     fn xhv_engine_vtable_and_refcount() {
-        assert_eq!(std::mem::size_of::<XhvEngineVtbl>(), 20 * std::mem::size_of::<usize>());
-        assert_eq!(unsafe { xhv_create_engine(std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut()) }, 0x8007_0057u32 as i32);
+        assert_eq!(
+            std::mem::size_of::<XhvEngineVtbl>(),
+            20 * std::mem::size_of::<usize>()
+        );
+        assert_eq!(
+            unsafe {
+                xhv_create_engine(std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut())
+            },
+            0x8007_0057u32 as i32
+        );
 
         let mut thread = 0xDEADusize;
         let mut raw: *mut c_void = std::ptr::null_mut();
-        assert_eq!(unsafe { xhv_create_engine(std::ptr::null(), &mut thread, &mut raw) }, 0);
+        assert_eq!(
+            unsafe { xhv_create_engine(std::ptr::null(), &mut thread, &mut raw) },
+            0
+        );
         assert_eq!(thread, 0);
         assert!(!raw.is_null());
 
@@ -1325,10 +1353,16 @@ mod tests {
             assert_eq!((vtbl.is_headset_present)(eng, 0), 0);
             assert_eq!((vtbl.get_data_ready_flags)(eng), 0);
             let mut count = 7u32;
-            assert_eq!((vtbl.get_remote_talkers)(eng, &mut count, std::ptr::null_mut()), 0);
+            assert_eq!(
+                (vtbl.get_remote_talkers)(eng, &mut count, std::ptr::null_mut()),
+                0
+            );
             assert_eq!(count, 0);
             let (mut sz, mut pkts) = (16u32, 3u32);
-            assert_eq!((vtbl.get_local_chat_data)(eng, 0, std::ptr::null_mut(), &mut sz, &mut pkts), 0);
+            assert_eq!(
+                (vtbl.get_local_chat_data)(eng, 0, std::ptr::null_mut(), &mut sz, &mut pkts),
+                0
+            );
             assert_eq!((sz, pkts), (0, 0));
             assert_eq!((vtbl.release)(eng), 1);
             assert_eq!((vtbl.release)(eng), 0);

@@ -4,7 +4,9 @@
 pub use peerparty_launcher_ui_kit::shell_chrome::*;
 
 #[cfg(windows)]
-use eframe::egui::{self, Color32, CornerRadius, Margin, Rect, RichText, Sense, Stroke, StrokeKind, pos2, vec2};
+use eframe::egui::{
+    self, Color32, CornerRadius, Margin, Rect, RichText, Sense, Stroke, StrokeKind, pos2, vec2,
+};
 
 #[cfg(windows)]
 use crate::host::pad::Style;
@@ -21,7 +23,10 @@ use crate::ui::widgets;
 
 /// to the default split-screen preset for `player_count`.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn launching_slots_from_args(args: &[String], player_count: usize) -> Vec<peerparty_protocol::session::PaneSlot> {
+pub fn launching_slots_from_args(
+    args: &[String],
+    player_count: usize,
+) -> Vec<peerparty_protocol::session::PaneSlot> {
     let count = player_count.max(1);
     let layout_arg = args
         .windows(2)
@@ -38,9 +43,11 @@ pub fn launching_slots_from_args(args: &[String], player_count: usize) -> Vec<pe
         });
     let monitors = match &preset {
         peerparty_protocol::session::LayoutPreset::MultiMonitor => count,
-        peerparty_protocol::session::LayoutPreset::Slots(s) => {
-            s.iter().map(|slot| usize::from(slot.monitor) + 1).max().unwrap_or(1)
-        }
+        peerparty_protocol::session::LayoutPreset::Slots(s) => s
+            .iter()
+            .map(|slot| usize::from(slot.monitor) + 1)
+            .max()
+            .unwrap_or(1),
         _ => 1,
     };
     preset.to_slots_for(count, monitors)
@@ -82,7 +89,11 @@ pub fn draw_launching_shell(
     let mut chrome_action = None;
     let mut titlebar_drag_rect = None;
     let bg_p = ui.ctx().layer_painter(egui::LayerId::background());
-    bg_p.rect_filled(Rect::from_min_size(egui::Pos2::ZERO, screen), 0.0, theme::BG);
+    bg_p.rect_filled(
+        Rect::from_min_size(egui::Pos2::ZERO, screen),
+        0.0,
+        theme::BG,
+    );
 
     // 1. Identical 52px unified top bar with Library / Players / Settings pinned
     // on the left in their exact idle positions and live session tabs to their right.
@@ -96,64 +107,84 @@ pub fn draw_launching_shell(
             ui.set_max_size(vec2(screen.x, TOP_BAR_H));
             let bar_rect = Rect::from_min_size(egui::Pos2::ZERO, vec2(screen.x, TOP_BAR_H));
             top_bar_backdrop(ui, bar_rect, 248);
-            egui::Frame::new().inner_margin(Margin::symmetric(16, 0)).show(ui, |ui| {
-                ui.set_min_height(TOP_BAR_H);
-                ui.horizontal_centered(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    brand_header(ui, "PeerParty", true);
-                    ui.add_space(10.0);
-                    // Dedicated salt so the active Players pill starts settled on Players instead
-                    // of sliding from Library on the reused launcher `egui::Context` and snapping
-                    // when `ShellUi` takes over.
-                    let mut tab_strip = TabStrip::begin(ui, "launching-top-tabs");
-                    for (idx, (icon, label)) in [
-                        (Icon::Library, t!("nav.library")),
-                        (Icon::People, t!("nav.together")),
-                        (Icon::Settings, t!("nav.settings")),
-                        (Icon::Grid, t!("shell.tab_layout")),
-                        (Icon::Gamepad, t!("shell.tab_inputs")),
-                        (Icon::Bolt, t!("shell.tab_performance")),
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    {
-                        if idx == 3 {
-                            top_bar_divider(ui);
-                        }
-                        let badge = if idx == 0 { lib_badge.as_deref() } else { None };
-                        let _ = tab_pill_in_strip(ui, &mut tab_strip, Some(icon), label, badge, false, idx == 1);
-                    }
-                    tab_strip.finish(ui);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if show_window_controls {
-                            ui.spacing_mut().item_spacing.x = 4.0;
-                            chrome_action = window_controls(ui, maximized);
-                            ui.add_space(6.0);
-                        } else {
-                            ui.spacing_mut().item_spacing.x = 8.0;
-                            // Mirror `ShellUi`'s right-side Resume CTA slot at full visual parity
-                            // so neither the button contrast nor the status pill jumps on handoff.
-                            let _ = resume_button(ui, t!("shell.resume"));
-                        }
-                        if let Some(pill) = fit_session_status(ui, game_name, player_count, 0.0, ui.available_width()) {
-                            status_pill(ui, &pill, Some(GOOD), false);
-                        }
-                        if show_window_controls {
-                            let mut drag_rect = ui.available_rect_before_wrap();
-                            drag_rect.min.y = bar_rect.min.y;
-                            drag_rect.max.y = bar_rect.max.y;
-                            if drag_rect.width() > 4.0 {
-                                titlebar_drag_rect = Some(drag_rect);
+            egui::Frame::new()
+                .inner_margin(Margin::symmetric(16, 0))
+                .show(ui, |ui| {
+                    ui.set_min_height(TOP_BAR_H);
+                    ui.horizontal_centered(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        brand_header(ui, "PeerParty", true);
+                        ui.add_space(10.0);
+                        // Dedicated salt so the active Players pill starts settled on Players instead
+                        // of sliding from Library on the reused launcher `egui::Context` and snapping
+                        // when `ShellUi` takes over.
+                        let mut tab_strip = TabStrip::begin(ui, "launching-top-tabs");
+                        for (idx, (icon, label)) in [
+                            (Icon::Library, t!("nav.library")),
+                            (Icon::People, t!("nav.together")),
+                            (Icon::Settings, t!("nav.settings")),
+                            (Icon::Grid, t!("shell.tab_layout")),
+                            (Icon::Gamepad, t!("shell.tab_inputs")),
+                            (Icon::Bolt, t!("shell.tab_performance")),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        {
+                            if idx == 3 {
+                                top_bar_divider(ui);
                             }
+                            let badge = if idx == 0 { lib_badge.as_deref() } else { None };
+                            let _ = tab_pill_in_strip(
+                                ui,
+                                &mut tab_strip,
+                                Some(icon),
+                                label,
+                                badge,
+                                false,
+                                idx == 1,
+                            );
                         }
+                        tab_strip.finish(ui);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if show_window_controls {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                chrome_action = window_controls(ui, maximized);
+                                ui.add_space(6.0);
+                            } else {
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                // Mirror `ShellUi`'s right-side Resume CTA slot at full visual parity
+                                // so neither the button contrast nor the status pill jumps on handoff.
+                                let _ = resume_button(ui, t!("shell.resume"));
+                            }
+                            if let Some(pill) = fit_session_status(
+                                ui,
+                                game_name,
+                                player_count,
+                                0.0,
+                                ui.available_width(),
+                            ) {
+                                status_pill(ui, &pill, Some(GOOD), false);
+                            }
+                            if show_window_controls {
+                                let mut drag_rect = ui.available_rect_before_wrap();
+                                drag_rect.min.y = bar_rect.min.y;
+                                drag_rect.max.y = bar_rect.max.y;
+                                if drag_rect.width() > 4.0 {
+                                    titlebar_drag_rect = Some(drag_rect);
+                                }
+                            }
+                        });
                     });
                 });
-            });
         });
 
     // 2. Framed Live Stage preview on the left (exact `compute_stage_rect` + dark split-screen
     // placeholder panes + bottom status pill matching `ShellUi`'s `Players` tab).
-    let stage = crate::host::shell_ui::compute_stage_rect(screen, crate::host::shell_ui::ShellTab::Players, 1.0);
+    let stage = crate::host::shell_ui::compute_stage_rect(
+        screen,
+        crate::host::shell_ui::ShellTab::Players,
+        1.0,
+    );
     let count = player_count.max(1);
     let fallback_slots;
     let preview_slots = if slots.is_empty() {
@@ -174,7 +205,12 @@ pub fn draw_launching_shell(
             let card = mapped.shrink(2.0);
             let fill = Color32::from_rgba_unmultiplied(16, 20, 30, 238);
             bg_p.rect_filled(card, 6.0, fill);
-            bg_p.rect_stroke(card, 6.0, Stroke::new(1.0, theme::line()), StrokeKind::Inside);
+            bg_p.rect_stroke(
+                card,
+                6.0,
+                Stroke::new(1.0, theme::line()),
+                StrokeKind::Inside,
+            );
             let waiting = staggered && i > 0;
             let (lbl, col) = if waiting {
                 (t!("shell.pane_waiting", n = i + 1), TEXT3)
@@ -192,16 +228,37 @@ pub fn draw_launching_shell(
             clipped.galley(card.center() - gal.size() * 0.5, gal, col);
         }
     }
-    bg_p.rect_stroke(stage.expand(4.0), CornerRadius::same(13), Stroke::new(3.0, ACCENT.gamma_multiply(0.18)), StrokeKind::Outside);
-    bg_p.rect_stroke(stage.expand(1.5), CornerRadius::same(10), Stroke::new(1.8, ACCENT.gamma_multiply(0.62)), StrokeKind::Outside);
+    bg_p.rect_stroke(
+        stage.expand(4.0),
+        CornerRadius::same(13),
+        Stroke::new(3.0, ACCENT.gamma_multiply(0.18)),
+        StrokeKind::Outside,
+    );
+    bg_p.rect_stroke(
+        stage.expand(1.5),
+        CornerRadius::same(10),
+        Stroke::new(1.8, ACCENT.gamma_multiply(0.62)),
+        StrokeKind::Outside,
+    );
     if stage.width() > 180.0 {
         let pill_bg = Color32::from_rgba_unmultiplied(18, 22, 32, 238);
-        let lbl = t!("shell.starting_players", game = game_name, live = 0, total = count);
+        let lbl = t!(
+            "shell.starting_players",
+            game = game_name,
+            live = 0,
+            total = count
+        );
         let gal = bg_p.layout_no_wrap(lbl, theme::strong(12.5), TEXT);
-        let pr = Rect::from_center_size(pos2(stage.center().x, stage.bottom() - 28.0), gal.size() + vec2(28.0, 16.0));
+        let pr = Rect::from_center_size(
+            pos2(stage.center().x, stage.bottom() - 28.0),
+            gal.size() + vec2(28.0, 16.0),
+        );
         fx::shadow(&bg_p, pr, 10.0, 18, 6, 110);
         bg_p.rect_filled(pr, 10.0, pill_bg);
-        let top_hi = Rect::from_min_size(pr.min + vec2(10.0, 1.0), vec2((pr.width() - 20.0).max(0.0), 1.0));
+        let top_hi = Rect::from_min_size(
+            pr.min + vec2(10.0, 1.0),
+            vec2((pr.width() - 20.0).max(0.0), 1.0),
+        );
         bg_p.rect_filled(top_hi, 0.5, Color32::from_white_alpha(26));
         bg_p.rect_stroke(pr, 10.0, Stroke::new(1.2, ACCENT), StrokeKind::Inside);
         bg_p.galley(pr.center() - gal.size() * 0.5, gal, TEXT);
@@ -224,60 +281,123 @@ pub fn draw_launching_shell(
             ui.set_max_size(panel_rect.size());
             fx::shadow(ui.painter(), panel_rect, 14.0, 24, 8, 110);
             egui::Frame::new()
-                .fill(Color32::from_rgba_unmultiplied(theme::SURFACE.r(), theme::SURFACE.g(), theme::SURFACE.b(), 246))
+                .fill(Color32::from_rgba_unmultiplied(
+                    theme::SURFACE.r(),
+                    theme::SURFACE.g(),
+                    theme::SURFACE.b(),
+                    246,
+                ))
                 .stroke(Stroke::new(1.0, theme::line_strong()))
                 .corner_radius(CornerRadius::same(14))
                 .inner_margin(Margin::same(16))
                 .show(ui, |ui| {
-                    let top_hi = Rect::from_min_size(panel_rect.min + vec2(14.0, 1.0), vec2((panel_rect.width() - 28.0).max(0.0), 1.0));
-                    ui.painter().rect_filled(top_hi, 0.5, Color32::from_white_alpha(26));
-                    super::widgets::vscroll().auto_shrink([false, false]).show(ui, |ui| {
-                        ui.label(RichText::new(t!("together.title")).font(theme::strong(18.0)).color(TEXT));
-                        ui.label(RichText::new(t!("shell.launching_panel_sub")).font(theme::font(11.5)).color(TEXT3));
-                        ui.add_space(10.0);
-                        section_card(ui, Some(t!("shell.local_players")), Some(Icon::People), |ui| {
-                            let colors = crate::host::layout_studio::PLAYER_COLORS;
-                            for i in 0..count {
-                                let col = colors[i % colors.len()];
-                                let row_out = egui::Frame::new()
-                                    .fill(CARD_HI.gamma_multiply(0.58))
-                                    .stroke(Stroke::new(1.0, theme::line()))
-                                    .corner_radius(CornerRadius::same(8))
-                                    .inner_margin(Margin::symmetric(10, 7))
-                                    .show(ui, |ui| {
-                                        ui.horizontal(|ui| {
-                                            let (bar, _) = ui.allocate_exact_size(vec2(3.5, 22.0), Sense::hover());
-                                            ui.painter().rect_filled(bar, 2.0, col);
-                                            ui.vertical(|ui| {
-                                                ui.spacing_mut().item_spacing.y = 1.0;
+                    let top_hi = Rect::from_min_size(
+                        panel_rect.min + vec2(14.0, 1.0),
+                        vec2((panel_rect.width() - 28.0).max(0.0), 1.0),
+                    );
+                    ui.painter()
+                        .rect_filled(top_hi, 0.5, Color32::from_white_alpha(26));
+                    super::widgets::vscroll()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(t!("together.title"))
+                                    .font(theme::strong(18.0))
+                                    .color(TEXT),
+                            );
+                            ui.label(
+                                RichText::new(t!("shell.launching_panel_sub"))
+                                    .font(theme::font(11.5))
+                                    .color(TEXT3),
+                            );
+                            ui.add_space(10.0);
+                            section_card(
+                                ui,
+                                Some(t!("shell.local_players")),
+                                Some(Icon::People),
+                                |ui| {
+                                    let colors = crate::host::layout_studio::PLAYER_COLORS;
+                                    for i in 0..count {
+                                        let col = colors[i % colors.len()];
+                                        let row_out = egui::Frame::new()
+                                            .fill(CARD_HI.gamma_multiply(0.58))
+                                            .stroke(Stroke::new(1.0, theme::line()))
+                                            .corner_radius(CornerRadius::same(8))
+                                            .inner_margin(Margin::symmetric(10, 7))
+                                            .show(ui, |ui| {
                                                 ui.horizontal(|ui| {
-                                                    ui.spacing_mut().item_spacing.x = 5.0;
-                                                    ui.label(RichText::new(format!("P{}", i + 1)).font(theme::strong(12.5)).color(col));
-                                                    ui.add(egui::Label::new(RichText::new(t!("overlay.player_n", n = i + 1)).font(theme::strong(12.5)).color(TEXT)).truncate());
-                                                });
-                                                ui.horizontal(|ui| {
-                                                    ui.spacing_mut().item_spacing.x = 5.0;
-                                                    widgets::spinner(ui, 10.5, col);
-                                                    ui.add(egui::Label::new(RichText::new(t!("studio.starting")).font(theme::font(10.5)).color(ACCENT_HI)).truncate());
+                                                    let (bar, _) = ui.allocate_exact_size(
+                                                        vec2(3.5, 22.0),
+                                                        Sense::hover(),
+                                                    );
+                                                    ui.painter().rect_filled(bar, 2.0, col);
+                                                    ui.vertical(|ui| {
+                                                        ui.spacing_mut().item_spacing.y = 1.0;
+                                                        ui.horizontal(|ui| {
+                                                            ui.spacing_mut().item_spacing.x = 5.0;
+                                                            ui.label(
+                                                                RichText::new(format!(
+                                                                    "P{}",
+                                                                    i + 1
+                                                                ))
+                                                                .font(theme::strong(12.5))
+                                                                .color(col),
+                                                            );
+                                                            ui.add(
+                                                                egui::Label::new(
+                                                                    RichText::new(t!(
+                                                                        "overlay.player_n",
+                                                                        n = i + 1
+                                                                    ))
+                                                                    .font(theme::strong(12.5))
+                                                                    .color(TEXT),
+                                                                )
+                                                                .truncate(),
+                                                            );
+                                                        });
+                                                        ui.horizontal(|ui| {
+                                                            ui.spacing_mut().item_spacing.x = 5.0;
+                                                            widgets::spinner(ui, 10.5, col);
+                                                            ui.add(
+                                                                egui::Label::new(
+                                                                    RichText::new(t!(
+                                                                        "studio.starting"
+                                                                    ))
+                                                                    .font(theme::font(10.5))
+                                                                    .color(ACCENT_HI),
+                                                                )
+                                                                .truncate(),
+                                                            );
+                                                        });
+                                                    });
                                                 });
                                             });
-                                        });
-                                    });
-                                let rr = row_out.response.rect;
-                                let rhi = Rect::from_min_size(rr.min + vec2(8.0, 1.0), vec2((rr.width() - 16.0).max(0.0), 1.0));
-                                ui.painter().rect_filled(rhi, 0.5, Color32::from_white_alpha(14));
-                                ui.add_space(4.0);
-                            }
-                        });
-                        ui.add_space(12.0);
-                        ui.horizontal(|ui| {
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if danger_button(ui, t!("shell.cancel_launch"), false) {
-                                    cancelled = true;
-                                }
+                                        let rr = row_out.response.rect;
+                                        let rhi = Rect::from_min_size(
+                                            rr.min + vec2(8.0, 1.0),
+                                            vec2((rr.width() - 16.0).max(0.0), 1.0),
+                                        );
+                                        ui.painter().rect_filled(
+                                            rhi,
+                                            0.5,
+                                            Color32::from_white_alpha(14),
+                                        );
+                                        ui.add_space(4.0);
+                                    }
+                                },
+                            );
+                            ui.add_space(12.0);
+                            ui.horizontal(|ui| {
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if danger_button(ui, t!("shell.cancel_launch"), false) {
+                                            cancelled = true;
+                                        }
+                                    },
+                                );
                             });
                         });
-                    });
                 });
         });
 
@@ -294,7 +414,12 @@ pub fn draw_launching_shell(
                 (None, "Shift+Tab", t!("shell.hint_resume")),
                 (None, "Esc", t!("shell.hint_resume")),
             ];
-            bottom_hint_bar(ui, &hints, Style::Xbox, &format!("PeerParty {}", crate::update::current_version_tag()));
+            bottom_hint_bar(
+                ui,
+                &hints,
+                Style::Xbox,
+                &format!("PeerParty {}", crate::update::current_version_tag()),
+            );
         });
 
     (cancelled, chrome_action, titlebar_drag_rect)
@@ -332,10 +457,15 @@ mod tests {
     fn launching_is_staggered_matches_stagger_flag() {
         assert!(!launching_is_staggered(&[], 1));
         assert!(launching_is_staggered(&[], 2));
-        assert!(launching_is_staggered(&["--stagger".into(), "smart".into()], 2));
+        assert!(launching_is_staggered(
+            &["--stagger".into(), "smart".into()],
+            2
+        ));
         assert!(launching_is_staggered(&["--stagger".into(), "3".into()], 2));
-        assert!(!launching_is_staggered(&["--stagger".into(), "0".into()], 2));
+        assert!(!launching_is_staggered(
+            &["--stagger".into(), "0".into()],
+            2
+        ));
         assert!(!launching_is_staggered(&["--stagger=0".into()], 4));
     }
-
 }

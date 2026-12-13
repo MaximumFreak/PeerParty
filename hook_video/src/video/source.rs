@@ -16,14 +16,14 @@
 //! `ICvar::FindCommandBase` (after verifying the `ConCommandBase` layout and
 //! name) and restored once the viewport updates or times out.
 
-use std::ffi::{CStr, c_char};
 use peerparty_core::sync::traced::Mutex;
+use std::ffi::{CStr, c_char};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::System::Memory::{
-    MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_GUARD, PAGE_NOACCESS, PAGE_READWRITE,
-    PAGE_WRITECOPY, PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY, VirtualQuery,
+    MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY,
+    PAGE_GUARD, PAGE_NOACCESS, PAGE_READWRITE, PAGE_WRITECOPY, VirtualQuery,
 };
 
 use super::com;
@@ -38,7 +38,11 @@ const SLOT_CLIENT_CMD: usize = 7;
 /// On `VEngineCvar007`, slot 14 is `FindCommandBase` (const or non-const) for
 /// both 8-slot and 9-slot `IAppSystem` layouts.
 const CVAR_FIND_SLOTS: [(&CStr, usize); 2] = [(c"VEngineCvar007", 14), (c"VEngineCvar004", 10)];
-const CLIENT_IFACES: [&CStr; 3] = [c"VEngineClient014", c"VEngineClient013", c"VEngineClient012"];
+const CLIENT_IFACES: [&CStr; 3] = [
+    c"VEngineClient014",
+    c"VEngineClient013",
+    c"VEngineClient012",
+];
 
 const SETTLE_DELAY: Duration = Duration::from_millis(150);
 const MIN_INTERVAL: Duration = Duration::from_millis(350);
@@ -48,7 +52,9 @@ const FLAG_RESTORE_TIMEOUT: Duration = Duration::from_secs(3);
 static PENDING: AtomicBool = AtomicBool::new(false);
 
 enum ResizeMode {
-    Active { pending: Option<(u32, u32, Instant)> },
+    Active {
+        pending: Option<(u32, u32, Instant)>,
+    },
     Disabled,
 }
 
@@ -156,7 +162,9 @@ pub(super) fn tick_present() {
             return;
         };
         if let Some((cmd_ptr, orig_flags, deadline)) = s.patched_cmd {
-            let reached = s.last_issued.is_some_and(|(_, (lw, lh))| lw == vw && lh == vh);
+            let reached = s
+                .last_issued
+                .is_some_and(|(_, (lw, lh))| lw == vw && lh == vh);
             if reached || now >= deadline {
                 restore = Some((cmd_ptr, orig_flags));
                 s.patched_cmd = None;
@@ -168,7 +176,10 @@ pub(super) fn tick_present() {
         {
             if (vw, vh) == (tw, th) {
                 *pending = None;
-            } else if s.last_issued.is_some_and(|(at, _)| now.saturating_duration_since(at) < MIN_INTERVAL) {
+            } else if s
+                .last_issued
+                .is_some_and(|(at, _)| now.saturating_duration_since(at) < MIN_INTERVAL)
+            {
                 // Wait until MIN_INTERVAL elapses before issuing another reset.
             } else {
                 *pending = None;
@@ -213,9 +224,17 @@ fn memory_accessible(addr: usize, len: usize, writable: bool) -> bool {
     if addr < 0x10000 || len == 0 {
         return false;
     }
-    let Some(end) = addr.checked_add(len) else { return false };
+    let Some(end) = addr.checked_add(len) else {
+        return false;
+    };
     let mut mbi: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
-    let got = unsafe { VirtualQuery(addr as *const _, &mut mbi, std::mem::size_of::<MEMORY_BASIC_INFORMATION>()) };
+    let got = unsafe {
+        VirtualQuery(
+            addr as *const _,
+            &mut mbi,
+            std::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
+        )
+    };
     if got == 0 || mbi.State != MEM_COMMIT {
         return false;
     }
@@ -223,7 +242,11 @@ fn memory_accessible(addr: usize, len: usize, writable: bool) -> bool {
     if prot == 0 || (prot & (PAGE_NOACCESS | PAGE_GUARD)) != 0 {
         return false;
     }
-    if writable && (prot & (PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) == 0 {
+    if writable
+        && (prot
+            & (PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY))
+            == 0
+    {
         return false;
     }
     let region_end = (mbi.BaseAddress as usize).saturating_add(mbi.RegionSize);
@@ -296,20 +319,33 @@ fn allow_mat_setvideomode() -> Option<(usize, u32)> {
         if cvar == 0 || !memory_accessible(cvar, std::mem::size_of::<usize>(), false) {
             continue;
         }
-        let cmd_ptr = unsafe { call_find_command_base(cvar, find_slot, c"mat_setvideomode".as_ptr()) };
+        let cmd_ptr =
+            unsafe { call_find_command_base(cvar, find_slot, c"mat_setvideomode".as_ptr()) };
         if cmd_ptr == 0 {
-            log!("video: Source {} FindCommandBase(mat_setvideomode) returned null", name.to_string_lossy());
+            log!(
+                "video: Source {} FindCommandBase(mat_setvideomode) returned null",
+                name.to_string_lossy()
+            );
             continue;
         }
         if !unsafe { is_mat_setvideomode_cmd(cmd_ptr) } {
-            log!("video: Source {} FindCommandBase(mat_setvideomode) layout check didn't match; leaving flags alone", name.to_string_lossy());
+            log!(
+                "video: Source {} FindCommandBase(mat_setvideomode) layout check didn't match; leaving flags alone",
+                name.to_string_lossy()
+            );
             return None;
         }
         if let Some(patched) = unsafe { ensure_cmd_executable(cmd_ptr) } {
-            log!("video: temporarily enabled FCVAR_CLIENTCMD_CAN_EXECUTE on mat_setvideomode ({})", name.to_string_lossy());
+            log!(
+                "video: temporarily enabled FCVAR_CLIENTCMD_CAN_EXECUTE on mat_setvideomode ({})",
+                name.to_string_lossy()
+            );
             return Some(patched);
         }
-        log!("video: Source mat_setvideomode already allows ClientCmd ({})", name.to_string_lossy());
+        log!(
+            "video: Source mat_setvideomode already allows ClientCmd ({})",
+            name.to_string_lossy()
+        );
         return None;
     }
     None
@@ -323,7 +359,8 @@ fn screen_size_matches(sw: i32, sh: i32, vw: u32, vh: u32, tw: u32, th: u32) -> 
         return false;
     }
     let (sw, sh) = (sw as u32, sh as u32);
-    let near = |a: u32, b: u32, w: u32, h: u32| w > 0 && h > 0 && a.abs_diff(w) <= 2 && b.abs_diff(h) <= 2;
+    let near =
+        |a: u32, b: u32, w: u32, h: u32| w > 0 && h > 0 && a.abs_diff(w) <= 2 && b.abs_diff(h) <= 2;
     near(sw, sh, vw, vh) || near(sw, sh, tw, th)
 }
 
@@ -386,8 +423,14 @@ mod tests {
 
     #[test]
     fn formats_valid_videomode_commands() {
-        assert_eq!(format_videomode_cmd(2409, 1440).as_deref(), Some("mat_setvideomode 2409 1440 1\0"));
-        assert_eq!(format_videomode_cmd(1031, 1440).as_deref(), Some("mat_setvideomode 1031 1440 1\0"));
+        assert_eq!(
+            format_videomode_cmd(2409, 1440).as_deref(),
+            Some("mat_setvideomode 2409 1440 1\0")
+        );
+        assert_eq!(
+            format_videomode_cmd(1031, 1440).as_deref(),
+            Some("mat_setvideomode 1031 1440 1\0")
+        );
         assert_eq!(format_videomode_cmd(0, 1440), None);
         assert_eq!(format_videomode_cmd(200, 200), None);
         assert_eq!(format_videomode_cmd(20000, 1440), None);

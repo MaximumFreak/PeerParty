@@ -1,12 +1,21 @@
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2, pos2};
-use peerparty_protocol::session::{LayoutPreset, NORM_MIN, NORM_SCALE, NormRect, PaneRect, PaneSlot};
+use peerparty_protocol::session::{
+    LayoutPreset, NORM_MIN, NORM_SCALE, NormRect, PaneRect, PaneSlot,
+};
 
 use super::*;
 
-pub(super) fn preset_list(count: usize, monitors: usize) -> Vec<(&'static str, LayoutPreset, Option<&'static str>)> {
+pub(super) fn preset_list(
+    count: usize,
+    monitors: usize,
+) -> Vec<(&'static str, LayoutPreset, Option<&'static str>)> {
     let mut list = Vec::new();
     if monitors >= 2 && count >= 2 {
-        list.push((t!("game.layout_monitors"), LayoutPreset::MultiMonitor, Some(t!("studio.tip_multi_monitor"))));
+        list.push((
+            t!("game.layout_monitors"),
+            LayoutPreset::MultiMonitor,
+            Some(t!("studio.tip_multi_monitor")),
+        ));
     }
     if count == 3 {
         list.push((t!("game.layout_top2"), LayoutPreset::TopTwo, None));
@@ -17,7 +26,11 @@ pub(super) fn preset_list(count: usize, monitors: usize) -> Vec<(&'static str, L
     if count >= 3 {
         list.push((t!("game.layout_grid"), LayoutPreset::Grid2x2, None));
     }
-    list.push((t!("studio.preset_pip"), LayoutPreset::Slots(LayoutPreset::pip_slots(count)), Some(t!("studio.tip_pip"))));
+    list.push((
+        t!("studio.preset_pip"),
+        LayoutPreset::Slots(LayoutPreset::pip_slots(count)),
+        Some(t!("studio.tip_pip")),
+    ));
     list
 }
 
@@ -27,7 +40,12 @@ pub fn slot_monitor(slot: &PaneSlot, mon_count: usize) -> usize {
 
 /// Moves `pane` to `target_mon` and cleanly re-tiles panes on both the source and
 /// destination monitors so neither is left with an orphan half-screen gap.
-pub fn move_pane_to_monitor(slots: &mut [PaneSlot], pane: usize, target_mon: usize, mon_count: usize) {
+pub fn move_pane_to_monitor(
+    slots: &mut [PaneSlot],
+    pane: usize,
+    target_mon: usize,
+    mon_count: usize,
+) {
     if pane >= slots.len() || mon_count <= 1 {
         return;
     }
@@ -38,7 +56,9 @@ pub fn move_pane_to_monitor(slots: &mut [PaneSlot], pane: usize, target_mon: usi
     }
     slots[pane].monitor = target_mon as u8;
     for mon in [old_mon, target_mon] {
-        let idxs: Vec<usize> = (0..slots.len()).filter(|&i| slot_monitor(&slots[i], mon_count) == mon).collect();
+        let idxs: Vec<usize> = (0..slots.len())
+            .filter(|&i| slot_monitor(&slots[i], mon_count) == mon)
+            .collect();
         if idxs.is_empty() {
             continue;
         }
@@ -58,13 +78,21 @@ pub fn move_pane_to_monitor(slots: &mut [PaneSlot], pane: usize, target_mon: usi
 /// Spatial pane navigation on `cur`'s monitor: picks the nearest pane on the same monitor
 /// in direction `(dx, dy)` (where `dx` or `dy` is ±1), falling back to cyclic next/prev
 /// on that monitor when no pane lies strictly in that direction.
-pub(super) fn select_pane_dir(slots: &[PaneSlot], cur: usize, dx: i32, dy: i32, mon_count: usize) -> Option<usize> {
+pub(super) fn select_pane_dir(
+    slots: &[PaneSlot],
+    cur: usize,
+    dx: i32,
+    dy: i32,
+    mon_count: usize,
+) -> Option<usize> {
     let n = slots.len();
     if n <= 1 || cur >= n {
         return None;
     }
     let cur_mon = slot_monitor(&slots[cur], mon_count);
-    let same_mon: Vec<usize> = (0..n).filter(|&i| slot_monitor(&slots[i], mon_count) == cur_mon).collect();
+    let same_mon: Vec<usize> = (0..n)
+        .filter(|&i| slot_monitor(&slots[i], mon_count) == cur_mon)
+        .collect();
     if same_mon.len() <= 1 {
         return None;
     }
@@ -96,7 +124,11 @@ pub(super) fn select_pane_dir(slots: &[PaneSlot], cur: usize, dx: i32, dy: i32, 
     }
     // Wrap around cleanly among panes on the same monitor so D-Pad always moves in a 1D strip.
     let pos = same_mon.iter().position(|&i| i == cur).unwrap_or(0);
-    let step = if dx > 0 || dy > 0 { 1 } else { same_mon.len() - 1 };
+    let step = if dx > 0 || dy > 0 {
+        1
+    } else {
+        same_mon.len() - 1
+    };
     Some(same_mon[(pos + step) % same_mon.len()])
 }
 
@@ -105,7 +137,17 @@ pub(super) fn select_pane_dir(slots: &[PaneSlot], cur: usize, dx: i32, dy: i32, 
 /// tiled panes without disturbing other monitors), else adjusts `pane`'s own width/height
 /// directly (for PiP / free-form panes).
 #[allow(clippy::too_many_arguments)]
-pub(super) fn resize_pane_step(slots: &mut [PaneSlot], pane: usize, dx: i32, dy: i32, snap: bool, fine: bool, pictures: &[Option<(u32, u32)>], screen: (u32, u32), mon_count: usize) -> bool {
+pub(super) fn resize_pane_step(
+    slots: &mut [PaneSlot],
+    pane: usize,
+    dx: i32,
+    dy: i32,
+    snap: bool,
+    fine: bool,
+    pictures: &[Option<(u32, u32)>],
+    screen: (u32, u32),
+    mon_count: usize,
+) -> bool {
     if pane >= slots.len() {
         return false;
     }
@@ -118,8 +160,14 @@ pub(super) fn resize_pane_step(slots: &mut [PaneSlot], pane: usize, dx: i32, dy:
         }
         let divs = find_shared_dividers_on(slots, pane_mon, mon_count);
         // Prefer a shared divider bordered by this pane (right/bottom edge first, then left/top).
-        let on_neg = divs.iter().find(|d| d.axis == axis && d.neg.contains(&pane)).cloned();
-        let on_pos = divs.iter().find(|d| d.axis == axis && d.pos_panes.contains(&pane)).cloned();
+        let on_neg = divs
+            .iter()
+            .find(|d| d.axis == axis && d.neg.contains(&pane))
+            .cloned();
+        let on_pos = divs
+            .iter()
+            .find(|d| d.axis == axis && d.pos_panes.contains(&pane))
+            .cloned();
         if let Some(d) = on_neg.or(on_pos) {
             let before = slots.to_vec();
             let mut min_pos = NORM_MIN;
@@ -141,15 +189,20 @@ pub(super) fn resize_pane_step(slots: &mut [PaneSlot], pane: usize, dx: i32, dy:
             if min_pos > max_pos {
                 return false;
             }
-            let raw = (i32::from(d.pos) + dir * step).clamp(i32::from(min_pos), i32::from(max_pos)) as u16;
+            let raw = (i32::from(d.pos) + dir * step).clamp(i32::from(min_pos), i32::from(max_pos))
+                as u16;
             let target = step_snap(d.pos, raw, dir, snap).clamp(min_pos, max_pos);
             if target == d.pos {
                 return false;
             }
             for &i in &d.neg {
                 match axis {
-                    Axis::Vertical => slots[i].rect.w = target.saturating_sub(slots[i].rect.x).max(NORM_MIN),
-                    Axis::Horizontal => slots[i].rect.h = target.saturating_sub(slots[i].rect.y).max(NORM_MIN),
+                    Axis::Vertical => {
+                        slots[i].rect.w = target.saturating_sub(slots[i].rect.x).max(NORM_MIN)
+                    }
+                    Axis::Horizontal => {
+                        slots[i].rect.h = target.saturating_sub(slots[i].rect.y).max(NORM_MIN)
+                    }
                 }
             }
             for &i in &d.pos_panes {
@@ -173,12 +226,16 @@ pub(super) fn resize_pane_step(slots: &mut [PaneSlot], pane: usize, dx: i32, dy:
         let r = slots[pane].rect;
         let next = match axis {
             Axis::Vertical => {
-                let nw = (i32::from(r.w) + dir * step).clamp(i32::from(NORM_MIN), i32::from(NORM_SCALE)) as u16;
+                let nw = (i32::from(r.w) + dir * step)
+                    .clamp(i32::from(NORM_MIN), i32::from(NORM_SCALE))
+                    as u16;
                 let nx = r.x.min(NORM_SCALE - nw);
                 NormRect::clamped(nx, r.y, nw, r.h)
             }
             Axis::Horizontal => {
-                let nh = (i32::from(r.h) + dir * step).clamp(i32::from(NORM_MIN), i32::from(NORM_SCALE)) as u16;
+                let nh = (i32::from(r.h) + dir * step)
+                    .clamp(i32::from(NORM_MIN), i32::from(NORM_SCALE))
+                    as u16;
                 let ny = r.y.min(NORM_SCALE - nh);
                 NormRect::clamped(r.x, ny, r.w, nh)
             }
@@ -188,13 +245,27 @@ pub(super) fn resize_pane_step(slots: &mut [PaneSlot], pane: usize, dx: i32, dy:
         let next = match locked_aspect(&slots[pane], pictures.get(pane).copied().flatten()) {
             Some(a) => {
                 let edges = match axis {
-                    Axis::Vertical => Edges { right: true, ..Default::default() },
-                    Axis::Horizontal => Edges { bottom: true, ..Default::default() },
+                    Axis::Vertical => Edges {
+                        right: true,
+                        ..Default::default()
+                    },
+                    Axis::Horizontal => Edges {
+                        bottom: true,
+                        ..Default::default()
+                    },
                 };
                 let f = keep_aspect(r, next, edges, a, screen);
                 let options = match axis {
-                    Axis::Vertical => [f, NormRect::clamped(f.x, r.y, f.w, f.h), NormRect::clamped(f.x, r.bottom().saturating_sub(f.h), f.w, f.h)],
-                    Axis::Horizontal => [f, NormRect::clamped(r.x, f.y, f.w, f.h), NormRect::clamped(r.right().saturating_sub(f.w), f.y, f.w, f.h)],
+                    Axis::Vertical => [
+                        f,
+                        NormRect::clamped(f.x, r.y, f.w, f.h),
+                        NormRect::clamped(f.x, r.bottom().saturating_sub(f.h), f.w, f.h),
+                    ],
+                    Axis::Horizontal => [
+                        f,
+                        NormRect::clamped(r.x, f.y, f.w, f.h),
+                        NormRect::clamped(r.right().saturating_sub(f.w), f.y, f.w, f.h),
+                    ],
                 };
                 let clear = |c: NormRect| {
                     (0..slots.len()).all(|j| {
@@ -242,7 +313,15 @@ pub(super) fn step_snap(from: u16, to: u16, dir: i32, snap: bool) -> u16 {
 }
 
 /// Moves `pane`'s rectangle by `(mx, my)` normalized units, clamped inside the screen.
-pub(super) fn move_rect_by(slots: &[PaneSlot], pane: usize, start: NormRect, mx: i32, my: i32, snap: bool, mon_count: usize) -> NormRect {
+pub(super) fn move_rect_by(
+    slots: &[PaneSlot],
+    pane: usize,
+    start: NormRect,
+    mx: i32,
+    my: i32,
+    snap: bool,
+    mon_count: usize,
+) -> NormRect {
     let max_x = i32::from(NORM_SCALE - start.w);
     let max_y = i32::from(NORM_SCALE - start.h);
     let mut x = (i32::from(start.x) + mx).clamp(0, max_x) as u16;
@@ -252,16 +331,25 @@ pub(super) fn move_rect_by(slots: &[PaneSlot], pane: usize, start: NormRect, mx:
         let vy = peer_edges(slots, pane, Axis::Horizontal, mon_count);
         // Smaller snap radius for continuous analog movement so it doesn't feel sticky.
         let near = |v: u16, extra: &[u16]| -> Option<u16> {
-            SNAP_STOPS.iter().chain(extra.iter()).copied().min_by_key(|&s| v.abs_diff(s)).filter(|&s| v.abs_diff(s) <= 90)
+            SNAP_STOPS
+                .iter()
+                .chain(extra.iter())
+                .copied()
+                .min_by_key(|&s| v.abs_diff(s))
+                .filter(|&s| v.abs_diff(s) <= 90)
         };
         if let Some(sx) = near(x, &vx) {
             x = sx.min(NORM_SCALE - start.w);
-        } else if let Some(sr) = near(x + start.w, &vx) && sr >= start.w {
+        } else if let Some(sr) = near(x + start.w, &vx)
+            && sr >= start.w
+        {
             x = sr - start.w;
         }
         if let Some(sy) = near(y, &vy) {
             y = sy.min(NORM_SCALE - start.h);
-        } else if let Some(sb) = near(y + start.h, &vy) && sb >= start.h {
+        } else if let Some(sb) = near(y + start.h, &vy)
+            && sb >= start.h
+        {
             y = sb - start.h;
         }
     }
@@ -289,7 +377,9 @@ pub(super) fn swap_next_visual(slots: &mut [PaneSlot], pane: usize, mon_count: u
         return slots.get(pane).map_or(0, |s| slot_monitor(s, mon_count));
     }
     let pane_mon = slot_monitor(&slots[pane], mon_count);
-    let mut same_mon: Vec<usize> = (0..slots.len()).filter(|&i| slot_monitor(&slots[i], mon_count) == pane_mon).collect();
+    let mut same_mon: Vec<usize> = (0..slots.len())
+        .filter(|&i| slot_monitor(&slots[i], mon_count) == pane_mon)
+        .collect();
     if same_mon.len() > 1 {
         same_mon.sort_by_key(|&i| (slots[i].rect.y / 500, slots[i].rect.x, i));
         let pos = same_mon.iter().position(|&i| i == pane).unwrap_or(0);
@@ -298,7 +388,14 @@ pub(super) fn swap_next_visual(slots: &mut [PaneSlot], pane: usize, mon_count: u
         return pane_mon;
     }
     let mut order: Vec<usize> = (0..slots.len()).collect();
-    order.sort_by_key(|&i| (slot_monitor(&slots[i], mon_count), slots[i].rect.y / 500, slots[i].rect.x, i));
+    order.sort_by_key(|&i| {
+        (
+            slot_monitor(&slots[i], mon_count),
+            slots[i].rect.y / 500,
+            slots[i].rect.x,
+            i,
+        )
+    });
     let pos = order.iter().position(|&i| i == pane).unwrap_or(0);
     let other = order[(pos + 1) % order.len()];
     if other != pane {
@@ -317,7 +414,8 @@ pub(super) fn swap_next_visual(slots: &mut [PaneSlot], pane: usize, mon_count: u
 pub(super) fn px_to_norm(r: PaneRect, screen: (u32, u32)) -> NormRect {
     let n = |v: i64, total: u32| -> u16 {
         let total = u64::from(total.max(1));
-        ((v.max(0) as u64 * u64::from(NORM_SCALE) + total / 2) / total).min(u64::from(NORM_SCALE)) as u16
+        ((v.max(0) as u64 * u64::from(NORM_SCALE) + total / 2) / total).min(u64::from(NORM_SCALE))
+            as u16
     };
     let (x0, y0) = (n(r.x.into(), screen.0), n(r.y.into(), screen.1));
     let x1 = n(i64::from(r.x) + i64::from(r.width), screen.0);
@@ -328,14 +426,20 @@ pub(super) fn px_to_norm(r: PaneRect, screen: (u32, u32)) -> NormRect {
 /// Where pane `slot`'s picture is when the game's frames (`picture`: their size) leave
 /// black bars in it: drawn to fit (`PaneFit::Fit`), and of another shape than the pane.
 /// None when the picture fills its pane, or its size isn't known yet.
-pub(super) fn picture_rect(slot: &PaneSlot, picture: Option<(u32, u32)>, screen: (u32, u32)) -> Option<NormRect> {
+pub(super) fn picture_rect(
+    slot: &PaneSlot,
+    picture: Option<(u32, u32)>,
+    screen: (u32, u32),
+) -> Option<NormRect> {
     let (w, h) = picture.filter(|&(w, h)| w > 0 && h > 0)?;
     if slot.fit != PaneFit::Fit || screen.0 == 0 || screen.1 == 0 {
         return None;
     }
     let pane = slot.rect.to_pane_rect(screen.0, screen.1);
     let drawn = peerparty_launcher_gfx::geometry::fit_aspect(pane, w, h);
-    (drawn != pane).then(|| px_to_norm(drawn, screen)).filter(|r| *r != slot.rect)
+    (drawn != pane)
+        .then(|| px_to_norm(drawn, screen))
+        .filter(|r| *r != slot.rect)
 }
 
 /// The picture's shape (width over height, in pixels) pane `slot` keeps, when it keeps
@@ -344,25 +448,49 @@ pub(super) fn locked_aspect(slot: &PaneSlot, picture: Option<(u32, u32)>) -> Opt
     if !slot.keep_picture || slot.fit != PaneFit::Fit {
         return None;
     }
-    picture.filter(|&(w, h)| w > 0 && h > 0).map(|(w, h)| w as f32 / h as f32)
+    picture
+        .filter(|&(w, h)| w > 0 && h > 0)
+        .map(|(w, h)| w as f32 / h as f32)
 }
 
 /// After divider `d` moved (`start` to `next`): each pane on it that keeps its picture's
 /// shape is its picture again in its new room, flush against the divider (the pictures
 /// on both sides stay together) and where its middle was along it. Moved as cells, those
 /// panes got black bars and their pictures slid away from the divider.
-pub(super) fn relock_divider(start: &[PaneSlot], next: &mut [PaneSlot], d: &SharedDivider, pictures: &[Option<(u32, u32)>], screen: (u32, u32)) {
+pub(super) fn relock_divider(
+    start: &[PaneSlot],
+    next: &mut [PaneSlot],
+    d: &SharedDivider,
+    pictures: &[Option<(u32, u32)>],
+    screen: (u32, u32),
+) {
     for (panes, before) in [(&d.neg, true), (&d.pos_panes, false)] {
         for &i in panes {
-            let (Some(s), Some(a)) = (start.get(i), next.get(i).and_then(|n| locked_aspect(n, pictures.get(i).copied().flatten()))) else {
+            let (Some(s), Some(a)) = (
+                start.get(i),
+                next.get(i)
+                    .and_then(|n| locked_aspect(n, pictures.get(i).copied().flatten())),
+            ) else {
                 continue;
             };
             let cell = next[i].rect;
             let edges = match (d.axis, before) {
-                (Axis::Vertical, true) => Edges { right: true, ..Default::default() },
-                (Axis::Vertical, false) => Edges { left: true, ..Default::default() },
-                (Axis::Horizontal, true) => Edges { bottom: true, ..Default::default() },
-                (Axis::Horizontal, false) => Edges { top: true, ..Default::default() },
+                (Axis::Vertical, true) => Edges {
+                    right: true,
+                    ..Default::default()
+                },
+                (Axis::Vertical, false) => Edges {
+                    left: true,
+                    ..Default::default()
+                },
+                (Axis::Horizontal, true) => Edges {
+                    bottom: true,
+                    ..Default::default()
+                },
+                (Axis::Horizontal, false) => Edges {
+                    top: true,
+                    ..Default::default()
+                },
             };
             let mut r = keep_aspect(s.rect, cell, edges, a, screen);
             match (d.axis, before) {
@@ -379,13 +507,23 @@ pub(super) fn relock_divider(start: &[PaneSlot], next: &mut [PaneSlot], d: &Shar
 /// `slots` with each pane where `shown` says (its picture, when it has bars), for
 /// grabbing panes by what's seen of them.
 pub(super) fn shown_slots(slots: &[PaneSlot], shown: &[NormRect]) -> Vec<PaneSlot> {
-    slots.iter().zip(shown).map(|(s, r)| PaneSlot { rect: *r, ..*s }).collect()
+    slots
+        .iter()
+        .zip(shown)
+        .map(|(s, r)| PaneSlot { rect: *r, ..*s })
+        .collect()
 }
 
 /// `next`, a resize of `start` by `edges`, made `aspect` (width over height, in pixels)
 /// again: the side or corner dragged sets the size, the opposite side stays where it was
 /// (for a side, the middle of the other way too), and the whole stays on the screen.
-pub(super) fn keep_aspect(start: NormRect, next: NormRect, edges: Edges, aspect: f32, screen: (u32, u32)) -> NormRect {
+pub(super) fn keep_aspect(
+    start: NormRect,
+    next: NormRect,
+    edges: Edges,
+    aspect: f32,
+    screen: (u32, u32),
+) -> NormRect {
     if aspect.is_nan() || aspect <= 0.0 || screen.0 == 0 || screen.1 == 0 {
         return next;
     }
@@ -397,23 +535,57 @@ pub(super) fn keep_aspect(start: NormRect, next: NormRect, edges: Edges, aspect:
         h = w / r;
     } else if ends && !sides {
         w = h * r;
-    } else if (w / f32::from(start.w.max(1)) - 1.0).abs() >= (h / f32::from(start.h.max(1)) - 1.0).abs() {
+    } else if (w / f32::from(start.w.max(1)) - 1.0).abs()
+        >= (h / f32::from(start.h.max(1)) - 1.0).abs()
+    {
         h = w / r;
     } else {
         w = h * r;
     }
     let max = f32::from(NORM_SCALE);
-    let (cx, cy) = (f32::from(start.x) + f32::from(start.w) / 2.0, f32::from(start.y) + f32::from(start.h) / 2.0);
-    let room_w = if edges.left { f32::from(start.right()) } else if edges.right { max - f32::from(start.x) } else { 2.0 * cx.min(max - cx) };
-    let room_h = if edges.top { f32::from(start.bottom()) } else if edges.bottom { max - f32::from(start.y) } else { 2.0 * cy.min(max - cy) };
+    let (cx, cy) = (
+        f32::from(start.x) + f32::from(start.w) / 2.0,
+        f32::from(start.y) + f32::from(start.h) / 2.0,
+    );
+    let room_w = if edges.left {
+        f32::from(start.right())
+    } else if edges.right {
+        max - f32::from(start.x)
+    } else {
+        2.0 * cx.min(max - cx)
+    };
+    let room_h = if edges.top {
+        f32::from(start.bottom())
+    } else if edges.bottom {
+        max - f32::from(start.y)
+    } else {
+        2.0 * cy.min(max - cy)
+    };
     let shrink = (room_w / w).min(room_h / h).min(1.0);
     (w, h) = (w * shrink, h * shrink);
     let min = f32::from(NORM_MIN);
     let grow = (min / w).max(min / h).max(1.0);
     (w, h) = (w * grow, h * grow);
-    let x = if edges.left { f32::from(start.right()) - w } else if edges.right { f32::from(start.x) } else { cx - w / 2.0 };
-    let y = if edges.top { f32::from(start.bottom()) - h } else if edges.bottom { f32::from(start.y) } else { cy - h / 2.0 };
-    NormRect::clamped(x.round().max(0.0) as u16, y.round().max(0.0) as u16, w.round() as u16, h.round() as u16)
+    let x = if edges.left {
+        f32::from(start.right()) - w
+    } else if edges.right {
+        f32::from(start.x)
+    } else {
+        cx - w / 2.0
+    };
+    let y = if edges.top {
+        f32::from(start.bottom()) - h
+    } else if edges.bottom {
+        f32::from(start.y)
+    } else {
+        cy - h / 2.0
+    };
+    NormRect::clamped(
+        x.round().max(0.0) as u16,
+        y.round().max(0.0) as u16,
+        w.round() as u16,
+        h.round() as u16,
+    )
 }
 
 /// Best non-overlapping arrangement of the panes on `active_mon` for the biggest pictures
@@ -434,26 +606,44 @@ pub(super) fn fit_pictures_on(
         .filter_map(|(i, s)| (slot_monitor(s, mc) == target_mon).then_some(i))
         .collect();
     let k = on_mon.len();
-    if k == 0 || screen.0 == 0 || screen.1 == 0 || !on_mon.iter().any(|&i| pictures.get(i).copied().flatten().is_some()) {
+    if k == 0
+        || screen.0 == 0
+        || screen.1 == 0
+        || !on_mon
+            .iter()
+            .any(|&i| pictures.get(i).copied().flatten().is_some())
+    {
         return None;
     }
     let mut best: Option<(u64, Vec<PaneSlot>)> = None;
     for (_, preset, _) in preset_list(k, 1) {
         let cells = preset.to_slots(k);
-        if cells.len() != k || (0..k).any(|i| (i + 1..k).any(|j| rects_overlap(cells[i].rect, cells[j].rect))) {
+        if cells.len() != k
+            || (0..k).any(|i| (i + 1..k).any(|j| rects_overlap(cells[i].rect, cells[j].rect)))
+        {
             continue;
         }
         let mut area = 0u64;
         let mut out = slots.to_vec();
         for (&idx, cell) in on_mon.iter().zip(cells.iter()) {
             let pane = cell.rect.to_pane_rect(screen.0, screen.1);
-            let drawn = match pictures.get(idx).copied().flatten().filter(|&(w, h)| w > 0 && h > 0) {
+            let drawn = match pictures
+                .get(idx)
+                .copied()
+                .flatten()
+                .filter(|&(w, h)| w > 0 && h > 0)
+            {
                 Some((w, h)) => peerparty_launcher_gfx::geometry::fit_aspect(pane, w, h),
                 None => pane,
             };
             area += u64::from(drawn.width) * u64::from(drawn.height);
             let keep_picture = pictures.get(idx).copied().flatten().is_some();
-            out[idx] = PaneSlot { rect: px_to_norm(drawn, screen), fit: PaneFit::Fit, keep_picture, ..slots[idx] };
+            out[idx] = PaneSlot {
+                rect: px_to_norm(drawn, screen),
+                fit: PaneFit::Fit,
+                keep_picture,
+                ..slots[idx]
+            };
         }
         if best.as_ref().is_none_or(|(a, _)| area > *a) {
             best = Some((area, out));
@@ -463,7 +653,11 @@ pub(super) fn fit_pictures_on(
 }
 
 #[cfg(test)]
-pub(super) fn fit_pictures(slots: &[PaneSlot], pictures: &[Option<(u32, u32)>], screen: (u32, u32)) -> Option<Vec<PaneSlot>> {
+pub(super) fn fit_pictures(
+    slots: &[PaneSlot],
+    pictures: &[Option<(u32, u32)>],
+    screen: (u32, u32),
+) -> Option<Vec<PaneSlot>> {
     fit_pictures_on(slots, pictures, screen, 0, 1)
 }
 
@@ -473,22 +667,45 @@ pub(super) fn paint_bars(p: &egui::Painter, pane: Rect, picture: Rect, color: Co
     let bars = [
         Rect::from_min_max(pane.min, pos2(pane.right(), picture.top())),
         Rect::from_min_max(pos2(pane.left(), picture.bottom()), pane.max),
-        Rect::from_min_max(pos2(pane.left(), picture.top()), pos2(picture.left(), picture.bottom())),
-        Rect::from_min_max(pos2(picture.right(), picture.top()), pos2(pane.right(), picture.bottom())),
+        Rect::from_min_max(
+            pos2(pane.left(), picture.top()),
+            pos2(picture.left(), picture.bottom()),
+        ),
+        Rect::from_min_max(
+            pos2(picture.right(), picture.top()),
+            pos2(pane.right(), picture.bottom()),
+        ),
     ];
     let hatch = Stroke::new(1.0, color.gamma_multiply(0.22));
-    for bar in bars.into_iter().filter(|b| b.width() >= 1.0 && b.height() >= 1.0) {
+    for bar in bars
+        .into_iter()
+        .filter(|b| b.width() >= 1.0 && b.height() >= 1.0)
+    {
         p.rect_filled(bar, 0.0, Color32::from_rgba_premultiplied(0, 0, 0, 120));
         let clipped = p.with_clip_rect(bar);
         let mut x = bar.left() - bar.height();
         while x < bar.right() {
-            clipped.line_segment([pos2(x, bar.bottom()), pos2(x + bar.height(), bar.top())], hatch);
+            clipped.line_segment(
+                [pos2(x, bar.bottom()), pos2(x + bar.height(), bar.top())],
+                hatch,
+            );
             x += 14.0;
         }
     }
     let r = pane.shrink(1.0);
-    let corners = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
-    p.extend(egui::Shape::dashed_line(&corners, Stroke::new(1.0, color.gamma_multiply(0.45)), 6.0, 5.0));
+    let corners = [
+        r.left_top(),
+        r.right_top(),
+        r.right_bottom(),
+        r.left_bottom(),
+        r.left_top(),
+    ];
+    p.extend(egui::Shape::dashed_line(
+        &corners,
+        Stroke::new(1.0, color.gamma_multiply(0.45)),
+        6.0,
+        5.0,
+    ));
 }
 
 pub(super) fn norm_to_egui(r: NormRect, screen: Vec2) -> Rect {
@@ -508,23 +725,35 @@ pub(super) fn divider_egui_rect(d: &SharedDivider, screen: Vec2, thickness: f32)
             let x = f32::from(d.pos) / s * screen.x;
             let y0 = f32::from(d.span.0) / s * screen.y;
             let y1 = f32::from(d.span.1) / s * screen.y;
-            Rect::from_min_max(pos2(x - half, y0 + 8.0), pos2(x + half, (y1 - 8.0).max(y0 + 12.0)))
+            Rect::from_min_max(
+                pos2(x - half, y0 + 8.0),
+                pos2(x + half, (y1 - 8.0).max(y0 + 12.0)),
+            )
         }
         Axis::Horizontal => {
             let y = f32::from(d.pos) / s * screen.y;
             let x0 = f32::from(d.span.0) / s * screen.x;
             let x1 = f32::from(d.span.1) / s * screen.x;
-            Rect::from_min_max(pos2(x0 + 8.0, y - half), pos2((x1 - 8.0).max(x0 + 12.0), y + half))
+            Rect::from_min_max(
+                pos2(x0 + 8.0, y - half),
+                pos2((x1 - 8.0).max(x0 + 12.0), y + half),
+            )
         }
     }
 }
 
 pub(super) fn hit_divider(dividers: &[SharedDivider], pt: Pos2, screen: Vec2) -> Option<usize> {
-    dividers.iter().position(|d| divider_egui_rect(d, screen, 18.0).contains(pt))
+    dividers
+        .iter()
+        .position(|d| divider_egui_rect(d, screen, 18.0).contains(pt))
 }
 
 /// Finds shared interior vertical & horizontal seams between panes on `monitor`.
-pub(super) fn find_shared_dividers_on(slots: &[PaneSlot], monitor: usize, mon_count: usize) -> Vec<SharedDivider> {
+pub(super) fn find_shared_dividers_on(
+    slots: &[PaneSlot],
+    monitor: usize,
+    mon_count: usize,
+) -> Vec<SharedDivider> {
     let mut out = Vec::new();
     let mut v_candidates: Vec<u16> = Vec::new();
     let mut h_candidates: Vec<u16> = Vec::new();
@@ -532,16 +761,32 @@ pub(super) fn find_shared_dividers_on(slots: &[PaneSlot], monitor: usize, mon_co
     for s in slots.iter().filter(|s| here(s)) {
         let r = s.rect.right();
         let b = s.rect.bottom();
-        if r > SEAM_TOL && r < NORM_SCALE - SEAM_TOL && !v_candidates.iter().any(|&c| c.abs_diff(r) <= SEAM_TOL) {
+        if r > SEAM_TOL
+            && r < NORM_SCALE - SEAM_TOL
+            && !v_candidates.iter().any(|&c| c.abs_diff(r) <= SEAM_TOL)
+        {
             v_candidates.push(r);
         }
-        if b > SEAM_TOL && b < NORM_SCALE - SEAM_TOL && !h_candidates.iter().any(|&c| c.abs_diff(b) <= SEAM_TOL) {
+        if b > SEAM_TOL
+            && b < NORM_SCALE - SEAM_TOL
+            && !h_candidates.iter().any(|&c| c.abs_diff(b) <= SEAM_TOL)
+        {
             h_candidates.push(b);
         }
     }
     for pos in v_candidates {
-        let neg: Vec<usize> = slots.iter().enumerate().filter(|(_, s)| here(s) && s.rect.right().abs_diff(pos) <= SEAM_TOL).map(|(i, _)| i).collect();
-        let pos_panes: Vec<usize> = slots.iter().enumerate().filter(|(_, s)| here(s) && s.rect.x.abs_diff(pos) <= SEAM_TOL).map(|(i, _)| i).collect();
+        let neg: Vec<usize> = slots
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| here(s) && s.rect.right().abs_diff(pos) <= SEAM_TOL)
+            .map(|(i, _)| i)
+            .collect();
+        let pos_panes: Vec<usize> = slots
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| here(s) && s.rect.x.abs_diff(pos) <= SEAM_TOL)
+            .map(|(i, _)| i)
+            .collect();
         if !neg.is_empty() && !pos_panes.is_empty() {
             let (mut y0, mut y1) = (NORM_SCALE, 0u16);
             for &i in neg.iter().chain(&pos_panes) {
@@ -549,13 +794,29 @@ pub(super) fn find_shared_dividers_on(slots: &[PaneSlot], monitor: usize, mon_co
                 y1 = y1.max(slots[i].rect.bottom());
             }
             if y1 > y0 {
-                out.push(SharedDivider { axis: Axis::Vertical, pos, span: (y0, y1), neg, pos_panes });
+                out.push(SharedDivider {
+                    axis: Axis::Vertical,
+                    pos,
+                    span: (y0, y1),
+                    neg,
+                    pos_panes,
+                });
             }
         }
     }
     for pos in h_candidates {
-        let neg: Vec<usize> = slots.iter().enumerate().filter(|(_, s)| here(s) && s.rect.bottom().abs_diff(pos) <= SEAM_TOL).map(|(i, _)| i).collect();
-        let pos_panes: Vec<usize> = slots.iter().enumerate().filter(|(_, s)| here(s) && s.rect.y.abs_diff(pos) <= SEAM_TOL).map(|(i, _)| i).collect();
+        let neg: Vec<usize> = slots
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| here(s) && s.rect.bottom().abs_diff(pos) <= SEAM_TOL)
+            .map(|(i, _)| i)
+            .collect();
+        let pos_panes: Vec<usize> = slots
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| here(s) && s.rect.y.abs_diff(pos) <= SEAM_TOL)
+            .map(|(i, _)| i)
+            .collect();
         if !neg.is_empty() && !pos_panes.is_empty() {
             let (mut x0, mut x1) = (NORM_SCALE, 0u16);
             for &i in neg.iter().chain(&pos_panes) {
@@ -563,7 +824,13 @@ pub(super) fn find_shared_dividers_on(slots: &[PaneSlot], monitor: usize, mon_co
                 x1 = x1.max(slots[i].rect.right());
             }
             if x1 > x0 {
-                out.push(SharedDivider { axis: Axis::Horizontal, pos, span: (x0, x1), neg, pos_panes });
+                out.push(SharedDivider {
+                    axis: Axis::Horizontal,
+                    pos,
+                    span: (x0, x1),
+                    neg,
+                    pos_panes,
+                });
             }
         }
     }
@@ -593,10 +860,20 @@ pub(super) fn snap_value(v: u16, extra: &[u16], enabled: bool) -> u16 {
     best
 }
 
-pub(super) fn apply_divider_drag(start_slots: &[PaneSlot], d: &SharedDivider, pt: Pos2, screen: Vec2, snap: bool) -> Vec<PaneSlot> {
+pub(super) fn apply_divider_drag(
+    start_slots: &[PaneSlot],
+    d: &SharedDivider,
+    pt: Pos2,
+    screen: Vec2,
+    snap: bool,
+) -> Vec<PaneSlot> {
     let raw = match d.axis {
-        Axis::Vertical => ((pt.x / screen.x.max(1.0)).clamp(0.0, 1.0) * f32::from(NORM_SCALE)).round() as u16,
-        Axis::Horizontal => ((pt.y / screen.y.max(1.0)).clamp(0.0, 1.0) * f32::from(NORM_SCALE)).round() as u16,
+        Axis::Vertical => {
+            ((pt.x / screen.x.max(1.0)).clamp(0.0, 1.0) * f32::from(NORM_SCALE)).round() as u16
+        }
+        Axis::Horizontal => {
+            ((pt.y / screen.y.max(1.0)).clamp(0.0, 1.0) * f32::from(NORM_SCALE)).round() as u16
+        }
     };
     let mut min_pos = NORM_MIN;
     let mut max_pos = NORM_SCALE - NORM_MIN;
@@ -622,7 +899,9 @@ pub(super) fn apply_divider_drag(start_slots: &[PaneSlot], d: &SharedDivider, pt
     for &i in &d.neg {
         match d.axis {
             Axis::Vertical => next[i].rect.w = target.saturating_sub(next[i].rect.x).max(NORM_MIN),
-            Axis::Horizontal => next[i].rect.h = target.saturating_sub(next[i].rect.y).max(NORM_MIN),
+            Axis::Horizontal => {
+                next[i].rect.h = target.saturating_sub(next[i].rect.y).max(NORM_MIN)
+            }
         }
     }
     for &i in &d.pos_panes {
@@ -642,8 +921,16 @@ pub(super) fn apply_divider_drag(start_slots: &[PaneSlot], d: &SharedDivider, pt
     next
 }
 
-pub(super) fn hit_pane_edges_on(slots: &[PaneSlot], monitor: usize, mon_count: usize, pt: Pos2, screen: Vec2) -> Option<(usize, Edges)> {
-    let mut order: Vec<usize> = (0..slots.len()).filter(|&i| slot_monitor(&slots[i], mon_count) == monitor).collect();
+pub(super) fn hit_pane_edges_on(
+    slots: &[PaneSlot],
+    monitor: usize,
+    mon_count: usize,
+    pt: Pos2,
+    screen: Vec2,
+) -> Option<(usize, Edges)> {
+    let mut order: Vec<usize> = (0..slots.len())
+        .filter(|&i| slot_monitor(&slots[i], mon_count) == monitor)
+        .collect();
     order.sort_by_key(|&i| (slots[i].z, i));
     for i in order.into_iter().rev() {
         let r = norm_to_egui(slots[i].rect, screen);
@@ -673,7 +960,12 @@ pub(super) fn hit_pane_edges_on(slots: &[PaneSlot], monitor: usize, mon_count: u
     None
 }
 
-pub(super) fn peer_edges(slots: &[PaneSlot], skip: usize, axis: Axis, mon_count: usize) -> Vec<u16> {
+pub(super) fn peer_edges(
+    slots: &[PaneSlot],
+    skip: usize,
+    axis: Axis,
+    mon_count: usize,
+) -> Vec<u16> {
     let skip_mon = slots.get(skip).map_or(0, |s| slot_monitor(s, mon_count));
     let mut out = Vec::new();
     for (i, s) in slots.iter().enumerate() {
@@ -781,9 +1073,13 @@ pub(super) fn find_swap_target(
     screen: Vec2,
     mon_count: usize,
 ) -> Option<usize> {
-    let drag_mon = slots.get(dragging).map_or(0, |s| slot_monitor(s, mon_count));
+    let drag_mon = slots
+        .get(dragging)
+        .map_or(0, |s| slot_monitor(s, mon_count));
     let drag_area = rect_area(start_rect);
-    let mut order: Vec<usize> = (0..slots.len()).filter(|&i| i != dragging && slot_monitor(&slots[i], mon_count) == drag_mon).collect();
+    let mut order: Vec<usize> = (0..slots.len())
+        .filter(|&i| i != dragging && slot_monitor(&slots[i], mon_count) == drag_mon)
+        .collect();
     order.sort_by_key(|&i| (slots[i].z, i));
     order.into_iter().rev().find(|&i| {
         // A floating PiP pane dragged over the larger background pane it already sat on top
@@ -808,17 +1104,29 @@ pub(super) fn bring_to_front(slots: &mut [PaneSlot], pane: usize, mon_count: usi
     let pane_mon = slot_monitor(&slots[pane], mon_count);
     // Keep Z=0 on non-overlapping tiled panes unless panes on the same monitor overlap.
     let overlaps = (0..slots.len()).any(|j| {
-        j != pane && slot_monitor(&slots[j], mon_count) == pane_mon && rects_overlap(slots[pane].rect, slots[j].rect)
+        j != pane
+            && slot_monitor(&slots[j], mon_count) == pane_mon
+            && rects_overlap(slots[pane].rect, slots[j].rect)
     });
     if !overlaps {
         return;
     }
     let pane_rect = slots[pane].rect;
     let pane_area = rect_area(pane_rect);
-    let mut ord: Vec<usize> = (0..slots.len()).filter(|&i| slot_monitor(&slots[i], mon_count) == pane_mon).collect();
+    let mut ord: Vec<usize> = (0..slots.len())
+        .filter(|&i| slot_monitor(&slots[i], mon_count) == pane_mon)
+        .collect();
     ord.sort_by_key(|&i| {
-        let enclosed_pip = i != pane && rect_contains(pane_rect, slots[i].rect) && rect_area(slots[i].rect) < pane_area;
-        let bucket = if enclosed_pip { 2u8 } else if i == pane { 1 } else { 0 };
+        let enclosed_pip = i != pane
+            && rect_contains(pane_rect, slots[i].rect)
+            && rect_area(slots[i].rect) < pane_area;
+        let bucket = if enclosed_pip {
+            2u8
+        } else if i == pane {
+            1
+        } else {
+            0
+        };
         (bucket, slots[i].z, i)
     });
     for (rank, i) in ord.into_iter().enumerate() {
@@ -831,10 +1139,12 @@ pub(super) fn rect_area(r: NormRect) -> u32 {
 }
 
 pub(super) fn rect_contains(outer: NormRect, inner: NormRect) -> bool {
-    outer.x <= inner.x && outer.y <= inner.y && outer.right() >= inner.right() && outer.bottom() >= inner.bottom()
+    outer.x <= inner.x
+        && outer.y <= inner.y
+        && outer.right() >= inner.right()
+        && outer.bottom() >= inner.bottom()
 }
 
 pub(super) fn rects_overlap(a: NormRect, b: NormRect) -> bool {
     a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom()
 }
-

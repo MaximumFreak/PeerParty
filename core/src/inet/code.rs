@@ -96,7 +96,10 @@ impl RoomCode {
     /// Reads a code as typed: any case, with or without the prefix, dashes or spaces, and
     /// O for 0 or I and L for 1. `None` for anything else, including a failed typo check.
     pub fn parse(text: &str) -> Option<RoomCode> {
-        let chars: Vec<u8> = text.bytes().filter(|c| !matches!(c, b'-' | b' ' | b'_' | b'\t' | b'\r' | b'\n')).collect();
+        let chars: Vec<u8> = text
+            .bytes()
+            .filter(|c| !matches!(c, b'-' | b' ' | b'_' | b'\t' | b'\r' | b'\n'))
+            .collect();
         // The "PP1" prefix is optional, and its 1 may be typed as l or I too. An earlier
         // prefix, "LB1", still reads.
         let chars = match chars.as_slice() {
@@ -167,7 +170,10 @@ impl RoomCode {
         if self.is_public() {
             return "public".into();
         }
-        self.room_id()[..4].iter().map(|b| format!("{b:02x}")).collect()
+        self.room_id()[..4]
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
     }
 
     /// The everyone-is-welcome "room" of public sessions. Its secret is well known (a hash
@@ -176,7 +182,9 @@ impl RoomCode {
     /// room id, so copies that don't know public sessions just ignore its packets.
     pub fn public() -> RoomCode {
         let h = Sha256::digest(b"peerparty public sessions v1");
-        RoomCode { secret: h[..SECRET_LEN].try_into().unwrap() }
+        RoomCode {
+            secret: h[..SECRET_LEN].try_into().unwrap(),
+        }
     }
 
     pub fn is_public(&self) -> bool {
@@ -243,9 +251,18 @@ mod tests {
             }
         }
         assert!(misses <= 1, "{misses} typos got through");
-        assert!(RoomCode::parse(&s.replacen("PP1", "LB1", 1)).is_some(), "the earlier prefix");
+        assert!(
+            RoomCode::parse(&s.replacen("PP1", "LB1", 1)).is_some(),
+            "the earlier prefix"
+        );
         let short = &s[..s.len() - 1];
-        for junk in ["", "PP1", "hello world", "PP1-UUUU-UUUU-UUUU-UUUU-UUUU-UUUU-UU", short] {
+        for junk in [
+            "",
+            "PP1",
+            "hello world",
+            "PP1-UUUU-UUUU-UUUU-UUUU-UUUU-UUUU-UU",
+            short,
+        ] {
             assert_eq!(RoomCode::parse(junk), None, "{junk}");
         }
     }

@@ -54,7 +54,14 @@ pub(super) struct Cand {
 
 impl Cand {
     pub(super) fn new(from_dht: bool, now: Instant) -> Cand {
-        Cand { from_dht, next_try: now, fails: 0, seen: now, current: false, answered: false }
+        Cand {
+            from_dht,
+            next_try: now,
+            fails: 0,
+            seen: now,
+            current: false,
+            answered: false,
+        }
     }
 
     /// How long a punch to it lasts.
@@ -71,7 +78,13 @@ impl Cand {
     /// Punch order: addresses that answered, then PEERPARTY_INET_PEERS, then this
     /// hour's finds, fewest failures and most recently returned first.
     pub(super) fn rank(&self) -> (bool, bool, bool, u32, std::cmp::Reverse<Instant>) {
-        (!self.answered, self.from_dht, !self.current, self.fails, std::cmp::Reverse(self.seen))
+        (
+            !self.answered,
+            self.from_dht,
+            !self.current,
+            self.fails,
+            std::cmp::Reverse(self.seen),
+        )
     }
 }
 
@@ -115,7 +128,11 @@ impl RelayState {
             return false;
         }
         *self = match addr {
-            Some(a) => Self::Registering { addr: a, nonce: None, next_reg: now },
+            Some(a) => Self::Registering {
+                addr: a,
+                nonce: None,
+                next_reg: now,
+            },
             None => Self::Unconfigured,
         };
         true
@@ -125,7 +142,11 @@ impl RelayState {
     /// Returns `(accepted, first_registration)`.
     pub(super) fn on_registered(&mut self, want: [u8; 8], now: Instant) -> (bool, bool) {
         match *self {
-            Self::Registering { addr, nonce: Some(n), .. } if n == want => {
+            Self::Registering {
+                addr,
+                nonce: Some(n),
+                ..
+            } if n == want => {
                 *self = Self::Registered {
                     addr,
                     nonce: None,
@@ -134,7 +155,11 @@ impl RelayState {
                 };
                 (true, true)
             }
-            Self::Registered { addr, nonce: Some(n), .. } if n == want => {
+            Self::Registered {
+                addr,
+                nonce: Some(n),
+                ..
+            } if n == want => {
                 *self = Self::Registered {
                     addr,
                     nonce: None,
@@ -149,7 +174,17 @@ impl RelayState {
 
     pub(super) fn poll_reg(&mut self, now: Instant) -> Option<(SocketAddr, [u8; 8])> {
         match self {
-            Self::Registering { addr, nonce, next_reg } | Self::Registered { addr, nonce, next_reg, .. } if *next_reg <= now => {
+            Self::Registering {
+                addr,
+                nonce,
+                next_reg,
+            }
+            | Self::Registered {
+                addr,
+                nonce,
+                next_reg,
+                ..
+            } if *next_reg <= now => {
                 let n = crypto::random_array::<8>();
                 *nonce = Some(n);
                 *next_reg = now + Duration::from_secs(5);
@@ -160,7 +195,11 @@ impl RelayState {
     }
 
     pub(super) fn poll_list(&mut self, now: Instant) -> Option<SocketAddr> {
-        if let Self::Registered { addr, next_list, .. } = self && *next_list <= now {
+        if let Self::Registered {
+            addr, next_list, ..
+        } = self
+            && *next_list <= now
+        {
             *next_list = now + Duration::from_secs(10);
             Some(*addr)
         } else {
@@ -210,10 +249,15 @@ pub(super) fn resolve(names: &[String]) -> Vec<SocketAddr> {
 /// `PEERPARTY_INET_PEERS`: IPv4, and IPv6 ("[2001:db8::5]:4000") when we have an IPv6
 /// socket and the address is one worth trying.
 pub(super) fn resolve_peers(names: &[String], v6: bool, allow_private: bool) -> Vec<SocketAddr> {
-    resolve_with(names, |a| a.is_ipv4() || (v6 && usable_v6(*a, allow_private)))
+    resolve_with(names, |a| {
+        a.is_ipv4() || (v6 && usable_v6(*a, allow_private))
+    })
 }
 
-pub(super) fn resolve_with(names: &[String], keep: impl Fn(&SocketAddr) -> bool) -> Vec<SocketAddr> {
+pub(super) fn resolve_with(
+    names: &[String],
+    keep: impl Fn(&SocketAddr) -> bool,
+) -> Vec<SocketAddr> {
     let mut out = Vec::new();
     for n in names {
         if let Ok(addrs) = n.to_socket_addrs() {
@@ -226,7 +270,9 @@ pub(super) fn resolve_with(names: &[String], keep: impl Fn(&SocketAddr) -> bool)
 
 pub(super) fn load_nodes(path: &Option<PathBuf>) -> Vec<([u8; 20], SocketAddr)> {
     let Some(p) = path else { return Vec::new() };
-    let Ok(text) = std::fs::read_to_string(p) else { return Vec::new() };
+    let Ok(text) = std::fs::read_to_string(p) else {
+        return Vec::new();
+    };
     text.lines()
         .filter_map(|l| {
             let (id, addr) = l.trim().split_once(' ')?;
@@ -252,7 +298,12 @@ pub(super) fn save_nodes(path: &Option<PathBuf>, nodes: &[([u8; 20], SocketAddr)
         .iter()
         .rev()
         .take(200)
-        .map(|(id, a)| format!("{} {a}\n", id.iter().map(|b| format!("{b:02x}")).collect::<String>()))
+        .map(|(id, a)| {
+            format!(
+                "{} {a}\n",
+                id.iter().map(|b| format!("{b:02x}")).collect::<String>()
+            )
+        })
         .collect();
     if let Some(dir) = p.parent() {
         let _ = std::fs::create_dir_all(dir);
@@ -261,7 +312,10 @@ pub(super) fn save_nodes(path: &Option<PathBuf>, nodes: &[([u8; 20], SocketAddr)
 }
 
 pub(super) fn unix_now() -> u64 {
-    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 /// Starts a session to `addr` unless there is one: it punches until answered, for
@@ -271,7 +325,9 @@ pub(super) fn punch(sh: &Arc<Shared>, addr: SocketAddr, punch_for: Duration) -> 
     if ss.contains_key(&addr) || ss.len() >= sh.max_sessions {
         return false;
     }
-    if sh.mode() == Mode::Public && ss.values().filter(|s| s.addr.ip() == addr.ip()).count() >= PUBLIC_PER_IP {
+    if sh.mode() == Mode::Public
+        && ss.values().filter(|s| s.addr.ip() == addr.ip()).count() >= PUBLIC_PER_IP
+    {
         return false;
     }
     let now = Instant::now();
@@ -303,13 +359,20 @@ pub(super) fn kick_blocked(sh: &Arc<Shared>) {
     {
         let mut ss = sh.sessions.lock();
         let mut cx = sh.cx_batched(&mut tx);
-        let gone: Vec<SocketAddr> =
-            ss.values().filter(|s| s.fp.as_deref().is_some_and(|f| p.blocked.is_blocked(f))).map(|s| s.addr).collect();
+        let gone: Vec<SocketAddr> = ss
+            .values()
+            .filter(|s| s.fp.as_deref().is_some_and(|f| p.blocked.is_blocked(f)))
+            .map(|s| s.addr)
+            .collect();
         for a in gone {
             let Some(mut s) = ss.remove(&a) else { continue };
             s.send_close(&mut cx, now, true);
             sh.block_addr(a, s.fp.as_deref(), now);
-            acts.push(Act::Log(format!("{} ({}) is on the block list: dropped", redact::addr(a), s.fp.as_deref().unwrap_or("?"))));
+            acts.push(Act::Log(format!(
+                "{} ({}) is on the block list: dropped",
+                redact::addr(a),
+                s.fp.as_deref().unwrap_or("?")
+            )));
             acts.push(Act::Gone(s.bridge.take_bridge(), true));
             acts.push(Act::Ban(a));
         }
@@ -330,20 +393,29 @@ pub(super) fn disc_tick(sh: &Arc<Shared>, now: Instant) {
     // Names first, without the lock: DNS can take a while.
     let resolve_due = sh.disc.lock().next_resolve <= now;
     if resolve_due {
-        let seeds = if sh.cfg.dht { resolve(&sh.cfg.bootstrap) } else { Vec::new() };
+        let seeds = if sh.cfg.dht {
+            resolve(&sh.cfg.bootstrap)
+        } else {
+            Vec::new()
+        };
         let stuns = resolve(&sh.cfg.stun);
         let statics = resolve_peers(&sh.cfg.peers, sh.sock6.is_some(), sh.cfg.allow_private);
-        let relay_addr = sh
-            .cfg
-            .relay
-            .as_deref()
-            .and_then(|r| resolve(std::slice::from_ref(&r.to_string())).into_iter().next());
+        let relay_addr = sh.cfg.relay.as_deref().and_then(|r| {
+            resolve(std::slice::from_ref(&r.to_string()))
+                .into_iter()
+                .next()
+        });
         let mut d = sh.disc.lock();
         let ok = (seeds.is_empty() == sh.cfg.bootstrap.is_empty() || !sh.cfg.dht)
             && stuns.is_empty() == sh.cfg.stun.is_empty()
             && (sh.cfg.relay.is_none() || relay_addr.is_some())
             && statics.len() >= sh.cfg.peers.len().min(1);
-        d.next_resolve = now + if ok { Duration::from_secs(600) } else { Duration::from_secs(30) };
+        d.next_resolve = now
+            + if ok {
+                Duration::from_secs(600)
+            } else {
+                Duration::from_secs(30)
+            };
         if d.relay.set_addr(relay_addr, now) {
             d.relay_peers.clear();
             *sh.relay_addr.lock() = relay_addr;
@@ -385,16 +457,27 @@ pub(super) fn disc_tick(sh: &Arc<Shared>, now: Instant) {
                 c.fails += 1;
                 // Addresses that answered this run and PEERPARTY_INET_PEERS are retried
                 // soon; DHT finds that never answered back off, then go.
-                let wait = if statik || (c.answered && c.fails <= 2) { 5 } else { (15u64 << c.fails.min(4)).min(300) };
+                let wait = if statik || (c.answered && c.fails <= 2) {
+                    5
+                } else {
+                    (15u64 << c.fails.min(4)).min(300)
+                };
                 c.next_try = now + Duration::from_secs(wait);
                 give_up = !statik
-                    && if c.answered { c.fails >= ANSWERED_MAX_FAILS } else { c.from_dht && c.fails >= CAND_MAX_FAILS };
+                    && if c.answered {
+                        c.fails >= ANSWERED_MAX_FAILS
+                    } else {
+                        c.from_dht && c.fails >= CAND_MAX_FAILS
+                    };
             }
         }
         if give_up {
             d.cands.remove(&addr);
             d.given_up.insert(addr, now + GIVE_UP_FOR);
-            sh.log(&format!("giving up on {}: no answer after several tries", redact::addr(addr)));
+            sh.log(&format!(
+                "giving up on {}: no answer after several tries",
+                redact::addr(addr)
+            ));
         }
     }
     // STUN: which public address we have, now and every five minutes.
@@ -408,7 +491,11 @@ pub(super) fn disc_tick(sh: &Arc<Shared>, now: Instant) {
         }
     }
     // DHT: announce and look up this hour's topic (and the last hour's, early on).
-    let connected = sh.sessions.lock().values().any(|s| s.handshake.is_confirmed());
+    let connected = sh
+        .sessions
+        .lock()
+        .values()
+        .any(|s| s.handshake.is_confirmed());
     if let Some(x) = &mut d.dht {
         let slot = unix_now() / SLOT_SECS;
         for done in x.tick(now) {
@@ -444,13 +531,14 @@ pub(super) fn disc_tick(sh: &Arc<Shared>, now: Instant) {
                 x.lookup(sh.cfg.room.topic(game, slot - 1), None, now);
             }
             let early = now.duration_since(d.started) < Duration::from_secs(120);
-            d.next_lookup = now + if connected {
-                Duration::from_secs(120)
-            } else if early {
-                sh.cfg.early_lookup_every
-            } else {
-                Duration::from_secs(30)
-            };
+            d.next_lookup = now
+                + if connected {
+                    Duration::from_secs(120)
+                } else if early {
+                    sh.cfg.early_lookup_every
+                } else {
+                    Duration::from_secs(30)
+                };
         }
         for (to, q) in x.drain_out() {
             let _ = sh.sock.send_to(&q, to);
@@ -508,7 +596,10 @@ pub(super) fn disc_tick(sh: &Arc<Shared>, now: Instant) {
             .cands
             .iter()
             .filter(|(a, c)| {
-                c.next_try <= now && !d.selves.contains(a) && !d.banned.contains_key(a) && Some(**a) != local
+                c.next_try <= now
+                    && !d.selves.contains(a)
+                    && !d.banned.contains_key(a)
+                    && Some(**a) != local
             })
             .collect();
         v.sort_by_key(|(_, c)| c.rank());
@@ -517,7 +608,13 @@ pub(super) fn disc_tick(sh: &Arc<Shared>, now: Instant) {
     let mut room = {
         let ss = sh.sessions.lock();
         let cap = sh.max_sessions * PUNCHING_QUARTERS / 4;
-        cap.saturating_sub(ss.values().filter(|s| !s.inbound && !s.handshake.is_confirmed() && s.handshake.peer().is_none()).count())
+        cap.saturating_sub(
+            ss.values()
+                .filter(|s| {
+                    !s.inbound && !s.handshake.is_confirmed() && s.handshake.peer().is_none()
+                })
+                .count(),
+        )
     };
     due.retain(|(_, answered)| {
         if *answered {
@@ -528,7 +625,9 @@ pub(super) fn disc_tick(sh: &Arc<Shared>, now: Instant) {
         ok
     });
     for (a, _) in due {
-        let Some(c) = d.cands.get_mut(&a) else { continue };
+        let Some(c) = d.cands.get_mut(&a) else {
+            continue;
+        };
         let punch_for = c.punch_for();
         c.next_try = now + punch_for + Duration::from_secs(1);
         if punch(sh, a, punch_for) {
@@ -546,16 +645,22 @@ pub(super) fn disc_tick(sh: &Arc<Shared>, now: Instant) {
         }
     }
     // DHT finds that never answered and no lookup returns any more go.
-    d.cands.retain(|_, c| !c.from_dht || c.answered || now.duration_since(c.seen) < CAND_STALE);
+    d.cands
+        .retain(|_, c| !c.from_dht || c.answered || now.duration_since(c.seen) < CAND_STALE);
 
     // Opt-in zero-knowledge UDP relay: register, poll room peers, and open relayed
     // sessions for peers we haven't already reached directly after RELAY_GRACE.
     if d.relay.addr().is_some() {
         if let Some((r_addr, nonce)) = d.relay.poll_reg(now) {
-            let _ = sh.sock.send_to(&relay::encode_challenge_req(&nonce), r_addr);
+            let _ = sh
+                .sock
+                .send_to(&relay::encode_challenge_req(&nonce), r_addr);
         }
         if let Some(r_addr) = d.relay.poll_list(now) {
-            let _ = sh.sock.send_to(&relay::encode_list(&sh.relay_room_tag, &sh.relay_token), r_addr);
+            let _ = sh.sock.send_to(
+                &relay::encode_list(&sh.relay_room_tag, &sh.relay_token),
+                r_addr,
+            );
         }
         let due_tokens: Vec<[u8; 16]> = d
             .relay_peers
@@ -584,7 +689,10 @@ pub(super) fn disc_tick(sh: &Arc<Shared>, now: Instant) {
                 s.relay_token = Some(token);
                 s.send_init(&mut sh.cx(), now);
                 ss.insert(synth, s);
-                sh.log(&format!("relay: initiating encrypted tunnel to {}", redact::addr(synth)));
+                sh.log(&format!(
+                    "relay: initiating encrypted tunnel to {}",
+                    redact::addr(synth)
+                ));
             }
         }
     }

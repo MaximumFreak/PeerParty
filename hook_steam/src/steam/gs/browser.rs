@@ -1,18 +1,33 @@
 #[allow(unused_imports)]
-use super::*;
-#[allow(unused_imports)]
 use super::advert::*;
+#[allow(unused_imports)]
+use super::*;
 
 // ---- ISteamMatchmakingServers ----
 
 pub fn browser() -> Vec<(&'static str, usize)> {
     vec![
-        ("RequestInternetServerList", request_internet as *const () as usize),
+        (
+            "RequestInternetServerList",
+            request_internet as *const () as usize,
+        ),
         ("RequestLANServerList", request_lan as *const () as usize),
-        ("RequestFriendsServerList", request_friends as *const () as usize),
-        ("RequestFavoritesServerList", request_favorites as *const () as usize),
-        ("RequestHistoryServerList", request_history as *const () as usize),
-        ("RequestSpectatorServerList", request_spectator as *const () as usize),
+        (
+            "RequestFriendsServerList",
+            request_friends as *const () as usize,
+        ),
+        (
+            "RequestFavoritesServerList",
+            request_favorites as *const () as usize,
+        ),
+        (
+            "RequestHistoryServerList",
+            request_history as *const () as usize,
+        ),
+        (
+            "RequestSpectatorServerList",
+            request_spectator as *const () as usize,
+        ),
         ("ReleaseRequest", release_request as *const () as usize),
         ("GetServerDetails", get_server_details as *const () as usize),
         ("CancelQuery", cancel_query as *const () as usize),
@@ -23,15 +38,24 @@ pub fn browser() -> Vec<(&'static str, usize)> {
         ("PingServer", ping_server as *const () as usize),
         ("PlayerDetails", player_details as *const () as usize),
         ("ServerRules", server_rules as *const () as usize),
-        ("CancelServerQuery", cancel_server_query as *const () as usize),
+        (
+            "CancelServerQuery",
+            cancel_server_query as *const () as usize,
+        ),
     ]
 }
 
-pub(super) unsafe fn read_filters(filters: *const *const KeyValue, n: u32) -> Vec<(String, String)> {
+pub(super) unsafe fn read_filters(
+    filters: *const *const KeyValue,
+    n: u32,
+) -> Vec<(String, String)> {
     if filters.is_null() {
         return Vec::new();
     }
-    let cut = |b: &[u8]| String::from_utf8_lossy(&b[..b.iter().position(|c| *c == 0).unwrap_or(b.len())]).into_owned();
+    let cut = |b: &[u8]| {
+        String::from_utf8_lossy(&b[..b.iter().position(|c| *c == 0).unwrap_or(b.len())])
+            .into_owned()
+    };
     (0..n.min(64) as usize)
         .filter_map(|i| {
             // Steam's own headers pass a pointer to one array of pairs.
@@ -48,7 +72,9 @@ pub(super) unsafe fn read_filters(filters: *const *const KeyValue, n: u32) -> Ve
 pub(super) fn start_list(kind: ListKind, filters: Vec<(String, String)>, response: usize) -> usize {
     note_join_activity();
     let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
-    let search = searches(kind).then(|| lan().map(|l| l.search(Query::new(NS)))).flatten();
+    let search = searches(kind)
+        .then(|| lan().map(|l| l.search(Query::new(NS))))
+        .flatten();
     log!("steam-lan server list {kind:?} request={handle:#x} filters={filters:?}");
     crate::sys::lock(&S).lists.insert(
         handle,
@@ -173,7 +199,16 @@ pub(super) fn start_query(kind: QueryKind, ip: u32, port: u16, response: usize) 
     let Some(lan) = lan() else { return -1 };
     let id = NEXT_QUERY.fetch_add(1, Ordering::Relaxed) as i32;
     let search = lan.search(Query::new(NS));
-    crate::sys::lock(&S).queries.insert(id, ServerQuery { kind, ip, port, response, search });
+    crate::sys::lock(&S).queries.insert(
+        id,
+        ServerQuery {
+            kind,
+            ip,
+            port,
+            response,
+            search,
+        },
+    );
     id
 }
 
@@ -245,9 +280,10 @@ pub(super) enum Guard {
 impl Guard {
     pub(super) fn holds(&self) -> bool {
         match *self {
-            Guard::List(h, resp, generation) => {
-                crate::sys::lock(&S).lists.get(&h).is_some_and(|l| l.response == resp && l.generation == generation)
-            }
+            Guard::List(h, resp, generation) => crate::sys::lock(&S)
+                .lists
+                .get(&h)
+                .is_some_and(|l| l.response == resp && l.generation == generation),
             Guard::Query(id) => crate::sys::lock(&DELIVERING).contains(&id),
         }
     }
@@ -264,22 +300,40 @@ pub(super) fn run(calls: Vec<(Guard, Call)>) {
             Guard::Query(id) => Some(id),
             Guard::List(..) => None,
         };
-        let last = matches!(c, Call::Ping(..) | Call::PlayersDone(..) | Call::RulesDone(..));
+        let last = matches!(
+            c,
+            Call::Ping(..) | Call::PlayersDone(..) | Call::RulesDone(..)
+        );
         match c {
             Call::Responded(resp, h, i) => virt!(resp, 0, fn(usize, i32), h, i),
             Call::Complete(resp, h, r) => virt!(resp, 2, fn(usize, i32), h, r),
-            Call::Ping(resp, Some(mut item)) => virt!(resp, 0, fn(*mut ServerItem), &mut *item as *mut ServerItem),
+            Call::Ping(resp, Some(mut item)) => {
+                virt!(resp, 0, fn(*mut ServerItem), &mut *item as *mut ServerItem)
+            }
             Call::Ping(resp, None) => virt!(resp, 1, fn()),
             Call::Player(resp, name, score) => {
                 let name = std::ffi::CString::new(name).unwrap_or_default();
-                virt!(resp, 0, fn(*const c_char, i32, f32), name.as_ptr(), score, 0.0f32)
+                virt!(
+                    resp,
+                    0,
+                    fn(*const c_char, i32, f32),
+                    name.as_ptr(),
+                    score,
+                    0.0f32
+                )
             }
             Call::PlayersDone(resp, true) => virt!(resp, 2, fn()),
             Call::PlayersDone(resp, false) => virt!(resp, 1, fn()),
             Call::Rule(resp, k, v) => {
                 let k = std::ffi::CString::new(k).unwrap_or_default();
                 let v = std::ffi::CString::new(v).unwrap_or_default();
-                virt!(resp, 0, fn(*const c_char, *const c_char), k.as_ptr(), v.as_ptr())
+                virt!(
+                    resp,
+                    0,
+                    fn(*const c_char, *const c_char),
+                    k.as_ptr(),
+                    v.as_ptr()
+                )
             }
             Call::RulesDone(resp, true) => virt!(resp, 2, fn()),
             Call::RulesDone(resp, false) => virt!(resp, 1, fn()),
@@ -294,13 +348,16 @@ pub(super) fn run(calls: Vec<(Guard, Call)>) {
 pub(super) fn matches_address(l: &Lobby, ip: u32, port: u16) -> bool {
     let item = item_of(l);
     let port_ok = port == item.connection_port || port == item.query_port;
-    let ip_ok = ip == item.ip || ip == num::<u32>(l, "ip") || std::net::Ipv4Addr::from(ip).is_loopback();
+    let ip_ok =
+        ip == item.ip || ip == num::<u32>(l, "ip") || std::net::Ipv4Addr::from(ip).is_loopback();
     port_ok && ip_ok
 }
 
 /// Answers browser requests whose LAN search finished, and empty lists.
 pub fn on_event(ev: &Event) {
-    let Event::SearchDone { search, results } = ev else { return };
+    let Event::SearchDone { search, results } = ev else {
+        return;
+    };
     {
         let mut st = crate::sys::lock(&S);
         for l in results {
@@ -315,7 +372,11 @@ pub fn on_event(ev: &Event) {
     let mut calls = Vec::new();
     {
         let mut st = crate::sys::lock(&S);
-        for (h, list) in st.lists.iter_mut().filter(|(_, l)| l.search == Some(*search)) {
+        for (h, list) in st
+            .lists
+            .iter_mut()
+            .filter(|(_, l)| l.search == Some(*search))
+        {
             list.search = None;
             list.refreshing = false;
             list.items = results
@@ -343,25 +404,47 @@ pub fn on_event(ev: &Event) {
                 })
                 .map(|l| Box::new(item_of(l)))
                 .collect();
-            log!("steam-lan server list {:?} request={h:#x}: {} servers", list.kind, list.items.len());
+            log!(
+                "steam-lan server list {:?} request={h:#x}: {} servers",
+                list.kind,
+                list.items.len()
+            );
             if list.response == 0 {
                 continue;
             }
             for i in 0..list.items.len() {
-                calls.push((Guard::List(*h, list.response, list.generation), Call::Responded(list.response, *h, i as i32)));
+                calls.push((
+                    Guard::List(*h, list.response, list.generation),
+                    Call::Responded(list.response, *h, i as i32),
+                ));
             }
             // eServerResponded, or eNoServersListedOnMasterServer.
             let r = if list.items.is_empty() { 2 } else { 0 };
-            calls.push((Guard::List(*h, list.response, list.generation), Call::Complete(list.response, *h, r)));
+            calls.push((
+                Guard::List(*h, list.response, list.generation),
+                Call::Complete(list.response, *h, r),
+            ));
         }
-        let done: Vec<i32> = st.queries.iter().filter(|(_, q)| q.search == *search).map(|(id, _)| *id).collect();
+        let done: Vec<i32> = st
+            .queries
+            .iter()
+            .filter(|(_, q)| q.search == *search)
+            .map(|(id, _)| *id)
+            .collect();
         for id in done {
-            let Some(q) = st.queries.remove(&id) else { continue };
+            let Some(q) = st.queries.remove(&id) else {
+                continue;
+            };
             crate::sys::lock(&DELIVERING).push(id);
-            let found = results.iter().find(|l| l.namespace == NS && matches_address(l, q.ip, q.port));
+            let found = results
+                .iter()
+                .find(|l| l.namespace == NS && matches_address(l, q.ip, q.port));
             let g = || Guard::Query(id);
             match q.kind {
-                QueryKind::Ping => calls.push((g(), Call::Ping(q.response, found.map(|l| Box::new(item_of(l)))))),
+                QueryKind::Ping => calls.push((
+                    g(),
+                    Call::Ping(q.response, found.map(|l| Box::new(item_of(l)))),
+                )),
                 QueryKind::Players => {
                     if let Some(l) = found {
                         for (_, score, name) in players_of(l) {
@@ -373,7 +456,10 @@ pub fn on_event(ev: &Event) {
                 QueryKind::Rules => {
                     if let Some(l) = found {
                         for a in l.attrs.iter().filter(|a| a.key.starts_with("r:")) {
-                            calls.push((g(), Call::Rule(q.response, a.key[2..].to_string(), a.value.text())));
+                            calls.push((
+                                g(),
+                                Call::Rule(q.response, a.key[2..].to_string(), a.value.text()),
+                            ));
                         }
                     }
                     calls.push((g(), Call::RulesDone(q.response, found.is_some())));
@@ -396,7 +482,10 @@ pub fn finish_empty() {
             {
                 l.refreshing = false;
                 if l.response != 0 {
-                    calls.push((Guard::List(h, l.response, generation), Call::Complete(l.response, h, 2)));
+                    calls.push((
+                        Guard::List(h, l.response, generation),
+                        Call::Complete(l.response, h, 2),
+                    ));
                 }
             }
         }
@@ -423,7 +512,10 @@ mod tests {
         assert!(Guard::List(h, resp, 0).holds());
 
         unsafe { refresh_query(0, h) };
-        assert!(!Guard::List(h, resp, 0).holds(), "old generation must not deliver after refresh");
+        assert!(
+            !Guard::List(h, resp, 0).holds(),
+            "old generation must not deliver after refresh"
+        );
         assert!(Guard::List(h, resp, 1).holds());
 
         unsafe { release_request(0, h) };
@@ -438,4 +530,3 @@ mod tests {
         }
     }
 }
-

@@ -14,9 +14,9 @@
 
 pub mod handoff;
 
+use peerparty_core::sync::Mutex;
 use std::fs;
 use std::path::{Path, PathBuf};
-use peerparty_core::sync::Mutex;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -30,7 +30,10 @@ static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn unique_tmp_path(dst: &Path) -> PathBuf {
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let mut name = dst.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    let mut name = dst
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_default();
     name.push(format!(".tmp.{}.{seq}", std::process::id()));
     dst.with_file_name(name)
 }
@@ -50,13 +53,20 @@ pub fn set_current_build_id(tag: String) {
 
 /// Build version identifier for the currently running PeerParty binary.
 pub fn current_build_id() -> String {
-    BUILD_ID.get().cloned().unwrap_or_else(|| format!("v{}", env!("CARGO_PKG_VERSION")))
+    BUILD_ID
+        .get()
+        .cloned()
+        .unwrap_or_else(|| format!("v{}", env!("CARGO_PKG_VERSION")))
 }
 
 /// Returns true when the SteamOS prompt dismissal applies to the currently running build.
 /// Dismissals from a different (or legacy unstamped) build reset so launching a newly
 /// downloaded AppImage while unregistered offers Gaming Mode setup again.
-pub fn is_prompt_dismissed(dismissed: bool, dismissed_version: Option<&str>, current_build: &str) -> bool {
+pub fn is_prompt_dismissed(
+    dismissed: bool,
+    dismissed_version: Option<&str>,
+    current_build: &str,
+) -> bool {
     dismissed && dismissed_version.is_some_and(|v| v == current_build)
 }
 
@@ -117,7 +127,9 @@ pub fn find_steam_root() -> Option<PathBuf> {
     #[cfg(unix)]
     {
         let home = peerparty_launcher_rt::os::linux::home()?;
-        let xdg = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|p| p.is_absolute());
+        let xdg = std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute());
         steam_roots_from(&home, xdg.as_deref()).into_iter().next()
     }
     #[cfg(not(unix))]
@@ -136,9 +148,9 @@ pub fn steam_user_dirs(steam_root: &Path) -> Vec<PathBuf> {
         .map(|e| e.path())
         .filter(|p| {
             p.is_dir()
-                && p.file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| !n.is_empty() && n != "0" && n.bytes().all(|b| b.is_ascii_digit()))
+                && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                    !n.is_empty() && n != "0" && n.bytes().all(|b| b.is_ascii_digit())
+                })
         })
         .collect();
     dirs.sort();
@@ -165,8 +177,13 @@ pub struct VdfEntry {
 }
 
 fn read_cstr(data: &[u8], pos: &mut usize) -> Result<String, String> {
-    let rest = data.get(*pos..).ok_or_else(|| "unexpected end of binary VDF".to_string())?;
-    let rel = rest.iter().position(|&b| b == 0).ok_or_else(|| "unterminated string in binary VDF".to_string())?;
+    let rest = data
+        .get(*pos..)
+        .ok_or_else(|| "unexpected end of binary VDF".to_string())?;
+    let rel = rest
+        .iter()
+        .position(|&b| b == 0)
+        .ok_or_else(|| "unterminated string in binary VDF".to_string())?;
     let s = String::from_utf8_lossy(&rest[..rel]).into_owned();
     *pos += rel + 1;
     Ok(s)
@@ -188,21 +205,31 @@ pub fn parse_vdf_map(data: &[u8], pos: &mut usize, depth: usize) -> Result<Vec<V
             0x00 => VdfValue::Map(parse_vdf_map(data, pos, depth + 1)?),
             0x01 => VdfValue::Str(read_cstr(data, pos)?),
             0x02 => {
-                let bytes = data.get(*pos..*pos + 4).ok_or_else(|| format!("truncated u32 for key {key:?}"))?;
+                let bytes = data
+                    .get(*pos..*pos + 4)
+                    .ok_or_else(|| format!("truncated u32 for key {key:?}"))?;
                 *pos += 4;
                 VdfValue::U32(u32::from_le_bytes(bytes.try_into().unwrap()))
             }
             0x03 | 0x04 | 0x06 => {
-                let bytes = data.get(*pos..*pos + 4).ok_or_else(|| format!("truncated 4-byte value for key {key:?}"))?;
+                let bytes = data
+                    .get(*pos..*pos + 4)
+                    .ok_or_else(|| format!("truncated 4-byte value for key {key:?}"))?;
                 *pos += 4;
                 VdfValue::Raw4(kind, bytes.try_into().unwrap())
             }
             0x07 => {
-                let bytes = data.get(*pos..*pos + 8).ok_or_else(|| format!("truncated 8-byte value for key {key:?}"))?;
+                let bytes = data
+                    .get(*pos..*pos + 8)
+                    .ok_or_else(|| format!("truncated 8-byte value for key {key:?}"))?;
                 *pos += 8;
                 VdfValue::Raw8(kind, bytes.try_into().unwrap())
             }
-            _ => return Err(format!("unsupported binary VDF type 0x{kind:02x} for key {key:?}")),
+            _ => {
+                return Err(format!(
+                    "unsupported binary VDF type 0x{kind:02x} for key {key:?}"
+                ));
+            }
         };
         items.push(VdfEntry { key, value });
     }
@@ -293,7 +320,9 @@ pub fn is_registered_in_vdf(raw: &[u8]) -> bool {
         return false;
     }
     let mut pos = 0;
-    let Ok(root) = parse_vdf_map(raw, &mut pos, 0) else { return false };
+    let Ok(root) = parse_vdf_map(raw, &mut pos, 0) else {
+        return false;
+    };
     for entry in &root {
         if entry.key.eq_ignore_ascii_case("shortcuts")
             && let VdfValue::Map(shortcuts) = &entry.value
@@ -328,12 +357,22 @@ pub fn is_registered() -> bool {
     find_steam_root().is_some_and(|root| is_registered_in_steam_root(&root))
 }
 
-fn make_peerparty_shortcut(exe_path: &str, start_dir: &str, icon_path: &str) -> (u32, Vec<VdfEntry>) {
+fn make_peerparty_shortcut(
+    exe_path: &str,
+    start_dir: &str,
+    icon_path: &str,
+) -> (u32, Vec<VdfEntry>) {
     let exe_q = format!("\"{exe_path}\"");
     let dir_q = format!("\"{start_dir}\"");
     let appid = steam_shortcut_appid(&exe_q, "PeerParty");
-    let s = |k: &str, v: &str| VdfEntry { key: k.into(), value: VdfValue::Str(v.into()) };
-    let u = |k: &str, v: u32| VdfEntry { key: k.into(), value: VdfValue::U32(v) };
+    let s = |k: &str, v: &str| VdfEntry {
+        key: k.into(),
+        value: VdfValue::Str(v.into()),
+    };
+    let u = |k: &str, v: u32| VdfEntry {
+        key: k.into(),
+        value: VdfValue::U32(v),
+    };
     let fields = vec![
         u("appid", appid),
         s("AppName", "PeerParty"),
@@ -351,14 +390,22 @@ fn make_peerparty_shortcut(exe_path: &str, start_dir: &str, icon_path: &str) -> 
         u("DevkitOverrideAppID", 0),
         u("LastPlayTime", 0),
         s("FlatpakAppID", ""),
-        VdfEntry { key: "tags".into(), value: VdfValue::Map(Vec::new()) },
+        VdfEntry {
+            key: "tags".into(),
+            value: VdfValue::Map(Vec::new()),
+        },
     ];
     (appid, fields)
 }
 
 /// Inserts or replaces PeerParty in a binary `shortcuts.vdf`, preserving all other shortcuts
 /// verbatim and reindexing entries `0..N`.
-pub fn upsert_shortcuts_vdf(existing: Option<&[u8]>, exe_path: &str, start_dir: &str, icon_path: &str) -> Result<(u32, Vec<u8>), String> {
+pub fn upsert_shortcuts_vdf(
+    existing: Option<&[u8]>,
+    exe_path: &str,
+    start_dir: &str,
+    icon_path: &str,
+) -> Result<(u32, Vec<u8>), String> {
     let mut kept: Vec<Vec<VdfEntry>> = Vec::new();
     if let Some(raw) = existing
         && !raw.is_empty()
@@ -385,9 +432,15 @@ pub fn upsert_shortcuts_vdf(existing: Option<&[u8]>, exe_path: &str, start_dir: 
     let reindexed: Vec<VdfEntry> = kept
         .into_iter()
         .enumerate()
-        .map(|(i, fields)| VdfEntry { key: i.to_string(), value: VdfValue::Map(fields) })
+        .map(|(i, fields)| VdfEntry {
+            key: i.to_string(),
+            value: VdfValue::Map(fields),
+        })
         .collect();
-    let root = vec![VdfEntry { key: "shortcuts".into(), value: VdfValue::Map(reindexed) }];
+    let root = vec![VdfEntry {
+        key: "shortcuts".into(),
+        value: VdfValue::Map(reindexed),
+    }];
     let mut out = Vec::new();
     write_vdf_map(&root, &mut out);
     Ok((appid, out))
@@ -450,7 +503,10 @@ pub fn find_peerparty_shortcut_in_vdf(raw: &[u8]) -> Option<(u32, Option<u32>)> 
 /// Updates `AllowDesktopConfig` on an existing PeerParty entry in `shortcuts.vdf` without
 /// altering any other shortcut or field. Returns `Ok(Some((appid, bytes)))` when changed,
 /// `Ok(None)` if PeerParty is absent or already has the requested value.
-pub fn set_peerparty_allow_desktop_config(raw: &[u8], allow: u32) -> Result<Option<(u32, Vec<u8>)>, String> {
+pub fn set_peerparty_allow_desktop_config(
+    raw: &[u8],
+    allow: u32,
+) -> Result<Option<(u32, Vec<u8>)>, String> {
     if raw.is_empty() {
         return Ok(None);
     }
@@ -492,11 +548,15 @@ pub fn set_peerparty_allow_desktop_config(raw: &[u8], allow: u32) -> Result<Opti
                         }
                     }
                     if !saw_allow {
-                        fields.push(VdfEntry { key: "AllowDesktopConfig".into(), value: VdfValue::U32(allow) });
+                        fields.push(VdfEntry {
+                            key: "AllowDesktopConfig".into(),
+                            value: VdfValue::U32(allow),
+                        });
                         changed = true;
                     }
                     if found_appid.is_none() {
-                        found_appid = Some(appid.unwrap_or_else(|| steam_shortcut_appid(&exe, &appname)));
+                        found_appid =
+                            Some(appid.unwrap_or_else(|| steam_shortcut_appid(&exe, &appname)));
                     }
                 }
             }
@@ -535,8 +595,12 @@ pub fn ensure_peerparty_gamepad_shortcut() -> Option<u64> {
             continue;
         }
         let vdf_path = cfg.join("shortcuts.vdf");
-        let Ok(raw) = fs::read(&vdf_path) else { continue };
-        let Some((appid, allow_desktop)) = find_peerparty_shortcut_in_vdf(&raw) else { continue };
+        let Ok(raw) = fs::read(&vdf_path) else {
+            continue;
+        };
+        let Some((appid, allow_desktop)) = find_peerparty_shortcut_in_vdf(&raw) else {
+            continue;
+        };
         if best_appid.is_none() {
             best_appid = Some(appid);
         }
@@ -570,11 +634,15 @@ pub fn ensure_peerparty_gamepad_shortcut() -> Option<u64> {
         }
     }
     let Some(appid) = best_appid else {
-        peerparty_launcher_rt::logging::shell_note("steamos: no PeerParty Non-Steam shortcut found in shortcuts.vdf");
+        peerparty_launcher_rt::logging::shell_note(
+            "steamos: no PeerParty Non-Steam shortcut found in shortcuts.vdf",
+        );
         return None;
     };
     let rungameid = steam_shortcut_rungameid(appid);
-    peerparty_launcher_rt::logging::shell_note(&format!("steamos: resolved PeerParty shortcut appid={appid} rungameid={rungameid}"));
+    peerparty_launcher_rt::logging::shell_note(&format!(
+        "steamos: resolved PeerParty shortcut appid={appid} rungameid={rungameid}"
+    ));
     Some(rungameid)
 }
 
@@ -585,8 +653,15 @@ fn write_png(path: &Path, rgba: &[u8], w: u32, h: u32) -> Result<(), String> {
         fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }
     let tmp = path.with_extension(format!("png.{}.tmp", std::process::id()));
-    image::save_buffer_with_format(&tmp, rgba, w, h, image::ExtendedColorType::Rgba8, image::ImageFormat::Png)
-        .map_err(|e| format!("{}: {e}", path.display()))?;
+    image::save_buffer_with_format(
+        &tmp,
+        rgba,
+        w,
+        h,
+        image::ExtendedColorType::Rgba8,
+        image::ImageFormat::Png,
+    )
+    .map_err(|e| format!("{}: {e}", path.display()))?;
     fs::rename(&tmp, path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
         format!("{}: {e}", path.display())
@@ -724,15 +799,25 @@ pub fn is_older_semver(running: &str, installed: &str) -> bool {
 
 /// Returns true when the running process is executing from `install_dir/peerparty`
 /// (either directly via `current_exe` or as an AppImage via `$APPIMAGE`).
-pub fn is_running_from_install_dir(current_exe: &Path, appimage_env: Option<&Path>, install_dir: &Path) -> bool {
+pub fn is_running_from_install_dir(
+    current_exe: &Path,
+    appimage_env: Option<&Path>,
+    install_dir: &Path,
+) -> bool {
     let installed_bin = install_dir.join("peerparty");
-    same_file(current_exe, &installed_bin) || appimage_env.is_some_and(|a| same_file(a, &installed_bin))
+    same_file(current_exe, &installed_bin)
+        || appimage_env.is_some_and(|a| same_file(a, &installed_bin))
 }
 
 /// Returns true when an installed copy already exists in `install_dir`, we are running from
 /// an external binary/AppImage, and the installed copy is missing a `.version` stamp or
 /// differs from `current_build` without being a newer stable semver.
-pub fn should_sync_installed_copy(current_exe: &Path, appimage_env: Option<&Path>, install_dir: &Path, current_build: &str) -> bool {
+pub fn should_sync_installed_copy(
+    current_exe: &Path,
+    appimage_env: Option<&Path>,
+    install_dir: &Path,
+    current_build: &str,
+) -> bool {
     if !install_dir.join("peerparty").is_file() {
         return false;
     }
@@ -757,7 +842,11 @@ pub fn should_sync_installed_copy(current_exe: &Path, appimage_env: Option<&Path
 
 /// Atomically updates `peerparty`, sibling `peerparty.exe` (if present), and `.version` in
 /// `install_dir` without touching `shortcuts.vdf`. Returns true if `peerparty.exe` was copied.
-pub fn sync_installed_binaries(current_exe: &Path, install_dir: &Path, build_id: &str) -> Result<bool, String> {
+pub fn sync_installed_binaries(
+    current_exe: &Path,
+    install_dir: &Path,
+    build_id: &str,
+) -> Result<bool, String> {
     let _guard = INSTALL_LOCK.lock();
     let installed_bin = install_dir.join("peerparty");
     copy_atomic(current_exe, &installed_bin, true)?;
@@ -778,13 +867,19 @@ pub fn sync_installed_binaries(current_exe: &Path, install_dir: &Path, build_id:
 /// Installs PeerParty into `paths` (no root/sudo) and registers it in Steam's
 /// `shortcuts.vdf` when `paths.steam_root` is present.
 pub fn install_to(paths: &InstallPaths) -> Result<InstallReport, String> {
-    for d in [&paths.install_dir, &paths.bin_dir, &paths.apps_dir, &paths.icon_dir] {
+    for d in [
+        &paths.install_dir,
+        &paths.bin_dir,
+        &paths.apps_dir,
+        &paths.icon_dir,
+    ] {
         fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
     }
 
     let installed_bin = paths.install_dir.join("peerparty");
     let build_id = current_build_id();
-    let copied_windows_exe = sync_installed_binaries(&paths.current_exe, &paths.install_dir, &build_id)?;
+    let copied_windows_exe =
+        sync_installed_binaries(&paths.current_exe, &paths.install_dir, &build_id)?;
 
     #[cfg(unix)]
     {
@@ -792,13 +887,15 @@ pub fn install_to(paths: &InstallPaths) -> Result<InstallReport, String> {
         if fs::symlink_metadata(&link).is_ok() {
             let _ = fs::remove_file(&link);
         }
-        std::os::unix::fs::symlink(&installed_bin, &link).map_err(|e| format!("symlink {}: {e}", link.display()))?;
+        std::os::unix::fs::symlink(&installed_bin, &link)
+            .map_err(|e| format!("symlink {}: {e}", link.display()))?;
     }
 
     write_artwork(&paths.install_dir, &paths.icon_dir)?;
 
     let desktop_path = paths.apps_dir.join("peerparty.desktop");
-    fs::write(&desktop_path, desktop_entry_content(&paths.install_dir)).map_err(|e| format!("{}: {e}", desktop_path.display()))?;
+    fs::write(&desktop_path, desktop_entry_content(&paths.install_dir))
+        .map_err(|e| format!("{}: {e}", desktop_path.display()))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -816,12 +913,17 @@ pub fn install_to(paths: &InstallPaths) -> Result<InstallReport, String> {
     if let Some(steam_root) = &paths.steam_root {
         let exe_str = installed_bin.to_string_lossy().into_owned();
         let dir_str = paths.install_dir.to_string_lossy().into_owned();
-        let icon_str = paths.install_dir.join("peerparty.png").to_string_lossy().into_owned();
+        let icon_str = paths
+            .install_dir
+            .join("peerparty.png")
+            .to_string_lossy()
+            .into_owned();
         for user_dir in steam_user_dirs(steam_root) {
             let config_dir = user_dir.join("config");
             let vdf_path = config_dir.join("shortcuts.vdf");
             let existing = if vdf_path.is_file() {
-                let raw = fs::read(&vdf_path).map_err(|e| format!("{}: {e}", vdf_path.display()))?;
+                let raw =
+                    fs::read(&vdf_path).map_err(|e| format!("{}: {e}", vdf_path.display()))?;
                 if !raw.is_empty() {
                     let bak = config_dir.join("shortcuts.vdf.peerparty.bak");
                     let _ = fs::copy(&vdf_path, &bak);
@@ -830,8 +932,10 @@ pub fn install_to(paths: &InstallPaths) -> Result<InstallReport, String> {
             } else {
                 None
             };
-            let (appid, out_bytes) = upsert_shortcuts_vdf(existing.as_deref(), &exe_str, &dir_str, &icon_str)?;
-            fs::create_dir_all(&config_dir).map_err(|e| format!("{}: {e}", config_dir.display()))?;
+            let (appid, out_bytes) =
+                upsert_shortcuts_vdf(existing.as_deref(), &exe_str, &dir_str, &icon_str)?;
+            fs::create_dir_all(&config_dir)
+                .map_err(|e| format!("{}: {e}", config_dir.display()))?;
             let tmp = config_dir.join(format!("shortcuts.vdf.{}.tmp", std::process::id()));
             fs::write(&tmp, &out_bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
             fs::rename(&tmp, &vdf_path).map_err(|e| {
@@ -870,9 +974,11 @@ pub fn install_to(paths: &InstallPaths) -> Result<InstallReport, String> {
 /// Resolves default user-local paths on Linux/SteamOS and runs `install_to`.
 #[cfg(unix)]
 pub fn install_self() -> Result<InstallReport, String> {
-    let home = peerparty_launcher_rt::os::linux::home().ok_or_else(|| "HOME is not set".to_string())?;
+    let home =
+        peerparty_launcher_rt::os::linux::home().ok_or_else(|| "HOME is not set".to_string())?;
     let current_exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
-    let local_share = peerparty_launcher_rt::os::linux::xdg_dir("XDG_DATA_HOME", ".local/share").unwrap_or_else(|| home.join(".local/share"));
+    let local_share = peerparty_launcher_rt::os::linux::xdg_dir("XDG_DATA_HOME", ".local/share")
+        .unwrap_or_else(|| home.join(".local/share"));
     let paths = InstallPaths {
         current_exe,
         install_dir: local_share.join("peerparty"),
@@ -898,8 +1004,11 @@ pub fn install_self() -> Result<InstallReport, String> {
 pub fn sync_installed_self_if_needed() -> Option<Result<String, String>> {
     let home = peerparty_launcher_rt::os::linux::home()?;
     let current_exe = std::env::current_exe().ok()?;
-    let appimage_env = std::env::var_os("APPIMAGE").filter(|v| !v.is_empty()).map(PathBuf::from);
-    let local_share = peerparty_launcher_rt::os::linux::xdg_dir("XDG_DATA_HOME", ".local/share").unwrap_or_else(|| home.join(".local/share"));
+    let appimage_env = std::env::var_os("APPIMAGE")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let local_share = peerparty_launcher_rt::os::linux::xdg_dir("XDG_DATA_HOME", ".local/share")
+        .unwrap_or_else(|| home.join(".local/share"));
     let install_dir = local_share.join("peerparty");
     let build_id = current_build_id();
 
@@ -911,7 +1020,12 @@ pub fn sync_installed_self_if_needed() -> Option<Result<String, String>> {
         return None;
     }
 
-    if !should_sync_installed_copy(&current_exe, appimage_env.as_deref(), &install_dir, &build_id) {
+    if !should_sync_installed_copy(
+        &current_exe,
+        appimage_env.as_deref(),
+        &install_dir,
+        &build_id,
+    ) {
         return None;
     }
 
@@ -928,7 +1042,8 @@ mod tests {
     use super::*;
 
     fn temp_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("peerparty-steamos-{tag}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("peerparty-steamos-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
@@ -936,10 +1051,14 @@ mod tests {
 
     #[test]
     fn detects_steamos_from_os_release_env_and_dmi() {
-        assert!(is_steamos_os_release("NAME=\"SteamOS\"\nID=steamos\nVERSION_ID=3.6\n"));
+        assert!(is_steamos_os_release(
+            "NAME=\"SteamOS\"\nID=steamos\nVERSION_ID=3.6\n"
+        ));
         assert!(is_steamos_os_release("ID=\"steamos\"\n"));
         assert!(is_steamos_os_release("ID=arch\nVARIANT_ID=steamdeck\n"));
-        assert!(is_steamos_os_release("ID=bazzite\nVARIANT_ID=bazzite-deck\n"));
+        assert!(is_steamos_os_release(
+            "ID=bazzite\nVARIANT_ID=bazzite-deck\n"
+        ));
         assert!(is_steamos_os_release("ID=chimeraos\n"));
         assert!(is_steamos_os_release("ID=holo\nID_LIKE=\"arch steamos\"\n"));
         assert!(!is_steamos_os_release("NAME=\"Ubuntu\"\nID=ubuntu\n"));
@@ -949,15 +1068,28 @@ mod tests {
         assert!(is_steamos_env(None, None, Some("Jupiter\n")));
         assert!(is_steamos_env(None, None, Some("Galileo")));
         assert!(is_steamos_env(None, None, Some("Valve Steam Deck")));
-        assert!(!is_steamos_env(Some("ID=arch\n"), Some("0"), Some("Desktop PC")));
+        assert!(!is_steamos_env(
+            Some("ID=arch\n"),
+            Some("0"),
+            Some("Desktop PC")
+        ));
         assert!(!is_steamos_env(None, None, None));
     }
 
     #[test]
     fn prompt_decision_respects_steamos_registered_and_dismissed_state() {
-        assert_eq!(prompt_decision(false, false, false), PromptDecision::HiddenNotSteamOs);
-        assert_eq!(prompt_decision(true, true, false), PromptDecision::HiddenAlreadyRegistered);
-        assert_eq!(prompt_decision(true, false, true), PromptDecision::HiddenDismissed);
+        assert_eq!(
+            prompt_decision(false, false, false),
+            PromptDecision::HiddenNotSteamOs
+        );
+        assert_eq!(
+            prompt_decision(true, true, false),
+            PromptDecision::HiddenAlreadyRegistered
+        );
+        assert_eq!(
+            prompt_decision(true, false, true),
+            PromptDecision::HiddenDismissed
+        );
         assert_eq!(prompt_decision(true, false, false), PromptDecision::Show);
     }
 
@@ -966,23 +1098,45 @@ mod tests {
         // Verified against Python: (zlib.crc32(b'"/home/deck/.local/share/peerparty/peerparty"PeerParty') | 0x80000000) & 0xFFFFFFFF
         let exe_q = "\"/home/deck/.local/share/peerparty/peerparty\"";
         let appid = steam_shortcut_appid(exe_q, "PeerParty");
-        assert!(appid & 0x8000_0000 != 0, "shortcut appid always has high bit set");
-        assert_eq!(crc32_ieee(b"123456789"), 0xCBF4_3926, "standard IEEE 802.3 CRC-32 check value");
+        assert!(
+            appid & 0x8000_0000 != 0,
+            "shortcut appid always has high bit set"
+        );
+        assert_eq!(
+            crc32_ieee(b"123456789"),
+            0xCBF4_3926,
+            "standard IEEE 802.3 CRC-32 check value"
+        );
     }
 
     #[test]
     fn shortcuts_vdf_round_trip_preserves_existing_shortcuts_and_replaces_peerparty() {
-        let s = |k: &str, v: &str| VdfEntry { key: k.into(), value: VdfValue::Str(v.into()) };
-        let u = |k: &str, v: u32| VdfEntry { key: k.into(), value: VdfValue::U32(v) };
+        let s = |k: &str, v: &str| VdfEntry {
+            key: k.into(),
+            value: VdfValue::Str(v.into()),
+        };
+        let u = |k: &str, v: u32| VdfEntry {
+            key: k.into(),
+            value: VdfValue::U32(v),
+        };
         let existing_other = vec![
             u("appid", 0x9123_4567),
             s("AppName", "LanternTool"),
             s("Exe", "\"/usr/bin/lanterntool\""),
             s("StartDir", "\"/usr/bin\""),
             s("LaunchOptions", "--fullscreen"),
-            VdfEntry { key: "CustomFloat".into(), value: VdfValue::Raw4(0x03, [0x00, 0x00, 0x80, 0x3f]) },
-            VdfEntry { key: "CustomU64".into(), value: VdfValue::Raw8(0x07, 42u64.to_le_bytes()) },
-            VdfEntry { key: "tags".into(), value: VdfValue::Map(vec![s("0", "Utilities")]) },
+            VdfEntry {
+                key: "CustomFloat".into(),
+                value: VdfValue::Raw4(0x03, [0x00, 0x00, 0x80, 0x3f]),
+            },
+            VdfEntry {
+                key: "CustomU64".into(),
+                value: VdfValue::Raw8(0x07, 42u64.to_le_bytes()),
+            },
+            VdfEntry {
+                key: "tags".into(),
+                value: VdfValue::Map(vec![s("0", "Utilities")]),
+            },
         ];
         let old_peerparty = vec![
             u("appid", 0x8000_0001),
@@ -993,8 +1147,14 @@ mod tests {
         let initial_root = vec![VdfEntry {
             key: "shortcuts".into(),
             value: VdfValue::Map(vec![
-                VdfEntry { key: "0".into(), value: VdfValue::Map(existing_other.clone()) },
-                VdfEntry { key: "1".into(), value: VdfValue::Map(old_peerparty) },
+                VdfEntry {
+                    key: "0".into(),
+                    value: VdfValue::Map(existing_other.clone()),
+                },
+                VdfEntry {
+                    key: "1".into(),
+                    value: VdfValue::Map(old_peerparty),
+                },
             ]),
         }];
         let mut initial_bytes = Vec::new();
@@ -1004,25 +1164,42 @@ mod tests {
         let exe = "/home/deck/.local/share/peerparty/peerparty";
         let dir = "/home/deck/.local/share/peerparty";
         let icon = "/home/deck/.local/share/peerparty/peerparty.png";
-        let (appid, updated_bytes) = upsert_shortcuts_vdf(Some(&initial_bytes), exe, dir, icon).unwrap();
+        let (appid, updated_bytes) =
+            upsert_shortcuts_vdf(Some(&initial_bytes), exe, dir, icon).unwrap();
         assert!(is_registered_in_vdf(&updated_bytes));
 
         let mut pos = 0;
         let parsed = parse_vdf_map(&updated_bytes, &mut pos, 0).unwrap();
         assert_eq!(pos, updated_bytes.len());
         assert_eq!(parsed.len(), 1);
-        let VdfValue::Map(shortcuts) = &parsed[0].value else { panic!("expected shortcuts map") };
-        assert_eq!(shortcuts.len(), 2, "old PeerParty replaced instead of duplicated");
+        let VdfValue::Map(shortcuts) = &parsed[0].value else {
+            panic!("expected shortcuts map")
+        };
+        assert_eq!(
+            shortcuts.len(),
+            2,
+            "old PeerParty replaced instead of duplicated"
+        );
         assert_eq!(shortcuts[0].key, "0");
-        assert_eq!(shortcuts[0].value, VdfValue::Map(existing_other), "existing shortcut preserved verbatim");
+        assert_eq!(
+            shortcuts[0].value,
+            VdfValue::Map(existing_other),
+            "existing shortcut preserved verbatim"
+        );
         assert_eq!(shortcuts[1].key, "1");
-        let VdfValue::Map(pp) = &shortcuts[1].value else { panic!("expected PeerParty map") };
+        let VdfValue::Map(pp) = &shortcuts[1].value else {
+            panic!("expected PeerParty map")
+        };
         assert!(pp.contains(&u("appid", appid)));
         assert!(pp.contains(&s("AppName", "PeerParty")));
         assert!(pp.contains(&s("Exe", &format!("\"{exe}\""))));
         assert!(pp.contains(&s("StartDir", &format!("\"{dir}\""))));
         assert!(pp.contains(&s("icon", icon)));
-        assert!(!pp.iter().any(|e| e.key.to_ascii_lowercase().contains("compat")), "must not force Proton");
+        assert!(
+            !pp.iter()
+                .any(|e| e.key.to_ascii_lowercase().contains("compat")),
+            "must not force Proton"
+        );
     }
 
     #[test]
@@ -1041,7 +1218,10 @@ mod tests {
             })
             .unwrap();
         let res = handle.join().unwrap();
-        assert!(res.is_err(), "deeply nested binary VDF must error instead of overflowing stack");
+        assert!(
+            res.is_err(),
+            "deeply nested binary VDF must error instead of overflowing stack"
+        );
     }
 
     #[test]
@@ -1061,12 +1241,18 @@ mod tests {
         fs::create_dir_all(&zero_cfg).unwrap();
 
         // Seed an existing shortcut in profile 12345678 so backup & preservation are tested.
-        let s = |k: &str, v: &str| VdfEntry { key: k.into(), value: VdfValue::Str(v.into()) };
+        let s = |k: &str, v: &str| VdfEntry {
+            key: k.into(),
+            value: VdfValue::Str(v.into()),
+        };
         let existing_root = vec![VdfEntry {
             key: "shortcuts".into(),
             value: VdfValue::Map(vec![VdfEntry {
                 key: "0".into(),
-                value: VdfValue::Map(vec![s("AppName", "HarborDeck"), s("Exe", "\"/usr/bin/harbordeck\"")]),
+                value: VdfValue::Map(vec![
+                    s("AppName", "HarborDeck"),
+                    s("Exe", "\"/usr/bin/harbordeck\""),
+                ]),
             }]),
         }];
         let mut existing_bytes = Vec::new();
@@ -1090,8 +1276,14 @@ mod tests {
         assert!(report.copied_windows_exe);
         let appid = report.appid.expect("appid returned");
 
-        assert_eq!(fs::read(paths.install_dir.join("peerparty")).unwrap(), b"fake-linux-elf");
-        assert_eq!(fs::read(paths.install_dir.join("peerparty.exe")).unwrap(), b"fake-windows-pe");
+        assert_eq!(
+            fs::read(paths.install_dir.join("peerparty")).unwrap(),
+            b"fake-linux-elf"
+        );
+        assert_eq!(
+            fs::read(paths.install_dir.join("peerparty.exe")).unwrap(),
+            b"fake-windows-pe"
+        );
         assert!(paths.install_dir.join("peerparty.png").is_file());
         assert!(paths.icon_dir.join("peerparty.png").is_file());
         assert!(paths.install_dir.join("grid-capsule.png").is_file());
@@ -1103,23 +1295,55 @@ mod tests {
         assert!(desktop.contains("Name=PeerParty"));
         assert!(desktop.contains("StartupWMClass=peerparty"));
 
-        assert!(profile_cfg.join("shortcuts.vdf.peerparty.bak").is_file(), "original shortcuts.vdf backed up");
+        assert!(
+            profile_cfg.join("shortcuts.vdf.peerparty.bak").is_file(),
+            "original shortcuts.vdf backed up"
+        );
         assert!(is_registered_in_steam_root(&steam_root));
-        assert!(!zero_cfg.join("shortcuts.vdf").exists(), "userdata/0 untouched");
+        assert!(
+            !zero_cfg.join("shortcuts.vdf").exists(),
+            "userdata/0 untouched"
+        );
 
         let grid = profile_cfg.join("grid");
-        assert_eq!(image::image_dimensions(grid.join(format!("{appid}p.png"))).unwrap(), steamos_art::CAPSULE_SIZE);
-        assert_eq!(image::image_dimensions(grid.join(format!("{appid}.png"))).unwrap(), steamos_art::WIDE_SIZE);
-        assert_eq!(image::image_dimensions(grid.join(format!("{appid}_hero.png"))).unwrap(), steamos_art::HERO_SIZE);
-        assert_eq!(image::image_dimensions(grid.join(format!("{appid}_logo.png"))).unwrap(), steamos_art::LOGO_SIZE);
-        assert_eq!(image::image_dimensions(grid.join(format!("{appid}_icon.png"))).unwrap(), (256, 256));
+        assert_eq!(
+            image::image_dimensions(grid.join(format!("{appid}p.png"))).unwrap(),
+            steamos_art::CAPSULE_SIZE
+        );
+        assert_eq!(
+            image::image_dimensions(grid.join(format!("{appid}.png"))).unwrap(),
+            steamos_art::WIDE_SIZE
+        );
+        assert_eq!(
+            image::image_dimensions(grid.join(format!("{appid}_hero.png"))).unwrap(),
+            steamos_art::HERO_SIZE
+        );
+        assert_eq!(
+            image::image_dimensions(grid.join(format!("{appid}_logo.png"))).unwrap(),
+            steamos_art::LOGO_SIZE
+        );
+        assert_eq!(
+            image::image_dimensions(grid.join(format!("{appid}_icon.png"))).unwrap(),
+            (256, 256)
+        );
 
         // Re-running when already executing from install_dir must succeed without self-truncation.
-        let reinstall_paths = InstallPaths { current_exe: paths.install_dir.join("peerparty"), ..paths };
+        let reinstall_paths = InstallPaths {
+            current_exe: paths.install_dir.join("peerparty"),
+            ..paths
+        };
         let report2 = install_to(&reinstall_paths).unwrap();
         assert_eq!(report2.appid, Some(appid));
-        assert_eq!(fs::read(reinstall_paths.install_dir.join("peerparty")).unwrap(), b"fake-linux-elf");
-        assert_eq!(fs::read_to_string(reinstall_paths.install_dir.join(VERSION_FILE)).unwrap().trim(), current_build_id());
+        assert_eq!(
+            fs::read(reinstall_paths.install_dir.join("peerparty")).unwrap(),
+            b"fake-linux-elf"
+        );
+        assert_eq!(
+            fs::read_to_string(reinstall_paths.install_dir.join(VERSION_FILE))
+                .unwrap()
+                .trim(),
+            current_build_id()
+        );
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -1135,7 +1359,8 @@ mod tests {
         fs::create_dir_all(&cfg_b).unwrap();
         fs::create_dir_all(&empty_c).unwrap();
 
-        let (_, pp_vdf) = upsert_shortcuts_vdf(None, "/opt/peerparty", "/opt", "/opt/peerparty.png").unwrap();
+        let (_, pp_vdf) =
+            upsert_shortcuts_vdf(None, "/opt/peerparty", "/opt", "/opt/peerparty.png").unwrap();
         fs::write(cfg_a.join("shortcuts.vdf"), &pp_vdf).unwrap();
         // Profile B has no PeerParty shortcut yet -> not registered overall.
         assert!(!is_registered_in_steam_root(&steam_root));
@@ -1167,24 +1392,67 @@ mod tests {
         fs::write(&downloaded_win, b"new-pe").unwrap();
 
         // Missing .version stamp (legacy install) -> should sync.
-        assert!(should_sync_installed_copy(&downloaded_bin, None, &install_dir, "nightly (abc1234)"));
+        assert!(should_sync_installed_copy(
+            &downloaded_bin,
+            None,
+            &install_dir,
+            "nightly (abc1234)"
+        ));
         // Running from install_dir itself (directly or via APPIMAGE) -> never sync.
-        assert!(!should_sync_installed_copy(&installed_bin, None, &install_dir, "nightly (abc1234)"));
-        assert!(!should_sync_installed_copy(&downloaded_bin, Some(&installed_bin), &install_dir, "nightly (abc1234)"));
+        assert!(!should_sync_installed_copy(
+            &installed_bin,
+            None,
+            &install_dir,
+            "nightly (abc1234)"
+        ));
+        assert!(!should_sync_installed_copy(
+            &downloaded_bin,
+            Some(&installed_bin),
+            &install_dir,
+            "nightly (abc1234)"
+        ));
 
         // Perform sync and verify binaries + version stamp updated.
         assert!(sync_installed_binaries(&downloaded_bin, &install_dir, "v1.6.0").unwrap());
         assert_eq!(fs::read(&installed_bin).unwrap(), b"new-elf");
-        assert_eq!(fs::read(install_dir.join("peerparty.exe")).unwrap(), b"new-pe");
-        assert_eq!(fs::read_to_string(install_dir.join(VERSION_FILE)).unwrap().trim(), "v1.6.0");
+        assert_eq!(
+            fs::read(install_dir.join("peerparty.exe")).unwrap(),
+            b"new-pe"
+        );
+        assert_eq!(
+            fs::read_to_string(install_dir.join(VERSION_FILE))
+                .unwrap()
+                .trim(),
+            "v1.6.0"
+        );
 
         // Same version -> no sync.
-        assert!(!should_sync_installed_copy(&downloaded_bin, None, &install_dir, "v1.6.0"));
+        assert!(!should_sync_installed_copy(
+            &downloaded_bin,
+            None,
+            &install_dir,
+            "v1.6.0"
+        ));
         // Older stable semver -> no silent downgrade.
-        assert!(!should_sync_installed_copy(&downloaded_bin, None, &install_dir, "v1.5.4"));
+        assert!(!should_sync_installed_copy(
+            &downloaded_bin,
+            None,
+            &install_dir,
+            "v1.5.4"
+        ));
         // Newer stable semver or nightly -> sync.
-        assert!(should_sync_installed_copy(&downloaded_bin, None, &install_dir, "v1.6.1"));
-        assert!(should_sync_installed_copy(&downloaded_bin, None, &install_dir, "nightly (def5678)"));
+        assert!(should_sync_installed_copy(
+            &downloaded_bin,
+            None,
+            &install_dir,
+            "v1.6.1"
+        ));
+        assert!(should_sync_installed_copy(
+            &downloaded_bin,
+            None,
+            &install_dir,
+            "nightly (def5678)"
+        ));
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -1199,17 +1467,36 @@ mod tests {
 
     #[test]
     fn shortcut_sets_allow_desktop_config_zero_and_computes_rungameid() {
-        let (appid, vdf) = upsert_shortcuts_vdf(None, "/home/deck/.local/share/peerparty/peerparty", "/home/deck/.local/share/peerparty", "/home/deck/.local/share/peerparty/peerparty.png").unwrap();
+        let (appid, vdf) = upsert_shortcuts_vdf(
+            None,
+            "/home/deck/.local/share/peerparty/peerparty",
+            "/home/deck/.local/share/peerparty",
+            "/home/deck/.local/share/peerparty/peerparty.png",
+        )
+        .unwrap();
         assert_eq!(find_peerparty_shortcut_in_vdf(&vdf), Some((appid, Some(0))));
-        assert_eq!(steam_shortcut_rungameid(0x8000_0001), (0x8000_0001u64 << 32) | 0x0200_0000);
+        assert_eq!(
+            steam_shortcut_rungameid(0x8000_0001),
+            (0x8000_0001u64 << 32) | 0x0200_0000
+        );
         // No-op when already 0.
         assert_eq!(set_peerparty_allow_desktop_config(&vdf, 0).unwrap(), None);
         // Flipping to 1 and back to 0 round-trips cleanly.
-        let (id1, vdf1) = set_peerparty_allow_desktop_config(&vdf, 1).unwrap().expect("changed to 1");
+        let (id1, vdf1) = set_peerparty_allow_desktop_config(&vdf, 1)
+            .unwrap()
+            .expect("changed to 1");
         assert_eq!(id1, appid);
-        assert_eq!(find_peerparty_shortcut_in_vdf(&vdf1), Some((appid, Some(1))));
-        let (id0, vdf0) = set_peerparty_allow_desktop_config(&vdf1, 0).unwrap().expect("changed back to 0");
+        assert_eq!(
+            find_peerparty_shortcut_in_vdf(&vdf1),
+            Some((appid, Some(1)))
+        );
+        let (id0, vdf0) = set_peerparty_allow_desktop_config(&vdf1, 0)
+            .unwrap()
+            .expect("changed back to 0");
         assert_eq!(id0, appid);
-        assert_eq!(find_peerparty_shortcut_in_vdf(&vdf0), Some((appid, Some(0))));
+        assert_eq!(
+            find_peerparty_shortcut_in_vdf(&vdf0),
+            Some((appid, Some(0)))
+        );
     }
 }

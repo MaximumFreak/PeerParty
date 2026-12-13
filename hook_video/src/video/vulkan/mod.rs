@@ -35,11 +35,11 @@
 //! to its swap chains' usage, and the loader's exports of these functions patched too
 //! (for games that call them directly rather than through the lookups).
 
+use peerparty_core::sync::traced::Mutex;
 use std::collections::HashMap;
 use std::ffi::{CStr, c_char};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{LazyLock, OnceLock};
-use peerparty_core::sync::traced::Mutex;
 
 use retour::GenericDetour;
 
@@ -47,8 +47,8 @@ use super::{com, frame, vkshaders};
 
 #[path = "../vkcapture.rs"]
 mod vkcapture;
-use crate::sys::hook::with_lock;
 use crate::log;
+use crate::sys::hook::with_lock;
 
 mod ffi;
 mod gfx;
@@ -118,19 +118,40 @@ pub(super) mod test_vk {
     impl TestInstance {
         pub(super) fn open(api: u32) -> Option<Self> {
             let module = com::load("vulkan-1.dll");
-            let gipa: GetProc = unsafe { std::mem::transmute(com::proc(module, c"vkGetInstanceProcAddr")?) };
+            let gipa: GetProc =
+                unsafe { std::mem::transmute(com::proc(module, c"vkGetInstanceProcAddr")?) };
             let ip = |inst: usize, n: &CStr| unsafe { gipa(inst, n.as_ptr()) };
-            type CreateInstance = unsafe extern "system" fn(*const InstanceInfo, usize, *mut usize) -> i32;
-            let create_instance: CreateInstance = unsafe { std::mem::transmute(ip(0, c"vkCreateInstance")) };
-            let app = AppInfo { s_type: 0, next: 0, name: 0, version: 0, engine: 0, engine_version: 0, api };
-            let ii = InstanceInfo { s_type: 1, next: 0, flags: 0, app: &app, layer_count: 0, layers: 0, ext_count: 0, exts: 0 };
+            type CreateInstance =
+                unsafe extern "system" fn(*const InstanceInfo, usize, *mut usize) -> i32;
+            let create_instance: CreateInstance =
+                unsafe { std::mem::transmute(ip(0, c"vkCreateInstance")) };
+            let app = AppInfo {
+                s_type: 0,
+                next: 0,
+                name: 0,
+                version: 0,
+                engine: 0,
+                engine_version: 0,
+                api,
+            };
+            let ii = InstanceInfo {
+                s_type: 1,
+                next: 0,
+                flags: 0,
+                app: &app,
+                layer_count: 0,
+                layers: 0,
+                ext_count: 0,
+                exts: 0,
+            };
             let mut inst = 0usize;
             if unsafe { create_instance(&ii, 0, &mut inst) } != 0 {
                 eprintln!("no Vulkan instance: skipped");
                 return None;
             }
             type Enumerate = unsafe extern "system" fn(usize, *mut u32, *mut usize) -> i32;
-            let enumerate: Enumerate = unsafe { std::mem::transmute(ip(inst, c"vkEnumeratePhysicalDevices")) };
+            let enumerate: Enumerate =
+                unsafe { std::mem::transmute(ip(inst, c"vkEnumeratePhysicalDevices")) };
             let mut n = 1u32;
             let mut phys = 0usize;
             unsafe { enumerate(inst, &mut n, &mut phys) };
@@ -139,13 +160,24 @@ pub(super) mod test_vk {
                 return None;
             }
             type Families = unsafe extern "system" fn(usize, *mut u32, *mut [u32; 6]);
-            let families: Families = unsafe { std::mem::transmute(ip(inst, c"vkGetPhysicalDeviceQueueFamilyProperties")) };
+            let families: Families = unsafe {
+                std::mem::transmute(ip(inst, c"vkGetPhysicalDeviceQueueFamilyProperties"))
+            };
             let mut fc = 0u32;
             unsafe { families(phys, &mut fc, std::ptr::null_mut()) };
             let mut props = vec![[0u32; 6]; fc as usize];
             unsafe { families(phys, &mut fc, props.as_mut_ptr()) };
-            let family = props.iter().position(|p| p[0] & 1 != 0).expect("a graphics queue") as u32;
-            Some(Self { module, gipa, inst, phys, family })
+            let family = props
+                .iter()
+                .position(|p| p[0] & 1 != 0)
+                .expect("a graphics queue") as u32;
+            Some(Self {
+                module,
+                gipa,
+                inst,
+                phys,
+                family,
+            })
         }
 
         pub(super) fn ip(&self, n: &CStr) -> usize {
@@ -153,10 +185,14 @@ pub(super) mod test_vk {
         }
 
         pub(super) fn create_device<T>(&self, info: &T) -> (usize, usize, GetProc, Funcs) {
-            type CreateDev = unsafe extern "system" fn(usize, *const std::ffi::c_void, usize, *mut usize) -> i32;
+            type CreateDev =
+                unsafe extern "system" fn(usize, *const std::ffi::c_void, usize, *mut usize) -> i32;
             let create_dev: CreateDev = unsafe { std::mem::transmute(self.ip(c"vkCreateDevice")) };
             let mut dev = 0usize;
-            assert_eq!(unsafe { create_dev(self.phys, (info as *const T).cast(), 0, &mut dev) }, 0);
+            assert_eq!(
+                unsafe { create_dev(self.phys, (info as *const T).cast(), 0, &mut dev) },
+                0
+            );
             let gdpa: GetProc = unsafe { std::mem::transmute(self.ip(c"vkGetDeviceProcAddr")) };
             let dp = |n: &CStr| unsafe { gdpa(dev, n.as_ptr()) };
             let fx = funcs_with(dp, self.module).expect("device functions");
@@ -173,8 +209,8 @@ mod tests;
 
 use ffi::*;
 use gfx::*;
-pub use hooks::{presented_recently, presents_anywhere, presents_to};
 use hooks::*;
+pub use hooks::{presented_recently, presents_anywhere, presents_to};
 
 struct Swap {
     /// The device it was made on.
@@ -228,7 +264,15 @@ unsafe impl Send for Dev {}
 
 impl Dev {
     fn new(phys: usize, capture: Option<vkcapture::VkCapture>) -> Dev {
-        Dev { phys, funcs: None, pools: HashMap::new(), gfx: None, capture, families: Vec::new(), default_queue_family: None }
+        Dev {
+            phys,
+            funcs: None,
+            pools: HashMap::new(),
+            gfx: None,
+            capture,
+            families: Vec::new(),
+            default_queue_family: None,
+        }
     }
 
     /// Queue family `family`'s `VkQueueFlags` (0 when not known).
@@ -249,7 +293,12 @@ impl Dev {
 
     /// Everything PeerParty made on the device (`dev`, idle), and the views of `swaps`'
     /// images; the copies' thread ends first.
-    fn destroy(mut self, dev: usize, swaps: Vec<Swap>, virtual_swaps: Vec<virtual_swapchain::VirtualSwapchain>) {
+    fn destroy(
+        mut self,
+        dev: usize,
+        swaps: Vec<Swap>,
+        virtual_swaps: Vec<virtual_swapchain::VirtualSwapchain>,
+    ) {
         let Some(fx) = self.funcs.take() else {
             // Nothing drawn or copied: nothing of PeerParty's on the device.
             return;
@@ -291,7 +340,8 @@ struct World {
     virtual_swaps: HashMap<u64, virtual_swapchain::VirtualSwapchain>,
 }
 
-static WORLD: LazyLock<Mutex<World>> = LazyLock::new(|| Mutex::new("video.vk.world", World::default()));
+static WORLD: LazyLock<Mutex<World>> =
+    LazyLock::new(|| Mutex::new("video.vk.world", World::default()));
 
 pub fn install() -> bool {
     // The real work happened at load (`loaded`); this only says whether it did.
@@ -328,7 +378,9 @@ pub fn loaded() {
 /// is putting the hooks in already, if one is (it may need the loader lock this thread
 /// holds, to load winevulkan.dll).
 pub fn loaded_in_loader() {
-    let Some(_one) = LOADING.try_lock() else { return };
+    let Some(_one) = LOADING.try_lock() else {
+        return;
+    };
     install_now();
 }
 
@@ -347,7 +399,12 @@ fn install_now() {
     if m.is_null() {
         return;
     }
-    let (Some(gdpa), Some(gipa)) = (com::proc(m, c"vkGetDeviceProcAddr"), com::proc(m, c"vkGetInstanceProcAddr")) else { return };
+    let (Some(gdpa), Some(gipa)) = (
+        com::proc(m, c"vkGetDeviceProcAddr"),
+        com::proc(m, c"vkGetInstanceProcAddr"),
+    ) else {
+        return;
+    };
     {
         let mut r = crate::sys::lock(&REAL);
         r.create_device = com::proc(m, c"vkCreateDevice").unwrap_or(0);
@@ -365,32 +422,54 @@ fn install_now() {
         r.destroy_device = com::proc(m, c"vkDestroyDevice").unwrap_or(0);
         r.create_surface = com::proc(m, c"vkCreateWin32SurfaceKHR").unwrap_or(0);
         r.get_mem_props2 = com::proc(m, c"vkGetPhysicalDeviceMemoryProperties2").unwrap_or(0);
-        r.get_mem_props2_khr = com::proc(m, c"vkGetPhysicalDeviceMemoryProperties2KHR").unwrap_or(0);
+        r.get_mem_props2_khr =
+            com::proc(m, c"vkGetPhysicalDeviceMemoryProperties2KHR").unwrap_or(0);
     }
     // The surface export always: a game calling it directly still has its windows known.
     let surface_addr = com::proc(m, c"vkCreateWin32SurfaceKHR");
-    let surface = with_lock(|| patch(&X_CREATE_SURFACE, surface_addr, create_surface_export as CreateSurface));
+    let surface = with_lock(|| {
+        patch(
+            &X_CREATE_SURFACE,
+            surface_addr,
+            create_surface_export as CreateSurface,
+        )
+    });
     if surface == 0 {
-        log!("present: Vulkan's vkCreateWin32SurfaceKHR export not patched (a surface made through it has no window known)");
+        log!(
+            "present: Vulkan's vkCreateWin32SurfaceKHR export not patched (a surface made through it has no window known)"
+        );
     }
     if super::vram::share().is_some() {
         let mem_props2_addr = com::proc(m, c"vkGetPhysicalDeviceMemoryProperties2");
-        let _ = with_lock(|| patch(&X_GET_MEM_PROPS2, mem_props2_addr, get_mem_props2_export as GetMemProps2));
+        let _ = with_lock(|| {
+            patch(
+                &X_GET_MEM_PROPS2,
+                mem_props2_addr,
+                get_mem_props2_export as GetMemProps2,
+            )
+        });
     }
     if super::capture::wanted() && !EXPORTS_PATCHED.swap(true, Ordering::AcqRel) {
         patch_exports(m);
     }
     let ok = with_lock(|| {
         let mut n = 0;
-        for (slot, addr, detour) in [(&GET_DEVICE_PROC, gdpa, get_device_proc as GetProc), (&GET_INSTANCE_PROC, gipa, get_instance_proc as GetProc)] {
+        for (slot, addr, detour) in [
+            (&GET_DEVICE_PROC, gdpa, get_device_proc as GetProc),
+            (&GET_INSTANCE_PROC, gipa, get_instance_proc as GetProc),
+        ] {
             let target: GetProc = unsafe { std::mem::transmute(addr) };
             if let Ok(h) = unsafe { GenericDetour::new(target, detour) } {
                 let _ = slot.set(h);
-                n += usize::from(crate::sys::hook::frozen(addr, || unsafe { slot.get().unwrap().enable() }).is_ok());
+                n += usize::from(
+                    crate::sys::hook::frozen(addr, || unsafe { slot.get().unwrap().enable() })
+                        .is_ok(),
+                );
             }
         }
         n
     });
-    log!("present: Vulkan loaded, {ok} of 2 lookups hooked (the overlay can be drawn into its frames)");
+    log!(
+        "present: Vulkan loaded, {ok} of 2 lookups hooked (the overlay can be drawn into its frames)"
+    );
 }
-

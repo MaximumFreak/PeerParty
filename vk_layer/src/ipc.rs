@@ -34,20 +34,30 @@ fn send_raw_nonblocking(fd: RawFd, buf: &[u8], fds: &[RawFd]) -> io::Result<usiz
         let fds_bytes = std::mem::size_of_val(fds);
         let space = unsafe { libc::CMSG_SPACE(fds_bytes as u32) } as usize;
         if space > std::mem::size_of_val(&cmsg_buf) {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "cmsg buffer overflow"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "cmsg buffer overflow",
+            ));
         }
         msg.msg_control = cmsg_buf.as_mut_ptr() as *mut libc::c_void;
         msg.msg_controllen = space as _;
 
         let cmsg = unsafe { libc::CMSG_FIRSTHDR(&msg) };
         if cmsg.is_null() {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "missing cmsg header"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "missing cmsg header",
+            ));
         }
         unsafe {
             (*cmsg).cmsg_level = libc::SOL_SOCKET;
             (*cmsg).cmsg_type = libc::SCM_RIGHTS;
             (*cmsg).cmsg_len = libc::CMSG_LEN(fds_bytes as u32) as _;
-            std::ptr::copy_nonoverlapping(fds.as_ptr() as *const u8, libc::CMSG_DATA(cmsg), fds_bytes);
+            std::ptr::copy_nonoverlapping(
+                fds.as_ptr() as *const u8,
+                libc::CMSG_DATA(cmsg),
+                fds_bytes,
+            );
         }
     }
 
@@ -74,7 +84,10 @@ fn send_raw_nonblocking(fd: RawFd, buf: &[u8], fds: &[RawFd]) -> io::Result<usiz
 #[cfg(test)]
 pub(crate) fn send_msg_with_fds(fd: RawFd, payload: &[u8], fds: &[RawFd]) -> io::Result<()> {
     if payload.is_empty() || payload.len() > MAX_RECV_BUF || fds.len() > MAX_SEND_FDS {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid dmabuf payload or fd count"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid dmabuf payload or fd count",
+        ));
     }
 
     let mut frame = Vec::with_capacity(4 + payload.len());
@@ -126,7 +139,10 @@ impl DmabufClient {
             .ok()
             .and_then(|v| v.trim().parse::<u32>().ok())
             .unwrap_or(0);
-        let hello = DmabufMsg::Hello(DmabufHello { pid: std::process::id(), slot });
+        let hello = DmabufMsg::Hello(DmabufHello {
+            pid: std::process::id(),
+            slot,
+        });
         let mut client = Self {
             stream,
             recv_buf: Vec::with_capacity(256),
@@ -200,7 +216,11 @@ impl DmabufClient {
             if self.pending_off < self.pending_send.len() {
                 events |= libc::POLLOUT;
             }
-            let mut pfd = libc::pollfd { fd, events, revents: 0 };
+            let mut pfd = libc::pollfd {
+                fd,
+                events,
+                revents: 0,
+            };
             let rc = unsafe { libc::poll(&mut pfd, 1, wait_ms) };
             if rc < 0 {
                 if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
@@ -223,7 +243,10 @@ impl DmabufClient {
 
     fn flush_pending(&mut self) -> io::Result<()> {
         if self.is_dead() {
-            return Err(io::Error::new(io::ErrorKind::BrokenPipe, "dmabuf socket closed"));
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "dmabuf socket closed",
+            ));
         }
         let fd = self.stream.as_raw_fd();
         while self.pending_off < self.pending_send.len() {
@@ -258,7 +281,10 @@ impl DmabufClient {
         let payload_len = self.send_buf.len() - 4;
         if payload_len == 0 || payload_len > MAX_RECV_BUF || fds.len() > MAX_SEND_FDS {
             self.send_buf.clear();
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid dmabuf payload or fd count"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid dmabuf payload or fd count",
+            ));
         }
         self.send_buf[..4].copy_from_slice(&(payload_len as u32).to_le_bytes());
 
@@ -293,7 +319,10 @@ impl DmabufClient {
         mut on_reject: impl FnMut(DmabufSurfaceReject),
     ) -> io::Result<()> {
         if self.is_dead() {
-            return Err(io::Error::new(io::ErrorKind::BrokenPipe, "dmabuf socket closed"));
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "dmabuf socket closed",
+            ));
         }
         if let Err(e) = self.flush_pending()
             && e.kind() != io::ErrorKind::WouldBlock
@@ -361,7 +390,10 @@ impl DmabufClient {
                 } else if n == 0 {
                     self.state = ClientState::Dead;
                     self.pending_fds.clear();
-                    return Err(io::Error::new(io::ErrorKind::BrokenPipe, "dmabuf host disconnected"));
+                    return Err(io::Error::new(
+                        io::ErrorKind::BrokenPipe,
+                        "dmabuf host disconnected",
+                    ));
                 } else {
                     let err = io::Error::last_os_error();
                     if err.kind() == io::ErrorKind::Interrupted {
@@ -385,7 +417,10 @@ impl DmabufClient {
                     self.recv_buf.clear();
                     self.pending_fds.clear();
                     self.state = ClientState::Dead;
-                    return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid dmabuf frame length"));
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "invalid dmabuf frame length",
+                    ));
                 }
                 if self.recv_buf.len() - consumed < 4 + len {
                     break;
@@ -418,7 +453,10 @@ impl DmabufClient {
     }
 
     #[cfg(test)]
-    pub(crate) fn try_recv_releases(&mut self, on_release: impl FnMut(DmabufRelease)) -> io::Result<()> {
+    pub(crate) fn try_recv_releases(
+        &mut self,
+        on_release: impl FnMut(DmabufRelease),
+    ) -> io::Result<()> {
         self.try_recv_messages(on_release, |_| {})
     }
 }
@@ -483,7 +521,10 @@ mod tests {
         let (pipe_r, pipe_w) = (pipe_fds[0], pipe_fds[1]);
 
         let mut planes = [DmabufPlane::default(); MAX_PLANES];
-        planes[0] = DmabufPlane { offset: 0, stride: 1280 * 4 };
+        planes[0] = DmabufPlane {
+            offset: 0,
+            stride: 1280 * 4,
+        };
         let surface = DmabufMsg::Surface(DmabufSurface {
             generation: 1,
             width: 1280,
@@ -513,7 +554,13 @@ mod tests {
         );
         let mut read_back = [0u8; 4];
         assert_eq!(
-            unsafe { libc::read(received_r, read_back.as_mut_ptr() as *mut libc::c_void, read_back.len()) },
+            unsafe {
+                libc::read(
+                    received_r,
+                    read_back.as_mut_ptr() as *mut libc::c_void,
+                    read_back.len(),
+                )
+            },
             4
         );
         assert_eq!(read_back, marker);
@@ -541,11 +588,19 @@ mod tests {
         };
 
         let mut got = Vec::new();
-        client.try_recv_releases(|r| got.push(r)).expect("empty recv");
+        client
+            .try_recv_releases(|r| got.push(r))
+            .expect("empty recv");
         assert!(got.is_empty());
 
-        let r0 = DmabufRelease { generation: 3, slot: 0 };
-        let r1 = DmabufRelease { generation: 3, slot: 2 };
+        let r0 = DmabufRelease {
+            generation: 3,
+            slot: 0,
+        };
+        let r1 = DmabufRelease {
+            generation: 3,
+            slot: 2,
+        };
         let caps = DmabufHostCaps {
             device_uuid: [0xaa; 16],
             driver_uuid: [0xbb; 16],
@@ -555,14 +610,39 @@ mod tests {
                 modifiers: vec![0x0200_0000_0000_0001, DRM_FORMAT_MOD_LINEAR],
             }],
         };
-        let rej = DmabufSurfaceReject { generation: 3, force_linear: true };
-        send_msg_with_fds(host_stream.as_raw_fd(), &DmabufMsg::HostCaps(caps.clone()).encode(), &[]).expect("host send caps");
-        send_msg_with_fds(host_stream.as_raw_fd(), &DmabufMsg::Release(r0).encode(), &[]).expect("host send r0");
-        send_msg_with_fds(host_stream.as_raw_fd(), &DmabufMsg::SurfaceReject(rej).encode(), &[]).expect("host send rej");
-        send_msg_with_fds(host_stream.as_raw_fd(), &DmabufMsg::Release(r1).encode(), &[]).expect("host send r1");
+        let rej = DmabufSurfaceReject {
+            generation: 3,
+            force_linear: true,
+        };
+        send_msg_with_fds(
+            host_stream.as_raw_fd(),
+            &DmabufMsg::HostCaps(caps.clone()).encode(),
+            &[],
+        )
+        .expect("host send caps");
+        send_msg_with_fds(
+            host_stream.as_raw_fd(),
+            &DmabufMsg::Release(r0).encode(),
+            &[],
+        )
+        .expect("host send r0");
+        send_msg_with_fds(
+            host_stream.as_raw_fd(),
+            &DmabufMsg::SurfaceReject(rej).encode(),
+            &[],
+        )
+        .expect("host send rej");
+        send_msg_with_fds(
+            host_stream.as_raw_fd(),
+            &DmabufMsg::Release(r1).encode(),
+            &[],
+        )
+        .expect("host send r1");
 
         let mut rejects = Vec::new();
-        client.try_recv_messages(|r| got.push(r), |j| rejects.push(j)).expect("recv messages");
+        client
+            .try_recv_messages(|r| got.push(r), |j| rejects.push(j))
+            .expect("recv messages");
         assert_eq!(client.host_caps(), Some(&caps));
         assert_eq!(got, vec![r0, r1]);
         assert_eq!(rejects, vec![rej]);
@@ -687,7 +767,11 @@ mod tests {
         drop(host_stream);
         assert!(client.try_recv_releases(|_| {}).is_err());
         assert!(client.is_dead());
-        assert!(client.send_msg(&DmabufMsg::Hello(DmabufHello { pid: 1, slot: 0 }), &[]).is_err());
+        assert!(
+            client
+                .send_msg(&DmabufMsg::Hello(DmabufHello { pid: 1, slot: 0 }), &[])
+                .is_err()
+        );
 
         let (client_stream2, host_stream2) = UnixStream::pair().expect("unix stream pair");
         client_stream2.set_nonblocking(true).expect("nonblocking");
@@ -702,7 +786,11 @@ mod tests {
             pace_ring: None,
         };
         drop(host_stream2);
-        assert!(client2.send_msg(&DmabufMsg::Hello(DmabufHello { pid: 1, slot: 0 }), &[]).is_err());
+        assert!(
+            client2
+                .send_msg(&DmabufMsg::Hello(DmabufHello { pid: 1, slot: 0 }), &[])
+                .is_err()
+        );
         assert!(client2.is_dead());
     }
 
@@ -727,7 +815,10 @@ mod tests {
         // Write as one coalesced buffer so Linux AF_UNIX per-sendmsg sk_buff accounting does not
         // fill the default socket buffer before the client drains it.
         let expected: Vec<DmabufRelease> = (0..300u32)
-            .map(|i| DmabufRelease { generation: i + 1, slot: (i % 3) as u8 })
+            .map(|i| DmabufRelease {
+                generation: i + 1,
+                slot: (i % 3) as u8,
+            })
             .collect();
         let mut wire = Vec::with_capacity(expected.len() * 21);
         for &rel in &expected {
@@ -739,7 +830,9 @@ mod tests {
         host_stream.write_all(&wire).expect("host write burst");
 
         let mut got = Vec::new();
-        client.try_recv_releases(|r| got.push(r)).expect("drain burst");
+        client
+            .try_recv_releases(|r| got.push(r))
+            .expect("drain burst");
         assert_eq!(got, expected);
         assert!(!client.is_dead());
     }
@@ -761,8 +854,12 @@ mod tests {
             pace_ring: None,
         };
 
-        host_stream.write_all(&0u32.to_le_bytes()).expect("write zero length");
-        let err = client.try_recv_releases(|_| {}).expect_err("zero length must error");
+        host_stream
+            .write_all(&0u32.to_le_bytes())
+            .expect("write zero length");
+        let err = client
+            .try_recv_releases(|_| {})
+            .expect_err("zero length must error");
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
         assert!(client.is_dead());
     }
@@ -818,11 +915,18 @@ mod tests {
         )
         .expect("send pace ring");
 
-        client.try_recv_messages(|_| {}, |_| {}).expect("recv pace ring");
+        client
+            .try_recv_messages(|_| {}, |_| {})
+            .expect("recv pace ring");
         let pace = client.pace_ring().expect("mapped pace ring");
         assert_eq!(pace.header().sync_divisor(), 2);
         host_hdr.presented();
-        assert_eq!(pace.header().presents.load(std::sync::atomic::Ordering::Acquire), 1);
+        assert_eq!(
+            pace.header()
+                .presents
+                .load(std::sync::atomic::Ordering::Acquire),
+            1
+        );
 
         unsafe {
             libc::munmap(host_ptr, 4096);
@@ -863,7 +967,10 @@ mod tests {
         let elapsed = started.elapsed();
         assert_eq!(client.host_caps(), Some(&caps));
         assert!(!client.is_dead());
-        assert!(elapsed < Duration::from_millis(350), "expected early wakeup, took {elapsed:?}");
+        assert!(
+            elapsed < Duration::from_millis(350),
+            "expected early wakeup, took {elapsed:?}"
+        );
 
         // Already-ready client returns immediately on subsequent calls.
         let started_ready = Instant::now();

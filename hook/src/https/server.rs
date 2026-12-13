@@ -47,7 +47,10 @@ pub fn serve(conn: TcpStream) {
                 // kept-alive connection the game left idle past the read timeout.
                 if !matches!(
                     e.kind(),
-                    io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset | io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                    io::ErrorKind::UnexpectedEof
+                        | io::ErrorKind::ConnectionReset
+                        | io::ErrorKind::TimedOut
+                        | io::ErrorKind::WouldBlock
                 ) {
                     log!("https connection ended: {e}");
                 }
@@ -59,18 +62,29 @@ pub fn serve(conn: TcpStream) {
             .is_some_and(|v| v.eq_ignore_ascii_case("close"));
         let service = super::service_for(req.header("Host"));
         if let Some(upgrade) = service.upgrade
-            && req.header("Upgrade").is_some_and(|v| v.eq_ignore_ascii_case("websocket"))
+            && req
+                .header("Upgrade")
+                .is_some_and(|v| v.eq_ignore_ascii_case("websocket"))
         {
             upgrade(tls, &req, pending);
             return;
         }
         EXTRA.with(|e| e.borrow_mut().clear());
         let (status, body) = (service.handle)(&req);
-        let extra: String = EXTRA.with(|e| e.borrow_mut().drain(..).map(|(k, v)| format!("{k}: {v}\r\n")).collect());
+        let extra: String = EXTRA.with(|e| {
+            e.borrow_mut()
+                .drain(..)
+                .map(|(k, v)| format!("{k}: {v}\r\n"))
+                .collect()
+        });
         let head = format!(
             "HTTP/1.1 {status} {}\r\n{extra}{}Content-Length: {}\r\nX-RequestId: peerparty\r\n{}\r\n",
             reason(status),
-            if status == 204 { "" } else { "Content-Type: application/json; charset=utf-8\r\n" },
+            if status == 204 {
+                ""
+            } else {
+                "Content-Type: application/json; charset=utf-8\r\n"
+            },
             body.len(),
             if close { "Connection: close\r\n" } else { "" }
         );
@@ -187,7 +201,10 @@ fn parse_content_length(headers: &[(String, String)]) -> io::Result<usize> {
             continue;
         }
         if v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "bad Content-Length"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "bad Content-Length",
+            ));
         }
         let parsed: usize = v
             .parse()
@@ -195,7 +212,10 @@ fn parse_content_length(headers: &[(String, String)]) -> io::Result<usize> {
         if let Some(prev) = len
             && prev != parsed
         {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "conflicting Content-Length"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "conflicting Content-Length",
+            ));
         }
         len = Some(parsed);
     }
@@ -209,15 +229,25 @@ mod tests {
     #[test]
     fn content_length_rejects_invalid_and_conflicting_values() {
         let hdrs = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
-            pairs.iter().map(|(k, v)| ((*k).into(), (*v).into())).collect()
+            pairs
+                .iter()
+                .map(|(k, v)| ((*k).into(), (*v).into()))
+                .collect()
         };
         assert_eq!(parse_content_length(&hdrs(&[])).unwrap(), 0);
-        assert_eq!(parse_content_length(&hdrs(&[("Content-Length", "42")])).unwrap(), 42);
         assert_eq!(
-            parse_content_length(&hdrs(&[("Content-Length", "42"), ("content-length", "42")])).unwrap(),
+            parse_content_length(&hdrs(&[("Content-Length", "42")])).unwrap(),
             42
         );
-        assert!(parse_content_length(&hdrs(&[("Content-Length", "42"), ("Content-Length", "7")])).is_err());
+        assert_eq!(
+            parse_content_length(&hdrs(&[("Content-Length", "42"), ("content-length", "42")]))
+                .unwrap(),
+            42
+        );
+        assert!(
+            parse_content_length(&hdrs(&[("Content-Length", "42"), ("Content-Length", "7")]))
+                .is_err()
+        );
         assert!(parse_content_length(&hdrs(&[("Content-Length", "abc")])).is_err());
         assert!(parse_content_length(&hdrs(&[("Content-Length", "+5")])).is_err());
     }

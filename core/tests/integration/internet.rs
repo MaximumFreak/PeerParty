@@ -22,8 +22,12 @@ fn base_port(offset: u16) -> u16 {
     // This file's own block of ports, claimed for this process from every other test
     // on this PC (core/src/test_ports.rs).
     static BASE: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
-    assert!(offset < peerparty_core::test_ports::BLOCK, "port offset {offset} is past the block");
-    *BASE.get_or_init(|| peerparty_core::test_ports::claim(peerparty_core::test_ports::BLOCK)) + offset
+    assert!(
+        offset < peerparty_core::test_ports::BLOCK,
+        "port offset {offset} is past the block"
+    );
+    *BASE.get_or_init(|| peerparty_core::test_ports::claim(peerparty_core::test_ports::BLOCK))
+        + offset
 }
 
 fn local_cfg(room: &RoomCode, port: u16, peers: Vec<String>) -> inet::Config {
@@ -61,7 +65,12 @@ fn wait(lan: &Lan, seen: &mut Vec<Event>, secs: u64, want: impl Fn(&Event) -> bo
         seen.extend(lan.poll());
         None
     })
-    .unwrap_or_else(|| panic!("timed out; events so far: {seen:#?}; status {:#?}", lan.internet_status()))
+    .unwrap_or_else(|| {
+        panic!(
+            "timed out; events so far: {seen:#?}; status {:#?}",
+            lan.internet_status()
+        )
+    })
 }
 
 fn receive(lan: &Lan, chan: u8, secs: u64) -> Packet {
@@ -79,8 +88,16 @@ fn receive(lan: &Lan, chan: u8, secs: u64) -> Packet {
 
 /// Opens channel "game" from b to a and returns once both sides have it.
 fn open_channel(a: &Lan, ea: &mut Vec<Event>, b: &Lan, eb: &mut Vec<Event>) {
-    assert_eq!(b.send(a.me(), "game", 1, b"hello", true, true, true), SendResult::Held);
-    wait(a, ea, 20, |e| *e == Event::ChanRequest { peer: b.me(), socket: "game".into() });
+    assert_eq!(
+        b.send(a.me(), "game", 1, b"hello", true, true, true),
+        SendResult::Held
+    );
+    wait(a, ea, 20, |e| {
+        *e == Event::ChanRequest {
+            peer: b.me(),
+            socket: "game".into(),
+        }
+    });
     a.accept(b.me(), "game");
     wait(a, ea, 20, |e| matches!(e, Event::ChanOpen { .. }));
     wait(b, eb, 20, |e| matches!(e, Event::ChanOpen { .. }));
@@ -93,7 +110,12 @@ fn two_copies_meet_over_the_tunnel_lobby_and_talk() {
     let game = format!("test:inet:{}", std::process::id());
     let room = RoomCode::generate();
     let (pa, pb) = (base_port(0), base_port(1));
-    let a = start(&game, "a", base_port(2), local_cfg(&room, pa, vec![format!("127.0.0.1:{pb}")]));
+    let a = start(
+        &game,
+        "a",
+        base_port(2),
+        local_cfg(&room, pa, vec![format!("127.0.0.1:{pb}")]),
+    );
     let b = start(&game, "b", base_port(3), local_cfg(&room, pb, Vec::new()));
     let (mut ea, mut eb) = (Vec::new(), Vec::new());
     wait(&a, &mut ea, 20, |e| *e == Event::PeerJoined(b.me()));
@@ -101,7 +123,12 @@ fn two_copies_meet_over_the_tunnel_lobby_and_talk() {
     assert!(a.peer_is_internet(b.me()) || b.peer_is_internet(a.me()));
     let st = a.internet_status().unwrap();
     assert_eq!(st.local_port, pa);
-    assert!(st.peers.iter().any(|p| p.connected && p.bridged && p.id == Some(b.me())), "{st:#?}");
+    assert!(
+        st.peers
+            .iter()
+            .any(|p| p.connected && p.bridged && p.id == Some(b.me())),
+        "{st:#?}"
+    );
     assert_eq!(st.room, room.fingerprint());
 
     // A lobby, found and joined across the tunnel.
@@ -109,25 +136,37 @@ fn two_copies_meet_over_the_tunnel_lobby_and_talk() {
     spec.bucket = "b1".into();
     let hosted = a.create_lobby(spec).unwrap();
     let mut q = Query::new("eos.lobby");
-    q.filters.push(Filter::Bucket { op: Op::Eq, value: "b1".into() });
+    q.filters.push(Filter::Bucket {
+        op: Op::Eq,
+        value: "b1".into(),
+    });
     let search = b.search(q);
-    let Event::SearchDone { results, .. } =
-        wait(&b, &mut eb, 10, |e| matches!(e, Event::SearchDone { search: s, .. } if *s == search))
-    else {
+    let Event::SearchDone { results, .. } = wait(
+        &b,
+        &mut eb,
+        10,
+        |e| matches!(e, Event::SearchDone { search: s, .. } if *s == search),
+    ) else {
         unreachable!()
     };
     assert_eq!(results.len(), 1);
     b.join(&results[0]).unwrap();
     assert_eq!(
         wait(&b, &mut eb, 10, |e| matches!(e, Event::JoinDone { .. })),
-        Event::JoinDone { lobby: hosted.id.clone(), result: JoinResult::Ok }
+        Event::JoinDone {
+            lobby: hosted.id.clone(),
+            result: JoinResult::Ok
+        }
     );
 
     // Reliable data, including a lot of it.
     open_channel(&a, &mut ea, &b, &mut eb);
     let big: Vec<u8> = (0..300_000u32).map(|i| (i % 253) as u8).collect();
     for chunk in big.chunks(60_000) {
-        assert_eq!(b.send(a.me(), "game", 2, chunk, true, true, true), SendResult::Sent);
+        assert_eq!(
+            b.send(a.me(), "game", 2, chunk, true, true, true),
+            SendResult::Sent
+        );
     }
     let mut got = Vec::new();
     while got.len() < big.len() {
@@ -148,7 +187,10 @@ fn two_copies_meet_over_the_tunnel_lobby_and_talk() {
         "the mesh's udp probe never answered through the tunnel"
     );
     for i in 0..5u8 {
-        assert_eq!(a.send(b.me(), "game", 0, &[b'u', i], false, false, true), SendResult::Sent);
+        assert_eq!(
+            a.send(b.me(), "game", 0, &[b'u', i], false, false, true),
+            SendResult::Sent
+        );
     }
     let mut n = 0;
     while n < 5 {
@@ -161,7 +203,10 @@ fn two_copies_meet_over_the_tunnel_lobby_and_talk() {
     // never its internet address, and stays the same.
     let ip = b.peer_ip(a.me()).unwrap();
     assert_eq!(ip, inet::redact::stand_in(&a.me().0));
-    assert!(matches!(ip, std::net::IpAddr::V4(v) if v.octets()[0] == 198 && (v.octets()[1] & 0xfe) == 18), "{ip}");
+    assert!(
+        matches!(ip, std::net::IpAddr::V4(v) if v.octets()[0] == 198 && (v.octets()[1] & 0xfe) == 18),
+        "{ip}"
+    );
     assert_eq!(b.peer_trust(a.me()), Some(Trust::Room));
     // Status and its peers carry no address but tags.
     let st = format!("{:?}", a.internet_status().unwrap());
@@ -174,7 +219,11 @@ fn two_copies_meet_over_the_tunnel_lobby_and_talk() {
 }
 
 fn on_ipv6(lan: &Lan, peer: PeerId) -> bool {
-    lan.internet_status().is_some_and(|st| st.peers.iter().any(|p| p.connected && p.id == Some(peer) && p.ipv6))
+    lan.internet_status().is_some_and(|st| {
+        st.peers
+            .iter()
+            .any(|p| p.connected && p.id == Some(peer) && p.ipv6)
+    })
 }
 
 /// The session starts over IPv4, then moves to the IPv6 address the peer sent (here
@@ -209,15 +258,25 @@ fn a_direct_ipv6_path_is_preferred() {
     open_channel(&a, &mut ea, &b, &mut eb);
     let big: Vec<u8> = (0..200_000u32).map(|i| (i % 239) as u8).collect();
     for chunk in big.chunks(50_000) {
-        assert_eq!(b.send(a.me(), "game", 2, chunk, true, true, true), SendResult::Sent);
+        assert_eq!(
+            b.send(a.me(), "game", 2, chunk, true, true, true),
+            SendResult::Sent
+        );
     }
     let mut got = Vec::new();
     while got.len() < big.len() {
         got.extend(receive(&a, 2, 20).data);
     }
     assert_eq!(got, big);
-    assert!(on_ipv6(&a, b.me()) && on_ipv6(&b, a.me()), "fell back to IPv4 under load");
-    let st = format!("{:?}{:?}", a.internet_status().unwrap(), b.internet_status().unwrap());
+    assert!(
+        on_ipv6(&a, b.me()) && on_ipv6(&b, a.me()),
+        "fell back to IPv4 under load"
+    );
+    let st = format!(
+        "{:?}{:?}",
+        a.internet_status().unwrap(),
+        b.internet_status().unwrap()
+    );
     assert!(!st.contains("::1") && !st.contains("127.0.0.1"), "{st}");
     a.shutdown();
     wait(&b, &mut eb, 20, |e| *e == Event::PeerLeft(a.me()));
@@ -244,9 +303,17 @@ fn an_ipv6_peer_address_connects_directly() {
     let (mut ea, mut eb) = (Vec::new(), Vec::new());
     wait(&a, &mut ea, 20, |e| *e == Event::PeerJoined(b.me()));
     wait(&b, &mut eb, 20, |e| *e == Event::PeerJoined(a.me()));
-    assert!(on_ipv6(&a, b.me()) && on_ipv6(&b, a.me()), "{:#?} {:#?}", a.internet_status(), b.internet_status());
+    assert!(
+        on_ipv6(&a, b.me()) && on_ipv6(&b, a.me()),
+        "{:#?} {:#?}",
+        a.internet_status(),
+        b.internet_status()
+    );
     open_channel(&a, &mut ea, &b, &mut eb);
-    assert_eq!(b.send(a.me(), "game", 2, b"over six", true, true, true), SendResult::Sent);
+    assert_eq!(
+        b.send(a.me(), "game", 2, b"over six", true, true, true),
+        SendResult::Sent
+    );
     assert_eq!(receive(&a, 2, 10).data, b"over six");
     a.shutdown();
     b.shutdown();
@@ -276,7 +343,10 @@ fn ipv6_off_on_one_side_stays_on_ipv4() {
         std::thread::sleep(Duration::from_millis(50));
     }
     assert!(!on_ipv6(&a, b.me()) && !on_ipv6(&b, a.me()));
-    assert_eq!(a.send(b.me(), "game", 2, b"still here", true, true, true), SendResult::Sent);
+    assert_eq!(
+        a.send(b.me(), "game", 2, b"still here", true, true, true),
+        SendResult::Sent
+    );
     assert_eq!(receive(&b, 2, 10).data, b"still here");
     a.shutdown();
     b.shutdown();
@@ -299,7 +369,10 @@ fn a_lossy_path_still_carries_everything() {
     open_channel(&a, &mut ea, &b, &mut eb);
     let big: Vec<u8> = (0..200_000u32).map(|i| (i % 241) as u8).collect();
     for chunk in big.chunks(20_000) {
-        assert_eq!(b.send(a.me(), "game", 2, chunk, true, true, true), SendResult::Sent);
+        assert_eq!(
+            b.send(a.me(), "game", 2, chunk, true, true, true),
+            SendResult::Sent
+        );
     }
     let mut got = Vec::new();
     while got.len() < big.len() {
@@ -307,7 +380,10 @@ fn a_lossy_path_still_carries_everything() {
     }
     assert_eq!(got, big);
     let st = b.internet_status().unwrap();
-    assert!(st.peers.iter().any(|p| p.resent > 0), "10% loss and nothing resent? {st:#?}");
+    assert!(
+        st.peers.iter().any(|p| p.resent > 0),
+        "10% loss and nothing resent? {st:#?}"
+    );
     a.shutdown();
     b.shutdown();
 }
@@ -316,14 +392,27 @@ fn a_lossy_path_still_carries_everything() {
 fn another_room_never_connects() {
     let game = format!("test:inet-room:{}", std::process::id());
     let (pa, pb) = (base_port(8), base_port(9));
-    let a = start(&game, "a", base_port(10), local_cfg(&RoomCode::generate(), pa, vec![format!("127.0.0.1:{pb}")]));
-    let b = start(&game, "b", base_port(11), local_cfg(&RoomCode::generate(), pb, vec![format!("127.0.0.1:{pa}")]));
+    let a = start(
+        &game,
+        "a",
+        base_port(10),
+        local_cfg(&RoomCode::generate(), pa, vec![format!("127.0.0.1:{pb}")]),
+    );
+    let b = start(
+        &game,
+        "b",
+        base_port(11),
+        local_cfg(&RoomCode::generate(), pb, vec![format!("127.0.0.1:{pa}")]),
+    );
     let until = Instant::now() + Duration::from_millis(1500);
     while Instant::now() < until {
         a.tick();
         b.tick();
         for e in a.poll().into_iter().chain(b.poll()) {
-            assert!(!matches!(e, Event::PeerJoined(_)), "a different room connected: {e:?}");
+            assert!(
+                !matches!(e, Event::PeerJoined(_)),
+                "a different room connected: {e:?}"
+            );
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -360,7 +449,12 @@ fn a_room_member_cant_pass_as_another() {
         public_voice: None,
     })
     .expect("start");
-    let a = start(&game, "a", base_port(30), local_cfg(&room, pa, vec![format!("127.0.0.1:{pb}")]));
+    let a = start(
+        &game,
+        "a",
+        base_port(30),
+        local_cfg(&room, pa, vec![format!("127.0.0.1:{pb}")]),
+    );
     let mut eb = Vec::new();
     wait(&b, &mut eb, 20, |e| *e == Event::PeerJoined(a.me()));
     let a_id = a.me();
@@ -387,11 +481,18 @@ fn a_room_member_cant_pass_as_another() {
         b.tick();
         c.tick();
         for e in b.poll() {
-            assert!(e != Event::PeerJoined(a_id), "a copy with another key got in as A");
+            assert!(
+                e != Event::PeerJoined(a_id),
+                "a copy with another key got in as A"
+            );
         }
         c.poll();
         if refused_at.is_none()
-            && IMPOSTOR_LOG.lock().unwrap().iter().any(|l| l.contains("claims to be") && l.contains("isn't its key's id"))
+            && IMPOSTOR_LOG
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|l| l.contains("claims to be") && l.contains("isn't its key's id"))
         {
             refused_at = Some(Instant::now());
         }
@@ -409,7 +510,8 @@ fn a_room_member_cant_pass_as_another() {
 #[test]
 fn copies_find_each_other_through_a_dht() {
     let node = UdpSocket::bind("127.0.0.1:0").unwrap();
-    node.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+    node.set_read_timeout(Some(Duration::from_millis(100)))
+        .unwrap();
     let node_addr = node.local_addr().unwrap();
     let stop = Arc::new(AtomicBool::new(false));
     let t = {
@@ -459,7 +561,12 @@ fn direct_bridge_delivers_unreliable_sequenced_datagrams_and_clean_eof() {
     let game = format!("test:inet-direct:{}", std::process::id());
     let room = RoomCode::generate();
     let (pa, pb) = (base_port(36), base_port(37));
-    let a = start(&game, "a", base_port(38), local_cfg(&room, pa, vec![format!("127.0.0.1:{pb}")]));
+    let a = start(
+        &game,
+        "a",
+        base_port(38),
+        local_cfg(&room, pa, vec![format!("127.0.0.1:{pb}")]),
+    );
     let b = start(&game, "b", base_port(39), local_cfg(&room, pb, Vec::new()));
     let (mut ea, mut eb) = (Vec::new(), Vec::new());
     wait(&a, &mut ea, 20, |e| *e == Event::PeerJoined(b.me()));
@@ -473,18 +580,28 @@ fn direct_bridge_delivers_unreliable_sequenced_datagrams_and_clean_eof() {
         b.tick();
         ea.extend(a.poll());
         eb.extend(b.poll());
-        (a.udp_ready(b.me()) && a.udp_sequenced(b.me()) && b.udp_ready(a.me()) && b.udp_sequenced(a.me())).then_some(())
+        (a.udp_ready(b.me())
+            && a.udp_sequenced(b.me())
+            && b.udp_ready(a.me())
+            && b.udp_sequenced(a.me()))
+        .then_some(())
     })
     .expect("direct tunnel did not become udp_ready + udp_sequenced");
 
     for i in 0..8u8 {
         let payload = [0xA0, i, 0x55];
-        assert_eq!(a.send(b.me(), "game", 2, &payload, false, false, false), SendResult::Sent);
+        assert_eq!(
+            a.send(b.me(), "game", 2, &payload, false, false, false),
+            SendResult::Sent
+        );
         let p = receive(&b, 2, 5);
         assert_eq!((p.peer, p.data.as_slice()), (a.me(), payload.as_slice()));
 
         let reply = [0xB0, i, 0xAA];
-        assert_eq!(b.send(a.me(), "game", 2, &reply, false, false, false), SendResult::Sent);
+        assert_eq!(
+            b.send(a.me(), "game", 2, &reply, false, false, false),
+            SendResult::Sent
+        );
         let p = receive(&a, 2, 5);
         assert_eq!((p.peer, p.data.as_slice()), (b.me(), reply.as_slice()));
     }
@@ -506,7 +623,10 @@ fn real_stun_and_dht() {
     for l in &p.lines {
         println!("{l}");
     }
-    assert!(p.stun.iter().any(|(_, m)| m.is_some()), "no STUN server answered");
+    assert!(
+        p.stun.iter().any(|(_, m)| m.is_some()),
+        "no STUN server answered"
+    );
     assert!(p.dht_replies > 0, "no DHT node answered");
 }
 
@@ -517,7 +637,11 @@ fn real_stun_and_dht() {
 #[test]
 #[ignore = "needs the internet"]
 fn real_dht_two_copies_on_this_pc() {
-    assert_eq!(std::env::var("PEERPARTY_LOOPBACK").as_deref(), Ok("0"), "run with PEERPARTY_LOOPBACK=0");
+    assert_eq!(
+        std::env::var("PEERPARTY_LOOPBACK").as_deref(),
+        Ok("0"),
+        "run with PEERPARTY_LOOPBACK=0"
+    );
     let game = format!("test:inet-real:{}", std::process::id());
     let room = RoomCode::generate();
     let cfg = || {

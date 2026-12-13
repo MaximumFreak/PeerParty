@@ -37,8 +37,11 @@ pub static HTTPS: crate::https::HttpsService = crate::https::HttpsService {
 };
 
 /// Lookups of PlayFab's hosts.
-pub static DNS: crate::net::dns::DnsService =
-    crate::net::dns::DnsService { layer: "playfab", is_host, redirect };
+pub static DNS: crate::net::dns::DnsService = crate::net::dns::DnsService {
+    layer: "playfab",
+    is_host,
+    redirect,
+};
 
 fn handle(req: &crate::https::Request) -> (u16, String) {
     peerparty_hook_playfab::api::handle(req)

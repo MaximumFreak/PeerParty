@@ -42,11 +42,18 @@ impl CompositorWindow {
                     display_changed = true;
                 }
             }
-            if poll_monitors && display_changed && self.open_windows && self.reconcile_monitors_info(super::MonitorBounds::all_info()) {
+            if poll_monitors
+                && display_changed
+                && self.open_windows
+                && self.reconcile_monitors_info(super::MonitorBounds::all_info())
+            {
                 changed = true;
             }
             for m in 0..self.outputs.len() {
-                let resized = self.outputs[m].as_mut().and_then(|w| w.take_resized()).is_some();
+                let resized = self.outputs[m]
+                    .as_mut()
+                    .and_then(|w| w.take_resized())
+                    .is_some();
                 if resized
                     && let Some(b) = self.outputs[m].as_ref().and_then(|w| w.client_bounds())
                     && b != self.monitors[m]
@@ -58,14 +65,20 @@ impl CompositorWindow {
         }
         #[cfg(unix)]
         {
-            if poll_monitors && self.open_windows && self.last_monitor_poll.elapsed() >= std::time::Duration::from_secs(2) {
+            if poll_monitors
+                && self.open_windows
+                && self.last_monitor_poll.elapsed() >= std::time::Duration::from_secs(2)
+            {
                 self.last_monitor_poll = std::time::Instant::now();
                 if self.reconcile_monitors_info(super::MonitorBounds::all_info()) {
                     changed = true;
                 }
             }
             for m in 0..self.outputs.len() {
-                if let Some(b) = self.outputs[m].as_ref().filter(|w| w.take_resized()).map(|w| w.client_bounds())
+                if let Some(b) = self.outputs[m]
+                    .as_ref()
+                    .filter(|w| w.take_resized())
+                    .map(|w| w.client_bounds())
                     && b != self.monitors[m]
                 {
                     self.monitors[m] = b;
@@ -86,7 +99,11 @@ impl CompositorWindow {
         {
             let shown = self.display_panes();
             let any_visible = shown.iter().any(|p| p.width > 0 && p.height > 0);
-            let primary_minimized = self.outputs.first().and_then(Option::as_ref).is_some_and(|w| w.is_minimized());
+            let primary_minimized = self
+                .outputs
+                .first()
+                .and_then(Option::as_ref)
+                .is_some_and(|w| w.is_minimized());
             for m in 0..self.outputs.len() {
                 if self.outputs[m].is_none() {
                     continue;
@@ -95,7 +112,13 @@ impl CompositorWindow {
                     .iter()
                     .enumerate()
                     .skip(instances.len())
-                    .map(|(i, &p)| if pending.contains(&(i as u32)) && self.pane_monitor(i) == m { p } else { HIDDEN })
+                    .map(|(i, &p)| {
+                        if pending.contains(&(i as u32)) && self.pane_monitor(i) == m {
+                            p
+                        } else {
+                            HIDDEN
+                        }
+                    })
                     .collect();
                 let bounds = self.monitors[m];
                 let w = self.outputs[m].as_mut().expect("checked");
@@ -111,7 +134,11 @@ impl CompositorWindow {
         #[cfg(unix)]
         {
             let _ = pending;
-            let pids: Vec<u32> = instances.iter().filter(|i| !i.gone && i.launch_pid != 0).map(|i| i.launch_pid).collect();
+            let pids: Vec<u32> = instances
+                .iter()
+                .filter(|i| !i.gone && i.launch_pid != 0)
+                .map(|i| i.launch_pid)
+                .collect();
             crate::host::x11::set_session_pids(&pids);
         }
         #[cfg(not(any(windows, unix)))]
@@ -120,7 +147,14 @@ impl CompositorWindow {
 
     /// Forwards queued keyboard and mouse messages from any compositor output window to
     /// the focused pane (or switches focus to the clicked pane first on any monitor).
-    pub fn forward_input(&mut self, focus: usize, forward_kb: bool, forward_mouse: bool, can_click_focus: &[bool], instances: &[InstanceConn]) -> Option<usize> {
+    pub fn forward_input(
+        &mut self,
+        focus: usize,
+        forward_kb: bool,
+        forward_mouse: bool,
+        can_click_focus: &[bool],
+        instances: &[InstanceConn],
+    ) -> Option<usize> {
         #[cfg(windows)]
         {
             let events = win::drain_input();
@@ -142,7 +176,13 @@ impl CompositorWindow {
                     win::ForwardedInput::Mouse { monitor, .. } => Some(monitor),
                     _ => None,
                 };
-                if let win::ForwardedInput::Mouse { monitor, cx, cy, is_button_down: true, .. } = ev
+                if let win::ForwardedInput::Mouse {
+                    monitor,
+                    cx,
+                    cy,
+                    is_button_down: true,
+                    ..
+                } = ev
                     && forward_mouse
                     && let Some(hit) = self.pane_at_on(monitor, cx, cy)
                     && hit < instances.len()
@@ -163,8 +203,17 @@ impl CompositorWindow {
                     for (m, w) in self.outputs.iter_mut().enumerate() {
                         let Some(w) = w.as_mut() else { continue };
                         if w.has_pressed(held) {
-                            let is_focus_out = mons.get(cur_focus).copied().unwrap_or(0) == m && hit_mon.is_none_or(|hm| hm == m);
-                            w.handle_release(ev, held, cur_focus, is_focus_out, forward_kb, forward_mouse, instances);
+                            let is_focus_out = mons.get(cur_focus).copied().unwrap_or(0) == m
+                                && hit_mon.is_none_or(|hm| hm == m);
+                            w.handle_release(
+                                ev,
+                                held,
+                                cur_focus,
+                                is_focus_out,
+                                forward_kb,
+                                forward_mouse,
+                                instances,
+                            );
                             handled = true;
                             break;
                         }
@@ -184,8 +233,7 @@ impl CompositorWindow {
                     win::ForwardedInput::Mouse { .. } => forward_mouse,
                     win::ForwardedInput::ReleaseAll => false,
                 };
-                if allow
-                    && let Some(w) = self.outputs.get_mut(target_mon).and_then(Option::as_mut)
+                if allow && let Some(w) = self.outputs.get_mut(target_mon).and_then(Option::as_mut)
                 {
                     w.forward_event(ev, cur_focus, instances);
                 }
@@ -194,10 +242,10 @@ impl CompositorWindow {
         }
         #[cfg(unix)]
         {
-            use peerparty_protocol::input_shm::MOUSE_LEFT;
-            use peerparty_protocol::ipc::{HostMsg, WinInput};
             use crate::host::input_hub::linux_raw;
             use crate::host::x11::{self, ForwardedInput};
+            use peerparty_protocol::input_shm::MOUSE_LEFT;
+            use peerparty_protocol::ipc::{HostMsg, WinInput};
 
             let events = x11::drain_input();
             if events.is_empty() {
@@ -226,11 +274,16 @@ impl CompositorWindow {
                         }
                         for (vk, target) in self.unix_pressed_keys.drain(..) {
                             if target < instances.len() && !instances[target].gone {
-                                instances[target].send(&HostMsg::WinInput(WinInput::Key { vk, down: false }));
+                                instances[target]
+                                    .send(&HostMsg::WinInput(WinInput::Key { vk, down: false }));
                             }
                         }
                     }
-                    ForwardedInput::Key { monitor: _, vk, down } => {
+                    ForwardedInput::Key {
+                        monitor: _,
+                        vk,
+                        down,
+                    } => {
                         if linux_raw::should_drop_synthetic_wayland_key(vk, down) {
                             continue;
                         }
@@ -238,26 +291,46 @@ impl CompositorWindow {
                             linux_raw::feed_x11_key(vk, down);
                         }
                         if down {
-                            if forward_kb && cur_focus < instances.len() && !instances[cur_focus].gone {
-                                if let Some(pos) = self.unix_pressed_keys.iter().position(|(k, _)| *k == vk) {
+                            if forward_kb
+                                && cur_focus < instances.len()
+                                && !instances[cur_focus].gone
+                            {
+                                if let Some(pos) =
+                                    self.unix_pressed_keys.iter().position(|(k, _)| *k == vk)
+                                {
                                     let (_, old_target) = self.unix_pressed_keys.swap_remove(pos);
-                                    if old_target != cur_focus && old_target < instances.len() && !instances[old_target].gone {
-                                        instances[old_target].send(&HostMsg::WinInput(WinInput::Key { vk, down: false }));
+                                    if old_target != cur_focus
+                                        && old_target < instances.len()
+                                        && !instances[old_target].gone
+                                    {
+                                        instances[old_target].send(&HostMsg::WinInput(
+                                            WinInput::Key { vk, down: false },
+                                        ));
                                     }
                                 }
                                 if self.unix_pressed_keys.len() < 64 {
                                     self.unix_pressed_keys.push((vk, cur_focus));
                                 }
-                                instances[cur_focus].send(&HostMsg::WinInput(WinInput::Key { vk, down: true }));
+                                instances[cur_focus]
+                                    .send(&HostMsg::WinInput(WinInput::Key { vk, down: true }));
                             }
-                        } else if let Some(pos) = self.unix_pressed_keys.iter().position(|(k, _)| *k == vk) {
+                        } else if let Some(pos) =
+                            self.unix_pressed_keys.iter().position(|(k, _)| *k == vk)
+                        {
                             let (_, target) = self.unix_pressed_keys.swap_remove(pos);
                             if target < instances.len() && !instances[target].gone {
-                                instances[target].send(&HostMsg::WinInput(WinInput::Key { vk, down: false }));
+                                instances[target]
+                                    .send(&HostMsg::WinInput(WinInput::Key { vk, down: false }));
                             }
                         }
                     }
-                    ForwardedInput::MouseButton { monitor, cx, cy, bit, down } => {
+                    ForwardedInput::MouseButton {
+                        monitor,
+                        cx,
+                        cy,
+                        bit,
+                        down,
+                    } => {
                         if linux_raw::should_drop_synthetic_wayland_mouse_button(down) {
                             continue;
                         }
@@ -276,14 +349,18 @@ impl CompositorWindow {
                             just_switched = true;
                         }
                         let target_mon = mons.get(cur_focus).copied().unwrap_or(0);
-                        if !just_switched && use_x11_ms && ((forward_mouse && monitor == target_mon) || !down) {
+                        if !just_switched
+                            && use_x11_ms
+                            && ((forward_mouse && monitor == target_mon) || !down)
+                        {
                             linux_raw::feed_x11_button(bit, down);
                         }
                         if down {
                             if forward_mouse
                                 && cur_focus < instances.len()
                                 && !instances[cur_focus].gone
-                                && let Some((gx, gy)) = self.map_unix_pane_client(cur_focus, monitor, cx, cy, true)
+                                && let Some((gx, gy)) =
+                                    self.map_unix_pane_client(cur_focus, monitor, cx, cy, true)
                             {
                                 let prev_buttons = self.unix_buttons_for(cur_focus);
                                 self.unix_pressed_buttons.retain(|(b, _, _, _)| *b != bit);
@@ -291,25 +368,36 @@ impl CompositorWindow {
                                     self.unix_pressed_buttons.push((bit, cur_focus, gx, gy));
                                 }
                                 if just_switched {
-                                    instances[cur_focus].send(&HostMsg::WinInput(WinInput::MouseMove {
-                                        x: gx,
-                                        y: gy,
-                                        buttons: prev_buttons,
-                                    }));
+                                    instances[cur_focus].send(&HostMsg::WinInput(
+                                        WinInput::MouseMove {
+                                            x: gx,
+                                            y: gy,
+                                            buttons: prev_buttons,
+                                        },
+                                    ));
                                 }
                                 let buttons = self.unix_buttons_for(cur_focus);
-                                instances[cur_focus].send(&HostMsg::WinInput(WinInput::MouseButton {
-                                    x: gx,
-                                    y: gy,
-                                    bit,
-                                    down: true,
-                                    buttons,
-                                }));
+                                instances[cur_focus].send(&HostMsg::WinInput(
+                                    WinInput::MouseButton {
+                                        x: gx,
+                                        y: gy,
+                                        bit,
+                                        down: true,
+                                        buttons,
+                                    },
+                                ));
                             }
-                        } else if let Some(pos) = self.unix_pressed_buttons.iter().position(|(b, _, _, _)| *b == bit) {
-                            let (_, target, last_gx, last_gy) = self.unix_pressed_buttons.swap_remove(pos);
+                        } else if let Some(pos) = self
+                            .unix_pressed_buttons
+                            .iter()
+                            .position(|(b, _, _, _)| *b == bit)
+                        {
+                            let (_, target, last_gx, last_gy) =
+                                self.unix_pressed_buttons.swap_remove(pos);
                             if target < instances.len() && !instances[target].gone {
-                                let (gx, gy) = self.map_unix_pane_client(target, monitor, cx, cy, false).unwrap_or((last_gx, last_gy));
+                                let (gx, gy) = self
+                                    .map_unix_pane_client(target, monitor, cx, cy, false)
+                                    .unwrap_or((last_gx, last_gy));
                                 let buttons = self.unix_buttons_for(target);
                                 instances[target].send(&HostMsg::WinInput(WinInput::MouseButton {
                                     x: gx,
@@ -321,9 +409,20 @@ impl CompositorWindow {
                             }
                         }
                     }
-                    ForwardedInput::MouseMove { monitor, cx, cy, dx, dy } => {
+                    ForwardedInput::MouseMove {
+                        monitor,
+                        cx,
+                        cy,
+                        dx,
+                        dy,
+                    } => {
                         let target_mon = mons.get(cur_focus).copied().unwrap_or(0);
-                        if use_x11_ms && forward_mouse && monitor == target_mon && switched.is_none() && (dx != 0 || dy != 0) {
+                        if use_x11_ms
+                            && forward_mouse
+                            && monitor == target_mon
+                            && switched.is_none()
+                            && (dx != 0 || dy != 0)
+                        {
                             linux_raw::feed_x11_motion(dx, dy);
                         }
                         if forward_mouse
@@ -331,7 +430,8 @@ impl CompositorWindow {
                             && switched.is_none()
                             && cur_focus < instances.len()
                             && !instances[cur_focus].gone
-                            && let Some((gx, gy)) = self.map_unix_pane_client(cur_focus, monitor, cx, cy, false)
+                            && let Some((gx, gy)) =
+                                self.map_unix_pane_client(cur_focus, monitor, cx, cy, false)
                         {
                             let buttons = self.unix_buttons_for(cur_focus);
                             instances[cur_focus].send(&HostMsg::WinInput(WinInput::MouseMove {
@@ -341,9 +441,18 @@ impl CompositorWindow {
                             }));
                         }
                     }
-                    ForwardedInput::MouseWheel { monitor, cx, cy, delta } => {
+                    ForwardedInput::MouseWheel {
+                        monitor,
+                        cx,
+                        cy,
+                        delta,
+                    } => {
                         let target_mon = mons.get(cur_focus).copied().unwrap_or(0);
-                        if use_x11_ms && forward_mouse && monitor == target_mon && switched.is_none() {
+                        if use_x11_ms
+                            && forward_mouse
+                            && monitor == target_mon
+                            && switched.is_none()
+                        {
                             linux_raw::feed_x11_wheel(delta);
                         }
                         if forward_mouse
@@ -351,7 +460,8 @@ impl CompositorWindow {
                             && switched.is_none()
                             && cur_focus < instances.len()
                             && !instances[cur_focus].gone
-                            && let Some((gx, gy)) = self.map_unix_pane_client(cur_focus, monitor, cx, cy, true)
+                            && let Some((gx, gy)) =
+                                self.map_unix_pane_client(cur_focus, monitor, cx, cy, true)
                         {
                             let buttons = self.unix_buttons_for(cur_focus);
                             instances[cur_focus].send(&HostMsg::WinInput(WinInput::MouseWheel {
@@ -386,7 +496,14 @@ impl CompositorWindow {
     /// game client pixels. When `require_on_frames` is true, clicks outside the pane's
     /// drawn frame rect (e.g. letterbox bars or another pane) return `None`.
     #[cfg(unix)]
-    pub(super) fn map_unix_pane_client(&self, pane_idx: usize, monitor: usize, cx: i32, cy: i32, require_on_frames: bool) -> Option<(i32, i32)> {
+    pub(super) fn map_unix_pane_client(
+        &self,
+        pane_idx: usize,
+        monitor: usize,
+        cx: i32,
+        cy: i32,
+        require_on_frames: bool,
+    ) -> Option<(i32, i32)> {
         if self.pane_monitor(pane_idx) != monitor {
             return None;
         }
@@ -452,29 +569,33 @@ impl CompositorWindow {
         #[cfg(unix)]
         {
             let m = self.pane_monitor(i);
-            let (bounds, dest, uv, rot) = if let Some(w) = self.outputs.get(m).and_then(Option::as_ref) {
-                let (d, uv, r) = w.pane_dest_uv_rot(i)?;
-                (w.client_bounds(), d, uv, r)
-            } else {
-                let b = self.monitors.get(m).copied()?;
-                let d = self.display_panes().get(i).copied()?;
-                let r = self.slots.get(i).map_or(0, |s| s.rotation);
-                (b, d, [0.0, 0.0, 1.0, 1.0], r)
-            };
+            let (bounds, dest, uv, rot) =
+                if let Some(w) = self.outputs.get(m).and_then(Option::as_ref) {
+                    let (d, uv, r) = w.pane_dest_uv_rot(i)?;
+                    (w.client_bounds(), d, uv, r)
+                } else {
+                    let b = self.monitors.get(m).copied()?;
+                    let d = self.display_panes().get(i).copied()?;
+                    let r = self.slots.get(i).map_or(0, |s| s.rotation);
+                    (b, d, [0.0, 0.0, 1.0, 1.0], r)
+                };
             if dest.width == 0 || dest.height == 0 {
                 return None;
             }
             let (src_w, src_h) = self
                 .unix_source_size(i)
                 .unwrap_or((dest.width, dest.height));
-            let (gx, gy) = if let Some((abs_x, abs_y)) = crate::host::unix::input::last_cursor_pos() {
+            let (gx, gy) = if let Some((abs_x, abs_y)) = crate::host::unix::input::last_cursor_pos()
+            {
                 let cx = abs_x.saturating_sub(bounds.x);
                 let cy = abs_y.saturating_sub(bounds.y);
                 super::map_point_to_source_uv_rotated(cx, cy, dest, uv, src_w, src_h, rot)?
             } else {
                 ((src_w / 2) as i32, (src_h / 2) as i32)
             };
-            let (ox, oy) = self.screen_pane(i).map_or((bounds.x, bounds.y), |p| (p.x, p.y));
+            let (ox, oy) = self
+                .screen_pane(i)
+                .map_or((bounds.x, bounds.y), |p| (p.x, p.y));
             return Some((ox.saturating_add(gx), oy.saturating_add(gy)));
         }
         #[cfg(not(any(windows, unix)))]
@@ -485,7 +606,12 @@ impl CompositorWindow {
     }
 
     /// Physical screen rect and UV crop of pane `i`'s drawn frames on its hosting monitor.
-    pub fn pane_projection(&self, i: usize, live_os: bool, front: bool) -> peerparty_protocol::input_shm::PaneProjection {
+    pub fn pane_projection(
+        &self,
+        i: usize,
+        live_os: bool,
+        front: bool,
+    ) -> peerparty_protocol::input_shm::PaneProjection {
         #[cfg(windows)]
         {
             let m = self.pane_monitor(i);
@@ -496,28 +622,38 @@ impl CompositorWindow {
         }
         #[cfg(unix)]
         {
-            use peerparty_protocol::input_shm::{POINTER_COMPOSITOR_FRONT, POINTER_LIVE_OS, PaneProjection};
+            use peerparty_protocol::input_shm::{
+                POINTER_COMPOSITOR_FRONT, POINTER_LIVE_OS, PaneProjection,
+            };
 
             let m = self.pane_monitor(i);
-            let (xid, bounds, dest, uv) = if let Some(w) = self.outputs.get(m).and_then(Option::as_ref) {
-                let xid = w.xid();
-                let Some((d, uv, _)) = w.pane_dest_uv_rot(i) else {
-                    return PaneProjection { compositor_hwnd: xid, ..Default::default() };
+            let (xid, bounds, dest, uv) =
+                if let Some(w) = self.outputs.get(m).and_then(Option::as_ref) {
+                    let xid = w.xid();
+                    let Some((d, uv, _)) = w.pane_dest_uv_rot(i) else {
+                        return PaneProjection {
+                            compositor_hwnd: xid,
+                            ..Default::default()
+                        };
+                    };
+                    (xid, w.client_bounds(), d, uv)
+                } else {
+                    let Some(b) = self.monitors.get(m).copied() else {
+                        return PaneProjection::default();
+                    };
+                    let Some(d) = self.display_panes().get(i).copied() else {
+                        return PaneProjection::default();
+                    };
+                    (0, b, d, [0.0, 0.0, 1.0, 1.0])
                 };
-                (xid, w.client_bounds(), d, uv)
-            } else {
-                let Some(b) = self.monitors.get(m).copied() else {
-                    return PaneProjection::default();
-                };
-                let Some(d) = self.display_panes().get(i).copied() else {
-                    return PaneProjection::default();
-                };
-                (0, b, d, [0.0, 0.0, 1.0, 1.0])
-            };
             if dest.width == 0 || dest.height == 0 {
-                return PaneProjection { compositor_hwnd: xid, ..Default::default() };
+                return PaneProjection {
+                    compositor_hwnd: xid,
+                    ..Default::default()
+                };
             }
-            let flags = if live_os { POINTER_LIVE_OS } else { 0 } | if front { POINTER_COMPOSITOR_FRONT } else { 0 };
+            let flags = if live_os { POINTER_LIVE_OS } else { 0 }
+                | if front { POINTER_COMPOSITOR_FRONT } else { 0 };
             return PaneProjection {
                 dest_x: bounds.x.saturating_add(dest.x),
                 dest_y: bounds.y.saturating_add(dest.y),
@@ -582,7 +718,17 @@ impl CompositorWindow {
             }
             let confine_here = confine.filter(|&c| self.pane_monitor(c) == fm);
             if let Some(w) = self.outputs.get_mut(fm).and_then(Option::as_mut) {
-                return w.update_pointer(focus, confine_here, clip_norm, owns(fm), game_hide, idle_hide, shape, shape_gen, cursor_bmp);
+                return w.update_pointer(
+                    focus,
+                    confine_here,
+                    clip_norm,
+                    owns(fm),
+                    game_hide,
+                    idle_hide,
+                    shape,
+                    shape_gen,
+                    cursor_bmp,
+                );
             }
         }
         #[cfg(unix)]
@@ -598,7 +744,9 @@ impl CompositorWindow {
         }
         #[cfg(not(any(windows, unix)))]
         {
-            let _ = (focus, confine, clip_norm, owns, game_hide, idle_hide, shape, shape_gen, cursor_bmp);
+            let _ = (
+                focus, confine, clip_norm, owns, game_hide, idle_hide, shape, shape_gen, cursor_bmp,
+            );
         }
         false
     }
@@ -669,15 +817,27 @@ impl CompositorWindow {
                     usize::from(known != 0)
                 }
             };
-            crate::launch::note(inst.pid, &format!("session: closing ({why}): player {}'s game was asked to close ({asked} window(s))", i + 1));
+            crate::launch::note(
+                inst.pid,
+                &format!(
+                    "session: closing ({why}): player {}'s game was asked to close ({asked} window(s))",
+                    i + 1
+                ),
+            );
         }
     }
 
     /// Ends every copy still running, all of its programs, `why` said in its log.
     pub fn terminate_instances(&self, instances: &[InstanceConn], why: &str) {
         for (i, inst) in instances.iter().enumerate().filter(|(_, inst)| !inst.gone) {
-            crate::launch::note(inst.pid, &format!("session: player {}'s game is ended ({why})", i + 1));
-            eprintln!("peerparty: session: player {}'s game is ended ({why})", i + 1);
+            crate::launch::note(
+                inst.pid,
+                &format!("session: player {}'s game is ended ({why})", i + 1),
+            );
+            eprintln!(
+                "peerparty: session: player {}'s game is ended ({why})",
+                i + 1
+            );
             if let Some(s) = inst.stop.as_ref() {
                 s.force();
             } else {
@@ -708,8 +868,18 @@ impl CompositorWindow {
                 continue;
             };
             let (vw, vh) = self.virtual_size(i).unwrap_or((pane.width, pane.height));
-            let told_pane = PaneRect { x: pane.x, y: pane.y, width: vw, height: vh };
-            layout_sizes.push(PaneRect { x: pane.x.saturating_sub(mb.x), y: pane.y.saturating_sub(mb.y), width: vw, height: vh });
+            let told_pane = PaneRect {
+                x: pane.x,
+                y: pane.y,
+                width: vw,
+                height: vh,
+            };
+            layout_sizes.push(PaneRect {
+                x: pane.x.saturating_sub(mb.x),
+                y: pane.y.saturating_sub(mb.y),
+                width: vw,
+                height: vh,
+            });
             let mut spec = inst.spec.clone();
             spec.pane = Some(told_pane);
             spec.virtual_width = Some(vw);
@@ -717,10 +887,15 @@ impl CompositorWindow {
             spec.dpi = Some(mb.dpi);
             spec.focus_spoof = many;
             if spec != inst.spec {
-                let raw_scale = self.pane_render_scale_override(i).unwrap_or(self.render_scale);
+                let raw_scale = self
+                    .pane_render_scale_override(i)
+                    .unwrap_or(self.render_scale);
                 let eff_scale = self.pane_render_scale(i);
                 let auto_tag = if raw_scale == peerparty_protocol::session::RENDER_SCALE_AUTO {
-                    format!("auto(budget={}px)", peerparty_protocol::session::auto_low_power_pixel_budget(self.count))
+                    format!(
+                        "auto(budget={}px)",
+                        peerparty_protocol::session::auto_low_power_pixel_budget(self.count)
+                    )
                 } else {
                     format!("{raw_scale}%")
                 };
@@ -748,7 +923,10 @@ impl CompositorWindow {
         #[cfg(windows)]
         {
             let slot_meta: Vec<(PaneFit, u8, u8, peerparty_protocol::session::VirtualAspect)> =
-                self.slots.iter().map(|s| (s.fit, s.z, s.rotation, s.aspect)).collect();
+                self.slots
+                    .iter()
+                    .map(|s| (s.fit, s.z, s.rotation, s.aspect))
+                    .collect();
             for (i, &mon) in target_mons.iter().enumerate() {
                 if self.pane_owner[i] != Some(mon) {
                     if let Some(prev) = self.pane_owner[i]
@@ -772,23 +950,44 @@ impl CompositorWindow {
                 }
             }
             for m in 0..self.outputs.len() {
-                let Some(w) = self.outputs[m].as_mut() else { continue };
+                let Some(w) = self.outputs[m].as_mut() else {
+                    continue;
+                };
                 let bounds = self.monitors[m];
                 if let Some(gpu) = &w.gpu {
                     gpu.set_session_any_visible(any_visible);
                 }
-                let previewing_other = self.stage_host_monitor == Some(m) && self.stage_monitor.is_some_and(|sm| sm != m);
-                let display_mon = if previewing_other { self.stage_monitor.unwrap() } else { m };
+                let previewing_other = self.stage_host_monitor == Some(m)
+                    && self.stage_monitor.is_some_and(|sm| sm != m);
+                let display_mon = if previewing_other {
+                    self.stage_monitor.unwrap()
+                } else {
+                    m
+                };
                 for (i, inst) in instances.iter().enumerate() {
                     let on_this = target_mons.get(i).copied().unwrap_or(0) == m;
                     let on_display = target_mons.get(i).copied().unwrap_or(0) == display_mon;
-                    let source = if on_this && !inst.gone { inst.best_hwnd() } else { 0 };
-                    let layout_pane = if on_this { layout_sizes.get(i).copied().unwrap_or(HIDDEN) } else { HIDDEN };
-                    let display_pane = if on_display { shown.get(i).copied().unwrap_or(HIDDEN) } else { HIDDEN };
-                    let (fit, z, rot, aspect) = slot_meta
-                        .get(i)
-                        .copied()
-                        .unwrap_or((PaneFit::Fit, 0, 0, peerparty_protocol::session::VirtualAspect::MatchPane));
+                    let source = if on_this && !inst.gone {
+                        inst.best_hwnd()
+                    } else {
+                        0
+                    };
+                    let layout_pane = if on_this {
+                        layout_sizes.get(i).copied().unwrap_or(HIDDEN)
+                    } else {
+                        HIDDEN
+                    };
+                    let display_pane = if on_display {
+                        shown.get(i).copied().unwrap_or(HIDDEN)
+                    } else {
+                        HIDDEN
+                    };
+                    let (fit, z, rot, aspect) = slot_meta.get(i).copied().unwrap_or((
+                        PaneFit::Fit,
+                        0,
+                        0,
+                        peerparty_protocol::session::VirtualAspect::MatchPane,
+                    ));
                     let vp = inst.viewport.as_ref().map(|v| (v.width, v.height));
                     if previewing_other {
                         w.contain_only(i, source, layout_pane, bounds);
@@ -798,17 +997,44 @@ impl CompositorWindow {
                             (None, None)
                         };
                         w.set_preview_surface(i, surf, ring);
-                        let toast = if on_display && !inst.gone { self.pane_toasts.get(i).cloned().flatten() } else { None };
+                        let toast = if on_display && !inst.gone {
+                            self.pane_toasts.get(i).cloned().flatten()
+                        } else {
+                            None
+                        };
                         w.set_pane_toast(i, toast);
-                        let hud = if on_display && !inst.gone { self.pane_huds.get(i).cloned().flatten() } else { None };
+                        let hud = if on_display && !inst.gone {
+                            self.pane_huds.get(i).cloned().flatten()
+                        } else {
+                            None
+                        };
                         w.set_pane_hud(i, hud);
                         w.preview_pane(i, display_pane, fit, z, rot, aspect, vp);
                     } else {
-                        let toast = if on_this && !inst.gone { self.pane_toasts.get(i).cloned().flatten() } else { None };
+                        let toast = if on_this && !inst.gone {
+                            self.pane_toasts.get(i).cloned().flatten()
+                        } else {
+                            None
+                        };
                         w.set_pane_toast(i, toast);
-                        let hud = if on_this && !inst.gone { self.pane_huds.get(i).cloned().flatten() } else { None };
+                        let hud = if on_this && !inst.gone {
+                            self.pane_huds.get(i).cloned().flatten()
+                        } else {
+                            None
+                        };
                         w.set_pane_hud(i, hud);
-                        w.show(i, source, layout_pane, display_pane, fit, z, rot, aspect, bounds, vp);
+                        w.show(
+                            i,
+                            source,
+                            layout_pane,
+                            display_pane,
+                            fit,
+                            z,
+                            rot,
+                            aspect,
+                            bounds,
+                            vp,
+                        );
                         if inst.gone {
                             w.set_surface(i, None, None);
                         }
@@ -820,7 +1046,10 @@ impl CompositorWindow {
         #[cfg(unix)]
         {
             let slot_meta: Vec<(PaneFit, u8, u8, peerparty_protocol::session::VirtualAspect)> =
-                self.slots.iter().map(|s| (s.fit, s.z, s.rotation, s.aspect)).collect();
+                self.slots
+                    .iter()
+                    .map(|s| (s.fit, s.z, s.rotation, s.aspect))
+                    .collect();
             for (i, &mon) in target_mons.iter().enumerate() {
                 if self.pane_owner[i] != Some(mon) {
                     if let Some(prev) = self.pane_owner[i]
@@ -847,18 +1076,27 @@ impl CompositorWindow {
                 }
             }
             for m in 0..self.outputs.len() {
-                let Some(w) = self.outputs[m].as_mut() else { continue };
+                let Some(w) = self.outputs[m].as_mut() else {
+                    continue;
+                };
                 w.set_session_any_visible(any_visible);
-                let previewing_other = self.stage_host_monitor == Some(m) && self.stage_monitor.is_some_and(|sm| sm != m);
-                let display_mon = if previewing_other { self.stage_monitor.unwrap() } else { m };
+                let previewing_other = self.stage_host_monitor == Some(m)
+                    && self.stage_monitor.is_some_and(|sm| sm != m);
+                let display_mon = if previewing_other {
+                    self.stage_monitor.unwrap()
+                } else {
+                    m
+                };
                 let mon_panes: Vec<(PaneRect, [f32; 4], u8, u8)> = shown
                     .iter()
                     .enumerate()
                     .map(|(i, &p)| {
-                        let (fit, z, rot, aspect) = slot_meta
-                            .get(i)
-                            .copied()
-                            .unwrap_or((PaneFit::Fit, 0, 0, peerparty_protocol::session::VirtualAspect::MatchPane));
+                        let (fit, z, rot, aspect) = slot_meta.get(i).copied().unwrap_or((
+                            PaneFit::Fit,
+                            0,
+                            0,
+                            peerparty_protocol::session::VirtualAspect::MatchPane,
+                        ));
                         if target_mons.get(i).copied().unwrap_or(0) != display_mon {
                             return (HIDDEN, [0.0, 0.0, 1.0, 1.0], z, rot);
                         }
@@ -868,10 +1106,21 @@ impl CompositorWindow {
                             .and_then(Option::as_ref)
                             .and_then(|d| d.surface())
                             .map(|s| (s.surface.width, s.surface.height))
-                            .or_else(|| self.cached_pixels.get(i).and_then(|(_, f)| f.as_ref()).map(|f| (f.width, f.height)))
-                            .or_else(|| instances.get(i).and_then(|inst| inst.viewport.as_ref()).map(|v| (v.width, v.height)))
+                            .or_else(|| {
+                                self.cached_pixels
+                                    .get(i)
+                                    .and_then(|(_, f)| f.as_ref())
+                                    .map(|f| (f.width, f.height))
+                            })
+                            .or_else(|| {
+                                instances
+                                    .get(i)
+                                    .and_then(|inst| inst.viewport.as_ref())
+                                    .map(|v| (v.width, v.height))
+                            })
                             .unwrap_or((0, 0));
-                        let (dest, uv) = super::compute_fit_rotated_aspect(p, sw, sh, fit, rot, aspect);
+                        let (dest, uv) =
+                            super::compute_fit_rotated_aspect(p, sw, sh, fit, rot, aspect);
                         (dest, uv, z, rot)
                     })
                     .collect();
@@ -884,7 +1133,8 @@ impl CompositorWindow {
                         w.set_dmabuf(i, None);
                     } else if previewing_other {
                         if on_display {
-                            let (ring, frames) = self.cached_pixels.get(i).cloned().unwrap_or((None, None));
+                            let (ring, frames) =
+                                self.cached_pixels.get(i).cloned().unwrap_or((None, None));
                             w.set_preview_pixels(i, frames, ring);
                         } else {
                             // Clear non-displayed panes (including `on_this` panes moved onto
@@ -893,7 +1143,8 @@ impl CompositorWindow {
                             w.set_preview_pixels(i, None, None);
                         }
                     } else if on_this {
-                        let (ring, frames) = self.cached_pixels.get(i).cloned().unwrap_or((None, None));
+                        let (ring, frames) =
+                            self.cached_pixels.get(i).cloned().unwrap_or((None, None));
                         w.set_pixels(i, frames, ring);
                         let dmabuf = self.cached_dmabufs.get(i).cloned().flatten();
                         w.set_dmabuf(i, dmabuf);
@@ -906,5 +1157,4 @@ impl CompositorWindow {
         }
         told
     }
-
 }

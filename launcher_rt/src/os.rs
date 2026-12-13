@@ -9,7 +9,11 @@ use std::path::PathBuf;
 /// (`portable::switch`), where they went.
 pub fn data_dir() -> PathBuf {
     crate::portable::moved_to()
-        .or_else(|| std::env::var_os(peerparty_protocol::env::DATA_DIR).map(PathBuf::from).filter(|p| p.is_absolute()))
+        .or_else(|| {
+            std::env::var_os(peerparty_protocol::env::DATA_DIR)
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+        })
         .unwrap_or_else(usual_data_dir)
 }
 
@@ -31,19 +35,26 @@ pub mod linux {
 
     /// The user's home folder (`$HOME`).
     pub fn home() -> Option<PathBuf> {
-        std::env::var_os("HOME").map(PathBuf::from).filter(|h| h.is_absolute())
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|h| h.is_absolute())
     }
 
     /// An XDG base folder: `$<var>` when it's an absolute path, else `$HOME/<fallback>`.
     pub fn xdg_dir(var: &str, fallback: &str) -> Option<PathBuf> {
-        std::env::var_os(var).map(PathBuf::from).filter(|p| p.is_absolute()).or_else(|| home().map(|h| h.join(fallback)))
+        std::env::var_os(var)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| home().map(|h| h.join(fallback)))
     }
 
     /// Where this run's private files go (control sockets, launcher lock):
     /// `$XDG_RUNTIME_DIR/peerparty`, only this user's (mode 0700), made if need be. Without
     /// a runtime folder, a folder of this user's own in the temp folder.
     pub fn runtime_dir() -> PathBuf {
-        let base = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|p| p.is_absolute());
+        let base = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute());
         let dir = match base {
             Some(b) => b.join("peerparty"),
             None => std::env::temp_dir().join(format!("peerparty-{}", user_id())),
@@ -98,12 +109,19 @@ pub mod linux {
 
     /// Every running process's id (`/proc`).
     pub fn processes() -> Vec<u32> {
-        std::fs::read_dir("/proc").into_iter().flatten().flatten().filter_map(|e| e.file_name().to_str()?.parse().ok()).collect()
+        std::fs::read_dir("/proc")
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| e.file_name().to_str()?.parse().ok())
+            .collect()
     }
 
     /// PeerParty's default data directory on Linux (`~/.local/share/peerparty`).
     pub fn usual_data_dir() -> PathBuf {
-        xdg_dir("XDG_DATA_HOME", ".local/share").unwrap_or_else(std::env::temp_dir).join("peerparty")
+        xdg_dir("XDG_DATA_HOME", ".local/share")
+            .unwrap_or_else(std::env::temp_dir)
+            .join("peerparty")
     }
 
     /// The game folder the window starts with: `~/Games`, where Heroic and Lutris put
@@ -117,13 +135,24 @@ pub mod linux {
         ["LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"]
             .iter()
             .filter_map(|v| std::env::var(v).ok())
-            .flat_map(|v| v.split(':').map(|s| s.split(['.', '@']).next().unwrap_or_default().replace('_', "-")).collect::<Vec<_>>())
+            .flat_map(|v| {
+                v.split(':')
+                    .map(|s| {
+                        s.split(['.', '@'])
+                            .next()
+                            .unwrap_or_default()
+                            .replace('_', "-")
+                    })
+                    .collect::<Vec<_>>()
+            })
             .filter(|s| !s.is_empty() && s != "C" && s != "POSIX")
             .collect()
     }
 
     pub fn user_name() -> String {
-        std::env::var("USER").or_else(|_| std::env::var("LOGNAME")).unwrap_or_default()
+        std::env::var("USER")
+            .or_else(|_| std::env::var("LOGNAME"))
+            .unwrap_or_default()
     }
 
     /// Where PeerParty's logs go (the hook's too, through Wine's drive Z:).
@@ -145,7 +174,14 @@ pub mod linux {
             return [1970, 1, 1, 0, 0, 0];
         }
         let n = |v: libc::c_int| v.clamp(0, i32::from(u16::MAX)) as u16;
-        [n(tm.tm_year + 1900), n(tm.tm_mon + 1), n(tm.tm_mday), n(tm.tm_hour), n(tm.tm_min), n(tm.tm_sec)]
+        [
+            n(tm.tm_year + 1900),
+            n(tm.tm_mon + 1),
+            n(tm.tm_mday),
+            n(tm.tm_hour),
+            n(tm.tm_min),
+            n(tm.tm_sec),
+        ]
     }
 
     #[cfg(test)]
@@ -172,9 +208,12 @@ pub mod windows {
 
     use windows_sys::Win32::Foundation::{CloseHandle, LocalFree};
     use windows_sys::Win32::Security::Authorization::{
-        ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+        ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+        SDDL_REVISION_1,
     };
-    use windows_sys::Win32::Security::{GetTokenInformation, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser};
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    };
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -198,7 +237,8 @@ pub mod windows {
     /// The exe a running process was started from.
     pub fn process_exe(pid: u32) -> Option<PathBuf> {
         use windows_sys::Win32::System::Threading::{
-            OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+            OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+            QueryFullProcessImageNameW,
         };
         let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
         if h.is_null() {
@@ -206,7 +246,9 @@ pub mod windows {
         }
         let mut buf = vec![0u16; 1024];
         let mut len = buf.len() as u32;
-        let ok = unsafe { QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len) } != 0;
+        let ok = unsafe {
+            QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len)
+        } != 0;
         unsafe { CloseHandle(h) };
         ok.then(|| PathBuf::from(String::from_utf16_lossy(&buf[..len as usize])))
     }
@@ -246,7 +288,12 @@ pub mod windows {
         let sddl = wide(format!("D:P(A;;GA;;;{sid})(A;;GA;;;SY){more}"));
         let mut sd = ptr::null_mut();
         let ok = unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), SDDL_REVISION_1, &mut sd, ptr::null_mut())
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                SDDL_REVISION_1,
+                &mut sd,
+                ptr::null_mut(),
+            )
         };
         (ok != 0 && !sd.is_null()).then_some(Descriptor(sd))
     }
@@ -260,7 +307,13 @@ pub mod windows {
             }
             let mut buf = vec![0u64; 64];
             let mut len = 0u32;
-            let got = GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), (buf.len() * 8) as u32, &mut len);
+            let got = GetTokenInformation(
+                token,
+                TokenUser,
+                buf.as_mut_ptr().cast(),
+                (buf.len() * 8) as u32,
+                &mut len,
+            );
             CloseHandle(token);
             if got == 0 {
                 return None;
@@ -286,14 +339,18 @@ pub mod windows {
     pub fn com_release(obj: usize) {
         if obj != 0 {
             let vt = unsafe { *(obj as *const *const usize) };
-            let f: unsafe extern "system" fn(usize) -> u32 = unsafe { std::mem::transmute(*vt.add(2)) };
+            let f: unsafe extern "system" fn(usize) -> u32 =
+                unsafe { std::mem::transmute(*vt.add(2)) };
             unsafe { f(obj) };
         }
     }
 
     /// PeerParty's default data directory on Windows (`%LOCALAPPDATA%\peerparty`).
     pub fn usual_data_dir() -> PathBuf {
-        std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("peerparty")
+        std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join("peerparty")
     }
 
     /// The game folder the window starts with.
@@ -307,14 +364,29 @@ pub mod windows {
     }
 
     pub fn languages() -> Vec<String> {
-        use windows_sys::Win32::Globalization::{GetUserDefaultLocaleName, GetUserPreferredUILanguages, MUI_LANGUAGE_NAME};
+        use windows_sys::Win32::Globalization::{
+            GetUserDefaultLocaleName, GetUserPreferredUILanguages, MUI_LANGUAGE_NAME,
+        };
         let mut out = Vec::new();
         let (mut n, mut len) = (0u32, 0u32);
         unsafe {
-            if GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut n, ptr::null_mut(), &mut len) != 0 && len > 0 {
+            if GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut n, ptr::null_mut(), &mut len)
+                != 0
+                && len > 0
+            {
                 let mut buf = vec![0u16; len as usize];
-                if GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut n, buf.as_mut_ptr(), &mut len) != 0 {
-                    out.extend(buf.split(|c| *c == 0).filter(|s| !s.is_empty()).map(String::from_utf16_lossy));
+                if GetUserPreferredUILanguages(
+                    MUI_LANGUAGE_NAME,
+                    &mut n,
+                    buf.as_mut_ptr(),
+                    &mut len,
+                ) != 0
+                {
+                    out.extend(
+                        buf.split(|c| *c == 0)
+                            .filter(|s| !s.is_empty())
+                            .map(String::from_utf16_lossy),
+                    );
                 }
             }
             let mut buf = [0u16; 85];
@@ -349,7 +421,11 @@ pub mod windows {
         fn strings_and_the_owner_descriptor() {
             assert_eq!(wide("ab"), [0x61, 0x62, 0]);
             assert_eq!(wide_bytes(OsStr::new("a")), [0x61, 0, 0, 0]);
-            assert!(user_sid().is_some_and(|s| s.starts_with("S-1-")), "{:?}", user_sid());
+            assert!(
+                user_sid().is_some_and(|s| s.starts_with("S-1-")),
+                "{:?}",
+                user_sid()
+            );
             let sd = owner_only().expect("a descriptor");
             assert!(!sd.attributes().lpSecurityDescriptor.is_null());
             let me = process_exe(std::process::id()).expect("our own program");

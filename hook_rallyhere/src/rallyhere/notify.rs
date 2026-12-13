@@ -9,9 +9,9 @@
 //! waits, so only `MAX_WAITING` may wait per player: one more is answered at once with no
 //! notifications and the cursor it gave, and the game simply polls again.
 
+use peerparty_core::sync::{Condvar, Mutex};
 use std::collections::{HashMap, VecDeque};
 use std::sync::LazyLock;
-use peerparty_core::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::Reply;
@@ -66,7 +66,11 @@ fn now_ms() -> i64 {
 /// on is dropped first.
 fn queue<'a>(all: &'a mut HashMap<String, Queue>, player: &str) -> &'a mut Queue {
     if !all.contains_key(player) && all.len() >= MAX_PLAYERS {
-        let idle = all.iter().filter(|(_, q)| q.waiting == 0).min_by_key(|(_, q)| q.used).map(|(k, _)| k.clone());
+        let idle = all
+            .iter()
+            .filter(|(_, q)| q.waiting == 0)
+            .min_by_key(|(_, q)| q.used)
+            .map(|(k, _)| k.clone());
         if let Some(k) = idle {
             all.remove(&k);
         }
@@ -102,7 +106,12 @@ fn push_at(player: &str, session: &str, notes: &[(&str, String)], at: Option<i64
                 ("custom_data", Json::obj(Vec::new())),
                 ("etag", Json::str(etag)),
                 ("notification_id", Json::str(format!("{ms}-0"))),
-                ("created", Json::str(crate::util::time::iso(UNIX_EPOCH + Duration::from_millis(ms.max(0) as u64)))),
+                (
+                    "created",
+                    Json::str(crate::util::time::iso(
+                        UNIX_EPOCH + Duration::from_millis(ms.max(0) as u64),
+                    )),
+                ),
             ]);
             if q.notes.len() >= QUEUE_LEN {
                 q.notes.pop_front();
@@ -178,7 +187,13 @@ pub fn long_poll(me: &str, player: &str, query: &[(String, String)]) -> Reply {
     // Oldest first, at most a page; ms are unique in a queue, so the rest comes next poll.
     // Over the wait cap, this is empty and answered at once.
     let q = queue(&mut all, &key);
-    let notes: Vec<(i64, Json)> = q.notes.iter().filter(|n| is_newer(n)).take(page).map(|n| (n.ms, n.json.clone())).collect();
+    let notes: Vec<(i64, Json)> = q
+        .notes
+        .iter()
+        .filter(|n| is_newer(n))
+        .take(page)
+        .map(|n| (n.ms, n.json.clone()))
+        .collect();
     // The cursor: the last notification's time, or with none the poll's own, or now when it
     // gave none (and then the queue's next notification comes after it).
     let last = match (notes.last(), after) {
@@ -192,19 +207,27 @@ pub fn long_poll(me: &str, player: &str, query: &[(String, String)]) -> Reply {
     };
     drop(all);
     let list = notes.into_iter().map(|(_, j)| j).collect();
-    Reply::ok(Json::obj(vec![("notifications", Json::Arr(list)), ("cursor", Json::str(format!("{last}-0")))]))
+    Reply::ok(Json::obj(vec![
+        ("notifications", Json::Arr(list)),
+        ("cursor", Json::str(format!("{last}-0"))),
+    ]))
 }
 
 /// What `player`'s queue holds, oldest first (tests).
 #[cfg(test)]
 pub fn queued(player: &str) -> Vec<Json> {
-    crate::sys::lock(&QUEUES.0).get(&player.to_ascii_lowercase()).map(|q| q.notes.iter().map(|n| n.json.clone()).collect()).unwrap_or_default()
+    crate::sys::lock(&QUEUES.0)
+        .get(&player.to_ascii_lowercase())
+        .map(|q| q.notes.iter().map(|n| n.json.clone()).collect())
+        .unwrap_or_default()
 }
 
 /// How many long-polls of `player` are waiting (tests).
 #[cfg(test)]
 pub fn waiting(player: &str) -> usize {
-    crate::sys::lock(&QUEUES.0).get(&player.to_ascii_lowercase()).map_or(0, |q| q.waiting)
+    crate::sys::lock(&QUEUES.0)
+        .get(&player.to_ascii_lowercase())
+        .map_or(0, |q| q.waiting)
 }
 
 #[cfg(test)]
@@ -215,7 +238,11 @@ mod tests {
     /// A player of its own per test, since the queues are shared by the process.
     fn player() -> String {
         static N: AtomicU32 = AtomicU32::new(0);
-        format!("00000000-0000-4000-8000-{:08x}{:04x}", std::process::id(), N.fetch_add(1, Ordering::Relaxed))
+        format!(
+            "00000000-0000-4000-8000-{:08x}{:04x}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        )
     }
 
     /// One notification of its own change to `session` for `p`, at `ms` or now.
@@ -224,7 +251,10 @@ mod tests {
     }
 
     fn q(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
-        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
     }
 
     fn poll(p: &str, pairs: &[(&str, &str)]) -> Json {
@@ -234,13 +264,23 @@ mod tests {
     }
 
     fn etags(j: &Json) -> Vec<String> {
-        j.get("notifications").as_arr().iter().map(|n| n.get("etag").as_str().unwrap().to_string()).collect()
+        j.get("notifications")
+            .as_arr()
+            .iter()
+            .map(|n| n.get("etag").as_str().unwrap().to_string())
+            .collect()
     }
 
     #[test]
     fn a_notification_is_the_json_of_the_api() {
         let p = player();
-        one(&p, SESSION_UPDATED, "0b2c5e9a-1111-4222-8333-444455556666", "W/\"42\"", Some(1_735_787_045_123));
+        one(
+            &p,
+            SESSION_UPDATED,
+            "0b2c5e9a-1111-4222-8333-444455556666",
+            "W/\"42\"",
+            Some(1_735_787_045_123),
+        );
         let j = poll(&p, &[("exclude_before", "")]);
         assert_eq!(
             j.get("notifications").as_arr()[0].to_string(),
@@ -257,7 +297,11 @@ mod tests {
         }
         let all = queued(&p);
         assert_eq!(all.len(), 50);
-        assert_eq!(all[0].get("etag").as_str(), Some("5"), "the oldest went first");
+        assert_eq!(
+            all[0].get("etag").as_str(),
+            Some("5"),
+            "the oldest went first"
+        );
         let j = poll(&p, &[("max_page_size", "100")]);
         assert_eq!(etags(&j).len(), 50);
         assert_eq!(j.get("cursor").as_str(), Some("1054-0"));
@@ -268,7 +312,17 @@ mod tests {
         assert_eq!(cursor(""), None);
         assert_eq!(cursor("1735787045123-0"), Some(1_735_787_045_123));
         assert_eq!(cursor("1735787045123-7"), Some(1_735_787_045_123));
-        for bad in ["garbage", "123", "-0", "12-", "12-x", "x-0", "1.5-0", "99999999999999999999-0", " - "] {
+        for bad in [
+            "garbage",
+            "123",
+            "-0",
+            "12-",
+            "12-x",
+            "x-0",
+            "1.5-0",
+            "99999999999999999999-0",
+            " - ",
+        ] {
             assert_eq!(cursor(bad), None, "{bad}");
         }
         // Garbage reads everything.
@@ -280,10 +334,30 @@ mod tests {
 
     #[test]
     fn page_size_and_deadline_are_clamped() {
-        for (given, want) in [(None, 10), (Some("x"), 10), (Some("0"), 10), (Some("-4"), 10), (Some("1"), 1), (Some("57"), 57), (Some("100"), 100), (Some("101"), 100), (Some("99999999999"), 100)] {
+        for (given, want) in [
+            (None, 10),
+            (Some("x"), 10),
+            (Some("0"), 10),
+            (Some("-4"), 10),
+            (Some("1"), 1),
+            (Some("57"), 57),
+            (Some("100"), 100),
+            (Some("101"), 100),
+            (Some("99999999999"), 100),
+        ] {
             assert_eq!(page_size(given), want, "{given:?}");
         }
-        for (given, want) in [(None, 30), (Some("x"), 30), (Some("0"), 30), (Some("-1"), 30), (Some("1"), 1), (Some("25"), 25), (Some("900"), 900), (Some("901"), 900), (Some("99999999999"), 900)] {
+        for (given, want) in [
+            (None, 30),
+            (Some("x"), 30),
+            (Some("0"), 30),
+            (Some("-1"), 30),
+            (Some("1"), 1),
+            (Some("25"), 25),
+            (Some("900"), 900),
+            (Some("901"), 900),
+            (Some("99999999999"), 900),
+        ] {
             assert_eq!(deadline(given), want, "{given:?}");
         }
     }
@@ -295,11 +369,18 @@ mod tests {
             one(&p, SESSION_UPDATED, "s", &i.to_string(), Some(2000 + i));
         }
         let first = poll(&p, &[("exclude_before", ""), ("max_page_size", "10")]);
-        assert_eq!(etags(&first), (0..10).map(|i| i.to_string()).collect::<Vec<_>>(), "oldest first");
+        assert_eq!(
+            etags(&first),
+            (0..10).map(|i| i.to_string()).collect::<Vec<_>>(),
+            "oldest first"
+        );
         let cursor = first.get("cursor").as_str().unwrap().to_string();
         assert_eq!(cursor, "2009-0");
         let rest = poll(&p, &[("exclude_before", &cursor), ("max_page_size", "10")]);
-        assert_eq!(etags(&rest), (10..15).map(|i| i.to_string()).collect::<Vec<_>>());
+        assert_eq!(
+            etags(&rest),
+            (10..15).map(|i| i.to_string()).collect::<Vec<_>>()
+        );
         // Default page: 10.
         assert_eq!(etags(&poll(&p, &[])).len(), 10);
     }
@@ -308,15 +389,38 @@ mod tests {
     fn notifications_of_one_millisecond_all_reach_a_poll_that_follows_its_cursor() {
         let p = player();
         // One change with three notifications, then two more, all in the same millisecond.
-        push_at(&p, "s", &[(PLAYER_ADDED, "0".into()), (SESSION_UPDATED, "1".into()), (INSTANCE_UPDATED, "2".into())], Some(3000));
+        push_at(
+            &p,
+            "s",
+            &[
+                (PLAYER_ADDED, "0".into()),
+                (SESSION_UPDATED, "1".into()),
+                (INSTANCE_UPDATED, "2".into()),
+            ],
+            Some(3000),
+        );
         one(&p, BROWSER_UPDATED, "s", "3", Some(3000));
         one(&p, SESSION_UPDATED, "s", "4", Some(2990));
-        let ids: Vec<String> = queued(&p).iter().map(|n| n.get("notification_id").as_str().unwrap().to_string()).collect();
-        assert_eq!(ids, ["3000-0", "3001-0", "3002-0", "3003-0", "3004-0"], "times strictly increase within a queue");
+        let ids: Vec<String> = queued(&p)
+            .iter()
+            .map(|n| n.get("notification_id").as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(
+            ids,
+            ["3000-0", "3001-0", "3002-0", "3003-0", "3004-0"],
+            "times strictly increase within a queue"
+        );
         let mut got = Vec::new();
         let mut c = String::new();
         for _ in 0..3 {
-            let j = poll(&p, &[("exclude_before", &c), ("max_page_size", "2"), ("deadline", "1")]);
+            let j = poll(
+                &p,
+                &[
+                    ("exclude_before", &c),
+                    ("max_page_size", "2"),
+                    ("deadline", "1"),
+                ],
+            );
             got.extend(etags(&j));
             c = j.get("cursor").as_str().unwrap().to_string();
         }
@@ -335,7 +439,11 @@ mod tests {
         one(&p, PLAYER_ADDED, "s", "a", Some(now_ms() - 10));
         let t = Instant::now();
         let j = poll(&p, &[("exclude_before", ""), ("deadline", "25")]);
-        assert!(t.elapsed() < Duration::from_millis(500), "{:?}", t.elapsed());
+        assert!(
+            t.elapsed() < Duration::from_millis(500),
+            "{:?}",
+            t.elapsed()
+        );
         assert_eq!(etags(&j), ["a"]);
     }
 
@@ -345,14 +453,20 @@ mod tests {
         let since = format!("{}-0", now_ms());
         let (p2, since2) = (p.clone(), since.clone());
         let t = Instant::now();
-        let waiter = std::thread::spawn(move || poll(&p2, &[("exclude_before", &since2), ("deadline", "25")]));
+        let waiter = std::thread::spawn(move || {
+            poll(&p2, &[("exclude_before", &since2), ("deadline", "25")])
+        });
         while waiting(&p) == 0 {
             std::thread::sleep(Duration::from_millis(5));
         }
         std::thread::sleep(Duration::from_millis(100));
         one(&p, PLAYER_ADDED, "s", "woken", None);
         let j = waiter.join().unwrap();
-        assert!(t.elapsed() < Duration::from_secs(3), "woken by the push, not the deadline: {:?}", t.elapsed());
+        assert!(
+            t.elapsed() < Duration::from_secs(3),
+            "woken by the push, not the deadline: {:?}",
+            t.elapsed()
+        );
         assert_eq!(etags(&j), ["woken"]);
         assert_eq!(waiting(&p), 0);
     }
@@ -364,11 +478,17 @@ mod tests {
         let since = format!("{}-0", now_ms());
         let (p2, since2) = (p.clone(), since.clone());
         let t = Instant::now();
-        let waiter = std::thread::spawn(move || poll(&p2, &[("exclude_before", &since2), ("deadline", "-5")]));
+        let waiter = std::thread::spawn(move || {
+            poll(&p2, &[("exclude_before", &since2), ("deadline", "-5")])
+        });
         std::thread::sleep(Duration::from_millis(300));
         one(&p, SESSION_UPDATED, "s", "late", None);
         let j = waiter.join().unwrap();
-        assert!(t.elapsed() >= Duration::from_millis(250), "{:?}", t.elapsed());
+        assert!(
+            t.elapsed() >= Duration::from_millis(250),
+            "{:?}",
+            t.elapsed()
+        );
         assert_eq!(etags(&j), ["late"]);
     }
 
@@ -379,7 +499,10 @@ mod tests {
         let t = Instant::now();
         let j = poll(&p, &[("exclude_before", "1234-0"), ("deadline", "1")]);
         let took = t.elapsed();
-        assert!(took >= Duration::from_millis(900) && took < Duration::from_secs(3), "{took:?}");
+        assert!(
+            took >= Duration::from_millis(900) && took < Duration::from_secs(3),
+            "{took:?}"
+        );
         assert_eq!(j.to_string(), r#"{"notifications":[],"cursor":"1234-0"}"#);
         // No cursor given and nothing at all: now.
         let fresh = player();
@@ -396,7 +519,9 @@ mod tests {
         let waiters: Vec<_> = (0..MAX_WAITING)
             .map(|_| {
                 let (p, since) = (p.clone(), since.clone());
-                std::thread::spawn(move || poll(&p, &[("exclude_before", &since), ("deadline", "20")]))
+                std::thread::spawn(move || {
+                    poll(&p, &[("exclude_before", &since), ("deadline", "20")])
+                })
             })
             .collect();
         let t = Instant::now();
@@ -412,7 +537,9 @@ mod tests {
         // Another player still waits.
         let other = player();
         let (o2, since2) = (other.clone(), since.clone());
-        let theirs = std::thread::spawn(move || poll(&o2, &[("exclude_before", &since2), ("deadline", "20")]));
+        let theirs = std::thread::spawn(move || {
+            poll(&o2, &[("exclude_before", &since2), ("deadline", "20")])
+        });
         while waiting(&other) == 0 {
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -431,7 +558,10 @@ mod tests {
         let r = long_poll(&me, &other, &[]);
         assert_eq!(r.status, 401);
         let j = Json::parse(&r.body).unwrap();
-        assert_eq!((j.get("error_code").as_str(), j.get("auth_success")), (Some("unauthorized"), &Json::Bool(false)));
+        assert_eq!(
+            (j.get("error_code").as_str(), j.get("auth_success")),
+            (Some("unauthorized"), &Json::Bool(false))
+        );
         // Any case of our own is ours.
         one(&me, SESSION_UPDATED, "s", "mine", Some(10));
         assert_eq!(long_poll(&me, &me.to_uppercase(), &[]).status, 200);

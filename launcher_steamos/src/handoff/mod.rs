@@ -35,32 +35,28 @@ use peerparty_launcher_rt::linux_display::DrmDisplayInfo;
 mod kscreen;
 mod steam;
 mod systemd;
-mod ticket;
 #[cfg(test)]
 mod tests;
+mod ticket;
 
 #[cfg(test)]
 pub use kscreen::{KscreenModeOverride, build_kscreen_doctor_args, is_safe_connector_name};
 pub use kscreen::{build_kscreen_doctor_args_with_modes, select_preferred_60hz_modes};
 #[cfg(any(unix, test))]
 use steam::*;
+#[cfg(unix)]
+use systemd::*;
 #[cfg(test)]
 pub use systemd::{
     appliance_dropin_content, appliance_service_content, remove_appliance_service,
     remove_legacy_kscreen_osd_mask, session_switch_commands, systemd_exec_start,
 };
 pub use systemd::{
-    autostart_desktop_content, can_handoff_to_plasma, cleanup_appliance_runtime,
-    handoff_exec_path, install_appliance_runtime,
+    autostart_desktop_content, can_handoff_to_plasma, cleanup_appliance_runtime, handoff_exec_path,
+    install_appliance_runtime,
 };
 #[cfg(unix)]
-use systemd::*;
-#[cfg(unix)]
-pub use ticket::{appliance_handoff_active, consume_pending_handoff_exec, runtime_dir};
-#[cfg(test)]
-pub use ticket::{
-    AUTOSTART_FILENAME, DEFAULT_TTL_SECS, TICKET_FILENAME, TICKET_VERSION, consume_handoff_exec,
-};
+use ticket::*;
 pub use ticket::{
     APPLIANCE_DROPIN_NAME, APPLIANCE_SENTINEL_FILENAME, APPLIANCE_SERVICE_NAME,
     APPLIANCE_SUPPRESSED_UNITS, APPLIANCE_TARGET_WANTS, CURTAIN_DISMISS_FILENAME, ConnectorTarget,
@@ -70,30 +66,49 @@ pub use ticket::{
     parse_running_sentinel_pid, signal_curtain_dismiss, ticket_path, write_handoff_exec,
     write_handoff_files,
 };
+#[cfg(test)]
+pub use ticket::{
+    AUTOSTART_FILENAME, DEFAULT_TTL_SECS, TICKET_FILENAME, TICKET_VERSION, consume_handoff_exec,
+};
 #[cfg(unix)]
-use ticket::*;
+pub use ticket::{appliance_handoff_active, consume_pending_handoff_exec, runtime_dir};
 
 /// Initiates a seamless Gaming Mode -> Plasma multi-display handoff: writes the one-shot
 /// ticket + autostart hook + tmpfs Bare KWin Appliance drop-ins/unit, reloads `systemd --user`,
 /// then switches to Desktop Mode (`steamosctl switch-to-desktop-mode`, falling back to
 /// `steamos-session-select plasma`).
 #[cfg(unix)]
-pub fn initiate_handoff(game_name: &str, args: Vec<String>, requires_steam_client: bool) -> Result<(), String> {
+pub fn initiate_handoff(
+    game_name: &str,
+    args: Vec<String>,
+    requires_steam_client: bool,
+) -> Result<(), String> {
     if !can_handoff_to_plasma() {
         return Err("neither steamosctl nor steamos-session-select found".into());
     }
     let drm = peerparty_launcher_rt::linux_display::connected_drm_displays();
     if drm.len() < 2 {
-        return Err(format!("expected >= 2 physically connected displays, found {}", drm.len()));
+        return Err(format!(
+            "expected >= 2 physically connected displays, found {}",
+            drm.len()
+        ));
     }
     let connectors: Vec<ConnectorTarget> = drm.iter().map(ConnectorTarget::from).collect();
-    let appimage = std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|p| p.is_file());
+    let appimage = std::env::var_os("APPIMAGE")
+        .map(PathBuf::from)
+        .filter(|p| p.is_file());
     let cur_exe = std::env::current_exe().ok();
     let exe = handoff_exec_path(appimage.as_deref(), cur_exe.as_deref())
         .ok_or_else(|| "could not resolve PeerParty executable path".to_string())?;
     let t_path = ticket_path();
     let a_path = autostart_path().ok_or_else(|| "HOME / XDG_CONFIG_HOME is not set".to_string())?;
-    let ticket = HandoffTicket::new_with_steam(game_name.to_string(), args, connectors, now_unix_secs(), requires_steam_client);
+    let ticket = HandoffTicket::new_with_steam(
+        game_name.to_string(),
+        args,
+        connectors,
+        now_unix_secs(),
+        requires_steam_client,
+    );
     write_handoff_files(&ticket, &t_path, &a_path, &exe)?;
     if requires_steam_client {
         // Ensure PeerParty's Non-Steam shortcut has AllowDesktopConfig=0 on disk BEFORE
@@ -117,7 +132,9 @@ pub fn initiate_handoff(game_name: &str, args: Vec<String>, requires_steam_clien
                 ));
             }
             Err(e) => {
-                handoff_log(&format!("handoff: tmpfs appliance setup failed ({e}); continuing with XDG autostart fallback"));
+                handoff_log(&format!(
+                    "handoff: tmpfs appliance setup failed ({e}); continuing with XDG autostart fallback"
+                ));
             }
         }
     } else {
@@ -157,7 +174,8 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
 
     let rt_dir = runtime_dir();
     let t_path = ticket_path();
-    let a_path = autostart_path().unwrap_or_else(|| PathBuf::from("/tmp/peerparty-handoff.desktop"));
+    let a_path =
+        autostart_path().unwrap_or_else(|| PathBuf::from("/tmp/peerparty-handoff.desktop"));
     let Some(ticket) = consume_handoff_files(&t_path, &a_path, now_unix_secs()) else {
         if let Some(rt) = rt_dir.as_deref() {
             let sentinel = rt.join(APPLIANCE_SENTINEL_FILENAME);
@@ -171,7 +189,9 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
                     ));
                     return ExitCode::SUCCESS;
                 }
-                handoff_log("handoff: no valid pending multi-display handoff ticket with stale sentinel; restoring desktop");
+                handoff_log(
+                    "handoff: no valid pending multi-display handoff ticket with stale sentinel; restoring desktop",
+                );
                 cleanup_appliance_runtime(rt, &[STEAM_AUTOSTART_UNIT]);
                 restore_plasmashell_fallback();
                 return ExitCode::SUCCESS;
@@ -205,8 +225,11 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
                 cleanup_appliance_runtime(rt, &[STEAM_AUTOSTART_UNIT]);
                 let _ = fs::remove_file(rt.join(STEAM_SESSION_PID_FILENAME));
             }
-            let _ = fs::remove_file(peerparty_launcher_rt::os::data_dir().join(HANDOFF_EXEC_FILENAME));
-            handoff_log("handoff: cleaned up tmpfs appliance files (sentinel/drop-ins/service removed)");
+            let _ =
+                fs::remove_file(peerparty_launcher_rt::os::data_dir().join(HANDOFF_EXEC_FILENAME));
+            handoff_log(
+                "handoff: cleaned up tmpfs appliance files (sentinel/drop-ins/service removed)",
+            );
         }
     }
     let appliance_guard = ApplianceGuard(rt_dir.clone());
@@ -262,7 +285,10 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
                     })
                 });
                 if let Some(wl) = found_wl {
-                    handoff_log(&format!("handoff: discovered live Wayland socket {wl:?} in {}ms", wait_start.elapsed().as_millis()));
+                    handoff_log(&format!(
+                        "handoff: discovered live Wayland socket {wl:?} in {}ms",
+                        wait_start.elapsed().as_millis()
+                    ));
                     unsafe { std::env::set_var("WAYLAND_DISPLAY", &wl) };
                     have_wl = true;
                     wl_found_at = Some(Instant::now());
@@ -280,7 +306,10 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
                     })
                 });
                 if let Some(x11) = found_x11 {
-                    handoff_log(&format!("handoff: discovered live X11 display {x11:?} in {}ms", wait_start.elapsed().as_millis()));
+                    handoff_log(&format!(
+                        "handoff: discovered live X11 display {x11:?} in {}ms",
+                        wait_start.elapsed().as_millis()
+                    ));
                     unsafe { std::env::set_var("DISPLAY", &x11) };
                     have_x11 = true;
                 }
@@ -300,13 +329,18 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
 
     // Raise the native Wayland Launching Curtain IMMEDIATELY before kscreen-doctor touches
     // outputs so the screen stays dark and branded from frame 0 through mode-setting.
-    let dismiss_path = rt_dir.as_deref().map(|rt| rt.join(CURTAIN_DISMISS_FILENAME));
+    let dismiss_path = rt_dir
+        .as_deref()
+        .map(|rt| rt.join(CURTAIN_DISMISS_FILENAME));
     let mut launch_curtain = peerparty_launcher_display::wayland_curtain::WaylandCurtain::start(
         dismiss_path,
         Duration::from_secs(35),
         "launch",
     );
-    handoff_log(&format!("handoff: launch curtain active={}", launch_curtain.is_some()));
+    handoff_log(&format!(
+        "handoff: launch curtain active={}",
+        launch_curtain.is_some()
+    ));
 
     // Automatically enable and extend the physical connectors behind the curtain so the
     // user never has to open KDE Display Configuration. When an external 4K+ TV defaults
@@ -330,9 +364,13 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
                 ov.connector, ov.label, ov.mode_id
             ));
         }
-        let kscreen_args = build_kscreen_doctor_args_with_modes(&ticket.connectors, &mode_overrides);
+        let kscreen_args =
+            build_kscreen_doctor_args_with_modes(&ticket.connectors, &mode_overrides);
         if !kscreen_args.is_empty() {
-            handoff_log(&format!("handoff: applying display layout via kscreen-doctor: {}", kscreen_args.join(" ")));
+            handoff_log(&format!(
+                "handoff: applying display layout via kscreen-doctor: {}",
+                kscreen_args.join(" ")
+            ));
             let run_kscreen = |attempt: u8| {
                 let t0 = Instant::now();
                 let res = Command::new(&kscreen)
@@ -382,7 +420,9 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
         }
     }
 
-    let appimage = std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|p| p.is_file());
+    let appimage = std::env::var_os("APPIMAGE")
+        .map(PathBuf::from)
+        .filter(|p| p.is_file());
     let cur_exe = std::env::current_exe().ok();
     let Some(exe) = handoff_exec_path(appimage.as_deref(), cur_exe.as_deref()) else {
         handoff_log("handoff: could not resolve PeerParty executable path");
@@ -410,7 +450,8 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
                 ensure_steam_client_ready_for_direct_launch();
             }
             let mut cmd = Command::new(&exe);
-            cmd.args(&ticket.args).env(peerparty_protocol::env::COUCH, "1");
+            cmd.args(&ticket.args)
+                .env(peerparty_protocol::env::COUCH, "1");
             match cmd.status() {
                 Ok(s) => {
                     handoff_log(&format!("handoff: session process exited with {s}"));
@@ -429,7 +470,11 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
     drop(launch_curtain);
 
     let mut return_curtain = if ticket.return_to_gaming_mode && can_handoff_to_plasma() {
-        peerparty_launcher_display::wayland_curtain::WaylandCurtain::start(None, Duration::from_secs(5), "return")
+        peerparty_launcher_display::wayland_curtain::WaylandCurtain::start(
+            None,
+            Duration::from_secs(5),
+            "return",
+        )
     } else {
         None
     };
@@ -437,7 +482,9 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
     drop(appliance_guard);
     let mut returned_to_gaming_mode = false;
     if ticket.return_to_gaming_mode && can_handoff_to_plasma() {
-        handoff_log(&format!("handoff: session finished (ok={exit_ok}); returning to Gaming Mode"));
+        handoff_log(&format!(
+            "handoff: session finished (ok={exit_ok}); returning to Gaming Mode"
+        ));
         match switch_session(false) {
             Ok(()) => returned_to_gaming_mode = true,
             Err(e) => handoff_log(&format!("handoff: failed to return to Gaming Mode: {e}")),
@@ -447,9 +494,13 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
         // Keep the return curtain alive until KWin tears down the Wayland connection (or the
         // 5s safety cap elapses) so the desktop stays dark through the switch to Gaming Mode.
         let mut compositor_exited = return_curtain.as_mut().is_some_and(|c| c.wait());
-        handoff_log(&format!("handoff: post-switch return curtain wait done (compositor_exited={compositor_exited})"));
+        handoff_log(&format!(
+            "handoff: post-switch return curtain wait done (compositor_exited={compositor_exited})"
+        ));
         if !compositor_exited {
-            handoff_log("handoff: compositor still alive 5s after switch_session(false); trying KDE logout fallback");
+            handoff_log(
+                "handoff: compositor still alive 5s after switch_session(false); trying KDE logout fallback",
+            );
             kde_logout_fallback();
             compositor_exited = peerparty_launcher_display::wayland_curtain::WaylandCurtain::start(
                 None,
@@ -459,7 +510,9 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
             .is_none_or(|mut c| c.wait());
         }
         if !compositor_exited {
-            handoff_log("handoff: compositor still alive after logout fallback; restoring plasmashell so desktop is not empty");
+            handoff_log(
+                "handoff: compositor still alive after logout fallback; restoring plasmashell so desktop is not empty",
+            );
             restore_plasmashell_fallback();
         }
     } else {
@@ -468,6 +521,9 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
         }
         restore_plasmashell_fallback();
     }
-    if exit_ok { ExitCode::SUCCESS } else { ExitCode::from(1) }
+    if exit_ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    }
 }
-

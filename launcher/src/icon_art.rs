@@ -11,9 +11,18 @@ mod tests {
     /// size the exe has, at 1x and blown up 4x, on dark and light backgrounds.
     #[test]
     fn previews() {
-        let Some(dir) = std::env::var_os("PEERPARTY_ICON_DIR").map(std::path::PathBuf::from) else { return };
+        let Some(dir) = std::env::var_os("PEERPARTY_ICON_DIR").map(std::path::PathBuf::from) else {
+            return;
+        };
         std::fs::create_dir_all(&dir).unwrap();
-        image::save_buffer(dir.join("icon-256.png"), &icon_rgba(256), 256, 256, image::ExtendedColorType::Rgba8).unwrap();
+        image::save_buffer(
+            dir.join("icon-256.png"),
+            &icon_rgba(256),
+            256,
+            256,
+            image::ExtendedColorType::Rgba8,
+        )
+        .unwrap();
         let sizes = [256usize, 64, 48, 40, 32, 24, 20, 16];
         let pad = 16;
         let row_w: usize = sizes.iter().map(|n| n + pad).sum::<usize>() + pad;
@@ -30,7 +39,8 @@ mod tests {
                     let a = px[s + 3] as f32 / 255.0;
                     let d = ((y0 + y) * w + x0 + x) * 4;
                     for c in 0..3 {
-                        sheet[d + c] = (px[s + c] as f32 * a + sheet[d + c] as f32 * (1.0 - a)).round() as u8;
+                        sheet[d + c] =
+                            (px[s + c] as f32 * a + sheet[d + c] as f32 * (1.0 - a)).round() as u8;
                     }
                 }
             }
@@ -54,6 +64,13 @@ mod tests {
                 x += n * 4 + pad;
             }
         }
-        image::save_buffer(dir.join("icon-sheet.png"), &sheet, w as u32, h as u32, image::ExtendedColorType::Rgba8).unwrap();
+        image::save_buffer(
+            dir.join("icon-sheet.png"),
+            &sheet,
+            w as u32,
+            h as u32,
+            image::ExtendedColorType::Rgba8,
+        )
+        .unwrap();
     }
 }

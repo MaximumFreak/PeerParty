@@ -4,7 +4,9 @@ use super::*;
 /// A key-state path answered `vkey` as `down`: whether that's a press during this opening
 /// (`KEY_SEEN_UP`; path 0 `GetAsyncKeyState`, 1 `GetKeyState`, 2 `GetKeyboardState`).
 pub(super) fn key_pressed(path: usize, vkey: usize, down: bool) -> bool {
-    let Some(seen) = KEY_SEEN_UP[path].get(vkey) else { return false };
+    let Some(seen) = KEY_SEEN_UP[path].get(vkey) else {
+        return false;
+    };
     if down {
         return seen.swap(false, Ordering::Relaxed);
     }
@@ -33,23 +35,34 @@ pub(super) fn note_cursor_answer(x: i32, y: i32) {
 }
 
 pub(super) fn hook_kbm() -> usize {
-    let Some(m) = module("user32.dll") else { return 0 };
+    let Some(m) = module("user32.dll") else {
+        return 0;
+    };
     let mut n = 0;
     if let Some(a) = proc_addr(m, c"GetAsyncKeyState".as_ptr().cast()) {
-        n += arm_once(&ASYNC_KEY, a, async_key_state as GetAsyncKeyStateFn, "GetAsyncKeyState");
+        n += arm_once(
+            &ASYNC_KEY,
+            a,
+            async_key_state as GetAsyncKeyStateFn,
+            "GetAsyncKeyState",
+        );
     }
     if let Some(a) = proc_addr(m, c"GetKeyState".as_ptr().cast()) {
         n += arm_once(&KEY_STATE, a, key_state as GetKeyStateFn, "GetKeyState");
     }
     if let Some(a) = proc_addr(m, c"GetKeyboardState".as_ptr().cast()) {
-        n += arm_once(&KEYBOARD_STATE, a, keyboard_state as GetKeyboardStateFn, "GetKeyboardState");
+        n += arm_once(
+            &KEYBOARD_STATE,
+            a,
+            keyboard_state as GetKeyboardStateFn,
+            "GetKeyboardState",
+        );
     }
     if let Some(a) = proc_addr(m, c"GetCursorPos".as_ptr().cast()) {
         n += arm_once(&CURSOR_POS, a, cursor_pos as GetCursorPosFn, "GetCursorPos");
     }
     n + cursor::hook()
 }
-
 
 /// Pure helper: answers `GetAsyncKeyState(vkey)` from a `Virtual` snapshot.
 pub(crate) fn virtual_async_key_state(vkey: i32, snap: &InputSnapshot) -> i16 {
@@ -117,7 +130,10 @@ pub(super) fn toggle_on_press(down: bool, seen: &AtomicBool, toggled: &AtomicBoo
 enum KbmPolicy {
     PassThrough,
     BlockAll,
-    Virtual(peerparty_protocol::input_shm::VirtualKeyboard, peerparty_protocol::input_shm::VirtualMouse),
+    Virtual(
+        peerparty_protocol::input_shm::VirtualKeyboard,
+        peerparty_protocol::input_shm::VirtualMouse,
+    ),
 }
 
 /// Fast KB/M policy for `GetAsyncKeyState` / `GetKeyState`: avoids copying the full
@@ -145,7 +161,11 @@ fn kbm_policy() -> KbmPolicy {
     KbmPolicy::PassThrough
 }
 
-fn virtual_kbm_key_state(vkey: i32, kb: &peerparty_protocol::input_shm::VirtualKeyboard, mouse: &peerparty_protocol::input_shm::VirtualMouse) -> i16 {
+fn virtual_kbm_key_state(
+    vkey: i32,
+    kb: &peerparty_protocol::input_shm::VirtualKeyboard,
+    mouse: &peerparty_protocol::input_shm::VirtualMouse,
+) -> i16 {
     let down = match vkey {
         0x01 => mouse.active && mouse.is_down(MOUSE_LEFT),
         0x02 => mouse.active && mouse.is_down(MOUSE_RIGHT),
@@ -323,11 +343,15 @@ crate::sys::ffi::ffi_fn! {
 
 /// The last cursor position a split-screen copy was given while it had the mouse, packed
 /// (x in the low half); u64::MAX for none yet.
-pub(super) static LAST_CURSOR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+pub(super) static LAST_CURSOR: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(u64::MAX);
 
 /// The copy's cursor is at `(x, y)` now (it had the mouse, or its game put it there).
 pub(super) fn remember_cursor(x: i32, y: i32) {
-    LAST_CURSOR.store(u64::from(x as u32) | (u64::from(y as u32) << 32), Ordering::Relaxed);
+    LAST_CURSOR.store(
+        u64::from(x as u32) | (u64::from(y as u32) << 32),
+        Ordering::Relaxed,
+    );
 }
 /// Where a copy that has never had the mouse sees the cursor: Windows' own "nowhere"
 /// (where it puts minimized windows), off every screen.
@@ -382,4 +406,3 @@ crate::sys::ffi::ffi_fn! {
         rc
     }
 }
-

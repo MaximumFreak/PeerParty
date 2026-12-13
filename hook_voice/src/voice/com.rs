@@ -9,8 +9,18 @@ pub(crate) use crate::sys::com::vcall;
 pub use crate::sys::com::{Guid, IID_UNKNOWN, release};
 pub use crate::sys::win::wide;
 
-const CLSID_MM_ENUMERATOR: Guid = Guid(0xBCDE0395, 0xE52F, 0x467C, [0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E]);
-const IID_MM_ENUMERATOR: Guid = Guid(0xA95664D2, 0x9614, 0x4F35, [0xA7, 0x46, 0xDE, 0x8D, 0xB6, 0x36, 0x17, 0xE6]);
+const CLSID_MM_ENUMERATOR: Guid = Guid(
+    0xBCDE0395,
+    0xE52F,
+    0x467C,
+    [0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E],
+);
+const IID_MM_ENUMERATOR: Guid = Guid(
+    0xA95664D2,
+    0x9614,
+    0x4F35,
+    [0xA7, 0x46, 0xDE, 0x8D, 0xB6, 0x36, 0x17, 0xE6],
+);
 
 /// EDataFlow.
 pub const RENDER: u32 = 0;
@@ -22,7 +32,13 @@ pub const COMMUNICATIONS: u32 = 2;
 #[link(name = "ole32")]
 unsafe extern "system" {
     fn CoInitializeEx(reserved: *const c_void, flags: u32) -> Hresult;
-    pub fn CoCreateInstance(clsid: *const Guid, outer: *const c_void, ctx: u32, iid: *const Guid, out: *mut usize) -> Hresult;
+    pub fn CoCreateInstance(
+        clsid: *const Guid,
+        outer: *const c_void,
+        ctx: u32,
+        iid: *const Guid,
+        out: *mut usize,
+    ) -> Hresult;
     pub fn CoTaskMemFree(p: *const c_void);
     fn PropVariantClear(v: *mut PropVariant) -> Hresult;
 }
@@ -48,7 +64,15 @@ pub fn enumerator() -> Option<usize> {
         }
     });
     let mut e = 0usize;
-    let hr = unsafe { CoCreateInstance(&CLSID_MM_ENUMERATOR, std::ptr::null(), 1, &IID_MM_ENUMERATOR, &mut e) };
+    let hr = unsafe {
+        CoCreateInstance(
+            &CLSID_MM_ENUMERATOR,
+            std::ptr::null(),
+            1,
+            &IID_MM_ENUMERATOR,
+            &mut e,
+        )
+    };
     (hr >= 0 && e != 0).then_some(e)
 }
 
@@ -79,13 +103,31 @@ pub fn device_id(dev: usize) -> Option<String> {
 pub fn device_name(dev: usize) -> Option<String> {
     #[repr(C)]
     struct Key(Guid, u32);
-    const FRIENDLY_NAME: Key = Key(Guid(0xA45C254E, 0xDF1C, 0x4EFD, [0x80, 0x20, 0x67, 0xD1, 0x46, 0xA8, 0x50, 0xE0]), 14);
+    const FRIENDLY_NAME: Key = Key(
+        Guid(
+            0xA45C254E,
+            0xDF1C,
+            0x4EFD,
+            [0x80, 0x20, 0x67, 0xD1, 0x46, 0xA8, 0x50, 0xE0],
+        ),
+        14,
+    );
     let mut store = 0usize;
     if vcall!(dev, 4, fn(u32, *mut usize) -> Hresult, 0, &mut store) < 0 || store == 0 {
         return None;
     }
-    let mut v = PropVariant { vt: 0, reserved: [0; 3], value: [0; 2] };
-    let ok = vcall!(store, 5, fn(*const Key, *mut PropVariant) -> Hresult, &FRIENDLY_NAME, &mut v) >= 0;
+    let mut v = PropVariant {
+        vt: 0,
+        reserved: [0; 3],
+        value: [0; 2],
+    };
+    let ok = vcall!(
+        store,
+        5,
+        fn(*const Key, *mut PropVariant) -> Hresult,
+        &FRIENDLY_NAME,
+        &mut v
+    ) >= 0;
     release(store);
     // VT_LPWSTR
     let name = if ok && v.vt == 31 {
@@ -95,7 +137,9 @@ pub fn device_name(dev: usize) -> Option<String> {
             while unsafe { *p.add(n) } != 0 {
                 n += 1;
             }
-            Some(String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(p, n) }))
+            Some(String::from_utf16_lossy(unsafe {
+                std::slice::from_raw_parts(p, n)
+            }))
         } else {
             None
         }
@@ -110,7 +154,18 @@ pub fn device_name(dev: usize) -> Option<String> {
 pub fn default_device(enumerator: usize, flow: u32, role: u32) -> Option<usize> {
     let mut def = 0usize;
     // Every endpoint, as Windows has them (a split-screen copy's game sees fewer).
-    crate::input::audio_unfiltered(|| vcall!(enumerator, 4, fn(u32, u32, *mut usize) -> Hresult, flow, role, &mut def) >= 0 && def != 0).then_some(def)
+    crate::input::audio_unfiltered(|| {
+        vcall!(
+            enumerator,
+            4,
+            fn(u32, u32, *mut usize) -> Hresult,
+            flow,
+            role,
+            &mut def
+        ) >= 0
+            && def != 0
+    })
+    .then_some(def)
 }
 
 /// The active endpoints of `flow`, in the enumerator's order (the order the Voice Capture
@@ -118,7 +173,18 @@ pub fn default_device(enumerator: usize, flow: u32, role: u32) -> Option<usize> 
 pub fn active_devices(enumerator: usize, flow: u32) -> Vec<usize> {
     let mut coll = 0usize;
     // DEVICE_STATE_ACTIVE
-    if crate::input::audio_unfiltered(|| vcall!(enumerator, 3, fn(u32, u32, *mut usize) -> Hresult, flow, 1, &mut coll)) < 0 || coll == 0 {
+    if crate::input::audio_unfiltered(|| {
+        vcall!(
+            enumerator,
+            3,
+            fn(u32, u32, *mut usize) -> Hresult,
+            flow,
+            1,
+            &mut coll
+        )
+    }) < 0
+        || coll == 0
+    {
         return Vec::new();
     }
     let mut count = 0u32;
@@ -138,5 +204,15 @@ pub fn active_devices(enumerator: usize, flow: u32) -> Vec<usize> {
 pub fn device_by_id(enumerator: usize, id: &str) -> Option<usize> {
     let w = wide(id);
     let mut dev = 0usize;
-    (crate::input::audio_unfiltered(|| vcall!(enumerator, 5, fn(*const u16, *mut usize) -> Hresult, w.as_ptr(), &mut dev)) >= 0 && dev != 0).then_some(dev)
+    (crate::input::audio_unfiltered(|| {
+        vcall!(
+            enumerator,
+            5,
+            fn(*const u16, *mut usize) -> Hresult,
+            w.as_ptr(),
+            &mut dev
+        )
+    }) >= 0
+        && dev != 0)
+        .then_some(dev)
 }

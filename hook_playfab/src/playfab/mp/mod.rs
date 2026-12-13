@@ -20,21 +20,22 @@
 //! (github.com/PlayFab/PlayFabMultiplayerUnreal), checked against the C# interop of
 //! the 1.7.2 Unity package. Game-server functions report E_NOTIMPL.
 
+use peerparty_core::sync::Mutex;
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CString, c_char};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::LazyLock;
-use peerparty_core::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use peerparty_core::{Attr, Event, JoinResult, Lan, Lobby, Member, MemberStatus, PeerId, Permission, Query, Value};
+use peerparty_core::{
+    Attr, Event, JoinResult, Lan, Lobby, Member, MemberStatus, PeerId, Permission, Query, Value,
+};
 
 use crate::log;
 use crate::net::{self, Front};
-use crate::sys::pe::Export;
 use crate::playfab::api::{self, Poll};
-
+use crate::sys::pe::Export;
 
 mod events;
 mod exports;
@@ -43,11 +44,14 @@ mod search;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use lobby::{RestCreate, RestUpdate, rest_create, rest_delete, rest_invite, rest_join, rest_join_arranged, rest_leave, rest_remove, rest_update};
+use exports::resolve;
+pub(crate) use lobby::{
+    RestCreate, RestUpdate, rest_create, rest_delete, rest_invite, rest_join, rest_join_arranged,
+    rest_leave, rest_remove, rest_update,
+};
+use search::{Clause, SortKey};
 #[allow(unused_imports)]
 pub(crate) use search::{Summary, rest_lobby, summaries};
-use search::{Clause, SortKey};
-use exports::resolve;
 
 pub const NS: &str = "playfab.lobby";
 pub const CONNECT_PREFIX: &str = "LBL-";
@@ -379,23 +383,26 @@ struct KeyStore {
 }
 
 /// Entity keys handed to the game, kept for the life of the process (there are few).
-static KEYS: LazyLock<Mutex<HashMap<(String, String), &'static KeyStore>>> = LazyLock::new(Mutex::default);
+static KEYS: LazyLock<Mutex<HashMap<(String, String), &'static KeyStore>>> =
+    LazyLock::new(Mutex::default);
 
 fn key_ref(id: &str, ty: &str) -> &'static EntityKey {
     let mut keys = crate::sys::lock(&KEYS);
-    let store = keys.entry((id.to_string(), ty.to_string())).or_insert_with(|| {
-        let id_c = cstring(id);
-        let ty_c = cstring(ty);
-        let key = EntityKey {
-            id: id_c.as_ptr() as usize,
-            ty: ty_c.as_ptr() as usize,
-        };
-        Box::leak(Box::new(KeyStore {
-            _id: id_c,
-            _ty: ty_c,
-            key,
-        }))
-    });
+    let store = keys
+        .entry((id.to_string(), ty.to_string()))
+        .or_insert_with(|| {
+            let id_c = cstring(id);
+            let ty_c = cstring(ty);
+            let key = EntityKey {
+                id: id_c.as_ptr() as usize,
+                ty: ty_c.as_ptr() as usize,
+            };
+            Box::leak(Box::new(KeyStore {
+                _id: id_c,
+                _ty: ty_c,
+                key,
+            }))
+        });
     &store.key
 }
 
@@ -410,7 +417,16 @@ unsafe fn entity_in(p: *const EntityKey) -> Option<(String, String)> {
     let k = unsafe { p.read_unaligned() };
     let id = unsafe { text(k.id as *const c_char) };
     let ty = unsafe { text(k.ty as *const c_char) };
-    (!id.is_empty()).then(|| (id, if ty.is_empty() { ENTITY_TYPE.into() } else { ty }))
+    (!id.is_empty()).then(|| {
+        (
+            id,
+            if ty.is_empty() {
+                ENTITY_TYPE.into()
+            } else {
+                ty
+            },
+        )
+    })
 }
 
 // ---- helpers ----
@@ -447,7 +463,11 @@ unsafe fn pairs(count: u32, keys: usize, values: usize) -> Vec<(String, Option<S
     (0..count as usize)
         .map(|i| unsafe {
             let k = *(keys as *const usize).add(i);
-            let v = if values == 0 { 0 } else { *(values as *const usize).add(i) };
+            let v = if values == 0 {
+                0
+            } else {
+                *(values as *const usize).add(i)
+            };
             (
                 text(k as *const c_char),
                 (v != 0).then(|| text(v as *const c_char)),
@@ -470,7 +490,8 @@ pub(crate) fn forget_value(lan: &Lan, value: &str) -> usize {
             continue;
         }
         let before = l.attrs.len();
-        l.attrs.retain(|a| !(a.key.starts_with("l:") && a.value.text() == value));
+        l.attrs
+            .retain(|a| !(a.key.starts_with("l:") && a.value.text() == value));
         let n = before - l.attrs.len();
         if n > 0 && lan.update(&l.id, Some(&l), &[], &[]).is_ok() {
             removed += n;
@@ -493,7 +514,14 @@ fn attr_text(attrs: &[Attr], key: &str) -> Option<String> {
 
 fn new_guid() -> String {
     let h = PeerId::random().hex();
-    format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
+    format!(
+        "{}-{}-{}-{}-{}",
+        &h[0..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..32]
+    )
 }
 
 /// Text kept alive with a queued state change, plus a pointer array over it.
@@ -551,7 +579,11 @@ struct View {
 fn prefixed(attrs: &[Attr], prefix: &str) -> Vec<(CString, CString)> {
     attrs
         .iter()
-        .filter_map(|a| a.key.strip_prefix(prefix).map(|k| (cstring(k), cstring(&a.value.text()))))
+        .filter_map(|a| {
+            a.key
+                .strip_prefix(prefix)
+                .map(|k| (cstring(k), cstring(&a.value.text())))
+        })
         .collect()
 }
 
@@ -560,7 +592,10 @@ fn keys_of(props: &[(CString, CString)]) -> Vec<usize> {
 }
 
 fn find_prop<'a>(props: &'a [(CString, CString)], key: &str) -> Option<&'a CString> {
-    props.iter().find(|(k, _)| k.to_bytes() == key.as_bytes()).map(|(_, v)| v)
+    props
+        .iter()
+        .find(|(k, _)| k.to_bytes() == key.as_bytes())
+        .map(|(_, v)| v)
 }
 
 /// The entity behind a LAN member, once its attributes have arrived. With PeerParty's
@@ -580,7 +615,10 @@ fn member_entity(m: &Member) -> Option<(String, String)> {
         let real = api::entity_of(m.id);
         if id != real {
             crate::log::throttled_key(("pfmp-lan entity", m.id), 1, |_| {
-                log!("pfmp-lan member {} says it is entity {id}; it is {real}", m.id)
+                log!(
+                    "pfmp-lan member {} says it is entity {id}; it is {real}",
+                    m.id
+                )
             });
         }
         return Some((real, ENTITY_TYPE.into()));
@@ -590,7 +628,9 @@ fn member_entity(m: &Member) -> Option<(String, String)> {
 }
 
 fn num_attr(l: &Lobby, key: &str) -> u32 {
-    l.attr(key).and_then(|a| a.value.text().parse().ok()).unwrap_or(0)
+    l.attr(key)
+        .and_then(|a| a.value.text().parse().ok())
+        .unwrap_or(0)
 }
 
 impl View {
@@ -652,7 +692,11 @@ impl View {
 fn changed_keys(old: &[(CString, CString)], new: &[(CString, CString)]) -> Vec<String> {
     let mut out: Vec<String> = new
         .iter()
-        .filter(|(k, v)| old.iter().find(|(ok, _)| ok == k).is_none_or(|(_, ov)| ov != v))
+        .filter(|(k, v)| {
+            old.iter()
+                .find(|(ok, _)| ok == k)
+                .is_none_or(|(_, ov)| ov != v)
+        })
         .map(|(k, _)| k.to_string_lossy().into_owned())
         .collect();
     out.extend(
@@ -810,10 +854,14 @@ impl Batches {
 
     fn start(&mut self) -> (u32, usize) {
         let batch = std::mem::take(&mut self.queue);
-        self.forget_in_flight.extend(std::mem::take(&mut self.forget));
+        self.forget_in_flight
+            .extend(std::mem::take(&mut self.forget));
         self.in_flight_ptrs = batch.iter().map(|c| c.ptr).collect();
         self.in_flight = batch;
-        (self.in_flight_ptrs.len() as u32, ptr_of(&self.in_flight_ptrs))
+        (
+            self.in_flight_ptrs.len() as u32,
+            ptr_of(&self.in_flight_ptrs),
+        )
     }
 
     fn finish(&mut self) -> Vec<usize> {
@@ -823,7 +871,10 @@ impl Batches {
     }
 
     fn kinds(&self) -> Vec<u32> {
-        self.in_flight.iter().map(|c| unsafe { *(c.ptr as *const u32) }).collect()
+        self.in_flight
+            .iter()
+            .map(|c| unsafe { *(c.ptr as *const u32) })
+            .collect()
     }
 }
 
@@ -864,14 +915,18 @@ pub fn attach(base: usize, module_name: &str, exports: &[Export]) -> HashSet<usi
     // the caller cleans the stack (x64); in a 32-bit game's stdcall they would unbalance
     // it. Until those have exact signatures, a 32-bit game keeps its own SDK.
     if cfg!(target_arch = "x86") {
-        log!("pfmp-lan: off in 32-bit games (its stand-ins are x64-only for now): {module_name} runs as it is");
+        log!(
+            "pfmp-lan: off in 32-bit games (its stand-ins are x64-only for now): {module_name} runs as it is"
+        );
         return HashSet::new();
     }
     crate::host::swap::register(base, module_name, resolve);
     net::subscribe(Front::PfLobby);
     LOADED.store(true, Ordering::Relaxed);
     let ours = exports.iter().filter(|e| e.name.starts_with("PF")).count();
-    log!("pfmp-lan on for {module_name}: {ours} PlayFab Lobby & Matchmaking functions are PeerParty's");
+    log!(
+        "pfmp-lan on for {module_name}: {ours} PlayFab Lobby & Matchmaking functions are PeerParty's"
+    );
     HashSet::new()
 }
 
@@ -902,4 +957,3 @@ fn joined_connect(s: &State) -> Option<String> {
 fn trace(name: &str, detail: impl FnOnce() -> String) {
     crate::log::throttled(name, 4, |n| log!("pfmp-lan call {name} n={n} {}", detail()));
 }
-

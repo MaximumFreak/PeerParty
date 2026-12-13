@@ -5,8 +5,9 @@ use std::ffi::CStr;
 
 use windows_sys::Win32::Foundation::HMODULE;
 use windows_sys::Win32::System::Memory::{
-    MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY, PAGE_GUARD,
-    PAGE_READONLY, PAGE_READWRITE, PAGE_WRITECOPY, VirtualQuery,
+    MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE,
+    PAGE_EXECUTE_WRITECOPY, PAGE_GUARD, PAGE_READONLY, PAGE_READWRITE, PAGE_WRITECOPY,
+    VirtualQuery,
 };
 
 /// `s` as a NUL-terminated UTF-16 string.
@@ -18,10 +19,12 @@ pub fn wide(s: &str) -> Vec<u16> {
 /// count is left alone.
 pub fn module_of(addr: usize) -> usize {
     use windows_sys::Win32::System::LibraryLoader::{
-        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleHandleExW,
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        GetModuleHandleExW,
     };
     let mut m = std::ptr::null_mut();
-    let flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+    let flags =
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
     if unsafe { GetModuleHandleExW(flags, addr as *const u16, &mut m) } == 0 {
         return 0;
     }
@@ -45,20 +48,40 @@ pub fn query(p: usize) -> Option<MEMORY_BASIC_INFORMATION> {
         return None;
     }
     let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
-    let n = unsafe { VirtualQuery(p as *const _, &mut info, size_of::<MEMORY_BASIC_INFORMATION>()) };
+    let n = unsafe {
+        VirtualQuery(
+            p as *const _,
+            &mut info,
+            size_of::<MEMORY_BASIC_INFORMATION>(),
+        )
+    };
     (n != 0 && info.State == MEM_COMMIT && info.Protect & PAGE_GUARD == 0).then_some(info)
 }
 
 fn can_read(protect: u32) -> bool {
-    matches!(protect & 0xff, PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)
+    matches!(
+        protect & 0xff,
+        PAGE_READONLY
+            | PAGE_READWRITE
+            | PAGE_WRITECOPY
+            | PAGE_EXECUTE_READ
+            | PAGE_EXECUTE_READWRITE
+            | PAGE_EXECUTE_WRITECOPY
+    )
 }
 
 fn can_write(protect: u32) -> bool {
-    matches!(protect & 0xff, PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)
+    matches!(
+        protect & 0xff,
+        PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY
+    )
 }
 
 fn can_exec(protect: u32) -> bool {
-    matches!(protect & 0xff, PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)
+    matches!(
+        protect & 0xff,
+        PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY
+    )
 }
 
 /// Whether `p` points into executable memory.
@@ -74,10 +97,14 @@ pub fn readable_end(p: usize) -> Option<usize> {
 
 /// Whether every region of `[p, p + len)` allows `ok`.
 fn span_allows(p: usize, len: usize, ok: fn(u32) -> bool) -> bool {
-    let Some(end) = p.checked_add(len) else { return false };
+    let Some(end) = p.checked_add(len) else {
+        return false;
+    };
     let mut at = p;
     loop {
-        let Some(info) = query(at).filter(|i| ok(i.Protect)) else { return false };
+        let Some(info) = query(at).filter(|i| ok(i.Protect)) else {
+            return false;
+        };
         at = info.BaseAddress as usize + info.RegionSize;
         if at >= end || len == 0 {
             return true;
@@ -115,9 +142,15 @@ mod tests {
         assert!(readable(p, v.len()) && writable(p, v.len()));
         assert!(readable(p, 0));
         assert!(!readable(0, 1) && !readable(0x1000, 1));
-        assert!(!readable(usize::MAX - 4, 8), "a span past the end of memory");
+        assert!(
+            !readable(usize::MAX - 4, 8),
+            "a span past the end of memory"
+        );
         let code = wide as fn(&str) -> Vec<u16> as usize;
-        assert!(readable(code, 16) && !writable(code, 16), "code reads, doesn't write");
+        assert!(
+            readable(code, 16) && !writable(code, 16),
+            "code reads, doesn't write"
+        );
         assert!(executable(code) && !executable(p) && !executable(0));
         assert!(readable_end(p).is_some_and(|e| e >= p + v.len()));
     }
@@ -127,7 +160,11 @@ mod tests {
         let code = wide as fn(&str) -> Vec<u16> as usize;
         assert_ne!(module_of(code), 0);
         assert_eq!(module_of(0x1000), 0);
-        let k32 = unsafe { windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(wide("kernel32.dll").as_ptr()) };
+        let k32 = unsafe {
+            windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(
+                wide("kernel32.dll").as_ptr(),
+            )
+        };
         assert!(proc_addr(k32, c"GetCurrentProcessId").is_some());
         assert!(proc_addr(k32, c"NoSuchExport").is_none());
         assert!(proc_addr(std::ptr::null_mut(), c"GetCurrentProcessId").is_none());

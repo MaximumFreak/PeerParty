@@ -25,7 +25,10 @@ use peerparty_protocol::env::{self, SdkMode};
 /// Every `PEERPARTY_*` variable the hook reads. A switch that can be on, off or left to
 /// PeerParty (`Option<bool>`) is None when it's unset or says neither.
 #[derive(Clone, Debug, Default, PartialEq)]
-#[expect(clippy::struct_excessive_bools, reason = "orthogonal PEERPARTY_* environment config flags")]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "orthogonal PEERPARTY_* environment config flags"
+)]
 pub struct HookConfig {
     /// `PEERPARTY_ACTIVE`: the game was started through PeerParty (set at all).
     pub active: bool,
@@ -132,7 +135,10 @@ pub struct HookConfig {
 impl HookConfig {
     /// The settings in this process's environment now.
     pub fn from_env() -> HookConfig {
-        Self::from_vars(std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))))
+        Self::from_vars(
+            std::env::vars_os()
+                .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))),
+        )
     }
 
     /// The settings in `vars` (arbitrary `(key, value)` pairs, including any
@@ -153,7 +159,12 @@ impl HookConfig {
             .collect();
         HookConfig {
             modes,
-            ..HookConfig::from_lookup(|k| entries.iter().find(|(n, _)| n.eq_ignore_ascii_case(k)).map(|(_, v)| v.clone()))
+            ..HookConfig::from_lookup(|k| {
+                entries
+                    .iter()
+                    .find(|(n, _)| n.eq_ignore_ascii_case(k))
+                    .map(|(_, v)| v.clone())
+            })
         }
     }
 
@@ -182,33 +193,60 @@ impl HookConfig {
             follow: switch(env::FOLLOW) == Some(true),
             log_dir: get(env::LOG_DIR).map(PathBuf::from),
             ipc: text(env::IPC).or_else(|| text(env::PIPE)),
-            skip: env::parse_list(&get(env::SKIP).unwrap_or_default()).into_iter().map(str::to_ascii_lowercase).collect(),
-            screen_off: env::parse_list(&get(env::SCREEN_OFF).unwrap_or_default()).into_iter().map(str::to_ascii_lowercase).collect(),
+            skip: env::parse_list(&get(env::SKIP).unwrap_or_default())
+                .into_iter()
+                .map(str::to_ascii_lowercase)
+                .collect(),
+            screen_off: env::parse_list(&get(env::SCREEN_OFF).unwrap_or_default())
+                .into_iter()
+                .map(str::to_ascii_lowercase)
+                .collect(),
             modes,
             // Official Servers: no internet play, whatever else asks.
             room: text(env::ROOM).filter(|_| !official_network),
             public: switch(env::PUBLIC).filter(|_| !official_network),
             multi_instance: get(env::MULTI_INSTANCE).is_some(),
-            vram_share: text(env::VRAM_SHARE).and_then(|v| v.trim().parse::<u32>().ok()).filter(|&n| (2..=16).contains(&n)),
-            cpu_cores: text(env::CPU_CORES).and_then(|v| v.trim().parse::<u32>().ok()).filter(|&n| (1..=256).contains(&n)),
+            vram_share: text(env::VRAM_SHARE)
+                .and_then(|v| v.trim().parse::<u32>().ok())
+                .filter(|&n| (2..=16).contains(&n)),
+            cpu_cores: text(env::CPU_CORES)
+                .and_then(|v| v.trim().parse::<u32>().ok())
+                .filter(|&n| (1..=256).contains(&n)),
             copy_saves: get(env::COPY_SAVES).is_some(),
             steam_saves: switch(env::STEAM_SAVES),
             separate_saves: switch(env::SEPARATE_SAVES),
-            save_game: text(env::SAVE_GAME).map(|v| v.trim().to_string()).filter(|v| peerparty_protocol::saves::valid_game_id(v)),
-            player_slot: text(env::PLAYER_SLOT).and_then(|v| v.trim().parse::<u32>().ok()).filter(|s| *s < peerparty_protocol::saves::MAX_PLAYERS),
+            save_game: text(env::SAVE_GAME)
+                .map(|v| v.trim().to_string())
+                .filter(|v| peerparty_protocol::saves::valid_game_id(v)),
+            player_slot: text(env::PLAYER_SLOT)
+                .and_then(|v| v.trim().parse::<u32>().ok())
+                .filter(|s| *s < peerparty_protocol::saves::MAX_PLAYERS),
             save_seed: switch(env::SAVE_SEED) == Some(true),
             save_watch: switch(env::SAVE_WATCH) == Some(true),
-            save_paths: env::path_list(&get(env::SAVE_PATHS).unwrap_or_default()).into_iter().map(String::from).collect(),
-            shared_save_paths: env::path_list(&get(env::SHARED_SAVE_PATHS).unwrap_or_default()).into_iter().map(String::from).collect(),
+            save_paths: env::path_list(&get(env::SAVE_PATHS).unwrap_or_default())
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            shared_save_paths: env::path_list(&get(env::SHARED_SAVE_PATHS).unwrap_or_default())
+                .into_iter()
+                .map(String::from)
+                .collect(),
             swap_inline: get(env::SWAP).is_some_and(|v| v.trim().eq_ignore_ascii_case("inline")),
             invites: get(env::INVITES).unwrap_or_default(),
-            voice: if official_network { Some(false) } else { switch(env::VOICE) },
+            voice: if official_network {
+                Some(false)
+            } else {
+                switch(env::VOICE)
+            },
             voice_aec: switch(env::VOICE_AEC),
             photon: switch(env::PHOTON),
             playfab: switch(env::PLAYFAB),
             ugs: switch(env::UGS),
             rallyhere: switch(env::RALLYHERE),
-            rallyhere_hosts: env::parse_list(&get(env::RALLYHERE_HOSTS).unwrap_or_default()).into_iter().map(String::from).collect(),
+            rallyhere_hosts: env::parse_list(&get(env::RALLYHERE_HOSTS).unwrap_or_default())
+                .into_iter()
+                .map(String::from)
+                .collect(),
             xbl: switch(env::XBL),
             demonware: switch(env::DEMONWARE),
             vivox: switch(env::VIVOX),
@@ -220,7 +258,9 @@ impl HookConfig {
             xbl_trace: switch(env::XBL_TRACE) == Some(true),
             http_trace: switch(env::HTTP_TRACE) == Some(true),
             patterns_dir: dir(env::PATTERNS_DIR),
-            photon_ip: text(env::PHOTON_IP).and_then(|v| v.trim().parse::<std::net::Ipv4Addr>().ok()).filter(|ip| ip.is_loopback()),
+            photon_ip: text(env::PHOTON_IP)
+                .and_then(|v| v.trim().parse::<std::net::Ipv4Addr>().ok())
+                .filter(|ip| ip.is_loopback()),
             playfab_dir: dir(env::PLAYFAB_DIR),
             ugs_dir: dir(env::UGS_DIR),
             rallyhere_dir: dir(env::RALLYHERE_DIR),
@@ -237,7 +277,12 @@ impl HookConfig {
             return unsafe { &*p };
         }
         let fresh = Box::into_raw(Box::new(HookConfig::from_env()));
-        match CURRENT.compare_exchange(std::ptr::null_mut(), fresh, Ordering::AcqRel, Ordering::Acquire) {
+        match CURRENT.compare_exchange(
+            std::ptr::null_mut(),
+            fresh,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
             Ok(_) => unsafe { &*fresh },
             Err(first) => {
                 // Another thread read them first: its copy is the one.
@@ -250,13 +295,17 @@ impl HookConfig {
     /// Whether layer `id` is off: in `PEERPARTY_SKIP` (case aside), or a networking layer
     /// with Official Servers on.
     pub fn skips(&self, id: &str) -> bool {
-        (self.official_network && peerparty_protocol::catalog::is_network_layer(id)) || self.skip.iter().any(|s| s.eq_ignore_ascii_case(id))
+        (self.official_network && peerparty_protocol::catalog::is_network_layer(id))
+            || self.skip.iter().any(|s| s.eq_ignore_ascii_case(id))
     }
 
     /// Whether split screen's way `id` of fitting the game to its pane is on
     /// (`PEERPARTY_SCREEN_OFF` doesn't name it, or `all`).
     pub fn screen_on(&self, id: &str) -> bool {
-        !self.screen_off.iter().any(|s| s == "all" || s.eq_ignore_ascii_case(id))
+        !self
+            .screen_off
+            .iter()
+            .any(|s| s == "all" || s.eq_ignore_ascii_case(id))
     }
 
     /// Service `id`'s mode as written (`PEERPARTY_MODE_<ID>`), trimmed and lowercase;
@@ -265,7 +314,11 @@ impl HookConfig {
         if self.official_network {
             return SdkMode::Official.as_str().to_string();
         }
-        self.modes.iter().find(|(k, _)| k.eq_ignore_ascii_case(id)).map(|(_, v)| v.trim().to_ascii_lowercase()).unwrap_or_default()
+        self.modes
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(id))
+            .map(|(_, v)| v.trim().to_ascii_lowercase())
+            .unwrap_or_default()
     }
 
     /// Service `id`'s mode (LAN when unset or unknown).
@@ -312,7 +365,8 @@ static CURRENT: AtomicPtr<HookConfig> = AtomicPtr::new(std::ptr::null_mut());
 pub fn screen_on(id: &str) -> bool {
     let on = HookConfig::global().screen_on(id);
     if !on {
-        static TOLD: peerparty_core::sync::Mutex<Vec<String>> = peerparty_core::sync::Mutex::new(Vec::new());
+        static TOLD: peerparty_core::sync::Mutex<Vec<String>> =
+            peerparty_core::sync::Mutex::new(Vec::new());
         let first = {
             let mut t = crate::sys::lock(&TOLD);
             !t.iter().any(|x| x == id) && {
@@ -321,7 +375,9 @@ pub fn screen_on(id: &str) -> bool {
             }
         };
         if first {
-            crate::log!("screen: split screen's \"{id}\" way of fitting the game to its pane is off (PEERPARTY_SCREEN_OFF)");
+            crate::log!(
+                "screen: split screen's \"{id}\" way of fitting the game to its pane is off (PEERPARTY_SCREEN_OFF)"
+            );
         }
     }
     on
@@ -332,7 +388,12 @@ mod tests {
     use super::*;
 
     fn from(pairs: &[(&str, &str)]) -> HookConfig {
-        HookConfig::from_lookup(|k| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string()))
+        HookConfig::from_lookup(|k| {
+            pairs
+                .iter()
+                .find(|(n, _)| *n == k)
+                .map(|(_, v)| v.to_string())
+        })
     }
 
     #[test]
@@ -349,7 +410,11 @@ mod tests {
         assert!(!c.screen_on("guess") && !c.screen_on("frame_fit"));
         assert!(c.screen_on("unity") && c.screen_on("swapchain_fit"));
         let all = from(&[("PEERPARTY_SCREEN_OFF", "all")]);
-        assert!(peerparty_protocol::catalog::SCREEN_METHODS.iter().all(|m| !all.screen_on(m)));
+        assert!(
+            peerparty_protocol::catalog::SCREEN_METHODS
+                .iter()
+                .all(|m| !all.screen_on(m))
+        );
         assert!(from(&[]).screen_on("guess"));
     }
 
@@ -369,7 +434,10 @@ mod tests {
             ("PEERPARTY_PIPE", r"\\.\pipe\x"),
             ("PEERPARTY_UGS_DIR", ""),
             ("PEERPARTY_RALLYHERE", "1"),
-            ("PEERPARTY_RALLYHERE_HOSTS", "a.example.test, b.example.test;c.example.test"),
+            (
+                "PEERPARTY_RALLYHERE_HOSTS",
+                "a.example.test, b.example.test;c.example.test",
+            ),
             ("PEERPARTY_RALLYHERE_DIR", r"C:\rh"),
             ("PEERPARTY_GALAXY_DIR", r"C:\g"),
             ("PEERPARTY_DEMONWARE_DIR", r"C:\dw"),
@@ -378,14 +446,20 @@ mod tests {
         ]);
         assert!(c.active, "set, even empty");
         assert!(c.skips("photon") && c.skips("ugs") && c.skips("EOS") && !c.skips("steam"));
-        assert_eq!((c.playfab, c.ugs, c.photon), (Some(true), Some(false), None));
+        assert_eq!(
+            (c.playfab, c.ugs, c.photon),
+            (Some(true), Some(false), None)
+        );
         assert!(c.xbl_trace && c.swap_inline && !c.http_trace);
         assert_eq!(c.patterns_dir, Some(PathBuf::from(r"C:\h")));
         assert_eq!(c.room, None, "only spaces is no room");
         assert_eq!(c.ipc.as_deref(), Some(r"\\.\pipe\x"));
         assert_eq!(c.ugs_dir, None);
         assert_eq!(c.rallyhere, Some(true));
-        assert_eq!(c.rallyhere_hosts, ["a.example.test", "b.example.test", "c.example.test"]);
+        assert_eq!(
+            c.rallyhere_hosts,
+            ["a.example.test", "b.example.test", "c.example.test"]
+        );
         assert_eq!(c.rallyhere_dir, Some(PathBuf::from(r"C:\rh")));
         assert_eq!(c.galaxy_dir, Some(PathBuf::from(r"C:\g")));
         assert_eq!(c.demonware_dir, Some(PathBuf::from(r"C:\dw")));
@@ -405,7 +479,27 @@ mod tests {
             ("PEERPARTY_VOICE", "1"),
         ]);
         assert!(c.official_network && c.active);
-        for id in ["steam", "eos", "photon", "ugs", "playfab", "galaxy", "demonware", "xboxlive", "xgameui", "vivox", "party", "pfmp", "invite", "ipfwd", "dns", "swap", "curl", "steamown", "calls"] {
+        for id in [
+            "steam",
+            "eos",
+            "photon",
+            "ugs",
+            "playfab",
+            "galaxy",
+            "demonware",
+            "xboxlive",
+            "xgameui",
+            "vivox",
+            "party",
+            "pfmp",
+            "invite",
+            "ipfwd",
+            "dns",
+            "swap",
+            "curl",
+            "steamown",
+            "calls",
+        ] {
             assert!(c.skips(id), "{id} is off");
         }
         // What only this PC needs stays on.
@@ -417,19 +511,31 @@ mod tests {
         }
         assert_eq!((c.room, c.public, c.voice), (None, None, Some(false)));
         // PeerParty's network (the default) leaves everything as set.
-        let c = from(&[("PEERPARTY_NETWORK", "peerparty"), ("PEERPARTY_MODE_PHOTON", "lan"), ("PEERPARTY_SKIP", "dns")]);
+        let c = from(&[
+            ("PEERPARTY_NETWORK", "peerparty"),
+            ("PEERPARTY_MODE_PHOTON", "lan"),
+            ("PEERPARTY_SKIP", "dns"),
+        ]);
         assert!(!c.official_network && !c.skips("steam") && c.skips("dns"));
         assert_eq!(c.mode("photon"), SdkMode::Lan);
     }
 
     #[test]
     fn the_pipe_prefers_ipc() {
-        assert_eq!(from(&[("PEERPARTY_IPC", "tcp:1"), ("PEERPARTY_PIPE", "p")]).ipc.as_deref(), Some("tcp:1"));
+        assert_eq!(
+            from(&[("PEERPARTY_IPC", "tcp:1"), ("PEERPARTY_PIPE", "p")])
+                .ipc
+                .as_deref(),
+            Some("tcp:1")
+        );
     }
 
     #[test]
     fn from_vars_reads_arbitrary_mode_variables() {
-        let with_mode = HookConfig::from_vars([("PEERPARTY_MODE_CONFIGTESTSDK".to_string(), "auto".to_string())]);
+        let with_mode = HookConfig::from_vars([(
+            "PEERPARTY_MODE_CONFIGTESTSDK".to_string(),
+            "auto".to_string(),
+        )]);
         assert_eq!(with_mode.mode("configtestsdk"), SdkMode::Auto);
         let without_mode = HookConfig::from_vars(std::iter::empty());
         assert_eq!(without_mode.mode("configtestsdk"), SdkMode::Lan);

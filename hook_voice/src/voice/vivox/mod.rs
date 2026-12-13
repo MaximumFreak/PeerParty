@@ -14,8 +14,14 @@ use crate::log;
 
 /// vivoxsdk.dll loaded: nothing of it is taken over in a 32-bit game.
 #[cfg(not(target_arch = "x86_64"))]
-pub fn attach(_base: usize, module_name: &str, _exports: &[crate::sys::pe::Export]) -> std::collections::HashSet<usize> {
-    log!("vivox: {module_name} found; PeerParty knows only the 64-bit SDK's layouts, so the game's own Vivox answers");
+pub fn attach(
+    _base: usize,
+    module_name: &str,
+    _exports: &[crate::sys::pe::Export],
+) -> std::collections::HashSet<usize> {
+    log!(
+        "vivox: {module_name} found; PeerParty knows only the 64-bit SDK's layouts, so the game's own Vivox answers"
+    );
     std::collections::HashSet::new()
 }
 

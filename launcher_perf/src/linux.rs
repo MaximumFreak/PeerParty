@@ -25,9 +25,17 @@ pub fn parse_proc_meminfo(text: &str) -> (u32, u32) {
     let mut avail_kb = 0u64;
     for line in text.lines() {
         if let Some(rest) = line.strip_prefix("MemTotal:") {
-            total_kb = rest.split_whitespace().next().and_then(|s| s.parse().ok()).unwrap_or(0);
+            total_kb = rest
+                .split_whitespace()
+                .next()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
         } else if let Some(rest) = line.strip_prefix("MemAvailable:") {
-            avail_kb = rest.split_whitespace().next().and_then(|s| s.parse().ok()).unwrap_or(0);
+            avail_kb = rest
+                .split_whitespace()
+                .next()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
         }
     }
     let total = (total_kb / 1024) as u32;
@@ -39,7 +47,11 @@ pub fn parse_proc_meminfo(text: &str) -> (u32, u32) {
 /// from `/proc/stat`, returning `(idle_all, total)` ticks.
 pub fn parse_proc_stat_system(text: &str) -> Option<(u64, u64)> {
     let line = text.lines().find(|l| l.starts_with("cpu "))?;
-    let vals: Vec<u64> = line.split_whitespace().skip(1).filter_map(|s| s.parse().ok()).collect();
+    let vals: Vec<u64> = line
+        .split_whitespace()
+        .skip(1)
+        .filter_map(|s| s.parse().ok())
+        .collect();
     if vals.len() < 4 {
         return None;
     }
@@ -64,9 +76,17 @@ pub fn parse_proc_status_rss_mib(status: &str) -> (u32, u32) {
     let mut threads = 0u32;
     for line in status.lines() {
         if let Some(rest) = line.strip_prefix("VmRSS:") {
-            rss_kb = rest.split_whitespace().next().and_then(|s| s.parse().ok()).unwrap_or(0);
+            rss_kb = rest
+                .split_whitespace()
+                .next()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
         } else if let Some(rest) = line.strip_prefix("Threads:") {
-            threads = rest.split_whitespace().next().and_then(|s| s.parse().ok()).unwrap_or(0);
+            threads = rest
+                .split_whitespace()
+                .next()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
         }
     }
     ((rss_kb / 1024) as u32, threads)
@@ -87,7 +107,9 @@ pub fn parse_drm_fdinfo(text: &str) -> Option<DrmFdInfo> {
     let mut resident_vram = 0u64;
     let mut memory_vram = 0u64;
     for line in text.lines() {
-        let Some((k, v)) = line.split_once(':') else { continue };
+        let Some((k, v)) = line.split_once(':') else {
+            continue;
+        };
         let key = k.trim();
         let val = v.trim();
         if key == "drm-driver" || key == "drm-pdev" {
@@ -109,7 +131,11 @@ pub fn parse_drm_fdinfo(text: &str) -> Option<DrmFdInfo> {
     if !is_drm {
         return None;
     }
-    info.vram_bytes = if resident_vram > 0 { resident_vram } else { memory_vram };
+    info.vram_bytes = if resident_vram > 0 {
+        resident_vram
+    } else {
+        memory_vram
+    };
     Some(info)
 }
 
@@ -145,7 +171,9 @@ pub fn query_system_cpu_ticks() -> Option<(u64, u64)> {
 
 #[cfg(unix)]
 pub fn query_system_ram_mib() -> (u32, u32) {
-    let Ok(text) = std::fs::read_to_string("/proc/meminfo") else { return (0, 0) };
+    let Ok(text) = std::fs::read_to_string("/proc/meminfo") else {
+        return (0, 0);
+    };
     parse_proc_meminfo(&text)
 }
 
@@ -158,9 +186,15 @@ pub fn query_process_groups(launch_pids: &[u32]) -> HashMap<u32, (u64, u32, u32,
     if targets.is_empty() {
         return out;
     }
-    let Ok(rd) = std::fs::read_dir("/proc") else { return out };
+    let Ok(rd) = std::fs::read_dir("/proc") else {
+        return out;
+    };
     for entry in rd.flatten() {
-        let Some(pid) = entry.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|s| s.parse::<u32>().ok())
+        else {
             continue;
         };
         let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
@@ -204,7 +238,11 @@ pub struct PlatformGpuSampler {
 
 #[cfg(unix)]
 impl PlatformGpuSampler {
-    pub fn sample_groups(&mut self, groups: &HashMap<u32, (u64, u32, u32, Vec<u32>)>, now: Instant) -> GpuSystemSample {
+    pub fn sample_groups(
+        &mut self,
+        groups: &HashMap<u32, (u64, u32, u32, Vec<u32>)>,
+        now: Instant,
+    ) -> GpuSystemSample {
         self.proc_gpu_pct.clear();
         self.proc_vram_mib.clear();
         self.prev_engine_ns.retain(|k, _| groups.contains_key(k));
@@ -237,7 +275,11 @@ impl PlatformGpuSampler {
             if vram_mib.is_none()
                 && let Some(nv_map) = &nvml_procs
             {
-                let nv_bytes: u64 = member_pids.iter().filter_map(|p| nv_map.get(p)).copied().sum();
+                let nv_bytes: u64 = member_pids
+                    .iter()
+                    .filter_map(|p| nv_map.get(p))
+                    .copied()
+                    .sum();
                 if nv_bytes > 0 {
                     vram_mib = Some((nv_bytes / (1024 * 1024)) as u32);
                 }
@@ -284,7 +326,11 @@ impl PlatformGpuSampler {
 /// (`fdinfo_sum`, summed over the full sample window) with an EMA over instantaneous sysfs
 /// `gpu_busy_percent` (`sysfs_busy`), eliminating 0% <-> 100% inter-frame flicker when
 /// games are frame-paced.
-pub fn smooth_linux_gpu_pct(prev_ema: Option<f32>, sysfs_busy: Option<f32>, fdinfo_sum: Option<f32>) -> Option<f32> {
+pub fn smooth_linux_gpu_pct(
+    prev_ema: Option<f32>,
+    sysfs_busy: Option<f32>,
+    fdinfo_sum: Option<f32>,
+) -> Option<f32> {
     let target = match (
         fdinfo_sum.map(|v| v.clamp(0.0, 100.0)),
         sysfs_busy.map(|v| v.clamp(0.0, 100.0)),
@@ -312,7 +358,12 @@ pub fn smooth_linux_gpu_pct(prev_ema: Option<f32>, sysfs_busy: Option<f32>, fdin
 /// On unified-memory APUs (e.g. Steam Deck's 1 GiB BIOS VRAM carve-out + 6-8 GiB GTT pool),
 /// combines `vram + gtt` when `vram_total <= 2 GiB` and `gtt_total > vram_total` so live
 /// telemetry reflects true shared GPU headroom instead of false-alarming at 95% carve-out.
-pub fn effective_amdgpu_vram_mib(vram_used: u64, vram_total: u64, gtt_used: Option<u64>, gtt_total: Option<u64>) -> (u32, u32, bool) {
+pub fn effective_amdgpu_vram_mib(
+    vram_used: u64,
+    vram_total: u64,
+    gtt_used: Option<u64>,
+    gtt_total: Option<u64>,
+) -> (u32, u32, bool) {
     const TWO_GIB: u64 = 2 * 1024 * 1024 * 1024;
     if vram_total > 0
         && vram_total <= TWO_GIB
@@ -324,7 +375,11 @@ pub fn effective_amdgpu_vram_mib(vram_used: u64, vram_total: u64, gtt_used: Opti
         let total = (vram_total.saturating_add(gt) / (1024 * 1024)) as u32;
         return (used.min(total), total, true);
     }
-    ((vram_used / (1024 * 1024)) as u32, (vram_total / (1024 * 1024)) as u32, false)
+    (
+        (vram_used / (1024 * 1024)) as u32,
+        (vram_total / (1024 * 1024)) as u32,
+        false,
+    )
 }
 
 #[cfg(unix)]
@@ -333,21 +388,35 @@ fn query_sysfs_drm_system(cached_name: &mut Option<String>) -> GpuSystemSample {
     static APU_LOGGED: AtomicBool = AtomicBool::new(false);
 
     let mut out = GpuSystemSample::default();
-    let Ok(rd) = std::fs::read_dir("/sys/class/drm") else { return out };
+    let Ok(rd) = std::fs::read_dir("/sys/class/drm") else {
+        return out;
+    };
     let mut entries: Vec<_> = rd.flatten().collect();
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
         let fname = entry.file_name();
-        let Some(name_s) = fname.to_str() else { continue };
+        let Some(name_s) = fname.to_str() else {
+            continue;
+        };
         if !name_s.starts_with("card") || name_s.contains('-') {
             continue;
         }
         let dev = entry.path().join("device");
-        let used = std::fs::read_to_string(dev.join("mem_info_vram_used")).ok().and_then(|s| s.trim().parse::<u64>().ok());
-        let total = std::fs::read_to_string(dev.join("mem_info_vram_total")).ok().and_then(|s| s.trim().parse::<u64>().ok());
-        let gtt_used = std::fs::read_to_string(dev.join("mem_info_gtt_used")).ok().and_then(|s| s.trim().parse::<u64>().ok());
-        let gtt_total = std::fs::read_to_string(dev.join("mem_info_gtt_total")).ok().and_then(|s| s.trim().parse::<u64>().ok());
-        let busy = std::fs::read_to_string(dev.join("gpu_busy_percent")).ok().and_then(|s| s.trim().parse::<f32>().ok());
+        let used = std::fs::read_to_string(dev.join("mem_info_vram_used"))
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok());
+        let total = std::fs::read_to_string(dev.join("mem_info_vram_total"))
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok());
+        let gtt_used = std::fs::read_to_string(dev.join("mem_info_gtt_used"))
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok());
+        let gtt_total = std::fs::read_to_string(dev.join("mem_info_gtt_total"))
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok());
+        let busy = std::fs::read_to_string(dev.join("gpu_busy_percent"))
+            .ok()
+            .and_then(|s| s.trim().parse::<f32>().ok());
         if total.is_none() && busy.is_none() {
             continue;
         }
@@ -386,7 +455,9 @@ fn query_sysfs_drm_system(cached_name: &mut Option<String>) -> GpuSystemSample {
 
 #[cfg(unix)]
 fn read_drm_hwmon(hwmon_dir: &Path) -> (Option<f32>, Option<f32>) {
-    let Ok(rd) = std::fs::read_dir(hwmon_dir) else { return (None, None) };
+    let Ok(rd) = std::fs::read_dir(hwmon_dir) else {
+        return (None, None);
+    };
     let mut temp = None;
     let mut power = None;
     for entry in rd.flatten() {
@@ -419,7 +490,9 @@ fn read_drm_gpu_name(dev: &Path) -> Option<String> {
             return Some(t.to_string());
         }
     }
-    let vendor = std::fs::read_to_string(dev.join("vendor")).ok().unwrap_or_default();
+    let vendor = std::fs::read_to_string(dev.join("vendor"))
+        .ok()
+        .unwrap_or_default();
     let v = vendor.trim().to_ascii_lowercase();
     let label = match v.as_str() {
         "0x1002" => "AMD GPU",
@@ -436,17 +509,25 @@ fn query_group_drm_fdinfo(pids: &[u32]) -> (u64, u64) {
     let mut total_vram = 0u64;
     let mut total_engine_ns = 0u64;
     for &pid in pids {
-        let Ok(rd) = std::fs::read_dir(format!("/proc/{pid}/fd")) else { continue };
+        let Ok(rd) = std::fs::read_dir(format!("/proc/{pid}/fd")) else {
+            continue;
+        };
         let fdinfo_dir = std::path::PathBuf::from(format!("/proc/{pid}/fdinfo"));
         for entry in rd.flatten() {
             // Only DRM render/card nodes emit `drm-*` fdinfo; filtering via symlink target
             // skips hundreds of pipes, sockets, DLLs, and eventfds per Wine/Proton process.
-            let Ok(target) = std::fs::read_link(entry.path()) else { continue };
+            let Ok(target) = std::fs::read_link(entry.path()) else {
+                continue;
+            };
             if !target.to_str().is_some_and(|s| s.starts_with("/dev/dri/")) {
                 continue;
             }
-            let Ok(text) = std::fs::read_to_string(fdinfo_dir.join(entry.file_name())) else { continue };
-            let Some(info) = parse_drm_fdinfo(&text) else { continue };
+            let Ok(text) = std::fs::read_to_string(fdinfo_dir.join(entry.file_name())) else {
+                continue;
+            };
+            let Some(info) = parse_drm_fdinfo(&text) else {
+                continue;
+            };
             if let Some(cid) = info.client_id
                 && !seen_clients.insert(cid)
             {
@@ -526,7 +607,11 @@ pub fn partition_physical_cores(groups: &[Vec<usize>], count: usize) -> Vec<Vec<
         let mut out = Vec::with_capacity(count);
         for slot in 0..count {
             let start = slot * per;
-            let end = if slot + 1 == count { all.len() } else { start + per };
+            let end = if slot + 1 == count {
+                all.len()
+            } else {
+                start + per
+            };
             out.push(all[start..end].to_vec());
         }
         return out;
@@ -539,7 +624,10 @@ fn read_linux_physical_core_groups(total_cpus: usize) -> Vec<Vec<usize>> {
     let mut groups: Vec<Vec<usize>> = Vec::new();
     for cpu in 0..total_cpus {
         let path = format!("/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list");
-        let parsed = std::fs::read_to_string(&path).ok().map(|s| parse_cpu_list(&s)).unwrap_or_default();
+        let parsed = std::fs::read_to_string(&path)
+            .ok()
+            .map(|s| parse_cpu_list(&s))
+            .unwrap_or_default();
         let group = if parsed.is_empty() { vec![cpu] } else { parsed };
         if !groups.contains(&group) {
             groups.push(group);
@@ -576,11 +664,20 @@ pub fn apply_cpu_affinity_pid(pid: u32, slot: usize, count: usize) -> Option<(Ve
         return None;
     }
     let set = cpu_set_from_list(&cpus);
-    let rc = unsafe { libc::sched_setaffinity(pid as libc::pid_t, std::mem::size_of::<libc::cpu_set_t>(), &set) };
+    let rc = unsafe {
+        libc::sched_setaffinity(
+            pid as libc::pid_t,
+            std::mem::size_of::<libc::cpu_set_t>(),
+            &set,
+        )
+    };
     if rc != 0 {
         return None;
     }
-    let phys_cores = groups.iter().filter(|g| g.iter().any(|c| cpus.contains(c))).count();
+    let phys_cores = groups
+        .iter()
+        .filter(|g| g.iter().any(|c| cpus.contains(c)))
+        .count();
     Some((cpus, phys_cores))
 }
 
@@ -603,7 +700,9 @@ pub fn apply_cpu_balance_live(launch_pids: &[u32], enable: bool) -> usize {
     };
     let all_cpus: Vec<usize> = (0..total_cpus).collect();
     for (slot, launch_pid) in active.into_iter().enumerate() {
-        let Some((_, _, _, member_pids)) = groups.get(&launch_pid) else { continue };
+        let Some((_, _, _, member_pids)) = groups.get(&launch_pid) else {
+            continue;
+        };
         let cpus = partitions
             .as_ref()
             .and_then(|p| p.get(slot))
@@ -612,7 +711,13 @@ pub fn apply_cpu_balance_live(launch_pids: &[u32], enable: bool) -> usize {
         let set = cpu_set_from_list(cpus);
         let mut ok_any = false;
         for &pid in member_pids {
-            let rc = unsafe { libc::sched_setaffinity(pid as libc::pid_t, std::mem::size_of::<libc::cpu_set_t>(), &set) };
+            let rc = unsafe {
+                libc::sched_setaffinity(
+                    pid as libc::pid_t,
+                    std::mem::size_of::<libc::cpu_set_t>(),
+                    &set,
+                )
+            };
             if rc == 0 {
                 ok_any = true;
             }
@@ -635,7 +740,9 @@ pub fn apply_priority_boost_live(launch_pids: &[u32], boost: bool) -> usize {
     let prio = if boost { -5 } else { 0 };
     let mut applied = 0usize;
     for launch_pid in active {
-        let Some((_, _, _, member_pids)) = groups.get(&launch_pid) else { continue };
+        let Some((_, _, _, member_pids)) = groups.get(&launch_pid) else {
+            continue;
+        };
         let mut ok_any = false;
         for &pid in member_pids {
             if unsafe { libc::setpriority(libc::PRIO_PROCESS, pid as libc::id_t, prio) } == 0 {
@@ -660,7 +767,8 @@ struct NvmlHandle {
     get_mem: Option<unsafe extern "C" fn(*mut libc::c_void, *mut NvmlMemory) -> i32>,
     get_temp: Option<unsafe extern "C" fn(*mut libc::c_void, u32, *mut u32) -> i32>,
     get_power: Option<unsafe extern "C" fn(*mut libc::c_void, *mut u32) -> i32>,
-    get_gfx_procs: Option<unsafe extern "C" fn(*mut libc::c_void, *mut u32, *mut NvmlProcessInfo) -> i32>,
+    get_gfx_procs:
+        Option<unsafe extern "C" fn(*mut libc::c_void, *mut u32, *mut NvmlProcessInfo) -> i32>,
     shutdown: Option<unsafe extern "C" fn() -> i32>,
 }
 
@@ -692,7 +800,12 @@ struct NvmlProcessInfo {
 #[cfg(unix)]
 impl NvmlHandle {
     fn open() -> Option<Self> {
-        let lib = unsafe { libc::dlopen(c"libnvidia-ml.so.1".as_ptr(), libc::RTLD_LAZY | libc::RTLD_LOCAL) };
+        let lib = unsafe {
+            libc::dlopen(
+                c"libnvidia-ml.so.1".as_ptr(),
+                libc::RTLD_LAZY | libc::RTLD_LOCAL,
+            )
+        };
         if lib.is_null() {
             return None;
         }
@@ -706,8 +819,10 @@ impl NvmlHandle {
             unsafe { libc::dlclose(lib) };
             return None;
         }
-        let get_dev_p = sym(c"nvmlDeviceGetHandleByIndex_v2").or_else(|| sym(c"nvmlDeviceGetHandleByIndex"))?;
-        let get_dev: unsafe extern "C" fn(u32, *mut *mut libc::c_void) -> i32 = unsafe { std::mem::transmute(get_dev_p) };
+        let get_dev_p =
+            sym(c"nvmlDeviceGetHandleByIndex_v2").or_else(|| sym(c"nvmlDeviceGetHandleByIndex"))?;
+        let get_dev: unsafe extern "C" fn(u32, *mut *mut libc::c_void) -> i32 =
+            unsafe { std::mem::transmute(get_dev_p) };
         let mut dev = std::ptr::null_mut();
         if unsafe { get_dev(0, &mut dev) } != 0 || dev.is_null() {
             if let Some(sh) = sym(c"nvmlShutdown") {
@@ -721,7 +836,8 @@ impl NvmlHandle {
             lib,
             dev,
             get_name: sym(c"nvmlDeviceGetName").map(|p| unsafe { std::mem::transmute(p) }),
-            get_util: sym(c"nvmlDeviceGetUtilizationRates").map(|p| unsafe { std::mem::transmute(p) }),
+            get_util: sym(c"nvmlDeviceGetUtilizationRates")
+                .map(|p| unsafe { std::mem::transmute(p) }),
             get_mem: sym(c"nvmlDeviceGetMemoryInfo").map(|p| unsafe { std::mem::transmute(p) }),
             get_temp: sym(c"nvmlDeviceGetTemperature").map(|p| unsafe { std::mem::transmute(p) }),
             get_power: sym(c"nvmlDeviceGetPowerUsage").map(|p| unsafe { std::mem::transmute(p) }),
@@ -753,7 +869,11 @@ impl NvmlHandle {
         if out.vram_budget_mib == 0
             && let Some(f) = self.get_mem
         {
-            let mut m = NvmlMemory { total: 0, free: 0, used: 0 };
+            let mut m = NvmlMemory {
+                total: 0,
+                free: 0,
+                used: 0,
+            };
             if unsafe { f(self.dev, &mut m) } == 0 && m.total > 0 {
                 out.vram_used_mib = (m.used / (1024 * 1024)) as u32;
                 out.vram_budget_mib = (m.total / (1024 * 1024)) as u32;
@@ -779,7 +899,9 @@ impl NvmlHandle {
 
     fn query_process_vram(&self) -> HashMap<u32, u64> {
         let mut map = HashMap::new();
-        let Some(f) = self.get_gfx_procs else { return map };
+        let Some(f) = self.get_gfx_procs else {
+            return map;
+        };
         let mut count = 64u32;
         let mut infos = [NvmlProcessInfo::default(); 64];
         let rc = unsafe { f(self.dev, &mut count, infos.as_mut_ptr()) };

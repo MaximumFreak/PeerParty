@@ -43,11 +43,11 @@
 //! sized to its frames (video/fullscreen.rs) so the mouse is right, and is learned for the
 //! next run.
 
+use peerparty_core::sync::{Mutex, traced};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, OnceLock};
-use peerparty_core::sync::{Mutex, traced};
 use std::time::{Duration, Instant};
 
 use crate::log;
@@ -95,9 +95,48 @@ fn plausible_h(v: u32) -> bool {
 
 /// Words in a key that name something other than the screen that has a size.
 const EXCLUDED: &[&str] = &[
-    "min", "max", "reference", "design", "font", "icon", "thumb", "texture", "shadow", "capture", "record", "screenshot", "minimap", "cursor",
-    "border", "margin", "padding", "button", "panel", "column", "tile", "grid", "sprite", "image", "photo", "movie", "cinematic", "scale",
-    "percent", "chat", "console", "editor", "debug", "crop", "offset", "pos", "map", "atlas", "buffer", "cache", "particle", "decal",
+    "min",
+    "max",
+    "reference",
+    "design",
+    "font",
+    "icon",
+    "thumb",
+    "texture",
+    "shadow",
+    "capture",
+    "record",
+    "screenshot",
+    "minimap",
+    "cursor",
+    "border",
+    "margin",
+    "padding",
+    "button",
+    "panel",
+    "column",
+    "tile",
+    "grid",
+    "sprite",
+    "image",
+    "photo",
+    "movie",
+    "cinematic",
+    "scale",
+    "percent",
+    "chat",
+    "console",
+    "editor",
+    "debug",
+    "crop",
+    "offset",
+    "pos",
+    "map",
+    "atlas",
+    "buffer",
+    "cache",
+    "particle",
+    "decal",
 ];
 
 fn excluded(k: &str) -> bool {
@@ -106,7 +145,11 @@ fn excluded(k: &str) -> bool {
 
 /// Whether a key holding both numbers names the screen's size.
 fn screenish(k: &str) -> bool {
-    ["res", "size", "mode", "screen", "display", "window", "video", "dim"].iter().any(|x| k.contains(x))
+    [
+        "res", "size", "mode", "screen", "display", "window", "video", "dim",
+    ]
+    .iter()
+    .any(|x| k.contains(x))
 }
 
 /// Pure helper: whether keys `a` and `b` (lowercase) are a width and its height.
@@ -114,7 +157,11 @@ pub(crate) fn pair_of(a: &str, b: &str) -> bool {
     if a == b || excluded(a) || excluded(b) {
         return false;
     }
-    for (w, h, need_context) in [("width", "height", false), ("w", "h", true), ("x", "y", true)] {
+    for (w, h, need_context) in [
+        ("width", "height", false),
+        ("w", "h", true),
+        ("x", "y", true),
+    ] {
         let mut from = 0;
         while let Some(off) = a[from..].find(w) {
             let i = from + off;
@@ -128,7 +175,8 @@ pub(crate) fn pair_of(a: &str, b: &str) -> bool {
         }
     }
     // Source's `setting.defaultres` / `setting.defaultresheight`.
-    b.strip_suffix("height").is_some_and(|base| base == a && a.contains("res"))
+    b.strip_suffix("height")
+        .is_some_and(|base| base == a && a.contains("res"))
 }
 
 /// A number in the text, the key before it, and the number joined to it in one value.
@@ -211,7 +259,9 @@ fn key_before(t: &[u8], start: usize) -> Option<String> {
         j -= 1;
     }
     let k = &t[j..end];
-    let first = k.iter().position(|b| b.is_ascii_alphabetic() || *b == b'_')?;
+    let first = k
+        .iter()
+        .position(|b| b.is_ascii_alphabetic() || *b == b'_')?;
     let k = &k[first..];
     (!k.is_empty() && k.len() <= 64).then(|| String::from_utf8_lossy(k).to_ascii_lowercase())
 }
@@ -231,14 +281,22 @@ fn numbers(t: &[u8]) -> Vec<Num> {
             continue;
         }
         let prev = if i > 0 { t[i - 1] } else { b'\n' };
-        let glued = prev.is_ascii_alphanumeric() || matches!(prev, b'_' | b'.' | b'-' | b'+' | b'#');
+        let glued =
+            prev.is_ascii_alphanumeric() || matches!(prev, b'_' | b'.' | b'-' | b'+' | b'#');
         let mut e = i;
         while e < t.len() && t[e].is_ascii_digit() {
             e += 1;
         }
         if !glued && let Some((end, value)) = digits_at(t, i) {
             let joined = joined_after(t, end);
-            out.push(Num { start: i, end, value, key: key_before(t, i), line, joined });
+            out.push(Num {
+                start: i,
+                end,
+                value,
+                key: key_before(t, i),
+                line,
+                joined,
+            });
             if let Some((_, be, _)) = joined {
                 i = be;
                 continue;
@@ -257,16 +315,27 @@ fn occurrences(nums: &[Num], rule: &Rule) -> Vec<(Span, Span)> {
         Rule::Joined(k) => nums
             .iter()
             .filter(|n| n.key.as_deref() == Some(k.as_str()))
-            .filter_map(|n| n.joined.map(|(bs, be, bv)| ((n.start, n.end, n.value), (bs, be, bv))))
+            .filter_map(|n| {
+                n.joined
+                    .map(|(bs, be, bv)| ((n.start, n.end, n.value), (bs, be, bv)))
+            })
             .collect(),
         Rule::Pair(a, b) => {
             let mut used = vec![false; nums.len()];
             let mut out = Vec::new();
-            for n in nums.iter().filter(|n| n.key.as_deref() == Some(a.as_str()) && n.joined.is_none()) {
+            for n in nums
+                .iter()
+                .filter(|n| n.key.as_deref() == Some(a.as_str()) && n.joined.is_none())
+            {
                 let best = nums
                     .iter()
                     .enumerate()
-                    .filter(|(j, m)| !used[*j] && m.key.as_deref() == Some(b.as_str()) && m.joined.is_none() && n.line.abs_diff(m.line) <= NEAR_LINES)
+                    .filter(|(j, m)| {
+                        !used[*j]
+                            && m.key.as_deref() == Some(b.as_str())
+                            && m.joined.is_none()
+                            && n.line.abs_diff(m.line) <= NEAR_LINES
+                    })
                     .min_by_key(|(_, m)| (n.line.abs_diff(m.line), n.start.abs_diff(m.start)))
                     .map(|(j, m)| (j, (m.start, m.end, m.value)));
                 if let Some((j, span)) = best {
@@ -379,7 +448,10 @@ fn as_text(bytes: &[u8]) -> Option<(bool, Vec<u8>)> {
         if rest.len() % 2 != 0 {
             return None;
         }
-        let w: Vec<u16> = rest.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        let w: Vec<u16> = rest
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
         return String::from_utf16(&w).ok().map(|s| (true, s.into_bytes()));
     }
     if bytes.contains(&0) {
@@ -394,11 +466,19 @@ fn from_text(utf16: bool, t: Vec<u8>) -> Vec<u8> {
     }
     // Only ASCII digits changed in text that came from a string: still UTF-8.
     let s = String::from_utf8_lossy(&t);
-    [0xFF, 0xFE].into_iter().chain(s.encode_utf16().flat_map(u16::to_le_bytes)).collect()
+    [0xFF, 0xFE]
+        .into_iter()
+        .chain(s.encode_utf16().flat_map(u16::to_le_bytes))
+        .collect()
 }
 
 /// A learned file's bytes as a copy in a `w`×`h` pane reads them, and what changed.
-pub(crate) fn view_bytes(bytes: &[u8], rules: &[Rule], w: u32, h: u32) -> Option<(Vec<u8>, Vec<String>)> {
+pub(crate) fn view_bytes(
+    bytes: &[u8],
+    rules: &[Rule],
+    w: u32,
+    h: u32,
+) -> Option<(Vec<u8>, Vec<String>)> {
     let (u, t) = as_text(bytes)?;
     let (out, changed) = apply(&t, rules, w, h);
     Some((from_text(u, out), changed))
@@ -432,8 +512,17 @@ static ANY_REGS: AtomicBool = AtomicBool::new(false);
 /// A file's id: its last three path parts, lowercase, the same for every player's copy
 /// of it (vfs.rs) and the real one.
 pub(crate) fn file_id(path: &str) -> String {
-    let parts: Vec<&str> = path.rsplit(['\\', '/']).filter(|p| !p.is_empty()).take(3).collect();
-    parts.iter().rev().map(|p| p.to_ascii_lowercase()).collect::<Vec<_>>().join("\\")
+    let parts: Vec<&str> = path
+        .rsplit(['\\', '/'])
+        .filter(|p| !p.is_empty())
+        .take(3)
+        .collect();
+    parts
+        .iter()
+        .rev()
+        .map(|p| p.to_ascii_lowercase())
+        .collect::<Vec<_>>()
+        .join("\\")
 }
 
 fn cache_path() -> Option<PathBuf> {
@@ -444,7 +533,11 @@ fn cache_path() -> Option<PathBuf> {
         hash = hash.wrapping_mul(0x0100_0193);
     }
     let game = crate::util::local_store::component(&crate::util::local_store::game_name()?);
-    Some(crate::util::local_store::peerparty_dir()?.join("screen-learned").join(format!("{game}-{hash:08x}.txt")))
+    Some(
+        crate::util::local_store::peerparty_dir()?
+            .join("screen-learned")
+            .join(format!("{game}-{hash:08x}.txt")),
+    )
 }
 
 /// Pure helper: the learned places in a cache file's text.
@@ -485,12 +578,18 @@ fn learned() -> &'static Mutex<Learned> {
     LEARNED.get_or_init(|| {
         // Our own read: not routed to a player's folder or a view.
         let was = super::BUSY.with(|b| b.replace(true));
-        let l = cache_path().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| parse_cache(&t)).unwrap_or_default();
+        let l = cache_path()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .map(|t| parse_cache(&t))
+            .unwrap_or_default();
         super::BUSY.with(|b| b.set(was));
         ANY_FILES.store(!l.files.is_empty(), Ordering::Relaxed);
         ANY_REGS.store(!l.regs.is_empty(), Ordering::Relaxed);
         if !l.files.is_empty() || !l.regs.is_empty() {
-            log!("screen: {} learned place(s) of this game's resolution: read as its pane's", l.files.len() + l.regs.len());
+            log!(
+                "screen: {} learned place(s) of this game's resolution: read as its pane's",
+                l.files.len() + l.regs.len()
+            );
         }
         Mutex::new(l)
     })
@@ -502,7 +601,11 @@ fn remember(line: &str) {
     if let Some(d) = p.parent() {
         let _ = std::fs::create_dir_all(d);
     }
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&p)
+    {
         let _ = writeln!(f, "{line}");
     }
 }
@@ -517,7 +620,12 @@ pub(crate) fn rules_for(path: &str) -> Vec<Rule> {
         return Vec::new();
     }
     let id = file_id(path);
-    crate::sys::lock(l).files.iter().filter(|(i, _)| *i == id).map(|(_, r)| r.clone()).collect()
+    crate::sys::lock(l)
+        .files
+        .iter()
+        .filter(|(i, _)| *i == id)
+        .map(|(_, r)| r.clone())
+        .collect()
 }
 
 // --- Watching ---
@@ -528,12 +636,33 @@ fn learning() -> bool {
     START.get_or_init(Instant::now).elapsed() <= LEARN_FOR
 }
 
-static FILES: traced::Mutex<Vec<String>> = traced::Mutex::new("saves.screen_learn.files", Vec::new());
-static REGS: traced::Mutex<Vec<(String, String, u32)>> = traced::Mutex::new("saves.screen_learn.regs", Vec::new());
-static SIZES: traced::Mutex<Vec<(u32, u32)>> = traced::Mutex::new("saves.screen_learn.sizes", Vec::new());
+static FILES: traced::Mutex<Vec<String>> =
+    traced::Mutex::new("saves.screen_learn.files", Vec::new());
+static REGS: traced::Mutex<Vec<(String, String, u32)>> =
+    traced::Mutex::new("saves.screen_learn.regs", Vec::new());
+static SIZES: traced::Mutex<Vec<(u32, u32)>> =
+    traced::Mutex::new("saves.screen_learn.sizes", Vec::new());
 
 pub(super) const TEXT_EXTS: &[&str] = &[
-    "ini", "cfg", "conf", "config", "txt", "json", "xml", "yaml", "yml", "toml", "properties", "prefs", "settings", "set", "opt", "options", "lua", "vdf", "dat2",
+    "ini",
+    "cfg",
+    "conf",
+    "config",
+    "txt",
+    "json",
+    "xml",
+    "yaml",
+    "yml",
+    "toml",
+    "properties",
+    "prefs",
+    "settings",
+    "set",
+    "opt",
+    "options",
+    "lua",
+    "vdf",
+    "dat2",
 ];
 
 /// Pure helper: whether `path` may be a settings file worth noting.
@@ -599,29 +728,40 @@ pub(crate) fn note_frames(w: u32, h: u32) {
         }
         s.push((w, h));
     }
-    let _ = std::thread::Builder::new().name("peerparty-screen-learn".into()).spawn(move || {
-        super::BUSY.with(|b| b.set(true));
-        std::thread::sleep(LOOK_AFTER);
-        let _ = std::panic::catch_unwind(|| learn(w, h));
-    });
+    let _ = std::thread::Builder::new()
+        .name("peerparty-screen-learn".into())
+        .spawn(move || {
+            super::BUSY.with(|b| b.set(true));
+            std::thread::sleep(LOOK_AFTER);
+            let _ = std::panic::catch_unwind(|| learn(w, h));
+        });
 }
 
 fn learn(w: u32, h: u32) {
     let files: Vec<String> = crate::sys::lock(&FILES).clone();
     let l = learned();
     for path in files {
-        let Ok(meta) = std::fs::metadata(&path) else { continue };
+        let Ok(meta) = std::fs::metadata(&path) else {
+            continue;
+        };
         if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
             continue;
         }
-        let Ok(bytes) = std::fs::read(&path) else { continue };
-        let Some((_, text)) = as_text(&bytes) else { continue };
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
+        };
+        let Some((_, text)) = as_text(&bytes) else {
+            continue;
+        };
         let rules = find_rules(&text, w, h);
         if rules.is_empty() {
             continue;
         }
         if rules.len() > MAX_RULES {
-            log!("screen: {path} has {} places holding the game's {w}x{h}: too many to tell which is its resolution, left alone", rules.len());
+            log!(
+                "screen: {path} has {} places holding the game's {w}x{h}: too many to tell which is its resolution, left alone",
+                rules.len()
+            );
             continue;
         }
         let id = file_id(&path);
@@ -640,7 +780,10 @@ fn learn(w: u32, h: u32) {
                     Rule::Pair(a, b) => remember(&format!("file\t{id}\tpair\t{a}\t{b}")),
                     Rule::Joined(k) => remember(&format!("file\t{id}\tjoined\t{k}")),
                 }
-                log!("screen: learned that the game keeps its resolution in {path} ({}, it holds the {w}x{h} the game draws at): from now on a split-screen copy reads it as its pane's", r.describe());
+                log!(
+                    "screen: learned that the game keeps its resolution in {path} ({}, it holds the {w}x{h} the game draws at): from now on a split-screen copy reads it as its pane's",
+                    r.describe()
+                );
             }
         }
     }
@@ -651,13 +794,20 @@ fn learn(w: u32, h: u32) {
             continue;
         }
         for (k2, b, bv) in &regs {
-            if k2 == k && *bv == h && pair_of(a, b) && !pairs.contains(&(k.clone(), a.clone(), b.clone())) {
+            if k2 == k
+                && *bv == h
+                && pair_of(a, b)
+                && !pairs.contains(&(k.clone(), a.clone(), b.clone()))
+            {
                 pairs.push((k.clone(), a.clone(), b.clone()));
             }
         }
     }
     if pairs.len() > MAX_RULES {
-        log!("screen: {} pairs of registry values hold the game's {w}x{h}: too many to tell which is its resolution, left alone", pairs.len());
+        log!(
+            "screen: {} pairs of registry values hold the game's {w}x{h}: too many to tell which is its resolution, left alone",
+            pairs.len()
+        );
         return;
     }
     for p in pairs {
@@ -672,7 +822,12 @@ fn learn(w: u32, h: u32) {
         if added {
             ANY_REGS.store(true, Ordering::Relaxed);
             remember(&format!("reg\t{}\t{}\t{}", p.0, p.1, p.2));
-            log!("screen: learned that the game keeps its resolution in registry values {}\\{}/{} (they hold the {w}x{h} it draws at): from now on a split-screen copy reads them as its pane's", p.0, p.1, p.2);
+            log!(
+                "screen: learned that the game keeps its resolution in registry values {}\\{}/{} (they hold the {w}x{h} it draws at): from now on a split-screen copy reads them as its pane's",
+                p.0,
+                p.1,
+                p.2
+            );
         }
     }
 }
@@ -681,7 +836,11 @@ fn learn(w: u32, h: u32) {
 
 /// Pure helper: whether a registry value's name (lowercase) may be a screen size.
 pub(crate) fn reg_sizeish(n: &str) -> bool {
-    !n.starts_with("screenmanager") && ["width", "height", "res", "size", "dim"].iter().any(|x| n.contains(x)) && !excluded(n)
+    !n.starts_with("screenmanager")
+        && ["width", "height", "res", "size", "dim"]
+            .iter()
+            .any(|x| n.contains(x))
+        && !excluded(n)
 }
 
 /// The full name of registry key `key` (`\REGISTRY\USER\...`), or the predefined key's.
@@ -707,7 +866,16 @@ fn key_path(key: isize) -> Option<String> {
     let mut buf = [0u32; 512];
     let mut got = 0u32;
     // KeyNameInformation: the name's length in bytes, then the name.
-    if unsafe { q(key, 3, buf.as_mut_ptr().cast(), (buf.len() * 4) as u32, &mut got) } < 0 {
+    if unsafe {
+        q(
+            key,
+            3,
+            buf.as_mut_ptr().cast(),
+            (buf.len() * 4) as u32,
+            &mut got,
+        )
+    } < 0
+    {
         return None;
     }
     let n = (buf[0] as usize / 2).min((buf.len() - 1) * 2);
@@ -724,7 +892,12 @@ fn key_id(key: isize, sub: Option<&str>) -> String {
         p.push_str(s);
     }
     let parts: Vec<&str> = p.rsplit('\\').filter(|x| !x.is_empty()).take(2).collect();
-    parts.iter().rev().map(|x| x.to_ascii_lowercase()).collect::<Vec<_>>().join("\\")
+    parts
+        .iter()
+        .rev()
+        .map(|x| x.to_ascii_lowercase())
+        .collect::<Vec<_>>()
+        .join("\\")
 }
 
 /// Which side a learned registry value is (true: the width), for key `id`, name `n`.
@@ -749,13 +922,24 @@ fn learned_reg(id: &str, n: &str) -> Option<bool> {
 /// A read of registry value `name` under `key` (and subkey `sub`) succeeded with `data`
 /// (`len` bytes of type `kind`) in a copy with a pane: a learned one reads as the pane's,
 /// another that may be a screen size is noted while learning.
-pub(crate) fn reg_read(key: isize, sub: Option<String>, name: Option<String>, kind: *const u32, data: *mut u8, len: *const u32) {
+pub(crate) fn reg_read(
+    key: isize,
+    sub: Option<String>,
+    name: Option<String>,
+    kind: *const u32,
+    data: *mut u8,
+    len: *const u32,
+) {
     let Some(name) = name else { return };
     let lower = name.to_ascii_lowercase();
     if !reg_sizeish(&lower) {
         return;
     }
-    if data.is_null() || len.is_null() || unsafe { *len } != 4 || (!kind.is_null() && unsafe { *kind } != 4) {
+    if data.is_null()
+        || len.is_null()
+        || unsafe { *len } != 4
+        || (!kind.is_null() && unsafe { *kind } != 4)
+    {
         return;
     }
     let v = unsafe { (data as *const u32).read_unaligned() };
@@ -764,14 +948,18 @@ pub(crate) fn reg_read(key: isize, sub: Option<String>, name: Option<String>, ki
     }
     let id = key_id(key, sub.as_deref());
     if let Some(is_w) = learned_reg(&id, &lower).filter(|_| crate::config::screen_on("learned")) {
-        let Some((pw, ph)) = crate::window::virtual_size() else { return };
+        let Some((pw, ph)) = crate::window::virtual_size() else {
+            return;
+        };
         if is_w && !plausible_w(v) {
             return;
         }
         let nv = if is_w { pw } else { ph };
         unsafe { (data as *mut u32).write_unaligned(nv) };
         if nv != v {
-            crate::log_throttled!(4, |_| log!("screen: the game's saved {id}\\{name} ({v}) reads as its pane's {nv} (learned)"));
+            crate::log_throttled!(4, |_| log!(
+                "screen: the game's saved {id}\\{name} ({v}) reads as its pane's {nv} (learned)"
+            ));
         }
         return;
     }
@@ -791,7 +979,9 @@ pub(crate) fn reg_read(key: isize, sub: Option<String>, name: Option<String>, ki
             }
         };
         if first {
-            log!("screen: the game's registry value {id}\\{name} ({v}) looks like its saved resolution: it reads as its pane's {nv} (recognised on sight; PEERPARTY_SCREEN_OFF=guess turns this off)");
+            log!(
+                "screen: the game's registry value {id}\\{name} ({v}) looks like its saved resolution: it reads as its pane's {nv} (recognised on sight; PEERPARTY_SCREEN_OFF=guess turns this off)"
+            );
         }
         return;
     }
@@ -807,7 +997,10 @@ pub(crate) fn reg_read(key: isize, sub: Option<String>, name: Option<String>, ki
 /// Whether a write of registry value `name` under `key` doesn't happen: a learned
 /// resolution value isn't saved from split screen (the single-window one stays).
 pub(crate) fn reg_skip_write(key: isize, name: Option<String>) -> bool {
-    if !ANY_REGS.load(Ordering::Relaxed) && LEARNED.get().is_some() && crate::sys::lock(&GUESSED_REGS).is_empty() {
+    if !ANY_REGS.load(Ordering::Relaxed)
+        && LEARNED.get().is_some()
+        && crate::sys::lock(&GUESSED_REGS).is_empty()
+    {
         return false;
     }
     let Some(name) = name else { return false };
@@ -816,11 +1009,15 @@ pub(crate) fn reg_skip_write(key: isize, name: Option<String>) -> bool {
         return false;
     }
     let id = key_id(key, None);
-    let guessed = crate::sys::lock(&GUESSED_REGS).iter().any(|(k, n)| *k == id && *n == lower);
+    let guessed = crate::sys::lock(&GUESSED_REGS)
+        .iter()
+        .any(|(k, n)| *k == id && *n == lower);
     if !guessed && (learned_reg(&id, &lower).is_none() || !crate::config::screen_on("learned")) {
         return false;
     }
-    crate::log_throttled!(2, |_| log!("screen: the game's resolution value {name} isn't saved from split screen (learned; the single-window one stays)"));
+    crate::log_throttled!(2, |_| log!(
+        "screen: the game's resolution value {name} isn't saved from split screen (learned; the single-window one stays)"
+    ));
     true
 }
 
@@ -836,9 +1033,11 @@ const MAX_GUESS_FILES: usize = 48;
 const GUESS_TRIES: u32 = 3;
 
 /// Registry values recognised (key id, name), lowercase: their writes are skipped.
-static GUESSED_REGS: traced::Mutex<Vec<(String, String)>> = traced::Mutex::new("saves.screen_learn.guessed_regs", Vec::new());
+static GUESSED_REGS: traced::Mutex<Vec<(String, String)>> =
+    traced::Mutex::new("saves.screen_learn.guessed_regs", Vec::new());
 /// Files looked in this run, by id, and what was recognised (empty: nothing).
-static GUESSES: LazyLock<traced::Mutex<HashMap<String, Vec<Rule>>>> = LazyLock::new(|| traced::Mutex::new("saves.screen_learn.guesses", Default::default()));
+static GUESSES: LazyLock<traced::Mutex<HashMap<String, Vec<Rule>>>> =
+    LazyLock::new(|| traced::Mutex::new("saves.screen_learn.guesses", Default::default()));
 static CONFIRMED: AtomicBool = AtomicBool::new(false);
 
 /// Pure helper: a width that may be a display mode's.
@@ -853,7 +1052,10 @@ pub(crate) fn display_h(v: u32) -> bool {
 
 /// Pure helper: a size that may be a display mode, 5:4 to 32:9.
 pub(crate) fn display_mode(w: u32, h: u32) -> bool {
-    display_w(w) && display_h(h) && u64::from(w) * 100 >= u64::from(h) * 120 && u64::from(w) * 100 <= u64::from(h) * 360
+    display_w(w)
+        && display_h(h)
+        && u64::from(w) * 100 >= u64::from(h) * 120
+        && u64::from(w) * 100 <= u64::from(h) * 360
 }
 
 /// Whether `k` (lowercase) has `res` as a word of its own: `res`, `resx`, `res_w`,
@@ -867,7 +1069,9 @@ fn res_word(k: &str) -> bool {
     while let Some(off) = k[from..].find("res") {
         let i = from + off;
         let before = i == 0 || !b[i - 1].is_ascii_alphabetic();
-        let after = b.get(i + 3).is_none_or(|c| matches!(c, b'x' | b'y' | b'w' | b'h' | b'_' | b'.' | b'-' | b' ') || c.is_ascii_digit());
+        let after = b.get(i + 3).is_none_or(|c| {
+            matches!(c, b'x' | b'y' | b'w' | b'h' | b'_' | b'.' | b'-' | b' ') || c.is_ascii_digit()
+        });
         if before && after {
             return true;
         }
@@ -879,7 +1083,21 @@ fn res_word(k: &str) -> bool {
 /// Whether a key or section name (lowercase) says it's about the screen.
 pub(crate) fn screen_word(k: &str) -> bool {
     res_word(k)
-        || ["screen", "display", "window", "video", "fullscreen", "backbuffer", "viewport", "render", "gfx", "graphic", "monitor"].iter().any(|x| k.contains(x))
+        || [
+            "screen",
+            "display",
+            "window",
+            "video",
+            "fullscreen",
+            "backbuffer",
+            "viewport",
+            "render",
+            "gfx",
+            "graphic",
+            "monitor",
+        ]
+        .iter()
+        .any(|x| k.contains(x))
 }
 
 /// The name of the section around line `line` of `t`: the nearest `[name]`, `name {` /
@@ -890,9 +1108,19 @@ fn section_of(lines: &[&[u8]], line: usize) -> Option<String> {
         let s = s.trim();
         let header = (s.starts_with('[') && s.ends_with(']'))
             || s.ends_with('{')
-            || (s.starts_with('<') && !s.starts_with("</") && !s.starts_with("<?") && !s.starts_with("<!") && s.ends_with('>') && !s.ends_with("/>") && !s[1..].contains('<'));
+            || (s.starts_with('<')
+                && !s.starts_with("</")
+                && !s.starts_with("<?")
+                && !s.starts_with("<!")
+                && s.ends_with('>')
+                && !s.ends_with("/>")
+                && !s[1..].contains('<'));
         if header {
-            let name: String = s.chars().take(64).filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '.').collect();
+            let name: String = s
+                .chars()
+                .take(64)
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '.')
+                .collect();
             return Some(name.to_ascii_lowercase());
         }
     }
@@ -926,18 +1154,32 @@ pub(crate) fn guess_rules(t: &[u8]) -> Vec<Rule> {
         }
         for m in &nums {
             let Some(mk) = m.key.as_deref() else { continue };
-            if m.joined.is_some() || n.line.abs_diff(m.line) > GUESS_NEAR || !display_mode(n.value, m.value) || !pair_of(k, mk) {
+            if m.joined.is_some()
+                || n.line.abs_diff(m.line) > GUESS_NEAR
+                || !display_mode(n.value, m.value)
+                || !pair_of(k, mk)
+            {
                 continue;
             }
-            if (screen_word(k) && screen_word(mk)) || section_of(&lines, n.line.min(m.line)).is_some_and(|s| screen_word(&s)) {
+            if (screen_word(k) && screen_word(mk))
+                || section_of(&lines, n.line.min(m.line)).is_some_and(|s| screen_word(&s))
+            {
                 add(Rule::Pair(k.to_owned(), mk.to_owned()));
             }
         }
     }
     // Every place of every rule must hold a display mode: one holding anything else
     // isn't a resolution as this reads it.
-    let ok = rules.iter().all(|r| occurrences(&nums, r).iter().all(|(a, b)| display_mode(a.2, b.2)));
-    if !ok || rules.len() > MAX_GUESSES { Vec::new() } else { rules }
+    let ok = rules.iter().all(|r| {
+        occurrences(&nums, r)
+            .iter()
+            .all(|(a, b)| display_mode(a.2, b.2))
+    });
+    if !ok || rules.len() > MAX_GUESSES {
+        Vec::new()
+    } else {
+        rules
+    }
 }
 
 /// Pure helper: whether `path` is named like a settings file worth reading to recognise
@@ -946,24 +1188,70 @@ pub(crate) fn settings_named(path: &str) -> bool {
     if !text_like(path) {
         return false;
     }
-    let name = path.rsplit(['\\', '/']).next().unwrap_or("").to_ascii_lowercase();
+    let name = path
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
     let (stem, ext) = name.rsplit_once('.').unwrap_or((name.as_str(), ""));
-    if ["ini", "cfg", "conf", "config", "prefs", "settings", "set", "opt", "options", "properties"].contains(&ext) {
+    if [
+        "ini",
+        "cfg",
+        "conf",
+        "config",
+        "prefs",
+        "settings",
+        "set",
+        "opt",
+        "options",
+        "properties",
+    ]
+    .contains(&ext)
+    {
         return true;
     }
-    if !["json", "xml", "txt", "toml", "yaml", "yml", "lua", "vdf", ""].contains(&ext) {
+    if ![
+        "json", "xml", "txt", "toml", "yaml", "yml", "lua", "vdf", "",
+    ]
+    .contains(&ext)
+    {
         return false;
     }
-    ["config", "setting", "option", "pref", "video", "display", "graphic", "screen", "user", "setup", "engine", "game", "profile", "system", "launcher", "default", "window", "render", "gfx", "resolution", "client"]
-        .iter()
-        .any(|x| stem.contains(x))
+    [
+        "config",
+        "setting",
+        "option",
+        "pref",
+        "video",
+        "display",
+        "graphic",
+        "screen",
+        "user",
+        "setup",
+        "engine",
+        "game",
+        "profile",
+        "system",
+        "launcher",
+        "default",
+        "window",
+        "render",
+        "gfx",
+        "resolution",
+        "client",
+    ]
+    .iter()
+    .any(|x| stem.contains(x))
 }
 
 /// What's recognised as the saved resolution in the file at `path`, read once a run
 /// (`guess`; none: read as it is). Runs where PeerParty's own file calls aren't routed
 /// (screen_ini.rs `route`).
 pub(crate) fn guessed_for(path: &str) -> Vec<Rule> {
-    if !crate::config::screen_on("guess") || !settings_named(path) || not_the_games(&path.to_lowercase()) {
+    if !crate::config::screen_on("guess")
+        || !settings_named(path)
+        || not_the_games(&path.to_lowercase())
+    {
         return Vec::new();
     }
     let id = file_id(path);
@@ -981,9 +1269,15 @@ pub(crate) fn guessed_for(path: &str) -> Vec<Rule> {
         Vec::new()
     } else {
         let was = super::BUSY.with(|b| b.replace(true));
-        let bytes = std::fs::metadata(path).ok().filter(|m| m.is_file() && m.len() <= MAX_FILE_BYTES).and_then(|_| std::fs::read(path).ok());
+        let bytes = std::fs::metadata(path)
+            .ok()
+            .filter(|m| m.is_file() && m.len() <= MAX_FILE_BYTES)
+            .and_then(|_| std::fs::read(path).ok());
         super::BUSY.with(|b| b.set(was));
-        bytes.and_then(|b| as_text(&b)).map(|(_, t)| guess_rules(&t)).unwrap_or_default()
+        bytes
+            .and_then(|b| as_text(&b))
+            .map(|(_, t)| guess_rules(&t))
+            .unwrap_or_default()
     };
     crate::sys::lock(&GUESSES).insert(id.clone(), rules.clone());
     if !rules.is_empty() {
@@ -991,7 +1285,10 @@ pub(crate) fn guessed_for(path: &str) -> Vec<Rule> {
         remember(&format!("tried\t{id}"));
         super::BUSY.with(|b| b.set(was));
         let what: Vec<String> = rules.iter().map(Rule::describe).collect();
-        log!("screen: {path} looks like it holds the game's saved resolution ({}): a split-screen copy reads it as its pane's from the start (recognised on sight; PEERPARTY_SCREEN_OFF=guess turns this off)", what.join(", "));
+        log!(
+            "screen: {path} looks like it holds the game's saved resolution ({}): a split-screen copy reads it as its pane's from the start (recognised on sight; PEERPARTY_SCREEN_OFF=guess turns this off)",
+            what.join(", ")
+        );
     }
     rules
 }
@@ -999,7 +1296,11 @@ pub(crate) fn guessed_for(path: &str) -> Vec<Rule> {
 /// The game's frames came at its pane's size: the files whose saved resolution was
 /// recognised this run are kept as right (once a run, off the game's thread).
 fn confirm_guesses() {
-    let ids: Vec<String> = crate::sys::lock(&GUESSES).iter().filter(|(_, r)| !r.is_empty()).map(|(i, _)| i.clone()).collect();
+    let ids: Vec<String> = crate::sys::lock(&GUESSES)
+        .iter()
+        .filter(|(_, r)| !r.is_empty())
+        .map(|(i, _)| i.clone())
+        .collect();
     if ids.is_empty() || CONFIRMED.swap(true, Ordering::Relaxed) {
         return;
     }
@@ -1049,7 +1350,19 @@ fn games_own_key(key: isize, sub: Option<&str>) -> bool {
         p.push('\\');
         p.push_str(&s.to_ascii_lowercase());
     }
-    p.starts_with("\\registry\\") && p.contains("\\software\\") && !["\\microsoft\\", "\\classes\\", "\\policies\\", "\\nvidia", "\\amd", "\\intel", "\\wow6432node\\microsoft"].iter().any(|x| p.contains(x))
+    p.starts_with("\\registry\\")
+        && p.contains("\\software\\")
+        && ![
+            "\\microsoft\\",
+            "\\classes\\",
+            "\\policies\\",
+            "\\nvidia",
+            "\\amd",
+            "\\intel",
+            "\\wow6432node\\microsoft",
+        ]
+        .iter()
+        .any(|x| p.contains(x))
 }
 
 #[cfg(test)]
@@ -1067,11 +1380,26 @@ mod tests {
     #[test]
     fn saved_resolutions_are_recognised_on_sight() {
         let g = |t: &str| guess_rules(t.as_bytes());
-        assert_eq!(g("[Display]\nWidth=1024\nHeight=768\n"), vec![pair("width", "height")]);
-        assert_eq!(g("ResolutionWidth=1920\nResolutionHeight=1080\n"), vec![pair("resolutionwidth", "resolutionheight")]);
-        assert_eq!(g("{\n \"video\": {\n  \"width\": 1280,\n  \"height\": 720\n }\n}"), vec![pair("width", "height")]);
-        assert_eq!(g("<Graphics>\n<ScreenWidth>2560</ScreenWidth>\n<ScreenHeight>1440</ScreenHeight>\n"), vec![pair("screenwidth", "screenheight")]);
-        assert_eq!(g("resolution = 1920x1080\n"), vec![Rule::Joined("resolution".into())]);
+        assert_eq!(
+            g("[Display]\nWidth=1024\nHeight=768\n"),
+            vec![pair("width", "height")]
+        );
+        assert_eq!(
+            g("ResolutionWidth=1920\nResolutionHeight=1080\n"),
+            vec![pair("resolutionwidth", "resolutionheight")]
+        );
+        assert_eq!(
+            g("{\n \"video\": {\n  \"width\": 1280,\n  \"height\": 720\n }\n}"),
+            vec![pair("width", "height")]
+        );
+        assert_eq!(
+            g("<Graphics>\n<ScreenWidth>2560</ScreenWidth>\n<ScreenHeight>1440</ScreenHeight>\n"),
+            vec![pair("screenwidth", "screenheight")]
+        );
+        assert_eq!(
+            g("resolution = 1920x1080\n"),
+            vec![Rule::Joined("resolution".into())]
+        );
         assert_eq!(g("resx 1600\nresy 900\n"), vec![pair("resx", "resy")]);
         // Not a display mode, not about the screen, or not near enough.
         assert!(g("[Window]\nWidth=300\nHeight=200\n").is_empty());
@@ -1081,11 +1409,16 @@ mod tests {
         assert!(g("MaxScreenWidth=1920\nMaxScreenHeight=1080\n").is_empty());
         assert!(g("[Video]\nShadowWidth=2048\nShadowHeight=1024\n").is_empty());
         assert!(g("ScreenWidth=1920\n\n\n\n\nScreenHeight=1080\n").is_empty());
-        assert!(g("screen = 1080x1920\n").is_empty(), "portrait: not a display mode as this reads it");
+        assert!(
+            g("screen = 1080x1920\n").is_empty(),
+            "portrait: not a display mode as this reads it"
+        );
         // Too many places: not telling.
         assert!(g("[Video]\nAWidth=1920\nAHeight=1080\nBWidth=1280\nBHeight=720\nCWidth=1600\nCHeight=900\n").is_empty());
         // A place that also holds something else isn't a resolution.
-        assert!(g("[Display]\nWidth=1024\nHeight=768\n[Display]\nWidth=64\nHeight=64\n").is_empty());
+        assert!(
+            g("[Display]\nWidth=1024\nHeight=768\n[Display]\nWidth=64\nHeight=64\n").is_empty()
+        );
     }
 
     #[test]
@@ -1095,7 +1428,16 @@ mod tests {
         assert_eq!(guess_reg_side("resx"), Some(true));
         assert_eq!(guess_reg_side("res_y"), Some(false));
         assert_eq!(guess_reg_side("windowsizex"), Some(true));
-        for n in ["width", "windowposx", "windowx", "iconwidth", "screenmanager resolution width_h182942802", "resourcewidth", "maxscreenwidth", "volume"] {
+        for n in [
+            "width",
+            "windowposx",
+            "windowx",
+            "iconwidth",
+            "screenmanager resolution width_h182942802",
+            "resourcewidth",
+            "maxscreenwidth",
+            "volume",
+        ] {
             assert_eq!(guess_reg_side(n), None, "{n}");
         }
         assert!(display_mode(1920, 1080) && display_mode(1280, 1024) && display_mode(5120, 1440));
@@ -1104,10 +1446,21 @@ mod tests {
 
     #[test]
     fn settings_files_are_told_by_name() {
-        for p in [r"C:\G\settings.ini", r"C:\G\Video.json", r"C:\Users\a\Documents\G\user.cfg", r"D:\G\GraphicsSettings.xml", r"C:\G\config"] {
+        for p in [
+            r"C:\G\settings.ini",
+            r"C:\G\Video.json",
+            r"C:\Users\a\Documents\G\user.cfg",
+            r"D:\G\GraphicsSettings.xml",
+            r"C:\G\config",
+        ] {
             assert!(settings_named(p), "{p}");
         }
-        for p in [r"C:\G\data\items.json", r"C:\G\readme.txt", r"C:\G\level.dat", r"\\server\g\settings.ini"] {
+        for p in [
+            r"C:\G\data\items.json",
+            r"C:\G\readme.txt",
+            r"C:\G\level.dat",
+            r"\\server\g\settings.ini",
+        ] {
             assert!(!settings_named(p), "{p}");
         }
     }
@@ -1144,20 +1497,78 @@ mod tests {
     #[test]
     fn resolutions_are_found_in_common_formats() {
         // INI.
-        assert_eq!(rules("[Display]\r\nScreenWidth=1024\r\nScreenHeight=768\r\nFullscreen=1\r\n", 1024, 768), vec![pair("screenwidth", "screenheight")]);
+        assert_eq!(
+            rules(
+                "[Display]\r\nScreenWidth=1024\r\nScreenHeight=768\r\nFullscreen=1\r\n",
+                1024,
+                768
+            ),
+            vec![pair("screenwidth", "screenheight")]
+        );
         // XML elements and attributes.
-        assert_eq!(rules("<Video>\n  <Width>1280</Width>\n  <Height>720</Height>\n</Video>\n", 1280, 720), vec![pair("width", "height")]);
-        assert_eq!(rules(r#"<Resolution width="1920" height="1080" refresh="60"/>"#, 1920, 1080), vec![pair("width", "height")]);
+        assert_eq!(
+            rules(
+                "<Video>\n  <Width>1280</Width>\n  <Height>720</Height>\n</Video>\n",
+                1280,
+                720
+            ),
+            vec![pair("width", "height")]
+        );
+        assert_eq!(
+            rules(
+                r#"<Resolution width="1920" height="1080" refresh="60"/>"#,
+                1920,
+                1080
+            ),
+            vec![pair("width", "height")]
+        );
         // JSON, on one line and nested.
-        assert_eq!(rules(r#"{"graphics":{"resX":1600,"resY":900,"vsync":true}}"#, 1600, 900), vec![pair("resx", "resy")]);
-        assert_eq!(rules("{\n  \"Resolution\": [1920, 1080],\n  \"Quality\": 3\n}", 1920, 1080), vec![Rule::Joined("resolution".into())]);
+        assert_eq!(
+            rules(
+                r#"{"graphics":{"resX":1600,"resY":900,"vsync":true}}"#,
+                1600,
+                900
+            ),
+            vec![pair("resx", "resy")]
+        );
+        assert_eq!(
+            rules(
+                "{\n  \"Resolution\": [1920, 1080],\n  \"Quality\": 3\n}",
+                1920,
+                1080
+            ),
+            vec![Rule::Joined("resolution".into())]
+        );
         // One value: an engine's options.txt, "WxH" strings, Source's cfg.
-        assert_eq!(rules("resolution                = 1024 768\r\nrefreshRate = 100 1\r\n", 1024, 768), vec![Rule::Joined("resolution".into())]);
-        assert_eq!(rules("ScreenMode=1\nResolution=\"1920x1080\"\n", 1920, 1080), vec![Rule::Joined("resolution".into())]);
-        assert_eq!(rules("\"setting.defaultres\"\t\t\"1920\"\n\"setting.defaultresheight\"\t\t\"1080\"\n", 1920, 1080), vec![pair("setting.defaultres", "setting.defaultresheight")]);
+        assert_eq!(
+            rules(
+                "resolution                = 1024 768\r\nrefreshRate = 100 1\r\n",
+                1024,
+                768
+            ),
+            vec![Rule::Joined("resolution".into())]
+        );
+        assert_eq!(
+            rules("ScreenMode=1\nResolution=\"1920x1080\"\n", 1920, 1080),
+            vec![Rule::Joined("resolution".into())]
+        );
+        assert_eq!(
+            rules(
+                "\"setting.defaultres\"\t\t\"1920\"\n\"setting.defaultresheight\"\t\t\"1080\"\n",
+                1920,
+                1080
+            ),
+            vec![pair("setting.defaultres", "setting.defaultresheight")]
+        );
         // YAML and Lua.
-        assert_eq!(rules("display:\n  width: 2560\n  height: 1440\n", 2560, 1440), vec![pair("width", "height")]);
-        assert_eq!(rules("screen_width = 800\nscreen_height = 600\n", 800, 600), vec![pair("screen_width", "screen_height")]);
+        assert_eq!(
+            rules("display:\n  width: 2560\n  height: 1440\n", 2560, 1440),
+            vec![pair("width", "height")]
+        );
+        assert_eq!(
+            rules("screen_width = 800\nscreen_height = 600\n", 800, 600),
+            vec![pair("screen_width", "screen_height")]
+        );
     }
 
     #[test]
@@ -1166,7 +1577,14 @@ mod tests {
         assert!(rules("Width=1024\nHeight=600\n", 1024, 768).is_empty());
         // Sizes of other things.
         assert!(rules("ShadowMapWidth=1024\nShadowMapHeight=768\nUIReferenceWidth=1024\nUIReferenceHeight=768\n", 1024, 768).is_empty());
-        assert!(rules("MaxWidth=1024\nMaxHeight=768\nWindowPosX=1024\nWindowPosY=768\n", 1024, 768).is_empty());
+        assert!(
+            rules(
+                "MaxWidth=1024\nMaxHeight=768\nWindowPosX=1024\nWindowPosY=768\n",
+                1024,
+                768
+            )
+            .is_empty()
+        );
         // A list of modes, decimals, numbers inside names, negatives.
         assert!(rules("modes = 1024 768 1280 720\n", 1024, 768).is_empty());
         assert!(rules("Width=1024.5\nHeight=768.0\n", 1024, 768).is_empty());
@@ -1180,15 +1598,27 @@ mod tests {
 
     #[test]
     fn learned_places_read_as_the_pane_and_go_back_on_write() {
-        let real = "; video\r\n[Display]\r\nScreenWidth = 1024\r\nScreenHeight = 768\r\nGamma=1.2\r\n";
+        let real =
+            "; video\r\n[Display]\r\nScreenWidth = 1024\r\nScreenHeight = 768\r\nGamma=1.2\r\n";
         let r = vec![pair("screenwidth", "screenheight")];
         let (view, changed) = apply(real.as_bytes(), &r, 1720, 1440);
-        assert_eq!(String::from_utf8(view.clone()).unwrap(), real.replace("1024", "1720").replace("768", "1440"));
-        assert_eq!(changed, vec!["screenwidth/screenheight 1024x768->1720x1440".to_owned()]);
+        assert_eq!(
+            String::from_utf8(view.clone()).unwrap(),
+            real.replace("1024", "1720").replace("768", "1440")
+        );
+        assert_eq!(
+            changed,
+            vec!["screenwidth/screenheight 1024x768->1720x1440".to_owned()]
+        );
         // The game writes the pane's back with a setting changed: its resolution goes back.
-        let written = String::from_utf8(view).unwrap().replace("Gamma=1.2", "Gamma=1.5");
+        let written = String::from_utf8(view)
+            .unwrap()
+            .replace("Gamma=1.2", "Gamma=1.5");
         let merged = restore(written.as_bytes(), real.as_bytes(), &r);
-        assert_eq!(String::from_utf8(merged).unwrap(), real.replace("Gamma=1.2", "Gamma=1.5"));
+        assert_eq!(
+            String::from_utf8(merged).unwrap(),
+            real.replace("Gamma=1.2", "Gamma=1.5")
+        );
         // No real file yet: kept as written.
         assert_eq!(restore(written.as_bytes(), b"", &r), written.as_bytes());
         // A value that isn't a screen size (0: "native", -1) isn't changed.
@@ -1196,18 +1626,30 @@ mod tests {
         assert_eq!(apply(auto.as_bytes(), &r, 1720, 1440).0, auto.as_bytes());
         // Joined, keeping its separator.
         let j = vec![Rule::Joined("resolution".into())];
-        assert_eq!(apply(b"Resolution=\"1920x1080\"\n", &j, 1720, 1440).0, b"Resolution=\"1720x1440\"\n");
-        assert_eq!(apply(b"resolution = 1024 768\n", &j, 1720, 1440).0, b"resolution = 1720 1440\n");
+        assert_eq!(
+            apply(b"Resolution=\"1920x1080\"\n", &j, 1720, 1440).0,
+            b"Resolution=\"1720x1440\"\n"
+        );
+        assert_eq!(
+            apply(b"resolution = 1024 768\n", &j, 1720, 1440).0,
+            b"resolution = 1720 1440\n"
+        );
     }
 
     #[test]
     fn utf16_files_come_back_as_utf16() {
         let text = "[V]\r\nWidth=1024\r\nHeight=768\r\nName=Zo\u{eb}\r\n";
-        let bytes: Vec<u8> = [0xFF, 0xFE].into_iter().chain(text.encode_utf16().flat_map(u16::to_le_bytes)).collect();
+        let bytes: Vec<u8> = [0xFF, 0xFE]
+            .into_iter()
+            .chain(text.encode_utf16().flat_map(u16::to_le_bytes))
+            .collect();
         let r = vec![pair("width", "height")];
         let (out, _) = view_bytes(&bytes, &r, 1720, 1440).unwrap();
         let want = text.replace("1024", "1720").replace("768", "1440");
-        let want: Vec<u8> = [0xFF, 0xFE].into_iter().chain(want.encode_utf16().flat_map(u16::to_le_bytes)).collect();
+        let want: Vec<u8> = [0xFF, 0xFE]
+            .into_iter()
+            .chain(want.encode_utf16().flat_map(u16::to_le_bytes))
+            .collect();
         assert_eq!(out, want);
         // Binary files aren't text.
         assert!(view_bytes(b"W\0i\0d\0t\0h\0", &r, 1720, 1440).is_none());
@@ -1221,12 +1663,34 @@ mod tests {
         assert!(!text_like(r"C:\Games\X\data.pak"));
         assert!(!text_like(r"\\.\pipe\x"));
         assert!(!text_like("CONIN$"));
-        assert_eq!(file_id(r"C:\Users\p\AppData\Local\peerparty\saves\g\player-2\fs\Documents\My Games\X\cfg.ini"), r"my games\x\cfg.ini");
-        assert_eq!(file_id(r"C:\Users\p\Cloud\Documents\My Games\X\cfg.ini"), r"my games\x\cfg.ini");
-        let l = parse_cache("file\tmy games\\x\\cfg.ini\tpair\tscreenwidth\tscreenheight\nfile\tmy games\\x\\cfg.ini\tpair\tscreenwidth\tscreenheight\nfile\ta\\b\\c.txt\tjoined\tresolution\nreg\tcompany\\game\twidth\theight\njunk\n");
+        assert_eq!(
+            file_id(
+                r"C:\Users\p\AppData\Local\peerparty\saves\g\player-2\fs\Documents\My Games\X\cfg.ini"
+            ),
+            r"my games\x\cfg.ini"
+        );
+        assert_eq!(
+            file_id(r"C:\Users\p\Cloud\Documents\My Games\X\cfg.ini"),
+            r"my games\x\cfg.ini"
+        );
+        let l = parse_cache(
+            "file\tmy games\\x\\cfg.ini\tpair\tscreenwidth\tscreenheight\nfile\tmy games\\x\\cfg.ini\tpair\tscreenwidth\tscreenheight\nfile\ta\\b\\c.txt\tjoined\tresolution\nreg\tcompany\\game\twidth\theight\njunk\n",
+        );
         assert_eq!(l.files.len(), 2, "duplicates once");
-        assert_eq!(l.regs, vec![("company\\game".to_owned(), "width".to_owned(), "height".to_owned())]);
-        assert!(reg_sizeish("screenwidth") && reg_sizeish("resolution_h") && !reg_sizeish("screenmanager resolution width_h1") && !reg_sizeish("volume"));
+        assert_eq!(
+            l.regs,
+            vec![(
+                "company\\game".to_owned(),
+                "width".to_owned(),
+                "height".to_owned()
+            )]
+        );
+        assert!(
+            reg_sizeish("screenwidth")
+                && reg_sizeish("resolution_h")
+                && !reg_sizeish("screenmanager resolution width_h1")
+                && !reg_sizeish("volume")
+        );
     }
 
     #[test]

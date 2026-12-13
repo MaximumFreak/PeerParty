@@ -3,13 +3,40 @@ use peerparty_protocol::session::{LayoutPreset, PaneFit, PaneRect, VirtualAspect
 /// The presets `cycle_layout` goes through, in order (for 3 copies, the 2+1 and 1+2
 /// layouts come first so no quarter sits empty). When 2+ monitors are active, `MultiMonitor`
 /// joins the cycle so `Ctrl+Alt+L` flips seamlessly between split-screen and one-per-screen.
-pub const CYCLE: [LayoutPreset; 3] = [LayoutPreset::Horizontal, LayoutPreset::Vertical, LayoutPreset::Grid2x2];
-pub const CYCLE_MULTI: [LayoutPreset; 4] = [LayoutPreset::Horizontal, LayoutPreset::Vertical, LayoutPreset::Grid2x2, LayoutPreset::MultiMonitor];
-pub const CYCLE_3: [LayoutPreset; 5] = [LayoutPreset::TopTwo, LayoutPreset::BottomTwo, LayoutPreset::Horizontal, LayoutPreset::Vertical, LayoutPreset::Grid2x2];
-pub const CYCLE_3_MULTI: [LayoutPreset; 6] = [LayoutPreset::TopTwo, LayoutPreset::BottomTwo, LayoutPreset::Horizontal, LayoutPreset::Vertical, LayoutPreset::Grid2x2, LayoutPreset::MultiMonitor];
+pub const CYCLE: [LayoutPreset; 3] = [
+    LayoutPreset::Horizontal,
+    LayoutPreset::Vertical,
+    LayoutPreset::Grid2x2,
+];
+pub const CYCLE_MULTI: [LayoutPreset; 4] = [
+    LayoutPreset::Horizontal,
+    LayoutPreset::Vertical,
+    LayoutPreset::Grid2x2,
+    LayoutPreset::MultiMonitor,
+];
+pub const CYCLE_3: [LayoutPreset; 5] = [
+    LayoutPreset::TopTwo,
+    LayoutPreset::BottomTwo,
+    LayoutPreset::Horizontal,
+    LayoutPreset::Vertical,
+    LayoutPreset::Grid2x2,
+];
+pub const CYCLE_3_MULTI: [LayoutPreset; 6] = [
+    LayoutPreset::TopTwo,
+    LayoutPreset::BottomTwo,
+    LayoutPreset::Horizontal,
+    LayoutPreset::Vertical,
+    LayoutPreset::Grid2x2,
+    LayoutPreset::MultiMonitor,
+];
 
 /// An empty pane: a copy not shown.
-pub const HIDDEN: PaneRect = PaneRect { x: 0, y: 0, width: 0, height: 0 };
+pub const HIDDEN: PaneRect = PaneRect {
+    x: 0,
+    y: 0,
+    width: 0,
+    height: 0,
+};
 
 /// Fits a `src_w x src_h` source image inside `pane` while preserving aspect ratio
 /// (centered letterbox or pillarbox). Fills `pane` edge-to-edge when aspect ratios match
@@ -24,12 +51,14 @@ pub fn fit_aspect(pane: PaneRect, src_w: u32, src_h: u32) -> PaneRect {
         return pane;
     }
     let (w, h) = if lhs > rhs {
-        let h = ((u64::from(pane.width) * u64::from(src_h) + u64::from(src_w) / 2) / u64::from(src_w))
-            .clamp(1, u64::from(pane.height)) as u32;
+        let h = ((u64::from(pane.width) * u64::from(src_h) + u64::from(src_w) / 2)
+            / u64::from(src_w))
+        .clamp(1, u64::from(pane.height)) as u32;
         (pane.width, h)
     } else {
-        let w = ((u64::from(pane.height) * u64::from(src_w) + u64::from(src_h) / 2) / u64::from(src_h))
-            .clamp(1, u64::from(pane.width)) as u32;
+        let w = ((u64::from(pane.height) * u64::from(src_w) + u64::from(src_h) / 2)
+            / u64::from(src_h))
+        .clamp(1, u64::from(pane.width)) as u32;
         (w, pane.height)
     };
     PaneRect {
@@ -44,7 +73,11 @@ pub fn fit_aspect(pane: PaneRect, src_w: u32, src_h: u32) -> PaneRect {
 /// backbuffer viewport when known, else the window's client rect, else DWM's reported
 /// thumbnail source size.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn effective_source_size(client: (u32, u32), dwm_src: (u32, u32), viewport: Option<(u32, u32)>) -> (u32, u32) {
+pub fn effective_source_size(
+    client: (u32, u32),
+    dwm_src: (u32, u32),
+    viewport: Option<(u32, u32)>,
+) -> (u32, u32) {
     if let Some((w, h)) = viewport.filter(|&(w, h)| w > 0 && h > 0) {
         return (w, h);
     }
@@ -132,7 +165,13 @@ pub fn active_aspect_uv(src_w: u32, src_h: u32, aspect: VirtualAspect) -> (u32, 
 /// Computes `(dest_rect, uv_rect)` for a `src_w x src_h` frame inside `pane` with
 /// clockwise 90° `rotation` (`0..=3`), swapping effective source dimensions and UV crop
 /// axes on 90°/270° turns so Fill/Fit behave naturally on rotated panes.
-pub fn compute_fit_rotated(pane: PaneRect, src_w: u32, src_h: u32, fit: PaneFit, rotation: u8) -> (PaneRect, [f32; 4]) {
+pub fn compute_fit_rotated(
+    pane: PaneRect,
+    src_w: u32,
+    src_h: u32,
+    fit: PaneFit,
+    rotation: u8,
+) -> (PaneRect, [f32; 4]) {
     if (rotation & 3) % 2 == 1 {
         let (dest, uv) = compute_fit(pane, src_h, src_w, fit);
         (dest, [uv[1], uv[0], uv[3], uv[2]])
@@ -168,7 +207,15 @@ pub fn compute_fit_rotated_aspect(
 /// Maps a point `(cx, cy)` in compositor client coordinates inside fitted rect `dest`
 /// (sampling source UV rectangle `uv = [u0, v0, u1, v1]` with clockwise 90° `rotation`)
 /// to target window client coordinates `(gx, gy)` in `0..src_w` × `0..src_h`.
-pub fn map_point_to_source_uv_rotated(cx: i32, cy: i32, dest: PaneRect, uv: [f32; 4], src_w: u32, src_h: u32, rotation: u8) -> Option<(i32, i32)> {
+pub fn map_point_to_source_uv_rotated(
+    cx: i32,
+    cy: i32,
+    dest: PaneRect,
+    uv: [f32; 4],
+    src_w: u32,
+    src_h: u32,
+    rotation: u8,
+) -> Option<(i32, i32)> {
     if dest.width == 0 || dest.height == 0 || src_w == 0 || src_h == 0 {
         return None;
     }
@@ -182,8 +229,12 @@ pub fn map_point_to_source_uv_rotated(cx: i32, cy: i32, dest: PaneRect, uv: [f32
     };
     let u = f64::from(uv[0]) + ru * (f64::from(uv[2]) - f64::from(uv[0]));
     let v = f64::from(uv[1]) + rv * (f64::from(uv[3]) - f64::from(uv[1]));
-    let gx = (u * f64::from(src_w) + 1e-9).floor().clamp(0.0, f64::from(src_w - 1)) as i32;
-    let gy = (v * f64::from(src_h) + 1e-9).floor().clamp(0.0, f64::from(src_h - 1)) as i32;
+    let gx = (u * f64::from(src_w) + 1e-9)
+        .floor()
+        .clamp(0.0, f64::from(src_w - 1)) as i32;
+    let gy = (v * f64::from(src_h) + 1e-9)
+        .floor()
+        .clamp(0.0, f64::from(src_h - 1)) as i32;
     Some((gx, gy))
 }
 
@@ -191,17 +242,29 @@ pub fn map_point_to_source_uv_rotated(cx: i32, cy: i32, dest: PaneRect, uv: [f32
 /// (sampling source UV rectangle `uv = [u0, v0, u1, v1]`) to target window client
 /// coordinates `(gx, gy)` in `0..src_w` × `0..src_h`.
 #[allow(dead_code)]
-pub fn map_point_to_source_uv(cx: i32, cy: i32, dest: PaneRect, uv: [f32; 4], src_w: u32, src_h: u32) -> Option<(i32, i32)> {
+pub fn map_point_to_source_uv(
+    cx: i32,
+    cy: i32,
+    dest: PaneRect,
+    uv: [f32; 4],
+    src_w: u32,
+    src_h: u32,
+) -> Option<(i32, i32)> {
     map_point_to_source_uv_rotated(cx, cy, dest, uv, src_w, src_h, 0)
 }
 
 /// Maps a point `(cx, cy)` in compositor client coordinates inside fitted thumbnail rect
 /// `dest` to target window client coordinates `(gx, gy)` in `0..src_w` × `0..src_h`.
 #[cfg_attr(not(test), allow(dead_code))]
-pub fn map_point_to_source(cx: i32, cy: i32, dest: PaneRect, src_w: u32, src_h: u32) -> Option<(i32, i32)> {
+pub fn map_point_to_source(
+    cx: i32,
+    cy: i32,
+    dest: PaneRect,
+    src_w: u32,
+    src_h: u32,
+) -> Option<(i32, i32)> {
     map_point_to_source_uv(cx, cy, dest, [0.0, 0.0, 1.0, 1.0], src_w, src_h)
 }
-
 
 /// True when a DWM fallback thumbnail should be visible. DWM thumbnails are only allowed
 /// when explicitly selected (`PEERPARTY_COMPOSITOR=dwm`) or after GPU capture fails for
@@ -211,4 +274,3 @@ pub fn map_point_to_source(cx: i32, cy: i32, dest: PaneRect, src_w: u32, src_h: 
 pub fn dwm_thumbnail_visible(allow_dwm: bool, stage_active: bool, dest: PaneRect) -> bool {
     allow_dwm && !stage_active && dest.width > 0 && dest.height > 0
 }
-

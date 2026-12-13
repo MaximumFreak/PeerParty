@@ -20,9 +20,9 @@
 //! the keys that are on) and its release, so the game never sees Shift+Tab and the like
 //! open its own menus as the overlay opens. Every other key goes on to the game.
 
+use peerparty_core::sync::Mutex;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
-use peerparty_core::sync::Mutex;
 
 use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -100,7 +100,8 @@ pub fn heartbeat() {
 
 /// Whether input is being taken right now: capturing, and the host not stalled.
 fn taking() -> bool {
-    ON.load(Ordering::Relaxed) && now_ms().saturating_sub(HEARTBEAT.load(Ordering::Relaxed)) < STALLED_MS
+    ON.load(Ordering::Relaxed)
+        && now_ms().saturating_sub(HEARTBEAT.load(Ordering::Relaxed)) < STALLED_MS
 }
 
 const INSTALL: u32 = WM_APP + 1;
@@ -190,7 +191,11 @@ pub fn allow_global_key_poll() -> bool {
 /// Disabled while local compositor `WM_*` fallback is active (pinned KB/M on another monitor)
 /// so pressing `Esc` on another monitor's keyboard never dismisses `ShellUi` or `LayoutStudio`.
 pub fn global_esc_down() -> bool {
-    allow_global_key_poll() && (unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x1B) } as u16 & 0x8000 != 0)
+    allow_global_key_poll()
+        && (unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x1B) }
+            as u16
+            & 0x8000
+            != 0)
 }
 
 /// Enqueues a mouse/wheel event from the compositor window's local `WM_*` fallback path.
@@ -214,13 +219,22 @@ pub fn local_buttons_held() -> bool {
 /// `WM_CAPTURECHANGED`, `WM_CANCELMODE`, or `WM_KILLFOCUS`).
 pub fn release_local_state() {
     if ALT.swap(false, Ordering::Relaxed) {
-        push(Input::Key { vk: VK_MENU, down: false });
+        push(Input::Key {
+            vk: VK_MENU,
+            down: false,
+        });
     }
     if LOCAL_BUTTONS[0].swap(false, Ordering::Relaxed) {
-        push(Input::Button { left: true, down: false });
+        push(Input::Button {
+            left: true,
+            down: false,
+        });
     }
     if LOCAL_BUTTONS[1].swap(false, Ordering::Relaxed) {
-        push(Input::Button { left: false, down: false });
+        push(Input::Button {
+            left: false,
+            down: false,
+        });
     }
 }
 
@@ -298,12 +312,17 @@ pub fn take_hotkey() -> Option<u32> {
 
 /// Whether `vk` is currently one of PeerParty's watched `Shift+<vk>` overlay hotkeys.
 pub fn is_watched_hotkey(vk: u32) -> bool {
-    usize::try_from(vk).ok().and_then(|i| HOTKEYS.get(i)).is_some_and(|h| h.load(Ordering::Relaxed))
+    usize::try_from(vk)
+        .ok()
+        .and_then(|i| HOTKEYS.get(i))
+        .is_some_and(|h| h.load(Ordering::Relaxed))
 }
 
 /// Whether the hotkeys are being watched for right now (and the host isn't stalled).
 fn watching() -> bool {
-    WATCHING.load(Ordering::Relaxed) && !ON.load(Ordering::Relaxed) && now_ms().saturating_sub(HEARTBEAT.load(Ordering::Relaxed)) < STALLED_MS
+    WATCHING.load(Ordering::Relaxed)
+        && !ON.load(Ordering::Relaxed)
+        && now_ms().saturating_sub(HEARTBEAT.load(Ordering::Relaxed)) < STALLED_MS
 }
 
 /// Input taken since the last call, oldest first.
@@ -408,8 +427,10 @@ const VK_GAMEPAD_FIRST: u32 = 0xC3;
 const VK_GAMEPAD_LAST: u32 = 0xDA;
 
 unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { keyboard_inner(code, w, l) }))
-        .unwrap_or_else(|_| unsafe { CallNextHookEx(std::ptr::null_mut(), code, w, l) })
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        keyboard_inner(code, w, l)
+    }))
+    .unwrap_or_else(|_| unsafe { CallNextHookEx(std::ptr::null_mut(), code, w, l) })
 }
 
 unsafe fn keyboard_inner(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -417,7 +438,11 @@ unsafe fn keyboard_inner(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         let k = unsafe { &*(l as *const KBDLLHOOKSTRUCT) };
         let down = matches!(w as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
         let vk = k.vkCode & 0xFF;
-        let shift = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x10) } as u16 & 0x8000 != 0;
+        let shift =
+            unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x10) }
+                as u16
+                & 0x8000
+                != 0;
         if down && shift && HOTKEYS[vk as usize].load(Ordering::Relaxed) {
             TAKEN[vk as usize].store(true, Ordering::Relaxed);
             HOTKEY_HIT.store(vk, Ordering::Relaxed);
@@ -436,7 +461,8 @@ unsafe fn keyboard_inner(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         if matches!(vk, VK_MENU | VK_LMENU | VK_RMENU) {
             ALT.store(down, Ordering::Relaxed);
         }
-        let system = matches!(vk, VK_LWIN | VK_RWIN) || (vk == VK_TAB && ALT.load(Ordering::Relaxed));
+        let system =
+            matches!(vk, VK_LWIN | VK_RWIN) || (vk == VK_TAB && ALT.load(Ordering::Relaxed));
         let alt_key = matches!(vk, VK_MENU | VK_LMENU | VK_RMENU);
         // Controllers as keys (VK_GAMEPAD_*), which Windows sends to XAML apps such as
         // Game Bar to move around with: the overlay reads controllers itself, and
@@ -458,8 +484,10 @@ unsafe fn keyboard_inner(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
 }
 
 unsafe extern "system" fn mouse_proc(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { mouse_proc_inner(code, w, l) }))
-        .unwrap_or_else(|_| unsafe { CallNextHookEx(std::ptr::null_mut(), code, w, l) })
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        mouse_proc_inner(code, w, l)
+    }))
+    .unwrap_or_else(|_| unsafe { CallNextHookEx(std::ptr::null_mut(), code, w, l) })
 }
 
 unsafe fn mouse_proc_inner(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -469,7 +497,10 @@ unsafe fn mouse_proc_inner(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         if w as u32 == WM_MOUSEMOVE && hw {
             ANCHOR_X.store(m.pt.x, Ordering::Relaxed);
             ANCHOR_Y.store(m.pt.y, Ordering::Relaxed);
-            push(Input::Pos { x: m.pt.x, y: m.pt.y });
+            push(Input::Pos {
+                x: m.pt.x,
+                y: m.pt.y,
+            });
             return unsafe { CallNextHookEx(std::ptr::null_mut(), code, w, l) };
         }
         if hw && HW_BOUNDS_SET.load(Ordering::Acquire) {
@@ -504,10 +535,22 @@ unsafe fn mouse_proc_inner(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     push(Input::Move { dx, dy });
                 }
             }
-            WM_LBUTTONDOWN => push(Input::Button { left: true, down: true }),
-            WM_LBUTTONUP => push(Input::Button { left: true, down: false }),
-            WM_RBUTTONDOWN => push(Input::Button { left: false, down: true }),
-            WM_RBUTTONUP => push(Input::Button { left: false, down: false }),
+            WM_LBUTTONDOWN => push(Input::Button {
+                left: true,
+                down: true,
+            }),
+            WM_LBUTTONUP => push(Input::Button {
+                left: true,
+                down: false,
+            }),
+            WM_RBUTTONDOWN => push(Input::Button {
+                left: false,
+                down: true,
+            }),
+            WM_RBUTTONUP => push(Input::Button {
+                left: false,
+                down: false,
+            }),
             WM_MOUSEWHEEL => {
                 let delta = (m.mouseData >> 16) as u16 as i16;
                 push(Input::Wheel(delta as f32 / 120.0));

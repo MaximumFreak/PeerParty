@@ -137,7 +137,10 @@ pub(crate) fn drm_fourcc_to_formats(code: u32) -> Option<(u32, u32)> {
 /// Computes `glBlitFramebuffer` coordinates `(src_x0, src_y0, src_x1, src_y1, dst_x0, dst_y0,
 /// dst_x1, dst_y1)` to copy a `width x height` OpenGL backbuffer (bottom-left origin) into a
 /// top-down Vulkan/compositor texture (top-left origin).
-pub(crate) fn y_flip_blit_rect(width: u32, height: u32) -> Option<(i32, i32, i32, i32, i32, i32, i32, i32)> {
+pub(crate) fn y_flip_blit_rect(
+    width: u32,
+    height: u32,
+) -> Option<(i32, i32, i32, i32, i32, i32, i32, i32)> {
     if !(1..=MAX_DIMENSION).contains(&width) || !(1..=MAX_DIMENSION).contains(&height) {
         return None;
     }
@@ -230,7 +233,11 @@ pub(crate) fn classify_sync_fd_export(vk_result: i32, fd: i32) -> SyncRelayOutco
     if vk_result != crate::vk::VK_SUCCESS {
         return SyncRelayOutcome::Fallback;
     }
-    if fd >= 0 { SyncRelayOutcome::SyncFd(fd) } else { SyncRelayOutcome::AlreadySignaled }
+    if fd >= 0 {
+        SyncRelayOutcome::SyncFd(fd)
+    } else {
+        SyncRelayOutcome::AlreadySignaled
+    }
 }
 
 /// Picks the next ready slot starting from `seq % ready.len()`.
@@ -239,7 +246,9 @@ pub(crate) fn select_free_slot(seq: u32, ready: &[bool]) -> Option<usize> {
         return None;
     }
     let start = (seq as usize) % ready.len();
-    (0..ready.len()).map(|off| (start + off) % ready.len()).find(|&idx| ready[idx])
+    (0..ready.len())
+        .map(|off| (start + off) % ready.len())
+        .find(|&idx| ready[idx])
 }
 
 #[cfg(target_os = "linux")]
@@ -364,7 +373,8 @@ pub(crate) mod imp {
     type PfnEglSwapBuffers = unsafe extern "C" fn(*mut c_void, *mut c_void) -> u32;
     type PfnEglGetProcAddress = unsafe extern "C" fn(*const c_char) -> *mut c_void;
     type PfnEglGetCurrentContext = unsafe extern "C" fn() -> *mut c_void;
-    type PfnEglQuerySurface = unsafe extern "C" fn(*mut c_void, *mut c_void, c_int, *mut c_int) -> u32;
+    type PfnEglQuerySurface =
+        unsafe extern "C" fn(*mut c_void, *mut c_void, c_int, *mut c_int) -> u32;
     type PfnEglQueryString = unsafe extern "C" fn(*mut c_void, c_int) -> *const c_char;
     type PfnEglCreateImageKHR = unsafe extern "C" fn(
         *mut c_void,
@@ -374,20 +384,10 @@ pub(crate) mod imp {
         *const c_int,
     ) -> *mut c_void;
     type PfnEglDestroyImageKHR = unsafe extern "C" fn(*mut c_void, *mut c_void) -> u32;
-    type PfnEglExportDMABUFImageQueryMESA = unsafe extern "C" fn(
-        *mut c_void,
-        *mut c_void,
-        *mut c_int,
-        *mut c_int,
-        *mut u64,
-    ) -> u32;
-    type PfnEglExportDMABUFImageMESA = unsafe extern "C" fn(
-        *mut c_void,
-        *mut c_void,
-        *mut c_int,
-        *mut c_int,
-        *mut c_int,
-    ) -> u32;
+    type PfnEglExportDMABUFImageQueryMESA =
+        unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_int, *mut c_int, *mut u64) -> u32;
+    type PfnEglExportDMABUFImageMESA =
+        unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_int, *mut c_int, *mut c_int) -> u32;
     type PfnEglCreateSyncKHR = unsafe extern "C" fn(*mut c_void, u32, *const c_int) -> *mut c_void;
     type PfnEglDestroySyncKHR = unsafe extern "C" fn(*mut c_void, *mut c_void) -> u32;
     type PfnEglDupNativeFenceFDANDROID = unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int;
@@ -397,13 +397,15 @@ pub(crate) mod imp {
     type PfnGlBindTexture = unsafe extern "C" fn(u32, u32);
     type PfnGlBindBuffer = unsafe extern "C" fn(u32, u32);
     type PfnGlTexParameteri = unsafe extern "C" fn(u32, u32, i32);
-    type PfnGlTexImage2D = unsafe extern "C" fn(u32, i32, i32, i32, i32, i32, u32, u32, *const c_void);
+    type PfnGlTexImage2D =
+        unsafe extern "C" fn(u32, i32, i32, i32, i32, i32, u32, u32, *const c_void);
     type PfnGlGenFramebuffers = unsafe extern "C" fn(i32, *mut u32);
     type PfnGlDeleteFramebuffers = unsafe extern "C" fn(i32, *const u32);
     type PfnGlBindFramebuffer = unsafe extern "C" fn(u32, u32);
     type PfnGlFramebufferTexture2D = unsafe extern "C" fn(u32, u32, u32, u32, i32);
     type PfnGlCheckFramebufferStatus = unsafe extern "C" fn(u32) -> u32;
-    type PfnGlBlitFramebuffer = unsafe extern "C" fn(i32, i32, i32, i32, i32, i32, i32, i32, u32, u32);
+    type PfnGlBlitFramebuffer =
+        unsafe extern "C" fn(i32, i32, i32, i32, i32, i32, i32, i32, u32, u32);
     type PfnGlReadBuffer = unsafe extern "C" fn(u32);
     type PfnGlGetIntegerv = unsafe extern "C" fn(u32, *mut i32);
     type PfnGlIsEnabled = unsafe extern "C" fn(u32) -> u8;
@@ -430,7 +432,11 @@ pub(crate) mod imp {
 
     // --- Dynamic symbol resolution -------------------------------------------------------
 
-    unsafe fn dlsym_next_or_lib(name: &CStr, self_addr: *const (), fallback_libs: &[&CStr]) -> *mut c_void {
+    unsafe fn dlsym_next_or_lib(
+        name: &CStr,
+        self_addr: *const (),
+        fallback_libs: &[&CStr],
+    ) -> *mut c_void {
         let p = unsafe { libc::dlsym(libc::RTLD_NEXT, name.as_ptr()) };
         if !p.is_null() && p != self_addr as *mut c_void {
             return p;
@@ -537,9 +543,7 @@ pub(crate) mod imp {
     }
 
     fn resolve_gl_symbol(name: &CStr, prefer_egl: bool) -> *mut c_void {
-        if prefer_egl
-            && let Some(get) = next_egl_get_proc()
-        {
+        if prefer_egl && let Some(get) = next_egl_get_proc() {
             let p = unsafe { get(name.as_ptr()) };
             if !p.is_null() {
                 return p;
@@ -551,9 +555,7 @@ pub(crate) mod imp {
                 return p;
             }
         }
-        if !prefer_egl
-            && let Some(get) = next_egl_get_proc()
-        {
+        if !prefer_egl && let Some(get) = next_egl_get_proc() {
             let p = unsafe { get(name.as_ptr()) };
             if !p.is_null() {
                 return p;
@@ -625,7 +627,8 @@ pub(crate) mod imp {
             let is_gles = get_string
                 .and_then(|f| {
                     let p = unsafe { f(GL_VERSION) };
-                    (!p.is_null()).then(|| unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned())
+                    (!p.is_null())
+                        .then(|| unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned())
                 })
                 .is_some_and(|v| v.contains("OpenGL ES"));
 
@@ -640,7 +643,10 @@ pub(crate) mod imp {
                 delete_framebuffers: req!(c"glDeleteFramebuffers", PfnGlDeleteFramebuffers),
                 bind_framebuffer: req!(c"glBindFramebuffer", PfnGlBindFramebuffer),
                 framebuffer_texture_2d: req!(c"glFramebufferTexture2D", PfnGlFramebufferTexture2D),
-                check_framebuffer_status: req!(c"glCheckFramebufferStatus", PfnGlCheckFramebufferStatus),
+                check_framebuffer_status: req!(
+                    c"glCheckFramebufferStatus",
+                    PfnGlCheckFramebufferStatus
+                ),
                 blit_framebuffer: req!(c"glBlitFramebuffer", PfnGlBlitFramebuffer),
                 read_buffer: req!(c"glReadBuffer", PfnGlReadBuffer),
                 get_integerv,
@@ -654,9 +660,18 @@ pub(crate) mod imp {
                 fence_sync: opt!(c"glFenceSync", PfnGlFenceSync),
                 client_wait_sync: opt!(c"glClientWaitSync", PfnGlClientWaitSync),
                 delete_sync: opt!(c"glDeleteSync", PfnGlDeleteSync),
-                get_unsigned_bytei_v_ext: opt!(c"glGetUnsignedBytei_vEXT", PfnGlGetUnsignedByteiVExt),
-                create_memory_objects_ext: opt!(c"glCreateMemoryObjectsEXT", PfnGlCreateMemoryObjectsExt),
-                delete_memory_objects_ext: opt!(c"glDeleteMemoryObjectsEXT", PfnGlDeleteMemoryObjectsExt),
+                get_unsigned_bytei_v_ext: opt!(
+                    c"glGetUnsignedBytei_vEXT",
+                    PfnGlGetUnsignedByteiVExt
+                ),
+                create_memory_objects_ext: opt!(
+                    c"glCreateMemoryObjectsEXT",
+                    PfnGlCreateMemoryObjectsExt
+                ),
+                delete_memory_objects_ext: opt!(
+                    c"glDeleteMemoryObjectsEXT",
+                    PfnGlDeleteMemoryObjectsExt
+                ),
                 memory_object_parameteriv_ext: opt!(
                     c"glMemoryObjectParameterivEXT",
                     PfnGlMemoryObjectParameterivExt
@@ -665,10 +680,7 @@ pub(crate) mod imp {
                 tex_storage_mem_2d_ext: opt!(c"glTexStorageMem2DEXT", PfnGlTexStorageMem2DExt),
                 gen_semaphores_ext: opt!(c"glGenSemaphoresEXT", PfnGlGenSemaphoresExt),
                 delete_semaphores_ext: opt!(c"glDeleteSemaphoresEXT", PfnGlDeleteSemaphoresExt),
-                import_semaphore_fd_ext: opt!(
-                    c"glImportSemaphoreFdEXT",
-                    PfnGlImportSemaphoreFdExt
-                ),
+                import_semaphore_fd_ext: opt!(c"glImportSemaphoreFdEXT", PfnGlImportSemaphoreFdExt),
                 signal_semaphore_ext: opt!(c"glSignalSemaphoreEXT", PfnGlSignalSemaphoreExt),
                 is_gles,
                 has_framebuffer_srgb: false,
@@ -685,7 +697,9 @@ pub(crate) mod imp {
                 if count > 0 {
                     for i in 0..count as u32 {
                         let p = unsafe { get_stringi(GL_EXTENSIONS, i) };
-                        if !p.is_null() && unsafe { CStr::from_ptr(p) }.to_str().ok() == Some(needle) {
+                        if !p.is_null()
+                            && unsafe { CStr::from_ptr(p) }.to_str().ok() == Some(needle)
+                        {
                             return true;
                         }
                     }
@@ -955,7 +969,8 @@ pub(crate) mod imp {
                     match unsafe { gipa(instance, $name.as_ptr()) } {
                         Some(f) => unsafe { std::mem::transmute_copy::<_, $ty>(&f) },
                         None => {
-                            if let Some(d) = unsafe { gipa(instance, c"vkDestroyInstance".as_ptr()) }
+                            if let Some(d) =
+                                unsafe { gipa(instance, c"vkDestroyInstance".as_ptr()) }
                             {
                                 let destroy: vk::PfnVkDestroyInstance =
                                     unsafe { std::mem::transmute_copy(&d) };
@@ -969,9 +984,14 @@ pub(crate) mod imp {
             }
 
             let destroy_instance = inst_fn!(c"vkDestroyInstance", vk::PfnVkDestroyInstance);
-            let enum_phys = inst_fn!(c"vkEnumeratePhysicalDevices", vk::PfnVkEnumeratePhysicalDevices);
-            let get_props2 =
-                inst_fn!(c"vkGetPhysicalDeviceProperties2", vk::PfnVkGetPhysicalDeviceProperties2);
+            let enum_phys = inst_fn!(
+                c"vkEnumeratePhysicalDevices",
+                vk::PfnVkEnumeratePhysicalDevices
+            );
+            let get_props2 = inst_fn!(
+                c"vkGetPhysicalDeviceProperties2",
+                vk::PfnVkGetPhysicalDeviceProperties2
+            );
             let get_mem_props = inst_fn!(
                 c"vkGetPhysicalDeviceMemoryProperties",
                 vk::PfnVkGetPhysicalDeviceMemoryProperties
@@ -1068,9 +1088,11 @@ pub(crate) mod imp {
 
             let can_enable_sem_relay = if has_ext_sem_fd
                 && let Some(get_sem_props_fn) = unsafe {
-                    gipa(instance, c"vkGetPhysicalDeviceExternalSemaphoreProperties".as_ptr())
-                }
-            {
+                    gipa(
+                        instance,
+                        c"vkGetPhysicalDeviceExternalSemaphoreProperties".as_ptr(),
+                    )
+                } {
                 let get_sem_props: vk::PfnVkGetPhysicalDeviceExternalSemaphoreProperties =
                     unsafe { std::mem::transmute_copy(&get_sem_props_fn) };
                 let query_feats = |handle_type: vk::VkFlags| -> vk::VkFlags {
@@ -1226,7 +1248,14 @@ pub(crate) mod imp {
             &self,
             width: u32,
             height: u32,
-        ) -> Option<(vk::VkImage, vk::VkDeviceMemory, u64, RawFd, RawFd, DmabufPlane)> {
+        ) -> Option<(
+            vk::VkImage,
+            vk::VkDeviceMemory,
+            u64,
+            RawFd,
+            RawFd,
+            DmabufPlane,
+        )> {
             let handle_types = vk::VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT
                 | vk::VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
             let ext_img = vk::VkExternalMemoryImageCreateInfo {
@@ -1240,7 +1269,11 @@ pub(crate) mod imp {
                 flags: 0,
                 image_type: vk::VK_IMAGE_TYPE_2D,
                 format: 37, // VK_FORMAT_R8G8B8A8_UNORM (matches GL_RGBA8)
-                extent: vk::VkExtent3D { width, height, depth: 1 },
+                extent: vk::VkExtent3D {
+                    width,
+                    height,
+                    depth: 1,
+                },
                 mip_levels: 1,
                 array_layers: 1,
                 samples: vk::VK_SAMPLE_COUNT_1_BIT,
@@ -1292,7 +1325,8 @@ pub(crate) mod imp {
                 unsafe { (self.destroy_image)(self.device, image, ptr::null()) };
                 return None;
             }
-            if unsafe { (self.bind_image_memory)(self.device, image, memory, 0) } != vk::VK_SUCCESS {
+            if unsafe { (self.bind_image_memory)(self.device, image, memory, 0) } != vk::VK_SUCCESS
+            {
                 unsafe {
                     (self.free_memory)(self.device, memory, ptr::null());
                     (self.destroy_image)(self.device, image, ptr::null());
@@ -1306,7 +1340,9 @@ pub(crate) mod imp {
                 array_layer: 0,
             };
             let mut layout = vk::VkSubresourceLayout::default();
-            unsafe { (self.get_image_subresource_layout)(self.device, image, &subres, &mut layout) };
+            unsafe {
+                (self.get_image_subresource_layout)(self.device, image, &subres, &mut layout)
+            };
             let (Some(offset), Some(stride)) = (
                 u32::try_from(layout.offset).ok(),
                 u32::try_from(layout.row_pitch).ok().filter(|&s| s > 0),
@@ -1355,7 +1391,14 @@ pub(crate) mod imp {
                 return None;
             }
 
-            Some((image, memory, reqs.size, opaque_fd, dmabuf_fd, DmabufPlane { offset, stride }))
+            Some((
+                image,
+                memory,
+                reqs.size,
+                opaque_fd,
+                dmabuf_fd,
+                DmabufPlane { offset, stride },
+            ))
         }
 
         unsafe fn free_slot(&self, image: vk::VkImage, memory: vk::VkDeviceMemory) {
@@ -1419,7 +1462,9 @@ pub(crate) mod imp {
         ///   `glImportSemaphoreFdEXT` so OpenGL can signal it after each blit;
         /// - `vk_export_sem` (`SYNC_FD_BIT`), signaled by an empty `vkQueueSubmit` waiting
         ///   on `vk_gl_to_vk_sem` and exported per frame as a fresh `sync_fd`.
-        pub(super) unsafe fn create_sync_relay(&self) -> Option<(vk::VkSemaphore, vk::VkSemaphore, RawFd)> {
+        pub(super) unsafe fn create_sync_relay(
+            &self,
+        ) -> Option<(vk::VkSemaphore, vk::VkSemaphore, RawFd)> {
             let sem = self.sync_relay.as_ref()?;
             let opaque_export = vk::VkExportSemaphoreCreateInfo {
                 s_type: vk::VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO,
@@ -1432,8 +1477,9 @@ pub(crate) mod imp {
                 flags: 0,
             };
             let mut gl_to_vk_sem: vk::VkSemaphore = 0;
-            if unsafe { (sem.create_semaphore)(self.device, &opaque_info, ptr::null(), &mut gl_to_vk_sem) }
-                != vk::VK_SUCCESS
+            if unsafe {
+                (sem.create_semaphore)(self.device, &opaque_info, ptr::null(), &mut gl_to_vk_sem)
+            } != vk::VK_SUCCESS
                 || gl_to_vk_sem == 0
             {
                 return None;
@@ -1465,8 +1511,9 @@ pub(crate) mod imp {
                 flags: 0,
             };
             let mut export_sem: vk::VkSemaphore = 0;
-            if unsafe { (sem.create_semaphore)(self.device, &sync_info, ptr::null(), &mut export_sem) }
-                != vk::VK_SUCCESS
+            if unsafe {
+                (sem.create_semaphore)(self.device, &sync_info, ptr::null(), &mut export_sem)
+            } != vk::VK_SUCCESS
                 || export_sem == 0
             {
                 unsafe {
@@ -1585,8 +1632,8 @@ pub(crate) mod imp {
             if prev_scissor {
                 unsafe { (gl.disable)(GL_SCISSOR_TEST) };
             }
-            let prev_srgb = gl.has_framebuffer_srgb
-                && unsafe { (gl.is_enabled)(GL_FRAMEBUFFER_SRGB) } != 0;
+            let prev_srgb =
+                gl.has_framebuffer_srgb && unsafe { (gl.is_enabled)(GL_FRAMEBUFFER_SRGB) } != 0;
             if prev_srgb {
                 unsafe { (gl.disable)(GL_FRAMEBUFFER_SRGB) };
             }
@@ -1644,7 +1691,10 @@ pub(crate) mod imp {
     }
 
     enum SlotBacking {
-        Egl { egl_dpy: *mut c_void, egl_image: *mut c_void },
+        Egl {
+            egl_dpy: *mut c_void,
+            egl_image: *mut c_void,
+        },
         VkMem {
             gl_mem_obj: u32,
             vk_image: vk::VkImage,
@@ -1692,7 +1742,13 @@ pub(crate) mod imp {
             let egl = egl_funcs();
             if let Some(alloc) = vk_alloc
                 && self.slots.iter().any(|s| {
-                    matches!(s.backing, SlotBacking::VkMem { sync_relay: Some(_), .. })
+                    matches!(
+                        s.backing,
+                        SlotBacking::VkMem {
+                            sync_relay: Some(_),
+                            ..
+                        }
+                    )
                 })
             {
                 unsafe { alloc.wait_idle_for_relay() };
@@ -1727,7 +1783,12 @@ pub(crate) mod imp {
                             unsafe { destroy_img(egl_dpy, egl_image) };
                         }
                     }
-                    SlotBacking::VkMem { gl_mem_obj, vk_image, vk_memory, sync_relay } => {
+                    SlotBacking::VkMem {
+                        gl_mem_obj,
+                        vk_image,
+                        vk_memory,
+                        sync_relay,
+                    } => {
                         if let Some(relay) = sync_relay {
                             if relay.gl_sem != 0
                                 && let Some(del_sems) = gl.delete_semaphores_ext
@@ -1956,9 +2017,12 @@ pub(crate) mod imp {
         height: u32,
         client: &mut DmabufClient,
     ) -> Option<GlSurfaceCapture> {
-        let (Some(create_image), Some(destroy_image), Some(export_query), Some(export_image)) =
-            (egl.create_image, egl.destroy_image, egl.export_query, egl.export_image)
-        else {
+        let (Some(create_image), Some(destroy_image), Some(export_query), Some(export_image)) = (
+            egl.create_image,
+            egl.destroy_image,
+            egl.export_query,
+            egl.export_image,
+        ) else {
             return None;
         };
         let ext_ptr = unsafe { (egl.query_string)(egl_dpy, EGL_EXTENSIONS) };
@@ -2066,7 +2130,13 @@ pub(crate) mod imp {
             let mut num_planes: c_int = 0;
             let mut modifier: u64 = DRM_FORMAT_MOD_LINEAR;
             let q_ok = unsafe {
-                export_query(egl_dpy, egl_img, &mut fourcc_val, &mut num_planes, &mut modifier)
+                export_query(
+                    egl_dpy,
+                    egl_img,
+                    &mut fourcc_val,
+                    &mut num_planes,
+                    &mut modifier,
+                )
             };
             let Some((vk_fmt, dxgi_fmt)) = (q_ok == EGL_TRUE)
                 .then(|| {
@@ -2152,7 +2222,10 @@ pub(crate) mod imp {
             slots.push(GlSlot {
                 tex,
                 fbo,
-                backing: SlotBacking::Egl { egl_dpy, egl_image: egl_img },
+                backing: SlotBacking::Egl {
+                    egl_dpy,
+                    egl_image: egl_img,
+                },
                 sync: GlSlotSync::Ready,
                 host_busy: false,
             });
@@ -2255,8 +2328,7 @@ pub(crate) mod imp {
             }
         }
         let alloc = vk_alloc.as_ref()?;
-        let want_sync_relay =
-            alloc.supports_sync_relay() && unsafe { gl.supports_semaphore_fd() };
+        let want_sync_relay = alloc.supports_sync_relay() && unsafe { gl.supports_semaphore_fd() };
 
         let mut prev_tex = 0i32;
         let mut prev_draw_fbo = 0i32;
@@ -2367,7 +2439,11 @@ pub(crate) mod imp {
                     import_sem_fd(gl_sem, GL_HANDLE_TYPE_OPAQUE_FD_EXT, opaque_sem_fd);
                 }
                 if gl_sem != 0 && unsafe { (gl.get_error)() } == 0 {
-                    Some(GlxSyncRelay { gl_sem, vk_gl_to_vk_sem, vk_export_sem })
+                    Some(GlxSyncRelay {
+                        gl_sem,
+                        vk_gl_to_vk_sem,
+                        vk_export_sem,
+                    })
                 } else {
                     unsafe {
                         libc::close(opaque_sem_fd);
@@ -2432,7 +2508,7 @@ pub(crate) mod imp {
             generation,
             width,
             height,
-            vk_format: 37,  // VK_FORMAT_R8G8B8A8_UNORM
+            vk_format: 37,   // VK_FORMAT_R8G8B8A8_UNORM
             dxgi_format: 28, // DXGI_FORMAT_R8G8B8A8_UNORM
             color_space: frame_ring::COLOR_SPACE_SRGB,
             drm_modifier: DRM_FORMAT_MOD_LINEAR,
@@ -2512,7 +2588,13 @@ pub(crate) mod imp {
         }
 
         // Split borrows cleanly across `inner` fields.
-        let GlInner { client, vk_alloc, vk_alloc_attempted, contexts, .. } = &mut *inner;
+        let GlInner {
+            client,
+            vk_alloc,
+            vk_alloc_attempted,
+            contexts,
+            ..
+        } = &mut *inner;
         let Some(client) = client.as_mut() else {
             return GlCaptureResult::default();
         };
@@ -2570,7 +2652,10 @@ pub(crate) mod imp {
             if entry.failed_dims == Some((width, height)) {
                 entry.skipped_since_real = 0;
                 entry.last_real_swap_size = Some((width, height));
-                return GlCaptureResult { pace_ring: client.pace_ring(), skip_real_swap: false };
+                return GlCaptureResult {
+                    pace_ring: client.pace_ring(),
+                    skip_real_swap: false,
+                };
             }
             if let Some(mut old) = entry.capture.take() {
                 unsafe { old.destroy(&gl, vk_alloc.as_ref()) };
@@ -2621,7 +2706,10 @@ pub(crate) mod imp {
         let Some(slot_idx) = select_free_slot(cap.seq, &ready[..count]) else {
             entry.skipped_since_real = 0;
             entry.last_real_swap_size = Some((width, height));
-            return GlCaptureResult { pace_ring: client.pace_ring(), skip_real_swap: false };
+            return GlCaptureResult {
+                pace_ring: client.pace_ring(),
+                skip_real_swap: false,
+            };
         };
 
         let slot_fbo = cap.slots[slot_idx].fbo;
@@ -2645,14 +2733,21 @@ pub(crate) mod imp {
                 }
             };
             unsafe {
-                guard.set_read_buffer(if is_double_buffered { GL_BACK } else { GL_FRONT });
+                guard.set_read_buffer(if is_double_buffered {
+                    GL_BACK
+                } else {
+                    GL_FRONT
+                });
             }
             if is_multisampled {
                 let Some(resolve_fbo) = (unsafe { cap.ensure_resolve_fbo(&gl) }) else {
                     drop(guard);
                     entry.skipped_since_real = 0;
                     entry.last_real_swap_size = Some((width, height));
-                    return GlCaptureResult { pace_ring: client.pace_ring(), skip_real_swap: false };
+                    return GlCaptureResult {
+                        pace_ring: client.pace_ring(),
+                        skip_real_swap: false,
+                    };
                 };
                 unsafe {
                     (gl.bind_framebuffer)(GL_DRAW_FRAMEBUFFER, resolve_fbo);
@@ -2734,7 +2829,8 @@ pub(crate) mod imp {
                 signal_sem(relay.gl_sem, 0, ptr::null(), 1, &slot_tex, &dst_layout);
                 (gl.flush)();
             }
-            let outcome = unsafe { alloc.relay_sync_fd(relay.vk_gl_to_vk_sem, relay.vk_export_sem) };
+            let outcome =
+                unsafe { alloc.relay_sync_fd(relay.vk_gl_to_vk_sem, relay.vk_export_sem) };
             if outcome == SyncRelayOutcome::Fallback {
                 *sync_relay = None;
                 if let Some(del_sems) = gl.delete_semaphores_ext {
@@ -2756,7 +2852,14 @@ pub(crate) mod imp {
                     // Flush once after inserting the fence so both the blit and the fence are
                     // submitted together without an extra driver flush round-trip.
                     unsafe { (gl.flush)() };
-                    (-1, if !s.is_null() { GlSlotSync::GlSync(s) } else { GlSlotSync::Ready })
+                    (
+                        -1,
+                        if !s.is_null() {
+                            GlSlotSync::GlSync(s)
+                        } else {
+                            GlSlotSync::Ready
+                        },
+                    )
                 } else {
                     unsafe { (gl.flush)() };
                     (-1, GlSlotSync::Ready)
@@ -2805,10 +2908,17 @@ pub(crate) mod imp {
             entry.last_real_swap_size = Some((width, height));
             entry.skipped_since_real = 0;
         }
-        GlCaptureResult { pace_ring, skip_real_swap }
+        GlCaptureResult {
+            pace_ring,
+            skip_real_swap,
+        }
     }
 
-    unsafe fn query_glx_size(dpy: *mut c_void, drawable: usize, glx: &GlxFuncs) -> Option<(u32, u32)> {
+    unsafe fn query_glx_size(
+        dpy: *mut c_void,
+        drawable: usize,
+        glx: &GlxFuncs,
+    ) -> Option<(u32, u32)> {
         if let Some(query) = glx.query_drawable {
             let mut w = 0u32;
             let mut h = 0u32;
@@ -2829,7 +2939,9 @@ pub(crate) mod imp {
             let mut bw = 0u32;
             let mut depth = 0u32;
             if unsafe {
-                x_geo(dpy, drawable, &mut root, &mut x, &mut y, &mut w, &mut h, &mut bw, &mut depth)
+                x_geo(
+                    dpy, drawable, &mut root, &mut x, &mut y, &mut w, &mut h, &mut bw, &mut depth,
+                )
             } != 0
                 && (1..=MAX_DIMENSION).contains(&w)
                 && (1..=MAX_DIMENSION).contains(&h)
@@ -3019,12 +3131,27 @@ mod tests {
         assert!(check_gl_enabled(None, Some("/run/user/1000/pp.sock")));
         assert!(check_gl_enabled(Some("1"), Some("/run/user/1000/pp.sock")));
         assert!(check_gl_enabled(Some("on"), Some("/run/user/1000/pp.sock")));
-        assert!(check_gl_enabled(Some("true"), Some("/run/user/1000/pp.sock")));
+        assert!(check_gl_enabled(
+            Some("true"),
+            Some("/run/user/1000/pp.sock")
+        ));
         assert!(!check_gl_enabled(Some("0"), Some("/run/user/1000/pp.sock")));
-        assert!(!check_gl_enabled(Some("off"), Some("/run/user/1000/pp.sock")));
-        assert!(!check_gl_enabled(Some("false"), Some("/run/user/1000/pp.sock")));
-        assert!(!check_gl_enabled(Some("no"), Some("/run/user/1000/pp.sock")));
-        assert!(!check_gl_enabled(Some(" OFF "), Some("/run/user/1000/pp.sock")));
+        assert!(!check_gl_enabled(
+            Some("off"),
+            Some("/run/user/1000/pp.sock")
+        ));
+        assert!(!check_gl_enabled(
+            Some("false"),
+            Some("/run/user/1000/pp.sock")
+        ));
+        assert!(!check_gl_enabled(
+            Some("no"),
+            Some("/run/user/1000/pp.sock")
+        ));
+        assert!(!check_gl_enabled(
+            Some(" OFF "),
+            Some("/run/user/1000/pp.sock")
+        ));
     }
 
     #[test]
@@ -3033,15 +3160,24 @@ mod tests {
         assert_eq!(drm_fourcc_to_formats(DRM_FORMAT_XBGR8888), Some((37, 28)));
         assert_eq!(drm_fourcc_to_formats(DRM_FORMAT_ARGB8888), Some((44, 87)));
         assert_eq!(drm_fourcc_to_formats(DRM_FORMAT_XRGB8888), Some((44, 87)));
-        assert_eq!(drm_fourcc_to_formats(DRM_FORMAT_ABGR2101010), Some((64, 24)));
-        assert_eq!(drm_fourcc_to_formats(DRM_FORMAT_ABGR16161616F), Some((97, 10)));
+        assert_eq!(
+            drm_fourcc_to_formats(DRM_FORMAT_ABGR2101010),
+            Some((64, 24))
+        );
+        assert_eq!(
+            drm_fourcc_to_formats(DRM_FORMAT_ABGR16161616F),
+            Some((97, 10))
+        );
         assert_eq!(drm_fourcc_to_formats(fourcc(b'N', b'V', b'1', b'2')), None);
         assert_eq!(drm_fourcc_to_formats(0), None);
     }
 
     #[test]
     fn y_flip_blit_rect_flips_vertical_axis_and_bounds_dimensions() {
-        assert_eq!(y_flip_blit_rect(1280, 720), Some((0, 0, 1280, 720, 0, 720, 1280, 0)));
+        assert_eq!(
+            y_flip_blit_rect(1280, 720),
+            Some((0, 0, 1280, 720, 0, 720, 1280, 0))
+        );
         assert_eq!(y_flip_blit_rect(1, 1), Some((0, 0, 1, 1, 0, 1, 1, 0)));
         assert_eq!(y_flip_blit_rect(0, 720), None);
         assert_eq!(y_flip_blit_rect(1280, 0), None);
@@ -3055,7 +3191,13 @@ mod tests {
         let (pc, planes) =
             validate_exported_planes(1, DRM_FORMAT_MOD_LINEAR, &[0], &[5120], false).unwrap();
         assert_eq!(pc, 1);
-        assert_eq!(planes[0], DmabufPlane { offset: 0, stride: 5120 });
+        assert_eq!(
+            planes[0],
+            DmabufPlane {
+                offset: 0,
+                stride: 5120
+            }
+        );
 
         // Linear with >1 plane is rejected.
         assert_eq!(
@@ -3065,22 +3207,49 @@ mod tests {
 
         // Non-linear modifier requires host modifier support.
         let tiled = 0x0200_0000_0000_0001u64;
-        assert_eq!(validate_exported_planes(2, tiled, &[0, 4096], &[5120, 256], false), None);
+        assert_eq!(
+            validate_exported_planes(2, tiled, &[0, 4096], &[5120, 256], false),
+            None
+        );
         let (pc2, planes2) =
             validate_exported_planes(2, tiled, &[0, 4096], &[5120, 256], true).unwrap();
         assert_eq!(pc2, 2);
-        assert_eq!(planes2[0], DmabufPlane { offset: 0, stride: 5120 });
-        assert_eq!(planes2[1], DmabufPlane { offset: 4096, stride: 256 });
+        assert_eq!(
+            planes2[0],
+            DmabufPlane {
+                offset: 0,
+                stride: 5120
+            }
+        );
+        assert_eq!(
+            planes2[1],
+            DmabufPlane {
+                offset: 4096,
+                stride: 256
+            }
+        );
 
         // Zero/negative stride, negative offset, or out-of-range plane count rejected.
-        assert_eq!(validate_exported_planes(0, DRM_FORMAT_MOD_LINEAR, &[0], &[5120], true), None);
+        assert_eq!(
+            validate_exported_planes(0, DRM_FORMAT_MOD_LINEAR, &[0], &[5120], true),
+            None
+        );
         assert_eq!(
             validate_exported_planes((MAX_PLANES as i32) + 1, tiled, &[0; 5], &[5120; 5], true),
             None
         );
-        assert_eq!(validate_exported_planes(1, DRM_FORMAT_MOD_LINEAR, &[-1], &[5120], true), None);
-        assert_eq!(validate_exported_planes(1, DRM_FORMAT_MOD_LINEAR, &[0], &[0], true), None);
-        assert_eq!(validate_exported_planes(1, DRM_FORMAT_MOD_LINEAR, &[0], &[-4], true), None);
+        assert_eq!(
+            validate_exported_planes(1, DRM_FORMAT_MOD_LINEAR, &[-1], &[5120], true),
+            None
+        );
+        assert_eq!(
+            validate_exported_planes(1, DRM_FORMAT_MOD_LINEAR, &[0], &[0], true),
+            None
+        );
+        assert_eq!(
+            validate_exported_planes(1, DRM_FORMAT_MOD_LINEAR, &[0], &[-4], true),
+            None
+        );
     }
 
     #[test]
@@ -3103,13 +3272,22 @@ mod tests {
 
     #[test]
     fn validate_export_query_bounds_plane_count_before_export() {
-        assert_eq!(validate_export_query(1, DRM_FORMAT_MOD_LINEAR, false), Some(1));
+        assert_eq!(
+            validate_export_query(1, DRM_FORMAT_MOD_LINEAR, false),
+            Some(1)
+        );
         assert_eq!(validate_export_query(0, DRM_FORMAT_MOD_LINEAR, true), None);
         assert_eq!(validate_export_query(-1, DRM_FORMAT_MOD_LINEAR, true), None);
-        assert_eq!(validate_export_query((MAX_PLANES as i32) + 1, 0x0200_0000_0000_0001, true), None);
+        assert_eq!(
+            validate_export_query((MAX_PLANES as i32) + 1, 0x0200_0000_0000_0001, true),
+            None
+        );
         assert_eq!(validate_export_query(2, DRM_FORMAT_MOD_LINEAR, true), None);
         assert_eq!(validate_export_query(2, 0x0200_0000_0000_0001, false), None);
-        assert_eq!(validate_export_query(2, 0x0200_0000_0000_0001, true), Some(2));
+        assert_eq!(
+            validate_export_query(2, 0x0200_0000_0000_0001, true),
+            Some(2)
+        );
     }
 
     #[test]
@@ -3146,21 +3324,93 @@ mod tests {
     fn should_skip_real_swap_enforces_dmabuf_live_pacing_zink_resize_and_keepalive() {
         let dims = (1280, 720);
         // Steady-state captured frame with active DMA-BUF, live compositor, and pacer -> skip.
-        assert!(should_skip_real_swap(true, true, false, true, true, true, dims, Some(dims), 0));
+        assert!(should_skip_real_swap(
+            true,
+            true,
+            false,
+            true,
+            true,
+            true,
+            dims,
+            Some(dims),
+            0
+        ));
         // Opt-out env var -> do not skip.
-        assert!(!should_skip_real_swap(false, true, false, true, true, true, dims, Some(dims), 0));
+        assert!(!should_skip_real_swap(
+            false,
+            true,
+            false,
+            true,
+            true,
+            true,
+            dims,
+            Some(dims),
+            0
+        ));
         // Frame was not captured/published this swap -> do not skip.
-        assert!(!should_skip_real_swap(true, false, false, true, true, true, dims, Some(dims), 0));
+        assert!(!should_skip_real_swap(
+            true,
+            false,
+            false,
+            true,
+            true,
+            true,
+            dims,
+            Some(dims),
+            0
+        ));
         // Lower Vulkan layer (e.g. Zink) active -> do not skip.
-        assert!(!should_skip_real_swap(true, true, true, true, true, true, dims, Some(dims), 0));
+        assert!(!should_skip_real_swap(
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            dims,
+            Some(dims),
+            0
+        ));
         // Host DMA-BUF surface not active yet -> do not skip.
-        assert!(!should_skip_real_swap(true, true, false, false, true, true, dims, Some(dims), 0));
+        assert!(!should_skip_real_swap(
+            true,
+            true,
+            false,
+            false,
+            true,
+            true,
+            dims,
+            Some(dims),
+            0
+        ));
         // Compositor not live -> do not skip.
-        assert!(!should_skip_real_swap(true, true, false, true, false, true, dims, Some(dims), 0));
+        assert!(!should_skip_real_swap(
+            true,
+            true,
+            false,
+            true,
+            false,
+            true,
+            dims,
+            Some(dims),
+            0
+        ));
         // FramePacer not active -> do not skip (prevents VSync'd games from spinning uncapped).
-        assert!(!should_skip_real_swap(true, true, false, true, true, false, dims, Some(dims), 0));
+        assert!(!should_skip_real_swap(
+            true,
+            true,
+            false,
+            true,
+            true,
+            false,
+            dims,
+            Some(dims),
+            0
+        ));
         // First frame or resize -> force real swap so DRI3/Wayland reallocates backbuffer.
-        assert!(!should_skip_real_swap(true, true, false, true, true, true, dims, None, 0));
+        assert!(!should_skip_real_swap(
+            true, true, false, true, true, true, dims, None, 0
+        ));
         assert!(!should_skip_real_swap(
             true,
             true,
@@ -3172,7 +3422,17 @@ mod tests {
             Some(dims),
             0
         ));
-        assert!(!should_skip_real_swap(true, true, false, true, true, true, (0, 720), Some((0, 720)), 0));
+        assert!(!should_skip_real_swap(
+            true,
+            true,
+            false,
+            true,
+            true,
+            true,
+            (0, 720),
+            Some((0, 720)),
+            0
+        ));
         // Periodic keepalive: allow skipping frames 1..59, force real swap on 60th.
         assert!(should_skip_real_swap(
             true,
@@ -3264,9 +3524,13 @@ mod tests {
         assert!(has_gl_semaphore_fd_exts(
             "GL_EXT_memory_object GL_EXT_semaphore GL_EXT_semaphore_fd GL_ARB_sync"
         ));
-        assert!(!has_gl_semaphore_fd_exts("GL_EXT_semaphore GL_EXT_semaphore_win32"));
+        assert!(!has_gl_semaphore_fd_exts(
+            "GL_EXT_semaphore GL_EXT_semaphore_win32"
+        ));
         assert!(!has_gl_semaphore_fd_exts("GL_EXT_semaphore_fd"));
-        assert!(!has_gl_semaphore_fd_exts("GL_EXT_semaphore_fd_extra GL_EXT_semaphore"));
+        assert!(!has_gl_semaphore_fd_exts(
+            "GL_EXT_semaphore_fd_extra GL_EXT_semaphore"
+        ));
         assert!(!has_gl_semaphore_fd_exts(""));
     }
 
@@ -3283,8 +3547,14 @@ mod tests {
 
     #[test]
     fn classify_sync_fd_export_distinguishes_live_fd_already_signaled_and_error() {
-        assert_eq!(classify_sync_fd_export(crate::vk::VK_SUCCESS, 17), SyncRelayOutcome::SyncFd(17));
-        assert_eq!(classify_sync_fd_export(crate::vk::VK_SUCCESS, 0), SyncRelayOutcome::SyncFd(0));
+        assert_eq!(
+            classify_sync_fd_export(crate::vk::VK_SUCCESS, 17),
+            SyncRelayOutcome::SyncFd(17)
+        );
+        assert_eq!(
+            classify_sync_fd_export(crate::vk::VK_SUCCESS, 0),
+            SyncRelayOutcome::SyncFd(0)
+        );
         assert_eq!(
             classify_sync_fd_export(crate::vk::VK_SUCCESS, -1),
             SyncRelayOutcome::AlreadySignaled
@@ -3479,7 +3749,10 @@ mod tests {
         );
         assert_eq!(LAST_CMD_BUF_COUNT.load(Ordering::SeqCst), 0);
         assert_eq!(LAST_WAIT_SEM.load(Ordering::SeqCst), gl_to_vk);
-        assert_eq!(LAST_WAIT_STAGE.load(Ordering::SeqCst), vk::VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+        assert_eq!(
+            LAST_WAIT_STAGE.load(Ordering::SeqCst),
+            vk::VK_PIPELINE_STAGE_ALL_COMMANDS_BIT
+        );
         assert_eq!(LAST_SIGNAL_SEM.load(Ordering::SeqCst), export_sem);
 
         // Already-signaled (-1) sync_fd export.

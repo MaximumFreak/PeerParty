@@ -33,20 +33,22 @@
 //! a pointer to a copy on x64 (on x86 the 8 bytes go on the stack) and returns one
 //! through a hidden pointer after `this`.
 
+use peerparty_core::sync::Mutex;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ffi::{CString, c_char};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{LazyLock, OnceLock};
-use peerparty_core::sync::Mutex;
 
-use peerparty_core::{Attr, Event, JoinResult, Lan, Lobby, MemberStatus, PeerId, Permission, Query, Value};
+use peerparty_core::{
+    Attr, Event, JoinResult, Lan, Lobby, MemberStatus, PeerId, Permission, Query, Value,
+};
 use retour::GenericDetour;
 
-use crate::sys::hook::with_lock;
 use crate::log;
 use crate::net::{self, Front};
+use crate::sys::hook::with_lock;
 use crate::sys::pe::Export;
-use crate::sys::vtable::{vmethod, Names};
+use crate::sys::vtable::{Names, vmethod};
 
 pub const NS: &str = "galaxy.lobby";
 const P2P: &str = "galaxy:p2p";
@@ -66,7 +68,11 @@ pub type Gid = u64;
 fn gid(g: Gid) -> u64 {
     #[cfg(not(target_arch = "x86"))]
     {
-        if g.is_null() { 0 } else { unsafe { std::ptr::read_unaligned(g) } }
+        if g.is_null() {
+            0
+        } else {
+            unsafe { std::ptr::read_unaligned(g) }
+        }
     }
     #[cfg(target_arch = "x86")]
     {
@@ -255,7 +261,9 @@ fn row() -> Option<usize> {
                 let (x, y, z) = vt::VERSIONS[r].0;
                 log!("galaxy SDK {a}.{b}.{c}: layouts of SDK {x}.{y}.{z}");
             }
-            None => log!("galaxy SDK {a}.{b}.{c} is older than any layout peerparty has: left alone"),
+            None => {
+                log!("galaxy SDK {a}.{b}.{c} is older than any layout peerparty has: left alone")
+            }
         }
         row
     })
@@ -282,11 +290,32 @@ fn rtti_slots(base: usize, class: &str) -> Option<usize> {
     let at = find_first(img, name.as_bytes())?;
     let td = at.checked_sub(2 * ptr)?;
     let secs = sections(base);
-    let data: Vec<(usize, usize)> = secs.iter().filter(|s| s.2 & 0x4000_0000 != 0 && s.2 & 0x2000_0000 == 0).map(|s| (s.0, s.1)).collect();
-    let code: Vec<(usize, usize)> = secs.iter().filter(|s| s.2 & 0x2000_0000 != 0).map(|s| (s.0, s.1)).collect();
+    let data: Vec<(usize, usize)> = secs
+        .iter()
+        .filter(|s| s.2 & 0x4000_0000 != 0 && s.2 & 0x2000_0000 == 0)
+        .map(|s| (s.0, s.1))
+        .collect();
+    let code: Vec<(usize, usize)> = secs
+        .iter()
+        .filter(|s| s.2 & 0x2000_0000 != 0)
+        .map(|s| (s.0, s.1))
+        .collect();
     let rd32 = |o: usize| u32::from_le_bytes(img[o..o + 4].try_into().unwrap()) as usize;
-    let rdp = |o: usize| if ptr == 8 { u64::from_le_bytes(img[o..o + 8].try_into().unwrap()) as usize } else { rd32(o) };
-    let is_code = |va: usize| va >= base && code.iter().any(|(r, s)| base.checked_add(*r).and_then(|lo| lo.checked_add(*s).map(|hi| (lo..hi).contains(&va))).unwrap_or(false));
+    let rdp = |o: usize| {
+        if ptr == 8 {
+            u64::from_le_bytes(img[o..o + 8].try_into().unwrap()) as usize
+        } else {
+            rd32(o)
+        }
+    };
+    let is_code = |va: usize| {
+        va >= base
+            && code.iter().any(|(r, s)| {
+                base.checked_add(*r)
+                    .and_then(|lo| lo.checked_add(*s).map(|hi| (lo..hi).contains(&va)))
+                    .unwrap_or(false)
+            })
+    };
     // The locator: x64 has signature 1 and image-relative fields, x86 signature 0 and
     // addresses.
     let mut col = None;
@@ -366,7 +395,12 @@ fn layout(iface: Iface) -> Option<(Names, usize, usize)> {
 /// A DLL between two SDKs whose headers PeerParty has (1.152.10, between 1.152.9 and
 /// 1.152.11) can have a class as the next one has it: the layout with the DLL's own slot
 /// count from the same x.y series, newer versions first, then older.
-fn nearby_layout(row: usize, at: usize, table: &'static [&'static [u16]], slots: usize) -> Option<Names> {
+fn nearby_layout(
+    row: usize,
+    at: usize,
+    table: &'static [&'static [u16]],
+    slots: usize,
+) -> Option<Names> {
     let (series, ..) = vt::VERSIONS[row];
     let same = |r: &usize| {
         let (v, ..) = vt::VERSIONS[*r];
@@ -384,7 +418,10 @@ fn nearby_layout(row: usize, at: usize, table: &'static [&'static [u16]], slots:
 
 fn slot_of(iface: Iface, name: &str) -> Option<usize> {
     let (names, certain, _) = layout(iface)?;
-    names.iter().position(|n| *n == name).filter(|i| *i < certain)
+    names
+        .iter()
+        .position(|n| *n == name)
+        .filter(|i| *i < certain)
 }
 
 // ---- stand-ins ----
@@ -430,13 +467,18 @@ fn wrap(real: usize, iface: Iface) -> usize {
     if let Some(p) = crate::sys::lock(&PROXIES).get(&(real, iface)) {
         return *p;
     }
-    let Some((names, certain, slots)) = layout(iface) else { return real };
+    let Some((names, certain, slots)) = layout(iface) else {
+        return real;
+    };
     let mine = overrides(iface);
     // A method of the header's that this version has for certain, when PeerParty has
     // one; the rest (a newer DLL's methods past the header's too) are passed on as they are.
     let Some((vtable, ours)) = crate::sys::vtable::build(slots.max(names.len()), |i| {
         let n = names.get(i).filter(|_| i < certain)?;
-        mine.iter().find(|(m, _)| m == n).map(|(_, f)| *f).or_else(|| old_shape(iface, n))
+        mine.iter()
+            .find(|(m, _)| m == n)
+            .map(|(_, f)| *f)
+            .or_else(|| old_shape(iface, n))
     }) else {
         return real;
     };
@@ -450,7 +492,11 @@ fn wrap(real: usize, iface: Iface) -> usize {
         proxies.insert((real, iface), proxy);
         crate::sys::lock(&REALS).insert(proxy, (real, iface));
     }
-    log!("galaxy {}: peerparty answers {ours} of its {} methods", iface.class(), names.len() - 1);
+    log!(
+        "galaxy {}: peerparty answers {ours} of its {} methods",
+        iface.class(),
+        names.len() - 1
+    );
     proxy
 }
 
@@ -499,7 +545,8 @@ macro_rules! virt {
 
 /// Listeners the game unregistered and hasn't registered or handed to a call since.
 /// Its own lock: listener calls check it with the state unlocked or locked.
-static GONE: std::sync::LazyLock<Mutex<HashSet<usize>>> = std::sync::LazyLock::new(Default::default);
+static GONE: std::sync::LazyLock<Mutex<HashSet<usize>>> =
+    std::sync::LazyLock::new(Default::default);
 
 pub(crate) fn listener_gone(l: usize) -> bool {
     crate::sys::lock(&GONE).contains(&l)
@@ -516,18 +563,17 @@ pub(crate) mod vt;
 
 /// Galaxy lobbies and rich presence carry invites; a connection string goes to Galaxy's
 /// join requests when Steam doesn't take it.
-
 mod friends;
 mod matchmaking;
 mod networking;
-mod user;
 #[cfg(test)]
 mod tests;
+mod user;
 
 pub use ext::overlay_changed;
-pub use networking::attach;
 use friends::{friends, name_of};
 use matchmaking::matchmaking;
+pub use networking::attach;
 use networking::{networking, targets_locked};
 use user::{old_shape, registrar, user};
 
@@ -666,7 +712,10 @@ fn galaxy_id(peer: PeerId) -> u64 {
 fn id_of(peer: PeerId, told: Option<u64>) -> u64 {
     let id = lan_id(peer);
     if told.is_some_and(|t| t != id) {
-        log!("galaxy: {peer} published GalaxyID {}, not its own; using {id}", told.unwrap_or_default());
+        log!(
+            "galaxy: {peer} published GalaxyID {}, not its own; using {id}",
+            told.unwrap_or_default()
+        );
     }
     id
 }
@@ -679,7 +728,10 @@ fn peer_of(id: u64) -> Option<PeerId> {
     if let Some(p) = crate::sys::lock(&S).ids.get(&id).copied() {
         return Some(p);
     }
-    lan.peers().into_iter().map(|(p, _)| p).find(|p| galaxy_id(*p) == id)
+    lan.peers()
+        .into_iter()
+        .map(|(p, _)| p)
+        .find(|p| galaxy_id(*p) == id)
 }
 
 fn my_id() -> u64 {
@@ -695,7 +747,9 @@ fn my_id() -> u64 {
 }
 
 fn my_name() -> String {
-    lan().map(|l| l.name().to_string()).unwrap_or_else(|| "Player".into())
+    lan()
+        .map(|l| l.name().to_string())
+        .unwrap_or_else(|| "Player".into())
 }
 
 fn friends_list() -> Vec<(PeerId, String)> {
@@ -705,7 +759,11 @@ fn friends_list() -> Vec<(PeerId, String)> {
 }
 
 fn publish() {
-    let mut kv: Vec<(String, String)> = crate::sys::lock(&S).rich.iter().map(|(k, v)| (format!("{KEY_RP}{k}"), v.clone())).collect();
+    let mut kv: Vec<(String, String)> = crate::sys::lock(&S)
+        .rich
+        .iter()
+        .map(|(k, v)| (format!("{KEY_RP}{k}"), v.clone()))
+        .collect();
     let me = ME.load(Ordering::Relaxed);
     if me != 0 {
         kv.push((KEY_ID.into(), me.to_string()));
@@ -715,9 +773,15 @@ fn publish() {
 
 fn presence_of(id: u64) -> Vec<(String, String)> {
     if id == 0 || id == my_id() {
-        return crate::sys::lock(&S).rich.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        return crate::sys::lock(&S)
+            .rich
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
     }
-    let (Some(lan), Some(p)) = (lan(), peer_of(id)) else { return Vec::new() };
+    let (Some(lan), Some(p)) = (lan(), peer_of(id)) else {
+        return Vec::new();
+    };
     lan.presence(p)
         .into_iter()
         .filter_map(|(k, v)| k.strip_prefix(KEY_RP).map(|k| (k.to_string(), v)))
@@ -739,4 +803,3 @@ pub fn takes_joins() -> bool {
             .any(|k| st.listeners.get(&k).is_some_and(|v| !v.is_empty()))
     }
 }
-

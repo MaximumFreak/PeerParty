@@ -1,8 +1,8 @@
 use super::super::crypto::Dh;
 use super::super::enet;
 use super::super::message::parse_hello;
-use crate::util::crypto::Aes256;
 use super::*;
+use crate::util::crypto::Aes256;
 
 impl Server {
     // ------------------------------------------------------------ messages
@@ -30,7 +30,9 @@ impl Server {
     }
 
     pub(super) fn on_hello(&mut self, id: u64, d: &enet::Delivery, now: i64) {
-        let Some(addr) = self.conns.get(&id).map(|c| c.addr) else { return };
+        let Some(addr) = self.conns.get(&id).map(|c| c.addr) else {
+            return;
+        };
         let hello = match parse_hello(&d.payload) {
             Ok(h) => h,
             Err(e) => {
@@ -41,7 +43,8 @@ impl Server {
                 return;
             }
         };
-        let Some(proto) = Proto::from_version(hello.init.proto_major, hello.init.proto_minor) else {
+        let Some(proto) = Proto::from_version(hello.init.proto_major, hello.init.proto_minor)
+        else {
             self.log(&format!(
                 "photon: {addr} wants protocol {}.{}, which isn't supported",
                 hello.init.proto_major, hello.init.proto_minor
@@ -51,7 +54,9 @@ impl Server {
             }
             return;
         };
-        let Some(c) = self.conns.get_mut(&id) else { return };
+        let Some(c) = self.conns.get_mut(&id) else {
+            return;
+        };
         c.proto = Some(proto);
         c.init_app = hello.init.app_id.clone();
         let v = hello.init.version;
@@ -65,14 +70,21 @@ impl Server {
             v[1],
             v[2],
             v[3],
-            if hello.token.is_some() { ", token init" } else { "" }
+            if hello.token.is_some() {
+                ", token init"
+            } else {
+                ""
+            }
         );
         self.log(&s);
         self.send(id, &Msg::InitResponse, d.channel, true, false);
         if let Some(token) = hello.token {
             // The AuthOnce modes carry the token in the Init; answer as if it came
             // in an AuthenticateOnce request (Luxon `HandleHTTPRequest`).
-            let req = Request { code: op::AUTHENTICATE_ONCE, params: vec![(key::TOKEN, Value::Str(token))] };
+            let req = Request {
+                code: op::AUTHENTICATE_ONCE,
+                params: vec![(key::TOKEN, Value::Str(token))],
+            };
             self.on_op(id, req, 0, true, false, now);
         }
     }
@@ -90,7 +102,9 @@ impl Server {
                     match dh.derive(client_pub) {
                         None => resp(0, 3, Some("bad client public key"), vec![]),
                         Some(key) => {
-                            let Some(c) = self.conns.get_mut(&id) else { return };
+                            let Some(c) = self.conns.get_mut(&id) else {
+                                return;
+                            };
                             let Some(p) = c.proto else { return };
                             let r = resp(0, 0, None, vec![(1, Value::Bytes(dh.public.clone()))]);
                             let addr = c.addr;
@@ -113,31 +127,54 @@ impl Server {
                     .unwrap_or(0);
                 resp(1, 0, None, vec![(1, ts), (2, Value::Int(ms as i32))])
             }
-            other => resp(other, err::OPERATION_INVALID, Some(&format!("Unsupported internal operation {other}")), vec![]),
+            other => resp(
+                other,
+                err::OPERATION_INVALID,
+                Some(&format!("Unsupported internal operation {other}")),
+                vec![],
+            ),
         };
         self.send(id, &Msg::InternalResponse(r), 0, true, false);
     }
 
-    pub(super) fn on_op(&mut self, id: u64, req: Request, channel: u8, reliable: bool, encrypted: bool, now: i64) {
+    pub(super) fn on_op(
+        &mut self,
+        id: u64,
+        req: Request,
+        channel: u8,
+        reliable: bool,
+        encrypted: bool,
+        now: i64,
+    ) {
         let Some(c) = self.conns.get(&id) else { return };
         let role = c.role();
         if trace() && req.code != op::RAISE_EVENT {
             let keys: Vec<String> = req.params.iter().map(|(k, _)| k.to_string()).collect();
             let addr = c.addr;
-            self.log(&format!("photon-trace {} {addr} op {} channel {channel} keys [{}]", role.label(), req.code, keys.join(",")));
+            self.log(&format!(
+                "photon-trace {} {addr} op {} channel {channel} keys [{}]",
+                role.label(),
+                req.code,
+                keys.join(",")
+            ));
         }
         let authed = c.token.is_some();
         if !authed {
             if channel == 0 {
                 match (req.code, role) {
-                    (op::AUTHENTICATE | op::AUTHENTICATE_ONCE, _) => return self.on_auth(id, req, encrypted, now),
+                    (op::AUTHENTICATE | op::AUTHENTICATE_ONCE, _) => {
+                        return self.on_auth(id, req, encrypted, now);
+                    }
                     (op::GET_REGIONS, Role::Name) => return self.on_get_regions(id),
                     _ => {}
                 }
             }
         } else if role == Role::Game && req.code == op::RAISE_EVENT {
             return self.on_raise_event(id, req, channel, reliable, now);
-        } else if self.chat.is_chat(id) && req.code != op::AUTHENTICATE && req.code != op::AUTHENTICATE_ONCE {
+        } else if self.chat.is_chat(id)
+            && req.code != op::AUTHENTICATE
+            && req.code != op::AUTHENTICATE_ONCE
+        {
             return self.on_chat(id, &req, channel);
         } else if channel == 0 {
             match (role, req.code) {
@@ -152,7 +189,9 @@ impl Server {
                 (Role::Master | Role::Game, op::SETTINGS) => {
                     return self.respond(id, resp(op::SETTINGS, err::OK, None, vec![]), 0, false);
                 }
-                (Role::Game, op::JOIN | op::CREATE_GAME | op::JOIN_GAME) => return self.on_gs_join(id, &req, now),
+                (Role::Game, op::JOIN | op::CREATE_GAME | op::JOIN_GAME) => {
+                    return self.on_gs_join(id, &req, now);
+                }
                 (Role::Game, op::LEAVE) => return self.on_leave(id, &req, now),
                 (Role::Game, op::SET_PROPERTIES) => return self.on_set_properties(id, &req),
                 (Role::Game, op::CHANGE_GROUPS) => return self.on_change_groups(id, &req),
@@ -164,11 +203,25 @@ impl Server {
             return;
         }
         let r = if authed && (req.code == op::AUTHENTICATE || req.code == op::AUTHENTICATE_ONCE) {
-            resp(req.code, err::NOT_ALLOWED, Some("Already authenticated"), vec![])
+            resp(
+                req.code,
+                err::NOT_ALLOWED,
+                Some("Already authenticated"),
+                vec![],
+            )
         } else {
             let addr = self.conns[&id].addr;
-            self.log(&format!("photon: {} {addr} sent unsupported operation {}", role.label(), req.code));
-            resp(req.code, err::OPERATION_INVALID, Some(&format!("Unsupported operation {}", req.code)), vec![])
+            self.log(&format!(
+                "photon: {} {addr} sent unsupported operation {}",
+                role.label(),
+                req.code
+            ));
+            resp(
+                req.code,
+                err::OPERATION_INVALID,
+                Some(&format!("Unsupported operation {}", req.code)),
+                vec![],
+            )
         };
         self.respond(id, r, 0, false);
     }
@@ -181,7 +234,10 @@ impl Server {
         }
         if ret == err::OPERATION_INVALID {
             let addr = self.conns[&id].addr;
-            self.log(&format!("photon: chat client {addr} sent unsupported operation {}", req.code));
+            self.log(&format!(
+                "photon: chat client {addr} sent unsupported operation {}",
+                req.code
+            ));
         }
         if channel == 0 {
             self.respond(id, resp(req.code, ret, None, vec![]), 0, false);
@@ -195,14 +251,25 @@ impl Server {
             err::OK,
             None,
             vec![
-                (key::REGION, Value::Strs(REGIONS.iter().map(|s| s.to_string()).collect())),
+                (
+                    key::REGION,
+                    Value::Strs(REGIONS.iter().map(|s| s.to_string()).collect()),
+                ),
                 (key::ADDRESS, Value::Strs(vec![addr; REGIONS.len()])),
             ],
         );
         self.respond(id, r, 0, false);
     }
 
-    pub(super) fn refuse(&mut self, id: u64, code: u8, ret: i16, why: &str, encrypted: bool, now: i64) {
+    pub(super) fn refuse(
+        &mut self,
+        id: u64,
+        code: u8,
+        ret: i16,
+        why: &str,
+        encrypted: bool,
+        now: i64,
+    ) {
         self.respond(id, resp(code, ret, Some(why), vec![]), 0, encrypted);
         self.kill_later(id, now);
     }
@@ -214,35 +281,85 @@ impl Server {
         let (role, addr, code) = (c.role(), c.addr, req.code);
         let chat = role == Role::Master && c.init_app.eq_ignore_ascii_case("chat");
         if role == Role::Game && c.init_app.eq_ignore_ascii_case("chat") {
-            return self.refuse(id, code, err::INVALID_AUTHENTICATION, "Photon Chat is served by the master server", encrypted, now);
+            return self.refuse(
+                id,
+                code,
+                err::INVALID_AUTHENTICATION,
+                "Photon Chat is served by the master server",
+                encrypted,
+                now,
+            );
         }
         let token = match param(&req.params, key::TOKEN) {
             Some(Value::Str(t)) if self.tokens.contains_key(t) => t.clone(),
             Some(Value::Str(_)) => {
-                self.log(&format!("photon: {} {addr} used an unknown or expired token", role.label()));
-                return self.refuse(id, code, err::TOKEN_EXPIRED, "Authentication token expired", encrypted, now);
+                self.log(&format!(
+                    "photon: {} {addr} used an unknown or expired token",
+                    role.label()
+                ));
+                return self.refuse(
+                    id,
+                    code,
+                    err::TOKEN_EXPIRED,
+                    "Authentication token expired",
+                    encrypted,
+                    now,
+                );
             }
-            Some(_) => return self.refuse(id, code, err::INVALID_PARAMETERS, "Token must be a string", encrypted, now),
+            Some(_) => {
+                return self.refuse(
+                    id,
+                    code,
+                    err::INVALID_PARAMETERS,
+                    "Token must be a string",
+                    encrypted,
+                    now,
+                );
+            }
             None => {
-                let Some(app_id) = param(&req.params, key::APPLICATION_ID).and_then(Value::as_str) else {
-                    return self.refuse(id, code, err::INVALID_AUTHENTICATION, "Invalid app id", encrypted, now);
+                let Some(app_id) = param(&req.params, key::APPLICATION_ID).and_then(Value::as_str)
+                else {
+                    return self.refuse(
+                        id,
+                        code,
+                        err::INVALID_AUTHENTICATION,
+                        "Invalid app id",
+                        encrypted,
+                        now,
+                    );
                 };
-                let version = param(&req.params, key::APP_VERSION).and_then(Value::as_str).unwrap_or("").to_owned();
+                let version = param(&req.params, key::APP_VERSION)
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
                 let user_id = match param(&req.params, key::USER_ID).and_then(Value::as_str) {
                     Some(u) if !u.is_empty() => u.to_owned(),
                     _ => random_string(32, b"0123456789ABCDEF"),
                 };
                 let t = new_token();
-                let secret = (code == op::AUTHENTICATE_ONCE).then(|| random_bytes(32).try_into().unwrap());
-                let p = Persist { app: (app_id.to_owned(), version), user_id, secret, invite: None, refs: 0, released: now };
+                let secret =
+                    (code == op::AUTHENTICATE_ONCE).then(|| random_bytes(32).try_into().unwrap());
+                let p = Persist {
+                    app: (app_id.to_owned(), version),
+                    user_id,
+                    secret,
+                    invite: None,
+                    refs: 0,
+                    released: now,
+                };
                 self.tokens.insert(t.clone(), p);
                 t
             }
         };
-        let Some(p) = self.tokens.get_mut(&token) else { return };
+        let Some(p) = self.tokens.get_mut(&token) else {
+            return;
+        };
         p.refs += 1;
-        let (app, user_id, secret, invite) = (p.app.clone(), p.user_id.clone(), p.secret, p.invite.clone());
-        let Some(c) = self.conns.get_mut(&id) else { return };
+        let (app, user_id, secret, invite) =
+            (p.app.clone(), p.user_id.clone(), p.secret, p.invite.clone());
+        let Some(c) = self.conns.get_mut(&id) else {
+            return;
+        };
         c.token = Some(token.clone());
         c.user_id = user_id.clone();
         c.app = Some(app.clone());
@@ -262,8 +379,20 @@ impl Server {
                 params.push((key::ADDRESS, Value::Str(master)));
                 params.push((key::TOKEN, Value::Str(token)));
                 if let Some(s) = secret {
-                    let data = vec![(Value::Byte(0), Value::Byte(0)), (Value::Byte(1), Value::Bytes(s.to_vec()))];
-                    params.push((key::ENCRYPTION_DATA, Value::Dict(DictTy { key: Ty::Byte, val: Ty::Any }, data)));
+                    let data = vec![
+                        (Value::Byte(0), Value::Byte(0)),
+                        (Value::Byte(1), Value::Bytes(s.to_vec())),
+                    ];
+                    params.push((
+                        key::ENCRYPTION_DATA,
+                        Value::Dict(
+                            DictTy {
+                                key: Ty::Byte,
+                                val: Ty::Any,
+                            },
+                            data,
+                        ),
+                    ));
                 }
             }
             Role::Master => {
@@ -280,15 +409,35 @@ impl Server {
                         }
                     }
                     None => {
-                        self.log(&format!("photon: game server client {addr} isn't invited to a room"));
-                        return self.refuse(id, code, err::SERVER_FORBIDDEN, "Not invited to any game server", encrypted, now);
+                        self.log(&format!(
+                            "photon: game server client {addr} isn't invited to a room"
+                        ));
+                        return self.refuse(
+                            id,
+                            code,
+                            err::SERVER_FORBIDDEN,
+                            "Not invited to any game server",
+                            encrypted,
+                            now,
+                        );
                     }
                 }
             }
         }
-        if chat && !self.chat.signed_in(id, &app.0, &user_id, (self.cfg.player)(addr)) {
+        if chat
+            && !self
+                .chat
+                .signed_in(id, &app.0, &user_id, (self.cfg.player)(addr))
+        {
             self.log(&format!("photon: chat front end {addr} asked to sign in as '{user_id}', another player's chat id"));
-            return self.refuse(id, code, err::INVALID_AUTHENTICATION, "That user id is another player's", encrypted, now);
+            return self.refuse(
+                id,
+                code,
+                err::INVALID_AUTHENTICATION,
+                "That user id is another player's",
+                encrypted,
+                now,
+            );
         }
         self.log(&format!(
             "photon: {} {addr} signed in as '{user_id}' (app '{}' version '{}'){}",
@@ -298,9 +447,20 @@ impl Server {
             if chat { ", Photon Chat" } else { "" }
         ));
         self.respond(id, resp(code, err::OK, None, params), 0, encrypted);
-        if role == Role::Master && param(&req.params, key::LOBBY_STATS).and_then(Value::as_bool) == Some(true) {
+        if role == Role::Master
+            && param(&req.params, key::LOBBY_STATS).and_then(Value::as_bool) == Some(true)
+        {
             let stats = self.lobby_stats(&app, |_| true);
-            self.send(id, &Msg::Event(EventMsg { code: ev::LOBBY_STATS, params: stats }), 0, false, false);
+            self.send(
+                id,
+                &Msg::Event(EventMsg {
+                    code: ev::LOBBY_STATS,
+                    params: stats,
+                }),
+                0,
+                false,
+                false,
+            );
         }
     }
 }

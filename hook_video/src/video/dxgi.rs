@@ -25,25 +25,53 @@
 //! Vulkan hooks see the same frames, last: they draw and copy them, and this side only
 //! reports the viewport (`super::lower_layer_presents`).
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::OnceLock;
 use peerparty_core::sync::traced::Mutex;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use retour::GenericDetour;
 
 use super::capture::{self, D3d11Capture, D3d12Frames};
-use super::com::{self, Guid, HiddenWindow, IID_ID3D11DEVICE, IID_ID3D11TEXTURE2D, IID_ID3D12DEVICE, release, vcall};
+use super::com::{
+    self, Guid, HiddenWindow, IID_ID3D11DEVICE, IID_ID3D11TEXTURE2D, IID_ID3D12DEVICE, release,
+    vcall,
+};
 use super::{d3d11, d3d12, frame};
 use crate::log;
 
 type Present = unsafe extern "system" fn(usize, u32, u32) -> i32;
 type Present1 = unsafe extern "system" fn(usize, u32, u32, usize) -> i32;
 type Resize = unsafe extern "system" fn(usize, u32, u32, u32, u32, u32) -> i32;
-type Resize1 = unsafe extern "system" fn(usize, u32, u32, u32, u32, u32, *const u32, *const usize) -> i32;
+type Resize1 =
+    unsafe extern "system" fn(usize, u32, u32, u32, u32, u32, *const u32, *const usize) -> i32;
 type CreateFactory = unsafe extern "system" fn(*const Guid, *mut usize) -> i32;
 type CreateFactory2 = unsafe extern "system" fn(u32, *const Guid, *mut usize) -> i32;
-type CreateDevice11 = unsafe extern "system" fn(usize, u32, usize, u32, *const u32, u32, u32, *mut usize, *mut u32, *mut usize) -> i32;
-type CreateDeviceAndSwap11 = unsafe extern "system" fn(usize, u32, usize, u32, *const u32, u32, u32, *const SwapChainDesc, *mut usize, *mut usize, *mut u32, *mut usize) -> i32;
+type CreateDevice11 = unsafe extern "system" fn(
+    usize,
+    u32,
+    usize,
+    u32,
+    *const u32,
+    u32,
+    u32,
+    *mut usize,
+    *mut u32,
+    *mut usize,
+) -> i32;
+type CreateDeviceAndSwap11 = unsafe extern "system" fn(
+    usize,
+    u32,
+    usize,
+    u32,
+    *const u32,
+    u32,
+    u32,
+    *const SwapChainDesc,
+    *mut usize,
+    *mut usize,
+    *mut u32,
+    *mut usize,
+) -> i32;
 
 static PRESENT: OnceLock<GenericDetour<Present>> = OnceLock::new();
 static PRESENT1: OnceLock<GenericDetour<Present1>> = OnceLock::new();
@@ -154,7 +182,9 @@ fn has_early_redirect() -> bool {
 /// instead of racing an async background thread. Returns true when entry-point detours
 /// are armed so `module_loaded` skips spawning the background `peerparty-video` thread.
 pub fn redirect(name: &str, module: windows_sys::Win32::Foundation::HMODULE) -> bool {
-    if !(crate::window::in_pane() || crate::window::compositor_capture()) || EARLY_DONE.load(Ordering::Acquire) {
+    if !(crate::window::in_pane() || crate::window::compositor_capture())
+        || EARLY_DONE.load(Ordering::Acquire)
+    {
         return false;
     }
     let lower = name.to_ascii_lowercase();
@@ -164,18 +194,46 @@ pub fn redirect(name: &str, module: windows_sys::Win32::Foundation::HMODULE) -> 
             crate::sys::detour::batch(|| {
                 let a0 = com::proc(module, c"CreateDXGIFactory");
                 let a1 = com::proc(module, c"CreateDXGIFactory1").filter(|&a| Some(a) != a0);
-                let a2 = com::proc(module, c"CreateDXGIFactory2").filter(|&a| Some(a) != a0 && Some(a) != a1);
+                let a2 = com::proc(module, c"CreateDXGIFactory2")
+                    .filter(|&a| Some(a) != a0 && Some(a) != a1);
                 if let Some(a) = a0 {
                     let target: CreateFactory = unsafe { std::mem::transmute(a) };
-                    n += usize::from(crate::sys::detour::try_arm(&CREATE_FACTORY, target, create_factory_hook, "video", "CreateDXGIFactory", true) == crate::sys::detour::Armed::Hooked);
+                    n += usize::from(
+                        crate::sys::detour::try_arm(
+                            &CREATE_FACTORY,
+                            target,
+                            create_factory_hook,
+                            "video",
+                            "CreateDXGIFactory",
+                            true,
+                        ) == crate::sys::detour::Armed::Hooked,
+                    );
                 }
                 if let Some(a) = a1 {
                     let target: CreateFactory = unsafe { std::mem::transmute(a) };
-                    n += usize::from(crate::sys::detour::try_arm(&CREATE_FACTORY1, target, create_factory1_hook, "video", "CreateDXGIFactory1", true) == crate::sys::detour::Armed::Hooked);
+                    n += usize::from(
+                        crate::sys::detour::try_arm(
+                            &CREATE_FACTORY1,
+                            target,
+                            create_factory1_hook,
+                            "video",
+                            "CreateDXGIFactory1",
+                            true,
+                        ) == crate::sys::detour::Armed::Hooked,
+                    );
                 }
                 if let Some(a) = a2 {
                     let target: CreateFactory2 = unsafe { std::mem::transmute(a) };
-                    n += usize::from(crate::sys::detour::try_arm(&CREATE_FACTORY2, target, create_factory2_hook, "video", "CreateDXGIFactory2", true) == crate::sys::detour::Armed::Hooked);
+                    n += usize::from(
+                        crate::sys::detour::try_arm(
+                            &CREATE_FACTORY2,
+                            target,
+                            create_factory2_hook,
+                            "video",
+                            "CreateDXGIFactory2",
+                            true,
+                        ) == crate::sys::detour::Armed::Hooked,
+                    );
                 }
             });
             3
@@ -183,14 +241,33 @@ pub fn redirect(name: &str, module: windows_sys::Win32::Foundation::HMODULE) -> 
         "d3d11.dll" => {
             crate::sys::detour::batch(|| {
                 let a0 = com::proc(module, c"D3D11CreateDevice");
-                let a1 = com::proc(module, c"D3D11CreateDeviceAndSwapChain").filter(|&a| Some(a) != a0);
+                let a1 =
+                    com::proc(module, c"D3D11CreateDeviceAndSwapChain").filter(|&a| Some(a) != a0);
                 if let Some(a) = a0 {
                     let target: CreateDevice11 = unsafe { std::mem::transmute(a) };
-                    n += usize::from(crate::sys::detour::try_arm(&D3D11_CREATE_DEV, target, d3d11_create_device_hook, "video", "D3D11CreateDevice", true) == crate::sys::detour::Armed::Hooked);
+                    n += usize::from(
+                        crate::sys::detour::try_arm(
+                            &D3D11_CREATE_DEV,
+                            target,
+                            d3d11_create_device_hook,
+                            "video",
+                            "D3D11CreateDevice",
+                            true,
+                        ) == crate::sys::detour::Armed::Hooked,
+                    );
                 }
                 if let Some(a) = a1 {
                     let target: CreateDeviceAndSwap11 = unsafe { std::mem::transmute(a) };
-                    n += usize::from(crate::sys::detour::try_arm(&D3D11_CREATE_DEV_SWAP, target, d3d11_create_device_and_swap_hook, "video", "D3D11CreateDeviceAndSwapChain", true) == crate::sys::detour::Armed::Hooked);
+                    n += usize::from(
+                        crate::sys::detour::try_arm(
+                            &D3D11_CREATE_DEV_SWAP,
+                            target,
+                            d3d11_create_device_and_swap_hook,
+                            "video",
+                            "D3D11CreateDeviceAndSwapChain",
+                            true,
+                        ) == crate::sys::detour::Armed::Hooked,
+                    );
                 }
             });
             2
@@ -198,7 +275,9 @@ pub fn redirect(name: &str, module: windows_sys::Win32::Foundation::HMODULE) -> 
         _ => return has_early_redirect(),
     };
     if n > 0 {
-        log!("video: {name} loaded in a split-screen copy: {n} of {total} entry point(s) hooked; DXGI hooks go in before the game's first factory/device call");
+        log!(
+            "video: {name} loaded in a split-screen copy: {n} of {total} entry point(s) hooked; DXGI hooks go in before the game's first factory/device call"
+        );
     }
     has_early_redirect()
 }
@@ -231,14 +310,25 @@ static HAS_COLOR_SPACES: AtomicBool = AtomicBool::new(false);
 pub(super) fn color_space(swap: usize, format: u32) -> u32 {
     use peerparty_protocol::frame_ring::{COLOR_SPACE_SCRGB, COLOR_SPACE_SRGB};
     if HAS_COLOR_SPACES.load(Ordering::Acquire)
-        && let Some(&(_, c)) = crate::sys::lock(&COLOR_SPACES).iter().find(|(s, _)| *s == swap)
+        && let Some(&(_, c)) = crate::sys::lock(&COLOR_SPACES)
+            .iter()
+            .find(|(s, _)| *s == swap)
     {
         return c;
     }
-    if capture::typeless(format) == 9 { COLOR_SPACE_SCRGB } else { COLOR_SPACE_SRGB }
+    if capture::typeless(format) == 9 {
+        COLOR_SPACE_SCRGB
+    } else {
+        COLOR_SPACE_SRGB
+    }
 }
 
-const IID_IDXGISWAPCHAIN1: Guid = Guid(0x790a45f7, 0x0d42, 0x4876, [0x98, 0x3a, 0x0a, 0x55, 0xcf, 0xe6, 0xf4, 0xaa]);
+const IID_IDXGISWAPCHAIN1: Guid = Guid(
+    0x790a45f7,
+    0x0d42,
+    0x4876,
+    [0x98, 0x3a, 0x0a, 0x55, 0xcf, 0xe6, 0xf4, 0xaa],
+);
 
 /// The swap chain's device, by API (its reference held by the `State`'s `Held`).
 #[derive(Clone, Copy, PartialEq)]
@@ -362,9 +452,26 @@ pub fn install() -> bool {
         return false;
     }
     let _early = super::FlagGuard::enter(&EARLY);
-    let Some(win) = HiddenWindow::new() else { return false };
-    type Create = unsafe extern "system" fn(usize, u32, usize, u32, *const u32, u32, u32, *const SwapChainDesc, *mut usize, *mut usize, *mut u32, *mut usize) -> i32;
-    let Some(f) = com::proc(com::load("d3d11.dll"), c"D3D11CreateDeviceAndSwapChain") else { return false };
+    let Some(win) = HiddenWindow::new() else {
+        return false;
+    };
+    type Create = unsafe extern "system" fn(
+        usize,
+        u32,
+        usize,
+        u32,
+        *const u32,
+        u32,
+        u32,
+        *const SwapChainDesc,
+        *mut usize,
+        *mut usize,
+        *mut u32,
+        *mut usize,
+    ) -> i32;
+    let Some(f) = com::proc(com::load("d3d11.dll"), c"D3D11CreateDeviceAndSwapChain") else {
+        return false;
+    };
     let create: Create = unsafe { std::mem::transmute(f) };
     let desc = SwapChainDesc {
         width: 64,
@@ -387,11 +494,29 @@ pub fn install() -> bool {
     // WARP, else the GPU's driver (Wine's DXGI and DXVK have no WARP).
     let mut hr = 0;
     for driver in [5u32, 1] {
-        hr = unsafe { create(0, driver, 0, 0, std::ptr::null(), 0, 7, &desc, &mut swap, &mut dev, &mut fl, &mut ctx) };
+        hr = unsafe {
+            create(
+                0,
+                driver,
+                0,
+                0,
+                std::ptr::null(),
+                0,
+                7,
+                &desc,
+                &mut swap,
+                &mut dev,
+                &mut fl,
+                &mut ctx,
+            )
+        };
         if hr >= 0 && swap != 0 {
             break;
         }
-        log!("video: no throwaway {} swap chain ({hr:#x})", if driver == 5 { "WARP" } else { "hardware" });
+        log!(
+            "video: no throwaway {} swap chain ({hr:#x})",
+            if driver == 5 { "WARP" } else { "hardware" }
+        );
     }
     if hr < 0 || swap == 0 {
         log!("video: no throwaway swap chain; DXGI not hooked");
@@ -423,7 +548,12 @@ pub fn install() -> bool {
             n += arm(&RESIZE1, a, resize1_hook as Resize1, "ResizeBuffers1");
         }
         if let Some(a) = set_color_space {
-            n += arm(&SET_COLOR_SPACE, a, set_color_space_hook as SetColorSpace, "SetColorSpace1");
+            n += arm(
+                &SET_COLOR_SPACE,
+                a,
+                set_color_space_hook as SetColorSpace,
+                "SetColorSpace1",
+            );
         }
     });
     EARLY_DONE.store(true, Ordering::Release);
@@ -439,7 +569,10 @@ where
         return 0;
     }
     let target: T = unsafe { T::from_ptr(addr as *const ()) };
-    usize::from(crate::sys::detour::try_arm(slot, target, detour, "video", label, true) == crate::sys::detour::Armed::Hooked)
+    usize::from(
+        crate::sys::detour::try_arm(slot, target, detour, "video", label, true)
+            == crate::sys::detour::Armed::Hooked,
+    )
 }
 
 fn device(swap: usize, iid: &Guid) -> usize {
@@ -460,7 +593,12 @@ fn kind_of(swap: usize) -> (Kind, Held) {
 }
 
 /// `swap`'s state (made, or moved to the back as the most recently used).
-fn state_for<'a>(st: &'a mut Vec<State>, swap: usize, window: usize, evicted: &mut Vec<State>) -> &'a mut State {
+fn state_for<'a>(
+    st: &'a mut Vec<State>,
+    swap: usize,
+    window: usize,
+    evicted: &mut Vec<State>,
+) -> &'a mut State {
     if let Some(i) = st.iter().position(|s| s.swap == swap) {
         // Fast path: check the cached device kind first so D3D12 doesn't pay a failing
         // `IID_ID3D11DEVICE` QI every frame, and avoid shifting `Vec` when already at tail.
@@ -503,17 +641,37 @@ fn state_for<'a>(st: &'a mut Vec<State>, swap: usize, window: usize, evicted: &m
             return st.last_mut().unwrap();
         }
         evicted.push(st.remove(i));
-        log!("video: a swap chain made where a released one was (another device): its drawing and copying start over");
-        st.push(State { swap, window, kind, drawer: None, capture11: D3d11Capture::default(), capture12: D3d12Frames::default(), _device: held });
+        log!(
+            "video: a swap chain made where a released one was (another device): its drawing and copying start over"
+        );
+        st.push(State {
+            swap,
+            window,
+            kind,
+            drawer: None,
+            capture11: D3d11Capture::default(),
+            capture12: D3d12Frames::default(),
+            _device: held,
+        });
         return st.last_mut().unwrap();
     }
     let (kind, held) = kind_of(swap);
     if st.len() >= MAX_STATES {
         evicted.push(st.remove(0));
     }
-    st.push(State { swap, window, kind, drawer: None, capture11: D3d11Capture::default(), capture12: D3d12Frames::default(), _device: held });
+    st.push(State {
+        swap,
+        window,
+        kind,
+        drawer: None,
+        capture11: D3d11Capture::default(),
+        capture12: D3d12Frames::default(),
+        _device: held,
+    });
     if st.len() == 2 {
-        log!("video: the game presents more than one swap chain; each keeps its own drawing and copying");
+        log!(
+            "video: the game presents more than one swap chain; each keeps its own drawing and copying"
+        );
     }
     st.last_mut().unwrap()
 }
@@ -538,10 +696,16 @@ fn drawer(s: &mut State) -> Option<&mut Drawer> {
         d3d12::install();
         return None;
     }
-    Some(s.drawer.get_or_insert_with(|| match kind {
-        Kind::D3d11(dev) => d3d11::Renderer::new(dev).map(Drawer::D3d11).unwrap_or(Drawer::None),
-        Kind::D3d12(dev) => d3d12::Renderer::new(dev, swap).map(Drawer::D3d12).unwrap_or(Drawer::None),
-        Kind::Other => Drawer::None,
+    Some(s.drawer.get_or_insert_with(|| {
+        match kind {
+            Kind::D3d11(dev) => d3d11::Renderer::new(dev)
+                .map(Drawer::D3d11)
+                .unwrap_or(Drawer::None),
+            Kind::D3d12(dev) => d3d12::Renderer::new(dev, swap)
+                .map(Drawer::D3d12)
+                .unwrap_or(Drawer::None),
+            Kind::Other => Drawer::None,
+        }
     }))
 }
 
@@ -575,7 +739,9 @@ fn on_present(swap: usize, lower: bool) {
         };
         if let Some(removed) = removed {
             drop(removed);
-            log!("video: this swap chain's frames go through Vulkan underneath (a translation layer): drawn into and copied there; this side's drawing and copying let go");
+            log!(
+                "video: this swap chain's frames go through Vulkan underneath (a translation layer): drawn into and copied there; this side's drawing and copying let go"
+            );
         }
     }
     let (f, cap) = if lower { (None, false) } else { (f, cap) };
@@ -602,7 +768,16 @@ fn on_present(swap: usize, lower: bool) {
         Kind::D3d11(dev) => {
             super::report_viewport(desc.width, desc.height, desc.window, "d3d11");
             let mut tex = 0usize;
-            if vcall!(swap, 9, fn(u32, *const Guid, *mut usize) -> i32, 0, &IID_ID3D11TEXTURE2D, &mut tex) < 0 || tex == 0 {
+            if vcall!(
+                swap,
+                9,
+                fn(u32, *const Guid, *mut usize) -> i32,
+                0,
+                &IID_ID3D11TEXTURE2D,
+                &mut tex
+            ) < 0
+                || tex == 0
+            {
                 return;
             }
             if let Some(f) = f
@@ -633,7 +808,9 @@ fn on_present(swap: usize, lower: bool) {
             if cap && capture::pixels() {
                 // Under Wine a Direct3D 12 game draws through VKD3D, whose Vulkan frames are
                 // read back; Direct3D 12's own aren't (yet).
-                crate::log_throttled!(1, |_| log!("video: this Direct3D 12 game's frames can't be read back as pixels; the session doesn't show them"));
+                crate::log_throttled!(1, |_| log!(
+                    "video: this Direct3D 12 game's frames can't be read back as pixels; the session doesn't show them"
+                ));
             } else if cap {
                 // The copy goes on the queue the swap chain presents on, after the frame:
                 // the one it was made on, else the first direct queue the game used (its
@@ -642,7 +819,9 @@ fn on_present(swap: usize, lower: bool) {
                     Some(queue) => s.capture12.capture(dev, queue.raw(), swap, space),
                     None => {
                         d3d12::install();
-                        crate::log_throttled!(1, |_| log!("video: waiting to see the Direct3D 12 game's command queue before copying its frames"));
+                        crate::log_throttled!(1, |_| log!(
+                            "video: waiting to see the Direct3D 12 game's command queue before copying its frames"
+                        ));
                     }
                 }
             }
@@ -658,7 +837,9 @@ fn on_present(swap: usize, lower: bool) {
 /// colour space changes (a game may call this every frame without changing anything, and
 /// a new set each time would leave the session's pane between sets).
 fn before_resize(swap: usize, w: u32, h: u32) {
-    crate::log_throttled!(3, |n| log!("video: the game resizes its swap chain's buffers to {w}x{h} (0: its window's size) (call {n})"));
+    crate::log_throttled!(3, |n| log!(
+        "video: the game resizes its swap chain's buffers to {w}x{h} (0: its window's size) (call {n})"
+    ));
     let mut st = crate::sys::lock(&STATES);
     if let Some(s) = st.iter_mut().find(|s| s.swap == swap)
         && let Some(Drawer::D3d12(r)) = &mut s.drawer
@@ -686,7 +867,11 @@ fn after_resize(swap: usize, w: u32, h: u32, hr: i32) {
 /// The window `swap` presents to.
 fn window_of(swap: usize) -> usize {
     let mut desc: SwapChainDesc = unsafe { std::mem::zeroed() };
-    if vcall!(swap, 12, fn(*mut SwapChainDesc) -> i32, &mut desc) < 0 { 0 } else { desc.window }
+    if vcall!(swap, 12, fn(*mut SwapChainDesc) -> i32, &mut desc) < 0 {
+        0
+    } else {
+        desc.window
+    }
 }
 
 thread_local! {
@@ -734,7 +919,11 @@ const OCCLUDED: i32 = 0x087A_0001;
 /// A split-screen copy's window is behind the session's: its presents are answered as
 /// shown, so a game that stops drawing while hidden keeps going.
 fn not_occluded(hr: i32) -> i32 {
-    if hr == OCCLUDED && crate::window::in_pane() { 0 } else { hr }
+    if hr == OCCLUDED && crate::window::in_pane() {
+        0
+    } else {
+        hr
+    }
 }
 
 crate::sys::ffi::ffi_fn! {
@@ -792,8 +981,8 @@ crate::sys::ffi::ffi_fn! {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::capture;
+    use super::*;
 
     #[test]
     fn early_guard_restores_nested_reentrancy_flag() {
@@ -805,7 +994,10 @@ mod tests {
                 let _inner = super::super::FlagGuard::enter(&EARLY);
                 assert!(EARLY.with(|e| e.get()));
             }
-            assert!(EARLY.with(|e| e.get()), "outer guard still active after inner drop");
+            assert!(
+                EARLY.with(|e| e.get()),
+                "outer guard still active after inner drop"
+            );
         }
         assert!(!EARLY.with(|e| e.get()), "flag cleared after outer drop");
     }
@@ -814,18 +1006,28 @@ mod tests {
     /// without it a float swap chain is scRGB and the rest sRGB.
     #[test]
     fn colour_spaces_follow_their_swap_chain() {
-        use peerparty_protocol::frame_ring::{COLOR_SPACE_HDR10, COLOR_SPACE_SCRGB, COLOR_SPACE_SRGB};
+        use peerparty_protocol::frame_ring::{
+            COLOR_SPACE_HDR10, COLOR_SPACE_SCRGB, COLOR_SPACE_SRGB,
+        };
         let (a, b) = (0x7000_1230usize, 0x7000_4560usize);
         assert_eq!(color_space(a, 24), COLOR_SPACE_SRGB);
         assert_eq!(color_space(a, 10), COLOR_SPACE_SCRGB);
         note_color_space(a, COLOR_SPACE_HDR10);
         assert_eq!(color_space(a, 24), COLOR_SPACE_HDR10);
-        assert_eq!(color_space(b, 24), COLOR_SPACE_SRGB, "another swap chain's own");
+        assert_eq!(
+            color_space(b, 24),
+            COLOR_SPACE_SRGB,
+            "another swap chain's own"
+        );
         note_color_space(a, COLOR_SPACE_SRGB);
         assert_eq!(color_space(a, 24), COLOR_SPACE_SRGB, "HDR turned off");
         note_color_space(a, COLOR_SPACE_HDR10);
         forget(a);
-        assert_eq!(color_space(a, 24), COLOR_SPACE_SRGB, "a new swap chain where it was");
+        assert_eq!(
+            color_space(a, 24),
+            COLOR_SPACE_SRGB,
+            "a new swap chain where it was"
+        );
     }
 
     #[test]
@@ -848,9 +1050,16 @@ mod tests {
         };
         assert!(!map.is_null());
         let view = unsafe { MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, size) }.Value as *mut u32;
-        let header = unsafe { peerparty_protocol::shm::FrameHeader::from_raw(view as *const u8, size) }.unwrap();
+        let header =
+            unsafe { peerparty_protocol::shm::FrameHeader::from_raw(view as *const u8, size) }
+                .unwrap();
         header.init(w * h);
-        let frame = peerparty_protocol::shm::FrameWrite { visible: true, w, h, ..Default::default() };
+        let frame = peerparty_protocol::shm::FrameWrite {
+            visible: true,
+            w,
+            h,
+            ..Default::default()
+        };
         header.publish(&frame, || {
             for i in 0..(w * h) as usize {
                 unsafe { *view.add(peerparty_protocol::shm::HEADER_SIZE / 4 + i) = 0x8080_0000 };
@@ -860,8 +1069,25 @@ mod tests {
         super::super::attach(&name);
         assert!(PRESENT.get().is_some(), "Present hooked");
         let win = HiddenWindow::new().unwrap();
-        type Create = unsafe extern "system" fn(usize, u32, usize, u32, *const u32, u32, u32, *const SwapChainDesc, *mut usize, *mut usize, *mut u32, *mut usize) -> i32;
-        let create: Create = unsafe { std::mem::transmute(com::proc(com::module("d3d11.dll"), c"D3D11CreateDeviceAndSwapChain").unwrap()) };
+        type Create = unsafe extern "system" fn(
+            usize,
+            u32,
+            usize,
+            u32,
+            *const u32,
+            u32,
+            u32,
+            *const SwapChainDesc,
+            *mut usize,
+            *mut usize,
+            *mut u32,
+            *mut usize,
+        ) -> i32;
+        let create: Create = unsafe {
+            std::mem::transmute(
+                com::proc(com::module("d3d11.dll"), c"D3D11CreateDeviceAndSwapChain").unwrap(),
+            )
+        };
         let desc = SwapChainDesc {
             width: w,
             height: h,
@@ -880,18 +1106,62 @@ mod tests {
             flags: 0,
         };
         let (mut swap, mut dev, mut fl, mut ctx) = (0usize, 0usize, 0u32, 0usize);
-        assert!(unsafe { create(0, 5, 0, 0x20, std::ptr::null(), 0, 7, &desc, &mut swap, &mut dev, &mut fl, &mut ctx) } >= 0);
+        assert!(
+            unsafe {
+                create(
+                    0,
+                    5,
+                    0,
+                    0x20,
+                    std::ptr::null(),
+                    0,
+                    7,
+                    &desc,
+                    &mut swap,
+                    &mut dev,
+                    &mut fl,
+                    &mut ctx,
+                )
+            } >= 0
+        );
         let mut tex = 0usize;
-        assert!(vcall!(swap, 9, fn(u32, *const Guid, *mut usize) -> i32, 0, &IID_ID3D11TEXTURE2D, &mut tex) >= 0);
+        assert!(
+            vcall!(
+                swap,
+                9,
+                fn(u32, *const Guid, *mut usize) -> i32,
+                0,
+                &IID_ID3D11TEXTURE2D,
+                &mut tex
+            ) >= 0
+        );
         let mut rtv = 0usize;
-        assert!(vcall!(dev, 9, fn(usize, usize, *mut usize) -> i32, tex, 0, &mut rtv) >= 0);
-        vcall!(ctx, 50, fn(usize, *const f32) -> (), rtv, [0.0f32, 0.0, 1.0, 1.0].as_ptr());
+        assert!(
+            vcall!(
+                dev,
+                9,
+                fn(usize, usize, *mut usize) -> i32,
+                tex,
+                0,
+                &mut rtv
+            ) >= 0
+        );
+        vcall!(
+            ctx,
+            50,
+            fn(usize, *const f32) -> (),
+            rtv,
+            [0.0f32, 0.0, 1.0, 1.0].as_ptr()
+        );
         let hr = vcall!(swap, 8, fn(u32, u32) -> i32, 0, 0);
         assert!(hr >= 0, "Present {hr:#x}");
         let px = d3d11::read_pixels(dev, ctx, tex, w, h);
         let p = px[(h / 2 * w + w / 2) as usize];
         let (r, b) = ((p >> 16) & 0xff, p & 0xff);
-        assert!((r as i32 - 128).abs() <= 2 && (b as i32 - 127).abs() <= 2, "pixel {p:#x}");
+        assert!(
+            (r as i32 - 128).abs() <= 2 && (b as i32 - 127).abs() <= 2,
+            "pixel {p:#x}"
+        );
         assert_eq!(super::super::api(), "Direct3D 11");
         for o in [rtv, tex, ctx, dev, swap] {
             release(o);
@@ -904,32 +1174,81 @@ mod tests {
     /// hook's work is called directly: installing every hook here would race other tests.)
     #[test]
     fn d3d12_presents_are_copied_for_the_session() {
-        const IID_IDXGIFACTORY2: Guid = Guid(0x50c83a1c, 0xe072, 0x4c48, [0x87, 0xb0, 0x36, 0x30, 0xfa, 0x36, 0xa6, 0xd0]);
-        const IID_IDXGIFACTORY4: Guid = Guid(0x1bc6ea02, 0xef36, 0x464f, [0xbf, 0x0c, 0x21, 0xca, 0x39, 0xe5, 0x16, 0x8a]);
-        const IID_IDXGIADAPTER: Guid = Guid(0x2411e7e1, 0x12ac, 0x4ccf, [0xbd, 0x14, 0x97, 0x98, 0xe8, 0x53, 0x4d, 0xc0]);
+        const IID_IDXGIFACTORY2: Guid = Guid(
+            0x50c83a1c,
+            0xe072,
+            0x4c48,
+            [0x87, 0xb0, 0x36, 0x30, 0xfa, 0x36, 0xa6, 0xd0],
+        );
+        const IID_IDXGIFACTORY4: Guid = Guid(
+            0x1bc6ea02,
+            0xef36,
+            0x464f,
+            [0xbf, 0x0c, 0x21, 0xca, 0x39, 0xe5, 0x16, 0x8a],
+        );
+        const IID_IDXGIADAPTER: Guid = Guid(
+            0x2411e7e1,
+            0x12ac,
+            0x4ccf,
+            [0xbd, 0x14, 0x97, 0x98, 0xe8, 0x53, 0x4d, 0xc0],
+        );
         let _turn = crate::sys::lock(&capture::tests::SERIAL);
         let _ = com::load("d3d11.dll");
         let (_map, name) = capture::tests::session_ring();
         capture::configure(true, Some(&name), None);
 
         type CreateFactory = unsafe extern "system" fn(*const Guid, *mut usize) -> i32;
-        let cf: CreateFactory = unsafe { std::mem::transmute(com::proc(com::load("dxgi.dll"), c"CreateDXGIFactory1").unwrap()) };
+        let cf: CreateFactory = unsafe {
+            std::mem::transmute(com::proc(com::load("dxgi.dll"), c"CreateDXGIFactory1").unwrap())
+        };
         let mut factory = 0usize;
         assert!(unsafe { cf(&com::IID_IDXGIFACTORY1, &mut factory) } >= 0);
-        let (f2, f4) = (com::query(factory, &IID_IDXGIFACTORY2), com::query(factory, &IID_IDXGIFACTORY4));
+        let (f2, f4) = (
+            com::query(factory, &IID_IDXGIFACTORY2),
+            com::query(factory, &IID_IDXGIFACTORY4),
+        );
         let mut adapter = 0usize;
-        assert!(vcall!(f4, 27, fn(*const Guid, *mut usize) -> i32, &IID_IDXGIADAPTER, &mut adapter) >= 0);
+        assert!(
+            vcall!(
+                f4,
+                27,
+                fn(*const Guid, *mut usize) -> i32,
+                &IID_IDXGIADAPTER,
+                &mut adapter
+            ) >= 0
+        );
         type Create12 = unsafe extern "system" fn(usize, u32, *const Guid, *mut usize) -> i32;
-        let c12: Create12 = unsafe { std::mem::transmute(com::proc(com::load("d3d12.dll"), c"D3D12CreateDevice").unwrap()) };
+        let c12: Create12 = unsafe {
+            std::mem::transmute(com::proc(com::load("d3d12.dll"), c"D3D12CreateDevice").unwrap())
+        };
         let mut dev = 0usize;
         assert!(unsafe { c12(adapter, 0xb000, &IID_ID3D12DEVICE, &mut dev) } >= 0);
         let mut queue = 0usize;
-        assert!(vcall!(dev, 8, fn(*const u32, *const Guid, *mut usize) -> i32, [0u32; 4].as_ptr(), &com::IID_ID3D12COMMANDQUEUE, &mut queue) >= 0);
+        assert!(
+            vcall!(
+                dev,
+                8,
+                fn(*const u32, *const Guid, *mut usize) -> i32,
+                [0u32; 4].as_ptr(),
+                &com::IID_ID3D12COMMANDQUEUE,
+                &mut queue
+            ) >= 0
+        );
         let win = HiddenWindow::new().unwrap();
         // DXGI_SWAP_CHAIN_DESC1: 64x32 BGRA, 2 buffers, flip-discard.
         let desc: [u32; 12] = [64, 32, 87, 0, 1, 0, 0x20, 2, 0, 4, 0, 0];
         let mut swap = 0usize;
-        let hr = vcall!(f2, 15, fn(usize, usize, *const u32, usize, usize, *mut usize) -> i32, queue, win.0 as usize, desc.as_ptr(), 0, 0, &mut swap);
+        let hr = vcall!(
+            f2,
+            15,
+            fn(usize, usize, *const u32, usize, usize, *mut usize) -> i32,
+            queue,
+            win.0 as usize,
+            desc.as_ptr(),
+            0,
+            0,
+            &mut swap
+        );
         assert!(hr >= 0 && swap != 0, "CreateSwapChainForHwnd {hr:#x}");
         // What fullscreen.rs's CreateSwapChainForHwnd hook notes.
         d3d12::note_swap(swap, queue);
@@ -953,44 +1272,103 @@ mod tests {
     /// chain state and Direct3D 12 command-queue refs before the game tears down its device.
     #[test]
     fn wm_ncdestroy_releases_d3d12_swap_chain_state() {
-        const IID_IDXGIFACTORY2: Guid = Guid(0x50c83a1c, 0xe072, 0x4c48, [0x87, 0xb0, 0x36, 0x30, 0xfa, 0x36, 0xa6, 0xd0]);
-        const IID_IDXGIFACTORY4: Guid = Guid(0x1bc6ea02, 0xef36, 0x464f, [0xbf, 0x0c, 0x21, 0xca, 0x39, 0xe5, 0x16, 0x8a]);
-        const IID_IDXGIADAPTER: Guid = Guid(0x2411e7e1, 0x12ac, 0x4ccf, [0xbd, 0x14, 0x97, 0x98, 0xe8, 0x53, 0x4d, 0xc0]);
+        const IID_IDXGIFACTORY2: Guid = Guid(
+            0x50c83a1c,
+            0xe072,
+            0x4c48,
+            [0x87, 0xb0, 0x36, 0x30, 0xfa, 0x36, 0xa6, 0xd0],
+        );
+        const IID_IDXGIFACTORY4: Guid = Guid(
+            0x1bc6ea02,
+            0xef36,
+            0x464f,
+            [0xbf, 0x0c, 0x21, 0xca, 0x39, 0xe5, 0x16, 0x8a],
+        );
+        const IID_IDXGIADAPTER: Guid = Guid(
+            0x2411e7e1,
+            0x12ac,
+            0x4ccf,
+            [0xbd, 0x14, 0x97, 0x98, 0xe8, 0x53, 0x4d, 0xc0],
+        );
         let _turn = crate::sys::lock(&capture::tests::SERIAL);
         let _ = com::load("d3d11.dll");
         let (_map, name) = capture::tests::session_ring();
         capture::configure(true, Some(&name), None);
 
         type CreateFactory = unsafe extern "system" fn(*const Guid, *mut usize) -> i32;
-        let cf: CreateFactory = unsafe { std::mem::transmute(com::proc(com::load("dxgi.dll"), c"CreateDXGIFactory1").unwrap()) };
+        let cf: CreateFactory = unsafe {
+            std::mem::transmute(com::proc(com::load("dxgi.dll"), c"CreateDXGIFactory1").unwrap())
+        };
         let mut factory = 0usize;
         assert!(unsafe { cf(&com::IID_IDXGIFACTORY1, &mut factory) } >= 0);
-        let (f2, f4) = (com::query(factory, &IID_IDXGIFACTORY2), com::query(factory, &IID_IDXGIFACTORY4));
+        let (f2, f4) = (
+            com::query(factory, &IID_IDXGIFACTORY2),
+            com::query(factory, &IID_IDXGIFACTORY4),
+        );
         let mut adapter = 0usize;
-        assert!(vcall!(f4, 27, fn(*const Guid, *mut usize) -> i32, &IID_IDXGIADAPTER, &mut adapter) >= 0);
+        assert!(
+            vcall!(
+                f4,
+                27,
+                fn(*const Guid, *mut usize) -> i32,
+                &IID_IDXGIADAPTER,
+                &mut adapter
+            ) >= 0
+        );
         type Create12 = unsafe extern "system" fn(usize, u32, *const Guid, *mut usize) -> i32;
-        let c12: Create12 = unsafe { std::mem::transmute(com::proc(com::load("d3d12.dll"), c"D3D12CreateDevice").unwrap()) };
+        let c12: Create12 = unsafe {
+            std::mem::transmute(com::proc(com::load("d3d12.dll"), c"D3D12CreateDevice").unwrap())
+        };
         let mut dev = 0usize;
         assert!(unsafe { c12(adapter, 0xb000, &IID_ID3D12DEVICE, &mut dev) } >= 0);
         let mut queue = 0usize;
-        assert!(vcall!(dev, 8, fn(*const u32, *const Guid, *mut usize) -> i32, [0u32; 4].as_ptr(), &com::IID_ID3D12COMMANDQUEUE, &mut queue) >= 0);
+        assert!(
+            vcall!(
+                dev,
+                8,
+                fn(*const u32, *const Guid, *mut usize) -> i32,
+                [0u32; 4].as_ptr(),
+                &com::IID_ID3D12COMMANDQUEUE,
+                &mut queue
+            ) >= 0
+        );
         let win = HiddenWindow::new().unwrap();
         let hwnd = win.0 as usize;
 
         let desc: [u32; 12] = [64, 32, 87, 0, 1, 0, 0x20, 2, 0, 4, 0, 0];
         let mut swap = 0usize;
-        let hr = vcall!(f2, 15, fn(usize, usize, *const u32, usize, usize, *mut usize) -> i32, queue, hwnd, desc.as_ptr(), 0, 0, &mut swap);
+        let hr = vcall!(
+            f2,
+            15,
+            fn(usize, usize, *const u32, usize, usize, *mut usize) -> i32,
+            queue,
+            hwnd,
+            desc.as_ptr(),
+            0,
+            0,
+            &mut swap
+        );
         assert!(hr >= 0 && swap != 0, "CreateSwapChainForHwnd {hr:#x}");
         d3d12::note_swap(swap, queue);
         on_present(swap, false);
-        assert!(crate::sys::lock(&STATES).iter().any(|s| s.swap == swap && s.window == hwnd));
+        assert!(
+            crate::sys::lock(&STATES)
+                .iter()
+                .any(|s| s.swap == swap && s.window == hwnd)
+        );
         assert_eq!(d3d12::swap_queue(swap).map(|q| q.raw()), Some(queue));
 
         // Simulate WM_NCDESTROY cleanup via window_destroyed.
         drop(win);
         super::window_destroyed(hwnd);
-        assert!(!crate::sys::lock(&STATES).iter().any(|s| s.swap == swap), "swap chain state released");
-        assert!(d3d12::swap_queue(swap).is_none(), "D3D12 swap queue released");
+        assert!(
+            !crate::sys::lock(&STATES).iter().any(|s| s.swap == swap),
+            "swap chain state released"
+        );
+        assert!(
+            d3d12::swap_queue(swap).is_none(),
+            "D3D12 swap queue released"
+        );
 
         capture::configure(false, None, None);
         for o in [swap, queue, dev, adapter, f4, f2, factory] {

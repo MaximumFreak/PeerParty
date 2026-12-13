@@ -32,22 +32,21 @@ use peerparty_protocol::session::{LayoutPreset, PaneFit, PaneRect, PaneSlot};
 
 use crate::host::instance::InstanceConn;
 
-
 use peerparty_launcher_gfx::geometry;
 mod input_sync;
 mod overlay;
-#[cfg(windows)]
-pub(crate) mod win;
 #[cfg(test)]
 mod tests;
+#[cfg(windows)]
+pub(crate) mod win;
 
 pub use geometry::compute_fit_rotated_aspect;
 #[cfg(any(windows, test))]
 pub use geometry::effective_source_size;
-#[cfg(test)]
-pub use geometry::{compute_fit, fit_aspect, map_point_to_source, map_point_to_source_uv};
 #[cfg(any(windows, unix))]
 pub use geometry::map_point_to_source_uv_rotated;
+#[cfg(test)]
+pub use geometry::{compute_fit, fit_aspect, map_point_to_source, map_point_to_source_uv};
 pub use peerparty_launcher_rt::display::{MonitorBounds, MonitorInfo};
 
 use geometry::{CYCLE, CYCLE_3, CYCLE_3_MULTI, CYCLE_MULTI, HIDDEN};
@@ -111,7 +110,10 @@ pub struct CompositorWindow {
     #[cfg(windows)]
     outputs: Vec<Option<win::HostWindow>>,
     #[cfg(windows)]
-    cached_surfaces: Vec<(Option<Arc<crate::host::gpu::RingBlock>>, Option<Arc<crate::host::gpu::SharedSurface>>)>,
+    cached_surfaces: Vec<(
+        Option<Arc<crate::host::gpu::RingBlock>>,
+        Option<Arc<crate::host::gpu::SharedSurface>>,
+    )>,
     #[cfg(windows)]
     pane_toasts: Vec<Option<Arc<crate::host::gpu::PaneToast>>>,
     #[cfg(windows)]
@@ -119,7 +121,10 @@ pub struct CompositorWindow {
     #[cfg(unix)]
     outputs: Vec<Option<crate::host::x11::LinuxWindow>>,
     #[cfg(unix)]
-    cached_pixels: Vec<(Option<Arc<crate::host::ring::RingBlock>>, Option<Arc<crate::host::ring::PixelFrames>>)>,
+    cached_pixels: Vec<(
+        Option<Arc<crate::host::ring::RingBlock>>,
+        Option<Arc<crate::host::ring::PixelFrames>>,
+    )>,
     #[cfg(unix)]
     cached_dmabufs: Vec<Option<Arc<crate::host::dmabuf::DmabufReceiver>>>,
     #[cfg(unix)]
@@ -143,7 +148,11 @@ impl CompositorWindow {
     }
 
     /// The layout alone across `monitors` (non-empty; `monitors[0]` is the anchor monitor).
-    pub fn new_multi(layout: LayoutPreset, mut monitors: Vec<MonitorBounds>, count: usize) -> CompositorWindow {
+    pub fn new_multi(
+        layout: LayoutPreset,
+        mut monitors: Vec<MonitorBounds>,
+        count: usize,
+    ) -> CompositorWindow {
         if monitors.is_empty() {
             monitors.push(MonitorBounds::primary());
         }
@@ -213,10 +222,17 @@ impl CompositorWindow {
     /// or global, resolving `RENDER_SCALE_AUTO` against copy `i`'s aspect-fitted virtual pane
     /// dimensions and active player count).
     pub fn pane_render_scale(&self, i: usize) -> u8 {
-        let raw = self.pane_render_scales.get(i).copied().flatten().unwrap_or(self.render_scale);
+        let raw = self
+            .pane_render_scales
+            .get(i)
+            .copied()
+            .flatten()
+            .unwrap_or(self.render_scale);
         if raw == peerparty_protocol::session::RENDER_SCALE_AUTO {
             if let Some((w, h)) = self.unscaled_virtual_size(i) {
-                return peerparty_protocol::session::auto_low_power_render_scale_for(w, h, self.count);
+                return peerparty_protocol::session::auto_low_power_render_scale_for(
+                    w, h, self.count,
+                );
             }
         }
         peerparty_protocol::session::resolve_render_scale_for(1280, 800, raw, self.count)
@@ -232,8 +248,13 @@ impl CompositorWindow {
         if self.pane_render_scales.len() <= i {
             self.pane_render_scales.resize(i + 1, None);
         }
-        self.pane_render_scales[i] =
-            scale.map(|s| if s == 0 || s >= 100 { 100 } else { s.clamp(peerparty_protocol::session::MIN_RENDER_SCALE, 100) });
+        self.pane_render_scales[i] = scale.map(|s| {
+            if s == 0 || s >= 100 {
+                100
+            } else {
+                s.clamp(peerparty_protocol::session::MIN_RENDER_SCALE, 100)
+            }
+        });
     }
 
     /// Clears all per-player resolution scale overrides so every player follows the global scale.
@@ -260,7 +281,10 @@ impl CompositorWindow {
     /// monitor `m`'s output window is running natively on Wayland.
     #[cfg(unix)]
     pub fn monitor_live_scale(&self, m: usize) -> Option<f32> {
-        self.outputs.get(m).and_then(Option::as_ref).and_then(|w| w.live_scale())
+        self.outputs
+            .get(m)
+            .and_then(Option::as_ref)
+            .and_then(|w| w.live_scale())
     }
 
     /// True if pane `i`'s output window has an active GPU compositor capable of drawing
@@ -268,7 +292,11 @@ impl CompositorWindow {
     #[cfg(windows)]
     pub fn has_gpu_toast(&self, i: usize) -> bool {
         let m = self.pane_monitor(i);
-        self.outputs.get(m).and_then(Option::as_ref).and_then(|w| w.gpu.as_ref()).is_some_and(|g| !g.device_failed())
+        self.outputs
+            .get(m)
+            .and_then(Option::as_ref)
+            .and_then(|w| w.gpu.as_ref())
+            .is_some_and(|g| !g.device_failed())
     }
 
     /// Sets or clears pane `i`'s GPU corner toast (drawn inside pane `i` in Layer 1).
@@ -287,7 +315,8 @@ impl CompositorWindow {
         }
         self.pane_toasts[i] = toast.clone();
         let m = self.pane_monitor(i);
-        let hosting_other = self.stage_host_monitor == Some(m) && self.stage_monitor.is_some_and(|sm| sm != m);
+        let hosting_other =
+            self.stage_host_monitor == Some(m) && self.stage_monitor.is_some_and(|sm| sm != m);
         if !hosting_other
             && let Some(w) = self.outputs.get_mut(m).and_then(Option::as_mut)
             && w.set_pane_toast(i, toast.clone())
@@ -320,7 +349,8 @@ impl CompositorWindow {
         }
         self.pane_huds[i] = hud.clone();
         let m = self.pane_monitor(i);
-        let hosting_other = self.stage_host_monitor == Some(m) && self.stage_monitor.is_some_and(|sm| sm != m);
+        let hosting_other =
+            self.stage_host_monitor == Some(m) && self.stage_monitor.is_some_and(|sm| sm != m);
         if !hosting_other
             && let Some(w) = self.outputs.get_mut(m).and_then(Option::as_mut)
             && w.set_pane_hud(i, hud.clone())
@@ -343,12 +373,21 @@ impl CompositorWindow {
         #[cfg(windows)]
         {
             let m = self.pane_monitor(i);
-            return self.outputs.get(m).and_then(Option::as_ref).and_then(|w| w.gpu.as_ref()).is_some_and(|g| g.live(i));
+            return self
+                .outputs
+                .get(m)
+                .and_then(Option::as_ref)
+                .and_then(|w| w.gpu.as_ref())
+                .is_some_and(|g| g.live(i));
         }
         #[cfg(unix)]
         {
             let m = self.pane_monitor(i);
-            return self.outputs.get(m).and_then(Option::as_ref).is_some_and(|w| w.live(i));
+            return self
+                .outputs
+                .get(m)
+                .and_then(Option::as_ref)
+                .is_some_and(|w| w.live(i));
         }
         #[cfg(not(any(windows, unix)))]
         {
@@ -363,7 +402,11 @@ impl CompositorWindow {
         #[cfg(windows)]
         {
             let m = self.pane_monitor(i);
-            return self.outputs.get(m).and_then(Option::as_ref).is_some_and(|w| w.is_dwm_fallback(i));
+            return self
+                .outputs
+                .get(m)
+                .and_then(Option::as_ref)
+                .is_some_and(|w| w.is_dwm_fallback(i));
         }
         #[cfg(not(windows))]
         {
@@ -421,7 +464,13 @@ impl CompositorWindow {
     }
 
     /// Opens the compositor with an explicit ordered monitor list (`monitors[0]` is primary).
-    pub fn open_multi(layout: LayoutPreset, monitors: Vec<MonitorBounds>, count: usize, title: &str, exe: &Path) -> CompositorWindow {
+    pub fn open_multi(
+        layout: LayoutPreset,
+        monitors: Vec<MonitorBounds>,
+        count: usize,
+        title: &str,
+        exe: &Path,
+    ) -> CompositorWindow {
         let mut c = CompositorWindow::new_multi(layout, monitors, count);
         c.seed_monitor_names(&MonitorBounds::all_info());
         c.title = title.to_string();
@@ -512,12 +561,32 @@ impl CompositorWindow {
                                 &self.title,
                                 &self.exe,
                             )
-                            .or_else(|| win::HostWindow::create_for_monitor(m, self.monitors[m], &self.title, &self.exe, false))
+                            .or_else(|| {
+                                win::HostWindow::create_for_monitor(
+                                    m,
+                                    self.monitors[m],
+                                    &self.title,
+                                    &self.exe,
+                                    false,
+                                )
+                            })
                         } else {
-                            win::HostWindow::create_for_monitor(m, self.monitors[m], &self.title, &self.exe, false)
+                            win::HostWindow::create_for_monitor(
+                                m,
+                                self.monitors[m],
+                                &self.title,
+                                &self.exe,
+                                false,
+                            )
                         }
                     } else {
-                        win::HostWindow::create_for_monitor(m, self.monitors[m], &self.title, &self.exe, true)
+                        win::HostWindow::create_for_monitor(
+                            m,
+                            self.monitors[m],
+                            &self.title,
+                            &self.exe,
+                            true,
+                        )
                     };
                     if let Some(win) = w.as_mut() {
                         win.set_upscale(self.upscale);
@@ -535,7 +604,12 @@ impl CompositorWindow {
                 #[cfg(unix)]
                 {
                     let out_name = self.last_enumerated_names.get(m).and_then(|n| n.as_deref());
-                    let w = crate::host::x11::LinuxWindow::open_named(m, self.monitors[m], out_name, &self.title);
+                    let w = crate::host::x11::LinuxWindow::open_named(
+                        m,
+                        self.monitors[m],
+                        out_name,
+                        &self.title,
+                    );
                     if let Some(win) = &w {
                         win.set_upscale(self.upscale);
                         win.set_sync_interval(self.sync_interval);
@@ -589,7 +663,13 @@ impl CompositorWindow {
         self.reconcile_monitors_with_names(
             fresh
                 .into_iter()
-                .map(|m| (m.bounds, (!m.name.is_empty()).then_some(m.name), Some(m.refresh_hz.max(30))))
+                .map(|m| {
+                    (
+                        m.bounds,
+                        (!m.name.is_empty()).then_some(m.name),
+                        Some(m.refresh_hz.max(30)),
+                    )
+                })
                 .collect(),
         )
     }
@@ -600,7 +680,9 @@ impl CompositorWindow {
         fresh: &[(MonitorBounds, Option<String>, Option<u32>)],
         used: &[bool],
     ) -> Option<usize> {
-        let name_ok = |n: &Option<String>| target_name.is_none() || n.is_none() || target_name == n.as_deref();
+        let name_ok = |n: &Option<String>| {
+            target_name.is_none() || n.is_none() || target_name == n.as_deref()
+        };
         target_name
             .and_then(|name| {
                 let mut matches = fresh
@@ -614,35 +696,59 @@ impl CompositorWindow {
                     fresh
                         .iter()
                         .enumerate()
-                        .find(|(i, (b, n, _))| !used[*i] && n.as_deref() == Some(name) && *b == target_bounds)
+                        .find(|(i, (b, n, _))| {
+                            !used[*i] && n.as_deref() == Some(name) && *b == target_bounds
+                        })
                         .or_else(|| {
                             fresh.iter().enumerate().find(|(i, (b, n, _))| {
-                                !used[*i] && n.as_deref() == Some(name) && b.x == target_bounds.x && b.y == target_bounds.y
+                                !used[*i]
+                                    && n.as_deref() == Some(name)
+                                    && b.x == target_bounds.x
+                                    && b.y == target_bounds.y
                             })
                         })
                         .map(|(i, _)| i)
                         .or(Some(first.0))
                 }
             })
-            .or_else(|| fresh.iter().enumerate().find(|(i, (b, n, _))| !used[*i] && name_ok(n) && *b == target_bounds).map(|(i, _)| i))
             .or_else(|| {
                 fresh
                     .iter()
                     .enumerate()
-                    .find(|(i, (b, n, _))| !used[*i] && name_ok(n) && b.x == target_bounds.x && b.y == target_bounds.y)
+                    .find(|(i, (b, n, _))| !used[*i] && name_ok(n) && *b == target_bounds)
+                    .map(|(i, _)| i)
+            })
+            .or_else(|| {
+                fresh
+                    .iter()
+                    .enumerate()
+                    .find(|(i, (b, n, _))| {
+                        !used[*i] && name_ok(n) && b.x == target_bounds.x && b.y == target_bounds.y
+                    })
                     .map(|(i, _)| i)
             })
     }
 
-    fn reconcile_monitors_with_names(&mut self, mut fresh: Vec<(MonitorBounds, Option<String>, Option<u32>)>) -> bool {
+    fn reconcile_monitors_with_names(
+        &mut self,
+        mut fresh: Vec<(MonitorBounds, Option<String>, Option<u32>)>,
+    ) -> bool {
         if fresh.is_empty() {
             return false;
         }
         // Keep the session's anchor monitor at index 0 if it is still connected: match by
         // stable connector/device name first (disambiguating duplicate model names), then
         // exact bounds, then (x, y) origin.
-        if let Some(anchor) = self.last_enumerated_monitors.first().copied().or_else(|| self.monitors.first().copied()) {
-            let anchor_name = self.last_enumerated_names.first().and_then(|n| n.as_deref());
+        if let Some(anchor) = self
+            .last_enumerated_monitors
+            .first()
+            .copied()
+            .or_else(|| self.monitors.first().copied())
+        {
+            let anchor_name = self
+                .last_enumerated_names
+                .first()
+                .and_then(|n| n.as_deref());
             let none_used = vec![false; fresh.len()];
             if let Some(idx) = Self::match_monitor_index(anchor, anchor_name, &fresh, &none_used)
                 && idx > 0
@@ -662,7 +768,9 @@ impl CompositorWindow {
                 let next_hz: Vec<u32> = fresh_hz
                     .iter()
                     .enumerate()
-                    .map(|(i, hz)| hz.unwrap_or_else(|| self.monitor_refresh_hz.get(i).copied().unwrap_or(60)))
+                    .map(|(i, hz)| {
+                        hz.unwrap_or_else(|| self.monitor_refresh_hz.get(i).copied().unwrap_or(60))
+                    })
                     .collect();
                 if next_hz != self.monitor_refresh_hz {
                     self.monitor_refresh_hz = next_hz;
@@ -683,7 +791,10 @@ impl CompositorWindow {
         let mut used = vec![false; fresh.len()];
         let mut remap: Vec<Option<usize>> = vec![None; self.last_enumerated_monitors.len()];
         for (old_m, old_b) in self.last_enumerated_monitors.iter().copied().enumerate() {
-            let old_name = self.last_enumerated_names.get(old_m).and_then(|n| n.as_deref());
+            let old_name = self
+                .last_enumerated_names
+                .get(old_m)
+                .and_then(|n| n.as_deref());
             if let Some(new_m) = Self::match_monitor_index(old_b, old_name, &fresh, &used) {
                 used[new_m] = true;
                 remap[old_m] = Some(new_m);
@@ -694,7 +805,10 @@ impl CompositorWindow {
         // its same index when that slot is still unclaimed and connector names don't conflict.
         for (old_m, slot) in remap.iter_mut().enumerate() {
             if slot.is_none() && old_m < fresh.len() && !used[old_m] {
-                let old_name = self.last_enumerated_names.get(old_m).and_then(|n| n.as_deref());
+                let old_name = self
+                    .last_enumerated_names
+                    .get(old_m)
+                    .and_then(|n| n.as_deref());
                 let new_name = fresh[old_m].1.as_deref();
                 if old_name.is_none() || new_name.is_none() || old_name == new_name {
                     used[old_m] = true;
@@ -707,7 +821,9 @@ impl CompositorWindow {
         self.monitor_refresh_hz = fresh_hz
             .iter()
             .enumerate()
-            .map(|(i, hz)| hz.unwrap_or_else(|| self.monitor_refresh_hz.get(i).copied().unwrap_or(60)))
+            .map(|(i, hz)| {
+                hz.unwrap_or_else(|| self.monitor_refresh_hz.get(i).copied().unwrap_or(60))
+            })
             .collect();
         let old_monitors = std::mem::replace(&mut self.monitors, fresh_bounds);
         let new_len = self.monitors.len();
@@ -731,7 +847,11 @@ impl CompositorWindow {
                 }
             }
             if rescued && zero_sources.len() > 1 {
-                let on_zero: Vec<usize> = slots.iter().enumerate().filter_map(|(i, s)| (s.monitor == 0).then_some(i)).collect();
+                let on_zero: Vec<usize> = slots
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, s)| (s.monitor == 0).then_some(i))
+                    .collect();
                 let preset = match on_zero.len() {
                     0 | 1 => LayoutPreset::Single,
                     2 => LayoutPreset::Horizontal,
@@ -749,7 +869,10 @@ impl CompositorWindow {
         let prev_stage_mon = self.stage_monitor;
         let next_stage_host = prev_stage_host.and_then(remap_mon);
         let next_stage_mon = prev_stage_mon.and_then(remap_mon);
-        if next_stage_host.is_some() && next_stage_mon.is_some() && next_stage_host != next_stage_mon {
+        if next_stage_host.is_some()
+            && next_stage_mon.is_some()
+            && next_stage_host != next_stage_mon
+        {
             self.stage_host_monitor = next_stage_host;
             self.stage_monitor = next_stage_mon;
         } else if prev_stage_host.is_some() || prev_stage_mon.is_some() {
@@ -779,7 +902,9 @@ impl CompositorWindow {
             #[cfg(unix)]
             let bounds_shifted = old_monitors.get(m) != self.monitors.get(m);
             let geom_shifted = match (old_monitors.get(m), self.monitors.get(m)) {
-                (Some(a), Some(b)) => (a.x, a.y, a.width, a.height) != (b.x, b.y, b.width, b.height),
+                (Some(a), Some(b)) => {
+                    (a.x, a.y, a.width, a.height) != (b.x, b.y, b.width, b.height)
+                }
                 (None, None) => false,
                 _ => true,
             };
@@ -933,7 +1058,9 @@ impl CompositorWindow {
 
     /// 0-based monitor index hosting copy `i`.
     pub fn pane_monitor(&self, i: usize) -> usize {
-        self.slots.get(i).map_or(0, |s| usize::from(s.monitor).min(self.monitors.len().saturating_sub(1)))
+        self.slots.get(i).map_or(0, |s| {
+            usize::from(s.monitor).min(self.monitors.len().saturating_sub(1))
+        })
     }
 
     /// Stable OS connector/device name for monitor `m` (e.g. `eDP-1`, `HDMI-A-1`).
@@ -984,9 +1111,17 @@ impl CompositorWindow {
     fn unscaled_virtual_size(&self, i: usize) -> Option<(u32, u32)> {
         let pane = self.told_panes().get(i).copied()?;
         let mb = self.pane_bounds(i);
-        let slot = self.slots.get(i).copied().unwrap_or_else(|| PaneSlot::new(peerparty_protocol::session::NormRect::FULL));
+        let slot = self
+            .slots
+            .get(i)
+            .copied()
+            .unwrap_or_else(|| PaneSlot::new(peerparty_protocol::session::NormRect::FULL));
         Some(if self.zoomed && i == self.focus {
-            if slot.is_quarter_turn() { (pane.height, pane.width) } else { (pane.width, pane.height) }
+            if slot.is_quarter_turn() {
+                (pane.height, pane.width)
+            } else {
+                (pane.width, pane.height)
+            }
         } else if slot.is_quarter_turn() {
             slot.virtual_size_for(pane.width, pane.height, mb.width, mb.height)
         } else {
@@ -998,14 +1133,22 @@ impl CompositorWindow {
     /// dimensions when rotated 90°/270°, and applying `render_scale` when below 100%).
     pub fn virtual_size(&self, i: usize) -> Option<(u32, u32)> {
         let (w, h) = self.unscaled_virtual_size(i)?;
-        let raw = self.pane_render_scale_override(i).unwrap_or(self.render_scale);
-        Some(peerparty_protocol::session::scale_dimensions_for(w, h, raw, self.count))
+        let raw = self
+            .pane_render_scale_override(i)
+            .unwrap_or(self.render_scale);
+        Some(peerparty_protocol::session::scale_dimensions_for(
+            w, h, raw, self.count,
+        ))
     }
 
     /// Pane `i` on the virtual desktop, as its copy is told it (`told_panes`).
     pub fn screen_pane(&self, i: usize) -> Option<PaneRect> {
         let mb = self.pane_bounds(i);
-        self.told_panes().get(i).map(|p| PaneRect { x: p.x.saturating_add(mb.x), y: p.y.saturating_add(mb.y), ..*p })
+        self.told_panes().get(i).map(|p| PaneRect {
+            x: p.x.saturating_add(mb.x),
+            y: p.y.saturating_add(mb.y),
+            ..*p
+        })
     }
 
     /// The pane each copy is told (its window and resolution follow it): its layout pane
@@ -1017,7 +1160,12 @@ impl CompositorWindow {
             && let Some(p) = panes.get_mut(self.focus)
         {
             let mb = self.pane_bounds(self.focus);
-            *p = PaneRect { x: 0, y: 0, width: mb.width, height: mb.height };
+            *p = PaneRect {
+                x: 0,
+                y: 0,
+                width: mb.width,
+                height: mb.height,
+            };
         }
         panes
     }
@@ -1029,8 +1177,15 @@ impl CompositorWindow {
             return self.panes.clone();
         }
         let mb = self.pane_bounds(self.focus);
-        let whole = PaneRect { x: 0, y: 0, width: mb.width, height: mb.height };
-        (0..self.panes.len()).map(|i| if i == self.focus { whole } else { HIDDEN }).collect()
+        let whole = PaneRect {
+            x: 0,
+            y: 0,
+            width: mb.width,
+            height: mb.height,
+        };
+        (0..self.panes.len())
+            .map(|i| if i == self.focus { whole } else { HIDDEN })
+            .collect()
     }
 
     pub fn focused(&self) -> usize {
@@ -1044,9 +1199,16 @@ impl CompositorWindow {
     /// The pane under client point `(x, y)` on `monitor` (highest Z-order wins for
     /// overlapping Picture-in-Picture panes).
     pub fn pane_at_on(&self, monitor: usize, x: i32, y: i32) -> Option<usize> {
-        let inside = |p: &PaneRect| x >= p.x && y >= p.y && i64::from(x) < i64::from(p.x) + i64::from(p.width) && i64::from(y) < i64::from(p.y) + i64::from(p.height);
+        let inside = |p: &PaneRect| {
+            x >= p.x
+                && y >= p.y
+                && i64::from(x) < i64::from(p.x) + i64::from(p.width)
+                && i64::from(y) < i64::from(p.y) + i64::from(p.height)
+        };
         let panes = self.display_panes();
-        let mut order: Vec<usize> = (0..panes.len()).filter(|&i| self.pane_monitor(i) == monitor).collect();
+        let mut order: Vec<usize> = (0..panes.len())
+            .filter(|&i| self.pane_monitor(i) == monitor)
+            .collect();
         order.sort_by_key(|&i| (self.slots.get(i).map_or(0, |s| s.z), i));
         order.into_iter().rev().find(|&i| inside(&panes[i]))
     }
@@ -1060,7 +1222,11 @@ impl CompositorWindow {
     fn recompute(&mut self) {
         self.slots = self.layout.to_slots_for(self.count, self.monitors.len());
         self.panes = match &self.layout {
-            LayoutPreset::Custom(_) => self.layout.compute_panes(self.monitors[0].width, self.monitors[0].height, self.count),
+            LayoutPreset::Custom(_) => self.layout.compute_panes(
+                self.monitors[0].width,
+                self.monitors[0].height,
+                self.count,
+            ),
             _ => self
                 .slots
                 .iter()
@@ -1084,30 +1250,58 @@ impl CompositorWindow {
         #[cfg(windows)]
         {
             let shown = self.display_panes();
-            let slot_meta: Vec<(PaneFit, u8, u8, peerparty_protocol::session::VirtualAspect, usize)> = self
+            let slot_meta: Vec<(
+                PaneFit,
+                u8,
+                u8,
+                peerparty_protocol::session::VirtualAspect,
+                usize,
+            )> = self
                 .slots
                 .iter()
-                .map(|s| (s.fit, s.z, s.rotation, s.aspect, usize::from(s.monitor).min(self.monitors.len().saturating_sub(1))))
+                .map(|s| {
+                    (
+                        s.fit,
+                        s.z,
+                        s.rotation,
+                        s.aspect,
+                        usize::from(s.monitor).min(self.monitors.len().saturating_sub(1)),
+                    )
+                })
                 .collect();
             for m in 0..self.outputs.len() {
-                let Some(w) = self.outputs[m].as_mut() else { continue };
-                let target_m = if self.stage_host_monitor == Some(m) { self.stage_monitor.unwrap_or(m) } else { m };
+                let Some(w) = self.outputs[m].as_mut() else {
+                    continue;
+                };
+                let target_m = if self.stage_host_monitor == Some(m) {
+                    self.stage_monitor.unwrap_or(m)
+                } else {
+                    m
+                };
                 for (i, inst) in instances.iter().enumerate() {
-                    let (fit, z, rot, aspect, mon) = slot_meta
-                        .get(i)
-                        .copied()
-                        .unwrap_or((PaneFit::Fit, 0, 0, peerparty_protocol::session::VirtualAspect::MatchPane, 0));
+                    let (fit, z, rot, aspect, mon) = slot_meta.get(i).copied().unwrap_or((
+                        PaneFit::Fit,
+                        0,
+                        0,
+                        peerparty_protocol::session::VirtualAspect::MatchPane,
+                        0,
+                    ));
                     let on_target = mon == target_m;
                     let owned_here = self.pane_owner.get(i).copied().flatten() == Some(m);
                     if !owned_here || target_m != m {
                         if on_target && !inst.gone {
-                            let (ring, surf) = self.cached_surfaces.get(i).cloned().unwrap_or((None, None));
+                            let (ring, surf) =
+                                self.cached_surfaces.get(i).cloned().unwrap_or((None, None));
                             w.set_preview_surface(i, surf, ring);
                         } else {
                             w.set_preview_surface(i, None, None);
                         }
                     }
-                    let display_pane = if on_target { shown.get(i).copied().unwrap_or(HIDDEN) } else { HIDDEN };
+                    let display_pane = if on_target {
+                        shown.get(i).copied().unwrap_or(HIDDEN)
+                    } else {
+                        HIDDEN
+                    };
                     let vp = inst.viewport.as_ref().map(|v| (v.width, v.height));
                     w.preview_pane(i, display_pane, fit, z, rot, aspect, vp);
                 }
@@ -1117,21 +1311,42 @@ impl CompositorWindow {
         #[cfg(unix)]
         {
             let shown = self.display_panes();
-            let slot_meta: Vec<(PaneFit, u8, u8, peerparty_protocol::session::VirtualAspect, usize)> = self
+            let slot_meta: Vec<(
+                PaneFit,
+                u8,
+                u8,
+                peerparty_protocol::session::VirtualAspect,
+                usize,
+            )> = self
                 .slots
                 .iter()
-                .map(|s| (s.fit, s.z, s.rotation, s.aspect, usize::from(s.monitor).min(self.monitors.len().saturating_sub(1))))
+                .map(|s| {
+                    (
+                        s.fit,
+                        s.z,
+                        s.rotation,
+                        s.aspect,
+                        usize::from(s.monitor).min(self.monitors.len().saturating_sub(1)),
+                    )
+                })
                 .collect();
             for m in 0..self.outputs.len() {
-                let Some(w) = self.outputs[m].as_mut() else { continue };
-                let target_m = if self.stage_host_monitor == Some(m) { self.stage_monitor.unwrap_or(m) } else { m };
+                let Some(w) = self.outputs[m].as_mut() else {
+                    continue;
+                };
+                let target_m = if self.stage_host_monitor == Some(m) {
+                    self.stage_monitor.unwrap_or(m)
+                } else {
+                    m
+                };
                 for (i, inst) in instances.iter().enumerate() {
                     let mon = slot_meta.get(i).map_or(0, |s| s.4);
                     let on_target = mon == target_m;
                     let owned_here = self.pane_owner.get(i).copied().flatten() == Some(m);
                     if !owned_here || target_m != m {
                         if on_target && !inst.gone {
-                            let (ring, frames) = self.cached_pixels.get(i).cloned().unwrap_or((None, None));
+                            let (ring, frames) =
+                                self.cached_pixels.get(i).cloned().unwrap_or((None, None));
                             w.set_preview_pixels(i, frames, ring);
                         } else {
                             w.set_preview_pixels(i, None, None);
@@ -1140,10 +1355,13 @@ impl CompositorWindow {
                 }
                 let mon_panes: Vec<(PaneRect, [f32; 4], u8, u8)> = (0..shown.len())
                     .map(|i| {
-                        let (fit, z, rot, aspect, mon) = slot_meta
-                            .get(i)
-                            .copied()
-                            .unwrap_or((PaneFit::Fit, 0, 0, peerparty_protocol::session::VirtualAspect::MatchPane, 0));
+                        let (fit, z, rot, aspect, mon) = slot_meta.get(i).copied().unwrap_or((
+                            PaneFit::Fit,
+                            0,
+                            0,
+                            peerparty_protocol::session::VirtualAspect::MatchPane,
+                            0,
+                        ));
                         if mon != target_m {
                             return (HIDDEN, [0.0, 0.0, 1.0, 1.0], z, rot);
                         }
@@ -1154,8 +1372,18 @@ impl CompositorWindow {
                             .and_then(Option::as_ref)
                             .and_then(|d| d.surface())
                             .map(|s| (s.surface.width, s.surface.height))
-                            .or_else(|| self.cached_pixels.get(i).and_then(|(_, f)| f.as_ref()).map(|f| (f.width, f.height)))
-                            .or_else(|| instances.get(i).and_then(|inst| inst.viewport.as_ref()).map(|v| (v.width, v.height)))
+                            .or_else(|| {
+                                self.cached_pixels
+                                    .get(i)
+                                    .and_then(|(_, f)| f.as_ref())
+                                    .map(|f| (f.width, f.height))
+                            })
+                            .or_else(|| {
+                                instances
+                                    .get(i)
+                                    .and_then(|inst| inst.viewport.as_ref())
+                                    .map(|v| (v.width, v.height))
+                            })
                             .unwrap_or((0, 0));
                         let (dest, uv) = compute_fit_rotated_aspect(p, sw, sh, fit, rot, aspect);
                         (dest, uv, z, rot)
@@ -1185,7 +1413,10 @@ impl CompositorWindow {
             (false, true) => &CYCLE_MULTI,
             (false, false) => &CYCLE,
         };
-        let next = list.iter().position(|l| *l == self.layout).map_or(0, |i| (i + 1) % list.len());
+        let next = list
+            .iter()
+            .position(|l| *l == self.layout)
+            .map_or(0, |i| (i + 1) % list.len());
         self.set_layout(list[next].clone());
         &self.layout
     }
@@ -1219,7 +1450,6 @@ impl CompositorWindow {
         self.recompute();
         self.sync_outputs();
     }
-
 
     /// Primary output window handle (0: none).
     pub fn hwnd(&self) -> u64 {
@@ -1287,7 +1517,12 @@ impl CompositorWindow {
         #[cfg(windows)]
         {
             let m = self.pane_monitor(i);
-            if let Some(h) = self.outputs.get(m).and_then(Option::as_ref).and_then(|w| w.source_hwnd(i)) {
+            if let Some(h) = self
+                .outputs
+                .get(m)
+                .and_then(Option::as_ref)
+                .and_then(|w| w.source_hwnd(i))
+            {
                 return Some(h);
             }
             return self.outputs.iter().flatten().find_map(|w| w.source_hwnd(i));

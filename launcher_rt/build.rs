@@ -13,7 +13,10 @@ fn locales(out: &Path) {
     println!("cargo:rerun-if-changed={}", src.display());
     let dir = out.join("locales");
     std::fs::create_dir_all(&dir).expect("creating the locales folder");
-    for e in std::fs::read_dir(&src).expect("reading launcher/locales").flatten() {
+    for e in std::fs::read_dir(&src)
+        .expect("reading launcher/locales")
+        .flatten()
+    {
         let p = e.path();
         if p.extension().is_none_or(|x| x != "txt") {
             continue;
@@ -31,7 +34,8 @@ fn locales(out: &Path) {
             kept.push('\n');
         }
         let name = p.file_stem().unwrap().to_string_lossy();
-        std::fs::write(dir.join(format!("{name}.txt")), kept.as_bytes()).expect("writing a language file");
+        std::fs::write(dir.join(format!("{name}.txt")), kept.as_bytes())
+            .expect("writing a language file");
     }
 }
 
