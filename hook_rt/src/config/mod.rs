@@ -132,20 +132,28 @@ pub struct HookConfig {
 impl HookConfig {
     /// The settings in this process's environment now.
     pub fn from_env() -> HookConfig {
-        Self::from_vars(std::env::vars())
+        Self::from_vars(std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))))
     }
 
     /// The settings in `vars` (arbitrary `(key, value)` pairs, including any
-    /// `PEERPARTY_MODE_<SDK>` overrides outside the static catalog).
+    /// `PEERPARTY_MODE_<SDK>` overrides outside the static catalog). Keys are matched
+    /// ASCII case-insensitively to match Windows environment variable semantics.
     pub fn from_vars(vars: impl IntoIterator<Item = (String, String)>) -> HookConfig {
         let entries: Vec<(String, String)> = vars.into_iter().collect();
+        let prefix_len = env::MODE_PREFIX.len();
         let modes = entries
             .iter()
-            .filter_map(|(k, v)| Some((k.strip_prefix(env::MODE_PREFIX)?.to_ascii_lowercase(), v.clone())))
+            .filter_map(|(k, v)| {
+                let prefix = k.get(..prefix_len)?;
+                if !prefix.eq_ignore_ascii_case(env::MODE_PREFIX) {
+                    return None;
+                }
+                Some((k[prefix_len..].to_ascii_lowercase(), v.clone()))
+            })
             .collect();
         HookConfig {
             modes,
-            ..HookConfig::from_lookup(|k| entries.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()))
+            ..HookConfig::from_lookup(|k| entries.iter().find(|(n, _)| n.eq_ignore_ascii_case(k)).map(|(_, v)| v.clone()))
         }
     }
 
@@ -425,5 +433,20 @@ mod tests {
         assert_eq!(with_mode.mode("configtestsdk"), SdkMode::Auto);
         let without_mode = HookConfig::from_vars(std::iter::empty());
         assert_eq!(without_mode.mode("configtestsdk"), SdkMode::Lan);
+    }
+
+    #[test]
+    fn from_vars_matches_keys_case_insensitively() {
+        let c = HookConfig::from_vars([
+            ("peerparty_active".to_string(), "1".to_string()),
+            ("PeerParty_Room".to_string(), "abcd-efgh".to_string()),
+            ("peerparty_mode_photon".to_string(), "official".to_string()),
+            ("peerparty_mode_customsdk".to_string(), "auto".to_string()),
+            ("Ω_NON_ASCII_KEY".to_string(), "ignored".to_string()),
+        ]);
+        assert!(c.active);
+        assert_eq!(c.room.as_deref(), Some("abcd-efgh"));
+        assert_eq!(c.mode("photon"), SdkMode::Official);
+        assert_eq!(c.mode("customsdk"), SdkMode::Auto);
     }
 }
