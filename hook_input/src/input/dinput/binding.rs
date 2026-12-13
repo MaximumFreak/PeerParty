@@ -1,0 +1,147 @@
+//! DirectInput joystick seat binding, XInput-side HID isolation, and ownership routing.
+
+use std::sync::atomic::Ordering;
+
+use peerparty_protocol::input_shm::{InputSnapshot, VirtualPad};
+
+use super::pack::BTN_BITS;
+use super::state::{Dev, STATE, has_other_own_joystick};
+use crate::input::{
+    Policy, device, note_own_hid_read, own_hid_read, own_pad_at, seat_stamp, topology,
+};
+use crate::log;
+
+/// What joystick `d` reads in split screen: its own state (the copy's own HID
+/// controller), the virtual pad, or rest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Joy {
+    Own,
+    Pad(VirtualPad),
+    Rest,
+}
+
+/// Whether `&IG_` (XInput-side) HID controllers can be filtered by `hid_key` under `snap`:
+/// true when every connected XInput pad on this copy has its `&IG_` `hid_key` paired (or
+/// when this copy has no XInput pads at all).
+pub(super) fn xinput_isolated(snap: &InputSnapshot) -> bool {
+    if !snap.any_pad_connected() {
+        return true;
+    }
+    (0..snap.effective_pad_count()).all(|i| {
+        snap.pad_at(i)
+            .filter(|p| p.connected)
+            .is_none_or(|p| p.xinput_slot.is_none() || p.hid_key != 0)
+    })
+}
+
+/// Assigns DirectInput joystick `this` to an eligible controller port in `ports`
+/// `(port_idx, VirtualPad, own_down_count)`, returning the bound `VirtualPad` if any.
+pub(super) fn bound_port(
+    this: usize,
+    ports: &[(usize, VirtualPad, u32)],
+    real_down: u32,
+) -> Option<VirtualPad> {
+    if ports.is_empty() {
+        return None;
+    }
+    let stamp = seat_stamp();
+    let mut guard = STATE.bound.lock();
+    if guard.stamp != stamp {
+        guard.stamp = stamp;
+        guard.entries.clear();
+    }
+    // Single-pad fast path: preserves exact live-input re-learning when 1 pad is seated.
+    if ports.len() == 1 {
+        let (port, pad, own_down) = ports[0];
+        let learnt = own_down > 0 && own_down == real_down;
+        match guard.entries.first().copied() {
+            Some((d, _, true)) => return (d == this).then_some(pad),
+            Some((d, _, false)) if !learnt => return (d == this).then_some(pad),
+            Some((d, _, false)) if d == this => {
+                log!(
+                    "input: DirectInput joystick {this:#x} carries this copy's controller (its buttons went down with the controller's)"
+                );
+                guard.entries[0] = (d, port, true);
+                return Some(pad);
+            }
+            _ => {
+                log!(
+                    "input: DirectInput joystick {this:#x} carries this copy's controller ({})",
+                    if learnt {
+                        "its buttons went down with the controller's"
+                    } else {
+                        "the first one read"
+                    }
+                );
+                guard.entries.clear();
+                guard.entries.push((this, port, learnt));
+                return Some(pad);
+            }
+        }
+    }
+    // Multi-pad path: map each distinct DirectInput joystick to a distinct eligible port.
+    if let Some(&(_, port, _)) = guard.entries.iter().find(|(d, _, _)| *d == this) {
+        return ports
+            .iter()
+            .find(|(p, _, _)| *p == port)
+            .map(|(_, pad, _)| *pad);
+    }
+    if let Some(&(port, pad, own_down)) = ports
+        .iter()
+        .find(|(p, _, _)| !guard.entries.iter().any(|(_, used, _)| used == p))
+    {
+        let learnt = own_down > 0 && own_down == real_down;
+        log!("input: DirectInput joystick {this:#x} bound to this copy's controller port {port}");
+        guard.entries.push((this, port, learnt));
+        return Some(pad);
+    }
+    None
+}
+
+pub(super) fn joystick(d: &Dev, snap: &InputSnapshot, real_down: u32) -> Joy {
+    if let Some(h) = d.hid {
+        let own_key = device::own_hid_key(&h, snap);
+        if own_key != 0 {
+            note_own_hid_read(own_key);
+            return Joy::Own;
+        }
+    }
+    let is_standby_carrier = d.this != 0 && d.this == STATE.standby_dev.load(Ordering::Relaxed);
+    if is_standby_carrier && snap.any_pad_connected() {
+        // Yield if the game already opened this copy's real own joystick on another handle.
+        if has_other_own_joystick(d.this, snap) {
+            return Joy::Rest;
+        }
+    }
+    let others = !is_standby_carrier
+        && d.hid
+            .is_some_and(|h| device::is_others(&h, snap) && h.placed())
+        && (!d.xinput_side || xinput_isolated(snap));
+    if !snap.any_pad_connected() || others {
+        return Joy::Rest;
+    }
+    let mut eligible = Vec::new();
+    for port in 0..snap.effective_pad_count() {
+        if let Some(raw_vp) = snap.pad_at(port).filter(|p| p.connected) {
+            if raw_vp.xinput_slot.is_none() && own_hid_read(raw_vp.hid_key) {
+                continue;
+            }
+            if let Some(pad) = own_pad_at(snap, port) {
+                let own_down = BTN_BITS
+                    .iter()
+                    .filter(|m| pad.xinput_buttons() & **m != 0)
+                    .count() as u32;
+                eligible.push((port, pad, own_down));
+            }
+        }
+    }
+    match bound_port(d.this, &eligible, real_down) {
+        Some(pad) => Joy::Pad(pad),
+        None => Joy::Rest,
+    }
+}
+
+/// Whether device `d` is the split-screen copy's own controller.
+pub(super) fn is_own(d: &Dev) -> bool {
+    matches!(topology(), Policy::Virtual(snap) if d.hid.is_some_and(|h| device::is_own(&h, &snap)))
+}

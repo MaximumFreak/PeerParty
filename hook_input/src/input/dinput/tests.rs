@@ -1,0 +1,457 @@
+use std::sync::atomic::Ordering;
+
+use peerparty_protocol::input_shm::{InputSnapshot, VirtualKeyboard, VirtualMouse, VirtualPad};
+
+use super::abi::{
+    DISCL_BACKGROUND, DISCL_EXCLUSIVE, DISCL_FOREGROUND, DISCL_NONEXCLUSIVE, DISCL_NOWINKEY,
+    DataFormat, ObjFormat,
+};
+use super::binding::{Joy, bound_port, joystick};
+use super::device_hooks::{background_level, shared_level};
+use super::format::{parse_format, standard_joystick};
+use super::pack::{
+    apply_keyboard_state, buttons_down, keep_events, middle, pack, pack_keyboard, pack_mouse_state,
+};
+use super::state::{COUNTERS, Dev, Kind, Obj, STATE, What, allow_standby_guid};
+use crate::input::{device, guid};
+
+#[test]
+fn dinput_joysticks_read_centred() {
+    assert_eq!(middle(0, 65535), 32767);
+    assert_eq!(middle(-1000, 1000), 0);
+    assert_eq!(middle(i32::MIN, i32::MAX), 0);
+    for size in [80u32, 272] {
+        let f = standard_joystick(size).unwrap();
+        let mut ranges = vec![None; f.objs.len()];
+        ranges[0] = Some((0, 65535));
+        ranges[1] = Some((0, 65535));
+        ranges[3] = Some((-1000, 1000));
+        ranges[4] = Some((-5, -5 + 2));
+        let mut s = vec![0xAAu8; size as usize];
+        pack(&f, &ranges, &mut s, None);
+        let int = |o: usize| i32::from_le_bytes(s[o..o + 4].try_into().unwrap());
+        assert_eq!([int(0), int(4), int(12), int(16)], [32767, 32767, 0, -4]);
+        assert_eq!(
+            int(8),
+            32767,
+            "an axis with no range asked: the default one's middle"
+        );
+        assert!((0..4).all(|k| int(32 + k * 4) == -1), "hats centred");
+        assert!(s[48..].iter().all(|b| *b == 0), "buttons up, the rest 0");
+    }
+}
+
+#[test]
+fn a_virtual_pad_packs_into_any_format() {
+    let pad = VirtualPad {
+        connected: true,
+        buttons: 0x1000 | 0x0001 | 0x0008, // A + D-pad Up-Right
+        left_trigger: 200,
+        right_trigger: 50,
+        thumb_lx: 32767,
+        thumb_ly: 32767,
+        thumb_rx: -32767,
+        ..Default::default()
+    };
+    let f = standard_joystick(80).unwrap();
+    let mut ranges = vec![None; f.objs.len()];
+    ranges[3] = Some((-1000, 1000));
+    let mut di = vec![0u8; 80];
+    pack(&f, &ranges, &mut di, Some(&pad));
+    let int = |o: usize| i32::from_le_bytes(di[o..o + 4].try_into().unwrap());
+    assert_eq!(int(0), 65535, "LX right");
+    assert_eq!(int(4), 0, "LY up (inverted in DI)");
+    assert_eq!(int(12), -1000, "RX left");
+    assert_eq!(int(32), 4500, "NE POV hat");
+    assert_eq!((di[48], di[49]), (0x80, 0), "A down, B up");
+    assert_eq!(buttons_down(&f, &di), 1);
+
+    // A format of the game's own: buttons first, then an axis named by type alone,
+    // then the Y axis by GUID, a hat at the end.
+    let y = guid(
+        0xA36D02E1,
+        0xC9F3,
+        0x11CF,
+        [0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00],
+    );
+    let pov = guid(
+        0xA36D02F2,
+        0xC9F3,
+        0x11CF,
+        [0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00],
+    );
+    let objs = [
+        ObjFormat {
+            guid: std::ptr::null(),
+            ofs: 0,
+            ty: 0x0C | 0x00FF_FF00,
+            flags: 0,
+        },
+        ObjFormat {
+            guid: std::ptr::null(),
+            ofs: 1,
+            ty: 0x0C | 0x00FF_FF00,
+            flags: 0,
+        },
+        ObjFormat {
+            guid: std::ptr::null(),
+            ofs: 4,
+            ty: 0x03 | 0x00FF_FF00,
+            flags: 0,
+        },
+        ObjFormat {
+            guid: &y,
+            ofs: 8,
+            ty: 0x03 | 0x00FF_FF00,
+            flags: 0,
+        },
+        ObjFormat {
+            guid: &pov,
+            ofs: 12,
+            ty: 0x10 | 0x00FF_FF00,
+            flags: 0,
+        },
+        ObjFormat {
+            guid: std::ptr::null(),
+            ofs: 30,
+            ty: 0x03,
+            flags: 0,
+        },
+    ];
+    let df = DataFormat {
+        size: 24 + size_of::<usize>() as u32,
+        obj_size: size_of::<ObjFormat>() as u32,
+        flags: 1,
+        data_size: 16,
+        num_objs: objs.len() as u32,
+        objs: objs.as_ptr(),
+    };
+    let f = parse_format(&df).unwrap();
+    assert_eq!(
+        f.objs,
+        vec![
+            Obj {
+                ofs: 0,
+                what: What::Button(0),
+            },
+            Obj {
+                ofs: 1,
+                what: What::Button(1),
+            },
+            Obj {
+                ofs: 4,
+                what: What::Axis(0),
+            },
+            Obj {
+                ofs: 8,
+                what: What::Axis(1),
+            },
+            Obj {
+                ofs: 12,
+                what: What::Pov(0),
+            },
+        ],
+        "the axis past the data's end is left out"
+    );
+    let mut s = vec![0u8; 16];
+    pack(&f, &[None; 5], &mut s, Some(&pad));
+    assert_eq!((s[0], s[1]), (0x80, 0));
+    assert_eq!(i32::from_le_bytes(s[4..8].try_into().unwrap()), 65535);
+    assert_eq!(u32::from_le_bytes(s[12..16].try_into().unwrap()), 4500);
+}
+
+#[test]
+fn buffered_events_are_filtered_in_place() {
+    // Three keyboard events of 24 bytes: A down, A up, B down.
+    let mut buf = vec![0u8; 72];
+    for (i, (ofs, v)) in [(0x1Eu32, 0x80u32), (0x1E, 0), (0x30, 0x80)]
+        .into_iter()
+        .enumerate()
+    {
+        buf[i * 24..i * 24 + 4].copy_from_slice(&ofs.to_le_bytes());
+        buf[i * 24 + 4..i * 24 + 8].copy_from_slice(&v.to_le_bytes());
+        buf[i * 24 + 12] = i as u8;
+    }
+    let kept = keep_events(buf.as_mut_ptr(), 24, 3, |_, v| v & 0x80 == 0);
+    assert_eq!(kept, 1, "the release alone");
+    assert_eq!(
+        (u32::from_le_bytes(buf[0..4].try_into().unwrap()), buf[12]),
+        (0x1E, 1)
+    );
+}
+
+/// DirectInput's foreground access becomes background access in a split-screen
+/// copy; a keyboard or mouse can't stay exclusive there.
+#[test]
+fn dinput_asks_for_the_background() {
+    assert_eq!(
+        background_level(DISCL_EXCLUSIVE | DISCL_FOREGROUND, false),
+        DISCL_EXCLUSIVE | DISCL_BACKGROUND,
+        "a joystick keeps exclusive (force feedback needs it)"
+    );
+    assert_eq!(
+        background_level(DISCL_EXCLUSIVE | DISCL_FOREGROUND | DISCL_NOWINKEY, true),
+        DISCL_NONEXCLUSIVE | DISCL_BACKGROUND
+    );
+    assert_eq!(
+        background_level(DISCL_NONEXCLUSIVE | DISCL_FOREGROUND, true),
+        DISCL_NONEXCLUSIVE | DISCL_BACKGROUND
+    );
+    assert_eq!(
+        background_level(DISCL_NONEXCLUSIVE | DISCL_BACKGROUND, true),
+        DISCL_NONEXCLUSIVE | DISCL_BACKGROUND,
+        "background already"
+    );
+    assert_eq!(
+        shared_level(DISCL_EXCLUSIVE | DISCL_BACKGROUND),
+        DISCL_NONEXCLUSIVE | DISCL_BACKGROUND,
+        "another player's joystick is shared"
+    );
+}
+
+#[test]
+fn extended_keys_get_their_dinput_codes() {
+    let mut kb = VirtualKeyboard {
+        active: true,
+        ..Default::default()
+    };
+    for vk in [0x25u8, 0xA3, 0x20, 0x13] {
+        kb.set(vk, true); // Left, right Ctrl, Space, Pause
+    }
+    let mut s = [0u8; 256];
+    pack_keyboard(&mut s, &kb);
+    let down: Vec<usize> = (0..256).filter(|i| s[*i] != 0).collect();
+    // DIK_SPACE 0x39, DIK_RCONTROL 0x9D, DIK_PAUSE 0xC5, DIK_LEFT 0xCB.
+    assert_eq!(down, vec![0x39, 0x9D, 0xC5, 0xCB]);
+}
+
+#[test]
+fn keyboard_state_preserves_focused_buffer_and_clears_unfocused() {
+    let mut kb = VirtualKeyboard {
+        active: true,
+        ..Default::default()
+    };
+    kb.set(0x20, true); // Space -> DIK_SPACE (0x39)
+
+    // Custom-sized keyboard buffer stays intact while focused, cleared when unfocused.
+    let mut custom = [0u8; 64];
+    custom[7] = 0x80;
+    apply_keyboard_state(&mut custom, &kb);
+    assert_eq!(custom[7], 0x80);
+    apply_keyboard_state(&mut custom, &VirtualKeyboard::default());
+    assert_eq!(custom[7], 0);
+
+    // Standard 256-byte buffer keeps DirectInput's own pressed keys without overwriting.
+    let mut standard = [0u8; 256];
+    standard[0x11] = 0x80;
+    apply_keyboard_state(&mut standard, &kb);
+    assert_eq!(standard[0x11], 0x80);
+    assert_eq!(standard[0x39], 0);
+
+    // Empty 256-byte buffer falls back to virtual keyboard state.
+    let mut empty = [0u8; 256];
+    apply_keyboard_state(&mut empty, &kb);
+    assert_eq!(empty[0x39], 0x80);
+
+    // Dedicated pinned keyboard (`device_key != 0`) replaces the buffer completely so
+    // keys pressed on other keyboards never leak through.
+    let mut pinned_kb = VirtualKeyboard {
+        active: true,
+        device_key: 0xdeadbeef,
+        ..Default::default()
+    };
+    pinned_kb.set(0x20, true);
+    let mut other_kb_buf = [0u8; 256];
+    other_kb_buf[0x11] = 0x80; // W held on someone else's keyboard
+    apply_keyboard_state(&mut other_kb_buf, &pinned_kb);
+    assert_eq!(other_kb_buf[0x11], 0, "other keyboard's key is cleared");
+    assert_eq!(
+        other_kb_buf[0x39], 0x80,
+        "only pinned keyboard's key is reported"
+    );
+
+    // Pinned DirectInput mouse packs incremental delta and buttons.
+    let m1 = VirtualMouse {
+        active: true,
+        delta_x: 10,
+        delta_y: -5,
+        wheel_delta: 120,
+        buttons: 0b00101, // left + middle
+        device_key: 0x1234,
+        ..Default::default()
+    };
+    let mut mbuf = [0u8; 20];
+    let prev = pack_mouse_state(&mut mbuf, &m1, None);
+    assert_eq!(
+        i32::from_le_bytes(mbuf[0..4].try_into().unwrap()),
+        0,
+        "first poll establishes baseline"
+    );
+    assert_eq!(mbuf[12], 0x80);
+    assert_eq!(mbuf[13], 0);
+    assert_eq!(mbuf[14], 0x80);
+    let m2 = VirtualMouse {
+        delta_x: 25,
+        delta_y: -15,
+        wheel_delta: 240,
+        ..m1
+    };
+    let _ = pack_mouse_state(&mut mbuf, &m2, Some(prev));
+    assert_eq!(i32::from_le_bytes(mbuf[0..4].try_into().unwrap()), 15);
+    assert_eq!(i32::from_le_bytes(mbuf[4..8].try_into().unwrap()), -10);
+    assert_eq!(i32::from_le_bytes(mbuf[8..12].try_into().unwrap()), 120);
+}
+
+#[test]
+fn the_first_joystick_read_carries_the_pad_until_the_right_one_shows() {
+    // `STATE` is process-wide and `bound_port` drops its bindings when the seat stamp moves,
+    // which the seat tests in `input` do: take turns with them.
+    let _turn = crate::overlay::test_turn();
+    STATE.reset();
+    let one = |own_down| {
+        vec![(
+            0,
+            VirtualPad {
+                connected: true,
+                ..Default::default()
+            },
+            own_down,
+        )]
+    };
+    assert!(bound_port(0xA, &one(0), 0).is_some(), "the first one read");
+    assert!(bound_port(0xB, &one(0), 0).is_none());
+    assert!(
+        bound_port(0xB, &one(2), 1).is_none(),
+        "its buttons don't match the controller's"
+    );
+    assert!(
+        bound_port(0xB, &one(2), 2).is_some(),
+        "its buttons went down with the controller's: learnt"
+    );
+    assert!(bound_port(0xA, &one(1), 1).is_none(), "learnt holds");
+    // Multi-pad: 2 controllers in one copy bind to 2 distinct DirectInput joysticks; a 3rd rests.
+    STATE.reset();
+    let p0 = VirtualPad {
+        connected: true,
+        buttons: 0x1000,
+        ..Default::default()
+    };
+    let p1 = VirtualPad {
+        connected: true,
+        buttons: 0x2000,
+        ..Default::default()
+    };
+    let two = vec![(0, p0, 1), (1, p1, 1)];
+    assert_eq!(bound_port(0xA, &two, 0), Some(p0));
+    assert_eq!(bound_port(0xB, &two, 0), Some(p1));
+    assert_eq!(bound_port(0xC, &two, 0), None, "third joystick rests");
+    STATE.reset();
+}
+
+#[test]
+fn standby_carrier_rests_unseated_then_carries_claimed_pad() {
+    // `STATE` is process-wide and `bound_port` drops its bindings when the seat stamp moves,
+    // which the seat tests in `input` do: take turns with them.
+    let _turn = crate::overlay::test_turn();
+    STATE.reset();
+    let dev_ptr = 0xDEAD_BEEFusize;
+    STATE.standby_dev.store(dev_ptr, Ordering::Relaxed);
+    let d = Dev {
+        this: dev_ptr,
+        kind: Kind::Joystick,
+        hid: Some(device::Hid {
+            vid: 0x045e,
+            pid: 0x028e,
+            key: 0,
+            inst: 0x1111,
+            controller: true,
+        }),
+        xinput_side: true,
+        format: None,
+        ranges: None,
+        last: None,
+        last_mouse: None,
+    };
+    let standby = InputSnapshot {
+        mode: peerparty_protocol::input_shm::InputMode::Virtual,
+        flags: peerparty_protocol::input_shm::INPUT_FLAG_PAD_STANDBY,
+        ..Default::default()
+    };
+    assert_eq!(
+        joystick(&d, &standby, 0),
+        Joy::Rest,
+        "unseated standby carrier reads at rest"
+    );
+
+    // Once another controller (e.g. virtual/HID pad) claims the seat, the already-opened
+    // standby carrier binds as `Joy::Pad(port 0)`.
+    let pad = VirtualPad {
+        connected: true,
+        buttons: 0x1000,
+        xinput_slot: None,
+        hid_key: 0x2222,
+        ..Default::default()
+    };
+    let claimed = InputSnapshot {
+        mode: peerparty_protocol::input_shm::InputMode::Virtual,
+        ..Default::default()
+    }
+    .with_pads(&[pad]);
+    assert_eq!(joystick(&d, &claimed, 0), Joy::Pad(pad));
+
+    STATE.reset();
+}
+
+#[test]
+fn state_reset_clears_runtime_state_and_counters() {
+    let _turn = crate::overlay::test_turn();
+    STATE.reset();
+    STATE.standby_dev.store(0x1234, Ordering::Relaxed);
+    assert!(allow_standby_guid(&[7u8; 16]));
+    COUNTERS.held.store(9, Ordering::Relaxed);
+    COUNTERS.reads.store(4, Ordering::Relaxed);
+    STATE.log_once.state_kb.store(true, Ordering::Relaxed);
+    STATE.reset();
+
+    assert_eq!(STATE.standby_dev.load(Ordering::Relaxed), 0);
+    assert!(STATE.standby_guid.lock().is_none());
+    assert!(STATE.devs.lock().is_empty());
+    assert!(STATE.bound.lock().entries.is_empty());
+    assert_eq!(COUNTERS.held.load(Ordering::Relaxed), 0);
+    assert_eq!(COUNTERS.reads.load(Ordering::Relaxed), 0);
+    assert!(!STATE.log_once.state_kb.load(Ordering::Relaxed));
+}
+
+#[test]
+fn parse_format_rejects_overflowing_offset_and_saturates_povs() {
+    let mut pov_guid = [0u8; 16];
+    pov_guid[0..4].copy_from_slice(&0xA36D_02F2u32.to_le_bytes());
+    let mut objs = vec![ObjFormat {
+        guid: &pov_guid,
+        ofs: u32::MAX - 1,
+        ty: 0,
+        flags: 0,
+    }];
+    for i in 0..260u32 {
+        objs.push(ObjFormat {
+            guid: &pov_guid,
+            ofs: i * 4,
+            ty: 0,
+            flags: 0,
+        });
+    }
+    let df = DataFormat {
+        size: size_of::<DataFormat>() as u32,
+        obj_size: size_of::<ObjFormat>() as u32,
+        flags: 0,
+        data_size: 260 * 4,
+        num_objs: objs.len() as u32,
+        objs: objs.as_ptr(),
+    };
+    let f = parse_format(&df).unwrap();
+    assert!(
+        !f.objs.iter().any(|o| o.ofs == u32::MAX - 1),
+        "overflowing offset must be rejected"
+    );
+    assert_eq!(f.objs.len(), 260);
+}
