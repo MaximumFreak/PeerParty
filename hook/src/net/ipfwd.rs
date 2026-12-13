@@ -727,7 +727,7 @@ crate::sys::ffi::ffi_fn! {
 struct PendingTable {
     map: HashMap<usize, Pending>,
     /// Per-bit refcount for `EVENT_MASK` (one bucket per bit of the 64-bit bloom filter).
-    event_buckets: [u16; 64],
+    event_buckets: [u32; 64],
     /// Total entries in `map` with `event != 0`.
     event_count: usize,
     /// Cached 64-bit mask matching non-zero entries of `event_buckets`.
@@ -1912,107 +1912,6 @@ crate::sys::ffi::ffi_fn! {
 static ROUTINES: LazyLock<Mutex<HashMap<usize, Completion>>> =
     LazyLock::new(|| Mutex::new("net.ipfwd.routines", HashMap::new()));
 
-const PAGE_SIZE: usize = 4096;
-const PAGE_MASK: usize = !(PAGE_SIZE - 1);
-const PAGE_CACHE_SLOTS: usize = 8;
-/// Short TTL for recently-validated 4 KiB pages on the overlapped completion hot path.
-/// Steady-state ring-buffer / socket-pool `from` addresses skip per-packet `VirtualQuery`
-/// transitions once promoted, while one-shot buffers and page-crossing spans always probe.
-const PAGE_CACHE_TTL: std::time::Duration = std::time::Duration::from_millis(50);
-
-#[derive(Clone, Copy)]
-struct PageCacheSlot {
-    page: usize,
-    validated_at: Option<std::time::Instant>,
-    promoted: bool,
-}
-
-struct ReadablePageCache {
-    slots: [PageCacheSlot; PAGE_CACHE_SLOTS],
-    next: usize,
-}
-
-impl ReadablePageCache {
-    const fn new() -> Self {
-        Self {
-            slots: [PageCacheSlot {
-                page: 0,
-                validated_at: None,
-                promoted: false,
-            }; PAGE_CACHE_SLOTS],
-            next: 0,
-        }
-    }
-
-    fn is_readable(
-        &mut self,
-        addr: usize,
-        len: usize,
-        now: std::time::Instant,
-        probe: impl FnOnce(usize, usize) -> bool,
-    ) -> bool {
-        if len == 0 || addr < 0x1_0000 {
-            return false;
-        }
-        let Some(end_inclusive) = addr.checked_add(len - 1) else {
-            return false;
-        };
-        let page = addr & PAGE_MASK;
-        if (end_inclusive & PAGE_MASK) != page {
-            return probe(addr, len);
-        }
-        if let Some(slot) = self.slots.iter_mut().find(|s| s.page == page) {
-            if slot.promoted
-                && slot
-                    .validated_at
-                    .is_some_and(|t| now.saturating_duration_since(t) < PAGE_CACHE_TTL)
-            {
-                return true;
-            }
-            if probe(addr, len) {
-                slot.promoted = true;
-                slot.validated_at = Some(now);
-                return true;
-            }
-            slot.page = 0;
-            slot.validated_at = None;
-            slot.promoted = false;
-            return false;
-        }
-        if !probe(addr, len) {
-            return false;
-        }
-        let idx = self.next;
-        self.next = (self.next + 1) % PAGE_CACHE_SLOTS;
-        self.slots[idx] = PageCacheSlot {
-            page,
-            validated_at: Some(now),
-            promoted: false,
-        };
-        true
-    }
-}
-
-thread_local! {
-    static FROM_PAGE_CACHE: std::cell::RefCell<ReadablePageCache> =
-        const { std::cell::RefCell::new(ReadablePageCache::new()) };
-}
-
-fn from_readable(addr: usize, len: usize) -> bool {
-    FROM_PAGE_CACHE.with(|cache| {
-        if let Ok(mut c) = cache.try_borrow_mut() {
-            c.is_readable(
-                addr,
-                len,
-                std::time::Instant::now(),
-                crate::sys::read::readable,
-            )
-        } else {
-            crate::sys::read::readable(addr, len)
-        }
-    })
-}
-
 fn note_pending(ov: usize, p: Pending) {
     let mut t = crate::sys::lock(&PENDING);
     if t.map.len() >= MAX_PENDING && !t.map.contains_key(&ov) {
@@ -2059,7 +1958,7 @@ fn finish_pending(p: Pending, ok: bool, fix: impl FnOnce(usize, *mut u8, *mut i3
     // fix_from checks the buffer still holds one of the forwarder's loopback aliases
     // or a virtual LAN backing address, so one the game has reused since is left alone;
     // one no longer there isn't read.
-    if ok && p.cap > 0 && from_readable(p.from, p.cap as usize) {
+    if ok && p.cap > 0 && crate::sys::read::readable(p.from, p.cap as usize) {
         let mut len = p.cap;
         fix(p.socket, p.from as *mut u8, &mut len);
     }
@@ -2795,75 +2694,5 @@ mod tests {
         assert!(!ANY_PENDING.load(Ordering::Relaxed));
 
         crate::sys::lock(&PENDING).clear();
-    }
-
-    #[test]
-    fn readable_page_cache_promotes_reused_pages_and_respects_ttl_and_boundaries() {
-        let mut cache = ReadablePageCache::new();
-        let t0 = std::time::Instant::now();
-        let mut probes = 0usize;
-
-        // First two accesses on the same 4 KiB page both probe; the second promotes.
-        assert!(cache.is_readable(0x20_0010, 16, t0, |_, _| {
-            probes += 1;
-            true
-        }));
-        assert_eq!(probes, 1);
-        assert!(cache.is_readable(0x20_0040, 16, t0, |_, _| {
-            probes += 1;
-            true
-        }));
-        assert_eq!(probes, 2);
-
-        // Steady-state hits within TTL skip VirtualQuery.
-        let within = t0 + std::time::Duration::from_millis(10);
-        assert!(cache.is_readable(0x20_0080, 28, within, |_, _| {
-            probes += 1;
-            true
-        }));
-        assert_eq!(probes, 2);
-
-        // After TTL expiry, re-probes and refreshes when still readable.
-        let expired = t0 + PAGE_CACHE_TTL + std::time::Duration::from_millis(1);
-        assert!(cache.is_readable(0x20_0080, 28, expired, |_, _| {
-            probes += 1;
-            true
-        }));
-        assert_eq!(probes, 3);
-
-        // If a subsequent re-probe fails (page freed), evicts the slot and returns false.
-        let expired2 = expired + PAGE_CACHE_TTL + std::time::Duration::from_millis(1);
-        assert!(!cache.is_readable(0x20_0080, 28, expired2, |_, _| {
-            probes += 1;
-            false
-        }));
-        assert_eq!(probes, 4);
-        assert!(cache.is_readable(0x20_0080, 28, expired2, |_, _| {
-            probes += 1;
-            true
-        }));
-        assert_eq!(probes, 5);
-
-        // Page-crossing span always bypasses the single-page cache.
-        assert!(cache.is_readable(0x20_0ff8, 16, within, |_, _| {
-            probes += 1;
-            true
-        }));
-        assert_eq!(probes, 6);
-
-        // Null/low addresses, zero len, and overflow return false without probing.
-        assert!(!cache.is_readable(0x1000, 16, within, |_, _| {
-            probes += 1;
-            true
-        }));
-        assert!(!cache.is_readable(0x20_0010, 0, within, |_, _| {
-            probes += 1;
-            true
-        }));
-        assert!(!cache.is_readable(usize::MAX - 4, 16, within, |_, _| {
-            probes += 1;
-            true
-        }));
-        assert_eq!(probes, 6);
     }
 }

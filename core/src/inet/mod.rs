@@ -371,9 +371,9 @@ struct Shared {
     /// `Arc<SessionSlot>`, drop the map guard, then lock the slot).
     sessions: RwLock<HashMap<SocketAddr, Arc<SessionSlot>>>,
     /// Secondary O(1) index from a peer's advertised IPv6 alternate address (`F_ADDRS6`)
-    /// to `(primary_key, slot)`. Leaf lock: never acquire `sessions` or `SessionSlot::inner`
-    /// while holding `alt_sessions`.
-    alt_sessions: RwLock<HashMap<SocketAddr, (SocketAddr, Arc<SessionSlot>)>>,
+    /// to `(primary_key, slot)` candidates. Leaf lock: never acquire `sessions` or
+    /// `SessionSlot::inner` while holding `alt_sessions`.
+    alt_sessions: RwLock<HashMap<SocketAddr, Vec<(SocketAddr, Arc<SessionSlot>)>>>,
     workers: Arc<Workers>,
     naps: Naps,
     disc: Mutex<Disc>,
@@ -1080,7 +1080,6 @@ impl Inet {
         let mut tx = TxBatch::default();
         let gone: Vec<Arc<SessionSlot>> =
             self.sh.sessions.write().drain().map(|(_, v)| v).collect();
-        self.sh.alt_sessions.write().clear();
         let mut bridges = Vec::new();
         {
             let mut cx = self.sh.cx_batched(&mut tx);
@@ -1099,6 +1098,7 @@ impl Inet {
                 }
             }
         }
+        self.sh.alt_sessions.write().clear();
         tx.flush(&self.sh.sock, self.sh.sock6.as_ref());
         for b in bridges {
             self.sh.host.tunnel_down(b.mesh, true);
