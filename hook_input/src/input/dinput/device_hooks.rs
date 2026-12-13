@@ -1,0 +1,530 @@
+//! `IDirectInputDevice8A/W` (and legacy `IDirectInputDevice`) method hooks.
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use super::abi::{
+    DIERR_UNSUPPORTED, DIGDD_PEEK, DIPROP_RANGE, DISCL_BACKGROUND, DISCL_EXCLUSIVE,
+    DISCL_FOREGROUND, DISCL_NONEXCLUSIVE, DISCL_NOWINKEY, DataFormat, E_FAIL, EVENT_MIN,
+};
+use super::binding::{Joy, is_own, joystick};
+use super::format::{format_of, parse_format, ranges_for, standard_joystick};
+use super::pack::{
+    apply_keyboard_state, buttons_down, keep_events, pack, pack_keyboard, pack_mouse_state,
+};
+use super::state::{COUNTERS, DETOURS, Kind, STATE, What, dev, remove_dev, update_dev};
+use crate::input::{API_USAGE, Policy, device, first_use, policy, shm, topology};
+use crate::log;
+
+pub(super) fn dev_state(i: usize, this: usize, size: u32, out: *mut u8) -> i32 {
+    let Some(h) = DETOURS.dev_state.hooks[i].get() else {
+        return E_FAIL;
+    };
+    let rc = unsafe { h.call(this, size, out) };
+    if rc < 0 {
+        if matches!(policy(), Policy::Virtual(_)) {
+            let d = dev(this);
+            crate::log_throttled!(3, |n| {
+                log!(
+                    "input: DirectInput {:?} GetDeviceState failed n={n} (rc={rc:#x}, size={size})",
+                    d.kind
+                );
+            });
+        }
+        return rc;
+    }
+    if out.is_null() || size == 0 || size > 64 * 1024 {
+        return rc;
+    }
+    let p = policy();
+    if p == Policy::PassThrough {
+        return rc;
+    }
+    let d = dev(this);
+    let buf = unsafe { std::slice::from_raw_parts_mut(out, size as usize) };
+    let kind = match d.kind {
+        Kind::Other if size == 256 => Kind::Keyboard,
+        Kind::Other if matches!(size, 16 | 20) => Kind::Mouse,
+        Kind::Other if matches!(size, 80 | 272) => Kind::Joystick,
+        k => k,
+    };
+    match (kind, p) {
+        (Kind::Keyboard, Policy::Virtual(snap)) => {
+            let real_down = buf.iter().filter(|&&b| b & 0x80 != 0).count();
+            let snap_down = snap
+                .keyboard
+                .keys
+                .iter()
+                .map(|w| w.count_ones())
+                .sum::<u32>();
+            apply_keyboard_state(buf, &snap.keyboard);
+            let out_down = buf.iter().filter(|&&b| b & 0x80 != 0).count();
+            if !STATE.log_once.state_kb.swap(true, Ordering::Relaxed) {
+                log!(
+                    "input: the game reads DirectInput keyboard (GetDeviceState, size={size}, active={})",
+                    snap.keyboard.active
+                );
+            }
+            if snap.keyboard.active && (real_down > 0 || snap_down > 0) {
+                crate::log_throttled!(4, |n| {
+                    log!(
+                        "input: DirectInput keyboard key read n={n} (size={size}, real_down={real_down}, snap_down={snap_down}, out_down={out_down})"
+                    );
+                });
+            }
+        }
+        (Kind::Mouse, Policy::Virtual(snap)) => {
+            if !STATE.log_once.state_mouse.swap(true, Ordering::Relaxed) {
+                log!(
+                    "input: the game reads DirectInput mouse (GetDeviceState, size={size}, active={}, device_key={:#x})",
+                    snap.mouse.active,
+                    snap.mouse.device_key
+                );
+            }
+            if !snap.mouse.active {
+                buf.fill(0);
+            } else if snap.mouse.device_key != 0 {
+                let next = pack_mouse_state(buf, &snap.mouse, d.last_mouse);
+                update_dev(this, |k| k.last_mouse = Some(next));
+            }
+        }
+        (Kind::Keyboard | Kind::Mouse, _) => {
+            COUNTERS.held.fetch_add(1, Ordering::Relaxed);
+            buf.fill(0);
+        }
+        (Kind::Joystick, p) => {
+            let Some(f) = format_of(&d, size) else {
+                // A format the hook can't place (set before it, not a standard one): a
+                // controller that isn't the copy's reads nothing at all.
+                if !matches!(p, Policy::Virtual(snap) if d.hid.is_some_and(|h| device::is_own(&h, &snap)))
+                {
+                    buf.fill(0);
+                }
+                return rc;
+            };
+            let r = ranges_for(&d, &f);
+            match p {
+                Policy::Virtual(snap) => {
+                    COUNTERS.reads.fetch_add(1, Ordering::Relaxed);
+                    first_use(
+                        &API_USAGE.dinput,
+                        "DirectInput joysticks (its own reads as it is; one carries its controller, the others rest)",
+                    );
+                    match joystick(&d, &snap, buttons_down(&f, buf)) {
+                        Joy::Own => {}
+                        Joy::Pad(pad) => pack(&f, &r, buf, Some(&pad)),
+                        Joy::Rest => pack(&f, &r, buf, None),
+                    }
+                }
+                _ => {
+                    COUNTERS.held.fetch_add(1, Ordering::Relaxed);
+                    pack(&f, &r, buf, None);
+                }
+            }
+        }
+        (Kind::Other, _) => {}
+    }
+    rc
+}
+
+pub(super) fn dev_data(
+    i: usize,
+    this: usize,
+    size: u32,
+    data: *mut u8,
+    count: *mut u32,
+    flags: u32,
+) -> i32 {
+    let Some(h) = DETOURS.dev_data.hooks[i].get() else {
+        return E_FAIL;
+    };
+    let room = if count.is_null() {
+        0
+    } else {
+        unsafe { *count }
+    };
+    let rc = unsafe { h.call(this, size, data, count, flags) };
+    let p = policy();
+    if rc < 0 {
+        if matches!(p, Policy::Virtual(_)) {
+            let d = dev(this);
+            crate::log_throttled!(3, |n| {
+                log!(
+                    "input: DirectInput {:?} GetDeviceData failed n={n} (rc={rc:#x}, size={size})",
+                    d.kind
+                );
+            });
+        }
+        return rc;
+    }
+    if p == Policy::PassThrough || count.is_null() || data.is_null() || (size as usize) < EVENT_MIN
+    {
+        return rc;
+    }
+    let d = dev(this);
+    let n = unsafe { *count };
+    let sz = size as usize;
+    match (d.kind, p) {
+        (Kind::Keyboard, Policy::Virtual(snap)) if snap.keyboard.active => {
+            if !STATE.log_once.data_kb_active.swap(true, Ordering::Relaxed) {
+                log!(
+                    "input: the game reads DirectInput keyboard (GetDeviceData, active=true, device_key={:#x})",
+                    snap.keyboard.device_key
+                );
+            }
+            if snap.keyboard.device_key != 0 {
+                let mut now = [0u8; 256];
+                pack_keyboard(&mut now, &snap.keyboard);
+                let before = d.last.as_ref().filter(|l| l.len() == 256);
+                let mut given = before.map_or([0u8; 256], |l| {
+                    let mut a = [0u8; 256];
+                    a.copy_from_slice(l);
+                    a
+                });
+                let at = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount() };
+                let mut w = 0u32;
+                for dik in 0..256usize {
+                    if now[dik] != given[dik] && w < room {
+                        let e = unsafe { data.add(w as usize * sz) };
+                        unsafe {
+                            std::ptr::write_bytes(e, 0, sz);
+                            *(e as *mut u32) = dik as u32;
+                            *(e.add(4) as *mut u32) = u32::from(now[dik]);
+                            *(e.add(8) as *mut u32) = at;
+                            *(e.add(12) as *mut u32) = COUNTERS.next_sequence();
+                        }
+                        given[dik] = now[dik];
+                        w += 1;
+                    }
+                }
+                if flags & DIGDD_PEEK == 0 {
+                    update_dev(this, |k| k.last = Some(given.as_slice().into()));
+                }
+                unsafe { *count = w };
+            }
+        }
+        (Kind::Mouse, Policy::Virtual(snap)) if snap.mouse.active => {
+            if !STATE
+                .log_once
+                .data_mouse_active
+                .swap(true, Ordering::Relaxed)
+            {
+                log!(
+                    "input: the game reads DirectInput mouse (GetDeviceData, active=true, device_key={:#x})",
+                    snap.mouse.device_key
+                );
+            }
+            if snap.mouse.device_key != 0 {
+                let cur = (
+                    snap.mouse.delta_x,
+                    snap.mouse.delta_y,
+                    snap.mouse.wheel_delta,
+                    snap.mouse.buttons,
+                );
+                let (px, py, pz, pbtn) = d.last_mouse.unwrap_or(cur);
+                let mut given = (px, py, pz, pbtn);
+                let at = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount() };
+                let mut w = 0u32;
+                let mut emit = |ofs: u32, val: u32| -> bool {
+                    if w < room {
+                        let e = unsafe { data.add(w as usize * sz) };
+                        unsafe {
+                            std::ptr::write_bytes(e, 0, sz);
+                            *(e as *mut u32) = ofs;
+                            *(e.add(4) as *mut u32) = val;
+                            *(e.add(8) as *mut u32) = at;
+                            *(e.add(12) as *mut u32) = COUNTERS.next_sequence();
+                        }
+                        w += 1;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                let dx = cur.0.wrapping_sub(px);
+                let dy = cur.1.wrapping_sub(py);
+                let dz = cur.2.wrapping_sub(pz);
+                if dx != 0 && emit(0, dx as u32) {
+                    given.0 = cur.0;
+                }
+                if dy != 0 && emit(4, dy as u32) {
+                    given.1 = cur.1;
+                }
+                if dz != 0 && emit(8, dz as u32) {
+                    given.2 = cur.2;
+                }
+                for b in 0..5u32 {
+                    let bit = 1u32 << b;
+                    if (cur.3 & bit) != (pbtn & bit)
+                        && emit(12 + b, if cur.3 & bit != 0 { 0x80 } else { 0 })
+                    {
+                        given.3 = (given.3 & !bit) | (cur.3 & bit);
+                    }
+                }
+                if flags & DIGDD_PEEK == 0 {
+                    update_dev(this, |k| k.last_mouse = Some(given));
+                }
+                unsafe { *count = w };
+            }
+        }
+        // A key let go, or a mouse button (DIMOFS_BUTTON0..7), still reaches a copy that
+        // doesn't have them now: it was pressed while it did.
+        (Kind::Keyboard, _) => {
+            if !STATE
+                .log_once
+                .data_kb_unfocused
+                .swap(true, Ordering::Relaxed)
+            {
+                log!(
+                    "input: the game reads DirectInput keyboard (GetDeviceData, held back while unfocused)"
+                );
+            }
+            unsafe { *count = keep_events(data, sz, n, |_, v| v & 0x80 == 0) };
+        }
+        (Kind::Mouse, _) => unsafe {
+            *count = keep_events(data, sz, n, |ofs, v| {
+                (12..20).contains(&ofs) && v & 0x80 == 0
+            })
+        },
+        (Kind::Joystick, Policy::Virtual(snap)) => {
+            // Its own events are the device's own; any other joystick's are dropped,
+            // and the one carrying the virtual pad gets its changes as events.
+            let Some(f) = d.format.clone().or_else(|| standard_joystick(80)) else {
+                return rc;
+            };
+            match joystick(&d, &snap, 0) {
+                Joy::Own => {}
+                Joy::Rest => unsafe { *count = 0 },
+                Joy::Pad(pad) => {
+                    let r = ranges_for(&d, &f);
+                    let mut now = vec![0u8; f.size as usize];
+                    pack(&f, &r, &mut now, Some(&pad));
+                    let before = d
+                        .last
+                        .clone()
+                        .filter(|l| l.len() == now.len())
+                        .unwrap_or_else(|| {
+                            let mut rest = vec![0u8; f.size as usize];
+                            pack(&f, &r, &mut rest, None);
+                            rest.into()
+                        });
+                    let mut given = before.to_vec();
+                    let mut w = 0u32;
+                    let at =
+                        unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount() };
+                    for o in &f.objs {
+                        if w >= room {
+                            break;
+                        }
+                        let (a, width) = (
+                            o.ofs as usize,
+                            if matches!(o.what, What::Button(_)) {
+                                1
+                            } else {
+                                4
+                            },
+                        );
+                        if now[a..a + width] == before[a..a + width] {
+                            continue;
+                        }
+                        let value = if width == 1 {
+                            u32::from(now[a])
+                        } else if let Ok(bytes) = now[a..a + 4].try_into() {
+                            u32::from_le_bytes(bytes)
+                        } else {
+                            continue;
+                        };
+                        let e = unsafe { data.add(w as usize * sz) };
+                        unsafe {
+                            std::ptr::write_bytes(e, 0, sz);
+                            *(e as *mut u32) = o.ofs;
+                            *(e.add(4) as *mut u32) = value;
+                            *(e.add(8) as *mut u32) = at;
+                            *(e.add(12) as *mut u32) = COUNTERS.next_sequence();
+                        }
+                        given[a..a + width].copy_from_slice(&now[a..a + width]);
+                        w += 1;
+                    }
+                    unsafe { *count = w };
+                    if flags & DIGDD_PEEK == 0 {
+                        update_dev(this, |k| k.last = Some(given.into()));
+                    }
+                }
+            }
+        }
+        (Kind::Joystick, _) => unsafe { *count = 0 },
+        (Kind::Other, _) => {}
+    }
+    rc
+}
+
+pub(super) fn dev_release(i: usize, this: usize) -> u32 {
+    let Some(h) = DETOURS.dev_release.hooks[i].get() else {
+        return 0;
+    };
+    let left = unsafe { h.call(this) };
+    if left == 0 {
+        remove_dev(this);
+    }
+    left
+}
+
+pub(super) fn set_property(i: usize, this: usize, prop: usize, value: *const u8) -> i32 {
+    let Some(h) = DETOURS.dev_property.hooks[i].get() else {
+        return E_FAIL;
+    };
+    let hr = unsafe { h.call(this, prop, value) };
+    if hr >= 0 && prop == DIPROP_RANGE {
+        update_dev(this, |d| d.ranges = None);
+    }
+    hr
+}
+
+pub(super) fn set_data_format(i: usize, this: usize, format: *const DataFormat) -> i32 {
+    let Some(h) = DETOURS.dev_format.hooks[i].get() else {
+        return E_FAIL;
+    };
+    let hr = unsafe { h.call(this, format) };
+    if hr >= 0 && !format.is_null() {
+        let f = parse_format(unsafe { &*format });
+        let d = dev(this);
+        if d.kind == Kind::Joystick
+            && let Some(f) = &f
+            && standard_joystick(f.size).as_deref() != Some(f)
+        {
+            log!(
+                "input: DirectInput joystick {this:#x} reads a format of its own ({} bytes, {} objects)",
+                f.size,
+                f.objs.len()
+            );
+        }
+        let f = f.map(Arc::new);
+        update_dev(this, |d| {
+            d.format = f;
+            d.ranges = None;
+            d.last = None;
+        });
+    }
+    hr
+}
+
+/// The cooperative level a split-screen copy asks for instead of `flags`: in the
+/// background, as its pane's game is while another pane has the focus (DirectInput
+/// stops a foreground device the moment its window isn't in front, whatever the game
+/// is told). A keyboard or mouse can't be exclusive in the background.
+pub(super) fn background_level(flags: u32, keyboard_or_mouse: bool) -> u32 {
+    if flags & DISCL_FOREGROUND == 0 {
+        return flags;
+    }
+    let mut f = (flags & !(DISCL_FOREGROUND | DISCL_NOWINKEY)) | DISCL_BACKGROUND;
+    if keyboard_or_mouse && f & DISCL_EXCLUSIVE != 0 {
+        f = (f & !DISCL_EXCLUSIVE) | DISCL_NONEXCLUSIVE;
+    }
+    f
+}
+
+/// Exclusive access to a joystick that isn't the copy's own would keep another copy (its
+/// player's) from it: shared instead.
+pub(super) fn shared_level(flags: u32) -> u32 {
+    if flags & DISCL_EXCLUSIVE == 0 {
+        flags
+    } else {
+        (flags & !DISCL_EXCLUSIVE) | DISCL_NONEXCLUSIVE
+    }
+}
+
+pub(super) fn set_cooperative_level(i: usize, this: usize, hwnd: isize, flags: u32) -> i32 {
+    let Some(h) = DETOURS.dev_coop.hooks[i].get() else {
+        return E_FAIL;
+    };
+    if crate::window::focus_spoofed() || shm::attached() {
+        let d = dev(this);
+        let mut want = background_level(flags, matches!(d.kind, Kind::Keyboard | Kind::Mouse));
+        if d.kind == Kind::Joystick && shm::attached() && !is_own(&d) {
+            want = shared_level(want);
+        }
+        if want != flags {
+            let rc = unsafe { h.call(this, hwnd, want) };
+            if rc >= 0 {
+                crate::log_throttled!(4, |_| {
+                    log!(
+                        "input: DirectInput {:?} asked for access {flags:#x}; given {want:#x} (background, so its pane keeps its input while another has the focus; a joystick not this copy's own is shared)",
+                        d.kind
+                    );
+                });
+                return rc;
+            }
+            // Some drivers refuse DISCL_EXCLUSIVE | DISCL_BACKGROUND on a joystick: retry
+            // shared background before falling back to foreground (which loses input when
+            // the session window is in front).
+            let shared = shared_level(want);
+            if shared != want {
+                let rc2 = unsafe { h.call(this, hwnd, shared) };
+                if rc2 >= 0 {
+                    crate::log_throttled!(2, |_| {
+                        log!(
+                            "input: DirectInput {kind:?} refused background exclusive ({want:#x}, rc={rc:#x}); given shared background {shared:#x}",
+                            kind = d.kind
+                        );
+                    });
+                    return rc2;
+                }
+            }
+            crate::log_throttled!(2, |_| {
+                log!(
+                    "input: DirectInput {kind:?} refused background access ({want:#x}, rc={rc:#x}); keeping {flags:#x}",
+                    kind = d.kind
+                );
+            });
+        }
+    }
+    unsafe { h.call(this, hwnd, flags) }
+}
+
+/// Force feedback in split screen: only on the copy's own controller (another player's
+/// would shake in their hands).
+fn feedback_refused(this: usize, what: &str) -> bool {
+    if !matches!(topology(), Policy::Virtual(_)) {
+        return false;
+    }
+    let d = dev(this);
+    if is_own(&d) {
+        return false;
+    }
+    crate::log::throttled_key(("input: dinput ff", &what), 1, |_| {
+        log!(
+            "input: DirectInput {what} on a joystick that isn't this copy's own controller: refused"
+        );
+    });
+    true
+}
+
+pub(super) fn create_effect(
+    i: usize,
+    this: usize,
+    guid: *const [u8; 16],
+    params: *const u8,
+    out: *mut usize,
+    outer: usize,
+) -> i32 {
+    let Some(h) = DETOURS.dev_effect.hooks[i].get() else {
+        return E_FAIL;
+    };
+    if feedback_refused(this, "CreateEffect") {
+        if !out.is_null() {
+            unsafe { *out = 0 };
+        }
+        return DIERR_UNSUPPORTED;
+    }
+    unsafe { h.call(this, guid, params, out, outer) }
+}
+
+pub(super) fn send_command(i: usize, this: usize, flags: u32) -> i32 {
+    let Some(h) = DETOURS.dev_command.hooks[i].get() else {
+        return E_FAIL;
+    };
+    if feedback_refused(this, "SendForceFeedbackCommand") {
+        return 0;
+    }
+    unsafe { h.call(this, flags) }
+}

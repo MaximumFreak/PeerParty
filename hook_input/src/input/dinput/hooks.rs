@@ -1,0 +1,400 @@
+//! DirectInput export hooks, COM vtable installation, device enumeration, and device creation.
+
+use std::sync::atomic::Ordering;
+
+use retour::GenericDetour;
+
+use super::abi::{
+    Create, CreateDevice, CreateLegacy, DIERR_DEVICENOTREG, DataFormat, DevCreateEffect,
+    DevGetData, DevGetState, DevRelease, DevSendCommand, DevSetCooperativeLevel, DevSetDataFormat,
+    DevSetProperty, E_FAIL, EnumDevices, GUID_SYS_KEYBOARD, IID_A, IID_W,
+};
+use super::binding::xinput_isolated;
+use super::device_hooks::{
+    create_effect, dev_data, dev_release, dev_state, send_command, set_cooperative_level,
+    set_data_format, set_property,
+};
+use super::state::{DETOURS, Kind, STATE, allow_standby_guid, dev};
+use crate::input::{Policy, arm, arm_once, device, module, proc_addr, release, slot, topology};
+use crate::log;
+
+/// dinput8.dll or dinput.dll is there (loaded, or at the hooks' install): its creation
+/// exports are hooked without calling into it (safe under the loader lock). Off the
+/// loader lock, objects made before (or via `CoCreateInstance`) are found too
+/// (`hook_existing`); under the loader lock, `hook_existing` is deferred to a worker thread.
+pub(in crate::input) fn module_loaded() -> usize {
+    let mut n = 0;
+    if let Some(m) = module("dinput8.dll") {
+        if let Some(a) = proc_addr(m, c"DirectInput8Create".as_ptr().cast()) {
+            n += arm_once(&DETOURS.create, a, create as Create, "DirectInput8Create");
+        }
+        if !crate::watch::in_loader() {
+            n += hook_existing();
+        } else if !DETOURS.deferred_hook_existing.swap(true, Ordering::Relaxed) {
+            let _ = std::thread::Builder::new()
+                .name("peerparty-dinput".into())
+                .spawn(|| {
+                    let k = hook_existing();
+                    if k > 0 {
+                        log!("input: DirectInput8 deferred hook_existing: {k} methods hooked");
+                    }
+                });
+        }
+    }
+    if let Some(m) = module("dinput.dll") {
+        if let Some(a) = proc_addr(m, c"DirectInputCreateEx".as_ptr().cast()) {
+            n += arm_once(
+                &DETOURS.create_ex,
+                a,
+                create_ex as Create,
+                "DirectInputCreateEx",
+            );
+        }
+        if let Some(a) = proc_addr(m, c"DirectInputCreateA".as_ptr().cast()) {
+            n += arm_once(
+                &DETOURS.create_a,
+                a,
+                create_a as CreateLegacy,
+                "DirectInputCreateA",
+            );
+        }
+        if let Some(a) = proc_addr(m, c"DirectInputCreateW".as_ptr().cast()) {
+            n += arm_once(
+                &DETOURS.create_w,
+                a,
+                create_w as CreateLegacy,
+                "DirectInputCreateW",
+            );
+        }
+    }
+    n
+}
+
+/// Hooks the methods through objects of the hook's own: one per interface (A and W),
+/// and a keyboard of each (its methods are every device's).
+fn hook_existing() -> usize {
+    let Some(m) = module("dinput8.dll") else {
+        return 0;
+    };
+    // Through the real one: the hooked export would hook its object too, which is fine,
+    // but the log says the game made it.
+    let Some(export) = proc_addr(m, c"DirectInput8Create".as_ptr().cast()) else {
+        return 0;
+    };
+    let create = |instance: isize, version: u32, iid: &[u8; 16], out: &mut usize| -> i32 {
+        match DETOURS.create.get() {
+            Some(h) => unsafe { h.call(instance, version, iid, out, 0) },
+            None => unsafe {
+                std::mem::transmute::<usize, Create>(export)(instance, version, iid, out, 0)
+            },
+        }
+    };
+    let instance =
+        unsafe { windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null()) }
+            as isize;
+    let mut n = 0;
+    for iid in [IID_W, IID_A] {
+        let mut di = 0usize;
+        if create(instance, 0x0800, &iid, &mut di) < 0 || di == 0 {
+            continue;
+        }
+        n += hook_input_object(di);
+        // IDirectInput8::CreateDevice (slot 3), the real one when hooked.
+        let mut dev_ptr = 0usize;
+        let made = match real_create_device(di) {
+            Some(h) => unsafe { h.call(di, &GUID_SYS_KEYBOARD, &mut dev_ptr, 0) },
+            None => unsafe {
+                std::mem::transmute::<usize, CreateDevice>(slot(di, 3))(
+                    di,
+                    &GUID_SYS_KEYBOARD,
+                    &mut dev_ptr,
+                    0,
+                )
+            },
+        };
+        if made >= 0 && dev_ptr != 0 {
+            n += hook_device_object(dev_ptr);
+            release(dev_ptr);
+        }
+        release(di);
+    }
+    n
+}
+
+/// The hook of `di`'s interface's `CreateDevice` (its `call` is the real one), once hooked.
+fn real_create_device(di: usize) -> Option<&'static GenericDetour<CreateDevice>> {
+    let at = slot(di, 3);
+    let i = DETOURS
+        .create_device
+        .addrs
+        .lock()
+        .iter()
+        .position(|a| *a == at)?;
+    DETOURS.create_device.hooks[i].get()
+}
+
+/// `IDirectInput8A/W` (and `IDirectInputA/W` / `IDirectInput7A/W`): CreateDevice is slot 3,
+/// EnumDevices slot 4.
+fn hook_input_object(di: usize) -> usize {
+    arm(
+        &DETOURS.create_device,
+        slot(di, 3),
+        per_slot!(CreateDevice, [0, 1, 2, 3], create_device, (this: usize, guid: *const [u8; 16], out: *mut usize, outer: usize) -> i32),
+        "IDirectInput::CreateDevice",
+    ) + arm(
+        &DETOURS.enum_devices,
+        slot(di, 4),
+        per_slot!(EnumDevices, [0, 1, 2, 3], enum_devices, (this: usize, kind: u32, cb: usize, rf: usize, flags: u32) -> i32),
+        "IDirectInput::EnumDevices",
+    )
+}
+
+/// `IDirectInputDevice8A/W` (and legacy `IDirectInputDevice`): Release 2, SetProperty 6,
+/// GetDeviceState 9, GetDeviceData 10, SetDataFormat 11, SetCooperativeLevel 13,
+/// CreateEffect 18, SendForceFeedbackCommand 22.
+fn hook_device_object(dev_ptr: usize) -> usize {
+    arm(
+        &DETOURS.dev_release,
+        slot(dev_ptr, 2),
+        per_slot!(DevRelease, [0, 1, 2, 3], dev_release, (this: usize) -> u32),
+        "IDirectInputDevice::Release",
+    ) + arm(
+        &DETOURS.dev_property,
+        slot(dev_ptr, 6),
+        per_slot!(DevSetProperty, [0, 1, 2, 3], set_property, (this: usize, prop: usize, value: *const u8) -> i32),
+        "IDirectInputDevice::SetProperty",
+    ) + arm(
+        &DETOURS.dev_state,
+        slot(dev_ptr, 9),
+        per_slot!(DevGetState, [0, 1, 2, 3], dev_state, (this: usize, size: u32, out: *mut u8) -> i32),
+        "IDirectInputDevice::GetDeviceState",
+    ) + arm(
+        &DETOURS.dev_data,
+        slot(dev_ptr, 10),
+        per_slot!(DevGetData, [0, 1, 2, 3], dev_data, (this: usize, size: u32, data: *mut u8, count: *mut u32, flags: u32) -> i32),
+        "IDirectInputDevice::GetDeviceData",
+    ) + arm(
+        &DETOURS.dev_format,
+        slot(dev_ptr, 11),
+        per_slot!(DevSetDataFormat, [0, 1, 2, 3], set_data_format, (this: usize, format: *const DataFormat) -> i32),
+        "IDirectInputDevice::SetDataFormat",
+    ) + arm(
+        &DETOURS.dev_coop,
+        slot(dev_ptr, 13),
+        per_slot!(DevSetCooperativeLevel, [0, 1, 2, 3], set_cooperative_level, (this: usize, hwnd: isize, flags: u32) -> i32),
+        "IDirectInputDevice::SetCooperativeLevel",
+    ) + arm(
+        &DETOURS.dev_effect,
+        slot(dev_ptr, 18),
+        per_slot!(DevCreateEffect, [0, 1, 2, 3], create_effect, (this: usize, guid: *const [u8; 16], params: *const u8, out: *mut usize, outer: usize) -> i32),
+        "IDirectInputDevice::CreateEffect",
+    ) + arm(
+        &DETOURS.dev_command,
+        slot(dev_ptr, 22),
+        per_slot!(DevSendCommand, [0, 1, 2, 3], send_command, (this: usize, flags: u32) -> i32),
+        "IDirectInputDevice::SendForceFeedbackCommand",
+    )
+}
+
+fn finish_create_di(hr: i32, out: *mut usize, label: &str, suffix: &str) -> i32 {
+    if hr >= 0 && !out.is_null() {
+        let di = unsafe { *out };
+        if di != 0 {
+            let n = hook_input_object(di);
+            if n > 0 {
+                log!("input: {label}: {n} {suffix}");
+            }
+        }
+    }
+    hr
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn create(instance: isize, version: u32, iid: *const [u8; 16], out: *mut usize, outer: usize) -> i32 {
+        let Some(h) = DETOURS.create.get() else { return E_FAIL };
+        let hr = unsafe { h.call(instance, version, iid, out, outer) };
+        if !iid.is_null() && matches!(unsafe { *iid }, IID_W | IID_A) {
+            return finish_create_di(hr, out, "DirectInput8Create", "IDirectInput8 methods hooked (its devices' once the first is made)");
+        }
+        hr
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn create_ex(instance: isize, version: u32, iid: *const [u8; 16], out: *mut usize, outer: usize) -> i32 {
+        let Some(h) = DETOURS.create_ex.get() else { return E_FAIL };
+        let hr = unsafe { h.call(instance, version, iid, out, outer) };
+        finish_create_di(hr, out, "DirectInputCreateEx", "IDirectInput methods hooked")
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn create_a(instance: isize, version: u32, out: *mut usize, outer: usize) -> i32 {
+        let Some(h) = DETOURS.create_a.get() else { return E_FAIL };
+        let hr = unsafe { h.call(instance, version, out, outer) };
+        finish_create_di(hr, out, "DirectInputCreateA", "IDirectInput methods hooked")
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn create_w(instance: isize, version: u32, out: *mut usize, outer: usize) -> i32 {
+        let Some(h) = DETOURS.create_w.get() else { return E_FAIL };
+        let hr = unsafe { h.call(instance, version, out, outer) };
+        finish_create_di(hr, out, "DirectInputCreateW", "IDirectInput methods hooked")
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn enum_one(inst: *const u8, rf: usize) -> i32 {
+        let ctx = unsafe { &mut *(rf as *mut EnumCtx) };
+        // DIDEVICEINSTANCE: dwSize, guidInstance (4), guidProduct (20), dwDevType (36).
+        let ty = unsafe { *(inst.add(36) as *const u32) } & 0xFF;
+        if (0x14..=0x1C).contains(&ty) && hidden_from_copy(ctx, unsafe { inst.add(4) } as *const [u8; 16]) {
+            ctx.dropped += 1;
+            // DIENUM_CONTINUE.
+            return 1;
+        }
+        let f: unsafe extern "system" fn(*const u8, usize) -> i32 = unsafe { std::mem::transmute(ctx.callback) };
+        unsafe { f(inst, ctx.context) }
+    }
+}
+
+struct EnumCtx {
+    callback: usize,
+    context: usize,
+    di: usize,
+    dropped: u32,
+}
+
+/// Whether the game controller `guid` is another player's HID one (made with the real
+/// `CreateDevice` to ask its path, then let go).
+fn hidden_from_copy(ctx: &EnumCtx, guid: *const [u8; 16]) -> bool {
+    let Policy::Virtual(snap) = topology() else {
+        return false;
+    };
+    let Some(real) = real_create_device(ctx.di) else {
+        return false;
+    };
+    let mut d = 0usize;
+    if unsafe { real.call(ctx.di, guid, &mut d, 0) } < 0 || d == 0 {
+        return false;
+    }
+    let info = dev(d);
+    release(d);
+    if device::needs_carrier_anchor(&snap)
+        && (info.xinput_side || crate::sys::wine::is_wine())
+        && !guid.is_null()
+        && allow_standby_guid(unsafe { &*guid })
+    {
+        return false;
+    }
+    info.hid
+        .is_some_and(|h| device::is_others(&h, &snap) && h.placed())
+        && (!info.xinput_side || xinput_isolated(&snap))
+}
+
+fn enum_devices(i: usize, this: usize, kind: u32, cb: usize, rf: usize, flags: u32) -> i32 {
+    let Some(h) = DETOURS.enum_devices.hooks[i].get() else {
+        return E_FAIL;
+    };
+    if cb == 0 || !matches!(topology(), Policy::Virtual(_)) {
+        return unsafe { h.call(this, kind, cb, rf, flags) };
+    }
+    let mut ctx = EnumCtx {
+        callback: cb,
+        context: rf,
+        di: this,
+        dropped: 0,
+    };
+    let hr = unsafe {
+        h.call(
+            this,
+            kind,
+            enum_one as *const () as usize,
+            &mut ctx as *mut EnumCtx as usize,
+            flags,
+        )
+    };
+    if STATE
+        .log_once
+        .enum_dropped
+        .swap(ctx.dropped, Ordering::Relaxed)
+        != ctx.dropped
+        && ctx.dropped > 0
+    {
+        log!(
+            "input: DirectInput's device list leaves out {} other players' controllers",
+            ctx.dropped
+        );
+    }
+    hr
+}
+
+fn create_device(
+    i: usize,
+    this: usize,
+    guid: *const [u8; 16],
+    out: *mut usize,
+    outer: usize,
+) -> i32 {
+    let Some(h) = DETOURS.create_device.hooks[i].get() else {
+        return E_FAIL;
+    };
+    let hr = unsafe { h.call(this, guid, out, outer) };
+    if hr < 0 || out.is_null() || unsafe { *out } == 0 {
+        return hr;
+    }
+    let made = unsafe { *out };
+    let n = hook_device_object(made);
+    if n > 0 {
+        log!("input: DirectInput device made: {n} of its methods hooked");
+    }
+    if let Policy::Virtual(snap) = topology() {
+        let d = dev(made);
+        if d.kind == Kind::Joystick
+            && (d.xinput_side || crate::sys::wine::is_wine())
+            && device::needs_carrier_anchor(&snap)
+            && !guid.is_null()
+            && allow_standby_guid(unsafe { &*guid })
+        {
+            let _ =
+                STATE
+                    .standby_dev
+                    .compare_exchange(0, made, Ordering::Relaxed, Ordering::Relaxed);
+            if !STATE.log_once.standby_anchor.swap(true, Ordering::Relaxed) {
+                log!(
+                    "input: DirectInput joystick {made:#x} serving cloaked standby anchor until a controller claims this seat"
+                );
+            }
+            return hr;
+        }
+        if d.kind == Kind::Joystick
+            && snap.any_pad_connected()
+            && d.hid.is_some_and(|h| device::is_own(&h, &snap))
+        {
+            let cur = STATE.standby_dev.load(Ordering::Relaxed);
+            if cur != 0 && cur != made {
+                let _ = STATE.standby_dev.compare_exchange(
+                    cur,
+                    0,
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                );
+            }
+        }
+        if d.kind == Kind::Joystick
+            && (!d.xinput_side || xinput_isolated(&snap))
+            && let Some(hid) = d.hid.filter(|h| device::is_others(h, &snap) && h.placed())
+        {
+            log!(
+                "input: the game makes DirectInput device HID {:04x}:{:04x}: another player's controller, not there for this copy",
+                hid.vid,
+                hid.pid
+            );
+            release(made);
+            unsafe { *out = 0 };
+            return DIERR_DEVICENOTREG;
+        }
+    }
+    hr
+}

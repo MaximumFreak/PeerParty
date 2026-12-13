@@ -1,0 +1,158 @@
+//! DirectInput data format parsing (`DIDATAFORMAT`), standard joystick layouts, and axis ranges.
+
+use std::sync::{Arc, OnceLock};
+
+use super::abi::{DIPROP_RANGE, DataFormat, ObjFormat, PropRange};
+use super::state::{Dev, Format, Obj, What, update_dev};
+use crate::input::slot;
+
+/// Which object `o` of a data format is: by its GUID (X axis ... POV, button), else by
+/// its type (`DIDFT_AXIS`, `DIDFT_POV`, `DIDFT_BUTTON`), numbered in order.
+pub(super) fn parse_format(f: &DataFormat) -> Option<Format> {
+    if f.objs.is_null()
+        || f.num_objs > 1024
+        || f.data_size > 64 * 1024
+        || (f.obj_size as usize) < size_of::<ObjFormat>()
+    {
+        return None;
+    }
+    let mut objs = Vec::new();
+    let (mut axes, mut sliders, mut povs, mut buttons) = (0u8, 0u8, 0u8, 0u8);
+    for i in 0..f.num_objs as usize {
+        let o = unsafe { &*((f.objs as usize + i * f.obj_size as usize) as *const ObjFormat) };
+        let data1 = if o.guid.is_null() {
+            None
+        } else {
+            Some(unsafe { o.guid.cast::<u32>().read_unaligned() })
+        };
+        let what = match data1 {
+            Some(0xA36D02E0) => Some(What::Axis(0)),
+            Some(0xA36D02E1) => Some(What::Axis(1)),
+            Some(0xA36D02E2) => Some(What::Axis(2)),
+            Some(0xA36D02F4) => Some(What::Axis(3)),
+            Some(0xA36D02F5) => Some(What::Axis(4)),
+            Some(0xA36D02E3) => Some(What::Axis(5)),
+            Some(0xA36D02E4) => {
+                sliders += 1;
+                Some(What::Axis(5 + sliders.min(2)))
+            }
+            Some(0xA36D02F2) => Some(What::Pov(0)),
+            Some(0xA36D02F0) => Some(What::Button(0)),
+            Some(_) => None,
+            // DIDFT_AXIS, DIDFT_BUTTON, DIDFT_POV.
+            None if o.ty & 0x3 != 0 => Some(What::Axis(8)),
+            None if o.ty & 0xC != 0 => Some(What::Button(0)),
+            None if o.ty & 0x10 != 0 => Some(What::Pov(0)),
+            None => None,
+        };
+        let what = match what {
+            // Any axis: the next one not named yet, in X ... Rz order.
+            Some(What::Axis(8)) => {
+                while axes < 8 && objs.iter().any(|o: &Obj| o.what == What::Axis(axes)) {
+                    axes += 1;
+                }
+                (axes < 8).then_some(What::Axis(axes))
+            }
+            Some(What::Pov(_)) => {
+                povs = povs.saturating_add(1);
+                Some(What::Pov(povs - 1))
+            }
+            Some(What::Button(_)) => {
+                buttons = buttons.saturating_add(1);
+                Some(What::Button(buttons - 1))
+            }
+            w => w,
+        };
+        let width = if matches!(what, Some(What::Button(_))) {
+            1
+        } else {
+            4
+        };
+        if let Some(what) = what
+            && o.ofs
+                .checked_add(width)
+                .is_some_and(|end| end <= f.data_size)
+        {
+            objs.push(Obj { ofs: o.ofs, what });
+        }
+    }
+    Some(Format {
+        size: f.data_size,
+        objs,
+    })
+}
+
+/// DirectInput's standard joystick format of `size` bytes (`DIJOYSTATE`, 80, or
+/// `DIJOYSTATE2`, 272): eight axes, four hats, then 32 or 128 buttons.
+pub(super) fn standard_joystick(size: u32) -> Option<Arc<Format>> {
+    static SMALL: OnceLock<Arc<Format>> = OnceLock::new();
+    static LARGE: OnceLock<Arc<Format>> = OnceLock::new();
+    let (cell, buttons) = match size {
+        80 => (&SMALL, 32),
+        272 => (&LARGE, 128),
+        _ => return None,
+    };
+    Some(
+        cell.get_or_init(|| Arc::new(build_standard_joystick(size, buttons)))
+            .clone(),
+    )
+}
+
+fn build_standard_joystick(size: u32, buttons: u32) -> Format {
+    let mut objs: Vec<Obj> = (0..8)
+        .map(|i| Obj {
+            ofs: i * 4,
+            what: What::Axis(i as u8),
+        })
+        .collect();
+    objs.extend((0..4).map(|i| Obj {
+        ofs: 32 + i * 4,
+        what: What::Pov(i as u8),
+    }));
+    objs.extend((0..buttons).map(|i| Obj {
+        ofs: 48 + i,
+        what: What::Button(i as u8),
+    }));
+    Format { size, objs }
+}
+
+/// Each axis's `(min, max)` (`DIPROP_RANGE`, by offset), None for the rest.
+fn ranges_of(this: usize, f: &Format) -> Vec<Option<(i32, i32)>> {
+    type GetProperty = unsafe extern "system" fn(usize, usize, *mut PropRange) -> i32;
+    let get: GetProperty = unsafe { std::mem::transmute(slot(this, 5)) };
+    f.objs
+        .iter()
+        .map(|o| {
+            if !matches!(o.what, What::Axis(_)) {
+                return None;
+            }
+            // DIPH_BYOFFSET.
+            let mut r = PropRange {
+                size: 24,
+                header_size: 16,
+                obj: o.ofs,
+                how: 1,
+                min: 0,
+                max: 0,
+            };
+            (unsafe { get(this, DIPROP_RANGE, &mut r) } >= 0 && r.max > r.min)
+                .then_some((r.min, r.max))
+        })
+        .collect()
+}
+
+pub(super) fn format_of(d: &Dev, size: u32) -> Option<Arc<Format>> {
+    d.format
+        .clone()
+        .filter(|f| f.size == size)
+        .or_else(|| standard_joystick(size))
+}
+
+pub(super) fn ranges_for(d: &Dev, f: &Format) -> Arc<[Option<(i32, i32)>]> {
+    if let Some(r) = d.ranges.as_ref().filter(|r| r.len() == f.objs.len()) {
+        return r.clone();
+    }
+    let r: Arc<[Option<(i32, i32)>]> = ranges_of(d.this, f).into();
+    update_dev(d.this, |k| k.ranges = Some(r.clone()));
+    r
+}
