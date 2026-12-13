@@ -190,47 +190,7 @@ impl SessionHost {
     /// Computes monitor DPI scale for `mon_idx` matching `shell_win.rs` (`dpi / 96.0`) so
     /// launching, retargeting across monitors, and closing a session have zero UI scale jump.
     pub(super) fn shell_dpi_scale(&self, mon_idx: usize, mon: MonitorBounds) -> f32 {
-        #[cfg(windows)]
-        {
-            let hwnd = self
-                .compositor
-                .as_ref()
-                .map_or(0usize, |c| c.hwnd_for_monitor(mon_idx) as usize);
-            let dpi = if hwnd != 0 {
-                let d = unsafe {
-                    windows_sys::Win32::UI::HiDpi::GetDpiForWindow(
-                        hwnd as windows_sys::Win32::Foundation::HWND,
-                    )
-                };
-                if d >= 96 { d } else { mon.dpi }
-            } else {
-                mon.dpi
-            };
-            (dpi.max(96) as f32) / 96.0
-        }
-        #[cfg(not(windows))]
-        {
-            let env_scale = std::env::var(peerparty_protocol::env::UI_SCALE).ok();
-            let couch = crate::ui::want_couch_fullscreen();
-            let live_scale = self
-                .compositor
-                .as_ref()
-                .and_then(|c| c.monitor_live_scale(mon_idx));
-            let per_output = live_scale.is_some()
-                || self
-                    .compositor
-                    .as_ref()
-                    .is_some_and(|c| c.monitor_has_per_output_dpi(mon_idx));
-            let effective_mon = if let Some(s) = live_scale {
-                MonitorBounds {
-                    dpi: crate::backend::linux::display::scale_to_dpi(s),
-                    ..mon
-                }
-            } else {
-                mon
-            };
-            Self::unix_shell_dpi_scale_ex(effective_mon, per_output, couch, env_scale.as_deref())
-        }
+        platform::shell_dpi_scale(self.compositor.as_ref(), mon_idx, mon)
     }
 
     /// Immediately opens `ShellUi` on the `Session` tab at `stage_t = 1.0` when launching
@@ -285,28 +245,14 @@ impl SessionHost {
         self.frame_shell_inner(!self.shell.unfocused, ShellPresentMode::AtomicHandoff);
         if let Some(c) = self.compositor.as_ref() {
             c.wait_for_present_since(0, before, Duration::from_millis(150));
-            #[cfg(windows)]
-            crate::ui::shell_win::finish_session_morph_transition(
-                c.hwnd() as windows_sys::Win32::Foundation::HWND
-            );
-            #[cfg(unix)]
-            crate::backend::linux::handoff::signal_curtain_dismiss();
         }
-        #[cfg(windows)]
-        crate::launch::shell_note(&format!(
-            "open_shell_launching handoff presented: t+{}ms (warmup={}ms present={}ms)",
-            crate::ui::shell_win::launch_elapsed_ms(),
+        platform::finish_launching_handoff(
+            self.compositor.as_ref(),
+            mon0,
+            dpi_scale,
             warmup_done.duration_since(handoff_start).as_millis(),
             warmup_done.elapsed().as_millis(),
-        ));
-        #[cfg(not(windows))]
-        crate::launch::shell_note(&format!(
-            "open_shell_launching presented (unix {}x{} dpi_scale={dpi_scale:.2} warmup={}ms present={}ms)",
-            mon0.width,
-            mon0.height,
-            warmup_done.duration_since(handoff_start).as_millis(),
-            warmup_done.elapsed().as_millis(),
-        ));
+        );
         self.update_capture();
         self.shell.ui.sync_modifiers();
     }
@@ -625,10 +571,7 @@ impl SessionHost {
             self.prefs.overlay_scale,
             pad,
         );
-        #[cfg(unix)]
-        {
-            self.studio_last_unix_mon = None;
-        }
+        self.studio_platform.reset();
         for i in 0..self.overlay.panes.len() {
             if self.overlay.panes[i].visible {
                 self.hide(i);
@@ -653,17 +596,10 @@ impl SessionHost {
                 .active_monitor
                 .min(c.monitors().len().saturating_sub(1));
             c.clear_overlay_ui(active_mon);
-            #[cfg(unix)]
-            if let Some(prev_mon) = self.studio_last_unix_mon.take()
-                && prev_mon != active_mon
-            {
-                c.clear_overlay_ui(prev_mon);
-            }
+            self.studio_platform
+                .clear_other_monitor(self.compositor.as_ref(), active_mon);
         } else {
-            #[cfg(unix)]
-            {
-                self.studio_last_unix_mon = None;
-            }
+            self.studio_platform.reset();
         }
         self.overlay.latch_open_keys();
         self.update_capture();
@@ -746,16 +682,11 @@ impl SessionHost {
             .layout_studio
             .active_monitor
             .min(monitor_count.saturating_sub(1));
-        #[cfg(unix)]
-        if let Some(prev_mon) = self.studio_last_unix_mon
-            && prev_mon != active_mon
-        {
-            if let Some(c) = self.compositor.as_ref() {
-                c.clear_overlay_ui(prev_mon);
-            }
-            self.studio_last_unix_mon = None;
-            self.layout_studio.mark_dirty();
-        }
+        self.studio_platform.clear_if_changed(
+            self.compositor.as_ref(),
+            active_mon,
+            &mut self.layout_studio,
+        );
         let use_gpu = self
             .compositor
             .as_ref()
@@ -772,10 +703,7 @@ impl SessionHost {
                 && let Some(c) = self.compositor.as_ref()
             {
                 c.set_overlay_ui(active_mon, Some(layer), delta);
-                #[cfg(unix)]
-                {
-                    self.studio_last_unix_mon = Some(active_mon);
-                }
+                self.studio_platform.record_gpu_monitor(active_mon);
             }
             actions
         } else {
@@ -786,32 +714,12 @@ impl SessionHost {
                 pad,
                 &info,
             );
-            #[cfg(unix)]
-            {
-                let target_mon = self
-                    .layout_studio
-                    .active_monitor
-                    .min(monitor_count.saturating_sub(1));
-                if let Some(prev_mon) = self.studio_last_unix_mon
-                    && prev_mon != target_mon
-                {
-                    if let Some(c) = self.compositor.as_ref() {
-                        c.set_overlay_pixels(prev_mon, None);
-                    }
-                    self.studio_last_unix_mon = None;
-                    self.layout_studio.mark_dirty();
-                }
-                if target_mon != active_mon {
-                    // Monitor changed mid-tick (e.g., pressing `M`); redraw next tick against
-                    // the new monitor's bounds and avoid uploading old-monitor pixels to it.
-                    self.layout_studio.mark_dirty();
-                } else if let Some(ov) = self.layout_studio.take_overlay_pixels()
-                    && let Some(c) = self.compositor.as_ref()
-                {
-                    c.set_overlay_pixels(target_mon, Some(ov));
-                    self.studio_last_unix_mon = Some(target_mon);
-                }
-            }
+            self.studio_platform.present_software_studio(
+                self.compositor.as_ref(),
+                active_mon,
+                monitor_count,
+                &mut self.layout_studio,
+            );
             acts
         };
         for action in actions {
@@ -1208,16 +1116,8 @@ impl SessionHost {
         let pane_fps_caps: Vec<Option<u16>> = (0..total_players)
             .map(|i| self.perf.pane_fps_caps.get(i).copied().flatten())
             .collect();
-        #[cfg(unix)]
-        let (audio_per_display, audio_sinks, player_audio_labels) = (
-            self.audio.per_display_enabled(),
-            self.audio.available_sinks(),
-            (0..total_players)
-                .map(|i| self.audio.slot_output_label(i))
-                .collect::<Vec<_>>(),
-        );
-        #[cfg(not(unix))]
-        let (audio_per_display, audio_sinks, player_audio_labels) = (false, Vec::new(), Vec::new());
+        let (audio_per_display, audio_sinks, player_audio_labels) =
+            platform::shell_audio_state(&self.audio, total_players);
         shell_ui::ShellSessionView {
             game_name: self.game_title.clone(),
             player_count: total_players.saturating_sub(gone_count).max(1),
@@ -1334,10 +1234,7 @@ impl SessionHost {
         if mode != ShellPresentMode::Normal {
             self.shell.ui.mark_dirty();
         }
-        #[cfg(unix)]
-        if !use_gpu && need_snapshot {
-            self.shell.ui.mark_dirty();
-        }
+        platform::mark_shell_dirty_if_needed(&mut self.shell.ui, use_gpu, need_snapshot);
         let hw_cursor = cfg!(windows) && use_gpu && !self.overlay.under_gamebar;
         self.shell
             .ui
@@ -1417,8 +1314,7 @@ impl SessionHost {
             self.set_monitor_overlay_owner(old_mon, None);
             self.shell.ui.mark_dirty();
         }
-        #[cfg(unix)]
-        let mut uploaded_unix_overlay = false;
+        let mut owner_updated = false;
         if let Some(c) = self.compositor.as_mut() {
             if let Some(old_mon) = clear_old_mon {
                 c.clear_overlay_ui(old_mon);
@@ -1437,35 +1333,17 @@ impl SessionHost {
                     );
                 }
             } else {
-                if use_gpu {
-                    #[cfg(unix)]
-                    if let Some((layer, delta)) = gpu_frame {
-                        c.set_overlay_ui_and_stage(shell_mon, Some(layer), delta, stage_arg);
-                    } else {
-                        c.set_stage_transform(shell_mon, stage_arg);
-                    }
-                    #[cfg(not(unix))]
-                    {
-                        c.set_stage_transform(shell_mon, stage_arg);
-                        if let Some((layer, delta)) = gpu_frame {
-                            c.set_overlay_ui(shell_mon, Some(layer), delta);
-                        }
-                    }
-                } else {
-                    #[cfg(unix)]
-                    if let Some(ov) = self.shell.ui.take_overlay_pixels() {
-                        c.set_overlay_and_stage(shell_mon, Some(ov), stage_arg);
-                        uploaded_unix_overlay = true;
-                    } else {
-                        c.set_stage_transform(shell_mon, stage_arg);
-                    }
-                    #[cfg(not(unix))]
-                    c.set_stage_transform(shell_mon, stage_arg);
-                }
+                owner_updated = platform::present_shell_frame(
+                    c,
+                    &mut self.shell.ui,
+                    shell_mon,
+                    use_gpu,
+                    gpu_frame,
+                    stage_arg,
+                );
             }
         }
-        #[cfg(unix)]
-        if uploaded_unix_overlay {
+        if owner_updated {
             self.set_monitor_overlay_owner(shell_mon, Some(OverlayOwner::Shell));
         }
         self.apply_shell_actions(actions);

@@ -111,10 +111,7 @@ impl SessionHost {
     pub(in super::super) fn check_open(&mut self) {
         // Steam Deck Quick Access ("...") button in Desktop Mode (never inside Gamescope,
         // where SteamOS owns "..."): single press opens/toggles the Performance tab.
-        #[cfg(unix)]
-        let qam_allowed = !crate::backend::linux::display::in_gamescope();
-        #[cfg(not(unix))]
-        let qam_allowed = false;
+        let qam_allowed = platform::quick_access_button_allowed();
         let qam_held = qam_allowed
             && (self
                 .pads
@@ -353,10 +350,7 @@ impl SessionHost {
         p.nav.pads_held = held.then(Instant::now);
         p.nav.game_asked = None;
         p.render.hide_toast_window();
-        #[cfg(windows)]
-        if let Some(c) = self.compositor.as_mut() {
-            c.set_pane_toast(i, None);
-        }
+        platform::clear_pane_toast(self.compositor.as_mut(), i);
         self.update_capture();
         if i == *self.focus {
             if input::allow_global_key_poll() {
@@ -413,13 +407,7 @@ impl SessionHost {
         if let Some(mon) = clear_mon {
             self.set_monitor_overlay_owner(mon, None);
         } else {
-            #[cfg(unix)]
-            if let Some(mon) = self.compositor.as_ref().map(|c| c.pane_monitor(i))
-                && self.shell.monitor != Some(mon)
-                && !(self.layout_studio.active && self.layout_studio.active_monitor == mon)
-            {
-                self.set_monitor_overlay_owner(mon, None);
-            }
+            platform::on_pane_overlay_hidden_fallback(self, i);
         }
         // Keys still held when it closed don't reopen it.
         self.overlay.latch_open_keys();

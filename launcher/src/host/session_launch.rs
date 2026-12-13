@@ -167,17 +167,7 @@ pub(crate) const RECORD_FOR: Duration = Duration::from_secs(10);
 /// starts, matching `pipe`'s transport so `PEERPARTY_INPUT_SHM` can be passed in the
 /// child environment before `main()` runs.
 pub fn create_input_block_for_slot(slot: u32, pipe: &pipe::Pipe) -> Option<InputBlock> {
-    match pipe.endpoint {
-        peerparty_protocol::transport::IpcEndpoint::TcpToken { .. } => {
-            InputBlock::create_file_for_slot(&desktop::frame_dir(), slot)
-        }
-        #[cfg(windows)]
-        peerparty_protocol::transport::IpcEndpoint::WinPipe { .. } => {
-            InputBlock::create_for_slot(slot)
-        }
-        #[cfg(not(windows))]
-        peerparty_protocol::transport::IpcEndpoint::WinPipe { .. } => None,
-    }
+    platform::create_input_block_for_slot(&pipe.endpoint, slot)
 }
 
 /// One copy of the game for `run_session`: what signals its end, its process, the
@@ -205,75 +195,6 @@ pub(super) static STASHED_APP: peerparty_core::sync::Mutex<Option<Box<crate::ui:
 pub(super) static PENDING_SWITCH_GAME: peerparty_core::sync::Mutex<
     Option<crate::ui::SwitchGameRequest>,
 > = peerparty_core::sync::Mutex::new(None);
-
-/// Marks whether `SessionHost` is running inside the unified GPU shell process.
-#[cfg_attr(not(windows), allow(dead_code))]
-pub fn set_unified_shell_mode(on: bool) {
-    peerparty_launcher_rt::shell_state::set_unified_shell_mode(on);
-}
-
-#[cfg(windows)]
-pub(crate) fn is_unified_shell_mode() -> bool {
-    peerparty_launcher_rt::shell_state::is_unified_shell_mode()
-}
-
-/// Registers the main thread's persistent shell `HWND` so `CompositorWindow` adopts it
-/// for monitor 0 (morphing it in-place to borderless fullscreen and reusing its live
-/// `Gpu`) instead of creating a second window. Resets `CLOSE_ASKED` up front so an early
-/// Cancel Launch is preserved rather than wiped when `run_session()` starts.
-#[cfg(windows)]
-pub(crate) fn register_persistent_shell(hwnd: usize) {
-    peerparty_launcher_rt::shell_state::register_persistent_shell(hwnd);
-}
-
-/// Unregisters the persistent shell `HWND` before `shell_win` exits.
-#[cfg(windows)]
-pub(crate) fn clear_persistent_shell() {
-    peerparty_launcher_rt::shell_state::clear_persistent_shell();
-}
-
-/// Returns the registered persistent shell `HWND` (or `0` for headless / CLI sessions).
-#[cfg(windows)]
-pub(crate) fn persistent_shell_hwnd() -> usize {
-    peerparty_launcher_rt::shell_state::persistent_shell_hwnd()
-}
-
-/// True when a split-to-split game switch is queued, so dropping the current session's
-/// `HostWindow` keeps the persistent window in borderless fullscreen with zero desktop flash.
-#[cfg(windows)]
-pub(crate) fn has_pending_split_switch() -> bool {
-    peerparty_launcher_rt::shell_state::has_pending_split_switch()
-}
-
-/// Hands the desktop shell's live `App` into the in-process split-screen session so the
-/// in-game Unified Shell reuses the exact same scanned Library, Play Together, and Settings.
-#[cfg(windows)]
-pub(crate) fn stash_launcher_app(app: Box<crate::ui::App>) {
-    *STASHED_APP.lock() = Some(app);
-}
-
-/// Reclaims the live `App` after an in-process split-screen session ends.
-#[cfg(windows)]
-pub(crate) fn take_returned_launcher_app() -> Option<Box<crate::ui::App>> {
-    STASHED_APP.lock().take()
-}
-
-/// Takes any "Switch Game" launch queued from the in-game Library tab before the session closed.
-#[cfg(windows)]
-pub(crate) fn take_pending_switch_game() -> Option<crate::ui::SwitchGameRequest> {
-    peerparty_launcher_rt::shell_state::set_pending_split_switch(false);
-    PENDING_SWITCH_GAME.lock().take()
-}
-
-#[cfg_attr(not(windows), allow(dead_code))]
-pub fn desktop_dpi_aware() {
-    desktop::dpi_aware();
-}
-
-#[cfg_attr(not(windows), allow(dead_code))]
-pub fn primary_monitor_bounds() -> MonitorBounds {
-    MonitorBounds::primary()
-}
 
 /// Runs until the game has ended: `process` says so then (on Windows the game's process,
 /// or tree.rs's event for the game's programs; on Linux the flag the thread waiting for
@@ -317,22 +238,6 @@ pub fn initial_session_monitors(monitor: Option<u32>) -> Vec<MonitorBounds> {
         }
     }
     ordered
-}
-
-/// Enables DPI awareness and measures the primary monitor a split-screen session opens on
-/// (`--monitor`'s number, else the main one) before the copies start.
-#[cfg_attr(not(windows), allow(dead_code))]
-pub fn initial_session_bounds(monitor: Option<u32>) -> MonitorBounds {
-    initial_session_monitors(monitor)
-        .into_iter()
-        .next()
-        .unwrap_or(MonitorBounds {
-            x: 0,
-            y: 0,
-            width: 1920,
-            height: 1080,
-            dpi: 96,
-        })
 }
 
 /// How a split-screen session's window looks: its layout, where it opens (the bounds
@@ -390,16 +295,7 @@ pub fn run_session(
     let inputs: Vec<SlotInput> = instances.iter().map(|l| l.input.clone()).collect();
     let copies: Vec<InstanceConn> = instances
         .into_iter()
-        .map(|l| {
-            let mut c = InstanceConn::new(l.spec, l.process, l.pid, l.pipe);
-            c.input = l.input_block;
-            #[cfg(unix)]
-            {
-                c.dmabuf = l.dmabuf;
-            }
-            c.stop = l.stop;
-            c
-        })
+        .map(InstanceConn::from_launch)
         .collect();
     let total = look.total_count.max(copies.len());
     if !peerparty_launcher_rt::shell_state::is_unified_shell_mode() {
@@ -462,31 +358,12 @@ pub fn run_session(
     };
     host.set_inputs(all_inputs);
     host.set_kbm_off(look.no_kbm);
-    #[cfg(unix)]
-    {
-        let targets: Vec<audio::SlotAudioTarget> = (0..total)
-            .map(|slot| {
-                let raw = look
-                    .audio_outputs
-                    .get(slot)
-                    .map(String::as_str)
-                    .unwrap_or("");
-                audio::SlotAudioTarget::from_token(raw, look.audio_per_display)
-            })
-            .collect();
-        host.audio
-            .get_mut()
-            .configure_routing(look.audio_per_display, targets);
-        for i in 0..host.instances.len() {
-            let mon_name = host
-                .compositor
-                .as_ref()
-                .and_then(|c| c.pane_monitor_name(i))
-                .map(str::to_string);
-            let lpid = host.instances[i].launch_pid;
-            host.audio.get_mut().register_slot(i, lpid, mon_name);
-        }
-    }
+    platform::configure_session_audio(
+        &mut host,
+        look.audio_per_display,
+        &look.audio_outputs,
+        total,
+    );
     let draws = host.compositor.as_ref().is_some_and(|c| c.draws_frames());
     for i in 0..host.instances.len() {
         let event = host.compositor.as_ref().and_then(|c| c.frame_event_for(i));
@@ -502,13 +379,7 @@ pub fn run_session(
             inst.set_fps_cap(*host.perf.fps_cap, *host.perf.sync_frames, hz);
             inst.send_capture(event.as_deref());
         }
-        #[cfg(unix)]
-        if draws && let Some(dmabuf) = inst.dmabuf.clone() {
-            let ring = inst.ring.clone();
-            if let Some(comp) = host.compositor.as_mut() {
-                comp.set_dmabuf(i, Some(dmabuf), ring);
-            }
-        }
+        inst.attach_dmabuf(host.compositor.as_mut(), i, draws);
     }
     // Poll and publish once immediately so pre-launched InputBlocks carry any pinned or
     // boot-pre-seated controllers before the game finishes its startup enumeration.
@@ -538,8 +409,7 @@ pub fn run_session(
     ) {
         host.open_shell_launching();
     } else {
-        #[cfg(unix)]
-        crate::backend::linux::handoff::signal_curtain_dismiss();
+        platform::dismiss_launch_curtain();
     }
     host.run();
 }

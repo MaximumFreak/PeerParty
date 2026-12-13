@@ -76,7 +76,7 @@ fn composite_canvas_into_monitor_rgba(
 
 /// Blits a pane's premultiplied BGRA software overlay `canvas` into a monitor-sized
 /// premultiplied RGBA8 `dst` buffer at `(pane_x, pane_y)`, clipped safely to `(mon_w, mon_h)`.
-pub(super) fn blit_canvas_into_monitor_rgba(
+pub(in crate::host) fn blit_canvas_into_monitor_rgba(
     dst: &mut [u8],
     mon_w: usize,
     mon_h: usize,
@@ -89,7 +89,7 @@ pub(super) fn blit_canvas_into_monitor_rgba(
 
 /// Whether monitor `mon` may composite lightweight corner toasts on its Linux Vulkan
 /// output (suppressed whenever `ShellUi`, `LayoutStudio`, or a Compact Overlay owns `mon`).
-pub(super) fn unix_monitor_allows_toast(
+pub(in crate::host) fn unix_monitor_allows_toast(
     mon: usize,
     shell_monitor: Option<usize>,
     studio_monitor: Option<usize>,
@@ -261,7 +261,7 @@ pub(super) fn unix_monitor_toast_key(
 /// Computes a stable cache key for a monitor's active Unix corner toasts, optional
 /// 2 Hz performance HUD tick `(tick_bucket, hud_mode, show_graph)`, and rendering path
 /// (`use_gpu_egui` vs CPU `OverlayPixels` fallback).
-pub(super) fn unix_monitor_toast_key_with_hud(
+pub(in crate::host) fn unix_monitor_toast_key_with_hud(
     mon_w: u32,
     mon_h: u32,
     overlay_scale: f32,
@@ -298,7 +298,7 @@ pub(super) fn unix_monitor_toast_key_with_hud(
 /// Premultiplied source-over blits a pane's BGRA software toast `canvas` into a
 /// monitor-sized premultiplied RGBA8 `dst` buffer at `(pane_x, pane_y)`, clipping safely
 /// to `(mon_w, mon_h)` and preserving any underlying pane's non-transparent pixels.
-pub(super) fn blend_canvas_into_monitor_rgba(
+pub(in crate::host) fn blend_canvas_into_monitor_rgba(
     dst: &mut [u8],
     mon_w: usize,
     mon_h: usize,

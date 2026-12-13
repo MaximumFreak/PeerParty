@@ -79,15 +79,8 @@ impl SessionHost {
             self.overlay.panes[i].render.dirty = true;
         }
         let audio_muted = self.audio.is_slot_muted(i, self.instances[i].pid);
-        #[cfg(unix)]
-        let audio_output = (self.audio.per_display_enabled()
-            || self
-                .compositor
-                .as_ref()
-                .is_some_and(|c| c.monitors().len() > 1))
-        .then(|| self.audio.slot_output_label(i));
-        #[cfg(not(unix))]
-        let audio_output: Option<String> = None;
+        let audio_output =
+            platform::pane_audio_output_label(&self.audio, self.compositor.as_ref(), i);
         let (fps, frame_ms) = self.sample_open_pane_perf(i);
         let (can_open_full_menu, monitor_label) =
             match self.compositor.as_ref().filter(|c| c.hwnd() != 0) {
@@ -276,26 +269,14 @@ impl SessionHost {
         cmds: &mut Vec<Cmd>,
     ) -> bool {
         let started = self.started;
-        #[cfg(unix)]
-        let needs_unix_recomposite = self.uses_unix_compositor_overlay(i)
-            && self.compositor.as_ref().is_some_and(|c| {
-                let mon = c.pane_monitor(i);
-                matches!(
-                    self.shell.monitor_overlay_owner.get(mon).copied().flatten(),
-                    None | Some(OverlayOwner::Shell)
-                )
-            });
+        let needs_recomposite = platform::needs_software_recomposite(self, i);
         let p = &mut self.overlay.panes[i];
         if frame.nav.any() || !frame.events.is_empty() {
             p.render.dirty = true;
         }
         let want_pointer = p.nav.pointer && !matches!(p.render.cursor_icon, egui::CursorIcon::None);
         let pointer_changed = frame.moved || want_pointer != p.render.render.pointer_shown();
-        #[cfg(unix)]
-        let skip_frame = !p.render.dirty && !pointer_changed && !needs_unix_recomposite;
-        #[cfg(not(unix))]
-        let skip_frame = !p.render.dirty && !pointer_changed;
-        if skip_frame {
+        if !p.render.dirty && !pointer_changed && !needs_recomposite {
             return false;
         }
         p.render.last_frame = Instant::now();
@@ -348,13 +329,8 @@ impl SessionHost {
                 &mut rects,
             );
         }
-        #[cfg(unix)]
-        let should_present = !rects.is_empty() || needs_unix_recomposite;
-        #[cfg(not(unix))]
-        let should_present = !rects.is_empty();
-        if should_present {
-            #[cfg(unix)]
-            if let Some(mon) = self.present_unix_composited_panes(i) {
+        if !rects.is_empty() || needs_recomposite {
+            if let Some(mon) = platform::present_composited_panes(self, i) {
                 self.set_monitor_overlay_owner(mon, Some(OverlayOwner::Pane(i)));
                 self.instances[i].unseen.reset();
                 if let Some(f) = self.instances[i].frame.as_mut() {
@@ -374,46 +350,6 @@ impl SessionHost {
             );
         }
         true
-    }
-
-    /// Blits all open pane canvases on pane `i`'s monitor into a monitor-sized RGBA buffer
-    /// for the Unix Vulkan compositor fallback path, returning the target monitor index.
-    #[cfg(unix)]
-    fn present_unix_composited_panes(&self, i: usize) -> Option<usize> {
-        if !self.uses_unix_compositor_overlay(i) {
-            return None;
-        }
-        let c = self.compositor.as_ref()?;
-        let mon = c.pane_monitor(i);
-        let mon_b = c.monitors().get(mon).copied().unwrap_or_else(|| c.bounds());
-        let (mw, mh) = (mon_b.width as usize, mon_b.height as usize);
-        if mw == 0 || mh == 0 {
-            return None;
-        }
-        let mut rgba = vec![0u8; mw * mh * 4];
-        let display_panes = c.display_panes();
-        for (k, pane_ov) in self.overlay.panes.iter().enumerate() {
-            if pane_ov.visible
-                && c.pane_monitor(k) == mon
-                && let Some(pr) = display_panes.get(k)
-            {
-                super::unix_toast_hud::blit_canvas_into_monitor_rgba(
-                    &mut rgba,
-                    mw,
-                    mh,
-                    &pane_ov.render.render.canvas,
-                    pr.x,
-                    pr.y,
-                );
-            }
-        }
-        let ov = std::sync::Arc::new(super::super::vkblit::OverlayPixels {
-            width: mon_b.width,
-            height: mon_b.height,
-            rgba,
-        });
-        c.set_overlay_pixels(mon, Some(ov));
-        Some(mon)
     }
 
     /// Dispatches UI commands emitted by pane `i`'s compact overlay during `frame_open`.

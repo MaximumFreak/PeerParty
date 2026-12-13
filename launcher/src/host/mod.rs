@@ -42,23 +42,16 @@
 pub(crate) use peerparty_launcher_sys::audio;
 pub(crate) mod compositor;
 pub(crate) use peerparty_launcher_display::desktop;
-#[cfg(unix)]
-pub(crate) use peerparty_launcher_gfx::dmabuf;
 mod firewall_watch;
 pub(crate) use peerparty_launcher_gfx::frame;
-#[cfg(windows)]
-mod gamebar;
-#[cfg(windows)]
-pub(crate) use peerparty_launcher_gfx::gpu;
 pub(crate) use peerparty_launcher_gfx::gpu_egui;
-#[cfg(windows)]
-pub(crate) use peerparty_launcher_input::input;
 pub(crate) use peerparty_launcher_input::input_hub;
 mod instance;
 pub(crate) use peerparty_launcher_layout as layout_studio;
 mod overlay_render;
 pub(crate) use peerparty_launcher_input::pad;
 pub(crate) mod perf;
+mod platform;
 mod tracked;
 pub(crate) use peerparty_launcher_perf::hud as perf_hud;
 pub(crate) use peerparty_launcher_shell_ui as shell_ui;
@@ -67,21 +60,10 @@ mod prefs_sync;
 pub(crate) use peerparty_launcher_gfx::raster;
 mod render;
 pub(crate) use peerparty_launcher_gfx::ring;
-// The Linux window's drawing (tested on Windows too, where Vulkan is).
-#[cfg(unix)]
-pub(crate) use peerparty_launcher_display::unix;
-#[cfg(windows)]
-use peerparty_launcher_display::window;
-#[cfg(unix)]
-pub(crate) use peerparty_launcher_display::x11;
-#[cfg(any(unix, test))]
-#[cfg_attr(not(unix), allow(unused_imports))]
-pub(crate) use peerparty_launcher_gfx::vkblit;
 pub(crate) use peerparty_launcher_overlay as ui;
-#[cfg(unix)]
-use unix::{gamebar, input, window};
-#[cfg(unix)]
-pub(crate) use x11::set_gamescope_launcher_focus;
+
+pub(crate) use platform::crate_exports::*;
+pub use platform::exports::*;
 
 use std::collections::VecDeque;
 use std::path::Path;
@@ -96,8 +78,6 @@ use peerparty_protocol::session::{InputAssignment, InstanceId, InstanceSpec, Pan
 pub use compositor::{CompositorWindow, MonitorBounds, MonitorInfo};
 pub use desktop::Ended;
 use desktop::Rect;
-#[cfg(unix)]
-pub use desktop::notify_ended;
 pub use input_hub::InputBlock;
 pub use peerparty_protocol::session::LayoutPreset;
 pub use ring::pixel_frames;
@@ -127,25 +107,7 @@ const VK_F3: u32 = 0x72;
 
 /// Current OS mouse pointer coordinates relative to `mon` (physical pixels), if available.
 fn current_cursor_rel_to(mon: MonitorBounds) -> Option<(i32, i32)> {
-    #[cfg(windows)]
-    {
-        let mut p = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
-        if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p) } != 0 {
-            return Some((p.x - mon.x, p.y - mon.y));
-        }
-        None
-    }
-    #[cfg(not(windows))]
-    {
-        let (x, y) = unix::input::last_cursor_pos()?;
-        let right = mon
-            .x
-            .saturating_add(i32::try_from(mon.width).unwrap_or(i32::MAX));
-        let bottom = mon
-            .y
-            .saturating_add(i32::try_from(mon.height).unwrap_or(i32::MAX));
-        (x >= mon.x && x < right && y >= mon.y && y < bottom).then_some((x - mon.x, y - mon.y))
-    }
+    platform::current_cursor_rel_to(mon)
 }
 
 /// Whether `pid` belongs to Xbox Game Bar (which can momentarily take focus or overlay
@@ -223,16 +185,6 @@ use session_launch::{PENDING_SWITCH_GAME, STASHED_APP, usable_hotkeys};
 pub use session_launch::{
     PendingSpawner, PrewarmedInput, SessionLaunch, SessionLook, create_input_block_for_slot,
     initial_session_monitors, run, run_session,
-};
-#[cfg(windows)]
-pub(crate) use session_launch::{
-    clear_persistent_shell, has_pending_split_switch, is_unified_shell_mode, persistent_shell_hwnd,
-    register_persistent_shell, stash_launcher_app, take_pending_switch_game,
-    take_returned_launcher_app,
-};
-#[cfg(windows)]
-pub use session_launch::{
-    desktop_dpi_aware, initial_session_bounds, primary_monitor_bounds, set_unified_shell_mode,
 };
 
 pub use peerparty_launcher_rt::shell_state::{StopCopy, close_session};
@@ -560,16 +512,8 @@ struct PerfState {
     monitor: perf::BackgroundPerfMonitor,
     /// Host-side 2 Hz software rasterizer for the optional In-Game Performance HUD.
     hud_renderer: perf_hud::HudRenderer,
-    /// Native GPU `egui` context & canonical texture mirror for Linux/SteamOS Performance
-    /// HUD and corner toasts (used whenever `supports_gpu_overlay(mon)` is true).
-    #[cfg(unix)]
-    unix_toast_gpu: session_overlay::UnixToastHudRenderer,
-    /// Snapshot generation of the last Windows in-game HUD bitmap push (`None` forces redraw).
-    #[cfg(windows)]
-    hud_gen: Option<u64>,
-    /// True when any pane currently has a live in-game HUD bitmap attached (so turning Off clears once).
-    #[cfg(windows)]
-    hud_pushed: bool,
+    /// Platform-specific HUD/toast rendering state (Windows Layer 1 gen tracking / Unix GPU HUD).
+    platform_hud: platform::PerfHudPlatformState,
     /// Per-player FPS cap overrides (`None` = inherit global `fps_cap`).
     pane_fps_caps: Tracked<Vec<Option<u16>>>,
     /// Whether `Share GPU memory budget` was active at session launch vs saved for next launch.
@@ -874,9 +818,8 @@ struct SessionHost {
     routing: InputRoutingState,
     /// Interactive Layout Studio canvas drawn live over the compositor panes.
     layout_studio: LayoutStudio,
-    /// Last monitor that received standalone `LayoutStudio` overlay pixels on Unix/Vulkan.
-    #[cfg(unix)]
-    studio_last_unix_mon: Option<usize>,
+    /// Platform-specific Layout Studio monitor/overlay tracking state.
+    studio_platform: platform::StudioPlatformState,
     shell: ShellState,
     perf: PerfState,
     /// Per-copy audio mute/output controller and refresh schedule.
@@ -951,8 +894,7 @@ impl SessionHost {
             panics: 0,
             routing: InputRoutingState::default(),
             layout_studio: LayoutStudio::new(),
-            #[cfg(unix)]
-            studio_last_unix_mon: None,
+            studio_platform: platform::StudioPlatformState::new(),
             shell: ShellState {
                 ui: shell_ui::ShellUi::new(
                     peerparty_launcher_rt::shell_state::is_unified_shell_mode(),
@@ -971,12 +913,7 @@ impl SessionHost {
             perf: PerfState {
                 monitor: perf::BackgroundPerfMonitor::default(),
                 hud_renderer: perf_hud::HudRenderer::default(),
-                #[cfg(unix)]
-                unix_toast_gpu: session_overlay::UnixToastHudRenderer::default(),
-                #[cfg(windows)]
-                hud_gen: None,
-                #[cfg(windows)]
-                hud_pushed: false,
+                platform_hud: platform::PerfHudPlatformState::default(),
                 pane_fps_caps: Tracked::new(Vec::new()),
                 vram_budget_at_launch: Tracked::new(true),
                 vram_budget_saved: Tracked::new(true),

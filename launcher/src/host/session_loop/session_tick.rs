@@ -39,13 +39,8 @@ impl SessionHost {
             if self.layout_studio.active && self.layout_studio.active_monitor == m {
                 self.layout_studio.mark_dirty();
             }
-            #[cfg(unix)]
-            if self.studio_last_unix_mon == Some(m) {
-                self.studio_last_unix_mon = None;
-                if self.layout_studio.active {
-                    self.layout_studio.mark_dirty();
-                }
-            }
+            self.studio_platform
+                .on_monitor_recreated(m, &mut self.layout_studio);
             if let Some(c) = self.compositor.as_ref() {
                 for (i, p) in self.overlay.panes.iter_mut().enumerate() {
                     if p.visible && c.pane_monitor(i) == m {
@@ -85,11 +80,8 @@ impl SessionHost {
                 }
             }
             self.shell.monitor_overlay_owner = next_owners;
-            self.shell.last_gpu_mon = self.shell.last_gpu_mon.and_then(&map_mon);
-            #[cfg(unix)]
-            {
-                self.studio_last_unix_mon = self.studio_last_unix_mon.and_then(&map_mon);
-            }
+            self.shell.last_gpu_mon = self.shell.last_gpu_mon.and_then(map_mon);
+            self.studio_platform.remap_monitors(map_mon);
         }
         let shell_mon_gone = if let Some(old_m) = self.shell.monitor {
             if let Some(new_m) = map_mon(old_m) {
@@ -467,10 +459,7 @@ impl SessionHost {
             true
         });
         self.save_prefs();
-        #[cfg(windows)]
-        {
-            self.perf.hud_gen = None;
-        }
+        self.perf.platform_hud.invalidate_hud();
         let text = format!(
             "session: Ctrl+Alt+P cycled performance HUD to {}",
             next.as_pref()

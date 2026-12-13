@@ -238,21 +238,13 @@ impl SessionHost {
         };
         let ui_wants_capture = (overlay || shell) && !self.overlay.any_system_overlay();
         let want_capture = ui_wants_capture && !avoid_swallow;
-        #[cfg(unix)]
-        if want_capture {
-            input::set_capture_monitor(target_mon);
-        }
-        #[cfg(windows)]
-        input::set_local_fallback_monitor(if ui_wants_capture && avoid_swallow {
-            target_mon
-        } else {
-            None
-        });
-        input::capture(want_capture);
-        #[cfg(unix)]
-        if want_capture && self.pane_blocked_by_ui(*self.focus) {
-            crate::host::input_hub::linux_raw::release_x11_fallback();
-        }
+        platform::apply_input_capture(
+            want_capture,
+            ui_wants_capture,
+            avoid_swallow,
+            target_mon,
+            self.pane_blocked_by_ui(*self.focus),
+        );
     }
 
     /// Releases or restores low-level input capture while the Unified Shell stays visible
@@ -349,8 +341,7 @@ impl SessionHost {
             usize::try_from(r.right - r.left).unwrap_or(0),
             usize::try_from(r.bottom - r.top).unwrap_or(0),
         );
-        #[cfg(unix)]
-        if self.uses_unix_compositor_overlay(i) {
+        if self.uses_compositor_overlay(i) {
             return pane;
         }
         if !self.use_ingame_for(i) {
