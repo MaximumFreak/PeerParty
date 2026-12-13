@@ -2,14 +2,14 @@
 //! used by PeerParty's native Linux Vulkan DMA-BUF capture layer.
 //!
 //! Shared Vulkan types, constants, structs, and PFN aliases live in
-//! `peerparty_protocol::vk_ffi`; this module adds only the Khronos loader-layer handshake
+//! `peerparty_vk_proto::vk_ffi`; this module adds only the Khronos loader-layer handshake
 //! types specific to `libpeerparty_vk_layer.so`.
 
 #![allow(dead_code)]
 
 use std::ffi::{c_char, c_void};
 
-pub use peerparty_protocol::vk_ffi::*;
+pub use peerparty_vk_proto::vk_ffi::*;
 
 // --- Khronos loader layer interface constants --------------------------------------------
 

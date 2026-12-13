@@ -9,11 +9,11 @@ use std::os::fd::RawFd;
 use std::ptr;
 use std::time::Duration;
 
-use peerparty_protocol::dmabuf::{
+use peerparty_protocol::frame_ring::SLOTS;
+use peerparty_vk_proto::dmabuf::{
     DRM_FORMAT_MOD_INVALID, DRM_FORMAT_MOD_LINEAR, DmabufFrame, DmabufHostCaps, DmabufMsg,
     DmabufPlane, DmabufSurface, MAX_DIMENSION, MAX_PLANES, vk_format_raw_unorm, vk_format_to_dxgi,
 };
-use peerparty_protocol::frame_ring::SLOTS;
 
 use crate::ipc::DmabufClient;
 use crate::vk;
@@ -1088,7 +1088,7 @@ impl SwapchainCapture {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use peerparty_protocol::dmabuf::DmabufFormatModifiers;
+    use peerparty_vk_proto::dmabuf::DmabufFormatModifiers;
 
     #[test]
     fn negotiate_modifiers_intersects_same_gpu_and_falls_back_on_mismatch() {

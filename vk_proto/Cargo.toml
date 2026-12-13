@@ -1,0 +1,14 @@
+[package]
+name = "peerparty_vk_proto"
+description = "Shared Vulkan FFI types, virtual swapchain helpers, and Linux DMA-BUF wire protocol for PeerParty"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# No third-party dependencies, on purpose: std + peerparty_protocol only, so it builds
+# in a moment for the x64 and x86 hooks and for Linux alike.
+[dependencies]
+peerparty_protocol = { path = "../protocol" }
+
+[lints]
+workspace = true

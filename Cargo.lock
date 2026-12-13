@@ -2092,6 +2092,7 @@ dependencies = [
  "peerparty_base",
  "peerparty_hook_rt",
  "peerparty_protocol",
+ "peerparty_vk_proto",
  "retour",
  "windows-sys 0.61.2",
 ]
@@ -2142,6 +2143,7 @@ dependencies = [
  "peerparty_launcher_input",
  "peerparty_launcher_rt",
  "peerparty_protocol",
+ "peerparty_vk_proto",
  "windows-sys 0.61.2",
 ]
 
@@ -2302,6 +2304,14 @@ name = "peerparty_vk_layer"
 version = "1.5.4"
 dependencies = [
  "libc",
+ "peerparty_protocol",
+ "peerparty_vk_proto",
+]
+
+[[package]]
+name = "peerparty_vk_proto"
+version = "1.5.4"
+dependencies = [
  "peerparty_protocol",
 ]
 

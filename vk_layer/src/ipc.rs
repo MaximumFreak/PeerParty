@@ -9,10 +9,10 @@ use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use peerparty_protocol::dmabuf::{
+use peerparty_protocol::env;
+use peerparty_vk_proto::dmabuf::{
     DmabufHello, DmabufHostCaps, DmabufMsg, DmabufRelease, DmabufSurfaceReject, MAX_MSG_BYTES,
 };
-use peerparty_protocol::env;
 
 use crate::pace::PaceRing;
 
@@ -464,10 +464,10 @@ impl DmabufClient {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use peerparty_protocol::dmabuf::{
+    use peerparty_protocol::frame_ring;
+    use peerparty_vk_proto::dmabuf::{
         DRM_FORMAT_MOD_LINEAR, DmabufPlane, DmabufSurface, MAX_PLANES,
     };
-    use peerparty_protocol::frame_ring;
 
     fn recv_msg_with_fds(fd: RawFd) -> io::Result<(Vec<u8>, Vec<RawFd>)> {
         let mut buf = [0u8; 4 + MAX_MSG_BYTES];
@@ -606,7 +606,7 @@ mod tests {
             device_uuid: [0xaa; 16],
             driver_uuid: [0xbb; 16],
             supports_modifiers: true,
-            formats: vec![peerparty_protocol::dmabuf::DmabufFormatModifiers {
+            formats: vec![peerparty_vk_proto::dmabuf::DmabufFormatModifiers {
                 vk_format: 44,
                 modifiers: vec![0x0200_0000_0000_0001, DRM_FORMAT_MOD_LINEAR],
             }],
@@ -654,7 +654,7 @@ mod tests {
 
     #[test]
     fn send_msg_preserves_framing_across_wouldblock_and_pending_flush() {
-        use peerparty_protocol::dmabuf::DmabufFrame;
+        use peerparty_vk_proto::dmabuf::DmabufFrame;
         use std::io::Read;
 
         let (client_stream, mut host_stream) = UnixStream::pair().expect("unix stream pair");
@@ -941,7 +941,7 @@ mod tests {
             device_uuid: [0x11; 16],
             driver_uuid: [0x22; 16],
             supports_modifiers: true,
-            formats: vec![peerparty_protocol::dmabuf::DmabufFormatModifiers {
+            formats: vec![peerparty_vk_proto::dmabuf::DmabufFormatModifiers {
                 vk_format: 44,
                 modifiers: vec![0x0100_0000_0000_0004, DRM_FORMAT_MOD_LINEAR],
             }],

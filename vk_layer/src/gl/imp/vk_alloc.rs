@@ -5,7 +5,7 @@ use std::ffi::{CStr, c_int, c_void};
 use std::os::fd::RawFd;
 use std::ptr;
 
-use peerparty_protocol::dmabuf::{
+use peerparty_vk_proto::dmabuf::{
     DRM_FORMAT_MOD_INVALID, DRM_FORMAT_MOD_LINEAR, DmabufPlane, MAX_PLANES,
 };
 

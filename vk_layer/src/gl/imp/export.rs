@@ -4,10 +4,10 @@ use std::ffi::{CStr, c_int, c_void};
 use std::os::fd::RawFd;
 use std::ptr;
 
-use peerparty_protocol::dmabuf::{
+use peerparty_protocol::frame_ring::{self, SLOTS};
+use peerparty_vk_proto::dmabuf::{
     DRM_FORMAT_MOD_LINEAR, DmabufMsg, DmabufPlane, DmabufSurface, MAX_PLANES,
 };
-use peerparty_protocol::frame_ring::{self, SLOTS};
 
 use crate::capture::{close_fds, negotiate_modifiers};
 use crate::ipc::DmabufClient;

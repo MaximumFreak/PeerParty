@@ -19,13 +19,13 @@ mod imp {
     use std::time::Duration;
 
     use peerparty_base::sync::Mutex;
-    use peerparty_protocol::dmabuf::{
-        DmabufFrame, DmabufHostCaps, DmabufMsg, DmabufRelease, DmabufSurface, DmabufSurfaceReject,
-        MAX_MSG_BYTES,
-    };
     use peerparty_protocol::frame_ring::FLAG_DMABUF_ACTIVE;
     #[cfg(test)]
     use peerparty_protocol::frame_ring::SLOTS;
+    use peerparty_vk_proto::dmabuf::{
+        DmabufFrame, DmabufHostCaps, DmabufMsg, DmabufRelease, DmabufSurface, DmabufSurfaceReject,
+        MAX_MSG_BYTES,
+    };
 
     use crate::ring::RingBlock;
 
@@ -879,10 +879,10 @@ mod imp {
     #[cfg(test)]
     mod tests {
         use super::*;
-        use peerparty_protocol::dmabuf::{
+        use peerparty_protocol::frame_ring::COLOR_SPACE_SRGB;
+        use peerparty_vk_proto::dmabuf::{
             DRM_FORMAT_MOD_LINEAR, DmabufHello, DmabufPlane, MAX_PLANES,
         };
-        use peerparty_protocol::frame_ring::COLOR_SPACE_SRGB;
         use std::time::Instant;
 
         fn make_pipe_fd() -> OwnedFd {
@@ -1154,7 +1154,7 @@ mod imp {
                 device_uuid: [0x42; 16],
                 driver_uuid: [0x24; 16],
                 supports_modifiers: true,
-                formats: vec![peerparty_protocol::dmabuf::DmabufFormatModifiers {
+                formats: vec![peerparty_vk_proto::dmabuf::DmabufFormatModifiers {
                     vk_format: 44,
                     modifiers: vec![0x0200_0000_0000_0001, DRM_FORMAT_MOD_LINEAR],
                 }],

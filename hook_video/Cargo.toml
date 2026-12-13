@@ -9,6 +9,7 @@ license.workspace = true
 peerparty_base = { path = "../base" }
 peerparty_hook_rt = { path = "../hook_rt" }
 peerparty_protocol = { path = "../protocol" }
+peerparty_vk_proto = { path = "../vk_proto" }
 retour = { workspace = true }
 windows-sys = { workspace = true }
 

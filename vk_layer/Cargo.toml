@@ -9,6 +9,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 peerparty_protocol = { path = "../protocol" }
+peerparty_vk_proto = { path = "../vk_proto" }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }

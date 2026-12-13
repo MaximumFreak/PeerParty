@@ -11,8 +11,8 @@ use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use peerparty_protocol::dmabuf::{DmabufMsg, DmabufRelease, DmabufSurfaceReject};
 use peerparty_protocol::frame_ring::SLOTS;
+use peerparty_vk_proto::dmabuf::{DmabufMsg, DmabufRelease, DmabufSurfaceReject};
 
 use crate::ipc::send_msg_with_fds;
 

@@ -31,6 +31,7 @@ jobs:
       test_hook: ${{ steps.plan.outputs.test_hook }}
       test_launcher: ${{ steps.plan.outputs.test_launcher }}
       test_vk_layer: ${{ steps.plan.outputs.test_vk_layer }}
+      test_vk_proto: ${{ steps.plan.outputs.test_vk_proto }}
       linux_ci: ${{ steps.plan.outputs.linux_ci }}
       win_full_build: ${{ steps.plan.outputs.win_full_build }}
       linux_full_build: ${{ steps.plan.outputs.linux_full_build }}
@@ -245,7 +246,7 @@ jobs:
           PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
           REPO: ${{ github.repository }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          HOOK_HASH: ${{ hashFiles('hook*/src/**', 'hook*/build.rs', 'hook*/Cargo.toml', 'base/src/**', 'base/Cargo.toml', 'core/src/**', 'core/Cargo.toml', 'protocol/src/**', 'protocol/Cargo.toml', 'vendor/**', 'Cargo.toml', 'Cargo.lock', '.cargo/config.toml', 'rust-toolchain.toml') }}
+          HOOK_HASH: ${{ hashFiles('hook*/src/**', 'hook*/build.rs', 'hook*/Cargo.toml', 'base/src/**', 'base/Cargo.toml', 'core/src/**', 'core/Cargo.toml', 'protocol/src/**', 'protocol/Cargo.toml', 'vk_proto/src/**', 'vk_proto/Cargo.toml', 'vendor/**', 'Cargo.toml', 'Cargo.lock', '.cargo/config.toml', 'rust-toolchain.toml') }}
         run: |
           python3 - << 'EOF'
           import json, os, pathlib, re, subprocess, tomllib
@@ -392,6 +393,7 @@ jobs:
               test_hook = bool(hook_pkgs)
               test_launcher = bool(launcher_pkgs)
               test_vk_layer = "vk_layer" in member_set
+              test_vk_proto = "vk_proto" in member_set
               linux_ci = True
               win_full_build = True
               linux_full_build = True
@@ -415,7 +417,8 @@ jobs:
               test_hook = bool(hook_pkgs)
               test_launcher = bool(launcher_pkgs)
               test_vk_layer = "vk_layer" in affected
-              linux_ci = test_core or test_launcher or test_vk_layer
+              test_vk_proto = "vk_proto" in affected
+              linux_ci = test_core or test_launcher or test_vk_layer or test_vk_proto
               win_full_build = "build-exe" in labels
               linux_full_build = "build-exe" in labels
 
@@ -428,6 +431,7 @@ jobs:
               "test_hook": test_hook,
               "test_launcher": test_launcher,
               "test_vk_layer": test_vk_layer,
+              "test_vk_proto": test_vk_proto,
               "linux_ci": linux_ci,
               "win_full_build": win_full_build,
               "linux_full_build": linux_full_build,
@@ -496,7 +500,7 @@ jobs:
   win-hook:
     name: Windows Tests (hook)
     needs: changes
-    if: needs.changes.outputs.test_hook == 'true' && needs.changes.outputs.hook_pkgs != ''
+    if: (needs.changes.outputs.test_hook == 'true' && needs.changes.outputs.hook_pkgs != '') || needs.changes.outputs.test_vk_proto == 'true'
     runs-on: windows-latest
     timeout-minutes: 15
 
@@ -524,12 +528,16 @@ jobs:
         shell: pwsh
         env:
           HOOK_PKGS: ${{ needs.changes.outputs.hook_pkgs }}
+          TEST_VK_PROTO: ${{ needs.changes.outputs.test_vk_proto }}
           RUSTC_WRAPPER: sccache
         run: |
           $ErrorActionPreference = "Stop"
           $hookArgs = @()
           foreach ($pkg in ($env:HOOK_PKGS -split '\s+' | Where-Object { $_ })) {
             $hookArgs += @("-p", $pkg)
+          }
+          if ($env:TEST_VK_PROTO -eq "true") {
+            $hookArgs += @("-p", "peerparty_vk_proto")
           }
           if ($hookArgs.Count -eq 0) { throw "No hook workspace crates discovered" }
           cargo nextest run --profile ci --locked @hookArgs
@@ -543,7 +551,7 @@ jobs:
   win-clippy:
     name: Windows Clippy (x64 & x86)
     needs: changes
-    if: needs.changes.outputs.test_core == 'true' || (needs.changes.outputs.test_hook == 'true' && needs.changes.outputs.hook_pkgs != '')
+    if: needs.changes.outputs.test_core == 'true' || (needs.changes.outputs.test_hook == 'true' && needs.changes.outputs.hook_pkgs != '') || needs.changes.outputs.test_vk_proto == 'true'
     runs-on: windows-latest
     timeout-minutes: 15
 
@@ -554,7 +562,7 @@ jobs:
       - name: Setup Rust (Windows, clippy)
         uses: ./.github/actions/setup-rust-win
         with:
-          target: ${{ needs.changes.outputs.test_hook == 'true' && needs.changes.outputs.hook_pkgs != '' && 'i686-pc-windows-msvc' || '' }}
+          target: ${{ ((needs.changes.outputs.test_hook == 'true' && needs.changes.outputs.hook_pkgs != '') || needs.changes.outputs.test_vk_proto == 'true') && 'i686-pc-windows-msvc' || '' }}
           component: clippy
 
       - name: Cache Cargo artifacts
@@ -572,6 +580,7 @@ jobs:
         env:
           TEST_CORE: ${{ needs.changes.outputs.test_core }}
           TEST_HOOK: ${{ needs.changes.outputs.test_hook }}
+          TEST_VK_PROTO: ${{ needs.changes.outputs.test_vk_proto }}
           HOOK_PKGS: ${{ needs.changes.outputs.hook_pkgs }}
           RUSTC_WRAPPER: sccache
         run: |
@@ -580,11 +589,14 @@ jobs:
           foreach ($pkg in ($env:HOOK_PKGS -split '\s+' | Where-Object { $_ })) {
             $hookArgs += @("-p", $pkg)
           }
+          if ($env:TEST_VK_PROTO -eq "true") {
+            $hookArgs += @("-p", "peerparty_vk_proto")
+          }
           $pkgs = @()
           if ($env:TEST_CORE -eq "true") {
             $pkgs += @("-p", "peerparty_base", "-p", "peerparty_core", "-p", "peerparty_protocol")
           }
-          if ($env:TEST_HOOK -eq "true") {
+          if ($env:TEST_HOOK -eq "true" -or $env:TEST_VK_PROTO -eq "true") {
             if ($hookArgs.Count -eq 0) { throw "No hook workspace crates discovered" }
             $pkgs += $hookArgs
           }
@@ -592,7 +604,7 @@ jobs:
           cargo clippy --locked --no-deps --all-targets @pkgs -- -D warnings
           if ($LASTEXITCODE -ne 0) { throw "x64 core/hook clippy failed" }
 
-          if ($env:TEST_HOOK -eq "true") {
+          if ($env:TEST_HOOK -eq "true" -or $env:TEST_VK_PROTO -eq "true") {
             cargo clippy --locked --no-deps --all-targets @hookArgs --target i686-pc-windows-msvc -- -D warnings
             if ($LASTEXITCODE -ne 0) { throw "x86 hook clippy failed" }
           }
@@ -1002,6 +1014,7 @@ jobs:
           TEST_CORE: ${{ needs.changes.outputs.test_core }}
           TEST_LAUNCHER: ${{ needs.changes.outputs.test_launcher }}
           TEST_VK_LAYER: ${{ needs.changes.outputs.test_vk_layer }}
+          TEST_VK_PROTO: ${{ needs.changes.outputs.test_vk_proto }}
           LAUNCHER_PKGS: ${{ needs.changes.outputs.launcher_pkgs }}
         run: |
           set -euo pipefail
@@ -1017,6 +1030,9 @@ jobs:
           fi
           if [ "$TEST_VK_LAYER" = "true" ]; then
             LAUNCHER_ARGS+=(-p peerparty_vk_layer)
+          fi
+          if [ "$TEST_VK_PROTO" = "true" ]; then
+            LAUNCHER_ARGS+=(-p peerparty_vk_proto)
           fi
 
           PKGS=()

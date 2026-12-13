@@ -1,29 +1,29 @@
 //! Raw Vulkan FFI types, loader bindings, format constants, and helper macros.
 //!
 //! Shared Vulkan constants and compact `usize`-handle `#[repr(C)]` structs live in
-//! `peerparty_protocol::vk_ffi` and are re-exported here.
+//! `peerparty_vk_proto::vk_ffi` and are re-exported here.
 
 use std::ffi::{CStr, c_char, c_void};
 
 use peerparty_protocol::frame_ring::COLOR_SPACE_HDR10;
 use peerparty_protocol::session::PaneRect;
-pub use peerparty_protocol::vk_ffi::raw::{AllocInfo, ImageBarrier, SubmitInfo};
-pub(super) use peerparty_protocol::vk_ffi::raw::{
+pub use peerparty_vk_proto::vk_ffi::raw::{AllocInfo, ImageBarrier, SubmitInfo};
+pub(super) use peerparty_vk_proto::vk_ffi::raw::{
     BlendState, BufferInfo, DescPoolInfo, DynamicState, FramebufferInfo, ImageDesc, ImageInfo,
     InputAssembly, MemAlloc, Multisample, PipelineLayoutInfo, Raster, SamplerInfo, SetAllocInfo,
     ShaderInfo, StageInfo, ViewInfo, ViewportState,
 };
-use peerparty_protocol::vk_ffi::{
+use peerparty_vk_proto::vk_ffi::{
     VK_ACCESS_SHADER_READ_BIT, VK_IMAGE_ASPECT_COLOR_BIT, VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
 };
-pub(super) use peerparty_protocol::vk_ffi::{
+pub(super) use peerparty_vk_proto::vk_ffi::{
     VK_FORMAT_A2B10G10R10_UNORM_PACK32 as A2B10G10R10_UNORM,
     VK_FORMAT_R8G8B8A8_UNORM as R8G8B8A8_UNORM,
     VK_FORMAT_R16G16B16A16_SFLOAT as R16G16B16A16_SFLOAT, VK_FORMAT_R32G32_SFLOAT as R32G32_SFLOAT,
     VK_IMAGE_LAYOUT_GENERAL as GENERAL, VK_QUEUE_FAMILY_EXTERNAL,
     VK_QUEUE_FAMILY_IGNORED as IGNORED,
 };
-pub use peerparty_protocol::vk_ffi::{
+pub use peerparty_vk_proto::vk_ffi::{
     VK_FORMAT_B8G8R8A8_UNORM as B8G8R8A8_UNORM,
     VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL as COLOR_ATTACHMENT,
     VK_IMAGE_LAYOUT_PRESENT_SRC_KHR as PRESENT_SRC,

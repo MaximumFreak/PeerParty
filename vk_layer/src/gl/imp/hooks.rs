@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::ffi::{CStr, c_char, c_void};
 use std::ptr;
 
-use peerparty_protocol::dmabuf::MAX_DIMENSION;
+use peerparty_vk_proto::dmabuf::MAX_DIMENSION;
 
 use crate::ffi::ffi_fn;
 

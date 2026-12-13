@@ -18,10 +18,10 @@
 //! When inactive, when the Vulkan capture layer is already active (e.g. Mesa Zink), or on
 //! any error, every hook fails open as a transparent pass-through and never panics across FFI.
 
-use peerparty_protocol::dmabuf::{
+use peerparty_protocol::env;
+use peerparty_vk_proto::dmabuf::{
     DRM_FORMAT_MOD_INVALID, DRM_FORMAT_MOD_LINEAR, DmabufPlane, MAX_DIMENSION, MAX_PLANES,
 };
-use peerparty_protocol::env;
 
 /// DRM fourcc helper matching Linux `fourcc_code(a, b, c, d)`.
 pub(crate) const fn fourcc(a: u8, b: u8, c: u8, d: u8) -> u32 {
