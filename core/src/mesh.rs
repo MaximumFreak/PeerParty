@@ -104,6 +104,29 @@ const PING_LATER: Duration = Duration::from_secs(15);
 /// How long a connection that lost a tie-break (see `Conn::retire`) gets to deliver what
 /// was already queued on it before it is cut.
 const RETIRE_GRACE: Duration = Duration::from_secs(10);
+/// Maximum datagrams processed per wake on the `peerparty-udp` thread (1 blocking
+/// `recv_from` + up to `UDP_RECV_BATCH - 1` drained via `recv_batch_nonblocking`).
+const UDP_RECV_BATCH: usize = 16;
+/// Presence tag in `Conn::udp_v4` so `0.0.0.0:0` is distinguishable from `0` (none / IPv6).
+const UDP_V4_PRESENT: u64 = 1u64 << 48;
+
+fn pack_udp_v4(addr: Option<SocketAddr>) -> u64 {
+    match addr {
+        Some(SocketAddr::V4(v4)) => {
+            UDP_V4_PRESENT | (u64::from(u32::from(*v4.ip())) << 16) | u64::from(v4.port())
+        }
+        _ => 0,
+    }
+}
+
+fn unpack_udp_v4(raw: u64) -> Option<SocketAddr> {
+    if raw == 0 {
+        return None;
+    }
+    let ip = Ipv4Addr::from((raw >> 16) as u32);
+    let port = raw as u16;
+    Some(SocketAddr::V4(SocketAddrV4::new(ip, port)))
+}
 /// How often we try the LAN path to a peer we already reach through an internet tunnel
 /// (its beacon or board entry says it's here too): a LAN that blocks the connection
 /// then costs one failed dial per peer this often, not one a second.
@@ -247,6 +270,8 @@ pub struct Conn {
     dgram_tx: Option<Arc<dyn Fn(&[u8]) + Send + Sync>>,
     /// Where the peer's data socket is: from its Hello, then from its pings.
     udp: Mutex<Option<SocketAddr>>,
+    /// Lock-free IPv4 fast-path cache for `udp` (`0` = none or IPv6 fallback).
+    udp_v4: AtomicU64,
     /// Where its Hello said, for peers on this PC (see `elsewhere`).
     udp_said: Option<SocketAddr>,
     /// The peer answered a ping: datagrams reach it.
@@ -353,13 +378,25 @@ impl Conn {
     }
 
 
+    fn set_udp(&self, addr: Option<SocketAddr>) {
+        let mut guard = self.udp.lock();
+        *guard = addr;
+        self.udp_v4.store(pack_udp_v4(addr), Ordering::Release);
+    }
+
+    fn udp_addr(&self) -> Option<SocketAddr> {
+        if let Some(addr) = unpack_udp_v4(self.udp_v4.load(Ordering::Acquire)) {
+            return Some(addr);
+        }
+        *self.udp.lock()
+    }
+
     fn send_dgram(&self, bytes: &[u8]) -> bool {
         if let Some(tx) = &self.dgram_tx {
             tx(bytes);
             return true;
         }
-        let to = *self.udp.lock();
-        to.is_some_and(|to| self.data.send_to(bytes, to).is_ok())
+        self.udp_addr().is_some_and(|to| self.data.send_to(bytes, to).is_ok())
     }
 
     /// Zero-allocation UDP fast path for `Msg::ChanData`: encodes directly into a stack
@@ -377,8 +414,7 @@ impl Conn {
                     tx(&buf[..len]);
                     return;
                 }
-                let to = *self.udp.lock();
-                if let Some(to) = to {
+                if let Some(to) = self.udp_addr() {
                     if seq {
                         set_seq(&mut buf[..len], self.seq.fetch_add(1, Ordering::Relaxed));
                     }
@@ -842,7 +878,7 @@ fn handle_datagram(
             if let Some(from) = from
                 && !elsewhere
             {
-                *conn.udp.lock() = Some(from);
+                conn.set_udp(Some(from));
             }
             let echo = parse_caps(body).map(|(_, epoch, _)| {
                 conn.seq_in.lock().set_epoch(epoch);
@@ -964,6 +1000,88 @@ impl Mesh {
     }
 }
 
+struct UdpRecvBuf {
+    first: Vec<u8>,
+    extra: Vec<Vec<u8>>,
+    batch: Vec<(usize, usize, SocketAddr)>,
+}
+
+impl UdpRecvBuf {
+    fn new() -> Self {
+        Self {
+            first: vec![0u8; 65536],
+            extra: (1..UDP_RECV_BATCH).map(|_| vec![0u8; 65536]).collect(),
+            batch: Vec::with_capacity(UDP_RECV_BATCH - 1),
+        }
+    }
+}
+
+fn process_udp_datagram(
+    bytes: &[u8],
+    from: SocketAddr,
+    data: &UdpSocket,
+    sink: &Arc<dyn Sink>,
+    foreign: &mut u64,
+) {
+    let Some((kind, peer, body)) = parse_datagram(bytes) else {
+        return;
+    };
+    let Some(conn) = sink.conn(peer) else { return };
+    // Direct in-process tunnels deliver authenticated datagrams via
+    // `deliver_dgram`, never over the OS UDP socket (their synthetic
+    // `127.128.0.0/9` address is unbound).
+    if conn.dgram_tx.is_some() {
+        return;
+    }
+    // Only from where the peer's TCP connection comes from, or vouched
+    // for by an epoch (see foreign_ok): a datagram claiming its id from
+    // elsewhere could otherwise redirect our traffic (a ping) or inject
+    // channel data.
+    let elsewhere = elsewhere(from, conn.addr, conn.udp_said);
+    if elsewhere && !foreign_ok(kind, body, conn.epoch, conn.seq_in.lock().epoch()) {
+        *foreign += 1;
+        if *foreign <= 3 || foreign.is_power_of_two() {
+            sink.log(&format!(
+                "lan ignored a datagram for {peer} from {} (connected from {}; {foreign} so far)",
+                crate::redact::lan(from),
+                crate::redact::lan(conn.addr)
+            ));
+        }
+        return;
+    }
+    handle_datagram(kind, peer, body, Some(from), elsewhere, &conn, data, sink);
+}
+
+/// Receives one blocking datagram from `data`, processes it, and drains any immediately
+/// queued burst via `recv_batch_nonblocking`. Returns the number of datagrams read from
+/// the socket (`0` on timeout/error).
+fn pump_udp_once(
+    data: &UdpSocket,
+    sink: &Arc<dyn Sink>,
+    stop: &AtomicBool,
+    bufs: &mut UdpRecvBuf,
+    foreign: &mut u64,
+) -> usize {
+    let Ok((n, from)) = data.recv_from(&mut bufs.first) else {
+        return 0;
+    };
+    process_udp_datagram(&bufs.first[..n], from, data, sink, foreign);
+    if stop.load(Ordering::Relaxed) {
+        return 1;
+    }
+    bufs.batch.clear();
+    crate::sys::recv_batch_nonblocking(data, &mut bufs.extra, 0, &mut bufs.batch);
+    let mut read = 1;
+    for (idx, len, from) in bufs.batch.iter().copied() {
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        process_udp_datagram(&bufs.extra[idx][..len], from, data, sink, foreign);
+        read += 1;
+    }
+    read
+}
+
 pub(crate) fn start(cfg: Config, sink: Arc<dyn Sink>) -> io::Result<Mesh> {
     let listener = TcpListener::bind((crate::bind_ip(), 0))?;
     let port = listener.local_addr()?.port();
@@ -982,39 +1100,10 @@ pub(crate) fn start(cfg: Config, sink: Arc<dyn Sink>) -> io::Result<Mesh> {
         thread::Builder::new()
             .name("peerparty-udp".into())
             .spawn(move || {
-                let mut buf = vec![0u8; 65536];
+                let mut bufs = UdpRecvBuf::new();
                 let mut foreign: u64 = 0;
                 while !stop.load(Ordering::Relaxed) {
-                    let Ok((n, from)) = data.recv_from(&mut buf) else {
-                        continue;
-                    };
-                    let Some((kind, peer, body)) = parse_datagram(&buf[..n]) else {
-                        continue;
-                    };
-                    let Some(conn) = sink.conn(peer) else { continue };
-                    // Direct in-process tunnels deliver authenticated datagrams via
-                    // `deliver_dgram`, never over the OS UDP socket (their synthetic
-                    // `127.128.0.0/9` address is unbound).
-                    if conn.dgram_tx.is_some() {
-                        continue;
-                    }
-                    // Only from where the peer's TCP connection comes from, or vouched
-                    // for by an epoch (see foreign_ok): a datagram claiming its id from
-                    // elsewhere could otherwise redirect our traffic (a ping) or inject
-                    // channel data.
-                    let elsewhere = elsewhere(from, conn.addr, conn.udp_said);
-                    if elsewhere && !foreign_ok(kind, body, conn.epoch, conn.seq_in.lock().epoch()) {
-                        foreign += 1;
-                        if foreign <= 3 || foreign.is_power_of_two() {
-                            sink.log(&format!(
-                                "lan ignored a datagram for {peer} from {} (connected from {}; {foreign} so far)",
-                                crate::redact::lan(from),
-                                crate::redact::lan(conn.addr)
-                            ));
-                        }
-                        continue;
-                    }
-                    handle_datagram(kind, peer, body, Some(from), elsewhere, &conn, &data, &sink);
+                    pump_udp_once(&data, &sink, &stop, &mut bufs, &mut foreign);
                 }
             })?;
     }
@@ -1516,6 +1605,7 @@ fn handshake(
         data: data.clone(),
         dgram_tx,
         udp: Mutex::new(os_udp),
+        udp_v4: AtomicU64::new(pack_udp_v4(os_udp)),
         udp_said: os_udp,
         udp_ok: AtomicBool::new(false),
         pings: AtomicU32::new(0),
@@ -1875,6 +1965,7 @@ mod tests {
             data: Arc::new(UdpSocket::bind("127.0.0.1:0").unwrap()),
             dgram_tx: None,
             udp: Mutex::new(None),
+            udp_v4: AtomicU64::new(0),
             udp_said: None,
             udp_ok: AtomicBool::new(false),
             pings: AtomicU32::new(0),
@@ -2172,6 +2263,7 @@ mod tests {
             data: Arc::new(UdpSocket::bind("127.0.0.1:0").unwrap()),
             dgram_tx: Some(Arc::new(|_| {})),
             udp: Mutex::new(None),
+            udp_v4: AtomicU64::new(0),
             udp_said: None,
             udp_ok: AtomicBool::new(false),
             pings: AtomicU32::new(0),
@@ -2368,6 +2460,7 @@ mod tests {
             data: Arc::new(UdpSocket::bind("127.0.0.1:0").unwrap()),
             dgram_tx: None,
             udp: Mutex::new(None),
+            udp_v4: AtomicU64::new(0),
             udp_said: None,
             udp_ok: AtomicBool::new(false),
             pings: AtomicU32::new(0),
@@ -2424,6 +2517,7 @@ mod tests {
             data: Arc::new(UdpSocket::bind("127.0.0.1:0").unwrap()),
             dgram_tx: None,
             udp: Mutex::new(None),
+            udp_v4: AtomicU64::new(0),
             udp_said: None,
             udp_ok: AtomicBool::new(false),
             pings: AtomicU32::new(0),
@@ -2486,6 +2580,7 @@ mod tests {
             data: data_sock.clone(),
             dgram_tx: None,
             udp: Mutex::new(None),
+            udp_v4: AtomicU64::new(0),
             udp_said: None,
             udp_ok: AtomicBool::new(false),
             pings: AtomicU32::new(0),
@@ -2529,5 +2624,205 @@ mod tests {
                 ("seq".to_string(), 4, false, b"xyz".to_vec()),
             ]
         );
+    }
+
+    #[test]
+    fn udp_v4_atomic_pack_unpack_and_fallback() {
+        assert_eq!(pack_udp_v4(None), 0);
+        assert_eq!(unpack_udp_v4(0), None);
+
+        let v4 = SocketAddr::from(([192, 168, 1, 42], 47590));
+        let packed = pack_udp_v4(Some(v4));
+        assert_ne!(packed, 0);
+        assert_eq!(unpack_udp_v4(packed), Some(v4));
+
+        let zero_v4 = SocketAddr::from(([0, 0, 0, 0], 0));
+        let packed_zero = pack_udp_v4(Some(zero_v4));
+        assert_eq!(packed_zero, UDP_V4_PRESENT);
+        assert_eq!(unpack_udp_v4(packed_zero), Some(zero_v4));
+
+        let max_v4 = SocketAddr::from(([255, 255, 255, 255], u16::MAX));
+        assert_eq!(unpack_udp_v4(pack_udp_v4(Some(max_v4))), Some(max_v4));
+
+        let v6 = SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, 12345));
+        assert_eq!(pack_udp_v4(Some(v6)), 0);
+
+        let (a, _b) = tcp_pair();
+        let (tx, _rx) = mpsc::channel::<Vec<u8>>();
+        let peer = PeerId::random();
+        let conn = Conn {
+            peer,
+            initiator: peer,
+            addr: a.peer_addr().unwrap(),
+            key: [0; 32],
+            nonces: ([0; 16], [0; 16]),
+            tx: Mutex::new(Some(tx)),
+            stream: TransportHandle::Tcp(a),
+            local: PeerId::random(),
+            data: Arc::new(UdpSocket::bind("127.0.0.1:0").unwrap()),
+            dgram_tx: None,
+            udp: Mutex::new(None),
+            udp_v4: AtomicU64::new(0),
+            udp_said: None,
+            udp_ok: AtomicBool::new(false),
+            pings: AtomicU32::new(0),
+            retired: AtomicBool::new(false),
+            since: Instant::now(),
+            epoch: 1,
+            seq: AtomicU32::new(0),
+            seq_in: Mutex::new(PeerSeq::default()),
+            peer_seq: AtomicBool::new(false),
+            dgram_drops: AtomicU64::new(0),
+            queued: Arc::new(AtomicUsize::new(0)),
+            overflowed: AtomicBool::new(false),
+            ending: Arc::new(AtomicBool::new(false)),
+            scrub: std::sync::OnceLock::new(),
+        };
+
+        assert_eq!(conn.udp_addr(), None);
+        assert_eq!(conn.udp_v4.load(Ordering::Acquire), 0);
+
+        conn.set_udp(Some(v4));
+        assert_ne!(conn.udp_v4.load(Ordering::Acquire), 0);
+        // Holding `conn.udp` proves the IPv4 fast path does not acquire the mutex.
+        let guard = conn.udp.lock();
+        assert_eq!(conn.udp_addr(), Some(v4));
+        drop(guard);
+
+        let v4_port0 = SocketAddr::from(([127, 0, 0, 1], 0));
+        conn.set_udp(Some(v4_port0));
+        assert_ne!(conn.udp_v4.load(Ordering::Acquire), 0);
+        assert_eq!(conn.udp_addr(), Some(v4_port0));
+
+        // IPv6 clears the atomic IPv4 cache and falls back to the mutex.
+        conn.set_udp(Some(v6));
+        assert_eq!(conn.udp_v4.load(Ordering::Acquire), 0);
+        assert_eq!(conn.udp_addr(), Some(v6));
+
+        // Clearing to None resets both the mutex and atomic cache.
+        conn.set_udp(None);
+        assert_eq!(conn.udp_v4.load(Ordering::Acquire), 0);
+        assert_eq!(conn.udp_addr(), None);
+    }
+
+    #[test]
+    fn pump_udp_once_drains_burst_in_order_and_rejects_foreign() {
+        struct BurstSink {
+            peer: PeerId,
+            conn: Arc<Conn>,
+            got: Mutex<Vec<Vec<u8>>>,
+        }
+        impl Sink for BurstSink {
+            fn connected(&self, _: &Arc<Conn>, _: String) -> bool { true }
+            fn message(&self, _: &Arc<Conn>, _: Msg, _: bool) {}
+            fn chan_data(&self, _: &Arc<Conn>, _: &str, _: u8, _: bool, data: &[u8]) {
+                self.got.lock().push(data.to_vec());
+            }
+            fn disconnected(&self, _: &Arc<Conn>) {}
+            fn knows(&self, id: PeerId) -> bool { id == self.peer }
+            fn upgradable(&self, _: PeerId) -> bool { false }
+            fn conn(&self, id: PeerId) -> Option<Arc<Conn>> {
+                (id == self.peer).then(|| self.conn.clone())
+            }
+            fn other_version(&self, _: PeerId, _: u16) {}
+            fn log(&self, _: &str) {}
+        }
+
+        let (a, _b) = tcp_pair();
+        let (tx, _rx) = mpsc::channel::<Vec<u8>>();
+        let peer = PeerId::random();
+        let rx = Arc::new(UdpSocket::bind("127.0.0.1:0").unwrap());
+        rx.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let rx_addr = rx.local_addr().unwrap();
+        let peer_sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let foreign_sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+
+        let conn = Arc::new(Conn {
+            peer,
+            initiator: peer,
+            addr: a.peer_addr().unwrap(),
+            key: [0; 32],
+            nonces: ([0; 16], [0; 16]),
+            tx: Mutex::new(Some(tx)),
+            stream: TransportHandle::Tcp(a),
+            local: PeerId::random(),
+            data: rx.clone(),
+            dgram_tx: None,
+            udp: Mutex::new(Some(peer_sock.local_addr().unwrap())),
+            udp_v4: AtomicU64::new(pack_udp_v4(Some(peer_sock.local_addr().unwrap()))),
+            udp_said: Some(peer_sock.local_addr().unwrap()),
+            udp_ok: AtomicBool::new(true),
+            pings: AtomicU32::new(0),
+            retired: AtomicBool::new(false),
+            since: Instant::now(),
+            epoch: 7,
+            seq: AtomicU32::new(0),
+            seq_in: Mutex::new(PeerSeq::default()),
+            peer_seq: AtomicBool::new(true),
+            dgram_drops: AtomicU64::new(0),
+            queued: Arc::new(AtomicUsize::new(0)),
+            overflowed: AtomicBool::new(false),
+            ending: Arc::new(AtomicBool::new(false)),
+            scrub: std::sync::OnceLock::new(),
+        });
+        conn.seq_in.lock().set_epoch(42);
+
+        let sink_impl = Arc::new(BurstSink {
+            peer,
+            conn: conn.clone(),
+            got: Mutex::new(Vec::new()),
+        });
+        let sink: Arc<dyn Sink> = sink_impl.clone();
+
+        let mk_seq = |epoch: u32, seq: u32, payload: &[u8]| {
+            let m = Msg::ChanData { socket: "s".into(), channel: 1, reliable: false, data: payload.to_vec() };
+            datagram(DGRAM_SEQ, peer, &seq_body(epoch, seq, &m.encode()))
+        };
+        let mk_msg = |payload: &[u8]| {
+            let m = Msg::ChanData { socket: "s".into(), channel: 1, reliable: false, data: payload.to_vec() };
+            datagram(DGRAM_MSG, peer, &m.encode())
+        };
+
+        // Queue a burst of 5 legitimate datagrams interspersed with 2 foreign ones.
+        peer_sock.send_to(&mk_seq(42, 1, b"p1"), rx_addr).unwrap();
+        foreign_sock.send_to(&mk_msg(b"evil1"), rx_addr).unwrap();
+        peer_sock.send_to(&mk_seq(42, 2, b"p2"), rx_addr).unwrap();
+        peer_sock.send_to(&mk_seq(42, 3, b"p3"), rx_addr).unwrap();
+        foreign_sock.send_to(&mk_seq(999, 4, b"evil2"), rx_addr).unwrap();
+        peer_sock.send_to(&mk_seq(42, 4, b"p4"), rx_addr).unwrap();
+        peer_sock.send_to(&mk_seq(42, 5, b"p5"), rx_addr).unwrap();
+
+        let stop = AtomicBool::new(false);
+        let mut bufs = UdpRecvBuf::new();
+        let mut foreign: u64 = 0;
+
+        let first = pump_udp_once(&rx, &sink, &stop, &mut bufs, &mut foreign);
+        assert!(first > 1, "expected batched drain of queued burst, got {first}");
+        let mut total = first;
+        while total < 7 {
+            let n = pump_udp_once(&rx, &sink, &stop, &mut bufs, &mut foreign);
+            assert!(n > 0, "timed out waiting for queued burst (received {total}/7)");
+            total += n;
+        }
+
+        assert_eq!(foreign, 2);
+        assert_eq!(
+            *sink_impl.got.lock(),
+            vec![
+                b"p1".to_vec(),
+                b"p2".to_vec(),
+                b"p3".to_vec(),
+                b"p4".to_vec(),
+                b"p5".to_vec(),
+            ]
+        );
+
+        // When stop is set, pump_udp_once processes at most the blocking datagram and does not drain.
+        peer_sock.send_to(&mk_seq(42, 6, b"p6"), rx_addr).unwrap();
+        peer_sock.send_to(&mk_seq(42, 7, b"p7"), rx_addr).unwrap();
+        stop.store(true, Ordering::Relaxed);
+        let stopped_read = pump_udp_once(&rx, &sink, &stop, &mut bufs, &mut foreign);
+        assert_eq!(stopped_read, 1);
+        assert_eq!(sink_impl.got.lock().len(), 6);
     }
 }
