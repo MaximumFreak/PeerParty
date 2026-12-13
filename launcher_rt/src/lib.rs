@@ -3,6 +3,7 @@
 //! `gfx`, `backend`) can compile as separate workspace crates without circular
 //! dependencies.
 
+pub mod crash_report;
 pub mod display;
 pub mod i18n;
 pub mod icon_art;
