@@ -1194,8 +1194,8 @@ mod imp {
     ) {
         let pids: Vec<u32> = instances
             .iter()
-            .filter(|i| !i.is_gone() && i.launch_pid != 0)
-            .map(|i| i.launch_pid)
+            .filter(|i| !i.is_gone() && i.launch_pid() != 0)
+            .map(InstanceConn::launch_pid)
             .collect();
         crate::host::x11::set_session_pids(&pids);
     }

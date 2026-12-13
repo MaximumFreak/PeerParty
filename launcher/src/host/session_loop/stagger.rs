@@ -31,13 +31,9 @@ impl SessionHost {
                 let Some(last) = self.instances.last() else {
                     return;
                 };
-                #[cfg(unix)]
-                let has_dmabuf = last.dmabuf.as_ref().is_some_and(|d| d.surface().is_some());
-                #[cfg(not(unix))]
-                let has_dmabuf = false;
                 if last.is_gone()
                     || last.surface.is_some()
-                    || has_dmabuf
+                    || last.has_dmabuf_surface()
                     || self.stagger.last_spawned_at.elapsed() >= SMART_STAGGER_MAX
                 {
                     true
@@ -84,15 +80,8 @@ impl SessionHost {
         self.stagger.ready_at = None;
         match result {
             Ok(launch) => {
-                let input = launch.input;
-                let mut conn =
-                    InstanceConn::new(launch.spec, launch.process, launch.pid, launch.pipe);
-                conn.input = launch.input_block;
-                #[cfg(unix)]
-                {
-                    conn.dmabuf = launch.dmabuf;
-                }
-                conn.stop = launch.stop;
+                let input = launch.input.clone();
+                let mut conn = InstanceConn::from_launch(launch);
                 conn.make_input_block();
                 let event = self
                     .compositor
@@ -108,29 +97,17 @@ impl SessionHost {
                         self.pane_refresh_hz(slot as usize),
                     );
                     conn.send_capture(event.as_deref());
-                }
-                #[cfg(unix)]
-                if draws
-                    && let Some(dmabuf) = conn.dmabuf.clone()
-                    && let Some(comp) = self.compositor.as_mut()
-                {
-                    comp.set_dmabuf(slot as usize, Some(dmabuf), conn.ring.clone());
+                    conn.attach_dmabuf(self.compositor.as_mut(), slot as usize, draws);
                 }
                 let seat_idx = self.instances.len();
-                #[cfg(unix)]
-                let launch_pid = conn.launch_pid;
+                let launch_pid = conn.launch_pid();
                 self.instances.push(conn);
-                #[cfg(unix)]
-                {
-                    let mon_name = self
-                        .compositor
-                        .as_ref()
-                        .and_then(|c| c.pane_monitor_name(seat_idx))
-                        .map(str::to_string);
-                    self.audio
-                        .get_mut()
-                        .register_slot(seat_idx, launch_pid, mon_name);
-                }
+                platform::register_audio_slot(
+                    &mut self.audio,
+                    self.compositor.as_ref(),
+                    seat_idx,
+                    launch_pid,
+                );
                 let mut pane_ov = PaneOverlay::new(self.game_title.clone());
                 if self.prefs.toasts {
                     self.stagger.pending_seat_toasts.retain(|(s, name)| {

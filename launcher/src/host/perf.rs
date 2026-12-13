@@ -47,14 +47,10 @@ pub fn sample_instances(
                     .map(|s| (s.width, s.height))
                     .or_else(|| inst.viewport.as_ref().map(|v| (v.width, v.height)))
                     .unwrap_or((0, 0));
-                #[cfg(unix)]
-                let launch_pid = inst.launch_pid;
-                #[cfg(not(unix))]
-                let launch_pid = 0;
                 PerfInstanceInput {
                     name,
                     pid: inst.pid,
-                    launch_pid,
+                    launch_pid: inst.launch_pid(),
                     gone: inst.is_gone(),
                     generation,
                     seq,
@@ -92,27 +88,10 @@ pub fn apply_priority_boost_live(instances: &[InstanceConn], boost: bool) -> usi
 }
 
 fn active_pids(instances: &[InstanceConn]) -> Vec<u32> {
-    #[cfg(unix)]
-    {
-        instances
-            .iter()
-            .filter(|i| !i.is_gone())
-            .map(|i| {
-                if i.launch_pid != 0 {
-                    i.launch_pid
-                } else {
-                    i.pid
-                }
-            })
-            .filter(|&p| p != 0)
-            .collect()
-    }
-    #[cfg(not(unix))]
-    {
-        instances
-            .iter()
-            .filter(|i| !i.is_gone() && i.pid != 0)
-            .map(|i| i.pid)
-            .collect()
-    }
+    instances
+        .iter()
+        .filter(|i| !i.is_gone())
+        .map(InstanceConn::active_perf_pid)
+        .filter(|&p| p != 0)
+        .collect()
 }

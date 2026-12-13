@@ -10,10 +10,10 @@ use std::time::{Duration, Instant};
 
 use peerparty_protocol::ipc::HostMsg;
 use peerparty_protocol::session::InstanceSpec;
-use peerparty_protocol::transport::IpcEndpoint;
 
 use super::desktop::{self, Ended, GameWindow, Rect};
 use super::input_hub::InputBlock;
+use super::platform;
 use super::tracked::Tracked;
 use super::{frame, pipe, ui};
 
@@ -84,10 +84,8 @@ pub struct InstanceConn {
     gone: Tracked<bool>,
     /// Its process: the one talking on the pipe now (a starter program hands over).
     pub pid: u32,
-    /// Original Linux host PID spawned for this copy (preserved even when a Proton/Wine
-    /// hook later reports its Windows PID via `follow_pid`).
-    #[cfg(unix)]
-    pub launch_pid: u32,
+    /// OS-specific per-instance state (e.g., Unix launch PID & DMA-BUF receiver).
+    platform: platform::InstancePlatform,
     /// What its hook last said for the overlay.
     pub(super) state: Tracked<ui::GameState>,
     /// The overlay's frame block, for drawing inside its frames.
@@ -99,9 +97,6 @@ pub struct InstanceConn {
     pub(super) surface: Tracked<Option<Surface>>,
     /// The block saying which of its shared frames is newest (a session's copies).
     pub ring: Option<std::sync::Arc<super::ring::RingBlock>>,
-    /// Zero-copy DMA-BUF receiver for this copy on Linux/Unix (if active).
-    #[cfg(unix)]
-    pub dmabuf: Option<std::sync::Arc<super::dmabuf::DmabufReceiver>>,
     game_window: GameWindow,
     hwnd_checked: Option<Instant>,
     /// Whether it was told it plays as a later slot (`toast.later_slot`).
@@ -177,8 +172,7 @@ impl InstanceConn {
     pub fn new(spec: InstanceSpec, ended: Ended, pid: u32, pipe: pipe::Pipe) -> InstanceConn {
         InstanceConn {
             pid,
-            #[cfg(unix)]
-            launch_pid: pid,
+            platform: platform::InstancePlatform::new(pid),
             pipe: Some(pipe),
             ended: Some(ended),
             ..InstanceConn::detached(spec)
@@ -193,16 +187,13 @@ impl InstanceConn {
             ended: None,
             gone: Tracked::new(false),
             pid: 0,
-            #[cfg(unix)]
-            launch_pid: 0,
+            platform: platform::InstancePlatform::detached(),
             state: Tracked::new(ui::GameState::default()),
             frame: None,
             input: None,
             viewport: Tracked::new(None),
             surface: Tracked::new(None),
             ring: None,
-            #[cfg(unix)]
-            dmabuf: None,
             game_window: GameWindow::none(),
             hwnd_checked: None,
             slot_told: false,
@@ -332,20 +323,47 @@ impl InstanceConn {
         }
     }
 
+    /// Original host launch PID on Unix (preserved across Wine/Proton PID handoffs), or 0 on Windows.
+    pub fn launch_pid(&self) -> u32 {
+        self.platform.launch_pid()
+    }
+
+    /// Best OS process ID for live CPU affinity / priority tuning.
+    pub fn active_perf_pid(&self) -> u32 {
+        self.platform.active_perf_pid(self.pid)
+    }
+
+    /// Whether a zero-copy DMA-BUF surface is already live for this copy (Unix only).
+    pub fn has_dmabuf_surface(&self) -> bool {
+        self.platform.has_dmabuf_surface()
+    }
+
+    pub(super) fn from_launch(mut launch: super::SessionLaunch) -> InstanceConn {
+        let mut plat = platform::InstancePlatform::new(launch.pid);
+        plat.take_from_launch(&mut launch);
+        let mut conn = InstanceConn::new(launch.spec, launch.process, launch.pid, launch.pipe);
+        conn.platform = plat;
+        conn.input = launch.input_block;
+        conn.stop = launch.stop;
+        conn
+    }
+
+    pub(super) fn attach_dmabuf(
+        &self,
+        comp: Option<&mut super::CompositorWindow>,
+        slot: usize,
+        draws: bool,
+    ) {
+        self.platform.attach_dmabuf(comp, slot, draws, &self.ring);
+    }
+
     /// A block for its frames' ring, if its frames are the session's to draw: a file in
     /// the frames' directory when they come as `pixels` (`ring::pixel_frames`).
     pub fn make_ring(&mut self, pixels: bool) {
         if !self.spec.compositor_capture || self.ring.is_some() {
             return;
         }
-        if pixels {
-            self.ring = super::ring::RingBlock::create_file(&desktop::frame_dir(), self.pid);
-        } else {
-            #[cfg(windows)]
-            {
-                self.ring = super::ring::RingBlock::create(self.pid);
-            }
-        }
+        self.ring = platform::create_ring_block(self.pid, pixels);
     }
 
     /// Whether this copy has ended.
@@ -480,22 +498,8 @@ impl InstanceConn {
     /// Windows the game has the screen: its frames' size, once its hook has said it, is
     /// better than guessing the display's.
     pub fn game_rect(&mut self) -> Option<Rect> {
-        #[cfg(unix)]
-        if let Some(v) = self
-            .viewport
-            .as_ref()
-            .filter(|v| v.width > 100 && v.height > 100)
-        {
-            let (w, h) = (
-                i32::try_from(v.width).unwrap_or(i32::MAX),
-                i32::try_from(v.height).unwrap_or(i32::MAX),
-            );
-            return Some(Rect {
-                left: 0,
-                top: 0,
-                right: w,
-                bottom: h,
-            });
+        if let Some(rect) = platform::prefer_viewport_game_rect(self.viewport.as_ref()) {
+            return Some(rect);
         }
         let stale = self
             .hwnd_checked
@@ -516,19 +520,7 @@ impl InstanceConn {
         let Some(endpoint) = self.pipe.as_ref().map(|p| &p.endpoint) else {
             return;
         };
-        let made = match endpoint {
-            // A game reached over TCP may be one a named mapping can't reach either (under
-            // Wine, from a Linux launcher): a file both sides map.
-            IpcEndpoint::TcpToken { .. } => {
-                frame::Shared::create_file(&desktop::frame_dir(), self.pid, pixels)
-            }
-            #[cfg(windows)]
-            IpcEndpoint::WinPipe { .. } => frame::Shared::create(self.pid, pixels),
-            // Named pipes are Windows' alone: a game is never reached through one here.
-            #[cfg(not(windows))]
-            IpcEndpoint::WinPipe { .. } => None,
-        };
-        if let Some(f) = made {
+        if let Some(f) = platform::create_frame_shared(endpoint, self.pid, pixels) {
             self.send(&HostMsg::Frame {
                 name: f.name.clone(),
             });
@@ -545,15 +537,7 @@ impl InstanceConn {
         let Some(endpoint) = self.pipe.as_ref().map(|p| &p.endpoint) else {
             return false;
         };
-        self.input = match endpoint {
-            IpcEndpoint::TcpToken { .. } => {
-                InputBlock::create_file(&desktop::frame_dir(), self.pid)
-            }
-            #[cfg(windows)]
-            IpcEndpoint::WinPipe { .. } => InputBlock::create(self.pid),
-            #[cfg(not(windows))]
-            IpcEndpoint::WinPipe { .. } => None,
-        };
+        self.input = platform::create_input_block(endpoint, self.pid);
         self.send_input_shm();
         self.input.is_some()
     }

@@ -91,23 +91,9 @@ impl SessionHost {
                 ShellAction::SyncPrefs(before, after) => self.apply_sync_prefs(before, after),
                 ShellAction::ToggleMute(i) => self.apply_studio_action(StudioAction::ToggleMute(i)),
                 #[cfg(unix)]
-                ShellAction::SetAudioPerDisplay(on) => {
-                    self.audio.get_mut().set_per_display(on);
-                    self.sync_audio_monitors();
-                }
+                ShellAction::SetAudioPerDisplay(on) => platform::set_audio_per_display(self, on),
                 #[cfg(unix)]
-                ShellAction::CyclePlayerAudioSink(i) => {
-                    let next = self.audio.get_mut().cycle_slot_target(i);
-                    let lbl = self.audio.slot_output_label(i);
-                    if let Some(inst) = self.instances.get(i) {
-                        inst.send(&HostMsg::Note {
-                            text: format!(
-                                "session: player {} audio output -> {lbl} ({next:?})",
-                                i + 1
-                            ),
-                        });
-                    }
-                }
+                ShellAction::CyclePlayerAudioSink(i) => platform::cycle_player_audio_sink(self, i),
                 ShellAction::ToggleZoom(i) => self.apply_studio_action(StudioAction::ToggleZoom(i)),
                 ShellAction::AcceptInvite(ci, id) => {
                     let is_code = self
@@ -628,10 +614,7 @@ impl SessionHost {
                     }
                 });
                 self.save_prefs();
-                #[cfg(windows)]
-                {
-                    self.perf.hud_gen = None;
-                }
+                self.perf.platform_hud.invalidate_hud();
                 self.cur().send(&HostMsg::Note {
                     text: format!("session: in-game performance HUD set to {}", mode.as_pref()),
                 });
@@ -650,10 +633,7 @@ impl SessionHost {
                     }
                 });
                 self.save_prefs();
-                #[cfg(windows)]
-                {
-                    self.perf.hud_gen = None;
-                }
+                self.perf.platform_hud.invalidate_hud();
             }
             ShellAction::ApplyPerfPreset(preset) => {
                 use perf::PerfPreset;
@@ -901,13 +881,7 @@ impl SessionHost {
     /// Pushes each pane's current display connector name to the Linux audio router so
     /// per-display routing follows screen swaps, presets, and dock/undock hotplugs.
     pub(super) fn sync_audio_monitors(&mut self) {
-        #[cfg(unix)]
-        if let Some(c) = self.compositor.as_ref() {
-            let n = self.stagger.total_count.max(self.instances.len());
-            let mons: Vec<Option<String>> = (0..n)
-                .map(|i| c.pane_monitor_name(i).map(str::to_string))
-                .collect();
-            self.audio.get_mut().update_slot_monitors(mons);
-        }
+        let total = self.stagger.total_count.max(self.instances.len());
+        platform::sync_audio_monitors(&mut self.audio, self.compositor.as_ref(), total);
     }
 }

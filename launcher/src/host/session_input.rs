@@ -406,14 +406,7 @@ impl SessionHost {
                 .as_ref()
                 .and_then(|c| c.source_hwnd(i))
                 .unwrap_or(0);
-            #[cfg(windows)]
-            let wake_raw = self
-                .compositor
-                .as_ref()
-                .and_then(|c| c.gpu_wake_handle_for(i))
-                .map_or(0usize, |w| w.raw());
-            #[cfg(not(windows))]
-            let wake_raw = 0usize;
+            let wake_raw = platform::gpu_wake_raw(self.compositor.as_ref(), i);
             let (cw, ch) = self
                 .instances
                 .get(i)
@@ -481,11 +474,6 @@ impl SessionHost {
                 .as_ref()
                 .and_then(|c| c.source_hwnd(i))
                 .unwrap_or(0);
-            #[cfg(windows)]
-            let wake_event = self
-                .compositor
-                .as_ref()
-                .and_then(|c| c.gpu_wake_handle_for(i));
             let Some(inst) = self.instances.get_mut(i) else {
                 continue;
             };
@@ -513,29 +501,29 @@ impl SessionHost {
                 let pinned_vc = multi_mouse || (shell_on && active && other_mon);
                 routing.mice.insert(
                     ms_key,
-                    input_hub::DirectMouseTarget {
-                        mapping: block.mapping(),
+                    platform::make_direct_mouse_target(
+                        self.compositor.as_ref(),
+                        i,
+                        block,
                         hwnd,
-                        client_w: cw,
-                        client_h: ch,
-                        virtual_cursor: pinned_vc,
-                        #[cfg(windows)]
-                        wake_event: wake_event.clone(),
+                        cw,
+                        ch,
+                        pinned_vc,
                         active,
-                    },
+                    ),
                 );
                 true
             } else if shared_mouse_idx == Some(i) {
-                routing.shared_mouse = Some(input_hub::DirectMouseTarget {
-                    mapping: block.mapping(),
+                routing.shared_mouse = Some(platform::make_direct_mouse_target(
+                    self.compositor.as_ref(),
+                    i,
+                    block,
                     hwnd,
-                    client_w: cw,
-                    client_h: ch,
-                    virtual_cursor: multi_mouse,
-                    #[cfg(windows)]
-                    wake_event: wake_event.clone(),
+                    cw,
+                    ch,
+                    multi_mouse,
                     active,
-                });
+                ));
                 true
             } else {
                 false

@@ -9,13 +9,13 @@ mod lifecycle;
 mod render;
 mod toasts;
 #[cfg(any(unix, test))]
-mod unix_toast_hud;
+pub(in crate::host) mod unix_toast_hud;
 
 #[cfg(test)]
 mod tests;
 
 #[cfg(unix)]
-pub(super) use unix_toast_hud::UnixToastHudRenderer;
+pub(in crate::host) use unix_toast_hud::UnixToastHudRenderer;
 
 impl SessionHost {
     /// Where copy `i`'s overlay opens by itself (`Overlay::landing`), with its session's
@@ -179,14 +179,11 @@ impl SessionHost {
         )
     }
 
-    /// Whether copy `i`'s Compact Overlay composites directly onto its Linux/SteamOS
-    /// Vulkan compositor window rather than depending on in-game frame injection.
-    #[cfg(unix)]
-    pub(super) fn uses_unix_compositor_overlay(&self, i: usize) -> bool {
-        self.compositor
-            .as_ref()
-            .filter(|c| c.hwnd() != 0)
-            .is_some_and(|c| self.shell.monitor != Some(c.pane_monitor(i)))
+    /// Whether copy `i`'s Compact Overlay composites directly onto its compositor window
+    /// rather than depending on in-game frame injection (true on Unix/SteamOS when the
+    /// pane's monitor is not owned by `ShellUi`, false on Windows).
+    pub(in crate::host) fn uses_compositor_overlay(&self, i: usize) -> bool {
+        platform::uses_compositor_overlay(self.compositor.as_ref(), self.shell.monitor, i)
     }
 
     /// Whether to draw inside the focused copy's frames (`draws_inside`).

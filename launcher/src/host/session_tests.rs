@@ -2407,3 +2407,126 @@ fn prefs_state_deref_and_revision_tracking() {
     assert_ne!(host.prefs.view_rev(), rev0);
     assert_ne!(host.view_gen(), gen0);
 }
+
+#[test]
+fn platform_boundary_monitor_remap_swaps_studio_and_recreated_overlays() {
+    let mut host = multi_monitor_session();
+    host.layout_studio.active = true;
+    host.layout_studio.active_monitor = 0;
+    host.set_monitor_overlay_owner(0, Some(OverlayOwner::Pane(0)));
+    host.set_monitor_overlay_owner(1, Some(OverlayOwner::Pane(2)));
+
+    // Swap monitor 0 <-> monitor 1: Layout Studio active_monitor and overlay owners follow.
+    let remap = [Some(1), Some(0)];
+    let (shell_gone, studio_changed) = host.apply_monitor_remap(Some(&remap), 2);
+    assert!(!shell_gone);
+    assert!(
+        studio_changed,
+        "swapping monitors must move active studio monitor"
+    );
+    assert_eq!(host.layout_studio.active_monitor, 1);
+    assert_eq!(
+        host.shell.monitor_overlay_owner.first().copied().flatten(),
+        Some(OverlayOwner::Pane(2))
+    );
+    assert_eq!(
+        host.shell.monitor_overlay_owner.get(1).copied().flatten(),
+        Some(OverlayOwner::Pane(0))
+    );
+
+    // Recreating monitor 1 clears its overlay owner and dirties the active Layout Studio.
+    host.layout_studio.dirty = false;
+    host.overlay.panes[2].visible = true;
+    host.overlay.panes[2].render.dirty = false;
+    host.reset_recreated_monitor_overlays(&[1], 2);
+    assert_eq!(
+        host.shell.monitor_overlay_owner.get(1).copied().flatten(),
+        None
+    );
+    assert!(host.layout_studio.dirty);
+    assert!(host.overlay.panes[2].render.dirty);
+}
+
+#[test]
+fn platform_boundary_focus_and_overlay_handoff_reconciles_without_os_windows() {
+    let mut host = multi_monitor_session();
+    assert_eq!(*host.focus, 0);
+    host.set_focus_inner(2, false);
+    assert_eq!(*host.focus, 2);
+
+    // Pane 0 is on monitor 0; panes 1 and 2 share monitor 1.
+    host.overlay.panes[0].visible = true;
+    host.overlay.panes[1].visible = true;
+    host.overlay.panes[2].visible = true;
+    host.reconcile_pane_overlay_monitors();
+
+    // Monitor 0 keeps pane 0; monitor 1 keeps the focused pane (2) and hides sibling pane 1.
+    assert!(host.overlay.panes[0].visible);
+    assert!(!host.overlay.panes[1].visible);
+    assert!(host.overlay.panes[2].visible);
+
+    // Activating Layout Studio on monitor 1 hides pane 2's overlay while leaving monitor 0 intact.
+    host.layout_studio.active = true;
+    host.layout_studio.active_monitor = 1;
+    host.reconcile_pane_overlay_monitors();
+    assert!(host.overlay.panes[0].visible);
+    assert!(!host.overlay.panes[2].visible);
+}
+
+#[test]
+fn platform_boundary_shell_zoom_out_clears_shell_state_and_overlay_owner() {
+    let mut host = multi_monitor_session();
+    let slots = host.compositor.as_ref().unwrap().slots().to_vec();
+    host.shell.monitor = Some(0);
+    host.shell.last_gpu_mon = Some(0);
+    host.shell.unfocused = true;
+    host.set_monitor_overlay_owner(0, Some(OverlayOwner::Shell));
+    host.shell.ui.open(
+        shell_ui::ShellTab::Players,
+        slots,
+        StudioSync::Full,
+        false,
+        (1920, 1080),
+        1.0,
+        1.0,
+        None,
+        0,
+        false,
+    );
+    assert!(host.shell.ui.is_visible());
+
+    host.finish_shell_close("unit-test");
+    assert!(!host.shell.ui.is_visible());
+    assert_eq!(host.shell.monitor, None);
+    assert_eq!(host.shell.last_gpu_mon, None);
+    assert!(!host.shell.unfocused);
+    assert_eq!(
+        host.shell.monitor_overlay_owner.first().copied().flatten(),
+        None
+    );
+}
+
+#[test]
+fn platform_boundary_close_phase_transitions_via_shell_action() {
+    let mut host = multi_monitor_session();
+    assert!(matches!(*host.close, ClosePhase::Idle));
+    assert!(!host.close.is_closing());
+
+    // First CloseSession moves Idle -> Waiting.
+    host.apply_shell_actions(vec![shell_ui::ShellAction::CloseSession]);
+    assert!(matches!(*host.close, ClosePhase::Waiting { .. }));
+    assert!(host.close.is_closing());
+
+    // Second CloseSession escalates Waiting -> Escalated.
+    host.apply_shell_actions(vec![shell_ui::ShellAction::CloseSession]);
+    assert!(matches!(*host.close, ClosePhase::Escalated { .. }));
+    assert!(host.close.is_closing());
+
+    // Platform-neutral HUD shell actions dispatch cleanly on every OS.
+    host.apply_shell_actions(vec![
+        shell_ui::ShellAction::SetPerfHudMode(perf::PerfHudMode::Minimal),
+        shell_ui::ShellAction::SetPerfHudGraph(true),
+    ]);
+    assert_eq!(host.prefs.perf_hud, "minimal");
+    assert!(host.prefs.perf_hud_graph);
+}

@@ -200,8 +200,7 @@ impl SessionHost {
         self.input
             .set_direct_routing(input_hub::DirectRouting::default());
         peerparty_launcher_input::pad::set_input_wake(None);
-        #[cfg(windows)]
-        input::set_local_fallback_monitor(None);
+        platform::clear_input_capture_state();
         input::capture(false);
         input::watch_hotkeys(&[]);
         self.prefs.finish();
@@ -258,8 +257,7 @@ impl SessionHost {
             self.audio.refresh = Instant::now();
             let audio = self.audio.get_mut();
             audio.refresh();
-            #[cfg(unix)]
-            if let Some(msg) = audio.take_fallback_toast()
+            if let Some(msg) = platform::take_audio_fallback_toast(audio)
                 && self.prefs.toasts
                 && let Some(p) = self.overlay.panes.get_mut(*self.focus)
             {
@@ -312,10 +310,7 @@ impl SessionHost {
             self.overlay.under_gamebar = gamebar;
             self.gamebar_changed(gamebar);
         }
-        #[cfg(unix)]
-        let steam_overlay = crate::host::x11::gamescope_steam_overlay_active();
-        #[cfg(not(unix))]
-        let steam_overlay = false;
+        let steam_overlay = platform::is_steam_overlay_active();
         if steam_overlay != self.overlay.under_steam_overlay {
             self.overlay.under_steam_overlay = steam_overlay;
             self.steam_overlay_changed(steam_overlay);
