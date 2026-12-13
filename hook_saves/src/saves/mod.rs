@@ -121,23 +121,61 @@ struct Pair {
     fallback: bool,
 }
 
-/// A SteamID of its own for this PC (`adopt_steam`): the id, and the SteamIDs whose saves
-/// are never taken for an earlier one of its own (steam_api's, this PC's slots' now).
-static GUESS: Mutex<Option<(u64, Vec<u64>)>> = Mutex::new("saves.guess", None);
-/// A synthetic GFWL XUID for this PC (`adopt_earlier_ids`): the XUID, and other slots'
-/// XUIDs that are never taken as player 1's existing save.
-static GUESS_GFWL: Mutex<Option<(u64, Vec<u64>)>> = Mutex::new("saves.guess_gfwl", None);
+fn init_done() -> Mutex<HashSet<String>> {
+    Mutex::new("saves.done", HashSet::new())
+}
 
-static PAIRS: RwLock<Vec<Pair>> = RwLock::new(Vec::new());
-static ACTIVE: AtomicBool = AtomicBool::new(false);
-static UNMATCHED_SHOWN: AtomicUsize = AtomicUsize::new(0);
-/// Roots already handled this run (the side the game uses now).
-static DONE: LazyLock<Mutex<HashSet<String>>> =
-    LazyLock::new(|| Mutex::new("saves.done", HashSet::new()));
-/// Held while a save is looked at and copied: a second thread touching the same save
-/// meanwhile (a loader thread opening the file the main thread's touch is copying)
-/// waits for the copy to finish rather than opening it half written.
-static COPYING: Mutex<()> = Mutex::new("saves.copying", ());
+/// Process-global save-pair adoption, copy serialization, and player-slot state.
+///
+/// # Lock ordering
+/// Lock-free atomics (`active`, `unmatched_shown`, `own_slot`, `slot_given`, `write_next`)
+/// and TLS `BUSY` guard the hot hooked file paths without locking:
+/// 1. `copying` -> `done` (in `before_open`) or `copying` -> `vfs::VFS.seeded` (in
+///    `vfs::first_use`), serializing save copy-up across threads.
+/// 2. `pairs`, `guess`, `guess_gfwl` — leaf locks, never nested with `copying` or each
+///    other. `active` is updated with `Release` after `pairs` is populated.
+pub(super) struct SavesState {
+    /// A SteamID of its own for this PC (`adopt_steam`): the id, and the SteamIDs whose saves
+    /// are never taken for an earlier one of its own (steam_api's, this PC's slots' now).
+    guess: Mutex<Option<(u64, Vec<u64>)>>,
+    /// A synthetic GFWL XUID for this PC (`adopt_earlier_ids`): the XUID, and other slots'
+    /// XUIDs that are never taken as player 1's existing save.
+    guess_gfwl: Mutex<Option<(u64, Vec<u64>)>>,
+    pairs: RwLock<Vec<Pair>>,
+    active: AtomicBool,
+    unmatched_shown: AtomicUsize,
+    /// Roots already handled this run (the side the game uses now).
+    done: LazyLock<Mutex<HashSet<String>>>,
+    /// Held while a save is looked at and copied: a second thread touching the same save
+    /// meanwhile (a loader thread opening the file the main thread's touch is copying)
+    /// waits for the copy to finish rather than opening it half written.
+    pub(super) copying: Mutex<()>,
+    /// The slot of a copy whose saves are its own (1 and up); 0 while off.
+    own_slot: AtomicU32,
+    /// Whether the slot came from the launcher (`PEERPARTY_PLAYER_SLOT`, a session's spec):
+    /// then the LAN's slot doesn't move the saves.
+    slot_given: AtomicBool,
+    write_next: std::sync::atomic::AtomicU64,
+}
+
+impl SavesState {
+    const fn new() -> Self {
+        Self {
+            guess: Mutex::new("saves.guess", None),
+            guess_gfwl: Mutex::new("saves.guess_gfwl", None),
+            pairs: RwLock::new(Vec::new()),
+            active: AtomicBool::new(false),
+            unmatched_shown: AtomicUsize::new(0),
+            done: LazyLock::new(init_done),
+            copying: Mutex::new("saves.copying", ()),
+            own_slot: AtomicU32::new(0),
+            slot_given: AtomicBool::new(false),
+            write_next: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+}
+
+pub(super) static STATE: SavesState = SavesState::new();
 
 thread_local! {
     /// Set while PeerParty itself is copying, so its own file calls pass straight through.
@@ -155,7 +193,7 @@ fn add_pair(ours: &str, from: &str, once: bool, fallback: bool) -> bool {
     {
         return false;
     }
-    let mut p = PAIRS.write();
+    let mut p = STATE.pairs.write();
     if p.iter()
         .any(|q| q.ours.eq_ignore_ascii_case(ours) && q.from.eq_ignore_ascii_case(from))
     {
@@ -168,7 +206,7 @@ fn add_pair(ours: &str, from: &str, once: bool, fallback: bool) -> bool {
         once,
         fallback,
     });
-    ACTIVE.store(true, Ordering::Release);
+    STATE.active.store(true, Ordering::Release);
     true
 }
 
@@ -225,7 +263,7 @@ pub fn adopt_steam(own: u64, game: u64, earlier: &[u64]) {
     if earlier.is_empty() {
         let mut never = vec![game];
         never.extend(other_slot_steam_ids());
-        *crate::sys::lock(&GUESS) = Some((own, never));
+        *crate::sys::lock(&STATE.guess) = Some((own, never));
     }
     if n > 0 {
         log!(
@@ -264,7 +302,7 @@ pub fn adopt_earlier_ids(lan: &peerparty_core::Lan) {
     if gfwl_guess {
         let mut never = other_slot_gfwl_xuids();
         never.push(own_xuid);
-        *crate::sys::lock(&GUESS_GFWL) = Some((own_xuid, never));
+        *crate::sys::lock(&STATE.guess_gfwl) = Some((own_xuid, never));
         for form in [format!("{own_xuid:016x}"), format!("{own_xuid:x}")] {
             n += usize::from(add_pair(&form, "", true, true));
         }
@@ -472,7 +510,7 @@ fn pick_newest(candidates: &[(PathBuf, Option<std::time::SystemTime>)]) -> Optio
 /// an earlier PeerParty SteamID beside it, if one can be told (module docs). Every
 /// candidate is logged, and why the one taken was.
 fn guess_earlier(root: &Path) -> Option<PathBuf> {
-    let (own, never) = crate::sys::lock(&GUESS).clone()?;
+    let (own, never) = crate::sys::lock(&STATE.guess).clone()?;
     let candidates = earlier_candidates(root, own, &never);
     if candidates.is_empty() {
         return None;
@@ -574,7 +612,7 @@ fn gfwl_candidates(
 /// For `root`, a synthetic GFWL XUID save with no earlier PeerParty save found: adopt
 /// from the newest existing sibling XUID save beside it (excluding other PeerParty slots).
 fn guess_gfwl(root: &Path, want_dir: Option<bool>) -> Option<PathBuf> {
-    let (own, never) = crate::sys::lock(&GUESS_GFWL).clone()?;
+    let (own, never) = crate::sys::lock(&STATE.guess_gfwl).clone()?;
     let candidates = gfwl_candidates(root, own, &never, want_dir);
     if candidates.is_empty() {
         return None;
@@ -941,7 +979,7 @@ fn seen(path: &str) {
     };
     // Matched in place: this runs for every file the game opens, and the ids are
     // only copied for the rare line below.
-    let found = sources_of(path, &PAIRS.read());
+    let found = sources_of(path, &STATE.pairs.read());
     if found
         .first()
         .is_some_and(|(root, ..)| !worth_copying(root, std::env::var("TEMP").ok().as_deref()))
@@ -951,12 +989,13 @@ fn seen(path: &str) {
     let Some((root, _, once, _)) = found.first().cloned() else {
         // Say which save-like paths the game uses that carry none of the ids, so a game
         // that names its saves some other way shows up in the log.
-        if UNMATCHED_SHOWN.load(Ordering::Relaxed) < 40 {
+        if STATE.unmatched_shown.load(Ordering::Relaxed) < 40 {
             let lower = path.to_ascii_lowercase();
             if (lower.contains("savegame") || lower.contains("my games"))
-                && UNMATCHED_SHOWN.fetch_add(1, Ordering::Relaxed) < 40
+                && STATE.unmatched_shown.fetch_add(1, Ordering::Relaxed) < 40
             {
-                let ids = PAIRS
+                let ids = STATE
+                    .pairs
                     .read()
                     .iter()
                     .map(|p| p.ours.clone())
@@ -967,8 +1006,8 @@ fn seen(path: &str) {
         }
         return;
     };
-    let _copying = crate::sys::lock(&COPYING);
-    if !crate::sys::lock(&DONE).insert(root.to_ascii_lowercase()) {
+    let _copying = crate::sys::lock(&STATE.copying);
+    if !crate::sys::lock(&STATE.done).insert(root.to_ascii_lowercase()) {
         return;
     }
     // A later player's id-keyed save is in its own folder: the copy goes there, from
@@ -1162,14 +1201,14 @@ unsafe fn might_match_w(name: *const u16) -> bool {
     if !is_abs_win_u16(s) {
         return true;
     }
-    let pairs = PAIRS.read();
+    let pairs = STATE.pairs.read();
     if pairs
         .iter()
         .any(|p| contains_ascii_ci_u16(s, p.ours_lower.as_bytes()))
     {
         return true;
     }
-    UNMATCHED_SHOWN.load(Ordering::Relaxed) < 40
+    STATE.unmatched_shown.load(Ordering::Relaxed) < 40
         && (contains_ascii_ci_u16(s, b"savegame") || contains_ascii_ci_u16(s, b"my games"))
 }
 
@@ -1186,20 +1225,20 @@ unsafe fn might_match_a(name: *const u8) -> bool {
     if !is_abs_win_u8(s) {
         return true;
     }
-    let pairs = PAIRS.read();
+    let pairs = STATE.pairs.read();
     if pairs
         .iter()
         .any(|p| contains_ascii_ci_u8(s, p.ours_lower.as_bytes()))
     {
         return true;
     }
-    UNMATCHED_SHOWN.load(Ordering::Relaxed) < 40
+    STATE.unmatched_shown.load(Ordering::Relaxed) < 40
         && (contains_ascii_ci_u8(s, b"savegame") || contains_ascii_ci_u8(s, b"my games"))
 }
 
 /// Called with every path the game opens or probes.
 fn touch(name: *const u16) {
-    if !ACTIVE.load(Ordering::Acquire) || name.is_null() || BUSY.with(|b| b.get()) {
+    if !STATE.active.load(Ordering::Acquire) || name.is_null() || BUSY.with(|b| b.get()) {
         return;
     }
     BUSY.with(|b| b.set(true));
@@ -1215,7 +1254,7 @@ fn touch(name: *const u16) {
 
 /// As `touch`, for an ANSI path (the system code page).
 fn touch_a(name: *const u8) {
-    if !ACTIVE.load(Ordering::Acquire) || name.is_null() || BUSY.with(|b| b.get()) {
+    if !STATE.active.load(Ordering::Acquire) || name.is_null() || BUSY.with(|b| b.get()) {
         return;
     }
     BUSY.with(|b| b.set(true));
@@ -1249,15 +1288,9 @@ fn ansi(p: *const u8) -> Option<String> {
 
 // ---- a later player's own saves ----
 
-/// The slot of a copy whose saves are its own (1 and up); 0 while off.
-static OWN_SLOT: AtomicU32 = AtomicU32::new(0);
-/// Whether the slot came from the launcher (`PEERPARTY_PLAYER_SLOT`, a session's spec):
-/// then the LAN's slot doesn't move the saves.
-static SLOT_GIVEN: AtomicBool = AtomicBool::new(false);
-
 /// Whether this copy's saves are its own (a later player's), known already.
 pub fn own_saves() -> bool {
-    OWN_SLOT.load(Ordering::Relaxed) != 0
+    STATE.own_slot.load(Ordering::Relaxed) != 0
 }
 
 /// Whether player 1's copy notes where its saves are (`PEERPARTY_SAVE_WATCH`).
@@ -1267,7 +1300,7 @@ pub fn watching() -> bool {
 
 /// The player this copy's saves are (0 for player 1, or while not kept apart).
 pub fn save_slot() -> u32 {
-    OWN_SLOT.load(Ordering::Relaxed)
+    STATE.own_slot.load(Ordering::Relaxed)
 }
 
 /// At the hook's start: the player the launcher made this copy (`PEERPARTY_PLAYER_SLOT`,
@@ -1288,14 +1321,14 @@ pub fn own_slot_from_launcher(slot: u32, why: &str) {
         }
         return;
     }
-    SLOT_GIVEN.store(true, Ordering::Relaxed);
+    STATE.slot_given.store(true, Ordering::Relaxed);
     if slot == 0 {
         if c.save_watch {
             vfs::start(0);
         }
         return;
     }
-    OWN_SLOT.store(slot, Ordering::Relaxed);
+    STATE.own_slot.store(slot, Ordering::Relaxed);
     log!(
         "saves: this copy is player {} ({why}): its saves, registry and Steam Remote Storage are its own from the start",
         slot + 1
@@ -1312,8 +1345,8 @@ pub fn learn_slot(lan: &peerparty_core::Lan) {
     if slot == u32::MAX || lan.server() {
         return;
     }
-    if SLOT_GIVEN.load(Ordering::Relaxed) {
-        let given = OWN_SLOT.load(Ordering::Relaxed);
+    if STATE.slot_given.load(Ordering::Relaxed) {
+        let given = STATE.own_slot.load(Ordering::Relaxed);
         if given != slot {
             log!(
                 "saves: the LAN gave this copy player {}'s slot, but it was started as player {}: its saves stay player {}'s",
@@ -1327,7 +1360,7 @@ pub fn learn_slot(lan: &peerparty_core::Lan) {
     if slot == 0 || crate::config::HookConfig::global().separate_saves == Some(false) {
         return;
     }
-    if OWN_SLOT.swap(slot, Ordering::Relaxed) == slot {
+    if STATE.own_slot.swap(slot, Ordering::Relaxed) == slot {
         return;
     }
     log!(
@@ -1406,8 +1439,6 @@ pub fn set_aside_unreadable(path: &Path, what: &str) {
 /// (a rename within the volume). Listings of the store see files only, not that folder.
 pub fn write_whole(path: &Path, data: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    use std::sync::atomic::AtomicU64;
-    static NEXT: AtomicU64 = AtomicU64::new(0);
     let dir = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
     let name = path.file_name().ok_or(std::io::ErrorKind::InvalidInput)?;
     let work = dir.join(".peerparty-writing");
@@ -1415,7 +1446,7 @@ pub fn write_whole(path: &Path, data: &[u8]) -> std::io::Result<()> {
     let mut tmp_name = std::ffi::OsString::from(format!(
         "{}-{}-",
         std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
+        STATE.write_next.fetch_add(1, Ordering::Relaxed)
     ));
     tmp_name.push(name);
     let tmp = work.join(tmp_name);

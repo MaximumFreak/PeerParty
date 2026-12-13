@@ -91,33 +91,86 @@ pub struct State {
     pub seed: bool,
 }
 
-static STATE: RwLock<Option<Arc<State>>> = RwLock::new(None);
-static VFS_ACTIVE: AtomicBool = AtomicBool::new(false);
-/// Seed roots handled this run (lowercase `zone\rel`).
-static SEEDED: LazyLock<traced::Mutex<HashSet<String>>> =
-    LazyLock::new(|| traced::Mutex::new("saves.vfs.seeded", Default::default()));
-/// Paths in the game's folder (lowercase rel) the player has a file or folder of its own
-/// for, and the ones it deleted.
-static OWN: LazyLock<RwLock<HashSet<String>>> = LazyLock::new(RwLock::default);
-static OWN_ANY: AtomicBool = AtomicBool::new(false);
-static WHITEOUTS: LazyLock<RwLock<HashSet<String>>> = LazyLock::new(RwLock::default);
-static WHITEOUTS_ANY: AtomicBool = AtomicBool::new(false);
-/// Player 1's lines noted this run (`discovered.txt` holds them all).
-static NOTED: LazyLock<traced::Mutex<HashSet<Discovered>>> =
-    LazyLock::new(|| traced::Mutex::new("saves.vfs.noted", Default::default()));
-static LISTING_GAP: AtomicBool = AtomicBool::new(false);
+fn init_seeded() -> traced::Mutex<HashSet<String>> {
+    traced::Mutex::new("saves.vfs.seeded", HashSet::new())
+}
+
+fn init_noted() -> traced::Mutex<HashSet<Discovered>> {
+    traced::Mutex::new("saves.vfs.noted", HashSet::new())
+}
+
+fn init_noted_registry() -> traced::Mutex<HashSet<String>> {
+    traced::Mutex::new("saves.vfs.noted_registry", HashSet::new())
+}
+
+/// Process-global save VFS routing, copy-up, whiteout, and discovery state.
+///
+/// # Lock ordering
+/// Lock-free `Acquire`/`Release` fast-path flags (`vfs_active`, `own_any`, `whiteouts_any`,
+/// `noted_game_dir_any`) gate `RwLock` reads on hooked Win32 file/registry paths so empty
+/// sets never contend on a lock or risk loader-lock recursion:
+/// 1. `super::STATE.copying` -> `seeded` (only in `first_use`, serializing initial seeding).
+/// 2. `noted_game_dir` (write) -> `noted_registry` (only in `load_noted`).
+/// 3. `state`, `own`, `whiteouts`, `noted` — independent locks, never nested with each
+///    other. Write guards update their paired `*_any` / `vfs_active` atomic with `Release`
+///    before releasing the write lock.
+///
+/// Never hold any VFS lock across Win32 file/registry I/O that could re-enter hooks.
+struct VfsState {
+    state: RwLock<Option<Arc<State>>>,
+    vfs_active: AtomicBool,
+    /// Seed roots handled this run (lowercase `zone\rel`).
+    seeded: LazyLock<traced::Mutex<HashSet<String>>>,
+    /// Paths in the game's folder (lowercase rel) the player has a file or folder of its own
+    /// for, and the ones it deleted.
+    own: LazyLock<RwLock<HashSet<String>>>,
+    own_any: AtomicBool,
+    whiteouts: LazyLock<RwLock<HashSet<String>>>,
+    whiteouts_any: AtomicBool,
+    /// Player 1's lines noted this run (`discovered.txt` holds them all).
+    noted: LazyLock<traced::Mutex<HashSet<Discovered>>>,
+    listing_gap: AtomicBool,
+    /// Folders in the game's folder player 1 wrote saves into (from `discovered.txt`): a
+    /// later player doesn't read through to them.
+    noted_game_dir: LazyLock<RwLock<HashSet<String>>>,
+    noted_game_dir_any: AtomicBool,
+    /// Registry keys player 1's game was seen writing (`Software\<vendor>\<product>`,
+    /// lowercase): a later player never reads them through (registry.rs).
+    noted_registry: LazyLock<traced::Mutex<HashSet<String>>>,
+}
+
+impl VfsState {
+    const fn new() -> Self {
+        Self {
+            state: RwLock::new(None),
+            vfs_active: AtomicBool::new(false),
+            seeded: LazyLock::new(init_seeded),
+            own: LazyLock::new(RwLock::default),
+            own_any: AtomicBool::new(false),
+            whiteouts: LazyLock::new(RwLock::default),
+            whiteouts_any: AtomicBool::new(false),
+            noted: LazyLock::new(init_noted),
+            listing_gap: AtomicBool::new(false),
+            noted_game_dir: LazyLock::new(RwLock::default),
+            noted_game_dir_any: AtomicBool::new(false),
+            noted_registry: LazyLock::new(init_noted_registry),
+        }
+    }
+}
+
+static VFS: VfsState = VfsState::new();
 /// A file in the game's folder bigger than this isn't copied in on a write (a game
 /// opening its archives for writing): the player shares the game's.
 const COPY_UP_MAX: u64 = 256 << 20;
 
 /// Fast lock-free check for whether `start` has populated `STATE`.
 pub fn active() -> bool {
-    VFS_ACTIVE.load(Ordering::Acquire)
+    VFS.vfs_active.load(Ordering::Acquire)
 }
 
 /// The copy's state, once `start` ran.
 pub fn state() -> Option<Arc<State>> {
-    STATE.read().clone()
+    VFS.state.read().clone()
 }
 
 /// This game's id for its saves: the launcher's, else one from the exe's path.
@@ -272,15 +325,15 @@ pub fn start(slot: u32) {
         }
         load_game_dir_files(&st);
     }
-    let mut state_guard = STATE.write();
+    let mut state_guard = VFS.state.write();
     *state_guard = Some(Arc::new(st));
-    VFS_ACTIVE.store(true, Ordering::Release);
+    VFS.vfs_active.store(true, Ordering::Release);
 }
 
 /// What the player has in the game's folder already, and what it deleted there.
 fn load_game_dir_files(st: &State) {
     let base = st.fs.join(Zone::GameDir.dir_name());
-    let mut own = OWN.write();
+    let mut own = VFS.own.write();
     own.clear();
     fn walk(base: &Path, p: &Path, own: &mut HashSet<String>, left: &mut usize) {
         for e in std::fs::read_dir(p).into_iter().flatten().flatten() {
@@ -298,8 +351,8 @@ fn load_game_dir_files(st: &State) {
         }
     }
     walk(&base, &base, &mut own, &mut 20_000);
-    OWN_ANY.store(!own.is_empty(), Ordering::Release);
-    let mut w = WHITEOUTS.write();
+    VFS.own_any.store(!own.is_empty(), Ordering::Release);
+    let mut w = VFS.whiteouts.write();
     w.clear();
     if let Ok(text) = std::fs::read_to_string(st.player.join(layout::WHITEOUTS)) {
         w.extend(
@@ -309,7 +362,7 @@ fn load_game_dir_files(st: &State) {
                 .take(20_000),
         );
     }
-    WHITEOUTS_ANY.store(!w.is_empty(), Ordering::Release);
+    VFS.whiteouts_any.store(!w.is_empty(), Ordering::Release);
     if !own.is_empty() || !w.is_empty() {
         log!(
             "saves: player {} has {} files of its own in the game's folder, and deleted {} there",
@@ -322,7 +375,7 @@ fn load_game_dir_files(st: &State) {
 
 fn save_whiteouts(st: &State) {
     let text: String = {
-        let w = WHITEOUTS.read();
+        let w = VFS.whiteouts.read();
         let mut v: Vec<&String> = w.iter().collect();
         v.sort();
         v.into_iter().map(|l| format!("{l}\r\n")).collect()
@@ -487,9 +540,9 @@ fn route_full(st: &State, full: &str, intent: Intent) -> Route {
 /// without heap-allocating for ASCII relative paths up to 512 bytes.
 fn game_dir_tracked(rel: &str, any_noted: bool, any_own: bool, any_white: bool) -> bool {
     let check = |key: &str| {
-        (any_noted && NOTED_GAME_DIR.read().contains(key))
-            || (any_own && OWN.read().contains(key))
-            || (any_white && WHITEOUTS.read().contains(key))
+        (any_noted && VFS.noted_game_dir.read().contains(key))
+            || (any_own && VFS.own.read().contains(key))
+            || (any_white && VFS.whiteouts.read().contains(key))
     };
     if rel.len() <= 512 && rel.is_ascii() {
         let mut buf = [0u8; 512];
@@ -514,9 +567,9 @@ fn game_dir_route(st: &State, rel: &str, real: &str, intent: Intent) -> Route {
                 rel,
             )));
         }
-        let any_noted = NOTED_GAME_DIR_ANY.load(Ordering::Acquire);
-        let any_own = OWN_ANY.load(Ordering::Acquire);
-        let any_white = WHITEOUTS_ANY.load(Ordering::Acquire);
+        let any_noted = VFS.noted_game_dir_any.load(Ordering::Acquire);
+        let any_own = VFS.own_any.load(Ordering::Acquire);
+        let any_white = VFS.whiteouts_any.load(Ordering::Acquire);
         if !any_noted && !any_own && !any_white {
             return Route::Same;
         }
@@ -534,21 +587,22 @@ fn game_dir_route(st: &State, rel: &str, real: &str, intent: Intent) -> Route {
     let sandbox = layout::sandbox_path(&st.fs, Zone::GameDir, rel);
     let key = rel.to_lowercase();
     let strict = layout::strict_in_game_dir(rel)
-        || (NOTED_GAME_DIR_ANY.load(Ordering::Acquire) && NOTED_GAME_DIR.read().contains(&key));
-    let own = OWN_ANY.load(Ordering::Acquire) && OWN.read().contains(&key);
-    let deleted = WHITEOUTS_ANY.load(Ordering::Acquire) && WHITEOUTS.read().contains(&key);
+        || (VFS.noted_game_dir_any.load(Ordering::Acquire)
+            && VFS.noted_game_dir.read().contains(&key));
+    let own = VFS.own_any.load(Ordering::Acquire) && VFS.own.read().contains(&key);
+    let deleted = VFS.whiteouts_any.load(Ordering::Acquire) && VFS.whiteouts.read().contains(&key);
     let to = || Route::To(as_game_path(&sandbox));
     let mine = |st: &State| {
         {
-            let mut o = OWN.write();
+            let mut o = VFS.own.write();
             o.insert(key.clone());
-            OWN_ANY.store(true, Ordering::Release);
+            VFS.own_any.store(true, Ordering::Release);
         }
         let removed = {
-            let mut w = WHITEOUTS.write();
+            let mut w = VFS.whiteouts.write();
             let removed = w.remove(&key);
             if removed {
-                WHITEOUTS_ANY.store(!w.is_empty(), Ordering::Release);
+                VFS.whiteouts_any.store(!w.is_empty(), Ordering::Release);
             }
             removed
         };
@@ -625,16 +679,16 @@ fn game_dir_route(st: &State, rel: &str, real: &str, intent: Intent) -> Route {
         Intent::Delete | Intent::RemoveDir => {
             let there = Path::new(real).exists();
             if own {
-                let mut o = OWN.write();
+                let mut o = VFS.own.write();
                 o.remove(&key);
-                OWN_ANY.store(!o.is_empty(), Ordering::Release);
+                VFS.own_any.store(!o.is_empty(), Ordering::Release);
             }
             if there && !strict {
                 let inserted = {
-                    let mut w = WHITEOUTS.write();
+                    let mut w = VFS.whiteouts.write();
                     let inserted = w.insert(key.clone());
                     if inserted {
-                        WHITEOUTS_ANY.store(true, Ordering::Release);
+                        VFS.whiteouts_any.store(true, Ordering::Release);
                     }
                     inserted
                 };
@@ -665,17 +719,17 @@ pub fn gone(path: &str) {
     if let Some((Zone::GameDir, rel)) = st.compiled.classify_cow(&full) {
         let key = rel.to_lowercase();
         {
-            let mut o = OWN.write();
+            let mut o = VFS.own.write();
             if o.remove(&key) {
-                OWN_ANY.store(!o.is_empty(), Ordering::Release);
+                VFS.own_any.store(!o.is_empty(), Ordering::Release);
             }
         }
         if Path::new(&full).exists() {
             let inserted = {
-                let mut w = WHITEOUTS.write();
+                let mut w = VFS.whiteouts.write();
                 let inserted = w.insert(key);
                 if inserted {
-                    WHITEOUTS_ANY.store(true, Ordering::Release);
+                    VFS.whiteouts_any.store(true, Ordering::Release);
                 }
                 inserted
             };
@@ -686,11 +740,6 @@ pub fn gone(path: &str) {
     }
 }
 
-/// Folders in the game's folder player 1 wrote saves into (from `discovered.txt`): a
-/// later player doesn't read through to them.
-static NOTED_GAME_DIR: LazyLock<RwLock<HashSet<String>>> = LazyLock::new(RwLock::default);
-static NOTED_GAME_DIR_ANY: AtomicBool = AtomicBool::new(false);
-
 /// The first time a game's folder (`seed_root`) is used this run: an older PeerParty's
 /// twin of it is copied in, or (`seed`) player 1's, if the player has none of its own.
 fn first_use(st: &State, zone: Zone, rel: &str, full: &str) {
@@ -698,11 +747,11 @@ fn first_use(st: &State, zone: Zone, rel: &str, full: &str) {
         return;
     };
     let key = format!("{}\\{}", zone.dir_name(), seed).to_lowercase();
-    if crate::sys::lock(&SEEDED).contains(&key) {
+    if crate::sys::lock(&VFS.seeded).contains(&key) {
         return;
     }
-    let _copying = crate::sys::lock(&super::COPYING);
-    if !crate::sys::lock(&SEEDED).insert(key) {
+    let _copying = crate::sys::lock(&super::STATE.copying);
+    if !crate::sys::lock(&VFS.seeded).insert(key) {
         return;
     }
     let real_root = real_root(&layout::normalize_cow(full), rel, &seed);
@@ -829,7 +878,7 @@ fn watch(st: &State, path: &str) {
 pub fn note(st: &State, line: Discovered) {
     let _busy = Busy::enter();
     {
-        let mut n = crate::sys::lock(&NOTED);
+        let mut n = crate::sys::lock(&VFS.noted);
         if n.contains(&line) || n.len() >= layout::MAX_DISCOVERED {
             return;
         }
@@ -857,18 +906,13 @@ pub fn note(st: &State, line: Discovered) {
     }
 }
 
-/// Registry keys player 1's game was seen writing (`Software\<vendor>\<product>`,
-/// lowercase): a later player never reads them through (registry.rs).
-static NOTED_REGISTRY: LazyLock<traced::Mutex<HashSet<String>>> =
-    LazyLock::new(|| traced::Mutex::new("saves.vfs.noted_registry", Default::default()));
-
 /// Player 1's notes, read once by a later player (its game-folder saves and the keys its
 /// game writes aren't read through).
 pub fn load_noted() {
     let Some(st) = state() else { return };
     let text = std::fs::read_to_string(st.first.join(layout::DISCOVERED)).unwrap_or_default();
-    let mut g = NOTED_GAME_DIR.write();
-    let mut r = crate::sys::lock(&NOTED_REGISTRY);
+    let mut g = VFS.noted_game_dir.write();
+    let mut r = crate::sys::lock(&VFS.noted_registry);
     for d in Discovered::parse_all(&text) {
         match d {
             Discovered::Files {
@@ -884,19 +928,23 @@ pub fn load_noted() {
             _ => {}
         }
     }
-    NOTED_GAME_DIR_ANY.store(!g.is_empty(), Ordering::Release);
+    VFS.noted_game_dir_any
+        .store(!g.is_empty(), Ordering::Release);
 }
 
 /// The registry keys player 1's game was seen writing (`software\<vendor>\<product>`).
 pub fn noted_registry() -> Vec<String> {
-    crate::sys::lock(&NOTED_REGISTRY).iter().cloned().collect()
+    crate::sys::lock(&VFS.noted_registry)
+        .iter()
+        .cloned()
+        .collect()
 }
 
 /// Whether player 1's game was seen writing registry key `path` (`Software\...`) or one
 /// above or below it.
 pub fn written_by_first(path: &str) -> bool {
     let p = path.trim_matches('\\').to_lowercase();
-    crate::sys::lock(&NOTED_REGISTRY)
+    crate::sys::lock(&VFS.noted_registry)
         .iter()
         .any(|k| p == *k || p.starts_with(&format!("{k}\\")) || k.starts_with(&format!("{p}\\")))
 }
@@ -904,7 +952,7 @@ pub fn written_by_first(path: &str) -> bool {
 /// A listing in the game's folder shows the game's files, not a later player's own
 /// there (said once).
 pub fn listing_gap(path: &str) {
-    if LISTING_GAP.swap(true, Ordering::Relaxed) {
+    if VFS.listing_gap.swap(true, Ordering::Relaxed) {
         return;
     }
     log!(
@@ -976,23 +1024,23 @@ pub(crate) mod tests {
     pub static TEST_LOCK: Mutex<()> = Mutex::new(());
 
     pub fn install(st: State) {
-        crate::sys::lock(&SEEDED).clear();
-        OWN.write().clear();
-        OWN_ANY.store(false, Ordering::Release);
-        WHITEOUTS.write().clear();
-        WHITEOUTS_ANY.store(false, Ordering::Release);
-        crate::sys::lock(&NOTED).clear();
-        NOTED_GAME_DIR.write().clear();
-        NOTED_GAME_DIR_ANY.store(false, Ordering::Release);
-        crate::sys::lock(&NOTED_REGISTRY).clear();
-        let mut state_guard = STATE.write();
+        crate::sys::lock(&VFS.seeded).clear();
+        VFS.own.write().clear();
+        VFS.own_any.store(false, Ordering::Release);
+        VFS.whiteouts.write().clear();
+        VFS.whiteouts_any.store(false, Ordering::Release);
+        crate::sys::lock(&VFS.noted).clear();
+        VFS.noted_game_dir.write().clear();
+        VFS.noted_game_dir_any.store(false, Ordering::Release);
+        crate::sys::lock(&VFS.noted_registry).clear();
+        let mut state_guard = VFS.state.write();
         *state_guard = Some(Arc::new(st));
-        VFS_ACTIVE.store(true, Ordering::Release);
+        VFS.vfs_active.store(true, Ordering::Release);
     }
 
     pub fn uninstall() {
-        let mut state_guard = STATE.write();
-        VFS_ACTIVE.store(false, Ordering::Release);
+        let mut state_guard = VFS.state.write();
+        VFS.vfs_active.store(false, Ordering::Release);
         *state_guard = None;
     }
 
@@ -1263,11 +1311,11 @@ pub(crate) mod tests {
         let long_rel = format!(r"{}\save.dat", "Dir\\".repeat(140));
         let unicode_rel = r"Données\Été.sav";
         {
-            let mut own = OWN.write();
+            let mut own = VFS.own.write();
             own.insert(r"config\settings.ini".into());
             own.insert(long_rel.to_lowercase());
             own.insert(unicode_rel.to_lowercase());
-            OWN_ANY.store(true, Ordering::Release);
+            VFS.own_any.store(true, Ordering::Release);
         }
         assert!(game_dir_tracked(r"CONFIG\Settings.INI", false, true, false));
         assert!(!game_dir_tracked(r"assets\tex.dds", false, true, false));

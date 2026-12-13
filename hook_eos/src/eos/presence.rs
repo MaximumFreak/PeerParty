@@ -123,11 +123,37 @@ struct Mine {
     join: Option<String>,
 }
 
-static MINE: LazyLock<Mutex<Mine>> =
-    LazyLock::new(|| Mutex::new("eos.presence.mine", Default::default()));
-static EDITS: LazyLock<Mutex<std::collections::HashMap<usize, Box<Mine>>>> =
-    LazyLock::new(|| Mutex::new("eos.presence.edits", Default::default()));
-static NEXT_UI_EVENT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+fn init_mine() -> Mutex<Mine> {
+    Mutex::new("eos.presence.mine", Mine::default())
+}
+
+fn init_edits() -> Mutex<std::collections::HashMap<usize, Box<Mine>>> {
+    Mutex::new("eos.presence.edits", std::collections::HashMap::new())
+}
+
+/// Process-global EOS presence snapshot and pending modification handles.
+///
+/// # Lock ordering
+/// `mine` and `edits` are leaf locks, never held simultaneously (`create_modification`
+/// clones `mine` and releases it before inserting into `edits`; `set_presence` clones from
+/// `edits` and releases it before updating `mine`). `next_ui_event` is a lock-free atomic.
+struct PresenceState {
+    mine: LazyLock<Mutex<Mine>>,
+    edits: LazyLock<Mutex<std::collections::HashMap<usize, Box<Mine>>>>,
+    next_ui_event: std::sync::atomic::AtomicU64,
+}
+
+impl PresenceState {
+    const fn new() -> Self {
+        Self {
+            mine: LazyLock::new(init_mine),
+            edits: LazyLock::new(init_edits),
+            next_ui_event: std::sync::atomic::AtomicU64::new(1),
+        }
+    }
+}
+
+static STATE: PresenceState = PresenceState::new();
 
 pub fn resolve(name: &str) -> Option<usize> {
     Some(match name {
@@ -202,7 +228,10 @@ fn from_keys(kv: &[(String, String)]) -> Mine {
 
 /// Our join info, for invites from games that join through presence.
 pub fn my_join_info() -> String {
-    crate::sys::lock(&MINE).join.clone().unwrap_or_default()
+    crate::sys::lock(&STATE.mine)
+        .join
+        .clone()
+        .unwrap_or_default()
 }
 
 /// Whether the game takes a "join game" from presence.
@@ -213,7 +242,7 @@ pub fn takes_joins() -> bool {
 fn presence_of(peer: PeerId) -> Option<Mine> {
     let lan = lan()?;
     if peer == lan.me() {
-        return Some(crate::sys::lock(&MINE).clone());
+        return Some(crate::sys::lock(&STATE.mine).clone());
     }
     lan.peer_name(peer)?;
     Some(from_keys(&lan.presence(peer)))
@@ -312,16 +341,16 @@ crate::sys::ffi::ffi_fn! {
             return INVALID_PARAMETERS;
         }
         // Starts from what we have: a modification only changes what it sets.
-        let m = Box::new(crate::sys::lock(&MINE).clone());
+        let m = Box::new(crate::sys::lock(&STATE.mine).clone());
         let k = &*m as *const Mine as usize;
-        crate::sys::lock(&EDITS).insert(k, m);
+        crate::sys::lock(&STATE.edits).insert(k, m);
         unsafe { *out = k };
         SUCCESS
     }
 }
 
 fn with_edit(h: usize, f: impl FnOnce(&mut Mine) -> i32) -> i32 {
-    match crate::sys::lock(&EDITS).get_mut(&h) {
+    match crate::sys::lock(&STATE.edits).get_mut(&h) {
         Some(m) => f(m),
         None => INVALID_PARAMETERS,
     }
@@ -439,21 +468,21 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn mod_release(h: usize) {
-        crate::sys::lock(&EDITS).remove(&h);
+        crate::sys::lock(&STATE.edits).remove(&h);
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn set_presence(_h: usize, o: *const SetPresenceOptions, cd: usize, cb: usize) {
         let (local, edit) = if o.is_null() { (0, 0) } else { unsafe { ((*o).LocalUserId, (*o).Modification) } };
-        let new = crate::sys::lock(&EDITS).get(&edit).map(|m| (**m).clone());
+        let new = crate::sys::lock(&STATE.edits).get(&edit).map(|m| (**m).clone());
         let r = match new {
             Some(m) => {
                 trace("EOS_Presence_SetPresence", || {
                     format!("status={:?} rich={:?} join={:?} data={}", m.status, m.rich, m.join, m.data.len())
                 });
                 crate::net::set_presence("eos", to_keys(&m));
-                *crate::sys::lock(&MINE) = m;
+                *crate::sys::lock(&STATE.mine) = m;
                 SUCCESS
             }
             None => INVALID_PARAMETERS,
@@ -553,7 +582,9 @@ pub fn on_event(lan: &Lan, ev: &Event) {
                 });
                 return;
             }
-            let ui = NEXT_UI_EVENT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let ui = STATE
+                .next_ui_event
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             trace("JoinGameAccepted", || format!("from {from}: {connect}"));
             for (f, cd) in listeners(Kind::JoinGameAccepted, None) {
                 let info = JoinGameAcceptedInfo {
@@ -703,7 +734,7 @@ mod tests {
             SUCCESS
         );
         assert_eq!(
-            crate::sys::lock(&EDITS)[&mh].join.as_deref(),
+            crate::sys::lock(&STATE.edits)[&mh].join.as_deref(),
             Some("room=1")
         );
         // Empty join info clears it.
@@ -719,7 +750,7 @@ mod tests {
             },
             SUCCESS
         );
-        assert!(crate::sys::lock(&EDITS)[&mh].join.is_none());
+        assert!(crate::sys::lock(&STATE.edits)[&mh].join.is_none());
 
         // Set and delete data, including zero-count with null ptr, negative count, and overflow count.
         let rec = DataRecord {
@@ -741,7 +772,7 @@ mod tests {
             SUCCESS
         );
         assert_eq!(
-            crate::sys::lock(&EDITS)[&mh]
+            crate::sys::lock(&STATE.edits)[&mh]
                 .data
                 .get("map")
                 .map(String::as_str),
@@ -839,7 +870,7 @@ mod tests {
             },
             SUCCESS
         );
-        assert!(!crate::sys::lock(&EDITS)[&mh].data.contains_key("map"));
+        assert!(!crate::sys::lock(&STATE.edits)[&mh].data.contains_key("map"));
 
         assert_eq!(unsafe { mod_ignore(mh, 0) }, SUCCESS);
         unsafe { mod_release(mh) };

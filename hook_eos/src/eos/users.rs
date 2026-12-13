@@ -18,8 +18,25 @@ use super::{
     remove_listener, trace,
 };
 
-static CONNECTED: AtomicBool = AtomicBool::new(false);
-static AUTHED: AtomicBool = AtomicBool::new(false);
+/// Process-global EOS Connect/Auth login flags.
+///
+/// # Lock ordering
+/// Lock-free atomics only; no mutexes are held.
+struct UsersState {
+    connected: AtomicBool,
+    authed: AtomicBool,
+}
+
+impl UsersState {
+    const fn new() -> Self {
+        Self {
+            connected: AtomicBool::new(false),
+            authed: AtomicBool::new(false),
+        }
+    }
+}
+
+static STATE: UsersState = UsersState::new();
 
 pub fn resolve(name: &str) -> Option<usize> {
     Some(match name {
@@ -127,7 +144,7 @@ crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn connect_login(_h: usize, _o: usize, cd: usize, cb: usize) {
         let me = me();
         trace("EOS_Connect_Login", || format!("-> {me:?}"));
-        let was = CONNECTED.swap(me.is_some(), Ordering::Relaxed);
+        let was = STATE.connected.swap(me.is_some(), Ordering::Relaxed);
         later(move || {
             let info = abi::ConnectLoginInfo {
                 ResultCode: if me.is_some() { SUCCESS } else { NO_CONNECTION },
@@ -153,14 +170,14 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn connect_logout(_h: usize, _o: usize, cd: usize, cb: usize) {
-        CONNECTED.store(false, Ordering::Relaxed);
+        STATE.connected.store(false, Ordering::Relaxed);
         complete_with_me(cd, cb, ids::puid);
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn connect_create_user(_h: usize, _o: usize, cd: usize, cb: usize) {
-        CONNECTED.store(me().is_some(), Ordering::Relaxed);
+        STATE.connected.store(me().is_some(), Ordering::Relaxed);
         complete_with_me(cd, cb, ids::puid);
     }
 }
@@ -186,13 +203,13 @@ fn complete_with_me(cd: usize, cb: usize, id: fn(peerparty_core::PeerId) -> usiz
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn connect_count(_h: usize) -> i32 {
-        CONNECTED.load(Ordering::Relaxed) as i32
+        STATE.connected.load(Ordering::Relaxed) as i32
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn connect_by_index(_h: usize, index: i32) -> usize {
-        match (index, me(), CONNECTED.load(Ordering::Relaxed)) {
+        match (index, me(), STATE.connected.load(Ordering::Relaxed)) {
             (0, Some(me), true) => ids::puid(me),
             _ => 0,
         }
@@ -202,7 +219,7 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn connect_status(_h: usize, id: usize) -> i32 {
         let mine = me().is_some_and(|m| ids::peer_of_puid(id) == Some(m));
-        if mine && CONNECTED.load(Ordering::Relaxed) {
+        if mine && STATE.connected.load(Ordering::Relaxed) {
             abi::LOGIN_STATUS_LOGGED_IN
         } else {
             0
@@ -476,7 +493,7 @@ crate::sys::ffi::ffi_fn! {
         let me = me();
         crate::log_throttled!(4, |_| log!("eos-lan EOS_Auth_Login: {}", describe_login(o)));
         trace("EOS_Auth_Login", || format!("-> {me:?}"));
-        let was = AUTHED.swap(me.is_some(), Ordering::Relaxed);
+        let was = STATE.authed.swap(me.is_some(), Ordering::Relaxed);
         later(move || {
             let id = me.map_or(0, ids::epic);
             let info = abi::AuthLoginInfo {
@@ -506,20 +523,20 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn auth_logout(_h: usize, _o: usize, cd: usize, cb: usize) {
-        AUTHED.store(false, Ordering::Relaxed);
+        STATE.authed.store(false, Ordering::Relaxed);
         complete_with_me(cd, cb, ids::epic);
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn auth_count(_h: usize) -> i32 {
-        AUTHED.load(Ordering::Relaxed) as i32
+        STATE.authed.load(Ordering::Relaxed) as i32
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn auth_by_index(_h: usize, index: i32) -> usize {
-        match (index, me(), AUTHED.load(Ordering::Relaxed)) {
+        match (index, me(), STATE.authed.load(Ordering::Relaxed)) {
             (0, Some(me), true) => ids::epic(me),
             _ => 0,
         }
@@ -529,7 +546,7 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn auth_status(_h: usize, id: usize) -> i32 {
         let mine = me().is_some_and(|m| ids::peer_of_epic(id) == Some(m));
-        if mine && AUTHED.load(Ordering::Relaxed) {
+        if mine && STATE.authed.load(Ordering::Relaxed) {
             abi::LOGIN_STATUS_LOGGED_IN
         } else {
             0

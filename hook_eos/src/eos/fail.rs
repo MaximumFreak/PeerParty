@@ -35,8 +35,37 @@ pub enum Class {
     Void,
 }
 
-/// Notification ids are shared with the implemented interfaces, so ids never collide.
-pub static NEXT_NOTIFY: AtomicU64 = AtomicU64::new(1);
+/// Process-global EOS fail-fast handler and gap-thunk state.
+///
+/// # Lock ordering
+/// Single leaf lock `names`; never held while invoking game callbacks or acquiring other
+/// locks. `next_notify` and `called` are lock-free atomics; `base` is initialized once via
+/// `OnceLock`.
+struct FailState {
+    /// Notification ids are shared with the implemented interfaces, so ids never collide.
+    next_notify: AtomicU64,
+    names: Mutex<Vec<&'static str>>,
+    called: [AtomicBool; THUNKS],
+    base: OnceLock<Option<(usize, usize)>>,
+}
+
+impl FailState {
+    const fn new() -> Self {
+        Self {
+            next_notify: AtomicU64::new(1),
+            names: Mutex::new("eos.fail.names", Vec::new()),
+            called: [const { AtomicBool::new(false) }; THUNKS],
+            base: OnceLock::new(),
+        }
+    }
+}
+
+static STATE: FailState = FailState::new();
+
+/// Allocates the next shared EOS notification id.
+pub fn next_notify() -> u64 {
+    STATE.next_notify.fetch_add(1, Ordering::Relaxed)
+}
 
 /// A failed callback info: ResultCode first, ClientData in pointer-sized slot `at`,
 /// and room for whatever else the info has, all zero / null.
@@ -75,7 +104,7 @@ unsafe fn run(class: u8, a: &[usize]) -> usize {
             }
             0
         }
-        ADD_NOTIFY => NEXT_NOTIFY.fetch_add(1, Ordering::Relaxed) as usize,
+        ADD_NOTIFY => next_notify() as usize,
         RESULT => result::NO_CONNECTION as u32 as usize,
         ZERO | VOID => 0,
         NOT_FOUND => result::NOT_FOUND as u32 as usize,
@@ -193,13 +222,14 @@ pub fn handler(class: Class, slots: u8) -> Option<usize> {
 const THUNKS: usize = 4096;
 const THUNK: usize = 64;
 
-static NAMES: Mutex<Vec<&'static str>> = Mutex::new("eos.fail.names", Vec::new());
-static CALLED: [AtomicBool; THUNKS] = [const { AtomicBool::new(false) }; THUNKS];
-
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn called(id: usize) {
-        if CALLED.get(id).is_some_and(|c| !c.swap(true, Ordering::Relaxed)) {
-            let name = NAMES.lock().get(id).copied().unwrap_or("?");
+        if STATE
+            .called
+            .get(id)
+            .is_some_and(|c| !c.swap(true, Ordering::Relaxed))
+        {
+            let name = STATE.names.lock().get(id).copied().unwrap_or("?");
             crate::log::gap("eos", &format!("{name} (outside the LAN layer: answered as offline)"));
         }
     }
@@ -208,8 +238,9 @@ crate::sys::ffi::ffi_fn! {
 /// The thunks' memory: (where they're written, where they run). Written while earlier
 /// thunks in it may be running, so through a view of its own (crate::sys::hook::wx_block).
 fn block() -> Option<(usize, usize)> {
-    static BASE: OnceLock<Option<(usize, usize)>> = OnceLock::new();
-    *BASE.get_or_init(|| crate::sys::hook::wx_block(THUNKS * THUNK))
+    *STATE
+        .base
+        .get_or_init(|| crate::sys::hook::wx_block(THUNKS * THUNK))
 }
 
 fn thunk_code(id: usize, handler: usize) -> Vec<u8> {
@@ -254,7 +285,7 @@ pub fn noted(name: &str, handler: usize) -> usize {
     let Some((write, base)) = block() else {
         return handler;
     };
-    let mut names = crate::sys::lock(&NAMES);
+    let mut names = crate::sys::lock(&STATE.names);
     if let Some(i) = names.iter().position(|n| *n == name) {
         return base + i * THUNK;
     }
@@ -286,11 +317,11 @@ mod tests {
             result::NOT_FOUND as usize
         );
         assert_eq!(out, 0, "the fourth argument came through");
-        let id = crate::sys::lock(&NAMES)
+        let id = crate::sys::lock(&STATE.names)
             .iter()
             .position(|n| *n == "EOS_Test_CopyThing")
             .unwrap();
-        assert!(CALLED[id].load(Ordering::Relaxed));
+        assert!(STATE.called[id].load(Ordering::Relaxed));
         assert_eq!(
             noted("EOS_Test_CopyThing", h),
             noted("EOS_Test_CopyThing", h)

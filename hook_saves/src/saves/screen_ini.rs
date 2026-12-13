@@ -302,10 +302,33 @@ struct Entry {
     dirty: Option<Instant>,
 }
 
-static FILES: LazyLock<Mutex<HashMap<String, Entry>>> =
-    LazyLock::new(|| Mutex::new("saves.screen_ini.files", Default::default()));
-static USED: AtomicBool = AtomicBool::new(false);
-static MERGING: AtomicBool = AtomicBool::new(false);
+fn init_files() -> Mutex<HashMap<String, Entry>> {
+    Mutex::new("saves.screen_ini.files", HashMap::new())
+}
+
+/// Process-global virtualized screen-settings INI file state.
+///
+/// # Lock ordering
+/// Single leaf lock `files`; never held while performing file I/O or spawning merge
+/// threads. `used` and `merging` are lock-free atomics (`merging` uses `AcqRel`/`Release`
+/// to serialize the background merge worker).
+struct ScreenIniState {
+    files: LazyLock<Mutex<HashMap<String, Entry>>>,
+    used: AtomicBool,
+    merging: AtomicBool,
+}
+
+impl ScreenIniState {
+    const fn new() -> Self {
+        Self {
+            files: LazyLock::new(init_files),
+            used: AtomicBool::new(false),
+            merging: AtomicBool::new(false),
+        }
+    }
+}
+
+static STATE: ScreenIniState = ScreenIniState::new();
 /// Our file is handed out to the game first and opened by it after: a merge waits this
 /// long after that, so it doesn't take the file before the game has it.
 const GRACE: Duration = Duration::from_millis(300);
@@ -422,7 +445,7 @@ pub fn route(path: &str, intent: Intent) -> Option<String> {
     };
     let full = super::vfs::full_path(path)?;
     let dir = dir()?;
-    if !USED.swap(true, Ordering::Relaxed) {
+    if !STATE.used.swap(true, Ordering::Relaxed) {
         clear_old(&dir);
     }
     if let Err(e) = std::fs::create_dir_all(&dir) {
@@ -433,7 +456,7 @@ pub fn route(path: &str, intent: Intent) -> Option<String> {
         );
         return None;
     }
-    let mut files = crate::sys::lock(&FILES);
+    let mut files = crate::sys::lock(&STATE.files);
     let n = files.len();
     let name = Path::new(&full).file_name().map_or_else(
         || "settings".to_owned(),
@@ -638,7 +661,7 @@ fn merge(e: &mut Entry, dir: &Path, force: bool) -> bool {
 /// Merges what's waiting; whether anything still is.
 fn merge_all(force: bool) -> bool {
     let Some(dir) = dir() else { return false };
-    let mut files = crate::sys::lock(&FILES);
+    let mut files = crate::sys::lock(&STATE.files);
     let mut left = false;
     for e in files.values_mut() {
         if !merge(e, &dir, force) {
@@ -650,7 +673,7 @@ fn merge_all(force: bool) -> bool {
 
 /// A thread merging what the game writes once it has closed the file.
 fn start_merger() {
-    if MERGING.swap(true, Ordering::AcqRel) {
+    if STATE.merging.swap(true, Ordering::AcqRel) {
         return;
     }
     let spawned = std::thread::Builder::new()
@@ -662,22 +685,24 @@ fn start_merger() {
                 if merge_all(false) {
                     continue;
                 }
-                MERGING.store(false, Ordering::Release);
+                STATE.merging.store(false, Ordering::Release);
                 // One written between the look and the flag going down.
-                let waiting = crate::sys::lock(&FILES).values().any(|e| e.dirty.is_some());
-                if !waiting || MERGING.swap(true, Ordering::AcqRel) {
+                let waiting = crate::sys::lock(&STATE.files)
+                    .values()
+                    .any(|e| e.dirty.is_some());
+                if !waiting || STATE.merging.swap(true, Ordering::AcqRel) {
                     break;
                 }
             }
         });
     if spawned.is_err() {
-        MERGING.store(false, Ordering::Release);
+        STATE.merging.store(false, Ordering::Release);
     }
 }
 
 /// The game is exiting: what it wrote last goes to its own file, and this copy's files go.
 pub fn on_exit() {
-    if !USED.load(Ordering::Relaxed) {
+    if !STATE.used.load(Ordering::Relaxed) {
         return;
     }
     let was = super::BUSY.with(|b| b.replace(true));
