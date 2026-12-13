@@ -1,5 +1,5 @@
 //! Precompiled SPIR-V 1.0 shaders for the Linux/Vulkan GPU compositor (`vkblit.rs`).
-//! Regenerated from `launcher/src/host/glsl/` via `python tools/vk_shaders.py`.
+//! Regenerated from `launcher_host/src/glsl/` via `python tools/vk_shaders.py`.
 
 #![cfg_attr(windows, allow(dead_code))]
 
