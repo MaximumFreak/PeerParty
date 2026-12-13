@@ -674,6 +674,7 @@ mod tests {
 
     #[test]
     fn nat_relay_ports_and_queue_settings_round_trip_and_guard_nulls() {
+        let _guard = super::super::test_lock();
         // Relay control.
         assert_eq!(unsafe { set_relay(0, std::ptr::null()) }, INVALID_PARAMETERS);
         assert_eq!(unsafe { get_relay(0, 0, std::ptr::null_mut()) }, INVALID_PARAMETERS);
@@ -759,6 +760,7 @@ mod tests {
 
     #[test]
     fn on_event_dispatches_p2p_notifications_with_socket_filtering() {
+        let _guard = super::super::test_lock();
         let lan = Lan::start(peerparty_core::Options {
             game: format!("test:eos_p2p:{}", std::process::id()),
             identity: peerparty_core::Identity::ephemeral("eos-p2p"),

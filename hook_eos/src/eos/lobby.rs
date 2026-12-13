@@ -965,6 +965,7 @@ mod tests {
     /// lobby's notifications are held until the join is answered.
     #[test]
     fn joins_in_flight_hold_their_lobbys_notifications() {
+        let _guard = super::super::test_lock();
         let id = "test-join-in-flight".to_string();
         let mut started = 0;
         begin_join(id.clone(), 1, 10, || {
@@ -1046,6 +1047,7 @@ mod tests {
 
     #[test]
     fn create_lobby_with_null_options_completes_with_invalid_parameters() {
+        let _guard = super::super::test_lock();
         use std::sync::atomic::{AtomicI32, Ordering};
         static GOT_RES: AtomicI32 = AtomicI32::new(-1);
         unsafe extern "system" fn cb(info: *const abi::CompletionId) {
@@ -1266,6 +1268,7 @@ mod tests {
 
     #[test]
     fn notify_dispatches_all_member_status_codes() {
+        let _guard = super::super::test_lock();
         use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
         static LAST_STATUS: AtomicI32 = AtomicI32::new(-1);
         static COUNT: AtomicUsize = AtomicUsize::new(0);

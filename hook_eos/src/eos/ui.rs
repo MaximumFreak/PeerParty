@@ -144,6 +144,7 @@ mod tests {
 
     #[test]
     fn toggle_key_and_hide_friends_complete_cleanly() {
+        let _guard = super::super::test_lock();
         assert_eq!(unsafe { success(0, 0) }, SUCCESS);
         static GOT_RES: AtomicI32 = AtomicI32::new(-1);
         static GOT_CD: AtomicUsize = AtomicUsize::new(0);
@@ -169,6 +170,7 @@ mod tests {
 
     #[test]
     fn overlay_visible_notifies_and_stops_after_remove() {
+        let _guard = super::super::test_lock();
         static CALLS: AtomicUsize = AtomicUsize::new(0);
         static LAST_VIS: AtomicI32 = AtomicI32::new(-1);
         static LAST_EXCL: AtomicI32 = AtomicI32::new(-1);

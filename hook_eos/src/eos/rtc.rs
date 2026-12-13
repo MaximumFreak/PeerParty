@@ -82,7 +82,7 @@ struct LocalRtcOptions {
     Flags: u32,
     bUseManualAudioInput: i32,
     bUseManualAudioOutput: i32,
-    /// From version 2 (EOS_LOBBY_LOCALRTCOPTIONS_API_LATEST 2).
+    /// Present since version 1 (EOS_LOBBY_LOCALRTCOPTIONS_API_LATEST = 1; v2 added Reserved).
     bLocalAudioDeviceInputStartsMuted: i32,
 }
 
@@ -100,15 +100,17 @@ impl RoomWish {
             return RoomWish::default();
         }
         let ptr = options as *const LocalRtcOptions;
-        let (api_version, manual_in, manual_out) = unsafe {
+        let api_version = unsafe { std::ptr::addr_of!((*ptr).ApiVersion).read() };
+        if api_version < 1 {
+            return RoomWish::default();
+        }
+        let (manual_in, manual_out, muted) = unsafe {
             (
-                std::ptr::addr_of!((*ptr).ApiVersion).read(),
                 std::ptr::addr_of!((*ptr).bUseManualAudioInput).read() != 0,
                 std::ptr::addr_of!((*ptr).bUseManualAudioOutput).read() != 0,
+                std::ptr::addr_of!((*ptr).bLocalAudioDeviceInputStartsMuted).read() != 0,
             )
         };
-        let muted = api_version >= 2
-            && unsafe { std::ptr::addr_of!((*ptr).bLocalAudioDeviceInputStartsMuted).read() } != 0;
         RoomWish { manual_in, manual_out, muted }
     }
 }
@@ -1299,23 +1301,25 @@ mod tests {
     fn room_wish_respects_api_version_and_null() {
         assert_eq!(RoomWish::of(0), RoomWish::default());
 
-        // Version 1 struct omits bLocalAudioDeviceInputStartsMuted.
+        // ApiVersion < 1 returns defaults without reading past ApiVersion.
         #[allow(non_snake_case)]
         #[repr(C)]
-        struct LocalRtcOptionsV1 {
+        struct LocalRtcOptionsV0 {
             ApiVersion: i32,
-            Flags: u32,
-            bUseManualAudioInput: i32,
-            bUseManualAudioOutput: i32,
         }
-        let v1 = LocalRtcOptionsV1 {
+        let v0 = LocalRtcOptionsV0 { ApiVersion: 0 };
+        assert_eq!(RoomWish::of(&v0 as *const LocalRtcOptionsV0 as usize), RoomWish::default());
+
+        // Version 1 already includes bLocalAudioDeviceInputStartsMuted (v2 added Reserved).
+        let v1 = LocalRtcOptions {
             ApiVersion: 1,
             Flags: 0,
             bUseManualAudioInput: 1,
             bUseManualAudioOutput: 0,
+            bLocalAudioDeviceInputStartsMuted: 1,
         };
-        let wish1 = RoomWish::of(&v1 as *const LocalRtcOptionsV1 as usize);
-        assert_eq!(wish1, RoomWish { manual_in: true, manual_out: false, muted: false });
+        let wish1 = RoomWish::of(&v1 as *const LocalRtcOptions as usize);
+        assert_eq!(wish1, RoomWish { manual_in: true, manual_out: false, muted: true });
 
         let v2 = LocalRtcOptions {
             ApiVersion: 2,
@@ -1368,6 +1372,7 @@ mod tests {
 
     #[test]
     fn rtc_async_calls_report_invalid_parameters_on_null_options() {
+        let _guard = super::super::test_lock();
         use std::sync::atomic::AtomicI32;
         static GOT_RES: AtomicI32 = AtomicI32::new(-1);
         unsafe extern "system" fn cb(info: *const super::super::abi::Completion) {
