@@ -18,10 +18,25 @@ type GetPosEx = unsafe extern "system" fn(u32, *mut u32) -> u32;
 type GetPos = unsafe extern "system" fn(u32, *mut u32) -> u32;
 type GetDevCaps = unsafe extern "system" fn(usize, *mut u8, u32) -> u32;
 
-static POS_EX: OnceLock<GenericDetour<GetPosEx>> = OnceLock::new();
-static POS: OnceLock<GenericDetour<GetPos>> = OnceLock::new();
-static CAPS_W: OnceLock<GenericDetour<GetDevCaps>> = OnceLock::new();
-static CAPS_A: OnceLock<GenericDetour<GetDevCaps>> = OnceLock::new();
+struct JoyDetours {
+    pos_ex: OnceLock<GenericDetour<GetPosEx>>,
+    pos: OnceLock<GenericDetour<GetPos>>,
+    caps_w: OnceLock<GenericDetour<GetDevCaps>>,
+    caps_a: OnceLock<GenericDetour<GetDevCaps>>,
+}
+
+impl JoyDetours {
+    const fn new() -> Self {
+        Self {
+            pos_ex: OnceLock::new(),
+            pos: OnceLock::new(),
+            caps_w: OnceLock::new(),
+            caps_a: OnceLock::new(),
+        }
+    }
+}
+
+static DETOURS: JoyDetours = JoyDetours::new();
 
 const JOYERR_NOERROR: u32 = 0;
 const JOYERR_UNPLUGGED: u32 = 167;
@@ -34,16 +49,16 @@ pub(super) fn module_loaded() -> usize {
     };
     let mut n = 0;
     if let Some(a) = proc_addr(m, c"joyGetPosEx".as_ptr().cast()) {
-        n += arm_once(&POS_EX, a, get_pos_ex as GetPosEx, "joyGetPosEx");
+        n += arm_once(&DETOURS.pos_ex, a, get_pos_ex as GetPosEx, "joyGetPosEx");
     }
     if let Some(a) = proc_addr(m, c"joyGetPos".as_ptr().cast()) {
-        n += arm_once(&POS, a, get_pos as GetPos, "joyGetPos");
+        n += arm_once(&DETOURS.pos, a, get_pos as GetPos, "joyGetPos");
     }
     if let Some(a) = proc_addr(m, c"joyGetDevCapsW".as_ptr().cast()) {
-        n += arm_once(&CAPS_W, a, caps_w as GetDevCaps, "joyGetDevCapsW");
+        n += arm_once(&DETOURS.caps_w, a, caps_w as GetDevCaps, "joyGetDevCapsW");
     }
     if let Some(a) = proc_addr(m, c"joyGetDevCapsA".as_ptr().cast()) {
-        n += arm_once(&CAPS_A, a, caps_a as GetDevCaps, "joyGetDevCapsA");
+        n += arm_once(&DETOURS.caps_a, a, caps_a as GetDevCaps, "joyGetDevCapsA");
     }
     n
 }
@@ -72,9 +87,11 @@ fn which(id: u32) -> Joy {
         Policy::PassThrough => Joy::Real,
         Policy::BlockAll => Joy::Rest,
         Policy::Virtual(snap) => {
-            super::WINMM_PROBES.fetch_add(1, Ordering::Relaxed);
+            super::RAW_COUNTERS
+                .winmm_probes
+                .fetch_add(1, Ordering::Relaxed);
             super::first_use(
-                &super::USED_WINMM,
+                &super::API_USAGE.winmm,
                 "winmm joysticks (this copy's assigned controllers, the others aren't there)",
             );
             let joy = which_for(id, &snap, &super::policy());
@@ -136,7 +153,7 @@ pub(super) fn pack_ex(pad: Option<&VirtualPad>) -> [u32; 9] {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_pos_ex(id: u32, info: *mut u32) -> u32 {
-        let Some(h) = POS_EX.get() else { return JOYERR_UNPLUGGED };
+        let Some(h) = DETOURS.pos_ex.get() else { return JOYERR_UNPLUGGED };
         let joy = which(id);
         match joy {
             Joy::Real => unsafe { h.call(id, info) },
@@ -161,7 +178,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_pos(id: u32, info: *mut u32) -> u32 {
-        let Some(h) = POS.get() else { return JOYERR_UNPLUGGED };
+        let Some(h) = DETOURS.pos.get() else { return JOYERR_UNPLUGGED };
         let joy = which(id);
         match joy {
             Joy::Real => unsafe { h.call(id, info) },
@@ -260,13 +277,13 @@ fn caps(h: &GenericDetour<GetDevCaps>, id: usize, caps: *mut u8, size: u32, wide
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn caps_w(id: usize, out: *mut u8, size: u32) -> u32 {
-        CAPS_W.get().map_or(JOYERR_UNPLUGGED, |h| caps(h, id, out, size, true))
+        DETOURS.caps_w.get().map_or(JOYERR_UNPLUGGED, |h| caps(h, id, out, size, true))
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn caps_a(id: usize, out: *mut u8, size: u32) -> u32 {
-        CAPS_A.get().map_or(JOYERR_UNPLUGGED, |h| caps(h, id, out, size, false))
+        DETOURS.caps_a.get().map_or(JOYERR_UNPLUGGED, |h| caps(h, id, out, size, false))
     }
 }
 

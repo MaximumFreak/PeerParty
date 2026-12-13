@@ -1,9 +1,9 @@
 use super::*;
 
 /// A key-state path answered `vkey` as `down`: whether that's a press during this opening
-/// (`KEY_SEEN_UP`; path 0 `GetAsyncKeyState`, 1 `GetKeyState`, 2 `GetKeyboardState`).
+/// (`OVERLAY_HOLD.key_seen_up`; path 0 `GetAsyncKeyState`, 1 `GetKeyState`, 2 `GetKeyboardState`).
 pub(super) fn key_pressed(path: usize, vkey: usize, down: bool) -> bool {
-    let Some(seen) = KEY_SEEN_UP[path].get(vkey) else {
+    let Some(seen) = OVERLAY_HOLD.key_seen_up[path].get(vkey) else {
         return false;
     };
     if down {
@@ -16,7 +16,7 @@ pub(super) fn key_pressed(path: usize, vkey: usize, down: bool) -> bool {
 /// A `GetAsyncKeyState` or `GetKeyState` answer that went to the game while the overlay showed.
 pub(super) fn note_key_answer(path: usize, vkey: i32, answer: i16) {
     if overlay::visible() && usize::try_from(vkey).is_ok_and(|k| key_pressed(path, k, answer < 0)) {
-        REACHED_KEYS.fetch_add(1, Ordering::Relaxed);
+        OVERLAY_HOLD.reached_keys.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -27,9 +27,9 @@ pub(super) fn note_cursor_answer(x: i32, y: i32) {
         return;
     }
     let now = u64::from(x as u32) | (u64::from(y as u32) << 32);
-    let before = REACHED_CURSOR_AT.swap(now, Ordering::Relaxed);
+    let before = OVERLAY_HOLD.reached_cursor_at.swap(now, Ordering::Relaxed);
     if before != u64::MAX && before != now {
-        REACHED_CURSOR.fetch_add(1, Ordering::Relaxed);
+        OVERLAY_HOLD.reached_cursor.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -40,25 +40,35 @@ pub(super) fn hook_kbm() -> usize {
     let mut n = 0;
     if let Some(a) = proc_addr(m, c"GetAsyncKeyState".as_ptr().cast()) {
         n += arm_once(
-            &ASYNC_KEY,
+            &DETOURS.kbm.async_key,
             a,
             async_key_state as GetAsyncKeyStateFn,
             "GetAsyncKeyState",
         );
     }
     if let Some(a) = proc_addr(m, c"GetKeyState".as_ptr().cast()) {
-        n += arm_once(&KEY_STATE, a, key_state as GetKeyStateFn, "GetKeyState");
+        n += arm_once(
+            &DETOURS.kbm.key_state,
+            a,
+            key_state as GetKeyStateFn,
+            "GetKeyState",
+        );
     }
     if let Some(a) = proc_addr(m, c"GetKeyboardState".as_ptr().cast()) {
         n += arm_once(
-            &KEYBOARD_STATE,
+            &DETOURS.kbm.keyboard_state,
             a,
             keyboard_state as GetKeyboardStateFn,
             "GetKeyboardState",
         );
     }
     if let Some(a) = proc_addr(m, c"GetCursorPos".as_ptr().cast()) {
-        n += arm_once(&CURSOR_POS, a, cursor_pos as GetCursorPosFn, "GetCursorPos");
+        n += arm_once(
+            &DETOURS.kbm.cursor_pos,
+            a,
+            cursor_pos as GetCursorPosFn,
+            "GetCursorPos",
+        );
     }
     n + cursor::hook()
 }
@@ -77,11 +87,40 @@ pub(crate) fn virtual_async_key_state(vkey: i32, snap: &InputSnapshot) -> i16 {
     if down { i16::MIN } else { 0 }
 }
 
-/// Keys seen down at the last `GetAsyncKeyState` and `GetKeyState` of a `Virtual` copy,
-/// and each key's toggle as `GetKeyState` counts presses.
-pub(super) static ASYNC_DOWN: [AtomicBool; 256] = [const { AtomicBool::new(false) }; 256];
-pub(super) static STATE_DOWN: [AtomicBool; 256] = [const { AtomicBool::new(false) }; 256];
-pub(super) static TOGGLED: [AtomicBool; 256] = [const { AtomicBool::new(false) }; 256];
+/// Lock-free virtual keyboard/mouse key-transition and last-cursor state for a split-screen copy.
+pub(super) struct KbmState {
+    /// Keys seen down at the last `GetAsyncKeyState` of a `Virtual` copy.
+    pub(super) async_down: [AtomicBool; 256],
+    /// Keys seen down at the last `GetKeyState` of a `Virtual` copy.
+    pub(super) state_down: [AtomicBool; 256],
+    /// Each key's toggle bit as `GetKeyState` counts presses.
+    pub(super) toggled: [AtomicBool; 256],
+    /// Last cursor position a split-screen copy was given while it had the mouse, packed
+    /// (x in the low half); `u64::MAX` for none yet.
+    pub(super) last_cursor: AtomicU64,
+}
+
+impl KbmState {
+    pub(super) const fn new() -> Self {
+        Self {
+            async_down: [const { AtomicBool::new(false) }; 256],
+            state_down: [const { AtomicBool::new(false) }; 256],
+            toggled: [const { AtomicBool::new(false) }; 256],
+            last_cursor: AtomicU64::new(u64::MAX),
+        }
+    }
+
+    pub(super) fn reset_transient(&self) {
+        for i in 0..256 {
+            self.async_down[i].store(false, Ordering::Relaxed);
+            self.state_down[i].store(false, Ordering::Relaxed);
+            self.toggled[i].store(false, Ordering::Relaxed);
+        }
+        self.last_cursor.store(u64::MAX, Ordering::Relaxed);
+    }
+}
+
+pub(super) static KBM_STATE: KbmState = KbmState::new();
 
 thread_local! {
     /// Inside `focus_proc` dispatching a synthetic `WM_ACTIVATE` / `WM_SETFOCUS`: report
@@ -187,13 +226,13 @@ crate::sys::ffi::ffi_fn! {
                 if suppress_key_state_hotkey(vkey, real_shift_down) {
                     return 0;
                 }
-                ASYNC_KEY.get().map_or(0, |h| unsafe { h.call(vkey) })
+                DETOURS.kbm.async_key.get().map_or(0, |h| unsafe { h.call(vkey) })
             }
             KbmPolicy::BlockAll => {
                 if shm::attached() || suppress_key_state_hotkey(vkey, real_shift_down) {
                     0
                 } else {
-                    let answer = ASYNC_KEY.get().map_or(0, |h| unsafe { h.call(vkey) });
+                    let answer = DETOURS.kbm.async_key.get().map_or(0, |h| unsafe { h.call(vkey) });
                     note_key_answer(0, vkey, answer);
                     answer
                 }
@@ -207,7 +246,7 @@ crate::sys::ffi::ffi_fn! {
                     return 0;
                 }
                 let v = virtual_kbm_key_state(vkey, &kb, &mouse);
-                match usize::try_from(vkey).ok().and_then(|k| ASYNC_DOWN.get(k)) {
+                match usize::try_from(vkey).ok().and_then(|k| KBM_STATE.async_down.get(k)) {
                     Some(seen) => v | pressed_since(v < 0, seen),
                     None => v,
                 }
@@ -222,7 +261,12 @@ pub(super) fn toggle_of(vkey: i32) -> i16 {
     if !matches!(vkey, 0x14 | 0x90 | 0x91) {
         return 0;
     }
-    KEY_STATE.get().map_or(0, |h| unsafe { h.call(vkey) }) & 1
+    DETOURS
+        .kbm
+        .key_state
+        .get()
+        .map_or(0, |h| unsafe { h.call(vkey) })
+        & 1
 }
 
 crate::sys::ffi::ffi_fn! {
@@ -235,13 +279,13 @@ crate::sys::ffi::ffi_fn! {
                 if suppress_key_state_hotkey(vkey, real_shift_down) {
                     return 0;
                 }
-                KEY_STATE.get().map_or(0, |h| unsafe { h.call(vkey) })
+                DETOURS.kbm.key_state.get().map_or(0, |h| unsafe { h.call(vkey) })
             }
             KbmPolicy::BlockAll => {
                 if shm::attached() || suppress_key_state_hotkey(vkey, real_shift_down) {
                     toggle_of(vkey)
                 } else {
-                    let answer = KEY_STATE.get().map_or(0, |h| unsafe { h.call(vkey) });
+                    let answer = DETOURS.kbm.key_state.get().map_or(0, |h| unsafe { h.call(vkey) });
                     note_key_answer(1, vkey, answer);
                     answer
                 }
@@ -258,7 +302,7 @@ crate::sys::ffi::ffi_fn! {
                 // The lock keys' toggles are the keyboard's own (`toggle_of`); any other
                 // key's flips at each of this copy's presses of it.
                 let toggle = match usize::try_from(vkey).ok().filter(|_| !matches!(vkey, 0x14 | 0x90 | 0x91)) {
-                    Some(k) if k < 256 => toggle_on_press(v < 0, &STATE_DOWN[k], &TOGGLED[k]),
+                    Some(k) if k < 256 => toggle_on_press(v < 0, &KBM_STATE.state_down[k], &KBM_STATE.toggled[k]),
                     _ => toggle_of(vkey),
                 };
                 v | toggle
@@ -275,13 +319,13 @@ fn mask_keyboard_state_hotkeys(buf: &mut [u8], shift_down: impl FnOnce() -> bool
         .iter()
         .enumerate()
         .take(256)
-        .any(|(vk, &b)| (b & 0x80) != 0 && OVERLAY_HOTKEYS[vk].load(Ordering::Relaxed));
+        .any(|(vk, &b)| (b & 0x80) != 0 && OVERLAY_HOTKEYS.claimed[vk].load(Ordering::Relaxed));
     if !any_hotkey_down {
         return;
     }
     if ((buf[0x10] | buf[0xA0] | buf[0xA1]) & 0x80) != 0 || shift_down() {
         for (vk, slot) in buf.iter_mut().enumerate().take(256) {
-            if OVERLAY_HOTKEYS[vk].load(Ordering::Relaxed) {
+            if OVERLAY_HOTKEYS.claimed[vk].load(Ordering::Relaxed) {
                 *slot &= !0x80;
             }
         }
@@ -295,7 +339,7 @@ crate::sys::ffi::ffi_fn! {
         }
         match policy() {
             Policy::PassThrough => {
-                let rc = KEYBOARD_STATE.get().map_or(0, |h| unsafe { h.call(out) });
+                let rc = DETOURS.kbm.keyboard_state.get().map_or(0, |h| unsafe { h.call(out) });
                 if rc != 0 {
                     mask_keyboard_state_hotkeys(unsafe { std::slice::from_raw_parts_mut(out, 256) }, real_shift_down);
                 }
@@ -309,7 +353,7 @@ crate::sys::ffi::ffi_fn! {
                     }
                     1
                 } else {
-                    let rc = KEYBOARD_STATE.get().map_or(0, |h| unsafe { h.call(out) });
+                    let rc = DETOURS.kbm.keyboard_state.get().map_or(0, |h| unsafe { h.call(out) });
                     if rc != 0 {
                         let buf = unsafe { std::slice::from_raw_parts_mut(out, 256) };
                         mask_keyboard_state_hotkeys(buf, real_shift_down);
@@ -317,7 +361,7 @@ crate::sys::ffi::ffi_fn! {
                             // Every key's state is followed; the call counts once at most.
                             let pressed = buf.iter().enumerate().fold(false, |any, (vk, b)| key_pressed(2, vk, b & 0x80 != 0) | any);
                             if pressed {
-                                REACHED_KEYS.fetch_add(1, Ordering::Relaxed);
+                                OVERLAY_HOLD.reached_keys.fetch_add(1, Ordering::Relaxed);
                             }
                         }
                     }
@@ -340,14 +384,9 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-/// The last cursor position a split-screen copy was given while it had the mouse, packed
-/// (x in the low half); u64::MAX for none yet.
-pub(super) static LAST_CURSOR: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(u64::MAX);
-
 /// The copy's cursor is at `(x, y)` now (it had the mouse, or its game put it there).
 pub(super) fn remember_cursor(x: i32, y: i32) {
-    LAST_CURSOR.store(
+    KBM_STATE.last_cursor.store(
         u64::from(x as u32) | (u64::from(y as u32) << 32),
         Ordering::Relaxed,
     );
@@ -358,7 +397,7 @@ pub(super) const OFF_WINDOW: (i32, i32) = (-32000, -32000);
 
 /// Calls the real (unhooked) Win32 `GetCursorPos` directly.
 pub(super) fn real_cursor_pos(pt: *mut POINT) -> i32 {
-    match CURSOR_POS.get() {
+    match DETOURS.kbm.cursor_pos.get() {
         Some(h) => unsafe { h.call(pt) },
         None => unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(pt) },
     }
@@ -389,7 +428,7 @@ crate::sys::ffi::ffi_fn! {
             // real one is over another copy, maybe over this one's window too: every copy's
             // window sits at the same place behind the session's). One that has never had
             // the mouse sees it far off its window, so nothing in it is hovered.
-            let last = LAST_CURSOR.load(Ordering::Relaxed);
+            let last = KBM_STATE.last_cursor.load(Ordering::Relaxed);
             let (x, y) = if last != u64::MAX { (last as u32 as i32, (last >> 32) as u32 as i32) } else { OFF_WINDOW };
             unsafe {
                 (*pt).x = x;
@@ -397,7 +436,7 @@ crate::sys::ffi::ffi_fn! {
             }
             return 1;
         }
-        let rc = CURSOR_POS.get().map_or(0, |h| unsafe { h.call(pt) });
+        let rc = DETOURS.kbm.cursor_pos.get().map_or(0, |h| unsafe { h.call(pt) });
         if block_all && rc != 0 && !pt.is_null() {
             let at = unsafe { *pt };
             note_cursor_answer(at.x, at.y);

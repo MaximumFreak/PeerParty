@@ -30,7 +30,49 @@ use crate::overlapped::Overlapped;
 
 type ReadFile = unsafe extern "system" fn(usize, *mut u8, u32, *mut u32, *mut Overlapped) -> i32;
 
-static READ: OnceLock<GenericDetour<ReadFile>> = OnceLock::new();
+struct HidDetours {
+    read: OnceLock<GenericDetour<ReadFile>>,
+    write: OnceLock<GenericDetour<WriteFile>>,
+    ioctl: OnceLock<GenericDetour<DeviceIoControl>>,
+    read_ex: OnceLock<GenericDetour<ReadFileEx>>,
+    write_ex: OnceLock<GenericDetour<WriteFileEx>>,
+}
+
+impl HidDetours {
+    const fn new() -> Self {
+        Self {
+            read: OnceLock::new(),
+            write: OnceLock::new(),
+            ioctl: OnceLock::new(),
+            read_ex: OnceLock::new(),
+            write_ex: OnceLock::new(),
+        }
+    }
+}
+
+static DETOURS: HidDetours = HidDetours::new();
+
+struct HidCounters {
+    own_reads: AtomicU32,
+    held_reads: AtomicU32,
+    unplugged_reads: AtomicU32,
+    blocked_writes: AtomicU32,
+    dll_loaded: AtomicBool,
+}
+
+impl HidCounters {
+    const fn new() -> Self {
+        Self {
+            own_reads: AtomicU32::new(0),
+            held_reads: AtomicU32::new(0),
+            unplugged_reads: AtomicU32::new(0),
+            blocked_writes: AtomicU32::new(0),
+            dll_loaded: AtomicBool::new(false),
+        }
+    }
+}
+
+static COUNTERS: HidCounters = HidCounters::new();
 
 /// Which device handles are HID devices (`device::of_handle`), most recently used last;
 /// files, pipes and the console are never kept (`GetFileType` tells them apart at once).
@@ -51,57 +93,61 @@ static STANDBY_REST: Mutex<Vec<(usize, Vec<u8>)>> =
 static PENDING: Mutex<Vec<(usize, usize, usize, bool)>> =
     Mutex::new("input.hid.pending", Vec::new());
 static PENDING_ANY: AtomicBool = AtomicBool::new(false);
-static OWN_READS: AtomicU32 = AtomicU32::new(0);
-/// Reads answered with the held report while the overlay showed (`serve_held`).
-static HELD_READS: AtomicU32 = AtomicU32::new(0);
 
 /// How long a read answered with the held report takes: about a controller's report
 /// interval, so a game reading in a loop doesn't spin.
 const HELD_PACE: std::time::Duration = std::time::Duration::from_millis(4);
 
 pub(super) fn take_held() -> u32 {
-    HELD_READS.swap(0, Ordering::Relaxed)
+    COUNTERS.held_reads.swap(0, Ordering::Relaxed)
 }
-static UNPLUGGED_READS: AtomicU32 = AtomicU32::new(0);
 
 pub(super) fn take_counts() -> (u32, u32) {
     (
-        OWN_READS.swap(0, Ordering::Relaxed),
-        UNPLUGGED_READS.swap(0, Ordering::Relaxed),
+        COUNTERS.own_reads.swap(0, Ordering::Relaxed),
+        COUNTERS.unplugged_reads.swap(0, Ordering::Relaxed),
     )
 }
 
 const ERROR_IO_PENDING: u32 = 997;
 
-static HID_DLL_LOADED: AtomicBool = AtomicBool::new(false);
-
 pub(super) fn module_loaded() {
-    HID_DLL_LOADED.store(true, Ordering::Release);
+    COUNTERS.dll_loaded.store(true, Ordering::Release);
 }
 
 pub fn install() -> usize {
     if module("hid.dll").is_some() {
-        HID_DLL_LOADED.store(true, Ordering::Release);
+        COUNTERS.dll_loaded.store(true, Ordering::Release);
     }
     let Some(kb) = module("kernelbase.dll") else {
         return 0;
     };
     let mut n = 0;
     if let Some(a) = proc_addr(kb, c"ReadFile".as_ptr().cast()) {
-        n += arm(&READ, a, read_file as ReadFile, "ReadFile");
+        n += arm(&DETOURS.read, a, read_file as ReadFile, "ReadFile");
     }
     if let Some(a) = proc_addr(kb, c"ReadFileEx".as_ptr().cast()) {
-        n += arm(&READ_EX, a, read_file_ex as ReadFileEx, "ReadFileEx");
+        n += arm(
+            &DETOURS.read_ex,
+            a,
+            read_file_ex as ReadFileEx,
+            "ReadFileEx",
+        );
     }
     if let Some(a) = proc_addr(kb, c"WriteFile".as_ptr().cast()) {
-        n += arm(&WRITE, a, write_file as WriteFile, "WriteFile");
+        n += arm(&DETOURS.write, a, write_file as WriteFile, "WriteFile");
     }
     if let Some(a) = proc_addr(kb, c"WriteFileEx".as_ptr().cast()) {
-        n += arm(&WRITE_EX, a, write_file_ex as WriteFileEx, "WriteFileEx");
+        n += arm(
+            &DETOURS.write_ex,
+            a,
+            write_file_ex as WriteFileEx,
+            "WriteFileEx",
+        );
     }
     if let Some(a) = proc_addr(kb, c"DeviceIoControl".as_ptr().cast()) {
         n += arm(
-            &IOCTL,
+            &DETOURS.ioctl,
             a,
             device_io_control as DeviceIoControl,
             "DeviceIoControl",
@@ -128,20 +174,13 @@ type ReadFileEx =
 type WriteFileEx =
     unsafe extern "system" fn(usize, *const u8, u32, *mut Overlapped, Option<Completion>) -> i32;
 
-static WRITE: OnceLock<GenericDetour<WriteFile>> = OnceLock::new();
-static IOCTL: OnceLock<GenericDetour<DeviceIoControl>> = OnceLock::new();
-static READ_EX: OnceLock<GenericDetour<ReadFileEx>> = OnceLock::new();
-static WRITE_EX: OnceLock<GenericDetour<WriteFileEx>> = OnceLock::new();
 /// `ReadFileEx` reads held still in flight: (overlapped, handle, buffer, the game's
 /// completion routine).
 static EX_PENDING: Mutex<Vec<(usize, usize, usize, usize)>> =
     Mutex::new("input.hid.ex_pending", Vec::new());
-/// Writes (output reports: rumble, lights, and over Bluetooth a DualSense's sound and
-/// haptics) held back from other players' controllers.
-static BLOCKED_WRITES: AtomicU32 = AtomicU32::new(0);
 
 pub(super) fn take_blocked_writes() -> u32 {
-    BLOCKED_WRITES.swap(0, Ordering::Relaxed)
+    COUNTERS.blocked_writes.swap(0, Ordering::Relaxed)
 }
 
 fn known_hid(h: usize) -> bool {
@@ -175,7 +214,7 @@ fn write_blocked(h: usize) -> Option<Read> {
     }
     let r = judge(h);
     if matches!(r, Read::Unplugged | Read::Standby) {
-        if BLOCKED_WRITES.fetch_add(1, Ordering::Relaxed) == 0 {
+        if COUNTERS.blocked_writes.fetch_add(1, Ordering::Relaxed) == 0 {
             log!(
                 "input: the game writes to another player's controller (handle {h:#x}: rumble, lights or sound): held back from it"
             );
@@ -215,7 +254,7 @@ crate::sys::ffi::ffi_fn! {
             }
             _ => {}
         }
-        unsafe { WRITE.get().unwrap().call(h, buf, len, written, ol) }
+        unsafe { DETOURS.write.get().unwrap().call(h, buf, len, written, ol) }
     }
 }
 
@@ -232,7 +271,7 @@ crate::sys::ffi::ffi_fn! {
             }
             _ => {}
         }
-        unsafe { WRITE_EX.get().unwrap().call(h, buf, len, ol, done) }
+        unsafe { DETOURS.write_ex.get().unwrap().call(h, buf, len, ol, done) }
     }
 }
 
@@ -269,7 +308,7 @@ crate::sys::ffi::ffi_fn! {
                 set_last_error(ERROR_NOT_SUPPORTED);
                 return 0;
             }
-            let ok = unsafe { IOCTL.get().unwrap().call(h, code, inb, inl, outb, outl, ret, ol) };
+            let ok = unsafe { DETOURS.ioctl.get().unwrap().call(h, code, inb, inl, outb, outl, ret, ol) };
             let err = last_error();
             forget(ol);
             if ok != 0 {
@@ -323,7 +362,7 @@ crate::sys::ffi::ffi_fn! {
                 _ => {}
             }
         }
-        unsafe { IOCTL.get().unwrap().call(h, code, inb, inl, outb, outl, ret, ol) }
+        unsafe { DETOURS.ioctl.get().unwrap().call(h, code, inb, inl, outb, outl, ret, ol) }
     }
 }
 
@@ -466,7 +505,7 @@ fn judge(h: usize) -> Read {
     if super::in_xinput() {
         return Read::Real;
     }
-    if !HID_DLL_LOADED.load(Ordering::Acquire)
+    if !COUNTERS.dll_loaded.load(Ordering::Acquire)
         && !GONE_ANY.load(Ordering::Acquire)
         && !KNOWN_ANY.load(Ordering::Acquire)
         && !device::opened_any()
@@ -492,7 +531,7 @@ fn judge(h: usize) -> Read {
                 _ => None,
             };
             let Some(d) = own else {
-                UNPLUGGED_READS.fetch_add(1, Ordering::Relaxed);
+                COUNTERS.unplugged_reads.fetch_add(1, Ordering::Relaxed);
                 return Read::Unplugged;
             };
             let mut g = GONE.lock();
@@ -520,7 +559,7 @@ fn judge(h: usize) -> Read {
                     g.push(h);
                 }
                 GONE_ANY.store(true, Ordering::Release);
-                UNPLUGGED_READS.fetch_add(1, Ordering::Relaxed);
+                COUNTERS.unplugged_reads.fetch_add(1, Ordering::Relaxed);
                 Read::Unplugged
             }
             (Some(d), Some(_)) if !d.controller => Read::Real,
@@ -534,7 +573,7 @@ fn judge(h: usize) -> Read {
             let own_key = device::own_hid_key(&d, &snap);
             let (r, why) = if own_key != 0 {
                 super::note_own_hid_read(own_key);
-                OWN_READS.fetch_add(1, Ordering::Relaxed);
+                COUNTERS.own_reads.fetch_add(1, Ordering::Relaxed);
                 (Read::Real, "this copy's own controller")
             } else if !d.controller {
                 (Read::Real, "not a game controller")
@@ -546,7 +585,7 @@ fn judge(h: usize) -> Read {
                     g.push(h);
                 }
                 GONE_ANY.store(true, Ordering::Release);
-                UNPLUGGED_READS.fetch_add(1, Ordering::Relaxed);
+                COUNTERS.unplugged_reads.fetch_add(1, Ordering::Relaxed);
                 (
                     Read::Unplugged,
                     if snap.any_pad_connected() {
@@ -715,7 +754,7 @@ const ERROR_DEVICE_NOT_CONNECTED: u32 = 1167;
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn read_file(h: usize, buf: *mut u8, len: u32, read: *mut u32, ol: *mut Overlapped) -> i32 {
-        let real = READ.get().unwrap();
+        let real = DETOURS.read.get().unwrap();
         // Most reads are of files: the policy is only asked when an input block or the
         // overlay could change anything.
         let read_now = if super::shm::attached() || crate::overlay::pads_held_back() { judge(h) } else { Read::Real };
@@ -734,7 +773,7 @@ crate::sys::ffi::ffi_fn! {
             if !read.is_null() {
                 unsafe { *read = n };
             }
-            HELD_READS.fetch_add(1, Ordering::Relaxed);
+            COUNTERS.held_reads.fetch_add(1, Ordering::Relaxed);
             set_last_error(0);
             return 1;
         }
@@ -753,7 +792,7 @@ crate::sys::ffi::ffi_fn! {
             if !read.is_null() {
                 unsafe { *read = n };
             }
-            HELD_READS.fetch_add(1, Ordering::Relaxed);
+            COUNTERS.held_reads.fetch_add(1, Ordering::Relaxed);
             set_last_error(0);
             return 1;
         }
@@ -829,7 +868,7 @@ crate::sys::ffi::ffi_fn! {
     /// is read as it is, its report swapped for the held/resting one before the game's
     /// routine sees it (`held_done`).
     unsafe extern "system" fn read_file_ex(h: usize, buf: *mut u8, len: u32, ol: *mut Overlapped, done: Option<Completion>) -> i32 {
-        let real = READ_EX.get().unwrap();
+        let real = DETOURS.read_ex.get().unwrap();
         let read_now = if super::shm::attached() || crate::overlay::pads_held_back() { judge(h) } else { Read::Real };
         match (read_now, done) {
             (Read::Unplugged, _) => {
@@ -860,11 +899,11 @@ crate::sys::ffi::ffi_fn! {
             match judge(h) {
                 Read::Held => {
                     hold(h, buf as *mut u8, n);
-                    HELD_READS.fetch_add(1, Ordering::Relaxed);
+                    COUNTERS.held_reads.fetch_add(1, Ordering::Relaxed);
                 }
                 Read::Standby | Read::Unplugged => {
                     overwrite_standby_rest(h, buf as *mut u8, n);
-                    HELD_READS.fetch_add(1, Ordering::Relaxed);
+                    COUNTERS.held_reads.fetch_add(1, Ordering::Relaxed);
                 }
                 Read::Real => {}
             }

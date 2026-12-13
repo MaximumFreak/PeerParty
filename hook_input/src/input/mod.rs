@@ -71,6 +71,7 @@ mod kbm;
 mod raw;
 mod seat;
 mod shm;
+mod state;
 #[cfg(test)]
 mod tests;
 mod wgi;
@@ -103,9 +104,10 @@ use crate::sys::hook::with_lock;
 use kbm::hook_kbm;
 use raw::{RawDevice, hook_raw_input};
 use seat::{
-    BLOCK_WAIT, SEAT_AT_MS, SEAT_KEY, SEAT_PADS, SEAT_SLOT, SeatStatus, seat_status,
-    set_seat_status, since_start_ms, sync_seat_from_shm, virtual_policy,
+    BLOCK_WAIT, SEAT, SeatStatus, seat_status, set_seat_status, since_start_ms, sync_seat_from_shm,
+    virtual_policy,
 };
+use state::{API_USAGE, DETOURS, OVERLAY_HOLD, OVERLAY_HOTKEYS, RAW_COUNTERS, XINPUT_STATE};
 use xinput::{OWN_HID_READ, hook_xinput, reset_xinput_shm_fallback};
 
 /// What the input hooks do on the current call.
@@ -116,18 +118,6 @@ pub enum Policy {
     BlockAll,
     Virtual(InputSnapshot),
 }
-
-/// Each way of reading controllers a split-screen copy's game used, told once in its log
-/// (`first_use`): which one a pane's stray input came through.
-pub(super) static USED_XINPUT: AtomicBool = AtomicBool::new(false);
-pub(super) static USED_RAW_HID: AtomicBool = AtomicBool::new(false);
-pub(super) static USED_RAW_BUFFER: AtomicBool = AtomicBool::new(false);
-pub(super) static USED_DINPUT: AtomicBool = AtomicBool::new(false);
-pub(super) static USED_WGI: AtomicBool = AtomicBool::new(false);
-pub(super) static USED_WGI_RAW: AtomicBool = AtomicBool::new(false);
-pub(super) static USED_GAMEINPUT: AtomicBool = AtomicBool::new(false);
-pub(super) static USED_WINMM: AtomicBool = AtomicBool::new(false);
-pub(super) static USED_WGI_OTHER: AtomicBool = AtomicBool::new(false);
 
 /// Into the log the first time a split-screen copy's game reads controllers `what` way.
 pub(super) fn first_use(flag: &AtomicBool, what: &str) {
@@ -244,65 +234,26 @@ impl<T: retour::Function, const N: usize> Slots<T, N> {
     }
 }
 
-static STATES: Slots<GetState, 12> = Slots::new();
-/// Whether each `STATES` hook slot is `XInputGetStateEx` (ordinal 100, keeps Guide bit `0x0400`).
-static STATES_IS_EX: [AtomicBool; 12] = [const { AtomicBool::new(false) }; 12];
-static KEYSTROKES: Slots<GetKeystroke, 6> = Slots::new();
-static SET_STATES: Slots<SetState, 6> = Slots::new();
-static CAPABILITIES: Slots<GetCapabilities, 6> = Slots::new();
-static CAPABILITIES_EX: Slots<GetCapabilitiesEx, 6> = Slots::new();
-static ENABLES: Slots<XInputEnableFn, 6> = Slots::new();
-static BATTERIES: Slots<GetBattery, 6> = Slots::new();
-static AUDIO_IDS: Slots<GetAudioDeviceIds, 6> = Slots::new();
-static DSOUND_GUIDS: Slots<GetDSoundGuids, 6> = Slots::new();
-static RAW_INFO_W: OnceLock<GenericDetour<GetRawInputDeviceInfo>> = OnceLock::new();
-static RAW_INFO_A: OnceLock<GenericDetour<GetRawInputDeviceInfo>> = OnceLock::new();
-static RAW: OnceLock<GenericDetour<GetRawInputData>> = OnceLock::new();
-static RAW_BUFFER: OnceLock<GenericDetour<GetRawInputBuffer>> = OnceLock::new();
-static RAW_LIST: OnceLock<GenericDetour<GetRawInputDeviceList>> = OnceLock::new();
-static ASYNC_KEY: OnceLock<GenericDetour<GetAsyncKeyStateFn>> = OnceLock::new();
-static KEY_STATE: OnceLock<GenericDetour<GetKeyStateFn>> = OnceLock::new();
-static KEYBOARD_STATE: OnceLock<GenericDetour<GetKeyboardStateFn>> = OnceLock::new();
-static CURSOR_POS: OnceLock<GenericDetour<GetCursorPosFn>> = OnceLock::new();
-
-/// Virtual-key codes PeerParty claims with Shift for its overlay (`HostMsg::Hotkeys`).
-static OVERLAY_HOTKEYS: [AtomicBool; 256] = [const { AtomicBool::new(false) }; 256];
-static ANY_OVERLAY_HOTKEY: AtomicBool = AtomicBool::new(false);
-static SUPPRESSED_RAW_HOTKEY: [AtomicBool; 256] = [const { AtomicBool::new(false) }; 256];
-static SUPPRESSED_MSG_HOTKEY: [AtomicBool; 256] = [const { AtomicBool::new(false) }; 256];
-
 /// Updates the set of `Shift+<vk>` overlay hotkeys PeerParty is claiming for this game.
 pub fn set_overlay_hotkeys(vks: &[u32]) {
-    let mut any = false;
-    for i in 0..256 {
-        let on = vks.contains(&(i as u32));
-        OVERLAY_HOTKEYS[i].store(on, Ordering::Relaxed);
-        if !on {
-            SUPPRESSED_RAW_HOTKEY[i].store(false, Ordering::Relaxed);
-            SUPPRESSED_MSG_HOTKEY[i].store(false, Ordering::Relaxed);
-        }
-        any |= on;
-    }
-    ANY_OVERLAY_HOTKEY.store(any, Ordering::Release);
+    OVERLAY_HOTKEYS.set(vks);
 }
 
 #[inline]
 pub(super) fn has_overlay_hotkeys() -> bool {
-    ANY_OVERLAY_HOTKEY.load(Ordering::Acquire)
+    OVERLAY_HOTKEYS.has_any()
 }
 
 #[inline]
 pub(super) fn is_overlay_hotkey(vk: u32) -> bool {
-    has_overlay_hotkeys()
-        && usize::try_from(vk)
-            .ok()
-            .and_then(|i| OVERLAY_HOTKEYS.get(i))
-            .is_some_and(|b| b.load(Ordering::Relaxed))
+    OVERLAY_HOTKEYS.is_claimed(vk)
 }
 
 #[inline]
 pub(super) fn real_shift_down() -> bool {
-    ASYNC_KEY
+    DETOURS
+        .kbm
+        .async_key
         .get()
         .is_some_and(|h| (unsafe { h.call(0x10) } as u16 & 0x8000) != 0)
 }
@@ -319,104 +270,18 @@ pub(super) fn suppress_raw_keyboard_hotkey(
     is_break: bool,
     shift_down: impl FnOnce() -> bool,
 ) -> bool {
-    if !is_overlay_hotkey(u32::from(vk)) {
-        return false;
-    }
-    let idx = vk as usize;
-    if !is_break && shift_down() {
-        SUPPRESSED_RAW_HOTKEY[idx].store(true, Ordering::Relaxed);
-        return true;
-    }
-    if is_break {
-        return SUPPRESSED_RAW_HOTKEY[idx].swap(false, Ordering::Relaxed);
-    }
-    false
+    OVERLAY_HOTKEYS.suppress_raw(vk, is_break, shift_down)
 }
 
 /// Returns true if a dispatched `WM_KEYDOWN`/`WM_KEYUP` message should be suppressed
 /// before `DispatchMessage` hands it to `WndProc` (including in-process overlay hooks).
 pub fn should_suppress_key_msg(msg: u32, wparam: usize) -> bool {
-    if !has_overlay_hotkeys() {
-        return false;
-    }
-    const WM_KEYDOWN: u32 = 0x0100;
-    const WM_KEYUP: u32 = 0x0101;
-    const WM_SYSKEYDOWN: u32 = 0x0104;
-    const WM_SYSKEYUP: u32 = 0x0105;
-    let vk = (wparam & 0xFF) as u32;
-    if !is_overlay_hotkey(vk) {
-        return false;
-    }
-    match msg {
-        WM_KEYDOWN | WM_SYSKEYDOWN if real_shift_down() => {
-            SUPPRESSED_MSG_HOTKEY[vk as usize].store(true, Ordering::Relaxed);
-            true
-        }
-        WM_KEYUP | WM_SYSKEYUP => SUPPRESSED_MSG_HOTKEY[vk as usize].swap(false, Ordering::Relaxed),
-        _ => false,
-    }
+    OVERLAY_HOTKEYS.suppress_msg(msg, wparam, real_shift_down)
 }
 
 static INSTALL: Once = Once::new();
-/// Reads held back while the overlay showed: XInput states, raw-input reports.
-static HELD_XINPUT: AtomicU32 = AtomicU32::new(0);
-static HELD_RAW: AtomicU32 = AtomicU32::new(0);
-/// Raw-input keyboard and mouse reports held while the overlay showed in a copy not in
-/// split screen (`keep_raw`): taken out whole or passed on as their releases alone.
-/// Counted apart from each other and from `HELD_RAW`, which has the other reports held
-/// back (controllers').
-static HELD_RAW_KEYS: AtomicU32 = AtomicU32::new(0);
-static HELD_RAW_MOUSE: AtomicU32 = AtomicU32::new(0);
-/// Keyboard and mouse input that still reached the game while the overlay showed (a copy
-/// not in split screen lets the Win32 paths through under `BlockAll`), logged and reset by
-/// `hidden`: raw-input keyboard and mouse reports, key-state answers of a key that went
-/// up and down again, cursor positions that moved. GameInput's are in `gameinput`.
-static REACHED_RAW_KEYS: AtomicU32 = AtomicU32::new(0);
-static REACHED_RAW_MOUSE: AtomicU32 = AtomicU32::new(0);
-static REACHED_KEYS: AtomicU32 = AtomicU32::new(0);
-static REACHED_CURSOR: AtomicU32 = AtomicU32::new(0);
-/// Per key-state path (`GetAsyncKeyState`, `GetKeyState`, `GetKeyboardState`), the keys
-/// answered up during this opening: a key held from before it opened (the hotkey's Shift)
-/// isn't input until it has been up.
-static KEY_SEEN_UP: [[AtomicBool; 256]; 3] = [const { [const { AtomicBool::new(false) }; 256] }; 3];
-/// The last cursor position answered during this opening, packed like `LAST_CURSOR`.
-static REACHED_CURSOR_AT: AtomicU64 = AtomicU64::new(u64::MAX);
-/// Per-30 s split-screen diagnostics (`log_summary`).
-static XINPUT_CALLS: AtomicU32 = AtomicU32::new(0);
-static XINPUT_OK: AtomicU32 = AtomicU32::new(0);
-static XINPUT_ERR: AtomicU32 = AtomicU32::new(0);
-static XINPUT_ACTIVE: AtomicU32 = AtomicU32::new(0);
-static XINPUT_ABSENT: AtomicU32 = AtomicU32::new(0);
-static XINPUT_STANDBY: AtomicU32 = AtomicU32::new(0);
-/// Last `dwPacketNumber` returned to the game per XInput port `0..3`, kept frozen when
-/// transitioning from a tentative real pad into `Route::Standby` so HUD glyphs don't flip.
-static LAST_XINPUT_PKT: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
-/// True once Standby served at least one probe, for logging the Standby -> Connected transition.
-static WAS_STANDBY: AtomicBool = AtomicBool::new(false);
-/// Cloaked Raw Input `&IG_` anchor handle exposed while in Standby (0 when none).
-static STANDBY_RAW_HANDLE: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
-static RAW_LIST_PROBES: AtomicU32 = AtomicU32::new(0);
-pub(super) static WINMM_PROBES: AtomicU32 = AtomicU32::new(0);
-/// The absent answers by the controller number the game asked for (0 to 3, higher in 3).
-static XINPUT_ABSENT_BY_PAD: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
-/// When the game last asked XInput for its controller 0 (`since_start_ms`; 0 never).
-static XINPUT_PAD0_AT_MS: AtomicU64 = AtomicU64::new(0);
-static XINPUT_REENTRANT: AtomicU32 = AtomicU32::new(0);
-/// Latched per XInput port `0..3` when in-process `XInputGetState(Ex)` reads at rest while
-/// SHM has live input, e.g. suppressed by an overlay or background-focus hook in the game.
-static XINPUT_USE_SHM: [AtomicBool; 4] = [const { AtomicBool::new(false) }; 4];
-/// Physical XInput slots (`0..4`) that have latched to SHM fallback.
-static XINPUT_PHYS_USE_SHM: [AtomicBool; 4] = [const { AtomicBool::new(false) }; 4];
-
-static XINPUT_DEAD_SINCE_MS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
-static XINPUT_REAL_PKT: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
-/// Offset added to SHM's `packet_number` once `XINPUT_USE_SHM[port]` latches so the first
-/// fallback read never collides with the frozen `dwPacketNumber` from in-process XInput.
-static XINPUT_SHM_PKT_OFFSET: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
 const XINPUT_GUIDE_BIT: u16 = 0x0400;
 const XINPUT_SHM_FALLBACK_MS: u64 = 50;
-static RAW_HID_KEPT: AtomicU32 = AtomicU32::new(0);
-static RAW_HID_DROPPED: AtomicU32 = AtomicU32::new(0);
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 
 const XINPUT: [&str; 6] = [
@@ -451,7 +316,28 @@ pub fn attach_shm(name: &str) {
         return;
     }
     if shm::attach(name) {
+        reset_transient_state();
         install();
+    }
+}
+
+/// Resets all transient per-opening and per-session input state across `hook_input`:
+/// held/reached counters, overlay-hotkey suppression latches, virtual KBM down/toggle
+/// tracking, seat opening-replay state, XInput SHM-fallback/standby latches, cloaked
+/// Raw Input standby handle, and backend held-report caches.
+pub fn reset_transient_state() {
+    OVERLAY_HOLD.reset_transient();
+    OVERLAY_HOTKEYS.reset_suppressed();
+    kbm::KBM_STATE.reset_transient();
+    SEAT.reset_transient();
+    reset_xinput_shm_fallback();
+    XINPUT_STATE.reset_transient();
+    RAW_COUNTERS.clear_standby_handle();
+    if INSTALLED.load(Ordering::Relaxed) {
+        dinput::hidden();
+        wgi::hidden();
+        gameinput::hidden();
+        hid::hidden();
     }
 }
 
@@ -561,7 +447,7 @@ pub fn devices_changed() -> DeviceChange {
     sync_seat_from_shm(pads_held_back());
     let change = if shm::attached() {
         let mut now = [(false, 0u32, 0u64); peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE];
-        if let Some((pads, count)) = *SEAT_PADS.lock() {
+        if let Some((pads, count)) = *SEAT.pads.lock() {
             let n = (count as usize).min(now.len());
             for i in 0..n {
                 let p = pads[i];
@@ -574,8 +460,8 @@ pub fn devices_changed() -> DeviceChange {
         } else {
             now[0] = (
                 seat_status() == SeatStatus::Controller,
-                SEAT_SLOT.load(Ordering::Relaxed),
-                SEAT_KEY.load(Ordering::Relaxed),
+                SEAT.slot.load(Ordering::Relaxed),
+                SEAT.key.load(Ordering::Relaxed),
             );
         }
         let prev = {
@@ -594,26 +480,27 @@ pub fn devices_changed() -> DeviceChange {
             matches!(topology(), Policy::Virtual(s) if device::needs_carrier_anchor(&s));
         let old_standby_raw = if !keeping_carrier {
             device::set_standby_anchor(None);
-            STANDBY_RAW_HANDLE.swap(0, Ordering::Relaxed)
+            RAW_COUNTERS.clear_standby_handle()
         } else {
             0
         };
         if now.iter().any(|p| p.0) {
-            if WAS_STANDBY.swap(false, Ordering::Relaxed) {
-                let absent = XINPUT_ABSENT_BY_PAD
+            if XINPUT_STATE.was_standby.swap(false, Ordering::Relaxed) {
+                let absent = XINPUT_STATE
+                    .absent_by_pad
                     .each_ref()
                     .map(|a| a.load(Ordering::Relaxed));
                 log!(
                     "input: seat transitioned from cloaked standby to connected controller (xinput_slot={:?}, hid_key={:#x}, standby_xinput_calls={}, total_xinput_calls={}, absent_by_pad={:?})",
                     now[0].1.checked_sub(1),
                     now[0].2,
-                    XINPUT_STANDBY.load(Ordering::Relaxed),
-                    XINPUT_CALLS.load(Ordering::Relaxed),
+                    XINPUT_STATE.standby.load(Ordering::Relaxed),
+                    XINPUT_STATE.calls.load(Ordering::Relaxed),
                     absent,
                 );
             }
         } else if !staying_in_standby {
-            WAS_STANDBY.store(false, Ordering::Relaxed);
+            XINPUT_STATE.was_standby.store(false, Ordering::Relaxed);
         }
         for i in 0..now.len() {
             if prev[i] == now[i]
@@ -686,24 +573,19 @@ pub fn log_summary() {
     if INSTALLED.load(Ordering::Relaxed) {
         wgi::install();
     }
-    let take = |a: &AtomicU32| a.swap(0, Ordering::Relaxed);
-    let (calls, ok, err, active, absent, standby, reent) = (
-        take(&XINPUT_CALLS),
-        take(&XINPUT_OK),
-        take(&XINPUT_ERR),
-        take(&XINPUT_ACTIVE),
-        take(&XINPUT_ABSENT),
-        take(&XINPUT_STANDBY),
-        take(&XINPUT_REENTRANT),
+    let xi = XINPUT_STATE.take_diagnostics();
+    let (calls, ok, err, active, absent, standby, reent, absent_by_pad) = (
+        xi.calls,
+        xi.ok,
+        xi.err,
+        xi.active,
+        xi.absent,
+        xi.standby,
+        xi.reentrant,
+        xi.absent_by_pad,
     );
-    let absent_by_pad = XINPUT_ABSENT_BY_PAD.each_ref().map(take);
-    let (raw_kept, raw_drop, raw_list, winmm, di) = (
-        take(&RAW_HID_KEPT),
-        take(&RAW_HID_DROPPED),
-        take(&RAW_LIST_PROBES),
-        take(&WINMM_PROBES),
-        take(&dinput::READS),
-    );
+    let (raw_kept, raw_drop, raw_list, winmm) = RAW_COUNTERS.take_diagnostics();
+    let di = dinput::COUNTERS.reads.swap(0, Ordering::Relaxed);
     let (hid_own, hid_unplugged) = hid::take_counts();
     let hid_blocked = hid::take_blocked_writes();
     let wgi_reads = wgi::take_reads();
@@ -712,8 +594,8 @@ pub fn log_summary() {
     let unasked = match &policy {
         Policy::Virtual(s) => pad0_unasked(
             s.pad.connected,
-            SEAT_AT_MS.load(Ordering::Relaxed),
-            XINPUT_PAD0_AT_MS.load(Ordering::Relaxed),
+            SEAT.at_ms.load(Ordering::Relaxed),
+            XINPUT_STATE.pad0_at_ms.load(Ordering::Relaxed),
             since_start_ms(),
         ),
         _ => None,
@@ -734,8 +616,12 @@ pub fn log_summary() {
         Policy::BlockAll => "BlockAll".into(),
         Policy::PassThrough => "PassThrough".into(),
     };
-    let real_pkt = XINPUT_REAL_PKT[0].load(Ordering::Relaxed);
-    let shm_fb = if XINPUT_USE_SHM.iter().any(|b| b.load(Ordering::Relaxed)) {
+    let real_pkt = XINPUT_STATE.real_pkt[0].load(Ordering::Relaxed);
+    let shm_fb = if XINPUT_STATE
+        .use_shm
+        .iter()
+        .any(|b| b.load(Ordering::Relaxed))
+    {
         ", shm_fallback=true"
     } else {
         ""
@@ -776,6 +662,7 @@ fn pad0_unasked(
 
 /// The overlay closed: what was held for this opening goes.
 pub fn hidden() {
+    OVERLAY_HOTKEYS.reset_suppressed();
     if INSTALLED.load(Ordering::Relaxed) {
         dinput::hidden();
         wgi::hidden();
@@ -786,18 +673,11 @@ pub fn hidden() {
     log!("{}", take_reached());
 }
 
-fn take(counter: &AtomicU32) -> u32 {
-    counter.swap(0, Ordering::Relaxed)
-}
-
 /// The "held back" log line for the opening that ended, and a fresh start for the next.
 fn take_held() -> String {
-    let (x, r, rk, rm, d, h) = (
-        take(&HELD_XINPUT),
-        take(&HELD_RAW),
-        take(&HELD_RAW_KEYS),
-        take(&HELD_RAW_MOUSE),
-        take(&dinput::HELD),
+    let (x, r, rk, rm) = OVERLAY_HOLD.take_held();
+    let (d, h) = (
+        dinput::COUNTERS.held.swap(0, Ordering::Relaxed),
         hid::take_held(),
     );
     format!(
@@ -809,16 +689,7 @@ fn take_held() -> String {
 /// next (the counts, and the keys' and the cursor's state of it).
 fn take_reached() -> String {
     let [gk, gm, gp] = gameinput::take_reached();
-    let (rk, rm, ks, cur) = (
-        take(&REACHED_RAW_KEYS),
-        take(&REACHED_RAW_MOUSE),
-        take(&REACHED_KEYS),
-        take(&REACHED_CURSOR),
-    );
-    for path in &KEY_SEEN_UP {
-        path.iter().for_each(|k| k.store(false, Ordering::Relaxed));
-    }
-    REACHED_CURSOR_AT.store(u64::MAX, Ordering::Relaxed);
+    let (rk, rm, ks, cur) = OVERLAY_HOLD.take_reached();
     format!(
         "input: reached the game while the overlay showed: GameInput {gk} keyboard/{gm} mouse/{gp} controller readings, {rk} raw-input keyboard reports, {rm} raw-input mouse reports, {ks} key-state presses, {cur} cursor moves"
     )
