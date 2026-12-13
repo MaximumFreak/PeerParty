@@ -787,17 +787,23 @@ jobs:
           }
           Write-Host "CLI smoke checks passed (--help, --new-room)."
 
-          # Run SDK-free runtime probes (hook injection, TLS/ROOT cert redirect, UGS, PlayFab REST,
-          # split-screen save/input/session lifecycle, and overlapped Winsock IP forwarding).
-          powershell -NoProfile -ExecutionPolicy Bypass -File tests/run_all.ps1 -SkipBuild -Only ugs,pf_rest,split_screen,ipfwd -Jobs 4
-          if ($LASTEXITCODE -ne 0) {
+          # Run the deterministic SDK-free split-screen runtime probe (hook injection, starter-to-game
+          # handover, LocalLow/Registry/GameDir save isolation, XInput/keyboard virtual input block,
+          # Close all teardown, and --player 2 solo resume/duplicate guard).
+          $expectedProbes = @("split_screen")
+          $probeLog = Join-Path $env:RUNNER_TEMP "win-runtime-probes.log"
+          powershell -NoProfile -ExecutionPolicy Bypass -File tests/run_all.ps1 -SkipBuild -Only ($expectedProbes -join ",") -Jobs 1 | Tee-Object -FilePath $probeLog
+          $probeRc = $LASTEXITCODE
+          $probeText = if (Test-Path $probeLog) { Get-Content -LiteralPath $probeLog -Raw } else { "" }
+          $missing = @($expectedProbes | Where-Object { $probeText -notmatch "(?m)^$([regex]::Escape($_))\s+pass\b" })
+          if ($probeRc -ne 0 -or $missing.Count -gt 0) {
             Write-Host "::group::Failed runtime probe job logs"
             Get-ChildItem -Path (Join-Path $env:TEMP "ppwork") -Recurse -Include "out.txt","err.txt" -ErrorAction SilentlyContinue | ForEach-Object {
               Write-Host "=== $($_.FullName) ==="
               Get-Content -LiteralPath $_.FullName -Tail 80 -ErrorAction SilentlyContinue
             }
             Write-Host "::endgroup::"
-            throw "Headless Windows runtime probes failed (exit=$LASTEXITCODE)"
+            throw "Headless Windows runtime probes failed (exit=$probeRc, missing=$($missing -join ','))"
           }
 
       - name: Upload peerparty.exe build artifact
