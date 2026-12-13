@@ -133,6 +133,20 @@ fn collect_descendants(
     out
 }
 
+/// Logical core count reported to each copy (`PEERPARTY_CPU_CORES`) so engines under
+/// Proton/Wine don't spawn `instances * total_logical` worker threads. Matches the
+/// Windows launcher: keeps at least 4 logical cores per copy up to 4 copies (2 for 5+
+/// copies), returning `None` when the machine is already at or below that floor.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn recommended_worker_cores(total_logical: u32, instances: u32) -> Option<u32> {
+    let floor = if instances > 4 { 2 } else { 4 };
+    if instances < 2 || total_logical <= floor {
+        return None;
+    }
+    let per = (total_logical / instances).max(floor);
+    (per < total_logical).then_some(per)
+}
+
 #[cfg(unix)]
 pub use run::{attach, resolve, start, start_session};
 
@@ -441,6 +455,14 @@ mod run {
                 )
             })
             .flatten();
+        let cpu_cores = if !split.no_cpu_balance && count >= 2 {
+            let total = std::thread::available_parallelism()
+                .map(|n| n.get() as u32)
+                .unwrap_or(0);
+            super::recommended_worker_cores(total, count)
+        } else {
+            None
+        };
 
         let spawn_slot = {
             let command = command.clone();
@@ -486,6 +508,9 @@ mod run {
                 env.set(penv::PLAYER_SLOT, slot.to_string());
                 if !split.no_vram_budget && count >= 2 {
                     env.set_default(penv::VRAM_SHARE, count.to_string());
+                }
+                if let Some(cores) = cpu_cores {
+                    env.set_default(penv::CPU_CORES, cores.to_string());
                 }
                 if let Some(pane) = pane {
                     let players = count as usize;
@@ -620,6 +645,17 @@ mod run {
                         slot_compat.to_string_lossy().into_owned(),
                     );
                     env.set("WINEPREFIX", slot_pfx.to_string_lossy().into_owned());
+                }
+                if count >= 2 {
+                    for (var, dir) in crate::backend::linux::proton::shared_shader_cache_env(
+                        &game_exe,
+                        &crate::platform::data_dir(),
+                    ) {
+                        if !env.is_set(var) {
+                            let _ = std::fs::create_dir_all(&dir);
+                            env.set_default(var, dir.to_string_lossy().into_owned());
+                        }
+                    }
                 }
                 let mut cmd = std::process::Command::new(&slot_cmd[0]);
                 cmd.args(&slot_cmd[1..]);
@@ -1086,5 +1122,17 @@ mod tests {
         let mut got = collect_descendants(100, 999, &tree);
         got.sort_unstable();
         assert_eq!(got, vec![200, 300, 400, 500]);
+    }
+
+    #[test]
+    fn recommended_worker_cores_matches_fair_share_rules() {
+        assert_eq!(recommended_worker_cores(4, 2), None);
+        assert_eq!(recommended_worker_cores(8, 2), Some(4));
+        assert_eq!(recommended_worker_cores(16, 2), Some(8));
+        assert_eq!(recommended_worker_cores(16, 4), Some(4));
+        assert_eq!(recommended_worker_cores(12, 4), Some(4));
+        assert_eq!(recommended_worker_cores(16, 1), None);
+        assert_eq!(recommended_worker_cores(0, 2), None);
+        assert_eq!(recommended_worker_cores(16, 8), Some(2));
     }
 }

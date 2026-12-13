@@ -271,6 +271,16 @@ ffi_fn! {
                         inst,
                         c"vkGetPhysicalDeviceMemoryProperties",
                     ),
+                    get_phys_mem_props2: load_instance_proc(
+                        next_gipa,
+                        inst,
+                        c"vkGetPhysicalDeviceMemoryProperties2",
+                    ),
+                    get_phys_mem_props2_khr: load_instance_proc(
+                        next_gipa,
+                        inst,
+                        c"vkGetPhysicalDeviceMemoryProperties2KHR",
+                    ),
                     get_phys_props2: load_instance_proc(
                         next_gipa,
                         inst,
@@ -326,6 +336,50 @@ ffi_fn! {
                 && let Some(destroy) = d.destroy_instance
             {
                 destroy(instance, p_allocator);
+            }
+        }
+    }
+}
+
+ffi_fn! {
+    pub(super) unsafe extern "C" fn get_physical_device_memory_properties2(
+        physical_device: vk::VkPhysicalDevice,
+        p_memory_properties: *mut vk::VkPhysicalDeviceMemoryProperties2,
+    ) {
+        unsafe {
+            if physical_device.is_null() {
+                return;
+            }
+            let key = dispatch_key(physical_device);
+            let next = instances()
+                .lock()
+                .get(&key)
+                .and_then(|d| d.get_phys_mem_props2.or(d.get_phys_mem_props2_khr));
+            if let Some(f) = next {
+                f(physical_device, p_memory_properties);
+                crate::vram::clamp_vulkan_budget(p_memory_properties);
+            }
+        }
+    }
+}
+
+ffi_fn! {
+    pub(super) unsafe extern "C" fn get_physical_device_memory_properties2_khr(
+        physical_device: vk::VkPhysicalDevice,
+        p_memory_properties: *mut vk::VkPhysicalDeviceMemoryProperties2,
+    ) {
+        unsafe {
+            if physical_device.is_null() {
+                return;
+            }
+            let key = dispatch_key(physical_device);
+            let next = instances()
+                .lock()
+                .get(&key)
+                .and_then(|d| d.get_phys_mem_props2_khr.or(d.get_phys_mem_props2));
+            if let Some(f) = next {
+                f(physical_device, p_memory_properties);
+                crate::vram::clamp_vulkan_budget(p_memory_properties);
             }
         }
     }

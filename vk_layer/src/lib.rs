@@ -12,6 +12,7 @@
 pub(crate) mod ffi;
 pub(crate) mod gl;
 pub(crate) mod vk;
+pub(crate) mod vram;
 
 #[cfg(target_os = "linux")]
 mod capture;

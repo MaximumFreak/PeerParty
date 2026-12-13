@@ -29,6 +29,8 @@ struct InstanceData {
     destroy_instance: Option<vk::PfnVkDestroyInstance>,
     enumerate_device_ext: Option<vk::PfnVkEnumerateDeviceExtensionProperties>,
     get_phys_mem_props: Option<vk::PfnVkGetPhysicalDeviceMemoryProperties>,
+    get_phys_mem_props2: Option<vk::PfnVkGetPhysicalDeviceMemoryProperties2>,
+    get_phys_mem_props2_khr: Option<vk::PfnVkGetPhysicalDeviceMemoryProperties2>,
     get_phys_props2: Option<vk::PfnVkGetPhysicalDeviceProperties2>,
     get_phys_format_props2: Option<vk::PfnVkGetPhysicalDeviceFormatProperties2>,
     get_phys_image_format_props2: Option<vk::PfnVkGetPhysicalDeviceImageFormatProperties2>,
