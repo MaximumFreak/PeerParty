@@ -2,6 +2,19 @@
 
 use super::*;
 
+/// Cached compatible render passes and pipelines for a single swapchain `VkFormat`.
+///
+/// Per the Vulkan spec, `clear_pass` (`LOAD_OP_CLEAR`) and `dont_care_pass`
+/// (`LOAD_OP_DONT_CARE`) are render-pass compatible because they differ only in `loadOp`,
+/// so both share `opaque_pipe`, `blend_pipe`, `VulkanEgui` pipelines, and framebuffers.
+#[derive(Clone, Copy)]
+pub(super) struct FormatPasses {
+    pub(super) clear_pass: u64,
+    pub(super) dont_care_pass: u64,
+    pub(super) opaque_pipe: u64,
+    pub(super) blend_pipe: u64,
+}
+
 /// Shared Vulkan graphics state for full-GPU pane + overlay compositing.
 pub(super) struct Gfx {
     pub(super) f: GfxFns,
@@ -11,8 +24,8 @@ pub(super) struct Gfx {
     pub(super) pipeline_layout: u64,
     pub(super) vert: u64,
     pub(super) frag: u64,
-    /// target VkFormat -> (render_pass, opaque_pipeline, blend_pipeline).
-    pub(super) passes: HashMap<u32, (u64, u64, u64)>,
+    /// target VkFormat -> compatible clear / dont_care render passes and pipelines.
+    pub(super) passes: HashMap<u32, FormatPasses>,
     /// (target_image, w, h, target_format) -> (image_view, framebuffer).
     pub(super) targets: HashMap<(u64, u32, u32, u32), (u64, u64)>,
     /// Cached GPU texture for the active UI overlay (uploaded only when revision changes).
@@ -270,39 +283,62 @@ impl Gfx {
         }
     }
 
-    pub(super) fn pass_for(&mut self, dev: usize, format: u32) -> Option<(u64, u64, u64)> {
+    pub(super) fn pass_for(&mut self, dev: usize, format: u32) -> Option<FormatPasses> {
         if let Some(&p) = self.passes.get(&format) {
             return Some(p);
         }
-        // Attachment: flags=0, format, samples=1, loadOp=CLEAR(1), storeOp=STORE(0),
-        // stencilLoad=DONT_CARE(2), stencilStore=DONT_CARE(1), initial=COLOR_ATT(2), final=COLOR_ATT(2).
-        let att: [u32; 9] = [0, format, 1, 1, 0, 2, 1, COLOR_ATTACHMENT, COLOR_ATTACHMENT];
-        let color_ref: [u32; 2] = [0, COLOR_ATTACHMENT];
-        let sub = Subpass {
-            flags: 0,
-            bind_point: 0,
-            input_count: 0,
-            inputs: 0,
-            color_count: 1,
-            colors: &color_ref,
-            resolve: 0,
-            depth: 0,
-            preserve_count: 0,
-            preserve: 0,
+        let make_pass = |load_op: u32| -> u64 {
+            // Attachment: flags=0, format, samples=1, loadOp, storeOp=STORE(0),
+            // stencilLoad=DONT_CARE(2), stencilStore=DONT_CARE(1), initial=COLOR_ATT(2), final=COLOR_ATT(2).
+            let att: [u32; 9] = [
+                0,
+                format,
+                1,
+                load_op,
+                0,
+                2,
+                1,
+                COLOR_ATTACHMENT,
+                COLOR_ATTACHMENT,
+            ];
+            let color_ref: [u32; 2] = [0, COLOR_ATTACHMENT];
+            let sub = Subpass {
+                flags: 0,
+                bind_point: 0,
+                input_count: 0,
+                inputs: 0,
+                color_count: 1,
+                colors: &color_ref,
+                resolve: 0,
+                depth: 0,
+                preserve_count: 0,
+                preserve: 0,
+            };
+            let rpi = RenderPassInfo {
+                s_type: 38,
+                next: 0,
+                flags: 0,
+                attachment_count: 1,
+                attachments: &att,
+                subpass_count: 1,
+                subpasses: &sub,
+                dep_count: 0,
+                deps: 0,
+            };
+            let mut pass = 0u64;
+            if unsafe { (self.f.create_render_pass)(dev, &rpi, 0, &mut pass) } == 0 {
+                pass
+            } else {
+                0
+            }
         };
-        let rpi = RenderPassInfo {
-            s_type: 38,
-            next: 0,
-            flags: 0,
-            attachment_count: 1,
-            attachments: &att,
-            subpass_count: 1,
-            subpasses: &sub,
-            dep_count: 0,
-            deps: 0,
-        };
-        let mut pass = 0u64;
-        if unsafe { (self.f.create_render_pass)(dev, &rpi, 0, &mut pass) } != 0 {
+        let clear_pass = make_pass(1); // VK_ATTACHMENT_LOAD_OP_CLEAR
+        if clear_pass == 0 {
+            return None;
+        }
+        let dont_care_pass = make_pass(2); // VK_ATTACHMENT_LOAD_OP_DONT_CARE
+        if dont_care_pass == 0 {
+            unsafe { (self.f.destroy_render_pass)(dev, clear_pass, 0) };
             return None;
         }
         let stages = [
@@ -424,7 +460,7 @@ impl Gfx {
                 blend,
                 dynamic: &dynamic,
                 layout: self.pipeline_layout,
-                pass,
+                pass: clear_pass,
                 subpass: 0,
                 base: 0,
                 base_index: -1,
@@ -446,11 +482,17 @@ impl Gfx {
                 if blended != 0 {
                     (self.f.destroy_pipeline)(dev, blended, 0);
                 }
-                (self.f.destroy_render_pass)(dev, pass, 0);
+                (self.f.destroy_render_pass)(dev, dont_care_pass, 0);
+                (self.f.destroy_render_pass)(dev, clear_pass, 0);
             }
             return None;
         }
-        let entry = (pass, opaque, blended);
+        let entry = FormatPasses {
+            clear_pass,
+            dont_care_pass,
+            opaque_pipe: opaque,
+            blend_pipe: blended,
+        };
         self.passes.insert(format, entry);
         Some(entry)
     }
@@ -530,10 +572,11 @@ impl Gfx {
         }
         self.clear_targets(dev);
         unsafe {
-            for (_, (pass, opaque, blended)) in self.passes.drain() {
-                (self.f.destroy_pipeline)(dev, blended, 0);
-                (self.f.destroy_pipeline)(dev, opaque, 0);
-                (self.f.destroy_render_pass)(dev, pass, 0);
+            for (_, p) in self.passes.drain() {
+                (self.f.destroy_pipeline)(dev, p.blend_pipe, 0);
+                (self.f.destroy_pipeline)(dev, p.opaque_pipe, 0);
+                (self.f.destroy_render_pass)(dev, p.dont_care_pass, 0);
+                (self.f.destroy_render_pass)(dev, p.clear_pass, 0);
             }
             if self.frag != 0 {
                 (self.f.destroy_shader)(dev, self.frag, 0);

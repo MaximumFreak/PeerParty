@@ -273,3 +273,298 @@ pub fn map_point_to_source(
 pub fn dwm_thumbnail_visible(allow_dwm: bool, stage_active: bool, dest: PaneRect) -> bool {
     allow_dwm && !stage_active && dest.width > 0 && dest.height > 0
 }
+
+/// Returns `true` when the union of opaque axis-aligned destination rectangles `rects`
+/// completely covers every pixel of `(0, 0, size.0, size.1)` with zero gaps.
+///
+/// Uses a zero-allocation stack-backed Y-strip sweep (supporting up to 16 non-empty
+/// clipped rectangles) and returns `false` conservatively when `size` is empty, `rects` is
+/// empty, more than 16 clipped rectangles are provided, or any pixel remains uncovered.
+pub fn panes_cover_viewport(rects: impl IntoIterator<Item = PaneRect>, size: (u32, u32)) -> bool {
+    const MAX_RECTS: usize = 16;
+    if size.0 == 0 || size.1 == 0 {
+        return false;
+    }
+    let w = i64::from(size.0);
+    let h = i64::from(size.1);
+
+    let mut clipped = [(0i64, 0i64, 0i64, 0i64); MAX_RECTS];
+    let mut n = 0usize;
+    for r in rects {
+        if r.width == 0 || r.height == 0 {
+            continue;
+        }
+        let x0 = i64::from(r.x).clamp(0, w);
+        let y0 = i64::from(r.y).clamp(0, h);
+        let x1 = (i64::from(r.x) + i64::from(r.width)).clamp(0, w);
+        let y1 = (i64::from(r.y) + i64::from(r.height)).clamp(0, h);
+        if x1 <= x0 || y1 <= y0 {
+            continue;
+        }
+        if x0 == 0 && y0 == 0 && x1 == w && y1 == h {
+            return true;
+        }
+        if n == MAX_RECTS {
+            return false;
+        }
+        clipped[n] = (x0, y0, x1, y1);
+        n += 1;
+    }
+    if n == 0 {
+        return false;
+    }
+
+    let mut ys = [0i64; MAX_RECTS * 2 + 2];
+    ys[0] = 0;
+    ys[1] = h;
+    let mut yn = 2usize;
+    for &(_, y0, _, y1) in &clipped[..n] {
+        ys[yn] = y0;
+        ys[yn + 1] = y1;
+        yn += 2;
+    }
+    ys[..yn].sort_unstable();
+    let mut unique_yn = 1usize;
+    for i in 1..yn {
+        if ys[i] != ys[unique_yn - 1] {
+            ys[unique_yn] = ys[i];
+            unique_yn += 1;
+        }
+    }
+
+    let mut xs = [(0i64, 0i64); MAX_RECTS];
+    for strip in ys[..unique_yn].windows(2) {
+        let (ya, yb) = (strip[0], strip[1]);
+        let mut xn = 0usize;
+        for &(x0, y0, x1, y1) in &clipped[..n] {
+            if y0 <= ya && y1 >= yb {
+                xs[xn] = (x0, x1);
+                xn += 1;
+            }
+        }
+        if xn == 0 {
+            return false;
+        }
+        xs[..xn].sort_unstable_by_key(|&(x0, _)| x0);
+        let mut covered = 0i64;
+        for &(x0, x1) in &xs[..xn] {
+            if x0 > covered {
+                return false;
+            }
+            covered = covered.max(x1);
+            if covered >= w {
+                break;
+            }
+        }
+        if covered < w {
+            return false;
+        }
+    }
+    true
+}
+
+/// Returns `true` when D3D11 `draw_layered` can safely skip `ClearRenderTargetView`:
+/// only on an opaque HWND flip swap chain (`!dcomp_active`, never on DirectComposition
+/// where transparent alpha clears are needed for fallback DWM thumbnails / GDI labels),
+/// with no Layer 0 underlay, no active zoom-out stage transform, and opaque drawn panes
+/// covering every pixel of `size`.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub fn should_skip_d3d11_clear(
+    dcomp_active: bool,
+    has_underlay: bool,
+    has_stage: bool,
+    rects: impl IntoIterator<Item = PaneRect>,
+    size: (u32, u32),
+) -> bool {
+    !dcomp_active && !has_underlay && !has_stage && panes_cover_viewport(rects, size)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(x: i32, y: i32, width: u32, height: u32) -> PaneRect {
+        PaneRect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    #[test]
+    fn panes_cover_viewport_empty_and_zero_size() {
+        assert!(!panes_cover_viewport([], (1920, 1080)));
+        assert!(!panes_cover_viewport([rect(0, 0, 1920, 1080)], (0, 1080)));
+        assert!(!panes_cover_viewport([rect(0, 0, 1920, 1080)], (1920, 0)));
+        assert!(!panes_cover_viewport([rect(0, 0, 0, 1080)], (1920, 1080)));
+    }
+
+    #[test]
+    fn panes_cover_viewport_single_fullscreen_and_oversized() {
+        assert!(panes_cover_viewport([rect(0, 0, 1920, 1080)], (1920, 1080)));
+        assert!(panes_cover_viewport(
+            [rect(-10, -20, 1940, 1120)],
+            (1920, 1080)
+        ));
+        assert!(!panes_cover_viewport(
+            [rect(0, 0, 1919, 1080)],
+            (1920, 1080)
+        ));
+        assert!(!panes_cover_viewport(
+            [rect(1, 0, 1919, 1080)],
+            (1920, 1080)
+        ));
+    }
+
+    #[test]
+    fn panes_cover_viewport_2p_horizontal_and_vertical() {
+        // 2P side-by-side (vertical split)
+        assert!(panes_cover_viewport(
+            [rect(0, 0, 960, 1080), rect(960, 0, 960, 1080)],
+            (1920, 1080)
+        ));
+        // 2P top-and-bottom (horizontal split)
+        assert!(panes_cover_viewport(
+            [rect(0, 0, 1920, 540), rect(0, 540, 1920, 540)],
+            (1920, 1080)
+        ));
+        // 1px center seam gap
+        assert!(!panes_cover_viewport(
+            [rect(0, 0, 959, 1080), rect(960, 0, 960, 1080)],
+            (1920, 1080)
+        ));
+        assert!(!panes_cover_viewport(
+            [rect(0, 0, 1920, 539), rect(0, 540, 1920, 540)],
+            (1920, 1080)
+        ));
+    }
+
+    #[test]
+    fn panes_cover_viewport_3p_and_4p_grid() {
+        // 3P TopTwo
+        assert!(panes_cover_viewport(
+            [
+                rect(0, 0, 960, 540),
+                rect(960, 0, 960, 540),
+                rect(0, 540, 1920, 540),
+            ],
+            (1920, 1080)
+        ));
+        // 3P BottomTwo
+        assert!(panes_cover_viewport(
+            [
+                rect(0, 0, 1920, 540),
+                rect(0, 540, 960, 540),
+                rect(960, 540, 960, 540),
+            ],
+            (1920, 1080)
+        ));
+        // 4P 2x2 grid
+        assert!(panes_cover_viewport(
+            [
+                rect(0, 0, 960, 540),
+                rect(960, 0, 960, 540),
+                rect(0, 540, 960, 540),
+                rect(960, 540, 960, 540),
+            ],
+            (1920, 1080)
+        ));
+        // 3P in 2x2 grid with empty bottom-right quadrant
+        assert!(!panes_cover_viewport(
+            [
+                rect(0, 0, 960, 540),
+                rect(960, 0, 960, 540),
+                rect(0, 540, 960, 540),
+            ],
+            (1920, 1080)
+        ));
+    }
+
+    #[test]
+    fn panes_cover_viewport_overlapping_and_out_of_bounds_clamping() {
+        // Overlapping panes that together cover viewport, with out-of-bounds edges
+        assert!(panes_cover_viewport(
+            [
+                rect(-50, -50, 1100, 1200),
+                rect(900, 0, 1100, 600),
+                rect(900, 500, 1100, 700),
+            ],
+            (1920, 1080)
+        ));
+        // Completely off-screen rects do not cover
+        assert!(!panes_cover_viewport(
+            [rect(-500, 0, 500, 1080), rect(1920, 0, 500, 1080)],
+            (1920, 1080)
+        ));
+        // Interior hole surrounded by 4 strips
+        assert!(!panes_cover_viewport(
+            [
+                rect(0, 0, 100, 40),
+                rect(0, 60, 100, 40),
+                rect(0, 40, 40, 20),
+                rect(60, 40, 40, 20),
+            ],
+            (100, 100)
+        ));
+        // Letterboxed 2P panes leave black bars top/bottom
+        assert!(!panes_cover_viewport(
+            [rect(0, 100, 960, 880), rect(960, 100, 960, 880)],
+            (1920, 1080)
+        ));
+    }
+
+    #[test]
+    fn panes_cover_viewport_conservative_above_stack_cap() {
+        // 17 thin horizontal strips exceed MAX_RECTS (16) -> conservatively returns false.
+        let strips = (0..17).map(|i| rect(0, i * 10, 100, 10));
+        assert!(!panes_cover_viewport(strips, (100, 170)));
+    }
+
+    #[test]
+    fn should_skip_d3d11_clear_respects_dcomp_underlay_stage_and_coverage() {
+        let full = [rect(0, 0, 960, 1080), rect(960, 0, 960, 1080)];
+        let partial = [rect(0, 0, 960, 1080)];
+
+        // Opaque HWND flip, no underlay, no stage, full coverage -> skip clear
+        assert!(should_skip_d3d11_clear(
+            false,
+            false,
+            false,
+            full,
+            (1920, 1080)
+        ));
+        // DirectComposition MUST never skip clear (transparent alpha needed for DWM/GDI)
+        assert!(!should_skip_d3d11_clear(
+            true,
+            false,
+            false,
+            full,
+            (1920, 1080)
+        ));
+        // Underlay present -> must clear
+        assert!(!should_skip_d3d11_clear(
+            false,
+            true,
+            false,
+            full,
+            (1920, 1080)
+        ));
+        // Stage transform active -> must clear
+        assert!(!should_skip_d3d11_clear(
+            false,
+            false,
+            true,
+            full,
+            (1920, 1080)
+        ));
+        // Partial coverage -> must clear
+        assert!(!should_skip_d3d11_clear(
+            false,
+            false,
+            false,
+            partial,
+            (1920, 1080)
+        ));
+    }
+}

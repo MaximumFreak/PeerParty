@@ -13,6 +13,7 @@ impl Renderer {
     ) -> Vec<(usize, usize)> {
         let empty = crate::gpu_egui::EguiTextureCache::default();
         self.draw_layered(rtv, panes, take, None, &empty, None, &empty, 0, None)
+            .to_vec()
     }
 
     /// Draws Layer 0 (underlay), Layer 1 (game panes), Layer 2 (overlay / Layout Studio),
@@ -29,18 +30,34 @@ impl Renderer {
         overlay_cache: &crate::gpu_egui::EguiTextureCache,
         ui_rev: u64,
         stage: Option<StageTransform>,
-    ) -> Vec<(usize, usize)> {
+    ) -> &[(usize, usize)] {
         let ctx = self.ctx;
+        let skip_clear = crate::geometry::should_skip_d3d11_clear(
+            self.dcomp_dev != 0,
+            underlay.is_some(),
+            stage.is_some(),
+            panes.iter().enumerate().filter_map(|(i, p)| {
+                (p.shown().is_some()
+                    && take.get(i).is_some_and(Option::is_some)
+                    && p.draw.dest.width > 0
+                    && p.draw.dest.height > 0)
+                    .then_some(p.draw.dest)
+            }),
+            self.size,
+        );
         // DirectComposition sits above the window's black GDI background and any fallback
         // DWM thumbnails: clear transparent outside drawn GPU panes during fullscreen play
         // so thumbnails and GDI labels show through, and clear opaque black when `stage` is
-        // active so Win32 GDI `paint_labels` can never bleed through `stage_rect`.
-        let clear = if self.dcomp_dev != 0 && underlay.is_none() && stage.is_none() {
-            [0.0f32, 0.0, 0.0, 0.0]
-        } else {
-            [0.0f32, 0.0, 0.0, 1.0]
-        };
-        vcall!(ctx, 50, fn(usize, *const f32) -> (), rtv, clear.as_ptr());
+        // active so Win32 GDI `paint_labels` can never bleed through `stage_rect`. On opaque
+        // HWND flip with no underlay/stage, skip the clear when drawn panes cover the target.
+        if !skip_clear {
+            let clear = if self.dcomp_dev != 0 && underlay.is_none() && stage.is_none() {
+                [0.0f32, 0.0, 0.0, 0.0]
+            } else {
+                [0.0f32, 0.0, 0.0, 1.0]
+            };
+            vcall!(ctx, 50, fn(usize, *const f32) -> (), rtv, clear.as_ptr());
+        }
         vcall!(ctx, 33, fn(u32, *const usize, usize) -> (), 1, &rtv, 0);
         // Layer 0: GPU `egui` underlay / launcher shell.
         if let (Some(egui), Some(layer)) = (self.egui.as_mut(), underlay) {
@@ -90,10 +107,13 @@ impl Renderer {
             1,
             &self.sampler
         );
-        let mut order: Vec<usize> = (0..panes.len()).collect();
-        order.sort_by_key(|&i| (panes[i].draw.z, i));
-        let mut drawn = Vec::new();
-        for &i in &order {
+        self.order_scratch.clear();
+        self.order_scratch.extend(0..panes.len());
+        self.order_scratch.sort_by_key(|&i| (panes[i].draw.z, i));
+        self.drawn_scratch.clear();
+        let order_len = self.order_scratch.len();
+        for idx in 0..order_len {
+            let i = self.order_scratch[idx];
             if let (Some(o), Some(&Some((slot, ready)))) = (panes[i].shown(), take.get(i)) {
                 let p = &panes[i];
                 let d = match stage {
@@ -146,7 +166,7 @@ impl Renderer {
                         &o.srv[if o.pixels { 0 } else { slot }]
                     );
                     vcall!(ctx, 13, fn(u32, u32) -> (), 4, 0);
-                    drawn.push((i, slot));
+                    self.drawn_scratch.push((i, slot));
                 }
             }
             if panes[i].draw.hud.is_some() && stage.is_none() {
@@ -181,11 +201,11 @@ impl Renderer {
         }
         // Layer 3: Multi-mouse GPU virtual cursor quads (paused while the zoom-out shell owns input).
         if stage.is_none() {
-            self.draw_cursors(panes, &order);
+            self.draw_cursors(panes);
         }
         let null = 0usize;
         vcall!(ctx, 8, fn(u32, u32, *const usize) -> (), 0, 1, &null);
-        drawn
+        &self.drawn_scratch
     }
 
     /// Ensures `pane.toast_tex` matches `pane.draw.toast` and returns its SRV, reusing the
@@ -590,9 +610,9 @@ impl Renderer {
     }
 
     /// Multi-mouse GPU virtual cursor quad pass (sub-ms, drawn right before `Present`).
-    pub(super) fn draw_cursors(&mut self, panes: &mut [Pane], order: &[usize]) {
+    pub(super) fn draw_cursors(&mut self, panes: &mut [Pane]) {
         let mut any_cursor = false;
-        for &i in order {
+        for &i in &self.order_scratch {
             let p = &panes[i];
             if p.draw.dest.width == 0 || p.draw.dest.height == 0 {
                 continue;
@@ -646,7 +666,7 @@ impl Renderer {
             self.params = Some(cursor_params);
         }
         vcall!(ctx, 43, fn(usize) -> (), self.raster_scissor);
-        for &i in order {
+        for &i in &self.order_scratch {
             let p = &mut panes[i];
             let d = p.draw.dest;
             if d.width == 0 || d.height == 0 {
