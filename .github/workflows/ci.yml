@@ -771,6 +771,35 @@ jobs:
           powershell -NoProfile -ExecutionPolicy Bypass -File tools/dll-search-check.ps1 -Exe $exe -NoWindow
           if ($LASTEXITCODE -ne 0) { throw "dll-search-check.ps1 failed" }
 
+      - name: Run headless Windows runtime probes
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $exe = (Resolve-Path "target/testexe/peerparty.exe").Path
+
+          $helpOut = (& $exe --help 2>&1 | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $helpOut -notmatch '--split-screen' -or $helpOut -notmatch '--new-room') {
+            throw "peerparty.exe --help smoke check failed (exit=$LASTEXITCODE): $helpOut"
+          }
+          $roomOut = (& $exe --new-room 2>&1 | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $roomOut -notmatch 'PP1-[A-Z0-9-]+') {
+            throw "peerparty.exe --new-room smoke check failed (exit=$LASTEXITCODE): $roomOut"
+          }
+          Write-Host "CLI smoke checks passed (--help, --new-room)."
+
+          # Run SDK-free runtime probes (hook injection, TLS/ROOT cert redirect, UGS, PlayFab REST,
+          # split-screen save/input/session lifecycle, and overlapped Winsock IP forwarding).
+          powershell -NoProfile -ExecutionPolicy Bypass -File tests/run_all.ps1 -SkipBuild -Only ugs,pf_rest,split_screen,ipfwd -Jobs 4
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::group::Failed runtime probe job logs"
+            Get-ChildItem -Path (Join-Path $env:TEMP "ppwork") -Recurse -Include "out.txt","err.txt" -ErrorAction SilentlyContinue | ForEach-Object {
+              Write-Host "=== $($_.FullName) ==="
+              Get-Content -LiteralPath $_.FullName -Tail 80 -ErrorAction SilentlyContinue
+            }
+            Write-Host "::endgroup::"
+            throw "Headless Windows runtime probes failed (exit=$LASTEXITCODE)"
+          }
+
       - name: Upload peerparty.exe build artifact
         uses: actions/upload-artifact@v6
         with:
@@ -840,6 +869,20 @@ jobs:
             cargo nextest run --profile ci --locked "${LINUX_ARGS[@]}"
           fi
 
+      - name: Run headless Linux Vulkan layer probe
+        if: contains(needs.changes.outputs.linux_pkgs, 'peerparty_vk_layer')
+        shell: bash
+        env:
+          DEBIAN_FRONTEND: noninteractive
+          RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
+          RUSTC_WRAPPER: sccache
+        run: |
+          set -euo pipefail
+          apt-get update -qq -o Acquire::Retries=3
+          apt-get install -y -qq --no-install-recommends -o Acquire::Retries=3 mesa-vulkan-drivers vulkan-tools
+          cargo build --locked -p peerparty_vk_layer
+          python3 tests/linux_runtime_probe.py --vk-layer target/debug/libpeerparty_vk_layer.so
+
       - name: Show sccache stats
         if: always()
         shell: bash
@@ -903,6 +946,18 @@ jobs:
           assert png == b"\x89PNG\r\n\x1a\n", f"Expected PNG icon, got {png!r}"
           print("Verified Linux ELF binary, Vulkan capture layer .so, and PNG icon.")
           EOF
+
+      - name: Run headless Linux runtime and Vulkan layer probes
+        shell: bash
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          set -euo pipefail
+          apt-get update -qq -o Acquire::Retries=3
+          apt-get install -y -qq --no-install-recommends -o Acquire::Retries=3 mesa-vulkan-drivers vulkan-tools
+          python3 tests/linux_runtime_probe.py \
+            --peerparty target/testexe/peerparty \
+            --vk-layer target/release/libpeerparty_vk_layer.so
 
       - name: Upload Linux launcher build artifact
         uses: actions/upload-artifact@v6
