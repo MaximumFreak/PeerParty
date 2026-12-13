@@ -390,12 +390,8 @@ pub(super) fn kick_blocked(sh: &Arc<Shared>) {
                 }
             }
         }
-        if !removed.is_empty() {
-            let mut alts = sh.alt_sessions.write();
-            alts.retain(|_, (_, cur)| !removed.iter().any(|(_, s)| Arc::ptr_eq(cur, s)));
-        }
         let mut cx = sh.cx_batched(&mut tx);
-        for (a, slot) in removed {
+        for (a, slot) in &removed {
             let (already_removed, bridge, fp) = {
                 let mut s = slot.inner.lock();
                 let already = std::mem::replace(&mut s.removed, true);
@@ -408,15 +404,22 @@ pub(super) fn kick_blocked(sh: &Arc<Shared>) {
             };
             slot.notify_all();
             if !already_removed {
-                sh.block_addr(a, fp.as_deref(), now);
+                sh.block_addr(*a, fp.as_deref(), now);
                 acts.push(Act::Log(format!(
                     "{} ({}) is on the block list: dropped",
-                    redact::addr(a),
+                    redact::addr(*a),
                     fp.as_deref().unwrap_or("?")
                 )));
                 acts.push(Act::Gone(bridge, true));
-                acts.push(Act::Ban(a));
+                acts.push(Act::Ban(*a));
             }
+        }
+        if !removed.is_empty() {
+            let mut alts = sh.alt_sessions.write();
+            alts.retain(|_, list| {
+                list.retain(|(_, cur)| !removed.iter().any(|(_, s)| Arc::ptr_eq(cur, s)));
+                !list.is_empty()
+            });
         }
     }
     tx.flush(&sh.sock, sh.sock6.as_ref());

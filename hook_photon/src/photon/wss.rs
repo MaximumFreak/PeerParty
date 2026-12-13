@@ -277,15 +277,23 @@ pub fn splice(client: &mut impl SpliceStream, mut up: TcpStream) {
     let mut u2c = SpliceBuf::new(SPLICE_BUF);
     let mut client_eof = false;
     let mut up_eof = false;
+    let mut polled = false;
+    let mut empty_polls = 0u32;
 
     'run: loop {
+        let mut made_progress = false;
+
         while !client_eof && c2u.has_space() {
             match client.read(c2u.writable()) {
                 Ok(0) => {
                     client_eof = true;
+                    made_progress = true;
                     break;
                 }
-                Ok(n) => c2u.produce(n),
+                Ok(n) => {
+                    c2u.produce(n);
+                    made_progress = true;
+                }
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                 Err(_) => break 'run,
@@ -295,7 +303,10 @@ pub fn splice(client: &mut impl SpliceStream, mut up: TcpStream) {
         while !c2u.is_empty() {
             match up.write(c2u.readable()) {
                 Ok(0) => break 'run,
-                Ok(n) => c2u.consume(n),
+                Ok(n) => {
+                    c2u.consume(n);
+                    made_progress = true;
+                }
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                 Err(_) => break 'run,
@@ -306,9 +317,13 @@ pub fn splice(client: &mut impl SpliceStream, mut up: TcpStream) {
             match up.read(u2c.writable()) {
                 Ok(0) => {
                     up_eof = true;
+                    made_progress = true;
                     break;
                 }
-                Ok(n) => u2c.produce(n),
+                Ok(n) => {
+                    u2c.produce(n);
+                    made_progress = true;
+                }
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                 Err(_) => break 'run,
@@ -318,7 +333,7 @@ pub fn splice(client: &mut impl SpliceStream, mut up: TcpStream) {
         loop {
             if client.wants_write() {
                 match client.flush_write() {
-                    Ok(()) => {}
+                    Ok(()) => made_progress = true,
                     Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                     Err(_) => break 'run,
@@ -329,7 +344,10 @@ pub fn splice(client: &mut impl SpliceStream, mut up: TcpStream) {
             }
             match client.write(u2c.readable()) {
                 Ok(0) => break 'run,
-                Ok(n) => u2c.consume(n),
+                Ok(n) => {
+                    u2c.consume(n);
+                    made_progress = true;
+                }
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                 Err(_) => break 'run,
@@ -341,7 +359,20 @@ pub fn splice(client: &mut impl SpliceStream, mut up: TcpStream) {
         }
 
         if !client_eof && c2u.has_space() && client.has_buffered_read() {
+            polled = false;
+            empty_polls = 0;
             continue;
+        }
+
+        if made_progress {
+            empty_polls = 0;
+        } else if polled {
+            // Guard against busy-spinning when WSAPoll reports persistent POLLHUP on a
+            // half-closed socket while the opposite direction is backpressured (WouldBlock).
+            empty_polls = empty_polls.saturating_add(1);
+            if empty_polls >= 4 {
+                std::thread::sleep(Duration::from_millis(1));
+            }
         }
 
         let want_client = PollInterest {
@@ -358,6 +389,7 @@ pub fn splice(client: &mut impl SpliceStream, mut up: TcpStream) {
         if poll_tcp_pair(client.socket(), want_client, &up, want_up, None).is_err() {
             break;
         }
+        polled = true;
     }
     let _ = up.shutdown(Shutdown::Both);
 }

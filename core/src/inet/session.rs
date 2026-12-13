@@ -1003,6 +1003,16 @@ fn deliver_bytes(
     Ok(())
 }
 
+fn prune_alt_sessions_in(
+    alts: &mut HashMap<SocketAddr, Vec<(SocketAddr, Arc<SessionSlot>)>>,
+    slot: &Arc<SessionSlot>,
+) {
+    alts.retain(|_, list| {
+        list.retain(|(_, cur)| !Arc::ptr_eq(cur, slot));
+        !list.is_empty()
+    });
+}
+
 fn sync_alt_sessions(
     sh: &Shared,
     key: SocketAddr,
@@ -1010,15 +1020,18 @@ fn sync_alt_sessions(
     new_alt: &[SocketAddr],
 ) {
     let mut alts = sh.alt_sessions.write();
-    alts.retain(|_, (_, cur)| !Arc::ptr_eq(cur, slot));
+    prune_alt_sessions_in(&mut alts, slot);
     for &a in new_alt {
-        alts.insert(a, (key, slot.clone()));
+        let list = alts.entry(a).or_default();
+        if !list.iter().any(|(_, cur)| Arc::ptr_eq(cur, slot)) {
+            list.push((key, slot.clone()));
+        }
     }
 }
 
 fn prune_alt_sessions(sh: &Shared, slot: &Arc<SessionSlot>) {
     let mut alts = sh.alt_sessions.write();
-    alts.retain(|_, (_, cur)| !Arc::ptr_eq(cur, slot));
+    prune_alt_sessions_in(&mut alts, slot);
 }
 
 fn remove_slot_from_map(sh: &Shared, addr: SocketAddr, slot: &Arc<SessionSlot>) -> bool {
@@ -1141,13 +1154,15 @@ fn try_handle_data_on_slot(
     }
     match r {
         Ok(()) => {
-            let new_alt = (s.alt_gen != alt_gen_before && !s.removed).then(|| s.alt.clone());
+            // Sync `alt_sessions` (leaf lock) before dropping `slot.inner` so a concurrent
+            // removal or newer `F_ADDRS6` on the other UDP socket cannot race with a stale
+            // snapshot and re-insert a dead slot or clobber newer addresses.
+            if s.alt_gen != alt_gen_before && !s.removed {
+                sync_alt_sessions(sh, key, slot, &s.alt);
+            }
             let notify = s.stream.backlog() < stream::MAX_QUEUED
                 && slot.drain_waiters.load(Ordering::Relaxed) > 0;
             drop(s);
-            if let Some(new_alt) = new_alt {
-                sync_alt_sessions(sh, key, slot, &new_alt);
-            }
             if notify {
                 slot.drained.notify_all();
             }
@@ -1793,17 +1808,21 @@ pub(super) fn on_packet_relayed_into(
             } else if from.is_ipv6() {
                 // Drop the read guard before `try_handle_data_on_slot`, which may write
                 // `alt_sessions` on `F_ADDRS6` or session removal.
-                let hit = sh.alt_sessions.read().get(&from).cloned();
-                if let Some((k, slot)) = hit {
-                    let pkt = DataPkt {
-                        from,
-                        c,
-                        ad,
-                        sealed,
-                        now,
-                        require_alt: true,
-                    };
-                    try_handle_data_on_slot(sh, k, &slot, pkt, &mut cx, acts);
+                let hits = sh.alt_sessions.read().get(&from).cloned();
+                if let Some(hits) = hits {
+                    for (k, slot) in hits {
+                        let pkt = DataPkt {
+                            from,
+                            c,
+                            ad,
+                            sealed,
+                            now,
+                            require_alt: true,
+                        };
+                        if try_handle_data_on_slot(sh, k, &slot, pkt, &mut cx, acts) {
+                            break;
+                        }
+                    }
                 }
             }
         }
@@ -2136,7 +2155,10 @@ pub(super) fn tick_sessions_into(
         }
         {
             let mut alts = sh.alt_sessions.write();
-            alts.retain(|_, (_, cur)| !remove.iter().any(|(_, s, _, _, _)| Arc::ptr_eq(cur, s)));
+            alts.retain(|_, list| {
+                list.retain(|(_, cur)| !remove.iter().any(|(_, s, _, _, _)| Arc::ptr_eq(cur, s)));
+                !list.is_empty()
+            });
         }
         for (addr, _, bridge, was_up, why) in remove {
             if !why.is_empty() {
@@ -3039,19 +3061,44 @@ mod tests {
         // Advertise v6_a via F_ADDRS6 over v4 -> alt_sessions indexes v6_a.
         let mut pkt1 = seal_pkt(1, &encode_addrs6(&[v6_a]));
         on_packet(&sh, v4, &mut pkt1, now);
-        assert!(
-            sh.alt_sessions
-                .read()
-                .get(&v6_a)
-                .is_some_and(|(k, s)| *k == v4 && Arc::ptr_eq(s, &slot))
-        );
+        assert!(sh.alt_sessions.read().get(&v6_a).is_some_and(|list| {
+            list.len() == 1 && list[0].0 == v4 && Arc::ptr_eq(&list[0].1, &slot)
+        }));
 
-        // Sending a T_DATA packet from v6_a resolves via alt_sessions in O(1) and switches path.
+        // A second peer advertising the same v6_a must coexist without overwriting the first.
+        let v4_other: SocketAddr = "127.0.0.1:41001".parse().unwrap();
+        let other_eph = Ephemeral::new();
+        let mut other_sess = Session::new(v4_other, 2, now, false, Mode::Room);
+        let keys_other_peer = Keys::derive(&sh.psk, &other_eph, &other_sess.eph.blob).unwrap();
+        let keys_other_ours = Keys::derive(&sh.psk, &other_sess.eph, &other_eph.blob).unwrap();
+        other_sess
+            .handshake
+            .confirm(Some((other_eph.blob, keys_other_ours)));
+        let other_slot = SessionSlot::new(other_sess);
+        sh.sessions.write().insert(v4_other, other_slot.clone());
+        let mut other_pkt1 = {
+            let plain = encode_addrs6(&[v6_a]);
+            let mut p = head(T_DATA).to_vec();
+            p.extend_from_slice(&1u64.to_le_bytes());
+            let sealed = keys_other_peer.seal(1, &p, &plain);
+            p.extend_from_slice(&sealed);
+            p
+        };
+        on_packet(&sh, v4_other, &mut other_pkt1, now);
+        assert_eq!(sh.alt_sessions.read().get(&v6_a).map(Vec::len), Some(2));
+
+        // Sending a T_DATA packet from v6_a resolves via alt_sessions and switches path.
         let mut ping = vec![F_PING];
         ping.extend_from_slice(&123u64.to_le_bytes());
         let mut pkt2 = seal_pkt(2, &ping);
         on_packet(&sh, v6_a, &mut pkt2, now);
         assert_eq!(slot.inner.lock().path, v6_a);
+
+        // Removing the second peer keeps the first peer's v6_a entry intact.
+        assert!(remove_slot_from_map(&sh, v4_other, &other_slot));
+        assert!(sh.alt_sessions.read().get(&v6_a).is_some_and(|list| {
+            list.len() == 1 && list[0].0 == v4 && Arc::ptr_eq(&list[0].1, &slot)
+        }));
 
         // Updating F_ADDRS6 over v6_a itself must not deadlock on alt_sessions, and
         // prunes v6_a while indexing v6_b.
