@@ -358,7 +358,7 @@ fn jag(a: Pos2, b: Pos2, rough: f32, levels: usize, next: &mut impl FnMut() -> f
             out.push(p0);
             out.push(p0 + d * 0.5 + n * next() * amp);
         }
-        out.push(*pts.last().unwrap());
+        out.push(b);
         pts = out;
         amp *= 0.55;
     }

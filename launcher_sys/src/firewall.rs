@@ -344,10 +344,12 @@ impl Checker {
             .as_ref()
             .is_none_or(|(at, _, _)| at.elapsed() >= Self::FRESH)
         {
-            self.seen = Some((Instant::now(), rules(), profiles()));
+            self.seen = None;
             self.refresh = RefreshState::Idle;
         }
-        let (_, rules, p) = self.seen.as_ref().unwrap();
+        let (_, rules, p) = self
+            .seen
+            .get_or_insert_with(|| (Instant::now(), rules(), profiles()));
         assess(rules, exe, *p)
     }
 

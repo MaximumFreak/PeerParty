@@ -61,16 +61,16 @@ impl Pattern {
 }
 
 fn alt(p: &[u8], at: &mut usize) -> Node {
-    let mut options = vec![seq(p, at)];
+    let first = seq(p, at);
+    if p.get(*at) != Some(&b'|') {
+        return first;
+    }
+    let mut options = vec![first];
     while p.get(*at) == Some(&b'|') {
         *at += 1;
         options.push(seq(p, at));
     }
-    if options.len() == 1 {
-        options.pop().unwrap()
-    } else {
-        Node::Alt(options)
-    }
+    Node::Alt(options)
 }
 
 fn seq(p: &[u8], at: &mut usize) -> Node {
