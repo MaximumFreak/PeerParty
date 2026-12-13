@@ -273,6 +273,12 @@ pub trait Host: Send + Sync + 'static {
     fn attach_tunnel(&self, tunnel: DirectTunnel, expect: Option<PeerId>) -> io::Result<()>;
     /// Delivers an authenticated mesh datagram received over the tunnel identified by `mesh`.
     fn tunnel_dgram(&self, mesh: SocketAddr, data: &[u8]);
+    /// Delivers a batch of authenticated mesh datagrams received over tunnels.
+    fn tunnel_dgrams(&self, dgrams: &[(SocketAddr, &[u8])]) {
+        for &(mesh, data) in dgrams {
+            self.tunnel_dgram(mesh, data);
+        }
+    }
     /// A tunnel is about to carry the mesh connection whose synthetic address (as our mesh
     /// sees it) is `mesh`, a loopback address. Called before any of the peer's bytes pass.
     fn tunnel_up(&self, mesh: SocketAddr, t: Tunnel);
@@ -364,6 +370,10 @@ struct Shared {
     /// `SessionSlot::inner` while holding `sessions` (always clone/insert/remove the
     /// `Arc<SessionSlot>`, drop the map guard, then lock the slot).
     sessions: RwLock<HashMap<SocketAddr, Arc<SessionSlot>>>,
+    /// Secondary O(1) index from a peer's advertised IPv6 alternate address (`F_ADDRS6`)
+    /// to `(primary_key, slot)`. Leaf lock: never acquire `sessions` or `SessionSlot::inner`
+    /// while holding `alt_sessions`.
+    alt_sessions: RwLock<HashMap<SocketAddr, (SocketAddr, Arc<SessionSlot>)>>,
     workers: Arc<Workers>,
     naps: Naps,
     disc: Mutex<Disc>,
@@ -858,6 +868,7 @@ impl Inet {
             me,
             stop: AtomicBool::new(false),
             sessions: RwLock::new(HashMap::new()),
+            alt_sessions: RwLock::new(HashMap::new()),
             workers: Arc::new(Workers::default()),
             naps: Naps::default(),
             ended: Mutex::new(Vec::new()),
@@ -1069,6 +1080,7 @@ impl Inet {
         let mut tx = TxBatch::default();
         let gone: Vec<Arc<SessionSlot>> =
             self.sh.sessions.write().drain().map(|(_, v)| v).collect();
+        self.sh.alt_sessions.write().clear();
         let mut bridges = Vec::new();
         {
             let mut cx = self.sh.cx_batched(&mut tx);
@@ -1320,10 +1332,22 @@ fn tick_loop(sh: &Arc<Shared>) {
 }
 
 fn run(sh: &Arc<Shared>, acts: &mut ActBuf) {
+    let mut dgrams: Vec<(SocketAddr, &[u8])> = Vec::new();
+    let flush_dgrams = |dgrams: &mut Vec<(SocketAddr, &[u8])>| {
+        if !dgrams.is_empty() {
+            sh.host.tunnel_dgrams(dgrams);
+            dgrams.clear();
+        }
+    };
     for a in acts.acts.drain(..) {
+        if let Act::Dgram(mesh, range) = a {
+            dgrams.push((mesh, &acts.dgram_bytes[range]));
+            continue;
+        }
+        flush_dgrams(&mut dgrams);
         match a {
             Act::Bridge(addr, epoch, id) => start_bridge(sh, addr, epoch, id),
-            Act::Dgram(mesh, range) => sh.host.tunnel_dgram(mesh, &acts.dgram_bytes[range]),
+            Act::Dgram(..) => unreachable!(),
             Act::Gone(bridge, leaving) => {
                 if let Some(b) = bridge {
                     // Mark the tunnel down (and `leaving`) before closing the pipe so
@@ -1361,6 +1385,8 @@ fn run(sh: &Arc<Shared>, acts: &mut ActBuf) {
             }
         }
     }
+    flush_dgrams(&mut dgrams);
+    drop(dgrams);
     acts.clear_bytes();
 }
 

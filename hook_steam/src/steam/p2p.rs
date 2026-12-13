@@ -408,7 +408,7 @@ impl ExtInbox {
                 return true;
             }
             q.retain(|p| {
-                if p.peer == peer && socket.is_none_or(|s| p.socket == s) {
+                if p.peer == peer && socket.is_none_or(|s| p.socket.as_ref() == s) {
                     removed.push((key, p.peer, p.data.len()));
                     false
                 } else {
@@ -433,7 +433,7 @@ impl ExtInbox {
         let mut removed = Vec::new();
         if let Some(q) = self.queues.get_mut(&key) {
             q.retain(|p| {
-                if p.peer == peer && socket.is_none_or(|s| p.socket == s) {
+                if p.peer == peer && socket.is_none_or(|s| p.socket.as_ref() == s) {
                     removed.push((key, p.peer, p.data.len()));
                     false
                 } else {
@@ -492,7 +492,7 @@ fn route(remote: u64) -> Option<(peerparty_core::PeerId, &'static str)> {
 
 /// Who sent a packet a client read: a game server for its replies, else the player.
 fn sender(p: &peerparty_core::Packet) -> u64 {
-    if p.socket == TO_CLIENT {
+    if p.socket.as_ref() == TO_CLIENT {
         if let Some(id) = crate::steam::gs::server_id_of(p.peer) {
             return id;
         }
@@ -1096,7 +1096,7 @@ mod tests {
             let (_, framed) = encode_channel_packet(chan, data);
             peerparty_core::Packet {
                 peer,
-                socket: SOCKET.to_string(),
+                socket: SOCKET.into(),
                 channel: EXT_CHANNEL,
                 ordered: true,
                 data: framed.into_owned(),
@@ -1113,7 +1113,7 @@ mod tests {
             false,
             peerparty_core::Packet {
                 peer: p1,
-                socket: SOCKET.to_string(),
+                socket: SOCKET.into(),
                 channel: EXT_CHANNEL,
                 ordered: true,
                 data: vec![1, 2, 3],
@@ -1137,7 +1137,7 @@ mod tests {
             false,
             peerparty_core::Packet {
                 peer: p1,
-                socket: SOCKET.to_string(),
+                socket: SOCKET.into(),
                 channel: EXT_CHANNEL,
                 ordered: true,
                 data: smuggled,
@@ -1151,7 +1151,7 @@ mod tests {
             false,
             peerparty_core::Packet {
                 peer: p1,
-                socket: TO_CLIENT.to_string(),
+                socket: TO_CLIENT.into(),
                 channel: EXT_CHANNEL,
                 ordered: true,
                 data: framed_gc.into_owned(),

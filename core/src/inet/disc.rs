@@ -390,6 +390,10 @@ pub(super) fn kick_blocked(sh: &Arc<Shared>) {
                 }
             }
         }
+        if !removed.is_empty() {
+            let mut alts = sh.alt_sessions.write();
+            alts.retain(|_, (_, cur)| !removed.iter().any(|(_, s)| Arc::ptr_eq(cur, s)));
+        }
         let mut cx = sh.cx_batched(&mut tx);
         for (a, slot) in removed {
             let (already_removed, bridge, fp) = {

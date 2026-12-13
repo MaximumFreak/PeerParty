@@ -1068,6 +1068,8 @@ fn pump_udp_once_drains_burst_in_order_and_rejects_foreign() {
         peer: PeerId,
         conn: Arc<Conn>,
         got: Mutex<Vec<Vec<u8>>>,
+        batch_calls: AtomicUsize,
+        conn_calls: AtomicUsize,
     }
     impl Sink for BurstSink {
         fn connected(&self, _: &Arc<Conn>, _: String) -> bool {
@@ -1077,6 +1079,13 @@ fn pump_udp_once_drains_burst_in_order_and_rejects_foreign() {
         fn chan_data(&self, _: &Arc<Conn>, _: &str, _: u8, _: bool, data: &[u8]) {
             self.got.lock().push(data.to_vec());
         }
+        fn chan_data_batch(&self, items: &[super::ChanDataItem<'_>]) {
+            self.batch_calls.fetch_add(1, Ordering::Relaxed);
+            let mut g = self.got.lock();
+            for item in items {
+                g.push(item.data.to_vec());
+            }
+        }
         fn disconnected(&self, _: &Arc<Conn>) {}
         fn knows(&self, id: PeerId) -> bool {
             id == self.peer
@@ -1085,6 +1094,7 @@ fn pump_udp_once_drains_burst_in_order_and_rejects_foreign() {
             false
         }
         fn conn(&self, id: PeerId) -> Option<Arc<Conn>> {
+            self.conn_calls.fetch_add(1, Ordering::Relaxed);
             (id == self.peer).then(|| self.conn.clone())
         }
         fn other_version(&self, _: PeerId, _: u16) {}
@@ -1135,6 +1145,8 @@ fn pump_udp_once_drains_burst_in_order_and_rejects_foreign() {
         peer,
         conn: conn.clone(),
         got: Mutex::new(Vec::new()),
+        batch_calls: AtomicUsize::new(0),
+        conn_calls: AtomicUsize::new(0),
     });
     let sink: Arc<dyn Sink> = sink_impl.clone();
 
@@ -1177,6 +1189,7 @@ fn pump_udp_once_drains_burst_in_order_and_rejects_foreign() {
         first > 1,
         "expected batched drain of queued burst, got {first}"
     );
+    let mut pumps = 1usize;
     let mut total = first;
     while total < 7 {
         let n = pump_udp_once(&rx, &sink, &stop, &mut bufs, &mut foreign);
@@ -1184,10 +1197,19 @@ fn pump_udp_once_drains_burst_in_order_and_rejects_foreign() {
             n > 0,
             "timed out waiting for queued burst (received {total}/7)"
         );
+        pumps += 1;
         total += n;
     }
 
     assert_eq!(foreign, 2);
+    assert!(
+        sink_impl.batch_calls.load(Ordering::Relaxed) <= pumps,
+        "expected at most one chan_data_batch per pump_udp_once call"
+    );
+    assert!(
+        sink_impl.conn_calls.load(Ordering::Relaxed) <= pumps,
+        "expected Sink::conn to be cached per peer within each burst"
+    );
     assert_eq!(
         *sink_impl.got.lock(),
         vec![

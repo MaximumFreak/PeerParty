@@ -2,8 +2,8 @@ use std::net::{SocketAddr, UdpSocket};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::Sink;
 use super::conn::Conn;
+use super::{ChanDataItem, Sink};
 use crate::id::PeerId;
 #[cfg(any(test, feature = "test-util"))]
 use crate::wire::Msg;
@@ -280,6 +280,7 @@ pub(super) fn parse_datagram(d: &[u8]) -> Option<(u8, PeerId, &[u8])> {
     Some((d[4], id, &d[DGRAM_HEADER..]))
 }
 
+#[cfg(test)]
 pub(super) fn handle_datagram(
     kind: u8,
     peer: PeerId,
@@ -289,6 +290,25 @@ pub(super) fn handle_datagram(
     conn: &Arc<Conn>,
     data: &UdpSocket,
     sink: &Arc<dyn Sink>,
+) {
+    let mut out = Vec::new();
+    handle_datagram_into(kind, peer, body, from, elsewhere, conn, data, sink, &mut out);
+    if !out.is_empty() {
+        sink.chan_data_batch(&out);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn handle_datagram_into<'a>(
+    kind: u8,
+    peer: PeerId,
+    body: &'a [u8],
+    from: Option<SocketAddr>,
+    elsewhere: bool,
+    conn: &Arc<Conn>,
+    data: &UdpSocket,
+    sink: &Arc<dyn Sink>,
+    out: &mut Vec<ChanDataItem<'a>>,
 ) {
     match kind {
         DGRAM_PING => {
@@ -347,7 +367,13 @@ pub(super) fn handle_datagram(
         DGRAM_MSG => {
             if let Some((socket, channel, reliable, data)) = crate::wire::decode_chan_data_ref(body)
             {
-                sink.chan_data(conn, socket, channel, reliable, data);
+                out.push(ChanDataItem {
+                    conn: conn.clone(),
+                    socket,
+                    channel,
+                    reliable,
+                    data,
+                });
             }
         }
         DGRAM_SEQ => {
@@ -366,7 +392,13 @@ pub(super) fn handle_datagram(
             }
             if let Some((socket, channel, reliable, data)) = crate::wire::decode_chan_data_ref(body)
             {
-                sink.chan_data(conn, socket, channel, reliable, data);
+                out.push(ChanDataItem {
+                    conn: conn.clone(),
+                    socket,
+                    channel,
+                    reliable,
+                    data,
+                });
             }
         }
         _ => {}
@@ -389,17 +421,26 @@ impl UdpRecvBuf {
     }
 }
 
-fn process_udp_datagram(
-    bytes: &[u8],
+fn process_udp_datagram<'a>(
+    bytes: &'a [u8],
     from: SocketAddr,
     data: &UdpSocket,
     sink: &Arc<dyn Sink>,
     foreign: &mut u64,
+    last_conn: &mut Option<(PeerId, Arc<Conn>)>,
+    out: &mut Vec<ChanDataItem<'a>>,
 ) {
     let Some((kind, peer, body)) = parse_datagram(bytes) else {
         return;
     };
-    let Some(conn) = sink.conn(peer) else { return };
+    let conn = match last_conn {
+        Some((p, c)) if *p == peer => c.clone(),
+        _ => {
+            let Some(c) = sink.conn(peer) else { return };
+            *last_conn = Some((peer, c.clone()));
+            c
+        }
+    };
     // Direct in-process tunnels deliver authenticated datagrams via
     // `deliver_dgram`, never over the OS UDP socket (their synthetic
     // `127.128.0.0/9` address is unbound).
@@ -422,12 +463,23 @@ fn process_udp_datagram(
         }
         return;
     }
-    handle_datagram(kind, peer, body, Some(from), elsewhere, &conn, data, sink);
+    handle_datagram_into(
+        kind,
+        peer,
+        body,
+        Some(from),
+        elsewhere,
+        &conn,
+        data,
+        sink,
+        out,
+    );
 }
 
-/// Receives one blocking datagram from `data`, processes it, and drains any immediately
-/// queued burst via `recv_batch_nonblocking`. Returns the number of datagrams read from
-/// the socket (`0` on timeout/error).
+/// Receives one blocking datagram from `data`, drains any immediately queued burst via
+/// `recv_batch_nonblocking`, and delivers all `Msg::ChanData` frames in the burst via a
+/// single [`Sink::chan_data_batch`] call. Returns the number of datagrams read from the
+/// socket (`0` on timeout/error).
 pub(super) fn pump_udp_once(
     data: &UdpSocket,
     sink: &Arc<dyn Sink>,
@@ -438,19 +490,39 @@ pub(super) fn pump_udp_once(
     let Ok((n, from)) = data.recv_from(&mut bufs.first) else {
         return 0;
     };
-    process_udp_datagram(&bufs.first[..n], from, data, sink, foreign);
-    if stop.load(Ordering::Relaxed) {
-        return 1;
-    }
     bufs.batch.clear();
-    crate::sys::recv_batch_nonblocking(data, &mut bufs.extra, 0, &mut bufs.batch);
+    if !stop.load(Ordering::Relaxed) {
+        crate::sys::recv_batch_nonblocking(data, &mut bufs.extra, 0, &mut bufs.batch);
+    }
+    let mut out = Vec::with_capacity(1 + bufs.batch.len());
+    let mut last_conn: Option<(PeerId, Arc<Conn>)> = None;
+    process_udp_datagram(
+        &bufs.first[..n],
+        from,
+        data,
+        sink,
+        foreign,
+        &mut last_conn,
+        &mut out,
+    );
     let mut read = 1;
-    for (idx, len, from) in bufs.batch.iter().copied() {
+    for &(idx, len, from) in &bufs.batch {
         if stop.load(Ordering::Relaxed) {
             break;
         }
-        process_udp_datagram(&bufs.extra[idx][..len], from, data, sink, foreign);
+        process_udp_datagram(
+            &bufs.extra[idx][..len],
+            from,
+            data,
+            sink,
+            foreign,
+            &mut last_conn,
+            &mut out,
+        );
         read += 1;
+    }
+    if !out.is_empty() {
+        sink.chan_data_batch(&out);
     }
     read
 }

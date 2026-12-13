@@ -786,7 +786,7 @@ fn live_queues(inbox: &Inbox) -> usize {
 fn inbox_keeps_a_bounded_number_of_emptied_queues() {
     let p = |socket: String| Packet {
         peer: PeerId([1; 16]),
-        socket,
+        socket: socket.into(),
         channel: 0,
         data: vec![1],
         ordered: true,
@@ -812,11 +812,11 @@ fn inbox_keeps_a_bounded_number_of_emptied_queues() {
 
 #[test]
 fn channel_hold_is_bounded() {
-    let mut chan = Chan::new(ChanState::Pending);
+    let mut chan = Chan::new(ChanState::Pending, "s");
     assert!(chan.hold(0, true, &[1; 10], 2, 25));
     assert!(chan.hold(0, true, &[2; 10], 2, 25));
     assert!(!chan.hold(0, true, &[3; 1], 2, 25), "count cap");
-    let mut chan = Chan::new(ChanState::Pending);
+    let mut chan = Chan::new(ChanState::Pending, "s");
     assert!(chan.hold(0, true, &[1; 20], 10, 25));
     assert!(!chan.hold(0, true, &[2; 6], 10, 25), "byte cap");
     assert!(chan.hold(0, true, &[2; 5], 10, 25));
@@ -1158,7 +1158,7 @@ fn channel_traffic_is_counted_and_reported_every_30_s() {
     let mut s = State::default();
     let peer = PeerId::random();
     let key = (peer, "steam:msg".to_string());
-    s.chans.insert(key.clone(), Chan::new(ChanState::Open));
+    s.chans.insert(key.clone(), Chan::new(ChanState::Open, key.1.as_str()));
     for _ in 0..2 {
         s.handle_chan(
             peer,
@@ -1449,4 +1449,73 @@ fn live_session_ignores_duplicate_initial_greeting_but_reconnects_on_restart_or_
     // Peer lost our connection without us noticing and sent a resume Session (`yours != 0`): must reconnect.
     assert!(!should_keep_live_session(42, 42, 7));
     assert!(!should_keep_live_session(42, 99, 7));
+}
+
+
+#[test]
+fn inbox_take_batch_single_queue_fast_path_and_multi_queue_order() {
+    let peer = PeerId([9; 16]);
+    let mk = |socket: &str, ch: u8, b: u8| Packet {
+        peer,
+        socket: socket.into(),
+        channel: ch,
+        data: vec![b],
+        ordered: false,
+    };
+
+    // Single non-empty queue fast path.
+    let mut inbox = Inbox::default();
+    for b in 0..5u8 {
+        inbox.push_quiet(mk("game", 0, b));
+    }
+    let mut out = Vec::new();
+    assert_eq!(inbox.take_batch(Some(0), 3, |s| s == "game", &mut out), 3);
+    assert_eq!(
+        out.iter().map(|p| p.data[0]).collect::<Vec<_>>(),
+        vec![0, 1, 2]
+    );
+    assert_eq!(inbox.len, 2);
+    assert_eq!(inbox.bytes, 2);
+    assert_eq!(inbox.per_peer.get(&peer), Some(&(2, 2)));
+
+    assert_eq!(inbox.take_batch(Some(0), 10, |s| s == "game", &mut out), 2);
+    assert_eq!(
+        out.iter().map(|p| p.data[0]).collect::<Vec<_>>(),
+        vec![0, 1, 2, 3, 4]
+    );
+    assert_eq!(inbox.len, 0);
+    assert_eq!(inbox.bytes, 0);
+    assert!(!inbox.per_peer.contains_key(&peer));
+
+    // Multi-queue fallback preserves global arrival order across sockets.
+    inbox.push_quiet(mk("a", 0, 10));
+    inbox.push_quiet(mk("b", 0, 11));
+    inbox.push_quiet(mk("a", 0, 12));
+    inbox.push_quiet(mk("b", 0, 13));
+    out.clear();
+    assert_eq!(inbox.take_batch(Some(0), 10, |_| true, &mut out), 4);
+    assert_eq!(
+        out.iter().map(|p| p.data[0]).collect::<Vec<_>>(),
+        vec![10, 11, 12, 13]
+    );
+    assert_eq!(inbox.len, 0);
+}
+
+#[test]
+fn chan_data_interns_socket_arc_across_packets() {
+    let peer = PeerId([4; 16]);
+    let mut s = State::default();
+    let key = (peer, "steam:p2p".to_string());
+    s.chans
+        .insert(key.clone(), Chan::new(ChanState::Open, key.1.as_str()));
+    let now = Instant::now();
+    assert!(s.handle_chan_data_at(peer, "steam:p2p", 0, b"one", false, now, false));
+    assert!(s.handle_chan_data_at(peer, "steam:p2p", 0, b"two", false, now, false));
+    let p1 = s.inbox.take(Some(0), |_| true).unwrap();
+    let p2 = s.inbox.take(Some(0), |_| true).unwrap();
+    let chan_arc = &s.chans[&key].socket;
+    assert!(Arc::ptr_eq(&p1.socket, chan_arc));
+    assert!(Arc::ptr_eq(&p2.socket, chan_arc));
+    assert_eq!(s.chans[&key].traffic.got, 2);
+    assert_eq!(s.chans[&key].traffic.last_got, Some(now));
 }
