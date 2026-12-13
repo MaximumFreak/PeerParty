@@ -75,7 +75,7 @@ impl SharedD3d12Ring {
             layout: 0,
             flags: res_flags,
         };
-        for i in 0..SLOTS {
+        for slot in &mut ring.textures {
             let mut tex = 0usize;
             // ID3D12Device::CreateCommittedResource is slot 27 (D3D12_HEAP_FLAG_SHARED = 0x1).
             let hr = vcall!(
@@ -102,7 +102,7 @@ impl SharedD3d12Ring {
                 log!("video: virtual DXGI swapchain shared texture failed ({hr:#x}); falling back");
                 return None;
             }
-            ring.textures[i] = tex;
+            *slot = tex;
         }
         for fence in [&mut ring.content, &mut ring.release_fence] {
             // ID3D12Device::CreateFence is slot 36 (D3D12_FENCE_FLAG_SHARED = 0x1).

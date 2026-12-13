@@ -387,10 +387,10 @@ pub(super) fn watch_ticket(h: usize, id: String) {
             if matches!(poll, Poll::Waiting) {
                 continue;
             }
-            if let Some(t) = crate::sys::lock(&STATE).tickets.get_mut(&h) {
-                if t.outcome.is_none() {
-                    t.outcome = Some(poll);
-                }
+            if let Some(t) = crate::sys::lock(&STATE).tickets.get_mut(&h)
+                && t.outcome.is_none()
+            {
+                t.outcome = Some(poll);
             }
             return;
         }

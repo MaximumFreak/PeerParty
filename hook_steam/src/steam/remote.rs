@@ -302,10 +302,10 @@ vmethod! {
         if result == RESULT_OK {
             let mut reads = crate::sys::lock(&READS);
             // A game that never collects its reads mustn't keep them all.
-            if reads.len() >= 64 {
-                if let Some(old) = reads.keys().min().copied() {
-                    reads.remove(&old);
-                }
+            if reads.len() >= 64
+                && let Some(old) = reads.keys().min().copied()
+            {
+                reads.remove(&old);
             }
             reads.insert(call, got);
         }
@@ -385,10 +385,10 @@ vmethod! {
             return u64::MAX;
         }
         let mut s = crate::sys::lock(&STREAMS);
-        if s.len() >= 16 {
-            if let Some(old) = s.keys().min().copied() {
-                s.remove(&old);
-            }
+        if s.len() >= 16
+            && let Some(old) = s.keys().min().copied()
+        {
+            s.remove(&old);
         }
         let h = NEXT_STREAM.fetch_add(1, Ordering::Relaxed);
         s.insert(h, (name, Vec::new()));

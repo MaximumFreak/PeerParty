@@ -719,13 +719,13 @@ fn in_game_dir_listing(pattern: &str) {
     }
     BUSY.with(|b| b.set(true));
     let _ = std::panic::catch_unwind(|| {
-        if let Some(full) = vfs::full_path(pattern) {
-            if matches!(
+        if let Some(full) = vfs::full_path(pattern)
+            && matches!(
                 peerparty_protocol::saves::classify(&st.roots, &full),
                 Some((peerparty_protocol::saves::Zone::GameDir, _))
-            ) {
-                vfs::listing_gap(&full);
-            }
+            )
+        {
+            vfs::listing_gap(&full);
         }
     });
     BUSY.with(|b| b.set(false));
@@ -951,7 +951,7 @@ fn rename_target(info: *const u8, size: u32) -> Option<(usize, usize, String)> {
     let root = unsafe { std::ptr::read_unaligned(info.add(root_at) as *const usize) };
     let len = unsafe { std::ptr::read_unaligned(info.add(len_at) as *const u32) } as usize;
     let end = name_at.checked_add(len)?;
-    if root != 0 || len == 0 || len % 2 != 0 || len > 0x10000 || end > size as usize {
+    if root != 0 || len == 0 || !len.is_multiple_of(2) || len > 0x10000 || end > size as usize {
         return None;
     }
     if !crate::sys::win::readable(info as usize, end) {
@@ -959,8 +959,10 @@ fn rename_target(info: *const u8, size: u32) -> Option<(usize, usize, String)> {
     }
     let raw = unsafe { std::slice::from_raw_parts(info.add(name_at), len) };
     let w: Vec<u16> = raw
-        .chunks_exact(2)
-        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&c| u16::from_le_bytes(c))
         .collect();
     let name = String::from_utf16_lossy(&w);
     // `\??\C:\...` (NT) and `\\?\C:\...` (Win32 extended-length) both spell a full path.

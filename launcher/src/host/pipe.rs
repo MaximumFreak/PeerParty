@@ -409,15 +409,14 @@ fn reader(stream: impl Read, tx: Sender<HookMsg>) {
 fn writer(current: Current, rx: Receiver<String>) {
     for msg in rx {
         let mut cur = current.lock();
-        if let Some(out) = cur.as_mut() {
-            if out
+        if let Some(out) = cur.as_mut()
+            && out
                 .write_all(msg.as_bytes())
                 .and_then(|_| out.write_all(b"\n"))
                 .and_then(|_| out.flush())
                 .is_err()
-            {
-                *cur = None;
-            }
+        {
+            *cur = None;
         }
     }
 }

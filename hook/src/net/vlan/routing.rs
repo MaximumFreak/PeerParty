@@ -404,20 +404,21 @@ pub unsafe fn rewrite_connect(s: usize, to: *const u8, len: i32, is_udp: bool) -
             });
             return ConnectAction::Refuse(10013); // WSAEACCES
         }
-        if bound_udp && is_udp && local_port != 0 {
-            if let Some(ext) =
+        if bound_udp
+            && is_udp
+            && local_port != 0
+            && let Some(ext) =
                 get_or_create_ext_udp(s, st.slot, SocketAddrV4::new(st.backing_ip, local_port))
-                && let Some(alocal) = ext.connect_alias(dest)
-            {
-                crate::log::throttled_key(("vlan ext connect", &local_port), 2, |n| {
-                    log!(
-                        "vlan: proxied connected UDP on slot {} port {local_port} via external companion (n={n})",
-                        st.slot
-                    );
-                });
-                let buf = unsafe { copy_with_addr(to, len, alocal, v6) };
-                return ConnectAction::Rewrite(buf);
-            }
+            && let Some(alocal) = ext.connect_alias(dest)
+        {
+            crate::log::throttled_key(("vlan ext connect", &local_port), 2, |n| {
+                log!(
+                    "vlan: proxied connected UDP on slot {} port {local_port} via external companion (n={n})",
+                    st.slot
+                );
+            });
+            let buf = unsafe { copy_with_addr(to, len, alocal, v6) };
+            return ConnectAction::Rewrite(buf);
         }
     }
     unsafe { flush_deferred_tcp_external(s) };

@@ -625,10 +625,6 @@ pub(super) fn upgrade_registered_raw_input_sinks(fallback_hwnd: isize) {
     }
 }
 
-/// Applies a new or updated `InstanceSpec` (from env or live `HostMsg::Instance`),
-/// installing user32 detours lazily if needed and repositioning the game window when a
-/// pane is specified.
-
 pub fn should_suppress_focus_loss(msg: u32, wparam: usize, focus_spoof: bool) -> bool {
     if !focus_spoof {
         return false;

@@ -199,14 +199,13 @@ pub(super) fn wait_joined(lan: &Lan, id: &str, wait: Duration) -> Result<(), &'s
         let mine = |e: &Event| matches!(e, Event::JoinDone { lobby, .. } if lobby == id);
         if let Some(Event::JoinDone { result, .. }) =
             net::take_one(net::Front::PlayFab, mine, crate::playfab::api::waited_for)
+            && result != JoinResult::Ok
         {
-            if result != JoinResult::Ok {
-                return Err(match result {
-                    JoinResult::Full => "LobbyFull",
-                    JoinResult::NotAllowed => "LobbyNotJoinable",
-                    _ => "LobbyNotFound",
-                });
-            }
+            return Err(match result {
+                JoinResult::Full => "LobbyFull",
+                JoinResult::NotAllowed => "LobbyNotJoinable",
+                _ => "LobbyNotFound",
+            });
         }
         std::thread::sleep(Duration::from_millis(20));
     }

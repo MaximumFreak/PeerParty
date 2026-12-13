@@ -46,7 +46,7 @@ impl CompositorWindow {
             {
                 wh.set_preview_surface(i, Some(surface), ring);
             }
-            return true;
+            true
         }
         #[cfg(unix)]
         {
@@ -75,7 +75,7 @@ impl CompositorWindow {
             {
                 wh.set_preview_pixels(i, Some(frames), ring);
             }
-            return true;
+            true
         }
         #[cfg(not(any(windows, unix)))]
         {
@@ -169,13 +169,12 @@ impl CompositorWindow {
         #[cfg(windows)]
         {
             let m = self.pane_monitor(i);
-            return self
-                .outputs
+            self.outputs
                 .get(m)
                 .and_then(Option::as_ref)
                 .or_else(|| self.outputs.first().and_then(Option::as_ref))
                 .and_then(|w| w.gpu.as_ref())
-                .map(|g| g.event_name.clone());
+                .map(|g| g.event_name.clone())
         }
         #[cfg(not(windows))]
         {

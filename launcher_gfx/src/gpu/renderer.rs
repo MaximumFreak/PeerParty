@@ -67,11 +67,6 @@ pub(super) struct Renderer {
     pub(super) drawn_scratch: Vec<(usize, usize)>,
 }
 
-/// What a monitor shows, looked at again once a second on a thread of its own: building
-/// a DXGI factory and walking every output, then the display config, took milliseconds
-/// on the render thread, a stutter a second on some setups. The thread ends within a
-/// second of its renderer.
-
 impl Drop for Renderer {
     fn drop(&mut self) {
         self.egui = None;
@@ -117,9 +112,6 @@ impl Drop for Renderer {
         }
     }
 }
-
-/// What the window's monitor shows: HDR (Windows runs it in HDR10) or not, and Windows'
-/// SDR white level on it in scRGB (1.0 = 80 nits; what SDR content's white is shown at).
 
 impl Renderer {
     /// A device on the adapter `luid` and a swap chain on `hwnd` (starting in

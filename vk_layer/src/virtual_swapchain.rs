@@ -165,6 +165,14 @@ pub(crate) struct VirtualSwapchain {
     seq: u32,
 }
 
+type VirtualSlotSet = (
+    Vec<VirtualSlot>,
+    Vec<RawFd>,
+    u64,
+    usize,
+    [DmabufPlane; MAX_PLANES],
+);
+
 impl VirtualSwapchain {
     /// Allocates `SLOTS` DMA-BUF-backed `VkImage`s directly matching `orig` and announces
     /// them to the host compositor via `DmabufMsg::Surface`.
@@ -326,13 +334,7 @@ impl VirtualSwapchain {
         can_drm_mod: bool,
         use_fence_fd: bool,
         negotiated: &[(u64, u32)],
-    ) -> Option<(
-        Vec<VirtualSlot>,
-        Vec<RawFd>,
-        u64,
-        usize,
-        [DmabufPlane; MAX_PLANES],
-    )> {
+    ) -> Option<VirtualSlotSet> {
         let mut slots = Vec::with_capacity(SLOTS);
         let mut export_fds = Vec::with_capacity(SLOTS);
         let mut surface_modifier = DRM_FORMAT_MOD_LINEAR;
@@ -554,7 +556,7 @@ impl VirtualSwapchain {
         }
 
         let mut planes = [DmabufPlane::default(); MAX_PLANES];
-        for p in 0..plane_count {
+        for (p, plane) in planes.iter_mut().enumerate().take(plane_count) {
             let aspect_mask = if used_drm_mod {
                 vk::VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT << p
             } else {
@@ -576,7 +578,7 @@ impl VirtualSwapchain {
                 }
                 return None;
             };
-            planes[p] = DmabufPlane { offset, stride };
+            *plane = DmabufPlane { offset, stride };
         }
 
         let fd_info = vk::VkMemoryGetFdInfoKHR {
@@ -772,8 +774,8 @@ impl VirtualSwapchain {
         }
         let cap = unsafe { *p_count } as usize;
         let to_write = cap.min(total);
-        for i in 0..to_write {
-            unsafe { *p_images.add(i) = self.slots[i].image };
+        for (i, slot) in self.slots.iter().enumerate().take(to_write) {
+            unsafe { *p_images.add(i) = slot.image };
         }
         unsafe { *p_count = to_write as u32 };
         if to_write < total {

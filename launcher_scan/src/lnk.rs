@@ -84,8 +84,8 @@ fn read_ansi_z(buf: &[u8], start: usize) -> Option<String> {
 fn read_utf16_z(buf: &[u8], start: usize) -> Option<String> {
     let tail = buf.get(start..)?;
     let mut units = Vec::new();
-    for chunk in tail.chunks_exact(2) {
-        let u = u16::from_le_bytes([chunk[0], chunk[1]]);
+    for chunk in tail.as_chunks::<2>().0 {
+        let u = u16::from_le_bytes(*chunk);
         if u == 0 {
             break;
         }
@@ -127,13 +127,13 @@ fn parse_link_info(li: &[u8]) -> Option<String> {
     if header_size >= 0x24 {
         let base_off = rd32(li, 28)? as usize;
         let suffix_off = rd32(li, 32)? as usize;
-        if base_off != 0 {
-            if let Some(base) = read_utf16_z(li, base_off).filter(|s| !s.is_empty()) {
-                let suffix = (suffix_off != 0)
-                    .then(|| read_utf16_z(li, suffix_off))
-                    .flatten();
-                return Some(join_base_suffix(base, suffix));
-            }
+        if base_off != 0
+            && let Some(base) = read_utf16_z(li, base_off).filter(|s| !s.is_empty())
+        {
+            let suffix = (suffix_off != 0)
+                .then(|| read_utf16_z(li, suffix_off))
+                .flatten();
+            return Some(join_base_suffix(base, suffix));
         }
     }
     let base_off = rd32(li, 16)? as usize;
@@ -162,8 +162,10 @@ fn read_string_data(data: &[u8], pos: &mut usize, unicode: bool) -> Option<Strin
     *pos = end;
     if unicode {
         let units: Vec<u16> = slice
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
             .collect();
         Some(String::from_utf16_lossy(&units))
     } else {
@@ -184,12 +186,12 @@ fn expand_env_vars(s: &str) -> String {
         let after = &rest[open + 1..];
         if let Some(close) = after.find('%') {
             let name = &after[..close];
-            if !name.is_empty() {
-                if let Ok(val) = std::env::var(name) {
-                    out.push_str(&val);
-                    rest = &after[close + 1..];
-                    continue;
-                }
+            if !name.is_empty()
+                && let Ok(val) = std::env::var(name)
+            {
+                out.push_str(&val);
+                rest = &after[close + 1..];
+                continue;
             }
             out.push('%');
             out.push_str(name);

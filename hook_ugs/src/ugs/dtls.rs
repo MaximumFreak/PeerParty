@@ -460,10 +460,11 @@ impl Session {
                 _ => {}
             }
         }
-        if resend && r.send.is_empty() {
-            if let Some(f) = &self.flight {
-                r.send.push(f.clone());
-            }
+        if resend
+            && r.send.is_empty()
+            && let Some(f) = &self.flight
+        {
+            r.send.push(f.clone());
         }
         r
     }

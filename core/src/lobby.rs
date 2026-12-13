@@ -318,15 +318,15 @@ pub fn matches(lobby: &Lobby, q: &Query) -> bool {
     if lobby.namespace != q.namespace {
         return false;
     }
-    if let Some(id) = &q.lobby_id {
-        if !lobby.id.eq_ignore_ascii_case(id) {
-            return false;
-        }
+    if let Some(id) = &q.lobby_id
+        && !lobby.id.eq_ignore_ascii_case(id)
+    {
+        return false;
     }
-    if let Some(member) = q.member {
-        if lobby.member(member).is_none() {
-            return false;
-        }
+    if let Some(member) = q.member
+        && lobby.member(member).is_none()
+    {
+        return false;
     }
     // An open search only finds advertised lobbies. One aimed at an id or a player is
     // looking for that lobby in particular; so is one for an exact bucket (a join code),

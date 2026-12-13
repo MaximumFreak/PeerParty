@@ -339,11 +339,11 @@ impl InstanceConn {
         }
         if pixels {
             self.ring = super::ring::RingBlock::create_file(&desktop::frame_dir(), self.pid);
-            return;
-        }
-        #[cfg(windows)]
-        {
-            self.ring = super::ring::RingBlock::create(self.pid);
+        } else {
+            #[cfg(windows)]
+            {
+                self.ring = super::ring::RingBlock::create(self.pid);
+            }
         }
     }
 

@@ -59,10 +59,12 @@ pub(super) fn real_friends(this: usize) -> Vec<u64> {
     )
     .max(0);
     let mut cache = crate::sys::lock(&CACHE);
-    if let Some((at, when, ids)) = cache.as_ref() {
-        if *at == this && ids.len() == n as usize && when.elapsed() < Duration::from_secs(2) {
-            return ids.clone();
-        }
+    if let Some((at, when, ids)) = cache.as_ref()
+        && *at == this
+        && ids.len() == n as usize
+        && when.elapsed() < Duration::from_secs(2)
+    {
+        return ids.clone();
     }
     let ids: Vec<u64> = (0..n)
         .map(|i| real_friend_by_index(this, i, FRIEND_FLAG_IMMEDIATE))
@@ -130,10 +132,11 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "C" fn get_friend_persona_name(this: usize, id: u64) -> *const c_char {
-        if id != 0 && id == my_steam_id() {
-            if let Some(l) = net::lan() {
-                return c_str(l.name());
-            }
+        if id != 0
+            && id == my_steam_id()
+            && let Some(l) = net::lan()
+        {
+            return c_str(l.name());
         }
         match lan_peer(id) {
             Some(p) => c_str(
@@ -438,10 +441,10 @@ crate::sys::ffi::ffi_fn! {
     /// in PeerParty's overlay; anyone else goes to Steam's.
     pub(super) unsafe extern "C" fn activate_overlay_to_user(this: usize, dialog: *const c_char, id: u64) {
         let d = crate::sys::read::cstr(dialog as usize).unwrap_or_default();
-        if let Some(p) = lan_peer(id) {
-            if crate::overlay::steam_dialog(&d, Some(p)) {
-                return;
-            }
+        if let Some(p) = lan_peer(id)
+            && crate::overlay::steam_dialog(&d, Some(p))
+        {
+            return;
         }
         real_call!(
             "SteamAPI_ISteamFriends_ActivateGameOverlayToUser",

@@ -615,11 +615,12 @@ impl Overlay {
                 theme::strong(13.0),
                 if cresp.hovered() { TEXT } else { TEXT2 },
             );
-            if cresp.clicked() && !ctx.replay {
-                if let Some(parent) = self.parent() {
-                    self.open(parent, false);
-                    ui.ctx().request_discard("the overlay went back");
-                }
+            if cresp.clicked()
+                && !ctx.replay
+                && let Some(parent) = self.parent()
+            {
+                self.open(parent, false);
+                ui.ctx().request_discard("the overlay went back");
             }
             top += 24.0;
         } else if let Some(c) = self.caption() {
@@ -1028,10 +1029,10 @@ impl Overlay {
         // Messages under the panel (clamped inside the viewport on short split-screen panes),
         // each on a dark plate of its own so it reads over any game.
         let mut plates: Vec<(&str, f32, Color32, Color32)> = Vec::new();
-        if let Some((text, until)) = &self.notice {
-            if *until > Instant::now() {
-                plates.push((text.as_str(), 15.0, TEXT, ACCENT_HI));
-            }
+        if let Some((text, until)) = &self.notice
+            && *until > Instant::now()
+        {
+            plates.push((text.as_str(), 15.0, TEXT, ACCENT_HI));
         }
         if let Some(tip) = &self.tip {
             plates.push((tip.as_str(), 13.0, TEXT, theme::WARN));

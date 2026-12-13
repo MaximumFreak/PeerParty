@@ -611,7 +611,7 @@ fn lobby_value(rng: &mut Rng, key: &str) -> peerparty_core::Value {
     let big = |rng: &mut Rng, n: usize| "ab\u{e9}".repeat(n + rng.next() as usize % 50);
     match rng.next() % 9 {
         0 => Value::Int(rng.next() as i64),
-        1 => Value::Bool(rng.next() % 2 == 0),
+        1 => Value::Bool(rng.next().is_multiple_of(2)),
         2 => Value::Str(String::from_utf8_lossy(&rng.bytes(200)).into_owned()),
         3 => Value::Str(big(rng, 20_000)),
         4 => Value::Str(big(rng, 40)),
@@ -681,7 +681,7 @@ fn rallyhere_sessions_rendered_from_hostile_lobbies_stay_within_bounds() {
         let mut l = Lobby::new(NS);
         l.id = "i".repeat(rng.next() as usize % 600);
         for k in KEYS {
-            if rng.next() % 4 != 0 {
+            if !rng.next().is_multiple_of(4) {
                 let value = lobby_value(&mut rng, k);
                 l.attrs.push(Attr {
                     key: k.into(),
@@ -694,7 +694,7 @@ fn rallyhere_sessions_rendered_from_hostile_lobbies_stay_within_bounds() {
         for i in 0..members {
             let mut attrs = Vec::new();
             for k in MEMBER_KEYS {
-                if rng.next() % 3 != 0 {
+                if !rng.next().is_multiple_of(3) {
                     attrs.push(Attr {
                         key: k.into(),
                         value: lobby_value(&mut rng, k),
@@ -818,7 +818,7 @@ fn service_json(rng: &mut Rng, depth: usize) -> String {
         6 => "\"\"".to_string(),
         _ => "-1".to_string(),
     };
-    if depth == 0 || rng.next() % 4 == 0 {
+    if depth == 0 || rng.next().is_multiple_of(4) {
         return leaf(rng);
     }
     // Past the entry bounds only next to the leaves, so the text stays small.
@@ -826,13 +826,13 @@ fn service_json(rng: &mut Rng, depth: usize) -> String {
         0 if depth <= 1 => 260 + rng.next() as usize % 40,
         _ => rng.next() as usize % 6,
     };
-    if rng.next() % 3 == 0 {
+    if rng.next().is_multiple_of(3) {
         let items: Vec<String> = (0..n).map(|_| service_json(rng, depth - 1)).collect();
         return format!("[{}]", items.join(","));
     }
     let pairs: Vec<String> = (0..n)
         .map(|i| {
-            let k = if rng.next() % 3 == 0 {
+            let k = if rng.next().is_multiple_of(3) {
                 format!("k{i}{}", "x".repeat(rng.next() as usize % 1100))
             } else {
                 KEYS[rng.next() as usize % KEYS.len()].to_string()

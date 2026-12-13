@@ -453,10 +453,10 @@ fn retire_old_id(dir: &Path, slot: u32, now: PeerId) {
     let Ok(text) = fs::read_to_string(&path) else {
         return;
     };
-    if let Some(old) = PeerId::from_hex(&text) {
-        if Identity::remember_previous(dir, slot, old, now) {
-            let _ = fs::remove_file(&path);
-        }
+    if let Some(old) = PeerId::from_hex(&text)
+        && Identity::remember_previous(dir, slot, old, now)
+    {
+        let _ = fs::remove_file(&path);
     }
 }
 

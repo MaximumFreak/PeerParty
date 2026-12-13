@@ -256,7 +256,7 @@ pub fn tint_for(name: &str) -> Color32 {
 /// brightened to a light's strength.
 pub fn glow_of(pixels: &[u8]) -> Option<Color32> {
     let (mut r, mut g, mut b, mut w) = (0f32, 0f32, 0f32, 0f32);
-    for p in pixels.chunks_exact(4) {
+    for p in pixels.as_chunks::<4>().0 {
         if p[3] < 128 {
             continue;
         }

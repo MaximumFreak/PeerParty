@@ -266,13 +266,12 @@ pub fn post(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("curl: {e}"))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        if let Err(e) = stdin.write_all(body)
-            && e.kind() != std::io::ErrorKind::BrokenPipe
-        {
-            let _ = child.wait();
-            return Err(format!("curl stdin: {e}"));
-        }
+    if let Some(mut stdin) = child.stdin.take()
+        && let Err(e) = stdin.write_all(body)
+        && e.kind() != std::io::ErrorKind::BrokenPipe
+    {
+        let _ = child.wait();
+        return Err(format!("curl stdin: {e}"));
     }
     let out = child.wait_with_output().map_err(|e| format!("curl: {e}"))?;
     if !out.status.success() {

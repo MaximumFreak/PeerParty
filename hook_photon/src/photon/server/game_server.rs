@@ -38,16 +38,16 @@ impl Server {
         // A room other than the one the master sent this client to: only one that is
         // already made, which the join checks below then apply to. One only reserved
         // is its creator's to make (taken, its options and master would be another's).
-        if let Some(n) = param(&req.params, key::GAME_ID).and_then(Value::as_str) {
-            if n != gk.1 {
-                let Some(other) = self
-                    .find_game_key(&gk.0, n)
-                    .filter(|k| self.games.get(k).is_some_and(|g| g.created))
-                else {
-                    return self.gs_fail(id, code, err::GAME_DOES_NOT_EXIST, "Game does not exist");
-                };
-                gk = other;
-            }
+        if let Some(n) = param(&req.params, key::GAME_ID).and_then(Value::as_str)
+            && n != gk.1
+        {
+            let Some(other) = self
+                .find_game_key(&gk.0, n)
+                .filter(|k| self.games.get(k).is_some_and(|g| g.created))
+            else {
+                return self.gs_fail(id, code, err::GAME_DOES_NOT_EXIST, "Game does not exist");
+            };
+            gk = other;
         }
         let player = (self.cfg.player)(addr);
         let mode = param(&req.params, key::JOIN_MODE)
@@ -297,17 +297,16 @@ impl Server {
             (key::IS_INACTIVE, Value::Bool(true)),
         ];
         let master_changed = g.master == nr;
-        if master_changed {
-            if let Some(m) = g
+        if master_changed
+            && let Some(m) = g
                 .actors
                 .iter()
                 .filter(|a| a.inactive_until.is_none())
                 .map(|a| a.nr)
                 .min()
-            {
-                g.master = m;
-                p.push((key::MASTER_CLIENT_ID, Value::Int(m)));
-            }
+        {
+            g.master = m;
+            p.push((key::MASTER_CLIENT_ID, Value::Int(m)));
         }
         if g.flags & flag::SUPPRESS_ROOM_EVENTS == 0 || master_changed {
             self.deliver(
@@ -465,15 +464,15 @@ impl Server {
                 return self.gs_fail(id, code, err::INVALID_PARAMETERS, "Too many properties");
             }
         } else {
-            if let Some(exp) = &expected {
-                if !g.matches(exp) {
-                    return self.gs_fail(
-                        id,
-                        code,
-                        err::INVALID_PARAMETERS,
-                        "Expected properties don't match",
-                    );
-                }
+            if let Some(exp) = &expected
+                && !g.matches(exp)
+            {
+                return self.gs_fail(
+                    id,
+                    code,
+                    err::INVALID_PARAMETERS,
+                    "Expected properties don't match",
+                );
             }
             if !update_fits(&update) {
                 return self.gs_fail(id, code, err::INVALID_PARAMETERS, "Too many properties");
@@ -877,10 +876,10 @@ fn apply_room_options(g: &mut Game, p: &Params, log: &mut Vec<String>) {
     if let Some(false) = param(p, key::CLEANUP_CACHE_ON_LEAVE).and_then(Value::as_bool) {
         flags &= !flag::DELETE_CACHE_ON_LEAVE;
     }
-    if let Some(b) = param(p, key::CHECK_USER_ON_JOIN).and_then(Value::as_bool) {
-        if !b {
-            flags &= !flag::CHECK_USER_ON_JOIN;
-        }
+    if let Some(b) = param(p, key::CHECK_USER_ON_JOIN).and_then(Value::as_bool)
+        && !b
+    {
+        flags &= !flag::CHECK_USER_ON_JOIN;
     }
     if param(p, key::SUPPRESS_ROOM_EVENTS).and_then(Value::as_bool) == Some(true) {
         flags |= flag::SUPPRESS_ROOM_EVENTS;
@@ -927,12 +926,11 @@ fn apply_room_options(g: &mut Game, p: &Params, log: &mut Vec<String>) {
             t.remove(pos);
         }
         g.apply(&t);
-        if g.max_players == 0 {
-            if let Some(n) =
+        if g.max_players == 0
+            && let Some(n) =
                 table_get(&t, &Value::Byte(prop::MAX_PLAYERS_INT)).and_then(Value::as_i32)
-            {
-                g.max_players = n.clamp(0, 255) as u8;
-            }
+        {
+            g.max_players = n.clamp(0, 255) as u8;
         }
     }
 }

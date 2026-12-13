@@ -5,7 +5,6 @@ use super::*;
 impl App {
     /// Creates a lightweight embedded `App` for CLI-launched split-screen sessions (skips the
     /// welcome modal and defers library disk scanning until the user opens the Library tab).
-
     pub(crate) fn new_embedded(ctx: egui::Context) -> App {
         let settings = Settings::load();
         let mut app = Self::with(ctx, settings, false);

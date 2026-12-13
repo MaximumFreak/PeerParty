@@ -432,24 +432,23 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
             && !stage.has_active_drag
             && card.contains(stage.pointer.cursor)
             && stage.pointer.pointer_free
+            && let Some(dev) = self.inputs_tab.selected_device.take()
         {
-            if let Some(dev) = self.inputs_tab.selected_device.take() {
-                let (_, label) = dev.name_entry();
-                let moved = owner_of_device(stage.profiles, &dev).is_some_and(|(o, _)| o != i);
-                actions.push(ShellAction::AssignInputDevice {
-                    target: i,
-                    device: dev,
-                });
-                self.spawn_drop_ripple(i, Some(stage.pointer.cursor));
-                let msg = if moved {
-                    t!("shell.inputs_toast_moved", dev = label, n = i + 1)
-                } else {
-                    t!("shell.inputs_toast_assigned", dev = label, n = i + 1)
-                };
-                self.show_toast(msg, col);
-                self.inputs_tab.pad_target_pane = None;
-                self.cache.dirty = true;
-            }
+            let (_, label) = dev.name_entry();
+            let moved = owner_of_device(stage.profiles, &dev).is_some_and(|(o, _)| o != i);
+            actions.push(ShellAction::AssignInputDevice {
+                target: i,
+                device: dev,
+            });
+            self.spawn_drop_ripple(i, Some(stage.pointer.cursor));
+            let msg = if moved {
+                t!("shell.inputs_toast_moved", dev = label, n = i + 1)
+            } else {
+                t!("shell.inputs_toast_assigned", dev = label, n = i + 1)
+            };
+            self.show_toast(msg, col);
+            self.inputs_tab.pad_target_pane = None;
+            self.cache.dirty = true;
         }
     }
 

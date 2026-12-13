@@ -186,7 +186,7 @@ impl Aes {
         let (s, _) = sbox();
         let last = self.rk.len() - 1;
         xor16(b, &self.rk[0]);
-        for round in 1..=last {
+        for (round, rk) in self.rk.iter().enumerate().skip(1) {
             for x in b.iter_mut() {
                 *x = s[*x as usize];
             }
@@ -200,7 +200,7 @@ impl Aes {
                     }
                 }
             }
-            xor16(b, &self.rk[round]);
+            xor16(b, rk);
         }
     }
 
@@ -245,7 +245,7 @@ impl Aes {
     }
 
     pub fn decrypt_cbc(&self, data: &[u8]) -> Option<Vec<u8>> {
-        if data.is_empty() || data.len() % 16 != 0 {
+        if data.is_empty() || !data.len().is_multiple_of(16) {
             return None;
         }
         let mut out = Vec::with_capacity(data.len());

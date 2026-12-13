@@ -379,13 +379,16 @@ impl Write for DirectWriter {
     }
 }
 
+/// Direct in-process datagram sender callback.
+pub type DgramTx = Arc<dyn Fn(&[u8]) + Send + Sync>;
+
 /// Direct in-process transport passed from `inet::bridge` to `Host::attach_tunnel`.
 pub struct DirectTunnel {
     pub addr: SocketAddr,
     pub rx: PipeReader,
     pub tx: DirectWriter,
     pub control: Arc<DirectControl>,
-    pub dgram_tx: Arc<dyn Fn(&[u8]) + Send + Sync>,
+    pub dgram_tx: DgramTx,
 }
 
 pub(super) struct Bridge {
@@ -490,7 +493,7 @@ pub(super) fn start_bridge(sh: &Arc<Shared>, addr: SocketAddr, epoch: u64, id: P
         write_timeout: None,
         tx: Box::default(),
     };
-    let dgram_tx: Arc<dyn Fn(&[u8]) + Send + Sync> = {
+    let dgram_tx: DgramTx = {
         let sh = Arc::downgrade(sh);
         let closed = closed.clone();
         Arc::new(move |data: &[u8]| {

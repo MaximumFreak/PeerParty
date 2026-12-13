@@ -192,10 +192,10 @@ pub(super) fn on_event(ev: &Event) {
                 JoinResult::Full => 2,
                 _ => 3,
             };
-            if code == 0 {
-                if let Some(l) = lan().and_then(|lan| lan.lobby(lobby)) {
-                    crate::sys::lock(&S).owners.insert(id, l.owner);
-                }
+            if code == 0
+                && let Some(l) = lan().and_then(|lan| lan.lobby(lobby))
+            {
+                crate::sys::lock(&S).owners.insert(id, l.owner);
             }
             log!("galaxy lobby {id} entered: {result:?}");
             let to = targets_locked(&crate::sys::lock(&S), LOBBY_ENTERED, listener);
@@ -702,15 +702,15 @@ pub fn attach(base: usize, name: &str, exports: &[Export]) -> Vec<usize> {
         }
     }
     let _ = ACCESSORS.set(accessors);
-    if let Some(a) = find("?ProcessData@api@galaxy@@") {
-        if arm(&PROCESS, a, detour_process as VoidFn) {
-            patched.push(a);
-        }
+    if let Some(a) = find("?ProcessData@api@galaxy@@")
+        && arm(&PROCESS, a, detour_process as VoidFn)
+    {
+        patched.push(a);
     }
-    if let Some(a) = find("?GetError@api@galaxy@@") {
-        if arm(&GET_ERROR, a, detour_get_error as ErrorFn) {
-            patched.push(a);
-        }
+    if let Some(a) = find("?GetError@api@galaxy@@")
+        && arm(&GET_ERROR, a, detour_get_error as ErrorFn)
+    {
+        patched.push(a);
     }
     net::subscribe(Front::Galaxy);
     log!(

@@ -170,10 +170,10 @@ impl SessionHost {
         if handoff {
             self.audio.follow_pid(old_pid, pid);
             self.send_settings(i);
-            if i == self.focus {
-                if let Some(exe) = crate::platform::process_exe(pid) {
-                    self.firewall.set_exe(exe);
-                }
+            if i == self.focus
+                && let Some(exe) = crate::platform::process_exe(pid)
+            {
+                self.firewall.set_exe(exe);
             }
         }
         // Messages sent before the hook opened the pipe (during `run_session` start-up)
@@ -224,10 +224,10 @@ impl SessionHost {
                 }
             }
             for p in &st.peers {
-                if !inst.seen_peers.contains(&p.id) {
-                    if let Some(text) = ui::arrival_text(p) {
-                        pane.overlay.toast(text, p.reach());
-                    }
+                if !inst.seen_peers.contains(&p.id)
+                    && let Some(text) = ui::arrival_text(p)
+                {
+                    pane.overlay.toast(text, p.reach());
                 }
             }
         }

@@ -384,10 +384,11 @@ impl GameSaves {
                         if let Discovered::Files { real, .. } = &d {
                             add(Path::new(real), SourceKind::Files, &mut p);
                         }
-                        if let Discovered::Registry(k) = &d {
-                            if reg::exists(k) && !p.kinds.contains(&SourceKind::Prefs) {
-                                p.kinds.push(SourceKind::Prefs);
-                            }
+                        if let Discovered::Registry(k) = &d
+                            && reg::exists(k)
+                            && !p.kinds.contains(&SourceKind::Prefs)
+                        {
+                            p.kinds.push(SourceKind::Prefs);
                         }
                     }
                     p.folder = best.as_ref().map(|(.., real)| PathBuf::from(real));
@@ -1022,10 +1023,10 @@ impl Manifest {
     }
 
     fn write(&self, dir: &Path) {
-        if std::fs::create_dir_all(dir).is_ok() {
-            if let Ok(text) = serde_json::to_string_pretty(self) {
-                let _ = std::fs::write(dir.join(layout::MANIFEST), text);
-            }
+        if std::fs::create_dir_all(dir).is_ok()
+            && let Ok(text) = serde_json::to_string_pretty(self)
+        {
+            let _ = std::fs::write(dir.join(layout::MANIFEST), text);
         }
     }
 }

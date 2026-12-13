@@ -569,19 +569,19 @@ impl App {
             Vec2::splat(rect.width() * 0.75),
             glow.gamma_multiply(0.16),
         );
-        if let Some(art) = &g.art {
-            if g.source == Source::Steam {
-                // A wide header: fit across the middle.
-                let h = rect.width() * 215.0 / 460.0;
-                let r = Rect::from_center_size(
-                    rect.center() - vec2(0.0, rect.height() * 0.08),
-                    vec2(rect.width(), h),
-                );
-                egui::Image::from_uri(file_uri(art))
-                    .fit_to_exact_size(r.size())
-                    .paint_at(ui, r);
-                return;
-            }
+        if let Some(art) = &g.art
+            && g.source == Source::Steam
+        {
+            // A wide header: fit across the middle.
+            let h = rect.width() * 215.0 / 460.0;
+            let r = Rect::from_center_size(
+                rect.center() - vec2(0.0, rect.height() * 0.08),
+                vec2(rect.width(), h),
+            );
+            egui::Image::from_uri(file_uri(art))
+                .fit_to_exact_size(r.size())
+                .paint_at(ui, r);
+            return;
         }
         let side = (rect.width() * 0.46).min(96.0);
         let icon_rect = Rect::from_center_size(

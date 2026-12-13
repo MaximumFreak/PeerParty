@@ -256,15 +256,13 @@ pub fn lutris_exe(yml: &str) -> Option<String> {
             in_game = line.trim_end() == "game:";
             continue;
         }
-        if in_game {
-            if let Some(v) = line.trim().strip_prefix("exe:") {
-                let v = v.trim();
-                let v = v
-                    .strip_prefix(['"', '\''])
-                    .and_then(|v| v.strip_suffix(['"', '\'']))
-                    .unwrap_or(v);
-                return (!v.is_empty()).then(|| v.to_string());
-            }
+        if in_game && let Some(v) = line.trim().strip_prefix("exe:") {
+            let v = v.trim();
+            let v = v
+                .strip_prefix(['"', '\''])
+                .and_then(|v| v.strip_suffix(['"', '\'']))
+                .unwrap_or(v);
+            return (!v.is_empty()).then(|| v.to_string());
         }
     }
     None

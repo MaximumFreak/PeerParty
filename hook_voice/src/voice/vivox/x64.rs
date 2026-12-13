@@ -1042,12 +1042,12 @@ impl State {
                 let choice = choice_of(&which);
                 let snap = voice::snapshot();
                 let side = snap.side(output);
-                if let voice::Choice::Device(id) = &choice {
-                    if side.get(id).is_none() {
-                        log!(
-                            "vivox: the game chose a device Windows doesn't have now ('{id}'); the default communications device plays until it's back"
-                        );
-                    }
+                if let voice::Choice::Device(id) = &choice
+                    && side.get(id).is_none()
+                {
+                    log!(
+                        "vivox: the game chose a device Windows doesn't have now ('{id}'); the default communications device plays until it's back"
+                    );
                 }
                 let open = side
                     .effective(&choice)
@@ -1123,11 +1123,9 @@ impl State {
                 ))
                 .unwrap_or_default()
         );
-        if audio {
-            if let Some(lan) = lan {
-                voice::join(lan, &room, true, true);
-                // Copies already in the room: they answer our join and are greeted then.
-            }
+        if audio && let Some(lan) = lan {
+            voice::join(lan, &room, true, true);
+            // Copies already in the room: they answer our join and are greeted then.
         }
         let sess = Session {
             handle: handle.clone(),
@@ -1527,33 +1525,33 @@ fn pump(s: &mut State) {
                         );
                         sess.apply_gain(*p);
                         outs.push(sess.updated(Some(*p)));
-                    } else if let Some(pos) = parse_position(bytes) {
-                        if let Some(r) = sess.remotes.get_mut(p) {
-                            r.position = Some(pos);
-                            sess.apply_gain(*p);
-                        }
+                    } else if let Some(pos) = parse_position(bytes)
+                        && let Some(r) = sess.remotes.get_mut(p)
+                    {
+                        r.position = Some(pos);
+                        sess.apply_gain(*p);
                     }
                 }
                 RoomEvent::Speaking(p, on) => {
-                    if let Some(r) = sess.remotes.get_mut(p) {
-                        if r.speaking != *on {
-                            r.speaking = *on;
-                            if *on {
-                                crate::log::throttled_key(("vivox speaking", p), 5, |n| {
-                                    log!(
-                                        "vivox: hearing {} in {}{} n={n}",
-                                        r.uri,
-                                        sess.uri,
-                                        if r.muted {
-                                            " (muted for this player)"
-                                        } else {
-                                            ""
-                                        }
-                                    )
-                                });
-                            }
-                            outs.push(sess.updated(Some(*p)));
+                    if let Some(r) = sess.remotes.get_mut(p)
+                        && r.speaking != *on
+                    {
+                        r.speaking = *on;
+                        if *on {
+                            crate::log::throttled_key(("vivox speaking", p), 5, |n| {
+                                log!(
+                                    "vivox: hearing {} in {}{} n={n}",
+                                    r.uri,
+                                    sess.uri,
+                                    if r.muted {
+                                        " (muted for this player)"
+                                    } else {
+                                        ""
+                                    }
+                                )
+                            });
                         }
+                        outs.push(sess.updated(Some(*p)));
                     }
                 }
                 RoomEvent::Audio(..) => {}

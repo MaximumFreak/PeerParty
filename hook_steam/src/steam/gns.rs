@@ -1096,10 +1096,10 @@ fn send_many(n: i32, msgs: *const *mut Message, out: *mut i64, release_failed: b
         if !out.is_null() {
             unsafe { *out.add(i) = if r == OK { number } else { -(r as i64) } };
         }
-        if r == OK || release_failed {
-            if let Some(release) = unsafe { (*m).release } {
-                unsafe { release(m) };
-            }
+        if (r == OK || release_failed)
+            && let Some(release) = unsafe { (*m).release }
+        {
+            unsafe { release(m) };
         }
     }
 }

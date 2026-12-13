@@ -414,12 +414,12 @@ pub fn execute(args: Vec<OsString>) -> ExitCode {
         Command::ResumeHandoff => {
             #[cfg(unix)]
             {
-                return crate::backend::linux::handoff::run_resume_handoff();
+                crate::backend::linux::handoff::run_resume_handoff()
             }
             #[cfg(not(unix))]
             {
                 eprintln!("peerparty: --resume-handoff is only supported on Linux/SteamOS");
-                return ExitCode::from(1);
+                ExitCode::from(1)
             }
         }
         other => match run_utility(other) {

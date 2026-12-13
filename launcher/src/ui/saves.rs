@@ -193,10 +193,10 @@ impl App {
             });
             self.saves_view.loading = Some((key.to_string(), rx));
         }
-        if let Some((k, _, list, known)) = &self.saves_view.seen {
-            if k == key {
-                return (list.clone(), *known);
-            }
+        if let Some((k, _, list, known)) = &self.saves_view.seen
+            && k == key
+        {
+            return (list.clone(), *known);
         }
         // Still scanning on first open: suppress the "unknown saves" warning until ready.
         (Vec::new(), true)
@@ -347,17 +347,16 @@ impl App {
                             {
                                 actions.push(Action::Saves(key.to_string(), Op::PlaySolo(p.slot)));
                             }
-                            if let Some(f) = &p.folder {
-                                if widgets::button(
+                            if let Some(f) = &p.folder
+                                && widgets::button(
                                     ui,
                                     Some(Icon::Folder),
                                     t!("saves.open"),
                                     Kind::Ghost,
                                 )
                                 .clicked()
-                                {
-                                    actions.push(Action::Reveal(f.clone()));
-                                }
+                            {
+                                actions.push(Action::Reveal(f.clone()));
                             }
                             if p.has_saves() {
                                 if armed_reset {

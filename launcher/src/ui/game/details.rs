@@ -863,45 +863,43 @@ impl App {
                 _ => (theme::GOOD, t!("join.always_on").to_string()),
             };
             join_row(ui, Icon::Home, t!("join.home"), &home_status, home_color);
-            if let Some((v, exe)) = &fw {
-                if v.blocked() || !v.allowed {
-                    let text = v.warning().or_else(|| v.note()).unwrap_or_default();
-                    ui.add(
-                        egui::Label::new(egui::RichText::new(text).size(12.0).color(TEXT2)).wrap(),
-                    );
-                    ui.horizontal_wrapped(|ui| {
-                        let label = if v.blocked() {
-                            t!("common.fix")
-                        } else {
-                            t!("join.allow_now")
-                        };
-                        if ui
-                            .add_enabled(self.checks.fixing.is_none(), |ui: &mut egui::Ui| {
-                                widgets::button(ui, Some(Icon::Shield), label, Kind::Secondary)
-                            })
-                            .on_hover_text(t!("join.fix_tip"))
-                            .clicked()
-                        {
-                            actions.push(Action::FixFirewall(exe.clone(), self.checks.fw_public));
-                        }
-                        widgets::switch(ui, &mut self.checks.fw_public)
-                            .on_hover_text(t!("join.public_too_tip"));
-                        ui.label(
-                            egui::RichText::new(t!("join.public_too"))
-                                .size(12.5)
-                                .color(TEXT2),
-                        );
-                    });
-                    if v.public && !self.checks.fw_public {
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(t!("join.public_network"))
-                                    .size(12.0)
-                                    .color(TEXT3),
-                            )
-                            .wrap(),
-                        );
+            if let Some((v, exe)) = &fw
+                && (v.blocked() || !v.allowed)
+            {
+                let text = v.warning().or_else(|| v.note()).unwrap_or_default();
+                ui.add(egui::Label::new(egui::RichText::new(text).size(12.0).color(TEXT2)).wrap());
+                ui.horizontal_wrapped(|ui| {
+                    let label = if v.blocked() {
+                        t!("common.fix")
+                    } else {
+                        t!("join.allow_now")
+                    };
+                    if ui
+                        .add_enabled(self.checks.fixing.is_none(), |ui: &mut egui::Ui| {
+                            widgets::button(ui, Some(Icon::Shield), label, Kind::Secondary)
+                        })
+                        .on_hover_text(t!("join.fix_tip"))
+                        .clicked()
+                    {
+                        actions.push(Action::FixFirewall(exe.clone(), self.checks.fw_public));
                     }
+                    widgets::switch(ui, &mut self.checks.fw_public)
+                        .on_hover_text(t!("join.public_too_tip"));
+                    ui.label(
+                        egui::RichText::new(t!("join.public_too"))
+                            .size(12.5)
+                            .color(TEXT2),
+                    );
+                });
+                if v.public && !self.checks.fw_public {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(t!("join.public_network"))
+                                .size(12.0)
+                                .color(TEXT3),
+                        )
+                        .wrap(),
+                    );
                 }
             }
             let paused = !prefs.internet;

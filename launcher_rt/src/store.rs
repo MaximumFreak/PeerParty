@@ -339,7 +339,7 @@ impl GameOptions {
 
     /// The settings a game can answer for itself (`None` follows `Prefs`), each with its
     /// field in `Prefs`.
-    fn own_answers(&self) -> [(Option<bool>, fn(&mut Prefs) -> &mut bool); 4] {
+    fn own_answers(&self) -> [OwnAnswer; 4] {
         [
             (self.auto_accept, |p| &mut p.auto_accept),
             (self.overlay, |p| &mut p.overlay),
@@ -348,6 +348,8 @@ impl GameOptions {
         ]
     }
 }
+
+type OwnAnswer = (Option<bool>, fn(&mut Prefs) -> &mut bool);
 
 impl Default for GameOptions {
     fn default() -> Self {

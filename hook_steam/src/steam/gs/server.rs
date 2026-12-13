@@ -427,10 +427,10 @@ pub(super) fn player_at_with(
     let v4 = std::net::Ipv4Addr::from(ip);
     // Virtual LAN address (`10.240.0.0/12`): check local split-screen board first, then
     // remote VLAN peers in the forwarder.
-    if peerparty_core::fwd::is_vlan_ip(v4) {
-        if let Some(p) = vlan_peer(v4).or_else(|| fwd_peer(v4)) {
-            return Some(steam_id(p));
-        }
+    if peerparty_core::fwd::is_vlan_ip(v4)
+        && let Some(p) = vlan_peer(v4).or_else(|| fwd_peer(v4))
+    {
+        return Some(steam_id(p));
     }
     // A stand-in address (one per player: what the server sees of a player that comes
     // through the forwarder) names its player alone.
@@ -753,10 +753,11 @@ pub fn attach(exports: &[Export]) -> Vec<usize> {
         }
     }
     let mut try_arm = |name: &str, ok: &dyn Fn(usize) -> bool| {
-        if let Some(a) = find(name) {
-            if !patched.contains(&a) && ok(a) {
-                patched.push(a);
-            }
+        if let Some(a) = find(name)
+            && !patched.contains(&a)
+            && ok(a)
+        {
+            patched.push(a);
         }
     };
     try_arm("SteamInternal_GameServer_Init_V2", &|a| {

@@ -1110,7 +1110,7 @@ mod tests {
         assert!(!sample_frame_nonblack(&[0u8; 64]));
         // Pure alpha with zero RGB is still black.
         let mut alpha_only = vec![0u8; 64];
-        for px in alpha_only.chunks_exact_mut(4) {
+        for px in alpha_only.as_chunks_mut::<4>().0 {
             px[3] = 255;
         }
         assert!(!sample_frame_nonblack(&alpha_only));

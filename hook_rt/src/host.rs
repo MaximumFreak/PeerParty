@@ -43,6 +43,11 @@ impl InviteDecision {
 }
 
 /// Unified callbacks provided by the host `hook` crate.
+pub type HttpsPassOnFn = fn(&'static str, &Request, Waits) -> Result<(u16, String), String>;
+pub type NetTakeOneFn =
+    fn(net::Front, &dyn Fn(&Event) -> bool, &dyn Fn(&Event) -> bool) -> Option<Event>;
+pub type SwapRegisterFn = fn(usize, &str, fn(&str) -> Option<usize>);
+
 #[derive(Clone, Copy)]
 pub struct HostServices {
     pub child_sdk_loaded: fn(&str),
@@ -57,7 +62,7 @@ pub struct HostServices {
     pub https_server: fn() -> Option<Ipv4Addr>,
     pub https_serving: fn() -> bool,
     pub https_add_header: fn(&str, &str),
-    pub https_pass_on: fn(&'static str, &Request, Waits) -> Result<(u16, String), String>,
+    pub https_pass_on: HttpsPassOnFn,
     pub https_tls_is_peerparty: fn(*const CERT_CONTEXT) -> bool,
     pub hub_my_steam_id: fn() -> u64,
     pub hub_steam_id: fn(PeerId) -> u64,
@@ -86,8 +91,7 @@ pub struct HostServices {
     pub net_set_presence: fn(&'static str, Vec<(String, String)>),
     pub net_subscribe: fn(net::Front),
     pub net_take: fn(net::Front) -> Vec<Event>,
-    pub net_take_one:
-        fn(net::Front, &dyn Fn(&Event) -> bool, &dyn Fn(&Event) -> bool) -> Option<Event>,
+    pub net_take_one: NetTakeOneFn,
     pub net_ipfwd_active: fn() -> bool,
     pub net_ipfwd_hooks_connect: fn() -> bool,
     pub net_ipfwd_forwarded_peer: fn(SocketAddr) -> Option<PeerId>,
@@ -116,7 +120,7 @@ pub struct HostServices {
     pub saves_write_whole: fn(&Path, &[u8]) -> std::io::Result<()>,
     pub saves_vfs_slot_player_dir: fn() -> Option<(u32, PathBuf)>,
     pub saves_vfs_note_steam_remote: fn(),
-    pub swap_register: fn(usize, &str, fn(&str) -> Option<usize>),
+    pub swap_register: SwapRegisterFn,
     pub swap_patch_imports: fn(),
     pub swap_importers_patched: fn(usize) -> usize,
     pub ugs_wanted: fn() -> bool,

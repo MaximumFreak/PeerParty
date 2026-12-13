@@ -650,16 +650,14 @@ fn handle_button_event(
                 });
             }
         }
-        9 => {
-            if !captured_here {
-                push_forwarded(ForwardedInput::MouseButton {
-                    monitor,
-                    cx,
-                    cy,
-                    bit: MOUSE_X2,
-                    down,
-                });
-            }
+        9 if !captured_here => {
+            push_forwarded(ForwardedInput::MouseButton {
+                monitor,
+                cx,
+                cy,
+                bit: MOUSE_X2,
+                down,
+            });
         }
         _ => {}
     }

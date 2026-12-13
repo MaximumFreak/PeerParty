@@ -414,10 +414,15 @@ fn capture_cursor_bitmap(cursor: isize) -> Option<(u32, u32, i32, i32, Vec<u8>)>
         }
         let (w, h) = (bm.bmWidth, bm.bmHeight.abs());
         let mut color = read_bgra(info.hbmColor, w, h)?;
-        let has_alpha = color.chunks_exact(4).any(|p| p[3] != 0);
+        let has_alpha = color.as_chunks::<4>().0.iter().any(|p| p[3] != 0);
         if !has_alpha {
             if let Some(mask) = read_bgra(info.hbmMask, w, h) {
-                for (c, m) in color.chunks_exact_mut(4).zip(mask.chunks_exact(4)) {
+                for (c, m) in color
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(mask.as_chunks::<4>().0)
+                {
                     // In AND mask: 0 = opaque, 255 = transparent (unless XOR color is non-black).
                     c[3] = if m[0] == 0 || (c[0] | c[1] | c[2]) != 0 {
                         255
@@ -426,7 +431,7 @@ fn capture_cursor_bitmap(cursor: isize) -> Option<(u32, u32, i32, i32, Vec<u8>)>
                     };
                 }
             } else {
-                for c in color.chunks_exact_mut(4) {
+                for c in color.as_chunks_mut::<4>().0 {
                     c[3] = 255;
                 }
             }
@@ -455,18 +460,20 @@ fn capture_cursor_bitmap(cursor: isize) -> Option<(u32, u32, i32, i32, Vec<u8>)>
         let (and_half, xor_half) = mask.split_at(half);
         let mut out = vec![0u8; half];
         for ((dst, a), x) in out
-            .chunks_exact_mut(4)
-            .zip(and_half.chunks_exact(4))
-            .zip(xor_half.chunks_exact(4))
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(and_half.as_chunks::<4>().0)
+            .zip(xor_half.as_chunks::<4>().0)
         {
             let and_bit = a[0] != 0;
             let xor_bit = x[0] != 0;
-            match (and_bit, xor_bit) {
-                (false, false) => dst.copy_from_slice(&[0, 0, 0, 255]),
-                (false, true) => dst.copy_from_slice(&[255, 255, 255, 255]),
-                (true, false) => dst.copy_from_slice(&[0, 0, 0, 0]),
-                (true, true) => dst.copy_from_slice(&[255, 255, 255, 255]),
-            }
+            *dst = match (and_bit, xor_bit) {
+                (false, false) => [0, 0, 0, 255],
+                (false, true) => [255, 255, 255, 255],
+                (true, false) => [0, 0, 0, 0],
+                (true, true) => [255, 255, 255, 255],
+            };
         }
         (w as u32, h as u32, out)
     } else {
@@ -1255,10 +1262,10 @@ mod tests {
         assert_ne!(cur, 0);
         let (w, h, _hx, _hy, pixels) =
             capture_cursor_bitmap(cur).expect("captures system arrow cursor");
-        assert!(w >= 16 && w <= 64 && h >= 16 && h <= 64, "{w}x{h}");
+        assert!((16..=64).contains(&w) && (16..=64).contains(&h), "{w}x{h}");
         assert_eq!(pixels.len(), (w * h * 4) as usize);
         assert!(
-            pixels.chunks_exact(4).any(|p| p[3] != 0),
+            pixels.as_chunks::<4>().0.iter().any(|p| p[3] != 0),
             "at least some visible pixels"
         );
     }

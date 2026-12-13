@@ -376,30 +376,29 @@ pub fn choose_with_shortcuts(
         .iter()
         .filter(|c| c.unity == first.unity)
         .max_by_key(|c| c.size)
+        && largest.path != first.path
     {
-        if largest.path != first.path {
-            let why = if first.shortcut && !largest.shortcut {
-                "a Desktop or Start Menu shortcut points to it"
-            } else if largest.superseded {
-                "the same build as shipped; this copy was changed from it"
-            } else if largest.tool {
-                "named as a tool"
-            } else if largest.compat && !first.compat {
-                "in a compatibility or legacy folder"
-            } else if first.named && !largest.named {
-                "not named after the folder"
-            } else if first.x64 && !largest.x64 {
-                "32-bit; this copy is 64-bit"
-            } else {
-                "ranked ahead by the folder's rules"
-            };
-            eprintln!(
-                "peerparty: library: {}: {} rather than the bigger {} ({why})",
-                folder.display(),
-                first.sort_key,
-                largest.sort_key
-            );
-        }
+        let why = if first.shortcut && !largest.shortcut {
+            "a Desktop or Start Menu shortcut points to it"
+        } else if largest.superseded {
+            "the same build as shipped; this copy was changed from it"
+        } else if largest.tool {
+            "named as a tool"
+        } else if largest.compat && !first.compat {
+            "in a compatibility or legacy folder"
+        } else if first.named && !largest.named {
+            "not named after the folder"
+        } else if first.x64 && !largest.x64 {
+            "32-bit; this copy is 64-bit"
+        } else {
+            "ranked ahead by the folder's rules"
+        };
+        eprintln!(
+            "peerparty: library: {}: {} rather than the bigger {} ({why})",
+            folder.display(),
+            first.sort_key,
+            largest.sort_key
+        );
     }
     ranked.into_iter().next().map(|c| c.path)
 }

@@ -215,6 +215,7 @@ impl ShellPhase {
 
 /// Interactive Unified Zoom-Out Shell state driving Layer 2 GPU rendering + zoom animation
 /// + the full embedded PeerParty `App` (Library, Play Together, Settings).
+///
 /// Pointer cursor, visibility, and hardware-cursor tracking for the shell.
 struct PointerState {
     cursor: Pos2,
@@ -605,8 +606,8 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
                 && self.toast.as_ref().is_some_and(|t| {
                     let age = t.at.elapsed().as_secs_f32();
                     age < TOAST_IN_SECS + 0.015
-                        || (age >= TOAST_SHOW_SECS - TOAST_OUT_SECS - 0.015
-                            && age < TOAST_SHOW_SECS + 0.015)
+                        || (TOAST_SHOW_SECS - TOAST_OUT_SECS - 0.015..TOAST_SHOW_SECS + 0.015)
+                            .contains(&age)
                 }))
     }
 
@@ -1353,7 +1354,7 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
             return None;
         }
         let mut rgba = vec![0u8; c.px.len() * 4];
-        for (dst, &px) in rgba.chunks_exact_mut(4).zip(&c.px) {
+        for (dst, &px) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(&c.px) {
             // Canvas stores little-endian BGRA (0xAA_RR_GG_BB); swap R and B in one word op.
             let swizzled =
                 (px & 0xFF00_FF00) | ((px & 0x00FF_0000) >> 16) | ((px & 0x0000_00FF) << 16);

@@ -449,8 +449,10 @@ fn as_text(bytes: &[u8]) -> Option<(bool, Vec<u8>)> {
             return None;
         }
         let w: Vec<u16> = rest
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&c| u16::from_le_bytes(c))
             .collect();
         return String::from_utf16(&w).ok().map(|s| (true, s.into_bytes()));
     }

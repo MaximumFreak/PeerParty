@@ -813,9 +813,7 @@ static DECOY_CALLED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::
 fn probe_flat_id(arg_bytes: usize, class: &dyn Fn(*mut u64) -> u64) -> Option<Probe> {
     use std::sync::atomic::Ordering::Relaxed;
     static TRYING: Mutex<()> = Mutex::new("steam.obj.trying", ());
-    let Some(_trying) = TRYING.try_lock() else {
-        return None;
-    };
+    let _trying = TRYING.try_lock()?;
     match FLAT_ID.load(Relaxed) {
         ID_CLASS => {
             let mut id = 0u64;
@@ -1652,24 +1650,21 @@ pub fn attach(base: usize, exports: &[Export]) -> Vec<usize> {
     };
     if let Some(a) = find("SteamInternal_CreateInterface")
         .filter(|&a| unique("SteamInternal_CreateInterface", a))
+        && arm(&CREATE, a, detour_create as CreateFn)
     {
-        if arm(&CREATE, a, detour_create as CreateFn) {
-            patched.push(a);
-        }
+        patched.push(a);
     }
     if let Some(a) = find("SteamInternal_FindOrCreateUserInterface")
         .filter(|&a| unique("SteamInternal_FindOrCreateUserInterface", a))
+        && arm(&FIND_USER, a, detour_find_user as UserFn)
     {
-        if arm(&FIND_USER, a, detour_find_user as UserFn) {
-            patched.push(a);
-        }
+        patched.push(a);
     }
     if let Some(a) = find("SteamInternal_FindOrCreateGameServerInterface")
         .filter(|&a| unique("SteamInternal_FindOrCreateGameServerInterface", a))
+        && arm(&FIND_SERVER, a, detour_find_server as UserFn)
     {
-        if arm(&FIND_SERVER, a, detour_find_server as UserFn) {
-            patched.push(a);
-        }
+        patched.push(a);
     }
     let _ = FLAT_ALL.set(
         exports
@@ -2020,10 +2015,10 @@ mod rtti {
             let bases = at(hierarchy, 12, image)?;
             for i in 0..n {
                 let entry = at(bases, 4 * i, image)?;
-                if let Some(name) = at(entry, 0, image).and_then(|td| type_name(td)) {
-                    if !out.contains(&name) {
-                        out.push(name);
-                    }
+                if let Some(name) = at(entry, 0, image).and_then(|td| type_name(td))
+                    && !out.contains(&name)
+                {
+                    out.push(name);
                 }
             }
             Some(out)

@@ -479,10 +479,10 @@ crate::sys::ffi::ffi_fn! {
             unsafe { call(cb, &info) };
         });
         // Our own presence changed too.
-        if r == SUCCESS {
-            if let Some(me) = lan().map(|l| l.me()) {
-                later(move || changed(me));
-            }
+        if r == SUCCESS
+            && let Some(me) = lan().map(|l| l.me())
+        {
+            later(move || changed(me));
         }
     }
 }

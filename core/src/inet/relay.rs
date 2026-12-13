@@ -169,8 +169,8 @@ pub fn decode(d: &[u8]) -> Option<Frame<'_>> {
                 return None;
             }
             let mut tokens = Vec::with_capacity(count);
-            for c in d[HEAD_LEN + 1..].chunks_exact(16) {
-                tokens.push(c.try_into().ok()?);
+            for c in d[HEAD_LEN + 1..].as_chunks::<16>().0 {
+                tokens.push(*c);
             }
             Some(Frame::Peers { tokens })
         }

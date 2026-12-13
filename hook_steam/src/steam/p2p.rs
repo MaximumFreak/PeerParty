@@ -492,10 +492,10 @@ fn route(remote: u64) -> Option<(peerparty_core::PeerId, &'static str)> {
 
 /// Who sent a packet a client read: a game server for its replies, else the player.
 fn sender(p: &peerparty_core::Packet) -> u64 {
-    if p.socket.as_ref() == TO_CLIENT {
-        if let Some(id) = crate::steam::gs::server_id_of(p.peer) {
-            return id;
-        }
+    if p.socket.as_ref() == TO_CLIENT
+        && let Some(id) = crate::steam::gs::server_id_of(p.peer)
+    {
+        return id;
     }
     steam_id(p.peer)
 }

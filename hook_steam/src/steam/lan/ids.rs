@@ -19,14 +19,14 @@ pub(super) fn lan_steam_id(peer: PeerId) -> u64 {
 /// The SteamID book, worked out again when presence may have changed.
 pub(super) fn book() -> peerparty_core::sync::traced::MutexGuard<'static, crate::steam::ids::Book> {
     let mut b = crate::sys::lock(&BOOK);
-    if b.stale() {
-        if let Some(lan) = net::lan() {
-            b.mine = ME.load(Ordering::Relaxed);
-            if b.refresh(lan).clashed_now {
-                drop(b);
-                publish_presence();
-                b = crate::sys::lock(&BOOK);
-            }
+    if b.stale()
+        && let Some(lan) = net::lan()
+    {
+        b.mine = ME.load(Ordering::Relaxed);
+        if b.refresh(lan).clashed_now {
+            drop(b);
+            publish_presence();
+            b = crate::sys::lock(&BOOK);
         }
     }
     b

@@ -284,10 +284,10 @@ impl Game {
                     }
                 }
                 (Value::Byte(prop::MASTER_CLIENT_ID), v) => {
-                    if let Some(n) = v.as_i32() {
-                        if self.actor(n).is_some() {
-                            self.master = n;
-                        }
+                    if let Some(n) = v.as_i32()
+                        && self.actor(n).is_some()
+                    {
+                        self.master = n;
                     }
                 }
                 (Value::Byte(prop::LOBBY_PROPERTIES), Value::Strs(l)) => {

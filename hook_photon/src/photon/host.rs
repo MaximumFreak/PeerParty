@@ -188,10 +188,10 @@ fn read_ws(
     {
         return;
     }
-    if let Some(init) = hs.init {
-        if tx.send(Input::TcpFrame(sock, from, 0, true, init)).is_err() {
-            return;
-        }
+    if let Some(init) = hs.init
+        && tx.send(Input::TcpFrame(sock, from, 0, true, init)).is_err()
+    {
+        return;
     }
     let mut msg: Vec<u8> = Vec::new();
     let mut fragmented = false;

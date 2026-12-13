@@ -226,10 +226,11 @@ impl App {
         let armed = self.nav.binding_input.as_ref().is_some_and(|(_, _, a)| *a);
         let keys_idle = ui.ctx().input(|i| i.keys_down.is_empty());
         if !armed {
-            if active_dev.is_none() && keys_idle {
-                if let Some((_, _, a)) = self.nav.binding_input.as_mut() {
-                    *a = true;
-                }
+            if active_dev.is_none()
+                && keys_idle
+                && let Some((_, _, a)) = self.nav.binding_input.as_mut()
+            {
+                *a = true;
             }
         } else if let Some(dev) = active_dev {
             o.set_split_device(k, &dev.id, Some(&dev.label));

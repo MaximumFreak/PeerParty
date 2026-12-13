@@ -592,10 +592,10 @@ fn normalize_tool_name(s: &str) -> String {
 
 fn tool_score(dir_name: &str, preferred_norm: Option<&str>, is_custom: bool) -> i32 {
     let norm = normalize_tool_name(dir_name);
-    if let Some(pref) = preferred_norm {
-        if norm == pref || norm.contains(pref) || pref.contains(&norm) {
-            return 10_000;
-        }
+    if let Some(pref) = preferred_norm
+        && (norm == pref || norm.contains(pref) || pref.contains(&norm))
+    {
+        return 10_000;
     }
     let mut score = if is_custom { 400 } else { 500 };
     if norm.contains("experimental") {

@@ -127,10 +127,10 @@ pub fn start(
     }
     let inherited = env::current_dir().ok().map(|p| strip_verbatim(&p));
     let (cwd, cwd_why) = working_dir(&exe, t.cwd.as_deref(), root, inherited.as_deref());
-    if let Some(why) = cwd_why {
-        if !same_path(&cwd, exe.parent().unwrap_or(Path::new("."))) {
-            eprintln!("peerparty: working folder is {} ({why})", cwd.display());
-        }
+    if let Some(why) = cwd_why
+        && !same_path(&cwd, exe.parent().unwrap_or(Path::new(".")))
+    {
+        eprintln!("peerparty: working folder is {} ({why})", cwd.display());
     }
 
     let tree = tree::Tree::new(root);
@@ -266,10 +266,10 @@ pub fn start_session(
     }
     let inherited = env::current_dir().ok().map(|p| strip_verbatim(&p));
     let (cwd, cwd_why) = working_dir(&exe, t.cwd.as_deref(), root, inherited.as_deref());
-    if let Some(why) = cwd_why {
-        if !same_path(&cwd, exe.parent().unwrap_or(Path::new("."))) {
-            eprintln!("peerparty: working folder is {} ({why})", cwd.display());
-        }
+    if let Some(why) = cwd_why
+        && !same_path(&cwd, exe.parent().unwrap_or(Path::new(".")))
+    {
+        eprintln!("peerparty: working folder is {} ({why})", cwd.display());
     }
     let stamp = {
         let [y, mo, d, h, mi, s] = crate::platform::local_time();
@@ -1083,34 +1083,35 @@ fn working_dir(
     }
     let exe_dir = exe.parent().unwrap_or(Path::new("."));
     if let Some(root) = root {
-        if let Some(cur) = inherited {
-            if under_or_eq(cur, root) && !same_path(cur, exe_dir) && cur.is_dir() {
-                return (
-                    cur.to_path_buf(),
-                    Some("kept from the caller, inside the game's folder"),
-                );
-            }
+        if let Some(cur) = inherited
+            && under_or_eq(cur, root)
+            && !same_path(cur, exe_dir)
+            && cur.is_dir()
+        {
+            return (
+                cur.to_path_buf(),
+                Some("kept from the caller, inside the game's folder"),
+            );
         }
-        if let Some(name) = exe.file_name() {
-            if under_or_eq(exe_dir, root) && !same_path(exe_dir, root) {
-                let mut cur = exe_dir.parent();
-                while let Some(anc) = cur {
-                    if !under_or_eq(anc, root) {
-                        break;
-                    }
-                    if anc.join(name).is_file() {
-                        return (
-                            anc.to_path_buf(),
-                            Some(
-                                "same-named program sits in that folder; this build shares its data",
-                            ),
-                        );
-                    }
-                    if same_path(anc, root) {
-                        break;
-                    }
-                    cur = anc.parent();
+        if let Some(name) = exe.file_name()
+            && under_or_eq(exe_dir, root)
+            && !same_path(exe_dir, root)
+        {
+            let mut cur = exe_dir.parent();
+            while let Some(anc) = cur {
+                if !under_or_eq(anc, root) {
+                    break;
                 }
+                if anc.join(name).is_file() {
+                    return (
+                        anc.to_path_buf(),
+                        Some("same-named program sits in that folder; this build shares its data"),
+                    );
+                }
+                if same_path(anc, root) {
+                    break;
+                }
+                cur = anc.parent();
             }
         }
     }

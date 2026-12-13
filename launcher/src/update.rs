@@ -28,6 +28,7 @@
 //! - Linux verifies the ELF AppImage, stages a copy beside the running AppImage (from
 //!   `$APPIMAGE`, or `current_exe()` when unpacked), sets `0755`, atomically swaps it in,
 //!   and starts the new binary with `--updated`, putting the old one back if any step fails.
+//!
 //! The new process deletes the `.old` file.
 //!
 //! A copy that came with another app's add-on (an `extension.yaml` beside it) is the

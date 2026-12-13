@@ -300,8 +300,6 @@ impl Pads {
             .map_or_else(|| "a controller".to_string(), |k| k.name.clone())
     }
 
-    /// Every pad's buttons together, the stick folded into the d-pad.
-
     pub(super) fn seat_of(&self, id: &Seat) -> Option<usize> {
         self.seats
             .iter()

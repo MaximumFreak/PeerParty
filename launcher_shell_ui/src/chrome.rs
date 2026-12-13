@@ -801,8 +801,7 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
                                             && let (Some(code), Some(txt), Some(rw)) =
                                                 (&view.room_code, room_text.as_deref(), room_w)
                                             && ui.available_width() >= rw
-                                        {
-                                            if shell_chrome::status_pill(
+                                            && shell_chrome::status_pill(
                                                 ui,
                                                 txt,
                                                 Some(ACCENT_HI),
@@ -810,13 +809,12 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
                                             )
                                             .on_hover_text(t!("shell.copy_room_tip"))
                                             .clicked()
-                                            {
-                                                ui.ctx().copy_text(code.clone());
-                                                self.show_toast(
-                                                    t!("shell.room_copied", code = code),
-                                                    GOOD,
-                                                );
-                                            }
+                                        {
+                                            ui.ctx().copy_text(code.clone());
+                                            self.show_toast(
+                                                t!("shell.room_copied", code = code),
+                                                GOOD,
+                                            );
                                         }
                                     },
                                 );

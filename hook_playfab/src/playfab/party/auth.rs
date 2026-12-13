@@ -353,10 +353,10 @@ impl State {
                 })
                 .map(|a| a.key.clone())
                 .collect();
-            if !stale.is_empty() {
-                if let Err(e) = lan.update(&l.id, None, &[], &stale) {
-                    log!("party-lan dropping revoked invitations on {}: {e:?}", l.id);
-                }
+            if !stale.is_empty()
+                && let Err(e) = lan.update(&l.id, None, &[], &stale)
+            {
+                log!("party-lan dropping revoked invitations on {}: {e:?}", l.id);
             }
         }
         let Some(n) = self.networks.get(&net) else {
@@ -452,10 +452,10 @@ impl State {
                 "party-lan authentication in network {guid} failed ({result}): invitation {}",
                 p.invitation
             );
-            if let Some(n) = self.networks.get_mut(&net) {
-                if n.user == p.user {
-                    n.user = 0;
-                }
+            if let Some(n) = self.networks.get_mut(&net)
+                && n.user == p.user
+            {
+                n.user = 0;
             }
             let _ = lan.update(&guid, None, &[], &[AUTH_KEY.to_string()]);
         }

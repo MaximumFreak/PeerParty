@@ -576,7 +576,8 @@ impl PaneSlot {
                 keep_picture = true;
             } else if let Some(m) = flag.strip_prefix('m') {
                 monitor = m.parse::<u8>().ok()?;
-            } else if let Some(r) = flag.strip_prefix('r') {
+            } else {
+                let r = flag.strip_prefix('r')?;
                 rotation = match r {
                     "0" => 0,
                     "90" | "1" => 1,
@@ -584,8 +585,6 @@ impl PaneSlot {
                     "270" | "3" => 3,
                     _ => return None,
                 };
-            } else {
-                return None;
             }
         }
         Some(PaneSlot {

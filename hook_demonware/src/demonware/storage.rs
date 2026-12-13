@@ -490,36 +490,36 @@ fn handle_in(storage: &StorageDirs, task: u8, args: &[u8]) -> StorageReply {
             let _context = r.string();
             let owner = r.u64().unwrap_or(0);
             let mut results = Vec::new();
-            if let Some(dir) = user_dir_in(dw, owner) {
-                if let Ok(rd) = fs::read_dir(dir) {
-                    let mut list: Vec<(String, u32, u32)> = rd
-                        .flatten()
-                        .filter_map(|e| {
-                            let meta = e.metadata().ok()?;
-                            if !meta.is_file() || meta.len() > MAX_FILE_SIZE as u64 {
-                                return None;
-                            }
-                            let name = e.file_name().to_string_lossy().into_owned();
-                            let ts = meta
-                                .modified()
-                                .ok()
-                                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                                .map(|d| d.as_secs() as u32)
-                                .unwrap_or(0);
-                            Some((name, meta.len() as u32, ts))
-                        })
-                        .collect();
-                    list.sort_by(|a, b| a.0.cmp(&b.0));
-                    for (name, size, ts) in list.into_iter().take(MAX_LIST) {
-                        results.push(encode_file_info(
-                            &name,
-                            size,
-                            ts,
-                            ts,
-                            false,
-                            account_for(owner),
-                        ));
-                    }
+            if let Some(dir) = user_dir_in(dw, owner)
+                && let Ok(rd) = fs::read_dir(dir)
+            {
+                let mut list: Vec<(String, u32, u32)> = rd
+                    .flatten()
+                    .filter_map(|e| {
+                        let meta = e.metadata().ok()?;
+                        if !meta.is_file() || meta.len() > MAX_FILE_SIZE as u64 {
+                            return None;
+                        }
+                        let name = e.file_name().to_string_lossy().into_owned();
+                        let ts = meta
+                            .modified()
+                            .ok()
+                            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                            .map(|d| d.as_secs() as u32)
+                            .unwrap_or(0);
+                        Some((name, meta.len() as u32, ts))
+                    })
+                    .collect();
+                list.sort_by(|a, b| a.0.cmp(&b.0));
+                for (name, size, ts) in list.into_iter().take(MAX_LIST) {
+                    results.push(encode_file_info(
+                        &name,
+                        size,
+                        ts,
+                        ts,
+                        false,
+                        account_for(owner),
+                    ));
                 }
             }
             let note = format!("user file list: {} file(s)", results.len());

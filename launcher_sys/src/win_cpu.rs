@@ -44,7 +44,7 @@ pub fn query_cpu_sets() -> Vec<CpuSetEntry> {
             0,
         )
     };
-    if needed < 20 || needed > 4 * 1024 * 1024 {
+    if !(20..=4 * 1024 * 1024).contains(&needed) {
         return Vec::new();
     }
     let mut buf = vec![0u8; needed as usize];
@@ -106,8 +106,10 @@ pub fn partition_cpu_sets(sets: &[CpuSetEntry], instances: usize) -> Vec<Vec<u32
     }
     // Group logical processors into physical cores (keeping SMT siblings together), keyed by
     // (group, llc_index, efficiency_class, core_index).
-    let mut cores_by_domain: BTreeMap<(u16, u8), BTreeMap<u8, Vec<Vec<u32>>>> = BTreeMap::new();
-    let mut phys: BTreeMap<(u16, u8, u8, u8), Vec<(u8, u32)>> = BTreeMap::new();
+    type DomainCores = BTreeMap<(u16, u8), BTreeMap<u8, Vec<Vec<u32>>>>;
+    let mut cores_by_domain: DomainCores = BTreeMap::new();
+    type PhysCores = BTreeMap<(u16, u8, u8, u8), Vec<(u8, u32)>>;
+    let mut phys: PhysCores = BTreeMap::new();
     for s in sets {
         phys.entry((s.group, s.llc_index, s.efficiency_class, s.core_index))
             .or_default()

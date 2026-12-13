@@ -158,10 +158,10 @@ fn remember_twin(real: *const SecHandle, twin: SecHandle) {
     } else {
         Some(twin)
     };
-    if let Some(mut old) = displaced {
-        if let Some(orig) = FREE_CRED.get() {
-            unsafe { orig.call(&mut old) };
-        }
+    if let Some(mut old) = displaced
+        && let Some(orig) = FREE_CRED.get()
+    {
+        unsafe { orig.call(&mut old) };
     }
 }
 
@@ -203,15 +203,26 @@ crate::sys::ffi::ffi_fn! {
     ) -> i32 {
         let orig = ACQ_A.get().unwrap();
         let r = unsafe { orig.call(principal, package, use_, logon, auth, get_key, arg, cred, expiry) };
-        if r == 0 && is_schannel(&unsafe { c_text(package) }) {
-            if let Some(sc) = twin_cred(use_, auth) {
-                let mut twin: SecHandle = unsafe { std::mem::zeroed() };
-                let ok = unsafe {
-                    orig.call(principal, package, use_, logon, &sc as *const _ as *const c_void, get_key, arg, &mut twin, std::ptr::null_mut())
-                };
-                if ok == 0 {
-                    remember_twin(cred, twin);
-                }
+        if r == 0
+            && is_schannel(&unsafe { c_text(package) })
+            && let Some(sc) = twin_cred(use_, auth)
+        {
+            let mut twin: SecHandle = unsafe { std::mem::zeroed() };
+            let ok = unsafe {
+                orig.call(
+                    principal,
+                    package,
+                    use_,
+                    logon,
+                    &sc as *const _ as *const c_void,
+                    get_key,
+                    arg,
+                    &mut twin,
+                    std::ptr::null_mut(),
+                )
+            };
+            if ok == 0 {
+                remember_twin(cred, twin);
             }
         }
         r
@@ -232,15 +243,26 @@ crate::sys::ffi::ffi_fn! {
     ) -> i32 {
         let orig = ACQ_W.get().unwrap();
         let r = unsafe { orig.call(principal, package, use_, logon, auth, get_key, arg, cred, expiry) };
-        if r == 0 && is_schannel(&unsafe { w_text(package) }) {
-            if let Some(sc) = twin_cred(use_, auth) {
-                let mut twin: SecHandle = unsafe { std::mem::zeroed() };
-                let ok = unsafe {
-                    orig.call(principal, package, use_, logon, &sc as *const _ as *const c_void, get_key, arg, &mut twin, std::ptr::null_mut())
-                };
-                if ok == 0 {
-                    remember_twin(cred, twin);
-                }
+        if r == 0
+            && is_schannel(&unsafe { w_text(package) })
+            && let Some(sc) = twin_cred(use_, auth)
+        {
+            let mut twin: SecHandle = unsafe { std::mem::zeroed() };
+            let ok = unsafe {
+                orig.call(
+                    principal,
+                    package,
+                    use_,
+                    logon,
+                    &sc as *const _ as *const c_void,
+                    get_key,
+                    arg,
+                    &mut twin,
+                    std::ptr::null_mut(),
+                )
+            };
+            if ok == 0 {
+                remember_twin(cred, twin);
             }
         }
         r
@@ -294,10 +316,10 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     /// A context deleted: forgotten before its handle's values can come back.
     unsafe extern "system" fn delete_ctx(ctx: *mut SecHandle) -> i32 {
-        if let Some(k) = key(ctx) {
-            if let Some(s) = crate::sys::lock(&OURS).as_mut() {
-                s.remove(&k);
-            }
+        if let Some(k) = key(ctx)
+            && let Some(s) = crate::sys::lock(&OURS).as_mut()
+        {
+            s.remove(&k);
         }
         unsafe { DELETE_CTX.get().unwrap().call(ctx) }
     }

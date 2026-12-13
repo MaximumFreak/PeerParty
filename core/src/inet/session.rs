@@ -1962,7 +1962,8 @@ pub(super) fn tick_sessions_into(
         .iter()
         .map(|(a, s)| (*a, s.clone()))
         .collect();
-    let mut remove: Vec<(SocketAddr, Arc<SessionSlot>, Option<Bridge>, bool, String)> = Vec::new();
+    type RemovedSession = (SocketAddr, Arc<SessionSlot>, Option<Bridge>, bool, String);
+    let mut remove: Vec<RemovedSession> = Vec::new();
     let mut own6: Option<Vec<SocketAddr>> = None;
     for (_, slot) in entries {
         let mut s = slot.inner.lock();

@@ -263,9 +263,7 @@ fn game_caller() -> Option<String> {
     };
     let ours = owner(game_caller as *const () as usize);
     for &f in &frames[..n.min(frames.len())] {
-        let Some(m) = owner(f as usize) else {
-            return None;
-        };
+        let m = owner(f as usize)?;
         if Some(m) == ours {
             continue;
         }
@@ -426,10 +424,10 @@ fn note_created(name: *const u16, renamed: bool, handle: isize) {
         return;
     }
     let err = unsafe { GetLastError() };
-    if let Some(text) = read::wstr(name as usize) {
-        if !single_instance(&text, stem()) {
-            remember_renamed(&text);
-        }
+    if let Some(text) = read::wstr(name as usize)
+        && !single_instance(&text, stem())
+    {
+        remember_renamed(&text);
     }
     unsafe { SetLastError(err) };
 }
@@ -510,27 +508,27 @@ unsafe fn open_sync(
     let mut h = unsafe { hook.call(access, inherit, at) };
     if h == 0 && renamed.is_some() {
         let err = unsafe { GetLastError() };
-        if err == ERROR_FILE_NOT_FOUND {
-            if let Some(text) = read::wstr(name as usize) {
-                if !single_instance(&text, stem()) && !was_renamed_by_us(&text) {
-                    unsafe { SetLastError(prev_err) };
-                    h = unsafe { hook.call(access, inherit, name) };
-                    if h != 0 {
-                        log_unrenamed_open(api, &text);
-                        unsafe { SetLastError(prev_err) };
-                        return h;
-                    }
-                    let fb_err = unsafe { GetLastError() };
-                    unsafe {
-                        SetLastError(if fb_err != ERROR_FILE_NOT_FOUND {
-                            fb_err
-                        } else {
-                            err
-                        })
-                    };
-                    return 0;
-                }
+        if err == ERROR_FILE_NOT_FOUND
+            && let Some(text) = read::wstr(name as usize)
+            && !single_instance(&text, stem())
+            && !was_renamed_by_us(&text)
+        {
+            unsafe { SetLastError(prev_err) };
+            h = unsafe { hook.call(access, inherit, name) };
+            if h != 0 {
+                log_unrenamed_open(api, &text);
+                unsafe { SetLastError(prev_err) };
+                return h;
             }
+            let fb_err = unsafe { GetLastError() };
+            unsafe {
+                SetLastError(if fb_err != ERROR_FILE_NOT_FOUND {
+                    fb_err
+                } else {
+                    err
+                })
+            };
+            return 0;
         }
         unsafe { SetLastError(err) };
     }
@@ -806,14 +804,14 @@ crate::sys::ffi::ffi_fn! {
         // never create an unrenamed mapping).
         if h == 0 && keep.is_some() && crate::child::was_followed() {
             let err = unsafe { GetLastError() };
-            if let Some(text) = read::wstr(name as usize) {
-                if stem_only_match(&text, stem()) {
-                    h = unsafe { hook.call(access, inherit, name) };
-                    if h != 0 {
-                        log_starter_mapping(&text);
-                        unsafe { SetLastError(prev_err) };
-                        return h;
-                    }
+            if let Some(text) = read::wstr(name as usize)
+                && stem_only_match(&text, stem())
+            {
+                h = unsafe { hook.call(access, inherit, name) };
+                if h != 0 {
+                    log_starter_mapping(&text);
+                    unsafe { SetLastError(prev_err) };
+                    return h;
                 }
             }
             unsafe { SetLastError(err) };

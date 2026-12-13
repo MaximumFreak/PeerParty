@@ -955,16 +955,16 @@ pub fn serve(lan: &peerparty_core::Lan) {
         let mut reply = ask.to_vec();
         // Only someone this copy plays with: a LAN or room player, or a public one in a
         // lobby with us.
-        if lan.knows(p.peer) {
-            if let Some((id, key)) = make_client(&code) {
-                log!(
-                    "ugs relay: allocation {} for {} on code {code}",
-                    guid(&id),
-                    p.peer
-                );
-                reply.extend_from_slice(&id);
-                reply.extend_from_slice(&key);
-            }
+        if lan.knows(p.peer)
+            && let Some((id, key)) = make_client(&code)
+        {
+            log!(
+                "ugs relay: allocation {} for {} on code {code}",
+                guid(&id),
+                p.peer
+            );
+            reply.extend_from_slice(&id);
+            reply.extend_from_slice(&key);
         }
         lan.send(p.peer, SOCKET, CH_ANSWER, &reply, true, true, true);
     }

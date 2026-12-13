@@ -1509,11 +1509,9 @@ fn draw_instance_card(
                 },
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if show_reset {
-                    if mini_btn(ui, t!("input_stage.reset"), TEXT3) {
-                        profiles[idx] = InstanceInputs::auto();
-                        changed = true;
-                    }
+                if show_reset && mini_btn(ui, t!("input_stage.reset"), TEXT3) {
+                    profiles[idx] = InstanceInputs::auto();
+                    changed = true;
                 }
                 let watch = profiles[idx].mode == InstanceInputMode::WatchOnly;
                 if mini_btn(
@@ -1610,8 +1608,7 @@ fn draw_instance_card(
         let mut remove_port: Option<usize> = None;
         let mut swap_ports: Option<(usize, usize)> = None;
         let pad_len = profiles[idx].pads.len();
-        for port_i in 0..pad_len {
-            let binding = profiles[idx].pads[port_i];
+        for (port_i, &binding) in profiles[idx].pads.iter().enumerate() {
             let (label, col, dot) = match binding {
                 PadPortBinding::Auto => (
                     format!(
@@ -1720,12 +1717,12 @@ fn draw_instance_card(
             profiles[idx].mode = InstanceInputMode::Custom;
             changed = true;
         }
-        if profiles[idx].pads.len() < MAX_PADS_PER_INSTANCE {
-            if mini_btn(ui, &format!("+ {}", t!("input_stage.add_pad")), ACCENT_HI) {
-                profiles[idx].pads.push(PadPortBinding::AnyPad);
-                profiles[idx].mode = InstanceInputMode::Custom;
-                changed = true;
-            }
+        if profiles[idx].pads.len() < MAX_PADS_PER_INSTANCE
+            && mini_btn(ui, &format!("+ {}", t!("input_stage.add_pad")), ACCENT_HI)
+        {
+            profiles[idx].pads.push(PadPortBinding::AnyPad);
+            profiles[idx].mode = InstanceInputMode::Custom;
+            changed = true;
         }
     });
 

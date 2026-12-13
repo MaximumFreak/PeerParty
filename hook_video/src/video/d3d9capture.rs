@@ -547,8 +547,8 @@ impl D3d9Capture {
     fn collect(&mut self) {
         let mut order = [0usize; 4];
         let mut count = 0usize;
-        for i in 0..self.copies.len().min(order.len()) {
-            if self.copies[i].pending {
+        for (i, copy) in self.copies.iter().take(order.len()).enumerate() {
+            if copy.pending {
                 order[count] = i;
                 count += 1;
             }

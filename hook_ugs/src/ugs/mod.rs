@@ -107,11 +107,14 @@ fn ships_multiplayer() -> bool {
             }
         }
         let meta = data.join("il2cpp_data").join("Metadata").join("global-metadata.dat");
-        if let Ok(bytes) = std::fs::read(&meta) {
-            if let Some(m) = MARKERS.iter().find(|m| contains(&bytes, m)) {
-                log!("ugs: the game's IL2CPP metadata names {}: Unity's Lobby and Relay come to peerparty", String::from_utf8_lossy(m));
-                return true;
-            }
+        if let Ok(bytes) = std::fs::read(&meta)
+            && let Some(m) = MARKERS.iter().find(|m| contains(&bytes, m))
+        {
+            log!(
+                "ugs: the game's IL2CPP metadata names {}: Unity's Lobby and Relay come to peerparty",
+                String::from_utf8_lossy(m)
+            );
+            return true;
         }
         false
     })
@@ -274,10 +277,10 @@ pub fn start_pump() {
                         Event::PeerLeft(_) => touched.extend(lobby::tracked()),
                         // A player asking this copy's relay for an allocation (relay.rs).
                         Event::ChanRequest { peer, socket } if socket == relay::SOCKET => {
-                            if let Some(lan) = net::lan() {
-                                if lan.knows(peer) {
-                                    lan.accept(peer, relay::SOCKET);
-                                }
+                            if let Some(lan) = net::lan()
+                                && lan.knows(peer)
+                            {
+                                lan.accept(peer, relay::SOCKET);
                             }
                         }
                         _ => {}

@@ -402,10 +402,10 @@ impl<T> Mutex<T> {
                 nap = nap.min(end - now);
             }
             let holder = self.holder_now();
-            if holder.thread != 0 {
-                if let Some(text) = self.examine(&mut turn, site, start, holder) {
-                    emit(&text);
-                }
+            if holder.thread != 0
+                && let Some(text) = self.examine(&mut turn, site, start, holder)
+            {
+                emit(&text);
             }
             if let Some(g) = self.sleep(me, site, nap) {
                 return Some(g);

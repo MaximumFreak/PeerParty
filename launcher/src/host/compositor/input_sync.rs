@@ -192,10 +192,10 @@ impl CompositorWindow {
                 {
                     cur_focus = hit;
                     switched = Some(hit);
-                    if let Some(w) = self.outputs.get(monitor).and_then(Option::as_ref) {
-                        if let Some(h) = w.source_hwnd(hit) {
-                            win::notify_active(h as u64);
-                        }
+                    if let Some(w) = self.outputs.get(monitor).and_then(Option::as_ref)
+                        && let Some(h) = w.source_hwnd(hit)
+                    {
+                        win::notify_active(h as u64);
                     }
                 }
                 if let Some(held) = win::released(&ev) {
@@ -238,7 +238,7 @@ impl CompositorWindow {
                     w.forward_event(ev, cur_focus, instances);
                 }
             }
-            return switched;
+            switched
         }
         #[cfg(unix)]
         {
@@ -474,7 +474,7 @@ impl CompositorWindow {
                     }
                 }
             }
-            return switched;
+            switched
         }
         #[cfg(not(any(windows, unix)))]
         {
@@ -540,7 +540,7 @@ impl CompositorWindow {
             if let Some(w) = self.outputs.get(m).and_then(Option::as_ref) {
                 return w.pointer_into(i);
             }
-            return false;
+            false
         }
         #[cfg(unix)]
         {
@@ -548,7 +548,7 @@ impl CompositorWindow {
             if let Some(w) = self.outputs.get(m).and_then(Option::as_ref) {
                 return w.pointer_into(i);
             }
-            return false;
+            false
         }
         #[cfg(not(any(windows, unix)))]
         {
@@ -564,7 +564,7 @@ impl CompositorWindow {
             if let Some(w) = self.outputs.get(m).and_then(Option::as_ref) {
                 return w.cursor_for(i);
             }
-            return None;
+            None
         }
         #[cfg(unix)]
         {
@@ -596,7 +596,7 @@ impl CompositorWindow {
             let (ox, oy) = self
                 .screen_pane(i)
                 .map_or((bounds.x, bounds.y), |p| (p.x, p.y));
-            return Some((ox.saturating_add(gx), oy.saturating_add(gy)));
+            Some((ox.saturating_add(gx), oy.saturating_add(gy)))
         }
         #[cfg(not(any(windows, unix)))]
         {
@@ -618,7 +618,7 @@ impl CompositorWindow {
             if let Some(w) = self.outputs.get(m).and_then(Option::as_ref) {
                 return w.pane_projection(i, live_os, front);
             }
-            return peerparty_protocol::input_shm::PaneProjection::default();
+            peerparty_protocol::input_shm::PaneProjection::default()
         }
         #[cfg(unix)]
         {
@@ -654,7 +654,7 @@ impl CompositorWindow {
             }
             let flags = if live_os { POINTER_LIVE_OS } else { 0 }
                 | if front { POINTER_COMPOSITOR_FRONT } else { 0 };
-            return PaneProjection {
+            PaneProjection {
                 dest_x: bounds.x.saturating_add(dest.x),
                 dest_y: bounds.y.saturating_add(dest.y),
                 dest_w: dest.width,
@@ -662,7 +662,7 @@ impl CompositorWindow {
                 uv_bits: PaneProjection::uv_to_bits(uv),
                 compositor_hwnd: xid,
                 flags,
-            };
+            }
         }
         #[cfg(not(any(windows, unix)))]
         {
@@ -681,7 +681,7 @@ impl CompositorWindow {
                     dirty = true;
                 }
             }
-            return dirty;
+            dirty
         }
         #[cfg(not(windows))]
         false

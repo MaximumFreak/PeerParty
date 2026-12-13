@@ -1410,10 +1410,10 @@ static AVATAR_CRITERIA: AtomicU32 = AtomicU32::new(0);
 /// A LAN player by name (any case) or GalaxyID.
 fn find(spec: &str) -> Option<u64> {
     let spec = spec.trim();
-    if let Ok(id) = spec.parse::<u64>() {
-        if peer_of(id).is_some() {
-            return Some(id);
-        }
+    if let Ok(id) = spec.parse::<u64>()
+        && peer_of(id).is_some()
+    {
+        return Some(id);
     }
     if spec.eq_ignore_ascii_case(&my_name()) {
         return Some(my_id());

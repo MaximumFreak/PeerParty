@@ -323,9 +323,7 @@ impl Renderer {
             *mut usize,
             *mut u32,
         ) -> i32;
-        let Some(create_ptr) = com::proc(com::load("d3d11.dll"), c"D3D11On12CreateDevice") else {
-            return None;
-        };
+        let create_ptr = com::proc(com::load("d3d11.dll"), c"D3D11On12CreateDevice")?;
         let create: Create = unsafe { std::mem::transmute(create_ptr) };
         let (mut d11, mut ctx) = (0usize, 0usize);
         let hr = unsafe {

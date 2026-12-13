@@ -272,8 +272,8 @@ impl CursorBitmapSlot {
             put(&self.hotspot_x, hotspot_x as u32);
             put(&self.hotspot_y, hotspot_y as u32);
             put(&self.flags, CURSOR_BMP_VALID);
-            for (dst, chunk) in self.pixels[..count].iter().zip(bgra.chunks_exact(4)) {
-                let word = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+            for (dst, chunk) in self.pixels[..count].iter().zip(bgra.as_chunks::<4>().0) {
+                let word = u32::from_le_bytes(*chunk);
                 dst.store(word, Ordering::Relaxed);
             }
             put(&self.shape_gen, shape_gen);

@@ -436,12 +436,11 @@ fn texture(device: usize, w: u32, h: u32) -> Option<(HeldCom, HeldCom)> {
     let mut g = crate::sys::lock(&TEX);
     if g.as_ref()
         .is_some_and(|t| t.device != device || t.size != (w, h))
+        && let Some(t) = g.take()
     {
-        if let Some(t) = g.take() {
-            release(t.sb);
-            release(t.tex);
-            release(t.device);
-        }
+        release(t.sb);
+        release(t.tex);
+        release(t.device);
     }
     if g.is_none() {
         let mut tex = 0usize;

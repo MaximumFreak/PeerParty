@@ -175,12 +175,19 @@ crate::sys::ffi::ffi_fn! {
         if hr >= 0 && !out.is_null() && !clsid.is_null() && !iid.is_null() && unsafe { *clsid } == XNETWORKING {
             let obj = unsafe { *out };
             let iid = unsafe { *iid };
-            if obj != 0 && VERIFY.get().is_none() && (iid == XNETWORKING || iid == IID_XNETWORKING_2) && crate::xboxlive::wanted() {
-                if let Some(f) = unsafe { method(obj, SLOT_VERIFY_CERT) }
-                    && arm(&VERIFY, unsafe { std::mem::transmute::<usize, VerifyCert>(f) }, verify_cert, "XNetworkingVerifyServerCertificate")
-                {
-                    log!("xgameui: the GDK's certificate pin check hooked (PeerParty's Xbox Live hosts pass it)");
-                }
+            if obj != 0
+                && VERIFY.get().is_none()
+                && (iid == XNETWORKING || iid == IID_XNETWORKING_2)
+                && crate::xboxlive::wanted()
+                && let Some(f) = unsafe { method(obj, SLOT_VERIFY_CERT) }
+                && arm(
+                    &VERIFY,
+                    unsafe { std::mem::transmute::<usize, VerifyCert>(f) },
+                    verify_cert,
+                    "XNetworkingVerifyServerCertificate",
+                )
+            {
+                log!("xgameui: the GDK's certificate pin check hooked (PeerParty's Xbox Live hosts pass it)");
             }
         }
         hr

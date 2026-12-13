@@ -933,10 +933,10 @@ fn lobby_updates_room_expiry_cache_removal_and_groups() {
             .as_table()
             .unwrap()
             .clone();
-        if let Some(Value::Hashtable(v)) = table_get(&list, &Value::Str("duo".into())) {
-            if table_get(v, &Value::Byte(251)) == Some(&Value::Bool(true)) {
-                break;
-            }
+        if let Some(Value::Hashtable(v)) = table_get(&list, &Value::Str("duo".into()))
+            && table_get(v, &Value::Byte(251)) == Some(&Value::Bool(true))
+        {
+            break;
         }
     }
     host.stop();
@@ -1348,10 +1348,10 @@ impl TcpClient {
             .unwrap();
         self.frame(&bytes);
         loop {
-            if let Msg::Response(r) = self.read() {
-                if r.code == code {
-                    return r;
-                }
+            if let Msg::Response(r) = self.read()
+                && r.code == code
+            {
+                return r;
             }
         }
     }
@@ -1441,10 +1441,10 @@ impl WsClient {
         self.s.write_all(&f).unwrap();
         loop {
             let (_, _, data) = crate::util::ws::read_frame(&mut self.s, 1 << 20).unwrap();
-            if let Ok((Msg::Response(r), _)) = Proto::V18.decode(&data, None) {
-                if r.code == code {
-                    return r;
-                }
+            if let Ok((Msg::Response(r), _)) = Proto::V18.decode(&data, None)
+                && r.code == code
+            {
+                return r;
             }
         }
     }

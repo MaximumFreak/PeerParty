@@ -306,11 +306,12 @@ impl Chat {
                     }
                     let ch = self.channels.entry(key).or_default();
                     ch.active = std::time::Instant::now();
-                    if ch.subscribers.is_empty() && names.len() == 1 {
-                        if let Some((max, publish)) = props {
-                            ch.max_subscribers = max;
-                            ch.publish_subscribers = publish;
-                        }
+                    if ch.subscribers.is_empty()
+                        && names.len() == 1
+                        && let Some((max, publish)) = props
+                    {
+                        ch.max_subscribers = max;
+                        ch.publish_subscribers = publish;
                     }
                     let full = ch.max_subscribers > 0
                         && ch.subscribers.len() as i32 >= ch.max_subscribers
@@ -355,24 +356,24 @@ impl Chat {
                     (key::CHANNELS, Value::Strs(names.clone())),
                     (key::SUBSCRIBE_RESULTS, Value::Bools(results)),
                 ];
-                if names.len() == 1 && ok_single {
-                    if let Some(ch) = self.channels.get(&(app.clone(), names[0].clone())) {
-                        if ch.publish_subscribers {
-                            params.push((key::PROPERTIES, props_value(ch)));
-                            let mut who = Vec::new();
-                            for id in ch
-                                .subscribers
-                                .iter()
-                                .filter_map(|s| self.users.get(s))
-                                .map(|u| &u.id)
-                            {
-                                if !who.contains(id) {
-                                    who.push(id.clone());
-                                }
-                            }
-                            params.push((key::CHANNEL_SUBSCRIBERS, Value::Strs(who)));
+                if names.len() == 1
+                    && ok_single
+                    && let Some(ch) = self.channels.get(&(app.clone(), names[0].clone()))
+                    && ch.publish_subscribers
+                {
+                    params.push((key::PROPERTIES, props_value(ch)));
+                    let mut who = Vec::new();
+                    for id in ch
+                        .subscribers
+                        .iter()
+                        .filter_map(|s| self.users.get(s))
+                        .map(|u| &u.id)
+                    {
+                        if !who.contains(id) {
+                            who.push(id.clone());
                         }
                     }
+                    params.push((key::CHANNEL_SUBSCRIBERS, Value::Strs(who)));
                 }
                 // The subscribe event comes before any history for it.
                 out.insert(0, (conn, event(ev::SUBSCRIBE, params)));
@@ -382,26 +383,27 @@ impl Chat {
                     .and_then(Value::as_strs)
                     .unwrap_or_default();
                 for name in &names {
-                    if let Some(ch) = self.channels.get_mut(&(app.clone(), name.clone())) {
-                        if ch.subscribers.remove(&conn) && ch.publish_subscribers {
-                            let still_in = ch.subscribers.iter().any(|s| {
-                                self.users
-                                    .get(s)
-                                    .is_some_and(|x| x.app == app && x.id == me)
-                            });
-                            if !still_in {
-                                for s in &ch.subscribers {
-                                    out.push((
-                                        *s,
-                                        event(
-                                            ev::USER_UNSUBSCRIBED,
-                                            vec![
-                                                (key::CHANNEL, Value::Str(name.clone())),
-                                                (key::USER_ID, Value::Str(me.clone())),
-                                            ],
-                                        ),
-                                    ));
-                                }
+                    if let Some(ch) = self.channels.get_mut(&(app.clone(), name.clone()))
+                        && ch.subscribers.remove(&conn)
+                        && ch.publish_subscribers
+                    {
+                        let still_in = ch.subscribers.iter().any(|s| {
+                            self.users
+                                .get(s)
+                                .is_some_and(|x| x.app == app && x.id == me)
+                        });
+                        if !still_in {
+                            for s in &ch.subscribers {
+                                out.push((
+                                    *s,
+                                    event(
+                                        ev::USER_UNSUBSCRIBED,
+                                        vec![
+                                            (key::CHANNEL, Value::Str(name.clone())),
+                                            (key::USER_ID, Value::Str(me.clone())),
+                                        ],
+                                    ),
+                                ));
                             }
                         }
                     }
