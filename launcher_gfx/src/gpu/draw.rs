@@ -569,7 +569,7 @@ impl Renderer {
                     && let Some((tex, srv)) =
                         self.upload_cursor_tex(meta.width, meta.height, &pixels)
                 {
-                    pane.cursor_tex = Some(CursorTex {
+                    let cur = pane.cursor_tex.insert(CursorTex {
                         tex,
                         srv,
                         shape_gen: meta.shape_gen,
@@ -580,7 +580,6 @@ impl Renderer {
                         is_fallback: false,
                         accent: pane.draw.accent,
                     });
-                    let cur = pane.cursor_tex.as_ref().unwrap();
                     return Some((cur.srv, cur.width, cur.height, cur.hot_x, cur.hot_y));
                 }
             }
@@ -594,7 +593,7 @@ impl Renderer {
         }
         let pixels = fallback_arrow_bgra(pane.draw.accent);
         let (tex, srv) = self.upload_cursor_tex(24, 24, &pixels)?;
-        pane.cursor_tex = Some(CursorTex {
+        let cur = pane.cursor_tex.insert(CursorTex {
             tex,
             srv,
             shape_gen: 0,
@@ -605,7 +604,6 @@ impl Renderer {
             is_fallback: true,
             accent: pane.draw.accent,
         });
-        let cur = pane.cursor_tex.as_ref().unwrap();
         Some((cur.srv, cur.width, cur.height, cur.hot_x, cur.hot_y))
     }
 

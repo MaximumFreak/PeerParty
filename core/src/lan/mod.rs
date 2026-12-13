@@ -1426,7 +1426,9 @@ impl Lan {
                 .map(|(id, _)| *id)
                 .collect();
             for id in internet {
-                let p = s.peers.get_mut(&id).unwrap();
+                let Some(p) = s.peers.get_mut(&id) else {
+                    continue;
+                };
                 p.bye = true;
                 dropped += 1;
                 if p.connected() {
@@ -1893,9 +1895,13 @@ impl Lan {
             .iter_mut()
             .filter(|(_, p)| p.presence_late.is_some())
             .filter_map(|(id, p)| {
-                p.presences
+                if !p
+                    .presences
                     .take(now, PUBLIC_PRESENCE_BURST, PUBLIC_PRESENCE_EVERY)
-                    .then(|| (*id, p.presence_late.take().unwrap()))
+                {
+                    return None;
+                }
+                p.presence_late.take().map(|kv| (*id, kv))
             })
             .collect();
         for (id, kv) in late {
@@ -2519,7 +2525,9 @@ impl Sink for Inner {
                 // open until the peer's `Moved` comes back, so neither side loses what
                 // was queued on it, and what comes on the new one meanwhile waits for the
                 // old one to finish, so order is kept.
-                let p = s.peers.get_mut(&conn.peer).unwrap();
+                let Some(p) = s.peers.get_mut(&conn.peer) else {
+                    return false;
+                };
                 old.send(&Msg::Moved);
                 let done = p.moved_off.take().is_some_and(|c| Arc::ptr_eq(&c, &old));
                 if done {
@@ -2561,7 +2569,9 @@ impl Sink for Inner {
                     old.since.elapsed().as_secs()
                 ));
                 if !self.grace.is_zero() {
-                    let p = s.peers.get_mut(&conn.peer).unwrap();
+                    let Some(p) = s.peers.get_mut(&conn.peer) else {
+                        return false;
+                    };
                     self.come_back(p, conn, name);
                     old.close();
                     return true;
@@ -2577,7 +2587,9 @@ impl Sink for Inner {
                     return false;
                 }
                 old.retire();
-                let p = s.peers.get_mut(&conn.peer).unwrap();
+                let Some(p) = s.peers.get_mut(&conn.peer) else {
+                    return false;
+                };
                 p.conn = conn.clone();
                 if p.moved_off.as_ref().is_some_and(|c| Arc::ptr_eq(c, &old)) {
                     p.moved_off = None;

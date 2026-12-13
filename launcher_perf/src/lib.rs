@@ -1645,13 +1645,13 @@ fn next_down_cap(current: Option<u16>, lo_fps: f32, avg_fps: f32, hi_fps: f32) -
                     let t = f32::from(tier);
                     t <= sustain * 1.12 && t < hi_fps * 0.95
                 })
-                .unwrap_or(*AUTO_PACE_TIERS.last().unwrap())
+                .unwrap_or(AUTO_PACE_TIERS[AUTO_PACE_TIERS.len() - 1])
         }
         Some(cur) => AUTO_PACE_TIERS
             .iter()
             .copied()
             .find(|&tier| tier < cur)
-            .unwrap_or(*AUTO_PACE_TIERS.last().unwrap()),
+            .unwrap_or(AUTO_PACE_TIERS[AUTO_PACE_TIERS.len() - 1]),
     }
 }
 

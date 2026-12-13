@@ -125,7 +125,9 @@ impl Server {
         match data.first().copied() {
             Some(wire::COMMAND) => self.command(actor, data, now, &mut out),
             Some(wire::V2) if self.conns.contains_key(&actor) => {
-                self.conns.get_mut(&actor).unwrap().last_recv_ms = now;
+                if let Some(c) = self.conns.get_mut(&actor) {
+                    c.last_recv_ms = now;
+                }
                 self.transport(actor, data, now, &mut out);
             }
             Some(_) if !self.conns.contains_key(&actor) => {
@@ -246,7 +248,9 @@ impl Server {
             id = id.wrapping_add(1);
         }
         self.next_id = id.wrapping_add(1);
-        let c = self.conns.get_mut(&actor).unwrap();
+        let Some(c) = self.conns.get_mut(&actor) else {
+            return;
+        };
         c.player_data = id;
         let raw = c.raw();
         let mut o = Obj::structure(id, PLAYER_DATA_WORDS, PLAYER_DATA_TYPE, NONE, tick);
@@ -370,7 +374,9 @@ impl Server {
             self.log_unknown(actor, "unknown V2 packet kind", data);
             return;
         }
-        let c = self.conns.get_mut(&actor).unwrap();
+        let Some(c) = self.conns.get_mut(&actor) else {
+            return;
+        };
         let d = distance(h.seq, c.recv_seq);
         if d.abs() >= wire::SEQUENCE_SPAN || d == 0 || d <= -64 {
             return;
@@ -504,11 +510,13 @@ impl Server {
             };
             if ok {
                 g.left -= 1;
-                if g.left == 0 {
-                    delivered.push(c.game_groups.remove(&f.group).unwrap().env);
+                if g.left == 0
+                    && let Some(removed) = c.game_groups.remove(&f.group)
+                {
+                    delivered.push(removed.env);
                 }
-            } else {
-                lost.push(c.game_groups.remove(&f.group).unwrap().env);
+            } else if let Some(removed) = c.game_groups.remove(&f.group) {
+                lost.push(removed.env);
             }
         }
         for e in delivered {
@@ -579,7 +587,9 @@ impl Server {
         }
         let started = self.core.started_ms.unwrap_or(now);
         let client_tick_ms = self.tick_ms() / f64::from(self.tick_step());
-        let c = self.conns.get_mut(&actor).unwrap();
+        let Some(c) = self.conns.get_mut(&actor) else {
+            return;
+        };
         if tick > c.input_tick || c.input_tick.saturating_sub(tick) > 8 {
             c.input_tick = tick;
             let due = started as f64 + f64::from(tick - 1) * client_tick_ms;
@@ -671,17 +681,21 @@ impl Server {
             };
             self.objects.insert(id, Obj::new(ws, tick));
             // Its creator has it.
-            self.conns.get_mut(&actor).unwrap().objects.insert(
-                id,
-                SentObj {
-                    tick,
-                    create: false,
-                    create_in_flight: false,
-                },
-            );
+            if let Some(c) = self.conns.get_mut(&actor) {
+                c.objects.insert(
+                    id,
+                    SentObj {
+                        tick,
+                        create: false,
+                        create_in_flight: false,
+                    },
+                );
+            }
             return;
         }
-        let o = self.objects.get_mut(&id).unwrap();
+        let Some(o) = self.objects.get_mut(&id) else {
+            return;
+        };
         if !may_write(o.authority(), raw, master_raw) {
             // The server's structs come back unchanged from clients now and then; only a
             // player writing another player's object is news.
@@ -722,7 +736,9 @@ impl Server {
     }
 
     fn incoming(&mut self, actor: i32, mut m: Msg) {
-        let c = self.conns.get_mut(&actor).unwrap();
+        let Some(c) = self.conns.get_mut(&actor) else {
+            return;
+        };
         m.source = c.raw();
         if !m.reliable() {
             self.route(actor, m);
@@ -780,7 +796,7 @@ impl Server {
         }
         let mut full = Vec::new();
         for a in self.targets(actor, m.flags, m.target) {
-            if !self.conns.get_mut(&a).unwrap().queue(m.clone()) {
+            if self.conns.get_mut(&a).is_some_and(|c| !c.queue(m.clone())) {
                 full.push(a);
             }
         }
@@ -875,7 +891,9 @@ impl Server {
             self.log.push(format!("photon: Fusion 2.1 Shared: reliable data from player {} to {target} dropped ({} bytes): nobody to take it", raw - 1, body.len() - 32));
         }
         for a in targets {
-            let c = self.conns.get_mut(&a).unwrap();
+            let Some(c) = self.conns.get_mut(&a) else {
+                continue;
+            };
             if c.stream_bytes() + data.len() > STREAM_BYTES_MAX {
                 self.log.push(format!("photon: Fusion 2.1 Shared: reliable data from player {} to actor {a} dropped (queue full)", raw - 1));
                 continue;
@@ -940,7 +958,9 @@ impl Server {
     fn send_state(&mut self, actor: i32, out: &mut Out) {
         let tick = self.core.tick;
         let master_raw = self.master_raw();
-        let c = self.conns.get_mut(&actor).unwrap();
+        let Some(c) = self.conns.get_mut(&actor) else {
+            return;
+        };
         if c.window.len() >= WINDOW_LIMIT {
             return;
         }
@@ -1048,7 +1068,9 @@ impl Server {
     }
 
     fn flush_stream(&mut self, actor: i32, out: &mut Out) {
-        let c = self.conns.get_mut(&actor).unwrap();
+        let Some(c) = self.conns.get_mut(&actor) else {
+            return;
+        };
         for _ in 0..STREAM_PER_TICK {
             if c.window.len() >= WINDOW_LIMIT {
                 break;
