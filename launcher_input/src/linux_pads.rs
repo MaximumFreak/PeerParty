@@ -504,7 +504,7 @@ impl Translate {
 #[cfg(target_os = "linux")]
 pub(crate) use device::{FfHandle, clear_non_gamepads, watch_hotplug};
 #[cfg(unix)]
-pub(crate) use device::{list_kbm_devices, scan};
+pub(crate) use device::{list_kbm_devices, list_kbm_devices_with_wake, scan};
 
 /// Linux UAPI `<linux/input.h>` force-feedback structs for `EVIOCSFF` (`FF_RUMBLE`).
 #[cfg(any(target_os = "linux", test))]
@@ -872,34 +872,94 @@ mod device {
         out
     }
 
-    /// Enumerates physical keyboards and mice visible in `/dev/input/event*` for Input Stage.
-    /// Static device descriptors are cached for 2 s so UI frames never re-open and `ioctl()`
-    /// every `/dev/input/event*` node; live Touch-to-Identify activity is overlaid on every call.
-    pub fn list_kbm_devices() -> Vec<KbmDeviceInfo> {
-        static CACHE: std::sync::OnceLock<Mutex<Option<(std::time::Instant, Vec<KbmDeviceInfo>)>>> =
-            std::sync::OnceLock::new();
-        let cache = CACHE.get_or_init(|| Mutex::new(None));
-        let mut out = {
-            let guard = cache.lock();
-            if let Some((at, entries)) = guard.as_ref()
-                && at.elapsed() < std::time::Duration::from_secs(2)
-            {
-                Some(entries.clone())
-            } else {
-                None
+    #[derive(Default)]
+    struct KbmListCache {
+        entries: Vec<KbmDeviceInfo>,
+        cached_gen: u64,
+        updated_at: Option<std::time::Instant>,
+        in_flight: bool,
+        wake: Option<Box<dyn FnOnce() + Send>>,
+    }
+
+    /// Enumerates physical keyboards and mice visible in `/dev/input/event*` for Input Stage
+    /// without blocking the caller: returns the cached snapshot immediately and refreshes on
+    /// a background thread when uninitialized, stale, or after an evdev hotplug event.
+    pub fn list_kbm_devices_with_wake(
+        wake: Option<Box<dyn FnOnce() + Send>>,
+    ) -> Vec<KbmDeviceInfo> {
+        static CACHE: std::sync::OnceLock<Mutex<KbmListCache>> = std::sync::OnceLock::new();
+        let cache = CACHE.get_or_init(|| Mutex::new(KbmListCache::default()));
+        let cur_gen = crate::input_hub::linux_raw::hotplug_gen();
+        let ttl = if crate::input_hub::linux_raw::is_inotify_active() {
+            std::time::Duration::from_secs(15)
+        } else {
+            std::time::Duration::from_secs(4)
+        };
+        let (mut out, spawn) = {
+            let mut guard = cache.lock();
+            let stale = guard
+                .updated_at
+                .is_none_or(|at| guard.cached_gen != cur_gen || at.elapsed() >= ttl);
+            let mut should_spawn = false;
+            if stale {
+                if wake.is_some() && guard.wake.is_none() {
+                    guard.wake = wake;
+                }
+                if !guard.in_flight {
+                    guard.in_flight = true;
+                    should_spawn = true;
+                }
             }
+            (guard.entries.clone(), should_spawn)
+        };
+        if spawn
+            && std::thread::Builder::new()
+                .name("peerparty-kbm-enum".into())
+                .spawn(move || {
+                    for attempt in 0..4 {
+                        let gen_before = crate::input_hub::linux_raw::hotplug_gen();
+                        let fresh = enumerate_kbm_devices();
+                        let gen_after = crate::input_hub::linux_raw::hotplug_gen();
+                        let (done, wake_cb) = {
+                            let mut guard = cache.lock();
+                            let changed = guard.entries != fresh || guard.updated_at.is_none();
+                            guard.entries = fresh;
+                            guard.cached_gen = gen_before;
+                            guard.updated_at = Some(std::time::Instant::now());
+                            if gen_after != gen_before && attempt < 3 {
+                                (false, None)
+                            } else {
+                                guard.in_flight = false;
+                                let cb = if changed { guard.wake.take() } else { None };
+                                guard.wake = None;
+                                (true, cb)
+                            }
+                        };
+                        if done {
+                            if let Some(w) = wake_cb {
+                                w();
+                            }
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                    }
+                })
+                .is_err()
+        {
+            let mut guard = cache.lock();
+            guard.in_flight = false;
+            guard.wake = None;
         }
-        .unwrap_or_else(|| {
-            let fresh = enumerate_kbm_devices();
-            *cache.lock() = Some((std::time::Instant::now(), fresh.clone()));
-            fresh
-        });
         for d in &mut out {
             let (active, last_activity) = crate::input_hub::linux_raw::activity_for(d.key);
             d.active = active;
             d.last_activity = last_activity;
         }
         out
+    }
+
+    pub fn list_kbm_devices() -> Vec<KbmDeviceInfo> {
+        list_kbm_devices_with_wake(None)
     }
 
     /// Opens every gamepad in `/dev/input` not read yet, each read on one of `threads`.

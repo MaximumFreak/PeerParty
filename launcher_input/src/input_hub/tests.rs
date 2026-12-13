@@ -501,6 +501,40 @@ fn raw_mouse_reports_read_as_events() {
         raw::mouse_events(4, 1, 0, 0, 500, 500).is_empty(),
         "absolute positions aren't motion"
     );
+    // All three mouse sub-events (buttons + wheel + motion) fit in the stack batch.
+    assert_eq!(
+        raw::mouse_events(4, 0, 0x0001 | 0x0400, 120u16, 5, -7),
+        [
+            RawEvent::Buttons {
+                device: 4,
+                down: MOUSE_LEFT,
+                up: 0,
+            },
+            RawEvent::Wheel {
+                device: 4,
+                delta: 120,
+            },
+            RawEvent::Motion {
+                device: 4,
+                dx: 5,
+                dy: -7,
+            },
+        ]
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn raw_device_change_filter_ignores_unrelated_events() {
+    assert!(raw::is_relevant_device_change(raw::DBT_DEVNODES_CHANGED));
+    assert!(raw::is_relevant_device_change(raw::DBT_DEVICEARRIVAL));
+    assert!(raw::is_relevant_device_change(
+        raw::DBT_DEVICEREMOVECOMPLETE
+    ));
+    assert!(!raw::is_relevant_device_change(0));
+    assert!(!raw::is_relevant_device_change(0x0018)); // DBT_CONFIGCHANGED
+    assert!(!raw::is_relevant_device_change(0x8001)); // DBT_DEVICEQUERYREMOVE
+    assert!(!raw::is_relevant_device_change(0x8006)); // DBT_CUSTOMEVENT
 }
 
 /// A block's snapshot is the one the hook reads from the same mapping; an unchanged

@@ -1791,11 +1791,14 @@ impl App {
             #[cfg(not(unix))]
             let stage_front = ctx.input(|i| i.focused) && platform::in_front();
             let active_pad = if stage_front {
-                self.nav.pads.active_device()
+                pads.iter().find(|d| d.active).cloned()
             } else {
                 None
             };
-            let kbm = crate::host::input_hub::list_kbm_devices();
+            let kbm_ctx = ctx.clone();
+            let kbm = crate::host::input_hub::list_kbm_devices_with_wake(move || {
+                kbm_ctx.request_repaint();
+            });
             let (closed, changed) = input_stage::show_modal(
                 &ctx,
                 &mut stage,

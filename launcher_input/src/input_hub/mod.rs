@@ -35,7 +35,13 @@ pub(crate) fn raw_hotplug_active() -> bool {
 }
 
 #[cfg(windows)]
-pub use raw::RawInput;
+static SESSION_RAW_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(windows)]
+pub(super) fn session_raw_active() -> bool {
+    SESSION_RAW_COUNT.load(std::sync::atomic::Ordering::Acquire) > 0
+}
+
 #[cfg(test)]
 pub use routing::route_profile;
 pub use routing::{
@@ -81,6 +87,10 @@ pub struct InputHub {
     /// Whether this hub has ensured the process-wide Raw Input / evdev thread is running.
     #[cfg(any(windows, unix))]
     raw_started: bool,
+    /// Whether this hub incremented `SESSION_RAW_COUNT` (kept separate from `raw_started` so
+    /// tests that stub `raw_started = true` never underflow the global count on drop).
+    #[cfg(windows)]
+    session_raw_counted: bool,
     /// Off Windows/Unix the keyboards and mice come in through `apply_raw`.
     #[cfg(not(any(windows, unix)))]
     kbm: Kbm,
@@ -126,6 +136,8 @@ impl InputHub {
             pairs: HashMap::new(),
             #[cfg(any(windows, unix))]
             raw_started: false,
+            #[cfg(windows)]
+            session_raw_counted: false,
             #[cfg(not(any(windows, unix)))]
             kbm: Kbm::default(),
             kbm_focus: None,
@@ -231,6 +243,10 @@ impl InputHub {
     fn want_kbm(&mut self) {
         #[cfg(windows)]
         if !self.raw_started {
+            if !self.session_raw_counted {
+                SESSION_RAW_COUNT.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                self.session_raw_counted = true;
+            }
             // Reuse the single process-wide Raw Input thread so session start/exit
             // never clobbers or removes global `RegisterRawInputDevices` registration.
             raw::ensure_global_monitor();
@@ -915,8 +931,17 @@ fn apply_pad_held(snapshot: &mut InputSnapshot) {
     }
 }
 
+#[cfg(windows)]
+impl Drop for InputHub {
+    fn drop(&mut self) {
+        if self.session_raw_counted {
+            SESSION_RAW_COUNT.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+        }
+    }
+}
+
 /// Enumerates all connected physical keyboards and mice with friendly product names and
-/// live Touch-to-Identify activity readouts (safe to call from the launcher UI or overlay).
+/// live Touch-to-Identify activity readouts (non-blocking; refreshes off the calling thread).
 pub fn list_kbm_devices() -> Vec<KbmDeviceInfo> {
     #[cfg(windows)]
     {
@@ -928,6 +953,24 @@ pub fn list_kbm_devices() -> Vec<KbmDeviceInfo> {
     }
     #[cfg(not(any(windows, unix)))]
     {
+        Vec::new()
+    }
+}
+
+/// Like `list_kbm_devices`, invoking `wake` if an asynchronous background refresh updates
+/// the cached list (e.g. `ctx.request_repaint()` for the launcher UI).
+pub fn list_kbm_devices_with_wake(wake: impl FnOnce() + Send + 'static) -> Vec<KbmDeviceInfo> {
+    #[cfg(windows)]
+    {
+        raw::list_devices_with_wake(Some(Box::new(wake)))
+    }
+    #[cfg(unix)]
+    {
+        crate::linux_pads::list_kbm_devices_with_wake(Some(Box::new(wake)))
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = wake;
         Vec::new()
     }
 }

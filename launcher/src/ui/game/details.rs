@@ -1,6 +1,7 @@
 //! Main game details panel: header, Play button, diagnostics banner, network switch,
 //! who-can-join card, Steam app ID check, root program hint, and folding option sections.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use eframe::egui::{self, Color32, CornerRadius, Rect, Sense, Vec2, pos2, vec2};
@@ -14,7 +15,10 @@ use crate::ui::scan::{Game, Source};
 use crate::ui::store::{self, GameOptions};
 use crate::ui::theme::{self, ACCENT, ACCENT_HI, TEXT, TEXT2, TEXT3};
 use crate::ui::widgets::{self, Kind};
-use crate::ui::{Action, App, SteamIdState, View, compat, first_focus, fx, mainexe, together};
+use crate::ui::{
+    Action, App, ProgramsState, RootExesState, SteamIdState, View, compat, first_focus, fx,
+    mainexe, together,
+};
 
 /// How long the Play button's spark lasts.
 const SPARK: Duration = Duration::from_millis(900);
@@ -465,7 +469,8 @@ impl App {
 
     /// For a scanned folder game whose auto-picked program lives in a subfolder while
     /// a non-tool program sits in the folder's root, offer a quiet inline switch without
-    /// digging into Advanced. Disappears once an override is picked.
+    /// digging into Advanced. Disappears once an override is picked. Scanned off the UI
+    /// thread so sleeping drives or AV scans on PE reads never stall opening the panel.
     fn root_program_hint(&mut self, ui: &mut egui::Ui, g: &Game, key: &str, o: &mut GameOptions) {
         if g.source != Source::Folder || o.exe.is_some() {
             return;
@@ -476,17 +481,36 @@ impl App {
         if rel.components().count() < 2 {
             return;
         }
-        let need_load = !matches!(&self.lib.root_exes, Some((k, _)) if k == key);
-        if need_load {
-            self.lib.root_exes = Some((key.to_string(), mainexe::root_programs(&g.dir)));
+        let mut finished: Option<(String, Vec<PathBuf>)> = None;
+        if let RootExesState::Loading(k, rx) = &self.lib.root_exes {
+            match rx.try_recv() {
+                Ok(list) => finished = Some((k.clone(), list)),
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(_) => finished = Some((k.clone(), Vec::new())),
+            }
         }
-        let Some(first_root) = self
-            .lib
-            .root_exes
-            .as_ref()
-            .and_then(|(_, list)| list.first())
-            .cloned()
-        else {
+        if let Some((k, list)) = finished {
+            self.lib.root_exes = RootExesState::Ready(k, list);
+        }
+        let matches_key = match &self.lib.root_exes {
+            RootExesState::Loading(k, _) | RootExesState::Ready(k, _) => k == key,
+            RootExesState::Empty => false,
+        };
+        if !matches_key {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let dir_bg = g.dir.clone();
+            let ctx = self.ctx.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(mainexe::root_programs(&dir_bg));
+                ctx.request_repaint();
+            });
+            self.lib.root_exes = RootExesState::Loading(key.to_string(), rx);
+            return;
+        }
+        let Some(first_root) = (match &self.lib.root_exes {
+            RootExesState::Ready(k, list) if k == key => list.first().cloned(),
+            _ => None,
+        }) else {
             return;
         };
         let picked = rel.display().to_string();
@@ -539,23 +563,48 @@ impl App {
         )
         .on_hover_text(t!("game.program_tip"));
         if resp.clicked() {
-            // Read each time the list opens, not every frame: it walks the folder.
-            let mut list = mainexe::programs(&g.dir);
-            for p in [Some(g.exe.clone()), o.exe.clone()]
-                .into_iter()
-                .flatten()
-                .rev()
-            {
-                if !list.iter().any(|l| store::key_of(l) == store::key_of(&p)) {
-                    list.insert(0, p);
+            // Walk the game folder off the UI thread while seeding the popup immediately
+            // with the known program(s) so opening the menu never stalls on deep folders.
+            let mut seed: Vec<PathBuf> = Vec::new();
+            for p in [Some(g.exe.clone()), o.exe.clone()].into_iter().flatten() {
+                if !seed.iter().any(|l| store::key_of(l) == store::key_of(&p)) {
+                    seed.push(p);
                 }
             }
-            self.lib.programs = Some((key.to_string(), list));
+            let (tx, rx) = std::sync::mpsc::channel();
+            let dir_bg = g.dir.clone();
+            let g_exe = g.exe.clone();
+            let o_exe = o.exe.clone();
+            let ctx = self.ctx.clone();
+            std::thread::spawn(move || {
+                let mut list = mainexe::programs(&dir_bg);
+                for p in [Some(g_exe), o_exe].into_iter().flatten().rev() {
+                    if !list.iter().any(|l| store::key_of(l) == store::key_of(&p)) {
+                        list.insert(0, p);
+                    }
+                }
+                let _ = tx.send(list);
+                ctx.request_repaint();
+            });
+            self.lib.programs = ProgramsState::Loading(key.to_string(), seed, rx);
+        }
+        let mut finished: Option<(String, Vec<PathBuf>)> = None;
+        if let ProgramsState::Loading(k, seed, rx) = &self.lib.programs {
+            match rx.try_recv() {
+                Ok(list) => finished = Some((k.clone(), list)),
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(_) => finished = Some((k.clone(), seed.clone())),
+            }
+        }
+        if let Some((k, list)) = finished {
+            self.lib.programs = ProgramsState::Ready(k, list);
         }
         egui::Popup::menu(&resp).show(|ui| {
             ui.set_min_width(260.0);
             let list = match &self.lib.programs {
-                Some((k, list)) if k == key => list.clone(),
+                ProgramsState::Loading(k, list, _) | ProgramsState::Ready(k, list) if k == key => {
+                    list.clone()
+                }
                 _ => Vec::new(),
             };
             widgets::vscroll().max_height(300.0).show(ui, |ui| {
@@ -642,7 +691,7 @@ impl App {
                     let n = o
                         .players
                         .clamp(2, crate::launch::SplitScreen::MAX_INSTANCES as u8);
-                    if is_one_player_per_monitor(o, monitors().len().max(1)) {
+                    if is_one_player_per_monitor(o, monitors(ui.ctx()).len().max(1)) {
                         t!("game.play_multi_screen", n = n)
                     } else {
                         t!("game.play_split", n = n)
