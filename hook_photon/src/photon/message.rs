@@ -328,3 +328,223 @@ fn percent_decode(s: &str) -> String {
     }
     String::from_utf8_lossy(&out).into_owned()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn proto_from_version_and_name() {
+        assert_eq!(Proto::from_version(1, 6), Some(Proto::V16));
+        assert_eq!(Proto::from_version(1, 8), Some(Proto::V18));
+        assert_eq!(Proto::from_version(1, 7), None);
+        assert_eq!(Proto::from_version(2, 0), None);
+        assert_eq!(Proto::V16.name(), "GpBinaryV16");
+        assert_eq!(Proto::V18.name(), "GpBinaryV18");
+    }
+
+    #[test]
+    fn binary_init_round_trip_and_bounds() {
+        let init = Init {
+            proto_major: 1,
+            proto_minor: 8,
+            sdk: 41,
+            version: [5, 12, 3, 9],
+            ipv6: true,
+            app_id: "0123456789abcdef0123456789abcdef_extra".into(),
+        };
+        let wire = Proto::V18.encode(&Msg::Init(init), None).unwrap();
+        assert_eq!(wire.len(), 41);
+        assert_eq!(wire[0], MAGIC);
+        assert_eq!(wire[1], kind::INIT);
+
+        let hello = parse_hello(&wire).unwrap();
+        assert_eq!(hello.token, None);
+        assert_eq!(hello.init.proto_major, 1);
+        assert_eq!(hello.init.proto_minor, 8);
+        assert_eq!(hello.init.sdk, 41);
+        assert_eq!(hello.init.version, [5, 12, 3, 9]);
+        assert!(hello.init.ipv6);
+        assert_eq!(hello.init.app_id, "0123456789abcdef0123456789abcdef");
+
+        // Clients also accept 0xFD magic for Init.
+        let mut alt = wire.clone();
+        alt[0] = 0xFD;
+        assert_eq!(parse_hello(&alt).unwrap().init, hello.init);
+
+        // Wrong payload lengths, bad magic, or non-Init kind are rejected.
+        assert!(parse_hello(&wire[..40]).is_err());
+        let mut too_long = wire.clone();
+        too_long.push(0);
+        assert!(parse_hello(&too_long).is_err());
+        let mut bad_magic = wire.clone();
+        bad_magic[0] = 0xF0;
+        assert!(parse_hello(&bad_magic).is_err());
+        let mut wrong_kind = wire;
+        wrong_kind[1] = kind::OPERATION;
+        assert!(parse_hello(&wrong_kind).is_err());
+    }
+
+    #[test]
+    fn http_init_parses_v16_v18_ipv6_percent_encoding_and_tokens() {
+        let mut body_v18 = Vec::new();
+        Proto::V18
+            .write_value(&mut body_v18, &Value::Str("tok-18".into()))
+            .unwrap();
+        let mut req = b"POST /?init&app=my%20app+1%2F2%ZZ%&clientversion=4.1.6.9&protocol=GpBinaryV18&IPv6 HTTP/1.1\r\nHost: localhost\r\n\r\n".to_vec();
+        req.extend_from_slice(&body_v18);
+        let h = parse_hello(&req).unwrap();
+        assert_eq!(h.init.proto_major, 1);
+        assert_eq!(h.init.proto_minor, 8);
+        assert_eq!(h.init.version, [4, 1, 6, 9]);
+        assert!(h.init.ipv6);
+        assert_eq!(h.init.app_id, "my app 1/2%ZZ%");
+        assert_eq!(h.token.as_deref(), Some("tok-18"));
+
+        // V16 with token.
+        let mut body_v16 = Vec::new();
+        Proto::V16
+            .write_value(&mut body_v16, &Value::Str("tok-16".into()))
+            .unwrap();
+        let mut req16 = b"POST /?init&app=app16&protocol=GpBinaryV16 HTTP/1.1\r\n\r\n".to_vec();
+        req16.extend_from_slice(&body_v16);
+        let h16 = parse_hello(&req16).unwrap();
+        assert_eq!((h16.init.proto_major, h16.init.proto_minor), (1, 6));
+        assert!(!h16.init.ipv6);
+        assert_eq!(h16.token.as_deref(), Some("tok-16"));
+
+        // Null body and empty body yield token = None.
+        let mut body_null = Vec::new();
+        Proto::V18
+            .write_value(&mut body_null, &Value::Null)
+            .unwrap();
+        let mut req_null = b"POST /?init&app=a HTTP/1.1\r\n\r\n".to_vec();
+        req_null.extend_from_slice(&body_null);
+        assert_eq!(parse_hello(&req_null).unwrap().token, None);
+
+        let req_empty = b"POST /?init&app=a HTTP/1.1\r\n\r\n";
+        assert_eq!(parse_hello(req_empty).unwrap().token, None);
+    }
+
+    #[test]
+    fn http_init_rejects_malformed_requests() {
+        assert!(parse_hello(b"POST /?init HTTP/1.1").is_err());
+        assert!(parse_hello(b"POST /\xFF HTTP/1.1\r\n\r\n").is_err());
+        assert!(parse_hello(b"POST /?protocol=GpBinaryV99 HTTP/1.1\r\n\r\n").is_err());
+
+        let mut bad_body = Vec::new();
+        Proto::V18
+            .write_value(&mut bad_body, &Value::Int(42))
+            .unwrap();
+        let mut req = b"POST /?init&protocol=GpBinaryV18 HTTP/1.1\r\n\r\n".to_vec();
+        req.extend_from_slice(&bad_body);
+        assert!(parse_hello(&req).is_err());
+    }
+
+    #[test]
+    fn encode_decode_all_message_kinds_v16_and_v18() {
+        let req = Request {
+            code: 230,
+            params: vec![(224, Value::Str("app".into())), (220, Value::Int(7))],
+        };
+        let resp = Response {
+            code: 230,
+            ret: 0,
+            debug: Some("ok".into()),
+            params: vec![(221, Value::Str("token".into()))],
+        };
+        let ev = EventMsg {
+            code: 255,
+            params: vec![(254, Value::Int(1))],
+        };
+        let disc = Response {
+            code: 0,
+            ret: 1041,
+            debug: Some("bye".into()),
+            params: vec![(1, Value::Byte(2))],
+        };
+        let cases = vec![
+            Msg::InitResponse,
+            Msg::Request(req.clone()),
+            Msg::Response(resp.clone()),
+            Msg::Event(ev),
+            Msg::InternalRequest(req),
+            Msg::InternalResponse(resp),
+            Msg::Disconnect(disc),
+            Msg::Other(9, vec![1, 2, 3, 4]),
+        ];
+        for proto in [Proto::V16, Proto::V18] {
+            for msg in &cases {
+                let wire = proto.encode(msg, None).unwrap();
+                let (decoded, enc) = proto.decode(&wire, None).unwrap();
+                assert!(!enc);
+                assert_eq!(&decoded, msg, "proto={proto:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn encrypted_messages_round_trip_and_reject_bad_states() {
+        let key = Aes256::new(&[0x42; 32]);
+        let wrong_key = Aes256::new(&[0x99; 32]);
+        let req = Msg::Request(Request {
+            code: 253,
+            params: vec![(245, Value::Str("secret".into()))],
+        });
+
+        for proto in [Proto::V16, Proto::V18] {
+            let wire = proto.encode(&req, Some(&key)).unwrap();
+            assert_ne!(wire[1] & 0x80, 0);
+            let (decoded, enc) = proto.decode(&wire, Some(&key)).unwrap();
+            assert!(enc);
+            assert_eq!(decoded, req);
+
+            // Missing key or wrong key fails cleanly.
+            assert!(proto.decode(&wire, None).is_err());
+            assert!(proto.decode(&wire, Some(&wrong_key)).is_err());
+
+            // Init, InitResponse, and Disconnect are never encrypted even with a key.
+            let init_resp = proto.encode(&Msg::InitResponse, Some(&key)).unwrap();
+            assert_eq!(init_resp[1] & 0x80, 0);
+            let disc = proto
+                .encode(
+                    &Msg::Disconnect(Response {
+                        code: 0,
+                        ret: 1,
+                        debug: None,
+                        params: vec![],
+                    }),
+                    Some(&key),
+                )
+                .unwrap();
+            assert_eq!(disc[1] & 0x80, 0);
+
+            // Encrypted InitResponse header is rejected.
+            let bad_enc_init = [MAGIC, kind::INIT_RESPONSE | 0x80, 0];
+            assert!(proto.decode(&bad_enc_init, Some(&key)).is_err());
+        }
+    }
+
+    #[test]
+    fn decode_rejects_truncated_bad_magic_and_trailing_bytes() {
+        assert!(Proto::V18.decode(&[], None).is_err());
+        assert!(Proto::V18.decode(&[MAGIC], None).is_err());
+        assert!(
+            Proto::V18
+                .decode(&[0x00, kind::INIT_RESPONSE], None)
+                .is_err()
+        );
+
+        let mut wire = Proto::V18
+            .encode(
+                &Msg::Event(EventMsg {
+                    code: 1,
+                    params: vec![],
+                }),
+                None,
+            )
+            .unwrap();
+        wire.push(0xFF);
+        assert!(Proto::V18.decode(&wire, None).is_err());
+    }
+}
