@@ -252,6 +252,22 @@ enum Transport {
     Direct(crate::inet::DirectTunnel),
 }
 
+pub(crate) enum WireFrame {
+    Owned(Vec<u8>),
+    Shared(Arc<Vec<u8>>),
+}
+
+impl std::ops::Deref for WireFrame {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match self {
+            Self::Owned(v) => v,
+            Self::Shared(v) => v,
+        }
+    }
+}
+
 pub struct Conn {
     pub peer: PeerId,
     /// The side that dialed. Used to pick one connection when both dial at once.
@@ -262,7 +278,7 @@ pub struct Conn {
     /// The numbers the two sides made up for this connection's handshake: (ours,
     /// theirs). They name this one connection to the peer (see `lan::relay`).
     pub nonces: ([u8; 16], [u8; 16]),
-    tx: Mutex<Option<Sender<Vec<u8>>>>,
+    tx: Mutex<Option<Sender<WireFrame>>>,
     stream: TransportHandle,
     local: PeerId,
     data: Arc<UdpSocket>,
@@ -301,6 +317,9 @@ pub struct Conn {
     /// first (addresses in lobby, member and presence attributes and invites become our
     /// stand-in, see `lan::policy`).
     scrub: std::sync::OnceLock<Scrub>,
+    /// Cached public-tunnel flag set once in `Sink::connected` so inbound messages never
+    /// lock `tunnels`.
+    is_public: AtomicBool,
 }
 
 /// An outgoing message as a connection's policy has it: a changed copy, or `None` to send
@@ -315,6 +334,16 @@ pub(crate) struct Scrub {
 }
 
 impl Conn {
+    /// Marks whether this connection came through a public tunnel (set in `Sink::connected`).
+    pub(crate) fn set_public(&self, public: bool) {
+        self.is_public.store(public, Ordering::Release);
+    }
+
+    /// Whether this connection came through a public tunnel.
+    pub(crate) fn is_public(&self) -> bool {
+        self.is_public.load(Ordering::Acquire)
+    }
+
     /// From now on, what is sent on this connection goes through `f` with `with` (the
     /// engine's public-session policy: addresses become our stand-in). It also caps the
     /// connection's frames (`frame_max`).
@@ -344,6 +373,16 @@ impl Conn {
         self.send_after(Some(n), msg)
     }
 
+    /// Queues a pre-encoded shared frame (such as a numbered `Msg::ChanData`) without
+    /// re-encoding or copying. Returns false only when it exceeds `self.frame_max()`.
+    pub(crate) fn send_raw(&self, frame: Arc<Vec<u8>>) -> bool {
+        if frame.len() > self.frame_max() {
+            return false;
+        }
+        self.enqueue_frame(WireFrame::Shared(frame));
+        true
+    }
+
     /// Bytes we sent this peer that aren't written yet.
     pub fn queued_bytes(&self) -> usize {
         self.queued.load(Ordering::Relaxed)
@@ -364,9 +403,14 @@ impl Conn {
         if frame.len() > max {
             return false;
         }
+        self.enqueue_frame(WireFrame::Owned(frame));
+        true
+    }
+
+    fn enqueue_frame(&self, frame: WireFrame) {
         let guard = self.tx.lock();
         let Some(tx) = guard.as_ref() else {
-            return true;
+            return;
         };
         let len = frame.len();
         if self.queued.fetch_add(len, Ordering::Relaxed) + len > SEND_QUEUE_MAX {
@@ -375,12 +419,11 @@ impl Conn {
             if !self.overflowed.swap(true, Ordering::Relaxed) {
                 self.close();
             }
-            return true;
+            return;
         }
         if tx.send(frame).is_err() {
             self.queued.fetch_sub(len, Ordering::Relaxed);
         }
-        true
     }
 
     fn set_udp(&self, addr: Option<SocketAddr>) {
@@ -1796,7 +1839,7 @@ fn handshake(
     reader.set_read_timeout(None)?;
     writer.set_write_timeout(None)?;
 
-    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+    let (tx, rx) = mpsc::channel::<WireFrame>();
     let epoch = u32::from_le_bytes(PeerId::random().0[..4].try_into().unwrap_or_default());
     let os_udp = (dgram_tx.is_none() && udp != 0).then(|| SocketAddr::new(addr.ip(), udp));
     let conn = Arc::new(Conn {
@@ -1826,6 +1869,7 @@ fn handshake(
         overflowed: AtomicBool::new(false),
         ending: Arc::new(AtomicBool::new(false)),
         scrub: std::sync::OnceLock::new(),
+        is_public: AtomicBool::new(false),
     });
     if lan_off() {
         return Err(io::Error::other(
@@ -1948,9 +1992,13 @@ fn push_frame(buf: &mut Vec<u8>, body: &[u8]) {
 /// are already queued into a single write (up to `WRITE_BATCH_MAX`) while preserving
 /// exact framing, ordering, and `queued` byte accounting. Returns `true` when the queue
 /// closes cleanly, `false` on a write error.
-fn run_writer(writer: &mut impl Write, rx: mpsc::Receiver<Vec<u8>>, queued: &AtomicUsize) -> bool {
+fn run_writer(
+    writer: &mut impl Write,
+    rx: mpsc::Receiver<WireFrame>,
+    queued: &AtomicUsize,
+) -> bool {
     let mut batch = Vec::new();
-    let mut pending: Option<Vec<u8>> = None;
+    let mut pending: Option<WireFrame> = None;
     loop {
         let first = match pending.take() {
             Some(frame) => frame,
@@ -2212,7 +2260,7 @@ mod tests {
     #[test]
     fn a_peer_that_stops_reading_is_cut() {
         let (a, mut b) = tcp_pair();
-        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        let (tx, rx) = mpsc::channel::<WireFrame>();
         let conn = Conn {
             peer: PeerId::random(),
             initiator: PeerId::random(),
@@ -2240,6 +2288,7 @@ mod tests {
             overflowed: AtomicBool::new(false),
             ending: Arc::new(AtomicBool::new(false)),
             scrub: std::sync::OnceLock::new(),
+            is_public: AtomicBool::new(false),
         };
         let msg = Msg::ChanData {
             socket: "s".into(),
@@ -2581,7 +2630,7 @@ mod tests {
         let peer = PeerId::random();
         let addr: SocketAddr = "127.128.0.1:4242".parse().unwrap();
         let (a, _b) = tcp_pair();
-        let (tx, _rx) = mpsc::channel::<Vec<u8>>();
+        let (tx, _rx) = mpsc::channel::<WireFrame>();
         let conn = Arc::new(Conn {
             peer,
             initiator: me,
@@ -2609,6 +2658,7 @@ mod tests {
             overflowed: AtomicBool::new(false),
             ending: Arc::new(AtomicBool::new(false)),
             scrub: std::sync::OnceLock::new(),
+            is_public: AtomicBool::new(false),
         });
         // Even if the peer's epoch is known (which would satisfy `foreign_ok` for a
         // LAN peer), an OS UDP socket must never inject datagrams for a direct tunnel.
@@ -2705,7 +2755,7 @@ mod tests {
 
     #[test]
     fn writer_coalesces_queued_frames_and_preserves_order_and_boundaries() {
-        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        let (tx, rx) = mpsc::channel::<WireFrame>();
         let queued = AtomicUsize::new(0);
         let frames: Vec<Vec<u8>> = (0..20)
             .map(|i| {
@@ -2720,7 +2770,7 @@ mod tests {
             .collect();
         for f in &frames {
             queued.fetch_add(f.len(), Ordering::Relaxed);
-            tx.send(f.clone()).unwrap();
+            tx.send(WireFrame::Owned(f.clone())).unwrap();
         }
         drop(tx);
 
@@ -2741,7 +2791,7 @@ mod tests {
 
     #[test]
     fn writer_respects_batch_cap_and_handles_oversized_frames_in_order() {
-        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        let (tx, rx) = mpsc::channel::<WireFrame>();
         let queued = AtomicUsize::new(0);
         // Mix small frames, a burst exceeding WRITE_BATCH_MAX, an oversized frame, and trailing small frames.
         let mut frames = Vec::new();
@@ -2754,7 +2804,7 @@ mod tests {
         }
         for f in &frames {
             queued.fetch_add(f.len(), Ordering::Relaxed);
-            tx.send(f.clone()).unwrap();
+            tx.send(WireFrame::Owned(f.clone())).unwrap();
         }
         drop(tx);
 
@@ -2773,13 +2823,13 @@ mod tests {
 
     #[test]
     fn writer_reports_write_errors_and_accounts_for_pending() {
-        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        let (tx, rx) = mpsc::channel::<WireFrame>();
         let queued = AtomicUsize::new(0);
         // Queue enough frames to leave a `pending` frame when the first batch fails.
         for i in 0..70u8 {
             let f = vec![i; 1000];
             queued.fetch_add(f.len(), Ordering::Relaxed);
-            tx.send(f).unwrap();
+            tx.send(WireFrame::Owned(f)).unwrap();
         }
         let mut w = CountingWriter {
             out: Vec::new(),
@@ -2796,7 +2846,7 @@ mod tests {
         // Bye: queued messages + Msg::Bye are all delivered before stream shutdown.
         let (a, mut b) = tcp_pair();
         let mut writer = a.try_clone().unwrap();
-        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        let (tx, rx) = mpsc::channel::<WireFrame>();
         let queued = Arc::new(AtomicUsize::new(0));
         let ending = Arc::new(AtomicBool::new(false));
         let conn = Arc::new(Conn {
@@ -2826,6 +2876,7 @@ mod tests {
             overflowed: AtomicBool::new(false),
             ending: ending.clone(),
             scrub: std::sync::OnceLock::new(),
+            is_public: AtomicBool::new(false),
         });
         assert!(conn.send_numbered(1, &Msg::Leave { lobby: "l1".into() }));
         assert!(conn.send_numbered(2, &Msg::Leave { lobby: "l2".into() }));
@@ -2862,7 +2913,7 @@ mod tests {
         // Retire: drains queued messages cleanly and leaves stream open for the reader.
         let (a2, mut b2) = tcp_pair();
         let mut writer2 = a2.try_clone().unwrap();
-        let (tx2, rx2) = mpsc::channel::<Vec<u8>>();
+        let (tx2, rx2) = mpsc::channel::<WireFrame>();
         let queued2 = Arc::new(AtomicUsize::new(0));
         let ending2 = Arc::new(AtomicBool::new(false));
         let conn2 = Arc::new(Conn {
@@ -2892,6 +2943,7 @@ mod tests {
             overflowed: AtomicBool::new(false),
             ending: ending2.clone(),
             scrub: std::sync::OnceLock::new(),
+            is_public: AtomicBool::new(false),
         });
         assert!(conn2.send(&Msg::Moved));
         conn2.retire();
@@ -2945,7 +2997,7 @@ mod tests {
         }
 
         let (a, _b) = tcp_pair();
-        let (tx, _rx) = mpsc::channel::<Vec<u8>>();
+        let (tx, _rx) = mpsc::channel::<WireFrame>();
         let peer = PeerId::random();
         let data_sock = Arc::new(UdpSocket::bind("127.0.0.1:0").unwrap());
         let conn = Arc::new(Conn {
@@ -2975,6 +3027,7 @@ mod tests {
             overflowed: AtomicBool::new(false),
             ending: Arc::new(AtomicBool::new(false)),
             scrub: std::sync::OnceLock::new(),
+            is_public: AtomicBool::new(false),
         });
         conn.seq_in.lock().set_epoch(77);
         let sink_impl = Arc::new(CaptureSink {
@@ -3076,7 +3129,7 @@ mod tests {
         assert_eq!(pack_udp_v4(Some(v6)), 0);
 
         let (a, _b) = tcp_pair();
-        let (tx, _rx) = mpsc::channel::<Vec<u8>>();
+        let (tx, _rx) = mpsc::channel::<WireFrame>();
         let peer = PeerId::random();
         let conn = Conn {
             peer,
@@ -3105,6 +3158,7 @@ mod tests {
             overflowed: AtomicBool::new(false),
             ending: Arc::new(AtomicBool::new(false)),
             scrub: std::sync::OnceLock::new(),
+            is_public: AtomicBool::new(false),
         };
 
         assert_eq!(conn.udp_addr(), None);
@@ -3163,7 +3217,7 @@ mod tests {
         }
 
         let (a, _b) = tcp_pair();
-        let (tx, _rx) = mpsc::channel::<Vec<u8>>();
+        let (tx, _rx) = mpsc::channel::<WireFrame>();
         let peer = PeerId::random();
         let rx = Arc::new(UdpSocket::bind("127.0.0.1:0").unwrap());
         rx.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
@@ -3198,6 +3252,7 @@ mod tests {
             overflowed: AtomicBool::new(false),
             ending: Arc::new(AtomicBool::new(false)),
             scrub: std::sync::OnceLock::new(),
+            is_public: AtomicBool::new(false),
         });
         conn.seq_in.lock().set_epoch(42);
 

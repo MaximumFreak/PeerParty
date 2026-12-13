@@ -361,6 +361,22 @@ impl Peer {
         }
     }
 
+    /// Sends a pre-encoded reliable `Msg::ChanData` frame: stamps its session sequence
+    /// number, shares one `Arc<Vec<u8>>` between the connection writer queue and the
+    /// replay buffer, and preserves strict sequence order under `State`'s lock.
+    fn post_chan_data(&mut self, mut frame: Vec<u8>) {
+        let n = self.link.next();
+        crate::wire::stamp_numbered_frame(&mut frame, n);
+        let frame = Arc::new(frame);
+        if !self.phase.is_live() {
+            self.link.sent_frame(frame, true);
+            return;
+        }
+        if self.conn.send_raw(Arc::clone(&frame)) {
+            self.link.sent_frame(frame, false);
+        }
+    }
+
     /// Whether it has a live connection (a peer whose connection dropped has none, and
     /// the mesh may dial it again).
     fn connected(&self) -> bool {
@@ -602,14 +618,20 @@ impl Inner {
         conn.addr.ip()
     }
 
-    /// Asked for every message that comes in: looked up without copying the tunnel.
-    fn is_public(&self, conn: &Conn) -> bool {
+    /// Looked up once in `Sink::connected` from `self.tunnels`.
+    fn lookup_is_public(&self, conn: &Conn) -> bool {
         conn.addr.ip().is_loopback()
             && self
                 .tunnels
                 .lock()
                 .get(&conn.addr)
                 .is_some_and(|e| e.tunnel.public)
+    }
+
+    /// Asked for every message that comes in: reads the cached flag set on `Conn` in
+    /// `Sink::connected` without locking `self.tunnels`.
+    fn is_public(&self, conn: &Conn) -> bool {
+        conn.is_public()
     }
 
     fn trust(&self, conn: &Conn) -> Trust {
@@ -789,8 +811,15 @@ impl Inner {
         p.draining = true;
         if resume {
             let again = p.link.replay(theirs.recv);
-            for (n, m) in &again {
-                p.conn.send_numbered(*n, m);
+            for (n, k) in &again {
+                match k {
+                    crate::link::Kept::Msg(m) => {
+                        p.conn.send_numbered(*n, m);
+                    }
+                    crate::link::Kept::Frame(f) => {
+                        p.conn.send_raw(Arc::clone(f));
+                    }
+                }
             }
             (self.log)(&format!(
                 "lan peer {peer} ({}) picked up where it left: {} message(s) sent again",
@@ -2166,8 +2195,15 @@ impl Inner {
                                     again.len()
                                 ));
                             }
-                            for (n, m) in &again {
-                                p.conn.send_numbered(*n, m);
+                            for (n, k) in &again {
+                                match k {
+                                    crate::link::Kept::Msg(m) => {
+                                        p.conn.send_numbered(*n, m);
+                                    }
+                                    crate::link::Kept::Frame(f) => {
+                                        p.conn.send_raw(Arc::clone(f));
+                                    }
+                                }
                             }
                         }
                         return;
@@ -2439,7 +2475,9 @@ impl Sink for Inner {
             conn.close();
             return false;
         }
-        if self.is_public(conn) {
+        let public = self.lookup_is_public(conn);
+        conn.set_public(public);
+        if public {
             conn.scrub_as(crate::redact::stand_in(&self.me.0), scrub_outbound);
         }
         let mut s = self.state.lock();
@@ -2695,6 +2733,12 @@ impl State {
     fn send_to(&mut self, peer: PeerId, msg: &Msg) {
         if let Some(p) = self.peers.get_mut(&peer) {
             p.post(msg);
+        }
+    }
+
+    fn send_chan_data(&mut self, peer: PeerId, frame: Vec<u8>) {
+        if let Some(p) = self.peers.get_mut(&peer) {
+            p.post_chan_data(frame);
         }
     }
 

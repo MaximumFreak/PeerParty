@@ -17,9 +17,19 @@
 //! again what the other hasn't got, or start over (a leave and a fresh join).
 
 use std::collections::{BTreeSet, VecDeque};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::wire::Msg;
+
+/// An unacknowledged counted message kept for replay/resend: either a structured `Msg`
+/// (re-encoded on replay so per-connection outbound policy still runs) or a pre-encoded
+/// numbered `ChanData` frame shared with the connection writer queue.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Kept {
+    Msg(Box<Msg>),
+    Frame(Arc<Vec<u8>>),
+}
 
 /// Unacknowledged messages kept for a peer, at most (bytes). Past it the oldest go, and
 /// a resume that would need them becomes a leave and a fresh join instead.
@@ -37,13 +47,20 @@ const BEYOND_MAX: usize = 1 << 16;
 /// A peer's asks to send again are answered at most this often (each may be KEEP_MAX).
 const RESEND_EVERY: Duration = Duration::from_secs(1);
 
-fn size(m: &Msg) -> usize {
+fn msg_size(m: &Msg) -> usize {
     match m {
         Msg::ChanData { socket, data, .. } => socket.len() + data.len() + 16,
         // Its stream, two ids and the data's length: what `encode` writes, near enough
         // for a budget (the same both ways).
         Msg::Relay { data, .. } => data.len() + 48,
         _ => m.encode().len(),
+    }
+}
+
+fn size(k: &Kept) -> usize {
+    match k {
+        Kept::Msg(m) => msg_size(m),
+        Kept::Frame(f) => f.len(),
     }
 }
 
@@ -59,7 +76,7 @@ pub(crate) struct Link {
     /// Counted messages we sent it.
     sent: u64,
     /// The last of those it hasn't acknowledged, oldest first.
-    kept: VecDeque<Msg>,
+    kept: VecDeque<Kept>,
     kept_bytes: usize,
     /// How far we have every counted message it sent (its numbers 1..=recv).
     recv: u64,
@@ -114,9 +131,18 @@ impl Link {
         if !m.is_counted() {
             return;
         }
+        self.push_kept(Kept::Msg(Box::new(m.clone())), away);
+    }
+
+    /// Records a pre-encoded numbered `ChanData` frame without deep-cloning its fields.
+    pub fn sent_frame(&mut self, frame: Arc<Vec<u8>>, away: bool) {
+        self.push_kept(Kept::Frame(frame), away);
+    }
+
+    fn push_kept(&mut self, item: Kept, away: bool) {
         self.sent += 1;
-        self.kept_bytes += size(m);
-        self.kept.push_back(m.clone());
+        self.kept_bytes += size(&item);
+        self.kept.push_back(item);
         if away {
             self.overfull |= self.kept_bytes > KEEP_MAX;
             return;
@@ -222,7 +248,7 @@ impl Link {
 
     /// What we keep past `from`, with its numbers, for a peer that asked for it again
     /// (`Msg::Resend`); nothing when it asked a moment ago.
-    pub fn resend(&mut self, from: u64, now: Instant) -> Vec<(u64, Msg)> {
+    pub fn resend(&mut self, from: u64, now: Instant) -> Vec<(u64, Kept)> {
         if self
             .resent_at
             .is_some_and(|t| now.duration_since(t) < RESEND_EVERY)
@@ -234,7 +260,7 @@ impl Link {
         self.numbered()
     }
 
-    fn numbered(&self) -> Vec<(u64, Msg)> {
+    fn numbered(&self) -> Vec<(u64, Kept)> {
         let first = self.standing().first;
         self.kept
             .iter()
@@ -282,7 +308,7 @@ impl Link {
 
     /// What the peer hasn't got: everything after its `recv`, oldest first, with its
     /// numbers (what it has past a gap it drops).
-    pub fn replay(&mut self, their_recv: u64) -> Vec<(u64, Msg)> {
+    pub fn replay(&mut self, their_recv: u64) -> Vec<(u64, Kept)> {
         self.acked(their_recv);
         // Our own `Msg::Session` told the peer how far we've read.
         self.acked = self.recv;
@@ -416,7 +442,13 @@ mod tests {
             l.sent(&data(n, 4), false);
         }
         let again = l.replay(6);
-        assert_eq!(again, vec![(7, data(7, 4)), (8, data(8, 4))]);
+        assert_eq!(
+            again,
+            vec![
+                (7, Kept::Msg(Box::new(data(7, 4)))),
+                (8, Kept::Msg(Box::new(data(8, 4)))),
+            ]
+        );
         assert_eq!(l.standing().first, 7);
     }
 
@@ -523,5 +555,25 @@ mod tests {
         );
         assert!(l.resend(2, t).is_empty(), "asked again at once");
         assert_eq!(l.resend(2, t + RESEND_EVERY).len(), 2);
+    }
+
+    #[test]
+    fn kept_frames_share_arc_across_replay_and_ack() {
+        let mut l = Link::new(1);
+        let f1 = Arc::new(vec![25, 1, 0, 0, 0, 0, 0, 0, 0, 13]);
+        let f2 = Arc::new(vec![25, 2, 0, 0, 0, 0, 0, 0, 0, 13]);
+        l.sent_frame(Arc::clone(&f1), false);
+        l.sent_frame(Arc::clone(&f2), false);
+        assert_eq!(l.standing().sent, 2);
+        assert_eq!(l.kept_bytes(), f1.len() + f2.len());
+        let again = l.replay(1);
+        assert_eq!(again.len(), 1);
+        assert_eq!(again[0].0, 2);
+        match &again[0].1 {
+            Kept::Frame(replayed) => assert!(Arc::ptr_eq(replayed, &f2)),
+            other => panic!("expected Kept::Frame, got {other:?}"),
+        }
+        l.acked(2);
+        assert_eq!(l.kept_bytes(), 0);
     }
 }

@@ -92,7 +92,9 @@ detours! {
     ACCEPT: Accept;
     WSAACCEPT: WsaAccept;
     GETPEERNAME: GetPeerName;
+    CLOSESOCKET: CloseSocket;
 }
+type CloseSocket = unsafe extern "system" fn(usize) -> i32;
 static CONNECT_PROLOGUE: OnceLock<[u8; 14]> = OnceLock::new();
 
 /// Whether PeerParty itself has hooked Winsock's connect (net.rs tells its own patch from
@@ -892,6 +894,16 @@ pub fn attach_winsock(exports: &[Export]) -> usize {
             "WSAGetOverlappedResult",
         )
     });
+    if !vlan_on {
+        n += hook_one(exports, "closesocket", |a| {
+            arm(
+                &CLOSESOCKET,
+                unsafe { std::mem::transmute::<*const (), CloseSocket>(a) },
+                detour_closesocket,
+                "closesocket",
+            )
+        });
+    }
     // IO completion ports and thread-pool IO live in kernelbase (kernel32's call there).
     if let Some(kb) = module("kernelbase.dll") {
         if let Some(a) = proc_addr(kb, c"GetQueuedCompletionStatus") {
@@ -1220,8 +1232,38 @@ unsafe fn rewritten_addr(
     }
 }
 
+/// Cached `socket -> local_port` map so `local_port()` avoids calling `getsockname()`
+/// on every outbound UDP packet. Only non-zero ports are cached, and entries are removed
+/// on `closesocket` (either via `detour_closesocket` here or `vlan::hooks::detour_closesocket`).
+static LOCAL_PORTS: LazyLock<Mutex<HashMap<usize, u16>>> =
+    LazyLock::new(|| Mutex::new("net.ipfwd.local_ports", HashMap::new()));
+
+pub(crate) fn note_local_port(s: usize, port: u16) {
+    if port != 0 {
+        let mut m = crate::sys::lock(&LOCAL_PORTS);
+        if m.len() >= 4096 && !m.contains_key(&s) {
+            m.clear();
+        }
+        m.insert(s, port);
+    }
+}
+
+pub(crate) fn forget_local_port(s: usize) {
+    crate::sys::lock(&LOCAL_PORTS).remove(&s);
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_closesocket(s: usize) -> i32 {
+        forget_local_port(s);
+        unsafe { CLOSESOCKET.get().unwrap().call(s) }
+    }
+}
+
 /// The socket's own port, binding it (as sending would) if it isn't bound yet.
 unsafe fn local_port(s: usize, v6: bool) -> Option<u16> {
+    if let Some(port) = crate::sys::lock(&LOCAL_PORTS).get(&s).copied() {
+        return Some(port);
+    }
     use windows_sys::Win32::Networking::WinSock::{SOCKADDR, bind, getsockname};
     let mut buf = [0u8; 28];
     let mut len = 28i32;
@@ -1237,7 +1279,9 @@ unsafe fn local_port(s: usize, v6: bool) -> Option<u16> {
             return None;
         }
     }
-    Some(u16::from_be_bytes([buf[2], buf[3]]))
+    let port = u16::from_be_bytes([buf[2], buf[3]]);
+    note_local_port(s, port);
+    Some(port)
 }
 
 /// Where a datagram to `to` really goes (`None`: unchanged).
