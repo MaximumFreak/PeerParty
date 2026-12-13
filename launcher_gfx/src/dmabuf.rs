@@ -7,6 +7,7 @@
 
 #[cfg(unix)]
 mod imp {
+    use std::collections::VecDeque;
     use std::io;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
     use std::os::unix::fs::PermissionsExt;
@@ -22,12 +23,17 @@ mod imp {
         DmabufFrame, DmabufHostCaps, DmabufMsg, DmabufRelease, DmabufSurface, DmabufSurfaceReject,
         MAX_MSG_BYTES,
     };
-    use peerparty_protocol::frame_ring::{FLAG_DMABUF_ACTIVE, SLOTS};
+    use peerparty_protocol::frame_ring::FLAG_DMABUF_ACTIVE;
+    #[cfg(test)]
+    use peerparty_protocol::frame_ring::SLOTS;
 
     use crate::ring::RingBlock;
 
     const MAX_WIRE_PAYLOAD: usize = 4096;
     const MAX_WIRE_FDS: usize = 16;
+    /// 256 bytes of 8-byte-aligned stack storage for `SCM_RIGHTS` control messages
+    /// (accommodates `MAX_WIRE_FDS + 4` file descriptors without heap allocation).
+    const CMSG_CAP_WORDS: usize = 32;
 
     fn token() -> String {
         peerparty_core::inet::crypto::random_array::<8>().iter().map(|b| format!("{b:02x}")).collect()
@@ -37,23 +43,43 @@ mod imp {
         if payload.is_empty() || payload.len() > MAX_WIRE_PAYLOAD || fds.len() > MAX_WIRE_FDS {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "dmabuf message out of bounds"));
         }
-        let mut frame = Vec::with_capacity(4 + payload.len());
-        frame.extend_from_slice(&(payload.len() as u32).to_le_bytes());
-        frame.extend_from_slice(payload);
+        let len_bytes = (payload.len() as u32).to_le_bytes();
+        let total = 4 + payload.len();
 
         let fds_bytes = std::mem::size_of_val(fds);
         let cmsg_space = if fds.is_empty() { 0 } else { unsafe { libc::CMSG_SPACE(fds_bytes as u32) as usize } };
-        let mut ctrl = vec![0u64; cmsg_space.div_ceil(8)];
+        let mut ctrl = [0u64; CMSG_CAP_WORDS];
+        if cmsg_space > std::mem::size_of_val(&ctrl) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "dmabuf cmsg overflow"));
+        }
 
         let mut sent = 0usize;
-        while sent < frame.len() {
-            let mut iov = libc::iovec {
-                iov_base: frame[sent..].as_ptr() as *mut libc::c_void,
-                iov_len: frame.len() - sent,
+        while sent < total {
+            let mut iovs = [
+                libc::iovec { iov_base: std::ptr::null_mut(), iov_len: 0 },
+                libc::iovec { iov_base: std::ptr::null_mut(), iov_len: 0 },
+            ];
+            let iovlen = if sent < 4 {
+                iovs[0] = libc::iovec {
+                    iov_base: len_bytes[sent..].as_ptr() as *mut libc::c_void,
+                    iov_len: 4 - sent,
+                };
+                iovs[1] = libc::iovec {
+                    iov_base: payload.as_ptr() as *mut libc::c_void,
+                    iov_len: payload.len(),
+                };
+                2
+            } else {
+                let off = sent - 4;
+                iovs[0] = libc::iovec {
+                    iov_base: payload[off..].as_ptr() as *mut libc::c_void,
+                    iov_len: payload.len() - off,
+                };
+                1
             };
             let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
-            msg.msg_iov = &mut iov;
-            msg.msg_iovlen = 1;
+            msg.msg_iov = iovs.as_mut_ptr();
+            msg.msg_iovlen = iovlen;
 
             if sent == 0 && !fds.is_empty() {
                 msg.msg_control = ctrl.as_mut_ptr().cast();
@@ -92,10 +118,10 @@ mod imp {
         send_msg_with_fds_flags(fd, payload, fds, libc::MSG_NOSIGNAL)
     }
 
-    fn recv_chunk_with_fds(
+    fn recv_chunk_with_fds_into(
         fd: RawFd,
         buf: &mut [u8],
-        fds: &mut Vec<OwnedFd>,
+        fds: &mut VecDeque<OwnedFd>,
         max_fds: usize,
         allow_eof: bool,
     ) -> io::Result<Option<usize>> {
@@ -103,7 +129,10 @@ mod imp {
         // cleanly instead of being truncated by the kernel.
         let cap_fds = max_fds.min(MAX_WIRE_FDS) + 4;
         let cmsg_space = unsafe { libc::CMSG_SPACE((cap_fds * std::mem::size_of::<RawFd>()) as u32) as usize };
-        let mut ctrl = vec![0u64; cmsg_space.div_ceil(8)];
+        let mut ctrl = [0u64; CMSG_CAP_WORDS];
+        if cmsg_space > std::mem::size_of_val(&ctrl) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "dmabuf cmsg overflow"));
+        }
 
         loop {
             let mut iov = libc::iovec {
@@ -132,6 +161,7 @@ mod imp {
                 unsafe {
                     if (*cmsg).cmsg_level == libc::SOL_SOCKET && (*cmsg).cmsg_type == libc::SCM_RIGHTS {
                         let hdr_len = libc::CMSG_LEN(0) as usize;
+                        #[allow(clippy::unnecessary_cast)]
                         let data_len = ((*cmsg).cmsg_len as usize).saturating_sub(hdr_len);
                         let count = data_len / std::mem::size_of::<RawFd>();
                         let data = libc::CMSG_DATA(cmsg);
@@ -143,7 +173,7 @@ mod imp {
                                 std::mem::size_of::<RawFd>(),
                             );
                             if raw >= 0 {
-                                fds.push(OwnedFd::from_raw_fd(raw));
+                                fds.push_back(OwnedFd::from_raw_fd(raw));
                             }
                         }
                     }
@@ -182,11 +212,11 @@ mod imp {
             }
             _ => err,
         };
-        let mut fds = Vec::new();
+        let mut fds = VecDeque::new();
         let mut len_buf = [0u8; 4];
         let mut got = 0usize;
         while got < 4 {
-            let chunk = recv_chunk_with_fds(fd, &mut len_buf[got..], &mut fds, max_fds, got == 0);
+            let chunk = recv_chunk_with_fds_into(fd, &mut len_buf[got..], &mut fds, max_fds, got == 0);
             match if got == 0 { chunk? } else { chunk.map_err(map_mid_frame_err)? } {
                 None => return Ok(None),
                 Some(n) => got += n,
@@ -199,14 +229,141 @@ mod imp {
         let mut payload = vec![0u8; payload_len];
         let mut read = 0usize;
         while read < payload_len {
-            let Some(n) = recv_chunk_with_fds(fd, &mut payload[read..], &mut fds, max_fds, false)
+            let Some(n) = recv_chunk_with_fds_into(fd, &mut payload[read..], &mut fds, max_fds, false)
                 .map_err(map_mid_frame_err)?
             else {
                 return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "dmabuf payload truncated"));
             };
             read += n;
         }
-        Ok(Some((payload, fds)))
+        Ok(Some((payload, Vec::from(fds))))
+    }
+
+    #[derive(Debug)]
+    enum RecvFds {
+        None,
+        One(OwnedFd),
+        Many(Vec<OwnedFd>),
+    }
+
+    impl RecvFds {
+        fn into_one(self) -> Option<OwnedFd> {
+            match self {
+                RecvFds::One(f) => Some(f),
+                RecvFds::Many(mut v) => v.drain(..).next(),
+                RecvFds::None => None,
+            }
+        }
+
+        fn into_vec(self) -> Vec<OwnedFd> {
+            match self {
+                RecvFds::None => Vec::new(),
+                RecvFds::One(f) => vec![f],
+                RecvFds::Many(v) => v,
+            }
+        }
+    }
+
+    /// Reusable single-syscall buffered reader for `run_listener`: reads length prefix and
+    /// payload in a single `recvmsg` into a pre-allocated buffer with stack `cmsg` storage,
+    /// eliminating per-frame heap allocations on the Linux DMA-BUF hot path.
+    struct MsgReader {
+        buf: Vec<u8>,
+        pos: usize,
+        len: usize,
+        fds: VecDeque<OwnedFd>,
+    }
+
+    impl MsgReader {
+        fn new() -> Self {
+            Self {
+                buf: vec![0u8; 4 + MAX_WIRE_PAYLOAD],
+                pos: 0,
+                len: 0,
+                fds: VecDeque::with_capacity(MAX_WIRE_FDS),
+            }
+        }
+
+        fn reset(&mut self) {
+            self.pos = 0;
+            self.len = 0;
+            self.fds.clear();
+        }
+
+        fn has_buffered(&self) -> bool {
+            self.pos < self.len
+        }
+
+        fn recv_next(&mut self, fd: RawFd) -> io::Result<Option<(DmabufMsg, RecvFds)>> {
+            loop {
+                let avail = self.len - self.pos;
+                if avail >= 4 {
+                    let len_bytes: [u8; 4] = [
+                        self.buf[self.pos],
+                        self.buf[self.pos + 1],
+                        self.buf[self.pos + 2],
+                        self.buf[self.pos + 3],
+                    ];
+                    let payload_len = u32::from_le_bytes(len_bytes) as usize;
+                    if payload_len == 0 || payload_len > MAX_WIRE_PAYLOAD || payload_len > MAX_MSG_BYTES {
+                        return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid dmabuf message length"));
+                    }
+                    if avail >= 4 + payload_len {
+                        let start = self.pos + 4;
+                        let end = start + payload_len;
+                        let msg = DmabufMsg::decode(&self.buf[start..end])
+                            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid dmabuf message"))?;
+                        self.pos = end;
+                        if self.pos == self.len {
+                            self.pos = 0;
+                            self.len = 0;
+                        }
+                        let need = msg.expected_fds();
+                        if self.fds.len() < need {
+                            return Err(io::Error::new(io::ErrorKind::InvalidData, "dmabuf missing expected fds"));
+                        }
+                        let fds = match need {
+                            0 => RecvFds::None,
+                            1 => match self.fds.pop_front() {
+                                Some(f) => RecvFds::One(f),
+                                None => return Err(io::Error::new(io::ErrorKind::InvalidData, "dmabuf missing expected fd")),
+                            },
+                            n => {
+                                let mut out = Vec::with_capacity(n);
+                                for _ in 0..n {
+                                    if let Some(f) = self.fds.pop_front() {
+                                        out.push(f);
+                                    }
+                                }
+                                RecvFds::Many(out)
+                            }
+                        };
+                        return Ok(Some((msg, fds)));
+                    }
+                }
+                if self.pos > 0 {
+                    self.buf.copy_within(self.pos..self.len, 0);
+                    self.len -= self.pos;
+                    self.pos = 0;
+                }
+                let at_boundary = self.len == 0;
+                let res = recv_chunk_with_fds_into(
+                    fd,
+                    &mut self.buf[self.len..],
+                    &mut self.fds,
+                    MAX_WIRE_FDS,
+                    at_boundary,
+                );
+                match res {
+                    Ok(None) => return Ok(None),
+                    Ok(Some(n)) => self.len += n,
+                    Err(e) if !at_boundary && matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
+                        return Err(io::Error::new(io::ErrorKind::BrokenPipe, "dmabuf mid-frame read timeout"));
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+        }
     }
 
     /// One generation of DMA-BUF capture images announced by the Vulkan capture layer.
@@ -227,18 +384,20 @@ mod imp {
         latest_frame: Mutex<Option<(DmabufFrame, Option<OwnedFd>)>>,
         ring: Mutex<Option<Arc<RingBlock>>>,
         peer: Mutex<Option<Arc<UnixStream>>>,
-        send_lock: Mutex<()>,
+        send_buf: Mutex<Vec<u8>>,
         host_caps: Mutex<Option<DmabufHostCaps>>,
         wake: Mutex<Option<WakeFn>>,
     }
 
     impl ReceiverInner {
-        fn send_on_peer(&self, peer: &UnixStream, payload: &[u8]) {
-            let _guard = self.send_lock.lock();
+        fn send_msg_on_peer(&self, peer: &UnixStream, msg: &DmabufMsg, fds: &[RawFd]) {
+            let mut buf = self.send_buf.lock();
+            buf.clear();
+            msg.encode_into(&mut buf);
             let _ = send_msg_with_fds_flags(
                 peer.as_raw_fd(),
-                payload,
-                &[],
+                &buf,
+                fds,
                 libc::MSG_NOSIGNAL | libc::MSG_DONTWAIT,
             );
         }
@@ -272,31 +431,21 @@ mod imp {
     }
 
     fn send_release_on(inner: &ReceiverInner, peer: &UnixStream, generation: u32, slot: u8) {
-        let payload = DmabufMsg::Release(DmabufRelease { generation, slot }).encode();
-        inner.send_on_peer(peer, &payload);
+        inner.send_msg_on_peer(peer, &DmabufMsg::Release(DmabufRelease { generation, slot }), &[]);
     }
 
     fn send_host_caps_on(inner: &ReceiverInner, peer: &UnixStream, caps: &DmabufHostCaps) {
-        let payload = DmabufMsg::HostCaps(caps.clone()).encode();
-        inner.send_on_peer(peer, &payload);
+        inner.send_msg_on_peer(peer, &DmabufMsg::HostCaps(caps.clone()), &[]);
     }
 
     fn send_surface_reject_on(inner: &ReceiverInner, peer: &UnixStream, generation: u32, force_linear: bool) {
-        let payload = DmabufMsg::SurfaceReject(DmabufSurfaceReject { generation, force_linear }).encode();
-        inner.send_on_peer(peer, &payload);
+        inner.send_msg_on_peer(peer, &DmabufMsg::SurfaceReject(DmabufSurfaceReject { generation, force_linear }), &[]);
     }
 
     fn send_latest_pace_ring_on(inner: &ReceiverInner, peer: &UnixStream) {
-        let _guard = inner.send_lock.lock();
         let Some(ring) = inner.ring.lock().clone() else { return };
         let Some(fd) = ring.file_raw_fd() else { return };
-        let payload = DmabufMsg::PaceRing.encode();
-        let _ = send_msg_with_fds_flags(
-            peer.as_raw_fd(),
-            &payload,
-            &[fd],
-            libc::MSG_NOSIGNAL | libc::MSG_DONTWAIT,
-        );
+        inner.send_msg_on_peer(peer, &DmabufMsg::PaceRing, &[fd]);
     }
 
     impl DmabufReceiver {
@@ -327,7 +476,7 @@ mod imp {
                 latest_frame: Mutex::new(None),
                 ring: Mutex::new(None),
                 peer: Mutex::new(None),
-                send_lock: Mutex::new(()),
+                send_buf: Mutex::new(Vec::with_capacity(64)),
                 host_caps: Mutex::new(None),
                 wake: Mutex::new(None),
             });
@@ -486,6 +635,7 @@ mod imp {
 
     fn run_listener(listener: UnixListener, inner: Arc<ReceiverInner>) {
         let mut logged_hello = false;
+        let mut reader = MsgReader::new();
         while !inner.shutdown.load(Ordering::Acquire) {
             let rc = poll_readable(listener.as_raw_fd(), 50);
             if rc <= 0 {
@@ -506,66 +656,59 @@ mod imp {
             let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
             let peer = Arc::new(stream);
             *inner.peer.lock() = Some(peer.clone());
+            reader.reset();
 
             while !inner.shutdown.load(Ordering::Acquire) {
-                let ready = poll_readable(peer.as_raw_fd(), 50);
-                if ready == 0 {
-                    continue;
-                }
-                if ready < 0 {
-                    break;
-                }
-                match recv_msg_with_fds(peer.as_raw_fd(), SLOTS.max(1)) {
-                    Ok(None) => break,
-                    Ok(Some((payload, fds))) => {
-                        if payload.len() > MAX_MSG_BYTES {
-                            break;
-                        }
-                        let Some(msg) = DmabufMsg::decode(&payload) else {
-                            break;
-                        };
-                        if fds.len() != msg.expected_fds() {
-                            continue;
-                        }
-                        match msg {
-                            DmabufMsg::Hello(h) => {
-                                if !logged_hello {
-                                    logged_hello = true;
-                                    eprintln!("peerparty: dmabuf: slot {} connected (pid {}, slot {})", inner.slot, h.pid, h.slot);
-                                }
-                                if let Some(caps) = inner.host_caps.lock().clone() {
-                                    send_host_caps_on(&inner, &peer, &caps);
-                                }
-                                send_latest_pace_ring_on(&inner, &peer);
-                            }
-                            DmabufMsg::Surface(s) => {
-                                if let Some((old_frame, _)) = inner.latest_frame.lock().take() {
-                                    send_release_on(&inner, &peer, old_frame.generation, old_frame.slot);
-                                }
-                                *inner.surface.lock() = Some(Arc::new(DmabufSurfaceSet { surface: s, fds }));
-                                inner.active.store(true, Ordering::Release);
-                                inner.fire_wake();
-                            }
-                            DmabufMsg::Frame(f) => {
-                                let sync_fd = fds.into_iter().next();
-                                if let Some((old_frame, _)) = inner.latest_frame.lock().replace((f, sync_fd))
-                                    && (old_frame.generation != f.generation || old_frame.slot != f.slot)
-                                {
-                                    send_release_on(&inner, &peer, old_frame.generation, old_frame.slot);
-                                }
-                                inner.latest_seq.fetch_add(1, Ordering::AcqRel);
-                                inner.fire_wake();
-                            }
-                            DmabufMsg::Release(_)
-                            | DmabufMsg::HostCaps(_)
-                            | DmabufMsg::SurfaceReject(_)
-                            | DmabufMsg::PaceRing => {}
-                        }
+                if !reader.has_buffered() {
+                    let ready = poll_readable(peer.as_raw_fd(), 50);
+                    if ready == 0 {
+                        continue;
                     }
+                    if ready < 0 {
+                        break;
+                    }
+                }
+                match reader.recv_next(peer.as_raw_fd()) {
+                    Ok(None) => break,
+                    Ok(Some((msg, fds))) => match msg {
+                        DmabufMsg::Hello(h) => {
+                            if !logged_hello {
+                                logged_hello = true;
+                                eprintln!("peerparty: dmabuf: slot {} connected (pid {}, slot {})", inner.slot, h.pid, h.slot);
+                            }
+                            if let Some(caps) = inner.host_caps.lock().clone() {
+                                send_host_caps_on(&inner, &peer, &caps);
+                            }
+                            send_latest_pace_ring_on(&inner, &peer);
+                        }
+                        DmabufMsg::Surface(s) => {
+                            if let Some((old_frame, _)) = inner.latest_frame.lock().take() {
+                                send_release_on(&inner, &peer, old_frame.generation, old_frame.slot);
+                            }
+                            *inner.surface.lock() = Some(Arc::new(DmabufSurfaceSet { surface: s, fds: fds.into_vec() }));
+                            inner.active.store(true, Ordering::Release);
+                            inner.fire_wake();
+                        }
+                        DmabufMsg::Frame(f) => {
+                            let sync_fd = fds.into_one();
+                            if let Some((old_frame, _)) = inner.latest_frame.lock().replace((f, sync_fd))
+                                && (old_frame.generation != f.generation || old_frame.slot != f.slot)
+                            {
+                                send_release_on(&inner, &peer, old_frame.generation, old_frame.slot);
+                            }
+                            inner.latest_seq.fetch_add(1, Ordering::AcqRel);
+                            inner.fire_wake();
+                        }
+                        DmabufMsg::Release(_)
+                        | DmabufMsg::HostCaps(_)
+                        | DmabufMsg::SurfaceReject(_)
+                        | DmabufMsg::PaceRing => {}
+                    },
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::TimedOut => continue,
                     Err(_) => break,
                 }
             }
+            reader.reset();
             inner.clear_on_disconnect();
         }
     }
@@ -869,6 +1012,50 @@ mod imp {
             drop(client);
             drop(rx);
             let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn msg_reader_handles_coalesced_frames_with_and_without_fds_and_mid_frame_timeout() {
+            use std::io::Write;
+
+            let (mut a, b) = UnixStream::pair().expect("socketpair");
+            b.set_read_timeout(Some(Duration::from_millis(20))).expect("timeout");
+            let mut reader = MsgReader::new();
+
+            // Send three back-to-back messages before reading: Frame with sync_fd, Frame
+            // without sync_fd, and Surface with 3 fds.
+            let f1 = DmabufFrame { generation: 1, slot: 0, has_sync_fd: true, seq: 10 };
+            let sync = make_pipe_fd();
+            send_msg_with_fds(a.as_raw_fd(), &DmabufMsg::Frame(f1).encode(), &[sync.as_raw_fd()]).expect("send f1");
+
+            let f2 = DmabufFrame { generation: 1, slot: 1, has_sync_fd: false, seq: 11 };
+            send_msg_with_fds(a.as_raw_fd(), &DmabufMsg::Frame(f2).encode(), &[]).expect("send f2");
+
+            let surf = sample_surface();
+            let pipes = [make_pipe_fd(), make_pipe_fd(), make_pipe_fd()];
+            let raw_fds: Vec<RawFd> = pipes.iter().map(AsRawFd::as_raw_fd).collect();
+            send_msg_with_fds(a.as_raw_fd(), &DmabufMsg::Surface(surf).encode(), &raw_fds).expect("send surface");
+
+            let (m1, fds1) = reader.recv_next(b.as_raw_fd()).expect("recv f1").expect("some f1");
+            assert_eq!(m1, DmabufMsg::Frame(f1));
+            assert!(fds1.into_one().is_some());
+
+            let (m2, fds2) = reader.recv_next(b.as_raw_fd()).expect("recv f2").expect("some f2");
+            assert_eq!(m2, DmabufMsg::Frame(f2));
+            assert!(fds2.into_one().is_none());
+
+            let (m3, fds3) = reader.recv_next(b.as_raw_fd()).expect("recv surf").expect("some surf");
+            assert_eq!(m3, DmabufMsg::Surface(surf));
+            assert_eq!(fds3.into_vec().len(), SLOTS);
+
+            // Clean boundary timeout returns WouldBlock/TimedOut; mid-frame timeout returns BrokenPipe.
+            let idle_err = reader.recv_next(b.as_raw_fd()).expect_err("idle timeout");
+            assert!(matches!(idle_err.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut));
+
+            a.write_all(&20u32.to_le_bytes()).expect("partial len");
+            a.write_all(&[1, 2, 3]).expect("partial payload");
+            let mid_err = reader.recv_next(b.as_raw_fd()).expect_err("mid-frame timeout must fail closed");
+            assert_eq!(mid_err.kind(), io::ErrorKind::BrokenPipe);
         }
     }
 }
