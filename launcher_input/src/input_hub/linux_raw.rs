@@ -334,24 +334,66 @@ mod runtime {
     const X11_FALLBACK_KB_KEY: u64 = 0x5831_314B_4200_0001;
     const X11_FALLBACK_MS_KEY: u64 = 0x5831_314D_5300_0002;
 
-    static EVDEV_HAS_KB: AtomicBool = AtomicBool::new(false);
-    static EVDEV_HAS_MOUSE: AtomicBool = AtomicBool::new(false);
-    static EVDEV_READABLE: AtomicBool = AtomicBool::new(false);
-    static STEAM_VIRTUAL_KB_SEEN: AtomicBool = AtomicBool::new(false);
-    static STEAM_VIRTUAL_MS_SEEN: AtomicBool = AtomicBool::new(false);
-    static SYNTHETIC_DROP_LOGGED: AtomicBool = AtomicBool::new(false);
-    static KBM_HOTPLUG_GEN: AtomicU64 = AtomicU64::new(1);
-    static EVDEV_INOTIFY_ACTIVE: AtomicBool = AtomicBool::new(false);
-    static PHYSICAL_KB_DOWN: [AtomicBool; 256] = [const { AtomicBool::new(false) }; 256];
-    static PHYSICAL_KB_LAST_MS: [AtomicU64; 256] = [const { AtomicU64::new(0) }; 256];
-    static PHYSICAL_MS_BTN_LAST_MS: AtomicU64 = AtomicU64::new(0);
+    /// Consolidated Linux evdev hotplug, capability, and transient physical-activity state.
+    struct EvdevRuntimeState {
+        has_kb: AtomicBool,
+        has_mouse: AtomicBool,
+        readable: AtomicBool,
+        steam_virtual_kb_seen: AtomicBool,
+        steam_virtual_ms_seen: AtomicBool,
+        synthetic_drop_logged: AtomicBool,
+        hotplug_gen: AtomicU64,
+        inotify_active: AtomicBool,
+        physical_kb_down: [AtomicBool; 256],
+        physical_kb_last_ms: [AtomicU64; 256],
+        physical_ms_btn_last_ms: AtomicU64,
+    }
+
+    impl EvdevRuntimeState {
+        const fn new() -> Self {
+            Self {
+                has_kb: AtomicBool::new(false),
+                has_mouse: AtomicBool::new(false),
+                readable: AtomicBool::new(false),
+                steam_virtual_kb_seen: AtomicBool::new(false),
+                steam_virtual_ms_seen: AtomicBool::new(false),
+                synthetic_drop_logged: AtomicBool::new(false),
+                hotplug_gen: AtomicU64::new(1),
+                inotify_active: AtomicBool::new(false),
+                physical_kb_down: [const { AtomicBool::new(false) }; 256],
+                physical_kb_last_ms: [const { AtomicU64::new(0) }; 256],
+                physical_ms_btn_last_ms: AtomicU64::new(0),
+            }
+        }
+
+        fn reset_transient(&self) {
+            for flag in &self.physical_kb_down {
+                flag.store(false, Ordering::Release);
+            }
+            for ts in &self.physical_kb_last_ms {
+                ts.store(0, Ordering::Release);
+            }
+            self.physical_ms_btn_last_ms.store(0, Ordering::Release);
+        }
+    }
+
+    static EVDEV: EvdevRuntimeState = EvdevRuntimeState::new();
 
     pub(crate) fn hotplug_gen() -> u64 {
-        KBM_HOTPLUG_GEN.load(Ordering::Acquire)
+        EVDEV.hotplug_gen.load(Ordering::Acquire)
     }
 
     pub(crate) fn is_inotify_active() -> bool {
-        EVDEV_INOTIFY_ACTIVE.load(Ordering::Acquire)
+        EVDEV.inotify_active.load(Ordering::Acquire)
+    }
+
+    /// Resets transient per-session Linux evdev/X11-fallback state on `0 -> 1` and `1 -> 0`
+    /// session boundaries.
+    pub(crate) fn reset_transient_state() {
+        EVDEV.reset_transient();
+        release_x11_fallback();
+        let mut st = direct_state().lock();
+        refresh_routing(&mut st);
     }
 
     /// Returns `(active_within_700ms, last_activity_label)` for Touch-to-Identify on Linux.
@@ -410,11 +452,11 @@ mod runtime {
     }
 
     pub fn evdev_has_keyboard() -> bool {
-        EVDEV_HAS_KB.load(Ordering::Acquire)
+        EVDEV.has_kb.load(Ordering::Acquire)
     }
 
     pub fn evdev_has_mouse() -> bool {
-        EVDEV_HAS_MOUSE.load(Ordering::Acquire)
+        EVDEV.has_mouse.load(Ordering::Acquire)
     }
 
     fn dispatch_events(events: &[RawEvent], record_activity: bool) {
@@ -431,9 +473,9 @@ mod runtime {
                 match ev {
                     RawEvent::Key { device, vk, down } => {
                         if record_activity {
-                            PHYSICAL_KB_DOWN[vk as usize].store(down, Ordering::Release);
+                            EVDEV.physical_kb_down[vk as usize].store(down, Ordering::Release);
                             if down {
-                                PHYSICAL_KB_LAST_MS[vk as usize]
+                                EVDEV.physical_kb_last_ms[vk as usize]
                                     .store(mono_ms(), Ordering::Release);
                                 note_activity(device, &vk_short_label(vk));
                             }
@@ -458,7 +500,9 @@ mod runtime {
                         if record_activity {
                             match ev {
                                 RawEvent::Buttons { down, .. } if down != 0 => {
-                                    PHYSICAL_MS_BTN_LAST_MS.store(mono_ms(), Ordering::Release);
+                                    EVDEV
+                                        .physical_ms_btn_last_ms
+                                        .store(mono_ms(), Ordering::Release);
                                     note_activity(device, mouse_button_label(down));
                                 }
                                 RawEvent::Wheel { .. } => note_activity(device, "Scroll"),
@@ -650,24 +694,24 @@ mod runtime {
     /// backing physical `evdev` keyboard on a Steam Deck / Steam Input system (meaning it
     /// originated from Steam Input's virtual Desktop Config, e.g. A -> Enter pausing the game).
     pub fn should_drop_synthetic_wayland_key(vk: u8, down: bool) -> bool {
-        if !down || !EVDEV_READABLE.load(Ordering::Acquire) {
+        if !down || !EVDEV.readable.load(Ordering::Acquire) {
             return false;
         }
-        let guard_active = STEAM_VIRTUAL_KB_SEEN.load(Ordering::Acquire)
+        let guard_active = EVDEV.steam_virtual_kb_seen.load(Ordering::Acquire)
             || crate::steamdeck_hid::has_deck_hardware();
         if !guard_active {
             return false;
         }
-        if EVDEV_HAS_KB.load(Ordering::Acquire) {
-            if PHYSICAL_KB_DOWN[vk as usize].load(Ordering::Acquire) {
+        if EVDEV.has_kb.load(Ordering::Acquire) {
+            if EVDEV.physical_kb_down[vk as usize].load(Ordering::Acquire) {
                 return false;
             }
-            let last = PHYSICAL_KB_LAST_MS[vk as usize].load(Ordering::Acquire);
+            let last = EVDEV.physical_kb_last_ms[vk as usize].load(Ordering::Acquire);
             if last != 0 && mono_ms().saturating_sub(last) <= 120 {
                 return false;
             }
         }
-        if !SYNTHETIC_DROP_LOGGED.swap(true, Ordering::AcqRel) {
+        if !EVDEV.synthetic_drop_logged.swap(true, Ordering::AcqRel) {
             peerparty_launcher_rt::logging::shell_note(&format!(
                 "input: suppressed synthetic compositor key (vk=0x{vk:02x}) with no matching physical keyboard (Steam Desktop Config guard)"
             ));
@@ -678,16 +722,16 @@ mod runtime {
     /// Returns true when a compositor-forwarded mouse button press has no backing physical
     /// `evdev` mouse on a Steam Deck / Steam Input system (Steam Desktop Config R2/L2 clicks).
     pub fn should_drop_synthetic_wayland_mouse_button(down: bool) -> bool {
-        if !down || !EVDEV_READABLE.load(Ordering::Acquire) {
+        if !down || !EVDEV.readable.load(Ordering::Acquire) {
             return false;
         }
-        let guard_active = STEAM_VIRTUAL_MS_SEEN.load(Ordering::Acquire)
+        let guard_active = EVDEV.steam_virtual_ms_seen.load(Ordering::Acquire)
             || crate::steamdeck_hid::has_deck_hardware();
         if !guard_active {
             return false;
         }
-        if EVDEV_HAS_MOUSE.load(Ordering::Acquire) {
-            let last = PHYSICAL_MS_BTN_LAST_MS.load(Ordering::Acquire);
+        if EVDEV.has_mouse.load(Ordering::Acquire) {
+            let last = EVDEV.physical_ms_btn_last_ms.load(Ordering::Acquire);
             if last != 0 && mono_ms().saturating_sub(last) <= 120 {
                 return false;
             }
@@ -738,7 +782,7 @@ mod runtime {
             else {
                 continue;
             };
-            EVDEV_READABLE.store(true, Ordering::Release);
+            EVDEV.readable.store(true, Ordering::Release);
             let fd = file.as_raw_fd();
             let mut ev_bits = [0u8; 4];
             let mut keys = [0u8; 96];
@@ -767,10 +811,10 @@ mod runtime {
             let name = read_ioctl_str(fd, EVIOCGNAME);
             if super::is_steam_virtual_kbm(bustype, vendor, product, &name) {
                 if is_kb {
-                    STEAM_VIRTUAL_KB_SEEN.store(true, Ordering::Release);
+                    EVDEV.steam_virtual_kb_seen.store(true, Ordering::Release);
                 }
                 if is_mouse {
-                    STEAM_VIRTUAL_MS_SEEN.store(true, Ordering::Release);
+                    EVDEV.steam_virtual_ms_seen.store(true, Ordering::Release);
                 }
                 continue;
             }
@@ -791,12 +835,12 @@ mod runtime {
                 ms_key,
                 packet: EvdevPacket::default(),
             });
-            KBM_HOTPLUG_GEN.fetch_add(1, Ordering::Release);
+            EVDEV.hotplug_gen.fetch_add(1, Ordering::Release);
         }
         let has_kb = devs.iter().any(|d| d.kb_key.is_some());
         let has_ms = devs.iter().any(|d| d.ms_key.is_some());
-        let kb_gained = !EVDEV_HAS_KB.swap(has_kb, Ordering::AcqRel) && has_kb;
-        let ms_gained = !EVDEV_HAS_MOUSE.swap(has_ms, Ordering::AcqRel) && has_ms;
+        let kb_gained = !EVDEV.has_kb.swap(has_kb, Ordering::AcqRel) && has_kb;
+        let ms_gained = !EVDEV.has_mouse.swap(has_ms, Ordering::AcqRel) && has_ms;
         if kb_gained || ms_gained {
             // Release any X11 fallback keys/buttons held before evdev took over.
             release_x11_fallback();
@@ -836,7 +880,7 @@ mod runtime {
         let mut buf = [0u8; EVENT_SIZE * 64];
         let mut inotify_buf = [0u8; 4096];
         let fallback_scan_interval = if inotify_fd >= 0 {
-            EVDEV_INOTIFY_ACTIVE.store(true, Ordering::Release);
+            EVDEV.inotify_active.store(true, Ordering::Release);
             Duration::from_secs(30)
         } else {
             Duration::from_secs(3)
@@ -900,7 +944,7 @@ mod runtime {
                 {}
                 std::thread::sleep(Duration::from_millis(35));
                 scan_kbm_devices(&mut devs);
-                KBM_HOTPLUG_GEN.fetch_add(1, Ordering::Release);
+                EVDEV.hotplug_gen.fetch_add(1, Ordering::Release);
                 last_scan = Instant::now();
                 acl_retry_at = Some(Instant::now() + Duration::from_millis(180));
             }
@@ -954,9 +998,13 @@ mod runtime {
                     let removed = devs.remove(idx);
                     release_device(removed.kb_key, removed.ms_key);
                 }
-                EVDEV_HAS_KB.store(devs.iter().any(|d| d.kb_key.is_some()), Ordering::Release);
-                EVDEV_HAS_MOUSE.store(devs.iter().any(|d| d.ms_key.is_some()), Ordering::Release);
-                KBM_HOTPLUG_GEN.fetch_add(1, Ordering::Release);
+                EVDEV
+                    .has_kb
+                    .store(devs.iter().any(|d| d.kb_key.is_some()), Ordering::Release);
+                EVDEV
+                    .has_mouse
+                    .store(devs.iter().any(|d| d.ms_key.is_some()), Ordering::Release);
+                EVDEV.hotplug_gen.fetch_add(1, Ordering::Release);
             }
         }
     }
@@ -985,7 +1033,7 @@ pub use runtime::{
     take_overlay_instance,
 };
 #[cfg(unix)]
-pub(crate) use runtime::{hotplug_gen, is_inotify_active};
+pub(crate) use runtime::{hotplug_gen, is_inotify_active, reset_transient_state};
 
 #[cfg(test)]
 mod tests {

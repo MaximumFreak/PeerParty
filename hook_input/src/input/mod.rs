@@ -107,7 +107,11 @@ use seat::{
     BLOCK_WAIT, SEAT, SeatStatus, seat_status, set_seat_status, since_start_ms, sync_seat_from_shm,
     virtual_policy,
 };
-use state::{API_USAGE, DETOURS, OVERLAY_HOLD, OVERLAY_HOTKEYS, RAW_COUNTERS, XINPUT_STATE};
+#[cfg(test)]
+use state::SessionLifecycle;
+use state::{
+    API_USAGE, DETOURS, OVERLAY_HOLD, OVERLAY_HOTKEYS, RAW_COUNTERS, SESSION, XINPUT_STATE,
+};
 use xinput::{OWN_HID_READ, hook_xinput, reset_xinput_shm_fallback};
 
 /// What the input hooks do on the current call.
@@ -300,9 +304,7 @@ pub fn init_from_env() {
     if skipped() {
         return;
     }
-    if shm::init_from_env() {
-        install();
-    }
+    SESSION.on_attach(shm::init_from_env(), reset_transient_components, install);
 }
 
 /// Attaches a virtual input SHM block announced by the host via `HostMsg::InputShm`.
@@ -311,28 +313,11 @@ pub fn compositor_hwnd() -> u64 {
     shm::compositor_hwnd()
 }
 
-fn apply_attach_outcome(
-    outcome: shm::AttachOutcome,
-    on_reset: impl FnOnce(),
-    on_install: impl FnOnce(),
-) {
-    match outcome {
-        shm::AttachOutcome::AttachedNew => {
-            on_reset();
-            on_install();
-        }
-        shm::AttachOutcome::AlreadyAttached => {
-            on_install();
-        }
-        shm::AttachOutcome::Failed => {}
-    }
-}
-
 pub fn attach_shm(name: &str) {
     if skipped() {
         return;
     }
-    apply_attach_outcome(shm::attach(name), reset_transient_state, install);
+    SESSION.on_attach(shm::attach(name), reset_transient_components, install);
 }
 
 /// Resets all transient per-opening and per-session input state across `hook_input`:
@@ -340,6 +325,11 @@ pub fn attach_shm(name: &str) {
 /// tracking, seat opening-replay state, XInput SHM-fallback/standby latches, cloaked
 /// Raw Input standby handle & HID anchor, and backend held-report caches.
 pub fn reset_transient_state() {
+    SESSION.bump_epoch();
+    reset_transient_components();
+}
+
+fn reset_transient_components() {
     OVERLAY_HOLD.reset_transient();
     OVERLAY_HOTKEYS.reset_suppressed();
     kbm::KBM_STATE.reset_transient();

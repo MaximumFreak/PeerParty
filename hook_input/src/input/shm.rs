@@ -5,7 +5,7 @@
 //! reads lock-free seqlock snapshots for `input::policy()`.
 
 use peerparty_base::sync::traced;
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 
 use peerparty_protocol::input_shm::{
     CURSOR_BITMAP_OFFSET, CURSOR_BITMAP_SLOT_SIZE, CURSOR_CHANNEL_OFFSET, CURSOR_CHANNEL_SIZE,
@@ -24,17 +24,88 @@ struct View {
     writable: bool,
 }
 
-/// Mapped block: never unmapped during the process lifetime so input threads reading
-/// without a lock never race with unmapping.
-static VIEW: AtomicPtr<View> = AtomicPtr::new(std::ptr::null_mut());
-static VIEW_NAME: traced::Mutex<String> = traced::Mutex::new("input.shm.view_name", String::new());
-static ATTACHED: AtomicBool = AtomicBool::new(false);
-/// Last complete snapshot read for a block `(base, snapshot)`, returned if the writer is
-/// mid-publish when a reader polls.
-static LAST: traced::Mutex<Option<(usize, InputSnapshot)>> =
-    traced::Mutex::new("input.shm.last", None);
-/// Last observed `InputMode` (u32::MAX before the first read), so transitions are logged.
-static LAST_MODE: AtomicU32 = AtomicU32::new(u32::MAX);
+type PadsCache = (usize, u32, u8, [VirtualPad; MAX_PADS_PER_INSTANCE], u32);
+
+/// Consolidated SHM mapping, generation stamp, and fallback snapshot cache.
+struct ShmState {
+    /// Mapped block: never unmapped during the process lifetime so input threads reading
+    /// without a lock never race with unmapping.
+    view: AtomicPtr<View>,
+    view_name: traced::Mutex<String>,
+    attached: AtomicBool,
+    /// Monotonic attachment generation (`0` before first attach; increments on each new mapping).
+    generation: AtomicU64,
+    /// Last complete snapshot read for a block `(base, snapshot)`, returned if the writer is
+    /// mid-publish when a reader polls.
+    last: traced::Mutex<Option<(usize, InputSnapshot)>>,
+    /// Last observed `InputMode` (`u32::MAX` before the first read), so transitions are logged.
+    last_mode: AtomicU32,
+    /// Last stable `MultiPadsBlock` read, shared across threads for contention fallback.
+    last_pads: peerparty_base::sync::Mutex<Option<PadsCache>>,
+}
+
+impl ShmState {
+    const fn new() -> Self {
+        Self {
+            view: AtomicPtr::new(std::ptr::null_mut()),
+            view_name: traced::Mutex::new("input.shm.view_name", String::new()),
+            attached: AtomicBool::new(false),
+            generation: AtomicU64::new(0),
+            last: traced::Mutex::new("input.shm.last", None),
+            last_mode: AtomicU32::new(u32::MAX),
+            last_pads: peerparty_base::sync::Mutex::new(None),
+        }
+    }
+
+    fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    fn attach_with(
+        &self,
+        name: &str,
+        opener: impl FnOnce(&str) -> Option<(usize, usize, bool)>,
+    ) -> AttachOutcome {
+        let mut known = crate::sys::lock(&self.view_name);
+        if *known == name && self.attached.load(Ordering::Acquire) {
+            return AttachOutcome::AlreadyAttached {
+                generation: self.generation(),
+            };
+        }
+        match opener(name) {
+            Some((base, size, writable)) => {
+                *crate::sys::lock(&self.last) = None;
+                *self.last_pads.lock() = None;
+                self.last_mode.store(u32::MAX, Ordering::Relaxed);
+                self.view.store(
+                    Box::into_raw(Box::new(View {
+                        base,
+                        size,
+                        writable,
+                    })),
+                    Ordering::Release,
+                );
+                *known = name.to_string();
+                let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
+                self.attached.store(true, Ordering::Release);
+                log!(
+                    "input: mapped virtual input block {name} ({size} bytes{}, gen={generation})",
+                    if writable { ", rw" } else { ", ro" }
+                );
+                AttachOutcome::AttachedNew { generation }
+            }
+            None => {
+                log!(
+                    "input: couldn't map virtual input block {name}{}",
+                    crate::sys::wine::tag()
+                );
+                AttachOutcome::Failed
+            }
+        }
+    }
+}
+
+static SHM: ShmState = ShmState::new();
 
 thread_local! {
     /// This thread's last whole read: the block (its address: views are never unmapped,
@@ -43,10 +114,6 @@ thread_local! {
     /// Cached `MultiPadsBlock` read per thread: `(base, pad_seq, pad_count, pads, claim_mask)`.
     static SEEN_PADS: std::cell::Cell<Option<PadsCache>> = const { std::cell::Cell::new(None) };
 }
-
-type PadsCache = (usize, u32, u8, [VirtualPad; MAX_PADS_PER_INSTANCE], u32);
-static LAST_PADS: peerparty_base::sync::Mutex<Option<PadsCache>> =
-    peerparty_base::sync::Mutex::new(None);
 
 /// Last `(base, header_seq, pad_seq)` observed by this thread, for skipping redundant
 /// seat hashing when neither SHM block changed since the previous `policy()` call.
@@ -76,7 +143,7 @@ pub fn read_kbm_fast() -> Option<(
     if !attached() {
         return None;
     }
-    let v = VIEW.load(Ordering::Acquire);
+    let v = SHM.view.load(Ordering::Acquire);
     if v.is_null() {
         return None;
     }
@@ -108,70 +175,43 @@ pub fn read_kbm_fast() -> Option<(
 
 /// Fast lock-free check: whether an input SHM block is mapped.
 pub fn attached() -> bool {
-    ATTACHED.load(Ordering::Acquire)
+    SHM.attached.load(Ordering::Acquire)
 }
 
 /// Outcome of attempting to attach an input SHM block by name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AttachOutcome {
     /// Mapped a new input SHM block (first attach or switched to a different block).
-    AttachedNew,
+    AttachedNew { generation: u64 },
     /// The requested SHM block was already attached; no remapping occurred.
-    AlreadyAttached,
+    AlreadyAttached { generation: u64 },
     /// Failed to open or validate the requested SHM block.
     Failed,
 }
 
 /// Opens `PEERPARTY_INPUT_SHM` if set in the process environment.
-pub fn init_from_env() -> bool {
+pub fn init_from_env() -> AttachOutcome {
     let Ok(name) = std::env::var(peerparty_protocol::env::INPUT_SHM) else {
-        return false;
+        return AttachOutcome::Failed;
     };
     let name = name.trim();
     if name.is_empty() {
-        return false;
+        return AttachOutcome::Failed;
     }
-    let ok = !matches!(attach(name), AttachOutcome::Failed);
-    if ok {
+    let outcome = attach(name);
+    if !matches!(outcome, AttachOutcome::Failed) {
         log!("input: attached virtual input block at process start from PEERPARTY_INPUT_SHM");
     }
-    ok
+    outcome
 }
 
 /// Opens and maps `name` (a `ShmBacking` string).
 pub fn attach(name: &str) -> AttachOutcome {
-    let mut known = crate::sys::lock(&VIEW_NAME);
-    if *known == name && ATTACHED.load(Ordering::Acquire) {
-        return AttachOutcome::AlreadyAttached;
+    let outcome = SHM.attach_with(name, open);
+    if matches!(outcome, AttachOutcome::AttachedNew { .. }) {
+        super::cursor::on_shm_attached();
     }
-    match open(name) {
-        Some((base, size, writable)) => {
-            *crate::sys::lock(&LAST) = None;
-            VIEW.store(
-                Box::into_raw(Box::new(View {
-                    base,
-                    size,
-                    writable,
-                })),
-                Ordering::Release,
-            );
-            *known = name.to_string();
-            ATTACHED.store(true, Ordering::Release);
-            log!(
-                "input: mapped virtual input block {name} ({size} bytes{})",
-                if writable { ", rw" } else { ", ro" }
-            );
-            super::cursor::on_shm_attached();
-            AttachOutcome::AttachedNew
-        }
-        None => {
-            log!(
-                "input: couldn't map virtual input block {name}{}",
-                crate::sys::wine::tag()
-            );
-            AttachOutcome::Failed
-        }
-    }
+    outcome
 }
 
 /// The bidirectional cursor & coalesced-move channel (offset 256 of the 4 KiB block),
@@ -180,7 +220,7 @@ pub fn cursor_channel() -> Option<&'static CursorChannel> {
     if !attached() {
         return None;
     }
-    let v = VIEW.load(Ordering::Acquire);
+    let v = SHM.view.load(Ordering::Acquire);
     if v.is_null() {
         return None;
     }
@@ -198,7 +238,7 @@ pub fn cursor_bitmap() -> Option<&'static CursorBitmapSlot> {
     if !attached() {
         return None;
     }
-    let v = VIEW.load(Ordering::Acquire);
+    let v = SHM.view.load(Ordering::Acquire);
     if v.is_null() {
         return None;
     }
@@ -215,7 +255,7 @@ pub fn fast_mouse() -> Option<&'static FastMouseBlock> {
     if !attached() {
         return None;
     }
-    let v = VIEW.load(Ordering::Acquire);
+    let v = SHM.view.load(Ordering::Acquire);
     if v.is_null() {
         return None;
     }
@@ -231,7 +271,7 @@ pub fn compositor_hwnd() -> u64 {
     if !attached() {
         return 0;
     }
-    let v = VIEW.load(Ordering::Acquire);
+    let v = SHM.view.load(Ordering::Acquire);
     if v.is_null() {
         return 0;
     }
@@ -251,7 +291,7 @@ pub fn read() -> Option<InputSnapshot> {
     if !attached() {
         return None;
     }
-    let v = VIEW.load(Ordering::Acquire);
+    let v = SHM.view.load(Ordering::Acquire);
     if v.is_null() {
         return None;
     }
@@ -298,7 +338,7 @@ pub fn read() -> Option<InputSnapshot> {
                     if let Some((s, count, pads, claim_mask)) = mp.read_stable() {
                         let entry = (base, s, count, pads, claim_mask);
                         let _ = SEEN_PADS.try_with(|c| c.set(Some(entry)));
-                        if let Some(mut g) = LAST_PADS.try_lock() {
+                        if let Some(mut g) = SHM.last_pads.try_lock() {
                             *g = Some(entry);
                         }
                         got = Some((count, pads, claim_mask));
@@ -316,7 +356,7 @@ pub fn read() -> Option<InputSnapshot> {
                         .ok()
                         .flatten()
                         .filter(|(b, ..)| *b == base)
-                        .or_else(|| (*LAST_PADS.lock()).filter(|(b, ..)| *b == base))
+                        .or_else(|| (*SHM.last_pads.lock()).filter(|(b, ..)| *b == base))
                         .map(|(_, _, count, pads, claim_mask)| (count, pads, claim_mask))
                 });
                 match fallback {
@@ -358,8 +398,8 @@ const SPIN_FIRST: u32 = 16;
 pub(super) fn read_from(header: &InputHeader) -> Option<InputSnapshot> {
     let mode = header.mode();
     let mode_u = mode.as_u32();
-    if LAST_MODE.load(Ordering::Relaxed) != mode_u {
-        let prev = LAST_MODE.swap(mode_u, Ordering::Relaxed);
+    if SHM.last_mode.load(Ordering::Relaxed) != mode_u {
+        let prev = SHM.last_mode.swap(mode_u, Ordering::Relaxed);
         if prev != mode_u {
             let from = InputMode::from_u32(prev).map_or("Initial", |m| match m {
                 InputMode::PassThrough => "PassThrough",
@@ -395,7 +435,7 @@ pub(super) fn read_from(header: &InputHeader) -> Option<InputSnapshot> {
             for i in 0..TRIES {
                 if let Some(snap) = header.read_stable() {
                     let _ = SEEN.try_with(|c| c.set(Some((at, snap.seq, snap))));
-                    if let Some(mut g) = LAST.try_lock() {
+                    if let Some(mut g) = SHM.last.try_lock() {
                         *g = Some((at, snap));
                     }
                     return Some(snap);
@@ -406,7 +446,7 @@ pub(super) fn read_from(header: &InputHeader) -> Option<InputSnapshot> {
                     std::thread::yield_now();
                 }
             }
-            let last = (*crate::sys::lock(&LAST))
+            let last = (*crate::sys::lock(&SHM.last))
                 .filter(|(h, _)| *h == at)
                 .map(|(_, s)| s);
             crate::log_throttled!(1, |n| {
@@ -775,5 +815,58 @@ mod tests {
             got.is_pad_standby(),
             "BlockAll must preserve INPUT_FLAG_PAD_STANDBY for startup cloaked standby"
         );
+    }
+
+    #[test]
+    fn shm_state_generation_advances_on_new_mapping_and_preserves_on_reattach() {
+        let shm = ShmState::new();
+        assert_eq!(shm.generation(), 0);
+
+        // Failed attach leaves generation untouched.
+        assert_eq!(shm.attach_with("block-a", |_| None), AttachOutcome::Failed);
+        assert_eq!(shm.generation(), 0);
+
+        // First successful attach stamps generation 1.
+        assert_eq!(
+            shm.attach_with("block-a", |_| Some((0x1000, INPUT_BLOCK_SIZE, true))),
+            AttachOutcome::AttachedNew { generation: 1 }
+        );
+        assert_eq!(shm.generation(), 1);
+
+        // Seed cached snapshot/mode/pads; idempotent re-attach must preserve them & generation.
+        *crate::sys::lock(&shm.last) = Some((0x1000, InputSnapshot::default()));
+        shm.last_mode
+            .store(InputMode::Virtual.as_u32(), Ordering::Relaxed);
+        let mut opens = 0u32;
+        assert_eq!(
+            shm.attach_with("block-a", |_| {
+                opens += 1;
+                Some((0x9999, INPUT_BLOCK_SIZE, true))
+            }),
+            AttachOutcome::AlreadyAttached { generation: 1 }
+        );
+        assert_eq!(opens, 0, "idempotent re-attach must not re-open SHM");
+        assert_eq!(shm.generation(), 1);
+        assert!(crate::sys::lock(&shm.last).is_some());
+        assert_eq!(
+            shm.last_mode.load(Ordering::Relaxed),
+            InputMode::Virtual.as_u32()
+        );
+
+        // Switching to a different SHM block advances generation to 2 and clears caches.
+        assert_eq!(
+            shm.attach_with("block-b", |_| Some((0x2000, INPUT_BLOCK_SIZE, true))),
+            AttachOutcome::AttachedNew { generation: 2 }
+        );
+        assert_eq!(shm.generation(), 2);
+        assert!(crate::sys::lock(&shm.last).is_none());
+        assert!(shm.last_pads.lock().is_none());
+        assert_eq!(shm.last_mode.load(Ordering::Relaxed), u32::MAX);
+
+        // Reclaim leaked test View allocations.
+        let v = shm.view.swap(std::ptr::null_mut(), Ordering::AcqRel);
+        if !v.is_null() {
+            let _ = unsafe { Box::from_raw(v) };
+        }
     }
 }

@@ -576,10 +576,9 @@ pub enum RawEvent {
 
 impl Kbm {
     /// Clears all held keyboard keys and mouse buttons across every tracked device while
-    /// preserving device entries and monotonic activity counters (called when Windows
-    /// transitions between idle launcher mode and active split-screen sessions so a key
-    /// or button released while idle cannot stay stuck down).
-    #[cfg(any(windows, test))]
+    /// preserving device entries and monotonic activity counters (called on `0 -> 1` and
+    /// `1 -> 0` session lifecycle boundaries so a key or button released while idle cannot
+    /// stay stuck down).
     pub fn release_all(&mut self) {
         for kb in self.keyboards.values_mut() {
             kb.keys = [0; peerparty_protocol::input_shm::KEY_WORDS];

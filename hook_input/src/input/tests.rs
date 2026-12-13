@@ -1273,7 +1273,9 @@ fn reset_transient_state_clears_all_overlay_and_session_latches() {
     }));
 
     // Single centralized reset boundary.
+    let epoch_before = SESSION.reset_epoch();
     reset_transient_state();
+    assert_eq!(SESSION.reset_epoch(), epoch_before + 1);
 
     assert_eq!(OVERLAY_HOLD.take_held(), (0, 0, 0, 0));
     assert_eq!(OVERLAY_HOLD.take_reached(), (0, 0, 0, 0));
@@ -1310,25 +1312,82 @@ fn reset_transient_state_clears_all_overlay_and_session_latches() {
 }
 
 #[test]
-fn attach_outcome_only_resets_transient_state_on_new_mapping() {
+fn session_lifecycle_only_resets_transient_state_on_new_generation_or_detach() {
+    let lifecycle = SessionLifecycle::new();
+    let kbm = kbm::KbmState::new();
     let mut reset = 0u32;
     let mut installed = 0u32;
-    apply_attach_outcome(
-        shm::AttachOutcome::AttachedNew,
-        || reset += 1,
+
+    assert!(!lifecycle.is_active());
+    assert_eq!(lifecycle.shm_generation(), 0);
+    assert_eq!(lifecycle.reset_epoch(), 0);
+
+    // Failed attach must not activate, reset, or install.
+    assert!(!lifecycle.on_attach(shm::AttachOutcome::Failed, || reset += 1, || installed += 1,));
+    assert!(!lifecycle.is_active());
+    assert_eq!((reset, installed), (0, 0));
+
+    // Initial attach (0 -> 1) resets transient state once and installs hooks.
+    assert!(lifecycle.on_attach(
+        shm::AttachOutcome::AttachedNew { generation: 1 },
+        || {
+            kbm.reset_transient();
+            reset += 1;
+        },
         || installed += 1,
-    );
+    ));
+    assert!(lifecycle.is_active());
+    assert_eq!(lifecycle.shm_generation(), 1);
+    assert_eq!(lifecycle.reset_epoch(), 1);
     assert_eq!((reset, installed), (1, 1));
 
-    // Idempotent re-attach (e.g. HostMsg::InputShm matching PEERPARTY_INPUT_SHM or IPC
-    // reconnect) must still ensure hooks are installed without wiping live transient state.
-    apply_attach_outcome(
-        shm::AttachOutcome::AlreadyAttached,
-        || reset += 1,
-        || installed += 1,
-    );
-    assert_eq!((reset, installed), (1, 2));
+    // Simulate live KBM cursor & held key state during generation 1.
+    kbm.async_down[0x57].store(true, Ordering::Relaxed);
+    kbm.last_cursor.store(0x00F0_0078, Ordering::Relaxed);
 
-    apply_attach_outcome(shm::AttachOutcome::Failed, || reset += 1, || installed += 1);
+    // Idempotent re-attach of generation 1 (e.g. HostMsg::InputShm matching PEERPARTY_INPUT_SHM
+    // or IPC reconnect) must still ensure hooks are installed without wiping live KBM state.
+    assert!(!lifecycle.on_attach(
+        shm::AttachOutcome::AlreadyAttached { generation: 1 },
+        || {
+            kbm.reset_transient();
+            reset += 1;
+        },
+        || installed += 1,
+    ));
+    assert_eq!(lifecycle.shm_generation(), 1);
+    assert_eq!(lifecycle.reset_epoch(), 1);
     assert_eq!((reset, installed), (1, 2));
+    assert!(kbm.async_down[0x57].load(Ordering::Relaxed));
+    assert_eq!(kbm.last_cursor.load(Ordering::Relaxed), 0x00F0_0078);
+
+    // Attaching a genuinely new SHM generation (1 -> 2) deterministically wipes transient state.
+    assert!(lifecycle.on_attach(
+        shm::AttachOutcome::AttachedNew { generation: 2 },
+        || {
+            kbm.reset_transient();
+            reset += 1;
+        },
+        || installed += 1,
+    ));
+    assert_eq!(lifecycle.shm_generation(), 2);
+    assert_eq!(lifecycle.reset_epoch(), 2);
+    assert_eq!((reset, installed), (2, 3));
+    assert!(!kbm.async_down[0x57].load(Ordering::Relaxed));
+    assert_eq!(kbm.last_cursor.load(Ordering::Relaxed), u64::MAX);
+
+    // Explicit detach (1 -> 0) resets transient state once; repeated detach is a no-op.
+    kbm.async_down[0x41].store(true, Ordering::Relaxed);
+    assert!(lifecycle.on_detach(|| {
+        kbm.reset_transient();
+        reset += 1;
+    }));
+    assert!(!lifecycle.is_active());
+    assert_eq!(lifecycle.shm_generation(), 0);
+    assert_eq!(lifecycle.reset_epoch(), 3);
+    assert_eq!(reset, 3);
+    assert!(!kbm.async_down[0x41].load(Ordering::Relaxed));
+
+    assert!(!lifecycle.on_detach(|| reset += 1));
+    assert_eq!(reset, 3);
 }
