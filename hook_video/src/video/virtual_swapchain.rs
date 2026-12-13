@@ -897,6 +897,10 @@ impl Drop for VirtualSwapChainInner {
             unsafe { CloseHandle(self.waitable_sem) };
             self.waitable_sem = std::ptr::null_mut();
         }
+        if !self.slot_event.is_null() {
+            unsafe { CloseHandle(self.slot_event) };
+            self.slot_event = std::ptr::null_mut();
+        }
         self.private_data.clear();
         if let Backend::D3d12 { queue, .. } = &mut self.backend {
             release(*queue);
@@ -3520,5 +3524,45 @@ mod tests {
         ] {
             release(o);
         }
+    }
+
+    #[test]
+    fn drop_closes_slot_event_handle() {
+        const WAIT_TIMEOUT: u32 = 0x0000_0102;
+        const WAIT_FAILED: u32 = 0xFFFF_FFFF;
+
+        let slot_event = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
+        assert!(!slot_event.is_null());
+        assert_eq!(unsafe { WaitForSingleObject(slot_event, 0) }, WAIT_TIMEOUT);
+
+        let inner = VirtualSwapChainInner {
+            factory: 0,
+            device: 0,
+            backend: Backend::D3d12 { queue: 0, ring: None, overlay: None },
+            hwnd: 0,
+            desc: sample_desc(),
+            fs_desc: FullscreenDesc { refresh_num: 60, refresh_den: 1, scanline: 0, scaling: 0, windowed: 1 },
+            want_fullscreen: false,
+            color_space: COLOR_SPACE_SRGB,
+            background_color: [0.0, 0.0, 0.0, 1.0],
+            rotation: DXGI_MODE_ROTATION_IDENTITY,
+            source_size: (1280, 720),
+            max_frame_latency: 1,
+            matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            waitable_sem: std::ptr::null_mut(),
+            slot_event,
+            reported_epoch: 0,
+            current_slot: 0,
+            present_count: 0,
+            last_vsync_at: None,
+            private_data: Vec::new(),
+        };
+        drop(inner);
+
+        assert_eq!(
+            unsafe { WaitForSingleObject(slot_event, 0) },
+            WAIT_FAILED,
+            "VirtualSwapChainInner::drop must close slot_event"
+        );
     }
 }
