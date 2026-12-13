@@ -18,7 +18,7 @@ use peerparty_protocol::env;
 use peerparty_protocol::frame_ring::{COLOR_SPACE_HDR10, COLOR_SPACE_SCRGB, COLOR_SPACE_SRGB, SLOTS};
 use windows_sys::Win32::Foundation::{CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE, RECT};
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, CreateSemaphoreW, GetCurrentProcess, ReleaseSemaphore, WaitForSingleObject,
+    CreateEventW, CreateSemaphoreW, GetCurrentProcess, ReleaseSemaphore, ResetEvent, WaitForSingleObject,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect;
 
@@ -46,7 +46,9 @@ const DXGI_SWAP_EFFECT_SEQUENTIAL: u32 = 1;
 const DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL: u32 = 3;
 const DXGI_SWAP_EFFECT_FLIP_DISCARD: u32 = 4;
 const DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT: u32 = 0x40;
+const DXGI_USAGE_SHADER_INPUT: u32 = 0x10;
 const DXGI_USAGE_UNORDERED_ACCESS: u32 = 0x400;
+const D3D11_MAX_MULTISAMPLE_SAMPLE_COUNT: u32 = 32;
 const DXGI_PRESENT_TEST: u32 = 0x1;
 const DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT: u32 = 0x1;
 const DXGI_MODE_ROTATION_IDENTITY: u32 = 1;
@@ -161,8 +163,8 @@ pub(crate) fn is_flip_swap_effect(swap_effect: u32) -> bool {
 
 /// Returns `true` when `desc` describes a swapchain eligible for zero-copy virtual
 /// backing on D3D12 (`is_d3d12 = true`, strictly requiring flip-model with `>= 2`
-/// buffers) or D3D11 (`is_d3d12 = false`, also allowing BitBlt `DISCARD`/`SEQUENTIAL`
-/// with `buffer_count >= 1` and `_SRGB` formats).
+/// buffers and `sample_count == 1`) or D3D11 (`is_d3d12 = false`, also allowing BitBlt
+/// `DISCARD`/`SEQUENTIAL` with `buffer_count >= 1`, `_SRGB` formats, and MSAA).
 pub(crate) fn is_eligible_desc_for(
     desc: &SwapChainDesc1,
     hwnd: usize,
@@ -170,21 +172,30 @@ pub(crate) fn is_eligible_desc_for(
     resolved_h: u32,
     is_d3d12: bool,
 ) -> bool {
-    if hwnd == 0 || desc.stereo != 0 || desc.sample_count != 1 {
+    if hwnd == 0 || desc.stereo != 0 || desc.sample_count == 0 {
         return false;
     }
     if !(1..=MAX_DIMENSION).contains(&resolved_w) || !(1..=MAX_DIMENSION).contains(&resolved_h) {
         return false;
     }
     if is_d3d12 {
-        if !is_flip_swap_effect(desc.swap_effect) || !(2..=SLOTS as u32).contains(&desc.buffer_count) {
+        if desc.sample_count != 1
+            || !is_flip_swap_effect(desc.swap_effect)
+            || !(2..=SLOTS as u32).contains(&desc.buffer_count)
+        {
             return false;
         }
         is_supported_format(desc.format)
     } else {
         let min_buffers = if is_flip_swap_effect(desc.swap_effect) {
+            if desc.sample_count != 1 {
+                return false;
+            }
             2
         } else if is_bitblt_swap_effect(desc.swap_effect) {
+            if desc.sample_count > D3D11_MAX_MULTISAMPLE_SAMPLE_COUNT {
+                return false;
+            }
             1
         } else {
             return false;
@@ -335,6 +346,66 @@ fn wait_fence_idle(fence: usize, target: u64) -> bool {
     fence_completed(fence) >= target
 }
 
+/// Waits up to `cap` for a free candidate slot in `0..slot_pool` (excluding `pub_slot`
+/// and `exclude_slot`) using event-driven GPU release-fence notification (`slot_event` +
+/// `ID3D11Fence`/`ID3D12Fence::SetEventOnCompletion`, vtable slot 9). Falls back to a
+/// brief bounded yield/sleep only when all busy candidate slots are currently in
+/// `RingHeader::reading` without a pending release fence yet, or when `slot_event` /
+/// `SetEventOnCompletion` is unavailable.
+fn wait_for_free_slot(
+    pub_slot: usize,
+    slot_pool: usize,
+    exclude_slot: Option<usize>,
+    generation: u32,
+    rel_fence: usize,
+    slot_event: HANDLE,
+    cap: Duration,
+) -> Option<usize> {
+    let deadline = Instant::now() + cap;
+    let mut reading_yields = 0u32;
+    loop {
+        let live = capture::compositor_live();
+        let rel_done = fence_completed(rel_fence);
+        if let Some(next) = pick_next_slot_excluding(pub_slot, slot_pool, exclude_slot, live, |s| {
+            capture::is_slot_busy_for(generation, s, rel_done)
+        }) {
+            return Some(next);
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return None;
+        }
+        let rem_ms = deadline.saturating_duration_since(now).as_millis().clamp(1, u128::from(u32::MAX)) as u32;
+        let wait_info = capture::slot_wait_info_for(
+            generation,
+            slot_pool,
+            |s| s != pub_slot && exclude_slot != Some(s),
+            rel_done,
+        );
+        if let Some(target_val) = wait_info.min_release_fence
+            && rel_fence != 0
+            && !slot_event.is_null()
+        {
+            reading_yields = 0;
+            unsafe { ResetEvent(slot_event) };
+            // ID3D11Fence::SetEventOnCompletion / ID3D12Fence::SetEventOnCompletion is vtable slot 9.
+            if vcall!(rel_fence, 9, fn(u64, HANDLE) -> i32, target_val, slot_event) >= 0 {
+                unsafe { WaitForSingleObject(slot_event, rem_ms) };
+                continue;
+            }
+        }
+        if (wait_info.has_reading_only || wait_info.min_release_fence.is_none()) && reading_yields < 4 {
+            reading_yields += 1;
+            std::thread::yield_now();
+        } else {
+            let sleep_dur = Duration::from_millis(1).min(deadline.saturating_duration_since(Instant::now()));
+            if !sleep_dur.is_zero() {
+                std::thread::sleep(sleep_dur);
+            }
+        }
+    }
+}
+
 /// `SLOTS` shared committed D3D12 textures and 2 shared D3D12 fences (`content` + `release`).
 struct SharedD3d12Ring {
     textures: [usize; SLOTS],
@@ -471,11 +542,13 @@ impl Drop for SharedD3d12Ring {
     }
 }
 
-/// `SLOTS` shared D3D11 textures and 2 shared D3D11 fences (`content` + `release`).
+/// `SLOTS` shared D3D11 textures and 2 shared D3D11 fences (`content` + `release`), plus
+/// an optional internal MSAA backbuffer resolved into the active ring slot on `Present`.
 struct SharedD3d11Ring {
     ctx: usize,
     ctx4: usize,
     textures: [usize; SLOTS],
+    msaa_backbuffer: usize,
     overlay_rtvs: [usize; SLOTS],
     content: usize,
     release_fence: usize,
@@ -490,7 +563,15 @@ struct SharedD3d11Ring {
 unsafe impl Send for SharedD3d11Ring {}
 
 impl SharedD3d11Ring {
-    fn new(device: usize, width: u32, height: u32, format: u32, usage: u32) -> Option<Self> {
+    fn new(
+        device: usize,
+        width: u32,
+        height: u32,
+        format: u32,
+        usage: u32,
+        sample_count: u32,
+        sample_quality: u32,
+    ) -> Option<Self> {
         let dev5 = com::query(device, &IID_ID3D11DEVICE5);
         if dev5 == 0 {
             log!("video: virtual DXGI swapchain (d3d11) requires ID3D11Device5; falling back");
@@ -504,6 +585,7 @@ impl SharedD3d11Ring {
             ctx,
             ctx4,
             textures: [0; SLOTS],
+            msaa_backbuffer: 0,
             overlay_rtvs: [0; SLOTS],
             content: 0,
             release_fence: 0,
@@ -519,8 +601,45 @@ impl SharedD3d11Ring {
             log!("video: virtual DXGI swapchain (d3d11) requires ID3D11DeviceContext4; falling back");
             return None;
         }
+        if sample_count > 1 {
+            let mut msaa_bind = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+            if usage & DXGI_USAGE_UNORDERED_ACCESS != 0 {
+                msaa_bind |= D3D11_BIND_UNORDERED_ACCESS;
+            }
+            let mut msaa_desc = Texture2dDesc {
+                width,
+                height,
+                mip_levels: 1,
+                array_size: 1,
+                format,
+                sample_count,
+                sample_quality,
+                usage: 0, // D3D11_USAGE_DEFAULT
+                bind_flags: msaa_bind,
+                cpu_access: 0,
+                misc: 0,
+            };
+            let mut msaa_tex = 0usize;
+            // ID3D11Device::CreateTexture2D is slot 5.
+            let mut hr = vcall!(device, 5, fn(*const Texture2dDesc, usize, *mut usize) -> i32, &msaa_desc, 0, &mut msaa_tex);
+            if (hr < 0 || msaa_tex == 0)
+                && usage & (DXGI_USAGE_SHADER_INPUT | DXGI_USAGE_UNORDERED_ACCESS) == 0
+            {
+                msaa_desc.bind_flags = D3D11_BIND_RENDER_TARGET;
+                hr = vcall!(device, 5, fn(*const Texture2dDesc, usize, *mut usize) -> i32, &msaa_desc, 0, &mut msaa_tex);
+            }
+            if hr < 0 || msaa_tex == 0 {
+                release(dev5);
+                log!(
+                    "video: virtual DXGI swapchain (d3d11) MSAA {}x (q={sample_quality}, format {format}) backbuffer failed ({hr:#x}); falling back",
+                    sample_count
+                );
+                return None;
+            }
+            ring.msaa_backbuffer = msaa_tex;
+        }
         let mut bind_flags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
-        if usage & DXGI_USAGE_UNORDERED_ACCESS != 0 {
+        if sample_count == 1 && usage & DXGI_USAGE_UNORDERED_ACCESS != 0 {
             bind_flags |= D3D11_BIND_UNORDERED_ACCESS;
         }
         let desc = Texture2dDesc {
@@ -621,6 +740,7 @@ impl Drop for SharedD3d11Ring {
         for rtv in self.overlay_rtvs {
             release(rtv);
         }
+        release(self.msaa_backbuffer);
         for t in self.textures {
             release(t);
         }
@@ -724,6 +844,8 @@ struct VirtualSwapChainInner {
     max_frame_latency: u32,
     matrix: [f32; 6],
     waitable_sem: HANDLE,
+    /// Reusable Win32 auto-reset event for `SetEventOnCompletion` release-fence waits.
+    slot_event: HANDLE,
     reported_epoch: u64,
     current_slot: usize,
     present_count: u32,
@@ -943,7 +1065,15 @@ pub(super) unsafe fn try_create_for_hwnd(
             if d11_dev == 0 {
                 return None;
             }
-            let Some(ring) = SharedD3d11Ring::new(d11_dev, w, h, desc.format, desc.buffer_usage) else {
+            let Some(ring) = SharedD3d11Ring::new(
+                d11_dev,
+                w,
+                h,
+                desc.format,
+                desc.buffer_usage,
+                desc.sample_count,
+                desc.sample_quality,
+            ) else {
                 release(d11_dev);
                 return None;
             };
@@ -986,6 +1116,7 @@ pub(super) unsafe fn try_create_for_hwnd(
     } else {
         std::ptr::null_mut()
     };
+    let slot_event = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
 
     let color_space = default_color_space(effective_desc.format);
     let mut reported_epoch = 0u64;
@@ -1009,6 +1140,7 @@ pub(super) unsafe fn try_create_for_hwnd(
         max_frame_latency,
         matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
         waitable_sem,
+        slot_event,
         reported_epoch,
         current_slot: 0,
         present_count: 0,
@@ -1024,8 +1156,9 @@ pub(super) unsafe fn try_create_for_hwnd(
     let ptr = Box::into_raw(boxed) as usize;
     register_active(ptr);
     log!(
-        "video: created zero-copy virtual DXGI swapchain ({api}) for hwnd 0x{hwnd:x} ({w}x{h}, format {}, {} buffers, effect {})",
+        "video: created zero-copy virtual DXGI swapchain ({api}) for hwnd 0x{hwnd:x} ({w}x{h}, format {}, {}x MSAA, {} buffers, effect {})",
         effective_desc.format,
+        effective_desc.sample_count,
         effective_desc.buffer_count,
         effective_desc.swap_effect
     );
@@ -1432,8 +1565,12 @@ fn present_impl(this: usize, sync_interval: u32, flags: u32) -> i32 {
                 }
             }
             Backend::D3d11 { ring, overlay, last_returned_slot, get_buffer_called_since_present, copy_slot } => {
-                let use_copy_out = d3d11_needs_copy_out(swap_effect, *get_buffer_called_since_present);
-                if use_copy_out {
+                let is_msaa = ring.as_ref().is_some_and(|r| r.msaa_backbuffer != 0);
+                let use_copy_out = !is_msaa && d3d11_needs_copy_out(swap_effect, *get_buffer_called_since_present);
+                if is_msaa {
+                    slot_pool = SLOTS;
+                    pub_slot = cur;
+                } else if use_copy_out {
                     slot_pool = SLOTS;
                     exclude_slot = Some(*last_returned_slot);
                     update_copy_slot = true;
@@ -1453,7 +1590,22 @@ fn present_impl(this: usize, sync_interval: u32, flags: u32) -> i32 {
                 if let Some(ring) = ring.as_mut()
                     && pub_slot < SLOTS
                 {
-                    if use_copy_out {
+                    if ring.msaa_backbuffer != 0 {
+                        let dst_tex = ring.textures[pub_slot];
+                        if dst_tex != 0 && ring.ctx != 0 {
+                            // ID3D11DeviceContext::ResolveSubresource is slot 57.
+                            vcall!(
+                                ring.ctx,
+                                57,
+                                fn(usize, u32, usize, u32, u32) -> (),
+                                dst_tex,
+                                0,
+                                ring.msaa_backbuffer,
+                                0,
+                                ring.format
+                            );
+                        }
+                    } else if use_copy_out {
                         let src_tex = ring.textures[*last_returned_slot];
                         let dst_tex = ring.textures[pub_slot];
                         if src_tex != 0 && dst_tex != 0 && src_tex != dst_tex && ring.ctx != 0 {
@@ -1530,7 +1682,15 @@ fn present_impl(this: usize, sync_interval: u32, flags: u32) -> i32 {
                 if rel_fence != 0 {
                     vcall!(rel_fence, 1, fn() -> u32);
                 }
-                pending_wait = Some((pub_slot, slot_pool, exclude_slot, update_copy_slot, generation, rel_fence));
+                pending_wait = Some((
+                    pub_slot,
+                    slot_pool,
+                    exclude_slot,
+                    update_copy_slot,
+                    generation,
+                    rel_fence,
+                    inner.slot_event,
+                ));
             }
         } else {
             let next = pick_next_slot_excluding(pub_slot, slot_pool, exclude_slot, false, |_| false)
@@ -1564,20 +1724,16 @@ fn present_impl(this: usize, sync_interval: u32, flags: u32) -> i32 {
         (should_pace, fallback_sleep, inner.waitable_sem, pending_wait)
     };
 
-    if let Some((pub_slot, slot_pool, exclude_slot, update_copy_slot, generation, rel_fence)) = pending_wait {
-        let deadline = Instant::now() + Duration::from_millis(SLOT_WAIT_CAP_MS);
-        let mut chosen = None;
-        while Instant::now() < deadline {
-            let live = capture::compositor_live();
-            let rel_done = fence_completed(rel_fence);
-            if let Some(next) = pick_next_slot_excluding(pub_slot, slot_pool, exclude_slot, live, |s| {
-                capture::is_slot_busy_for(generation, s, rel_done)
-            }) {
-                chosen = Some(next);
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(1));
-        }
+    if let Some((pub_slot, slot_pool, exclude_slot, update_copy_slot, generation, rel_fence, slot_event)) = pending_wait {
+        let chosen = wait_for_free_slot(
+            pub_slot,
+            slot_pool,
+            exclude_slot,
+            generation,
+            rel_fence,
+            slot_event,
+            Duration::from_millis(SLOT_WAIT_CAP_MS),
+        );
         release(rel_fence);
         let next = chosen.unwrap_or_else(|| {
             pick_next_slot_excluding(pub_slot, slot_pool, exclude_slot, false, |_| false)
@@ -1640,12 +1796,18 @@ crate::sys::ffi::ffi_fn! {
                     ring.as_ref().map_or(0, |r| r.textures[buffer as usize])
                 }
                 Backend::D3d11 { ring, last_returned_slot, get_buffer_called_since_present, .. } => {
-                    // In D3D11 flip-model, only buffer 0 is accessible and it always refers to
-                    // the current back buffer.
+                    // In D3D11, only buffer 0 is accessible and it always refers to
+                    // the current back buffer (or the internal MSAA backbuffer when sample_count > 1).
                     if buffer != 0 || cur_slot >= SLOTS {
                         return DXGI_ERROR_INVALID_CALL;
                     }
-                    let tex = ring.as_ref().map_or(0, |r| r.textures[cur_slot]);
+                    let tex = ring.as_ref().map_or(0, |r| {
+                        if r.msaa_backbuffer != 0 {
+                            r.msaa_backbuffer
+                        } else {
+                            r.textures[cur_slot]
+                        }
+                    });
                     if tex != 0 {
                         *last_returned_slot = cur_slot;
                         *get_buffer_called_since_present = true;
@@ -1776,6 +1938,8 @@ fn resize_impl(
         let eff_flags = super::fullscreen::keep_flags(flags, keep_win);
         let device = inner.device;
         let usage = inner.desc.buffer_usage;
+        let sample_count = inner.desc.sample_count;
+        let sample_quality = inner.desc.sample_quality;
 
         // Allocate the new ring before mutating queue/overlay state so a failure leaves
         // the existing swapchain intact.
@@ -1808,7 +1972,7 @@ fn resize_impl(
                 *ring = Some(new_ring);
             }
             Backend::D3d11 { ring, last_returned_slot, get_buffer_called_since_present, copy_slot, .. } => {
-                let Some(new_ring) = SharedD3d11Ring::new(device, rw, rh, fmt, usage) else {
+                let Some(new_ring) = SharedD3d11Ring::new(device, rw, rh, fmt, usage, sample_count, sample_quality) else {
                     return E_FAIL;
                 };
                 // Drop old ring (waits briefly for GPU idle, releases cached overlay RTVs, retires NT handles).
@@ -2362,6 +2526,7 @@ mod tests {
             max_frame_latency: 1,
             matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
             waitable_sem: std::ptr::null_mut(),
+            slot_event: std::ptr::null_mut(),
             reported_epoch: 0,
             current_slot: 0,
             present_count: 0,
@@ -2735,8 +2900,8 @@ mod tests {
         let win = com::HiddenWindow::new().unwrap();
         let hwnd = win.0 as usize;
 
-        // MSAA descriptors must fall back cleanly (return None).
-        let msaa_desc = SwapChainDesc {
+        // Flip-model MSAA and unsupported MSAA sample quality must fall back cleanly (return None).
+        let flip_msaa_desc = SwapChainDesc {
             width: 32,
             height: 16,
             refresh_num: 60,
@@ -2750,10 +2915,16 @@ mod tests {
             buffer_count: 2,
             window: hwnd,
             windowed: 1,
-            effect: 0, // DISCARD
+            effect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
             flags: 0,
         };
-        assert!(unsafe { try_create_swap_chain(factory, dev, &msaa_desc, true) }.is_none());
+        assert!(unsafe { try_create_swap_chain(factory, dev, &flip_msaa_desc, true) }.is_none());
+        let bad_msaa_quality = SwapChainDesc {
+            effect: DXGI_SWAP_EFFECT_DISCARD,
+            sample_quality: 999,
+            ..flip_msaa_desc
+        };
+        assert!(unsafe { try_create_swap_chain(factory, dev, &bad_msaa_quality, true) }.is_none());
 
         let (w, h) = (32u32, 16u32);
         let desc1 = SwapChainDesc1 {
@@ -3108,6 +3279,245 @@ mod tests {
 
         capture::configure(false, None, None);
         for o in [opened_fence, opened_tex2, dev5, dev1, d2_ctx, d2, buf1, rtv0, buf0, swap, ctx, dev, factory] {
+            release(o);
+        }
+    }
+
+    #[test]
+    fn event_driven_slot_wait_wakes_on_fence_signal_and_handles_reading_only() {
+        use peerparty_protocol::frame_ring::{BLOCK_SIZE, FLAG_COMPOSITOR_LIVE, NONE, RingHeader};
+        use windows_sys::Win32::System::Memory::{
+            FILE_MAP_ALL_ACCESS, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile, UnmapViewOfFile,
+        };
+
+        let _turn = crate::sys::lock(&capture::tests::SERIAL);
+        let (map, name) = capture::tests::session_ring();
+        capture::configure(true, Some(&name), None);
+
+        let view = unsafe { MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, BLOCK_SIZE) }.Value as *mut u8;
+        assert!(!view.is_null());
+        let hdr = unsafe { RingHeader::from_raw(view, BLOCK_SIZE) }.unwrap();
+        hdr.set_flag(FLAG_COMPOSITOR_LIVE, true);
+
+        let d3d11_mod = com::load("d3d11.dll");
+        type Create11 = unsafe extern "system" fn(usize, u32, usize, u32, *const u32, u32, u32, *mut usize, *mut u32, *mut usize) -> i32;
+        let c11: Create11 = unsafe { std::mem::transmute(com::proc(d3d11_mod, c"D3D11CreateDevice").unwrap()) };
+        let (mut dev, mut ctx, mut fl) = (0usize, 0usize, 0u32);
+        assert!(unsafe { c11(0, 5, 0, 0x20, std::ptr::null(), 0, 7, &mut dev, &mut fl, &mut ctx) } >= 0);
+        let dev5 = com::query(dev, &IID_ID3D11DEVICE5);
+        let ctx4 = com::query(ctx, &IID_ID3D11DEVICECONTEXT4);
+        assert!(dev5 != 0 && ctx4 != 0);
+
+        let mut fence = 0usize;
+        assert!(vcall!(dev5, 68, fn(u64, u32, *const Guid, *mut usize) -> i32, 0, D3D11_FENCE_FLAG_SHARED, &IID_ID3D11FENCE, &mut fence) >= 0);
+        assert_ne!(fence, 0);
+        let slot_event = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
+        assert!(!slot_event.is_null());
+
+        let ring_gen = 42u32;
+
+        // Case 1: slot 1 blocked by unreleased GPU fence 5; background signal wakes immediately.
+        hdr.released_gen[1].store(ring_gen, Ordering::SeqCst);
+        hdr.released[1].store(5, Ordering::SeqCst);
+        let signaler = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(5));
+            assert!(vcall!(ctx4, 147, fn(usize, u64) -> i32, fence, 5) >= 0);
+            vcall!(ctx, 111, fn() -> ());
+        });
+        let t0 = Instant::now();
+        let picked = wait_for_free_slot(0, 2, None, ring_gen, fence, slot_event, Duration::from_millis(500));
+        signaler.join().unwrap();
+        assert_eq!(picked, Some(1), "woke on GPU fence signal and picked slot 1");
+        assert!(t0.elapsed() < Duration::from_millis(200), "woke promptly on fence signal ({:?})", t0.elapsed());
+
+        // Case 2: slot 1 blocked only by `reading` (no pending release fence value yet);
+        // clearing `reading` unblocks cleanly without hanging.
+        hdr.reading.store((u64::from(ring_gen) << 32) | 1, Ordering::SeqCst);
+        let view_addr = view as usize;
+        let clearer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(4));
+            let h = unsafe { RingHeader::from_raw(view_addr as *const u8, BLOCK_SIZE) }.unwrap();
+            h.reading.store(NONE, Ordering::SeqCst);
+        });
+        let t1 = Instant::now();
+        let picked2 = wait_for_free_slot(0, 2, None, ring_gen, fence, slot_event, Duration::from_millis(200));
+        clearer.join().unwrap();
+        assert_eq!(picked2, Some(1), "reading-only fallback picked slot 1 once cleared");
+        assert!(t1.elapsed() < Duration::from_millis(150));
+
+        // Case 3: never-signaled fence respects the bounded timeout cap.
+        hdr.released[1].store(99, Ordering::SeqCst);
+        let t2 = Instant::now();
+        let timed_out = wait_for_free_slot(0, 2, None, ring_gen, fence, slot_event, Duration::from_millis(SLOT_WAIT_CAP_MS));
+        assert_eq!(timed_out, None);
+        assert!(t2.elapsed() < Duration::from_millis(200), "bounded wait cap respected ({:?})", t2.elapsed());
+
+        capture::configure(false, None, None);
+        unsafe {
+            CloseHandle(slot_event);
+            UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: view.cast() });
+            CloseHandle(map);
+        }
+        for o in [fence, ctx4, dev5, ctx, dev] {
+            release(o);
+        }
+    }
+
+    #[test]
+    fn d3d11_msaa_virtual_swapchain_resolve_resize_and_d3d12_fallback() {
+        const IID_IDXGIFACTORY4: Guid = Guid(0x1bc6ea02, 0xef36, 0x464f, [0xbf, 0x0c, 0x21, 0xca, 0x39, 0xe5, 0x16, 0x8a]);
+        const IID_IDXGIADAPTER: Guid = Guid(0x2411e7e1, 0x12ac, 0x4ccf, [0xbd, 0x14, 0x97, 0x98, 0xe8, 0x53, 0x4d, 0xc0]);
+
+        // Eligibility checks: BitBlt D3D11 MSAA allowed; flip-model D3D11 MSAA and D3D12 MSAA rejected.
+        let mut msaa_bitblt = sample_desc();
+        msaa_bitblt.swap_effect = DXGI_SWAP_EFFECT_DISCARD;
+        msaa_bitblt.sample_count = 4;
+        assert!(is_eligible_d3d11_desc(&msaa_bitblt, 0x1234, 1280, 720));
+        assert!(!is_eligible_desc(&msaa_bitblt, 0x1234, 1280, 720));
+        let mut msaa_seq = msaa_bitblt;
+        msaa_seq.swap_effect = DXGI_SWAP_EFFECT_SEQUENTIAL;
+        assert!(is_eligible_d3d11_desc(&msaa_seq, 0x1234, 1280, 720));
+        let mut msaa_flip = sample_desc();
+        msaa_flip.sample_count = 4;
+        assert!(!is_eligible_d3d11_desc(&msaa_flip, 0x1234, 1280, 720));
+        assert!(!is_eligible_desc(&msaa_flip, 0x1234, 1280, 720));
+        let mut zero_samples = msaa_bitblt;
+        zero_samples.sample_count = 0;
+        assert!(!is_eligible_d3d11_desc(&zero_samples, 0x1234, 1280, 720));
+
+        let _turn = crate::sys::lock(&capture::tests::SERIAL);
+        let (_map, name) = capture::tests::session_ring();
+        capture::configure(true, Some(&name), None);
+
+        let dxgi = com::load("dxgi.dll");
+        type CreateFactory = unsafe extern "system" fn(*const Guid, *mut usize) -> i32;
+        let cf: CreateFactory = unsafe { std::mem::transmute(com::proc(dxgi, c"CreateDXGIFactory1").unwrap()) };
+        let mut factory = 0usize;
+        assert!(unsafe { cf(&IID_IDXGIFACTORY1, &mut factory) } >= 0);
+
+        let d3d11_mod = com::load("d3d11.dll");
+        type Create11 = unsafe extern "system" fn(usize, u32, usize, u32, *const u32, u32, u32, *mut usize, *mut u32, *mut usize) -> i32;
+        let c11: Create11 = unsafe { std::mem::transmute(com::proc(d3d11_mod, c"D3D11CreateDevice").unwrap()) };
+        let (mut dev, mut ctx, mut fl) = (0usize, 0usize, 0u32);
+        assert!(unsafe { c11(0, 5, 0, 0x20, std::ptr::null(), 0, 7, &mut dev, &mut fl, &mut ctx) } >= 0);
+        let win = com::HiddenWindow::new().unwrap();
+        let hwnd = win.0 as usize;
+
+        let (w, h) = (32u32, 16u32);
+        let desc = SwapChainDesc {
+            width: w,
+            height: h,
+            refresh_num: 60,
+            refresh_den: 1,
+            format: 87,
+            scanline: 0,
+            scaling: 0,
+            sample_count: 4,
+            sample_quality: 0,
+            usage: 0x20,
+            buffer_count: 2,
+            window: hwnd,
+            windowed: 1,
+            effect: DXGI_SWAP_EFFECT_DISCARD,
+            flags: 0,
+        };
+        let (swap, rw, rh) = unsafe { try_create_swap_chain(factory, dev, &desc, true) }
+            .expect("D3D11 4x MSAA virtual swapchain created on WARP");
+        assert_eq!((rw, rh), (w, h));
+
+        // GetBuffer(0) returns an MSAA ID3D11Texture2D with sample_count == 4.
+        let mut msaa_buf = 0usize;
+        assert_eq!(vcall!(swap, 9, fn(u32, *const Guid, *mut usize) -> i32, 0, &com::IID_ID3D11TEXTURE2D, &mut msaa_buf), S_OK);
+        assert_ne!(msaa_buf, 0);
+        let mut tex_desc: Texture2dDesc = unsafe { std::mem::zeroed() };
+        // ID3D11Texture2D::GetDesc is slot 10.
+        vcall!(msaa_buf, 10, fn(*mut Texture2dDesc) -> (), &mut tex_desc);
+        assert_eq!((tex_desc.width, tex_desc.height, tex_desc.format, tex_desc.sample_count), (w, h, 87, 4));
+
+        // Clear MSAA backbuffer to magenta and Present -> ResolveSubresource populates shared slot 0.
+        let mut rtv = 0usize;
+        assert!(vcall!(dev, 9, fn(usize, usize, *mut usize) -> i32, msaa_buf, 0, &mut rtv) >= 0);
+        vcall!(ctx, 50, fn(usize, *const f32) -> (), rtv, [1.0f32, 0.0, 1.0, 1.0].as_ptr());
+        assert_eq!(vcall!(swap, 8, fn(u32, u32) -> i32, 0, 0), S_OK);
+        let pub0 = capture::published().expect("MSAA frame 0 published");
+        assert_eq!((pub0.slot, pub0.ready), (0, 1));
+
+        // Verify resolved non-MSAA shared ring texture on a second WARP D3D11 device.
+        let (h_tex0, h_fence) = {
+            let com_ref = unsafe { &*(swap as *const VirtualSwapChainCom) };
+            let inner = crate::sys::lock(&com_ref.inner);
+            let Backend::D3d11 { ring: Some(ring), .. } = &inner.backend else {
+                panic!("expected D3D11 backend");
+            };
+            (ring.handles[0], ring.handles[SLOTS])
+        };
+        let (mut d2, mut d2_ctx, mut fl2) = (0usize, 0usize, 0u32);
+        assert!(unsafe { c11(0, 5, 0, 0x20, std::ptr::null(), 0, 7, &mut d2, &mut fl2, &mut d2_ctx) } >= 0);
+        let dev1 = com::query(d2, &com::IID_ID3D11DEVICE1);
+        let dev5 = com::query(d2, &IID_ID3D11DEVICE5);
+        let (mut opened_tex0, mut opened_fence) = (0usize, 0usize);
+        assert!(vcall!(dev1, 48, fn(HANDLE, *const Guid, *mut usize) -> i32, h_tex0, &com::IID_ID3D11TEXTURE2D, &mut opened_tex0) >= 0);
+        assert!(vcall!(dev5, 67, fn(HANDLE, *const Guid, *mut usize) -> i32, h_fence, &IID_ID3D11FENCE, &mut opened_fence) >= 0);
+        let start = Instant::now();
+        while vcall!(opened_fence, 8, fn() -> u64) < pub0.ready && start.elapsed().as_secs() < 5 {
+            std::thread::yield_now();
+        }
+        assert!(vcall!(opened_fence, 8, fn() -> u64) >= pub0.ready);
+        let px0 = d3d11::read_pixels(d2, d2_ctx, opened_tex0, w, h);
+        assert_eq!(px0[(h / 2 * w + w / 2) as usize] & 0x00ff_ffff, 0xff00ff, "resolved MSAA magenta pixel arrived");
+
+        // ResizeBuffers recreates the MSAA backbuffer with the new dimensions and format.
+        release(rtv);
+        release(msaa_buf);
+        assert_eq!(vcall!(swap, 13, fn(u32, u32, u32, u32, u32) -> i32, 2, 64, 32, 87, 0), S_OK);
+        let mut msaa_buf2 = 0usize;
+        assert_eq!(vcall!(swap, 9, fn(u32, *const Guid, *mut usize) -> i32, 0, &com::IID_ID3D11TEXTURE2D, &mut msaa_buf2), S_OK);
+        let mut tex_desc2: Texture2dDesc = unsafe { std::mem::zeroed() };
+        vcall!(msaa_buf2, 10, fn(*mut Texture2dDesc) -> (), &mut tex_desc2);
+        assert_eq!((tex_desc2.width, tex_desc2.height, tex_desc2.format, tex_desc2.sample_count), (64, 32, 87, 4));
+        let mut rtv2 = 0usize;
+        assert!(vcall!(dev, 9, fn(usize, usize, *mut usize) -> i32, msaa_buf2, 0, &mut rtv2) >= 0);
+        vcall!(ctx, 50, fn(usize, *const f32) -> (), rtv2, [0.0f32, 1.0, 1.0, 1.0].as_ptr());
+        assert_eq!(vcall!(swap, 8, fn(u32, u32) -> i32, 0, 0), S_OK);
+        let pub1 = capture::published().expect("resized MSAA frame published");
+        assert_eq!(pub1.slot, 0);
+
+        let (h_tex_r0, h_fence_r) = {
+            let com_ref = unsafe { &*(swap as *const VirtualSwapChainCom) };
+            let inner = crate::sys::lock(&com_ref.inner);
+            let Backend::D3d11 { ring: Some(ring), .. } = &inner.backend else {
+                panic!("expected D3D11 backend");
+            };
+            (ring.handles[0], ring.handles[SLOTS])
+        };
+        let (mut opened_tex_r0, mut opened_fence_r) = (0usize, 0usize);
+        assert!(vcall!(dev1, 48, fn(HANDLE, *const Guid, *mut usize) -> i32, h_tex_r0, &com::IID_ID3D11TEXTURE2D, &mut opened_tex_r0) >= 0);
+        assert!(vcall!(dev5, 67, fn(HANDLE, *const Guid, *mut usize) -> i32, h_fence_r, &IID_ID3D11FENCE, &mut opened_fence_r) >= 0);
+        let start2 = Instant::now();
+        while vcall!(opened_fence_r, 8, fn() -> u64) < pub1.ready && start2.elapsed().as_secs() < 5 {
+            std::thread::yield_now();
+        }
+        let px1 = d3d11::read_pixels(d2, d2_ctx, opened_tex_r0, 64, 32);
+        assert_eq!(px1[(16 * 64 + 32) as usize] & 0x00ff_ffff, 0x00ffff, "resized MSAA cyan pixel arrived");
+
+        // D3D12 MSAA must still return None cleanly.
+        let f4 = com::query(factory, &IID_IDXGIFACTORY4);
+        let mut adapter = 0usize;
+        assert!(vcall!(f4, 27, fn(*const Guid, *mut usize) -> i32, &IID_IDXGIADAPTER, &mut adapter) >= 0);
+        let d3d12_mod = com::load("d3d12.dll");
+        type Create12 = unsafe extern "system" fn(usize, u32, *const Guid, *mut usize) -> i32;
+        let c12: Create12 = unsafe { std::mem::transmute(com::proc(d3d12_mod, c"D3D12CreateDevice").unwrap()) };
+        let mut dev12 = 0usize;
+        assert!(unsafe { c12(adapter, 0xb000, &IID_ID3D12DEVICE, &mut dev12) } >= 0);
+        let mut queue12 = 0usize;
+        assert!(vcall!(dev12, 8, fn(*const u32, *const Guid, *mut usize) -> i32, [0u32; 4].as_ptr(), &IID_ID3D12COMMANDQUEUE, &mut queue12) >= 0);
+        assert!(unsafe { try_create_swap_chain(factory, queue12, &desc, true) }.is_none(), "D3D12 MSAA falls back to None");
+
+        capture::configure(false, None, None);
+        for o in [
+            queue12, dev12, adapter, f4, opened_fence_r, opened_tex_r0, rtv2, msaa_buf2,
+            opened_fence, opened_tex0, dev5, dev1, d2_ctx, d2, swap, ctx, dev, factory,
+        ] {
             release(o);
         }
     }

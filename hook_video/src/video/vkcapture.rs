@@ -247,8 +247,20 @@ pub(super) struct More {
     pub(super) win32_props: Option<unsafe extern "system" fn(usize, u32, usize, *mut Win32Props) -> i32>,
     /// Imports `D3d11Ring`'s shared `ID3D11Fence` as a Vulkan timeline semaphore.
     pub(super) import_sem_win32: Option<unsafe extern "system" fn(usize, *const ImportSemaphoreWin32) -> i32>,
+    /// Waits on one or more timeline semaphores (`vkWaitSemaphores` / `vkWaitSemaphoresKHR`).
+    pub(super) wait_semaphores: Option<unsafe extern "system" fn(usize, *const SemaphoreWaitInfo, u64) -> i32>,
     /// Invalidates non-coherent `HOST_CACHED` readback memory before CPU reads.
     invalidate_mem: Option<unsafe extern "system" fn(usize, u32, *const MappedMemoryRange) -> i32>,
+}
+
+#[repr(C)]
+pub(super) struct SemaphoreWaitInfo {
+    pub(super) s_type: u32,
+    pub(super) next: usize,
+    pub(super) flags: u32,
+    pub(super) semaphore_count: u32,
+    pub(super) semaphores: *const u64,
+    pub(super) values: *const u64,
 }
 
 #[repr(C)]
@@ -395,7 +407,7 @@ pub(super) struct VkCapture {
     stop: Arc<AtomicBool>,
     /// Per slot: the generation a copy into it is under way for (0: none).
     in_flight: Arc<[AtomicU32; SLOTS]>,
-    more: Option<More>,
+    pub(super) more: Option<More>,
     /// The device can import shared textures (else its frames can only be read back).
     can_import: bool,
     /// The device also enabled `VK_KHR_external_semaphore_win32` + timeline semaphores.
@@ -849,12 +861,17 @@ pub(super) fn more(get: impl Fn(&CStr) -> Pfn) -> Option<More> {
         get(c"vkImportSemaphoreWin32HandleKHR"),
         get(c"vkInvalidateMappedMemoryRanges"),
     );
+    let wait_sem = {
+        let core = get(c"vkWaitSemaphores");
+        if core != 0 { core } else { get(c"vkWaitSemaphoresKHR") }
+    };
     (c != 0 && b != 0).then(|| unsafe {
         More {
             copy_image: std::mem::transmute(c),
             copy_to_buffer: std::mem::transmute(b),
             win32_props: (p != 0).then(|| std::mem::transmute(p)),
             import_sem_win32: (s != 0).then(|| std::mem::transmute(s)),
+            wait_semaphores: (wait_sem != 0).then(|| std::mem::transmute(wait_sem)),
             invalidate_mem: (inv != 0).then(|| std::mem::transmute(inv)),
         }
     })

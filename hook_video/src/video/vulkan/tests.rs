@@ -457,6 +457,14 @@ fn virtual_swapchain_ffi_struct_layouts() {
     assert_eq!(offset_of!(ImageFormatListInfo, s_type), 0);
     assert_eq!(offset_of!(ImageFormatListInfo, next), size_of::<usize>());
     assert_eq!(offset_of!(ImageFormatListInfo, view_format_count), size_of::<usize>() * 2);
+
+    // VkSemaphoreWaitInfo layout.
+    assert_eq!(offset_of!(vkcapture::SemaphoreWaitInfo, s_type), 0);
+    assert_eq!(offset_of!(vkcapture::SemaphoreWaitInfo, next), size_of::<usize>());
+    assert_eq!(offset_of!(vkcapture::SemaphoreWaitInfo, flags), size_of::<usize>() * 2);
+    assert_eq!(offset_of!(vkcapture::SemaphoreWaitInfo, semaphore_count), size_of::<usize>() * 2 + 4);
+    assert_eq!(offset_of!(vkcapture::SemaphoreWaitInfo, semaphores), size_of::<usize>() * 2 + 8);
+    assert_eq!(offset_of!(vkcapture::SemaphoreWaitInfo, values), size_of::<usize>() * 3 + 8);
 }
 
 #[test]
