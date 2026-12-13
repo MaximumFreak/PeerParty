@@ -4,7 +4,9 @@ use super::chrome::take_panel_focus;
 use super::{ShellAction, ShellSessionView, ShellUi};
 use peerparty_launcher_layout::{PLAYER_COLORS, StudioSync};
 use peerparty_launcher_perf::hud as perf_hud;
-use peerparty_launcher_perf::{IssueSeverity, PerfHudMode, PerfPreset, PerfSnapshot, SAMPLE_SECS};
+use peerparty_launcher_perf::{
+    CopyPerf, IssueSeverity, PerfHudMode, PerfPreset, PerfSnapshot, SAMPLE_SECS,
+};
 use peerparty_launcher_rt::t;
 use peerparty_launcher_ui_kit::icons::Icon;
 use peerparty_launcher_ui_kit::shell_chrome;
@@ -40,6 +42,31 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
         // 1. Fixed-Height Performance Health Bar + Collapsible, Frozen-Order Notices Drawer.
         // Keeping notices collapsed behind a fixed-height summary strip prevents live
         // diagnostics from pushing controls around or shifting widget IDs during D-pad nav.
+        self.draw_perf_health_bar(ui, perf);
+        ui.add_space(6.0);
+        self.draw_perf_notices_drawer(ui, perf, actions);
+
+        // 2. System CPU, GPU, VRAM & RAM Summary.
+        draw_perf_system_card(ui, perf);
+        ui.add_space(8.0);
+
+        // 3. Per-Player Telemetry + Inline Per-Player Resolution Scale & FPS Cap.
+        self.draw_perf_players_card(ui, view, perf, actions);
+        ui.add_space(8.0);
+
+        // 4. Live Pacing, Resolution Scale & 1-Click Presets.
+        self.draw_perf_pacing_card(ui, view, actions);
+        ui.add_space(8.0);
+
+        // 5. Hardware & Resource Optimization (with explicit Live vs Restart Required badges).
+        draw_perf_hardware_card(ui, view, actions);
+        ui.add_space(8.0);
+
+        // 6. In-Game Performance HUD Overlay (RTSS-style zero-hook compositor HUD).
+        draw_perf_hud_card(ui, view, actions);
+    }
+
+    fn draw_perf_health_bar(&mut self, ui: &mut egui::Ui, perf: &PerfSnapshot) {
         ui.push_id("perf-health-bar", |ui| {
             let has_live = !perf.issues.is_empty();
             let top_sev = perf
@@ -145,8 +172,14 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
             );
             p.rect_filled(hi, 0.5, Color32::from_white_alpha(20));
         });
-        ui.add_space(6.0);
+    }
 
+    fn draw_perf_notices_drawer(
+        &mut self,
+        ui: &mut egui::Ui,
+        perf: &PerfSnapshot,
+        actions: &mut Vec<ShellAction>,
+    ) {
         ui.push_id("perf-notices-drawer", |ui| {
             let Some(drawer) = &mut self.perf_tab.notices else {
                 return;
@@ -275,289 +308,241 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
             }
             ui.add_space(4.0);
         });
+    }
 
-        // 2. System CPU, GPU, VRAM & RAM Summary.
+    fn draw_perf_players_card(
+        &mut self,
+        ui: &mut egui::Ui,
+        view: &ShellSessionView,
+        perf: &PerfSnapshot,
+        actions: &mut Vec<ShellAction>,
+    ) {
         let sys = &perf.system;
-        ui.push_id("perf-system", |ui| {
-            let sys_hdr = t!(
-                "shell.sys_header",
-                cores = sys.logical_cores,
-                hz = sys.target_hz
-            );
-            shell_chrome::section_card(ui, Some(&sys_hdr), Some(Icon::Bolt), |ui| {
-                if !sys.gpu_name.is_empty() || sys.gpu_temp_c.is_some() || sys.gpu_power_w.is_some()
-                {
-                    ui.horizontal_wrapped(|ui| {
-                        if !sys.gpu_name.is_empty() {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(&sys.gpu_name)
-                                        .font(theme::font(11.0))
-                                        .color(TEXT3),
-                                )
-                                .truncate(),
-                            );
-                        }
-                        if let Some(tc) = sys.gpu_temp_c {
-                            let tc_col = if tc >= 85.0 { WARN } else { TEXT2 };
-                            mini_badge(ui, &format!("{tc:.0}°C"), tc_col);
-                        }
-                        if let Some(pw) = sys.gpu_power_w {
-                            mini_badge(ui, &format!("{pw:.0}W"), TEXT2);
-                        }
-                    });
-                    ui.add_space(2.0);
-                }
-                // System CPU %
-                let cpu_frac = (sys.cpu_pct / 100.0).clamp(0.0, 1.0);
-                let cpu_col = if sys.cpu_pct >= 92.0 {
-                    BAD
-                } else if sys.cpu_pct >= 80.0 {
-                    WARN
-                } else {
-                    COL_CPU
-                };
-                shell_chrome::meter_bar(
-                    ui,
-                    t!("shell.sys_cpu"),
-                    &format!("{:.0}%", sys.cpu_pct),
-                    cpu_frac,
-                    cpu_col,
-                );
-
-                // System GPU %
-                match sys.gpu_pct {
-                    Some(gp) => {
-                        let gpu_frac = (gp / 100.0).clamp(0.0, 1.0);
-                        let gpu_col = if gp >= 96.0 {
-                            BAD
-                        } else if gp >= 85.0 {
-                            WARN
-                        } else {
-                            COL_GPU
-                        };
-                        shell_chrome::meter_bar(
-                            ui,
-                            t!("shell.sys_gpu"),
-                            perf_hud::fmt_gpu_pct(gp).trim(),
-                            gpu_frac,
-                            gpu_col,
-                        );
-                    }
-                    None => {
-                        shell_chrome::meter_bar(ui, t!("shell.sys_gpu"), "—", 0.0, TEXT3);
-                    }
-                }
-
-                // System GPU VRAM
-                if sys.vram_budget_mib > 0 {
-                    let frac =
-                        (sys.vram_used_mib as f32 / sys.vram_budget_mib as f32).clamp(0.0, 1.0);
-                    let col = if frac > 0.92 {
-                        BAD
-                    } else if frac > 0.82 {
-                        WARN
-                    } else {
-                        COL_VRAM
-                    };
-                    shell_chrome::meter_bar(
-                        ui,
-                        t!("shell.gpu_vram"),
-                        &format!("{} / {} MiB", sys.vram_used_mib, sys.vram_budget_mib),
-                        frac,
-                        col,
-                    );
-                }
-
-                // System RAM
-                if sys.ram_total_mib > 0 {
-                    let frac = (sys.ram_used_mib as f32 / sys.ram_total_mib as f32).clamp(0.0, 1.0);
-                    let col = if frac > 0.92 {
-                        BAD
-                    } else if frac > 0.82 {
-                        WARN
-                    } else {
-                        ACCENT_HI
-                    };
-                    shell_chrome::meter_bar(
-                        ui,
-                        t!("shell.sys_ram"),
-                        &format!("{} / {} MiB", sys.ram_used_mib, sys.ram_total_mib),
-                        frac,
-                        col,
-                    );
-                }
-            });
-        });
-        ui.add_space(8.0);
-
-        // 3. Per-Player Telemetry + Inline Per-Player Resolution Scale & FPS Cap.
         ui.push_id("perf-players", |ui| {
-        shell_chrome::section_card(ui, Some(t!("shell.per_player_telemetry")), Some(Icon::Sliders), |ui| {
-            // Graph mode switcher: FPS vs Frametime (ms) (RTSS signature!)
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(t!("perf.graph_label")).font(theme::font(11.0)).color(TEXT3));
-                let fps_r = shell_chrome::pill_button_resp(ui, "FPS", !self.perf_tab.graph_frametime);
-                take_panel_focus(&fps_r, &mut self.focus_panel, true);
-                if fps_r.clicked() {
-                    self.perf_tab.graph_frametime = false;
-                }
-                if shell_chrome::pill_button(ui, t!("perf.graph_frametime"), self.perf_tab.graph_frametime) {
-                    self.perf_tab.graph_frametime = true;
-                }
-            });
-            ui.add_space(6.0);
-
-            for c in &perf.copies {
-                ui.push_id(("perf-player", c.index), |ui| {
-                let pane_cap = view.pane_fps_caps.get(c.index).copied().flatten();
-                let eff_cap = pane_cap.unwrap_or(view.fps_cap);
-                let target_fps = copy_target_fps(eff_cap, view.sync, if c.monitor_hz >= 30 { c.monitor_hz } else { sys.target_hz });
-                let col = PLAYER_COLORS[c.index % PLAYER_COLORS.len()];
-                let selected = self.perf_tab.selected_pane == Some(c.index);
-                let scale_ov = view.pane_scale_overrides.get(c.index).copied().flatten();
-                let has_custom = scale_ov.is_some() || pane_cap.is_some();
-
-                let card_stroke = if selected {
-                    Stroke::new(1.2, col.gamma_multiply(0.85))
-                } else {
-                    Stroke::new(1.0, Color32::from_white_alpha(14))
-                };
-                egui::Frame::new()
-                    .fill(if selected { col.gamma_multiply(0.08) } else { FIELD.gamma_multiply(0.55) })
-                    .stroke(card_stroke)
-                    .corner_radius(CornerRadius::same(8))
-                    .inner_margin(egui::Margin::same(8))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        widgets::action_row(
-                            ui,
-                            |ui| {
-                                ui.label(RichText::new(c.capture.label()).font(theme::font(10.5)).color(TEXT3));
-                                if !c.gone {
-                                    let tune_lbl = if selected { t!("perf.tune_hide") } else if has_custom { t!("perf.tune_custom") } else { t!("perf.tune") };
-                                    if shell_chrome::pill_button(ui, tune_lbl, selected || has_custom) {
-                                        self.perf_tab.selected_pane = if selected { None } else { Some(c.index) };
-                                    }
-                                }
-                            },
-                            |ui| {
-                                ui.label(RichText::new(format!("P{}", c.index + 1)).font(theme::strong(12.5)).color(col));
-                                let (fps_str, fps_col) = if c.gone {
-                                    (t!("shell.closed").to_string(), TEXT3)
-                                } else if c.fps >= 0.5 {
-                                    let fc = if c.fps < target_fps * 0.65 {
-                                        BAD
-                                    } else if c.fps < target_fps * 0.85 {
-                                        WARN
-                                    } else if c.fps >= target_fps * 0.90 {
-                                        GOOD
-                                    } else {
-                                        TEXT
-                                    };
-                                    (format!("{:.0} FPS ({:.1} ms)", c.fps, c.frame_ms), fc)
-                                } else {
-                                    (t!("studio.starting").to_string(), ACCENT_HI)
-                                };
-                                ui.label(RichText::new(fps_str).font(theme::strong(12.0)).color(fps_col));
-                            },
+            shell_chrome::section_card(
+                ui,
+                Some(t!("shell.per_player_telemetry")),
+                Some(Icon::Sliders),
+                |ui| {
+                    // Graph mode switcher: FPS vs Frametime (ms) (RTSS signature!)
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(t!("perf.graph_label"))
+                                .font(theme::font(11.0))
+                                .color(TEXT3),
                         );
-
-                        if !c.gone {
-                            ui.add_space(3.0);
-                            if self.perf_tab.graph_frametime {
-                                let (gr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), egui::Sense::hover());
-                                perf_hud::paint_frametime_graph(ui.painter(), gr, &c.frame_ms_history, target_fps, col, 1.0);
-                            } else {
-                                let sr = shell_chrome::sparkline(ui, &c.fps_history, target_fps, SAMPLE_SECS, col, 30.0);
-                                if widgets::is_focused(&sr) {
-                                    self.perf_tab.sparkline_focused = true;
-                                }
-                            }
-                            ui.add_space(3.0);
-
-                            // Rich 2-line RTSS telemetry strip: 1% Low, GPU %, VRAM, CPU %, Threads, RAM, API, Viewport, Scale.
-                            let mut parts1 = Vec::new();
-                            if c.fps_1pct_low >= 0.5 {
-                                parts1.push(format!("1% Low {:.0}", c.fps_1pct_low));
-                            }
-                            if let Some(gp) = c.gpu_pct {
-                                parts1.push(format!("GPU {}", perf_hud::fmt_gpu_pct(gp).trim()));
-                            }
-                            if let Some(vram) = c.vram_mib {
-                                parts1.push(format!("VRAM {vram} MiB"));
-                            }
-                            parts1.push(format!("CPU {:.1}% ({}T)", c.cpu_pct, c.threads));
-                            ui.add(
-                                egui::Label::new(RichText::new(parts1.join(" · ")).font(theme::font(11.0)).color(TEXT))
-                                    .truncate(),
-                            );
-
-                            let mut parts2 = Vec::new();
-                            parts2.push(format!("RAM {} MiB", c.ram_mib));
-                            if !c.api.is_empty() {
-                                parts2.push(c.api.to_uppercase());
-                            }
-                            if c.viewport.0 > 0 {
-                                parts2.push(format!("{}×{}", c.viewport.0, c.viewport.1));
-                            }
-                            parts2.push(format!("{}%", c.render_scale));
-                            parts2.push(format!("M{}", c.monitor + 1));
-                            if c.pacing_jitter_ms >= 0.1 {
-                                parts2.push(format!("±{:.1}ms", c.pacing_jitter_ms));
-                            }
-                            ui.add(
-                                egui::Label::new(RichText::new(parts2.join(" · ")).font(theme::font(10.5)).color(TEXT2))
-                                    .truncate(),
-                            );
-
-                            // Expandable per-player Resolution Scale & per-player FPS Cap!
-                            if selected {
-                                ui.push_id("tune-controls", |ui| {
-                                ui.add_space(6.0);
-                                widgets::divider(ui);
-                                ui.add_space(4.0);
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.label(RichText::new(t!("shell.res_scale")).font(theme::font(11.0)).color(TEXT2));
-                                    let eff_global = if view.render_scale == peerparty_protocol::session::RENDER_SCALE_AUTO {
-                                        c.render_scale
-                                    } else {
-                                        view.render_scale
-                                    };
-                                    let auto_lbl = format!("{} ({}%)", t!("shell.fps_auto"), eff_global);
-                                    if shell_chrome::pill_button(ui, &auto_lbl, scale_ov.is_none()) {
-                                        actions.push(ShellAction::SetPaneRenderScale { index: c.index, scale: None });
-                                    }
-                                    for pct in [100u8, 85, 75, 67, 50, 40, 33] {
-                                        if shell_chrome::pill_button(ui, &format!("{pct}%"), scale_ov == Some(pct)) {
-                                            actions.push(ShellAction::SetPaneRenderScale { index: c.index, scale: Some(pct) });
-                                        }
-                                    }
-                                });
-                                ui.add_space(4.0);
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.label(RichText::new(t!("shell.fps_cap")).font(theme::font(11.0)).color(TEXT2));
-                                    if shell_chrome::pill_button(ui, t!("shell.fps_auto"), pane_cap.is_none()) {
-                                        actions.push(ShellAction::SetPaneFpsCap { index: c.index, cap: None });
-                                    }
-                                    for cap in [30u16, 45, 60, 90, 120] {
-                                        if shell_chrome::pill_button(ui, &cap.to_string(), pane_cap == Some(cap)) {
-                                            actions.push(ShellAction::SetPaneFpsCap { index: c.index, cap: Some(cap) });
-                                        }
-                                    }
-                                });
-                                });
-                            }
+                        let fps_r = shell_chrome::pill_button_resp(
+                            ui,
+                            "FPS",
+                            !self.perf_tab.graph_frametime,
+                        );
+                        take_panel_focus(&fps_r, &mut self.focus_panel, true);
+                        if fps_r.clicked() {
+                            self.perf_tab.graph_frametime = false;
+                        }
+                        if shell_chrome::pill_button(
+                            ui,
+                            t!("perf.graph_frametime"),
+                            self.perf_tab.graph_frametime,
+                        ) {
+                            self.perf_tab.graph_frametime = true;
                         }
                     });
-                ui.add_space(5.0);
-                });
-            }
-        });
-        });
-        ui.add_space(8.0);
+                    ui.add_space(6.0);
 
-        // 4. Live Pacing, Resolution Scale & 1-Click Presets.
+                    for c in &perf.copies {
+                        let pane_cap = view.pane_fps_caps.get(c.index).copied().flatten();
+                        let eff_cap = pane_cap.unwrap_or(view.fps_cap);
+                        let target_fps = copy_target_fps(
+                            eff_cap,
+                            view.sync,
+                            if c.monitor_hz >= 30 {
+                                c.monitor_hz
+                            } else {
+                                sys.target_hz
+                            },
+                        );
+                        self.draw_perf_player_copy(ui, view, c, target_fps, actions);
+                    }
+                },
+            );
+        });
+    }
+
+    fn draw_perf_player_copy(
+        &mut self,
+        ui: &mut egui::Ui,
+        view: &ShellSessionView,
+        c: &CopyPerf,
+        target_fps: f32,
+        actions: &mut Vec<ShellAction>,
+    ) {
+        ui.push_id(("perf-player", c.index), |ui| {
+            let pane_cap = view.pane_fps_caps.get(c.index).copied().flatten();
+            let col = PLAYER_COLORS[c.index % PLAYER_COLORS.len()];
+            let selected = self.perf_tab.selected_pane == Some(c.index);
+            let scale_ov = view.pane_scale_overrides.get(c.index).copied().flatten();
+            let has_custom = scale_ov.is_some() || pane_cap.is_some();
+
+            let card_stroke = if selected {
+                Stroke::new(1.2, col.gamma_multiply(0.85))
+            } else {
+                Stroke::new(1.0, Color32::from_white_alpha(14))
+            };
+            egui::Frame::new()
+                .fill(if selected {
+                    col.gamma_multiply(0.08)
+                } else {
+                    FIELD.gamma_multiply(0.55)
+                })
+                .stroke(card_stroke)
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(egui::Margin::same(8))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    widgets::action_row(
+                        ui,
+                        |ui| {
+                            ui.label(
+                                RichText::new(c.capture.label())
+                                    .font(theme::font(10.5))
+                                    .color(TEXT3),
+                            );
+                            if !c.gone {
+                                let tune_lbl = if selected {
+                                    t!("perf.tune_hide")
+                                } else if has_custom {
+                                    t!("perf.tune_custom")
+                                } else {
+                                    t!("perf.tune")
+                                };
+                                if shell_chrome::pill_button(ui, tune_lbl, selected || has_custom) {
+                                    self.perf_tab.selected_pane =
+                                        if selected { None } else { Some(c.index) };
+                                }
+                            }
+                        },
+                        |ui| {
+                            ui.label(
+                                RichText::new(format!("P{}", c.index + 1))
+                                    .font(theme::strong(12.5))
+                                    .color(col),
+                            );
+                            let (fps_str, fps_col) = if c.gone {
+                                (t!("shell.closed").to_string(), TEXT3)
+                            } else if c.fps >= 0.5 {
+                                let fc = if c.fps < target_fps * 0.65 {
+                                    BAD
+                                } else if c.fps < target_fps * 0.85 {
+                                    WARN
+                                } else if c.fps >= target_fps * 0.90 {
+                                    GOOD
+                                } else {
+                                    TEXT
+                                };
+                                (format!("{:.0} FPS ({:.1} ms)", c.fps, c.frame_ms), fc)
+                            } else {
+                                (t!("studio.starting").to_string(), ACCENT_HI)
+                            };
+                            ui.label(
+                                RichText::new(fps_str)
+                                    .font(theme::strong(12.0))
+                                    .color(fps_col),
+                            );
+                        },
+                    );
+
+                    if !c.gone {
+                        ui.add_space(3.0);
+                        if self.perf_tab.graph_frametime {
+                            let (gr, _) = ui.allocate_exact_size(
+                                vec2(ui.available_width(), 30.0),
+                                egui::Sense::hover(),
+                            );
+                            perf_hud::paint_frametime_graph(
+                                ui.painter(),
+                                gr,
+                                &c.frame_ms_history,
+                                target_fps,
+                                col,
+                                1.0,
+                            );
+                        } else {
+                            let sr = shell_chrome::sparkline(
+                                ui,
+                                &c.fps_history,
+                                target_fps,
+                                SAMPLE_SECS,
+                                col,
+                                30.0,
+                            );
+                            if widgets::is_focused(&sr) {
+                                self.perf_tab.sparkline_focused = true;
+                            }
+                        }
+                        ui.add_space(3.0);
+
+                        // Rich 2-line RTSS telemetry strip: 1% Low, GPU %, VRAM, CPU %, Threads, RAM, API, Viewport, Scale.
+                        let mut parts1 = Vec::new();
+                        if c.fps_1pct_low >= 0.5 {
+                            parts1.push(format!("1% Low {:.0}", c.fps_1pct_low));
+                        }
+                        if let Some(gp) = c.gpu_pct {
+                            parts1.push(format!("GPU {}", perf_hud::fmt_gpu_pct(gp).trim()));
+                        }
+                        if let Some(vram) = c.vram_mib {
+                            parts1.push(format!("VRAM {vram} MiB"));
+                        }
+                        parts1.push(format!("CPU {:.1}% ({}T)", c.cpu_pct, c.threads));
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(parts1.join(" · "))
+                                    .font(theme::font(11.0))
+                                    .color(TEXT),
+                            )
+                            .truncate(),
+                        );
+
+                        let mut parts2 = Vec::new();
+                        parts2.push(format!("RAM {} MiB", c.ram_mib));
+                        if !c.api.is_empty() {
+                            parts2.push(c.api.to_uppercase());
+                        }
+                        if c.viewport.0 > 0 {
+                            parts2.push(format!("{}×{}", c.viewport.0, c.viewport.1));
+                        }
+                        parts2.push(format!("{}%", c.render_scale));
+                        parts2.push(format!("M{}", c.monitor + 1));
+                        if c.pacing_jitter_ms >= 0.1 {
+                            parts2.push(format!("±{:.1}ms", c.pacing_jitter_ms));
+                        }
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(parts2.join(" · "))
+                                    .font(theme::font(10.5))
+                                    .color(TEXT2),
+                            )
+                            .truncate(),
+                        );
+
+                        // Expandable per-player Resolution Scale & per-player FPS Cap!
+                        if selected {
+                            draw_perf_player_tune_controls(
+                                ui, view, c, scale_ov, pane_cap, actions,
+                            );
+                        }
+                    }
+                });
+            ui.add_space(5.0);
+        });
+    }
+
+    fn draw_perf_pacing_card(
+        &mut self,
+        ui: &mut egui::Ui,
+        view: &ShellSessionView,
+        actions: &mut Vec<ShellAction>,
+    ) {
         ui.push_id("perf-pacing", |ui| {
             shell_chrome::section_card(
                 ui,
@@ -675,175 +660,357 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
                 },
             );
         });
-        ui.add_space(8.0);
+    }
+}
 
-        // 5. Hardware & Resource Optimization (with explicit Live vs Restart Required badges).
-        ui.push_id("perf-hardware", |ui| {
-            shell_chrome::section_card(
-                ui,
-                Some(t!("perf.hardware_title")),
-                Some(Icon::Settings),
-                |ui| {
-                    // Share GPU memory budget (Restart required!)
-                    let mut vram_on = view.vram_budget_saved;
-                    let vram_pending = view.vram_budget_saved != view.vram_budget_at_launch;
-                    widgets::action_row(
-                        ui,
-                        |ui| {
-                            if widgets::switch(ui, &mut vram_on).changed() {
-                                actions.push(ShellAction::SetVramBudget(vram_on));
-                            }
-                        },
-                        |ui| {
-                            ui.vertical(|ui| {
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.label(
-                                        RichText::new(t!("game.adv_vram_budget"))
-                                            .font(theme::strong(12.0))
-                                            .color(TEXT),
-                                    );
-                                    if vram_pending {
-                                        mini_badge(ui, t!("perf.badge_restart_pending"), WARN);
-                                    } else {
-                                        mini_badge(ui, t!("perf.badge_restart"), WARN);
-                                    }
-                                });
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(t!("game.adv_vram_budget_sub"))
-                                            .font(theme::font(10.8))
-                                            .color(TEXT3),
-                                    )
-                                    .wrap(),
-                                );
-                            });
-                        },
-                    );
-                    ui.add_space(6.0);
-                    widgets::divider(ui);
-                    ui.add_space(6.0);
-
-                    // Balance CPU cores (Affinity applies LIVE; worker thread scaling applies on Restart!)
-                    let mut cpu_on = view.cpu_balance_live;
-                    let cpu_pending = view.cpu_balance_live != view.cpu_balance_at_launch;
-                    widgets::action_row(
-                        ui,
-                        |ui| {
-                            if widgets::switch(ui, &mut cpu_on).changed() {
-                                actions.push(ShellAction::SetCpuBalance(cpu_on));
-                            }
-                        },
-                        |ui| {
-                            ui.vertical(|ui| {
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.label(
-                                        RichText::new(t!("game.adv_cpu_balance"))
-                                            .font(theme::strong(12.0))
-                                            .color(TEXT),
-                                    );
-                                    if cpu_pending {
-                                        mini_badge(ui, t!("perf.badge_cpu_restart_pending"), WARN);
-                                    } else {
-                                        mini_badge(ui, t!("perf.badge_cpu_hybrid"), ACCENT_HI);
-                                    }
-                                });
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(t!("game.adv_cpu_balance_sub"))
-                                            .font(theme::font(10.8))
-                                            .color(TEXT3),
-                                    )
-                                    .wrap(),
-                                );
-                            });
-                        },
-                    );
-                    ui.add_space(6.0);
-                    widgets::divider(ui);
-                    ui.add_space(6.0);
-
-                    // Boost game process priority & disable Windows background EcoQoS throttling (100% Live!)
-                    let mut boost_on = view.priority_boost;
-                    widgets::action_row(
-                        ui,
-                        |ui| {
-                            if widgets::switch(ui, &mut boost_on).changed() {
-                                actions.push(ShellAction::SetPriorityBoost(boost_on));
-                            }
-                        },
-                        |ui| {
-                            ui.vertical(|ui| {
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.label(
-                                        RichText::new(t!("perf.priority_boost"))
-                                            .font(theme::strong(12.0))
-                                            .color(TEXT),
-                                    );
-                                    mini_badge(ui, t!("perf.badge_live"), GOOD);
-                                });
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(t!("perf.priority_boost_sub"))
-                                            .font(theme::font(10.8))
-                                            .color(TEXT3),
-                                    )
-                                    .wrap(),
-                                );
-                            });
-                        },
-                    );
-                },
-            );
-        });
-        ui.add_space(8.0);
-
-        // 6. In-Game Performance HUD Overlay (RTSS-style zero-hook compositor HUD).
-        ui.push_id("perf-hud", |ui| {
-            shell_chrome::section_card(ui, Some(t!("perf.hud_title")), Some(Icon::Bolt), |ui| {
+fn draw_perf_system_card(ui: &mut egui::Ui, perf: &PerfSnapshot) {
+    let sys = &perf.system;
+    ui.push_id("perf-system", |ui| {
+        let sys_hdr = t!(
+            "shell.sys_header",
+            cores = sys.logical_cores,
+            hz = sys.target_hz
+        );
+        shell_chrome::section_card(ui, Some(&sys_hdr), Some(Icon::Bolt), |ui| {
+            if !sys.gpu_name.is_empty() || sys.gpu_temp_c.is_some() || sys.gpu_power_w.is_some() {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new(t!("perf.hud_mode"))
-                            .font(theme::font(11.5))
-                            .color(TEXT2),
-                    );
-                    for mode in PerfHudMode::ALL {
-                        if shell_chrome::pill_button(ui, mode.label(), view.perf_hud == mode) {
-                            actions.push(ShellAction::SetPerfHudMode(mode));
-                        }
+                    if !sys.gpu_name.is_empty() {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&sys.gpu_name)
+                                    .font(theme::font(11.0))
+                                    .color(TEXT3),
+                            )
+                            .truncate(),
+                        );
+                    }
+                    if let Some(tc) = sys.gpu_temp_c {
+                        let tc_col = if tc >= 85.0 { WARN } else { TEXT2 };
+                        mini_badge(ui, &format!("{tc:.0}°C"), tc_col);
+                    }
+                    if let Some(pw) = sys.gpu_power_w {
+                        mini_badge(ui, &format!("{pw:.0}W"), TEXT2);
                     }
                 });
-                ui.add_space(5.0);
-                let mut show_graph = view.perf_hud_graph;
+                ui.add_space(2.0);
+            }
+            // System CPU %
+            let cpu_frac = (sys.cpu_pct / 100.0).clamp(0.0, 1.0);
+            let cpu_col = if sys.cpu_pct >= 92.0 {
+                BAD
+            } else if sys.cpu_pct >= 80.0 {
+                WARN
+            } else {
+                COL_CPU
+            };
+            shell_chrome::meter_bar(
+                ui,
+                t!("shell.sys_cpu"),
+                &format!("{:.0}%", sys.cpu_pct),
+                cpu_frac,
+                cpu_col,
+            );
+
+            // System GPU %
+            match sys.gpu_pct {
+                Some(gp) => {
+                    let gpu_frac = (gp / 100.0).clamp(0.0, 1.0);
+                    let gpu_col = if gp >= 96.0 {
+                        BAD
+                    } else if gp >= 85.0 {
+                        WARN
+                    } else {
+                        COL_GPU
+                    };
+                    shell_chrome::meter_bar(
+                        ui,
+                        t!("shell.sys_gpu"),
+                        perf_hud::fmt_gpu_pct(gp).trim(),
+                        gpu_frac,
+                        gpu_col,
+                    );
+                }
+                None => {
+                    shell_chrome::meter_bar(ui, t!("shell.sys_gpu"), "—", 0.0, TEXT3);
+                }
+            }
+
+            // System GPU VRAM
+            if sys.vram_budget_mib > 0 {
+                let frac = (sys.vram_used_mib as f32 / sys.vram_budget_mib as f32).clamp(0.0, 1.0);
+                let col = if frac > 0.92 {
+                    BAD
+                } else if frac > 0.82 {
+                    WARN
+                } else {
+                    COL_VRAM
+                };
+                shell_chrome::meter_bar(
+                    ui,
+                    t!("shell.gpu_vram"),
+                    &format!("{} / {} MiB", sys.vram_used_mib, sys.vram_budget_mib),
+                    frac,
+                    col,
+                );
+            }
+
+            // System RAM
+            if sys.ram_total_mib > 0 {
+                let frac = (sys.ram_used_mib as f32 / sys.ram_total_mib as f32).clamp(0.0, 1.0);
+                let col = if frac > 0.92 {
+                    BAD
+                } else if frac > 0.82 {
+                    WARN
+                } else {
+                    ACCENT_HI
+                };
+                shell_chrome::meter_bar(
+                    ui,
+                    t!("shell.sys_ram"),
+                    &format!("{} / {} MiB", sys.ram_used_mib, sys.ram_total_mib),
+                    frac,
+                    col,
+                );
+            }
+        });
+    });
+}
+
+fn draw_perf_player_tune_controls(
+    ui: &mut egui::Ui,
+    view: &ShellSessionView,
+    c: &CopyPerf,
+    scale_ov: Option<u8>,
+    pane_cap: Option<u16>,
+    actions: &mut Vec<ShellAction>,
+) {
+    ui.push_id("tune-controls", |ui| {
+        ui.add_space(6.0);
+        widgets::divider(ui);
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new(t!("shell.res_scale"))
+                    .font(theme::font(11.0))
+                    .color(TEXT2),
+            );
+            let eff_global = if view.render_scale == peerparty_protocol::session::RENDER_SCALE_AUTO
+            {
+                c.render_scale
+            } else {
+                view.render_scale
+            };
+            let auto_lbl = format!("{} ({}%)", t!("shell.fps_auto"), eff_global);
+            if shell_chrome::pill_button(ui, &auto_lbl, scale_ov.is_none()) {
+                actions.push(ShellAction::SetPaneRenderScale {
+                    index: c.index,
+                    scale: None,
+                });
+            }
+            for pct in [100u8, 85, 75, 67, 50, 40, 33] {
+                if shell_chrome::pill_button(ui, &format!("{pct}%"), scale_ov == Some(pct)) {
+                    actions.push(ShellAction::SetPaneRenderScale {
+                        index: c.index,
+                        scale: Some(pct),
+                    });
+                }
+            }
+        });
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new(t!("shell.fps_cap"))
+                    .font(theme::font(11.0))
+                    .color(TEXT2),
+            );
+            if shell_chrome::pill_button(ui, t!("shell.fps_auto"), pane_cap.is_none()) {
+                actions.push(ShellAction::SetPaneFpsCap {
+                    index: c.index,
+                    cap: None,
+                });
+            }
+            for cap in [30u16, 45, 60, 90, 120] {
+                if shell_chrome::pill_button(ui, &cap.to_string(), pane_cap == Some(cap)) {
+                    actions.push(ShellAction::SetPaneFpsCap {
+                        index: c.index,
+                        cap: Some(cap),
+                    });
+                }
+            }
+        });
+    });
+}
+
+fn draw_perf_hardware_card(
+    ui: &mut egui::Ui,
+    view: &ShellSessionView,
+    actions: &mut Vec<ShellAction>,
+) {
+    ui.push_id("perf-hardware", |ui| {
+        shell_chrome::section_card(
+            ui,
+            Some(t!("perf.hardware_title")),
+            Some(Icon::Settings),
+            |ui| {
+                // Share GPU memory budget (Restart required!)
+                let mut vram_on = view.vram_budget_saved;
+                let vram_pending = view.vram_budget_saved != view.vram_budget_at_launch;
                 widgets::action_row(
                     ui,
                     |ui| {
-                        if widgets::switch(ui, &mut show_graph).changed() {
-                            actions.push(ShellAction::SetPerfHudGraph(show_graph));
+                        if widgets::switch(ui, &mut vram_on).changed() {
+                            actions.push(ShellAction::SetVramBudget(vram_on));
                         }
                     },
                     |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(
-                                RichText::new(t!("perf.hud_graph"))
-                                    .font(theme::font(11.5))
-                                    .color(TEXT),
+                        ui.vertical(|ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    RichText::new(t!("game.adv_vram_budget"))
+                                        .font(theme::strong(12.0))
+                                        .color(TEXT),
+                                );
+                                if vram_pending {
+                                    mini_badge(ui, t!("perf.badge_restart_pending"), WARN);
+                                } else {
+                                    mini_badge(ui, t!("perf.badge_restart"), WARN);
+                                }
+                            });
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(t!("game.adv_vram_budget_sub"))
+                                        .font(theme::font(10.8))
+                                        .color(TEXT3),
+                                )
+                                .wrap(),
                             );
-                            mini_badge(ui, "Ctrl+Alt+P", ACCENT_HI);
                         });
                     },
                 );
-                ui.add_space(2.0);
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(t!("perf.hud_sub"))
-                            .font(theme::font(10.5))
-                            .color(TEXT3),
-                    )
-                    .wrap(),
+                ui.add_space(6.0);
+                widgets::divider(ui);
+                ui.add_space(6.0);
+
+                // Balance CPU cores (Affinity applies LIVE; worker thread scaling applies on Restart!)
+                let mut cpu_on = view.cpu_balance_live;
+                let cpu_pending = view.cpu_balance_live != view.cpu_balance_at_launch;
+                widgets::action_row(
+                    ui,
+                    |ui| {
+                        if widgets::switch(ui, &mut cpu_on).changed() {
+                            actions.push(ShellAction::SetCpuBalance(cpu_on));
+                        }
+                    },
+                    |ui| {
+                        ui.vertical(|ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    RichText::new(t!("game.adv_cpu_balance"))
+                                        .font(theme::strong(12.0))
+                                        .color(TEXT),
+                                );
+                                if cpu_pending {
+                                    mini_badge(ui, t!("perf.badge_cpu_restart_pending"), WARN);
+                                } else {
+                                    mini_badge(ui, t!("perf.badge_cpu_hybrid"), ACCENT_HI);
+                                }
+                            });
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(t!("game.adv_cpu_balance_sub"))
+                                        .font(theme::font(10.8))
+                                        .color(TEXT3),
+                                )
+                                .wrap(),
+                            );
+                        });
+                    },
                 );
+                ui.add_space(6.0);
+                widgets::divider(ui);
+                ui.add_space(6.0);
+
+                // Boost game process priority & disable Windows background EcoQoS throttling (100% Live!)
+                let mut boost_on = view.priority_boost;
+                widgets::action_row(
+                    ui,
+                    |ui| {
+                        if widgets::switch(ui, &mut boost_on).changed() {
+                            actions.push(ShellAction::SetPriorityBoost(boost_on));
+                        }
+                    },
+                    |ui| {
+                        ui.vertical(|ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    RichText::new(t!("perf.priority_boost"))
+                                        .font(theme::strong(12.0))
+                                        .color(TEXT),
+                                );
+                                mini_badge(ui, t!("perf.badge_live"), GOOD);
+                            });
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(t!("perf.priority_boost_sub"))
+                                        .font(theme::font(10.8))
+                                        .color(TEXT3),
+                                )
+                                .wrap(),
+                            );
+                        });
+                    },
+                );
+            },
+        );
+    });
+}
+
+fn draw_perf_hud_card(ui: &mut egui::Ui, view: &ShellSessionView, actions: &mut Vec<ShellAction>) {
+    ui.push_id("perf-hud", |ui| {
+        shell_chrome::section_card(ui, Some(t!("perf.hud_title")), Some(Icon::Bolt), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(t!("perf.hud_mode"))
+                        .font(theme::font(11.5))
+                        .color(TEXT2),
+                );
+                for mode in PerfHudMode::ALL {
+                    if shell_chrome::pill_button(ui, mode.label(), view.perf_hud == mode) {
+                        actions.push(ShellAction::SetPerfHudMode(mode));
+                    }
+                }
             });
+            ui.add_space(5.0);
+            let mut show_graph = view.perf_hud_graph;
+            widgets::action_row(
+                ui,
+                |ui| {
+                    if widgets::switch(ui, &mut show_graph).changed() {
+                        actions.push(ShellAction::SetPerfHudGraph(show_graph));
+                    }
+                },
+                |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(t!("perf.hud_graph"))
+                                .font(theme::font(11.5))
+                                .color(TEXT),
+                        );
+                        mini_badge(ui, "Ctrl+Alt+P", ACCENT_HI);
+                    });
+                },
+            );
+            ui.add_space(2.0);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(t!("perf.hud_sub"))
+                        .font(theme::font(10.5))
+                        .color(TEXT3),
+                )
+                .wrap(),
+            );
         });
-    }
+    });
 }
 
 /// Renders a crisp, compact inline status badge (e.g. `Live`, `Restart required`, `64°C`).
