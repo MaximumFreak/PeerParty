@@ -48,87 +48,160 @@ pub type NetTakeOneFn =
     fn(net::Front, &dyn Fn(&Event) -> bool, &dyn Fn(&Event) -> bool) -> Option<Event>;
 pub type SwapRegisterFn = fn(usize, &str, fn(&str) -> Option<usize>);
 
+/// Per-layer mode configuration callbacks.
 #[derive(Clone, Copy)]
-pub struct HostServices {
+pub struct ConfigServices {
+    pub modes_official: fn(&'static str) -> bool,
+    pub modes_official_now: fn(&'static str) -> bool,
+    pub modes_is_official_mode: fn(&'static str) -> bool,
+}
+
+/// Local HTTPS server, pass-through client, and TLS inspection callbacks.
+#[derive(Clone, Copy)]
+pub struct HttpsServices {
+    pub server: fn() -> Option<Ipv4Addr>,
+    pub serving: fn() -> bool,
+    pub add_header: fn(&str, &str),
+    pub pass_on: HttpsPassOnFn,
+    pub tls_is_peerparty: fn(*const CERT_CONTEXT) -> bool,
+}
+
+/// Cross-platform account identity and privacy mapping callbacks.
+#[derive(Clone, Copy)]
+pub struct HubServices {
+    pub my_steam_id: fn() -> u64,
+    pub steam_id: fn(PeerId) -> u64,
+    pub peer_of_steam_id: fn(u64) -> Option<PeerId>,
+    pub xuid: fn(PeerId) -> u64,
+    pub peer_of_xuid: fn(u64) -> Option<PeerId>,
+    pub xbox_chat_permission: fn(u64) -> (u32, u32),
+    pub xbox_privacy_generation: fn() -> u64,
+}
+
+/// Session and lobby invite routing callbacks.
+#[derive(Clone, Copy)]
+pub struct InviteServices {
+    pub connect_of: fn(net::Front) -> String,
+    pub decision: fn(PeerId, &str, Option<&Lobby>) -> InviteDecision,
+    pub send: fn(Option<PeerId>, &str) -> usize,
+    pub send_lobby: fn(Option<PeerId>, Lobby) -> usize,
+}
+
+/// Launcher IPC pipe callbacks.
+#[derive(Clone, Copy)]
+pub struct IpcServices {
+    pub connected: fn() -> bool,
+    pub enabled: fn() -> bool,
+    pub local_store: fn(&'static str, &Path),
+    pub note_notice: fn(Notice),
+    pub on_this_pc: fn(PeerId) -> bool,
+}
+
+/// IP-forwarding subsystem callbacks under `net::ipfwd`.
+#[derive(Clone, Copy)]
+pub struct NetIpfwdServices {
+    pub active: fn() -> bool,
+    pub hooks_connect: fn() -> bool,
+    pub forwarded_peer: fn(SocketAddr) -> Option<PeerId>,
+}
+
+/// Virtual LAN subsystem callbacks under `net::vlan`.
+#[derive(Clone, Copy)]
+pub struct NetVlanServices {
+    pub active: fn() -> bool,
+    pub ip_for_peer: fn(PeerId) -> Option<Ipv4Addr>,
+    pub peer_for_ip: fn(Ipv4Addr) -> Option<PeerId>,
+    pub own_virtual_ip: fn() -> Option<Ipv4Addr>,
+    pub enter_game_caller: fn(),
+    pub leave_game_caller: fn(),
+    pub note_own_socket: fn(usize),
+    pub other_slot_peer_for_backing: fn(IpAddr) -> Option<PeerId>,
+}
+
+/// Core networking, event bus, IP-forwarding, and VLAN callbacks.
+#[derive(Clone, Copy)]
+pub struct NetServices {
+    pub enabled: fn() -> bool,
+    pub skip: fn(&str) -> bool,
+    pub lan: fn() -> Option<&'static Lan>,
+    pub lan_if_started: fn() -> Option<&'static Lan>,
+    pub fronts: fn() -> Vec<net::Front>,
+    pub companions_of: fn(PeerId) -> Vec<PeerId>,
+    pub my_companions: fn() -> Vec<PeerId>,
+    pub has_live_host: fn(PeerId) -> bool,
+    pub set_presence: fn(&'static str, Vec<(String, String)>),
+    pub subscribe: fn(net::Front),
+    pub take: fn(net::Front) -> Vec<Event>,
+    pub take_one: NetTakeOneFn,
+    pub ipfwd: NetIpfwdServices,
+    pub vlan: NetVlanServices,
+}
+
+/// In-game overlay UI callbacks.
+#[derive(Clone, Copy)]
+pub struct OverlayServices {
+    pub visible: fn() -> bool,
+    pub close: fn(),
+    pub page: fn(&str, Option<PeerId>) -> bool,
+    pub invite_dialog: fn(&str, Option<Lobby>) -> bool,
+    pub steam_dialog: fn(&str, Option<PeerId>) -> bool,
+}
+
+/// Save-file isolation, adoption, and VFS callbacks.
+#[derive(Clone, Copy)]
+pub struct SavesServices {
+    pub adopt_on: fn() -> bool,
+    pub adopt_steam: fn(u64, u64, &[u64]),
+    pub arm_now: fn(),
+    pub earlier_own_steam_ids: fn() -> Vec<u64>,
+    pub first_slot: fn() -> Option<PeerId>,
+    pub learn: fn(&str, &str),
+    pub own_saves: fn() -> bool,
+    pub set_aside_unreadable: fn(&Path, &str),
+    pub watching: fn() -> bool,
+    pub write_whole: fn(&Path, &[u8]) -> std::io::Result<()>,
+    pub vfs_slot_player_dir: fn() -> Option<(u32, PathBuf)>,
+    pub vfs_note_steam_remote: fn(),
+}
+
+/// Process lifecycle, import-table swap, module watch, and window slot callbacks.
+#[derive(Clone, Copy)]
+pub struct ProcessServices {
     pub child_sdk_loaded: fn(&str),
-    pub config_modes_official: fn(&'static str) -> bool,
-    pub config_modes_official_now: fn(&'static str) -> bool,
-    pub config_modes_is_official_mode: fn(&'static str) -> bool,
+    pub swap_register: SwapRegisterFn,
+    pub swap_patch_imports: fn(),
+    pub swap_importers_patched: fn(usize) -> usize,
+    pub watch_stop: fn(&str) -> !,
+    pub window_session_slot: fn() -> Option<u32>,
+}
+
+/// Cross-SDK bridge callbacks shared between hook crates.
+#[derive(Clone, Copy)]
+pub struct BridgeServices {
     pub curl_trace: fn() -> bool,
     pub curl_xcurl_traced: fn() -> bool,
     pub demonware_active: fn() -> bool,
     pub demonware_app_ticket: fn(u64, &[u8]) -> Vec<u8>,
     pub eos_product_user_id: fn(PeerId) -> String,
-    pub https_server: fn() -> Option<Ipv4Addr>,
-    pub https_serving: fn() -> bool,
-    pub https_add_header: fn(&str, &str),
-    pub https_pass_on: HttpsPassOnFn,
-    pub https_tls_is_peerparty: fn(*const CERT_CONTEXT) -> bool,
-    pub hub_my_steam_id: fn() -> u64,
-    pub hub_steam_id: fn(PeerId) -> u64,
-    pub hub_peer_of_steam_id: fn(u64) -> Option<PeerId>,
-    pub hub_xuid: fn(PeerId) -> u64,
-    pub hub_peer_of_xuid: fn(u64) -> Option<PeerId>,
-    pub hub_xbox_chat_permission: fn(u64) -> (u32, u32),
-    pub hub_xbox_privacy_generation: fn() -> u64,
-    pub invite_connect_of: fn(net::Front) -> String,
-    pub invite_decision: fn(PeerId, &str, Option<&Lobby>) -> InviteDecision,
-    pub invite_send: fn(Option<PeerId>, &str) -> usize,
-    pub invite_send_lobby: fn(Option<PeerId>, Lobby) -> usize,
-    pub ipc_connected: fn() -> bool,
-    pub ipc_enabled: fn() -> bool,
-    pub ipc_local_store: fn(&'static str, &Path),
-    pub ipc_note_notice: fn(Notice),
-    pub ipc_on_this_pc: fn(PeerId) -> bool,
-    pub net_enabled: fn() -> bool,
-    pub net_skip: fn(&str) -> bool,
-    pub net_lan: fn() -> Option<&'static Lan>,
-    pub net_lan_if_started: fn() -> Option<&'static Lan>,
-    pub net_fronts: fn() -> Vec<net::Front>,
-    pub net_companions_of: fn(PeerId) -> Vec<PeerId>,
-    pub net_my_companions: fn() -> Vec<PeerId>,
-    pub net_has_live_host: fn(PeerId) -> bool,
-    pub net_set_presence: fn(&'static str, Vec<(String, String)>),
-    pub net_subscribe: fn(net::Front),
-    pub net_take: fn(net::Front) -> Vec<Event>,
-    pub net_take_one: NetTakeOneFn,
-    pub net_ipfwd_active: fn() -> bool,
-    pub net_ipfwd_hooks_connect: fn() -> bool,
-    pub net_ipfwd_forwarded_peer: fn(SocketAddr) -> Option<PeerId>,
-    pub net_vlan_active: fn() -> bool,
-    pub net_vlan_ip_for_peer: fn(PeerId) -> Option<Ipv4Addr>,
-    pub net_vlan_peer_for_ip: fn(Ipv4Addr) -> Option<PeerId>,
-    pub net_vlan_own_virtual_ip: fn() -> Option<Ipv4Addr>,
-    pub net_vlan_enter_game_caller: fn(),
-    pub net_vlan_leave_game_caller: fn(),
-    pub net_vlan_note_own_socket: fn(usize),
-    pub net_vlan_other_slot_peer_for_backing: fn(IpAddr) -> Option<PeerId>,
-    pub overlay_visible: fn() -> bool,
-    pub overlay_close: fn(),
-    pub overlay_page: fn(&str, Option<PeerId>) -> bool,
-    pub overlay_invite_dialog: fn(&str, Option<Lobby>) -> bool,
-    pub overlay_steam_dialog: fn(&str, Option<PeerId>) -> bool,
-    pub saves_adopt_on: fn() -> bool,
-    pub saves_adopt_steam: fn(u64, u64, &[u64]),
-    pub saves_arm_now: fn(),
-    pub saves_earlier_own_steam_ids: fn() -> Vec<u64>,
-    pub saves_first_slot: fn() -> Option<PeerId>,
-    pub saves_learn: fn(&str, &str),
-    pub saves_own_saves: fn() -> bool,
-    pub saves_set_aside_unreadable: fn(&Path, &str),
-    pub saves_watching: fn() -> bool,
-    pub saves_write_whole: fn(&Path, &[u8]) -> std::io::Result<()>,
-    pub saves_vfs_slot_player_dir: fn() -> Option<(u32, PathBuf)>,
-    pub saves_vfs_note_steam_remote: fn(),
-    pub swap_register: SwapRegisterFn,
-    pub swap_patch_imports: fn(),
-    pub swap_importers_patched: fn(usize) -> usize,
     pub ugs_wanted: fn() -> bool,
-    pub watch_stop: fn(&str) -> !,
-    pub window_session_slot: fn() -> Option<u32>,
     pub xboxlive_learn: fn(u64),
     pub xboxlive_my_xuid: fn() -> Option<u64>,
     pub xboxlive_peer_of: fn(u64) -> Option<PeerId>,
+}
+
+/// Unified host service table grouped by domain.
+#[derive(Clone, Copy)]
+pub struct HostServices {
+    pub config: ConfigServices,
+    pub https: HttpsServices,
+    pub hub: HubServices,
+    pub invite: InviteServices,
+    pub ipc: IpcServices,
+    pub net: NetServices,
+    pub overlay: OverlayServices,
+    pub saves: SavesServices,
+    pub process: ProcessServices,
+    pub bridges: BridgeServices,
 }
 
 static HOST: OnceLock<HostServices> = OnceLock::new();
@@ -146,30 +219,31 @@ fn host() -> Option<&'static HostServices> {
 pub mod child {
     pub fn sdk_loaded(name: &str) {
         if let Some(h) = super::host() {
-            (h.child_sdk_loaded)(name);
+            (h.process.child_sdk_loaded)(name);
         }
     }
 }
 
 pub mod curl {
     pub fn trace() -> bool {
-        super::host().is_some_and(|h| (h.curl_trace)())
+        super::host().is_some_and(|h| (h.bridges.curl_trace)())
     }
 
     pub fn xcurl_traced() -> bool {
-        super::host().is_some_and(|h| (h.curl_xcurl_traced)())
+        super::host().is_some_and(|h| (h.bridges.curl_xcurl_traced)())
     }
 }
 
 pub mod demonware {
     pub fn active() -> bool {
-        super::host().is_some_and(|h| (h.demonware_active)())
+        super::host().is_some_and(|h| (h.bridges.demonware_active)())
     }
 
     pub mod auth {
         pub fn app_ticket(steam_id: u64, included: &[u8]) -> Vec<u8> {
-            super::super::host()
-                .map_or_else(Vec::new, |h| (h.demonware_app_ticket)(steam_id, included))
+            super::super::host().map_or_else(Vec::new, |h| {
+                (h.bridges.demonware_app_ticket)(steam_id, included)
+            })
         }
     }
 }
@@ -178,7 +252,7 @@ pub mod eos {
     use peerparty_core::PeerId;
 
     pub fn product_user_id(peer: PeerId) -> String {
-        super::host().map_or_else(|| peer.hex(), |h| (h.eos_product_user_id)(peer))
+        super::host().map_or_else(|| peer.hex(), |h| (h.bridges.eos_product_user_id)(peer))
     }
 }
 
@@ -190,7 +264,7 @@ pub mod https {
 
         pub fn add_header(name: &str, value: &str) {
             if let Some(h) = super::super::host() {
-                (h.https_add_header)(name, value);
+                (h.https.add_header)(name, value);
             }
         }
     }
@@ -206,7 +280,7 @@ pub mod https {
         ) -> Result<(u16, String), String> {
             super::super::host()
                 .ok_or_else(|| "host not registered".to_string())
-                .and_then(|h| (h.https_pass_on)(host, req, waits))
+                .and_then(|h| (h.https.pass_on)(host, req, waits))
         }
     }
 
@@ -214,16 +288,16 @@ pub mod https {
         use windows_sys::Win32::Security::Cryptography::CERT_CONTEXT;
 
         pub fn is_peerparty(context: *const CERT_CONTEXT) -> bool {
-            super::super::host().is_some_and(|h| (h.https_tls_is_peerparty)(context))
+            super::super::host().is_some_and(|h| (h.https.tls_is_peerparty)(context))
         }
     }
 
     pub fn server() -> Option<Ipv4Addr> {
-        super::host().and_then(|h| (h.https_server)())
+        super::host().and_then(|h| (h.https.server)())
     }
 
     pub fn serving() -> bool {
-        super::host().is_some_and(|h| (h.https_serving)())
+        super::host().is_some_and(|h| (h.https.serving)())
     }
 }
 
@@ -234,7 +308,7 @@ pub mod hub {
         pub const XBOX_ALL_CHAT: u32 = 0x1F;
 
         pub fn my_steam_id() -> u64 {
-            super::super::host().map_or(0, |h| (h.hub_my_steam_id)())
+            super::super::host().map_or(0, |h| (h.hub.my_steam_id)())
         }
 
         pub fn steam_id(peer: PeerId) -> u64 {
@@ -244,29 +318,29 @@ pub mod hub {
                     let account = u32::from_le_bytes(b) | 0x8000_0000;
                     (1u64 << 56) | (1u64 << 52) | (1u64 << 32) | u64::from(account)
                 },
-                |h| (h.hub_steam_id)(peer),
+                |h| (h.hub.steam_id)(peer),
             )
         }
 
         pub fn peer_of_steam_id(id: u64) -> Option<PeerId> {
-            super::super::host().and_then(|h| (h.hub_peer_of_steam_id)(id))
+            super::super::host().and_then(|h| (h.hub.peer_of_steam_id)(id))
         }
 
         pub fn xuid(peer: PeerId) -> u64 {
-            super::super::host().map_or(0, |h| (h.hub_xuid)(peer))
+            super::super::host().map_or(0, |h| (h.hub.xuid)(peer))
         }
 
         pub fn peer_of_xuid(xuid: u64) -> Option<PeerId> {
-            super::super::host().and_then(|h| (h.hub_peer_of_xuid)(xuid))
+            super::super::host().and_then(|h| (h.hub.peer_of_xuid)(xuid))
         }
 
         pub fn xbox_chat_permission(target: u64) -> (u32, u32) {
             super::super::host()
-                .map_or((XBOX_ALL_CHAT, 0), |h| (h.hub_xbox_chat_permission)(target))
+                .map_or((XBOX_ALL_CHAT, 0), |h| (h.hub.xbox_chat_permission)(target))
         }
 
         pub fn xbox_privacy_generation() -> u64 {
-            super::super::host().map_or(0, |h| (h.hub_xbox_privacy_generation)())
+            super::super::host().map_or(0, |h| (h.hub.xbox_privacy_generation)())
         }
     }
 }
@@ -278,21 +352,21 @@ pub mod invite {
     pub use crate::util::lobbychat;
 
     pub fn connect_of(front: super::net::Front) -> String {
-        super::host().map_or_else(String::new, |h| (h.invite_connect_of)(front))
+        super::host().map_or_else(String::new, |h| (h.invite.connect_of)(front))
     }
 
     pub fn decision(from: PeerId, connect: &str, lobby: Option<&Lobby>) -> Decision {
         super::host().map_or(Decision::Auto, |h| {
-            (h.invite_decision)(from, connect, lobby)
+            (h.invite.decision)(from, connect, lobby)
         })
     }
 
     pub fn send(to: Option<PeerId>, connect: &str) -> usize {
-        super::host().map_or(0, |h| (h.invite_send)(to, connect))
+        super::host().map_or(0, |h| (h.invite.send)(to, connect))
     }
 
     pub fn send_lobby(to: Option<PeerId>, lobby: Lobby) -> usize {
-        super::host().map_or(0, |h| (h.invite_send_lobby)(to, lobby))
+        super::host().map_or(0, |h| (h.invite.send_lobby)(to, lobby))
     }
 }
 
@@ -303,41 +377,41 @@ pub mod ipc {
     use peerparty_protocol::ipc::Notice;
 
     pub fn connected() -> bool {
-        super::host().is_some_and(|h| (h.ipc_connected)())
+        super::host().is_some_and(|h| (h.ipc.connected)())
     }
 
     pub fn enabled() -> bool {
-        super::host().is_some_and(|h| (h.ipc_enabled)())
+        super::host().is_some_and(|h| (h.ipc.enabled)())
     }
 
     pub fn local_store(service: &'static str, path: &Path) {
         if let Some(h) = super::host() {
-            (h.ipc_local_store)(service, path);
+            (h.ipc.local_store)(service, path);
         }
     }
 
     pub fn note_notice(notice: Notice) {
         if let Some(h) = super::host() {
-            (h.ipc_note_notice)(notice);
+            (h.ipc.note_notice)(notice);
         }
     }
 
     pub fn on_this_pc(peer: PeerId) -> bool {
-        super::host().is_some_and(|h| (h.ipc_on_this_pc)(peer))
+        super::host().is_some_and(|h| (h.ipc.on_this_pc)(peer))
     }
 }
 
 pub mod modes {
     pub fn official(layer: &'static str) -> bool {
-        super::host().is_some_and(|h| (h.config_modes_official)(layer))
+        super::host().is_some_and(|h| (h.config.modes_official)(layer))
     }
 
     pub fn official_now(layer: &'static str) -> bool {
-        super::host().is_some_and(|h| (h.config_modes_official_now)(layer))
+        super::host().is_some_and(|h| (h.config.modes_official_now)(layer))
     }
 
     pub fn is_official_mode(layer: &'static str) -> bool {
-        super::host().is_some_and(|h| (h.config_modes_is_official_mode)(layer))
+        super::host().is_some_and(|h| (h.config.modes_is_official_mode)(layer))
     }
 }
 
@@ -363,52 +437,52 @@ pub mod net {
     pub fn enabled() -> bool {
         super::host().map_or_else(
             || crate::config::HookConfig::global().active,
-            |h| (h.net_enabled)(),
+            |h| (h.net.enabled)(),
         )
     }
 
     pub fn skip(name: &str) -> bool {
-        super::host().is_some_and(|h| (h.net_skip)(name))
+        super::host().is_some_and(|h| (h.net.skip)(name))
     }
 
     pub fn lan() -> Option<&'static Lan> {
-        super::host().and_then(|h| (h.net_lan)())
+        super::host().and_then(|h| (h.net.lan)())
     }
 
     pub fn lan_if_started() -> Option<&'static Lan> {
-        super::host().and_then(|h| (h.net_lan_if_started)())
+        super::host().and_then(|h| (h.net.lan_if_started)())
     }
 
     pub fn fronts() -> Vec<Front> {
-        super::host().map_or_else(Vec::new, |h| (h.net_fronts)())
+        super::host().map_or_else(Vec::new, |h| (h.net.fronts)())
     }
 
     pub fn companions_of(host: PeerId) -> Vec<PeerId> {
-        super::host().map_or_else(Vec::new, |h| (h.net_companions_of)(host))
+        super::host().map_or_else(Vec::new, |h| (h.net.companions_of)(host))
     }
 
     pub fn my_companions() -> Vec<PeerId> {
-        super::host().map_or_else(Vec::new, |h| (h.net_my_companions)())
+        super::host().map_or_else(Vec::new, |h| (h.net.my_companions)())
     }
 
     pub fn has_live_host(peer: PeerId) -> bool {
-        super::host().is_some_and(|h| (h.net_has_live_host)(peer))
+        super::host().is_some_and(|h| (h.net.has_live_host)(peer))
     }
 
     pub fn set_presence(source: &'static str, kv: Vec<(String, String)>) {
         if let Some(h) = super::host() {
-            (h.net_set_presence)(source, kv);
+            (h.net.set_presence)(source, kv);
         }
     }
 
     pub fn subscribe(front: Front) {
         if let Some(h) = super::host() {
-            (h.net_subscribe)(front);
+            (h.net.subscribe)(front);
         }
     }
 
     pub fn take(front: Front) -> Vec<Event> {
-        super::host().map_or_else(Vec::new, |h| (h.net_take)(front))
+        super::host().map_or_else(Vec::new, |h| (h.net.take)(front))
     }
 
     pub fn take_one(
@@ -416,7 +490,7 @@ pub mod net {
         want: impl Fn(&Event) -> bool,
         others: impl Fn(&Event) -> bool,
     ) -> Option<Event> {
-        super::host().and_then(|h| (h.net_take_one)(front, &want, &others))
+        super::host().and_then(|h| (h.net.take_one)(front, &want, &others))
     }
 
     pub mod ipfwd {
@@ -425,15 +499,15 @@ pub mod net {
         use peerparty_core::PeerId;
 
         pub fn active() -> bool {
-            super::super::host().is_some_and(|h| (h.net_ipfwd_active)())
+            super::super::host().is_some_and(|h| (h.net.ipfwd.active)())
         }
 
         pub fn hooks_connect() -> bool {
-            super::super::host().is_some_and(|h| (h.net_ipfwd_hooks_connect)())
+            super::super::host().is_some_and(|h| (h.net.ipfwd.hooks_connect)())
         }
 
         pub fn forwarded_peer(addr: SocketAddr) -> Option<PeerId> {
-            super::super::host().and_then(|h| (h.net_ipfwd_forwarded_peer)(addr))
+            super::super::host().and_then(|h| (h.net.ipfwd.forwarded_peer)(addr))
         }
     }
 
@@ -447,7 +521,7 @@ pub mod net {
         impl GameCallerGuard {
             pub fn enter() -> Self {
                 if let Some(h) = super::super::host() {
-                    (h.net_vlan_enter_game_caller)();
+                    (h.net.vlan.enter_game_caller)();
                 }
                 GameCallerGuard
             }
@@ -456,35 +530,35 @@ pub mod net {
         impl Drop for GameCallerGuard {
             fn drop(&mut self) {
                 if let Some(h) = super::super::host() {
-                    (h.net_vlan_leave_game_caller)();
+                    (h.net.vlan.leave_game_caller)();
                 }
             }
         }
 
         pub fn active() -> bool {
-            super::super::host().is_some_and(|h| (h.net_vlan_active)())
+            super::super::host().is_some_and(|h| (h.net.vlan.active)())
         }
 
         pub fn vlan_ip_for_peer(peer: PeerId) -> Option<Ipv4Addr> {
-            super::super::host().and_then(|h| (h.net_vlan_ip_for_peer)(peer))
+            super::super::host().and_then(|h| (h.net.vlan.ip_for_peer)(peer))
         }
 
         pub fn peer_for_vlan_ip(ip: Ipv4Addr) -> Option<PeerId> {
-            super::super::host().and_then(|h| (h.net_vlan_peer_for_ip)(ip))
+            super::super::host().and_then(|h| (h.net.vlan.peer_for_ip)(ip))
         }
 
         pub fn own_virtual_ip() -> Option<Ipv4Addr> {
-            super::super::host().and_then(|h| (h.net_vlan_own_virtual_ip)())
+            super::super::host().and_then(|h| (h.net.vlan.own_virtual_ip)())
         }
 
         pub fn note_own_socket(s: usize) {
             if let Some(h) = super::super::host() {
-                (h.net_vlan_note_own_socket)(s);
+                (h.net.vlan.note_own_socket)(s);
             }
         }
 
         pub fn other_slot_peer_for_backing(ip: IpAddr) -> Option<PeerId> {
-            super::super::host().and_then(|h| (h.net_vlan_other_slot_peer_for_backing)(ip))
+            super::super::host().and_then(|h| (h.net.vlan.other_slot_peer_for_backing)(ip))
         }
     }
 }
@@ -493,25 +567,25 @@ pub mod overlay {
     use peerparty_core::{Lobby, PeerId};
 
     pub fn visible() -> bool {
-        super::host().is_some_and(|h| (h.overlay_visible)())
+        super::host().is_some_and(|h| (h.overlay.visible)())
     }
 
     pub fn close() {
         if let Some(h) = super::host() {
-            (h.overlay_close)();
+            (h.overlay.close)();
         }
     }
 
     pub fn page(page: &str, peer: Option<PeerId>) -> bool {
-        super::host().is_some_and(|h| (h.overlay_page)(page, peer))
+        super::host().is_some_and(|h| (h.overlay.page)(page, peer))
     }
 
     pub fn invite_dialog(connect: &str, lobby: Option<Lobby>) -> bool {
-        super::host().is_some_and(|h| (h.overlay_invite_dialog)(connect, lobby))
+        super::host().is_some_and(|h| (h.overlay.invite_dialog)(connect, lobby))
     }
 
     pub fn steam_dialog(dialog: &str, peer: Option<PeerId>) -> bool {
-        super::host().is_some_and(|h| (h.overlay_steam_dialog)(dialog, peer))
+        super::host().is_some_and(|h| (h.overlay.steam_dialog)(dialog, peer))
     }
 }
 
@@ -521,64 +595,64 @@ pub mod saves {
     use peerparty_core::PeerId;
 
     pub fn adopt_on() -> bool {
-        super::host().is_some_and(|h| (h.saves_adopt_on)())
+        super::host().is_some_and(|h| (h.saves.adopt_on)())
     }
 
     pub fn adopt_steam(own: u64, game: u64, earlier: &[u64]) {
         if let Some(h) = super::host() {
-            (h.saves_adopt_steam)(own, game, earlier);
+            (h.saves.adopt_steam)(own, game, earlier);
         }
     }
 
     pub fn arm_now() {
         if let Some(h) = super::host() {
-            (h.saves_arm_now)();
+            (h.saves.arm_now)();
         }
     }
 
     pub fn earlier_own_steam_ids() -> Vec<u64> {
-        super::host().map_or_else(Vec::new, |h| (h.saves_earlier_own_steam_ids)())
+        super::host().map_or_else(Vec::new, |h| (h.saves.earlier_own_steam_ids)())
     }
 
     pub fn first_slot() -> Option<PeerId> {
-        super::host().and_then(|h| (h.saves_first_slot)())
+        super::host().and_then(|h| (h.saves.first_slot)())
     }
 
     pub fn learn(lan: &str, main: &str) {
         if let Some(h) = super::host() {
-            (h.saves_learn)(lan, main);
+            (h.saves.learn)(lan, main);
         }
     }
 
     pub fn own_saves() -> bool {
-        super::host().is_some_and(|h| (h.saves_own_saves)())
+        super::host().is_some_and(|h| (h.saves.own_saves)())
     }
 
     pub fn set_aside_unreadable(path: &Path, what: &str) {
         if let Some(h) = super::host() {
-            (h.saves_set_aside_unreadable)(path, what);
+            (h.saves.set_aside_unreadable)(path, what);
         }
     }
 
     pub fn watching() -> bool {
-        super::host().is_some_and(|h| (h.saves_watching)())
+        super::host().is_some_and(|h| (h.saves.watching)())
     }
 
     pub fn write_whole(path: &Path, data: &[u8]) -> std::io::Result<()> {
         if let Some(h) = super::host() {
-            (h.saves_write_whole)(path, data)
+            (h.saves.write_whole)(path, data)
         } else {
             std::fs::write(path, data)
         }
     }
 
     pub fn vfs_slot_player_dir() -> Option<(u32, PathBuf)> {
-        super::host().and_then(|h| (h.saves_vfs_slot_player_dir)())
+        super::host().and_then(|h| (h.saves.vfs_slot_player_dir)())
     }
 
     pub fn vfs_note_steam_remote() {
         if let Some(h) = super::host() {
-            (h.saves_vfs_note_steam_remote)();
+            (h.saves.vfs_note_steam_remote)();
         }
     }
 }
@@ -586,31 +660,31 @@ pub mod saves {
 pub mod swap {
     pub fn register(base: usize, name: &str, resolve: fn(&str) -> Option<usize>) {
         if let Some(h) = super::host() {
-            (h.swap_register)(base, name, resolve);
+            (h.process.swap_register)(base, name, resolve);
         }
     }
 
     pub fn patch_imports() {
         if let Some(h) = super::host() {
-            (h.swap_patch_imports)();
+            (h.process.swap_patch_imports)();
         }
     }
 
     pub fn importers_patched(base: usize) -> usize {
-        super::host().map_or(0, |h| (h.swap_importers_patched)(base))
+        super::host().map_or(0, |h| (h.process.swap_importers_patched)(base))
     }
 }
 
 pub mod ugs {
     pub fn wanted() -> bool {
-        super::host().is_some_and(|h| (h.ugs_wanted)())
+        super::host().is_some_and(|h| (h.bridges.ugs_wanted)())
     }
 }
 
 pub mod watch {
     pub fn stop(what: &str) -> ! {
         if let Some(h) = super::host() {
-            (h.watch_stop)(what);
+            (h.process.watch_stop)(what);
         }
         std::process::exit(1)
     }
@@ -618,7 +692,7 @@ pub mod watch {
 
 pub mod window {
     pub fn session_slot() -> Option<u32> {
-        super::host().and_then(|h| (h.window_session_slot)())
+        super::host().and_then(|h| (h.process.window_session_slot)())
     }
 }
 
@@ -631,7 +705,7 @@ pub mod xboxlive {
 
     pub fn learn(xuid: u64) {
         if let Some(h) = super::host() {
-            (h.xboxlive_learn)(xuid);
+            (h.bridges.xboxlive_learn)(xuid);
         } else if xuid != 0 {
             FALLBACK_XUID.store(xuid, Ordering::Relaxed);
         }
@@ -639,7 +713,7 @@ pub mod xboxlive {
 
     pub fn my_xuid() -> Option<u64> {
         if let Some(h) = super::host() {
-            (h.xboxlive_my_xuid)()
+            (h.bridges.xboxlive_my_xuid)()
         } else {
             let v = FALLBACK_XUID.load(Ordering::Relaxed);
             (v != 0).then_some(v)
@@ -647,6 +721,6 @@ pub mod xboxlive {
     }
 
     pub fn peer_of(xuid: u64) -> Option<PeerId> {
-        super::host().and_then(|h| (h.xboxlive_peer_of)(xuid))
+        super::host().and_then(|h| (h.bridges.xboxlive_peer_of)(xuid))
     }
 }
