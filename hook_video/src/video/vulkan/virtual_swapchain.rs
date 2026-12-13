@@ -17,16 +17,16 @@ use std::time::{Duration, Instant};
 
 use peerparty_base::sync::traced::Mutex;
 use peerparty_protocol::frame_ring::SLOTS;
-use peerparty_protocol::vk_ffi::{
+use peerparty_vk_proto::vk_ffi::{
     VK_SEMAPHORE_WAIT_ANY_BIT, VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
 };
 #[cfg(test)]
-pub(super) use peerparty_protocol::vk_swapchain::is_virtual_swapchain_enabled_val;
-pub(super) use peerparty_protocol::vk_swapchain::{
+pub(super) use peerparty_vk_proto::vk_swapchain::is_virtual_swapchain_enabled_val;
+pub(super) use peerparty_vk_proto::vk_swapchain::{
     SlotState, VIRTUAL_SWAPCHAIN_HANDLE_BASE, copy_swapchain_images, is_virtual_swapchain_enabled,
     pick_virtual_slot, present_barrier_masks,
 };
-use peerparty_protocol::vk_swapchain::{
+use peerparty_vk_proto::vk_swapchain::{
     VirtualSwapchainGeometry, extract_image_format_list, is_virtual_swapchain_geometry_eligible,
     present_release_src_queue_family,
 };

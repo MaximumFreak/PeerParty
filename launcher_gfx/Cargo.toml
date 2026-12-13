@@ -10,6 +10,7 @@ eframe = { workspace = true }
 peerparty_base = { path = "../base" }
 peerparty_launcher_rt = { path = "../launcher_rt" }
 peerparty_protocol = { path = "../protocol" }
+peerparty_vk_proto = { path = "../vk_proto" }
 
 [target.'cfg(windows)'.dependencies]
 peerparty_launcher_input = { path = "../launcher_input" }

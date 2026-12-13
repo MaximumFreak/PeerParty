@@ -3,8 +3,9 @@
 
 use std::ffi::c_void;
 
-use crate::env;
-use crate::frame_ring::SLOTS;
+use peerparty_protocol::env;
+use peerparty_protocol::frame_ring::SLOTS;
+
 use crate::vk_ffi::{
     VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
     VK_ERROR_INITIALIZATION_FAILED, VK_IMAGE_USAGE_STORAGE_BIT, VK_INCOMPLETE,

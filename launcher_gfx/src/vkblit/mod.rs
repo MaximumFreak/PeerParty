@@ -126,7 +126,7 @@ pub struct Blitter {
     #[cfg(unix)]
     dmabuf_ext: DmabufExt,
     #[cfg(unix)]
-    host_dmabuf_caps: Option<peerparty_protocol::dmabuf::DmabufHostCaps>,
+    host_dmabuf_caps: Option<peerparty_vk_proto::dmabuf::DmabufHostCaps>,
     #[cfg(unix)]
     dmabuf_panes: Vec<Option<DmabufPane>>,
     #[cfg(unix)]
@@ -528,7 +528,7 @@ impl Blitter {
     /// Host GPU identity and importable DRM format modifiers for zero-copy DMA-BUF
     /// negotiation (`DmabufMsg::HostCaps`).
     #[cfg(unix)]
-    pub fn host_dmabuf_caps(&self) -> Option<peerparty_protocol::dmabuf::DmabufHostCaps> {
+    pub fn host_dmabuf_caps(&self) -> Option<peerparty_vk_proto::dmabuf::DmabufHostCaps> {
         self.host_dmabuf_caps.clone()
     }
 

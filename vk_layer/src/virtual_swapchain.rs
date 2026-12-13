@@ -13,15 +13,15 @@ use std::os::fd::RawFd;
 use std::ptr;
 use std::time::Duration;
 
-use peerparty_protocol::dmabuf::{
+use peerparty_protocol::frame_ring::SLOTS;
+use peerparty_vk_proto::dmabuf::{
     DRM_FORMAT_MOD_LINEAR, DmabufFrame, DmabufHostCaps, DmabufMsg, DmabufPlane, DmabufSurface,
     MAX_PLANES, vk_color_space_to_dxgi, vk_format_raw_unorm, vk_format_to_dxgi,
 };
-use peerparty_protocol::frame_ring::SLOTS;
-pub(crate) use peerparty_protocol::vk_swapchain::{
+pub(crate) use peerparty_vk_proto::vk_swapchain::{
     VIRTUAL_SWAPCHAIN_HANDLE_BASE, is_virtual_swapchain_enabled, present_barrier_masks,
 };
-use peerparty_protocol::vk_swapchain::{
+use peerparty_vk_proto::vk_swapchain::{
     VirtualSwapchainGeometry, copy_swapchain_images, extract_image_format_list,
     is_virtual_swapchain_geometry_eligible, pick_round_robin_slot,
     present_release_src_queue_family,
@@ -1111,12 +1111,12 @@ pub(crate) unsafe fn record_and_submit_present(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use peerparty_protocol::vk_swapchain::is_virtual_swapchain_enabled_val;
+    use peerparty_vk_proto::vk_swapchain::is_virtual_swapchain_enabled_val;
     use std::os::fd::AsRawFd;
     use std::os::unix::net::UnixStream;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use peerparty_protocol::dmabuf::{
+    use peerparty_vk_proto::dmabuf::{
         DmabufFormatModifiers, DmabufHostCaps, DmabufRelease, DmabufSurfaceReject,
     };
 

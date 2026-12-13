@@ -1,23 +1,23 @@
 //! Raw Vulkan FFI structs, device function loader, and format/layout constants.
 //!
 //! Shared Vulkan constants and compact `usize`-handle `#[repr(C)]` structs live in
-//! `peerparty_protocol::vk_ffi` and are re-exported here.
+//! `peerparty_vk_proto::vk_ffi` and are re-exported here.
 
 use super::*;
 
-pub(super) use peerparty_protocol::vk_ffi::raw::{
+pub(super) use peerparty_vk_proto::vk_ffi::raw::{
     AllocInfo, BlendState, BufferInfo, DescPoolInfo, DynamicState, FramebufferInfo, ImageBarrier,
     ImageDesc, ImageInfo, InputAssembly, MemAlloc, Multisample, PipelineLayoutInfo, Raster,
     SamplerInfo, SetAllocInfo, ShaderInfo, StageInfo, SubmitInfo, ViewInfo, ViewportState,
 };
 #[cfg(test)]
-pub(super) use peerparty_protocol::vk_ffi::{
+pub(super) use peerparty_vk_proto::vk_ffi::{
     VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
     VK_INCOMPLETE, VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT,
     VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
     VK_PIPELINE_STAGE_TRANSFER_BIT,
 };
-pub(super) use peerparty_protocol::vk_ffi::{
+pub(super) use peerparty_vk_proto::vk_ffi::{
     VK_ERROR_INITIALIZATION_FAILED, VK_ERROR_OUT_OF_DATE_KHR, VK_FORMAT_B8G8R8A8_SRGB as BGRA_SRGB,
     VK_FORMAT_B8G8R8A8_UNORM as BGRA_UNORM, VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT,
     VK_IMAGE_LAYOUT_PRESENT_SRC_KHR as PRESENT_SRC,

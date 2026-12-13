@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use peerparty_protocol::dmabuf::{vk_color_space_to_dxgi, vk_format_to_dxgi};
+use peerparty_vk_proto::dmabuf::{vk_color_space_to_dxgi, vk_format_to_dxgi};
 
 use crate::capture::{
     CaptureFuncs, LocalModifierSupport, PresentAction, SwapchainCapture, SwapchainMeta,

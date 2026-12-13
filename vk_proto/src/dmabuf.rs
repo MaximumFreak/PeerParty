@@ -22,7 +22,7 @@
 //! - `DmabufMsg::SurfaceReject`: 0 fds.
 //! - `DmabufMsg::PaceRing`: 1 shared-memory fd backing the slot's `RingHeader`.
 
-use crate::frame_ring;
+use peerparty_protocol::frame_ring;
 
 /// 4-byte wire magic identifying PeerParty DMA-BUF messages.
 pub const MAGIC: [u8; 4] = *b"PPDB";

@@ -6,7 +6,7 @@ use std::ptr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use peerparty_protocol::dmabuf::{DRM_FORMAT_MOD_INVALID, MAX_PLANES, RAW_VK_FORMATS};
+use peerparty_vk_proto::dmabuf::{DRM_FORMAT_MOD_INVALID, MAX_PLANES, RAW_VK_FORMATS};
 
 use crate::capture::LocalModifierSupport;
 use crate::ffi::ffi_fn;

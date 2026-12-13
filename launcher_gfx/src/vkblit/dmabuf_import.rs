@@ -4,7 +4,7 @@ use std::ffi::c_void;
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::ptr;
 
-use peerparty_protocol::dmabuf::{
+use peerparty_vk_proto::dmabuf::{
     DRM_FORMAT_MOD_INVALID, DRM_FORMAT_MOD_LINEAR, DmabufFormatModifiers, DmabufHostCaps,
     MAX_MODIFIERS_PER_FORMAT, MAX_PLANES, RAW_VK_FORMATS,
 };

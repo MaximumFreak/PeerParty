@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use peerparty_protocol::dmabuf::{DmabufFrame, DmabufMsg, MAX_DIMENSION};
 use peerparty_protocol::frame_ring::{FLAG_COMPOSITOR_LIVE, SLOTS};
+use peerparty_vk_proto::dmabuf::{DmabufFrame, DmabufMsg, MAX_DIMENSION};
 
 use crate::capture::{poll_sync_fd_signaled, should_upgrade_on_host_caps};
 use crate::ipc::DmabufClient;
