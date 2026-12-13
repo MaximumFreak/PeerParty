@@ -1,0 +1,200 @@
+//! GameInput reading detours (`GetCurrentReading`, `GetNextReading`) and reading callback relays.
+
+use peerparty_protocol::input_shm::InputSnapshot;
+
+use super::super::release;
+use super::abi::{Callback, CallbackV0, Current, NOT_FOUND, Next, add_ref, identity};
+use super::device::{all_own_known, any_own_known, any_own_pad_active, is_own_device, own_reading};
+use super::state::{DETOURS, Relay, STATE};
+use super::{filtered, note_reached, should_hold};
+
+/// How far back or on a split-screen copy looks for its own device's reading.
+const WALK: usize = 64;
+
+pub(super) fn has_previous(this: usize) -> bool {
+    let vt = unsafe { *(this as *const usize) };
+    DETOURS.prev_vtables.lock().contains(&vt)
+}
+
+pub(super) fn current_detours() -> [Current; 8] {
+    per_slot!(Current, [0, 1, 2, 3, 4, 5, 6, 7], current, (this: usize, kind: u32, device: usize, out: *mut usize) -> i32)
+}
+
+fn current(i: usize, this: usize, kind: u32, device: usize, out: *mut usize) -> i32 {
+    let Some(h) = DETOURS.current.hooks[i].get() else {
+        return NOT_FOUND;
+    };
+    if out.is_null() {
+        return unsafe { h.call(this, kind, device, out) };
+    }
+    if let Some(snap) = filtered(kind) {
+        return own_current(h, this, kind, device, out, &snap);
+    }
+    if !should_hold(kind) {
+        let hr = unsafe { h.call(this, kind, device, out) };
+        if hr >= 0 && unsafe { *out } != 0 {
+            note_reached(kind, unsafe { *out }, true);
+        }
+        return hr;
+    }
+    // The held reading: AddRef'd under the lock (another thread's `hidden` may let it
+    // go), the real call made outside it.
+    {
+        let held = STATE.held.lock();
+        if let Some(&(_, _, r)) = held.iter().find(|(k, d, _)| *k == kind && *d == device) {
+            unsafe { add_ref(r) };
+            unsafe { *out = r };
+            return 0;
+        }
+    }
+    let hr = unsafe { h.call(this, kind, device, out) };
+    if hr >= 0 && unsafe { *out } != 0 {
+        let r = unsafe { *out };
+        let mut held = STATE.held.lock();
+        if !held.iter().any(|(k, d, _)| *k == kind && *d == device) {
+            unsafe { add_ref(r) };
+            held.push((kind, device, r));
+        }
+    }
+    hr
+}
+
+/// A split-screen copy's current reading of `kind`: the latest one of its own device.
+/// Walks `GetPreviousReading` (slot 6 on v0..v3) when another device's reading is newer.
+fn own_current(
+    h: &retour::GenericDetour<Current>,
+    this: usize,
+    kind: u32,
+    device: usize,
+    out: *mut usize,
+    snap: &InputSnapshot,
+) -> i32 {
+    if device != 0 && all_own_known(snap) && identity(device).is_some_and(|id| !is_own_device(id)) {
+        unsafe { *out = 0 };
+        return NOT_FOUND;
+    }
+    let hr = unsafe { h.call(this, kind, device, out) };
+    if hr < 0 || unsafe { *out } == 0 {
+        return hr;
+    }
+    let mut r = unsafe { *out };
+    unsafe { *out = 0 };
+    if own_reading(r, snap) {
+        unsafe { *out = r };
+        return hr;
+    }
+    if !has_previous(this) || !(any_own_known() || any_own_pad_active(snap)) {
+        release(r);
+        return NOT_FOUND;
+    }
+    // IGameInput::GetPreviousReading (slot 6 on v0..v3): (this, reference, kind, device, out).
+    let previous: Next = unsafe { std::mem::transmute(*(*(this as *const *const usize)).add(6)) };
+    for _ in 0..WALK {
+        let mut p = 0usize;
+        let found = unsafe { previous(this, r, kind, device, &mut p) } >= 0 && p != 0;
+        release(r);
+        if !found {
+            return NOT_FOUND;
+        }
+        if own_reading(p, snap) {
+            unsafe { *out = p };
+            return 0;
+        }
+        r = p;
+    }
+    release(r);
+    NOT_FOUND
+}
+
+pub(super) fn next_detours() -> [Next; 8] {
+    per_slot!(Next, [0, 1, 2, 3, 4, 5, 6, 7], next, (this: usize, reference: usize, kind: u32, device: usize, out: *mut usize) -> i32)
+}
+
+fn next(i: usize, this: usize, reference: usize, kind: u32, device: usize, out: *mut usize) -> i32 {
+    let Some(h) = DETOURS.next.hooks[i].get() else {
+        return NOT_FOUND;
+    };
+    if out.is_null() {
+        return unsafe { h.call(this, reference, kind, device, out) };
+    }
+    if let Some(snap) = filtered(kind) {
+        if device != 0
+            && all_own_known(&snap)
+            && identity(device).is_some_and(|id| !is_own_device(id))
+        {
+            unsafe { *out = 0 };
+            return NOT_FOUND;
+        }
+        // The next reading of the copy's own device: the others' are stepped over.
+        let mut at = reference;
+        let mut taken = 0usize;
+        for _ in 0..WALK {
+            let mut r = 0usize;
+            let hr = unsafe { h.call(this, at, kind, device, &mut r) };
+            if taken != 0 {
+                release(taken);
+            }
+            if hr < 0 || r == 0 {
+                unsafe { *out = 0 };
+                return if hr < 0 { hr } else { NOT_FOUND };
+            }
+            if own_reading(r, &snap) {
+                unsafe { *out = r };
+                return hr;
+            }
+            at = r;
+            taken = r;
+        }
+        if taken != 0 {
+            release(taken);
+        }
+        unsafe { *out = 0 };
+        return NOT_FOUND;
+    }
+    if should_hold(kind) {
+        unsafe { *out = 0 };
+        return NOT_FOUND;
+    }
+    let hr = unsafe { h.call(this, reference, kind, device, out) };
+    if hr >= 0 && unsafe { *out } != 0 {
+        note_reached(kind, unsafe { *out }, false);
+    }
+    hr
+}
+
+/// Whether a callback's reading of `kind` reaches the game.
+fn passes(kind: u32, reading: usize) -> bool {
+    match filtered(kind) {
+        Some(snap) => reading != 0 && own_reading(reading, &snap),
+        None => !should_hold(kind),
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn relay_v0(
+        token: u64,
+        relay: usize,
+        reading: usize,
+        overrun: bool,
+    ) {
+        let r = unsafe { &*(relay as *const Relay) };
+        if !passes(r.kind, reading) {
+            return;
+        }
+        note_reached(r.kind, reading, false);
+        let f: CallbackV0 = unsafe { std::mem::transmute(r.callback) };
+        unsafe { f(token, r.context, reading, overrun) }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn relay(token: u64, relay: usize, reading: usize) {
+        let r = unsafe { &*(relay as *const Relay) };
+        if !passes(r.kind, reading) {
+            return;
+        }
+        note_reached(r.kind, reading, false);
+        let f: Callback = unsafe { std::mem::transmute(r.callback) };
+        unsafe { f(token, r.context, reading) }
+    }
+}

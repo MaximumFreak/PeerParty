@@ -1,0 +1,129 @@
+//! GameInput COM ABI definitions, interface GUIDs, and low-level `IUnknown` helpers.
+
+use super::super::{guid, release, slot};
+
+pub(super) type Current = unsafe extern "system" fn(usize, u32, usize, *mut usize) -> i32;
+pub(super) type Next = unsafe extern "system" fn(usize, usize, u32, usize, *mut usize) -> i32;
+/// v0: (this, device, kind, analogThreshold, context, callback, token).
+pub(super) type RegisterV0 =
+    unsafe extern "system" fn(usize, usize, u32, f32, usize, usize, *mut u64) -> i32;
+/// v1 and later: (this, device, kind, context, callback, token).
+pub(super) type Register =
+    unsafe extern "system" fn(usize, usize, u32, usize, usize, *mut u64) -> i32;
+/// v0..v3: (this, device, kind, statusFilter, enumerationKind, context, callback, token).
+pub(super) type RegisterDevice =
+    unsafe extern "system" fn(usize, usize, u32, u32, u32, usize, usize, *mut u64) -> i32;
+/// v0..v3: (this, token).
+pub(super) type StopCallback = unsafe extern "system" fn(usize, u64);
+/// v0: (this, token, timeout in microseconds): whether it's gone.
+pub(super) type UnregisterV0 = unsafe extern "system" fn(usize, u64, u64) -> bool;
+/// v1 and later: (this, token).
+pub(super) type Unregister = unsafe extern "system" fn(usize, u64) -> bool;
+/// v0's reading callback: (token, context, reading, hasOverrunOccurred).
+pub(super) type CallbackV0 = unsafe extern "system" fn(u64, usize, usize, bool);
+/// v1 and later: (token, context, reading).
+pub(super) type Callback = unsafe extern "system" fn(u64, usize, usize);
+/// v0..v3's device callback: (token, context, device, timestamp, currentStatus, previousStatus).
+pub(super) type DeviceCallback = unsafe extern "system" fn(u64, usize, usize, u64, u32, u32);
+/// `IGameInputDevice::SetRumbleState(const GameInputRumbleParams*)`.
+pub(super) type Rumble = unsafe extern "system" fn(usize, *const u8);
+
+pub(super) type Create = unsafe extern "system" fn(*mut usize) -> i32;
+pub(super) type Initialize = unsafe extern "system" fn(*const [u8; 16], *mut usize) -> i32;
+
+/// GameInputKindKeyboard, GameInputKindMouse, GameInputKindGamepad, GameInputDeviceConnected.
+pub(super) const KEYBOARD: u32 = 0x10;
+pub(super) const MOUSE: u32 = 0x20;
+pub(super) const GAMEPAD: u32 = 0x0004_0000;
+pub(super) const DEVICE_CONNECTED: u32 = 0x0010_0000;
+
+/// GAMEINPUT_E_READING_NOT_FOUND.
+pub(super) const NOT_FOUND: i32 = 0x838A_0003_u32 as i32;
+
+pub(super) const DLLS: [&str; 2] = ["gameinput.dll", "gameinputredist.dll"];
+
+pub(super) const IID_V0: [u8; 16] = guid(
+    0x11BE2A7E,
+    0x4254,
+    0x445A,
+    [0x9C, 0x09, 0xFF, 0xC4, 0x0F, 0x00, 0x69, 0x18],
+);
+pub(super) const IID_LATER: [[u8; 16]; 3] = [
+    guid(
+        0x40FFB7E4,
+        0x6150,
+        0x407A,
+        [0xB4, 0x39, 0x13, 0x2B, 0xAD, 0xC0, 0x8D, 0x2D],
+    ),
+    guid(
+        0xBBAA66D2,
+        0x837A,
+        0x40F7,
+        [0xA3, 0x03, 0x91, 0x7D, 0x50, 0x09, 0x55, 0xF4],
+    ),
+    guid(
+        0x20EFC1C7,
+        0x5D9A,
+        0x43BA,
+        [0xB2, 0x6F, 0xB8, 0x07, 0xFA, 0x48, 0x60, 0x9C],
+    ),
+];
+/// IGameInputReading and IGameInputDevice as GameInput.h (v0) describes them.
+pub(super) const IID_READING_V0: [u8; 16] = guid(
+    0x2156947A,
+    0xE1FA,
+    0x4DE0,
+    [0xA3, 0x0B, 0xD8, 0x12, 0x93, 0x1D, 0xBD, 0x8D],
+);
+pub(super) const IID_DEVICE_V0: [u8; 16] = guid(
+    0x31DD86FB,
+    0x4C1B,
+    0x408A,
+    [0x86, 0x8F, 0x43, 0x9B, 0x3C, 0xD4, 0x71, 0x25],
+);
+pub(super) const IID_UNKNOWN: [u8; 16] = guid(0, 0, 0, [0xC0, 0, 0, 0, 0, 0, 0, 0x46]);
+
+/// `GameInputGamepadState` (28 bytes, identical across v0..v3).
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub(super) struct GamepadState {
+    pub(super) buttons: u32,
+    pub(super) lt: f32,
+    pub(super) rt: f32,
+    pub(super) lx: f32,
+    pub(super) ly: f32,
+    pub(super) rx: f32,
+    pub(super) ry: f32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Api {
+    V0,
+    V1To3,
+    Unknown,
+}
+
+pub(super) struct Found {
+    pub(super) api: Api,
+    pub(super) vt: *const usize,
+}
+
+pub(super) unsafe fn query(obj: usize, iid: &[u8; 16]) -> Option<usize> {
+    let vt = unsafe { *(obj as *const *const usize) };
+    let qi: unsafe extern "system" fn(usize, *const [u8; 16], *mut usize) -> i32 =
+        unsafe { std::mem::transmute(*vt) };
+    let mut out = 0usize;
+    (unsafe { qi(obj, iid, &mut out) } >= 0 && out != 0).then_some(out)
+}
+
+pub(super) unsafe fn add_ref(obj: usize) {
+    let f: unsafe extern "system" fn(usize) -> u32 = unsafe { std::mem::transmute(slot(obj, 1)) };
+    unsafe { f(obj) };
+}
+
+/// An object's identity: its IUnknown (the same whichever interface it's asked through).
+pub(super) fn identity(obj: usize) -> Option<usize> {
+    let u = unsafe { query(obj, &IID_UNKNOWN) }?;
+    release(u);
+    Some(u)
+}

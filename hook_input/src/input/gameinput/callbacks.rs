@@ -1,0 +1,608 @@
+//! GameInput callback registration/unregistration, device callback replay, and background probe.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+use peerparty_base::sync::{Condvar, Mutex};
+
+use super::super::{Policy, release};
+use super::abi::{
+    Callback, CallbackV0, DEVICE_CONNECTED, DeviceCallback, GAMEPAD, KEYBOARD, MOUSE, NOT_FOUND,
+    Register, RegisterDevice, RegisterV0, StopCallback, Unregister, UnregisterV0, add_ref,
+    identity,
+};
+use super::device::{
+    all_own_known, device_is_controller, gamepad_matches, gamepad_state, is_own_device, learn_own,
+    note_seen_device, own_for_seat, own_pad, own_pad_at, pad_active, pad_to_gamepad_state,
+};
+use super::held_kind;
+use super::hooks::{call_current, hook_rumble};
+use super::reading::{relay, relay_v0};
+use super::state::{DETOURS, DeviceRelay, InFlight, Relay, STATE, relay_for};
+use crate::log;
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn device_relay(
+        token: u64,
+        relay_ptr: usize,
+        device: usize,
+        timestamp: u64,
+        current_status: u32,
+        previous_status: u32,
+    ) {
+        let r = unsafe { &*(relay_ptr as *const DeviceRelay) };
+        let _ = r.token.compare_exchange(0, token, Ordering::AcqRel, Ordering::Acquire);
+        if r.stopped.load(Ordering::Acquire) {
+            return;
+        }
+        let f: DeviceCallback = unsafe { std::mem::transmute(r.callback) };
+        let Policy::Virtual(snap) = super::super::topology() else {
+            unsafe { f(token, r.context, device, timestamp, current_status, previous_status) };
+            return;
+        };
+        // Wildcard callbacks also see keyboards and mice: pass those straight through.
+        if (r.kind == 0 || r.kind & (KEYBOARD | MOUSE) != 0) && device != 0 && !device_is_controller(device) {
+            unsafe { f(token, r.context, device, timestamp, current_status, previous_status) };
+            return;
+        }
+        if device == 0 {
+            return;
+        }
+        super::super::first_use(
+            &super::super::API_USAGE.gameinput,
+            "GameInput controllers (its own device's callbacks and readings only)",
+        );
+        hook_rumble(device);
+        let Some(dev_id) = identity(device) else { return };
+        note_seen_device(dev_id, device, timestamp, current_status);
+
+        let connected = current_status & DEVICE_CONNECTED != 0;
+        if is_own_device(dev_id) {
+            if connected {
+                r.record_announced(dev_id, device, current_status);
+                unsafe { f(token, r.context, device, timestamp, current_status, previous_status) };
+            } else {
+                let removed = r.take_announced(dev_id);
+                unsafe { f(token, r.context, device, timestamp, current_status, previous_status) };
+                if let Some((dev_ref, _)) = removed {
+                    release(dev_ref);
+                }
+            }
+        } else if connected {
+            let known = all_own_known(&snap);
+            let why = if known {
+                "isn't this copy's controller"
+            } else {
+                "waiting to learn this copy's controller"
+            };
+            log!("input: GameInput controller {dev_id:#x} held back from device callback ({why})");
+            if !known {
+                wake_probe();
+            }
+        } else if let Some((dev_ref, _)) = r.take_announced(dev_id) {
+            unsafe { f(token, r.context, device, timestamp, current_status, previous_status) };
+            release(dev_ref);
+        }
+    }
+}
+
+/// Replays connected/disconnected notifications for all active device callbacks once
+/// `own_id` is learnt (or after a seat swap).
+pub(super) fn replay_device_callbacks(own_id: usize) {
+    let own_seen = {
+        let seen = STATE.seen_devices.lock();
+        seen.iter().find(|s| s.id == own_id).map(|s| {
+            unsafe { add_ref(s.device) };
+            (s.device, s.timestamp, s.status)
+        })
+    };
+    let relays: Vec<Arc<DeviceRelay>> = STATE
+        .device_relays
+        .lock()
+        .iter()
+        .map(|(_, a)| a.clone())
+        .collect();
+    for r in relays {
+        if r.stopped.load(Ordering::Acquire) {
+            continue;
+        }
+        let _guard = InFlight::enter(&r);
+        if r.stopped.load(Ordering::Acquire) {
+            continue;
+        }
+        let token = r.token.load(Ordering::Acquire);
+        if token == 0 {
+            continue;
+        }
+        let f: DeviceCallback = unsafe { std::mem::transmute(r.callback) };
+        // Disconnect any previously announced controller that is no longer this copy's own.
+        let stale: Vec<(usize, usize, u32)> = {
+            let mut ann = r.announced.lock();
+            let mut out = Vec::new();
+            let mut k = 0;
+            while k < ann.len() {
+                if ann[k].0 != own_id && !is_own_device(ann[k].0) {
+                    out.push(ann.swap_remove(k));
+                } else {
+                    k += 1;
+                }
+            }
+            out
+        };
+        for (old_id, old_dev, old_status) in stale {
+            if r.status_filter & DEVICE_CONNECTED != 0 {
+                log!(
+                    "input: GameInput controller {old_id:#x} disconnected from device callback (seat switched to {own_id:#x})"
+                );
+                unsafe {
+                    f(
+                        token,
+                        r.context,
+                        old_dev,
+                        0,
+                        old_status & !DEVICE_CONNECTED,
+                        old_status,
+                    )
+                };
+            }
+            release(old_dev);
+        }
+        // Announce this copy's own controller if it is connected and not yet announced.
+        if let Some((own_dev, ts, status)) = own_seen {
+            let already = r.announced.lock().iter().any(|(id, _, _)| *id == own_id);
+            if !already && !r.stopped.load(Ordering::Acquire) {
+                r.record_announced(own_id, own_dev, status);
+                log!(
+                    "input: GameInput controller {own_id:#x} announced to device callback (token {token:#x})"
+                );
+                unsafe {
+                    f(
+                        token,
+                        r.context,
+                        own_dev,
+                        ts,
+                        status,
+                        status & !DEVICE_CONNECTED,
+                    )
+                };
+            }
+        }
+    }
+    if let Some((own_dev, _, _)) = own_seen {
+        release(own_dev);
+    }
+}
+
+pub(super) fn wake_probe() {
+    if !STATE.probe.started.swap(true, Ordering::AcqRel) {
+        let _ = std::thread::Builder::new()
+            .name("peerparty-gi-probe".into())
+            .spawn(probe_loop);
+    }
+    let mut g = STATE.probe.seq.lock();
+    *g = g.wrapping_add(1);
+    STATE.probe.cv.notify_all();
+}
+
+/// Probes held controller devices while any assigned port is unknown so games that only
+/// poll devices announced via `RegisterDeviceCallback` still learn this copy's controllers
+/// as soon as a player presses a button or moves a stick/trigger.
+fn probe_loop() {
+    loop {
+        let snap = match super::super::topology() {
+            Policy::Virtual(s) => Some(s),
+            _ => None,
+        };
+        let should_poll = snap.as_ref().is_some_and(|s| !all_own_known(s))
+            && !STATE.device_relays.lock().is_empty()
+            && !STATE.seen_devices.lock().is_empty();
+        if !should_poll {
+            let g = STATE.probe.seq.lock();
+            drop(STATE.probe.cv.wait(g));
+            continue;
+        }
+        if let Some(snap) = snap {
+            let count = snap.effective_pad_count();
+            let stamp = super::super::seat_stamp();
+            let mut wanted = Vec::new();
+            if own_for_seat().is_none() && snap.pad.connected {
+                let want = pad_to_gamepad_state(&own_pad(&snap));
+                if pad_active(&want) {
+                    wanted.push((0usize, want));
+                }
+            }
+            if count > 1 {
+                let learned_ports = STATE.own.lock().learned_extra_ports_for_seat(stamp);
+                for port in 1..count {
+                    if learned_ports.contains(&port) {
+                        continue;
+                    }
+                    if snap.pad_at(port).is_some_and(|p| p.connected) {
+                        let want = pad_to_gamepad_state(&own_pad_at(&snap, port));
+                        if pad_active(&want) {
+                            wanted.push((port, want));
+                        }
+                    }
+                }
+            }
+            if !wanted.is_empty() {
+                let relay = STATE
+                    .device_relays
+                    .lock()
+                    .iter()
+                    .find(|(_, a)| !a.stopped.load(Ordering::Acquire) && a.gi != 0)
+                    .map(|(_, a)| a.clone());
+                if let Some(r) = relay {
+                    let _guard = InFlight::enter(&r);
+                    if !r.stopped.load(Ordering::Acquire) {
+                        let devs: Vec<(usize, usize)> = {
+                            let seen = STATE.seen_devices.lock();
+                            seen.iter()
+                                .filter(|s| !is_own_device(s.id))
+                                .map(|s| {
+                                    unsafe { add_ref(s.device) };
+                                    (s.id, s.device)
+                                })
+                                .collect()
+                        };
+                        let mut learned = Vec::new();
+                        for &(dev_id, dev_ptr) in &devs {
+                            let mut reading = 0usize;
+                            if call_current(r.gi, GAMEPAD, dev_ptr, &mut reading) >= 0
+                                && reading != 0
+                            {
+                                let got = gamepad_state(reading);
+                                release(reading);
+                                if let Some(got) = got
+                                    && let Some(idx) =
+                                        wanted.iter().position(|(_, w)| gamepad_matches(w, &got))
+                                {
+                                    let (port, want) = wanted.swap_remove(idx);
+                                    learned.push((port, dev_id, want.buttons != 0));
+                                    if wanted.is_empty() {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        for (_, dev_ptr) in devs {
+                            release(dev_ptr);
+                        }
+                        drop(_guard);
+                        if !learned.is_empty() {
+                            for (port, dev_id, had_buttons) in learned {
+                                if port == 0 {
+                                    let how = if had_buttons {
+                                        "its buttons matched a held device"
+                                    } else {
+                                        "its stick or trigger matched a held device"
+                                    };
+                                    learn_own(dev_id, how);
+                                } else if super::super::seat_stamp() == stamp {
+                                    let added = {
+                                        let mut own = STATE.own.lock();
+                                        own.sync_extra_stamp(stamp);
+                                        if !own
+                                            .extra
+                                            .iter()
+                                            .any(|(p, d, _)| *p == port || *d == dev_id)
+                                        {
+                                            own.extra.push((port, dev_id, 0));
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    };
+                                    if added {
+                                        log!(
+                                            "input: GameInput device {dev_id:#x} is this copy's controller port {port} (probed held device)"
+                                        );
+                                        replay_device_callbacks(dev_id);
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        let g = STATE.probe.seq.lock();
+        drop(
+            STATE
+                .probe
+                .cv
+                .wait_timeout(g, std::time::Duration::from_millis(25)),
+        );
+    }
+}
+
+/// A callback registered through a relay: kept by its token, freed when it's
+/// unregistered (`unregister`).
+fn registered(token: *mut u64, relay: usize) {
+    if token.is_null() {
+        return;
+    }
+    let mut relays = STATE.relays.lock();
+    if relays.len() < 256 {
+        relays.push((unsafe { *token }, relay));
+    }
+}
+
+fn register_reading(
+    kind: u32,
+    callback: usize,
+    context: usize,
+    token: *mut u64,
+    label: &str,
+    passthrough: impl FnOnce() -> i32,
+    with_relay: impl FnOnce(usize) -> i32,
+) -> i32 {
+    if callback == 0 {
+        return passthrough();
+    }
+    let r = relay_for(callback, context, kind);
+    let hr = with_relay(r);
+    if hr < 0 {
+        drop(unsafe { Box::from_raw(r as *mut Relay) });
+    } else {
+        registered(token, r);
+        log!("input: GameInput reading callback ({label}kinds {kind:#x}) gated");
+    }
+    hr
+}
+
+pub(super) fn register_v0_detours() -> [RegisterV0; 2] {
+    per_slot!(RegisterV0, [0, 1], register_v0,
+        (this: usize, device: usize, kind: u32, threshold: f32, context: usize, callback: usize, token: *mut u64) -> i32)
+}
+
+fn register_v0(
+    i: usize,
+    this: usize,
+    device: usize,
+    kind: u32,
+    threshold: f32,
+    context: usize,
+    callback: usize,
+    token: *mut u64,
+) -> i32 {
+    let Some(h) = DETOURS.register_v0.hooks[i].get() else {
+        return NOT_FOUND;
+    };
+    register_reading(
+        kind,
+        callback,
+        context,
+        token,
+        "v0, ",
+        || unsafe { h.call(this, device, kind, threshold, context, callback, token) },
+        |r| unsafe {
+            h.call(
+                this,
+                device,
+                kind,
+                threshold,
+                r,
+                relay_v0 as CallbackV0 as usize,
+                token,
+            )
+        },
+    )
+}
+
+pub(super) fn register_detours() -> [Register; 6] {
+    per_slot!(Register, [0, 1, 2, 3, 4, 5], register,
+        (this: usize, device: usize, kind: u32, context: usize, callback: usize, token: *mut u64) -> i32)
+}
+
+fn register(
+    i: usize,
+    this: usize,
+    device: usize,
+    kind: u32,
+    context: usize,
+    callback: usize,
+    token: *mut u64,
+) -> i32 {
+    let Some(h) = DETOURS.register.hooks[i].get() else {
+        return NOT_FOUND;
+    };
+    register_reading(
+        kind,
+        callback,
+        context,
+        token,
+        "",
+        || unsafe { h.call(this, device, kind, context, callback, token) },
+        |r| unsafe { h.call(this, device, kind, r, relay as Callback as usize, token) },
+    )
+}
+
+pub(super) fn register_device_detours() -> [RegisterDevice; 8] {
+    per_slot!(RegisterDevice, [0, 1, 2, 3, 4, 5, 6, 7], register_device,
+        (this: usize, device: usize, kind: u32, status_filter: u32, enum_kind: u32, context: usize, callback: usize, token: *mut u64) -> i32)
+}
+
+fn register_device(
+    i: usize,
+    this: usize,
+    device: usize,
+    kind: u32,
+    status_filter: u32,
+    enum_kind: u32,
+    context: usize,
+    callback: usize,
+    token: *mut u64,
+) -> i32 {
+    let Some(h) = DETOURS.register_device.hooks[i].get() else {
+        return NOT_FOUND;
+    };
+    if callback == 0 || !held_kind(kind) {
+        return unsafe {
+            h.call(
+                this,
+                device,
+                kind,
+                status_filter,
+                enum_kind,
+                context,
+                callback,
+                token,
+            )
+        };
+    }
+    if this != 0 {
+        unsafe { add_ref(this) };
+    }
+    let arc = Arc::new(DeviceRelay {
+        gi: this,
+        callback,
+        context,
+        kind,
+        status_filter,
+        token: AtomicU64::new(0),
+        stopped: AtomicBool::new(false),
+        in_flight: Mutex::new(Vec::new()),
+        in_flight_cv: Condvar::new(),
+        announced: Mutex::new(Vec::new()),
+    });
+    let raw = Arc::into_raw(arc.clone()) as usize;
+    {
+        let mut relays = STATE.device_relays.lock();
+        if relays.len() < 256 {
+            relays.push((raw, arc.clone()));
+        }
+    }
+    let hr = unsafe {
+        h.call(
+            this,
+            device,
+            kind,
+            status_filter,
+            enum_kind,
+            raw,
+            device_relay as DeviceCallback as usize,
+            token,
+        )
+    };
+    if hr < 0 {
+        arc.stopped.store(true, Ordering::Release);
+        {
+            let mut relays = STATE.device_relays.lock();
+            if let Some(k) = relays.iter().position(|(p, _)| *p == raw) {
+                relays.swap_remove(k);
+            }
+        }
+        arc.wait_idle();
+        drop(unsafe { Arc::from_raw(raw as *const DeviceRelay) });
+    } else {
+        if !token.is_null() {
+            let t = unsafe { *token };
+            if t != 0 {
+                arc.token.store(t, Ordering::Release);
+            }
+        }
+        let mut replayed = false;
+        if let Some(dev) = own_for_seat() {
+            replay_device_callbacks(dev);
+            replayed = true;
+        }
+        let extra_devs = {
+            let stamp = super::super::seat_stamp();
+            STATE.own.lock().extra_devices_for_seat(stamp)
+        };
+        for dev in extra_devs {
+            replay_device_callbacks(dev);
+            replayed = true;
+        }
+        if !replayed && !STATE.seen_devices.lock().is_empty() {
+            wake_probe();
+        }
+        log!("input: GameInput device callback (kinds {kind:#x}, status {status_filter:#x}) gated");
+    }
+    hr
+}
+
+pub(super) fn stop_callback_detours() -> [StopCallback; 8] {
+    per_slot!(StopCallback, [0, 1, 2, 3, 4, 5, 6, 7], stop_callback, (this: usize, token: u64) -> ())
+}
+
+fn stop_device_relay(token: u64) {
+    if token == 0 {
+        return;
+    }
+    let relays = STATE.device_relays.lock();
+    for (_, arc) in relays.iter() {
+        if arc.token.load(Ordering::Acquire) == token {
+            arc.stopped.store(true, Ordering::Release);
+        }
+    }
+}
+
+fn stop_callback(i: usize, this: usize, token: u64) {
+    stop_device_relay(token);
+    if let Some(h) = DETOURS.stop_callback.hooks[i].get() {
+        unsafe { h.call(this, token) };
+    }
+}
+
+fn unregister_common(token: u64, call: impl FnOnce() -> bool) -> bool {
+    stop_device_relay(token);
+    let gone = call();
+    unregistered(token, gone);
+    gone
+}
+
+pub(super) fn unregister_v0_detours() -> [UnregisterV0; 2] {
+    per_slot!(UnregisterV0, [0, 1], unregister_v0, (this: usize, token: u64, timeout: u64) -> bool)
+}
+
+fn unregister_v0(i: usize, this: usize, token: u64, timeout: u64) -> bool {
+    let Some(h) = DETOURS.unregister_v0.hooks[i].get() else {
+        return false;
+    };
+    unregister_common(token, || unsafe { h.call(this, token, timeout) })
+}
+
+pub(super) fn unregister_detours() -> [Unregister; 6] {
+    per_slot!(Unregister, [0, 1, 2, 3, 4, 5], unregister, (this: usize, token: u64) -> bool)
+}
+
+fn unregister(i: usize, this: usize, token: u64) -> bool {
+    let Some(h) = DETOURS.unregister.hooks[i].get() else {
+        return false;
+    };
+    unregister_common(token, || unsafe { h.call(this, token) })
+}
+
+/// A callback unregistered: once GameInput says it's gone (no call of it is running),
+/// its relay is freed. A system-button or other callback's token isn't ours, and isn't found.
+pub(super) fn unregistered(token: u64, gone: bool) {
+    if !gone || token == 0 {
+        return;
+    }
+    let relay = {
+        let mut relays = STATE.relays.lock();
+        relays
+            .iter()
+            .position(|(t, _)| *t == token)
+            .map(|k| relays.swap_remove(k).1)
+    };
+    if let Some(r) = relay {
+        drop(unsafe { Box::from_raw(r as *mut Relay) });
+    }
+    let dev_relay = {
+        let mut relays = STATE.device_relays.lock();
+        relays
+            .iter()
+            .position(|(_, a)| a.token.load(Ordering::Acquire) == token)
+            .map(|k| relays.swap_remove(k))
+    };
+    if let Some((raw, arc)) = dev_relay {
+        arc.stopped.store(true, Ordering::Release);
+        arc.wait_idle();
+        drop(unsafe { Arc::from_raw(raw as *const DeviceRelay) });
+        drop(arc);
+    }
+}

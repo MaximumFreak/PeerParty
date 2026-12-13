@@ -1,0 +1,514 @@
+#![cfg(test)]
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+use peerparty_base::sync::{Condvar, Mutex};
+use peerparty_protocol::input_shm::{InputSnapshot, VirtualPad};
+
+use super::super::{Policy, module, proc_addr, release};
+use super::abi::{
+    Api, Callback, CallbackV0, Current, DEVICE_CONNECTED, DeviceCallback, GAMEPAD, GamepadState,
+    IID_DEVICE_V0, IID_LATER, IID_READING_V0, IID_UNKNOWN, Initialize, KEYBOARD, MOUSE, Register,
+    RegisterDevice, Unregister, query,
+};
+use super::callbacks::{device_relay, unregistered};
+use super::device::{
+    OWN_DISAGREES, device_is_controller, device_of, gamepad_matches, gamepad_state, is_own_device,
+    learn_own, own_for_seat, pad_active, verify_own,
+};
+use super::hooks::{call_create, hook_found, versions};
+use super::reading::{has_previous, relay, relay_v0};
+use super::state::{DETOURS, DeviceRelay, STATE, relay_for};
+use super::{devices_changed, held_kind, note_reached, take_reached};
+
+#[test]
+fn keyboard_and_mouse_readings_go_through() {
+    assert!(!held_kind(KEYBOARD) && !held_kind(MOUSE) && !held_kind(KEYBOARD | MOUSE));
+    for kind in [0, 0x4, 0x40000, 0x40000 | KEYBOARD] {
+        assert!(held_kind(kind), "{kind:#x}");
+    }
+}
+
+/// Keyboard and mouse relays that go through while the overlay shows are counted under
+/// their kind, nothing while it is hidden; `take_reached` resets.
+#[test]
+fn relays_count_what_reaches_the_game() {
+    let _turn = crate::overlay::test_turn();
+    let _turn = super::super::tests::GAMEINPUT_TESTS.lock();
+    STATE.reset();
+    unsafe extern "system" fn game(_: u64, _: usize, _: usize) {}
+    unsafe extern "system" fn game_v0(_: u64, _: usize, _: usize, _: bool) {}
+    let kb = relay_for(game as Callback as usize, 0, KEYBOARD);
+    let mouse = relay_for(game as Callback as usize, 0, MOUSE);
+    let kb_v0 = relay_for(game_v0 as CallbackV0 as usize, 0, KEYBOARD);
+    let pad = relay_for(game as Callback as usize, 0, GAMEPAD);
+    take_reached();
+    unsafe {
+        relay(1, kb, 0);
+        relay(1, mouse, 0);
+        relay_v0(1, kb_v0, 0, false);
+    }
+    assert_eq!(take_reached(), [0, 0, 0], "hidden: nothing counted");
+    crate::overlay::set_visible_for_test(true);
+    unsafe {
+        relay(1, kb, 0);
+        relay(1, kb, 0);
+        relay(1, mouse, 0);
+        relay_v0(1, kb_v0, 0, false);
+        relay(1, pad, 0);
+    }
+    crate::overlay::set_visible_for_test(false);
+    assert_eq!(
+        take_reached(),
+        [3, 1, 0],
+        "the held controller relay reaches nobody"
+    );
+    assert_eq!(take_reached(), [0, 0, 0], "reset");
+}
+
+/// `current` is polled every frame: one reading handed out again is not new input.
+/// (A reading held under `BlockAll` is never counted: it is not what the device reads.)
+#[test]
+fn a_reading_polled_again_counts_once() {
+    let _turn = crate::overlay::test_turn();
+    let _turn = super::super::tests::GAMEINPUT_TESTS.lock();
+    STATE.reset();
+    take_reached();
+    crate::overlay::set_visible_for_test(true);
+    for r in [0x1000, 0x1000, 0x1000, 0x2000] {
+        note_reached(KEYBOARD, r, true);
+    }
+    note_reached(MOUSE, 0x3000, true);
+    note_reached(MOUSE, 0x3000, true);
+    // `next` hands out each reading it finds.
+    note_reached(KEYBOARD, 0x2000, false);
+    note_reached(KEYBOARD, 0x2000, false);
+    crate::overlay::set_visible_for_test(false);
+    note_reached(KEYBOARD, 0x5000, true);
+    assert_eq!(take_reached(), [4, 1, 0]);
+}
+
+#[test]
+fn gamepad_matching_covers_buttons_and_axes() {
+    let rest = GamepadState::default();
+    assert!(!pad_active(&rest));
+    assert!(!gamepad_matches(&rest, &rest), "at rest never matches");
+
+    let a_down = GamepadState {
+        buttons: 0x4,
+        ..rest
+    };
+    assert!(pad_active(&a_down));
+    assert!(gamepad_matches(&a_down, &a_down));
+    assert!(!gamepad_matches(
+        &a_down,
+        &GamepadState {
+            buttons: 0x8,
+            ..rest
+        }
+    ));
+
+    let stick_up = GamepadState { ly: 0.9, ..rest };
+    assert!(pad_active(&stick_up));
+    assert!(
+        gamepad_matches(&stick_up, &GamepadState { ly: 0.85, ..rest }),
+        "within analog tolerance"
+    );
+    assert!(
+        !gamepad_matches(&stick_up, &GamepadState { ly: -0.9, ..rest }),
+        "opposite stick rejected"
+    );
+    assert!(!gamepad_matches(&stick_up, &rest), "idle pad rejected");
+    assert!(
+        !gamepad_matches(
+            &stick_up,
+            &GamepadState {
+                ly: 0.9,
+                rx: 0.5,
+                ..rest
+            }
+        ),
+        "mismatched other axis rejected"
+    );
+
+    let trigger = GamepadState { rt: 0.8, ..rest };
+    assert!(gamepad_matches(
+        &trigger,
+        &GamepadState { rt: 0.75, ..rest }
+    ));
+    assert!(!gamepad_matches(
+        &trigger,
+        &GamepadState { lt: 0.8, ..rest }
+    ));
+}
+
+#[test]
+fn state_reset_clears_own_devices_and_counters() {
+    let _turn = crate::overlay::test_turn();
+    let _turn = super::super::tests::GAMEINPUT_TESTS.lock();
+    STATE.reset();
+    let stamp = super::super::seat_stamp();
+    {
+        let mut own = STATE.own.lock();
+        own.primary = Some((stamp, 0x1111, 2));
+        own.sync_extra_stamp(stamp);
+        own.extra.push((1, 0x2222, 0));
+    }
+    assert!(is_own_device(0x1111));
+    assert!(is_own_device(0x2222));
+    assert!(!is_own_device(0x3333));
+
+    STATE.reset();
+    assert_eq!(own_for_seat(), None);
+    assert!(!is_own_device(0x1111));
+    assert!(!is_own_device(0x2222));
+    assert_eq!(take_reached(), [0, 0, 0]);
+}
+
+/// Minimal fake COM controller object for testing `device_relay`, `replay_device_callbacks`,
+/// and seat swaps without requiring physical controllers plugged in.
+#[repr(C)]
+struct FakeDevice {
+    vt: *const [usize; 11],
+    refs: std::sync::atomic::AtomicU32,
+    info: [u8; 112],
+}
+
+fn fake_vt() -> *const [usize; 11] {
+    static VT: std::sync::OnceLock<[usize; 11]> = std::sync::OnceLock::new();
+    VT.get_or_init(|| {
+        [
+            fake_qi as *const () as usize,
+            fake_addref as *const () as usize,
+            fake_release as *const () as usize,
+            fake_get_info as *const () as usize,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            fake_rumble as *const () as usize,
+        ]
+    })
+}
+
+unsafe extern "system" fn fake_qi(this: usize, iid: *const [u8; 16], out: *mut usize) -> i32 {
+    let id = unsafe { *iid };
+    if id == IID_UNKNOWN || id == IID_DEVICE_V0 {
+        unsafe { fake_addref(this) };
+        unsafe { *out = this };
+        0
+    } else {
+        unsafe { *out = 0 };
+        0x8000_4002_u32 as i32
+    }
+}
+
+unsafe extern "system" fn fake_addref(this: usize) -> u32 {
+    let d = unsafe { &*(this as *const FakeDevice) };
+    d.refs.fetch_add(1, Ordering::SeqCst) + 1
+}
+
+unsafe extern "system" fn fake_release(this: usize) -> u32 {
+    let d = unsafe { &*(this as *const FakeDevice) };
+    d.refs.fetch_sub(1, Ordering::SeqCst).saturating_sub(1)
+}
+
+unsafe extern "system" fn fake_get_info(this: usize) -> *const u8 {
+    let d = unsafe { &*(this as *const FakeDevice) };
+    d.info.as_ptr()
+}
+
+unsafe extern "system" fn fake_rumble(_this: usize, _params: *const u8) {}
+
+fn make_fake_device(supported: u32) -> Box<FakeDevice> {
+    let mut info = [0u8; 112];
+    info[0..2].copy_from_slice(&112u16.to_le_bytes());
+    info[104..108].copy_from_slice(&supported.to_le_bytes());
+    Box::new(FakeDevice {
+        vt: fake_vt(),
+        refs: std::sync::atomic::AtomicU32::new(1),
+        info,
+    })
+}
+
+#[test]
+fn device_relay_filters_and_replays_own_controller_only() {
+    let _turn = crate::overlay::test_turn();
+    let _turn = super::super::tests::GAMEINPUT_TESTS.lock();
+    STATE.reset();
+    let pad_a = make_fake_device(GAMEPAD);
+    let pad_b = make_fake_device(GAMEPAD);
+    let kb = make_fake_device(KEYBOARD);
+    let a_ptr = (&*pad_a as *const FakeDevice) as usize;
+    let b_ptr = (&*pad_b as *const FakeDevice) as usize;
+    let kb_ptr = (&*kb as *const FakeDevice) as usize;
+    assert!(device_is_controller(a_ptr));
+    assert!(!device_is_controller(kb_ptr));
+
+    static EVENTS: Mutex<Vec<(usize, u32, u32)>> = Mutex::new(Vec::new());
+    EVENTS.lock().clear();
+    unsafe extern "system" fn on_device(_: u64, _: usize, dev: usize, _: u64, cur: u32, prev: u32) {
+        EVENTS.lock().push((dev, cur, prev));
+    }
+
+    let snap = InputSnapshot {
+        mode: peerparty_protocol::input_shm::InputMode::Virtual,
+        pad: VirtualPad {
+            connected: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    *super::super::TEST_POLICY.lock() = Some(Policy::Virtual(snap));
+
+    let arc = Arc::new(DeviceRelay {
+        gi: 0,
+        callback: on_device as DeviceCallback as usize,
+        context: 0,
+        kind: 0,
+        status_filter: DEVICE_CONNECTED,
+        token: AtomicU64::new(0x99),
+        stopped: AtomicBool::new(false),
+        in_flight: Mutex::new(Vec::new()),
+        in_flight_cv: Condvar::new(),
+        announced: Mutex::new(Vec::new()),
+    });
+    let raw = Arc::into_raw(arc.clone()) as usize;
+    STATE.device_relays.lock().push((raw, arc.clone()));
+
+    // Keyboard passes through immediately; both gamepads are held while OWN is unknown.
+    unsafe { device_relay(0x99, raw, kb_ptr, 1, DEVICE_CONNECTED, 0) };
+    unsafe { device_relay(0x99, raw, a_ptr, 2, DEVICE_CONNECTED, 0) };
+    unsafe { device_relay(0x99, raw, b_ptr, 3, DEVICE_CONNECTED, 0) };
+    assert_eq!(*EVENTS.lock(), vec![(kb_ptr, DEVICE_CONNECTED, 0)]);
+
+    // Learning pad B as this copy's own announces B alone (never A).
+    learn_own(b_ptr, "test");
+    assert_eq!(
+        *EVENTS.lock(),
+        vec![(kb_ptr, DEVICE_CONNECTED, 0), (b_ptr, DEVICE_CONNECTED, 0)]
+    );
+
+    // Seat swap: clearing OWN and learning pad A disconnects B and connects A.
+    devices_changed();
+    learn_own(a_ptr, "test swap");
+    assert_eq!(
+        *EVENTS.lock(),
+        vec![
+            (kb_ptr, DEVICE_CONNECTED, 0),
+            (b_ptr, DEVICE_CONNECTED, 0),
+            (b_ptr, 0, DEVICE_CONNECTED),
+            (a_ptr, DEVICE_CONNECTED, 0),
+        ]
+    );
+
+    // Persistent disagrees forget OWN so a simultaneous button press self-corrects.
+    let want = GamepadState {
+        buttons: 0x4,
+        ..Default::default()
+    };
+    let wrong = GamepadState {
+        buttons: 0x8,
+        ..Default::default()
+    };
+    for _ in 0..OWN_DISAGREES - 1 {
+        assert!(verify_own(a_ptr, &want, &wrong));
+    }
+    assert!(!verify_own(a_ptr, &want, &wrong));
+    assert_eq!(own_for_seat(), None, "forgotten after persistent disagrees");
+
+    // Unregistering frees the relay cleanly and stops further replays.
+    unregistered(0x99, true);
+    assert!(STATE.device_relays.lock().is_empty());
+    STATE.reset();
+    *super::super::TEST_POLICY.lock() = None;
+}
+
+#[test]
+fn versions_and_callbacks() {
+    let _turn = crate::overlay::test_turn();
+    let _turn = super::super::tests::GAMEINPUT_TESTS.lock();
+    STATE.reset();
+    for dll in ["GameInput.dll", "GameInputRedist.dll"] {
+        let wide: Vec<u16> = dll.encode_utf16().chain(Some(0)).collect();
+        unsafe { windows_sys::Win32::System::LibraryLoader::LoadLibraryW(wide.as_ptr()) };
+    }
+    let found = versions();
+    eprintln!(
+        "GameInput: {} interface versions ({} v0)",
+        found.len(),
+        found.iter().filter(|f| f.api == Api::V0).count()
+    );
+    if found.is_empty() {
+        return;
+    }
+    hook_found(&found);
+    let hooked6 = |a: &Mutex<[usize; 6]>| a.lock().iter().filter(|a| **a != 0).count();
+    let hooked8 = |a: &Mutex<[usize; 8]>| a.lock().iter().filter(|a| **a != 0).count();
+    if found.iter().any(|f| f.api != Api::V0) {
+        assert!(
+            hooked6(&DETOURS.register.addrs) > 0,
+            "v1+ RegisterReadingCallback hooked"
+        );
+    }
+    assert!(
+        hooked8(&DETOURS.register_device.addrs) > 0,
+        "RegisterDeviceCallback hooked"
+    );
+    assert!(
+        hooked8(&DETOURS.stop_callback.addrs) > 0,
+        "StopCallback hooked"
+    );
+
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    unsafe extern "system" fn game(_: u64, context: usize, _: usize) {
+        assert_eq!(context, 0x1234);
+        CALLS.fetch_add(1, Ordering::SeqCst);
+    }
+    let r = relay_for(game as Callback as usize, 0x1234, 0x40000);
+    let keys = relay_for(game as Callback as usize, 0x1234, KEYBOARD | MOUSE);
+    take_reached();
+    crate::overlay::set_visible_for_test(true);
+    unsafe { relay(1, r, 0) };
+    assert_eq!(
+        CALLS.load(Ordering::SeqCst),
+        0,
+        "held back while the overlay shows"
+    );
+    unsafe { relay(1, keys, 0) };
+    assert_eq!(
+        CALLS.load(Ordering::SeqCst),
+        1,
+        "keyboard and mouse go through"
+    );
+    assert_eq!(
+        take_reached(),
+        [1, 1, 0],
+        "and are counted as reaching the game, the held controller relay not"
+    );
+    crate::overlay::set_visible_for_test(false);
+    unsafe { relay(1, r, 0) };
+    assert_eq!(CALLS.load(Ordering::SeqCst), 2);
+
+    if found.iter().any(|f| f.api == Api::V1To3) {
+        let m = module("gameinputredist.dll").unwrap();
+        let init: Initialize = unsafe {
+            std::mem::transmute(proc_addr(m, c"GameInputInitialize".as_ptr().cast()).unwrap())
+        };
+        let mut gi = 0usize;
+        if unsafe { init(&IID_LATER[2], &mut gi) } >= 0 && gi != 0 {
+            let vt = unsafe { *(gi as *const *const usize) };
+            let reg: Register = unsafe { std::mem::transmute(*vt.add(7)) };
+            let reg_dev: RegisterDevice = unsafe { std::mem::transmute(*vt.add(8)) };
+            let unreg: Unregister = unsafe { std::mem::transmute(*vt.add(12)) };
+            let mut token = 0u64;
+            let hr = unsafe { reg(gi, 0, 0x10, 0x1234, game as Callback as usize, &mut token) };
+            eprintln!("RegisterReadingCallback: {hr:#x}, token {token:#x}");
+            assert!(hr >= 0 && token != 0);
+            assert!(
+                STATE.relays.lock().iter().any(|(t, _)| *t == token),
+                "its relay kept by its token"
+            );
+            assert!(unsafe { unreg(gi, token) });
+            assert!(
+                !STATE.relays.lock().iter().any(|(t, _)| *t == token),
+                "freed once unregistered"
+            );
+
+            unsafe extern "system" fn dev_cb(_: u64, _: usize, _: usize, _: u64, _: u32, _: u32) {}
+            let mut dtoken = 0u64;
+            let hr = unsafe {
+                reg_dev(
+                    gi,
+                    0,
+                    GAMEPAD,
+                    DEVICE_CONNECTED,
+                    0,
+                    0,
+                    dev_cb as DeviceCallback as usize,
+                    &mut dtoken,
+                )
+            };
+            assert!(
+                hr >= 0 && dtoken != 0,
+                "RegisterDeviceCallback works through hook: {hr:#x}"
+            );
+            assert!(
+                STATE
+                    .device_relays
+                    .lock()
+                    .iter()
+                    .any(|(_, a)| a.token.load(Ordering::Acquire) == dtoken)
+            );
+            assert!(unsafe { unreg(gi, dtoken) });
+            assert!(
+                !STATE
+                    .device_relays
+                    .lock()
+                    .iter()
+                    .any(|(_, a)| a.token.load(Ordering::Acquire) == dtoken)
+            );
+            assert!(
+                has_previous(gi),
+                "v1..v3 recorded in prev_vtables for GetPreviousReading"
+            );
+            release(gi);
+        }
+    }
+}
+
+/// A reading of the keyboard (always there) says its device through the v0 reading
+/// interface, whichever version made it: what a split-screen copy tells devices by.
+#[test]
+fn readings_say_their_device() {
+    let _turn = crate::overlay::test_turn();
+    let _turn = super::super::tests::GAMEINPUT_TESTS.lock();
+    for dll in ["GameInput.dll", "GameInputRedist.dll"] {
+        let wide: Vec<u16> = dll.encode_utf16().chain(Some(0)).collect();
+        unsafe { windows_sys::Win32::System::LibraryLoader::LoadLibraryW(wide.as_ptr()) };
+    }
+    let Some(m) = module("gameinput.dll") else {
+        return;
+    };
+    let mut gi = 0usize;
+    if call_create(
+        proc_addr(m, c"GameInputCreate".as_ptr().cast()).unwrap(),
+        &mut gi,
+    ) < 0
+        || gi == 0
+    {
+        return;
+    }
+    let vt = unsafe { *(gi as *const *const usize) };
+    let current: Current = unsafe { std::mem::transmute(*vt.add(4)) };
+    let mut r = 0usize;
+    // The hook's own detour isn't in the way: no policy but PassThrough here.
+    let hr = unsafe { current(gi, KEYBOARD, 0, &mut r) };
+    eprintln!("GameInput keyboard reading: {hr:#x}");
+    if hr >= 0 && r != 0 {
+        let dev = device_of(r);
+        eprintln!("its device: {dev:?}, gamepad state: {:?}", gamepad_state(r));
+        assert!(dev.is_some(), "a reading answers the v0 reading interface");
+        assert_eq!(gamepad_state(r), None, "a keyboard's isn't a gamepad's");
+        // Also verify `device_is_controller` identifies the keyboard as non-controller.
+        if let Some(rv0) = unsafe { query(r, &IID_READING_V0) } {
+            let get: unsafe extern "system" fn(usize, *mut usize) =
+                unsafe { std::mem::transmute(*(*(rv0 as *const *const usize)).add(6)) };
+            let mut raw_dev = 0usize;
+            unsafe { get(rv0, &mut raw_dev) };
+            release(rv0);
+            if raw_dev != 0 {
+                assert!(
+                    !device_is_controller(raw_dev),
+                    "keyboard device isn't classified as a controller"
+                );
+                release(raw_dev);
+            }
+        }
+        release(r);
+    }
+    release(gi);
+}
