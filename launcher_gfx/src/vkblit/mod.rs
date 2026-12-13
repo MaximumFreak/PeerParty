@@ -148,9 +148,14 @@ pub struct Blitter {
     gfx: Option<Gfx>,
     egui: Option<egui::VulkanEgui>,
     overlay_stage: [Option<OverlayStage>; FRAMES],
+    /// Per-swapchain-image composite history keyed by `(target, width, height, format)`
+    /// for dirty-pane partial compositing via `LOAD_OP_LOAD`.
+    target_history: HashMap<(u64, u32, u32, u32), render::TargetHistory>,
     /// Reusable scratch vectors to avoid per-frame allocations on the render thread.
     barriers_scratch: Vec<ImageBarrier>,
     drawn_scratch: Vec<(usize, bool)>,
+    pane_snapshots_scratch: Vec<render::PaneSnapshot>,
+    dirty_flags_scratch: Vec<bool>,
     destroy_instance: unsafe extern "system" fn(usize, usize),
 }
 
@@ -492,8 +497,11 @@ impl Blitter {
             gfx,
             egui,
             overlay_stage: [const { None }; FRAMES],
+            target_history: HashMap::new(),
             barriers_scratch: Vec::with_capacity(8),
             drawn_scratch: Vec::with_capacity(8),
+            pane_snapshots_scratch: Vec::with_capacity(8),
+            dirty_flags_scratch: Vec::with_capacity(8),
             destroy_instance,
         };
         let pool_info: [usize; 3] = [39, 0, 0x2 | (family as usize) << 32];
@@ -546,6 +554,7 @@ impl Blitter {
     /// swapchain is recreated or destroyed.
     pub fn clear_targets(&mut self) {
         self.wait();
+        self.target_history.clear();
         if let Some(g) = self.gfx.as_mut() {
             g.clear_targets(self.dev);
         }

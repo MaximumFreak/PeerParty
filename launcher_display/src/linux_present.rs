@@ -1007,9 +1007,10 @@ impl PresentLoop {
             cur_upscale,
             &mut self.panes_buf,
         );
-        let Some((target, rendered)) = swap.as_ref().and_then(|s| {
+        let Some((target, target_layout, rendered)) = swap.as_ref().and_then(|s| {
             Some((
                 *s.images.get(index as usize)?,
+                *s.image_layouts.get(index as usize)?,
                 *s.rendered.get(index as usize)?,
             ))
         }) else {
@@ -1039,7 +1040,7 @@ impl PresentLoop {
             swap_size,
             swap_format,
             can_render_target,
-            UNDEFINED,
+            target_layout,
             PRESENT_SRC,
             &self.panes_buf,
             active_overlay,
@@ -1047,6 +1048,11 @@ impl PresentLoop {
             active_egui,
         );
         if !b.submit(acq_sem, rendered) {
+            if let Some(s) = swap.as_mut()
+                && let Some(l) = s.image_layouts.get_mut(index as usize)
+            {
+                *l = UNDEFINED;
+            }
             return true;
         }
         if shared.quit.load(Ordering::Acquire) {
@@ -1063,6 +1069,15 @@ impl PresentLoop {
             results: std::ptr::null_mut(),
         };
         let r = unsafe { (f.present)(b.queue, &pi) };
+        if let Some(s) = swap.as_mut()
+            && let Some(l) = s.image_layouts.get_mut(index as usize)
+        {
+            *l = if r == 0 || r == SUBOPTIMAL {
+                PRESENT_SRC
+            } else {
+                UNDEFINED
+            };
+        }
         if r == 0 || r == SUBOPTIMAL {
             self.last_present = Some(next_present_timestamp(
                 is_mailbox,

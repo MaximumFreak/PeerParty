@@ -4,13 +4,15 @@ use super::*;
 
 /// Cached compatible render passes and pipelines for a single swapchain `VkFormat`.
 ///
-/// Per the Vulkan spec, `clear_pass` (`LOAD_OP_CLEAR`) and `dont_care_pass`
-/// (`LOAD_OP_DONT_CARE`) are render-pass compatible because they differ only in `loadOp`,
-/// so both share `opaque_pipe`, `blend_pipe`, `VulkanEgui` pipelines, and framebuffers.
+/// Per the Vulkan spec, `clear_pass` (`LOAD_OP_CLEAR`), `dont_care_pass`
+/// (`LOAD_OP_DONT_CARE`), and `load_pass` (`LOAD_OP_LOAD`) are render-pass compatible
+/// because they differ only in `loadOp`, so all three share `opaque_pipe`, `blend_pipe`,
+/// `VulkanEgui` pipelines, and framebuffers.
 #[derive(Clone, Copy)]
 pub(super) struct FormatPasses {
     pub(super) clear_pass: u64,
     pub(super) dont_care_pass: u64,
+    pub(super) load_pass: u64,
     pub(super) opaque_pipe: u64,
     pub(super) blend_pipe: u64,
 }
@@ -341,6 +343,14 @@ impl Gfx {
             unsafe { (self.f.destroy_render_pass)(dev, clear_pass, 0) };
             return None;
         }
+        let load_pass = make_pass(0); // VK_ATTACHMENT_LOAD_OP_LOAD
+        if load_pass == 0 {
+            unsafe {
+                (self.f.destroy_render_pass)(dev, dont_care_pass, 0);
+                (self.f.destroy_render_pass)(dev, clear_pass, 0);
+            }
+            return None;
+        }
         let stages = [
             StageInfo {
                 s_type: 18,
@@ -482,6 +492,7 @@ impl Gfx {
                 if blended != 0 {
                     (self.f.destroy_pipeline)(dev, blended, 0);
                 }
+                (self.f.destroy_render_pass)(dev, load_pass, 0);
                 (self.f.destroy_render_pass)(dev, dont_care_pass, 0);
                 (self.f.destroy_render_pass)(dev, clear_pass, 0);
             }
@@ -490,6 +501,7 @@ impl Gfx {
         let entry = FormatPasses {
             clear_pass,
             dont_care_pass,
+            load_pass,
             opaque_pipe: opaque,
             blend_pipe: blended,
         };
@@ -575,6 +587,7 @@ impl Gfx {
             for (_, p) in self.passes.drain() {
                 (self.f.destroy_pipeline)(dev, p.blend_pipe, 0);
                 (self.f.destroy_pipeline)(dev, p.opaque_pipe, 0);
+                (self.f.destroy_render_pass)(dev, p.load_pass, 0);
                 (self.f.destroy_render_pass)(dev, p.dont_care_pass, 0);
                 (self.f.destroy_render_pass)(dev, p.clear_pass, 0);
             }

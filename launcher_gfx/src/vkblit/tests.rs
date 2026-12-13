@@ -886,3 +886,307 @@ fn pane_quad_push_rects_y_flip_matches_shader_for_all_rotations() {
         }
     }
 }
+
+fn test_pane_snap(
+    pane_index: usize,
+    dest: PaneRect,
+    z: u8,
+    source_key: u64,
+    content_seq: u64,
+) -> render::PaneSnapshot {
+    render::PaneSnapshot {
+        pane_index,
+        dest,
+        uv_bits: [
+            0.0f32.to_bits(),
+            0.0f32.to_bits(),
+            1.0f32.to_bits(),
+            1.0f32.to_bits(),
+        ],
+        z,
+        rotation: 0,
+        sharpen: false,
+        source_key,
+        content_seq,
+        src_size: (960, 1080),
+        shader_mode: 0,
+        y_flip: false,
+    }
+}
+
+#[test]
+fn partial_composite_skips_clean_panes_and_computes_dirty_bounds() {
+    let left = PaneRect {
+        x: 0,
+        y: 0,
+        width: 960,
+        height: 1080,
+    };
+    let right = PaneRect {
+        x: 960,
+        y: 0,
+        width: 960,
+        height: 1080,
+    };
+    let prev = render::TargetHistory {
+        panes: vec![
+            test_pane_snap(0, left, 0, 100, 10),
+            test_pane_snap(1, right, 0, 200, 20),
+        ],
+        had_overlay: false,
+        final_layout: PRESENT_SRC,
+    };
+    let cur = vec![
+        test_pane_snap(0, left, 0, 100, 10),
+        test_pane_snap(1, right, 0, 200, 21),
+    ];
+    let mut dirty = Vec::new();
+    let plan = render::plan_partial_composite(
+        Some(&prev),
+        &cur,
+        false,
+        PRESENT_SRC,
+        PRESENT_SRC,
+        (1920, 1080),
+        &mut dirty,
+    );
+    assert_eq!(
+        plan,
+        render::PartialPlan::Partial {
+            dirty_area: [960, 0, 960, 1080],
+        }
+    );
+    assert_eq!(dirty, vec![false, true]);
+}
+
+#[test]
+fn partial_composite_skips_pass_when_all_panes_unchanged() {
+    let left = PaneRect {
+        x: 0,
+        y: 0,
+        width: 960,
+        height: 1080,
+    };
+    let right = PaneRect {
+        x: 960,
+        y: 0,
+        width: 960,
+        height: 1080,
+    };
+    let panes = vec![
+        test_pane_snap(0, left, 0, 100, 10),
+        test_pane_snap(1, right, 0, 200, 20),
+    ];
+    let prev = render::TargetHistory {
+        panes: panes.clone(),
+        had_overlay: false,
+        final_layout: PRESENT_SRC,
+    };
+    let mut dirty = Vec::new();
+    let plan = render::plan_partial_composite(
+        Some(&prev),
+        &panes,
+        false,
+        PRESENT_SRC,
+        PRESENT_SRC,
+        (1920, 1080),
+        &mut dirty,
+    );
+    assert_eq!(plan, render::PartialPlan::SkipPass);
+    assert_eq!(dirty, vec![false, false]);
+}
+
+#[test]
+fn partial_composite_uses_full_when_all_panes_dirty() {
+    let left = PaneRect {
+        x: 0,
+        y: 0,
+        width: 960,
+        height: 1080,
+    };
+    let right = PaneRect {
+        x: 960,
+        y: 0,
+        width: 960,
+        height: 1080,
+    };
+    let prev = render::TargetHistory {
+        panes: vec![
+            test_pane_snap(0, left, 0, 100, 10),
+            test_pane_snap(1, right, 0, 200, 20),
+        ],
+        had_overlay: false,
+        final_layout: PRESENT_SRC,
+    };
+    let cur = vec![
+        test_pane_snap(0, left, 0, 100, 11),
+        test_pane_snap(1, right, 0, 200, 21),
+    ];
+    let mut dirty = Vec::new();
+    let plan = render::plan_partial_composite(
+        Some(&prev),
+        &cur,
+        false,
+        PRESENT_SRC,
+        PRESENT_SRC,
+        (1920, 1080),
+        &mut dirty,
+    );
+    assert_eq!(plan, render::PartialPlan::Full);
+    assert_eq!(dirty, vec![true, true]);
+}
+
+#[test]
+fn partial_composite_falls_back_to_full_on_overlay_layout_or_undefined() {
+    let left = PaneRect {
+        x: 0,
+        y: 0,
+        width: 960,
+        height: 1080,
+    };
+    let right = PaneRect {
+        x: 960,
+        y: 0,
+        width: 960,
+        height: 1080,
+    };
+    let prev = render::TargetHistory {
+        panes: vec![
+            test_pane_snap(0, left, 0, 100, 10),
+            test_pane_snap(1, right, 0, 200, 20),
+        ],
+        had_overlay: false,
+        final_layout: PRESENT_SRC,
+    };
+    let cur = vec![
+        test_pane_snap(0, left, 0, 100, 10),
+        test_pane_snap(1, right, 0, 200, 21),
+    ];
+    let mut dirty = Vec::new();
+
+    assert_eq!(
+        render::plan_partial_composite(
+            Some(&prev),
+            &cur,
+            false,
+            UNDEFINED,
+            PRESENT_SRC,
+            (1920, 1080),
+            &mut dirty,
+        ),
+        render::PartialPlan::Full
+    );
+    assert_eq!(
+        render::plan_partial_composite(
+            Some(&prev),
+            &cur,
+            true,
+            PRESENT_SRC,
+            PRESENT_SRC,
+            (1920, 1080),
+            &mut dirty,
+        ),
+        render::PartialPlan::Full
+    );
+    let mut prev_ov = prev.clone();
+    prev_ov.had_overlay = true;
+    assert_eq!(
+        render::plan_partial_composite(
+            Some(&prev_ov),
+            &cur,
+            false,
+            PRESENT_SRC,
+            PRESENT_SRC,
+            (1920, 1080),
+            &mut dirty,
+        ),
+        render::PartialPlan::Full
+    );
+    let mut cur_sharpen = cur.clone();
+    cur_sharpen[0].sharpen = true;
+    assert_eq!(
+        render::plan_partial_composite(
+            Some(&prev),
+            &cur_sharpen,
+            false,
+            PRESENT_SRC,
+            PRESENT_SRC,
+            (1920, 1080),
+            &mut dirty,
+        ),
+        render::PartialPlan::Full
+    );
+}
+
+#[test]
+fn partial_composite_propagates_dirty_to_higher_z_overlapping_pane() {
+    let base = PaneRect {
+        x: 0,
+        y: 0,
+        width: 1920,
+        height: 1080,
+    };
+    let pip = PaneRect {
+        x: 1400,
+        y: 700,
+        width: 480,
+        height: 320,
+    };
+    let side = PaneRect {
+        x: 0,
+        y: 0,
+        width: 400,
+        height: 400,
+    };
+    let prev = render::TargetHistory {
+        panes: vec![
+            test_pane_snap(0, base, 0, 100, 10),
+            test_pane_snap(1, pip, 1, 200, 20),
+            test_pane_snap(2, side, 1, 300, 30),
+        ],
+        had_overlay: false,
+        final_layout: PRESENT_SRC,
+    };
+    let mut dirty = Vec::new();
+
+    // Only upper PiP pane changes: base and side stay clean.
+    let cur_pip_only = vec![
+        test_pane_snap(0, base, 0, 100, 10),
+        test_pane_snap(1, pip, 1, 200, 21),
+        test_pane_snap(2, side, 1, 300, 30),
+    ];
+    let plan = render::plan_partial_composite(
+        Some(&prev),
+        &cur_pip_only,
+        false,
+        PRESENT_SRC,
+        PRESENT_SRC,
+        (1920, 1080),
+        &mut dirty,
+    );
+    assert_eq!(
+        plan,
+        render::PartialPlan::Partial {
+            dirty_area: [1400, 700, 480, 320],
+        }
+    );
+    assert_eq!(dirty, vec![false, true, false]);
+
+    // Lower base pane changes: overlaps both higher-z panes -> all 3 dirty -> Full.
+    let cur_base_dirty = vec![
+        test_pane_snap(0, base, 0, 100, 11),
+        test_pane_snap(1, pip, 1, 200, 20),
+        test_pane_snap(2, side, 1, 300, 30),
+    ];
+    let plan = render::plan_partial_composite(
+        Some(&prev),
+        &cur_base_dirty,
+        false,
+        PRESENT_SRC,
+        PRESENT_SRC,
+        (1920, 1080),
+        &mut dirty,
+    );
+    assert_eq!(plan, render::PartialPlan::Full);
+    assert_eq!(dirty, vec![true, true, true]);
+}
