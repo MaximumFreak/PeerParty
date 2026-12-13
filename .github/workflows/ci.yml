@@ -199,7 +199,10 @@ jobs:
               r"\.(?:get\s*\([^)\s][^)]*\)|(?:get_mut|remove|take|pop|as_mut|as_ref|min|max|first|last|get_key_value)\s*\([^)]*\))\s*\.unwrap\s*\("
           )
           brittle_unwraps = []
-          for root in ["base/src", "core/src", *hook_src_dirs, *launcher_src_dirs, *vk_src_dirs]:
+          proto_src_dirs = [
+              f"{m}/src" for m in ("protocol", "vk_proto") if (pathlib.Path(m) / "src").is_dir()
+          ]
+          for root in ["base/src", "core/src", *proto_src_dirs, *hook_src_dirs, *launcher_src_dirs, *vk_src_dirs]:
               for f in sorted(pathlib.Path(root).rglob("*.rs")):
                   rel = f.as_posix()
                   if "test" in f.name or "/tests/" in rel or f.name == "loopback.rs":
@@ -208,7 +211,7 @@ jobs:
                       if brittle_unwrap_re.search(code):
                           brittle_unwraps.append(f"{rel}:{i} {line.strip()}")
           if brittle_unwraps:
-              sys.exit("Brittle map/option .unwrap() in base/src, core/src, hook*/src, launcher*/src, or vk_layer/src:\n" + "\n".join(brittle_unwraps))
+              sys.exit("Brittle map/option .unwrap() in base/src, core/src, protocol/src, vk_proto/src, hook*/src, launcher*/src, or vk_layer/src:\n" + "\n".join(brittle_unwraps))
 
           # Enforce centralized PEERPARTY_* environment variable constants:
           # production code outside protocol/src/env.rs (and core/src/env.rs, since
