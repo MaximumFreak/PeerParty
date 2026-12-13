@@ -441,6 +441,8 @@ fn parse_hello(b: &[u8]) -> Option<(String, String)> {
         || name.len() > 256
         || display.len() > 256
         || name.contains(['\0', '\r'])
+        || name.trim() != name
+        || account_name_of(name).is_empty()
         || display.contains('\0')
     {
         return None;
@@ -1099,6 +1101,8 @@ impl State {
         {
             voice::leave(lan, &sess.room);
         }
+        self.apply_sending();
+        self.apply_volumes();
         log!("vivox: left channel {}", sess.uri);
         let mut outs = Vec::new();
         for r in sess.remotes.values() {
@@ -1160,7 +1164,7 @@ impl State {
     fn apply_blocks(&self) {
         for sess in self.sessions.values() {
             for (p, r) in &sess.remotes {
-                voice::set_blocked(&sess.room, *p, self.blocked.contains(&r.name));
+                voice::set_blocked(&sess.room, *p, self.blocked.contains(&account_name_of(&r.name)));
             }
         }
     }
@@ -1338,7 +1342,7 @@ fn pump(s: &mut State) {
                             .str(PART_ADDED_DISPLAYNAME, &display)
                             .i32(PART_ADDED_CURRENT_USER, 0);
                         outs.push(e);
-                        voice::set_blocked(&sess.room, *p, blocked.contains(&name));
+                        voice::set_blocked(&sess.room, *p, blocked.contains(&account_name_of(&name)));
                         sess.remotes.insert(*p, Remote { uri, name, position: None, speaking: false, muted: false, volume: 50 });
                         sess.apply_gain(*p);
                         outs.push(sess.updated(Some(*p)));
@@ -1637,5 +1641,35 @@ mod tests {
         }
         heap_free(h_str);
         heap_free(peer_uri);
+    }
+
+    #[test]
+    fn parse_hello_and_block_matching_normalize_account_names() {
+        assert_eq!(parse_hello(b"H.i.n.\0x\nTimber"), None);
+        assert_eq!(parse_hello(b"H.i.n.\nTim\0ber"), None);
+        assert_eq!(parse_hello(b"H.i.n.\r\nTimber"), None);
+        assert_eq!(parse_hello(b"H .i.n. \nTimber"), None);
+        assert_eq!(parse_hello(b"H@domain\nTimber"), None);
+        assert_eq!(parse_hello(b"Hsip:@domain\nTimber"), None);
+
+        // A peer introducing itself with a full SIP URI or embedded `@` still matches
+        // `State::blocked` populated via `ACCOUNT_CONTROL_COMMUNICATIONS`.
+        let mut s = State::default();
+        for raw_name in ["sip:.i.peer.@d", ".i.peer.@extra"] {
+            let (name, _) = parse_hello(&hello(raw_name, "Peer")).expect("valid hello");
+            let uri = account_uri(&name, "d");
+            let req = alloc_req(req::ACCOUNT_CONTROL_COMMUNICATIONS);
+            let uri_c = heap_str(&uri);
+            unsafe {
+                wr_i32(req, COMMS_OPERATION, COMMS_BLOCK);
+                wr_ptr(req, COMMS_USER_URIS, uri_c);
+            }
+            for o in s.handle(None, req, req::ACCOUNT_CONTROL_COMMUNICATIONS) {
+                o.free();
+            }
+            heap_free(uri_c);
+            assert!(s.blocked.contains(&account_name_of(&name)), "block list must match {raw_name}");
+            s.blocked.clear();
+        }
     }
 }
