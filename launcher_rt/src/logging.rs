@@ -92,7 +92,9 @@ pub fn exit_line(code: Option<u32>, ran: Option<std::time::Duration>) -> String 
 }
 
 /// Says how the game ended (`exit_line`) on the command line and in the hook's log for
-/// its process, and hands back that end.
+/// its process, and hands back that end. On a Windows crash exit (such as `__fastfail` /
+/// `0xC0000409`, which bypasses in-process exception handlers), also appends the matching
+/// `Application Error` (Event ID 1000) faulting module and offset when available.
 pub fn report_exit(
     log_dir: &Path,
     exe: &Path,
@@ -102,7 +104,14 @@ pub fn report_exit(
 ) -> Exited {
     let line = exit_line(code, ran);
     eprintln!("peerparty: {line}");
-    log_exit(log_dir, exe, pid, &line);
+    let detail = code.and_then(|c| crate::crash_report::lookup_crash_detail(exe, pid, c));
+    if let Some(detail) = detail.as_deref() {
+        let redacted = peerparty_base::redact::log_line(detail);
+        eprintln!("peerparty: {redacted}");
+        log_exit_lines(log_dir, exe, pid, &[&line, detail]);
+    } else {
+        log_exit_lines(log_dir, exe, pid, &[&line]);
+    }
     Exited(code)
 }
 
@@ -110,6 +119,10 @@ pub fn report_exit(
 /// the log folder). If the hook never opened one (the game died before it loaded),
 /// a log of that name is started for the line alone.
 pub fn log_exit(log_dir: &Path, exe: &Path, pid: u32, line: &str) {
+    log_exit_lines(log_dir, exe, pid, &[line]);
+}
+
+fn log_exit_lines(log_dir: &Path, exe: &Path, pid: u32, lines: &[&str]) {
     use std::io::Write;
     let stem = exe
         .file_stem()
@@ -128,9 +141,11 @@ pub fn log_exit(log_dir: &Path, exe: &Path, pid: u32, line: &str) {
         .lines()
         .filter_map(|l| l.split_once("] gap: ").map(|(_, g)| g.to_string()))
         .collect();
-    let line = peerparty_base::redact::log_line(line);
     if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&path) {
-        let _ = write!(f, "[launcher {clock}] {line}\r\n");
+        for line in lines {
+            let line = peerparty_base::redact::log_line(line);
+            let _ = write!(f, "[launcher {clock}] {line}\r\n");
+        }
         if !gaps.is_empty() {
             let _ = write!(
                 f,
@@ -412,5 +427,36 @@ pub fn note_recent(file: &Path, line: &str, keep: usize) {
         || fs::rename(&tmp, file).is_err()
     {
         let _ = fs::remove_file(&tmp);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn log_exit_lines_writes_crash_detail_and_single_gap_summary() {
+        let dir = env::temp_dir().join(format!("peerparty-log-exit-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+
+        let pid = 42424;
+        let existing = dir.join(format!("Example-20261214-010203-{pid}.log"));
+        fs::write(&existing, "[0.100s t1] gap: example/call\r\n").expect("seed hook log");
+
+        let exe = Path::new("Example.exe");
+        let lines = [
+            "game exited after 6.0 s with exit code 3221226505 (0xC0000409), crash: fail fast / stack buffer overrun (__fastfail)",
+            r"crash details (Windows Event Log): module=ExampleLib.dll+0x1234 (path=C:\Users\Alice\Games\ExampleLib.dll)",
+        ];
+        log_exit_lines(&dir, exe, pid, &lines);
+
+        let text = fs::read_to_string(&existing).expect("read log");
+        assert!(text.contains("0xC0000409"));
+        assert!(text.contains("module=ExampleLib.dll+0x1234"));
+        assert!(!text.contains("Alice"));
+        assert_eq!(text.matches("peerparty didn't answer 1 kind(s)").count(), 1);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
