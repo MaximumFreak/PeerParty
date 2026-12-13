@@ -1,0 +1,465 @@
+use std::sync::atomic::Ordering;
+
+use peerparty_protocol::input_shm::VirtualPad;
+
+use super::super::{module, proc_addr, release, slot};
+use super::abi::{
+    CreateString, DeleteString, Factory, GamepadReading, IID_GAMEPAD_STATICS, IID_NAV_STATICS,
+    PutVibration, Vibration, first_of,
+};
+use super::gamepad::{nav_buttons, pack_wgi_gamepad};
+use super::hooks::install;
+use super::raw_controller::hid_key_from_non_roamable;
+use super::state::{
+    LEARNER_DISAGREES, Learner, RawMeta, RawMetaCache, Rest, STATE, WgiState, both, held_axis,
+    stamp, the_one,
+};
+
+#[test]
+fn ui_navigation_reads_the_pad() {
+    assert_eq!(
+        nav_buttons(0x1000 | 0x0001 | 0x0010),
+        (4 | 16 | 1, 0),
+        "A, up, Start: Accept, Up, Menu"
+    );
+    assert_eq!(
+        nav_buttons(0x4000 | 0x0200),
+        (0, 1 | 32),
+        "X, RB: Context1, PageDown"
+    );
+    assert_eq!(size_of::<Vibration>(), 32);
+}
+
+/// The first controller of `class` (its statics `iid`), AddRef'd; None without one.
+fn first(class: &str, iid: &[u8; 16]) -> Option<usize> {
+    let combase = module("combase.dll")?;
+    let get = |n: &std::ffi::CStr| proc_addr(combase, n.as_ptr().cast());
+    let init: unsafe extern "system" fn(i32) -> i32 =
+        unsafe { std::mem::transmute(get(c"RoInitialize")?) };
+    let create_string: CreateString = unsafe { std::mem::transmute(get(c"WindowsCreateString")?) };
+    let delete_string: DeleteString = unsafe { std::mem::transmute(get(c"WindowsDeleteString")?) };
+    let factory: Factory = unsafe { std::mem::transmute(get(c"RoGetActivationFactory")?) };
+    unsafe { init(1) };
+    let wide: Vec<u16> = class.encode_utf16().collect();
+    let mut hs = 0usize;
+    if unsafe { create_string(wide.as_ptr(), wide.len() as u32, &mut hs) } < 0 {
+        return None;
+    }
+    let mut s = 0usize;
+    let hr = unsafe { factory(hs, iid, &mut s) };
+    unsafe { delete_string(hs) };
+    if hr < 0 {
+        return None;
+    }
+    let c = unsafe { first_of(s, 10) };
+    release(s);
+    c
+}
+
+/// With a gamepad connected, the hooks sit where Windows' metadata puts the methods:
+/// a gamepad's and its UI navigation controller's readings, and a vibration (a
+/// struct passed by value, which x86 and x64 pass differently), all go through them
+/// to the real ones.
+#[test]
+fn hooks_sit_where_the_metadata_says() {
+    let wide: Vec<u16> = "Windows.Gaming.Input.dll"
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
+    unsafe { windows_sys::Win32::System::LibraryLoader::LoadLibraryW(wide.as_ptr()) };
+    install();
+    let until = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+    // Both reads hooked, and the pass that hooked them done: it goes on to the UI
+    // navigation controller after them.
+    while (!both() || STATE.counters.busy.load(Ordering::Relaxed))
+        && std::time::Instant::now() < until
+    {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let Some(pad) = first("Windows.Gaming.Input.Gamepad", &IID_GAMEPAD_STATICS) else {
+        crate::skip("no gamepad connected");
+        return;
+    };
+    assert!(
+        STATE.detours.gamepad.get().is_some() && STATE.detours.vibration.get().is_some(),
+        "gamepad reading and vibration hooked"
+    );
+    let read: GamepadReading = unsafe { std::mem::transmute(slot(pad, 8)) };
+    let mut r = [0u8; 64];
+    assert!(unsafe { read(pad, r.as_mut_ptr()) } >= 0);
+    let vibrate: PutVibration = unsafe { std::mem::transmute(slot(pad, 7)) };
+    assert!(
+        unsafe { vibrate(pad, Vibration::default()) } >= 0,
+        "no vibration, through the hook"
+    );
+    // get_Vibration (slot 6) reads back what was put.
+    let get: unsafe extern "system" fn(usize, *mut Vibration) -> i32 =
+        unsafe { std::mem::transmute(slot(pad, 6)) };
+    let mut v = Vibration {
+        left: 9.0,
+        ..Default::default()
+    };
+    assert!(unsafe { get(pad, &mut v) } >= 0);
+    assert_eq!(v.left, 0.0);
+    release(pad);
+    if let Some(nav) = first(
+        "Windows.Gaming.Input.UINavigationController",
+        &IID_NAV_STATICS,
+    ) {
+        assert!(STATE.detours.nav.get().is_some(), "UI navigation hooked");
+        let read: GamepadReading = unsafe { std::mem::transmute(slot(nav, 6)) };
+        let mut r = [0u8; 16];
+        assert!(unsafe { read(nav, r.as_mut_ptr()) } >= 0);
+        release(nav);
+    }
+}
+
+#[test]
+fn a_learnt_controller_is_the_copys_until_its_seat_changes() {
+    let l = Learner::new("test");
+    assert_eq!(l.is(0xA), None, "none learnt");
+    l.learn(0xA, 4, 8);
+    assert_eq!(l.is(0xA), None, "other buttons");
+    l.learn(0xA, 4, 4);
+    assert_eq!((l.is(0xA), l.is(0xB)), (Some(true), Some(false)));
+    // Persistent disagreements forget the wrongly learnt object so the real one can take over.
+    for _ in 0..LEARNER_DISAGREES {
+        l.learn(0xA, 0, 8);
+    }
+    assert_eq!(l.is(0xA), None, "forgotten after persistent disagrees");
+    l.learn(0xB, 8, 8);
+    assert_eq!((l.is(0xA), l.is(0xB)), (Some(false), Some(true)));
+    l.forget();
+    assert_eq!(l.is(0xA), None);
+}
+
+#[test]
+fn a_raw_axis_held_back_reads_its_rest() {
+    let mut stick = Rest::default();
+    let mut trigger = Rest::default();
+    for i in 0..200 {
+        stick.saw(if i % 10 == 0 { 0.9 } else { 0.5 });
+        trigger.saw(0.0);
+    }
+    assert_eq!(stick.rest(), Some(0.5));
+    assert_eq!(trigger.rest(), Some(0.0));
+    assert_eq!(Rest::default().rest(), None, "not seen enough");
+    assert_eq!(
+        held_axis(Some(0.5), 0.0),
+        0.5,
+        "a stick held hard left at opening"
+    );
+    assert_eq!(held_axis(None, 0.58), 0.5);
+    assert_eq!(held_axis(None, 1.0), 1.0);
+    let mut busy = Rest::default();
+    for _ in 0..70_000 {
+        busy.saw(0.25);
+    }
+    assert_eq!(busy.rest(), Some(0.25), "counts halve rather than overflow");
+}
+
+#[test]
+fn one_gamepad_carries_the_controller() {
+    let t0 = std::time::Instant::now();
+    let later = |ms| t0 + std::time::Duration::from_millis(ms);
+    *STATE.one.lock() = None;
+    assert!(the_one(0xA0, t0), "the first read takes it");
+    assert!(!the_one(0xB0, later(10)), "another pad: at rest");
+    assert!(the_one(0xA0, later(20)));
+    assert!(!the_one(0xB0, later(1500)));
+    assert!(the_one(0xB0, later(3600)), "the first one let go");
+    assert!(!the_one(0xA0, later(3610)));
+}
+
+/// A reading gets a new timestamp whenever what it says changes, whatever the real
+/// pad underneath does.
+#[test]
+fn a_changed_reading_gets_a_new_timestamp() {
+    let pad = |lx| VirtualPad {
+        connected: true,
+        thumb_lx: lx,
+        ..Default::default()
+    };
+    assert_eq!(stamp(0x51, &pad(0), 100), 100, "the first: the real one");
+    assert_eq!(stamp(0x51, &pad(0), 100), 100, "unchanged");
+    assert_eq!(
+        stamp(0x51, &pad(9000), 100),
+        101,
+        "the stick moved, the real pad didn't"
+    );
+    assert_eq!(stamp(0x51, &pad(0), 100), 102, "and back");
+    assert_eq!(
+        stamp(0x51, &pad(0), 500),
+        102,
+        "the real pad moved, the reading didn't"
+    );
+    assert_eq!(
+        stamp(0x51, &pad(5), 500),
+        500,
+        "a later real timestamp is kept"
+    );
+    assert_eq!(stamp(0x52, &pad(5), 7), 7, "each gamepad on its own");
+}
+
+#[test]
+fn wgi_gamepad_packs_virtual_pad() {
+    let pad = VirtualPad {
+        connected: true,
+        buttons: 0x1000 | 0x0010, // A + Start
+        left_trigger: 255,
+        right_trigger: 0,
+        thumb_lx: 32767,
+        thumb_ly: -32767,
+        thumb_rx: 0,
+        thumb_ry: 0,
+        packet_number: 1,
+        ..Default::default()
+    };
+    let mut buf = [0u8; 64];
+    buf[0..8].copy_from_slice(&0x1234_5678u64.to_le_bytes());
+    pack_wgi_gamepad(&pad, &mut buf);
+    assert_eq!(
+        u64::from_le_bytes(buf[0..8].try_into().unwrap()),
+        0x1234_5678,
+        "timestamp preserved"
+    );
+    assert_eq!(
+        u32::from_le_bytes(buf[8..12].try_into().unwrap()),
+        0x0001 | 0x0004,
+        "Menu | A"
+    );
+    assert!((f64::from_le_bytes(buf[16..24].try_into().unwrap()) - 1.0).abs() < 1e-6);
+    assert!((f64::from_le_bytes(buf[32..40].try_into().unwrap()) - 1.0).abs() < 1e-6);
+    assert!((f64::from_le_bytes(buf[40..48].try_into().unwrap()) + 1.0).abs() < 1e-6);
+}
+
+#[test]
+fn non_roamable_id_maps_to_same_hid_instance_key() {
+    let path =
+        r"\\?\HID#VID_045E&PID_028E&IG_00#7&12345678&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+    let want = peerparty_protocol::input_shm::hid_instance_key(0x045e, 0x028e, path).unwrap();
+    assert_eq!(hid_key_from_non_roamable(0x045e, 0x028e, path), want);
+    assert_eq!(
+        hid_key_from_non_roamable(
+            0x045e,
+            0x028e,
+            r"HID\VID_045E&PID_028E&IG_00\7&12345678&0&0000"
+        ),
+        want
+    );
+    assert_eq!(
+        hid_key_from_non_roamable(0x045e, 0x028e, r"USB\VID_045E&PID_028E\1234"),
+        0
+    );
+}
+
+#[test]
+fn raw_meta_cache_detects_pointer_reuse_via_weak_ref() {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    struct MockWeak {
+        refs: usize,
+        alive: bool,
+    }
+
+    let weaks: RefCell<HashMap<usize, MockWeak>> = RefCell::new(HashMap::new());
+    let next_wr = RefCell::new(100usize);
+    let queries = RefCell::new(0usize);
+    let current_meta = RefCell::new(Some(RawMeta {
+        vid: 0x045e,
+        pid: 0x028e,
+        wgi_id: 111,
+        hid_inst: 1,
+    }));
+    let cache = RawMetaCache::new();
+
+    let lookup = |raw: usize, give_weak: bool| {
+        cache.get_or_query(
+            raw,
+            |wr| weaks.borrow_mut().get_mut(&wr).unwrap().refs += 1,
+            |wr| weaks.borrow().get(&wr).is_some_and(|w| w.alive),
+            |wr| {
+                let mut map = weaks.borrow_mut();
+                let w = map.get_mut(&wr).unwrap();
+                assert!(w.refs > 0, "double release of weak ref {wr}");
+                w.refs -= 1;
+            },
+            |_| {
+                if !give_weak {
+                    return 0;
+                }
+                let id = *next_wr.borrow();
+                *next_wr.borrow_mut() += 1;
+                weaks.borrow_mut().insert(
+                    id,
+                    MockWeak {
+                        refs: 1,
+                        alive: true,
+                    },
+                );
+                id
+            },
+            |_| {
+                *queries.borrow_mut() += 1;
+                *current_meta.borrow()
+            },
+        )
+    };
+
+    // 1. Initial lookup queries once and caches while alive.
+    assert_eq!(
+        lookup(0x1000, true),
+        Some(RawMeta {
+            vid: 0x045e,
+            pid: 0x028e,
+            wgi_id: 111,
+            hid_inst: 1
+        })
+    );
+    assert_eq!(
+        lookup(0x1000, true),
+        Some(RawMeta {
+            vid: 0x045e,
+            pid: 0x028e,
+            wgi_id: 111,
+            hid_inst: 1
+        })
+    );
+    assert_eq!(*queries.borrow(), 1);
+    assert_eq!(weaks.borrow()[&100].refs, 1);
+
+    // 2. Original COM object dies and a new controller (same VID/PID, different wgi_id)
+    //    is allocated at the exact same address 0x1000 (ABA reuse).
+    weaks.borrow_mut().get_mut(&100).unwrap().alive = false;
+    *current_meta.borrow_mut() = Some(RawMeta {
+        vid: 0x045e,
+        pid: 0x028e,
+        wgi_id: 222,
+        hid_inst: 2,
+    });
+    assert_eq!(
+        lookup(0x1000, true),
+        Some(RawMeta {
+            vid: 0x045e,
+            pid: 0x028e,
+            wgi_id: 222,
+            hid_inst: 2
+        })
+    );
+    assert_eq!(*queries.borrow(), 2);
+    assert_eq!(
+        weaks.borrow()[&100].refs,
+        0,
+        "stale weak ref must be released"
+    );
+    assert_eq!(weaks.borrow()[&101].refs, 1);
+
+    // 3. Object without IWeakReferenceSource returns metadata without poisoning the cache.
+    assert_eq!(
+        lookup(0x2000, false),
+        Some(RawMeta {
+            vid: 0x045e,
+            pid: 0x028e,
+            wgi_id: 222,
+            hid_inst: 2
+        })
+    );
+    assert_eq!(
+        lookup(0x2000, false),
+        Some(RawMeta {
+            vid: 0x045e,
+            pid: 0x028e,
+            wgi_id: 222,
+            hid_inst: 2
+        })
+    );
+    assert_eq!(*queries.borrow(), 4);
+
+    // 4. Failed query (None) is cached while alive (avoiding repeated 1000Hz COM queries)
+    //    and re-queried once the original object dies.
+    *current_meta.borrow_mut() = None;
+    assert_eq!(lookup(0x3000, true), None);
+    assert_eq!(lookup(0x3000, true), None);
+    assert_eq!(*queries.borrow(), 5);
+    weaks.borrow_mut().get_mut(&102).unwrap().alive = false;
+    *current_meta.borrow_mut() = Some(RawMeta {
+        vid: 0x054c,
+        pid: 0x0ce6,
+        wgi_id: 333,
+        hid_inst: 3,
+    });
+    assert_eq!(
+        lookup(0x3000, true),
+        Some(RawMeta {
+            vid: 0x054c,
+            pid: 0x0ce6,
+            wgi_id: 333,
+            hid_inst: 3
+        })
+    );
+    assert_eq!(*queries.borrow(), 6);
+    assert_eq!(
+        weaks.borrow()[&102].refs,
+        0,
+        "stale negative-cache weak ref released"
+    );
+
+    // 5. Capacity eviction at 32 entries releases the oldest weak ref cleanly.
+    for i in 0..34usize {
+        assert!(lookup(0x4000 + i * 8, true).is_some());
+    }
+    assert_eq!(
+        weaks.borrow()[&101].refs,
+        0,
+        "oldest entry evicted and weak ref released"
+    );
+
+    // 6. Clearing releases all remaining held weak refs.
+    cache.clear(|wr| {
+        let mut map = weaks.borrow_mut();
+        let w = map.get_mut(&wr).unwrap();
+        assert!(w.refs > 0);
+        w.refs -= 1;
+    });
+    assert!(
+        weaks.borrow().values().all(|w| w.refs == 0),
+        "all weak refs released on clear"
+    );
+}
+
+#[test]
+fn state_reset_clears_runtime_state() {
+    let s = WgiState::new();
+    let now = std::time::Instant::now();
+    s.gamepads.learn(0x10, 4, 4);
+    s.navs.learn(0x20, 4, 4);
+    s.raws.learn(0x30, 4, 4);
+    *s.one.lock() = Some((0x10, now));
+    *s.nav_one.lock() = Some((0x20, now));
+    {
+        let mut g = s.multi_gamepads.lock();
+        g.0 = 42;
+        g.1.push((0x10, 0, now));
+    }
+    s.stamps.lock().push((0x10, VirtualPad::default(), 99));
+    s.axes.lock().push((0x30, vec![0.5]));
+    s.rest.lock().push((0x30, vec![Rest::default()]));
+    s.counters.tried.store(7, Ordering::Relaxed);
+    s.counters.reads.store(12, Ordering::Relaxed);
+
+    s.reset();
+
+    assert_eq!(s.gamepads.is(0x10), None);
+    assert_eq!(s.navs.is(0x20), None);
+    assert_eq!(s.raws.is(0x30), None);
+    assert!(s.one.lock().is_none());
+    assert!(s.nav_one.lock().is_none());
+    assert_eq!(s.multi_gamepads.lock().0, 0);
+    assert!(s.multi_gamepads.lock().1.is_empty());
+    assert!(s.stamps.lock().is_empty());
+    assert!(s.axes.lock().is_empty());
+    assert!(s.rest.lock().is_empty());
+    assert_eq!(s.counters.tried.load(Ordering::Relaxed), 0);
+    assert_eq!(s.counters.reads.load(Ordering::Relaxed), 0);
+}

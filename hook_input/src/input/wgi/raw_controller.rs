@@ -1,0 +1,271 @@
+//! `IRawGameController` identity resolution (`NonRoamableId` -> `wgi_id`/`hid_inst`)
+//! and `GetCurrentReading` hook with axis rest-position learning.
+
+use super::super::{API_USAGE, Policy, first_use, module, policy, proc_addr, release, slot};
+use super::abi::{
+    IID_IRAW_GAME_CONTROLLER2, add_ref_raw, get_weak_ref, query_interface_raw, weak_ref_alive,
+};
+use super::gamepad::wgi_buttons;
+use super::state::{MAX_HELD_RAW, RawMeta, Rest, STATE, held_axis, own_pad};
+use crate::log;
+
+/// Extracts a `hid_instance_key` from a WinRT `IRawGameController2::NonRoamableId` string
+/// (e.g. `HID\VID_045E&PID_028E&IG_00\7&1234&0&0000` or `\\?\HID#VID_...#...#{guid}`).
+pub(super) fn hid_key_from_non_roamable(vid: u16, pid: u16, non_roamable: &str) -> u64 {
+    let trimmed = non_roamable.trim();
+    if trimmed.is_empty() {
+        return 0;
+    }
+    if let Some(k) = peerparty_protocol::input_shm::hid_instance_key(vid, pid, trimmed) {
+        return k;
+    }
+    // WinRT `NonRoamableId` commonly uses backslashes (`HID\VID_...&IG_00\7&...&0000`)
+    // instead of device-interface `#` delimiters.
+    let normalized = trimmed.replace('\\', "#");
+    if let Some(k) = peerparty_protocol::input_shm::hid_instance_key(vid, pid, &normalized) {
+        return k;
+    }
+    // Some drivers prefix with `{guid}\HID\...` or `USB\...`; locate an embedded `HID\` segment.
+    let lower = trimmed.to_ascii_lowercase();
+    if let Some(at) = lower.find("hid\\").or_else(|| lower.find("hid#")) {
+        let tail = trimmed[at..].replace('\\', "#");
+        if let Some(k) = peerparty_protocol::input_shm::hid_instance_key(vid, pid, &tail) {
+            return k;
+        }
+    }
+    0
+}
+
+/// Reads and caches `(vid, pid, wgi_id, hid_inst)` for `IRawGameController` object `raw`,
+/// validating liveness via `IWeakReference` on cache hit to guard against COM pointer reuse.
+fn raw_meta_of(raw: usize) -> Option<RawMeta> {
+    STATE.raw_meta.get_or_query(
+        raw,
+        |wr| unsafe { add_ref_raw(wr) },
+        |wr| unsafe { weak_ref_alive(wr) },
+        release,
+        |obj| unsafe { get_weak_ref(obj) },
+        |obj| unsafe { query_raw_meta(obj) },
+    )
+}
+
+unsafe fn query_raw_meta(raw: usize) -> Option<RawMeta> {
+    let get_pid: unsafe extern "system" fn(usize, *mut u16) -> i32 =
+        unsafe { std::mem::transmute(slot(raw, 9)) };
+    let get_vid: unsafe extern "system" fn(usize, *mut u16) -> i32 =
+        unsafe { std::mem::transmute(slot(raw, 10)) };
+    let (mut vid, mut pid) = (0u16, 0u16);
+    if unsafe { get_vid(raw, &mut vid) } < 0 || unsafe { get_pid(raw, &mut pid) } < 0 {
+        return None;
+    }
+    let mut nrid = String::new();
+    let raw2 = unsafe { query_interface_raw(raw, &IID_IRAW_GAME_CONTROLLER2) };
+    if raw2 != 0 {
+        let get_id: unsafe extern "system" fn(usize, *mut usize) -> i32 =
+            unsafe { std::mem::transmute(slot(raw2, 7)) };
+        let mut hs = 0usize;
+        if unsafe { get_id(raw2, &mut hs) } >= 0
+            && hs != 0
+            && let Some(combase) = module("combase.dll")
+        {
+            type GetBuf = unsafe extern "system" fn(usize, *mut u32) -> *const u16;
+            type DelStr = unsafe extern "system" fn(usize) -> i32;
+            if let (Some(buf_a), Some(del_a)) = (
+                proc_addr(combase, c"WindowsGetStringRawBuffer".as_ptr().cast()),
+                proc_addr(combase, c"WindowsDeleteString".as_ptr().cast()),
+            ) {
+                let get_buf: GetBuf = unsafe { std::mem::transmute(buf_a) };
+                let del_str: DelStr = unsafe { std::mem::transmute(del_a) };
+                let mut len = 0u32;
+                let ptr = unsafe { get_buf(hs, &mut len) };
+                if !ptr.is_null() && len > 0 {
+                    nrid = String::from_utf16_lossy(unsafe {
+                        std::slice::from_raw_parts(ptr, len as usize)
+                    });
+                }
+                unsafe { del_str(hs) };
+            }
+        }
+        release(raw2);
+    }
+    let wgi_id = if nrid.trim().is_empty() {
+        0
+    } else {
+        peerparty_protocol::input_shm::wgi_stable_id(&nrid, vid, pid, 0)
+    };
+    let hid_inst = hid_key_from_non_roamable(vid, pid, &nrid);
+    Some(RawMeta {
+        vid,
+        pid,
+        wgi_id,
+        hid_inst,
+    })
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn raw_reading(
+        this: usize,
+        n_buttons: u32,
+        buttons: *mut u8,
+        n_switches: u32,
+        switches: *mut i32,
+        n_axes: u32,
+        axes: *mut f64,
+        timestamp: *mut u64,
+    ) -> i32 {
+        let Some(h) = STATE.detours.raw.get() else { return -1 };
+        let hr = unsafe {
+            h.call(
+                this, n_buttons, buttons, n_switches, switches, n_axes, axes, timestamp,
+            )
+        };
+        if hr < 0 {
+            return hr;
+        }
+        let p = policy();
+        if matches!(p, Policy::PassThrough) {
+            if !axes.is_null()
+                && n_axes > 0
+                && n_axes <= 64
+                && let Some(mut rest) = STATE.rest.try_lock()
+            {
+                let now = unsafe { std::slice::from_raw_parts(axes, n_axes as usize) };
+                if !rest.iter().any(|(c, _)| *c == this) && rest.len() < 16 {
+                    rest.push((this, vec![Rest::default(); now.len()]));
+                }
+                if let Some((_, r)) = rest
+                    .iter_mut()
+                    .find(|(c, r)| *c == this && r.len() == now.len())
+                {
+                    for (r, v) in r.iter_mut().zip(now) {
+                        r.saw(*v);
+                    }
+                }
+            }
+            return hr;
+        }
+        if let Policy::Virtual(snap) = p {
+            first_use(
+                &API_USAGE.wgi_raw,
+                "Windows.Gaming.Input raw controllers (its own reads as it is, the others at rest)",
+            );
+            if snap.any_pad_connected() {
+                // Deterministic match first across ALL 0..8 assigned pads: check `wgi_id`
+                // (including >4 Xbox/GIP overflow pads) AND `hid_inst` from `NonRoamableId`.
+                // Only reject deterministically when every connected pad has a `wgi_id` AND
+                // `meta.wgi_id != 0` — serial-keyed HID pads carry `hid_key != hid_inst` and
+                // mixed multi-pad seats must fall through to `STATE.raws.learn`.
+                let mut deterministic_reject = false;
+                if let Some(meta) = raw_meta_of(this)
+                    && (meta.wgi_id != 0 || meta.hid_inst != 0)
+                {
+                    if snap.port_for_wgi(meta.wgi_id).is_some()
+                        || snap.port_for_hid(meta.hid_inst).is_some()
+                    {
+                        crate::log_throttled!(1, |_| {
+                            log!(
+                                "input: Windows.Gaming.Input raw controller {this:#x} ({:04x}:{:04x}) matched this copy deterministically via NonRoamableId",
+                                meta.vid,
+                                meta.pid
+                            );
+                        });
+                        return hr;
+                    }
+                    let all_wgi_ident = meta.wgi_id != 0
+                        && (0..snap.effective_pad_count())
+                            .all(|i| snap.pad_at(i).is_none_or(|p| !p.connected || p.wgi_id != 0));
+                    if all_wgi_ident {
+                        deterministic_reject = true;
+                    }
+                }
+                if !deterministic_reject {
+                    // Fallback correlation when `hid_key == 0` or `NonRoamableId` is non-HID:
+                    // combine button count, D-pad/switch state, and stick-deflection bit so
+                    // sticks/d-pad learn too and two players pressing different inputs don't collide.
+                    let pad = own_pad(&snap);
+                    let own_btns = pad.xinput_buttons();
+                    let own_down = (wgi_buttons(own_btns) & !0x03C0).count_ones(); // non-dpad buttons
+                    let own_dpad = u32::from((own_btns & 0x000F) != 0);
+                    let own_axis = u32::from(
+                        pad.thumb_lx.unsigned_abs() > 14_000
+                            || pad.thumb_ly.unsigned_abs() > 14_000
+                            || pad.thumb_rx.unsigned_abs() > 14_000
+                            || pad.thumb_ry.unsigned_abs() > 14_000,
+                    );
+                    let own_sig = (own_down & 0x3F) | (own_dpad << 8) | (own_axis << 9);
+
+                    let real_down = if buttons.is_null() || n_buttons > 1024 {
+                        0
+                    } else {
+                        unsafe { std::slice::from_raw_parts(buttons, n_buttons as usize) }
+                            .iter()
+                            .filter(|b| **b != 0)
+                            .count() as u32
+                    };
+                    let real_dpad = if switches.is_null() || n_switches == 0 || n_switches > 16 {
+                        0
+                    } else {
+                        u32::from(
+                            unsafe { std::slice::from_raw_parts(switches, n_switches as usize) }
+                                .iter()
+                                .any(|&s| s != 0),
+                        )
+                    };
+                    let real_axis = if axes.is_null() || n_axes == 0 || n_axes > 64 {
+                        0
+                    } else {
+                        let s = unsafe { std::slice::from_raw_parts(axes, n_axes as usize) };
+                        u32::from(s.iter().take(4).any(|&v| (v - 0.5).abs() > 0.42))
+                    };
+                    let real_sig = (real_down & 0x3F) | (real_dpad << 8) | (real_axis << 9);
+                    if own_sig != 0 || real_sig != 0 {
+                        STATE.raws.learn(this, real_sig, own_sig);
+                    }
+                    if STATE.raws.is(this) == Some(true) {
+                        return hr;
+                    }
+                }
+            }
+        }
+        if !buttons.is_null() {
+            unsafe { std::ptr::write_bytes(buttons, 0, n_buttons as usize) };
+        }
+        if !switches.is_null() {
+            unsafe { std::ptr::write_bytes(switches, 0, n_switches as usize) };
+        }
+        if !axes.is_null() && n_axes > 0 && n_axes <= 64 {
+            let now = unsafe { std::slice::from_raw_parts_mut(axes, n_axes as usize) };
+            // Both read under their locks (axes, then rest) rather than copied out: a held
+            // controller is polled every frame.
+            let mut held = STATE.axes.lock();
+            let at = match held.iter().position(|(c, _)| *c == this) {
+                Some(i) if held[i].1.len() == now.len() => i,
+                Some(i) => {
+                    // Pointer reused for a controller with a different axis count: refresh
+                    // the baseline instead of leaking live axes.
+                    held[i].1 = now.to_vec();
+                    i
+                }
+                None => {
+                    // A game that makes a new controller object for each read can't grow the
+                    // list without end: the oldest goes.
+                    if held.len() >= MAX_HELD_RAW {
+                        held.remove(0);
+                    }
+                    held.push((this, now.to_vec()));
+                    held.len() - 1
+                }
+            };
+            let at_open = &held[at].1;
+            let rest = STATE.rest.lock();
+            let learnt = rest
+                .iter()
+                .find(|(c, r)| *c == this && r.len() == now.len())
+                .map(|(_, r)| r);
+            for (i, v) in now.iter_mut().enumerate() {
+                *v = held_axis(learnt.and_then(|r| r[i].rest()), at_open[i]);
+            }
+        }
+        hr
+    }
+}
