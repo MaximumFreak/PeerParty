@@ -625,44 +625,60 @@ fn clamp_group_relationship(rec: &mut [u8], cap: u32, allowed_g0: Option<usize>)
         return;
     };
     let max_entries = (rec.len() - 32) / PROCESSOR_GROUP_INFO_SIZE;
-    if active_groups == 0 || max_entries == 0 {
+    let count = (active_groups as usize).min(max_entries);
+    if count == 0 {
         return;
     }
-    let g0_off = 32;
-    let g0_max = rec[g0_off];
-    let g0_active = rec[g0_off + 1];
-    let Some(g0_mask) = read_usize(rec, g0_off + 40) else {
-        return;
-    };
-    let g0_count = (g0_active as u32).max(g0_mask.count_ones());
-    if g0_count > cap {
-        let new_mask = match allowed_g0 {
-            Some(allowed) => {
-                let masked = g0_mask & allowed;
-                if masked != 0 {
-                    masked
-                } else {
-                    clamp_mask(g0_mask, cap)
-                }
-            }
-            None => clamp_mask(g0_mask, cap),
-        };
-        let new_active = if new_mask != 0 {
-            new_mask.count_ones().min(cap)
-        } else {
-            (g0_active as u32).min(cap)
+    let mut remaining = cap;
+    let mut kept_groups = 0u16;
+    for i in 0..count {
+        if remaining == 0 {
+            break;
         }
-        .min(u8::MAX as u32) as u8;
-        let cap_u8 = cap.min(u8::MAX as u32) as u8;
-        let new_max = g0_max.min(cap_u8).max(new_active);
-        rec[g0_off] = new_max;
-        rec[g0_off + 1] = new_active;
-        write_usize(rec, g0_off + 40, new_mask);
+        let g_off = 32 + i * PROCESSOR_GROUP_INFO_SIZE;
+        let g_max = rec[g_off];
+        let g_active = rec[g_off + 1];
+        let Some(g_mask) = read_usize(rec, g_off + 40) else {
+            break;
+        };
+        let g_count = (g_active as u32).max(g_mask.count_ones());
+        if g_count > remaining {
+            let new_mask = if i == 0 {
+                match allowed_g0 {
+                    Some(allowed) => {
+                        let masked = g_mask & allowed;
+                        if masked != 0 {
+                            masked
+                        } else {
+                            clamp_mask(g_mask, remaining)
+                        }
+                    }
+                    None => clamp_mask(g_mask, remaining),
+                }
+            } else {
+                clamp_mask(g_mask, remaining)
+            };
+            let new_active = if new_mask != 0 {
+                new_mask.count_ones().min(remaining)
+            } else {
+                (g_active as u32).min(remaining)
+            }
+            .min(u8::MAX as u32) as u8;
+            let rem_u8 = remaining.min(u8::MAX as u32) as u8;
+            let new_max = g_max.min(rem_u8).max(new_active);
+            rec[g_off] = new_max;
+            rec[g_off + 1] = new_active;
+            write_usize(rec, g_off + 40, new_mask);
+            remaining = remaining.saturating_sub(new_active as u32);
+        } else {
+            remaining = remaining.saturating_sub(g_count);
+        }
+        kept_groups = kept_groups.saturating_add(1);
     }
-    if active_groups > 1 && cap <= g0_count {
-        write_u16(rec, 10, 1);
-        if max_groups > 1 {
-            write_u16(rec, 8, 1);
+    if kept_groups > 0 && kept_groups < active_groups {
+        write_u16(rec, 10, kept_groups);
+        if max_groups > kept_groups {
+            write_u16(rec, 8, kept_groups);
         }
     }
 }
@@ -1077,6 +1093,25 @@ mod tests {
         assert_eq!(grp_buf[32], 8);
         assert_eq!(grp_buf[33], 8);
         assert_eq!(read_usize(&grp_buf, 72), Some(0x00FF));
+
+        // 2b. Multi-group RelationGroup with cap > group 0 clamps secondary groups and drops tail.
+        let mut grp3_buf = Vec::new();
+        push_ex_group_record(
+            &mut grp3_buf,
+            3,
+            &[(8, 8, 0x00FF), (8, 8, 0x00FF), (8, 8, 0x00FF)],
+        );
+        let grp3_len = clamp_logical_processor_info_ex(&mut grp3_buf, 12);
+        assert_eq!(grp3_len, grp3_buf.len());
+        assert_eq!(read_u16(&grp3_buf, 8), Some(2));
+        assert_eq!(read_u16(&grp3_buf, 10), Some(2));
+        assert_eq!(grp3_buf[32], 8);
+        assert_eq!(grp3_buf[33], 8);
+        assert_eq!(read_usize(&grp3_buf, 72), Some(0x00FF));
+        let g1_off = 32 + PROCESSOR_GROUP_INFO_SIZE;
+        assert_eq!(grp3_buf[g1_off], 4);
+        assert_eq!(grp3_buf[g1_off + 1], 4);
+        assert_eq!(read_usize(&grp3_buf, g1_off + 40), Some(0x000F));
 
         // 3. Multi-group RelationProcessorCore drops group 1 records once cap is met in group 0,
         //    and caps across groups when cap exceeds group 0.

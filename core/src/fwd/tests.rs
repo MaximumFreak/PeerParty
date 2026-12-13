@@ -738,6 +738,10 @@ fn udp_reactor_evicts_idle_aliases_and_cleans_routes() {
         .alias(PeerId([4; 16]), 27016, 30002, Ipv4Addr::new(198, 18, 0, 6))
         .expect("alias 2");
     assert_eq!(f.udp_reactor.starts.load(Ordering::Relaxed), 2);
+    // A burst larger than WakeSocket::drain's per-call cap must drain cleanly without spinning.
+    for _ in 0..300 {
+        f.udp_reactor.wake();
+    }
     let weak = Arc::downgrade(&f);
     let stop = f.udp_reactor.stop.clone();
     drop(f);
@@ -750,6 +754,32 @@ fn udp_reactor_evicts_idle_aliases_and_cleans_routes() {
         std::thread::sleep(Duration::from_millis(5));
     }
     lan.shutdown();
+}
+
+#[test]
+fn udp_reactor_fatal_socket_error_classification() {
+    assert!(!super::udp::is_fatal_socket_error(&std::io::Error::from(
+        std::io::ErrorKind::WouldBlock
+    )));
+    assert!(!super::udp::is_fatal_socket_error(&std::io::Error::from(
+        std::io::ErrorKind::ConnectionReset
+    )));
+    #[cfg(unix)]
+    {
+        assert!(super::udp::is_fatal_socket_error(
+            &std::io::Error::from_raw_os_error(libc::EBADF)
+        ));
+        assert!(super::udp::is_fatal_socket_error(
+            &std::io::Error::from_raw_os_error(libc::ENOTSOCK)
+        ));
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Networking::WinSock::WSAENOTSOCK;
+        assert!(super::udp::is_fatal_socket_error(
+            &std::io::Error::from_raw_os_error(WSAENOTSOCK)
+        ));
+    }
 }
 
 #[test]

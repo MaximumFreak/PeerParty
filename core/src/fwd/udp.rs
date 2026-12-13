@@ -129,6 +129,18 @@ pub(super) struct UdpRoutes {
     pub(super) by_addr: HashMap<SocketAddr, Arc<Alias>>,
 }
 
+pub(super) fn is_fatal_socket_error(err: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        matches!(err.raw_os_error(), Some(libc::EBADF | libc::ENOTSOCK))
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Networking::WinSock::WSAENOTSOCK;
+        matches!(err.raw_os_error(), Some(code) if code == WSAENOTSOCK)
+    }
+}
+
 struct WakeSocket {
     sock: UdpSocket,
     addr: SocketAddr,
@@ -153,14 +165,26 @@ impl WakeSocket {
         let _ = self.sock.send_to(&[1], self.addr);
     }
 
-    fn drain(&self) {
+    /// Drains pending wake datagrams. Returns `false` if the wake socket itself has a
+    /// fatal descriptor error (`EBADF`/`ENOTSOCK`/`WSAENOTSOCK`) so the reactor can exit
+    /// instead of busy-spinning.
+    fn drain(&self) -> bool {
         let mut buf = [0u8; 64];
         for _ in 0..256 {
-            if self.sock.recv_from(&mut buf).is_err() {
-                break;
+            match self.sock.recv_from(&mut buf) {
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return true,
+                Err(e) if is_fatal_socket_error(&e) => return false,
+                Err(_) => return true,
             }
         }
+        true
     }
+}
+
+struct PollOutcome {
+    wake_ready: bool,
+    wake_broken: bool,
 }
 
 pub(super) struct UdpReactorHandle {
@@ -211,10 +235,12 @@ fn poll_udp_sockets(
     timeout: Duration,
     pfds: &mut Vec<PollFd>,
     ready: &mut Vec<usize>,
-) -> bool {
+    invalid: &mut Vec<usize>,
+) -> PollOutcome {
     use std::os::unix::io::AsRawFd;
 
     ready.clear();
+    invalid.clear();
     pfds.clear();
     pfds.push(libc::pollfd {
         fd: wake.as_raw_fd(),
@@ -246,29 +272,43 @@ fn poll_udp_sockets(
         }
         let rc = unsafe { libc::poll(pfds.as_mut_ptr(), pfds.len() as libc::nfds_t, ms) };
         if rc > 0 {
-            let wake_ready =
-                (pfds[0].revents & (libc::POLLIN | libc::POLLERR | libc::POLLHUP)) != 0;
+            let wake_revents = pfds[0].revents;
+            let wake_broken = (wake_revents & libc::POLLNVAL) != 0;
+            let wake_ready = !wake_broken
+                && (wake_revents & (libc::POLLIN | libc::POLLERR | libc::POLLHUP)) != 0;
             for (i, pfd) in pfds[1..].iter().enumerate() {
-                if (pfd.revents & (libc::POLLIN | libc::POLLERR | libc::POLLHUP | libc::POLLNVAL))
-                    != 0
-                {
+                if (pfd.revents & libc::POLLNVAL) != 0 {
+                    invalid.push(i);
+                } else if (pfd.revents & (libc::POLLIN | libc::POLLERR | libc::POLLHUP)) != 0 {
                     ready.push(i);
                 }
             }
-            return wake_ready;
+            return PollOutcome {
+                wake_ready,
+                wake_broken,
+            };
         }
         if rc == 0 {
-            return false;
+            return PollOutcome {
+                wake_ready: false,
+                wake_broken: false,
+            };
         }
         let err = std::io::Error::last_os_error();
         if err.kind() == std::io::ErrorKind::Interrupted {
             if deadline.is_some_and(|dl| Instant::now() >= dl) {
-                return false;
+                return PollOutcome {
+                    wake_ready: false,
+                    wake_broken: false,
+                };
             }
             continue;
         }
         thread::sleep(Duration::from_millis(5));
-        return false;
+        return PollOutcome {
+            wake_ready: false,
+            wake_broken: false,
+        };
     }
 }
 
@@ -282,13 +322,15 @@ fn poll_udp_sockets(
     timeout: Duration,
     pfds: &mut Vec<PollFd>,
     ready: &mut Vec<usize>,
-) -> bool {
+    invalid: &mut Vec<usize>,
+) -> PollOutcome {
     use std::os::windows::io::AsRawSocket;
     use windows_sys::Win32::Networking::WinSock::{
         POLLERR, POLLHUP, POLLNVAL, POLLRDNORM, SOCKET, WSAGetLastError, WSAPOLLFD, WSAPoll,
     };
 
     ready.clear();
+    invalid.clear();
     pfds.clear();
     pfds.push(WSAPOLLFD {
         fd: wake.as_raw_socket() as SOCKET,
@@ -302,34 +344,60 @@ fn poll_udp_sockets(
             revents: 0,
         });
     }
-    let ms = if timeout.is_zero() {
-        0
-    } else {
-        timeout.as_millis().clamp(1, i32::MAX as u128) as i32
-    };
+    let deadline = Instant::now().checked_add(timeout);
     loop {
+        let ms = match deadline {
+            Some(dl) => {
+                let rem = dl.saturating_duration_since(Instant::now());
+                if rem.is_zero() {
+                    0
+                } else {
+                    rem.as_millis().clamp(1, i32::MAX as u128) as i32
+                }
+            }
+            None => i32::MAX,
+        };
         for pfd in pfds.iter_mut() {
             pfd.revents = 0;
         }
         let rc = unsafe { WSAPoll(pfds.as_mut_ptr(), pfds.len() as u32, ms) };
         if rc > 0 {
-            let wake_ready = (pfds[0].revents & (POLLRDNORM | POLLERR | POLLHUP)) != 0;
+            let wake_revents = pfds[0].revents;
+            let wake_broken = (wake_revents & POLLNVAL) != 0;
+            let wake_ready = !wake_broken && (wake_revents & (POLLRDNORM | POLLERR | POLLHUP)) != 0;
             for (i, pfd) in pfds[1..].iter().enumerate() {
-                if (pfd.revents & (POLLRDNORM | POLLERR | POLLHUP | POLLNVAL)) != 0 {
+                if (pfd.revents & POLLNVAL) != 0 {
+                    invalid.push(i);
+                } else if (pfd.revents & (POLLRDNORM | POLLERR | POLLHUP)) != 0 {
                     ready.push(i);
                 }
             }
-            return wake_ready;
+            return PollOutcome {
+                wake_ready,
+                wake_broken,
+            };
         }
         if rc == 0 {
-            return false;
+            return PollOutcome {
+                wake_ready: false,
+                wake_broken: false,
+            };
         }
         let err = std::io::Error::from_raw_os_error(unsafe { WSAGetLastError() });
         if err.kind() == std::io::ErrorKind::Interrupted {
+            if deadline.is_some_and(|dl| Instant::now() >= dl) {
+                return PollOutcome {
+                    wake_ready: false,
+                    wake_broken: false,
+                };
+            }
             continue;
         }
         thread::sleep(Duration::from_millis(5));
-        return false;
+        return PollOutcome {
+            wake_ready: false,
+            wake_broken: false,
+        };
     }
 }
 
@@ -363,6 +431,7 @@ fn run_udp_reactor(
     let mut aliases: Vec<Arc<Alias>> = Vec::new();
     let mut pfds: Vec<PollFd> = Vec::new();
     let mut ready: Vec<usize> = Vec::new();
+    let mut invalid: Vec<usize> = Vec::new();
     let mut last_sweep = Instant::now();
 
     while !stop.load(Ordering::Acquire) {
@@ -404,13 +473,28 @@ fn run_udp_reactor(
         // Release the strong Forwarder handle before blocking in poll/WSAPoll so dropping
         // the last external Forwarder handle triggers Drop and wakes us immediately.
         drop(me);
+        if stop.load(Ordering::Acquire) {
+            break;
+        }
 
-        let wake_ready = poll_udp_sockets(&wake.sock, &aliases, timeout, &mut pfds, &mut ready);
-        if wake_ready {
-            wake.drain();
+        let outcome = poll_udp_sockets(
+            &wake.sock,
+            &aliases,
+            timeout,
+            &mut pfds,
+            &mut ready,
+            &mut invalid,
+        );
+        if outcome.wake_broken || (outcome.wake_ready && !wake.drain()) {
+            break;
         }
         if stop.load(Ordering::Acquire) {
             break;
+        }
+        for &idx in &invalid {
+            if let Some(a) = aliases.get(idx) {
+                a.dead.store(true, Ordering::Relaxed);
+            }
         }
         if !ready.is_empty() {
             let Some(me) = weak.upgrade() else { break };
