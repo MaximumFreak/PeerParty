@@ -436,6 +436,26 @@ pub fn compat_data_for_split_slot(
     Some((compat, pfx))
 }
 
+/// Returns the per-game shared shader cache root (`data_dir/shader-cache/<slug>`) so
+/// isolated split-screen Proton prefixes reuse compiled DXVK, VKD3D-Proton, and Mesa
+/// shader caches across all player slots instead of recompiling per prefix.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub fn shared_shader_cache_dir(exe: &Path, data_dir: &Path) -> PathBuf {
+    data_dir.join("shader-cache").join(prefix_slug(exe))
+}
+
+/// Environment variable names and per-backend cache directories under the shared
+/// split-screen shader cache root for `exe`.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub fn shared_shader_cache_env(exe: &Path, data_dir: &Path) -> [(&'static str, PathBuf); 3] {
+    let root = shared_shader_cache_dir(exe, data_dir);
+    [
+        ("DXVK_STATE_CACHE_PATH", root.join("dxvk")),
+        ("VKD3D_SHADER_CACHE_PATH", root.join("vkd3d")),
+        ("MESA_SHADER_CACHE_DIR", root.join("mesa")),
+    ]
+}
+
 fn resolve_heroic(exe: &Path, home: &Path) -> Option<ResolvedRunner> {
     let exe_str = exe.to_string_lossy();
     for base in [
@@ -823,6 +843,27 @@ mod tests {
         assert!(c2.to_string_lossy().ends_with("-p3"));
         assert_eq!(p2, c2.join("pfx"));
         assert_ne!(c1, c2);
+    }
+
+    #[test]
+    fn shared_shader_cache_is_stable_per_game_and_separated_by_backend() {
+        let exe_a = Path::new("/games/SampleCoop/SampleCoop.exe");
+        let exe_b = Path::new("/games/OtherCoop/OtherCoop.exe");
+        let data = Path::new("/home/player/.local/share/peerparty");
+
+        let root_a = shared_shader_cache_dir(exe_a, data);
+        let root_b = shared_shader_cache_dir(exe_b, data);
+        assert!(root_a.starts_with(data.join("shader-cache")));
+        assert_eq!(root_a, shared_shader_cache_dir(exe_a, data));
+        assert_ne!(root_a, root_b);
+
+        let env_vars = shared_shader_cache_env(exe_a, data);
+        assert_eq!(env_vars[0], ("DXVK_STATE_CACHE_PATH", root_a.join("dxvk")));
+        assert_eq!(
+            env_vars[1],
+            ("VKD3D_SHADER_CACHE_PATH", root_a.join("vkd3d"))
+        );
+        assert_eq!(env_vars[2], ("MESA_SHADER_CACHE_DIR", root_a.join("mesa")));
     }
 
     #[test]

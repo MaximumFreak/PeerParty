@@ -7,7 +7,8 @@ use crate::{is_layer_enabled, vk};
 
 use super::lifecycle::{
     create_device, create_instance, destroy_device, destroy_instance, get_device_queue,
-    get_device_queue2,
+    get_device_queue2, get_physical_device_memory_properties2,
+    get_physical_device_memory_properties2_khr,
 };
 use super::swapchain::{
     acquire_next_image_khr, acquire_next_image2_khr, create_swapchain_khr, destroy_swapchain_khr,
@@ -93,6 +94,24 @@ ffi_fn! {
             }
             if name == c"vkCreateDevice" {
                 return as_void_fn(create_device as *const ());
+            }
+            if name == c"vkGetPhysicalDeviceMemoryProperties2"
+                && crate::vram::vram_share().is_some()
+                && instances()
+                    .lock()
+                    .get(&dispatch_key(instance))
+                    .is_some_and(|d| d.get_phys_mem_props2.is_some())
+            {
+                return as_void_fn(get_physical_device_memory_properties2 as *const ());
+            }
+            if name == c"vkGetPhysicalDeviceMemoryProperties2KHR"
+                && crate::vram::vram_share().is_some()
+                && instances()
+                    .lock()
+                    .get(&dispatch_key(instance))
+                    .is_some_and(|d| d.get_phys_mem_props2_khr.is_some())
+            {
+                return as_void_fn(get_physical_device_memory_properties2_khr as *const ());
             }
             if let Some(f) = intercepted_device_proc(name, is_layer_enabled(), None) {
                 return Some(f);
