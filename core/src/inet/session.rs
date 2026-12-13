@@ -1009,6 +1009,54 @@ fn remove_slot_from_map(sh: &Shared, addr: SocketAddr, slot: &Arc<SessionSlot>) 
     }
 }
 
+/// Moves `slot` from `key_addr` to `from` in `sh.sessions` when a predicted-port
+/// `T_CONFIRM` migrates an unconfirmed session, then locks `slot` for confirmation.
+/// If `slot` was concurrently marked `removed` or confirmed under another address in the
+/// window between validation and confirmation, cleans up or restores the map entry so a
+/// dead `removed` slot can never leak in `sh.sessions` and `s.addr` never diverges from
+/// its map key.
+fn lock_migrated_slot<'a>(
+    sh: &Shared,
+    key_addr: SocketAddr,
+    from: SocketAddr,
+    slot: &'a Arc<SessionSlot>,
+) -> Option<crate::sync::MutexGuard<'a, Session>> {
+    if key_addr != from {
+        let mut ss = sh.sessions.write();
+        if !ss.get(&key_addr).is_some_and(|cur| Arc::ptr_eq(cur, slot)) || ss.contains_key(&from) {
+            return None;
+        }
+        ss.remove(&key_addr);
+        ss.insert(from, slot.clone());
+    }
+    let mut s = slot.inner.lock();
+    if s.removed {
+        drop(s);
+        if key_addr != from {
+            remove_slot_from_map(sh, from, slot);
+        }
+        return None;
+    }
+    if s.handshake.is_confirmed() {
+        let cur_addr = s.addr;
+        drop(s);
+        if key_addr != from && cur_addr != from {
+            let mut ss = sh.sessions.write();
+            if ss.get(&from).is_some_and(|cur| Arc::ptr_eq(cur, slot)) {
+                ss.remove(&from);
+                ss.entry(cur_addr).or_insert_with(|| slot.clone());
+            }
+        }
+        return None;
+    }
+    if key_addr != from {
+        s.addr = from;
+        s.set_path(from);
+        s.punch_alts.clear();
+    }
+    Some(s)
+}
+
 struct DataPkt<'a> {
     from: SocketAddr,
     c: u64,
@@ -1329,7 +1377,9 @@ pub(super) fn on_packet_relayed_into(
                     sess.send_init(&mut cx, now);
                     let new_slot = SessionSlot::new(sess);
                     let mut ss = sh.sessions.write();
-                    if ss.get(&from).is_none_or(|cur| Arc::ptr_eq(cur, &slot)) {
+                    if !sh.stop.load(Ordering::Relaxed)
+                        && ss.get(&from).is_none_or(|cur| Arc::ptr_eq(cur, &slot))
+                    {
                         ss.insert(from, new_slot);
                     }
                     return;
@@ -1646,25 +1696,9 @@ pub(super) fn on_packet_relayed_into(
                     acts.push(Act::Ended(old, true));
                 }
             }
-            if key_addr != from {
-                let mut ss = sh.sessions.write();
-                if !ss.get(&key_addr).is_some_and(|cur| Arc::ptr_eq(cur, &slot))
-                    || ss.contains_key(&from)
-                {
-                    return;
-                }
-                ss.remove(&key_addr);
-                ss.insert(from, slot.clone());
-            }
-            let mut s = slot.inner.lock();
-            if s.removed || s.handshake.is_confirmed() {
+            let Some(mut s) = lock_migrated_slot(sh, key_addr, from, &slot) else {
                 return;
-            }
-            if key_addr != from {
-                s.addr = from;
-                s.set_path(from);
-                s.punch_alts.clear();
-            }
+            };
             s.handshake.confirm(derived.map(|k| (sender, k)));
             s.last_rx = now;
             // Only now, with the handshake finished: an init alone proves nothing (a
@@ -2785,5 +2819,66 @@ mod tests {
         slot.notify_all();
         let err = handle.join().unwrap().unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
+    }
+
+    #[test]
+    fn confirm_migration_cleans_up_concurrently_removed_or_confirmed_slot() {
+        let now = Instant::now();
+        let sh = test_shared(now);
+        let orig: SocketAddr = "127.0.0.1:45678".parse().unwrap();
+        let predicted: SocketAddr = "127.0.0.1:45679".parse().unwrap();
+
+        // Case 1: slot is marked `removed` before `lock_migrated_slot` locks it (e.g. concurrent
+        // tick expiry or stale-punch eviction). The migrated entry at `predicted` must be removed
+        // rather than leaked as a permanent zombie in `sh.sessions`.
+        let mut sess = Session::new(orig, 1, now, false, Mode::Room);
+        sess.removed = true;
+        let dead_slot = SessionSlot::new(sess);
+        sh.sessions.write().insert(orig, dead_slot.clone());
+
+        assert!(lock_migrated_slot(&sh, orig, predicted, &dead_slot).is_none());
+        assert!(
+            sh.sessions.read().is_empty(),
+            "removed slot must not remain stranded under predicted address"
+        );
+
+        // Case 2: slot is concurrently confirmed under `orig` before `lock_migrated_slot` locks it.
+        // The map entry must be restored to `orig` so `s.addr` and the map key stay in sync.
+        let mut sess = Session::new(orig, 2, now, false, Mode::Room);
+        let peer_eph = Ephemeral::new();
+        assert!(sess.set_peer(&sh.cx(), peer_eph.blob));
+        sess.handshake.confirm(None);
+        let confirmed_slot = SessionSlot::new(sess);
+        sh.sessions.write().insert(orig, confirmed_slot.clone());
+
+        assert!(lock_migrated_slot(&sh, orig, predicted, &confirmed_slot).is_none());
+        {
+            let ss = sh.sessions.read();
+            assert!(!ss.contains_key(&predicted));
+            assert!(
+                ss.get(&orig)
+                    .is_some_and(|c| Arc::ptr_eq(c, &confirmed_slot))
+            );
+        }
+
+        // Case 3: normal predicted-port migration moves the map key and updates `s.addr`.
+        sh.sessions.write().clear();
+        let mut sess = Session::new(orig, 3, now, false, Mode::Room);
+        sess.punch_alts.push(predicted);
+        let live_slot = SessionSlot::new(sess);
+        sh.sessions.write().insert(orig, live_slot.clone());
+
+        {
+            let s = lock_migrated_slot(&sh, orig, predicted, &live_slot).unwrap();
+            assert_eq!(s.addr, predicted);
+            assert_eq!(s.path, predicted);
+            assert!(s.punch_alts.is_empty());
+        }
+        let ss = sh.sessions.read();
+        assert!(!ss.contains_key(&orig));
+        assert!(
+            ss.get(&predicted)
+                .is_some_and(|c| Arc::ptr_eq(c, &live_slot))
+        );
     }
 }
