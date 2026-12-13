@@ -370,9 +370,13 @@ impl Session {
             };
             // Our epoch-0 records number on from the client's ClientHello: after a cookie
             // exchange the HelloVerifyRequest took that number, and a client drops a
-            // record numbered like one it has had (RFC 6347 4.2.1).
+            // record numbered like one it has had (RFC 6347 4.2.1). Leave room for our
+            // ServerHello, ServerHelloDone, and ChangeCipherSpec without overflowing 48 bits.
             if epoch == 0 && self.state == State::Hello {
-                self.send_seq[0] = self.send_seq[0].max(seq & 0xFFFF_FFFF_FFFF);
+                let n = seq & 0xFFFF_FFFF_FFFF;
+                if n <= 0xFFFF_FFFF_FFF0 {
+                    self.send_seq[0] = self.send_seq[0].max(n);
+                }
             }
             match kind {
                 CT_HANDSHAKE => {
@@ -442,6 +446,9 @@ impl Session {
                     }
                     // A new handshake from the same address: the game reconnected.
                     *self = Session::new(self.last_seen);
+                }
+                if msg_seq > u16::MAX - 2 {
+                    return self.fail(r, ALERT_HANDSHAKE_FAILURE, "ClientHello message_seq out of range".into());
                 }
                 if !hello.suites.contains(&PSK_AES_128_GCM_SHA256) {
                     let offered: Vec<String> = hello.suites.iter().map(|s| format!("{s:04x}")).collect();
@@ -514,7 +521,8 @@ impl Session {
             }
             (HS_FINISHED, State::Finished) if epoch == 1 => {
                 let want = prf(&self.master, "client finished", &sha256(&self.transcript), 12);
-                if body != want.as_slice() {
+                let ok = body.len() == want.len() && body.iter().zip(&want).fold(0u8, |a, (x, y)| a | (x ^ y)) == 0;
+                if !ok {
                     return self.fail(r, ALERT_DECRYPT_ERROR, "the client's Finished doesn't match (wrong PSK?)".into());
                 }
                 self.transcript.extend_from_slice(whole);
@@ -549,8 +557,8 @@ impl Session {
     /// A record from the server in `epoch` (1 is encrypted).
     fn record(&mut self, kind: u8, epoch: u16, data: &[u8]) -> Vec<u8> {
         let e = epoch as usize;
-        let seq = (epoch as u64) << 48 | self.send_seq[e];
-        self.send_seq[e] += 1;
+        let seq = (epoch as u64) << 48 | (self.send_seq[e] & 0xFFFF_FFFF_FFFF);
+        self.send_seq[e] = self.send_seq[e].wrapping_add(1) & 0xFFFF_FFFF_FFFF;
         let frag = match (epoch, &self.server) {
             (1, Some(s)) => s.seal(seq, kind, DTLS12, data),
             _ => data.to_vec(),
@@ -562,9 +570,12 @@ impl Session {
         out
     }
 
-    /// Application data for the client, once open.
+    /// Application data for the client, once open (at most RFC 6347's 16 KiB plaintext limit).
     pub fn seal(&mut self, data: &[u8]) -> Option<Vec<u8>> {
-        self.is_open().then(|| self.record(CT_APP, 1, data))
+        if !self.is_open() || data.len() > 16_384 || self.send_seq[1] >= 0xFFFF_FFFF_FFFF {
+            return None;
+        }
+        Some(self.record(CT_APP, 1, data))
     }
 }
 
@@ -1034,5 +1045,39 @@ mod tests {
         assert_eq!(r.data, vec![b"still alive".to_vec()]);
         let down = s.seal(b"reply").unwrap();
         assert_eq!(c.recv(&down).1, vec![b"reply".to_vec()]);
+        // Oversized application data is refused rather than truncating its u16 record length.
+        assert!(s.seal(&vec![0u8; 16_385]).is_none());
+    }
+
+    #[test]
+    fn client_hello_with_overflowing_msg_seq_or_record_seq_is_handled_safely() {
+        let now = Instant::now();
+        let lookup = |_: &[u8]| Some(vec![7u8; 64]);
+
+        // msg_seq = u16::MAX would overflow msg_seq + 1 / msg_seq + 2 without a guard.
+        let mut b = DTLS12.to_vec();
+        b.extend_from_slice(&[0x11; 32]);
+        b.extend_from_slice(&[0, 0, 0, 2]);
+        b.extend_from_slice(&PSK_AES_128_GCM_SHA256.to_be_bytes());
+        b.extend_from_slice(&[1, 0]);
+        let m = handshake_msg(HS_CLIENT_HELLO, u16::MAX, &b);
+        let mut pkt = vec![CT_HANDSHAKE, DTLS12[0], DTLS12[1], 0, 0, 0, 0, 0, 0, 0, 1];
+        pkt.extend_from_slice(&(m.len() as u16).to_be_bytes());
+        pkt.extend_from_slice(&m);
+        let mut s = Session::new(now);
+        let r = s.recv(&pkt, now, &lookup);
+        assert!(r.closed && !r.opened);
+
+        // Epoch-0 ClientHello at max 48-bit sequence must not spill into epoch 1.
+        let m = handshake_msg(HS_CLIENT_HELLO, 0, &b);
+        let mut pkt = vec![CT_HANDSHAKE, DTLS12[0], DTLS12[1], 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF];
+        pkt.extend_from_slice(&(m.len() as u16).to_be_bytes());
+        pkt.extend_from_slice(&m);
+        let mut s = Session::new(now);
+        let r = s.recv(&pkt, now, &lookup);
+        assert_eq!(r.send.len(), 1);
+        for (_, _, seq, _) in records(&r.send[0]) {
+            assert_eq!(seq >> 48, 0, "epoch-0 handshake record must stay in epoch 0");
+        }
     }
 }

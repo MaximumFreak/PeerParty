@@ -128,7 +128,7 @@ pub fn redirect(host: &str) -> Option<String> {
 
 /// Answers one request to a Unity host: (HTTP status, JSON body; empty for 204).
 pub fn handle(req: &Request) -> (u16, String) {
-    let host = req.header("Host").unwrap_or_default().split(':').next().unwrap_or_default().to_ascii_lowercase();
+    let host = req.header("Host").unwrap_or_default().split(':').next().unwrap_or_default().trim_end_matches('.').to_ascii_lowercase();
     let path = req.path.split('?').next().unwrap_or_default().to_string();
     crate::log::throttled_key(("ugs", &req.method, &host, &path), 3, |n| {
         log!("ugs {} {host}{path} n={n}", req.method)
@@ -209,12 +209,20 @@ pub fn start_pump() {
                 match ev {
                     Event::SearchDone { search, results } => {
                         let (m, cv) = &*WAITS;
-                        m.lock().searches.insert(search, results);
+                        let mut w = m.lock();
+                        if w.searches.len() >= 64 {
+                            w.searches.clear();
+                        }
+                        w.searches.insert(search, results);
                         cv.notify_all();
                     }
                     Event::JoinDone { lobby, result } => {
                         let (m, cv) = &*WAITS;
-                        m.lock().joins.insert(lobby.clone(), result);
+                        let mut w = m.lock();
+                        if w.joins.len() >= 64 {
+                            w.joins.clear();
+                        }
+                        w.joins.insert(lobby.clone(), result);
                         cv.notify_all();
                         touched.push(lobby);
                     }
