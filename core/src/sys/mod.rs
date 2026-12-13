@@ -13,13 +13,31 @@
 
 use std::path::PathBuf;
 
+/// Socket readiness events to watch in [`poll_tcp_pair`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PollInterest {
+    pub read: bool,
+    pub write: bool,
+}
+
+/// Socket readiness events reported by [`poll_tcp_pair`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PollReady {
+    pub read: bool,
+    pub write: bool,
+}
+
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+pub use windows::poll_tcp_pair;
 #[cfg(windows)]
 pub(crate) use windows::*;
 
 #[cfg(unix)]
 mod unix;
+#[cfg(unix)]
+pub use unix::poll_tcp_pair;
 #[cfg(unix)]
 pub(crate) use unix::*;
 
@@ -81,6 +99,66 @@ mod tests {
         let _client = TcpStream::connect(addr).unwrap();
         assert!(wait_listener_readable(&listener, Duration::from_millis(200)).unwrap());
         assert!(wait_listener_readable(&listener, Duration::ZERO).unwrap());
+    }
+
+    #[test]
+    fn poll_tcp_pair_wakes_on_read_write_and_times_out_idle() {
+        use std::io::Write;
+        let l1 = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let l2 = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let mut p1 = TcpStream::connect(l1.local_addr().unwrap()).unwrap();
+        let (a, _) = l1.accept().unwrap();
+        let _p2 = TcpStream::connect(l2.local_addr().unwrap()).unwrap();
+        let (b, _) = l2.accept().unwrap();
+
+        // Empty interests return immediately.
+        let none = PollInterest::default();
+        assert_eq!(
+            poll_tcp_pair(&a, none, &b, none, Some(Duration::from_secs(1))).unwrap(),
+            (PollReady::default(), PollReady::default())
+        );
+
+        // Idle read-only poll times out.
+        let read_only = PollInterest {
+            read: true,
+            write: false,
+        };
+        let t0 = Instant::now();
+        assert_eq!(
+            poll_tcp_pair(
+                &a,
+                read_only,
+                &b,
+                read_only,
+                Some(Duration::from_millis(25))
+            )
+            .unwrap(),
+            (PollReady::default(), PollReady::default())
+        );
+        assert!(t0.elapsed() >= Duration::from_millis(15));
+
+        // Data arriving on `a` wakes immediately with `a` readable.
+        let sender = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(15));
+            p1.write_all(b"hi").unwrap();
+            p1
+        });
+        let t1 = Instant::now();
+        let (ra, rb) =
+            poll_tcp_pair(&a, read_only, &b, read_only, Some(Duration::from_secs(2))).unwrap();
+        assert!(t1.elapsed() < Duration::from_millis(500));
+        assert!(ra.read);
+        assert!(!rb.read);
+        let _p1 = sender.join().unwrap();
+
+        // Writability on `b` reports immediately.
+        let write_only = PollInterest {
+            read: false,
+            write: true,
+        };
+        let (_, rb) =
+            poll_tcp_pair(&a, none, &b, write_only, Some(Duration::from_secs(1))).unwrap();
+        assert!(rb.write);
     }
 
     #[test]

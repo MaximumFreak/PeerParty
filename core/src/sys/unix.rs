@@ -550,3 +550,83 @@ pub fn wait_listener_readable(listener: &TcpListener, timeout: Duration) -> io::
         return Err(err);
     }
 }
+
+/// Waits until either `a` or `b` is ready for one of the requested `PollInterest`
+/// operations, or `timeout` elapses (`None` waits indefinitely), retrying on `EINTR`.
+pub fn poll_tcp_pair(
+    a: &TcpStream,
+    want_a: super::PollInterest,
+    b: &TcpStream,
+    want_b: super::PollInterest,
+    timeout: Option<Duration>,
+) -> io::Result<(super::PollReady, super::PollReady)> {
+    let events_of = |w: super::PollInterest| -> libc::c_short {
+        let mut e = 0;
+        if w.read {
+            e |= libc::POLLIN;
+        }
+        if w.write {
+            e |= libc::POLLOUT;
+        }
+        e
+    };
+    let ev_a = events_of(want_a);
+    let ev_b = events_of(want_b);
+    if ev_a == 0 && ev_b == 0 {
+        return Ok((super::PollReady::default(), super::PollReady::default()));
+    }
+    let deadline = timeout.and_then(|t| Instant::now().checked_add(t));
+    let mut pfds = [
+        libc::pollfd {
+            fd: if ev_a != 0 { a.as_raw_fd() } else { -1 },
+            events: ev_a,
+            revents: 0,
+        },
+        libc::pollfd {
+            fd: if ev_b != 0 { b.as_raw_fd() } else { -1 },
+            events: ev_b,
+            revents: 0,
+        },
+    ];
+    let decode = |revents: libc::c_short, want: super::PollInterest| -> super::PollReady {
+        let err = (revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) != 0;
+        super::PollReady {
+            read: (revents & libc::POLLIN) != 0 || (want.read && err),
+            write: (revents & libc::POLLOUT) != 0 || (want.write && err),
+        }
+    };
+    loop {
+        let ms = match (timeout, deadline) {
+            (None, _) => -1,
+            (Some(_), Some(dl)) => {
+                let remaining = dl.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    0
+                } else {
+                    remaining.as_millis().clamp(1, libc::c_int::MAX as u128) as libc::c_int
+                }
+            }
+            (Some(_), None) => libc::c_int::MAX,
+        };
+        pfds[0].revents = 0;
+        pfds[1].revents = 0;
+        let rc = unsafe { libc::poll(pfds.as_mut_ptr(), 2, ms) };
+        if rc > 0 {
+            return Ok((
+                decode(pfds[0].revents, want_a),
+                decode(pfds[1].revents, want_b),
+            ));
+        }
+        if rc == 0 {
+            return Ok((super::PollReady::default(), super::PollReady::default()));
+        }
+        let err = io::Error::last_os_error();
+        if err.kind() == io::ErrorKind::Interrupted {
+            if deadline.is_some_and(|dl| Instant::now() >= dl) {
+                return Ok((super::PollReady::default(), super::PollReady::default()));
+            }
+            continue;
+        }
+        return Err(err);
+    }
+}

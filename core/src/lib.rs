@@ -46,6 +46,7 @@ pub use mesh::DISCOVERY_PORT;
 #[doc(hidden)]
 pub use peerparty_base::force_loopback_for_test;
 pub use peerparty_base::{hash, hex, loopback_only, own, redact, sync, unhex, wide_str};
+pub use sys::{PollInterest, PollReady, poll_tcp_pair};
 pub use wire::JoinResult;
 
 /// The IPv4 addresses this PC has on its network interfaces (loopback included), as the

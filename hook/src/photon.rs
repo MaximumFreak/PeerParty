@@ -25,6 +25,28 @@ pub mod wss {
         reads_root_early: peerparty_hook_photon::wss::reads_root_early,
     };
 
+    impl peerparty_hook_photon::wss::SpliceStream for crate::https::tls::TlsStream {
+        fn socket(&self) -> &std::net::TcpStream {
+            crate::https::tls::TlsStream::socket(self)
+        }
+
+        fn set_nonblocking(&mut self, nonblocking: bool) -> std::io::Result<()> {
+            crate::https::tls::TlsStream::set_nonblocking(self, nonblocking)
+        }
+
+        fn has_buffered_read(&self) -> bool {
+            crate::https::tls::TlsStream::has_buffered_read(self)
+        }
+
+        fn wants_write(&self) -> bool {
+            crate::https::tls::TlsStream::wants_write(self)
+        }
+
+        fn flush_write(&mut self) -> std::io::Result<()> {
+            crate::https::tls::TlsStream::flush_outgoing(self)
+        }
+    }
+
     fn serve(mut tls: crate::https::tls::TlsStream, req: &crate::https::Request, pending: Vec<u8>) {
         if let Some(up) = peerparty_hook_photon::wss::connect_upstream(
             req.header("Host"),
@@ -34,7 +56,6 @@ pub mod wss {
             &req.body,
             &pending,
         ) {
-            let _ = tls.set_read_timeout(Some(peerparty_hook_photon::wss::POLL));
             peerparty_hook_photon::wss::splice(&mut tls, up);
         }
     }
