@@ -2397,3 +2397,70 @@ fn dynamic_hud_and_toast_textures_reuse_allocation_when_size_matches() {
     drop(r);
     unsafe { DestroyWindow(hwnd) };
 }
+
+#[test]
+fn sync_shared_ui_shares_arc_egui_layers_without_deep_clone() {
+    let shared = Shared {
+        want: Mutex::new((0, Vec::new())),
+        live: Mutex::new(Vec::new()),
+        failed: Mutex::new(Vec::new()),
+        device_failed: AtomicBool::new(false),
+        ui: Mutex::new(UiLayers::default()),
+        stage: Mutex::new((0, None)),
+        sync_interval: AtomicU32::new(1),
+        need_transparency: AtomicBool::new(true),
+        session_any_visible: AtomicBool::new(false),
+        presented_rev: std::sync::atomic::AtomicU64::new(0),
+        presented_size: std::sync::atomic::AtomicU64::new(0),
+        target_size_override: std::sync::atomic::AtomicU64::new(0),
+        composition_active: AtomicBool::new(false),
+        state_rev: std::sync::atomic::AtomicU64::new(0),
+        hold_frame: AtomicBool::new(false),
+        instant_present: AtomicBool::new(false),
+        quit: AtomicBool::new(false),
+    };
+
+    let underlay_arc = Arc::new(crate::gpu_egui::EguiLayer {
+        shapes: Vec::new(),
+        pixels_per_point: 1.25,
+    });
+    let overlay_arc = Arc::new(crate::gpu_egui::EguiLayer {
+        shapes: Vec::new(),
+        pixels_per_point: 1.5,
+    });
+    {
+        let mut ui = shared.ui.lock();
+        ui.underlay = Some(Arc::clone(&underlay_arc));
+        ui.overlay = Some(Arc::clone(&overlay_arc));
+        ui.rev = 1;
+    }
+
+    let mut ui_seen = 0u64;
+    let mut underlay = None;
+    let mut overlay = None;
+    let mut underlay_cache = crate::gpu_egui::EguiTextureCache::default();
+    let mut overlay_cache = crate::gpu_egui::EguiTextureCache::default();
+    let mut dirty = false;
+
+    super::render_loop::sync_shared_ui(
+        &shared,
+        None,
+        &mut ui_seen,
+        &mut underlay,
+        &mut overlay,
+        &mut underlay_cache,
+        &mut overlay_cache,
+        &mut dirty,
+    );
+
+    assert!(dirty);
+    assert_eq!(ui_seen, 1);
+    assert!(Arc::ptr_eq(
+        underlay.as_ref().expect("synced underlay"),
+        &underlay_arc
+    ));
+    assert!(Arc::ptr_eq(
+        overlay.as_ref().expect("synced overlay"),
+        &overlay_arc
+    ));
+}

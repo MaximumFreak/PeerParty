@@ -539,6 +539,7 @@ impl CompositorWindow {
     ) {
         #[cfg(windows)]
         {
+            let mut layer = layer;
             let mut delivered = false;
             for (idx, out) in self.outputs.iter_mut().enumerate() {
                 let Some(w) = out.as_mut() else { continue };
@@ -550,7 +551,7 @@ impl CompositorWindow {
                     w.apply_stage_local(st);
                     if let Some(gpu) = w.gpu.as_ref() {
                         let d = std::mem::take(&mut delta);
-                        gpu.swap_underlay_to_overlay(layer.clone(), d, st);
+                        gpu.swap_underlay_to_overlay(layer.take(), d, st);
                         delivered = true;
                     }
                 } else if let Some(gpu) = w.gpu.as_ref() {
@@ -563,13 +564,14 @@ impl CompositorWindow {
         }
         #[cfg(unix)]
         {
+            let mut layer = layer;
             let mut delivered = false;
             let st = stage.map(|(src, dest_rect)| ((src[0], src[1]), dest_rect));
             for (idx, out) in self.outputs.iter().enumerate() {
                 let Some(w) = out.as_ref() else { continue };
                 if idx == m {
                     let d = std::mem::take(&mut delta);
-                    w.set_overlay_ui_and_stage(layer.clone(), d, st);
+                    w.set_overlay_ui_and_stage(layer.take(), d, st);
                     delivered = true;
                 } else {
                     w.clear_overlay_ui();

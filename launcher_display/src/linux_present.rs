@@ -727,9 +727,9 @@ pub(super) struct PresentLoop {
     toast_seen: u64,
     stage_seen: u64,
     cur_overlay: Option<Arc<OverlayPixels>>,
-    cur_egui: Option<EguiLayer>,
+    cur_egui: Option<Arc<EguiLayer>>,
     egui_tex_cache: EguiTextureCache,
-    cur_egui_toast: Option<EguiLayer>,
+    cur_egui_toast: Option<Arc<EguiLayer>>,
     egui_toast_tex_cache: EguiTextureCache,
     cur_toast: Option<Arc<OverlayPixels>>,
     cur_stage: Option<((u32, u32), [f32; 4])>,
@@ -797,31 +797,49 @@ impl PresentLoop {
             }
         }
         {
-            let mut eg = lock(&shared.egui_overlay);
-            let had_deltas = !eg.deltas.is_empty();
-            for d in eg.deltas.drain(..) {
+            let (deltas, next_layer) = {
+                let mut eg = lock(&shared.egui_overlay);
+                let deltas = std::mem::take(&mut eg.deltas);
+                let next_layer = if eg.rev != self.egui_seen {
+                    self.egui_seen = eg.rev;
+                    Some(eg.layer.clone())
+                } else {
+                    None
+                };
+                (deltas, next_layer)
+            };
+            let had_deltas = !deltas.is_empty();
+            for d in deltas {
                 self.egui_tex_cache.apply_delta(d);
             }
-            if eg.rev != self.egui_seen {
-                self.egui_seen = eg.rev;
-                if self.cur_overlay.is_none() && self.cur_egui.is_none() && eg.layer.is_some() {
+            if let Some(layer) = next_layer {
+                if self.cur_overlay.is_none() && self.cur_egui.is_none() && layer.is_some() {
                     shell_opened = true;
                 }
-                self.cur_egui = eg.layer.clone();
+                self.cur_egui = layer;
                 self.dirty = true;
             } else if had_deltas && self.cur_egui.is_some() {
                 self.dirty = true;
             }
         }
         {
-            let mut et = lock(&shared.egui_toast);
-            let had_deltas = !et.deltas.is_empty();
-            for d in et.deltas.drain(..) {
+            let (deltas, next_layer) = {
+                let mut et = lock(&shared.egui_toast);
+                let deltas = std::mem::take(&mut et.deltas);
+                let next_layer = if et.rev != self.egui_toast_seen {
+                    self.egui_toast_seen = et.rev;
+                    Some(et.layer.clone())
+                } else {
+                    None
+                };
+                (deltas, next_layer)
+            };
+            let had_deltas = !deltas.is_empty();
+            for d in deltas {
                 self.egui_toast_tex_cache.apply_delta(d);
             }
-            if et.rev != self.egui_toast_seen {
-                self.egui_toast_seen = et.rev;
-                self.cur_egui_toast = et.layer.clone();
+            if let Some(layer) = next_layer {
+                self.cur_egui_toast = layer;
                 if !self.overlay_open() {
                     self.dirty = true;
                 }
@@ -999,11 +1017,11 @@ impl PresentLoop {
         };
         let active_egui = effective_egui_layer(
             self.cur_egui
-                .as_ref()
+                .as_deref()
                 .map(|layer| (layer, self.egui_seen, &self.egui_tex_cache)),
             self.cur_overlay.is_some(),
             self.cur_egui_toast
-                .as_ref()
+                .as_deref()
                 .map(|layer| (layer, self.egui_toast_seen, &self.egui_toast_tex_cache)),
         );
         let active_overlay = if active_egui.is_some() {
@@ -1429,5 +1447,78 @@ mod tests {
         let q_start = Instant::now();
         timer.finish_deadline(q_start + Duration::from_secs(1), &quit);
         assert!(q_start.elapsed() < Duration::from_millis(50));
+    }
+
+    #[test]
+    fn sync_overlays_shares_arc_egui_layers_without_deep_clone() {
+        use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64};
+
+        use peerparty_core::sync::Mutex;
+        use peerparty_launcher_rt::display::MonitorBounds;
+
+        let shared = Shared {
+            want: Mutex::new((0, Vec::new())),
+            live: Mutex::new(Vec::new()),
+            overlay: Mutex::new((0, None)),
+            egui_overlay: Mutex::new(crate::x11::EguiOverlayState::default()),
+            egui_toast: Mutex::new(crate::x11::EguiOverlayState::default()),
+            supports_gpu_egui: AtomicBool::new(true),
+            toast: Mutex::new((0, None)),
+            stage: Mutex::new((0, None)),
+            bounds: Mutex::new(MonitorBounds {
+                x: 0,
+                y: 0,
+                width: 1280,
+                height: 800,
+                dpi: 96,
+            }),
+            pending_bounds: Mutex::new(None),
+            pending_warp: Mutex::new(None),
+            xid: AtomicU64::new(0),
+            live_scale_120: AtomicU32::new(0),
+            click: Mutex::new(None),
+            session_any_visible: AtomicBool::new(false),
+            hide_cursor: AtomicBool::new(false),
+            idle_hide_cursor: AtomicBool::new(false),
+            sync_interval: AtomicU8::new(1),
+            upscale: AtomicBool::new(true),
+            refresh_hz: AtomicU32::new(60),
+            resized: AtomicBool::new(false),
+            close: AtomicBool::new(false),
+            quit: AtomicBool::new(false),
+            wake: None,
+        };
+
+        let ov_arc = Arc::new(EguiLayer {
+            shapes: Vec::new(),
+            pixels_per_point: 1.5,
+        });
+        let toast_arc = Arc::new(EguiLayer {
+            shapes: Vec::new(),
+            pixels_per_point: 1.0,
+        });
+        {
+            let mut eg = lock(&shared.egui_overlay);
+            eg.rev = 1;
+            eg.layer = Some(Arc::clone(&ov_arc));
+        }
+        {
+            let mut et = lock(&shared.egui_toast);
+            et.rev = 1;
+            et.layer = Some(Arc::clone(&toast_arc));
+        }
+
+        let mut pl = PresentLoop::new();
+        pl.dirty = false;
+        assert!(pl.sync_overlays(&shared));
+        assert!(pl.dirty);
+        assert!(Arc::ptr_eq(
+            pl.cur_egui.as_ref().expect("synced overlay"),
+            &ov_arc
+        ));
+        assert!(Arc::ptr_eq(
+            pl.cur_egui_toast.as_ref().expect("synced toast"),
+            &toast_arc
+        ));
     }
 }

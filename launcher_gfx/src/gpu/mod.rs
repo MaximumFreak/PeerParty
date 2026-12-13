@@ -420,10 +420,10 @@ impl PartialEq for PaneDraw {
 #[derive(Default)]
 struct UiLayers {
     rev: u64,
-    underlay: Option<super::gpu_egui::EguiLayer>,
+    underlay: Option<Arc<super::gpu_egui::EguiLayer>>,
     underlay_deltas: Vec<eframe::egui::TexturesDelta>,
     evict_underlay: bool,
-    overlay: Option<super::gpu_egui::EguiLayer>,
+    overlay: Option<Arc<super::gpu_egui::EguiLayer>>,
     overlay_deltas: Vec<eframe::egui::TexturesDelta>,
     evict_overlay: bool,
 }
@@ -665,8 +665,9 @@ impl Gpu {
         layer: Option<super::gpu_egui::EguiLayer>,
         delta: eframe::egui::TexturesDelta,
     ) {
+        let layer = layer.map(Arc::new);
         let mut ui = self.shared.ui.lock();
-        ui.underlay = layer;
+        let _prev_underlay = std::mem::replace(&mut ui.underlay, layer);
         if !delta.is_empty() {
             ui.underlay_deltas.push(delta);
         }
@@ -685,8 +686,9 @@ impl Gpu {
         delta: eframe::egui::TexturesDelta,
         size_override: Option<(u32, u32)>,
     ) {
+        let layer = layer.map(Arc::new);
         let mut ui = self.shared.ui.lock();
-        ui.underlay = layer;
+        let _prev_underlay = std::mem::replace(&mut ui.underlay, layer);
         if !delta.is_empty() {
             ui.underlay_deltas.push(delta);
         }
@@ -707,8 +709,9 @@ impl Gpu {
         layer: Option<super::gpu_egui::EguiLayer>,
         delta: eframe::egui::TexturesDelta,
     ) {
+        let layer = layer.map(Arc::new);
         let mut ui = self.shared.ui.lock();
-        ui.overlay = layer;
+        let _prev_overlay = std::mem::replace(&mut ui.overlay, layer);
         if !delta.is_empty() {
             ui.overlay_deltas.push(delta);
         }
@@ -727,6 +730,7 @@ impl Gpu {
         delta: eframe::egui::TexturesDelta,
         stage: Option<StageTransform>,
     ) {
+        let layer = layer.map(Arc::new);
         {
             let mut s = self.shared.stage.lock();
             if s.1 != stage {
@@ -735,12 +739,12 @@ impl Gpu {
             }
         }
         let mut ui = self.shared.ui.lock();
-        ui.underlay = None;
+        let _prev_underlay = ui.underlay.take();
         for mut d in ui.underlay_deltas.drain(..) {
             d.clear();
         }
         ui.evict_underlay = true;
-        ui.overlay = layer;
+        let _prev_overlay = std::mem::replace(&mut ui.overlay, layer);
         if !delta.is_empty() {
             ui.overlay_deltas.push(delta);
         }
