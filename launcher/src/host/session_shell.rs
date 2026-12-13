@@ -34,7 +34,7 @@ impl SessionHost {
     pub(super) fn seats_on_monitor(&self, target_mon: usize) -> Vec<usize> {
         let mut seats = Vec::new();
         for i in 0..self.instances.len() {
-            if self.instances[i].gone {
+            if self.instances[i].is_gone() {
                 continue;
             }
             let on_mon = self
@@ -63,7 +63,7 @@ impl SessionHost {
         let mut seats = self.seats_on_monitor(target_mon);
         let mut buttons = 0u32;
         for i in 0..self.instances.len() {
-            if self.instances[i].gone {
+            if self.instances[i].is_gone() {
                 continue;
             }
             let on_mon = self
@@ -79,7 +79,7 @@ impl SessionHost {
         if self.shell.ui.is_visible()
             && self.shell.monitor == Some(target_mon)
             && let Some(inv) = self.shell.invoker
-            && self.instances.get(inv).is_some_and(|c| !c.gone)
+            && self.instances.get(inv).is_some_and(|c| !c.is_gone())
         {
             buttons |= self.pane_pad(inv);
             if let Some(ports) = self.routing.seat_map.get(inv) {
@@ -135,7 +135,7 @@ impl SessionHost {
     }
 
     pub(super) fn studio_sync(&self) -> StudioSync {
-        if !self.perf.sync_frames {
+        if !*self.perf.sync_frames {
             StudioSync::Off
         } else {
             match self.perf.fps_cap.sync_divisor() {
@@ -522,11 +522,11 @@ impl SessionHost {
         let _ = input::take_hotkey();
         self.update_capture();
         for (ci, msg) in std::mem::take(&mut self.shell.pending_after_close) {
-            if self.instances.get(ci).is_some_and(|c| !c.gone) {
-                if matches!(msg, HostMsg::Paste | HostMsg::Accept { .. }) && ci != self.focus {
+            if self.instances.get(ci).is_some_and(|c| !c.is_gone()) {
+                if matches!(msg, HostMsg::Paste | HostMsg::Accept { .. }) && ci != *self.focus {
                     self.set_focus(ci);
                 }
-                if let Some(inst) = self.instances.get(ci).filter(|c| !c.gone) {
+                if let Some(inst) = self.instances.get(ci).filter(|c| !c.is_gone()) {
                     inst.send(&msg);
                 }
             }
@@ -556,7 +556,7 @@ impl SessionHost {
         if let Some(c) = self.compositor.as_ref() {
             let mut seen_mons: Vec<usize> = Vec::new();
             for i in 0..self.panes.len() {
-                if self.instances.get(i).is_some_and(|inst| inst.gone) {
+                if self.instances.get(i).is_some_and(|inst| inst.is_gone()) {
                     continue;
                 }
                 let m = c.pane_monitor(i);
@@ -576,10 +576,10 @@ impl SessionHost {
             let target_mon = self
                 .compositor
                 .as_ref()
-                .map_or(0, |c| c.pane_monitor(self.focus));
+                .map_or(0, |c| c.pane_monitor(*self.focus));
             self.open_shell_on(
                 target_mon,
-                Some(self.focus),
+                Some(*self.focus),
                 shell_ui::ShellTab::Layout,
                 "Ctrl+Alt+E",
                 true,
@@ -594,7 +594,7 @@ impl SessionHost {
             .compositor
             .as_ref()
             .filter(|c| c.hwnd() != 0)
-            .map(|c| c.pane_bounds(self.focus))
+            .map(|c| c.pane_bounds(*self.focus))
         else {
             return;
         };
@@ -619,7 +619,7 @@ impl SessionHost {
         let pad = self.studio_pad();
         self.layout_studio.open(
             slots,
-            self.focus,
+            *self.focus,
             self.studio_sync(),
             rect,
             self.prefs.overlay_scale,
@@ -863,7 +863,7 @@ impl SessionHost {
                             name,
                             muted: self.audio.is_slot_muted(i, inst.pid),
                             starting: false,
-                            gone: inst.gone,
+                            gone: inst.is_gone(),
                             input_summary,
                         }
                     }
@@ -890,7 +890,7 @@ impl SessionHost {
             players: self.build_studio_players(total),
             screen: (bounds.width, bounds.height),
             monitor_count,
-            keyboard: (!self.routing.kbm_off).then_some(self.focus),
+            keyboard: (!*self.routing.kbm_off).then_some(*self.focus),
             zoomed,
             sync: self.studio_sync(),
             pictures: (0..total)
@@ -985,9 +985,10 @@ impl SessionHost {
             .max(30)
     }
 
-    /// Zero-allocation fingerprint of cheap host state that can change externally without
-    /// going through an explicit `bump_shell_view()` call (pane GPU live/fallback transitions,
-    /// controller button highlights, active monitor/tab/zoom, and Inputs-tab live input).
+    /// Zero-allocation fingerprint of external (non-`Tracked`) host state that can change
+    /// without mutating a `Tracked<T>` field (pane GPU live/fallback transitions, compositor
+    /// zoom/scale/render-scale overrides, controller topology/button highlights, active
+    /// monitor/tab, and Inputs-tab live input).
     fn shell_fast_sig(
         &mut self,
         shell_mon: usize,
@@ -999,12 +1000,7 @@ impl SessionHost {
             h ^= v;
             h = h.wrapping_mul(0x100000001b3);
         };
-        mix(self.instances.len() as u64);
-        mix(self.stagger.total_count as u64);
-        mix(self.focus as u64);
-        mix(u64::from(self.routing.kbm_off));
         mix(self.input.pad_topology_sig());
-        mix(u64::from(self.close.is_closing()));
         mix(shell_mon as u64);
         mix(mon_count as u64);
         mix(active_mon_bounds.x as u64);
@@ -1028,12 +1024,13 @@ impl SessionHost {
             mix(u64::from(c.upscale()));
             mix(u64::from(c.render_scale()));
         }
-        for (i, inst) in self.instances.iter().enumerate() {
-            let mut bits = u64::from(inst.gone);
+        for i in 0..self.instances.len() {
+            let mut bits = 0u64;
             if let Some(c) = self.compositor.as_ref() {
                 bits |= u64::from(c.is_gpu_live(i)) << 1;
                 bits |= u64::from(c.is_dwm_fallback(i)) << 2;
                 bits |= u64::from(c.pane_render_scale(i)) << 8;
+                bits |= u64::from(c.pane_render_scale_override(i).unwrap_or(0)) << 16;
             }
             let pad_pressed = (self.pane_pad(i) & PAD_BUTTONS) != 0;
             bits |= u64::from(pad_pressed) << 3;
@@ -1063,7 +1060,7 @@ impl SessionHost {
                     .unwrap_or_else(|| crate::t!("overlay.player_n", n = i + 1))
             };
             let pad_pressed = (self.pane_pad(i) & PAD_BUTTONS) != 0;
-            let visual_state = if inst.gone {
+            let visual_state = if inst.is_gone() {
                 shell_ui::PaneVisualState::Closed
             } else if self.compositor.as_ref().is_some_and(|c| c.is_gpu_live(i)) {
                 shell_ui::PaneVisualState::GpuLive
@@ -1079,7 +1076,7 @@ impl SessionHost {
             players.push(shell_ui::ShellPlayerRow {
                 index: i,
                 name,
-                gone: inst.gone,
+                gone: inst.is_gone(),
                 visual_state,
                 muted: self.audio.is_slot_muted(i, inst.pid),
                 zoomed: self
@@ -1091,7 +1088,7 @@ impl SessionHost {
         }
         // Keep staggered copies visible as "Starting…" rows in the Local Players card
         // until `stagger_tick()` spawns them.
-        for i in self.instances.len()..self.stagger.total_count {
+        for i in self.instances.len()..*self.stagger.total_count {
             players.push(shell_ui::ShellPlayerRow {
                 index: i,
                 name: crate::t!("overlay.player_n", n = i + 1),
@@ -1117,12 +1114,9 @@ impl SessionHost {
         }
         let game = self.cur().state.clone();
         let copies: Vec<ui::GameState> = self.instances.iter().map(|i| i.state.clone()).collect();
-        let focus_copy = self.focus.min(copies.len().saturating_sub(1));
-        let firewall = self
-            .panes
-            .get(self.focus)
-            .and_then(|p| p.overlay.firewall.clone());
-        let fps_cap_u16 = match self.perf.fps_cap {
+        let focus_copy = (*self.focus).min(copies.len().saturating_sub(1));
+        let firewall = self.firewall_status.clone();
+        let fps_cap_u16 = match *self.perf.fps_cap {
             crate::launch::FpsCap::Fixed(n) => n,
             _ => 0,
         };
@@ -1195,7 +1189,7 @@ impl SessionHost {
         } else {
             (false, Vec::new(), Vec::new(), Vec::new(), Vec::new())
         };
-        let gone_count = self.instances.iter().filter(|i| i.gone).count();
+        let gone_count = self.instances.iter().filter(|i| i.is_gone()).count();
         let total_players = self.stagger.total_count.max(self.instances.len()).max(1);
         let pane_render_scales: Vec<u8> = (0..total_players)
             .map(|i| {
@@ -1235,8 +1229,8 @@ impl SessionHost {
             focus_copy,
             firewall,
             room_code: (!self.prefs.room.is_empty()).then(|| self.prefs.room.clone()),
-            kbm_off: self.routing.kbm_off,
-            kbm_player: (!self.routing.kbm_off).then_some(self.focus),
+            kbm_off: *self.routing.kbm_off,
+            kbm_player: (!*self.routing.kbm_off).then_some(*self.focus),
             sync: self.studio_sync(),
             fps_cap: fps_cap_u16,
             upscale: self
@@ -1250,11 +1244,11 @@ impl SessionHost {
             pane_render_scales,
             pane_scale_overrides,
             pane_fps_caps,
-            vram_budget_at_launch: self.perf.vram_budget_at_launch,
-            vram_budget_saved: self.perf.vram_budget_saved,
-            cpu_balance_at_launch: self.perf.cpu_balance_at_launch,
-            cpu_balance_live: self.perf.cpu_balance_live,
-            priority_boost: self.perf.priority_boost,
+            vram_budget_at_launch: *self.perf.vram_budget_at_launch,
+            vram_budget_saved: *self.perf.vram_budget_saved,
+            cpu_balance_at_launch: *self.perf.cpu_balance_at_launch,
+            cpu_balance_live: *self.perf.cpu_balance_live,
+            priority_boost: *self.perf.priority_boost,
             perf_hud: perf::PerfHudMode::from_pref(&self.prefs.perf_hud),
             perf_hud_graph: self.prefs.perf_hud_graph,
             monitor_count: mon_count,
@@ -1317,9 +1311,9 @@ impl SessionHost {
         let fast_sig = self.shell_fast_sig(shell_mon, mon_count, active_mon_bounds);
         if fast_sig != self.shell.last_fast_sig {
             self.shell.last_fast_sig = fast_sig;
-            self.bump_shell_view();
+            self.bump_external_view();
         }
-        let view_gen = self.shell.view_gen;
+        let view_gen = self.view_gen();
         let pad = self.shell_pad(shell_mon);
         let use_gpu = self
             .compositor

@@ -55,7 +55,7 @@ pub fn sample_instances(
                     name,
                     pid: inst.pid,
                     launch_pid,
-                    gone: inst.gone,
+                    gone: inst.is_gone(),
                     generation,
                     seq,
                     ring_perf,
@@ -96,7 +96,7 @@ fn active_pids(instances: &[InstanceConn]) -> Vec<u32> {
     {
         instances
             .iter()
-            .filter(|i| !i.gone)
+            .filter(|i| !i.is_gone())
             .map(|i| {
                 if i.launch_pid != 0 {
                     i.launch_pid
@@ -111,7 +111,7 @@ fn active_pids(instances: &[InstanceConn]) -> Vec<u32> {
     {
         instances
             .iter()
-            .filter(|i| !i.gone && i.pid != 0)
+            .filter(|i| !i.is_gone() && i.pid != 0)
             .map(|i| i.pid)
             .collect()
     }
