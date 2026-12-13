@@ -829,3 +829,60 @@ fn vulkan_egui_renders_meshes_scissors_and_texture_updates() {
     }
     drop(b);
 }
+
+#[test]
+fn pane_quad_push_rects_y_flip_matches_shader_for_all_rotations() {
+    // Mirrors `compositor.vert` for gl_VertexIndex 0..4 and returns (screen_pos, sampled_uv).
+    let eval_verts = |ndc: [f32; 4], uv_r: [f32; 4], rot: u8| -> Vec<([f32; 2], [f32; 2])> {
+        (0..4u32)
+            .map(|vi| {
+                let x = (vi & 1) as f32;
+                let y = ((vi >> 1) & 1) as f32;
+                let pos = [
+                    ndc[0] + (ndc[2] - ndc[0]) * x,
+                    ndc[1] + (ndc[3] - ndc[1]) * y,
+                ];
+                let q = match rot & 3 {
+                    1 => [y, 1.0 - x],
+                    2 => [1.0 - x, 1.0 - y],
+                    3 => [1.0 - y, x],
+                    _ => [x, y],
+                };
+                let out_uv = [uv_r[0] + q[0] * uv_r[2], uv_r[1] + q[1] * uv_r[3]];
+                (pos, out_uv)
+            })
+            .collect()
+    };
+
+    let dest = [-0.5, -0.25, 0.75, 0.5];
+    let uv = [0.1, 0.2, 0.7, 0.9];
+    for rot in 0..4u8 {
+        let (ndc_n, uv_n) = render::pane_quad_push_rects(dest, uv, rot, false);
+        let (ndc_f, uv_f) = render::pane_quad_push_rects(dest, uv, rot, true);
+        // CAS sharpening in compositor.frag requires non-negative uv_rect.zw.
+        assert!(uv_f[2] >= 0.0 && uv_f[3] >= 0.0, "rot {rot}: {uv_f:?}");
+
+        let normal = eval_verts(ndc_n, uv_n, rot);
+        let flipped = eval_verts(ndc_f, uv_f, rot);
+        for (pos_n, uv_expected) in &normal {
+            let (_, uv_got) = flipped
+                .iter()
+                .find(|(pos_f, _)| {
+                    (pos_f[0] - pos_n[0]).abs() < 1e-5 && (pos_f[1] - pos_n[1]).abs() < 1e-5
+                })
+                .expect("matching screen corner");
+            assert!(
+                (uv_got[0] - uv_expected[0]).abs() < 1e-5,
+                "rot {rot} corner {pos_n:?}: u got {} expected {}",
+                uv_got[0],
+                uv_expected[0]
+            );
+            assert!(
+                (uv_got[1] - (1.0 - uv_expected[1])).abs() < 1e-5,
+                "rot {rot} corner {pos_n:?}: v got {} expected {}",
+                uv_got[1],
+                1.0 - uv_expected[1]
+            );
+        }
+    }
+}

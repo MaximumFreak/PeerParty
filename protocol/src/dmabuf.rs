@@ -83,6 +83,9 @@ pub struct DmabufSurface {
     pub plane_count: u8,
     pub slot_count: u8,
     pub planes: [DmabufPlane; MAX_PLANES],
+    /// `true` when the exported image is stored bottom-up (OpenGL origin) and must
+    /// be vertically flipped by the host compositor shader.
+    pub y_flip: bool,
 }
 
 /// Layer -> host notification that `slot` of `generation` holds a newly copied frame.
@@ -236,7 +239,7 @@ impl DmabufMsg {
 
     /// Encodes this message into its fixed little-endian binary wire representation.
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(HEADER_LEN + 66);
+        let mut out = Vec::with_capacity(HEADER_LEN + 67);
         self.encode_into(&mut out);
         out
     }
@@ -276,6 +279,7 @@ impl DmabufMsg {
                     w.u32(p.offset);
                     w.u32(p.stride);
                 }
+                w.bool(s.y_flip);
             }
             DmabufMsg::Frame(f) => {
                 w.u32(f.generation);
@@ -350,6 +354,7 @@ impl DmabufMsg {
                     plane.offset = r.u32()?;
                     plane.stride = r.u32()?;
                 }
+                let y_flip = r.bool()?;
                 if !planes[..usize::from(plane_count)]
                     .iter()
                     .all(|p| p.stride > 0)
@@ -367,6 +372,7 @@ impl DmabufMsg {
                     plane_count,
                     slot_count,
                     planes,
+                    y_flip,
                 })
             }
             TAG_FRAME => {
@@ -501,6 +507,7 @@ mod tests {
             plane_count: 2,
             slot_count: frame_ring::SLOTS as u8,
             planes,
+            y_flip: false,
         }
     }
 
@@ -519,6 +526,15 @@ mod tests {
             DmabufMsg::Surface(sample_surface()).expected_fds(),
             frame_ring::SLOTS
         );
+
+        let mut flipped = sample_surface();
+        flipped.y_flip = true;
+        let flipped_msg = DmabufMsg::Surface(flipped);
+        let flipped_enc = flipped_msg.encode();
+        assert_eq!(DmabufMsg::decode(&flipped_enc), Some(flipped_msg));
+        let mut bad_flip = flipped_enc;
+        *bad_flip.last_mut().unwrap() = 2;
+        assert_eq!(DmabufMsg::decode(&bad_flip), None);
 
         let frame_sync = DmabufMsg::Frame(DmabufFrame {
             generation: 2,

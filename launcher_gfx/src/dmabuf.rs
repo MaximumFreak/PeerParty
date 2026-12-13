@@ -911,6 +911,7 @@ mod imp {
                 plane_count: 1,
                 slot_count: SLOTS as u8,
                 planes,
+                y_flip: false,
             }
         }
 

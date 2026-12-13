@@ -536,6 +536,7 @@ mod tests {
             plane_count: 1,
             slot_count: 1,
             planes,
+            y_flip: false,
         });
         let payload = surface.encode();
 

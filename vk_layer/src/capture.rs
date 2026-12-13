@@ -349,6 +349,7 @@ impl SwapchainCapture {
             plane_count: surface_plane_count as u8,
             slot_count: SLOTS as u8,
             planes: surface_planes,
+            y_flip: false,
         };
 
         let send_res = client.send_msg(&DmabufMsg::Surface(surface), &export_fds);
