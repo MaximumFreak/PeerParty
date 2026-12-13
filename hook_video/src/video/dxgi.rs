@@ -25,7 +25,7 @@
 //! Vulkan hooks see the same frames, last: they draw and copy them, and this side only
 //! reports the viewport (`super::lower_layer_presents`).
 
-use peerparty_core::sync::traced::Mutex;
+use peerparty_base::sync::traced::Mutex;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 

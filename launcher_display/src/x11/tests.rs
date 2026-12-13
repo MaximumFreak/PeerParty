@@ -1,4 +1,4 @@
-use peerparty_core::sync::Mutex;
+use peerparty_base::sync::Mutex;
 use std::ffi::c_long;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};

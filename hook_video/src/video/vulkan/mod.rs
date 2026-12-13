@@ -35,8 +35,8 @@
 //! to its swap chains' usage, and the loader's exports of these functions patched too
 //! (for games that call them directly rather than through the lookups).
 
-use peerparty_core::sync::RwLock;
-use peerparty_core::sync::traced::Mutex;
+use peerparty_base::sync::RwLock;
+use peerparty_base::sync::traced::Mutex;
 use std::collections::HashMap;
 use std::ffi::{CStr, c_char};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

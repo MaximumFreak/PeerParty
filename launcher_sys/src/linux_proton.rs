@@ -580,7 +580,7 @@ fn prefix_slug(exe: &Path) -> String {
 }
 
 fn fnv1a(bytes: &[u8]) -> u32 {
-    peerparty_core::hash::fnv1a32(bytes)
+    peerparty_base::hash::fnv1a32(bytes)
 }
 
 fn normalize_tool_name(s: &str) -> String {

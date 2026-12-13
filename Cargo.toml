@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["launcher", "launcher_rt", "launcher_input", "launcher_gfx", "launcher_sys", "launcher_ui_kit", "launcher_display", "launcher_layout", "launcher_scan", "launcher_perf", "launcher_overlay", "launcher_steamos", "launcher_shell_ui", "hook", "hook_rt", "hook_demonware", "hook_eos", "hook_galaxy", "hook_gfwl", "hook_input", "hook_photon", "hook_playfab", "hook_rallyhere", "hook_steam", "hook_ugs", "hook_video", "hook_voice", "hook_xboxlive", "core", "protocol", "vk_layer"]
+members = ["launcher", "launcher_rt", "launcher_input", "launcher_gfx", "launcher_sys", "launcher_ui_kit", "launcher_display", "launcher_layout", "launcher_scan", "launcher_perf", "launcher_overlay", "launcher_steamos", "launcher_shell_ui", "hook", "hook_rt", "hook_demonware", "hook_eos", "hook_galaxy", "hook_gfwl", "hook_input", "hook_photon", "hook_playfab", "hook_rallyhere", "hook_steam", "hook_ugs", "hook_video", "hook_voice", "hook_xboxlive", "base", "core", "protocol", "vk_layer"]
 
 [workspace.package]
 # Tagged `v<version>` in git; peerparty.exe adds the commits since that tag (launcher/build.rs).
@@ -28,6 +28,16 @@ question_mark = "allow"
 struct_excessive_bools = "warn"
 
 [workspace.dependencies]
+eframe = { version = "0.37", default-features = false }
+image = { version = "0.25", default-features = false }
+libc = "0.2"
+regex = "1"
+retour = "0.3.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+wayland-client = { version = "0.31", features = ["system", "dlopen"] }
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 windows-sys = { version = "0.61", features = [
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Devices_Display",
@@ -69,6 +79,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+winresource = "0.1"
 
 # retour 0.3.1 writes a relocated RIP displacement over the last four bytes of the
 # instruction, which corrupts `cmp dword [rip+d], imm8` and crashed a game.

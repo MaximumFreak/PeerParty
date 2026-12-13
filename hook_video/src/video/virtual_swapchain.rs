@@ -13,7 +13,7 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use peerparty_core::sync::traced::Mutex;
+use peerparty_base::sync::traced::Mutex;
 use peerparty_protocol::env;
 use peerparty_protocol::frame_ring::{
     COLOR_SPACE_HDR10, COLOR_SPACE_SCRGB, COLOR_SPACE_SRGB, SLOTS,

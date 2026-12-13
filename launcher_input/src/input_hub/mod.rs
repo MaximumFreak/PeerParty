@@ -950,7 +950,7 @@ pub fn ensure_kbm_monitor() {}
 
 /// The keyboards and mice raw input / evdev has seen, written by the dedicated input thread.
 #[cfg(any(windows, unix))]
-pub(super) fn raw_kbm() -> &'static peerparty_core::sync::Mutex<Kbm> {
-    static KBM: std::sync::OnceLock<peerparty_core::sync::Mutex<Kbm>> = std::sync::OnceLock::new();
+pub(super) fn raw_kbm() -> &'static peerparty_base::sync::Mutex<Kbm> {
+    static KBM: std::sync::OnceLock<peerparty_base::sync::Mutex<Kbm>> = std::sync::OnceLock::new();
     KBM.get_or_init(Default::default)
 }

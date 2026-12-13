@@ -18,7 +18,7 @@
 //! PeerParty's own voice chat sees every endpoint (`unfiltered`): the echo canceller
 //! numbers them as Windows does.
 
-use peerparty_core::sync::traced::Mutex;
+use peerparty_base::sync::traced::Mutex;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 

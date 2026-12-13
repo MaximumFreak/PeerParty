@@ -26,7 +26,7 @@ pub fn pixel_frames(compositor: Option<&str>) -> bool {
 
 /// A random suffix for the names nothing should guess.
 fn token() -> String {
-    peerparty_core::inet::crypto::random_array::<8>()
+    peerparty_base::random_array::<8>()
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
@@ -60,7 +60,7 @@ unsafe impl Sync for RingBlock {}
 
 #[cfg(windows)]
 fn wide(s: &str) -> Vec<u16> {
-    peerparty_core::wide_str(s)
+    peerparty_base::wide_str(s)
 }
 
 #[cfg(windows)]

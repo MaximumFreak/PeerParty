@@ -6,16 +6,16 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-image = { version = "0.25", default-features = false, features = ["png"] }
-peerparty_core = { path = "../core" }
+image = { workspace = true, features = ["png"] }
+peerparty_base = { path = "../base" }
 peerparty_launcher_rt = { path = "../launcher_rt" }
 peerparty_launcher_sys = { path = "../launcher_sys" }
 peerparty_protocol = { path = "../protocol" }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde = { workspace = true }
+serde_json = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
-libc = "0.2"
+libc = { workspace = true }
 peerparty_launcher_display = { path = "../launcher_display" }
 
 [lints]

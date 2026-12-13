@@ -2,7 +2,7 @@
 //! shared-memory overlay pixels and reads lock-free complete frames for the graphics
 //! backends to composite onto the game's back buffer.
 
-use peerparty_core::sync::Mutex;
+use peerparty_base::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
 use peerparty_protocol::shm::{FrameHeader, HEADER_SIZE, fits};

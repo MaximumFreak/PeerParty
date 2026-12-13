@@ -379,7 +379,7 @@ pub use unix::*;
 
 #[cfg(unix)]
 mod unix {
-    use peerparty_core::sync::{Condvar, Mutex};
+    use peerparty_base::sync::{Condvar, Mutex};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};

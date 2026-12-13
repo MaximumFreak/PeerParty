@@ -42,7 +42,7 @@ mod renderer;
 #[cfg(test)]
 mod tests;
 
-use peerparty_core::sync::Mutex;
+use peerparty_base::sync::Mutex;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread::JoinHandle;
@@ -55,7 +55,7 @@ use windows_sys::Win32::System::Threading::{CreateEventW, SetEvent};
 
 use render_loop::{pack_size_override, run};
 
-use peerparty_core::wide_str as wide;
+use peerparty_base::wide_str as wide;
 use peerparty_launcher_rt::os::windows::{Guid, com_release as release};
 
 const IID_IDXGIFACTORY1: Guid = Guid(
@@ -179,7 +179,7 @@ fn system_proc(dll: &str, name: &std::ffi::CStr) -> Option<usize> {
 
 /// A random suffix for the names nothing should guess.
 fn token() -> String {
-    peerparty_core::inet::crypto::random_array::<8>()
+    peerparty_base::random_array::<8>()
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()

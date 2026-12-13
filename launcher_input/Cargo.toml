@@ -6,7 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-peerparty_core = { path = "../core" }
+peerparty_base = { path = "../base" }
 peerparty_launcher_rt = { path = "../launcher_rt" }
 peerparty_protocol = { path = "../protocol" }
 
@@ -14,7 +14,7 @@ peerparty_protocol = { path = "../protocol" }
 windows-sys = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
-libc = "0.2"
+libc = { workspace = true }
 
 [lints]
 workspace = true

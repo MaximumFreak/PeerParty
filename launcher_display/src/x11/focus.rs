@@ -1,7 +1,7 @@
 //! Desktop Mode and native Wayland focus tracking, peer XID registry, and `/proc`
 //! session process-tree matching.
 
-use peerparty_core::sync::Mutex;
+use peerparty_base::sync::Mutex;
 use std::ffi::{c_int, c_uint};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;

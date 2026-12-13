@@ -16,7 +16,7 @@
 //! account under `<demonware>\user\<title>\<account>\` and returned on reads (tasks 12,
 //! 13, 16), keeping each split-screen player's profile separate.
 
-use peerparty_core::sync::traced;
+use peerparty_base::sync::traced;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};

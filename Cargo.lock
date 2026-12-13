@@ -1923,15 +1923,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "peerparty_base"
+version = "1.5.4"
+dependencies = [
+ "getrandom 0.2.17",
+ "hmac",
+ "peerparty_protocol",
+ "sha2",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "peerparty_core"
 version = "1.5.4"
 dependencies = [
  "chacha20poly1305",
  "ed25519-dalek",
- "getrandom 0.2.17",
  "hkdf",
- "hmac",
  "libc",
+ "peerparty_base",
  "peerparty_core",
  "sha2",
  "windows-sys 0.61.2",
@@ -1969,7 +1979,7 @@ dependencies = [
 name = "peerparty_hook_demonware"
 version = "1.5.4"
 dependencies = [
- "peerparty_core",
+ "peerparty_base",
  "peerparty_hook_rt",
  "peerparty_protocol",
  "retour",
@@ -2011,7 +2021,7 @@ dependencies = [
 name = "peerparty_hook_input"
 version = "1.5.4"
 dependencies = [
- "peerparty_core",
+ "peerparty_base",
  "peerparty_hook_rt",
  "peerparty_protocol",
  "retour",
@@ -2079,7 +2089,7 @@ dependencies = [
 name = "peerparty_hook_video"
 version = "1.5.4"
 dependencies = [
- "peerparty_core",
+ "peerparty_base",
  "peerparty_hook_rt",
  "peerparty_protocol",
  "retour",
@@ -2112,7 +2122,7 @@ name = "peerparty_launcher_display"
 version = "1.5.4"
 dependencies = [
  "libc",
- "peerparty_core",
+ "peerparty_base",
  "peerparty_launcher_gfx",
  "peerparty_launcher_input",
  "peerparty_launcher_rt",
@@ -2128,7 +2138,7 @@ version = "1.5.4"
 dependencies = [
  "eframe",
  "libc",
- "peerparty_core",
+ "peerparty_base",
  "peerparty_launcher_input",
  "peerparty_launcher_rt",
  "peerparty_protocol",
@@ -2140,7 +2150,7 @@ name = "peerparty_launcher_input"
 version = "1.5.4"
 dependencies = [
  "libc",
- "peerparty_core",
+ "peerparty_base",
  "peerparty_launcher_rt",
  "peerparty_protocol",
  "windows-sys 0.61.2",
@@ -2165,7 +2175,7 @@ version = "1.5.4"
 dependencies = [
  "eframe",
  "image",
- "peerparty_core",
+ "peerparty_base",
  "peerparty_launcher_gfx",
  "peerparty_launcher_input",
  "peerparty_launcher_layout",
@@ -2195,7 +2205,7 @@ name = "peerparty_launcher_rt"
 version = "1.5.4"
 dependencies = [
  "libc",
- "peerparty_core",
+ "peerparty_base",
  "peerparty_protocol",
  "regex",
  "serde",
@@ -2246,7 +2256,7 @@ version = "1.5.4"
 dependencies = [
  "image",
  "libc",
- "peerparty_core",
+ "peerparty_base",
  "peerparty_launcher_display",
  "peerparty_launcher_rt",
  "peerparty_launcher_sys",
@@ -2261,7 +2271,7 @@ version = "1.5.4"
 dependencies = [
  "image",
  "libc",
- "peerparty_core",
+ "peerparty_base",
  "peerparty_launcher_rt",
  "peerparty_protocol",
  "serde",
@@ -2275,7 +2285,7 @@ name = "peerparty_launcher_ui_kit"
 version = "1.5.4"
 dependencies = [
  "eframe",
- "peerparty_core",
+ "peerparty_base",
  "peerparty_launcher_input",
  "peerparty_launcher_rt",
  "peerparty_launcher_sys",

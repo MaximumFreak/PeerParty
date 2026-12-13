@@ -21,7 +21,7 @@
 //!
 //! A copy alone (no input block) has the real cursor, and its calls go through.
 
-use peerparty_core::sync::{Mutex, traced};
+use peerparty_base::sync::{Mutex, traced};
 use std::cell::Cell;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};

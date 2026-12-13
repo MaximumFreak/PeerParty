@@ -8,7 +8,7 @@
 //! - `gamebar`: Windows Game Bar stub (not present on Linux).
 
 pub mod input {
-    use peerparty_core::sync::Mutex;
+    use peerparty_base::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
     #[derive(Clone, Copy, Debug, PartialEq)]

@@ -14,7 +14,7 @@
 
 pub mod handoff;
 
-use peerparty_core::sync::Mutex;
+use peerparty_base::sync::Mutex;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;

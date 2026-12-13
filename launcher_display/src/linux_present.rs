@@ -1453,7 +1453,7 @@ mod tests {
     fn sync_overlays_shares_arc_egui_layers_without_deep_clone() {
         use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64};
 
-        use peerparty_core::sync::Mutex;
+        use peerparty_base::sync::Mutex;
         use peerparty_launcher_rt::display::MonitorBounds;
 
         let shared = Shared {

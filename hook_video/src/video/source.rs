@@ -16,7 +16,7 @@
 //! `ICvar::FindCommandBase` (after verifying the `ConCommandBase` layout and
 //! name) and restored once the viewport updates or times out.
 
-use peerparty_core::sync::traced::Mutex;
+use peerparty_base::sync::traced::Mutex;
 use std::ffi::{CStr, c_char};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};

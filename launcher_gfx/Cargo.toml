@@ -6,8 +6,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-eframe = { version = "0.37", default-features = false }
-peerparty_core = { path = "../core" }
+eframe = { workspace = true }
+peerparty_base = { path = "../base" }
 peerparty_launcher_rt = { path = "../launcher_rt" }
 peerparty_protocol = { path = "../protocol" }
 
@@ -16,7 +16,7 @@ peerparty_launcher_input = { path = "../launcher_input" }
 windows-sys = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
-libc = "0.2"
+libc = { workspace = true }
 
 [lints]
 workspace = true

@@ -4,7 +4,7 @@
 //! Neutrals lean slightly blue so the accent light reads warm against them; the accent
 //! is a clear blue with a violet partner for gradients. Text never sits on pure black.
 
-use peerparty_core::sync::Mutex;
+use peerparty_base::sync::Mutex;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;

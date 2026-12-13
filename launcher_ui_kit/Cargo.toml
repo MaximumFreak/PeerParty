@@ -6,8 +6,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-eframe = { version = "0.37", default-features = false }
-peerparty_core = { path = "../core" }
+eframe = { workspace = true }
+peerparty_base = { path = "../base" }
 peerparty_launcher_input = { path = "../launcher_input" }
 peerparty_launcher_rt = { path = "../launcher_rt" }
 peerparty_launcher_sys = { path = "../launcher_sys" }
@@ -16,7 +16,7 @@ peerparty_launcher_sys = { path = "../launcher_sys" }
 windows-sys = { workspace = true }
 
 [dev-dependencies]
-regex = "1"
+regex = { workspace = true }
 
 [lints]
 workspace = true

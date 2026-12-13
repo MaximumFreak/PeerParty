@@ -24,7 +24,7 @@ mod vkshaders;
 pub(crate) mod vram;
 mod vulkan;
 
-use peerparty_core::sync::{Mutex, traced};
+use peerparty_base::sync::{Mutex, traced};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use peerparty_protocol::ipc::HookMsg;

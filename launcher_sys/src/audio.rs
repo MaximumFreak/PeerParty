@@ -297,7 +297,7 @@ fn parse_pactl_sink_inputs(output: &str, pids: &HashSet<u32>) -> Vec<u32> {
 
 #[cfg(unix)]
 mod unix_audio {
-    use peerparty_core::sync::{Condvar, Mutex};
+    use peerparty_base::sync::{Condvar, Mutex};
     use std::collections::{HashMap, HashSet};
     use std::io::{BufRead, BufReader};
     use std::process::{Child, Command, Stdio};

@@ -19,7 +19,7 @@
 use std::io::Read;
 use std::path::Path;
 
-use peerparty_core::unhex;
+use peerparty_base::unhex;
 use sha2::{Digest, Sha256};
 
 pub fn sha256(data: &[u8]) -> [u8; 32] {
@@ -88,7 +88,7 @@ pub fn read_checksum(text: &str, file: &str) -> Option<([u8; 32], Option<u64>)> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use peerparty_core::hex;
+    use peerparty_base::hex;
 
     #[test]
     fn reads_checksum_files_in_either_form() {

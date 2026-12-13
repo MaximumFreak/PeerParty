@@ -15,9 +15,7 @@ mod env;
 #[cfg(test)]
 mod fuzz_tests;
 pub mod fwd;
-pub mod hash;
 mod hello;
-mod hex;
 mod id;
 pub mod identity_key;
 pub mod inet;
@@ -25,17 +23,13 @@ mod lan;
 mod link;
 mod lobby;
 mod mesh;
-pub mod own;
-pub mod redact;
 pub mod sha1;
-pub mod sync;
 mod sys;
 #[cfg(any(test, feature = "test-util"))]
 #[doc(hidden)]
 pub mod test_ports;
 mod wire;
 
-pub use hex::{hex, unhex};
 pub use id::{Identity, PeerId, take_slot_from, want_name, want_slot};
 pub use lan::{
     ChanInfo, ChanState, ChannelKind, CloseReason, Event, JoinCheck, Lan, LobbyError, MemberStatus,
@@ -48,28 +42,11 @@ pub use lobby::{
     Attr, Filter, Lobby, Member, Op, Permission, Query, Value, find_attr, remove_attr, set_attr,
 };
 pub use mesh::DISCOVERY_PORT;
-pub use wire::JoinResult;
-
-#[cfg(any(test, feature = "test-util"))]
-static LOOPBACK_OVERRIDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Forces [`loopback_only`] on for this test binary without mutating the process environment.
-#[cfg(any(test, feature = "test-util"))]
+#[cfg(feature = "test-util")]
 #[doc(hidden)]
-pub fn force_loopback_for_test() {
-    LOOPBACK_OVERRIDE.store(true, std::sync::atomic::Ordering::Relaxed);
-}
-
-/// `PEERPARTY_LOOPBACK=1`: sockets bind to 127.0.0.1 and no beacons are broadcast, so
-/// nothing listens on the network (the tests: no Windows Firewall prompts). Copies on one
-/// PC still meet through the peer board.
-pub fn loopback_only() -> bool {
-    #[cfg(any(test, feature = "test-util"))]
-    if LOOPBACK_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed) {
-        return true;
-    }
-    std::env::var(env::LOOPBACK).is_ok_and(|v| v == "1")
-}
+pub use peerparty_base::force_loopback_for_test;
+pub use peerparty_base::{hash, hex, loopback_only, own, redact, sync, unhex, wide_str};
+pub use wire::JoinResult;
 
 /// The IPv4 addresses this PC has on its network interfaces (loopback included), as the
 /// system lists them. Opens no socket.
@@ -100,11 +77,6 @@ pub fn bind_ip() -> std::net::Ipv4Addr {
     } else {
         std::net::Ipv4Addr::UNSPECIFIED
     }
-}
-
-/// Encodes `s` as a NUL-terminated UTF-16 string for Win32 wide APIs.
-pub fn wide_str(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(Some(0)).collect()
 }
 
 /// A setting from the environment: trimmed, `None` when unset or empty.
@@ -217,18 +189,5 @@ mod accept_tests {
         assert!(accept_with_deadline(&listener, Duration::from_millis(30)).is_none());
         assert!(t0.elapsed() >= Duration::from_millis(15));
         assert!(t0.elapsed() < Duration::from_secs(1));
-    }
-}
-
-#[cfg(test)]
-mod wide_tests {
-    use super::wide_str;
-
-    #[test]
-    fn wide_str_nul_terminates_ascii_and_unicode() {
-        assert_eq!(wide_str(""), vec![0]);
-        assert_eq!(wide_str("AB"), vec![b'A' as u16, b'B' as u16, 0]);
-        let w = wide_str("a\u{1F3AE}");
-        assert_eq!(w, vec![b'a' as u16, 0xD83C, 0xDFAE, 0]);
     }
 }

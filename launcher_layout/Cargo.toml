@@ -6,7 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-eframe = { version = "0.37", default-features = false }
+eframe = { workspace = true }
 peerparty_launcher_display = { path = "../launcher_display" }
 peerparty_launcher_gfx = { path = "../launcher_gfx" }
 peerparty_launcher_input = { path = "../launcher_input" }

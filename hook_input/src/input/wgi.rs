@@ -15,7 +15,7 @@
 //!   (split screen seats gamepads) and read at rest. Vibration reaches the copy's own
 //!   controller alone: its gamepad once learnt, else its XInput slot.
 
-use peerparty_core::sync::{Mutex, traced};
+use peerparty_base::sync::{Mutex, traced};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 

@@ -285,7 +285,7 @@ static FAKE_SLOT0: AtomicBool = AtomicBool::new(true);
 /// What slot 0 holds (B, unless a test says otherwise).
 static FAKE_SLOT0_BUTTONS: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0x2000);
 /// The tests that change FAKE_SLOT0 / FAKE_SLOT0_BUTTONS run one at a time.
-static FAKE_LOCK: peerparty_core::sync::Mutex<()> = peerparty_core::sync::Mutex::new(());
+static FAKE_LOCK: peerparty_base::sync::Mutex<()> = peerparty_base::sync::Mutex::new(());
 
 /// A controller that's plugged in but never used (a controller app's parked virtual
 /// pad) takes no seat: the one used after it takes seat 0, and it gets seat 1 only
@@ -440,7 +440,7 @@ fn home_counts_only_after_it_was_seen_up() {
 static FAKE_PADS: [std::sync::atomic::AtomicU32; 4] =
     [const { std::sync::atomic::AtomicU32::new(u32::MAX) }; 4];
 /// The tests that use FAKE_PADS run one at a time.
-static FAKE_PADS_LOCK: peerparty_core::sync::Mutex<()> = peerparty_core::sync::Mutex::new(());
+static FAKE_PADS_LOCK: peerparty_base::sync::Mutex<()> = peerparty_base::sync::Mutex::new(());
 unsafe extern "system" fn fake_pads(pad: u32, s: *mut [u8; STATE_LEN]) -> u32 {
     match FAKE_PADS
         .get(pad as usize)
@@ -1167,7 +1167,7 @@ fn haptic_params_and_roundtrip() {
 #[cfg(windows)]
 #[test]
 fn xinput_rumble_starts_rate_limits_and_stops_cleanly() {
-    use peerparty_core::sync::Mutex as StdMutex;
+    use peerparty_base::sync::Mutex as StdMutex;
     static CALLS: StdMutex<Vec<(u32, u16, u16)>> = StdMutex::new(Vec::new());
     unsafe extern "system" fn fake_set(slot: u32, vib: *const XInputVibration) -> u32 {
         let v = unsafe { *vib };

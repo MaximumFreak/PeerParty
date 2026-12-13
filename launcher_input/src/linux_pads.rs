@@ -30,7 +30,7 @@ pub fn input_seq() -> u64 {
 /// and invokes the registered host wake callback so the session loop pushes the new state
 /// to `input_shm` without waiting for a periodic poll tick.
 #[cfg(any(unix, test))]
-pub(crate) fn publish_state(state: &peerparty_core::sync::Mutex<State>, next: State) -> bool {
+pub(crate) fn publish_state(state: &peerparty_base::sync::Mutex<State>, next: State) -> bool {
     crate::pad::publish_hid_state(state, next)
 }
 
@@ -596,13 +596,13 @@ pub fn is_event_node_name(name: &str) -> bool {
 
 /// Stable 64-bit FNV-1a hash for `EVIOCGUNIQ` / `EVIOCGPHYS` device pinning keys.
 fn fnv1a64(bytes: &[u8]) -> u64 {
-    peerparty_core::hash::fnv1a64(bytes)
+    peerparty_base::hash::fnv1a64(bytes)
 }
 
 /// Finding and reading the devices.
 #[cfg(unix)]
 mod device {
-    use peerparty_core::sync::Mutex;
+    use peerparty_base::sync::Mutex;
     use std::io::Read;
     use std::os::fd::AsRawFd;
     use std::sync::Arc;
@@ -2134,7 +2134,7 @@ mod tests {
             wakes_cb.fetch_add(1, Ordering::Relaxed);
         })));
 
-        let state = peerparty_core::sync::Mutex::new(State::default());
+        let state = peerparty_base::sync::Mutex::new(State::default());
         let seq0 = input_seq();
 
         // Identical state must not bump seq or fire the wake callback.

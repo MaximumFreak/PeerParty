@@ -99,7 +99,7 @@ fn start(ip: Ipv4Addr) {
     STARTED.get_or_init(|| {
         match TcpListener::bind(SocketAddrV4::new(ip, PORT)) {
             Ok(listener) => {
-                peerparty_core::own::tcp(PORT).forever();
+                peerparty_base::own::tcp(PORT).forever();
                 log!("demonware lobby service on {ip}:{PORT} (tcp)");
                 let _ = std::thread::Builder::new()
                     .name("peerparty-demonware-lobby".into())
@@ -115,7 +115,7 @@ fn start(ip: Ipv4Addr) {
         }
         match UdpSocket::bind(SocketAddrV4::new(ip, PORT)) {
             Ok(sock) => {
-                peerparty_core::own::udp(PORT).forever();
+                peerparty_base::own::udp(PORT).forever();
                 log!("demonware stun service on {ip}:{PORT} (udp)");
                 let _ = std::thread::Builder::new()
                     .name("peerparty-demonware-stun".into())

@@ -160,7 +160,7 @@ fn local_ip_only(s: &str) -> String {
     s.trim()
         .parse::<std::net::IpAddr>()
         .ok()
-        .filter(|ip| peerparty_core::inet::redact::is_local(*ip))
+        .filter(|ip| peerparty_base::redact::is_local(*ip))
         .map(|ip| ip.to_string())
         .unwrap_or_default()
 }
@@ -175,9 +175,7 @@ fn no_ip(s: &str) -> String {
                 .ok()
                 .or_else(|| core.parse::<std::net::SocketAddr>().ok().map(|a| a.ip()));
             match ip {
-                Some(ip) if !peerparty_core::inet::redact::is_local(ip) => {
-                    w.replace(core, "hidden")
-                }
+                Some(ip) if !peerparty_base::redact::is_local(ip) => w.replace(core, "hidden"),
                 _ => w.to_string(),
             }
         })
@@ -221,7 +219,7 @@ impl Peer {
             return None;
         }
         let ip: std::net::IpAddr = self.ip.parse().ok()?;
-        peerparty_core::inet::redact::is_local(ip).then(|| ip.to_string())
+        peerparty_base::redact::is_local(ip).then(|| ip.to_string())
     }
 
     /// Where they play from, in a few words (the profile's first row, the "playing too" toast).

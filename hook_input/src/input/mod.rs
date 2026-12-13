@@ -91,7 +91,7 @@ use xinput::{
 #[allow(unused_imports)]
 pub(crate) use xinput::{pack_xinput_state, virtual_capabilities};
 
-use peerparty_core::sync::Mutex;
+use peerparty_base::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Once, OnceLock};
 

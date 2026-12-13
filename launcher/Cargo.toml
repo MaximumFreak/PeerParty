@@ -25,13 +25,13 @@ peerparty_protocol = { path = "../protocol" }
 # The launcher window (src/ui), shown when peerparty.exe starts with no arguments.
 # No built-in fonts (the system's are used, ui/theme.rs), no link opening (platform::
 # open_url) and no image loaders (ui/covers.rs): together they were 1.4 MB of the exe.
-eframe = { version = "0.37", default-features = false, features = ["glow", "clipboard"] }
-image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+eframe = { workspace = true, features = ["glow", "clipboard"] }
+image = { workspace = true, features = ["jpeg", "png"] }
 rfd = "0.17"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde = { workspace = true }
+serde_json = { workspace = true }
 # Checking a downloaded update against its release checksum (src/release.rs).
-sha2 = "0.10"
+sha2 = { workspace = true }
 
 # The Win32 side (backend/windows, platform/windows.rs, host's windows and hooks).
 [target.'cfg(windows)'.dependencies]
@@ -40,8 +40,8 @@ windows-sys = { workspace = true }
 # Linux and other Unix systems: mmap for the overlay's frame file, evdev controllers,
 # process checks (backend/linux, platform/linux.rs); the window through X11 or Wayland.
 [target.'cfg(unix)'.dependencies]
-libc = "0.2"
-eframe = { version = "0.37", default-features = false, features = ["x11", "wayland"] }
+libc = { workspace = true }
+eframe = { workspace = true, features = ["x11", "wayland"] }
 
 [build-dependencies]
 # The exe icon's larger images (build.rs); already in the build through image.
@@ -50,11 +50,11 @@ png = "0.18"
 # The version number in peerparty.exe's file properties (build.rs), when built on
 # Windows (build.rs runs on the building system, so this is the host's, not the target's).
 [target.'cfg(windows)'.build-dependencies]
-winresource = "0.1"
+winresource = { workspace = true }
 
 # Tests only: the name matchers (ui/pattern.rs, ui/mainexe.rs) are checked against it.
 [dev-dependencies]
-regex = "1"
+regex = { workspace = true }
 
 [lints]
 workspace = true
