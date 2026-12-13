@@ -140,6 +140,16 @@ struct Slot(u64);
 impl Slot {
     fn register() -> Slot {
         let id = NEXT_THREAD.fetch_add(1, Ordering::Relaxed);
+        // On Windows, a third-party DLL's DllMain(DLL_THREAD_ATTACH) can call a
+        // hooked Win32 API that locks a traced::Mutex on a newly spawned Rust
+        // thread *before* std's thread_start calls set_current(). Calling
+        // std::thread::current() here would initialize std's CURRENT TLS slot
+        // early and make thread_start abort with 0xC0000409 ("current thread
+        // handle already set during thread spawn"). Resolve Windows thread
+        // names lazily via GetThreadDescription instead.
+        #[cfg(windows)]
+        let name = String::new();
+        #[cfg(not(windows))]
         let name = std::thread::current().name().unwrap_or("?").to_owned();
         registry().threads.insert(
             id,
@@ -156,8 +166,14 @@ impl Slot {
 impl Drop for Slot {
     fn drop(&mut self) {
         let _ = ID.try_with(|c| c.set(UNKNOWN));
+        #[cfg(windows)]
+        let exiting_name = current_os_thread_name();
         let mut reg = registry();
         if let Some(t) = reg.threads.get_mut(&self.0) {
+            #[cfg(windows)]
+            if t.name.is_empty() {
+                t.name = exiting_name.unwrap_or_else(|| "?".to_owned());
+            }
             t.alive = false;
         }
         reg.dead.push_back(self.0);
@@ -172,6 +188,78 @@ impl Drop for Slot {
 #[cfg(windows)]
 fn os_thread_id() -> u32 {
     unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() }
+}
+
+#[cfg(windows)]
+fn os_thread_name_of_handle(handle: windows_sys::Win32::Foundation::HANDLE) -> Option<String> {
+    use std::sync::OnceLock;
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+
+    type GetThreadDescriptionFn =
+        unsafe extern "system" fn(windows_sys::Win32::Foundation::HANDLE, *mut *mut u16) -> i32;
+
+    static FN: OnceLock<Option<GetThreadDescriptionFn>> = OnceLock::new();
+    let get_desc = (*FN.get_or_init(|| unsafe {
+        const KERNEL32: &[u16] = &[
+            b'k' as u16,
+            b'e' as u16,
+            b'r' as u16,
+            b'n' as u16,
+            b'e' as u16,
+            b'l' as u16,
+            b'3' as u16,
+            b'2' as u16,
+            0,
+        ];
+        let h = GetModuleHandleW(KERNEL32.as_ptr());
+        if h.is_null() {
+            return None;
+        }
+        let p = GetProcAddress(h, c"GetThreadDescription".as_ptr().cast());
+        p.map(|f| std::mem::transmute::<_, GetThreadDescriptionFn>(f))
+    }))?;
+
+    let mut ptr: *mut u16 = std::ptr::null_mut();
+    let hr = unsafe { get_desc(handle, &mut ptr) };
+    if hr < 0 || ptr.is_null() {
+        return None;
+    }
+    let mut len = 0usize;
+    unsafe {
+        while *ptr.add(len) != 0 {
+            len += 1;
+        }
+        let slice = std::slice::from_raw_parts(ptr, len);
+        let s = String::from_utf16_lossy(slice);
+        LocalFree(ptr.cast());
+        if s.is_empty() { None } else { Some(s) }
+    }
+}
+
+#[cfg(windows)]
+fn current_os_thread_name() -> Option<String> {
+    os_thread_name_of_handle(unsafe { windows_sys::Win32::System::Threading::GetCurrentThread() })
+}
+
+#[cfg(windows)]
+fn os_thread_name_by_tid(tid: u32) -> Option<String> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenThread, THREAD_QUERY_LIMITED_INFORMATION};
+
+    if tid == 0 {
+        return None;
+    }
+    if tid == os_thread_id() {
+        return current_os_thread_name();
+    }
+    let handle = unsafe { OpenThread(THREAD_QUERY_LIMITED_INFORMATION, 0, tid) };
+    if handle.is_null() {
+        return None;
+    }
+    let name = os_thread_name_of_handle(handle);
+    unsafe { CloseHandle(handle) };
+    name
 }
 
 #[cfg(not(windows))]
@@ -598,8 +686,32 @@ fn fnv(words: &[u64]) -> u64 {
 
 fn who(reg: &Registry, id: u64) -> String {
     match reg.threads.get(&id) {
-        Some(t) if t.tid != 0 => format!("thread #{id} \"{}\" (tid {})", t.name, t.tid),
-        Some(t) => format!("thread #{id} \"{}\"", t.name),
+        Some(t) => {
+            #[cfg(windows)]
+            let resolved;
+            #[cfg(windows)]
+            let name = if !t.name.is_empty() {
+                t.name.as_str()
+            } else {
+                resolved = if t.alive {
+                    os_thread_name_by_tid(t.tid)
+                } else {
+                    None
+                };
+                resolved.as_deref().unwrap_or("?")
+            };
+            #[cfg(not(windows))]
+            let name = if t.name.is_empty() {
+                "?"
+            } else {
+                t.name.as_str()
+            };
+            if t.tid != 0 {
+                format!("thread #{id} \"{name}\" (tid {})", t.tid)
+            } else {
+                format!("thread #{id} \"{name}\"")
+            }
+        }
         None if id == UNKNOWN => "an exiting thread".to_owned(),
         None => format!("thread #{id}"),
     }
