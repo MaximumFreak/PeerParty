@@ -49,9 +49,41 @@ impl Directory {
     }
 }
 
-/// `xuid(123)` -> 123.
+fn hex(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+pub(super) fn percent_decode(s: &str) -> String {
+    if !s.contains('%') {
+        return s.to_string();
+    }
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && let (Some(hi), Some(lo)) = (hex(b[i + 1]), hex(b[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// `xuid(123)` (including percent-encoded `xuid%28123%29`) -> 123.
 pub fn parse_xuid(seg: &str) -> Option<u64> {
-    seg.strip_prefix("xuid(")?.strip_suffix(')')?.parse().ok()
+    let decoded = percent_decode(seg);
+    decoded.strip_prefix("xuid(")?.strip_suffix(')')?.parse().ok()
 }
 
 /// The user a `/users/<who>/...` path is about: `me` is this copy's player.
@@ -59,8 +91,11 @@ fn who(seg: &str, dir: &Directory) -> Option<u64> {
     if seg.eq_ignore_ascii_case("me") { Some(dir.me.xuid) } else { parse_xuid(seg) }
 }
 
-fn query<'a>(q: &'a str, key: &str) -> Option<&'a str> {
-    q.split('&').filter_map(|kv| kv.split_once('=')).find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| v)
+pub(super) fn query(q: &str, key: &str) -> Option<String> {
+    q.split('&')
+        .filter_map(|kv| kv.split_once('='))
+        .find(|(k, _)| k.eq_ignore_ascii_case(key))
+        .map(|(_, v)| percent_decode(v))
 }
 
 fn xuid_json(x: u64) -> Json {
@@ -105,13 +140,15 @@ pub fn route(service: &str, method: &str, path_and_query: &str, body: &Json, dir
         // GET /users/xuid(X)/profile/settings?settings=Gamertag,...
         ("profile", ["users", w, "profile", "settings"]) if get => {
             let Some(w) = who(w, dir) else { return not_found() };
-            let settings: Vec<&str> = query(q, "settings").map(|s| s.split(',').collect()).unwrap_or_default();
+            let raw = query(q, "settings");
+            let settings: Vec<&str> = raw.as_deref().map(|s| s.split(',').collect()).unwrap_or_default();
             ok(profiles(dir, &[w], &settings))
         }
         // GET /users/me/profile/settings/people/People?settings=...
         ("profile", ["users", w, "profile", "settings", "people", group]) if get => {
             let Some(w) = who(w, dir) else { return not_found() };
-            let settings: Vec<&str> = query(q, "settings").map(|s| s.split(',').collect()).unwrap_or_default();
+            let raw = query(q, "settings");
+            let settings: Vec<&str> = raw.as_deref().map(|s| s.split(',').collect()).unwrap_or_default();
             let ids: Vec<u64> = if is_favorite_group(group) { Vec::new() } else { dir.friends_of(w).iter().map(|p| p.xuid).collect() };
             ok(profiles(dir, &ids, &settings))
         }
@@ -138,8 +175,9 @@ pub fn route(service: &str, method: &str, path_and_query: &str, body: &Json, dir
         }
         // GET /users/xuid(X)/permission/validate?setting=..&target=xuid(Y)
         ("privacy", ["users", _, "permission", "validate"]) if get => {
-            let target = query(q, "target").and_then(parse_xuid).unwrap_or(0);
-            ok(allowed(dir, target, query(q, "setting").unwrap_or_default(), true))
+            let target = query(q, "target").as_deref().and_then(parse_xuid).unwrap_or(0);
+            let setting = query(q, "setting").unwrap_or_default();
+            ok(allowed(dir, target, &setting, true))
         }
         // POST /users/xuid(X)/permission/validate {"users":[{"xuid":..}],"permissions":[..]}
         ("privacy", ["users", _, "permission", "validate"]) if post => ok(permissions(dir, body)),
@@ -155,7 +193,7 @@ fn is_favorite_group(s: &str) -> bool {
 fn people(dir: &Directory, who: u64, q: &str) -> Json {
     let all = dir.friends_of(who);
     // Nobody is a favourite.
-    let all = if query(q, "view").is_some_and(is_favorite_group) { Vec::new() } else { all };
+    let all = if query(q, "view").as_deref().is_some_and(is_favorite_group) { Vec::new() } else { all };
     let start: usize = query(q, "startIndex").and_then(|s| s.parse().ok()).unwrap_or(0);
     let max: usize = query(q, "maxItems").and_then(|s| s.parse().ok()).filter(|n| *n > 0).unwrap_or(usize::MAX);
     let page: Vec<Json> = all.iter().skip(start).take(max).map(|p| person(p)).collect();
@@ -256,16 +294,18 @@ fn presence(dir: &Directory, xuid: u64) -> Json {
 }
 
 fn presence_batch(dir: &Directory, body: &Json) -> Json {
-    let ids: Vec<u64> = if body.get("users").as_arr().is_empty() {
+    let ids: Vec<u64> = if !body.get("users").as_arr().is_empty() {
+        xuids(body.get("users"))
+    } else if let Some(group) = body.get("group").as_str() {
         // A social group ("People", "Favorites") of groupXuid or this copy's player.
-        if body.get("group").as_str().is_some_and(is_favorite_group) {
+        if is_favorite_group(group) {
             Vec::new()
         } else {
             let owner = xuids(&Json::Arr(vec![body.get("groupXuid").clone()])).first().copied().filter(|&x| x != 0).unwrap_or(dir.me.xuid);
             dir.friends_of(owner).iter().map(|p| p.xuid).collect()
         }
     } else {
-        xuids(body.get("users"))
+        Vec::new()
     };
     let online_only = matches!(body.get("onlineOnly"), Json::Bool(true));
     Json::Arr(
@@ -577,6 +617,30 @@ mod tests {
         assert_eq!(call("social", "GET", "/users/xuid(1)/summary", "").0, 404);
         assert_eq!(call("profile", "DELETE", "/users/batch/profile/settings", "").0, 404);
         assert_eq!(parse_xuid("xuid(42)"), Some(42));
+        assert_eq!(parse_xuid("xuid%2842%29"), Some(42));
         assert_eq!(parse_xuid("gt(42)"), None);
+    }
+
+    #[test]
+    fn percent_encoded_queries_and_empty_presence_batch() {
+        let mut d = dir();
+        d.peers[1].quiet = true;
+        let (status, text) = route(
+            "privacy",
+            "GET",
+            "/users/xuid(2533274800000001)/permission/validate?setting=CommunicateUsingVoice&target=xuid%282533274800000003%29",
+            &Json::Null,
+            &d,
+        );
+        assert_eq!(status, 200);
+        assert_eq!(Json::parse(&text).unwrap().get("isAllowed"), &Json::Bool(false));
+
+        let (status, j) = call("profile", "GET", "/users/me/profile/settings?settings=Gamertag%2CGameDisplayName", "");
+        assert_eq!(status, 200);
+        assert_eq!(j.get("profileUsers").as_arr()[0].get("settings").as_arr().len(), 2);
+
+        let (status, j) = call("userpresence", "POST", "/users/batch", r#"{"users":[]}"#);
+        assert_eq!(status, 200);
+        assert!(j.as_arr().is_empty());
     }
 }

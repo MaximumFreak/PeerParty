@@ -79,13 +79,15 @@ crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn connect(session: usize, server: *const u16, port: u16, reserved: u32) -> usize {
         let h = unsafe { CONNECT.get().unwrap().call(session, server, port, reserved) };
         if h != 0 {
-            let host = wstr(server).to_ascii_lowercase();
+            let host = wstr(server).trim_end_matches('.').to_ascii_lowercase();
+            let mut s = crate::sys::lock(&H);
             if host.ends_with(".xboxlive.com") {
-                let mut s = crate::sys::lock(&H);
                 if s.hosts.len() >= KEEP {
                     s.hosts.clear();
                 }
                 s.hosts.insert(h, host);
+            } else {
+                s.hosts.remove(&h);
             }
         }
         h
@@ -103,13 +105,26 @@ crate::sys::ffi::ffi_fn! {
         flags: u32,
     ) -> usize {
         let h = unsafe { OPEN.get().unwrap().call(connection, verb, object, version, referrer, accept, flags) };
-        let Some(host) = crate::sys::lock(&H).hosts.get(&connection).cloned() else { return h };
+        if h == 0 {
+            return 0;
+        }
+        let host = {
+            let mut s = crate::sys::lock(&H);
+            match s.hosts.get(&connection).cloned() {
+                Some(host) => host,
+                None => {
+                    s.requests.remove(&h);
+                    return h;
+                }
+            }
+        };
         let verb = Some(wstr(verb)).filter(|v| !v.is_empty()).unwrap_or_else(|| "GET".into()).to_ascii_uppercase();
         let path = Some(wstr(object)).filter(|p| !p.is_empty()).unwrap_or_else(|| "/".into());
         if let Some(x) = super::own_xuid_in(&host, &path) {
             super::learn(x);
         }
         if crate::curl::xcurl_traced() {
+            crate::sys::lock(&H).requests.remove(&h);
             return h;
         }
         if crate::curl::trace() {

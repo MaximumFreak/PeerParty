@@ -104,7 +104,11 @@ where
     crate::sys::detour::try_arm(slot, target, detour, "xgameui", label, true) == crate::sys::detour::Armed::Hooked
 }
 unsafe fn slot(obj: usize, i: usize) -> usize {
-    unsafe { *(*(obj as *const *const usize)).add(i) }
+    let vtbl = unsafe { *(obj as *const *const usize) };
+    if vtbl.is_null() {
+        return 0;
+    }
+    unsafe { *vtbl.add(i) }
 }
 
 /// The method at `i`, if it's xgameruntime's (a sanity check on the slot numbers).
@@ -201,8 +205,10 @@ unsafe fn threading<R>(f: impl FnOnce(usize) -> R) -> Option<R> {
         return None;
     }
     let r = f(obj);
-    let release: unsafe extern "system" fn(usize) -> u32 = unsafe { std::mem::transmute(slot(obj, 2)) };
-    unsafe { release(obj) };
+    if let Some(rel) = unsafe { method(obj, 2) } {
+        let release: unsafe extern "system" fn(usize) -> u32 = unsafe { std::mem::transmute(rel) };
+        unsafe { release(obj) };
+    }
     Some(r)
 }
 
@@ -215,15 +221,18 @@ crate::sys::ffi::ffi_fn! {
 /// Shows the overlay's invite page and finishes the game's request. None when there's
 /// no overlay (Xbox's screen is shown then).
 fn take(async_block: usize, what: &str) -> Option<i32> {
-    if !crate::ipc::connected() || !crate::overlay::page("invite", None) {
-        log!("xgameui: {what}: no peerparty overlay, Xbox's screen opens");
+    if async_block == 0 || !crate::ipc::connected() || !crate::overlay::page("invite", None) {
+        if async_block != 0 {
+            log!("xgameui: {what}: no peerparty overlay, Xbox's screen opens");
+        }
         return None;
     }
     // Marked before it starts: the game may ask for the result as soon as it's done.
     crate::sys::lock(&OURS).get_or_insert_with(HashSet::new).insert(async_block);
     let hr = unsafe {
         threading(|t| {
-            let run: unsafe extern "system" fn(usize, usize, AsyncWork) -> i32 = std::mem::transmute(slot(t, SLOT_RUN));
+            let Some(run_addr) = method(t, SLOT_RUN) else { return E_FAIL };
+            let run: unsafe extern "system" fn(usize, usize, AsyncWork) -> i32 = std::mem::transmute(run_addr);
             run(t, async_block, done)
         })
     }
@@ -242,7 +251,8 @@ fn result(async_block: usize) -> Option<i32> {
     }
     unsafe {
         threading(|t| {
-            let status: unsafe extern "system" fn(usize, usize, u8) -> i32 = std::mem::transmute(slot(t, SLOT_GET_STATUS));
+            let Some(status_addr) = method(t, SLOT_GET_STATUS) else { return 0 };
+            let status: unsafe extern "system" fn(usize, usize, u8) -> i32 = std::mem::transmute(status_addr);
             status(t, async_block, 0)
         })
     }
