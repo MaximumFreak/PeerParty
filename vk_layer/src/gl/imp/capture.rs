@@ -11,15 +11,15 @@ use std::time::Duration;
 use peerparty_protocol::dmabuf::{DmabufFrame, DmabufMsg, MAX_DIMENSION};
 use peerparty_protocol::frame_ring::{FLAG_COMPOSITOR_LIVE, SLOTS};
 
-use crate::capture::poll_sync_fd_signaled;
+use crate::capture::{poll_sync_fd_signaled, should_upgrade_on_host_caps};
 use crate::ipc::DmabufClient;
 use crate::pace::{FramePacer, PaceRing};
 use crate::sync::Mutex;
 use crate::vk;
 
 use super::super::{
-    SyncRelayOutcome, on_drawable_change, select_free_slot, should_skip_real_swap,
-    upright_blit_rect,
+    DefaultFbProps, SyncRelayOutcome, is_default_read_buffer, on_drawable_change, select_free_slot,
+    should_skip_real_swap, upright_blit_rect,
 };
 use super::export::{create_egl_capture, create_vk_mem_capture};
 use super::symbols::{GlFuncs, egl_funcs};
@@ -31,6 +31,7 @@ use super::{gl_layer_enabled, gl_skip_swap_enabled};
 
 struct GlBlitStateGuard {
     gl: GlFuncs,
+    use_dsa: bool,
     prev_read_fbo: i32,
     prev_draw_fbo: i32,
     prev_read_buf: i32,
@@ -40,7 +41,37 @@ struct GlBlitStateGuard {
 }
 
 impl GlBlitStateGuard {
-    unsafe fn enter(gl: GlFuncs, check_srgb: bool) -> Self {
+    /// Direct State Access fast path (`glBlitNamedFramebuffer`): skips querying and
+    /// mutating `GL_READ_FRAMEBUFFER_BINDING`, `GL_DRAW_FRAMEBUFFER_BINDING`, and
+    /// `GL_READ_BUFFER`, cutting per-frame synchronous `glthread` round-trips down to
+    /// `GL_SCISSOR_TEST` (and `GL_FRAMEBUFFER_SRGB` only when the default framebuffer
+    /// is sRGB-encoded).
+    unsafe fn enter_dsa(gl: GlFuncs, check_srgb: bool) -> Self {
+        let prev_scissor = unsafe { (gl.is_enabled)(GL_SCISSOR_TEST) } != 0;
+        let prev_srgb = check_srgb
+            && gl.has_framebuffer_srgb
+            && unsafe { (gl.is_enabled)(GL_FRAMEBUFFER_SRGB) } != 0;
+        unsafe {
+            if prev_scissor {
+                (gl.disable)(GL_SCISSOR_TEST);
+            }
+            if prev_srgb {
+                (gl.disable)(GL_FRAMEBUFFER_SRGB);
+            }
+        }
+        Self {
+            gl,
+            use_dsa: true,
+            prev_read_fbo: -1,
+            prev_draw_fbo: -1,
+            prev_read_buf: -1,
+            changed_read_buf: false,
+            prev_scissor,
+            prev_srgb,
+        }
+    }
+
+    unsafe fn enter(gl: GlFuncs, check_srgb: bool, skip_read_buf_query: bool) -> Self {
         let mut prev_read_fbo = 0i32;
         let mut prev_draw_fbo = 0i32;
         let mut prev_read_buf = -1i32;
@@ -50,7 +81,7 @@ impl GlBlitStateGuard {
         unsafe {
             (gl.get_integerv)(GL_READ_FRAMEBUFFER_BINDING, &mut prev_read_fbo);
             (gl.get_integerv)(GL_DRAW_FRAMEBUFFER_BINDING, &mut prev_draw_fbo);
-            if prev_read_fbo == 0 {
+            if !skip_read_buf_query && prev_read_fbo == 0 {
                 (gl.get_integerv)(GL_READ_BUFFER, &mut prev_read_buf);
             }
         }
@@ -62,7 +93,9 @@ impl GlBlitStateGuard {
         unsafe {
             if prev_read_fbo != 0 {
                 (gl.bind_framebuffer)(GL_READ_FRAMEBUFFER, 0);
-                (gl.get_integerv)(GL_READ_BUFFER, &mut prev_read_buf);
+                if !skip_read_buf_query {
+                    (gl.get_integerv)(GL_READ_BUFFER, &mut prev_read_buf);
+                }
             }
             if prev_scissor {
                 (gl.disable)(GL_SCISSOR_TEST);
@@ -73,6 +106,7 @@ impl GlBlitStateGuard {
         }
         Self {
             gl,
+            use_dsa: false,
             prev_read_fbo,
             prev_draw_fbo,
             prev_read_buf,
@@ -99,13 +133,18 @@ impl Drop for GlBlitStateGuard {
             if self.prev_scissor {
                 (self.gl.enable)(GL_SCISSOR_TEST);
             }
-            if self.changed_read_buf && self.prev_read_buf >= 0 {
-                (self.gl.read_buffer)(self.prev_read_buf as u32);
+            if !self.use_dsa {
+                if self.changed_read_buf && self.prev_read_buf >= 0 {
+                    (self.gl.read_buffer)(self.prev_read_buf as u32);
+                }
+                if self.prev_read_fbo != 0 {
+                    (self.gl.bind_framebuffer)(
+                        GL_READ_FRAMEBUFFER,
+                        self.prev_read_fbo.max(0) as u32,
+                    );
+                }
+                (self.gl.bind_framebuffer)(GL_DRAW_FRAMEBUFFER, self.prev_draw_fbo.max(0) as u32);
             }
-            if self.prev_read_fbo != 0 {
-                (self.gl.bind_framebuffer)(GL_READ_FRAMEBUFFER, self.prev_read_fbo.max(0) as u32);
-            }
-            (self.gl.bind_framebuffer)(GL_DRAW_FRAMEBUFFER, self.prev_draw_fbo.max(0) as u32);
         }
     }
 }
@@ -152,11 +191,11 @@ pub(super) struct GlSurfaceCapture {
     pub(super) height: u32,
     pub(super) is_egl: bool,
     pub(super) has_native_fence: bool,
+    pub(super) negotiated_with_caps: bool,
     pub(super) egl_dpy: *mut c_void,
     pub(super) slots: Vec<GlSlot>,
-    /// Cached `(is_double_buffered, needs_srgb_disable)` of the default framebuffer,
-    /// queried once on first blit for this surface.
-    pub(super) default_fb_props: Option<(bool, bool)>,
+    /// Cached default-framebuffer properties, queried once on first blit for this surface.
+    pub(super) default_fb_props: Option<DefaultFbProps>,
     pub(super) seq: u32,
 }
 
@@ -450,10 +489,24 @@ pub(super) unsafe fn capture_current_frame(
         }
     }
 
-    let need_rebuild = match entry.capture.as_ref() {
-        Some(c) => c.width != width || c.height != height,
-        None => true,
-    };
+    let upgrade_tiled = entry.capture.as_ref().is_some_and(|c| {
+        !c.is_egl
+            && should_upgrade_on_host_caps(
+                c.negotiated_with_caps,
+                vk_alloc
+                    .as_ref()
+                    .is_some_and(GlxVkAllocator::supports_drm_modifiers),
+                entry.force_linear,
+                vk_alloc.as_ref().and_then(GlxVkAllocator::local_modifiers),
+                client.host_caps(),
+                37,
+            )
+    });
+    let need_rebuild = upgrade_tiled
+        || match entry.capture.as_ref() {
+            Some(c) => c.width != width || c.height != height,
+            None => true,
+        };
     if need_rebuild {
         if entry.failed_dims == Some((width, height)) {
             entry.skipped_since_real = 0;
@@ -471,11 +524,27 @@ pub(super) unsafe fn capture_current_frame(
         {
             unsafe { create_egl_capture(&gl, egl, egl_dpy, egl_ctx, width, height, client) }
                 .or_else(|| unsafe {
-                    create_vk_mem_capture(&gl, vk_alloc, vk_alloc_attempted, width, height, client)
+                    create_vk_mem_capture(
+                        &gl,
+                        vk_alloc,
+                        vk_alloc_attempted,
+                        width,
+                        height,
+                        entry.force_linear,
+                        client,
+                    )
                 })
         } else {
             unsafe {
-                create_vk_mem_capture(&gl, vk_alloc, vk_alloc_attempted, width, height, client)
+                create_vk_mem_capture(
+                    &gl,
+                    vk_alloc,
+                    vk_alloc_attempted,
+                    width,
+                    height,
+                    entry.force_linear,
+                    client,
+                )
             }
         };
         match created {
@@ -512,11 +581,35 @@ pub(super) unsafe fn capture_current_frame(
     };
 
     let slot_fbo = cap.slots[slot_idx].fbo;
+    if let Some(props) = cap.default_fb_props
+        && props.default_read_buf_ok
+        && let Some(blit_named) = gl.blit_named_framebuffer
     {
-        let check_srgb = cap.default_fb_props.is_none_or(|(_, srgb)| srgb);
-        let mut guard = unsafe { GlBlitStateGuard::enter(gl, check_srgb) };
-        let is_double_buffered = match cap.default_fb_props {
-            Some((double_buf, _)) => double_buf,
+        // DSA fast path: avoids querying/mutating READ/DRAW_FRAMEBUFFER_BINDING and
+        // GL_READ_BUFFER on every frame.
+        let _guard = unsafe { GlBlitStateGuard::enter_dsa(gl, props.needs_srgb_disable) };
+        unsafe {
+            blit_named(
+                0,
+                slot_fbo,
+                sx0,
+                sy0,
+                sx1,
+                sy1,
+                sx0,
+                sy0,
+                sx1,
+                sy1,
+                GL_COLOR_BUFFER_BIT,
+                GL_NEAREST as u32,
+            );
+        }
+    } else {
+        let check_srgb = cap.default_fb_props.is_none_or(|p| p.needs_srgb_disable);
+        let skip_read_buf = cap.default_fb_props.is_some_and(|p| p.default_read_buf_ok);
+        let mut guard = unsafe { GlBlitStateGuard::enter(gl, check_srgb, skip_read_buf) };
+        let props = match cap.default_fb_props {
+            Some(p) => p,
             None => {
                 let mut double_buf = 1i32;
                 if !gl.is_gles {
@@ -552,18 +645,25 @@ pub(super) unsafe fn capture_current_frame(
                 } else {
                     gl.has_framebuffer_srgb
                 };
-                cap.default_fb_props = Some((is_double, needs_srgb_disable));
-                is_double
+                let p = DefaultFbProps {
+                    is_double_buffered: is_double,
+                    needs_srgb_disable,
+                    default_read_buf_ok: is_default_read_buffer(guard.prev_read_buf, is_double),
+                };
+                cap.default_fb_props = Some(p);
+                p
             }
         };
         // Single-pass upright blit works for both MSAA resolves and non-MSAA backbuffers;
         // the host compositor performs the vertical flip in its shader (`y_flip = true`).
         unsafe {
-            guard.set_read_buffer(if is_double_buffered {
-                GL_BACK
-            } else {
-                GL_FRONT
-            });
+            if !skip_read_buf {
+                guard.set_read_buffer(if props.is_double_buffered {
+                    GL_BACK
+                } else {
+                    GL_FRONT
+                });
+            }
             (gl.bind_framebuffer)(GL_DRAW_FRAMEBUFFER, slot_fbo);
             (gl.blit_framebuffer)(
                 sx0,

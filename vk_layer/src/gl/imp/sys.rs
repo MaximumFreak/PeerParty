@@ -43,6 +43,7 @@ pub(super) const GL_ALREADY_SIGNALED: u32 = 0x911A;
 pub(super) const GL_CONDITION_SATISFIED: u32 = 0x911C;
 pub(super) const GL_TEXTURE_TILING_EXT: u32 = 0x9580;
 pub(super) const GL_DEDICATED_MEMORY_OBJECT_EXT: u32 = 0x9581;
+pub(super) const GL_OPTIMAL_TILING_EXT: i32 = 0x9584;
 pub(super) const GL_LINEAR_TILING_EXT: i32 = 0x9585;
 pub(super) const GL_HANDLE_TYPE_OPAQUE_FD_EXT: u32 = 0x9586;
 pub(super) const GL_LAYOUT_GENERAL_EXT: u32 = 0x958D;
@@ -113,6 +114,8 @@ pub(super) type PfnGlFramebufferTexture2D = unsafe extern "C" fn(u32, u32, u32, 
 pub(super) type PfnGlCheckFramebufferStatus = unsafe extern "C" fn(u32) -> u32;
 pub(super) type PfnGlBlitFramebuffer =
     unsafe extern "C" fn(i32, i32, i32, i32, i32, i32, i32, i32, u32, u32);
+pub(super) type PfnGlBlitNamedFramebuffer =
+    unsafe extern "C" fn(u32, u32, i32, i32, i32, i32, i32, i32, i32, i32, u32, u32);
 pub(super) type PfnGlReadBuffer = unsafe extern "C" fn(u32);
 pub(super) type PfnGlGetIntegerv = unsafe extern "C" fn(u32, *mut i32);
 pub(super) type PfnGlGetFramebufferAttachmentParameteriv =

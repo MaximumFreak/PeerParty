@@ -19,7 +19,7 @@
 
 use peerparty_base::sync::traced::Mutex;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use retour::GenericDetour;
 
@@ -67,15 +67,19 @@ struct Gl {
 
 static GL: OnceLock<Option<Gl>> = OnceLock::new();
 
-/// PeerParty's context for one window (or, for a device context without one, that device
-/// context), the overlay's texture in it, its size and frame, and the frames for the
-/// session's window.
+/// PeerParty's per-window OpenGL state: an optional private context (created lazily for
+/// overlay rendering or swaps without a current game context), the overlay texture, and
+/// capture/readback state tied to `capture_ctx`.
 struct Ctx {
-    /// The device context it was last made current on.
+    /// The device context it was last used on.
     dc: usize,
     /// The window (0: a device context without one, known by `dc`).
     hwnd: usize,
+    /// PeerParty's private OpenGL context (0 until lazily created for overlay rendering
+    /// or when the game swaps with no current context).
     ctx: usize,
+    /// The OpenGL context (`old_ctx` or `ctx`) that owns `capture` and `readback`.
+    capture_ctx: usize,
     tex: u32,
     size: (u32, u32),
     seq: Option<u32>,
@@ -98,9 +102,19 @@ static CTX: Mutex<Vec<Ctx>> = Mutex::new("video.gl.ctx", Vec::new());
 static DMABUF_BYPASS: AtomicBool = AtomicBool::new(false);
 /// At most this many are kept: the oldest goes first.
 const MAX_CTX: usize = 8;
+/// How many swaps between periodic `evict_gone` (`IsWindow`) sweeps on steady-state hits.
+const EVICT_CHECK_INTERVAL: u32 = 120;
+/// Swap counter used to throttle `evict_gone`.
+static EVICT_COUNTER: AtomicU32 = AtomicU32::new(0);
 /// How many consecutive hidden-window swaps may be skipped before letting one real
 /// `SwapBuffers` through to keep WGL ICD backbuffer resize / DWM state healthy.
 const KEEPALIVE_SWAP_INTERVAL: u32 = 60;
+
+/// Returns `true` when `evict_gone` should sweep dead windows: always on a context miss
+/// (new window/DC) or once every `EVICT_CHECK_INTERVAL` swaps.
+pub(crate) fn should_evict_gone(ctx_miss: bool, tick: u32) -> bool {
+    ctx_miss || tick.is_multiple_of(EVICT_CHECK_INTERVAL)
+}
 
 /// Returns `true` when Wine-side OpenGL frame capture should run: split-screen capture
 /// is enabled and the native Linux DMA-BUF capture layer is not already active.
@@ -256,33 +270,40 @@ fn is_window(hwnd: usize) -> bool {
     unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(hwnd as _) != 0 }
 }
 
-/// Lets go of `c`: its GL objects are freed with it current on its device context when
-/// that still works (its window alive), else left to go with the context; then the
-/// context goes. The calling thread's context is put back.
+/// Lets go of `c`: its GL objects are freed only when their owning context is current
+/// (or can be made current if it is PeerParty's private context on a live window); else
+/// abandoned so no GL call reaches an unrelated context. The calling thread's context is
+/// put back.
 fn retire(g: &Gl, mut c: Ctx) {
     let (old_dc, old_ctx) = unsafe { ((g.get_dc)(), (g.get_context)()) };
-    let current =
-        (c.hwnd == 0 || is_window(c.hwnd)) && unsafe { (g.make_current)(c.dc, c.ctx) } != 0;
-    if current {
-        if c.tex != 0 {
-            unsafe { (g.delete_textures)(1, &c.tex) };
-        }
+    if c.capture_ctx != 0 && c.capture_ctx == old_ctx && c.capture_ctx != c.ctx {
         c.capture = None;
         c.readback = None;
-        unsafe { (g.make_current)(old_dc, old_ctx) };
-    } else {
-        // No GL call may reach it now: with it not current they'd reach the game's.
-        if let Some(Some(cap)) = c.capture.take() {
-            cap.abandon();
-        }
-        if let Some(Some(r)) = c.readback.take() {
-            r.abandon();
-        }
-        if old_ctx != 0 && unsafe { (g.get_context)() } != old_ctx {
+    }
+    if c.ctx != 0 {
+        let current =
+            (c.hwnd == 0 || is_window(c.hwnd)) && unsafe { (g.make_current)(c.dc, c.ctx) } != 0;
+        if current {
+            if c.tex != 0 {
+                unsafe { (g.delete_textures)(1, &c.tex) };
+            }
+            if c.capture_ctx == c.ctx {
+                c.capture = None;
+                c.readback = None;
+            }
+            unsafe { (g.make_current)(old_dc, old_ctx) };
+        } else if old_ctx != 0 && unsafe { (g.get_context)() } != old_ctx {
             unsafe { (g.make_current)(old_dc, old_ctx) };
         }
+        unsafe { (g.delete_context)(c.ctx) };
     }
-    unsafe { (g.delete_context)(c.ctx) };
+    // Any remaining capture/readback objects belong to a context that isn't current.
+    if let Some(Some(cap)) = c.capture.take() {
+        cap.abandon();
+    }
+    if let Some(Some(r)) = c.readback.take() {
+        r.abandon();
+    }
 }
 
 /// The contexts of windows that are gone go.
@@ -302,17 +323,44 @@ fn evict_gone(g: &Gl, all: &mut Vec<Ctx>) {
     }
 }
 
-/// Our context for `hwnd` (or, without a window, for `dc`), made the first time, moved to
-/// the back as the most recently used, with `dc` as the one it's made current on.
-fn own<'a>(g: &Gl, all: &'a mut Vec<Ctx>, dc: usize, hwnd: usize) -> Option<&'a mut Ctx> {
-    let found = all.iter().position(|c| {
+fn find_ctx(all: &[Ctx], dc: usize, hwnd: usize) -> Option<usize> {
+    all.iter().position(|c| {
         if hwnd != 0 {
             c.hwnd == hwnd
         } else {
             c.hwnd == 0 && c.dc == dc
         }
-    });
-    let c = match found {
+    })
+}
+
+/// Ensures `c.capture` and `c.readback` belong to `active_ctx`. If the game switched to
+/// a different OpenGL context on this window, abandons the stale objects (without issuing
+/// GL calls on the wrong context) so they are cleanly recreated in `active_ctx`.
+fn sync_capture_ctx(c: &mut Ctx, active_ctx: usize) {
+    if c.capture_ctx != 0 && c.capture_ctx != active_ctx {
+        if let Some(Some(cap)) = c.capture.take() {
+            cap.abandon();
+        }
+        if let Some(Some(r)) = c.readback.take() {
+            r.abandon();
+        }
+    }
+    c.capture_ctx = active_ctx;
+}
+
+/// Our state for `hwnd` (or, without a window, for `dc`), moved to the back as the most
+/// recently used, with `dc` updated. PeerParty's private WGL context (`c.ctx`) is created
+/// lazily only when `need_private_ctx` is true (overlay rendering or no current game
+/// context).
+fn own<'a>(
+    g: &Gl,
+    all: &'a mut Vec<Ctx>,
+    dc: usize,
+    hwnd: usize,
+    need_private_ctx: bool,
+) -> Option<&'a mut Ctx> {
+    let found = find_ctx(all, dc, hwnd);
+    let mut c = match found {
         Some(i) => {
             let mut c = all.remove(i);
             c.dc = dc;
@@ -322,17 +370,11 @@ fn own<'a>(g: &Gl, all: &'a mut Vec<Ctx>, dc: usize, hwnd: usize) -> Option<&'a 
             if all.len() >= MAX_CTX {
                 retire(g, all.remove(0));
             }
-            let ctx = unsafe { (g.create_context)(dc) };
-            if ctx == 0 {
-                crate::log_throttled!(2, |n| log!(
-                    "video: no OpenGL context of PeerParty's could be made on the game's device context (call {n})"
-                ));
-                return None;
-            }
             Ctx {
                 dc,
                 hwnd,
-                ctx,
+                ctx: 0,
+                capture_ctx: 0,
                 tex: 0,
                 size: (0, 0),
                 seq: None,
@@ -343,6 +385,19 @@ fn own<'a>(g: &Gl, all: &'a mut Vec<Ctx>, dc: usize, hwnd: usize) -> Option<&'a 
             }
         }
     };
+    if need_private_ctx && c.ctx == 0 {
+        let ctx = unsafe { (g.create_context)(dc) };
+        if ctx == 0 {
+            if found.is_some() {
+                all.push(c);
+            }
+            crate::log_throttled!(2, |n| log!(
+                "video: no OpenGL context of PeerParty's could be made on the game's device context (call {n})"
+            ));
+            return None;
+        }
+        c.ctx = ctx;
+    }
     all.push(c);
     all.last_mut()
 }
@@ -393,9 +448,11 @@ fn on_swap(dc: usize) -> SwapOutcome {
     }
 }
 
-/// In PeerParty's context on `dc` (its window's client area `size`): the overlay `f` drawn,
-/// then the frame copied when `cap`. Returns `true` when the hidden window's real
-/// `SwapBuffers` can be skipped for this frame.
+/// Draws the overlay `f` (using PeerParty's private context when present) and copies the
+/// frame when `cap`. For pure capture (`f.is_none()`) with an active game context, runs
+/// directly inside the game's current OpenGL context with a minimal RAII state guard,
+/// eliminating both `wglMakeCurrent` context switches per frame. Returns `true` when the
+/// hidden window's real `SwapBuffers` can be skipped for this frame.
 fn swap_turn(
     dc: usize,
     size: Option<(u32, u32, usize)>,
@@ -410,50 +467,93 @@ fn swap_turn(
     }
     let Some(g) = gl() else { return false };
     let mut all = crate::sys::lock(&CTX);
-    evict_gone(g, &mut all);
+    let ctx_miss = find_ctx(&all, dc, hwnd).is_none();
+    if !all.is_empty() {
+        let tick = EVICT_COUNTER.fetch_add(1, Ordering::Relaxed);
+        if should_evict_gone(ctx_miss, tick) {
+            evict_gone(g, &mut all);
+        }
+    }
     if f.is_none() && !cap && !all.iter().any(|c| c.readback.is_some()) {
         return false;
     }
     let (old_dc, old_ctx) = unsafe { ((g.get_dc)(), (g.get_context)()) };
-    let mut current = false;
-    for attempt in 0..2 {
-        let Some(c) = own(g, &mut all, dc, hwnd) else {
+    let need_private_ctx = f.is_some() || old_ctx == 0;
+    let mut captured_gpu = false;
+
+    if need_private_ctx {
+        let mut current = false;
+        for attempt in 0..2 {
+            let Some(c) = own(g, &mut all, dc, hwnd, true) else {
+                if old_ctx != 0 && unsafe { (g.get_context)() } != old_ctx {
+                    unsafe { (g.make_current)(old_dc, old_ctx) };
+                }
+                return false;
+            };
+            if unsafe { (g.make_current)(dc, c.ctx) } != 0 {
+                current = true;
+                break;
+            }
+            // Not on this device context (a window made where a gone one was, with another
+            // pixel format): a new one, once.
+            if let Some(c) = all.pop() {
+                retire(g, c);
+            }
+            if attempt == 1 {
+                crate::log_throttled!(2, |n| log!(
+                    "video: PeerParty's OpenGL context couldn't be made current on the game's device context (call {n})"
+                ));
+            }
+        }
+        if !current {
             if old_ctx != 0 && unsafe { (g.get_context)() } != old_ctx {
                 unsafe { (g.make_current)(old_dc, old_ctx) };
             }
             return false;
-        };
-        if unsafe { (g.make_current)(dc, c.ctx) } != 0 {
-            current = true;
-            break;
         }
-        // Not on this device context (a window made where a gone one was, with another
-        // pixel format): a new one, once.
-        if let Some(c) = all.pop() {
-            retire(g, c);
+        if let Some(c) = all.last_mut() {
+            if let Some(f) = f {
+                let (w, h) = size.map_or((f.w, f.h), |s| (s.0, s.1));
+                if w > 0 && h > 0 && f.w > 0 && f.h > 0 {
+                    draw(g, c, &f, w, h);
+                }
+            }
+            if old_ctx == 0 {
+                let priv_ctx = c.ctx;
+                sync_capture_ctx(c, priv_ctx);
+                if drop_readback {
+                    c.readback = None;
+                }
+                if cap
+                    && let Some((w, h, _)) = size
+                    && w > 0
+                    && h > 0
+                {
+                    captured_gpu = copy(c, w, h);
+                }
+            }
         }
-        if attempt == 1 {
-            crate::log_throttled!(2, |n| log!(
-                "video: PeerParty's OpenGL context couldn't be made current on the game's device context (call {n})"
-            ));
+        unsafe { (g.make_current)(old_dc, old_ctx) };
+        if old_ctx != 0
+            && (cap || drop_readback)
+            && let Some(c) = all.last_mut()
+        {
+            sync_capture_ctx(c, old_ctx);
+            if drop_readback {
+                c.readback = None;
+            }
+            if cap
+                && let Some((w, h, _)) = size
+                && w > 0
+                && h > 0
+            {
+                captured_gpu = copy(c, w, h);
+            }
         }
-    }
-    if !current {
-        if old_ctx != 0 && unsafe { (g.get_context)() } != old_ctx {
-            unsafe { (g.make_current)(old_dc, old_ctx) };
-        }
-        return false;
-    }
-    let mut captured_gpu = false;
-    if let Some(c) = all.last_mut() {
+    } else if let Some(c) = own(g, &mut all, dc, hwnd, false) {
+        sync_capture_ctx(c, old_ctx);
         if drop_readback {
             c.readback = None;
-        }
-        if let Some(f) = f {
-            let (w, h) = size.map_or((f.w, f.h), |s| (s.0, s.1));
-            if w > 0 && h > 0 && f.w > 0 && f.h > 0 {
-                draw(g, c, &f, w, h);
-            }
         }
         if cap
             && let Some((w, h, _)) = size
@@ -463,7 +563,6 @@ fn swap_turn(
             captured_gpu = copy(c, w, h);
         }
     }
-    unsafe { (g.make_current)(old_dc, old_ctx) };
     let skip_real = if let Some(c) = all.last_mut() {
         let dims = size.map(|(w, h, _)| (w, h));
         let skip_enabled = gl_skip_swap_enabled();
@@ -1000,5 +1099,15 @@ mod tests {
             dims,
             KEEPALIVE_SWAP_INTERVAL - 1
         ));
+    }
+
+    #[test]
+    fn should_evict_gone_runs_on_miss_or_interval() {
+        assert!(should_evict_gone(true, 1));
+        assert!(should_evict_gone(true, 7));
+        assert!(should_evict_gone(false, 0));
+        assert!(!should_evict_gone(false, 1));
+        assert!(!should_evict_gone(false, EVICT_CHECK_INTERVAL - 1));
+        assert!(should_evict_gone(false, EVICT_CHECK_INTERVAL));
     }
 }

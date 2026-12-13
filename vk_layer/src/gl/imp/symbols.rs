@@ -5,7 +5,7 @@ use std::ptr;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicPtr, Ordering};
 
-use super::super::{ext_string_has, has_gl_semaphore_fd_exts};
+use super::super::{ext_string_has, gl_version_at_least, has_gl_semaphore_fd_exts};
 use super::hooks::{
     eglGetProcAddress, eglSwapBuffers, glXGetProcAddress, glXGetProcAddressARB, glXSwapBuffers,
 };
@@ -156,6 +156,7 @@ pub(super) struct GlFuncs {
     pub(super) framebuffer_texture_2d: PfnGlFramebufferTexture2D,
     pub(super) check_framebuffer_status: PfnGlCheckFramebufferStatus,
     pub(super) blit_framebuffer: PfnGlBlitFramebuffer,
+    pub(super) blit_named_framebuffer: Option<PfnGlBlitNamedFramebuffer>,
     pub(super) read_buffer: PfnGlReadBuffer,
     pub(super) get_integerv: PfnGlGetIntegerv,
     pub(super) get_framebuffer_attachment_parameteriv:
@@ -204,11 +205,12 @@ impl GlFuncs {
         let get_string = opt!(c"glGetString", PfnGlGetString);
         let get_stringi = opt!(c"glGetStringi", PfnGlGetStringi);
         let get_integerv = req!(c"glGetIntegerv", PfnGlGetIntegerv);
-        let is_gles = get_string
-            .and_then(|f| {
-                let p = unsafe { f(GL_VERSION) };
-                (!p.is_null()).then(|| unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned())
-            })
+        let gl_version_str = get_string.and_then(|f| {
+            let p = unsafe { f(GL_VERSION) };
+            (!p.is_null()).then(|| unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned())
+        });
+        let is_gles = gl_version_str
+            .as_deref()
             .is_some_and(|v| v.contains("OpenGL ES"));
 
         let mut funcs = Self {
@@ -227,6 +229,7 @@ impl GlFuncs {
                 PfnGlCheckFramebufferStatus
             ),
             blit_framebuffer: req!(c"glBlitFramebuffer", PfnGlBlitFramebuffer),
+            blit_named_framebuffer: None,
             read_buffer: req!(c"glReadBuffer", PfnGlReadBuffer),
             get_integerv,
             get_framebuffer_attachment_parameteriv: opt!(
@@ -267,6 +270,15 @@ impl GlFuncs {
         };
         funcs.has_framebuffer_srgb =
             !is_gles || unsafe { funcs.has_extension("GL_EXT_sRGB_write_control") };
+        let has_dsa = !is_gles
+            && (gl_version_str
+                .as_deref()
+                .is_some_and(|v| gl_version_at_least(v, 4, 5))
+                || unsafe { funcs.has_extension("GL_ARB_direct_state_access") });
+        if has_dsa {
+            funcs.blit_named_framebuffer =
+                opt!(c"glBlitNamedFramebuffer", PfnGlBlitNamedFramebuffer);
+        }
         Some(funcs)
     }
 

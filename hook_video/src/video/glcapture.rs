@@ -25,12 +25,19 @@ use super::com::vcall;
 use crate::log;
 
 const TEXTURE_2D: u32 = 0x0DE1;
+const TEXTURE_BINDING_2D: u32 = 0x8069;
 const READ_FRAMEBUFFER: u32 = 0x8CA8;
 const DRAW_FRAMEBUFFER: u32 = 0x8CA9;
+const DRAW_FRAMEBUFFER_BINDING: u32 = 0x8CA6;
+const READ_FRAMEBUFFER_BINDING: u32 = 0x8CAA;
+const FRAMEBUFFER_COMPLETE: u32 = 0x8CD5;
 const COLOR_ATTACHMENT0: u32 = 0x8CE0;
+const READ_BUFFER: u32 = 0x0C02;
 const BACK: u32 = 0x0405;
 const COLOR_BUFFER_BIT: u32 = 0x4000;
 const NEAREST: u32 = 0x2600;
+const SCISSOR_TEST: u32 = 0x0C11;
+const FRAMEBUFFER_SRGB: u32 = 0x8DB9;
 const WGL_ACCESS_WRITE_DISCARD_NV: u32 = 0x0002;
 const DEVICE_LUID_EXT: u32 = 0x9599;
 const FRAMEBUFFER: u32 = 0x8D40;
@@ -51,6 +58,7 @@ struct Fns {
     gen_framebuffers: unsafe extern "system" fn(i32, *mut u32),
     bind_framebuffer: unsafe extern "system" fn(u32, u32),
     framebuffer_texture: unsafe extern "system" fn(u32, u32, u32, u32, i32),
+    check_framebuffer_status: unsafe extern "system" fn(u32) -> u32,
     blit: unsafe extern "system" fn(i32, i32, i32, i32, i32, i32, i32, i32, u32, u32),
     delete_framebuffers: unsafe extern "system" fn(i32, *const u32),
     gen_textures: unsafe extern "system" fn(i32, *mut u32),
@@ -60,6 +68,9 @@ struct Fns {
     tex_image: unsafe extern "system" fn(u32, i32, i32, i32, i32, i32, u32, u32, *const u8),
     read_buffer: unsafe extern "system" fn(u32),
     get_integer: unsafe extern "system" fn(u32, *mut i32),
+    is_enabled: unsafe extern "system" fn(u32) -> u8,
+    enable: unsafe extern "system" fn(u32),
+    disable: unsafe extern "system" fn(u32),
     get_error: unsafe extern "system" fn() -> u32,
     attachment: Option<unsafe extern "system" fn(u32, u32, u32, *mut i32)>,
     luid: Option<unsafe extern "system" fn(u32, *mut u8)>,
@@ -94,6 +105,7 @@ fn fns() -> Option<Fns> {
         gen_framebuffers: e!(c"glGenFramebuffers"),
         bind_framebuffer: e!(c"glBindFramebuffer"),
         framebuffer_texture: e!(c"glFramebufferTexture2D"),
+        check_framebuffer_status: e!(c"glCheckFramebufferStatus"),
         blit: e!(c"glBlitFramebuffer"),
         delete_framebuffers: e!(c"glDeleteFramebuffers"),
         gen_textures: x!(c"glGenTextures"),
@@ -103,11 +115,131 @@ fn fns() -> Option<Fns> {
         tex_image: x!(c"glTexImage2D"),
         read_buffer: x!(c"glReadBuffer"),
         get_integer: x!(c"glGetIntegerv"),
+        is_enabled: x!(c"glIsEnabled"),
+        enable: x!(c"glEnable"),
+        disable: x!(c"glDisable"),
         get_error: x!(c"glGetError"),
         attachment: ext(c"glGetFramebufferAttachmentParameteriv")
             .map(|p| unsafe { std::mem::transmute(p) }),
         luid: ext(c"glGetUnsignedBytevEXT").map(|p| unsafe { std::mem::transmute(p) }),
     })
+}
+
+/// Minimal RAII state guard for running `glBlitFramebuffer` directly in the game's
+/// current OpenGL context without leaking framebuffer bindings, read buffer, scissor, or
+/// sRGB write state.
+struct BlitStateGuard<'a> {
+    f: &'a Fns,
+    prev_read_fbo: i32,
+    prev_draw_fbo: i32,
+    prev_read_buf: i32,
+    changed_read_buf: bool,
+    prev_scissor: bool,
+    prev_srgb: bool,
+}
+
+impl<'a> BlitStateGuard<'a> {
+    unsafe fn enter(f: &'a Fns) -> Self {
+        let mut prev_read_fbo = 0i32;
+        let mut prev_draw_fbo = 0i32;
+        let mut prev_read_buf = -1i32;
+        unsafe {
+            (f.get_integer)(READ_FRAMEBUFFER_BINDING, &mut prev_read_fbo);
+            (f.get_integer)(DRAW_FRAMEBUFFER_BINDING, &mut prev_draw_fbo);
+            if prev_read_fbo == 0 {
+                (f.get_integer)(READ_BUFFER, &mut prev_read_buf);
+            }
+        }
+        let prev_scissor = unsafe { (f.is_enabled)(SCISSOR_TEST) } != 0;
+        let prev_srgb = unsafe { (f.is_enabled)(FRAMEBUFFER_SRGB) } != 0;
+        unsafe {
+            if prev_read_fbo != 0 {
+                (f.bind_framebuffer)(READ_FRAMEBUFFER, 0);
+                (f.get_integer)(READ_BUFFER, &mut prev_read_buf);
+            }
+            if prev_scissor {
+                (f.disable)(SCISSOR_TEST);
+            }
+            if prev_srgb {
+                (f.disable)(FRAMEBUFFER_SRGB);
+            }
+        }
+        Self {
+            f,
+            prev_read_fbo,
+            prev_draw_fbo,
+            prev_read_buf,
+            changed_read_buf: false,
+            prev_scissor,
+            prev_srgb,
+        }
+    }
+
+    unsafe fn set_read_buffer(&mut self, buf: u32) {
+        if self.prev_read_buf != buf as i32 {
+            unsafe { (self.f.read_buffer)(buf) };
+            self.changed_read_buf = true;
+        }
+    }
+}
+
+impl Drop for BlitStateGuard<'_> {
+    fn drop(&mut self) {
+        unsafe {
+            if self.prev_srgb {
+                (self.f.enable)(FRAMEBUFFER_SRGB);
+            }
+            if self.prev_scissor {
+                (self.f.enable)(SCISSOR_TEST);
+            }
+            if self.changed_read_buf && self.prev_read_buf >= 0 {
+                (self.f.bind_framebuffer)(READ_FRAMEBUFFER, 0);
+                (self.f.read_buffer)(self.prev_read_buf as u32);
+            }
+            (self.f.bind_framebuffer)(READ_FRAMEBUFFER, self.prev_read_fbo.max(0) as u32);
+            (self.f.bind_framebuffer)(DRAW_FRAMEBUFFER, self.prev_draw_fbo.max(0) as u32);
+        }
+    }
+}
+
+/// Saves and restores texture and framebuffer bindings during one-time `GlCapture::ensure`
+/// setup so the game's active OpenGL context state is left intact.
+struct EnsureStateGuard {
+    bind_texture: unsafe extern "system" fn(u32, u32),
+    bind_framebuffer: unsafe extern "system" fn(u32, u32),
+    prev_tex: i32,
+    prev_read_fbo: i32,
+    prev_draw_fbo: i32,
+}
+
+impl EnsureStateGuard {
+    unsafe fn enter(f: &Fns) -> Self {
+        let mut prev_tex = 0i32;
+        let mut prev_read_fbo = 0i32;
+        let mut prev_draw_fbo = 0i32;
+        unsafe {
+            (f.get_integer)(TEXTURE_BINDING_2D, &mut prev_tex);
+            (f.get_integer)(READ_FRAMEBUFFER_BINDING, &mut prev_read_fbo);
+            (f.get_integer)(DRAW_FRAMEBUFFER_BINDING, &mut prev_draw_fbo);
+        }
+        Self {
+            bind_texture: f.bind_texture,
+            bind_framebuffer: f.bind_framebuffer,
+            prev_tex,
+            prev_read_fbo,
+            prev_draw_fbo,
+        }
+    }
+}
+
+impl Drop for EnsureStateGuard {
+    fn drop(&mut self) {
+        unsafe {
+            (self.bind_texture)(TEXTURE_2D, self.prev_tex.max(0) as u32);
+            (self.bind_framebuffer)(READ_FRAMEBUFFER, self.prev_read_fbo.max(0) as u32);
+            (self.bind_framebuffer)(DRAW_FRAMEBUFFER, self.prev_draw_fbo.max(0) as u32);
+        }
+    }
 }
 /// How many frames a new multisampled resolve is checked for GL errors: it works from the
 /// first or not at all, and each check (glGetError) waits for the GL pipeline.
@@ -149,6 +281,11 @@ pub struct GlCapture {
     ring: Option<D3d11Ring>,
     target: Option<Target>,
     fbos: [u32; SLOTS],
+    /// True when each slot's texture is pre-attached to `fbos[i]` during `ensure`,
+    /// eliminating per-frame `glFramebufferTexture2D` attach/detach churn.
+    fbo_attached: bool,
+    /// Bitmask of `fbos[i]` verified `GL_FRAMEBUFFER_COMPLETE` after a subsequent lock.
+    fbo_verified_mask: u8,
     /// The size and the session's setup (`capture::epoch`) the ring is for.
     made_for: (u32, u32, u64),
     /// A multisampled back buffer's resolve: the texture (of its format) and its
@@ -200,6 +337,8 @@ impl GlCapture {
             ring: None,
             target: None,
             fbos,
+            fbo_attached: false,
+            fbo_verified_mask: 0,
             made_for: (0, 0, 0),
             resolve: None,
             resolve_checks: 0,
@@ -216,6 +355,20 @@ impl GlCapture {
     }
 
     fn drop_ring(&mut self) {
+        if !self.gl_gone && self.fbo_attached {
+            let f = &self.fns;
+            let mut prev_draw_fbo = 0i32;
+            unsafe {
+                (f.get_integer)(DRAW_FRAMEBUFFER_BINDING, &mut prev_draw_fbo);
+                for &fbo in &self.fbos {
+                    (f.bind_framebuffer)(DRAW_FRAMEBUFFER, fbo);
+                    (f.framebuffer_texture)(DRAW_FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, 0, 0);
+                }
+                (f.bind_framebuffer)(DRAW_FRAMEBUFFER, prev_draw_fbo.max(0) as u32);
+            }
+        }
+        self.fbo_attached = false;
+        self.fbo_verified_mask = 0;
         match self.target.take() {
             Some(Target::Direct(slots)) => {
                 if !self.gl_gone {
@@ -402,11 +555,67 @@ impl GlCapture {
         true
     }
 
+    /// Pre-attaches each slot's registered texture to its corresponding `self.fbos[i]`
+    /// once during `ensure`, verifying `GL_FRAMEBUFFER_COMPLETE` while locked. Returns
+    /// `false` (and detaches all FBOs) if the driver rejects pre-attachment so `capture`
+    /// falls back cleanly to per-frame attach/detach.
+    fn attach_slot_fbos(&self) -> bool {
+        let f = &self.fns;
+        let pairs: [(u32, u32, usize); SLOTS] = match self.target.as_ref() {
+            Some(Target::Direct(slots)) => {
+                std::array::from_fn(|i| (self.fbos[i], slots[i].0, slots[i].1))
+            }
+            Some(Target::Staging { pair, .. }) => std::array::from_fn(|i| {
+                if i < 2 {
+                    (self.fbos[i], pair[i].1, pair[i].2)
+                } else {
+                    (0, 0, 0)
+                }
+            }),
+            None => return false,
+        };
+        let count = match self.target.as_ref() {
+            Some(Target::Direct(_)) => SLOTS,
+            Some(Target::Staging { .. }) => 2,
+            None => 0,
+        };
+        let mut ok = true;
+        for &(fbo, tex, obj) in &pairs[..count] {
+            if unsafe { (f.lock)(self.interop, 1, &obj) } == 0 {
+                ok = false;
+                break;
+            }
+            let status = unsafe {
+                (f.bind_framebuffer)(DRAW_FRAMEBUFFER, fbo);
+                (f.framebuffer_texture)(DRAW_FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, tex, 0);
+                (f.check_framebuffer_status)(DRAW_FRAMEBUFFER)
+            };
+            unsafe {
+                (f.bind_framebuffer)(DRAW_FRAMEBUFFER, 0);
+                (f.unlock)(self.interop, 1, &obj);
+            }
+            if status != FRAMEBUFFER_COMPLETE {
+                ok = false;
+                break;
+            }
+        }
+        if !ok {
+            for &(fbo, _, _) in &pairs[..count] {
+                unsafe {
+                    (f.bind_framebuffer)(DRAW_FRAMEBUFFER, fbo);
+                    (f.framebuffer_texture)(DRAW_FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, 0, 0);
+                }
+            }
+        }
+        ok
+    }
+
     fn ensure(&mut self, w: u32, h: u32) -> bool {
         let want = (w, h, super::super::capture::epoch());
         if self.made_for == want {
             return self.ring.is_some();
         }
+        let _state_guard = unsafe { EnsureStateGuard::enter(&self.fns) };
         self.drop_ring();
         self.made_for = want;
         if let Some(format) = self.multisampled_format() {
@@ -460,14 +669,17 @@ impl GlCapture {
             return false;
         };
         self.target = Some(target);
+        self.fbo_attached = self.attach_slot_fbos();
+        self.fbo_verified_mask = 0;
         ring.report("opengl");
         self.ring = Some(ring);
         true
     }
 
     /// Copies the back buffer (`w x h`) into a free slot (none free: this frame isn't
-    /// copied). PeerParty's context on the game's device context is current. Returns
-    /// `CaptureOutcome::Captured` when a frame was published to the shared ring,
+    /// copied). Runs directly in the currently active OpenGL context (the game's context
+    /// on the steady-state path) while preserving touched GL state via `BlitStateGuard`.
+    /// Returns `CaptureOutcome::Captured` when a frame was published to the shared ring,
     /// `Skipped` on a transient skip, or `Failed` when GPU sharing can't be used here
     /// (read back instead).
     pub fn capture(&mut self, w: u32, h: u32) -> CaptureOutcome {
@@ -480,16 +692,16 @@ impl GlCapture {
         let Some(slot) = self.ring.as_ref().and_then(|r| r.pick()) else {
             return CaptureOutcome::Skipped;
         };
-        let (tex, obj, fbo, staging_tex11) = match self.target.as_mut() {
+        let (tex, obj, fbo, fbo_idx, staging_tex11) = match self.target.as_mut() {
             Some(Target::Direct(slots)) => {
                 let (tex, obj) = slots[slot];
-                (tex, obj, self.fbos[slot], None)
+                (tex, obj, self.fbos[slot], slot, None)
             }
             Some(Target::Staging { pair, idx }) => {
                 let cur = *idx;
                 *idx = (cur + 1) & 1;
                 let (tex11, tex, obj) = pair[cur];
-                (tex, obj, self.fbos[cur], Some(tex11))
+                (tex, obj, self.fbos[cur], cur, Some(tex11))
             }
             None => return CaptureOutcome::Failed,
         };
@@ -502,41 +714,72 @@ impl GlCapture {
                 ));
                 return CaptureOutcome::Skipped;
             }
-            (f.bind_framebuffer)(READ_FRAMEBUFFER, 0);
-            (f.read_buffer)(BACK);
-            if let Some((_, resolve)) = self.resolve {
-                let check = self.resolve_checks < RESOLVE_CHECKS;
-                if check {
-                    for _ in 0..64 {
-                        if (f.get_error)() == 0 {
-                            break;
+            {
+                let mut guard = BlitStateGuard::enter(f);
+                guard.set_read_buffer(BACK);
+                if let Some((_, resolve)) = self.resolve {
+                    let check = self.resolve_checks < RESOLVE_CHECKS;
+                    if check {
+                        for _ in 0..64 {
+                            if (f.get_error)() == 0 {
+                                break;
+                            }
                         }
                     }
+                    (f.bind_framebuffer)(DRAW_FRAMEBUFFER, resolve);
+                    (f.blit)(0, 0, wi, hi, 0, 0, wi, hi, COLOR_BUFFER_BIT, NEAREST);
+                    let e = if check {
+                        self.resolve_checks += 1;
+                        (f.get_error)()
+                    } else {
+                        0
+                    };
+                    if e != 0 {
+                        drop(guard);
+                        (f.unlock)(self.interop, 1, &obj);
+                        log!(
+                            "video: the multisampled OpenGL back buffer couldn't be resolved (error {e:#x})"
+                        );
+                        return CaptureOutcome::Failed;
+                    }
+                    (f.bind_framebuffer)(READ_FRAMEBUFFER, resolve);
                 }
-                (f.bind_framebuffer)(DRAW_FRAMEBUFFER, resolve);
-                (f.blit)(0, 0, wi, hi, 0, 0, wi, hi, COLOR_BUFFER_BIT, NEAREST);
-                let e = if check {
-                    self.resolve_checks += 1;
-                    (f.get_error)()
+                (f.bind_framebuffer)(DRAW_FRAMEBUFFER, fbo);
+                let mut detach_after = !self.fbo_attached;
+                if self.fbo_attached {
+                    let bit = 1u8 << fbo_idx;
+                    if (self.fbo_verified_mask & bit) == 0 {
+                        if (f.check_framebuffer_status)(DRAW_FRAMEBUFFER) == FRAMEBUFFER_COMPLETE {
+                            self.fbo_verified_mask |= bit;
+                        } else {
+                            self.fbo_attached = false;
+                            detach_after = true;
+                            log!(
+                                "video: pre-attached OpenGL capture FBO became incomplete after re-lock; falling back to per-frame attachment"
+                            );
+                            (f.framebuffer_texture)(
+                                DRAW_FRAMEBUFFER,
+                                COLOR_ATTACHMENT0,
+                                TEXTURE_2D,
+                                tex,
+                                0,
+                            );
+                        }
+                    }
                 } else {
-                    0
-                };
-                if e != 0 {
-                    (f.bind_framebuffer)(DRAW_FRAMEBUFFER, 0);
-                    (f.unlock)(self.interop, 1, &obj);
-                    log!(
-                        "video: the multisampled OpenGL back buffer couldn't be resolved (error {e:#x})"
+                    (f.framebuffer_texture)(
+                        DRAW_FRAMEBUFFER,
+                        COLOR_ATTACHMENT0,
+                        TEXTURE_2D,
+                        tex,
+                        0,
                     );
-                    return CaptureOutcome::Failed;
                 }
-                (f.bind_framebuffer)(READ_FRAMEBUFFER, resolve);
+                (f.blit)(0, 0, wi, hi, 0, hi, wi, 0, COLOR_BUFFER_BIT, NEAREST);
+                if detach_after {
+                    (f.framebuffer_texture)(DRAW_FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, 0, 0);
+                }
             }
-            (f.bind_framebuffer)(DRAW_FRAMEBUFFER, fbo);
-            (f.framebuffer_texture)(DRAW_FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, tex, 0);
-            (f.blit)(0, 0, wi, hi, 0, hi, wi, 0, COLOR_BUFFER_BIT, NEAREST);
-            (f.framebuffer_texture)(DRAW_FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, 0, 0);
-            (f.bind_framebuffer)(DRAW_FRAMEBUFFER, 0);
-            (f.bind_framebuffer)(READ_FRAMEBUFFER, 0);
             (f.unlock)(self.interop, 1, &obj);
         }
         if let Some(r) = self.ring.as_mut() {
@@ -567,6 +810,7 @@ impl Drop for GlCapture {
 // --- Pixel mode -------------------------------------------------------------------------
 
 const PIXEL_PACK_BUFFER: u32 = 0x88EB;
+const PIXEL_PACK_BUFFER_BINDING: u32 = 0x88ED;
 const STREAM_READ: u32 = 0x88E1;
 const MAP_READ_BIT: u32 = 0x0001;
 const SYNC_GPU_COMMANDS_COMPLETE: u32 = 0x9117;
@@ -589,6 +833,7 @@ struct ReadFns {
     bind_framebuffer: unsafe extern "system" fn(u32, u32),
     read_pixels: unsafe extern "system" fn(i32, i32, i32, i32, u32, u32, usize),
     read_buffer: unsafe extern "system" fn(u32),
+    get_integer: unsafe extern "system" fn(u32, *mut i32),
     flush: unsafe extern "system" fn(),
 }
 
@@ -623,6 +868,7 @@ fn read_fns() -> Option<ReadFns> {
         bind_framebuffer: e!(c"glBindFramebuffer"),
         read_pixels: x!(c"glReadPixels"),
         read_buffer: x!(c"glReadBuffer"),
+        get_integer: x!(c"glGetIntegerv"),
         flush: x!(c"glFlush"),
     })
 }
@@ -720,7 +966,9 @@ impl GlReadback {
                 continue;
             };
             let kind = self.kind();
+            let mut prev_pbo = 0i32;
             unsafe {
+                (f.get_integer)(PIXEL_PACK_BUFFER_BINDING, &mut prev_pbo);
                 (f.bind_buffer)(PIXEL_PACK_BUFFER, name);
                 let p = (f.map_range)(PIXEL_PACK_BUFFER, 0, bytes as isize, MAP_READ_BIT);
                 if !p.is_null() {
@@ -728,13 +976,13 @@ impl GlReadback {
                     self.frames.deliver_flipped(kind, p, row, &mut self.rows);
                     (f.unmap)(PIXEL_PACK_BUFFER);
                 }
-                (f.bind_buffer)(PIXEL_PACK_BUFFER, 0);
+                (f.bind_buffer)(PIXEL_PACK_BUFFER, prev_pbo.max(0) as u32);
             }
         }
     }
 
-    /// Reads the back buffer (`w x h`) into a free buffer. PeerParty's context on the
-    /// game's device context is current.
+    /// Reads the back buffer (`w x h`) into a free buffer, preserving touched GL bindings
+    /// so it can run directly in the game's active OpenGL context.
     pub fn capture(&mut self, w: u32, h: u32) {
         if w == 0 || h == 0 || w > i32::MAX as u32 || h > i32::MAX as u32 {
             return;
@@ -755,13 +1003,15 @@ impl GlReadback {
                 }
             }
             self.size = (w, h);
+            let mut prev_pbo = 0i32;
+            unsafe { (self.fns.get_integer)(PIXEL_PACK_BUFFER_BINDING, &mut prev_pbo) };
             for b in &self.buffers {
                 unsafe {
                     (self.fns.bind_buffer)(PIXEL_PACK_BUFFER, b.0);
                     (self.fns.buffer_data)(PIXEL_PACK_BUFFER, bytes as isize, 0, STREAM_READ);
                 }
             }
-            unsafe { (self.fns.bind_buffer)(PIXEL_PACK_BUFFER, 0) };
+            unsafe { (self.fns.bind_buffer)(PIXEL_PACK_BUFFER, prev_pbo.max(0) as u32) };
         }
         self.collect();
         let Some(i) = (0..2).find(|&i| self.buffers[i].1 == 0) else {
@@ -772,12 +1022,28 @@ impl GlReadback {
             return;
         }
         let f = &self.fns;
+        let mut prev_read_fbo = 0i32;
+        let mut prev_read_buf = -1i32;
+        let mut prev_pbo = 0i32;
         unsafe {
-            (f.bind_framebuffer)(READ_FRAMEBUFFER, 0);
-            (f.read_buffer)(BACK);
+            (f.get_integer)(READ_FRAMEBUFFER_BINDING, &mut prev_read_fbo);
+            (f.get_integer)(PIXEL_PACK_BUFFER_BINDING, &mut prev_pbo);
+            if prev_read_fbo != 0 {
+                (f.bind_framebuffer)(READ_FRAMEBUFFER, 0);
+            }
+            (f.get_integer)(READ_BUFFER, &mut prev_read_buf);
+            if prev_read_buf != BACK as i32 {
+                (f.read_buffer)(BACK);
+            }
             (f.bind_buffer)(PIXEL_PACK_BUFFER, self.buffers[i].0);
             (f.read_pixels)(0, 0, w as i32, h as i32, GL_BGRA, GL_UNSIGNED_BYTE, 0);
-            (f.bind_buffer)(PIXEL_PACK_BUFFER, 0);
+            (f.bind_buffer)(PIXEL_PACK_BUFFER, prev_pbo.max(0) as u32);
+            if prev_read_buf >= 0 && prev_read_buf != BACK as i32 {
+                (f.read_buffer)(prev_read_buf as u32);
+            }
+            if prev_read_fbo != 0 {
+                (f.bind_framebuffer)(READ_FRAMEBUFFER, prev_read_fbo.max(0) as u32);
+            }
             let sync = (f.fence)(SYNC_GPU_COMMANDS_COMPLETE, 0);
             (f.flush)();
             self.next += 1;
