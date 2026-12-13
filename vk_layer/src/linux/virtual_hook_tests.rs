@@ -348,7 +348,6 @@ fn virtual_swapchain_end_to_end_acquire_present_timeout_and_fallback() {
         virtual_swapchain_enabled: true,
         has_virtual_swapchain: AtomicBool::new(false),
         client_connect_lock: Mutex::new(()),
-        queue_submit_locks: RwLock::new(HashMap::new()),
         inner: Mutex::new(inner),
         pacer: Mutex::new(FramePacer::default()),
     });
@@ -573,7 +572,6 @@ fn multi_swapchain_drain_routes_releases_and_retires_replaced_swapchain() {
         virtual_swapchain_enabled: true,
         has_virtual_swapchain: AtomicBool::new(false),
         client_connect_lock: Mutex::new(()),
-        queue_submit_locks: RwLock::new(HashMap::new()),
         inner: Mutex::new(inner),
         pacer: Mutex::new(FramePacer::default()),
     });
@@ -760,7 +758,6 @@ fn prepare_connected_client_drops_dead_client_and_create_swapchain_clears_stale_
         virtual_swapchain_enabled: true,
         has_virtual_swapchain: AtomicBool::new(false),
         client_connect_lock: Mutex::new(()),
-        queue_submit_locks: RwLock::new(HashMap::new()),
         inner: Mutex::new(inner),
         pacer: Mutex::new(FramePacer::default()),
     });
@@ -837,7 +834,6 @@ fn per_queue_submit_locks_do_not_serialize_distinct_queues() {
         virtual_swapchain_enabled: true,
         has_virtual_swapchain: AtomicBool::new(true),
         client_connect_lock: Mutex::new(()),
-        queue_submit_locks: RwLock::new(HashMap::new()),
         inner: Mutex::new(DeviceInner {
             queue_families: HashMap::new(),
             default_queue: None,
@@ -963,7 +959,6 @@ fn make_submit_test_device(device_handle: usize, dispatch_key: usize) -> Arc<Dev
         virtual_swapchain_enabled: true,
         has_virtual_swapchain: AtomicBool::new(false),
         client_connect_lock: Mutex::new(()),
-        queue_submit_locks: RwLock::new(HashMap::new()),
         inner: Mutex::new(DeviceInner {
             queue_families: HashMap::new(),
             default_queue: None,
@@ -1019,7 +1014,7 @@ fn fast_queue_table_register_lookup_hit_miss_and_submit_hooks() {
     // Virtual swapchain flag propagates to fast slots.
     state.set_has_virtual_swapchain(true);
     let slot1 = fast_queue_slot(fake_q1 as usize).expect("q1 in fast table");
-    assert!(slot1.has_virtual_swapchain.load(Ordering::Acquire));
+    assert!(slot1.is_active());
 
     // Temporarily remove device from DEVICES to prove queue_submit* hits the fast table
     // without touching DEVICES.

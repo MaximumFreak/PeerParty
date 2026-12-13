@@ -14,6 +14,10 @@ use peerparty_vk_proto::dmabuf::{
     DRM_FORMAT_MOD_INVALID, DRM_FORMAT_MOD_LINEAR, DmabufFrame, DmabufHostCaps, DmabufMsg,
     DmabufPlane, DmabufSurface, MAX_DIMENSION, MAX_PLANES, vk_format_raw_unorm, vk_format_to_dxgi,
 };
+pub(crate) use peerparty_vk_proto::vk_swapchain::find_device_local_memory_type as find_memory_type;
+use peerparty_vk_proto::vk_swapchain::{
+    CaptureCopyBarriers, PresentWaitStages, full_image_copy_2d, pick_round_robin_slot,
+};
 
 use crate::ipc::DmabufClient;
 use crate::vk;
@@ -183,22 +187,6 @@ pub(crate) fn close_fds(fds: &[RawFd]) {
             unsafe { libc::close(fd) };
         }
     }
-}
-
-pub(crate) fn find_memory_type(
-    mem_props: &vk::VkPhysicalDeviceMemoryProperties,
-    type_bits: u32,
-) -> Option<u32> {
-    let count = (mem_props.memory_type_count as usize).min(vk::VK_MAX_MEMORY_TYPES);
-    // Prefer device-local memory first, then fall back to any compatible type.
-    for required in [vk::VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0] {
-        for (i, mem_type) in mem_props.memory_types[..count].iter().enumerate() {
-            if (type_bits & (1u32 << i)) != 0 && (mem_type.property_flags & required) == required {
-                return Some(i as u32);
-            }
-        }
-    }
-    None
 }
 
 /// Checks whether a Linux `sync_file` fd has signaled without blocking.
@@ -833,12 +821,9 @@ impl SwapchainCapture {
             }
         }
 
-        let num_slots = self.slots.len();
-        let start = (self.seq as usize) % num_slots;
-        let Some(slot_idx) = (0..num_slots)
-            .map(|off| (start + off) % num_slots)
-            .find(|&idx| self.is_slot_ready(device, funcs, idx))
-        else {
+        let Some(slot_idx) = pick_round_robin_slot(self.slots.len(), self.seq as usize, |idx| {
+            self.is_slot_ready(device, funcs, idx)
+        }) else {
             return (None, PresentAction::Keep);
         };
         let slot = &mut self.slots[slot_idx];
@@ -860,40 +845,9 @@ impl SwapchainCapture {
             return (None, PresentAction::Keep);
         }
 
-        let color_range = vk::VkImageSubresourceRange {
-            aspect_mask: vk::VK_IMAGE_ASPECT_COLOR_BIT,
-            base_mip_level: 0,
-            level_count: 1,
-            base_array_layer: 0,
-            layer_count: 1,
-        };
-
-        let pre_barriers = [
-            vk::VkImageMemoryBarrier {
-                s_type: vk::VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-                p_next: ptr::null(),
-                src_access_mask: vk::VK_ACCESS_MEMORY_READ_BIT,
-                dst_access_mask: vk::VK_ACCESS_TRANSFER_READ_BIT,
-                old_layout: vk::VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-                new_layout: vk::VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                src_queue_family_index: vk::VK_QUEUE_FAMILY_IGNORED,
-                dst_queue_family_index: vk::VK_QUEUE_FAMILY_IGNORED,
-                image: swapchain_image,
-                subresource_range: color_range,
-            },
-            vk::VkImageMemoryBarrier {
-                s_type: vk::VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-                p_next: ptr::null(),
-                src_access_mask: 0,
-                dst_access_mask: vk::VK_ACCESS_TRANSFER_WRITE_BIT,
-                old_layout: vk::VK_IMAGE_LAYOUT_UNDEFINED,
-                new_layout: vk::VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                src_queue_family_index: vk::VK_QUEUE_FAMILY_IGNORED,
-                dst_queue_family_index: vk::VK_QUEUE_FAMILY_IGNORED,
-                image: slot.image,
-                subresource_range: color_range,
-            },
-        ];
+        let barriers =
+            CaptureCopyBarriers::new(swapchain_image, slot.image, self.queue_family, false, true);
+        let copy_region = full_image_copy_2d(self.width, self.height);
 
         unsafe {
             (funcs.cmd_pipeline_barrier)(
@@ -905,29 +859,9 @@ impl SwapchainCapture {
                 ptr::null(),
                 0,
                 ptr::null(),
-                pre_barriers.len() as u32,
-                pre_barriers.as_ptr(),
+                barriers.before.len() as u32,
+                barriers.before.as_ptr(),
             );
-        }
-
-        let color_layers = vk::VkImageSubresourceLayers {
-            aspect_mask: vk::VK_IMAGE_ASPECT_COLOR_BIT,
-            mip_level: 0,
-            base_array_layer: 0,
-            layer_count: 1,
-        };
-        let copy_region = vk::VkImageCopy {
-            src_subresource: color_layers,
-            src_offset: vk::VkOffset3D::default(),
-            dst_subresource: color_layers,
-            dst_offset: vk::VkOffset3D::default(),
-            extent: vk::VkExtent3D {
-                width: self.width,
-                height: self.height,
-                depth: 1,
-            },
-        };
-        unsafe {
             (funcs.cmd_copy_image)(
                 slot.cmd,
                 swapchain_image,
@@ -937,36 +871,6 @@ impl SwapchainCapture {
                 1,
                 &copy_region,
             );
-        }
-
-        let post_barriers = [
-            vk::VkImageMemoryBarrier {
-                s_type: vk::VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-                p_next: ptr::null(),
-                src_access_mask: vk::VK_ACCESS_TRANSFER_WRITE_BIT,
-                dst_access_mask: 0,
-                old_layout: vk::VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                new_layout: vk::VK_IMAGE_LAYOUT_GENERAL,
-                src_queue_family_index: self.queue_family,
-                dst_queue_family_index: vk::VK_QUEUE_FAMILY_EXTERNAL,
-                image: slot.image,
-                subresource_range: color_range,
-            },
-            vk::VkImageMemoryBarrier {
-                s_type: vk::VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-                p_next: ptr::null(),
-                src_access_mask: vk::VK_ACCESS_TRANSFER_READ_BIT,
-                dst_access_mask: vk::VK_ACCESS_MEMORY_READ_BIT,
-                old_layout: vk::VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                new_layout: vk::VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-                src_queue_family_index: vk::VK_QUEUE_FAMILY_IGNORED,
-                dst_queue_family_index: vk::VK_QUEUE_FAMILY_IGNORED,
-                image: swapchain_image,
-                subresource_range: color_range,
-            },
-        ];
-
-        unsafe {
             (funcs.cmd_pipeline_barrier)(
                 slot.cmd,
                 vk::VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -976,8 +880,8 @@ impl SwapchainCapture {
                 ptr::null(),
                 0,
                 ptr::null(),
-                post_barriers.len() as u32,
-                post_barriers.as_ptr(),
+                barriers.after.len() as u32,
+                barriers.after.as_ptr(),
             );
         }
 
@@ -985,21 +889,12 @@ impl SwapchainCapture {
             return (None, PresentAction::Keep);
         }
 
-        let wait_count = if present_info.p_wait_semaphores.is_null() {
-            0
-        } else {
-            present_info.wait_semaphore_count
-        };
-        let wait_stages_stack = [vk::VK_PIPELINE_STAGE_TRANSFER_BIT; 8];
-        let wait_stages_heap;
-        let wait_stages_ptr = if wait_count == 0 {
-            ptr::null()
-        } else if (wait_count as usize) <= wait_stages_stack.len() {
-            wait_stages_stack.as_ptr()
-        } else {
-            wait_stages_heap = vec![vk::VK_PIPELINE_STAGE_TRANSFER_BIT; wait_count as usize];
-            wait_stages_heap.as_ptr()
-        };
+        let wait_stages = PresentWaitStages::new(
+            present_info.wait_semaphore_count,
+            !present_info.p_wait_semaphores.is_null(),
+            vk::VK_PIPELINE_STAGE_TRANSFER_BIT,
+        );
+        let wait_count = wait_stages.count();
 
         let submit_info = vk::VkSubmitInfo {
             s_type: vk::VK_STRUCTURE_TYPE_SUBMIT_INFO,
@@ -1010,7 +905,7 @@ impl SwapchainCapture {
             } else {
                 ptr::null()
             },
-            p_wait_dst_stage_mask: wait_stages_ptr,
+            p_wait_dst_stage_mask: wait_stages.as_ptr(),
             command_buffer_count: 1,
             p_command_buffers: &slot.cmd,
             signal_semaphore_count: 1,

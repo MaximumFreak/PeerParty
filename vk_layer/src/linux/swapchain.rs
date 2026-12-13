@@ -660,12 +660,12 @@ ffi_fn! {
     ) -> vk::VkResult {
         unsafe {
             if let Some(slot) = fast_queue_slot(queue as usize) {
-                let raw = slot.queue_submit.load(Ordering::Relaxed);
+                let raw = slot.fn_submit_ptr();
                 if !raw.is_null() {
                     let next_submit =
-                        std::mem::transmute::<*const (), vk::PfnVkQueueSubmit>(raw.cast_const());
-                    return if slot.has_virtual_swapchain.load(Ordering::Acquire) {
-                        let _guard = slot.lock.lock();
+                        std::mem::transmute::<*const (), vk::PfnVkQueueSubmit>(raw);
+                    return if slot.is_active() {
+                        let _guard = slot.lock();
                         next_submit(queue, submit_count, p_submits, fence)
                     } else {
                         next_submit(queue, submit_count, p_submits, fence)
@@ -711,12 +711,12 @@ ffi_fn! {
     ) -> vk::VkResult {
         unsafe {
             if let Some(slot) = fast_queue_slot(queue as usize) {
-                let raw = slot.queue_submit2.load(Ordering::Relaxed);
+                let raw = slot.fn_submit2_ptr();
                 if !raw.is_null() {
                     let next_submit2 =
-                        std::mem::transmute::<*const (), vk::PfnVkQueueSubmit2>(raw.cast_const());
-                    return if slot.has_virtual_swapchain.load(Ordering::Acquire) {
-                        let _guard = slot.lock.lock();
+                        std::mem::transmute::<*const (), vk::PfnVkQueueSubmit2>(raw);
+                    return if slot.is_active() {
+                        let _guard = slot.lock();
                         next_submit2(queue, submit_count, p_submits, fence)
                     } else {
                         next_submit2(queue, submit_count, p_submits, fence)
@@ -762,12 +762,12 @@ ffi_fn! {
     ) -> vk::VkResult {
         unsafe {
             if let Some(slot) = fast_queue_slot(queue as usize) {
-                let raw = slot.queue_submit2_khr.load(Ordering::Relaxed);
+                let raw = slot.fn_submit2_khr_ptr();
                 if !raw.is_null() {
                     let next_submit2 =
-                        std::mem::transmute::<*const (), vk::PfnVkQueueSubmit2>(raw.cast_const());
-                    return if slot.has_virtual_swapchain.load(Ordering::Acquire) {
-                        let _guard = slot.lock.lock();
+                        std::mem::transmute::<*const (), vk::PfnVkQueueSubmit2>(raw);
+                    return if slot.is_active() {
+                        let _guard = slot.lock();
                         next_submit2(queue, submit_count, p_submits, fence)
                     } else {
                         next_submit2(queue, submit_count, p_submits, fence)
@@ -854,7 +854,7 @@ unsafe fn capture_real_swapchain_locked(
     state: &DeviceState,
     inner: &mut DeviceInner,
     funcs: &CaptureFuncs,
-    queue_ctx: (vk::VkQueue, u32, Option<&QueueLock>),
+    queue_ctx: (vk::VkQueue, u32, Option<&QueueLock<'_>>),
     target: (vk::VkSwapchainKHR, usize),
     present_info: &vk::VkPresentInfoKHR,
 ) -> RealCaptureResult {
@@ -960,7 +960,7 @@ unsafe fn finish_real_present(
     present_ctx: (
         *const vk::VkPresentInfoKHR,
         &vk::VkPresentInfoKHR,
-        Option<&QueueLock>,
+        Option<&QueueLock<'_>>,
     ),
     capture: RealCaptureResult,
 ) -> vk::VkResult {

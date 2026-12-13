@@ -103,7 +103,7 @@ pub(super) struct Funcs {
 }
 
 pub(super) fn funcs(dev: usize) -> Option<Funcs> {
-    let gdpa = GET_DEVICE_PROC.get()?;
+    let gdpa = HOOKS.detours.get_device_proc.get()?;
     funcs_with(|n| unsafe { gdpa.call(dev, n.as_ptr()) }, module())
 }
 

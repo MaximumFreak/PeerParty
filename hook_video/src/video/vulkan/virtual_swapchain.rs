@@ -12,11 +12,12 @@
 
 use std::cell::Cell;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use peerparty_base::sync::traced::Mutex;
 use peerparty_protocol::frame_ring::SLOTS;
+pub(super) use peerparty_vk_proto::vk_dispatch::FAST_QUEUE_SLOTS;
+use peerparty_vk_proto::vk_dispatch::{FastQueueFns, FastQueueSubmitTable};
 use peerparty_vk_proto::vk_ffi::{
     VK_SEMAPHORE_WAIT_ANY_BIT, VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
 };
@@ -40,50 +41,12 @@ static NEXT_VIRTUAL_HANDLE: AtomicU64 = AtomicU64::new(VIRTUAL_SWAPCHAIN_HANDLE_
 
 /// Fast-path flag indicating at least one virtual Vulkan swapchain is alive.
 pub(super) static HAS_VIRTUAL_SWAPCHAIN: AtomicBool = AtomicBool::new(false);
-/// Fixed inline slot count for lock-free per-`VkQueue` submit lock lookups.
-/// Most Vulkan devices expose 1-4 queues (graphics, async compute, transfer);
-/// any additional simultaneously live queues spill into `OVERFLOW_QUEUE_SUBMIT_LOCKS`.
-pub(super) const FAST_QUEUE_SLOTS: usize = 8;
 
-/// Cache-line aligned slot so independent queues (e.g. graphics vs. async compute)
-/// do not false-share lock state on the submit hot path.
-#[repr(align(64))]
-struct FastQueueLockSlot {
-    /// `0` means empty; any non-zero value is a live `VkQueue` handle.
-    key: AtomicUsize,
-    lock: Mutex<()>,
-}
-
-impl FastQueueLockSlot {
-    const fn empty() -> Self {
-        Self {
-            key: AtomicUsize::new(0),
-            lock: Mutex::new("video.vk.queue_submit", ()),
-        }
-    }
-}
-
-/// Per-`VkQueue` mutex table serializing queue submissions on the same queue while a
-/// virtual swapchain is active so `vkAcquireNextImageKHR`'s empty sync submit and
-/// virtual present submits never race with the game's `vkQueueSubmit*` on that queue,
-/// without serializing independent queues (e.g. async compute/transfer vs. graphics).
-///
-/// Hot-path lookups scan this fixed array lock-free (`Acquire`); mutations (cold
-/// registration and `vkDestroyDevice` cleanup) serialize under
-/// `OVERFLOW_QUEUE_SUBMIT_LOCKS.write()` so a queue can never claim two slots.
-static FAST_QUEUE_SUBMIT_LOCKS: [FastQueueLockSlot; FAST_QUEUE_SLOTS] =
-    [const { FastQueueLockSlot::empty() }; FAST_QUEUE_SLOTS];
-
-/// Overflow map for devices with more than `FAST_QUEUE_SLOTS` simultaneously active
-/// queues (and for the `queue == 0` sentinel edge case), whose write lock also
-/// serializes mutations to `FAST_QUEUE_SUBMIT_LOCKS`.
-static OVERFLOW_QUEUE_SUBMIT_LOCKS: LazyLock<RwLock<HashMap<usize, Arc<Mutex<()>>>>> =
-    LazyLock::new(|| RwLock::new(HashMap::new()));
-
-enum QueueSubmitLock {
-    Fast(&'static Mutex<()>),
-    Overflow(Arc<Mutex<()>>),
-}
+/// Shared lock-free per-`VkQueue` submit-lock table serializing queue submissions on the
+/// same queue while a virtual swapchain is active so `vkAcquireNextImageKHR`'s empty sync
+/// submit and virtual present submits never race with the game's `vkQueueSubmit*` on that
+/// queue, without serializing independent queues (e.g. async compute/transfer vs. graphics).
+static QUEUE_SUBMIT_LOCKS: FastQueueSubmitTable<FAST_QUEUE_SLOTS> = FastQueueSubmitTable::new();
 
 thread_local! {
     static IN_INTERNAL_SUBMIT: Cell<bool> = const { Cell::new(false) };
@@ -93,107 +56,24 @@ pub(super) fn in_internal_submit() -> bool {
     IN_INTERNAL_SUBMIT.with(Cell::get)
 }
 
-#[inline]
-fn fast_queue_submit_lock(queue: usize) -> Option<&'static Mutex<()>> {
-    if queue == 0 {
-        return None;
-    }
-    for slot in &FAST_QUEUE_SUBMIT_LOCKS {
-        if slot.key.load(Ordering::Acquire) == queue {
-            return Some(&slot.lock);
-        }
-    }
-    None
-}
-
 #[cfg(test)]
 pub(super) fn is_in_fast_queue_table(queue: usize) -> bool {
-    fast_queue_submit_lock(queue).is_some()
-}
-
-fn register_queue_submit_lock(queue: usize) -> QueueSubmitLock {
-    let mut overflow = OVERFLOW_QUEUE_SUBMIT_LOCKS.write();
-    if queue != 0 {
-        for slot in &FAST_QUEUE_SUBMIT_LOCKS {
-            if slot.key.load(Ordering::Relaxed) == queue {
-                return QueueSubmitLock::Fast(&slot.lock);
-            }
-        }
-    }
-    if let Some(lock) = overflow.get(&queue) {
-        return QueueSubmitLock::Overflow(Arc::clone(lock));
-    }
-    if queue != 0 {
-        for slot in &FAST_QUEUE_SUBMIT_LOCKS {
-            if slot.key.load(Ordering::Relaxed) == 0 {
-                slot.key.store(queue, Ordering::Release);
-                return QueueSubmitLock::Fast(&slot.lock);
-            }
-        }
-    }
-    let lock = Arc::new(Mutex::new("video.vk.queue_submit", ()));
-    overflow.insert(queue, Arc::clone(&lock));
-    QueueSubmitLock::Overflow(lock)
+    QUEUE_SUBMIT_LOCKS.is_in_fast_table(queue)
 }
 
 pub(super) fn ensure_queue_submit_lock(queue: usize) {
-    if fast_queue_submit_lock(queue).is_some() {
-        return;
-    }
-    if OVERFLOW_QUEUE_SUBMIT_LOCKS.read().contains_key(&queue) {
-        return;
-    }
-    let _ = register_queue_submit_lock(queue);
+    QUEUE_SUBMIT_LOCKS.ensure(queue, 0, false, FastQueueFns::default());
 }
 
 pub(super) fn forget_queue_submit_locks(queues: &[usize]) {
-    if queues.is_empty() {
-        return;
-    }
-    let mut overflow = OVERFLOW_QUEUE_SUBMIT_LOCKS.write();
-    for &q in queues {
-        let mut cleared_fast = false;
-        if q != 0 {
-            for slot in &FAST_QUEUE_SUBMIT_LOCKS {
-                if slot.key.load(Ordering::Relaxed) == q {
-                    slot.key.store(0, Ordering::Release);
-                    cleared_fast = true;
-                    break;
-                }
-            }
-        }
-        if !cleared_fast {
-            overflow.remove(&q);
-        }
-    }
-}
-
-#[cold]
-fn queue_submit_lock_slow(queue: usize) -> QueueSubmitLock {
-    if let Some(lock) = OVERFLOW_QUEUE_SUBMIT_LOCKS.read().get(&queue) {
-        return QueueSubmitLock::Overflow(Arc::clone(lock));
-    }
-    register_queue_submit_lock(queue)
+    QUEUE_SUBMIT_LOCKS.remove_queues(queues);
 }
 
 pub(super) fn with_queue_submit_lock<R>(queue: usize, f: impl FnOnce() -> R) -> R {
-    if let Some(lock) = fast_queue_submit_lock(queue) {
-        let _qguard = crate::sys::lock(lock);
+    QUEUE_SUBMIT_LOCKS.with_lock(queue, || {
         let _internal = InternalSubmitGuard::enter();
-        return f();
-    }
-    match queue_submit_lock_slow(queue) {
-        QueueSubmitLock::Fast(lock) => {
-            let _qguard = crate::sys::lock(lock);
-            let _internal = InternalSubmitGuard::enter();
-            f()
-        }
-        QueueSubmitLock::Overflow(lock) => {
-            let _qguard = crate::sys::lock(lock.as_ref());
-            let _internal = InternalSubmitGuard::enter();
-            f()
-        }
-    }
+        f()
+    })
 }
 
 struct InternalSubmitGuard(bool);
@@ -716,7 +596,7 @@ pub(super) unsafe fn acquire(
             _ => {
                 let mut q = 0usize;
                 if let Some(fam) = default_family {
-                    let get_q_pfn = real_for(Some(dev), |r| r.get_queue);
+                    let get_q_pfn = real_for(Some(dev), DispatchFn::GetQueue);
                     if get_q_pfn != 0 {
                         let get_q: GetQueue = unsafe { std::mem::transmute(get_q_pfn) };
                         unsafe { get_q(dev, fam, 0, &mut q) };

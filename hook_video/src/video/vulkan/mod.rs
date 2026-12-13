@@ -35,12 +35,11 @@
 //! to its swap chains' usage, and the loader's exports of these functions patched too
 //! (for games that call them directly rather than through the lookups).
 
-use peerparty_base::sync::RwLock;
 use peerparty_base::sync::traced::Mutex;
 use std::collections::HashMap;
 use std::ffi::{CStr, c_char};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, LazyLock, OnceLock};
+use std::sync::{LazyLock, OnceLock};
 
 use retour::GenericDetour;
 
@@ -301,7 +300,7 @@ static WORLD: LazyLock<Mutex<World>> =
 
 pub fn install() -> bool {
     // The real work happened at load (`loaded`); this only says whether it did.
-    GET_DEVICE_PROC.get().is_some()
+    HOOKS.detours.get_device_proc.get().is_some()
 }
 
 /// The module whose Vulkan functions get hooked: vulkan-1.dll on Windows; under Wine its
@@ -341,7 +340,7 @@ pub fn loaded_in_loader() {
 }
 
 fn install_now() {
-    if GET_DEVICE_PROC.get().is_some() {
+    if HOOKS.detours.get_device_proc.get().is_some() {
         if super::capture::wanted() && !EXPORTS_PATCHED.swap(true, Ordering::AcqRel) {
             patch_exports(module());
         }
@@ -361,31 +360,39 @@ fn install_now() {
     ) else {
         return;
     };
-    {
-        let mut r = REAL.write();
-        r.create_device = com::proc(m, c"vkCreateDevice").unwrap_or(0);
-        r.get_queue = com::proc(m, c"vkGetDeviceQueue").unwrap_or(0);
-        r.get_queue2 = com::proc(m, c"vkGetDeviceQueue2").unwrap_or(0);
-        r.create_swapchain = com::proc(m, c"vkCreateSwapchainKHR").unwrap_or(0);
-        r.destroy_swapchain = com::proc(m, c"vkDestroySwapchainKHR").unwrap_or(0);
-        r.get_swapchain_images = com::proc(m, c"vkGetSwapchainImagesKHR").unwrap_or(0);
-        r.acquire_next_image = com::proc(m, c"vkAcquireNextImageKHR").unwrap_or(0);
-        r.acquire_next_image2 = com::proc(m, c"vkAcquireNextImage2KHR").unwrap_or(0);
-        r.present = com::proc(m, c"vkQueuePresentKHR").unwrap_or(0);
-        r.queue_submit = com::proc(m, c"vkQueueSubmit").unwrap_or(0);
-        r.queue_submit2 = com::proc(m, c"vkQueueSubmit2").unwrap_or(0);
-        r.queue_submit2_khr = com::proc(m, c"vkQueueSubmit2KHR").unwrap_or(0);
-        r.destroy_device = com::proc(m, c"vkDestroyDevice").unwrap_or(0);
-        r.create_surface = com::proc(m, c"vkCreateWin32SurfaceKHR").unwrap_or(0);
-        r.get_mem_props2 = com::proc(m, c"vkGetPhysicalDeviceMemoryProperties2").unwrap_or(0);
-        r.get_mem_props2_khr =
-            com::proc(m, c"vkGetPhysicalDeviceMemoryProperties2KHR").unwrap_or(0);
+    for (slot, name) in [
+        (DispatchFn::CreateDevice, c"vkCreateDevice"),
+        (DispatchFn::GetQueue, c"vkGetDeviceQueue"),
+        (DispatchFn::GetQueue2, c"vkGetDeviceQueue2"),
+        (DispatchFn::CreateSwapchain, c"vkCreateSwapchainKHR"),
+        (DispatchFn::DestroySwapchain, c"vkDestroySwapchainKHR"),
+        (DispatchFn::GetSwapchainImages, c"vkGetSwapchainImagesKHR"),
+        (DispatchFn::AcquireNextImage, c"vkAcquireNextImageKHR"),
+        (DispatchFn::AcquireNextImage2, c"vkAcquireNextImage2KHR"),
+        (DispatchFn::Present, c"vkQueuePresentKHR"),
+        (DispatchFn::QueueSubmit, c"vkQueueSubmit"),
+        (DispatchFn::QueueSubmit2, c"vkQueueSubmit2"),
+        (DispatchFn::QueueSubmit2Khr, c"vkQueueSubmit2KHR"),
+        (DispatchFn::DestroyDevice, c"vkDestroyDevice"),
+        (DispatchFn::CreateSurface, c"vkCreateWin32SurfaceKHR"),
+        (
+            DispatchFn::GetMemProps2,
+            c"vkGetPhysicalDeviceMemoryProperties2",
+        ),
+        (
+            DispatchFn::GetMemProps2Khr,
+            c"vkGetPhysicalDeviceMemoryProperties2KHR",
+        ),
+    ] {
+        HOOKS
+            .dispatch
+            .set_global(slot as usize, com::proc(m, name).unwrap_or(0));
     }
     // The surface export always: a game calling it directly still has its windows known.
     let surface_addr = com::proc(m, c"vkCreateWin32SurfaceKHR");
     let surface = with_lock(|| {
         patch(
-            &X_CREATE_SURFACE,
+            &HOOKS.detours.create_surface,
             surface_addr,
             create_surface_export as CreateSurface,
         )
@@ -399,7 +406,7 @@ fn install_now() {
         let mem_props2_addr = com::proc(m, c"vkGetPhysicalDeviceMemoryProperties2");
         let _ = with_lock(|| {
             patch(
-                &X_GET_MEM_PROPS2,
+                &HOOKS.detours.get_mem_props2,
                 mem_props2_addr,
                 get_mem_props2_export as GetMemProps2,
             )
@@ -411,8 +418,16 @@ fn install_now() {
     let ok = with_lock(|| {
         let mut n = 0;
         for (slot, addr, detour) in [
-            (&GET_DEVICE_PROC, gdpa, get_device_proc as GetProc),
-            (&GET_INSTANCE_PROC, gipa, get_instance_proc as GetProc),
+            (
+                &HOOKS.detours.get_device_proc,
+                gdpa,
+                get_device_proc as GetProc,
+            ),
+            (
+                &HOOKS.detours.get_instance_proc,
+                gipa,
+                get_instance_proc as GetProc,
+            ),
         ] {
             let target: GetProc = unsafe { std::mem::transmute(addr) };
             if let Ok(h) = unsafe { GenericDetour::new(target, detour) } {

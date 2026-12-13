@@ -11,7 +11,7 @@ use peerparty_vk_proto::dmabuf::{DRM_FORMAT_MOD_INVALID, MAX_PLANES, RAW_VK_FORM
 use crate::capture::LocalModifierSupport;
 use crate::ffi::ffi_fn;
 use crate::pace::FramePacer;
-use crate::sync::{Mutex, RwLock};
+use crate::sync::Mutex;
 use crate::virtual_swapchain::{VIRTUAL_SWAPCHAIN_HANDLE_BASE, is_virtual_swapchain_enabled};
 use crate::{is_layer_enabled, vk};
 
@@ -569,7 +569,6 @@ ffi_fn! {
                     virtual_swapchain_enabled: capture_enabled && is_virtual_swapchain_enabled(),
                     has_virtual_swapchain: AtomicBool::new(false),
                     client_connect_lock: Mutex::new(()),
-                    queue_submit_locks: RwLock::new(HashMap::new()),
                     inner: Mutex::new(DeviceInner {
                         queue_families: HashMap::new(),
                         default_queue: None,
