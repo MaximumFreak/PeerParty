@@ -1,0 +1,161 @@
+//! Vulkan loader negotiation and proc-address dispatch entry points.
+
+use std::ffi::{CStr, c_char};
+
+use crate::ffi::ffi_fn;
+use crate::{is_layer_enabled, vk};
+
+use super::lifecycle::{
+    create_device, create_instance, destroy_device, destroy_instance, get_device_queue,
+    get_device_queue2,
+};
+use super::swapchain::{
+    acquire_next_image_khr, acquire_next_image2_khr, create_swapchain_khr, destroy_swapchain_khr,
+    get_swapchain_images_khr, queue_present_khr, queue_submit, queue_submit2, queue_submit2_khr,
+};
+use super::{DeviceState, as_void_fn, devices, dispatch_key, instances};
+
+pub(super) fn intercepted_device_proc(
+    name: &CStr,
+    capture_enabled: bool,
+    state: Option<&DeviceState>,
+) -> vk::PfnVkVoidFunction {
+    if name == c"vkGetDeviceProcAddr" {
+        return as_void_fn(peerparty_vkGetDeviceProcAddr as *const ());
+    }
+    if name == c"vkDestroyDevice" {
+        return as_void_fn(destroy_device as *const ());
+    }
+    if !capture_enabled {
+        return None;
+    }
+    if name == c"vkGetDeviceQueue" {
+        return as_void_fn(get_device_queue as *const ());
+    }
+    if name == c"vkGetDeviceQueue2" {
+        return as_void_fn(get_device_queue2 as *const ());
+    }
+    if name == c"vkCreateSwapchainKHR" {
+        return as_void_fn(create_swapchain_khr as *const ());
+    }
+    if name == c"vkDestroySwapchainKHR" {
+        return as_void_fn(destroy_swapchain_khr as *const ());
+    }
+    if name == c"vkGetSwapchainImagesKHR" {
+        return as_void_fn(get_swapchain_images_khr as *const ());
+    }
+    if name == c"vkAcquireNextImageKHR" {
+        return as_void_fn(acquire_next_image_khr as *const ());
+    }
+    if name == c"vkAcquireNextImage2KHR" && state.is_none_or(|s| s.acquire_next_image2.is_some()) {
+        return as_void_fn(acquire_next_image2_khr as *const ());
+    }
+    if name == c"vkQueuePresentKHR" {
+        return as_void_fn(queue_present_khr as *const ());
+    }
+    if name == c"vkQueueSubmit" {
+        return as_void_fn(queue_submit as *const ());
+    }
+    if name == c"vkQueueSubmit2" && state.is_none_or(|s| s.queue_submit2.is_some()) {
+        return as_void_fn(queue_submit2 as *const ());
+    }
+    if name == c"vkQueueSubmit2KHR" && state.is_none_or(|s| s.queue_submit2_khr.is_some()) {
+        return as_void_fn(queue_submit2_khr as *const ());
+    }
+    None
+}
+
+ffi_fn! {
+    /// # Safety
+    /// Called by the Khronos Vulkan loader per the `vkGetInstanceProcAddr` ABI contract.
+    /// Prefixed so `LD_PRELOAD` of `libpeerparty_vk_layer.so` never collides with `libvulkan.so.1`.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn peerparty_vkGetInstanceProcAddr(
+        instance: vk::VkInstance,
+        p_name: *const c_char,
+    ) -> vk::PfnVkVoidFunction {
+        unsafe {
+            if p_name.is_null() {
+                return None;
+            }
+            let name = CStr::from_ptr(p_name);
+            if name == c"vkGetInstanceProcAddr" {
+                return as_void_fn(peerparty_vkGetInstanceProcAddr as *const ());
+            }
+            if name == c"vkCreateInstance" {
+                return as_void_fn(create_instance as *const ());
+            }
+            if instance.is_null() {
+                return None;
+            }
+            if name == c"vkDestroyInstance" {
+                return as_void_fn(destroy_instance as *const ());
+            }
+            if name == c"vkCreateDevice" {
+                return as_void_fn(create_device as *const ());
+            }
+            if let Some(f) = intercepted_device_proc(name, is_layer_enabled(), None) {
+                return Some(f);
+            }
+            let next_gipa = instances().lock().get(&dispatch_key(instance)).map(|d| d.next_gipa)?;
+            next_gipa(instance, p_name)
+        }
+    }
+}
+
+ffi_fn! {
+    /// # Safety
+    /// Called by the Khronos Vulkan loader per the `vkGetDeviceProcAddr` ABI contract.
+    /// Prefixed so `LD_PRELOAD` of `libpeerparty_vk_layer.so` never collides with `libvulkan.so.1`.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn peerparty_vkGetDeviceProcAddr(
+        device: vk::VkDevice,
+        p_name: *const c_char,
+    ) -> vk::PfnVkVoidFunction {
+        unsafe {
+            if p_name.is_null() {
+                return None;
+            }
+            let name = CStr::from_ptr(p_name);
+            if name == c"vkGetDeviceProcAddr" {
+                return as_void_fn(peerparty_vkGetDeviceProcAddr as *const ());
+            }
+            if device.is_null() {
+                return None;
+            }
+            let state = devices().read().get(&dispatch_key(device)).cloned()?;
+            if let Some(f) = intercepted_device_proc(name, state.capture_enabled, Some(&state)) {
+                return Some(f);
+            }
+            (state.next_gdpa)(device, p_name)
+        }
+    }
+}
+
+ffi_fn! {
+    on_panic = vk::VK_ERROR_INITIALIZATION_FAILED;
+    /// # Safety
+    /// Called by the Khronos Vulkan loader with a valid `VkNegotiateLayerInterface` pointer.
+    /// Prefixed so `LD_PRELOAD` of `libpeerparty_vk_layer.so` never collides with `libvulkan.so.1`.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn peerparty_vkNegotiateLoaderLayerInterfaceVersion(
+        p_version_struct: *mut vk::VkNegotiateLayerInterface,
+    ) -> vk::VkResult {
+        unsafe {
+            if p_version_struct.is_null() {
+                return vk::VK_ERROR_INITIALIZATION_FAILED;
+            }
+            let v = &mut *p_version_struct;
+            if v.s_type != vk::LAYER_NEGOTIATE_INTERFACE_STRUCT {
+                return vk::VK_ERROR_INITIALIZATION_FAILED;
+            }
+            if v.loader_layer_interface_version > vk::CURRENT_LOADER_LAYER_INTERFACE_VERSION {
+                v.loader_layer_interface_version = vk::CURRENT_LOADER_LAYER_INTERFACE_VERSION;
+            }
+            v.pfn_get_instance_proc_addr = Some(peerparty_vkGetInstanceProcAddr);
+            v.pfn_get_device_proc_addr = Some(peerparty_vkGetDeviceProcAddr);
+            v.pfn_get_physical_device_proc_addr = None;
+            vk::VK_SUCCESS
+        }
+    }
+}

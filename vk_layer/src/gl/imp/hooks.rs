@@ -1,0 +1,230 @@
+//! Exported GLX and EGL C FFI hooks.
+
+use std::cell::Cell;
+use std::ffi::{CStr, c_char, c_void};
+use std::ptr;
+
+use peerparty_protocol::dmabuf::MAX_DIMENSION;
+
+use crate::ffi::ffi_fn;
+
+use super::super::GlxSizeCache;
+use super::capture::{GlCaptureResult, capture_current_frame, gl_state};
+use super::gl_layer_enabled;
+use super::symbols::{
+    GlxFuncs, egl_funcs, glx_funcs, next_egl_get_proc, next_egl_swap, next_glx_get_proc,
+    next_glx_get_proc_arb, next_glx_swap, resolve_gl_symbol,
+};
+use super::sys::*;
+
+unsafe fn query_glx_size(dpy: *mut c_void, drawable: usize, glx: &GlxFuncs) -> Option<(u32, u32)> {
+    if let Some(query) = glx.query_drawable {
+        let mut w = 0u32;
+        let mut h = 0u32;
+        unsafe {
+            query(dpy, drawable, GLX_WIDTH, &mut w);
+            query(dpy, drawable, GLX_HEIGHT, &mut h);
+        }
+        if (1..=MAX_DIMENSION).contains(&w) && (1..=MAX_DIMENSION).contains(&h) {
+            return Some((w, h));
+        }
+    }
+    if let Some(x_geo) = glx.x_get_geometry {
+        let mut root = 0usize;
+        let mut x = 0i32;
+        let mut y = 0i32;
+        let mut w = 0u32;
+        let mut h = 0u32;
+        let mut bw = 0u32;
+        let mut depth = 0u32;
+        if unsafe {
+            x_geo(
+                dpy, drawable, &mut root, &mut x, &mut y, &mut w, &mut h, &mut bw, &mut depth,
+            )
+        } != 0
+            && (1..=MAX_DIMENSION).contains(&w)
+            && (1..=MAX_DIMENSION).contains(&h)
+        {
+            return Some((w, h));
+        }
+    }
+    let get_iv_p = resolve_gl_symbol(c"glGetIntegerv", false);
+    if !get_iv_p.is_null() {
+        let get_iv: PfnGlGetIntegerv = unsafe { std::mem::transmute(get_iv_p) };
+        let mut vp = [0i32; 4];
+        unsafe { get_iv(GL_VIEWPORT, vp.as_mut_ptr()) };
+        if let (Ok(w), Ok(h)) = (u32::try_from(vp[2]), u32::try_from(vp[3]))
+            && (1..=MAX_DIMENSION).contains(&w)
+            && (1..=MAX_DIMENSION).contains(&h)
+        {
+            return Some((w, h));
+        }
+    }
+    None
+}
+
+thread_local! {
+    static IN_GL_SWAP: Cell<bool> = const { Cell::new(false) };
+    static GLX_SIZE_CACHE: Cell<Option<GlxSizeCache>> = const { Cell::new(None) };
+}
+
+struct SwapGuard;
+impl Drop for SwapGuard {
+    fn drop(&mut self) {
+        IN_GL_SWAP.with(|f| f.set(false));
+    }
+}
+
+// --- Exported C FFI hooks ------------------------------------------------------------
+
+ffi_fn! {
+    /// # Safety
+    /// Intercepts `glXSwapBuffers` when preloaded via `LD_PRELOAD`. Never panics across FFI.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn glXSwapBuffers(dpy: *mut c_void, drawable: usize) {
+        unsafe {
+            let outer = !IN_GL_SWAP.with(|f| f.replace(true));
+            let _guard = outer.then_some(SwapGuard);
+            let mut result = GlCaptureResult::default();
+            if outer
+                && !dpy.is_null()
+                && drawable != 0
+                && gl_layer_enabled()
+                && !crate::vk_capture_active()
+                && let Some(glx) = glx_funcs()
+            {
+                let ctx = (glx.get_current_context)();
+                if !ctx.is_null() {
+                    let size = GLX_SIZE_CACHE.with(|cell| {
+                        let mut cached = cell.get();
+                        let s = GlxSizeCache::lookup_or_query(
+                            &mut cached,
+                            dpy as usize,
+                            drawable,
+                            || query_glx_size(dpy, drawable, glx),
+                        );
+                        cell.set(cached);
+                        s
+                    });
+                    if let Some((w, h)) = size {
+                        result = capture_current_frame(ctx as usize, drawable, w, h, None);
+                    }
+                }
+            }
+            if !result.skip_real_swap
+                && let Some(real) = next_glx_swap()
+            {
+                real(dpy, drawable);
+            }
+            if outer && let Some(ring) = result.pace_ring {
+                gl_state().pacer.lock().pace(&ring);
+            }
+        }
+    }
+}
+
+ffi_fn! {
+    /// # Safety
+    /// Intercepts `glXGetProcAddress` so dynamically resolved `glXSwapBuffers` pointers route
+    /// through PeerParty's capture hook when enabled.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn glXGetProcAddress(proc_name: *const c_char) -> *mut c_void {
+        unsafe {
+            if !proc_name.is_null()
+                && gl_layer_enabled()
+                && CStr::from_ptr(proc_name) == c"glXSwapBuffers"
+                && next_glx_swap().is_some()
+            {
+                return glXSwapBuffers as *mut c_void;
+            }
+            next_glx_get_proc().map_or(ptr::null_mut(), |f| f(proc_name))
+        }
+    }
+}
+
+ffi_fn! {
+    /// # Safety
+    /// Intercepts `glXGetProcAddressARB` so dynamically resolved `glXSwapBuffers` pointers
+    /// route through PeerParty's capture hook when enabled.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn glXGetProcAddressARB(proc_name: *const c_char) -> *mut c_void {
+        unsafe {
+            if !proc_name.is_null()
+                && gl_layer_enabled()
+                && CStr::from_ptr(proc_name) == c"glXSwapBuffers"
+                && next_glx_swap().is_some()
+            {
+                return glXSwapBuffers as *mut c_void;
+            }
+            next_glx_get_proc_arb()
+                .or_else(next_glx_get_proc)
+                .map_or(ptr::null_mut(), |f| f(proc_name))
+        }
+    }
+}
+
+ffi_fn! {
+    /// # Safety
+    /// Intercepts `eglSwapBuffers` when preloaded via `LD_PRELOAD`. Never panics across FFI.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn eglSwapBuffers(dpy: *mut c_void, surface: *mut c_void) -> u32 {
+        unsafe {
+            let outer = !IN_GL_SWAP.with(|f| f.replace(true));
+            let _guard = outer.then_some(SwapGuard);
+            let mut result = GlCaptureResult::default();
+            if outer
+                && !dpy.is_null()
+                && !surface.is_null()
+                && gl_layer_enabled()
+                && !crate::vk_capture_active()
+                && let Some(egl) = egl_funcs()
+            {
+                let ctx = (egl.get_current_context)();
+                if !ctx.is_null() {
+                    let mut w = 0i32;
+                    let mut h = 0i32;
+                    if (egl.query_surface)(dpy, surface, EGL_WIDTH, &mut w) == EGL_TRUE
+                        && (egl.query_surface)(dpy, surface, EGL_HEIGHT, &mut h) == EGL_TRUE
+                        && let (Ok(wu), Ok(hu)) = (u32::try_from(w), u32::try_from(h))
+                    {
+                        result = capture_current_frame(
+                            ctx as usize,
+                            surface as usize,
+                            wu,
+                            hu,
+                            Some((dpy, ctx)),
+                        );
+                    }
+                }
+            }
+            let rc = if result.skip_real_swap {
+                EGL_TRUE
+            } else {
+                next_egl_swap().map_or(0, |real| real(dpy, surface))
+            };
+            if outer && let Some(ring) = result.pace_ring {
+                gl_state().pacer.lock().pace(&ring);
+            }
+            rc
+        }
+    }
+}
+
+ffi_fn! {
+    /// # Safety
+    /// Intercepts `eglGetProcAddress` so dynamically resolved `eglSwapBuffers` pointers route
+    /// through PeerParty's capture hook when enabled.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn eglGetProcAddress(proc_name: *const c_char) -> *mut c_void {
+        unsafe {
+            if !proc_name.is_null()
+                && gl_layer_enabled()
+                && CStr::from_ptr(proc_name) == c"eglSwapBuffers"
+                && next_egl_swap().is_some()
+            {
+                return eglSwapBuffers as *mut c_void;
+            }
+            next_egl_get_proc().map_or(ptr::null_mut(), |f| f(proc_name))
+        }
+    }
+}
