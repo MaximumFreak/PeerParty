@@ -94,59 +94,251 @@ fn fnv1a(bytes: &[u8]) -> u64 {
     })
 }
 
-/// Parses `[workspace] members` from root `Cargo.toml` (pure std, single- or multi-line)
-/// and returns every member that feeds the hook DLL build (`hook`, `hook_*`, `base`,
-/// `core`, `protocol`).
+/// Parses `[workspace]` from root `Cargo.toml` and member `Cargo.toml` files (pure std)
+/// and returns the exact transitive non-dev workspace dependency closure of `hook`
+/// (mirroring `tools/workspace_graph.py`).
 fn workspace_hook_crates(root: &Path) -> Vec<String> {
+    use std::collections::{BTreeSet, HashMap, HashSet};
+
+    let norm_root = normalized(root);
     let manifest_path = root.join("Cargo.toml");
-    let text = std::fs::read_to_string(&manifest_path)
+    let root_text = std::fs::read_to_string(&manifest_path)
         .unwrap_or_else(|e| panic!("reading {}: {e}", manifest_path.display()));
-    let mut in_workspace = false;
+    let (members, raw_ws_paths) = parse_workspace_manifest(&root_text);
+    let member_set: HashSet<String> = members.into_iter().collect();
+    let mut ws_path_deps: HashMap<String, String> = HashMap::new();
+    for (dep_name, rel_path) in raw_ws_paths {
+        if let Some(m) = resolve_workspace_member(&norm_root, &norm_root, &rel_path, &member_set) {
+            ws_path_deps.insert(dep_name, m);
+        }
+    }
+
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut queue: Vec<String> = Vec::new();
+    if member_set.contains("hook") {
+        queue.push("hook".to_string());
+    }
+    while let Some(member) = queue.pop() {
+        if !seen.insert(member.clone()) {
+            continue;
+        }
+        let m_dir = norm_root.join(&member);
+        let m_manifest = m_dir.join("Cargo.toml");
+        let text = std::fs::read_to_string(&m_manifest)
+            .unwrap_or_else(|e| panic!("reading {}: {e}", m_manifest.display()));
+        for dep in parse_member_non_dev_deps(&text) {
+            let resolved = match dep {
+                DepRef::Path(rel) => {
+                    resolve_workspace_member(&norm_root, &m_dir, &rel, &member_set)
+                }
+                DepRef::Workspace(key) => ws_path_deps.get(&key).cloned(),
+            };
+            if let Some(dep_member) = resolved
+                && !seen.contains(&dep_member)
+            {
+                queue.push(dep_member);
+            }
+        }
+    }
+
+    let crates: Vec<String> = seen.into_iter().collect();
+    assert!(
+        !crates.is_empty(),
+        "no transitive hook workspace members found in {}",
+        manifest_path.display()
+    );
+    crates
+}
+
+enum DepRef {
+    Path(String),
+    Workspace(String),
+}
+
+fn resolve_workspace_member(
+    norm_root: &Path,
+    base_dir: &Path,
+    rel_path: &str,
+    member_set: &std::collections::HashSet<String>,
+) -> Option<String> {
+    let joined = normalized(&base_dir.join(rel_path));
+    let rel = joined.strip_prefix(norm_root).ok()?;
+    let posix = rel
+        .components()
+        .filter_map(|c| c.as_os_str().to_str())
+        .collect::<Vec<_>>()
+        .join("/");
+    member_set.contains(&posix).then_some(posix)
+}
+
+fn parse_workspace_manifest(text: &str) -> (Vec<String>, Vec<(String, String)>) {
+    let mut section = String::new();
     let mut in_members = false;
     let mut members = Vec::new();
+    let mut ws_paths = Vec::new();
+
     for raw_line in text.lines() {
         let line = strip_toml_comment(raw_line).trim();
         if line.is_empty() {
             continue;
         }
-        if !in_members {
-            if line.starts_with('[') {
-                in_workspace = line == "[workspace]";
-                continue;
+        if in_members {
+            if collect_toml_strings(line, &mut members) {
+                in_members = false;
             }
-            if !in_workspace {
-                continue;
+            continue;
+        }
+        if let Some(inner) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']'))
+            && !line.starts_with("[[")
+        {
+            section = inner.trim().to_string();
+            continue;
+        }
+        let Some((key_raw, rhs_raw)) = line.split_once('=') else {
+            continue;
+        };
+        let key = unquote_toml_key(key_raw);
+        let rhs = rhs_raw.trim();
+        if section == "workspace" && key == "members" {
+            if let Some(after_bracket) = rhs.strip_prefix('[')
+                && !collect_toml_strings(after_bracket, &mut members)
+            {
+                in_members = true;
             }
-            let Some(rest) = line.strip_prefix("members") else {
-                continue;
-            };
-            let rest = rest.trim_start();
-            let Some(rest) = rest.strip_prefix('=') else {
-                continue;
-            };
-            let Some(after_bracket) = rest.trim_start().strip_prefix('[') else {
-                continue;
-            };
-            in_members = true;
-            if collect_toml_strings(after_bracket, &mut members) {
-                break;
+        } else if section == "workspace.dependencies" {
+            if let Some(path) = extract_inline_string(rhs, "path") {
+                ws_paths.push((key, path));
             }
-        } else if collect_toml_strings(line, &mut members) {
-            break;
+        } else if let Some(named) = section.strip_prefix("workspace.dependencies.")
+            && key == "path"
+            && let Some(path) = first_toml_string(rhs)
+        {
+            ws_paths.push((unquote_toml_key(named), path));
         }
     }
-    let crates: Vec<String> = members
-        .into_iter()
-        .filter(|m| {
-            m == "hook" || m.starts_with("hook_") || m == "base" || m == "core" || m == "protocol"
-        })
-        .collect();
-    assert!(
-        !crates.is_empty(),
-        "no hook/base/core/protocol members found in {}",
-        manifest_path.display()
-    );
-    crates
+    (members, ws_paths)
+}
+
+fn parse_member_non_dev_deps(text: &str) -> Vec<DepRef> {
+    enum DepSection {
+        Other,
+        Table,
+        Named(String),
+    }
+
+    let mut section = DepSection::Other;
+    let mut deps = Vec::new();
+    for raw_line in text.lines() {
+        let line = strip_toml_comment(raw_line).trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(inner) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']'))
+            && !line.starts_with("[[")
+        {
+            section = match classify_non_dev_dep_section(inner.trim()) {
+                Some(None) => DepSection::Table,
+                Some(Some(name)) => DepSection::Named(name),
+                None => DepSection::Other,
+            };
+            continue;
+        }
+        let Some((key_raw, rhs_raw)) = line.split_once('=') else {
+            continue;
+        };
+        let key = unquote_toml_key(key_raw);
+        let rhs = rhs_raw.trim();
+        match &section {
+            DepSection::Other => {}
+            DepSection::Table => {
+                if let Some(path) = extract_inline_string(rhs, "path") {
+                    deps.push(DepRef::Path(path));
+                } else if has_inline_workspace_true(rhs) {
+                    deps.push(DepRef::Workspace(key));
+                }
+            }
+            DepSection::Named(dep_name) => {
+                if key == "path" {
+                    if let Some(path) = first_toml_string(rhs) {
+                        deps.push(DepRef::Path(path));
+                    }
+                } else if key == "workspace" && rhs == "true" {
+                    deps.push(DepRef::Workspace(dep_name.clone()));
+                }
+            }
+        }
+    }
+    deps
+}
+
+/// Returns `Some(None)` for `[dependencies]` / `[build-dependencies]` / `[target.*.dependencies]`
+/// / `[target.*.build-dependencies]`, `Some(Some(dep_name))` for sub-tables like
+/// `[dependencies.foo]`, and `None` for dev-dependencies or unrelated sections.
+fn classify_non_dev_dep_section(sec: &str) -> Option<Option<String>> {
+    let tail = if let Some(rest) = sec.strip_prefix("target.") {
+        // Skip the target cfg key (which may be quoted, e.g. 'cfg(windows)').
+        if let Some(q) = rest.chars().next().filter(|&c| c == '\'' || c == '"') {
+            let after_open = &rest[1..];
+            let close = after_open.find(q)?;
+            after_open[close + 1..].strip_prefix('.')?
+        } else {
+            let dot = rest.find('.')?;
+            &rest[dot + 1..]
+        }
+    } else {
+        sec
+    };
+    if tail == "dependencies" || tail == "build-dependencies" {
+        return Some(None);
+    }
+    for prefix in ["dependencies.", "build-dependencies."] {
+        if let Some(name) = tail.strip_prefix(prefix) {
+            return Some(Some(unquote_toml_key(name)));
+        }
+    }
+    None
+}
+
+fn unquote_toml_key(raw: &str) -> String {
+    let s = raw.trim();
+    if let Some(inner) = s
+        .strip_prefix('"')
+        .and_then(|x| x.strip_suffix('"'))
+        .or_else(|| s.strip_prefix('\'').and_then(|x| x.strip_suffix('\'')))
+    {
+        inner.to_string()
+    } else {
+        s.to_string()
+    }
+}
+
+fn first_toml_string(s: &str) -> Option<String> {
+    let mut out = Vec::new();
+    collect_toml_strings(s, &mut out);
+    out.into_iter().next()
+}
+
+fn extract_inline_string(rhs: &str, field: &str) -> Option<String> {
+    let inner = rhs.strip_prefix('{')?.strip_suffix('}')?;
+    for part in inner.split(',') {
+        let Some((k, v)) = part.split_once('=') else {
+            continue;
+        };
+        if k.trim() == field {
+            return first_toml_string(v);
+        }
+    }
+    None
+}
+
+fn has_inline_workspace_true(rhs: &str) -> bool {
+    let Some(inner) = rhs.strip_prefix('{').and_then(|s| s.strip_suffix('}')) else {
+        return false;
+    };
+    inner.split(',').any(|part| {
+        part.split_once('=')
+            .is_some_and(|(k, v)| k.trim() == "workspace" && v.trim() == "true")
+    })
 }
 
 /// Strips a `# ...` TOML comment outside of quoted strings.
