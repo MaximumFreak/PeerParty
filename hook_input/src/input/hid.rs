@@ -17,6 +17,18 @@
 //! the device's own read, its report swapped for the held one when it completes: never
 //! answered at once, or a loop reading until nothing is left (HIDAPI's) never ends. One
 //! completed through a completion port isn't seen, and gets the device's own report.
+//!
+//! ## Lock Discipline
+//! `HidState` owns seven leaf mutexes (`known`, `gone`, `held`, `standby_rest`, `pending`,
+//! `ex_pending`, `last_read`):
+//! - Never nest any two `HidState` locks, and never hold a `HidState` lock across Win32
+//!   file/HID I/O (`ReadFile`, `ReadFileEx`, `WriteFile`, `DeviceIoControl`, `CloseHandle`,
+//!   `HidD_GetAttributes`, `device::of_handle`, `device::build_rest_report`,
+//!   `device::may_unplug_for`) or game APC completion callbacks (`held_done`).
+//! - Lock-free fast paths: `counters.dll_loaded`, `known_any`, `gone_any`, `pending_any`
+//!   (`Acquire`/`Release`), `handle_cache` (wait-free 8-way set-associative `AtomicU64`
+//!   handle classifier safe inside `CloseHandle` and under the loader lock), and
+//!   `verdict_cache` (lock-free seqlock `judge(h)` cache for steady-state polling).
 
 use peerparty_base::sync::traced::Mutex;
 use std::sync::OnceLock;
@@ -75,40 +87,119 @@ impl HidCounters {
     }
 }
 
-static COUNTERS: HidCounters = HidCounters::new();
-
-/// Which device handles are HID devices (`device::of_handle`), most recently used last;
-/// files, pipes and the console are never kept (`GetFileType` tells them apart at once).
-static KNOWN: Mutex<Vec<(usize, Option<device::Hid>)>> = Mutex::new("input.hid.known", Vec::new());
-/// How many device handles `KNOWN` keeps; the least recently used goes.
+/// How many device handles `STATE.known` keeps; the least recently used goes.
 const KNOWN_MAX: usize = 128;
-/// Handles of other players' controllers, unplugged for this copy (until one turns out
-/// to be its own after all: `judge`).
-static GONE: Mutex<Vec<usize>> = Mutex::new("input.hid.gone", Vec::new());
-static GONE_ANY: AtomicBool = AtomicBool::new(false);
-static KNOWN_ANY: AtomicBool = AtomicBool::new(false);
-static HELD: Mutex<Vec<(usize, Vec<u8>)>> = Mutex::new("input.hid.held", Vec::new());
-/// Neutral resting HID input reports built from `HidP_GetValueCaps` for cloaked `&IG_`
-/// standby handles, so reads never leak another player's live inputs while unseated.
-static STANDBY_REST: Mutex<Vec<(usize, Vec<u8>)>> =
-    Mutex::new("input.hid.standby_rest", Vec::new());
-/// Overlapped reads in flight: `(overlapped, handle, buffer, is_standby)`.
-static PENDING: Mutex<Vec<(usize, usize, usize, bool)>> =
-    Mutex::new("input.hid.pending", Vec::new());
-static PENDING_ANY: AtomicBool = AtomicBool::new(false);
+
+/// 256-entry lock-free 8-way set-associative handle cache (32 buckets of 8 `AtomicU64`
+/// slots). Each non-zero slot packs `(handle << 2) | (kind as u64)`, allowing wait-free
+/// lookup, insert, and invalidation without any mutex (safe inside `CloseHandle` and
+/// under the loader lock).
+const HANDLE_CACHE_BUCKETS: usize = 32;
+const HANDLE_CACHE_WAYS: usize = 8;
+const HANDLE_CACHE_CAP: usize = HANDLE_CACHE_BUCKETS * HANDLE_CACHE_WAYS;
+const HANDLE_CACHE_MAX_HANDLE: u64 = (1u64 << 62) - 1;
+
+struct HandleTypeCache {
+    slots: [AtomicU64; HANDLE_CACHE_CAP],
+    /// Monotonic epoch bumped on `CloseHandle`, `reopened`, and `devices_changed` so an
+    /// in-flight `GetFileType(h)` can never insert a stale classification after handle reuse.
+    epoch: AtomicU32,
+    /// Rotating victim cursor for evicting a slot when an 8-way bucket is full.
+    victim: AtomicUsize,
+}
+
+impl HandleTypeCache {
+    const fn new() -> Self {
+        Self {
+            slots: [const { AtomicU64::new(0) }; HANDLE_CACHE_CAP],
+            epoch: AtomicU32::new(0),
+            victim: AtomicUsize::new(0),
+        }
+    }
+}
+
+const VERDICT_CACHE_BUCKETS: usize = 8;
+const VERDICT_CACHE_WAYS: usize = 4;
+const VERDICT_CACHE_CAP: usize = VERDICT_CACHE_BUCKETS * VERDICT_CACHE_WAYS;
+
+struct VerdictCache {
+    slots: [VerdictSlot; VERDICT_CACHE_CAP],
+    epoch: AtomicU32,
+    victim: AtomicUsize,
+}
+
+impl VerdictCache {
+    const fn new() -> Self {
+        Self {
+            slots: [const { VerdictSlot::new() }; VERDICT_CACHE_CAP],
+            epoch: AtomicU32::new(1),
+            victim: AtomicUsize::new(0),
+        }
+    }
+}
+
+/// Consolidated process-global runtime state for direct HID file/ioctl hooks.
+struct HidState {
+    counters: HidCounters,
+    /// Which device handles are HID devices (`device::of_handle`), most recently used last;
+    /// files, pipes and the console are never kept (`GetFileType` tells them apart at once).
+    known: Mutex<Vec<(usize, Option<device::Hid>)>>,
+    known_any: AtomicBool,
+    /// Handles of other players' controllers, unplugged for this copy (until one turns out
+    /// to be its own after all: `judge`).
+    gone: Mutex<Vec<usize>>,
+    gone_any: AtomicBool,
+    held: Mutex<Vec<(usize, Vec<u8>)>>,
+    /// Neutral resting HID input reports built from `HidP_GetValueCaps` for cloaked `&IG_`
+    /// standby handles, so reads never leak another player's live inputs while unseated.
+    standby_rest: Mutex<Vec<(usize, Vec<u8>)>>,
+    /// Overlapped reads in flight: `(overlapped, handle, buffer, is_standby)`.
+    pending: Mutex<Vec<(usize, usize, usize, bool)>>,
+    pending_any: AtomicBool,
+    /// `ReadFileEx` reads held still in flight: `(overlapped, handle, buffer, completion)`.
+    ex_pending: Mutex<Vec<(usize, usize, usize, usize)>>,
+    /// What each HID handle read last (`judge`, split screen), so transitions are logged.
+    last_read: Mutex<Vec<(usize, Read)>>,
+    /// Wait-free handle classification cache (`NonHid` vs `Hid`).
+    handle_cache: HandleTypeCache,
+    /// Lock-free seqlock cache of `judge(h)` verdicts for steady-state polling.
+    verdict_cache: VerdictCache,
+}
+
+impl HidState {
+    const fn new() -> Self {
+        Self {
+            counters: HidCounters::new(),
+            known: Mutex::new("input.hid.known", Vec::new()),
+            known_any: AtomicBool::new(false),
+            gone: Mutex::new("input.hid.gone", Vec::new()),
+            gone_any: AtomicBool::new(false),
+            held: Mutex::new("input.hid.held", Vec::new()),
+            standby_rest: Mutex::new("input.hid.standby_rest", Vec::new()),
+            pending: Mutex::new("input.hid.pending", Vec::new()),
+            pending_any: AtomicBool::new(false),
+            ex_pending: Mutex::new("input.hid.ex_pending", Vec::new()),
+            last_read: Mutex::new("input.hid.last_read", Vec::new()),
+            handle_cache: HandleTypeCache::new(),
+            verdict_cache: VerdictCache::new(),
+        }
+    }
+}
+
+static STATE: HidState = HidState::new();
 
 /// How long a read answered with the held report takes: about a controller's report
 /// interval, so a game reading in a loop doesn't spin.
 const HELD_PACE: std::time::Duration = std::time::Duration::from_millis(4);
 
 pub(super) fn take_held() -> u32 {
-    COUNTERS.held_reads.swap(0, Ordering::Relaxed)
+    STATE.counters.held_reads.swap(0, Ordering::Relaxed)
 }
 
 pub(super) fn take_counts() -> (u32, u32) {
     (
-        COUNTERS.own_reads.swap(0, Ordering::Relaxed),
-        COUNTERS.unplugged_reads.swap(0, Ordering::Relaxed),
+        STATE.counters.own_reads.swap(0, Ordering::Relaxed),
+        STATE.counters.unplugged_reads.swap(0, Ordering::Relaxed),
     )
 }
 
@@ -123,22 +214,6 @@ enum HandleKind {
     /// Unknown-type device handle (`GetFileType(h) == 0`), candidate for HID.
     Hid = 2,
 }
-
-/// 256-entry lock-free 8-way set-associative handle cache (32 cache-line-aligned buckets
-/// of 8 `AtomicU64` slots). Each non-zero slot packs `(handle << 2) | (kind as u64)`,
-/// eliminating torn reads and allowing wait-free lookup, insert, and invalidation without
-/// any mutex (safe even inside `CloseHandle` or under the loader lock).
-const HANDLE_CACHE_BUCKETS: usize = 32;
-const HANDLE_CACHE_WAYS: usize = 8;
-const HANDLE_CACHE_CAP: usize = HANDLE_CACHE_BUCKETS * HANDLE_CACHE_WAYS;
-const HANDLE_CACHE_MAX_HANDLE: u64 = (1u64 << 62) - 1;
-static HANDLE_CACHE: [AtomicU64; HANDLE_CACHE_CAP] =
-    [const { AtomicU64::new(0) }; HANDLE_CACHE_CAP];
-/// Monotonic epoch bumped on `CloseHandle`, `reopened`, and `devices_changed` so an
-/// in-flight `GetFileType(h)` can never insert a stale classification after handle reuse.
-static HANDLE_CACHE_EPOCH: AtomicU32 = AtomicU32::new(0);
-/// Rotating victim cursor for evicting a slot when an 8-way bucket is full.
-static HANDLE_CACHE_VICTIM: AtomicUsize = AtomicUsize::new(0);
 
 #[inline]
 fn handle_hash(h: usize) -> usize {
@@ -174,7 +249,7 @@ fn handle_cache_get(h: usize) -> Option<HandleKind> {
     let key = h as u64;
     let base = handle_cache_bucket(h);
     for i in 0..HANDLE_CACHE_WAYS {
-        let entry = HANDLE_CACHE[base + i].load(Ordering::Acquire);
+        let entry = STATE.handle_cache.slots[base + i].load(Ordering::Acquire);
         if entry != 0 && (entry >> 2) == key {
             return unpack_handle_kind(entry);
         }
@@ -190,10 +265,10 @@ fn handle_cache_put(h: usize, kind: HandleKind) {
     let base = handle_cache_bucket(h);
     let mut empty_idx = None;
     let mut non_hid_idx = None;
-    let cursor = HANDLE_CACHE_VICTIM.load(Ordering::Relaxed);
+    let cursor = STATE.handle_cache.victim.load(Ordering::Relaxed);
     for offset in 0..HANDLE_CACHE_WAYS {
         let i = (cursor + offset) & (HANDLE_CACHE_WAYS - 1);
-        let entry = HANDLE_CACHE[base + i].load(Ordering::Relaxed);
+        let entry = STATE.handle_cache.slots[base + i].load(Ordering::Relaxed);
         if entry == 0 {
             if empty_idx.is_none() {
                 empty_idx = Some(base + i);
@@ -201,7 +276,7 @@ fn handle_cache_put(h: usize, kind: HandleKind) {
             continue;
         }
         if (entry >> 2) == key {
-            HANDLE_CACHE[base + i].store(packed, Ordering::Release);
+            STATE.handle_cache.slots[base + i].store(packed, Ordering::Release);
             return;
         }
         if non_hid_idx.is_none() && (entry & 0b11) == u64::from(HandleKind::NonHid as u8) {
@@ -209,7 +284,7 @@ fn handle_cache_put(h: usize, kind: HandleKind) {
         }
     }
     if let Some(idx) = empty_idx
-        && HANDLE_CACHE[idx]
+        && STATE.handle_cache.slots[idx]
             .compare_exchange(0, packed, Ordering::AcqRel, Ordering::Relaxed)
             .is_ok()
     {
@@ -218,15 +293,16 @@ fn handle_cache_put(h: usize, kind: HandleKind) {
     // Prefer evicting a NonHid slot over an active Hid controller slot.
     let victim = non_hid_idx.map_or_else(
         || {
-            let v = HANDLE_CACHE_VICTIM.fetch_add(1, Ordering::Relaxed) & (HANDLE_CACHE_WAYS - 1);
+            let v =
+                STATE.handle_cache.victim.fetch_add(1, Ordering::Relaxed) & (HANDLE_CACHE_WAYS - 1);
             base + v
         },
         |idx| {
-            HANDLE_CACHE_VICTIM.fetch_add(1, Ordering::Relaxed);
+            STATE.handle_cache.victim.fetch_add(1, Ordering::Relaxed);
             idx
         },
     );
-    HANDLE_CACHE[victim].store(packed, Ordering::Release);
+    STATE.handle_cache.slots[victim].store(packed, Ordering::Release);
 }
 
 /// Removes `h` from `HANDLE_CACHE`, bumps `HANDLE_CACHE_EPOCH`, and returns the evicted
@@ -240,10 +316,10 @@ fn handle_cache_remove(h: usize) -> Option<HandleKind> {
     let base = handle_cache_bucket(h);
     let mut removed = None;
     for i in 0..HANDLE_CACHE_WAYS {
-        let entry = HANDLE_CACHE[base + i].load(Ordering::Acquire);
+        let entry = STATE.handle_cache.slots[base + i].load(Ordering::Acquire);
         if entry != 0
             && (entry >> 2) == key
-            && HANDLE_CACHE[base + i]
+            && STATE.handle_cache.slots[base + i]
                 .compare_exchange(entry, 0, Ordering::AcqRel, Ordering::Relaxed)
                 .is_ok()
             && removed.is_none()
@@ -251,22 +327,22 @@ fn handle_cache_remove(h: usize) -> Option<HandleKind> {
             removed = unpack_handle_kind(entry);
         }
     }
-    HANDLE_CACHE_EPOCH.fetch_add(1, Ordering::AcqRel);
+    STATE.handle_cache.epoch.fetch_add(1, Ordering::AcqRel);
     removed
 }
 
 fn handle_cache_clear() {
-    HANDLE_CACHE_EPOCH.fetch_add(1, Ordering::AcqRel);
-    for slot in &HANDLE_CACHE {
+    STATE.handle_cache.epoch.fetch_add(1, Ordering::AcqRel);
+    for slot in &STATE.handle_cache.slots {
         slot.store(0, Ordering::Release);
     }
-    HANDLE_CACHE_EPOCH.fetch_add(1, Ordering::AcqRel);
+    STATE.handle_cache.epoch.fetch_add(1, Ordering::AcqRel);
 }
 
 /// Invalidates any cached handle classification (and verdict if `h` was a HID handle).
 fn invalidate_handle(h: usize) {
     if handle_cache_remove(h) == Some(HandleKind::Hid) {
-        VERDICT_EPOCH.fetch_add(1, Ordering::AcqRel);
+        STATE.verdict_cache.epoch.fetch_add(1, Ordering::AcqRel);
     }
 }
 
@@ -276,7 +352,7 @@ fn classify_handle(h: usize) -> HandleKind {
     if let Some(kind) = handle_cache_get(h) {
         return kind;
     }
-    let epoch = HANDLE_CACHE_EPOCH.load(Ordering::Acquire);
+    let epoch = STATE.handle_cache.epoch.load(Ordering::Acquire);
     let err_before = last_error();
     set_last_error(0);
     let ft = unsafe { windows_sys::Win32::Storage::FileSystem::GetFileType(h as _) };
@@ -287,7 +363,7 @@ fn classify_handle(h: usize) -> HandleKind {
     } else {
         HandleKind::Hid
     };
-    if (ft != 0 || ft_err == 0) && HANDLE_CACHE_EPOCH.load(Ordering::Acquire) == epoch {
+    if (ft != 0 || ft_err == 0) && STATE.handle_cache.epoch.load(Ordering::Acquire) == epoch {
         handle_cache_put(h, kind);
     }
     kind
@@ -318,14 +394,6 @@ impl VerdictSlot {
     }
 }
 
-const VERDICT_CACHE_BUCKETS: usize = 8;
-const VERDICT_CACHE_WAYS: usize = 4;
-const VERDICT_CACHE_CAP: usize = VERDICT_CACHE_BUCKETS * VERDICT_CACHE_WAYS;
-static VERDICT_CACHE: [VerdictSlot; VERDICT_CACHE_CAP] =
-    [const { VerdictSlot::new() }; VERDICT_CACHE_CAP];
-static VERDICT_EPOCH: AtomicU32 = AtomicU32::new(1);
-static VERDICT_VICTIM: AtomicUsize = AtomicUsize::new(0);
-
 #[inline]
 fn encode_read(r: Read) -> u8 {
     match r {
@@ -353,7 +421,7 @@ fn verdict_cache_get(h: usize, epoch: u32, stamp: u64) -> Option<(Read, u64)> {
     }
     let base = (handle_hash(h) & (VERDICT_CACHE_BUCKETS - 1)) * VERDICT_CACHE_WAYS;
     for i in 0..VERDICT_CACHE_WAYS {
-        let slot = &VERDICT_CACHE[base + i];
+        let slot = &STATE.verdict_cache.slots[base + i];
         let s1 = slot.seq.load(Ordering::Acquire);
         if s1 == 0 || (s1 & 1) != 0 {
             continue;
@@ -382,7 +450,7 @@ fn verdict_cache_put(h: usize, epoch: u32, stamp: u64, r: Read, own_key: u64) {
     let mut target = None;
     let mut stale_idx = None;
     for i in 0..VERDICT_CACHE_WAYS {
-        let slot = &VERDICT_CACHE[base + i];
+        let slot = &STATE.verdict_cache.slots[base + i];
         let s = slot.seq.load(Ordering::Acquire);
         if (s & 1) != 0 {
             continue;
@@ -402,10 +470,11 @@ fn verdict_cache_put(h: usize, epoch: u32, stamp: u64, r: Read, own_key: u64) {
         }
     }
     let idx = target.or(stale_idx).unwrap_or_else(|| {
-        let v = VERDICT_VICTIM.fetch_add(1, Ordering::Relaxed) & (VERDICT_CACHE_WAYS - 1);
+        let v =
+            STATE.verdict_cache.victim.fetch_add(1, Ordering::Relaxed) & (VERDICT_CACHE_WAYS - 1);
         base + v
     });
-    let slot = &VERDICT_CACHE[idx];
+    let slot = &STATE.verdict_cache.slots[idx];
     let s = slot.seq.load(Ordering::Acquire);
     if (s & 1) != 0 {
         return;
@@ -468,13 +537,13 @@ fn verdict_stamp(pol: &Policy) -> Option<u64> {
 }
 
 pub(super) fn module_loaded() {
-    COUNTERS.dll_loaded.store(true, Ordering::Release);
-    VERDICT_EPOCH.fetch_add(1, Ordering::AcqRel);
+    STATE.counters.dll_loaded.store(true, Ordering::Release);
+    STATE.verdict_cache.epoch.fetch_add(1, Ordering::AcqRel);
 }
 
 pub fn install() -> usize {
     if module("hid.dll").is_some() {
-        COUNTERS.dll_loaded.store(true, Ordering::Release);
+        STATE.counters.dll_loaded.store(true, Ordering::Release);
     }
     let Some(kb) = module("kernelbase.dll") else {
         return 0;
@@ -558,18 +627,13 @@ type ReadFileEx =
 type WriteFileEx =
     unsafe extern "system" fn(usize, *const u8, u32, *mut Overlapped, Option<Completion>) -> i32;
 
-/// `ReadFileEx` reads held still in flight: (overlapped, handle, buffer, the game's
-/// completion routine).
-static EX_PENDING: Mutex<Vec<(usize, usize, usize, usize)>> =
-    Mutex::new("input.hid.ex_pending", Vec::new());
-
 pub(super) fn take_blocked_writes() -> u32 {
-    COUNTERS.blocked_writes.swap(0, Ordering::Relaxed)
+    STATE.counters.blocked_writes.swap(0, Ordering::Relaxed)
 }
 
 fn known_hid(h: usize) -> bool {
-    if !GONE_ANY.load(Ordering::Acquire)
-        && !KNOWN_ANY.load(Ordering::Acquire)
+    if !STATE.gone_any.load(Ordering::Acquire)
+        && !STATE.known_any.load(Ordering::Acquire)
         && !device::opened_any()
     {
         return false;
@@ -581,7 +645,12 @@ fn known_hid(h: usize) -> bool {
     if is_gone(h) {
         return true;
     }
-    if KNOWN_ANY.load(Ordering::Acquire) && KNOWN.lock().iter().any(|(k, d)| *k == h && d.is_some())
+    if STATE.known_any.load(Ordering::Acquire)
+        && STATE
+            .known
+            .lock()
+            .iter()
+            .any(|(k, d)| *k == h && d.is_some())
     {
         return true;
     }
@@ -598,7 +667,12 @@ fn write_blocked(h: usize) -> Option<Read> {
     }
     let r = judge(h);
     if matches!(r, Read::Unplugged | Read::Standby) {
-        if COUNTERS.blocked_writes.fetch_add(1, Ordering::Relaxed) == 0 {
+        if STATE
+            .counters
+            .blocked_writes
+            .fetch_add(1, Ordering::Relaxed)
+            == 0
+        {
             log!(
                 "input: the game writes to another player's controller (handle {h:#x}: rumble, lights or sound): held back from it"
             );
@@ -661,10 +735,10 @@ crate::sys::ffi::ffi_fn! {
 
 /// Whether handle `h` was unplugged for this copy (another player's controller).
 fn is_gone(h: usize) -> bool {
-    if !GONE_ANY.load(Ordering::Acquire) {
+    if !STATE.gone_any.load(Ordering::Acquire) {
         return false;
     }
-    let g = GONE.lock();
+    let g = STATE.gone.lock();
     !g.is_empty() && g.contains(&h)
 }
 
@@ -703,13 +777,13 @@ crate::sys::ffi::ffi_fn! {
                 };
                 overwrite_standby_rest(h, outb, n);
             } else if err == ERROR_IO_PENDING {
-                let mut p = PENDING.lock();
+                let mut p = STATE.pending.lock();
                 p.retain(|(o, _, _, _)| *o != ol as usize);
                 if p.len() >= 64 {
                     p.remove(0);
                 }
                 p.push((ol as usize, h, outb as usize, true));
-                PENDING_ANY.store(true, Ordering::Release);
+                STATE.pending_any.store(true, Ordering::Release);
             }
             set_last_error(err);
             return ok;
@@ -753,26 +827,26 @@ crate::sys::ffi::ffi_fn! {
 /// The overlay closed: the reports held for this opening go. In-flight cloaked standby
 /// overlapped reads stay tracked so they still get resting bytes on completion.
 pub fn hidden() {
-    VERDICT_EPOCH.fetch_add(1, Ordering::AcqRel);
-    HELD.lock().clear();
-    let mut p = PENDING.lock();
+    STATE.verdict_cache.epoch.fetch_add(1, Ordering::AcqRel);
+    STATE.held.lock().clear();
+    let mut p = STATE.pending.lock();
     p.retain(|(_, _, _, standby)| *standby);
-    PENDING_ANY.store(!p.is_empty(), Ordering::Release);
+    STATE.pending_any.store(!p.is_empty(), Ordering::Release);
 }
 
 /// Controllers came or went (`HostMsg::DevicesChanged`): every device handle is judged
 /// again at its next read, a handle unplugged for this copy too (it may be its own now).
 pub fn devices_changed() {
     handle_cache_clear();
-    VERDICT_EPOCH.fetch_add(1, Ordering::AcqRel);
-    KNOWN.lock().clear();
-    KNOWN_ANY.store(false, Ordering::Release);
-    STANDBY_REST.lock().clear();
+    STATE.verdict_cache.epoch.fetch_add(1, Ordering::AcqRel);
+    STATE.known.lock().clear();
+    STATE.known_any.store(false, Ordering::Release);
+    STATE.standby_rest.lock().clear();
     let n = {
-        let mut g = GONE.lock();
+        let mut g = STATE.gone.lock();
         let n = g.len();
         g.clear();
-        GONE_ANY.store(false, Ordering::Release);
+        STATE.gone_any.store(false, Ordering::Release);
         n
     };
     if n > 0 {
@@ -786,24 +860,24 @@ pub fn devices_changed() {
 /// handle that happened to share the same numeric value.
 pub(super) fn reopened(h: usize) {
     let _ = handle_cache_remove(h);
-    VERDICT_EPOCH.fetch_add(1, Ordering::AcqRel);
+    STATE.verdict_cache.epoch.fetch_add(1, Ordering::AcqRel);
     {
-        let mut g = GONE.lock();
+        let mut g = STATE.gone.lock();
         g.retain(|k| *k != h);
-        GONE_ANY.store(!g.is_empty(), Ordering::Release);
+        STATE.gone_any.store(!g.is_empty(), Ordering::Release);
     }
     {
-        let mut k = KNOWN.lock();
+        let mut k = STATE.known.lock();
         k.retain(|(handle, _)| *handle != h);
-        KNOWN_ANY.store(!k.is_empty(), Ordering::Release);
+        STATE.known_any.store(!k.is_empty(), Ordering::Release);
     }
-    LAST_READ.lock().retain(|(k, _)| *k != h);
-    HELD.lock().retain(|(k, _)| *k != h);
-    STANDBY_REST.lock().retain(|(k, _)| *k != h);
-    if PENDING_ANY.load(Ordering::Acquire) {
-        let mut p = PENDING.lock();
+    STATE.last_read.lock().retain(|(k, _)| *k != h);
+    STATE.held.lock().retain(|(k, _)| *k != h);
+    STATE.standby_rest.lock().retain(|(k, _)| *k != h);
+    if STATE.pending_any.load(Ordering::Acquire) {
+        let mut p = STATE.pending.lock();
         p.retain(|(_, k, _, _)| *k != h);
-        PENDING_ANY.store(!p.is_empty(), Ordering::Release);
+        STATE.pending_any.store(!p.is_empty(), Ordering::Release);
     }
 }
 
@@ -811,7 +885,7 @@ pub(super) fn reopened(h: usize) {
 /// it), and what it is.
 fn device_of(h: usize) -> Option<device::Hid> {
     {
-        let mut known = KNOWN.lock();
+        let mut known = STATE.known.lock();
         if let Some(i) = known.iter().position(|(k, _)| *k == h) {
             let hid = known[i].1;
             // Most recently used last: the one dropped when full is the longest unread.
@@ -838,12 +912,12 @@ fn device_of(h: usize) -> Option<device::Hid> {
         });
     let d = if is_hid { device::of_handle(h) } else { None };
     {
-        let mut known = KNOWN.lock();
+        let mut known = STATE.known.lock();
         if known.len() >= KNOWN_MAX {
             known.remove(0);
         }
         known.push((h, d));
-        KNOWN_ANY.store(true, Ordering::Release);
+        STATE.known_any.store(true, Ordering::Release);
     }
     // Not under `KNOWN`: placing a handle opened before the hook (`may_unplug`) opens
     // the HID devices present, and an open forgets what was known of its handle value
@@ -894,9 +968,9 @@ fn judge(h: usize) -> Read {
     if super::in_xinput() {
         return Read::Real;
     }
-    if !COUNTERS.dll_loaded.load(Ordering::Acquire)
-        && !GONE_ANY.load(Ordering::Acquire)
-        && !KNOWN_ANY.load(Ordering::Acquire)
+    if !STATE.counters.dll_loaded.load(Ordering::Acquire)
+        && !STATE.gone_any.load(Ordering::Acquire)
+        && !STATE.known_any.load(Ordering::Acquire)
         && !device::opened_any()
     {
         return Read::Real;
@@ -906,7 +980,7 @@ fn judge(h: usize) -> Read {
     if classify_handle(h) != HandleKind::Hid {
         return Read::Real;
     }
-    let epoch = VERDICT_EPOCH.load(Ordering::Acquire);
+    let epoch = STATE.verdict_cache.epoch.load(Ordering::Acquire);
     let pol = policy();
     let stamp = verdict_stamp(&pol);
     if let Some(st) = stamp
@@ -914,9 +988,12 @@ fn judge(h: usize) -> Read {
     {
         if own_key != 0 {
             super::note_own_hid_read(own_key);
-            COUNTERS.own_reads.fetch_add(1, Ordering::Relaxed);
+            STATE.counters.own_reads.fetch_add(1, Ordering::Relaxed);
         } else if r == Read::Unplugged {
-            COUNTERS.unplugged_reads.fetch_add(1, Ordering::Relaxed);
+            STATE
+                .counters
+                .unplugged_reads
+                .fetch_add(1, Ordering::Relaxed);
         }
         return r;
     }
@@ -925,26 +1002,29 @@ fn judge(h: usize) -> Read {
         // plugs it back in.
         let topo = super::topology();
         if matches!(topo, Policy::PassThrough) {
-            let mut g = GONE.lock();
+            let mut g = STATE.gone.lock();
             g.retain(|k| *k != h);
-            GONE_ANY.store(!g.is_empty(), Ordering::Release);
+            STATE.gone_any.store(!g.is_empty(), Ordering::Release);
         } else {
             let own = match (topo, device_of(h)) {
                 (Policy::Virtual(snap), Some(d)) => device::is_own(&d, &snap).then_some(d),
                 _ => None,
             };
             let Some(d) = own else {
-                COUNTERS.unplugged_reads.fetch_add(1, Ordering::Relaxed);
+                STATE
+                    .counters
+                    .unplugged_reads
+                    .fetch_add(1, Ordering::Relaxed);
                 if let Some(st) = stamp
-                    && VERDICT_EPOCH.load(Ordering::Acquire) == epoch
+                    && STATE.verdict_cache.epoch.load(Ordering::Acquire) == epoch
                 {
                     verdict_cache_put(h, epoch, st, Read::Unplugged, 0);
                 }
                 return Read::Unplugged;
             };
-            let mut g = GONE.lock();
+            let mut g = STATE.gone.lock();
             g.retain(|k| *k != h);
-            GONE_ANY.store(!g.is_empty(), Ordering::Release);
+            STATE.gone_any.store(!g.is_empty(), Ordering::Release);
             drop(g);
             log!(
                 "input: HID {:04x}:{:04x} (handle {h:#x}) is this copy's own controller now: plugged back in",
@@ -963,12 +1043,15 @@ fn judge(h: usize) -> Read {
                 (Some(d), Some(seat))
                     if device::is_others(&d, &seat) && device::may_unplug_for(h, &d, &seat) =>
                 {
-                    let mut g = GONE.lock();
+                    let mut g = STATE.gone.lock();
                     if !g.contains(&h) && g.len() < 64 {
                         g.push(h);
                     }
-                    GONE_ANY.store(true, Ordering::Release);
-                    COUNTERS.unplugged_reads.fetch_add(1, Ordering::Relaxed);
+                    STATE.gone_any.store(true, Ordering::Release);
+                    STATE
+                        .counters
+                        .unplugged_reads
+                        .fetch_add(1, Ordering::Relaxed);
                     Read::Unplugged
                 }
                 (Some(d), Some(_)) if !d.controller => Read::Real,
@@ -980,7 +1063,7 @@ fn judge(h: usize) -> Read {
         Policy::Virtual(snap) => {
             let Some(d) = device_of(h) else {
                 if let Some(st) = stamp
-                    && VERDICT_EPOCH.load(Ordering::Acquire) == epoch
+                    && STATE.verdict_cache.epoch.load(Ordering::Acquire) == epoch
                 {
                     verdict_cache_put(h, epoch, st, Read::Real, 0);
                 }
@@ -989,19 +1072,22 @@ fn judge(h: usize) -> Read {
             let own_key = device::own_hid_key(&d, &snap);
             let (r, why) = if own_key != 0 {
                 super::note_own_hid_read(own_key);
-                COUNTERS.own_reads.fetch_add(1, Ordering::Relaxed);
+                STATE.counters.own_reads.fetch_add(1, Ordering::Relaxed);
                 (Read::Real, "this copy's own controller")
             } else if !d.controller {
                 (Read::Real, "not a game controller")
             } else if device::is_standby_handle(h, &d, &snap) {
                 (Read::Standby, "cloaked &IG_ standby anchor at rest")
             } else if device::may_unplug_for(h, &d, &snap) {
-                let mut g = GONE.lock();
+                let mut g = STATE.gone.lock();
                 if !g.contains(&h) && g.len() < 64 {
                     g.push(h);
                 }
-                GONE_ANY.store(true, Ordering::Release);
-                COUNTERS.unplugged_reads.fetch_add(1, Ordering::Relaxed);
+                STATE.gone_any.store(true, Ordering::Release);
+                STATE
+                    .counters
+                    .unplugged_reads
+                    .fetch_add(1, Ordering::Relaxed);
                 (
                     Read::Unplugged,
                     if snap.any_pad_connected() {
@@ -1021,19 +1107,16 @@ fn judge(h: usize) -> Read {
         }
     };
     if let Some(st) = stamp
-        && VERDICT_EPOCH.load(Ordering::Acquire) == epoch
+        && STATE.verdict_cache.epoch.load(Ordering::Acquire) == epoch
     {
         verdict_cache_put(h, epoch, st, r, own_key);
     }
     r
 }
 
-/// What each HID handle read last (`judge`, split screen), so a change goes in the log.
-static LAST_READ: Mutex<Vec<(usize, Read)>> = Mutex::new("input.hid.last_read", Vec::new());
-
 /// Into the log when handle `h` (device `d`) starts reading as `r`, and why.
 fn note_read(h: usize, d: &device::Hid, r: Read, why: &str) {
-    let mut last = LAST_READ.lock();
+    let mut last = STATE.last_read.lock();
     match last.iter_mut().find(|(k, _)| *k == h) {
         Some((_, was)) if *was == r => return,
         Some((_, was)) => *was = r,
@@ -1067,7 +1150,7 @@ fn hold(h: usize, buf: *mut u8, n: u32) {
         return;
     }
     let fresh = crate::overlay::hid_reports_fresh();
-    let mut held = HELD.lock();
+    let mut held = STATE.held.lock();
     match held.iter_mut().find(|(k, _)| *k == h) {
         Some((_, r)) if fresh => {
             r.clear();
@@ -1103,7 +1186,7 @@ unsafe fn serve_held(h: usize, buf: *mut u8, len: u32) -> Option<u32> {
     if buf.is_null() {
         return None;
     }
-    let held = HELD.lock();
+    let held = STATE.held.lock();
     let (_, r) = held.iter().find(|(k, _)| *k == h)?;
     if r.is_empty() || r.len() > len as usize {
         return None;
@@ -1114,11 +1197,11 @@ unsafe fn serve_held(h: usize, buf: *mut u8, len: u32) -> Option<u32> {
 
 /// Returns (and caches) a neutral resting HID input report for standby handle `h`.
 fn standby_rest_for(h: usize) -> Option<Vec<u8>> {
-    if let Some((_, r)) = STANDBY_REST.lock().iter().find(|(k, _)| *k == h) {
+    if let Some((_, r)) = STATE.standby_rest.lock().iter().find(|(k, _)| *k == h) {
         return Some(r.clone());
     }
     let built = device::build_rest_report(h)?;
-    let mut cache = STANDBY_REST.lock();
+    let mut cache = STATE.standby_rest.lock();
     if let Some((_, r)) = cache.iter().find(|(k, _)| *k == h) {
         return Some(r.clone());
     }
@@ -1195,7 +1278,7 @@ crate::sys::ffi::ffi_fn! {
             if !read.is_null() {
                 unsafe { *read = n };
             }
-            COUNTERS.held_reads.fetch_add(1, Ordering::Relaxed);
+            STATE.counters.held_reads.fetch_add(1, Ordering::Relaxed);
             set_last_error(0);
             return 1;
         }
@@ -1214,13 +1297,13 @@ crate::sys::ffi::ffi_fn! {
             if !read.is_null() {
                 unsafe { *read = n };
             }
-            COUNTERS.held_reads.fetch_add(1, Ordering::Relaxed);
+            STATE.counters.held_reads.fetch_add(1, Ordering::Relaxed);
             set_last_error(0);
             return 1;
         }
         let ok = unsafe { real.call(h, buf, len, read, ol) };
         let err = last_error();
-        if !ol.is_null() && PENDING_ANY.load(Ordering::Acquire) {
+        if !ol.is_null() && STATE.pending_any.load(Ordering::Acquire) {
             forget(ol);
             set_last_error(err);
         }
@@ -1239,13 +1322,13 @@ crate::sys::ffi::ffi_fn! {
                     hold(h, buf, n);
                 }
             } else if err == ERROR_IO_PENDING && !ol.is_null() {
-                let mut p = PENDING.lock();
+                let mut p = STATE.pending.lock();
                 p.retain(|(o, _, _, _)| *o != ol as usize);
                 if p.len() >= 64 {
                     p.remove(0);
                 }
                 p.push((ol as usize, h, buf as usize, read_now == Read::Standby));
-                PENDING_ANY.store(true, Ordering::Release);
+                STATE.pending_any.store(true, Ordering::Release);
             }
         }
         set_last_error(err);
@@ -1254,31 +1337,31 @@ crate::sys::ffi::ffi_fn! {
 }
 
 fn forget(ol: *mut Overlapped) {
-    if !PENDING_ANY.load(Ordering::Acquire) {
+    if !STATE.pending_any.load(Ordering::Acquire) {
         return;
     }
-    let mut p = PENDING.lock();
+    let mut p = STATE.pending.lock();
     if !p.is_empty() {
         p.retain(|(o, _, _, _)| *o != ol as usize);
-        PENDING_ANY.store(!p.is_empty(), Ordering::Release);
+        STATE.pending_any.store(!p.is_empty(), Ordering::Release);
     }
 }
 
 fn ex_track(ol: *mut Overlapped, h: usize, buf: *mut u8, f: Completion) {
-    let mut p = EX_PENDING.lock();
+    let mut p = STATE.ex_pending.lock();
     p.retain(|(o, _, _, _)| *o != ol as usize);
     p.push((ol as usize, h, buf as usize, f as usize));
 }
 
 fn ex_forget(ol: *mut Overlapped) {
-    let mut p = EX_PENDING.lock();
+    let mut p = STATE.ex_pending.lock();
     if !p.is_empty() {
         p.retain(|(o, _, _, _)| *o != ol as usize);
     }
 }
 
 fn ex_take(ol: *mut Overlapped) -> Option<(usize, usize, usize, usize)> {
-    let mut p = EX_PENDING.lock();
+    let mut p = STATE.ex_pending.lock();
     p.iter()
         .position(|(o, _, _, _)| *o == ol as usize)
         .map(|i| p.swap_remove(i))
@@ -1321,11 +1404,11 @@ crate::sys::ffi::ffi_fn! {
             match judge(h) {
                 Read::Held => {
                     hold(h, buf as *mut u8, n);
-                    COUNTERS.held_reads.fetch_add(1, Ordering::Relaxed);
+                    STATE.counters.held_reads.fetch_add(1, Ordering::Relaxed);
                 }
                 Read::Standby | Read::Unplugged => {
                     overwrite_standby_rest(h, buf as *mut u8, n);
-                    COUNTERS.held_reads.fetch_add(1, Ordering::Relaxed);
+                    STATE.counters.held_reads.fetch_add(1, Ordering::Relaxed);
                 }
                 Read::Real => {}
             }
@@ -1341,13 +1424,13 @@ const WAIT_IO_COMPLETION_ERR: u32 = 192;
 
 fn finished(h: usize, ol: *mut Overlapped, n: *mut u32, standby: bool) {
     let entry = {
-        let mut p = PENDING.lock();
+        let mut p = STATE.pending.lock();
         let i = p
             .iter()
             .position(|(o, k, _, _)| *o == ol as usize && *k == h);
         let entry = i.map(|i| p.swap_remove(i));
         if entry.is_some() {
-            PENDING_ANY.store(!p.is_empty(), Ordering::Release);
+            STATE.pending_any.store(!p.is_empty(), Ordering::Release);
         }
         entry
     };
@@ -1363,7 +1446,7 @@ fn finished(h: usize, ol: *mut Overlapped, n: *mut u32, standby: bool) {
 /// Called by `crate::overlapped` whenever `GetOverlappedResult` or `GetOverlappedResultEx`
 /// returns. Preserves the calling thread's `GetLastError()`.
 pub(crate) fn on_overlapped_result(h: usize, ol: *mut Overlapped, n: *mut u32, ok: bool) {
-    if !PENDING_ANY.load(Ordering::Acquire) {
+    if !STATE.pending_any.load(Ordering::Acquire) {
         return;
     }
     if !ok && !ol.is_null() {
@@ -1376,7 +1459,7 @@ pub(crate) fn on_overlapped_result(h: usize, ol: *mut Overlapped, n: *mut u32, o
         }
         set_last_error(err);
     }
-    if ok && PENDING_ANY.load(Ordering::Acquire) {
+    if ok && STATE.pending_any.load(Ordering::Acquire) {
         let err = last_error();
         match judge(h) {
             Read::Held => finished(h, ol, n, false),
@@ -1409,7 +1492,7 @@ mod tests {
         for f in &files {
             assert!(device_of(f.as_raw_handle() as usize).is_none());
         }
-        let known = KNOWN.lock();
+        let known = STATE.known.lock();
         assert!(
             !files
                 .iter()
@@ -1487,7 +1570,7 @@ mod tests {
         }
         assert_eq!(CALLS.load(Ordering::Relaxed), 80);
 
-        let p = EX_PENDING.lock();
+        let p = STATE.ex_pending.lock();
         assert!(!ols.iter().any(|ol| {
             let ptr = ol as *const Overlapped as usize;
             p.iter().any(|(o, _, _, _)| *o == ptr)
@@ -1500,28 +1583,28 @@ mod tests {
     fn hidden_preserves_standby_pending_reads_and_devices_changed_clears_flags() {
         let _turn = crate::overlay::test_turn();
         {
-            let mut p = PENDING.lock();
+            let mut p = STATE.pending.lock();
             p.clear();
             p.push((0x1111, 0xAAAA, 0x2000, false));
             p.push((0x2222, 0xBBBB, 0x3000, true));
-            PENDING_ANY.store(true, Ordering::Release);
+            STATE.pending_any.store(true, Ordering::Release);
         }
         hidden();
-        assert!(PENDING_ANY.load(Ordering::Acquire));
+        assert!(STATE.pending_any.load(Ordering::Acquire));
         {
-            let mut p = PENDING.lock();
+            let mut p = STATE.pending.lock();
             assert_eq!(*p, vec![(0x2222, 0xBBBB, 0x3000, true)]);
             p.clear();
-            PENDING_ANY.store(false, Ordering::Release);
+            STATE.pending_any.store(false, Ordering::Release);
         }
 
-        GONE.lock().push(0xCCCC);
-        GONE_ANY.store(true, Ordering::Release);
-        KNOWN.lock().push((0xCCCC, None));
-        KNOWN_ANY.store(true, Ordering::Release);
+        STATE.gone.lock().push(0xCCCC);
+        STATE.gone_any.store(true, Ordering::Release);
+        STATE.known.lock().push((0xCCCC, None));
+        STATE.known_any.store(true, Ordering::Release);
         devices_changed();
-        assert!(!GONE_ANY.load(Ordering::Acquire));
-        assert!(!KNOWN_ANY.load(Ordering::Acquire));
+        assert!(!STATE.gone_any.load(Ordering::Acquire));
+        assert!(!STATE.known_any.load(Ordering::Acquire));
     }
 
     /// Lock-free handle cache hits, misses, bucket eviction preferring `NonHid` over `Hid`,
@@ -1552,19 +1635,25 @@ mod tests {
         assert_eq!(handle_cache_get(h_file), Some(HandleKind::Hid));
 
         // Closing a handle drops its classification and bumps the cache epoch.
-        let epoch_before = HANDLE_CACHE_EPOCH.load(Ordering::Acquire);
-        let verdict_epoch_before = VERDICT_EPOCH.load(Ordering::Acquire);
+        let epoch_before = STATE.handle_cache.epoch.load(Ordering::Acquire);
+        let verdict_epoch_before = STATE.verdict_cache.epoch.load(Ordering::Acquire);
         invalidate_handle(h_file);
         assert_eq!(handle_cache_get(h_file), None);
-        assert_ne!(HANDLE_CACHE_EPOCH.load(Ordering::Acquire), epoch_before);
-        // Invalidating a Hid entry also bumps VERDICT_EPOCH.
-        assert_ne!(VERDICT_EPOCH.load(Ordering::Acquire), verdict_epoch_before);
+        assert_ne!(
+            STATE.handle_cache.epoch.load(Ordering::Acquire),
+            epoch_before
+        );
+        // Invalidating a Hid entry also bumps STATE.verdict_cache.epoch.
+        assert_ne!(
+            STATE.verdict_cache.epoch.load(Ordering::Acquire),
+            verdict_epoch_before
+        );
 
         // `reopened` drops both handle cache and verdict epoch.
-        let ve = VERDICT_EPOCH.load(Ordering::Acquire);
+        let ve = STATE.verdict_cache.epoch.load(Ordering::Acquire);
         reopened(h_pad);
         assert_eq!(handle_cache_get(h_pad), None);
-        assert_ne!(VERDICT_EPOCH.load(Ordering::Acquire), ve);
+        assert_ne!(STATE.verdict_cache.epoch.load(Ordering::Acquire), ve);
 
         // Fill a single bucket with 1 Hid handle + 16 NonHid handles: the Hid handle must
         // survive eviction because NonHid slots are evicted first.
@@ -1630,7 +1719,11 @@ mod tests {
     fn verdict_cache_correctness_and_concurrency() {
         let _turn = crate::overlay::test_turn();
         handle_cache_clear();
-        let epoch = VERDICT_EPOCH.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+        let epoch = STATE
+            .verdict_cache
+            .epoch
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1);
         let h = 0x5300_0040usize;
         let stamp = 0xDEAD_BEEF_CAFE_0001u64;
 
@@ -1647,20 +1740,24 @@ mod tests {
             assert_eq!(verdict_cache_get(h, epoch.wrapping_add(1), stamp), None);
         }
 
-        // `hidden()`, `reopened()`, and `devices_changed()` each bump VERDICT_EPOCH.
-        let e1 = VERDICT_EPOCH.load(Ordering::Acquire);
+        // `hidden()`, `reopened()`, and `devices_changed()` each bump STATE.verdict_cache.epoch.
+        let e1 = STATE.verdict_cache.epoch.load(Ordering::Acquire);
         hidden();
-        let e2 = VERDICT_EPOCH.load(Ordering::Acquire);
+        let e2 = STATE.verdict_cache.epoch.load(Ordering::Acquire);
         assert_ne!(e1, e2);
         reopened(h);
-        let e3 = VERDICT_EPOCH.load(Ordering::Acquire);
+        let e3 = STATE.verdict_cache.epoch.load(Ordering::Acquire);
         assert_ne!(e2, e3);
         devices_changed();
-        let e4 = VERDICT_EPOCH.load(Ordering::Acquire);
+        let e4 = STATE.verdict_cache.epoch.load(Ordering::Acquire);
         assert_ne!(e3, e4);
 
         // Concurrent writers, readers, and invalidators must never observe torn pairs.
-        let stress_epoch = VERDICT_EPOCH.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+        let stress_epoch = STATE
+            .verdict_cache
+            .epoch
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1);
         let stress_stamp = 0xABCD_0123_4567_89EFu64;
         let handles: Vec<usize> = (0..16).map(|i| 0x5400_0004 + i * 4).collect();
         std::thread::scope(|s| {
@@ -1691,6 +1788,6 @@ mod tests {
             }
         });
         handle_cache_clear();
-        VERDICT_EPOCH.fetch_add(1, Ordering::AcqRel);
+        STATE.verdict_cache.epoch.fetch_add(1, Ordering::AcqRel);
     }
 }

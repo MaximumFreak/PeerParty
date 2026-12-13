@@ -20,6 +20,19 @@
 //!   short-lived `CopyIcon` ring so `DestroyCursor` cannot race cross-process copying.
 //!
 //! A copy alone (no input block) has the real cursor, and its calls go through.
+//!
+//! ## Lock Discipline
+//! `CursorState` owns two mutexes (`publish_lock` and `own`):
+//! - **Strict lock order: `publish_lock` before `own`**: `publish_own` acquires
+//!   `publish_lock` and then snapshots `own`. Callers must always release `own` before
+//!   calling `publish_own` or `publish_bitmap_data`; never acquire `publish_lock` while
+//!   holding `own`, and never invoke GDI/Win32 bitmap capture (`capture_cursor_bitmap`) or
+//!   `DestroyIcon` while holding either lock.
+//! - **Lock-free hot paths**: `locked`, `hidden`, `last_shape_raw`,
+//!   `last_shape_destroy_gen`, `destroy_gen`, `recentering`, and `log_once` use relaxed
+//!   atomics so `cursor_suppressed()`, `on_forwarded_mouse_move()`, `SetCursor` shape
+//!   deduplication, and `DestroyCursor`/`DestroyIcon` run without taking locks.
+//! - **Thread-local guards**: `SYNTH_SETCURSOR_HIT` and `IN_OWN_DESTROY`.
 
 use peerparty_base::sync::{Mutex, traced};
 use std::cell::Cell;
@@ -64,6 +77,7 @@ struct CursorDetours {
     set_cursor: OnceLock<GenericDetour<SetCursorFn>>,
     destroy_cursor: OnceLock<GenericDetour<DestroyCursorFn>>,
     destroy_icon: OnceLock<GenericDetour<DestroyCursorFn>>,
+    set_thread_dpi_ctx: OnceLock<Option<SetThreadDpiCtxFn>>,
 }
 
 impl CursorDetours {
@@ -79,6 +93,7 @@ impl CursorDetours {
             set_cursor: OnceLock::new(),
             destroy_cursor: OnceLock::new(),
             destroy_icon: OnceLock::new(),
+            set_thread_dpi_ctx: OnceLock::new(),
         }
     }
 }
@@ -132,25 +147,30 @@ pub(super) struct Own {
     pub held_next: usize,
 }
 
-static OWN: traced::Mutex<Own> = traced::Mutex::new(
-    "input.cursor.own",
-    Own {
-        anchor: None,
-        last_set: None,
-        recentering: false,
-        clip: None,
-        clip_norm: None,
-        show_count: 0,
-        has_shape: false,
-        shape_handle: 0,
-        hidden_shape: false,
-        shape_gen: 0,
-        held_copies: [0; 2],
-        held_next: 0,
-    },
-);
-/// Lock-free cursor hot-path flags and shape deduplication state.
-struct CursorRuntimeState {
+/// One-shot and bounded diagnostic log guards for cursor hooks.
+struct CursorLogOnce {
+    shifted_clip: AtomicBool,
+    show_cursor: AtomicBool,
+    set_cursor_count: AtomicUsize,
+}
+
+impl CursorLogOnce {
+    const fn new() -> Self {
+        Self {
+            shifted_clip: AtomicBool::new(false),
+            show_cursor: AtomicBool::new(false),
+            set_cursor_count: AtomicUsize::new(0),
+        }
+    }
+}
+
+/// Consolidated process-global cursor state: virtual cursor model (`own`), seqlock
+/// publication serializer (`publish_lock`), lock-free hot-path flags, and log guards.
+struct CursorState {
+    /// Serializes single-writer seqlock writes to `CursorChannel` and `CursorBitmapSlot`
+    /// across the window and render/input threads, tracking the highest published `shape_gen`.
+    publish_lock: Mutex<u32>,
+    own: traced::Mutex<Own>,
     /// The session was told the cursor is locked (`HookMsg::CursorLock`, pipe fallback).
     locked: AtomicBool,
     /// The session was told the cursor is hidden (`HookMsg::CursorHide`, pipe fallback).
@@ -162,22 +182,42 @@ struct CursorRuntimeState {
     destroy_gen: AtomicU32,
     /// Whether the game is currently in recentering mouselook mode (fast lock-free check).
     recentering: AtomicBool,
+    log_once: CursorLogOnce,
 }
 
-impl CursorRuntimeState {
+impl CursorState {
     const fn new() -> Self {
         Self {
+            publish_lock: Mutex::new(0),
+            own: traced::Mutex::new(
+                "input.cursor.own",
+                Own {
+                    anchor: None,
+                    last_set: None,
+                    recentering: false,
+                    clip: None,
+                    clip_norm: None,
+                    show_count: 0,
+                    has_shape: false,
+                    shape_handle: 0,
+                    hidden_shape: false,
+                    shape_gen: 0,
+                    held_copies: [0; 2],
+                    held_next: 0,
+                },
+            ),
             locked: AtomicBool::new(false),
             hidden: AtomicBool::new(false),
             last_shape_raw: AtomicUsize::new(usize::MAX),
             last_shape_destroy_gen: AtomicU32::new(0),
             destroy_gen: AtomicU32::new(0),
             recentering: AtomicBool::new(false),
+            log_once: CursorLogOnce::new(),
         }
     }
 }
 
-static STATE: CursorRuntimeState = CursorRuntimeState::new();
+static STATE: CursorState = CursorState::new();
 
 thread_local! {
     /// Set inside `set_cursor` so `focus_proc` knows whether synthetic `WM_SETCURSOR`
@@ -191,8 +231,7 @@ thread_local! {
 /// `SetCursorPos` operate in physical monitor pixels matching `PaneProjection::dest_*`,
 /// even in DPI-unaware games.
 fn with_per_monitor_v2<T>(f: impl FnOnce() -> T) -> T {
-    static SET_CTX: OnceLock<Option<SetThreadDpiCtxFn>> = OnceLock::new();
-    let set = *SET_CTX.get_or_init(|| {
+    let set = *DETOURS.set_thread_dpi_ctx.get_or_init(|| {
         let m = module("user32.dll")?;
         let a = proc_addr(m, c"SetThreadDpiAwarenessContext".as_ptr().cast())?;
         Some(unsafe { std::mem::transmute::<usize, SetThreadDpiCtxFn>(a) })
@@ -300,18 +339,14 @@ fn live_screen_pos(pane: &PaneProjection) -> Option<(i32, i32)> {
     Some((pt.x, pt.y))
 }
 
-/// Serializes single-writer seqlock writes to `CursorChannel` and `CursorBitmapSlot`
-/// across the window and render/input threads, tracking the highest published `shape_gen`.
-static PUBLISH_LOCK: Mutex<u32> = Mutex::new(0);
-
 /// Builds the `CursorFeedback` value from `own` and publishes it into `CursorChannel`,
 /// then wakes the compositor window immediately via `WM_APP_CURSOR`.
 fn publish_own(_own: &Own) {
     let Some(ch) = shm::cursor_channel() else {
         return;
     };
-    let mut last_gen = crate::sys::lock(&PUBLISH_LOCK);
-    let own = *crate::sys::lock(&OWN);
+    let mut last_gen = crate::sys::lock(&STATE.publish_lock);
+    let own = *crate::sys::lock(&STATE.own);
     if own.shape_gen.wrapping_sub(*last_gen) > u32::MAX / 2 {
         return;
     }
@@ -354,7 +389,7 @@ fn publish_own(_own: &Own) {
 
 /// Flushes any cursor state captured before `shm::attach` finished.
 pub(super) fn on_shm_attached() {
-    let own = *crate::sys::lock(&OWN);
+    let own = *crate::sys::lock(&STATE.own);
     if own.has_shape || own.show_count < 0 || own.clip.is_some() || own.recentering {
         if own.has_shape {
             publish_bitmap(own.shape_handle as usize as isize, own.shape_gen);
@@ -549,7 +584,7 @@ fn publish_bitmap_data(bmp: Option<(u32, u32, i32, i32, Vec<u8>)>, shape_gen: u3
     let Some(slot) = shm::cursor_bitmap() else {
         return;
     };
-    let mut last_gen = crate::sys::lock(&PUBLISH_LOCK);
+    let mut last_gen = crate::sys::lock(&STATE.publish_lock);
     if shape_gen.wrapping_sub(*last_gen) > u32::MAX / 2 {
         return;
     }
@@ -596,7 +631,7 @@ pub(super) fn now(snap: &InputSnapshot) -> (i32, i32) {
     } else {
         None
     };
-    let mut guard = crate::sys::lock(&OWN);
+    let mut guard = crate::sys::lock(&STATE.own);
     let (mut pos, expired) = position_with_live(snap, live, &mut guard, Instant::now());
     if snap.mouse.virtual_cursor && live.is_none() && !guard.recentering {
         let hwnd = crate::window::game_window() as HWND;
@@ -790,8 +825,7 @@ fn fit_clip_to_window(c: RECT) -> RECT {
     };
     match shifted_clip(c, client) {
         Some(s) => {
-            static TOLD: AtomicBool = AtomicBool::new(false);
-            if !TOLD.swap(true, Ordering::Relaxed) {
+            if !STATE.log_once.shifted_clip.swap(true, Ordering::Relaxed) {
                 log!(
                     "input: the game confines its cursor to ({}, {})-({}, {}), its window's size but off it (it's at ({}, {})-({}, {})): taken as its window",
                     c.left,
@@ -821,7 +855,7 @@ crate::sys::ffi::ffi_fn! {
             _ => None,
         };
         let (recenter, changed_recenter, first_recenter, copy_for_publish) = {
-            let mut own = crate::sys::lock(&OWN);
+            let mut own = crate::sys::lock(&STATE.own);
             let recenter = is_recentering_call(own.last_set, now);
             own.last_set = Some(now);
             let was_recentering = own.recentering;
@@ -889,7 +923,7 @@ crate::sys::ffi::ffi_fn! {
             _ => false,
         };
         let (changed, copy) = {
-            let mut own = crate::sys::lock(&OWN);
+            let mut own = crate::sys::lock(&STATE.own);
             let changed = !rect_eq(own.clip, clip) || own.clip_norm != clip_norm;
             if changed {
                 own.clip = clip;
@@ -917,7 +951,7 @@ crate::sys::ffi::ffi_fn! {
         if !ours() || out.is_null() {
             return DETOURS.get_clip.get().map_or(0, |h| unsafe { h.call(out) });
         }
-        let clip = crate::sys::lock(&OWN).clip;
+        let clip = crate::sys::lock(&STATE.own).clip;
         // Unclipped, the whole of the screen the game is told it has.
         let r = clip.or_else(|| crate::window::virtual_size().map(|(w, h)| RECT { left: 0, top: 0, right: w as i32, bottom: h as i32 }));
         match r {
@@ -981,13 +1015,12 @@ crate::sys::ffi::ffi_fn! {
             return DETOURS.show_cursor.get().map_or(0, |h| unsafe { h.call(show) });
         }
         let (count, hidden, copy) = {
-            let mut own = crate::sys::lock(&OWN);
+            let mut own = crate::sys::lock(&STATE.own);
             let (count, hidden) = step_show_count(&mut own.show_count, show != 0);
             (count, hidden, *own)
         };
         if STATE.hidden.swap(hidden, Ordering::Relaxed) != hidden {
-            static TOLD: AtomicBool = AtomicBool::new(false);
-            if !TOLD.swap(true, Ordering::Relaxed) {
+            if !STATE.log_once.show_cursor.swap(true, Ordering::Relaxed) {
                 log!("input: the game hides its cursor (ShowCursor): its own display count stays separate, and the session hides the pointer while its pane has focus");
             }
             publish_own(&copy);
@@ -1023,7 +1056,7 @@ fn record_cursor_shape(cursor: isize) {
         None
     };
     let (evicted, copy) = {
-        let mut own = crate::sys::lock(&OWN);
+        let mut own = crate::sys::lock(&STATE.own);
         let evicted = if held != 0 && held != cursor {
             let slot = own.held_next % own.held_copies.len();
             own.held_next = own.held_next.wrapping_add(1);
@@ -1049,8 +1082,12 @@ fn record_cursor_shape(cursor: isize) {
         IN_OWN_DESTROY.with(|f| f.set(false));
     }
     if is_ours {
-        static TOLD: AtomicUsize = AtomicUsize::new(0);
-        if TOLD.fetch_add(1, Ordering::Relaxed) < 4 {
+        if STATE
+            .log_once
+            .set_cursor_count
+            .fetch_add(1, Ordering::Relaxed)
+            < 4
+        {
             if cursor == 0 {
                 log!(
                     "input: the game hides its cursor (SetCursor(NULL)): the session hides the pointer over its pane"

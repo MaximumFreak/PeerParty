@@ -1,9 +1,91 @@
+//! XInput export hooks and consolidated process-global hook state.
+//!
+//! ## Lock Discipline
+//! - `STATE.real_cache[0..4]` are independent leaf locks (`peerparty_base::sync::Mutex`),
+//!   never nested with each other or with any other `hook_input` lock, and never held
+//!   across real XInput FFI calls (`real_xinput` releases the slot lock before invoking
+//!   the detour target and re-acquires it to store the result).
+//! - `STATE.own_hid_read`, `STATE.primed_xinput14`, `STATE.log_once`, and `XINPUT_STATE`
+//!   (in `state.rs`) are lock-free atomics on the per-frame XInput polling fast path.
+//! - `STATE.start` is a write-once `OnceLock<Instant>`.
+//! - `IN_XINPUT` is a thread-local re-entrancy guard preventing wrapper DLL forwarding
+//!   (`xinput1_3.dll` / `xinput9_1_0.dll` -> `xinput1_4.dll`) from double-routing.
+
 use super::seat::*;
 use super::*;
 
+/// Short per-slot cache for `real_xinput` so 1000+ Hz WGI/DirectInput/GameInput polling
+/// threads across multiple split-screen copies don't hammer the XInput kernel driver.
+struct RealXInputCache {
+    at_us: u64,
+    state: Option<[u8; 16]>,
+}
+
+/// One-shot diagnostic log guards and change-detection tags for XInput hooks.
+struct XInputLogOnce {
+    first_active: AtomicBool,
+    err: AtomicBool,
+    standby: AtomicBool,
+    no_seat: AtomicBool,
+    yield_hid: AtomicBool,
+    native_wait: AtomicBool,
+    enable_false: AtomicBool,
+    last_caps: AtomicU64,
+    last_caps_ex: AtomicU64,
+}
+
+impl XInputLogOnce {
+    const fn new() -> Self {
+        Self {
+            first_active: AtomicBool::new(false),
+            err: AtomicBool::new(false),
+            standby: AtomicBool::new(false),
+            no_seat: AtomicBool::new(false),
+            yield_hid: AtomicBool::new(false),
+            native_wait: AtomicBool::new(false),
+            enable_false: AtomicBool::new(false),
+            last_caps: AtomicU64::new(u64::MAX),
+            last_caps_ex: AtomicU64::new(u64::MAX),
+        }
+    }
+}
+
+/// Consolidated process-global state for the XInput hook module (complementing the
+/// shared hot-path counters in `state::XINPUT_STATE`).
+struct XInputHookState {
+    real_cache: [Mutex<RealXInputCache>; 4],
+    start: OnceLock<std::time::Instant>,
+    primed_xinput14: AtomicBool,
+    /// This copy's own HID controllers (`hid_key`s), once the game reads them natively
+    /// (direct HID, Raw Input, or DirectInput): XInput and Windows.Gaming.Input don't
+    /// also synthesize a virtual Xbox pad for that same controller.
+    own_hid_read: [AtomicU64; peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE],
+    log_once: XInputLogOnce,
+}
+
+impl XInputHookState {
+    const fn new() -> Self {
+        Self {
+            real_cache: [const {
+                Mutex::new(RealXInputCache {
+                    at_us: 0,
+                    state: None,
+                })
+            }; 4],
+            start: OnceLock::new(),
+            primed_xinput14: AtomicBool::new(false),
+            own_hid_read: [const { AtomicU64::new(0) };
+                peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE],
+            log_once: XInputLogOnce::new(),
+        }
+    }
+}
+
+static STATE: XInputHookState = XInputHookState::new();
+
 pub(super) fn reset_xinput_shm_fallback() {
     XINPUT_STATE.reset_shm_fallback();
-    for cache in &REAL_XINPUT_CACHE {
+    for cache in &STATE.real_cache {
         cache.lock().at_us = 0;
     }
 }
@@ -223,8 +305,7 @@ pub(super) fn xinput_inspect(out: *mut u8) -> Option<(u32, u16, u8, u8, i16, i16
 pub(super) fn note_xinput_active(out: *mut u8) {
     if let Some((_, btns, lt, rt, lx, ly, rx, ry, true)) = xinput_inspect(out) {
         XINPUT_STATE.active.fetch_add(1, Ordering::Relaxed);
-        static FIRST_ACTIVE: AtomicBool = AtomicBool::new(false);
-        if !FIRST_ACTIVE.swap(true, Ordering::Relaxed) {
+        if !STATE.log_once.first_active.swap(true, Ordering::Relaxed) {
             log!(
                 "input: XInput delivered first active input to the game (buttons={btns:#06x}, lt={lt}, rt={rt}, L=({lx},{ly}), R=({rx},{ry}))"
             );
@@ -381,8 +462,7 @@ pub(super) fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                         note_xinput_active(out);
                     } else {
                         XINPUT_STATE.err.fetch_add(1, Ordering::Relaxed);
-                        static ERR_TOLD: AtomicBool = AtomicBool::new(false);
-                        if !ERR_TOLD.swap(true, Ordering::Relaxed) {
+                        if !STATE.log_once.err.swap(true, Ordering::Relaxed) {
                             log!(
                                 "input: XInput real slot {k} (from controller {pad}, hook slot {i}) returned error {rc}"
                             );
@@ -446,8 +526,7 @@ pub(super) fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                     prime_xinput14();
                     XINPUT_STATE.was_standby.store(true, Ordering::Relaxed);
                     let pkt = XINPUT_STATE.last_pkt[0].load(Ordering::Relaxed).max(1);
-                    static STANDBY_TOLD: AtomicBool = AtomicBool::new(false);
-                    if !STANDBY_TOLD.swap(true, Ordering::Relaxed) {
+                    if !STATE.log_once.standby.swap(true, Ordering::Relaxed) {
                         log!(
                             "input: XInput (hook slot {i}): controller 0 serving cloaked standby pad at rest (frozen pkt={pkt})"
                         );
@@ -468,20 +547,19 @@ pub(super) fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                         .fetch_add(1, Ordering::Relaxed);
                     if pad == 0 {
                         if !snap.any_pad_connected() {
-                            static NO_SEAT_TOLD: AtomicBool = AtomicBool::new(false);
-                            if !NO_SEAT_TOLD.swap(true, Ordering::Relaxed) {
+                            if !STATE.log_once.no_seat.swap(true, Ordering::Relaxed) {
                                 log!(
                                     "input: XInput controller 0 polled before a controller took this copy's seat (returning 1167)"
                                 );
                             }
-                        } else if snap.pad.xinput_slot.is_none() && own_hid_read(snap.pad.hid_key) {
-                            static YIELD_TOLD: AtomicBool = AtomicBool::new(false);
-                            if !YIELD_TOLD.swap(true, Ordering::Relaxed) {
-                                log!(
-                                    "input: XInput controller 0 yields to this copy's native HID controller (hid_key={:#x})",
-                                    snap.pad.hid_key
-                                );
-                            }
+                        } else if snap.pad.xinput_slot.is_none()
+                            && own_hid_read(snap.pad.hid_key)
+                            && !STATE.log_once.yield_hid.swap(true, Ordering::Relaxed)
+                        {
+                            log!(
+                                "input: XInput controller 0 yields to this copy's native HID controller (hid_key={:#x})",
+                                snap.pad.hid_key
+                            );
                         }
                     }
                     ERROR_DEVICE_NOT_CONNECTED
@@ -502,11 +580,10 @@ pub(super) fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
 /// hooking `xinput1_4.dll` once outside the loader lock keeps the legacy wrapper's
 /// detours intact.
 pub(super) fn prime_xinput14() {
-    static PRIMED: AtomicBool = AtomicBool::new(false);
-    if PRIMED.load(Ordering::Relaxed) || crate::watch::in_loader() {
+    if STATE.primed_xinput14.load(Ordering::Relaxed) || crate::watch::in_loader() {
         return;
     }
-    if PRIMED.swap(true, Ordering::Relaxed) {
+    if STATE.primed_xinput14.swap(true, Ordering::Relaxed) {
         return;
     }
     use windows_sys::Win32::Foundation::{GetLastError, SetLastError};
@@ -529,24 +606,11 @@ pub(super) fn prime_xinput14() {
     unsafe { SetLastError(saved_err) };
 }
 
-/// Short per-slot cache for `real_xinput` so 1000+ Hz WGI/DirectInput/GameInput polling
-/// threads across multiple split-screen copies don't hammer the XInput kernel driver.
-pub(super) struct RealXInputCache {
-    pub(super) at_us: u64,
-    pub(super) state: Option<[u8; 16]>,
-}
-
-pub(super) static REAL_XINPUT_CACHE: [Mutex<RealXInputCache>; 4] = [const {
-    Mutex::new(RealXInputCache {
-        at_us: 0,
-        state: None,
-    })
-}; 4];
 pub(super) const REAL_XINPUT_TTL_US: u64 = 2_000;
 
 pub(super) fn since_start_us() -> u64 {
-    static START: OnceLock<std::time::Instant> = OnceLock::new();
-    START
+    STATE
+        .start
         .get_or_init(std::time::Instant::now)
         .elapsed()
         .as_micros() as u64
@@ -562,7 +626,7 @@ pub(super) fn real_xinput(slot: u32) -> Option<[u8; 16]> {
     }
     let now_us = if idx < 4 {
         let now = since_start_us();
-        let c = REAL_XINPUT_CACHE[idx].lock();
+        let c = STATE.real_cache[idx].lock();
         if c.at_us != 0 && now.saturating_sub(c.at_us) < REAL_XINPUT_TTL_US {
             return c.state;
         }
@@ -576,7 +640,7 @@ pub(super) fn real_xinput(slot: u32) -> Option<[u8; 16]> {
     let _g = XInputCall::enter();
     let res = (unsafe { h.call(slot, s.as_mut_ptr()) } == 0).then(|| s[..16].try_into().unwrap());
     if idx < 4 {
-        let mut c = REAL_XINPUT_CACHE[idx].lock();
+        let mut c = STATE.real_cache[idx].lock();
         c.at_us = now_us;
         c.state = res;
     }
@@ -627,17 +691,15 @@ pub(super) enum Route {
     Absent,
 }
 
-/// This copy's own HID controllers (`hid_key`s), once the game reads them natively (direct
-/// HID, Raw Input, or DirectInput): XInput and Windows.Gaming.Input don't also synthesize
-/// a virtual Xbox pad for that same controller, so the game doesn't receive its input twice.
-pub(super) static OWN_HID_READ: [AtomicU64; peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE] =
-    [const { AtomicU64::new(0) }; peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE];
+pub(super) fn primary_own_hid_read() -> u64 {
+    STATE.own_hid_read[0].load(Ordering::Relaxed)
+}
 
 pub(super) fn note_own_hid_read(key: u64) {
     if key == 0 {
         return;
     }
-    for slot in &OWN_HID_READ {
+    for slot in &STATE.own_hid_read {
         let cur = slot.load(Ordering::Relaxed);
         if cur == key {
             return;
@@ -650,12 +712,13 @@ pub(super) fn note_own_hid_read(key: u64) {
             return;
         }
     }
-    OWN_HID_READ[0].store(key, Ordering::Relaxed);
+    STATE.own_hid_read[0].store(key, Ordering::Relaxed);
 }
 
 pub(super) fn own_hid_read(key: u64) -> bool {
     key != 0
-        && OWN_HID_READ
+        && STATE
+            .own_hid_read
             .iter()
             .any(|s| s.load(Ordering::Relaxed) == key)
 }
@@ -678,14 +741,11 @@ pub(super) fn route(pad: u32, snap: &InputSnapshot) -> Route {
         && !already_native
         && device::game_opens_pads()
         && seat_age().is_some_and(|age| age < NATIVE_WAIT);
-    if waiting && pad == 0 {
-        static TOLD: AtomicBool = AtomicBool::new(false);
-        if !TOLD.swap(true, Ordering::Relaxed) {
-            log!(
-                "input: XInput controller 0 waits for the game to open this copy's HID controller itself (it opens controllers), up to {} s",
-                NATIVE_WAIT.as_secs()
-            );
-        }
+    if waiting && pad == 0 && !STATE.log_once.native_wait.swap(true, Ordering::Relaxed) {
+        log!(
+            "input: XInput controller 0 waits for the game to open this copy's HID controller itself (it opens controllers), up to {} s",
+            NATIVE_WAIT.as_secs()
+        );
     }
     route_with(
         pad,
@@ -797,9 +857,8 @@ pub(super) fn capabilities(i: usize, pad: u32, flags: u32, out: *mut u8) -> u32 
                     ERROR_DEVICE_NOT_CONNECTED
                 }
             };
-            static LAST_CAPS: AtomicU64 = AtomicU64::new(u64::MAX);
             let tag = caps_log_tag(r, rc);
-            if pad == 0 && LAST_CAPS.swap(tag, Ordering::Relaxed) != tag {
+            if pad == 0 && STATE.log_once.last_caps.swap(tag, Ordering::Relaxed) != tag {
                 log!("input: XInputGetCapabilities(0) -> {r:?}, rc={rc}");
             }
             rc
@@ -848,9 +907,8 @@ pub(super) fn capabilities_ex(i: usize, reserved: u32, pad: u32, flags: u32, out
                 }
                 Route::Absent => ERROR_DEVICE_NOT_CONNECTED,
             };
-            static LAST_CAPS_EX: AtomicU64 = AtomicU64::new(u64::MAX);
             let tag = caps_log_tag(r, rc);
-            if pad == 0 && LAST_CAPS_EX.swap(tag, Ordering::Relaxed) != tag {
+            if pad == 0 && STATE.log_once.last_caps_ex.swap(tag, Ordering::Relaxed) != tag {
                 log!("input: XInputGetCapabilitiesEx(0) -> {r:?}, rc={rc}");
             }
             rc
@@ -874,8 +932,7 @@ pub(super) fn xinput_enable(i: usize, enable: i32) {
         return;
     }
     if enable == 0 && (shm::attached() || crate::window::focus_spoofed()) {
-        static TOLD: AtomicBool = AtomicBool::new(false);
-        if !TOLD.swap(true, Ordering::Relaxed) {
+        if !STATE.log_once.enable_false.swap(true, Ordering::Relaxed) {
             log!(
                 "input: game called XInputEnable(FALSE) in split screen: ignored so controllers stay responsive"
             );

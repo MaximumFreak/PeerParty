@@ -112,7 +112,7 @@ use state::SessionLifecycle;
 use state::{
     API_USAGE, DETOURS, OVERLAY_HOLD, OVERLAY_HOTKEYS, RAW_COUNTERS, SESSION, XINPUT_STATE,
 };
-use xinput::{OWN_HID_READ, hook_xinput, reset_xinput_shm_fallback};
+use xinput::{hook_xinput, primary_own_hid_read, reset_xinput_shm_fallback};
 
 /// What the input hooks do on the current call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -594,7 +594,7 @@ pub fn log_summary() {
     let (hid_own, hid_unplugged) = hid::take_counts();
     let hid_blocked = hid::take_blocked_writes();
     let wgi_reads = wgi::take_reads();
-    let own_hid = OWN_HID_READ[0].load(Ordering::Relaxed);
+    let own_hid = primary_own_hid_read();
     let policy = policy();
     let unasked = match &policy {
         Policy::Virtual(s) => pad0_unasked(
