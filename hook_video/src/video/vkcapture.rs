@@ -267,23 +267,12 @@ pub(super) fn luid(phys: usize) -> Option<(u32, i32)> {
 /// A swap chain format's Direct3D 11 twin (a texture of it imports as that Vulkan format,
 /// which a copy from the sRGB view of the same bytes also fits).
 pub(super) fn twin(vk: u32) -> Option<(u32, u32)> {
-    match vk {
-        44 | 50 => Some((87, 44)), // B8G8R8A8
-        37 | 43 => Some((28, 37)), // R8G8B8A8
-        64 => Some((24, 64)),      // A2B10G10R10 = R10G10B10A2
-        97 => Some((10, 97)),      // R16G16B16A16_SFLOAT
-        _ => None,
-    }
+    peerparty_vk_proto::vk_swapchain::virtual_swapchain_format_pair(vk)
 }
 
 /// A `VkColorSpaceKHR`'s `DXGI_COLOR_SPACE_TYPE` (what the session reads frames as).
 pub(super) fn dxgi_color_space(vk: u32) -> u32 {
-    use peerparty_protocol::frame_ring::{COLOR_SPACE_HDR10, COLOR_SPACE_SCRGB, COLOR_SPACE_SRGB};
-    match vk {
-        1000104008 => COLOR_SPACE_HDR10, // HDR10_ST2084_EXT
-        1000104002 => COLOR_SPACE_SCRGB, // EXTENDED_SRGB_LINEAR_EXT
-        _ => COLOR_SPACE_SRGB,
-    }
+    peerparty_vk_proto::dmabuf::vk_color_space_to_dxgi(vk)
 }
 
 /// A swap chain format's `DXGI_FORMAT` for its pixels read back, and its bytes per pixel.

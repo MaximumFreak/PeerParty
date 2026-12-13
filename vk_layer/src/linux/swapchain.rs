@@ -7,6 +7,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use peerparty_vk_proto::dmabuf::{vk_color_space_to_dxgi, vk_format_to_dxgi};
+use peerparty_vk_proto::vk_swapchain::{acquire_deadline, merge_present_result};
 
 use crate::capture::{
     CaptureFuncs, LocalModifierSupport, PresentAction, SwapchainCapture, SwapchainMeta,
@@ -15,6 +16,7 @@ use crate::ffi::ffi_fn;
 use crate::ipc::DmabufClient;
 use crate::pace::PaceRing;
 use crate::sync::Mutex;
+
 use crate::virtual_swapchain::{
     DrainOutcome, VIRTUAL_SWAPCHAIN_HANDLE_BASE, VirtualSwapchain, is_virtual_swapchain_eligible,
     record_and_submit_present,
@@ -451,11 +453,7 @@ pub(super) unsafe fn acquire_virtual_swapchain(
     let Some(funcs) = state.capture_funcs.as_ref() else {
         return Some(vk::VK_ERROR_OUT_OF_DATE_KHR);
     };
-    let deadline = if timeout == 0 || timeout == u64::MAX {
-        None
-    } else {
-        Instant::now().checked_add(Duration::from_nanos(timeout))
-    };
+    let deadline = acquire_deadline(Instant::now(), timeout);
 
     loop {
         let mut poll_fds = [libc::pollfd {
@@ -703,18 +701,6 @@ ffi_fn! {
                 next_submit2(queue, submit_count, p_submits, fence)
             }
         }
-    }
-}
-
-pub(super) fn merge_present_result(acc: vk::VkResult, item: vk::VkResult) -> vk::VkResult {
-    if acc < 0 {
-        acc
-    } else if item < 0 {
-        item
-    } else if acc == vk::VK_SUBOPTIMAL_KHR || item == vk::VK_SUBOPTIMAL_KHR {
-        vk::VK_SUBOPTIMAL_KHR
-    } else {
-        vk::VK_SUCCESS
     }
 }
 
