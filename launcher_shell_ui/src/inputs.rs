@@ -2,18 +2,18 @@ use eframe::egui::{self, Align2, Color32, CornerRadius, Pos2, Rect, RichText, Se
 
 use super::chrome::take_panel_focus;
 use super::{DragPhase, InputDrag, ShellAction, ShellSessionView, ShellUi};
-use crate::host::input_hub::{KbmDeviceInfo, KbmKind};
-use crate::host::layout_studio::PLAYER_COLORS;
-use crate::host::pad::{self, DevicePin};
-use crate::launch::{InstanceInputMode, InstanceInputs, KbmDeviceBinding, PadPortBinding};
-use crate::t;
-use crate::ui::icons::Icon;
-use crate::ui::input_stage::{StageDevice, apply_preset_pads_only, multi_mouse_in};
-use crate::ui::shell_chrome;
-use crate::ui::theme::{self, ACCENT, ACCENT_HI, CARD, CARD_HI, GOOD, R_MD, TEXT, TEXT2, TEXT3};
-use crate::ui::widgets;
+use peerparty_launcher_input::input_hub::{KbmDeviceInfo, KbmKind};
+use peerparty_launcher_layout::PLAYER_COLORS;
+use peerparty_launcher_input::pad::{self, DevicePin};
+use peerparty_launcher_rt::launch_types::{InstanceInputMode, InstanceInputs, KbmDeviceBinding, PadPortBinding};
+use peerparty_launcher_rt::t;
+use peerparty_launcher_ui_kit::icons::Icon;
+use peerparty_launcher_input::stage::{StageDevice, apply_preset_pads_only, multi_mouse_in};
+use peerparty_launcher_ui_kit::shell_chrome;
+use peerparty_launcher_ui_kit::theme::{self, ACCENT, ACCENT_HI, CARD, CARD_HI, GOOD, R_MD, TEXT, TEXT2, TEXT3};
+use peerparty_launcher_ui_kit::widgets;
 
-impl ShellUi {
+impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
     pub(super) fn draw_inputs_panel(
         &mut self,
         ui: &mut egui::Ui,
@@ -230,9 +230,9 @@ impl ShellUi {
 
         let p = ui.painter();
         if active {
-            crate::ui::fx::glow(p, rect, 9.0, GOOD.gamma_multiply(0.28), 10.0);
+            peerparty_launcher_ui_kit::fx::glow(p, rect, 9.0, GOOD.gamma_multiply(0.28), 10.0);
         } else if selected {
-            crate::ui::fx::glow(p, rect, 9.0, ACCENT.gamma_multiply(0.26), 9.0);
+            peerparty_launcher_ui_kit::fx::glow(p, rect, 9.0, ACCENT.gamma_multiply(0.26), 9.0);
         }
         let bg = if dragging_this {
             CARD.gamma_multiply(0.55)
@@ -262,7 +262,7 @@ impl ShellUi {
         icon.paint(p, icon_c, 14.0, if active { GOOD } else if selected { ACCENT_HI } else { TEXT2 });
         if active {
             let pulse = ((ui.ctx().input(|i| i.time) * 7.0).sin() as f32 * 0.25 + 0.75).clamp(0.45, 1.0);
-            crate::ui::fx::dot(p, pos2(rect.left() + 36.0, rect.top() + 10.0), 3.2 * pulse, GOOD);
+            peerparty_launcher_ui_kit::fx::dot(p, pos2(rect.left() + 36.0, rect.top() + 10.0), 3.2 * pulse, GOOD);
         }
 
         // Color-coded owner pill on top-right (`P1`, `P1·2`, or `Free`).
@@ -613,8 +613,8 @@ pub(super) fn draw_drag_ghost_card(
     let h = 34.0 * scale;
     let rect = Rect::from_center_size(center, vec2(w, h));
     if show_glow {
-        crate::ui::fx::shadow(p, rect, 10.0, 26, 8, (150.0 * alpha) as u8);
-        crate::ui::fx::glow(p, rect, 10.0, accent.gamma_multiply(0.28 * alpha), 12.0);
+        peerparty_launcher_ui_kit::fx::shadow(p, rect, 10.0, 26, 8, (150.0 * alpha) as u8);
+        peerparty_launcher_ui_kit::fx::glow(p, rect, 10.0, accent.gamma_multiply(0.28 * alpha), 12.0);
     }
     p.rect_filled(rect, 10.0, CARD_HI.gamma_multiply(alpha));
     p.rect_stroke(rect, 10.0, Stroke::new(1.5, accent.gamma_multiply(0.9 * alpha)), StrokeKind::Inside);

@@ -6,19 +6,19 @@ use super::chrome::draw_gpu_cursor;
 use super::geometry::{vk_to_key, vk_to_text};
 use super::inputs::{owner_of_device, step_target_pane};
 use super::{AUTO_ZOOM_READY_HOLD_SECS, ShellAction, ShellPhase, ShellSessionView, ShellTab, ShellUi};
-use crate::host::desktop;
-use crate::host::gpu_egui;
-use crate::host::layout_studio::{StudioAction, StudioInfo, StudioPad};
-use crate::host::pad;
-use crate::host::perf::PerfSnapshot;
-use crate::t;
-use crate::ui::theme::ACCENT_HI;
-use crate::ui::widgets;
+use peerparty_launcher_display::desktop;
+use peerparty_launcher_gfx::gpu_egui;
+use peerparty_launcher_layout::{StudioAction, StudioInfo, StudioPad};
+use peerparty_launcher_input::pad;
+use peerparty_launcher_perf::PerfSnapshot;
+use peerparty_launcher_rt::t;
+use peerparty_launcher_ui_kit::theme::ACCENT_HI;
+use peerparty_launcher_ui_kit::widgets;
 
 #[cfg(windows)]
-use crate::host::input;
+use peerparty_launcher_input::input;
 #[cfg(unix)]
-use crate::host::unix::input;
+use peerparty_launcher_display::unix::input;
 
 #[derive(Clone, Copy)]
 struct TickUiState {
@@ -52,7 +52,7 @@ struct PointerStep {
     moved_now: bool,
 }
 
-impl ShellUi {
+impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
     /// Runs one interactive frame of the Unified Zoom-Out Shell.
     ///
     /// Returns `(actions, gpu_layer_and_delta, stage_rect_px)`. On Windows (`gpu_mode == true`),
@@ -228,7 +228,7 @@ impl ShellUi {
         self.update_auto_zoom(view, perf, &mut close_reason);
 
         if let Some(why) = close_reason && self.is_opening() && !view.closing {
-            crate::launch::shell_note(&format!("shell_ui: begin_close triggered by {why}"));
+            peerparty_launcher_rt::logging::shell_note(&format!("shell_ui: begin_close triggered by {why}"));
             actions.extend(self.begin_close(studio_info));
         }
 
@@ -289,7 +289,7 @@ impl ShellUi {
         Self::handle_platform_commands(&out.platform_output.commands, hwnd, &mut actions);
         ask_close_shell |= self.handle_post_frame_transitions(studio_actions, prev_tab, prev_mon, studio_info, &mut actions);
         if ask_close_shell && self.is_opening() && !view.closing {
-            crate::launch::shell_note("shell_ui: begin_close triggered by UI Resume / stage click");
+            peerparty_launcher_rt::logging::shell_note("shell_ui: begin_close triggered by UI Resume / stage click");
             actions.extend(self.begin_close(studio_info));
         }
 
@@ -373,20 +373,20 @@ impl ShellUi {
             None
         };
         match self.close_hold.step_target(close_target, pad.buttons & pad::SOUTH != 0, now_hold) {
-            crate::ui::shared::HoldStep::Idle => {
+            peerparty_launcher_ui_kit::shared::HoldStep::Idle => {
                 if self.close_hold.is_animating(now_hold) {
                     self.ctx.request_repaint_after(Duration::from_millis(16));
                     self.cache.dirty = true;
                 }
             }
-            crate::ui::shared::HoldStep::Holding(haptic) => {
+            peerparty_launcher_ui_kit::shared::HoldStep::Holding(haptic) => {
                 if let Some(h) = haptic {
                     self.emit_haptic(h, out.actions);
                 }
                 self.ctx.request_repaint_after(Duration::from_millis(16));
                 self.cache.dirty = true;
             }
-            crate::ui::shared::HoldStep::Completed => {
+            peerparty_launcher_ui_kit::shared::HoldStep::Completed => {
                 self.emit_haptic(pad::Haptic::Launch, out.actions);
                 out.actions.push(ShellAction::CloseSession);
                 self.confirm_close = None;
@@ -539,16 +539,16 @@ impl ShellUi {
                     self.input.nav_haptic_armed = true;
                 }
                 for (bit, dir, key) in [
-                    (pad::UP, crate::ui::nav::NavDir::Up, Key::ArrowUp),
-                    (pad::DOWN, crate::ui::nav::NavDir::Down, Key::ArrowDown),
-                    (pad::LEFT, crate::ui::nav::NavDir::Left, Key::ArrowLeft),
-                    (pad::RIGHT, crate::ui::nav::NavDir::Right, Key::ArrowRight),
+                    (pad::UP, peerparty_launcher_ui_kit::nav::NavDir::Up, Key::ArrowUp),
+                    (pad::DOWN, peerparty_launcher_ui_kit::nav::NavDir::Down, Key::ArrowDown),
+                    (pad::LEFT, peerparty_launcher_ui_kit::nav::NavDir::Left, Key::ArrowLeft),
+                    (pad::RIGHT, peerparty_launcher_ui_kit::nav::NavDir::Right, Key::ArrowRight),
                 ] {
                     if nav_fire & bit != 0 {
-                        match crate::ui::nav::step(&self.ctx, dir) {
-                            crate::ui::nav::StepOutcome::Moved(_) => self.cache.dirty = true,
-                            crate::ui::nav::StepOutcome::Blocked => {}
-                            crate::ui::nav::StepOutcome::PassThrough | crate::ui::nav::StepOutcome::Unhandled => {
+                        match peerparty_launcher_ui_kit::nav::step(&self.ctx, dir) {
+                            peerparty_launcher_ui_kit::nav::StepOutcome::Moved(_) => self.cache.dirty = true,
+                            peerparty_launcher_ui_kit::nav::StepOutcome::Blocked => {}
+                            peerparty_launcher_ui_kit::nav::StepOutcome::PassThrough | peerparty_launcher_ui_kit::nav::StepOutcome::Unhandled => {
                                 out.events.push(egui::Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers: Modifiers::NONE });
                                 out.events.push(egui::Event::Key { key, physical_key: Some(key), pressed: false, repeat: false, modifiers: Modifiers::NONE });
                                 self.cache.dirty = true;
@@ -688,7 +688,7 @@ impl ShellUi {
                                 }
                                 0x56 => {
                                     #[cfg(windows)]
-                                    if let Some(txt) = crate::ui::shell_win::read_clipboard_text(env.hwnd as windows_sys::Win32::Foundation::HWND) {
+                                    if let Some(txt) = crate::platform::read_clipboard_text(env.hwnd as windows_sys::Win32::Foundation::HWND) {
                                         out.events.push(egui::Event::Paste(txt));
                                     }
                                     #[cfg(not(windows))]
@@ -720,7 +720,7 @@ impl ShellUi {
                     if self.input.last_nav_was_pad {
                         let anchor = *self.pointer.pad_pointer_anchor.get_or_insert(self.pointer.cursor);
                         self.pointer.cursor = next;
-                        if anchor.distance(next) < crate::ui::POINTER_EXIT_PAD_DIST {
+                        if anchor.distance(next) < peerparty_launcher_ui_kit::shared::POINTER_EXIT_PAD_DIST {
                             continue;
                         }
                         self.pointer.pad_pointer_anchor = Some(next);
@@ -733,7 +733,7 @@ impl ShellUi {
                     ptr.moved_now = true;
                     if !self.pointer.mouse_logged {
                         self.pointer.mouse_logged = true;
-                        crate::launch::shell_note(&format!(
+                        peerparty_launcher_rt::logging::shell_note(&format!(
                             "shell_ui: received mouse move dx={dx} dy={dy} -> cursor=({:.0},{:.0}) screen={:.0}x{:.0}",
                             self.pointer.cursor.x, self.pointer.cursor.y, env.screen.x, env.screen.y
                         ));
@@ -752,7 +752,7 @@ impl ShellUi {
                                 self.pointer.cursor = next;
                                 continue;
                             }
-                            Some(anchor) if anchor.distance(next) < crate::ui::POINTER_EXIT_PAD_DIST => {
+                            Some(anchor) if anchor.distance(next) < peerparty_launcher_ui_kit::shared::POINTER_EXIT_PAD_DIST => {
                                 continue;
                             }
                             Some(_) => {
@@ -767,7 +767,7 @@ impl ShellUi {
                     ptr.moved_now = true;
                     if !self.pointer.mouse_logged {
                         self.pointer.mouse_logged = true;
-                        crate::launch::shell_note(&format!(
+                        peerparty_launcher_rt::logging::shell_note(&format!(
                             "shell_ui: received hardware mouse pos ({x},{y}) -> cursor=({:.0},{:.0}) screen={:.0}x{:.0}",
                             self.pointer.cursor.x, self.pointer.cursor.y, env.screen.x, env.screen.y
                         ));
@@ -783,7 +783,7 @@ impl ShellUi {
                         ptr.pressed_now = true;
                         if !self.pointer.mouse_logged {
                             self.pointer.mouse_logged = true;
-                            crate::launch::shell_note(&format!("shell_ui: received mouse left-down at ({:.0},{:.0})", self.pointer.cursor.x, self.pointer.cursor.y));
+                            peerparty_launcher_rt::logging::shell_note(&format!("shell_ui: received mouse left-down at ({:.0},{:.0})", self.pointer.cursor.x, self.pointer.cursor.y));
                         }
                     } else if !down && self.pointer.down {
                         ptr.released_now = true;
@@ -862,13 +862,10 @@ impl ShellUi {
             match cmd {
                 OutputCommand::CopyText(s) if !s.is_empty() => {
                     #[cfg(windows)]
-                    crate::ui::shell_win::write_clipboard_text(hwnd as windows_sys::Win32::Foundation::HWND, s);
+                    crate::platform::write_clipboard_text(hwnd as windows_sys::Win32::Foundation::HWND, s);
                     actions.push(ShellAction::CopyRoomCode(s.clone()));
                 }
                 OutputCommand::OpenUrl(u) => {
-                    #[cfg(windows)]
-                    crate::ui::shell_win::open_url(&u.url);
-                    #[cfg(not(windows))]
                     crate::platform::open_url(&u.url);
                 }
                 _ => {}

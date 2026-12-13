@@ -1,14 +1,14 @@
-use crate::host::input_hub::KbmDeviceInfo;
-use crate::host::layout_studio::{StudioAction, StudioSync};
-use crate::host::pad::DeviceInfo;
-use crate::host::perf::{PerfFix, PerfHudMode, PerfPreset};
-use crate::host::ui;
-use crate::launch::InstanceInputs;
-use crate::t;
-use crate::ui::icons::Icon;
-use crate::ui::input_stage::StageDevice;
-use crate::ui::store::Prefs;
-use crate::ui::SwitchGameRequest;
+use peerparty_launcher_input::input_hub::KbmDeviceInfo;
+use peerparty_launcher_layout::{StudioAction, StudioSync};
+use peerparty_launcher_input::pad::DeviceInfo;
+use peerparty_launcher_perf::{PerfFix, PerfHudMode, PerfPreset};
+use peerparty_launcher_overlay as ui;
+use peerparty_launcher_rt::launch_types::InstanceInputs;
+use peerparty_launcher_rt::t;
+use peerparty_launcher_ui_kit::icons::Icon;
+use peerparty_launcher_input::stage::StageDevice;
+use peerparty_launcher_rt::store::Prefs;
+use crate::embedded::SwitchGameRequest;
 
 /// Unified top-level tabs in the in-game shell: global launcher tabs stay pinned on the
 /// left in their exact idle positions, with live session tabs appearing to their right.
@@ -103,7 +103,7 @@ pub struct ShellSessionView {
     pub audio_per_display: bool,
     /// Selectable PipeWire audio outputs for per-player override (Linux/SteamOS).
     #[cfg_attr(not(unix), allow(dead_code))]
-    pub audio_sinks: Vec<crate::host::audio::AudioSinkOption>,
+    pub audio_sinks: Vec<peerparty_launcher_sys::audio::AudioSinkOption>,
     /// Compact active audio output labels parallel to `players` (Linux/SteamOS).
     #[cfg_attr(not(unix), allow(dead_code))]
     pub player_audio_labels: Vec<String>,
@@ -205,6 +205,6 @@ pub enum ShellAction {
     SavePerfDefaults,
     CopyRoomCode(String),
     SwitchStageMonitor(usize),
-    Haptic(crate::host::pad::Haptic),
+    Haptic(peerparty_launcher_input::pad::Haptic),
 }
 

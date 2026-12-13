@@ -4,23 +4,23 @@ use eframe::egui::{self, Color32, CornerRadius, Rect, RichText, Sense, Stroke, S
 
 use super::chrome::take_panel_focus;
 use super::{PaneVisualState, ShellAction, ShellPlayerRow, ShellSessionView, ShellUi, TOAST_SHOW_SECS};
-use crate::host::layout_studio::PLAYER_COLORS;
-use crate::t;
-use crate::ui::icons::Icon;
-use crate::ui::shell_chrome;
-use crate::ui::theme::{self, ACCENT, ACCENT_HI, BG, CARD, CARD_HI, GOOD, R_MD, SURFACE, TEXT, TEXT2, TEXT3, WARN};
-use crate::ui::widgets;
+use peerparty_launcher_layout::PLAYER_COLORS;
+use peerparty_launcher_rt::t;
+use peerparty_launcher_ui_kit::icons::Icon;
+use peerparty_launcher_ui_kit::shell_chrome;
+use peerparty_launcher_ui_kit::theme::{self, ACCENT, ACCENT_HI, BG, CARD, CARD_HI, GOOD, R_MD, SURFACE, TEXT, TEXT2, TEXT3, WARN};
+use peerparty_launcher_ui_kit::widgets;
 
-impl ShellUi {
+impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_local_player_row(
         &mut self,
         ui: &mut egui::Ui,
         view: &ShellSessionView,
         active_copy: usize,
-        active_game: &crate::host::ui::GameState,
+        active_game: &peerparty_launcher_overlay::GameState,
         pl: &ShellPlayerRow,
-        matched_peer: Option<&crate::host::ui::Peer>,
+        matched_peer: Option<&peerparty_launcher_overlay::Peer>,
         actions: &mut Vec<ShellAction>,
         ask_close_shell: &mut bool,
     ) {
@@ -116,7 +116,7 @@ impl ShellUi {
                                     }
                                 } else if let Some(l) = copy_state.lobby.as_ref().filter(|l| l.kind != "photon.room") {
                                     let mut s = t!("overlay.in_lobby", n = l.members.len(), max = l.max.max(l.members.len() as u32));
-                                    if let Some(kind) = crate::host::ui::lobby_kind(&l.kind) {
+                                    if let Some(kind) = peerparty_launcher_overlay::lobby_kind(&l.kind) {
                                         s.push_str(&format!(" · {kind}"));
                                     }
                                     s
@@ -266,8 +266,8 @@ impl ShellUi {
         ui: &mut egui::Ui,
         active_copy: usize,
         total_players: usize,
-        game: &crate::host::ui::GameState,
-        peer: &crate::host::ui::Peer,
+        game: &peerparty_launcher_overlay::GameState,
+        peer: &peerparty_launcher_overlay::Peer,
         actions: &mut Vec<ShellAction>,
         ask_close_shell: &mut bool,
     ) {
@@ -431,7 +431,7 @@ pub(super) fn draw_warn_card(ui: &mut egui::Ui, icon: Icon, color: Color32, titl
     ui.painter().rect_filled(top_hi, 0.5, Color32::from_white_alpha(20));
 }
 
-fn ping_of(game: &crate::host::ui::GameState, p: &crate::host::ui::Peer) -> Option<String> {
+fn ping_of(game: &peerparty_launcher_overlay::GameState, p: &peerparty_launcher_overlay::Peer) -> Option<String> {
     if !(p.public() || p.via == "room") {
         return None;
     }
@@ -440,12 +440,12 @@ fn ping_of(game: &crate::host::ui::GameState, p: &crate::host::ui::Peer) -> Opti
     Some(if *v6 { t!("overlay.d_ipv6", ping = ping) } else { ping })
 }
 
-fn ip_to_type(game: &crate::host::ui::GameState, p: &crate::host::ui::Peer) -> Option<String> {
+fn ip_to_type(game: &peerparty_launcher_overlay::GameState, p: &peerparty_launcher_overlay::Peer) -> Option<String> {
     let (.., address, _) = game.internet.iter().flat_map(|n| &n.peers).find(|x| x.0 == p.name)?;
     (!address.is_empty() && address != "hidden").then(|| address.clone())
 }
 
-fn peer_connect_ip(game: &crate::host::ui::GameState, p: &crate::host::ui::Peer) -> Option<String> {
+fn peer_connect_ip(game: &peerparty_launcher_overlay::GameState, p: &peerparty_launcher_overlay::Peer) -> Option<String> {
     p.shown_ip().or_else(|| ip_to_type(game, p))
 }
 
@@ -532,7 +532,7 @@ pub(super) fn ip_copy_pill(ui: &mut egui::Ui, icon: Icon, ip: &str, tooltip: &st
     resp.clicked()
 }
 
-pub(super) fn peer_detail(game: &crate::host::ui::GameState, p: &crate::host::ui::Peer, include_ip: bool) -> String {
+pub(super) fn peer_detail(game: &peerparty_launcher_overlay::GameState, p: &peerparty_launcher_overlay::Peer, include_ip: bool) -> String {
     let mut parts = vec![if p.server {
         t!("overlay.dedicated_server").to_string()
     } else if p.with_me {

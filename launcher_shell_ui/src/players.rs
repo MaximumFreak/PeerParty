@@ -5,16 +5,16 @@ use eframe::egui::{self, Color32, CornerRadius, Rect, RichText, Sense, Stroke, v
 use super::chrome::take_panel_focus;
 use super::players_rows::{draw_warn_card, peer_detail};
 use super::{ShellAction, ShellSessionView, ShellUi};
-use crate::host::pad;
-use crate::t;
-use crate::ui::{App, SnackTone};
-use crate::ui::icons::Icon;
-use crate::ui::shell_chrome;
-use crate::ui::store::Prefs;
-use crate::ui::theme::{self, ACCENT, ACCENT_HI, BAD, GOOD, TEXT, TEXT2, TEXT3, WARN};
-use crate::ui::widgets;
+use peerparty_launcher_input::pad;
+use peerparty_launcher_rt::t;
+use crate::embedded::SnackTone;
+use peerparty_launcher_ui_kit::icons::Icon;
+use peerparty_launcher_ui_kit::shell_chrome;
+use peerparty_launcher_rt::store::Prefs;
+use peerparty_launcher_ui_kit::theme::{self, ACCENT, ACCENT_HI, BAD, GOOD, TEXT, TEXT2, TEXT3, WARN};
+use peerparty_launcher_ui_kit::widgets;
 
-impl ShellUi {
+impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
     pub(super) fn draw_players_panel(
         &mut self,
         ui: &mut egui::Ui,
@@ -102,7 +102,7 @@ impl ShellUi {
                     ui.label(RichText::new(t!("together.title")).font(theme::strong(18.0)).color(TEXT));
                     let sub = if let Some(l) = game.lobby.as_ref().filter(|l| l.kind != "photon.room") {
                         let mut s = t!("overlay.in_lobby", n = l.members.len(), max = l.max.max(l.members.len() as u32));
-                        if let Some(kind) = crate::host::ui::lobby_kind(&l.kind) {
+                        if let Some(kind) = peerparty_launcher_overlay::lobby_kind(&l.kind) {
                             s.push_str(&format!(" · {kind}"));
                         }
                         s
@@ -175,14 +175,14 @@ impl ShellUi {
 
         if game.other_version > 0 {
             ui.push_id("players-version", |ui| {
-                draw_warn_card(ui, Icon::Warning, WARN, &crate::host::ui::other_version_title(game), &crate::host::ui::other_version_detail(game), |_| {});
+                draw_warn_card(ui, Icon::Warning, WARN, &peerparty_launcher_overlay::other_version_title(game), &peerparty_launcher_overlay::other_version_detail(game), |_| {});
             });
             ui.add_space(8.0);
         }
 
         for layer in &game.layers_off {
             ui.push_id(("players-layer-off", layer), |ui| {
-                let (title, detail) = crate::host::ui::layer_off_text(layer);
+                let (title, detail) = peerparty_launcher_overlay::layer_off_text(layer);
                 draw_warn_card(ui, Icon::Warning, WARN, &title, &detail, |_| {});
             });
             ui.add_space(8.0);
@@ -211,7 +211,7 @@ impl ShellUi {
         });
 
         // 3. Invites & Room Codes across ALL local copies (only shown when non-empty).
-        let mut photon_rooms: Vec<(usize, &crate::host::ui::LobbyInfo)> = Vec::new();
+        let mut photon_rooms: Vec<(usize, &peerparty_launcher_overlay::LobbyInfo)> = Vec::new();
         if view.copies.is_empty() {
             if let Some(l) = game.lobby.as_ref().filter(|l| l.kind == "photon.room") {
                 photon_rooms.push((active_copy, l));
@@ -293,7 +293,7 @@ impl ShellUi {
                     let base_title = if is_code {
                         t!("overlay.code_from", name = sender_name, code = inv.code)
                     } else {
-                        crate::host::ui::invite_text(sender_name, &inv.kind)
+                        peerparty_launcher_overlay::invite_text(sender_name, &inv.kind)
                     };
                     let title = if view.total_players > 1 {
                         format!("{base_title} → P{}", inv.copy_idx + 1)
@@ -362,17 +362,17 @@ impl ShellUi {
         // Partition `active_game.peers` cleanly into our 4 buckets, matching local copies
         // onto our split-screen `view.players` rows so no local player ever appears twice.
         let (player_peers, extra_local_players) = partition_local_peers(game, &view.players, &view.copies, active_copy);
-        let local_servers: Vec<&crate::host::ui::Peer> = game
+        let local_servers: Vec<&peerparty_launcher_overlay::Peer> = game
             .peers
             .iter()
             .filter(|p| p.server && (p.this_pc || p.via.is_empty() || p.via == "lan"))
             .collect();
-        let online_players: Vec<&crate::host::ui::Peer> = game
+        let online_players: Vec<&peerparty_launcher_overlay::Peer> = game
             .peers
             .iter()
             .filter(|p| !p.this_pc && !p.server && (p.via == "room" || p.public()))
             .collect();
-        let online_servers: Vec<&crate::host::ui::Peer> = game
+        let online_servers: Vec<&peerparty_launcher_overlay::Peer> = game
             .peers
             .iter()
             .filter(|p| p.server && !p.this_pc && (p.via == "room" || p.public()))
@@ -488,7 +488,7 @@ impl ShellUi {
                 self.ensure_app().draw_together_embedded_sections(ui)
             })
             .inner;
-        if let Some((msg, tone)) = self.app.as_deref_mut().and_then(App::take_embedded_snack) {
+        if let Some((msg, tone)) = self.app.as_deref_mut().and_then(A::take_embedded_snack) {
             let (col, icon) = match tone {
                 SnackTone::Ok => (GOOD, Icon::Check),
                 SnackTone::Error => (BAD, Icon::Warning),
@@ -506,13 +506,13 @@ impl ShellUi {
 /// isolated Proton prefixes report `this_pc: false`, or by `this_pc` + IP/name fallback),
 /// returning `(matched_per_player, remaining_network_players)` with zero duplicates.
 pub(super) fn partition_local_peers<'a>(
-    game: &'a crate::host::ui::GameState,
+    game: &'a peerparty_launcher_overlay::GameState,
     players: &[super::ShellPlayerRow],
-    copies: &[crate::host::ui::GameState],
+    copies: &[peerparty_launcher_overlay::GameState],
     active_copy: usize,
-) -> (Vec<Option<&'a crate::host::ui::Peer>>, Vec<&'a crate::host::ui::Peer>) {
+) -> (Vec<Option<&'a peerparty_launcher_overlay::Peer>>, Vec<&'a peerparty_launcher_overlay::Peer>) {
     let mut matched_peer_ids: Vec<String> = Vec::new();
-    let mut player_peers: Vec<Option<&'a crate::host::ui::Peer>> = Vec::with_capacity(players.len());
+    let mut player_peers: Vec<Option<&'a peerparty_launcher_overlay::Peer>> = Vec::with_capacity(players.len());
     for pl in players {
         if pl.index == active_copy {
             player_peers.push(None);
@@ -533,7 +533,7 @@ pub(super) fn partition_local_peers<'a>(
         }
         player_peers.push(found);
     }
-    let extra_local_players: Vec<&'a crate::host::ui::Peer> = game
+    let extra_local_players: Vec<&'a peerparty_launcher_overlay::Peer> = game
         .peers
         .iter()
         .filter(|p| {

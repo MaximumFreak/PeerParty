@@ -2,7 +2,7 @@ use eframe::egui::{Key, Pos2, Rect, Vec2, pos2, vec2};
 use peerparty_protocol::session::PaneSlot;
 
 use super::ShellTab;
-use crate::ui::shell_chrome::{BOTTOM_BAR_H, TOP_BAR_H};
+use peerparty_launcher_ui_kit::shell_chrome::{BOTTOM_BAR_H, TOP_BAR_H};
 
 /// Computes the eased stage rectangle for `tab` at zoom progress `t` (`0.0` = fullscreen,
 /// `1.0` = fully zoomed out). Preserves monitor aspect ratio cleanly so game panes never distort.
@@ -88,7 +88,7 @@ fn fit_in(avail_w: f32, avail_h: f32, aspect: f32) -> (f32, f32) {
 
 /// Maps a normalized `PaneSlot` rectangle (`0..=NORM_SCALE`) into `stage_rect` logical
 /// points, clamped strictly inside `stage_rect`.
-pub(crate) fn map_slot_to_stage(slot: &PaneSlot, stage_rect: Rect) -> Rect {
+pub fn map_slot_to_stage(slot: &PaneSlot, stage_rect: Rect) -> Rect {
     let scale = f32::from(peerparty_protocol::session::NORM_SCALE);
     let r = slot.rect;
     let x0 = stage_rect.left() + (f32::from(r.x) / scale) * stage_rect.width();
@@ -100,7 +100,7 @@ pub(crate) fn map_slot_to_stage(slot: &PaneSlot, stage_rect: Rect) -> Rect {
 
 /// Translates a Win32/X11 virtual key into an `egui::Key` for full text & keyboard navigation
 /// inside the launcher shell and in-game Unified Shell.
-pub(crate) fn vk_to_key(vk: u32) -> Option<Key> {
+pub fn vk_to_key(vk: u32) -> Option<Key> {
     Some(match vk {
         0x08 => Key::Backspace,
         0x09 => Key::Tab,

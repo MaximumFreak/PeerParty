@@ -6,16 +6,16 @@ use super::{
     AUTO_ZOOM_READY_HOLD_SECS, PaneVisualState, ShellAction, ShellSessionView, ShellTab, ShellUi,
     TAB_TRANSITION_SECS, TOAST_IN_SECS, TOAST_OUT_SECS, TOAST_SHOW_SECS, map_slot_to_stage,
 };
-use crate::host::layout_studio::{StudioAction, StudioInfo, slot_monitor};
-use crate::host::pad::Style;
-use crate::host::perf::PerfSnapshot;
-use crate::t;
-use crate::ui::icons::Glyph;
-use crate::ui::shell_chrome::{self, BOTTOM_BAR_H, TOP_BAR_H};
-use crate::ui::theme::{self, ACCENT, ACCENT_HI, BG, CARD_HI, GOOD, SURFACE, TEXT, TEXT2, TEXT3, WARN};
-use crate::ui::widgets;
+use peerparty_launcher_layout::{StudioAction, StudioInfo, slot_monitor};
+use peerparty_launcher_input::pad::Style;
+use peerparty_launcher_perf::PerfSnapshot;
+use peerparty_launcher_rt::t;
+use peerparty_launcher_ui_kit::icons::Glyph;
+use peerparty_launcher_ui_kit::shell_chrome::{self, BOTTOM_BAR_H, TOP_BAR_H};
+use peerparty_launcher_ui_kit::theme::{self, ACCENT, ACCENT_HI, BG, CARD_HI, GOOD, SURFACE, TEXT, TEXT2, TEXT3, WARN};
+use peerparty_launcher_ui_kit::widgets;
 
-impl ShellUi {
+impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_shell(
         &mut self,
@@ -109,7 +109,7 @@ impl ShellUi {
         self.draw_bottom_hint_bar(ui, screen, ease, view, pad_style, pad_connected);
 
         // 5. Finalize spatial focus tracking (nearest-survivor recovery) & transient toast.
-        crate::ui::nav::end_frame(ui.ctx());
+        peerparty_launcher_ui_kit::nav::end_frame(ui.ctx());
         self.draw_toast(ui.ctx(), screen, ease);
     }
 
@@ -212,9 +212,9 @@ impl ShellUi {
                         .show(ui.ctx(), |ui| {
                             ui.set_min_size(sr.size());
                             ui.set_max_size(sr.size());
-                            crate::ui::nav::scope_trapped(ui, "shell-stage", |ui| {
+                            peerparty_launcher_ui_kit::nav::scope_trapped(ui, "shell-stage", |ui| {
                                 let (_, resp) = ui.allocate_exact_size(sr.size(), egui::Sense::click());
-                                crate::ui::nav::register(ui, &resp);
+                                peerparty_launcher_ui_kit::nav::register(ui, &resp);
                                 if self.is_auto_zoom_pending() {
                                     take_panel_focus(&resp, &mut self.focus_panel, false);
                                 }
@@ -223,10 +223,10 @@ impl ShellUi {
                                 stage_activated = resp.clicked();
                             });
                         });
-                    crate::ui::nav::bridge_horizontal(ui.ctx(), "shell-stage", ("shell-panel", ShellTab::Players as u8));
+                    peerparty_launcher_ui_kit::nav::bridge_horizontal(ui.ctx(), "shell-stage", ("shell-panel", ShellTab::Players as u8));
                 }
                 if stage_focused {
-                    crate::ui::fx::focus_ring(&bg_painter, sr, 9.0);
+                    peerparty_launcher_ui_kit::fx::focus_ring(&bg_painter, sr, 9.0);
                 } else {
                     let outer_glow = ACCENT.gamma_multiply(0.18 * ease);
                     let border_col = ACCENT.gamma_multiply(0.62 * ease);
@@ -325,7 +325,7 @@ impl ShellUi {
                         };
                         let gal = bg_painter.layout_no_wrap(lbl, theme::strong(12.5), TEXT);
                         let pr = Rect::from_center_size(pos2(sr.center().x, sr.bottom() - 28.0), gal.size() + vec2(28.0, 16.0));
-                        crate::ui::fx::shadow(&bg_painter, pr, 10.0, 18, 6, (110.0 * ease) as u8);
+                        peerparty_launcher_ui_kit::fx::shadow(&bg_painter, pr, 10.0, 18, 6, (110.0 * ease) as u8);
                         bg_painter.rect_filled(pr, 10.0, pill_bg);
                         let top_hi = Rect::from_min_size(pr.min + vec2(10.0, 1.0), vec2((pr.width() - 20.0).max(0.0), 1.0));
                         bg_painter.rect_filled(top_hi, 0.5, Color32::from_white_alpha((26.0 * ease) as u8));
@@ -369,7 +369,7 @@ impl ShellUi {
                         let gal = bg_painter.layout_no_wrap(lbl.into(), theme::strong(13.0), text_col);
                         let y_off = (1.0 - resume_t) * 6.0;
                         let pr = Rect::from_center_size(pos2(sr.center().x, sr.bottom() - 26.0 + y_off), gal.size() + vec2(26.0, 14.0));
-                        crate::ui::fx::shadow(&bg_painter, pr, 10.0, 18, 6, (110.0 * a) as u8);
+                        peerparty_launcher_ui_kit::fx::shadow(&bg_painter, pr, 10.0, 18, 6, (110.0 * a) as u8);
                         bg_painter.rect_filled(pr, 10.0, pill_bg);
                         let top_hi = Rect::from_min_size(pr.min + vec2(10.0, 1.0), vec2((pr.width() - 20.0).max(0.0), 1.0));
                         bg_painter.rect_filled(top_hi, 0.5, Color32::from_white_alpha((28.0 * a) as u8));
@@ -417,7 +417,7 @@ impl ShellUi {
                 let full = Rect::from_min_size(pos2(0.0, top_y), vec2(screen.x, TOP_BAR_H));
                 shell_chrome::top_bar_backdrop(ui, full, 248);
                 egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 0)).show(ui, |ui| {
-                    crate::ui::nav::scope(ui, "shell-top-bar", |ui| {
+                    peerparty_launcher_ui_kit::nav::scope(ui, "shell-top-bar", |ui| {
                     ui.set_min_height(TOP_BAR_H);
                     ui.horizontal_centered(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
@@ -428,9 +428,9 @@ impl ShellUi {
                             && (pad_connected || self.on_steamos)
                             && !(self.tab == ShellTab::Layout && self.studio.is_pad_adjusting());
                         if show_tab_bumpers {
-                            let gw = crate::ui::icons::glyph_width(Glyph::Lb);
+                            let gw = peerparty_launcher_ui_kit::icons::glyph_width(Glyph::Lb);
                             let (gr, _) = ui.allocate_exact_size(vec2(gw, 20.0), egui::Sense::hover());
-                            crate::ui::icons::glyph_alpha(ui.painter(), gr.center(), Glyph::Lb, pad_style, 0.85);
+                            peerparty_launcher_ui_kit::icons::glyph_alpha(ui.painter(), gr.center(), Glyph::Lb, pad_style, 0.85);
                         }
                         let mut tab_strip = shell_chrome::TabStrip::begin(ui, "shell-top-tabs");
                         for &tab in ShellTab::tabs(true) {
@@ -451,9 +451,9 @@ impl ShellUi {
                         }
                         tab_strip.finish(ui);
                         if show_tab_bumpers {
-                            let gw = crate::ui::icons::glyph_width(Glyph::Rb);
+                            let gw = peerparty_launcher_ui_kit::icons::glyph_width(Glyph::Rb);
                             let (gr, _) = ui.allocate_exact_size(vec2(gw, 20.0), egui::Sense::hover());
-                            crate::ui::icons::glyph_alpha(ui.painter(), gr.center(), Glyph::Rb, pad_style, 0.85);
+                            peerparty_launcher_ui_kit::icons::glyph_alpha(ui.painter(), gr.center(), Glyph::Rb, pad_style, 0.85);
                         }
 
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -543,7 +543,7 @@ impl ShellUi {
             ShellTab::Library => {
                 let rect = Rect::from_min_max(pos2(16.0, TOP_BAR_H + 10.0), pos2(screen.x - 16.0, screen.y - BOTTOM_BAR_H - 8.0));
                 let mut confirm_close = self.confirm_close.is_some();
-                let mut outcome = crate::ui::EmbeddedLibraryOutcome::default();
+                let mut outcome = crate::embedded::EmbeddedLibraryOutcome::default();
                 egui::Area::new(egui::Id::unique("shell-library-embedded"))
                     .order(egui::Order::Middle)
                     .fade_in(false)
@@ -603,9 +603,9 @@ impl ShellUi {
                         egui::Margin::same(16),
                         |this, ui| {
                             let mut prefs = None;
-                            crate::ui::widgets::vscroll().id_salt("shell-players-scroll").auto_shrink([false, false]).show(ui, |ui| {
+                            peerparty_launcher_ui_kit::widgets::vscroll().id_salt("shell-players-scroll").auto_shrink([false, false]).show(ui, |ui| {
                                 Self::apply_pad_scroll(this.input.pad_scroll_y, ui);
-                                prefs = crate::ui::nav::scope_trapped(ui, ("shell-panel", ShellTab::Players as u8), |ui| {
+                                prefs = peerparty_launcher_ui_kit::nav::scope_trapped(ui, ("shell-panel", ShellTab::Players as u8), |ui| {
                                     this.draw_players_panel(ui, view, pad_style, actions, ask_close_shell)
                                 });
                             });
@@ -634,7 +634,7 @@ impl ShellUi {
                         248,
                         egui::Margin::symmetric(16, 10),
                         |this, ui| {
-                            crate::ui::nav::scope_trapped(ui, ("shell-panel", ShellTab::Settings as u8), |ui| {
+                            peerparty_launcher_ui_kit::nav::scope_trapped(ui, ("shell-panel", ShellTab::Settings as u8), |ui| {
                                 this.ensure_app().draw_settings_embedded(ui)
                             })
                         },
@@ -645,7 +645,7 @@ impl ShellUi {
                     let enabled_haptics = !self.haptics && after.haptics;
                     self.haptics = after.haptics;
                     if enabled_haptics && self.input.last_nav_was_pad {
-                        actions.push(ShellAction::Haptic(crate::host::pad::Haptic::Tick));
+                        actions.push(ShellAction::Haptic(peerparty_launcher_input::pad::Haptic::Tick));
                     }
                     actions.push(ShellAction::SyncPrefs(before, after));
                 }
@@ -665,7 +665,7 @@ impl ShellUi {
                     246,
                     egui::Margin::same(16),
                     |this, ui| {
-                        let mut scroll = crate::ui::widgets::vscroll().auto_shrink([false, false]);
+                        let mut scroll = peerparty_launcher_ui_kit::widgets::vscroll().auto_shrink([false, false]);
                         if tab == ShellTab::Inputs {
                             // Disable drag-to-scroll on Inputs so dragging device cards vertically
                             // never fights the list scroll.
@@ -676,7 +676,7 @@ impl ShellUi {
                         }
                         scroll.show(ui, |ui| {
                             Self::apply_pad_scroll(this.input.pad_scroll_y, ui);
-                            crate::ui::nav::scope_trapped(ui, ("shell-panel", tab as u8), |ui| match tab {
+                            peerparty_launcher_ui_kit::nav::scope_trapped(ui, ("shell-panel", tab as u8), |ui| match tab {
                                 ShellTab::Inputs => this.draw_inputs_panel(ui, view, cursor, pressed_now, actions),
                                 ShellTab::Performance => this.draw_performance_panel(ui, view, perf, actions),
                                 _ => {}
@@ -727,7 +727,7 @@ impl ShellUi {
                 ui.set_min_size(panel_rect.size());
                 ui.set_max_size(panel_rect.size());
                 let p = ui.painter();
-                crate::ui::fx::shadow(p, panel_rect, 14.0, 24, 8, 110);
+                peerparty_launcher_ui_kit::fx::shadow(p, panel_rect, 14.0, 24, 8, 110);
                 egui::Frame::new()
                     .fill(Color32::from_rgba_unmultiplied(SURFACE.r(), SURFACE.g(), SURFACE.b(), fill_alpha))
                     .stroke(Stroke::new(1.0, theme::line_strong()))
@@ -739,7 +739,7 @@ impl ShellUi {
                         out = Some(body(self, ui));
                     });
             });
-        crate::ui::nav::bridge_down(ui.ctx(), "shell-top-bar", ("shell-panel", tab as u8));
+        peerparty_launcher_ui_kit::nav::bridge_down(ui.ctx(), "shell-top-bar", ("shell-panel", tab as u8));
         out
     }
 
@@ -917,7 +917,7 @@ impl ShellUi {
                         ],
                     }
                 };
-                let right = format!("PeerParty {}", crate::update::current_version_tag());
+                let right = format!("PeerParty {}", A::version_tag());
                 shell_chrome::bottom_hint_bar(ui, &hints, pad_style, &right);
             });
     }
@@ -956,8 +956,8 @@ impl ShellUi {
         let h = gal.size().y + 16.0;
         let y_off = if self.animations { (1.0 - fade) * 8.0 } else { 0.0 };
         let rect = Rect::from_center_size(pos2(screen.x * 0.5, screen.y - BOTTOM_BAR_H - 28.0 + y_off), vec2(w, h));
-        crate::ui::fx::shadow(&p, rect, 10.0, 20, 6, (125.0 * fade) as u8);
-        crate::ui::fx::glow(&p, rect, 10.0, toast.color.gamma_multiply(0.18 * fade), 12.0);
+        peerparty_launcher_ui_kit::fx::shadow(&p, rect, 10.0, 20, 6, (125.0 * fade) as u8);
+        peerparty_launcher_ui_kit::fx::glow(&p, rect, 10.0, toast.color.gamma_multiply(0.18 * fade), 12.0);
         p.rect_filled(rect, 10.0, CARD_HI.gamma_multiply(fade));
         let top_hi = Rect::from_min_size(rect.min + vec2(10.0, 1.0), vec2((rect.width() - 20.0).max(0.0), 1.0));
         p.rect_filled(top_hi, 0.5, Color32::from_white_alpha((28.0 * fade) as u8));
@@ -989,7 +989,7 @@ pub(super) fn average_live_fps(perf: &PerfSnapshot) -> f32 {
 }
 
 pub(super) fn draw_gpu_cursor(ctx: &egui::Context, tip: Pos2, icon: egui::CursorIcon) {
-    let shapes = crate::host::render::cursor_shapes(tip, icon);
+    let shapes = peerparty_launcher_gfx::render::cursor_shapes(tip, icon);
     if shapes.is_empty() {
         return;
     }

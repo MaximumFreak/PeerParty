@@ -7,6 +7,7 @@ pub mod input_hub;
 #[cfg_attr(not(unix), allow(dead_code))]
 pub mod linux_pads;
 pub mod pad;
+pub mod stage;
 pub mod steamdeck_hid;
 #[cfg(windows)]
 pub mod wake;

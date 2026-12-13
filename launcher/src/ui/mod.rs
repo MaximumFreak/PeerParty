@@ -157,7 +157,7 @@ pub(crate) fn want_couch_fullscreen() -> bool {
 
 /// Minimum logical-point pointer travel required to leave controller mode, ignoring
 /// synthetic initial `PointerMoved` events (winit/XWayland/Gamescope) and trackpad jitter.
-pub(crate) const POINTER_EXIT_PAD_DIST: f32 = 8.0;
+pub(crate) use peerparty_launcher_ui_kit::shared::POINTER_EXIT_PAD_DIST;
 
 /// Default non-maximized window size in logical points (fits comfortably at 1280x800).
 const DEFAULT_WINDOW_SIZE: [f32; 2] = [1080.0, 700.0];
@@ -385,19 +385,7 @@ impl DangerConfirm {
 }
 
 /// Visual tone and lifetime for a floating snackbar message.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum SnackTone {
-    Ok,
-    Error,
-    PadConnected,
-    PadDisconnected,
-}
-
-impl SnackTone {
-    pub(crate) fn is_error(self) -> bool {
-        matches!(self, SnackTone::Error)
-    }
-}
+pub(crate) use peerparty_launcher_shell_ui::{EmbeddedLibraryOutcome, SnackTone, SwitchGameRequest};
 
 /// A short message at the bottom of the window.
 struct Snack {
@@ -1275,19 +1263,6 @@ impl SystemChecks {
     }
 }
 
-/// A game launch requested from the embedded in-game Library tab that should close the
-/// current split-screen session and launch the newly selected game cleanly.
-#[derive(Clone, Debug)]
-pub(crate) struct SwitchGameRequest {
-    #[cfg_attr(not(windows), allow(dead_code))]
-    pub key: String,
-    pub name: String,
-    #[cfg_attr(not(windows), allow(dead_code))]
-    pub args: Vec<String>,
-    #[cfg_attr(not(windows), allow(dead_code))]
-    pub split_players: u8,
-}
-
 /// Lifecycle of SteamOS Gaming Mode self-installation.
 pub(super) enum SteamOsInstall {
     Unregistered,
@@ -1360,14 +1335,6 @@ impl SteamOsState {
             show_settings_card: cfg!(unix),
         }
     }
-}
-
-/// Outcome returned by `App::draw_library_embedded` each frame inside `ShellUi`.
-#[derive(Default)]
-pub(crate) struct EmbeddedLibraryOutcome {
-    pub resume: bool,
-    pub close_session: bool,
-    pub switch_game: Option<SwitchGameRequest>,
 }
 
 enum SaveCmd {

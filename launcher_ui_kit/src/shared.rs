@@ -29,6 +29,9 @@ pub fn glyph_label(value: &str) -> &'static str {
 /// Overlay scale presets (75% to 150% in 12.5% steps).
 pub const OVERLAY_SCALES: [f32; 7] = [0.75, 0.875, 1.0, 1.125, 1.25, 1.375, 1.5];
 
+/// Pointer movement distance (in logical points) required to exit gamepad navigation mode.
+pub const POINTER_EXIT_PAD_DIST: f32 = 8.0;
+
 /// Opening hotkeys in `Prefs.hotkeys` order: `(display_label, i18n_sub_key)`.
 pub const HOTKEY_LABELS: [(&str, &str); 4] = [
     ("Shift+Tab", "settings.key_steam"),

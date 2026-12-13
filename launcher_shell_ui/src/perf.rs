@@ -2,20 +2,20 @@ use eframe::egui::{self, Color32, CornerRadius, Rect, RichText, Stroke, StrokeKi
 
 use super::chrome::take_panel_focus;
 use super::{ShellAction, ShellSessionView, ShellUi};
-use crate::host::layout_studio::{PLAYER_COLORS, StudioSync};
-use crate::host::perf::{IssueSeverity, PerfHudMode, PerfPreset, PerfSnapshot, SAMPLE_SECS};
-use crate::host::perf_hud;
-use crate::t;
-use crate::ui::icons::Icon;
-use crate::ui::shell_chrome;
-use crate::ui::theme::{self, ACCENT_HI, BAD, FIELD, GOOD, R_MD, TEXT, TEXT2, TEXT3, WARN};
-use crate::ui::widgets;
+use peerparty_launcher_layout::{PLAYER_COLORS, StudioSync};
+use peerparty_launcher_perf::{IssueSeverity, PerfHudMode, PerfPreset, PerfSnapshot, SAMPLE_SECS};
+use peerparty_launcher_perf::hud as perf_hud;
+use peerparty_launcher_rt::t;
+use peerparty_launcher_ui_kit::icons::Icon;
+use peerparty_launcher_ui_kit::shell_chrome;
+use peerparty_launcher_ui_kit::theme::{self, ACCENT_HI, BAD, FIELD, GOOD, R_MD, TEXT, TEXT2, TEXT3, WARN};
+use peerparty_launcher_ui_kit::widgets;
 
 const COL_GPU: Color32 = Color32::from_rgb(245, 182, 72);
 const COL_VRAM: Color32 = Color32::from_rgb(80, 212, 232);
 const COL_CPU: Color32 = Color32::from_rgb(112, 178, 255);
 
-impl ShellUi {
+impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
     pub(super) fn draw_performance_panel(&mut self, ui: &mut egui::Ui, view: &ShellSessionView, perf: &PerfSnapshot, actions: &mut Vec<ShellAction>) {
         ui.label(RichText::new(t!("shell.perf_title")).font(theme::strong(16.0)).color(TEXT));
         ui.label(RichText::new(t!("shell.perf_sub")).font(theme::font(11.5)).color(TEXT3));

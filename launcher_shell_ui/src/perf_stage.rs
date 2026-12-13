@@ -9,11 +9,11 @@ use eframe::egui::{self, Pos2, Rect, Stroke, StrokeKind, pos2};
 
 use super::perf::copy_target_fps;
 use super::{ShellSessionView, ShellUi, map_slot_to_stage};
-use crate::host::layout_studio::{PLAYER_COLORS, StudioInfo, slot_monitor};
-use crate::host::perf::{PerfHudMode, PerfSnapshot};
-use crate::host::perf_hud;
+use peerparty_launcher_layout::{PLAYER_COLORS, StudioInfo, slot_monitor};
+use peerparty_launcher_perf::{PerfHudMode, PerfSnapshot};
+use peerparty_launcher_perf::hud as perf_hud;
 
-impl ShellUi {
+impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
     /// Draws top-left RTSS-style telemetry OSD cards on each live pane in `stage_rect`
     /// plus the top-right System Telemetry Ribbon. Returns `true` if the pointer is
     /// hovering or clicked one of the interactive OSD cards (so stage-click Resume stays
