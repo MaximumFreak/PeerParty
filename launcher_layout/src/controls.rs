@@ -60,7 +60,6 @@ pub(super) fn pill_button(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn pill_button_icon(
     ui: &mut egui::Ui,
     icon: Icon,
@@ -85,7 +84,6 @@ pub(super) fn pill_button_icon(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn pill_button_focused(
     ui: &mut egui::Ui,
     label: &str,
@@ -101,7 +99,6 @@ pub(super) fn pill_button_focused(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn pill_button_warn(
     ui: &mut egui::Ui,
     label: &str,
@@ -117,7 +114,6 @@ pub(super) fn pill_button_warn(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn pill_button_inner(
     ui: &mut egui::Ui,
     icon: Option<Icon>,

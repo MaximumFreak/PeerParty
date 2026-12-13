@@ -1,6 +1,5 @@
 //! Demonware auth, lobby, matchmaking, STUN, storage, and SChannel layer for PeerParty.
 
-#[allow(unused_imports)]
 pub(crate) use peerparty_hook_rt::{config, log, log_throttled, sys, util};
 
 mod host;

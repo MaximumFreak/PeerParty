@@ -252,7 +252,6 @@ impl Blitter {
     /// Full-control entry point used by `x11.rs` / `wayland.rs`: specifies the swapchain's
     /// `target_format`, whether the target supports `COLOR_ATTACHMENT`, and the monotonic
     /// `overlay_rev` so static overlays never re-upload across game frames.
-    #[allow(clippy::too_many_arguments)]
     pub fn record_with_overlay_fmt(
         &mut self,
         target: u64,
@@ -282,7 +281,6 @@ impl Blitter {
     /// Same as `record_with_overlay_fmt`, plus an optional native GPU `egui` UI layer
     /// `(layer, layer_rev, tex_cache)` rendered directly inside the Vulkan render pass
     /// without CPU software rasterization or full-screen texture uploads.
-    #[allow(clippy::too_many_arguments)]
     pub fn record_with_egui_fmt(
         &mut self,
         target: u64,
@@ -333,7 +331,6 @@ impl Blitter {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn record_gpu(
         &mut self,
         target: u64,
@@ -687,7 +684,6 @@ impl Blitter {
     }
 
     /// Fallback `vkCmdBlitImage` / CPU path if a driver cannot render into the target image.
-    #[allow(clippy::too_many_arguments)]
     fn record_fallback(
         &mut self,
         target: u64,

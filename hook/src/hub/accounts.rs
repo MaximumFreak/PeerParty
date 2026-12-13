@@ -32,10 +32,6 @@ pub fn peer_of_xuid(xuid: u64) -> Option<PeerId> {
     crate::xboxlive::peer_of(xuid)
 }
 
-/// Every chat permission (`xboxlive::real::ALL_CHAT`).
-#[allow(dead_code)]
-pub const XBOX_ALL_CHAT: u32 = crate::xboxlive::real::ALL_CHAT;
-
 /// What the real Xbox Live privacy service lets this player do with `target` in chat:
 /// (permission mask, reason).
 pub fn xbox_chat_permission(target: u64) -> (u32, u32) {

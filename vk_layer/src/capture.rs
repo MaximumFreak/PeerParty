@@ -221,7 +221,6 @@ impl SwapchainCapture {
     /// DRM format modifiers on the same GPU and automatically falls back to
     /// `DRM_FORMAT_MOD_LINEAR` if unavailable or if allocation fails.
     /// Returns `None` on any unsupported format or Vulkan/IPC error (fail-open).
-    #[allow(clippy::too_many_arguments)]
     pub(crate) unsafe fn new(
         device: vk::VkDevice,
         funcs: &CaptureFuncs,
@@ -377,7 +376,6 @@ impl SwapchainCapture {
         Some(capture)
     }
 
-    #[allow(clippy::too_many_arguments)]
     unsafe fn create_slot_set(
         device: vk::VkDevice,
         funcs: &CaptureFuncs,
@@ -465,7 +463,6 @@ impl SwapchainCapture {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     unsafe fn create_slot(
         device: vk::VkDevice,
         funcs: &CaptureFuncs,
@@ -786,7 +783,6 @@ impl SwapchainCapture {
     /// host rejected this generation's tiled modifier, `(None, UpgradeTiled)` when late
     /// `HostCaps` arrived with mutually supported tiled modifiers for an early linear ring,
     /// or `(None, Keep)` when the frame was skipped (original `present_info` passed through).
-    #[allow(clippy::too_many_arguments)]
     pub(crate) unsafe fn on_present(
         &mut self,
         device: vk::VkDevice,

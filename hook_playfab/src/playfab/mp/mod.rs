@@ -50,8 +50,7 @@ pub(crate) use lobby::{
     rest_leave, rest_remove, rest_update,
 };
 use search::{Clause, SortKey};
-#[allow(unused_imports)]
-pub(crate) use search::{Summary, rest_lobby, summaries};
+pub(crate) use search::{rest_lobby, summaries};
 
 pub const NS: &str = "playfab.lobby";
 pub const CONNECT_PREFIX: &str = "LBL-";

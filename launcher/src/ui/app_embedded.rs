@@ -182,7 +182,6 @@ impl App {
 
     /// Draws the complete PeerParty Library (grid, covers, search, categories, game detail
     /// drawer, Input Stage modal, Saves, and Switch Game confirmation) inside `ShellUi`.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn draw_library_embedded(
         &mut self,
         ui: &mut egui::Ui,

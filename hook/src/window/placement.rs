@@ -1,4 +1,3 @@
-#[allow(unused_imports)]
 use super::*;
 
 pub(super) fn current_pane() -> Option<PaneRect> {
@@ -395,7 +394,6 @@ pub(super) fn show_deferred_created_window(hwnd: isize) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn create_window_ex_impl<C: Copy + PartialEq + From<u8>>(
     ex_style: u32,
     class_name: *const C,

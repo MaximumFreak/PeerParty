@@ -1,7 +1,6 @@
 //! PlayFab web API, Multiplayer (Lobby & Matchmaking), and Party interception layer
 //! for PeerParty.
 
-#[allow(unused_imports)]
 pub(crate) use peerparty_hook_rt::{config, log, sys, util};
 pub(crate) use peerparty_hook_voice as voice;
 

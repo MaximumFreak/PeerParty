@@ -60,7 +60,6 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
     /// Returns `(actions, gpu_layer_and_delta, stage_rect_px)`. On Windows (`gpu_mode == true`),
     /// returns the tessellated `(EguiLayer, TexturesDelta)` for zero-copy HDR/SDR D3D11 Layer 2;
     /// on Linux (`gpu_mode == false`), renders into `self.render.canvas` for `take_overlay_pixels()`.
-    #[allow(clippy::too_many_arguments)]
     pub fn tick(
         &mut self,
         screen_px: (u32, u32),

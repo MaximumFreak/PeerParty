@@ -1,7 +1,5 @@
-#[allow(unused_imports)]
 use super::endpoints::*;
 use super::state::{connect_failed, connected, pump};
-#[allow(unused_imports)]
 use super::*;
 use crate::playfab::{pf_exports, pf_getter, pf_stubs};
 
@@ -380,7 +378,6 @@ crate::sys::ffi::ffi_fn! {
 }
 
 crate::sys::ffi::ffi_fn! {
-    #[allow(clippy::too_many_arguments)]
     pub(super) unsafe extern "system" fn party_create_new_network(
         _0: usize,
         user: usize,

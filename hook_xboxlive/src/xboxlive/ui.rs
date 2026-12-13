@@ -373,7 +373,6 @@ crate::sys::ffi::ffi_fn! {
 }
 
 crate::sys::ffi::ffi_fn! {
-    #[allow(clippy::too_many_arguments)]
     unsafe extern "system" fn send_invite(
         this: usize,
         async_block: usize,

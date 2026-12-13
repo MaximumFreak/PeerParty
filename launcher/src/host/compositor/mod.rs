@@ -1096,7 +1096,7 @@ impl CompositorWindow {
     }
 
     /// Each copy's pane in its hosting monitor's client area (what the games are told the size of).
-    #[allow(dead_code)]
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn panes(&self) -> &[PaneRect] {
         &self.panes
     }

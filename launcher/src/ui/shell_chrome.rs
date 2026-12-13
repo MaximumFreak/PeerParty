@@ -73,7 +73,6 @@ pub fn launching_is_staggered(args: &[String], player_count: usize) -> bool {
 /// tab pixel-for-pixel so the transition into the live compositor has zero vanish or flash.
 /// Returns `(cancelled, chrome_action, drag_rect)`.
 #[cfg(windows)]
-#[allow(clippy::too_many_arguments)]
 pub fn draw_launching_shell(
     ui: &mut egui::Ui,
     screen: egui::Vec2,

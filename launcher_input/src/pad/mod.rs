@@ -44,9 +44,8 @@ mod seats;
 #[cfg(test)]
 mod tests;
 
-#[allow(unused_imports)]
 pub use hid::friendly_name_for;
-#[allow(unused_imports)]
+#[cfg(unix)]
 pub(crate) use hid::style_of;
 #[cfg(not(windows))]
 use hid::xinput;

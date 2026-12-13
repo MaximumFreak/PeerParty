@@ -1,5 +1,4 @@
 use super::routes::{MAX_WAITS, WAITS, pruned};
-#[allow(unused_imports)]
 use super::*;
 use crate::net;
 use crate::rallyhere::notify;

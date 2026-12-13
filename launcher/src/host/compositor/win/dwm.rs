@@ -495,7 +495,6 @@ impl HostWindow {
 
     /// Updates pane `i`'s visual destination, fit mode, Z-order, rotation, and virtual aspect
     /// immediately for live Layout Studio dragging without touching the game window's Win32 bounds.
-    #[allow(clippy::too_many_arguments)]
     pub fn preview_pane(
         &mut self,
         i: usize,
@@ -531,7 +530,6 @@ impl HostWindow {
 
     /// Shows window `source` (0: none) in pane `i` of the client area; a display pane
     /// of no size hides its thumbnail.
-    #[allow(clippy::too_many_arguments)]
     pub fn show(
         &mut self,
         i: usize,

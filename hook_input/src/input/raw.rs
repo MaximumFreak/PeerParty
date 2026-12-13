@@ -1,6 +1,5 @@
 use super::seat::*;
 use super::xinput::*;
-#[allow(unused_imports)]
 use super::*;
 
 /// A raw-input keyboard or mouse report kept for the game while the overlay showed: a

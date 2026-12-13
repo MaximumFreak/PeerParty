@@ -1976,7 +1976,6 @@ pub(super) struct UnixToastHudRenderer {
 
 #[cfg(any(unix, test))]
 impl UnixToastHudRenderer {
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_monitor(
         &mut self,
         mon_w: u32,

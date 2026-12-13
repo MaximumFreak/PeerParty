@@ -241,7 +241,6 @@ pub fn map_point_to_source_uv_rotated(
 /// Maps a point `(cx, cy)` in compositor client coordinates inside fitted rect `dest`
 /// (sampling source UV rectangle `uv = [u0, v0, u1, v1]`) to target window client
 /// coordinates `(gx, gy)` in `0..src_w` × `0..src_h`.
-#[allow(dead_code)]
 pub fn map_point_to_source_uv(
     cx: i32,
     cy: i32,

@@ -13,7 +13,6 @@ use peerparty_launcher_ui_kit::theme::{ACCENT, ACCENT_HI, GOOD, TEXT, TEXT2, WAR
 impl LayoutStudio {
     /// Embedded interactive Layout Studio canvas inside the unified zoom-out shell's
     /// `stage_rect` (with floating toolbar docked at `toolbar_y` below the shell tab bar).
-    #[allow(clippy::too_many_arguments)]
     pub fn draw_embedded(
         &mut self,
         ui: &mut egui::Ui,
@@ -67,7 +66,6 @@ impl LayoutStudio {
         );
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_ui_in_canvas(
         &mut self,
         ui: &mut egui::Ui,
@@ -211,7 +209,6 @@ impl LayoutStudio {
         self.draw_bottom_hints_and_notice(ui, screen, mon_count, style, embedded, &fixed_res);
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn draw_top_toolbar(
         &mut self,
         ui: &mut egui::Ui,
@@ -406,7 +403,6 @@ impl LayoutStudio {
         top_area.response.rect
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn draw_pane_pills(
         &mut self,
         ui: &mut egui::Ui,
@@ -730,7 +726,6 @@ impl LayoutStudio {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn handle_canvas_drag(
         &mut self,
         ui: &mut egui::Ui,
@@ -955,7 +950,6 @@ impl LayoutStudio {
         hovered_divider
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn paint_canvas_overlay(
         &self,
         ui: &mut egui::Ui,

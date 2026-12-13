@@ -1114,7 +1114,6 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
 
 /// Morphs the persistent launcher window to borderless fullscreen once at split-screen
 /// launch start, pre-presenting the Launching `Session` tab on the same VSync boundary.
-#[allow(clippy::too_many_arguments)]
 fn morph_for_launch(
     hwnd: HWND,
     state: &ShellState,

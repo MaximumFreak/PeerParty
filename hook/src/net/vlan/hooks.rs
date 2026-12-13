@@ -2,7 +2,6 @@ use super::board::{board_mcast_op, board_port_op};
 use super::routing::{
     copy_with_addr, is_udp_socket, parse_sa, real_bind_addr, real_sockname, rewrite_local_addr,
 };
-#[allow(unused_imports)]
 use super::*;
 
 // --- Winsock detours (`bind`, `listen`, `getsockname`, `setsockopt`, `closesocket`, `gethostname`) ---

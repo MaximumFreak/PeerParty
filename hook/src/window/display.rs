@@ -1,4 +1,3 @@
-#[allow(unused_imports)]
 use super::*;
 
 pub(super) fn keep_display_mode(mode: usize) -> Option<i32> {

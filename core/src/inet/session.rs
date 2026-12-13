@@ -995,7 +995,6 @@ pub(super) fn on_packet(
     acts.acts
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn on_packet_relayed_into(
     sh: &Arc<Shared>,
     ss: &mut HashMap<SocketAddr, Session>,

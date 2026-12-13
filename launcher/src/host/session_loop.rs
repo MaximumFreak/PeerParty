@@ -41,7 +41,6 @@ enum StepFastPath {
     PadAndKbm,
 }
 
-#[allow(clippy::too_many_arguments)]
 fn classify_step(
     closing: bool,
     panes_stale: bool,

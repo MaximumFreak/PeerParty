@@ -1,5 +1,4 @@
 use super::seat::*;
-#[allow(unused_imports)]
 use super::*;
 
 pub(super) fn reset_xinput_shm_fallback() {

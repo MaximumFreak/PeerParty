@@ -1,6 +1,5 @@
 //! GOG Galaxy SDK interception, matchmaking, friends, P2P networking, and storage layer for PeerParty.
 
-#[allow(unused_imports)]
 pub(crate) use peerparty_hook_rt::{config, log, log_gap, log_throttled, sys, util};
 
 mod host;

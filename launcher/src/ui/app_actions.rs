@@ -672,7 +672,6 @@ impl App {
     }
 
     /// Runs post-run log analysis off the UI thread after a game session finishes.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn analyze_run_end(
         &mut self,
         key: String,

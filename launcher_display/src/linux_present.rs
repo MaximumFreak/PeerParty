@@ -911,7 +911,6 @@ impl PresentLoop {
     /// Runs idle wait, pacing, coalescing, swapchain acquire, record/submit, present, and
     /// `OUT_OF_DATE`/`SUBOPTIMAL` recreation for one loop iteration. Returns `false` if
     /// the compositor loop should terminate (quit requested or fatal poll error).
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn step_present(
         &mut self,
         backend: &str,

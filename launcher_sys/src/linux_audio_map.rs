@@ -21,13 +21,10 @@ pub struct AudioSink {
     pub alsa_card: Option<u32>,
     pub alsa_device: Option<u32>,
     pub alsa_card_name: String,
-    #[allow(dead_code)]
     pub device_bus_path: String,
     pub device_api: String,
-    #[allow(dead_code)]
     pub media_class: String,
     pub node_name: String,
-    #[allow(dead_code)]
     pub factory_name: String,
     pub is_filter_chain: bool,
     pub is_default: bool,
@@ -108,9 +105,7 @@ impl AudioSink {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FilterChainSink {
     pub node_name: String,
-    #[allow(dead_code)]
     pub node_description: String,
-    #[allow(dead_code)]
     pub target_hint: String,
 }
 
@@ -145,10 +140,8 @@ pub struct SinkInput {
 pub struct DisplayAudioRoute {
     pub connector: String,
     pub display_name: String,
-    #[allow(dead_code)]
     pub is_internal: bool,
     pub sink_name: Option<String>,
-    #[allow(dead_code)]
     pub sink_description: Option<String>,
     pub sink_index: Option<u32>,
     pub reason: String,
