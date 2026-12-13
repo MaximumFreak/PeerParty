@@ -25,12 +25,12 @@ impl SessionHost {
                 self.state(i, &state);
             }
             HookMsg::Note(note) => {
-                let p = &mut self.panes[i];
+                let p = &mut self.overlay.panes[i];
                 p.overlay.notice(&note, p.visible);
                 p.render.dirty = true;
             }
             HookMsg::LocalSaves { service, .. } => {
-                let p = &mut self.panes[i];
+                let p = &mut self.overlay.panes[i];
                 p.overlay.note(
                     crate::t!("toast.local_saves", service = service),
                     crate::t!("toast.local_saves_detail").into(),
@@ -58,16 +58,16 @@ impl SessionHost {
                 // The game asked: its own copy's overlay opens, over its own pane. Asked
                 // again for the same page while it's open (a game pressing its invite
                 // button over and over), it stays where its player has gone on it.
-                let again = self.panes[i].visible
-                    && self.panes[i].nav.game_asked.as_deref() == Some(asked.as_str());
+                let again = self.overlay.panes[i].visible
+                    && self.overlay.panes[i].nav.game_asked.as_deref() == Some(asked.as_str());
                 if self.prefs.overlay && !again {
                     self.show(i, page, invite, "the game");
-                    if self.panes[i].visible {
+                    if self.overlay.panes[i].visible {
                         if friend_add {
-                            self.panes[i].overlay.players_mode = ui::PlayersMode::FriendAdd;
+                            self.overlay.panes[i].overlay.players_mode = ui::PlayersMode::FriendAdd;
                         }
-                        self.panes[i].render.dirty = true;
-                        self.panes[i].nav.game_asked = Some(asked);
+                        self.overlay.panes[i].render.dirty = true;
+                        self.overlay.panes[i].nav.game_asked = Some(asked);
                     }
                 }
             }
@@ -93,7 +93,7 @@ impl SessionHost {
                     // re-fits its thumbnail when backbuffer dimensions change.
                     inst.set_viewport(v);
                     self.panes_stale = true;
-                    self.panes[i].render.dirty = true;
+                    self.overlay.panes[i].render.dirty = true;
                 }
             }
             HookMsg::Surface(m) => {
@@ -167,7 +167,7 @@ impl SessionHost {
             if i == *self.focus
                 && let Some(exe) = crate::platform::process_exe(pid)
             {
-                self.firewall.set_exe(exe);
+                self.firewall.watcher.set_exe(exe);
             }
         }
         // Messages sent before the hook opened the pipe (during `run_session` start-up)
@@ -200,7 +200,7 @@ impl SessionHost {
         let toasts = self.prefs.toasts;
         let hint = self.open_hint();
         let inst = &mut self.instances[i];
-        let pane = &mut self.panes[i];
+        let pane = &mut self.overlay.panes[i];
         let visible = pane.visible;
         inst.ingame = state.get("present").as_str().is_some_and(|s| !s.is_empty());
         inst.prefer_ingame = state.get("prefer_ingame").as_bool().unwrap_or(false);
@@ -262,14 +262,14 @@ impl SessionHost {
                     }
                     dirty
                 });
-                for p in &mut self.panes[j].overlay.state.peers {
+                for p in &mut self.overlay.panes[j].overlay.state.peers {
                     if p.id == my_id && !p.this_pc {
                         p.this_pc = true;
                         changed = true;
                     }
                 }
                 if changed {
-                    self.panes[j].render.dirty = true;
+                    self.overlay.panes[j].render.dirty = true;
                 }
             }
         }
@@ -277,21 +277,21 @@ impl SessionHost {
             return;
         }
         // Players on our network we can't reach: say so once, when it starts.
-        if unreachable > 0 && self.firewall.unreachable == 0 && !visible {
-            self.panes[i].overlay.toast(
+        if unreachable > 0 && self.firewall.watcher.unreachable == 0 && !visible {
+            self.overlay.panes[i].overlay.toast(
                 crate::t!("overlay.unreachable", n = unreachable),
                 crate::t!("toast.unreachable_detail"),
             );
         }
-        self.firewall.unreachable = unreachable;
+        self.firewall.watcher.unreachable = unreachable;
         self.refresh_hints();
         // A hotkey left to a store's overlay: said once, with what opens ours.
-        if let Some((key, store)) = self.key_left().filter(|_| !self.key_left_told) {
-            self.key_left_told = true;
+        if let Some((key, store)) = self.key_left().filter(|_| !self.overlay.key_left_told) {
+            self.overlay.key_left_told = true;
             self.cur().send(&HostMsg::Note { text: format!("overlay: {key} isn't used in this game: {store}'s overlay is loaded and opens on it too") });
             if self.prefs.toasts {
                 let hint = self.open_hint();
-                self.panes[i].overlay.toast(
+                self.overlay.panes[i].overlay.toast(
                     crate::t!("toast.key_left", key = key, store = store),
                     crate::t!("toast.key_left_detail", keys = hint),
                 );
@@ -308,20 +308,20 @@ impl SessionHost {
         let mut pressed = None;
         for (i, (on, vk)) in self.hotkeys().iter().enumerate() {
             let d = down(*vk as i32);
-            if *on && shift && d && !self.nav.diag_keys[i] {
+            if *on && shift && d && !self.overlay.nav.diag_keys[i] {
                 pressed = Some(HOTKEY_NAMES[i]);
             }
-            self.nav.diag_keys[i] = d;
+            self.overlay.nav.diag_keys[i] = d;
         }
         // Controllers are read every tick, so the log names them whether or not the
         // game is ever in front. Home with Game Bar over the game is Game Bar's (it
         // closes it).
         let home = self.pads.all & pad::HOME != 0;
         self.log_pads();
-        if home && !self.nav.diag_home && !front && self.guide_opens() {
+        if home && !self.overlay.nav.diag_home && !front && self.guide_opens() {
             pressed = pressed.or(Some("Home / Guide"));
         }
-        self.nav.diag_home = home;
+        self.overlay.nav.diag_home = home;
         let Some(key) = pressed else { return };
         let why = if !self.prefs.overlay {
             "the overlay is turned off for this game".to_string()

@@ -433,12 +433,12 @@ impl SessionHost {
         self.shell.opened_by_guide_at = from_guide.then(Instant::now);
         self.shell.unfocused = false;
         // Close any compact overlay on `target_mon` while leaving other monitors' overlays alone.
-        for i in 0..self.panes.len() {
+        for i in 0..self.overlay.panes.len() {
             let on_target = self
                 .compositor
                 .as_ref()
                 .is_none_or(|c| c.pane_monitor(i) == target_mon);
-            if self.panes[i].visible && on_target {
+            if self.overlay.panes[i].visible && on_target {
                 self.hide(i);
             }
         }
@@ -505,20 +505,20 @@ impl SessionHost {
         // its pane moved to another monitor while `ShellUi` was open) without touching
         // unrelated panes on other monitors.
         let now = Instant::now();
-        for i in 0..self.panes.len() {
+        for i in 0..self.overlay.panes.len() {
             let on_mon = self
                 .compositor
                 .as_ref()
                 .is_none_or(|c| c.pane_monitor(i) == shell_mon);
-            if (on_mon || invoker == Some(i) || fallback_all) && !self.panes[i].visible {
+            if (on_mon || invoker == Some(i) || fallback_all) && !self.overlay.panes[i].visible {
                 let pad = self.pane_pad(i);
                 if pad & PAD_BUTTONS != 0 {
-                    self.panes[i].nav.pads_held = Some(now);
+                    self.overlay.panes[i].nav.pads_held = Some(now);
                     self.instances[i].send(&HostMsg::PadsHeld { on: true });
                 }
             }
         }
-        self.nav.keys_down = [true; 4];
+        self.overlay.latch_open_keys();
         let _ = input::take_hotkey();
         self.update_capture();
         for (ci, msg) in std::mem::take(&mut self.shell.pending_after_close) {
@@ -540,32 +540,32 @@ impl SessionHost {
     /// Shows a one-shot launch-time corner toast teaching players the active button combo /
     /// hotkey to open the PeerParty overlay (once per session, one toast per active monitor).
     pub(super) fn maybe_show_overlay_hint_toast(&mut self) {
-        if self.overlay_hint_shown
+        if self.overlay.hint_shown
             || !self.prefs.toasts
             || self.shell_active()
-            || self.panes.is_empty()
+            || self.overlay.panes.is_empty()
         {
             return;
         }
         let Some(hint) = self.overlay_toast_hint() else {
             return;
         };
-        self.overlay_hint_shown = true;
+        self.overlay.hint_shown = true;
         let title = crate::t!("toast.overlay_menu_title");
         let detail = crate::t!("toast.overlay_menu_detail", keys = hint);
         if let Some(c) = self.compositor.as_ref() {
             let mut seen_mons: Vec<usize> = Vec::new();
-            for i in 0..self.panes.len() {
+            for i in 0..self.overlay.panes.len() {
                 if self.instances.get(i).is_some_and(|inst| inst.is_gone()) {
                     continue;
                 }
                 let m = c.pane_monitor(i);
                 if !seen_mons.contains(&m) {
                     seen_mons.push(m);
-                    self.panes[i].overlay.toast(title, detail.clone());
+                    self.overlay.panes[i].overlay.toast(title, detail.clone());
                 }
             }
-        } else if let Some(pane) = self.panes.first_mut() {
+        } else if let Some(pane) = self.overlay.panes.first_mut() {
             pane.overlay.toast(title, detail);
         }
     }
@@ -629,8 +629,8 @@ impl SessionHost {
         {
             self.studio_last_unix_mon = None;
         }
-        for i in 0..self.panes.len() {
-            if self.panes[i].visible {
+        for i in 0..self.overlay.panes.len() {
+            if self.overlay.panes[i].visible {
                 self.hide(i);
             }
         }
@@ -665,7 +665,7 @@ impl SessionHost {
                 self.studio_last_unix_mon = None;
             }
         }
-        self.nav.keys_down = [true; 4];
+        self.overlay.latch_open_keys();
         self.update_capture();
         self.cur().send(&HostMsg::Note {
             text: "session: Layout Studio closed".into(),
@@ -693,7 +693,7 @@ impl SessionHost {
         .find(|(_, p, ok)| *ok && p.to_slots_for(count, monitors) == slots)
         .map(|(name, _, _)| name.to_string());
         let encoded = LayoutPreset::format_slots(slots);
-        let key = self.key.clone();
+        let key = self.prefs.key.clone();
         let what = named.clone().unwrap_or_else(|| "custom".into());
         crate::ui::store::Settings::update(|s| {
             let o = s.games.entry(key).or_default();
@@ -1115,7 +1115,7 @@ impl SessionHost {
         let game = self.cur().state.clone();
         let copies: Vec<ui::GameState> = self.instances.iter().map(|i| i.state.clone()).collect();
         let focus_copy = (*self.focus).min(copies.len().saturating_sub(1));
-        let firewall = self.firewall_status.clone();
+        let firewall = self.firewall.status.clone();
         let fps_cap_u16 = match *self.perf.fps_cap {
             crate::launch::FpsCap::Fixed(n) => n,
             _ => 0,
@@ -1338,7 +1338,7 @@ impl SessionHost {
         if !use_gpu && need_snapshot {
             self.shell.ui.mark_dirty();
         }
-        let hw_cursor = cfg!(windows) && use_gpu && !self.under_gamebar;
+        let hw_cursor = cfg!(windows) && use_gpu && !self.overlay.under_gamebar;
         self.shell
             .ui
             .set_hardware_cursor(hw_cursor, (mon_bounds.x, mon_bounds.y));
@@ -1389,7 +1389,7 @@ impl SessionHost {
         let prev_gpu_mon = self.shell.last_gpu_mon;
         let clear_old_mon = prev_gpu_mon.filter(|&old| {
             old != shell_mon
-                && !self.panes.iter().enumerate().any(|(i, p)| {
+                && !self.overlay.panes.iter().enumerate().any(|(i, p)| {
                     p.visible
                         && self
                             .compositor

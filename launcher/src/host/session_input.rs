@@ -17,7 +17,7 @@ impl SessionHost {
     /// (`ShellUi`, standalone `LayoutStudio`, or a pane's Compact Overlay) renders its
     /// own cursor on that monitor.
     pub(super) fn overlay_owns_mask(&self, ours: bool, hw_shell_cursor: bool) -> u64 {
-        if !ours || self.under_gamebar || self.under_steam_overlay {
+        if !ours || self.overlay.any_system_overlay() {
             return 0;
         }
         let Some(c) = self.compositor.as_ref() else {
@@ -40,7 +40,7 @@ impl SessionHost {
                 mask |= 1u64 << sm;
             }
         }
-        for (i, pane) in self.panes.iter().enumerate() {
+        for (i, pane) in self.overlay.panes.iter().enumerate() {
             if pane.visible {
                 let pm = c.pane_monitor(i);
                 if (!shell_visible || pm != shell_mon) && pm < 64 {
@@ -107,7 +107,7 @@ impl SessionHost {
             let hw_shell_cursor = cfg!(windows)
                 && ours
                 && shell_visible
-                && !self.under_gamebar
+                && !self.overlay.under_gamebar
                 && c.supports_gpu_overlay(shell_mon);
             let shell_mon_bounds = hw_shell_cursor.then(|| {
                 let b = c
@@ -808,8 +808,8 @@ impl SessionHost {
             if let Some(p) = product
                 && self.prefs.toasts
             {
-                if inst_idx < self.panes.len() {
-                    self.panes[inst_idx].overlay.toast(
+                if inst_idx < self.overlay.panes.len() {
+                    self.overlay.panes[inst_idx].overlay.toast(
                         crate::t!("toast.pad_connected", name = p),
                         crate::t!("toast.pad_connected_detail", n = inst_idx + 1),
                     );
@@ -1028,13 +1028,13 @@ impl SessionHost {
         }
         self.pads.per.swap(flat_a, flat_b);
         for j in [k, other] {
-            if j < self.panes.len() {
+            if j < self.overlay.panes.len() {
                 let pad = self.pane_pad(j);
-                if self.panes[j].visible {
-                    self.panes[j].nav.pad_prev = pad;
-                    self.panes[j].nav.repeat.reset();
+                if self.overlay.panes[j].visible {
+                    self.overlay.panes[j].nav.pad_prev = pad;
+                    self.overlay.panes[j].nav.repeat.reset();
                 } else if pad & PAD_BUTTONS != 0 {
-                    self.panes[j].nav.pads_held = Some(Instant::now());
+                    self.overlay.panes[j].nav.pads_held = Some(Instant::now());
                 }
             }
         }
@@ -1152,7 +1152,7 @@ impl SessionHost {
         let foreign: &[String] = if self.compositor.is_some() {
             &[]
         } else {
-            &self.panes[*self.focus].overlay.state.foreign
+            &self.overlay.panes[*self.focus].overlay.state.foreign
         };
         let on = usable_hotkeys(
             [hk.shift_tab, hk.shift_f3, hk.shift_f1, hk.shift_f2],
@@ -1269,7 +1269,7 @@ impl SessionHost {
     /// Every overlay's footer names what closes it.
     pub(super) fn refresh_hints(&mut self) {
         let hint = self.close_hint();
-        for p in &mut self.panes {
+        for p in &mut self.overlay.panes {
             if p.overlay.hotkey_hint != hint {
                 p.overlay.hotkey_hint = hint.clone();
                 p.render.dirty = true;

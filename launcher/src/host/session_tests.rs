@@ -313,7 +313,7 @@ fn session(n: u32) -> SessionHost {
 #[test]
 fn viewport_surface_and_prefer_ingame_reach_their_copy() {
     let mut host = session(2);
-    assert_eq!(host.panes[1].overlay.game_name, "Some Game");
+    assert_eq!(host.overlay.panes[1].overlay.game_name, "Some Game");
     host.message(
         1,
         HookMsg::Viewport {
@@ -396,23 +396,23 @@ fn each_copy_has_its_own_overlay() {
     };
     host.message(0, state("First", 0));
     host.message(1, state("Second", 1));
-    assert_eq!(host.panes[0].overlay.state.me, "First");
-    assert_eq!(host.panes[1].overlay.state.me, "Second");
+    assert_eq!(host.overlay.panes[0].overlay.state.me, "First");
+    assert_eq!(host.overlay.panes[1].overlay.state.me, "Second");
     host.set_focus(1);
     assert_eq!(*host.focus, 1);
     assert_eq!(
-        host.panes[0].overlay.state.me, "First",
+        host.overlay.panes[0].overlay.state.me, "First",
         "the focus doesn't move what an overlay shows"
     );
     host.set_focus(5);
     assert_eq!(*host.focus, 1, "no sixth copy");
     // Both open at once; one closing its page leaves the other open.
-    host.panes[0].visible = true;
-    host.panes[1].visible = true;
+    host.overlay.panes[0].visible = true;
+    host.overlay.panes[1].visible = true;
     host.message(0, HookMsg::Close);
-    assert!(!host.panes[0].visible && host.panes[1].visible);
+    assert!(!host.overlay.panes[0].visible && host.overlay.panes[1].visible);
     host.message(1, HookMsg::Close);
-    assert!(!host.panes[1].visible);
+    assert!(!host.overlay.panes[1].visible);
     // Copies that end: the session waits for the rest, and ends with the last.
     host.instances[0].end();
     assert!(!host.wait(0), "one still runs");
@@ -436,14 +436,16 @@ fn notifications_go_to_their_own_copy() {
     host.message(0, state("Kim", 0));
     host.message(1, state("Sam", 1));
     assert!(
-        !host.panes[0].overlay.has_toasts(),
+        !host.overlay.panes[0].overlay.has_toasts(),
         "the first player is told nothing"
     );
-    assert_eq!(host.panes[1].overlay.toasts.len(), 1);
+    assert_eq!(host.overlay.panes[1].overlay.toasts.len(), 1);
     assert!(
-        host.panes[1].overlay.toasts[0].title.contains("Sam"),
+        host.overlay.panes[1].overlay.toasts[0]
+            .title
+            .contains("Sam"),
         "{}",
-        host.panes[1].overlay.toasts[0].title
+        host.overlay.panes[1].overlay.toasts[0].title
     );
     host.message(
         0,
@@ -451,8 +453,8 @@ fn notifications_go_to_their_own_copy() {
     );
     assert_eq!(
         (
-            host.panes[0].overlay.toasts.len(),
-            host.panes[1].overlay.toasts.len()
+            host.overlay.panes[0].overlay.toasts.len(),
+            host.overlay.panes[1].overlay.toasts.len()
         ),
         (1, 1)
     );
@@ -819,7 +821,7 @@ fn pane_blocked_by_ui_isolates_shell_per_monitor() {
 #[test]
 fn pane_blocked_by_ui_isolates_compact_overlay_per_pane() {
     let mut host = multi_monitor_session();
-    host.panes[1].visible = true;
+    host.overlay.panes[1].visible = true;
     assert!(
         !host.pane_blocked_by_ui(0),
         "pane 0 on Monitor 0 stays unblocked"
@@ -1005,7 +1007,7 @@ fn overlay_owns_mask_tracks_independent_monitors_and_hw_cursor() {
     let mut host = multi_monitor_session();
     host.shell.ui.active = true;
     host.shell.monitor = Some(0);
-    host.panes[1].visible = true;
+    host.overlay.panes[1].visible = true;
 
     // Software cursor mode (Linux / fallback): both Monitor 0 (ShellUi) and Monitor 1 (Pane 1) hide native cursor.
     assert_eq!(host.overlay_owns_mask(true, false), 0b11);
@@ -1015,14 +1017,14 @@ fn overlay_owns_mask_tracks_independent_monitors_and_hw_cursor() {
     assert_eq!(host.overlay_owns_mask(true, true), 0b10);
     // Unfocused or under Game Bar: native cursor is never hidden.
     assert_eq!(host.overlay_owns_mask(false, false), 0);
-    host.under_gamebar = true;
+    host.overlay.under_gamebar = true;
     assert_eq!(host.overlay_owns_mask(true, false), 0);
-    host.under_gamebar = false;
+    host.overlay.under_gamebar = false;
 
     // Standalone Layout Studio on Monitor 1 hides native cursor on Monitor 1 only.
     host.shell.ui.active = false;
     host.shell.monitor = None;
-    host.panes[1].visible = false;
+    host.overlay.panes[1].visible = false;
     host.layout_studio.active = true;
     host.layout_studio.active_monitor = 1;
     assert_eq!(host.overlay_owns_mask(true, false), 0b10);
@@ -1035,8 +1037,8 @@ fn reconcile_pane_overlay_monitors_clears_stale_owner_on_cross_monitor_move() {
     let _guard = InputTestGuard::lock();
     use peerparty_protocol::session::NormRect;
     let mut host = multi_monitor_session();
-    host.panes[1].visible = true;
-    host.panes[1].render.dirty = false;
+    host.overlay.panes[1].visible = true;
+    host.overlay.panes[1].render.dirty = false;
     host.set_monitor_overlay_owner(1, Some(OverlayOwner::Pane(1)));
 
     // Still on Monitor 1: ownership stays intact.
@@ -1045,7 +1047,7 @@ fn reconcile_pane_overlay_monitors_clears_stale_owner_on_cross_monitor_move() {
         host.shell.monitor_overlay_owner.get(1).copied().flatten(),
         Some(OverlayOwner::Pane(1))
     );
-    assert!(!host.panes[1].render.dirty);
+    assert!(!host.overlay.panes[1].render.dirty);
 
     // Move Pane 1 to Monitor 0 via layout update: Monitor 1 owner is cleared and Pane 1 marked dirty.
     let mut s0 = PaneSlot::new(NormRect {
@@ -1075,7 +1077,7 @@ fn reconcile_pane_overlay_monitors_clears_stale_owner_on_cross_monitor_move() {
         None
     );
     assert!(
-        host.panes[1].render.dirty,
+        host.overlay.panes[1].render.dirty,
         "moved pane should redraw its Compact Overlay on Monitor 0"
     );
 }
@@ -1090,7 +1092,7 @@ fn reconcile_pane_overlay_monitors_hides_overlay_landing_on_shell_monitor() {
     host.shell.ui.active = true;
     host.shell.monitor = Some(0);
     host.set_monitor_overlay_owner(0, Some(OverlayOwner::Shell));
-    host.panes[1].visible = true;
+    host.overlay.panes[1].visible = true;
     host.set_monitor_overlay_owner(1, Some(OverlayOwner::Pane(1)));
 
     // Move Pane 1 onto Monitor 0 (where `ShellUi` is open).
@@ -1117,7 +1119,7 @@ fn reconcile_pane_overlay_monitors_hides_overlay_landing_on_shell_monitor() {
 
     host.reconcile_pane_overlay_monitors();
     assert!(
-        !host.panes[1].visible,
+        !host.overlay.panes[1].visible,
         "Compact Overlay landing on shell_monitor must be hidden"
     );
     assert_eq!(
@@ -1140,11 +1142,11 @@ fn reconcile_pane_overlay_monitors_deduplicates_merged_overlays_preferring_focus
     let _guard = InputTestGuard::lock();
     use peerparty_protocol::session::NormRect;
     let mut host = multi_monitor_session();
-    host.panes[0].visible = true;
-    host.panes[0].render.dirty = false;
+    host.overlay.panes[0].visible = true;
+    host.overlay.panes[0].render.dirty = false;
     host.set_monitor_overlay_owner(0, Some(OverlayOwner::Pane(0)));
-    host.panes[1].visible = true;
-    host.panes[1].render.dirty = false;
+    host.overlay.panes[1].visible = true;
+    host.overlay.panes[1].render.dirty = false;
     host.set_monitor_overlay_owner(1, Some(OverlayOwner::Pane(1)));
     host.focus.set(1);
 
@@ -1172,15 +1174,15 @@ fn reconcile_pane_overlay_monitors_deduplicates_merged_overlays_preferring_focus
 
     host.reconcile_pane_overlay_monitors();
     assert!(
-        !host.panes[0].visible,
+        !host.overlay.panes[0].visible,
         "non-focused colliding Compact Overlay must be hidden"
     );
     assert!(
-        host.panes[1].visible,
+        host.overlay.panes[1].visible,
         "focused Compact Overlay must remain visible"
     );
     assert!(
-        host.panes[1].render.dirty,
+        host.overlay.panes[1].render.dirty,
         "kept Compact Overlay must redraw on Monitor 0"
     );
     assert_eq!(
@@ -1191,9 +1193,9 @@ fn reconcile_pane_overlay_monitors_deduplicates_merged_overlays_preferring_focus
 
     // When `self.focus` is not one of the colliding overlays, keep the lowest pane index.
     let mut host2 = multi_monitor_session();
-    host2.panes[0].visible = true;
+    host2.overlay.panes[0].visible = true;
     host2.set_monitor_overlay_owner(0, Some(OverlayOwner::Pane(0)));
-    host2.panes[2].visible = true;
+    host2.overlay.panes[2].visible = true;
     host2.set_monitor_overlay_owner(1, Some(OverlayOwner::Pane(2)));
     host2.focus.set(1);
 
@@ -1221,11 +1223,11 @@ fn reconcile_pane_overlay_monitors_deduplicates_merged_overlays_preferring_focus
 
     host2.reconcile_pane_overlay_monitors();
     assert!(
-        host2.panes[0].visible,
+        host2.overlay.panes[0].visible,
         "lowest pane index wins when focus is not among colliding overlays"
     );
     assert!(
-        !host2.panes[2].visible,
+        !host2.overlay.panes[2].visible,
         "higher pane index colliding overlay must be hidden"
     );
 }
@@ -1372,8 +1374,8 @@ fn reset_recreated_monitor_overlays_clears_stale_owner_and_dirties_overlays() {
     host.set_monitor_overlay_owner(0, Some(OverlayOwner::Shell));
     host.set_monitor_overlay_owner(1, Some(OverlayOwner::Pane(1)));
     host.shell.last_gpu_mon = Some(1);
-    host.panes[1].visible = true;
-    host.panes[1].render.dirty = false;
+    host.overlay.panes[1].visible = true;
+    host.overlay.panes[1].render.dirty = false;
 
     // Shift Monitor 1's origin (e.g., Monitor 0 resolution changed from 1920 to 2560).
     let shifted = vec![
@@ -1421,7 +1423,7 @@ fn reset_recreated_monitor_overlays_clears_stale_owner_and_dirties_overlays() {
         "standalone LayoutStudio on recreated monitor must redraw"
     );
     assert!(
-        host.panes[1].render.dirty,
+        host.overlay.panes[1].render.dirty,
         "open Compact Overlay on recreated monitor must re-upload snapshot"
     );
     assert_eq!(
@@ -1617,13 +1619,13 @@ fn compact_overlay_gather_isolates_esc_and_hotkeys_when_global_poll_disabled() {
     #[cfg(unix)]
     {
         host.focus.set(1);
-        host.panes[1].visible = true;
+        host.overlay.panes[1].visible = true;
         host.update_capture();
         let _ = input::take();
         input::clear_keys();
-        host.nav.shift = false;
-        host.nav.esc_down = false;
-        host.nav.close_keys_down = [false; 4];
+        host.overlay.nav.shift = false;
+        host.overlay.nav.esc_down = false;
+        host.overlay.nav.close_keys_down = [false; 4];
 
         // Pressing Esc and Shift+Tab on Monitor 0 updates global KEYS_DOWN, but must
         // never dismiss Pane 1's Compact Overlay on Monitor 1.
@@ -1645,7 +1647,7 @@ fn compact_overlay_gather_isolates_esc_and_hotkeys_when_global_poll_disabled() {
             !nav.close,
             "Shift+Tab on Monitor 0 must not dismiss Monitor 1's Compact Overlay"
         );
-        assert!(host.nav.esc_down && host.nav.close_keys_down == [true; 4]);
+        assert!(host.overlay.nav.esc_down && host.overlay.nav.close_keys_down == [true; 4]);
 
         // Release Monitor 0 keys, then verify Monitor 1's own Esc and Shift+Tab still work.
         assert!(!input::push_key_on(0, 0x1B, false));
@@ -1685,15 +1687,15 @@ fn compact_overlay_gather_isolates_esc_and_hotkeys_when_global_poll_disabled() {
     #[cfg(windows)]
     {
         host.focus.set(0);
-        host.panes[0].visible = true;
+        host.overlay.panes[0].visible = true;
         host.routing.profiles.get_mut()[1].keyboard = crate::launch::KbmDeviceBinding::Pinned(42);
         host.update_capture();
         let _ = input::take();
         assert_eq!(input::local_fallback_monitor(), Some(0));
         assert!(!input::allow_global_key_poll());
-        host.nav.shift = false;
-        host.nav.esc_down = false;
-        host.nav.close_keys_down = [false; 4];
+        host.overlay.nav.shift = false;
+        host.overlay.nav.esc_down = false;
+        host.overlay.nav.close_keys_down = [false; 4];
 
         let pane_rect = Rect {
             left: 0,
@@ -1703,7 +1705,7 @@ fn compact_overlay_gather_isolates_esc_and_hotkeys_when_global_poll_disabled() {
         };
         let (nav, _, _) = host.gather(0, pane_rect);
         assert!(!nav.back && !nav.close);
-        assert!(host.nav.esc_down && host.nav.close_keys_down == [true; 4]);
+        assert!(host.overlay.nav.esc_down && host.overlay.nav.close_keys_down == [true; 4]);
 
         // Monitor-scoped local fallback keys still dismiss the Compact Overlay.
         input::push_local_key(0x1B, true);
@@ -1744,7 +1746,7 @@ fn collect_open_triggers_skips_global_kbm_while_shell_active() {
     host.focus.set(1);
     host.shell.ui.active = true;
     host.shell.monitor = Some(0);
-    host.nav.keys_down = [false; 4];
+    host.overlay.nav.keys_down = [false; 4];
 
     #[cfg(unix)]
     {
@@ -1762,7 +1764,7 @@ fn collect_open_triggers_skips_global_kbm_while_shell_active() {
         "global Shift+Tab while ShellUi is open must not open Pane 1's overlay"
     );
     assert_eq!(
-        host.nav.keys_down, [true; 4],
+        host.overlay.nav.keys_down, [true; 4],
         "global hotkey latches stay high while ShellUi is active"
     );
     assert_eq!(
@@ -2071,22 +2073,22 @@ fn overlay_hint_toast_fires_once_per_monitor_and_respects_prefs() {
     // Toast pref off: does not fire or consume the one-shot flag.
     host.prefs.get_mut().toasts = false;
     host.maybe_show_overlay_hint_toast();
-    assert!(!host.overlay_hint_shown);
-    assert!(host.panes[0].overlay.toast_list().is_empty());
+    assert!(!host.overlay.hint_shown);
+    assert!(host.overlay.panes[0].overlay.toast_list().is_empty());
 
     // Multi-monitor (Pane 0 on M0, Panes 1 & 2 on M1): fires once on Pane 0 and once on
     // Pane 1, without duplicating onto sibling Pane 2 on the same monitor.
     host.prefs.get_mut().toasts = true;
     host.maybe_show_overlay_hint_toast();
-    assert!(host.overlay_hint_shown);
-    assert_eq!(host.panes[0].overlay.toast_list().len(), 1);
-    assert_eq!(host.panes[1].overlay.toast_list().len(), 1);
-    assert!(host.panes[2].overlay.toast_list().is_empty());
+    assert!(host.overlay.hint_shown);
+    assert_eq!(host.overlay.panes[0].overlay.toast_list().len(), 1);
+    assert_eq!(host.overlay.panes[1].overlay.toast_list().len(), 1);
+    assert!(host.overlay.panes[2].overlay.toast_list().is_empty());
 
     // Calling again is a no-op (one-shot per session).
     host.maybe_show_overlay_hint_toast();
-    assert_eq!(host.panes[0].overlay.toast_list().len(), 1);
-    assert_eq!(host.panes[1].overlay.toast_list().len(), 1);
+    assert_eq!(host.overlay.panes[0].overlay.toast_list().len(), 1);
+    assert_eq!(host.overlay.panes[1].overlay.toast_list().len(), 1);
 }
 
 #[test]
@@ -2112,7 +2114,7 @@ fn tick_wait_relaxes_idle_event_driven_compositor_and_clamps_active_timers() {
     } else {
         CHORD_HOLD
     };
-    host.panes[0].nav.chord = ChordState::Holding {
+    host.overlay.panes[0].nav.chord = ChordState::Holding {
         since: now - (chord_hold - Duration::from_millis(20)),
     };
     let d = host
@@ -2122,7 +2124,7 @@ fn tick_wait_relaxes_idle_event_driven_compositor_and_clamps_active_timers() {
     if !host.input.uses_xinput_polling() {
         assert_eq!(host.tick_wait_at(false, now, true), 20);
     }
-    host.panes[0].nav.chord = ChordState::Idle;
+    host.overlay.panes[0].nav.chord = ChordState::Idle;
 
     // Close escalation timers (`CLOSE_WAIT` / `FORCE_CLOSE_WAIT`) clamp the idle wait.
     host.close.set(ClosePhase::Waiting {
@@ -2178,7 +2180,7 @@ fn tick_wait_relaxes_idle_event_driven_compositor_and_clamps_active_timers() {
     host.prefs.get_mut().perf_hud = "off".into();
 
     // Active toasts always keep 60 Hz (16 ms).
-    host.panes[0].overlay.toast("Toast", "Detail");
+    host.overlay.panes[0].overlay.toast("Toast", "Detail");
     assert_eq!(host.tick_wait_at(false, now, true), 16);
 }
 
@@ -2331,4 +2333,77 @@ fn shell_view_gen_no_bump_on_reads_or_noop_writes() {
         baseline,
         "no-op writes must not bump view_gen"
     );
+}
+
+#[test]
+fn overlay_controller_tracks_open_panes_system_overlays_latches_and_notices() {
+    let mut ctrl = OverlayController::new(2, "TestTitle");
+    assert_eq!(ctrl.panes.len(), 2);
+    assert!(!ctrl.any_open());
+    assert!(!ctrl.is_open(0));
+    assert!(!ctrl.is_open(5));
+    assert!(!ctrl.any_system_overlay());
+
+    ctrl.panes[1].visible = true;
+    assert!(ctrl.any_open());
+    assert!(!ctrl.is_open(0));
+    assert!(ctrl.is_open(1));
+
+    ctrl.under_gamebar = true;
+    assert!(ctrl.any_system_overlay());
+    ctrl.under_gamebar = false;
+    ctrl.under_steam_overlay = true;
+    assert!(ctrl.any_system_overlay());
+    ctrl.under_steam_overlay = false;
+    assert!(!ctrl.any_system_overlay());
+
+    ctrl.panes[0].render.dirty = false;
+    ctrl.panes[1].render.dirty = false;
+    ctrl.redraw_all();
+    assert!(ctrl.panes[0].render.dirty && ctrl.panes[1].render.dirty);
+
+    ctrl.nav.keys_down = [false; 4];
+    ctrl.latch_open_keys();
+    assert_eq!(ctrl.nav.keys_down, [true; 4]);
+
+    ctrl.nav.esc_down = false;
+    ctrl.nav.close_keys_down = [false; 4];
+    ctrl.latch_dismiss_keys();
+    assert!(ctrl.nav.esc_down);
+    assert_eq!(ctrl.nav.close_keys_down, [true; 4]);
+
+    let now = Instant::now();
+    ctrl.panes[0].render.dirty = false;
+    ctrl.panes[0].overlay.notice = Some(("future".into(), now + Duration::from_secs(5)));
+    assert!(!ctrl.expire_notice(0, now));
+    assert!(ctrl.panes[0].overlay.notice.is_some());
+    assert!(!ctrl.panes[0].render.dirty);
+
+    ctrl.panes[0].overlay.notice = Some(("expired".into(), now));
+    assert!(ctrl.expire_notice(0, now));
+    assert!(ctrl.panes[0].overlay.notice.is_none());
+    assert!(ctrl.panes[0].render.dirty);
+    assert!(!ctrl.expire_notice(99, now));
+}
+
+#[test]
+fn prefs_state_deref_and_revision_tracking() {
+    let mut host = session(1);
+    let rev0 = host.prefs.view_rev();
+    let gen0 = host.view_gen();
+    let initial_toasts = host.prefs.toasts;
+    assert_eq!(host.prefs.view_rev(), rev0);
+
+    // No-op edit does not bump rev.
+    assert!(!host.prefs.edit_if(|_| false));
+    assert_eq!(host.prefs.view_rev(), rev0);
+
+    // Mutating edit bumps both PrefsState::view_rev and SessionHost::view_gen.
+    assert!(host.prefs.edit_if(|p| {
+        p.toasts = !initial_toasts;
+        true
+    }));
+    assert_eq!(host.prefs.toasts, !initial_toasts);
+    assert_ne!(host.prefs.view_rev(), rev0);
+    assert_ne!(host.view_gen(), gen0);
 }

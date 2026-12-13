@@ -19,9 +19,11 @@ impl SessionHost {
         }
         let host_mon = self.shell.monitor.unwrap_or(0);
         let (title, detail) = (title.into(), detail.into());
-        for i in 0..self.panes.len() {
+        for i in 0..self.overlay.panes.len() {
             if !self.instances[i].is_gone() && c.pane_monitor(i) != host_mon {
-                self.panes[i].overlay.toast(title.clone(), detail.clone());
+                self.overlay.panes[i]
+                    .overlay
+                    .toast(title.clone(), detail.clone());
             }
         }
     }
@@ -178,7 +180,7 @@ impl SessionHost {
                     }
                 }
                 ShellAction::FixFirewall(public) => {
-                    if !self.firewall.fixing() {
+                    if !self.firewall.watcher.fixing() {
                         if desktop::exclusive_fullscreen() {
                             self.shell.ui.show_toast(
                                 crate::t!("toast.fullscreen_fix"),
@@ -186,7 +188,7 @@ impl SessionHost {
                             );
                         } else {
                             self.finish_shell_close("Fix Firewall");
-                            self.firewall.fix(public);
+                            self.firewall.watcher.fix(public);
                         }
                     }
                 }
@@ -266,8 +268,7 @@ impl SessionHost {
             changed
         });
 
-        self.file_seen = crate::ui::store::Settings::modified();
-        self.file_prefs = after.clone();
+        self.prefs.mark_file_synced(after.clone());
 
         if after.effects != before.effects {
             crate::ui::theme::set_effects(self.prefs.effects);
@@ -566,7 +567,7 @@ impl SessionHost {
             }
             ShellAction::SetVramBudget(on) => {
                 self.perf.vram_budget_saved.set(on);
-                let key = self.key.clone();
+                let key = self.prefs.key.clone();
                 crate::ui::store::Settings::update(|s| {
                     s.games.entry(key).or_default().split_no_vram_budget = !on;
                 });
@@ -582,7 +583,7 @@ impl SessionHost {
             }
             ShellAction::SetCpuBalance(on) => {
                 self.perf.cpu_balance_live.set(on);
-                let key = self.key.clone();
+                let key = self.prefs.key.clone();
                 crate::ui::store::Settings::update(|s| {
                     s.games.entry(key).or_default().split_no_cpu_balance = !on;
                 });
@@ -714,7 +715,7 @@ impl SessionHost {
                 self.apply_shell_actions(follow);
             }
             ShellAction::SavePerfDefaults => {
-                let key = self.key.clone();
+                let key = self.prefs.key.clone();
                 let sync_on = *self.perf.sync_frames;
                 let fps = *self.perf.fps_cap;
                 let scale = self
@@ -767,7 +768,12 @@ impl SessionHost {
                     let old_slots = c.slots().to_vec();
                     let multi_mon = c.monitors().len() > 1;
                     if multi_mon {
-                        for (i, inst) in self.instances.iter().take(self.panes.len()).enumerate() {
+                        for (i, inst) in self
+                            .instances
+                            .iter()
+                            .take(self.overlay.panes.len())
+                            .enumerate()
+                        {
                             if inst.is_gone() {
                                 continue;
                             }
@@ -788,7 +794,7 @@ impl SessionHost {
                 self.update_capture();
                 if self.prefs.toasts {
                     for i in affected {
-                        self.panes[i]
+                        self.overlay.panes[i]
                             .overlay
                             .toast("Layout updated", "Pane arrangement changed");
                     }
