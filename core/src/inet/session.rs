@@ -1790,18 +1790,21 @@ pub(super) fn on_packet_relayed_into(
                     require_alt: false,
                 };
                 try_handle_data_on_slot(sh, from, &slot, pkt, &mut cx, acts);
-            } else if from.is_ipv6()
-                && let Some((k, slot)) = sh.alt_sessions.read().get(&from).cloned()
-            {
-                let pkt = DataPkt {
-                    from,
-                    c,
-                    ad,
-                    sealed,
-                    now,
-                    require_alt: true,
-                };
-                try_handle_data_on_slot(sh, k, &slot, pkt, &mut cx, acts);
+            } else if from.is_ipv6() {
+                // Drop the read guard before `try_handle_data_on_slot`, which may write
+                // `alt_sessions` on `F_ADDRS6` or session removal.
+                let hit = sh.alt_sessions.read().get(&from).cloned();
+                if let Some((k, slot)) = hit {
+                    let pkt = DataPkt {
+                        from,
+                        c,
+                        ad,
+                        sealed,
+                        now,
+                        require_alt: true,
+                    };
+                    try_handle_data_on_slot(sh, k, &slot, pkt, &mut cx, acts);
+                }
             }
         }
         _ => {}
@@ -2992,7 +2995,9 @@ mod tests {
             map_note: Mutex::new(None),
             stop_mapping: AtomicBool::new(false),
             full_logged: Mutex::new(HashSet::new()),
-            room_sig: None,
+            room_sig: Some(RoomSig {
+                key: Arc::new(public::IdentityKey::generate()),
+            }),
             cookie_jar: CookieJar::new(now, COOKIE_FOR),
             cookies: Mutex::new(public::RateLimit::new(COOKIE_BURST, COOKIE_RATE)),
             relay_addr: Mutex::new(None),
@@ -3048,9 +3053,10 @@ mod tests {
         on_packet(&sh, v6_a, &mut pkt2, now);
         assert_eq!(slot.inner.lock().path, v6_a);
 
-        // Updating F_ADDRS6 to v6_b prunes v6_a and indexes v6_b.
+        // Updating F_ADDRS6 over v6_a itself must not deadlock on alt_sessions, and
+        // prunes v6_a while indexing v6_b.
         let mut pkt3 = seal_pkt(3, &encode_addrs6(&[v6_b]));
-        on_packet(&sh, v4, &mut pkt3, now);
+        on_packet(&sh, v6_a, &mut pkt3, now);
         assert!(!sh.alt_sessions.read().contains_key(&v6_a));
         assert!(sh.alt_sessions.read().contains_key(&v6_b));
 
