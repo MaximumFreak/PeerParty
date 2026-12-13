@@ -258,7 +258,7 @@ crate::sys::ffi::ffi_fn! {
         } else {
             let o = unsafe { &*o };
             let count = o.TargetUserIdsCount as usize;
-            let max_targets = (isize::MAX as usize) / size_of::<usize>();
+            let max_targets = ((isize::MAX as usize) / size_of::<usize>()).min(1024);
             let targets = if o.TargetUserIds.is_null() || count == 0 || count > max_targets {
                 Vec::new()
             } else {
@@ -601,5 +601,82 @@ mod tests {
         assert_eq!(offset_of!(FinalizeInviteOptions, ProcessingResult), 32);
         assert_eq!(offset_of!(RequestToJoinResponseInfo, Response), 24);
         assert_eq!(offset_of!(LocalTargetOptions, TargetUserId), 16);
+    }
+
+    #[test]
+    fn set_custom_invite_validates_null_and_max_payload_and_finalize_removes_once() {
+        assert_eq!(unsafe { set_custom_invite(0, std::ptr::null()) }, INVALID_PARAMETERS);
+
+        let exact = std::ffi::CString::new("a".repeat(MAX_PAYLOAD)).unwrap();
+        let ok_opts = SetCustomInviteOptions { ApiVersion: 1, LocalUserId: 0, Payload: exact.as_ptr() };
+        assert_eq!(unsafe { set_custom_invite(0, &ok_opts) }, SUCCESS);
+
+        let too_long = std::ffi::CString::new("a".repeat(MAX_PAYLOAD + 1)).unwrap();
+        let bad_opts = SetCustomInviteOptions { ApiVersion: 1, LocalUserId: 0, Payload: too_long.as_ptr() };
+        assert_eq!(unsafe { set_custom_invite(0, &bad_opts) }, INVALID_PARAMETERS);
+
+        assert_eq!(unsafe { finalize_invite(0, std::ptr::null()) }, INVALID_PARAMETERS);
+        let id = crate::sys::lock(&S).keep_received(PeerId([0x61; 16]), "hello");
+        let cid = std::ffi::CString::new(id).unwrap();
+        let fin = FinalizeInviteOptions {
+            ApiVersion: 1,
+            TargetUserId: 0,
+            LocalUserId: 0,
+            CustomInviteId: cid.as_ptr(),
+            ProcessingResult: SUCCESS,
+        };
+        assert_eq!(unsafe { finalize_invite(0, &fin) }, SUCCESS);
+        assert_eq!(unsafe { finalize_invite(0, &fin) }, NOT_FOUND);
+    }
+
+    #[test]
+    fn send_custom_invite_and_request_to_join_validate_null_and_overflow_targets() {
+        use std::sync::atomic::{AtomicI32, Ordering};
+        static SEND_RES: AtomicI32 = AtomicI32::new(-1);
+        static RTJ_RES: AtomicI32 = AtomicI32::new(-1);
+        unsafe extern "system" fn on_send(info: *const SendCustomInviteInfo) {
+            SEND_RES.store(unsafe { (*info).ResultCode }, Ordering::SeqCst);
+        }
+        unsafe extern "system" fn on_rtj(info: *const LocalTargetInfo) {
+            RTJ_RES.store(unsafe { (*info).ResultCode }, Ordering::SeqCst);
+        }
+
+        // Null options and overflow count both produce INVALID_PARAMETERS.
+        unsafe { send_custom_invite(0, std::ptr::null(), 1, on_send as *const () as usize) };
+        super::super::run_later();
+        assert_eq!(SEND_RES.load(Ordering::SeqCst), INVALID_PARAMETERS);
+
+        let dummy = 0usize;
+        let overflow = SendCustomInviteOptions {
+            ApiVersion: 1,
+            LocalUserId: 0,
+            TargetUserIds: &dummy,
+            TargetUserIdsCount: u32::MAX,
+        };
+        unsafe { send_custom_invite(0, &overflow, 2, on_send as *const () as usize) };
+        super::super::run_later();
+        assert_eq!(SEND_RES.load(Ordering::SeqCst), INVALID_PARAMETERS);
+
+        // Request-to-join predicates and null/valid accept & reject.
+        assert!(is_request(RTJ) && !is_response(RTJ));
+        assert!(is_response(RTJ_ACCEPT) && is_response(RTJ_REJECT) && !is_request(RTJ_ACCEPT));
+        assert_eq!(unsafe { disable_request_to_join(0, 0) }, SUCCESS);
+        assert!(crate::sys::lock(&S).rtj_disabled);
+
+        unsafe { accept_request_to_join(0, std::ptr::null(), 3, on_rtj as *const () as usize) };
+        super::super::run_later();
+        assert_eq!(RTJ_RES.load(Ordering::SeqCst), INVALID_PARAMETERS);
+
+        let valid_target = LocalTargetOptions {
+            ApiVersion: 1,
+            LocalUserId: 0,
+            TargetUserId: ids::puid(PeerId([0x62; 16])),
+        };
+        unsafe { accept_request_to_join(0, &valid_target, 4, on_rtj as *const () as usize) };
+        super::super::run_later();
+        assert_eq!(RTJ_RES.load(Ordering::SeqCst), SUCCESS);
+        unsafe { reject_request_to_join(0, &valid_target, 5, on_rtj as *const () as usize) };
+        super::super::run_later();
+        assert_eq!(RTJ_RES.load(Ordering::SeqCst), SUCCESS);
     }
 }

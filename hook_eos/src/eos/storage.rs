@@ -647,4 +647,69 @@ mod tests {
         assert!(title.is_some() && player.is_some() && title != player);
     }
 
+    #[test]
+    fn request_lifecycle_filename_bounds_and_cancel() {
+        use super::*;
+        let req = new_request("slot_01.sav");
+        let h = handle_of(&req);
+        let mut buf = [0 as c_char; 32];
+        let mut out_len = 0i32;
+
+        unsafe {
+            assert_eq!(request_state(h), REQUEST_IN_PROGRESS);
+            // Too small buffer -> LIMIT_EXCEEDED and reports required size (12).
+            assert_eq!(request_filename(h, 4, buf.as_mut_ptr(), &mut out_len), LIMIT_EXCEEDED);
+            assert_eq!(out_len, 12);
+            // Null buffer -> LIMIT_EXCEEDED.
+            assert_eq!(request_filename(h, 32, std::ptr::null_mut(), &mut out_len), LIMIT_EXCEEDED);
+            // Exact fit -> SUCCESS + NUL-terminated string.
+            assert_eq!(request_filename(h, 12, buf.as_mut_ptr(), &mut out_len), SUCCESS);
+            assert_eq!(std::ffi::CStr::from_ptr(buf.as_ptr()).to_str().unwrap(), "slot_01.sav");
+            // Null out_len is still tolerated safely.
+            assert_eq!(request_filename(h, 12, buf.as_mut_ptr(), std::ptr::null_mut()), SUCCESS);
+
+            assert_eq!(request_cancel(h), SUCCESS);
+            assert_eq!(request_state(h), CANCELED);
+            request_release(h);
+        }
+
+        let req2 = new_request("done.sav");
+        let h2 = handle_of(&req2);
+        req2.done.store(true, Ordering::Relaxed);
+        assert_eq!(unsafe { request_state(h2) }, SUCCESS);
+        unsafe { request_release(h2) };
+    }
+
+    #[test]
+    fn safe_name_and_null_option_guards_and_delete_cache() {
+        use super::*;
+        use std::sync::atomic::AtomicI32;
+
+        assert!(safe_name("save_01.dat").is_some());
+        assert!(safe_name("").is_none());
+        assert!(safe_name(".").is_none());
+        assert!(safe_name("..").is_none());
+        assert_eq!(safe_name("../escape").as_deref(), Some(".._escape"));
+        assert_eq!(safe_name("sub/file").as_deref(), Some("sub_file"));
+        assert_eq!(safe_name("sub\\file").as_deref(), Some("sub_file"));
+
+        let mut out = 0usize;
+        assert_eq!(unsafe { player_count(0, 0, std::ptr::null_mut()) }, INVALID_PARAMETERS);
+        assert_eq!(unsafe { title_copy_at(0, std::ptr::null(), &mut out) }, INVALID_PARAMETERS);
+        assert_eq!(unsafe { player_copy_at(0, std::ptr::null(), &mut out) }, INVALID_PARAMETERS);
+        assert_eq!(unsafe { title_copy_by_name(0, std::ptr::null(), &mut out) }, INVALID_PARAMETERS);
+        assert_eq!(unsafe { player_copy_by_name(0, std::ptr::null(), &mut out) }, INVALID_PARAMETERS);
+        assert_eq!(unsafe { title_read(0, std::ptr::null(), 0, 0) }, 0);
+        assert_eq!(unsafe { player_read(0, std::ptr::null(), 0, 0) }, 0);
+        assert_eq!(unsafe { player_write(0, std::ptr::null(), 0, 0) }, 0);
+
+        static DEL_RES: AtomicI32 = AtomicI32::new(-1);
+        unsafe extern "system" fn on_del(info: *const Done) {
+            DEL_RES.store(unsafe { (*info).result }, Ordering::SeqCst);
+        }
+        assert_eq!(unsafe { delete_cache(0, 0, 0x33, on_del as *const () as usize) }, SUCCESS);
+        super::super::run_later();
+        assert_eq!(DEL_RES.load(Ordering::SeqCst), SUCCESS);
+    }
+
 }

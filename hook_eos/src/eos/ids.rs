@@ -177,4 +177,89 @@ mod tests {
         assert_eq!(unsafe { from_string(Kind::Product, buf.as_ptr()) }, a);
         assert_eq!(intern("lobby"), intern("lobby"));
     }
+
+    #[test]
+    fn epic_to_string_and_from_string_round_trip_and_check_bounds() {
+        use super::super::abi::result::*;
+        let p = PeerId([0xAB; 16]);
+        let e = epic(p);
+        assert_eq!(peer_of_epic(e), Some(p));
+        assert_eq!(peer_of_puid(e), None);
+
+        let mut buf = [0 as c_char; 33];
+        // Null len pointer -> INVALID_PARAMETERS.
+        assert_eq!(
+            unsafe { to_string(Kind::Epic, e, buf.as_mut_ptr(), std::ptr::null_mut()) },
+            INVALID_PARAMETERS
+        );
+        // Null buffer -> LIMIT_EXCEEDED and reports required length (33).
+        let mut len = 0;
+        assert_eq!(
+            unsafe { to_string(Kind::Epic, e, std::ptr::null_mut(), &mut len) },
+            LIMIT_EXCEEDED
+        );
+        assert_eq!(len, 33);
+        // Negative or off-by-one length -> LIMIT_EXCEEDED.
+        len = -5;
+        assert_eq!(
+            unsafe { to_string(Kind::Epic, e, buf.as_mut_ptr(), &mut len) },
+            LIMIT_EXCEEDED
+        );
+        assert_eq!(len, 33);
+        len = 32;
+        assert_eq!(
+            unsafe { to_string(Kind::Epic, e, buf.as_mut_ptr(), &mut len) },
+            LIMIT_EXCEEDED
+        );
+        assert_eq!(len, 33);
+        // Exact fit -> SUCCESS + NUL-terminated hex.
+        assert_eq!(
+            unsafe { to_string(Kind::Epic, e, buf.as_mut_ptr(), &mut len) },
+            SUCCESS
+        );
+        assert_eq!(len, 33);
+        assert_eq!(unsafe { from_string(Kind::Epic, buf.as_ptr()) }, e);
+    }
+
+    #[test]
+    fn to_string_rejects_wrong_kind_zero_and_unknown_handles() {
+        use super::super::abi::result::*;
+        let p = PeerId([0x12; 16]);
+        let mut buf = [0 as c_char; 40];
+        let mut len = 40;
+        assert_eq!(unsafe { to_string(Kind::Product, 0, buf.as_mut_ptr(), &mut len) }, INVALID_PARAMETERS);
+        assert_eq!(unsafe { to_string(Kind::Epic, 0, buf.as_mut_ptr(), &mut len) }, INVALID_PARAMETERS);
+        assert_eq!(unsafe { to_string(Kind::Product, 0xBAD, buf.as_mut_ptr(), &mut len) }, INVALID_PARAMETERS);
+        assert_eq!(unsafe { to_string(Kind::Epic, puid(p), buf.as_mut_ptr(), &mut len) }, INVALID_PARAMETERS);
+        assert_eq!(unsafe { to_string(Kind::Product, epic(p), buf.as_mut_ptr(), &mut len) }, INVALID_PARAMETERS);
+    }
+
+    #[test]
+    fn from_string_rejects_null_empty_and_malformed_hex() {
+        assert_eq!(unsafe { from_string(Kind::Product, std::ptr::null()) }, 0);
+        assert_eq!(unsafe { from_string(Kind::Epic, std::ptr::null()) }, 0);
+        assert_eq!(unsafe { from_string(Kind::Product, c"".as_ptr()) }, 0);
+        assert_eq!(unsafe { from_string(Kind::Product, c"not-valid-hex".as_ptr()) }, 0);
+        assert_eq!(unsafe { from_string(Kind::Product, c"0102030405060708090a0b0c0d0e0f0".as_ptr()) }, 0);
+        assert_eq!(unsafe { from_string(Kind::Product, c"0102030405060708090a0b0c0d0e0f001".as_ptr()) }, 0);
+        // Valid uppercase hex parses cleanly.
+        let p = PeerId([0xDE; 16]);
+        let upper = CString::new(id_text(p).to_ascii_uppercase()).unwrap();
+        assert_eq!(unsafe { from_string(Kind::Product, upper.as_ptr()) }, puid(p));
+    }
+
+    #[test]
+    fn text_and_intern_handle_null_empty_and_embedded_nuls() {
+        assert_eq!(unsafe { text(std::ptr::null()) }, None);
+        assert_eq!(unsafe { text(c"".as_ptr()) }, Some(String::new()));
+        assert_eq!(unsafe { text(c"hello-eos".as_ptr()) }, Some("hello-eos".to_string()));
+        let bad_utf8: [u8; 4] = [b'a', 0xFF, b'b', 0];
+        let lossy = unsafe { text(bad_utf8.as_ptr().cast()) }.unwrap();
+        assert!(lossy.starts_with('a') && lossy.ends_with('b'));
+
+        let stripped = intern("alpha\0beta");
+        assert_eq!(unsafe { text(stripped) }.as_deref(), Some("alphabeta"));
+        assert_eq!(intern("alpha\0beta"), stripped);
+        assert_ne!(intern("unique-a"), intern("unique-b"));
+    }
 }
