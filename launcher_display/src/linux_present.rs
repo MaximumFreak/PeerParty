@@ -983,11 +983,12 @@ impl PresentLoop {
         if shared.quit.load(Ordering::Acquire) {
             return false;
         }
-        let acq_sem = swap.as_ref().unwrap().acquired[b.frame_slot()];
-        let (swap_handle, swap_size, swap_format, can_render_target) = {
-            let s = swap.as_ref().unwrap();
-            (s.swap, s.size, s.format, s.can_render_target)
+        let Some(s) = swap.as_ref() else {
+            return true;
         };
+        let acq_sem = s.acquired[b.frame_slot()];
+        let (swap_handle, swap_size, swap_format, can_render_target) =
+            (s.swap, s.size, s.format, s.can_render_target);
         let mut index = 0u32;
         let r = unsafe { (f.acquire)(b.dev, swap_handle, 1_000_000_000, acq_sem, 0, &mut index) };
         if r == OUT_OF_DATE {

@@ -104,6 +104,10 @@ jobs:
               f"{m}/src" for m in members
               if (m == "hook" or m.startswith("hook_")) and (pathlib.Path(m) / "src").is_dir()
           )
+          launcher_src_dirs = sorted(
+              f"{m}/src" for m in members
+              if (m == "launcher" or m.startswith("launcher_")) and (pathlib.Path(m) / "src").is_dir()
+          )
           vk_src_dirs = ["vk_layer/src"] if pathlib.Path("vk_layer/src").is_dir() else []
 
           # Every production extern FFI entry point in hook*/src/ and vk_layer/src/ must be
@@ -146,15 +150,16 @@ jobs:
           if bare_ffi:
               sys.exit("Bare extern FFI entry points in hook/src or vk_layer/src (wrap in ffi_fn!):\n" + "\n".join(bare_ffi))
 
-          # Reject brittle map/option/collection `.unwrap()` calls in production core/hook/vk_layer
-          # code so a missing entry or race cannot panic a networking thread or injected game hook.
+          # Reject brittle map/option/collection `.unwrap()` calls in production
+          # base/core/hook/launcher/vk_layer code so a missing entry or race cannot panic
+          # the launcher, a networking thread, or an injected game hook.
           # (OnceLock `.get().unwrap()`, slice `.try_into().unwrap()`, and infallible `last_mut()`
           # after `push()` are intentionally excluded.)
           brittle_unwrap_re = re.compile(
               r"\.(?:get\s*\([^)\s][^)]*\)|(?:get_mut|remove|take|pop|as_mut|as_ref|min|max|first|last|get_key_value)\s*\([^)]*\))\s*\.unwrap\s*\("
           )
           brittle_unwraps = []
-          for root in ["base/src", "core/src", *hook_src_dirs, *vk_src_dirs]:
+          for root in ["base/src", "core/src", *hook_src_dirs, *launcher_src_dirs, *vk_src_dirs]:
               is_vk = root == "vk_layer/src"
               for f in sorted(pathlib.Path(root).rglob("*.rs")):
                   rel = f.as_posix()
@@ -168,7 +173,7 @@ jobs:
                       if brittle_unwrap_re.search(code):
                           brittle_unwraps.append(f"{rel}:{i} {line.strip()}")
           if brittle_unwraps:
-              sys.exit("Brittle map/option .unwrap() in base/src, core/src, hook/src, or vk_layer/src:\n" + "\n".join(brittle_unwraps))
+              sys.exit("Brittle map/option .unwrap() in base/src, core/src, hook*/src, launcher*/src, or vk_layer/src:\n" + "\n".join(brittle_unwraps))
 
           # Enforce centralized PEERPARTY_* environment variable constants:
           # production code outside protocol/src/env.rs (and core/src/env.rs, since
