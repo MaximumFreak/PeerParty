@@ -99,8 +99,8 @@ fn note_seat_replays_only_on_claim_press_and_blocks_when_pad_held() {
         0,
         true,
     );
-    assert_eq!(OPENING.load(Ordering::Relaxed), 0);
-    // Seat change with INPUT_FLAG_CLAIM_PRESS latches OPENING.
+    assert_eq!(SEAT.opening.load(Ordering::Relaxed), 0);
+    // Seat change with INPUT_FLAG_CLAIM_PRESS latches SEAT.opening.
     note_seat(
         &VirtualPad {
             connected: true,
@@ -111,8 +111,8 @@ fn note_seat_replays_only_on_claim_press_and_blocks_when_pad_held() {
         INPUT_FLAG_CLAIM_PRESS,
         true,
     );
-    assert_eq!(OPENING.load(Ordering::Relaxed), 0x2000);
-    // INPUT_FLAG_PAD_HELD suppresses OPENING, updates seat, and yields Policy::BlockAll.
+    assert_eq!(SEAT.opening.load(Ordering::Relaxed), 0x2000);
+    // INPUT_FLAG_PAD_HELD suppresses SEAT.opening, updates seat, and yields Policy::BlockAll.
     let held_snap = InputSnapshot {
         mode: InputMode::Virtual,
         flags: INPUT_FLAG_CLAIM_PRESS | INPUT_FLAG_PAD_HELD,
@@ -126,16 +126,16 @@ fn note_seat_replays_only_on_claim_press_and_blocks_when_pad_held() {
         ..Default::default()
     };
     assert_eq!(virtual_policy(held_snap), Policy::BlockAll);
-    assert_eq!(OPENING.load(Ordering::Relaxed), 0);
-    assert_eq!(SEAT_SLOT.load(Ordering::Relaxed), 4);
-    assert_eq!(SEAT_KEY.load(Ordering::Relaxed), 0x55);
+    assert_eq!(SEAT.opening.load(Ordering::Relaxed), 0);
+    assert_eq!(SEAT.slot.load(Ordering::Relaxed), 4);
+    assert_eq!(SEAT.key.load(Ordering::Relaxed), 0x55);
     // Releasing PAD_HELD returns Policy::Virtual with the same seat.
     let live_snap = InputSnapshot {
         flags: 0,
         ..held_snap
     };
     assert_eq!(virtual_policy(live_snap), Policy::Virtual(live_snap));
-    OPENING.store(0, Ordering::Relaxed);
+    SEAT.opening.store(0, Ordering::Relaxed);
 }
 
 #[test]
@@ -517,7 +517,11 @@ fn raw_report(kind: u32, at: usize, bytes: &[u8]) -> Vec<u8> {
 /// Zeroes the held-raw counts and what reached the game, for a test of `keep_raw`.
 fn reset_raw_counts() {
     take_reached();
-    for c in [&HELD_RAW, &HELD_RAW_KEYS, &HELD_RAW_MOUSE] {
+    for c in [
+        &OVERLAY_HOLD.held_raw,
+        &OVERLAY_HOLD.held_raw_keys,
+        &OVERLAY_HOLD.held_raw_mouse,
+    ] {
         c.store(0, Ordering::Relaxed);
     }
 }
@@ -614,8 +618,8 @@ fn raw_keyboard_and_mouse_held_while_shown() {
     *TEST_POLICY.lock() = None;
     assert_eq!(
         (
-            HELD_RAW_KEYS.load(Ordering::Relaxed),
-            HELD_RAW_MOUSE.load(Ordering::Relaxed)
+            OVERLAY_HOLD.held_raw_keys.load(Ordering::Relaxed),
+            OVERLAY_HOLD.held_raw_mouse.load(Ordering::Relaxed)
         ),
         (0, 0),
         "hidden: nothing held"
@@ -624,15 +628,15 @@ fn raw_keyboard_and_mouse_held_while_shown() {
     crate::overlay::set_visible_for_test(true);
     for (report, kept, out, held) in &cases {
         let before = [
-            HELD_RAW_KEYS.load(Ordering::Relaxed),
-            HELD_RAW_MOUSE.load(Ordering::Relaxed),
+            OVERLAY_HOLD.held_raw_keys.load(Ordering::Relaxed),
+            OVERLAY_HOLD.held_raw_mouse.load(Ordering::Relaxed),
         ];
         let mut c = report.clone();
         assert_eq!(keep_raw(&mut c, header), *kept, "{report:?}");
         assert_eq!(&c, out, "{report:?}");
         let now = [
-            HELD_RAW_KEYS.load(Ordering::Relaxed),
-            HELD_RAW_MOUSE.load(Ordering::Relaxed),
+            OVERLAY_HOLD.held_raw_keys.load(Ordering::Relaxed),
+            OVERLAY_HOLD.held_raw_mouse.load(Ordering::Relaxed),
         ];
         assert_eq!(
             [
@@ -643,7 +647,11 @@ fn raw_keyboard_and_mouse_held_while_shown() {
             "{report:?}"
         );
     }
-    assert_eq!(HELD_RAW.load(Ordering::Relaxed), 0, "not as a controller's");
+    assert_eq!(
+        OVERLAY_HOLD.held_raw.load(Ordering::Relaxed),
+        0,
+        "not as a controller's"
+    );
     crate::overlay::set_visible_for_test(false);
     assert_no_raw_reached();
 }
@@ -662,9 +670,21 @@ fn raw_batch_of_every_kind_while_shown() {
     ]);
     // The HID report is from an unknown device: held as a controller's.
     assert_eq!(kept, 2, "the key release and the emptied mouse report stay");
-    assert_eq!(HELD_RAW_KEYS.load(Ordering::Relaxed), 1, "the key press");
-    assert_eq!(HELD_RAW_MOUSE.load(Ordering::Relaxed), 1, "the mouse move");
-    assert_eq!(HELD_RAW.load(Ordering::Relaxed), 1, "the HID report");
+    assert_eq!(
+        OVERLAY_HOLD.held_raw_keys.load(Ordering::Relaxed),
+        1,
+        "the key press"
+    );
+    assert_eq!(
+        OVERLAY_HOLD.held_raw_mouse.load(Ordering::Relaxed),
+        1,
+        "the mouse move"
+    );
+    assert_eq!(
+        OVERLAY_HOLD.held_raw.load(Ordering::Relaxed),
+        1,
+        "the HID report"
+    );
     let kind_at =
         |i: usize| u32::from_le_bytes(buf[at + i * len..at + i * len + 4].try_into().unwrap());
     assert_eq!(kind_at(0), RIM_TYPEKEYBOARD);
@@ -704,11 +724,11 @@ fn raw_mouse_batch_is_held_and_packed() {
         "the absolute report and the key press are taken out"
     );
     assert_eq!(
-        HELD_RAW_MOUSE.load(Ordering::Relaxed),
+        OVERLAY_HOLD.held_raw_mouse.load(Ordering::Relaxed),
         3,
         "the moved, the released-with-motion and the absolute report"
     );
-    assert_eq!(HELD_RAW.load(Ordering::Relaxed), 0);
+    assert_eq!(OVERLAY_HOLD.held_raw.load(Ordering::Relaxed), 0);
     let body = |i: usize| &buf[at + i * len + header..at + (i + 1) * len];
     assert_eq!(
         body(0)[4..20],
@@ -735,11 +755,11 @@ fn raw_mouse_batch_is_held_and_packed() {
 fn hide_reports_held_raw_keyboard_and_mouse() {
     let _turn = crate::overlay::test_turn();
     let _turn = GAMEINPUT_TESTS.lock();
-    HELD_XINPUT.store(1, Ordering::Relaxed);
-    HELD_RAW.store(2, Ordering::Relaxed);
-    HELD_RAW_KEYS.store(4, Ordering::Relaxed);
-    HELD_RAW_MOUSE.store(3, Ordering::Relaxed);
-    dinput::HELD.store(0, Ordering::Relaxed);
+    OVERLAY_HOLD.held_xinput.store(1, Ordering::Relaxed);
+    OVERLAY_HOLD.held_raw.store(2, Ordering::Relaxed);
+    OVERLAY_HOLD.held_raw_keys.store(4, Ordering::Relaxed);
+    OVERLAY_HOLD.held_raw_mouse.store(3, Ordering::Relaxed);
+    dinput::COUNTERS.held.store(0, Ordering::Relaxed);
     hid::take_held();
     assert_eq!(
         take_held(),
@@ -760,20 +780,24 @@ fn key_state_counts_a_press_during_the_opening() {
     let _turn = crate::overlay::test_turn();
     take_reached();
     note_key_answer(0, 0x41, i16::MIN);
-    assert_eq!(REACHED_KEYS.load(Ordering::Relaxed), 0, "hidden: nothing");
+    assert_eq!(
+        OVERLAY_HOLD.reached_keys.load(Ordering::Relaxed),
+        0,
+        "hidden: nothing"
+    );
     crate::overlay::set_visible_for_test(true);
     // The hotkey's Shift, down from before the opening.
     for _ in 0..3 {
         note_key_answer(0, 0x10, i16::MIN);
     }
-    assert_eq!(REACHED_KEYS.load(Ordering::Relaxed), 0);
+    assert_eq!(OVERLAY_HOLD.reached_keys.load(Ordering::Relaxed), 0);
     note_key_answer(0, 0x41, 0);
     note_key_answer(0, 0x41, i16::MIN);
     note_key_answer(0, 0x41, i16::MIN);
-    assert_eq!(REACHED_KEYS.load(Ordering::Relaxed), 1);
+    assert_eq!(OVERLAY_HOLD.reached_keys.load(Ordering::Relaxed), 1);
     // Another path follows its own answers.
     note_key_answer(1, 0x41, i16::MIN);
-    assert_eq!(REACHED_KEYS.load(Ordering::Relaxed), 1);
+    assert_eq!(OVERLAY_HOLD.reached_keys.load(Ordering::Relaxed), 1);
     for vk in [0x42, 0x43] {
         assert!(!key_pressed(2, vk, false));
     }
@@ -801,7 +825,7 @@ fn cursor_counts_a_move_during_the_opening() {
     note_cursor_answer(10, 10);
     note_cursor_answer(10, 10);
     assert_eq!(
-        REACHED_CURSOR.load(Ordering::Relaxed),
+        OVERLAY_HOLD.reached_cursor.load(Ordering::Relaxed),
         0,
         "the first answer is where it was"
     );
@@ -819,10 +843,10 @@ fn hide_reports_and_resets_what_reached_the_game() {
     let _turn = crate::overlay::test_turn();
     let _turn = GAMEINPUT_TESTS.lock();
     take_reached();
-    REACHED_RAW_KEYS.store(1, Ordering::Relaxed);
-    REACHED_RAW_MOUSE.store(2, Ordering::Relaxed);
-    REACHED_KEYS.store(3, Ordering::Relaxed);
-    REACHED_CURSOR.store(4, Ordering::Relaxed);
+    OVERLAY_HOLD.reached_raw_keys.store(1, Ordering::Relaxed);
+    OVERLAY_HOLD.reached_raw_mouse.store(2, Ordering::Relaxed);
+    OVERLAY_HOLD.reached_keys.store(3, Ordering::Relaxed);
+    OVERLAY_HOLD.reached_cursor.store(4, Ordering::Relaxed);
     assert_eq!(
         take_reached(),
         "input: reached the game while the overlay showed: GameInput 0 keyboard/0 mouse/0 controller readings, 1 raw-input keyboard reports, 2 raw-input mouse reports, 3 key-state presses, 4 cursor moves"
@@ -877,7 +901,7 @@ fn xinput_reads_rest_while_the_overlay_shows() {
         return;
     }
     crate::overlay::set_visible_for_test(true);
-    let before = HELD_XINPUT.load(Ordering::Relaxed);
+    let before = OVERLAY_HOLD.held_xinput.load(Ordering::Relaxed);
     let mut s = [0xAAu8; 16];
     let rc = unsafe { get(0, s.as_mut_ptr()) };
     crate::overlay::set_visible_for_test(false);
@@ -887,7 +911,7 @@ fn xinput_reads_rest_while_the_overlay_shows() {
         &[0u8; 12],
         "buttons, triggers and sticks at rest"
     );
-    assert!(HELD_XINPUT.load(Ordering::Relaxed) > before);
+    assert!(OVERLAY_HOLD.held_xinput.load(Ordering::Relaxed) > before);
 }
 
 #[test]
@@ -1126,7 +1150,7 @@ fn note_seat_snap_preserves_standby_flag_for_block_all() {
     };
     note_seat_snap(&standby_snap, standby_snap.flags);
     assert_eq!(
-        seat::SEAT_FLAGS.load(Ordering::Relaxed),
+        SEAT.flags.load(Ordering::Relaxed),
         peerparty_protocol::input_shm::INPUT_FLAG_PAD_STANDBY
     );
 
@@ -1142,5 +1166,137 @@ fn note_seat_snap_preserves_standby_flag_for_block_all() {
         ..Default::default()
     };
     note_seat_snap(&active_snap, active_snap.flags);
-    assert_eq!(seat::SEAT_FLAGS.load(Ordering::Relaxed), 0);
+    assert_eq!(SEAT.flags.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn typed_state_structs_track_and_drain_diagnostics() {
+    let _turn = crate::overlay::test_turn();
+    let usage = state::InputApiUsage::new();
+    assert!(!usage.xinput.load(Ordering::Relaxed));
+    assert!(!usage.steam_input.load(Ordering::Relaxed));
+    usage.xinput.store(true, Ordering::Relaxed);
+    assert!(usage.xinput.load(Ordering::Relaxed));
+    assert!(!usage.raw_hid.load(Ordering::Relaxed));
+
+    let xi = state::XInputRuntimeState::new();
+    xi.calls.store(10, Ordering::Relaxed);
+    xi.ok.store(7, Ordering::Relaxed);
+    xi.err.store(1, Ordering::Relaxed);
+    xi.active.store(3, Ordering::Relaxed);
+    xi.absent.store(2, Ordering::Relaxed);
+    xi.standby.store(4, Ordering::Relaxed);
+    xi.reentrant.store(1, Ordering::Relaxed);
+    xi.absent_by_pad[2].store(5, Ordering::Relaxed);
+    let diag = xi.take_diagnostics();
+    assert_eq!(
+        (
+            diag.calls,
+            diag.ok,
+            diag.err,
+            diag.active,
+            diag.absent,
+            diag.standby,
+            diag.reentrant,
+            diag.absent_by_pad,
+        ),
+        (10, 7, 1, 3, 2, 4, 1, [0, 0, 5, 0])
+    );
+    let after = xi.take_diagnostics();
+    assert_eq!(after.calls, 0);
+    assert_eq!(after.absent_by_pad, [0, 0, 0, 0]);
+
+    let raw = state::RawCounters::new();
+    raw.raw_hid_kept.store(6, Ordering::Relaxed);
+    raw.raw_hid_dropped.store(2, Ordering::Relaxed);
+    raw.raw_list_probes.store(3, Ordering::Relaxed);
+    raw.winmm_probes.store(4, Ordering::Relaxed);
+    raw.standby_raw_handle.store(0x1234, Ordering::Relaxed);
+    assert_eq!(raw.take_diagnostics(), (6, 2, 3, 4));
+    assert_eq!(raw.take_diagnostics(), (0, 0, 0, 0));
+    assert_eq!(raw.clear_standby_handle(), 0x1234);
+    assert_eq!(raw.clear_standby_handle(), 0);
+}
+
+#[test]
+fn reset_transient_state_clears_all_overlay_and_session_latches() {
+    let _turn = crate::overlay::test_turn();
+    let _gi_turn = GAMEINPUT_TESTS.lock();
+
+    // Populate overlay hold/reached counters & edge detectors.
+    OVERLAY_HOLD.held_xinput.store(3, Ordering::Relaxed);
+    OVERLAY_HOLD.held_raw.store(4, Ordering::Relaxed);
+    OVERLAY_HOLD.held_raw_keys.store(5, Ordering::Relaxed);
+    OVERLAY_HOLD.held_raw_mouse.store(6, Ordering::Relaxed);
+    OVERLAY_HOLD.reached_raw_keys.store(7, Ordering::Relaxed);
+    OVERLAY_HOLD.reached_raw_mouse.store(8, Ordering::Relaxed);
+    OVERLAY_HOLD.reached_keys.store(9, Ordering::Relaxed);
+    OVERLAY_HOLD.reached_cursor.store(10, Ordering::Relaxed);
+    OVERLAY_HOLD.key_seen_up[0][0x41].store(true, Ordering::Relaxed);
+    OVERLAY_HOLD
+        .reached_cursor_at
+        .store(0x0001_0002, Ordering::Relaxed);
+
+    // Populate overlay hotkey config + suppression latches.
+    set_overlay_hotkeys(&[0x09]);
+    assert!(suppress_raw_keyboard_hotkey(0x09, false, || true));
+    assert!(OVERLAY_HOTKEYS.suppress_msg(0x0100, 0x09, || true));
+
+    // Populate virtual KBM down/toggle and last cursor state.
+    kbm::KBM_STATE.async_down[0x57].store(true, Ordering::Relaxed);
+    kbm::KBM_STATE.state_down[0x57].store(true, Ordering::Relaxed);
+    kbm::KBM_STATE.toggled[0x57].store(true, Ordering::Relaxed);
+    remember_cursor(120, 240);
+
+    // Populate seat transient state.
+    SEAT.shm_pad_held.store(true, Ordering::Relaxed);
+    SEAT.opening.store(0x1000, Ordering::Relaxed);
+    SEAT.opening_first_ms.store(99, Ordering::Relaxed);
+    SEAT.opening_reads.store(2, Ordering::Relaxed);
+
+    // Populate XInput fallback/standby latches & Raw standby handle.
+    XINPUT_STATE.use_shm[0].store(true, Ordering::Relaxed);
+    XINPUT_STATE.phys_use_shm[1].store(true, Ordering::Relaxed);
+    XINPUT_STATE.shm_pkt_offset[0].store(42, Ordering::Relaxed);
+    XINPUT_STATE.dead_since_ms[0].store(1234, Ordering::Relaxed);
+    XINPUT_STATE.was_standby.store(true, Ordering::Relaxed);
+    XINPUT_STATE.last_pkt[0].store(77, Ordering::Relaxed);
+    RAW_COUNTERS
+        .standby_raw_handle
+        .store(0x5555, Ordering::Relaxed);
+
+    // Single centralized reset boundary.
+    reset_transient_state();
+
+    assert_eq!(OVERLAY_HOLD.take_held(), (0, 0, 0, 0));
+    assert_eq!(OVERLAY_HOLD.take_reached(), (0, 0, 0, 0));
+    assert!(!OVERLAY_HOLD.key_seen_up[0][0x41].load(Ordering::Relaxed));
+    assert_eq!(
+        OVERLAY_HOLD.reached_cursor_at.load(Ordering::Relaxed),
+        u64::MAX
+    );
+
+    // Configured hotkeys stay claimed, while key-down suppression latches are cleared.
+    assert!(is_overlay_hotkey(0x09));
+    assert!(!suppress_raw_keyboard_hotkey(0x09, true, || false));
+    assert!(!OVERLAY_HOTKEYS.suppress_msg(0x0101, 0x09, || false));
+    set_overlay_hotkeys(&[]);
+
+    assert!(!kbm::KBM_STATE.async_down[0x57].load(Ordering::Relaxed));
+    assert!(!kbm::KBM_STATE.state_down[0x57].load(Ordering::Relaxed));
+    assert!(!kbm::KBM_STATE.toggled[0x57].load(Ordering::Relaxed));
+    assert_eq!(kbm::KBM_STATE.last_cursor.load(Ordering::Relaxed), u64::MAX);
+
+    assert!(!SEAT.shm_pad_held.load(Ordering::Relaxed));
+    assert_eq!(SEAT.opening.load(Ordering::Relaxed), 0);
+    assert_eq!(SEAT.opening_first_ms.load(Ordering::Relaxed), 0);
+    assert_eq!(SEAT.opening_reads.load(Ordering::Relaxed), 0);
+
+    assert!(!XINPUT_STATE.use_shm[0].load(Ordering::Relaxed));
+    assert!(!XINPUT_STATE.phys_use_shm[1].load(Ordering::Relaxed));
+    assert_eq!(XINPUT_STATE.shm_pkt_offset[0].load(Ordering::Relaxed), 0);
+    assert_eq!(XINPUT_STATE.dead_since_ms[0].load(Ordering::Relaxed), 0);
+    assert!(!XINPUT_STATE.was_standby.load(Ordering::Relaxed));
+    assert_eq!(XINPUT_STATE.last_pkt[0].load(Ordering::Relaxed), 0);
+    assert_eq!(RAW_COUNTERS.standby_raw_handle.load(Ordering::Relaxed), 0);
 }

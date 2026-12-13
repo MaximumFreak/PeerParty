@@ -1,0 +1,454 @@
+//! Typed, lock-free global state structs for `hook_input`.
+//!
+//! Hot-path Win32 hook detours read and update these atomics directly without taking locks
+//! so re-entrant calls and high-frequency polling loops never deadlock or regress latency.
+
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
+
+use retour::GenericDetour;
+
+use super::{
+    GetAsyncKeyStateFn, GetAudioDeviceIds, GetBattery, GetCapabilities, GetCapabilitiesEx,
+    GetCursorPosFn, GetDSoundGuids, GetKeyStateFn, GetKeyboardStateFn, GetKeystroke,
+    GetRawInputBuffer, GetRawInputData, GetRawInputDeviceInfo, GetRawInputDeviceList, GetState,
+    SetState, Slots, XInputEnableFn,
+};
+
+/// Each way of reading controllers a split-screen copy's game used, logged once (`first_use`)
+/// so diagnostics identify which API carried stray input.
+pub(super) struct InputApiUsage {
+    pub(super) xinput: AtomicBool,
+    pub(super) raw_hid: AtomicBool,
+    pub(super) raw_buffer: AtomicBool,
+    pub(super) dinput: AtomicBool,
+    pub(super) wgi: AtomicBool,
+    pub(super) wgi_raw: AtomicBool,
+    pub(super) gameinput: AtomicBool,
+    pub(super) winmm: AtomicBool,
+    pub(super) wgi_other: AtomicBool,
+    pub(super) steam_input: AtomicBool,
+}
+
+impl InputApiUsage {
+    pub(super) const fn new() -> Self {
+        Self {
+            xinput: AtomicBool::new(false),
+            raw_hid: AtomicBool::new(false),
+            raw_buffer: AtomicBool::new(false),
+            dinput: AtomicBool::new(false),
+            wgi: AtomicBool::new(false),
+            wgi_raw: AtomicBool::new(false),
+            gameinput: AtomicBool::new(false),
+            winmm: AtomicBool::new(false),
+            wgi_other: AtomicBool::new(false),
+            steam_input: AtomicBool::new(false),
+        }
+    }
+}
+
+pub(super) static API_USAGE: InputApiUsage = InputApiUsage::new();
+
+/// Installed XInput export detours across all loaded `xinput*.dll` variants.
+pub(super) struct XInputDetours {
+    pub(super) states: Slots<GetState, 12>,
+    /// Whether each `states` hook slot is `XInputGetStateEx` (ordinal 100, keeps Guide bit `0x0400`).
+    pub(super) states_is_ex: [AtomicBool; 12],
+    pub(super) keystrokes: Slots<GetKeystroke, 6>,
+    pub(super) set_states: Slots<SetState, 6>,
+    pub(super) capabilities: Slots<GetCapabilities, 6>,
+    pub(super) capabilities_ex: Slots<GetCapabilitiesEx, 6>,
+    pub(super) enables: Slots<XInputEnableFn, 6>,
+    pub(super) batteries: Slots<GetBattery, 6>,
+    pub(super) audio_ids: Slots<GetAudioDeviceIds, 6>,
+    pub(super) dsound_guids: Slots<GetDSoundGuids, 6>,
+}
+
+impl XInputDetours {
+    pub(super) const fn new() -> Self {
+        Self {
+            states: Slots::new(),
+            states_is_ex: [const { AtomicBool::new(false) }; 12],
+            keystrokes: Slots::new(),
+            set_states: Slots::new(),
+            capabilities: Slots::new(),
+            capabilities_ex: Slots::new(),
+            enables: Slots::new(),
+            batteries: Slots::new(),
+            audio_ids: Slots::new(),
+            dsound_guids: Slots::new(),
+        }
+    }
+}
+
+/// Installed Raw Input (`user32.dll`) detours.
+pub(super) struct RawInputDetours {
+    pub(super) info_w: OnceLock<GenericDetour<GetRawInputDeviceInfo>>,
+    pub(super) info_a: OnceLock<GenericDetour<GetRawInputDeviceInfo>>,
+    pub(super) data: OnceLock<GenericDetour<GetRawInputData>>,
+    pub(super) buffer: OnceLock<GenericDetour<GetRawInputBuffer>>,
+    pub(super) list: OnceLock<GenericDetour<GetRawInputDeviceList>>,
+}
+
+impl RawInputDetours {
+    pub(super) const fn new() -> Self {
+        Self {
+            info_w: OnceLock::new(),
+            info_a: OnceLock::new(),
+            data: OnceLock::new(),
+            buffer: OnceLock::new(),
+            list: OnceLock::new(),
+        }
+    }
+}
+
+/// Installed Win32 keyboard/mouse state and cursor position detours.
+pub(super) struct KbmDetours {
+    pub(super) async_key: OnceLock<GenericDetour<GetAsyncKeyStateFn>>,
+    pub(super) key_state: OnceLock<GenericDetour<GetKeyStateFn>>,
+    pub(super) keyboard_state: OnceLock<GenericDetour<GetKeyboardStateFn>>,
+    pub(super) cursor_pos: OnceLock<GenericDetour<GetCursorPosFn>>,
+}
+
+impl KbmDetours {
+    pub(super) const fn new() -> Self {
+        Self {
+            async_key: OnceLock::new(),
+            key_state: OnceLock::new(),
+            keyboard_state: OnceLock::new(),
+            cursor_pos: OnceLock::new(),
+        }
+    }
+}
+
+/// Consolidated detour registry for XInput, Raw Input, and Win32 KBM hooks.
+pub(super) struct InputDetours {
+    pub(super) xinput: XInputDetours,
+    pub(super) raw: RawInputDetours,
+    pub(super) kbm: KbmDetours,
+}
+
+impl InputDetours {
+    pub(super) const fn new() -> Self {
+        Self {
+            xinput: XInputDetours::new(),
+            raw: RawInputDetours::new(),
+            kbm: KbmDetours::new(),
+        }
+    }
+}
+
+pub(super) static DETOURS: InputDetours = InputDetours::new();
+
+/// Claimed `Shift+<vk>` overlay hotkeys (`HostMsg::Hotkeys`) and per-path suppression latches.
+pub(super) struct OverlayHotkeyState {
+    pub(super) claimed: [AtomicBool; 256],
+    pub(super) any_claimed: AtomicBool,
+    pub(super) suppressed_raw: [AtomicBool; 256],
+    pub(super) suppressed_msg: [AtomicBool; 256],
+}
+
+impl OverlayHotkeyState {
+    pub(super) const fn new() -> Self {
+        Self {
+            claimed: [const { AtomicBool::new(false) }; 256],
+            any_claimed: AtomicBool::new(false),
+            suppressed_raw: [const { AtomicBool::new(false) }; 256],
+            suppressed_msg: [const { AtomicBool::new(false) }; 256],
+        }
+    }
+
+    pub(super) fn set(&self, vks: &[u32]) {
+        let mut any = false;
+        for i in 0..256 {
+            let on = vks.contains(&(i as u32));
+            self.claimed[i].store(on, Ordering::Relaxed);
+            if !on {
+                self.suppressed_raw[i].store(false, Ordering::Relaxed);
+                self.suppressed_msg[i].store(false, Ordering::Relaxed);
+            }
+            any |= on;
+        }
+        self.any_claimed.store(any, Ordering::Release);
+    }
+
+    #[inline]
+    pub(super) fn has_any(&self) -> bool {
+        self.any_claimed.load(Ordering::Acquire)
+    }
+
+    #[inline]
+    pub(super) fn is_claimed(&self, vk: u32) -> bool {
+        self.has_any()
+            && usize::try_from(vk)
+                .ok()
+                .and_then(|i| self.claimed.get(i))
+                .is_some_and(|b| b.load(Ordering::Relaxed))
+    }
+
+    pub(super) fn suppress_raw(
+        &self,
+        vk: u16,
+        is_break: bool,
+        shift_down: impl FnOnce() -> bool,
+    ) -> bool {
+        if !self.is_claimed(u32::from(vk)) {
+            return false;
+        }
+        let idx = vk as usize;
+        if !is_break && shift_down() {
+            self.suppressed_raw[idx].store(true, Ordering::Relaxed);
+            return true;
+        }
+        if is_break {
+            return self.suppressed_raw[idx].swap(false, Ordering::Relaxed);
+        }
+        false
+    }
+
+    pub(super) fn suppress_msg(
+        &self,
+        msg: u32,
+        wparam: usize,
+        shift_down: impl Fn() -> bool,
+    ) -> bool {
+        if !self.has_any() {
+            return false;
+        }
+        const WM_KEYDOWN: u32 = 0x0100;
+        const WM_KEYUP: u32 = 0x0101;
+        const WM_SYSKEYDOWN: u32 = 0x0104;
+        const WM_SYSKEYUP: u32 = 0x0105;
+        let vk = (wparam & 0xFF) as u32;
+        if !self.is_claimed(vk) {
+            return false;
+        }
+        match msg {
+            WM_KEYDOWN | WM_SYSKEYDOWN if shift_down() => {
+                self.suppressed_msg[vk as usize].store(true, Ordering::Relaxed);
+                true
+            }
+            WM_KEYUP | WM_SYSKEYUP => {
+                self.suppressed_msg[vk as usize].swap(false, Ordering::Relaxed)
+            }
+            _ => false,
+        }
+    }
+
+    /// Clears transient key-down suppression latches without modifying configured hotkeys.
+    pub(super) fn reset_suppressed(&self) {
+        for flag in &self.suppressed_raw {
+            flag.store(false, Ordering::Relaxed);
+        }
+        for flag in &self.suppressed_msg {
+            flag.store(false, Ordering::Relaxed);
+        }
+    }
+}
+
+pub(super) static OVERLAY_HOTKEYS: OverlayHotkeyState = OverlayHotkeyState::new();
+
+/// Per-overlay-opening counters and edge detectors for input held back vs. input that
+/// reached the game while the overlay was visible.
+pub(super) struct OverlayHoldCounters {
+    /// Reads held back while the overlay showed: XInput states, raw-input reports.
+    pub(super) held_xinput: AtomicU32,
+    pub(super) held_raw: AtomicU32,
+    /// Raw-input keyboard and mouse reports held while the overlay showed in a copy not in
+    /// split screen (`keep_raw`): counted apart from `held_raw` (controllers).
+    pub(super) held_raw_keys: AtomicU32,
+    pub(super) held_raw_mouse: AtomicU32,
+    /// Keyboard and mouse input that still reached the game while the overlay showed.
+    pub(super) reached_raw_keys: AtomicU32,
+    pub(super) reached_raw_mouse: AtomicU32,
+    pub(super) reached_keys: AtomicU32,
+    pub(super) reached_cursor: AtomicU32,
+    /// Per key-state path (`GetAsyncKeyState`, `GetKeyState`, `GetKeyboardState`), keys
+    /// answered up during this opening.
+    pub(super) key_seen_up: [[AtomicBool; 256]; 3],
+    /// Last cursor position answered during this opening, packed like `KbmState::last_cursor`.
+    pub(super) reached_cursor_at: AtomicU64,
+}
+
+impl OverlayHoldCounters {
+    pub(super) const fn new() -> Self {
+        Self {
+            held_xinput: AtomicU32::new(0),
+            held_raw: AtomicU32::new(0),
+            held_raw_keys: AtomicU32::new(0),
+            held_raw_mouse: AtomicU32::new(0),
+            reached_raw_keys: AtomicU32::new(0),
+            reached_raw_mouse: AtomicU32::new(0),
+            reached_keys: AtomicU32::new(0),
+            reached_cursor: AtomicU32::new(0),
+            key_seen_up: [const { [const { AtomicBool::new(false) }; 256] }; 3],
+            reached_cursor_at: AtomicU64::new(u64::MAX),
+        }
+    }
+
+    pub(super) fn take_held(&self) -> (u32, u32, u32, u32) {
+        (
+            self.held_xinput.swap(0, Ordering::Relaxed),
+            self.held_raw.swap(0, Ordering::Relaxed),
+            self.held_raw_keys.swap(0, Ordering::Relaxed),
+            self.held_raw_mouse.swap(0, Ordering::Relaxed),
+        )
+    }
+
+    pub(super) fn take_reached(&self) -> (u32, u32, u32, u32) {
+        let counts = (
+            self.reached_raw_keys.swap(0, Ordering::Relaxed),
+            self.reached_raw_mouse.swap(0, Ordering::Relaxed),
+            self.reached_keys.swap(0, Ordering::Relaxed),
+            self.reached_cursor.swap(0, Ordering::Relaxed),
+        );
+        for path in &self.key_seen_up {
+            for k in path {
+                k.store(false, Ordering::Relaxed);
+            }
+        }
+        self.reached_cursor_at.store(u64::MAX, Ordering::Relaxed);
+        counts
+    }
+
+    pub(super) fn reset_transient(&self) {
+        let _ = self.take_held();
+        let _ = self.take_reached();
+    }
+}
+
+pub(super) static OVERLAY_HOLD: OverlayHoldCounters = OverlayHoldCounters::new();
+
+/// Snapshot of 30-second XInput diagnostic counters taken by `log_summary`.
+pub(super) struct XInputDiagnostics {
+    pub(super) calls: u32,
+    pub(super) ok: u32,
+    pub(super) err: u32,
+    pub(super) active: u32,
+    pub(super) absent: u32,
+    pub(super) standby: u32,
+    pub(super) reentrant: u32,
+    pub(super) absent_by_pad: [u32; 4],
+}
+
+/// Lock-free XInput hot-path counters, standby tracking, and SHM-fallback latches.
+pub(super) struct XInputRuntimeState {
+    pub(super) calls: AtomicU32,
+    pub(super) ok: AtomicU32,
+    pub(super) err: AtomicU32,
+    pub(super) active: AtomicU32,
+    pub(super) absent: AtomicU32,
+    pub(super) standby: AtomicU32,
+    pub(super) reentrant: AtomicU32,
+    /// Absent answers by controller index (0..=3, higher in 3).
+    pub(super) absent_by_pad: [AtomicU32; 4],
+    /// When the game last asked XInput for controller 0 (`since_start_ms`; 0 never).
+    pub(super) pad0_at_ms: AtomicU64,
+    /// Last `dwPacketNumber` returned to the game per XInput port `0..3`.
+    pub(super) last_pkt: [AtomicU32; 4],
+    /// True once Standby served at least one probe, for logging Standby -> Connected.
+    pub(super) was_standby: AtomicBool,
+    /// Latched per XInput port `0..3` when in-process `XInputGetState(Ex)` reads at rest
+    /// while SHM has live input.
+    pub(super) use_shm: [AtomicBool; 4],
+    /// Physical XInput slots (`0..4`) that have latched to SHM fallback.
+    pub(super) phys_use_shm: [AtomicBool; 4],
+    pub(super) dead_since_ms: [AtomicU64; 4],
+    pub(super) real_pkt: [AtomicU32; 4],
+    /// Offset added to SHM's `packet_number` once `use_shm[port]` latches.
+    pub(super) shm_pkt_offset: [AtomicU32; 4],
+}
+
+impl XInputRuntimeState {
+    pub(super) const fn new() -> Self {
+        Self {
+            calls: AtomicU32::new(0),
+            ok: AtomicU32::new(0),
+            err: AtomicU32::new(0),
+            active: AtomicU32::new(0),
+            absent: AtomicU32::new(0),
+            standby: AtomicU32::new(0),
+            reentrant: AtomicU32::new(0),
+            absent_by_pad: [const { AtomicU32::new(0) }; 4],
+            pad0_at_ms: AtomicU64::new(0),
+            last_pkt: [const { AtomicU32::new(0) }; 4],
+            was_standby: AtomicBool::new(false),
+            use_shm: [const { AtomicBool::new(false) }; 4],
+            phys_use_shm: [const { AtomicBool::new(false) }; 4],
+            dead_since_ms: [const { AtomicU64::new(0) }; 4],
+            real_pkt: [const { AtomicU32::new(0) }; 4],
+            shm_pkt_offset: [const { AtomicU32::new(0) }; 4],
+        }
+    }
+
+    pub(super) fn reset_shm_fallback(&self) {
+        for i in 0..4 {
+            self.use_shm[i].store(false, Ordering::Release);
+            self.phys_use_shm[i].store(false, Ordering::Release);
+            self.shm_pkt_offset[i].store(0, Ordering::Relaxed);
+            self.dead_since_ms[i].store(0, Ordering::Relaxed);
+        }
+    }
+
+    pub(super) fn take_diagnostics(&self) -> XInputDiagnostics {
+        let take = |a: &AtomicU32| a.swap(0, Ordering::Relaxed);
+        XInputDiagnostics {
+            calls: take(&self.calls),
+            ok: take(&self.ok),
+            err: take(&self.err),
+            active: take(&self.active),
+            absent: take(&self.absent),
+            standby: take(&self.standby),
+            reentrant: take(&self.reentrant),
+            absent_by_pad: self.absent_by_pad.each_ref().map(take),
+        }
+    }
+
+    pub(super) fn reset_transient(&self) {
+        self.reset_shm_fallback();
+        self.was_standby.store(false, Ordering::Relaxed);
+        for pkt in &self.last_pkt {
+            pkt.store(0, Ordering::Relaxed);
+        }
+    }
+}
+
+pub(super) static XINPUT_STATE: XInputRuntimeState = XInputRuntimeState::new();
+
+/// Lock-free Raw Input & WinMM counters and cloaked standby handle state.
+pub(super) struct RawCounters {
+    /// Cloaked Raw Input `&IG_` anchor handle exposed while in Standby (0 when none).
+    pub(super) standby_raw_handle: AtomicIsize,
+    pub(super) raw_list_probes: AtomicU32,
+    pub(super) winmm_probes: AtomicU32,
+    pub(super) raw_hid_kept: AtomicU32,
+    pub(super) raw_hid_dropped: AtomicU32,
+}
+
+impl RawCounters {
+    pub(super) const fn new() -> Self {
+        Self {
+            standby_raw_handle: AtomicIsize::new(0),
+            raw_list_probes: AtomicU32::new(0),
+            winmm_probes: AtomicU32::new(0),
+            raw_hid_kept: AtomicU32::new(0),
+            raw_hid_dropped: AtomicU32::new(0),
+        }
+    }
+
+    pub(super) fn take_diagnostics(&self) -> (u32, u32, u32, u32) {
+        let take = |a: &AtomicU32| a.swap(0, Ordering::Relaxed);
+        (
+            take(&self.raw_hid_kept),
+            take(&self.raw_hid_dropped),
+            take(&self.raw_list_probes),
+            take(&self.winmm_probes),
+        )
+    }
+
+    pub(super) fn clear_standby_handle(&self) -> isize {
+        self.standby_raw_handle.swap(0, Ordering::Relaxed)
+    }
+}
+
+pub(super) static RAW_COUNTERS: RawCounters = RawCounters::new();

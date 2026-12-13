@@ -55,18 +55,41 @@ type Rumble = unsafe extern "system" fn(usize, *const u8);
 type Create = unsafe extern "system" fn(*mut usize) -> i32;
 type Initialize = unsafe extern "system" fn(*const [u8; 16], *mut usize) -> i32;
 
-static CREATE: Slots<Create, 2> = Slots::new();
-static INITIALIZE: Slots<Initialize, 2> = Slots::new();
-static BUSY: AtomicBool = AtomicBool::new(false);
-static CURRENT: Slots<Current, 8> = Slots::new();
-static NEXT: Slots<Next, 8> = Slots::new();
-static REGISTER_V0: Slots<RegisterV0, 2> = Slots::new();
-static REGISTER: Slots<Register, 6> = Slots::new();
-static REGISTER_DEVICE: Slots<RegisterDevice, 8> = Slots::new();
-static STOP_CALLBACK: Slots<StopCallback, 8> = Slots::new();
-static UNREGISTER_V0: Slots<UnregisterV0, 2> = Slots::new();
-static UNREGISTER: Slots<Unregister, 6> = Slots::new();
-static RUMBLE: Slots<Rumble, 2> = Slots::new();
+struct GameInputDetours {
+    create: Slots<Create, 2>,
+    initialize: Slots<Initialize, 2>,
+    busy: AtomicBool,
+    current: Slots<Current, 8>,
+    next: Slots<Next, 8>,
+    register_v0: Slots<RegisterV0, 2>,
+    register: Slots<Register, 6>,
+    register_device: Slots<RegisterDevice, 8>,
+    stop_callback: Slots<StopCallback, 8>,
+    unregister_v0: Slots<UnregisterV0, 2>,
+    unregister: Slots<Unregister, 6>,
+    rumble: Slots<Rumble, 2>,
+}
+
+impl GameInputDetours {
+    const fn new() -> Self {
+        Self {
+            create: Slots::new(),
+            initialize: Slots::new(),
+            busy: AtomicBool::new(false),
+            current: Slots::new(),
+            next: Slots::new(),
+            register_v0: Slots::new(),
+            register: Slots::new(),
+            register_device: Slots::new(),
+            stop_callback: Slots::new(),
+            unregister_v0: Slots::new(),
+            unregister: Slots::new(),
+            rumble: Slots::new(),
+        }
+    }
+}
+
+static DETOURS: GameInputDetours = GameInputDetours::new();
 /// Readings held while blocked: (kind, device, reading, AddRef'd).
 static HELD: Mutex<Vec<(u32, usize, usize)>> = Mutex::new(Vec::new());
 /// The vtables of the v0..v3 interfaces found (`GetPreviousReading` is at slot 6 there).
@@ -91,8 +114,21 @@ const DEVICE_CONNECTED: u32 = 0x0010_0000;
 /// (keyboard, mouse, controllers; a mask naming two counts in both), and the last one
 /// `current` handed out for each: the same reading handed out again isn't new input.
 /// Read and reset by `take_reached` when the overlay hides.
-static REACHED: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
-static LAST_HANDED: [AtomicUsize; 3] = [const { AtomicUsize::new(0) }; 3];
+struct GameInputReached {
+    counts: [AtomicU32; 3],
+    last_handed: [AtomicUsize; 3],
+}
+
+impl GameInputReached {
+    const fn new() -> Self {
+        Self {
+            counts: [const { AtomicU32::new(0) }; 3],
+            last_handed: [const { AtomicUsize::new(0) }; 3],
+        }
+    }
+}
+
+static REACHED_STATE: GameInputReached = GameInputReached::new();
 
 /// A reading of `kind` goes to the game: counted while the overlay shows. `newer_only`
 /// (`current`, which a game polls every frame) counts a reading other than the last one
@@ -105,8 +141,11 @@ fn note_reached(kind: u32, reading: usize, newer_only: bool) {
         .into_iter()
         .enumerate()
     {
-        if asked && !(newer_only && LAST_HANDED[i].swap(reading, Ordering::Relaxed) == reading) {
-            REACHED[i].fetch_add(1, Ordering::Relaxed);
+        if asked
+            && !(newer_only
+                && REACHED_STATE.last_handed[i].swap(reading, Ordering::Relaxed) == reading)
+        {
+            REACHED_STATE.counts[i].fetch_add(1, Ordering::Relaxed);
         }
     }
 }
@@ -114,10 +153,11 @@ fn note_reached(kind: u32, reading: usize, newer_only: bool) {
 /// The counts of `note_reached` (keyboard, mouse, controllers) for the opening that ended;
 /// the next starts from none.
 pub(super) fn take_reached() -> [u32; 3] {
-    LAST_HANDED
+    REACHED_STATE
+        .last_handed
         .iter()
         .for_each(|l| l.store(0, Ordering::Relaxed));
-    [0, 1, 2].map(|i| REACHED[i].swap(0, Ordering::Relaxed))
+    [0, 1, 2].map(|i| REACHED_STATE.counts[i].swap(0, Ordering::Relaxed))
 }
 
 /// Whether reads of `kind` are held back under `BlockAll` (anything but keyboard and
@@ -149,7 +189,7 @@ fn filtered(kind: u32) -> Option<InputSnapshot> {
     match policy() {
         Policy::Virtual(snap) if held_kind(kind) => {
             super::first_use(
-                &super::USED_GAMEINPUT,
+                &super::API_USAGE.gameinput,
                 "GameInput controllers (its own device's readings only)",
             );
             Some(snap)
@@ -208,10 +248,15 @@ pub fn module_loaded(name: &str) {
     let Some(m) = module(name) else { return };
     let mut n = 0;
     if let Some(a) = proc_addr(m, c"GameInputCreate".as_ptr().cast()) {
-        n += arm(&CREATE, a, create_detours(), "GameInputCreate");
+        n += arm(&DETOURS.create, a, create_detours(), "GameInputCreate");
     }
     if let Some(a) = proc_addr(m, c"GameInputInitialize".as_ptr().cast()) {
-        n += arm(&INITIALIZE, a, initialize_detours(), "GameInputInitialize");
+        n += arm(
+            &DETOURS.initialize,
+            a,
+            initialize_detours(),
+            "GameInputInitialize",
+        );
     }
     if n > 0 {
         log!(
@@ -225,7 +270,7 @@ fn create_detours() -> [Create; 2] {
 }
 
 fn create(i: usize, out: *mut usize) -> i32 {
-    let Some(h) = CREATE.hooks[i].get() else {
+    let Some(h) = DETOURS.create.hooks[i].get() else {
         return NOT_FOUND;
     };
     let hr = unsafe { h.call(out) };
@@ -240,7 +285,7 @@ fn initialize_detours() -> [Initialize; 2] {
 }
 
 fn initialize(i: usize, iid: *const [u8; 16], out: *mut usize) -> i32 {
-    let Some(h) = INITIALIZE.hooks[i].get() else {
+    let Some(h) = DETOURS.initialize.hooks[i].get() else {
         return NOT_FOUND;
     };
     let hr = unsafe { h.call(iid, out) };
@@ -254,13 +299,13 @@ fn initialize(i: usize, iid: *const [u8; 16], out: *mut usize) -> i32 {
 /// answers the v0 interface and maybe later ones): its methods are hooked through it,
 /// on the game's own thread (never the loader lock).
 fn created(obj: usize, legacy: bool) {
-    if obj == 0 || crate::watch::in_loader() || BUSY.swap(true, Ordering::AcqRel) {
+    if obj == 0 || crate::watch::in_loader() || DETOURS.busy.swap(true, Ordering::AcqRel) {
         return;
     }
     let mut found = Vec::new();
     collect(obj, legacy, &mut found);
     let n = hook_found(&found);
-    BUSY.store(false, Ordering::Release);
+    DETOURS.busy.store(false, Ordering::Release);
     if n > 0 {
         log!(
             "input: GameInput created: {n} of its methods hooked ({} interface versions)",
@@ -333,16 +378,21 @@ fn versions() -> Vec<Found> {
 /// Calls the real `GameInputCreate` at `addr` (through its hook's original once hooked:
 /// the hook would hook the object it makes, which `versions` does itself).
 fn call_create(addr: usize, out: &mut usize) -> i32 {
-    let i = CREATE.addrs.lock().iter().position(|a| *a == addr);
-    match i.and_then(|i| CREATE.hooks[i].get()) {
+    let i = DETOURS.create.addrs.lock().iter().position(|a| *a == addr);
+    match i.and_then(|i| DETOURS.create.hooks[i].get()) {
         Some(h) => unsafe { h.call(out) },
         None => unsafe { std::mem::transmute::<usize, Create>(addr)(out) },
     }
 }
 
 fn call_initialize(addr: usize, iid: &[u8; 16], out: &mut usize) -> i32 {
-    let i = INITIALIZE.addrs.lock().iter().position(|a| *a == addr);
-    match i.and_then(|i| INITIALIZE.hooks[i].get()) {
+    let i = DETOURS
+        .initialize
+        .addrs
+        .lock()
+        .iter()
+        .position(|a| *a == addr);
+    match i.and_then(|i| DETOURS.initialize.hooks[i].get()) {
         Some(h) => unsafe { h.call(iid, out) },
         None => unsafe { std::mem::transmute::<usize, Initialize>(addr)(iid, out) },
     }
@@ -351,8 +401,8 @@ fn call_initialize(addr: usize, iid: &[u8; 16], out: &mut usize) -> i32 {
 /// Calls the real `IGameInput::GetCurrentReading` on `gi` (bypassing our detour).
 fn call_current(gi: usize, kind: u32, device: usize, out: &mut usize) -> i32 {
     let addr = unsafe { *(*(gi as *const *const usize)).add(4) };
-    let i = CURRENT.addrs.lock().iter().position(|a| *a == addr);
-    match i.and_then(|i| CURRENT.hooks[i].get()) {
+    let i = DETOURS.current.addrs.lock().iter().position(|a| *a == addr);
+    match i.and_then(|i| DETOURS.current.hooks[i].get()) {
         Some(h) => unsafe { h.call(gi, kind, device, out) },
         None => unsafe { std::mem::transmute::<usize, Current>(addr)(gi, kind, device, out) },
     }
@@ -369,12 +419,12 @@ unsafe fn query(obj: usize, iid: &[u8; 16]) -> Option<usize> {
 /// Hooks the methods of every interface version GameInput's DLLs answer (by objects of
 /// the hook's own). Never under the loader lock (`input::install` sees to it).
 pub fn install() -> usize {
-    if crate::watch::in_loader() || BUSY.swap(true, Ordering::AcqRel) {
+    if crate::watch::in_loader() || DETOURS.busy.swap(true, Ordering::AcqRel) {
         return 0;
     }
     let found = versions();
     let n = hook_found(&found);
-    BUSY.store(false, Ordering::Release);
+    DETOURS.busy.store(false, Ordering::Release);
     n
 }
 
@@ -394,27 +444,27 @@ fn hook_found(found: &[Found]) -> usize {
             }
         }
         n += arm(
-            &CURRENT,
+            &DETOURS.current,
             unsafe { *f.vt.add(4) },
             current_detours(),
             "IGameInput::GetCurrentReading",
         );
         n += arm(
-            &NEXT,
+            &DETOURS.next,
             unsafe { *f.vt.add(5) },
             next_detours(),
             "IGameInput::GetNextReading",
         );
         n += if f.api == Api::V0 {
             arm(
-                &REGISTER_V0,
+                &DETOURS.register_v0,
                 unsafe { *f.vt.add(8) },
                 register_v0_detours(),
                 "IGameInput::RegisterReadingCallback (v0)",
             )
         } else {
             arm(
-                &REGISTER,
+                &DETOURS.register,
                 unsafe { *f.vt.add(7) },
                 register_detours(),
                 "IGameInput::RegisterReadingCallback",
@@ -423,19 +473,19 @@ fn hook_found(found: &[Found]) -> usize {
         match f.api {
             Api::V0 => {
                 n += arm(
-                    &REGISTER_DEVICE,
+                    &DETOURS.register_device,
                     unsafe { *f.vt.add(9) },
                     register_device_detours(),
                     "IGameInput::RegisterDeviceCallback (v0)",
                 );
                 n += arm(
-                    &STOP_CALLBACK,
+                    &DETOURS.stop_callback,
                     unsafe { *f.vt.add(12) },
                     stop_callback_detours(),
                     "IGameInput::StopCallback (v0)",
                 );
                 n += arm(
-                    &UNREGISTER_V0,
+                    &DETOURS.unregister_v0,
                     unsafe { *f.vt.add(13) },
                     per_slot!(UnregisterV0, [0, 1], unregister_v0, (this: usize, token: u64, timeout: u64) -> bool),
                     "IGameInput::UnregisterCallback (v0)",
@@ -443,19 +493,19 @@ fn hook_found(found: &[Found]) -> usize {
             }
             Api::V1To3 => {
                 n += arm(
-                    &REGISTER_DEVICE,
+                    &DETOURS.register_device,
                     unsafe { *f.vt.add(8) },
                     register_device_detours(),
                     "IGameInput::RegisterDeviceCallback",
                 );
                 n += arm(
-                    &STOP_CALLBACK,
+                    &DETOURS.stop_callback,
                     unsafe { *f.vt.add(11) },
                     stop_callback_detours(),
                     "IGameInput::StopCallback",
                 );
                 n += arm(
-                    &UNREGISTER,
+                    &DETOURS.unregister,
                     unsafe { *f.vt.add(12) },
                     per_slot!(Unregister, [0, 1, 2, 3, 4, 5], unregister, (this: usize, token: u64) -> bool),
                     "IGameInput::UnregisterCallback",
@@ -463,7 +513,7 @@ fn hook_found(found: &[Found]) -> usize {
             }
             Api::Unknown => {
                 n += arm(
-                    &UNREGISTER,
+                    &DETOURS.unregister,
                     unsafe { *f.vt.add(12) },
                     per_slot!(Unregister, [0, 1, 2, 3, 4, 5], unregister, (this: usize, token: u64) -> bool),
                     "IGameInput::UnregisterCallback",
@@ -815,7 +865,7 @@ fn current_detours() -> [Current; 8] {
 }
 
 fn current(i: usize, this: usize, kind: u32, device: usize, out: *mut usize) -> i32 {
-    let Some(h) = CURRENT.hooks[i].get() else {
+    let Some(h) = DETOURS.current.hooks[i].get() else {
         return NOT_FOUND;
     };
     if out.is_null() {
@@ -905,7 +955,7 @@ fn next_detours() -> [Next; 8] {
 }
 
 fn next(i: usize, this: usize, reference: usize, kind: u32, device: usize, out: *mut usize) -> i32 {
-    let Some(h) = NEXT.hooks[i].get() else {
+    let Some(h) = DETOURS.next.hooks[i].get() else {
         return NOT_FOUND;
     };
     if out.is_null() {
@@ -1137,7 +1187,7 @@ crate::sys::ffi::ffi_fn! {
         if device == 0 {
             return;
         }
-        super::first_use(&super::USED_GAMEINPUT, "GameInput controllers (its own device's callbacks and readings only)");
+        super::first_use(&super::API_USAGE.gameinput, "GameInput controllers (its own device's callbacks and readings only)");
         hook_rumble(device);
         let Some(dev_id) = identity(device) else { return };
         note_seen_device(dev_id, device, timestamp, current_status);
@@ -1454,7 +1504,7 @@ fn register_v0(
     callback: usize,
     token: *mut u64,
 ) -> i32 {
-    let Some(h) = REGISTER_V0.hooks[i].get() else {
+    let Some(h) = DETOURS.register_v0.hooks[i].get() else {
         return NOT_FOUND;
     };
     register_reading(
@@ -1492,7 +1542,7 @@ fn register(
     callback: usize,
     token: *mut u64,
 ) -> i32 {
-    let Some(h) = REGISTER.hooks[i].get() else {
+    let Some(h) = DETOURS.register.hooks[i].get() else {
         return NOT_FOUND;
     };
     register_reading(
@@ -1522,7 +1572,7 @@ fn register_device(
     callback: usize,
     token: *mut u64,
 ) -> i32 {
-    let Some(h) = REGISTER_DEVICE.hooks[i].get() else {
+    let Some(h) = DETOURS.register_device.hooks[i].get() else {
         return NOT_FOUND;
     };
     if callback == 0 || !held_kind(kind) {
@@ -1634,7 +1684,7 @@ fn stop_device_relay(token: u64) {
 
 fn stop_callback(i: usize, this: usize, token: u64) {
     stop_device_relay(token);
-    if let Some(h) = STOP_CALLBACK.hooks[i].get() {
+    if let Some(h) = DETOURS.stop_callback.hooks[i].get() {
         unsafe { h.call(this, token) };
     }
 }
@@ -1647,14 +1697,14 @@ fn unregister_common(token: u64, call: impl FnOnce() -> bool) -> bool {
 }
 
 fn unregister_v0(i: usize, this: usize, token: u64, timeout: u64) -> bool {
-    let Some(h) = UNREGISTER_V0.hooks[i].get() else {
+    let Some(h) = DETOURS.unregister_v0.hooks[i].get() else {
         return false;
     };
     unregister_common(token, || unsafe { h.call(this, token, timeout) })
 }
 
 fn unregister(i: usize, this: usize, token: u64) -> bool {
-    let Some(h) = UNREGISTER.hooks[i].get() else {
+    let Some(h) = DETOURS.unregister.hooks[i].get() else {
         return false;
     };
     unregister_common(token, || unsafe { h.call(this, token) })
@@ -1704,7 +1754,7 @@ fn hook_rumble(dev: usize) {
     release(d);
     if !TRIED.swap(true, Ordering::Relaxed)
         && arm(
-            &RUMBLE,
+            &DETOURS.rumble,
             at,
             per_slot!(Rumble, [0, 1], rumble, (this: usize, params: *const u8) -> ()),
             "IGameInputDevice::SetRumbleState",
@@ -1718,7 +1768,7 @@ fn hook_rumble(dev: usize) {
 
 /// Rumble in split screen: another player's device keeps still.
 fn rumble(i: usize, this: usize, params: *const u8) {
-    let Some(h) = RUMBLE.hooks[i].get() else {
+    let Some(h) = DETOURS.rumble.hooks[i].get() else {
         return;
     };
     if matches!(super::topology(), Policy::Virtual(_)) {
@@ -1744,7 +1794,7 @@ pub(super) fn reads_hooked() -> usize {
             .filter(|a| **a != 0 && **a != usize::MAX)
             .count()
     };
-    n(&CURRENT.addrs) + n(&NEXT.addrs)
+    n(&DETOURS.current.addrs) + n(&DETOURS.next.addrs)
 }
 
 #[cfg(test)]
@@ -2065,15 +2115,18 @@ mod tests {
         let hooked8 = |a: &Mutex<[usize; 8]>| a.lock().iter().filter(|a| **a != 0).count();
         if found.iter().any(|f| f.api != Api::V0) {
             assert!(
-                hooked6(&REGISTER.addrs) > 0,
+                hooked6(&DETOURS.register.addrs) > 0,
                 "v1+ RegisterReadingCallback hooked"
             );
         }
         assert!(
-            hooked8(&REGISTER_DEVICE.addrs) > 0,
+            hooked8(&DETOURS.register_device.addrs) > 0,
             "RegisterDeviceCallback hooked"
         );
-        assert!(hooked8(&STOP_CALLBACK.addrs) > 0, "StopCallback hooked");
+        assert!(
+            hooked8(&DETOURS.stop_callback.addrs) > 0,
+            "StopCallback hooked"
+        );
 
         static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         unsafe extern "system" fn game(_: u64, context: usize, _: usize) {

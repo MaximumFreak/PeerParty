@@ -36,14 +36,33 @@ type Item = unsafe extern "system" fn(usize, u32, *mut usize) -> i32;
 type GetClassObject = unsafe extern "system" fn(*const Guid, *const Guid, *mut usize) -> i32;
 type CreateInstance = unsafe extern "system" fn(usize, usize, *const Guid, *mut usize) -> i32;
 
-static ENUM: OnceLock<GenericDetour<EnumEndpoints>> = OnceLock::new();
-static DEFAULT: OnceLock<GenericDetour<GetDefault>> = OnceLock::new();
-static GET_DEVICE: OnceLock<GenericDetour<GetDevice>> = OnceLock::new();
-static COUNT: OnceLock<GenericDetour<GetCount>> = OnceLock::new();
-static ITEM: OnceLock<GenericDetour<Item>> = OnceLock::new();
-static CLASS_OBJECT: OnceLock<GenericDetour<GetClassObject>> = OnceLock::new();
-static CREATE: OnceLock<GenericDetour<CreateInstance>> = OnceLock::new();
-static BUSY: AtomicBool = AtomicBool::new(false);
+struct AudioDetours {
+    enum_endpoints: OnceLock<GenericDetour<EnumEndpoints>>,
+    default: OnceLock<GenericDetour<GetDefault>>,
+    get_device: OnceLock<GenericDetour<GetDevice>>,
+    count: OnceLock<GenericDetour<GetCount>>,
+    item: OnceLock<GenericDetour<Item>>,
+    class_object: OnceLock<GenericDetour<GetClassObject>>,
+    create: OnceLock<GenericDetour<CreateInstance>>,
+    busy: AtomicBool,
+}
+
+impl AudioDetours {
+    const fn new() -> Self {
+        Self {
+            enum_endpoints: OnceLock::new(),
+            default: OnceLock::new(),
+            get_device: OnceLock::new(),
+            count: OnceLock::new(),
+            item: OnceLock::new(),
+            class_object: OnceLock::new(),
+            create: OnceLock::new(),
+            busy: AtomicBool::new(false),
+        }
+    }
+}
+
+static DETOURS: AudioDetours = AudioDetours::new();
 
 thread_local! {
     /// PeerParty's own calls on this thread (voice chat): every endpoint.
@@ -146,7 +165,7 @@ pub fn install() {
     if let Some(m) = module("mmdevapi.dll")
         && let Some(a) = proc_addr(m, c"DllGetClassObject".as_ptr().cast())
         && arm(
-            &CLASS_OBJECT,
+            &DETOURS.class_object,
             a,
             class_object as GetClassObject,
             "mmdevapi DllGetClassObject",
@@ -156,7 +175,7 @@ pub fn install() {
             "input: sound devices: mmdevapi's class object hooked (the game's first enumerator leaves out other players' controllers' sound devices)"
         );
     }
-    if ENUM.get().is_some() || BUSY.swap(true, Ordering::Relaxed) {
+    if DETOURS.enum_endpoints.get().is_some() || DETOURS.busy.swap(true, Ordering::Relaxed) {
         return;
     }
     let spawned = std::thread::Builder::new().name("peerparty-audio".into()).spawn(|| {
@@ -164,10 +183,10 @@ pub fn install() {
         if n > 0 {
             log!("input: sound devices: {n} enumerator calls hooked (other players' controllers' sound devices are left out)");
         }
-        BUSY.store(false, Ordering::Relaxed);
+        DETOURS.busy.store(false, Ordering::Relaxed);
     });
     if spawned.is_err() {
-        BUSY.store(false, Ordering::Relaxed);
+        DETOURS.busy.store(false, Ordering::Relaxed);
     }
 }
 
@@ -203,40 +222,40 @@ unsafe fn install_on_own_thread() -> usize {
 fn hook_enumerator(e: usize) -> usize {
     let mut n = 0;
     n += arm(
-        &ENUM,
+        &DETOURS.enum_endpoints,
         slot(e, 3),
         enum_endpoints as EnumEndpoints,
         "EnumAudioEndpoints",
     );
     n += arm(
-        &DEFAULT,
+        &DETOURS.default,
         slot(e, 4),
         default_endpoint as GetDefault,
         "GetDefaultAudioEndpoint",
     );
     n += arm(
-        &GET_DEVICE,
+        &DETOURS.get_device,
         slot(e, 5),
         get_device as GetDevice,
         "GetDevice",
     );
-    if COUNT.get().is_none() {
+    if DETOURS.count.get().is_none() {
         // A collection, for its class's methods: every endpoint, any state (through the
         // real call: the hooked one may leave some out).
         let mut coll = 0usize;
-        match ENUM.get() {
+        match DETOURS.enum_endpoints.get() {
             Some(h) => unsafe { h.call(e, 2, 0xF, &mut coll) },
             None => vcall!(e, 3, fn(u32, u32, *mut usize) -> i32, 2, 0xF, &mut coll),
         };
         if coll != 0 {
             n += arm(
-                &COUNT,
+                &DETOURS.count,
                 slot(coll, 3),
                 get_count as GetCount,
                 "IMMDeviceCollection::GetCount",
             );
             n += arm(
-                &ITEM,
+                &DETOURS.item,
                 slot(coll, 4),
                 item as Item,
                 "IMMDeviceCollection::Item",
@@ -252,13 +271,13 @@ crate::sys::ffi::ffi_fn! {
     /// factory's `CreateInstance` is hooked, which hooks the enumerator it makes. COM calls
     /// this once the DLL has loaded, outside the loader lock.
     unsafe extern "system" fn class_object(clsid: *const Guid, iid: *const Guid, out: *mut usize) -> i32 {
-        let Some(h) = CLASS_OBJECT.get() else { return E_NOTFOUND };
+        let Some(h) = DETOURS.class_object.get() else { return E_NOTFOUND };
         let hr = unsafe { h.call(clsid, iid, out) };
-        if hr >= 0 && !clsid.is_null() && !out.is_null() && unsafe { *out } != 0 && unsafe { &*clsid }.same(&CLSID_MM_ENUMERATOR) && CREATE.get().is_none() {
+        if hr >= 0 && !clsid.is_null() && !out.is_null() && unsafe { *out } != 0 && unsafe { &*clsid }.same(&CLSID_MM_ENUMERATOR) && DETOURS.create.get().is_none() {
             let factory = unsafe { *out };
             // IClassFactory::CreateInstance is slot 3.
             let at = unsafe { *(*(factory as *const *const usize)).add(3) };
-            arm(&CREATE, at, create_instance as CreateInstance, "mmdevapi IClassFactory::CreateInstance");
+            arm(&DETOURS.create, at, create_instance as CreateInstance, "mmdevapi IClassFactory::CreateInstance");
         }
         hr
     }
@@ -266,9 +285,9 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn create_instance(this: usize, outer: usize, iid: *const Guid, out: *mut usize) -> i32 {
-        let Some(h) = CREATE.get() else { return E_NOTFOUND };
+        let Some(h) = DETOURS.create.get() else { return E_NOTFOUND };
         let hr = unsafe { h.call(this, outer, iid, out) };
-        if hr >= 0 && !out.is_null() && unsafe { *out } != 0 && ENUM.get().is_none() && crate::window::in_pane() {
+        if hr >= 0 && !out.is_null() && unsafe { *out } != 0 && DETOURS.enum_endpoints.get().is_none() && crate::window::in_pane() {
             let made = unsafe { *out };
             let mut e = 0usize;
             // The enumerator interface, whichever the game asked for.
@@ -465,7 +484,7 @@ fn left_out(dev: usize) {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn enum_endpoints(this: usize, flow: u32, mask: u32, out: *mut usize) -> i32 {
-        let hr = unsafe { ENUM.get().unwrap().call(this, flow, mask, out) };
+        let hr = unsafe { DETOURS.enum_endpoints.get().unwrap().call(this, flow, mask, out) };
         if hr < 0 || out.is_null() {
             return hr;
         }
@@ -476,7 +495,7 @@ crate::sys::ffi::ffi_fn! {
         if bypassed() {
             return hr;
         }
-        let (Some(count), Some(item)) = (COUNT.get(), ITEM.get()) else { return hr };
+        let (Some(count), Some(item)) = (DETOURS.count.get(), DETOURS.item.get()) else { return hr };
         let containers = others_containers();
         if coll == 0 || containers.is_empty() {
             return hr;
@@ -512,7 +531,7 @@ crate::sys::ffi::ffi_fn! {
     /// The default endpoint, unless it's another player's controller's: then the first
     /// endpoint of its flow left for this copy (none: not found).
     unsafe extern "system" fn default_endpoint(this: usize, flow: u32, role: u32, out: *mut usize) -> i32 {
-        let hr = unsafe { DEFAULT.get().unwrap().call(this, flow, role, out) };
+        let hr = unsafe { DETOURS.default.get().unwrap().call(this, flow, role, out) };
         if hr < 0 || out.is_null() || unsafe { *out } == 0 || bypassed() {
             return hr;
         }
@@ -553,7 +572,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_device(this: usize, id: *const u16, out: *mut usize) -> i32 {
-        let hr = unsafe { GET_DEVICE.get().unwrap().call(this, id, out) };
+        let hr = unsafe { DETOURS.get_device.get().unwrap().call(this, id, out) };
         if hr < 0 || out.is_null() || unsafe { *out } == 0 || bypassed() {
             return hr;
         }
@@ -571,7 +590,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_count(coll: usize, n: *mut u32) -> i32 {
-        let hr = unsafe { COUNT.get().unwrap().call(coll, n) };
+        let hr = unsafe { DETOURS.count.get().unwrap().call(coll, n) };
         if hr >= 0
             && !n.is_null()
             && !bypassed()
@@ -585,7 +604,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn item(coll: usize, i: u32, out: *mut usize) -> i32 {
-        let real = ITEM.get().unwrap();
+        let real = DETOURS.item.get().unwrap();
         if bypassed() {
             return unsafe { real.call(coll, i, out) };
         }

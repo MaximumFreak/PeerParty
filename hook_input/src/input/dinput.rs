@@ -53,25 +53,64 @@ type DevCreateEffect =
     unsafe extern "system" fn(usize, *const [u8; 16], *const u8, *mut usize, usize) -> i32;
 type DevSendCommand = unsafe extern "system" fn(usize, u32) -> i32;
 
-static CREATE: OnceLock<GenericDetour<Create>> = OnceLock::new();
-static CREATE_EX: OnceLock<GenericDetour<Create>> = OnceLock::new();
-static CREATE_A: OnceLock<GenericDetour<CreateLegacy>> = OnceLock::new();
-static CREATE_W: OnceLock<GenericDetour<CreateLegacy>> = OnceLock::new();
-static CREATE_DEVICE: Slots<CreateDevice, 4> = Slots::new();
-static ENUM_DEVICES: Slots<EnumDevices, 4> = Slots::new();
-static DEV_RELEASE: Slots<DevRelease, 4> = Slots::new();
-static DEV_PROPERTY: Slots<DevSetProperty, 4> = Slots::new();
-static DEV_STATE: Slots<DevGetState, 4> = Slots::new();
-static DEV_DATA: Slots<DevGetData, 4> = Slots::new();
-static DEV_FORMAT: Slots<DevSetDataFormat, 4> = Slots::new();
-static DEV_COOP: Slots<DevSetCooperativeLevel, 4> = Slots::new();
-static DEV_EFFECT: Slots<DevCreateEffect, 4> = Slots::new();
-static DEV_COMMAND: Slots<DevSendCommand, 4> = Slots::new();
+struct DirectInputDetours {
+    create: OnceLock<GenericDetour<Create>>,
+    create_ex: OnceLock<GenericDetour<Create>>,
+    create_a: OnceLock<GenericDetour<CreateLegacy>>,
+    create_w: OnceLock<GenericDetour<CreateLegacy>>,
+    create_device: Slots<CreateDevice, 4>,
+    enum_devices: Slots<EnumDevices, 4>,
+    dev_release: Slots<DevRelease, 4>,
+    dev_property: Slots<DevSetProperty, 4>,
+    dev_state: Slots<DevGetState, 4>,
+    dev_data: Slots<DevGetData, 4>,
+    dev_format: Slots<DevSetDataFormat, 4>,
+    dev_coop: Slots<DevSetCooperativeLevel, 4>,
+    dev_effect: Slots<DevCreateEffect, 4>,
+    dev_command: Slots<DevSendCommand, 4>,
+}
 
-/// Reads held back while the overlay showed, and joystick reads in split screen (the
-/// 30-second summary).
-pub(super) static HELD: AtomicU32 = AtomicU32::new(0);
-pub(super) static READS: AtomicU32 = AtomicU32::new(0);
+impl DirectInputDetours {
+    const fn new() -> Self {
+        Self {
+            create: OnceLock::new(),
+            create_ex: OnceLock::new(),
+            create_a: OnceLock::new(),
+            create_w: OnceLock::new(),
+            create_device: Slots::new(),
+            enum_devices: Slots::new(),
+            dev_release: Slots::new(),
+            dev_property: Slots::new(),
+            dev_state: Slots::new(),
+            dev_data: Slots::new(),
+            dev_format: Slots::new(),
+            dev_coop: Slots::new(),
+            dev_effect: Slots::new(),
+            dev_command: Slots::new(),
+        }
+    }
+}
+
+static DETOURS: DirectInputDetours = DirectInputDetours::new();
+
+/// Reads held back while the overlay showed, split-screen joystick reads, and event sequence counter.
+pub(super) struct DirectInputCounters {
+    pub(super) held: AtomicU32,
+    pub(super) reads: AtomicU32,
+    sequence: AtomicU32,
+}
+
+impl DirectInputCounters {
+    const fn new() -> Self {
+        Self {
+            held: AtomicU32::new(0),
+            reads: AtomicU32::new(0),
+            sequence: AtomicU32::new(1),
+        }
+    }
+}
+
+pub(super) static COUNTERS: DirectInputCounters = DirectInputCounters::new();
 
 const E_FAIL: i32 = 0x8000_4005_u32 as i32;
 const DIERR_DEVICENOTREG: i32 = 0x8004_0154_u32 as i32;
@@ -114,7 +153,7 @@ pub(super) fn module_loaded() -> usize {
     let mut n = 0;
     if let Some(m) = module("dinput8.dll") {
         if let Some(a) = proc_addr(m, c"DirectInput8Create".as_ptr().cast()) {
-            n += arm_once(&CREATE, a, create as Create, "DirectInput8Create");
+            n += arm_once(&DETOURS.create, a, create as Create, "DirectInput8Create");
         }
         if !crate::watch::in_loader() {
             n += hook_existing();
@@ -134,13 +173,28 @@ pub(super) fn module_loaded() -> usize {
     }
     if let Some(m) = module("dinput.dll") {
         if let Some(a) = proc_addr(m, c"DirectInputCreateEx".as_ptr().cast()) {
-            n += arm_once(&CREATE_EX, a, create_ex as Create, "DirectInputCreateEx");
+            n += arm_once(
+                &DETOURS.create_ex,
+                a,
+                create_ex as Create,
+                "DirectInputCreateEx",
+            );
         }
         if let Some(a) = proc_addr(m, c"DirectInputCreateA".as_ptr().cast()) {
-            n += arm_once(&CREATE_A, a, create_a as CreateLegacy, "DirectInputCreateA");
+            n += arm_once(
+                &DETOURS.create_a,
+                a,
+                create_a as CreateLegacy,
+                "DirectInputCreateA",
+            );
         }
         if let Some(a) = proc_addr(m, c"DirectInputCreateW".as_ptr().cast()) {
-            n += arm_once(&CREATE_W, a, create_w as CreateLegacy, "DirectInputCreateW");
+            n += arm_once(
+                &DETOURS.create_w,
+                a,
+                create_w as CreateLegacy,
+                "DirectInputCreateW",
+            );
         }
     }
     n
@@ -158,7 +212,7 @@ pub(super) fn hook_existing() -> usize {
         return 0;
     };
     let create = |instance: isize, version: u32, iid: &[u8; 16], out: &mut usize| -> i32 {
-        match CREATE.get() {
+        match DETOURS.create.get() {
             Some(h) => unsafe { h.call(instance, version, iid, out, 0) },
             None => unsafe {
                 std::mem::transmute::<usize, Create>(export)(instance, version, iid, out, 0)
@@ -200,20 +254,25 @@ pub(super) fn hook_existing() -> usize {
 /// The hook of `di`'s interface's `CreateDevice` (its `call` is the real one), once hooked.
 fn real_create_device(di: usize) -> Option<&'static GenericDetour<CreateDevice>> {
     let at = slot(di, 3);
-    let i = CREATE_DEVICE.addrs.lock().iter().position(|a| *a == at)?;
-    CREATE_DEVICE.hooks[i].get()
+    let i = DETOURS
+        .create_device
+        .addrs
+        .lock()
+        .iter()
+        .position(|a| *a == at)?;
+    DETOURS.create_device.hooks[i].get()
 }
 
 /// `IDirectInput8A/W` (and `IDirectInputA/W` / `IDirectInput7A/W`): CreateDevice is slot 3,
 /// EnumDevices slot 4.
 fn hook_input_object(di: usize) -> usize {
     arm(
-        &CREATE_DEVICE,
+        &DETOURS.create_device,
         slot(di, 3),
         per_slot!(CreateDevice, [0, 1, 2, 3], create_device, (this: usize, guid: *const [u8; 16], out: *mut usize, outer: usize) -> i32),
         "IDirectInput::CreateDevice",
     ) + arm(
-        &ENUM_DEVICES,
+        &DETOURS.enum_devices,
         slot(di, 4),
         per_slot!(EnumDevices, [0, 1, 2, 3], enum_devices, (this: usize, kind: u32, cb: usize, rf: usize, flags: u32) -> i32),
         "IDirectInput::EnumDevices",
@@ -225,42 +284,42 @@ fn hook_input_object(di: usize) -> usize {
 /// CreateEffect 18, SendForceFeedbackCommand 22.
 fn hook_device_object(dev: usize) -> usize {
     arm(
-        &DEV_RELEASE,
+        &DETOURS.dev_release,
         slot(dev, 2),
         per_slot!(DevRelease, [0, 1, 2, 3], dev_release, (this: usize) -> u32),
         "IDirectInputDevice::Release",
     ) + arm(
-        &DEV_PROPERTY,
+        &DETOURS.dev_property,
         slot(dev, 6),
         per_slot!(DevSetProperty, [0, 1, 2, 3], set_property, (this: usize, prop: usize, value: *const u8) -> i32),
         "IDirectInputDevice::SetProperty",
     ) + arm(
-        &DEV_STATE,
+        &DETOURS.dev_state,
         slot(dev, 9),
         per_slot!(DevGetState, [0, 1, 2, 3], dev_state, (this: usize, size: u32, out: *mut u8) -> i32),
         "IDirectInputDevice::GetDeviceState",
     ) + arm(
-        &DEV_DATA,
+        &DETOURS.dev_data,
         slot(dev, 10),
         per_slot!(DevGetData, [0, 1, 2, 3], dev_data, (this: usize, size: u32, data: *mut u8, count: *mut u32, flags: u32) -> i32),
         "IDirectInputDevice::GetDeviceData",
     ) + arm(
-        &DEV_FORMAT,
+        &DETOURS.dev_format,
         slot(dev, 11),
         per_slot!(DevSetDataFormat, [0, 1, 2, 3], set_data_format, (this: usize, format: *const DataFormat) -> i32),
         "IDirectInputDevice::SetDataFormat",
     ) + arm(
-        &DEV_COOP,
+        &DETOURS.dev_coop,
         slot(dev, 13),
         per_slot!(DevSetCooperativeLevel, [0, 1, 2, 3], set_cooperative_level, (this: usize, hwnd: isize, flags: u32) -> i32),
         "IDirectInputDevice::SetCooperativeLevel",
     ) + arm(
-        &DEV_EFFECT,
+        &DETOURS.dev_effect,
         slot(dev, 18),
         per_slot!(DevCreateEffect, [0, 1, 2, 3], create_effect, (this: usize, guid: *const [u8; 16], params: *const u8, out: *mut usize, outer: usize) -> i32),
         "IDirectInputDevice::CreateEffect",
     ) + arm(
-        &DEV_COMMAND,
+        &DETOURS.dev_command,
         slot(dev, 22),
         per_slot!(DevSendCommand, [0, 1, 2, 3], send_command, (this: usize, flags: u32) -> i32),
         "IDirectInputDevice::SendForceFeedbackCommand",
@@ -282,7 +341,7 @@ fn finish_create_di(hr: i32, out: *mut usize, label: &str, suffix: &str) -> i32 
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn create(instance: isize, version: u32, iid: *const [u8; 16], out: *mut usize, outer: usize) -> i32 {
-        let Some(h) = CREATE.get() else { return E_FAIL };
+        let Some(h) = DETOURS.create.get() else { return E_FAIL };
         let hr = unsafe { h.call(instance, version, iid, out, outer) };
         if !iid.is_null() && matches!(unsafe { *iid }, IID_W | IID_A) {
             return finish_create_di(hr, out, "DirectInput8Create", "IDirectInput8 methods hooked (its devices' once the first is made)");
@@ -293,7 +352,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn create_ex(instance: isize, version: u32, iid: *const [u8; 16], out: *mut usize, outer: usize) -> i32 {
-        let Some(h) = CREATE_EX.get() else { return E_FAIL };
+        let Some(h) = DETOURS.create_ex.get() else { return E_FAIL };
         let hr = unsafe { h.call(instance, version, iid, out, outer) };
         finish_create_di(hr, out, "DirectInputCreateEx", "IDirectInput methods hooked")
     }
@@ -301,7 +360,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn create_a(instance: isize, version: u32, out: *mut usize, outer: usize) -> i32 {
-        let Some(h) = CREATE_A.get() else { return E_FAIL };
+        let Some(h) = DETOURS.create_a.get() else { return E_FAIL };
         let hr = unsafe { h.call(instance, version, out, outer) };
         finish_create_di(hr, out, "DirectInputCreateA", "IDirectInput methods hooked")
     }
@@ -309,7 +368,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn create_w(instance: isize, version: u32, out: *mut usize, outer: usize) -> i32 {
-        let Some(h) = CREATE_W.get() else { return E_FAIL };
+        let Some(h) = DETOURS.create_w.get() else { return E_FAIL };
         let hr = unsafe { h.call(instance, version, out, outer) };
         finish_create_di(hr, out, "DirectInputCreateW", "IDirectInput methods hooked")
     }
@@ -1023,7 +1082,7 @@ fn pack_mouse_state(
 }
 
 fn dev_state(i: usize, this: usize, size: u32, out: *mut u8) -> i32 {
-    let Some(h) = DEV_STATE.hooks[i].get() else {
+    let Some(h) = DETOURS.dev_state.hooks[i].get() else {
         return E_FAIL;
     };
     let rc = unsafe { h.call(this, size, out) };
@@ -1097,7 +1156,7 @@ fn dev_state(i: usize, this: usize, size: u32, out: *mut u8) -> i32 {
             }
         }
         (Kind::Keyboard | Kind::Mouse, _) => {
-            HELD.fetch_add(1, Ordering::Relaxed);
+            COUNTERS.held.fetch_add(1, Ordering::Relaxed);
             buf.fill(0);
         }
         (Kind::Joystick, p) => {
@@ -1113,9 +1172,9 @@ fn dev_state(i: usize, this: usize, size: u32, out: *mut u8) -> i32 {
             let r = ranges_for(&d, &f);
             match p {
                 Policy::Virtual(snap) => {
-                    READS.fetch_add(1, Ordering::Relaxed);
+                    COUNTERS.reads.fetch_add(1, Ordering::Relaxed);
                     super::first_use(
-                        &super::USED_DINPUT,
+                        &super::API_USAGE.dinput,
                         "DirectInput joysticks (its own reads as it is; one carries its controller, the others rest)",
                     );
                     match joystick(&d, &snap, buttons_down(&f, buf)) {
@@ -1125,7 +1184,7 @@ fn dev_state(i: usize, this: usize, size: u32, out: *mut u8) -> i32 {
                     }
                 }
                 _ => {
-                    HELD.fetch_add(1, Ordering::Relaxed);
+                    COUNTERS.held.fetch_add(1, Ordering::Relaxed);
                     pack(&f, &r, buf, None);
                 }
             }
@@ -1155,11 +1214,8 @@ fn keep_events(data: *mut u8, size: usize, n: u32, keep: impl Fn(u32, u32) -> bo
     w as u32
 }
 
-/// A buffered read's sequence numbers for the virtual pad's events.
-static SEQUENCE: AtomicU32 = AtomicU32::new(1);
-
 fn dev_data(i: usize, this: usize, size: u32, data: *mut u8, count: *mut u32, flags: u32) -> i32 {
-    let Some(h) = DEV_DATA.hooks[i].get() else {
+    let Some(h) = DETOURS.dev_data.hooks[i].get() else {
         return E_FAIL;
     };
     let room = if count.is_null() {
@@ -1216,7 +1272,8 @@ fn dev_data(i: usize, this: usize, size: u32, data: *mut u8, count: *mut u32, fl
                             *(e as *mut u32) = dik as u32;
                             *(e.add(4) as *mut u32) = u32::from(now[dik]);
                             *(e.add(8) as *mut u32) = at;
-                            *(e.add(12) as *mut u32) = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+                            *(e.add(12) as *mut u32) =
+                                COUNTERS.sequence.fetch_add(1, Ordering::Relaxed);
                         }
                         given[dik] = now[dik];
                         w += 1;
@@ -1255,7 +1312,8 @@ fn dev_data(i: usize, this: usize, size: u32, data: *mut u8, count: *mut u32, fl
                             *(e as *mut u32) = ofs;
                             *(e.add(4) as *mut u32) = val;
                             *(e.add(8) as *mut u32) = at;
-                            *(e.add(12) as *mut u32) = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+                            *(e.add(12) as *mut u32) =
+                                COUNTERS.sequence.fetch_add(1, Ordering::Relaxed);
                         }
                         w += 1;
                         true
@@ -1357,7 +1415,8 @@ fn dev_data(i: usize, this: usize, size: u32, data: *mut u8, count: *mut u32, fl
                             *(e as *mut u32) = o.ofs;
                             *(e.add(4) as *mut u32) = value;
                             *(e.add(8) as *mut u32) = at;
-                            *(e.add(12) as *mut u32) = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+                            *(e.add(12) as *mut u32) =
+                                COUNTERS.sequence.fetch_add(1, Ordering::Relaxed);
                         }
                         given[a..a + width].copy_from_slice(&now[a..a + width]);
                         w += 1;
@@ -1425,7 +1484,7 @@ fn hidden_from_copy(ctx: &EnumCtx, guid: *const [u8; 16]) -> bool {
 }
 
 fn enum_devices(i: usize, this: usize, kind: u32, cb: usize, rf: usize, flags: u32) -> i32 {
-    let Some(h) = ENUM_DEVICES.hooks[i].get() else {
+    let Some(h) = DETOURS.enum_devices.hooks[i].get() else {
         return E_FAIL;
     };
     if cb == 0 || !matches!(super::topology(), Policy::Virtual(_)) {
@@ -1463,7 +1522,7 @@ fn create_device(
     out: *mut usize,
     outer: usize,
 ) -> i32 {
-    let Some(h) = CREATE_DEVICE.hooks[i].get() else {
+    let Some(h) = DETOURS.create_device.hooks[i].get() else {
         return E_FAIL;
     };
     let hr = unsafe { h.call(this, guid, out, outer) };
@@ -1519,7 +1578,7 @@ fn create_device(
 }
 
 fn dev_release(i: usize, this: usize) -> u32 {
-    let Some(h) = DEV_RELEASE.hooks[i].get() else {
+    let Some(h) = DETOURS.dev_release.hooks[i].get() else {
         return 0;
     };
     let left = unsafe { h.call(this) };
@@ -1533,7 +1592,7 @@ fn dev_release(i: usize, this: usize) -> u32 {
 }
 
 fn set_property(i: usize, this: usize, prop: usize, value: *const u8) -> i32 {
-    let Some(h) = DEV_PROPERTY.hooks[i].get() else {
+    let Some(h) = DETOURS.dev_property.hooks[i].get() else {
         return E_FAIL;
     };
     let hr = unsafe { h.call(this, prop, value) };
@@ -1544,7 +1603,7 @@ fn set_property(i: usize, this: usize, prop: usize, value: *const u8) -> i32 {
 }
 
 fn set_data_format(i: usize, this: usize, format: *const DataFormat) -> i32 {
-    let Some(h) = DEV_FORMAT.hooks[i].get() else {
+    let Some(h) = DETOURS.dev_format.hooks[i].get() else {
         return E_FAIL;
     };
     let hr = unsafe { h.call(this, format) };
@@ -1602,7 +1661,7 @@ fn is_own(d: &Dev) -> bool {
 }
 
 fn set_cooperative_level(i: usize, this: usize, hwnd: isize, flags: u32) -> i32 {
-    let Some(h) = DEV_COOP.hooks[i].get() else {
+    let Some(h) = DETOURS.dev_coop.hooks[i].get() else {
         return E_FAIL;
     };
     if crate::window::focus_spoofed() || super::shm::attached() {
@@ -1675,7 +1734,7 @@ fn create_effect(
     out: *mut usize,
     outer: usize,
 ) -> i32 {
-    let Some(h) = DEV_EFFECT.hooks[i].get() else {
+    let Some(h) = DETOURS.dev_effect.hooks[i].get() else {
         return E_FAIL;
     };
     if feedback_refused(this, "CreateEffect") {
@@ -1688,7 +1747,7 @@ fn create_effect(
 }
 
 fn send_command(i: usize, this: usize, flags: u32) -> i32 {
-    let Some(h) = DEV_COMMAND.hooks[i].get() else {
+    let Some(h) = DETOURS.dev_command.hooks[i].get() else {
         return E_FAIL;
     };
     if feedback_refused(this, "SendForceFeedbackCommand") {

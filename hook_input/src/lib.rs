@@ -14,8 +14,8 @@ pub use input::{
     begin_synth_setcursor, compositor_hwnd, cursor_suppressed, devices_changed,
     end_synth_setcursor, hidden, init_from_env, install, log_summary, module_loaded,
     observe_thread_cursor, on_forwarded_mouse_move, opened_a, opened_w, refuse_open_a,
-    refuse_open_w, set_overlay_hotkeys, should_suppress_key_msg, steam_input_held,
-    steam_input_visible, suppress_focus_click_buttons,
+    refuse_open_w, reset_transient_state, set_overlay_hotkeys, should_suppress_key_msg,
+    steam_input_held, steam_input_visible, suppress_focus_click_buttons,
 };
 
 pub mod hid {

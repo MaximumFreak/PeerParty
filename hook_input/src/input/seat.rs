@@ -24,37 +24,71 @@ impl SeatStatus {
     }
 }
 
-/// The split-screen copy's seat as `Virtual` last said it (`seat`).
-static SEAT_SEEN: AtomicU32 = AtomicU32::new(SeatStatus::Unknown as u32);
+/// Consolidated split-screen seat identity and opening claim-press replay state.
+pub(super) struct SeatState {
+    /// The split-screen copy's seat status as `Virtual` last reported it.
+    pub(super) seen: AtomicU32,
+    /// Primary controller's `xinput_slot + 1` (0 for none).
+    pub(super) slot: AtomicU32,
+    /// Primary controller's `hid_key`.
+    pub(super) key: AtomicU64,
+    /// Topology flags (`INPUT_FLAG_PAD_STANDBY`) remembered for `BlockAll`.
+    pub(super) flags: AtomicU32,
+    /// Full multi-pad seat identity (`0..=8` pads, at rest) remembered for `BlockAll` topology.
+    pub(super) pads: Mutex<
+        Option<(
+            [VirtualPad; peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE],
+            u8,
+        )>,
+    >,
+    /// Monotonic hash of all connected ports' identities (for `seat_stamp()`).
+    pub(super) multi_hash: AtomicU64,
+    /// When the seat got the controller it has now (`since_start_ms`; 0 never).
+    pub(super) at_ms: AtomicU64,
+    /// Whether the previous SHM snapshot held the seat's controller via `INPUT_FLAG_PAD_HELD`.
+    pub(super) shm_pad_held: AtomicBool,
+    /// Buttons (`XINPUT_GAMEPAD`'s) of the press that took the seat, until replayed; 0 for none.
+    pub(super) opening: AtomicU32,
+    /// When the game first read the opening press (`since_start_ms`; 0 not yet).
+    pub(super) opening_first_ms: AtomicU64,
+    /// How many times the game has read the opening press.
+    pub(super) opening_reads: AtomicU32,
+}
+
+impl SeatState {
+    pub(super) const fn new() -> Self {
+        Self {
+            seen: AtomicU32::new(SeatStatus::Unknown as u32),
+            slot: AtomicU32::new(0),
+            key: AtomicU64::new(0),
+            flags: AtomicU32::new(0),
+            pads: Mutex::new(None),
+            multi_hash: AtomicU64::new(0),
+            at_ms: AtomicU64::new(0),
+            shm_pad_held: AtomicBool::new(false),
+            opening: AtomicU32::new(0),
+            opening_first_ms: AtomicU64::new(0),
+            opening_reads: AtomicU32::new(0),
+        }
+    }
+
+    pub(super) fn reset_transient(&self) {
+        self.shm_pad_held.store(false, Ordering::Relaxed);
+        self.opening.store(0, Ordering::Relaxed);
+        self.opening_first_ms.store(0, Ordering::Relaxed);
+        self.opening_reads.store(0, Ordering::Relaxed);
+    }
+}
+
+pub(super) static SEAT: SeatState = SeatState::new();
 
 pub(super) fn seat_status() -> SeatStatus {
-    SeatStatus::from_u32(SEAT_SEEN.load(Ordering::Relaxed))
+    SeatStatus::from_u32(SEAT.seen.load(Ordering::Relaxed))
 }
 
 pub(super) fn set_seat_status(status: SeatStatus) {
-    SEAT_SEEN.store(status as u32, Ordering::Relaxed);
+    SEAT.seen.store(status as u32, Ordering::Relaxed);
 }
-/// Its primary controller's `xinput_slot + 1` (0 for none) and `hid_key`.
-pub(super) static SEAT_SLOT: AtomicU32 = AtomicU32::new(0);
-pub(super) static SEAT_KEY: AtomicU64 = AtomicU64::new(0);
-/// Topology flags (`INPUT_FLAG_PAD_STANDBY`) remembered for `BlockAll` so opening the
-/// overlay never unplugs a cloaked standby anchor mid-game.
-pub(super) static SEAT_FLAGS: AtomicU32 = AtomicU32::new(0);
-/// Full multi-pad seat identity (`0..=8` pads, at rest) remembered for `BlockAll` topology.
-pub(super) static SEAT_PADS: Mutex<
-    Option<(
-        [VirtualPad; peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE],
-        u8,
-    )>,
-> = Mutex::new(None);
-/// Monotonic hash of all connected ports' identities (for `seat_stamp()`).
-pub(super) static SEAT_MULTI_HASH: AtomicU64 = AtomicU64::new(0);
-/// When the seat got the controller it has now (`since_start_ms`; 0 never).
-pub(super) static SEAT_AT_MS: AtomicU64 = AtomicU64::new(0);
-
-/// Whether the previous SHM snapshot held the seat's controller via `INPUT_FLAG_PAD_HELD`
-/// (e.g. a button was still down when a controller was swapped onto a closed pane).
-pub(super) static SHM_PAD_HELD: AtomicBool = AtomicBool::new(false);
 
 pub(super) fn virtual_policy(snap: InputSnapshot) -> Policy {
     thread_local! {
@@ -72,11 +106,11 @@ pub(super) fn virtual_policy(snap: InputSnapshot) -> Policy {
         }
     }
     if snap.flags & INPUT_FLAG_PAD_HELD != 0 {
-        SHM_PAD_HELD.store(true, Ordering::Relaxed);
+        SEAT.shm_pad_held.store(true, Ordering::Relaxed);
         Policy::BlockAll
     } else {
-        if SHM_PAD_HELD.load(Ordering::Relaxed)
-            && SHM_PAD_HELD.swap(false, Ordering::Relaxed)
+        if SEAT.shm_pad_held.load(Ordering::Relaxed)
+            && SEAT.shm_pad_held.swap(false, Ordering::Relaxed)
             && INSTALLED.load(Ordering::Relaxed)
         {
             dinput::hidden();
@@ -88,7 +122,7 @@ pub(super) fn virtual_policy(snap: InputSnapshot) -> Policy {
     }
 }
 
-/// Refreshes the cached seat (`SEAT_SEEN`/`SEAT_SLOT`/`SEAT_KEY`/`SEAT_PADS`) from SHM when attached
+/// Refreshes the cached seat (`SEAT_SEEN`/`SEAT.slot`/`SEAT.key`/`SEAT.pads`) from SHM when attached
 /// and in `Virtual` mode. Called while `pads_held_back()` is true and at the start of
 /// `devices_changed` so `topology()` never serves a stale pre-overlay seat during a
 /// `WM_DEVICECHANGE` rescan.
@@ -107,7 +141,8 @@ pub(super) fn sync_seat_from_shm(held: bool) {
 }
 
 pub(super) fn note_seat_snap(snap: &InputSnapshot, flags: u32) {
-    SEAT_FLAGS.store(flags & INPUT_FLAG_PAD_STANDBY, Ordering::Relaxed);
+    SEAT.flags
+        .store(flags & INPUT_FLAG_PAD_STANDBY, Ordering::Relaxed);
     let count = snap.effective_pad_count();
     let mut hash = (count as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
     for i in 0..count {
@@ -120,8 +155,8 @@ pub(super) fn note_seat_snap(snap: &InputSnapshot, flags: u32) {
             hash = hash.rotate_left(7) ^ mix.wrapping_mul(0xbf58_476d_1ce4_e5b9);
         }
     }
-    let multi_changed = SEAT_MULTI_HASH.load(Ordering::Relaxed) != hash
-        && SEAT_MULTI_HASH.swap(hash, Ordering::Relaxed) != hash;
+    let multi_changed = SEAT.multi_hash.load(Ordering::Relaxed) != hash
+        && SEAT.multi_hash.swap(hash, Ordering::Relaxed) != hash;
     if multi_changed {
         let mut resting =
             [VirtualPad::default(); peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE];
@@ -136,7 +171,7 @@ pub(super) fn note_seat_snap(snap: &InputSnapshot, flags: u32) {
                 };
             }
         }
-        *SEAT_PADS.lock() = Some((resting, count as u8));
+        *SEAT.pads.lock() = Some((resting, count as u8));
         reset_xinput_shm_fallback();
     }
     note_seat(&snap.pad, flags, snap.any_pad_connected());
@@ -144,16 +179,16 @@ pub(super) fn note_seat_snap(snap: &InputSnapshot, flags: u32) {
 
 pub(super) fn note_seat(pad: &VirtualPad, flags: u32, any_connected: bool) {
     let slot = pad.xinput_slot.map_or(0, |k| u32::from(k) + 1);
-    let moved = SEAT_SLOT.load(Ordering::Relaxed) != slot;
+    let moved = SEAT.slot.load(Ordering::Relaxed) != slot;
     if moved {
-        SEAT_SLOT.store(slot, Ordering::Relaxed);
+        SEAT.slot.store(slot, Ordering::Relaxed);
     }
     if moved
-        || SEAT_KEY.load(Ordering::Relaxed) != pad.hid_key
+        || SEAT.key.load(Ordering::Relaxed) != pad.hid_key
         || (any_connected && seat_status() != SeatStatus::Controller)
     {
-        SEAT_KEY.store(pad.hid_key, Ordering::Relaxed);
-        SEAT_AT_MS.store(since_start_ms(), Ordering::Relaxed);
+        SEAT.key.store(pad.hid_key, Ordering::Relaxed);
+        SEAT.at_ms.store(since_start_ms(), Ordering::Relaxed);
         reset_xinput_shm_fallback();
         // Only a genuine in-game first-use claim press replays on the game's first
         // reads; overlay swaps, pre-seating, and HID correlation updates never replay.
@@ -165,9 +200,9 @@ pub(super) fn note_seat(pad: &VirtualPad, flags: u32, any_connected: bool) {
         } else {
             0
         };
-        OPENING_FIRST_MS.store(0, Ordering::Relaxed);
-        OPENING_READS.store(0, Ordering::Relaxed);
-        OPENING.store(opening, Ordering::Relaxed);
+        SEAT.opening_first_ms.store(0, Ordering::Relaxed);
+        SEAT.opening_reads.store(0, Ordering::Relaxed);
+        SEAT.opening.store(opening, Ordering::Relaxed);
     }
     let seen = if any_connected {
         SeatStatus::Controller
@@ -180,12 +215,6 @@ pub(super) fn note_seat(pad: &VirtualPad, flags: u32, any_connected: bool) {
     }
 }
 
-/// The buttons (`XINPUT_GAMEPAD`'s) of the press that gave the seat its controller, until
-/// the game has read them (`replay_opening`); 0 for none.
-pub(super) static OPENING: AtomicU32 = AtomicU32::new(0);
-/// When the game first read them (`since_start_ms`; 0 not yet), and how many times.
-pub(super) static OPENING_FIRST_MS: AtomicU64 = AtomicU64::new(0);
-pub(super) static OPENING_READS: AtomicU32 = AtomicU32::new(0);
 /// How long after the seat is taken the press is still given to a game that hasn't read
 /// the controller yet.
 pub(super) const OPENING_WITHIN_MS: u64 = 2000;
@@ -202,21 +231,23 @@ pub(super) const OPENING_HOLD_READS: u32 = 3;
 /// read, with the packet number moved so a game that skips unchanged packets sees both
 /// the press and its release.
 pub(super) fn replay_opening(out: *mut u8) {
-    let buttons = OPENING.load(Ordering::Relaxed);
+    let buttons = SEAT.opening.load(Ordering::Relaxed);
     if buttons == 0 || out.is_null() {
         return;
     }
     let now = since_start_ms();
-    let at = SEAT_AT_MS.load(Ordering::Relaxed);
-    if now.saturating_sub(at) > OPENING_WITHIN_MS && OPENING_FIRST_MS.load(Ordering::Relaxed) == 0 {
-        OPENING.store(0, Ordering::Relaxed);
+    let at = SEAT.at_ms.load(Ordering::Relaxed);
+    if now.saturating_sub(at) > OPENING_WITHIN_MS
+        && SEAT.opening_first_ms.load(Ordering::Relaxed) == 0
+    {
+        SEAT.opening.store(0, Ordering::Relaxed);
         log!(
             "input: the press that took this copy's seat ({buttons:#06x}) wasn't given to the game: it didn't read its controller within {} s",
             OPENING_WITHIN_MS / 1000
         );
         return;
     }
-    let first = match OPENING_FIRST_MS.compare_exchange(
+    let first = match SEAT.opening_first_ms.compare_exchange(
         0,
         now,
         Ordering::Relaxed,
@@ -238,9 +269,9 @@ pub(super) fn replay_opening(out: *mut u8) {
         let w = std::ptr::read_unaligned(out.add(4) as *const u16);
         std::ptr::write_unaligned(out.add(4) as *mut u16, w | buttons as u16);
     }
-    let reads = OPENING_READS.fetch_add(1, Ordering::Relaxed) + 1;
+    let reads = SEAT.opening_reads.fetch_add(1, Ordering::Relaxed) + 1;
     if reads >= OPENING_HOLD_READS && now.saturating_sub(first) >= OPENING_HOLD_MS {
-        OPENING.store(0, Ordering::Relaxed);
+        SEAT.opening.store(0, Ordering::Relaxed);
     }
 }
 
@@ -258,8 +289,8 @@ pub(super) fn seat() -> Option<InputSnapshot> {
     if seen == SeatStatus::Unknown || !shm::attached() {
         return None;
     }
-    let flags = SEAT_FLAGS.load(Ordering::Relaxed);
-    if let Some((pads, count)) = *SEAT_PADS.lock() {
+    let flags = SEAT.flags.load(Ordering::Relaxed);
+    if let Some((pads, count)) = *SEAT.pads.lock() {
         let pad = if count > 0 {
             pads[0]
         } else {
@@ -274,11 +305,11 @@ pub(super) fn seat() -> Option<InputSnapshot> {
             ..Default::default()
         });
     }
-    let slot = SEAT_SLOT.load(Ordering::Relaxed);
+    let slot = SEAT.slot.load(Ordering::Relaxed);
     let pad = VirtualPad {
         connected: seen == SeatStatus::Controller,
         xinput_slot: slot.checked_sub(1).and_then(|k| u8::try_from(k).ok()),
-        hid_key: SEAT_KEY.load(Ordering::Relaxed),
+        hid_key: SEAT.key.load(Ordering::Relaxed),
         ..Default::default()
     };
     Some(InputSnapshot {
@@ -323,10 +354,10 @@ pub(super) fn topology() -> Policy {
 /// A value that changes whenever the copy's seat does (another controller, or its slot):
 /// what was chosen for one seat is chosen again for the next.
 pub(super) fn seat_stamp() -> u64 {
-    SEAT_AT_MS.load(Ordering::Relaxed)
-        ^ SEAT_KEY.load(Ordering::Relaxed).rotate_left(17)
-        ^ (u64::from(SEAT_SLOT.load(Ordering::Relaxed)) << 56)
-        ^ SEAT_MULTI_HASH.load(Ordering::Relaxed)
+    SEAT.at_ms.load(Ordering::Relaxed)
+        ^ SEAT.key.load(Ordering::Relaxed).rotate_left(17)
+        ^ (u64::from(SEAT.slot.load(Ordering::Relaxed)) << 56)
+        ^ SEAT.multi_hash.load(Ordering::Relaxed)
 }
 
 /// This split-screen copy's player slot (`PEERPARTY_PLAYER_SLOT`, 0 if unset).
@@ -357,7 +388,7 @@ pub fn steam_input_held(
         Policy::BlockAll => true,
         Policy::Virtual(snap) => {
             first_use(
-                &USED_STEAM_INPUT,
+                &API_USAGE.steam_input,
                 "Steam Input actions (its own controllers only)",
             );
             if !snap.any_pad_connected() {
@@ -436,8 +467,6 @@ pub fn steam_input_visible(
     }
 }
 
-pub(super) static USED_STEAM_INPUT: AtomicBool = AtomicBool::new(false);
-
 /// Into the log when a Steam Input controller starts or stops being the copy's own.
 pub(super) fn note_steam_handle(handle: u64, own: bool) {
     static SEEN: Mutex<Vec<(u64, bool)>> = Mutex::new(Vec::new());
@@ -471,7 +500,7 @@ pub(super) const NATIVE_WAIT: std::time::Duration = std::time::Duration::from_se
 
 /// How long the seat has had the controller it has now (`note_seat`).
 pub(super) fn seat_age() -> Option<std::time::Duration> {
-    let at = SEAT_AT_MS.load(Ordering::Relaxed);
+    let at = SEAT.at_ms.load(Ordering::Relaxed);
     (at != 0).then(|| std::time::Duration::from_millis(since_start_ms().saturating_sub(at)))
 }
 

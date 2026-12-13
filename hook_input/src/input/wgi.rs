@@ -43,29 +43,71 @@ pub(super) struct Vibration {
     right_trigger: f64,
 }
 
-static GAMEPAD: OnceLock<GenericDetour<GamepadReading>> = OnceLock::new();
-static RAW: OnceLock<GenericDetour<RawReading>> = OnceLock::new();
-static VIBRATION: OnceLock<GenericDetour<PutVibration>> = OnceLock::new();
-static NAV: OnceLock<GenericDetour<GamepadReading>> = OnceLock::new();
-static ARCADE: OnceLock<GenericDetour<GamepadReading>> = OnceLock::new();
-static FLIGHT: OnceLock<GenericDetour<GamepadReading>> = OnceLock::new();
-static WHEEL: OnceLock<GenericDetour<GamepadReading>> = OnceLock::new();
-static RO_FACTORY: OnceLock<GenericDetour<RoGetFactory>> = OnceLock::new();
-static GET_GAMEPADS: OnceLock<GenericDetour<GetVectorView>> = OnceLock::new();
-static GET_RAWS: OnceLock<GenericDetour<GetVectorView>> = OnceLock::new();
-static GET_NAVS: OnceLock<GenericDetour<GetVectorView>> = OnceLock::new();
-static ADD_GAMEPAD_ADDED: OnceLock<GenericDetour<AddEventHandler>> = OnceLock::new();
-static ADD_RAW_ADDED: OnceLock<GenericDetour<AddEventHandler>> = OnceLock::new();
-static ADD_NAV_ADDED: OnceLock<GenericDetour<AddEventHandler>> = OnceLock::new();
-/// Which of the hooks are in (a slot taken whose hook couldn't be switched on isn't).
-static ENABLED: AtomicU32 = AtomicU32::new(0);
+struct WgiDetours {
+    gamepad: OnceLock<GenericDetour<GamepadReading>>,
+    raw: OnceLock<GenericDetour<RawReading>>,
+    vibration: OnceLock<GenericDetour<PutVibration>>,
+    nav: OnceLock<GenericDetour<GamepadReading>>,
+    arcade: OnceLock<GenericDetour<GamepadReading>>,
+    flight: OnceLock<GenericDetour<GamepadReading>>,
+    wheel: OnceLock<GenericDetour<GamepadReading>>,
+    ro_factory: OnceLock<GenericDetour<RoGetFactory>>,
+    get_gamepads: OnceLock<GenericDetour<GetVectorView>>,
+    get_raws: OnceLock<GenericDetour<GetVectorView>>,
+    get_navs: OnceLock<GenericDetour<GetVectorView>>,
+    add_gamepad_added: OnceLock<GenericDetour<AddEventHandler>>,
+    add_raw_added: OnceLock<GenericDetour<AddEventHandler>>,
+    add_nav_added: OnceLock<GenericDetour<AddEventHandler>>,
+}
+
+impl WgiDetours {
+    const fn new() -> Self {
+        Self {
+            gamepad: OnceLock::new(),
+            raw: OnceLock::new(),
+            vibration: OnceLock::new(),
+            nav: OnceLock::new(),
+            arcade: OnceLock::new(),
+            flight: OnceLock::new(),
+            wheel: OnceLock::new(),
+            ro_factory: OnceLock::new(),
+            get_gamepads: OnceLock::new(),
+            get_raws: OnceLock::new(),
+            get_navs: OnceLock::new(),
+            add_gamepad_added: OnceLock::new(),
+            add_raw_added: OnceLock::new(),
+            add_nav_added: OnceLock::new(),
+        }
+    }
+}
+
+static DETOURS: WgiDetours = WgiDetours::new();
+
+struct WgiCounters {
+    /// Which of the hooks are in (a slot taken whose hook couldn't be switched on isn't).
+    enabled: AtomicU32,
+    tried: AtomicU32,
+    reads: AtomicU32,
+    busy: AtomicBool,
+}
+
+impl WgiCounters {
+    const fn new() -> Self {
+        Self {
+            enabled: AtomicU32::new(0),
+            tried: AtomicU32::new(0),
+            reads: AtomicU32::new(0),
+            busy: AtomicBool::new(false),
+        }
+    }
+}
+
+static COUNTERS: WgiCounters = WgiCounters::new();
 const GAMEPAD_BIT: u32 = 1;
 const RAW_BIT: u32 = 2;
-static TRIED: AtomicU32 = AtomicU32::new(0);
-static WGI_READS: AtomicU32 = AtomicU32::new(0);
 
 pub(super) fn take_reads() -> u32 {
-    WGI_READS.swap(0, Ordering::Relaxed)
+    COUNTERS.reads.swap(0, Ordering::Relaxed)
 }
 /// Raw controllers' axes when held, per controller (`MAX_HELD_RAW` of them at most).
 static AXES: traced::Mutex<Vec<(usize, Vec<f64>)>> =
@@ -574,19 +616,17 @@ unsafe fn query_raw_meta(raw: usize) -> Option<RawMeta> {
     })
 }
 
-static BUSY: AtomicBool = AtomicBool::new(false);
-
 /// Whether the gamepad and raw controller reads are both hooked (the others come along
 /// when there's such a controller).
 fn both() -> bool {
-    ENABLED.load(Ordering::Relaxed) & (GAMEPAD_BIT | RAW_BIT) == GAMEPAD_BIT | RAW_BIT
+    COUNTERS.enabled.load(Ordering::Relaxed) & (GAMEPAD_BIT | RAW_BIT) == GAMEPAD_BIT | RAW_BIT
 }
 
 /// Hooks `combase.dll`'s `RoGetActivationFactory` export so `Windows.Gaming.Input`
 /// statics are intercepted synchronously when the game first requests them (no polling
 /// race). Safe under the loader lock: detours an already-loaded export and calls nothing.
 pub(super) fn hook_factory() {
-    if RO_FACTORY.get().is_some() {
+    if DETOURS.ro_factory.get().is_some() {
         return;
     }
     let Some(combase) = module("combase.dll") else {
@@ -594,7 +634,7 @@ pub(super) fn hook_factory() {
     };
     if let Some(a) = proc_addr(combase, c"RoGetActivationFactory".as_ptr().cast()) {
         arm(
-            &RO_FACTORY,
+            &DETOURS.ro_factory,
             a,
             ro_get_activation_factory as RoGetFactory,
             "RoGetActivationFactory",
@@ -604,7 +644,7 @@ pub(super) fn hook_factory() {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn ro_get_activation_factory(class_id: usize, iid: *const [u8; 16], out: *mut usize) -> i32 {
-        let Some(h) = RO_FACTORY.get() else { return -1 };
+        let Some(h) = DETOURS.ro_factory.get() else { return -1 };
         let hr = unsafe { h.call(class_id, iid, out) };
         if hr < 0 || out.is_null() || iid.is_null() {
             return hr;
@@ -615,52 +655,52 @@ crate::sys::ffi::ffi_fn! {
         }
         let got = unsafe { *iid };
         if got == IID_GAMEPAD_STATICS {
-            arm(&GET_GAMEPADS, slot(obj, 10), get_gamepads as GetVectorView, "IGamepadStatics::get_Gamepads");
-            arm(&ADD_GAMEPAD_ADDED, slot(obj, 6), add_gamepad_added as AddEventHandler, "IGamepadStatics::add_GamepadAdded");
-            if ENABLED.load(Ordering::Relaxed) & GAMEPAD_BIT == 0
+            arm(&DETOURS.get_gamepads, slot(obj, 10), get_gamepads as GetVectorView, "IGamepadStatics::get_Gamepads");
+            arm(&DETOURS.add_gamepad_added, slot(obj, 6), add_gamepad_added as AddEventHandler, "IGamepadStatics::add_GamepadAdded");
+            if COUNTERS.enabled.load(Ordering::Relaxed) & GAMEPAD_BIT == 0
                 && let Some(c) = unsafe { first_of(obj, 10) }
             {
                 hook_gamepad_item(c);
                 release(c);
             }
         } else if got == IID_RAW_STATICS {
-            arm(&GET_RAWS, slot(obj, 10), get_raws as GetVectorView, "IRawGameControllerStatics::get_RawGameControllers");
-            arm(&ADD_RAW_ADDED, slot(obj, 6), add_raw_added as AddEventHandler, "IRawGameControllerStatics::add_RawGameControllerAdded");
-            if ENABLED.load(Ordering::Relaxed) & RAW_BIT == 0
+            arm(&DETOURS.get_raws, slot(obj, 10), get_raws as GetVectorView, "IRawGameControllerStatics::get_RawGameControllers");
+            arm(&DETOURS.add_raw_added, slot(obj, 6), add_raw_added as AddEventHandler, "IRawGameControllerStatics::add_RawGameControllerAdded");
+            if COUNTERS.enabled.load(Ordering::Relaxed) & RAW_BIT == 0
                 && let Some(c) = unsafe { first_of(obj, 10) }
             {
                 hook_raw_item(c);
                 release(c);
             }
         } else if got == IID_NAV_STATICS {
-            arm(&GET_NAVS, slot(obj, 10), get_navs as GetVectorView, "IUINavigationControllerStatics::get_UINavigationControllers");
-            arm(&ADD_NAV_ADDED, slot(obj, 6), add_nav_added as AddEventHandler, "IUINavigationControllerStatics::add_UINavigationControllerAdded");
-            if ENABLED.load(Ordering::Relaxed) & 4 == 0
+            arm(&DETOURS.get_navs, slot(obj, 10), get_navs as GetVectorView, "IUINavigationControllerStatics::get_UINavigationControllers");
+            arm(&DETOURS.add_nav_added, slot(obj, 6), add_nav_added as AddEventHandler, "IUINavigationControllerStatics::add_UINavigationControllerAdded");
+            if COUNTERS.enabled.load(Ordering::Relaxed) & 4 == 0
                 && let Some(c) = unsafe { first_of(obj, 10) }
             {
                 hook_nav_item(c);
                 release(c);
             }
-        } else if got == IID_ARCADE_STATICS && ENABLED.load(Ordering::Relaxed) & 8 == 0 {
+        } else if got == IID_ARCADE_STATICS && COUNTERS.enabled.load(Ordering::Relaxed) & 8 == 0 {
             if let Some(c) = unsafe { first_of(obj, 10) } {
-                if arm(&ARCADE, slot(c, 7), arcade_reading as GamepadReading, "ArcadeStick.GetCurrentReading") > 0 {
-                    ENABLED.fetch_or(8, Ordering::Relaxed);
+                if arm(&DETOURS.arcade, slot(c, 7), arcade_reading as GamepadReading, "ArcadeStick.GetCurrentReading") > 0 {
+                    COUNTERS.enabled.fetch_or(8, Ordering::Relaxed);
                 }
                 release(c);
             }
-        } else if got == IID_FLIGHT_STATICS && ENABLED.load(Ordering::Relaxed) & 16 == 0 {
+        } else if got == IID_FLIGHT_STATICS && COUNTERS.enabled.load(Ordering::Relaxed) & 16 == 0 {
             if let Some(c) = unsafe { first_of(obj, 10) } {
-                if arm(&FLIGHT, slot(c, 8), flight_reading as GamepadReading, "FlightStick.GetCurrentReading") > 0 {
-                    ENABLED.fetch_or(16, Ordering::Relaxed);
+                if arm(&DETOURS.flight, slot(c, 8), flight_reading as GamepadReading, "FlightStick.GetCurrentReading") > 0 {
+                    COUNTERS.enabled.fetch_or(16, Ordering::Relaxed);
                 }
                 release(c);
             }
         } else if got == IID_WHEEL_STATICS
-            && ENABLED.load(Ordering::Relaxed) & 32 == 0
+            && COUNTERS.enabled.load(Ordering::Relaxed) & 32 == 0
             && let Some(c) = unsafe { first_of(obj, 10) }
         {
-            if arm(&WHEEL, slot(c, 13), wheel_reading as GamepadReading, "RacingWheel.GetCurrentReading") > 0 {
-                ENABLED.fetch_or(32, Ordering::Relaxed);
+            if arm(&DETOURS.wheel, slot(c, 13), wheel_reading as GamepadReading, "RacingWheel.GetCurrentReading") > 0 {
+                COUNTERS.enabled.fetch_or(32, Ordering::Relaxed);
             }
             release(c);
         }
@@ -687,18 +727,18 @@ unsafe fn first_in_view(view: usize) -> Option<usize> {
 
 fn hook_gamepad_item(pad: usize) -> usize {
     let k = arm(
-        &GAMEPAD,
+        &DETOURS.gamepad,
         slot(pad, 8),
         gamepad_reading as GamepadReading,
         "Gamepad.GetCurrentReading",
     ) + arm(
-        &VIBRATION,
+        &DETOURS.vibration,
         slot(pad, 7),
         put_vibration as PutVibration,
         "Gamepad.Vibration (put)",
     );
     if k > 0 {
-        ENABLED.fetch_or(GAMEPAD_BIT, Ordering::Relaxed);
+        COUNTERS.enabled.fetch_or(GAMEPAD_BIT, Ordering::Relaxed);
         log!("input: Windows.Gaming.Input Gamepad hooked synchronously ({k} methods)");
     }
     k
@@ -706,13 +746,13 @@ fn hook_gamepad_item(pad: usize) -> usize {
 
 fn hook_raw_item(c: usize) -> usize {
     let k = arm(
-        &RAW,
+        &DETOURS.raw,
         slot(c, 13),
         raw_reading as RawReading,
         "RawGameController.GetCurrentReading",
     );
     if k > 0 {
-        ENABLED.fetch_or(RAW_BIT, Ordering::Relaxed);
+        COUNTERS.enabled.fetch_or(RAW_BIT, Ordering::Relaxed);
         log!("input: Windows.Gaming.Input RawGameController hooked synchronously ({k} methods)");
     }
     k
@@ -720,13 +760,13 @@ fn hook_raw_item(c: usize) -> usize {
 
 fn hook_nav_item(c: usize) -> usize {
     let k = arm(
-        &NAV,
+        &DETOURS.nav,
         slot(c, 6),
         nav_reading as GamepadReading,
         "UINavigationController.GetCurrentReading",
     );
     if k > 0 {
-        ENABLED.fetch_or(4, Ordering::Relaxed);
+        COUNTERS.enabled.fetch_or(4, Ordering::Relaxed);
         log!(
             "input: Windows.Gaming.Input UINavigationController hooked synchronously ({k} methods)"
         );
@@ -736,9 +776,9 @@ fn hook_nav_item(c: usize) -> usize {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_gamepads(this: usize, out: *mut usize) -> i32 {
-        let Some(h) = GET_GAMEPADS.get() else { return -1 };
+        let Some(h) = DETOURS.get_gamepads.get() else { return -1 };
         let hr = unsafe { h.call(this, out) };
-        if hr >= 0 && !out.is_null() && ENABLED.load(Ordering::Relaxed) & GAMEPAD_BIT == 0 {
+        if hr >= 0 && !out.is_null() && COUNTERS.enabled.load(Ordering::Relaxed) & GAMEPAD_BIT == 0 {
             let view = unsafe { *out };
             if let Some(c) = unsafe { first_in_view(view) } {
                 hook_gamepad_item(c);
@@ -751,9 +791,9 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_raws(this: usize, out: *mut usize) -> i32 {
-        let Some(h) = GET_RAWS.get() else { return -1 };
+        let Some(h) = DETOURS.get_raws.get() else { return -1 };
         let hr = unsafe { h.call(this, out) };
-        if hr >= 0 && !out.is_null() && ENABLED.load(Ordering::Relaxed) & RAW_BIT == 0 {
+        if hr >= 0 && !out.is_null() && COUNTERS.enabled.load(Ordering::Relaxed) & RAW_BIT == 0 {
             let view = unsafe { *out };
             if let Some(c) = unsafe { first_in_view(view) } {
                 hook_raw_item(c);
@@ -766,9 +806,9 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_navs(this: usize, out: *mut usize) -> i32 {
-        let Some(h) = GET_NAVS.get() else { return -1 };
+        let Some(h) = DETOURS.get_navs.get() else { return -1 };
         let hr = unsafe { h.call(this, out) };
-        if hr >= 0 && !out.is_null() && ENABLED.load(Ordering::Relaxed) & 4 == 0 {
+        if hr >= 0 && !out.is_null() && COUNTERS.enabled.load(Ordering::Relaxed) & 4 == 0 {
             let view = unsafe { *out };
             if let Some(c) = unsafe { first_in_view(view) } {
                 hook_nav_item(c);
@@ -789,7 +829,7 @@ unsafe fn add_added_event(
     token: *mut i64,
 ) -> i32 {
     let Some(h) = detour.get() else { return -1 };
-    if ENABLED.load(Ordering::Relaxed) & bit == 0
+    if COUNTERS.enabled.load(Ordering::Relaxed) & bit == 0
         && let Some(c) = unsafe { first_of(this, 10) }
     {
         hook_item(c);
@@ -806,19 +846,19 @@ unsafe fn add_added_event(
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn add_gamepad_added(this: usize, handler: usize, token: *mut i64) -> i32 {
-        unsafe { add_added_event(&ADD_GAMEPAD_ADDED, GAMEPAD_BIT, IID_EVENT_HANDLER_GAMEPAD, hook_gamepad_item, this, handler, token) }
+        unsafe { add_added_event(&DETOURS.add_gamepad_added, GAMEPAD_BIT, IID_EVENT_HANDLER_GAMEPAD, hook_gamepad_item, this, handler, token) }
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn add_raw_added(this: usize, handler: usize, token: *mut i64) -> i32 {
-        unsafe { add_added_event(&ADD_RAW_ADDED, RAW_BIT, IID_EVENT_HANDLER_RAW, hook_raw_item, this, handler, token) }
+        unsafe { add_added_event(&DETOURS.add_raw_added, RAW_BIT, IID_EVENT_HANDLER_RAW, hook_raw_item, this, handler, token) }
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn add_nav_added(this: usize, handler: usize, token: *mut i64) -> i32 {
-        unsafe { add_added_event(&ADD_NAV_ADDED, 4, IID_EVENT_HANDLER_NAV, hook_nav_item, this, handler, token) }
+        unsafe { add_added_event(&DETOURS.add_nav_added, 4, IID_EVENT_HANDLER_NAV, hook_nav_item, this, handler, token) }
     }
 }
 
@@ -827,7 +867,7 @@ pub fn install() -> usize {
     if module("windows.gaming.input.dll").is_none() || both() {
         return 0;
     }
-    if BUSY.swap(true, Ordering::Relaxed) {
+    if COUNTERS.busy.swap(true, Ordering::Relaxed) {
         return 0;
     }
     let spawned = std::thread::Builder::new()
@@ -852,10 +892,10 @@ pub fn install() -> usize {
             if n > 0 {
                 log!("input: Windows.Gaming.Input: {n} hooked");
             }
-            BUSY.store(false, Ordering::Relaxed);
+            COUNTERS.busy.store(false, Ordering::Relaxed);
         });
     if spawned.is_err() {
-        BUSY.store(false, Ordering::Relaxed);
+        COUNTERS.busy.store(false, Ordering::Relaxed);
     }
     0
 }
@@ -873,7 +913,7 @@ pub(super) fn devices_changed() {
     AXES.lock().clear();
     REST.lock().clear();
     RAW_META.clear(release);
-    TRIED.store(0, Ordering::Relaxed);
+    COUNTERS.tried.store(0, Ordering::Relaxed);
 }
 
 unsafe fn install_on_own_thread() -> usize {
@@ -932,46 +972,46 @@ unsafe fn hook_classes(
     // IFlightStick 8; IRacingWheel 13.
     let mut n = 0;
     let mut each = |class: &str, iid: &[u8; 16], bit: u32, hook: &mut dyn FnMut(usize) -> usize| {
-        if ENABLED.load(Ordering::Relaxed) & bit != 0 {
+        if COUNTERS.enabled.load(Ordering::Relaxed) & bit != 0 {
             return;
         }
         let s = statics(class, iid);
         if s != 0 {
             if bit == GAMEPAD_BIT {
                 arm(
-                    &GET_GAMEPADS,
+                    &DETOURS.get_gamepads,
                     slot(s, 10),
                     get_gamepads as GetVectorView,
                     "IGamepadStatics::get_Gamepads",
                 );
                 arm(
-                    &ADD_GAMEPAD_ADDED,
+                    &DETOURS.add_gamepad_added,
                     slot(s, 6),
                     add_gamepad_added as AddEventHandler,
                     "IGamepadStatics::add_GamepadAdded",
                 );
             } else if bit == RAW_BIT {
                 arm(
-                    &GET_RAWS,
+                    &DETOURS.get_raws,
                     slot(s, 10),
                     get_raws as GetVectorView,
                     "IRawGameControllerStatics::get_RawGameControllers",
                 );
                 arm(
-                    &ADD_RAW_ADDED,
+                    &DETOURS.add_raw_added,
                     slot(s, 6),
                     add_raw_added as AddEventHandler,
                     "IRawGameControllerStatics::add_RawGameControllerAdded",
                 );
             } else if bit == 4 {
                 arm(
-                    &GET_NAVS,
+                    &DETOURS.get_navs,
                     slot(s, 10),
                     get_navs as GetVectorView,
                     "IUINavigationControllerStatics::get_UINavigationControllers",
                 );
                 arm(
-                    &ADD_NAV_ADDED,
+                    &DETOURS.add_nav_added,
                     slot(s, 6),
                     add_nav_added as AddEventHandler,
                     "IUINavigationControllerStatics::add_UINavigationControllerAdded",
@@ -981,11 +1021,11 @@ unsafe fn hook_classes(
         if let Some(c) = unsafe { first_of(s, 10) } {
             let k = hook(c);
             if k > 0 {
-                ENABLED.fetch_or(bit, Ordering::Relaxed);
+                COUNTERS.enabled.fetch_or(bit, Ordering::Relaxed);
             }
             n += k;
             release(c);
-        } else if TRIED.fetch_or(bit, Ordering::Relaxed) & bit == 0
+        } else if COUNTERS.tried.fetch_or(bit, Ordering::Relaxed) & bit == 0
             && bit & (GAMEPAD_BIT | RAW_BIT) != 0
         {
             log!("input: Windows.Gaming.Input has no {class} connected yet; retried next time");
@@ -998,13 +1038,13 @@ unsafe fn hook_classes(
         GAMEPAD_BIT,
         &mut |pad| {
             let k = arm(
-                &GAMEPAD,
+                &DETOURS.gamepad,
                 slot(pad, 8),
                 gamepad_reading as GamepadReading,
                 "Gamepad.GetCurrentReading",
             );
             k + arm(
-                &VIBRATION,
+                &DETOURS.vibration,
                 slot(pad, 7),
                 put_vibration as PutVibration,
                 "Gamepad.Vibration (put)",
@@ -1017,7 +1057,7 @@ unsafe fn hook_classes(
         RAW_BIT,
         &mut |c| {
             arm(
-                &RAW,
+                &DETOURS.raw,
                 slot(c, 13),
                 raw_reading as RawReading,
                 "RawGameController.GetCurrentReading",
@@ -1030,7 +1070,7 @@ unsafe fn hook_classes(
         4,
         &mut |c| {
             arm(
-                &NAV,
+                &DETOURS.nav,
                 slot(c, 6),
                 nav_reading as GamepadReading,
                 "UINavigationController.GetCurrentReading",
@@ -1043,7 +1083,7 @@ unsafe fn hook_classes(
         8,
         &mut |c| {
             arm(
-                &ARCADE,
+                &DETOURS.arcade,
                 slot(c, 7),
                 arcade_reading as GamepadReading,
                 "ArcadeStick.GetCurrentReading",
@@ -1056,7 +1096,7 @@ unsafe fn hook_classes(
         16,
         &mut |c| {
             arm(
-                &FLIGHT,
+                &DETOURS.flight,
                 slot(c, 8),
                 flight_reading as GamepadReading,
                 "FlightStick.GetCurrentReading",
@@ -1069,7 +1109,7 @@ unsafe fn hook_classes(
         32,
         &mut |c| {
             arm(
-                &WHEEL,
+                &DETOURS.wheel,
                 slot(c, 13),
                 wheel_reading as GamepadReading,
                 "RacingWheel.GetCurrentReading",
@@ -1104,7 +1144,7 @@ unsafe fn first_of(statics: usize, getter: usize) -> Option<usize> {
 }
 
 pub fn hooked() -> usize {
-    (ENABLED.load(Ordering::Relaxed) & (GAMEPAD_BIT | RAW_BIT)).count_ones() as usize
+    (COUNTERS.enabled.load(Ordering::Relaxed) & (GAMEPAD_BIT | RAW_BIT)).count_ones() as usize
 }
 
 /// For the 30-second summary: whether its reads are watched.
@@ -1207,7 +1247,7 @@ fn assign_multi_gamepad(this: usize, port_count: usize, now: std::time::Instant)
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn gamepad_reading(this: usize, out: *mut u8) -> i32 {
-        let Some(h) = GAMEPAD.get() else { return -1 };
+        let Some(h) = DETOURS.gamepad.get() else { return -1 };
         let hr = unsafe { h.call(this, out) };
         if hr < 0 || out.is_null() {
             return hr;
@@ -1219,8 +1259,8 @@ crate::sys::ffi::ffi_fn! {
                 unsafe { std::ptr::write_bytes(out.add(8), 0, 56) };
             }
             Policy::Virtual(snap) => {
-                WGI_READS.fetch_add(1, Ordering::Relaxed);
-                super::first_use(&super::USED_WGI, "Windows.Gaming.Input gamepads (its own controllers, the others at rest)");
+                COUNTERS.reads.fetch_add(1, Ordering::Relaxed);
+                super::first_use(&super::API_USAGE.wgi, "Windows.Gaming.Input gamepads (its own controllers, the others at rest)");
                 let buf = unsafe { &mut *(out as *mut [u8; 64]) };
                 let count = snap.effective_pad_count();
                 let pad = if count > 1 {
@@ -1451,7 +1491,7 @@ crate::sys::ffi::ffi_fn! {
         axes: *mut f64,
         timestamp: *mut u64,
     ) -> i32 {
-        let Some(h) = RAW.get() else { return -1 };
+        let Some(h) = DETOURS.raw.get() else { return -1 };
         let hr = unsafe { h.call(this, n_buttons, buttons, n_switches, switches, n_axes, axes, timestamp) };
         if hr < 0 {
             return hr;
@@ -1476,7 +1516,7 @@ crate::sys::ffi::ffi_fn! {
             return hr;
         }
         if let Policy::Virtual(snap) = p {
-            super::first_use(&super::USED_WGI_RAW, "Windows.Gaming.Input raw controllers (its own reads as it is, the others at rest)");
+            super::first_use(&super::API_USAGE.wgi_raw, "Windows.Gaming.Input raw controllers (its own reads as it is, the others at rest)");
             if snap.any_pad_connected() {
                 // Deterministic match first across ALL 0..8 assigned pads: check `wgi_id`
                 // (including >4 Xbox/GIP overflow pads) AND `hid_inst` from `NonRoamableId`.
@@ -1586,7 +1626,7 @@ crate::sys::ffi::ffi_fn! {
     /// other: its physical gamepad once learnt, else its XInput slot (a virtual pad's
     /// player has nothing to shake).
     unsafe extern "system" fn put_vibration(this: usize, v: Vibration) -> i32 {
-        let Some(h) = VIBRATION.get() else { return 0 };
+        let Some(h) = DETOURS.vibration.get() else { return 0 };
         let Policy::Virtual(snap) = super::topology() else { return unsafe { h.call(this, v) } };
         let motor = |x: f64| (x.clamp(0.0, 1.0) * 65535.0) as u16;
         if snap.effective_pad_count() > 1 {
@@ -1627,7 +1667,7 @@ crate::sys::ffi::ffi_fn! {
     /// The copy's own controller navigates (its physical one once learnt, else the first
     /// read, from the copy's controller); the others read no buttons.
     unsafe extern "system" fn nav_reading(this: usize, out: *mut u8) -> i32 {
-        let Some(h) = NAV.get() else { return -1 };
+        let Some(h) = DETOURS.nav.get() else { return -1 };
         let hr = unsafe { h.call(this, out) };
         if hr < 0 || out.is_null() {
             return hr;
@@ -1728,7 +1768,7 @@ fn at_rest(
         };
         if hold {
             super::first_use(
-                &super::USED_WGI_OTHER,
+                &super::API_USAGE.wgi_other,
                 "Windows.Gaming.Input arcade sticks, flight sticks or wheels (held at rest when not assigned to this copy)",
             );
             rest(out);
@@ -1740,7 +1780,7 @@ fn at_rest(
 crate::sys::ffi::ffi_fn! {
     /// ArcadeStickReading: Timestamp, Buttons.
     unsafe extern "system" fn arcade_reading(this: usize, out: *mut u8) -> i32 {
-        ARCADE.get().map_or(-1, |h| at_rest(h, this, out, false, |o| unsafe { std::ptr::write_bytes(o.add(8), 0, 4) }))
+        DETOURS.arcade.get().map_or(-1, |h| at_rest(h, this, out, false, |o| unsafe { std::ptr::write_bytes(o.add(8), 0, 4) }))
     }
 }
 
@@ -1748,7 +1788,7 @@ crate::sys::ffi::ffi_fn! {
     /// FlightStickReading: Timestamp, Buttons, HatSwitch (0: centre), Roll, Pitch, Yaw,
     /// Throttle (doubles; 0 is centred, and the throttle closed).
     unsafe extern "system" fn flight_reading(this: usize, out: *mut u8) -> i32 {
-        FLIGHT.get().map_or(-1, |h| at_rest(h, this, out, false, |o| unsafe { std::ptr::write_bytes(o.add(8), 0, 40) }))
+        DETOURS.flight.get().map_or(-1, |h| at_rest(h, this, out, false, |o| unsafe { std::ptr::write_bytes(o.add(8), 0, 40) }))
     }
 }
 
@@ -1756,7 +1796,7 @@ crate::sys::ffi::ffi_fn! {
     /// RacingWheelReading: Timestamp, Buttons, PatternShifterGear (kept), Wheel, Throttle,
     /// Brake, Clutch, Handbrake (doubles: wheel centred, pedals up).
     unsafe extern "system" fn wheel_reading(this: usize, out: *mut u8) -> i32 {
-        WHEEL.get().map_or(-1, |h| {
+        DETOURS.wheel.get().map_or(-1, |h| {
             at_rest(h, this, out, true, |o| unsafe {
                 std::ptr::write_bytes(o.add(8), 0, 4);
                 std::ptr::write_bytes(o.add(16), 0, 40);
@@ -1827,7 +1867,9 @@ mod tests {
         let until = std::time::Instant::now() + std::time::Duration::from_millis(1500);
         // Both reads hooked, and the pass that hooked them done: it goes on to the UI
         // navigation controller after them.
-        while (!both() || BUSY.load(Ordering::Relaxed)) && std::time::Instant::now() < until {
+        while (!both() || COUNTERS.busy.load(Ordering::Relaxed))
+            && std::time::Instant::now() < until
+        {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         let Some(pad) = first("Windows.Gaming.Input.Gamepad", &IID_GAMEPAD_STATICS) else {
@@ -1835,7 +1877,7 @@ mod tests {
             return;
         };
         assert!(
-            GAMEPAD.get().is_some() && VIBRATION.get().is_some(),
+            DETOURS.gamepad.get().is_some() && DETOURS.vibration.get().is_some(),
             "gamepad reading and vibration hooked"
         );
         let read: GamepadReading = unsafe { std::mem::transmute(slot(pad, 8)) };
@@ -1860,7 +1902,7 @@ mod tests {
             "Windows.Gaming.Input.UINavigationController",
             &IID_NAV_STATICS,
         ) {
-            assert!(NAV.get().is_some(), "UI navigation hooked");
+            assert!(DETOURS.nav.get().is_some(), "UI navigation hooked");
             let read: GamepadReading = unsafe { std::mem::transmute(slot(nav, 6)) };
             let mut r = [0u8; 16];
             assert!(unsafe { read(nav, r.as_mut_ptr()) } >= 0);

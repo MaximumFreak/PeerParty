@@ -53,16 +53,37 @@ type SetCursorFn = unsafe extern "system" fn(isize) -> isize;
 type DestroyCursorFn = unsafe extern "system" fn(isize) -> i32;
 type SetThreadDpiCtxFn = unsafe extern "system" fn(isize) -> isize;
 
-static SET_POS: OnceLock<GenericDetour<SetCursorPosFn>> = OnceLock::new();
-static CLIP: OnceLock<GenericDetour<ClipCursorFn>> = OnceLock::new();
-static GET_CLIP: OnceLock<GenericDetour<GetClipCursorFn>> = OnceLock::new();
-static MESSAGE_POS: OnceLock<GenericDetour<GetMessagePosFn>> = OnceLock::new();
-static PHYSICAL_POS: OnceLock<GenericDetour<GetPhysicalCursorPosFn>> = OnceLock::new();
-static CURSOR_INFO: OnceLock<GenericDetour<GetCursorInfoFn>> = OnceLock::new();
-static SHOW_CURSOR: OnceLock<GenericDetour<ShowCursorFn>> = OnceLock::new();
-static SET_CURSOR: OnceLock<GenericDetour<SetCursorFn>> = OnceLock::new();
-static DESTROY_CURSOR: OnceLock<GenericDetour<DestroyCursorFn>> = OnceLock::new();
-static DESTROY_ICON: OnceLock<GenericDetour<DestroyCursorFn>> = OnceLock::new();
+struct CursorDetours {
+    set_pos: OnceLock<GenericDetour<SetCursorPosFn>>,
+    clip: OnceLock<GenericDetour<ClipCursorFn>>,
+    get_clip: OnceLock<GenericDetour<GetClipCursorFn>>,
+    message_pos: OnceLock<GenericDetour<GetMessagePosFn>>,
+    physical_pos: OnceLock<GenericDetour<GetPhysicalCursorPosFn>>,
+    cursor_info: OnceLock<GenericDetour<GetCursorInfoFn>>,
+    show_cursor: OnceLock<GenericDetour<ShowCursorFn>>,
+    set_cursor: OnceLock<GenericDetour<SetCursorFn>>,
+    destroy_cursor: OnceLock<GenericDetour<DestroyCursorFn>>,
+    destroy_icon: OnceLock<GenericDetour<DestroyCursorFn>>,
+}
+
+impl CursorDetours {
+    const fn new() -> Self {
+        Self {
+            set_pos: OnceLock::new(),
+            clip: OnceLock::new(),
+            get_clip: OnceLock::new(),
+            message_pos: OnceLock::new(),
+            physical_pos: OnceLock::new(),
+            cursor_info: OnceLock::new(),
+            show_cursor: OnceLock::new(),
+            set_cursor: OnceLock::new(),
+            destroy_cursor: OnceLock::new(),
+            destroy_icon: OnceLock::new(),
+        }
+    }
+}
+
+static DETOURS: CursorDetours = CursorDetours::new();
 
 /// Win32 `CURSORINFO`.
 #[repr(C)]
@@ -128,23 +149,41 @@ static OWN: traced::Mutex<Own> = traced::Mutex::new(
         held_next: 0,
     },
 );
-/// The session was told the cursor is locked (`HookMsg::CursorLock`, pipe fallback).
-static LOCKED: AtomicBool = AtomicBool::new(false);
-/// The session was told the cursor is hidden (`HookMsg::CursorHide`, pipe fallback).
-static HIDDEN: AtomicBool = AtomicBool::new(false);
-/// Fast-path deduplication for `SetCursor` / `observe_thread_cursor`.
-static LAST_SHAPE_RAW: AtomicUsize = AtomicUsize::new(usize::MAX);
-static LAST_SHAPE_DESTROY_GEN: AtomicU32 = AtomicU32::new(0);
-/// Bumped whenever the game destroys a cursor/icon so reused handle values are noticed.
-static DESTROY_GEN: AtomicU32 = AtomicU32::new(0);
-/// Whether the game is currently in recentering mouselook mode (fast lock-free check).
-static RECENTERING: AtomicBool = AtomicBool::new(false);
+/// Lock-free cursor hot-path flags and shape deduplication state.
+struct CursorRuntimeState {
+    /// The session was told the cursor is locked (`HookMsg::CursorLock`, pipe fallback).
+    locked: AtomicBool,
+    /// The session was told the cursor is hidden (`HookMsg::CursorHide`, pipe fallback).
+    hidden: AtomicBool,
+    /// Fast-path deduplication for `SetCursor` / `observe_thread_cursor`.
+    last_shape_raw: AtomicUsize,
+    last_shape_destroy_gen: AtomicU32,
+    /// Bumped whenever the game destroys a cursor/icon so reused handle values are noticed.
+    destroy_gen: AtomicU32,
+    /// Whether the game is currently in recentering mouselook mode (fast lock-free check).
+    recentering: AtomicBool,
+}
+
+impl CursorRuntimeState {
+    const fn new() -> Self {
+        Self {
+            locked: AtomicBool::new(false),
+            hidden: AtomicBool::new(false),
+            last_shape_raw: AtomicUsize::new(usize::MAX),
+            last_shape_destroy_gen: AtomicU32::new(0),
+            destroy_gen: AtomicU32::new(0),
+            recentering: AtomicBool::new(false),
+        }
+    }
+}
+
+static STATE: CursorRuntimeState = CursorRuntimeState::new();
 
 thread_local! {
     /// Set inside `set_cursor` so `focus_proc` knows whether synthetic `WM_SETCURSOR`
     /// already called `SetCursor` directly.
     static SYNTH_SETCURSOR_HIT: Cell<bool> = const { Cell::new(false) };
-    /// Guard so our own `DestroyIcon` on evicted `held_copies` doesn't bump `DESTROY_GEN`.
+    /// Guard so our own `DestroyIcon` on evicted `held_copies` doesn't bump `STATE.destroy_gen`.
     static IN_OWN_DESTROY: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -536,7 +575,7 @@ pub(super) fn now(snap: &InputSnapshot) -> (i32, i32) {
     // In virtual-cursor mode (multi-mouse), `snap.mouse.(cursor_x, cursor_y)` holds
     // zero-age client coordinates written lock-free by the dedicated Raw Input thread.
     // Otherwise project the live OS hardware pointer directly in-process.
-    let live = if !RECENTERING.load(Ordering::Relaxed) {
+    let live = if !STATE.recentering.load(Ordering::Relaxed) {
         if snap.mouse.virtual_cursor {
             let hwnd = crate::window::game_window() as HWND;
             if !hwnd.is_null() {
@@ -574,7 +613,7 @@ pub(super) fn now(snap: &InputSnapshot) -> (i32, i32) {
         pos = clamp_clip(raw, guard.clip);
     }
     if expired {
-        RECENTERING.store(false, Ordering::Relaxed);
+        STATE.recentering.store(false, Ordering::Relaxed);
         let copy = *guard;
         drop(guard);
         publish_own(&copy);
@@ -587,7 +626,7 @@ pub(super) fn now(snap: &InputSnapshot) -> (i32, i32) {
 /// mouselook loop) or hiding it (`ShowCursor(FALSE)`). Used to skip redundant synchronous
 /// `WM_SETCURSOR` synthesis on `WM_MOUSEMOVE` during 3D camera aim.
 pub fn cursor_suppressed() -> bool {
-    RECENTERING.load(Ordering::Relaxed) || HIDDEN.load(Ordering::Relaxed)
+    STATE.recentering.load(Ordering::Relaxed) || STATE.hidden.load(Ordering::Relaxed)
 }
 
 /// Called from `window.rs` `focus_proc` when a forwarded `WM_MOUSEMOVE` arrives:
@@ -597,7 +636,7 @@ pub fn cursor_suppressed() -> bool {
 pub fn on_forwarded_mouse_move(hwnd: isize, lparam: isize) -> isize {
     let ch = shm::cursor_channel();
     let seq = ch.map(|c| c.ack_latest_move());
-    if !ours() || RECENTERING.load(Ordering::Relaxed) {
+    if !ours() || STATE.recentering.load(Ordering::Relaxed) {
         return lparam;
     }
     let Policy::Virtual(snap) = policy() else {
@@ -774,7 +813,7 @@ fn fit_clip_to_window(c: RECT) -> RECT {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn set_cursor_pos(x: i32, y: i32) -> i32 {
         if !ours() {
-            return SET_POS.get().map_or(0, |h| unsafe { h.call(x, y) });
+            return DETOURS.set_pos.get().map_or(0, |h| unsafe { h.call(x, y) });
         }
         let now = Instant::now();
         let snap = match policy() {
@@ -795,7 +834,7 @@ crate::sys::ffi::ffi_fn! {
                 own.recentering = false;
                 own.anchor = None;
             }
-            RECENTERING.store(own.recentering, Ordering::Relaxed);
+            STATE.recentering.store(own.recentering, Ordering::Relaxed);
             (recenter, was_recentering != own.recentering, first, *own)
         };
         super::remember_cursor(x, y);
@@ -825,7 +864,7 @@ crate::sys::ffi::ffi_fn! {
                     if unsafe { GetClientRect(hwnd, &mut rc) != 0 && ScreenToClient(hwnd, &mut pt) != 0 } {
                         let (cw, ch) = ((rc.right - rc.left).max(0) as u32, (rc.bottom - rc.top).max(0) as u32);
                         if let Some((sx, sy)) = s.pane.unproject_from_client(pt.x, pt.y, cw, ch)
-                            && let Some(real) = SET_POS.get()
+                            && let Some(real) = DETOURS.set_pos.get()
                         {
                             with_per_monitor_v2(|| unsafe { real.call(sx, sy) });
                         }
@@ -840,7 +879,7 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn clip_cursor(r: *const RECT) -> i32 {
         if !ours() {
-            return CLIP.get().map_or(0, |h| unsafe { h.call(r) });
+            return DETOURS.clip.get().map_or(0, |h| unsafe { h.call(r) });
         }
         let clip = (!r.is_null()).then(|| unsafe { *r }).map(fit_clip_to_window);
         let clip_norm = clip.and_then(normalize_clip);
@@ -862,7 +901,7 @@ crate::sys::ffi::ffi_fn! {
             publish_own(&copy);
         }
         let on = clip.is_some();
-        if LOCKED.swap(on, Ordering::Relaxed) != on {
+        if STATE.locked.swap(on, Ordering::Relaxed) != on {
             match clip {
                 Some(c) => log!("input: the game confined its cursor to ({}, {})-({}, {}): the session confines the mouse to its pane (visibility unchanged)", c.left, c.top, c.right, c.bottom),
                 None => log!("input: the game let its cursor go"),
@@ -876,7 +915,7 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_clip_cursor(out: *mut RECT) -> i32 {
         if !ours() || out.is_null() {
-            return GET_CLIP.get().map_or(0, |h| unsafe { h.call(out) });
+            return DETOURS.get_clip.get().map_or(0, |h| unsafe { h.call(out) });
         }
         let clip = crate::sys::lock(&OWN).clip;
         // Unclipped, the whole of the screen the game is told it has.
@@ -886,7 +925,7 @@ crate::sys::ffi::ffi_fn! {
                 unsafe { *out = r };
                 1
             }
-            None => GET_CLIP.get().map_or(0, |h| unsafe { h.call(out) }),
+            None => DETOURS.get_clip.get().map_or(0, |h| unsafe { h.call(out) }),
         }
     }
 }
@@ -899,7 +938,7 @@ crate::sys::ffi::ffi_fn! {
                 return u32::from(pt.x as u16) | (u32::from(pt.y as u16) << 16);
             }
         }
-        MESSAGE_POS.get().map_or(0, |h| unsafe { h.call() })
+        DETOURS.message_pos.get().map_or(0, |h| unsafe { h.call() })
     }
 }
 
@@ -908,13 +947,13 @@ crate::sys::ffi::ffi_fn! {
         if ours() {
             return unsafe { super::cursor_pos(pt) };
         }
-        PHYSICAL_POS.get().map_or(0, |h| unsafe { h.call(pt) })
+        DETOURS.physical_pos.get().map_or(0, |h| unsafe { h.call(pt) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_cursor_info(ci: *mut CursorInfo) -> i32 {
-        let rc = CURSOR_INFO.get().map_or(0, |h| unsafe { h.call(ci) });
+        let rc = DETOURS.cursor_info.get().map_or(0, |h| unsafe { h.call(ci) });
         if rc != 0 && ours() && !ci.is_null() {
             let mut pt = POINT { x: 0, y: 0 };
             if unsafe { super::cursor_pos(&mut pt) } != 0 {
@@ -939,14 +978,14 @@ pub(super) fn step_show_count(count: &mut i32, show: bool) -> (i32, bool) {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn show_cursor(show: i32) -> i32 {
         if !ours() {
-            return SHOW_CURSOR.get().map_or(0, |h| unsafe { h.call(show) });
+            return DETOURS.show_cursor.get().map_or(0, |h| unsafe { h.call(show) });
         }
         let (count, hidden, copy) = {
             let mut own = crate::sys::lock(&OWN);
             let (count, hidden) = step_show_count(&mut own.show_count, show != 0);
             (count, hidden, *own)
         };
-        if HIDDEN.swap(hidden, Ordering::Relaxed) != hidden {
+        if STATE.hidden.swap(hidden, Ordering::Relaxed) != hidden {
             static TOLD: AtomicBool = AtomicBool::new(false);
             if !TOLD.swap(true, Ordering::Relaxed) {
                 log!("input: the game hides its cursor (ShowCursor): its own display count stays separate, and the session hides the pointer while its pane has focus");
@@ -959,9 +998,9 @@ crate::sys::ffi::ffi_fn! {
 }
 
 fn record_cursor_shape(cursor: isize) {
-    let dgen = DESTROY_GEN.load(Ordering::Relaxed);
-    if LAST_SHAPE_RAW.load(Ordering::Relaxed) == cursor as usize
-        && LAST_SHAPE_DESTROY_GEN.load(Ordering::Relaxed) == dgen
+    let dgen = STATE.destroy_gen.load(Ordering::Relaxed);
+    if STATE.last_shape_raw.load(Ordering::Relaxed) == cursor as usize
+        && STATE.last_shape_destroy_gen.load(Ordering::Relaxed) == dgen
     {
         return;
     }
@@ -998,8 +1037,10 @@ fn record_cursor_shape(cursor: isize) {
         own.shape_handle = held as usize as u64;
         own.hidden_shape = cursor == 0;
         own.shape_gen = own.shape_gen.wrapping_add(1);
-        LAST_SHAPE_RAW.store(cursor as usize, Ordering::Relaxed);
-        LAST_SHAPE_DESTROY_GEN.store(dgen, Ordering::Relaxed);
+        STATE
+            .last_shape_raw
+            .store(cursor as usize, Ordering::Relaxed);
+        STATE.last_shape_destroy_gen.store(dgen, Ordering::Relaxed);
         (evicted, *own)
     };
     if evicted != 0 {
@@ -1031,7 +1072,7 @@ fn record_cursor_shape(cursor: isize) {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn set_cursor(cursor: isize) -> isize {
         SYNTH_SETCURSOR_HIT.with(|f| f.set(true));
-        let prev = SET_CURSOR.get().map_or(0, |h| unsafe { h.call(cursor) });
+        let prev = DETOURS.set_cursor.get().map_or(0, |h| unsafe { h.call(cursor) });
         if ours() || crate::window::focus_spoofed() {
             record_cursor_shape(cursor);
         }
@@ -1041,9 +1082,9 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn destroy_cursor(cursor: isize) -> i32 {
-        let rc = DESTROY_CURSOR.get().map_or(0, |h| unsafe { h.call(cursor) });
+        let rc = DETOURS.destroy_cursor.get().map_or(0, |h| unsafe { h.call(cursor) });
         if rc != 0 && !IN_OWN_DESTROY.with(Cell::get) {
-            DESTROY_GEN.fetch_add(1, Ordering::Relaxed);
+            STATE.destroy_gen.fetch_add(1, Ordering::Relaxed);
         }
         rc
     }
@@ -1051,9 +1092,9 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn destroy_icon(icon: isize) -> i32 {
-        let rc = DESTROY_ICON.get().map_or(0, |h| unsafe { h.call(icon) });
+        let rc = DETOURS.destroy_icon.get().map_or(0, |h| unsafe { h.call(icon) });
         if rc != 0 && !IN_OWN_DESTROY.with(Cell::get) {
-            DESTROY_GEN.fetch_add(1, Ordering::Relaxed);
+            STATE.destroy_gen.fetch_add(1, Ordering::Relaxed);
         }
         rc
     }
@@ -1072,36 +1113,56 @@ pub(super) fn hook() -> usize {
             }
         };
     }
-    one!(SET_POS, c"SetCursorPos", SetCursorPosFn, set_cursor_pos);
-    one!(CLIP, c"ClipCursor", ClipCursorFn, clip_cursor);
-    one!(GET_CLIP, c"GetClipCursor", GetClipCursorFn, get_clip_cursor);
     one!(
-        MESSAGE_POS,
+        DETOURS.set_pos,
+        c"SetCursorPos",
+        SetCursorPosFn,
+        set_cursor_pos
+    );
+    one!(DETOURS.clip, c"ClipCursor", ClipCursorFn, clip_cursor);
+    one!(
+        DETOURS.get_clip,
+        c"GetClipCursor",
+        GetClipCursorFn,
+        get_clip_cursor
+    );
+    one!(
+        DETOURS.message_pos,
         c"GetMessagePos",
         GetMessagePosFn,
         get_message_pos
     );
     one!(
-        PHYSICAL_POS,
+        DETOURS.physical_pos,
         c"GetPhysicalCursorPos",
         GetPhysicalCursorPosFn,
         get_physical_cursor_pos
     );
     one!(
-        CURSOR_INFO,
+        DETOURS.cursor_info,
         c"GetCursorInfo",
         GetCursorInfoFn,
         get_cursor_info
     );
-    one!(SHOW_CURSOR, c"ShowCursor", ShowCursorFn, show_cursor);
-    one!(SET_CURSOR, c"SetCursor", SetCursorFn, set_cursor);
     one!(
-        DESTROY_CURSOR,
+        DETOURS.show_cursor,
+        c"ShowCursor",
+        ShowCursorFn,
+        show_cursor
+    );
+    one!(DETOURS.set_cursor, c"SetCursor", SetCursorFn, set_cursor);
+    one!(
+        DETOURS.destroy_cursor,
         c"DestroyCursor",
         DestroyCursorFn,
         destroy_cursor
     );
-    one!(DESTROY_ICON, c"DestroyIcon", DestroyCursorFn, destroy_icon);
+    one!(
+        DETOURS.destroy_icon,
+        c"DestroyIcon",
+        DestroyCursorFn,
+        destroy_icon
+    );
     n
 }
 
