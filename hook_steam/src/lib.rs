@@ -47,5 +47,5 @@ pub mod test_util {
     pub use crate::steam::lan::REAL;
     pub use crate::steam::lan::input::{input_analog, input_digital};
     pub use crate::steam::lan::user::{encrypted_ticket, encrypted_ticket_requested};
-    pub use crate::steam::obj::{layout_len, slot, wrap};
+    pub use crate::steam::obj::{layout_len, slot, wrap_for_test as wrap};
 }

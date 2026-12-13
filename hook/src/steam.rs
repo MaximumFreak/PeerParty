@@ -173,8 +173,6 @@ mod tests {
     fn cpp_steam_input_reads_rest_and_overloads_keep_their_slots() {
         super::register_host();
         let _turn = crate::overlay::test_turn();
-        unsafe { std::env::set_var("PEERPARTY_ACTIVE", "1") };
-        crate::config::reload();
         #[cfg(target_arch = "x86")]
         type Digital = unsafe extern "thiscall" fn(usize, *mut u8, u64, u64) -> *mut u8;
         #[cfg(not(target_arch = "x86"))]

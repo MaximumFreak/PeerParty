@@ -46,10 +46,24 @@ pub use lobby::{
 pub use mesh::DISCOVERY_PORT;
 pub use wire::JoinResult;
 
+#[cfg(any(test, feature = "test-util"))]
+static LOOPBACK_OVERRIDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Forces [`loopback_only`] on for this test binary without mutating the process environment.
+#[cfg(any(test, feature = "test-util"))]
+#[doc(hidden)]
+pub fn force_loopback_for_test() {
+    LOOPBACK_OVERRIDE.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// `PEERPARTY_LOOPBACK=1`: sockets bind to 127.0.0.1 and no beacons are broadcast, so
 /// nothing listens on the network (the tests: no Windows Firewall prompts). Copies on one
 /// PC still meet through the peer board.
 pub fn loopback_only() -> bool {
+    #[cfg(any(test, feature = "test-util"))]
+    if LOOPBACK_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed) {
+        return true;
+    }
     std::env::var(env::LOOPBACK).is_ok_and(|v| v == "1")
 }
 

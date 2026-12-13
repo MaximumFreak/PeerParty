@@ -66,13 +66,28 @@ fn game_dir() -> Option<PathBuf> {
     std::env::current_exe().ok()?.parent().map(Path::to_path_buf)
 }
 
+struct StorageDirs {
+    dw: Option<PathBuf>,
+    game: Option<PathBuf>,
+}
+
+impl StorageDirs {
+    fn from_config() -> Self {
+        Self { dw: root(), game: game_dir() }
+    }
+}
+
 /// Candidate folders searched for publisher files, highest priority first:
 /// 1. `<root>\publisher\<title_id>` (when a title id is known),
 /// 2. `<root>\publisher\<game_name>` (also where official-mode harvesting writes),
 /// 3. `<game_dir>\LPC` (the game's own local persistent cache, if present).
 pub fn publisher_dirs() -> Vec<PathBuf> {
+    publisher_dirs_in(&StorageDirs::from_config())
+}
+
+fn publisher_dirs_in(storage: &StorageDirs) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
-    if let Some(r) = root() {
+    if let Some(r) = storage.dw.as_deref() {
         let pub_root = r.join("publisher");
         let title = super::auth::title();
         if title != 0 {
@@ -85,7 +100,7 @@ pub fn publisher_dirs() -> Vec<PathBuf> {
             }
         }
     }
-    if let Some(g) = game_dir() {
+    if let Some(g) = storage.game.as_deref() {
         dirs.push(g.join("LPC"));
     }
     dirs
@@ -93,7 +108,11 @@ pub fn publisher_dirs() -> Vec<PathBuf> {
 
 /// The preferred folder a player can place publisher files in for the current title.
 pub fn publisher_hint_dir() -> Option<PathBuf> {
-    let pub_root = root()?.join("publisher");
+    publisher_hint_dir_in(root().as_deref())
+}
+
+fn publisher_hint_dir_in(dw: Option<&Path>) -> Option<PathBuf> {
+    let pub_root = dw?.join("publisher");
     let title = super::auth::title();
     if title != 0 {
         return Some(pub_root.join(title.to_string()));
@@ -103,8 +122,12 @@ pub fn publisher_hint_dir() -> Option<PathBuf> {
 
 /// Reads a publisher file verbatim from the first candidate folder that holds it.
 pub fn read_publisher_file(name: &str) -> Option<(Vec<u8>, PathBuf)> {
+    read_publisher_file_in(&StorageDirs::from_config(), name)
+}
+
+fn read_publisher_file_in(storage: &StorageDirs, name: &str) -> Option<(Vec<u8>, PathBuf)> {
     let safe = local_store::file_name(name)?;
-    for dir in publisher_dirs() {
+    for dir in publisher_dirs_in(storage) {
         let path = dir.join(&safe);
         if let Some(bytes) = read_bounded(&path) {
             return Some((bytes, path));
@@ -140,19 +163,19 @@ fn account_for(owner: u64) -> u64 {
     crate::hub::accounts::my_steam_id()
 }
 
-fn user_dir(owner: u64) -> Option<PathBuf> {
-    Some(root()?.join("user").join(title_folder()).join(account_for(owner).to_string()))
+fn user_dir_in(dw: Option<&Path>, owner: u64) -> Option<PathBuf> {
+    Some(dw?.join("user").join(title_folder()).join(account_for(owner).to_string()))
 }
 
-fn user_file_path(owner: u64, name: &str) -> Option<PathBuf> {
-    Some(user_dir(owner)?.join(local_store::file_name(name)?))
+fn user_file_path_in(dw: Option<&Path>, owner: u64, name: &str) -> Option<PathBuf> {
+    Some(user_dir_in(dw, owner)?.join(local_store::file_name(name)?))
 }
 
-fn write_user_file(owner: u64, name: &str, data: &[u8]) -> Option<PathBuf> {
+fn write_user_file_in(dw: Option<&Path>, owner: u64, name: &str, data: &[u8]) -> Option<PathBuf> {
     if data.len() > MAX_FILE_SIZE {
         return None;
     }
-    let path = user_file_path(owner, name)?;
+    let path = user_file_path_in(dw, owner, name)?;
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
@@ -160,8 +183,8 @@ fn write_user_file(owner: u64, name: &str, data: &[u8]) -> Option<PathBuf> {
     Some(path)
 }
 
-fn read_user_file(owner: u64, name: &str) -> Option<Vec<u8>> {
-    read_bounded(&user_file_path(owner, name)?)
+fn read_user_file_in(dw: Option<&Path>, owner: u64, name: &str) -> Option<Vec<u8>> {
+    read_bounded(&user_file_path_in(dw, owner, name)?)
 }
 
 fn file_id(name: &str) -> u64 {
@@ -277,14 +300,14 @@ fn is_ignored_cache_file(name: &str) -> bool {
 }
 
 /// Lists matching publisher files across candidate folders (deduplicated by lowercase name).
-fn list_publisher_files(pattern: &str, max_results: usize, offset: usize) -> Vec<Vec<u8>> {
+fn list_publisher_files_in(storage: &StorageDirs, pattern: &str, max_results: usize, offset: usize) -> Vec<Vec<u8>> {
     let cap = if max_results == 0 { MAX_LIST } else { max_results.min(MAX_LIST) };
     // Exact name (no wildcards): check directly.
     if !pattern.is_empty() && !pattern.contains('*') && !pattern.contains('?') {
         if offset > 0 {
             return Vec::new();
         }
-        return match read_publisher_file(pattern) {
+        return match read_publisher_file_in(storage, pattern) {
             Some((bytes, path)) => {
                 let ts = file_mtime(&path);
                 vec![encode_file_info(pattern, bytes.len() as u32, ts, ts, false, 0)]
@@ -294,7 +317,7 @@ fn list_publisher_files(pattern: &str, max_results: usize, offset: usize) -> Vec
     }
     let mut seen = HashSet::new();
     let mut entries = Vec::new();
-    for dir in publisher_dirs() {
+    for dir in publisher_dirs_in(storage) {
         let Ok(rd) = fs::read_dir(&dir) else { continue };
         for entry in rd.flatten() {
             let Ok(meta) = entry.metadata() else { continue };
@@ -321,9 +344,9 @@ fn list_publisher_files(pattern: &str, max_results: usize, offset: usize) -> Vec
         .collect()
 }
 
-fn log_missing_publisher_hint() {
+fn log_missing_publisher_hint_in(dw: Option<&Path>) {
     crate::log::throttled_key(("demonware publisher hint", title_folder()), 1, |_| {
-        if let Some(dir) = publisher_hint_dir() {
+        if let Some(dir) = publisher_hint_dir_in(dw) {
             log!(
                 "demonware storage: publisher files aren't bundled with PeerParty; place cached files in {} (or run once with Demonware set to official so PeerParty caches them from the game's LPC folder)",
                 dir.display()
@@ -334,6 +357,11 @@ fn log_missing_publisher_hint() {
 
 /// Dispatches one `bdStorage` (service 10) task.
 pub fn handle(task: u8, args: &[u8]) -> StorageReply {
+    handle_in(&StorageDirs::from_config(), task, args)
+}
+
+fn handle_in(storage: &StorageDirs, task: u8, args: &[u8]) -> StorageReply {
+    let dw = storage.dw.as_deref();
     let mut r = Reader::new(args);
     match task {
         // setUserFile(context, filename, priv, data, [owner])
@@ -345,7 +373,7 @@ pub fn handle(task: u8, args: &[u8]) -> StorageReply {
             let Some(data) = r.blob() else { return StorageReply::Unhandled };
             let owner = r.u64().unwrap_or(0);
             let now = unix_now();
-            let note = match write_user_file(owner, &name, data) {
+            let note = match write_user_file_in(dw, owner, &name, data) {
                 Some(_) => format!("user file {name:?}: saved ({} bytes)", data.len()),
                 None => format!("user file {name:?}: not saved ({} bytes)", data.len()),
             };
@@ -358,7 +386,7 @@ pub fn handle(task: u8, args: &[u8]) -> StorageReply {
             let Some(name_b) = r.string() else { return StorageReply::Unhandled };
             let name = String::from_utf8_lossy(name_b).into_owned();
             let owner = r.u64().unwrap_or(0);
-            match read_user_file(owner, &name) {
+            match read_user_file_in(dw, owner, &name) {
                 Some(bytes) => {
                     let note = format!("user file {name:?}: served ({} bytes)", bytes.len());
                     StorageReply::Results { results: vec![encode_file_data(&bytes)], detail: name, note }
@@ -375,7 +403,7 @@ pub fn handle(task: u8, args: &[u8]) -> StorageReply {
             let _context = r.string();
             let owner = r.u64().unwrap_or(0);
             let mut results = Vec::new();
-            if let Some(dir) = user_dir(owner) {
+            if let Some(dir) = user_dir_in(dw, owner) {
                 if let Ok(rd) = fs::read_dir(dir) {
                     let mut list: Vec<(String, u32, u32)> = rd
                         .flatten()
@@ -414,7 +442,7 @@ pub fn handle(task: u8, args: &[u8]) -> StorageReply {
                 let Some(name_b) = r.string() else { break };
                 let name = String::from_utf8_lossy(name_b).into_owned();
                 let (uid, plat) = users.get(i).or_else(|| users.first()).map(|(u, p)| (*u, p.as_slice())).unwrap_or((0, b""));
-                match read_user_file(uid, &name) {
+                match read_user_file_in(dw, uid, &name) {
                     Some(bytes) => results.push(encode_query_result(uid, plat, &name, 0, &bytes)),
                     None => results.push(encode_query_result(uid, plat, &name, NO_FILE, &[])),
                 }
@@ -440,7 +468,7 @@ pub fn handle(task: u8, args: &[u8]) -> StorageReply {
                 let _ver = r.u32();
                 let priv_flag = r.bool().unwrap_or(false);
                 let name = String::from_utf8_lossy(name_b).into_owned();
-                let _ = write_user_file(owner, &name, data);
+                let _ = write_user_file_in(dw, owner, &name, data);
                 if task == 18 {
                     results.push(encode_context_file_info(now, now, priv_flag, account_for(owner), platform, &name));
                 } else {
@@ -459,7 +487,7 @@ pub fn handle(task: u8, args: &[u8]) -> StorageReply {
             let num_results = r.u16().unwrap_or(0) as usize;
             let offset = r.u16().unwrap_or(0) as usize;
             let pattern = r.string().map(|s| String::from_utf8_lossy(s).into_owned()).unwrap_or_default();
-            let results = list_publisher_files(&pattern, num_results, offset);
+            let results = list_publisher_files_in(storage, &pattern, num_results, offset);
             let note = format!("list publisher files {pattern:?}: {} match(es)", results.len());
             StorageReply::Results { results, detail: pattern, note }
         }
@@ -467,13 +495,13 @@ pub fn handle(task: u8, args: &[u8]) -> StorageReply {
         21 => {
             let _context = r.string();
             let name = r.string().map(|n| String::from_utf8_lossy(n).into_owned()).unwrap_or_default();
-            match read_publisher_file(&name) {
+            match read_publisher_file_in(storage, &name) {
                 Some((bytes, path)) => {
                     let note = format!("publisher file {name:?}: served {} bytes from {}", bytes.len(), path.display());
                     StorageReply::Results { results: vec![encode_file_data(&bytes)], detail: name, note }
                 }
                 None => {
-                    log_missing_publisher_hint();
+                    log_missing_publisher_hint_in(dw);
                     StorageReply::Error {
                         code: NO_FILE,
                         detail: name.clone(),
@@ -521,6 +549,10 @@ fn lpc_file_in_game_dir(path: &str) -> Option<(PathBuf, String)> {
 
 /// Copies one finalized file from `lpc_dir\name` into `<root>\publisher\<game_name>\name`.
 fn copy_lpc_file(lpc_dir: &Path, name: &str) -> bool {
+    copy_lpc_file_to(lpc_dir, name, root().as_deref())
+}
+
+fn copy_lpc_file_to(lpc_dir: &Path, name: &str, dw: Option<&Path>) -> bool {
     if is_ignored_cache_file(name) {
         return false;
     }
@@ -536,7 +568,7 @@ fn copy_lpc_file(lpc_dir: &Path, name: &str) -> bool {
     if crate::sys::lock(&HARVESTED).get(&key) == Some(&stamp) {
         return false;
     }
-    let Some(dst_dir) = root().and_then(|r| Some(r.join("publisher").join(local_store::game_name()?))) else {
+    let Some(dst_dir) = dw.and_then(|r| Some(r.join("publisher").join(local_store::game_name()?))) else {
         return false;
     };
     let Ok(bytes) = fs::read(&src) else { return false };
@@ -566,11 +598,15 @@ fn copy_lpc_file(lpc_dir: &Path, name: &str) -> bool {
 
 /// Scans an `LPC\` folder and caches any finalized publisher files not yet saved.
 pub fn harvest_lpc_dir(lpc_dir: &Path) -> usize {
+    harvest_lpc_dir_to(lpc_dir, root().as_deref())
+}
+
+fn harvest_lpc_dir_to(lpc_dir: &Path, dw: Option<&Path>) -> usize {
     let Ok(rd) = fs::read_dir(lpc_dir) else { return 0 };
     let mut n = 0;
     for entry in rd.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        if copy_lpc_file(lpc_dir, &name) {
+        if copy_lpc_file_to(lpc_dir, &name, dw) {
             n += 1;
         }
     }
@@ -603,14 +639,10 @@ pub fn note_lpc_write(path: &str, finalized: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use peerparty_core::sync::Mutex;
-
-    static TEST_LOCK: Mutex<()> = Mutex::new(());
 
     struct TempEnv {
         dir: PathBuf,
-        prev_dw: Option<String>,
-        prev_root: Option<String>,
+        storage: StorageDirs,
     }
 
     impl TempEnv {
@@ -618,30 +650,13 @@ mod tests {
             let dir = std::env::temp_dir().join(format!("peerparty-dw-storage-{tag}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&dir);
             fs::create_dir_all(&dir).unwrap();
-            let prev_dw = std::env::var(peerparty_protocol::env::DEMONWARE_DIR).ok();
-            let prev_root = std::env::var(peerparty_protocol::env::GAME_ROOT).ok();
-            unsafe {
-                std::env::set_var(peerparty_protocol::env::DEMONWARE_DIR, dir.join("dw"));
-                std::env::set_var(peerparty_protocol::env::GAME_ROOT, dir.join("game"));
-            }
-            crate::config::reload();
-            Self { dir, prev_dw, prev_root }
+            let storage = StorageDirs { dw: Some(dir.join("dw")), game: Some(dir.join("game")) };
+            Self { dir, storage }
         }
     }
 
     impl Drop for TempEnv {
         fn drop(&mut self) {
-            unsafe {
-                match &self.prev_dw {
-                    Some(v) => std::env::set_var(peerparty_protocol::env::DEMONWARE_DIR, v),
-                    None => std::env::remove_var(peerparty_protocol::env::DEMONWARE_DIR),
-                }
-                match &self.prev_root {
-                    Some(v) => std::env::set_var(peerparty_protocol::env::GAME_ROOT, v),
-                    None => std::env::remove_var(peerparty_protocol::env::GAME_ROOT),
-                }
-            }
-            crate::config::reload();
             let _ = fs::remove_dir_all(&self.dir);
         }
     }
@@ -658,7 +673,6 @@ mod tests {
 
     #[test]
     fn publisher_files_serve_verbatim_and_fall_back_to_lpc() {
-        let _g = crate::sys::lock(&TEST_LOCK);
         let env = TempEnv::new("pub");
         let lpc = env.dir.join("game").join("LPC");
         fs::create_dir_all(&lpc).unwrap();
@@ -669,7 +683,7 @@ mod tests {
         let mut ask = Vec::new();
         typed::string(&mut ask, b"");
         typed::string(&mut ask, b"playlists.gz");
-        match handle(21, &ask) {
+        match handle_in(&env.storage, 21, &ask) {
             StorageReply::Results { results, detail, .. } => {
                 assert_eq!(detail, "playlists.gz");
                 assert_eq!(results.len(), 1);
@@ -685,7 +699,7 @@ mod tests {
         fs::create_dir_all(&vault).unwrap();
         let vault_bytes = b"VAULT-OVERRIDE-SIGNED";
         fs::write(vault.join("playlists.gz"), vault_bytes).unwrap();
-        match handle(21, &ask) {
+        match handle_in(&env.storage, 21, &ask) {
             StorageReply::Results { results, .. } => {
                 let mut r = Reader::new(&results[0]);
                 assert_eq!(r.blob().unwrap(), vault_bytes);
@@ -697,7 +711,7 @@ mod tests {
         let mut missing = Vec::new();
         typed::string(&mut missing, b"");
         typed::string(&mut missing, b"missing.ff");
-        match handle(21, &missing) {
+        match handle_in(&env.storage, 21, &missing) {
             StorageReply::Error { code, detail, .. } => {
                 assert_eq!(code, NO_FILE);
                 assert_eq!(detail, "missing.ff");
@@ -714,7 +728,7 @@ mod tests {
         typed::u16(&mut list_args, 10);
         typed::u16(&mut list_args, 0);
         typed::string(&mut list_args, b"*");
-        match handle(20, &list_args) {
+        match handle_in(&env.storage, 20, &list_args) {
             StorageReply::Results { results, .. } => {
                 assert_eq!(results.len(), 2);
                 let names: Vec<String> = results
@@ -738,8 +752,7 @@ mod tests {
 
     #[test]
     fn user_files_persist_and_stay_isolated_per_owner() {
-        let _g = crate::sys::lock(&TEST_LOCK);
-        let _env = TempEnv::new("user");
+        let env = TempEnv::new("user");
 
         // Task 10: upload user file for owner 111.
         let mut up = Vec::new();
@@ -748,7 +761,7 @@ mod tests {
         typed::bool(&mut up, false);
         mm::blob(&mut up, b"player-one-stats");
         typed::u64(&mut up, 111);
-        match handle(10, &up) {
+        match handle_in(&env.storage, 10, &up) {
             StorageReply::Results { results, detail, .. } => {
                 assert_eq!(detail, "statsarchive00");
                 assert_eq!(results.len(), 1);
@@ -771,7 +784,7 @@ mod tests {
             typed::string(&mut args, b"statsarchive00");
             typed::u64(&mut args, owner);
             typed::string(&mut args, b"steam");
-            handle(12, &args)
+            handle_in(&env.storage, 12, &args)
         };
         match read_for(111) {
             StorageReply::Results { results, .. } => {
@@ -796,7 +809,7 @@ mod tests {
         typed::u32(&mut batch, 2);
         typed::string(&mut batch, b"statsarchive00");
         typed::string(&mut batch, b"metplayers");
-        match handle(16, &batch) {
+        match handle_in(&env.storage, 16, &batch) {
             StorageReply::Results { results, .. } => {
                 assert_eq!(results.len(), 2);
                 let mut r0 = Reader::new(&results[0]);
@@ -818,7 +831,6 @@ mod tests {
 
     #[test]
     fn lpc_harvester_copies_finalized_files_and_skips_temps() {
-        let _g = crate::sys::lock(&TEST_LOCK);
         let env = TempEnv::new("harvest");
         crate::sys::lock(&HARVESTED).clear();
         let lpc = env.dir.join("game").join("LPC");
@@ -827,9 +839,9 @@ mod tests {
         fs::write(lpc.join(".tmp-playlists.gz-123"), b"partial").unwrap();
         fs::write(lpc.join("playlists_tu23.gz"), b"SIGNED-PLAYLIST").unwrap();
 
-        assert_eq!(harvest_lpc_dir(&lpc), 1);
+        assert_eq!(harvest_lpc_dir_to(&lpc, env.storage.dw.as_deref()), 1);
         // Second pass skips unchanged files.
-        assert_eq!(harvest_lpc_dir(&lpc), 0);
+        assert_eq!(harvest_lpc_dir_to(&lpc, env.storage.dw.as_deref()), 0);
         let game = local_store::game_name().unwrap();
         let cached = env.dir.join("dw").join("publisher").join(&game).join("playlists_tu23.gz");
         assert_eq!(fs::read(&cached).unwrap(), b"SIGNED-PLAYLIST");
