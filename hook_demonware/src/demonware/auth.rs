@@ -172,6 +172,7 @@ fn outline(v: &Json, depth: usize) -> String {
         }
         Json::Arr(a) => format!("[{} items]", a.len()),
         Json::Obj(p) => format!("{{{} keys}}", p.len()),
+        Json::Str(s) => format!("str {}", s.len()),
         other => other.to_string(),
     }
 }
@@ -297,6 +298,7 @@ mod tests {
         let cookie_hdr = redact_header_for_log("Cookie", "sid=abc123");
         assert!(cookie_hdr.contains("<redacted") && !cookie_hdr.contains("abc123"), "{cookie_hdr}");
         assert_eq!(redact_header_for_log("Content-Type", "application/json"), "Content-Type: application/json");
+        assert_eq!(outline(&Json::str("top-secret-bare-token"), 0), "str 21");
     }
 
     #[test]
