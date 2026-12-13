@@ -25,6 +25,7 @@ mod direct;
 pub mod linux_raw;
 mod raw;
 mod routing;
+mod session;
 mod shm;
 #[cfg(test)]
 mod tests;
@@ -35,11 +36,8 @@ pub(crate) fn raw_hotplug_active() -> bool {
 }
 
 #[cfg(windows)]
-static SESSION_RAW_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-#[cfg(windows)]
 pub(super) fn session_raw_active() -> bool {
-    SESSION_RAW_COUNT.load(std::sync::atomic::Ordering::Acquire) > 0
+    session::is_active()
 }
 
 #[cfg(test)]
@@ -87,9 +85,9 @@ pub struct InputHub {
     /// Whether this hub has ensured the process-wide Raw Input / evdev thread is running.
     #[cfg(any(windows, unix))]
     raw_started: bool,
-    /// Whether this hub incremented `SESSION_RAW_COUNT` (kept separate from `raw_started` so
-    /// tests that stub `raw_started = true` never underflow the global count on drop).
-    #[cfg(windows)]
+    /// Whether this hub attached to `session::SESSION` (kept separate from `raw_started` so
+    /// tests that stub `raw_started = true` never affect the global session refcount on drop).
+    #[cfg(any(windows, unix))]
     session_raw_counted: bool,
     /// Off Windows/Unix the keyboards and mice come in through `apply_raw`.
     #[cfg(not(any(windows, unix)))]
@@ -136,7 +134,7 @@ impl InputHub {
             pairs: HashMap::new(),
             #[cfg(any(windows, unix))]
             raw_started: false,
-            #[cfg(windows)]
+            #[cfg(any(windows, unix))]
             session_raw_counted: false,
             #[cfg(not(any(windows, unix)))]
             kbm: Kbm::default(),
@@ -248,12 +246,7 @@ impl InputHub {
     fn want_kbm(&mut self) {
         #[cfg(windows)]
         if !self.raw_started {
-            if !self.session_raw_counted {
-                if SESSION_RAW_COUNT.fetch_add(1, std::sync::atomic::Ordering::AcqRel) == 0 {
-                    raw_kbm().lock().release_all();
-                }
-                self.session_raw_counted = true;
-            }
+            let _ = session::attach_hub(&mut self.session_raw_counted);
             // Reuse the single process-wide Raw Input thread so session start/exit
             // never clobbers or removes global `RegisterRawInputDevices` registration.
             raw::ensure_global_monitor();
@@ -261,6 +254,7 @@ impl InputHub {
         }
         #[cfg(unix)]
         if !self.raw_started {
+            let _ = session::attach_hub(&mut self.session_raw_counted);
             linux_raw::ensure_global_monitor();
             self.raw_started = true;
         }
@@ -938,14 +932,10 @@ fn apply_pad_held(snapshot: &mut InputSnapshot) {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 impl Drop for InputHub {
     fn drop(&mut self) {
-        if self.session_raw_counted
-            && SESSION_RAW_COUNT.fetch_sub(1, std::sync::atomic::Ordering::AcqRel) == 1
-        {
-            raw_kbm().lock().release_all();
-        }
+        let _ = session::detach_hub(&mut self.session_raw_counted);
     }
 }
 

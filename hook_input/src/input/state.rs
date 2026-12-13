@@ -452,3 +452,104 @@ impl RawCounters {
 }
 
 pub(super) static RAW_COUNTERS: RawCounters = RawCounters::new();
+
+/// Generation-stamped session lifecycle coordinator for transient per-session input state.
+///
+/// Tracks the active SHM attachment generation and monotonic session reset epoch so:
+/// - Genuinely new SHM generations (`AttachedNew { generation }`) deterministically
+///   reset transient state in one single place before hooks are installed.
+/// - Idempotent re-attaches of the same generation (`AlreadyAttached { generation }`)
+///   preserve live transient state (held keys, cursor, seat/standby latches).
+/// - Session stop (`1 -> 0` via `on_detach`) and explicit resets advance `reset_epoch`.
+pub(super) struct SessionLifecycle {
+    /// Active SHM attachment generation (`0` = no SHM attached).
+    shm_generation: AtomicU64,
+    /// Monotonic count of completed transient-state resets across session boundaries.
+    reset_epoch: AtomicU64,
+    /// Whether an SHM-backed session is currently active (`0 -> 1` on attach, `1 -> 0` on detach).
+    active: AtomicBool,
+}
+
+impl SessionLifecycle {
+    pub(super) const fn new() -> Self {
+        Self {
+            shm_generation: AtomicU64::new(0),
+            reset_epoch: AtomicU64::new(0),
+            active: AtomicBool::new(false),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn shm_generation(&self) -> u64 {
+        self.shm_generation.load(Ordering::Acquire)
+    }
+
+    #[cfg(test)]
+    pub(super) fn reset_epoch(&self) -> u64 {
+        self.reset_epoch.load(Ordering::Acquire)
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_active(&self) -> bool {
+        self.active.load(Ordering::Acquire)
+    }
+
+    /// Coordinates an SHM attach outcome with deterministic transient-state resets.
+    ///
+    /// Returns `true` if a genuinely new SHM generation triggered `on_reset`.
+    pub(super) fn on_attach(
+        &self,
+        outcome: super::shm::AttachOutcome,
+        on_reset: impl FnOnce(),
+        on_install: impl FnOnce(),
+    ) -> bool {
+        match outcome {
+            super::shm::AttachOutcome::AttachedNew { generation } => {
+                let prev = self.shm_generation.swap(generation, Ordering::AcqRel);
+                self.active.store(true, Ordering::Release);
+                let did_reset = prev != generation;
+                if did_reset {
+                    self.reset_epoch.fetch_add(1, Ordering::AcqRel);
+                    on_reset();
+                }
+                on_install();
+                did_reset
+            }
+            super::shm::AttachOutcome::AlreadyAttached { generation } => {
+                if generation != 0 {
+                    let _ = self.shm_generation.compare_exchange(
+                        0,
+                        generation,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    );
+                }
+                self.active.store(true, Ordering::Release);
+                on_install();
+                false
+            }
+            super::shm::AttachOutcome::Failed => false,
+        }
+    }
+
+    /// Handles an explicit `1 -> 0` session detach boundary, resetting transient state once
+    /// and advancing `reset_epoch`. Idempotent when already detached.
+    #[cfg(test)]
+    pub(super) fn on_detach(&self, on_reset: impl FnOnce()) -> bool {
+        if self.active.swap(false, Ordering::AcqRel) {
+            self.shm_generation.store(0, Ordering::Release);
+            self.reset_epoch.fetch_add(1, Ordering::AcqRel);
+            on_reset();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Advances the reset epoch for an explicit transient-state reset outside `on_attach`.
+    pub(super) fn bump_epoch(&self) -> u64 {
+        self.reset_epoch.fetch_add(1, Ordering::AcqRel) + 1
+    }
+}
+
+pub(super) static SESSION: SessionLifecycle = SessionLifecycle::new();

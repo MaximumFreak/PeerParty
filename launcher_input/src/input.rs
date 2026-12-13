@@ -22,7 +22,7 @@
 
 use peerparty_base::sync::Mutex;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -38,34 +38,230 @@ pub enum Input {
     Wheel(f32),
 }
 
-static QUEUE: Mutex<VecDeque<Input>> = Mutex::new(VecDeque::new());
-static THREAD: AtomicU32 = AtomicU32::new(0);
-static ON: AtomicBool = AtomicBool::new(false);
-/// Monitor index receiving local compositor `WM_*` fallback input while global
-/// `WH_KEYBOARD_LL` / `WH_MOUSE_LL` capture is disabled to preserve pinned KB/M on
-/// another monitor (`usize::MAX` = disabled).
-static LOCAL_FALLBACK_MON: AtomicUsize = AtomicUsize::new(usize::MAX);
-/// Left/right mouse buttons currently held through the local compositor `WM_*` fallback.
-static LOCAL_BUTTONS: [AtomicBool; 2] = [const { AtomicBool::new(false) }; 2];
 /// Serializes tests that mutate process-global input hook state across crates.
 pub static TEST_LOCK: Mutex<()> = Mutex::new(());
-static HW_CURSOR: AtomicBool = AtomicBool::new(false);
-static HW_BOUNDS_SET: AtomicBool = AtomicBool::new(false);
-static HW_BOUNDS_L: AtomicI32 = AtomicI32::new(0);
-static HW_BOUNDS_T: AtomicI32 = AtomicI32::new(0);
-static HW_BOUNDS_R: AtomicI32 = AtomicI32::new(0);
-static HW_BOUNDS_B: AtomicI32 = AtomicI32::new(0);
-static ANCHOR_X: AtomicI32 = AtomicI32::new(0);
-static ANCHOR_Y: AtomicI32 = AtomicI32::new(0);
-static ALT: AtomicBool = AtomicBool::new(false);
-/// Keys whose press the hook took, by virtual-key code.
-static TAKEN: [AtomicBool; 256] = [const { AtomicBool::new(false) }; 256];
-/// Mouse buttons (left, right, middle, X1, X2) whose press the hook took: the release
-/// of one that was already down when the overlay opened goes on, or the game (and the
-/// session's raw input reader) would see it held for good.
-static BUTTONS_TAKEN: [AtomicBool; 5] = [const { AtomicBool::new(false) }; 5];
 
-/// The button a low-level mouse message is about (`BUTTONS_TAKEN`'s index), and
+/// Consolidated, generation-stamped state for low-level overlay keyboard/mouse hooks
+/// and local compositor `WM_*` fallback capture.
+struct OverlayInputState {
+    /// Monotonic generation stamped on capture (`0 -> 1` / `1 -> 0`) and local-fallback
+    /// session boundary transitions.
+    session_gen: AtomicU64,
+    queue: Mutex<VecDeque<Input>>,
+    thread: AtomicU32,
+    on: AtomicBool,
+    /// Monitor index receiving local compositor `WM_*` fallback input while global
+    /// `WH_KEYBOARD_LL` / `WH_MOUSE_LL` capture is disabled to preserve pinned KB/M on
+    /// another monitor (`usize::MAX` = disabled).
+    local_fallback_mon: AtomicUsize,
+    /// Left/right mouse buttons currently held through the local compositor `WM_*` fallback.
+    local_buttons: [AtomicBool; 2],
+    hw_cursor: AtomicBool,
+    hw_bounds_set: AtomicBool,
+    /// `[left, top, right, bottom]` bounds for hardware-cursor capture.
+    hw_bounds: [AtomicI32; 4],
+    /// `[x, y]` cursor anchor coordinates.
+    anchor: [AtomicI32; 2],
+    alt: AtomicBool,
+    /// Keys whose press the hook took, by virtual-key code.
+    taken: [AtomicBool; 256],
+    /// Mouse buttons (left, right, middle, X1, X2) whose press the hook took: the release
+    /// of one that was already down when the overlay opened goes on, or the game (and the
+    /// session's raw input reader) would see it held for good.
+    buttons_taken: [AtomicBool; 5],
+    heartbeat: AtomicU64,
+    /// Watching for the opening hotkeys (`watch_hotkeys`), and which keys they are.
+    watching: AtomicBool,
+    hotkeys: [AtomicBool; 256],
+    /// Cached watched VK list to skip the 256-atomic write pass when unchanged.
+    last_vks: Mutex<Vec<u32>>,
+    /// The hotkey pressed while watching (its virtual-key code), until `take_hotkey`.
+    hotkey_hit: AtomicU32,
+    /// The host's thread, and whether a wake is already posted (one at a time: a mouse
+    /// sends hundreds of moves a second).
+    host: AtomicU32,
+    woken: AtomicBool,
+}
+
+impl OverlayInputState {
+    const fn new() -> Self {
+        Self {
+            session_gen: AtomicU64::new(0),
+            queue: Mutex::new(VecDeque::new()),
+            thread: AtomicU32::new(0),
+            on: AtomicBool::new(false),
+            local_fallback_mon: AtomicUsize::new(usize::MAX),
+            local_buttons: [const { AtomicBool::new(false) }; 2],
+            hw_cursor: AtomicBool::new(false),
+            hw_bounds_set: AtomicBool::new(false),
+            hw_bounds: [const { AtomicI32::new(0) }; 4],
+            anchor: [const { AtomicI32::new(0) }; 2],
+            alt: AtomicBool::new(false),
+            taken: [const { AtomicBool::new(false) }; 256],
+            buttons_taken: [const { AtomicBool::new(false) }; 5],
+            heartbeat: AtomicU64::new(0),
+            watching: AtomicBool::new(false),
+            hotkeys: [const { AtomicBool::new(false) }; 256],
+            last_vks: Mutex::new(Vec::new()),
+            hotkey_hit: AtomicU32::new(0),
+            host: AtomicU32::new(0),
+            woken: AtomicBool::new(false),
+        }
+    }
+
+    #[cfg(test)]
+    fn session_gen(&self) -> u64 {
+        self.session_gen.load(Ordering::Acquire)
+    }
+
+    fn set_hardware_cursor(&self, on: bool, bounds: Option<(i32, i32, i32, i32)>) {
+        if on && let Some((l, t, r, b)) = bounds {
+            self.hw_bounds[0].store(l, Ordering::Relaxed);
+            self.hw_bounds[1].store(t, Ordering::Relaxed);
+            self.hw_bounds[2].store(r, Ordering::Relaxed);
+            self.hw_bounds[3].store(b, Ordering::Relaxed);
+            self.hw_bounds_set.store(true, Ordering::Release);
+        } else {
+            self.hw_bounds_set.store(false, Ordering::Release);
+        }
+        self.hw_cursor.store(on, Ordering::Release);
+    }
+
+    fn set_local_fallback_monitor(&self, mon: Option<usize>) {
+        let next = mon.unwrap_or(usize::MAX);
+        let prev = self.local_fallback_mon.swap(next, Ordering::AcqRel);
+        if prev != next {
+            self.session_gen.fetch_add(1, Ordering::AcqRel);
+            if !self.on.load(Ordering::Relaxed) {
+                self.alt.store(false, Ordering::Relaxed);
+                self.local_buttons[0].store(false, Ordering::Relaxed);
+                self.local_buttons[1].store(false, Ordering::Relaxed);
+                if next == usize::MAX {
+                    self.queue.lock().clear();
+                    self.woken.store(false, Ordering::Relaxed);
+                }
+            }
+        }
+    }
+
+    fn local_fallback_monitor(&self) -> Option<usize> {
+        if self.on.load(Ordering::Relaxed) {
+            return None;
+        }
+        let m = self.local_fallback_mon.load(Ordering::Acquire);
+        (m != usize::MAX).then_some(m)
+    }
+
+    fn allow_global_key_poll(&self) -> bool {
+        self.local_fallback_monitor().is_none()
+    }
+
+    fn push(&self, i: Input) {
+        let mut q = self.queue.lock();
+        if q.len() < 4096 {
+            q.push_back(i);
+        }
+        drop(q);
+        self.wake();
+    }
+
+    fn wake(&self) {
+        if !self.woken.swap(true, Ordering::Relaxed) {
+            let host = self.host.load(Ordering::Relaxed);
+            if host != 0 {
+                unsafe { PostThreadMessageW(host, WAKE, 0, 0) };
+            }
+        }
+    }
+
+    fn push_local_button(&self, left: bool, down: bool) {
+        self.local_buttons[usize::from(!left)].store(down, Ordering::Relaxed);
+        self.push(Input::Button { left, down });
+    }
+
+    fn local_buttons_held(&self) -> bool {
+        self.local_buttons[0].load(Ordering::Relaxed)
+            || self.local_buttons[1].load(Ordering::Relaxed)
+    }
+
+    fn release_local_state(&self) {
+        if self.alt.swap(false, Ordering::Relaxed) {
+            self.push(Input::Key {
+                vk: VK_MENU,
+                down: false,
+            });
+        }
+        if self.local_buttons[0].swap(false, Ordering::Relaxed) {
+            self.push(Input::Button {
+                left: true,
+                down: false,
+            });
+        }
+        if self.local_buttons[1].swap(false, Ordering::Relaxed) {
+            self.push(Input::Button {
+                left: false,
+                down: false,
+            });
+        }
+    }
+
+    fn push_local_key(&self, vk: u32, down: bool) {
+        if matches!(vk, VK_MENU | VK_LMENU | VK_RMENU) {
+            self.alt.store(down, Ordering::Relaxed);
+            self.push(Input::Key { vk, down });
+            return;
+        }
+        let system =
+            matches!(vk, VK_LWIN | VK_RWIN) || (vk == VK_TAB && self.alt.load(Ordering::Relaxed));
+        let gamepad_key = (VK_GAMEPAD_FIRST..=VK_GAMEPAD_LAST).contains(&vk);
+        if !system && !gamepad_key {
+            self.push(Input::Key { vk, down });
+        }
+    }
+
+    /// Transitions global capture state (`false -> true` or `true -> false`), advancing
+    /// `session_gen` on genuine transitions and clearing transient queue/cursor state on stop.
+    /// Returns `true` if the capture state changed.
+    fn transition_capture(&self, on: bool) -> bool {
+        if !on {
+            self.hw_cursor.store(false, Ordering::Release);
+            self.hw_bounds_set.store(false, Ordering::Release);
+        }
+        if self.on.swap(on, Ordering::AcqRel) == on {
+            return false;
+        }
+        self.session_gen.fetch_add(1, Ordering::AcqRel);
+        if !on {
+            self.queue.lock().clear();
+            self.woken.store(false, Ordering::Relaxed);
+        }
+        true
+    }
+
+    /// Resets transient hook latches when installing the overlay mouse/keyboard hooks.
+    fn reset_hook_latches(&self, anchor_x: i32, anchor_y: i32, clear_taken_keys: bool) {
+        self.anchor[0].store(anchor_x, Ordering::Relaxed);
+        self.anchor[1].store(anchor_y, Ordering::Relaxed);
+        self.alt.store(false, Ordering::Relaxed);
+        if clear_taken_keys {
+            for t in &self.taken {
+                t.store(false, Ordering::Relaxed);
+            }
+        }
+        for b in &self.buttons_taken {
+            b.store(false, Ordering::Relaxed);
+        }
+    }
+
+    fn take(&self) -> Vec<Input> {
+        self.woken.store(false, Ordering::Relaxed);
+        self.queue.lock().drain(..).collect()
+    }
+}
+
+static STATE: OverlayInputState = OverlayInputState::new();
+
+/// The button a low-level mouse message is about (`buttons_taken`'s index), and
 /// whether it went down.
 fn mouse_button(msg: u32, data: u32) -> Option<(usize, bool)> {
     let x = if (data >> 16) & 0xffff == 2 { 4 } else { 3 };
@@ -81,12 +277,7 @@ fn mouse_button(msg: u32, data: u32) -> Option<(usize, bool)> {
         _ => return None,
     })
 }
-static HEARTBEAT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// Watching for the opening hotkeys (`watch_hotkeys`), and which keys they are.
-static WATCHING: AtomicBool = AtomicBool::new(false);
-static HOTKEYS: [AtomicBool; 256] = [const { AtomicBool::new(false) }; 256];
-/// The hotkey pressed while watching (its virtual-key code), until `take_hotkey`.
-static HOTKEY_HIT: AtomicU32 = AtomicU32::new(0);
+
 const STALLED_MS: u64 = 1500;
 
 fn now_ms() -> u64 {
@@ -95,13 +286,13 @@ fn now_ms() -> u64 {
 
 /// The host is alive (called every tick).
 pub fn heartbeat() {
-    HEARTBEAT.store(now_ms(), Ordering::Relaxed);
+    STATE.heartbeat.store(now_ms(), Ordering::Relaxed);
 }
 
 /// Whether input is being taken right now: capturing, and the host not stalled.
 fn taking() -> bool {
-    ON.load(Ordering::Relaxed)
-        && now_ms().saturating_sub(HEARTBEAT.load(Ordering::Relaxed)) < STALLED_MS
+    STATE.on.load(Ordering::Relaxed)
+        && now_ms().saturating_sub(STATE.heartbeat.load(Ordering::Relaxed)) < STALLED_MS
 }
 
 const INSTALL: u32 = WM_APP + 1;
@@ -110,15 +301,13 @@ const REMOVE: u32 = WM_APP + 2;
 const INSTALL_KEYS: u32 = WM_APP + 4;
 /// Posted to the host's thread when input arrives, to wake its wait at once.
 const WAKE: u32 = WM_APP + 3;
-/// The host's thread, and whether a wake is already posted (one at a time: a mouse
-/// sends hundreds of moves a second).
-static HOST: AtomicU32 = AtomicU32::new(0);
-static WOKEN: AtomicBool = AtomicBool::new(false);
 
 /// Starts the hook thread (idle until `capture(true)`).
 pub fn start() {
-    HOST.store(unsafe { GetCurrentThreadId() }, Ordering::Relaxed);
-    if THREAD.load(Ordering::Relaxed) != 0 {
+    STATE
+        .host
+        .store(unsafe { GetCurrentThreadId() }, Ordering::Relaxed);
+    if STATE.thread.load(Ordering::Relaxed) != 0 {
         return;
     }
     let (tx, rx) = std::sync::mpsc::channel();
@@ -127,13 +316,13 @@ pub fn start() {
         .spawn(move || run(tx))
         .ok();
     if let Ok(id) = rx.recv() {
-        THREAD.store(id, Ordering::Relaxed);
+        STATE.thread.store(id, Ordering::Relaxed);
     }
 }
 
 /// Whether either Alt key is currently held while input capture is active.
 pub fn alt_down() -> bool {
-    ALT.load(Ordering::Relaxed)
+    STATE.alt.load(Ordering::Relaxed)
 }
 
 /// When `true` during `capture(true)`, mouse movement is passed through to Windows so the
@@ -141,42 +330,20 @@ pub fn alt_down() -> bool {
 /// are reported to the host. Mouse buttons and wheel are consumed inside `bounds` (monitor 0)
 /// and passed through outside `bounds` so clicking another monitor focuses that app cleanly.
 pub fn set_hardware_cursor(on: bool, bounds: Option<(i32, i32, i32, i32)>) {
-    if on && let Some((l, t, r, b)) = bounds {
-        HW_BOUNDS_L.store(l, Ordering::Relaxed);
-        HW_BOUNDS_T.store(t, Ordering::Relaxed);
-        HW_BOUNDS_R.store(r, Ordering::Relaxed);
-        HW_BOUNDS_B.store(b, Ordering::Relaxed);
-        HW_BOUNDS_SET.store(true, Ordering::Release);
-    } else {
-        HW_BOUNDS_SET.store(false, Ordering::Release);
-    }
-    HW_CURSOR.store(on, Ordering::Release);
+    STATE.set_hardware_cursor(on, bounds);
 }
 
 /// Enables or disables local compositor `WM_*` fallback capture for monitor `mon` while
 /// global `WH_KEYBOARD_LL` / `WH_MOUSE_LL` capture is suppressed to keep pinned KB/M on
 /// another monitor alive via Raw Input.
 pub fn set_local_fallback_monitor(mon: Option<usize>) {
-    let next = mon.unwrap_or(usize::MAX);
-    let prev = LOCAL_FALLBACK_MON.swap(next, Ordering::AcqRel);
-    if prev != next && !ON.load(Ordering::Relaxed) {
-        ALT.store(false, Ordering::Relaxed);
-        LOCAL_BUTTONS[0].store(false, Ordering::Relaxed);
-        LOCAL_BUTTONS[1].store(false, Ordering::Relaxed);
-        if next == usize::MAX {
-            QUEUE.lock().clear();
-        }
-    }
+    STATE.set_local_fallback_monitor(mon);
 }
 
 /// Returns the monitor index currently receiving local `WM_*` fallback input, or `None`
 /// whenever global low-level hook capture is active or fallback is disabled.
 pub fn local_fallback_monitor() -> Option<usize> {
-    if ON.load(Ordering::Relaxed) {
-        return None;
-    }
-    let m = LOCAL_FALLBACK_MON.load(Ordering::Acquire);
-    (m != usize::MAX).then_some(m)
+    STATE.local_fallback_monitor()
 }
 
 /// Whether global keyboard state may be polled via `GetAsyncKeyState` alongside the hook queue.
@@ -184,7 +351,7 @@ pub fn local_fallback_monitor() -> Option<usize> {
 /// so keys pressed on another monitor's keyboard never leak into `ShellUi`, `LayoutStudio`,
 /// or a Compact Overlay.
 pub fn allow_global_key_poll() -> bool {
-    local_fallback_monitor().is_none()
+    STATE.allow_global_key_poll()
 }
 
 /// Whether `Esc` should be polled globally via `GetAsyncKeyState` alongside the hook queue.
@@ -200,42 +367,24 @@ pub fn global_esc_down() -> bool {
 
 /// Enqueues a mouse/wheel event from the compositor window's local `WM_*` fallback path.
 pub fn push_local(i: Input) {
-    push(i);
+    STATE.push(i);
 }
 
 /// Enqueues a left/right mouse button transition from the local `WM_*` fallback path and
 /// tracks held state so `ReleaseCapture` / `WM_CAPTURECHANGED` never leave a drag stuck.
 pub fn push_local_button(left: bool, down: bool) {
-    LOCAL_BUTTONS[usize::from(!left)].store(down, Ordering::Relaxed);
-    push(Input::Button { left, down });
+    STATE.push_local_button(left, down);
 }
 
 /// Whether either left or right mouse button is currently held in the local `WM_*` fallback.
 pub fn local_buttons_held() -> bool {
-    LOCAL_BUTTONS[0].load(Ordering::Relaxed) || LOCAL_BUTTONS[1].load(Ordering::Relaxed)
+    STATE.local_buttons_held()
 }
 
 /// Releases any held Alt/mouse-button state in the local `WM_*` fallback (called on
 /// `WM_CAPTURECHANGED`, `WM_CANCELMODE`, or `WM_KILLFOCUS`).
 pub fn release_local_state() {
-    if ALT.swap(false, Ordering::Relaxed) {
-        push(Input::Key {
-            vk: VK_MENU,
-            down: false,
-        });
-    }
-    if LOCAL_BUTTONS[0].swap(false, Ordering::Relaxed) {
-        push(Input::Button {
-            left: true,
-            down: false,
-        });
-    }
-    if LOCAL_BUTTONS[1].swap(false, Ordering::Relaxed) {
-        push(Input::Button {
-            left: false,
-            down: false,
-        });
-    }
+    STATE.release_local_state();
 }
 
 /// Enqueues a keyboard event from the compositor window's local `WM_*` fallback path,
@@ -243,34 +392,18 @@ pub fn release_local_state() {
 /// forwarding Alt transitions so monitor-scoped UI consumers (`ShellUi`, `LayoutStudio`,
 /// Compact Overlay) track Alt without global key polling.
 pub fn push_local_key(vk: u32, down: bool) {
-    if matches!(vk, VK_MENU | VK_LMENU | VK_RMENU) {
-        ALT.store(down, Ordering::Relaxed);
-        push(Input::Key { vk, down });
-        return;
-    }
-    let system = matches!(vk, VK_LWIN | VK_RWIN) || (vk == VK_TAB && ALT.load(Ordering::Relaxed));
-    let gamepad_key = (VK_GAMEPAD_FIRST..=VK_GAMEPAD_LAST).contains(&vk);
-    if !system && !gamepad_key {
-        push(Input::Key { vk, down });
-    }
+    STATE.push_local_key(vk, down);
 }
 
 /// Starts or stops taking keyboard and mouse input from everything else.
 pub fn capture(on: bool) {
     heartbeat();
-    if !on {
-        HW_CURSOR.store(false, Ordering::Release);
-        HW_BOUNDS_SET.store(false, Ordering::Release);
-    }
-    if ON.swap(on, Ordering::Relaxed) == on {
+    if !STATE.transition_capture(on) {
         return;
     }
-    let t = THREAD.load(Ordering::Relaxed);
+    let t = STATE.thread.load(Ordering::Relaxed);
     if t != 0 {
         unsafe { PostThreadMessageW(t, if on { INSTALL } else { REMOVE }, 0, 0) };
-    }
-    if !on {
-        QUEUE.lock().clear();
     }
 }
 
@@ -279,9 +412,8 @@ pub fn capture(on: bool) {
 pub fn watch_hotkeys(vks: &[u32]) {
     heartbeat();
     // Skip the 256-atomic write pass when the watched VK set hasn't changed since last tick.
-    static LAST_VKS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
     let changed = {
-        let mut last = LAST_VKS.lock();
+        let mut last = STATE.last_vks.lock();
         if last.as_slice() == vks {
             false
         } else {
@@ -291,15 +423,15 @@ pub fn watch_hotkeys(vks: &[u32]) {
         }
     };
     if changed {
-        for (i, h) in HOTKEYS.iter().enumerate() {
+        for (i, h) in STATE.hotkeys.iter().enumerate() {
             h.store(vks.contains(&(i as u32)), Ordering::Relaxed);
         }
     }
     let on = !vks.is_empty();
-    if WATCHING.swap(on, Ordering::Relaxed) == on {
+    if STATE.watching.swap(on, Ordering::Relaxed) == on {
         return;
     }
-    let t = THREAD.load(Ordering::Relaxed);
+    let t = STATE.thread.load(Ordering::Relaxed);
     if t != 0 {
         unsafe { PostThreadMessageW(t, if on { INSTALL_KEYS } else { REMOVE }, 0, 0) };
     }
@@ -307,52 +439,32 @@ pub fn watch_hotkeys(vks: &[u32]) {
 
 /// The opening hotkey pressed while watching, once.
 pub fn take_hotkey() -> Option<u32> {
-    Some(HOTKEY_HIT.swap(0, Ordering::Relaxed)).filter(|&vk| vk != 0)
+    Some(STATE.hotkey_hit.swap(0, Ordering::Relaxed)).filter(|&vk| vk != 0)
 }
 
 /// Whether `vk` is currently one of PeerParty's watched `Shift+<vk>` overlay hotkeys.
 pub fn is_watched_hotkey(vk: u32) -> bool {
     usize::try_from(vk)
         .ok()
-        .and_then(|i| HOTKEYS.get(i))
+        .and_then(|i| STATE.hotkeys.get(i))
         .is_some_and(|h| h.load(Ordering::Relaxed))
 }
 
 /// Whether the hotkeys are being watched for right now (and the host isn't stalled).
 fn watching() -> bool {
-    WATCHING.load(Ordering::Relaxed)
-        && !ON.load(Ordering::Relaxed)
-        && now_ms().saturating_sub(HEARTBEAT.load(Ordering::Relaxed)) < STALLED_MS
+    STATE.watching.load(Ordering::Relaxed)
+        && !STATE.on.load(Ordering::Relaxed)
+        && now_ms().saturating_sub(STATE.heartbeat.load(Ordering::Relaxed)) < STALLED_MS
 }
 
 /// Input taken since the last call, oldest first.
 pub fn take() -> Vec<Input> {
-    WOKEN.store(false, Ordering::Relaxed);
-    QUEUE.lock().drain(..).collect()
+    STATE.take()
 }
 
 /// Whether input is waiting to be taken.
 pub fn pending() -> bool {
-    WOKEN.load(Ordering::Relaxed)
-}
-
-fn push(i: Input) {
-    let mut q = QUEUE.lock();
-    if q.len() < 4096 {
-        q.push_back(i);
-    }
-    drop(q);
-    wake();
-}
-
-/// Wakes the host's wait (once until it takes what came).
-fn wake() {
-    if !WOKEN.swap(true, Ordering::Relaxed) {
-        let host = HOST.load(Ordering::Relaxed);
-        if host != 0 {
-            unsafe { PostThreadMessageW(host, WAKE, 0, 0) };
-        }
-    }
+    STATE.woken.load(Ordering::Relaxed)
 }
 
 fn run(tx: std::sync::mpsc::Sender<u32>) {
@@ -367,15 +479,7 @@ fn run(tx: std::sync::mpsc::Sender<u32>) {
             INSTALL if kb.is_null() => {
                 let mut p = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
                 unsafe { GetCursorPos(&mut p) };
-                ANCHOR_X.store(p.x, Ordering::Relaxed);
-                ANCHOR_Y.store(p.y, Ordering::Relaxed);
-                ALT.store(false, Ordering::Relaxed);
-                for t in &TAKEN {
-                    t.store(false, Ordering::Relaxed);
-                }
-                for b in &BUTTONS_TAKEN {
-                    b.store(false, Ordering::Relaxed);
-                }
+                STATE.reset_hook_latches(p.x, p.y, true);
                 kb = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard), module, 0) };
                 mouse = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), module, 0) };
             }
@@ -383,14 +487,9 @@ fn run(tx: std::sync::mpsc::Sender<u32>) {
             INSTALL if mouse.is_null() => {
                 let mut p = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
                 unsafe { GetCursorPos(&mut p) };
-                ANCHOR_X.store(p.x, Ordering::Relaxed);
-                ANCHOR_Y.store(p.y, Ordering::Relaxed);
                 // Alt is only followed while the overlay takes keys: a release missed
                 // while it was closed (Alt+Tab away) mustn't leave it held.
-                ALT.store(false, Ordering::Relaxed);
-                for b in &BUTTONS_TAKEN {
-                    b.store(false, Ordering::Relaxed);
-                }
+                STATE.reset_hook_latches(p.x, p.y, false);
                 mouse = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), module, 0) };
             }
             INSTALL_KEYS if kb.is_null() => {
@@ -398,12 +497,13 @@ fn run(tx: std::sync::mpsc::Sender<u32>) {
             }
             REMOVE => {
                 // The keyboard hook stays while either still needs it.
-                let keys_wanted = ON.load(Ordering::Relaxed) || WATCHING.load(Ordering::Relaxed);
+                let keys_wanted =
+                    STATE.on.load(Ordering::Relaxed) || STATE.watching.load(Ordering::Relaxed);
                 if !kb.is_null() && !keys_wanted {
                     unsafe { UnhookWindowsHookEx(kb) };
                     kb = std::ptr::null_mut();
                 }
-                if !mouse.is_null() && !ON.load(Ordering::Relaxed) {
+                if !mouse.is_null() && !STATE.on.load(Ordering::Relaxed) {
                     unsafe { UnhookWindowsHookEx(mouse) };
                     mouse = std::ptr::null_mut();
                 }
@@ -443,14 +543,14 @@ unsafe fn keyboard_inner(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                 as u16
                 & 0x8000
                 != 0;
-        if down && shift && HOTKEYS[vk as usize].load(Ordering::Relaxed) {
-            TAKEN[vk as usize].store(true, Ordering::Relaxed);
-            HOTKEY_HIT.store(vk, Ordering::Relaxed);
-            wake();
+        if down && shift && STATE.hotkeys[vk as usize].load(Ordering::Relaxed) {
+            STATE.taken[vk as usize].store(true, Ordering::Relaxed);
+            STATE.hotkey_hit.store(vk, Ordering::Relaxed);
+            STATE.wake();
             return 1;
         }
         // The release of a key taken (here, or while the overlay was open).
-        if !down && TAKEN[vk as usize].swap(false, Ordering::Relaxed) {
+        if !down && STATE.taken[vk as usize].swap(false, Ordering::Relaxed) {
             return 1;
         }
     }
@@ -459,18 +559,18 @@ unsafe fn keyboard_inner(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         let down = matches!(w as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
         let vk = k.vkCode;
         if matches!(vk, VK_MENU | VK_LMENU | VK_RMENU) {
-            ALT.store(down, Ordering::Relaxed);
+            STATE.alt.store(down, Ordering::Relaxed);
         }
         let system =
-            matches!(vk, VK_LWIN | VK_RWIN) || (vk == VK_TAB && ALT.load(Ordering::Relaxed));
+            matches!(vk, VK_LWIN | VK_RWIN) || (vk == VK_TAB && STATE.alt.load(Ordering::Relaxed));
         let alt_key = matches!(vk, VK_MENU | VK_LMENU | VK_RMENU);
         // Controllers as keys (VK_GAMEPAD_*), which Windows sends to XAML apps such as
         // Game Bar to move around with: the overlay reads controllers itself, and
         // taking these left Game Bar deaf to the controller over an open overlay.
         let gamepad_key = (VK_GAMEPAD_FIRST..=VK_GAMEPAD_LAST).contains(&vk);
         if !system && !alt_key && !gamepad_key {
-            push(Input::Key { vk, down });
-            let taken = &TAKEN[(vk & 0xFF) as usize];
+            STATE.push(Input::Key { vk, down });
+            let taken = &STATE.taken[(vk & 0xFF) as usize];
             if down {
                 taken.store(true, Ordering::Relaxed);
                 return 1;
@@ -493,27 +593,28 @@ unsafe extern "system" fn mouse_proc(code: i32, w: WPARAM, l: LPARAM) -> LRESULT
 unsafe fn mouse_proc_inner(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 && taking() {
         let m = unsafe { &*(l as *const MSLLHOOKSTRUCT) };
-        let hw = HW_CURSOR.load(Ordering::Acquire);
+        let hw = STATE.hw_cursor.load(Ordering::Acquire);
         if w as u32 == WM_MOUSEMOVE && hw {
-            ANCHOR_X.store(m.pt.x, Ordering::Relaxed);
-            ANCHOR_Y.store(m.pt.y, Ordering::Relaxed);
-            push(Input::Pos {
+            STATE.anchor[0].store(m.pt.x, Ordering::Relaxed);
+            STATE.anchor[1].store(m.pt.y, Ordering::Relaxed);
+            STATE.push(Input::Pos {
                 x: m.pt.x,
                 y: m.pt.y,
             });
             return unsafe { CallNextHookEx(std::ptr::null_mut(), code, w, l) };
         }
-        if hw && HW_BOUNDS_SET.load(Ordering::Acquire) {
-            let inside = m.pt.x >= HW_BOUNDS_L.load(Ordering::Relaxed)
-                && m.pt.x < HW_BOUNDS_R.load(Ordering::Relaxed)
-                && m.pt.y >= HW_BOUNDS_T.load(Ordering::Relaxed)
-                && m.pt.y < HW_BOUNDS_B.load(Ordering::Relaxed);
+        if hw && STATE.hw_bounds_set.load(Ordering::Acquire) {
+            let inside = m.pt.x >= STATE.hw_bounds[0].load(Ordering::Relaxed)
+                && m.pt.x < STATE.hw_bounds[2].load(Ordering::Relaxed)
+                && m.pt.y >= STATE.hw_bounds[1].load(Ordering::Relaxed)
+                && m.pt.y < STATE.hw_bounds[3].load(Ordering::Relaxed);
             if !inside {
                 // Keep releasing buttons that were pressed inside monitor 0 so drag releases
                 // outside the monitor still reach the shell cleanly; pass fresh clicks/wheel
                 // outside monitor 0 through to Windows so other-monitor apps work normally.
-                let release_taken = mouse_button(w as u32, m.mouseData)
-                    .is_some_and(|(b, down)| !down && BUTTONS_TAKEN[b].load(Ordering::Relaxed));
+                let release_taken = mouse_button(w as u32, m.mouseData).is_some_and(|(b, down)| {
+                    !down && STATE.buttons_taken[b].load(Ordering::Relaxed)
+                });
                 if !release_taken {
                     return unsafe { CallNextHookEx(std::ptr::null_mut(), code, w, l) };
                 }
@@ -521,39 +622,39 @@ unsafe fn mouse_proc_inner(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         }
         if let Some((b, down)) = mouse_button(w as u32, m.mouseData) {
             if down {
-                BUTTONS_TAKEN[b].store(true, Ordering::Relaxed);
-            } else if !BUTTONS_TAKEN[b].swap(false, Ordering::Relaxed) {
+                STATE.buttons_taken[b].store(true, Ordering::Relaxed);
+            } else if !STATE.buttons_taken[b].swap(false, Ordering::Relaxed) {
                 // Down before the overlay opened: its release isn't the overlay's.
                 return unsafe { CallNextHookEx(std::ptr::null_mut(), code, w, l) };
             }
         }
         match w as u32 {
             WM_MOUSEMOVE => {
-                let dx = m.pt.x - ANCHOR_X.load(Ordering::Relaxed);
-                let dy = m.pt.y - ANCHOR_Y.load(Ordering::Relaxed);
+                let dx = m.pt.x - STATE.anchor[0].load(Ordering::Relaxed);
+                let dy = m.pt.y - STATE.anchor[1].load(Ordering::Relaxed);
                 if dx != 0 || dy != 0 {
-                    push(Input::Move { dx, dy });
+                    STATE.push(Input::Move { dx, dy });
                 }
             }
-            WM_LBUTTONDOWN => push(Input::Button {
+            WM_LBUTTONDOWN => STATE.push(Input::Button {
                 left: true,
                 down: true,
             }),
-            WM_LBUTTONUP => push(Input::Button {
+            WM_LBUTTONUP => STATE.push(Input::Button {
                 left: true,
                 down: false,
             }),
-            WM_RBUTTONDOWN => push(Input::Button {
+            WM_RBUTTONDOWN => STATE.push(Input::Button {
                 left: false,
                 down: true,
             }),
-            WM_RBUTTONUP => push(Input::Button {
+            WM_RBUTTONUP => STATE.push(Input::Button {
                 left: false,
                 down: false,
             }),
             WM_MOUSEWHEEL => {
                 let delta = (m.mouseData >> 16) as u16 as i16;
-                push(Input::Wheel(delta as f32 / 120.0));
+                STATE.push(Input::Wheel(delta as f32 / 120.0));
             }
             _ => {}
         }
@@ -574,18 +675,65 @@ mod tests {
 
     impl Drop for InputGuard {
         fn drop(&mut self) {
-            ON.store(false, Ordering::Release);
+            STATE.on.store(false, Ordering::Release);
             set_local_fallback_monitor((self.prev_mon != usize::MAX).then_some(self.prev_mon));
-            ON.store(self.prev_on, Ordering::Release);
+            STATE.on.store(self.prev_on, Ordering::Release);
         }
+    }
+
+    #[test]
+    fn overlay_input_state_isolated_lifecycle_transitions_without_global_lock() {
+        let st = OverlayInputState::new();
+        assert_eq!(st.session_gen(), 0);
+        assert!(st.allow_global_key_poll());
+
+        // Local fallback boundary advances session_gen and clears stale transient state.
+        st.set_local_fallback_monitor(Some(0));
+        assert_eq!(st.session_gen(), 1);
+        assert_eq!(st.local_fallback_monitor(), Some(0));
+        assert!(!st.allow_global_key_poll());
+
+        st.push_local_key(VK_MENU, true);
+        st.push_local_button(true, true);
+        assert!(st.alt.load(Ordering::Relaxed));
+        assert!(st.local_buttons_held());
+
+        // Idempotent re-set to the same monitor preserves live local state & generation.
+        st.set_local_fallback_monitor(Some(0));
+        assert_eq!(st.session_gen(), 1);
+        assert!(st.alt.load(Ordering::Relaxed));
+        assert!(st.local_buttons_held());
+
+        // Disabling fallback advances generation and clears alt, local buttons, and queue.
+        st.set_local_fallback_monitor(None);
+        assert_eq!(st.session_gen(), 2);
+        assert!(!st.alt.load(Ordering::Relaxed));
+        assert!(!st.local_buttons_held());
+        assert!(st.take().is_empty());
+
+        // Capture start (0 -> 1) and stop (1 -> 0) advance generation; repeated calls are no-ops.
+        assert!(st.transition_capture(true));
+        assert_eq!(st.session_gen(), 3);
+        assert!(!st.transition_capture(true));
+        assert_eq!(st.session_gen(), 3);
+
+        st.push(Input::Move { dx: 5, dy: -3 });
+        st.set_hardware_cursor(true, Some((0, 0, 1920, 1080)));
+        assert!(st.transition_capture(false));
+        assert_eq!(st.session_gen(), 4);
+        assert!(!st.hw_cursor.load(Ordering::Acquire));
+        assert!(!st.hw_bounds_set.load(Ordering::Acquire));
+        assert!(st.take().is_empty());
+        assert!(!st.transition_capture(false));
+        assert_eq!(st.session_gen(), 4);
     }
 
     #[test]
     fn global_esc_down_is_disabled_during_local_fallback_monitor() {
         let _guard = InputGuard {
             _lock: TEST_LOCK.lock(),
-            prev_on: ON.swap(false, Ordering::AcqRel),
-            prev_mon: LOCAL_FALLBACK_MON.load(Ordering::Acquire),
+            prev_on: STATE.on.swap(false, Ordering::AcqRel),
+            prev_mon: STATE.local_fallback_mon.load(Ordering::Acquire),
         };
 
         set_local_fallback_monitor(None);
@@ -596,8 +744,8 @@ mod tests {
         assert!(!allow_global_key_poll());
         assert!(!global_esc_down());
 
-        // Global capture (`ON = true`) takes precedence over local fallback.
-        ON.store(true, Ordering::Release);
+        // Global capture (`on = true`) takes precedence over local fallback.
+        STATE.on.store(true, Ordering::Release);
         assert_eq!(local_fallback_monitor(), None);
         assert!(allow_global_key_poll());
     }

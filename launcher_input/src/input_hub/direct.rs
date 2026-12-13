@@ -13,24 +13,61 @@ use peerparty_protocol::input_shm::{MOUSE_LEFT, MOUSE_MIDDLE, MOUSE_RIGHT, MOUSE
 use super::KbmDeviceInfo;
 use super::{DirectKbTarget, DirectMouseTarget, DirectRouting, RawEvent};
 
-/// Shared RCU routing table updated by `SessionHost`, read lock-free via version check.
-static ROUTING_VER: AtomicU64 = AtomicU64::new(0);
-static ROUTING: OnceLock<Mutex<Arc<DirectRouting>>> = OnceLock::new();
-/// Pending per-keyboard overlay open request (`instance_idx + 1`, `0` = none).
-static OVERLAY_REQ: AtomicU32 = AtomicU32::new(0);
-
-pub(crate) fn routing_store() -> &'static Mutex<Arc<DirectRouting>> {
-    ROUTING.get_or_init(|| Mutex::new(Arc::new(DirectRouting::default())))
+/// Consolidated RCU routing table and per-keyboard overlay-request slot shared across
+/// `SessionHost` and background Raw Input / evdev threads.
+struct DirectRoutingStore {
+    ver: AtomicU64,
+    routing: OnceLock<Mutex<Arc<DirectRouting>>>,
+    /// Pending per-keyboard overlay open request (`instance_idx + 1`, `0` = none).
+    overlay_req: AtomicU32,
 }
 
+impl DirectRoutingStore {
+    const fn new() -> Self {
+        Self {
+            ver: AtomicU64::new(0),
+            routing: OnceLock::new(),
+            overlay_req: AtomicU32::new(0),
+        }
+    }
+
+    fn routing(&self) -> &Mutex<Arc<DirectRouting>> {
+        self.routing
+            .get_or_init(|| Mutex::new(Arc::new(DirectRouting::default())))
+    }
+
+    fn store_routing(&self, r: DirectRouting) {
+        *self.routing().lock() = Arc::new(r);
+        self.ver.fetch_add(1, Ordering::Release);
+    }
+
+    fn record_overlay_request(&self, instance_idx: usize) {
+        self.overlay_req
+            .store(instance_idx as u32 + 1, Ordering::Release);
+    }
+
+    fn take_overlay_instance(&self) -> Option<usize> {
+        let v = self.overlay_req.swap(0, Ordering::AcqRel);
+        v.checked_sub(1).map(|i| i as usize)
+    }
+
+    fn clear_overlay_request(&self) {
+        self.overlay_req.store(0, Ordering::Release);
+    }
+}
+
+static DIRECT: DirectRoutingStore = DirectRoutingStore::new();
+
 pub(crate) fn store_routing(r: DirectRouting) {
-    *routing_store().lock() = Arc::new(r);
-    ROUTING_VER.fetch_add(1, Ordering::Release);
+    DIRECT.store_routing(r);
 }
 
 pub(crate) fn take_overlay_instance() -> Option<usize> {
-    let v = OVERLAY_REQ.swap(0, Ordering::AcqRel);
-    v.checked_sub(1).map(|i| i as usize)
+    DIRECT.take_overlay_instance()
+}
+
+pub(crate) fn clear_overlay_request() {
+    DIRECT.clear_overlay_request();
 }
 
 struct ActivityMap {
@@ -173,9 +210,10 @@ pub(crate) struct MouseApplied {
     pub moved: bool,
 }
 
-/// Shared direct KBM routing state (version-checked RCU snapshot, per-keyboard modifier
-/// states, virtual cursor positions, and held button tracking).
+/// Shared direct KBM routing state (generation-stamped session sync, version-checked RCU
+/// snapshot, per-keyboard modifier states, virtual cursor positions, and held button tracking).
 pub(crate) struct DirectEngine {
+    session_gen: u64,
     routing_ver: u64,
     pub(crate) routing: Arc<DirectRouting>,
     pub(crate) kb_states: HashMap<u64, [u8; 256]>,
@@ -187,6 +225,7 @@ pub(crate) struct DirectEngine {
 impl Default for DirectEngine {
     fn default() -> Self {
         Self {
+            session_gen: 0,
             routing_ver: 0,
             routing: Arc::new(DirectRouting::default()),
             kb_states: HashMap::new(),
@@ -210,19 +249,70 @@ fn sync_sided_modifier(state: &mut [u8; 256], vk: u8) {
 }
 
 impl DirectEngine {
-    /// Refreshes the cached `DirectRouting` snapshot when `ROUTING_VER` advances,
-    /// invoking `on_kb_release` for any keyboard whose target was deactivated or reassigned,
-    /// and initializing virtual cursor positions for newly activated virtual-cursor mice.
+    /// Synchronizes transient per-thread state against `cur_gen` (`session::generation()`).
+    ///
+    /// - If `cur_gen == self.session_gen`, preserves all live key/cursor/button state.
+    /// - If `cur_gen != self.session_gen`, releases any held keys/buttons on active targets
+    ///   and clears `kb_states`, `mouse_pos`, and held mouse buttons so a new session
+    ///   generation always starts clean.
+    pub(crate) fn sync_session_generation(
+        &mut self,
+        cur_gen: u64,
+        on_kb_release: &mut impl FnMut(&mut [u8; 256], &DirectKbTarget),
+    ) -> bool {
+        if self.session_gen == cur_gen {
+            return false;
+        }
+        if !self.routing.paused {
+            for (&dev, target) in &self.routing.keyboards {
+                if target.active
+                    && let Some(state) = self.kb_states.get_mut(&dev)
+                {
+                    on_kb_release(state, target);
+                }
+            }
+            #[cfg(unix)]
+            {
+                for (&dev, target) in &self.routing.mice {
+                    if target.active
+                        && let Some(held) = self.mouse_buttons.remove(&dev).filter(|&b| b != 0)
+                        && let Some(fm) = target.mapping.fast_mouse()
+                    {
+                        fm.record_buttons(0, held);
+                    }
+                }
+                if let Some(shared) = self.routing.shared_mouse.as_ref()
+                    && shared.active
+                    && let Some(held) = self.mouse_buttons.remove(&0).filter(|&b| b != 0)
+                    && let Some(fm) = shared.mapping.fast_mouse()
+                {
+                    fm.record_buttons(0, held);
+                }
+            }
+        }
+        self.kb_states.clear();
+        self.mouse_pos.clear();
+        #[cfg(unix)]
+        self.mouse_buttons.clear();
+        self.session_gen = cur_gen;
+        true
+    }
+
+    /// Refreshes the cached `DirectRouting` snapshot when `DIRECT.ver` advances,
+    /// syncing session generation first, invoking `on_kb_release` for any keyboard whose
+    /// target was deactivated or reassigned, and initializing virtual cursor positions for
+    /// newly activated virtual-cursor mice.
     pub(crate) fn refresh_routing(
         &mut self,
         same_kb_target: impl Fn(&DirectKbTarget, &DirectKbTarget) -> bool,
         mut on_kb_release: impl FnMut(&mut [u8; 256], &DirectKbTarget),
     ) {
-        let ver = ROUTING_VER.load(Ordering::Acquire);
+        self.sync_session_generation(super::session::generation(), &mut on_kb_release);
+        let ver = DIRECT.ver.load(Ordering::Acquire);
         if self.routing_ver == ver {
             return;
         }
-        let next = routing_store().lock().clone();
+        let next = DIRECT.routing().lock().clone();
         let old_paused = self.routing.paused;
         let old_routing = std::mem::replace(&mut self.routing, next);
         for (&dev, old_target) in &old_routing.keyboards {
@@ -337,7 +427,7 @@ impl DirectEngine {
         // keyboard's instance overlay without interrupting others or forwarding the key.
         if down && hotkey_match(vk) && state[0x10] != 0 && state[0x11] == 0 && state[0x12] == 0 {
             state[vk as usize] = 0;
-            OVERLAY_REQ.store(target.instance_idx as u32 + 1, Ordering::Release);
+            DIRECT.record_overlay_request(target.instance_idx);
             on_hotkey_release(state, &target);
             return KbStep::HotkeyTriggered;
         }
@@ -467,5 +557,56 @@ impl DirectEngine {
             }
         }
         (*pos, moved)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn direct_engine_sync_session_generation_preserves_same_and_clears_new() {
+        let mut engine = DirectEngine::default();
+        let mut state = [0u8; 256];
+        state[0x57] = 0x80;
+        engine.kb_states.insert(10, state);
+        engine.mouse_pos.insert(20, (320, 240));
+        #[cfg(unix)]
+        engine.mouse_buttons.insert(20, MOUSE_LEFT);
+
+        // Same generation (0 == 0): idempotent, preserves live transient state.
+        let mut releases = 0u32;
+        assert!(!engine.sync_session_generation(0, &mut |_, _| releases += 1));
+        assert_eq!(releases, 0);
+        assert!(engine.kb_states.contains_key(&10));
+        assert_eq!(engine.mouse_pos.get(&20), Some(&(320, 240)));
+        #[cfg(unix)]
+        assert_eq!(engine.mouse_buttons.get(&20), Some(&MOUSE_LEFT));
+
+        // Advancing to generation 1 clears stale per-session keyboard/mouse caches.
+        assert!(engine.sync_session_generation(1, &mut |_, _| releases += 1));
+        assert!(engine.kb_states.is_empty());
+        assert!(engine.mouse_pos.is_empty());
+        #[cfg(unix)]
+        assert!(engine.mouse_buttons.is_empty());
+
+        // Subsequent check at generation 1 preserves fresh live state.
+        engine.mouse_pos.insert(20, (640, 360));
+        assert!(!engine.sync_session_generation(1, &mut |_, _| releases += 1));
+        assert_eq!(engine.mouse_pos.get(&20), Some(&(640, 360)));
+    }
+
+    #[test]
+    fn direct_routing_store_clears_overlay_request_on_reset() {
+        let store = DirectRoutingStore::new();
+        assert_eq!(store.take_overlay_instance(), None);
+
+        store.record_overlay_request(3);
+        store.clear_overlay_request();
+        assert_eq!(store.take_overlay_instance(), None);
+
+        store.record_overlay_request(1);
+        assert_eq!(store.take_overlay_instance(), Some(1));
+        assert_eq!(store.take_overlay_instance(), None);
     }
 }
