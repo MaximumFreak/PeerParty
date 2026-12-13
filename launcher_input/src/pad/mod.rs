@@ -55,12 +55,135 @@ use hid::xinput_pair;
 
 use peerparty_core::sync::Mutex;
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::wgi_pads::{WgiPad, WgiPads};
+
+#[cfg(windows)]
+static WIN_HOTPLUG_GEN: AtomicU64 = AtomicU64::new(0);
+
+/// Called by Windows `WM_DEVICECHANGE` handling to invalidate the negative HID cache
+/// and trigger an immediate controller rescan on the next `Pads::poll()`.
+#[cfg(windows)]
+pub(crate) fn notify_device_change() {
+    hid::clear_non_gamepads();
+    WIN_HOTPLUG_GEN.fetch_add(1, Ordering::Release);
+}
+
+#[derive(Default)]
+struct ScanState {
+    pending: bool,
+    running: bool,
+    stop: bool,
+}
+
+/// Single reusable background scan worker thread (`peerparty-pad-scan`) that parks on a
+/// `Condvar` between scans instead of spawning a new OS thread every scan interval.
+struct ScanWorker {
+    state: Arc<(std::sync::Mutex<ScanState>, Condvar)>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl ScanWorker {
+    fn new() -> Self {
+        Self {
+            state: Arc::new((std::sync::Mutex::new(ScanState::default()), Condvar::new())),
+            worker: None,
+        }
+    }
+
+    fn is_idle(&self) -> bool {
+        if self.worker.is_none() {
+            return true;
+        }
+        let st = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
+        !st.running && !st.pending
+    }
+
+    fn trigger(
+        &mut self,
+        hid: &Arc<Mutex<Vec<Hid>>>,
+        #[cfg(windows)] x_ig: &Arc<Mutex<Vec<IgHid>>>,
+        scanned: &Arc<AtomicBool>,
+        threads: &Arc<Threads>,
+    ) {
+        if self.worker.is_none() {
+            {
+                let mut st = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
+                st.pending = true;
+                st.stop = false;
+            }
+            let state = Arc::clone(&self.state);
+            let hid = Arc::clone(hid);
+            #[cfg(windows)]
+            let x_ig = Arc::clone(x_ig);
+            let scanned = Arc::clone(scanned);
+            let threads = Arc::clone(threads);
+            match std::thread::Builder::new()
+                .name("peerparty-pad-scan".into())
+                .spawn(move || {
+                    loop {
+                        {
+                            let (lock, cv) = &*state;
+                            let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+                            while !st.pending && !st.stop {
+                                st = cv.wait(st).unwrap_or_else(|e| e.into_inner());
+                            }
+                            if st.stop {
+                                break;
+                            }
+                            st.pending = false;
+                            st.running = true;
+                        }
+                        #[cfg(windows)]
+                        hid::scan_hid(&hid, &x_ig, &threads);
+                        #[cfg(not(windows))]
+                        hid::scan_hid(&hid, &threads);
+                        scanned.store(true, Ordering::Release);
+                        {
+                            let (lock, _) = &*state;
+                            let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+                            st.running = false;
+                        }
+                    }
+                }) {
+                Ok(handle) => {
+                    self.worker = Some(handle);
+                }
+                Err(_) => {
+                    let mut st = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
+                    st.pending = false;
+                }
+            }
+            return;
+        }
+        let (lock, cv) = &*self.state;
+        let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+        st.pending = true;
+        cv.notify_one();
+    }
+
+    fn stop(&mut self, wait: Duration) {
+        {
+            let (lock, cv) = &*self.state;
+            let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+            st.stop = true;
+            cv.notify_one();
+        }
+        if let Some(t) = self.worker.take() {
+            let until = Instant::now() + wait;
+            while !t.is_finished() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if t.is_finished() {
+                let _ = t.join();
+            }
+        }
+    }
+}
 
 static PAD_INPUT_SEQ: AtomicU64 = AtomicU64::new(0);
 static PAD_HOME_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -658,11 +781,14 @@ pub struct Pads {
     hid: Arc<Mutex<Vec<Hid>>>,
     #[cfg(target_os = "linux")]
     hid_last_active: Option<String>,
-    #[cfg(target_os = "linux")]
     hotplug_dirty: Arc<AtomicBool>,
+    #[cfg(target_os = "linux")]
+    hotplug_active: Arc<AtomicBool>,
+    #[cfg(windows)]
+    win_hotplug_gen: u64,
     last_scan: Option<Instant>,
-    /// The scan running now, if one is (one at a time).
-    scan: Option<JoinHandle<()>>,
+    /// Single parked background scan worker thread (`peerparty-pad-scan`).
+    scanner: ScanWorker,
     /// The scan's and the readers' threads, stopped and joined when this is dropped.
     threads: Arc<Threads>,
     /// What each XInput slot read at the last poll (`readings`), decoded and as it came.
@@ -719,11 +845,12 @@ impl Default for Pads {
 impl Pads {
     pub fn new() -> Pads {
         let threads = Threads::new();
+        let hotplug_dirty = Arc::new(AtomicBool::new(false));
         #[cfg(target_os = "linux")]
-        let hotplug_dirty = {
-            let dirty = Arc::new(AtomicBool::new(false));
-            crate::linux_pads::watch_hotplug(dirty.clone(), &threads);
-            dirty
+        let hotplug_active = {
+            let active = Arc::new(AtomicBool::new(false));
+            crate::linux_pads::watch_hotplug(hotplug_dirty.clone(), active.clone(), &threads);
+            active
         };
         #[cfg(windows)]
         let (xinput, xinput_set) = xinput_pair();
@@ -764,10 +891,13 @@ impl Pads {
             hid: Arc::new(Mutex::new(Vec::new())),
             #[cfg(target_os = "linux")]
             hid_last_active: None,
-            #[cfg(target_os = "linux")]
             hotplug_dirty,
+            #[cfg(target_os = "linux")]
+            hotplug_active,
+            #[cfg(windows)]
+            win_hotplug_gen: WIN_HOTPLUG_GEN.load(Ordering::Acquire),
             last_scan: None,
-            scan: None,
+            scanner: ScanWorker::new(),
             threads,
             x_state: [State::default(); 4],
             x_raw: [[0; 12]; 4],
@@ -894,12 +1024,40 @@ impl Pads {
         }
     }
 
+    pub(super) fn trigger_scan(&mut self) {
+        self.scanner.trigger(
+            &self.hid,
+            #[cfg(windows)]
+            &self.x_ig,
+            &self.scanned,
+            &self.threads,
+        );
+    }
+
+    pub(super) fn hotplug_active(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.hotplug_active.load(Ordering::Acquire)
+        }
+        #[cfg(windows)]
+        {
+            crate::input_hub::raw_hotplug_active()
+        }
+        #[cfg(not(any(target_os = "linux", windows)))]
+        {
+            false
+        }
+    }
+
     /// Schedules an immediate controller rescan on the next `poll()` and clears any
     /// stale rumble state (used after OS sleep/wake or returning to the foreground).
     pub fn request_rescan(&mut self) {
         self.stop_rumble();
         self.last_scan = None;
+        #[cfg(windows)]
+        hid::clear_non_gamepads();
         #[cfg(target_os = "linux")]
+        crate::linux_pads::clear_non_gamepads();
         self.hotplug_dirty.store(true, Ordering::Release);
     }
 }
@@ -910,15 +1068,7 @@ impl Drop for Pads {
     fn drop(&mut self) {
         self.stop_rumble();
         self.threads.stop.store(true, Ordering::Release);
-        if let Some(t) = self.scan.take() {
-            let until = Instant::now() + STOP_WAIT;
-            while !t.is_finished() && Instant::now() < until {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            if t.is_finished() {
-                let _ = t.join();
-            }
-        }
+        self.scanner.stop(STOP_WAIT);
         self.threads.stop_all(STOP_WAIT);
     }
 }

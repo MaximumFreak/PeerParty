@@ -12,35 +12,29 @@ impl Pads {
         self.homes.clear();
         self.newly_seated.clear();
         self.newly_confirmed.clear();
-        let scan_idle = self.scan.as_ref().is_none_or(|t| t.is_finished());
-        #[cfg(target_os = "linux")]
+        let scan_idle = self.scanner.is_idle();
+        #[cfg(windows)]
+        {
+            let gen_now = WIN_HOTPLUG_GEN.load(Ordering::Acquire);
+            if gen_now != self.win_hotplug_gen {
+                self.win_hotplug_gen = gen_now;
+                self.hotplug_dirty.store(true, Ordering::Release);
+            }
+        }
         let hotplug = scan_idle && self.hotplug_dirty.swap(false, Ordering::AcqRel);
-        #[cfg(not(target_os = "linux"))]
-        let hotplug = false;
+        let fallback_interval = if self.hotplug_active() {
+            Duration::from_secs(30)
+        } else {
+            Duration::from_secs(3)
+        };
         if scan_idle
             && (hotplug
                 || self
                     .last_scan
-                    .is_none_or(|t| t.elapsed() > Duration::from_secs(3)))
+                    .is_none_or(|t| t.elapsed() > fallback_interval))
         {
             self.last_scan = Some(Instant::now());
-            if let Some(t) = self.scan.take() {
-                let _ = t.join();
-            }
-            let (hid, scanned, threads) =
-                (self.hid.clone(), self.scanned.clone(), self.threads.clone());
-            #[cfg(windows)]
-            let x_ig = self.x_ig.clone();
-            self.scan = std::thread::Builder::new()
-                .name("peerparty-pad-scan".into())
-                .spawn(move || {
-                    #[cfg(windows)]
-                    scan_hid(&hid, &x_ig, &threads);
-                    #[cfg(not(windows))]
-                    scan_hid(&hid, &threads);
-                    scanned.store(true, Ordering::Release);
-                })
-                .ok();
+            self.trigger_scan();
         }
         let mut live = std::mem::take(&mut self.live_buf);
         live.clear();

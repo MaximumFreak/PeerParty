@@ -1,8 +1,33 @@
 use super::*;
 use peerparty_core::sync::Mutex;
+#[cfg(windows)]
+use std::collections::HashSet;
 use std::sync::Arc;
 #[cfg(windows)]
+use std::sync::LazyLock;
+#[cfg(windows)]
 use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Windows HID interface paths already probed and confirmed not to be supported
+/// gamepads/wheels/flight-sticks, so fallback scans don't repeatedly open and query
+/// keyboards, mice, headsets, and RGB controllers. Cleared on `WM_DEVICECHANGE` and
+/// explicit `request_rescan()`.
+#[cfg(windows)]
+static NON_GAMEPADS: LazyLock<Mutex<HashSet<String>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+#[cfg(windows)]
+pub(crate) fn clear_non_gamepads() {
+    NON_GAMEPADS.lock().clear();
+}
+
+#[cfg(windows)]
+fn mark_non_gamepad(path: String) {
+    let mut cache = NON_GAMEPADS.lock();
+    if cache.len() < 512 {
+        cache.insert(path);
+    }
+}
 
 /// XInput is Windows' alone.
 #[cfg(not(windows))]
@@ -480,6 +505,9 @@ pub(super) fn scan_hid(
         if threads.stopping() {
             return;
         }
+        if NON_GAMEPADS.lock().contains(&path) {
+            continue;
+        }
         if path.to_ascii_lowercase().contains("ig_") {
             if !x_ig
                 .lock()
@@ -570,6 +598,7 @@ pub(super) fn open_ig_hid(list: &Arc<Mutex<Vec<IgHid>>>, threads: &Arc<Threads>,
     if !is_supported_hid_usage(caps.UsagePage, caps.Usage) || caps.InputReportByteLength == 0 {
         unsafe { HidD_FreePreparsedData(pre) };
         unsafe { CloseHandle(h) };
+        mark_non_gamepad(path);
         return;
     }
     let inst_key =
@@ -751,6 +780,34 @@ pub(super) fn open_hid(list: &Arc<Mutex<Vec<Hid>>>, threads: &Arc<Threads>, path
         )
     };
     if h == INVALID_HANDLE_VALUE {
+        // Keyboards and mice reject `GENERIC_READ` on Windows, so probe metadata-only
+        // (`dwDesiredAccess = 0`) to classify and cache non-gamepad HID collections
+        // without falsely caching transiently busy gamepads.
+        let ro = unsafe {
+            CreateFileW(
+                wide.as_ptr(),
+                0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                0,
+                std::ptr::null_mut(),
+            )
+        };
+        if ro != INVALID_HANDLE_VALUE {
+            let mut pre = 0isize;
+            if unsafe { HidD_GetPreparsedData(ro, &mut pre) } {
+                let mut caps: HIDP_CAPS = unsafe { std::mem::zeroed() };
+                unsafe { HidP_GetCaps(pre, &mut caps) };
+                let non_gamepad = !is_supported_hid_usage(caps.UsagePage, caps.Usage)
+                    || caps.InputReportByteLength == 0;
+                unsafe { HidD_FreePreparsedData(pre) };
+                if non_gamepad {
+                    mark_non_gamepad(path);
+                }
+            }
+            unsafe { windows_sys::Win32::Foundation::CloseHandle(ro) };
+        }
         return;
     }
     let close = || unsafe { windows_sys::Win32::Foundation::CloseHandle(h) };
@@ -768,6 +825,7 @@ pub(super) fn open_hid(list: &Arc<Mutex<Vec<Hid>>>, threads: &Arc<Threads>, path
     if !is_supported_hid_usage(caps.UsagePage, caps.Usage) || caps.InputReportByteLength == 0 {
         unsafe { HidD_FreePreparsedData(pre) };
         close();
+        mark_non_gamepad(path);
         return;
     }
     let state = Arc::new(Mutex::new(State::default()));

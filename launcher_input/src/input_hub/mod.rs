@@ -29,6 +29,11 @@ mod shm;
 #[cfg(test)]
 mod tests;
 
+#[cfg(windows)]
+pub(crate) fn raw_hotplug_active() -> bool {
+    raw::is_hotplug_active()
+}
+
 #[allow(unused_imports)]
 #[cfg(windows)]
 pub use raw::RawInput;
