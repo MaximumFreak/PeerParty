@@ -2,29 +2,7 @@
 
 use super::*;
 
-/// Parameters passed synchronously via `SendMessageW(WM_APP_MORPH_TO_SESSION)` from
-/// `HostWindow::attach_persistent` on the session thread to `shell_win`'s owning thread.
-pub(crate) struct MorphParams {
-    pub bounds: crate::host::MonitorBounds,
-    pub title: Vec<u16>,
-    pub icon_big: HICON,
-    pub icon_small: HICON,
-    pub wdata: *mut WindowData,
-    pub hidden: bool,
-    pub out_gpu: Option<Gpu>,
-    pub accepted: bool,
-}
-
-/// Parameters passed synchronously via `SendMessageW(WM_APP_RESTORE_TO_LAUNCHER)` from
-/// `HostWindow::drop` to return the live `Gpu` and restore the persistent window.
-pub(crate) struct RestoreParams {
-    pub gpu: Option<Gpu>,
-    pub keep_fullscreen: bool,
-    /// When true, `restore_to_launcher` switches back to `MODE_LAUNCHER` and returns `Gpu`
-    /// while deferring the style/placement restore until `shell_win::run` has painted the
-    /// first Library frame (eliminating black flashes and allowing a smooth ease-out glide).
-    pub defer_geometry: bool,
-}
+pub(crate) use crate::host::shell_bridge::{MorphParams, RestoreParams};
 
 /// Computes initial physical window `(style, x, y, w, h, maximize)` from saved logical
 /// `WindowPlace` across all connected monitors (matching each monitor's own DPI so mixed-DPI
@@ -148,27 +126,7 @@ pub(super) fn compute_initial_window(
     compute_initial_window_on(couch, saved, &[mon], mon, sys_scale)
 }
 
-pub(super) static LAUNCH_T0: Mutex<Option<Instant>> = Mutex::new(None);
-
-/// Marks `t+0ms` for split-screen launch transition diagnostics in `peerparty-shell-*.log`.
-pub(super) fn mark_launch_start() {
-    *LAUNCH_T0.lock() = Some(Instant::now());
-}
-
-/// Milliseconds elapsed since the active split-screen launch started (0 if none).
-pub(crate) fn launch_elapsed_ms() -> u128 {
-    LAUNCH_T0.lock().map_or(0, |t| t.elapsed().as_millis())
-}
-
-/// Flushes DWM and re-enables DWM transition animations once the first fullscreen
-/// `ShellUi` frame has presented after `morph_to_session`.
-pub(crate) fn finish_session_morph_transition(hwnd: HWND) {
-    if hwnd.is_null() {
-        return;
-    }
-    dwm_flush();
-    set_dwm_transitions_disabled(hwnd, false);
-}
+pub(crate) use crate::host::shell_bridge::{launch_elapsed_ms, mark_launch_start};
 
 pub(super) fn launching_ppp(dpi: u32, overlay_scale: f32) -> f32 {
     ((dpi.max(96) as f32 / 96.0).clamp(0.75, 3.0) * overlay_scale.clamp(0.75, 1.5)).clamp(0.75, 3.0)

@@ -46,10 +46,11 @@ it does and docs/usage.md how to use it; this file is about how changes get in.
 - `launcher_overlay`: in-game overlay state machine, navigation rows, and egui rendering extracted from `launcher`.
 - `launcher_steamos`: SteamOS Gaming Mode shortcut registration, AppImage installation, and Desktop/Gamescope session handoff extracted from `launcher`.
 - `launcher_shell_ui`: unified in-game zoom-out top-tab shell UI (Players, Inputs, Layout, Performance, embedded Library/Settings) extracted from `launcher`.
-- `launcher`: `peerparty.exe`. `main.rs` and `launch.rs` start a game (or a split-screen
-  session) with the hook; `ui/` is the launcher window; `host/` runs beside the game,
-  draws the overlay and composites split-screen frames. `build.rs` builds the hook for
-  x64 and x86 and embeds both.
+- `launcher_host`: session host, split-screen compositor (`compositor/`), overlay renderer, unified shell bridge (`app_bridge.rs`, `shell_bridge.rs`), IPC pipe, and OS platform boundary (`platform/win.rs`, `platform/unix.rs`) extracted from `launcher`.
+- `launcher`: `peerparty.exe`. `main.rs` and `launch/` start a game (or a split-screen
+  session) with the hook; `ui/` is the launcher window and Win32 persistent shell
+  (`ui/shell_win/`); `backend/` handles OS-specific process spawning and injection.
+  `build.rs` builds the hook for x64 and x86 and embeds both.
 - `tools`: generators for the vtable and EOS tables (`*_vtables.py`, `eos_table.py`), and
   for the Vulkan overlay's HDR shaders (`vk_shaders.py`: GLSL in hook/src/video/glsl to
   SPIR-V in vkshaders.rs, with naga; run it after changing a shader). The table ones

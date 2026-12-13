@@ -1,0 +1,322 @@
+//! The launcher's end of the control connection to the hook in the game (hook/src/ipc.rs):
+//! one line of JSON per message (`peerparty_protocol::ipc`: `HookMsg` up, `HostMsg`
+//! down), over one of two transports (`IpcEndpoint`):
+//!
+//! - Named pipes, the default: two one-way pipes, `<name>-up` (the hook's messages) and
+//!   `<name>-down` (our commands). The game's process gets the name in `PEERPARTY_PIPE`.
+//! - Loopback TCP with a token (`create_tcp`), for where a named pipe can't reach (a
+//!   Linux launcher and a game under Wine), asked for with `PEERPARTY_IPC=tcp` in the
+//!   launcher's environment. The game's process gets it in `PEERPARTY_IPC`.
+//!
+//! More than one process can connect over a run, one after another: a starter program
+//! (Unreal's bootstrap exe, a packaged game's first program) connects, then hands over
+//! to the game it starts (hook/src/child.rs). Each connection gets a fresh pair of pipe
+//! instances (or its own socket); messages from all of them arrive on `rx` (the state
+//! names its pid), and commands go to the newest.
+//!
+//! The pipes are this PC's and this run's alone: their name ends in random digits (the
+//! game's process gets it in its environment), the first instance of each must be the
+//! first pipe of that name (another program can't have made one for the game to connect
+//! to instead), and other PCs can't connect to them. Only this user's processes (and
+//! the system) may open them (`owner_only`), and a line longer than MAX_HOOK_LINE ends
+//! the connection rather than growing without end. The hook checks that the pipe's
+//! server is the launcher the name says (its pid). The TCP transport listens on loopback
+//! only and keeps a connection only once it has sent the run's token (transport.rs).
+
+use peerparty_core::sync::Mutex;
+use std::io::{BufReader, Read, Write};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+
+use peerparty_protocol::ipc::{HookMsg, HostMsg, MAX_HOOK_LINE, read_line_capped};
+use peerparty_protocol::json::Json;
+use peerparty_protocol::transport::{IpcEndpoint, IpcStreams, TcpIpcServer, token_from_bytes};
+
+use super::platform::{self, PipePlatformState, PipeWakeup};
+
+/// Monotonic sequence bumped each time an IPC reader thread enqueues a `HookMsg`,
+/// paired with `desktop::notify_input()` so `SessionHost::step()` wakes with 0 ms latency.
+static HOOK_MSG_SEQ: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn hook_msg_seq() -> u64 {
+    HOOK_MSG_SEQ.load(Ordering::Acquire)
+}
+
+/// Where commands go: the newest connection's writing end.
+pub(crate) type Current = Arc<Mutex<Option<Box<dyn Write + Send>>>>;
+
+pub struct Pipe {
+    /// Where the hook connects: it goes in the game's environment, in `env_key`.
+    pub endpoint: IpcEndpoint,
+    pub rx: Receiver<HookMsg>,
+    pub(crate) tx: Sender<String>,
+    shutdown: Arc<AtomicBool>,
+    wakeup: PipeWakeup,
+    #[allow(dead_code)]
+    pub(crate) platform: PipePlatformState,
+}
+
+impl Drop for Pipe {
+    fn drop(&mut self) {
+        self.shutdown.store(true, Ordering::SeqCst);
+        self.wakeup.wake();
+    }
+}
+
+impl Pipe {
+    /// The connection for a game: on Windows, loopback TCP when the game's
+    /// `PEERPARTY_IPC` (`ipc`) asks for it (`tcp`: where the game can't reach a named
+    /// pipe), else named pipes; elsewhere (a game under Wine) loopback TCP.
+    pub fn for_game(ipc: Option<&std::ffi::OsStr>) -> Option<Pipe> {
+        platform::pipe_for_game(ipc)
+    }
+
+    /// Listens on a free port of 127.0.0.1 instead, for connections that open with this
+    /// run's random token.
+    pub fn create_tcp() -> Option<Pipe> {
+        let server = TcpIpcServer::bind(&token_from_bytes(
+            &peerparty_core::inet::crypto::random_array::<16>(),
+        ))
+        .ok()?;
+        let addr = server.local_addr().ok()?;
+        let endpoint = server.endpoint().ok()?;
+        Pipe::start(
+            endpoint,
+            PipeWakeup::tcp(addr),
+            move |tx, current, shutdown| listen_tcp(server, tx, current, shutdown),
+        )
+    }
+
+    pub(crate) fn start(
+        endpoint: IpcEndpoint,
+        wakeup: PipeWakeup,
+        listen: impl FnOnce(Sender<HookMsg>, Current, Arc<AtomicBool>) + Send + 'static,
+    ) -> Option<Pipe> {
+        let (in_tx, rx) = mpsc::channel();
+        let (tx, out_rx) = mpsc::channel::<String>();
+        let current: Current = Arc::new(Mutex::new(None));
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let listen_current = current.clone();
+        let listen_shutdown = shutdown.clone();
+        let writer_current = current.clone();
+        std::thread::Builder::new()
+            .name("peerparty-pipe-listen".into())
+            .spawn(move || listen(in_tx, listen_current, listen_shutdown))
+            .ok()?;
+        std::thread::Builder::new()
+            .name("peerparty-pipe-out".into())
+            .spawn(move || writer(writer_current, out_rx))
+            .ok()?;
+        Some(Pipe {
+            endpoint,
+            rx,
+            tx,
+            shutdown,
+            wakeup,
+            platform: PipePlatformState::new(current),
+        })
+    }
+
+    /// The variable the game's process finds the endpoint in.
+    pub fn env_key(&self) -> &'static str {
+        match self.endpoint {
+            IpcEndpoint::WinPipe { .. } => peerparty_protocol::env::PIPE,
+            IpcEndpoint::TcpToken { .. } => peerparty_protocol::env::IPC,
+        }
+    }
+
+    pub fn send(&self, msg: &HostMsg) {
+        let _ = self.tx.send(msg.to_line());
+    }
+}
+
+/// A state's JSON as `serde_json`'s, which the overlay's `GameState` reads. 64-bit ids
+/// stay exact (both keep integers as integers); a key found twice is its first, as
+/// `Json::get` reads it.
+pub fn to_value(v: &Json) -> serde_json::Value {
+    use serde_json::Value;
+    match v {
+        Json::Null => Value::Null,
+        Json::Bool(b) => Value::Bool(*b),
+        Json::Int(n) => Value::from(*n),
+        Json::U64(n) => Value::from(*n),
+        Json::Num(f) => serde_json::Number::from_f64(*f).map_or(Value::Null, Value::Number),
+        Json::Str(s) => Value::String(s.clone()),
+        Json::Arr(items) => Value::Array(items.iter().map(to_value).collect()),
+        Json::Obj(pairs) => {
+            let mut map = serde_json::Map::new();
+            for (k, v) in pairs {
+                if !map.contains_key(k) {
+                    map.insert(k.clone(), to_value(v));
+                }
+            }
+            Value::Object(map)
+        }
+    }
+}
+
+/// Accepts TCP connections one after another; one from off this PC, or that doesn't
+/// open with the token, is dropped (`TcpIpcServer::accept`).
+fn listen_tcp(
+    server: TcpIpcServer,
+    tx: Sender<HookMsg>,
+    current: Current,
+    shutdown: Arc<AtomicBool>,
+) {
+    while !shutdown.load(Ordering::Acquire) {
+        match server.accept() {
+            Ok(IpcStreams { read, write }) => {
+                if shutdown.load(Ordering::Acquire) {
+                    break;
+                }
+                *current.lock() = Some(Box::new(write));
+                let tx = tx.clone();
+                let _ = std::thread::Builder::new()
+                    .name("peerparty-pipe-in".into())
+                    .spawn(move || reader(read, tx));
+            }
+            // A connection refused, or one that failed its handshake: on to the next.
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {}
+            // Anything else may be the listener's own failure: no busy loop on it.
+            Err(_) => {
+                if shutdown.load(Ordering::Acquire) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        }
+    }
+}
+
+/// The hook's messages as they come; a line that isn't one this build knows is skipped.
+pub(crate) fn reader(stream: impl Read, tx: Sender<HookMsg>) {
+    let mut r = BufReader::new(stream);
+    let mut line = Vec::new();
+    while read_line_capped(&mut r, &mut line, MAX_HOOK_LINE) {
+        if let Some(msg) = std::str::from_utf8(&line).ok().and_then(HookMsg::from_line) {
+            if tx.send(msg).is_err() {
+                break;
+            }
+            HOOK_MSG_SEQ.fetch_add(1, Ordering::Release);
+            crate::desktop::notify_input();
+        }
+    }
+}
+
+fn writer(current: Current, rx: Receiver<String>) {
+    for msg in rx {
+        let mut cur = current.lock();
+        if let Some(out) = cur.as_mut()
+            && out
+                .write_all(msg.as_bytes())
+                .and_then(|_| out.write_all(b"\n"))
+                .and_then(|_| out.flush())
+                .is_err()
+        {
+            *cur = None;
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use peerparty_protocol::ipc::{MAX_HOST_LINE, Notice};
+    use peerparty_protocol::transport::TcpIpcClient;
+    use std::time::Duration;
+
+    /// The hook's side of one exchange: its messages arrive typed (a state's 64-bit id
+    /// exact, a line this build doesn't know skipped), and a command comes back.
+    pub(crate) fn exchange(pipe: &Pipe, up: &mut impl Write, down: impl Read) {
+        let state =
+            r#"{"t":"state","pid":4242,"pending":[{"id":18446744073709551615,"name":"Sam"}]}"#;
+        let note = HookMsg::Note(Notice::cant_join("Sam")).to_line();
+        up.write_all(
+            format!("{state}\n{{\"t\":\"from_the_future\"}}\nnot json\n{note}\n").as_bytes(),
+        )
+        .unwrap();
+        up.flush().unwrap();
+        let next = || {
+            pipe.rx
+                .recv_timeout(Duration::from_secs(10))
+                .expect("a message from the hook")
+        };
+        let HookMsg::State(v) = next() else {
+            panic!("a state first")
+        };
+        assert_eq!(to_value(&v)["pending"][0]["id"].as_u64(), Some(u64::MAX));
+        assert_eq!(to_value(&v)["pid"].as_u64(), Some(4242));
+        assert_eq!(
+            next(),
+            HookMsg::Note(Notice::cant_join("Sam")),
+            "the lines in between skipped"
+        );
+        // The reader is running, so the connection is the one commands go to.
+        pipe.send(&HostMsg::Accept { id: u64::MAX });
+        pipe.send(&HostMsg::Overlay {
+            visible: true,
+            why: Some("Shift+Tab".into()),
+            pads_held: false,
+        });
+        let mut r = std::io::BufReader::new(down);
+        let mut line = Vec::new();
+        for want in [
+            HostMsg::Accept { id: u64::MAX },
+            HostMsg::Overlay {
+                visible: true,
+                why: Some("Shift+Tab".into()),
+                pads_held: false,
+            },
+        ] {
+            assert!(read_line_capped(&mut r, &mut line, MAX_HOST_LINE));
+            assert_eq!(
+                HostMsg::from_line(std::str::from_utf8(&line).unwrap()),
+                Some(want)
+            );
+        }
+    }
+
+    /// And over loopback TCP, once the token is sent; the wrong token gets nowhere.
+    #[test]
+    fn messages_cross_tcp_with_the_token() {
+        let pipe = Pipe::create_tcp().expect("the listener");
+        assert_eq!(pipe.env_key(), "PEERPARTY_IPC");
+        let endpoint = IpcEndpoint::parse(&pipe.endpoint.to_env_string())
+            .expect("an endpoint string the hook reads");
+        let IpcEndpoint::TcpToken { addr, token } = &endpoint else {
+            panic!("{endpoint:?}")
+        };
+        assert!(addr.ip().is_loopback() && token.len() == 32, "{endpoint:?}");
+        let wrong = "0".repeat(32);
+        assert!(
+            TcpIpcClient::connect(*addr, &wrong, Duration::from_secs(5)).is_err(),
+            "the wrong token"
+        );
+        let before_seq = hook_msg_seq();
+        let IpcStreams { read, mut write } =
+            TcpIpcClient::connect_endpoint(&endpoint, Duration::from_secs(5)).unwrap();
+        exchange(&pipe, &mut write, read);
+        assert!(
+            hook_msg_seq() >= before_seq + 2,
+            "reader thread must bump hook_msg_seq for each HookMsg to wake SessionHost"
+        );
+    }
+
+    #[test]
+    fn drop_stops_tcp_listener() {
+        let pipe = Pipe::create_tcp().expect("the listener");
+        let IpcEndpoint::TcpToken { addr, .. } = pipe.endpoint else {
+            panic!("{:?}", pipe.endpoint)
+        };
+        drop(pipe);
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while std::time::Instant::now() < deadline {
+            if std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(100)).is_err() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("TCP listener on {addr} stayed open after Pipe::drop");
+    }
+}
