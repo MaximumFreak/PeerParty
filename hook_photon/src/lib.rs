@@ -15,8 +15,8 @@ pub use photon::{
 
 pub mod wss {
     pub use crate::photon::wss::{
-        POLL, PORTS, cert_names, connect_upstream, is_wss_host, is_wss_target, reads_root_early,
-        request_bytes, splice, tcp_target, ws_port,
+        PORTS, SpliceStream, cert_names, connect_upstream, is_wss_host, is_wss_target,
+        reads_root_early, request_bytes, splice, tcp_target, ws_port,
     };
 }
 

@@ -714,6 +714,14 @@ pub struct TlsStream {
     pub(super) incoming: Vec<u8>,
     /// Decrypted bytes not yet read.
     pub(super) plain: Vec<u8>,
+    /// Encrypted record bytes awaiting socket writability (non-blocking mode).
+    pub(super) outgoing: Vec<u8>,
+    /// Read offset into `outgoing`.
+    pub(super) outgoing_pos: usize,
+    /// True after a non-blocking read hit `WouldBlock` on an incomplete TLS record.
+    pub(super) needs_more_input: bool,
+    /// Whether `sock` is currently in non-blocking mode.
+    pub(super) nonblocking: bool,
     pub(super) eof: bool,
     /// A client stream's credentials and the server name it checks.
     pub(super) client: Option<(SecHandle, Vec<u16>)>,
@@ -737,12 +745,17 @@ pub(super) fn desc(bufs: &mut [SecBuffer]) -> SecBufferDesc {
 
 pub(super) fn read_more(sock: &mut TcpStream, into: &mut Vec<u8>) -> io::Result<()> {
     let mut chunk = [0u8; 16384];
-    let n = sock.read(&mut chunk)?;
-    if n == 0 {
-        return Err(io::ErrorKind::UnexpectedEof.into());
+    loop {
+        match sock.read(&mut chunk) {
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(n) => {
+                into.extend_from_slice(&chunk[..n]);
+                return Ok(());
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
     }
-    into.extend_from_slice(&chunk[..n]);
-    Ok(())
 }
 
 impl TlsStream {
@@ -777,6 +790,10 @@ impl TlsStream {
             sizes,
             incoming,
             plain: Vec::new(),
+            outgoing: Vec::new(),
+            outgoing_pos: 0,
+            needs_more_input: false,
+            nonblocking: false,
             eof: false,
             client: None,
         })
@@ -869,15 +886,57 @@ impl TlsStream {
         self.sock.set_read_timeout(timeout)
     }
 
+    /// The underlying TCP socket (for OS `WSAPoll` / `poll` readiness checks).
+    pub fn socket(&self) -> &TcpStream {
+        &self.sock
+    }
+
+    /// Switches the underlying socket between blocking and non-blocking mode.
+    pub fn set_nonblocking(&mut self, nonblocking: bool) -> io::Result<()> {
+        self.sock.set_nonblocking(nonblocking)?;
+        self.nonblocking = nonblocking;
+        Ok(())
+    }
+
+    /// True if buffered plaintext, unread ciphertext, or EOF can make immediate read
+    /// progress without waiting on the socket.
+    pub fn has_buffered_read(&self) -> bool {
+        !self.plain.is_empty() || (!self.incoming.is_empty() && !self.needs_more_input) || self.eof
+    }
+
+    /// True if encrypted record bytes are queued waiting for socket writability.
+    pub fn wants_write(&self) -> bool {
+        self.outgoing_pos < self.outgoing.len()
+    }
+
+    /// Flushes any queued encrypted bytes to the underlying socket.
+    pub fn flush_outgoing(&mut self) -> io::Result<()> {
+        while self.outgoing_pos < self.outgoing.len() {
+            match self.sock.write(&self.outgoing[self.outgoing_pos..]) {
+                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                Ok(n) => self.outgoing_pos += n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        self.outgoing.clear();
+        self.outgoing_pos = 0;
+        Ok(())
+    }
+
     /// Decrypts at least one record into `plain`, or reports the end of the stream.
     fn fill(&mut self) -> io::Result<bool> {
         while self.plain.is_empty() && !self.eof {
             if self.incoming.is_empty() {
                 match read_more(&mut self.sock, &mut self.incoming) {
-                    Ok(()) => {}
+                    Ok(()) => self.needs_more_input = false,
                     Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
                         self.eof = true;
                         break;
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        self.needs_more_input = true;
+                        return Err(e);
                     }
                     Err(e) => return Err(e),
                 }
@@ -896,6 +955,7 @@ impl TlsStream {
             let rc = unsafe { DecryptMessage(&self.ctx, &d, 0, ptr::null_mut()) };
             match rc {
                 SEC_E_OK => {
+                    self.needs_more_input = false;
                     // The next record's bytes (EXTRA) are moved to the front of the same
                     // buffer: one allocation for the connection, not one a record.
                     let mut extra = None;
@@ -929,13 +989,18 @@ impl TlsStream {
                         return Err(io::Error::other("TLS record too long"));
                     }
                     match read_more(&mut self.sock, &mut self.incoming) {
-                        Ok(()) => {}
+                        Ok(()) => self.needs_more_input = false,
                         Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => self.eof = true,
+                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                            self.needs_more_input = true;
+                            return Err(e);
+                        }
                         Err(e) => return Err(e),
                     }
                 }
                 SEC_I_CONTEXT_EXPIRED => self.eof = true,
                 SEC_I_RENEGOTIATE => {
+                    self.needs_more_input = false;
                     // The record's handshake message goes to AcceptSecurityContext (as
                     // the extra buffer); any data that came with it is kept.
                     let mut extra = Vec::new();
@@ -958,7 +1023,16 @@ impl TlsStream {
                         }
                     }
                     self.incoming = extra;
-                    match &self.client {
+                    if self.nonblocking {
+                        let _ = self.sock.set_nonblocking(false);
+                        let _ = self
+                            .sock
+                            .set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                        let _ = self
+                            .sock
+                            .set_write_timeout(Some(std::time::Duration::from_secs(5)));
+                    }
+                    let res = self.flush_outgoing().and_then(|()| match &self.client {
                         Some((creds, target)) => super::client::client_handshake(
                             &mut self.sock,
                             creds,
@@ -966,9 +1040,15 @@ impl TlsStream {
                             &mut self.ctx,
                             true,
                             &mut self.incoming,
-                        )?,
-                        None => handshake(&mut self.sock, &mut self.ctx, true, &mut self.incoming)?,
+                        ),
+                        None => handshake(&mut self.sock, &mut self.ctx, true, &mut self.incoming),
+                    });
+                    if self.nonblocking {
+                        let _ = self.sock.set_read_timeout(None);
+                        let _ = self.sock.set_write_timeout(None);
+                        let _ = self.sock.set_nonblocking(true);
                     }
+                    res?;
                 }
                 other => return Err(io::Error::other(format!("DecryptMessage {other:#x}"))),
             }
@@ -991,35 +1071,49 @@ impl Read for TlsStream {
 
 impl Write for TlsStream {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        if self.wants_write() {
+            self.flush_outgoing()?;
+        }
+        if data.is_empty() {
+            return Ok(0);
+        }
         let max = (self.sizes.cbMaximumMessage as usize).max(1);
         let header = self.sizes.cbHeader as usize;
         let trailer = self.sizes.cbTrailer as usize;
-        for chunk in data.chunks(max) {
-            let mut record = vec![0u8; header + chunk.len() + trailer];
-            record[header..header + chunk.len()].copy_from_slice(chunk);
-            let base = record.as_mut_ptr();
-            let mut bufs = [
-                buf(SECBUFFER_STREAM_HEADER, base, header),
-                buf(SECBUFFER_DATA, unsafe { base.add(header) }, chunk.len()),
-                buf(
-                    SECBUFFER_STREAM_TRAILER,
-                    unsafe { base.add(header + chunk.len()) },
-                    trailer,
-                ),
-                buf(SECBUFFER_EMPTY, ptr::null_mut(), 0),
-            ];
-            let d = desc(&mut bufs);
-            let rc = unsafe { EncryptMessage(&self.ctx, 0, &d, 0) };
-            if rc != SEC_E_OK {
-                return Err(io::Error::other(format!("EncryptMessage {rc:#x}")));
-            }
-            let len = (bufs[0].cbBuffer + bufs[1].cbBuffer + bufs[2].cbBuffer) as usize;
-            self.sock.write_all(&record[..len])?;
+        let chunk = &data[..data.len().min(max)];
+        self.outgoing.resize(header + chunk.len() + trailer, 0);
+        self.outgoing[header..header + chunk.len()].copy_from_slice(chunk);
+        let base = self.outgoing.as_mut_ptr();
+        let mut bufs = [
+            buf(SECBUFFER_STREAM_HEADER, base, header),
+            buf(SECBUFFER_DATA, unsafe { base.add(header) }, chunk.len()),
+            buf(
+                SECBUFFER_STREAM_TRAILER,
+                unsafe { base.add(header + chunk.len()) },
+                trailer,
+            ),
+            buf(SECBUFFER_EMPTY, ptr::null_mut(), 0),
+        ];
+        let d = desc(&mut bufs);
+        let rc = unsafe { EncryptMessage(&self.ctx, 0, &d, 0) };
+        if rc != SEC_E_OK {
+            self.outgoing.clear();
+            self.outgoing_pos = 0;
+            return Err(io::Error::other(format!("EncryptMessage {rc:#x}")));
         }
-        Ok(data.len())
+        let len = (bufs[0].cbBuffer + bufs[1].cbBuffer + bufs[2].cbBuffer) as usize;
+        self.outgoing.truncate(len);
+        self.outgoing_pos = 0;
+        match self.flush_outgoing() {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+            Err(e) => return Err(e),
+        }
+        Ok(chunk.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
+        self.flush_outgoing()?;
         self.sock.flush()
     }
 }

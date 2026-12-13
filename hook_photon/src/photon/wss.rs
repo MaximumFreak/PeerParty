@@ -11,8 +11,10 @@
 //! (AuthOnce's expected protocol, server.rs): UDP, TCP or plain `ws://`.
 
 use std::io::{self, Read, Write};
-use std::net::{IpAddr, SocketAddr, SocketAddrV4, TcpStream};
+use std::net::{IpAddr, Shutdown, SocketAddr, SocketAddrV4, TcpStream};
 use std::time::Duration;
+
+use peerparty_core::{PollInterest, poll_tcp_pair};
 
 use crate::log;
 
@@ -172,68 +174,192 @@ fn redact(ip: IpAddr) -> String {
     }
 }
 
-/// How long a read of the client's side waits before the host's side is looked at.
-pub const POLL: Duration = Duration::from_millis(4);
+/// Per-direction buffer size for [`splice`] (allocated once per connection).
+const SPLICE_BUF: usize = 16 << 10;
 
-/// Copies both ways until either side closes. `client` has a read timeout (POLL); the
-/// host's side is read on a thread of its own.
-pub fn splice(client: &mut (impl Read + Write), up: TcpStream) {
-    let Ok(mut reader) = up.try_clone() else {
-        return;
-    };
-    let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(64);
-    let pump = std::thread::Builder::new()
-        .name("peerparty-photon-wss".into())
-        .spawn(move || {
-            let mut buf = vec![0u8; 16 << 10];
-            loop {
-                match reader.read(&mut buf) {
-                    Ok(0) => return,
-                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(_) => return,
-                    Ok(n) => {
-                        if tx.send(buf[..n].to_vec()).is_err() {
-                            return;
-                        }
-                    }
-                }
-            }
-        });
-    if pump.is_err() {
+/// Client-side stream driven by [`splice`] alongside the upstream `TcpStream` in a
+/// single non-blocking `poll` / `WSAPoll` loop.
+pub trait SpliceStream: Read + Write {
+    /// Underlying TCP socket for OS readiness polling.
+    fn socket(&self) -> &TcpStream;
+
+    /// Switches the underlying socket between blocking and non-blocking mode.
+    fn set_nonblocking(&mut self, nonblocking: bool) -> io::Result<()> {
+        self.socket().set_nonblocking(nonblocking)
+    }
+
+    /// True if decrypted or buffered bytes can be read without waiting on the socket.
+    fn has_buffered_read(&self) -> bool {
+        false
+    }
+
+    /// True if encrypted bytes are queued in the stream's write buffer awaiting writability.
+    fn wants_write(&self) -> bool {
+        false
+    }
+
+    /// Flushes any queued encrypted bytes to the underlying socket without blocking.
+    fn flush_write(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl SpliceStream for TcpStream {
+    fn socket(&self) -> &TcpStream {
+        self
+    }
+}
+
+/// Fixed-capacity reusable byte buffer for one splice direction (zero per-packet allocs).
+struct SpliceBuf {
+    data: Vec<u8>,
+    head: usize,
+    tail: usize,
+}
+
+impl SpliceBuf {
+    fn new(cap: usize) -> Self {
+        Self {
+            data: vec![0u8; cap],
+            head: 0,
+            tail: 0,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.head == self.tail
+    }
+
+    fn has_space(&self) -> bool {
+        self.tail - self.head < self.data.len()
+    }
+
+    fn readable(&self) -> &[u8] {
+        &self.data[self.head..self.tail]
+    }
+
+    fn consume(&mut self, n: usize) {
+        self.head += n;
+        if self.head == self.tail {
+            self.head = 0;
+            self.tail = 0;
+        }
+    }
+
+    fn writable(&mut self) -> &mut [u8] {
+        if self.tail == self.data.len() && self.head > 0 {
+            let len = self.tail - self.head;
+            self.data.copy_within(self.head..self.tail, 0);
+            self.head = 0;
+            self.tail = len;
+        }
+        &mut self.data[self.tail..]
+    }
+
+    fn produce(&mut self, n: usize) {
+        self.tail += n;
+    }
+}
+
+/// Copies both ways in a single non-blocking `poll` / `WSAPoll` loop until either side
+/// closes and its buffered bytes flush.
+pub fn splice(client: &mut impl SpliceStream, mut up: TcpStream) {
+    let _ = client.socket().set_read_timeout(None);
+    let _ = client.socket().set_write_timeout(None);
+    let _ = up.set_read_timeout(None);
+    let _ = up.set_write_timeout(None);
+    if client.set_nonblocking(true).is_err() || up.set_nonblocking(true).is_err() {
+        let _ = up.shutdown(Shutdown::Both);
         return;
     }
-    let mut up = up;
-    let mut buf = vec![0u8; 16 << 10];
+
+    let mut c2u = SpliceBuf::new(SPLICE_BUF);
+    let mut u2c = SpliceBuf::new(SPLICE_BUF);
+    let mut client_eof = false;
+    let mut up_eof = false;
+
     'run: loop {
-        loop {
-            match rx.try_recv() {
-                Ok(data) => {
-                    if client.write_all(&data).is_err() {
-                        break 'run;
-                    }
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => break,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => break 'run,
-            }
-        }
-        match client.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => {
-                if up.write_all(&buf[..n]).is_err() {
+        while !client_eof && c2u.has_space() {
+            match client.read(c2u.writable()) {
+                Ok(0) => {
+                    client_eof = true;
                     break;
                 }
+                Ok(n) => c2u.produce(n),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(_) => break 'run,
             }
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::WouldBlock
-                        | io::ErrorKind::TimedOut
-                        | io::ErrorKind::Interrupted
-                ) => {}
-            Err(_) => break,
+        }
+
+        while !c2u.is_empty() {
+            match up.write(c2u.readable()) {
+                Ok(0) => break 'run,
+                Ok(n) => c2u.consume(n),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(_) => break 'run,
+            }
+        }
+
+        while !up_eof && u2c.has_space() {
+            match up.read(u2c.writable()) {
+                Ok(0) => {
+                    up_eof = true;
+                    break;
+                }
+                Ok(n) => u2c.produce(n),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(_) => break 'run,
+            }
+        }
+
+        loop {
+            if client.wants_write() {
+                match client.flush_write() {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(_) => break 'run,
+                }
+            }
+            if u2c.is_empty() {
+                break;
+            }
+            match client.write(u2c.readable()) {
+                Ok(0) => break 'run,
+                Ok(n) => u2c.consume(n),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(_) => break 'run,
+            }
+        }
+
+        if (client_eof && c2u.is_empty()) || (up_eof && u2c.is_empty() && !client.wants_write()) {
+            break;
+        }
+
+        if !client_eof && c2u.has_space() && client.has_buffered_read() {
+            continue;
+        }
+
+        let want_client = PollInterest {
+            read: !client_eof && c2u.has_space(),
+            write: !u2c.is_empty() || client.wants_write(),
+        };
+        let want_up = PollInterest {
+            read: !up_eof && u2c.has_space(),
+            write: !c2u.is_empty(),
+        };
+        if !want_client.read && !want_client.write && !want_up.read && !want_up.write {
+            break;
+        }
+        if poll_tcp_pair(client.socket(), want_client, &up, want_up, None).is_err() {
+            break;
         }
     }
-    let _ = up.shutdown(std::net::Shutdown::Both);
+    let _ = up.shutdown(Shutdown::Both);
 }
 
 #[cfg(test)]
@@ -341,7 +467,6 @@ mod tests {
                     &[],
                 ))
                 .unwrap();
-            c.set_read_timeout(Some(POLL)).unwrap();
             splice(&mut c, up);
         });
         let mut client = TcpStream::connect(front_addr).unwrap();
@@ -372,6 +497,221 @@ mod tests {
         assert_eq!((op, data.as_slice()), (ws::OP_BINARY, &payload[..]));
         server.join().unwrap();
         drop(client);
+        bridge.join().unwrap();
+    }
+
+    #[test]
+    fn splice_handles_bidirectional_traffic_and_clean_shutdown() {
+        let host = TcpListener::bind("127.0.0.1:0").unwrap();
+        let host_addr = host.local_addr().unwrap();
+        let front = TcpListener::bind("127.0.0.1:0").unwrap();
+        let front_addr = front.local_addr().unwrap();
+
+        let bridge = std::thread::spawn(move || {
+            let (mut c, _) = front.accept().unwrap();
+            let up = TcpStream::connect(host_addr).unwrap();
+            splice(&mut c, up);
+        });
+
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = host.accept().unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            for i in 0u8..16 {
+                let mut req = [0u8; 64];
+                s.read_exact(&mut req).unwrap();
+                assert!(req.iter().all(|&b| b == i));
+                let reply = [i.wrapping_add(100); 64];
+                s.write_all(&reply).unwrap();
+            }
+            // Send a trailing burst right before clean EOF to ensure splice flushes u2c.
+            s.write_all(&[0xAB; 4096]).unwrap();
+            s.shutdown(Shutdown::Write).unwrap();
+        });
+
+        let mut client = TcpStream::connect(front_addr).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        for i in 0u8..16 {
+            client.write_all(&[i; 64]).unwrap();
+            let mut reply = [0u8; 64];
+            client.read_exact(&mut reply).unwrap();
+            assert!(reply.iter().all(|&b| b == i.wrapping_add(100)));
+        }
+        let mut tail = vec![0u8; 4096];
+        client.read_exact(&mut tail).unwrap();
+        assert!(tail.iter().all(|&b| b == 0xAB));
+        let mut eof = [0u8; 1];
+        assert_eq!(client.read(&mut eof).unwrap(), 0);
+
+        server.join().unwrap();
+        bridge.join().unwrap();
+    }
+
+    /// Test wrapper simulating a TLS stream with partial writes, queued outgoing bytes
+    /// (`wants_write` / `flush_write`), and pre-buffered reads (`has_buffered_read`).
+    struct PartialSpliceStream {
+        sock: TcpStream,
+        read_buf: Vec<u8>,
+        read_pos: usize,
+        out_buf: Vec<u8>,
+        out_pos: usize,
+        max_chunk: usize,
+        flush_calls: usize,
+    }
+
+    impl PartialSpliceStream {
+        fn new(sock: TcpStream, max_chunk: usize) -> Self {
+            Self {
+                sock,
+                read_buf: Vec::new(),
+                read_pos: 0,
+                out_buf: Vec::new(),
+                out_pos: 0,
+                max_chunk,
+                flush_calls: 0,
+            }
+        }
+    }
+
+    impl Read for PartialSpliceStream {
+        fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+            if self.read_pos < self.read_buf.len() {
+                let avail = self.read_buf.len() - self.read_pos;
+                let n = out.len().min(avail).min(self.max_chunk);
+                out[..n].copy_from_slice(&self.read_buf[self.read_pos..self.read_pos + n]);
+                self.read_pos += n;
+                if self.read_pos == self.read_buf.len() {
+                    self.read_buf.clear();
+                    self.read_pos = 0;
+                }
+                return Ok(n);
+            }
+            let mut tmp = [0u8; 4096];
+            let n = self.sock.read(&mut tmp)?;
+            if n == 0 {
+                return Ok(0);
+            }
+            let take = out.len().min(n).min(self.max_chunk);
+            out[..take].copy_from_slice(&tmp[..take]);
+            if take < n {
+                self.read_buf.extend_from_slice(&tmp[take..n]);
+                self.read_pos = 0;
+            }
+            Ok(take)
+        }
+    }
+
+    impl Write for PartialSpliceStream {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            if self.wants_write() {
+                self.flush_write()?;
+            }
+            if data.is_empty() {
+                return Ok(0);
+            }
+            let take = data.len().min(self.max_chunk * 3);
+            self.out_buf.extend_from_slice(&data[..take]);
+            // Flush only one small slice immediately to force wants_write() / flush_write().
+            let _ = self.flush_write();
+            Ok(take)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.flush_write()
+        }
+    }
+
+    impl SpliceStream for PartialSpliceStream {
+        fn socket(&self) -> &TcpStream {
+            &self.sock
+        }
+
+        fn has_buffered_read(&self) -> bool {
+            self.read_pos < self.read_buf.len()
+        }
+
+        fn wants_write(&self) -> bool {
+            self.out_pos < self.out_buf.len()
+        }
+
+        fn flush_write(&mut self) -> io::Result<()> {
+            self.flush_calls += 1;
+            while self.out_pos < self.out_buf.len() {
+                let end = (self.out_pos + self.max_chunk).min(self.out_buf.len());
+                let n = self.sock.write(&self.out_buf[self.out_pos..end])?;
+                if n == 0 {
+                    return Err(io::ErrorKind::WriteZero.into());
+                }
+                self.out_pos += n;
+                // Yield once per chunk to exercise poll writability and partial flushes.
+                if self.out_pos < self.out_buf.len() {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+            }
+            self.out_buf.clear();
+            self.out_pos = 0;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn splice_handles_partial_writes_and_backpressure() {
+        const TOTAL: usize = 256 << 10;
+        let payload_c2u: Vec<u8> = (0..TOTAL)
+            .map(|i| (i.wrapping_mul(31) & 0xFF) as u8)
+            .collect();
+        let payload_u2c: Vec<u8> = (0..TOTAL)
+            .map(|i| (i.wrapping_mul(17) & 0xFF) as u8)
+            .collect();
+
+        let host = TcpListener::bind("127.0.0.1:0").unwrap();
+        let host_addr = host.local_addr().unwrap();
+        let front = TcpListener::bind("127.0.0.1:0").unwrap();
+        let front_addr = front.local_addr().unwrap();
+
+        let bridge = std::thread::spawn(move || {
+            let (c, _) = front.accept().unwrap();
+            let up = TcpStream::connect(host_addr).unwrap();
+            let mut wrapped = PartialSpliceStream::new(c, 509);
+            splice(&mut wrapped, up);
+            assert!(wrapped.flush_calls > 10, "expected partial write flushes");
+        });
+
+        let expected_c2u = payload_c2u.clone();
+        let send_u2c = payload_u2c.clone();
+        let server = std::thread::spawn(move || {
+            let (mut s_read, _) = host.accept().unwrap();
+            s_read
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            let mut s_write = s_read.try_clone().unwrap();
+            let writer = std::thread::spawn(move || {
+                s_write.write_all(&send_u2c).unwrap();
+                s_write
+            });
+            let mut got = vec![0u8; TOTAL];
+            s_read.read_exact(&mut got).unwrap();
+            assert_eq!(got, expected_c2u);
+            let s_write = writer.join().unwrap();
+            let _ = s_write.shutdown(Shutdown::Write);
+        });
+
+        let mut client_read = TcpStream::connect(front_addr).unwrap();
+        client_read
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let mut client_write = client_read.try_clone().unwrap();
+        let c_writer = std::thread::spawn(move || {
+            client_write.write_all(&payload_c2u).unwrap();
+        });
+        let mut got_u2c = vec![0u8; TOTAL];
+        client_read.read_exact(&mut got_u2c).unwrap();
+        assert_eq!(got_u2c, payload_u2c);
+
+        c_writer.join().unwrap();
+        server.join().unwrap();
+        drop(client_read);
         bridge.join().unwrap();
     }
 }

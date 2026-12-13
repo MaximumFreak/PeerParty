@@ -434,6 +434,108 @@ pub fn wait_listener_readable(listener: &TcpListener, timeout: Duration) -> io::
     }
 }
 
+/// Waits until either `a` or `b` is ready for one of the requested `PollInterest`
+/// operations, or `timeout` elapses (`None` waits indefinitely).
+pub fn poll_tcp_pair(
+    a: &TcpStream,
+    want_a: super::PollInterest,
+    b: &TcpStream,
+    want_b: super::PollInterest,
+    timeout: Option<Duration>,
+) -> io::Result<(super::PollReady, super::PollReady)> {
+    use windows_sys::Win32::Networking::WinSock::{
+        POLLERR, POLLHUP, POLLNVAL, POLLRDNORM, POLLWRNORM, SOCKET, WSAGetLastError, WSAPOLLFD,
+        WSAPoll,
+    };
+    let events_of = |w: super::PollInterest| -> i16 {
+        let mut e = 0i16;
+        if w.read {
+            e |= POLLRDNORM;
+        }
+        if w.write {
+            e |= POLLWRNORM;
+        }
+        e
+    };
+    let ev_a = events_of(want_a);
+    let ev_b = events_of(want_b);
+    if ev_a == 0 && ev_b == 0 {
+        return Ok((super::PollReady::default(), super::PollReady::default()));
+    }
+    let mut pfds = [
+        WSAPOLLFD {
+            fd: 0,
+            events: 0,
+            revents: 0,
+        },
+        WSAPOLLFD {
+            fd: 0,
+            events: 0,
+            revents: 0,
+        },
+    ];
+    let mut count = 0usize;
+    let idx_a = if ev_a != 0 {
+        let i = count;
+        pfds[i] = WSAPOLLFD {
+            fd: a.as_raw_socket() as SOCKET,
+            events: ev_a,
+            revents: 0,
+        };
+        count += 1;
+        Some(i)
+    } else {
+        None
+    };
+    let idx_b = if ev_b != 0 {
+        let i = count;
+        pfds[i] = WSAPOLLFD {
+            fd: b.as_raw_socket() as SOCKET,
+            events: ev_b,
+            revents: 0,
+        };
+        count += 1;
+        Some(i)
+    } else {
+        None
+    };
+    let ms = match timeout {
+        None => -1,
+        Some(t) if t.is_zero() => 0,
+        Some(t) => t.as_millis().clamp(1, i32::MAX as u128) as i32,
+    };
+    let decode = |revents: i16, want: super::PollInterest| -> super::PollReady {
+        let err = (revents & (POLLERR | POLLHUP | POLLNVAL)) != 0;
+        super::PollReady {
+            read: (revents & POLLRDNORM) != 0 || (want.read && err),
+            write: (revents & POLLWRNORM) != 0 || (want.write && err),
+        }
+    };
+    loop {
+        for pfd in &mut pfds[..count] {
+            pfd.revents = 0;
+        }
+        let rc = unsafe { WSAPoll(pfds.as_mut_ptr(), count as u32, ms) };
+        if rc > 0 {
+            let ready_a = idx_a.map_or(super::PollReady::default(), |i| {
+                decode(pfds[i].revents, want_a)
+            });
+            let ready_b = idx_b.map_or(super::PollReady::default(), |i| {
+                decode(pfds[i].revents, want_b)
+            });
+            return Ok((ready_a, ready_b));
+        }
+        if rc == 0 {
+            return Ok((super::PollReady::default(), super::PollReady::default()));
+        }
+        let err = io::Error::from_raw_os_error(unsafe { WSAGetLastError() });
+        if err.kind() == io::ErrorKind::Interrupted {
+            continue;
+        }
+        return Err(err);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
