@@ -167,11 +167,15 @@ unsafe fn w_text(p: *const u16) -> String {
     if p.is_null() {
         return String::new();
     }
-    let mut n = 0;
-    while n < 4096 && unsafe { p.add(n).read_unaligned() } != 0 {
-        n += 1;
+    let mut units = Vec::new();
+    while units.len() < 4096 {
+        let u = unsafe { p.add(units.len()).read_unaligned() };
+        if u == 0 {
+            break;
+        }
+        units.push(u);
     }
-    String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(p, n) })
+    String::from_utf16_lossy(&units)
 }
 
 crate::sys::ffi::ffi_fn! {
@@ -403,5 +407,21 @@ mod tests {
         let mut ctx = SecHandle { dwLower: 0x5555, dwUpper: 1 };
         note_context(&mut ctx);
         assert_eq!(credential_for(&mut cred, &mut ctx, "").map(|c| c.dwLower), Some(0x3333));
+    }
+
+    #[test]
+    fn w_text_reads_unaligned_and_bounded_utf16() {
+        let wide: Vec<u16> = "Schannel\0".encode_utf16().collect();
+        let mut backing = vec![0u16; wide.len() + 1];
+        let raw = backing.as_mut_ptr().cast::<u8>();
+        unsafe {
+            std::ptr::copy_nonoverlapping(wide.as_ptr().cast::<u8>(), raw.add(1), wide.len() * 2);
+            assert_eq!(w_text(raw.add(1).cast::<u16>()), "Schannel");
+            let empty = [0u16; 2];
+            assert_eq!(w_text(empty.as_ptr().cast::<u8>().add(1).cast::<u16>()), "");
+            assert_eq!(w_text(std::ptr::null()), "");
+        }
+        let long = vec![u16::from(b'a'); 5000];
+        assert_eq!(unsafe { w_text(long.as_ptr()) }.len(), 4096);
     }
 }
