@@ -60,18 +60,23 @@ pub(super) struct Gfx {
 
 unsafe impl Send for Gfx {}
 
+fn query_mem_props(
+    fx: &Funcs,
+    phys: usize,
+) -> peerparty_vk_proto::vk_ffi::VkPhysicalDeviceMemoryProperties {
+    let mut props = peerparty_vk_proto::vk_ffi::VkPhysicalDeviceMemoryProperties::default();
+    unsafe { (fx.mem_props)(phys, std::ptr::from_mut(&mut props).cast()) };
+    props
+}
+
 pub(super) fn memory_type(fx: &Funcs, phys: usize, bits: u64, wanted: u32) -> Option<u32> {
-    let mut props = [0u8; 520];
-    unsafe { (fx.mem_props)(phys, props.as_mut_ptr()) };
-    let count = u32::from_le_bytes(props[0..4].try_into().ok()?);
-    (0..count.min(32)).find(|i| {
-        let flags = u32::from_le_bytes(
-            props[4 + *i as usize * 8..8 + *i as usize * 8]
-                .try_into()
-                .unwrap(),
-        );
-        bits & (1 << i) != 0 && flags & wanted == wanted
-    })
+    let props = query_mem_props(fx, phys);
+    peerparty_vk_proto::vk_swapchain::find_memory_type_with_flags(&props, bits as u32, wanted)
+}
+
+pub(super) fn device_local_memory_type(fx: &Funcs, phys: usize, bits: u64) -> Option<u32> {
+    let props = query_mem_props(fx, phys);
+    peerparty_vk_proto::vk_swapchain::find_device_local_memory_type(&props, bits as u32)
 }
 
 /// Whether a `vkCreate*` / `vkAllocate*` call (result `r`) made its object; when not, its
@@ -169,10 +174,9 @@ pub(super) fn readback_buffer(
     let mut ptr = std::ptr::null_mut();
     // Prefer HOST_VISIBLE | HOST_COHERENT | HOST_CACHED (0xE) so CPU reads hit cached RAM
     // at 15-30 GB/s instead of uncached Write-Combined VRAM BAR (~100-400 MB/s).
-    let picked = memory_type(fx, phys, reqs[2], 0x2 | 0x4 | 0x8)
-        .map(|t| (t, true))
-        .or_else(|| memory_type(fx, phys, reqs[2], 0x2 | 0x8).map(|t| (t, false)))
-        .or_else(|| memory_type(fx, phys, reqs[2], 0x2 | 0x4).map(|t| (t, true)));
+    let mem_props = query_mem_props(fx, phys);
+    let picked =
+        peerparty_vk_proto::vk_swapchain::find_readback_memory_type(&mem_props, reqs[2] as u32);
     let coherent = picked.map(|(_, c)| c).unwrap_or(true);
     let ok = picked.is_some_and(|(type_index, _)| {
         let ma = MemAlloc {
@@ -637,34 +641,31 @@ impl Gfx {
             unsafe { (fx.image_reqs)(dev, image, &mut reqs) };
             let mut mem = 0u64;
             let mut views = [0u64; 2];
-            let ok = memory_type(fx, self.phys, reqs[2], 0x1)
-                .or_else(|| memory_type(fx, self.phys, reqs[2], 0))
-                .is_some_and(|type_index| {
-                    let ma = MemAlloc {
-                        s_type: 5,
+            let ok = device_local_memory_type(fx, self.phys, reqs[2]).is_some_and(|type_index| {
+                let ma = MemAlloc {
+                    s_type: 5,
+                    next: 0,
+                    size: reqs[0],
+                    type_index,
+                };
+                made(unsafe { (fx.alloc_mem)(dev, &ma, 0, &mut mem) }, &mut mem)
+                    && unsafe { (fx.bind_image)(dev, image, mem, 0) } == 0
+            }) && [BGRA_UNORM, BGRA_SRGB]
+                .into_iter()
+                .zip(views.iter_mut())
+                .all(|(format, view)| {
+                    let vi = ViewInfo {
+                        s_type: 15,
                         next: 0,
-                        size: reqs[0],
-                        type_index,
+                        flags: 0,
+                        image,
+                        view_type: 1,
+                        format,
+                        components: [0; 4],
+                        range: [1, 0, 1, 0, 1],
                     };
-                    made(unsafe { (fx.alloc_mem)(dev, &ma, 0, &mut mem) }, &mut mem)
-                        && unsafe { (fx.bind_image)(dev, image, mem, 0) } == 0
-                })
-                && [BGRA_UNORM, BGRA_SRGB]
-                    .into_iter()
-                    .zip(views.iter_mut())
-                    .all(|(format, view)| {
-                        let vi = ViewInfo {
-                            s_type: 15,
-                            next: 0,
-                            flags: 0,
-                            image,
-                            view_type: 1,
-                            format,
-                            components: [0; 4],
-                            range: [1, 0, 1, 0, 1],
-                        };
-                        made(unsafe { (fx.create_view)(dev, &vi, 0, &mut *view) }, view)
-                    });
+                    made(unsafe { (fx.create_view)(dev, &vi, 0, &mut *view) }, view)
+                });
             if !ok {
                 unsafe {
                     for v in views {

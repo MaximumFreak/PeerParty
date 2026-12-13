@@ -28,7 +28,7 @@ use super::super::capture::{self, D3d11Ring, Kind, private_device};
 use super::super::pixels::{CpuFrames, PixelFile};
 use super::{
     BeginInfo, Funcs, ImageBarrier, ImageInfo, MemAlloc, Pfn, PresentInfo, SubmitInfo, WORLD, com,
-    command_ring, destroy_ring, made, memory_type,
+    command_ring, destroy_ring, made,
 };
 use crate::log;
 
@@ -56,12 +56,10 @@ const D3D11_TEXTURE: u32 = 0x8;
 /// shared `ID3D11Fence` NT handles).
 const D3D12_FENCE: u32 = 0x8;
 const SEMAPHORE_TYPE_TIMELINE: u32 = 1;
-pub(super) const QUEUE_FAMILY_EXTERNAL: u32 = 0xffff_fffe;
 pub(super) const IGNORED: u32 = u32::MAX;
 pub(super) const PRESENT_SRC: u32 = 1000001002;
 const TRANSFER_SRC: u32 = 6;
 const TRANSFER_DST: u32 = 7;
-pub(super) const GENERAL: u32 = 1;
 
 /// `VkPhysicalDeviceTimelineSemaphoreFeatures` (`sType = 1000207000`).
 #[repr(C)]
@@ -288,7 +286,15 @@ fn pixel_format(vk: u32) -> Option<(u32, u32)> {
 
 /// The few device functions the copy needs that the overlay's `Funcs` doesn't.
 pub(super) struct More {
-    copy_image: unsafe extern "system" fn(usize, u64, u32, u64, u32, u32, *const [u32; 17]),
+    copy_image: unsafe extern "system" fn(
+        usize,
+        u64,
+        u32,
+        u64,
+        u32,
+        u32,
+        *const peerparty_vk_proto::vk_ffi::VkImageCopy,
+    ),
     copy_to_buffer:
         unsafe extern "system" fn(usize, u64, u32, u64, u32, *const super::BufferImageCopy),
     /// Only for importing shared textures.
@@ -529,7 +535,7 @@ impl VkCapture {
     /// Loads `More` device function pointers lazily.
     pub(super) fn ensure_more(&mut self, dev: usize) -> Option<&More> {
         if self.more.is_none() {
-            let gdpa = super::GET_DEVICE_PROC.get()?;
+            let gdpa = super::HOOKS.detours.get_device_proc.get()?;
             self.more = more(|n| unsafe { gdpa.call(dev, n.as_ptr()) });
         }
         self.more.as_ref()
@@ -1024,9 +1030,7 @@ pub(super) fn import_image(
         } else {
             reqs[2]
         };
-    let Some(type_index) =
-        memory_type(fx, phys, bits, 0x1).or_else(|| memory_type(fx, phys, bits, 0))
-    else {
+    let Some(type_index) = super::device_local_memory_type(fx, phys, bits) else {
         unsafe { (fx.destroy_image)(dev, image, 0) };
         return None;
     };
@@ -1166,7 +1170,7 @@ pub(super) fn capture(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Op
         return None;
     }
     if c.more.is_none() {
-        let gdpa = super::GET_DEVICE_PROC.get()?;
+        let gdpa = super::HOOKS.detours.get_device_proc.get()?;
         c.more = more(|n| unsafe { gdpa.call(dev, n.as_ptr()) });
     }
     if !c.ensure(fx, dev, phys, swap_id, sw, sh, format, space) || !c.ensure_pool(fx, dev, family) {
@@ -1186,55 +1190,18 @@ pub(super) fn capture(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Op
     } else {
         ring.pick_except(|s| in_flight[s].load(Ordering::Acquire) == generation)?
     };
-    let e = (0..c.entries.len())
-        .map(|i| (c.next + i) % c.entries.len())
-        .find(|&i| !c.entries[i].gpu_pending && !c.entries[i].busy.load(Ordering::Acquire))?;
+    let e =
+        peerparty_vk_proto::vk_swapchain::pick_round_robin_slot(c.entries.len(), c.next, |i| {
+            !c.entries[i].gpu_pending && !c.entries[i].busy.load(Ordering::Acquire)
+        })?;
     c.next = (e + 1) % c.entries.len();
     let (cmd, fence, sem) = (c.entries[e].cmd, c.entries[e].fence, c.entries[e].sem);
     let dst = c.images[slot].0;
     let more = c.more.as_ref()?;
-    let bar = |image, old, new, src_access, dst_access, src_family, dst_family| ImageBarrier {
-        s_type: 45,
-        next: 0,
-        src_access,
-        dst_access,
-        old_layout: old,
-        new_layout: new,
-        src_family,
-        dst_family,
-        image,
-        aspect: 1,
-        base_mip: 0,
-        mips: 1,
-        base_layer: 0,
-        layers: 1,
-    };
-    let before = [
-        bar(image, PRESENT_SRC, TRANSFER_SRC, 0, 0x800, IGNORED, IGNORED),
-        bar(
-            dst,
-            0,
-            TRANSFER_DST,
-            0,
-            0x1000,
-            QUEUE_FAMILY_EXTERNAL,
-            family,
-        ),
-    ];
-    let after = [
-        bar(image, TRANSFER_SRC, PRESENT_SRC, 0x800, 0, IGNORED, IGNORED),
-        bar(
-            dst,
-            TRANSFER_DST,
-            GENERAL,
-            0x1000,
-            0,
-            family,
-            QUEUE_FAMILY_EXTERNAL,
-        ),
-    ];
-    // VkImageCopy: colour layer 0 of mip 0 both sides, offsets 0, the whole extent.
-    let region: [u32; 17] = [1, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, sw, sh, 1];
+    let (before, after) =
+        peerparty_vk_proto::vk_swapchain::CaptureCopyBarriers::new(image, dst, family, true, false)
+            .to_raw();
+    let region = peerparty_vk_proto::vk_swapchain::full_image_copy_2d(sw, sh);
     unsafe {
         (fx.reset_fences)(dev, 1, &fence);
         (fx.reset_cmd)(cmd, 0);
@@ -1254,13 +1221,16 @@ pub(super) fn capture(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Op
         Some(s) => (1, s as *const u64),
         None => (info.wait_count, info.waits),
     };
-    let (short, long);
-    let stages: &[u32] = if wait_count <= 16 {
-        short = [0x1000u32; 16];
-        &short[..wait_count as usize]
+    let wait_stages = peerparty_vk_proto::vk_swapchain::PresentWaitStages::new(
+        wait_count,
+        !waits.is_null(),
+        peerparty_vk_proto::vk_ffi::VK_PIPELINE_STAGE_TRANSFER_BIT,
+    );
+    let wait_count = wait_stages.count();
+    let waits = if wait_count > 0 {
+        waits
     } else {
-        long = vec![0x1000u32; wait_count as usize];
-        &long
+        std::ptr::null()
     };
     if let Some(content_sem) = content_sem {
         let ready = c.ring.as_mut()?.next_content_value();
@@ -1279,7 +1249,7 @@ pub(super) fn capture(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Op
             next: &tl as *const TimelineSubmitInfo as usize,
             wait_count,
             waits,
-            stages: stages.as_ptr(),
+            stages: wait_stages.as_ptr(),
             cmd_count: 1,
             cmds: &cmd,
             signal_count: 2,
@@ -1300,7 +1270,7 @@ pub(super) fn capture(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Op
         next: 0,
         wait_count,
         waits,
-        stages: stages.as_ptr(),
+        stages: wait_stages.as_ptr(),
         cmd_count: 1,
         cmds: &cmd,
         signal_count: 1,
@@ -1416,7 +1386,7 @@ fn read_back(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Option<u64>
         log!("video: zero-copy DMA-BUF inactive; resuming CPU pixel readback");
     }
     if c.more.is_none() {
-        let gdpa = super::GET_DEVICE_PROC.get()?;
+        let gdpa = super::HOOKS.detours.get_device_proc.get()?;
         c.more = more(|n| unsafe { gdpa.call(dev, n.as_ptr()) });
     }
     let Some((dxgi, bpp)) = pixel_format(format) else {
@@ -1692,7 +1662,7 @@ mod tests {
             s_type: 5,
             next: 0,
             size: reqs[0],
-            type_index: memory_type(&fx, phys, reqs[2], 0x1).unwrap(),
+            type_index: super::super::memory_type(&fx, phys, reqs[2], 0x1).unwrap(),
         };
         let mut mem = 0u64;
         assert_eq!(unsafe { (fx.alloc_mem)(dev, &ma, 0, &mut mem) }, 0);

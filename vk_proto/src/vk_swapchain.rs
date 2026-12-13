@@ -9,17 +9,23 @@ use peerparty_protocol::frame_ring::SLOTS;
 
 use crate::dmabuf::{vk_format_raw_unorm, vk_format_to_dxgi};
 use crate::vk_ffi::{
-    VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
-    VK_ERROR_INITIALIZATION_FAILED, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT,
-    VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
-    VK_IMAGE_USAGE_STORAGE_BIT, VK_INCOMPLETE, VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT,
-    VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_QUEUE_FAMILY_EXTERNAL,
-    VK_QUEUE_FAMILY_IGNORED, VK_SHARING_MODE_CONCURRENT, VK_SHARING_MODE_EXCLUSIVE,
+    VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+    VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ERROR_INITIALIZATION_FAILED,
+    VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT, VK_IMAGE_LAYOUT_GENERAL,
+    VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_UNDEFINED,
+    VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_USAGE_STORAGE_BIT, VK_INCOMPLETE,
+    VK_MAX_MEMORY_TYPES, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
+    VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+    VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_QUEUE_FAMILY_EXTERNAL, VK_QUEUE_FAMILY_IGNORED,
+    VK_SHARING_MODE_CONCURRENT, VK_SHARING_MODE_EXCLUSIVE,
     VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO, VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-    VK_SUCCESS, VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR, VkBaseInStructure, VkFlags, VkFormat,
-    VkImage, VkImageFormatListCreateInfo, VkImageMemoryBarrier, VkImageSubresourceRange, VkResult,
-    VkSwapchainKHR, raw,
+    VK_SUCCESS, VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR, VkBaseInStructure, VkExtent3D, VkFlags,
+    VkFormat, VkImage, VkImageCopy, VkImageFormatListCreateInfo, VkImageMemoryBarrier,
+    VkImageSubresourceLayers, VkImageSubresourceRange, VkOffset3D,
+    VkPhysicalDeviceMemoryProperties, VkResult, VkSwapchainKHR, raw,
 };
 
 /// Base value for synthetic non-null `VkSwapchainKHR` handles owned by PeerParty (`"PPVS"`).
@@ -209,6 +215,219 @@ pub fn present_release_src_queue_family(is_concurrent: bool, queue_family: u32) 
     }
 }
 
+/// Standard single-mip, single-layer color `VkImageSubresourceRange`.
+pub const fn color_subresource_range() -> VkImageSubresourceRange {
+    VkImageSubresourceRange {
+        aspect_mask: VK_IMAGE_ASPECT_COLOR_BIT,
+        base_mip_level: 0,
+        level_count: 1,
+        base_array_layer: 0,
+        layer_count: 1,
+    }
+}
+
+/// Standard mip-0, layer-0 color `VkImageSubresourceLayers`.
+pub const fn color_subresource_layers() -> VkImageSubresourceLayers {
+    VkImageSubresourceLayers {
+        aspect_mask: VK_IMAGE_ASPECT_COLOR_BIT,
+        mip_level: 0,
+        base_array_layer: 0,
+        layer_count: 1,
+    }
+}
+
+/// Builds a full-extent 2D color `VkImageCopy` region at offset `(0, 0, 0)`.
+pub const fn full_image_copy_2d(width: u32, height: u32) -> VkImageCopy {
+    let layers = color_subresource_layers();
+    let zero = VkOffset3D { x: 0, y: 0, z: 0 };
+    VkImageCopy {
+        src_subresource: layers,
+        src_offset: zero,
+        dst_subresource: layers,
+        dst_offset: zero,
+        extent: VkExtent3D {
+            width,
+            height,
+            depth: 1,
+        },
+    }
+}
+
+/// Converts a `VkImageMemoryBarrier` to the compact `vk_ffi::raw::ImageBarrier` layout
+/// used by `hook_video`.
+pub fn to_raw_image_barrier(barrier: &VkImageMemoryBarrier) -> raw::ImageBarrier {
+    raw::ImageBarrier {
+        s_type: barrier.s_type,
+        next: barrier.p_next as usize,
+        src_access: barrier.src_access_mask,
+        dst_access: barrier.dst_access_mask,
+        old_layout: barrier.old_layout,
+        new_layout: barrier.new_layout,
+        src_family: barrier.src_queue_family_index,
+        dst_family: barrier.dst_queue_family_index,
+        image: barrier.image,
+        aspect: barrier.subresource_range.aspect_mask,
+        base_mip: barrier.subresource_range.base_mip_level,
+        mips: barrier.subresource_range.level_count,
+        base_layer: barrier.subresource_range.base_array_layer,
+        layers: barrier.subresource_range.layer_count,
+    }
+}
+
+/// Selects the first memory type index whose bit is set in `type_bits` and whose
+/// `property_flags` contain all bits in `required_flags`.
+pub fn find_memory_type_with_flags(
+    mem_props: &VkPhysicalDeviceMemoryProperties,
+    type_bits: u32,
+    required_flags: VkFlags,
+) -> Option<u32> {
+    let count = (mem_props.memory_type_count as usize).min(VK_MAX_MEMORY_TYPES);
+    for (i, mem_type) in mem_props.memory_types[..count].iter().enumerate() {
+        if (type_bits & (1u32 << i)) != 0
+            && (mem_type.property_flags & required_flags) == required_flags
+        {
+            return Some(i as u32);
+        }
+    }
+    None
+}
+
+/// Selects a compatible memory type for GPU-local capture/swapchain images, preferring
+/// `VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT` and falling back to any compatible type.
+pub fn find_device_local_memory_type(
+    mem_props: &VkPhysicalDeviceMemoryProperties,
+    type_bits: u32,
+) -> Option<u32> {
+    find_memory_type_with_flags(mem_props, type_bits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
+        .or_else(|| find_memory_type_with_flags(mem_props, type_bits, 0))
+}
+
+/// Selects a host-visible memory type optimized for CPU readback (GPU writes, CPU reads).
+///
+/// Prefers `HOST_VISIBLE | HOST_COHERENT | HOST_CACHED` (`coherent = true`), then
+/// `HOST_VISIBLE | HOST_CACHED` (`coherent = false`, caller must invalidate), falling back
+/// to uncached `HOST_VISIBLE | HOST_COHERENT` (`coherent = true`).
+pub fn find_readback_memory_type(
+    mem_props: &VkPhysicalDeviceMemoryProperties,
+    type_bits: u32,
+) -> Option<(u32, bool)> {
+    let vis_coh_cached = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
+        | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
+        | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+    let vis_cached = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+    let vis_coh = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    find_memory_type_with_flags(mem_props, type_bits, vis_coh_cached)
+        .map(|t| (t, true))
+        .or_else(|| {
+            find_memory_type_with_flags(mem_props, type_bits, vis_cached).map(|t| (t, false))
+        })
+        .or_else(|| find_memory_type_with_flags(mem_props, type_bits, vis_coh).map(|t| (t, true)))
+}
+
+/// Pre-copy and post-copy `VkImageMemoryBarrier` pairs for copying a swapchain image into
+/// an externally shared capture image (DMA-BUF on Linux, D3D11 shared texture on Windows).
+pub struct CaptureCopyBarriers {
+    pub before: [VkImageMemoryBarrier; 2],
+    pub after: [VkImageMemoryBarrier; 2],
+}
+
+impl CaptureCopyBarriers {
+    /// Builds the pre-copy and post-copy barrier pairs for `src_image -> dst_image`.
+    ///
+    /// - `acquire_dst_from_external`: when `true`, the pre-copy barrier on `dst_image`
+    ///   acquires ownership from `VK_QUEUE_FAMILY_EXTERNAL -> queue_family` (Windows D3D11
+    ///   shared texture interop); when `false`, uses `VK_QUEUE_FAMILY_IGNORED` (Linux
+    ///   DMA-BUF export).
+    /// - `preserve_src_memory_read`: when `true`, includes `VK_ACCESS_MEMORY_READ_BIT` on
+    ///   the `PRESENT_SRC_KHR` side of `src_image`'s barriers.
+    pub fn new(
+        src_image: VkImage,
+        dst_image: VkImage,
+        queue_family: u32,
+        acquire_dst_from_external: bool,
+        preserve_src_memory_read: bool,
+    ) -> Self {
+        let range = color_subresource_range();
+        let src_present_access = if preserve_src_memory_read {
+            VK_ACCESS_MEMORY_READ_BIT
+        } else {
+            0
+        };
+        let (dst_pre_src_family, dst_pre_dst_family) = if acquire_dst_from_external {
+            (VK_QUEUE_FAMILY_EXTERNAL, queue_family)
+        } else {
+            (VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED)
+        };
+        let before = [
+            VkImageMemoryBarrier {
+                s_type: VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+                p_next: std::ptr::null(),
+                src_access_mask: src_present_access,
+                dst_access_mask: VK_ACCESS_TRANSFER_READ_BIT,
+                old_layout: VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                new_layout: VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                src_queue_family_index: VK_QUEUE_FAMILY_IGNORED,
+                dst_queue_family_index: VK_QUEUE_FAMILY_IGNORED,
+                image: src_image,
+                subresource_range: range,
+            },
+            VkImageMemoryBarrier {
+                s_type: VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+                p_next: std::ptr::null(),
+                src_access_mask: 0,
+                dst_access_mask: VK_ACCESS_TRANSFER_WRITE_BIT,
+                old_layout: VK_IMAGE_LAYOUT_UNDEFINED,
+                new_layout: VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                src_queue_family_index: dst_pre_src_family,
+                dst_queue_family_index: dst_pre_dst_family,
+                image: dst_image,
+                subresource_range: range,
+            },
+        ];
+        let after = [
+            VkImageMemoryBarrier {
+                s_type: VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+                p_next: std::ptr::null(),
+                src_access_mask: VK_ACCESS_TRANSFER_WRITE_BIT,
+                dst_access_mask: 0,
+                old_layout: VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                new_layout: VK_IMAGE_LAYOUT_GENERAL,
+                src_queue_family_index: queue_family,
+                dst_queue_family_index: VK_QUEUE_FAMILY_EXTERNAL,
+                image: dst_image,
+                subresource_range: range,
+            },
+            VkImageMemoryBarrier {
+                s_type: VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+                p_next: std::ptr::null(),
+                src_access_mask: VK_ACCESS_TRANSFER_READ_BIT,
+                dst_access_mask: src_present_access,
+                old_layout: VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                new_layout: VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                src_queue_family_index: VK_QUEUE_FAMILY_IGNORED,
+                dst_queue_family_index: VK_QUEUE_FAMILY_IGNORED,
+                image: src_image,
+                subresource_range: range,
+            },
+        ];
+        Self { before, after }
+    }
+
+    /// Converts both barrier pairs to `vk_ffi::raw::ImageBarrier` arrays for `hook_video`.
+    pub fn to_raw(&self) -> ([raw::ImageBarrier; 2], [raw::ImageBarrier; 2]) {
+        (
+            [
+                to_raw_image_barrier(&self.before[0]),
+                to_raw_image_barrier(&self.before[1]),
+            ],
+            [
+                to_raw_image_barrier(&self.after[0]),
+                to_raw_image_barrier(&self.after[1]),
+            ],
+        )
+    }
+}
+
 /// Pre-populated `PRESENT_SRC_KHR -> GENERAL` + external queue-family ownership release
 /// barrier and pipeline stage masks for a virtual swapchain present submit.
 pub struct PresentReleaseBarrier {
@@ -236,13 +455,7 @@ impl PresentReleaseBarrier {
             src_queue_family_index: present_release_src_queue_family(is_concurrent, queue_family),
             dst_queue_family_index: VK_QUEUE_FAMILY_EXTERNAL,
             image,
-            subresource_range: VkImageSubresourceRange {
-                aspect_mask: VK_IMAGE_ASPECT_COLOR_BIT,
-                base_mip_level: 0,
-                level_count: 1,
-                base_array_layer: 0,
-                layer_count: 1,
-            },
+            subresource_range: color_subresource_range(),
         };
         Self {
             src_stage_mask,
@@ -254,22 +467,7 @@ impl PresentReleaseBarrier {
     /// Converts the barrier to the compact `vk_ffi::raw::ImageBarrier` layout used by
     /// `hook_video`.
     pub fn to_raw(&self) -> raw::ImageBarrier {
-        raw::ImageBarrier {
-            s_type: self.barrier.s_type,
-            next: self.barrier.p_next as usize,
-            src_access: self.barrier.src_access_mask,
-            dst_access: self.barrier.dst_access_mask,
-            old_layout: self.barrier.old_layout,
-            new_layout: self.barrier.new_layout,
-            src_family: self.barrier.src_queue_family_index,
-            dst_family: self.barrier.dst_queue_family_index,
-            image: self.barrier.image,
-            aspect: self.barrier.subresource_range.aspect_mask,
-            base_mip: self.barrier.subresource_range.base_mip_level,
-            mips: self.barrier.subresource_range.level_count,
-            base_layer: self.barrier.subresource_range.base_array_layer,
-            layers: self.barrier.subresource_range.layer_count,
-        }
+        to_raw_image_barrier(&self.barrier)
     }
 }
 
@@ -1238,5 +1436,139 @@ mod tests {
         ring.cancel_acquired(99);
         ring.mark_host_released(99);
         ring.finish_present(99, true, true, true);
+    }
+
+    #[test]
+    fn memory_type_selection_handles_device_local_readback_and_bounds() {
+        let mut props = VkPhysicalDeviceMemoryProperties {
+            memory_type_count: 4,
+            ..Default::default()
+        };
+        // 0: host visible + coherent (uncached)
+        props.memory_types[0].property_flags =
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+        // 1: device local
+        props.memory_types[1].property_flags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+        // 2: host visible + cached (non-coherent)
+        props.memory_types[2].property_flags =
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+        // 3: host visible + coherent + cached
+        props.memory_types[3].property_flags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
+            | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
+            | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+
+        // Device-local preferred over earlier compatible non-device-local type.
+        assert_eq!(find_device_local_memory_type(&props, 0b0011), Some(1));
+        // Falls back to non-device-local when no device-local bit is allowed.
+        assert_eq!(find_device_local_memory_type(&props, 0b0001), Some(0));
+        // Zero mask returns None.
+        assert_eq!(find_device_local_memory_type(&props, 0), None);
+
+        // Readback preference order: cached+coherent > cached > uncached coherent.
+        assert_eq!(find_readback_memory_type(&props, 0b1111), Some((3, true)));
+        assert_eq!(find_readback_memory_type(&props, 0b0101), Some((2, false)));
+        assert_eq!(find_readback_memory_type(&props, 0b0001), Some((0, true)));
+        assert_eq!(find_readback_memory_type(&props, 0b0010), None);
+
+        // Oversized memory_type_count is clamped safely to VK_MAX_MEMORY_TYPES.
+        props.memory_type_count = 99;
+        assert_eq!(
+            find_memory_type_with_flags(&props, 1 << 1, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn full_image_copy_and_capture_barriers_match_linux_and_windows_modes() {
+        let copy = full_image_copy_2d(1920, 1080);
+        assert_eq!(copy.src_subresource.aspect_mask, VK_IMAGE_ASPECT_COLOR_BIT);
+        assert_eq!(copy.src_subresource.mip_level, 0);
+        assert_eq!(copy.src_subresource.base_array_layer, 0);
+        assert_eq!(copy.src_subresource.layer_count, 1);
+        assert_eq!(copy.dst_subresource.aspect_mask, VK_IMAGE_ASPECT_COLOR_BIT);
+        assert_eq!(copy.extent.width, 1920);
+        assert_eq!(copy.extent.height, 1080);
+        assert_eq!(copy.extent.depth, 1);
+
+        // Linux DMA-BUF mode: dst pre-barrier uses IGNORED, src preserves MEMORY_READ.
+        let linux_bars = CaptureCopyBarriers::new(0x111, 0x222, 3, false, true);
+        assert_eq!(linux_bars.before[0].image, 0x111);
+        assert_eq!(
+            linux_bars.before[0].src_access_mask,
+            VK_ACCESS_MEMORY_READ_BIT
+        );
+        assert_eq!(
+            linux_bars.before[0].dst_access_mask,
+            VK_ACCESS_TRANSFER_READ_BIT
+        );
+        assert_eq!(
+            linux_bars.before[0].old_layout,
+            VK_IMAGE_LAYOUT_PRESENT_SRC_KHR
+        );
+        assert_eq!(
+            linux_bars.before[0].new_layout,
+            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL
+        );
+        assert_eq!(linux_bars.before[1].image, 0x222);
+        assert_eq!(
+            linux_bars.before[1].src_queue_family_index,
+            VK_QUEUE_FAMILY_IGNORED
+        );
+        assert_eq!(
+            linux_bars.before[1].dst_queue_family_index,
+            VK_QUEUE_FAMILY_IGNORED
+        );
+        assert_eq!(linux_bars.after[0].image, 0x222);
+        assert_eq!(linux_bars.after[0].src_queue_family_index, 3);
+        assert_eq!(
+            linux_bars.after[0].dst_queue_family_index,
+            VK_QUEUE_FAMILY_EXTERNAL
+        );
+        assert_eq!(linux_bars.after[0].new_layout, VK_IMAGE_LAYOUT_GENERAL);
+        assert_eq!(
+            linux_bars.after[1].dst_access_mask,
+            VK_ACCESS_MEMORY_READ_BIT
+        );
+
+        // Windows D3D11 interop mode: dst pre-barrier acquires from EXTERNAL -> family,
+        // and raw conversion matches every field.
+        let win_bars = CaptureCopyBarriers::new(0x333, 0x444, 5, true, false);
+        let (raw_before, raw_after) = win_bars.to_raw();
+        assert_eq!(raw_before[0].image, 0x333);
+        assert_eq!(raw_before[0].src_access, 0);
+        assert_eq!(raw_before[1].image, 0x444);
+        assert_eq!(raw_before[1].src_family, VK_QUEUE_FAMILY_EXTERNAL);
+        assert_eq!(raw_before[1].dst_family, 5);
+        assert_eq!(raw_after[0].image, 0x444);
+        assert_eq!(raw_after[0].src_family, 5);
+        assert_eq!(raw_after[0].dst_family, VK_QUEUE_FAMILY_EXTERNAL);
+        assert_eq!(raw_after[1].image, 0x333);
+        assert_eq!(raw_after[1].dst_access, 0);
+    }
+
+    #[test]
+    fn virtual_slot_ring_resize_retire_recreate_transition() {
+        let mut old_ring = VirtualSlotRing::new(SLOTS);
+        let s0 = old_ring
+            .try_acquire(false, |_| false, |_| false)
+            .expect("old slot 0");
+        assert_eq!(s0, 0);
+        old_ring.finish_present(s0, true, true, true);
+        let s1 = old_ring
+            .try_acquire(false, |_| false, |_| false)
+            .expect("old slot 1");
+        assert_eq!(s1, 1);
+
+        // Swapchain resize retires old_ring while s1 is acquired and s0 is in-flight.
+        old_ring.retire();
+        assert!(old_ring.is_retired());
+        assert!(!old_ring.check_presentable(s1, false));
+        assert_eq!(old_ring.slot(s1).map(|s| s.acquired), Some(false));
+        assert_eq!(old_ring.try_acquire(false, |_| false, |_| true), None);
+
+        // Replacement swapchain starts cleanly at slot 0.
+        let mut new_ring = VirtualSlotRing::new(SLOTS);
+        assert_eq!(new_ring.next_idx(), 0);
+        assert_eq!(new_ring.try_acquire(false, |_| false, |_| false), Some(0));
     }
 }
