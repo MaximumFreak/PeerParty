@@ -15,7 +15,6 @@ use crate::capture::{
 use crate::ffi::ffi_fn;
 use crate::ipc::DmabufClient;
 use crate::pace::PaceRing;
-use crate::sync::Mutex;
 
 use crate::virtual_swapchain::{
     DrainOutcome, VIRTUAL_SWAPCHAIN_HANDLE_BASE, VirtualSwapchain, is_virtual_swapchain_eligible,
@@ -23,16 +22,17 @@ use crate::virtual_swapchain::{
 };
 use crate::vk;
 
-use super::{DeviceInner, DeviceState, RealSwapchainEntry, SwapchainEntry, devices, dispatch_key};
+use super::{
+    DeviceInner, DeviceState, QueueLock, RealSwapchainEntry, SwapchainEntry, devices, dispatch_key,
+    fast_queue_slot,
+};
 
 pub(super) fn refresh_has_virtual_swapchain(state: &DeviceState, inner: &DeviceInner) {
     let any_virtual = inner
         .swapchains
         .values()
         .any(|e| matches!(e, SwapchainEntry::Virtual(_)));
-    state
-        .has_virtual_swapchain
-        .store(any_virtual, Ordering::Release);
+    state.set_has_virtual_swapchain(any_virtual);
 }
 
 /// Drains the shared device-level `DmabufClient` and dispatches `Release` and
@@ -220,7 +220,7 @@ ffi_fn! {
                     if inner.swapchains.insert(handle, SwapchainEntry::Virtual(vsc)).is_none() {
                         crate::inc_vk_capture_swapchains();
                     }
-                    state.has_virtual_swapchain.store(true, Ordering::Release);
+                    state.set_has_virtual_swapchain(true);
                     *p_swapchain = handle;
                     return vk::VK_SUCCESS;
                 }
@@ -626,6 +626,30 @@ ffi_fn! {
     }
 }
 
+#[cold]
+unsafe fn queue_submit_slow(
+    queue: vk::VkQueue,
+    submit_count: u32,
+    p_submits: *const vk::VkSubmitInfo,
+    fence: vk::VkFence,
+) -> vk::VkResult {
+    unsafe {
+        let Some(state) = devices().read().get(&dispatch_key(queue)).cloned() else {
+            return vk::VK_ERROR_INITIALIZATION_FAILED;
+        };
+        let Some(next_submit) = state.queue_submit else {
+            return vk::VK_ERROR_INITIALIZATION_FAILED;
+        };
+        if state.has_virtual_swapchain.load(Ordering::Acquire) {
+            let qlock = state.queue_lock(queue);
+            let _guard = qlock.lock();
+            next_submit(queue, submit_count, p_submits, fence)
+        } else {
+            next_submit(queue, submit_count, p_submits, fence)
+        }
+    }
+}
+
 ffi_fn! {
     on_panic = vk::VK_ERROR_INITIALIZATION_FAILED;
     pub(super) unsafe extern "C" fn queue_submit(
@@ -635,19 +659,44 @@ ffi_fn! {
         fence: vk::VkFence,
     ) -> vk::VkResult {
         unsafe {
-            let Some(state) = devices().read().get(&dispatch_key(queue)).cloned() else {
-                return vk::VK_ERROR_INITIALIZATION_FAILED;
-            };
-            let Some(next_submit) = state.queue_submit else {
-                return vk::VK_ERROR_INITIALIZATION_FAILED;
-            };
-            if state.has_virtual_swapchain.load(Ordering::Acquire) {
-                let qlock = state.queue_lock(queue);
-                let _guard = qlock.lock();
-                next_submit(queue, submit_count, p_submits, fence)
-            } else {
-                next_submit(queue, submit_count, p_submits, fence)
+            if let Some(slot) = fast_queue_slot(queue as usize) {
+                let raw = slot.queue_submit.load(Ordering::Relaxed);
+                if !raw.is_null() {
+                    let next_submit =
+                        std::mem::transmute::<*const (), vk::PfnVkQueueSubmit>(raw.cast_const());
+                    return if slot.has_virtual_swapchain.load(Ordering::Acquire) {
+                        let _guard = slot.lock.lock();
+                        next_submit(queue, submit_count, p_submits, fence)
+                    } else {
+                        next_submit(queue, submit_count, p_submits, fence)
+                    };
+                }
             }
+            queue_submit_slow(queue, submit_count, p_submits, fence)
+        }
+    }
+}
+
+#[cold]
+unsafe fn queue_submit2_slow(
+    queue: vk::VkQueue,
+    submit_count: u32,
+    p_submits: *const c_void,
+    fence: vk::VkFence,
+) -> vk::VkResult {
+    unsafe {
+        let Some(state) = devices().read().get(&dispatch_key(queue)).cloned() else {
+            return vk::VK_ERROR_INITIALIZATION_FAILED;
+        };
+        let Some(next_submit2) = state.queue_submit2 else {
+            return vk::VK_ERROR_INITIALIZATION_FAILED;
+        };
+        if state.has_virtual_swapchain.load(Ordering::Acquire) {
+            let qlock = state.queue_lock(queue);
+            let _guard = qlock.lock();
+            next_submit2(queue, submit_count, p_submits, fence)
+        } else {
+            next_submit2(queue, submit_count, p_submits, fence)
         }
     }
 }
@@ -661,19 +710,44 @@ ffi_fn! {
         fence: vk::VkFence,
     ) -> vk::VkResult {
         unsafe {
-            let Some(state) = devices().read().get(&dispatch_key(queue)).cloned() else {
-                return vk::VK_ERROR_INITIALIZATION_FAILED;
-            };
-            let Some(next_submit2) = state.queue_submit2 else {
-                return vk::VK_ERROR_INITIALIZATION_FAILED;
-            };
-            if state.has_virtual_swapchain.load(Ordering::Acquire) {
-                let qlock = state.queue_lock(queue);
-                let _guard = qlock.lock();
-                next_submit2(queue, submit_count, p_submits, fence)
-            } else {
-                next_submit2(queue, submit_count, p_submits, fence)
+            if let Some(slot) = fast_queue_slot(queue as usize) {
+                let raw = slot.queue_submit2.load(Ordering::Relaxed);
+                if !raw.is_null() {
+                    let next_submit2 =
+                        std::mem::transmute::<*const (), vk::PfnVkQueueSubmit2>(raw.cast_const());
+                    return if slot.has_virtual_swapchain.load(Ordering::Acquire) {
+                        let _guard = slot.lock.lock();
+                        next_submit2(queue, submit_count, p_submits, fence)
+                    } else {
+                        next_submit2(queue, submit_count, p_submits, fence)
+                    };
+                }
             }
+            queue_submit2_slow(queue, submit_count, p_submits, fence)
+        }
+    }
+}
+
+#[cold]
+unsafe fn queue_submit2_khr_slow(
+    queue: vk::VkQueue,
+    submit_count: u32,
+    p_submits: *const c_void,
+    fence: vk::VkFence,
+) -> vk::VkResult {
+    unsafe {
+        let Some(state) = devices().read().get(&dispatch_key(queue)).cloned() else {
+            return vk::VK_ERROR_INITIALIZATION_FAILED;
+        };
+        let Some(next_submit2) = state.queue_submit2_khr else {
+            return vk::VK_ERROR_INITIALIZATION_FAILED;
+        };
+        if state.has_virtual_swapchain.load(Ordering::Acquire) {
+            let qlock = state.queue_lock(queue);
+            let _guard = qlock.lock();
+            next_submit2(queue, submit_count, p_submits, fence)
+        } else {
+            next_submit2(queue, submit_count, p_submits, fence)
         }
     }
 }
@@ -687,19 +761,326 @@ ffi_fn! {
         fence: vk::VkFence,
     ) -> vk::VkResult {
         unsafe {
-            let Some(state) = devices().read().get(&dispatch_key(queue)).cloned() else {
-                return vk::VK_ERROR_INITIALIZATION_FAILED;
-            };
-            let Some(next_submit2) = state.queue_submit2_khr else {
-                return vk::VK_ERROR_INITIALIZATION_FAILED;
-            };
-            if state.has_virtual_swapchain.load(Ordering::Acquire) {
-                let qlock = state.queue_lock(queue);
-                let _guard = qlock.lock();
-                next_submit2(queue, submit_count, p_submits, fence)
-            } else {
-                next_submit2(queue, submit_count, p_submits, fence)
+            if let Some(slot) = fast_queue_slot(queue as usize) {
+                let raw = slot.queue_submit2_khr.load(Ordering::Relaxed);
+                if !raw.is_null() {
+                    let next_submit2 =
+                        std::mem::transmute::<*const (), vk::PfnVkQueueSubmit2>(raw.cast_const());
+                    return if slot.has_virtual_swapchain.load(Ordering::Acquire) {
+                        let _guard = slot.lock.lock();
+                        next_submit2(queue, submit_count, p_submits, fence)
+                    } else {
+                        next_submit2(queue, submit_count, p_submits, fence)
+                    };
+                }
             }
+            queue_submit2_khr_slow(queue, submit_count, p_submits, fence)
+        }
+    }
+}
+
+struct RealCaptureResult {
+    done_semaphore: Option<vk::VkSemaphore>,
+    dead_captures: Vec<SwapchainCapture>,
+    pace_ring: Option<Arc<PaceRing>>,
+}
+
+impl RealCaptureResult {
+    const fn empty() -> Self {
+        Self {
+            done_semaphore: None,
+            dead_captures: Vec::new(),
+            pace_ring: None,
+        }
+    }
+}
+
+unsafe fn finish_virtual_present(
+    state: &DeviceState,
+    sc: vk::VkSwapchainKHR,
+    img_idx: usize,
+    submit_res: Option<(libc::c_int, bool)>,
+) -> (vk::VkResult, Option<Arc<PaceRing>>) {
+    let mut item_res = if submit_res.is_some() {
+        vk::VK_SUCCESS
+    } else {
+        vk::VK_ERROR_OUT_OF_DATE_KHR
+    };
+    let mut inner = state.inner.lock();
+    let mut had_client = false;
+    {
+        let DeviceInner {
+            swapchains, client, ..
+        } = &mut *inner;
+        if let Some(SwapchainEntry::Virtual(vsc)) = swapchains.get_mut(&sc) {
+            if let Some(client_ref) = client.as_mut() {
+                had_client = true;
+                vsc.finish_present(img_idx, submit_res, client_ref);
+            } else {
+                vsc.cancel_acquired(img_idx);
+                if let Some((fd, _)) = submit_res
+                    && fd >= 0
+                {
+                    unsafe { libc::close(fd) };
+                }
+                item_res = vk::VK_ERROR_OUT_OF_DATE_KHR;
+            }
+        } else if let Some((fd, _)) = submit_res
+            && fd >= 0
+        {
+            unsafe { libc::close(fd) };
+        }
+    }
+    if had_client {
+        match drain_device_messages(&mut inner, state.local_mods.as_ref(), sc) {
+            DrainOutcome::Ok => {
+                if item_res >= 0
+                    && let Some(SwapchainEntry::Virtual(vsc)) = inner.swapchains.get(&sc)
+                    && vsc.is_suboptimal()
+                {
+                    item_res = vk::VK_SUBOPTIMAL_KHR;
+                }
+            }
+            DrainOutcome::OutOfDate { .. } | DrainOutcome::SocketDead => {
+                item_res = vk::VK_ERROR_OUT_OF_DATE_KHR;
+            }
+        }
+    }
+    let pace_ring = inner.client.as_ref().and_then(DmabufClient::pace_ring);
+    (item_res, pace_ring)
+}
+
+unsafe fn capture_real_swapchain_locked(
+    state: &DeviceState,
+    inner: &mut DeviceInner,
+    funcs: &CaptureFuncs,
+    queue_ctx: (vk::VkQueue, u32, Option<&QueueLock>),
+    target: (vk::VkSwapchainKHR, usize),
+    present_info: &vk::VkPresentInfoKHR,
+) -> RealCaptureResult {
+    let (queue, queue_family, submit_qlock) = queue_ctx;
+    let (sc, img_idx) = target;
+    let mut result = RealCaptureResult::empty();
+    if !inner.client_attempted {
+        inner.client_attempted = true;
+        inner.client = DmabufClient::connect();
+    }
+    let mut socket_dead = false;
+    {
+        let DeviceInner {
+            swapchains,
+            client,
+            next_generation,
+            ..
+        } = &mut *inner;
+        if let (Some(client), Some(SwapchainEntry::Real(entry))) =
+            (client.as_mut(), swapchains.get_mut(&sc))
+        {
+            if entry.capture.is_none() && !entry.capture_failed {
+                let generation = *next_generation;
+                *next_generation = next_generation.wrapping_add(1).max(1);
+                match unsafe {
+                    SwapchainCapture::new(
+                        state.device(),
+                        funcs,
+                        &state.mem_props,
+                        &entry.meta,
+                        queue_family,
+                        generation,
+                        state.has_drm_modifier,
+                        state.has_external_fence_fd,
+                        state.local_mods.as_ref(),
+                        entry.force_linear,
+                        client,
+                    )
+                } {
+                    Some(cap) => entry.capture = Some(cap),
+                    None => entry.capture_failed = true,
+                }
+            }
+            let mut action = PresentAction::Keep;
+            if let Some(cap) = entry.capture.as_mut()
+                && let Some(&swap_img) = entry.meta.images.get(img_idx)
+            {
+                let (sem, act) = unsafe {
+                    cap.on_present(
+                        state.device(),
+                        funcs,
+                        swap_img,
+                        present_info,
+                        state.local_mods.as_ref(),
+                        client,
+                        |submit_info, fence| {
+                            let _qguard = submit_qlock.map(QueueLock::lock);
+                            (funcs.queue_submit)(queue, 1, submit_info, fence)
+                        },
+                    )
+                };
+                result.done_semaphore = sem;
+                action = act;
+            }
+            match action {
+                PresentAction::Keep => {}
+                PresentAction::RebuildLinear => {
+                    entry.force_linear = true;
+                    if let Some(cap) = entry.capture.take() {
+                        result.dead_captures.push(cap);
+                    }
+                }
+                PresentAction::UpgradeTiled => {
+                    if let Some(cap) = entry.capture.take() {
+                        result.dead_captures.push(cap);
+                    }
+                }
+            }
+            socket_dead = client.is_dead();
+        }
+    }
+    if socket_dead {
+        inner.client = None;
+        for entry in inner.swapchains.values_mut() {
+            if let SwapchainEntry::Real(real) = entry {
+                if let Some(cap) = real.capture.take() {
+                    result.dead_captures.push(cap);
+                }
+                real.capture_failed = true;
+            }
+        }
+    } else {
+        result.pace_ring = inner.client.as_ref().and_then(DmabufClient::pace_ring);
+    }
+    result
+}
+
+unsafe fn finish_real_present(
+    state: &DeviceState,
+    next_present: vk::PfnVkQueuePresentKHR,
+    funcs: &CaptureFuncs,
+    queue: vk::VkQueue,
+    present_ctx: (
+        *const vk::VkPresentInfoKHR,
+        &vk::VkPresentInfoKHR,
+        Option<&QueueLock>,
+    ),
+    capture: RealCaptureResult,
+) -> vk::VkResult {
+    let (p_present_info, present_info, submit_qlock) = present_ctx;
+    let call_next_present = |info: *const vk::VkPresentInfoKHR| unsafe {
+        if let Some(qlock) = submit_qlock {
+            let _qguard = qlock.lock();
+            next_present(queue, info)
+        } else if state.has_virtual_swapchain.load(Ordering::Acquire) {
+            let qlock = state.queue_lock(queue);
+            let _qguard = qlock.lock();
+            next_present(queue, info)
+        } else {
+            next_present(queue, info)
+        }
+    };
+    let res = if let Some(sem) = capture.done_semaphore {
+        let mut modified = *present_info;
+        modified.wait_semaphore_count = 1;
+        modified.p_wait_semaphores = &sem;
+        call_next_present(&modified)
+    } else {
+        call_next_present(p_present_info)
+    };
+    for mut cap in capture.dead_captures {
+        unsafe { cap.destroy(state.device(), funcs) };
+    }
+    if let Some(ring) = capture.pace_ring {
+        state.pacer.lock().pace(&ring);
+    }
+    res
+}
+
+/// Zero-allocation stack fast path for the common `swapchain_count == 1` present.
+/// Consolidates classification and `prepare_present` (virtual) or real capture into
+/// a single `state.inner` lock while never holding `state.inner` across blocking
+/// driver/queue calls.
+unsafe fn queue_present_single(
+    state: &DeviceState,
+    next_present: vk::PfnVkQueuePresentKHR,
+    funcs: &CaptureFuncs,
+    queue: vk::VkQueue,
+    p_present_info: *const vk::VkPresentInfoKHR,
+    present_info: &vk::VkPresentInfoKHR,
+) -> vk::VkResult {
+    unsafe {
+        let sc = *present_info.p_swapchains;
+        let img_idx = *present_info.p_image_indices as usize;
+        let submit_qlock = state
+            .has_virtual_swapchain
+            .load(Ordering::Acquire)
+            .then(|| state.queue_lock(queue));
+
+        enum SingleOutcome {
+            Virtual(Option<crate::virtual_swapchain::PresentPrep>),
+            Real(RealCaptureResult),
+        }
+
+        let outcome =
+            {
+                let mut inner = state.inner.lock();
+                let queue_family = inner
+                    .queue_families
+                    .get(&(queue as usize))
+                    .copied()
+                    .unwrap_or(0);
+                match inner.swapchains.get_mut(&sc) {
+                    Some(SwapchainEntry::Virtual(vsc)) => SingleOutcome::Virtual(
+                        vsc.prepare_present(state.device(), funcs, img_idx, queue_family, queue),
+                    ),
+                    Some(SwapchainEntry::Real(_)) => {
+                        SingleOutcome::Real(capture_real_swapchain_locked(
+                            state,
+                            &mut inner,
+                            funcs,
+                            (queue, queue_family, submit_qlock.as_ref()),
+                            (sc, img_idx),
+                            present_info,
+                        ))
+                    }
+                    None => SingleOutcome::Real(RealCaptureResult::empty()),
+                }
+            };
+
+        match outcome {
+            SingleOutcome::Virtual(prep) => {
+                let (item_res, pace_ring) = if let Some(prep) = prep {
+                    let submit_res = {
+                        let qlock = submit_qlock.unwrap_or_else(|| state.queue_lock(queue));
+                        let _qguard = qlock.lock();
+                        record_and_submit_present(
+                            state.device(),
+                            queue,
+                            funcs,
+                            &prep,
+                            present_info.p_wait_semaphores,
+                            present_info.wait_semaphore_count,
+                            false,
+                        )
+                    };
+                    finish_virtual_present(state, sc, img_idx, submit_res)
+                } else {
+                    (vk::VK_ERROR_OUT_OF_DATE_KHR, None)
+                };
+                if !present_info.p_results.is_null() {
+                    *present_info.p_results = item_res;
+                }
+                if let Some(ring) = pace_ring {
+                    state.pacer.lock().pace(&ring);
+                }
+                item_res
+            }
+            SingleOutcome::Real(capture) => finish_real_present(
+                state,
+                next_present,
+                funcs,
+                queue,
+                (p_present_info, present_info, submit_qlock.as_ref()),
+                capture,
+            ),
         }
     }
 }
@@ -732,299 +1113,181 @@ ffi_fn! {
                 return next_present(queue, p_present_info);
             }
 
-            // Partition batch into virtual vs real swapchains (fast path: swapchain_count == 1).
-            let count = present_info.swapchain_count as usize;
-            let mut virtual_items: Vec<(usize, vk::VkSwapchainKHR, usize)> = Vec::new();
-            let mut real_indices: Vec<usize> = Vec::new();
-            let queue_family = {
-                let inner = state.inner.lock();
-                for i in 0..count {
-                    let sc = *present_info.p_swapchains.add(i);
-                    let img_idx = *present_info.p_image_indices.add(i) as usize;
-                    if matches!(inner.swapchains.get(&sc), Some(SwapchainEntry::Virtual(_))) {
-                        virtual_items.push((i, sc, img_idx));
-                    } else {
-                        real_indices.push(i);
-                    }
-                }
-                inner.queue_families.get(&(queue as usize)).copied().unwrap_or(0)
-            };
-
-            if !virtual_items.is_empty() {
-                let mut overall_res = vk::VK_SUCCESS;
-                let mut pace_ring: Option<Arc<PaceRing>> = None;
-                let mut orig_waits_consumed = false;
-                let mut carry_wait_sem: Option<vk::VkSemaphore> = None;
-                let has_real = !real_indices.is_empty();
-
-                for (v_pos, &(batch_i, sc, img_idx)) in virtual_items.iter().enumerate() {
-                    let need_signal_sem = has_real || (v_pos + 1 < virtual_items.len());
-                    let prep = {
-                        let mut inner = state.inner.lock();
-                        if let Some(SwapchainEntry::Virtual(vsc)) = inner.swapchains.get_mut(&sc) {
-                            vsc.prepare_present(state.device(), funcs, img_idx, queue_family, queue)
-                        } else {
-                            None
-                        }
-                    };
-
-                    let mut item_res = vk::VK_SUCCESS;
-                    if let Some(prep) = prep {
-                        let carried = if orig_waits_consumed { carry_wait_sem.take() } else { None };
-                        let (wait_ptr, wait_cnt) = if !orig_waits_consumed {
-                            (present_info.p_wait_semaphores, present_info.wait_semaphore_count)
-                        } else if let Some(ref sem) = carried {
-                            (sem as *const vk::VkSemaphore, 1)
-                        } else {
-                            (ptr::null(), 0)
-                        };
-                        let submit_res = {
-                            let qlock = state.queue_lock(queue);
-                            let _qguard = qlock.lock();
-                            record_and_submit_present(
-                                state.device(),
-                                queue,
-                                funcs,
-                                &prep,
-                                wait_ptr,
-                                wait_cnt,
-                                need_signal_sem,
-                            )
-                        };
-                        if submit_res.is_some() {
-                            orig_waits_consumed = true;
-                            if need_signal_sem {
-                                carry_wait_sem = Some(prep.done_semaphore);
-                            }
-                        } else {
-                            item_res = vk::VK_ERROR_OUT_OF_DATE_KHR;
-                        }
-
-                        let mut inner = state.inner.lock();
-                        let mut had_client = false;
-                        {
-                            let DeviceInner { swapchains, client, .. } = &mut *inner;
-                            if let Some(SwapchainEntry::Virtual(vsc)) = swapchains.get_mut(&sc) {
-                                if let Some(client_ref) = client.as_mut() {
-                                    had_client = true;
-                                    vsc.finish_present(img_idx, submit_res, client_ref);
-                                } else {
-                                    vsc.cancel_acquired(img_idx);
-                                    if let Some((fd, _)) = submit_res
-                                        && fd >= 0
-                                    {
-                                        libc::close(fd);
-                                    }
-                                    item_res = vk::VK_ERROR_OUT_OF_DATE_KHR;
-                                }
-                            } else if let Some((fd, _)) = submit_res
-                                && fd >= 0
-                            {
-                                libc::close(fd);
-                            }
-                        }
-                        if had_client {
-                            match drain_device_messages(&mut inner, state.local_mods.as_ref(), sc) {
-                                DrainOutcome::Ok => {
-                                    if item_res >= 0
-                                        && let Some(SwapchainEntry::Virtual(vsc)) =
-                                            inner.swapchains.get(&sc)
-                                        && vsc.is_suboptimal()
-                                    {
-                                        item_res = vk::VK_SUBOPTIMAL_KHR;
-                                    }
-                                }
-                                DrainOutcome::OutOfDate { .. } | DrainOutcome::SocketDead => {
-                                    item_res = vk::VK_ERROR_OUT_OF_DATE_KHR;
-                                }
-                            }
-                        }
-                        if pace_ring.is_none() {
-                            pace_ring = inner.client.as_ref().and_then(DmabufClient::pace_ring);
-                        }
-                    } else {
-                        item_res = vk::VK_ERROR_OUT_OF_DATE_KHR;
-                    }
-
-                    if !present_info.p_results.is_null() {
-                        *present_info.p_results.add(batch_i) = item_res;
-                    }
-                    overall_res = merge_present_result(overall_res, item_res);
-                }
-
-                // Mixed batch: forward any non-virtual swapchains to the ICD.
-                if has_real {
-                    let real_scs: Vec<vk::VkSwapchainKHR> = real_indices
-                        .iter()
-                        .map(|&i| *present_info.p_swapchains.add(i))
-                        .collect();
-                    let real_imgs: Vec<u32> = real_indices
-                        .iter()
-                        .map(|&i| *present_info.p_image_indices.add(i))
-                        .collect();
-                    let mut real_results = vec![vk::VK_SUCCESS; real_indices.len()];
-                    let mut sub_present = present_info;
-                    sub_present.swapchain_count = real_scs.len() as u32;
-                    sub_present.p_swapchains = real_scs.as_ptr();
-                    sub_present.p_image_indices = real_imgs.as_ptr();
-                    sub_present.p_results = if present_info.p_results.is_null() {
-                        ptr::null_mut()
-                    } else {
-                        real_results.as_mut_ptr()
-                    };
-                    if let Some(ref sem) = carry_wait_sem {
-                        sub_present.wait_semaphore_count = 1;
-                        sub_present.p_wait_semaphores = sem;
-                    } else if orig_waits_consumed {
-                        sub_present.wait_semaphore_count = 0;
-                        sub_present.p_wait_semaphores = ptr::null();
-                    }
-                    let real_res = {
-                        let qlock = state.queue_lock(queue);
-                        let _qguard = qlock.lock();
-                        next_present(queue, &sub_present)
-                    };
-                    if !present_info.p_results.is_null() {
-                        for (&orig_i, &r) in real_indices.iter().zip(real_results.iter()) {
-                            *present_info.p_results.add(orig_i) = r;
-                        }
-                    }
-                    overall_res = merge_present_result(overall_res, real_res);
-                }
-
-                if let Some(ring) = pace_ring {
-                    state.pacer.lock().pace(&ring);
-                }
-                return overall_res;
+            if present_info.swapchain_count == 1 {
+                return queue_present_single(
+                    &state,
+                    next_present,
+                    funcs,
+                    queue,
+                    p_present_info,
+                    &present_info,
+                );
             }
 
-            let mut done_semaphore: Option<vk::VkSemaphore> = None;
-            let mut dead_captures: Vec<SwapchainCapture> = Vec::new();
-            let mut pace_ring: Option<Arc<PaceRing>> = None;
+            // Multi-swapchain batch: partition into virtual vs real swapchains.
+            let count = present_info.swapchain_count as usize;
             let submit_qlock = state
                 .has_virtual_swapchain
                 .load(Ordering::Acquire)
                 .then(|| state.queue_lock(queue));
-            {
+            let mut virtual_items: Vec<(usize, vk::VkSwapchainKHR, usize)> = Vec::new();
+            let mut real_indices: Vec<usize> = Vec::new();
+            let (queue_family, real_capture) = {
                 let mut inner = state.inner.lock();
-                // Pick the first tracked real swapchain in this present batch.
-                let mut target: Option<(vk::VkSwapchainKHR, usize)> = None;
+                let mut first_real: Option<(vk::VkSwapchainKHR, usize)> = None;
                 for i in 0..count {
                     let sc = *present_info.p_swapchains.add(i);
-                    if matches!(inner.swapchains.get(&sc), Some(SwapchainEntry::Real(_))) {
-                        let img_idx = *present_info.p_image_indices.add(i) as usize;
-                        target = Some((sc, img_idx));
-                        break;
+                    let img_idx = *present_info.p_image_indices.add(i) as usize;
+                    match inner.swapchains.get(&sc) {
+                        Some(SwapchainEntry::Virtual(_)) => {
+                            virtual_items.push((i, sc, img_idx));
+                        }
+                        Some(SwapchainEntry::Real(_)) => {
+                            if first_real.is_none() {
+                                first_real = Some((sc, img_idx));
+                            }
+                            real_indices.push(i);
+                        }
+                        None => {
+                            real_indices.push(i);
+                        }
                     }
                 }
-
-                if let Some((sc, img_idx)) = target {
-                    if !inner.client_attempted {
-                        inner.client_attempted = true;
-                        inner.client = DmabufClient::connect();
-                    }
-                    let mut socket_dead = false;
-                    {
-                        let DeviceInner { swapchains, client, next_generation, .. } = &mut *inner;
-                        if let (Some(client), Some(SwapchainEntry::Real(entry))) =
-                            (client.as_mut(), swapchains.get_mut(&sc))
-                        {
-                            if entry.capture.is_none() && !entry.capture_failed {
-                                let generation = *next_generation;
-                                *next_generation = next_generation.wrapping_add(1).max(1);
-                                match SwapchainCapture::new(
-                                    state.device(),
-                                    funcs,
-                                    &state.mem_props,
-                                    &entry.meta,
-                                    queue_family,
-                                    generation,
-                                    state.has_drm_modifier,
-                                    state.has_external_fence_fd,
-                                    state.local_mods.as_ref(),
-                                    entry.force_linear,
-                                    client,
-                                ) {
-                                    Some(cap) => entry.capture = Some(cap),
-                                    None => entry.capture_failed = true,
-                                }
-                            }
-                            let mut action = PresentAction::Keep;
-                            if let Some(cap) = entry.capture.as_mut()
-                                && let Some(&swap_img) = entry.meta.images.get(img_idx)
-                            {
-                                let (sem, act) = cap.on_present(
-                                    state.device(),
-                                    funcs,
-                                    swap_img,
-                                    &present_info,
-                                    state.local_mods.as_ref(),
-                                    client,
-                                    |submit_info, fence| {
-                                        let _qguard = submit_qlock.as_deref().map(Mutex::lock);
-                                        (funcs.queue_submit)(queue, 1, submit_info, fence)
-                                    },
-                                );
-                                done_semaphore = sem;
-                                action = act;
-                            }
-                            match action {
-                                PresentAction::Keep => {}
-                                PresentAction::RebuildLinear => {
-                                    entry.force_linear = true;
-                                    if let Some(cap) = entry.capture.take() {
-                                        dead_captures.push(cap);
-                                    }
-                                }
-                                PresentAction::UpgradeTiled => {
-                                    if let Some(cap) = entry.capture.take() {
-                                        dead_captures.push(cap);
-                                    }
-                                }
-                            }
-                            socket_dead = client.is_dead();
-                        }
-                    }
-                    if socket_dead {
-                        inner.client = None;
-                        for entry in inner.swapchains.values_mut() {
-                            if let SwapchainEntry::Real(real) = entry {
-                                if let Some(cap) = real.capture.take() {
-                                    dead_captures.push(cap);
-                                }
-                                real.capture_failed = true;
-                            }
-                        }
+                let qf = inner.queue_families.get(&(queue as usize)).copied().unwrap_or(0);
+                let capture = if virtual_items.is_empty() {
+                    if let Some(target) = first_real {
+                        Some(capture_real_swapchain_locked(
+                            &state,
+                            &mut inner,
+                            funcs,
+                            (queue, qf, submit_qlock.as_ref()),
+                            target,
+                            &present_info,
+                        ))
                     } else {
-                        pace_ring = inner.client.as_ref().and_then(DmabufClient::pace_ring);
+                        Some(RealCaptureResult::empty())
                     }
-                }
+                } else {
+                    None
+                };
+                (qf, capture)
+            };
+
+            if let Some(capture) = real_capture {
+                return finish_real_present(
+                    &state,
+                    next_present,
+                    funcs,
+                    queue,
+                    (p_present_info, &present_info, submit_qlock.as_ref()),
+                    capture,
+                );
             }
 
-            let call_next_present = |info: *const vk::VkPresentInfoKHR| {
-                if state.has_virtual_swapchain.load(Ordering::Acquire) {
+            let mut overall_res = vk::VK_SUCCESS;
+            let mut pace_ring: Option<Arc<PaceRing>> = None;
+            let mut orig_waits_consumed = false;
+            let mut carry_wait_sem: Option<vk::VkSemaphore> = None;
+            let has_real = !real_indices.is_empty();
+
+            for (v_pos, &(batch_i, sc, img_idx)) in virtual_items.iter().enumerate() {
+                let need_signal_sem = has_real || (v_pos + 1 < virtual_items.len());
+                let prep = {
+                    let mut inner = state.inner.lock();
+                    if let Some(SwapchainEntry::Virtual(vsc)) = inner.swapchains.get_mut(&sc) {
+                        vsc.prepare_present(state.device(), funcs, img_idx, queue_family, queue)
+                    } else {
+                        None
+                    }
+                };
+
+                let item_res = if let Some(prep) = prep {
+                    let carried = if orig_waits_consumed { carry_wait_sem.take() } else { None };
+                    let (wait_ptr, wait_cnt) = if !orig_waits_consumed {
+                        (present_info.p_wait_semaphores, present_info.wait_semaphore_count)
+                    } else if let Some(ref sem) = carried {
+                        (sem as *const vk::VkSemaphore, 1)
+                    } else {
+                        (ptr::null(), 0)
+                    };
+                    let submit_res = {
+                        let qlock = state.queue_lock(queue);
+                        let _qguard = qlock.lock();
+                        record_and_submit_present(
+                            state.device(),
+                            queue,
+                            funcs,
+                            &prep,
+                            wait_ptr,
+                            wait_cnt,
+                            need_signal_sem,
+                        )
+                    };
+                    if submit_res.is_some() {
+                        orig_waits_consumed = true;
+                        if need_signal_sem {
+                            carry_wait_sem = Some(prep.done_semaphore);
+                        }
+                    }
+                    let (res, ring) = finish_virtual_present(&state, sc, img_idx, submit_res);
+                    if pace_ring.is_none() {
+                        pace_ring = ring;
+                    }
+                    res
+                } else {
+                    vk::VK_ERROR_OUT_OF_DATE_KHR
+                };
+
+                if !present_info.p_results.is_null() {
+                    *present_info.p_results.add(batch_i) = item_res;
+                }
+                overall_res = merge_present_result(overall_res, item_res);
+            }
+
+            // Mixed batch: forward any non-virtual swapchains to the ICD.
+            if has_real {
+                let real_scs: Vec<vk::VkSwapchainKHR> = real_indices
+                    .iter()
+                    .map(|&i| *present_info.p_swapchains.add(i))
+                    .collect();
+                let real_imgs: Vec<u32> = real_indices
+                    .iter()
+                    .map(|&i| *present_info.p_image_indices.add(i))
+                    .collect();
+                let mut real_results = vec![vk::VK_SUCCESS; real_indices.len()];
+                let mut sub_present = present_info;
+                sub_present.swapchain_count = real_scs.len() as u32;
+                sub_present.p_swapchains = real_scs.as_ptr();
+                sub_present.p_image_indices = real_imgs.as_ptr();
+                sub_present.p_results = if present_info.p_results.is_null() {
+                    ptr::null_mut()
+                } else {
+                    real_results.as_mut_ptr()
+                };
+                if let Some(ref sem) = carry_wait_sem {
+                    sub_present.wait_semaphore_count = 1;
+                    sub_present.p_wait_semaphores = sem;
+                } else if orig_waits_consumed {
+                    sub_present.wait_semaphore_count = 0;
+                    sub_present.p_wait_semaphores = ptr::null();
+                }
+                let real_res = {
                     let qlock = state.queue_lock(queue);
                     let _qguard = qlock.lock();
-                    next_present(queue, info)
-                } else {
-                    next_present(queue, info)
+                    next_present(queue, &sub_present)
+                };
+                if !present_info.p_results.is_null() {
+                    for (&orig_i, &r) in real_indices.iter().zip(real_results.iter()) {
+                        *present_info.p_results.add(orig_i) = r;
+                    }
                 }
-            };
-            let res = if let Some(sem) = done_semaphore {
-                let mut modified = present_info;
-                modified.wait_semaphore_count = 1;
-                modified.p_wait_semaphores = &sem;
-                call_next_present(&modified)
-            } else {
-                call_next_present(p_present_info)
-            };
-            for mut cap in dead_captures {
-                cap.destroy(state.device(), funcs);
+                overall_res = merge_present_result(overall_res, real_res);
             }
+
             if let Some(ring) = pace_ring {
                 state.pacer.lock().pace(&ring);
             }
-            res
+            overall_res
         }
     }
 }

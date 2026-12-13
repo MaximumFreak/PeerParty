@@ -14,7 +14,8 @@ pub use dispatch::{
 
 use std::collections::HashMap;
 use std::ffi::{CStr, c_void};
-use std::sync::atomic::AtomicBool;
+use std::ptr;
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
 use std::sync::{Arc, MutexGuard, OnceLock};
 
 use crate::capture::{CaptureFuncs, LocalModifierSupport, SwapchainCapture, SwapchainMeta};
@@ -59,8 +60,128 @@ struct DeviceInner {
     next_virtual_handle: vk::VkSwapchainKHR,
 }
 
+const FAST_QUEUE_SLOTS: usize = 8;
+
+/// Cache-line-aligned lock-free fast-path slot for a live `VkQueue`.
+///
+/// Eliminates both `RwLock`s (`DEVICES` and `queue_submit_locks`), both `HashMap`
+/// lookups, and both `Arc` clones from `vkQueueSubmit`, `vkQueueSubmit2`, and
+/// `vkQueueSubmit2KHR` on the hot path.
+#[repr(align(64))]
+struct FastQueueSlot {
+    /// `0` means empty; any non-zero value is a live `VkQueue` handle (`queue as usize`).
+    queue: AtomicUsize,
+    /// Owning device dispatch key, used for `vkDestroyDevice` cleanup and
+    /// `has_virtual_swapchain` / `with_all_queues_locked` synchronization.
+    device_key: AtomicUsize,
+    /// Mirrors `DeviceState::has_virtual_swapchain` for the owning device.
+    has_virtual_swapchain: AtomicBool,
+    /// Cached downstream `vkQueueSubmit` function pointer (`null` = `None`).
+    queue_submit: AtomicPtr<()>,
+    /// Cached downstream `vkQueueSubmit2` function pointer (`null` = `None`).
+    queue_submit2: AtomicPtr<()>,
+    /// Cached downstream `vkQueueSubmit2KHR` function pointer (`null` = `None`).
+    queue_submit2_khr: AtomicPtr<()>,
+    /// Per-queue mutex serializing submissions while a virtual swapchain is active.
+    lock: Mutex<()>,
+}
+
+impl FastQueueSlot {
+    const fn empty() -> Self {
+        Self {
+            queue: AtomicUsize::new(0),
+            device_key: AtomicUsize::new(0),
+            has_virtual_swapchain: AtomicBool::new(false),
+            queue_submit: AtomicPtr::new(ptr::null_mut()),
+            queue_submit2: AtomicPtr::new(ptr::null_mut()),
+            queue_submit2_khr: AtomicPtr::new(ptr::null_mut()),
+            lock: Mutex::new(()),
+        }
+    }
+}
+
+static FAST_QUEUE_TABLE: [FastQueueSlot; FAST_QUEUE_SLOTS] =
+    [const { FastQueueSlot::empty() }; FAST_QUEUE_SLOTS];
+
+/// Serializes cold-path mutations to `FAST_QUEUE_TABLE` (registration, virtual
+/// swapchain flag updates, and `vkDestroyDevice` cleanup). Lock order is strictly
+/// `FAST_QUEUE_TABLE_LOCK` -> `DeviceState::queue_submit_locks` -> per-queue mutexes.
+static FAST_QUEUE_TABLE_LOCK: Mutex<()> = Mutex::new(());
+
+#[inline]
+fn fast_queue_slot(queue: usize) -> Option<&'static FastQueueSlot> {
+    if queue == 0 {
+        return None;
+    }
+    FAST_QUEUE_TABLE
+        .iter()
+        .find(|slot| slot.queue.load(Ordering::Acquire) == queue)
+}
+
+#[cfg(test)]
+fn is_in_fast_queue_table(queue: usize) -> bool {
+    fast_queue_slot(queue).is_some()
+}
+
+fn set_fast_queues_virtual_swapchain(device_key: usize, active: bool) {
+    let _guard = FAST_QUEUE_TABLE_LOCK.lock();
+    for slot in &FAST_QUEUE_TABLE {
+        if slot.queue.load(Ordering::Relaxed) != 0
+            && slot.device_key.load(Ordering::Relaxed) == device_key
+        {
+            slot.has_virtual_swapchain.store(active, Ordering::Release);
+        }
+    }
+}
+
+fn clear_fast_queues_for_device(device_key: usize) {
+    let _guard = FAST_QUEUE_TABLE_LOCK.lock();
+    for slot in &FAST_QUEUE_TABLE {
+        if slot.queue.load(Ordering::Relaxed) != 0
+            && slot.device_key.load(Ordering::Relaxed) == device_key
+        {
+            slot.queue.store(0, Ordering::Release);
+            slot.device_key.store(0, Ordering::Relaxed);
+            slot.has_virtual_swapchain.store(false, Ordering::Relaxed);
+            slot.queue_submit.store(ptr::null_mut(), Ordering::Relaxed);
+            slot.queue_submit2.store(ptr::null_mut(), Ordering::Relaxed);
+            slot.queue_submit2_khr
+                .store(ptr::null_mut(), Ordering::Relaxed);
+        }
+    }
+}
+
+enum QueueLock {
+    Fast(&'static Mutex<()>),
+    Overflow(Arc<Mutex<()>>),
+}
+
+impl QueueLock {
+    #[inline]
+    fn lock(&self) -> MutexGuard<'_, ()> {
+        match self {
+            Self::Fast(m) => m.lock(),
+            Self::Overflow(m) => m.lock(),
+        }
+    }
+
+    #[cfg(test)]
+    fn ptr_eq(&self, other: &Self) -> bool {
+        let a: *const Mutex<()> = match self {
+            Self::Fast(m) => *m,
+            Self::Overflow(m) => Arc::as_ptr(m),
+        };
+        let b: *const Mutex<()> = match other {
+            Self::Fast(m) => *m,
+            Self::Overflow(m) => Arc::as_ptr(m),
+        };
+        std::ptr::eq(a, b)
+    }
+}
+
 struct DeviceState {
     device_handle: usize,
+    dispatch_key: usize,
     next_gdpa: vk::PfnVkGetDeviceProcAddr,
     destroy_device: Option<vk::PfnVkDestroyDevice>,
     get_device_queue: Option<vk::PfnVkGetDeviceQueue>,
@@ -94,31 +215,104 @@ impl DeviceState {
         self.device_handle as vk::VkDevice
     }
 
+    fn set_has_virtual_swapchain(&self, active: bool) {
+        self.has_virtual_swapchain.store(active, Ordering::Release);
+        set_fast_queues_virtual_swapchain(self.dispatch_key, active);
+    }
+
+    fn register_queue_lock(&self, key: usize) -> QueueLock {
+        let _table_guard = FAST_QUEUE_TABLE_LOCK.lock();
+        if key != 0 {
+            for slot in &FAST_QUEUE_TABLE {
+                if slot.queue.load(Ordering::Relaxed) == key {
+                    return QueueLock::Fast(&slot.lock);
+                }
+            }
+        }
+        let mut overflow = self.queue_submit_locks.write();
+        if let Some(lock) = overflow.get(&key) {
+            return QueueLock::Overflow(Arc::clone(lock));
+        }
+        if key != 0 {
+            for slot in &FAST_QUEUE_TABLE {
+                if slot.queue.load(Ordering::Relaxed) == 0 {
+                    slot.device_key.store(self.dispatch_key, Ordering::Relaxed);
+                    slot.has_virtual_swapchain.store(
+                        self.has_virtual_swapchain.load(Ordering::Acquire),
+                        Ordering::Relaxed,
+                    );
+                    slot.queue_submit.store(
+                        self.queue_submit
+                            .map_or(ptr::null_mut(), |f| f as *const () as *mut ()),
+                        Ordering::Relaxed,
+                    );
+                    slot.queue_submit2.store(
+                        self.queue_submit2
+                            .map_or(ptr::null_mut(), |f| f as *const () as *mut ()),
+                        Ordering::Relaxed,
+                    );
+                    slot.queue_submit2_khr.store(
+                        self.queue_submit2_khr
+                            .map_or(ptr::null_mut(), |f| f as *const () as *mut ()),
+                        Ordering::Relaxed,
+                    );
+                    slot.queue.store(key, Ordering::Release);
+                    return QueueLock::Fast(&slot.lock);
+                }
+            }
+        }
+        let lock = Arc::new(Mutex::new(()));
+        overflow.insert(key, Arc::clone(&lock));
+        QueueLock::Overflow(lock)
+    }
+
     fn ensure_queue_lock(&self, queue: vk::VkQueue) {
         let key = queue as usize;
+        if fast_queue_slot(key).is_some() {
+            return;
+        }
         if self.queue_submit_locks.read().contains_key(&key) {
             return;
         }
-        self.queue_submit_locks
-            .write()
-            .entry(key)
-            .or_insert_with(|| Arc::new(Mutex::new(())));
+        let _ = self.register_queue_lock(key);
     }
 
-    fn queue_lock(&self, queue: vk::VkQueue) -> Arc<Mutex<()>> {
+    fn queue_lock(&self, queue: vk::VkQueue) -> QueueLock {
         let key = queue as usize;
-        if let Some(lock) = self.queue_submit_locks.read().get(&key) {
-            return Arc::clone(lock);
+        if let Some(slot) = fast_queue_slot(key) {
+            return QueueLock::Fast(&slot.lock);
         }
-        let mut map = self.queue_submit_locks.write();
-        Arc::clone(map.entry(key).or_insert_with(|| Arc::new(Mutex::new(()))))
+        if let Some(lock) = self.queue_submit_locks.read().get(&key) {
+            return QueueLock::Overflow(Arc::clone(lock));
+        }
+        self.register_queue_lock(key)
     }
 
     fn with_all_queues_locked<R>(&self, f: impl FnOnce() -> R) -> R {
-        let map = self.queue_submit_locks.write();
+        let mut fast_locks: [Option<&'static Mutex<()>>; FAST_QUEUE_SLOTS] =
+            [None; FAST_QUEUE_SLOTS];
+        let mut fast_len = 0usize;
+        let map = {
+            let _table_guard = FAST_QUEUE_TABLE_LOCK.lock();
+            for slot in &FAST_QUEUE_TABLE {
+                if slot.queue.load(Ordering::Relaxed) != 0
+                    && slot.device_key.load(Ordering::Relaxed) == self.dispatch_key
+                {
+                    fast_locks[fast_len] = Some(&slot.lock);
+                    fast_len += 1;
+                }
+            }
+            self.queue_submit_locks.write()
+        };
+        let mut fast_guards: Vec<MutexGuard<'_, ()>> = Vec::with_capacity(fast_len);
+        for lock in fast_locks.into_iter().take(fast_len).flatten() {
+            fast_guards.push(lock.lock());
+        }
         let mut entries: Vec<(usize, &Arc<Mutex<()>>)> = map.iter().map(|(&k, v)| (k, v)).collect();
         entries.sort_unstable_by_key(|&(k, _)| k);
-        let _guards: Vec<MutexGuard<'_, ()>> = entries.into_iter().map(|(_, m)| m.lock()).collect();
+        let _overflow_guards: Vec<MutexGuard<'_, ()>> =
+            entries.into_iter().map(|(_, m)| m.lock()).collect();
+        let _ = &fast_guards;
         f()
     }
 }

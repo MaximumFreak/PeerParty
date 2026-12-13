@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use crate::virtual_swapchain::VIRTUAL_SWAPCHAIN_HANDLE_BASE;
 
+use super::lifecycle::{destroy_device, get_device_queue, get_device_queue2};
 use super::swapchain::*;
 use super::*;
 use std::ffi::c_int;
@@ -21,7 +22,10 @@ static NEXT_DESTROY_CALLS: AtomicUsize = AtomicUsize::new(0);
 static NEXT_CREATE_OLD_SC: AtomicUsize = AtomicUsize::new(usize::MAX);
 static COPY_IMAGE_CALLS: AtomicUsize = AtomicUsize::new(0);
 static SUBMIT_CALLS: AtomicUsize = AtomicUsize::new(0);
+static SUBMIT2_CALLS: AtomicUsize = AtomicUsize::new(0);
+static SUBMIT2_KHR_CALLS: AtomicUsize = AtomicUsize::new(0);
 static MOCK_HANDLE_SEQ: AtomicUsize = AtomicUsize::new(500);
+static QUEUE_LOCK_TEST_SERIAL: Mutex<()> = Mutex::new(());
 
 unsafe extern "C" fn mock_gdpa(_: vk::VkDevice, _: *const c_char) -> vk::PfnVkVoidFunction {
     None
@@ -321,6 +325,7 @@ fn virtual_swapchain_end_to_end_acquire_present_timeout_and_fallback() {
 
     let state = Arc::new(DeviceState {
         device_handle: fake_dev as usize,
+        dispatch_key: dispatch_key_val,
         next_gdpa: mock_gdpa,
         destroy_device: None,
         get_device_queue: None,
@@ -511,6 +516,7 @@ fn virtual_swapchain_end_to_end_acquire_present_timeout_and_fallback() {
     assert!(!state.has_virtual_swapchain.load(Ordering::Acquire));
 
     devices().write().remove(&dispatch_key_val);
+    clear_fast_queues_for_device(dispatch_key_val);
 }
 
 #[test]
@@ -544,6 +550,7 @@ fn multi_swapchain_drain_routes_releases_and_retires_replaced_swapchain() {
 
     let state = Arc::new(DeviceState {
         device_handle: fake_dev as usize,
+        dispatch_key: dispatch_key_val,
         next_gdpa: mock_gdpa,
         destroy_device: None,
         get_device_queue: None,
@@ -679,6 +686,7 @@ fn multi_swapchain_drain_routes_releases_and_retires_replaced_swapchain() {
         destroy_swapchain_khr(fake_dev, sc3, ptr::null());
     }
     devices().write().remove(&dispatch_key_val);
+    clear_fast_queues_for_device(dispatch_key_val);
 }
 
 #[test]
@@ -729,6 +737,7 @@ fn prepare_connected_client_drops_dead_client_and_create_swapchain_clears_stale_
 
     let state = Arc::new(DeviceState {
         device_handle: fake_dev as usize,
+        dispatch_key: dispatch_key_val,
         next_gdpa: mock_gdpa,
         destroy_device: None,
         get_device_queue: None,
@@ -796,12 +805,16 @@ fn prepare_connected_client_drops_dead_client_and_create_swapchain_clears_stale_
     );
 
     devices().write().remove(&dispatch_key_val);
+    clear_fast_queues_for_device(dispatch_key_val);
 }
 
 #[test]
 fn per_queue_submit_locks_do_not_serialize_distinct_queues() {
+    let _serial = QUEUE_LOCK_TEST_SERIAL.lock();
+    let dispatch_key_val: usize = 0x1000_0001;
     let state = Arc::new(DeviceState {
         device_handle: 0,
+        dispatch_key: dispatch_key_val,
         next_gdpa: mock_gdpa,
         destroy_device: None,
         get_device_queue: None,
@@ -842,8 +855,8 @@ fn per_queue_submit_locks_do_not_serialize_distinct_queues() {
     let q2 = 0x1002usize as vk::VkQueue;
     state.ensure_queue_lock(q1);
     state.ensure_queue_lock(q2);
-    assert!(Arc::ptr_eq(&state.queue_lock(q1), &state.queue_lock(q1)));
-    assert!(!Arc::ptr_eq(&state.queue_lock(q1), &state.queue_lock(q2)));
+    assert!(state.queue_lock(q1).ptr_eq(&state.queue_lock(q1)));
+    assert!(!state.queue_lock(q1).ptr_eq(&state.queue_lock(q2)));
 
     // Two distinct queues can hold their submit locks concurrently without blocking.
     let barrier = Arc::new(std::sync::Barrier::new(2));
@@ -880,4 +893,318 @@ fn per_queue_submit_locks_do_not_serialize_distinct_queues() {
     drop(q1_guard);
     t2.join().expect("all-queues thread completed");
     assert!(all_done.load(Ordering::Acquire));
+
+    clear_fast_queues_for_device(dispatch_key_val);
+}
+
+unsafe extern "C" fn mock_queue_submit2(
+    _: vk::VkQueue,
+    _: u32,
+    _: *const c_void,
+    _: vk::VkFence,
+) -> vk::VkResult {
+    SUBMIT2_CALLS.fetch_add(1, Ordering::SeqCst);
+    vk::VK_SUCCESS
+}
+
+unsafe extern "C" fn mock_queue_submit2_khr(
+    _: vk::VkQueue,
+    _: u32,
+    _: *const c_void,
+    _: vk::VkFence,
+) -> vk::VkResult {
+    SUBMIT2_KHR_CALLS.fetch_add(1, Ordering::SeqCst);
+    vk::VK_SUCCESS
+}
+
+static MOCK_QUEUE_OUT_1: AtomicUsize = AtomicUsize::new(0);
+static MOCK_QUEUE_OUT_2: AtomicUsize = AtomicUsize::new(0);
+
+unsafe extern "C" fn mock_get_device_queue(
+    _: vk::VkDevice,
+    _: u32,
+    _: u32,
+    p_queue: *mut vk::VkQueue,
+) {
+    unsafe { *p_queue = MOCK_QUEUE_OUT_1.load(Ordering::SeqCst) as vk::VkQueue };
+}
+
+unsafe extern "C" fn mock_get_device_queue2(
+    _: vk::VkDevice,
+    _: *const vk::VkDeviceQueueInfo2,
+    p_queue: *mut vk::VkQueue,
+) {
+    unsafe { *p_queue = MOCK_QUEUE_OUT_2.load(Ordering::SeqCst) as vk::VkQueue };
+}
+
+fn make_submit_test_device(device_handle: usize, dispatch_key: usize) -> Arc<DeviceState> {
+    Arc::new(DeviceState {
+        device_handle,
+        dispatch_key,
+        next_gdpa: mock_gdpa,
+        destroy_device: None,
+        get_device_queue: Some(mock_get_device_queue),
+        get_device_queue2: Some(mock_get_device_queue2),
+        create_swapchain: None,
+        destroy_swapchain: None,
+        get_swapchain_images: None,
+        acquire_next_image: None,
+        acquire_next_image2: None,
+        queue_present: None,
+        queue_submit: Some(mock_queue_submit),
+        queue_submit2: Some(mock_queue_submit2),
+        queue_submit2_khr: Some(mock_queue_submit2_khr),
+        capture_funcs: None,
+        mem_props: unsafe { std::mem::zeroed() },
+        local_mods: None,
+        has_drm_modifier: false,
+        has_external_fence_fd: false,
+        capture_enabled: true,
+        virtual_swapchain_enabled: true,
+        has_virtual_swapchain: AtomicBool::new(false),
+        client_connect_lock: Mutex::new(()),
+        queue_submit_locks: RwLock::new(HashMap::new()),
+        inner: Mutex::new(DeviceInner {
+            queue_families: HashMap::new(),
+            default_queue: None,
+            swapchains: HashMap::new(),
+            surface_force_linear: HashMap::new(),
+            client: None,
+            client_attempted: false,
+            next_generation: 1,
+            next_virtual_handle: VIRTUAL_SWAPCHAIN_HANDLE_BASE,
+        }),
+        pacer: Mutex::new(FramePacer::default()),
+    })
+}
+
+#[test]
+fn fast_queue_table_register_lookup_hit_miss_and_submit_hooks() {
+    let _serial = QUEUE_LOCK_TEST_SERIAL.lock();
+    let dev_key: usize = 0xFEED_1000_0001;
+    let mut fake_dev_obj: usize = dev_key;
+    let mut fake_q1_obj: usize = dev_key;
+    let mut fake_q2_obj: usize = dev_key;
+    let mut fake_q_unreg_obj: usize = dev_key;
+    let fake_dev = (&mut fake_dev_obj as *mut usize).cast::<c_void>();
+    let fake_q1 = (&mut fake_q1_obj as *mut usize).cast::<c_void>();
+    let fake_q2 = (&mut fake_q2_obj as *mut usize).cast::<c_void>();
+    let fake_q_unreg = (&mut fake_q_unreg_obj as *mut usize).cast::<c_void>();
+
+    MOCK_QUEUE_OUT_1.store(fake_q1 as usize, Ordering::SeqCst);
+    MOCK_QUEUE_OUT_2.store(fake_q2 as usize, Ordering::SeqCst);
+
+    let state = make_submit_test_device(fake_dev as usize, dev_key);
+    devices().write().insert(dev_key, Arc::clone(&state));
+
+    // Register via get_device_queue and get_device_queue2.
+    let mut out_q1: vk::VkQueue = ptr::null_mut();
+    unsafe { get_device_queue(fake_dev, 0, 0, &mut out_q1) };
+    assert_eq!(out_q1, fake_q1);
+    assert!(is_in_fast_queue_table(fake_q1 as usize));
+
+    let q2_info = vk::VkDeviceQueueInfo2 {
+        s_type: 0,
+        p_next: ptr::null(),
+        flags: 0,
+        queue_family_index: 1,
+        queue_index: 0,
+    };
+    let mut out_q2: vk::VkQueue = ptr::null_mut();
+    unsafe { get_device_queue2(fake_dev, &q2_info, &mut out_q2) };
+    assert_eq!(out_q2, fake_q2);
+    assert!(is_in_fast_queue_table(fake_q2 as usize));
+    assert!(!is_in_fast_queue_table(fake_q_unreg as usize));
+
+    // Virtual swapchain flag propagates to fast slots.
+    state.set_has_virtual_swapchain(true);
+    let slot1 = fast_queue_slot(fake_q1 as usize).expect("q1 in fast table");
+    assert!(slot1.has_virtual_swapchain.load(Ordering::Acquire));
+
+    // Temporarily remove device from DEVICES to prove queue_submit* hits the fast table
+    // without touching DEVICES.
+    devices().write().remove(&dev_key);
+    let s1_before = SUBMIT_CALLS.load(Ordering::SeqCst);
+    let s2_before = SUBMIT2_CALLS.load(Ordering::SeqCst);
+    let s2k_before = SUBMIT2_KHR_CALLS.load(Ordering::SeqCst);
+    assert_eq!(
+        unsafe { queue_submit(fake_q1, 0, ptr::null(), 0) },
+        vk::VK_SUCCESS
+    );
+    assert_eq!(
+        unsafe { queue_submit2(fake_q1, 0, ptr::null(), 0) },
+        vk::VK_SUCCESS
+    );
+    assert_eq!(
+        unsafe { queue_submit2_khr(fake_q2, 0, ptr::null(), 0) },
+        vk::VK_SUCCESS
+    );
+    assert_eq!(SUBMIT_CALLS.load(Ordering::SeqCst), s1_before + 1);
+    assert_eq!(SUBMIT2_CALLS.load(Ordering::SeqCst), s2_before + 1);
+    assert_eq!(SUBMIT2_KHR_CALLS.load(Ordering::SeqCst), s2k_before + 1);
+
+    // Unregistered queue misses the fast table and fails when absent from DEVICES,
+    // then succeeds via DEVICES fallback once restored.
+    assert_eq!(
+        unsafe { queue_submit(fake_q_unreg, 0, ptr::null(), 0) },
+        vk::VK_ERROR_INITIALIZATION_FAILED
+    );
+    devices().write().insert(dev_key, Arc::clone(&state));
+    assert_eq!(
+        unsafe { queue_submit(fake_q_unreg, 0, ptr::null(), 0) },
+        vk::VK_SUCCESS
+    );
+    assert_eq!(SUBMIT_CALLS.load(Ordering::SeqCst), s1_before + 2);
+
+    // destroy_device clears all fast slots owned by this device.
+    unsafe { destroy_device(fake_dev, ptr::null()) };
+    assert!(!is_in_fast_queue_table(fake_q1 as usize));
+    assert!(!is_in_fast_queue_table(fake_q2 as usize));
+    assert!(!is_in_fast_queue_table(fake_q_unreg as usize));
+}
+
+#[test]
+fn fast_queue_table_overflow_fallback_and_slot_reuse() {
+    let _serial = QUEUE_LOCK_TEST_SERIAL.lock();
+    let dev_key: usize = 0xFEED_2000_0001;
+    let total = FAST_QUEUE_SLOTS + 4;
+    let mut queue_objs = vec![dev_key; total];
+    let queues: Vec<vk::VkQueue> = queue_objs
+        .iter_mut()
+        .map(|o| (o as *mut usize).cast::<c_void>())
+        .collect();
+
+    let state = make_submit_test_device(0, dev_key);
+    state.set_has_virtual_swapchain(true);
+    devices().write().insert(dev_key, Arc::clone(&state));
+
+    for &q in &queues {
+        state.ensure_queue_lock(q);
+    }
+
+    let fast_count = queues
+        .iter()
+        .filter(|&&q| is_in_fast_queue_table(q as usize))
+        .count();
+    let overflow_count = total - fast_count;
+    assert!(fast_count > 0, "expected queues to claim fast table slots");
+    assert!(
+        fast_count <= FAST_QUEUE_SLOTS,
+        "cannot exceed fixed fast slot count"
+    );
+    assert!(
+        overflow_count >= 4,
+        "queues beyond FAST_QUEUE_SLOTS must spill into overflow map"
+    );
+
+    // Overflow queue still works via DEVICES fallback and serializes concurrent submits.
+    let overflow_q = *queues
+        .iter()
+        .find(|&&q| !is_in_fast_queue_table(q as usize))
+        .expect("at least one overflow queue");
+    let before = SUBMIT_CALLS.load(Ordering::SeqCst);
+    assert_eq!(
+        unsafe { queue_submit(overflow_q, 0, ptr::null(), 0) },
+        vk::VK_SUCCESS
+    );
+    assert_eq!(SUBMIT_CALLS.load(Ordering::SeqCst), before + 1);
+
+    let overflow_addr = overflow_q as usize;
+    let active = Arc::new(AtomicUsize::new(0));
+    let max_active = Arc::new(AtomicUsize::new(0));
+    let start = Arc::new(std::sync::Barrier::new(2));
+    let mut handles = Vec::new();
+    for _ in 0..2 {
+        let s = Arc::clone(&state);
+        let active = Arc::clone(&active);
+        let max_active = Arc::clone(&max_active);
+        let start = Arc::clone(&start);
+        handles.push(std::thread::spawn(move || {
+            start.wait();
+            for _ in 0..20 {
+                let qlock = s.queue_lock(overflow_addr as vk::VkQueue);
+                let _g = qlock.lock();
+                let prev = active.fetch_add(1, Ordering::SeqCst);
+                max_active.fetch_max(prev + 1, Ordering::SeqCst);
+                std::thread::yield_now();
+                active.fetch_sub(1, Ordering::SeqCst);
+            }
+        }));
+    }
+    for h in handles {
+        h.join().expect("overflow worker completed");
+    }
+    assert_eq!(max_active.load(Ordering::SeqCst), 1);
+
+    // Clearing the device frees all its fast slots for immediate reuse.
+    devices().write().remove(&dev_key);
+    clear_fast_queues_for_device(dev_key);
+    for &q in &queues {
+        assert!(!is_in_fast_queue_table(q as usize));
+    }
+
+    let reused_key: usize = 0xFEED_2000_0002;
+    let reused_state = make_submit_test_device(0, reused_key);
+    let reused_q = 0xFEED_2999usize as vk::VkQueue;
+    reused_state.ensure_queue_lock(reused_q);
+    assert!(
+        is_in_fast_queue_table(reused_q as usize),
+        "freed fast slot must be reusable after device cleanup"
+    );
+    clear_fast_queues_for_device(reused_key);
+}
+
+#[test]
+fn fast_queue_table_destroy_device_clears_only_owning_device() {
+    let _serial = QUEUE_LOCK_TEST_SERIAL.lock();
+    let key_a: usize = 0xFEED_3000_0001;
+    let key_b: usize = 0xFEED_3000_0002;
+    let mut dev_a_obj: usize = key_a;
+    let mut dev_b_obj: usize = key_b;
+    let dev_a = (&mut dev_a_obj as *mut usize).cast::<c_void>();
+    let dev_b = (&mut dev_b_obj as *mut usize).cast::<c_void>();
+
+    let state_a = make_submit_test_device(dev_a as usize, key_a);
+    let state_b = make_submit_test_device(dev_b as usize, key_b);
+    devices().write().insert(key_a, Arc::clone(&state_a));
+    devices().write().insert(key_b, Arc::clone(&state_b));
+
+    let qa = 0xFEED_3101usize as vk::VkQueue;
+    let qb = 0xFEED_3201usize as vk::VkQueue;
+    state_a.ensure_queue_lock(qa);
+    state_b.ensure_queue_lock(qb);
+    assert!(is_in_fast_queue_table(qa as usize));
+    assert!(is_in_fast_queue_table(qb as usize));
+
+    unsafe { destroy_device(dev_a, ptr::null()) };
+    assert!(!is_in_fast_queue_table(qa as usize));
+    assert!(
+        is_in_fast_queue_table(qb as usize),
+        "destroying device A must not clear device B's fast queue slots"
+    );
+
+    unsafe { destroy_device(dev_b, ptr::null()) };
+    assert!(!is_in_fast_queue_table(qb as usize));
+}
+
+#[test]
+fn fast_queue_table_zero_queue_sentinel_safety() {
+    let _serial = QUEUE_LOCK_TEST_SERIAL.lock();
+    let dev_key: usize = 0xFEED_4000_0001;
+    let state = make_submit_test_device(0, dev_key);
+    let live = 0xFEED_4101usize as vk::VkQueue;
+    state.ensure_queue_lock(live);
+    assert!(is_in_fast_queue_table(live as usize));
+
+    state.ensure_queue_lock(ptr::null_mut());
+    assert!(!is_in_fast_queue_table(0));
+    {
+        let qlock = state.queue_lock(ptr::null_mut());
+        let _g = qlock.lock();
+    }
+    assert!(!is_in_fast_queue_table(0));
+    assert!(is_in_fast_queue_table(live as usize));
+
+    clear_fast_queues_for_device(dev_key);
+    assert!(!is_in_fast_queue_table(live as usize));
 }
