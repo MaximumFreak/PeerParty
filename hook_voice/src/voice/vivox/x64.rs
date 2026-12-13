@@ -146,9 +146,11 @@ macro_rules! vivox_requests {
             }
         }
         $(
-            #[allow(non_snake_case)]
-            unsafe extern "C" fn $fn(out: *mut usize) -> i32 {
-                unsafe { create(stringify!($fn), req::$c, out) }
+            crate::sys::ffi::ffi_fn! {
+                #[allow(non_snake_case)]
+                unsafe extern "C" fn $fn(out: *mut usize) -> i32 {
+                    unsafe { create(stringify!($fn), req::$c, out) }
+                }
             }
         )*
         fn creator(name: &str) -> Option<usize> {
@@ -435,7 +437,12 @@ fn hello(name: &str, display: &str) -> Vec<u8> {
 fn parse_hello(b: &[u8]) -> Option<(String, String)> {
     let text = std::str::from_utf8(b.strip_prefix(&[HELLO])?).ok()?;
     let (name, display) = text.split_once('\n').unwrap_or((text, ""));
-    if name.is_empty() || name.len() > 256 || display.len() > 256 {
+    if name.is_empty()
+        || name.len() > 256
+        || display.len() > 256
+        || name.contains(['\0', '\r'])
+        || display.contains('\0')
+    {
         return None;
     }
     Some((name.to_string(), display.to_string()))
@@ -837,7 +844,12 @@ impl State {
                 self.accounts.remove(&handle);
                 log!("vivox: logged out");
             }
-            req::SESSIONGROUP_ADD_SESSION => outs.extend(self.join(lan, req)),
+            req::SESSIONGROUP_ADD_SESSION => match self.join(lan, req) {
+                Ok(evts) => outs.extend(evts),
+                Err(code) => {
+                    outs[0].i32(RESP_RETURN_CODE, 1).i32(RESP_STATUS_CODE, code);
+                }
+            },
             req::SESSIONGROUP_REMOVE_SESSION => {
                 let h = unsafe { rd_str(req, REMOVE_SESSION) };
                 if self.sessions.contains_key(&h) {
@@ -852,12 +864,18 @@ impl State {
                 let listener = unsafe { rd_vec3(req, POS_LISTENER) };
                 let facing = unsafe { (rd_vec3(req, POS_LISTENER_AT), rd_vec3(req, POS_LISTENER_UP)) };
                 if let Some(sess) = self.sessions.get_mut(&h) {
-                    if sess.speaker != Some(speaker) {
-                        sess.position_dirty = true;
+                    if speaker.iter().all(|v| v.is_finite()) {
+                        if sess.speaker != Some(speaker) {
+                            sess.position_dirty = true;
+                        }
+                        sess.speaker = Some(speaker);
                     }
-                    sess.speaker = Some(speaker);
-                    sess.listener = Some(listener);
-                    sess.facing = Some(facing);
+                    if listener.iter().all(|v| v.is_finite()) {
+                        sess.listener = Some(listener);
+                    }
+                    if facing.0.iter().all(|v| v.is_finite()) && facing.1.iter().all(|v| v.is_finite()) {
+                        sess.facing = Some(facing);
+                    }
                     let peers: Vec<PeerId> = sess.remotes.keys().copied().collect();
                     for p in peers {
                         sess.apply_gain(p);
@@ -917,6 +935,7 @@ impl State {
                     });
                     if let Some(p) = found {
                         sess.apply_gain(p);
+                        outs.push(sess.updated(Some(p)));
                     }
                 }
                 crate::log::throttled_key(("vivox volume for me", &uri), 20, |n| {
@@ -989,7 +1008,7 @@ impl State {
         outs
     }
 
-    fn join(&mut self, lan: Option<&'static Lan>, req: usize) -> Vec<Out> {
+    fn join(&mut self, lan: Option<&'static Lan>, req: usize) -> Result<Vec<Out>, i32> {
         let group = unsafe { rd_str(req, ADD_GROUP) };
         let uri = unsafe { rd_str(req, ADD_URI) };
         let handle = unsafe { rd_str(req, ADD_SESSION) };
@@ -998,7 +1017,7 @@ impl State {
         let text = unsafe { rd_i32(req, ADD_CONNECT_TEXT) } != 0;
         let Some(acct) = self.accounts.get(&account) else {
             log!("vivox: a channel join for account '{account}', which isn't logged in");
-            return vec![];
+            return Err(E_NO_EXIST);
         };
         let domain = domain_of(&uri).to_string();
         let self_uri = account_uri(&acct.name, &domain);
@@ -1057,13 +1076,18 @@ impl State {
             .str(PART_ADDED_DISPLAYNAME, &acct.display)
             .i32(PART_ADDED_CURRENT_USER, 1);
         outs.push(me);
-        self.sessions.insert(handle.clone(), sess);
+        if let Some(old) = self.sessions.insert(handle.clone(), sess)
+            && let Some(lan) = lan
+            && !self.sessions.values().any(|o| o.room == old.room)
+        {
+            voice::leave(lan, &old.room);
+        }
         if let Some(sess) = self.sessions.get(&handle) {
             outs.push(sess.updated(None));
         }
         self.apply_sending();
         self.apply_volumes();
-        outs
+        Ok(outs)
     }
 
     fn leave(&mut self, lan: Option<&'static Lan>, handle: &str) -> Vec<Out> {
@@ -1107,13 +1131,18 @@ impl State {
 
     /// Our audio goes to the channels transmission is set to, unless muted.
     fn apply_sending(&self) {
+        let mut by_room: HashMap<&str, bool> = HashMap::new();
         for (h, sess) in &self.sessions {
             let tx = match &self.tx {
                 Tx::All => true,
                 Tx::None => false,
                 Tx::One(one) => one == h,
             };
-            voice::set_sending(&sess.room, tx && !self.mic_muted);
+            let entry = by_room.entry(sess.room.as_str()).or_insert(false);
+            *entry |= tx && !self.mic_muted;
+        }
+        for (room, on) in by_room {
+            voice::set_sending(room, on);
         }
     }
 
@@ -1202,16 +1231,16 @@ fn account_name_of(uri: &str) -> String {
 impl Session {
     /// A participant's state (`None`: our own).
     fn updated(&self, peer: Option<PeerId>) -> Out {
-        let (uri, speaking, muted, current) = match peer.and_then(|p| self.remotes.get(&p)) {
-            Some(r) => (r.uri.as_str(), r.speaking, r.muted, 0),
-            None => (self.me.as_str(), self.self_speaking, false, 1),
+        let (uri, speaking, muted, volume, current) = match peer.and_then(|p| self.remotes.get(&p)) {
+            Some(r) => (r.uri.as_str(), r.speaking, r.muted, r.volume, 0),
+            None => (self.me.as_str(), self.self_speaking, false, 50, 1),
         };
         let mut e = Out::event(evt::PARTICIPANT_UPDATED);
         e.str(EVT_GROUP, &self.group)
             .str(EVT_SESSION, &self.handle)
             .str(PART_URI, uri)
             .i32(PART_UPDATED_SPEAKING, speaking as i32)
-            .i32(PART_UPDATED_VOLUME, 50)
+            .i32(PART_UPDATED_VOLUME, volume)
             .f64(PART_UPDATED_ENERGY, if speaking { 0.5 } else { 0.0 })
             .i32(PART_UPDATED_ACTIVE_MEDIA, (self.audio as i32) | (self.text as i32) << 1)
             .i32(PART_UPDATED_MUTED_FOR_ME, muted as i32)
@@ -1267,29 +1296,35 @@ fn pump(s: &mut State) {
     }
     // Borrowed, not copied: this runs every time the game polls for a message.
     let (sessions, accounts, blocked) = (&mut s.sessions, &s.accounts, &s.blocked);
+    // Drain each unique voice room once so multiple sessions sharing a room all see its events.
+    let mut room_events: HashMap<String, Vec<RoomEvent>> = HashMap::new();
+    for sess in sessions.values() {
+        room_events.entry(sess.room.clone()).or_insert_with(|| voice::take(&sess.room));
+    }
     let mut outs = Vec::new();
     for (h, sess) in sessions.iter_mut() {
         let Some(acct) = accounts.get(&sess.account).map(|a| (a.name.as_str(), a.display.as_str())) else {
             continue;
         };
-        for ev in voice::take(&sess.room) {
+        let events = room_events.get(&sess.room).map(Vec::as_slice).unwrap_or(&[]);
+        for ev in events {
             match ev {
                 RoomEvent::Joined(p) => {
-                    greet(lan, sess, p, acct);
+                    greet(lan, sess, *p, acct);
                 }
                 RoomEvent::Left(p) => {
-                    sess.greeted.remove(&p);
-                    if let Some(r) = sess.remotes.remove(&p) {
+                    sess.greeted.remove(p);
+                    if let Some(r) = sess.remotes.remove(p) {
                         log!("vivox: {} left channel {}", r.uri, sess.uri);
                         outs.push(sess.removed(&r.uri, &r.name, false));
                     }
                 }
                 RoomEvent::Data(p, bytes) => {
-                    if let Some((name, display)) = parse_hello(&bytes) {
-                        if !sess.greeted.contains(&p) {
-                            greet(lan, sess, p, acct);
+                    if let Some((name, display)) = parse_hello(bytes) {
+                        if !sess.greeted.contains(p) {
+                            greet(lan, sess, *p, acct);
                         }
-                        if sess.remotes.contains_key(&p) {
+                        if sess.remotes.contains_key(p) {
                             continue;
                         }
                         let uri = account_uri(&name, &sess.domain);
@@ -1303,27 +1338,27 @@ fn pump(s: &mut State) {
                             .str(PART_ADDED_DISPLAYNAME, &display)
                             .i32(PART_ADDED_CURRENT_USER, 0);
                         outs.push(e);
-                        voice::set_blocked(&sess.room, p, blocked.contains(&name));
-                        sess.remotes.insert(p, Remote { uri, name, position: None, speaking: false, muted: false, volume: 50 });
-                        sess.apply_gain(p);
-                        outs.push(sess.updated(Some(p)));
-                    } else if let Some(pos) = parse_position(&bytes) {
-                        if let Some(r) = sess.remotes.get_mut(&p) {
+                        voice::set_blocked(&sess.room, *p, blocked.contains(&name));
+                        sess.remotes.insert(*p, Remote { uri, name, position: None, speaking: false, muted: false, volume: 50 });
+                        sess.apply_gain(*p);
+                        outs.push(sess.updated(Some(*p)));
+                    } else if let Some(pos) = parse_position(bytes) {
+                        if let Some(r) = sess.remotes.get_mut(p) {
                             r.position = Some(pos);
-                            sess.apply_gain(p);
+                            sess.apply_gain(*p);
                         }
                     }
                 }
                 RoomEvent::Speaking(p, on) => {
-                    if let Some(r) = sess.remotes.get_mut(&p) {
-                        if r.speaking != on {
-                            r.speaking = on;
-                            if on {
-                                crate::log::throttled_key(("vivox speaking", &p), 5, |n| {
+                    if let Some(r) = sess.remotes.get_mut(p) {
+                        if r.speaking != *on {
+                            r.speaking = *on;
+                            if *on {
+                                crate::log::throttled_key(("vivox speaking", p), 5, |n| {
                                     log!("vivox: hearing {} in {}{} n={n}", r.uri, sess.uri, if r.muted { " (muted for this player)" } else { "" })
                                 });
                             }
-                            outs.push(sess.updated(Some(p)));
+                            outs.push(sess.updated(Some(*p)));
                         }
                     }
                 }
@@ -1515,5 +1550,92 @@ mod tests {
         assert!(take_owned_req(unissued));
         heap_free(unissued);
         assert!(!take_owned_req(unissued));
+    }
+
+    #[test]
+    fn join_without_account_returns_error_and_volume_and_3d_position_guards_hold() {
+        let mut s = State::default();
+
+        // Joining a session for an account that is not logged in returns E_NO_EXIST.
+        let req = alloc_req(req::SESSIONGROUP_ADD_SESSION);
+        let acct = heap_str("missing-acct");
+        let sess_h = heap_str("sess-1");
+        let uri = heap_str("sip:confctl-g-a.b@d");
+        unsafe {
+            wr_ptr(req, ADD_ACCOUNT, acct);
+            wr_ptr(req, ADD_SESSION, sess_h);
+            wr_ptr(req, ADD_URI, uri);
+        }
+        let outs = s.handle(None, req, req::SESSIONGROUP_ADD_SESSION);
+        assert_eq!(outs.len(), 1);
+        assert_eq!(unsafe { rd_i32(outs[0].p, RESP_RETURN_CODE) }, 1);
+        assert_eq!(unsafe { rd_i32(outs[0].p, RESP_STATUS_CODE) }, E_NO_EXIST);
+        for o in outs {
+            o.free();
+        }
+        heap_free(acct);
+        heap_free(sess_h);
+        heap_free(uri);
+
+        // Non-finite 3D coordinates do not overwrite valid coordinates or dirty position.
+        let peer = PeerId([7; 16]);
+        let sess = Session {
+            handle: "sess-1".into(),
+            group: "grp-1".into(),
+            me: "sip:.i.me.@d".into(),
+            account: "acct-1".into(),
+            uri: POSITIONAL.into(),
+            room: room_of(POSITIONAL),
+            domain: "d".into(),
+            props: props_of(POSITIONAL),
+            audio: true,
+            text: false,
+            volume: 0,
+            remotes: HashMap::from([(
+                peer,
+                Remote { uri: "sip:.i.peer.@d".into(), name: ".i.peer.".into(), position: None, speaking: false, muted: false, volume: 50 },
+            )]),
+            greeted: HashSet::new(),
+            self_speaking: false,
+            speaker: Some([1.0, 2.0, 3.0]),
+            listener: Some([0.0, 0.0, 0.0]),
+            facing: Some(([0.0, 0.0, 1.0], [0.0, 1.0, 0.0])),
+            position_dirty: false,
+            position_sent: None,
+        };
+        s.sessions.insert("sess-1".into(), sess);
+
+        let pos_req = alloc_req(req::SESSION_SET_3D_POSITION);
+        let h_str = heap_str("sess-1");
+        unsafe {
+            wr_ptr(pos_req, POS_SESSION, h_str);
+            wr_f64(pos_req, POS_SPEAKER, f64::NAN);
+            wr_f64(pos_req, POS_LISTENER, f64::INFINITY);
+        }
+        for o in s.handle(None, pos_req, req::SESSION_SET_3D_POSITION) {
+            o.free();
+        }
+        let sess = s.sessions.get("sess-1").expect("session present");
+        assert_eq!(sess.speaker, Some([1.0, 2.0, 3.0]));
+        assert_eq!(sess.listener, Some([0.0, 0.0, 0.0]));
+        assert!(!sess.position_dirty);
+
+        // Setting a participant's volume emits PARTICIPANT_UPDATED with the new volume.
+        let vol_req = alloc_req(req::SESSION_SET_PARTICIPANT_VOLUME_FOR_ME);
+        let peer_uri = heap_str("sip:.i.peer.@d");
+        unsafe {
+            wr_ptr(vol_req, VOLUME_FOR_ME_SESSION, h_str);
+            wr_ptr(vol_req, VOLUME_FOR_ME_URI, peer_uri);
+            wr_i32(vol_req, VOLUME_FOR_ME_VOLUME, 75);
+        }
+        let outs = s.handle(None, vol_req, req::SESSION_SET_PARTICIPANT_VOLUME_FOR_ME);
+        assert_eq!(outs.len(), 2);
+        assert_eq!(unsafe { rd_i32(outs[1].p, EVT_TYPE) }, evt::PARTICIPANT_UPDATED);
+        assert_eq!(unsafe { rd_i32(outs[1].p, PART_UPDATED_VOLUME) }, 75);
+        for o in outs {
+            o.free();
+        }
+        heap_free(h_str);
+        heap_free(peer_uri);
     }
 }
