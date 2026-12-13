@@ -3,7 +3,7 @@
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::mem::offset_of;
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, UdpSocket};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawSocket, FromRawSocket, RawSocket};
 use std::path::{Path, PathBuf};
@@ -324,6 +324,32 @@ pub fn shared_udp_socket(ip: Ipv4Addr, port: u16) -> io::Result<UdpSocket> {
             return Err(e);
         }
         Ok(UdpSocket::from_raw_socket(s as RawSocket))
+    }
+}
+
+/// Waits up to `timeout` for `listener` to become readable (incoming connection or
+/// socket error ready for `accept`). Returns `Ok(true)` if ready, `Ok(false)` on timeout.
+pub fn wait_listener_readable(listener: &TcpListener, timeout: Duration) -> io::Result<bool> {
+    use windows_sys::Win32::Networking::WinSock::{
+        POLLRDNORM, SOCKET, WSAGetLastError, WSAPOLLFD, WSAPoll,
+    };
+    let ms = if timeout.is_zero() {
+        0
+    } else {
+        timeout.as_millis().clamp(1, i32::MAX as u128) as i32
+    };
+    let mut pfd = WSAPOLLFD {
+        fd: listener.as_raw_socket() as SOCKET,
+        events: POLLRDNORM,
+        revents: 0,
+    };
+    let rc = unsafe { WSAPoll(&mut pfd, 1, ms) };
+    if rc > 0 {
+        Ok(true)
+    } else if rc == 0 {
+        Ok(false)
+    } else {
+        Err(io::Error::from_raw_os_error(unsafe { WSAGetLastError() }))
     }
 }
 

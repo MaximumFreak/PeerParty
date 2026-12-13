@@ -99,23 +99,83 @@ pub(crate) fn env_off(v: &str) -> bool {
     matches!(v.to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no")
 }
 
-/// Polls a loopback `listener` for one incoming TCP stream until `wait` elapses,
-/// switching the accepted stream back to blocking mode.
+/// Waits on a loopback `listener` for one incoming TCP stream until `wait` elapses
+/// (using OS `poll`/`WSAPoll` rather than sleep-polling), switching the accepted stream
+/// back to blocking mode.
 pub(crate) fn accept_with_deadline(
     listener: &std::net::TcpListener,
     wait: std::time::Duration,
-    poll: std::time::Duration,
 ) -> Option<std::net::TcpStream> {
     listener.set_nonblocking(true).ok()?;
-    let deadline = std::time::Instant::now() + wait;
+    let deadline = std::time::Instant::now().checked_add(wait);
     loop {
         match listener.accept() {
             Ok((stream, _)) => return stream.set_nonblocking(false).ok().map(|()| stream),
-            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) && std::time::Instant::now() < deadline => {
-                std::thread::sleep(poll);
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {
+                if deadline.is_some_and(|dl| std::time::Instant::now() >= dl) {
+                    return None;
+                }
+                continue;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                let remaining = match deadline {
+                    Some(dl) => {
+                        let rem = dl.saturating_duration_since(std::time::Instant::now());
+                        if rem.is_zero() {
+                            return None;
+                        }
+                        rem
+                    }
+                    None => std::time::Duration::from_millis(i32::MAX as u64),
+                };
+                match sys::wait_listener_readable(listener, remaining) {
+                    Ok(true) => continue,
+                    Ok(false) => {
+                        if deadline.is_some_and(|dl| std::time::Instant::now() >= dl) {
+                            return None;
+                        }
+                    }
+                    Err(_) => return None,
+                }
             }
             Err(_) => return None,
         }
+    }
+}
+
+#[cfg(test)]
+mod accept_tests {
+    use super::accept_with_deadline;
+    use std::io::{Read, Write};
+    use std::net::{Ipv4Addr, TcpListener, TcpStream};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn accept_with_deadline_wakes_immediately_on_loopback_connect() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(15));
+            let mut s = TcpStream::connect(addr).unwrap();
+            s.write_all(b"ok").unwrap();
+        });
+        let t0 = Instant::now();
+        let mut accepted = accept_with_deadline(&listener, Duration::from_secs(2))
+            .expect("expected loopback connection");
+        assert!(t0.elapsed() < Duration::from_millis(500));
+        let mut buf = [0u8; 2];
+        accepted.read_exact(&mut buf).unwrap();
+        assert_eq!(&buf, b"ok");
+        client.join().unwrap();
+    }
+
+    #[test]
+    fn accept_with_deadline_returns_none_on_idle_timeout() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let t0 = Instant::now();
+        assert!(accept_with_deadline(&listener, Duration::from_millis(30)).is_none());
+        assert!(t0.elapsed() >= Duration::from_millis(15));
+        assert!(t0.elapsed() < Duration::from_secs(1));
     }
 }
 
