@@ -378,10 +378,40 @@ impl BridgeState {
     }
 }
 
+/// Per-session lock and stream-backpressure condvar. Stored behind `Arc<SessionSlot>` in
+/// `Shared::sessions` and directly on `DirectWriter` so stream writes, RX AEAD/stream
+/// handling, and per-session ticks only lock the session they touch.
+pub(super) struct SessionSlot {
+    pub(super) inner: Mutex<Session>,
+    /// Signalled when this session's stream may have room again (acks, ticks) or when the
+    /// session is removed/stopped.
+    pub(super) drained: Condvar,
+    /// Number of `DirectWriter` threads currently waiting on `drained` (updated under `inner`).
+    pub(super) drain_waiters: AtomicUsize,
+}
+
+impl SessionSlot {
+    pub(super) fn new(session: Session) -> Arc<Self> {
+        Arc::new(Self {
+            inner: Mutex::new(session),
+            drained: Condvar::new(),
+            drain_waiters: AtomicUsize::new(0),
+        })
+    }
+
+    /// Unconditionally wakes any `DirectWriter` waiting on this session (used on removal/stop).
+    pub(super) fn notify_all(&self) {
+        self.drained.notify_all();
+    }
+}
+
 pub(super) struct Session {
     pub(super) mode: Mode,
     pub(super) addr: SocketAddr,
     pub(super) epoch: u64,
+    /// Set to `true` once this session has been evicted, closed, or stopped so a
+    /// `DirectWriter` holding the `Arc<SessionSlot>` directly stops writing immediately.
+    pub(super) removed: bool,
     pub(super) eph: Ephemeral,
     pub(super) handshake: Handshake,
     pub(super) info: Option<PeerInfo>,
@@ -640,6 +670,7 @@ impl Session {
             mode,
             addr,
             epoch,
+            removed: false,
             eph: Ephemeral::new(),
             handshake: Handshake::Init,
             info: None,
@@ -968,36 +999,126 @@ fn deliver_bytes(
     Ok(())
 }
 
+fn remove_slot_from_map(sh: &Shared, addr: SocketAddr, slot: &Arc<SessionSlot>) -> bool {
+    let mut ss = sh.sessions.write();
+    if ss.get(&addr).is_some_and(|cur| Arc::ptr_eq(cur, slot)) {
+        ss.remove(&addr);
+        true
+    } else {
+        false
+    }
+}
+
+struct DataPkt<'a> {
+    from: SocketAddr,
+    c: u64,
+    ad: &'a [u8],
+    sealed: &'a mut [u8],
+    now: Instant,
+    require_alt: bool,
+}
+
+fn try_handle_data_on_slot(
+    sh: &Shared,
+    key: SocketAddr,
+    slot: &Arc<SessionSlot>,
+    pkt: DataPkt<'_>,
+    cx: &mut Ctx,
+    acts: &mut ActBuf,
+) -> bool {
+    let mut s = slot.inner.lock();
+    if s.removed || !s.handshake.is_confirmed() || !s.replay.fresh(pkt.c) {
+        return false;
+    }
+    if pkt.require_alt && !s.alt.contains(&pkt.from) {
+        return false;
+    }
+    let Some(plain_len) = s
+        .handshake
+        .keys()
+        .and_then(|k| k.open_in_place_slice(pkt.c, pkt.ad, pkt.sealed))
+        .map(|p| p.len())
+    else {
+        return false;
+    };
+    let plain = &pkt.sealed[..plain_len];
+    s.replay.commit(pkt.c);
+    s.last_rx = pkt.now;
+    if pkt.from == s.path {
+        s.path_rx = pkt.now;
+    } else if pkt.from != s.addr && !s.path.is_ipv6() {
+        // It decrypted, so it's the peer: prefer the direct IPv6 path.
+        s.set_path(pkt.from);
+        s.path_rx = pkt.now;
+        s.probe_until = None;
+        acts.push(Act::Log(format!(
+            "{}: direct over IPv6 now ({})",
+            redact::addr(key),
+            redact::addr(pkt.from)
+        )));
+    }
+    let r = frames(&mut s, cx, plain, pkt.now, acts);
+    // Acknowledgements may have opened the window for data waiting, or asked for a
+    // resend: sent now, not at the next tick. (An acknowledgement alone waits for
+    // the tick, as a delayed one.)
+    if r.is_ok() && s.stream.wants_send() {
+        s.flush(cx, pkt.now);
+    }
+    match r {
+        Ok(()) => {
+            let notify = s.stream.backlog() < stream::MAX_QUEUED
+                && slot.drain_waiters.load(Ordering::Relaxed) > 0;
+            drop(s);
+            if notify {
+                slot.drained.notify_all();
+            }
+        }
+        Err(e) => {
+            let already_removed = std::mem::replace(&mut s.removed, true);
+            let bridge = s.bridge.take_bridge();
+            drop(s);
+            slot.notify_all();
+            if !already_removed {
+                remove_slot_from_map(sh, key, slot);
+                let leaving = e == LEAVING;
+                if !e.is_empty() && !leaving {
+                    acts.push(Act::Log(format!("{}: {e}", redact::addr(key))));
+                }
+                acts.push(Act::Gone(bridge, leaving));
+                acts.push(Act::Ended(key, true));
+            }
+        }
+    }
+    true
+}
+
 pub(super) fn on_packet_into(
     sh: &Arc<Shared>,
-    ss: &mut HashMap<SocketAddr, Session>,
     from: SocketAddr,
     d: &mut [u8],
     now: Instant,
     acts: &mut ActBuf,
     tx: &mut TxBatch,
 ) {
-    on_packet_relayed_into(sh, ss, from, d, now, None, acts, tx);
+    on_packet_relayed_into(sh, from, d, now, None, acts, tx);
 }
 
 #[cfg(test)]
 pub(super) fn on_packet(
     sh: &Arc<Shared>,
-    ss: &mut HashMap<SocketAddr, Session>,
     from: SocketAddr,
     d: &mut [u8],
     now: Instant,
 ) -> Vec<Act> {
     let mut acts = ActBuf::default();
     let mut tx = TxBatch::default();
-    on_packet_into(sh, ss, from, d, now, &mut acts, &mut tx);
+    on_packet_into(sh, from, d, now, &mut acts, &mut tx);
     tx.flush(&sh.sock, sh.sock6.as_ref());
     acts.acts
 }
 
 pub(super) fn on_packet_relayed_into(
     sh: &Arc<Shared>,
-    ss: &mut HashMap<SocketAddr, Session>,
     from: SocketAddr,
     d: &mut [u8],
     now: Instant,
@@ -1017,6 +1138,7 @@ pub(super) fn on_packet_relayed_into(
                 return;
             }
             let blob: [u8; 48] = d[HEAD + 8..HEAD + 56].try_into().unwrap();
+            let existing = sh.sessions.read().get(&from).cloned();
             if sh.mode() == Mode::Public {
                 // Anyone can send these: limit what a stranger can make us do.
                 if sh.is_blocked_addr(from, now) {
@@ -1024,7 +1146,7 @@ pub(super) fn on_packet_relayed_into(
                 }
                 // Nothing is kept for an address until it shows it gets our packets
                 // (COOKIE_FOR): it's sent a cookie, and comes back with it.
-                if !ss.contains_key(&from)
+                if existing.is_none()
                     && !(n == INIT_COOKIE_LEN
                         && sh
                             .cookie_jar
@@ -1043,25 +1165,43 @@ pub(super) fn on_packet_relayed_into(
                     }
                     return;
                 }
-                let fresh = ss
-                    .get(&from)
-                    .is_none_or(|s| s.handshake.peer() != Some(&blob));
+                let fresh = match &existing {
+                    Some(slot) => {
+                        let s = slot.inner.lock();
+                        s.removed || s.handshake.peer() != Some(&blob)
+                    }
+                    None => true,
+                };
                 if fresh {
-                    if !ss.contains_key(&from) {
+                    if existing.is_none() {
                         // Half-open counts only handshakes it started: our own punches to
                         // its other ports (an earlier run's, found on the DHT) mustn't
                         // lock its live port out.
-                        let same = || ss.values().filter(|s| s.addr.ip() == from.ip());
-                        if same().count() >= PUBLIC_PER_IP
-                            || same()
-                                .filter(|s| s.inbound && !s.handshake.is_confirmed())
-                                .count()
-                                >= PUBLIC_HALF_OPEN_PER_IP
-                            || ss
-                                .values()
-                                .filter(|s| s.inbound && !s.handshake.is_confirmed())
-                                .count()
-                                >= PUBLIC_HALF_OPEN_TOTAL
+                        let snapshot: Vec<(SocketAddr, Arc<SessionSlot>)> = sh
+                            .sessions
+                            .read()
+                            .iter()
+                            .map(|(a, s)| (*a, s.clone()))
+                            .collect();
+                        let mut same_ip = 0usize;
+                        let mut half_open_ip = 0usize;
+                        let mut half_open_total = 0usize;
+                        for (a, slot) in &snapshot {
+                            let is_same = a.ip() == from.ip();
+                            if is_same {
+                                same_ip += 1;
+                            }
+                            let s = slot.inner.lock();
+                            if !s.removed && s.inbound && !s.handshake.is_confirmed() {
+                                half_open_total += 1;
+                                if is_same {
+                                    half_open_ip += 1;
+                                }
+                            }
+                        }
+                        if same_ip >= PUBLIC_PER_IP
+                            || half_open_ip >= PUBLIC_HALF_OPEN_PER_IP
+                            || half_open_total >= PUBLIC_HALF_OPEN_TOTAL
                         {
                             return;
                         }
@@ -1071,23 +1211,53 @@ pub(super) fn on_packet_relayed_into(
                     }
                 }
             }
-            if !ss.contains_key(&from) {
-                if ss.len() >= sh.max_sessions {
+            let slot = if let Some(slot) = existing {
+                slot
+            } else {
+                let is_full = sh.sessions.read().len() >= sh.max_sessions;
+                let mut evicted: Option<(SocketAddr, Arc<SessionSlot>)> = None;
+                if is_full {
                     // A handshake from a live address beats a punch to one that has
                     // never answered (often a stale DHT find): drop the oldest of those.
-                    let stale = ss
-                        .values()
-                        .filter(|s| {
-                            !s.inbound
-                                && !s.handshake.is_confirmed()
-                                && s.handshake.peer().is_none()
-                        })
-                        .min_by_key(|s| s.created)
-                        .map(|s| s.addr);
-                    match stale {
-                        Some(old) => {
-                            ss.remove(&old);
-                            acts.push(Act::Ended(old, false));
+                    let snapshot: Vec<(SocketAddr, Arc<SessionSlot>)> = sh
+                        .sessions
+                        .read()
+                        .iter()
+                        .map(|(a, s)| (*a, s.clone()))
+                        .collect();
+                    let mut oldest: Option<(Instant, SocketAddr, Arc<SessionSlot>)> = None;
+                    for (a, cand) in snapshot {
+                        let s = cand.inner.lock();
+                        if !s.removed
+                            && !s.inbound
+                            && !s.handshake.is_confirmed()
+                            && s.handshake.peer().is_none()
+                            && oldest.as_ref().is_none_or(|(t, _, _)| s.created < *t)
+                        {
+                            oldest = Some((s.created, a, cand.clone()));
+                        }
+                    }
+                    match oldest {
+                        Some((_, old_addr, old_slot)) => {
+                            let still_stale = {
+                                let mut s = old_slot.inner.lock();
+                                if !s.removed
+                                    && !s.inbound
+                                    && !s.handshake.is_confirmed()
+                                    && s.handshake.peer().is_none()
+                                {
+                                    s.removed = true;
+                                    true
+                                } else {
+                                    false
+                                }
+                            };
+                            if still_stale {
+                                old_slot.notify_all();
+                                evicted = Some((old_addr, old_slot));
+                            } else {
+                                return;
+                            }
                         }
                         None => {
                             let mut logged = sh.full_logged.lock();
@@ -1102,12 +1272,33 @@ pub(super) fn on_packet_relayed_into(
                         }
                     }
                 }
-                acts.push(Act::Log(format!("{} is punching through to us", tag())));
-                let mut sess = Session::new(from, sh.epoch(), now, true, sh.mode());
-                sess.set_relay_token(relay_token);
-                ss.insert(from, sess);
+                let mut ss = sh.sessions.write();
+                if let Some((old_addr, old_slot)) = evicted
+                    && ss
+                        .get(&old_addr)
+                        .is_some_and(|cur| Arc::ptr_eq(cur, &old_slot))
+                {
+                    ss.remove(&old_addr);
+                    acts.push(Act::Ended(old_addr, false));
+                }
+                if let Some(cur) = ss.get(&from).cloned() {
+                    cur
+                } else {
+                    if ss.len() >= sh.max_sessions {
+                        return;
+                    }
+                    acts.push(Act::Log(format!("{} is punching through to us", tag())));
+                    let mut sess = Session::new(from, sh.epoch(), now, true, sh.mode());
+                    sess.set_relay_token(relay_token);
+                    let new_slot = SessionSlot::new(sess);
+                    ss.insert(from, new_slot.clone());
+                    new_slot
+                }
+            };
+            let mut s = slot.inner.lock();
+            if s.removed {
+                return;
             }
-            let Some(s) = ss.get_mut(&from) else { return };
             if s.relay_token.is_none() && relay_token.is_some() {
                 s.set_relay_token(relay_token);
             }
@@ -1122,20 +1313,31 @@ pub(super) fn on_packet_relayed_into(
                         return;
                     }
                     // The peer started over (it lost our session): so do we.
-                    if let Some(old) = ss.remove(&from) {
-                        acts.push(Act::Log(format!("{} reconnected", tag())));
-                        acts.push(Act::Gone(old.bridge.into_bridge(), false));
-                    }
+                    s.removed = true;
+                    let old_bridge = s.bridge.take_bridge();
+                    drop(s);
+                    slot.notify_all();
+                    acts.push(Act::Log(format!("{} reconnected", tag())));
+                    acts.push(Act::Gone(old_bridge, false));
                     let mut sess = Session::new(from, sh.epoch(), now, true, sh.mode());
                     sess.set_relay_token(relay_token);
-                    ss.insert(from, sess);
+                    if !sess.set_peer(&cx, blob) {
+                        remove_slot_from_map(sh, from, &slot);
+                        return;
+                    }
+                    sess.send_confirm(&mut cx, now);
+                    sess.send_init(&mut cx, now);
+                    let new_slot = SessionSlot::new(sess);
+                    let mut ss = sh.sessions.write();
+                    if ss.get(&from).is_none_or(|cur| Arc::ptr_eq(cur, &slot)) {
+                        ss.insert(from, new_slot);
+                    }
+                    return;
                 }
-                let Some(s) = ss.get_mut(&from) else { return };
                 if !s.set_peer(&cx, blob) {
                     return;
                 }
             }
-            let Some(s) = ss.get_mut(&from) else { return };
             if s.last_confirm
                 .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(100))
             {
@@ -1154,19 +1356,29 @@ pub(super) fn on_packet_relayed_into(
                 return;
             }
             let target = &d[HEAD + 8..HEAD + 56];
-            let s = if let Some(s) = ss.get_mut(&from) {
-                s
-            } else if let Some(s) = ss.values_mut().find(|s| {
-                !s.handshake.is_confirmed()
-                    && !s.inbound
-                    && s.eph.blob[..] == *target
-                    && s.punch_alts.contains(&from)
-            }) {
-                s
+            let direct = sh.sessions.read().get(&from).cloned();
+            let slot = if let Some(slot) = direct {
+                slot
             } else {
-                return;
+                let all: Vec<Arc<SessionSlot>> = sh.sessions.read().values().cloned().collect();
+                let mut found = None;
+                for cand in all {
+                    let s = cand.inner.lock();
+                    if !s.removed
+                        && !s.handshake.is_confirmed()
+                        && !s.inbound
+                        && s.eph.blob[..] == *target
+                        && s.punch_alts.contains(&from)
+                    {
+                        found = Some(cand.clone());
+                        break;
+                    }
+                }
+                let Some(slot) = found else { return };
+                slot
             };
-            if s.handshake.is_confirmed() || target != &s.eph.blob[..] {
+            let mut s = slot.inner.lock();
+            if s.removed || s.handshake.is_confirmed() || target != &s.eph.blob[..] {
                 return;
             }
             s.cookie = Some(d[HEAD + 56..COOKIE_LEN].try_into().unwrap());
@@ -1182,167 +1394,228 @@ pub(super) fn on_packet_relayed_into(
             }
             let sender: [u8; 48] = d[HEAD + 8..HEAD + 56].try_into().unwrap();
             let target: [u8; 48] = d[HEAD + 56..CONFIRM_AD].try_into().unwrap();
-            let key_addr = if ss.contains_key(&from) {
-                from
-            } else if let Some(old_addr) = ss
-                .iter()
-                .find(|(_, s)| {
-                    !s.handshake.is_confirmed()
+            let direct = sh.sessions.read().get(&from).cloned();
+            let (key_addr, slot) = if let Some(slot) = direct {
+                (from, slot)
+            } else {
+                let all: Vec<(SocketAddr, Arc<SessionSlot>)> = sh
+                    .sessions
+                    .read()
+                    .iter()
+                    .map(|(a, s)| (*a, s.clone()))
+                    .collect();
+                let mut found = None;
+                for (a, cand) in all {
+                    let s = cand.inner.lock();
+                    if !s.removed
+                        && !s.handshake.is_confirmed()
                         && !s.inbound
                         && s.eph.blob == target
                         && s.punch_alts.contains(&from)
-                })
-                .map(|(a, _)| *a)
-            {
-                old_addr
-            } else {
-                return;
+                    {
+                        found = Some((a, cand.clone()));
+                        break;
+                    }
+                }
+                let Some(matched) = found else { return };
+                matched
             };
-            let Some(s) = ss.get(&key_addr) else { return };
-            if d[HEAD + 56..CONFIRM_AD] != s.eph.blob[..] || s.handshake.is_confirmed() {
-                return;
-            }
-            // Verify the AEAD tag before committing `s.handshake` so a forged
-            // CONFIRM cannot poison a half-open session or block stale-punch eviction.
-            let (ad, sealed) = d.split_at_mut(CONFIRM_AD);
-            let (plain_len, derived) = if s.handshake.peer() == Some(&sender) {
-                let Some(plain) = s
-                    .handshake
-                    .keys()
-                    .and_then(|k| k.open_in_place_slice(crypto::CONFIRM_COUNTER, ad, sealed))
-                else {
-                    return;
-                };
-                (plain.len(), None)
-            } else {
-                let Some(k) = Keys::derive(cx.psk, &s.eph, &sender) else {
-                    return;
-                };
-                let Some(plain) = k.open_in_place_slice(crypto::CONFIRM_COUNTER, ad, sealed) else {
-                    return;
-                };
-                (plain.len(), Some(k))
-            };
-            let plain = &sealed[..plain_len];
-            let ban_session = |ss: &mut HashMap<SocketAddr, Session>, acts: &mut ActBuf| {
-                ss.remove(&key_addr);
+            let ban_session = |slot: &Arc<SessionSlot>, acts: &mut ActBuf| {
+                slot.notify_all();
+                remove_slot_from_map(sh, key_addr, slot);
                 acts.push(Act::Ban(from));
                 if key_addr != from {
                     acts.push(Act::Ban(key_addr));
                 }
             };
-            // The body is signed with the player's own key, over both sides' fresh
-            // keys, so it can't be replayed or moved to another session.
-            let Some((body, signed_by)) =
-                public::open_advert(&plain, &cx.room_id, &sender, &s.eph.blob)
-            else {
-                if sh.mode() == Mode::Room {
-                    // In a room only an older PeerParty sends these: the code is right.
-                    ban_session(ss, acts);
-                    acts.push(Act::Log(format!(
-                        "{} has the room code but sent an unsigned handshake: an older peerparty? Everyone in the room needs this version",
-                        tag()
-                    )));
-                }
-                return;
-            };
-            let Some(mut info) = PeerInfo::decode(body) else {
-                return;
-            };
-            info.name = public::sanitize_name(&info.name);
-            if info.id == cx.me.id || cx.signer.is_some_and(|k| k.public() == signed_by) {
-                ban_session(ss, acts);
-                acts.push(Act::Log(format!(
-                    "{} is ourselves (our own announcement)",
-                    tag()
-                )));
-                return;
-            }
-            // A player's id is its key's hash, in rooms and public sessions alike: the
-            // signature just checked is that key's, so nobody passes as another, and
-            // nobody can be first to an id that isn't theirs.
-            if info.id != PeerId::of_key(&signed_by) {
-                ban_session(ss, acts);
-                acts.push(Act::Log(format!(
-                    "{} ({}) claims to be {}, which isn't its key's id ({}): refused",
-                    tag(),
-                    info.name,
-                    info.id,
-                    public::fingerprint(&signed_by)
-                )));
-                return;
-            }
-            // Only public players are told apart by key elsewhere (status, blocking).
-            let key = sh.pubs.as_ref().map(|_| signed_by);
-            let fp = key.as_ref().map(public::fingerprint);
-            if info.game != cx.me.game {
-                ban_session(ss, acts);
-                acts.push(Act::Log(format!(
-                    "{} ({}) is in this room but plays {}, not {}",
-                    tag(),
-                    info.name,
-                    info.game,
-                    cx.me.game
-                )));
-                return;
-            }
-            if let (Some(p), Some(k), Some(fp)) = (&sh.pubs, &key, &fp) {
-                if p.blocked.is_blocked(fp) {
-                    sh.block_addr(from, Some(fp.as_str()), now);
-                    if key_addr != from {
-                        sh.block_addr(key_addr, Some(fp.as_str()), now);
-                    }
-                    ban_session(ss, acts);
-                    acts.push(Act::Log(format!(
-                        "{} is {fp}, on the block list: ignored",
-                        tag()
-                    )));
-                    return;
-                }
-                let friend = p.friends.is_blocked(fp);
-                if p.friends_only && !friend {
-                    ban_session(ss, acts);
-                    acts.push(Act::Log(format!(
-                        "{} is {fp}, not on the friends list (friends-only): refused",
-                        tag()
-                    )));
-                    return;
-                }
-                if !friend && !p.pins.knows_key(k) && sh.new_keys_cooling(from.ip(), now) {
-                    ban_session(ss, acts);
-                    acts.push(Act::Log(format!(
-                        "{} is a new key ({fp}) from the address of a player blocked lately: refused for now",
-                        tag()
-                    )));
-                    return;
-                }
-                // Written to the file once the sessions' lock is let go.
-                acts.push(Act::RememberPin(info.id, *k));
-                if ss
-                    .values()
-                    .filter(|o| o.handshake.is_confirmed() && o.fp.as_deref() == Some(fp.as_str()))
-                    .count()
-                    >= PUBLIC_PER_KEY
+            let (derived, info, key, fp) = {
+                let mut s = slot.inner.lock();
+                if s.removed
+                    || d[HEAD + 56..CONFIRM_AD] != s.eph.blob[..]
+                    || s.handshake.is_confirmed()
                 {
-                    ss.remove(&key_addr);
-                    acts.push(Act::Log(format!("{} is {fp} again: {PUBLIC_PER_KEY} sessions with that key already, refused", tag())));
+                    return;
+                }
+                // Verify the AEAD tag before committing `s.handshake` so a forged
+                // CONFIRM cannot poison a half-open session or block stale-punch eviction.
+                let (ad, sealed) = d.split_at_mut(CONFIRM_AD);
+                let (plain_len, derived) = if s.handshake.peer() == Some(&sender) {
+                    let Some(plain) = s
+                        .handshake
+                        .keys()
+                        .and_then(|k| k.open_in_place_slice(crypto::CONFIRM_COUNTER, ad, sealed))
+                    else {
+                        return;
+                    };
+                    (plain.len(), None)
+                } else {
+                    let Some(k) = Keys::derive(cx.psk, &s.eph, &sender) else {
+                        return;
+                    };
+                    let Some(plain) = k.open_in_place_slice(crypto::CONFIRM_COUNTER, ad, sealed)
+                    else {
+                        return;
+                    };
+                    (plain.len(), Some(k))
+                };
+                let plain = &sealed[..plain_len];
+                // The body is signed with the player's own key, over both sides' fresh
+                // keys, so it can't be replayed or moved to another session.
+                let Some((body, signed_by)) =
+                    public::open_advert(plain, &cx.room_id, &sender, &s.eph.blob)
+                else {
+                    if sh.mode() == Mode::Room {
+                        // In a room only an older PeerParty sends these: the code is right.
+                        s.removed = true;
+                        drop(s);
+                        ban_session(&slot, acts);
+                        acts.push(Act::Log(format!(
+                            "{} has the room code but sent an unsigned handshake: an older peerparty? Everyone in the room needs this version",
+                            tag()
+                        )));
+                    }
+                    return;
+                };
+                let Some(mut info) = PeerInfo::decode(body) else {
+                    return;
+                };
+                info.name = public::sanitize_name(&info.name);
+                if info.id == cx.me.id || cx.signer.is_some_and(|k| k.public() == signed_by) {
+                    s.removed = true;
+                    drop(s);
+                    ban_session(&slot, acts);
+                    acts.push(Act::Log(format!(
+                        "{} is ourselves (our own announcement)",
+                        tag()
+                    )));
+                    return;
+                }
+                // A player's id is its key's hash, in rooms and public sessions alike: the
+                // signature just checked is that key's, so nobody passes as another, and
+                // nobody can be first to an id that isn't theirs.
+                if info.id != PeerId::of_key(&signed_by) {
+                    s.removed = true;
+                    drop(s);
+                    ban_session(&slot, acts);
+                    acts.push(Act::Log(format!(
+                        "{} ({}) claims to be {}, which isn't its key's id ({}): refused",
+                        tag(),
+                        info.name,
+                        info.id,
+                        public::fingerprint(&signed_by)
+                    )));
+                    return;
+                }
+                // Only public players are told apart by key elsewhere (status, blocking).
+                let key = sh.pubs.as_ref().map(|_| signed_by);
+                let fp = key.as_ref().map(public::fingerprint);
+                if info.game != cx.me.game {
+                    s.removed = true;
+                    drop(s);
+                    ban_session(&slot, acts);
+                    acts.push(Act::Log(format!(
+                        "{} ({}) is in this room but plays {}, not {}",
+                        tag(),
+                        info.name,
+                        info.game,
+                        cx.me.game
+                    )));
+                    return;
+                }
+                if let (Some(p), Some(k), Some(fp)) = (&sh.pubs, &key, &fp) {
+                    if p.blocked.is_blocked(fp) {
+                        s.removed = true;
+                        drop(s);
+                        sh.block_addr(from, Some(fp.as_str()), now);
+                        if key_addr != from {
+                            sh.block_addr(key_addr, Some(fp.as_str()), now);
+                        }
+                        ban_session(&slot, acts);
+                        acts.push(Act::Log(format!(
+                            "{} is {fp}, on the block list: ignored",
+                            tag()
+                        )));
+                        return;
+                    }
+                    let friend = p.friends.is_blocked(fp);
+                    if p.friends_only && !friend {
+                        s.removed = true;
+                        drop(s);
+                        ban_session(&slot, acts);
+                        acts.push(Act::Log(format!(
+                            "{} is {fp}, not on the friends list (friends-only): refused",
+                            tag()
+                        )));
+                        return;
+                    }
+                    if !friend && !p.pins.knows_key(k) && sh.new_keys_cooling(from.ip(), now) {
+                        s.removed = true;
+                        drop(s);
+                        ban_session(&slot, acts);
+                        acts.push(Act::Log(format!(
+                            "{} is a new key ({fp}) from the address of a player blocked lately: refused for now",
+                            tag()
+                        )));
+                        return;
+                    }
+                    // Written to the file once the sessions' lock is let go.
+                    acts.push(Act::RememberPin(info.id, *k));
+                }
+                (derived, info, key, fp)
+            };
+            let others: Vec<(SocketAddr, Arc<SessionSlot>)> = sh
+                .sessions
+                .read()
+                .iter()
+                .map(|(a, s)| (*a, s.clone()))
+                .collect();
+            if let (Some(_), Some(fp_str)) = (&sh.pubs, fp.as_deref()) {
+                let mut same_key = 0usize;
+                for (_, other_slot) in &others {
+                    if Arc::ptr_eq(other_slot, &slot) {
+                        continue;
+                    }
+                    let o = other_slot.inner.lock();
+                    if !o.removed && o.handshake.is_confirmed() && o.fp.as_deref() == Some(fp_str) {
+                        same_key += 1;
+                    }
+                }
+                if same_key >= PUBLIC_PER_KEY {
+                    slot.inner.lock().removed = true;
+                    slot.notify_all();
+                    remove_slot_from_map(sh, key_addr, &slot);
+                    acts.push(Act::Log(format!(
+                        "{} is {fp_str} again: {PUBLIC_PER_KEY} sessions with that key already, refused",
+                        tag()
+                    )));
                     acts.push(Act::Ended(key_addr, false));
                     return;
                 }
             }
-            if let Some(other) = ss.values().find(|o| {
-                o.addr != from
+            let mut dup: Option<(SocketAddr, Arc<SessionSlot>, Duration)> = None;
+            for (other_addr, other_slot) in &others {
+                if Arc::ptr_eq(other_slot, &slot) || *other_addr == from {
+                    continue;
+                }
+                let o = other_slot.inner.lock();
+                if !o.removed
+                    && o.addr != from
                     && o.handshake.is_confirmed()
                     && o.info.as_ref().is_some_and(|i| i.id == info.id)
-            }) {
-                let at = redact::addr(other.addr);
-                let old = other.addr;
-                let quiet = now.duration_since(other.last_rx);
+                {
+                    dup = Some((o.addr, other_slot.clone(), now.duration_since(o.last_rx)));
+                    break;
+                }
+            }
+            if let Some((old, old_slot, quiet)) = dup {
+                let at = redact::addr(old);
                 if quiet < sh.cfg.replace_quiet {
                     // Already up at another of its addresses, and that one is alive: keep it.
                     // This address counts as one that didn't answer, so discovery backs off
                     // it (and lets a found one go) instead of a handshake every 2 s.
-                    ss.remove(&key_addr);
+                    slot.inner.lock().removed = true;
+                    slot.notify_all();
+                    remove_slot_from_map(sh, key_addr, &slot);
                     acts.push(Act::Log(format!(
                         "{} is {} again (already connected at {at})",
                         tag(),
@@ -1352,27 +1625,46 @@ pub(super) fn on_packet_relayed_into(
                     return;
                 }
                 // The old session went quiet: the peer started over (a restarted game).
-                if let Some(gone) = ss.remove(&old) {
+                let old_bridge = {
+                    let mut o = old_slot.inner.lock();
+                    if std::mem::replace(&mut o.removed, true) {
+                        None
+                    } else {
+                        Some(o.bridge.take_bridge())
+                    }
+                };
+                old_slot.notify_all();
+                if let Some(bridge) = old_bridge {
+                    remove_slot_from_map(sh, old, &old_slot);
                     acts.push(Act::Log(format!(
                         "{} is {} again; its old session at {at} has been quiet for {}s: replaced",
                         tag(),
                         info.name,
                         quiet.as_secs()
                     )));
-                    acts.push(Act::Gone(gone.bridge.into_bridge(), false));
+                    acts.push(Act::Gone(bridge, false));
                     acts.push(Act::Ended(old, true));
                 }
             }
             if key_addr != from {
-                let Some(mut migrated) = ss.remove(&key_addr) else {
+                let mut ss = sh.sessions.write();
+                if !ss.get(&key_addr).is_some_and(|cur| Arc::ptr_eq(cur, &slot))
+                    || ss.contains_key(&from)
+                {
                     return;
-                };
-                migrated.addr = from;
-                migrated.set_path(from);
-                migrated.punch_alts.clear();
-                ss.insert(from, migrated);
+                }
+                ss.remove(&key_addr);
+                ss.insert(from, slot.clone());
             }
-            let Some(s) = ss.get_mut(&from) else { return };
+            let mut s = slot.inner.lock();
+            if s.removed || s.handshake.is_confirmed() {
+                return;
+            }
+            if key_addr != from {
+                s.addr = from;
+                s.set_path(from);
+                s.punch_alts.clear();
+            }
             s.handshake.confirm(derived.map(|k| (sender, k)));
             s.last_rx = now;
             // Only now, with the handshake finished: an init alone proves nothing (a
@@ -1407,73 +1699,37 @@ pub(super) fn on_packet_relayed_into(
             }
             // From the session's own address, or from an IPv6 address its peer sent us.
             let (ad, sealed) = d.split_at_mut(HEAD + 8);
-            let (key, plain_len) = if let Some(s) = ss.get(&from) {
-                if !s.handshake.is_confirmed() || !s.replay.fresh(c) {
-                    return;
-                }
-                let Some(plain) = s
-                    .handshake
-                    .keys()
-                    .and_then(|k| k.open_in_place_slice(c, ad, sealed))
-                else {
-                    return;
+            let direct = sh.sessions.read().get(&from).cloned();
+            if let Some(slot) = direct {
+                let pkt = DataPkt {
+                    from,
+                    c,
+                    ad,
+                    sealed,
+                    now,
+                    require_alt: false,
                 };
-                (from, plain.len())
+                try_handle_data_on_slot(sh, from, &slot, pkt, &mut cx, acts);
             } else if from.is_ipv6() {
-                let mut found = None;
-                for (k, s) in ss.iter() {
-                    if !s.handshake.is_confirmed() || !s.alt.contains(&from) || !s.replay.fresh(c) {
-                        continue;
-                    }
-                    if let Some(plain) = s
-                        .handshake
-                        .keys()
-                        .and_then(|keys| keys.open_in_place_slice(c, ad, sealed))
-                    {
-                        found = Some((*k, plain.len()));
+                let candidates: Vec<(SocketAddr, Arc<SessionSlot>)> = sh
+                    .sessions
+                    .read()
+                    .iter()
+                    .map(|(k, v)| (*k, v.clone()))
+                    .collect();
+                for (k, slot) in candidates {
+                    let pkt = DataPkt {
+                        from,
+                        c,
+                        ad,
+                        sealed,
+                        now,
+                        require_alt: true,
+                    };
+                    if try_handle_data_on_slot(sh, k, &slot, pkt, &mut cx, acts) {
                         break;
                     }
                 }
-                let Some(matched) = found else {
-                    return;
-                };
-                matched
-            } else {
-                return;
-            };
-            let plain = &sealed[..plain_len];
-            let Some(s) = ss.get_mut(&key) else { return };
-            s.replay.commit(c);
-            s.last_rx = now;
-            if from == s.path {
-                s.path_rx = now;
-            } else if from != s.addr && !s.path.is_ipv6() {
-                // It decrypted, so it's the peer: prefer the direct IPv6 path.
-                s.set_path(from);
-                s.path_rx = now;
-                s.probe_until = None;
-                acts.push(Act::Log(format!(
-                    "{}: direct over IPv6 now ({})",
-                    redact::addr(key),
-                    tag()
-                )));
-            }
-            let r = frames(s, &mut cx, plain, now, acts);
-            // Acknowledgements may have opened the window for data waiting, or asked for a
-            // resend: sent now, not at the next tick. (An acknowledgement alone waits for
-            // the tick, as a delayed one.)
-            if r.is_ok() && s.stream.wants_send() {
-                s.flush(&mut cx, now);
-            }
-            if let Err(e) = r
-                && let Some(old) = ss.remove(&key)
-            {
-                let leaving = e == LEAVING;
-                if !e.is_empty() && !leaving {
-                    acts.push(Act::Log(format!("{}: {e}", redact::addr(key))));
-                }
-                acts.push(Act::Gone(old.bridge.into_bridge(), leaving));
-                acts.push(Act::Ended(key, true));
             }
         }
         _ => {}
@@ -1597,19 +1853,24 @@ pub(super) fn frames(
 
 pub(super) fn tick_sessions_into(
     sh: &Arc<Shared>,
-    ss: &mut HashMap<SocketAddr, Session>,
     now: Instant,
     acts: &mut ActBuf,
     tx: &mut TxBatch,
 ) {
     let mut cx = sh.cx_batched(tx);
-    let mut remove = Vec::new();
-    let own6 = if ss.values().any(|s| s.handshake.is_confirmed()) {
-        sh.own_v6(now)
-    } else {
-        Vec::new()
-    };
-    for s in ss.values_mut() {
+    let entries: Vec<(SocketAddr, Arc<SessionSlot>)> = sh
+        .sessions
+        .read()
+        .iter()
+        .map(|(a, s)| (*a, s.clone()))
+        .collect();
+    let mut remove: Vec<(SocketAddr, Arc<SessionSlot>, Option<Bridge>, bool, String)> = Vec::new();
+    let mut own6: Option<Vec<SocketAddr>> = None;
+    for (_, slot) in entries {
+        let mut s = slot.inner.lock();
+        if s.removed {
+            continue;
+        }
         if !s.handshake.is_confirmed() {
             let half_open = sh.mode() == Mode::Public
                 && s.inbound
@@ -1633,7 +1894,12 @@ pub(super) fn tick_sessions_into(
                 } else {
                     String::new()
                 };
-                remove.push((s.addr, false, why));
+                s.removed = true;
+                let addr = s.addr;
+                let bridge = s.bridge.take_bridge();
+                drop(s);
+                slot.notify_all();
+                remove.push((addr, slot, bridge, false, why));
             } else {
                 // Fast at first, then once a second: the DHT hands out some junk
                 // addresses, and a real peer that starts punching later gets an
@@ -1663,12 +1929,19 @@ pub(super) fn tick_sessions_into(
             continue;
         }
         if now.duration_since(s.last_rx) >= DEAD_AFTER {
+            s.removed = true;
+            let addr = s.addr;
+            let bridge = s.bridge.take_bridge();
+            drop(s);
+            slot.notify_all();
             remove.push((
-                s.addr,
+                addr,
+                slot,
+                bridge,
                 true,
                 format!(
                     "{} went quiet for {}s: dropped",
-                    redact::addr(s.addr),
+                    redact::addr(addr),
                     DEAD_AFTER.as_secs()
                 ),
             ));
@@ -1679,10 +1952,17 @@ pub(super) fn tick_sessions_into(
             .is_some_and(|b| b.closed.load(Ordering::Relaxed))
         {
             s.send_close(&mut cx, now, false);
+            s.removed = true;
+            let addr = s.addr;
+            let bridge = s.bridge.take_bridge();
+            drop(s);
+            slot.notify_all();
             remove.push((
-                s.addr,
+                addr,
+                slot,
+                bridge,
                 true,
-                format!("{}: the mesh connection closed", redact::addr(s.addr)),
+                format!("{}: the mesh connection closed", redact::addr(addr)),
             ));
             continue;
         }
@@ -1696,63 +1976,92 @@ pub(super) fn tick_sessions_into(
                 && (s.stream.idle() || now.duration_since(since) >= FINISH_FOR)
             {
                 s.send_close(&mut cx, now, false);
+                s.removed = true;
+                let addr = s.addr;
+                let bridge = s.bridge.take_bridge();
+                drop(s);
+                slot.notify_all();
                 remove.push((
-                    s.addr,
+                    addr,
+                    slot,
+                    bridge,
                     true,
-                    format!("{}: the mesh connection finished", redact::addr(s.addr)),
+                    format!("{}: the mesh connection finished", redact::addr(addr)),
                 ));
                 continue;
             }
         }
         s.flush(&mut cx, now);
         if now.saturating_duration_since(s.last_tx()) >= KEEPALIVE {
-            let ping = ping_frame(s, now);
+            let ping = ping_frame(&s, now);
             s.send_plain(&mut cx, &ping, now);
         }
         if cx.sock6.is_some() {
-            if now >= s.next_advert && !own6.is_empty() {
-                s.send_plain(&mut cx, &addrs6_frame(&own6), now);
-                s.next_advert = now + ADVERT_EVERY;
+            if now >= s.next_advert {
+                let addrs6 = own6.get_or_insert_with(|| sh.own_v6(now));
+                if !addrs6.is_empty() {
+                    s.send_plain(&mut cx, &addrs6_frame(addrs6), now);
+                    s.next_advert = now + ADVERT_EVERY;
+                }
             }
             if s.path != s.addr {
                 if now.duration_since(s.path_rx) >= PATH_QUIET {
+                    let addr = s.addr;
                     acts.push(Act::Log(format!(
                         "{}: the IPv6 path went quiet: back to IPv4",
-                        redact::addr(s.addr)
+                        redact::addr(addr)
                     )));
-                    s.set_path(s.addr);
+                    s.set_path(addr);
                 } else if now.duration_since(s.v4_ping) >= KEEPALIVE {
-                    let ping = ping_frame(s, now);
-                    s.send_plain_to(&mut cx, s.addr, &ping, now);
+                    let ping = ping_frame(&s, now);
+                    let to = s.addr;
+                    s.send_plain_to(&mut cx, to, &ping, now);
                     s.v4_ping = now;
                 }
             } else if s.probe_until.is_some_and(|t| now < t) && now >= s.next_probe {
-                let ping = ping_frame(s, now);
+                let ping = ping_frame(&s, now);
                 for a in s.alt.clone() {
                     s.send_plain_to(&mut cx, a, &ping, now);
                 }
                 s.next_probe = now + PROBE_EVERY;
             }
         }
-        if let Some(info) = &s.info
+        if let Some(id) = s.info.as_ref().map(|i| i.id)
             && let BridgeState::Idle { retry_at } = &mut s.bridge
             && now >= *retry_at
         {
-            if sh.host.knows(info.id) {
+            if sh.host.knows(id) {
                 *retry_at = now + Duration::from_secs(5);
             } else {
+                let addr = s.addr;
+                let epoch = s.epoch;
                 s.bridge = BridgeState::Connecting;
-                acts.push(Act::Bridge(s.addr, s.epoch, info.id));
+                acts.push(Act::Bridge(addr, epoch, id));
             }
         }
-    }
-    for (addr, was_up, why) in remove {
-        let Some(s) = ss.remove(&addr) else { continue };
-        if !why.is_empty() {
-            acts.push(Act::Log(why));
+        let notify = s.stream.backlog() < stream::MAX_QUEUED
+            && slot.drain_waiters.load(Ordering::Relaxed) > 0;
+        drop(s);
+        if notify {
+            slot.drained.notify_all();
         }
-        acts.push(Act::Gone(s.bridge.into_bridge(), false));
-        acts.push(Act::Ended(addr, was_up));
+    }
+    if !remove.is_empty() {
+        {
+            let mut ss = sh.sessions.write();
+            for (addr, slot, _, _, _) in &remove {
+                if ss.get(addr).is_some_and(|cur| Arc::ptr_eq(cur, slot)) {
+                    ss.remove(addr);
+                }
+            }
+        }
+        for (addr, _, bridge, was_up, why) in remove {
+            if !why.is_empty() {
+                acts.push(Act::Log(why));
+            }
+            acts.push(Act::Gone(bridge, false));
+            acts.push(Act::Ended(addr, was_up));
+        }
     }
 }
 
@@ -1829,9 +2138,7 @@ mod tests {
                 name: "me".into(),
             },
             stop: AtomicBool::new(false),
-            sessions: Mutex::new(HashMap::new()),
-            drained: Condvar::new(),
-            drain_waiters: std::sync::atomic::AtomicUsize::new(0),
+            sessions: RwLock::new(HashMap::new()),
             workers: Arc::new(Workers::default()),
             naps: Naps::default(),
             ended: Mutex::new(Vec::new()),
@@ -1864,9 +2171,9 @@ mod tests {
         let now = Instant::now();
         let sh = test_shared(now);
         let from: SocketAddr = "127.0.0.1:45678".parse().unwrap();
-        let mut ss = HashMap::new();
-        ss.insert(from, Session::new(from, 1, now, false, Mode::Room));
-        let our_blob = ss[&from].eph.blob;
+        let slot = SessionSlot::new(Session::new(from, 1, now, false, Mode::Room));
+        let our_blob = slot.inner.lock().eph.blob;
+        sh.sessions.write().insert(from, slot.clone());
 
         let attacker = Ephemeral::new();
         let mut forged = head(T_CONFIRM).to_vec();
@@ -1875,30 +2182,34 @@ mod tests {
         forged.extend_from_slice(&our_blob);
         forged.extend_from_slice(&[0xAA; 32]);
 
-        let acts = on_packet(&sh, &mut ss, from, &mut forged, now);
+        let acts = on_packet(&sh, from, &mut forged, now);
         assert!(acts.is_empty());
-        assert!(
-            ss[&from].handshake.peer().is_none(),
-            "forged CONFIRM must not set handshake peer"
-        );
-        assert!(
-            ss[&from].handshake.keys().is_none(),
-            "forged CONFIRM must not set handshake keys"
-        );
-        assert!(!ss[&from].handshake.is_confirmed());
+        {
+            let s = slot.inner.lock();
+            assert!(
+                s.handshake.peer().is_none(),
+                "forged CONFIRM must not set handshake peer"
+            );
+            assert!(
+                s.handshake.keys().is_none(),
+                "forged CONFIRM must not set handshake keys"
+            );
+            assert!(!s.handshake.is_confirmed());
+        }
 
         // Even when a session already has a peer blob, a forged CONFIRM with another
         // sender blob must not overwrite it.
         let real = Ephemeral::new();
-        assert!(ss.get_mut(&from).unwrap().set_peer(&sh.cx(), real.blob));
-        let acts = on_packet(&sh, &mut ss, from, &mut forged, now);
+        assert!(slot.inner.lock().set_peer(&sh.cx(), real.blob));
+        let acts = on_packet(&sh, from, &mut forged, now);
         assert!(acts.is_empty());
+        let s = slot.inner.lock();
         assert_eq!(
-            ss[&from].handshake.peer(),
+            s.handshake.peer(),
             Some(&real.blob),
             "forged CONFIRM must not overwrite handshake peer"
         );
-        assert!(!ss[&from].handshake.is_confirmed());
+        assert!(!s.handshake.is_confirmed());
     }
 
     #[test]
@@ -1907,11 +2218,10 @@ mod tests {
         let sh = test_shared(now);
         let orig: SocketAddr = "127.0.0.1:45678".parse().unwrap();
         let predicted: SocketAddr = "127.0.0.1:45679".parse().unwrap();
-        let mut ss = HashMap::new();
         let mut sess = Session::new(orig, 1, now, false, Mode::Room);
         sess.punch_alts.push(predicted);
         let our_blob = sess.eph.blob;
-        ss.insert(orig, sess);
+        sh.sessions.write().insert(orig, SessionSlot::new(sess));
 
         let peer_eph = Ephemeral::new();
         let peer_key = public::IdentityKey::generate();
@@ -1930,9 +2240,9 @@ mod tests {
         let mut confirm =
             crate::inet::testing::confirm(&sh.cfg.room, &peer_eph, &our_blob, &body).unwrap();
 
-        let acts = on_packet(&sh, &mut ss, predicted, &mut confirm, now);
+        let acts = on_packet(&sh, predicted, &mut confirm, now);
         assert!(
-            ss.is_empty(),
+            sh.sessions.read().is_empty(),
             "rejected predicted-port CONFIRM must remove the session stored under orig"
         );
         let banned: Vec<SocketAddr> = acts
@@ -2262,12 +2572,14 @@ mod tests {
         let peer_keys = Keys::derive(&sh.psk, &peer_eph, &sess.eph.blob).unwrap();
         let keys = sess.handshake.keys_arc().unwrap();
         let tx_state = sess.tx_state.handle();
-        sh.sessions.lock().insert(peer_addr, sess);
+        let slot = SessionSlot::new(sess);
+        sh.sessions.write().insert(peer_addr, slot.clone());
 
-        // Sending a datagram must not acquire `sh.sessions` or `sh.relay_addr`.
+        // Sending a datagram must not acquire `sh.sessions`, the session lock, or `sh.relay_addr`.
         let t1 = now + Duration::from_secs(1);
         {
-            let _ss = sh.sessions.lock();
+            let _ss = sh.sessions.write();
+            let _s = slot.inner.lock();
             let _ra = sh.relay_addr.lock();
             tx_state.send_dgram(&keys, &mut sh.cx(), b"dgram-0", t1);
         }
@@ -2286,8 +2598,7 @@ mod tests {
 
         // Interleaved stream send and keepalive timestamp tracking share the same counter/clock.
         {
-            let mut ss = sh.sessions.lock();
-            let s = ss.get_mut(&peer_addr).unwrap();
+            let mut s = slot.inner.lock();
             assert!(s.last_tx() >= t1);
             s.stream.write(b"stream-1");
             s.flush(&mut sh.cx(), t1);
@@ -2313,8 +2624,166 @@ mod tests {
         assert_eq!(&plain2[3..], b"dgram-2");
 
         // Dropping the session closes `SessionTx` so stale closures stop sending.
-        sh.sessions.lock().remove(&peer_addr);
+        sh.sessions.write().remove(&peer_addr);
+        drop(slot);
         tx_state.send_dgram(&keys, &mut sh.cx(), b"after-drop", t1);
         assert!(peer2_rx.recv_from(&mut buf).is_err());
+    }
+
+    #[test]
+    fn per_session_locks_allow_concurrent_data_and_stream_writes() {
+        use std::io::Write;
+
+        let now = Instant::now();
+        let sh = test_shared(now);
+
+        let peer_a_rx = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        peer_a_rx
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        let peer_a_addr = peer_a_rx.local_addr().unwrap();
+
+        let peer_b_rx = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        peer_b_rx
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        let peer_b_addr = peer_b_rx.local_addr().unwrap();
+
+        let make_confirmed = |addr: SocketAddr, epoch: u64| {
+            let peer_eph = Ephemeral::new();
+            let mut sess = Session::new(addr, epoch, now, false, Mode::Room);
+            assert!(sess.set_peer(&sh.cx(), peer_eph.blob));
+            sess.handshake.confirm(None);
+            let peer_keys = Keys::derive(&sh.psk, &peer_eph, &sess.eph.blob).unwrap();
+            let slot = SessionSlot::new(sess);
+            sh.sessions.write().insert(addr, slot.clone());
+            (slot, peer_keys)
+        };
+
+        let (slot_a, _keys_a) = make_confirmed(peer_a_addr, 1);
+        let (slot_b, keys_b) = make_confirmed(peer_b_addr, 2);
+
+        let mut writer_b = DirectWriter {
+            sh: Arc::downgrade(&sh),
+            slot: slot_b,
+            closed: Arc::new(AtomicBool::new(false)),
+            ours: None,
+            write_timeout: Some(Duration::from_secs(1)),
+            tx: Box::default(),
+        };
+
+        // Hold session A's mutex while exercising session B's DirectWriter and RX path.
+        let _hold_a = slot_a.inner.lock();
+        writer_b.write_all(b"peer-b-stream").unwrap();
+
+        let mut buf = [0u8; 512];
+        let (n, _) = peer_b_rx.recv_from(&mut buf).unwrap();
+        let c = u64::from_le_bytes(buf[HEAD..HEAD + 8].try_into().unwrap());
+        let plain = keys_b.open(c, &buf[..HEAD + 8], &buf[HEAD + 8..n]).unwrap();
+        assert_eq!(plain[0], F_SEG);
+        let seg_len = u16::from_le_bytes([plain[5], plain[6]]) as usize;
+        assert_eq!(&plain[7..7 + seg_len], b"peer-b-stream");
+
+        // Inbound T_DATA (F_PING) for session B also proceeds while session A is locked.
+        let mut ping_pkt = head(T_DATA).to_vec();
+        ping_pkt.extend_from_slice(&0u64.to_le_bytes());
+        let mut ping_body = [0u8; 9];
+        ping_body[0] = F_PING;
+        ping_body[1..9].copy_from_slice(&42u64.to_le_bytes());
+        let sealed = keys_b.seal(0, &ping_pkt, &ping_body);
+        ping_pkt.extend_from_slice(&sealed);
+
+        let acts = on_packet(&sh, peer_b_addr, &mut ping_pkt, now);
+        assert!(acts.is_empty());
+
+        let (n, _) = peer_b_rx.recv_from(&mut buf).unwrap();
+        let c = u64::from_le_bytes(buf[HEAD..HEAD + 8].try_into().unwrap());
+        let pong = keys_b.open(c, &buf[..HEAD + 8], &buf[HEAD + 8..n]).unwrap();
+        assert_eq!(pong[0], F_PONG);
+        assert_eq!(&pong[1..9], &42u64.to_le_bytes());
+    }
+
+    #[test]
+    fn direct_writer_backpressure_wakes_on_own_session_ack_and_removal() {
+        use std::io::Write;
+
+        let now = Instant::now();
+        let sh = test_shared(now);
+        let peer_rx = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        crate::sys::udp_buffers(&peer_rx, 1 << 20);
+        let peer_addr = peer_rx.local_addr().unwrap();
+
+        let peer_eph = Ephemeral::new();
+        let mut sess = Session::new(peer_addr, 1, now, false, Mode::Room);
+        assert!(sess.set_peer(&sh.cx(), peer_eph.blob));
+        sess.handshake.confirm(None);
+        let peer_keys = Keys::derive(&sh.psk, &peer_eph, &sess.eph.blob).unwrap();
+
+        // Fill stream backlog to MAX_QUEUED and flush the initial cwnd into flight.
+        sess.stream.write(&vec![0x5Au8; stream::MAX_QUEUED]);
+        sess.flush(&mut sh.cx(), now);
+        assert!(sess.stream.backlog() >= stream::MAX_QUEUED);
+
+        let slot = SessionSlot::new(sess);
+        sh.sessions.write().insert(peer_addr, slot.clone());
+
+        let mut writer = DirectWriter {
+            sh: Arc::downgrade(&sh),
+            slot: slot.clone(),
+            closed: Arc::new(AtomicBool::new(false)),
+            ours: None,
+            write_timeout: Some(Duration::from_secs(2)),
+            tx: Box::default(),
+        };
+
+        let handle = thread::spawn(move || {
+            writer.write_all(b"after-ack")?;
+            Ok::<DirectWriter, io::Error>(writer)
+        });
+
+        let wait_start = Instant::now();
+        while slot.drain_waiters.load(Ordering::Relaxed) == 0 {
+            assert!(
+                wait_start.elapsed() < Duration::from_secs(1),
+                "DirectWriter did not enter backpressure wait"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+
+        // Deliver an F_ACK freeing the 16 in-flight segments so backlog drops below MAX_QUEUED.
+        let mut ack_pkt = head(T_DATA).to_vec();
+        ack_pkt.extend_from_slice(&0u64.to_le_bytes());
+        let mut ack_body = [0u8; 13];
+        ack_body[0] = F_ACK;
+        ack_body[1..5].copy_from_slice(&16u32.to_le_bytes());
+        ack_body[5..13].copy_from_slice(&0u64.to_le_bytes());
+        let sealed = peer_keys.seal(0, &ack_pkt, &ack_body);
+        ack_pkt.extend_from_slice(&sealed);
+
+        on_packet(&sh, peer_addr, &mut ack_pkt, now);
+        let mut writer = handle.join().unwrap().unwrap();
+
+        // Refill backlog and verify session removal immediately wakes DirectWriter with BrokenPipe.
+        {
+            let mut s = slot.inner.lock();
+            let need = stream::MAX_QUEUED.saturating_sub(s.stream.backlog());
+            if need > 0 {
+                s.stream.write(&vec![0xA5u8; need]);
+            }
+            assert!(s.stream.backlog() >= stream::MAX_QUEUED);
+        }
+        let handle = thread::spawn(move || writer.write_all(b"after-remove"));
+        let wait_start = Instant::now();
+        while slot.drain_waiters.load(Ordering::Relaxed) == 0 {
+            assert!(
+                wait_start.elapsed() < Duration::from_secs(1),
+                "DirectWriter did not re-enter backpressure wait"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+        slot.inner.lock().removed = true;
+        slot.notify_all();
+        let err = handle.join().unwrap().unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
     }
 }

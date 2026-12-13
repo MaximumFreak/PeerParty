@@ -36,13 +36,13 @@ mod session;
 pub mod stream;
 pub mod stun;
 
-use crate::sync::{Condvar, Mutex};
+use crate::sync::{Condvar, Mutex, RwLock};
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, ToSocketAddrs, UdpSocket};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -359,12 +359,11 @@ struct Shared {
     init_key: [u8; 32],
     psk: [u8; 32],
     stop: AtomicBool,
-    sessions: Mutex<HashMap<SocketAddr, Session>>,
-    /// Signalled (with `sessions`) when a session's stream may have room again: a packet
-    /// came (acks), a tick went by, or we're stopping (`bridge`'s readers wait on it).
-    drained: Condvar,
-    /// Number of bridge threads currently waiting on `drained` (incremented under `sessions`).
-    drain_waiters: std::sync::atomic::AtomicUsize,
+    /// Per-session slots behind a read-mostly map lock. Lock order: never acquire
+    /// `sessions` while holding a `SessionSlot::inner` lock, and never lock a
+    /// `SessionSlot::inner` while holding `sessions` (always clone/insert/remove the
+    /// `Arc<SessionSlot>`, drop the map guard, then lock the slot).
+    sessions: RwLock<HashMap<SocketAddr, Arc<SessionSlot>>>,
     workers: Arc<Workers>,
     naps: Naps,
     disc: Mutex<Disc>,
@@ -858,9 +857,7 @@ impl Inet {
             local_port,
             me,
             stop: AtomicBool::new(false),
-            sessions: Mutex::new(HashMap::new()),
-            drained: Condvar::new(),
-            drain_waiters: std::sync::atomic::AtomicUsize::new(0),
+            sessions: RwLock::new(HashMap::new()),
             workers: Arc::new(Workers::default()),
             naps: Naps::default(),
             ended: Mutex::new(Vec::new()),
@@ -967,8 +964,11 @@ impl Inet {
             st.candidates = d.cands.len();
         }
         st.port_map = self.sh.map_note.lock().clone();
-        let s = self.sh.sessions.lock();
-        st.peers = s.values().map(Session::status).collect();
+        let slots: Vec<Arc<SessionSlot>> = self.sh.sessions.read().values().cloned().collect();
+        st.peers = slots
+            .iter()
+            .map(|slot| slot.inner.lock().status())
+            .collect();
         st.peers.sort_by(|a, b| a.tag.cmp(&b.tag));
         st
     }
@@ -1067,21 +1067,31 @@ impl Inet {
         self.release_port_map();
         let now = Instant::now();
         let mut tx = TxBatch::default();
-        let gone: Vec<Session> = {
-            let mut s = self.sh.sessions.lock();
+        let gone: Vec<Arc<SessionSlot>> =
+            self.sh.sessions.write().drain().map(|(_, v)| v).collect();
+        let mut bridges = Vec::new();
+        {
             let mut cx = self.sh.cx_batched(&mut tx);
-            for v in s.values_mut().filter(|v| v.handshake.is_confirmed()) {
-                v.send_close(&mut cx, now, true);
+            for slot in &gone {
+                let bridge = {
+                    let mut v = slot.inner.lock();
+                    v.removed = true;
+                    if v.handshake.is_confirmed() {
+                        v.send_close(&mut cx, now, true);
+                    }
+                    v.bridge.take_bridge()
+                };
+                slot.notify_all();
+                if let Some(b) = bridge {
+                    bridges.push(b);
+                }
             }
-            s.drain().map(|(_, v)| v).collect()
-        };
+        }
         tx.flush(&self.sh.sock, self.sh.sock6.as_ref());
-        for v in gone {
-            if let Some(b) = v.bridge.bridge() {
-                self.sh.host.tunnel_down(b.mesh, true);
-                b.shut();
-                self.sh.host.tunnel_closed(b.mesh);
-            }
+        for b in bridges {
+            self.sh.host.tunnel_down(b.mesh, true);
+            b.shut();
+            self.sh.host.tunnel_closed(b.mesh);
         }
         {
             let d = self.sh.disc.lock();
@@ -1089,7 +1099,6 @@ impl Inet {
                 save_nodes(&self.sh.cfg.node_cache, &x.good_nodes());
             }
         }
-        self.sh.drained.notify_all();
         self.sh.wake_receivers();
         if self.sh.workers.wait_idle(STOP_WAIT) {
             for h in std::mem::take(&mut *self.sh.workers.handles.lock()) {
@@ -1102,29 +1111,11 @@ impl Inet {
     }
 }
 
-/// Maximum datagrams drained per socket wake and `sessions` lock acquisition during bursts.
+/// Maximum datagrams drained per socket wake during bursts.
 const RECV_BATCH: usize = 16;
 
 fn is_tunnel_pkt(d: &[u8]) -> bool {
     d.len() >= HEAD && d[0] == MAGIC && d[1] == PROTO
-}
-
-fn dispatch_session_batch(
-    sh: &Arc<Shared>,
-    acts: &mut ActBuf,
-    tx: &mut TxBatch,
-    f: impl FnOnce(&mut HashMap<SocketAddr, Session>, &mut ActBuf, &mut TxBatch),
-) {
-    let has_waiters = {
-        let mut s = sh.sessions.lock();
-        f(&mut s, acts, tx);
-        sh.drain_waiters.load(Ordering::Relaxed) > 0
-    };
-    tx.flush(&sh.sock, sh.sock6.as_ref());
-    if has_waiters {
-        sh.drained.notify_all();
-    }
-    run(sh, acts);
 }
 
 fn recv_loop(sh: &Arc<Shared>) {
@@ -1163,44 +1154,43 @@ fn recv_loop(sh: &Arc<Shared>) {
         }
 
         if has_session_pkt {
-            dispatch_session_batch(sh, &mut acts, &mut tx, |s, acts, tx| {
-                for &(idx, len, from) in &batch {
-                    let d = &mut bufs[idx][..len];
-                    if is_tunnel_pkt(d) {
-                        on_packet_into(sh, s, from, d, now, acts, tx);
-                    } else if relay_addr == Some(from) {
-                        let fwd = relay::decode(d).and_then(|frame| match frame {
-                            relay::Frame::Forward {
-                                room_tag,
-                                src,
-                                dst,
-                                payload,
-                            } if room_tag == sh.relay_room_tag
-                                && dst == sh.relay_token
-                                && src != sh.relay_token
-                                && is_tunnel_pkt(payload) =>
-                            {
-                                let off = payload.as_ptr() as usize - d.as_ptr() as usize;
-                                Some((src, off, payload.len()))
-                            }
-                            _ => None,
-                        });
-                        if let Some((src, off, plen)) = fwd {
-                            let synth = relay::synthetic_addr(&src);
-                            on_packet_relayed_into(
-                                sh,
-                                s,
-                                synth,
-                                &mut d[off..off + plen],
-                                now,
-                                Some(src),
-                                acts,
-                                tx,
-                            );
+            for &(idx, len, from) in &batch {
+                let d = &mut bufs[idx][..len];
+                if is_tunnel_pkt(d) {
+                    on_packet_into(sh, from, d, now, &mut acts, &mut tx);
+                } else if relay_addr == Some(from) {
+                    let fwd = relay::decode(d).and_then(|frame| match frame {
+                        relay::Frame::Forward {
+                            room_tag,
+                            src,
+                            dst,
+                            payload,
+                        } if room_tag == sh.relay_room_tag
+                            && dst == sh.relay_token
+                            && src != sh.relay_token
+                            && is_tunnel_pkt(payload) =>
+                        {
+                            let off = payload.as_ptr() as usize - d.as_ptr() as usize;
+                            Some((src, off, payload.len()))
                         }
+                        _ => None,
+                    });
+                    if let Some((src, off, plen)) = fwd {
+                        let synth = relay::synthetic_addr(&src);
+                        on_packet_relayed_into(
+                            sh,
+                            synth,
+                            &mut d[off..off + plen],
+                            now,
+                            Some(src),
+                            &mut acts,
+                            &mut tx,
+                        );
                     }
                 }
-            });
+            }
+            tx.flush(&sh.sock, sh.sock6.as_ref());
+            run(sh, &mut acts);
         }
 
         for &(idx, len, from) in &batch {
@@ -1304,14 +1294,14 @@ fn recv6_loop(sh: &Arc<Shared>) {
         {
             continue;
         }
-        dispatch_session_batch(sh, &mut acts, &mut tx, |s, acts, tx| {
-            for &(idx, len, from) in &batch {
-                let d = &mut bufs[idx][..len];
-                if is_v6_pkt(d) {
-                    on_packet_into(sh, s, from, d, now, acts, tx);
-                }
+        for &(idx, len, from) in &batch {
+            let d = &mut bufs[idx][..len];
+            if is_v6_pkt(d) {
+                on_packet_into(sh, from, d, now, &mut acts, &mut tx);
             }
-        });
+        }
+        tx.flush(&sh.sock, sh.sock6.as_ref());
+        run(sh, &mut acts);
     }
 }
 
@@ -1320,16 +1310,9 @@ fn tick_loop(sh: &Arc<Shared>) {
     let mut tx = TxBatch::default();
     while !sh.stop.load(Ordering::Relaxed) {
         let now = Instant::now();
-        let has_waiters = {
-            let mut ss = sh.sessions.lock();
-            tick_sessions_into(sh, &mut ss, now, &mut acts, &mut tx);
-            sh.drain_waiters.load(Ordering::Relaxed) > 0
-        };
+        tick_sessions_into(sh, now, &mut acts, &mut tx);
         tx.flush(&sh.sock, sh.sock6.as_ref());
         run(sh, &mut acts);
-        if has_waiters {
-            sh.drained.notify_all();
-        }
         if sh.naps.nap(TICK) {
             return;
         }

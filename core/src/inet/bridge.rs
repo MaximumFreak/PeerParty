@@ -237,18 +237,19 @@ impl Drop for DirectControl {
 /// Write end of the in-process tunnel, feeding bytes directly from `mesh` into the
 /// session's reliable `Stream` with `stream::MAX_QUEUED` backpressure.
 /// Holds a `Weak<Shared>` so `Inet::stop` can drop the tunnel UDP socket immediately
-/// without waiting for `mesh::Conn`'s sender thread to unwind.
+/// without waiting for `mesh::Conn`'s sender thread to unwind, and a direct
+/// `Arc<SessionSlot>` so stream writes lock only their own session with no map lookup
+/// or cross-peer contention.
 pub struct DirectWriter {
-    sh: Weak<Shared>,
-    addr: SocketAddr,
-    epoch: u64,
-    closed: Arc<AtomicBool>,
+    pub(super) sh: Weak<Shared>,
+    pub(super) slot: Arc<SessionSlot>,
+    pub(super) closed: Arc<AtomicBool>,
     /// Public sessions: our Hello carries our public name, not the LAN one.
-    ours: Option<HelloRewriter>,
-    write_timeout: Option<Duration>,
+    pub(super) ours: Option<HelloRewriter>,
+    pub(super) write_timeout: Option<Duration>,
     /// Reusable TX batch queue for flushing multi-segment stream bursts after releasing
-    /// `Shared::sessions`. Boxed to keep `DirectTunnel` compact.
-    tx: Box<TxBatch>,
+    /// the per-session lock. Boxed to keep `DirectTunnel` compact.
+    pub(super) tx: Box<TxBatch>,
 }
 
 impl DirectWriter {
@@ -261,17 +262,11 @@ impl DirectWriter {
             return Err(io::Error::new(io::ErrorKind::BrokenPipe, "tunnel stopped"));
         };
         let deadline = self.write_timeout.map(|d| Instant::now() + d);
-        let mut ss = sh.sessions.lock();
+        let mut s = self.slot.inner.lock();
         loop {
-            if self.closed.load(Ordering::Relaxed) || sh.stop.load(Ordering::Relaxed) {
+            if self.closed.load(Ordering::Relaxed) || sh.stop.load(Ordering::Relaxed) || s.removed {
                 return Err(io::Error::new(io::ErrorKind::BrokenPipe, "tunnel closed"));
             }
-            let Some(s) = ss.get_mut(&self.addr).filter(|s| s.epoch == self.epoch) else {
-                return Err(io::Error::new(
-                    io::ErrorKind::BrokenPipe,
-                    "tunnel session gone",
-                ));
-            };
             if s.stream.backlog() < stream::MAX_QUEUED {
                 for slice in slices {
                     if !slice.is_empty() {
@@ -282,7 +277,7 @@ impl DirectWriter {
                 // Windows, on every message's way).
                 let mut cx = sh.cx_batched(&mut self.tx);
                 s.flush(&mut cx, Instant::now());
-                drop(ss);
+                drop(s);
                 self.tx.flush(&sh.sock, sh.sock6.as_ref());
                 return Ok(());
             }
@@ -297,15 +292,15 @@ impl DirectWriter {
                 }
                 None => Duration::from_millis(50),
             };
-            struct WaitGuard<'a>(&'a std::sync::atomic::AtomicUsize);
+            struct WaitGuard<'a>(&'a AtomicUsize);
             impl Drop for WaitGuard<'_> {
                 fn drop(&mut self) {
                     self.0.fetch_sub(1, Ordering::Relaxed);
                 }
             }
-            sh.drain_waiters.fetch_add(1, Ordering::Relaxed);
-            let _guard = WaitGuard(&sh.drain_waiters);
-            ss = sh.drained.wait_timeout(ss, wait_for).0;
+            self.slot.drain_waiters.fetch_add(1, Ordering::Relaxed);
+            let _guard = WaitGuard(&self.slot.drain_waiters);
+            s = self.slot.drained.wait_timeout(s, wait_for).0;
         }
     }
 
@@ -420,11 +415,14 @@ impl Bridge {
 /// Connects a confirmed session directly to our mesh in-process (no loopback sockets).
 pub(super) fn start_bridge(sh: &Arc<Shared>, addr: SocketAddr, epoch: u64, id: PeerId) {
     let tag = redact::addr(addr);
+    let Some(slot) = sh.sessions.read().get(&addr).cloned() else {
+        return;
+    };
     let tunnel = {
-        let mut ss = sh.sessions.lock();
-        let Some(s) = ss.get_mut(&addr).filter(|s| s.epoch == epoch) else {
+        let mut s = slot.inner.lock();
+        if s.removed || s.epoch != epoch {
             return;
-        };
+        }
         let Some(info) = &s.info else {
             s.bridge = BridgeState::Idle {
                 retry_at: Instant::now(),
@@ -446,14 +444,14 @@ pub(super) fn start_bridge(sh: &Arc<Shared>, addr: SocketAddr, epoch: u64, id: P
     // Tell the engine what this connection is before any of the peer's bytes reach it.
     sh.host.tunnel_up(mesh, tunnel);
     let dgram_parts = {
-        let mut ss = sh.sessions.lock();
-        let Some(s) = ss.get_mut(&addr).filter(|s| s.epoch == epoch) else {
-            drop(ss);
+        let mut s = slot.inner.lock();
+        if s.removed || s.epoch != epoch {
+            drop(s);
             sh.host.tunnel_down(mesh, false);
             return;
-        };
+        }
         let Some(keys) = s.handshake.keys_arc() else {
-            drop(ss);
+            drop(s);
             sh.host.tunnel_down(mesh, false);
             return;
         };
@@ -486,8 +484,7 @@ pub(super) fn start_bridge(sh: &Arc<Shared>, addr: SocketAddr, epoch: u64, id: P
     });
     let tx = DirectWriter {
         sh: Arc::downgrade(sh),
-        addr,
-        epoch,
+        slot: slot.clone(),
         closed: closed.clone(),
         ours: (sh.mode() == Mode::Public).then(HelloRewriter::default),
         write_timeout: None,
@@ -521,18 +518,18 @@ pub(super) fn start_bridge(sh: &Arc<Shared>, addr: SocketAddr, epoch: u64, id: P
     if let Err(e) = sh.host.attach_tunnel(direct, expect) {
         sh.log(&format!("{tag}: tunnel bridge failed: {e}"));
         closed.store(true, Ordering::Relaxed);
-        let bridge = sh
-            .sessions
-            .lock()
-            .get_mut(&addr)
-            .filter(|s| s.epoch == epoch)
-            .and_then(|s| {
+        let bridge = {
+            let mut s = slot.inner.lock();
+            if !s.removed && s.epoch == epoch {
                 let b = s.bridge.take_bridge();
                 s.bridge = BridgeState::Idle {
                     retry_at: Instant::now() + Duration::from_secs(10),
                 };
                 b
-            });
+            } else {
+                None
+            }
+        };
         if let Some(b) = bridge {
             sh.host.tunnel_down(b.mesh, false);
             b.shut();

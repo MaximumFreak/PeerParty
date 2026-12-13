@@ -321,24 +321,31 @@ pub(super) fn unix_now() -> u64 {
 /// Starts a session to `addr` unless there is one: it punches until answered, for
 /// `punch_for` at most.
 pub(super) fn punch(sh: &Arc<Shared>, addr: SocketAddr, punch_for: Duration) -> bool {
-    let mut ss = sh.sessions.lock();
-    if ss.contains_key(&addr) || ss.len() >= sh.max_sessions {
-        return false;
-    }
-    if sh.mode() == Mode::Public
-        && ss.values().filter(|s| s.addr.ip() == addr.ip()).count() >= PUBLIC_PER_IP
-    {
-        return false;
-    }
     let now = Instant::now();
     if sh.is_blocked_addr(addr, now) {
         return false;
     }
-    let mut s = Session::new(addr, sh.epoch(), now, false, sh.mode());
-    s.punch_for = punch_for;
-    s.send_init(&mut sh.cx(), now);
-    ss.insert(addr, s);
-    true
+    let mut tx = TxBatch::default();
+    let inserted = {
+        let mut ss = sh.sessions.write();
+        if ss.contains_key(&addr)
+            || ss.len() >= sh.max_sessions
+            || (sh.mode() == Mode::Public
+                && ss.keys().filter(|k| k.ip() == addr.ip()).count() >= PUBLIC_PER_IP)
+        {
+            false
+        } else {
+            let mut s = Session::new(addr, sh.epoch(), now, false, sh.mode());
+            s.punch_for = punch_for;
+            s.send_init(&mut sh.cx_batched(&mut tx), now);
+            ss.insert(addr, SessionSlot::new(s));
+            true
+        }
+    };
+    if inserted {
+        tx.flush(&sh.sock, sh.sock6.as_ref());
+    }
+    inserted
 }
 
 pub(super) fn disc_loop(sh: &Arc<Shared>) {
@@ -356,25 +363,56 @@ pub(super) fn kick_blocked(sh: &Arc<Shared>) {
     let now = Instant::now();
     let mut acts = ActBuf::default();
     let mut tx = TxBatch::default();
-    {
-        let mut ss = sh.sessions.lock();
+    let entries: Vec<(SocketAddr, Arc<SessionSlot>)> = sh
+        .sessions
+        .read()
+        .iter()
+        .map(|(a, s)| (*a, s.clone()))
+        .collect();
+    let mut to_kick = Vec::new();
+    for (a, slot) in entries {
+        let blocked = {
+            let s = slot.inner.lock();
+            !s.removed && s.fp.as_deref().is_some_and(|f| p.blocked.is_blocked(f))
+        };
+        if blocked {
+            to_kick.push((a, slot));
+        }
+    }
+    if !to_kick.is_empty() {
+        let mut removed = Vec::new();
+        {
+            let mut ss = sh.sessions.write();
+            for (a, slot) in to_kick {
+                if ss.get(&a).is_some_and(|cur| Arc::ptr_eq(cur, &slot)) {
+                    ss.remove(&a);
+                    removed.push((a, slot));
+                }
+            }
+        }
         let mut cx = sh.cx_batched(&mut tx);
-        let gone: Vec<SocketAddr> = ss
-            .values()
-            .filter(|s| s.fp.as_deref().is_some_and(|f| p.blocked.is_blocked(f)))
-            .map(|s| s.addr)
-            .collect();
-        for a in gone {
-            let Some(mut s) = ss.remove(&a) else { continue };
-            s.send_close(&mut cx, now, true);
-            sh.block_addr(a, s.fp.as_deref(), now);
-            acts.push(Act::Log(format!(
-                "{} ({}) is on the block list: dropped",
-                redact::addr(a),
-                s.fp.as_deref().unwrap_or("?")
-            )));
-            acts.push(Act::Gone(s.bridge.take_bridge(), true));
-            acts.push(Act::Ban(a));
+        for (a, slot) in removed {
+            let (already_removed, bridge, fp) = {
+                let mut s = slot.inner.lock();
+                let already = std::mem::replace(&mut s.removed, true);
+                if already {
+                    (true, None, None)
+                } else {
+                    s.send_close(&mut cx, now, true);
+                    (false, s.bridge.take_bridge(), s.fp.clone())
+                }
+            };
+            slot.notify_all();
+            if !already_removed {
+                sh.block_addr(a, fp.as_deref(), now);
+                acts.push(Act::Log(format!(
+                    "{} ({}) is on the block list: dropped",
+                    redact::addr(a),
+                    fp.as_deref().unwrap_or("?")
+                )));
+                acts.push(Act::Gone(bridge, true));
+                acts.push(Act::Ban(a));
+            }
         }
     }
     tx.flush(&sh.sock, sh.sock6.as_ref());
@@ -491,11 +529,12 @@ pub(super) fn disc_tick(sh: &Arc<Shared>, now: Instant) {
         }
     }
     // DHT: announce and look up this hour's topic (and the last hour's, early on).
-    let connected = sh
-        .sessions
-        .lock()
-        .values()
-        .any(|s| s.handshake.is_confirmed());
+    let connected = {
+        let slots: Vec<Arc<SessionSlot>> = sh.sessions.read().values().cloned().collect();
+        slots
+            .iter()
+            .any(|slot| slot.inner.lock().handshake.is_confirmed())
+    };
     if let Some(x) = &mut d.dht {
         let slot = unix_now() / SLOT_SECS;
         for done in x.tick(now) {
@@ -606,12 +645,17 @@ pub(super) fn disc_tick(sh: &Arc<Shared>, now: Instant) {
         v.into_iter().map(|(a, c)| (*a, c.answered)).collect()
     };
     let mut room = {
-        let ss = sh.sessions.lock();
+        let slots: Vec<Arc<SessionSlot>> = sh.sessions.read().values().cloned().collect();
         let cap = sh.max_sessions * PUNCHING_QUARTERS / 4;
         cap.saturating_sub(
-            ss.values()
-                .filter(|s| {
-                    !s.inbound && !s.handshake.is_confirmed() && s.handshake.peer().is_none()
+            slots
+                .iter()
+                .filter(|slot| {
+                    let s = slot.inner.lock();
+                    !s.removed
+                        && !s.inbound
+                        && !s.handshake.is_confirmed()
+                        && s.handshake.peer().is_none()
                 })
                 .count(),
         )
@@ -669,26 +713,40 @@ pub(super) fn disc_tick(sh: &Arc<Shared>, now: Instant) {
             .map(|(t, _)| *t)
             .collect();
         if !due_tokens.is_empty() {
-            let mut ss = sh.sessions.lock();
-            for token in due_tokens {
-                let already_direct = ss.values().any(|s| {
-                    s.handshake.is_confirmed()
-                        && s.info
-                            .as_ref()
-                            .is_some_and(|i| relay::peer_token(&sh.init_key, &i.id) == token)
-                });
-                if already_direct {
-                    continue;
+            let slots: Vec<Arc<SessionSlot>> = sh.sessions.read().values().cloned().collect();
+            let mut direct_tokens = HashSet::new();
+            for slot in &slots {
+                let s = slot.inner.lock();
+                if !s.removed
+                    && s.handshake.is_confirmed()
+                    && let Some(i) = &s.info
+                {
+                    direct_tokens.insert(relay::peer_token(&sh.init_key, &i.id));
                 }
-                let synth = relay::synthetic_addr(&token);
-                if ss.contains_key(&synth) || ss.len() >= sh.max_sessions {
-                    continue;
+            }
+            let mut tx = TxBatch::default();
+            let mut opened = Vec::new();
+            {
+                let mut ss = sh.sessions.write();
+                let mut cx = sh.cx_batched(&mut tx);
+                for token in due_tokens {
+                    if direct_tokens.contains(&token) {
+                        continue;
+                    }
+                    let synth = relay::synthetic_addr(&token);
+                    if ss.contains_key(&synth) || ss.len() >= sh.max_sessions {
+                        continue;
+                    }
+                    let mut s = Session::new(synth, sh.epoch(), now, false, sh.mode());
+                    s.punch_for = PUNCH_FOR;
+                    s.set_relay_token(Some(token));
+                    s.send_init(&mut cx, now);
+                    ss.insert(synth, SessionSlot::new(s));
+                    opened.push(synth);
                 }
-                let mut s = Session::new(synth, sh.epoch(), now, false, sh.mode());
-                s.punch_for = PUNCH_FOR;
-                s.set_relay_token(Some(token));
-                s.send_init(&mut sh.cx(), now);
-                ss.insert(synth, s);
+            }
+            tx.flush(&sh.sock, sh.sock6.as_ref());
+            for synth in opened {
                 sh.log(&format!(
                     "relay: initiating encrypted tunnel to {}",
                     redact::addr(synth)
