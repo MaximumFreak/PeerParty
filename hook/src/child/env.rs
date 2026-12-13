@@ -1,0 +1,214 @@
+/// An environment block, as CreateProcess takes it.
+pub(super) enum Block {
+    Wide(Vec<u16>),
+    Ansi(Vec<u8>),
+}
+
+/// Whether an environment entry ("NAME=value") is one of PeerParty's.
+fn is_ours<T: Copy + Into<u32>>(entry: &[T]) -> bool {
+    const PREFIX: &[u8] = b"PEERPARTY_";
+    entry.len() >= PREFIX.len()
+        && entry
+            .iter()
+            .zip(PREFIX)
+            .all(|(&c, &p)| c.into() < 128 && (c.into() as u8).to_ascii_uppercase() == p)
+}
+
+/// PeerParty variables stripped when spawning a companion server child: UI, overlay
+/// IPC, split-screen viewport/capture/input/GPU/CPU caps, and variables replaced
+/// explicitly for the companion (`PEERPARTY_DEDICATED`, `PEERPARTY_GAME`,
+/// `PEERPARTY_COMPANION_OF`). Launcher-only UI variables (`PEERPARTY_UI_SCALE`,
+/// `PEERPARTY_COUCH`) are not read by the hook and are intentionally left out.
+const COMPANION_STRIP: &[&str] = &[
+    peerparty_protocol::env::PIPE,
+    peerparty_protocol::env::IPC,
+    peerparty_protocol::env::FRAME,
+    peerparty_protocol::env::DRAW,
+    peerparty_protocol::env::VOICE,
+    peerparty_protocol::env::VOICE_AEC,
+    peerparty_protocol::env::INSTANCE,
+    peerparty_protocol::env::INPUT_SHM,
+    peerparty_protocol::env::VRAM_SHARE,
+    peerparty_protocol::env::CPU_CORES,
+    peerparty_protocol::env::SCREEN_OFF,
+    peerparty_protocol::env::COMPOSITOR,
+    peerparty_protocol::env::DXVK,
+    peerparty_protocol::env::D3D9ON12,
+    peerparty_protocol::env::DMABUF_SOCK,
+    peerparty_protocol::env::VK_LAYER,
+    peerparty_protocol::env::GL_LAYER,
+    peerparty_protocol::env::GL_SKIP_SWAP,
+    peerparty_protocol::env::VK_VIRTUAL_SWAPCHAIN,
+    peerparty_protocol::env::DXGI_VIRTUAL_SWAPCHAIN,
+    peerparty_protocol::env::PAD_STANDBY,
+    peerparty_protocol::env::SAVE_WATCH,
+    peerparty_protocol::env::COPY_SAVES,
+    peerparty_protocol::env::PUBLIC,
+    peerparty_protocol::env::PUBLIC_PORT,
+    peerparty_protocol::env::INET_PORT,
+    peerparty_protocol::env::FOLLOW,
+    peerparty_protocol::env::DEDICATED,
+    peerparty_protocol::env::GAME,
+    peerparty_protocol::env::COMPANION_OF,
+];
+
+/// Whether an environment entry ("NAME=value") has a name in `COMPANION_STRIP`.
+fn is_companion_strip<T: Copy + Into<u32>>(entry: &[T]) -> bool {
+    let eq = entry
+        .iter()
+        .position(|&c| c.into() == b'=' as u32)
+        .unwrap_or(entry.len());
+    let name = &entry[..eq];
+    COMPANION_STRIP.iter().any(|&strip| {
+        name.len() == strip.len()
+            && name
+                .iter()
+                .zip(strip.bytes())
+                .all(|(&c, s)| c.into() < 128 && (c.into() as u8).to_ascii_uppercase() == s)
+    })
+}
+
+/// Case-insensitive ASCII/Unicode key sort for Win32 environment blocks (`CreateProcessW`
+/// expects entries sorted alphabetically by variable name).
+fn env_key_upper<T: Copy + Into<u32>>(entry: &[T]) -> Vec<u32> {
+    let eq = entry
+        .iter()
+        .position(|&c| c.into() == b'=' as u32)
+        .unwrap_or(entry.len());
+    entry[..eq]
+        .iter()
+        .map(|&c| {
+            let u = c.into();
+            if u < 128 {
+                (u as u8).to_ascii_uppercase() as u32
+            } else {
+                u
+            }
+        })
+        .collect()
+}
+
+/// Copies an environment block without `COMPANION_STRIP` entries and appends `extras`,
+/// encoding each `KEY=VALUE` pair via `push`.
+///
+/// # Safety
+/// `block` points at a whole environment block ending in an empty entry.
+pub(super) unsafe fn companion_block<T: Copy + Into<u32> + From<u8>>(
+    block: *const T,
+    extras: &[(&str, String)],
+    push: impl Fn(&str, &mut Vec<T>),
+) -> Vec<T> {
+    let mut entries: Vec<Vec<T>> = Vec::new();
+    let mut at = block;
+    loop {
+        let len = (0..)
+            .take_while(|&i| unsafe { *at.add(i) }.into() != 0)
+            .count();
+        if len == 0 {
+            break;
+        }
+        let entry = unsafe { std::slice::from_raw_parts(at, len) };
+        if !is_companion_strip(entry) {
+            entries.push(entry.to_vec());
+        }
+        at = unsafe { at.add(len + 1) };
+    }
+    for (k, v) in extras {
+        let mut line = Vec::new();
+        push(k, &mut line);
+        line.push(T::from(b'='));
+        push(v, &mut line);
+        entries.push(line);
+    }
+    entries.sort_by_key(|a| env_key_upper(a));
+    let mut out = Vec::new();
+    for entry in entries {
+        out.extend_from_slice(&entry);
+        out.push(T::from(0));
+    }
+    if out.is_empty() {
+        out.push(T::from(0));
+    }
+    out.push(T::from(0));
+    out
+}
+
+/// The environment a companion server child gets: the caller's (or this process's)
+/// environment without split-screen/IPC vars, plus `extras`.
+pub(super) fn companion_env(env: usize, unicode: bool, extras: &[(&str, String)]) -> Option<Block> {
+    use windows_sys::Win32::System::Environment::{
+        FreeEnvironmentStringsW, GetEnvironmentStringsW,
+    };
+    let push_wide = |s: &str, out: &mut Vec<u16>| out.extend(s.encode_utf16());
+    let push_ansi = |s: &str, out: &mut Vec<u8>| out.extend_from_slice(s.as_bytes());
+    if env != 0 {
+        return Some(if unicode {
+            Block::Wide(unsafe { companion_block(env as *const u16, extras, push_wide) })
+        } else {
+            Block::Ansi(unsafe { companion_block(env as *const u8, extras, push_ansi) })
+        });
+    }
+    let own = unsafe { GetEnvironmentStringsW() };
+    if own.is_null() {
+        return None;
+    }
+    let block = unsafe { companion_block(own as *const u16, extras, push_wide) };
+    unsafe { FreeEnvironmentStringsW(own) };
+    Some(Block::Wide(block))
+}
+
+/// The entries of a block that ends in an empty one, without PeerParty's; None when it
+/// has none of PeerParty's (it can go as it is).
+///
+/// # Safety
+/// `block` points at a whole environment block.
+pub(super) unsafe fn filter_block<T: Copy + Into<u32>>(block: *const T) -> Option<Vec<T>> {
+    let mut out = Vec::new();
+    let mut dropped = false;
+    let mut at = block;
+    loop {
+        let len = (0..)
+            .take_while(|&i| unsafe { *at.add(i) }.into() != 0)
+            .count();
+        if len == 0 {
+            break;
+        }
+        let entry = unsafe { std::slice::from_raw_parts(at, len) };
+        if is_ours(entry) {
+            dropped = true;
+        } else {
+            out.extend_from_slice(entry);
+            out.push(unsafe { *at.add(len) });
+        }
+        at = unsafe { at.add(len + 1) };
+    }
+    // The block's end: an empty entry (two NULs for an empty block).
+    let nul = unsafe { *at };
+    if out.is_empty() {
+        out.push(nul);
+    }
+    out.push(nul);
+    dropped.then_some(out)
+}
+
+/// The environment a child left alone gets: the one it was given (wide or ANSI), else
+/// this process's, without PeerParty's variables. None: nothing to take out.
+pub(super) fn scrubbed_env(env: usize, unicode: bool) -> Option<Block> {
+    use windows_sys::Win32::System::Environment::{
+        FreeEnvironmentStringsW, GetEnvironmentStringsW,
+    };
+    if env != 0 {
+        return if unicode {
+            unsafe { filter_block(env as *const u16) }.map(Block::Wide)
+        } else {
+            unsafe { filter_block(env as *const u8) }.map(Block::Ansi)
+        };
+    }
+    let own = unsafe { GetEnvironmentStringsW() };
+    if own.is_null() {
+        return None;
+    }
+    let block = unsafe { filter_block(own as *const u16) };
+    unsafe { FreeEnvironmentStringsW(own) };
+    block.map(Block::Wide)
+}
