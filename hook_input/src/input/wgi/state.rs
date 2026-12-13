@@ -1,0 +1,544 @@
+//! Consolidated process-global state for `Windows.Gaming.Input` hooks, controller
+//! learning, axis rest tracking, weak-ref metadata caching, and routing tables.
+
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+
+use peerparty_base::sync::{Mutex, traced};
+use peerparty_protocol::input_shm::{InputSnapshot, VirtualPad};
+use retour::GenericDetour;
+
+use super::super::release;
+use super::abi::{
+    AddEventHandler, GamepadReading, GetVectorView, PutVibration, RawReading, RoGetFactory,
+};
+use crate::log;
+
+pub(super) const GAMEPAD_BIT: u32 = 1;
+pub(super) const RAW_BIT: u32 = 2;
+pub(super) const NAV_BIT: u32 = 4;
+pub(super) const ARCADE_BIT: u32 = 8;
+pub(super) const FLIGHT_BIT: u32 = 16;
+pub(super) const WHEEL_BIT: u32 = 32;
+
+pub(super) const MAX_HELD_RAW: usize = 16;
+
+/// Consecutive mismatched reads before a learnt WGI object is forgotten and re-learnt
+/// (guards against two players pressing the same button at the exact same moment).
+pub(super) const LEARNER_DISAGREES: u32 = 15;
+
+pub(super) struct WgiDetours {
+    pub(super) gamepad: OnceLock<GenericDetour<GamepadReading>>,
+    pub(super) raw: OnceLock<GenericDetour<RawReading>>,
+    pub(super) vibration: OnceLock<GenericDetour<PutVibration>>,
+    pub(super) nav: OnceLock<GenericDetour<GamepadReading>>,
+    pub(super) arcade: OnceLock<GenericDetour<GamepadReading>>,
+    pub(super) flight: OnceLock<GenericDetour<GamepadReading>>,
+    pub(super) wheel: OnceLock<GenericDetour<GamepadReading>>,
+    pub(super) ro_factory: OnceLock<GenericDetour<RoGetFactory>>,
+    pub(super) get_gamepads: OnceLock<GenericDetour<GetVectorView>>,
+    pub(super) get_raws: OnceLock<GenericDetour<GetVectorView>>,
+    pub(super) get_navs: OnceLock<GenericDetour<GetVectorView>>,
+    pub(super) add_gamepad_added: OnceLock<GenericDetour<AddEventHandler>>,
+    pub(super) add_raw_added: OnceLock<GenericDetour<AddEventHandler>>,
+    pub(super) add_nav_added: OnceLock<GenericDetour<AddEventHandler>>,
+}
+
+impl WgiDetours {
+    const fn new() -> Self {
+        Self {
+            gamepad: OnceLock::new(),
+            raw: OnceLock::new(),
+            vibration: OnceLock::new(),
+            nav: OnceLock::new(),
+            arcade: OnceLock::new(),
+            flight: OnceLock::new(),
+            wheel: OnceLock::new(),
+            ro_factory: OnceLock::new(),
+            get_gamepads: OnceLock::new(),
+            get_raws: OnceLock::new(),
+            get_navs: OnceLock::new(),
+            add_gamepad_added: OnceLock::new(),
+            add_raw_added: OnceLock::new(),
+            add_nav_added: OnceLock::new(),
+        }
+    }
+}
+
+pub(super) struct WgiCounters {
+    /// Which of the hooks are in (a slot taken whose hook couldn't be switched on isn't).
+    pub(super) enabled: AtomicU32,
+    pub(super) tried: AtomicU32,
+    pub(super) reads: AtomicU32,
+    pub(super) busy: AtomicBool,
+}
+
+impl WgiCounters {
+    const fn new() -> Self {
+        Self {
+            enabled: AtomicU32::new(0),
+            tried: AtomicU32::new(0),
+            reads: AtomicU32::new(0),
+            busy: AtomicBool::new(false),
+        }
+    }
+}
+
+/// How often an axis was seen in each twentieth of its range (0..=1).
+#[derive(Clone, Copy, Default)]
+pub(super) struct Rest {
+    bins: [u16; 21],
+}
+
+impl Rest {
+    fn bin(v: f64) -> usize {
+        (v.clamp(0.0, 1.0) * 20.0).round() as usize
+    }
+
+    pub(super) fn saw(&mut self, v: f64) {
+        let b = &mut self.bins[Self::bin(v)];
+        if *b == u16::MAX {
+            for x in &mut self.bins {
+                *x /= 2;
+            }
+        }
+        self.bins[Self::bin(v)] += 1;
+    }
+
+    pub(super) fn rest(&self) -> Option<f64> {
+        let total: u32 = self.bins.iter().map(|&b| u32::from(b)).sum();
+        if total < 120 {
+            return None;
+        }
+        let (i, _) = self.bins.iter().enumerate().max_by_key(|(_, b)| **b)?;
+        Some(i as f64 / 20.0)
+    }
+}
+
+pub(super) fn held_axis(rest: Option<f64>, at_open: f64) -> f64 {
+    match rest {
+        Some(r) => r,
+        None if (at_open - 0.5).abs() < 0.15 => 0.5,
+        None => at_open,
+    }
+}
+
+/// Cached identity metadata for an `IRawGameController` COM object pointer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct RawMeta {
+    pub(super) vid: u16,
+    pub(super) pid: u16,
+    /// Stable WGI device ID (`wgi_stable_id` of `NonRoamableId`).
+    pub(super) wgi_id: u64,
+    /// `hid_instance_key` extracted from `NonRoamableId` when it carries a HID path (`0` if unavailable).
+    pub(super) hid_inst: u64,
+}
+
+struct RawMetaEntry {
+    raw: usize,
+    /// Owned `IWeakReference*` for `raw`: does not keep the controller alive, and
+    /// resolves to null once the original COM instance is destroyed so pointer reuse
+    /// (ABA) across disconnect/reconnect cannot return stale metadata.
+    weak_ref: usize,
+    meta: Option<RawMeta>,
+}
+
+pub(super) struct RawMetaCache {
+    entries: Mutex<Vec<RawMetaEntry>>,
+}
+
+impl RawMetaCache {
+    pub(super) const fn new() -> Self {
+        Self {
+            entries: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub(super) fn get_or_query(
+        &self,
+        raw: usize,
+        add_ref: impl Fn(usize),
+        is_alive: impl Fn(usize) -> bool,
+        release_weak: impl Fn(usize),
+        get_weak: impl Fn(usize) -> usize,
+        query: impl Fn(usize) -> Option<RawMeta>,
+    ) -> Option<RawMeta> {
+        if raw == 0 {
+            return None;
+        }
+        // Take a local strong ref to the cached `IWeakReference` under the lock, then
+        // run `Resolve`/`Release` outside the lock so no blocking or re-entrant COM call
+        // executes while holding `entries`.
+        let cached = {
+            let entries = self.entries.lock();
+            entries.iter().find(|e| e.raw == raw).map(|e| {
+                add_ref(e.weak_ref);
+                (e.weak_ref, e.meta)
+            })
+        };
+        if let Some((weak_ref, meta)) = cached {
+            if is_alive(weak_ref) {
+                release_weak(weak_ref);
+                return meta;
+            }
+            // Keep `weak_ref` alive across removal so its address cannot be reused by a
+            // concurrent insert before we match `e.weak_ref == weak_ref`.
+            let stale = {
+                let mut entries = self.entries.lock();
+                entries
+                    .iter()
+                    .position(|e| e.raw == raw && e.weak_ref == weak_ref)
+                    .map(|idx| entries.remove(idx).weak_ref)
+            };
+            release_weak(weak_ref);
+            if let Some(wr) = stale {
+                release_weak(wr);
+            }
+        }
+
+        let meta = query(raw);
+        let weak_ref = get_weak(raw);
+        if weak_ref != 0 {
+            let evicted = {
+                let mut entries = self.entries.lock();
+                let ev = if let Some(idx) = entries.iter().position(|e| e.raw == raw) {
+                    Some(entries.remove(idx).weak_ref)
+                } else if entries.len() >= 32 {
+                    Some(entries.remove(0).weak_ref)
+                } else {
+                    None
+                };
+                entries.push(RawMetaEntry {
+                    raw,
+                    weak_ref,
+                    meta,
+                });
+                ev
+            };
+            if let Some(wr) = evicted {
+                release_weak(wr);
+            }
+        }
+        meta
+    }
+
+    pub(super) fn clear(&self, release_weak: impl Fn(usize)) {
+        let drained: Vec<usize> = {
+            let mut entries = self.entries.lock();
+            entries.drain(..).map(|e| e.weak_ref).collect()
+        };
+        for wr in drained {
+            release_weak(wr);
+        }
+    }
+}
+
+/// The copy's own physical controller among one class's objects, learnt for one seat
+/// (`super::super::seat_stamp`): the one whose buttons went down with the copy's
+/// controller's, verified against ongoing reads so a coincidence self-corrects.
+pub(super) struct Learner {
+    what: &'static str,
+    /// Lock-free seqlock mirror of `learnt`: odd `cached_gen` while updating,
+    /// `cached_this == 0` when unlearnt.
+    cached_gen: AtomicU32,
+    cached_stamp: AtomicU64,
+    cached_this: AtomicUsize,
+    learnt: Mutex<Option<(u64, usize, u32)>>,
+}
+
+impl Learner {
+    pub(super) const fn new(what: &'static str) -> Self {
+        Learner {
+            what,
+            cached_gen: AtomicU32::new(0),
+            cached_stamp: AtomicU64::new(0),
+            cached_this: AtomicUsize::new(0),
+            learnt: Mutex::new(None),
+        }
+    }
+
+    fn write_cache(&self, stamp: u64, this: usize) {
+        self.cached_gen.fetch_add(1, Ordering::AcqRel);
+        self.cached_stamp.store(stamp, Ordering::Relaxed);
+        self.cached_this.store(this, Ordering::Relaxed);
+        self.cached_gen.fetch_add(1, Ordering::Release);
+    }
+
+    /// Object `this` read `real` buttons while the copy's controller has `own` down.
+    pub(super) fn learn(&self, this: usize, real: u32, own: u32) {
+        let stamp = super::super::seat_stamp();
+        let mut l = self.learnt.lock();
+        if let Some((s, d, ref mut disagrees)) = *l
+            && s == stamp
+        {
+            if d == this {
+                if (real != 0 || own != 0) && real != own {
+                    *disagrees += 1;
+                    if *disagrees >= LEARNER_DISAGREES {
+                        log!(
+                            "input: Windows.Gaming.Input {} {this:#x} disagreed with this copy's controller ({LEARNER_DISAGREES} reads): forgetting and re-learning",
+                            self.what
+                        );
+                        *l = None;
+                        self.write_cache(0, 0);
+                    }
+                } else if own != 0 && real == own {
+                    *disagrees = 0;
+                }
+            }
+            return;
+        }
+        if own == 0 || real != own {
+            return;
+        }
+        log!(
+            "input: Windows.Gaming.Input {} {this:#x} is this copy's controller (its buttons went down with it)",
+            self.what
+        );
+        *l = Some((stamp, this, 0));
+        self.write_cache(stamp, this);
+    }
+
+    /// Whether `this` is the copy's own, once one is learnt for its seat.
+    /// Lock-free on the hot path (WGI is polled at 1000+ Hz per controller).
+    pub(super) fn is(&self, this: usize) -> Option<bool> {
+        let g1 = self.cached_gen.load(Ordering::Acquire);
+        if g1 & 1 == 0 {
+            let d = self.cached_this.load(Ordering::Relaxed);
+            let s = self.cached_stamp.load(Ordering::Relaxed);
+            std::sync::atomic::fence(Ordering::Acquire);
+            if self.cached_gen.load(Ordering::Relaxed) == g1 {
+                return (d != 0 && s == super::super::seat_stamp()).then_some(d == this);
+            }
+        }
+        let l = *self.learnt.lock();
+        l.filter(|(s, _, _)| *s == super::super::seat_stamp())
+            .map(|(_, d, _)| d == this)
+    }
+
+    pub(super) fn forget(&self) {
+        let mut l = self.learnt.lock();
+        *l = None;
+        self.write_cache(0, 0);
+    }
+}
+
+/// Consolidated process-global state for the Windows.Gaming.Input hook layer.
+///
+/// # Lock discipline
+/// - **`axes` before `rest`**: `raw_reading` holds `axes` while locking `rest`; never
+///   acquire `axes` while holding `rest`.
+/// - **`raw_meta` never crosses COM**: `RawMetaCache::get_or_query` takes a local
+///   `IWeakReference::AddRef` under its lock and releases the lock before calling
+///   `Resolve`, `Release`, `GetWeakReference`, or `query_raw_meta`.
+/// - **Leaf locks**: `one`, `nav_one`, `multi_gamepads`, `stamps`, and each
+///   `Learner::learnt` are leaf locks and must never be nested with any other WGI lock.
+/// - **Lock-free paths**: `detours` are write-once `OnceLock`s, `counters` are atomics,
+///   and `Learner::is` uses a seqlock fast path.
+pub(super) struct WgiState {
+    pub(super) detours: WgiDetours,
+    pub(super) counters: WgiCounters,
+    pub(super) gamepads: Learner,
+    pub(super) navs: Learner,
+    pub(super) raws: Learner,
+    /// The gamepad that carries a split-screen copy's controller, and when it was last read.
+    pub(super) one: traced::Mutex<Option<(usize, std::time::Instant)>>,
+    /// The UI navigation controller standing in for the copy's until its own is learnt.
+    pub(super) nav_one: traced::Mutex<Option<(usize, std::time::Instant)>>,
+    /// Multi-pad mapping from `IGamepad` COM object `this` -> `(port, last_read)` when a
+    /// split-screen instance has >1 controllers assigned.
+    pub(super) multi_gamepads: traced::Mutex<(u64, Vec<(usize, usize, std::time::Instant)>)>,
+    /// Each gamepad's last reading handed out: `(gamepad, what it said, its timestamp)`.
+    pub(super) stamps: traced::Mutex<Vec<(usize, VirtualPad, u64)>>,
+    /// Raw controllers' axes when held, per controller (`MAX_HELD_RAW` of them at most).
+    pub(super) axes: traced::Mutex<Vec<(usize, Vec<f64>)>>,
+    /// Where each raw controller's axes sit while passing through.
+    pub(super) rest: traced::Mutex<Vec<(usize, Vec<Rest>)>>,
+    /// Weak-ref-validated metadata cache for `IRawGameController` COM pointers.
+    pub(super) raw_meta: RawMetaCache,
+}
+
+impl WgiState {
+    pub(super) const fn new() -> Self {
+        Self {
+            detours: WgiDetours::new(),
+            counters: WgiCounters::new(),
+            gamepads: Learner::new("gamepad"),
+            navs: Learner::new("UI navigation controller"),
+            raws: Learner::new("raw controller"),
+            one: traced::Mutex::new("input.wgi.one", None),
+            nav_one: traced::Mutex::new("input.wgi.nav_one", None),
+            multi_gamepads: traced::Mutex::new("input.wgi.multi_gamepads", (0, Vec::new())),
+            stamps: traced::Mutex::new("input.wgi.stamps", Vec::new()),
+            axes: traced::Mutex::new("input.wgi.axes", Vec::new()),
+            rest: traced::Mutex::new("input.wgi.rest", Vec::new()),
+            raw_meta: RawMetaCache::new(),
+        }
+    }
+
+    /// Resets all mutable runtime/session state for test isolation.
+    /// Process-lifetime installed detours (`detours`, `counters.enabled`, `counters.busy`)
+    /// are intentionally left intact.
+    #[cfg(test)]
+    pub(super) fn reset(&self) {
+        self.gamepads.forget();
+        self.navs.forget();
+        self.raws.forget();
+        *self.one.lock() = None;
+        *self.nav_one.lock() = None;
+        {
+            let mut g = self.multi_gamepads.lock();
+            g.0 = 0;
+            g.1.clear();
+        }
+        self.stamps.lock().clear();
+        self.axes.lock().clear();
+        self.rest.lock().clear();
+        self.raw_meta.clear(release);
+        self.counters.tried.store(0, Ordering::Relaxed);
+        self.counters.reads.store(0, Ordering::Relaxed);
+    }
+}
+
+pub(super) static STATE: WgiState = WgiState::new();
+
+pub fn take_reads() -> u32 {
+    STATE.counters.reads.swap(0, Ordering::Relaxed)
+}
+
+/// Whether the gamepad and raw controller reads are both hooked (the others come along
+/// when there's such a controller).
+pub(super) fn both() -> bool {
+    STATE.counters.enabled.load(Ordering::Relaxed) & (GAMEPAD_BIT | RAW_BIT)
+        == GAMEPAD_BIT | RAW_BIT
+}
+
+pub fn hidden() {
+    STATE.axes.lock().clear();
+}
+
+/// Controllers changed: the copy's own controllers are learnt again, and what has no
+/// controller to hook through yet is tried again (`input::devices_changed`).
+pub fn devices_changed() {
+    for l in [&STATE.gamepads, &STATE.navs, &STATE.raws] {
+        l.forget();
+    }
+    *STATE.one.lock() = None;
+    *STATE.nav_one.lock() = None;
+    STATE.multi_gamepads.lock().1.clear();
+    STATE.stamps.lock().clear();
+    STATE.axes.lock().clear();
+    STATE.rest.lock().clear();
+    STATE.raw_meta.clear(release);
+    STATE.counters.tried.store(0, Ordering::Relaxed);
+}
+
+/// Port `port`'s controller as a gamepad reads it now: a real XInput pad read in this
+/// process (not the session's copy of it, a tick or two behind), else the session's; a
+/// HID pad the game reads natively isn't echoed here too.
+pub(super) fn own_pad_at(snap: &InputSnapshot, port: usize) -> VirtualPad {
+    super::super::own_pad_at(snap, port)
+        .filter(|p| p.xinput_slot.is_some() || !super::super::own_hid_read(p.hid_key))
+        .unwrap_or_default()
+}
+
+pub(super) fn own_pad(snap: &InputSnapshot) -> VirtualPad {
+    own_pad_at(snap, 0)
+}
+
+pub(super) fn assign_multi_gamepad(
+    this: usize,
+    port_count: usize,
+    now: std::time::Instant,
+) -> Option<usize> {
+    let stamp = super::super::seat_stamp();
+    let mut g = STATE.multi_gamepads.lock();
+    if g.0 != stamp {
+        g.0 = stamp;
+        g.1.clear();
+    }
+    g.1.retain(|(_, _, t)| now.saturating_duration_since(*t) < std::time::Duration::from_secs(2));
+    if let Some((_, port, t)) = g.1.iter_mut().find(|(p, _, _)| *p == this) {
+        *t = now;
+        return (*port < port_count).then_some(*port);
+    }
+    if let Some(free) = (0..port_count).find(|port| !g.1.iter().any(|(_, used, _)| used == port)) {
+        g.1.push((this, free, now));
+        return Some(free);
+    }
+    None
+}
+
+/// The timestamp for gamepad `this`'s reading of `pad`: a new one whenever what it says
+/// changed, else the last one. The real timestamp is the real pad's, which moves only
+/// when that pad does; a game that skips readings whose timestamp didn't move kept the
+/// copy's stick where it was until the pad underneath moved, which could be another
+/// player's.
+pub(super) fn stamp(this: usize, pad: &VirtualPad, real_ts: u64) -> u64 {
+    let mut stamps = STATE.stamps.lock();
+    let same = |a: &VirtualPad, b: &VirtualPad| {
+        (
+            a.connected,
+            a.buttons,
+            a.left_trigger,
+            a.right_trigger,
+            a.thumb_lx,
+            a.thumb_ly,
+            a.thumb_rx,
+            a.thumb_ry,
+        ) == (
+            b.connected,
+            b.buttons,
+            b.left_trigger,
+            b.right_trigger,
+            b.thumb_lx,
+            b.thumb_ly,
+            b.thumb_rx,
+            b.thumb_ry,
+        )
+    };
+    match stamps.iter_mut().find(|(p, _, _)| *p == this) {
+        Some((_, last, ts)) => {
+            if !same(last, pad) {
+                *ts = real_ts.max(ts.saturating_add(1));
+                *last = *pad;
+            }
+            *ts
+        }
+        None => {
+            if stamps.len() >= 16 {
+                stamps.remove(0);
+            }
+            stamps.push((this, *pad, real_ts));
+            real_ts
+        }
+    }
+}
+
+/// Whether controller `this` in `slot` is the one standing in for the copy's controller:
+/// Windows lists every pad connected to the PC, and each answering with it would be a
+/// second controller. The first one read takes it, and another once it hasn't been read
+/// for two seconds (the game let it go).
+fn stand_in(
+    slot: &traced::Mutex<Option<(usize, std::time::Instant)>>,
+    this: usize,
+    now: std::time::Instant,
+) -> bool {
+    let mut one = slot.lock();
+    match *one {
+        Some((p, _)) if p == this => {}
+        Some((_, t)) if now.duration_since(t) < std::time::Duration::from_secs(2) => return false,
+        _ => {}
+    }
+    *one = Some((this, now));
+    true
+}
+
+pub(super) fn the_one(this: usize, now: std::time::Instant) -> bool {
+    stand_in(&STATE.one, this, now)
+}
+
+/// The UI navigation controller standing in for the copy's until its own is learnt.
+pub(super) fn nav_one(this: usize, now: std::time::Instant) -> bool {
+    stand_in(&STATE.nav_one, this, now)
+}
