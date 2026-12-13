@@ -410,7 +410,7 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
                 ensure_steam_client_ready_for_direct_launch();
             }
             let mut cmd = Command::new(&exe);
-            cmd.args(&ticket.args).env("PEERPARTY_COUCH", "1");
+            cmd.args(&ticket.args).env(peerparty_protocol::env::COUCH, "1");
             match cmd.status() {
                 Ok(s) => {
                     handoff_log(&format!("handoff: session process exited with {s}"));

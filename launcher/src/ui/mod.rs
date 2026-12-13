@@ -243,7 +243,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                 .map_or((1280.0, 800.0), |m| (m.bounds.width as f32, m.bounds.height as f32));
             #[cfg(not(unix))]
             let (screen_w, screen_h) = (1280.0, 800.0);
-            let env_scale = std::env::var("PEERPARTY_UI_SCALE").ok();
+            let env_scale = std::env::var(peerparty_protocol::env::UI_SCALE).ok();
             let native_ppp = cc.egui_ctx.native_pixels_per_point().unwrap_or(1.0);
             let target_ppp = couch_target_ppp(couch, screen_w, screen_h, env_scale.as_deref());
             let zoom = if couch || env_scale.is_some() {
@@ -1017,7 +1017,7 @@ impl SessionManager {
         let mut cmd = Command::new(&self.peerparty);
         cmd.arg("--why").args(&args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
         #[cfg(unix)]
-        cmd.env("PEERPARTY_LAUNCHER_PID", std::process::id().to_string());
+        cmd.env(peerparty_protocol::env::LAUNCHER_PID, std::process::id().to_string());
         let mut child = platform::quiet(&mut cmd).spawn()?;
         let pid = child.id();
         let id = self.next_session;

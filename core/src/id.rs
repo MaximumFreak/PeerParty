@@ -147,7 +147,7 @@ impl Identity {
     fn claim_as(dir: &Path, server: bool, game: Option<&str>, want: Option<u32>) -> Identity {
         let tag = game.map(|g| format!(".{}", game_tag(g))).unwrap_or_default();
         // The player's chosen name (the launcher's Settings), else the account's name.
-        let user = std::env::var("PEERPARTY_NAME")
+        let user = std::env::var(crate::env::NAME)
             .ok()
             .map(|n| n.trim().chars().take(32).collect::<String>())
             .filter(|n| !n.is_empty())
@@ -202,7 +202,7 @@ impl Identity {
 /// The name the second and later player copies on this PC go by (the launcher's
 /// "Second player's name", `PEERPARTY_OTHER_NAME`), when one is set.
 fn other_name() -> Option<String> {
-    std::env::var("PEERPARTY_OTHER_NAME")
+    std::env::var(crate::env::OTHER_NAME)
         .ok()
         .map(|n| n.trim().chars().take(32).collect::<String>())
         .filter(|n| !n.is_empty())

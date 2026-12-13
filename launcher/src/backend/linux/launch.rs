@@ -25,9 +25,9 @@ use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
 /// Where Windows' peerparty.exe is, when it isn't beside this program.
-pub const WINDOWS_EXE_VAR: &str = "PEERPARTY_WINDOWS_EXE";
+pub const WINDOWS_EXE_VAR: &str = peerparty_protocol::env::WINDOWS_EXE;
 /// The program a plain Windows program runs under, when the command isn't Proton's.
-pub const WINE_VAR: &str = "PEERPARTY_WINE";
+pub const WINE_VAR: &str = peerparty_protocol::env::WINE;
 
 /// A path as Windows programs under Wine name it: an absolute Unix path is on drive Z:
 /// (`/run/user/1000/f` is `Z:\run\user\1000\f`), which Wine maps to `/`. A relative path

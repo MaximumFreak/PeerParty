@@ -150,6 +150,64 @@ jobs:
           if brittle_unwraps:
               sys.exit("Brittle map/option .unwrap() in core/src, hook/src, or vk_layer/src:\n" + "\n".join(brittle_unwraps))
 
+          # Enforce centralized PEERPARTY_* environment variable constants:
+          # production code outside protocol/src/env.rs (and core/src/env.rs, since
+          # peerparty_core intentionally has no dependency on peerparty_protocol) must
+          # reference env constants instead of raw "PEERPARTY_..." string literals
+          # (compile-time env!()/option_env!() macros syntactically require literals).
+          env_allowlist = {"protocol/src/env.rs", "core/src/env.rs"}
+          env_lit_re = re.compile(r'(?<!\benv!\()(?<!\boption_env!\()"PEERPARTY_[A-Z0-9_]+"')
+          cfg_test_re = re.compile(r"^\s*#\[cfg\((?:test|all\(test\b[^)]*\))\)\]")
+          raw_env_lits = []
+          for member in members:
+              src_dir = pathlib.Path(member) / "src"
+              if not src_dir.is_dir():
+                  continue
+              for f in sorted(src_dir.rglob("*.rs")):
+                  rel = f.as_posix()
+                  if rel in env_allowlist or "test" in f.name or "/tests/" in rel:
+                      continue
+                  lines = f.read_text(encoding="utf-8").splitlines()
+                  if any(l.strip().startswith("#![cfg(test)]") for l in lines[:20]):
+                      continue
+                  in_test_item = False
+                  test_brace_depth = 0
+                  seen_test_brace = False
+                  for i, line in enumerate(lines, 1):
+                      code = line.split("//", 1)[0]
+                      if not in_test_item:
+                          if cfg_test_re.match(code):
+                              in_test_item = True
+                              test_brace_depth = 0
+                              seen_test_brace = False
+                              after = code[cfg_test_re.match(code).end():]
+                              opens = after.count("{")
+                              closes = after.count("}")
+                              if opens > 0:
+                                  seen_test_brace = True
+                                  test_brace_depth += opens - closes
+                                  if test_brace_depth <= 0:
+                                      in_test_item = False
+                              elif ";" in after:
+                                  in_test_item = False
+                              continue
+                      else:
+                          opens = code.count("{")
+                          closes = code.count("}")
+                          if opens > 0:
+                              seen_test_brace = True
+                          test_brace_depth += opens - closes
+                          if (seen_test_brace and test_brace_depth <= 0) or (not seen_test_brace and ";" in code):
+                              in_test_item = False
+                          continue
+                      if env_lit_re.search(code):
+                          raw_env_lits.append(f"{rel}:{i} {line.strip()}")
+          if raw_env_lits:
+              sys.exit(
+                  "Raw PEERPARTY_* string literals outside protocol/src/env.rs (use peerparty_protocol::env::*):\n"
+                  + "\n".join(raw_env_lits)
+              )
+
           print("Hygiene checks passed.")
           EOF
 

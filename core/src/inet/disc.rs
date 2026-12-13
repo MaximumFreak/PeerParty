@@ -540,7 +540,7 @@ pub(super) fn disc_tick(sh: &Arc<Shared>, now: Instant) {
                 } else if c.from_dht {
                     "found on the DHT"
                 } else {
-                    "PEERPARTY_INET_PEERS"
+                    crate::env::INET_PEERS
                 }
             ));
         }

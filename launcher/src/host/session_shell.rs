@@ -172,7 +172,7 @@ impl SessionHost {
         }
         #[cfg(not(windows))]
         {
-            let env_scale = std::env::var("PEERPARTY_UI_SCALE").ok();
+            let env_scale = std::env::var(peerparty_protocol::env::UI_SCALE).ok();
             let couch = crate::ui::want_couch_fullscreen();
             let live_scale = self.compositor.as_ref().and_then(|c| c.monitor_live_scale(mon_idx));
             let per_output = live_scale.is_some()

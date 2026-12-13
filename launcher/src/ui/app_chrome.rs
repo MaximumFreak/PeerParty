@@ -1178,7 +1178,7 @@ impl App {
         self.last_couch_phys_w = rw;
         self.last_couch_phys_h = rh;
         self.last_couch_native_milli = nm;
-        let target_ppp = couch_target_ppp(true, phys_w, phys_h, std::env::var("PEERPARTY_UI_SCALE").ok().as_deref());
+        let target_ppp = couch_target_ppp(true, phys_w, phys_h, std::env::var(peerparty_protocol::env::UI_SCALE).ok().as_deref());
         let zoom = couch_zoom_for_native(target_ppp, native_ppp);
         if (zoom - self.last_couch_zoom).abs() > 0.001 {
             eprintln!(

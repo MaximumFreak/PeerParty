@@ -154,32 +154,41 @@ fn is_ours<T: Copy + Into<u32>>(entry: &[T]) -> bool {
 }
 
 /// PeerParty variables stripped when spawning a companion server child: UI, overlay
-/// IPC, split-screen viewport/input/GPU/CPU caps, and variables replaced explicitly for
-/// the companion (`PEERPARTY_DEDICATED`, `PEERPARTY_GAME`, `PEERPARTY_COMPANION_OF`).
+/// IPC, split-screen viewport/capture/input/GPU/CPU caps, and variables replaced
+/// explicitly for the companion (`PEERPARTY_DEDICATED`, `PEERPARTY_GAME`,
+/// `PEERPARTY_COMPANION_OF`). Launcher-only UI variables (`PEERPARTY_UI_SCALE`,
+/// `PEERPARTY_COUCH`) are not read by the hook and are intentionally left out.
 const COMPANION_STRIP: &[&str] = &[
-    "PEERPARTY_PIPE",
-    "PEERPARTY_IPC",
-    "PEERPARTY_FRAME",
-    "PEERPARTY_DRAW",
-    "PEERPARTY_VOICE",
-    "PEERPARTY_VOICE_AEC",
-    "PEERPARTY_INSTANCE",
-    "PEERPARTY_INPUT_SHM",
-    "PEERPARTY_CAPTURE_SHM",
-    "PEERPARTY_VRAM_SHARE",
-    "PEERPARTY_CPU_CORES",
-    "PEERPARTY_SCREEN_OFF",
-    "PEERPARTY_COMPOSITOR",
-    "PEERPARTY_DXVK",
-    "PEERPARTY_SAVE_WATCH",
-    "PEERPARTY_COPY_SAVES",
-    "PEERPARTY_PUBLIC",
-    "PEERPARTY_PUBLIC_PORT",
-    "PEERPARTY_INET_PORT",
-    "PEERPARTY_FOLLOW",
-    "PEERPARTY_DEDICATED",
-    "PEERPARTY_GAME",
-    "PEERPARTY_COMPANION_OF",
+    peerparty_protocol::env::PIPE,
+    peerparty_protocol::env::IPC,
+    peerparty_protocol::env::FRAME,
+    peerparty_protocol::env::DRAW,
+    peerparty_protocol::env::VOICE,
+    peerparty_protocol::env::VOICE_AEC,
+    peerparty_protocol::env::INSTANCE,
+    peerparty_protocol::env::INPUT_SHM,
+    peerparty_protocol::env::VRAM_SHARE,
+    peerparty_protocol::env::CPU_CORES,
+    peerparty_protocol::env::SCREEN_OFF,
+    peerparty_protocol::env::COMPOSITOR,
+    peerparty_protocol::env::DXVK,
+    peerparty_protocol::env::D3D9ON12,
+    peerparty_protocol::env::DMABUF_SOCK,
+    peerparty_protocol::env::VK_LAYER,
+    peerparty_protocol::env::GL_LAYER,
+    peerparty_protocol::env::GL_SKIP_SWAP,
+    peerparty_protocol::env::VK_VIRTUAL_SWAPCHAIN,
+    peerparty_protocol::env::DXGI_VIRTUAL_SWAPCHAIN,
+    peerparty_protocol::env::PAD_STANDBY,
+    peerparty_protocol::env::SAVE_WATCH,
+    peerparty_protocol::env::COPY_SAVES,
+    peerparty_protocol::env::PUBLIC,
+    peerparty_protocol::env::PUBLIC_PORT,
+    peerparty_protocol::env::INET_PORT,
+    peerparty_protocol::env::FOLLOW,
+    peerparty_protocol::env::DEDICATED,
+    peerparty_protocol::env::GAME,
+    peerparty_protocol::env::COMPANION_OF,
 ];
 
 /// Whether an environment entry ("NAME=value") has a name in `COMPANION_STRIP`.
@@ -1640,7 +1649,7 @@ mod tests {
 
     #[test]
     fn companion_env_strips_ui_and_injects_server_vars() {
-        let raw = "Z_LAST=1\0PATH=C:\\Win\0PEERPARTY_ACTIVE=1\0peerparty_pipe=\\\\.\\pipe\\x\0PEERPARTY_INSTANCE={}\0PEERPARTY_INPUT_SHM=shm\0PEERPARTY_SAVE_WATCH=1\0PEERPARTY_COPY_SAVES=1\0PEERPARTY_PUBLIC=1\0PEERPARTY_PLAYER_SLOT=1\0PEERPARTY_GAME=old\0\0";
+        let raw = "Z_LAST=1\0PATH=C:\\Win\0PEERPARTY_ACTIVE=1\0peerparty_pipe=\\\\.\\pipe\\x\0PEERPARTY_INSTANCE={}\0PEERPARTY_INPUT_SHM=shm\0PEERPARTY_DMABUF_SOCK=/tmp/s\0PEERPARTY_VK_LAYER=1\0PEERPARTY_SAVE_WATCH=1\0PEERPARTY_COPY_SAVES=1\0PEERPARTY_PUBLIC=1\0PEERPARTY_PLAYER_SLOT=1\0PEERPARTY_GAME=old\0\0";
         let wide: Vec<u16> = raw.encode_utf16().collect();
         let extras = [
             ("PEERPARTY_DEDICATED", "1".to_string()),
@@ -1659,6 +1668,8 @@ mod tests {
         assert!(!entries.iter().any(|e| e.to_ascii_uppercase().starts_with("PEERPARTY_PIPE=")));
         assert!(!entries.iter().any(|e| e.starts_with("PEERPARTY_INSTANCE=")));
         assert!(!entries.iter().any(|e| e.starts_with("PEERPARTY_INPUT_SHM=")));
+        assert!(!entries.iter().any(|e| e.starts_with("PEERPARTY_DMABUF_SOCK=")));
+        assert!(!entries.iter().any(|e| e.starts_with("PEERPARTY_VK_LAYER=")));
         assert!(!entries.iter().any(|e| e.starts_with("PEERPARTY_SAVE_WATCH=")));
         assert!(!entries.iter().any(|e| e.starts_with("PEERPARTY_COPY_SAVES=")));
         assert!(!entries.iter().any(|e| e.starts_with("PEERPARTY_PUBLIC=")));

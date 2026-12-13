@@ -255,7 +255,7 @@ fn calls_skipped(name: &str, prefixes: &str) -> bool {
 fn install_locked(exports: &[Export], skip: &HashSet<usize>, swapped: Option<usize>) -> Summary {
     let mut groups: HashMap<usize, Vec<String>> = HashMap::new();
     let mut order = Vec::new();
-    let skip_names = std::env::var("PEERPARTY_CALLS_SKIP").unwrap_or_default();
+    let skip_names = std::env::var(peerparty_protocol::env::CALLS_SKIP).unwrap_or_default();
     let mut left = 0usize;
     for export in exports {
         let addr = export.addr as usize;

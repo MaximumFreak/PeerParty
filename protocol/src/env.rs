@@ -31,6 +31,16 @@ pub const OTHER_NAME: &str = "PEERPARTY_OTHER_NAME";
 pub const SKIP: &str = "PEERPARTY_SKIP";
 /// Each service's mode: `PEERPARTY_MODE_<SDK>` (`mode_env_key`).
 pub const MODE_PREFIX: &str = "PEERPARTY_MODE_";
+pub const MODE_PHOTON: &str = "PEERPARTY_MODE_PHOTON";
+pub const MODE_EOS: &str = "PEERPARTY_MODE_EOS";
+pub const MODE_UGS: &str = "PEERPARTY_MODE_UGS";
+pub const MODE_PLAYFAB: &str = "PEERPARTY_MODE_PLAYFAB";
+pub const MODE_RALLYHERE: &str = "PEERPARTY_MODE_RALLYHERE";
+pub const MODE_DEMONWARE: &str = "PEERPARTY_MODE_DEMONWARE";
+pub const MODE_STEAM: &str = "PEERPARTY_MODE_STEAM";
+pub const MODE_GALAXY: &str = "PEERPARTY_MODE_GALAXY";
+pub const MODE_XBOXLIVE: &str = "PEERPARTY_MODE_XBOXLIVE";
+pub const MODE_STEAMID: &str = "PEERPARTY_MODE_STEAMID";
 /// The game's network for the run: `official` (Official Servers: every networking layer
 /// off and every service on its own servers, only PeerParty's local features left, such as
 /// split screen) or `peerparty` (the default). `official_network` reads it.
@@ -159,6 +169,9 @@ pub const SCREEN_OFF: &str = "PEERPARTY_SCREEN_OFF";
 /// `0` / `off`: disable the cloaked standby controller anchor for unseated split-screen
 /// copies waiting on a physical controller. Unset: on.
 pub const PAD_STANDBY: &str = "PEERPARTY_PAD_STANDBY";
+/// Comma-separated export name prefixes (`*` for every export) left without call-logging
+/// stubs (`hook_rt/src/sys/hook.rs`), for isolating which hooked export a game objects to.
+pub const CALLS_SKIP: &str = "PEERPARTY_CALLS_SKIP";
 
 // --- Read by the LAN core ----------------------------------------------------------------
 
@@ -173,15 +186,60 @@ pub const INTERNET: &str = "PEERPARTY_INTERNET";
 pub const ROOM: &str = "PEERPARTY_ROOM";
 /// Public sessions on (`parse_bool`), and their settings.
 pub const PUBLIC: &str = "PEERPARTY_PUBLIC";
+/// `1` / `on`: restrict a public session to friends only.
+pub const PUBLIC_FRIENDS_ONLY: &str = "PEERPARTY_PUBLIC_FRIENDS_ONLY";
 pub const PUBLIC_NAME: &str = "PEERPARTY_PUBLIC_NAME";
+/// UDP port override for public session hosting.
+pub const PUBLIC_PORT: &str = "PEERPARTY_PUBLIC_PORT";
 pub const PUBLIC_VOICE: &str = "PEERPARTY_PUBLIC_VOICE";
+/// `0`: disable the public DHT for internet play.
+pub const INET_DHT: &str = "PEERPARTY_INET_DHT";
+/// Custom DHT bootstrap nodes (comma/semicolon/space separated; `0` for none).
+pub const INET_BOOTSTRAP: &str = "PEERPARTY_INET_BOOTSTRAP";
+/// Custom STUN servers (comma/semicolon/space separated; `0` for none).
+pub const INET_STUN: &str = "PEERPARTY_INET_STUN";
 /// Internet play's relay setting.
 pub const INET_RELAY: &str = "PEERPARTY_INET_RELAY";
+/// `0`: disable UPnP/NAT-PMP port mapping for internet play.
+pub const INET_PORTMAP: &str = "PEERPARTY_INET_PORTMAP";
+/// UDP port override for internet play.
+pub const INET_PORT: &str = "PEERPARTY_INET_PORT";
+/// Static internet peer endpoints (`host:port`, comma/semicolon/space separated).
+pub const INET_PEERS: &str = "PEERPARTY_INET_PEERS";
+/// `1`: include unredacted internet peer addresses in diagnostic logs (`core/src/redact.rs`).
+pub const INET_DEBUG: &str = "PEERPARTY_INET_DEBUG";
+/// `0`: disable IPv6 for internet play.
+pub const IPV6: &str = "PEERPARTY_IPV6";
+/// `0`: disable UDP LAN discovery beacons.
+pub const LAN_DISCOVERY: &str = "PEERPARTY_LAN_DISCOVERY";
+/// Static LAN peer endpoints (`host:port`, comma/semicolon/space separated).
+pub const PEERS: &str = "PEERPARTY_PEERS";
+/// `1`: bind sockets to `127.0.0.1` and suppress broadcast beacons (tests).
+pub const LOOPBACK: &str = "PEERPARTY_LOOPBACK";
 
 // --- The launcher's own --------------------------------------------------------------------
 
 /// The window's language.
 pub const LANG: &str = "PEERPARTY_LANG";
+/// `1` / `0`: force SteamOS Game Mode / couch fullscreen UI on or off.
+pub const COUCH: &str = "PEERPARTY_COUCH";
+/// Explicit UI scale factor override for the launcher and split-screen session shell.
+pub const UI_SCALE: &str = "PEERPARTY_UI_SCALE";
+/// Linux display backend override (`wayland`, `x11`, or `xwayland`).
+pub const BACKEND: &str = "PEERPARTY_BACKEND";
+/// Linux monitor geometry override (`WxH@Hz`) for monitor enumeration.
+pub const SCREEN: &str = "PEERPARTY_SCREEN";
+/// Absolute directory override for shared Linux/Wine `FileMmap` runtime files.
+pub const RUNTIME_DIR: &str = "PEERPARTY_RUNTIME_DIR";
+/// PID of the parent launcher process, passed to child Linux session hosts for Gamescope
+/// focus handback.
+pub const LAUNCHER_PID: &str = "PEERPARTY_LAUNCHER_PID";
+/// Path to Windows `peerparty.exe` when it isn't beside the Linux launcher.
+pub const WINDOWS_EXE: &str = "PEERPARTY_WINDOWS_EXE";
+/// Wine binary to run plain Windows executables under on Linux when not launched via Proton.
+pub const WINE: &str = "PEERPARTY_WINE";
+/// Custom GitHub OAuth client ID override for Device Flow log uploads.
+pub const GITHUB_CLIENT_ID: &str = "PEERPARTY_GITHUB_CLIENT_ID";
 /// A folder laid out like Steam's (`steamapps\appmanifest_*.acf`, `appcache\librarycache`):
 /// the window's library is only the Steam games in it, none of the PC's own, for
 /// recordings and screenshots that mustn't show them.

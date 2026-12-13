@@ -34,7 +34,7 @@ pub(crate) fn data_dir() -> Option<PathBuf> {
 
 /// `PEERPARTY_DATA_DIR`, when it's set to an absolute path.
 pub(crate) fn data_dir_override() -> Option<PathBuf> {
-    std::env::var_os("PEERPARTY_DATA_DIR").map(PathBuf::from).filter(|p| p.is_absolute())
+    std::env::var_os(crate::env::DATA_DIR).map(PathBuf::from).filter(|p| p.is_absolute())
 }
 
 /// PeerParty's folder (`data_dir`), else one in the temp folder.

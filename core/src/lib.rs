@@ -11,6 +11,7 @@
 //! Nothing here knows about any SDK.
 
 pub mod crypto;
+mod env;
 #[cfg(test)]
 mod fuzz_tests;
 pub mod fwd;
@@ -49,7 +50,7 @@ pub use wire::JoinResult;
 /// nothing listens on the network (the tests: no Windows Firewall prompts). Copies on one
 /// PC still meet through the peer board.
 pub fn loopback_only() -> bool {
-    std::env::var("PEERPARTY_LOOPBACK").is_ok_and(|v| v == "1")
+    std::env::var(env::LOOPBACK).is_ok_and(|v| v == "1")
 }
 
 /// The IPv4 addresses this PC has on its network interfaces (loopback included), as the
