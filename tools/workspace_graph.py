@@ -128,6 +128,11 @@ def _fallback_parse_manifest(text: str) -> dict[str, object]:
     def dep_table_for(sec: str) -> tuple[dict[str, object] | None, str | None]:
         if sec == "workspace.dependencies":
             return ensure_dict(ensure_dict(result, "workspace"), "dependencies"), None
+        if sec.startswith("workspace.dependencies."):
+            return (
+                ensure_dict(ensure_dict(result, "workspace"), "dependencies"),
+                sec[len("workspace.dependencies.") :],
+            )
         if sec in ("dependencies", "dev-dependencies", "build-dependencies"):
             return ensure_dict(result, sec), None
         for prefix in ("dependencies.", "dev-dependencies.", "build-dependencies."):
@@ -135,7 +140,7 @@ def _fallback_parse_manifest(text: str) -> dict[str, object]:
                 tbl = ensure_dict(result, prefix[:-1])
                 return tbl, sec[len(prefix) :]
         m = re.match(
-            r"""^target\.(?:'([^']+)'|"([^"]+)"|([^.]+))\.(dependencies|dev-dependencies|build-dependencies)(?:\.(.+))?$""",
+            r"""^target\.(?:'([^']+)'|"((?:\\.|[^"\\])+)"|([^.]+))\.(dependencies|dev-dependencies|build-dependencies)(?:\.(.+))?$""",
             sec,
         )
         if m:
@@ -197,6 +202,16 @@ def _fallback_parse_manifest(text: str) -> dict[str, object]:
             spec = _parse_inline_dep(rhs)
             if spec:
                 tbl[key] = spec
+        elif "." in key_raw:
+            dep_part, field_part = key_raw.rsplit(".", 1)
+            dep_key = dep_part.strip().strip('"').strip("'")
+            field = field_part.strip().strip('"').strip("'")
+            if dep_key and field == "path":
+                vals = _extract_quoted_strings(rhs)
+                if vals:
+                    ensure_dict(tbl, dep_key)["path"] = vals[0]
+            elif dep_key and field == "workspace" and rhs == "true":
+                ensure_dict(tbl, dep_key)["workspace"] = True
 
     return result
 
@@ -399,6 +414,9 @@ def compute_hook_hash(graph: WorkspaceGraph) -> tuple[str, list[str]]:
     h = hashlib.sha256()
     for rel in files:
         data = (graph.root / rel).read_bytes()
+        # Normalize CRLF -> LF on text files so Windows and Linux checkouts hash identically.
+        if b"\0" not in data:
+            data = data.replace(b"\r\n", b"\n")
         h.update(rel.encode("utf-8"))
         h.update(b"\0")
         h.update(f"{len(data)}\0".encode("ascii"))

@@ -371,11 +371,15 @@ jobs:
           PEERPARTY_HOOKS: none
         run: |
           set -euo pipefail
-          mapfile -t PKGS < <(python3 tools/workspace_graph.py linux-test-pkgs | tr ' ' '\n' | sed '/^$/d')
+          PKGS_OUT="$(python3 tools/workspace_graph.py linux-test-pkgs)"
           ARGS=()
-          for pkg in "${PKGS[@]}"; do
+          for pkg in $PKGS_OUT; do
             ARGS+=(-p "$pkg")
           done
+          if [ "${#ARGS[@]}" -eq 0 ]; then
+            echo "No Linux-testable workspace crates discovered" >&2
+            exit 1
+          fi
           cargo test --locked "${ARGS[@]}"
 
       - name: Build shipping Linux / SteamOS binary and Vulkan capture layer
