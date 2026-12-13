@@ -90,10 +90,23 @@ fn now_ns() -> u64 {
 
 // ---- threads
 
+#[derive(Clone)]
 struct ThreadInfo {
     name: String,
     tid: u32,
     alive: bool,
+}
+
+struct ThreadSnap {
+    id: u64,
+    info: Option<ThreadInfo>,
+}
+
+fn snap_thread(reg: &Registry, id: u64) -> ThreadSnap {
+    ThreadSnap {
+        id,
+        info: reg.threads.get(&id).cloned(),
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -192,33 +205,69 @@ fn os_thread_id() -> u32 {
 
 #[cfg(windows)]
 fn os_thread_name_of_handle(handle: windows_sys::Win32::Foundation::HANDLE) -> Option<String> {
-    use std::sync::OnceLock;
+    use std::sync::atomic::AtomicUsize;
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 
     type GetThreadDescriptionFn =
         unsafe extern "system" fn(windows_sys::Win32::Foundation::HANDLE, *mut *mut u16) -> i32;
 
-    static FN: OnceLock<Option<GetThreadDescriptionFn>> = OnceLock::new();
-    let get_desc = (*FN.get_or_init(|| unsafe {
-        const KERNEL32: &[u16] = &[
-            b'k' as u16,
-            b'e' as u16,
-            b'r' as u16,
-            b'n' as u16,
-            b'e' as u16,
-            b'l' as u16,
-            b'3' as u16,
-            b'2' as u16,
-            0,
-        ];
-        let h = GetModuleHandleW(KERNEL32.as_ptr());
-        if h.is_null() {
-            return None;
-        }
-        let p = GetProcAddress(h, c"GetThreadDescription".as_ptr().cast());
-        p.map(|f| std::mem::transmute::<_, GetThreadDescriptionFn>(f))
-    }))?;
+    // Lock-free cache (0 = unresolved, 1 = unavailable, else fn pointer) so
+    // DllMain(DLL_THREAD_DETACH) -> Drop for Slot can never ABBA-deadlock
+    // against a OnceLock init lock while another thread holds it waiting on
+    // the Windows loader lock inside GetModuleHandleW / GetProcAddress.
+    const UNRESOLVED: usize = 0;
+    const UNAVAILABLE: usize = 1;
+    static FN: AtomicUsize = AtomicUsize::new(UNRESOLVED);
+
+    let cached = FN.load(Ordering::Acquire);
+    let addr = if cached == UNRESOLVED {
+        let resolved = unsafe {
+            const KERNELBASE: &[u16] = &[
+                b'k' as u16,
+                b'e' as u16,
+                b'r' as u16,
+                b'n' as u16,
+                b'e' as u16,
+                b'l' as u16,
+                b'b' as u16,
+                b'a' as u16,
+                b's' as u16,
+                b'e' as u16,
+                0,
+            ];
+            const KERNEL32: &[u16] = &[
+                b'k' as u16,
+                b'e' as u16,
+                b'r' as u16,
+                b'n' as u16,
+                b'e' as u16,
+                b'l' as u16,
+                b'3' as u16,
+                b'2' as u16,
+                0,
+            ];
+            let mut proc = None;
+            for dll in [KERNELBASE, KERNEL32] {
+                let h = GetModuleHandleW(dll.as_ptr());
+                if !h.is_null() {
+                    proc = GetProcAddress(h, c"GetThreadDescription".as_ptr().cast());
+                    if proc.is_some() {
+                        break;
+                    }
+                }
+            }
+            proc.map_or(UNAVAILABLE, |f| f as usize)
+        };
+        FN.store(resolved, Ordering::Release);
+        resolved
+    } else {
+        cached
+    };
+    if addr == UNAVAILABLE {
+        return None;
+    }
+    let get_desc: GetThreadDescriptionFn = unsafe { std::mem::transmute(addr) };
 
     let mut ptr: *mut u16 = std::ptr::null_mut();
     let hr = unsafe { get_desc(handle, &mut ptr) };
@@ -576,58 +625,84 @@ impl<T> Mutex<T> {
         }
         turn.last = Some((sig, now));
         let at = now_ns();
+        // Snapshot thread metadata under REGISTRY and release the lock before
+        // formatting: on Windows, `who()` resolves live thread names via Win32
+        // APIs (OpenThread / GetThreadDescription / GetModuleHandleW /
+        // GetProcAddress), which must never run while holding REGISTRY because
+        // Slot::register / Drop can acquire REGISTRY under the Windows loader
+        // lock (and an inline GetProcAddress hook can re-enter traced::Mutex).
         Some(match kind {
-            Kind::SelfWait => format!(
-                "deadlock: {} waits at {} for \"{}\", which it holds itself since {} (taken at {})",
-                who(&reg, me),
-                place(Some(site)),
-                self.name,
-                age(at, holder.since_ns),
-                place(holder.site)
-            ),
+            Kind::SelfWait => {
+                let me_snap = snap_thread(&reg, me);
+                drop(reg);
+                format!(
+                    "deadlock: {} waits at {} for \"{}\", which it holds itself since {} (taken at {})",
+                    who(&me_snap),
+                    place(Some(site)),
+                    self.name,
+                    age(at, holder.since_ns),
+                    place(holder.site)
+                )
+            }
             Kind::Cycle(n) => {
+                let hops: Vec<(ThreadSnap, Wait, ThreadSnap)> = path[..n]
+                    .iter()
+                    .filter_map(|t| {
+                        let w = *reg.waits.get(t)?;
+                        Some((snap_thread(&reg, *t), w, snap_thread(&reg, w.holder.thread)))
+                    })
+                    .collect();
+                drop(reg);
                 let mut text = format!(
                     "deadlock: cycle of {n} thread{}: ",
                     if n == 1 { "" } else { "s" }
                 );
-                for (i, t) in path[..n].iter().enumerate() {
-                    if let Some(w) = reg.waits.get(t) {
-                        if i > 0 {
-                            text.push_str("; ");
-                        }
-                        text.push_str(&format!(
-                            "{} waits at {} for \"{}\", held by {} since {} (taken at {})",
-                            who(&reg, *t),
-                            place(Some(w.site)),
-                            w.lock,
-                            who(&reg, w.holder.thread),
-                            age(at, w.holder.since_ns),
-                            place(w.holder.site)
-                        ));
+                for (i, (waiter, w, holder_snap)) in hops.iter().enumerate() {
+                    if i > 0 {
+                        text.push_str("; ");
                     }
+                    text.push_str(&format!(
+                        "{} waits at {} for \"{}\", held by {} since {} (taken at {})",
+                        who(waiter),
+                        place(Some(w.site)),
+                        w.lock,
+                        who(holder_snap),
+                        age(at, w.holder.since_ns),
+                        place(w.holder.site)
+                    ));
                 }
                 text
             }
-            Kind::DeadHolder => format!(
-                "lock: \"{}\" is held by a thread that no longer exists, {} (taken at {}, {} ago); {} waits for it at {} since {}",
-                self.name,
-                who(&reg, holder.thread),
-                place(holder.site),
-                age(at, holder.since_ns),
-                who(&reg, me),
-                place(Some(site)),
-                fmt_duration(waited)
-            ),
-            Kind::Long => format!(
-                "lock: {} has waited {} at {} for \"{}\", held by {} for {} (taken at {})",
-                who(&reg, me),
-                fmt_duration(waited),
-                place(Some(site)),
-                self.name,
-                who(&reg, holder.thread),
-                age(at, holder.since_ns),
-                place(holder.site)
-            ),
+            Kind::DeadHolder => {
+                let holder_snap = snap_thread(&reg, holder.thread);
+                let me_snap = snap_thread(&reg, me);
+                drop(reg);
+                format!(
+                    "lock: \"{}\" is held by a thread that no longer exists, {} (taken at {}, {} ago); {} waits for it at {} since {}",
+                    self.name,
+                    who(&holder_snap),
+                    place(holder.site),
+                    age(at, holder.since_ns),
+                    who(&me_snap),
+                    place(Some(site)),
+                    fmt_duration(waited)
+                )
+            }
+            Kind::Long => {
+                let me_snap = snap_thread(&reg, me);
+                let holder_snap = snap_thread(&reg, holder.thread);
+                drop(reg);
+                format!(
+                    "lock: {} has waited {} at {} for \"{}\", held by {} for {} (taken at {})",
+                    who(&me_snap),
+                    fmt_duration(waited),
+                    place(Some(site)),
+                    self.name,
+                    who(&holder_snap),
+                    age(at, holder.since_ns),
+                    place(holder.site)
+                )
+            }
         })
     }
 }
@@ -684,8 +759,9 @@ fn fnv(words: &[u64]) -> u64 {
     })
 }
 
-fn who(reg: &Registry, id: u64) -> String {
-    match reg.threads.get(&id) {
+fn who(snap: &ThreadSnap) -> String {
+    let id = snap.id;
+    match &snap.info {
         Some(t) => {
             #[cfg(windows)]
             let resolved;
