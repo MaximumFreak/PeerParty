@@ -369,7 +369,7 @@ jobs:
       - name: Run Linux workspace tests
         env:
           PEERPARTY_HOOKS: none
-        run: cargo test --locked -p peerparty_core -p peerparty_protocol -p peerparty -p peerparty_vk_layer
+        run: cargo test --locked -p peerparty_base -p peerparty_core -p peerparty_protocol -p peerparty -p peerparty_vk_layer
 
       - name: Build shipping Linux / SteamOS binary and Vulkan capture layer
         env:
