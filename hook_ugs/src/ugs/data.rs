@@ -87,6 +87,16 @@ fn query_param(path: &str, name: &str) -> Option<String> {
     })
 }
 
+fn query_params(path: &str, name: &str) -> Vec<String> {
+    let Some((_, q)) = path.split_once('?') else { return Vec::new() };
+    q.split('&')
+        .filter_map(|kv| {
+            let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
+            (k == name).then(|| percent_decode(v))
+        })
+        .collect()
+}
+
 fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
@@ -191,7 +201,10 @@ pub fn cloud_save(method: &str, path: &str, body: &Json) -> Reply {
     let path_buf = store_path(&owner, access);
     let _guard = crate::sys::lock(&FILES);
     let mut items = load(&path_buf);
-    let keys: Vec<String> = query_param(path, "keys").map(|k| k.split(',').filter(|s| !s.is_empty()).map(str::to_string).collect()).unwrap_or_default();
+    let keys: Vec<String> = query_params(path, "keys")
+        .into_iter()
+        .flat_map(|k| k.split(',').filter(|s| !s.is_empty()).map(str::to_string).collect::<Vec<_>>())
+        .collect();
     let writable = access != "protected" && access != "custom";
     let reply = match (method, op) {
         ("GET", ["items"]) => listing(&items, &keys, true),
@@ -326,6 +339,9 @@ mod tests {
             assert_eq!(cloud_save("POST", &format!("{base}/item-batch"), &good).0, 200);
             let keys = json(&cloud_save("GET", &format!("{base}/keys"), &Json::Null));
             assert_eq!(keys.get("results").as_arr().len(), 2);
+            // Repeated ?keys=a&keys=b query parameters (collectionFormat: multi) return all requested keys.
+            let multi = json(&cloud_save("GET", &format!("{base}/items?keys=level&keys=gold"), &Json::Null));
+            assert_eq!(multi.get("results").as_arr().len(), 2);
             assert_eq!(cloud_save("DELETE", &format!("{base}/items/gold"), &Json::Null).0, 204);
             assert_eq!(cloud_save("DELETE", &format!("{base}/items/gold"), &Json::Null).0, 404);
             // Public data is kept apart; protected data can't be written by the game.

@@ -144,7 +144,7 @@ pub fn names(method: &str, path: &str, body: &Json) -> (u16, String) {
             Some(n) if !n.trim().is_empty() => {
                 let base: String = n.split('#').next().unwrap_or(n).chars().filter(|c| !c.is_whitespace()).take(50).collect();
                 let tag = name_of(player).rsplit('#').next().unwrap_or("0000").to_string();
-                format!("{base}#{tag}")
+                format!("{}#{tag}", if base.is_empty() { "Player" } else { &base })
             }
             _ => name_of(player),
         },
