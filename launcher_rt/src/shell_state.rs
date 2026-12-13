@@ -97,7 +97,7 @@ pub fn gamescope_steam_overlay_active() -> bool {
 
 /// True when the launcher should run in SteamOS Game Mode / couch fullscreen.
 pub fn want_couch_fullscreen() -> bool {
-    if let Ok(v) = std::env::var("PEERPARTY_COUCH") {
+    if let Ok(v) = std::env::var(peerparty_protocol::env::COUCH) {
         let t = v.trim();
         if t == "1" || t.eq_ignore_ascii_case("true") || t.eq_ignore_ascii_case("yes") || t.eq_ignore_ascii_case("on") {
             return true;

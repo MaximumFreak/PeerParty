@@ -88,7 +88,7 @@ pub fn closest(tag: &str) -> Option<usize> {
 /// Sets the language: a code from `LANGS`, or "" (or "auto") for the system's.
 /// `PEERPARTY_LANG` wins over both.
 pub fn set(choice: &str) {
-    let env = std::env::var("PEERPARTY_LANG").ok().filter(|v| !v.trim().is_empty());
+    let env = std::env::var(peerparty_protocol::env::LANG).ok().filter(|v| !v.trim().is_empty());
     let pick = env.as_deref().unwrap_or(choice);
     let i = if pick.is_empty() || pick.eq_ignore_ascii_case("auto") { None } else { closest(pick) };
     let i = i.or_else(|| crate::os::languages().iter().find_map(|t| closest(t))).unwrap_or(0);

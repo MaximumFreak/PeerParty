@@ -103,7 +103,7 @@ pub fn init(module: *mut core::ffi::c_void) {
         // peerparty.exe (PEERPARTY_DATA_DIR), not in the usual folder.
         let named = std::env::var_os(peerparty_protocol::env::DATA_DIR).is_some_and(|d| Path::new(&d).is_absolute());
         if let Some(d) = crate::util::local_store::peerparty_dir() {
-            log!("peerparty folder: {} ({})", d.display(), if named { "PEERPARTY_DATA_DIR" } else { "the usual one" });
+            log!("peerparty folder: {} ({})", d.display(), if named { peerparty_protocol::env::DATA_DIR } else { "the usual one" });
         }
     }
     crate::sys::wine::log_if_present();

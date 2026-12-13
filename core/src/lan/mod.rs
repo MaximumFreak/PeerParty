@@ -821,24 +821,24 @@ impl Env {
     /// (the launcher's "Internet play" switch). A room code or public sessions still has
     /// to be set for there to be anything to switch.
     fn internet() -> bool {
-        crate::env_var("PEERPARTY_INTERNET").is_none_or(|v| !crate::env_off(&v))
+        crate::env_var(crate::env::INTERNET).is_none_or(|v| !crate::env_off(&v))
     }
 
     /// `PEERPARTY_PUBLIC_VOICE`: voice with public players is off unless it's set, and to
     /// something other than 0/off/false/no. A microphone isn't opened to strangers by a
     /// variable that's missing.
     fn public_voice() -> bool {
-        crate::env_var("PEERPARTY_PUBLIC_VOICE").is_some_and(|v| !crate::env_off(&v))
+        crate::env_var(crate::env::PUBLIC_VOICE).is_some_and(|v| !crate::env_off(&v))
     }
 
     /// `PEERPARTY_LAN_DISCOVERY=0`: no beacons or same-PC board.
     fn lan_discovery() -> bool {
-        crate::env_var("PEERPARTY_LAN_DISCOVERY").as_deref() != Some("0")
+        crate::env_var(crate::env::LAN_DISCOVERY).as_deref() != Some("0")
     }
 
     /// `PEERPARTY_PEERS`: extra beacon targets ("host[:port]", comma-separated).
     fn peers() -> Vec<SocketAddr> {
-        crate::env_var("PEERPARTY_PEERS")
+        crate::env_var(crate::env::PEERS)
             .map(|v| crate::env_list(&v))
             .unwrap_or_default()
             .into_iter()

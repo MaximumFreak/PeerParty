@@ -345,7 +345,7 @@ pub fn want_native_wayland(wayland_display: Option<&str>, gamescope: bool, backe
 /// Whether this Linux session should use native Wayland output discovery and presentation.
 pub fn use_native_wayland() -> bool {
     let wl = std::env::var("WAYLAND_DISPLAY").ok();
-    let backend = std::env::var("PEERPARTY_BACKEND").ok();
+    let backend = std::env::var(peerparty_protocol::env::BACKEND).ok();
     want_native_wayland(wl.as_deref(), in_gamescope(), backend.as_deref())
 }
 
@@ -644,7 +644,7 @@ pub fn init_x11_threads() {
 /// DRM sysfs -> 1280x800 default.
 #[cfg(unix)]
 pub fn enumerate_monitors() -> Vec<MonitorInfo> {
-    if let Some((w, h, hz)) = std::env::var("PEERPARTY_SCREEN").ok().as_deref().and_then(parse_mode_line) {
+    if let Some((w, h, hz)) = std::env::var(peerparty_protocol::env::SCREEN).ok().as_deref().and_then(parse_mode_line) {
         return vec![MonitorInfo {
             bounds: MonitorBounds { x: 0, y: 0, width: w, height: h, dpi: 96 },
             name: "Display 1".into(),

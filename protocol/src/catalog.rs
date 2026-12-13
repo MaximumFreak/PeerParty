@@ -2,7 +2,7 @@
 //! place: the launcher's settings and game page, the hook's mode checks, the overlay's
 //! notes and the anti-cheat check all read these tables.
 
-use crate::env::SdkMode;
+use crate::env::{self, SdkMode};
 
 /// How an `auto` service is checked for an answer, once per run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,34 +82,34 @@ const fn sdk(id: &'static str, label: &'static str, env_key: &'static str, auto_
 /// Every service, in the order the launcher lists their modes.
 pub const SDKS: &[SdkEntry] = &[
     // Its wss:// servers end their TLS on the HTTPS server (hook/src/photon/wss.rs).
-    SdkEntry { layer: Some("photon"), uses_https: true, ..sdk("photon", "Photon", "PEERPARTY_MODE_PHOTON", AutoProbe::Tcp { host: "ns.photonengine.io", port: 4533 }) },
+    SdkEntry { layer: Some("photon"), uses_https: true, ..sdk("photon", "Photon", env::MODE_PHOTON, AutoProbe::Tcp { host: "ns.photonengine.io", port: 4533 }) },
     SdkEntry {
         layer: Some("eos"),
         is_lobby_carrier: true,
-        ..sdk("eos", "Epic Online Services", "PEERPARTY_MODE_EOS", AutoProbe::Tcp { host: "api.epicgames.dev", port: 443 })
+        ..sdk("eos", "Epic Online Services", env::MODE_EOS, AutoProbe::Tcp { host: "api.epicgames.dev", port: 443 })
     },
     SdkEntry {
         layer: Some("ugs"),
         uses_https: true,
-        ..sdk("ugs", "Unity Gaming Services", "PEERPARTY_MODE_UGS", AutoProbe::Tcp { host: "player-auth.services.api.unity.com", port: 443 })
+        ..sdk("ugs", "Unity Gaming Services", env::MODE_UGS, AutoProbe::Tcp { host: "player-auth.services.api.unity.com", port: 443 })
     },
-    SdkEntry { layer: Some("playfab"), uses_https: true, ..sdk("playfab", "PlayFab", "PEERPARTY_MODE_PLAYFAB", AutoProbe::Tcp { host: "1.playfabapi.com", port: 443 }) },
+    SdkEntry { layer: Some("playfab"), uses_https: true, ..sdk("playfab", "PlayFab", env::MODE_PLAYFAB, AutoProbe::Tcp { host: "1.playfabapi.com", port: 443 }) },
     // Each title has its own API host, known only from its config (hook/src/rallyhere/): nothing to probe.
-    SdkEntry { layer: Some("rallyhere"), uses_https: true, ..sdk("rallyhere", "RallyHere", "PEERPARTY_MODE_RALLYHERE", AutoProbe::None) },
+    SdkEntry { layer: Some("rallyhere"), uses_https: true, ..sdk("rallyhere", "RallyHere", env::MODE_RALLYHERE, AutoProbe::None) },
     // Its sign-in hosts are each title's own: the domain answering stands in for them.
     SdkEntry {
         layer: Some("demonware"),
         uses_https: true,
-        ..sdk("demonware", "Demonware", "PEERPARTY_MODE_DEMONWARE", AutoProbe::Tcp { host: "demonware.net", port: 443 })
+        ..sdk("demonware", "Demonware", env::MODE_DEMONWARE, AutoProbe::Tcp { host: "demonware.net", port: 443 })
     },
     // Its Web API host's liveness check is answered on the HTTPS server (hook/src/steam/web.rs).
-    SdkEntry { layer: Some("steam"), is_lobby_carrier: true, uses_https: true, ..sdk("steam", "Steam", "PEERPARTY_MODE_STEAM", AutoProbe::SteamClient) },
-    SdkEntry { layer: Some("galaxy"), is_lobby_carrier: true, ..sdk("galaxy", "GOG Galaxy", "PEERPARTY_MODE_GALAXY", AutoProbe::Process("galaxyclient.exe")) },
+    SdkEntry { layer: Some("steam"), is_lobby_carrier: true, uses_https: true, ..sdk("steam", "Steam", env::MODE_STEAM, AutoProbe::SteamClient) },
+    SdkEntry { layer: Some("galaxy"), is_lobby_carrier: true, ..sdk("galaxy", "GOG Galaxy", env::MODE_GALAXY, AutoProbe::Process("galaxyclient.exe")) },
     // Always PeerParty's while its layer is on: there is no mode to read.
-    SdkEntry { layer: Some("xboxlive"), uses_https: true, has_mode_toggle: false, ..sdk("xboxlive", "Xbox Live", "PEERPARTY_MODE_XBOXLIVE", AutoProbe::None) },
+    SdkEntry { layer: Some("xboxlive"), uses_https: true, has_mode_toggle: false, ..sdk("xboxlive", "Xbox Live", env::MODE_XBOXLIVE, AutoProbe::None) },
     // Whether the game gets a SteamID of its own for this PC (lan), keeps steam_api's
     // (official), or the first unless the Steam client runs the game (auto).
-    SdkEntry { default_mode: SdkMode::Auto, is_service: false, ..sdk("steamid", "Steam player ID", "PEERPARTY_MODE_STEAMID", AutoProbe::None) },
+    SdkEntry { default_mode: SdkMode::Auto, is_service: false, ..sdk("steamid", "Steam player ID", env::MODE_STEAMID, AutoProbe::None) },
 ];
 
 /// A service by its id (any case).

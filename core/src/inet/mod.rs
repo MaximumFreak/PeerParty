@@ -186,39 +186,39 @@ impl Config {
     /// `PEERPARTY_PUBLIC_PORT` picks their UDP port; `PEERPARTY_PUBLIC_NAME` the name
     /// shown; the DHT and STUN settings are shared with rooms.
     pub fn public_from_env() -> Result<Option<Config>, String> {
-        if !crate::env_var("PEERPARTY_PUBLIC").is_some_and(|v| crate::env_on(&v)) {
+        if !crate::env_var(crate::env::PUBLIC).is_some_and(|v| crate::env_on(&v)) {
             return Ok(None);
         }
         let mut p = public::PublicCfg::standard();
         // `PEERPARTY_PUBLIC_FRIENDS_ONLY=1`: only keys on the friends list connect.
-        p.friends_only = crate::env_var("PEERPARTY_PUBLIC_FRIENDS_ONLY").is_some_and(|v| crate::env_on(&v));
+        p.friends_only = crate::env_var(crate::env::PUBLIC_FRIENDS_ONLY).is_some_and(|v| crate::env_on(&v));
         // The name public players see: chosen for them, else the one chosen in Settings.
-        p.name = crate::env_var("PEERPARTY_PUBLIC_NAME").or_else(|| crate::env_var("PEERPARTY_NAME"));
+        p.name = crate::env_var(crate::env::PUBLIC_NAME).or_else(|| crate::env_var(crate::env::NAME));
         let mut c = Config::public(p);
-        if let Some(p) = crate::env_var("PEERPARTY_PUBLIC_PORT") {
-            c.port = p.parse().map_err(|_| format!("PEERPARTY_PUBLIC_PORT={p} isn't a port"))?;
+        if let Some(p) = crate::env_var(crate::env::PUBLIC_PORT) {
+            c.port = p.parse().map_err(|_| format!("{}={p} isn't a port", crate::env::PUBLIC_PORT))?;
         }
         c.apply_shared_env();
         Ok(Some(c))
     }
 
     fn apply_shared_env(&mut self) {
-        if crate::env_var("PEERPARTY_INET_DHT").as_deref() == Some("0") {
+        if crate::env_var(crate::env::INET_DHT).as_deref() == Some("0") {
             self.dht = false;
         }
-        if let Some(b) = crate::env_var("PEERPARTY_INET_BOOTSTRAP") {
+        if let Some(b) = crate::env_var(crate::env::INET_BOOTSTRAP) {
             self.bootstrap = crate::env_list(&b);
         }
-        if let Some(s) = crate::env_var("PEERPARTY_INET_STUN") {
+        if let Some(s) = crate::env_var(crate::env::INET_STUN) {
             self.stun = crate::env_list(&s);
         }
-        if let Some(r) = crate::env_var("PEERPARTY_INET_RELAY") {
+        if let Some(r) = crate::env_var(crate::env::INET_RELAY) {
             self.relay = if r == "0" || r.eq_ignore_ascii_case("off") { None } else { Some(r) };
         }
-        if crate::env_var("PEERPARTY_INET_PORTMAP").as_deref() == Some("0") {
+        if crate::env_var(crate::env::INET_PORTMAP).as_deref() == Some("0") {
             self.portmap = false;
         }
-        if crate::env_var("PEERPARTY_IPV6").as_deref() == Some("0") {
+        if crate::env_var(crate::env::IPV6).as_deref() == Some("0") {
             self.ipv6 = false;
         }
     }
@@ -231,16 +231,16 @@ impl Config {
     /// - `PEERPARTY_INET_DHT=0`: no DHT (only `PEERPARTY_INET_PEERS`)
     /// - `PEERPARTY_INET_BOOTSTRAP`, `PEERPARTY_INET_STUN`: other servers (`0`: none)
     pub fn from_env() -> Result<Option<Config>, String> {
-        let Some(code) = crate::env_var("PEERPARTY_ROOM") else { return Ok(None) };
+        let Some(code) = crate::env_var(crate::env::ROOM) else { return Ok(None) };
         if code == "0" || code.eq_ignore_ascii_case("off") {
             return Ok(None);
         }
         let room = RoomCode::parse(&code).ok_or("PEERPARTY_ROOM isn't a valid room code (peerparty --new-room makes one)")?;
         let mut c = Config::new(room);
-        if let Some(p) = crate::env_var("PEERPARTY_INET_PORT") {
-            c.port = p.parse().map_err(|_| format!("PEERPARTY_INET_PORT={p} isn't a port"))?;
+        if let Some(p) = crate::env_var(crate::env::INET_PORT) {
+            c.port = p.parse().map_err(|_| format!("{}={p} isn't a port", crate::env::INET_PORT))?;
         }
-        if let Some(p) = crate::env_var("PEERPARTY_INET_PEERS") {
+        if let Some(p) = crate::env_var(crate::env::INET_PEERS) {
             c.peers = crate::env_list(&p);
         }
         c.apply_shared_env();

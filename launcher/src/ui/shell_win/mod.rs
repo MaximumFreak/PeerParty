@@ -205,7 +205,7 @@ pub(super) fn make_egui_context(hwnd: HWND) -> egui::Context {
 pub(super) static DELAYED_REPAINT: Mutex<Option<Instant>> = Mutex::new(None);
 
 pub(super) fn want_couch_fullscreen() -> bool {
-    if let Ok(v) = std::env::var("PEERPARTY_COUCH") {
+    if let Ok(v) = std::env::var(peerparty_protocol::env::COUCH) {
         let v = v.trim();
         if v == "1" || v.eq_ignore_ascii_case("true") {
             return true;

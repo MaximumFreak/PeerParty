@@ -311,7 +311,7 @@ impl X11Win {
         unsafe {
             if self.in_gs
                 && let Some(gs) = self.gs_atoms.as_ref()
-                && let Some(launcher_pid) = parse_launcher_pid(std::env::var("PEERPARTY_LAUNCHER_PID").ok().as_deref())
+                && let Some(launcher_pid) = parse_launcher_pid(std::env::var(peerparty_protocol::env::LAUNCHER_PID).ok().as_deref())
             {
                 // Hand STEAM_GAME and focus directly back to the parent PeerParty launcher window
                 // before destroying the compositor so Gamescope never sees a zero-appID gap.

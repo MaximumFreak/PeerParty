@@ -60,7 +60,7 @@ pub mod linux {
     /// hides arbitrary subdirectories from Wine's `Z:\` drive, whereas `/tmp` (and `$HOME`)
     /// are consistently visible. `PEERPARTY_RUNTIME_DIR` overrides this path if set.
     pub fn shared_frame_dir() -> PathBuf {
-        let dir = std::env::var_os("PEERPARTY_RUNTIME_DIR")
+        let dir = std::env::var_os(peerparty_protocol::env::RUNTIME_DIR)
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
             .unwrap_or_else(|| std::env::temp_dir().join(format!("peerparty-{}", user_id())));

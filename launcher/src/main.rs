@@ -78,7 +78,7 @@ fn main() -> ExitCode {
             // and keep Steam's implicit Vulkan overlay layer out of PeerParty's own
             // multi-monitor Wayland compositor instances.
             unsafe {
-                env::set_var("PEERPARTY_COUCH", "1");
+                env::set_var(peerparty_protocol::env::COUCH, "1");
                 env::set_var("DISABLE_VK_LAYER_VALVE_steam_overlay_1", "1");
             }
             launch::shell_note(&format!(

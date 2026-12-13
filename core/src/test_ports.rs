@@ -130,7 +130,7 @@ pub struct Turn {
 /// (overridable via `PEERPARTY_TEST_TURNS` for I/O-bound CI runs).
 /// Every process works out the same number.
 fn turns() -> usize {
-    if let Some(n) = std::env::var("PEERPARTY_TEST_TURNS").ok().and_then(|v| v.parse::<usize>().ok()) {
+    if let Some(n) = std::env::var(crate::env::TEST_TURNS).ok().and_then(|v| v.parse::<usize>().ok()) {
         return n.clamp(1, 32);
     }
     std::thread::available_parallelism().map_or(8, |n| n.get() / 2).max(4)

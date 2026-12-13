@@ -12,7 +12,7 @@ use std::sync::OnceLock;
 /// `PEERPARTY_INET_DEBUG=1`: show real addresses in logs and `--net-test`.
 pub fn debug() -> bool {
     static D: OnceLock<bool> = OnceLock::new();
-    *D.get_or_init(|| std::env::var("PEERPARTY_INET_DEBUG").is_ok_and(|v| v.trim() == "1"))
+    *D.get_or_init(|| std::env::var(crate::env::INET_DEBUG).is_ok_and(|v| v.trim() == "1"))
 }
 
 fn key() -> &'static [u8; 32] {

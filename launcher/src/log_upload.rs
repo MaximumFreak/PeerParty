@@ -200,7 +200,7 @@ fn is_forbidden_error(err: &str) -> bool {
 }
 
 pub fn client_id() -> String {
-    std::env::var("PEERPARTY_GITHUB_CLIENT_ID")
+    std::env::var(peerparty_protocol::env::GITHUB_CLIENT_ID)
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
