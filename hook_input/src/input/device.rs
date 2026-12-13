@@ -8,9 +8,23 @@
 //! doesn't list them (`input::raw_device_list`) and a handle opened before reads as
 //! unplugged (hid.rs).
 
+//!
+//! ## Lock Discipline
+//! `DeviceState` owns six leaf mutexes (`raw`, `paths`, `standby_anchor`, `opened`, `sides`,
+//! `kbm_cache.write`):
+//! - Never nest any two `DeviceState` locks, and never hold a `DeviceState` lock across
+//!   Win32 device I/O (`CreateFileW`, `GetRawInputDeviceInfoW`, `CM_Get_Device_Interface_ListW`,
+//!   `HidD_*`) or calls into `super::hid::reopened`.
+//! - Lock-free hot paths: `game_opens_pads` (`Relaxed`), `opened_any` (`Acquire`/`Release`),
+//!   `hid_fns` (`OnceLock`), and `kbm_cache.lookup` (open-addressed seqlock using `epoch` +
+//!   `dev`/`key` atomics with zero locks or allocations on hit).
+//! - Thread-local re-entrancy guards: `ASKING` (prevents `of_path`'s `CreateFileW` from
+//!   re-entering `refuse_open`/`opened`) and `LOOKING` (prevents nested `of_raw` lookups).
+
 use peerparty_base::sync::traced::Mutex;
 use std::cell::Cell;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 
 use peerparty_protocol::input_shm::{InputSnapshot, hid_instance_key, hid_key};
 
@@ -122,11 +136,121 @@ struct HidFns {
     set_usage_value: Option<SetUsageValue>,
 }
 
+/// Devices already placed, by vendor, product and serial key: where each is plugged in
+/// and whether it's an XInput controller's HID side.
+type Placed = (u16, u16, u64, Option<(u64, bool)>);
+
+const KBM_CACHE_CAP: usize = 64;
+
+/// Lock-free 64-entry open-addressed cache mapping Win32 `HANDLE` (`hDevice`) to its
+/// stable `kbm_device_key` (`u64`) for zero-overhead per-device KB/M filtering on the
+/// `WM_INPUT` hot path (zero mutex locks, zero allocations on hit).
+struct KbmDeviceCache {
+    dev: [AtomicIsize; KBM_CACHE_CAP],
+    key: [AtomicU64; KBM_CACHE_CAP],
+    write: Mutex<()>,
+    epoch: AtomicU32,
+}
+
+impl KbmDeviceCache {
+    const fn new() -> Self {
+        Self {
+            dev: [const { AtomicIsize::new(0) }; KBM_CACHE_CAP],
+            key: [const { AtomicU64::new(0) }; KBM_CACHE_CAP],
+            write: Mutex::new("input.device.kbm_cache_write", ()),
+            epoch: AtomicU32::new(0),
+        }
+    }
+
+    fn lookup(&self, dev: isize, start: usize) -> Option<u64> {
+        let epoch = self.epoch.load(Ordering::Acquire);
+        if epoch & 1 == 0 {
+            for probe in 0..KBM_CACHE_CAP {
+                let idx = (start + probe) & (KBM_CACHE_CAP - 1);
+                let h = self.dev[idx].load(Ordering::Acquire);
+                if h == dev {
+                    let k = self.key[idx].load(Ordering::Acquire);
+                    if self.epoch.load(Ordering::Acquire) == epoch && k != 0 {
+                        return Some(k);
+                    }
+                    break;
+                }
+                if h == 0 {
+                    break;
+                }
+            }
+        }
+        None
+    }
+
+    fn insert(&self, dev: isize, start: usize, key: u64) {
+        let _g = self.write.lock();
+        for probe in 0..KBM_CACHE_CAP {
+            let idx = (start + probe) & (KBM_CACHE_CAP - 1);
+            let h = self.dev[idx].load(Ordering::Relaxed);
+            if h == dev || h == 0 {
+                self.key[idx].store(key, Ordering::Release);
+                self.dev[idx].store(dev, Ordering::Release);
+                return;
+            }
+        }
+    }
+
+    fn clear(&self) {
+        let _g = self.write.lock();
+        self.epoch.fetch_add(1, Ordering::AcqRel);
+        for i in 0..KBM_CACHE_CAP {
+            self.dev[i].store(0, Ordering::Release);
+            self.key[i].store(0, Ordering::Release);
+        }
+        self.epoch.fetch_add(1, Ordering::Release);
+    }
+}
+
+/// Consolidated process-global state for HID/Raw Input device identification, standby
+/// carrier anchoring, opened-handle tracking, and the lock-free KB/M handle cache.
+struct DeviceState {
+    hid_fns: OnceLock<Option<HidFns>>,
+    /// Devices already asked, by Raw Input device handle: `(hDevice, Hid, xinput_ig_index)`.
+    raw: Mutex<Vec<(isize, Option<Hid>, Option<Option<u8>>)>>,
+    /// Paths already judged, with what they are and whether the last open was refused.
+    paths: Mutex<Vec<(Vec<u16>, Option<Hid>, Option<bool>)>>,
+    /// Single cloaked `&IG_` XInput HID device exposed while unseated with
+    /// `INPUT_FLAG_PAD_STANDBY` or seated with a pure-virtual SHM pad.
+    standby_anchor: Mutex<Option<Hid>>,
+    /// The game opens HID game controllers itself (any player's, refused or not).
+    game_opens_pads: AtomicBool,
+    /// HID devices the game opened through `CreateFile`: `(handle, is_xinput_path, inst_key)`.
+    opened: Mutex<Vec<(usize, bool, u64)>>,
+    opened_any: AtomicBool,
+    /// Pre-hook handles placed against `CM_Get_Device_Interface_ListW`.
+    sides: Mutex<Vec<Placed>>,
+    /// Lock-free Raw Input `hDevice` -> `kbm_device_key` cache.
+    kbm_cache: KbmDeviceCache,
+}
+
+impl DeviceState {
+    const fn new() -> Self {
+        Self {
+            hid_fns: OnceLock::new(),
+            raw: Mutex::new("input.device.raw", Vec::new()),
+            paths: Mutex::new("input.device.paths", Vec::new()),
+            standby_anchor: Mutex::new("input.device.standby_anchor", None),
+            game_opens_pads: AtomicBool::new(false),
+            opened: Mutex::new("input.device.opened", Vec::new()),
+            opened_any: AtomicBool::new(false),
+            sides: Mutex::new("input.device.sides", Vec::new()),
+            kbm_cache: KbmDeviceCache::new(),
+        }
+    }
+}
+
+static STATE: DeviceState = DeviceState::new();
+
 /// hid.dll's calls, from System32 (loaded when the game hasn't: a game reading Raw Input
 /// or DirectInput never needs it itself).
 fn hid() -> Option<&'static HidFns> {
-    static FNS: OnceLock<Option<HidFns>> = OnceLock::new();
-    if let Some(f) = FNS.get() {
+    if let Some(f) = STATE.hid_fns.get() {
         return f.as_ref();
     }
     let m = module("hid.dll").or_else(|| {
@@ -150,28 +274,32 @@ fn hid() -> Option<&'static HidFns> {
     })?;
     super::hid::module_loaded();
     let get = |name: &std::ffi::CStr| proc_addr(m, name.as_ptr().cast());
-    FNS.get_or_init(|| {
-        Some(unsafe {
-            HidFns {
-                attributes: std::mem::transmute::<usize, GetAttributes>(get(
-                    c"HidD_GetAttributes",
-                )?),
-                serial: std::mem::transmute::<usize, GetSerial>(get(
-                    c"HidD_GetSerialNumberString",
-                )?),
-                preparsed: std::mem::transmute::<usize, GetPreparsed>(get(
-                    c"HidD_GetPreparsedData",
-                )?),
-                free: std::mem::transmute::<usize, FreePreparsed>(get(c"HidD_FreePreparsedData")?),
-                caps: std::mem::transmute::<usize, GetCaps>(get(c"HidP_GetCaps")?),
-                get_value_caps: get(c"HidP_GetValueCaps")
-                    .map(|a| std::mem::transmute::<usize, GetValueCaps>(a)),
-                set_usage_value: get(c"HidP_SetUsageValue")
-                    .map(|a| std::mem::transmute::<usize, SetUsageValue>(a)),
-            }
+    STATE
+        .hid_fns
+        .get_or_init(|| {
+            Some(unsafe {
+                HidFns {
+                    attributes: std::mem::transmute::<usize, GetAttributes>(get(
+                        c"HidD_GetAttributes",
+                    )?),
+                    serial: std::mem::transmute::<usize, GetSerial>(get(
+                        c"HidD_GetSerialNumberString",
+                    )?),
+                    preparsed: std::mem::transmute::<usize, GetPreparsed>(get(
+                        c"HidD_GetPreparsedData",
+                    )?),
+                    free: std::mem::transmute::<usize, FreePreparsed>(get(
+                        c"HidD_FreePreparsedData",
+                    )?),
+                    caps: std::mem::transmute::<usize, GetCaps>(get(c"HidP_GetCaps")?),
+                    get_value_caps: get(c"HidP_GetValueCaps")
+                        .map(|a| std::mem::transmute::<usize, GetValueCaps>(a)),
+                    set_usage_value: get(c"HidP_SetUsageValue")
+                        .map(|a| std::mem::transmute::<usize, SetUsageValue>(a)),
+                }
+            })
         })
-    })
-    .as_ref()
+        .as_ref()
 }
 
 /// Computes the neutral resting value for a HID Generic Desktop axis (`X..Rz`).
@@ -372,12 +500,6 @@ pub(super) fn of_path(path: &[u16]) -> Option<Hid> {
     d
 }
 
-/// Devices already asked, by Raw Input device handle: `(hDevice, Hid, xinput_ig_index)`.
-/// `xinput_ig_index` is `Some(Some(n))` for `&IG_0n`, `Some(None)` for `&IG_` without
-/// digits, and `None` for non-XInput paths.
-static RAW: Mutex<Vec<(isize, Option<Hid>, Option<Option<u8>>)>> =
-    Mutex::new("input.device.raw", Vec::new());
-
 thread_local! {
     /// Inside `of_raw` already on this thread: another program's hook of what it calls
     /// (an overlay's, of the HID functions) asked for the device list again.
@@ -404,13 +526,13 @@ pub(super) fn xinput_ig_index(path: &[u16]) -> Option<Option<u8>> {
     None
 }
 
-/// Records `(path, d)` into `PATHS` if not already present so `cached_path_for()` can
-/// supply real HID interface paths in `WM_DEVICECHANGE` for Raw Input games too.
+/// Records `(path, d)` into `STATE.paths` if not already present so `cached_path_for()`
+/// can supply real HID interface paths in `WM_DEVICECHANGE` for Raw Input games too.
 pub(super) fn record_path(path: Vec<u16>, d: Option<Hid>) {
     if path.is_empty() {
         return;
     }
-    let mut paths = PATHS.lock();
+    let mut paths = STATE.paths.lock();
     if let Some(entry) = paths.iter_mut().find(|(p, _, _)| *p == path) {
         if entry.1.is_none() {
             entry.1 = d;
@@ -426,7 +548,7 @@ pub(super) fn record_path(path: Vec<u16>, d: Option<Hid>) {
 /// Raw Input device `dev`, a HID one. None when asked again from inside its own lookup
 /// (not remembered, so the outer lookup decides).
 pub(super) fn of_raw(dev: isize) -> Option<Hid> {
-    if let Some(&(_, d, _)) = RAW.lock().iter().find(|(r, _, _)| *r == dev) {
+    if let Some(&(_, d, _)) = STATE.raw.lock().iter().find(|(r, _, _)| *r == dev) {
         return d;
     }
     if LOOKING.with(|l| l.replace(true)) {
@@ -445,7 +567,7 @@ pub(super) fn of_raw(dev: isize) -> Option<Hid> {
     if let (Some(p), Some(hid)) = (path, d) {
         record_path(p, Some(hid));
     }
-    let mut known = RAW.lock();
+    let mut known = STATE.raw.lock();
     if known.len() >= 64 {
         known.remove(0);
     }
@@ -457,7 +579,9 @@ pub(super) fn of_raw(dev: isize) -> Option<Hid> {
 /// optional `&IG_NN` index (`Some(Some(0))` for `&IG_00`).
 pub(super) fn raw_ig_index(dev: isize) -> Option<Option<u8>> {
     let _ = of_raw(dev);
-    RAW.lock()
+    STATE
+        .raw
+        .lock()
         .iter()
         .find(|(r, _, _)| *r == dev)
         .and_then(|(_, _, ig)| *ig)
@@ -469,7 +593,9 @@ pub(super) fn raw_handle_for_hid(key: u64) -> Option<isize> {
     if key == 0 {
         return None;
     }
-    RAW.lock()
+    STATE
+        .raw
+        .lock()
         .iter()
         .rev()
         .find(|(_, d, _)| d.is_some_and(|h| h.is(key)))
@@ -571,35 +697,26 @@ pub(super) fn is_xinput_path(path: &[u16]) -> bool {
     })
 }
 
-/// Paths already judged, with what they are and whether the last open was refused.
-static PATHS: Mutex<Vec<(Vec<u16>, Option<Hid>, Option<bool>)>> =
-    Mutex::new("input.device.paths", Vec::new());
-
-/// The single cloaked `&IG_` XInput HID device exposed while this copy is unseated with
-/// `INPUT_FLAG_PAD_STANDBY` (so Raw Input + HID + XInput engines complete startup
-/// initialization and poll XInput, while reads stay at rest until a pad claims the seat).
-static STANDBY_ANCHOR: Mutex<Option<Hid>> = Mutex::new("input.device.standby_anchor", None);
-
 fn matches_anchor(d: &Hid, anchor: &Hid) -> bool {
     (anchor.inst != 0 && d.inst == anchor.inst) || (anchor.key != 0 && d.key == anchor.key)
 }
 
 /// Sets or clears the active cloaked `&IG_` standby anchor (`None` when leaving Standby).
 pub(super) fn set_standby_anchor(anchor: Option<Hid>) {
-    *STANDBY_ANCHOR.lock() = anchor;
+    *STATE.standby_anchor.lock() = anchor;
 }
 
 /// Latches `anchor` as the cloaked `&IG_` standby anchor only if none is latched yet,
 /// preventing `raw_device_list()` from clobbering an `&IG_` handle already opened by
 /// `CreateFileW` while in Standby. Returns the active anchor.
 pub(super) fn latch_standby_anchor(anchor: Hid) -> Hid {
-    let mut guard = STANDBY_ANCHOR.lock();
+    let mut guard = STATE.standby_anchor.lock();
     *guard.get_or_insert(anchor)
 }
 
 /// Returns the currently latched cloaked `&IG_` standby anchor, if any.
 pub(super) fn standby_anchor() -> Option<Hid> {
-    *STANDBY_ANCHOR.lock()
+    *STATE.standby_anchor.lock()
 }
 
 /// Whether this copy has a connected pure-virtual controller (`xinput_slot: None`,
@@ -629,7 +746,7 @@ pub(super) fn is_standby_anchor_path(path: &[u16], d: &Hid, snap: &InputSnapshot
     if !is_xinput_path(path) && !crate::sys::wine::is_wine() {
         return false;
     }
-    let mut guard = STANDBY_ANCHOR.lock();
+    let mut guard = STATE.standby_anchor.lock();
     if let Some(anchor) = *guard {
         matches_anchor(d, &anchor)
     } else if d.placed() {
@@ -654,7 +771,7 @@ pub(super) fn is_standby_handle(h: usize, d: &Hid, snap: &InputSnapshot) -> bool
     if !is_ig && !crate::sys::wine::is_wine() {
         return false;
     }
-    let mut guard = STANDBY_ANCHOR.lock();
+    let mut guard = STATE.standby_anchor.lock();
     if let Some(anchor) = *guard {
         matches_anchor(d, &anchor)
     } else if d.placed() {
@@ -684,7 +801,8 @@ pub(crate) fn refuse_open(path: &[u16]) -> bool {
     // connected XInput controller in every split-screen copy.
     let mut path: Vec<u16> = path.iter().copied().take_while(|c| *c != 0).collect();
     path.push(0);
-    let known = PATHS
+    let known = STATE
+        .paths
         .lock()
         .iter()
         .find(|(p, _, _)| *p == path)
@@ -693,7 +811,7 @@ pub(crate) fn refuse_open(path: &[u16]) -> bool {
         Some((d, r)) => (d, r),
         None => {
             let d = of_path(&path);
-            let mut paths = PATHS.lock();
+            let mut paths = STATE.paths.lock();
             if paths.len() >= 64 {
                 paths.remove(0);
             }
@@ -703,13 +821,13 @@ pub(crate) fn refuse_open(path: &[u16]) -> bool {
     };
     let Some(d) = d else { return false };
     if d.controller {
-        GAME_OPENS_PADS.store(true, std::sync::atomic::Ordering::Relaxed);
+        STATE.game_opens_pads.store(true, Ordering::Relaxed);
     }
     let standby_anchor =
         is_others(&d, &snap) && d.placed() && is_standby_anchor_path(&path, &d, &snap);
     let refuse = is_others(&d, &snap) && d.placed() && !standby_anchor;
     if d.controller && prev_refused != Some(refuse) {
-        if let Some(entry) = PATHS.lock().iter_mut().find(|(p, _, _)| *p == path) {
+        if let Some(entry) = STATE.paths.lock().iter_mut().find(|(p, _, _)| *p == path) {
             entry.2 = Some(refuse);
         }
         let what = if refuse {
@@ -730,22 +848,12 @@ pub(crate) fn refuse_open(path: &[u16]) -> bool {
 
 /// The game opens HID game controllers itself (any player's, refused or not): one may
 /// be about to read its own DualSense natively, rather than XInput's (`super::route`).
-static GAME_OPENS_PADS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
 pub(super) fn game_opens_pads() -> bool {
-    GAME_OPENS_PADS.load(std::sync::atomic::Ordering::Relaxed)
+    STATE.game_opens_pads.load(Ordering::Relaxed)
 }
 
-/// HID devices the game opened through CreateFile (handle, whether it's an XInput
-/// controller's HID side, `is_xinput_path`, and its key by where it's plugged in). A
-/// handle the hook didn't see opened (another way in, or before the file hooks) has no
-/// path to tell an XInput controller's from another player's own, and is only unplugged
-/// when the devices present place it (`place`).
-static OPENED: Mutex<Vec<(usize, bool, u64)>> = Mutex::new("input.device.opened", Vec::new());
-static OPENED_ANY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
 pub(super) fn opened_any() -> bool {
-    OPENED_ANY.load(std::sync::atomic::Ordering::Acquire)
+    STATE.opened_any.load(Ordering::Acquire)
 }
 
 /// The game opened `path` as handle `h` (CreateFile's result). Leaves the thread's
@@ -764,13 +872,13 @@ fn opened(path: &[u16], h: isize) {
     let inst = ids_in_path(&text)
         .and_then(|(vid, pid)| hid_instance_key(vid, pid, &text))
         .unwrap_or(0);
-    let mut hs = OPENED.lock();
+    let mut hs = STATE.opened.lock();
     hs.retain(|(k, _, _)| *k != h as usize);
     if hs.len() >= 64 {
         hs.remove(0);
     }
     hs.push((h as usize, xinput, inst));
-    OPENED_ANY.store(true, std::sync::atomic::Ordering::Release);
+    STATE.opened_any.store(true, Ordering::Release);
     drop(hs);
     super::hid::reopened(h as usize);
 }
@@ -787,7 +895,8 @@ impl Drop for Restore {
 /// Whether the hook saw handle `h` opened (`Some`), and as an XInput controller's HID
 /// side (`Some(true)`).
 pub(super) fn opened_seen(h: usize) -> Option<bool> {
-    OPENED
+    STATE
+        .opened
         .lock()
         .iter()
         .find(|(k, _, _)| *k == h)
@@ -797,7 +906,8 @@ pub(super) fn opened_seen(h: usize) -> Option<bool> {
 /// The key by where it's plugged in of the device the game opened as handle `h`, when the
 /// hook saw the path (and it was a HID one).
 fn opened_inst(h: usize) -> Option<u64> {
-    OPENED
+    STATE
+        .opened
         .lock()
         .iter()
         .find(|(k, _, i)| *k == h && *i != 0)
@@ -842,18 +952,14 @@ pub(super) fn may_unplug_for(h: usize, d: &Hid, snap: &InputSnapshot) -> bool {
     }
 }
 
-/// Devices already placed, by vendor, product and serial key: where each is plugged in
-/// and whether it's an XInput controller's HID side.
-type Placed = (u16, u16, u64, Option<(u64, bool)>);
-static SIDES: Mutex<Vec<Placed>> = Mutex::new("input.device.sides", Vec::new());
-
 /// Which of the HID devices present device `d` (opened before the hook could see its
 /// path) is: the one with its vendor, product and serial number (or none). Its key by
 /// where it's plugged in, and whether it's an XInput controller's HID side (`&IG_` in its
 /// path). None when no device present matches, or more than one does (two identical pads
 /// without serial numbers: which is which can't be told).
 pub(super) fn place(d: &Hid) -> Option<(u64, bool)> {
-    if let Some(&(_, _, _, s)) = SIDES
+    if let Some(&(_, _, _, s)) = STATE
+        .sides
         .lock()
         .iter()
         .find(|(v, p, k, _)| (*v, *p, *k) == (d.vid, d.pid, d.key))
@@ -914,7 +1020,7 @@ pub(super) fn place(d: &Hid) -> Option<(u64, bool)> {
         d.vid,
         d.pid
     );
-    let mut s = SIDES.lock();
+    let mut s = STATE.sides.lock();
     if s.len() >= 64 {
         s.remove(0);
     }
@@ -928,48 +1034,23 @@ pub(super) fn cached_path_for(key: u64) -> Option<Vec<u16>> {
     if key == 0 {
         return None;
     }
-    PATHS
+    STATE
+        .paths
         .lock()
         .iter()
         .find(|(_, d, _)| d.is_some_and(|h| h.is(key)))
         .map(|(p, _, _)| p.clone())
 }
 
-/// Truly lock-free 64-entry open-addressed cache mapping Win32 `HANDLE` (`hDevice`) to its
-/// stable `kbm_device_key` (`u64`) for zero-overhead per-device KB/M filtering on the
-/// `WM_INPUT` hot path (zero mutex locks, zero allocations on hit).
-const KBM_CACHE_CAP: usize = 64;
-static KBM_CACHE_DEV: [std::sync::atomic::AtomicIsize; KBM_CACHE_CAP] =
-    [const { std::sync::atomic::AtomicIsize::new(0) }; KBM_CACHE_CAP];
-static KBM_CACHE_KEY: [std::sync::atomic::AtomicU64; KBM_CACHE_CAP] =
-    [const { std::sync::atomic::AtomicU64::new(0) }; KBM_CACHE_CAP];
-static KBM_CACHE_WRITE: Mutex<()> = Mutex::new("input.device.kbm_cache_write", ());
-static KBM_CACHE_GEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-
 /// Stable `kbm_device_key` for Raw Input keyboard/mouse handle `dev`.
 /// Lock-free lookup on hit; miss calls `GetRawInputDeviceInfoW(RIDI_DEVICENAME)` once.
 pub(super) fn kbm_key_of_raw(dev: isize) -> u64 {
-    use std::sync::atomic::Ordering;
     if dev == 0 {
         return 0;
     }
     let start = ((dev as usize).wrapping_mul(0x9E37_79B9) >> 4) & (KBM_CACHE_CAP - 1);
-    let epoch = KBM_CACHE_GEN.load(Ordering::Acquire);
-    if epoch & 1 == 0 {
-        for probe in 0..KBM_CACHE_CAP {
-            let idx = (start + probe) & (KBM_CACHE_CAP - 1);
-            let h = KBM_CACHE_DEV[idx].load(Ordering::Acquire);
-            if h == dev {
-                let k = KBM_CACHE_KEY[idx].load(Ordering::Acquire);
-                if KBM_CACHE_GEN.load(Ordering::Acquire) == epoch && k != 0 {
-                    return k;
-                }
-                break;
-            }
-            if h == 0 {
-                break;
-            }
-        }
+    if let Some(k) = STATE.kbm_cache.lookup(dev, start) {
+        return k;
     }
     let key = raw_path(dev)
         .map(|w| {
@@ -978,33 +1059,17 @@ pub(super) fn kbm_key_of_raw(dev: isize) -> u64 {
         })
         .unwrap_or(0);
     let key = if key != 0 { key } else { dev as usize as u64 };
-    let _g = KBM_CACHE_WRITE.lock();
-    for probe in 0..KBM_CACHE_CAP {
-        let idx = (start + probe) & (KBM_CACHE_CAP - 1);
-        let h = KBM_CACHE_DEV[idx].load(Ordering::Relaxed);
-        if h == dev || h == 0 {
-            KBM_CACHE_KEY[idx].store(key, Ordering::Release);
-            KBM_CACHE_DEV[idx].store(dev, Ordering::Release);
-            return key;
-        }
-    }
+    STATE.kbm_cache.insert(dev, start, key);
     key
 }
 
 /// Controllers came or went (`HostMsg::DevicesChanged`): what was learnt of devices by
 /// Raw Input handle or path may be stale (a handle reused, a device in another port).
 pub(super) fn forget_devices() {
-    use std::sync::atomic::Ordering;
-    RAW.lock().clear();
-    PATHS.lock().clear();
-    SIDES.lock().clear();
-    let _g = KBM_CACHE_WRITE.lock();
-    KBM_CACHE_GEN.fetch_add(1, Ordering::AcqRel);
-    for i in 0..KBM_CACHE_CAP {
-        KBM_CACHE_DEV[i].store(0, Ordering::Release);
-        KBM_CACHE_KEY[i].store(0, Ordering::Release);
-    }
-    KBM_CACHE_GEN.fetch_add(1, Ordering::Release);
+    STATE.raw.lock().clear();
+    STATE.paths.lock().clear();
+    STATE.sides.lock().clear();
+    STATE.kbm_cache.clear();
 }
 
 /// The interface paths (NUL-terminated) of the HID devices present, from cfgmgr32.dll
