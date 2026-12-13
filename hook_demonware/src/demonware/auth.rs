@@ -176,9 +176,21 @@ fn outline(v: &Json, depth: usize) -> String {
     }
 }
 
+fn redact_header_for_log(name: &str, value: &str) -> String {
+    let lower = name.to_ascii_lowercase();
+    let sensitive = ["auth", "cookie", "token", "ticket", "key", "secret", "session", "password", "signature"]
+        .iter()
+        .any(|s| lower.contains(s));
+    if sensitive {
+        format!("{name}: <redacted ({} bytes)>", value.len())
+    } else {
+        format!("{name}: {}", value.chars().take(80).collect::<String>())
+    }
+}
+
 /// Answers one request to a Demonware host over HTTPS: (HTTP status, JSON body).
 pub fn handle(req: &Request) -> (u16, String) {
-    let host = req.header("Host").unwrap_or_default().split(':').next().unwrap_or_default().to_ascii_lowercase();
+    let host = req.header("Host").unwrap_or_default().split(':').next().unwrap_or_default().trim_end_matches('.').to_ascii_lowercase();
     let path = req.path.split('?').next().unwrap_or_default().to_string();
     crate::log::throttled_key(("demonware https", &req.method, &host, &path), 3, |n| {
         log!("demonware {} https://{host}{path} n={n}", req.method)
@@ -188,16 +200,19 @@ pub fn handle(req: &Request) -> (u16, String) {
     }
     if !(req.method == "POST" && path.trim_end_matches('/') == "/auth") {
         log!("demonware: no answer for {} {host}{path} (body {} bytes)", req.method, req.body.len());
-        // What it asked, once per path: what an answer would have to look like.
+        // What it asked, once per path: redacted headers and JSON outline only (never raw tokens/bodies).
         crate::log::throttled_key(("demonware unanswered", &host, &path), 1, |_| {
-            let headers: Vec<String> = req.headers.iter().map(|(k, v)| format!("{k}: {}", v.chars().take(80).collect::<String>())).collect();
+            let headers: Vec<String> = req.headers.iter().map(|(k, v)| redact_header_for_log(k, v)).collect();
             log!("demonware: that request's headers: {}", headers.join(" | "));
-            log!("demonware: that request's body: {}", String::from_utf8_lossy(&req.body[..req.body.len().min(600)]).replace(['\r', '\n'], " "));
+            let body_summary = Json::parse(&String::from_utf8_lossy(&req.body))
+                .map(|j| outline(&j, 0))
+                .unwrap_or_else(|| format!("<non-json {} bytes>", req.body.len()));
+            log!("demonware: that request's body: {body_summary}");
         });
         return (404, "{}".to_string());
     }
     let Some(body) = Json::parse(&String::from_utf8_lossy(&req.body)) else {
-        log!("demonware auth: the request isn't JSON: {}", String::from_utf8_lossy(&req.body));
+        log!("demonware auth: the request isn't JSON ({} bytes)", req.body.len());
         return (400, "{}".to_string());
     };
     let task = num(body.get("auth_task")).unwrap_or(0);
@@ -277,6 +292,11 @@ mod tests {
         let o = outline(&body, 0);
         assert!(o.contains("auth_task: 44") && o.contains("platform: \"xbl\"") && o.contains("token: str 35 (XBL.)") && o.contains("identity: str 100"), "{o}");
         assert!(!o.contains("secret") && !o.contains("1234"), "{o}");
+        let auth_hdr = redact_header_for_log("Authorization", "Bearer top-secret-token");
+        assert!(auth_hdr.contains("<redacted") && !auth_hdr.contains("top-secret-token"), "{auth_hdr}");
+        let cookie_hdr = redact_header_for_log("Cookie", "sid=abc123");
+        assert!(cookie_hdr.contains("<redacted") && !cookie_hdr.contains("abc123"), "{cookie_hdr}");
+        assert_eq!(redact_header_for_log("Content-Type", "application/json"), "Content-Type: application/json");
     }
 
     #[test]
