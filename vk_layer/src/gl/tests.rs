@@ -406,7 +406,11 @@ fn on_drawable_change_invalidates_cached_fb_props_and_skip_state() {
     let mut last_drawable = None;
     let mut last_real_swap_size = Some((1280, 720));
     let mut skipped_since_real = 12;
-    let mut fb_props = Some((false, true));
+    let mut fb_props = Some(DefaultFbProps {
+        is_double_buffered: false,
+        needs_srgb_disable: true,
+        default_read_buf_ok: true,
+    });
 
     // First binding to drawable 0x1001 invalidates initial state.
     assert!(on_drawable_change(
@@ -424,7 +428,12 @@ fn on_drawable_change_invalidates_cached_fb_props_and_skip_state() {
     // Steady-state frames on the same drawable preserve cached props and skip counters.
     last_real_swap_size = Some((1280, 720));
     skipped_since_real = 5;
-    fb_props = Some((true, true));
+    let cached = DefaultFbProps {
+        is_double_buffered: true,
+        needs_srgb_disable: true,
+        default_read_buf_ok: true,
+    };
+    fb_props = Some(cached);
     assert!(!on_drawable_change(
         &mut last_drawable,
         0x1001,
@@ -434,7 +443,7 @@ fn on_drawable_change_invalidates_cached_fb_props_and_skip_state() {
     ));
     assert_eq!(last_real_swap_size, Some((1280, 720)));
     assert_eq!(skipped_since_real, 5);
-    assert_eq!(fb_props, Some((true, true)));
+    assert_eq!(fb_props, Some(cached));
 
     // Switching to a different drawable/surface (even at the same resolution) forces
     // re-querying GL_DOUBLEBUFFER/sRGB encoding and a real first swap.
@@ -460,6 +469,36 @@ fn on_drawable_change_invalidates_cached_fb_props_and_skip_state() {
         last_real_swap_size,
         skipped_since_real,
     ));
+}
+
+#[test]
+fn gl_version_at_least_parses_desktop_gl_and_rejects_gles() {
+    assert!(gl_version_at_least("4.5 (Core Profile) Mesa 24.1", 4, 5));
+    assert!(gl_version_at_least("4.6.0 NVIDIA 555.58", 4, 5));
+    assert!(gl_version_at_least("5.0", 4, 5));
+    assert!(!gl_version_at_least(
+        "4.4 (Compatibility Profile) Mesa 24.1",
+        4,
+        5
+    ));
+    assert!(!gl_version_at_least("3.3 Core", 4, 5));
+    assert!(!gl_version_at_least("OpenGL ES 3.2 Mesa 24.1", 4, 5));
+    assert!(!gl_version_at_least("", 4, 5));
+}
+
+#[test]
+fn is_default_read_buffer_matches_expected_back_and_front_enums() {
+    // Double-buffered: GL_BACK (0x0405) or GL_BACK_LEFT (0x0402).
+    assert!(is_default_read_buffer(0x0405, true));
+    assert!(is_default_read_buffer(0x0402, true));
+    assert!(!is_default_read_buffer(0x0404, true));
+    assert!(!is_default_read_buffer(0x0400, true));
+    assert!(!is_default_read_buffer(0, true));
+    // Single-buffered: GL_FRONT (0x0404) or GL_FRONT_LEFT (0x0400).
+    assert!(is_default_read_buffer(0x0404, false));
+    assert!(is_default_read_buffer(0x0400, false));
+    assert!(!is_default_read_buffer(0x0405, false));
+    assert!(!is_default_read_buffer(0x0402, false));
 }
 
 #[test]

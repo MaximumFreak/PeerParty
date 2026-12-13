@@ -95,6 +95,47 @@ pub(crate) fn should_skip_real_swap(
     skipped_since_real.saturating_add(1) < KEEPALIVE_SWAP_INTERVAL
 }
 
+/// Cached properties of the default framebuffer, queried once per drawable/surface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DefaultFbProps {
+    pub is_double_buffered: bool,
+    pub needs_srgb_disable: bool,
+    /// True when the default framebuffer's `GL_READ_BUFFER` already matches the expected
+    /// buffer (`GL_BACK`/`GL_BACK_LEFT` for double-buffered, `GL_FRONT`/`GL_FRONT_LEFT`
+    /// for single-buffered), allowing `glBlitNamedFramebuffer` without querying or
+    /// mutating framebuffer bindings or `GL_READ_BUFFER`.
+    pub default_read_buf_ok: bool,
+}
+
+/// Returns `true` when `read_buf` matches the default read buffer for a default
+/// framebuffer with the given double-buffering mode.
+pub(crate) fn is_default_read_buffer(read_buf: i32, is_double_buffered: bool) -> bool {
+    const FRONT_LEFT: i32 = 0x0400;
+    const BACK_LEFT: i32 = 0x0402;
+    const FRONT: i32 = 0x0404;
+    const BACK: i32 = 0x0405;
+    if is_double_buffered {
+        read_buf == BACK || read_buf == BACK_LEFT
+    } else {
+        read_buf == FRONT || read_buf == FRONT_LEFT
+    }
+}
+
+/// Parses a desktop OpenGL `GL_VERSION` string (e.g. `"4.5 (Core Profile) Mesa 24.1"`)
+/// and returns `true` when its `(major, minor)` version is at least `(want_major, want_minor)`.
+/// Returns `false` for OpenGL ES or malformed version strings.
+pub(crate) fn gl_version_at_least(version: &str, want_major: u32, want_minor: u32) -> bool {
+    let token = version.split_ascii_whitespace().next().unwrap_or("");
+    let mut parts = token.split('.');
+    let (Some(maj), Some(min)) = (
+        parts.next().and_then(|s| s.parse::<u32>().ok()),
+        parts.next().and_then(|s| s.parse::<u32>().ok()),
+    ) else {
+        return false;
+    };
+    (maj, min) >= (want_major, want_minor)
+}
+
 /// Tracks drawable/surface changes on a GL context entry. Returns `true` when the
 /// drawable changed, invalidating cached default-framebuffer properties and forcing a
 /// real swap on the new drawable's first frame.
@@ -103,7 +144,7 @@ pub(crate) fn on_drawable_change(
     drawable_key: usize,
     last_real_swap_size: &mut Option<(u32, u32)>,
     skipped_since_real: &mut u32,
-    default_fb_props: Option<&mut Option<(bool, bool)>>,
+    default_fb_props: Option<&mut Option<DefaultFbProps>>,
 ) -> bool {
     if *last_drawable == Some(drawable_key) {
         return false;

@@ -1,17 +1,41 @@
-//! Headless Vulkan linear DMA-BUF and `OPAQUE_FD` allocator for GLX capture.
+//! Headless Vulkan DMA-BUF and `OPAQUE_FD` allocator for GLX capture (with optional
+//! `VK_EXT_image_drm_format_modifier` negotiation and linear fallback).
 
 use std::ffi::{CStr, c_int, c_void};
 use std::os::fd::RawFd;
 use std::ptr;
 
-use peerparty_protocol::dmabuf::DmabufPlane;
+use peerparty_protocol::dmabuf::{
+    DRM_FORMAT_MOD_INVALID, DRM_FORMAT_MOD_LINEAR, DmabufPlane, MAX_PLANES,
+};
 
-use crate::capture::find_memory_type;
+use crate::capture::{LocalModifierSupport, find_memory_type};
 use crate::vk;
 
 use super::super::{SyncRelayOutcome, classify_sync_fd_export, vk_supports_sync_relay};
 
-// --- Headless Vulkan linear DMA-BUF + OPAQUE_FD allocator for GLX --------------------
+const GLX_VK_FORMAT: u32 = 37; // VK_FORMAT_R8G8B8A8_UNORM (matches GL_RGBA8)
+const EXT_DRM_FORMAT_MODIFIER: &CStr = c"VK_EXT_image_drm_format_modifier";
+const DRM_MODIFIER_DEPS: [&CStr; 4] = [
+    c"VK_KHR_bind_memory2",
+    c"VK_KHR_image_format_list",
+    c"VK_KHR_sampler_ycbcr_conversion",
+    c"VK_KHR_maintenance1",
+];
+
+pub(super) struct AllocatedSlot {
+    pub(super) image: vk::VkImage,
+    pub(super) memory: vk::VkDeviceMemory,
+    pub(super) alloc_size: u64,
+    pub(super) opaque_fd: RawFd,
+    pub(super) dmabuf_fd: RawFd,
+    pub(super) drm_modifier: u64,
+    pub(super) plane_count: usize,
+    pub(super) planes: [DmabufPlane; MAX_PLANES],
+    pub(super) optimal_tiling: bool,
+}
+
+// --- Headless Vulkan DMA-BUF + OPAQUE_FD allocator for GLX ---------------------------
 
 struct VkSyncRelayFuncs {
     queue: vk::VkQueue,
@@ -33,10 +57,13 @@ pub(in crate::gl) struct GlxVkAllocator {
     destroy_image: vk::PfnVkDestroyImage,
     get_image_memory_requirements: vk::PfnVkGetImageMemoryRequirements,
     get_image_subresource_layout: vk::PfnVkGetImageSubresourceLayout,
+    get_image_drm_format_modifier_properties:
+        Option<vk::PfnVkGetImageDrmFormatModifierPropertiesEXT>,
     allocate_memory: vk::PfnVkAllocateMemory,
     free_memory: vk::PfnVkFreeMemory,
     bind_image_memory: vk::PfnVkBindImageMemory,
     get_memory_fd: vk::PfnVkGetMemoryFdKHR,
+    local_modifiers: Option<LocalModifierSupport>,
     sync_relay: Option<VkSyncRelayFuncs>,
 }
 
@@ -154,6 +181,7 @@ impl GlxVkAllocator {
         }
 
         let mut matched_phys: vk::VkPhysicalDevice = ptr::null_mut();
+        let mut matched_driver_uuid = [0u8; 16];
         for &phys in phys_list.iter().take(phys_count as usize) {
             let mut id_props = vk::VkPhysicalDeviceIDProperties {
                 s_type: vk::VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES,
@@ -172,6 +200,7 @@ impl GlxVkAllocator {
             unsafe { get_props2(phys, &mut props2) };
             if id_props.device_uuid == gl_device_uuid {
                 matched_phys = phys;
+                matched_driver_uuid = id_props.driver_uuid;
                 break;
             }
         }
@@ -186,7 +215,7 @@ impl GlxVkAllocator {
         let mut mem_props = vk::VkPhysicalDeviceMemoryProperties::default();
         unsafe { get_mem_props(matched_phys, &mut mem_props) };
 
-        let has_ext_sem_fd = if let Some(enum_ext_fn) =
+        let (has_ext_sem_fd, has_drm_modifier) = if let Some(enum_ext_fn) =
             unsafe { gipa(instance, c"vkEnumerateDeviceExtensionProperties".as_ptr()) }
         {
             let enum_ext: vk::PfnVkEnumerateDeviceExtensionProperties =
@@ -206,18 +235,24 @@ impl GlxVkAllocator {
                 if unsafe { enum_ext(matched_phys, ptr::null(), &mut ext_count, exts.as_mut_ptr()) }
                     >= 0
                 {
-                    exts.iter().take(ext_count as usize).any(|e| {
-                        let name = unsafe { CStr::from_ptr(e.extension_name.as_ptr()) };
-                        name == c"VK_KHR_external_semaphore_fd"
-                    })
+                    let has_ext = |target: &CStr| {
+                        exts.iter().take(ext_count as usize).any(|e| {
+                            let name = unsafe { CStr::from_ptr(e.extension_name.as_ptr()) };
+                            name == target
+                        })
+                    };
+                    let sem_fd = has_ext(c"VK_KHR_external_semaphore_fd");
+                    let drm_mod = has_ext(EXT_DRM_FORMAT_MODIFIER)
+                        && DRM_MODIFIER_DEPS.into_iter().all(has_ext);
+                    (sem_fd, drm_mod)
                 } else {
-                    false
+                    (false, false)
                 }
             } else {
-                false
+                (false, false)
             }
         } else {
-            false
+            (false, false)
         };
 
         let can_enable_sem_relay = if has_ext_sem_fd
@@ -269,6 +304,12 @@ impl GlxVkAllocator {
         ];
         if can_enable_sem_relay {
             dev_exts.push(c"VK_KHR_external_semaphore_fd".as_ptr());
+        }
+        if has_drm_modifier {
+            for dep in DRM_MODIFIER_DEPS {
+                dev_exts.push(dep.as_ptr());
+            }
+            dev_exts.push(EXT_DRM_FORMAT_MODIFIER.as_ptr());
         }
         let dev_info = vk::VkDeviceCreateInfo {
             s_type: vk::VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
@@ -351,6 +392,43 @@ impl GlxVkAllocator {
             None
         };
 
+        let get_image_drm_format_modifier_properties = if has_drm_modifier {
+            opt_dev_fn!(
+                c"vkGetImageDrmFormatModifierPropertiesEXT",
+                vk::PfnVkGetImageDrmFormatModifierPropertiesEXT
+            )
+        } else {
+            None
+        };
+
+        let local_modifiers = if get_image_drm_format_modifier_properties.is_some()
+            && gl_device_uuid != [0u8; 16]
+            && let (Some(fmt2_fn), Some(img_fmt2_fn)) = (
+                unsafe { gipa(instance, c"vkGetPhysicalDeviceFormatProperties2".as_ptr()) },
+                unsafe {
+                    gipa(
+                        instance,
+                        c"vkGetPhysicalDeviceImageFormatProperties2".as_ptr(),
+                    )
+                },
+            ) {
+            let get_fmt2: vk::PfnVkGetPhysicalDeviceFormatProperties2 =
+                unsafe { std::mem::transmute_copy(&fmt2_fn) };
+            let get_img_fmt2: vk::PfnVkGetPhysicalDeviceImageFormatProperties2 =
+                unsafe { std::mem::transmute_copy(&img_fmt2_fn) };
+            unsafe {
+                query_glx_local_modifiers(
+                    matched_phys,
+                    gl_device_uuid,
+                    matched_driver_uuid,
+                    get_fmt2,
+                    get_img_fmt2,
+                )
+            }
+        } else {
+            None
+        };
+
         Some(Self {
             _lib: lib,
             instance,
@@ -368,33 +446,55 @@ impl GlxVkAllocator {
                 c"vkGetImageSubresourceLayout",
                 vk::PfnVkGetImageSubresourceLayout
             ),
+            get_image_drm_format_modifier_properties,
             allocate_memory: dev_fn!(c"vkAllocateMemory", vk::PfnVkAllocateMemory),
             free_memory: dev_fn!(c"vkFreeMemory", vk::PfnVkFreeMemory),
             bind_image_memory: dev_fn!(c"vkBindImageMemory", vk::PfnVkBindImageMemory),
             get_memory_fd: dev_fn!(c"vkGetMemoryFdKHR", vk::PfnVkGetMemoryFdKHR),
+            local_modifiers,
             sync_relay,
         })
     }
 
-    /// Allocates a linear `VK_FORMAT_R8G8B8A8_UNORM` image exportable as both `OPAQUE_FD`
-    /// (for `GL_EXT_memory_object_fd`) and `DMA_BUF_BIT_EXT` (for the Linux compositor).
-    pub(super) unsafe fn alloc_linear_slot(
+    pub(super) fn local_modifiers(&self) -> Option<&LocalModifierSupport> {
+        self.local_modifiers.as_ref()
+    }
+
+    pub(super) fn supports_drm_modifiers(&self) -> bool {
+        self.get_image_drm_format_modifier_properties.is_some() && self.local_modifiers.is_some()
+    }
+
+    /// Allocates a `VK_FORMAT_R8G8B8A8_UNORM` image exportable as both `OPAQUE_FD` (for
+    /// `GL_EXT_memory_object_fd`) and `DMA_BUF_BIT_EXT` (for the Linux compositor). When
+    /// `negotiated_modifiers` is non-empty and `VK_EXT_image_drm_format_modifier` is
+    /// enabled, uses `VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT` so the driver can pick a
+    /// tiled/compressed modifier; otherwise falls back to `VK_IMAGE_TILING_LINEAR`.
+    pub(super) unsafe fn alloc_slot(
         &self,
         width: u32,
         height: u32,
-    ) -> Option<(
-        vk::VkImage,
-        vk::VkDeviceMemory,
-        u64,
-        RawFd,
-        RawFd,
-        DmabufPlane,
-    )> {
+        negotiated_modifiers: &[(u64, u32)],
+    ) -> Option<AllocatedSlot> {
         let handle_types = vk::VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT
             | vk::VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
+        let use_drm_mod = !negotiated_modifiers.is_empty();
+        if use_drm_mod && self.get_image_drm_format_modifier_properties.is_none() {
+            return None;
+        }
+        let mod_candidates: Vec<u64> = negotiated_modifiers.iter().map(|&(m, _)| m).collect();
+        let mod_list = vk::VkImageDrmFormatModifierListCreateInfoEXT {
+            s_type: vk::VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT,
+            p_next: ptr::null(),
+            drm_format_modifier_count: mod_candidates.len() as u32,
+            p_drm_format_modifiers: mod_candidates.as_ptr(),
+        };
         let ext_img = vk::VkExternalMemoryImageCreateInfo {
             s_type: vk::VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
-            p_next: ptr::null(),
+            p_next: if use_drm_mod {
+                (&mod_list as *const vk::VkImageDrmFormatModifierListCreateInfoEXT).cast()
+            } else {
+                ptr::null()
+            },
             handle_types,
         };
         let img_info = vk::VkImageCreateInfo {
@@ -402,7 +502,7 @@ impl GlxVkAllocator {
             p_next: (&ext_img as *const vk::VkExternalMemoryImageCreateInfo).cast(),
             flags: 0,
             image_type: vk::VK_IMAGE_TYPE_2D,
-            format: 37, // VK_FORMAT_R8G8B8A8_UNORM (matches GL_RGBA8)
+            format: GLX_VK_FORMAT,
             extent: vk::VkExtent3D {
                 width,
                 height,
@@ -411,7 +511,11 @@ impl GlxVkAllocator {
             mip_levels: 1,
             array_layers: 1,
             samples: vk::VK_SAMPLE_COUNT_1_BIT,
-            tiling: vk::VK_IMAGE_TILING_LINEAR,
+            tiling: if use_drm_mod {
+                vk::VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT
+            } else {
+                vk::VK_IMAGE_TILING_LINEAR
+            },
             usage: vk::VK_IMAGE_USAGE_TRANSFER_DST_BIT
                 | vk::VK_IMAGE_USAGE_SAMPLED_BIT
                 | vk::VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
@@ -466,23 +570,60 @@ impl GlxVkAllocator {
             return None;
         }
 
-        let subres = vk::VkImageSubresource {
-            aspect_mask: vk::VK_IMAGE_ASPECT_COLOR_BIT,
-            mip_level: 0,
-            array_layer: 0,
-        };
-        let mut layout = vk::VkSubresourceLayout::default();
-        unsafe { (self.get_image_subresource_layout)(self.device, image, &subres, &mut layout) };
-        let (Some(offset), Some(stride)) = (
-            u32::try_from(layout.offset).ok(),
-            u32::try_from(layout.row_pitch).ok().filter(|&s| s > 0),
-        ) else {
-            unsafe {
-                (self.free_memory)(self.device, memory, ptr::null());
-                (self.destroy_image)(self.device, image, ptr::null());
+        let (drm_modifier, plane_count) = if use_drm_mod {
+            let Some(get_mod) = self.get_image_drm_format_modifier_properties else {
+                unsafe { self.free_slot(image, memory) };
+                return None;
+            };
+            let mut props = vk::VkImageDrmFormatModifierPropertiesEXT {
+                s_type: vk::VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_PROPERTIES_EXT,
+                p_next: ptr::null_mut(),
+                drm_format_modifier: DRM_FORMAT_MOD_LINEAR,
+            };
+            if unsafe { get_mod(self.device, image, &mut props) } != vk::VK_SUCCESS {
+                unsafe { self.free_slot(image, memory) };
+                return None;
             }
-            return None;
+            let Some(&(_, pc)) = negotiated_modifiers
+                .iter()
+                .find(|&&(m, _)| m == props.drm_format_modifier)
+            else {
+                unsafe { self.free_slot(image, memory) };
+                return None;
+            };
+            (
+                props.drm_format_modifier,
+                (pc as usize).clamp(1, MAX_PLANES),
+            )
+        } else {
+            (DRM_FORMAT_MOD_LINEAR, 1)
         };
+
+        let mut planes = [DmabufPlane::default(); MAX_PLANES];
+        for (p, plane_out) in planes.iter_mut().take(plane_count).enumerate() {
+            let aspect_mask = if use_drm_mod {
+                vk::VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT << p
+            } else {
+                vk::VK_IMAGE_ASPECT_COLOR_BIT
+            };
+            let subres = vk::VkImageSubresource {
+                aspect_mask,
+                mip_level: 0,
+                array_layer: 0,
+            };
+            let mut layout = vk::VkSubresourceLayout::default();
+            unsafe {
+                (self.get_image_subresource_layout)(self.device, image, &subres, &mut layout)
+            };
+            let (Some(offset), Some(stride)) = (
+                u32::try_from(layout.offset).ok(),
+                u32::try_from(layout.row_pitch).ok().filter(|&s| s > 0),
+            ) else {
+                unsafe { self.free_slot(image, memory) };
+                return None;
+            };
+            *plane_out = DmabufPlane { offset, stride };
+        }
 
         let opaque_info = vk::VkMemoryGetFdInfoKHR {
             s_type: vk::VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR,
@@ -495,10 +636,7 @@ impl GlxVkAllocator {
             != vk::VK_SUCCESS
             || opaque_fd < 0
         {
-            unsafe {
-                (self.free_memory)(self.device, memory, ptr::null());
-                (self.destroy_image)(self.device, image, ptr::null());
-            }
+            unsafe { self.free_slot(image, memory) };
             return None;
         }
 
@@ -515,20 +653,22 @@ impl GlxVkAllocator {
         {
             unsafe {
                 libc::close(opaque_fd);
-                (self.free_memory)(self.device, memory, ptr::null());
-                (self.destroy_image)(self.device, image, ptr::null());
+                self.free_slot(image, memory);
             }
             return None;
         }
 
-        Some((
+        Some(AllocatedSlot {
             image,
             memory,
-            reqs.size,
+            alloc_size: reqs.size,
             opaque_fd,
             dmabuf_fd,
-            DmabufPlane { offset, stride },
-        ))
+            drm_modifier,
+            plane_count,
+            planes,
+            optimal_tiling: drm_modifier != DRM_FORMAT_MOD_LINEAR,
+        })
     }
 
     pub(super) unsafe fn free_slot(&self, image: vk::VkImage, memory: vk::VkDeviceMemory) {
@@ -571,10 +711,12 @@ impl GlxVkAllocator {
             destroy_image,
             get_image_memory_requirements,
             get_image_subresource_layout,
+            get_image_drm_format_modifier_properties: None,
             allocate_memory,
             free_memory,
             bind_image_memory,
             get_memory_fd,
+            local_modifiers: None,
             sync_relay: Some(VkSyncRelayFuncs {
                 queue: ptr::null_mut(),
                 queue_submit,
@@ -723,4 +865,107 @@ impl GlxVkAllocator {
             self.free_sync_relay_no_wait(gl_to_vk_sem, export_sem);
         }
     }
+}
+
+/// Queries exportable DRM format modifiers on `phys` for `GLX_VK_FORMAT`
+/// (`VK_FORMAT_R8G8B8A8_UNORM`) supporting color attachment + transfer dst + sampled
+/// usage and DMA-BUF export.
+unsafe fn query_glx_local_modifiers(
+    phys: vk::VkPhysicalDevice,
+    device_uuid: [u8; 16],
+    driver_uuid: [u8; 16],
+    get_fmt2: vk::PfnVkGetPhysicalDeviceFormatProperties2,
+    get_img_fmt2: vk::PfnVkGetPhysicalDeviceImageFormatProperties2,
+) -> Option<LocalModifierSupport> {
+    let need_features = vk::VK_FORMAT_FEATURE_TRANSFER_DST_BIT
+        | vk::VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT
+        | vk::VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT;
+    let usage = vk::VK_IMAGE_USAGE_TRANSFER_DST_BIT
+        | vk::VK_IMAGE_USAGE_SAMPLED_BIT
+        | vk::VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+
+    let mut mod_list = vk::VkDrmFormatModifierPropertiesListEXT {
+        s_type: vk::VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT,
+        p_next: ptr::null_mut(),
+        drm_format_modifier_count: 0,
+        p_drm_format_modifier_properties: ptr::null_mut(),
+    };
+    let mut fmt_props2 = vk::VkFormatProperties2 {
+        s_type: vk::VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2,
+        p_next: (&mut mod_list as *mut vk::VkDrmFormatModifierPropertiesListEXT).cast(),
+        format_properties: vk::VkFormatProperties::default(),
+    };
+    unsafe { get_fmt2(phys, GLX_VK_FORMAT, &mut fmt_props2) };
+    let count = (mod_list.drm_format_modifier_count as usize).min(256);
+    if count == 0 {
+        return None;
+    }
+    let mut entries = vec![vk::VkDrmFormatModifierPropertiesEXT::default(); count];
+    mod_list.drm_format_modifier_count = count as u32;
+    mod_list.p_drm_format_modifier_properties = entries.as_mut_ptr();
+    unsafe { get_fmt2(phys, GLX_VK_FORMAT, &mut fmt_props2) };
+
+    let mut supported_mods = Vec::new();
+    for entry in entries
+        .iter()
+        .take(mod_list.drm_format_modifier_count as usize)
+    {
+        let m = entry.drm_format_modifier;
+        let planes = entry.drm_format_modifier_plane_count;
+        if m == DRM_FORMAT_MOD_INVALID
+            || !(1..=MAX_PLANES as u32).contains(&planes)
+            || (entry.drm_format_modifier_tiling_features & need_features) != need_features
+        {
+            continue;
+        }
+        let mod_info = vk::VkPhysicalDeviceImageDrmFormatModifierInfoEXT {
+            s_type: vk::VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT,
+            p_next: ptr::null(),
+            drm_format_modifier: m,
+            sharing_mode: vk::VK_SHARING_MODE_EXCLUSIVE,
+            queue_family_index_count: 0,
+            p_queue_family_indices: ptr::null(),
+        };
+        let ext_info = vk::VkPhysicalDeviceExternalImageFormatInfo {
+            s_type: vk::VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO,
+            p_next: (&mod_info as *const vk::VkPhysicalDeviceImageDrmFormatModifierInfoEXT).cast(),
+            handle_type: vk::VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
+        };
+        let img_info = vk::VkPhysicalDeviceImageFormatInfo2 {
+            s_type: vk::VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2,
+            p_next: (&ext_info as *const vk::VkPhysicalDeviceExternalImageFormatInfo).cast(),
+            format: GLX_VK_FORMAT,
+            image_type: vk::VK_IMAGE_TYPE_2D,
+            tiling: vk::VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
+            usage,
+            flags: 0,
+        };
+        let mut ext_props = vk::VkExternalImageFormatProperties {
+            s_type: vk::VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES,
+            p_next: ptr::null_mut(),
+            external_memory_properties: vk::VkExternalMemoryProperties::default(),
+        };
+        let mut img_props2 = vk::VkImageFormatProperties2 {
+            s_type: vk::VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2,
+            p_next: (&mut ext_props as *mut vk::VkExternalImageFormatProperties).cast(),
+            image_format_properties: vk::VkImageFormatProperties::default(),
+        };
+        if unsafe { get_img_fmt2(phys, &img_info, &mut img_props2) } == vk::VK_SUCCESS
+            && (ext_props
+                .external_memory_properties
+                .external_memory_features
+                & vk::VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT)
+                != 0
+        {
+            supported_mods.push((m, planes));
+        }
+    }
+    if supported_mods.is_empty() {
+        return None;
+    }
+    Some(LocalModifierSupport {
+        device_uuid,
+        driver_uuid,
+        formats: vec![(GLX_VK_FORMAT, supported_mods)],
+    })
 }

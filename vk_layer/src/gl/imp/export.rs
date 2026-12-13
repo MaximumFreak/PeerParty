@@ -9,7 +9,7 @@ use peerparty_protocol::dmabuf::{
 };
 use peerparty_protocol::frame_ring::{self, SLOTS};
 
-use crate::capture::close_fds;
+use crate::capture::{close_fds, negotiate_modifiers};
 use crate::ipc::DmabufClient;
 
 use super::super::{
@@ -294,6 +294,7 @@ pub(super) unsafe fn create_egl_capture(
         height,
         is_egl: true,
         has_native_fence,
+        negotiated_with_caps: true,
         egl_dpy,
         slots,
         default_fb_props: None,
@@ -328,67 +329,37 @@ pub(super) unsafe fn create_egl_capture(
     Some(capture)
 }
 
-pub(super) unsafe fn create_vk_mem_capture(
+type VkMemSlotBuild = (
+    Vec<GlSlot>,
+    Vec<RawFd>,
+    u64,
+    usize,
+    [DmabufPlane; MAX_PLANES],
+);
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn build_vk_mem_slots(
     gl: &GlFuncs,
-    vk_alloc: &mut Option<GlxVkAllocator>,
-    vk_alloc_attempted: &mut bool,
+    alloc: &GlxVkAllocator,
+    create_mem_objs: PfnGlCreateMemoryObjectsExt,
+    delete_mem_objs: PfnGlDeleteMemoryObjectsExt,
+    mem_obj_param: PfnGlMemoryObjectParameterivExt,
+    import_mem_fd: PfnGlImportMemoryFdExt,
+    tex_storage_mem: PfnGlTexStorageMem2DExt,
     width: u32,
     height: u32,
-    client: &mut DmabufClient,
-) -> Option<GlSurfaceCapture> {
-    let (
-        Some(get_uuid),
-        Some(create_mem_objs),
-        Some(delete_mem_objs),
-        Some(mem_obj_param),
-        Some(import_mem_fd),
-        Some(tex_storage_mem),
-    ) = (
-        gl.get_unsigned_bytei_v_ext,
-        gl.create_memory_objects_ext,
-        gl.delete_memory_objects_ext,
-        gl.memory_object_parameteriv_ext,
-        gl.import_memory_fd_ext,
-        gl.tex_storage_mem_2d_ext,
-    )
-    else {
-        return None;
-    };
-
-    if !unsafe { gl.has_extension("GL_EXT_memory_object") }
-        || !unsafe { gl.has_extension("GL_EXT_memory_object_fd") }
-    {
-        return None;
-    }
-
-    if !*vk_alloc_attempted {
-        *vk_alloc_attempted = true;
-        let mut num_uuids = 0i32;
-        unsafe { (gl.get_integerv)(GL_NUM_DEVICE_UUIDS_EXT, &mut num_uuids) };
-        if num_uuids > 0 {
-            let mut uuid = [0u8; 16];
-            unsafe { get_uuid(GL_DEVICE_UUID_EXT, 0, uuid.as_mut_ptr()) };
-            *vk_alloc = unsafe { GlxVkAllocator::new(uuid) };
-        }
-    }
-    let alloc = vk_alloc.as_ref()?;
-    let want_sync_relay = alloc.supports_sync_relay() && unsafe { gl.supports_semaphore_fd() };
-
-    let mut prev_tex = 0i32;
-    let mut prev_draw_fbo = 0i32;
-    unsafe {
-        (gl.get_integerv)(GL_TEXTURE_BINDING_2D, &mut prev_tex);
-        (gl.get_integerv)(GL_DRAW_FRAMEBUFFER_BINDING, &mut prev_draw_fbo);
-    }
-
+    want_sync_relay: bool,
+    negotiated_modifiers: &[(u64, u32)],
+) -> Option<VkMemSlotBuild> {
     let mut slots = Vec::with_capacity(SLOTS);
     let mut export_fds = Vec::with_capacity(SLOTS);
-    let mut surface_plane = DmabufPlane::default();
+    let mut surface_modifier = DRM_FORMAT_MOD_LINEAR;
+    let mut surface_plane_count = 1usize;
+    let mut surface_planes = [DmabufPlane::default(); MAX_PLANES];
     let mut failed = false;
 
     for _ in 0..SLOTS {
-        let Some((vk_image, vk_memory, alloc_size, opaque_fd, dmabuf_fd, plane)) =
-            (unsafe { alloc.alloc_linear_slot(width, height) })
+        let Some(allocated) = (unsafe { alloc.alloc_slot(width, height, negotiated_modifiers) })
         else {
             failed = true;
             break;
@@ -408,23 +379,33 @@ pub(super) unsafe fn create_vk_mem_capture(
                     break;
                 }
             }
-            import_mem_fd(mem_obj, alloc_size, GL_HANDLE_TYPE_OPAQUE_FD_EXT, opaque_fd);
+            import_mem_fd(
+                mem_obj,
+                allocated.alloc_size,
+                GL_HANDLE_TYPE_OPAQUE_FD_EXT,
+                allocated.opaque_fd,
+            );
         }
         if unsafe { (gl.get_error)() } != 0 {
             unsafe {
-                libc::close(opaque_fd);
-                libc::close(dmabuf_fd);
+                libc::close(allocated.opaque_fd);
+                libc::close(allocated.dmabuf_fd);
                 delete_mem_objs(1, &mem_obj);
-                alloc.free_slot(vk_image, vk_memory);
+                alloc.free_slot(allocated.image, allocated.memory);
             }
             failed = true;
             break;
         }
 
+        let gl_tiling = if allocated.optimal_tiling {
+            GL_OPTIMAL_TILING_EXT
+        } else {
+            GL_LINEAR_TILING_EXT
+        };
         unsafe {
             (gl.gen_textures)(1, &mut tex);
             (gl.bind_texture)(GL_TEXTURE_2D, tex);
-            (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_TILING_EXT, GL_LINEAR_TILING_EXT);
+            (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_TILING_EXT, gl_tiling);
             (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
             (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
             (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -451,13 +432,17 @@ pub(super) unsafe fn create_vk_mem_capture(
 
         let complete = unsafe { (gl.check_framebuffer_status)(GL_DRAW_FRAMEBUFFER) }
             == GL_FRAMEBUFFER_COMPLETE;
-        if !complete || (!slots.is_empty() && plane != surface_plane) {
+        let layout_matches = slots.is_empty()
+            || (allocated.drm_modifier == surface_modifier
+                && allocated.plane_count == surface_plane_count
+                && allocated.planes == surface_planes);
+        if !complete || !layout_matches {
             unsafe {
-                libc::close(dmabuf_fd);
+                libc::close(allocated.dmabuf_fd);
                 (gl.delete_framebuffers)(1, &fbo);
                 (gl.delete_textures)(1, &tex);
                 delete_mem_objs(1, &mem_obj);
-                alloc.free_slot(vk_image, vk_memory);
+                alloc.free_slot(allocated.image, allocated.memory);
             }
             failed = true;
             break;
@@ -503,27 +488,171 @@ pub(super) unsafe fn create_vk_mem_capture(
         };
 
         if slots.is_empty() {
-            surface_plane = plane;
+            surface_modifier = allocated.drm_modifier;
+            surface_plane_count = allocated.plane_count;
+            surface_planes = allocated.planes;
         }
         slots.push(GlSlot {
             tex,
             fbo,
             backing: SlotBacking::VkMem {
                 gl_mem_obj: mem_obj,
-                vk_image,
-                vk_memory,
+                vk_image: allocated.image,
+                vk_memory: allocated.memory,
                 sync_relay,
             },
             sync: GlSlotSync::Ready,
             host_busy: false,
         });
-        export_fds.push(dmabuf_fd);
+        export_fds.push(allocated.dmabuf_fd);
     }
+
+    if failed || slots.len() != SLOTS {
+        close_fds(&export_fds);
+        let mut partial = GlSurfaceCapture {
+            generation: 0,
+            width,
+            height,
+            is_egl: false,
+            has_native_fence: false,
+            negotiated_with_caps: false,
+            egl_dpy: ptr::null_mut(),
+            slots,
+            default_fb_props: None,
+            seq: 0,
+        };
+        unsafe { partial.destroy(gl, Some(alloc)) };
+        return None;
+    }
+
+    Some((
+        slots,
+        export_fds,
+        surface_modifier,
+        surface_plane_count,
+        surface_planes,
+    ))
+}
+
+pub(super) unsafe fn create_vk_mem_capture(
+    gl: &GlFuncs,
+    vk_alloc: &mut Option<GlxVkAllocator>,
+    vk_alloc_attempted: &mut bool,
+    width: u32,
+    height: u32,
+    force_linear: bool,
+    client: &mut DmabufClient,
+) -> Option<GlSurfaceCapture> {
+    let (
+        Some(get_uuid),
+        Some(create_mem_objs),
+        Some(delete_mem_objs),
+        Some(mem_obj_param),
+        Some(import_mem_fd),
+        Some(tex_storage_mem),
+    ) = (
+        gl.get_unsigned_bytei_v_ext,
+        gl.create_memory_objects_ext,
+        gl.delete_memory_objects_ext,
+        gl.memory_object_parameteriv_ext,
+        gl.import_memory_fd_ext,
+        gl.tex_storage_mem_2d_ext,
+    )
+    else {
+        return None;
+    };
+
+    if !unsafe { gl.has_extension("GL_EXT_memory_object") }
+        || !unsafe { gl.has_extension("GL_EXT_memory_object_fd") }
+    {
+        return None;
+    }
+
+    if !*vk_alloc_attempted {
+        *vk_alloc_attempted = true;
+        let mut num_uuids = 0i32;
+        unsafe { (gl.get_integerv)(GL_NUM_DEVICE_UUIDS_EXT, &mut num_uuids) };
+        if num_uuids > 0 {
+            let mut uuid = [0u8; 16];
+            unsafe { get_uuid(GL_DEVICE_UUID_EXT, 0, uuid.as_mut_ptr()) };
+            *vk_alloc = unsafe { GlxVkAllocator::new(uuid) };
+        }
+    }
+    let alloc = vk_alloc.as_ref()?;
+    let want_sync_relay = alloc.supports_sync_relay() && unsafe { gl.supports_semaphore_fd() };
+    let negotiated = negotiate_modifiers(
+        alloc.local_modifiers(),
+        client.host_caps(),
+        37,
+        force_linear,
+    );
+    let negotiated_with_caps =
+        force_linear || !alloc.supports_drm_modifiers() || client.host_caps().is_some();
+
+    let mut prev_tex = 0i32;
+    let mut prev_draw_fbo = 0i32;
+    unsafe {
+        (gl.get_integerv)(GL_TEXTURE_BINDING_2D, &mut prev_tex);
+        (gl.get_integerv)(GL_DRAW_FRAMEBUFFER_BINDING, &mut prev_draw_fbo);
+    }
+
+    // Try negotiated DRM format modifiers (`GL_OPTIMAL_TILING_EXT`) first when both host
+    // and headless Vulkan device support them, falling back cleanly to linear.
+    let built = if !negotiated.is_empty() {
+        unsafe {
+            build_vk_mem_slots(
+                gl,
+                alloc,
+                create_mem_objs,
+                delete_mem_objs,
+                mem_obj_param,
+                import_mem_fd,
+                tex_storage_mem,
+                width,
+                height,
+                want_sync_relay,
+                &negotiated,
+            )
+        }
+        .or_else(|| unsafe {
+            build_vk_mem_slots(
+                gl,
+                alloc,
+                create_mem_objs,
+                delete_mem_objs,
+                mem_obj_param,
+                import_mem_fd,
+                tex_storage_mem,
+                width,
+                height,
+                want_sync_relay,
+                &[],
+            )
+        })
+    } else {
+        unsafe {
+            build_vk_mem_slots(
+                gl,
+                alloc,
+                create_mem_objs,
+                delete_mem_objs,
+                mem_obj_param,
+                import_mem_fd,
+                tex_storage_mem,
+                width,
+                height,
+                want_sync_relay,
+                &[],
+            )
+        }
+    };
 
     unsafe {
         (gl.bind_texture)(GL_TEXTURE_2D, prev_tex.max(0) as u32);
         (gl.bind_framebuffer)(GL_DRAW_FRAMEBUFFER, prev_draw_fbo.max(0) as u32);
     }
+
+    let (slots, export_fds, surface_modifier, surface_plane_count, surface_planes) = built?;
 
     let generation = next_generation();
     let mut capture = GlSurfaceCapture {
@@ -532,20 +661,13 @@ pub(super) unsafe fn create_vk_mem_capture(
         height,
         is_egl: false,
         has_native_fence: false,
+        negotiated_with_caps,
         egl_dpy: ptr::null_mut(),
         slots,
         default_fb_props: None,
         seq: 0,
     };
 
-    if failed || capture.slots.len() != SLOTS {
-        close_fds(&export_fds);
-        unsafe { capture.destroy(gl, Some(alloc)) };
-        return None;
-    }
-
-    let mut planes = [DmabufPlane::default(); MAX_PLANES];
-    planes[0] = surface_plane;
     let surface = DmabufSurface {
         generation,
         width,
@@ -553,10 +675,10 @@ pub(super) unsafe fn create_vk_mem_capture(
         vk_format: 37,   // VK_FORMAT_R8G8B8A8_UNORM
         dxgi_format: 28, // DXGI_FORMAT_R8G8B8A8_UNORM
         color_space: frame_ring::COLOR_SPACE_SRGB,
-        drm_modifier: DRM_FORMAT_MOD_LINEAR,
-        plane_count: 1,
+        drm_modifier: surface_modifier,
+        plane_count: surface_plane_count as u8,
         slot_count: SLOTS as u8,
-        planes,
+        planes: surface_planes,
         y_flip: true,
     };
     let send_res = client.send_msg(&DmabufMsg::Surface(surface), &export_fds);
