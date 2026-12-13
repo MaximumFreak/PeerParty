@@ -228,3 +228,81 @@ pub(super) fn update_fits(update: &Table) -> bool {
 pub(super) fn props_fit(now: &Table) -> bool {
     now.len() <= PROPS_KEYS && table_weight(now) <= PROPS_BYTES
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::value::Value;
+    use super::*;
+
+    #[test]
+    fn role_labels_and_socket_index_round_trip() {
+        assert_eq!(Role::Name.label(), "name server");
+        assert_eq!(Role::Master.label(), "master server");
+        assert_eq!(Role::Game.label(), "game server");
+
+        for (i, &role) in Role::ALL.iter().enumerate() {
+            assert_eq!(socket_index(role, false), i);
+            assert_eq!(socket_role(i), (role, false));
+            assert!(!is_tcp(i));
+            assert!(!is_ws(i));
+
+            let alt = socket_index(role, true);
+            assert_eq!(alt, i + 3);
+            assert_eq!(socket_role(alt), (role, true));
+            assert!(!is_tcp(alt));
+            assert!(!is_ws(alt));
+
+            let tcp = TCP_BASE + i;
+            assert_eq!(socket_role(tcp), (role, false));
+            assert!(is_tcp(tcp));
+            assert!(!is_ws(tcp));
+
+            let ws = WS_BASE + i;
+            assert_eq!(socket_role(ws), (role, false));
+            assert!(is_tcp(ws));
+            assert!(is_ws(ws));
+        }
+    }
+
+    #[test]
+    fn region_ping_detection() {
+        let mut ping = [0x7Du8; 13];
+        ping[12] = 0x05;
+        assert!(is_region_ping(&ping));
+        assert!(!is_region_ping(&ping[..12]));
+        let mut too_long = ping.to_vec();
+        too_long.push(0);
+        assert!(!is_region_ping(&too_long));
+        ping[3] = 0x7C;
+        assert!(!is_region_ping(&ping));
+    }
+
+    #[test]
+    fn update_fits_and_props_fit_enforce_limits() {
+        let small: Table = (0..10).map(|i| (Value::Int(i), Value::Byte(1))).collect();
+        assert!(update_fits(&small));
+        assert!(props_fit(&small));
+
+        let at_update_limit: Table = (0..(PROPS_KEYS * 2) as i32)
+            .map(|i| (Value::Int(i), Value::Null))
+            .collect();
+        assert!(update_fits(&at_update_limit));
+        let mut over_update_limit = at_update_limit;
+        over_update_limit.push((Value::Int(-1), Value::Null));
+        assert!(!update_fits(&over_update_limit));
+
+        let at_props_limit: Table = (0..PROPS_KEYS as i32)
+            .map(|i| (Value::Int(i), Value::Null))
+            .collect();
+        assert!(props_fit(&at_props_limit));
+        let mut over_props_limit = at_props_limit;
+        over_props_limit.push((Value::Int(-1), Value::Null));
+        assert!(!props_fit(&over_props_limit));
+
+        let huge_val = vec![(
+            Value::Str("big".into()),
+            Value::Bytes(vec![0u8; PROPS_BYTES + 1]),
+        )];
+        assert!(!props_fit(&huge_val));
+    }
+}

@@ -2235,4 +2235,296 @@ mod tests {
             true, None, &no_mic_a, &no_mic_b
         ));
     }
+
+    #[test]
+    fn opus_frame_length_and_bitrate_rules() {
+        for rate in OPUS_RATES {
+            let per_ms = rate as usize / 1000;
+            for n in [
+                per_ms * 5 / 2,
+                per_ms * 5,
+                per_ms * 10,
+                per_ms * 20,
+                per_ms * 40,
+                per_ms * 60,
+            ] {
+                assert_eq!(opus_length(rate, n), Some(n));
+                let mono = Frame {
+                    rate,
+                    channels: 1,
+                    samples: vec![0; n],
+                };
+                assert_eq!(opus_takes(&mono), Some(n));
+                let stereo = Frame {
+                    rate,
+                    channels: 2,
+                    samples: vec![0; n * 2],
+                };
+                assert_eq!(opus_takes(&stereo), Some(n));
+            }
+            assert_eq!(opus_length(rate, 0), None);
+            assert_eq!(opus_length(rate, per_ms * 15), None);
+        }
+        assert_eq!(opus_length(44_100, 441), None);
+        assert_eq!(opus_length(0, 160), None);
+
+        // Invalid channel counts or odd stereo sample counts are rejected.
+        assert_eq!(
+            opus_takes(&Frame {
+                rate: 16_000,
+                channels: 0,
+                samples: vec![0; 320],
+            }),
+            None
+        );
+        assert_eq!(
+            opus_takes(&Frame {
+                rate: 16_000,
+                channels: 3,
+                samples: vec![0; 960],
+            }),
+            None
+        );
+        assert_eq!(
+            opus_takes(&Frame {
+                rate: 16_000,
+                channels: 2,
+                samples: vec![0; 639],
+            }),
+            None
+        );
+
+        assert_eq!(opus_bitrate(8_000, 1), 16_000);
+        assert_eq!(opus_bitrate(16_000, 1), 24_000);
+        assert_eq!(opus_bitrate(48_000, 1), 32_000);
+        assert_eq!(opus_bitrate(48_000, 2), 48_000);
+    }
+
+    #[test]
+    fn decode_audio_validates_headers_alignment_and_bounds() {
+        let f = Frame {
+            rate: 16_000,
+            channels: 2,
+            samples: vec![100, -100, 32_000, -32_000],
+        };
+        let wire = encode_audio(&f);
+        assert_eq!(decode_audio(&wire), Some(f));
+
+        // Short buffer or wrong tag.
+        assert_eq!(decode_audio(&[]), None);
+        assert_eq!(decode_audio(&[AUDIO, 0, 0, 0, 0]), None);
+        let mut wrong_tag = wire.clone();
+        wrong_tag[0] = OPUS;
+        assert_eq!(decode_audio(&wrong_tag), None);
+
+        // Rate outside 8_000..=96_000.
+        for bad_rate in [0u32, 1, 7_999, 96_001] {
+            let mut b = wire.clone();
+            b[1..5].copy_from_slice(&bad_rate.to_le_bytes());
+            assert_eq!(decode_audio(&b), None);
+        }
+
+        // Invalid channel counts.
+        for bad_ch in [0u8, 9, 255] {
+            let mut b = wire.clone();
+            b[5] = bad_ch;
+            assert_eq!(decode_audio(&b), None);
+        }
+
+        // Empty payload and channel-misaligned payload.
+        assert_eq!(decode_audio(&wire[..6]), None);
+        assert_eq!(decode_audio(&wire[..8]), None);
+        assert_eq!(decode_audio(&wire[..7]), None);
+
+        // Over-1-second payload is rejected.
+        let mut huge = vec![0u8; 6 + (8_000 + 1) * 2];
+        huge[0] = AUDIO;
+        huge[1..5].copy_from_slice(&8_000u32.to_le_bytes());
+        huge[5] = 1;
+        assert_eq!(decode_audio(&huge), None);
+    }
+
+    #[test]
+    fn opus_decode_rejects_invalid_headers_and_caps_64_speakers() {
+        let mut opus = Opus::default();
+        let peer = PeerId([1; 16]);
+        assert_eq!(opus.decode(peer, &[]), None);
+        assert_eq!(opus.decode(peer, &[OPUS; 8]), None);
+        assert_eq!(opus.decode(peer, &[AUDIO; 12]), None);
+
+        // Encode a real 20ms 16 kHz mono frame.
+        let frame = Frame {
+            rate: 16_000,
+            channels: 1,
+            samples: vec![500; 320],
+        };
+        let pkt = opus.encode(&frame).expect("encode valid opus frame");
+
+        // Corrupt channels or frame sample count in header.
+        let mut bad_ch = pkt.clone();
+        bad_ch[5] = 3;
+        assert_eq!(opus.decode(peer, &bad_ch), None);
+        let mut bad_n = pkt.clone();
+        bad_n[6..8].copy_from_slice(&123u16.to_le_bytes());
+        assert_eq!(opus.decode(peer, &bad_n), None);
+
+        // Fill all 64 speaker decoder slots; the 65th is dropped until one is forgotten.
+        for i in 0u8..64 {
+            let p = PeerId([i; 16]);
+            assert!(opus.decode(p, &pkt).is_some(), "slot {i} should decode");
+        }
+        let extra = PeerId([200; 16]);
+        assert!(opus.decode(extra, &pkt).is_none());
+        opus.forget(&PeerId([0; 16]));
+        assert!(opus.decode(extra, &pkt).is_some());
+    }
+
+    #[test]
+    fn pan_gains_and_to_stereo_handle_extremes_and_non_finite() {
+        assert_eq!(pan_gains(0.0), [1.0, 1.0]);
+        assert_eq!(pan_gains(-1.0), [1.0, 0.25]);
+        assert_eq!(pan_gains(1.0), [0.25, 1.0]);
+        assert_eq!(pan_gains(-5.0), [1.0, 0.25]);
+        assert_eq!(pan_gains(5.0), [0.25, 1.0]);
+        assert_eq!(pan_gains(f32::NAN), [1.0, 1.0]);
+        assert_eq!(pan_gains(f32::INFINITY), [1.0, 1.0]);
+
+        let mono = Frame {
+            rate: DEVICE_RATE,
+            channels: 1,
+            samples: vec![100, -200, 300],
+        };
+        assert_eq!(to_stereo(&mono), vec![[100, 100], [-200, -200], [300, 300]]);
+
+        let stereo = Frame {
+            rate: DEVICE_RATE,
+            channels: 2,
+            samples: vec![10, 20, -30, 40],
+        };
+        assert_eq!(to_stereo(&stereo), vec![[10, 20], [-30, 40]]);
+    }
+
+    #[test]
+    fn scaled_clamps_saturation_and_resample_handles_edge_cases() {
+        assert_eq!(scaled(&[100, -200, 30_000, -30_000], 0.0), vec![0, 0, 0, 0]);
+        assert_eq!(
+            scaled(&[100, -200, 30_000, -30_000], 2.0),
+            vec![200, -400, i16::MAX, i16::MIN]
+        );
+
+        let empty = Frame {
+            rate: 16_000,
+            channels: 1,
+            samples: vec![],
+        };
+        assert!(resample(&empty, 16_000).is_empty());
+
+        let zero_rate = Frame {
+            rate: 0,
+            channels: 1,
+            samples: vec![10, 20],
+        };
+        assert!(resample(&zero_rate, 16_000).is_empty());
+
+        // Stereo downmix at same rate averages L and R.
+        let stereo = Frame {
+            rate: 16_000,
+            channels: 2,
+            samples: vec![100, 300, -200, 200],
+        };
+        assert_eq!(resample(&stereo, 16_000), vec![200, 0]);
+
+        // 2x downsample and 2x upsample preserve expected sample counts.
+        let f32k = Frame {
+            rate: 32_000,
+            channels: 1,
+            samples: vec![1000; 640],
+        };
+        let down = resample(&f32k, 16_000);
+        assert_eq!(down.len(), 320);
+        assert!(down.iter().all(|&s| s == 1000));
+
+        let f8k = Frame {
+            rate: 8_000,
+            channels: 1,
+            samples: vec![500; 160],
+        };
+        let up = resample(&f8k, 16_000);
+        assert_eq!(up.len(), 320);
+        assert!(up.iter().all(|&s| s == 500));
+    }
+
+    #[test]
+    fn room_routing_filters_muting_blocking_and_peer_left() {
+        let p1 = PeerId([1; 16]);
+        let p2 = PeerId([2; 16]);
+        let p3 = PeerId([3; 16]);
+        let mut r = Room::new(false, false);
+        r.members.insert(p1);
+        r.members.insert(p2);
+        r.members.insert(p3);
+
+        assert_eq!(r.audio_to(), vec![p1, p2, p3]);
+        assert_eq!(r.data_to(), vec![p1, p2, p3]);
+        assert!(r.hears(p1));
+
+        // Blocking removes a peer from audio_to, data_to, and hears.
+        r.blocked.insert(p2);
+        assert_eq!(r.audio_to(), vec![p1, p3]);
+        assert_eq!(r.data_to(), vec![p1, p3]);
+        assert!(!r.hears(p2));
+
+        // Explicit send_to and hear filters narrow routing further.
+        r.send_to = Some(HashSet::from([p1, p2]));
+        r.hear = Some(HashSet::from([p1, p3]));
+        assert_eq!(r.audio_to(), vec![p1]);
+        assert!(r.hears(p1));
+        assert!(r.hears(p3));
+
+        // Muting a peer stops hearing them; receiving = false stops hearing everyone.
+        r.muted.insert(p1);
+        assert!(!r.hears(p1));
+        r.receiving = false;
+        assert!(!r.hears(p3));
+
+        // peer_left emits Speaking(false) if heard, then Left, and returns false if absent.
+        r.heard.insert(p1, Instant::now());
+        assert!(r.peer_left(p1));
+        assert!(!r.peer_left(p1));
+        assert!(matches!(
+            r.events.pop_front(),
+            Some(RoomEvent::Speaking(p, false)) if p == p1
+        ));
+        assert!(matches!(
+            r.events.pop_front(),
+            Some(RoomEvent::Left(p)) if p == p1
+        ));
+    }
+
+    #[test]
+    fn set_sending_volume_and_set_pan_sanitize_non_finite_and_clamp() {
+        let room = format!("pan-vol-{}", std::process::id());
+        let peer = PeerId([9; 16]);
+        crate::sys::lock(&S)
+            .rooms
+            .insert(room.clone(), Room::new(false, false));
+
+        assert!(set_sending_volume(&room, 0.0));
+        with_room(&room, |r| assert_eq!(r.volume_in, 0.0));
+        assert!(set_sending_volume(&room, 50.0));
+        with_room(&room, |r| assert_eq!(r.volume_in, 1.0));
+        assert!(set_sending_volume(&room, 250.0));
+        with_room(&room, |r| assert_eq!(r.volume_in, 2.0));
+        assert!(set_sending_volume(&room, f32::NAN));
+        with_room(&room, |r| assert_eq!(r.volume_in, 1.0));
+
+        assert!(set_pan(&room, peer, -3.5));
+        with_room(&room, |r| assert_eq!(r.peer_pan.get(&peer), Some(&-1.0)));
+        assert!(set_pan(&room, peer, 4.2));
+        with_room(&room, |r| assert_eq!(r.peer_pan.get(&peer), Some(&1.0)));
+        assert!(set_pan(&room, peer, f32::INFINITY));
+        with_room(&room, |r| assert_eq!(r.peer_pan.get(&peer), Some(&0.0)));
+
+        crate::sys::lock(&S).rooms.remove(&room);
+    }
 }

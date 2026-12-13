@@ -417,3 +417,268 @@ pub(super) enum Receivers {
     Master,
     Actors(Vec<i32>),
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::Ipv4Addr;
+
+    fn sample_game(now: i64) -> Game {
+        let lobby = (("app".into(), "1.0".into()), String::new(), 0);
+        Game::new(lobby, now)
+    }
+
+    fn sample_actor(nr: i32, user: &str, ip: IpAddr) -> Actor {
+        Actor {
+            conn: nr as u64,
+            nr,
+            props: Vec::new(),
+            groups: [0; 4],
+            user_id: user.into(),
+            ip,
+            player: None,
+            inactive_until: None,
+        }
+    }
+
+    #[test]
+    fn same_compares_numeric_widths_but_not_bools() {
+        assert!(same(&Value::Byte(4), &Value::Int(4)));
+        assert!(same(&Value::Short(4), &Value::Long(4)));
+        assert!(!same(&Value::Bool(true), &Value::Byte(1)));
+        assert!(!same(&Value::Bool(false), &Value::Int(0)));
+        assert!(same(&Value::Bool(true), &Value::Bool(true)));
+        assert!(same(&Value::Null, &Value::Null));
+        assert!(same(&Value::Str("a".into()), &Value::Str("a".into())));
+        assert!(!same(&Value::Str("a".into()), &Value::Str("b".into())));
+    }
+
+    #[test]
+    fn actor_group_bitmask_across_all_words() {
+        let mut a = sample_actor(1, "u1", IpAddr::V4(Ipv4Addr::LOCALHOST));
+        assert!(a.in_group(0));
+        assert!(!a.in_group(1));
+        assert!(!a.in_group(255));
+
+        for g in [1u8, 63, 64, 128, 192, 255] {
+            a.groups[(g / 64) as usize] |= 1u64 << (g % 64);
+            assert!(a.in_group(g), "group {g} should be set");
+        }
+        assert!(!a.in_group(2));
+        assert!(!a.in_group(65));
+        assert!(!a.in_group(254));
+    }
+
+    #[test]
+    fn game_props_lobby_view_and_sql_prop() {
+        let mut g = sample_game(1000);
+        g.max_players = 4;
+        g.lobby_props = vec!["map".into(), "C0".into()];
+        g.custom = vec![
+            (Value::Str("map".into()), Value::Str("arena".into())),
+            (Value::Str("secret".into()), Value::Int(99)),
+            (Value::Str("C0".into()), Value::Int(7)),
+            (Value::Byte(prop::MAX_PLAYERS_INT), Value::Int(4)),
+        ];
+
+        let all = g.props();
+        assert_eq!(
+            table_get(&all, &Value::Byte(prop::MAX_PLAYERS)),
+            Some(&Value::Byte(4))
+        );
+        assert_eq!(
+            table_get(&all, &Value::Str("secret".into())),
+            Some(&Value::Int(99))
+        );
+
+        let view = g.lobby_view();
+        assert_eq!(
+            table_get(&view, &Value::Str("map".into())),
+            Some(&Value::Str("arena".into()))
+        );
+        assert_eq!(
+            table_get(&view, &Value::Byte(prop::MAX_PLAYERS_INT)),
+            Some(&Value::Int(4))
+        );
+        assert_eq!(table_get(&view, &Value::Str("secret".into())), None);
+
+        assert_eq!(g.sql_prop("c0"), Some(Value::Int(7)));
+        assert_eq!(g.sql_prop("MAP"), Some(Value::Str("arena".into())));
+        assert_eq!(g.sql_prop("missing"), None);
+    }
+
+    #[test]
+    fn game_matches_expected_values_and_null_for_missing() {
+        let mut g = sample_game(1000);
+        g.max_players = 8;
+        g.custom = vec![(Value::Str("mode".into()), Value::Str("coop".into()))];
+
+        assert!(g.matches(&vec![
+            (Value::Byte(prop::MAX_PLAYERS), Value::Int(8)),
+            (Value::Str("mode".into()), Value::Str("coop".into())),
+            (Value::Str("absent".into()), Value::Null),
+        ]));
+        assert!(!g.matches(&vec![(Value::Str("mode".into()), Value::Str("pvp".into()))]));
+        assert!(!g.matches(&vec![(Value::Str("absent".into()), Value::Int(1))]));
+    }
+
+    #[test]
+    fn game_apply_updates_builtin_and_custom_props() {
+        let mut g = sample_game(1000);
+        g.actors
+            .push(sample_actor(2, "u2", IpAddr::V4(Ipv4Addr::LOCALHOST)));
+        g.lobby_props = vec!["map".into()];
+
+        let (list, hidden) = g.apply(&vec![
+            (Value::Byte(prop::MAX_PLAYERS), Value::Int(300)),
+            (Value::Byte(prop::IS_VISIBLE), Value::Bool(false)),
+            (Value::Byte(prop::IS_OPEN), Value::Bool(false)),
+            (Value::Byte(prop::PLAYER_TTL), Value::Int(15_000)),
+            (Value::Byte(prop::EMPTY_ROOM_TTL), Value::Int(999_999)),
+            (Value::Byte(prop::MASTER_CLIENT_ID), Value::Int(99)),
+            (Value::Str("map".into()), Value::Str("forest".into())),
+        ]);
+        assert!(list);
+        assert!(hidden);
+        assert_eq!(g.max_players, 255);
+        assert!(!g.visible);
+        assert!(!g.open);
+        assert_eq!(g.player_ttl, 15_000);
+        assert_eq!(g.empty_ttl, EMPTY_ROOM_TTL_MAX);
+        // Actor 99 does not exist, so master stays 1.
+        assert_eq!(g.master, 1);
+
+        // Existing actor 2 can become master, and making visible again flags list.
+        let (list2, hidden2) = g.apply(&vec![
+            (Value::Byte(prop::MASTER_CLIENT_ID), Value::Int(2)),
+            (Value::Byte(prop::IS_VISIBLE), Value::Bool(true)),
+        ]);
+        assert!(list2);
+        assert!(!hidden2);
+        assert_eq!(g.master, 2);
+        assert!(g.visible);
+    }
+
+    #[test]
+    fn game_custom_after_and_apply_delete_null_props_flag() {
+        let mut g = sample_game(1000);
+        g.custom = vec![
+            (Value::Str("a".into()), Value::Int(1)),
+            (Value::Str("b".into()), Value::Int(2)),
+        ];
+        let upd = vec![
+            (Value::Str("a".into()), Value::Null),
+            (Value::Byte(prop::IS_OPEN), Value::Bool(false)),
+        ];
+
+        // Without DELETE_NULL_PROPS, Null is stored as a value.
+        let preview = g.custom_after(&upd);
+        assert_eq!(
+            table_get(&preview, &Value::Str("a".into())),
+            Some(&Value::Null)
+        );
+        assert_eq!(
+            table_get(&g.custom, &Value::Str("a".into())),
+            Some(&Value::Int(1))
+        );
+
+        // With DELETE_NULL_PROPS, Null removes the key.
+        g.flags |= flag::DELETE_NULL_PROPS;
+        let preview_del = g.custom_after(&upd);
+        assert_eq!(table_get(&preview_del, &Value::Str("a".into())), None);
+        g.apply(&upd);
+        assert_eq!(table_get(&g.custom, &Value::Str("a".into())), None);
+        assert_eq!(
+            table_get(&g.custom, &Value::Str("b".into())),
+            Some(&Value::Int(2))
+        );
+    }
+
+    #[test]
+    fn validate_join_enforces_state_capacity_reservations_and_duplicates() {
+        let ip1 = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1));
+        let ip2 = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2));
+        let mut g = sample_game(1000);
+
+        assert_eq!(
+            g.validate_join("u1", ip1, 1000).unwrap_err().0,
+            err::GAME_DOES_NOT_EXIST
+        );
+        g.created = true;
+        g.open = false;
+        assert_eq!(
+            g.validate_join("u1", ip1, 1000).unwrap_err().0,
+            err::GAME_CLOSED
+        );
+        g.open = true;
+        g.max_players = 2;
+        g.actors.push(sample_actor(1, "u1", ip1));
+
+        // Same user from same IP blocked by CHECK_USER_ON_JOIN; different IP allowed.
+        assert_eq!(
+            g.validate_join("u1", ip1, 1000).unwrap_err().0,
+            err::ALREADY_JOINED
+        );
+        assert!(g.validate_join("u1", ip2, 1000).is_ok());
+
+        // Active reservation for "u3" fills the last slot for "u2", but not for "u3".
+        g.expected.insert("u3".into(), 2000);
+        assert_eq!(
+            g.validate_join("u2", ip2, 1500).unwrap_err().0,
+            err::GAME_FULL
+        );
+        assert!(g.validate_join("u3", ip2, 1500).is_ok());
+        // Once reservation expires, "u2" can join.
+        assert!(g.validate_join("u2", ip2, 2500).is_ok());
+
+        // Inactive user cannot normal-join (must rejoin).
+        let mut inactive = sample_actor(2, "u_away", ip2);
+        inactive.inactive_until = Some(5000);
+        g.max_players = 4;
+        g.actors.push(inactive);
+        assert_eq!(
+            g.validate_join("u_away", ip2, 2500).unwrap_err().0,
+            err::FOUND_INACTIVE_JOINER
+        );
+    }
+
+    #[test]
+    fn validate_rejoin_checks_created_player_active_and_inactive() {
+        let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let mut g = sample_game(1000);
+        assert_eq!(
+            g.validate_rejoin("u1", None).unwrap_err().0,
+            err::GAME_DOES_NOT_EXIST
+        );
+        g.created = true;
+
+        let active = sample_actor(1, "active", ip);
+        let mut inactive = sample_actor(2, "away", ip);
+        inactive.inactive_until = Some(5000);
+        inactive.player = Some([1u8; 16]);
+        g.actors.push(active);
+        g.actors.push(inactive);
+
+        assert!(g.is_active(1));
+        assert!(!g.is_active(2));
+        assert!(g.has_active_actors());
+
+        assert_eq!(g.validate_rejoin("away", Some([1u8; 16])), Ok(2));
+        assert_eq!(
+            g.validate_rejoin("away", Some([2u8; 16])).unwrap_err().0,
+            err::REJOINER_NOT_FOUND
+        );
+        assert_eq!(
+            g.validate_rejoin("active", None).unwrap_err().0,
+            err::FOUND_ACTIVE_JOINER
+        );
+        assert_eq!(
+            g.validate_rejoin("", None).unwrap_err().0,
+            err::REJOINER_NOT_FOUND
+        );
+        assert_eq!(
+            g.validate_rejoin("nobody", None).unwrap_err().0,
+            err::REJOINER_NOT_FOUND
+        );
+    }
+}

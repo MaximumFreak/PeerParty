@@ -289,3 +289,231 @@ fn finds_galaxys_own_vtables_through_rtti() {
     assert_eq!(rtti_slots(base, "INetworking"), Some(10));
     assert_eq!(rtti_slots(base, "IListenerRegistrar"), Some(3));
 }
+
+#[test]
+fn core_id_and_lobby_of_round_trip_and_reject_invalid() {
+    assert_eq!(core_id(42), "galaxy:42");
+    assert_eq!(lobby_of("galaxy:42"), Some(42));
+    assert_eq!(lobby_of("galaxy:0"), Some(0));
+    assert_eq!(lobby_of("other:42"), None);
+    assert_eq!(lobby_of("galaxy:"), None);
+    assert_eq!(lobby_of("galaxy:abc"), None);
+}
+
+#[test]
+fn hidden_attrs_and_visible_text_filtering() {
+    assert!(is_hidden("peerparty:type"));
+    assert!(is_hidden("PEERPARTY:joinable"));
+    assert!(!is_hidden("map"));
+    assert!(!is_hidden("peer"));
+
+    let mut l = Lobby::new(NS);
+    set_hidden(&mut l, KEY_TYPE, "2".into());
+    peerparty_core::set_attr(
+        &mut l.attrs,
+        Attr {
+            key: "MapName".into(),
+            value: Value::Str("Arena".into()),
+            public: true,
+        },
+    );
+    assert_eq!(text(&l, KEY_TYPE).as_deref(), Some("2"));
+    assert_eq!(visible_text(&l, KEY_TYPE), None);
+    assert_eq!(visible_text(&l, "mapname").as_deref(), Some("Arena"));
+    assert_eq!(visible_text(&l, "MAPNAME").as_deref(), Some("Arena"));
+    assert_eq!(visible(&l.attrs).len(), 1);
+    assert_eq!(visible(&l.attrs)[0].key, "MapName");
+}
+
+#[test]
+fn permission_maps_lobby_type_and_joinable_flag() {
+    assert_eq!(permission(0, true), Permission::InviteOnly);
+    assert_eq!(permission(1, false), Permission::InviteOnly);
+    assert_eq!(permission(2, false), Permission::InviteOnly);
+    assert_eq!(permission(1, true), Permission::Presence);
+    assert_eq!(permission(2, true), Permission::Public);
+    assert_eq!(permission(99, true), Permission::Public);
+}
+
+#[test]
+fn passes_evaluates_string_numerical_and_near_filters() {
+    let mut l = Lobby::new(NS);
+    set_hidden(&mut l, KEY_TYPE, "2".into());
+    peerparty_core::set_attr(
+        &mut l.attrs,
+        Attr {
+            key: "mode".into(),
+            value: Value::Str("coop".into()),
+            public: true,
+        },
+    );
+    peerparty_core::set_attr(
+        &mut l.attrs,
+        Attr {
+            key: "level".into(),
+            value: Value::Str(" 10 ".into()),
+            public: true,
+        },
+    );
+    peerparty_core::set_attr(
+        &mut l.attrs,
+        Attr {
+            key: "badnum".into(),
+            value: Value::Str("NaN".into()),
+            public: true,
+        },
+    );
+
+    assert!(passes(&l, &Filter::Str("mode".into(), "coop".into(), 0)));
+    assert!(!passes(&l, &Filter::Str("mode".into(), "coop".into(), 1)));
+    // Missing key only passes NOT_EQUAL (cmp == 1).
+    assert!(passes(&l, &Filter::Str("missing".into(), "x".into(), 1)));
+    assert!(!passes(&l, &Filter::Str("missing".into(), "x".into(), 0)));
+    // Hidden key is invisible to filters.
+    assert!(!passes(&l, &Filter::Str(KEY_TYPE.into(), "2".into(), 0)));
+
+    // Numeric comparison treats 10 > 2 (unlike lexicographic order).
+    assert!(passes(&l, &Filter::Num("level".into(), 2, 2)));
+    assert!(passes(&l, &Filter::Num("level".into(), 10, 0)));
+    assert!(!passes(&l, &Filter::Num("badnum".into(), 10, 0)));
+    assert!(passes(&l, &Filter::Num("badnum".into(), 10, 1)));
+    assert!(passes(&l, &Filter::Near("level".into(), 12)));
+}
+
+#[test]
+fn list_hits_filters_sorts_by_near_and_truncates() {
+    let make = |id: &str, ns: &str, max: u32, joinable: bool, score: Option<&str>| {
+        let mut l = Lobby::new(ns);
+        l.id = id.into();
+        l.max_members = max;
+        if !joinable {
+            set_hidden(&mut l, KEY_JOINABLE, "0".into());
+        }
+        if let Some(sc) = score {
+            peerparty_core::set_attr(
+                &mut l.attrs,
+                Attr {
+                    key: "score".into(),
+                    value: Value::Str(sc.into()),
+                    public: true,
+                },
+            );
+        }
+        l
+    };
+
+    let mut full = make("galaxy:1", NS, 1, true, Some("50"));
+    full.members.push(peerparty_core::Member {
+        id: PeerId([1; 16]),
+        attrs: Vec::new(),
+    });
+    let closed = make("galaxy:2", NS, 4, false, Some("50"));
+    let wrong_ns = make("galaxy:3", "other.ns", 4, true, Some("50"));
+    let bad_id = make("not-galaxy", NS, 4, true, Some("50"));
+    let far = make("galaxy:4", NS, 4, true, Some("100"));
+    let near = make("galaxy:5", NS, 4, true, Some("52"));
+    let no_score = make("galaxy:6", NS, 4, true, None);
+
+    let all = vec![full, closed, wrong_ns, bad_id, far, near, no_score];
+    let filters = vec![Filter::Near("score".into(), 50)];
+
+    // allow_full = false skips galaxy:1; closed/wrong_ns/bad_id skipped; sorted by near.
+    let hits = list_hits(&all, false, &filters, Some(2));
+    let ids: Vec<&str> = hits.iter().map(|l| l.id.as_str()).collect();
+    assert_eq!(ids, vec!["galaxy:5", "galaxy:4"]);
+
+    // allow_full = true includes galaxy:1 (distance 0) first; missing score sorts last.
+    let hits_full = list_hits(&all, true, &filters, None);
+    let ids_full: Vec<&str> = hits_full.iter().map(|l| l.id.as_str()).collect();
+    assert_eq!(
+        ids_full,
+        vec!["galaxy:1", "galaxy:5", "galaxy:4", "galaxy:6"]
+    );
+}
+
+#[test]
+fn hand_out_copies_truncates_and_handles_null_pointers() {
+    assert!(!hand_out(
+        None,
+        std::ptr::null_mut(),
+        10,
+        std::ptr::null_mut(),
+        std::ptr::null_mut()
+    ));
+
+    let mut buf = [0u8; 8];
+    let mut size = 0u32;
+    let mut from = 0u64;
+    assert!(hand_out(
+        Some((99, b"hello".to_vec())),
+        buf.as_mut_ptr(),
+        buf.len() as u32,
+        &mut size,
+        &mut from
+    ));
+    assert_eq!(size, 5);
+    assert_eq!(from, 99);
+    assert_eq!(&buf[..5], b"hello");
+
+    // Truncates cleanly when destination capacity is smaller than packet.
+    let mut small = [0u8; 3];
+    assert!(hand_out(
+        Some((123, b"abcdef".to_vec())),
+        small.as_mut_ptr(),
+        small.len() as u32,
+        &mut size,
+        &mut from
+    ));
+    assert_eq!(size, 3);
+    assert_eq!(from, 123);
+    assert_eq!(&small, b"abc");
+
+    // Null output pointers do not panic.
+    assert!(hand_out(
+        Some((7, b"ok".to_vec())),
+        std::ptr::null_mut(),
+        0,
+        std::ptr::null_mut(),
+        std::ptr::null_mut()
+    ));
+}
+
+#[test]
+fn hold_packet_enforces_packet_count_limit() {
+    let (mut q, mut bytes) = (HashMap::new(), 0usize);
+    for i in 0..P2P_HELD_PACKETS {
+        assert_eq!(hold_packet(&mut q, &mut bytes, 0, i as u64, vec![1]), 0);
+    }
+    assert_eq!(bytes, P2P_HELD_PACKETS);
+    // One more packet on channel 0 evicts the oldest packet.
+    assert_eq!(hold_packet(&mut q, &mut bytes, 0, 9999, vec![2, 3]), 1);
+    assert_eq!(q[&0].len(), P2P_HELD_PACKETS);
+    assert_eq!(bytes, P2P_HELD_PACKETS - 1 + 2);
+}
+
+#[test]
+fn copy_out_truncates_null_terminates_and_ignores_null_or_zero() {
+    copy_out("abc", std::ptr::null_mut(), 10);
+    let mut untouched = [0x7Fi8; 4];
+    copy_out("abc", untouched.as_mut_ptr(), 0);
+    assert_eq!(untouched, [0x7Fi8; 4]);
+
+    let mut one = [0x7Fi8; 2];
+    copy_out("abc", one.as_mut_ptr(), 1);
+    assert_eq!(one[0], 0);
+    assert_eq!(one[1], 0x7F);
+
+    let mut buf = [0x7Fi8; 4];
+    copy_out("abcdef", buf.as_mut_ptr(), buf.len() as u32);
+    assert_eq!(buf, [b'a' as i8, b'b' as i8, b'c' as i8, 0]);
+}
+
+#[test]
+fn targets_locked_handles_unattached_sdk_and_specific_listener() {
+    let st = State::default();
+    assert_eq!(targets_locked(&st, AUTH, 0), Vec::<usize>::new());
+    assert_eq!(targets_locked(&st, AUTH, 0x3000), vec![0x3000]);
+    assert_eq!(find_first(b"abcdef", b"cd"), Some(2));
+    assert_eq!(find_first(b"abcdef", b"zz"), None);
+    assert_eq!(find_first(b"ab", b"abcd"), None);
+}

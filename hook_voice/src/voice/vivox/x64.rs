@@ -1938,4 +1938,155 @@ mod tests {
             s.blocked.clear();
         }
     }
+
+    #[test]
+    fn uri_and_channel_helpers_parse_domains_accounts_and_rooms() {
+        assert_eq!(domain_of("sip:.i.user.@vdx5.vivox.com"), "vdx5.vivox.com");
+        assert_eq!(domain_of("no-at-sign"), "");
+
+        assert_eq!(account_uri(".i.user.", "d"), "sip:.i.user.@d");
+        assert_eq!(account_uri("sip:.i.user.@other", "d"), "sip:.i.user.@other");
+        assert_eq!(account_name_of("sip:.i.user.@d"), ".i.user.");
+        assert_eq!(account_name_of(".i.user.@d"), ".i.user.");
+
+        assert_eq!(
+            room_of("sip:confctl-d-room!p-32-1-1.000-1@d"),
+            format!("{ROOM_PREFIX}sip:confctl-d-room@d")
+        );
+        assert_eq!(
+            room_of("sip:confctl-g-room@d"),
+            format!("{ROOM_PREFIX}sip:confctl-g-room@d")
+        );
+
+        assert_eq!(choice_of(""), voice::Choice::System);
+        assert_eq!(choice_of(DEFAULT_SYSTEM), voice::Choice::System);
+        assert_eq!(
+            choice_of(DEFAULT_COMMUNICATION),
+            voice::Choice::Communications
+        );
+        assert_eq!(
+            choice_of("{dev-1}"),
+            voice::Choice::Device("{dev-1}".into())
+        );
+    }
+
+    #[test]
+    fn props_of_and_fade_cover_all_models_and_bounds() {
+        let p = props_of("sip:confctl-d-room!p-32-2-1.000-1@d").expect("valid props");
+        assert_eq!(p.audible, 32.0);
+        assert_eq!(p.conversational, 2.0);
+        assert_eq!(p.rolloff, 1.0);
+        assert_eq!(p.model, 1);
+
+        // Non-positional or malformed URIs return None.
+        assert_eq!(props_of("sip:confctl-g-room!p-32-2-1.0-1@d"), None);
+        assert_eq!(props_of("sip:confctl-d-room@d"), None);
+        assert_eq!(props_of("sip:confctl-d-room!p-32-2-1.0@d"), None);
+        assert_eq!(props_of("sip:confctl-d-room!p-xx-2-1.0-1@d"), None);
+
+        // Inverse (model 1), linear (model 2), exponential (model 3).
+        assert!((fade(&p, 0.5) - 1.0).abs() < 1e-6);
+        assert!((fade(&p, 2.0) - 1.0).abs() < 1e-6);
+        assert!((fade(&p, 4.0) - 0.5).abs() < 1e-6);
+        assert_eq!(fade(&p, 32.1), 0.0);
+        assert_eq!(fade(&p, f64::NAN), 0.0);
+        assert_eq!(fade(&p, f64::INFINITY), 0.0);
+
+        let linear = Props { model: 2, ..p };
+        assert!((fade(&linear, 17.0) - 0.5).abs() < 1e-6);
+
+        let exp = Props {
+            model: 3,
+            rolloff: 2.0,
+            ..p
+        };
+        assert!((fade(&exp, 4.0) - 0.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn pan_3d_handles_left_right_center_and_degenerate_vectors() {
+        let listener = [0.0, 0.0, 0.0];
+        let at = [0.0, 0.0, 1.0];
+        let up = [0.0, 1.0, 0.0];
+
+        assert!((pan(listener, at, up, [5.0, 0.0, 0.0]) - 1.0).abs() < 1e-6);
+        assert!((pan(listener, at, up, [-5.0, 0.0, 0.0]) + 1.0).abs() < 1e-6);
+        assert!(pan(listener, at, up, [0.0, 0.0, 5.0]).abs() < 1e-6);
+        assert_eq!(pan(listener, at, up, listener), 0.0);
+        // Degenerate at == up disables panning cleanly.
+        assert_eq!(pan(listener, up, up, [5.0, 0.0, 0.0]), 0.0);
+    }
+
+    #[test]
+    fn position_msg_round_trips_and_rejects_bad_packets() {
+        let pos = [1.25, -2.5, 42.75];
+        let msg = position_msg(pos);
+        assert_eq!(msg.len(), 25);
+        assert_eq!(parse_position(&msg), Some(pos));
+
+        assert_eq!(parse_position(&[]), None);
+        assert_eq!(parse_position(&msg[..24]), None);
+        let mut wrong_tag = msg.clone();
+        wrong_tag[0] = HELLO;
+        assert_eq!(parse_position(&wrong_tag), None);
+
+        assert_eq!(parse_position(&position_msg([f64::NAN, 0.0, 0.0])), None);
+        assert_eq!(
+            parse_position(&position_msg([0.0, f64::INFINITY, 0.0])),
+            None
+        );
+        assert_eq!(
+            parse_position(&position_msg([0.0, 0.0, f64::NEG_INFINITY])),
+            None
+        );
+    }
+
+    #[test]
+    fn parse_hello_enforces_length_and_format_bounds() {
+        assert_eq!(
+            parse_hello(&hello(".i.alice.", "Alice")),
+            Some((".i.alice.".into(), "Alice".into()))
+        );
+        assert_eq!(
+            parse_hello(b"H.i.alice."),
+            Some((".i.alice.".into(), String::new()))
+        );
+        assert_eq!(parse_hello(b""), None);
+        assert_eq!(parse_hello(b"X.i.alice.\nAlice"), None);
+        assert_eq!(parse_hello(b"H\nAlice"), None);
+        assert_eq!(parse_hello(&[HELLO, 0xFF, 0xFE]), None);
+
+        let long_name = "a".repeat(257);
+        assert_eq!(parse_hello(&hello(&long_name, "ok")), None);
+        let long_display = "b".repeat(257);
+        assert_eq!(parse_hello(&hello(".i.alice.", &long_display)), None);
+    }
+
+    #[test]
+    fn block_unblock_and_clear_communications_update_state() {
+        let mut s = State::default();
+        let issue_comms = |st: &mut State, op: i32, uris: &str| {
+            let req = alloc_req(req::ACCOUNT_CONTROL_COMMUNICATIONS);
+            let uri_c = heap_str(uris);
+            unsafe {
+                wr_i32(req, COMMS_OPERATION, op);
+                wr_ptr(req, COMMS_USER_URIS, uri_c);
+            }
+            for o in st.handle(None, req, req::ACCOUNT_CONTROL_COMMUNICATIONS) {
+                o.free();
+            }
+            heap_free(uri_c);
+        };
+
+        issue_comms(&mut s, COMMS_BLOCK, "sip:.i.p1.@d\nsip:.i.p2.@d");
+        assert!(s.blocked.contains(".i.p1."));
+        assert!(s.blocked.contains(".i.p2."));
+
+        issue_comms(&mut s, COMMS_UNBLOCK, "sip:.i.p1.@d");
+        assert!(!s.blocked.contains(".i.p1."));
+        assert!(s.blocked.contains(".i.p2."));
+
+        issue_comms(&mut s, COMMS_CLEAR, "");
+        assert!(s.blocked.is_empty());
+    }
 }

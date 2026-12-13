@@ -1565,6 +1565,42 @@ mod tests {
         assert_eq!(safe(".."), None);
         assert_eq!(safe(""), None);
     }
+
+    #[test]
+    fn push_history_caps_at_max_and_longest_computes_nul_length() {
+        let mut x = Ext::default();
+        assert_eq!(longest(&[]), 0);
+
+        for i in 0..(MAX_CHAT_HISTORY as u64 + 10) {
+            push_history(&mut x, 7, (i, 1, 0, format!("msg-{i}")));
+        }
+        let hist = x.history.get(&7).expect("history present");
+        assert_eq!(hist.len(), MAX_CHAT_HISTORY);
+        assert_eq!(hist.first().unwrap().0, 10);
+        assert_eq!(hist.last().unwrap().0, MAX_CHAT_HISTORY as u64 + 9);
+
+        let sample = vec![(1, 1, 0, "hi".into()), (2, 1, 0, "hello world".into())];
+        assert_eq!(longest(&sample), 12);
+    }
+
+    #[test]
+    fn bytes_helper_handles_null_and_zero_len() {
+        let data = [1u8, 2, 3, 4];
+        assert!(bytes(std::ptr::null(), 10).is_empty());
+        assert!(bytes(data.as_ptr(), 0).is_empty());
+        assert_eq!(bytes(data.as_ptr(), 4), &[1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn web_url_rejects_control_chars_quotes_and_other_schemes() {
+        assert!(!web_url("javascript:alert(1)"));
+        assert!(!web_url("ftp://example.com"));
+        assert!(!web_url("https://example.com/'test'"));
+        assert!(!web_url("https://example.com/`cmd`"));
+        assert!(!web_url("https://example.com/\nfoo"));
+        assert!(!web_url("https://example.com/\tfoo"));
+        assert!(!web_url("https://example.com/\x07"));
+    }
 }
 
 // ---- older SDKs' shapes ----
