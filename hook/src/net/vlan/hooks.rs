@@ -308,11 +308,14 @@ crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_closesocket(s: usize) -> i32 {
         let real = CLOSESOCKET.get().unwrap();
         // Always clear `OWN_SOCKETS` and `ipfwd`'s local port cache even when bypassed so
-        // recycled Windows SOCKET handles never linger.
+        // recycled Windows SOCKET handles never linger. Clear `LOCAL_PORTS` after `real.call(s)`
+        // so a concurrent `sendto` on the closing socket cannot repopulate the old port before
+        // the handle closes.
         crate::sys::lock(&OWN_SOCKETS).remove(&s);
-        crate::net::ipfwd::forget_local_port(s);
         if bypassed() {
-            return unsafe { real.call(s) };
+            let rc = unsafe { real.call(s) };
+            crate::net::ipfwd::forget_local_port(s);
+            return rc;
         }
         crate::sys::lock(&ALIASED_PEERS).remove(&s);
         if let Some(st) = state() {
@@ -348,7 +351,9 @@ crate::sys::ffi::ffi_fn! {
                 drop(ext);
             }
         }
-        unsafe { real.call(s) }
+        let rc = unsafe { real.call(s) };
+        crate::net::ipfwd::forget_local_port(s);
+        rc
     }
 }
 

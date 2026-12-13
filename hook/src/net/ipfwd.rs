@@ -1254,8 +1254,9 @@ pub(crate) fn forget_local_port(s: usize) {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_closesocket(s: usize) -> i32 {
+        let rc = unsafe { CLOSESOCKET.get().unwrap().call(s) };
         forget_local_port(s);
-        unsafe { CLOSESOCKET.get().unwrap().call(s) }
+        rc
     }
 }
 
