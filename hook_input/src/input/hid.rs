@@ -339,11 +339,28 @@ fn handle_cache_clear() {
     STATE.handle_cache.epoch.fetch_add(1, Ordering::AcqRel);
 }
 
-/// Invalidates any cached handle classification (and verdict if `h` was a HID handle).
+/// Invalidates any cached handle classification (and verdict if `h` was cached as a HID
+/// handle or is present/mid-write in `VERDICT_CACHE`).
 fn invalidate_handle(h: usize) {
-    if handle_cache_remove(h) == Some(HandleKind::Hid) {
+    let removed = handle_cache_remove(h);
+    if removed == Some(HandleKind::Hid) || verdict_cache_has_handle_or_writer(h) {
         STATE.verdict_cache.epoch.fetch_add(1, Ordering::AcqRel);
     }
+}
+
+fn verdict_cache_has_handle_or_writer(h: usize) -> bool {
+    if h == 0 {
+        return false;
+    }
+    let base = (handle_hash(h) & (VERDICT_CACHE_BUCKETS - 1)) * VERDICT_CACHE_WAYS;
+    for i in 0..VERDICT_CACHE_WAYS {
+        let slot = &STATE.verdict_cache.slots[base + i];
+        let s = slot.seq.load(Ordering::Acquire);
+        if (s & 1) != 0 || (s != 0 && slot.handle.load(Ordering::Relaxed) == h) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Classifies `h` as `NonHid` or `Hid` using the lock-free handle cache, falling back to
@@ -442,7 +459,7 @@ fn verdict_cache_get(h: usize, epoch: u32, stamp: u64) -> Option<(Read, u64)> {
     None
 }
 
-fn verdict_cache_put(h: usize, epoch: u32, stamp: u64, r: Read, own_key: u64) {
+fn verdict_cache_put(h: usize, epoch: u32, hc_epoch: u32, stamp: u64, r: Read, own_key: u64) {
     if h == 0 || stamp == 0 {
         return;
     }
@@ -485,6 +502,18 @@ fn verdict_cache_put(h: usize, epoch: u32, stamp: u64, r: Read, own_key: u64) {
         .compare_exchange(s, odd, Ordering::Acquire, Ordering::Relaxed)
         .is_err()
     {
+        return;
+    }
+    // Seqlock write barrier: publish odd `seq` before any relaxed field stores so readers
+    // cannot observe torn fields with `s2 == s1` on weakly ordered architectures.
+    std::sync::atomic::fence(Ordering::Release);
+    if STATE.handle_cache.epoch.load(Ordering::Acquire) != hc_epoch
+        || STATE.verdict_cache.epoch.load(Ordering::Acquire) != epoch
+    {
+        slot.handle.store(0, Ordering::Relaxed);
+        let next = odd.wrapping_add(1);
+        slot.seq
+            .store(if next == 0 { 2 } else { next }, Ordering::Release);
         return;
     }
     slot.handle.store(h, Ordering::Relaxed);
@@ -977,6 +1006,7 @@ fn judge(h: usize) -> Read {
     }
     // Fast path: disk files, pipes, and console handles (`GetFileType != 0`) are never
     // HID controllers; bypass all HID mutexes and SHM snapshot copies on asset I/O.
+    let hc_epoch = STATE.handle_cache.epoch.load(Ordering::Acquire);
     if classify_handle(h) != HandleKind::Hid {
         return Read::Real;
     }
@@ -1017,8 +1047,9 @@ fn judge(h: usize) -> Read {
                     .fetch_add(1, Ordering::Relaxed);
                 if let Some(st) = stamp
                     && STATE.verdict_cache.epoch.load(Ordering::Acquire) == epoch
+                    && STATE.handle_cache.epoch.load(Ordering::Acquire) == hc_epoch
                 {
-                    verdict_cache_put(h, epoch, st, Read::Unplugged, 0);
+                    verdict_cache_put(h, epoch, hc_epoch, st, Read::Unplugged, 0);
                 }
                 return Read::Unplugged;
             };
@@ -1064,8 +1095,9 @@ fn judge(h: usize) -> Read {
             let Some(d) = device_of(h) else {
                 if let Some(st) = stamp
                     && STATE.verdict_cache.epoch.load(Ordering::Acquire) == epoch
+                    && STATE.handle_cache.epoch.load(Ordering::Acquire) == hc_epoch
                 {
-                    verdict_cache_put(h, epoch, st, Read::Real, 0);
+                    verdict_cache_put(h, epoch, hc_epoch, st, Read::Real, 0);
                 }
                 return Read::Real;
             };
@@ -1108,8 +1140,9 @@ fn judge(h: usize) -> Read {
     };
     if let Some(st) = stamp
         && STATE.verdict_cache.epoch.load(Ordering::Acquire) == epoch
+        && STATE.handle_cache.epoch.load(Ordering::Acquire) == hc_epoch
     {
-        verdict_cache_put(h, epoch, st, r, own_key);
+        verdict_cache_put(h, epoch, hc_epoch, st, r, own_key);
     }
     r
 }
@@ -1726,6 +1759,7 @@ mod tests {
             .wrapping_add(1);
         let h = 0x5300_0040usize;
         let stamp = 0xDEAD_BEEF_CAFE_0001u64;
+        let hc_epoch = STATE.handle_cache.epoch.load(Ordering::Acquire);
 
         assert_eq!(verdict_cache_get(h, epoch, stamp), None);
         for (r, key) in [
@@ -1734,11 +1768,34 @@ mod tests {
             (Read::Standby, 0),
             (Read::Unplugged, 0),
         ] {
-            verdict_cache_put(h, epoch, stamp, r, key);
+            verdict_cache_put(h, epoch, hc_epoch, stamp, r, key);
             assert_eq!(verdict_cache_get(h, epoch, stamp), Some((r, key)));
             assert_eq!(verdict_cache_get(h, epoch, stamp ^ 1), None);
             assert_eq!(verdict_cache_get(h, epoch.wrapping_add(1), stamp), None);
         }
+
+        // Invalidating `h` must bump VERDICT_EPOCH even when `h` was evicted from HANDLE_CACHE.
+        assert_eq!(handle_cache_get(h), None);
+        let ve_before_close = STATE.verdict_cache.epoch.load(Ordering::Acquire);
+        invalidate_handle(h);
+        let ve_after_close = STATE.verdict_cache.epoch.load(Ordering::Acquire);
+        assert_ne!(
+            ve_before_close, ve_after_close,
+            "invalidate_handle must bump verdict epoch when handle is in VERDICT_CACHE"
+        );
+
+        // Stale `hc_epoch` (e.g. concurrent CloseHandle during judge) must abort verdict_cache_put.
+        let stale_hc_epoch = STATE
+            .handle_cache
+            .epoch
+            .load(Ordering::Acquire)
+            .wrapping_sub(1);
+        verdict_cache_put(h, ve_after_close, stale_hc_epoch, stamp, Read::Real, 0x9999);
+        assert_eq!(
+            verdict_cache_get(h, ve_after_close, stamp),
+            None,
+            "stale hc_epoch must not publish into VERDICT_CACHE"
+        );
 
         // `hidden()`, `reopened()`, and `devices_changed()` each bump STATE.verdict_cache.epoch.
         let e1 = STATE.verdict_cache.epoch.load(Ordering::Acquire);
@@ -1766,12 +1823,27 @@ mod tests {
                 s.spawn(move || {
                     for iter in 0..2000usize {
                         let h = hs[(iter + t) & 15];
+                        let cur_hc = STATE.handle_cache.epoch.load(Ordering::Acquire);
                         if iter & 1 == 0 {
                             handle_cache_put(h, HandleKind::Hid);
-                            verdict_cache_put(h, stress_epoch, stress_stamp, Read::Real, h as u64);
+                            verdict_cache_put(
+                                h,
+                                stress_epoch,
+                                cur_hc,
+                                stress_stamp,
+                                Read::Real,
+                                h as u64,
+                            );
                         } else {
                             handle_cache_put(h, HandleKind::NonHid);
-                            verdict_cache_put(h, stress_epoch, stress_stamp, Read::Unplugged, 0);
+                            verdict_cache_put(
+                                h,
+                                stress_epoch,
+                                cur_hc,
+                                stress_stamp,
+                                Read::Unplugged,
+                                0,
+                            );
                         }
                         if iter & 15 == 0 {
                             let _ = handle_cache_remove(h);

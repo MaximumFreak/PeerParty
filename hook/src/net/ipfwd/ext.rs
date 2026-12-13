@@ -7,7 +7,7 @@ use super::pending::{PENDING, Pending, completion_shim, ov_event};
 use super::state::STATE;
 use super::ws2::{
     ConnectPlan, UdpSendKind, dispatch_udp_send, gather_wsabufs, gather_wsabufs_any,
-    plan_connect_with,
+    plan_connect_with, resolve_udp_own_in_detour,
 };
 
 const SIO_GET_EXTENSION_FUNCTION_POINTER: u32 = 0xC800_0006;
@@ -259,11 +259,13 @@ crate::sys::ffi::ffi_fn! {
         PENDING.overlapped_reused(ov as usize);
         let (to, len) = unsafe { msg_name(msg) };
         let len = if len.is_null() { 0 } else { unsafe { *len } };
+        let own_udp = resolve_udp_own_in_detour(s, to);
         unsafe {
             dispatch_udp_send(
                 s,
                 to,
                 len,
+                own_udp,
                 UdpSendKind::Wsa { sent, ov, done },
                 |max, allow_empty| {
                     let (bufs, count) = msg_buffers(msg);
