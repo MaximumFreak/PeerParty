@@ -133,18 +133,20 @@ pub(super) fn choose_present_mode(sync_interval: u8, supported: &[u32]) -> u32 {
     choose_present_mode_for(sync_interval, supported, false)
 }
 
-/// Minimum spacing before submitting the next present when a fractional VSync divisor
-/// (`2` = 1/2, `3` = 1/3, `4` = 1/4) is active:
-/// - `mailbox == false` (`FIFO`): targets `(n - 0.5) / hz` so `VK_PRESENT_MODE_FIFO_KHR`
-///   snaps cleanly onto the `n`-th vblank without slipping to `n + 1`.
-/// - `mailbox == true` (native Wayland `MAILBOX`): targets `n / hz` directly since
-///   `MAILBOX` never blocks on `wl_surface.frame` and latches the latest buffer at vblank.
+/// Minimum spacing before submitting the next present when software VSync pacing is active:
+/// - `sync_interval == 0` (unsynced): always `None`.
+/// - `mailbox == false` (`FIFO`): `None` for `sync_interval == 1` (hardware `FIFO` already
+///   paces 1x VSync), and `(n - 0.5) / hz` for fractional divisors (`2..=4`) so
+///   `VK_PRESENT_MODE_FIFO_KHR` snaps cleanly onto the `n`-th vblank without slipping to `n + 1`.
+/// - `mailbox == true` (native Wayland `MAILBOX`): targets `n / hz` directly for all
+///   `sync_interval >= 1` (`1..=4`) since `MAILBOX` never blocks on `wl_surface.frame` and
+///   latches the latest buffer at vblank.
 pub fn vsync_divisor_interval_for(
     sync_interval: u8,
     refresh_hz: u32,
     mailbox: bool,
 ) -> Option<Duration> {
-    if sync_interval <= 1 {
+    if sync_interval == 0 || (!mailbox && sync_interval <= 1) {
         return None;
     }
     let hz = u64::from(refresh_hz.clamp(30, 480));

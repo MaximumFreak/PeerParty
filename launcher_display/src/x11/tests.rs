@@ -151,7 +151,23 @@ fn vsync_divisor_interval_paces_half_and_third_refresh_rates() {
         vsync_divisor_interval(3, 90),
         Some(Duration::from_micros(27_777))
     );
-    // Native Wayland MAILBOX paces exact n/hz periods without FIFO vblank stalls.
+    // Native Wayland MAILBOX paces exact n/hz periods for all VSync intervals (1..=4)
+    // without FIFO vblank stalls, while unsynced (0) and FIFO 1x remain unpaced.
+    assert_eq!(vsync_divisor_interval_for(0, 60, true), None);
+    assert_eq!(vsync_divisor_interval_for(0, 60, false), None);
+    assert_eq!(vsync_divisor_interval_for(1, 60, false), None);
+    assert_eq!(
+        vsync_divisor_interval_for(1, 60, true),
+        Some(Duration::from_micros(16_666))
+    );
+    assert_eq!(
+        vsync_divisor_interval_for(1, 90, true),
+        Some(Duration::from_micros(11_111))
+    );
+    assert_eq!(
+        vsync_divisor_interval_for(1, 120, true),
+        Some(Duration::from_micros(8_333))
+    );
     assert_eq!(
         vsync_divisor_interval_for(2, 60, true),
         Some(Duration::from_micros(33_333))

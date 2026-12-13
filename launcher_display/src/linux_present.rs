@@ -1139,6 +1139,26 @@ mod tests {
             next_present_timestamp(false, 2, 60, Some(base), slightly_late),
             slightly_late
         );
+        // Native Wayland 1x VSync in MAILBOX also stays phase-locked to `prev + 1/hz`.
+        let gap1 = vsync_divisor_interval_for(1, 60, true).expect("mailbox 1x interval");
+        let slightly_late1 = base + gap1 + Duration::from_millis(2);
+        assert_eq!(
+            next_present_timestamp(true, 1, 60, Some(base), slightly_late1),
+            base + gap1
+        );
+        let stalled1 = base + gap1 * 3;
+        assert_eq!(
+            next_present_timestamp(true, 1, 60, Some(base), stalled1),
+            stalled1
+        );
+        assert_eq!(
+            next_present_timestamp(false, 1, 60, Some(base), slightly_late1),
+            slightly_late1
+        );
+        assert_eq!(
+            next_present_timestamp(true, 0, 60, Some(base), slightly_late1),
+            slightly_late1
+        );
     }
 
     #[test]
@@ -1183,13 +1203,48 @@ mod tests {
             pace_action_at(true, 2, 60, Some(base), deadline + Duration::from_millis(1)),
             PaceAction::PresentNow
         );
-        // Full-rate and unsynced modes never software-pace.
+        // Native Wayland 1x VSync in MAILBOX software-paces at 1/hz.
+        let gap1 = vsync_divisor_interval_for(1, 60, true).expect("mailbox 1x interval");
+        let deadline1 = base + gap1;
         assert_eq!(
             pace_action_at(true, 1, 60, Some(base), base),
+            PaceAction::PollMs(4)
+        );
+        assert_eq!(
+            pace_action_at(
+                true,
+                1,
+                60,
+                Some(base),
+                deadline1 - Duration::from_micros(2500)
+            ),
+            PaceAction::PollMs(1)
+        );
+        assert_eq!(
+            pace_action_at(
+                true,
+                1,
+                60,
+                Some(base),
+                deadline1 - Duration::from_micros(1500)
+            ),
+            PaceAction::FinishAt(deadline1)
+        );
+        assert_eq!(
+            pace_action_at(true, 1, 60, Some(base), deadline1),
+            PaceAction::PresentNow
+        );
+        // FIFO 1x VSync and unsynced modes (MAILBOX or FIFO) never software-pace.
+        assert_eq!(
+            pace_action_at(false, 1, 60, Some(base), base),
             PaceAction::PresentNow
         );
         assert_eq!(
             pace_action_at(true, 0, 60, Some(base), base),
+            PaceAction::PresentNow
+        );
+        assert_eq!(
+            pace_action_at(false, 0, 60, Some(base), base),
             PaceAction::PresentNow
         );
     }
