@@ -117,7 +117,7 @@ crate::sys::ffi::ffi_fn! {
             // Defer TCP `bind(0.0.0.0:0)` (ConnectEx prerequisite) until connect/listen so
             // external ConnectEx binds `0.0.0.0:0` normally.
             if !is_udp && ip.is_unspecified() && port == 0 {
-                crate::sys::lock(&SOCKETS).insert(s, SockKind::DeferredTcp { v6 });
+                SOCKETS.write().insert(s, SockKind::DeferredTcp { v6 });
                 return 0;
             }
             mark_lan_wanted();
@@ -125,7 +125,7 @@ crate::sys::ffi::ffi_fn! {
             let rc = unsafe { real.call(s, buf.as_ptr(), len.min(28)) };
             if rc == 0 {
                 let bound_port = if port != 0 { port } else { unsafe { real_sockname(s) }.map(|(a, _)| a.port()).unwrap_or(0) };
-                crate::sys::lock(&SOCKETS).insert(s, SockKind::VlanBound { is_udp, port: bound_port, v6, mcast_loop: false });
+                SOCKETS.write().insert(s, SockKind::VlanBound { is_udp, port: bound_port, v6, mcast_loop: false });
                 crate::net::ipfwd::note_local_port(s, bound_port);
                 board_port_op(st, is_udp, false, bound_port, true);
                 crate::log::throttled_key(("vlan bind", &is_udp, &bound_port), 2, |n| {
@@ -152,7 +152,7 @@ crate::sys::ffi::ffi_fn! {
             };
             if rc == 0 {
                 let bound_port = if port != 0 { port } else { unsafe { real_sockname(s) }.map(|(a, _)| a.port()).unwrap_or(0) };
-                crate::sys::lock(&SOCKETS).insert(s, SockKind::LoopbackBound { is_udp, orig_ip: ip, port: bound_port });
+                SOCKETS.write().insert(s, SockKind::LoopbackBound { is_udp, orig_ip: ip, port: bound_port });
                 crate::net::ipfwd::note_local_port(s, bound_port);
                 if ip == Ipv4Addr::LOCALHOST {
                     board_port_op(st, is_udp, true, bound_port, true);
@@ -176,7 +176,7 @@ pub(super) unsafe fn materialize_deferred_tcp(
     s: usize,
     backing_ip: Ipv4Addr,
 ) -> Option<Result<u16, i32>> {
-    let v6 = match crate::sys::lock(&SOCKETS).get(&s).copied() {
+    let v6 = match SOCKETS.read().get(&s).copied() {
         Some(SockKind::DeferredTcp { v6 }) => v6,
         _ => return None,
     };
@@ -187,7 +187,7 @@ pub(super) unsafe fn materialize_deferred_tcp(
     let port = unsafe { real_sockname(s) }
         .map(|(a, _)| a.port())
         .unwrap_or(0);
-    let mut map = crate::sys::lock(&SOCKETS);
+    let mut map = SOCKETS.write();
     if matches!(map.get(&s), Some(SockKind::DeferredTcp { .. })) {
         map.insert(
             s,
@@ -218,7 +218,7 @@ crate::sys::ffi::ffi_fn! {
                     Err(rc) => return rc,
                 }
             } else {
-                let bound_port = match crate::sys::lock(&SOCKETS).get(&s).copied() {
+                let bound_port = match SOCKETS.read().get(&s).copied() {
                     Some(SockKind::VlanBound { is_udp: false, port, .. }) if port != 0 => Some(port),
                     _ => None,
                 };
@@ -260,7 +260,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(st) = state() else {
             return unsafe { real.call(s, level, optname, optval, optlen) };
         };
-        let vlan_port = match crate::sys::lock(&SOCKETS).get(&s).copied() {
+        let vlan_port = match SOCKETS.read().get(&s).copied() {
             Some(SockKind::VlanBound { is_udp: true, port, .. }) => Some(port),
             _ => None,
         };
@@ -290,7 +290,7 @@ crate::sys::ffi::ffi_fn! {
                 if optname == IP_MULTICAST_LOOP && !optval.is_null() && optlen >= 1 {
                     let bytes = unsafe { std::slice::from_raw_parts(optval, (optlen as usize).min(4)) };
                     let on = bytes.iter().any(|&b| b != 0);
-                    if let Some(SockKind::VlanBound { mcast_loop, .. }) = crate::sys::lock(&SOCKETS).get_mut(&s) {
+                    if let Some(SockKind::VlanBound { mcast_loop, .. }) = SOCKETS.write().get_mut(&s) {
                         *mcast_loop = on;
                     }
                 }
@@ -311,16 +311,16 @@ crate::sys::ffi::ffi_fn! {
         // recycled Windows SOCKET handles never linger. Clear `LOCAL_PORTS` after `real.call(s)`
         // so a concurrent `sendto` on the closing socket cannot repopulate the old port before
         // the handle closes.
-        crate::sys::lock(&OWN_SOCKETS).remove(&s);
+        OWN_SOCKETS.write().remove(&s);
         if bypassed() {
             let rc = unsafe { real.call(s) };
             crate::net::ipfwd::forget_local_port(s);
             return rc;
         }
-        crate::sys::lock(&ALIASED_PEERS).remove(&s);
+        clear_aliased_peers(s);
         if let Some(st) = state() {
             let removed = {
-                let mut m = crate::sys::lock(&SOCKETS);
+                let mut m = SOCKETS.write();
                 let k = m.remove(&s);
                 let still_held = match k {
                     Some(SockKind::VlanBound { is_udp, port, .. }) => m

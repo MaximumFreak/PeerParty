@@ -824,3 +824,42 @@ fn packet_cache_skips_closed_tcp_stream() {
         "killed stream must not hit PacketCache"
     );
 }
+
+#[test]
+fn peer_cache_fresh_hit_does_not_lock_forwarder_st() {
+    fn quiet(_: &str) {}
+    let lan = Lan::start(crate::Options {
+        game: format!("fwdtest:peercache:{}", std::process::id()),
+        identity: crate::Identity::ephemeral("a"),
+        discovery_port: crate::test_ports::claim(1),
+        extra_targets: Vec::new(),
+        log: quiet,
+        internet: None,
+        public: None,
+        lan_discovery: false,
+        public_voice: None,
+    })
+    .expect("start");
+    let f = Forwarder::new(lan.clone(), None, quiet);
+    let peer = PeerId([0xAB; 16]);
+    let stand = Forwarder::address_of(peer);
+    let vlan = Forwarder::vlan_address_of(peer);
+    {
+        let mut cache = f.peer_cache.write();
+        cache.peers = vec![(stand, peer)];
+        cache.vlan_peers = vec![(vlan, peer)];
+        cache.peers_at = Some(Instant::now());
+    }
+    // Prime a UDP alias while `st` is unlocked.
+    let dest = SocketAddrV4::new(stand, 7777);
+    let first = f.udp_dest(dest, 12345).expect("alias allocated");
+    // Hold `Forwarder::st` exclusively: fresh-hit `peer_at` and `udp_dest` must succeed
+    // via `peer_cache.read()` + `udp_routes.read()` without touching `st`.
+    let _st = f.st.lock();
+    assert_eq!(f.peer_at(stand), Some(peer));
+    assert_eq!(f.peer_at(vlan), Some(peer));
+    assert_eq!(f.udp_dest(dest, 12345), Some(first));
+    drop(_st);
+    drop(f);
+    lan.shutdown();
+}

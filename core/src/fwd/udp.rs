@@ -644,10 +644,7 @@ impl Forwarder {
         } else {
             return None;
         };
-        let peer = {
-            let mut st = self.st.lock();
-            self.peer_at_locked(&mut st, ip, vlan_lookup)?
-        };
+        let peer = self.peer_at_kind(ip, vlan_lookup)?;
         let key = (peer, dest.port(), local);
         let existing = self
             .udp_routes

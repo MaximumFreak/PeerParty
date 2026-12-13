@@ -32,12 +32,12 @@ pub use routing::{
     rewrite_inbound_addr, rewrite_local_addr,
 };
 
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::{Mutex, RwLock};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
 use std::os::windows::io::AsRawSocket;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -269,14 +269,16 @@ impl ExtUdp {
     }
 }
 
-static SOCKETS: LazyLock<Mutex<HashMap<usize, SockKind>>> = LazyLock::new(Mutex::default);
+static SOCKETS: LazyLock<RwLock<HashMap<usize, SockKind>>> = LazyLock::new(RwLock::default);
 /// Per-socket peer-address aliases kept separately from `SOCKETS` so dialing a local slot
 /// via `127.0.0.1` or the PC's real LAN IP never overwrites a socket's `VlanBound` state.
-static ALIASED_PEERS: LazyLock<Mutex<HashMap<usize, HashMap<SocketAddrV4, Ipv4Addr>>>> =
-    LazyLock::new(Mutex::default);
+static ALIASED_PEERS: LazyLock<RwLock<HashMap<usize, HashMap<SocketAddrV4, Ipv4Addr>>>> =
+    LazyLock::new(RwLock::default);
+/// Fast lock-free guard for `ALIASED_PEERS` so inbound packets skip the lock when empty.
+static ALIASED_ANY: AtomicBool = AtomicBool::new(false);
 /// Cached socket ownership (`true` = PeerParty's own socket, never rewritten by `vlan` on
 /// send or receive; `false` = game socket, avoiding repeated stack walks on unbound sends).
-static OWN_SOCKETS: LazyLock<Mutex<HashMap<usize, bool>>> = LazyLock::new(Mutex::default);
+static OWN_SOCKETS: LazyLock<RwLock<HashMap<usize, bool>>> = LazyLock::new(RwLock::default);
 static EXT_UDP: LazyLock<Mutex<HashMap<usize, Arc<ExtUdp>>>> = LazyLock::new(Mutex::default);
 static EXT_BY_LOCAL: LazyLock<Mutex<HashMap<SocketAddrV4, SocketAddrV4>>> =
     LazyLock::new(Mutex::default);
@@ -289,27 +291,55 @@ static START_TIME: OnceLock<Instant> = OnceLock::new();
 /// Bounded set of `(route_kind, target_slot, dst_port)` pairs already logged for local
 /// UDP routing diagnostics so split-screen traffic is visible without spamming logs.
 static UDP_ROUTE_LOGGED: LazyLock<Mutex<HashSet<(u8, usize, u16)>>> = LazyLock::new(Mutex::default);
+static UDP_ROUTE_LOGGED_COUNT: AtomicUsize = AtomicUsize::new(0);
 const MAX_UDP_ROUTE_LOGS: usize = 64;
 /// Bitmask of peer slots (`0..MAX_SLOTS`) whose first inbound rewrite has been logged.
 static INBOUND_LOGGED: AtomicU32 = AtomicU32::new(0);
 
 fn should_log_udp_route(kind: u8, target_slot: usize, port: u16) -> bool {
+    if UDP_ROUTE_LOGGED_COUNT.load(Ordering::Relaxed) >= MAX_UDP_ROUTE_LOGS {
+        return false;
+    }
     let mut g = crate::sys::lock(&UDP_ROUTE_LOGGED);
-    g.len() < MAX_UDP_ROUTE_LOGS && g.insert((kind, target_slot, port))
+    if g.len() >= MAX_UDP_ROUTE_LOGS {
+        UDP_ROUTE_LOGGED_COUNT.store(g.len(), Ordering::Relaxed);
+        return false;
+    }
+    let inserted = g.insert((kind, target_slot, port));
+    if inserted {
+        UDP_ROUTE_LOGGED_COUNT.store(g.len(), Ordering::Relaxed);
+    }
+    inserted
 }
 
 fn note_aliased_peer(s: usize, target_backing: SocketAddrV4, shown_ip: Ipv4Addr) {
-    let mut all = crate::sys::lock(&ALIASED_PEERS);
+    let mut all = ALIASED_PEERS.write();
     let entry = all.entry(s).or_default();
     if entry.len() < MAX_ALIASED_PEERS_PER_SOCK || entry.contains_key(&target_backing) {
         entry.insert(target_backing, shown_ip);
+        ALIASED_ANY.store(true, Ordering::Release);
     }
 }
 
 fn aliased_peer_ip(s: usize, src: SocketAddrV4) -> Option<Ipv4Addr> {
-    crate::sys::lock(&ALIASED_PEERS)
+    if !ALIASED_ANY.load(Ordering::Acquire) {
+        return None;
+    }
+    ALIASED_PEERS
+        .read()
         .get(&s)
         .and_then(|m| m.get(&src).copied())
+}
+
+fn clear_aliased_peers(s: usize) {
+    if !ALIASED_ANY.load(Ordering::Acquire) {
+        return;
+    }
+    let mut all = ALIASED_PEERS.write();
+    all.remove(&s);
+    if all.is_empty() {
+        ALIASED_ANY.store(false, Ordering::Release);
+    }
 }
 
 /// Process-wide bound loopback UDP discard socket used to complete overlapped `WSASendTo` /
@@ -399,28 +429,28 @@ pub fn game_caller() -> bool {
 }
 
 pub fn note_own_socket(s: usize) {
-    crate::sys::lock(&OWN_SOCKETS).insert(s, true);
+    OWN_SOCKETS.write().insert(s, true);
 }
 
 pub fn note_socket_owner(s: usize, own: bool) {
-    crate::sys::lock(&OWN_SOCKETS).insert(s, own);
+    OWN_SOCKETS.write().insert(s, own);
 }
 
 pub fn own_socket_cached(s: usize) -> Option<bool> {
-    crate::sys::lock(&OWN_SOCKETS).get(&s).copied()
+    OWN_SOCKETS.read().get(&s).copied()
 }
 
 pub fn is_own_socket(s: usize) -> bool {
-    matches!(crate::sys::lock(&OWN_SOCKETS).get(&s), Some(&true))
+    OWN_SOCKETS.read().get(&s).copied() == Some(true)
 }
 
 pub fn is_tracked_socket(s: usize) -> bool {
-    crate::sys::lock(&SOCKETS).contains_key(&s)
+    SOCKETS.read().contains_key(&s)
 }
 
 #[cfg(test)]
 pub(crate) fn clear_own_socket(s: usize) {
-    crate::sys::lock(&OWN_SOCKETS).remove(&s);
+    OWN_SOCKETS.write().remove(&s);
 }
 
 /// Whether `vlan` should run in this process: multi-instance / split-screen runs, unless

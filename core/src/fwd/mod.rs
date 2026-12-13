@@ -146,6 +146,24 @@ enum Proto {
 }
 
 #[derive(Default)]
+struct PeerCache {
+    peers: Vec<(Ipv4Addr, PeerId)>,
+    vlan_peers: Vec<(Ipv4Addr, PeerId)>,
+    peers_at: Option<Instant>,
+}
+
+impl PeerCache {
+    fn find(&self, ip: Ipv4Addr, vlan_lookup: bool) -> Option<PeerId> {
+        let list = if vlan_lookup {
+            &self.vlan_peers
+        } else {
+            &self.peers
+        };
+        list.iter().find(|(a, _)| *a == ip).map(|(_, p)| *p)
+    }
+}
+
+#[derive(Default)]
 struct St {
     tcp: HashMap<(PeerId, String), Arc<Tcp>>,
     /// Client-side TCP listeners handed out by `tcp_dest`: local listener addr -> (id, original stand-in dest).
@@ -155,9 +173,6 @@ struct St {
     connecting: HashSet<(PeerId, String)>,
     /// The ports this process has open, and when the socket tables were read.
     owned: Option<(Instant, Owned)>,
-    peers: Vec<(Ipv4Addr, PeerId)>,
-    vlan_peers: Vec<(Ipv4Addr, PeerId)>,
-    peers_at: Option<Instant>,
     /// Same-PC virtual LAN slot peers: already reached directly over kernel loopback, so
     /// `relay_broadcast` skips them to avoid duplicate broadcast delivery.
     local_peers: HashSet<PeerId>,
@@ -173,6 +188,11 @@ struct St {
 pub struct Forwarder {
     lan: Lan,
     st: Mutex<St>,
+    /// Read-mostly stand-in / virtual LAN peer address cache, kept separate from `st` so
+    /// per-packet `udp_dest` / `peer_at` lookups take a shared read lock on the fresh-hit
+    /// path instead of contending with TCP state and owner-table refreshes.
+    /// Lock order: never acquire `st` while holding `peer_cache`.
+    peer_cache: RwLock<PeerCache>,
     /// Read-mostly UDP alias routing tables (`udp` and `by_addr`), kept separate from
     /// `st` so per-packet `udp_dest` / `udp_from` lookups don't contend with the pump thread.
     /// Lock order: never acquire `st` while holding `udp_routes`.
@@ -256,6 +276,7 @@ impl Forwarder {
         Arc::new_cyclic(|me| Forwarder {
             lan,
             st: Mutex::new(St::default()),
+            peer_cache: RwLock::new(PeerCache::default()),
             udp_routes: RwLock::new(UdpRoutes::default()),
             udp_reactor: UdpReactor::new(),
             #[cfg(test)]
@@ -375,42 +396,46 @@ impl Forwarder {
         } else {
             return None;
         };
-        let mut st = self.st.lock();
-        self.peer_at_locked(&mut st, ip, vlan_lookup)
+        self.peer_at_kind(ip, vlan_lookup)
     }
 
-    fn peer_at_locked(&self, st: &mut St, ip: Ipv4Addr, vlan_lookup: bool) -> Option<PeerId> {
-        let find = |st: &St| {
-            let list = if vlan_lookup {
-                &st.vlan_peers
-            } else {
-                &st.peers
-            };
-            list.iter().find(|(a, _)| *a == ip).map(|(_, p)| *p)
-        };
+    fn peer_at_kind(&self, ip: Ipv4Addr, vlan_lookup: bool) -> Option<PeerId> {
         // A hit is kept for PEERS_FRESH (a peer that left, or one more trusted at the
         // same stand-in, shows within that); a miss looks again after 200 ms at most.
-        let age = st.peers_at.map(|t| t.elapsed());
-        if let Some(p) = find(st).filter(|_| age.is_some_and(|a| a < PEERS_FRESH)) {
-            return Some(p);
-        }
-        if age.is_some_and(|a| a < Duration::from_millis(200)) {
-            return find(st);
+        {
+            let cache = self.peer_cache.read();
+            let age = cache.peers_at.map(|t| t.elapsed());
+            if let Some(p) = cache
+                .find(ip, vlan_lookup)
+                .filter(|_| age.is_some_and(|a| a < PEERS_FRESH))
+            {
+                return Some(p);
+            }
+            if age.is_some_and(|a| a < Duration::from_millis(200)) {
+                return cache.find(ip, vlan_lookup);
+            }
         }
         // Best first: `find` takes the first peer at an address (see the module docs).
         let ids = self.lan.peers_by_standing();
         let vlan = self.vlan_mode.load(Ordering::Relaxed);
         let any_inet = ids.iter().any(|id| self.lan.peer_is_internet(*id));
-        let any_relay = any_inet
-            || (vlan
-                && ids
-                    .iter()
-                    .any(|id| self.should_relay_to(*id, &st.local_peers, true)));
+        let any_relay = if any_inet {
+            true
+        } else if vlan {
+            let st = self.st.lock();
+            ids.iter()
+                .any(|id| self.should_relay_to(*id, &st.local_peers, true))
+        } else {
+            false
+        };
         self.has_relay.store(any_relay, Ordering::Relaxed);
-        st.peers = ids.iter().map(|id| (stand_in(&id.0), *id)).collect();
-        st.vlan_peers = ids.into_iter().map(|id| (vlan_ip(&id.0), id)).collect();
-        st.peers_at = Some(Instant::now());
-        find(st)
+        let peers = ids.iter().map(|id| (stand_in(&id.0), *id)).collect();
+        let vlan_peers = ids.into_iter().map(|id| (vlan_ip(&id.0), id)).collect();
+        let mut cache = self.peer_cache.write();
+        cache.peers = peers;
+        cache.vlan_peers = vlan_peers;
+        cache.peers_at = Some(Instant::now());
+        cache.find(ip, vlan_lookup)
     }
 
     /// The stand-in address games see for `peer` (`198.18.0.0/15`).

@@ -3,17 +3,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, OnceLock};
 
 use peerparty_core::fwd::Forwarder;
-use peerparty_core::sync::traced::Mutex;
-
-fn init_local_ports() -> Mutex<HashMap<usize, u16>> {
-    Mutex::new("net.ipfwd.local_ports", HashMap::new())
-}
+use peerparty_core::sync::RwLock;
 
 /// Consolidated runtime state for the typed-IP forwarder and per-socket local port cache.
 ///
 /// Lock discipline:
-/// - `local_ports` is a leaf mutex (`net.ipfwd.local_ports`); never acquire it while holding
-///   `PendingState` locks, and never call into WinSock while holding it.
+/// - `local_ports` is a leaf `RwLock`; never acquire it while holding `PendingState` locks,
+///   and never call into WinSock while holding it.
 /// - `fwd` is write-once (`OnceLock`) after the starter thread finishes; `starting` is a
 ///   relaxed flag used only by `forwarder_soon` to bound wait time for early stand-in traffic.
 pub(super) struct IpfwdState {
@@ -23,7 +19,7 @@ pub(super) struct IpfwdState {
     /// Cached `socket -> local_port` map so `local_port()` avoids calling `getsockname()`
     /// on every outbound UDP packet. Only non-zero ports are cached, and entries are removed
     /// on `closesocket` (either via `detour_closesocket` here or `vlan::hooks::detour_closesocket`).
-    local_ports: LazyLock<Mutex<HashMap<usize, u16>>>,
+    local_ports: LazyLock<RwLock<HashMap<usize, u16>>>,
 }
 
 impl IpfwdState {
@@ -31,7 +27,7 @@ impl IpfwdState {
         Self {
             fwd: OnceLock::new(),
             starting: AtomicBool::new(false),
-            local_ports: LazyLock::new(init_local_ports),
+            local_ports: LazyLock::new(RwLock::default),
         }
     }
 
@@ -71,7 +67,7 @@ impl IpfwdState {
 
     pub(super) fn note_local_port(&self, s: usize, port: u16) {
         if port != 0 {
-            let mut m = crate::sys::lock(&self.local_ports);
+            let mut m = self.local_ports.write();
             if m.len() >= 4096 && !m.contains_key(&s) {
                 m.clear();
             }
@@ -80,17 +76,17 @@ impl IpfwdState {
     }
 
     pub(super) fn forget_local_port(&self, s: usize) {
-        crate::sys::lock(&self.local_ports).remove(&s);
+        self.local_ports.write().remove(&s);
     }
 
     pub(super) fn cached_local_port(&self, s: usize) -> Option<u16> {
-        crate::sys::lock(&self.local_ports).get(&s).copied()
+        self.local_ports.read().get(&s).copied()
     }
 
     #[cfg(test)]
     pub(super) fn reset(&self) {
         self.starting.store(false, Ordering::Relaxed);
-        crate::sys::lock(&self.local_ports).clear();
+        self.local_ports.write().clear();
     }
 }
 
