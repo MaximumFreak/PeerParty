@@ -691,7 +691,6 @@ impl CompositorWindow {
     /// updates hardware/native pointer state across all active outputs, scoping overlay
     /// pointer ownership per monitor via `overlay_owns_mask` (bit `m` = monitor `m` hides
     /// the native OS cursor because an overlay or shell renders its own cursor there).
-    #[allow(clippy::too_many_arguments)]
     pub fn update_pointer(
         &mut self,
         focus: usize,

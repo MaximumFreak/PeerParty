@@ -2,9 +2,7 @@ mod joins;
 mod notify;
 mod platform;
 
-#[allow(unused_imports)]
 use super::routes::*;
-#[allow(unused_imports)]
 use super::*;
 use crate::rallyhere::tests_support::{call_with, test_world};
 use crate::rallyhere::{Reply, State, World};

@@ -219,7 +219,6 @@ fn measure_text(text: &str, height: f32, tracking: f32) -> f32 {
     total
 }
 
-#[allow(clippy::too_many_arguments)]
 fn draw_text(
     buf: &mut [u8],
     w: u32,

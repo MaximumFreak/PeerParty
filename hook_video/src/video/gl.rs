@@ -128,7 +128,6 @@ fn gl_skip_swap_enabled() -> bool {
 /// compositor to be live, pacing to be safe (either PeerParty's pacer is active or the
 /// game itself has VSync disabled), matching dimensions since the last real swap, and
 /// fewer than `KEEPALIVE_SWAP_INTERVAL - 1` consecutive skipped swaps.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn should_skip_real_swap(
     skip_enabled: bool,
     captured_gpu: bool,

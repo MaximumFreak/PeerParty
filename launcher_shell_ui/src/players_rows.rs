@@ -18,7 +18,6 @@ use peerparty_launcher_ui_kit::theme::{
 use peerparty_launcher_ui_kit::widgets;
 
 impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_local_player_row(
         &mut self,
         ui: &mut egui::Ui,
@@ -435,7 +434,6 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
         ui.add_space(4.0);
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_peer_row(
         &mut self,
         ui: &mut egui::Ui,

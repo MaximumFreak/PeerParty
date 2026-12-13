@@ -972,7 +972,6 @@ fn is_peerparty(path: &str, exe: Option<&str>) -> bool {
     exe.is_some_and(|e| e == path) || path.rsplit('\\').next() == Some("peerparty.exe")
 }
 
-#[allow(clippy::too_many_arguments)]
 fn verdict(
     path: &str,
     cmdline: &str,

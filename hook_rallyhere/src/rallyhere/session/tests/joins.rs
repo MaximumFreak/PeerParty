@@ -1,6 +1,4 @@
-#[allow(unused_imports)]
 use super::super::routes::*;
-#[allow(unused_imports)]
 use super::*;
 
 #[test]

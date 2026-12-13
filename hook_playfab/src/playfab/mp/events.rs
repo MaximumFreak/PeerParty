@@ -1,5 +1,4 @@
 use super::search::on_search_done;
-#[allow(unused_imports)]
 use super::*;
 
 // ---- lobby events ----

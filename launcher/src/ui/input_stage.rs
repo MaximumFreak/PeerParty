@@ -232,7 +232,6 @@ fn owner_of_pad(profiles: &[InstanceInputs], token: &str) -> Option<(usize, usiz
 }
 
 /// Renders the Input Stage modal over the launcher window. Returns `(closed, changed)`.
-#[allow(clippy::too_many_arguments)]
 pub fn show_modal(
     ctx: &egui::Context,
     stage: &mut InputStage,
@@ -453,7 +452,6 @@ pub fn show_modal(
     (closed, changed)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn draw_modal_header_and_presets(
     ui: &mut egui::Ui,
     stage: &mut InputStage,
@@ -735,7 +733,6 @@ fn draw_wizard_or_selection_banner(
     wizard_banner_hovered
 }
 
-#[allow(clippy::too_many_arguments)]
 fn draw_hardware_dock_column(
     ui: &mut egui::Ui,
     dock_w: f32,
@@ -867,7 +864,6 @@ fn draw_hardware_dock_column(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
 fn draw_dock_kbm_section(
     ui: &mut egui::Ui,
     kind: KbmKind,
@@ -937,7 +933,6 @@ fn draw_dock_kbm_section(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn draw_instance_cards_column(
     ui: &mut egui::Ui,
     cards_w: f32,
@@ -1133,7 +1128,6 @@ fn draw_drag_ghost_pill(ctx: &egui::Context) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn step_guided_wizard(
     stage: &mut InputStage,
     o: &mut GameOptions,
@@ -1210,7 +1204,6 @@ fn dock_section(ui: &mut egui::Ui, label: &str) {
 /// drag-and-drop payload, and 1-click quick-assign `P1..PN` pills.
 /// Returns `Some(Some(target))` if a quick-assign player pill was clicked, `Some(None)` if
 /// the device itself was clicked (toggle select), or `None` otherwise.
-#[allow(clippy::too_many_arguments)]
 fn draw_dock_device(
     ui: &mut egui::Ui,
     icon: Icon,
@@ -1439,7 +1432,6 @@ fn draw_dock_device(
 /// Renders one color-coded Player Instance Card (independent KB slot, independent Mouse
 /// slot, stacked 0..=8 controller ports, Watch Only / Reset toggles, and drop target).
 /// Returns `true` if `profiles` was modified.
-#[allow(clippy::too_many_arguments)]
 fn draw_instance_card(
     ui: &mut egui::Ui,
     idx: usize,

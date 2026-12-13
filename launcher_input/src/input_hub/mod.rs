@@ -34,13 +34,10 @@ pub(crate) fn raw_hotplug_active() -> bool {
     raw::is_hotplug_active()
 }
 
-#[allow(unused_imports)]
 #[cfg(windows)]
 pub use raw::RawInput;
 #[cfg(test)]
-#[allow(unused_imports)]
 pub use routing::route_profile;
-#[allow(unused_imports)]
 pub use routing::{
     Devices, DirectKbTarget, DirectMouseTarget, DirectRouting, Kbm, KbmDeviceInfo, KbmKind,
     RawEvent, compute_pad_standby, pad_standby_env_enabled, reading_pad, reading_wheel, route,
@@ -206,7 +203,6 @@ impl InputHub {
 
     /// Mouse `mouse` goes with keyboard `keyboard` (`InputAssignment::KeyboardMouse`),
     /// as the session's player picks them.
-    #[allow(dead_code)]
     pub fn pair_mouse(&mut self, keyboard: u64, mouse: u64) {
         self.pairs.insert(keyboard, mouse);
     }
@@ -346,7 +342,6 @@ impl InputHub {
 
     /// Fast mouse/keyboard publish for composable `InstanceInputs` profiles (runs between
     /// full ticks when only mouse/keyboard moved).
-    #[allow(clippy::too_many_arguments)]
     pub fn publish_kbm_profiles<I: InputInstance>(
         &mut self,
         instances: &mut [I],
@@ -562,7 +557,6 @@ impl InputHub {
 
     /// Full session publish using composable `InstanceInputs` profiles and per-instance
     /// `seat_map` (`0..=8` flat controller seats per instance).
-    #[allow(clippy::too_many_arguments)]
     pub fn publish_session_profiles<I: InputInstance>(
         &mut self,
         instances: &mut [I],
@@ -786,7 +780,6 @@ impl InputHub {
     /// or seat swap are still held), and in a split-screen session (`focus: Some(i)`) also
     /// routes combined keyboard and mouse state to the focused pane (a controller player's,
     /// or the keyboard player's: `ANY_KEYBOARD`) while keeping unfocused panes isolated.
-    #[allow(clippy::too_many_arguments)]
     pub fn publish_session<I: InputInstance>(
         &mut self,
         instances: &mut [I],

@@ -69,7 +69,6 @@ pub(crate) fn check_gl_skip_swap(val: Option<&str>) -> bool {
 /// the game spin uncapped), matching dimensions since the last real swap (forcing a real
 /// swap on the first frame and on resize so DRI3/Wayland reallocates the backbuffer), and
 /// fewer than `KEEPALIVE_SWAP_INTERVAL - 1` consecutive skipped swaps.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn should_skip_real_swap(
     skip_enabled: bool,
     captured_this_frame: bool,
@@ -1413,7 +1412,6 @@ pub(crate) mod imp {
         }
 
         #[cfg(test)]
-        #[allow(clippy::too_many_arguments)]
         pub(super) fn new_for_test(
             queue_submit: vk::PfnVkQueueSubmit,
             create_semaphore: vk::PfnVkCreateSemaphore,

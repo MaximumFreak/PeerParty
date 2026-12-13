@@ -663,20 +663,6 @@ pub enum Decision {
     Forced,
 }
 
-impl Decision {
-    /// Whether the game hears "received" (it hasn't yet).
-    #[allow(dead_code)]
-    pub fn received(self) -> bool {
-        self != Decision::Forced
-    }
-
-    /// Whether the game hears "accepted".
-    #[allow(dead_code)]
-    pub fn accept(self) -> bool {
-        self != Decision::Ask
-    }
-}
-
 /// An invite waiting for the player.
 #[derive(Clone, Debug)]
 pub struct Pending {

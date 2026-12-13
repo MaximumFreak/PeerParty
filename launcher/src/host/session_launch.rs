@@ -321,7 +321,7 @@ pub fn initial_session_monitors(monitor: Option<u32>) -> Vec<MonitorBounds> {
 
 /// Enables DPI awareness and measures the primary monitor a split-screen session opens on
 /// (`--monitor`'s number, else the main one) before the copies start.
-#[allow(dead_code)]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn initial_session_bounds(monitor: Option<u32>) -> MonitorBounds {
     initial_session_monitors(monitor)
         .into_iter()

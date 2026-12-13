@@ -1,8 +1,4 @@
-#[allow(unused_imports)]
-use super::events::*;
-#[allow(unused_imports)]
-use super::exports::{begin_join, insert_joining, member_attrs, new_lobby, with_view};
-#[allow(unused_imports)]
+use super::exports::{member_attrs, new_lobby};
 use super::*;
 
 // ---- lobby operations ----

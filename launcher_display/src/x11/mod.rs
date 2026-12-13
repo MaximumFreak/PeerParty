@@ -679,7 +679,6 @@ impl LinuxWindow {
     }
 
     /// Whether pane `i` is drawn (its copy's frames have come).
-    #[allow(dead_code)]
     pub fn live(&self, i: usize) -> bool {
         lock(&self.shared.live).get(i).copied().unwrap_or(false)
     }

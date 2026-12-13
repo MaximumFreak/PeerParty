@@ -299,7 +299,6 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn draw_sidebar_device_card(
         &mut self,
         ui: &mut egui::Ui,

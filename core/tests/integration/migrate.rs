@@ -208,7 +208,6 @@ impl Stream {
 }
 
 /// Keeps both streams going while ticking, until `done`.
-#[allow(clippy::too_many_arguments)]
 fn stream_until(
     a: &Lan,
     ea: &mut Vec<Event>,

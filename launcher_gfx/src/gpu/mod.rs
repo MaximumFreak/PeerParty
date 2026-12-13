@@ -659,7 +659,6 @@ impl Gpu {
     }
 
     /// Updates GPU Layer 0 (underlay / launcher shell) and queues any `egui` texture deltas.
-    #[allow(dead_code)]
     pub fn set_underlay(
         &self,
         layer: Option<super::gpu_egui::EguiLayer>,
@@ -842,7 +841,6 @@ impl Gpu {
 
     /// Waits up to `timeout` for the render thread to complete at least one `Present()`
     /// past `after`, ensuring seamless zero-flash window handoffs.
-    #[allow(dead_code)]
     pub fn wait_for_present(&self, after: u64, timeout: std::time::Duration) {
         let start = std::time::Instant::now();
         let deadline = start + timeout;

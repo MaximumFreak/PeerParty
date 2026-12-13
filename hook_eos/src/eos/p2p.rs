@@ -141,7 +141,6 @@ unsafe fn requested_channel(version: i32, cutoff: i32, field: *const *const u8) 
 }
 
 crate::sys::ffi::ffi_fn! {
-    #[allow(clippy::too_many_arguments)]
     unsafe extern "system" fn receive_packet(
         _h: usize,
         o: *const abi::ReceivePacketOptions,

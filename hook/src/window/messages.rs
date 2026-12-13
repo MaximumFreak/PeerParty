@@ -1,4 +1,3 @@
-#[allow(unused_imports)]
 use super::*;
 
 pub(super) const WM_KEYDOWN: u32 = 0x0100;

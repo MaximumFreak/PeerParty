@@ -1,6 +1,5 @@
 use super::board::{board_port_op, with_snapshot};
 use super::hooks::{BIND, GETSOCKNAME};
-#[allow(unused_imports)]
 use super::*;
 
 // --- Address parsing & helpers --------------------------------------------------------

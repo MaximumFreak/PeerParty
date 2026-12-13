@@ -1,4 +1,3 @@
-#[allow(unused_imports)]
 use super::*;
 
 /// A key-state path answered `vkey` as `down`: whether that's a press during this opening

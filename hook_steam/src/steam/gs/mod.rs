@@ -61,10 +61,7 @@ mod tests;
 
 use advert::hosted_by;
 pub(crate) use advert::note_join_activity;
-#[allow(unused_imports)]
-pub use advert::{
-    SERVER_INVITE, is_server_invite, join_server, note_join_socket, server_invite, tick,
-};
+pub use advert::{is_server_invite, join_server, note_join_socket, server_invite, tick};
 pub use browser::{browser, finish_empty, on_event};
 use server::RUN_CALLBACKS;
 pub use server::{attach, server};

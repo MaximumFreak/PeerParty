@@ -1,4 +1,3 @@
-#[allow(unused_imports)]
 use super::*;
 use windows_sys::Win32::Foundation::{STILL_ACTIVE, WAIT_ABANDONED, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Memory::{

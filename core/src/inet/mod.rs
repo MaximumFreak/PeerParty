@@ -1552,7 +1552,6 @@ pub mod testing {
     /// owner snapshots, closes and kicks, oversized attributes and presence, channel
     /// traffic for sockets nobody opened, a second hello), most mutated while still
     /// decoding, and last a frame that doesn't decode.
-    #[allow(clippy::too_many_arguments)]
     pub fn hostile_mesh_stream(
         key: &public::IdentityKey,
         game: &str,

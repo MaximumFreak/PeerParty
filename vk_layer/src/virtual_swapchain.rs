@@ -168,7 +168,6 @@ impl VirtualSwapchain {
     /// them to the host compositor via `DmabufMsg::Surface`.
     /// Returns `None` on any incompatibility or allocation/IPC error so the caller can
     /// seamlessly fall back to a real WSI swapchain.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) unsafe fn new(
         device: vk::VkDevice,
         funcs: &CaptureFuncs,
@@ -315,7 +314,6 @@ impl VirtualSwapchain {
         Some(vsc)
     }
 
-    #[allow(clippy::too_many_arguments)]
     unsafe fn create_slot_set(
         device: vk::VkDevice,
         funcs: &CaptureFuncs,
@@ -397,7 +395,6 @@ impl VirtualSwapchain {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     unsafe fn create_slot(
         device: vk::VkDevice,
         funcs: &CaptureFuncs,
@@ -1041,7 +1038,6 @@ impl VirtualSwapchain {
 /// ownership release barrier (zero `vkCmdCopyImage`) and exports the `sync_file` fd.
 ///
 /// Caller must hold the per-queue submit lock for `queue` and MUST NOT hold `DeviceState::inner`.
-#[allow(clippy::too_many_arguments)]
 pub(crate) unsafe fn record_and_submit_present(
     device: vk::VkDevice,
     queue: vk::VkQueue,

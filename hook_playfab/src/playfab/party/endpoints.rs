@@ -1,4 +1,3 @@
-#[allow(unused_imports)]
 use super::*;
 
 crate::sys::ffi::ffi_fn! {
@@ -76,7 +75,6 @@ crate::sys::ffi::ffi_fn! {
 }
 
 crate::sys::ffi::ffi_fn! {
-    #[allow(clippy::too_many_arguments)]
     pub(super) unsafe extern "system" fn party_network_create_endpoint(
         net: usize,
         user: usize,
@@ -513,7 +511,6 @@ crate::sys::ffi::ffi_fn! {
 }
 
 crate::sys::ffi::ffi_fn! {
-    #[allow(clippy::too_many_arguments)]
     pub(super) unsafe extern "system" fn party_endpoint_send(
         ep: usize,
         target_count: u32,

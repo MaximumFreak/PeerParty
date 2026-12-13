@@ -2,7 +2,6 @@
 
 pub(crate) use peerparty_hook_input as input;
 pub(crate) use peerparty_hook_playfab as playfab;
-#[allow(unused_imports)]
 pub(crate) use peerparty_hook_rt::{config, log, log_throttled, sys, util};
 
 mod host;

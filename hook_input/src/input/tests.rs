@@ -1,10 +1,6 @@
-#[allow(unused_imports)]
 use super::kbm::*;
-#[allow(unused_imports)]
 use super::raw::*;
-#[allow(unused_imports)]
 use super::seat::*;
-#[allow(unused_imports)]
 use super::xinput::*;
 use super::*;
 use peerparty_protocol::input_shm::{VirtualKeyboard, VirtualMouse};

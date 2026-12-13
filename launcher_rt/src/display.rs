@@ -21,13 +21,11 @@ pub struct MonitorBounds {
 
 impl MonitorBounds {
     /// Physical pixels per point (1.0 at 96 DPI, 2.0 at 192).
-    #[allow(dead_code)]
     pub fn scale(&self) -> f32 {
         self.dpi.max(1) as f32 / 96.0
     }
 
     /// The size in points.
-    #[allow(dead_code)]
     pub fn logical_size(&self) -> (u32, u32) {
         let s = self.scale();
         (
@@ -274,7 +272,6 @@ impl MonitorBounds {
 }
 
 /// Monitors (each with whether it's the main one) in `MonitorBounds::all`'s order.
-#[allow(dead_code)]
 pub fn in_order(mut found: Vec<(bool, MonitorBounds)>) -> Vec<MonitorBounds> {
     found.sort_by_key(|(main, b)| (!*main, b.x, b.y));
     found.into_iter().map(|(_, b)| b).collect()

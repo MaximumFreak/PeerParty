@@ -1,5 +1,4 @@
 use super::xinput::reset_xinput_shm_fallback;
-#[allow(unused_imports)]
 use super::*;
 
 /// How long a split-screen copy waits for its input block before seeing the real

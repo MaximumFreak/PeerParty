@@ -925,7 +925,6 @@ fn parse_datagram(d: &[u8]) -> Option<(u8, PeerId, &[u8])> {
     Some((d[4], id, &d[DGRAM_HEADER..]))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn handle_datagram(
     kind: u8,
     peer: PeerId,
@@ -1443,7 +1442,6 @@ type Dialing = Arc<Mutex<HashSet<(PeerId, SocketAddr)>>>;
 /// end: LAN discovery turned off meanwhile (a pass of the beacon thread that had already
 /// looked, a dial still connecting) drops it, so a link cut just after can't come back
 /// on the LAN in place of its tunnel.
-#[allow(clippy::too_many_arguments)]
 fn dial(
     ip: IpAddr,
     port: u16,

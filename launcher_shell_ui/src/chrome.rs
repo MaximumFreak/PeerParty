@@ -18,7 +18,6 @@ use peerparty_launcher_ui_kit::theme::{
 use peerparty_launcher_ui_kit::widgets;
 
 impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_shell(
         &mut self,
         ui: &mut egui::Ui,
@@ -134,7 +133,6 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
         self.draw_toast(ui.ctx(), screen, ease);
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn draw_stage_backdrop(
         &mut self,
         ui: &mut egui::Ui,
@@ -641,7 +639,6 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
         clicked_mon_pill
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn draw_top_bar(
         &mut self,
         ui: &mut egui::Ui,
@@ -829,7 +826,6 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
             });
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn draw_tab_body(
         &mut self,
         ui: &mut egui::Ui,
@@ -1076,7 +1072,6 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn draw_floating_side_panel<R>(
         &mut self,
         ui: &egui::Ui,

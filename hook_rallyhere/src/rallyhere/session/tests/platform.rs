@@ -1,6 +1,5 @@
 use super::joins::code_of;
 use super::notify::cursor_now;
-#[allow(unused_imports)]
 use super::*;
 use crate::rallyhere::notify;
 use crate::util::encoding;

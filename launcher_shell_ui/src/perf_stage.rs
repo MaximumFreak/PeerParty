@@ -18,7 +18,6 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
     /// plus the top-right System Telemetry Ribbon. Returns `true` if the pointer is
     /// hovering or clicked one of the interactive OSD cards (so stage-click Resume stays
     /// out of the way when inspecting a player).
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_perf_stage_overlay(
         &mut self,
         ctx: &egui::Context,

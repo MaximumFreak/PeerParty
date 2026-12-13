@@ -1,4 +1,3 @@
-#[allow(unused_imports)]
 use super::*;
 use crate::rallyhere::users::player_uuid;
 use crate::rallyhere::{Reply, State, World, now_iso};

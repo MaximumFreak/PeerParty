@@ -1337,7 +1337,6 @@ pub(super) fn sync_shared_want(
     *dirty = true;
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn sync_shared_ui(
     shared: &Shared,
     gpu: Option<&mut Renderer>,

@@ -50,28 +50,21 @@ pub use focus::{
 };
 #[cfg_attr(not(test), allow(unused_imports))]
 pub use messages::{forwarded_key, log_mouse, post_forwarded_input, track_mouse_flags};
-#[allow(unused_imports)]
+pub(crate) use placement::sync_window_size;
+#[cfg(test)]
 pub use placement::{
-    contained_ex_style, helper_window_pos_zorder, kept_show, kept_style, kept_style_for,
-    kept_window_pos, kept_window_pos_zorder, restore_from_compositor,
+    helper_window_pos_zorder, kept_style, kept_style_for, kept_window_pos, kept_window_pos_zorder,
     should_contain_created_window, should_defer_create_visible, should_sink_helper_window,
 };
-#[allow(unused_imports)]
-pub(crate) use placement::{sync_window_size, target_window_size};
+pub use placement::{kept_show, restore_from_compositor};
 #[cfg(test)]
 pub use zorder::{dialog_pane_place, pane_place, show_leaves_front};
 
-#[allow(unused_imports)]
 use device::*;
-#[allow(unused_imports)]
 use display::*;
-#[allow(unused_imports)]
 use focus::*;
-#[allow(unused_imports)]
 use messages::*;
-#[allow(unused_imports)]
 use placement::*;
-#[allow(unused_imports)]
 use zorder::*;
 
 fn module(name: &str) -> Option<windows_sys::Win32::Foundation::HMODULE> {

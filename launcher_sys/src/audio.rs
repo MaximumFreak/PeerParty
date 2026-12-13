@@ -50,7 +50,6 @@ impl SlotAudioTarget {
     }
 
     /// Serializes to a CLI / `ui.json` token.
-    #[allow(dead_code)]
     pub fn to_token(&self) -> String {
         match self {
             SlotAudioTarget::SystemDefault => "default".into(),
@@ -62,7 +61,6 @@ impl SlotAudioTarget {
 
 /// Lightweight selectable audio output entry surfaced to the Unified Shell UI.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
 pub struct AudioSinkOption {
     pub name: String,
     pub label: String,

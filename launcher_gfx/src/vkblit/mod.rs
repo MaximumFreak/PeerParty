@@ -112,7 +112,6 @@ pub struct Blitter {
     pub phys: usize,
     pub dev: usize,
     pub queue: usize,
-    #[allow(dead_code)]
     pub family: u32,
     pub fx: DeviceFns,
     pool: u64,

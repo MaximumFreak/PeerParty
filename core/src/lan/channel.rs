@@ -380,7 +380,6 @@ impl Inbox {
 impl Lan {
     // ---- channels ----
 
-    #[allow(clippy::too_many_arguments)]
     pub fn send(
         &self,
         peer: PeerId,

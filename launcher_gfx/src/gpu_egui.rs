@@ -621,7 +621,6 @@ float4 egui_ps(VsOut i) : SV_Target {
 
         /// Draws one tessellated `EguiLayer` into the currently bound D3D11 render target.
         #[cfg(test)]
-        #[allow(clippy::too_many_arguments)]
         pub fn draw(
             &mut self,
             dev: usize,
@@ -657,7 +656,6 @@ float4 egui_ps(VsOut i) : SV_Target {
         /// Draws one tessellated `EguiLayer` into the currently bound D3D11 render target.
         /// When `layer_rev != 0` matches the cached revision & `target_size`, skips all CPU
         /// vertex rebuilding and GPU VB/IB uploads (zero allocations on static UI frames).
-        #[allow(clippy::too_many_arguments)]
         pub fn draw_rev(
             &mut self,
             dev: usize,

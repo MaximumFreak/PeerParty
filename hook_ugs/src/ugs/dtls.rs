@@ -469,7 +469,6 @@ impl Session {
     }
 
     /// One handshake message. Returns true when the session ended.
-    #[allow(clippy::too_many_arguments)]
     fn handshake(
         &mut self,
         kind: u8,

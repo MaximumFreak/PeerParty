@@ -187,7 +187,6 @@ fn with_default_x11_display(
 /// session without unmapping the launcher window (`active = false`), and to hand
 /// `STEAM_GAME` + focus straight back to the launcher before the compositor closes or after
 /// a solo game exits (`active = true`).
-#[allow(clippy::too_many_arguments)]
 pub(super) unsafe fn set_gamescope_pid_window_focus(
     x: &X,
     dpy: *mut Display,
@@ -676,7 +675,6 @@ fn is_steam_process(pid: u32) -> bool {
 /// `w->appID = 0`. When `force_rewrite` is true (`MAP_NOTIFY`, `pane_live`, `shell_open`),
 /// rewrites `STEAM_GAME = 0` even if it already reads `Some(0)` so `PropertyNotify` is
 /// guaranteed to arrive after `steamcompmgr` has processed `map_win`.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn should_demote_gamescope_window(
     is_peer: bool,
     is_steam_system: bool,
@@ -786,7 +784,6 @@ pub(super) unsafe fn demote_gamescope_child_window(
 /// Sweeps Gamescope's X11 root children to zero `STEAM_GAME` on viewable child game
 /// windows and, when `dump_reason` is `Some`, logs a compact snapshot of Gamescope's
 /// focus properties and viewable top-level X11 windows to the shell log for diagnostics.
-#[allow(clippy::too_many_arguments)]
 pub(super) unsafe fn sweep_gamescope_windows(
     x: &X,
     dpy: *mut Display,

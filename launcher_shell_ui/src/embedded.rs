@@ -62,7 +62,6 @@ pub trait EmbeddedApp {
     fn clear_cached_textures(&mut self);
     fn library_count(&self) -> usize;
 
-    #[allow(clippy::too_many_arguments)]
     fn draw_library_embedded(
         &mut self,
         ui: &mut egui::Ui,

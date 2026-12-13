@@ -493,7 +493,6 @@ crate::sys::ffi::ffi_fn! {
 }
 
 crate::sys::ffi::ffi_fn! {
-    #[allow(clippy::too_many_arguments)]
     unsafe extern "C" fn create_query_user_ugc(this: usize, account: u32, list: i32, matching: i32, sort: i32, creator: u32, consumer: u32, page: u32) -> u64 {
         flat!(
             "SteamAPI_ISteamUGC_CreateQueryUserUGCRequest",
@@ -668,7 +667,6 @@ vmethod! {
 }
 
 vmethod! {
-    #[allow(clippy::too_many_arguments)]
     fn v_create_query_user_ugc(this: usize, account: u32, list: i32, matching: i32, sort: i32, creator: u32, consumer: u32, page: u32) -> u64 {
         call_real!(
             this,

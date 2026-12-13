@@ -157,7 +157,6 @@ impl CaptureKind {
 pub struct CopyPerf {
     pub index: usize,
     pub name: String,
-    #[allow(dead_code)]
     pub pid: u32,
     pub gone: bool,
     pub fps: f32,
@@ -398,7 +397,6 @@ pub struct PerfMonitor {
 }
 
 impl PerfMonitor {
-    #[allow(dead_code)]
     pub fn snapshot(&self) -> &PerfSnapshot {
         &self.snapshot
     }

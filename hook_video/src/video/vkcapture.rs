@@ -715,7 +715,6 @@ impl VkCapture {
 
     /// The ring and its images for frames of `swap` (w x h, Vulkan `format` and
     /// `color_space`).
-    #[allow(clippy::too_many_arguments)]
     fn ensure(
         &mut self,
         fx: &Funcs,
@@ -959,7 +958,6 @@ fn import(
 /// Imports a shared Direct3D 11 texture NT `handle` into `dev` as a `VkImage` with the
 /// requested `flags`, `format`, `usage`, `sharing` mode, concurrent `queue_families`, and
 /// optional `view_formats` (`VkImageFormatListCreateInfo`).
-#[allow(clippy::too_many_arguments)]
 pub(super) fn import_image(
     fx: &Funcs,
     more: &More,

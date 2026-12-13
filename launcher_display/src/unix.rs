@@ -13,23 +13,10 @@ pub mod input {
 
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub enum Input {
-        Key {
-            vk: u32,
-            down: bool,
-        },
-        #[allow(dead_code)]
-        Move {
-            dx: i32,
-            dy: i32,
-        },
-        Pos {
-            x: i32,
-            y: i32,
-        },
-        Button {
-            left: bool,
-            down: bool,
-        },
+        Key { vk: u32, down: bool },
+        Move { dx: i32, dy: i32 },
+        Pos { x: i32, y: i32 },
+        Button { left: bool, down: bool },
         Wheel(f32),
     }
 
@@ -185,7 +172,6 @@ pub mod input {
         false
     }
 
-    #[allow(dead_code)]
     pub fn push_move(dx: i32, dy: i32) {
         if !is_captured() || (dx == 0 && dy == 0) {
             return;
@@ -266,7 +252,6 @@ pub mod window {
 
     /// Never made (`new` is None): on Linux, overlays go into the game's frames or the
     /// Vulkan compositor swap chain instead.
-    #[allow(dead_code)]
     pub struct Layered(());
 
     impl Layered {

@@ -464,7 +464,7 @@ impl CompositorWindow {
     /// Live Stage (`None` or `Some(0)` restores monitor 0's own panes; `Some(m)` with
     /// `m > 0` mirrors monitor `m`'s live GPU/pixel panes onto monitor 0 for single-screen
     /// multi-monitor editing).
-    #[allow(dead_code)]
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn set_stage_monitor(&mut self, preview_mon: Option<usize>, instances: &[InstanceConn]) {
         self.set_stage_monitor_on(0, preview_mon, instances);
     }

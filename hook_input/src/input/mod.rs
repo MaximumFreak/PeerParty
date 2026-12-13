@@ -76,20 +76,14 @@ mod tests;
 mod wgi;
 mod xinput;
 
-#[allow(unused_imports)]
-pub(crate) use kbm::virtual_async_key_state;
 pub use kbm::{FocusGainGuard, suppress_focus_click_buttons};
 use kbm::{cursor_pos, real_cursor_pos, remember_cursor};
 use raw::real_raw_device_info_w;
-#[allow(unused_imports)]
-pub(crate) use raw::spoof_raw_foreground;
 use seat::{seat_or_nothing, seat_stamp, topology};
 pub use seat::{steam_input_held, steam_input_visible};
 use xinput::{
     in_xinput, note_own_hid_read, own_hid_read, pad_of_xinput, real_xinput, real_xinput_vibrate,
 };
-#[allow(unused_imports)]
-pub(crate) use xinput::{pack_xinput_state, virtual_capabilities};
 
 use peerparty_core::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};

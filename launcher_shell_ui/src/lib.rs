@@ -939,7 +939,6 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
     /// Opens the unified shell immediately in framed `Players` launch mode (`stage_t = 1.0`,
     /// zero jump from the desktop launching bridge) and arms automatic zoom-in once the
     /// live game panes start rendering.
-    #[allow(clippy::too_many_arguments)]
     pub fn open_launching(
         &mut self,
         slots: Vec<PaneSlot>,
@@ -987,7 +986,6 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
     }
 
     /// Opens the unified shell on `tab` and starts the zoom-out animation.
-    #[allow(clippy::too_many_arguments)]
     pub fn open(
         &mut self,
         tab: ShellTab,

@@ -1,7 +1,6 @@
 #[cfg(windows)]
 use super::*;
 #[cfg(windows)]
-#[allow(unused_imports)]
 pub(super) use raw_win::*;
 
 /// Dedicated high-priority (`THREAD_PRIORITY_HIGHEST`) Windows Raw Input engine:

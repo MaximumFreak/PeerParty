@@ -1,10 +1,6 @@
-#[allow(unused_imports)]
 use super::events::*;
-#[allow(unused_imports)]
 use super::lobby::*;
-#[allow(unused_imports)]
 use super::search::*;
-#[allow(unused_imports)]
 use super::*;
 use crate::playfab::{pf_exports, pf_getter, pf_stubs};
 

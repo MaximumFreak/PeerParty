@@ -1,7 +1,6 @@
 //! In-memory Games for Windows Live (`xlive.dll`) stand-in and ordinal dispatch layer for PeerParty.
 
-#[allow(unused_imports)]
-pub(crate) use peerparty_hook_rt::{config, log, sys};
+pub(crate) use peerparty_hook_rt::{log, sys};
 
 mod host;
 pub(crate) use host::{child, net, saves};

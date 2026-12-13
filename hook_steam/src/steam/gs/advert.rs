@@ -1,4 +1,3 @@
-#[allow(unused_imports)]
 use super::*;
 
 pub(super) fn new_server_id(host: PeerId, anonymous: bool) -> u64 {
