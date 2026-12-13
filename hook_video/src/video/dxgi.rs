@@ -309,7 +309,8 @@ impl DxgiState {
     /// Updates the lock-free seqlock cache (must only be called while holding `color_spaces`).
     fn write_cs_cache(&self, swap: usize, space: u32) {
         let s = self.cs_seq.load(Ordering::Relaxed);
-        self.cs_seq.store(s.wrapping_add(1), Ordering::Release);
+        self.cs_seq.store(s.wrapping_add(1), Ordering::Relaxed);
+        std::sync::atomic::fence(Ordering::Release);
         self.cs_last_swap.store(swap, Ordering::Relaxed);
         self.cs_last_space.store(space, Ordering::Relaxed);
         self.cs_seq.store(s.wrapping_add(2), Ordering::Release);
