@@ -111,6 +111,7 @@ impl PathChar for u16 {
             || !matches!(intent, Intent::Read | Intent::Write | Intent::Create)
             || BUSY.with(|b| b.get())
             || crate::window::virtual_size().is_none()
+            || !super::screen_ini::active(intent)
         {
             return Own::Same;
         }
@@ -169,7 +170,12 @@ impl PathChar for u8 {
     }
 
     fn ini(name: *const Self, intent: Intent) -> Own<Self> {
-        if name.is_null() || BUSY.with(|b| b.get()) || crate::window::virtual_size().is_none() {
+        if name.is_null()
+            || !matches!(intent, Intent::Read | Intent::Write | Intent::Create)
+            || BUSY.with(|b| b.get())
+            || crate::window::virtual_size().is_none()
+            || !super::screen_ini::active(intent)
+        {
             return Own::Same;
         }
         BUSY.with(|b| b.set(true));
@@ -204,6 +210,10 @@ impl PathChar for u8 {
 /// Returns `true` for extensionless files, paths longer than 512 code units, or any
 /// extension in `screen_learn::TEXT_EXTS`.
 unsafe fn might_be_screen_ini_w(name: *const u16) -> bool {
+    // Reject null and Windows null-guard low pointers without a kernel VirtualQuery.
+    if (name as usize) < 0x10000 {
+        return false;
+    }
     let Some(end) = crate::sys::win::readable_end(name as usize) else {
         return false;
     };
@@ -721,7 +731,7 @@ fn in_game_dir_listing(pattern: &str) {
     let _ = std::panic::catch_unwind(|| {
         if let Some(full) = vfs::full_path(pattern)
             && matches!(
-                peerparty_protocol::saves::classify(&st.roots, &full),
+                st.compiled.classify_cow(&full),
                 Some((peerparty_protocol::saves::Zone::GameDir, _))
             )
         {
@@ -1306,5 +1316,35 @@ mod tests {
         assert!(rename_target(rel.as_ptr(), rel.len() as u32).is_none());
         let with_root = build_info(0x1234, r"C:\Users\p\save.dat");
         assert!(rename_target(with_root.as_ptr(), with_root.len() as u32).is_none());
+    }
+
+    #[test]
+    fn might_be_screen_ini_w_handles_low_pointers_and_extensions() {
+        assert!(!unsafe { might_be_screen_ini_w(std::ptr::null()) });
+        assert!(!unsafe { might_be_screen_ini_w(0x100 as *const u16) });
+        assert!(!unsafe { might_be_screen_ini_w(0xFFFF as *const u16) });
+
+        let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+        for yes in [
+            r"C:\Game\Saved\Config\Windows\GameUserSettings.ini",
+            r"C:\Game\Settings\options.TXT",
+            r"C:\Game\config.json",
+            r"C:\Game\settings",
+        ] {
+            let w = wide(yes);
+            assert!(unsafe { might_be_screen_ini_w(w.as_ptr()) }, "{yes}");
+        }
+        for no in [
+            r"C:\Game\Content\Paks\pakchunk0.pak",
+            r"C:\Game\Binaries\game.dll",
+            r"C:\Game\Textures\hero.dds",
+            r"C:\Game\Folder\",
+        ] {
+            let w = wide(no);
+            assert!(!unsafe { might_be_screen_ini_w(w.as_ptr()) }, "{no}");
+        }
+        // Long paths (>= 512 code units) pass through conservatively.
+        let long = wide(&format!(r"C:\{}\file.pak", "a".repeat(520)));
+        assert!(unsafe { might_be_screen_ini_w(long.as_ptr()) });
     }
 }
