@@ -109,7 +109,7 @@ pub(super) struct Want {
 #[derive(Default)]
 pub(super) struct EguiOverlayState {
     pub(super) rev: u64,
-    pub(super) layer: Option<EguiLayer>,
+    pub(super) layer: Option<Arc<EguiLayer>>,
     pub(super) deltas: Vec<TexturesDelta>,
 }
 
@@ -338,6 +338,7 @@ impl LinuxWindow {
     /// Sets or clears the native GPU `egui` UI overlay layer (`ShellUi`, `LayoutStudio`,
     /// or Compact Overlay) and queues any associated texture deltas.
     pub fn set_overlay_ui(&self, layer: Option<EguiLayer>, delta: TexturesDelta) {
+        let layer = layer.map(Arc::new);
         if layer.is_some() {
             let mut ov = lock(&self.shared.overlay);
             if ov.1.is_some() {
@@ -345,14 +346,14 @@ impl LinuxWindow {
                 ov.1 = None;
             }
         }
-        {
+        let _prev = {
             let mut eg = lock(&self.shared.egui_overlay);
             if !delta.is_empty() {
                 eg.deltas.push(delta);
             }
             eg.rev = eg.rev.wrapping_add(1);
-            eg.layer = layer;
-        }
+            std::mem::replace(&mut eg.layer, layer)
+        };
         self.shared.wake();
     }
 
@@ -364,6 +365,7 @@ impl LinuxWindow {
         delta: TexturesDelta,
         stage: Option<((u32, u32), [f32; 4])>,
     ) {
+        let layer = layer.map(Arc::new);
         {
             let mut s = lock(&self.shared.stage);
             if s.1 != stage {
@@ -378,14 +380,14 @@ impl LinuxWindow {
                 ov.1 = None;
             }
         }
-        {
+        let _prev = {
             let mut eg = lock(&self.shared.egui_overlay);
             if !delta.is_empty() {
                 eg.deltas.push(delta);
             }
             eg.rev = eg.rev.wrapping_add(1);
-            eg.layer = layer;
-        }
+            std::mem::replace(&mut eg.layer, layer)
+        };
         self.shared.wake();
     }
 
@@ -708,6 +710,7 @@ impl Drop for LinuxWindow {
 }
 
 fn set_shared_toast_ui(shared: &Shared, layer: Option<EguiLayer>, delta: TexturesDelta) -> bool {
+    let layer = layer.map(Arc::new);
     let mut cleared_pixels = false;
     {
         let mut t = lock(&shared.toast);
@@ -718,7 +721,7 @@ fn set_shared_toast_ui(shared: &Shared, layer: Option<EguiLayer>, delta: Texture
         }
     }
     let mut changed = cleared_pixels;
-    {
+    let _prev = {
         let mut et = lock(&shared.egui_toast);
         if !delta.is_empty() {
             et.deltas.push(delta);
@@ -726,10 +729,12 @@ fn set_shared_toast_ui(shared: &Shared, layer: Option<EguiLayer>, delta: Texture
         }
         if et.layer.is_some() || layer.is_some() {
             et.rev = et.rev.wrapping_add(1);
-            et.layer = layer;
             changed = true;
+            std::mem::replace(&mut et.layer, layer)
+        } else {
+            None
         }
-    }
+    };
     if changed {
         shared.wake();
     }

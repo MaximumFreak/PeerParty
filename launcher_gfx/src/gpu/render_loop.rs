@@ -611,8 +611,8 @@ pub(super) fn run(
     let mut stage_seen = 0u64;
     let mut override_seen = 0u64;
     let mut stage: Option<StageTransform> = None;
-    let mut underlay: Option<crate::gpu_egui::EguiLayer> = None;
-    let mut overlay: Option<crate::gpu_egui::EguiLayer> = None;
+    let mut underlay: Option<Arc<crate::gpu_egui::EguiLayer>> = None;
+    let mut overlay: Option<Arc<crate::gpu_egui::EguiLayer>> = None;
     let mut underlay_cache = crate::gpu_egui::EguiTextureCache::default();
     let mut overlay_cache = crate::gpu_egui::EguiTextureCache::default();
     let mut gpu: Option<Renderer> = None;
@@ -1058,9 +1058,9 @@ pub(super) fn run(
             rtv,
             &mut panes,
             &take,
-            underlay.as_ref(),
+            underlay.as_deref(),
             &underlay_cache,
-            overlay.as_ref(),
+            overlay.as_deref(),
             &overlay_cache,
             ui_seen,
             stage,
@@ -1283,42 +1283,63 @@ pub(super) fn sync_shared_want(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn sync_shared_ui(
+pub(super) fn sync_shared_ui(
     shared: &Shared,
     gpu: Option<&mut Renderer>,
     ui_seen: &mut u64,
-    underlay: &mut Option<crate::gpu_egui::EguiLayer>,
-    overlay: &mut Option<crate::gpu_egui::EguiLayer>,
+    underlay: &mut Option<Arc<crate::gpu_egui::EguiLayer>>,
+    overlay: &mut Option<Arc<crate::gpu_egui::EguiLayer>>,
     underlay_cache: &mut crate::gpu_egui::EguiTextureCache,
     overlay_cache: &mut crate::gpu_egui::EguiTextureCache,
     dirty: &mut bool,
 ) {
-    let mut ui = shared.ui.lock();
-    if ui.rev == *ui_seen {
-        return;
-    }
-    *ui_seen = ui.rev;
+    let (
+        evict_underlay,
+        evict_overlay,
+        next_underlay,
+        next_overlay,
+        underlay_deltas,
+        overlay_deltas,
+    ) = {
+        let mut ui = shared.ui.lock();
+        if ui.rev == *ui_seen {
+            return;
+        }
+        *ui_seen = ui.rev;
+        let evict_underlay = std::mem::take(&mut ui.evict_underlay);
+        let evict_overlay = std::mem::take(&mut ui.evict_overlay);
+        let next_underlay = ui.underlay.clone();
+        let next_overlay = ui.overlay.clone();
+        let underlay_deltas = std::mem::take(&mut ui.underlay_deltas);
+        let overlay_deltas = std::mem::take(&mut ui.overlay_deltas);
+        (
+            evict_underlay,
+            evict_overlay,
+            next_underlay,
+            next_overlay,
+            underlay_deltas,
+            overlay_deltas,
+        )
+    };
     let mut gpu = gpu;
-    if ui.evict_underlay {
-        ui.evict_underlay = false;
+    if evict_underlay {
         underlay_cache.clear();
         if let Some(e) = gpu.as_deref_mut().and_then(|r| r.egui.as_mut()) {
             e.evict_slot(0);
         }
     }
-    if ui.evict_overlay {
-        ui.evict_overlay = false;
+    if evict_overlay {
         overlay_cache.clear();
         if let Some(e) = gpu.and_then(|r| r.egui.as_mut()) {
             e.evict_slot(1);
         }
     }
-    *underlay = ui.underlay.clone();
-    *overlay = ui.overlay.clone();
-    for d in ui.underlay_deltas.drain(..) {
+    *underlay = next_underlay;
+    *overlay = next_overlay;
+    for d in underlay_deltas {
         underlay_cache.apply_delta(d);
     }
-    for d in ui.overlay_deltas.drain(..) {
+    for d in overlay_deltas {
         overlay_cache.apply_delta(d);
     }
     *dirty = true;

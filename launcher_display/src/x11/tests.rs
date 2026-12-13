@@ -468,14 +468,14 @@ fn set_shared_toast_ui_and_pixels_switch_cleanly_without_touching_main_overlay()
     };
 
     // Seed a main overlay so we verify toast transitions never disturb it.
-    let main_layer = EguiLayer {
+    let main_layer = Arc::new(EguiLayer {
         shapes: Vec::new(),
         pixels_per_point: 1.5,
-    };
+    });
     {
         let mut eg = lock(&shared.egui_overlay);
         eg.rev = 7;
-        eg.layer = Some(main_layer.clone());
+        eg.layer = Some(Arc::clone(&main_layer));
     }
 
     // Redundant clear when both toast layers are empty is a no-op.
@@ -530,7 +530,7 @@ fn set_shared_toast_ui_and_pixels_switch_cleanly_without_touching_main_overlay()
     assert_ne!(ov_cache.id(), toast_cache.id());
 
     let chosen_main = effective_egui_layer(
-        Some((&main_layer, 7, &ov_cache)),
+        Some((main_layer.as_ref(), 7, &ov_cache)),
         false,
         Some((&gpu_toast, 1, &toast_cache)),
     );
