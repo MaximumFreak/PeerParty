@@ -188,6 +188,12 @@ impl InputHub {
         &mut self.pads
     }
 
+    /// Whether controller input requires 60 Hz XInput polling (Windows) rather than purely
+    /// event-driven HID/evdev wakeups (Linux/Unix).
+    pub fn uses_xinput_polling(&self) -> bool {
+        self.pads.uses_xinput_polling()
+    }
+
     /// Remaps cached `last_pads` entries when `seat_map` renumbers flat seats.
     pub fn remap_last_pads(&mut self, new_len: usize, old_to_new: &[(usize, usize)]) {
         let mut next = vec![(pad::State::default(), 0u32); new_len];

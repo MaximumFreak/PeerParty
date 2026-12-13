@@ -41,6 +41,12 @@ enum StepFastPath {
     PadAndKbm,
 }
 
+/// Idle host tick cap (ms) on platforms without XInput polling (Unix/Linux), where
+/// gamepad, keyboard/mouse, and IPC hook messages all wake `desktop::wait` via
+/// `desktop::notify_input()`. Active timers (chord hold, stagger spawns, close timeouts,
+/// perf HUD sampling) clamp below this cap as needed.
+const IDLE_EVENT_DRIVEN_WAIT_MS: u32 = 66;
+
 fn classify_step(
     closing: bool,
     panes_stale: bool,
@@ -49,12 +55,14 @@ fn classify_step(
     kbm_others_changed: bool,
     pad_changed: bool,
     home_changed: bool,
+    hook_msg_changed: bool,
     due_elapsed: bool,
     open_input_pending: bool,
 ) -> StepFastPath {
     if closing
         || panes_stale
         || home_changed
+        || hook_msg_changed
         || kbm_others_changed
         || due_elapsed
         || open_input_pending
@@ -120,6 +128,7 @@ impl SessionHost {
         let o = self.input.kbm_others();
         let ps = peerparty_launcher_input::pad::input_seq();
         let ph = peerparty_launcher_input::pad::home_seq();
+        let hm = pipe::hook_msg_seq();
         let fast = classify_step(
             self.close.is_closing(),
             self.panes_stale,
@@ -128,6 +137,7 @@ impl SessionHost {
             o != *others,
             ps != *pad_seq,
             ph != *pad_home,
+            hm != self.last_hook_msg_seq,
             Instant::now() >= *due,
             open && input::pending(),
         );
@@ -164,6 +174,7 @@ impl SessionHost {
         *others = o;
         *pad_seq = ps;
         *pad_home = ph;
+        self.last_hook_msg_seq = hm;
         // The next wait starts over from its full length, as after any tick.
         *due = Instant::now();
         if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.tick())) {
@@ -323,8 +334,63 @@ impl SessionHost {
         );
     }
 
+    /// Earliest active timer deadline that must wake an idle event-driven compositor loop
+    /// before `IDLE_EVENT_DRIVEN_WAIT_MS` elapses.
+    pub(super) fn idle_compositor_deadline(&self, now: Instant) -> Option<Instant> {
+        let mut earliest: Option<Instant> = None;
+        let mut fold = |at: Instant| {
+            earliest = Some(earliest.map_or(at, |cur| cur.min(at)));
+        };
+        let chord_hold = if is_couch_session() {
+            COUCH_CHORD_HOLD
+        } else {
+            CHORD_HOLD
+        };
+        for p in &self.panes {
+            if let ChordState::Holding { since } = p.nav.chord {
+                fold(since + chord_hold);
+            }
+            if !p.visible
+                && let Some(since) = p.nav.pads_held
+            {
+                fold(since + PADS_HELD_MAX);
+            }
+        }
+        match self.close {
+            ClosePhase::Idle => {}
+            ClosePhase::Waiting { since } => fold(since + CLOSE_WAIT),
+            ClosePhase::Escalated { at } => fold(at + FORCE_CLOSE_WAIT),
+        }
+        if !self.stagger.pending_spawns.is_empty()
+            && self.stagger.spawner.is_some()
+            && !self.close.is_closing()
+        {
+            match self.stagger.mode {
+                StaggerMode::Fixed(0) => fold(now),
+                StaggerMode::Fixed(secs) => {
+                    fold(self.stagger.last_spawned_at + Duration::from_secs(secs.into()));
+                }
+                StaggerMode::Smart => {
+                    if let Some(at) = self.stagger.ready_at {
+                        fold(at + SMART_STAGGER_WINDOW_SETTLE);
+                    } else {
+                        fold(self.stagger.last_spawned_at + SMART_STAGGER_MAX);
+                    }
+                }
+            }
+        }
+        if perf::PerfHudMode::from_pref(&self.prefs.perf_hud) != perf::PerfHudMode::Off {
+            fold(self.perf.monitor.next_sample_at().unwrap_or(now));
+        }
+        earliest
+    }
+
     /// How long the loop waits before its next tick (ms).
     pub(super) fn tick_wait(&self, open: bool) -> u32 {
+        self.tick_wait_at(open, Instant::now(), self.in_front())
+    }
+
+    pub(super) fn tick_wait_at(&self, open: bool, now: Instant, in_front: bool) -> u32 {
         let last_frame = if self.shell.ui.is_visible() {
             self.shell.ui.last_frame
         } else if self.layout_studio.active {
@@ -338,24 +404,37 @@ impl SessionHost {
         }
         if open && input::pending() {
             // Input waits: the next frame as soon as the last one is far enough behind.
-            FRAME_GAP.saturating_sub(last_frame.elapsed()).as_millis() as u32
+            FRAME_GAP
+                .saturating_sub(now.saturating_duration_since(last_frame))
+                .as_millis() as u32
         } else if self.shell.ui.is_visible() && !self.shell.ui.is_dirty() && !self.any_open() {
             // Settled in-game shell: halve idle polling to ~30 Hz (keeping gamepad response
             // snappy) while honoring any earlier scheduled wakeup (e.g. toast fade-out).
             let cap = Duration::from_millis(33);
             let wait = match self.shell.ui.next_wakeup() {
-                Some(at) => at.saturating_duration_since(Instant::now()).min(cap),
+                Some(at) => at.saturating_duration_since(now).min(cap),
                 None => cap,
             };
             wait.as_millis().clamp(1, 33) as u32
         } else if open || self.panes.iter().any(|p| p.overlay.has_toasts()) {
             16
-        } else if self.compositor.is_some() && self.in_front() {
-            // Event-driven pad wakeups (`pad::set_input_wake`) wake `desktop::wait`
-            // immediately on Windows HID and Linux evdev/hidraw state changes, so 60 Hz
-            // idle pacing is plenty.
-            16
-        } else if self.in_front() {
+        } else if self.compositor.is_some() && in_front {
+            if self.input.uses_xinput_polling() {
+                // Windows XInput requires 60 Hz polling because XInput has no event wake API.
+                16
+            } else {
+                // Unix/Linux: HID/evdev, KBM, and IPC hook messages all wake `desktop::wait`
+                // immediately via `desktop::notify_input()`, so relax idle pacing to ~15 Hz
+                // while clamping to any active timer deadline.
+                let cap = Duration::from_millis(u64::from(IDLE_EVENT_DRIVEN_WAIT_MS));
+                let wait = match self.idle_compositor_deadline(now) {
+                    Some(at) => at.saturating_duration_since(now).min(cap),
+                    None => cap,
+                };
+                wait.as_millis()
+                    .clamp(1, u128::from(IDLE_EVENT_DRIVEN_WAIT_MS)) as u32
+            }
+        } else if in_front {
             33
         } else {
             // Often enough to see a Home / Guide press that can't open the overlay
@@ -390,6 +469,7 @@ impl SessionHost {
         }
         if any_ended {
             self.panes_stale = true;
+            self.bump_shell_view();
             for i in 0..self.instances.len() {
                 if self.instances[i].gone {
                     self.hide(i);
@@ -481,6 +561,7 @@ impl SessionHost {
         }
         let prev = self.focus;
         self.focus = i;
+        self.bump_shell_view();
         if let Some(exe) = crate::platform::process_exe(self.instances[i].pid) {
             self.firewall.set_exe(exe);
         }
@@ -862,6 +943,7 @@ impl SessionHost {
         if self.audio_refresh.elapsed() >= Duration::from_secs(2) {
             self.audio_refresh = Instant::now();
             self.audio.refresh();
+            self.bump_shell_view();
             #[cfg(unix)]
             if let Some(msg) = self.audio.take_fallback_toast()
                 && self.prefs.toasts
@@ -1199,6 +1281,7 @@ impl SessionHost {
         };
         let prev_cap = self.perf.auto_fps_cap;
         self.perf.auto_fps_cap = change.cap;
+        self.bump_shell_view();
         let gpu_str = snap
             .system
             .gpu_pct
@@ -1370,6 +1453,7 @@ impl SessionHost {
         let mut shell_mon_gone = false;
         let mut studio_mon_changed = false;
         if let Some((recreated, remap, mon_count, slots)) = reconciled {
+            self.bump_shell_view();
             self.perf.monitor_refresh_at = None;
             if self.shell.ui.is_visible() {
                 self.shell.ui.studio.set_slots(slots.clone());
@@ -1834,37 +1918,58 @@ mod tests {
     fn classify_step_routes_event_driven_pad_and_kbm_wakeups() {
         // Closed, early wake on HID/evdev pad change, controller-only -> PadOnly.
         assert_eq!(
-            classify_step(false, false, false, false, false, true, false, false, false),
+            classify_step(
+                false, false, false, false, false, true, false, false, false, false
+            ),
             StepFastPath::PadOnly
         );
         // Closed, early wake on HID/evdev pad change, KBM also active -> PadAndKbm.
         assert_eq!(
-            classify_step(false, false, false, true, false, true, false, false, false),
+            classify_step(
+                false, false, false, true, false, true, false, false, false, false
+            ),
             StepFastPath::PadAndKbm
         );
         // Closed, mouse move only -> KbmOnly.
         assert_eq!(
-            classify_step(false, false, false, true, false, false, false, false, false),
+            classify_step(
+                false, false, false, true, false, false, false, false, false, false
+            ),
             StepFastPath::KbmOnly
         );
         // Home/Guide transition -> FullTick so overlay/shell opens immediately.
         assert_eq!(
-            classify_step(false, false, false, false, false, true, true, false, false),
+            classify_step(
+                false, false, false, false, false, true, true, false, false, false
+            ),
+            StepFastPath::FullTick
+        );
+        // Incoming HookMsg over IPC -> FullTick immediately even before `due` elapses.
+        assert_eq!(
+            classify_step(
+                false, false, false, false, false, false, false, true, false, false
+            ),
             StepFastPath::FullTick
         );
         // Overlay open + pad changed -> FullTick so overlay/shell responds immediately.
         assert_eq!(
-            classify_step(false, false, true, true, false, true, false, false, false),
+            classify_step(
+                false, false, true, true, false, true, false, false, false, false
+            ),
             StepFastPath::FullTick
         );
         // Overlay open + no pad change + unblocked KBM on another monitor -> KbmOnly.
         assert_eq!(
-            classify_step(false, false, true, true, false, false, false, false, false),
+            classify_step(
+                false, false, true, true, false, false, false, false, false, false
+            ),
             StepFastPath::KbmOnly
         );
         // Due elapsed -> FullTick.
         assert_eq!(
-            classify_step(false, false, false, false, false, true, false, true, false),
+            classify_step(
+                false, false, false, false, false, true, false, false, true, false
+            ),
             StepFastPath::FullTick
         );
     }

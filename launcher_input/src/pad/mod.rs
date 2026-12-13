@@ -842,6 +842,13 @@ impl Default for Pads {
 }
 
 impl Pads {
+    /// Whether this platform's `Pads` instance relies on periodic XInput polling (Windows
+    /// when `xinput1_4.dll` / `xinput1_3.dll` loaded) rather than purely event-driven
+    /// HID/evdev wakeups.
+    pub fn uses_xinput_polling(&self) -> bool {
+        self.xinput.is_some()
+    }
+
     pub fn new() -> Pads {
         let threads = Threads::new();
         let hotplug_dirty = Arc::new(AtomicBool::new(false));

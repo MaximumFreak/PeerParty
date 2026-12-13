@@ -29,8 +29,16 @@ use std::net::SocketAddr;
 #[cfg(windows)]
 use std::os::windows::io::FromRawHandle;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+
+/// Monotonic sequence bumped each time an IPC reader thread enqueues a `HookMsg`,
+/// paired with `desktop::notify_input()` so `SessionHost::step()` wakes with 0 ms latency.
+static HOOK_MSG_SEQ: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn hook_msg_seq() -> u64 {
+    HOOK_MSG_SEQ.load(Ordering::Acquire)
+}
 
 use peerparty_protocol::ipc::{HookMsg, HostMsg, MAX_HOOK_LINE, read_line_capped};
 use peerparty_protocol::json::Json;
@@ -392,6 +400,8 @@ fn reader(stream: impl Read, tx: Sender<HookMsg>) {
             if tx.send(msg).is_err() {
                 break;
             }
+            HOOK_MSG_SEQ.fetch_add(1, Ordering::Release);
+            crate::host::desktop::notify_input();
         }
     }
 }
@@ -536,9 +546,14 @@ mod tests {
             TcpIpcClient::connect(*addr, &wrong, Duration::from_secs(5)).is_err(),
             "the wrong token"
         );
+        let before_seq = hook_msg_seq();
         let IpcStreams { read, mut write } =
             TcpIpcClient::connect_endpoint(&endpoint, Duration::from_secs(5)).unwrap();
         exchange(&pipe, &mut write, read);
+        assert!(
+            hook_msg_seq() >= before_seq + 2,
+            "reader thread must bump hook_msg_seq for each HookMsg to wake SessionHost"
+        );
     }
 
     #[test]

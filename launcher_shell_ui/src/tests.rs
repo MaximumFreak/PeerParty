@@ -2966,3 +2966,118 @@ fn launching_focuses_stage_pane_and_enters_on_confirm() {
         "Shell should begin closing when entering from focused stage pane"
     );
 }
+
+#[test]
+fn prepare_tick_gates_idle_view_construction_until_dirty() {
+    let mut shell = ShellUi::new(false);
+    let slots = peerparty_protocol::session::LayoutPreset::Horizontal.to_slots(2);
+    shell.open(
+        ShellTab::Players,
+        slots,
+        StudioSync::Full,
+        false,
+        (1280, 800),
+        1.0,
+        1.0,
+        None,
+        0,
+        false,
+    );
+    let info = StudioInfo {
+        screen: (1280, 800),
+        monitor_count: 1,
+        players: vec![],
+        keyboard: Some(0),
+        zoomed: None,
+        sync: StudioSync::Full,
+        pictures: vec![Some((640, 800)), Some((640, 800))],
+    };
+    let view = ShellSessionView {
+        game_name: "Gate Test".into(),
+        player_count: 2,
+        total_players: 2,
+        monitor_count: 1,
+        ..Default::default()
+    };
+    let perf = PerfSnapshot::default();
+    let pad = StudioPad::default();
+
+    // First frame must prepare and render, then settle once zoom/egui animations finish.
+    let mut t = 1.0;
+    let mut rendered = false;
+    for _ in 0..8 {
+        if let Some(prep) = shell.prepare_tick((1280, 800), 1.0, 1.0, pad, 1, 1, true) {
+            let (_, layer, _) = shell.finish_tick(prep, t, &info, &view, &perf, true, 0);
+            if let Some((_, mut td)) = layer {
+                td.clear();
+                rendered = true;
+            }
+            t += 0.2;
+        }
+    }
+    assert!(rendered, "initial shell frame should render");
+    // Ensure settled state (clear any remaining egui tween flag).
+    shell.cache.dirty = false;
+    shell.cache.egui_fast_anim = false;
+    shell.stage_t = 1.0;
+
+    // Idle tick with unchanged (view_gen=1, perf_gen=1) must return None so host skips cloning.
+    assert!(
+        shell
+            .prepare_tick((1280, 800), 1.0, 1.0, pad, 1, 1, true)
+            .is_none(),
+        "idle tick with unchanged generations must skip view construction"
+    );
+
+    // Bumping view_gen wakes prepare_tick immediately.
+    let prep = shell
+        .prepare_tick((1280, 800), 1.0, 1.0, pad, 2, 1, true)
+        .expect("view_gen bump must wake prepare_tick");
+    let (_, layer, _) = shell.finish_tick(prep, t, &info, &view, &perf, true, 0);
+    if let Some((_, mut td)) = layer {
+        td.clear();
+    }
+    // Identical data short-circuits redraw and records view_gen=2, so next idle tick is None again.
+    assert!(
+        shell
+            .prepare_tick((1280, 800), 1.0, 1.0, pad, 2, 1, true)
+            .is_none(),
+        "subsequent idle tick at view_gen=2 must skip view construction"
+    );
+
+    // Bumping perf_gen wakes prepare_tick.
+    let prep = shell
+        .prepare_tick((1280, 800), 1.0, 1.0, pad, 2, 2, true)
+        .expect("perf_gen bump must wake prepare_tick");
+    let (_, layer, _) = shell.finish_tick(prep, t + 0.1, &info, &view, &perf, true, 0);
+    if let Some((_, mut td)) = layer {
+        td.clear();
+    }
+    assert!(
+        shell
+            .prepare_tick((1280, 800), 1.0, 1.0, pad, 2, 2, true)
+            .is_none()
+    );
+
+    // Changing pad buttons wakes prepare_tick even with unchanged generations.
+    let pad_down = StudioPad {
+        connected: true,
+        buttons: peerparty_launcher_input::pad::DOWN,
+        ..Default::default()
+    };
+    assert!(
+        shell
+            .prepare_tick((1280, 800), 1.0, 1.0, pad_down, 2, 2, true)
+            .is_some(),
+        "pad button change must wake prepare_tick"
+    );
+
+    // Switching tab wakes prepare_tick even with unchanged generations.
+    shell.tab = ShellTab::Performance;
+    assert!(
+        shell
+            .prepare_tick((1280, 800), 1.0, 1.0, pad, 2, 2, true)
+            .is_some(),
+        "tab switch must wake prepare_tick"
+    );
+}

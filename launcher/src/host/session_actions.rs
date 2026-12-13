@@ -28,6 +28,9 @@ impl SessionHost {
 
     pub(super) fn apply_shell_actions(&mut self, actions: Vec<shell_ui::ShellAction>) {
         use shell_ui::ShellAction;
+        if !actions.is_empty() {
+            self.bump_shell_view();
+        }
         for act in actions {
             match act {
                 ShellAction::Studio(sa) => self.apply_studio_action(sa),

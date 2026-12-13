@@ -32,6 +32,7 @@ use peerparty_launcher_rt::t;
 use peerparty_launcher_ui_kit::shell_chrome::TOP_BAR_H;
 use peerparty_launcher_ui_kit::theme::{self, ACCENT_HI};
 use peerparty_launcher_ui_kit::widgets;
+pub use tick::PreparedTick;
 
 #[cfg(unix)]
 use peerparty_launcher_display::unix::input;
@@ -301,6 +302,8 @@ struct RenderCache {
     last_view: Option<ShellSessionView>,
     last_studio_info: Option<StudioInfo>,
     last_perf: Option<PerfSnapshot>,
+    last_view_gen: Option<u64>,
+    last_perf_gen: Option<u64>,
     last_accept_input: bool,
     #[cfg(unix)]
     overlay_rgba: Option<std::sync::Arc<peerparty_launcher_gfx::vkblit::OverlayPixels>>,
@@ -442,6 +445,8 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
                 last_view: None,
                 last_studio_info: None,
                 last_perf: None,
+                last_view_gen: None,
+                last_perf_gen: None,
                 last_accept_input: true,
                 #[cfg(unix)]
                 overlay_rgba: None,
@@ -642,6 +647,11 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
     /// True when the shell has pending animations, egui tweens, or held directional repeat.
     pub fn is_dirty(&self) -> bool {
         self.cache.dirty
+    }
+
+    /// Last stage rect (physical pixels `[x, y, w, h]`) produced by the shell compositor.
+    pub fn last_stage_px(&self) -> Option<[f32; 4]> {
+        self.cache.last_stage_px
     }
 
     pub fn show_toast(&mut self, text: impl Into<String>, color: Color32) {

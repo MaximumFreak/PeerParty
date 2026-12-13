@@ -856,6 +856,11 @@ impl BackgroundPerfMonitor {
             .is_some_and(|t| now.saturating_duration_since(t) >= SAMPLE_INTERVAL)
     }
 
+    /// When the next periodic background sample is due (`None` if never sampled yet).
+    pub fn next_sample_at(&self) -> Option<Instant> {
+        self.last_submitted_at.map(|t| t + SAMPLE_INTERVAL)
+    }
+
     /// Submits a background sample request if one is due, invoking `build_request` ONLY when
     /// a sample is actually needed so non-due ticks allocate zero `PerfInstanceInput`s or strings.
     /// Always returns the latest published `Arc<PerfSnapshot>` immediately without blocking.

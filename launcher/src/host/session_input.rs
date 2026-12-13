@@ -236,6 +236,7 @@ impl SessionHost {
     /// (100% compatible with classic 1-pad seating and tests). When any instance has >1
     /// pad ports, ports are flattened sequentially across instances.
     pub(super) fn rebuild_seat_map(&mut self) {
+        self.bump_shell_view();
         let total = self
             .stagger
             .total_count

@@ -54,32 +54,67 @@ struct PointerStep {
     moved_now: bool,
 }
 
+const PREP_ACCEPT_INPUT: u8 = 1 << 0;
+const PREP_GLOBAL_POLL: u8 = 1 << 1;
+const PREP_ALT_NOW: u8 = 1 << 2;
+const PREP_ESC_NOW: u8 = 1 << 3;
+const PREP_PAD_SCROLLING: u8 = 1 << 4;
+const PREP_STICK_ACTIVE: u8 = 1 << 5;
+const PREP_CLOSE_HOLDING: u8 = 1 << 6;
+const PREP_NON_GEN_DIRTY: u8 = 1 << 7;
+
+/// Pre-checked shell frame state produced by [`ShellUi::prepare_tick`] when a redraw or
+/// view/perf comparison is needed. Returning `None` from `prepare_tick` lets the host skip
+/// constructing `StudioInfo` and `ShellSessionView` on idle 30 Hz Full Menu ticks.
+pub struct PreparedTick {
+    screen_px: (u32, u32),
+    w: u32,
+    h: u32,
+    ppp: f32,
+    pad: StudioPad,
+    raw_inputs: Vec<input::Input>,
+    flags: u8,
+    view_gen: Option<u64>,
+    perf_gen: Option<u64>,
+}
+
 impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
-    /// Runs one interactive frame of the Unified Zoom-Out Shell.
+    /// Checks whether the Unified Zoom-Out Shell needs a frame update given lightweight
+    /// input/display state and monotonic `(view_gen, perf_gen)` counters.
     ///
-    /// Returns `(actions, gpu_layer_and_delta, stage_rect_px)`. On Windows (`gpu_mode == true`),
-    /// returns the tessellated `(EguiLayer, TexturesDelta)` for zero-copy HDR/SDR D3D11 Layer 2;
-    /// on Linux (`gpu_mode == false`), renders into `self.render.canvas` for `take_overlay_pixels()`.
-    pub fn tick(
+    /// Returns `None` on idle ticks when nothing changed since the last rendered frame,
+    /// allowing the host to skip building and deep-cloning `StudioInfo` and `ShellSessionView`.
+    pub fn prepare_tick(
         &mut self,
         screen_px: (u32, u32),
         dpi_scale: f32,
         overlay_scale: f32,
-        time: f64,
         pad: StudioPad,
-        studio_info: &StudioInfo,
-        view: &ShellSessionView,
-        perf: &PerfSnapshot,
-        gpu_mode: bool,
-        hwnd: usize,
+        view_gen: u64,
+        perf_gen: u64,
         accept_input: bool,
-    ) -> (
-        Vec<ShellAction>,
-        Option<(gpu_egui::EguiLayer, egui::TexturesDelta)>,
-        Option<[f32; 4]>,
-    ) {
+    ) -> Option<PreparedTick> {
+        self.prepare_tick_inner(
+            screen_px,
+            dpi_scale,
+            overlay_scale,
+            pad,
+            Some((view_gen, perf_gen)),
+            accept_input,
+        )
+    }
+
+    fn prepare_tick_inner(
+        &mut self,
+        screen_px: (u32, u32),
+        dpi_scale: f32,
+        overlay_scale: f32,
+        pad: StudioPad,
+        gens: Option<(u64, u64)>,
+        accept_input: bool,
+    ) -> Option<PreparedTick> {
         if !self.is_visible() {
-            return (Vec::new(), None, None);
+            return None;
         }
         self.ensure_fonts();
         let w = screen_px.0.max(1);
@@ -129,7 +164,7 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
             && self.confirm_close.is_some()
             && self.input.last_nav_was_pad
             && ((pad.buttons & pad::SOUTH != 0) || self.close_hold.is_animating(Instant::now()));
-        let needs_redraw = !self.cache.has_rendered_frame
+        let non_gen_dirty = !self.cache.has_rendered_frame
             || self.cache.dirty
             || self.is_animating()
             || self.tab != self.cache.last_tab
@@ -143,12 +178,126 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
             || screen_px != self.cache.last_screen_px
             || ppp.to_bits() != self.cache.last_ppp_bits
             || wakeup_due
-            || embedded_changed
+            || embedded_changed;
+        if let Some((view_gen, perf_gen)) = gens {
+            let gen_dirty = self.cache.last_view_gen != Some(view_gen)
+                || self.cache.last_perf_gen != Some(perf_gen);
+            if !non_gen_dirty && !gen_dirty {
+                self.input.esc_prev = esc_now;
+                return None;
+            }
+        }
+        let mut flags = 0u8;
+        if accept_input {
+            flags |= PREP_ACCEPT_INPUT;
+        }
+        if global_poll {
+            flags |= PREP_GLOBAL_POLL;
+        }
+        if alt_now {
+            flags |= PREP_ALT_NOW;
+        }
+        if esc_now {
+            flags |= PREP_ESC_NOW;
+        }
+        if pad_scrolling {
+            flags |= PREP_PAD_SCROLLING;
+        }
+        if stick_active {
+            flags |= PREP_STICK_ACTIVE;
+        }
+        if close_holding {
+            flags |= PREP_CLOSE_HOLDING;
+        }
+        if non_gen_dirty {
+            flags |= PREP_NON_GEN_DIRTY;
+        }
+        Some(PreparedTick {
+            screen_px,
+            w,
+            h,
+            ppp,
+            pad,
+            raw_inputs,
+            flags,
+            view_gen: gens.map(|(v, _)| v),
+            perf_gen: gens.map(|(_, p)| p),
+        })
+    }
+
+    /// Runs one interactive frame of the Unified Zoom-Out Shell.
+    ///
+    /// Returns `(actions, gpu_layer_and_delta, stage_rect_px)`. On Windows (`gpu_mode == true`),
+    /// returns the tessellated `(EguiLayer, TexturesDelta)` for zero-copy HDR/SDR D3D11 Layer 2;
+    /// on Linux (`gpu_mode == false`), renders into `self.render.canvas` for `take_overlay_pixels()`.
+    pub fn tick(
+        &mut self,
+        screen_px: (u32, u32),
+        dpi_scale: f32,
+        overlay_scale: f32,
+        time: f64,
+        pad: StudioPad,
+        studio_info: &StudioInfo,
+        view: &ShellSessionView,
+        perf: &PerfSnapshot,
+        gpu_mode: bool,
+        hwnd: usize,
+        accept_input: bool,
+    ) -> (
+        Vec<ShellAction>,
+        Option<(gpu_egui::EguiLayer, egui::TexturesDelta)>,
+        Option<[f32; 4]>,
+    ) {
+        let Some(prepared) =
+            self.prepare_tick_inner(screen_px, dpi_scale, overlay_scale, pad, None, accept_input)
+        else {
+            return (Vec::new(), None, None);
+        };
+        self.finish_tick(prepared, time, studio_info, view, perf, gpu_mode, hwnd)
+    }
+
+    /// Completes a frame previously gated by [`Self::prepare_tick`].
+    pub fn finish_tick(
+        &mut self,
+        prepared: PreparedTick,
+        time: f64,
+        studio_info: &StudioInfo,
+        view: &ShellSessionView,
+        perf: &PerfSnapshot,
+        gpu_mode: bool,
+        hwnd: usize,
+    ) -> (
+        Vec<ShellAction>,
+        Option<(gpu_egui::EguiLayer, egui::TexturesDelta)>,
+        Option<[f32; 4]>,
+    ) {
+        let accept_input = prepared.flags & PREP_ACCEPT_INPUT != 0;
+        let global_poll = prepared.flags & PREP_GLOBAL_POLL != 0;
+        let alt_now = prepared.flags & PREP_ALT_NOW != 0;
+        let esc_now = prepared.flags & PREP_ESC_NOW != 0;
+        let pad_scrolling = prepared.flags & PREP_PAD_SCROLLING != 0;
+        let stick_active = prepared.flags & PREP_STICK_ACTIVE != 0;
+        let close_holding = prepared.flags & PREP_CLOSE_HOLDING != 0;
+        let non_gen_dirty = prepared.flags & PREP_NON_GEN_DIRTY != 0;
+        let PreparedTick {
+            screen_px,
+            w,
+            h,
+            ppp,
+            pad,
+            raw_inputs,
+            view_gen,
+            perf_gen,
+            ..
+        } = prepared;
+        let needs_redraw = non_gen_dirty
             || self.cache.last_view.as_ref() != Some(view)
             || self.cache.last_studio_info.as_ref() != Some(studio_info)
             || self.cache.last_perf.as_ref() != Some(perf);
         if !needs_redraw {
             self.input.esc_prev = esc_now;
+            self.cache.last_view_gen = view_gen;
+            self.cache.last_perf_gen = perf_gen;
             return (Vec::new(), None, self.cache.last_stage_px);
         }
 
@@ -363,6 +512,8 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
         self.cache.last_view = Some(view.clone());
         self.cache.last_studio_info = Some(studio_info.clone());
         self.cache.last_perf = Some(perf.clone());
+        self.cache.last_view_gen = view_gen;
+        self.cache.last_perf_gen = perf_gen;
         self.cache.last_accept_input = accept_input;
 
         let gpu_out = self.finalize_frame_output(out, gpu_mode, (w, h), ppp, show_cursor);

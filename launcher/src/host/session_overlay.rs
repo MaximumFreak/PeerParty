@@ -354,6 +354,7 @@ impl SessionHost {
         self.shell.ui.sync_prefs(&self.prefs);
         self.refresh_hints();
         self.redraw_all();
+        self.bump_shell_view();
     }
 
     /// Opens copy `i`'s overlay on `page`. `why` goes into the game's log: what opened it.
@@ -1318,11 +1319,16 @@ impl SessionHost {
                         .overlay
                         .toast(title, crate::t!("toast.firewall_blocks", keys = hint));
                 }
+                let mut changed = false;
                 for p in &mut self.panes {
                     if p.overlay.firewall != fw {
                         p.overlay.firewall = fw.clone();
                         p.render.dirty = true;
+                        changed = true;
                     }
+                }
+                if changed {
+                    self.bump_shell_view();
                 }
             }
             None => {}

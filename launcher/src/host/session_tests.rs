@@ -2088,3 +2088,116 @@ fn overlay_hint_toast_fires_once_per_monitor_and_respects_prefs() {
     assert_eq!(host.panes[0].overlay.toast_list().len(), 1);
     assert_eq!(host.panes[1].overlay.toast_list().len(), 1);
 }
+
+#[test]
+fn tick_wait_relaxes_idle_event_driven_compositor_and_clamps_active_timers() {
+    let mut host = multi_monitor_session();
+    host.prefs.perf_hud = "off".into();
+    let now = Instant::now();
+
+    // Baseline idle compositor wait: 16 ms when XInput polling is active (Windows),
+    // relaxed to 66 ms on event-driven Unix/Linux.
+    if host.input.uses_xinput_polling() {
+        assert_eq!(host.tick_wait_at(false, now, true), 16);
+    } else {
+        assert_eq!(host.tick_wait_at(false, now, true), 66);
+    }
+
+    // Open overlay always keeps 60 Hz (16 ms).
+    assert_eq!(host.tick_wait_at(true, now, true), 16);
+
+    // Active chord hold clamps the idle deadline accurately.
+    let chord_hold = if is_couch_session() {
+        COUCH_CHORD_HOLD
+    } else {
+        CHORD_HOLD
+    };
+    host.panes[0].nav.chord = ChordState::Holding {
+        since: now - (chord_hold - Duration::from_millis(20)),
+    };
+    let d = host
+        .idle_compositor_deadline(now)
+        .expect("chord hold deadline");
+    assert_eq!(d.saturating_duration_since(now), Duration::from_millis(20));
+    if !host.input.uses_xinput_polling() {
+        assert_eq!(host.tick_wait_at(false, now, true), 20);
+    }
+    host.panes[0].nav.chord = ChordState::Idle;
+
+    // Close escalation timers (`CLOSE_WAIT` / `FORCE_CLOSE_WAIT`) clamp the idle wait.
+    host.close = ClosePhase::Waiting {
+        since: now - (CLOSE_WAIT - Duration::from_millis(15)),
+    };
+    assert_eq!(
+        host.idle_compositor_deadline(now)
+            .expect("close wait deadline")
+            .saturating_duration_since(now),
+        Duration::from_millis(15)
+    );
+    if !host.input.uses_xinput_polling() {
+        assert_eq!(host.tick_wait_at(false, now, true), 15);
+    }
+    host.close = ClosePhase::Escalated {
+        at: now - (FORCE_CLOSE_WAIT - Duration::from_millis(10)),
+    };
+    assert_eq!(
+        host.idle_compositor_deadline(now)
+            .expect("force close deadline")
+            .saturating_duration_since(now),
+        Duration::from_millis(10)
+    );
+    if !host.input.uses_xinput_polling() {
+        assert_eq!(host.tick_wait_at(false, now, true), 10);
+    }
+    host.close = ClosePhase::Idle;
+
+    // Active stagger spawn settle deadline clamps the idle wait.
+    host.stagger.pending_spawns.push_back(3);
+    host.stagger.spawner = Some(Box::new(|_, _, _, _| Err("stub".into())));
+    host.stagger.mode = StaggerMode::Smart;
+    host.stagger.ready_at = Some(now - (SMART_STAGGER_WINDOW_SETTLE - Duration::from_millis(25)));
+    assert_eq!(
+        host.idle_compositor_deadline(now)
+            .expect("stagger settle deadline")
+            .saturating_duration_since(now),
+        Duration::from_millis(25)
+    );
+    if !host.input.uses_xinput_polling() {
+        assert_eq!(host.tick_wait_at(false, now, true), 25);
+    }
+    host.stagger.pending_spawns.clear();
+    host.stagger.spawner = None;
+    host.stagger.ready_at = None;
+
+    // Active perf HUD (never sampled yet) clamps to `now` (1 ms floor).
+    host.prefs.perf_hud = "minimal".into();
+    assert_eq!(host.idle_compositor_deadline(now), Some(now));
+    if !host.input.uses_xinput_polling() {
+        assert_eq!(host.tick_wait_at(false, now, true), 1);
+    }
+    host.prefs.perf_hud = "off".into();
+
+    // Active toasts always keep 60 Hz (16 ms).
+    host.panes[0].overlay.toast("Toast", "Detail");
+    assert_eq!(host.tick_wait_at(false, now, true), 16);
+}
+
+#[test]
+fn shell_view_gen_bumps_on_host_state_changes() {
+    let mut host = multi_monitor_session();
+    let gen0 = host.shell.view_gen;
+    host.message(
+        0,
+        HookMsg::State(Json::parse(r#"{"t":"state","me":"Alice","pid":1234}"#).expect("json")),
+    );
+    let gen1 = host.shell.view_gen;
+    assert_ne!(gen1, gen0, "HookMsg::State must bump shell view_gen");
+
+    host.set_focus_inner(1, false);
+    let gen2 = host.shell.view_gen;
+    assert_ne!(gen2, gen1, "focus change must bump shell view_gen");
+
+    host.rebuild_seat_map();
+    let gen3 = host.shell.view_gen;
+    assert_ne!(gen3, gen2, "seat/profile rebuild must bump shell view_gen");
+}

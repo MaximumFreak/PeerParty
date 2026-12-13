@@ -534,6 +534,11 @@ struct ShellState {
     /// Hook messages queued until the Unified Shell finishes closing and releases input capture
     /// (e.g. `HostMsg::Paste` or code-invite `HostMsg::Accept` that type keys into the game).
     pending_after_close: Vec<(usize, HostMsg)>,
+    /// Monotonic generation bumped whenever host state feeding `ShellSessionView` / `StudioInfo`
+    /// changes so idle 30 Hz Full Menu ticks skip view construction and deep cloning.
+    view_gen: u64,
+    /// Last zero-allocation fast-state signature computed in `frame_shell_inner`.
+    last_fast_sig: u64,
 }
 
 /// Live performance telemetry, in-game HUD rasterizer, FPS caps, and handheld fair-share pacing.
@@ -667,6 +672,9 @@ struct SessionHost {
     pixels: bool,
     /// One-shot flag so the launch-time "PeerParty Menu" shortcut toast shows once per session.
     overlay_hint_shown: bool,
+    /// Last `pipe::hook_msg_seq()` observed by `SessionHost::step()` so incoming IPC messages
+    /// wake the host loop immediately on a full tick even between idle wakeups.
+    last_hook_msg_seq: u64,
     game_title: String,
     scratch: TickScratch,
 }
@@ -761,6 +769,8 @@ impl SessionHost {
                 opened_by_guide_at: None,
                 unfocused: false,
                 pending_after_close: Vec::new(),
+                view_gen: 0,
+                last_fast_sig: 0,
             },
             perf: PerfState {
                 monitor: perf::BackgroundPerfMonitor::default(),
@@ -799,6 +809,7 @@ impl SessionHost {
             },
             pixels: false,
             overlay_hint_shown: false,
+            last_hook_msg_seq: pipe::hook_msg_seq(),
             game_title: title,
             scratch: TickScratch::default(),
         };
@@ -812,6 +823,12 @@ impl SessionHost {
         }
         host.refresh_hints();
         host
+    }
+
+    /// Marks host-side data feeding `ShellSessionView` / `StudioInfo` as changed so the
+    /// next Full Menu tick rebuilds its view snapshot.
+    pub(super) fn bump_shell_view(&mut self) {
+        self.shell.view_gen = self.shell.view_gen.wrapping_add(1);
     }
 
     /// Records which UI layer currently owns monitor `mon`'s GPU Layer 2 texture cache.
