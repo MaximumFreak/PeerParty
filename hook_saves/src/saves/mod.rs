@@ -61,10 +61,10 @@
 //! - screen_learn.rs: where any other game keeps its resolution, learned in split screen.
 
 pub(crate) mod hooks;
-pub(crate) mod registry;
-pub(crate) mod screen_ini;
-pub(crate) mod screen_learn;
-pub(crate) mod vfs;
+pub mod registry;
+pub mod screen_ini;
+pub mod screen_learn;
+pub mod vfs;
 
 use peerparty_core::sync::RwLock;
 use peerparty_core::sync::traced::Mutex;

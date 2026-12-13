@@ -428,7 +428,6 @@ pub fn seed_build_defaults() {
 
 /// `seed_build_defaults` for one key: player 1's `real`, the player's own `mine`.
 fn seed_key(real: &str, mine: &str, slot: u32) {
-    use crate::screen_prefs::{Screen, screen_value};
     use windows_sys::Win32::System::Registry::{
         HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE,
         RegCloseKey, RegCreateKeyExW, RegEnumValueW, RegOpenKeyExW, RegQueryValueExW,
@@ -463,8 +462,8 @@ fn seed_key(real: &str, mine: &str, slot: u32) {
             break;
         }
         let n = String::from_utf16_lossy(&name[..name_len as usize]);
-        match screen_value(&n) {
-            Some(Screen::Default) if kind == REG_DWORD && len == 4 => defaults.push((n, v)),
+        match crate::screen_prefs::is_default(&n) {
+            Some(true) if kind == REG_DWORD && len == 4 => defaults.push((n, v)),
             Some(_) => screen = true,
             None => {}
         }

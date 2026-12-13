@@ -716,7 +716,7 @@ pub(crate) fn note_read(path: &str) {
 /// The game's frames come at `w`×`h` in its window (video/mod.rs `report_viewport`, a
 /// new size): the noted files and values are looked in for it, a little later and on a
 /// thread of its own.
-pub(crate) fn note_frames(w: u32, h: u32) {
+pub fn note_frames(w: u32, h: u32) {
     if crate::window::virtual_size() == Some((w, h)) {
         confirm_guesses();
     }
@@ -924,7 +924,8 @@ fn learned_reg(id: &str, n: &str) -> Option<bool> {
 /// A read of registry value `name` under `key` (and subkey `sub`) succeeded with `data`
 /// (`len` bytes of type `kind`) in a copy with a pane: a learned one reads as the pane's,
 /// another that may be a screen size is noted while learning.
-pub(crate) fn reg_read(
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+pub fn reg_read(
     key: isize,
     sub: Option<String>,
     name: Option<String>,
@@ -998,7 +999,7 @@ pub(crate) fn reg_read(
 
 /// Whether a write of registry value `name` under `key` doesn't happen: a learned
 /// resolution value isn't saved from split screen (the single-window one stays).
-pub(crate) fn reg_skip_write(key: isize, name: Option<String>) -> bool {
+pub fn reg_skip_write(key: isize, name: Option<String>) -> bool {
     if !ANY_REGS.load(Ordering::Relaxed)
         && LEARNED.get().is_some()
         && crate::sys::lock(&GUESSED_REGS).is_empty()
