@@ -223,6 +223,9 @@ pub fn query_process_groups(launch_pids: &[u32]) -> HashMap<u32, (u64, u32, u32,
 }
 
 #[cfg(unix)]
+const DRM_SYSFS_REPROBE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
+
+#[cfg(unix)]
 #[derive(Default)]
 pub struct PlatformGpuSampler {
     prev_engine_ns: HashMap<u32, (Instant, u64)>,
@@ -231,6 +234,7 @@ pub struct PlatformGpuSampler {
     gpu_pct_ema: Option<f32>,
     drm_sysfs: Option<CachedDrmSysfs>,
     drm_sysfs_probed: bool,
+    drm_sysfs_reprobe_at: Option<Instant>,
     nvml: Option<NvmlHandle>,
     nvml_tried: bool,
 }
@@ -255,10 +259,21 @@ impl PlatformGpuSampler {
             self.drm_sysfs_probed = true;
             self.drm_sysfs = discover_drm_sysfs_in(Path::new("/sys/class/drm"));
         }
-        let mut out = self
-            .drm_sysfs
-            .as_ref()
-            .map_or_else(GpuSystemSample::default, read_cached_drm_sysfs);
+        let (mut out, stale) = self.drm_sysfs.as_ref().map_or_else(
+            || (GpuSystemSample::default(), false),
+            read_cached_drm_sysfs,
+        );
+        if stale
+            && self
+                .drm_sysfs_reprobe_at
+                .is_none_or(|t| now.saturating_duration_since(t) >= DRM_SYSFS_REPROBE_INTERVAL)
+        {
+            self.drm_sysfs_reprobe_at = Some(now);
+            self.drm_sysfs = discover_drm_sysfs_in(Path::new("/sys/class/drm"));
+            if let Some(paths) = self.drm_sysfs.as_ref() {
+                out = read_cached_drm_sysfs(paths).0;
+            }
+        }
 
         // Try optional NVML on NVIDIA Linux systems when sysfs DRM didn't supply VRAM/busy%.
         if out.vram_budget_mib == 0 || out.gpu_pct.is_none() {
@@ -501,20 +516,28 @@ fn discover_drm_hwmon(hwmon_dir: &Path) -> (Option<PathBuf>, Option<PathBuf>) {
     (temp_path, power_path)
 }
 
-fn read_cached_drm_sysfs(paths: &CachedDrmSysfs) -> GpuSystemSample {
+fn read_cached_drm_sysfs(paths: &CachedDrmSysfs) -> (GpuSystemSample, bool) {
     use std::sync::atomic::{AtomicBool, Ordering};
     static APU_LOGGED: AtomicBool = AtomicBool::new(false);
 
-    let read_u64 = |opt: &Option<PathBuf>| {
-        opt.as_ref()
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|s| s.trim().parse::<u64>().ok())
+    let mut stale = false;
+    let mut read_str = |opt: &Option<PathBuf>| -> Option<String> {
+        let p = opt.as_ref()?;
+        match std::fs::read_to_string(p) {
+            Ok(s) => Some(s),
+            Err(err) => {
+                if err.kind() == std::io::ErrorKind::NotFound {
+                    stale = true;
+                }
+                None
+            }
+        }
     };
     let mut out = GpuSystemSample::default();
-    let used = read_u64(&paths.vram_used);
-    let total = read_u64(&paths.vram_total);
-    let gtt_used = read_u64(&paths.gtt_used);
-    let gtt_total = read_u64(&paths.gtt_total);
+    let used = read_str(&paths.vram_used).and_then(|s| s.trim().parse::<u64>().ok());
+    let total = read_str(&paths.vram_total).and_then(|s| s.trim().parse::<u64>().ok());
+    let gtt_used = read_str(&paths.gtt_used).and_then(|s| s.trim().parse::<u64>().ok());
+    let gtt_total = read_str(&paths.gtt_total).and_then(|s| s.trim().parse::<u64>().ok());
     if let (Some(u), Some(t)) = (used, total)
         && t > 0
     {
@@ -531,24 +554,15 @@ fn read_cached_drm_sysfs(paths: &CachedDrmSysfs) -> GpuSystemSample {
             ));
         }
     }
-    if let Some(b) = paths
-        .gpu_busy
-        .as_ref()
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|s| s.trim().parse::<f32>().ok())
-    {
+    if let Some(b) = read_str(&paths.gpu_busy).and_then(|s| s.trim().parse::<f32>().ok()) {
         out.gpu_pct = Some(b.clamp(0.0, 100.0));
     }
-    if let Some(mc) = paths
-        .temp_input
-        .as_ref()
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|s| s.trim().parse::<i64>().ok())
+    if let Some(mc) = read_str(&paths.temp_input).and_then(|s| s.trim().parse::<i64>().ok())
         && (10_000..=130_000).contains(&mc)
     {
         out.gpu_temp_c = Some(mc as f32 / 1000.0);
     }
-    if let Some(uw) = read_u64(&paths.power_input)
+    if let Some(uw) = read_str(&paths.power_input).and_then(|s| s.trim().parse::<u64>().ok())
         && uw > 0
     {
         out.gpu_power_w = Some(uw as f32 / 1_000_000.0);
@@ -556,7 +570,7 @@ fn read_cached_drm_sysfs(paths: &CachedDrmSysfs) -> GpuSystemSample {
     if let Some(n) = paths.gpu_name.as_ref() {
         out.gpu_name = n.clone();
     }
-    out
+    (out, stale)
 }
 
 fn read_drm_gpu_name(dev: &Path) -> Option<String> {
@@ -1036,7 +1050,8 @@ mod tests {
         assert!(cached.temp_input.is_some());
         assert!(cached.power_input.is_some());
 
-        let s1 = read_cached_drm_sysfs(&cached);
+        let (s1, stale1) = read_cached_drm_sysfs(&cached);
+        assert!(!stale1);
         assert_eq!(s1.gpu_name, "Mock Radeon RX");
         assert_eq!(s1.vram_used_mib, 2048);
         assert_eq!(s1.vram_budget_mib, 8192);
@@ -1047,9 +1062,24 @@ mod tests {
         // Subsequent reads pick up updated values directly via cached paths.
         std::fs::write(dev.join("gpu_busy_percent"), "77\n").unwrap();
         std::fs::write(hwmon.join("temp1_input"), "71000\n").unwrap();
-        let s2 = read_cached_drm_sysfs(&cached);
+        let (s2, stale2) = read_cached_drm_sysfs(&cached);
+        assert!(!stale2);
         assert_eq!(s2.gpu_pct, Some(77.0));
         assert_eq!(s2.gpu_temp_c, Some(71.0));
+
+        // Renumbering hwmon0 -> hwmon1 flags the cache stale so re-discovery picks up hwmon1.
+        std::fs::remove_dir_all(&hwmon).unwrap();
+        let hwmon1 = dev.join("hwmon").join("hwmon1");
+        std::fs::create_dir_all(&hwmon1).unwrap();
+        std::fs::write(hwmon1.join("temp1_input"), "68000\n").unwrap();
+        std::fs::write(hwmon1.join("power1_average"), "18000000\n").unwrap();
+        let (_, stale3) = read_cached_drm_sysfs(&cached);
+        assert!(stale3, "vanished hwmon path must mark cache stale");
+        let rediscovered = discover_drm_sysfs_in(&root).expect("rediscover card0");
+        let (s4, stale4) = read_cached_drm_sysfs(&rediscovered);
+        assert!(!stale4);
+        assert_eq!(s4.gpu_temp_c, Some(68.0));
+        assert_eq!(s4.gpu_power_w, Some(18.0));
 
         let _ = std::fs::remove_dir_all(&root);
     }

@@ -607,6 +607,7 @@ impl PerfMonitor {
 
             let mut fps = 0.0f32;
             let mut cpu_pct = 0.0f32;
+            let mut short_dt = false;
             if let Some(prev) = self.prev.get(&i).copied()
                 && prev.pid == stat_pid
             {
@@ -625,9 +626,21 @@ impl PerfMonitor {
                             * 100.0;
                         cpu_pct = (pct as f32).clamp(0.0, 100.0);
                     }
+                } else {
+                    short_dt = true;
+                    if let Some(prev_copy) = self.snapshot.copies.get(i).filter(|c| !c.gone) {
+                        fps = prev_copy.fps;
+                        cpu_pct = prev_copy.cpu_pct;
+                    }
                 }
             }
-            let frame_ms = if fps >= 0.5 {
+            let frame_ms = if short_dt {
+                self.snapshot
+                    .copies
+                    .get(i)
+                    .filter(|c| !c.gone)
+                    .map_or(0.0, |c| c.frame_ms)
+            } else if fps >= 0.5 {
                 ring_perf.map_or(1000.0 / fps, |rp| rp.avg_ms)
             } else {
                 0.0
@@ -635,25 +648,34 @@ impl PerfMonitor {
 
             let prev_pid = self.prev.get(&i).map(|p| p.pid);
             if !inst.gone && stat_pid != 0 {
-                self.prev.insert(
-                    i,
-                    PrevSample {
-                        pid: stat_pid,
-                        at: now,
-                        generation,
-                        seq,
-                        cpu_100ns,
-                    },
-                );
-                let f_hist = self.fps_history.entry(i).or_default();
-                let ft_hist = self.ft_history.entry(i).or_default();
-                if prev_pid.is_some_and(|p| p != stat_pid) {
-                    f_hist.clear();
-                    ft_hist.clear();
-                }
-                if fps >= 0.5 || !f_hist.is_empty() {
-                    push_history(f_hist, fps);
-                    push_history(ft_hist, if frame_ms > 0.0 { frame_ms } else { 0.0 });
+                if short_dt {
+                    if let Some(prev) = self.prev.get_mut(&i)
+                        && prev.cpu_100ns.is_none()
+                        && cpu_100ns.is_some()
+                    {
+                        prev.cpu_100ns = cpu_100ns;
+                    }
+                } else {
+                    self.prev.insert(
+                        i,
+                        PrevSample {
+                            pid: stat_pid,
+                            at: now,
+                            generation,
+                            seq,
+                            cpu_100ns,
+                        },
+                    );
+                    let f_hist = self.fps_history.entry(i).or_default();
+                    let ft_hist = self.ft_history.entry(i).or_default();
+                    if prev_pid.is_some_and(|p| p != stat_pid) {
+                        f_hist.clear();
+                        ft_hist.clear();
+                    }
+                    if fps >= 0.5 || !f_hist.is_empty() {
+                        push_history(f_hist, fps);
+                        push_history(ft_hist, if frame_ms > 0.0 { frame_ms } else { 0.0 });
+                    }
                 }
             } else {
                 self.prev.remove(&i);
@@ -896,6 +918,10 @@ impl BackgroundPerfMonitor {
     }
 }
 
+/// Maximum time [`BackgroundPerfMonitor::drop`] waits for an in-flight OS telemetry query
+/// to finish before detaching the worker thread so session teardown never hangs.
+const DROP_JOIN_WAIT: Duration = Duration::from_millis(500);
+
 impl Drop for BackgroundPerfMonitor {
     fn drop(&mut self) {
         {
@@ -908,7 +934,13 @@ impl Drop for BackgroundPerfMonitor {
         }
         self.shared.cvar.notify_all();
         if let Some(handle) = self.worker.take() {
-            let _ = handle.join();
+            let until = Instant::now() + DROP_JOIN_WAIT;
+            while !handle.is_finished() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if handle.is_finished() {
+                let _ = handle.join();
+            }
         }
     }
 }
@@ -2363,9 +2395,14 @@ mod tests {
         assert_eq!(s2.copies[0].ram_mib, 0);
         assert_eq!(s2.copies[0].threads, 0);
 
-        // Upgrading from SystemOnly to Full within SAMPLE_INTERVAL is not throttled.
+        // Upgrading from SystemOnly to Full within SAMPLE_INTERVAL is not throttled
+        // and preserves the prior FPS reading instead of dipping to 0.0 on short dt.
         let s3 = mon.sample_with_mode(&[inst], 60, &[60], DiagContext::default(), SampleMode::Full);
         assert_eq!(s3.copies.len(), 1);
+        assert!(
+            s3.copies[0].fps > 1.0,
+            "rapid SystemOnly -> Full upgrade must preserve FPS instead of dropping to 0"
+        );
         // No bogus CPU spike from transitioning SystemOnly (None) -> Full (Some).
         assert_eq!(s3.copies[0].cpu_pct, 0.0);
         assert_eq!(mon.last_mode, SampleMode::Full);
