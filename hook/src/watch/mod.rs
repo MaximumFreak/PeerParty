@@ -321,17 +321,7 @@ fn consider(m: Mod) {
     crate::sys::swap::module_loaded();
     crate::sys::swap::patch_imports();
     crate::gfwl::on_module_loaded(m.base as usize, &m.full);
-    // A module with a hooks file entry for its build (config/hooks.rs): its curl is found
-    // by its bytes, exports or not.
-    let listed = if crate::curl::enabled() {
-        crate::config::hooks::for_module(&m.name, m.base as usize, &m.full)
-    } else {
-        None
-    };
-    let listed = listed.is_some_and(|hooks| {
-        crate::curl::attach_listed(m.base as usize, &m.name, hooks);
-        true
-    });
+    let listed = attach_listed_curl(&m);
     let table = match unsafe { pe::exports(m.base.cast()) } {
         Ok(t) => t,
         Err(e) => {
@@ -347,384 +337,289 @@ fn consider(m: Mod) {
         crate::child::sdk_loaded(&m.name);
     }
     if let Some(kind) = kind {
-        if let Some(first) = already_attached_sdk(kind, m.base as usize, &m.full, false) {
-            log!(
-                "module {} base={:p} sdk={} left untouched ({} is already hooked)",
-                m.full,
-                m.base,
-                sdk::label(kind),
-                first
-            );
-            return;
-        }
+        consider_sdk_module(&m, kind, &table);
+    } else {
+        consider_non_sdk_module(&m, &table, &names, listed);
     }
-    if kind.is_some() && still_packed(&table.code) {
+}
+
+/// A module with a hooks file entry for its build (config/hooks.rs): its curl is found
+/// by its bytes, exports or not.
+fn attach_listed_curl(m: &Mod) -> bool {
+    let listed = if crate::curl::enabled() {
+        crate::config::hooks::for_module(&m.name, m.base as usize, &m.full)
+    } else {
+        None
+    };
+    listed.is_some_and(|hooks| {
+        crate::curl::attach_listed(m.base as usize, &m.name, hooks);
+        true
+    })
+}
+
+fn log_already_attached(m: &Mod, kind: sdk::Sdk, first: &str) {
+    log!(
+        "module {} base={:p} sdk={} left untouched ({} is already hooked)",
+        m.full,
+        m.base,
+        sdk::label(kind),
+        first
+    );
+}
+
+fn defer_packed_module(m: &Mod) {
+    log!(
+        "module {} is packed: hooking it once it has unpacked",
+        m.full
+    );
+    crate::sys::swap::leave_alone(m.base as usize);
+    if wrap_entry(m.base as usize) {
         log!(
-            "module {} is packed: hooking it once it has unpacked",
+            "module {} starts through peerparty: hooked as soon as its start-up returns",
             m.full
         );
-        crate::sys::swap::leave_alone(m.base as usize);
-        if wrap_entry(m.base as usize) {
-            log!(
-                "module {} starts through peerparty: hooked as soon as its start-up returns",
-                m.full
-            );
+    }
+    crate::sys::lock(&SEEN).remove(&(m.base as usize));
+    {
+        let mut packed = crate::sys::lock(&PACKED);
+        if !packed.iter().any(|(b, _, _, _)| *b == m.base as usize) {
+            packed.push((m.base as usize, m.full.clone(), m.name.clone(), false));
         }
-        crate::sys::lock(&SEEN).remove(&(m.base as usize));
-        {
-            let mut packed = crate::sys::lock(&PACKED);
-            if !packed.iter().any(|(b, _, _, _)| *b == m.base as usize) {
-                packed.push((m.base as usize, m.full.clone(), m.name.clone(), false));
-            }
-        }
-        if !ANY_PACKED.swap(true, Ordering::AcqRel) {
-            start_packed_poller();
-        }
+    }
+    if !ANY_PACKED.swap(true, Ordering::AcqRel) {
+        start_packed_poller();
+    }
+}
+
+fn notify_disabled_sdk_layer(kind: sdk::Sdk) {
+    if !crate::net::enabled() {
         return;
     }
-    if let Some(kind) = kind {
-        if let Some(first) = already_attached_sdk(kind, m.base as usize, &m.full, true) {
-            log!(
-                "module {} base={:p} sdk={} left untouched ({} is already hooked)",
-                m.full,
-                m.base,
-                sdk::label(kind),
-                first
-            );
-            return;
+    // A service the player turned off: the overlay says what that costs.
+    let layer = match kind {
+        sdk::Sdk::SteamApi => Some("steam"),
+        sdk::Sdk::Eos => Some("eos"),
+        sdk::Sdk::Party | sdk::Sdk::PartyXbl => Some("party"),
+        sdk::Sdk::PlayFabCore => Some("playfab"),
+        sdk::Sdk::PlayFabMultiplayer => Some("pfmp"),
+        sdk::Sdk::Galaxy => Some("galaxy"),
+        sdk::Sdk::Vivox => Some("vivox"),
+        sdk::Sdk::SteamClient => None,
+    };
+    if let Some(layer) = layer {
+        crate::net::needed_but_off(layer);
+    }
+}
+
+fn attach_sdk_layer(
+    m: &Mod,
+    kind: sdk::Sdk,
+    exports: &[pe::Export],
+    typed: &mut crate::steam::Typed,
+) {
+    match kind {
+        sdk::Sdk::Eos => {
+            if crate::net::enabled() {
+                // In every mode: a game PeerParty started stays PeerParty's.
+                typed.skip.extend(crate::eos::answer_restart_check(exports));
+            }
+            if crate::eos::enabled()
+                && !crate::net::skip("eos")
+                && !crate::config::modes::official_now("eos")
+            {
+                let mine = crate::eos::attach(m.base as usize, &m.name, exports);
+                typed.hooked += mine.len();
+                typed.skip.extend(mine);
+            }
         }
-        let anticheat = table
-            .code
-            .iter()
-            .filter(|e| e.name.contains("AntiCheat") || e.name.contains("EasyAntiCheat"))
-            .count();
-        // The call-logging hooks are diagnostics only. Steam's own client DLL is never
-        // patched: PeerParty's Steam layer works through steam_api.
-        // Nor is Vivox's: its calls are taken over by name only (vivox.rs).
-        let watch =
-            kind != sdk::Sdk::SteamClient && kind != sdk::Sdk::Vivox && !crate::net::skip("calls");
-        let mut typed = if watch {
-            crate::steam::attach(kind, &table.code)
+        sdk::Sdk::Party => {
+            if crate::net::enabled()
+                && !crate::net::skip("party")
+                && !crate::config::modes::official_now("playfab")
+            {
+                let mine = crate::playfab::party::attach(m.base as usize, &m.name, exports);
+                typed.skip.extend(mine);
+            }
+        }
+        sdk::Sdk::PartyXbl => {
+            if crate::net::enabled()
+                && !crate::net::skip("party")
+                && !crate::config::modes::official_now("playfab")
+            {
+                let mine = crate::playfab::party::xbl::attach(m.base as usize, &m.name, exports);
+                typed.skip.extend(mine);
+            }
+        }
+        sdk::Sdk::PlayFabCore => {
+            if crate::net::enabled()
+                && !crate::net::skip("playfab")
+                && !crate::config::modes::official_now("playfab")
+            {
+                crate::playfab::core_loaded(&m.name);
+            }
+        }
+        sdk::Sdk::PlayFabMultiplayer => {
+            if crate::net::enabled()
+                && !crate::net::skip("pfmp")
+                && !crate::config::modes::official_now("playfab")
+            {
+                let mine = crate::playfab::mp::attach(m.base as usize, &m.name, exports);
+                typed.skip.extend(mine);
+            }
+        }
+        sdk::Sdk::Galaxy => {
+            if crate::net::enabled()
+                && !crate::net::skip("galaxy")
+                && !crate::config::modes::official_now("galaxy")
+            {
+                let mine = crate::galaxy::attach(m.base as usize, &m.name, exports);
+                typed.hooked += mine.len();
+                typed.skip.extend(mine);
+            }
+        }
+        sdk::Sdk::Vivox => {
+            // Whether PeerParty answers is decided at the game's first Vivox call, not here
+            // under the loader lock (it asks whether the game's Unity sign-in is ours).
+            if crate::net::enabled() && !crate::net::skip("vivox") {
+                typed.skip.extend(crate::voice::vivox::attach(
+                    m.base as usize,
+                    &m.name,
+                    exports,
+                ));
+            }
+        }
+        sdk::Sdk::SteamApi => {
+            if crate::net::enabled()
+                && !crate::net::skip("steam")
+                && !crate::config::modes::official_now("steam")
+            {
+                crate::steam::lan::attach(m.base as usize, &m.name, exports);
+                let mine = crate::steam::obj::attach(m.base as usize, exports);
+                typed.hooked += mine.len();
+                typed.skip.extend(mine);
+            }
+        }
+        sdk::Sdk::SteamClient => {}
+    }
+}
+
+fn consider_sdk_module(m: &Mod, kind: sdk::Sdk, table: &pe::ExportTable) {
+    if let Some(first) = already_attached_sdk(kind, m.base as usize, &m.full, false) {
+        log_already_attached(m, kind, &first);
+        return;
+    }
+    if still_packed(&table.code) {
+        defer_packed_module(m);
+        return;
+    }
+    if let Some(first) = already_attached_sdk(kind, m.base as usize, &m.full, true) {
+        log_already_attached(m, kind, &first);
+        return;
+    }
+    let anticheat = table
+        .code
+        .iter()
+        .filter(|e| e.name.contains("AntiCheat") || e.name.contains("EasyAntiCheat"))
+        .count();
+    // The call-logging hooks are diagnostics only. Steam's own client DLL is never
+    // patched: PeerParty's Steam layer works through steam_api.
+    // Nor is Vivox's: its calls are taken over by name only (vivox.rs).
+    let watch =
+        kind != sdk::Sdk::SteamClient && kind != sdk::Sdk::Vivox && !crate::net::skip("calls");
+    let mut typed = if watch {
+        crate::steam::attach(kind, &table.code)
+    } else {
+        crate::steam::Typed {
+            skip: Default::default(),
+            hooked: 0,
+        }
+    };
+    notify_disabled_sdk_layer(kind);
+    attach_sdk_layer(m, kind, &table.code, &mut typed);
+    // An SDK whose names the swap answers is logged through it, its code untouched.
+    let swapped = crate::sys::swap::registered(m.base as usize);
+    let summary = if watch {
+        crate::sys::hook::install(&table.code, &typed.skip, swapped.then_some(m.base as usize))
+    } else {
+        crate::sys::hook::Summary {
+            hooked: 0,
+            failed: 0,
+            samples: Vec::new(),
+        }
+    };
+    if swapped {
+        // After hook::install so unreplaced static imports receive its call-logging stubs.
+        // Importers already bound (the game's exe, when the hook came in after
+        // start-up) are pointed here now; the rest on a later module's load.
+        crate::sys::swap::patch_imports();
+    }
+    log!(
+        "module {} base={:p} sdk={} exports={} forwarders={} skipped={} anticheat_unhooked={} hooked={} typed={} failed={} calls_logged={}",
+        m.full,
+        m.base,
+        sdk::label(kind),
+        table.code.len(),
+        table.forwarders,
+        table.skipped,
+        anticheat,
+        summary.hooked,
+        typed.hooked,
+        summary.failed,
+        if !watch {
+            "off"
+        } else if swapped {
+            "by name (code untouched)"
         } else {
-            crate::steam::Typed {
-                skip: Default::default(),
-                hooked: 0,
-            }
-        };
-        if crate::net::enabled() {
-            // A service the player turned off: the overlay says what that costs.
-            let layer = match kind {
-                sdk::Sdk::SteamApi => Some("steam"),
-                sdk::Sdk::Eos => Some("eos"),
-                sdk::Sdk::Party | sdk::Sdk::PartyXbl => Some("party"),
-                sdk::Sdk::PlayFabCore => Some("playfab"),
-                sdk::Sdk::PlayFabMultiplayer => Some("pfmp"),
-                sdk::Sdk::Galaxy => Some("galaxy"),
-                sdk::Sdk::Vivox => Some("vivox"),
-                sdk::Sdk::SteamClient => None,
-            };
-            if let Some(layer) = layer {
-                crate::net::needed_but_off(layer);
-            }
+            "in the code"
         }
-        if kind == sdk::Sdk::Eos && crate::net::enabled() {
-            // In every mode: a game PeerParty started stays PeerParty's.
-            typed
-                .skip
-                .extend(crate::eos::answer_restart_check(&table.code));
-        }
-        if kind == sdk::Sdk::Eos
-            && crate::eos::enabled()
-            && !crate::net::skip("eos")
-            && !crate::config::modes::official_now("eos")
-        {
-            let mine = crate::eos::attach(m.base as usize, &m.name, &table.code);
-            typed.hooked += mine.len();
-            typed.skip.extend(mine);
-        }
-        if kind == sdk::Sdk::Party
-            && crate::net::enabled()
-            && !crate::net::skip("party")
-            && !crate::config::modes::official_now("playfab")
-        {
-            let mine = crate::playfab::party::attach(m.base as usize, &m.name, &table.code);
-            typed.skip.extend(mine);
-        }
-        if kind == sdk::Sdk::PartyXbl
-            && crate::net::enabled()
-            && !crate::net::skip("party")
-            && !crate::config::modes::official_now("playfab")
-        {
-            let mine = crate::playfab::party::xbl::attach(m.base as usize, &m.name, &table.code);
-            typed.skip.extend(mine);
-        }
-        if kind == sdk::Sdk::PlayFabCore
-            && crate::net::enabled()
-            && !crate::net::skip("playfab")
-            && !crate::config::modes::official_now("playfab")
-        {
-            crate::playfab::core_loaded(&m.name);
-        }
-        if kind == sdk::Sdk::PlayFabMultiplayer
-            && crate::net::enabled()
-            && !crate::net::skip("pfmp")
-            && !crate::config::modes::official_now("playfab")
-        {
-            let mine = crate::playfab::mp::attach(m.base as usize, &m.name, &table.code);
-            typed.skip.extend(mine);
-        }
-        if kind == sdk::Sdk::Galaxy
-            && crate::net::enabled()
-            && !crate::net::skip("galaxy")
-            && !crate::config::modes::official_now("galaxy")
-        {
-            let mine = crate::galaxy::attach(m.base as usize, &m.name, &table.code);
-            typed.hooked += mine.len();
-            typed.skip.extend(mine);
-        }
-        // Whether PeerParty answers is decided at the game's first Vivox call, not here
-        // under the loader lock (it asks whether the game's Unity sign-in is ours).
-        if kind == sdk::Sdk::Vivox && crate::net::enabled() && !crate::net::skip("vivox") {
-            typed.skip.extend(crate::voice::vivox::attach(
-                m.base as usize,
-                &m.name,
-                &table.code,
-            ));
-        }
-        if kind == sdk::Sdk::SteamApi
-            && crate::net::enabled()
-            && !crate::net::skip("steam")
-            && !crate::config::modes::official_now("steam")
-        {
-            crate::steam::lan::attach(m.base as usize, &m.name, &table.code);
-            let mine = crate::steam::obj::attach(m.base as usize, &table.code);
-            typed.hooked += mine.len();
-            typed.skip.extend(mine);
-        }
-        // An SDK whose names the swap answers is logged through it, its code untouched.
-        let swapped = crate::sys::swap::registered(m.base as usize);
-        let summary = if watch {
-            crate::sys::hook::install(&table.code, &typed.skip, swapped.then_some(m.base as usize))
-        } else {
-            crate::sys::hook::Summary {
-                hooked: 0,
-                failed: 0,
-                samples: Vec::new(),
-            }
-        };
-        if swapped {
-            // After hook::install so unreplaced static imports receive its call-logging stubs.
-            // Importers already bound (the game's exe, when the hook came in after
-            // start-up) are pointed here now; the rest on a later module's load.
-            crate::sys::swap::patch_imports();
-        }
+    );
+    for sample in &summary.samples {
+        log!("hook failed {sample}");
+    }
+    if kind == sdk::Sdk::Eos && anticheat > 0 {
         log!(
-            "module {} base={:p} sdk={} exports={} forwarders={} skipped={} anticheat_unhooked={} hooked={} typed={} failed={} calls_logged={}",
-            m.full,
-            m.base,
-            sdk::label(kind),
-            table.code.len(),
-            table.forwarders,
-            table.skipped,
-            anticheat,
-            summary.hooked,
-            typed.hooked,
-            summary.failed,
-            if !watch {
-                "off"
-            } else if swapped {
-                "by name (code untouched)"
-            } else {
-                "in the code"
-            }
+            "eos anti-cheat exports present: not detoured; with the EOS layer on, starting a session stops the game and the rest fail as offline"
         );
-        for sample in &summary.samples {
-            log!("hook failed {sample}");
-        }
-        if kind == sdk::Sdk::Eos && anticheat > 0 {
-            log!(
-                "eos anti-cheat exports present: not detoured; with the EOS layer on, starting a session stops the game and the rest fail as offline"
-            );
-        }
-    } else if let Some(kinds) =
-        Some(crate::vr::identify(names.iter().copied())).filter(|k| !k.is_empty())
-    {
-        for vr in kinds {
+    }
+}
+
+fn consider_non_sdk_module(m: &Mod, table: &pe::ExportTable, names: &[&str], listed: bool) {
+    let vr_kinds = crate::vr::identify(names.iter().copied());
+    if !vr_kinds.is_empty() {
+        for vr in vr_kinds {
             crate::vr::attach(&m.full, vr, &table.code);
         }
     } else if crate::video::is_graphics_module(&m.name) {
         crate::video::module_loaded(&m.name, m.base);
-    } else if m.name.to_ascii_lowercase().starts_with("xinput")
-        || m.name.eq_ignore_ascii_case("dinput8.dll")
-        || m.name.eq_ignore_ascii_case("dinput.dll")
-        || m.name.eq_ignore_ascii_case("winmm.dll")
-        || m.name.eq_ignore_ascii_case("gameinput.dll")
-        || m.name.eq_ignore_ascii_case("gameinputredist.dll")
-        || m.name.eq_ignore_ascii_case("windows.gaming.input.dll")
-        || m.name.eq_ignore_ascii_case("combase.dll")
-    {
+    } else if is_input_module(&m.name) {
         crate::input::module_loaded(&m.name);
     } else if m.name.eq_ignore_ascii_case("mmdevapi.dll") {
         crate::input::audio_loaded();
     } else if m.name.eq_ignore_ascii_case("xgameruntime.dll") {
-        if crate::net::enabled() && !crate::child::is_helper() {
-            crate::net::needed_but_off("xgameui");
-        }
-        if crate::net::enabled() && !crate::net::skip("xgameui") && !crate::child::is_helper() {
-            let n = crate::xboxlive::ui::attach(&table.code);
-            log!("xgameui {} hooked {n}", m.full);
-        }
+        attach_xgameruntime(m, &table.code);
     } else if m.name.eq_ignore_ascii_case("ws2_32.dll") {
-        let vlan_on = crate::net::vlan::enabled();
-        if vlan_on {
-            crate::net::vlan::init();
-        }
-        let n = if crate::net::skip("dns") && !vlan_on {
-            0
-        } else {
-            crate::net::dns::attach_winsock(&table.code)
-        };
-        log!("dns {} hooked {n}", m.full);
-        let n = crate::net::ipfwd::attach_winsock(&table.code);
-        if n > 0 {
-            log!("ipfwd {} hooked {n}", m.full);
-        }
-        if vlan_on {
-            let vn = crate::net::vlan::attach_winsock(&table.code);
-            if vn > 0 {
-                log!("vlan {} hooked {vn}", m.full);
-            }
-        }
+        attach_ws2_32(m, &table.code);
     } else if m.name.eq_ignore_ascii_case("iphlpapi.dll") {
-        if crate::net::vlan::enabled() {
-            let n = crate::net::vlan::attach_iphlpapi(&table.code);
-            if n > 0 {
-                log!("vlan {} hooked {n}", m.full);
-            }
-        }
+        attach_iphlpapi(m, &table.code);
     } else if m.name.eq_ignore_ascii_case("kernelbase.dll") {
-        if crate::window::virtual_size().is_some() {
-            let n = crate::screen_prefs::attach_kernelbase(&table.code);
-            log!("screen {} hooked {n}", m.full);
-        }
-        if crate::instance::enabled() {
-            let n = crate::instance::attach_kernelbase(&table.code);
-            log!("instance {} hooked {n}", m.full);
-        }
-        let saves =
-            crate::saves::enabled() || crate::saves::own_saves() || crate::saves::watching();
-        // A copy in a pane opens an Unreal game's settings file as saves/screen_ini.rs
-        // says, from the game's first read of it; official Demonware sessions snapshot
-        // finalized files from the game's LPC cache for later LAN runs.
-        if saves
-            || crate::window::virtual_size().is_some()
-            || crate::demonware::storage::harvest_wanted()
-        {
-            let n = crate::saves::attach_kernelbase(&table.code);
-            log!("saves {} file hooks {n}", m.full);
-        }
-        if saves {
-            let n = crate::saves::registry::attach_kernelbase(&table.code);
-            log!("saves {} registry hooks {n}", m.full);
-        }
-        let swaps = crate::net::enabled() && !crate::net::skip("swap");
-        if swaps || crate::vr::needs_lookups() {
-            let n = crate::sys::swap::attach_kernelbase(&table.code);
-            if swaps {
-                log!("swap ready for {} ({n})", m.full);
-            } else {
-                log!(
-                    "swap: GetProcAddress hooked for VR lookups only (split screen, the network layer {}) ({n})",
-                    if crate::net::enabled() {
-                        "with swaps skipped"
-                    } else {
-                        "off"
-                    }
-                );
-            }
-        }
-        if crate::net::enabled() && !crate::net::skip("invite") && !crate::child::is_helper() {
-            crate::invite::start();
-        }
-        if crate::net::enabled() || crate::window::virtual_size().is_some() {
-            crate::sys::exitlog::attach(&table.code);
-        }
-        // A split-screen copy's console programs are started without a console window
-        // (child.rs `hidden_console`), whether or not they're followed.
-        let split = crate::window::wants_hooks();
-        if crate::child::enabled() || split {
-            let n = crate::child::attach_kernelbase(&table.code);
-            if crate::child::enabled() {
-                log!("child: following the processes {} starts ({n})", m.full);
-            } else {
-                log!(
-                    "child: the processes {} starts are watched for console windows only (a split-screen copy) ({n})",
-                    m.full
-                );
-            }
-        }
-        if split {
-            crate::child::note_own_console();
-        }
+        attach_kernelbase(m, &table.code);
     } else if m.name.eq_ignore_ascii_case("crypt32.dll") {
-        // PeerParty's HTTPS server answers the services in `https::services()`: its
-        // certificate check is needed unless every one of them is off for this game, its
-        // layer turned off or its mode set to the official servers.
-        let https = crate::https::services().iter().any(|s| {
-            !crate::net::skip(s.name)
-                && crate::config::modes::mode(s.name) != crate::config::modes::Mode::Official
-        });
-        if https && crate::https::attach_crypt32(&table.code) {
-            log!(
-                "tls {} certificate check noted (hooked only once PeerParty's HTTPS server starts)",
-                m.full
-            );
-        }
+        attach_crypt32(m, &table.code);
     } else if m.name.eq_ignore_ascii_case("sspicli.dll") {
-        if crate::demonware::wanted() {
-            let n = crate::demonware::schannel::attach(&table.code);
-            log!(
-                "demonware {} hooked {n} (SChannel's certificate check, for Demonware hosts only)",
-                m.full
-            );
-        }
+        attach_sspicli(m, &table.code);
     } else if m.name.eq_ignore_ascii_case("xcurl.dll") {
-        if crate::net::enabled() && !crate::net::skip("xboxlive") && crate::curl::trace() {
-            crate::curl::attach_xcurl(&m.name, &table.code);
-        }
+        attach_xcurl(m, &table.code);
     } else if !listed && table.code.iter().any(|e| e.name == "curl_easy_setopt") {
         // libcurl in a DLL of its own (any name): its TLS isn't crypt32's (curl/tls.rs).
         if crate::curl::enabled() {
             crate::curl::attach_library(&m.name, &table.code);
         }
     } else if m.name.eq_ignore_ascii_case("winhttp.dll") {
-        if crate::net::enabled()
-            && !crate::net::skip("xboxlive")
-            && crate::curl::trace()
-            && crate::xboxlive::title().is_some()
-        {
-            let n = crate::xboxlive::winhttp::attach(&table.code);
-            log!(
-                "xboxlive {} hooked {n} (the game's Xbox Live calls are traced)",
-                m.full
-            );
-        }
+        attach_winhttp(m, &table.code);
     } else if m.name.eq_ignore_ascii_case("user32.dll") {
-        if crate::instance::enabled() {
-            let n = crate::instance::attach_user32(&table.code);
-            log!("instance {} hooked {n}", m.full);
-        }
-        if crate::window::wants_hooks() {
-            let n = crate::window::attach_user32(&table.code);
-            log!("window {} hooked {n}", m.full);
-        }
+        attach_user32(m, &table.code);
     } else if m.name.eq_ignore_ascii_case("dnsapi.dll") {
-        let n = if crate::net::skip("dns") {
-            0
-        } else {
-            crate::net::dns::attach_dnsapi(&table.code)
-        };
-        log!("dns {} hooked {n}", m.full);
+        attach_dnsapi(m, &table.code);
     } else if noteworthy(&m.name) {
         log!(
             "module {} (no sdk signature, {} exports)",
@@ -732,6 +627,190 @@ fn consider(m: Mod) {
             table.code.len()
         );
     }
+}
+
+fn is_input_module(name: &str) -> bool {
+    name.to_ascii_lowercase().starts_with("xinput")
+        || name.eq_ignore_ascii_case("dinput8.dll")
+        || name.eq_ignore_ascii_case("dinput.dll")
+        || name.eq_ignore_ascii_case("winmm.dll")
+        || name.eq_ignore_ascii_case("gameinput.dll")
+        || name.eq_ignore_ascii_case("gameinputredist.dll")
+        || name.eq_ignore_ascii_case("windows.gaming.input.dll")
+        || name.eq_ignore_ascii_case("combase.dll")
+}
+
+fn attach_xgameruntime(m: &Mod, exports: &[pe::Export]) {
+    if crate::net::enabled() && !crate::child::is_helper() {
+        crate::net::needed_but_off("xgameui");
+    }
+    if crate::net::enabled() && !crate::net::skip("xgameui") && !crate::child::is_helper() {
+        let n = crate::xboxlive::ui::attach(exports);
+        log!("xgameui {} hooked {n}", m.full);
+    }
+}
+
+fn attach_ws2_32(m: &Mod, exports: &[pe::Export]) {
+    let vlan_on = crate::net::vlan::enabled();
+    if vlan_on {
+        crate::net::vlan::init();
+    }
+    let n = if crate::net::skip("dns") && !vlan_on {
+        0
+    } else {
+        crate::net::dns::attach_winsock(exports)
+    };
+    log!("dns {} hooked {n}", m.full);
+    let n = crate::net::ipfwd::attach_winsock(exports);
+    if n > 0 {
+        log!("ipfwd {} hooked {n}", m.full);
+    }
+    if vlan_on {
+        let vn = crate::net::vlan::attach_winsock(exports);
+        if vn > 0 {
+            log!("vlan {} hooked {vn}", m.full);
+        }
+    }
+}
+
+fn attach_iphlpapi(m: &Mod, exports: &[pe::Export]) {
+    if crate::net::vlan::enabled() {
+        let n = crate::net::vlan::attach_iphlpapi(exports);
+        if n > 0 {
+            log!("vlan {} hooked {n}", m.full);
+        }
+    }
+}
+
+fn attach_kernelbase(m: &Mod, exports: &[pe::Export]) {
+    if crate::window::virtual_size().is_some() {
+        let n = crate::screen_prefs::attach_kernelbase(exports);
+        log!("screen {} hooked {n}", m.full);
+    }
+    if crate::instance::enabled() {
+        let n = crate::instance::attach_kernelbase(exports);
+        log!("instance {} hooked {n}", m.full);
+    }
+    let saves = crate::saves::enabled() || crate::saves::own_saves() || crate::saves::watching();
+    // A copy in a pane opens an Unreal game's settings file as saves/screen_ini.rs
+    // says, from the game's first read of it; official Demonware sessions snapshot
+    // finalized files from the game's LPC cache for later LAN runs.
+    if saves
+        || crate::window::virtual_size().is_some()
+        || crate::demonware::storage::harvest_wanted()
+    {
+        let n = crate::saves::attach_kernelbase(exports);
+        log!("saves {} file hooks {n}", m.full);
+    }
+    if saves {
+        let n = crate::saves::registry::attach_kernelbase(exports);
+        log!("saves {} registry hooks {n}", m.full);
+    }
+    let swaps = crate::net::enabled() && !crate::net::skip("swap");
+    if swaps || crate::vr::needs_lookups() {
+        let n = crate::sys::swap::attach_kernelbase(exports);
+        if swaps {
+            log!("swap ready for {} ({n})", m.full);
+        } else {
+            log!(
+                "swap: GetProcAddress hooked for VR lookups only (split screen, the network layer {}) ({n})",
+                if crate::net::enabled() {
+                    "with swaps skipped"
+                } else {
+                    "off"
+                }
+            );
+        }
+    }
+    if crate::net::enabled() && !crate::net::skip("invite") && !crate::child::is_helper() {
+        crate::invite::start();
+    }
+    if crate::net::enabled() || crate::window::virtual_size().is_some() {
+        crate::sys::exitlog::attach(exports);
+    }
+    // A split-screen copy's console programs are started without a console window
+    // (child.rs `hidden_console`), whether or not they're followed.
+    let split = crate::window::wants_hooks();
+    if crate::child::enabled() || split {
+        let n = crate::child::attach_kernelbase(exports);
+        if crate::child::enabled() {
+            log!("child: following the processes {} starts ({n})", m.full);
+        } else {
+            log!(
+                "child: the processes {} starts are watched for console windows only (a split-screen copy) ({n})",
+                m.full
+            );
+        }
+    }
+    if split {
+        crate::child::note_own_console();
+    }
+}
+
+fn attach_crypt32(m: &Mod, exports: &[pe::Export]) {
+    // PeerParty's HTTPS server answers the services in `https::services()`: its
+    // certificate check is needed unless every one of them is off for this game, its
+    // layer turned off or its mode set to the official servers.
+    let https = crate::https::services().iter().any(|s| {
+        !crate::net::skip(s.name)
+            && crate::config::modes::mode(s.name) != crate::config::modes::Mode::Official
+    });
+    if https && crate::https::attach_crypt32(exports) {
+        log!(
+            "tls {} certificate check noted (hooked only once PeerParty's HTTPS server starts)",
+            m.full
+        );
+    }
+}
+
+fn attach_sspicli(m: &Mod, exports: &[pe::Export]) {
+    if crate::demonware::wanted() {
+        let n = crate::demonware::schannel::attach(exports);
+        log!(
+            "demonware {} hooked {n} (SChannel's certificate check, for Demonware hosts only)",
+            m.full
+        );
+    }
+}
+
+fn attach_xcurl(m: &Mod, exports: &[pe::Export]) {
+    if crate::net::enabled() && !crate::net::skip("xboxlive") && crate::curl::trace() {
+        crate::curl::attach_xcurl(&m.name, exports);
+    }
+}
+
+fn attach_winhttp(m: &Mod, exports: &[pe::Export]) {
+    if crate::net::enabled()
+        && !crate::net::skip("xboxlive")
+        && crate::curl::trace()
+        && crate::xboxlive::title().is_some()
+    {
+        let n = crate::xboxlive::winhttp::attach(exports);
+        log!(
+            "xboxlive {} hooked {n} (the game's Xbox Live calls are traced)",
+            m.full
+        );
+    }
+}
+
+fn attach_user32(m: &Mod, exports: &[pe::Export]) {
+    if crate::instance::enabled() {
+        let n = crate::instance::attach_user32(exports);
+        log!("instance {} hooked {n}", m.full);
+    }
+    if crate::window::wants_hooks() {
+        let n = crate::window::attach_user32(exports);
+        log!("window {} hooked {n}", m.full);
+    }
+}
+
+fn attach_dnsapi(m: &Mod, exports: &[pe::Export]) {
+    let n = if crate::net::skip("dns") {
+        0
+    } else {
+        crate::net::dns::attach_dnsapi(exports)
+    };
+    log!("dns {} hooked {n}", m.full);
 }
 
 /// Whether a module's code hasn't been unpacked yet: the first bytes of several of its
