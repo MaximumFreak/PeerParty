@@ -87,7 +87,7 @@ impl App {
         );
         ui.add_space(24.0);
         widgets::page_title(ui, t!("settings.title"), t!("settings.sub"));
-        let show_bumpers = self.nav.pad_mode && !self.embedded_live_session;
+        let show_bumpers = self.nav.pad_mode && !self.shell.embedded_live_session;
         let g_style = self.glyph_style();
         ui.horizontal_wrapped(|ui| {
             if show_bumpers {
@@ -102,7 +102,7 @@ impl App {
                 );
             }
             for tab in Tab::ALL {
-                let r = widgets::chip(ui, tab.name(), None, self.settings_tab == tab);
+                let r = widgets::chip(ui, tab.name(), None, self.views.settings_tab == tab);
                 if r.clicked() {
                     self.set_settings_tab(tab, false);
                 }
@@ -121,23 +121,23 @@ impl App {
         });
         ui.add_space(14.0);
         let (tab_ease, tab_slide) = if theme::effects() {
-            if let Some(at) = self.settings_tab_anim_at {
+            if let Some(at) = self.views.settings_tab_anim_at {
                 let t = (at.elapsed().as_secs_f32() / 0.11).clamp(0.0, 1.0);
                 if t < 1.0 {
                     ui.ctx().request_repaint();
                 } else {
-                    self.settings_tab_anim_at = None;
+                    self.views.settings_tab_anim_at = None;
                 }
                 let ease = 1.0 - (1.0 - t).powi(3);
                 (
                     ease,
-                    ((1.0 - ease) * 8.0 * self.settings_tab_slide_dir).round() as i8,
+                    ((1.0 - ease) * 8.0 * self.views.settings_tab_slide_dir).round() as i8,
                 )
             } else {
                 (1.0, 0)
             }
         } else {
-            self.settings_tab_anim_at = None;
+            self.views.settings_tab_anim_at = None;
             (1.0, 0)
         };
         // Room at the sides for the cards' shadows.
@@ -145,7 +145,7 @@ impl App {
         let base_m = room as i8;
         widgets::bleed(ui, room, |ui| {
             widgets::vscroll()
-                .id_salt(("settings", self.settings_tab as u8))
+                .id_salt(("settings", self.views.settings_tab as u8))
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     if self.nav.pad_scroll_y.abs() > 1.0 {
@@ -169,7 +169,7 @@ impl App {
                             }
                             // Never wider than the window (set_max_width can widen a Ui), with a gutter for the scroll bar.
                             ui.set_max_width((ui.available_width() - 26.0).min(860.0));
-                            match self.settings_tab {
+                            match self.views.settings_tab {
                                 Tab::General => self.general(ui),
                                 Tab::Overlay => overlay(
                                     ui,
@@ -255,7 +255,7 @@ impl App {
                     );
                     changed
                 };
-                if haptics_changed && self.nav.pad_mode && !self.embedded_live_session {
+                if haptics_changed && self.nav.pad_mode && !self.shell.embedded_live_session {
                     self.nav.pads.pulse(crate::host::pad::Haptic::Tick);
                 }
                 widgets::divider(ui);
@@ -557,7 +557,7 @@ impl App {
                 t!("settings.setup_again"),
                 t!("settings.setup_again_sub"),
                 |ui| {
-                    ui.add_enabled_ui(!self.embedded_live_session, |ui| {
+                    ui.add_enabled_ui(!self.shell.embedded_live_session, |ui| {
                         setup = widgets::button(
                             ui,
                             Some(Icon::Bolt),
@@ -572,9 +572,9 @@ impl App {
             let changed = differs_from_recommended(&self.settings.prefs);
             // What Reset replaced, while nothing has changed since: one click undoes it.
             if changed {
-                self.reset_undo = None;
+                self.settings_sync.reset_undo = None;
             }
-            let can_undo = self.reset_undo.is_some();
+            let can_undo = self.settings_sync.reset_undo.is_some();
             widgets::setting(
                 ui,
                 t!("settings.reset"),
@@ -612,15 +612,15 @@ impl App {
             crate::platform::reveal(&dir);
         }
         if setup {
-            self.welcome = Some(super::welcome::Welcome::again(&self.settings.prefs));
+            self.modals.welcome = Some(super::welcome::Welcome::again(&self.settings.prefs));
         }
         if reset {
-            self.reset_undo = Some(self.settings.prefs.clone());
+            self.settings_sync.reset_undo = Some(self.settings.prefs.clone());
             reset_to_recommended(&mut self.settings.prefs);
             theme::set_effects(self.settings.prefs.effects);
             self.say(t!("settings.reset_done"), true);
         }
-        if undo && let Some(before) = self.reset_undo.take() {
+        if undo && let Some(before) = self.settings_sync.reset_undo.take() {
             undo_reset(&mut self.settings.prefs, &before);
             theme::set_effects(self.settings.prefs.effects);
         }

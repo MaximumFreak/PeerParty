@@ -286,11 +286,11 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                 );
             }
             let mut app = App::new(cc.egui_ctx.clone(), settings);
-            app.couch_mode = couch;
-            app.last_couch_phys_w = screen_w.round() as u32;
-            app.last_couch_phys_h = screen_h.round() as u32;
-            app.last_couch_native_milli = (native_ppp * 1000.0).round() as u32;
-            app.last_couch_zoom = zoom;
+            app.window.couch_mode = couch;
+            app.window.last_couch_phys_w = screen_w.round() as u32;
+            app.window.last_couch_phys_h = screen_h.round() as u32;
+            app.window.last_couch_native_milli = (native_ppp * 1000.0).round() as u32;
+            app.window.last_couch_zoom = zoom;
             if couch || app.steamos.on_steamos {
                 app.nav.pad_mode = true;
                 widgets::set_nav_mode(true);
@@ -1646,65 +1646,112 @@ impl Drop for SettingsSaver {
     }
 }
 
-pub(crate) struct App {
-    ctx: egui::Context,
-    settings: Settings,
+/// Tracks `ui.json` 3-way merge baseline, last-seen mtime, background saver, and reset undo.
+struct SettingsSync {
     /// The settings as last loaded or saved here, for 3-way locked merging (`save_over`).
-    settings_base: Settings,
-    /// When ui.json was last read or written here (the overlay changes it too).
-    settings_seen: Option<std::time::SystemTime>,
-    settings_saver: SettingsSaver,
-    lib: LibraryState,
-    sessions: SessionManager,
-    icons: IconLoader,
-    nav: InputNav,
-    checks: SystemChecks,
-    view: View,
-    view_anim_at: Option<Instant>,
-    view_slide_dir: f32,
-    details_anim_at: Option<Instant>,
-    snack: Option<Snack>,
+    base: Settings,
+    /// When `ui.json` was last read or written here (the overlay changes it too).
+    seen: Option<std::time::SystemTime>,
+    saver: SettingsSaver,
     /// The settings "Reset to recommended" replaced, offered back until one of them
     /// changes again or the window closes.
     reset_undo: Option<store::Prefs>,
-    /// The first-run setup, while it shows.
-    welcome: Option<welcome::Welcome>,
-    /// The visual Input Stage modal for split-screen devices, while open.
-    input_stage: Option<input_stage::InputStage>,
-    /// Play together's state (the code being typed, the blocked players).
-    together: together::State,
+}
+
+impl SettingsSync {
+    fn new(base: Settings, ctx: egui::Context) -> Self {
+        let saver = SettingsSaver::start(base.clone(), ctx);
+        Self {
+            base,
+            seen: store::Settings::modified(),
+            saver,
+            reset_undo: None,
+        }
+    }
+}
+
+/// Active top-level view, Settings sub-tab, and slide/drawer transition timers.
+struct ViewState {
+    current: View,
+    anim_at: Option<Instant>,
+    slide_dir: f32,
+    details_anim_at: Option<Instant>,
     /// Settings' open section.
     settings_tab: settings::Tab,
     settings_tab_anim_at: Option<Instant>,
     settings_tab_slide_dir: f32,
-    /// The Saves card's state.
-    saves_view: saves::SavesView,
+}
+
+impl Default for ViewState {
+    fn default() -> Self {
+        Self {
+            current: View::Library,
+            anim_at: None,
+            slide_dir: 0.0,
+            details_anim_at: None,
+            settings_tab: settings::Tab::General,
+            settings_tab_anim_at: None,
+            settings_tab_slide_dir: 0.0,
+        }
+    }
+}
+
+/// Active modal dialogs and transient snackbar/toast overlays.
+#[derive(Default)]
+struct ModalState {
+    snack: Option<Snack>,
+    /// The first-run setup, while it shows.
+    welcome: Option<welcome::Welcome>,
+    /// The visual Input Stage modal for split-screen devices, while open.
+    input_stage: Option<input_stage::InputStage>,
+    /// Pending confirmation to close the current live session and launch another game.
+    pending_switch_game: Option<SwitchGameRequest>,
+}
+
+/// In-memory post-run diagnostic results and background diagnostic receivers.
+#[derive(Default)]
+struct DiagState {
     /// In-memory post-run diagnostic results keyed by `store::key_of(&g.exe)`.
-    diag: HashMap<String, crate::diagnostics::RunDiagnosis>,
+    results: HashMap<String, crate::diagnostics::RunDiagnosis>,
     /// Background post-run diagnostic jobs awaiting completion.
-    diag_rx: Vec<PendingDiag>,
-    /// The window's new place and since when it's been there, saved once it settles
-    /// (not on every step of a drag).
-    window_settling: Option<(store::WindowPlace, Instant)>,
+    pending: Vec<PendingDiag>,
+}
+
+/// Unified GPU Shell & embedded live-session launch and deferred-scan coordination.
+struct ShellState {
     /// True inside the native Unified GPU Shell: split-screen launches run in-process
     /// rather than spawning a separate window/process.
     inprocess_split_enabled: bool,
     /// Queued in-process split-screen launch `(key, name, cli_args, players)` picked up by
     /// the Unified GPU Shell loop after cover art has been evicted.
     pending_inprocess_split: Option<(String, String, Vec<String>, u8)>,
-    /// True when hosted inside `shell_win`'s borderless custom-chrome window (not couch fullscreen).
-    custom_chrome: bool,
-    /// Current OS maximized state (for custom title-bar Maximize/Restore glyph & toggle).
-    window_maximized: bool,
     /// True while this `App` is embedded inside a live in-game `ShellUi` session.
     embedded_live_session: bool,
     /// Whether `lib` has already kicked off a disk scan (embedded CLI launches defer it
     /// until the user actually opens the Library tab).
     library_scan_started: bool,
-    /// Pending confirmation to close the current live session and launch another game.
-    pending_switch_game: Option<SwitchGameRequest>,
-    /// SteamOS / Linux Gaming Mode self-installation prompt and Settings card state.
-    pub(super) steamos: SteamOsState,
+}
+
+impl ShellState {
+    fn new(scan: bool) -> Self {
+        Self {
+            inprocess_split_enabled: false,
+            pending_inprocess_split: None,
+            embedded_live_session: false,
+            library_scan_started: scan,
+        }
+    }
+}
+
+/// Window placement debounce, custom Win32 chrome, couch/Gamescope scaling, and suspend tracking.
+struct WindowState {
+    /// The window's new place and since when it's been there, saved once it settles
+    /// (not on every step of a drag).
+    settling: Option<(store::WindowPlace, Instant)>,
+    /// True when hosted inside `shell_win`'s borderless custom-chrome window (not couch fullscreen).
+    custom_chrome: bool,
+    /// Current OS maximized state (for custom title-bar Maximize/Restore glyph & toggle).
+    maximized: bool,
     /// Empty top-bar spacer rect (logical points) exposed to `shell_win` for native `HTCAPTION` drag.
     #[cfg(windows)]
     titlebar_drag_rect: Option<Rect>,
@@ -1730,6 +1777,61 @@ pub(crate) struct App {
     /// so waking a Steam Deck from sleep forces a Gamescope viewport zoom resync.
     #[cfg(target_os = "linux")]
     last_suspend_secs: u64,
+}
+
+impl WindowState {
+    fn new() -> Self {
+        Self {
+            settling: None,
+            custom_chrome: false,
+            maximized: false,
+            #[cfg(windows)]
+            titlebar_drag_rect: None,
+            #[cfg(not(windows))]
+            couch_mode: false,
+            #[cfg(not(windows))]
+            last_couch_phys_w: 0,
+            #[cfg(not(windows))]
+            last_couch_phys_h: 0,
+            #[cfg(not(windows))]
+            last_couch_native_milli: 0,
+            #[cfg(not(windows))]
+            last_couch_zoom: 1.0,
+            #[cfg(unix)]
+            hidden_for_session: false,
+            #[cfg(target_os = "linux")]
+            last_suspend_secs: crate::backend::linux::pads::suspend_secs(),
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn invalidate_couch_zoom(&mut self) {
+        self.last_couch_phys_w = 0;
+        self.last_couch_phys_h = 0;
+        self.last_couch_native_milli = 0;
+    }
+}
+
+pub(crate) struct App {
+    ctx: egui::Context,
+    settings: Settings,
+    settings_sync: SettingsSync,
+    lib: LibraryState,
+    sessions: SessionManager,
+    icons: IconLoader,
+    nav: InputNav,
+    checks: SystemChecks,
+    views: ViewState,
+    modals: ModalState,
+    /// Play together's state (the code being typed, the blocked players).
+    together: together::State,
+    /// The Saves card's state.
+    saves_view: saves::SavesView,
+    diag: DiagState,
+    shell: ShellState,
+    window: WindowState,
+    /// SteamOS / Linux Gaming Mode self-installation prompt and Settings card state.
+    pub(super) steamos: SteamOsState,
 }
 
 /// The window's place to remember now, from its viewport: None while minimized,
@@ -1776,23 +1878,23 @@ impl App {
     /// Saves where the window is once it has stayed there a moment.
     fn remember_window(&mut self, ctx: &egui::Context) {
         #[cfg(not(windows))]
-        if self.couch_mode {
-            self.window_settling = None;
+        if self.window.couch_mode {
+            self.window.settling = None;
             return;
         }
         let Some(now) = ctx.input(|i| window_place(self.settings.window, i.viewport())) else {
-            self.window_settling = None;
+            self.window.settling = None;
             return;
         };
         if Some(now) == self.settings.window {
-            self.window_settling = None;
+            self.window.settling = None;
             return;
         }
-        match self.window_settling {
+        match self.window.settling {
             Some((place, since))
                 if place == now && since.elapsed() >= Duration::from_millis(600) =>
             {
-                self.window_settling = None;
+                self.window.settling = None;
                 self.settings.window = Some(now);
                 self.save_settings();
             }
@@ -1800,7 +1902,7 @@ impl App {
                 ctx.request_repaint_after(Duration::from_millis(200))
             }
             _ => {
-                self.window_settling = Some((now, Instant::now()));
+                self.window.settling = Some((now, Instant::now()));
                 ctx.request_repaint_after(Duration::from_millis(700));
             }
         }
@@ -1815,8 +1917,7 @@ impl App {
         let welcome = (!settings.onboarded).then(|| welcome::Welcome::new(&settings.prefs));
         let lib = LibraryState::new(&ctx, settings.folders.clone(), scan);
         let steamos = SteamOsState::detect(scan, &ctx);
-        let settings_base = settings.clone();
-        let settings_saver = SettingsSaver::start(settings_base.clone(), ctx.clone());
+        let settings_sync = SettingsSync::new(settings.clone(), ctx.clone());
         let mut app = App {
             nav: InputNav::start(ctx.clone()),
             icons: IconLoader::start(ctx.clone()),
@@ -1825,57 +1926,26 @@ impl App {
             lib,
             ctx,
             settings,
-            settings_base,
-            settings_seen: store::Settings::modified(),
-            settings_saver,
-            view: View::Library,
-            view_anim_at: None,
-            view_slide_dir: 0.0,
-            details_anim_at: None,
-            snack: None,
-            reset_undo: None,
-            welcome,
-            input_stage: None,
+            settings_sync,
+            views: ViewState::default(),
+            modals: ModalState {
+                welcome,
+                ..ModalState::default()
+            },
             together: together::State::default(),
-            settings_tab: settings::Tab::General,
-            settings_tab_anim_at: None,
-            settings_tab_slide_dir: 0.0,
             saves_view: saves::SavesView::default(),
-            diag: HashMap::new(),
-            diag_rx: Vec::new(),
-            window_settling: None,
-            inprocess_split_enabled: false,
-            pending_inprocess_split: None,
-            custom_chrome: false,
-            window_maximized: false,
-            embedded_live_session: false,
-            library_scan_started: scan,
-            pending_switch_game: None,
+            diag: DiagState::default(),
+            shell: ShellState::new(scan),
+            window: WindowState::new(),
             steamos,
-            #[cfg(windows)]
-            titlebar_drag_rect: None,
-            #[cfg(not(windows))]
-            couch_mode: false,
-            #[cfg(not(windows))]
-            last_couch_phys_w: 0,
-            #[cfg(not(windows))]
-            last_couch_phys_h: 0,
-            #[cfg(not(windows))]
-            last_couch_native_milli: 0,
-            #[cfg(not(windows))]
-            last_couch_zoom: 1.0,
-            #[cfg(unix)]
-            hidden_for_session: false,
-            #[cfg(target_os = "linux")]
-            last_suspend_secs: crate::backend::linux::pads::suspend_secs(),
         };
         app.rebuild();
         app
     }
 
     pub(super) fn show_steamos_prompt(&self) -> bool {
-        if self.embedded_live_session
-            || self.welcome.is_some()
+        if self.shell.embedded_live_session
+            || self.modals.welcome.is_some()
             || self.steamos.install.is_deferred()
         {
             return false;

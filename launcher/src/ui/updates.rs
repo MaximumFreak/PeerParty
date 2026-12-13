@@ -62,12 +62,13 @@ impl App {
     /// Whether the startup / in-app update prompt should currently be shown over the window.
     pub(super) fn update_modal_open(&self) -> bool {
         if !self.checks.live
-            || self.embedded_live_session
+            || self.shell.embedded_live_session
             || !self.sessions.sessions.is_empty()
-            || self.welcome.is_some()
-            || self.input_stage.is_some()
+            || self.modals.welcome.is_some()
+            || self.modals.input_stage.is_some()
             || update::in_addon()
-            || (self.view == View::Settings && self.settings_tab == settings::Tab::About)
+            || (self.views.current == View::Settings
+                && self.views.settings_tab == settings::Tab::About)
         {
             return false;
         }
@@ -117,7 +118,7 @@ impl App {
             update::check_in_background(self.settings.update_channel, move || c.request_repaint());
         }
         if self.checks.update_auto_install {
-            if !self.sessions.sessions.is_empty() || self.embedded_live_session {
+            if !self.sessions.sessions.is_empty() || self.shell.embedded_live_session {
                 self.checks.update_auto_install = false;
             } else {
                 match update::status() {
@@ -148,7 +149,7 @@ impl App {
             self.checks.update_modal_focused = false;
             if update::in_addon()
                 || !r.installable()
-                || self.embedded_live_session
+                || self.shell.embedded_live_session
                 || !self.sessions.sessions.is_empty()
             {
                 self.say(t!("update.snack", version = r.version), true);
@@ -650,7 +651,7 @@ impl App {
             crate::platform::open_url(&url);
         }
         if let Some(r) = download {
-            self.checks.update_auto_install = !games && !self.embedded_live_session;
+            self.checks.update_auto_install = !games && !self.shell.embedded_live_session;
             let c = ctx.clone();
             update::download(r, move || c.request_repaint());
         }

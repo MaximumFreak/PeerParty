@@ -7,10 +7,22 @@ use super::theme::{SIDEBAR, TEXT2};
 use super::*;
 use crate::host::pad;
 
+fn push_key(raw: &mut egui::RawInput, k: Key) {
+    for pressed in [true, false] {
+        raw.events.push(egui::Event::Key {
+            key: k,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+}
+
 impl App {
     pub(super) fn controller(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         #[cfg(unix)]
-        let session_owns_screen = self.hidden_for_session;
+        let session_owns_screen = self.window.hidden_for_session;
         #[cfg(not(unix))]
         let session_owns_screen = false;
         let front = raw.focused && platform::in_front() && !session_owns_screen;
@@ -32,7 +44,11 @@ impl App {
             return;
         }
         if self.nav.binding_input.is_some()
-            || self.input_stage.as_ref().is_some_and(|s| s.wizard_active())
+            || self
+                .modals
+                .input_stage
+                .as_ref()
+                .is_some_and(|s| s.wizard_active())
         {
             ctx.request_repaint_after(std::time::Duration::from_millis(40));
             return;
@@ -51,12 +67,97 @@ impl App {
             }
             return;
         }
+        self.controller_right_stick_scroll(ctx, ry_gated);
+        self.controller_trigger_page_jump(ctx, triggers, trig_held, trig_pressed, now);
+        let dirs = b & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT);
+        let mut fire = pressed | self.nav.repeat.step(dirs, now);
+        let focused = ctx.memory(|m| m.focused());
+        if self.controller_hold_confirm(ctx, b, focused, now) {
+            // Hold-to-confirm owns South on destructive confirm buttons so stray taps never fire them.
+            fire &= !pad::SOUTH;
+        }
+        if fire == 0 {
+            return;
+        }
+        self.nav.pad_mode = true;
+        widgets::set_nav_mode(true);
+        let popup = egui::Popup::is_any_open(ctx);
+        if self.modals.input_stage.is_some() {
+            self.controller_input_stage(ctx, raw, fire, focused, popup);
+            return;
+        }
+        // B dismisses a problem's snack first.
+        if fire & pad::EAST != 0
+            && !popup
+            && self.modals.welcome.is_none()
+            && self
+                .modals
+                .snack
+                .as_ref()
+                .is_some_and(|s| s.tone.is_error())
+        {
+            self.modals.snack = None;
+            return;
+        }
+        if self.modals.welcome.is_some() {
+            self.controller_welcome(ctx, raw, fire, focused, popup);
+            return;
+        }
+        if self.update_modal_open() {
+            self.controller_update_modal(ctx, raw, fire, focused);
+            return;
+        }
+        if self.controller_shortcuts(ctx, fire, focused, popup, now) {
+            return;
+        }
+        if fire & pad::EAST != 0 {
+            self.controller_back(ctx, raw, focused, popup);
+            return;
+        }
+        if fire & pad::SOUTH != 0
+            && !popup
+            && widgets::focused_is_text_edit(ctx)
+            && self.trigger_osk_now()
+        {
+            // Consume SOUTH so egui doesn't also see Key::Enter and unfocus the TextEdit.
+            fire &= !pad::SOUTH;
+            if fire == 0 {
+                return;
+            }
+        }
+        if self.views.current == View::Library && focused.is_none() {
+            self.controller_library_grid(ctx, fire);
+            return;
+        }
+        // If Play Together or Settings lost focus (e.g. after switching back from a popup),
+        // any directional or confirm press lands focus cleanly on the page's first control.
+        if self.views.current != View::Library
+            && focused.is_none()
+            && fire & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT | pad::SOUTH) != 0
+        {
+            self.nav.focus_first = true;
+            return;
+        }
+        // Down from Library header rows steps cleanly through search -> chips -> SteamOS banner
+        // -> visible game cards (or empty-state actions), never trapping focus on an empty grid.
+        if self.views.current == View::Library
+            && fire & pad::DOWN != 0
+            && let Some(id) = focused
+            && self.controller_library_header_down(ctx, id)
+        {
+            return;
+        }
+        self.keys_for(raw, fire, &push_key);
+    }
+
+    fn controller_right_stick_scroll(&mut self, ctx: &egui::Context, ry_gated: f32) {
         let stage_scrolling = self
+            .modals
             .input_stage
             .as_ref()
             .is_none_or(|s| !s.wizard_active() && !s.is_closing());
         if ry_gated.abs() > 0.25
-            && self.welcome.is_none()
+            && self.modals.welcome.is_none()
             && !self.update_modal_open()
             && stage_scrolling
         {
@@ -66,12 +167,22 @@ impl App {
             widgets::set_nav_mode(true);
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }
-        if let Some(stage) = self.input_stage.as_mut() {
+        if let Some(stage) = self.modals.input_stage.as_mut() {
             stage.pad_scroll_vel = self.nav.pad_scroll_y;
         }
-        let can_page_jump = self.view == View::Library
-            && self.welcome.is_none()
-            && self.input_stage.is_none()
+    }
+
+    fn controller_trigger_page_jump(
+        &mut self,
+        ctx: &egui::Context,
+        triggers: u8,
+        trig_held: u8,
+        trig_pressed: u8,
+        now: Instant,
+    ) {
+        let can_page_jump = self.views.current == View::Library
+            && self.modals.welcome.is_none()
+            && self.modals.input_stage.is_none()
             && !self.update_modal_open()
             && !egui::Popup::is_any_open(ctx)
             && ctx.memory(|m| m.focused()).is_none();
@@ -95,9 +206,17 @@ impl App {
             self.nav.trig_repeat.reset();
             self.nav.pad_gate.latch_triggers(triggers);
         }
-        let dirs = b & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT);
-        let mut fire = pressed | self.nav.repeat.step(dirs, now);
-        let focused = ctx.memory(|m| m.focused());
+    }
+
+    /// Drives hold-to-confirm on destructive buttons; returns `true` while a destructive
+    /// confirm button is focused so the caller suppresses normal South-button taps.
+    fn controller_hold_confirm(
+        &mut self,
+        ctx: &egui::Context,
+        b: u32,
+        focused: Option<egui::Id>,
+        now: Instant,
+    ) -> bool {
         let active_danger = self.focused_danger_confirm(focused);
         let hold_target = active_danger.and(focused);
         match self
@@ -136,140 +255,149 @@ impl App {
                 ctx.request_repaint();
             }
         }
-        if active_danger.is_some() {
-            // Hold-to-confirm owns South on destructive confirm buttons so stray taps never fire them.
-            fire &= !pad::SOUTH;
-        }
-        if fire == 0 {
+        active_danger.is_some()
+    }
+
+    /// Full controller navigation inside the Input Stage modal (when not running the
+    /// press-to-assign wizard): B steps through `dismiss_step` (selected -> close), and
+    /// D-pad / Left Stick / A drive all presets, dock devices, and instance cards.
+    fn controller_input_stage(
+        &mut self,
+        ctx: &egui::Context,
+        raw: &mut egui::RawInput,
+        fire: u32,
+        focused: Option<egui::Id>,
+        popup: bool,
+    ) {
+        let Some(stage) = self.modals.input_stage.as_mut() else {
             return;
-        }
-        self.nav.pad_mode = true;
-        widgets::set_nav_mode(true);
-        let popup = egui::Popup::is_any_open(ctx);
-        let key = |raw: &mut egui::RawInput, k: Key| {
-            for pressed in [true, false] {
-                raw.events.push(egui::Event::Key {
-                    key: k,
-                    physical_key: None,
-                    pressed,
-                    repeat: false,
-                    modifiers: egui::Modifiers::NONE,
-                });
-            }
         };
-        // Full controller navigation inside the Input Stage modal (when not running the
-        // press-to-assign wizard): B steps through dismiss_step (selected -> close), and
-        // D-pad / Left Stick / A drive all presets, dock devices, and instance cards.
-        if let Some(stage) = self.input_stage.as_mut() {
-            if stage.is_closing() {
-                return;
-            }
-            if fire & pad::EAST != 0 {
-                if popup {
-                    key(raw, Key::Escape);
-                } else if stage.dismiss_step() {
-                    if theme::effects() {
-                        stage.begin_close();
+        if stage.is_closing() {
+            return;
+        }
+        if fire & pad::EAST != 0 {
+            if popup {
+                push_key(raw, Key::Escape);
+            } else if stage.dismiss_step() {
+                if theme::effects() {
+                    stage.begin_close();
+                } else {
+                    self.modals.input_stage = None;
+                    if let Some(prev) = self.nav.saved_focus.take() {
+                        ctx.memory_mut(|m| m.request_focus(prev));
                     } else {
-                        self.input_stage = None;
-                        if let Some(prev) = self.nav.saved_focus.take() {
-                            ctx.memory_mut(|m| m.request_focus(prev));
-                        } else {
-                            self.nav.focus_configure = true;
-                        }
+                        self.nav.focus_configure = true;
                     }
-                    ctx.request_repaint();
                 }
-                return;
-            }
-            if focused.is_none()
-                && fire & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT | pad::SOUTH) != 0
-            {
-                stage.request_focus_first();
                 ctx.request_repaint();
-                return;
             }
-            self.keys_for(raw, fire, &key);
             return;
         }
-        // B dismisses a problem's snack first.
-        if fire & pad::EAST != 0
-            && !popup
-            && self.welcome.is_none()
-            && self.snack.as_ref().is_some_and(|s| s.tone.is_error())
+        if focused.is_none()
+            && fire & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT | pad::SOUTH) != 0
         {
-            self.snack = None;
+            stage.request_focus_first();
+            ctx.request_repaint();
             return;
         }
-        if self.welcome.is_some() {
-            if self.welcome.as_ref().is_some_and(|w| w.is_closing()) {
-                return;
-            }
-            if fire & pad::EAST != 0 {
-                if popup {
-                    key(raw, Key::Escape);
-                } else if let Some(id) = focused.filter(|_| widgets::focused_is_text_edit(ctx)) {
-                    ctx.memory_mut(|m| m.surrender_focus(id));
-                    self.nav.focus_first = true;
-                } else if let Some(w) = self.welcome.as_mut() {
-                    if w.dismiss_join() {
-                        self.nav.focus_first = true;
-                    } else if w.step == welcome::WelcomeStep::Hello && w.again_mode() {
-                        w.begin_close(false);
-                    } else if w.step != welcome::WelcomeStep::Hello {
-                        w.back();
-                        self.nav.focus_first = true;
-                    }
-                }
-                ctx.request_repaint();
-                return;
-            }
-            if fire & pad::SOUTH != 0
-                && !popup
-                && widgets::focused_is_text_edit(ctx)
-                && self.trigger_osk_now()
-            {
-                fire &= !pad::SOUTH;
-                if fire == 0 {
-                    return;
-                }
-            }
-            if focused.is_none()
-                && fire & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT | pad::SOUTH) != 0
-            {
+        self.keys_for(raw, fire, &push_key);
+    }
+
+    fn controller_welcome(
+        &mut self,
+        ctx: &egui::Context,
+        raw: &mut egui::RawInput,
+        mut fire: u32,
+        focused: Option<egui::Id>,
+        popup: bool,
+    ) {
+        if self.modals.welcome.as_ref().is_some_and(|w| w.is_closing()) {
+            return;
+        }
+        if fire & pad::EAST != 0 {
+            if popup {
+                push_key(raw, Key::Escape);
+            } else if let Some(id) = focused.filter(|_| widgets::focused_is_text_edit(ctx)) {
+                ctx.memory_mut(|m| m.surrender_focus(id));
                 self.nav.focus_first = true;
-                return;
+            } else if let Some(w) = self.modals.welcome.as_mut() {
+                if w.dismiss_join() {
+                    self.nav.focus_first = true;
+                } else if w.step == welcome::WelcomeStep::Hello && w.again_mode() {
+                    w.begin_close(false);
+                } else if w.step != welcome::WelcomeStep::Hello {
+                    w.back();
+                    self.nav.focus_first = true;
+                }
             }
-            self.keys_for(raw, fire, &key);
+            ctx.request_repaint();
             return;
         }
-        if self.update_modal_open() {
-            if fire & pad::EAST != 0 {
-                self.dismiss_update_modal();
-                ctx.request_repaint();
+        if fire & pad::SOUTH != 0
+            && !popup
+            && widgets::focused_is_text_edit(ctx)
+            && self.trigger_osk_now()
+        {
+            fire &= !pad::SOUTH;
+            if fire == 0 {
                 return;
             }
-            if focused.is_none()
-                && fire & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT | pad::SOUTH) != 0
-            {
-                self.checks.update_modal_focused = false;
-                ctx.request_repaint();
-                return;
-            }
-            self.keys_for(raw, fire, &key);
+        }
+        if focused.is_none()
+            && fire & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT | pad::SOUTH) != 0
+        {
+            self.nav.focus_first = true;
             return;
         }
+        self.keys_for(raw, fire, &push_key);
+    }
+
+    fn controller_update_modal(
+        &mut self,
+        ctx: &egui::Context,
+        raw: &mut egui::RawInput,
+        fire: u32,
+        focused: Option<egui::Id>,
+    ) {
+        if fire & pad::EAST != 0 {
+            self.dismiss_update_modal();
+            ctx.request_repaint();
+            return;
+        }
+        if focused.is_none()
+            && fire & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT | pad::SOUTH) != 0
+        {
+            self.checks.update_modal_focused = false;
+            ctx.request_repaint();
+            return;
+        }
+        self.keys_for(raw, fire, &push_key);
+    }
+
+    /// Handles global controller shortcuts (North view cycle, Back search, Start play, LB/RB tabs).
+    /// Returns `true` when the button press was fully consumed.
+    fn controller_shortcuts(
+        &mut self,
+        ctx: &egui::Context,
+        fire: u32,
+        focused: Option<egui::Id>,
+        popup: bool,
+        now: Instant,
+    ) -> bool {
         if fire & pad::NORTH != 0 && !popup {
-            let i = View::ALL.iter().position(|v| *v == self.view).unwrap_or(0);
+            let i = View::ALL
+                .iter()
+                .position(|v| *v == self.views.current)
+                .unwrap_or(0);
             self.open_view(View::ALL[(i + 1) % View::ALL.len()], true);
             if self.settings.prefs.haptics {
                 self.nav.pads.pulse(pad::Haptic::Tick);
             }
-            return;
+            return true;
         }
         if fire & pad::BACK != 0
             && !popup
-            && self.view == View::Library
+            && self.views.current == View::Library
             && !widgets::focused_is_text_edit(ctx)
         {
             self.lib.pre_search_selected = self.lib.selected.clone();
@@ -278,11 +406,11 @@ impl App {
                 self.nav.pads.pulse(pad::Haptic::Tick);
             }
             ctx.request_repaint();
-            return;
+            return true;
         }
         if fire & pad::START != 0
             && !popup
-            && self.view == View::Library
+            && self.views.current == View::Library
             && !focused
                 .is_some_and(|id| self.lib.is_header_id(id) || self.nav.shell_bar_ids.contains(&id))
             && let Some(k) = self.lib.selected.clone()
@@ -292,11 +420,11 @@ impl App {
                 self.nav.pads.pulse(pad::Haptic::Launch);
             }
             self.play(&k);
-            return;
+            return true;
         }
         if fire & (pad::LB | pad::RB) != 0 && !popup {
             let d = if fire & pad::RB != 0 { 1 } else { -1 };
-            match self.view {
+            match self.views.current {
                 View::Library => {
                     let cats = self.categories();
                     let i = cats
@@ -311,7 +439,7 @@ impl App {
                     self.ensure_visible_selection(None);
                 }
                 View::Settings => {
-                    self.set_settings_tab(self.settings_tab.step(d), true);
+                    self.set_settings_tab(self.views.settings_tab.step(d), true);
                     if self.settings.prefs.haptics {
                         self.nav.pads.pulse(pad::Haptic::Tick);
                     }
@@ -319,156 +447,138 @@ impl App {
                 View::Together => {}
             }
         }
-        if fire & pad::EAST != 0 {
-            if popup {
-                key(raw, Key::Escape);
-            } else if self.sessions.confirm_close.take().is_some() {
-                if let Some(id) = focused {
-                    ctx.memory_mut(|m| m.surrender_focus(id));
-                }
-                if self.view != View::Library {
-                    self.nav.focus_first = true;
-                }
-            } else {
-                let mut handled_focus = false;
-                if let Some(id) = focused {
-                    let typing = widgets::focused_is_text_edit(ctx);
-                    let in_search = self.view == View::Library && self.lib.search_id == Some(id);
-                    ctx.memory_mut(|m| m.surrender_focus(id));
-                    if in_search {
-                        let prev = self.lib.pre_search_selected.take();
-                        self.ensure_visible_selection(prev);
-                        handled_focus = true;
-                    } else if typing {
-                        if self.view != View::Library {
-                            self.nav.focus_first = true;
-                        }
-                        handled_focus = true;
-                    }
-                }
-                if !handled_focus {
-                    if self.view == View::Together && self.together.dismiss_transient() {
-                        // `dismiss_transient` targets the originating card's surviving control.
-                    } else if self.view != View::Library {
-                        self.open_view(View::Library, false);
-                    } else if focused.is_none() {
-                        if !self.lib.search.is_empty() {
-                            self.lib.search.clear();
-                            self.lib.pre_search_selected = None;
-                        } else {
-                            self.lib.selected = None;
-                        }
-                    }
-                }
-            }
-            return;
-        }
-        if fire & pad::SOUTH != 0
-            && !popup
-            && widgets::focused_is_text_edit(ctx)
-            && self.trigger_osk_now()
-        {
-            // Consume SOUTH so egui doesn't also see Key::Enter and unfocus the TextEdit.
-            fire &= !pad::SOUTH;
-            if fire == 0 {
-                return;
-            }
-        }
-        let in_grid = self.view == View::Library && focused.is_none();
-        if in_grid {
-            if self.visible_is_empty() {
-                if fire & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT | pad::SOUTH) != 0 {
-                    if fire & pad::UP != 0 {
-                        if let Some(bid) = self.lib.steamos_banner_first {
-                            ctx.memory_mut(|m| m.request_focus(bid));
-                        } else {
-                            self.nav.focus_first = true;
-                        }
-                    } else if let Some(eid) = self.lib.empty_state_first {
-                        ctx.memory_mut(|m| m.request_focus(eid));
-                    } else if let Some(bid) = self.lib.steamos_banner_first {
-                        ctx.memory_mut(|m| m.request_focus(bid));
-                    } else {
-                        self.nav.focus_first = true;
-                    }
-                    ctx.request_repaint();
-                }
-                return;
-            }
-            if fire & pad::WEST != 0 && self.lib.selected.is_some() {
-                self.nav.focus_play = true;
-                return;
-            }
-            self.nav.pad_fire |= fire;
-            return;
-        }
-        // If Play Together or Settings lost focus (e.g. after switching back from a popup),
-        // any directional or confirm press lands focus cleanly on the page's first control.
-        if self.view != View::Library
-            && focused.is_none()
-            && fire & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT | pad::SOUTH) != 0
-        {
-            self.nav.focus_first = true;
-            return;
-        }
-        // Down from Library header rows steps cleanly through search -> chips -> SteamOS banner
-        // -> visible game cards (or empty-state actions), never trapping focus on an empty grid.
-        if self.view == View::Library
-            && fire & pad::DOWN != 0
-            && let Some(id) = focused
-        {
-            if self.lib.search_id == Some(id) {
+        false
+    }
+
+    fn controller_back(
+        &mut self,
+        ctx: &egui::Context,
+        raw: &mut egui::RawInput,
+        focused: Option<egui::Id>,
+        popup: bool,
+    ) {
+        if popup {
+            push_key(raw, Key::Escape);
+        } else if self.sessions.confirm_close.take().is_some() {
+            if let Some(id) = focused {
                 ctx.memory_mut(|m| m.surrender_focus(id));
-                self.lib.pre_search_selected = None;
-                if !self.lib.search.is_empty() {
-                    if !self.visible_is_empty() {
-                        self.ensure_visible_selection(None);
-                    } else if let Some(eid) = self.lib.empty_state_first {
-                        ctx.memory_mut(|m| m.request_focus(eid));
-                    } else if let Some(bid) = self.lib.steamos_banner_first {
+            }
+            if self.views.current != View::Library {
+                self.nav.focus_first = true;
+            }
+        } else {
+            let mut handled_focus = false;
+            if let Some(id) = focused {
+                let typing = widgets::focused_is_text_edit(ctx);
+                let in_search =
+                    self.views.current == View::Library && self.lib.search_id == Some(id);
+                ctx.memory_mut(|m| m.surrender_focus(id));
+                if in_search {
+                    let prev = self.lib.pre_search_selected.take();
+                    self.ensure_visible_selection(prev);
+                    handled_focus = true;
+                } else if typing {
+                    if self.views.current != View::Library {
+                        self.nav.focus_first = true;
+                    }
+                    handled_focus = true;
+                }
+            }
+            if !handled_focus {
+                if self.views.current == View::Together && self.together.dismiss_transient() {
+                    // `dismiss_transient` targets the originating card's surviving control.
+                } else if self.views.current != View::Library {
+                    self.open_view(View::Library, false);
+                } else if focused.is_none() {
+                    if !self.lib.search.is_empty() {
+                        self.lib.search.clear();
+                        self.lib.pre_search_selected = None;
+                    } else {
+                        self.lib.selected = None;
+                    }
+                }
+            }
+        }
+    }
+
+    fn controller_library_grid(&mut self, ctx: &egui::Context, fire: u32) {
+        if self.visible_is_empty() {
+            if fire & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT | pad::SOUTH) != 0 {
+                if fire & pad::UP != 0 {
+                    if let Some(bid) = self.lib.steamos_banner_first {
                         ctx.memory_mut(|m| m.request_focus(bid));
                     } else {
                         self.nav.focus_first = true;
                     }
+                } else if let Some(eid) = self.lib.empty_state_first {
+                    ctx.memory_mut(|m| m.request_focus(eid));
+                } else if let Some(bid) = self.lib.steamos_banner_first {
+                    ctx.memory_mut(|m| m.request_focus(bid));
                 } else {
                     self.nav.focus_first = true;
                 }
                 ctx.request_repaint();
-                return;
             }
-            if self.lib.top_bar_ids.contains(&id) {
-                self.nav.focus_first = true;
-                ctx.request_repaint();
-                return;
-            }
-            if self.lib.chip_ids.contains(&id) {
-                if let Some(bid) = self.lib.steamos_banner_first {
-                    ctx.memory_mut(|m| m.request_focus(bid));
-                } else if !self.visible_is_empty() {
-                    ctx.memory_mut(|m| m.surrender_focus(id));
-                    self.lib.pre_search_selected = None;
-                    self.ensure_visible_selection(None);
-                } else if let Some(eid) = self.lib.empty_state_first {
-                    ctx.memory_mut(|m| m.request_focus(eid));
-                }
-                ctx.request_repaint();
-                return;
-            }
-            if self.lib.steamos_banner_ids.contains(&id) {
-                if !self.visible_is_empty() {
-                    ctx.memory_mut(|m| m.surrender_focus(id));
-                    self.lib.pre_search_selected = None;
-                    self.ensure_visible_selection(None);
-                } else if let Some(eid) = self.lib.empty_state_first {
-                    ctx.memory_mut(|m| m.request_focus(eid));
-                }
-                ctx.request_repaint();
-                return;
-            }
+            return;
         }
-        self.keys_for(raw, fire, &key);
+        if fire & pad::WEST != 0 && self.lib.selected.is_some() {
+            self.nav.focus_play = true;
+            return;
+        }
+        self.nav.pad_fire |= fire;
     }
 
+    fn controller_library_header_down(&mut self, ctx: &egui::Context, id: egui::Id) -> bool {
+        if self.lib.search_id == Some(id) {
+            ctx.memory_mut(|m| m.surrender_focus(id));
+            self.lib.pre_search_selected = None;
+            if !self.lib.search.is_empty() {
+                if !self.visible_is_empty() {
+                    self.ensure_visible_selection(None);
+                } else if let Some(eid) = self.lib.empty_state_first {
+                    ctx.memory_mut(|m| m.request_focus(eid));
+                } else if let Some(bid) = self.lib.steamos_banner_first {
+                    ctx.memory_mut(|m| m.request_focus(bid));
+                } else {
+                    self.nav.focus_first = true;
+                }
+            } else {
+                self.nav.focus_first = true;
+            }
+            ctx.request_repaint();
+            return true;
+        }
+        if self.lib.top_bar_ids.contains(&id) {
+            self.nav.focus_first = true;
+            ctx.request_repaint();
+            return true;
+        }
+        if self.lib.chip_ids.contains(&id) {
+            if let Some(bid) = self.lib.steamos_banner_first {
+                ctx.memory_mut(|m| m.request_focus(bid));
+            } else if !self.visible_is_empty() {
+                ctx.memory_mut(|m| m.surrender_focus(id));
+                self.lib.pre_search_selected = None;
+                self.ensure_visible_selection(None);
+            } else if let Some(eid) = self.lib.empty_state_first {
+                ctx.memory_mut(|m| m.request_focus(eid));
+            }
+            ctx.request_repaint();
+            return true;
+        }
+        if self.lib.steamos_banner_ids.contains(&id) {
+            if !self.visible_is_empty() {
+                ctx.memory_mut(|m| m.surrender_focus(id));
+                self.lib.pre_search_selected = None;
+                self.ensure_visible_selection(None);
+            } else if let Some(eid) = self.lib.empty_state_first {
+                ctx.memory_mut(|m| m.request_focus(eid));
+            }
+            ctx.request_repaint();
+            return true;
+        }
+        false
+    }
     /// True when keyboard/controller focus sits inside the right-side Game Details drawer.
     pub(super) fn focus_in_details(&self, ctx: &egui::Context) -> bool {
         let Some(id) = ctx.memory(|m| m.focused()) else {
@@ -489,7 +599,7 @@ impl App {
     pub(super) fn should_scroll_library(&self, ctx: &egui::Context) -> bool {
         let focused = ctx.memory(|m| m.focused());
         focused.is_none()
-            || (self.embedded_live_session
+            || (self.shell.embedded_live_session
                 && !self.focus_in_details(ctx)
                 && focused.is_some_and(|id| {
                     !self.lib.is_header_id(id) && !self.nav.shell_bar_ids.contains(&id)
@@ -661,7 +771,7 @@ impl App {
 
     pub(super) fn select_game(&mut self, key: Option<String>) {
         if self.lib.selected != key {
-            self.details_anim_at = if key.is_some() && theme::effects() {
+            self.views.details_anim_at = if key.is_some() && theme::effects() {
                 Some(Instant::now())
             } else {
                 None
@@ -672,10 +782,10 @@ impl App {
 
     pub(super) fn details_anim(&mut self, ctx: &egui::Context) -> (f32, i8) {
         if !theme::effects() {
-            self.details_anim_at = None;
+            self.views.details_anim_at = None;
             return (1.0, 0);
         }
-        let Some(at) = self.details_anim_at else {
+        let Some(at) = self.views.details_anim_at else {
             return (1.0, 0);
         };
         let t = (at.elapsed().as_secs_f32() / 0.12).clamp(0.0, 1.0);
@@ -684,24 +794,24 @@ impl App {
             let ease = 1.0 - (1.0 - t).powi(3);
             (ease, ((1.0 - ease) * 8.0).round() as i8)
         } else {
-            self.details_anim_at = None;
+            self.views.details_anim_at = None;
             (1.0, 0)
         }
     }
 
     pub(super) fn set_settings_tab(&mut self, next: settings::Tab, focus: bool) {
-        if self.settings_tab != next {
+        if self.views.settings_tab != next {
             let old_idx = settings::Tab::ALL
                 .iter()
-                .position(|t| *t == self.settings_tab)
+                .position(|t| *t == self.views.settings_tab)
                 .unwrap_or(0);
             let new_idx = settings::Tab::ALL
                 .iter()
                 .position(|t| *t == next)
                 .unwrap_or(0);
-            self.settings_tab_slide_dir = if new_idx >= old_idx { 1.0 } else { -1.0 };
-            self.settings_tab_anim_at = Some(Instant::now());
-            self.settings_tab = next;
+            self.views.settings_tab_slide_dir = if new_idx >= old_idx { 1.0 } else { -1.0 };
+            self.views.settings_tab_anim_at = Some(Instant::now());
+            self.views.settings_tab = next;
         }
         if focus {
             self.nav.focus_first = true;
@@ -709,14 +819,17 @@ impl App {
     }
 
     pub(super) fn open_view(&mut self, v: View, focus: bool) {
-        if self.view != v {
-            let old_idx = View::ALL.iter().position(|x| *x == self.view).unwrap_or(0);
+        if self.views.current != v {
+            let old_idx = View::ALL
+                .iter()
+                .position(|x| *x == self.views.current)
+                .unwrap_or(0);
             let new_idx = View::ALL.iter().position(|x| *x == v).unwrap_or(0);
-            self.view_slide_dir = if new_idx >= old_idx { 1.0 } else { -1.0 };
-            self.view_anim_at = Some(Instant::now());
+            self.views.slide_dir = if new_idx >= old_idx { 1.0 } else { -1.0 };
+            self.views.anim_at = Some(Instant::now());
             self.nav.focus_configure = false;
             self.nav.pad_page_jump = 0;
-            if self.view == View::Together {
+            if self.views.current == View::Together {
                 self.together.clear_confirmations();
                 self.nav.danger_confirm_btns[DangerConfirm::LeaveRoom as usize] = None;
                 self.nav.danger_confirm_btns[DangerConfirm::UnblockAll as usize] = None;
@@ -728,11 +841,11 @@ impl App {
             });
             nav::reset(&self.ctx);
         }
-        if self.view == View::Library && v != View::Library {
+        if self.views.current == View::Library && v != View::Library {
             // Free decoded library cover art whenever the Library tab isn't in view.
             self.ctx.forget_all_images();
         }
-        self.view = v;
+        self.views.current = v;
         self.nav.focus_first = focus && v != View::Library;
         if v == View::Together {
             self.together.refresh();
@@ -749,7 +862,7 @@ impl App {
         let full = ui.max_rect();
         #[cfg(windows)]
         {
-            self.titlebar_drag_rect = None;
+            self.window.titlebar_drag_rect = None;
         }
         shell_chrome::top_bar_backdrop(ui, full, 255);
         let mut start_now: Option<String> = None;
@@ -766,7 +879,7 @@ impl App {
                     ui.add_space(10.0);
                     let mut tab_strip = shell_chrome::TabStrip::begin(ui, "shell-top-tabs");
                     for v in View::ALL {
-                        let active = self.view == v;
+                        let active = self.views.current == v;
                         let badge = match v {
                             View::Library if !self.lib.entries.is_empty() => {
                                 Some(self.lib.entries.len().to_string())
@@ -805,9 +918,9 @@ impl App {
                     self.nav.danger_confirm_btns[DangerConfirm::CloseAll as usize] = None;
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
-                        if self.custom_chrome && !self.embedded_live_session {
+                        if self.window.custom_chrome && !self.shell.embedded_live_session {
                             if let Some(act) =
-                                shell_chrome::window_controls(ui, self.window_maximized)
+                                shell_chrome::window_controls(ui, self.window.maximized)
                             {
                                 match act {
                                     shell_chrome::WindowChromeAction::Minimize => ui
@@ -816,7 +929,7 @@ impl App {
                                     shell_chrome::WindowChromeAction::ToggleMaximize => ui
                                         .ctx()
                                         .send_viewport_cmd(egui::ViewportCommand::Maximized(
-                                            !self.window_maximized,
+                                            !self.window.maximized,
                                         )),
                                     shell_chrome::WindowChromeAction::Close => {
                                         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close)
@@ -1005,14 +1118,14 @@ impl App {
                                 }
                             });
                         }
-                        if self.custom_chrome && !self.embedded_live_session {
+                        if self.window.custom_chrome && !self.shell.embedded_live_session {
                             let mut drag_rect = ui.available_rect_before_wrap();
                             drag_rect.min.y = full.min.y;
                             drag_rect.max.y = full.max.y;
                             if drag_rect.width() > 4.0 {
                                 #[cfg(windows)]
                                 {
-                                    self.titlebar_drag_rect = Some(drag_rect);
+                                    self.window.titlebar_drag_rect = Some(drag_rect);
                                 }
                                 #[cfg(not(windows))]
                                 {
@@ -1024,7 +1137,7 @@ impl App {
                                     if bar_resp.double_clicked() {
                                         ui.ctx().send_viewport_cmd(
                                             egui::ViewportCommand::Maximized(
-                                                !self.window_maximized,
+                                                !self.window.maximized,
                                             ),
                                         );
                                     } else if bar_resp.drag_started_by(egui::PointerButton::Primary)
@@ -1055,7 +1168,7 @@ impl App {
     /// Returns the destructive confirmation kind if `focused` currently sits on an active
     /// hold-to-confirm danger button in standalone controller mode.
     fn focused_danger_confirm(&self, focused: Option<egui::Id>) -> Option<DangerConfirm> {
-        if !self.nav.pad_mode || self.embedded_live_session {
+        if !self.nav.pad_mode || self.shell.embedded_live_session {
             return None;
         }
         let fid = focused?;
@@ -1065,10 +1178,10 @@ impl App {
             .filter(|kind| match kind {
                 DangerConfirm::CloseAll => self.sessions.confirm_close.is_some(),
                 DangerConfirm::LeaveRoom => {
-                    self.view == View::Together && self.together.confirming_leave()
+                    self.views.current == View::Together && self.together.confirming_leave()
                 }
                 DangerConfirm::UnblockAll => {
-                    self.view == View::Together && self.together.confirming_unblock()
+                    self.views.current == View::Together && self.together.confirming_unblock()
                 }
             })
     }
@@ -1090,12 +1203,12 @@ impl App {
     /// and the library game count or version on the right.
     pub(super) fn bottom_bar(&mut self, ui: &mut egui::Ui) -> usize {
         let style = self.glyph_style();
-        let visible_count = if self.view == View::Library {
+        let visible_count = if self.views.current == View::Library {
             self.visible_len()
         } else {
             0
         };
-        let right = if self.view == View::Library {
+        let right = if self.views.current == View::Library {
             if self.lib.scanning {
                 t!("library.scanning").to_string()
             } else {
@@ -1107,14 +1220,18 @@ impl App {
         if self.nav.pad_mode {
             let focused = ui.ctx().memory(|m| m.focused());
             let typing = widgets::focused_is_text_edit(ui.ctx());
-            let grid = self.view == View::Library
+            let grid = self.views.current == View::Library
                 && focused.is_none()
-                && self.welcome.is_none()
-                && self.input_stage.is_none()
+                && self.modals.welcome.is_none()
+                && self.modals.input_stage.is_none()
                 && !self.update_modal_open();
-            let next = View::ALL
-                [(View::ALL.iter().position(|v| *v == self.view).unwrap_or(0) + 1) % 3]
-                .name();
+            let next = View::ALL[(View::ALL
+                .iter()
+                .position(|v| *v == self.views.current)
+                .unwrap_or(0)
+                + 1)
+                % 3]
+            .name();
             let mut hints: Vec<(Option<Glyph>, &str, &str)> = Vec::new();
             if self.update_modal_open() {
                 if !matches!(
@@ -1124,7 +1241,7 @@ impl App {
                     hints.push((Some(Glyph::South), "", t!("hint.select")));
                     hints.push((Some(Glyph::East), "", t!("hint.back")));
                 }
-            } else if self.input_stage.is_some() {
+            } else if self.modals.input_stage.is_some() {
                 hints.push((Some(Glyph::South), "", t!("hint.select")));
                 hints.push((Some(Glyph::East), "", t!("hint.back")));
                 hints.push((Some(Glyph::RStick), "", t!("hint.scroll")));
@@ -1167,7 +1284,7 @@ impl App {
                     },
                 ));
                 hints.push((Some(Glyph::East), "", t!("hint.back")));
-                if self.view == View::Library
+                if self.views.current == View::Library
                     && self.lib.selected.is_some()
                     && !focused.is_some_and(|id| {
                         self.lib.is_header_id(id) || self.nav.shell_bar_ids.contains(&id)
@@ -1175,20 +1292,20 @@ impl App {
                 {
                     hints.push((Some(Glyph::Start), "", t!("hint.play")));
                 }
-                if self.welcome.is_none() {
+                if self.modals.welcome.is_none() {
                     hints.push((Some(Glyph::North), "", next));
                 }
-                if self.view == View::Settings {
+                if self.views.current == View::Settings {
                     hints.push((Some(Glyph::Lb), "", t!("hint.section")));
                 }
-                if self.welcome.is_none() {
+                if self.modals.welcome.is_none() {
                     hints.push((Some(Glyph::RStick), "", t!("hint.scroll")));
                 }
             }
             shell_chrome::bottom_hint_bar(ui, &hints, style, &right)
         } else {
             let mut hints: Vec<(Option<Glyph>, &str, &str)> = Vec::new();
-            match self.view {
+            match self.views.current {
                 View::Library => {
                     hints.push((None, "Ctrl+F", t!("shell.hint_search")));
                     hints.push((None, "Ctrl+Tab", t!("shell.hint_switch_tab")));
@@ -1210,7 +1327,7 @@ impl App {
 
     /// The message of the moment, floating over the bottom of the content.
     pub(super) fn snackbar(&mut self, ctx: &egui::Context, area: Rect) {
-        let Some(s) = &self.snack else { return };
+        let Some(s) = &self.modals.snack else { return };
         let age = s.at.elapsed().as_secs_f32();
         let left = s.lasts().map_or(f32::MAX, |l| l.as_secs_f32() - age);
         let fade = (age / 0.18).min(1.0).min(left / 0.3).clamp(0.0, 1.0);
@@ -1302,7 +1419,7 @@ impl App {
         #[cfg(test)]
         ctx.data_mut(|d| d.insert_temp(egui::Id::unique("snack-rect"), rect));
         if hit.clicked() {
-            self.snack = None;
+            self.modals.snack = None;
         }
     }
 }
@@ -1383,11 +1500,9 @@ impl App {
         #[cfg(target_os = "linux")]
         {
             let cur = crate::backend::linux::pads::suspend_secs();
-            if cur > self.last_suspend_secs {
-                self.last_suspend_secs = cur;
-                self.last_couch_phys_w = 0;
-                self.last_couch_phys_h = 0;
-                self.last_couch_native_milli = 0;
+            if cur > self.window.last_suspend_secs {
+                self.window.last_suspend_secs = cur;
+                self.window.invalidate_couch_zoom();
             }
         }
         #[cfg(not(windows))]
@@ -1415,10 +1530,14 @@ impl App {
         if self.nav.started_at.elapsed() < Duration::from_secs(2) {
             return;
         }
-        if self.welcome.is_some()
-            || self.input_stage.is_some()
+        if self.modals.welcome.is_some()
+            || self.modals.input_stage.is_some()
             || self.update_modal_open()
-            || self.snack.as_ref().is_some_and(|s| s.tone.is_error())
+            || self
+                .modals
+                .snack
+                .as_ref()
+                .is_some_and(|s| s.tone.is_error())
         {
             return;
         }
@@ -1432,7 +1551,7 @@ impl App {
             );
         } else {
             #[cfg(not(windows))]
-            let couch = self.couch_mode;
+            let couch = self.window.couch_mode;
             #[cfg(windows)]
             let couch = false;
             if (couch || self.nav.pad_mode)
@@ -1454,7 +1573,7 @@ impl App {
     /// never double-scales.
     #[cfg(not(windows))]
     fn sync_couch_zoom(&mut self, ctx: &egui::Context) {
-        if !self.couch_mode {
+        if !self.window.couch_mode {
             return;
         }
         let Some((phys_w, phys_h)) =
@@ -1466,15 +1585,15 @@ impl App {
         let rw = phys_w.round() as u32;
         let rh = phys_h.round() as u32;
         let nm = (native_ppp * 1000.0).round() as u32;
-        if rw.abs_diff(self.last_couch_phys_w) <= 2
-            && rh.abs_diff(self.last_couch_phys_h) <= 2
-            && nm.abs_diff(self.last_couch_native_milli) <= 5
+        if rw.abs_diff(self.window.last_couch_phys_w) <= 2
+            && rh.abs_diff(self.window.last_couch_phys_h) <= 2
+            && nm.abs_diff(self.window.last_couch_native_milli) <= 5
         {
             return;
         }
-        self.last_couch_phys_w = rw;
-        self.last_couch_phys_h = rh;
-        self.last_couch_native_milli = nm;
+        self.window.last_couch_phys_w = rw;
+        self.window.last_couch_phys_h = rh;
+        self.window.last_couch_native_milli = nm;
         let target_ppp = couch_target_ppp(
             true,
             phys_w,
@@ -1484,11 +1603,11 @@ impl App {
                 .as_deref(),
         );
         let zoom = couch_zoom_for_native(target_ppp, native_ppp);
-        if (zoom - self.last_couch_zoom).abs() > 0.001 {
+        if (zoom - self.window.last_couch_zoom).abs() > 0.001 {
             eprintln!(
                 "peerparty: ui: couch scale sync phys={rw}x{rh} native_ppp={native_ppp:.2} target_ppp={target_ppp:.2} zoom={zoom:.3}"
             );
-            self.last_couch_zoom = zoom;
+            self.window.last_couch_zoom = zoom;
             ctx.set_zoom_factor(zoom);
         }
     }
@@ -1499,8 +1618,9 @@ impl App {
         if !widgets::nav_mode() || ctx.memory(|m| m.focused()).is_none() {
             widgets::reset_focus_scroll(&ctx);
         }
-        let modal_open =
-            self.welcome.is_some() || self.input_stage.is_some() || self.update_modal_open();
+        let modal_open = self.modals.welcome.is_some()
+            || self.modals.input_stage.is_some()
+            || self.update_modal_open();
         let popup_open = egui::Popup::is_any_open(&ctx);
         if !modal_open && !popup_open {
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::F)) {
@@ -1520,7 +1640,10 @@ impl App {
             let next_tab =
                 !prev_tab && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Tab));
             if prev_tab || next_tab {
-                let idx = View::ALL.iter().position(|v| *v == self.view).unwrap_or(0);
+                let idx = View::ALL
+                    .iter()
+                    .position(|v| *v == self.views.current)
+                    .unwrap_or(0);
                 let next = if prev_tab {
                     View::ALL[(idx + View::ALL.len() - 1) % View::ALL.len()]
                 } else {
@@ -1542,7 +1665,7 @@ impl App {
                     break;
                 }
             }
-            if self.view == View::Library
+            if self.views.current == View::Library
                 && !self.lib.scanning
                 && ctx.input_mut(|i| {
                     i.consume_key(egui::Modifiers::NONE, Key::F5)
@@ -1556,7 +1679,7 @@ impl App {
         if !modal_open
             && !typing
             && !popup_open
-            && self.view == View::Library
+            && self.views.current == View::Library
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Slash))
         {
             self.lib.focus_search = true;
@@ -1564,7 +1687,7 @@ impl App {
         if !modal_open && ctx.input(|i| i.key_pressed(Key::Escape)) && !popup_open {
             if let Some(focused) = ctx.memory(|m| m.focused()) {
                 ctx.memory_mut(|m| m.surrender_focus(focused));
-            } else if self.view != View::Library {
+            } else if self.views.current != View::Library {
                 self.open_view(View::Library, false);
             } else if self.lib.selected.is_some() {
                 self.select_game(None);
@@ -1574,10 +1697,10 @@ impl App {
         }
         let enter = !modal_open
             && !typing
-            && self.view == View::Library
+            && self.views.current == View::Library
             && ctx.memory(|m| m.focused()).is_none()
             && ctx.input(|i| i.key_pressed(Key::Enter));
-        if self.view == View::Library && !modal_open {
+        if self.views.current == View::Library && !modal_open {
             if !typing && ctx.memory(|m| m.focused()).is_none() && !popup_open {
                 for (k, bit) in [
                     (Key::ArrowUp, pad::UP),
@@ -1616,7 +1739,7 @@ impl App {
             .show(ui, |ui| {
                 nav::scope(ui, "app-top-bar", |ui| self.unified_top_bar(ui))
             });
-        let active_scope = match self.view {
+        let active_scope = match self.views.current {
             View::Library => "app-library",
             View::Together => "app-together",
             View::Settings => "app-settings",
@@ -1629,7 +1752,8 @@ impl App {
                 self.bottom_bar(ui);
             });
         let view_t = if theme::effects() {
-            self.view_anim_at
+            self.views
+                .anim_at
                 .map_or(1.0, |t| (t.elapsed().as_secs_f32() / 0.12).clamp(0.0, 1.0))
         } else {
             1.0
@@ -1638,11 +1762,11 @@ impl App {
             ctx.request_repaint();
             1.0 - (1.0 - view_t).powi(3)
         } else {
-            self.view_anim_at = None;
+            self.views.anim_at = None;
             1.0
         };
         let view_slide = if view_ease < 1.0 {
-            self.view_slide_dir * 10.0 * (1.0 - view_ease)
+            self.views.slide_dir * 10.0 * (1.0 - view_ease)
         } else {
             0.0
         };
@@ -1650,7 +1774,7 @@ impl App {
             .lib
             .selected
             .clone()
-            .filter(|_| self.view == View::Library)
+            .filter(|_| self.views.current == View::Library)
         {
             let (det_ease, det_slide) = self.details_anim(&ctx);
             let panel_ease = view_ease * det_ease;
@@ -1698,9 +1822,9 @@ impl App {
                 });
         } else {
             self.lib.details_rect = None;
-            self.details_anim_at = None;
+            self.views.details_anim_at = None;
         }
-        let selected_glow = (self.view == View::Library)
+        let selected_glow = (self.views.current == View::Library)
             .then_some(self.lib.selected.as_deref())
             .flatten()
             .and_then(|k| self.lib.game(k).map(|g| self.icons.glow_of(g, k)));
@@ -1759,7 +1883,7 @@ impl App {
                 if view_ease < 1.0 {
                     ui.multiply_opacity(view_ease);
                 }
-                match self.view {
+                match self.views.current {
                     View::Library => nav::scope(ui, "app-library", |ui| self.library(ui)),
                     View::Together => {
                         nav::scope_trapped(ui, "app-together", |ui| self.together_page(ui))
@@ -1769,10 +1893,10 @@ impl App {
                     }
                 }
             });
-        if self.welcome.is_some() {
+        if self.modals.welcome.is_some() {
             self.welcome_modal(&ctx);
         }
-        if let Some(mut stage) = self.input_stage.take() {
+        if let Some(mut stage) = self.modals.input_stage.take() {
             let key = stage.game_key.clone();
             let mut o = self.settings.options(&key);
             let count = usize::from(
@@ -1783,7 +1907,7 @@ impl App {
             let pads = self.nav.pads.devices();
             #[cfg(unix)]
             let stage_front =
-                ctx.input(|i| i.focused) && platform::in_front() && !self.hidden_for_session;
+                ctx.input(|i| i.focused) && platform::in_front() && !self.window.hidden_for_session;
             #[cfg(not(unix))]
             let stage_front = ctx.input(|i| i.focused) && platform::in_front();
             let active_pad = if stage_front {
@@ -1816,7 +1940,7 @@ impl App {
                 }
                 ctx.request_repaint();
             } else {
-                self.input_stage = Some(stage);
+                self.modals.input_stage = Some(stage);
             }
         }
         if self.update_modal_open() {

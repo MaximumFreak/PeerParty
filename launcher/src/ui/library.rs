@@ -382,7 +382,7 @@ impl App {
         if !cats.iter().any(|(c, _)| *c == self.lib.category) {
             self.lib.category = Category::All;
         }
-        let show_bumpers = self.nav.pad_mode && !self.embedded_live_session && cats.len() > 1;
+        let show_bumpers = self.nav.pad_mode && !self.shell.embedded_live_session && cats.len() > 1;
         let g_style = self.glyph_style();
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
@@ -498,7 +498,7 @@ impl App {
             }
             area.show_rows(ui, CARD_H + GAP, rows, |ui, range| {
                 if self.nav.pad_scroll_y.abs() > 1.0
-                    && self.input_stage.is_none()
+                    && self.modals.input_stage.is_none()
                     && self.should_scroll_library(ui.ctx())
                 {
                     let dy = self.nav.pad_scroll_y * ui.input(|i| i.stable_dt).clamp(0.004, 0.05);
@@ -639,7 +639,7 @@ impl App {
             pos2(rect.right() - 24.0, rect.bottom() - 66.0),
             Vec2::splat(32.0),
         );
-        let qp_hovered = self.welcome.is_none() && hover_in(ui, qp_rect).is_some();
+        let qp_hovered = self.modals.welcome.is_none() && hover_in(ui, qp_rect).is_some();
         let hot = theme::anim(ui.ctx(), resp.id.with("hot"), resp.hovered() || qp_hovered);
         let sel = theme::anim(ui.ctx(), resp.id.with("sel"), selected);
         let press = theme::anim(
@@ -773,7 +773,7 @@ impl App {
             );
             p.rect_filled(top_hi, 0.5, Color32::from_white_alpha(hi_a));
         }
-        if let Some(at) = hover_in(ui, rect).filter(|_| self.welcome.is_none()) {
+        if let Some(at) = hover_in(ui, rect).filter(|_| self.modals.welcome.is_none()) {
             fx::spotlight(
                 &p,
                 rect,
@@ -802,12 +802,12 @@ impl App {
         }
         let grid_focused = widgets::nav_mode()
             && ui.ctx().memory(|m| m.focused()).is_none()
-            && self.input_stage.is_none()
+            && self.modals.input_stage.is_none()
             && !egui::Popup::is_any_open(ui.ctx());
         let widget_focused = widgets::is_focused(&resp)
-            && self.welcome.is_none()
-            && self.input_stage.is_none()
-            && self.pending_switch_game.is_none()
+            && self.modals.welcome.is_none()
+            && self.modals.input_stage.is_none()
+            && self.modals.pending_switch_game.is_none()
             && !egui::Popup::is_any_open(ui.ctx());
         if (selected && grid_focused) || widget_focused {
             fx::focus_ring(&p, rect, r);
@@ -827,7 +827,7 @@ impl App {
                 .pending
                 .iter()
                 .any(|pend| pend.key == key.as_ref());
-        if self.nav.pad_mode && sel > 0.02 && grid_focused && self.welcome.is_none() {
+        if self.nav.pad_mode && sel > 0.02 && grid_focused && self.modals.welcome.is_none() {
             // Flagship console-style "[A] Play" + "[X] Options" floating action pills with smooth spring-in.
             // Fits side-by-side on standard/handheld cards and stacks cleanly if a narrow card
             // or verbose locale would otherwise clip the "Options" label.
@@ -976,7 +976,7 @@ impl App {
                 );
             }
         }
-        if !self.nav.pad_mode && hot > 0.05 && can_play && self.welcome.is_none() {
+        if !self.nav.pad_mode && hot > 0.05 && can_play && self.modals.welcome.is_none() {
             let qp_center = pos2(rect.right() - 24.0, rect.bottom() - 66.0);
             let qp = Rect::from_center_size(qp_center, Vec2::splat(32.0));
             let qp_resp = ui
@@ -1030,7 +1030,7 @@ impl App {
         }
         // Only a name cut short has a tooltip (the whole name); the program's path is in
         // the list view and the game's Advanced.
-        let resp = if self.welcome.is_none() && cut {
+        let resp = if self.modals.welcome.is_none() && cut {
             resp.on_hover_text(&g.name)
         } else {
             resp
@@ -1092,20 +1092,21 @@ impl App {
         let width = ui.available_width();
         let list_focused = widgets::nav_mode()
             && ui.ctx().memory(|m| m.focused()).is_none()
-            && self.input_stage.is_none()
+            && self.modals.input_stage.is_none()
             && !egui::Popup::is_any_open(ui.ctx());
         let pad_play_lbl = t!("hint.play");
         let pad_glyph_w = super::icons::glyph_width(super::icons::Glyph::South);
-        let uniform_pad_pill_w = if self.nav.pad_mode && list_focused && self.welcome.is_none() {
-            let w = ui
-                .painter()
-                .layout_no_wrap(pad_play_lbl.into(), theme::strong(11.5), Color32::WHITE)
-                .size()
-                .x;
-            pad_glyph_w + w + 20.0
-        } else {
-            0.0
-        };
+        let uniform_pad_pill_w =
+            if self.nav.pad_mode && list_focused && self.modals.welcome.is_none() {
+                let w = ui
+                    .painter()
+                    .layout_no_wrap(pad_play_lbl.into(), theme::strong(11.5), Color32::WHITE)
+                    .size()
+                    .x;
+                pad_glyph_w + w + 20.0
+            } else {
+                0.0
+            };
         widgets::bleed(ui, LIST_PAD, |ui| {
             let mut area = widgets::vscroll()
                 .id_salt("list")
@@ -1131,7 +1132,7 @@ impl App {
             }
             area.show_rows(ui, ROW_H, visible.len(), |ui, range| {
                 if self.nav.pad_scroll_y.abs() > 1.0
-                    && self.input_stage.is_none()
+                    && self.modals.input_stage.is_none()
                     && self.should_scroll_library(ui.ctx())
                 {
                     let dy = self.nav.pad_scroll_y * ui.input(|i| i.stable_dt).clamp(0.004, 0.05);
@@ -1170,8 +1171,9 @@ impl App {
                         pos2(rect.right() - 26.0, rect.center().y),
                         Vec2::splat(28.0),
                     );
-                    let qp_hovered =
-                        can_play && self.welcome.is_none() && hover_in(ui, qp_rect).is_some();
+                    let qp_hovered = can_play
+                        && self.modals.welcome.is_none()
+                        && hover_in(ui, qp_rect).is_some();
                     let hot =
                         theme::anim(ui.ctx(), resp.id.with("hot"), resp.hovered() || qp_hovered);
                     let sel = theme::anim(ui.ctx(), resp.id.with("sel"), selected);
@@ -1220,7 +1222,7 @@ impl App {
                             Color32::from_white_alpha((24.0 * hot.max(sel)) as u8),
                         );
                     }
-                    if let Some(at) = hover_in(ui, rect).filter(|_| self.welcome.is_none()) {
+                    if let Some(at) = hover_in(ui, rect).filter(|_| self.modals.welcome.is_none()) {
                         fx::spotlight(
                             &p,
                             rect,
@@ -1231,9 +1233,9 @@ impl App {
                         );
                     }
                     let widget_focused = widgets::is_focused(&resp)
-                        && self.welcome.is_none()
-                        && self.input_stage.is_none()
-                        && self.pending_switch_game.is_none()
+                        && self.modals.welcome.is_none()
+                        && self.modals.input_stage.is_none()
+                        && self.modals.pending_switch_game.is_none()
                         && !egui::Popup::is_any_open(ui.ctx());
                     if (selected && list_focused) || widget_focused {
                         fx::focus_ring(&p, rect, 10.0);
@@ -1303,9 +1305,11 @@ impl App {
                         && sel > 0.02
                         && list_focused
                         && can_play
-                        && self.welcome.is_none();
-                    let show_qp =
-                        !self.nav.pad_mode && hot > 0.05 && can_play && self.welcome.is_none();
+                        && self.modals.welcome.is_none();
+                    let show_qp = !self.nav.pad_mode
+                        && hot > 0.05
+                        && can_play
+                        && self.modals.welcome.is_none();
                     let pad_lg = if show_pad_play {
                         Some(p.layout_no_wrap(
                             pad_play_lbl.into(),
@@ -1317,7 +1321,7 @@ impl App {
                     };
                     let qp_reserve = if uniform_pad_pill_w > 0.0 {
                         uniform_pad_pill_w + 10.0
-                    } else if !self.nav.pad_mode && can_play && self.welcome.is_none() {
+                    } else if !self.nav.pad_mode && can_play && self.modals.welcome.is_none() {
                         36.0 * hot
                     } else {
                         0.0

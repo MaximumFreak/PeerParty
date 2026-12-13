@@ -674,7 +674,7 @@ impl App {
     fn room_card(&mut self, ui: &mut egui::Ui) {
         let mut say = None;
         let mut leave_btn_id = None;
-        let pad_mode = self.nav.pad_mode && !self.embedded_live_session;
+        let pad_mode = self.nav.pad_mode && !self.shell.embedded_live_session;
         let hold_prog = self.nav.close_hold.progress(std::time::Instant::now());
         let g_style = self.glyph_style();
         self.nav.danger_confirm_btns[super::DangerConfirm::LeaveRoom as usize] = None;
@@ -976,7 +976,7 @@ impl App {
         let mut unblock = false;
         let mut reblock = false;
         let mut unblock_btn_id = None;
-        let pad_mode = self.nav.pad_mode && !self.embedded_live_session;
+        let pad_mode = self.nav.pad_mode && !self.shell.embedded_live_session;
         let hold_prog = self.nav.close_hold.progress(std::time::Instant::now());
         let g_style = self.glyph_style();
         self.nav.danger_confirm_btns[super::DangerConfirm::UnblockAll as usize] = None;
