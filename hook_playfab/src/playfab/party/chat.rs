@@ -49,7 +49,7 @@ use std::ffi::{CString, c_char};
 use peerparty_core::{Attr, Lan, PeerId, Value};
 
 use super::{
-    DataBuffer, E_BAD_ARG, E_BAD_HANDLE, E_NO_BUFFER, E_UNSUPPORTED, NETWORK_NO_LONGER_EXISTS, OK,
+    CANCELED_BY_TITLE, DataBuffer, E_BAD_ARG, E_BAD_HANDLE, E_NO_BUFFER, E_UNSUPPORTED, NETWORK_NO_LONGER_EXISTS, OK,
     REASON_REQUESTED, STATE, SUCCEEDED, State, cstring, handle, put, text, trace,
 };
 use crate::log;
@@ -122,6 +122,12 @@ const SAMPLE_FLOAT: u32 = 1;
 /// c_maxChatTextMessageLength and c_maxLanguageCodeLength.
 const MAX_TEXT: usize = 1023;
 const MAX_LANGUAGE: usize = 84;
+/// Upper bounds on FFI counts/sizes to guard against corrupt callers.
+const MAX_STREAM_BUFFERS: u32 = 250;
+const MAX_TEXT_TARGETS: u32 = 1024;
+const MAX_TEXT_BUFFERS: u32 = 4096;
+const MAX_TEXT_DATA: usize = 1024 * 1024;
+const MAX_SINK_BUFFER_BYTES: u32 = 4 * 1024 * 1024;
 /// Party's voice streams: 24 kHz mono, 40 ms buffers.
 const VOICE_RATE: u32 = 24_000;
 const BUFFER_SAMPLES: usize = 960;
@@ -423,7 +429,7 @@ impl Stream {
             queue: VecDeque::new(),
             partial: Vec::new(),
             lent: HashMap::new(),
-            max_buffers: (max_total_ms / 40).max(1) as usize,
+            max_buffers: (max_total_ms / 40).clamp(1, MAX_STREAM_BUFFERS) as usize,
             dropped: 0,
         }
     }
@@ -805,7 +811,9 @@ impl State {
         if receivers.is_empty() {
             return;
         }
-        let language = self.chats[&sender].language.as_ptr() as usize;
+        let Some(language) = self.chats.get(&sender).map(|c| c.language.clone()) else {
+            return;
+        };
         let count = receivers.len() as u32;
         let size = data.len() as u32;
         self.push_full(
@@ -814,7 +822,7 @@ impl State {
                 sender,
                 receiver_count: count,
                 receivers: 0,
-                language,
+                language: 0,
                 text: 0,
                 data_size: size,
                 data: 0,
@@ -826,11 +834,12 @@ impl State {
             },
             data,
             receivers,
-            vec![cstring(&text)],
+            vec![cstring(&text), language],
             |c, b, p, t| {
                 c.receivers = p;
                 c.data = if size == 0 { 0 } else { b };
                 c.text = t[0];
+                c.language = t[1];
             },
         );
     }
@@ -1094,8 +1103,26 @@ crate::sys::ffi::ffi_fn! {
                 s.disconnect_chat(lan, net, chat, REASON_REQUESTED);
             }
         }
-        for n in s.networks.values_mut() {
-            n.pending_chats.retain(|(c, _)| *c != chat);
+        let mut canceled = Vec::new();
+        for (&net, n) in s.networks.iter_mut() {
+            n.pending_chats.retain(|&(c, id)| {
+                if c == chat {
+                    canceled.push((net, id));
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        for (net, connect_async) in canceled {
+            s.push(ConnectChatCompleted {
+                ty: CONNECT_CHAT_CONTROL_COMPLETED,
+                result: CANCELED_BY_TITLE,
+                detail: 0,
+                network: net,
+                chat,
+                async_id: connect_async,
+            });
         }
         s.push(DestroyChatCompleted {
             ty: DESTROY_CHAT_CONTROL_COMPLETED,
@@ -1151,11 +1178,32 @@ crate::sys::ffi::ffi_fn! {
         };
         let mut s = crate::sys::lock(&STATE);
         try_party!(local_mut(&mut s, chat));
+        if s.forgotten(chat) || s.forgotten(net) {
+            return E_BAD_HANDLE;
+        }
         let Some(n) = s.networks.get_mut(&net) else {
             return E_BAD_HANDLE;
         };
-        if n.pending_chats.iter().any(|(c, _)| *c == chat) {
-            n.pending_chats.retain(|(c, _)| *c != chat);
+        let mut canceled = Vec::new();
+        n.pending_chats.retain(|&(c, id)| {
+            if c == chat {
+                canceled.push(id);
+                false
+            } else {
+                true
+            }
+        });
+        if !canceled.is_empty() {
+            for connect_async in canceled {
+                s.push(ConnectChatCompleted {
+                    ty: CONNECT_CHAT_CONTROL_COMPLETED,
+                    result: CANCELED_BY_TITLE,
+                    detail: 0,
+                    network: net,
+                    chat,
+                    async_id: connect_async,
+                });
+            }
         } else if n.local_chats.contains(&chat) {
             s.disconnect_chat(lan, net, chat, REASON_REQUESTED);
         } else {
@@ -1182,6 +1230,9 @@ crate::playfab::pf_getter! {
 crate::sys::ffi::ffi_fn! {
     extern "system" fn set_permissions(chat: usize, target: usize, permissions: u32) -> u32 {
         let mut s = crate::sys::lock(&STATE);
+        if s.forgotten(chat) || s.forgotten(target) {
+            return E_BAD_HANDLE;
+        }
         try_party!(check_remote(&s, target));
         if permissions & !ALL_PERMISSIONS != 0 {
             return E_BAD_ARG;
@@ -1205,7 +1256,12 @@ crate::sys::ffi::ffi_fn! {
         let Some(lan) = net::lan() else {
             return E_UNSUPPORTED;
         };
-        if chat_text.is_null() || (target_count > 0 && targets.is_null()) || (buffer_count > 0 && buffers.is_null()) {
+        if chat_text.is_null()
+            || (target_count > 0 && targets.is_null())
+            || (buffer_count > 0 && buffers.is_null())
+            || target_count > MAX_TEXT_TARGETS
+            || buffer_count > MAX_TEXT_BUFFERS
+        {
             return E_BAD_ARG;
         }
         // Chat text is UTF-8 of any length up to Party's limit (text() is for ASCII ids).
@@ -1216,12 +1272,21 @@ crate::sys::ffi::ffi_fn! {
         let mut data = Vec::new();
         for i in 0..buffer_count as usize {
             let b = unsafe { buffers.add(i).read_unaligned() };
+            if b.len > 0 && b.buffer == 0 {
+                return E_BAD_ARG;
+            }
+            if data.len().saturating_add(b.len as usize) > MAX_TEXT_DATA {
+                return E_BAD_ARG;
+            }
             if b.buffer != 0 && b.len > 0 {
                 data.extend_from_slice(unsafe { std::slice::from_raw_parts(b.buffer as *const u8, b.len as usize) });
             }
         }
         let targets: Vec<usize> = (0..target_count as usize).map(|i| unsafe { targets.add(i).read_unaligned() }).collect();
         let mut s = crate::sys::lock(&STATE);
+        if s.forgotten(chat) {
+            return E_BAD_HANDLE;
+        }
         let my_networks = try_party!(local_mut(&mut s, chat)).networks.clone();
         // Every target has to be a remote chat control (Party fails the call otherwise).
         for t in &targets {
@@ -1230,11 +1295,12 @@ crate::sys::ffi::ffi_fn! {
         let msg = encode_text(&message, &data);
         let mut sent = 0;
         for t in &targets {
-            let c = &s.chats[t];
+            let Some(c) = s.chats.get(t) else { continue };
             let Some(peer) = c.peer else { continue };
             // Through the first network both are in; none in common means not delivered.
             let Some(net) = my_networks.iter().find(|n| c.networks.contains(n)) else { continue };
-            let room = room_of(&s.networks[net].guid);
+            let Some(n) = s.networks.get(net) else { continue };
+            let room = room_of(&n.guid);
             if voice::send_data_to(lan, &room, &[peer], &msg) {
                 sent += 1;
             }
@@ -1256,6 +1322,9 @@ unsafe fn set_device(chat: usize, ty: u32, context: *const c_char, async_id: usi
         return E_BAD_ARG;
     }
     let mut s = crate::sys::lock(&STATE);
+    if s.forgotten(chat) {
+        return E_BAD_HANDLE;
+    }
     let c = try_party!(local_mut(&mut s, chat));
     // The device the selection names, if Windows has it. Looking opens nothing; the
     // microphone only opens once audio flows.
@@ -1397,6 +1466,9 @@ crate::sys::ffi::ffi_fn! {
         }
         let language = if language.is_empty() { default_language() } else { language };
         let mut s = crate::sys::lock(&STATE);
+        if s.forgotten(chat) {
+            return E_BAD_HANDLE;
+        }
         let c = try_party!(local_mut(&mut s, chat));
         let old = std::mem::replace(&mut c.language, cstring(&language));
         c.retired.push(old);
@@ -1468,6 +1540,9 @@ crate::sys::ffi::ffi_fn! {
             return E_BAD_ARG;
         }
         let mut s = crate::sys::lock(&STATE);
+        if s.forgotten(chat) || s.forgotten(target) {
+            return E_BAD_HANDLE;
+        }
         try_party!(check_remote(&s, target));
         try_party!(local_mut(&mut s, chat)).volumes.insert(target, volume);
         s.apply_all();
@@ -1477,6 +1552,9 @@ crate::sys::ffi::ffi_fn! {
 
 fn set_incoming_muted(chat: usize, target: usize, muted: u8, audio: bool) -> u32 {
     let mut s = crate::sys::lock(&STATE);
+    if s.forgotten(chat) || s.forgotten(target) {
+        return E_BAD_HANDLE;
+    }
     try_party!(check_remote(&s, target));
     let c = try_party!(local_mut(&mut s, chat));
     let set = if audio { &mut c.audio_muted } else { &mut c.text_muted };
@@ -1606,6 +1684,9 @@ unsafe fn configure_stream(chat: usize, config: *const StreamConfig, async_id: u
     };
     let mut guard = crate::sys::lock(&STATE);
     let s = &mut *guard;
+    if s.forgotten(chat) {
+        return E_BAD_HANDLE;
+    }
     let Some(c) = s.chats.get(&chat) else {
         return E_BAD_HANDLE;
     };
@@ -1741,14 +1822,20 @@ crate::sys::ffi::ffi_fn! {
             return E_BAD_ARG;
         }
         let b = unsafe { buffer.read_unaligned() };
-        let bytes = if b.buffer == 0 || b.len == 0 {
-            Vec::new()
-        } else {
-            unsafe { std::slice::from_raw_parts(b.buffer as *const u8, b.len as usize) }.to_vec()
-        };
+        if b.len > MAX_SINK_BUFFER_BYTES || (b.len > 0 && b.buffer == 0) {
+            return E_BAD_ARG;
+        }
         let s = crate::sys::lock(&STATE);
         let Some(st) = s.streams.get(&stream) else {
             return E_BAD_HANDLE;
+        };
+        if st.kind == StreamKind::Voice {
+            return E_BAD_HANDLE;
+        }
+        let bytes = if b.len == 0 {
+            Vec::new()
+        } else {
+            unsafe { std::slice::from_raw_parts(b.buffer as *const u8, b.len as usize) }.to_vec()
         };
         let (kind, chat) = (st.kind, st.chat);
         let frame = to_frame(&st.format, &bytes);
@@ -1869,5 +1956,21 @@ mod tests {
     fn the_default_language_is_bcp47() {
         let l = default_language();
         assert!(!l.is_empty() && l.len() <= MAX_LANGUAGE && !l.contains('\0'), "{l}");
+    }
+
+    #[test]
+    fn stream_bounds_and_bad_sink_buffers_are_rejected() {
+        let st = Stream::new(1, StreamKind::Voice, voice_format(false), u32::MAX);
+        assert_eq!(st.max_buffers, MAX_STREAM_BUFFERS as usize);
+        unsafe {
+            assert_eq!(sink_submit_buffer(0, std::ptr::null()), E_BAD_ARG);
+            let null_data = DataBuffer { buffer: 0, len: 16 };
+            assert_eq!(sink_submit_buffer(0, &null_data), E_BAD_ARG);
+            let huge = DataBuffer {
+                buffer: std::ptr::NonNull::<u8>::dangling().as_ptr() as usize,
+                len: MAX_SINK_BUFFER_BYTES + 1,
+            };
+            assert_eq!(sink_submit_buffer(0, &huge), E_BAD_ARG);
+        }
     }
 }
