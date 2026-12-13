@@ -505,9 +505,9 @@ impl SessionLifecycle {
     ) -> bool {
         match outcome {
             super::shm::AttachOutcome::AttachedNew { generation } => {
-                let prev = self.shm_generation.swap(generation, Ordering::AcqRel);
+                let prev = self.shm_generation.fetch_max(generation, Ordering::AcqRel);
                 self.active.store(true, Ordering::Release);
-                let did_reset = prev != generation;
+                let did_reset = generation > prev;
                 if did_reset {
                     self.reset_epoch.fetch_add(1, Ordering::AcqRel);
                     on_reset();
@@ -515,15 +515,7 @@ impl SessionLifecycle {
                 on_install();
                 did_reset
             }
-            super::shm::AttachOutcome::AlreadyAttached { generation } => {
-                if generation != 0 {
-                    let _ = self.shm_generation.compare_exchange(
-                        0,
-                        generation,
-                        Ordering::AcqRel,
-                        Ordering::Acquire,
-                    );
-                }
+            super::shm::AttachOutcome::AlreadyAttached { .. } => {
                 self.active.store(true, Ordering::Release);
                 on_install();
                 false

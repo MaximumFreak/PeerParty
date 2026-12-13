@@ -1391,3 +1391,49 @@ fn session_lifecycle_only_resets_transient_state_on_new_generation_or_detach() {
     assert!(!lifecycle.on_detach(|| reset += 1));
     assert_eq!(reset, 3);
 }
+
+#[test]
+fn session_lifecycle_handles_concurrent_already_attached_and_stale_generation() {
+    let lifecycle = SessionLifecycle::new();
+    let mut reset = 0u32;
+    let mut installed = 0u32;
+
+    // Race at startup: an idempotent AlreadyAttached(1) reaching on_attach before
+    // AttachedNew(1) must not advance shm_generation and suppress the initial reset.
+    assert!(!lifecycle.on_attach(
+        shm::AttachOutcome::AlreadyAttached { generation: 1 },
+        || reset += 1,
+        || installed += 1,
+    ));
+    assert_eq!(lifecycle.shm_generation(), 0);
+    assert_eq!((reset, installed), (0, 1));
+
+    assert!(lifecycle.on_attach(
+        shm::AttachOutcome::AttachedNew { generation: 1 },
+        || reset += 1,
+        || installed += 1,
+    ));
+    assert_eq!(lifecycle.shm_generation(), 1);
+    assert_eq!(lifecycle.reset_epoch(), 1);
+    assert_eq!((reset, installed), (1, 2));
+
+    // Out-of-order AttachedNew(3) followed by stale AttachedNew(2) must stay monotonic
+    // at generation 3 and must not trigger a stale reset.
+    assert!(lifecycle.on_attach(
+        shm::AttachOutcome::AttachedNew { generation: 3 },
+        || reset += 1,
+        || installed += 1,
+    ));
+    assert_eq!(lifecycle.shm_generation(), 3);
+    assert_eq!(lifecycle.reset_epoch(), 2);
+    assert_eq!((reset, installed), (2, 3));
+
+    assert!(!lifecycle.on_attach(
+        shm::AttachOutcome::AttachedNew { generation: 2 },
+        || reset += 1,
+        || installed += 1,
+    ));
+    assert_eq!(lifecycle.shm_generation(), 3);
+    assert_eq!(lifecycle.reset_epoch(), 2);
+    assert_eq!((reset, installed), (2, 4));
+}
