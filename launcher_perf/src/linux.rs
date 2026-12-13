@@ -10,12 +10,10 @@
 
 #[cfg(unix)]
 use std::collections::{HashMap, HashSet};
-#[cfg(unix)]
-use std::path::Path;
+use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::time::Instant;
 
-#[cfg(unix)]
 use super::GpuSystemSample;
 
 // --- Pure parsers (compiled & unit-tested on both Windows and Linux!) -----------------
@@ -231,7 +229,8 @@ pub struct PlatformGpuSampler {
     proc_gpu_pct: HashMap<u32, f32>,
     proc_vram_mib: HashMap<u32, u32>,
     gpu_pct_ema: Option<f32>,
-    gpu_name: Option<String>,
+    drm_sysfs: Option<CachedDrmSysfs>,
+    drm_sysfs_probed: bool,
     nvml: Option<NvmlHandle>,
     nvml_tried: bool,
 }
@@ -242,12 +241,24 @@ impl PlatformGpuSampler {
         &mut self,
         groups: &HashMap<u32, (u64, u32, u32, Vec<u32>)>,
         now: Instant,
+        mode: super::SampleMode,
     ) -> GpuSystemSample {
         self.proc_gpu_pct.clear();
         self.proc_vram_mib.clear();
-        self.prev_engine_ns.retain(|k, _| groups.contains_key(k));
+        if mode == super::SampleMode::Full {
+            self.prev_engine_ns.retain(|k, _| groups.contains_key(k));
+        } else {
+            self.prev_engine_ns.clear();
+        }
 
-        let mut out = query_sysfs_drm_system(&mut self.gpu_name);
+        if !self.drm_sysfs_probed {
+            self.drm_sysfs_probed = true;
+            self.drm_sysfs = discover_drm_sysfs_in(Path::new("/sys/class/drm"));
+        }
+        let mut out = self
+            .drm_sysfs
+            .as_ref()
+            .map_or_else(GpuSystemSample::default, read_cached_drm_sysfs);
 
         // Try optional NVML on NVIDIA Linux systems when sysfs DRM didn't supply VRAM/busy%.
         if out.vram_budget_mib == 0 || out.gpu_pct.is_none() {
@@ -261,53 +272,59 @@ impl PlatformGpuSampler {
         }
 
         // Per-group DRM fdinfo VRAM + GPU engine % (works on Steam Deck / AMD / Intel / Nouveau).
-        let mut sum_group_gpu = 0.0f32;
-        let mut any_group_gpu = false;
-        let nvml_procs = self.nvml.as_ref().map(|n| n.query_process_vram());
+        // Skipped in `SampleMode::SystemOnly` so handheld auto-pacing never walks `/proc/<pid>/fd`.
+        let fd_sum = if mode == super::SampleMode::Full {
+            let mut sum_group_gpu = 0.0f32;
+            let mut any_group_gpu = false;
+            let nvml_procs = self.nvml.as_ref().map(|n| n.query_process_vram());
 
-        for (&launch_pid, (_, _, _, member_pids)) in groups {
-            let (fd_vram, fd_engine_ns) = query_group_drm_fdinfo(member_pids);
-            let mut vram_mib = if fd_vram > 0 {
-                Some((fd_vram / (1024 * 1024)) as u32)
-            } else {
-                None
-            };
-            if vram_mib.is_none()
-                && let Some(nv_map) = &nvml_procs
-            {
-                let nv_bytes: u64 = member_pids
-                    .iter()
-                    .filter_map(|p| nv_map.get(p))
-                    .copied()
-                    .sum();
-                if nv_bytes > 0 {
-                    vram_mib = Some((nv_bytes / (1024 * 1024)) as u32);
-                }
-            }
-            if let Some(v) = vram_mib {
-                self.proc_vram_mib.insert(launch_pid, v);
-            }
-
-            if fd_engine_ns > 0 {
-                if let Some((prev_at, prev_ns)) = self.prev_engine_ns.get(&launch_pid).copied() {
-                    let dt_ns = now.saturating_duration_since(prev_at).as_nanos() as f64;
-                    if dt_ns >= 50_000_000.0 {
-                        let d_ns = fd_engine_ns.saturating_sub(prev_ns) as f64;
-                        let pct = ((d_ns / dt_ns) * 100.0) as f32;
-                        let clamped = pct.clamp(0.0, 100.0);
-                        self.proc_gpu_pct.insert(launch_pid, clamped);
-                        sum_group_gpu += clamped;
-                        any_group_gpu = true;
+            for (&launch_pid, (_, _, _, member_pids)) in groups {
+                let (fd_vram, fd_engine_ns) = query_group_drm_fdinfo(member_pids);
+                let mut vram_mib = if fd_vram > 0 {
+                    Some((fd_vram / (1024 * 1024)) as u32)
+                } else {
+                    None
+                };
+                if vram_mib.is_none()
+                    && let Some(nv_map) = &nvml_procs
+                {
+                    let nv_bytes: u64 = member_pids
+                        .iter()
+                        .filter_map(|p| nv_map.get(p))
+                        .copied()
+                        .sum();
+                    if nv_bytes > 0 {
+                        vram_mib = Some((nv_bytes / (1024 * 1024)) as u32);
                     }
                 }
-                self.prev_engine_ns.insert(launch_pid, (now, fd_engine_ns));
+                if let Some(v) = vram_mib {
+                    self.proc_vram_mib.insert(launch_pid, v);
+                }
+
+                if fd_engine_ns > 0 {
+                    if let Some((prev_at, prev_ns)) = self.prev_engine_ns.get(&launch_pid).copied()
+                    {
+                        let dt_ns = now.saturating_duration_since(prev_at).as_nanos() as f64;
+                        if dt_ns >= 50_000_000.0 {
+                            let d_ns = fd_engine_ns.saturating_sub(prev_ns) as f64;
+                            let pct = ((d_ns / dt_ns) * 100.0) as f32;
+                            let clamped = pct.clamp(0.0, 100.0);
+                            self.proc_gpu_pct.insert(launch_pid, clamped);
+                            sum_group_gpu += clamped;
+                            any_group_gpu = true;
+                        }
+                    }
+                    self.prev_engine_ns.insert(launch_pid, (now, fd_engine_ns));
+                }
             }
-        }
+            any_group_gpu.then_some(sum_group_gpu.clamp(0.0, 100.0))
+        } else {
+            None
+        };
 
         // Combine kernel time-integrated DRM fdinfo engine % with an EMA over sysfs
         // `gpu_busy_percent` so frame-paced workloads (e.g. 30/45 FPS on Steam Deck) report
         // steady GPU utilization instead of bouncing 0% <-> 100% on instantaneous samples.
-        let fd_sum = any_group_gpu.then_some(sum_group_gpu.clamp(0.0, 100.0));
         self.gpu_pct_ema = smooth_linux_gpu_pct(self.gpu_pct_ema, out.gpu_pct, fd_sum);
         out.gpu_pct = self.gpu_pct_ema;
         out
@@ -382,15 +399,22 @@ pub fn effective_amdgpu_vram_mib(
     )
 }
 
-#[cfg(unix)]
-fn query_sysfs_drm_system(cached_name: &mut Option<String>) -> GpuSystemSample {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    static APU_LOGGED: AtomicBool = AtomicBool::new(false);
+/// Cached `/sys/class/drm/cardN/device` and `hwmon` paths discovered once per sampler
+/// so 2 Hz telemetry reads sysfs attributes directly without re-enumerating directories.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct CachedDrmSysfs {
+    vram_used: Option<PathBuf>,
+    vram_total: Option<PathBuf>,
+    gtt_used: Option<PathBuf>,
+    gtt_total: Option<PathBuf>,
+    gpu_busy: Option<PathBuf>,
+    temp_input: Option<PathBuf>,
+    power_input: Option<PathBuf>,
+    gpu_name: Option<String>,
+}
 
-    let mut out = GpuSystemSample::default();
-    let Ok(rd) = std::fs::read_dir("/sys/class/drm") else {
-        return out;
-    };
+fn discover_drm_sysfs_in(drm_root: &Path) -> Option<CachedDrmSysfs> {
+    let rd = std::fs::read_dir(drm_root).ok()?;
     let mut entries: Vec<_> = rd.flatten().collect();
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
@@ -402,87 +426,139 @@ fn query_sysfs_drm_system(cached_name: &mut Option<String>) -> GpuSystemSample {
             continue;
         }
         let dev = entry.path().join("device");
-        let used = std::fs::read_to_string(dev.join("mem_info_vram_used"))
-            .ok()
-            .and_then(|s| s.trim().parse::<u64>().ok());
-        let total = std::fs::read_to_string(dev.join("mem_info_vram_total"))
-            .ok()
-            .and_then(|s| s.trim().parse::<u64>().ok());
-        let gtt_used = std::fs::read_to_string(dev.join("mem_info_gtt_used"))
-            .ok()
-            .and_then(|s| s.trim().parse::<u64>().ok());
-        let gtt_total = std::fs::read_to_string(dev.join("mem_info_gtt_total"))
-            .ok()
-            .and_then(|s| s.trim().parse::<u64>().ok());
-        let busy = std::fs::read_to_string(dev.join("gpu_busy_percent"))
-            .ok()
-            .and_then(|s| s.trim().parse::<f32>().ok());
-        if total.is_none() && busy.is_none() {
+        let probe_u64 = |name: &str| {
+            let p = dev.join(name);
+            std::fs::read_to_string(&p)
+                .ok()
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .map(|_| p)
+        };
+        let probe_f32 = |name: &str| {
+            let p = dev.join(name);
+            std::fs::read_to_string(&p)
+                .ok()
+                .and_then(|s| s.trim().parse::<f32>().ok())
+                .map(|_| p)
+        };
+        let vram_used = probe_u64("mem_info_vram_used");
+        let vram_total = probe_u64("mem_info_vram_total");
+        let gtt_used = probe_u64("mem_info_gtt_used");
+        let gtt_total = probe_u64("mem_info_gtt_total");
+        let gpu_busy = probe_f32("gpu_busy_percent");
+        if vram_total.is_none() && gpu_busy.is_none() {
             continue;
         }
-        if let (Some(u), Some(t)) = (used, total)
-            && t > 0
-        {
-            let (eff_u, eff_t, unified) = effective_amdgpu_vram_mib(u, t, gtt_used, gtt_total);
-            out.vram_used_mib = eff_u;
-            out.vram_budget_mib = eff_t;
-            if unified && !APU_LOGGED.swap(true, Ordering::AcqRel) {
-                peerparty_launcher_rt::logging::shell_note(&format!(
-                    "perf: AMD APU unified GPU memory detected (vram={}/{} MiB + gtt={}/{} MiB -> {eff_u}/{eff_t} MiB)",
-                    u / (1024 * 1024),
-                    t / (1024 * 1024),
-                    gtt_used.unwrap_or(0) / (1024 * 1024),
-                    gtt_total.unwrap_or(0) / (1024 * 1024),
-                ));
+        let (temp_input, power_input) = discover_drm_hwmon(&dev.join("hwmon"));
+        let gpu_name = read_drm_gpu_name(&dev);
+        return Some(CachedDrmSysfs {
+            vram_used,
+            vram_total,
+            gtt_used,
+            gtt_total,
+            gpu_busy,
+            temp_input,
+            power_input,
+            gpu_name,
+        });
+    }
+    None
+}
+
+fn discover_drm_hwmon(hwmon_dir: &Path) -> (Option<PathBuf>, Option<PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(hwmon_dir) else {
+        return (None, None);
+    };
+    let mut entries: Vec<_> = rd.flatten().collect();
+    entries.sort_by_key(|e| e.file_name());
+    let mut temp_path = None;
+    let mut power_path = None;
+    for entry in entries {
+        let p = entry.path();
+        if temp_path.is_none() {
+            let cand = p.join("temp1_input");
+            if std::fs::read_to_string(&cand)
+                .ok()
+                .and_then(|s| s.trim().parse::<i64>().ok())
+                .is_some()
+            {
+                temp_path = Some(cand);
             }
         }
-        if let Some(b) = busy {
-            out.gpu_pct = Some(b.clamp(0.0, 100.0));
+        if power_path.is_none() {
+            for attr in ["power1_average", "power1_input"] {
+                let cand = p.join(attr);
+                if std::fs::read_to_string(&cand)
+                    .ok()
+                    .and_then(|s| s.trim().parse::<u64>().ok())
+                    .is_some()
+                {
+                    power_path = Some(cand);
+                    break;
+                }
+            }
         }
-        let (temp, power) = read_drm_hwmon(&dev.join("hwmon"));
-        out.gpu_temp_c = temp;
-        out.gpu_power_w = power;
-        if cached_name.is_none() {
-            *cached_name = read_drm_gpu_name(&dev);
+    }
+    (temp_path, power_path)
+}
+
+fn read_cached_drm_sysfs(paths: &CachedDrmSysfs) -> GpuSystemSample {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static APU_LOGGED: AtomicBool = AtomicBool::new(false);
+
+    let read_u64 = |opt: &Option<PathBuf>| {
+        opt.as_ref()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|s| s.trim().parse::<u64>().ok())
+    };
+    let mut out = GpuSystemSample::default();
+    let used = read_u64(&paths.vram_used);
+    let total = read_u64(&paths.vram_total);
+    let gtt_used = read_u64(&paths.gtt_used);
+    let gtt_total = read_u64(&paths.gtt_total);
+    if let (Some(u), Some(t)) = (used, total)
+        && t > 0
+    {
+        let (eff_u, eff_t, unified) = effective_amdgpu_vram_mib(u, t, gtt_used, gtt_total);
+        out.vram_used_mib = eff_u;
+        out.vram_budget_mib = eff_t;
+        if unified && !APU_LOGGED.swap(true, Ordering::AcqRel) {
+            peerparty_launcher_rt::logging::shell_note(&format!(
+                "perf: AMD APU unified GPU memory detected (vram={}/{} MiB + gtt={}/{} MiB -> {eff_u}/{eff_t} MiB)",
+                u / (1024 * 1024),
+                t / (1024 * 1024),
+                gtt_used.unwrap_or(0) / (1024 * 1024),
+                gtt_total.unwrap_or(0) / (1024 * 1024),
+            ));
         }
-        if let Some(n) = cached_name.as_ref() {
-            out.gpu_name = n.clone();
-        }
-        return out;
+    }
+    if let Some(b) = paths
+        .gpu_busy
+        .as_ref()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|s| s.trim().parse::<f32>().ok())
+    {
+        out.gpu_pct = Some(b.clamp(0.0, 100.0));
+    }
+    if let Some(mc) = paths
+        .temp_input
+        .as_ref()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|s| s.trim().parse::<i64>().ok())
+        && (10_000..=130_000).contains(&mc)
+    {
+        out.gpu_temp_c = Some(mc as f32 / 1000.0);
+    }
+    if let Some(uw) = read_u64(&paths.power_input)
+        && uw > 0
+    {
+        out.gpu_power_w = Some(uw as f32 / 1_000_000.0);
+    }
+    if let Some(n) = paths.gpu_name.as_ref() {
+        out.gpu_name = n.clone();
     }
     out
 }
 
-#[cfg(unix)]
-fn read_drm_hwmon(hwmon_dir: &Path) -> (Option<f32>, Option<f32>) {
-    let Ok(rd) = std::fs::read_dir(hwmon_dir) else {
-        return (None, None);
-    };
-    let mut temp = None;
-    let mut power = None;
-    for entry in rd.flatten() {
-        let p = entry.path();
-        if temp.is_none()
-            && let Ok(s) = std::fs::read_to_string(p.join("temp1_input"))
-            && let Ok(mc) = s.trim().parse::<i64>()
-            && (10_000..=130_000).contains(&mc)
-        {
-            temp = Some(mc as f32 / 1000.0);
-        }
-        if power.is_none()
-            && let Some(uw) = std::fs::read_to_string(p.join("power1_average"))
-                .or_else(|_| std::fs::read_to_string(p.join("power1_input")))
-                .ok()
-                .and_then(|s| s.trim().parse::<u64>().ok())
-            && uw > 0
-        {
-            power = Some(uw as f32 / 1_000_000.0);
-        }
-    }
-    (temp, power)
-}
-
-#[cfg(unix)]
 fn read_drm_gpu_name(dev: &Path) -> Option<String> {
     if let Ok(s) = std::fs::read_to_string(dev.join("product_name")) {
         let t = s.trim();
@@ -923,5 +999,58 @@ impl Drop for NvmlHandle {
             unsafe { sh() };
         }
         unsafe { libc::dlclose(self.lib) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cached_drm_sysfs_discovers_once_and_reads_cached_paths() {
+        let uniq = format!(
+            "peerparty-sysfs-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        );
+        let root = std::env::temp_dir().join(uniq);
+        let dev = root.join("card0").join("device");
+        let hwmon = dev.join("hwmon").join("hwmon0");
+        std::fs::create_dir_all(&hwmon).expect("create fake sysfs tree");
+        // Connector entry should be skipped during card discovery.
+        std::fs::create_dir_all(root.join("card0-DP-1")).expect("create connector dir");
+
+        let mib = 1024u64 * 1024;
+        std::fs::write(dev.join("mem_info_vram_used"), (2048 * mib).to_string()).unwrap();
+        std::fs::write(dev.join("mem_info_vram_total"), (8192 * mib).to_string()).unwrap();
+        std::fs::write(dev.join("gpu_busy_percent"), "42\n").unwrap();
+        std::fs::write(dev.join("product_name"), "Mock Radeon RX\n").unwrap();
+        std::fs::write(hwmon.join("temp1_input"), "63500\n").unwrap();
+        std::fs::write(hwmon.join("power1_average"), "14500000\n").unwrap();
+
+        let cached = discover_drm_sysfs_in(&root).expect("discover card0");
+        assert_eq!(cached.gpu_name.as_deref(), Some("Mock Radeon RX"));
+        assert!(cached.gpu_busy.is_some());
+        assert!(cached.temp_input.is_some());
+        assert!(cached.power_input.is_some());
+
+        let s1 = read_cached_drm_sysfs(&cached);
+        assert_eq!(s1.gpu_name, "Mock Radeon RX");
+        assert_eq!(s1.vram_used_mib, 2048);
+        assert_eq!(s1.vram_budget_mib, 8192);
+        assert_eq!(s1.gpu_pct, Some(42.0));
+        assert_eq!(s1.gpu_temp_c, Some(63.5));
+        assert_eq!(s1.gpu_power_w, Some(14.5));
+
+        // Subsequent reads pick up updated values directly via cached paths.
+        std::fs::write(dev.join("gpu_busy_percent"), "77\n").unwrap();
+        std::fs::write(hwmon.join("temp1_input"), "71000\n").unwrap();
+        let s2 = read_cached_drm_sysfs(&cached);
+        assert_eq!(s2.gpu_pct, Some(77.0));
+        assert_eq!(s2.gpu_temp_c, Some(71.0));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

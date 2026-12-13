@@ -594,7 +594,10 @@ impl SessionHost {
             ShellAction::SetPerfHudMode(mode) => {
                 self.prefs.perf_hud = mode.as_pref().into();
                 self.save_prefs();
-                self.perf.hud_at = None;
+                #[cfg(windows)]
+                {
+                    self.perf.hud_gen = None;
+                }
                 self.cur().send(&HostMsg::Note {
                     text: format!("session: in-game performance HUD set to {}", mode.as_pref()),
                 });
@@ -606,7 +609,10 @@ impl SessionHost {
             ShellAction::SetPerfHudGraph(on) => {
                 self.prefs.perf_hud_graph = on;
                 self.save_prefs();
-                self.perf.hud_at = None;
+                #[cfg(windows)]
+                {
+                    self.perf.hud_gen = None;
+                }
             }
             ShellAction::ApplyPerfPreset(preset) => {
                 use perf::PerfPreset;

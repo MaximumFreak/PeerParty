@@ -14,9 +14,25 @@ mod linux;
 mod win;
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use peerparty_launcher_rt::t;
+
+/// Controls how much OS telemetry [`PerfMonitor::sample_with_mode`] collects.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SampleMode {
+    /// Collects full system + per-process telemetry (CPU, RAM, threads, per-process GPU % &
+    /// VRAM, DRM `fdinfo` / `TH32CS_SNAPPROCESS` / per-process `D3DKMTQueryStatistics`).
+    #[default]
+    Full,
+    /// Lightweight mode for closed-loop auto-pacing when Perf HUD and Shell UI are off:
+    /// collects system-wide GPU/CPU/RAM metrics and per-copy frame-ring FPS/jitter, skipping
+    /// expensive per-process `/proc/<pid>/fd` `read_link` walks (`query_group_drm_fdinfo`),
+    /// `/proc` process-group scans, Windows `TH32CS_SNAPPROCESS` thread snapshots, and
+    /// per-process `D3DKMTQueryStatistics` / `OpenProcess` calls.
+    SystemOnly,
+}
 
 /// Lightweight per-copy snapshot passed into [`PerfMonitor::sample`].
 #[derive(Clone, Debug, Default)]
@@ -375,13 +391,14 @@ struct PrevSample {
     at: Instant,
     generation: u32,
     seq: u32,
-    cpu_100ns: u64,
+    cpu_100ns: Option<u64>,
 }
 
 /// Stateful ~2 Hz sampler tracking deltas across ticks for smooth FPS, CPU, GPU, and VRAM readings.
 #[derive(Default)]
 pub struct PerfMonitor {
     last_at: Option<Instant>,
+    last_mode: SampleMode,
     prev_sys_cpu: Option<(u64, u64)>,
     sys_cpu_pct: f32,
     sys_cpu_history: VecDeque<f32>,
@@ -403,7 +420,7 @@ impl PerfMonitor {
         &self.snapshot
     }
 
-    /// Refreshes the snapshot if `SAMPLE_INTERVAL` has elapsed (or if never sampled yet).
+    /// Refreshes the full snapshot if `SAMPLE_INTERVAL` has elapsed (or if never sampled yet).
     pub fn sample(
         &mut self,
         instances: &[PerfInstanceInput],
@@ -411,15 +428,56 @@ impl PerfMonitor {
         monitor_hz: &[u32],
         diag: DiagContext,
     ) -> &PerfSnapshot {
+        self.sample_with_mode(instances, target_hz, monitor_hz, diag, SampleMode::Full)
+    }
+
+    /// Refreshes the snapshot in `mode` if `SAMPLE_INTERVAL` has elapsed, instance count
+    /// changed, or `mode` upgraded from [`SampleMode::SystemOnly`] to [`SampleMode::Full`].
+    pub fn sample_with_mode(
+        &mut self,
+        instances: &[PerfInstanceInput],
+        target_hz: u32,
+        monitor_hz: &[u32],
+        diag: DiagContext,
+        mode: SampleMode,
+    ) -> &PerfSnapshot {
         let now = Instant::now();
-        if self
-            .last_at
-            .is_some_and(|t| now.saturating_duration_since(t) < SAMPLE_INTERVAL)
+        let upgrading_mode = mode == SampleMode::Full && self.last_mode == SampleMode::SystemOnly;
+        if !upgrading_mode
+            && self
+                .last_at
+                .is_some_and(|t| now.saturating_duration_since(t) < SAMPLE_INTERVAL)
             && self.snapshot.copies.len() == instances.len()
         {
             return &self.snapshot;
         }
+        self.sample_now(instances, target_hz, monitor_hz, diag, mode, now)
+    }
+
+    /// Always performs a fresh sample immediately (used by [`BackgroundPerfMonitor`], which
+    /// already throttles submissions to `SAMPLE_INTERVAL` on the calling thread).
+    pub(crate) fn sample_unthrottled(
+        &mut self,
+        instances: &[PerfInstanceInput],
+        target_hz: u32,
+        monitor_hz: &[u32],
+        diag: DiagContext,
+        mode: SampleMode,
+    ) -> &PerfSnapshot {
+        self.sample_now(instances, target_hz, monitor_hz, diag, mode, Instant::now())
+    }
+
+    fn sample_now(
+        &mut self,
+        instances: &[PerfInstanceInput],
+        target_hz: u32,
+        monitor_hz: &[u32],
+        diag: DiagContext,
+        mode: SampleMode,
+        now: Instant,
+    ) -> &PerfSnapshot {
         self.last_at = Some(now);
+        self.last_mode = mode;
         let logical_cores = std::thread::available_parallelism().map_or(1, |n| n.get() as u32);
         let (ram_used_mib, ram_total_mib) = query_system_ram_mib();
 
@@ -440,16 +498,18 @@ impl PerfMonitor {
 
         // Platform-specific GPU + per-process stats batch.
         #[cfg(windows)]
-        let (gpu_sys, mut proc_threads) = {
+        let (gpu_sys, mut proc_threads) = if mode == SampleMode::Full {
             let pids: Vec<u32> = instances
                 .iter()
                 .filter(|i| !i.gone && i.pid != 0)
                 .map(|i| i.pid)
                 .collect();
             (self.gpu.sample(&pids, now), win::query_thread_counts())
+        } else {
+            (self.gpu.sample(&[], now), HashMap::new())
         };
         #[cfg(unix)]
-        let (gpu_sys, proc_groups) = {
+        let (gpu_sys, proc_groups) = if mode == SampleMode::Full {
             let launch_pids: Vec<u32> = instances
                 .iter()
                 .filter(|i| !i.gone)
@@ -463,8 +523,12 @@ impl PerfMonitor {
                 .filter(|&p| p != 0)
                 .collect();
             let groups = linux::query_process_groups(&launch_pids);
-            let gpu = self.gpu.sample_groups(&groups, now);
+            let gpu = self.gpu.sample_groups(&groups, now, mode);
             (gpu, groups)
+        } else {
+            let empty = HashMap::new();
+            let gpu = self.gpu.sample_groups(&empty, now, mode);
+            (gpu, empty)
         };
         #[cfg(not(any(windows, unix)))]
         let gpu_sys = GpuSystemSample::default();
@@ -505,40 +569,43 @@ impl PerfMonitor {
             let (generation, seq) = (inst.generation, inst.seq);
 
             #[cfg(windows)]
-            let (cpu_100ns, ram_mib, threads, gpu_pct, vram_mib) = if inst.gone || stat_pid == 0 {
-                (0, 0, 0, None, None)
-            } else {
-                let (cpu, ram, st_t) = win::query_process_cpu_ram_threads(stat_pid);
-                let thr = if st_t > 0 {
-                    st_t
+            let (cpu_100ns, ram_mib, threads, gpu_pct, vram_mib) =
+                if mode == SampleMode::SystemOnly || inst.gone || stat_pid == 0 {
+                    (None, 0, 0, None, None)
                 } else {
-                    proc_threads.remove(&stat_pid).unwrap_or(0)
+                    let (cpu, ram, st_t) = win::query_process_cpu_ram_threads(stat_pid);
+                    let thr = if st_t > 0 {
+                        st_t
+                    } else {
+                        proc_threads.remove(&stat_pid).unwrap_or(0)
+                    };
+                    (
+                        Some(cpu),
+                        ram,
+                        thr,
+                        self.gpu.process_gpu_pct(stat_pid),
+                        self.gpu.process_vram_mib(stat_pid),
+                    )
                 };
-                (
-                    cpu,
-                    ram,
-                    thr,
-                    self.gpu.process_gpu_pct(stat_pid),
-                    self.gpu.process_vram_mib(stat_pid),
-                )
-            };
             #[cfg(unix)]
-            let (cpu_100ns, ram_mib, threads, gpu_pct, vram_mib) = if inst.gone || stat_pid == 0 {
-                (0, 0, 0, None, None)
-            } else {
-                let (cpu, ram, thr) = proc_groups
-                    .get(&stat_pid)
-                    .map_or((0, 0, 0), |&(c, r, t, _)| (c, r, t));
-                (
-                    cpu,
-                    ram,
-                    thr,
-                    self.gpu.process_gpu_pct(stat_pid),
-                    self.gpu.process_vram_mib(stat_pid),
-                )
-            };
+            let (cpu_100ns, ram_mib, threads, gpu_pct, vram_mib) =
+                if mode == SampleMode::SystemOnly || inst.gone || stat_pid == 0 {
+                    (None, 0, 0, None, None)
+                } else {
+                    let (cpu, ram, thr) = proc_groups
+                        .get(&stat_pid)
+                        .map_or((0, 0, 0), |&(c, r, t, _)| (c, r, t));
+                    (
+                        Some(cpu),
+                        ram,
+                        thr,
+                        self.gpu.process_gpu_pct(stat_pid),
+                        self.gpu.process_vram_mib(stat_pid),
+                    )
+                };
             #[cfg(not(any(windows, unix)))]
-            let (cpu_100ns, ram_mib, threads, gpu_pct, vram_mib) = (0u64, 0u32, 0u32, None, None);
+            let (cpu_100ns, ram_mib, threads, gpu_pct, vram_mib) =
+                (None::<u64>, 0u32, 0u32, None, None);
 
             let mut fps = 0.0f32;
             let mut cpu_pct = 0.0f32;
@@ -553,11 +620,13 @@ impl PerfMonitor {
                             fps = (dp as f32 / dt).clamp(0.0, 999.0);
                         }
                     }
-                    let dcpu = cpu_100ns.saturating_sub(prev.cpu_100ns) as f64;
-                    let pct = (dcpu / 10_000_000.0)
-                        / (f64::from(dt) * f64::from(logical_cores.max(1)))
-                        * 100.0;
-                    cpu_pct = (pct as f32).clamp(0.0, 100.0);
+                    if let (Some(curr_cpu), Some(prev_cpu)) = (cpu_100ns, prev.cpu_100ns) {
+                        let dcpu = curr_cpu.saturating_sub(prev_cpu) as f64;
+                        let pct = (dcpu / 10_000_000.0)
+                            / (f64::from(dt) * f64::from(logical_cores.max(1)))
+                            * 100.0;
+                        cpu_pct = (pct as f32).clamp(0.0, 100.0);
+                    }
                 }
             }
             let frame_ms = if fps >= 0.5 {
@@ -664,14 +733,228 @@ impl PerfMonitor {
             });
         }
 
-        let raw_issues = diagnose_issues(&copies, &system, diag);
-        let issues = self.issue_tracker.update(raw_issues);
+        let issues = if mode == SampleMode::Full {
+            let raw_issues = diagnose_issues(&copies, &system, diag);
+            self.issue_tracker.update(raw_issues)
+        } else {
+            Vec::new()
+        };
         self.snapshot = PerfSnapshot {
             copies,
             system,
             issues,
         };
         &self.snapshot
+    }
+}
+
+/// Input bundle sent to the background `peerparty-perf` thread only when a new sample is due.
+#[derive(Clone, Debug)]
+pub struct PerfSampleRequest {
+    pub instances: Vec<PerfInstanceInput>,
+    pub target_hz: u32,
+    pub monitor_hz: Vec<u32>,
+    pub diag: DiagContext,
+    pub mode: SampleMode,
+}
+
+struct WorkerState {
+    pending: Option<PerfSampleRequest>,
+    stop: bool,
+}
+
+struct WorkerShared {
+    state: Mutex<WorkerState>,
+    cvar: Condvar,
+    latest: Mutex<(u64, Arc<PerfSnapshot>)>,
+}
+
+/// Non-blocking wrapper that runs [`PerfMonitor`] on a lazily spawned background thread
+/// (`peerparty-perf`), publishing the latest [`Arc<PerfSnapshot>`] so the main input and
+/// compositor thread never blocks on `/proc` walks, `read_link` FD scans,
+/// `TH32CS_SNAPPROCESS`, or `D3DKMTQueryStatistics`.
+pub struct BackgroundPerfMonitor {
+    shared: Arc<WorkerShared>,
+    worker: Option<std::thread::JoinHandle<()>>,
+    last_submitted_at: Option<Instant>,
+    last_submitted_mode: SampleMode,
+    last_submitted_count: usize,
+}
+
+impl Default for BackgroundPerfMonitor {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl BackgroundPerfMonitor {
+    pub fn new() -> Self {
+        Self {
+            shared: Arc::new(WorkerShared {
+                state: Mutex::new(WorkerState {
+                    pending: None,
+                    stop: false,
+                }),
+                cvar: Condvar::new(),
+                latest: Mutex::new((0, Arc::new(PerfSnapshot::default()))),
+            }),
+            worker: None,
+            last_submitted_at: None,
+            last_submitted_mode: SampleMode::Full,
+            last_submitted_count: 0,
+        }
+    }
+
+    /// Returns the most recently published telemetry snapshot without blocking.
+    pub fn snapshot(&self) -> Arc<PerfSnapshot> {
+        let guard = match self.shared.latest.lock() {
+            Ok(g) => g,
+            Err(e) => e.into_inner(),
+        };
+        Arc::clone(&guard.1)
+    }
+
+    /// Returns `(generation, snapshot)` where `generation` increments monotonically on each
+    /// completed background sample (`0` before the first sample finishes).
+    pub fn snapshot_with_gen(&self) -> (u64, Arc<PerfSnapshot>) {
+        let guard = match self.shared.latest.lock() {
+            Ok(g) => g,
+            Err(e) => e.into_inner(),
+        };
+        (guard.0, Arc::clone(&guard.1))
+    }
+
+    /// True if a new background sample should be submitted for `(instance_count, mode)` at `now`.
+    pub fn needs_sample(&self, instance_count: usize, mode: SampleMode, now: Instant) -> bool {
+        if self.last_submitted_at.is_none() || self.last_submitted_count != instance_count {
+            return true;
+        }
+        if mode == SampleMode::Full && self.last_submitted_mode == SampleMode::SystemOnly {
+            return true;
+        }
+        self.last_submitted_at
+            .is_some_and(|t| now.saturating_duration_since(t) >= SAMPLE_INTERVAL)
+    }
+
+    /// Submits a background sample request if one is due, invoking `build_request` ONLY when
+    /// a sample is actually needed so non-due ticks allocate zero `PerfInstanceInput`s or strings.
+    /// Always returns the latest published `Arc<PerfSnapshot>` immediately without blocking.
+    pub fn request_sample_if_due(
+        &mut self,
+        instance_count: usize,
+        mode: SampleMode,
+        build_request: impl FnOnce() -> PerfSampleRequest,
+    ) -> Arc<PerfSnapshot> {
+        self.request_sample_if_due_at(instance_count, mode, Instant::now(), build_request)
+    }
+
+    /// Same as [`Self::request_sample_if_due`] with an explicit timestamp (for deterministic tests).
+    pub fn request_sample_if_due_at(
+        &mut self,
+        instance_count: usize,
+        mode: SampleMode,
+        now: Instant,
+        build_request: impl FnOnce() -> PerfSampleRequest,
+    ) -> Arc<PerfSnapshot> {
+        if self.needs_sample(instance_count, mode, now) {
+            self.ensure_worker();
+            self.last_submitted_at = Some(now);
+            self.last_submitted_mode = mode;
+            self.last_submitted_count = instance_count;
+            let req = build_request();
+            {
+                let mut guard = match self.shared.state.lock() {
+                    Ok(g) => g,
+                    Err(e) => e.into_inner(),
+                };
+                guard.pending = Some(req);
+            }
+            self.shared.cvar.notify_one();
+        }
+        self.snapshot()
+    }
+
+    #[cfg(test)]
+    fn has_worker(&self) -> bool {
+        self.worker.is_some()
+    }
+
+    fn ensure_worker(&mut self) {
+        if self.worker.is_some() {
+            return;
+        }
+        let shared = Arc::clone(&self.shared);
+        match std::thread::Builder::new()
+            .name("peerparty-perf".into())
+            .spawn(move || perf_worker_loop(shared))
+        {
+            Ok(handle) => self.worker = Some(handle),
+            Err(err) => {
+                peerparty_launcher_rt::logging::shell_note(&format!(
+                    "perf: failed to spawn peerparty-perf background thread: {err}"
+                ));
+            }
+        }
+    }
+}
+
+impl Drop for BackgroundPerfMonitor {
+    fn drop(&mut self) {
+        {
+            let mut guard = match self.shared.state.lock() {
+                Ok(g) => g,
+                Err(e) => e.into_inner(),
+            };
+            guard.stop = true;
+            guard.pending = None;
+        }
+        self.shared.cvar.notify_all();
+        if let Some(handle) = self.worker.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn perf_worker_loop(shared: Arc<WorkerShared>) {
+    let mut monitor = PerfMonitor::default();
+    loop {
+        let req = {
+            let mut guard = match shared.state.lock() {
+                Ok(g) => g,
+                Err(e) => e.into_inner(),
+            };
+            loop {
+                if guard.stop {
+                    return;
+                }
+                if let Some(req) = guard.pending.take() {
+                    break req;
+                }
+                guard = match shared.cvar.wait(guard) {
+                    Ok(g) => g,
+                    Err(e) => e.into_inner(),
+                };
+            }
+        };
+
+        let snap = Arc::new(
+            monitor
+                .sample_unthrottled(
+                    &req.instances,
+                    req.target_hz,
+                    &req.monitor_hz,
+                    req.diag,
+                    req.mode,
+                )
+                .clone(),
+        );
+
+        let mut latest = match shared.latest.lock() {
+            Ok(g) => g,
+            Err(e) => e.into_inner(),
+        };
+        latest.0 = latest.0.wrapping_add(1);
+        latest.1 = snap;
     }
 }
 
@@ -2024,5 +2307,156 @@ mod tests {
             None
         );
         assert_eq!(pacer.active_cap, Some(60));
+    }
+
+    #[test]
+    fn perf_monitor_system_only_skips_per_process_stats_and_preserves_fps() {
+        let mut mon = PerfMonitor::default();
+        let pid = std::process::id();
+        let mut inst = PerfInstanceInput {
+            name: "Player 1".into(),
+            pid,
+            launch_pid: pid,
+            generation: 1,
+            seq: 100,
+            ring_perf: Some(peerparty_protocol::frame_ring::RingPerfSummary {
+                avg_ms: 16.6,
+                p99_ms: 18.0,
+                max_ms: 19.0,
+                jitter_ms: 0.4,
+            }),
+            has_surface: true,
+            api: "D3D11".into(),
+            viewport: (1280, 720),
+            gpu_live: true,
+            monitor: 0,
+            render_scale: 100,
+            ..Default::default()
+        };
+
+        let s1 = mon.sample_unthrottled(
+            &[inst.clone()],
+            60,
+            &[60],
+            DiagContext::default(),
+            SampleMode::SystemOnly,
+        );
+        assert_eq!(s1.copies.len(), 1);
+        assert_eq!(s1.copies[0].ram_mib, 0);
+        assert_eq!(s1.copies[0].threads, 0);
+        assert_eq!(s1.copies[0].gpu_pct, None);
+        assert_eq!(s1.copies[0].vram_mib, None);
+        assert!(s1.issues.is_empty());
+
+        std::thread::sleep(Duration::from_millis(60));
+        inst.seq = 104;
+        let s2 = mon.sample_unthrottled(
+            &[inst.clone()],
+            60,
+            &[60],
+            DiagContext::default(),
+            SampleMode::SystemOnly,
+        );
+        assert!(
+            s2.copies[0].fps > 1.0,
+            "SystemOnly still computes FPS from ring seq"
+        );
+        assert_eq!(s2.copies[0].cpu_pct, 0.0);
+        assert_eq!(s2.copies[0].ram_mib, 0);
+        assert_eq!(s2.copies[0].threads, 0);
+
+        // Upgrading from SystemOnly to Full within SAMPLE_INTERVAL is not throttled.
+        let s3 = mon.sample_with_mode(&[inst], 60, &[60], DiagContext::default(), SampleMode::Full);
+        assert_eq!(s3.copies.len(), 1);
+        // No bogus CPU spike from transitioning SystemOnly (None) -> Full (Some).
+        assert_eq!(s3.copies[0].cpu_pct, 0.0);
+        assert_eq!(mon.last_mode, SampleMode::Full);
+    }
+
+    #[test]
+    fn background_perf_monitor_offloads_samples_skips_redundant_builds_and_shuts_down() {
+        let mut bg = BackgroundPerfMonitor::new();
+        assert!(!bg.has_worker(), "worker thread is lazily spawned");
+        assert_eq!(bg.snapshot_with_gen().0, 0);
+
+        let t0 = Instant::now();
+        let mut builds = 0usize;
+        let pid = std::process::id();
+        let make_req = |mode: SampleMode| PerfSampleRequest {
+            instances: vec![PerfInstanceInput {
+                name: "Player 1".into(),
+                pid,
+                launch_pid: pid,
+                generation: 1,
+                seq: 10,
+                has_surface: true,
+                api: "Vulkan".into(),
+                viewport: (1280, 720),
+                gpu_live: true,
+                render_scale: 100,
+                ..Default::default()
+            }],
+            target_hz: 60,
+            monitor_hz: vec![60],
+            diag: DiagContext::default(),
+            mode,
+        };
+
+        let _ = bg.request_sample_if_due_at(1, SampleMode::SystemOnly, t0, || {
+            builds += 1;
+            make_req(SampleMode::SystemOnly)
+        });
+        assert_eq!(builds, 1);
+        assert!(bg.has_worker());
+
+        // Within SAMPLE_INTERVAL with same count & mode: build_request must NOT be called.
+        let _ = bg.request_sample_if_due_at(
+            1,
+            SampleMode::SystemOnly,
+            t0 + Duration::from_millis(100),
+            || {
+                builds += 1;
+                make_req(SampleMode::SystemOnly)
+            },
+        );
+        assert_eq!(
+            builds, 1,
+            "non-due tick must skip building PerfSampleRequest"
+        );
+
+        // Upgrading from SystemOnly -> Full within SAMPLE_INTERVAL triggers a fresh submission.
+        let _ = bg.request_sample_if_due_at(
+            1,
+            SampleMode::Full,
+            t0 + Duration::from_millis(150),
+            || {
+                builds += 1;
+                make_req(SampleMode::Full)
+            },
+        );
+        assert_eq!(builds, 2, "upgrading to Full mode must trigger a sample");
+
+        // Wait for background thread to publish at least one snapshot.
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut published = None;
+        while Instant::now() < deadline {
+            let (gen_id, snap) = bg.snapshot_with_gen();
+            if gen_id >= 1 {
+                published = Some(snap);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let snap = published.expect("background worker should publish snapshot");
+        assert_eq!(snap.copies.len(), 1);
+        assert!(snap.system.logical_cores >= 1);
+
+        // Drop must signal stop and join cleanly without hanging.
+        let drop_start = Instant::now();
+        drop(bg);
+        assert!(
+            drop_start.elapsed() < Duration::from_secs(2),
+            "BackgroundPerfMonitor::drop should join promptly"
+        );
     }
 }

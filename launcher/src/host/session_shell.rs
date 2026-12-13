@@ -1008,19 +1008,27 @@ impl SessionHost {
             self.finish_shell_close("compositor unavailable");
             return;
         };
-        let target_hz = self.cached_monitor_refresh_hz(shell_mon);
-        let diag = self.diag_context();
-        // Sample telemetry when on the Performance tab or every ~500ms while shell is open
-        // so the Performance badge and top-bar FPS readout stay live with negligible cost.
-        let perf_snap = perf::sample_instances(
-            &mut self.perf.monitor,
-            &self.instances,
-            self.compositor.as_ref(),
-            target_hz,
-            &self.perf.monitor_refresh_hz,
-            diag,
-        )
-        .clone();
+        // Request a background telemetry refresh at most every ~500ms while shell is open
+        // so the Performance badge and top-bar FPS readout stay live with zero main-thread blocking.
+        let perf_snap = if self.perf.monitor.needs_sample(
+            self.instances.len(),
+            perf::SampleMode::Full,
+            Instant::now(),
+        ) {
+            let target_hz = self.cached_monitor_refresh_hz(shell_mon);
+            let diag = self.diag_context();
+            perf::sample_instances(
+                &mut self.perf.monitor,
+                &self.instances,
+                self.compositor.as_ref(),
+                target_hz,
+                &self.perf.monitor_refresh_hz,
+                diag,
+                perf::SampleMode::Full,
+            )
+        } else {
+            self.perf.monitor.snapshot()
+        };
         let studio_info = self.build_studio_info();
         let mut players = Vec::with_capacity(self.instances.len());
         for (i, inst) in self.instances.iter().enumerate() {
