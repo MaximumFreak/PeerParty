@@ -26,8 +26,10 @@
 //! reports the viewport (`super::lower_layer_presents`).
 
 use peerparty_base::sync::traced::Mutex;
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 use retour::GenericDetour;
 
@@ -73,18 +75,286 @@ type CreateDeviceAndSwap11 = unsafe extern "system" fn(
     *mut usize,
 ) -> i32;
 
-static PRESENT: OnceLock<GenericDetour<Present>> = OnceLock::new();
-static PRESENT1: OnceLock<GenericDetour<Present1>> = OnceLock::new();
-static RESIZE: OnceLock<GenericDetour<Resize>> = OnceLock::new();
-static RESIZE1: OnceLock<GenericDetour<Resize1>> = OnceLock::new();
-static SET_COLOR_SPACE: OnceLock<GenericDetour<SetColorSpace>> = OnceLock::new();
-static CREATE_FACTORY: OnceLock<GenericDetour<CreateFactory>> = OnceLock::new();
-static CREATE_FACTORY1: OnceLock<GenericDetour<CreateFactory>> = OnceLock::new();
-static CREATE_FACTORY2: OnceLock<GenericDetour<CreateFactory2>> = OnceLock::new();
-static D3D11_CREATE_DEV: OnceLock<GenericDetour<CreateDevice11>> = OnceLock::new();
-static D3D11_CREATE_DEV_SWAP: OnceLock<GenericDetour<CreateDeviceAndSwap11>> = OnceLock::new();
-static EARLY_DONE: AtomicBool = AtomicBool::new(false);
-static VIEWPORT_DIRTY: AtomicBool = AtomicBool::new(true);
+type SetColorSpace = unsafe extern "system" fn(usize, u32) -> i32;
+
+const MAX_COLOR_SPACES: usize = 8;
+const MAX_STATES: usize = 4;
+
+/// Armed DXGI and D3D11 entry-point detours (`OnceLock`, write-once during install or
+/// early redirect, lock-free on read).
+struct DxgiHooks {
+    present: OnceLock<GenericDetour<Present>>,
+    present1: OnceLock<GenericDetour<Present1>>,
+    resize: OnceLock<GenericDetour<Resize>>,
+    resize1: OnceLock<GenericDetour<Resize1>>,
+    set_color_space: OnceLock<GenericDetour<SetColorSpace>>,
+    create_factory: OnceLock<GenericDetour<CreateFactory>>,
+    create_factory1: OnceLock<GenericDetour<CreateFactory>>,
+    create_factory2: OnceLock<GenericDetour<CreateFactory2>>,
+    d3d11_create_dev: OnceLock<GenericDetour<CreateDevice11>>,
+    d3d11_create_dev_swap: OnceLock<GenericDetour<CreateDeviceAndSwap11>>,
+}
+
+impl DxgiHooks {
+    const fn new() -> Self {
+        Self {
+            present: OnceLock::new(),
+            present1: OnceLock::new(),
+            resize: OnceLock::new(),
+            resize1: OnceLock::new(),
+            set_color_space: OnceLock::new(),
+            create_factory: OnceLock::new(),
+            create_factory1: OnceLock::new(),
+            create_factory2: OnceLock::new(),
+            d3d11_create_dev: OnceLock::new(),
+            d3d11_create_dev_swap: OnceLock::new(),
+        }
+    }
+
+    fn has_early_redirect(&self) -> bool {
+        self.create_factory.get().is_some()
+            || self.create_factory1.get().is_some()
+            || self.create_factory2.get().is_some()
+            || self.d3d11_create_dev.get().is_some()
+            || self.d3d11_create_dev_swap.get().is_some()
+    }
+}
+
+/// Bounded map of swap chains to their last `SetColorSpace1` value (`swap -> (space, tick)`).
+struct ColorSpaceTable {
+    entries: BTreeMap<usize, (u32, u64)>,
+    clock: u64,
+}
+
+impl ColorSpaceTable {
+    const fn new() -> Self {
+        Self {
+            entries: BTreeMap::new(),
+            clock: 0,
+        }
+    }
+
+    fn set(&mut self, swap: usize, space: u32) {
+        self.clock = self.clock.wrapping_add(1);
+        if let Some(entry) = self.entries.get_mut(&swap) {
+            *entry = (space, self.clock);
+            return;
+        }
+        if self.entries.len() >= MAX_COLOR_SPACES
+            && let Some(oldest) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, (_, tick))| *tick)
+                .map(|(s, _)| *s)
+        {
+            self.entries.remove(&oldest);
+        }
+        self.entries.insert(swap, (space, self.clock));
+    }
+
+    fn get(&self, swap: usize) -> Option<u32> {
+        self.entries.get(&swap).map(|(space, _)| *space)
+    }
+
+    fn forget(&mut self, swap: usize) -> bool {
+        self.entries.remove(&swap).is_some()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+/// Bounded LRU map of per-swap-chain runtime states (`swap -> (last_used, T)`),
+/// providing O(log N) lookup and in-place LRU timestamp updates without `Vec` shifts.
+struct SwapStateTable<T> {
+    entries: BTreeMap<usize, (u64, T)>,
+    clock: u64,
+}
+
+impl<T> SwapStateTable<T> {
+    const fn new() -> Self {
+        Self {
+            entries: BTreeMap::new(),
+            clock: 0,
+        }
+    }
+
+    fn next_tick(&mut self) -> u64 {
+        self.clock = self.clock.wrapping_add(1);
+        self.clock
+    }
+
+    #[cfg(test)]
+    fn get_mut(&mut self, swap: usize) -> Option<&mut T> {
+        let tick = self.next_tick();
+        let entry = self.entries.get_mut(&swap)?;
+        entry.0 = tick;
+        Some(&mut entry.1)
+    }
+
+    fn touch_or_insert(
+        &mut self,
+        swap: usize,
+        make: impl FnOnce() -> T,
+        evicted: &mut Vec<T>,
+    ) -> &mut T {
+        if !self.entries.contains_key(&swap) {
+            return self.insert(swap, make(), evicted);
+        }
+        let tick = self.next_tick();
+        match self.entries.entry(swap) {
+            Entry::Occupied(o) => {
+                let entry = o.into_mut();
+                entry.0 = tick;
+                &mut entry.1
+            }
+            Entry::Vacant(v) => &mut v.insert((tick, make())).1,
+        }
+    }
+
+    fn peek_mut(&mut self, swap: usize) -> Option<&mut T> {
+        self.entries.get_mut(&swap).map(|(_, v)| v)
+    }
+
+    fn insert(&mut self, swap: usize, value: T, evicted: &mut Vec<T>) -> &mut T {
+        let tick = self.next_tick();
+        if !self.entries.contains_key(&swap)
+            && self.entries.len() >= MAX_STATES
+            && let Some(oldest) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, (last_used, _))| *last_used)
+                .map(|(s, _)| *s)
+            && let Some((_, old)) = self.entries.remove(&oldest)
+        {
+            evicted.push(old);
+        }
+        match self.entries.entry(swap) {
+            Entry::Occupied(o) => {
+                let entry = o.into_mut();
+                entry.0 = tick;
+                let old = std::mem::replace(&mut entry.1, value);
+                evicted.push(old);
+                &mut entry.1
+            }
+            Entry::Vacant(v) => &mut v.insert((tick, value)).1,
+        }
+    }
+
+    fn remove(&mut self, swap: usize) -> Option<T> {
+        self.entries.remove(&swap).map(|(_, v)| v)
+    }
+
+    fn remove_where(&mut self, mut pred: impl FnMut(&T) -> bool) -> Vec<T> {
+        let keys: Vec<usize> = self
+            .entries
+            .iter()
+            .filter(|(_, (_, v))| pred(v))
+            .map(|(k, _)| *k)
+            .collect();
+        let mut removed = Vec::with_capacity(keys.len());
+        for key in keys {
+            if let Some((_, v)) = self.entries.remove(&key) {
+                removed.push(v);
+            }
+        }
+        removed
+    }
+
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    fn any(&self, mut pred: impl FnMut(&T) -> bool) -> bool {
+        self.entries.values().any(|(_, v)| pred(v))
+    }
+}
+
+/// Consolidated DXGI swap-chain, color-space, and lifecycle state.
+///
+/// Lock discipline:
+/// - Lock order (if both are ever needed): `states` (`video.dxgi.states`) ->
+///   `color_spaces` (`video.dxgi.color_spaces`). `color_spaces` is always a leaf lock.
+/// - Evicted or destroyed `State` values are dropped outside `states` so COM `Release`
+///   and `D3d12Capture` fence waits never execute while holding `states`.
+/// - `early_done`, `viewport_dirty`, and `has_color_spaces` are lock-free `AtomicBool`s.
+/// - `cs_seq` / `cs_last_swap` / `cs_last_space` form a lock-free seqlock cache for the
+///   most recently set HDR swap chain so steady-state `color_space()` avoids locking.
+struct DxgiState {
+    early_done: AtomicBool,
+    viewport_dirty: AtomicBool,
+    color_spaces: Mutex<ColorSpaceTable>,
+    has_color_spaces: AtomicBool,
+    cs_seq: AtomicU32,
+    cs_last_swap: AtomicUsize,
+    cs_last_space: AtomicU32,
+    states: Mutex<SwapStateTable<State>>,
+}
+
+impl DxgiState {
+    const fn new() -> Self {
+        Self {
+            early_done: AtomicBool::new(false),
+            viewport_dirty: AtomicBool::new(true),
+            color_spaces: Mutex::new("video.dxgi.color_spaces", ColorSpaceTable::new()),
+            has_color_spaces: AtomicBool::new(false),
+            cs_seq: AtomicU32::new(0),
+            cs_last_swap: AtomicUsize::new(0),
+            cs_last_space: AtomicU32::new(0),
+            states: Mutex::new("video.dxgi.states", SwapStateTable::new()),
+        }
+    }
+
+    /// Updates the lock-free seqlock cache (must only be called while holding `color_spaces`).
+    fn write_cs_cache(&self, swap: usize, space: u32) {
+        let s = self.cs_seq.load(Ordering::Relaxed);
+        self.cs_seq.store(s.wrapping_add(1), Ordering::Release);
+        self.cs_last_swap.store(swap, Ordering::Relaxed);
+        self.cs_last_space.store(space, Ordering::Relaxed);
+        self.cs_seq.store(s.wrapping_add(2), Ordering::Release);
+    }
+
+    fn lookup_color_space(&self, swap: usize) -> Option<u32> {
+        if !self.has_color_spaces.load(Ordering::Acquire) {
+            return None;
+        }
+        let s1 = self.cs_seq.load(Ordering::Acquire);
+        if s1 & 1 == 0 {
+            let cached_swap = self.cs_last_swap.load(Ordering::Relaxed);
+            let cached_space = self.cs_last_space.load(Ordering::Relaxed);
+            std::sync::atomic::fence(Ordering::Acquire);
+            if self.cs_seq.load(Ordering::Relaxed) == s1 && cached_swap == swap && cached_swap != 0
+            {
+                return Some(cached_space);
+            }
+        }
+        crate::sys::lock(&self.color_spaces).get(swap)
+    }
+
+    fn note_color_space(&self, swap: usize, space: u32) {
+        let mut table = crate::sys::lock(&self.color_spaces);
+        table.set(swap, space);
+        self.write_cs_cache(swap, space);
+        self.has_color_spaces.store(true, Ordering::Release);
+    }
+
+    fn forget_color_space(&self, swap: usize) {
+        if !self.has_color_spaces.load(Ordering::Acquire) {
+            return;
+        }
+        let mut table = crate::sys::lock(&self.color_spaces);
+        table.forget(swap);
+        if self.cs_last_swap.load(Ordering::Relaxed) == swap {
+            self.write_cs_cache(0, 0);
+        }
+        self.has_color_spaces
+            .store(!table.is_empty(), Ordering::Release);
+    }
+}
+
+static HOOKS: DxgiHooks = DxgiHooks::new();
+static STATE: DxgiState = DxgiState::new();
 
 thread_local! {
     /// Inside `early_hooks` or `install`: our own throwaway factory/device creation
@@ -96,32 +366,32 @@ thread_local! {
 /// interception, present/resize, VRAM budget) are installed before the game's first
 /// DXGI factory or D3D11 device call returns.
 fn early_hooks() {
-    if EARLY_DONE.load(Ordering::Acquire) || EARLY.with(|e| e.get()) {
+    if STATE.early_done.load(Ordering::Acquire) || EARLY.with(|e| e.get()) {
         return;
     }
     let _guard = super::FlagGuard::enter(&EARLY);
     super::ensure_dxgi_hooks();
-    EARLY_DONE.store(true, Ordering::Release);
+    STATE.early_done.store(true, Ordering::Release);
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn create_factory_hook(riid: *const Guid, out: *mut usize) -> i32 {
         early_hooks();
-        unsafe { CREATE_FACTORY.get().unwrap().call(riid, out) }
+        unsafe { HOOKS.create_factory.get().unwrap().call(riid, out) }
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn create_factory1_hook(riid: *const Guid, out: *mut usize) -> i32 {
         early_hooks();
-        unsafe { CREATE_FACTORY1.get().unwrap().call(riid, out) }
+        unsafe { HOOKS.create_factory1.get().unwrap().call(riid, out) }
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn create_factory2_hook(flags: u32, riid: *const Guid, out: *mut usize) -> i32 {
         early_hooks();
-        unsafe { CREATE_FACTORY2.get().unwrap().call(flags, riid, out) }
+        unsafe { HOOKS.create_factory2.get().unwrap().call(flags, riid, out) }
     }
 }
 
@@ -139,7 +409,7 @@ crate::sys::ffi::ffi_fn! {
         context: *mut usize,
     ) -> i32  {
         early_hooks();
-        unsafe { D3D11_CREATE_DEV.get().unwrap().call(adapter, driver_type, software, flags, levels, num_levels, sdk_version, device, feature_level, context) }
+        unsafe { HOOKS.d3d11_create_dev.get().unwrap().call(adapter, driver_type, software, flags, levels, num_levels, sdk_version, device, feature_level, context) }
     }
 }
 
@@ -160,20 +430,12 @@ crate::sys::ffi::ffi_fn! {
     ) -> i32  {
         early_hooks();
         unsafe {
-            D3D11_CREATE_DEV_SWAP
+            HOOKS.d3d11_create_dev_swap
                 .get()
                 .unwrap()
                 .call(adapter, driver_type, software, flags, levels, num_levels, sdk_version, swap_desc, swap_chain, device, feature_level, context)
         }
     }
-}
-
-fn has_early_redirect() -> bool {
-    CREATE_FACTORY.get().is_some()
-        || CREATE_FACTORY1.get().is_some()
-        || CREATE_FACTORY2.get().is_some()
-        || D3D11_CREATE_DEV.get().is_some()
-        || D3D11_CREATE_DEV_SWAP.get().is_some()
 }
 
 /// Called from `video::module_loaded` under the loader lock when `dxgi.dll` or `d3d11.dll`
@@ -183,7 +445,7 @@ fn has_early_redirect() -> bool {
 /// are armed so `module_loaded` skips spawning the background `peerparty-video` thread.
 pub fn redirect(name: &str, module: windows_sys::Win32::Foundation::HMODULE) -> bool {
     if !(crate::window::in_pane() || crate::window::compositor_capture())
-        || EARLY_DONE.load(Ordering::Acquire)
+        || STATE.early_done.load(Ordering::Acquire)
     {
         return false;
     }
@@ -200,7 +462,7 @@ pub fn redirect(name: &str, module: windows_sys::Win32::Foundation::HMODULE) -> 
                     let target: CreateFactory = unsafe { std::mem::transmute(a) };
                     n += usize::from(
                         crate::sys::detour::try_arm(
-                            &CREATE_FACTORY,
+                            &HOOKS.create_factory,
                             target,
                             create_factory_hook,
                             "video",
@@ -213,7 +475,7 @@ pub fn redirect(name: &str, module: windows_sys::Win32::Foundation::HMODULE) -> 
                     let target: CreateFactory = unsafe { std::mem::transmute(a) };
                     n += usize::from(
                         crate::sys::detour::try_arm(
-                            &CREATE_FACTORY1,
+                            &HOOKS.create_factory1,
                             target,
                             create_factory1_hook,
                             "video",
@@ -226,7 +488,7 @@ pub fn redirect(name: &str, module: windows_sys::Win32::Foundation::HMODULE) -> 
                     let target: CreateFactory2 = unsafe { std::mem::transmute(a) };
                     n += usize::from(
                         crate::sys::detour::try_arm(
-                            &CREATE_FACTORY2,
+                            &HOOKS.create_factory2,
                             target,
                             create_factory2_hook,
                             "video",
@@ -247,7 +509,7 @@ pub fn redirect(name: &str, module: windows_sys::Win32::Foundation::HMODULE) -> 
                     let target: CreateDevice11 = unsafe { std::mem::transmute(a) };
                     n += usize::from(
                         crate::sys::detour::try_arm(
-                            &D3D11_CREATE_DEV,
+                            &HOOKS.d3d11_create_dev,
                             target,
                             d3d11_create_device_hook,
                             "video",
@@ -260,7 +522,7 @@ pub fn redirect(name: &str, module: windows_sys::Win32::Foundation::HMODULE) -> 
                     let target: CreateDeviceAndSwap11 = unsafe { std::mem::transmute(a) };
                     n += usize::from(
                         crate::sys::detour::try_arm(
-                            &D3D11_CREATE_DEV_SWAP,
+                            &HOOKS.d3d11_create_dev_swap,
                             target,
                             d3d11_create_device_and_swap_hook,
                             "video",
@@ -272,48 +534,30 @@ pub fn redirect(name: &str, module: windows_sys::Win32::Foundation::HMODULE) -> 
             });
             2
         }
-        _ => return has_early_redirect(),
+        _ => return HOOKS.has_early_redirect(),
     };
     if n > 0 {
         log!(
             "video: {name} loaded in a split-screen copy: {n} of {total} entry point(s) hooked; DXGI hooks go in before the game's first factory/device call"
         );
     }
-    has_early_redirect()
+    HOOKS.has_early_redirect()
 }
-
-type SetColorSpace = unsafe extern "system" fn(usize, u32) -> i32;
-
-/// The colour space each swap chain's game set last (newest last; a few kept: a game has
-/// one or two).
-static COLOR_SPACES: Mutex<Vec<(usize, u32)>> = Mutex::new("video.dxgi.color_spaces", Vec::new());
 
 /// Swap chain `swap` was made: one released before at its address set nothing for it.
 pub(super) fn forget(swap: usize) {
-    crate::sys::lock(&COLOR_SPACES).retain(|(s, _)| *s != swap);
+    STATE.forget_color_space(swap);
 }
 
 fn note_color_space(swap: usize, space: u32) {
-    let mut c = crate::sys::lock(&COLOR_SPACES);
-    c.retain(|(s, _)| *s != swap);
-    c.push((swap, space));
-    if c.len() > 8 {
-        c.remove(0);
-    }
-    HAS_COLOR_SPACES.store(true, Ordering::Release);
+    STATE.note_color_space(swap, space);
 }
-
-static HAS_COLOR_SPACES: AtomicBool = AtomicBool::new(false);
 
 /// How `swap`'s frames (in `format`) are encoded: what the game set, else scRGB for a
 /// float swap chain (what Windows takes those as) and sRGB for the rest.
 pub(super) fn color_space(swap: usize, format: u32) -> u32 {
     use peerparty_protocol::frame_ring::{COLOR_SPACE_SCRGB, COLOR_SPACE_SRGB};
-    if HAS_COLOR_SPACES.load(Ordering::Acquire)
-        && let Some(&(_, c)) = crate::sys::lock(&COLOR_SPACES)
-            .iter()
-            .find(|(s, _)| *s == swap)
-    {
+    if let Some(c) = STATE.lookup_color_space(swap) {
         return c;
     }
     if capture::typeless(format) == 9 {
@@ -370,11 +614,6 @@ struct State {
     _device: Held,
 }
 
-/// The swap chains a game presents (most recently used last; a game has one or two, a
-/// few kept so two presenting in turn don't rebuild each other's every frame).
-static STATES: Mutex<Vec<State>> = Mutex::new("video.dxgi.states", Vec::new());
-const MAX_STATES: usize = 4;
-
 /// Releases all swap chain states, capture rings, overlay drawers and D3D12 queue refs
 /// owned by `hwnd` when that window is destroyed, so PeerParty drops its COM refs before
 /// the game tears down its device and the compositor stops waiting on its shared fences.
@@ -384,16 +623,8 @@ pub(super) fn window_destroyed(hwnd: usize) -> bool {
     }
     let released_virtual = super::virtual_swapchain::window_destroyed(hwnd);
     let (removed, dead_d3d12_devs) = {
-        let mut st = crate::sys::lock(&STATES);
-        let mut removed = Vec::new();
-        let mut i = 0;
-        while i < st.len() {
-            if st[i].window == hwnd {
-                removed.push(st.remove(i));
-            } else {
-                i += 1;
-            }
-        }
+        let mut st = crate::sys::lock(&STATE.states);
+        let removed = st.remove_where(|s| s.window == hwnd);
         if removed.is_empty() {
             return released_virtual;
         }
@@ -401,7 +632,7 @@ pub(super) fn window_destroyed(hwnd: usize) -> bool {
         for s in &removed {
             if let Kind::D3d12(dev) = s.kind
                 && !dead_devs.contains(&dev)
-                && !st.iter().any(|other| other.kind == Kind::D3d12(dev))
+                && !st.any(|other| other.kind == Kind::D3d12(dev))
             {
                 dead_devs.push(dev);
             }
@@ -539,24 +770,29 @@ pub fn install() -> bool {
         drop(win);
         d3d12::install();
         super::vram::install_dxgi();
-        n += arm(&PRESENT, present, present_hook as Present, "Present");
-        n += arm(&RESIZE, resize, resize_hook as Resize, "ResizeBuffers");
+        n += arm(&HOOKS.present, present, present_hook as Present, "Present");
+        n += arm(
+            &HOOKS.resize,
+            resize,
+            resize_hook as Resize,
+            "ResizeBuffers",
+        );
         if let Some(a) = present1 {
-            n += arm(&PRESENT1, a, present1_hook as Present1, "Present1");
+            n += arm(&HOOKS.present1, a, present1_hook as Present1, "Present1");
         }
         if let Some(a) = resize1 {
-            n += arm(&RESIZE1, a, resize1_hook as Resize1, "ResizeBuffers1");
+            n += arm(&HOOKS.resize1, a, resize1_hook as Resize1, "ResizeBuffers1");
         }
         if let Some(a) = set_color_space {
             n += arm(
-                &SET_COLOR_SPACE,
+                &HOOKS.set_color_space,
                 a,
                 set_color_space_hook as SetColorSpace,
                 "SetColorSpace1",
             );
         }
     });
-    EARLY_DONE.store(true, Ordering::Release);
+    STATE.early_done.store(true, Ordering::Release);
     log!("video: {fullscreen} DXGI fullscreen calls hooked (a copy in a pane stays windowed)");
     n > 0
 }
@@ -592,88 +828,97 @@ fn kind_of(swap: usize) -> (Kind, Held) {
     }
 }
 
-/// `swap`'s state (made, or moved to the back as the most recently used).
+/// `swap`'s state (looked up in O(log N) and marked most recently used, or created).
 fn state_for<'a>(
-    st: &'a mut Vec<State>,
+    st: &'a mut SwapStateTable<State>,
     swap: usize,
     window: usize,
     evicted: &mut Vec<State>,
 ) -> &'a mut State {
-    if let Some(i) = st.iter().position(|s| s.swap == swap) {
-        // Fast path: check the cached device kind first so D3D12 doesn't pay a failing
-        // `IID_ID3D11DEVICE` QI every frame, and avoid shifting `Vec` when already at tail.
-        let same_device = match st[i].kind {
-            Kind::D3d11(dev) => {
-                let d = device(swap, &IID_ID3D11DEVICE);
-                if d != 0 {
-                    release(d);
+    let existing_kind = st.peek_mut(swap).map(|s| s.kind);
+    let replacement = match existing_kind {
+        Some(cached_kind) => {
+            // Fast path: check the cached device kind first so D3D12 doesn't pay a failing
+            // `IID_ID3D11DEVICE` QI every frame.
+            let same_device = match cached_kind {
+                Kind::D3d11(dev) => {
+                    let d = device(swap, &IID_ID3D11DEVICE);
+                    if d != 0 {
+                        release(d);
+                    }
+                    d == dev
                 }
-                d == dev
-            }
-            Kind::D3d12(dev) => {
-                let d = device(swap, &IID_ID3D12DEVICE);
-                if d != 0 {
-                    release(d);
+                Kind::D3d12(dev) => {
+                    let d = device(swap, &IID_ID3D12DEVICE);
+                    if d != 0 {
+                        release(d);
+                    }
+                    d == dev
                 }
-                d == dev
+                Kind::Other => false,
+            };
+            if same_device {
+                None
+            } else {
+                let (kind, held) = kind_of(swap);
+                if cached_kind == kind {
+                    None
+                } else {
+                    log!(
+                        "video: a swap chain made where a released one was (another device): its drawing and copying start over"
+                    );
+                    Some((kind, held, false))
+                }
             }
-            Kind::Other => false,
-        };
-        if same_device {
-            if window != 0 {
-                st[i].window = window;
-            }
-            if i + 1 != st.len() {
-                let s = st.remove(i);
-                st.push(s);
-            }
-            return st.last_mut().unwrap();
         }
-        let (kind, held) = kind_of(swap);
-        if st[i].kind == kind {
-            if window != 0 {
-                st[i].window = window;
-            }
-            if i + 1 != st.len() {
-                let s = st.remove(i);
-                st.push(s);
-            }
-            return st.last_mut().unwrap();
+        None => {
+            let (kind, held) = kind_of(swap);
+            Some((kind, held, true))
         }
-        evicted.push(st.remove(i));
-        log!(
-            "video: a swap chain made where a released one was (another device): its drawing and copying start over"
-        );
-        st.push(State {
+    };
+    if let Some((kind, held, is_new)) = replacement {
+        let was_one = is_new && st.len() == 1;
+        let s = st.insert(
             swap,
-            window,
-            kind,
-            drawer: None,
-            capture11: D3d11Capture::default(),
-            capture12: D3d12Frames::default(),
-            _device: held,
-        });
-        return st.last_mut().unwrap();
-    }
-    let (kind, held) = kind_of(swap);
-    if st.len() >= MAX_STATES {
-        evicted.push(st.remove(0));
-    }
-    st.push(State {
-        swap,
-        window,
-        kind,
-        drawer: None,
-        capture11: D3d11Capture::default(),
-        capture12: D3d12Frames::default(),
-        _device: held,
-    });
-    if st.len() == 2 {
-        log!(
-            "video: the game presents more than one swap chain; each keeps its own drawing and copying"
+            State {
+                swap,
+                window,
+                kind,
+                drawer: None,
+                capture11: D3d11Capture::default(),
+                capture12: D3d12Frames::default(),
+                _device: held,
+            },
+            evicted,
         );
+        if was_one {
+            log!(
+                "video: the game presents more than one swap chain; each keeps its own drawing and copying"
+            );
+        }
+        s
+    } else {
+        let s = st.touch_or_insert(
+            swap,
+            || {
+                let (kind, held) = kind_of(swap);
+                State {
+                    swap,
+                    window,
+                    kind,
+                    drawer: None,
+                    capture11: D3d11Capture::default(),
+                    capture12: D3d12Frames::default(),
+                    _device: held,
+                }
+            },
+            evicted,
+        );
+        if window != 0 {
+            s.window = window;
+        }
+        s
     }
-    st.last_mut().unwrap()
 }
 
 /// The overlay's drawer for `s`, made the first time. None while a Direct3D 12 game's
@@ -713,7 +958,7 @@ fn drawer(s: &mut State) -> Option<&mut Drawer> {
 fn on_present(swap: usize, lower: bool) {
     let f = frame();
     let cap = capture::enabled();
-    let dirty = VIEWPORT_DIRTY.swap(false, Ordering::AcqRel);
+    let dirty = STATE.viewport_dirty.swap(false, Ordering::AcqRel);
     let pending = super::fullscreen::has_pending_resize();
     if f.is_none() && !cap && !dirty && !pending {
         return;
@@ -733,10 +978,7 @@ fn on_present(swap: usize, lower: bool) {
     // Drawn with Vulkan underneath: the Vulkan hooks draw into and copy these frames, and
     // what this side made for the swap chain goes (or the session would get two sets).
     if lower {
-        let removed = {
-            let mut st = crate::sys::lock(&STATES);
-            st.iter().position(|s| s.swap == swap).map(|i| st.remove(i))
-        };
+        let removed = crate::sys::lock(&STATE.states).remove(swap);
         if let Some(removed) = removed {
             drop(removed);
             log!(
@@ -760,7 +1002,7 @@ fn on_present(swap: usize, lower: bool) {
     }
 
     let mut evicted = Vec::new();
-    let mut st = crate::sys::lock(&STATES);
+    let mut st = crate::sys::lock(&STATE.states);
     let s = state_for(&mut st, swap, desc.window, &mut evicted);
     let space = color_space(swap, desc.format);
     let hdr10 = space == peerparty_protocol::frame_ring::COLOR_SPACE_HDR10;
@@ -840,8 +1082,8 @@ fn before_resize(swap: usize, w: u32, h: u32) {
     crate::log_throttled!(3, |n| log!(
         "video: the game resizes its swap chain's buffers to {w}x{h} (0: its window's size) (call {n})"
     ));
-    let mut st = crate::sys::lock(&STATES);
-    if let Some(s) = st.iter_mut().find(|s| s.swap == swap)
+    let mut st = crate::sys::lock(&STATE.states);
+    if let Some(s) = st.peek_mut(swap)
         && let Some(Drawer::D3d12(r)) = &mut s.drawer
     {
         r.release_buffers();
@@ -855,7 +1097,7 @@ fn after_resize(swap: usize, w: u32, h: u32, hr: i32) {
     if hr < 0 {
         return;
     }
-    VIEWPORT_DIRTY.store(true, Ordering::Release);
+    STATE.viewport_dirty.store(true, Ordering::Release);
     if w > 0 && h > 0 {
         super::fullscreen::note_backbuffer_size(swap, w, h);
         super::fullscreen::note_requested(swap, w, h, window_of(swap), "DXGI");
@@ -928,13 +1170,13 @@ fn not_occluded(hr: i32) -> i32 {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn present_hook(swap: usize, sync: u32, flags: u32) -> i32 {
-        presenting(swap, flags, |paced| unsafe { PRESENT.get().unwrap().call(swap, if paced { 0 } else { sync }, flags) })
+        presenting(swap, flags, |paced| unsafe { HOOKS.present.get().unwrap().call(swap, if paced { 0 } else { sync }, flags) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn present1_hook(swap: usize, sync: u32, flags: u32, params: usize) -> i32 {
-        presenting(swap, flags, |paced| unsafe { PRESENT1.get().unwrap().call(swap, if paced { 0 } else { sync }, flags, params) })
+        presenting(swap, flags, |paced| unsafe { HOOKS.present1.get().unwrap().call(swap, if paced { 0 } else { sync }, flags, params) })
     }
 }
 
@@ -942,7 +1184,7 @@ crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn resize_hook(swap: usize, n: u32, w: u32, h: u32, fmt: u32, flags: u32) -> i32 {
         let _ = std::panic::catch_unwind(|| before_resize(swap, w, h));
         let flags = super::fullscreen::keep_flags(flags, super::fullscreen::keep_windowed());
-        let hr = unsafe { RESIZE.get().unwrap().call(swap, n, w, h, fmt, flags) };
+        let hr = unsafe { HOOKS.resize.get().unwrap().call(swap, n, w, h, fmt, flags) };
         let _ = std::panic::catch_unwind(|| after_resize(swap, w, h, hr));
         hr
     }
@@ -950,7 +1192,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn set_color_space_hook(swap: usize, space: u32) -> i32 {
-        let hr = unsafe { SET_COLOR_SPACE.get().unwrap().call(swap, space) };
+        let hr = unsafe { HOOKS.set_color_space.get().unwrap().call(swap, space) };
         if hr >= 0 {
             let _ = std::panic::catch_unwind(|| {
                 if color_space(swap, 0) != space {
@@ -967,7 +1209,7 @@ crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn resize1_hook(swap: usize, n: u32, w: u32, h: u32, fmt: u32, flags: u32, mask: *const u32, queues: *const usize) -> i32 {
         let _ = std::panic::catch_unwind(|| before_resize(swap, w, h));
         let flags = super::fullscreen::keep_flags(flags, super::fullscreen::keep_windowed());
-        let hr = unsafe { RESIZE1.get().unwrap().call(swap, n, w, h, fmt, flags, mask, queues) };
+        let hr = unsafe { HOOKS.resize1.get().unwrap().call(swap, n, w, h, fmt, flags, mask, queues) };
         let _ = std::panic::catch_unwind(|| after_resize(swap, w, h, hr));
         // A Direct3D 12 swap chain may present on another queue from here on (the first
         // buffer's): the overlay and the copies follow it.
@@ -1067,7 +1309,7 @@ mod tests {
         });
         let _ = com::load("d3d11.dll");
         super::super::attach(&name);
-        assert!(PRESENT.get().is_some(), "Present hooked");
+        assert!(HOOKS.present.get().is_some(), "Present hooked");
         let win = HiddenWindow::new().unwrap();
         type Create = unsafe extern "system" fn(
             usize,
@@ -1262,7 +1504,7 @@ mod tests {
         assert!(p.ready > 0);
         capture::configure(false, None, None);
         // The swap chain's state goes with it.
-        crate::sys::lock(&STATES).retain(|s| s.swap != swap);
+        crate::sys::lock(&STATE.states).remove(swap);
         for o in [swap, queue, dev, adapter, f4, f2, factory] {
             release(o);
         }
@@ -1351,18 +1593,14 @@ mod tests {
         assert!(hr >= 0 && swap != 0, "CreateSwapChainForHwnd {hr:#x}");
         d3d12::note_swap(swap, queue);
         on_present(swap, false);
-        assert!(
-            crate::sys::lock(&STATES)
-                .iter()
-                .any(|s| s.swap == swap && s.window == hwnd)
-        );
+        assert!(crate::sys::lock(&STATE.states).any(|s| s.swap == swap && s.window == hwnd));
         assert_eq!(d3d12::swap_queue(swap).map(|q| q.raw()), Some(queue));
 
         // Simulate WM_NCDESTROY cleanup via window_destroyed.
         drop(win);
         super::window_destroyed(hwnd);
         assert!(
-            !crate::sys::lock(&STATES).iter().any(|s| s.swap == swap),
+            !crate::sys::lock(&STATE.states).any(|s| s.swap == swap),
             "swap chain state released"
         );
         assert!(
@@ -1374,5 +1612,94 @@ mod tests {
         for o in [swap, queue, dev, adapter, f4, f2, factory] {
             release(o);
         }
+    }
+
+    #[test]
+    fn swap_state_table_lookup_lru_eviction_and_window_cleanup() {
+        #[derive(Debug, PartialEq, Eq)]
+        struct Dummy {
+            swap: usize,
+            window: usize,
+            tag: u32,
+        }
+        let mut table = SwapStateTable::new();
+        let mut evicted = Vec::new();
+        for i in 1..=MAX_STATES {
+            table.insert(
+                i,
+                Dummy {
+                    swap: i,
+                    window: if i <= 2 { 0xA } else { 0xB },
+                    tag: i as u32,
+                },
+                &mut evicted,
+            );
+        }
+        assert!(evicted.is_empty());
+        // Touch swap 1 so swap 2 becomes least recently used.
+        assert_eq!(table.get_mut(1).map(|d| d.tag), Some(1));
+        // Inserting swap 5 evicts swap 2 (not swap 1).
+        table.insert(
+            5,
+            Dummy {
+                swap: 5,
+                window: 0xC,
+                tag: 5,
+            },
+            &mut evicted,
+        );
+        assert_eq!(evicted.len(), 1);
+        assert_eq!(evicted[0].swap, 2);
+        assert!(table.get_mut(2).is_none());
+        assert!(table.get_mut(1).is_some());
+
+        // Replacing an existing swap (device changed at same address) evicts the old entry.
+        evicted.clear();
+        let replaced = table.insert(
+            1,
+            Dummy {
+                swap: 1,
+                window: 0xA,
+                tag: 99,
+            },
+            &mut evicted,
+        );
+        assert_eq!(replaced.tag, 99);
+        assert_eq!(evicted.len(), 1);
+        assert_eq!(evicted[0].tag, 1);
+
+        // Window cleanup removes all states bound to window 0xB.
+        let removed = table.remove_where(|d| d.window == 0xB);
+        assert_eq!(removed.len(), 2);
+        assert!(!table.any(|d| d.window == 0xB));
+        assert_eq!(table.len(), 2);
+    }
+
+    #[test]
+    fn color_space_table_bounded_eviction_and_seqlock_cache() {
+        let state = DxgiState::new();
+        assert_eq!(state.lookup_color_space(0x10), None);
+        for i in 1..=MAX_COLOR_SPACES {
+            state.note_color_space(0x100 + i, i as u32);
+        }
+        // Most recent entry hits the lock-free seqlock cache.
+        assert_eq!(
+            state.lookup_color_space(0x100 + MAX_COLOR_SPACES),
+            Some(MAX_COLOR_SPACES as u32)
+        );
+        // Older entry falls back to the table.
+        assert_eq!(state.lookup_color_space(0x101), Some(1));
+        // Exceeding MAX_COLOR_SPACES evicts the oldest entry (0x101).
+        state.note_color_space(0x999, 12);
+        assert_eq!(state.lookup_color_space(0x101), None);
+        assert_eq!(state.lookup_color_space(0x999), Some(12));
+        // Forgetting the cached entry invalidates the seqlock cache.
+        state.forget_color_space(0x999);
+        assert_eq!(state.lookup_color_space(0x999), None);
+        // Forgetting all remaining entries clears has_color_spaces.
+        for i in 2..=MAX_COLOR_SPACES {
+            state.forget_color_space(0x100 + i);
+        }
+        assert!(!state.has_color_spaces.load(Ordering::Acquire));
     }
 }

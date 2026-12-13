@@ -723,13 +723,118 @@ fn shared_copy(device: usize, pdev: usize, w: u32, h: u32) -> Option<InFlight> {
     })
 }
 
-static CAPTURE: peerparty_base::sync::Mutex<Option<D3d9Capture>> =
-    peerparty_base::sync::Mutex::new(None);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CaptureKey {
+    device: usize,
+    size: (u32, u32),
+    pixels: bool,
+    epoch: u64,
+}
 
-/// What the last capture that couldn't be made was for (device, size, pixels, the
-/// session's capture setup), so it isn't tried again every frame.
-static FAILED_FOR: peerparty_base::sync::Mutex<Option<(usize, (u32, u32), bool, u64)>> =
-    peerparty_base::sync::Mutex::new(None);
+impl CaptureKey {
+    fn matches_capture(self, c: &D3d9Capture) -> bool {
+        c.device == self.device
+            && c.size == self.size
+            && c.pixels == self.pixels
+            && c.epoch == self.epoch
+    }
+}
+
+/// Active Direct3D 9 capture pipeline paired with the last failed `(device, size, pixels,
+/// epoch)` key so a failed configuration isn't retried every frame.
+struct CaptureSlot {
+    active: Option<D3d9Capture>,
+    failed_for: Option<CaptureKey>,
+}
+
+impl CaptureSlot {
+    const fn new() -> Self {
+        Self {
+            active: None,
+            failed_for: None,
+        }
+    }
+
+    fn invalidate_if_stale(&mut self, key: CaptureKey) {
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|c| !key.matches_capture(c))
+        {
+            self.active = None;
+        }
+    }
+
+    fn is_failed(&self, key: CaptureKey) -> bool {
+        self.failed_for == Some(key)
+    }
+
+    fn mark_failed(&mut self, key: CaptureKey) {
+        self.failed_for = Some(key);
+    }
+
+    fn clear_active(&mut self) -> bool {
+        self.active.take().is_some()
+    }
+}
+
+/// Armed Direct3D 9 entry-point detours (`OnceLock`, write-once during `redirect`,
+/// lock-free on read).
+struct D3d9CaptureHooks {
+    create9: OnceLock<GenericDetour<Create9>>,
+    create9ex: OnceLock<GenericDetour<Create9Ex>>,
+}
+
+impl D3d9CaptureHooks {
+    const fn new() -> Self {
+        Self {
+            create9: OnceLock::new(),
+            create9ex: OnceLock::new(),
+        }
+    }
+}
+
+/// Consolidated Direct3D 9 capture, DXVK redirect, and D3D9On12 upgrade state.
+///
+/// Lock discipline:
+/// - `slot` (`video.d3d9.capture`) is a leaf `traced::Mutex` combining the active
+///   `D3d9Capture` and its `failed_for` suppression key under one lock (eliminating
+///   nested locks).
+/// - `system_d3d9`, `early_done`, and `told_on12_*` are lock-free atomics.
+/// - `dxvk_path` and `dxvk` are write-once `OnceLock`s.
+struct D3d9CaptureState {
+    slot: peerparty_base::sync::traced::Mutex<CaptureSlot>,
+    /// Handle of system `d3d9.dll` for looking up `Direct3DCreate9On12`.
+    system_d3d9: AtomicUsize,
+    /// Where DXVK's d3d9.dll is, and the game's own d3d9.dll (set by `redirect`).
+    dxvk_path: OnceLock<(std::path::PathBuf, usize)>,
+    dxvk: OnceLock<Option<(usize, usize)>>,
+    early_done: AtomicBool,
+    told_on12_missing: AtomicBool,
+    told_on12_active: AtomicBool,
+    told_on12_failed: AtomicBool,
+}
+
+impl D3d9CaptureState {
+    const fn new() -> Self {
+        Self {
+            slot: peerparty_base::sync::traced::Mutex::new(
+                "video.d3d9.capture",
+                CaptureSlot::new(),
+            ),
+            system_d3d9: AtomicUsize::new(0),
+            dxvk_path: OnceLock::new(),
+            dxvk: OnceLock::new(),
+            early_done: AtomicBool::new(false),
+            told_on12_missing: AtomicBool::new(false),
+            told_on12_active: AtomicBool::new(false),
+            told_on12_failed: AtomicBool::new(false),
+        }
+    }
+}
+
+static HOOKS: D3d9CaptureHooks = D3d9CaptureHooks::new();
+static STATE: D3d9CaptureState = D3d9CaptureState::new();
 
 /// The row pitch a locked surface gave, when it holds a whole row of `width` pixels.
 fn valid_readback_pitch(bits: *const u8, pitch: i32, width: u32) -> Option<usize> {
@@ -764,36 +869,32 @@ pub(super) fn capture(device: usize) {
         release(back);
         return;
     }
-    let mut g = crate::sys::lock(&CAPTURE);
-    let pixels = super::super::capture::pixels();
-    let epoch = super::super::capture::epoch();
-    if g.as_ref().is_some_and(|c| {
-        c.device != device
-            || c.size != (d.width, d.height)
-            || c.pixels != pixels
-            || c.epoch != epoch
-    }) {
-        *g = None;
-    }
-    if g.is_none() && d.width > 0 && d.height > 0 {
-        let want = (device, (d.width, d.height), pixels, epoch);
-        if *crate::sys::lock(&FAILED_FOR) == Some(want) {
+    let mut slot = crate::sys::lock(&STATE.slot);
+    let key = CaptureKey {
+        device,
+        size: (d.width, d.height),
+        pixels: super::super::capture::pixels(),
+        epoch: super::super::capture::epoch(),
+    };
+    slot.invalidate_if_stale(key);
+    if slot.active.is_none() && d.width > 0 && d.height > 0 {
+        if slot.is_failed(key) {
             release(back);
             return;
         }
-        *g = D3d9Capture::new(device, d.width, d.height);
-        if g.is_none() {
+        slot.active = D3d9Capture::new(device, d.width, d.height);
+        if slot.active.is_none() {
             log!(
                 "video: no capture for this Direct3D 9 device at {}x{}; not tried again until it or its size changes",
                 d.width,
                 d.height
             );
-            *crate::sys::lock(&FAILED_FOR) = Some(want);
+            slot.mark_failed(key);
             release(back);
             return;
         }
     }
-    if let Some(c) = g.as_mut() {
+    if let Some(c) = slot.active.as_mut() {
         if matches!(c.way, Way::On12 { .. }) {
             c.capture_on12(back);
         } else {
@@ -806,13 +907,13 @@ pub(super) fn capture(device: usize) {
 
 /// Before Reset: default-pool surfaces must go.
 pub(super) fn release_all() {
-    *crate::sys::lock(&CAPTURE) = None;
+    crate::sys::lock(&STATE.slot).clear_active();
 }
 
 /// The device's frames go through Vulkan underneath (DXVK) and are copied there: this
 /// side's copy goes, or the session would get two sets.
 pub(super) fn lower_layer_took_over() {
-    if crate::sys::lock(&CAPTURE).take().is_some() {
+    if crate::sys::lock(&STATE.slot).clear_active() {
         log!(
             "video: this Direct3D 9 device's frames go through Vulkan underneath (DXVK): copied there; this side's copy let go"
         );
@@ -835,17 +936,12 @@ struct D3d9On12Args {
     node_mask: u32,
 }
 
-static CREATE9: OnceLock<GenericDetour<Create9>> = OnceLock::new();
-static CREATE9EX: OnceLock<GenericDetour<Create9Ex>> = OnceLock::new();
-/// Handle of system `d3d9.dll` for looking up `Direct3DCreate9On12`.
-static SYSTEM_D3D9: AtomicUsize = AtomicUsize::new(0);
-
 /// Whether plain `Direct3DCreate9` should be upgraded to Windows' built-in Direct3D 9On12
 /// for zero-copy GPU capture in split screen.
 fn want_d3d9on12() -> bool {
     !crate::sys::wine::is_wine()
         && !super::super::capture::pixels()
-        && DXVK_PATH.get().is_none()
+        && STATE.dxvk_path.get().is_none()
         && peerparty_protocol::env::env_bool(peerparty_protocol::env::D3D9ON12) != Some(false)
 }
 
@@ -853,13 +949,12 @@ fn create9_on12(version: u32) -> usize {
     if !want_d3d9on12() {
         return 0;
     }
-    let m = SYSTEM_D3D9.load(Ordering::Acquire) as windows_sys::Win32::Foundation::HMODULE;
+    let m = STATE.system_d3d9.load(Ordering::Acquire) as windows_sys::Win32::Foundation::HMODULE;
     if m.is_null() {
         return 0;
     }
     let Some(p) = com::proc(m, c"Direct3DCreate9On12") else {
-        static TOLD_MISSING: AtomicBool = AtomicBool::new(false);
-        if !TOLD_MISSING.swap(true, Ordering::Relaxed) {
+        if !STATE.told_on12_missing.swap(true, Ordering::Relaxed) {
             log!(
                 "video: Direct3DCreate9On12 not exported by d3d9.dll; falling back to plain Direct3D 9"
             );
@@ -876,17 +971,13 @@ fn create9_on12(version: u32) -> usize {
     };
     let d3d = unsafe { f(version, &args, 1) };
     if d3d != 0 {
-        static TOLD: AtomicBool = AtomicBool::new(false);
-        if !TOLD.swap(true, Ordering::Relaxed) {
+        if !STATE.told_on12_active.swap(true, Ordering::Relaxed) {
             log!(
                 "video: plain Direct3D 9 uses Windows' built-in Direct3D 9On12 for zero-copy split-screen frames (set PEERPARTY_D3D9ON12=0 to disable)"
             );
         }
-    } else {
-        static TOLD_FAIL: AtomicBool = AtomicBool::new(false);
-        if !TOLD_FAIL.swap(true, Ordering::Relaxed) {
-            log!("video: Direct3DCreate9On12 returned NULL; falling back to plain Direct3D 9");
-        }
+    } else if !STATE.told_on12_failed.swap(true, Ordering::Relaxed) {
+        log!("video: Direct3DCreate9On12 returned NULL; falling back to plain Direct3D 9");
     }
     d3d
 }
@@ -915,31 +1006,14 @@ fn dxvk_dll(setting: &str, peerparty_dir: Option<&std::path::Path>) -> Vec<std::
     vec![dir.join(arch).join("d3d9.dll"), dir.join("d3d9.dll")]
 }
 
-/// Where DXVK's d3d9.dll is, and the game's own d3d9.dll (set by `redirect`).
-static DXVK_PATH: OnceLock<(std::path::PathBuf, usize)> = OnceLock::new();
-
-/// The game's d3d9.dll (`system`) loaded in a split-screen copy: its `Direct3DCreate9`
-/// and `Direct3DCreate9Ex` are hooked, so the Direct3D 9 hooks go in at the game's first
-/// call (`early_hooks`), before it makes its device. Otherwise a game that makes its
-/// device fullscreen in its first second, before the session asked for its frames, got a
-/// real fullscreen one: Direct3D put its window at the monitor's corner, on top of the
-/// session's window. With `PEERPARTY_DXVK` set (not under Wine, where d3d9.dll is already
-/// DXVK's or Wine's own), they make DXVK's devices instead, so the game draws through
-/// Vulkan and its frames reach the session as Vulkan ones do.
-///
-/// This runs in the load notification, under the loader lock: only the two entry points
-/// are hooked here. DXVK itself is loaded at the game's first call (`dxvk`).
-/// Returns true when entry-point detours are armed so full hook installation runs
-/// synchronously on the game's first `Direct3DCreate9(Ex)` call instead of racing a
-/// background `peerparty-video` thread.
 pub fn redirect(system: windows_sys::Win32::Foundation::HMODULE) -> bool {
-    if !crate::window::compositor_capture() || EARLY_DONE.load(Ordering::Acquire) {
+    if !crate::window::compositor_capture() || STATE.early_done.load(Ordering::Acquire) {
         return false;
     }
-    if CREATE9.get().is_some() || CREATE9EX.get().is_some() {
+    if HOOKS.create9.get().is_some() || HOOKS.create9ex.get().is_some() {
         return true;
     }
-    SYSTEM_D3D9.store(system as usize, Ordering::Release);
+    STATE.system_d3d9.store(system as usize, Ordering::Release);
     if !crate::sys::wine::is_wine()
         && let Ok(setting) = std::env::var(peerparty_protocol::env::DXVK)
     {
@@ -953,7 +1027,7 @@ pub fn redirect(system: windows_sys::Win32::Foundation::HMODULE) -> bool {
                     "video: Direct3D 9 is to be drawn through DXVK ({}): it loads at the game's first Direct3DCreate9",
                     path.display()
                 );
-                let _ = DXVK_PATH.set((path, system as usize));
+                let _ = STATE.dxvk_path.set((path, system as usize));
             }
             None => log!(
                 "video: PEERPARTY_DXVK is set, but no DXVK d3d9.dll for this game's architecture is there; Direct3D 9 is drawn as it is"
@@ -967,20 +1041,24 @@ pub fn redirect(system: windows_sys::Win32::Foundation::HMODULE) -> bool {
         if let Some(a) = a9 {
             let target: Create9 = unsafe { std::mem::transmute(a) };
             if let Ok(h) = unsafe { GenericDetour::new(target, create9 as Create9) } {
-                let _ = CREATE9.set(h);
+                let _ = HOOKS.create9.set(h);
                 n += usize::from(
-                    crate::sys::hook::frozen(a, || unsafe { CREATE9.get().unwrap().enable() })
-                        .is_ok(),
+                    crate::sys::hook::frozen(a, || unsafe {
+                        HOOKS.create9.get().unwrap().enable()
+                    })
+                    .is_ok(),
                 );
             }
         }
         if let Some(a) = a9ex {
             let target: Create9Ex = unsafe { std::mem::transmute(a) };
             if let Ok(h) = unsafe { GenericDetour::new(target, create9ex as Create9Ex) } {
-                let _ = CREATE9EX.set(h);
+                let _ = HOOKS.create9ex.set(h);
                 n += usize::from(
-                    crate::sys::hook::frozen(a, || unsafe { CREATE9EX.get().unwrap().enable() })
-                        .is_ok(),
+                    crate::sys::hook::frozen(a, || unsafe {
+                        HOOKS.create9ex.get().unwrap().enable()
+                    })
+                    .is_ok(),
                 );
             }
         }
@@ -990,8 +1068,6 @@ pub fn redirect(system: windows_sys::Win32::Foundation::HMODULE) -> bool {
     );
     n > 0
 }
-
-static EARLY_DONE: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     /// Inside `early_hooks` or `d3d9::install`: our own Direct3DCreate9(Ex) for the
@@ -1004,29 +1080,29 @@ pub(super) fn enter_early() -> super::super::FlagGuard {
 }
 
 pub(super) fn mark_early_done() {
-    EARLY_DONE.store(true, Ordering::Release);
+    STATE.early_done.store(true, Ordering::Release);
 }
 
 /// The game made its first Direct3D 9 object: the present, reset and device-creation
 /// hooks go in now, on its thread (outside the loader lock), so the device it makes next
 /// is made windowed in its pane and its frames are seen from the first.
 fn early_hooks() {
-    if EARLY_DONE.load(Ordering::Acquire) || EARLY.with(|e| e.get()) {
+    if STATE.early_done.load(Ordering::Acquire) || EARLY.with(|e| e.get()) {
         return;
     }
     let _guard = enter_early();
     super::super::ensure_d3d9_hooks();
-    EARLY_DONE.store(true, Ordering::Release);
+    STATE.early_done.store(true, Ordering::Release);
 }
 
 /// DXVK's two entry points, loaded the first time the game makes a Direct3D 9 object
 /// (outside the loader lock). None when it didn't load: the game's own d3d9.dll is used.
 fn dxvk() -> Option<(usize, usize)> {
-    *DXVK.get_or_init(|| {
+    *STATE.dxvk.get_or_init(|| {
         use windows_sys::Win32::System::LibraryLoader::{
             LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW,
         };
-        let (path, system) = DXVK_PATH.get()?;
+        let (path, system) = STATE.dxvk_path.get()?;
         let wide: Vec<u16> = path
             .as_os_str()
             .to_string_lossy()
@@ -1062,12 +1138,10 @@ fn dxvk() -> Option<(usize, usize)> {
     })
 }
 
-static DXVK: OnceLock<Option<(usize, usize)>> = OnceLock::new();
-
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn create9(version: u32) -> usize {
         if EARLY.with(|e| e.get()) {
-            return unsafe { CREATE9.get().unwrap().call(version) };
+            return unsafe { HOOKS.create9.get().unwrap().call(version) };
         }
         match dxvk() {
             Some((c9, _)) => {
@@ -1080,7 +1154,7 @@ crate::sys::ffi::ffi_fn! {
                 if on12 != 0 {
                     return on12;
                 }
-                unsafe { CREATE9.get().unwrap().call(version) }
+                unsafe { HOOKS.create9.get().unwrap().call(version) }
             }
         }
     }
@@ -1089,7 +1163,7 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn create9ex(version: u32, out: *mut usize) -> i32 {
         if EARLY.with(|e| e.get()) {
-            return unsafe { CREATE9EX.get().unwrap().call(version, out) };
+            return unsafe { HOOKS.create9ex.get().unwrap().call(version, out) };
         }
         match dxvk() {
             Some((_, c9ex)) => {
@@ -1098,7 +1172,7 @@ crate::sys::ffi::ffi_fn! {
             }
             None => {
                 early_hooks();
-                unsafe { CREATE9EX.get().unwrap().call(version, out) }
+                unsafe { HOOKS.create9ex.get().unwrap().call(version, out) }
             }
         }
     }
@@ -1252,8 +1326,8 @@ mod tests {
         let got = loop {
             let p = until_published(dev);
             let (handle, luid) = {
-                let g = crate::sys::lock(&CAPTURE);
-                let c = g.as_ref().unwrap();
+                let g = crate::sys::lock(&STATE.slot);
+                let c = g.active.as_ref().unwrap();
                 let Way::Shared { ring, .. } = &c.way else {
                     panic!("a 9Ex device shares")
                 };
@@ -1295,8 +1369,8 @@ mod tests {
         cap::configure(true, Some(&name), None);
         let p = until_published(dev);
         let handle = {
-            let g = crate::sys::lock(&CAPTURE);
-            let c = g.as_ref().unwrap();
+            let g = crate::sys::lock(&STATE.slot);
+            let c = g.active.as_ref().unwrap();
             let Way::Readback { frames } = &c.way else {
                 panic!("a plain device reads back")
             };
@@ -1444,8 +1518,8 @@ mod tests {
         let pub_f = cap::published().expect("published on the very first capture");
         wait_idle(dev);
         let handle = {
-            let g = crate::sys::lock(&CAPTURE);
-            let c = g.as_ref().unwrap();
+            let g = crate::sys::lock(&STATE.slot);
+            let c = g.active.as_ref().unwrap();
             let Way::On12 { cap: c12, .. } = &c.way else {
                 panic!("expected Way::On12")
             };
@@ -1513,5 +1587,32 @@ mod tests {
                 .join(arch)
                 .join("d3d9.dll")
         );
+    }
+
+    #[test]
+    fn capture_slot_tracks_failed_keys_and_pitch_validation() {
+        let mut slot = CaptureSlot::new();
+        let k1 = CaptureKey {
+            device: 0x1000,
+            size: (1280, 720),
+            pixels: false,
+            epoch: 1,
+        };
+        let k2 = CaptureKey {
+            size: (1920, 1080),
+            ..k1
+        };
+        assert!(!slot.is_failed(k1));
+        slot.mark_failed(k1);
+        assert!(slot.is_failed(k1));
+        assert!(!slot.is_failed(k2), "resize changes capture key");
+        assert!(!slot.clear_active(), "empty slot reports false on clear");
+
+        let buf = [0u8; 32];
+        assert_eq!(valid_readback_pitch(std::ptr::null(), 32, 4), None);
+        assert_eq!(valid_readback_pitch(buf.as_ptr(), 0, 4), None);
+        assert_eq!(valid_readback_pitch(buf.as_ptr(), -4, 4), None);
+        assert_eq!(valid_readback_pitch(buf.as_ptr(), 12, 4), None);
+        assert_eq!(valid_readback_pitch(buf.as_ptr(), 16, 4), Some(16));
     }
 }

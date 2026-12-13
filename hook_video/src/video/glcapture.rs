@@ -1233,7 +1233,7 @@ mod tests {
         capture::configure(true, Some(&name), None);
         copy_only(dc);
         let p = capture::published().expect("published");
-        let all = crate::sys::lock(&super::super::CTX);
+        let all = crate::sys::lock(&super::super::STATE.ctx);
         let cap = all
             .iter()
             .find(|c| c.dc == dc)
@@ -1451,7 +1451,7 @@ mod tests {
         capture::configure(true, Some(&name), None);
         copy_only(dc);
         let p = capture::published().expect("published");
-        let all = crate::sys::lock(&super::super::CTX);
+        let all = crate::sys::lock(&super::super::STATE.ctx);
         let cap = all
             .iter()
             .find(|c| c.hwnd == win.0 as usize)
@@ -1506,7 +1506,7 @@ mod tests {
         capture::configure(true, Some(&name), None);
         let hwnd_a = a.0 as usize;
         let of = |hwnd: usize| {
-            crate::sys::lock(&super::super::CTX)
+            crate::sys::lock(&super::super::STATE.ctx)
                 .iter()
                 .filter(|c| c.hwnd == hwnd)
                 .count()
@@ -1516,7 +1516,7 @@ mod tests {
         copy_only(dc_a2);
         assert_eq!(of(hwnd_a), 1, "one context for the window");
         assert!(
-            crate::sys::lock(&super::super::CTX)
+            crate::sys::lock(&super::super::STATE.ctx)
                 .iter()
                 .any(|c| c.hwnd == hwnd_a && c.dc == dc_a2),
             "made current on the latest device context"
@@ -1553,7 +1553,7 @@ mod tests {
         // First capture creates the context & GlCapture (default direct-or-fallback path).
         copy_only(dc);
         {
-            let mut all = crate::sys::lock(&super::super::CTX);
+            let mut all = crate::sys::lock(&super::super::STATE.ctx);
             let cap = all
                 .iter_mut()
                 .find(|c| c.hwnd == win.0 as usize)
@@ -1567,7 +1567,7 @@ mod tests {
         paint(w as i32, h as i32);
         copy_only(dc);
         let p = capture::published().expect("published");
-        let all = crate::sys::lock(&super::super::CTX);
+        let all = crate::sys::lock(&super::super::STATE.ctx);
         let cap = all
             .iter()
             .find(|c| c.hwnd == win.0 as usize)
