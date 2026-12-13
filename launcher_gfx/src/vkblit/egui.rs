@@ -10,6 +10,13 @@ use std::ffi::c_void;
 
 use eframe::egui;
 
+use peerparty_vk_proto::vk_ffi::{
+    VK_BUFFER_USAGE_INDEX_BUFFER_BIT as VK_BUFFER_USAGE_INDEX_BUFFER,
+    VK_BUFFER_USAGE_TRANSFER_SRC_BIT as VK_BUFFER_USAGE_TRANSFER_SRC,
+    VK_BUFFER_USAGE_VERTEX_BUFFER_BIT as VK_BUFFER_USAGE_VERTEX_BUFFER, VK_INDEX_TYPE_UINT32,
+    VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+};
+
 use super::super::gpu_egui::{EguiLayer, EguiTextureCache};
 use super::super::vkblit_shaders::{EGUI_FRAG, EGUI_VERT};
 use super::Blitter;
@@ -18,11 +25,6 @@ use super::gfx::Gfx;
 
 /// Dedicated descriptor pool capacity for egui textures (font atlas, covers, icons).
 const EGUI_MAX_DESC_SETS: u32 = 256;
-const VK_BUFFER_USAGE_TRANSFER_SRC: u32 = 0x1;
-const VK_BUFFER_USAGE_INDEX_BUFFER: u32 = 0x40;
-const VK_BUFFER_USAGE_VERTEX_BUFFER: u32 = 0x80;
-const VK_INDEX_TYPE_UINT32: u32 = 1;
-const VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST: u32 = 3;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -860,14 +862,7 @@ impl Blitter {
             self.barriers_scratch.clear();
             for u in egui.pending_uploads.drain(..) {
                 if let Some(t) = egui.textures.get_mut(&(u.cache_id, u.tex_id)) {
-                    let region = BufferImageCopy {
-                        offset: u.offset,
-                        row_length: 0,
-                        image_height: 0,
-                        sub: [1, 0, 0, 1],
-                        offset3: [0; 3],
-                        extent: [u.width, u.height, 1],
-                    };
+                    let region = BufferImageCopy::color_2d(u.offset, 0, 0, u.width, u.height);
                     (self.fx.copy_to_image)(cmd, stage_buf, t.image, TRANSFER_DST, 1, &region);
                     t.layout = SHADER_READ;
                     self.barriers_scratch.push(bar(

@@ -15,11 +15,6 @@ pub use peerparty_vk_proto::vk_ffi::*;
 
 pub const VK_STRUCTURE_TYPE_LOADER_INSTANCE_CREATE_INFO: VkStructureType = 47;
 pub const VK_STRUCTURE_TYPE_LOADER_DEVICE_CREATE_INFO: VkStructureType = 48;
-pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2: VkStructureType = 1_000_059_006;
-pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT: VkStructureType =
-    1_000_237_000;
-
-pub const VK_MEMORY_HEAP_DEVICE_LOCAL_BIT: VkFlags = 0x0000_0001;
 
 pub const LAYER_NEGOTIATE_INTERFACE_STRUCT: u32 = 1;
 pub const CURRENT_LOADER_LAYER_INTERFACE_VERSION: u32 = 2;
@@ -27,31 +22,6 @@ pub const VK_LAYER_LINK_INFO: u32 = 0;
 
 pub type PfnGetPhysicalDeviceProcAddr =
     unsafe extern "C" fn(VkInstance, *const c_char) -> PfnVkVoidFunction;
-pub type PfnVkGetPhysicalDeviceMemoryProperties2 =
-    unsafe extern "C" fn(VkPhysicalDevice, *mut VkPhysicalDeviceMemoryProperties2);
-
-// --- Memory budget query structs ---------------------------------------------------------
-
-#[repr(C)]
-pub struct VkBaseOutStructure {
-    pub s_type: VkStructureType,
-    pub p_next: *mut VkBaseOutStructure,
-}
-
-#[repr(C)]
-pub struct VkPhysicalDeviceMemoryProperties2 {
-    pub s_type: VkStructureType,
-    pub p_next: *mut c_void,
-    pub memory_properties: VkPhysicalDeviceMemoryProperties,
-}
-
-#[repr(C)]
-pub struct VkPhysicalDeviceMemoryBudgetPropertiesEXT {
-    pub s_type: VkStructureType,
-    pub p_next: *mut c_void,
-    pub heap_budget: [VkDeviceSize; VK_MAX_MEMORY_HEAPS],
-    pub heap_usage: [VkDeviceSize; VK_MAX_MEMORY_HEAPS],
-}
 
 // --- Loader layer interface structs ------------------------------------------------------
 
@@ -115,22 +85,6 @@ mod tests {
         assert_eq!(
             size_of::<VkNegotiateLayerInterface>(),
             size_of::<usize>() * 6
-        );
-        assert_eq!(
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT,
-            1_000_237_000
-        );
-        assert_eq!(
-            offset_of!(VkPhysicalDeviceMemoryBudgetPropertiesEXT, heap_budget),
-            size_of::<usize>() * 2
-        );
-        assert_eq!(
-            offset_of!(VkPhysicalDeviceMemoryBudgetPropertiesEXT, heap_usage),
-            size_of::<usize>() * 2 + size_of::<VkDeviceSize>() * VK_MAX_MEMORY_HEAPS
-        );
-        assert_eq!(
-            offset_of!(VkPhysicalDeviceMemoryProperties2, memory_properties),
-            size_of::<usize>() * 2
         );
     }
 }

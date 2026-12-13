@@ -473,14 +473,7 @@ impl Blitter {
                     && !p.copied
                 {
                     let (w, h) = (p.frames.width, p.frames.height);
-                    let region = BufferImageCopy {
-                        offset: 0,
-                        row_length: 0,
-                        image_height: 0,
-                        sub: [1, 0, 0, 1],
-                        offset3: [0; 3],
-                        extent: [w, h, 1],
-                    };
+                    let region = BufferImageCopy::color_2d(0, 0, 0, w, h);
                     (self.fx.copy_to_image)(
                         cmd,
                         p.buffers[p.staged_buf].0,
@@ -501,14 +494,7 @@ impl Blitter {
                 }
             }
             if ov_upload && let Some(o) = self.gfx.as_mut().and_then(|g| g.overlay.as_mut()) {
-                let region = BufferImageCopy {
-                    offset: 0,
-                    row_length: 0,
-                    image_height: 0,
-                    sub: [1, 0, 0, 1],
-                    offset3: [0; 3],
-                    extent: [o.width, o.height, 1],
-                };
+                let region = BufferImageCopy::color_2d(0, 0, 0, o.width, o.height);
                 (self.fx.copy_to_image)(cmd, o.buffers[slot].0, o.image, TRANSFER_DST, 1, &region);
                 o.layout = SHADER_READ;
                 self.barriers_scratch
@@ -809,14 +795,7 @@ impl Blitter {
                     1,
                     &bar(target, layout, TRANSFER_DST, 0, 0x1000),
                 );
-                let region = BufferImageCopy {
-                    offset: 0,
-                    row_length: 0,
-                    image_height: 0,
-                    sub: [1, 0, 0, 1],
-                    offset3: [0; 3],
-                    extent: [size.0, size.1, 1],
-                };
+                let region = BufferImageCopy::color_2d(0, 0, 0, size.0, size.1);
                 (fx.copy_to_image)(cmd, stage_buf, target, TRANSFER_DST, 1, &region);
                 let to = if final_layout == PRESENT_SRC {
                     0
@@ -894,14 +873,7 @@ impl Blitter {
                         1,
                         &bar(p.image, p.layout, TRANSFER_DST, 0, 0x1000),
                     );
-                    let region = BufferImageCopy {
-                        offset: 0,
-                        row_length: 0,
-                        image_height: 0,
-                        sub: [1, 0, 0, 1],
-                        offset3: [0; 3],
-                        extent: [w, h, 1],
-                    };
+                    let region = BufferImageCopy::color_2d(0, 0, 0, w, h);
                     (fx.copy_to_image)(
                         cmd,
                         p.buffers[p.staged_buf].0,
