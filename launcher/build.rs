@@ -95,7 +95,8 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 }
 
 /// Parses `[workspace] members` from root `Cargo.toml` (pure std, single- or multi-line)
-/// and returns every member that feeds the hook DLL build (`hook`, `hook_*`, `core`, `protocol`).
+/// and returns every member that feeds the hook DLL build (`hook`, `hook_*`, `base`,
+/// `core`, `protocol`).
 fn workspace_hook_crates(root: &Path) -> Vec<String> {
     let manifest_path = root.join("Cargo.toml");
     let text = std::fs::read_to_string(&manifest_path)
@@ -136,11 +137,13 @@ fn workspace_hook_crates(root: &Path) -> Vec<String> {
     }
     let crates: Vec<String> = members
         .into_iter()
-        .filter(|m| m == "hook" || m.starts_with("hook_") || m == "core" || m == "protocol")
+        .filter(|m| {
+            m == "hook" || m.starts_with("hook_") || m == "base" || m == "core" || m == "protocol"
+        })
         .collect();
     assert!(
         !crates.is_empty(),
-        "no hook/core/protocol members found in {}",
+        "no hook/base/core/protocol members found in {}",
         manifest_path.display()
     );
     crates
