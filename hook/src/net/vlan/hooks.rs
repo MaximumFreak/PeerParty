@@ -101,6 +101,7 @@ crate::sys::ffi::ffi_fn! {
         }
         // Defensive: overwrite any stale handle-reuse mark when a game thread binds `s`.
         note_socket_owner(s, false);
+        crate::net::ipfwd::forget_local_port(s);
         let Some(st) = state() else {
             return unsafe { real.call(s, name, len) };
         };
@@ -126,6 +127,7 @@ crate::sys::ffi::ffi_fn! {
             if rc == 0 {
                 let bound_port = if port != 0 { port } else { unsafe { real_sockname(s) }.map(|(a, _)| a.port()).unwrap_or(0) };
                 crate::sys::lock(&SOCKETS).insert(s, SockKind::VlanBound { is_udp, port: bound_port, v6, mcast_loop: false });
+                crate::net::ipfwd::note_local_port(s, bound_port);
                 board_port_op(st, is_udp, false, bound_port, true);
                 crate::log::throttled_key(("vlan bind", &is_udp, &bound_port), 2, |n| {
                     log!(
@@ -152,6 +154,7 @@ crate::sys::ffi::ffi_fn! {
             if rc == 0 {
                 let bound_port = if port != 0 { port } else { unsafe { real_sockname(s) }.map(|(a, _)| a.port()).unwrap_or(0) };
                 crate::sys::lock(&SOCKETS).insert(s, SockKind::LoopbackBound { is_udp, orig_ip: ip, port: bound_port });
+                crate::net::ipfwd::note_local_port(s, bound_port);
                 if ip == Ipv4Addr::LOCALHOST {
                     board_port_op(st, is_udp, true, bound_port, true);
                 }
@@ -305,9 +308,10 @@ crate::sys::ffi::ffi_fn! {
     #[inline(never)]
     pub(super) unsafe extern "system" fn detour_closesocket(s: usize) -> i32 {
         let real = CLOSESOCKET.get().unwrap();
-        // Always clear `OWN_SOCKETS` even when bypassed so recycled Windows SOCKET handles
-        // never linger as own sockets.
+        // Always clear `OWN_SOCKETS` and `ipfwd`'s local port cache even when bypassed so
+        // recycled Windows SOCKET handles never linger.
         crate::sys::lock(&OWN_SOCKETS).remove(&s);
+        crate::net::ipfwd::forget_local_port(s);
         if bypassed() {
             return unsafe { real.call(s) };
         }

@@ -778,6 +778,10 @@ impl Forwarder {
             return None;
         };
         let mut st = self.st.lock();
+        self.peer_at_locked(&mut st, ip, vlan_lookup)
+    }
+
+    fn peer_at_locked(&self, st: &mut St, ip: Ipv4Addr, vlan_lookup: bool) -> Option<PeerId> {
         let find = |st: &St| {
             let list = if vlan_lookup {
                 &st.vlan_peers
@@ -789,11 +793,11 @@ impl Forwarder {
         // A hit is kept for PEERS_FRESH (a peer that left, or one more trusted at the
         // same stand-in, shows within that); a miss looks again after 200 ms at most.
         let age = st.peers_at.map(|t| t.elapsed());
-        if let Some(p) = find(&st).filter(|_| age.is_some_and(|a| a < PEERS_FRESH)) {
+        if let Some(p) = find(st).filter(|_| age.is_some_and(|a| a < PEERS_FRESH)) {
             return Some(p);
         }
         if age.is_some_and(|a| a < Duration::from_millis(200)) {
-            return find(&st);
+            return find(st);
         }
         // Best first: `find` takes the first peer at an address (see the module docs).
         let ids = self.lan.peers_by_standing();
@@ -808,7 +812,7 @@ impl Forwarder {
         st.peers = ids.iter().map(|id| (stand_in(&id.0), *id)).collect();
         st.vlan_peers = ids.into_iter().map(|id| (vlan_ip(&id.0), id)).collect();
         st.peers_at = Some(Instant::now());
-        find(&st)
+        find(st)
     }
 
     /// The stand-in address games see for `peer` (`198.18.0.0/15`).
@@ -834,9 +838,33 @@ impl Forwarder {
     /// Where a UDP datagram from our game's port `local` to `dest` should really go,
     /// when `dest` is a peer's stand-in or virtual LAN address.
     pub fn udp_dest(&self, dest: SocketAddrV4, local: u16) -> Option<SocketAddr> {
-        let peer = self.peer_at(*dest.ip())?;
+        let ip = *dest.ip();
+        let vlan_lookup = if is_stand_in(ip) {
+            false
+        } else if is_vlan_ip(ip) {
+            true
+        } else {
+            return None;
+        };
+        let (peer, existing) = {
+            let mut st = self.st.lock();
+            let peer = self.peer_at_locked(&mut st, ip, vlan_lookup)?;
+            let key = (peer, dest.port(), local);
+            let existing = st
+                .udp
+                .get(&key)
+                .filter(|a| !a.dead.load(Ordering::Relaxed))
+                .map(|a| {
+                    a.touch();
+                    a.addr
+                });
+            (peer, existing)
+        };
         self.ensure_pump();
-        let a = self.alias(peer, dest.port(), local, *dest.ip())?;
+        if let Some(addr) = existing {
+            return Some(addr);
+        }
+        let a = self.alias(peer, dest.port(), local, ip)?;
         a.touch();
         Some(a.addr)
     }
@@ -1587,7 +1615,7 @@ impl Forwarder {
 
     /// Starts the thread that takes our packets off the engine (once).
     pub fn ensure_pump(&self) {
-        if self.pumping.swap(true, Ordering::AcqRel) {
+        if self.pumping.load(Ordering::Acquire) || self.pumping.swap(true, Ordering::AcqRel) {
             return;
         }
         let (weak, pump) = (self.me.clone(), self.pump.clone());
@@ -1595,6 +1623,7 @@ impl Forwarder {
             .name("peerparty-ipfwd".into())
             .spawn(move || {
                 let mut last_tick = Instant::now() - Duration::from_secs(1);
+                let mut batch = Vec::with_capacity(PUMP_BATCH);
                 // One pass at a time with the forwarder in hand, let go before the sleep: a
                 // forwarder nobody else holds is dropped, and the pump ends.
                 while !pump.stop.load(Ordering::Acquire) {
@@ -1613,16 +1642,20 @@ impl Forwarder {
                     // Packets first: they arrived before any close among the events. A batch
                     // at a time, so a peer that never stops sending can't keep the engine's
                     // tick and events waiting.
-                    let mut busy = false;
-                    let mut cache = PacketCache::default();
-                    for _ in 0..PUMP_BATCH {
-                        let Some(p) = me.lan.receive_where(None, |s| s.starts_with(PREFIX)) else {
-                            break;
-                        };
-                        busy = true;
-                        me.packet(p, &mut cache);
+                    batch.clear();
+                    let n = me.lan.receive_batch_where(
+                        None,
+                        PUMP_BATCH,
+                        |s| s.starts_with(PREFIX),
+                        &mut batch,
+                    );
+                    let busy = n > 0;
+                    if busy {
+                        let mut cache = PacketCache::default();
+                        for p in batch.drain(..) {
+                            me.packet(p, &mut cache);
+                        }
                     }
-                    drop(cache);
                     for ev in &events {
                         me.event(ev);
                     }

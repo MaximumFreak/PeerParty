@@ -768,6 +768,37 @@ impl Msg {
     }
 }
 
+/// Encodes `Msg::Numbered { n: 0, msg: Msg::ChanData { socket, channel, reliable, data } }`
+/// in one allocation without materializing owned `String`/`Vec<u8>` fields. Call
+/// `stamp_numbered_frame` once the session sequence number is assigned.
+pub fn encode_numbered_chan_data_unnumbered(
+    socket: &str,
+    channel: u8,
+    reliable: bool,
+    data: &[u8],
+) -> Vec<u8> {
+    let total = 20usize
+        .saturating_add(socket.len())
+        .saturating_add(data.len());
+    let mut w = W(Vec::with_capacity(total));
+    w.u8(25);
+    w.u64(0);
+    w.u8(13);
+    w.str(socket);
+    w.u8(channel);
+    w.u8(u8::from(reliable));
+    w.bytes(data);
+    w.0
+}
+
+/// Stamps the sequence number `n` into a frame produced by
+/// `encode_numbered_chan_data_unnumbered`.
+pub fn stamp_numbered_frame(frame: &mut [u8], n: u64) {
+    if frame.len() >= 9 {
+        frame[1..9].copy_from_slice(&n.to_le_bytes());
+    }
+}
+
 /// Zero-allocation decode for `Msg::ChanData`, borrowing `socket` and `data` directly
 /// from `b`. Accepts the exact same byte sequences as `Msg::decode` for `ChanData`.
 pub fn decode_chan_data_ref(b: &[u8]) -> Option<(&str, u8, bool, &[u8])> {
@@ -1235,6 +1266,35 @@ mod tests {
             },
         ] {
             assert_eq!(decode_chan_data_ref(&other.encode()), None);
+        }
+    }
+
+    #[test]
+    fn encode_numbered_chan_data_matches_msg_encode() {
+        for (n, socket, channel, reliable, payload) in [
+            (1u64, "udp", 0u8, true, b"".as_slice()),
+            (42, "steam:p2p", 7, true, b"hello reliable world".as_slice()),
+            (
+                u64::MAX,
+                "ipfwd:tcp:1",
+                255,
+                true,
+                &[0xde, 0xad, 0xbe, 0xef],
+            ),
+        ] {
+            let mut fast = encode_numbered_chan_data_unnumbered(socket, channel, reliable, payload);
+            stamp_numbered_frame(&mut fast, n);
+            let expected = Msg::Numbered {
+                n,
+                msg: Box::new(Msg::ChanData {
+                    socket: socket.into(),
+                    channel,
+                    reliable,
+                    data: payload.to_vec(),
+                }),
+            };
+            assert_eq!(fast, expected.encode());
+            assert_eq!(Msg::decode(&fast), Some(expected));
         }
     }
 }

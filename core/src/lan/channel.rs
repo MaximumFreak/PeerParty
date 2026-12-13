@@ -391,6 +391,17 @@ impl Lan {
         allow_delayed: bool,
         auto_accept: bool,
     ) -> SendResult {
+        // Pre-encode reliable channel data outside `state.lock()` in a single buffer so
+        // the critical section only stamps the sequence number and enqueues a shared Arc.
+        let mut pre_encoded = if reliable
+            && data.len().saturating_add(socket.len()).saturating_add(64) <= crate::wire::MAX_FRAME
+        {
+            Some(crate::wire::encode_numbered_chan_data_unnumbered(
+                socket, channel, reliable, data,
+            ))
+        } else {
+            None
+        };
         let mut s = self.inner.state.lock();
         if voice_socket(socket)
             && !self.public_voice()
@@ -453,13 +464,17 @@ impl Lan {
         }
         chan.traffic.note_sent(data.len());
         if reliable {
-            let msg = Msg::ChanData {
-                socket: socket.into(),
-                channel,
-                reliable,
-                data: data.to_vec(),
-            };
-            s.send_to(peer, &msg);
+            if let Some(frame) = pre_encoded.take() {
+                s.send_chan_data(peer, frame);
+            } else {
+                let msg = Msg::ChanData {
+                    socket: socket.into(),
+                    channel,
+                    reliable,
+                    data: data.to_vec(),
+                };
+                s.send_to(peer, &msg);
+            }
         } else {
             // A datagram has no number to take under the lock, and its send_to (or
             // the TCP queue it falls back to) needn't hold every other thread up.
@@ -613,6 +628,32 @@ impl Lan {
             c.traffic.note_read();
         }
         Some(p)
+    }
+
+    /// Drains up to `limit` packets on sockets `want` accepts under a single lock,
+    /// appending them into `out` in arrival order. Returns how many were drained.
+    pub fn receive_batch_where(
+        &self,
+        channel: Option<u8>,
+        limit: usize,
+        want: impl Fn(&str) -> bool,
+        out: &mut Vec<Packet>,
+    ) -> usize {
+        if limit == 0 {
+            return 0;
+        }
+        let mut s = self.inner.state.lock();
+        let start = out.len();
+        for _ in 0..limit {
+            let Some(p) = s.inbox.take(channel, &want) else {
+                break;
+            };
+            if let Some(c) = s.chans.get_mut(by(&(p.peer, p.socket.as_str()))) {
+                c.traffic.note_read();
+            }
+            out.push(p);
+        }
+        out.len() - start
     }
 
     /// `peer`, its connection's state, what went over our channels with it since the
