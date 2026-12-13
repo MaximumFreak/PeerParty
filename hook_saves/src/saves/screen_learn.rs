@@ -507,9 +507,61 @@ struct Learned {
     confirmed: HashSet<String>,
 }
 
-static LEARNED: OnceLock<Mutex<Learned>> = OnceLock::new();
-static ANY_FILES: AtomicBool = AtomicBool::new(false);
-static ANY_REGS: AtomicBool = AtomicBool::new(false);
+fn init_guesses() -> traced::Mutex<HashMap<String, Vec<Rule>>> {
+    traced::Mutex::new("saves.screen_learn.guesses", HashMap::new())
+}
+
+/// Process-global learned screen-resolution watching, caching, and on-sight guessing state.
+///
+/// # Lock ordering
+/// Lock-free atomics (`any_files`, `any_regs`, `files_full`, `guess_full`, `any_guesses`,
+/// `confirmed`) fast-path hot file/registry hooks without taking locks. All mutexes
+/// (`learned`, `files`, `regs`, `sizes`, `guessed_regs`, `guesses`) are leaf locks and are
+/// never nested with each other; `start`, `skip`, and `nt_query_key` are one-time
+/// `OnceLock` caches. Never hold any lock while performing file I/O or spawning threads.
+struct ScreenLearnState {
+    learned: OnceLock<Mutex<Learned>>,
+    any_files: AtomicBool,
+    any_regs: AtomicBool,
+    start: OnceLock<Instant>,
+    files: traced::Mutex<Vec<String>>,
+    files_full: AtomicBool,
+    regs: traced::Mutex<Vec<(String, String, u32)>>,
+    sizes: traced::Mutex<Vec<(u32, u32)>>,
+    skip: OnceLock<Vec<String>>,
+    nt_query_key: OnceLock<usize>,
+    /// Registry values recognised (key id, name), lowercase: their writes are skipped.
+    guessed_regs: traced::Mutex<Vec<(String, String)>>,
+    /// Files looked in this run, by id, and what was recognised (empty: nothing).
+    guesses: LazyLock<traced::Mutex<HashMap<String, Vec<Rule>>>>,
+    guess_full: AtomicBool,
+    any_guesses: AtomicBool,
+    confirmed: AtomicBool,
+}
+
+impl ScreenLearnState {
+    const fn new() -> Self {
+        Self {
+            learned: OnceLock::new(),
+            any_files: AtomicBool::new(false),
+            any_regs: AtomicBool::new(false),
+            start: OnceLock::new(),
+            files: traced::Mutex::new("saves.screen_learn.files", Vec::new()),
+            files_full: AtomicBool::new(false),
+            regs: traced::Mutex::new("saves.screen_learn.regs", Vec::new()),
+            sizes: traced::Mutex::new("saves.screen_learn.sizes", Vec::new()),
+            skip: OnceLock::new(),
+            nt_query_key: OnceLock::new(),
+            guessed_regs: traced::Mutex::new("saves.screen_learn.guessed_regs", Vec::new()),
+            guesses: LazyLock::new(init_guesses),
+            guess_full: AtomicBool::new(false),
+            any_guesses: AtomicBool::new(false),
+            confirmed: AtomicBool::new(false),
+        }
+    }
+}
+
+static STATE: ScreenLearnState = ScreenLearnState::new();
 
 /// A file's id: its last three path parts, lowercase, the same for every player's copy
 /// of it (vfs.rs) and the real one.
@@ -577,7 +629,7 @@ fn parse_cache(text: &str) -> Learned {
 }
 
 fn learned() -> &'static Mutex<Learned> {
-    LEARNED.get_or_init(|| {
+    STATE.learned.get_or_init(|| {
         // Our own read: not routed to a player's folder or a view.
         let was = super::BUSY.with(|b| b.replace(true));
         let l = cache_path()
@@ -585,8 +637,10 @@ fn learned() -> &'static Mutex<Learned> {
             .map(|t| parse_cache(&t))
             .unwrap_or_default();
         super::BUSY.with(|b| b.set(was));
-        ANY_FILES.store(!l.files.is_empty(), Ordering::Relaxed);
-        ANY_REGS.store(!l.regs.is_empty(), Ordering::Relaxed);
+        STATE
+            .any_files
+            .store(!l.files.is_empty(), Ordering::Relaxed);
+        STATE.any_regs.store(!l.regs.is_empty(), Ordering::Relaxed);
         if !l.files.is_empty() || !l.regs.is_empty() {
             log!(
                 "screen: {} learned place(s) of this game's resolution: read as its pane's",
@@ -618,7 +672,7 @@ pub(crate) fn rules_for(path: &str) -> Vec<Rule> {
         return Vec::new();
     }
     let l = learned();
-    if !ANY_FILES.load(Ordering::Relaxed) {
+    if !STATE.any_files.load(Ordering::Relaxed) {
         return Vec::new();
     }
     let id = file_id(path);
@@ -633,35 +687,25 @@ pub(crate) fn rules_for(path: &str) -> Vec<Rule> {
 /// Fast lock-free check for whether learned file rules exist (or the cache has not been
 /// loaded yet).
 pub(crate) fn has_file_rules() -> bool {
-    LEARNED.get().is_none() || ANY_FILES.load(Ordering::Relaxed)
+    STATE.learned.get().is_none() || STATE.any_files.load(Ordering::Relaxed)
 }
 
 /// Fast lock-free check for whether the initial file-learning window is still open and has
 /// capacity for more files.
 pub(crate) fn is_learning() -> bool {
-    !FILES_FULL.load(Ordering::Relaxed) && learning()
+    !STATE.files_full.load(Ordering::Relaxed) && learning()
 }
 
 /// Fast lock-free check for whether on-sight guessing can still match or inspect files.
 pub(crate) fn guess_active() -> bool {
-    !GUESS_FULL.load(Ordering::Acquire) || ANY_GUESSES.load(Ordering::Acquire)
+    !STATE.guess_full.load(Ordering::Acquire) || STATE.any_guesses.load(Ordering::Acquire)
 }
 
 // --- Watching ---
 
-static START: OnceLock<Instant> = OnceLock::new();
-
 fn learning() -> bool {
-    START.get_or_init(Instant::now).elapsed() <= LEARN_FOR
+    STATE.start.get_or_init(Instant::now).elapsed() <= LEARN_FOR
 }
-
-static FILES: traced::Mutex<Vec<String>> =
-    traced::Mutex::new("saves.screen_learn.files", Vec::new());
-static FILES_FULL: AtomicBool = AtomicBool::new(false);
-static REGS: traced::Mutex<Vec<(String, String, u32)>> =
-    traced::Mutex::new("saves.screen_learn.regs", Vec::new());
-static SIZES: traced::Mutex<Vec<(u32, u32)>> =
-    traced::Mutex::new("saves.screen_learn.sizes", Vec::new());
 
 pub(super) const TEXT_EXTS: &[&str] = &[
     "ini",
@@ -701,8 +745,7 @@ pub(crate) fn text_like(path: &str) -> bool {
 
 /// Folders whose files aren't the game's settings: Windows', and PeerParty's own copies.
 fn not_the_games(lower: &str) -> bool {
-    static SKIP: OnceLock<Vec<String>> = OnceLock::new();
-    let skip = SKIP.get_or_init(|| {
+    let skip = STATE.skip.get_or_init(|| {
         let mut v = Vec::new();
         if let Some(r) = std::env::var_os("SystemRoot") {
             v.push(format!("{}\\", r.to_string_lossy().to_lowercase()));
@@ -725,12 +768,12 @@ pub(crate) fn note_read(path: &str) {
     if not_the_games(&lower) {
         return;
     }
-    let mut f = crate::sys::lock(&FILES);
+    let mut f = crate::sys::lock(&STATE.files);
     if f.len() < MAX_FILES && !f.iter().any(|p| p.eq_ignore_ascii_case(path)) {
         f.push(path.to_owned());
     }
     if f.len() >= MAX_FILES {
-        FILES_FULL.store(true, Ordering::Relaxed);
+        STATE.files_full.store(true, Ordering::Relaxed);
     }
 }
 
@@ -745,7 +788,7 @@ pub fn note_frames(w: u32, h: u32) {
         return;
     }
     {
-        let mut s = crate::sys::lock(&SIZES);
+        let mut s = crate::sys::lock(&STATE.sizes);
         if s.contains(&(w, h)) || s.len() >= 6 {
             return;
         }
@@ -761,7 +804,7 @@ pub fn note_frames(w: u32, h: u32) {
 }
 
 fn learn(w: u32, h: u32) {
-    let files: Vec<String> = crate::sys::lock(&FILES).clone();
+    let files: Vec<String> = crate::sys::lock(&STATE.files).clone();
     let l = learned();
     for path in files {
         let Ok(meta) = std::fs::metadata(&path) else {
@@ -798,7 +841,7 @@ fn learn(w: u32, h: u32) {
                 !known
             };
             if added {
-                ANY_FILES.store(true, Ordering::Relaxed);
+                STATE.any_files.store(true, Ordering::Relaxed);
                 match &r {
                     Rule::Pair(a, b) => remember(&format!("file\t{id}\tpair\t{a}\t{b}")),
                     Rule::Joined(k) => remember(&format!("file\t{id}\tjoined\t{k}")),
@@ -810,7 +853,7 @@ fn learn(w: u32, h: u32) {
             }
         }
     }
-    let regs = crate::sys::lock(&REGS).clone();
+    let regs = crate::sys::lock(&STATE.regs).clone();
     let mut pairs = Vec::new();
     for (k, a, av) in &regs {
         if *av != w {
@@ -843,7 +886,7 @@ fn learn(w: u32, h: u32) {
             !known
         };
         if added {
-            ANY_REGS.store(true, Ordering::Relaxed);
+            STATE.any_regs.store(true, Ordering::Relaxed);
             remember(&format!("reg\t{}\t{}\t{}", p.0, p.1, p.2));
             log!(
                 "screen: learned that the game keeps its resolution in registry values {}\\{}/{} (they hold the {w}x{h} it draws at): from now on a split-screen copy reads them as its pane's",
@@ -876,8 +919,7 @@ fn key_path(key: isize) -> Option<String> {
         return Some(format!("hkey{low:x}"));
     }
     type QueryKey = unsafe extern "system" fn(isize, u32, *mut u8, u32, *mut u32) -> i32;
-    static F: OnceLock<usize> = OnceLock::new();
-    let f = *F.get_or_init(|| {
+    let f = *STATE.nt_query_key.get_or_init(|| {
         use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
         let m = unsafe { GetModuleHandleW(crate::sys::win::wide("ntdll.dll").as_ptr()) };
         crate::sys::win::proc_addr(m, c"NtQueryKey").unwrap_or(0)
@@ -926,7 +968,7 @@ fn key_id(key: isize, sub: Option<&str>) -> String {
 /// Which side a learned registry value is (true: the width), for key `id`, name `n`.
 fn learned_reg(id: &str, n: &str) -> Option<bool> {
     let l = learned();
-    if !ANY_REGS.load(Ordering::Relaxed) {
+    if !STATE.any_regs.load(Ordering::Relaxed) {
         return None;
     }
     crate::sys::lock(l).regs.iter().find_map(|(k, a, b)| {
@@ -996,7 +1038,7 @@ pub fn reg_read(
         let nv = if is_w { pw } else { ph };
         unsafe { (data as *mut u32).write_unaligned(nv) };
         let first = {
-            let mut g = crate::sys::lock(&GUESSED_REGS);
+            let mut g = crate::sys::lock(&STATE.guessed_regs);
             !g.contains(&(id.clone(), lower.clone())) && {
                 g.push((id.clone(), lower.clone()));
                 true
@@ -1012,7 +1054,7 @@ pub fn reg_read(
     if !learning() || !crate::config::screen_on("learned") {
         return;
     }
-    let mut r = crate::sys::lock(&REGS);
+    let mut r = crate::sys::lock(&STATE.regs);
     if r.len() < MAX_REG && !r.iter().any(|(k, n, _)| *k == id && *n == lower) {
         r.push((id, lower, v));
     }
@@ -1021,9 +1063,9 @@ pub fn reg_read(
 /// Whether a write of registry value `name` under `key` doesn't happen: a learned
 /// resolution value isn't saved from split screen (the single-window one stays).
 pub fn reg_skip_write(key: isize, name: Option<String>) -> bool {
-    if !ANY_REGS.load(Ordering::Relaxed)
-        && LEARNED.get().is_some()
-        && crate::sys::lock(&GUESSED_REGS).is_empty()
+    if !STATE.any_regs.load(Ordering::Relaxed)
+        && STATE.learned.get().is_some()
+        && crate::sys::lock(&STATE.guessed_regs).is_empty()
     {
         return false;
     }
@@ -1033,7 +1075,7 @@ pub fn reg_skip_write(key: isize, name: Option<String>) -> bool {
         return false;
     }
     let id = key_id(key, None);
-    let guessed = crate::sys::lock(&GUESSED_REGS)
+    let guessed = crate::sys::lock(&STATE.guessed_regs)
         .iter()
         .any(|(k, n)| *k == id && *n == lower);
     if !guessed && (learned_reg(&id, &lower).is_none() || !crate::config::screen_on("learned")) {
@@ -1055,16 +1097,6 @@ const MAX_GUESSES: usize = 2;
 const MAX_GUESS_FILES: usize = 48;
 /// Runs a guess may go unconfirmed in before it's dropped.
 const GUESS_TRIES: u32 = 3;
-
-/// Registry values recognised (key id, name), lowercase: their writes are skipped.
-static GUESSED_REGS: traced::Mutex<Vec<(String, String)>> =
-    traced::Mutex::new("saves.screen_learn.guessed_regs", Vec::new());
-/// Files looked in this run, by id, and what was recognised (empty: nothing).
-static GUESSES: LazyLock<traced::Mutex<HashMap<String, Vec<Rule>>>> =
-    LazyLock::new(|| traced::Mutex::new("saves.screen_learn.guesses", Default::default()));
-static GUESS_FULL: AtomicBool = AtomicBool::new(false);
-static ANY_GUESSES: AtomicBool = AtomicBool::new(false);
-static CONFIRMED: AtomicBool = AtomicBool::new(false);
 
 /// Pure helper: a width that may be a display mode's.
 pub(crate) fn display_w(v: u32) -> bool {
@@ -1281,10 +1313,10 @@ pub(crate) fn guessed_for(path: &str) -> Vec<Rule> {
         return Vec::new();
     }
     let id = file_id(path);
-    if let Some(r) = crate::sys::lock(&GUESSES).get(&id) {
+    if let Some(r) = crate::sys::lock(&STATE.guesses).get(&id) {
         return r.clone();
     }
-    if crate::sys::lock(&GUESSES).len() >= MAX_GUESS_FILES {
+    if crate::sys::lock(&STATE.guesses).len() >= MAX_GUESS_FILES {
         return Vec::new();
     }
     let dropped = {
@@ -1306,13 +1338,13 @@ pub(crate) fn guessed_for(path: &str) -> Vec<Rule> {
             .unwrap_or_default()
     };
     if !rules.is_empty() {
-        ANY_GUESSES.store(true, Ordering::Release);
+        STATE.any_guesses.store(true, Ordering::Release);
     }
     {
-        let mut guesses = crate::sys::lock(&GUESSES);
+        let mut guesses = crate::sys::lock(&STATE.guesses);
         guesses.insert(id.clone(), rules.clone());
         if guesses.len() >= MAX_GUESS_FILES {
-            GUESS_FULL.store(true, Ordering::Release);
+            STATE.guess_full.store(true, Ordering::Release);
         }
     }
     if !rules.is_empty() {
@@ -1331,12 +1363,12 @@ pub(crate) fn guessed_for(path: &str) -> Vec<Rule> {
 /// The game's frames came at its pane's size: the files whose saved resolution was
 /// recognised this run are kept as right (once a run, off the game's thread).
 fn confirm_guesses() {
-    let ids: Vec<String> = crate::sys::lock(&GUESSES)
+    let ids: Vec<String> = crate::sys::lock(&STATE.guesses)
         .iter()
         .filter(|(_, r)| !r.is_empty())
         .map(|(i, _)| i.clone())
         .collect();
-    if ids.is_empty() || CONFIRMED.swap(true, Ordering::Relaxed) {
+    if ids.is_empty() || STATE.confirmed.swap(true, Ordering::Relaxed) {
         return;
     }
     let _ = std::thread::Builder::new().name("peerparty-screen-confirm".into()).spawn(move || {

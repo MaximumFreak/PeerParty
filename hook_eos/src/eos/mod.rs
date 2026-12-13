@@ -53,7 +53,62 @@ pub(crate) fn lan() -> Option<&'static Lan> {
 // ---- callbacks, always run from EOS_Platform_Tick ----
 
 type Later = Box<dyn FnOnce() + Send>;
-static LATER: Mutex<Vec<Later>> = Mutex::new("eos.later", Vec::new());
+
+fn init_listeners() -> Mutex<BTreeMap<u64, Listener>> {
+    Mutex::new("eos.listeners", BTreeMap::new())
+}
+
+fn init_owned() -> Mutex<BTreeMap<usize, Owned>> {
+    Mutex::new("eos.owned", BTreeMap::new())
+}
+
+fn init_ours() -> Mutex<std::collections::HashMap<String, bool>> {
+    Mutex::new("eos.ours", std::collections::HashMap::new())
+}
+
+fn init_noted() -> Mutex<HashSet<String>> {
+    Mutex::new("eos.noted", HashSet::new())
+}
+
+/// Process-global EOS LAN runtime state (callback queues, listeners, owned handles, and
+/// export-resolution caches).
+///
+/// # Lock ordering
+/// Never hold any lock while invoking queued `Later` closures or registered `Listener`
+/// callbacks:
+/// 1. `due` -> `later` (only in `run_later`, which drains expired `due` entries into `later`).
+/// 2. `listeners`, `owned`, `ours`, `noted` — leaf locks, never nested with each other or
+///    with `due`/`later`.
+///
+/// `ticks` is a lock-free atomic counter; `product` is initialized once via `OnceLock`.
+struct EosState {
+    later: Mutex<Vec<Later>>,
+    due: Mutex<Vec<(Instant, Later)>>,
+    listeners: LazyLock<Mutex<BTreeMap<u64, Listener>>>,
+    /// Handed-out values by start address.
+    owned: LazyLock<Mutex<BTreeMap<usize, Owned>>>,
+    ticks: AtomicU32,
+    product: OnceLock<String>,
+    ours: LazyLock<Mutex<std::collections::HashMap<String, bool>>>,
+    noted: LazyLock<Mutex<HashSet<String>>>,
+}
+
+impl EosState {
+    const fn new() -> Self {
+        Self {
+            later: Mutex::new("eos.later", Vec::new()),
+            due: Mutex::new("eos.due", Vec::new()),
+            listeners: LazyLock::new(init_listeners),
+            owned: LazyLock::new(init_owned),
+            ticks: AtomicU32::new(0),
+            product: OnceLock::new(),
+            ours: LazyLock::new(init_ours),
+            noted: LazyLock::new(init_noted),
+        }
+    }
+}
+
+static STATE: EosState = EosState::new();
 
 /// The ProductUserId string `peer` has in this process, as `EOS_ProductUserId_ToString` writes
 /// it: what a game gets for its player and hands back to `EOS_RTC_JoinRoom` and the like.
@@ -63,15 +118,13 @@ pub fn product_user_id(peer: PeerId) -> String {
 
 /// Runs `f` on the next tick, the way EOS completes every async call.
 pub(crate) fn later(f: impl FnOnce() + Send + 'static) {
-    crate::sys::lock(&LATER).push(Box::new(f));
+    crate::sys::lock(&STATE.later).push(Box::new(f));
 }
-
-static DUE: Mutex<Vec<(Instant, Later)>> = Mutex::new("eos.due", Vec::new());
 
 /// Runs `f` on the first tick after `wait`. For calls a LAN finishes so much faster than
 /// Epic's servers that games racing their own UI against them break.
 pub(crate) fn later_after(wait: Duration, f: impl FnOnce() + Send + 'static) {
-    crate::sys::lock(&DUE).push((Instant::now() + wait, Box::new(f)));
+    crate::sys::lock(&STATE.due).push((Instant::now() + wait, Box::new(f)));
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,9 +174,6 @@ struct Listener {
     socket: Option<String>,
 }
 
-static LISTENERS: LazyLock<Mutex<BTreeMap<u64, Listener>>> =
-    LazyLock::new(|| Mutex::new("eos.listeners", Default::default()));
-
 pub(crate) fn add_listener(
     kind: Kind,
     func: usize,
@@ -133,8 +183,8 @@ pub(crate) fn add_listener(
     if func == 0 {
         return 0;
     }
-    let id = fail::NEXT_NOTIFY.fetch_add(1, Ordering::Relaxed);
-    crate::sys::lock(&LISTENERS).insert(
+    let id = fail::next_notify();
+    crate::sys::lock(&STATE.listeners).insert(
         id,
         Listener {
             kind,
@@ -147,17 +197,18 @@ pub(crate) fn add_listener(
 }
 
 pub(crate) fn remove_listener(id: u64) {
-    crate::sys::lock(&LISTENERS).remove(&id);
+    crate::sys::lock(&STATE.listeners).remove(&id);
 }
 
 /// Whether listener `id` is still registered (not removed since it was added).
 pub(crate) fn listener_registered(id: u64) -> bool {
-    crate::sys::lock(&LISTENERS).contains_key(&id)
+    crate::sys::lock(&STATE.listeners).contains_key(&id)
 }
 
 /// (function, client data) for each listener of `kind` that wants `socket`.
 pub(crate) fn listeners(kind: Kind, socket: Option<&str>) -> Vec<(usize, usize)> {
-    LISTENERS
+    STATE
+        .listeners
         .lock()
         .values()
         .filter(|l| l.kind == kind)
@@ -189,17 +240,13 @@ struct Owned {
 // The values are plain C structs that only this registry touches.
 unsafe impl Send for Owned {}
 
-/// Handed-out values by start address.
-static OWNED: LazyLock<Mutex<BTreeMap<usize, Owned>>> =
-    LazyLock::new(|| Mutex::new("eos.owned", Default::default()));
-
 /// Keeps `value` (and the strings it points into) alive until `release`. The game may
 /// be given a field inside it (an attribute with its data beside it), so `release`
 /// takes any address within the value.
 pub(crate) fn hand_out<T: 'static>(value: T, strings: Vec<std::ffi::CString>) -> usize {
     let b = Box::new(value);
     let p = &*b as *const T as usize;
-    crate::sys::lock(&OWNED).insert(
+    crate::sys::lock(&STATE.owned).insert(
         p,
         Owned {
             len: std::mem::size_of::<T>().max(1),
@@ -212,7 +259,7 @@ pub(crate) fn hand_out<T: 'static>(value: T, strings: Vec<std::ffi::CString>) ->
 
 /// Frees the handed-out value `p` points into (the game's `*_Release`).
 pub(crate) fn release(p: usize) {
-    let mut owned = crate::sys::lock(&OWNED);
+    let mut owned = crate::sys::lock(&STATE.owned);
     let start = owned
         .range(..=p)
         .next_back()
@@ -250,10 +297,12 @@ pub(crate) fn trace(name: &str, detail: impl FnOnce() -> String) {
     crate::log::throttled(name, 4, |n| log!("eos-lan call {name} n={n} {}", detail()));
 }
 
-static TICKS: AtomicU32 = AtomicU32::new(0);
-
 fn pump() {
-    if TICKS.fetch_add(1, Ordering::Relaxed).is_multiple_of(256) {
+    if STATE
+        .ticks
+        .fetch_add(1, Ordering::Relaxed)
+        .is_multiple_of(256)
+    {
         crate::host::swap::patch_imports();
     }
     run_later();
@@ -269,8 +318,8 @@ fn pump() {
 pub(super) fn run_later() {
     {
         let now = Instant::now();
-        let mut due = crate::sys::lock(&DUE);
-        let mut ready = crate::sys::lock(&LATER);
+        let mut due = crate::sys::lock(&STATE.due);
+        let mut ready = crate::sys::lock(&STATE.later);
         let mut i = 0;
         while i < due.len() {
             if due[i].0 <= now {
@@ -282,7 +331,7 @@ pub(super) fn run_later() {
     }
     // A callback may queue more; bound the rounds so a loop can't stall the frame.
     for _ in 0..8 {
-        let batch = std::mem::take(&mut *crate::sys::lock(&LATER));
+        let batch = std::mem::take(&mut *crate::sys::lock(&STATE.later));
         if batch.is_empty() {
             return;
         }
@@ -364,11 +413,9 @@ pub fn takes_presence_joins() -> bool {
     presence::takes_joins()
 }
 
-static PRODUCT: OnceLock<String> = OnceLock::new();
-
 /// The EOS product id the game created its platform with.
 pub(crate) fn product_id() -> String {
-    PRODUCT.get().cloned().unwrap_or_default()
+    STATE.product.get().cloned().unwrap_or_default()
 }
 
 // ---- which function answers a name ----
@@ -460,19 +507,17 @@ fn interface_of(name: &str) -> Option<&str> {
 /// Whether the LAN layer answers functions of `name`'s interface (so its handles there
 /// are PeerParty's): some function of the table with that prefix is answered.
 fn lan_interface(name: &str) -> bool {
-    static OURS: LazyLock<Mutex<std::collections::HashMap<String, bool>>> =
-        LazyLock::new(|| Mutex::new("eos.ours", Default::default()));
     let Some(prefix) = interface_of(name) else {
         return false;
     };
-    if let Some(v) = crate::sys::lock(&OURS).get(prefix) {
+    if let Some(v) = crate::sys::lock(&STATE.ours).get(prefix) {
         return *v;
     }
     let v = table::TABLE
         .iter()
         .filter(|(n, _, _)| n.starts_with(prefix))
         .any(|(n, _, _)| lan_answer(n).is_some());
-    crate::sys::lock(&OURS).insert(prefix.to_string(), v);
+    crate::sys::lock(&STATE.ours).insert(prefix.to_string(), v);
     v
 }
 
@@ -490,11 +535,8 @@ fn guess(name: &str) -> (fail::Class, u8) {
     }
 }
 
-static NOTED: LazyLock<Mutex<HashSet<String>>> =
-    LazyLock::new(|| Mutex::new("eos.noted", Default::default()));
-
 fn note(name: &str, what: &str) {
-    if crate::sys::lock(&NOTED).insert(name.to_string()) {
+    if crate::sys::lock(&STATE.noted).insert(name.to_string()) {
         log!("eos-lan {name}: {what}");
     }
 }
@@ -503,12 +545,28 @@ fn note(name: &str, what: &str) {
 
 type PlatformCreateFn = unsafe extern "system" fn(*const abi::PlatformOptions) -> usize;
 type PlatformTickFn = unsafe extern "system" fn(usize);
-
-static CREATE: OnceLock<GenericDetour<PlatformCreateFn>> = OnceLock::new();
-static TICK: OnceLock<GenericDetour<PlatformTickFn>> = OnceLock::new();
-
 type RestartCheckFn = unsafe extern "system" fn(usize) -> i32;
-static RESTART_CHECK: OnceLock<GenericDetour<RestartCheckFn>> = OnceLock::new();
+
+/// Detours armed on the real EOS SDK's platform lifecycle exports.
+struct EosDetours {
+    create: OnceLock<GenericDetour<PlatformCreateFn>>,
+    tick: OnceLock<GenericDetour<PlatformTickFn>>,
+    restart_check: OnceLock<GenericDetour<RestartCheckFn>>,
+    logged_restart_check: std::sync::Once,
+}
+
+impl EosDetours {
+    const fn new() -> Self {
+        Self {
+            create: OnceLock::new(),
+            tick: OnceLock::new(),
+            restart_check: OnceLock::new(),
+            logged_restart_check: std::sync::Once::new(),
+        }
+    }
+}
+
+static DETOURS: EosDetours = EosDetours::new();
 
 /// EOS_Platform_CheckForLauncherAndRestart: a game asks whether Epic's launcher started
 /// it, and if not, the SDK starts it again through the launcher and the game quits. One
@@ -521,7 +579,7 @@ pub fn answer_restart_check(exports: &[Export]) -> Option<usize> {
         .find(|e| e.name == "EOS_Platform_CheckForLauncherAndRestart")?;
     let target: RestartCheckFn = unsafe { std::mem::transmute(e.addr) };
     arm(
-        &RESTART_CHECK,
+        &DETOURS.restart_check,
         target,
         detour_restart_check,
         "EOS_Platform_CheckForLauncherAndRestart",
@@ -531,8 +589,7 @@ pub fn answer_restart_check(exports: &[Export]) -> Option<usize> {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_restart_check(_platform: usize) -> i32 {
-        static ONCE: std::sync::Once = std::sync::Once::new();
-        ONCE.call_once(|| log!("eos: the game asked to restart through Epic's launcher; told to carry on (PeerParty started it)"));
+        DETOURS.logged_restart_check.call_once(|| log!("eos: the game asked to restart through Epic's launcher; told to carry on (PeerParty started it)"));
         abi::result::NO_CHANGE
     }
 }
@@ -552,13 +609,18 @@ pub fn attach(base: usize, module_name: &str, exports: &[Export]) -> HashSet<usi
     let mut skip = HashSet::new();
     if let Some(e) = exports.iter().find(|e| e.name == "EOS_Platform_Create") {
         let target: PlatformCreateFn = unsafe { std::mem::transmute(e.addr) };
-        if arm(&CREATE, target, detour_create, "EOS_Platform_Create") {
+        if arm(
+            &DETOURS.create,
+            target,
+            detour_create,
+            "EOS_Platform_Create",
+        ) {
             skip.insert(e.addr as usize);
         }
     }
     if let Some(e) = exports.iter().find(|e| e.name == "EOS_Platform_Tick") {
         let target: PlatformTickFn = unsafe { std::mem::transmute(e.addr) };
-        if arm(&TICK, target, detour_tick, "EOS_Platform_Tick") {
+        if arm(&DETOURS.tick, target, detour_tick, "EOS_Platform_Tick") {
             skip.insert(e.addr as usize);
         }
     }
@@ -580,11 +642,13 @@ crate::sys::ffi::ffi_fn! {
             unsafe { ids::text((*options).ProductId) }
         };
         if let Some(p) = &product {
-            let _ = PRODUCT.set(p.clone());
+            let _ = STATE.product.set(p.clone());
         }
         lan();
         crate::host::swap::patch_imports();
-        let Some(hook) = CREATE.get() else { return 0 };
+        let Some(hook) = DETOURS.create.get() else {
+            return 0;
+        };
         let platform = unsafe { hook.call(options) };
         log!(
             "eos-lan EOS_Platform_Create product={} -> {platform:#x}",
@@ -596,7 +660,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_tick(platform: usize) {
-        if let Some(hook) = TICK.get() {
+        if let Some(hook) = DETOURS.tick.get() {
             unsafe { hook.call(platform) };
         }
         let _ = std::panic::catch_unwind(pump);
@@ -650,7 +714,7 @@ mod tests {
             data: [u64; 4],
             info: u32,
         }
-        let held = |p: usize| crate::sys::lock(&OWNED).contains_key(&p);
+        let held = |p: usize| crate::sys::lock(&STATE.owned).contains_key(&p);
         let p = hand_out(
             Pair {
                 data: [0; 4],

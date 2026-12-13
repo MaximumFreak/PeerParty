@@ -53,12 +53,56 @@ const STATUS_LEFT: i32 = 1;
 const AUDIO_HANDLE: usize = 0x5050_A0D0;
 const DATA_HANDLE: usize = 0x5050_DA7A;
 
-/// The game uses lobby voice rooms.
-static LOBBY_VOICE: AtomicBool = AtomicBool::new(false);
-/// Lobby ids whose room we're in, and lobbies whose room the game left by hand.
-static LOBBY_ROOMS: LazyLock<Mutex<HashMap<String, bool>>> =
-    LazyLock::new(|| Mutex::new("eos.rtc.lobby_rooms", Default::default()));
-static LOCAL: AtomicUsize = AtomicUsize::new(0);
+fn init_lobby_rooms() -> Mutex<HashMap<String, bool>> {
+    Mutex::new("eos.rtc.lobby_rooms", HashMap::new())
+}
+
+fn init_lobby_wishes() -> Mutex<HashMap<String, RoomWish>> {
+    Mutex::new("eos.rtc.lobby_wishes", HashMap::new())
+}
+
+fn init_kept() -> Mutex<HashMap<(bool, String, String, bool), usize>> {
+    Mutex::new("eos.rtc.kept", HashMap::new())
+}
+
+/// Process-global EOS RTC / lobby voice state and cached device info pointers.
+///
+/// # Lock ordering
+/// `lobby_rooms`, `lobby_wishes`, `kept`, and `last_sync` are leaf locks, never nested with
+/// each other and never held while invoking voice backend calls or game callbacks.
+/// `lobby_voice`, `local`, and `devices_seen` are lock-free atomics; `audio_init` runs once
+/// via `Once`.
+struct RtcState {
+    /// The game uses lobby voice rooms.
+    lobby_voice: AtomicBool,
+    /// Lobby ids whose room we're in, and lobbies whose room the game left by hand.
+    lobby_rooms: LazyLock<Mutex<HashMap<String, bool>>>,
+    local: AtomicUsize,
+    /// What the game asked for each lobby's room (CreateLobby's or JoinRTCRoom's
+    /// LocalRTCOptions); a lobby not here gets the SDK's defaults.
+    lobby_wishes: LazyLock<Mutex<HashMap<String, RoomWish>>>,
+    audio_init: std::sync::Once,
+    kept: LazyLock<Mutex<HashMap<(bool, String, String, bool), usize>>>,
+    devices_seen: std::sync::atomic::AtomicU64,
+    last_sync: Mutex<Option<std::time::Instant>>,
+}
+
+impl RtcState {
+    const fn new() -> Self {
+        Self {
+            lobby_voice: AtomicBool::new(false),
+            lobby_rooms: LazyLock::new(init_lobby_rooms),
+            local: AtomicUsize::new(0),
+            lobby_wishes: LazyLock::new(init_lobby_wishes),
+            audio_init: std::sync::Once::new(),
+            kept: LazyLock::new(init_kept),
+            devices_seen: std::sync::atomic::AtomicU64::new(0),
+            last_sync: Mutex::new("eos.rtc.last", None),
+        }
+    }
+}
+
+static STATE: RtcState = RtcState::new();
 
 fn key(room: &str) -> String {
     format!("eos:{room}")
@@ -69,7 +113,7 @@ pub(crate) fn lobby_room(lobby: &str) -> String {
 }
 
 fn local() -> usize {
-    match LOCAL.load(Ordering::Relaxed) {
+    match STATE.local.load(Ordering::Relaxed) {
         0 => lan().map(|l| ids::puid(l.me())).unwrap_or(0),
         v => v,
     }
@@ -123,18 +167,13 @@ impl RoomWish {
     }
 }
 
-/// What the game asked for each lobby's room (CreateLobby's or JoinRTCRoom's
-/// LocalRTCOptions); a lobby not here gets the SDK's defaults.
-static LOBBY_WISHES: LazyLock<Mutex<HashMap<String, RoomWish>>> =
-    LazyLock::new(|| Mutex::new("eos.rtc.lobby_wishes", Default::default()));
-
 /// The game created a lobby with a voice room (`lobby`), or asked for one's room again;
 /// `options` is its LocalRTCOptions.
 pub(crate) fn lobby_voice_for(lobby: &str, options: usize) {
-    if !LOBBY_VOICE.swap(true, Ordering::Relaxed) {
+    if !STATE.lobby_voice.swap(true, Ordering::Relaxed) {
         log_once("lobby voice rooms on");
     }
-    let mut w = crate::sys::lock(&LOBBY_WISHES);
+    let mut w = crate::sys::lock(&STATE.lobby_wishes);
     if w.len() < 256 || w.contains_key(lobby) {
         w.insert(lobby.to_string(), RoomWish::of(options));
     }
@@ -142,7 +181,7 @@ pub(crate) fn lobby_voice_for(lobby: &str, options: usize) {
 
 /// The game created a lobby with a voice room (its id not known yet): rooms are on.
 pub(crate) fn lobby_voice(_options: usize) {
-    if !LOBBY_VOICE.swap(true, Ordering::Relaxed) {
+    if !STATE.lobby_voice.swap(true, Ordering::Relaxed) {
         log_once("lobby voice rooms on");
     }
 }
@@ -232,8 +271,7 @@ pub(super) fn resolve(name: &str) -> Option<usize> {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_audio(_h: usize) -> usize {
         // EOS plays on the system's default devices until the game picks others.
-        static FIRST: std::sync::Once = std::sync::Once::new();
-        FIRST.call_once(|| {
+        STATE.audio_init.call_once(|| {
             voice::choose_device(false, voice::Choice::System);
             voice::choose_device(true, voice::Choice::System);
             voice::watch_devices();
@@ -363,7 +401,7 @@ crate::sys::ffi::ffi_fn! {
         let Some((room, voice_key)) = join_target(o) else {
             return complete(cb, cd, INVALID_PARAMETERS, o.LocalUserId, "", NoRoomOptions { count: 0, options: 0 });
         };
-        LOCAL.store(o.LocalUserId, Ordering::Relaxed);
+        STATE.local.store(o.LocalUserId, Ordering::Relaxed);
         voice::join(lan, &voice_key, o.bManualAudioInputEnabled == 0, o.bManualAudioOutputEnabled == 0);
         trace("EOS_RTC_JoinRoom", || format!("{room} flags={:#x}", o.Flags));
         complete(cb, cd, SUCCESS, o.LocalUserId, &room, NoRoomOptions { count: 0, options: 0 });
@@ -739,8 +777,6 @@ crate::sys::ffi::ffi_fn! {
 fn device_by_index(o: *const IndexOptions, output: bool) -> usize {
     struct Kept(DeviceInfo);
     unsafe impl Send for Kept {}
-    static KEPT: LazyLock<Mutex<HashMap<(bool, String, String, bool), usize>>> =
-        LazyLock::new(|| Mutex::new("eos.rtc.kept", Default::default()));
     if o.is_null() {
         return 0;
     }
@@ -750,7 +786,7 @@ fn device_by_index(o: *const IndexOptions, output: bool) -> usize {
     else {
         return 0;
     };
-    let mut kept = crate::sys::lock(&KEPT);
+    let mut kept = crate::sys::lock(&STATE.kept);
     *kept
         .entry((output, e.id.clone(), e.name.clone(), default))
         .or_insert_with(|| {
@@ -857,9 +893,8 @@ crate::sys::ffi::ffi_fn! {
 
 /// Windows' devices changed since the last look: AudioDevicesChanged.
 fn devices_changed() {
-    static SEEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let now = voice::devices_version();
-    let before = SEEN.swap(now, Ordering::Relaxed);
+    let before = STATE.devices_seen.swap(now, Ordering::Relaxed);
     if before == 0 || before == now {
         return;
     }
@@ -1060,7 +1095,7 @@ crate::sys::ffi::ffi_fn! {
             return lobby_done(cb, cd, NOT_FOUND, &lobby);
         }
         lobby_voice_for(&lobby, o.LocalRTCOptions);
-        crate::sys::lock(&LOBBY_ROOMS).remove(&lobby);
+        crate::sys::lock(&STATE.lobby_rooms).remove(&lobby);
         // Now, not when the tick's throttle next lets it: the game hears it's in.
         sync_lobby_rooms_now();
         lobby_done(cb, cd, SUCCESS, &lobby);
@@ -1076,7 +1111,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(lan) = lan() else { return lobby_done(cb, cd, NOT_FOUND, &lobby) };
         let left = voice::leave(lan, &key(&lobby_room(&lobby)));
         if left {
-            crate::sys::lock(&LOBBY_ROOMS).insert(lobby.clone(), false);
+            crate::sys::lock(&STATE.lobby_rooms).insert(lobby.clone(), false);
             fire_lobby_room(&lobby, false);
         }
         lobby_done(cb, cd, if left { SUCCESS } else { NOT_FOUND }, &lobby);
@@ -1111,9 +1146,8 @@ fn fire_lobby_room(lobby: &str, connected: bool) {
 /// its room by hand), left with it.
 fn sync_lobby_rooms() {
     // Every tick: looked at four times a second at most.
-    static LAST: Mutex<Option<std::time::Instant>> = Mutex::new("eos.rtc.last", None);
     {
-        let mut last = crate::sys::lock(&LAST);
+        let mut last = crate::sys::lock(&STATE.last_sync);
         if last.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(250)) {
             return;
         }
@@ -1133,7 +1167,7 @@ fn sync_lobby_rooms_now() {
         .collect();
     let mut changes = Vec::new();
     {
-        let mut rooms = crate::sys::lock(&LOBBY_ROOMS);
+        let mut rooms = crate::sys::lock(&STATE.lobby_rooms);
         for l in &lobbies {
             if !rooms.contains_key(l) {
                 rooms.insert(l.clone(), true);
@@ -1154,7 +1188,7 @@ fn sync_lobby_rooms_now() {
     for (l, join) in changes {
         let room = key(&lobby_room(&l));
         if join {
-            let wish = crate::sys::lock(&LOBBY_WISHES)
+            let wish = crate::sys::lock(&STATE.lobby_wishes)
                 .get(&l)
                 .copied()
                 .unwrap_or_default();
@@ -1163,7 +1197,7 @@ fn sync_lobby_rooms_now() {
                 voice::set_sending(&room, false);
             }
         } else {
-            crate::sys::lock(&LOBBY_WISHES).remove(&l);
+            crate::sys::lock(&STATE.lobby_wishes).remove(&l);
             voice::leave(lan, &room);
         }
         fire_lobby_room(&l, join);

@@ -35,35 +35,68 @@ const HKCU: isize = 0x8000_0001u32 as i32 as isize;
 /// Access that writes: set value, create subkey (KEY_WRITE, KEY_ALL_ACCESS), delete.
 const WRITE_ACCESS: u32 = 0x2 | 0x4 | 0x1_0000 | 0x0200_0000 | 0x1000_0000 | 0x4000_0000;
 
-/// Handles the game holds to `HKCU\Software` itself: a key opened under one is a path
-/// under `Software`.
-static SOFTWARE: LazyLock<Mutex<HashSet<isize>>> =
-    LazyLock::new(|| Mutex::new("saves.registry.software", Default::default()));
-/// How many: none nearly always, and then every RegCloseKey and every open under some
-/// other key passes without the lock.
-static SOFTWARE_LEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+fn init_software() -> Mutex<HashSet<isize>> {
+    Mutex::new("saves.registry.software", HashSet::new())
+}
 
-/// `h` is a handle to `HKCU\Software` itself (`SOFTWARE`).
+fn init_told_passthrough() -> Mutex<HashSet<String>> {
+    Mutex::new("saves.registry.told", HashSet::new())
+}
+
+/// Process-global registry hook arming, `HKCU\Software` handle tracking, and log-once state.
+///
+/// # Lock ordering
+/// `software` and `told_passthrough` are independent leaf locks, never nested with each
+/// other or held across Win32 registry calls. `software_len` is a lock-free fast-path
+/// counter paired with `software`; `told` and `armed` are lock-free atomics. TLS `BUSY`
+/// guards re-entrancy on hooked registry APIs.
+struct RegistryState {
+    /// Handles the game holds to `HKCU\Software` itself: a key opened under one is a path
+    /// under `Software`.
+    software: LazyLock<Mutex<HashSet<isize>>>,
+    /// How many: none nearly always, and then every RegCloseKey and every open under some
+    /// other key passes without the lock.
+    software_len: std::sync::atomic::AtomicUsize,
+    told: AtomicBool,
+    armed: AtomicBool,
+    told_passthrough: LazyLock<Mutex<HashSet<String>>>,
+}
+
+impl RegistryState {
+    const fn new() -> Self {
+        Self {
+            software: LazyLock::new(init_software),
+            software_len: std::sync::atomic::AtomicUsize::new(0),
+            told: AtomicBool::new(false),
+            armed: AtomicBool::new(false),
+            told_passthrough: LazyLock::new(init_told_passthrough),
+        }
+    }
+}
+
+static STATE: RegistryState = RegistryState::new();
+
+/// `h` is a handle to `HKCU\Software` itself (`STATE.software`).
 fn follow(h: isize) {
-    let mut s = crate::sys::lock(&SOFTWARE);
+    let mut s = crate::sys::lock(&STATE.software);
     s.insert(h);
-    SOFTWARE_LEN.store(s.len(), Ordering::Relaxed);
+    STATE.software_len.store(s.len(), Ordering::Relaxed);
 }
 
 /// Handle `h` is closed: no longer followed.
 fn unfollow(h: isize) {
-    if SOFTWARE_LEN.load(Ordering::Relaxed) == 0 {
+    if STATE.software_len.load(Ordering::Relaxed) == 0 {
         return;
     }
-    let mut s = crate::sys::lock(&SOFTWARE);
+    let mut s = crate::sys::lock(&STATE.software);
     s.remove(&h);
-    SOFTWARE_LEN.store(s.len(), Ordering::Relaxed);
+    STATE.software_len.store(s.len(), Ordering::Relaxed);
 }
 
 fn followed(h: isize) -> bool {
-    SOFTWARE_LEN.load(Ordering::Relaxed) != 0 && crate::sys::lock(&SOFTWARE).contains(&h)
+    STATE.software_len.load(Ordering::Relaxed) != 0
+        && crate::sys::lock(&STATE.software).contains(&h)
 }
-static TOLD: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     static BUSY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -92,7 +125,7 @@ pub fn route(key: isize, sub: &str, write: bool) -> Option<(isize, String)> {
         return None;
     }
     let to = format!("{}\\{}", layout::registry_key(&st.game, st.slot), rest);
-    if !TOLD.swap(true, Ordering::Relaxed) {
+    if !STATE.told.swap(true, Ordering::Relaxed) {
         log!(
             "saves: player {}'s registry keys are its own: HKCU\\Software\\{rest} is HKCU\\{to}",
             st.slot + 1
@@ -281,8 +314,6 @@ detours! {
     CLOSE: Close;
 }
 
-static ARMED: AtomicBool = AtomicBool::new(false);
-
 fn arm<T>(lists: &[&[Export]], name: &str, slot: &OnceLock<GenericDetour<T>>, detour: T) -> usize
 where
     T: retour::Function + Copy + Send + Sync + 'static,
@@ -315,7 +346,7 @@ fn exports_of(dll: &str) -> Vec<Export> {
 /// Hooks the registry's key calls (once), in a later player's copy or player 1's when
 /// watching.
 pub fn attach_kernelbase(kb: &[Export]) -> usize {
-    if vfs::state().is_none() || ARMED.swap(true, Ordering::SeqCst) {
+    if vfs::state().is_none() || STATE.armed.swap(true, Ordering::SeqCst) {
         return 0;
     }
     let adv = exports_of("advapi32.dll");
@@ -380,7 +411,7 @@ pub fn attach_kernelbase(kb: &[Export]) -> usize {
 
 /// Arms the registry hooks now (a copy that learnt its player from the LAN).
 pub fn arm_now() {
-    if ARMED.load(Ordering::SeqCst) {
+    if STATE.armed.load(Ordering::SeqCst) {
         return;
     }
     let kb = exports_of("kernelbase.dll");
@@ -565,10 +596,8 @@ fn read_through(key: isize, sub: &str, rc: i32) -> bool {
         return false;
     }
     let root: Vec<&str> = rest.split('\\').filter(|c| !c.is_empty()).take(2).collect();
-    static TOLD: LazyLock<Mutex<HashSet<String>>> =
-        LazyLock::new(|| Mutex::new("saves.registry.told", Default::default()));
     let root = root.join("\\");
-    let mut told = crate::sys::lock(&TOLD);
+    let mut told = crate::sys::lock(&STATE.told_passthrough);
     if told.len() < 32 && told.insert(root.to_lowercase()) {
         log!(
             "saves: HKCU\\Software\\{root} is read as it is (only read, none of the player's own, and player 1's game was never seen writing it)"
@@ -809,7 +838,7 @@ mod tests {
             "under a handle to Software"
         );
         unfollow(0x1234);
-        assert_eq!(SOFTWARE_LEN.load(Ordering::Relaxed), 0);
+        assert_eq!(STATE.software_len.load(Ordering::Relaxed), 0);
         vfs::tests::install(vfs::tests::test_state(&base, 0, false));
         assert_eq!(route(HKCU, r"Software\PeerPartyTest\Game\Sub", true), None);
         let noted = std::fs::read_to_string(

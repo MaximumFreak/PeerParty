@@ -12,10 +12,30 @@ use super::abi::{self, result::*};
 use super::ids;
 use super::{Kind, add_listener, call, lan, later, listeners, remove_listener, trace};
 
-static NAT_QUERIED: AtomicBool = AtomicBool::new(false);
-static RELAY: AtomicI32 = AtomicI32::new(1);
-static PORTS: Mutex<(u16, u16)> = Mutex::new("eos.p2p.ports", (7777, 99));
-static QUEUE_LIMITS: Mutex<(u64, u64)> = Mutex::new("eos.p2p.queue_limits", (0, 0));
+/// Process-global EOS P2P configuration and NAT query state.
+///
+/// # Lock ordering
+/// `ports` and `queue_limits` are leaf locks, never nested with each other or held across
+/// callbacks. `nat_queried` and `relay` are lock-free atomics.
+struct P2pState {
+    nat_queried: AtomicBool,
+    relay: AtomicI32,
+    ports: Mutex<(u16, u16)>,
+    queue_limits: Mutex<(u64, u64)>,
+}
+
+impl P2pState {
+    const fn new() -> Self {
+        Self {
+            nat_queried: AtomicBool::new(false),
+            relay: AtomicI32::new(1),
+            ports: Mutex::new("eos.p2p.ports", (7777, 99)),
+            queue_limits: Mutex::new("eos.p2p.queue_limits", (0, 0)),
+        }
+    }
+}
+
+static STATE: P2pState = P2pState::new();
 
 pub fn resolve(name: &str) -> Option<usize> {
     Some(match name {
@@ -383,7 +403,7 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     /// A LAN peer is always reached directly.
     unsafe extern "system" fn query_nat(_h: usize, _o: usize, cd: usize, cb: usize) {
-        NAT_QUERIED.store(true, Ordering::Relaxed);
+        STATE.nat_queried.store(true, Ordering::Relaxed);
         later(move || {
             let info = abi::NatTypeInfo {
                 ResultCode: SUCCESS,
@@ -401,7 +421,7 @@ crate::sys::ffi::ffi_fn! {
         if out.is_null() {
             return INVALID_PARAMETERS;
         }
-        if !NAT_QUERIED.load(Ordering::Relaxed) {
+        if !STATE.nat_queried.load(Ordering::Relaxed) {
             return NOT_FOUND;
         }
         unsafe { *out = 1 };
@@ -414,7 +434,7 @@ crate::sys::ffi::ffi_fn! {
         if o.is_null() {
             return INVALID_PARAMETERS;
         }
-        RELAY.store(unsafe { (*o).Value }, Ordering::Relaxed);
+        STATE.relay.store(unsafe { (*o).Value }, Ordering::Relaxed);
         SUCCESS
     }
 }
@@ -424,7 +444,7 @@ crate::sys::ffi::ffi_fn! {
         if out.is_null() {
             return INVALID_PARAMETERS;
         }
-        unsafe { *out = RELAY.load(Ordering::Relaxed) };
+        unsafe { *out = STATE.relay.load(Ordering::Relaxed) };
         SUCCESS
     }
 }
@@ -434,7 +454,7 @@ crate::sys::ffi::ffi_fn! {
         if o.is_null() {
             return INVALID_PARAMETERS;
         }
-        *crate::sys::lock(&PORTS) = unsafe { ((*o).Port, (*o).MaxAdditionalPortsToTry) };
+        *crate::sys::lock(&STATE.ports) = unsafe { ((*o).Port, (*o).MaxAdditionalPortsToTry) };
         SUCCESS
     }
 }
@@ -444,7 +464,7 @@ crate::sys::ffi::ffi_fn! {
         if port.is_null() || extra.is_null() {
             return INVALID_PARAMETERS;
         }
-        let (p, n) = *crate::sys::lock(&PORTS);
+        let (p, n) = *crate::sys::lock(&STATE.ports);
         unsafe {
             *port = p;
             *extra = n;
@@ -458,7 +478,7 @@ crate::sys::ffi::ffi_fn! {
         if o.is_null() {
             return INVALID_PARAMETERS;
         }
-        *crate::sys::lock(&QUEUE_LIMITS) = unsafe {
+        *crate::sys::lock(&STATE.queue_limits) = unsafe {
             (
                 (*o).IncomingPacketQueueMaxSizeBytes,
                 (*o).OutgoingPacketQueueMaxSizeBytes,
@@ -474,7 +494,7 @@ crate::sys::ffi::ffi_fn! {
             return INVALID_PARAMETERS;
         }
         let (count, bytes) = lan().map_or((0, 0), |l| l.inbox_size());
-        let (max_in, max_out) = *crate::sys::lock(&QUEUE_LIMITS);
+        let (max_in, max_out) = *crate::sys::lock(&STATE.queue_limits);
         unsafe {
             out.write(abi::PacketQueueInfo {
                 IncomingPacketQueueMaxSizeBytes: max_in,
