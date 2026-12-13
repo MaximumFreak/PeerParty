@@ -3,12 +3,14 @@
 use std::ffi::{CStr, c_char};
 use std::time::Duration;
 
-use peerparty_launcher_gfx::vkblit::{Blitter, FRAMES, Pfn, vkfn};
+use peerparty_launcher_gfx::vkblit::{Blitter, FRAMES, Pfn, UNDEFINED, vkfn};
 
 /// The swap chain and what goes with it.
 pub struct Swap {
     pub swap: u64,
     pub images: Vec<u64>,
+    /// Per image: last known Vulkan layout (`UNDEFINED` until first present, then `PRESENT_SRC`).
+    pub image_layouts: Vec<u32>,
     /// Per image: the semaphore the present waits on.
     pub rendered: Vec<u64>,
     /// Per frame-in-flight slot: the semaphore signalled by `vkAcquireNextImageKHR`.
@@ -349,9 +351,11 @@ pub fn make_swap_for(
         acquired[built_acq] = s;
         built_acq += 1;
     }
+    let image_layouts = vec![UNDEFINED; images.len()];
     Some(Swap {
         swap,
         images,
+        image_layouts,
         rendered,
         acquired,
         format: format[0],
