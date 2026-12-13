@@ -191,7 +191,8 @@ struct FlatApiState {
     id_abi: AtomicU8,
     /// Set by the decoy object's methods during `probe_flat_id`.
     decoy_called: AtomicU8,
-    /// Serializes `probe_flat_id` via `try_lock` so concurrent callers fall back to the guess.
+    /// Serializes `probe_flat_id` so concurrent callers wait for the probed ABI instead of
+    /// falling back to the unverified export-name guess.
     trying: Mutex<()>,
     /// Cached decoy vtables keyed by `arg_bytes`.
     decoy_tables: LazyLock<Mutex<HashMap<usize, usize>>>,
@@ -868,7 +869,7 @@ const ID_REGISTER: u8 = 1;
 const ID_CLASS: u8 = 2;
 
 pub(crate) fn flat_returns_class() -> bool {
-    match STATE.flat.id_abi.load(Ordering::Relaxed) {
+    match STATE.flat.id_abi.load(Ordering::Acquire) {
         ID_CLASS => true,
         ID_REGISTER => false,
         _ => STATE.flat.returns_class.load(Ordering::Relaxed),
@@ -892,7 +893,7 @@ pub(crate) fn flat_id(
         let _ = class(&mut id);
         id
     };
-    match STATE.flat.id_abi.load(Ordering::Relaxed) {
+    match STATE.flat.id_abi.load(Ordering::Acquire) {
         ID_CLASS => return into(class),
         ID_REGISTER => return register(),
         _ => {}
@@ -911,14 +912,33 @@ enum Probe {
     Register,
 }
 
+thread_local! {
+    /// Prevents same-thread re-entrancy inside `probe_flat_id` without causing other
+    /// threads to skip waiting for the in-flight probe.
+    static PROBING_FLAT_ID: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+struct ProbingFlatIdGuard;
+impl Drop for ProbingFlatIdGuard {
+    fn drop(&mut self) {
+        PROBING_FLAT_ID.with(|f| f.set(false));
+    }
+}
+
 /// Calls `class` with a decoy object for the hidden pointer and records which form the
-/// flat function has. None when it can't be tried (another call is trying, or no
-/// executable memory): the caller goes by the guess.
+/// flat function has. Concurrent callers on other threads wait on `STATE.flat.trying`
+/// so they never fall back to an unverified export-name guess while probing is in
+/// flight; same-thread re-entrancy or missing executable memory returns `None`.
 fn probe_flat_id(arg_bytes: usize, class: &dyn Fn(*mut u64) -> u64) -> Option<Probe> {
-    use Ordering::Relaxed;
-    let _trying = STATE.flat.trying.try_lock()?;
-    match STATE.flat.id_abi.load(Relaxed) {
+    use Ordering::{Acquire, Relaxed, Release};
+    if PROBING_FLAT_ID.with(|f| f.replace(true)) {
+        return None;
+    }
+    let _reentry_guard = ProbingFlatIdGuard;
+    let trying = crate::sys::lock(&STATE.flat.trying);
+    match STATE.flat.id_abi.load(Acquire) {
         ID_CLASS => {
+            drop(trying);
             let mut id = 0u64;
             let _ = class(&mut id);
             return Some(Probe::Class(id));
@@ -938,7 +958,7 @@ fn probe_flat_id(arg_bytes: usize, class: &dyn Fn(*mut u64) -> u64) -> Option<Pr
     let called = STATE.flat.decoy_called.swap(0, Relaxed) != 0;
     let after = unsafe { std::ptr::read_unaligned(decoy.as_ptr() as *const u64) };
     if called {
-        STATE.flat.id_abi.store(ID_REGISTER, Relaxed);
+        STATE.flat.id_abi.store(ID_REGISTER, Release);
         log!(
             "steam-lan flat API: a CSteamID comes back in a register (the flat function took the decoy for self and called its method){}",
             if STATE.flat.returns_class.load(Relaxed) {
@@ -950,7 +970,7 @@ fn probe_flat_id(arg_bytes: usize, class: &dyn Fn(*mut u64) -> u64) -> Option<Pr
         return Some(Probe::Register);
     }
     if after != before {
-        STATE.flat.id_abi.store(ID_CLASS, Relaxed);
+        STATE.flat.id_abi.store(ID_CLASS, Release);
         log!(
             "steam-lan flat API: a CSteamID comes back through a hidden pointer before self (the flat function wrote it into the decoy){}",
             if STATE.flat.returns_class.load(Relaxed) {
@@ -962,7 +982,7 @@ fn probe_flat_id(arg_bytes: usize, class: &dyn Fn(*mut u64) -> u64) -> Option<Pr
         return Some(Probe::Class(after));
     }
     if ret != decoy_ptr as usize as u64 && ret != 0 {
-        STATE.flat.id_abi.store(ID_REGISTER, Relaxed);
+        STATE.flat.id_abi.store(ID_REGISTER, Release);
         log!(
             "steam-lan flat API: a CSteamID comes back in a register (the flat function returned it directly without touching the decoy){}",
             if STATE.flat.returns_class.load(Relaxed) {
@@ -2578,6 +2598,43 @@ mod tests {
         forget_flat_id();
         assert_eq!(call_flat_id!(direct, this), 0x0110_0001_0BED_6549);
         assert!(!flat_returns_class());
+        // Concurrent callers during the first probe must wait for the probed ABI instead of
+        // falling back to a wrong export-name guess (which would call `class` on a register-ABI
+        // build and pass `&mut 0` as `self`).
+        forget_flat_id();
+        STATE.flat.returns_class.store(true, Ordering::Relaxed);
+        let probe_entered = std::sync::Arc::new(AtomicBool::new(false));
+        let waiter_ready = std::sync::Arc::new(AtomicBool::new(false));
+        let pe = std::sync::Arc::clone(&probe_entered);
+        let wr = std::sync::Arc::clone(&waiter_ready);
+        let waiter = std::thread::spawn(move || {
+            while !pe.load(Ordering::Acquire) {
+                std::thread::yield_now();
+            }
+            wr.store(true, Ordering::Release);
+            flat_id(
+                0,
+                &|_| panic!("concurrent caller fell back to class ABI during probe"),
+                &|| 0x0110_0001_0BED_6549,
+            )
+        });
+        let got_main = flat_id(
+            size_of::<u64>() + size_of::<i32>(),
+            &|out| {
+                probe_entered.store(true, Ordering::Release);
+                while !waiter_ready.load(Ordering::Acquire) {
+                    std::thread::yield_now();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                unsafe { new_flat_id(out as usize, 7, 3) }
+            },
+            &|| 0x0110_0001_0BED_6549,
+        );
+        let got_waiter = waiter.join().expect("waiter thread panicked");
+        assert_eq!(got_main, 0x0110_0001_0BED_6549);
+        assert_eq!(got_waiter, 0x0110_0001_0BED_6549);
+        assert!(!flat_returns_class());
+        STATE.flat.returns_class.store(false, Ordering::Relaxed);
         forget_flat_id();
         // The game's own call into the older flat API gets the ID at its pointer.
         let mut out = 99u64;
