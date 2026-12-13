@@ -1,0 +1,335 @@
+//! GameInput export/vtable hook installation and rumble gating.
+
+use std::sync::atomic::Ordering;
+
+#[cfg(test)]
+use peerparty_base::sync::Mutex;
+
+use super::super::{Policy, arm, module, proc_addr, release};
+use super::abi::{
+    Api, Create, Current, DLLS, Found, IID_DEVICE_V0, IID_LATER, IID_V0, Initialize, NOT_FOUND,
+    Rumble, add_ref, identity, query,
+};
+use super::callbacks::{
+    register_detours, register_device_detours, register_v0_detours, stop_callback_detours,
+    unregister_detours, unregister_v0_detours,
+};
+use super::device::is_own_device;
+use super::reading::{current_detours, next_detours};
+use super::state::DETOURS;
+use crate::log;
+
+pub fn module_loaded(name: &str) {
+    let Some(m) = module(name) else { return };
+    let mut n = 0;
+    if let Some(a) = proc_addr(m, c"GameInputCreate".as_ptr().cast()) {
+        n += arm(&DETOURS.create, a, create_detours(), "GameInputCreate");
+    }
+    if let Some(a) = proc_addr(m, c"GameInputInitialize".as_ptr().cast()) {
+        n += arm(
+            &DETOURS.initialize,
+            a,
+            initialize_detours(),
+            "GameInputInitialize",
+        );
+    }
+    if n > 0 {
+        log!(
+            "input: {name}: {n} GameInput entry points hooked (its objects' methods once the game makes one)"
+        );
+    }
+}
+
+fn create_detours() -> [Create; 2] {
+    per_slot!(Create, [0, 1], create, (out: *mut usize) -> i32)
+}
+
+fn create(i: usize, out: *mut usize) -> i32 {
+    let Some(h) = DETOURS.create.hooks[i].get() else {
+        return NOT_FOUND;
+    };
+    let hr = unsafe { h.call(out) };
+    if hr >= 0 && !out.is_null() {
+        created(unsafe { *out }, true);
+    }
+    hr
+}
+
+fn initialize_detours() -> [Initialize; 2] {
+    per_slot!(Initialize, [0, 1], initialize, (iid: *const [u8; 16], out: *mut usize) -> i32)
+}
+
+fn initialize(i: usize, iid: *const [u8; 16], out: *mut usize) -> i32 {
+    let Some(h) = DETOURS.initialize.hooks[i].get() else {
+        return NOT_FOUND;
+    };
+    let hr = unsafe { h.call(iid, out) };
+    if hr >= 0 && !out.is_null() {
+        created(unsafe { *out }, false);
+    }
+    hr
+}
+
+/// The game made GameInput object `obj` (`legacy`: through `GameInputCreate`, which
+/// answers the v0 interface and maybe later ones): its methods are hooked through it,
+/// on the game's own thread (never the loader lock).
+fn created(obj: usize, legacy: bool) {
+    if obj == 0 || crate::watch::in_loader() || DETOURS.busy.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let mut found = Vec::new();
+    collect(obj, legacy, &mut found);
+    let n = hook_found(&found);
+    DETOURS.busy.store(false, Ordering::Release);
+    if n > 0 {
+        log!(
+            "input: GameInput created: {n} of its methods hooked ({} interface versions)",
+            found.len()
+        );
+    }
+}
+
+/// The interface versions object `obj` answers (each QueryInterface'd and let go).
+fn collect(obj: usize, legacy: bool, found: &mut Vec<Found>) {
+    let mut objects = Vec::new();
+    if let Some(o) = unsafe { query(obj, &IID_V0) } {
+        objects.push((Api::V0, o));
+    }
+    for iid in &IID_LATER {
+        if let Some(o) = unsafe { query(obj, iid) } {
+            objects.push((Api::V1To3, o));
+        }
+    }
+    if objects.is_empty() && !legacy {
+        // An object of a version not known here: hooked conservatively.
+        objects.push((Api::Unknown, obj));
+        unsafe { add_ref(obj) };
+    }
+    for (api, o) in objects {
+        let vt = unsafe { *(o as *const *const usize) };
+        if !found.iter().any(|f: &Found| f.vt == vt) {
+            found.push(Found { api, vt });
+        }
+        release(o);
+    }
+}
+
+pub(super) fn versions() -> Vec<Found> {
+    let mut found = Vec::new();
+    for dll in DLLS {
+        let Some(m) = module(dll) else { continue };
+        if let Some(create) = proc_addr(m, c"GameInputCreate".as_ptr().cast()) {
+            let mut legacy = 0usize;
+            if call_create(create, &mut legacy) >= 0 && legacy != 0 {
+                collect(legacy, true, &mut found);
+                release(legacy);
+            }
+        }
+        if let Some(init) = proc_addr(m, c"GameInputInitialize".as_ptr().cast()) {
+            for iid in &IID_LATER {
+                let mut o = 0usize;
+                if call_initialize(init, iid, &mut o) >= 0 && o != 0 {
+                    collect(o, false, &mut found);
+                    release(o);
+                }
+            }
+        }
+    }
+    found
+}
+
+/// Calls the real `GameInputCreate` at `addr` (through its hook's original once hooked:
+/// the hook would hook the object it makes, which `versions` does itself).
+pub(super) fn call_create(addr: usize, out: &mut usize) -> i32 {
+    let i = DETOURS.create.addrs.lock().iter().position(|a| *a == addr);
+    match i.and_then(|i| DETOURS.create.hooks[i].get()) {
+        Some(h) => unsafe { h.call(out) },
+        None => unsafe { std::mem::transmute::<usize, Create>(addr)(out) },
+    }
+}
+
+fn call_initialize(addr: usize, iid: &[u8; 16], out: &mut usize) -> i32 {
+    let i = DETOURS
+        .initialize
+        .addrs
+        .lock()
+        .iter()
+        .position(|a| *a == addr);
+    match i.and_then(|i| DETOURS.initialize.hooks[i].get()) {
+        Some(h) => unsafe { h.call(iid, out) },
+        None => unsafe { std::mem::transmute::<usize, Initialize>(addr)(iid, out) },
+    }
+}
+
+/// Calls the real `IGameInput::GetCurrentReading` on `gi` (bypassing our detour).
+pub(super) fn call_current(gi: usize, kind: u32, device: usize, out: &mut usize) -> i32 {
+    let addr = unsafe { *(*(gi as *const *const usize)).add(4) };
+    let i = DETOURS.current.addrs.lock().iter().position(|a| *a == addr);
+    match i.and_then(|i| DETOURS.current.hooks[i].get()) {
+        Some(h) => unsafe { h.call(gi, kind, device, out) },
+        None => unsafe { std::mem::transmute::<usize, Current>(addr)(gi, kind, device, out) },
+    }
+}
+
+/// Hooks the methods of every interface version GameInput's DLLs answer (by objects of
+/// the hook's own). Never under the loader lock (`input::install` sees to it).
+pub fn install() -> usize {
+    if crate::watch::in_loader() || DETOURS.busy.swap(true, Ordering::AcqRel) {
+        return 0;
+    }
+    let found = versions();
+    let n = hook_found(&found);
+    DETOURS.busy.store(false, Ordering::Release);
+    n
+}
+
+/// v0: GetCurrentReading 4, GetNextReading 5, GetPreviousReading 6,
+/// RegisterReadingCallback 8, RegisterDeviceCallback 9, StopCallback 12,
+/// UnregisterCallback 13.
+/// v1..v3 drop GetTemporalReading (7), so GetPreviousReading stays at 6,
+/// RegisterReadingCallback is 7, RegisterDeviceCallback is 8, StopCallback is 11, and
+/// UnregisterCallback is 12 (taking no timeout).
+pub(super) fn hook_found(found: &[Found]) -> usize {
+    let mut n = 0;
+    for f in found {
+        if matches!(f.api, Api::V0 | Api::V1To3) {
+            let mut prev = DETOURS.prev_vtables.lock();
+            if !prev.contains(&(f.vt as usize)) {
+                prev.push(f.vt as usize);
+            }
+        }
+        n += arm(
+            &DETOURS.current,
+            unsafe { *f.vt.add(4) },
+            current_detours(),
+            "IGameInput::GetCurrentReading",
+        );
+        n += arm(
+            &DETOURS.next,
+            unsafe { *f.vt.add(5) },
+            next_detours(),
+            "IGameInput::GetNextReading",
+        );
+        n += if f.api == Api::V0 {
+            arm(
+                &DETOURS.register_v0,
+                unsafe { *f.vt.add(8) },
+                register_v0_detours(),
+                "IGameInput::RegisterReadingCallback (v0)",
+            )
+        } else {
+            arm(
+                &DETOURS.register,
+                unsafe { *f.vt.add(7) },
+                register_detours(),
+                "IGameInput::RegisterReadingCallback",
+            )
+        };
+        match f.api {
+            Api::V0 => {
+                n += arm(
+                    &DETOURS.register_device,
+                    unsafe { *f.vt.add(9) },
+                    register_device_detours(),
+                    "IGameInput::RegisterDeviceCallback (v0)",
+                );
+                n += arm(
+                    &DETOURS.stop_callback,
+                    unsafe { *f.vt.add(12) },
+                    stop_callback_detours(),
+                    "IGameInput::StopCallback (v0)",
+                );
+                n += arm(
+                    &DETOURS.unregister_v0,
+                    unsafe { *f.vt.add(13) },
+                    unregister_v0_detours(),
+                    "IGameInput::UnregisterCallback (v0)",
+                );
+            }
+            Api::V1To3 => {
+                n += arm(
+                    &DETOURS.register_device,
+                    unsafe { *f.vt.add(8) },
+                    register_device_detours(),
+                    "IGameInput::RegisterDeviceCallback",
+                );
+                n += arm(
+                    &DETOURS.stop_callback,
+                    unsafe { *f.vt.add(11) },
+                    stop_callback_detours(),
+                    "IGameInput::StopCallback",
+                );
+                n += arm(
+                    &DETOURS.unregister,
+                    unsafe { *f.vt.add(12) },
+                    unregister_detours(),
+                    "IGameInput::UnregisterCallback",
+                );
+            }
+            Api::Unknown => {
+                n += arm(
+                    &DETOURS.unregister,
+                    unsafe { *f.vt.add(12) },
+                    unregister_detours(),
+                    "IGameInput::UnregisterCallback",
+                );
+            }
+        }
+    }
+    n
+}
+
+/// Hooks `SetRumbleState` (slot 10 of the v0 device interface) through device `dev`.
+pub(super) fn hook_rumble(dev: usize) {
+    if DETOURS.rumble_tried.load(Ordering::Relaxed) {
+        return;
+    }
+    let Some(d) = (unsafe { query(dev, &IID_DEVICE_V0) }) else {
+        return;
+    };
+    let at = unsafe { *(*(d as *const *const usize)).add(10) };
+    release(d);
+    if !DETOURS.rumble_tried.swap(true, Ordering::Relaxed)
+        && arm(
+            &DETOURS.rumble,
+            at,
+            per_slot!(Rumble, [0, 1], rumble, (this: usize, params: *const u8) -> ()),
+            "IGameInputDevice::SetRumbleState",
+        ) > 0
+    {
+        log!(
+            "input: GameInput rumble hooked (in split screen it reaches this copy's own controller alone)"
+        );
+    }
+}
+
+/// Rumble in split screen: another player's device keeps still.
+fn rumble(i: usize, this: usize, params: *const u8) {
+    let Some(h) = DETOURS.rumble.hooks[i].get() else {
+        return;
+    };
+    if matches!(super::super::topology(), Policy::Virtual(_)) {
+        let own = identity(this).is_some_and(is_own_device);
+        if !own {
+            crate::log_throttled!(1, |_| {
+                log!(
+                    "input: GameInput rumble on a device that isn't this copy's own controller: held back"
+                );
+            });
+            return;
+        }
+    }
+    unsafe { h.call(this, params) }
+}
+
+/// How many `GetCurrentReading` and `GetNextReading` methods are hooked.
+#[cfg(test)]
+pub fn reads_hooked() -> usize {
+    let n = |a: &Mutex<[usize; 8]>| {
+        a.lock()
+            .iter()
+            .filter(|a| **a != 0 && **a != usize::MAX)
+            .count()
+    };
+    n(&DETOURS.current.addrs) + n(&DETOURS.next.addrs)
+}

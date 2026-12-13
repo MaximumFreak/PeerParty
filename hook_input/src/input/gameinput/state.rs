@@ -1,0 +1,367 @@
+//! Consolidated process-global state for the GameInput hooks.
+//!
+//! ## Lock discipline
+//! - `DETOURS` holds process-lifetime detour slots, hook installation busy/tried flags, and
+//!   discovered v0..v3 vtable pointers (`prev_vtables`).
+//! - `STATE` holds all mutable runtime state. Locks are ordered strictly as:
+//!   1. `device_relays` -> `DeviceRelay::{in_flight, announced}` -> `own` (leaf)
+//!   2. `seen_devices` -> `own` (leaf)
+//!   3. `own`, `held`, `relays`, and `probe.seq` are leaf locks (never acquire another
+//!      `GameInputState` lock while holding one).
+//! - `COM` `Release` calls and user callbacks are always invoked *outside* locks (`AddRef` may
+//!   be called under `held`, `seen_devices`, or `DeviceRelay::announced` to pin a reference
+//!   before dropping the lock).
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+
+use peerparty_base::sync::{Condvar, Mutex};
+
+use super::super::{Slots, release};
+use super::abi::{
+    Create, Current, Initialize, Next, Register, RegisterDevice, RegisterV0, Rumble, StopCallback,
+    Unregister, UnregisterV0, add_ref,
+};
+
+/// Process-lifetime GameInput detour slots and discovered vtable metadata.
+pub(super) struct GameInputDetours {
+    pub(super) create: Slots<Create, 2>,
+    pub(super) initialize: Slots<Initialize, 2>,
+    pub(super) busy: AtomicBool,
+    pub(super) current: Slots<Current, 8>,
+    pub(super) next: Slots<Next, 8>,
+    pub(super) register_v0: Slots<RegisterV0, 2>,
+    pub(super) register: Slots<Register, 6>,
+    pub(super) register_device: Slots<RegisterDevice, 8>,
+    pub(super) stop_callback: Slots<StopCallback, 8>,
+    pub(super) unregister_v0: Slots<UnregisterV0, 2>,
+    pub(super) unregister: Slots<Unregister, 6>,
+    pub(super) rumble: Slots<Rumble, 2>,
+    pub(super) rumble_tried: AtomicBool,
+    /// The vtables of the v0..v3 interfaces found (`GetPreviousReading` is at slot 6 there).
+    pub(super) prev_vtables: Mutex<Vec<usize>>,
+}
+
+impl GameInputDetours {
+    const fn new() -> Self {
+        Self {
+            create: Slots::new(),
+            initialize: Slots::new(),
+            busy: AtomicBool::new(false),
+            current: Slots::new(),
+            next: Slots::new(),
+            register_v0: Slots::new(),
+            register: Slots::new(),
+            register_device: Slots::new(),
+            stop_callback: Slots::new(),
+            unregister_v0: Slots::new(),
+            unregister: Slots::new(),
+            rumble: Slots::new(),
+            rumble_tried: AtomicBool::new(false),
+            prev_vtables: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+pub(super) static DETOURS: GameInputDetours = GameInputDetours::new();
+
+/// Readings that still reached the game while the overlay showed, per kind asked for
+/// (keyboard, mouse, controllers; a mask naming two counts in both), and the last one
+/// `current` handed out for each: the same reading handed out again isn't new input.
+/// Read and reset by `take_reached` when the overlay hides.
+pub(super) struct GameInputReached {
+    counts: [AtomicU32; 3],
+    last_handed: [AtomicUsize; 3],
+}
+
+impl GameInputReached {
+    const fn new() -> Self {
+        Self {
+            counts: [const { AtomicU32::new(0) }; 3],
+            last_handed: [const { AtomicUsize::new(0) }; 3],
+        }
+    }
+
+    pub(super) fn note(&self, index: usize, reading: usize, newer_only: bool) {
+        if !(newer_only && self.last_handed[index].swap(reading, Ordering::Relaxed) == reading) {
+            self.counts[index].fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    pub(super) fn take(&self) -> [u32; 3] {
+        self.last_handed
+            .iter()
+            .for_each(|l| l.store(0, Ordering::Relaxed));
+        [0, 1, 2].map(|i| self.counts[i].swap(0, Ordering::Relaxed))
+    }
+}
+
+/// Learned GameInput controller identities (`IUnknown` pointers) for this copy's current seat:
+/// port 0 (`primary`) plus optional additional ports `1..8` (`extra`), each tracking a
+/// consecutive-disagree counter for self-correction.
+pub(super) struct OwnDevices {
+    /// Port 0: `(seat_stamp, dev_id, disagrees)`.
+    pub(super) primary: Option<(u64, usize, u32)>,
+    /// Seat stamp for `extra`.
+    pub(super) extra_stamp: u64,
+    /// Additional ports `1..8`: `(port, dev_id, disagrees)`.
+    pub(super) extra: Vec<(usize, usize, u32)>,
+}
+
+impl OwnDevices {
+    const fn new() -> Self {
+        Self {
+            primary: None,
+            extra_stamp: 0,
+            extra: Vec::new(),
+        }
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.primary = None;
+        self.extra.clear();
+    }
+
+    pub(super) fn primary_for_seat(&self, stamp: u64) -> Option<usize> {
+        self.primary.and_then(|(s, d, _)| (s == stamp).then_some(d))
+    }
+
+    pub(super) fn is_own(&self, stamp: u64, dev_id: usize) -> bool {
+        if self.primary_for_seat(stamp) == Some(dev_id) {
+            return true;
+        }
+        self.extra_stamp == stamp && self.extra.iter().any(|(_, d, _)| *d == dev_id)
+    }
+
+    pub(super) fn all_known(&self, stamp: u64, count: usize) -> bool {
+        if self.primary_for_seat(stamp).is_none() {
+            return false;
+        }
+        if count <= 1 {
+            return true;
+        }
+        self.extra_stamp == stamp && self.extra.len() + 1 >= count
+    }
+
+    pub(super) fn any_known(&self, stamp: u64) -> bool {
+        if self.primary_for_seat(stamp).is_some() {
+            return true;
+        }
+        self.extra_stamp == stamp && !self.extra.is_empty()
+    }
+
+    pub(super) fn sync_extra_stamp(&mut self, stamp: u64) {
+        if self.extra_stamp != stamp {
+            self.extra_stamp = stamp;
+            self.extra.clear();
+        }
+    }
+
+    pub(super) fn extra_devices_for_seat(&self, stamp: u64) -> Vec<usize> {
+        if self.extra_stamp == stamp {
+            self.extra.iter().map(|&(_, d, _)| d).collect()
+        } else {
+            Vec::new()
+        }
+    }
+
+    pub(super) fn learned_extra_ports_for_seat(&self, stamp: u64) -> Vec<usize> {
+        if self.extra_stamp == stamp {
+            self.extra.iter().map(|(p, _, _)| *p).collect()
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+pub(super) struct Relay {
+    pub(super) callback: usize,
+    pub(super) context: usize,
+    pub(super) kind: u32,
+}
+
+pub(super) fn relay_for(callback: usize, context: usize, kind: u32) -> usize {
+    Box::into_raw(Box::new(Relay {
+        callback,
+        context,
+        kind,
+    })) as usize
+}
+
+/// A connected controller device seen by a device callback (held AddRef'd while connected
+/// so it can be replayed once this copy's own controller is learnt or swapped).
+pub(super) struct SeenDevice {
+    pub(super) id: usize,
+    pub(super) device: usize,
+    pub(super) timestamp: u64,
+    pub(super) status: u32,
+}
+
+/// A device callback the game registered via `RegisterDeviceCallback`.
+/// Holds an `AddRef`'d reference to its `IGameInput` (`gi`) while registered so the probe
+/// thread can safely inspect held devices; released when unregistered.
+pub(super) struct DeviceRelay {
+    pub(super) gi: usize,
+    pub(super) callback: usize,
+    pub(super) context: usize,
+    pub(super) kind: u32,
+    pub(super) status_filter: u32,
+    pub(super) token: AtomicU64,
+    pub(super) stopped: AtomicBool,
+    pub(super) in_flight: Mutex<Vec<std::thread::ThreadId>>,
+    pub(super) in_flight_cv: Condvar,
+    /// Devices announced as connected to this relay: (dev_id, AddRef'd device, last status).
+    pub(super) announced: Mutex<Vec<(usize, usize, u32)>>,
+}
+
+impl Drop for DeviceRelay {
+    fn drop(&mut self) {
+        let announced: Vec<(usize, usize, u32)> = self.announced.lock().drain(..).collect();
+        for (_, dev, _) in announced {
+            if dev != 0 {
+                release(dev);
+            }
+        }
+        if self.gi != 0 {
+            release(self.gi);
+        }
+    }
+}
+
+pub(super) struct InFlight<'a>(&'a DeviceRelay);
+
+impl<'a> InFlight<'a> {
+    pub(super) fn enter(r: &'a DeviceRelay) -> Self {
+        let mut g = r.in_flight.lock();
+        g.push(std::thread::current().id());
+        InFlight(r)
+    }
+}
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        let me = std::thread::current().id();
+        let mut g = self.0.in_flight.lock();
+        if let Some(pos) = g.iter().rposition(|id| *id == me) {
+            g.swap_remove(pos);
+        }
+        self.0.in_flight_cv.notify_all();
+    }
+}
+
+impl DeviceRelay {
+    pub(super) fn wait_idle(&self) {
+        let me = std::thread::current().id();
+        let mut g = self.in_flight.lock();
+        while g.iter().any(|id| *id != me) {
+            g = self.in_flight_cv.wait(g);
+        }
+    }
+
+    pub(super) fn record_announced(&self, dev_id: usize, device: usize, status: u32) {
+        let mut ann = self.announced.lock();
+        if let Some(entry) = ann.iter_mut().find(|(id, _, _)| *id == dev_id) {
+            entry.2 = status;
+        } else {
+            unsafe { add_ref(device) };
+            ann.push((dev_id, device, status));
+        }
+    }
+
+    pub(super) fn take_announced(&self, dev_id: usize) -> Option<(usize, u32)> {
+        let mut ann = self.announced.lock();
+        ann.iter().position(|(id, _, _)| *id == dev_id).map(|k| {
+            let (_, dev, st) = ann.swap_remove(k);
+            (dev, st)
+        })
+    }
+}
+
+/// Wakes the background device probe when a controller is held back before `own` is known.
+pub(super) struct ProbeWake {
+    pub(super) started: AtomicBool,
+    pub(super) seq: Mutex<u64>,
+    pub(super) cv: Condvar,
+}
+
+impl ProbeWake {
+    const fn new() -> Self {
+        Self {
+            started: AtomicBool::new(false),
+            seq: Mutex::new(0),
+            cv: Condvar::new(),
+        }
+    }
+}
+
+/// Consolidated runtime state for GameInput readings, callbacks, device learning, and probe.
+pub(super) struct GameInputState {
+    /// Readings held while blocked: (kind, device, reading, AddRef'd).
+    pub(super) held: Mutex<Vec<(u32, usize, usize)>>,
+    /// Reading callbacks the game registered: (token, its relay, which `unregistered` frees).
+    pub(super) relays: Mutex<Vec<(u64, usize)>>,
+    /// Device callbacks the game registered: (raw Arc ptr passed to GameInput, Arc handle).
+    pub(super) device_relays: Mutex<Vec<(usize, Arc<DeviceRelay>)>>,
+    /// Connected controller devices seen in device callbacks.
+    pub(super) seen_devices: Mutex<Vec<SeenDevice>>,
+    /// Learned controller identities for the current seat (port 0 and extra ports 1..8).
+    pub(super) own: Mutex<OwnDevices>,
+    /// Background device probe synchronization.
+    pub(super) probe: ProbeWake,
+    /// Overlay-visible reading reach counters.
+    pub(super) reached: GameInputReached,
+}
+
+impl GameInputState {
+    const fn new() -> Self {
+        Self {
+            held: Mutex::new(Vec::new()),
+            relays: Mutex::new(Vec::new()),
+            device_relays: Mutex::new(Vec::new()),
+            seen_devices: Mutex::new(Vec::new()),
+            own: Mutex::new(OwnDevices::new()),
+            probe: ProbeWake::new(),
+            reached: GameInputReached::new(),
+        }
+    }
+
+    /// Resets mutable runtime state for test isolation, releasing any AddRef'd COM objects
+    /// and freeing registered relay boxes/arcs outside locks.
+    #[cfg(test)]
+    pub(super) fn reset(&self) {
+        let held: Vec<(u32, usize, usize)> = self.held.lock().drain(..).collect();
+        for (_, _, r) in held {
+            if r != 0 {
+                release(r);
+            }
+        }
+        {
+            let mut own = self.own.lock();
+            own.clear();
+            own.extra_stamp = 0;
+        }
+        let seen: Vec<SeenDevice> = self.seen_devices.lock().drain(..).collect();
+        for s in seen {
+            if s.device != 0 {
+                release(s.device);
+            }
+        }
+        let dev_relays: Vec<(usize, Arc<DeviceRelay>)> =
+            self.device_relays.lock().drain(..).collect();
+        for (raw, arc) in dev_relays {
+            arc.stopped.store(true, Ordering::Release);
+            arc.wait_idle();
+            drop(unsafe { Arc::from_raw(raw as *const DeviceRelay) });
+            drop(arc);
+        }
+        let relays: Vec<(u64, usize)> = self.relays.lock().drain(..).collect();
+        for (_, ptr) in relays {
+            if ptr != 0 {
+                drop(unsafe { Box::from_raw(ptr as *mut Relay) });
+            }
+        }
+        self.reached.take();
+    }
+}
+
+pub(super) static STATE: GameInputState = GameInputState::new();
