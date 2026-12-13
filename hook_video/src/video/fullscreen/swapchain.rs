@@ -1,0 +1,400 @@
+//! DXGI swap-chain and factory fullscreen hooks (`SetFullscreenState`,
+//! `GetFullscreenState`, `ResizeTarget`, `MakeWindowAssociation`, `CreateSwapChain`,
+//! `CreateSwapChainForHwnd`).
+
+use std::sync::OnceLock;
+
+use retour::GenericDetour;
+
+use crate::log;
+use crate::video::com::{self, Guid, release, vcall};
+use crate::video::dxgi::SwapChainDesc;
+
+use super::fit::note_requested;
+use super::output::{ModeDesc, install_dxgi_output};
+use super::state::{STATE, keep_windowed, note_backbuffer_size, told, told_alt_enter, wanted};
+use super::{S_OK, arm};
+
+type SetFullscreen = unsafe extern "system" fn(usize, i32, usize) -> i32;
+type GetFullscreen = unsafe extern "system" fn(usize, *mut i32, *mut usize) -> i32;
+type ResizeTarget = unsafe extern "system" fn(usize, usize) -> i32;
+type MakeWindowAssociation = unsafe extern "system" fn(usize, usize, u32) -> i32;
+type CreateSwapChain =
+    unsafe extern "system" fn(usize, usize, *mut SwapChainDesc, *mut usize) -> i32;
+type CreateForHwnd = unsafe extern "system" fn(
+    usize,
+    usize,
+    usize,
+    usize,
+    *const FullscreenDesc,
+    usize,
+    *mut usize,
+) -> i32;
+
+/// Armed detour slots for DXGI swap-chain and factory fullscreen hooks.
+struct SwapChainHooks {
+    set_fullscreen: OnceLock<GenericDetour<SetFullscreen>>,
+    get_fullscreen: OnceLock<GenericDetour<GetFullscreen>>,
+    resize_target: OnceLock<GenericDetour<ResizeTarget>>,
+    make_association: OnceLock<GenericDetour<MakeWindowAssociation>>,
+    create_swap_chain: OnceLock<GenericDetour<CreateSwapChain>>,
+    create_for_hwnd: OnceLock<GenericDetour<CreateForHwnd>>,
+}
+
+impl SwapChainHooks {
+    const fn new() -> Self {
+        Self {
+            set_fullscreen: OnceLock::new(),
+            get_fullscreen: OnceLock::new(),
+            resize_target: OnceLock::new(),
+            make_association: OnceLock::new(),
+            create_swap_chain: OnceLock::new(),
+            create_for_hwnd: OnceLock::new(),
+        }
+    }
+}
+
+static SWAPCHAIN_HOOKS: SwapChainHooks = SwapChainHooks::new();
+
+const IID_IDXGIFACTORY: Guid = Guid(
+    0x7b7166ec,
+    0x21c7,
+    0x44ae,
+    [0xb2, 0x1a, 0xc9, 0xae, 0x32, 0x1a, 0xe3, 0x69],
+);
+const IID_IDXGIFACTORY2: Guid = Guid(
+    0x50c83a1c,
+    0xe072,
+    0x4c48,
+    [0x87, 0xb0, 0x36, 0x30, 0xfa, 0x36, 0xa6, 0xd0],
+);
+
+/// `DXGI_MWA_NO_ALT_ENTER`.
+const NO_ALT_ENTER: u32 = 2;
+
+/// `DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH`.
+pub(super) const ALLOW_MODE_SWITCH: u32 = 0x2;
+
+/// `DXGI_SWAP_CHAIN_FULLSCREEN_DESC`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct FullscreenDesc {
+    pub(crate) refresh_num: u32,
+    pub(crate) refresh_den: u32,
+    pub(crate) scanline: u32,
+    pub(crate) scaling: u32,
+    pub(crate) windowed: i32,
+}
+
+/// Strips `DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH` while the copy is kept windowed so
+/// DXGI cannot change the display mode on a swap chain create or resize.
+pub(in crate::video) fn keep_flags(flags: u32, windowed: bool) -> u32 {
+    if windowed {
+        flags & !ALLOW_MODE_SWITCH
+    } else {
+        flags
+    }
+}
+
+/// Hooks the fullscreen calls of DXGI's swap chains, factories, and outputs, found through
+/// the throwaway swap chain `swap` (dxgi.rs): every swap chain, factory and output shares them.
+pub fn install_dxgi(swap: usize) -> usize {
+    let mut n = 0;
+    n += arm(
+        &SWAPCHAIN_HOOKS.set_fullscreen,
+        com::slot(swap, 10),
+        set_fullscreen as SetFullscreen,
+        "IDXGISwapChain::SetFullscreenState",
+    );
+    n += arm(
+        &SWAPCHAIN_HOOKS.get_fullscreen,
+        com::slot(swap, 11),
+        get_fullscreen as GetFullscreen,
+        "IDXGISwapChain::GetFullscreenState",
+    );
+    n += arm(
+        &SWAPCHAIN_HOOKS.resize_target,
+        com::slot(swap, 14),
+        resize_target as ResizeTarget,
+        "IDXGISwapChain::ResizeTarget",
+    );
+    let mut factory = 0usize;
+    // IDXGIObject::GetParent.
+    if vcall!(
+        swap,
+        6,
+        fn(*const Guid, *mut usize) -> i32,
+        &IID_IDXGIFACTORY,
+        &mut factory
+    ) >= 0
+        && factory != 0
+    {
+        n += arm(
+            &SWAPCHAIN_HOOKS.create_swap_chain,
+            com::slot(factory, 10),
+            create_swap_chain as CreateSwapChain,
+            "IDXGIFactory::CreateSwapChain",
+        );
+        n += arm(
+            &SWAPCHAIN_HOOKS.make_association,
+            com::slot(factory, 8),
+            make_window_association as MakeWindowAssociation,
+            "IDXGIFactory::MakeWindowAssociation",
+        );
+        let f2 = com::query(factory, &IID_IDXGIFACTORY2);
+        if f2 != 0 {
+            n += arm(
+                &SWAPCHAIN_HOOKS.create_for_hwnd,
+                com::slot(f2, 15),
+                create_for_hwnd as CreateForHwnd,
+                "IDXGIFactory2::CreateSwapChainForHwnd",
+            );
+            release(f2);
+        }
+        release(factory);
+    }
+    n += install_dxgi_output();
+    n
+}
+
+/// A swap chain was made: what's known of the one before at its address goes (a
+/// fullscreen one's wish too: a windowed one made at the same address isn't it).
+fn made_swap(swap: usize, device: usize) {
+    wanted(swap, false);
+    crate::video::dxgi::forget(swap);
+    crate::video::d3d12::note_swap(swap, device);
+}
+
+/// Records a newly created swap chain, clearing stale state for its address before
+/// recording whether the game asked for fullscreen so `made_swap` never wipes `want_fs`.
+pub(super) fn finish_create(
+    swap: usize,
+    device: usize,
+    want_fs: bool,
+    dims: Option<(u32, u32, usize)>,
+) {
+    made_swap(swap, device);
+    if want_fs {
+        wanted(swap, true);
+    }
+    if let Some((w, h, hwnd)) = dims {
+        if want_fs {
+            note_backbuffer_size(swap, w, h);
+        } else {
+            note_requested(swap, w, h, hwnd, "DXGI");
+        }
+    }
+}
+
+unsafe fn finish_virtual_create(
+    out: *mut usize,
+    swap: usize,
+    device: usize,
+    w: u32,
+    h: u32,
+    hwnd: usize,
+    want_fs: bool,
+) -> i32 {
+    if want_fs {
+        told("a fullscreen swap chain");
+    }
+    unsafe { out.write(swap) };
+    finish_create(swap, device, want_fs, Some((w, h, hwnd)));
+    S_OK
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn set_fullscreen(swap: usize, fullscreen: i32, target: usize) -> i32 {
+        let real = SWAPCHAIN_HOOKS.set_fullscreen.get().unwrap();
+        if !keep_windowed() {
+            return unsafe { real.call(swap, fullscreen, target) };
+        }
+        wanted(swap, fullscreen != 0);
+        if fullscreen != 0 {
+            told("SetFullscreenState");
+        }
+        // Shows whether the game re-applies its video mode (after its pane was resized, say).
+        crate::log_throttled!(6, |n| {
+            log!("video: the game sets its swap chain {} (SetFullscreenState, call {n}): it stays windowed in its pane", if fullscreen != 0 { "fullscreen" } else { "windowed" });
+        });
+        // Back to windowed if it went fullscreen before the copy was put in a pane.
+        let mut now = 0i32;
+        let Some(get) = SWAPCHAIN_HOOKS.get_fullscreen.get() else { return S_OK };
+        if unsafe { get.call(swap, &mut now, std::ptr::null_mut()) } >= 0 && now != 0 {
+            return unsafe { real.call(swap, 0, 0) };
+        }
+        S_OK
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_fullscreen(swap: usize, fullscreen: *mut i32, target: *mut usize) -> i32 {
+        let hr = unsafe { SWAPCHAIN_HOOKS.get_fullscreen.get().unwrap().call(swap, fullscreen, target) };
+        if hr < 0 || !keep_windowed() || !STATE.is_wanted(swap) {
+            return hr;
+        }
+        if !fullscreen.is_null() {
+            unsafe { fullscreen.write(1) };
+        }
+        // The output a fullscreen swap chain would be on: the one its window is on.
+        if !target.is_null() && unsafe { target.read() } == 0 {
+            let mut out = 0usize;
+            if vcall!(swap, 15, fn(*mut usize) -> i32, &mut out) >= 0 {
+                unsafe { target.write(out) };
+            }
+        }
+        hr
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn resize_target(swap: usize, mode: usize) -> i32 {
+        if keep_windowed() {
+            if mode != 0 {
+                let m = unsafe { *(mode as *const ModeDesc) };
+                crate::log_throttled!(4, |n| {
+                    log!("video: the game asks for its window or display mode at {}x{} (ResizeTarget, call {n}): left as it is, the pane sizes the window", m.width, m.height);
+                });
+            }
+            return S_OK;
+        }
+        unsafe { SWAPCHAIN_HOOKS.resize_target.get().unwrap().call(swap, mode) }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    /// DXGI watches the game's window for Alt+Enter and switches the swap chain to
+    /// fullscreen itself: in a pane that's turned off, as the game's own switch is.
+    unsafe extern "system" fn make_window_association(factory: usize, hwnd: usize, flags: u32) -> i32 {
+        let real = SWAPCHAIN_HOOKS.make_association.get().unwrap();
+        if !keep_windowed() || hwnd == 0 || flags & NO_ALT_ENTER != 0 {
+            return unsafe { real.call(factory, hwnd, flags) };
+        }
+        told_alt_enter(hwnd);
+        unsafe { real.call(factory, hwnd, flags | NO_ALT_ENTER) }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn create_swap_chain(factory: usize, device: usize, desc: *mut SwapChainDesc, out: *mut usize) -> i32 {
+        let real = SWAPCHAIN_HOOKS.create_swap_chain.get().unwrap();
+        if !desc.is_null()
+            && !out.is_null()
+            && crate::video::virtual_swapchain::should_try()
+            && !crate::video::lower_layer_presents(|| unsafe { (*desc).window })
+        {
+            let keep_win = keep_windowed();
+            let want_fs = keep_win && unsafe { (*desc).windowed } == 0;
+            if let Some((swap, w, h)) = unsafe { crate::video::virtual_swapchain::try_create_swap_chain(factory, device, &*desc, keep_win) } {
+                return unsafe { finish_virtual_create(out, swap, device, w, h, (*desc).window, want_fs) };
+            }
+        }
+        if !keep_windowed() || desc.is_null() {
+            let hr = unsafe { real.call(factory, device, desc, out) };
+            if hr >= 0 && !out.is_null() {
+                let dims = (!desc.is_null() && unsafe { (*desc).windowed } != 0)
+                    .then(|| unsafe { ((*desc).width, (*desc).height, (*desc).window) });
+                finish_create(unsafe { out.read() }, device, false, dims);
+            }
+            return hr;
+        }
+        let windowed_ptr = unsafe { &raw mut (*desc).windowed };
+        let flags_ptr = unsafe { &raw mut (*desc).flags };
+        let orig_windowed = unsafe { windowed_ptr.read() };
+        let orig_flags = unsafe { flags_ptr.read() };
+        let (req_w, req_h, req_hwnd) = unsafe { ((*desc).width, (*desc).height, (*desc).window) };
+        let want_fs = orig_windowed == 0;
+        crate::log_throttled!(3, |n| {
+            log!("video: the game creates a DXGI swap chain {req_w}x{req_h} (windowed={orig_windowed}, hwnd=0x{req_hwnd:x}, call {n})");
+        });
+        let new_flags = keep_flags(orig_flags, true);
+        if want_fs {
+            told("a fullscreen swap chain");
+            // The game's own description, windowed for the call and put back after.
+            unsafe { windowed_ptr.write(1) };
+        }
+        if new_flags != orig_flags {
+            unsafe { flags_ptr.write(new_flags) };
+        }
+        let hr = unsafe { real.call(factory, device, desc, out) };
+        if want_fs {
+            unsafe { windowed_ptr.write(orig_windowed) };
+        }
+        if new_flags != orig_flags {
+            unsafe { flags_ptr.write(orig_flags) };
+        }
+        if hr >= 0 && !out.is_null() {
+            let (w, h) = unsafe { ((*desc).width, (*desc).height) };
+            finish_create(unsafe { out.read() }, device, want_fs, Some((w, h, req_hwnd)));
+        }
+        hr
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn create_for_hwnd(
+        factory: usize,
+        device: usize,
+        hwnd: usize,
+        desc: usize,
+        fs: *const FullscreenDesc,
+        output: usize,
+        out: *mut usize,
+    ) -> i32 {
+        let real = SWAPCHAIN_HOOKS.create_for_hwnd.get().unwrap();
+        if desc != 0
+            && !out.is_null()
+            && output == 0
+            && crate::video::virtual_swapchain::should_try()
+            && !crate::video::lower_layer_presents(|| hwnd)
+        {
+            let keep_win = keep_windowed();
+            let fs_val = (!fs.is_null()).then(|| unsafe { *fs });
+            let want_fs = keep_win && fs_val.is_some_and(|f| f.windowed == 0);
+            let desc_ref = unsafe { &*(desc as *const crate::video::virtual_swapchain::SwapChainDesc1) };
+            if let Some((swap, w, h)) = unsafe { crate::video::virtual_swapchain::try_create_for_hwnd(factory, device, hwnd, desc_ref, fs_val, keep_win) } {
+                return unsafe { finish_virtual_create(out, swap, device, w, h, hwnd, want_fs) };
+            }
+        }
+        if !keep_windowed() {
+            let hr = unsafe { real.call(factory, device, hwnd, desc, fs, output, out) };
+            if hr >= 0 && !out.is_null() {
+                let dims = (desc != 0 && (fs.is_null() || unsafe { (*fs).windowed } != 0)).then(|| {
+                    let d = unsafe { *(desc as *const [u32; 2]) };
+                    (d[0], d[1], hwnd)
+                });
+                finish_create(unsafe { out.read() }, device, false, dims);
+            }
+            return hr;
+        }
+        // Copy DXGI_SWAP_CHAIN_DESC1 (12 u32s, Flags at index 11) so we can strip mode switch
+        // without mutating the caller's const struct.
+        let desc1 = (desc != 0).then(|| {
+            let mut d = unsafe { *(desc as *const [u32; 12]) };
+            d[11] = keep_flags(d[11], true);
+            d
+        });
+        let desc_arg = desc1.as_ref().map_or(0, |d| d.as_ptr() as usize);
+        let want_fs = !fs.is_null() && unsafe { (*fs).windowed } == 0;
+        if let Some(d) = desc1 {
+            let (req_w, req_h) = (d[0], d[1]);
+            crate::log_throttled!(3, |n| {
+                log!("video: the game creates a DXGI swap chain for hwnd 0x{hwnd:x} at {req_w}x{req_h} (fullscreen={want_fs}, call {n})");
+            });
+        }
+        let windowed = if want_fs {
+            told("a fullscreen swap chain");
+            let mut w = unsafe { *fs };
+            w.windowed = 1;
+            w
+        } else {
+            FullscreenDesc { refresh_num: 0, refresh_den: 0, scanline: 0, scaling: 0, windowed: 1 }
+        };
+        let fs_arg = if want_fs { &raw const windowed } else { fs };
+        let hr = unsafe { real.call(factory, device, hwnd, desc_arg, fs_arg, output, out) };
+        if hr >= 0 && !out.is_null() {
+            finish_create(unsafe { out.read() }, device, want_fs, desc1.map(|d| (d[0], d[1], hwnd)));
+        }
+        hr
+    }
+}
