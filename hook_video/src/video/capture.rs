@@ -631,10 +631,10 @@ fn take_over(generation: u32) -> bool {
     }
     let again = crate::sys::lock(&REPORTED).iter().find(|m| m.generation == generation).cloned();
     let Some(m) = again else {
-        crate::log::throttled("video set gone", 4, |_| log!("gap: video: set {generation} presents but its report is gone (set {cur} is drawn): its frames aren't shown"));
+        crate::log_throttled!(4, |_| log!("gap: video: set {generation} presents but its report is gone (set {cur} is drawn): its frames aren't shown"));
         return false;
     };
-    crate::log::throttled("video set again", 8, |n| {
+    crate::log_throttled!(8, |n| {
         log!("video: the game presents set {generation} ({}x{}) again and set {cur} had no frame for {quiet} ms: the session's window draws set {generation} (switch {n})", m.width, m.height)
     });
     send_surface(m);
@@ -1453,7 +1453,7 @@ impl D3d12Frames {
     pub fn capture(&mut self, device: usize, queue: usize, swap: usize, color_space: u32) {
         let swap3 = query(swap, &IID_IDXGISWAPCHAIN3);
         if swap3 == 0 {
-            crate::log::throttled("video: d3d12 no swapchain3", 1, |_| log!("video: this Direct3D 12 swap chain has no IDXGISwapChain3; its frames can't be copied"));
+            crate::log_throttled!(1, |_| log!("video: this Direct3D 12 swap chain has no IDXGISwapChain3; its frames can't be copied"));
             return;
         }
         // IDXGISwapChain3::GetCurrentBackBufferIndex (36); IDXGISwapChain::GetBuffer (9).

@@ -1193,13 +1193,10 @@ unsafe fn log_connect_diag(api: &str, s: usize, name: *const u8, len: i32, own: 
         if (routable && plan != "rewrite") || ((routable || photon) && failed) {
             let is_udp = unsafe { is_datagram(s) };
             let fwd_on = FWD.get().is_some();
-            let shown_ip = if ip.is_loopback() || ip.is_private() || routable {
-                ip.to_string()
-            } else {
-                "<redacted>".to_string()
-            };
+            let show_ip = ip.is_loopback() || ip.is_private() || routable;
             let port = dest.port();
-            crate::log::throttled(&format!("ipfwd diag {api} {shown_ip}:{port} {plan} {err}"), 4, |n| {
+            crate::log::throttled_key(("ipfwd diag", api, show_ip.then_some(ip), port, plan, err), 4, |n| {
+                let shown_ip = if show_ip { ip.to_string() } else { "<redacted>".to_string() };
                 log!("ipfwd: diag {api} dest={shown_ip}:{port} v6={v6} udp={is_udp} own={own} fwd={fwd_on} plan={plan} rc={rc} wsa={err} (n={n})");
             });
         }
@@ -1208,7 +1205,7 @@ unsafe fn log_connect_diag(api: &str, s: usize, name: *const u8, len: i32, own: 
         let b = unsafe { std::slice::from_raw_parts(name, (len as usize).min(28)) };
         let family = u16::from_le_bytes([b[0], b[1]]);
         let port = u16::from_be_bytes([b[2], b[3]]);
-        crate::log::throttled(&format!("ipfwd diag-unparsed {api} fam={family} len={len} port={port} {err}"), 4, |n| {
+        crate::log::throttled_key(("ipfwd diag-unparsed", api, family, len, port, err), 4, |n| {
             log!("ipfwd: diag {api} unparsed fam={family} len={len} port={port} udp={is_udp} own={own} rc={rc} wsa={err} (n={n})");
         });
     }

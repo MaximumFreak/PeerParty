@@ -857,7 +857,7 @@ fn public_ip_returns_struct<'a>(mut names: impl Iterator<Item = &'a str>) -> boo
 /// PeerParty's function for a flat accessor or method `name`, for the by-name swap.
 pub fn flat_swap(name: &str) -> Option<usize> {
     if let Some(f) = accessor_swap(name) {
-        log::throttled(&format!("steam-lan resolve {name}"), 1, |_| {
+        log::throttled_key(("steam-lan resolve", name), 1, |_| {
             log!("steam-lan {name}: hands out PeerParty's stand-in")
         });
         return Some(f);

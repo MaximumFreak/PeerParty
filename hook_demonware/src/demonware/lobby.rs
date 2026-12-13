@@ -446,12 +446,7 @@ fn call(conn: &mut TcpStream, c: &mut Conn, keys: &Keys, plain: &[u8]) -> io::Re
         Dispatch::Results { results, detail, note } => (detail, format!(" ({note})"), task_reply(task, &results)),
         Dispatch::Empty => (String::new(), " (no answer of its own: empty success)".to_string(), task_reply(task, &[])),
     };
-    let key = if detail.is_empty() {
-        format!("demonware call {service} {task}")
-    } else {
-        format!("demonware call {service} {task} {detail}")
-    };
-    crate::log::throttled(&key, 2, |n| {
+    crate::log::throttled_key(("demonware call", service, task, &detail), 2, |n| {
         log!(
             "demonware lobby: {} ({service}) task {task}{how}: args {} n={n}",
             service_name(service),

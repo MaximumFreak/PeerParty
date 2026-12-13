@@ -522,9 +522,7 @@ unsafe extern "C" fn on_enter(
         } else {
             String::new()
         };
-        // The name itself for a call without detail (most): nothing made per call.
-        let key: std::borrow::Cow<str> = if extra.is_empty() { std::borrow::Cow::Borrowed(&text) } else { format!("{text} {extra}").into() };
-        log::throttled(&key, 4, |n| {
+        log::throttled_key(("sys call", &*text, extra.as_str()), 4, |n| {
             if extra.is_empty() {
                 log!("call {text} n={n}");
             } else {

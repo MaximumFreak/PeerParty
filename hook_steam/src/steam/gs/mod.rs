@@ -472,7 +472,7 @@ fn server_side(pipe: i32) -> (bool, bool) {
 pub fn for_server(pipe: i32, getter: &str) -> bool {
     let (server, shared) = server_side(pipe);
     if server && shared {
-        crate::log::throttled(&format!("steam-lan shared-pipe getter {getter}"), 1, |_| {
+        crate::log::throttled_key(("steam-lan shared-pipe getter", getter), 1, |_| {
             log!("steam-lan {getter} on the game's own pipe ({pipe}) right after it asked for the game server's: the game server's interface")
         });
     }

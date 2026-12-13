@@ -665,7 +665,7 @@ fn finish(copy: &Copy, kind: Kind, call: Call) {
         } else {
             let host = host_of(&call.url);
             let shape = crate::xboxlive::shape(path);
-            crate::log::throttled(&format!("curl {} {} {host}{shape}", copy.label(), method), 2, |n| {
+            crate::log::throttled_key(("curl", copy.label(), method, &host, &shape), 2, |n| {
                 log!("curl {} {} https://{host}{shape} n={n}", copy.label(), method);
             });
         }
