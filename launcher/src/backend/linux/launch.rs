@@ -651,8 +651,7 @@ mod run {
                         &game_exe,
                         &crate::platform::data_dir(),
                     ) {
-                        if !env.is_set(var) {
-                            let _ = std::fs::create_dir_all(&dir);
+                        if !env.is_set(var) && std::fs::create_dir_all(&dir).is_ok() {
                             env.set_default(var, dir.to_string_lossy().into_owned());
                         }
                     }
