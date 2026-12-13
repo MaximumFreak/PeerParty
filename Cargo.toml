@@ -104,15 +104,51 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 opt-level = 2
 
+# Optimize cold SDK hooks and launcher UI for size (`"s"`) to shrink binaries and
+# improve icache locality in injected games, while keeping hot runtime, video/input/voice,
+# and crypto/codec crates at `opt-level = 3`.
 [profile.release]
-opt-level = 3
+opt-level = "s"
 lto = true
 codegen-units = 1
 strip = true
 
-# What tests/run_all.ps1 builds and runs. Same optimizations as release, without
-# link-time optimization and with incremental compilation, so a hook change doesn't
-# rebuild the suite's exe the slow way. The shipping exe stays on `release`.
+# Hot workspace crates stay at full speed.
+[profile.release.package.peerparty_core]
+opt-level = 3
+[profile.release.package.peerparty_base]
+opt-level = 3
+[profile.release.package.peerparty_launcher_gfx]
+opt-level = 3
+[profile.release.package.peerparty_hook_video]
+opt-level = 3
+[profile.release.package.peerparty_vk_layer]
+opt-level = 3
+[profile.release.package.peerparty_hook_input]
+opt-level = 3
+[profile.release.package.peerparty_hook_voice]
+opt-level = 3
+
+# Hot crypto and audio codec dependencies stay at full speed.
+[profile.release.package.chacha20poly1305]
+opt-level = 3
+[profile.release.package.chacha20]
+opt-level = 3
+[profile.release.package.poly1305]
+opt-level = 3
+[profile.release.package.curve25519-dalek]
+opt-level = 3
+[profile.release.package.x25519-dalek]
+opt-level = 3
+[profile.release.package.sha2]
+opt-level = 3
+[profile.release.package.rusty-opus]
+opt-level = 3
+
+# What tests/run_all.ps1 builds and runs. Inherits `release` (including hot-crate
+# `opt-level = 3` overrides), without link-time optimization and with incremental
+# compilation, so a hook change doesn't rebuild the suite's exe the slow way.
+# The shipping exe stays on `release`.
 [profile.testexe]
 inherits = "release"
 lto = false
