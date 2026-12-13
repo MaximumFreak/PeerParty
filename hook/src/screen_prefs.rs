@@ -58,12 +58,65 @@ type EnumW = unsafe extern "system" fn(
 type SetW = unsafe extern "system" fn(isize, *const u16, u32, u32, *const u8, u32) -> i32;
 type SetA = unsafe extern "system" fn(isize, *const u8, u32, u32, *const u8, u32) -> i32;
 
-static QUERY_W: OnceLock<GenericDetour<QueryW>> = OnceLock::new();
-static QUERY_A: OnceLock<GenericDetour<QueryA>> = OnceLock::new();
-static GET_W: OnceLock<GenericDetour<GetValueW>> = OnceLock::new();
-static ENUM_W: OnceLock<GenericDetour<EnumW>> = OnceLock::new();
-static SET_W: OnceLock<GenericDetour<SetW>> = OnceLock::new();
-static SET_A: OnceLock<GenericDetour<SetA>> = OnceLock::new();
+/// Armed `kernelbase` registry detours (`OnceLock`, write-once at attach, lock-free on read).
+struct ScreenPrefsHooks {
+    query_w: OnceLock<GenericDetour<QueryW>>,
+    query_a: OnceLock<GenericDetour<QueryA>>,
+    get_w: OnceLock<GenericDetour<GetValueW>>,
+    enum_w: OnceLock<GenericDetour<EnumW>>,
+    set_w: OnceLock<GenericDetour<SetW>>,
+    set_a: OnceLock<GenericDetour<SetA>>,
+}
+
+impl ScreenPrefsHooks {
+    const fn new() -> Self {
+        Self {
+            query_w: OnceLock::new(),
+            query_a: OnceLock::new(),
+            get_w: OnceLock::new(),
+            enum_w: OnceLock::new(),
+            set_w: OnceLock::new(),
+            set_a: OnceLock::new(),
+        }
+    }
+}
+
+/// Consolidated runtime state for Unity screen-preference registry overrides and
+/// `Screen.SetResolution` internal-call wrapping.
+///
+/// Lock discipline:
+/// - `told_missing` is a leaf mutex (`peerparty_core::sync::Mutex`) acquired only briefly
+///   to deduplicate missing-value logs; never hold it across registry or Win32 calls.
+/// - All one-shot log flags (`told_*`, `Relaxed`) and captured Unity function pointers
+///   (`real_*`, `Acquire`/`Release`) are lock-free atomics.
+struct ScreenPrefsState {
+    told_read: AtomicBool,
+    told_write: AtomicBool,
+    told_mode: AtomicBool,
+    told_none: AtomicBool,
+    told_missing: peerparty_core::sync::Mutex<Vec<String>>,
+    real_add_il2cpp: AtomicUsize,
+    real_add_mono: AtomicUsize,
+    real_set_resolution: AtomicUsize,
+}
+
+impl ScreenPrefsState {
+    const fn new() -> Self {
+        Self {
+            told_read: AtomicBool::new(false),
+            told_write: AtomicBool::new(false),
+            told_mode: AtomicBool::new(false),
+            told_none: AtomicBool::new(false),
+            told_missing: peerparty_core::sync::Mutex::new(Vec::new()),
+            real_add_il2cpp: AtomicUsize::new(0),
+            real_add_mono: AtomicUsize::new(0),
+            real_set_resolution: AtomicUsize::new(0),
+        }
+    }
+}
+
+static HOOKS: ScreenPrefsHooks = ScreenPrefsHooks::new();
+static STATE: ScreenPrefsState = ScreenPrefsState::new();
 
 const REG_DWORD: u32 = 4;
 const ERROR_SUCCESS: i32 = 0;
@@ -166,9 +219,6 @@ fn unity_pane() -> Option<(u32, u32)> {
     crate::window::virtual_size().filter(|_| crate::config::screen_on("unity"))
 }
 
-static TOLD_READ: AtomicBool = AtomicBool::new(false);
-static TOLD_WRITE: AtomicBool = AtomicBool::new(false);
-
 /// A read of value `name` succeeded with `data` (`len` bytes of type `kind`): the pane's
 /// size goes in its place when it's the saved width or height.
 fn patch(name: Option<String>, kind: *const u32, data: *mut u8, len: *const u32) {
@@ -188,14 +238,13 @@ fn patch(name: Option<String>, kind: *const u32, data: *mut u8, len: *const u32)
     if saved != v {
         match which {
             Screen::FullscreenMode | Screen::IsFullscreen => {
-                static TOLD_MODE: AtomicBool = AtomicBool::new(false);
-                if !TOLD_MODE.swap(true, Ordering::Relaxed) {
+                if !STATE.told_mode.swap(true, Ordering::Relaxed) {
                     log!(
                         "window: the game's saved fullscreen setting ({saved}) reads as windowed: a pane is a window"
                     );
                 }
             }
-            Screen::Width | Screen::Height if !TOLD_READ.swap(true, Ordering::Relaxed) => {
+            Screen::Width | Screen::Height if !STATE.told_read.swap(true, Ordering::Relaxed) => {
                 log!(
                     "window: the game's saved resolution ({saved} on one side) reads as its pane's {:?}",
                     crate::window::virtual_size().unwrap_or_default()
@@ -213,7 +262,7 @@ fn skip_write(name: Option<String>) -> bool {
     if !screen_value(&n).is_some_and(|s| s != Screen::Default) || unity_pane().is_none() {
         return false;
     }
-    if !TOLD_WRITE.swap(true, Ordering::Relaxed) {
+    if !STATE.told_write.swap(true, Ordering::Relaxed) {
         log!(
             "window: the game's screen settings aren't saved from split screen (the single-window ones stay; first: {n})"
         );
@@ -242,8 +291,7 @@ fn missing_with(
         return rc;
     };
     let Some(v) = pane_value_for(which, pane) else {
-        static TOLD_NONE: AtomicBool = AtomicBool::new(false);
-        if which == Screen::Default && !TOLD_NONE.swap(true, Ordering::Relaxed) {
+        if which == Screen::Default && !STATE.told_none.swap(true, Ordering::Relaxed) {
             log!(
                 "window: the game has no record of the build's screen defaults ({}): the engine may start at the build's size, not its pane's",
                 name.unwrap_or_default()
@@ -267,11 +315,9 @@ fn missing_with(
     }
     unsafe { (data as *mut u32).write_unaligned(v) };
     // Each value once: which ones the engine asks for tells how it picks its size.
-    static TOLD_MISSING: peerparty_core::sync::Mutex<Vec<String>> =
-        peerparty_core::sync::Mutex::new(Vec::new());
     let name = name.unwrap_or_default();
     let first = {
-        let mut told = crate::sys::lock(&TOLD_MISSING);
+        let mut told = crate::sys::lock(&STATE.told_missing);
         told.len() < 8 && !told.contains(&name) && {
             told.push(name.clone());
             true
@@ -291,7 +337,10 @@ fn missing(name: Option<String>, kind: *mut u32, data: *mut u8, len: *mut u32, r
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn query_w(key: isize, name: *const u16, reserved: *mut u32, kind: *mut u32, data: *mut u8, len: *mut u32) -> i32 {
-        let rc = unsafe { QUERY_W.get().unwrap().call(key, name, reserved, kind, data, len) };
+        let Some(real) = HOOKS.query_w.get() else {
+            return 2;
+        };
+        let rc = unsafe { real.call(key, name, reserved, kind, data, len) };
         if rc == ERROR_SUCCESS && !data.is_null() {
             patch(name_w(name), kind, data, len);
             crate::saves::screen_learn::reg_read(key, None, name_w(name), kind, data, len);
@@ -302,7 +351,10 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn query_a(key: isize, name: *const u8, reserved: *mut u32, kind: *mut u32, data: *mut u8, len: *mut u32) -> i32 {
-        let rc = unsafe { QUERY_A.get().unwrap().call(key, name, reserved, kind, data, len) };
+        let Some(real) = HOOKS.query_a.get() else {
+            return 2;
+        };
+        let rc = unsafe { real.call(key, name, reserved, kind, data, len) };
         if rc == ERROR_SUCCESS && !data.is_null() {
             patch(name_a(name), kind, data, len);
             crate::saves::screen_learn::reg_read(key, None, name_a(name), kind, data, len);
@@ -313,10 +365,13 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_w(key: isize, sub: *const u16, name: *const u16, flags: u32, kind: *mut u32, data: *mut u8, len: *mut u32) -> i32 {
+        let Some(real) = HOOKS.get_w.get() else {
+            return 2;
+        };
         // A later player's own key, when the subkey names a game's (saves/registry.rs).
         let routed = crate::saves::registry::subkey_w(key, sub);
         let (key, sub) = routed.as_ref().map_or((key, sub), |(k, s)| (*k, s.as_ptr()));
-        let rc = unsafe { GET_W.get().unwrap().call(key, sub, name, flags, kind, data, len) };
+        let rc = unsafe { real.call(key, sub, name, flags, kind, data, len) };
         if rc == ERROR_SUCCESS && !data.is_null() {
             patch(name_w(name), kind, data, len);
             crate::saves::screen_learn::reg_read(key, name_w(sub), name_w(name), kind, data, len);
@@ -327,12 +382,15 @@ crate::sys::ffi::ffi_fn! {
 
 /// Whether RegGetValueW has this module's detour (saves/registry.rs then leaves it).
 pub fn get_value_hooked() -> bool {
-    GET_W.get().is_some()
+    HOOKS.get_w.get().is_some()
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn enum_w(key: isize, i: u32, name: *mut u16, name_len: *mut u32, reserved: *mut u32, kind: *mut u32, data: *mut u8, len: *mut u32) -> i32 {
-        let rc = unsafe { ENUM_W.get().unwrap().call(key, i, name, name_len, reserved, kind, data, len) };
+        let Some(real) = HOOKS.enum_w.get() else {
+            return 259;
+        };
+        let rc = unsafe { real.call(key, i, name, name_len, reserved, kind, data, len) };
         if rc == ERROR_SUCCESS && !data.is_null() {
             patch(name_w(name), kind, data, len);
             crate::saves::screen_learn::reg_read(key, None, name_w(name), kind, data, len);
@@ -346,7 +404,10 @@ crate::sys::ffi::ffi_fn! {
         if skip_write(name_w(name)) || crate::saves::screen_learn::reg_skip_write(key, name_w(name)) {
             return ERROR_SUCCESS;
         }
-        unsafe { SET_W.get().unwrap().call(key, name, reserved, kind, data, len) }
+        HOOKS
+            .set_w
+            .get()
+            .map_or(5, |real| unsafe { real.call(key, name, reserved, kind, data, len) })
     }
 }
 
@@ -355,7 +416,10 @@ crate::sys::ffi::ffi_fn! {
         if skip_write(name_a(name)) || crate::saves::screen_learn::reg_skip_write(key, name_a(name)) {
             return ERROR_SUCCESS;
         }
-        unsafe { SET_A.get().unwrap().call(key, name, reserved, kind, data, len) }
+        HOOKS
+            .set_a
+            .get()
+            .map_or(5, |real| unsafe { real.call(key, name, reserved, kind, data, len) })
     }
 }
 
@@ -368,7 +432,7 @@ pub fn attach_kernelbase(exports: &[Export]) -> usize {
     let mut n = 0;
     n += hook_one(exports, "screen", "RegQueryValueExW", |a| {
         arm(
-            &QUERY_W,
+            &HOOKS.query_w,
             unsafe { std::mem::transmute::<*const (), QueryW>(a) },
             query_w,
             "screen",
@@ -377,7 +441,7 @@ pub fn attach_kernelbase(exports: &[Export]) -> usize {
     });
     n += hook_one(exports, "screen", "RegQueryValueExA", |a| {
         arm(
-            &QUERY_A,
+            &HOOKS.query_a,
             unsafe { std::mem::transmute::<*const (), QueryA>(a) },
             query_a,
             "screen",
@@ -386,7 +450,7 @@ pub fn attach_kernelbase(exports: &[Export]) -> usize {
     });
     n += hook_one(exports, "screen", "RegGetValueW", |a| {
         arm(
-            &GET_W,
+            &HOOKS.get_w,
             unsafe { std::mem::transmute::<*const (), GetValueW>(a) },
             get_w,
             "screen",
@@ -395,7 +459,7 @@ pub fn attach_kernelbase(exports: &[Export]) -> usize {
     });
     n += hook_one(exports, "screen", "RegEnumValueW", |a| {
         arm(
-            &ENUM_W,
+            &HOOKS.enum_w,
             unsafe { std::mem::transmute::<*const (), EnumW>(a) },
             enum_w,
             "screen",
@@ -404,7 +468,7 @@ pub fn attach_kernelbase(exports: &[Export]) -> usize {
     });
     n += hook_one(exports, "screen", "RegSetValueExW", |a| {
         arm(
-            &SET_W,
+            &HOOKS.set_w,
             unsafe { std::mem::transmute::<*const (), SetW>(a) },
             set_w,
             "screen",
@@ -413,7 +477,7 @@ pub fn attach_kernelbase(exports: &[Export]) -> usize {
     });
     n += hook_one(exports, "screen", "RegSetValueExA", |a| {
         arm(
-            &SET_A,
+            &HOOKS.set_a,
             unsafe { std::mem::transmute::<*const (), SetA>(a) },
             set_a,
             "screen",
@@ -428,10 +492,6 @@ type AddInternalCall = unsafe extern "C" fn(*const u8, usize);
 /// `Screen.SetResolution`'s engine function: width and height, then the mode and the
 /// refresh rate (or pointer to a RefreshRate struct) as they came.
 type SetResolution = unsafe extern "C" fn(i32, i32, usize, usize);
-
-static REAL_ADD_IL2CPP: AtomicUsize = AtomicUsize::new(0);
-static REAL_ADD_MONO: AtomicUsize = AtomicUsize::new(0);
-static REAL_SET_RESOLUTION: AtomicUsize = AtomicUsize::new(0);
 
 /// Pure helper: whether `name` is Unity's `Screen.SetResolution` internal call.
 pub fn is_set_resolution(name: &str) -> bool {
@@ -477,8 +537,12 @@ pub fn swap_lookup(name: *const u8, addr: usize) -> usize {
 fn wrap_lookup(name: *const u8, addr: usize) -> usize {
     let bytes = unsafe { std::ffi::CStr::from_ptr(name.cast()) }.to_bytes();
     let (slot, wrapper, label): (&AtomicUsize, AddInternalCall, &str) = match bytes {
-        b"il2cpp_add_internal_call" => (&REAL_ADD_IL2CPP, add_il2cpp, "il2cpp_add_internal_call"),
-        b"mono_add_internal_call" => (&REAL_ADD_MONO, add_mono, "mono_add_internal_call"),
+        b"il2cpp_add_internal_call" => (
+            &STATE.real_add_il2cpp,
+            add_il2cpp,
+            "il2cpp_add_internal_call",
+        ),
+        b"mono_add_internal_call" => (&STATE.real_add_mono, add_mono, "mono_add_internal_call"),
         _ => return addr,
     };
     let (answer, first) = note_real(
@@ -520,7 +584,7 @@ unsafe fn register_call(real: usize, name: *const u8, mut f: usize) {
         && is_set_resolution(n)
     {
         let ours = set_resolution as SetResolution as usize;
-        let (wrapped, first) = note_real(&REAL_SET_RESOLUTION, f, &[ours]);
+        let (wrapped, first) = note_real(&STATE.real_set_resolution, f, &[ours]);
         if first {
             log!("window: the engine registers {n}: the size the game asks for is its pane's");
         }
@@ -538,19 +602,19 @@ unsafe fn register_call(real: usize, name: *const u8, mut f: usize) {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "C" fn add_il2cpp(name: *const u8, f: usize) {
-        unsafe { register_call(REAL_ADD_IL2CPP.load(Ordering::Acquire), name, f) };
+        unsafe { register_call(STATE.real_add_il2cpp.load(Ordering::Acquire), name, f) };
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "C" fn add_mono(name: *const u8, f: usize) {
-        unsafe { register_call(REAL_ADD_MONO.load(Ordering::Acquire), name, f) };
+        unsafe { register_call(STATE.real_add_mono.load(Ordering::Acquire), name, f) };
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "C" fn set_resolution(w: i32, h: i32, mode: usize, rate: usize) {
-        let real = REAL_SET_RESOLUTION.load(Ordering::Acquire);
+        let real = STATE.real_set_resolution.load(Ordering::Acquire);
         if real == 0 {
             return;
         }
@@ -598,7 +662,7 @@ mod tests {
         // Checked before calling: noting the wrapper as the real call makes it call
         // itself until the stack runs out.
         assert_eq!(
-            REAL_ADD_MONO.load(Ordering::Acquire),
+            STATE.real_add_mono.load(Ordering::Acquire),
             runtime_add as AddInternalCall as usize
         );
         let add: AddInternalCall = unsafe { std::mem::transmute(got) };
@@ -612,7 +676,7 @@ mod tests {
         assert_eq!(peerparty_get_proc(name, real_get_proc), got);
         assert_eq!(peerparty_get_proc(name, loader_redirect), got);
         assert_eq!(
-            REAL_ADD_MONO.load(Ordering::Acquire),
+            STATE.real_add_mono.load(Ordering::Acquire),
             runtime_add as AddInternalCall as usize
         );
         // Other names pass through untouched.
@@ -870,7 +934,9 @@ mod tests {
         unsafe extern "C" fn engine_set_resolution(w: i32, h: i32, mode: usize, rate: usize) {
             ASKED.lock().push((w, h, mode, rate));
         }
-        REAL_ADD_IL2CPP.store(runtime_add as AddInternalCall as usize, Ordering::Release);
+        STATE
+            .real_add_il2cpp
+            .store(runtime_add as AddInternalCall as usize, Ordering::Release);
         let engine = engine_set_resolution as SetResolution as usize;
         unsafe {
             add_il2cpp(c"UnityEngine.Screen::get_width".as_ptr().cast(), 0x1234);

@@ -50,25 +50,110 @@ type CreateSemaphoreExW =
 type CreateFileMappingW =
     unsafe extern "system" fn(isize, *const core::ffi::c_void, u32, u32, u32, *const u16) -> isize;
 
-macro_rules! detours {
-    ($($name:ident : $ty:ty;)*) => {
-        $(static $name: OnceLock<GenericDetour<$ty>> = OnceLock::new();)*
-    };
+type FindWindowW = unsafe extern "system" fn(*const u16, *const u16) -> isize;
+type FindWindowA = unsafe extern "system" fn(*const u8, *const u8) -> isize;
+type FindWindowExW = unsafe extern "system" fn(isize, isize, *const u16, *const u16) -> isize;
+type FindWindowExA = unsafe extern "system" fn(isize, isize, *const u8, *const u8) -> isize;
+
+/// Armed `kernelbase` sync-object and `user32` `FindWindow*` detours (`OnceLock`, write-once
+/// at attach, lock-free on read).
+struct InstanceHooks {
+    create: OnceLock<GenericDetour<CreateMutexW>>,
+    create_ex: OnceLock<GenericDetour<CreateMutexExW>>,
+    open: OnceLock<GenericDetour<OpenMutexW>>,
+    event: OnceLock<GenericDetour<CreateEventW>>,
+    event_ex: OnceLock<GenericDetour<CreateMutexExW>>,
+    open_event: OnceLock<GenericDetour<OpenMutexW>>,
+    semaphore: OnceLock<GenericDetour<CreateSemaphoreW>>,
+    semaphore_ex: OnceLock<GenericDetour<CreateSemaphoreExW>>,
+    open_semaphore: OnceLock<GenericDetour<OpenMutexW>>,
+    mapping: OnceLock<GenericDetour<CreateFileMappingW>>,
+    open_mapping: OnceLock<GenericDetour<OpenMutexW>>,
+    find_w: OnceLock<GenericDetour<FindWindowW>>,
+    find_a: OnceLock<GenericDetour<FindWindowA>>,
+    find_ex_w: OnceLock<GenericDetour<FindWindowExW>>,
+    find_ex_a: OnceLock<GenericDetour<FindWindowExA>>,
 }
 
-detours! {
-    CREATE: CreateMutexW;
-    CREATE_EX: CreateMutexExW;
-    OPEN: OpenMutexW;
-    EVENT: CreateEventW;
-    EVENT_EX: CreateMutexExW;
-    OPEN_EVENT: OpenMutexW;
-    SEMAPHORE: CreateSemaphoreW;
-    SEMAPHORE_EX: CreateSemaphoreExW;
-    OPEN_SEMAPHORE: OpenMutexW;
-    MAPPING: CreateFileMappingW;
-    OPEN_MAPPING: OpenMutexW;
+impl InstanceHooks {
+    const fn new() -> Self {
+        Self {
+            create: OnceLock::new(),
+            create_ex: OnceLock::new(),
+            open: OnceLock::new(),
+            event: OnceLock::new(),
+            event_ex: OnceLock::new(),
+            open_event: OnceLock::new(),
+            semaphore: OnceLock::new(),
+            semaphore_ex: OnceLock::new(),
+            open_semaphore: OnceLock::new(),
+            mapping: OnceLock::new(),
+            open_mapping: OnceLock::new(),
+            find_w: OnceLock::new(),
+            find_a: OnceLock::new(),
+            find_ex_w: OnceLock::new(),
+            find_ex_a: OnceLock::new(),
+        }
+    }
 }
+
+fn init_renamed() -> Mutex<HashSet<String>> {
+    Mutex::new("instance.renamed", HashSet::new())
+}
+
+fn init_seen_renamed() -> Mutex<HashSet<String>> {
+    Mutex::new("instance.seen_renamed", HashSet::new())
+}
+
+fn init_seen_unrenamed_open() -> Mutex<HashSet<String>> {
+    Mutex::new("instance.seen_unrenamed_open", HashSet::new())
+}
+
+fn init_seen_found() -> Mutex<HashSet<String>> {
+    Mutex::new("instance.seen_found", HashSet::new())
+}
+
+fn init_seen_starter_mapping() -> Mutex<HashSet<String>> {
+    Mutex::new("instance.seen_starter_mapping", HashSet::new())
+}
+
+/// Consolidated runtime state for multi-instance sync-object isolation.
+///
+/// Lock discipline:
+/// - `callers`, `renamed`, and `seen_*` are independent leaf traced mutexes; never hold
+///   two simultaneously, and never hold any across Win32 sync/module calls or logging.
+/// - `game_dirs` and `stem` are write-once `OnceLock`s, lock-free after first read.
+struct InstanceState {
+    callers: Mutex<Vec<(usize, Caller, String)>>,
+    game_dirs: OnceLock<Vec<String>>,
+    stem: OnceLock<String>,
+    /// Normalized keys of caller-isolated sync objects that this process successfully created
+    /// via a `Create*` call, so later `Open*` / `Create*` calls on the same name from unpacked
+    /// code or helper DLLs in the same process still resolve to this process's renamed object.
+    renamed: LazyLock<Mutex<HashSet<String>>>,
+    seen_renamed: LazyLock<Mutex<HashSet<String>>>,
+    seen_unrenamed_open: LazyLock<Mutex<HashSet<String>>>,
+    seen_found: LazyLock<Mutex<HashSet<String>>>,
+    seen_starter_mapping: LazyLock<Mutex<HashSet<String>>>,
+}
+
+impl InstanceState {
+    const fn new() -> Self {
+        Self {
+            callers: Mutex::new("instance.callers", Vec::new()),
+            game_dirs: OnceLock::new(),
+            stem: OnceLock::new(),
+            renamed: LazyLock::new(init_renamed),
+            seen_renamed: LazyLock::new(init_seen_renamed),
+            seen_unrenamed_open: LazyLock::new(init_seen_unrenamed_open),
+            seen_found: LazyLock::new(init_seen_found),
+            seen_starter_mapping: LazyLock::new(init_seen_starter_mapping),
+        }
+    }
+}
+
+static HOOKS: InstanceHooks = InstanceHooks::new();
+static STATE: InstanceState = InstanceState::new();
 
 const MARKER: &str = "SingleInstanceMutex";
 
@@ -152,12 +237,9 @@ enum Caller {
     Other,
 }
 
-static CALLERS: Mutex<Vec<(usize, Caller, String)>> = Mutex::new("instance.callers", Vec::new());
-
 /// Directories whose binaries belong to this game (lower case, ending with `\`).
 fn game_dirs() -> &'static Vec<String> {
-    static DIRS: OnceLock<Vec<String>> = OnceLock::new();
-    DIRS.get_or_init(|| {
+    STATE.game_dirs.get_or_init(|| {
         let mut out = Vec::new();
         let mut push = |p: &str| {
             let mut s = p.replace('/', "\\").to_ascii_lowercase();
@@ -216,7 +298,10 @@ fn classify_path(path: &str, dirs: &[String]) -> Caller {
 }
 
 fn caller_kind(m: usize) -> (Caller, String) {
-    if let Some((_, k, name)) = crate::sys::lock(&CALLERS).iter().find(|(b, _, _)| *b == m) {
+    if let Some((_, k, name)) = crate::sys::lock(&STATE.callers)
+        .iter()
+        .find(|(b, _, _)| *b == m)
+    {
         return (*k, name.clone());
     }
     let mut buf = [0u16; 520];
@@ -230,7 +315,7 @@ fn caller_kind(m: usize) -> (Caller, String) {
     let path = String::from_utf16_lossy(&buf[..len]).to_ascii_lowercase();
     let name = path.rsplit('\\').next().unwrap_or(&path).to_string();
     let kind = classify_path(&path, game_dirs());
-    let mut c = crate::sys::lock(&CALLERS);
+    let mut c = crate::sys::lock(&STATE.callers);
     if c.len() < 256 {
         c.push((m, kind, name.clone()));
     }
@@ -279,8 +364,7 @@ fn game_caller() -> Option<String> {
 
 /// This program's name without its extension, lower case.
 fn stem() -> &'static str {
-    static STEM: OnceLock<String> = OnceLock::new();
-    STEM.get_or_init(|| {
+    STATE.stem.get_or_init(|| {
         std::env::current_exe()
             .ok()
             .and_then(|p| {
@@ -301,19 +385,19 @@ pub fn attach_kernelbase(exports: &[Export]) -> usize {
     let mut n = 0;
     n += hook_one(exports, "CreateMutexW", |addr| {
         let target: CreateMutexW = unsafe { std::mem::transmute(addr) };
-        arm(&CREATE, target, detour_create, "CreateMutexW")
+        arm(&HOOKS.create, target, detour_create, "CreateMutexW")
     });
     n += hook_one(exports, "CreateMutexExW", |addr| {
         let target: CreateMutexExW = unsafe { std::mem::transmute(addr) };
-        arm(&CREATE_EX, target, detour_create_ex, "CreateMutexExW")
+        arm(&HOOKS.create_ex, target, detour_create_ex, "CreateMutexExW")
     });
     n += hook_one(exports, "OpenMutexW", |addr| {
         let target: OpenMutexW = unsafe { std::mem::transmute(addr) };
-        arm(&OPEN, target, detour_open, "OpenMutexW")
+        arm(&HOOKS.open, target, detour_open, "OpenMutexW")
     });
     n += hook_one(exports, "CreateEventW", |a| {
         arm(
-            &EVENT,
+            &HOOKS.event,
             unsafe { std::mem::transmute::<*const (), CreateEventW>(a) },
             detour_event,
             "CreateEventW",
@@ -321,7 +405,7 @@ pub fn attach_kernelbase(exports: &[Export]) -> usize {
     });
     n += hook_one(exports, "CreateEventExW", |a| {
         arm(
-            &EVENT_EX,
+            &HOOKS.event_ex,
             unsafe { std::mem::transmute::<*const (), CreateMutexExW>(a) },
             detour_event_ex,
             "CreateEventExW",
@@ -329,7 +413,7 @@ pub fn attach_kernelbase(exports: &[Export]) -> usize {
     });
     n += hook_one(exports, "OpenEventW", |a| {
         arm(
-            &OPEN_EVENT,
+            &HOOKS.open_event,
             unsafe { std::mem::transmute::<*const (), OpenMutexW>(a) },
             detour_open_event,
             "OpenEventW",
@@ -337,7 +421,7 @@ pub fn attach_kernelbase(exports: &[Export]) -> usize {
     });
     n += hook_one(exports, "CreateSemaphoreW", |a| {
         arm(
-            &SEMAPHORE,
+            &HOOKS.semaphore,
             unsafe { std::mem::transmute::<*const (), CreateSemaphoreW>(a) },
             detour_semaphore,
             "CreateSemaphoreW",
@@ -345,7 +429,7 @@ pub fn attach_kernelbase(exports: &[Export]) -> usize {
     });
     n += hook_one(exports, "CreateSemaphoreExW", |a| {
         arm(
-            &SEMAPHORE_EX,
+            &HOOKS.semaphore_ex,
             unsafe { std::mem::transmute::<*const (), CreateSemaphoreExW>(a) },
             detour_semaphore_ex,
             "CreateSemaphoreExW",
@@ -353,7 +437,7 @@ pub fn attach_kernelbase(exports: &[Export]) -> usize {
     });
     n += hook_one(exports, "OpenSemaphoreW", |a| {
         arm(
-            &OPEN_SEMAPHORE,
+            &HOOKS.open_semaphore,
             unsafe { std::mem::transmute::<*const (), OpenMutexW>(a) },
             detour_open_semaphore,
             "OpenSemaphoreW",
@@ -361,7 +445,7 @@ pub fn attach_kernelbase(exports: &[Export]) -> usize {
     });
     n += hook_one(exports, "CreateFileMappingW", |a| {
         arm(
-            &MAPPING,
+            &HOOKS.mapping,
             unsafe { std::mem::transmute::<*const (), CreateFileMappingW>(a) },
             detour_mapping,
             "CreateFileMappingW",
@@ -369,7 +453,7 @@ pub fn attach_kernelbase(exports: &[Export]) -> usize {
     });
     n += hook_one(exports, "OpenFileMappingW", |a| {
         arm(
-            &OPEN_MAPPING,
+            &HOOKS.open_mapping,
             unsafe { std::mem::transmute::<*const (), OpenMutexW>(a) },
             detour_open_mapping,
             "OpenFileMappingW",
@@ -389,14 +473,9 @@ where
     crate::sys::detour::arm(slot, target, detour, "instance", label)
 }
 
-/// Normalized keys of caller-isolated sync objects that this process successfully created
-/// via a `Create*` call, so later `Open*` / `Create*` calls on the same name from unpacked
-/// code or helper DLLs in the same process still resolve to this process's renamed object.
-static RENAMED: LazyLock<Mutex<HashSet<String>>> =
-    LazyLock::new(|| Mutex::new("instance.renamed", Default::default()));
 const MAX_RENAMED: usize = 512;
 
-/// Normalizes a Win32 sync object name for `RENAMED`: lower-cased, with an optional
+/// Normalizes a Win32 sync object name for `STATE.renamed`: lower-cased, with an optional
 /// leading `Local\` stripped (in Win32, `Foo` and `Local\Foo` name the same session-local
 /// object, while `Global\Foo` remains distinct).
 fn renamed_key(text: &str) -> String {
@@ -406,14 +485,14 @@ fn renamed_key(text: &str) -> String {
 
 fn remember_renamed(text: &str) {
     let key = renamed_key(text);
-    let mut set = crate::sys::lock(&RENAMED);
+    let mut set = crate::sys::lock(&STATE.renamed);
     if set.len() < MAX_RENAMED {
         set.insert(key);
     }
 }
 
 fn was_renamed_by_us(text: &str) -> bool {
-    crate::sys::lock(&RENAMED).contains(&renamed_key(text))
+    crate::sys::lock(&STATE.renamed).contains(&renamed_key(text))
 }
 
 /// Records `name` in `RENAMED` after a `Create*` call succeeds (`handle != 0`) with a
@@ -465,10 +544,8 @@ fn rename(name: *const u16, api: &str, by_caller: bool) -> Option<Vec<u16>> {
 }
 
 fn log_renamed(api: &str, text: &str, renamed: &str, reason: &str) {
-    static SEEN: LazyLock<Mutex<HashSet<String>>> =
-        LazyLock::new(|| Mutex::new("instance.seen", Default::default()));
     {
-        let mut seen = crate::sys::lock(&SEEN);
+        let mut seen = crate::sys::lock(&STATE.seen_renamed);
         if seen.len() >= 64 || !seen.insert(text.to_string()) {
             return;
         }
@@ -477,10 +554,8 @@ fn log_renamed(api: &str, text: &str, renamed: &str, reason: &str) {
 }
 
 fn log_unrenamed_open(api: &str, text: &str) {
-    static SEEN: LazyLock<Mutex<HashSet<String>>> =
-        LazyLock::new(|| Mutex::new("instance.seen", Default::default()));
     {
-        let mut seen = crate::sys::lock(&SEEN);
+        let mut seen = crate::sys::lock(&STATE.seen_unrenamed_open);
         if seen.len() >= MAX_FOUND || !seen.insert(format!("{api}:{text}")) {
             return;
         }
@@ -542,7 +617,7 @@ crate::sys::ffi::ffi_fn! {
         owner: i32,
         name: *const u16,
     ) -> isize  {
-        let Some(hook) = CREATE.get() else { return 0 };
+        let Some(hook) = HOOKS.create.get() else { return 0 };
         let renamed = rename(name, "CreateMutexW", true);
         let at = renamed.as_ref().map_or(name, |w| w.as_ptr());
         let h = unsafe { hook.call(attrs, owner, at) };
@@ -559,7 +634,7 @@ crate::sys::ffi::ffi_fn! {
         flags: u32,
         access: u32,
     ) -> isize  {
-        let Some(hook) = CREATE_EX.get() else {
+        let Some(hook) = HOOKS.create_ex.get() else {
             return 0;
         };
         let renamed = rename(name, "CreateMutexExW", true);
@@ -573,7 +648,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_open(access: u32, inherit: i32, name: *const u16) -> isize {
-        let Some(hook) = OPEN.get() else { return 0 };
+        let Some(hook) = HOOKS.open.get() else { return 0 };
         unsafe { open_sync(hook, "OpenMutexW", access, inherit, name) }
     }
 }
@@ -601,8 +676,6 @@ fn found(api: &str, name: *const u16, renamed: bool, handle: isize, open: bool) 
 
 #[inline(never)]
 fn note_found(api: &str, name: *const u16, open: bool) {
-    static SEEN: LazyLock<Mutex<HashSet<String>>> =
-        LazyLock::new(|| Mutex::new("instance.seen", Default::default()));
     let Some(text) = read::wstr(name as usize) else {
         return;
     };
@@ -610,7 +683,7 @@ fn note_found(api: &str, name: *const u16, open: bool) {
         return;
     }
     {
-        let mut seen = crate::sys::lock(&SEEN);
+        let mut seen = crate::sys::lock(&STATE.seen_found);
         if seen.len() >= MAX_FOUND || !seen.insert(text.clone()) {
             return;
         }
@@ -701,7 +774,7 @@ fn same_program(pid: u32) -> bool {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_event(attrs: *const core::ffi::c_void, manual: i32, initial: i32, name: *const u16) -> isize {
-        let Some(hook) = EVENT.get() else { return 0 };
+        let Some(hook) = HOOKS.event.get() else { return 0 };
         let (keep, at) = named(name, "CreateEventW", true);
         let h = unsafe { hook.call(attrs, manual, initial, at) };
         note_created(name, keep.is_some(), h);
@@ -712,7 +785,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_event_ex(attrs: *const core::ffi::c_void, name: *const u16, flags: u32, access: u32) -> isize {
-        let Some(hook) = EVENT_EX.get() else { return 0 };
+        let Some(hook) = HOOKS.event_ex.get() else { return 0 };
         let (keep, at) = named(name, "CreateEventExW", true);
         let h = unsafe { hook.call(attrs, at, flags, access) };
         note_created(name, keep.is_some(), h);
@@ -723,14 +796,14 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_open_event(access: u32, inherit: i32, name: *const u16) -> isize {
-        let Some(hook) = OPEN_EVENT.get() else { return 0 };
+        let Some(hook) = HOOKS.open_event.get() else { return 0 };
         unsafe { open_sync(hook, "OpenEventW", access, inherit, name) }
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_semaphore(attrs: *const core::ffi::c_void, initial: i32, max: i32, name: *const u16) -> isize {
-        let Some(hook) = SEMAPHORE.get() else { return 0 };
+        let Some(hook) = HOOKS.semaphore.get() else { return 0 };
         let (keep, at) = named(name, "CreateSemaphoreW", true);
         let h = unsafe { hook.call(attrs, initial, max, at) };
         note_created(name, keep.is_some(), h);
@@ -741,7 +814,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_semaphore_ex(attrs: *const core::ffi::c_void, initial: i32, max: i32, name: *const u16, flags: u32, access: u32) -> isize {
-        let Some(hook) = SEMAPHORE_EX.get() else { return 0 };
+        let Some(hook) = HOOKS.semaphore_ex.get() else { return 0 };
         let (keep, at) = named(name, "CreateSemaphoreExW", true);
         let h = unsafe { hook.call(attrs, initial, max, at, flags, access) };
         note_created(name, keep.is_some(), h);
@@ -752,14 +825,14 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_open_semaphore(access: u32, inherit: i32, name: *const u16) -> isize {
-        let Some(hook) = OPEN_SEMAPHORE.get() else { return 0 };
+        let Some(hook) = HOOKS.open_semaphore.get() else { return 0 };
         unsafe { open_sync(hook, "OpenSemaphoreW", access, inherit, name) }
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_mapping(file: isize, attrs: *const core::ffi::c_void, protect: u32, high: u32, low: u32, name: *const u16) -> isize {
-        let Some(hook) = MAPPING.get() else { return 0 };
+        let Some(hook) = HOOKS.mapping.get() else { return 0 };
         let (keep, at) = named(name, "CreateFileMappingW", false);
         let h = unsafe { hook.call(file, attrs, protect, high, low, at) };
         found("CreateFileMappingW", name, keep.is_some(), h, false);
@@ -780,10 +853,8 @@ fn stem_only_match(name: &str, stem: &str) -> bool {
 }
 
 fn log_starter_mapping(text: &str) {
-    static SEEN: LazyLock<Mutex<HashSet<String>>> =
-        LazyLock::new(|| Mutex::new("instance.seen", Default::default()));
     {
-        let mut seen = crate::sys::lock(&SEEN);
+        let mut seen = crate::sys::lock(&STATE.seen_starter_mapping);
         if seen.len() >= MAX_FOUND || !seen.insert(text.to_string()) {
             return;
         }
@@ -793,7 +864,7 @@ fn log_starter_mapping(text: &str) {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_open_mapping(access: u32, inherit: i32, name: *const u16) -> isize {
-        let Some(hook) = OPEN_MAPPING.get() else { return 0 };
+        let Some(hook) = HOOKS.open_mapping.get() else { return 0 };
         let prev_err = unsafe { GetLastError() };
         let (keep, at) = named(name, "OpenFileMappingW", false);
         let mut h = unsafe { hook.call(access, inherit, at) };
@@ -823,22 +894,12 @@ crate::sys::ffi::ffi_fn! {
 
 // ---- FindWindow ----
 
-type FindWindowW = unsafe extern "system" fn(*const u16, *const u16) -> isize;
-type FindWindowA = unsafe extern "system" fn(*const u8, *const u8) -> isize;
-type FindWindowExW = unsafe extern "system" fn(isize, isize, *const u16, *const u16) -> isize;
-type FindWindowExA = unsafe extern "system" fn(isize, isize, *const u8, *const u8) -> isize;
-
-static FIND_W: OnceLock<GenericDetour<FindWindowW>> = OnceLock::new();
-static FIND_A: OnceLock<GenericDetour<FindWindowA>> = OnceLock::new();
-static FIND_EX_W: OnceLock<GenericDetour<FindWindowExW>> = OnceLock::new();
-static FIND_EX_A: OnceLock<GenericDetour<FindWindowExA>> = OnceLock::new();
-
 /// Hooks user32's FindWindow(Ex)W/A.
 pub fn attach_user32(exports: &[Export]) -> usize {
     let mut n = 0;
     n += hook_one(exports, "FindWindowW", |addr| {
         arm(
-            &FIND_W,
+            &HOOKS.find_w,
             unsafe { std::mem::transmute::<*const (), FindWindowW>(addr) },
             detour_find_w,
             "FindWindowW",
@@ -846,7 +907,7 @@ pub fn attach_user32(exports: &[Export]) -> usize {
     });
     n += hook_one(exports, "FindWindowA", |addr| {
         arm(
-            &FIND_A,
+            &HOOKS.find_a,
             unsafe { std::mem::transmute::<*const (), FindWindowA>(addr) },
             detour_find_a,
             "FindWindowA",
@@ -854,7 +915,7 @@ pub fn attach_user32(exports: &[Export]) -> usize {
     });
     n += hook_one(exports, "FindWindowExW", |addr| {
         arm(
-            &FIND_EX_W,
+            &HOOKS.find_ex_w,
             unsafe { std::mem::transmute::<*const (), FindWindowExW>(addr) },
             detour_find_ex_w,
             "FindWindowExW",
@@ -862,7 +923,7 @@ pub fn attach_user32(exports: &[Export]) -> usize {
     });
     n += hook_one(exports, "FindWindowExA", |addr| {
         arm(
-            &FIND_EX_A,
+            &HOOKS.find_ex_a,
             unsafe { std::mem::transmute::<*const (), FindWindowExA>(addr) },
             detour_find_ex_a,
             "FindWindowExA",
@@ -920,9 +981,9 @@ fn skip_others(first: isize, mut next: impl FnMut(isize) -> isize) -> isize {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_find_w(class: *const u16, title: *const u16) -> isize {
-        let Some(hook) = FIND_W.get() else { return 0 };
+        let Some(hook) = HOOKS.find_w.get() else { return 0 };
         let first = unsafe { hook.call(class, title) };
-        match FIND_EX_W.get() {
+        match HOOKS.find_ex_w.get() {
             Some(ex) => skip_others(first, |after| unsafe { ex.call(0, after, class, title) }),
             None if other_copy(first) => 0,
             None => first,
@@ -932,9 +993,9 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_find_a(class: *const u8, title: *const u8) -> isize {
-        let Some(hook) = FIND_A.get() else { return 0 };
+        let Some(hook) = HOOKS.find_a.get() else { return 0 };
         let first = unsafe { hook.call(class, title) };
-        match FIND_EX_A.get() {
+        match HOOKS.find_ex_a.get() {
             Some(ex) => skip_others(first, |after| unsafe { ex.call(0, after, class, title) }),
             None if other_copy(first) => 0,
             None => first,
@@ -944,7 +1005,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_find_ex_w(parent: isize, after: isize, class: *const u16, title: *const u16) -> isize {
-        let Some(hook) = FIND_EX_W.get() else { return 0 };
+        let Some(hook) = HOOKS.find_ex_w.get() else { return 0 };
         let first = unsafe { hook.call(parent, after, class, title) };
         skip_others(first, |after| unsafe { hook.call(parent, after, class, title) })
     }
@@ -952,7 +1013,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_find_ex_a(parent: isize, after: isize, class: *const u8, title: *const u8) -> isize {
-        let Some(hook) = FIND_EX_A.get() else { return 0 };
+        let Some(hook) = HOOKS.find_ex_a.get() else { return 0 };
         let first = unsafe { hook.call(parent, after, class, title) };
         skip_others(first, |after| unsafe { hook.call(parent, after, class, title) })
     }

@@ -2,13 +2,13 @@ use super::*;
 
 pub(super) fn keep_display_mode(mode: usize) -> Option<i32> {
     let pane = in_pane();
-    if !pane && !FOCUS_SPOOF.load(Ordering::Relaxed) {
+    if !pane && !STATE.focus_spoof.load(Ordering::Relaxed) {
         return None;
     }
     if !crate::config::screen_on("windowed") {
         return None;
     }
-    if mode != 0 && !TOLD_DISPLAY_MODE.swap(true, Ordering::Relaxed) {
+    if mode != 0 && !STATE.told_display_mode.swap(true, Ordering::Relaxed) {
         log!(
             "window: the game changes the display mode (fullscreen): left as it is, as this copy {}",
             if pane {

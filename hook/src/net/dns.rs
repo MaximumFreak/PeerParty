@@ -53,12 +53,6 @@ type DnsQueryW = unsafe extern "system" fn(
     *mut *mut core::ffi::c_void,
 ) -> i32;
 
-static GAI: OnceLock<GenericDetour<GetAddrInfoA>> = OnceLock::new();
-static GAIW: OnceLock<GenericDetour<GetAddrInfoW>> = OnceLock::new();
-static GAIEXW: OnceLock<GenericDetour<GetAddrInfoExW>> = OnceLock::new();
-static DNSA: OnceLock<GenericDetour<DnsQueryA>> = OnceLock::new();
-static DNSW: OnceLock<GenericDetour<DnsQueryW>> = OnceLock::new();
-
 type GetAddrInfoExA = unsafe extern "system" fn(
     *const i8,
     *const i8,
@@ -79,11 +73,58 @@ type DnsQueryEx = unsafe extern "system" fn(
 ) -> i32;
 type RecordCopyEx = unsafe extern "system" fn(*const DnsRecord, u32, u32) -> *mut DnsRecord;
 
-static GAIEXA: OnceLock<GenericDetour<GetAddrInfoExA>> = OnceLock::new();
-static GHBN: OnceLock<GenericDetour<GetHostByName>> = OnceLock::new();
-static DNSEX: OnceLock<GenericDetour<DnsQueryEx>> = OnceLock::new();
-/// dnsapi's DnsRecordCopyEx, which allocates a record the way DnsRecordListFree frees.
-static RECORD_COPY: OnceLock<RecordCopyEx> = OnceLock::new();
+type InternedTexts = Vec<(String, &'static std::ffi::CStr, &'static [u16])>;
+
+/// Armed Winsock / `dnsapi` detours and `DnsRecordCopyEx` handle (`OnceLock`, write-once at
+/// attach, lock-free on read).
+struct DnsHooks {
+    gai: OnceLock<GenericDetour<GetAddrInfoA>>,
+    gaiw: OnceLock<GenericDetour<GetAddrInfoW>>,
+    gaiexw: OnceLock<GenericDetour<GetAddrInfoExW>>,
+    dnsa: OnceLock<GenericDetour<DnsQueryA>>,
+    dnsw: OnceLock<GenericDetour<DnsQueryW>>,
+    gaiexa: OnceLock<GenericDetour<GetAddrInfoExA>>,
+    ghbn: OnceLock<GenericDetour<GetHostByName>>,
+    dnsex: OnceLock<GenericDetour<DnsQueryEx>>,
+    /// dnsapi's DnsRecordCopyEx, which allocates a record the way DnsRecordListFree frees.
+    record_copy: OnceLock<RecordCopyEx>,
+}
+
+impl DnsHooks {
+    const fn new() -> Self {
+        Self {
+            gai: OnceLock::new(),
+            gaiw: OnceLock::new(),
+            gaiexw: OnceLock::new(),
+            dnsa: OnceLock::new(),
+            dnsw: OnceLock::new(),
+            gaiexa: OnceLock::new(),
+            ghbn: OnceLock::new(),
+            dnsex: OnceLock::new(),
+            record_copy: OnceLock::new(),
+        }
+    }
+}
+
+/// Consolidated runtime state for DNS redirect string interning.
+///
+/// Lock discipline:
+/// - `texts` is a leaf mutex (`peerparty_core::sync::Mutex`) acquired only briefly to look up
+///   or insert interned redirect IP strings; never hold it across Winsock or `dnsapi` calls.
+struct DnsState {
+    texts: peerparty_core::sync::Mutex<InternedTexts>,
+}
+
+impl DnsState {
+    const fn new() -> Self {
+        Self {
+            texts: peerparty_core::sync::Mutex::new(Vec::new()),
+        }
+    }
+}
+
+static HOOKS: DnsHooks = DnsHooks::new();
+static STATE: DnsState = DnsState::new();
 
 /// DNS_RECORD's head and an A record's data (windns.h): pNext, pName, wType,
 /// wDataLength, Flags, dwTtl, dwReserved, then DNS_A_DATA.
@@ -145,7 +186,7 @@ fn dns_answer(
     if ty == DNS_TYPE_AAAA {
         return Some(Err(DNS_INFO_NO_RECORDS));
     }
-    a_record(*RECORD_COPY.get()?, ip, name, charset).map(Ok)
+    a_record(*HOOKS.record_copy.get()?, ip, name, charset).map(Ok)
 }
 
 /// An A record for `name` (a string in `charset`) at `ip`, allocated by dnsapi.
@@ -174,23 +215,23 @@ pub fn attach_winsock(exports: &[Export]) -> usize {
     let mut n = 0;
     n += hook_one(exports, "getaddrinfo", |addr| {
         let target: GetAddrInfoA = unsafe { std::mem::transmute(addr) };
-        arm(&GAI, target, detour_gai, "getaddrinfo")
+        arm(&HOOKS.gai, target, detour_gai, "getaddrinfo")
     });
     n += hook_one(exports, "GetAddrInfoW", |addr| {
         let target: GetAddrInfoW = unsafe { std::mem::transmute(addr) };
-        arm(&GAIW, target, detour_gaiw, "GetAddrInfoW")
+        arm(&HOOKS.gaiw, target, detour_gaiw, "GetAddrInfoW")
     });
     n += hook_one(exports, "GetAddrInfoExW", |addr| {
         let target: GetAddrInfoExW = unsafe { std::mem::transmute(addr) };
-        arm(&GAIEXW, target, detour_gaiexw, "GetAddrInfoExW")
+        arm(&HOOKS.gaiexw, target, detour_gaiexw, "GetAddrInfoExW")
     });
     n += hook_one(exports, "GetAddrInfoExA", |addr| {
         let target: GetAddrInfoExA = unsafe { std::mem::transmute(addr) };
-        arm(&GAIEXA, target, detour_gaiexa, "GetAddrInfoExA")
+        arm(&HOOKS.gaiexa, target, detour_gaiexa, "GetAddrInfoExA")
     });
     n += hook_one(exports, "gethostbyname", |addr| {
         let target: GetHostByName = unsafe { std::mem::transmute(addr) };
-        arm(&GHBN, target, detour_ghbn, "gethostbyname")
+        arm(&HOOKS.ghbn, target, detour_ghbn, "gethostbyname")
     });
     n
 }
@@ -199,20 +240,22 @@ pub fn attach_dnsapi(exports: &[Export]) -> usize {
     let mut n = 0;
     n += hook_one(exports, "DnsQuery_A", |addr| {
         let target: DnsQueryA = unsafe { std::mem::transmute(addr) };
-        arm(&DNSA, target, detour_dnsa, "DnsQuery_A")
+        arm(&HOOKS.dnsa, target, detour_dnsa, "DnsQuery_A")
     });
     n += hook_one(exports, "DnsQuery_W", |addr| {
         let target: DnsQueryW = unsafe { std::mem::transmute(addr) };
-        arm(&DNSW, target, detour_dnsw, "DnsQuery_W")
+        arm(&HOOKS.dnsw, target, detour_dnsw, "DnsQuery_W")
     });
     if let Some(e) = exports.iter().find(|e| e.name == "DnsRecordCopyEx") {
-        let _ = RECORD_COPY.set(unsafe { std::mem::transmute::<*const (), RecordCopyEx>(e.addr) });
+        let _ = HOOKS
+            .record_copy
+            .set(unsafe { std::mem::transmute::<*const (), RecordCopyEx>(e.addr) });
     }
     // Windows 8 and later.
     if exports.iter().any(|e| e.name == "DnsQueryEx") {
         n += hook_one(exports, "DnsQueryEx", |addr| {
             let target: DnsQueryEx = unsafe { std::mem::transmute(addr) };
-            arm(&DNSEX, target, detour_dnsex, "DnsQueryEx")
+            arm(&HOOKS.dnsex, target, detour_dnsex, "DnsQueryEx")
         });
     }
     n
@@ -344,9 +387,7 @@ pub fn bypass_this_thread() {
 /// Each redirect address as a C string and a wide string, kept for the whole run so
 /// lookups that finish later can keep pointing at it (a handful of addresses at most).
 fn interned(ip: String) -> (&'static std::ffi::CStr, &'static [u16]) {
-    type Texts = Vec<(String, &'static std::ffi::CStr, &'static [u16])>;
-    static TEXTS: peerparty_core::sync::Mutex<Texts> = peerparty_core::sync::Mutex::new(Vec::new());
-    let mut t = crate::sys::lock(&TEXTS);
+    let mut t = crate::sys::lock(&STATE.texts);
     if let Some((_, a, w)) = t.iter().find(|(s, _, _)| *s == ip) {
         return (a, w);
     }
@@ -503,7 +544,7 @@ crate::sys::ffi::ffi_fn! {
         hints: *const core::ffi::c_void,
         result: *mut *mut u8,
     ) -> i32  {
-        let Some(hook) = GAI.get() else { return 11001 };
+        let Some(hook) = HOOKS.gai.get() else { return 11001 };
         unsafe { gai_impl("dns getaddrinfo", node, service, result, |n| hook.call(n, service, hints, result)) }
     }
 }
@@ -515,7 +556,7 @@ crate::sys::ffi::ffi_fn! {
         hints: *const core::ffi::c_void,
         result: *mut *mut u8,
     ) -> i32  {
-        let Some(hook) = GAIW.get() else { return 11001 };
+        let Some(hook) = HOOKS.gaiw.get() else { return 11001 };
         unsafe { gai_impl("dns GetAddrInfoW", node, service, result, |n| hook.call(n, service, hints, result)) }
     }
 }
@@ -533,7 +574,7 @@ crate::sys::ffi::ffi_fn! {
         completion: *mut core::ffi::c_void,
         handle: *mut *mut core::ffi::c_void,
     ) -> i32  {
-        let Some(hook) = GAIEXW.get() else { return 11001 };
+        let Some(hook) = HOOKS.gaiexw.get() else { return 11001 };
         unsafe {
             gaiex_impl("dns GetAddrInfoExW", name, service, result, overlapped, |n| {
                 hook.call(n, service, namespace, nsp, hints, result, timeout, overlapped, completion, handle)
@@ -551,7 +592,7 @@ crate::sys::ffi::ffi_fn! {
         results: *mut *mut core::ffi::c_void,
         reserved: *mut *mut core::ffi::c_void,
     ) -> i32  {
-        let Some(hook) = DNSA.get() else { return 9003 };
+        let Some(hook) = HOOKS.dnsa.get() else { return 9003 };
         unsafe { dns_query_impl("dns DnsQuery_A", name, ty, results, || hook.call(name, ty, options, extra, results, reserved)) }
     }
 }
@@ -565,7 +606,7 @@ crate::sys::ffi::ffi_fn! {
         results: *mut *mut core::ffi::c_void,
         reserved: *mut *mut core::ffi::c_void,
     ) -> i32  {
-        let Some(hook) = DNSW.get() else { return 9003 };
+        let Some(hook) = HOOKS.dnsw.get() else { return 9003 };
         unsafe { dns_query_impl("dns DnsQuery_W", name, ty, results, || hook.call(name, ty, options, extra, results, reserved)) }
     }
 }
@@ -583,7 +624,7 @@ crate::sys::ffi::ffi_fn! {
         completion: *mut core::ffi::c_void,
         handle: *mut *mut core::ffi::c_void,
     ) -> i32  {
-        let Some(hook) = GAIEXA.get() else { return 11001 };
+        let Some(hook) = HOOKS.gaiexa.get() else { return 11001 };
         unsafe {
             gaiex_impl("dns GetAddrInfoExA", name, service, result, overlapped, |n| {
                 hook.call(n, service, namespace, nsp, hints, result, timeout, overlapped, completion, handle)
@@ -594,7 +635,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_ghbn(name: *const i8) -> *mut u8 {
-        let Some(hook) = GHBN.get() else {
+        let Some(hook) = HOOKS.ghbn.get() else {
             return std::ptr::null_mut();
         };
         let host = host_a(name);
@@ -610,7 +651,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_dnsex(req: *const DnsQueryRequest, res: *mut DnsQueryResult, cancel: *mut core::ffi::c_void) -> i32 {
-        let Some(hook) = DNSEX.get() else { return 9003 };
+        let Some(hook) = HOOKS.dnsex.get() else { return 9003 };
         if !req.is_null() && !res.is_null() {
             let (name, ty) = unsafe { ((*req).name, (*req).ty) };
             let host = host_w(name);

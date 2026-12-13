@@ -93,7 +93,7 @@ pub(super) fn keep_focus(hwnd: usize) {
 /// Such a window is told once it's shown (`tell_active_owed`): Windows activates a window
 /// as it shows it, so its engine is ready for that by then.
 pub(super) fn tell_active_after_wrap(hwnd: usize) {
-    if FOCUS_SPOOF.load(Ordering::Relaxed) {
+    if STATE.focus_spoof.load(Ordering::Relaxed) {
         tell_active_now_or_once_shown(hwnd);
     }
 }
@@ -377,7 +377,7 @@ crate::sys::ffi::ffi_fn! {
             });
             return unsafe { if unicode { DefWindowProcW(h, m, w, l) } else { DefWindowProcA(h, m, w, l) } };
         }
-        if should_suppress_focus_loss(m, w, FOCUS_SPOOF.load(Ordering::Relaxed)) {
+        if should_suppress_focus_loss(m, w, STATE.focus_spoof.load(Ordering::Relaxed)) {
             static TOLD: AtomicBool = AtomicBool::new(false);
             if !TOLD.swap(true, Ordering::Relaxed) {
                 log!("window: a focus loss (message 0x{m:x}) didn't reach the game");
@@ -420,7 +420,7 @@ crate::sys::ffi::ffi_fn! {
                 l = move_lparam(o);
             }
         }
-        let spoof = FOCUS_SPOOF.load(Ordering::Relaxed);
+        let spoof = STATE.focus_spoof.load(Ordering::Relaxed);
         if spoof && m == WM_MOUSEMOVE {
             l = crate::input::on_forwarded_mouse_move(h as isize, l);
         }
@@ -605,7 +605,7 @@ pub(super) fn upgrade_registered_raw_input_sinks(fallback_hwnd: isize) {
         }
     }
     if changed.is_empty() {
-        RAW_SINKS_UPGRADED.store(true, Ordering::Relaxed);
+        STATE.raw_sinks_upgraded.store(true, Ordering::Relaxed);
         return;
     }
     let ok = if let Some(h) = REGISTER_RAW_INPUT.get() {
@@ -617,7 +617,7 @@ pub(super) fn upgrade_registered_raw_input_sinks(fallback_hwnd: isize) {
         0
     };
     if ok != 0 {
-        RAW_SINKS_UPGRADED.store(true, Ordering::Relaxed);
+        STATE.raw_sinks_upgraded.store(true, Ordering::Relaxed);
         log!(
             "window: enabled RIDEV_INPUTSINK on {} raw input device(s)",
             changed.len()
@@ -686,9 +686,9 @@ pub fn spoof_foreground_call(is_contained: bool, focus_spoof: bool) -> bool {
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_get_foreground() -> isize {
         let real = GET_FOREGROUND.get().map_or(0, |h| unsafe { h.call() });
-        let spoof = FOCUS_SPOOF.load(Ordering::Relaxed);
+        let spoof = STATE.focus_spoof.load(Ordering::Relaxed);
         // The game's own window (the usual answer) is ours: no lookups.
-        if !spoof || (real != 0 && real as usize == PRIMARY_HWND.load(Ordering::Relaxed)) {
+        if !spoof || (real != 0 && real as usize == STATE.primary_hwnd.load(Ordering::Relaxed)) {
             return real;
         }
         spoof_focus_hwnd(real, is_our_window(real), live_primary(), true)
@@ -698,7 +698,7 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_set_foreground_window(h: isize) -> i32 {
         maybe_promote_contained(h);
-        if spoof_foreground_call(contained(h).is_some(), FOCUS_SPOOF.load(Ordering::Relaxed)) {
+        if spoof_foreground_call(contained(h).is_some(), STATE.focus_spoof.load(Ordering::Relaxed)) {
             crate::log_throttled!(3, |_| {
                 log!("window: the game called SetForegroundWindow(0x{h:x}) on its pane window: answered true without stealing the session's foreground");
             });
@@ -724,9 +724,9 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_get_active() -> isize {
         let real = GET_ACTIVE.get().map_or(0, |h| unsafe { h.call() });
-        let spoof = FOCUS_SPOOF.load(Ordering::Relaxed);
+        let spoof = STATE.focus_spoof.load(Ordering::Relaxed);
         // The game's own window (the usual answer) is ours: no lookups.
-        if !spoof || (real != 0 && real as usize == PRIMARY_HWND.load(Ordering::Relaxed)) {
+        if !spoof || (real != 0 && real as usize == STATE.primary_hwnd.load(Ordering::Relaxed)) {
             return real;
         }
         spoof_focus_hwnd(real, is_our_window(real), live_primary(), true)
@@ -736,9 +736,9 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_get_focus() -> isize {
         let real = GET_FOCUS.get().map_or(0, |h| unsafe { h.call() });
-        let spoof = FOCUS_SPOOF.load(Ordering::Relaxed);
+        let spoof = STATE.focus_spoof.load(Ordering::Relaxed);
         // The game's own window (the usual answer) is ours: no lookups.
-        if !spoof || (real != 0 && real as usize == PRIMARY_HWND.load(Ordering::Relaxed)) {
+        if !spoof || (real != 0 && real as usize == STATE.primary_hwnd.load(Ordering::Relaxed)) {
             return real;
         }
         spoof_focus_hwnd(real, is_our_window(real), live_primary(), true)
@@ -763,7 +763,7 @@ crate::sys::ffi::ffi_fn! {
         }
         let slice = unsafe { std::slice::from_raw_parts(devices, count as usize) };
         let mut patched: Vec<RawInputDevice> = slice.to_vec();
-        let fallback = PRIMARY_HWND.load(Ordering::Relaxed) as isize;
+        let fallback = STATE.primary_hwnd.load(Ordering::Relaxed) as isize;
         let mut upgraded = 0usize;
         for d in &mut patched {
             if upgrade_raw_input_device(d, fallback) {
@@ -774,7 +774,7 @@ crate::sys::ffi::ffi_fn! {
             let rc = unsafe { hook.call(patched.as_ptr(), patched.len() as u32, cb_size) };
             if rc != 0 {
                 record_raw_devnotify(&patched, fallback);
-                RAW_SINKS_UPGRADED.store(true, Ordering::Relaxed);
+                STATE.raw_sinks_upgraded.store(true, Ordering::Relaxed);
                 crate::log_throttled!(4, |_| {
                     let summary: Vec<String> = patched
                         .iter()

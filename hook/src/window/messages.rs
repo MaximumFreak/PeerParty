@@ -46,7 +46,7 @@ crate::sys::ffi::ffi_fn! {
             return unsafe { h.call(t) };
         }
         let flags = unsafe { (*t).flags };
-        match track_mouse_flags(flags, FOCUS_SPOOF.load(Ordering::Relaxed)) {
+        match track_mouse_flags(flags, STATE.focus_spoof.load(Ordering::Relaxed)) {
             Some(f) if f == flags => unsafe { h.call(t) },
             Some(f) => {
                 let mut copy = TrackMouse {
@@ -75,7 +75,7 @@ pub(super) static RAW_MSGS: AtomicUsize = AtomicUsize::new(0);
 pub(super) static LAST_MOVE: AtomicUsize = AtomicUsize::new(usize::MAX);
 
 pub(super) fn count_dispatched(msg: *const Msg) {
-    if FOCUS_SPOOF.load(Ordering::Relaxed) && !msg.is_null() {
+    if STATE.focus_spoof.load(Ordering::Relaxed) && !msg.is_null() {
         let (m, l) = unsafe { ((*msg).message, (*msg).lparam) };
         match m {
             0x0200 => {
@@ -133,7 +133,7 @@ pub(super) const WM_MOUSEMOVE_ID: u32 = 0x0200;
 /// (bypassing `DispatchMessage` / `focus_proc`), acknowledge `CursorChannel` and refresh
 /// `lparam` from the live projected cursor so coalescing never stalls.
 pub(super) unsafe fn refresh_dequeued_mouse_move(msg: *mut Msg) {
-    if !FOCUS_SPOOF.load(Ordering::Relaxed) || msg.is_null() {
+    if !STATE.focus_spoof.load(Ordering::Relaxed) || msg.is_null() {
         return;
     }
     let m = unsafe { &mut *msg };
@@ -210,7 +210,7 @@ crate::sys::ffi::ffi_fn! {
     /// own window. Games that gate hover/cursor rendering on `WindowFromPoint` then ignore the
     /// mouse. Return the game's primary window whenever `pt` lands inside its screen rect.
     pub(super) unsafe extern "system" fn detour_window_from_point(pt: POINT) -> isize {
-        if FOCUS_SPOOF.load(Ordering::Relaxed) {
+        if STATE.focus_spoof.load(Ordering::Relaxed) {
             let game = live_primary();
             if game != 0 {
                 let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
@@ -229,7 +229,7 @@ crate::sys::ffi::ffi_fn! {
 }
 
 pub(super) fn spoof_child_hit(parent: isize, pt: POINT, real: isize) -> isize {
-    if real != 0 || !FOCUS_SPOOF.load(Ordering::Relaxed) || parent == 0 {
+    if real != 0 || !STATE.focus_spoof.load(Ordering::Relaxed) || parent == 0 {
         return real;
     }
     let game = live_primary();
@@ -274,7 +274,7 @@ crate::sys::ffi::ffi_fn! {
     /// Win32's thread-local capture semantics) while focus-spoofing is active.
     pub(super) unsafe extern "system" fn detour_set_capture(hwnd: isize) -> isize {
         let real = SET_CAPTURE.get().map_or(0, |h| unsafe { h.call(hwnd) });
-        if !FOCUS_SPOOF.load(Ordering::Relaxed) {
+        if !STATE.focus_spoof.load(Ordering::Relaxed) {
             return real;
         }
         if hwnd == 0 {
@@ -292,7 +292,7 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_get_capture() -> isize {
         let real = GET_CAPTURE.get().map_or(0, |h| unsafe { h.call() });
-        if real != 0 || !FOCUS_SPOOF.load(Ordering::Relaxed) {
+        if real != 0 || !STATE.focus_spoof.load(Ordering::Relaxed) {
             return real;
         }
         let h = VIRTUAL_CAPTURE.with(|c| c.get());
@@ -307,7 +307,7 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_release_capture() -> i32 {
         let real = RELEASE_CAPTURE.get().map_or(0, |h| unsafe { h.call() });
-        if !FOCUS_SPOOF.load(Ordering::Relaxed) {
+        if !STATE.focus_spoof.load(Ordering::Relaxed) {
             return real;
         }
         let had = VIRTUAL_CAPTURE.with(|c| c.replace(0)) != 0;
@@ -318,7 +318,7 @@ crate::sys::ffi::ffi_fn! {
 /// Into the log: the mouse and key input the game window was handed since the last time,
 /// where the last mouse move said the mouse is, and where the game finds the cursor.
 pub fn log_mouse() {
-    if !FOCUS_SPOOF.load(Ordering::Relaxed) {
+    if !STATE.focus_spoof.load(Ordering::Relaxed) {
         return;
     }
     let take = |a: &AtomicUsize| a.swap(0, Ordering::Relaxed);
@@ -339,7 +339,7 @@ pub fn log_mouse() {
     let mut cursor = POINT_ZERO;
     let got =
         unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut cursor) } != 0;
-    let hwnd = PRIMARY_HWND.load(Ordering::Relaxed);
+    let hwnd = STATE.primary_hwnd.load(Ordering::Relaxed);
     let mut client = POINT_ZERO;
     let mut rc = RECT {
         left: 0,
