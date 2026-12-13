@@ -350,12 +350,14 @@ impl Blitter {
         #[cfg(unix)]
         self.pending_wait_sems.clear();
 
-        let (pass, opaque_pipe, blend_pipe) =
-            self.gfx.as_mut()?.pass_for(self.dev, target_format)?;
-        let framebuffer =
-            self.gfx
-                .as_mut()?
-                .framebuffer_for(self.dev, target, size, target_format, pass)?;
+        let passes = self.gfx.as_mut()?.pass_for(self.dev, target_format)?;
+        let framebuffer = self.gfx.as_mut()?.framebuffer_for(
+            self.dev,
+            target,
+            size,
+            target_format,
+            passes.clear_pass,
+        )?;
         // Stage the GPU overlay before mutating any pane or DMA-BUF sync/release state so
         // an overlay allocation failure falls back to `record_fallback` cleanly without
         // leaving dangling DMA-BUF wait semaphores or slot releases queued on this slot.
@@ -371,7 +373,7 @@ impl Blitter {
             None
         };
 
-        let mut drawn: Vec<(usize, bool)> = Vec::with_capacity(panes.len());
+        self.drawn_scratch.clear();
         for (i, pane) in panes.iter().enumerate() {
             if pane.dest.width == 0 || pane.dest.height == 0 {
                 continue;
@@ -380,16 +382,16 @@ impl Blitter {
             if let Some(dmabuf) = &pane.dmabuf
                 && self.prepare_dmabuf_pane(i, dmabuf)
             {
-                drawn.push((i, true));
+                self.drawn_scratch.push((i, true));
                 continue;
             }
             if let (Some(f), Some(t)) = (&pane.frames, pane.take)
                 && self.stage(i, f, t, true)
             {
-                drawn.push((i, false));
+                self.drawn_scratch.push((i, false));
             }
         }
-        drawn.sort_by_key(|&(i, _)| (panes[i].z, i));
+        self.drawn_scratch.sort_by_key(|&(i, _)| (panes[i].z, i));
 
         let slot = self.slot;
         let cmd = self.cmds[slot];
@@ -412,7 +414,7 @@ impl Blitter {
 
         // 1. Batch pre-upload barriers (UNDEFINED / SHADER_READ -> TRANSFER_DST).
         self.barriers_scratch.clear();
-        for &(i, is_dmabuf) in &drawn {
+        for &(i, is_dmabuf) in &self.drawn_scratch {
             if !is_dmabuf
                 && let Some(p) = self.panes[i].as_ref()
                 && !p.copied
@@ -451,7 +453,7 @@ impl Blitter {
 
             // 2. Copy newly staged panes (zero copy for DMA-BUF panes) and (only when dirty) the overlay texture.
             self.barriers_scratch.clear();
-            for &(i, is_dmabuf) in &drawn {
+            for &(i, is_dmabuf) in &self.drawn_scratch {
                 if is_dmabuf {
                     #[cfg(unix)]
                     if let Some(dp) = self.dmabuf_panes[i].as_mut()
@@ -530,6 +532,31 @@ impl Blitter {
         if egui_ready {
             self.record_egui_uploads(cmd, slot);
         }
+        let skip_clear = crate::geometry::panes_cover_viewport(
+            self.drawn_scratch.iter().filter_map(|&(i, is_dmabuf)| {
+                #[cfg(unix)]
+                let ready = if is_dmabuf {
+                    self.dmabuf_panes[i]
+                        .as_ref()
+                        .and_then(|dp| dp.current_slot.and_then(|cur| dp.slots.get(cur)))
+                        .is_some()
+                } else {
+                    self.panes[i].is_some()
+                };
+                #[cfg(not(unix))]
+                let ready = {
+                    let _ = is_dmabuf;
+                    self.panes[i].is_some()
+                };
+                ready.then_some(panes[i].dest)
+            }),
+            size,
+        );
+        let active_pass = if skip_clear {
+            passes.dont_care_pass
+        } else {
+            passes.clear_pass
+        };
         unsafe {
             // 3. Transition target into COLOR_ATTACHMENT_OPTIMAL and run one render pass.
             let to_att = bar(target, layout, COLOR_ATTACHMENT, 0, 0x100); // COLOR_ATTACHMENT_WRITE
@@ -540,11 +567,11 @@ impl Blitter {
             let pb = PassBegin {
                 s_type: 43,
                 next: 0,
-                pass,
+                pass: active_pass,
                 framebuffer,
                 area: [0, 0, size.0, size.1],
-                clear_count: 1,
-                clears: &clear,
+                clear_count: if skip_clear { 0 } else { 1 },
+                clears: if skip_clear { std::ptr::null() } else { &clear },
             };
             (g.f.begin_pass)(cmd, &pb, 0);
             let vp: [f32; 6] = [0.0, 0.0, size.0 as f32, size.1 as f32, 0.0, 1.0];
@@ -554,9 +581,9 @@ impl Blitter {
 
             let inv_w = 2.0 / size.0 as f32;
             let inv_h = 2.0 / size.1 as f32;
-            if !drawn.is_empty() {
-                (g.f.bind_pipeline)(cmd, 0, opaque_pipe);
-                for &(i, is_dmabuf) in &drawn {
+            if !self.drawn_scratch.is_empty() {
+                (g.f.bind_pipeline)(cmd, 0, passes.opaque_pipe);
+                for &(i, is_dmabuf) in &self.drawn_scratch {
                     #[cfg(unix)]
                     let (desc_set, src_size, shader_mode, y_flip) = if is_dmabuf {
                         let Some(dp) = self.dmabuf_panes[i].as_ref() else {
@@ -651,7 +678,7 @@ impl Blitter {
                     mode: 3,
                     rotation: 0,
                 };
-                (g.f.bind_pipeline)(cmd, 0, blend_pipe);
+                (g.f.bind_pipeline)(cmd, 0, passes.blend_pipe);
                 (g.f.bind_sets)(cmd, 0, g.pipeline_layout, 0, 1, &ov_set, 0, 0);
                 (g.f.push)(
                     cmd,
@@ -665,7 +692,7 @@ impl Blitter {
             }
         }
         if egui_ready {
-            self.record_egui_draw(cmd, slot, target_format, pass, size);
+            self.record_egui_draw(cmd, slot, target_format, passes.clear_pass, size);
         }
         unsafe {
             let g = self.gfx.as_ref().expect("gfx checked");
@@ -680,7 +707,7 @@ impl Blitter {
             let to_final = bar(target, COLOR_ATTACHMENT, final_layout, 0x100, dst_acc);
             (self.fx.barrier)(cmd, 0x400, dst_stage, 0, 0, 0, 0, 0, 1, &to_final);
         }
-        Some(drawn.into_iter().map(|(i, _)| i).collect())
+        Some(self.drawn_scratch.iter().map(|&(i, _)| i).collect())
     }
 
     /// Fallback `vkCmdBlitImage` / CPU path if a driver cannot render into the target image.

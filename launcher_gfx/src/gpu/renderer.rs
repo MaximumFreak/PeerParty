@@ -62,6 +62,9 @@ pub(super) struct Renderer {
     pub(super) probe: Arc<DisplayProbe>,
     /// GPU `egui` mesh/texture painter for Layer 0 (underlay) and Layer 2 (overlay).
     pub(super) egui: Option<crate::gpu_egui::D3d11Egui>,
+    /// Reusable scratch buffers for `draw_layered` to avoid per-frame `Vec` allocations.
+    pub(super) order_scratch: Vec<usize>,
+    pub(super) drawn_scratch: Vec<(usize, usize)>,
 }
 
 /// What a monitor shows, looked at again once a second on a thread of its own: building
@@ -194,6 +197,8 @@ impl Renderer {
             monitor: monitor_of(hwnd),
             probe: DisplayProbe::start(monitor_of(hwnd)),
             egui: None,
+            order_scratch: Vec::with_capacity(8),
+            drawn_scratch: Vec::with_capacity(8),
         };
         r.display = display_of(r.monitor);
         let mut fl = 0u32;

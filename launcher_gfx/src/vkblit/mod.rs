@@ -150,6 +150,7 @@ pub struct Blitter {
     overlay_stage: [Option<OverlayStage>; FRAMES],
     /// Reusable scratch vectors to avoid per-frame allocations on the render thread.
     barriers_scratch: Vec<ImageBarrier>,
+    drawn_scratch: Vec<(usize, bool)>,
     destroy_instance: unsafe extern "system" fn(usize, usize),
 }
 
@@ -488,6 +489,7 @@ impl Blitter {
             egui,
             overlay_stage: [const { None }; FRAMES],
             barriers_scratch: Vec::with_capacity(8),
+            drawn_scratch: Vec::with_capacity(8),
             destroy_instance,
         };
         let pool_info: [usize; 3] = [39, 0, 0x2 | (family as usize) << 32];
