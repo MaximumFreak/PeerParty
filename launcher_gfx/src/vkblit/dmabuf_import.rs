@@ -383,8 +383,45 @@ pub(super) struct DmabufPane {
     pub(super) shader_mode: u32,
     pub(super) slots: Vec<ImportedSlot>,
     pub(super) current_slot: Option<usize>,
+    pub(super) last_used_in_slot: Option<usize>,
     pub(super) last_seq: u32,
     pub(super) needs_barrier: bool,
+}
+
+/// Decides which compositor submission slot's fence must signal before a replaced
+/// DMA-BUF slot may be released back to the capture layer.
+///
+/// Returns `Some(prev_slot)` when `last_used_in_slot` points to an in-flight
+/// submission whose fence has not yet signaled, or `None` when the old slot is no
+/// longer referenced by any in-flight GPU work and can be released immediately.
+pub(super) fn release_target_slot(
+    last_used_in_slot: Option<usize>,
+    in_flight: &[bool; FRAMES],
+    fence_signaled: impl FnOnce(usize) -> bool,
+) -> Option<usize> {
+    let prev = last_used_in_slot?;
+    if prev < FRAMES && in_flight[prev] && !fence_signaled(prev) {
+        Some(prev)
+    } else {
+        None
+    }
+}
+
+/// Returns `true` and records `current` when `cached` does not already refer to
+/// the same `Arc` allocation, so `host_dmabuf_caps` is only pushed once per
+/// attached receiver instead of cloning and locking on every frame.
+pub(super) fn should_send_host_caps<T>(
+    cached: &mut Option<std::sync::Weak<T>>,
+    current: &Arc<T>,
+) -> bool {
+    if cached
+        .as_ref()
+        .is_some_and(|prev| std::ptr::eq(prev.as_ptr(), Arc::as_ptr(current)))
+    {
+        return false;
+    }
+    *cached = Some(Arc::downgrade(current));
+    true
 }
 
 impl Blitter {
@@ -413,6 +450,11 @@ impl Blitter {
                 self.free_temp_sems.push(sem);
             } else {
                 unsafe { (self.fx.destroy_semaphore)(self.dev, sem, 0) };
+            }
+        }
+        for dp in self.dmabuf_panes.iter_mut().flatten() {
+            if dp.last_used_in_slot == Some(s) {
+                dp.last_used_in_slot = None;
             }
         }
         for (dmabuf, generation, slot) in self.slot_releases[s].drain(..) {
@@ -607,6 +649,7 @@ impl Blitter {
             shader_mode,
             slots,
             current_slot: None,
+            last_used_in_slot: None,
             last_seq: 0,
             needs_barrier: false,
         })
@@ -657,11 +700,16 @@ impl Blitter {
         if self.dmabuf_failed.len() <= i {
             self.dmabuf_failed.resize(i + 1, None);
         }
+        if self.dmabuf_caps_sent.len() <= i {
+            self.dmabuf_caps_sent.resize(i + 1, None);
+        }
         if !self.dmabuf_ext.can_import() || self.gfx.is_none() {
             dmabuf.set_imported(false);
             return false;
         }
-        dmabuf.set_host_caps(self.host_dmabuf_caps.clone());
+        if should_send_host_caps(&mut self.dmabuf_caps_sent[i], dmabuf) {
+            dmabuf.set_host_caps(self.host_dmabuf_caps.clone());
+        }
         let Some(set) = dmabuf.surface() else {
             if self.dmabuf_panes[i].is_some() {
                 self.wait();
@@ -724,7 +772,12 @@ impl Blitter {
                 if let Some(old_slot) = dp.current_slot
                     && old_slot != new_slot
                 {
-                    release_prev = Some((dp.receiver.clone(), dp.generation, old_slot as u8));
+                    release_prev = Some((
+                        dp.receiver.clone(),
+                        dp.generation,
+                        old_slot as u8,
+                        dp.last_used_in_slot.take(),
+                    ));
                 }
                 if dp.current_slot != Some(new_slot) || frame.seq != dp.last_seq {
                     dp.current_slot = Some(new_slot);
@@ -737,8 +790,14 @@ impl Blitter {
         } else {
             false
         };
-        if let Some(rel) = release_prev {
-            self.slot_releases[self.slot].push(rel);
+        if let Some((rx, generation, old_slot, last_used)) = release_prev {
+            if let Some(target_slot) = release_target_slot(last_used, &self.in_flight, |s| unsafe {
+                (self.fx.get_fence_status)(self.dev, self.fences[s]) == 0
+            }) {
+                self.slot_releases[target_slot].push((rx, generation, old_slot));
+            } else {
+                rx.send_release(generation, old_slot);
+            }
         }
         if let Some(sync_fd) = sync_to_wait {
             self.consume_sync_fd(sync_fd);

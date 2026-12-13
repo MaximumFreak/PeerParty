@@ -133,6 +133,8 @@ pub struct Blitter {
     #[cfg(unix)]
     dmabuf_failed: Vec<Option<(usize, u32)>>,
     #[cfg(unix)]
+    dmabuf_caps_sent: Vec<Option<std::sync::Weak<DmabufReceiver>>>,
+    #[cfg(unix)]
     pending_wait_sems: Vec<(u64, u32)>,
     #[cfg(unix)]
     slot_temp_sems: [Vec<u64>; FRAMES],
@@ -407,6 +409,7 @@ impl Blitter {
             submit: f!(c"vkQueueSubmit"),
             create_fence: f!(c"vkCreateFence"),
             destroy_fence: f!(c"vkDestroyFence"),
+            get_fence_status: f!(c"vkGetFenceStatus"),
             wait_fences: f!(c"vkWaitForFences"),
             reset_fences: f!(c"vkResetFences"),
             create_semaphore: f!(c"vkCreateSemaphore"),
@@ -468,6 +471,8 @@ impl Blitter {
             dmabuf_panes: Vec::new(),
             #[cfg(unix)]
             dmabuf_failed: Vec::new(),
+            #[cfg(unix)]
+            dmabuf_caps_sent: Vec::new(),
             #[cfg(unix)]
             pending_wait_sems: Vec::new(),
             #[cfg(unix)]
@@ -734,6 +739,10 @@ impl Blitter {
         #[cfg(unix)]
         if let Some(f) = self.dmabuf_failed.get_mut(i) {
             *f = None;
+        }
+        #[cfg(unix)]
+        if let Some(c) = self.dmabuf_caps_sent.get_mut(i) {
+            *c = None;
         }
     }
 
