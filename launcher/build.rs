@@ -208,6 +208,10 @@ fn parse_workspace_manifest(text: &str) -> (Vec<String>, Vec<(String, String)>) 
         } else if section == "workspace.dependencies" {
             if let Some(path) = extract_inline_string(rhs, "path") {
                 ws_paths.push((key, path));
+            } else if let Some((dep_key, "path")) = split_dotted_dep_key(key_raw)
+                && let Some(path) = first_toml_string(rhs)
+            {
+                ws_paths.push((dep_key, path));
             }
         } else if let Some(named) = section.strip_prefix("workspace.dependencies.")
             && key == "path"
@@ -255,6 +259,14 @@ fn parse_member_non_dev_deps(text: &str) -> Vec<DepRef> {
                     deps.push(DepRef::Path(path));
                 } else if has_inline_workspace_true(rhs) {
                     deps.push(DepRef::Workspace(key));
+                } else if let Some((dep_key, field)) = split_dotted_dep_key(key_raw) {
+                    if field == "path" {
+                        if let Some(path) = first_toml_string(rhs) {
+                            deps.push(DepRef::Path(path));
+                        }
+                    } else if field == "workspace" && rhs == "true" {
+                        deps.push(DepRef::Workspace(dep_key));
+                    }
                 }
             }
             DepSection::Named(dep_name) => {
@@ -276,10 +288,23 @@ fn parse_member_non_dev_deps(text: &str) -> Vec<DepRef> {
 /// `[dependencies.foo]`, and `None` for dev-dependencies or unrelated sections.
 fn classify_non_dev_dep_section(sec: &str) -> Option<Option<String>> {
     let tail = if let Some(rest) = sec.strip_prefix("target.") {
-        // Skip the target cfg key (which may be quoted, e.g. 'cfg(windows)').
+        // Skip the target cfg key (which may be quoted, e.g. 'cfg(windows)' or
+        // "cfg(target_os = \"windows\")").
         if let Some(q) = rest.chars().next().filter(|&c| c == '\'' || c == '"') {
             let after_open = &rest[1..];
-            let close = after_open.find(q)?;
+            let mut escaped = false;
+            let mut close = None;
+            for (idx, ch) in after_open.char_indices() {
+                if escaped {
+                    escaped = false;
+                } else if q == '"' && ch == '\\' {
+                    escaped = true;
+                } else if ch == q {
+                    close = Some(idx);
+                    break;
+                }
+            }
+            let close = close?;
             after_open[close + 1..].strip_prefix('.')?
         } else {
             let dot = rest.find('.')?;
@@ -297,6 +322,16 @@ fn classify_non_dev_dep_section(sec: &str) -> Option<Option<String>> {
         }
     }
     None
+}
+
+fn split_dotted_dep_key(raw: &str) -> Option<(String, &str)> {
+    let (dep_part, field_part) = raw.rsplit_once('.')?;
+    let dep = unquote_toml_key(dep_part);
+    if dep.is_empty() {
+        return None;
+    }
+    let field = field_part.trim().trim_matches('"').trim_matches('\'');
+    Some((dep, field))
 }
 
 fn unquote_toml_key(raw: &str) -> String {

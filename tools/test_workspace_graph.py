@@ -184,6 +184,90 @@ class SyntheticWorkspaceTests(unittest.TestCase):
             self.assertEqual(plan["linux_pkgs"], ["peerparty_vk_layer"])
             self.assertTrue(plan["linux_ci"])
 
+    def test_toml_fallback_edge_cases_and_crlf_invariance(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            (root / "Cargo.toml").write_text(
+                textwrap.dedent(
+                    """\
+                    [workspace]
+                    members = ["hook", "base", "sub_ws", "dotted_dep", "escaped_tgt"]
+
+                    [workspace.dependencies.peerparty_sub_ws]
+                    path = "sub_ws"
+
+                    [workspace.dependencies]
+                    peerparty_base.path = "base"
+                    """
+                ),
+                encoding="utf-8",
+            )
+            manifests = {
+                "hook": """\
+                    [package]
+                    name = "peerparty_hook"
+                    [dependencies]
+                    peerparty_sub_ws.workspace = true
+                    peerparty_dotted.path = "../dotted_dep"
+                    [target."cfg(target_os = \\"windows\\")".dependencies]
+                    peerparty_escaped = { path = "../escaped_tgt" }
+                    """,
+                "base": """\
+                    [package]
+                    name = "peerparty_base"
+                    """,
+                "sub_ws": """\
+                    [package]
+                    name = "peerparty_sub_ws"
+                    [dependencies]
+                    peerparty_base = { workspace = true }
+                    """,
+                "dotted_dep": """\
+                    [package]
+                    name = "peerparty_dotted"
+                    """,
+                "escaped_tgt": """\
+                    [package]
+                    name = "peerparty_escaped"
+                    """,
+            }
+            for member, content in manifests.items():
+                mdir = root / member
+                (mdir / "src").mkdir(parents=True)
+                (mdir / "Cargo.toml").write_text(textwrap.dedent(content), encoding="utf-8")
+                (mdir / "src/lib.rs").write_bytes(f"// {member}\n".encode("utf-8"))
+
+            g_std = wg.load_workspace(root, force_fallback=False)
+            g_fb = wg.load_workspace(root, force_fallback=True)
+            expected = ("base", "dotted_dep", "escaped_tgt", "hook", "sub_ws")
+            self.assertEqual(g_std.hook_closure, expected)
+            self.assertEqual(g_fb.hook_closure, expected)
+            self.assertEqual(g_std.deps, g_fb.deps)
+
+            h_lf, _ = wg.compute_hook_hash(g_std)
+            (root / "base/src/lib.rs").write_bytes(b"// base\r\n")
+            h_crlf, _ = wg.compute_hook_hash(g_std)
+            self.assertEqual(h_lf, h_crlf)
+
+            # CI plan edge cases: vendor/ triggers run_all; nightly.yml is non-code.
+            p_vendor = wg.compute_ci_plan(
+                g_std,
+                event_name="pull_request",
+                changed_files=["vendor/retour/src/lib.rs"],
+                pr_labels=set(),
+            )
+            self.assertTrue(p_vendor["run_all"])
+            p_nightly = wg.compute_ci_plan(
+                g_std,
+                event_name="pull_request",
+                changed_files=[".github/workflows/nightly.yml"],
+                pr_labels=set(),
+            )
+            self.assertFalse(p_nightly["run_all"])
+            self.assertFalse(p_nightly["test_core"])
+            self.assertFalse(p_nightly["test_hook"])
+            self.assertFalse(p_nightly["linux_ci"])
+
 
 if __name__ == "__main__":
     unittest.main()
