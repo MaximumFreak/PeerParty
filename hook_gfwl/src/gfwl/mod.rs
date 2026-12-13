@@ -137,7 +137,7 @@ fn is_xlive_wide(ptr: *const u16) -> bool {
         return false;
     }
     let mut len = 0usize;
-    while len < 260 && unsafe { ptr.add(len).read() } != 0 {
+    while len < 4096 && unsafe { ptr.add(len).read() } != 0 {
         len += 1;
     }
     let s = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(ptr, len) });
@@ -228,6 +228,9 @@ crate::sys::ffi::ffi_fn! {
         let synth = SYNTHETIC_HANDLE.load(Ordering::Acquire);
         if synth != 0 && module == synth {
             let addr = name as usize;
+            if addr == 0 {
+                return 0;
+            }
             if addr <= 0xFFFF {
                 let ord = addr as u16;
                 if let Some(f) = ordinals::resolve_ordinal(ord) {
@@ -431,5 +434,73 @@ mod tests {
 
         // Licence checks must never grant ownership locally.
         assert_ne!(unsafe { ordinals::xlive_verify_arcade_license(std::ptr::null_mut(), 0) }, 0);
+    }
+
+    #[test]
+    fn client_session_create_preserves_host_info_and_host_initializes_key() {
+        // Non-host XSessionCreate must preserve the host's XSESSION_INFO (sessionID + XNADDR + key).
+        let mut client_info = [0u8; 60];
+        let host_sid = 0x1122_3344_5566_7788u64;
+        client_info[0..8].copy_from_slice(&host_sid.to_le_bytes());
+        state::fill_xnaddr(client_info[8..].as_mut_ptr(), Ipv4Addr::new(10, 245, 4, 5), 0x0009_0000_0000_0042);
+        client_info[44..60].copy_from_slice(&[0xAB; 16]);
+        let expected = client_info;
+        let mut nonce = 0u64;
+        let mut h = 0usize;
+        assert_eq!(
+            unsafe { state::session_create(0, 4, 0, &mut nonce, client_info.as_mut_ptr().cast(), std::ptr::null_mut(), &mut h) },
+            state::ERROR_SUCCESS
+        );
+        assert_eq!(client_info, expected);
+        assert_eq!(nonce, host_sid);
+        assert_eq!(state::close_handle(h), 1);
+
+        // Host XSessionCreate populates sessionID, XNADDR, and keyExchangeKey.
+        let mut host_info = [0u8; 60];
+        let mut host_h = 0usize;
+        assert_eq!(
+            unsafe { state::session_create(0x01, 4, 0, &mut nonce, host_info.as_mut_ptr().cast(), std::ptr::null_mut(), &mut host_h) },
+            state::ERROR_SUCCESS
+        );
+        assert_ne!(&host_info[0..8], &[0u8; 8]);
+        assert_ne!(&host_info[8..12], &[0u8; 4]);
+        assert_ne!(&host_info[44..60], &[0u8; 16]);
+        assert_eq!(unsafe { state::session_delete(host_h, std::ptr::null_mut()) }, state::ERROR_SUCCESS);
+        assert_eq!(state::close_handle(host_h), 1);
+    }
+
+    #[test]
+    fn notifications_respect_listener_areas_and_enum_checks_buffer_size() {
+        let sys_h = state::create_listener(0x01); // XNOTIFY_SYSTEM
+        let live_h = state::create_listener(0x02); // XNOTIFY_LIVE
+        // Drain any initial startup notifications from both areas.
+        while state::pop_notification(sys_h, 0).is_some() {}
+        while state::pop_notification(live_h, 0).is_some() {}
+
+        state::push_notification(state::XNOTIFY_LIVE_INVITE_ACCEPTED, 77);
+        // System listener must not steal a LIVE notification.
+        assert_eq!(state::pop_notification(sys_h, 0), None);
+        assert_eq!(state::pop_notification(live_h, 0), Some((state::XNOTIFY_LIVE_INVITE_ACCEPTED, 77)));
+        assert_eq!(state::close_handle(sys_h), 1);
+        assert_eq!(state::close_handle(live_h), 1);
+
+        // Too-small buffer on non-empty Presence enumerator must return ERROR_INSUFFICIENT_BUFFER.
+        let xuids = [0x0009_0000_0000_00CCu64];
+        let mut cb = 0u32;
+        let mut eh = 0usize;
+        assert_eq!(state::create_presence_enum(&xuids, &mut cb, &mut eh), state::ERROR_SUCCESS);
+        let mut small = [0u8; 16];
+        let mut got = 99u32;
+        assert_eq!(
+            unsafe { state::enumerate(eh, small.as_mut_ptr(), small.len() as u32, &mut got, std::ptr::null_mut()) },
+            state::ERROR_INSUFFICIENT_BUFFER
+        );
+        assert_eq!(got, 0);
+        assert_eq!(state::close_handle(eh), 1);
+
+        // Oversized pbuffer allocation is rejected without OOM.
+        let mut pb: *mut u8 = std::ptr::null_mut();
+        assert_eq!(unsafe { state::pbuffer_alloc(128 * 1024 * 1024, &mut pb) }, state::E_INVALIDARG);
+        assert!(pb.is_null());
     }
 }

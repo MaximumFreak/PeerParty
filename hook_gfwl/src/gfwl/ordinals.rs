@@ -274,7 +274,7 @@ stub_ret! {
     pub xsession_join_remote(_session: usize, _count: u32, _xuids: *const u64, _privs: *const i32, ov: *mut c_void) -> u32 => unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) };
     pub xsession_join_local(_session: usize, _count: u32, _users: *const u32, _privs: *const i32, ov: *mut c_void) -> u32 => unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) };
     pub xsession_flush_stats(_session: usize, ov: *mut c_void) -> u32 => unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) };
-    pub xsession_delete(_session: usize, ov: *mut c_void) -> u32 => unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) };
+    pub xsession_delete(session: usize, ov: *mut c_void) -> u32 => unsafe { state::session_delete(session, ov) };
     pub xsession_end(_session: usize, ov: *mut c_void) -> u32 => unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) };
     pub xsession_leave_remote(_session: usize, _count: u32, _xuids: *const u64, ov: *mut c_void) -> u32 => unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) };
     pub xuser_write_profile_settings(_user: u32, _count: u32, _settings: *const c_void, ov: *mut c_void) -> u32 => unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) };
@@ -969,7 +969,8 @@ crate::sys::ffi::ffi_fn! {
 }
 
 unsafe fn write_empty_wstr(out_buf: *mut u16, out_len: *mut u32, rc: u32) -> u32 {
-    if !out_buf.is_null() {
+    let cap = if out_len.is_null() { 1 } else { unsafe { out_len.read_unaligned() } };
+    if !out_buf.is_null() && cap > 0 {
         unsafe { out_buf.write_unaligned(0) };
     }
     if !out_len.is_null() {

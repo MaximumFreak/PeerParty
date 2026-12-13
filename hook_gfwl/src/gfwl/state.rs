@@ -117,13 +117,22 @@ pub fn create_listener(areas: u64) -> usize {
 pub fn pop_notification(handle: usize, filter: u32) -> Option<(u32, u32)> {
     poll_lan_events();
     let mut n = crate::sys::lock(&NOTIFY);
-    if !n.listeners.contains_key(&handle) {
-        return None;
-    }
-    if filter == 0 {
-        return n.queue.pop_front();
-    }
-    let pos = n.queue.iter().position(|&(id, _)| id == filter)?;
+    let areas = *n.listeners.get(&handle)?;
+    let matches_area = |id: u32| -> bool {
+        if areas == 0 {
+            return true;
+        }
+        let area = id >> 16;
+        area < 64 && (areas & (1u64 << area)) != 0
+    };
+    let pos = if filter == 0 {
+        n.queue.iter().position(|(id, _)| matches_area(*id))?
+    } else {
+        if !matches_area(filter) {
+            return None;
+        }
+        n.queue.iter().position(|(id, _)| *id == filter)?
+    };
     n.queue.remove(pos)
 }
 
@@ -380,54 +389,63 @@ pub unsafe fn enumerate(
         }
         return unsafe { complete_overlapped(overlapped, ERROR_NO_MORE_FILES, 0) };
     };
-    let written = match kind {
-        EnumKind::Empty => 0u32,
+    let (status, written) = match kind {
+        EnumKind::Empty => (ERROR_NO_MORE_FILES, 0u32),
         EnumKind::Presence { items, pos } => {
             const ENTRY_SIZE: usize = 160;
             let cap = (buf_len as usize) / ENTRY_SIZE;
-            let mut n = 0usize;
-            if !buf.is_null() && cap > 0 {
-                while *pos < items.len() && n < cap {
-                    let xuid = items[*pos];
-                    let dst = unsafe { buf.add(n * ENTRY_SIZE) };
-                    unsafe {
-                        std::ptr::write_bytes(dst, 0, ENTRY_SIZE);
-                        dst.cast::<u64>().write_unaligned(xuid);
-                        dst.add(8).cast::<u32>().write_unaligned(0x0000_0001 | 0x0000_0002);
+            if *pos < items.len() && (buf.is_null() || cap == 0) {
+                (ERROR_INSUFFICIENT_BUFFER, 0u32)
+            } else {
+                let mut n = 0usize;
+                if !buf.is_null() && cap > 0 {
+                    while *pos < items.len() && n < cap {
+                        let xuid = items[*pos];
+                        let dst = unsafe { buf.add(n * ENTRY_SIZE) };
+                        unsafe {
+                            std::ptr::write_bytes(dst, 0, ENTRY_SIZE);
+                            dst.cast::<u64>().write_unaligned(xuid);
+                            dst.add(8).cast::<u32>().write_unaligned(0x0000_0001 | 0x0000_0002);
+                        }
+                        *pos += 1;
+                        n += 1;
                     }
-                    *pos += 1;
-                    n += 1;
                 }
+                let st = if n == 0 { ERROR_NO_MORE_FILES } else { ERROR_SUCCESS };
+                (st, n as u32)
             }
-            n as u32
         }
         EnumKind::Friends { items, pos } => {
             const ENTRY_SIZE: usize = 200;
             let cap = (buf_len as usize) / ENTRY_SIZE;
-            let mut n = 0usize;
-            if !buf.is_null() && cap > 0 {
-                while *pos < items.len() && n < cap {
-                    let (xuid, name) = &items[*pos];
-                    let dst = unsafe { buf.add(n * ENTRY_SIZE) };
-                    unsafe {
-                        std::ptr::write_bytes(dst, 0, ENTRY_SIZE);
-                        dst.cast::<u64>().write_unaligned(*xuid);
-                        let bytes = name.as_bytes();
-                        let copy_len = bytes.len().min(15);
-                        std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst.add(8), copy_len);
-                        dst.add(24).cast::<u32>().write_unaligned(0x0000_0001 | 0x0000_0002);
+            if *pos < items.len() && (buf.is_null() || cap == 0) {
+                (ERROR_INSUFFICIENT_BUFFER, 0u32)
+            } else {
+                let mut n = 0usize;
+                if !buf.is_null() && cap > 0 {
+                    while *pos < items.len() && n < cap {
+                        let (xuid, name) = &items[*pos];
+                        let dst = unsafe { buf.add(n * ENTRY_SIZE) };
+                        unsafe {
+                            std::ptr::write_bytes(dst, 0, ENTRY_SIZE);
+                            dst.cast::<u64>().write_unaligned(*xuid);
+                            let bytes = name.as_bytes();
+                            let copy_len = bytes.len().min(15);
+                            std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst.add(8), copy_len);
+                            dst.add(24).cast::<u32>().write_unaligned(0x0000_0001 | 0x0000_0002);
+                        }
+                        *pos += 1;
+                        n += 1;
                     }
-                    *pos += 1;
-                    n += 1;
                 }
+                let st = if n == 0 { ERROR_NO_MORE_FILES } else { ERROR_SUCCESS };
+                (st, n as u32)
             }
-            n as u32
         }
     };
     if !count_out.is_null() {
         unsafe { count_out.write_unaligned(written) };
     }
-    let status = if written == 0 { ERROR_NO_MORE_FILES } else { ERROR_SUCCESS };
     unsafe { complete_overlapped(overlapped, status, written) }
 }
 
@@ -449,19 +467,29 @@ pub unsafe fn session_create(
     overlapped: *mut c_void,
     out_handle: *mut usize,
 ) -> u32 {
-    let mut session_id = local_xuid() ^ ((NEXT_HANDLE.load(Ordering::Relaxed) as u64) << 32);
-    if !info.is_null() {
-        let bytes = session_id.to_le_bytes();
-        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), info.cast::<u8>(), 8) };
-        fill_title_xnaddr(unsafe { info.cast::<u8>().add(8) });
+    let is_host = flags & 0x01 != 0;
+    let session_id = if is_host {
+        let sid = local_xuid() ^ ((NEXT_HANDLE.load(Ordering::Relaxed) as u64) << 32);
+        if !info.is_null() {
+            let bytes = sid.to_le_bytes();
+            let base = info.cast::<u8>();
+            unsafe {
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), base, 8);
+                fill_title_xnaddr(base.add(8));
+                let _ = create_key(std::ptr::null_mut(), base.add(44));
+            }
+        }
+        sid
+    } else if !info.is_null() {
+        // Non-host XSessionCreate receives the host's XSESSION_INFO as an input; never overwrite it.
+        unsafe { info.cast::<u64>().read_unaligned() }
     } else {
-        session_id = local_xuid();
-    }
+        local_xuid()
+    };
     if !nonce_out.is_null() {
         unsafe { nonce_out.write_unaligned(session_id) };
     }
     let mut lobby_id = None;
-    let is_host = flags & 0x01 != 0;
     if is_host {
         if let Some(lan) = net::lan() {
             let max = max_public.saturating_add(max_private).clamp(2, 64);
@@ -597,6 +625,16 @@ pub unsafe fn session_search(
     unsafe { session_search_filtered(None, max_results, cb_buf, results, overlapped) }
 }
 
+pub unsafe fn session_delete(session: usize, overlapped: *mut c_void) -> u32 {
+    let lobby_id = crate::sys::lock(&SESSIONS)
+        .get_mut(&session)
+        .and_then(|s| s.lobby_id.take());
+    if let (Some(lid), Some(lan)) = (lobby_id, net::lan()) {
+        let _ = lan.leave(&lid);
+    }
+    unsafe { complete_overlapped(overlapped, ERROR_SUCCESS, 0) }
+}
+
 pub fn close_handle(h: usize) -> i32 {
     if h == 0 || h == INVALID_HANDLE_VALUE {
         return 0;
@@ -617,17 +655,24 @@ pub fn close_handle(h: usize) -> i32 {
 static PBUFFERS: LazyLock<traced::Mutex<HashMap<usize, Vec<u8>>>> = LazyLock::new(|| traced::Mutex::new("gfwl.state.pbuffers", Default::default()));
 
 pub unsafe fn pbuffer_alloc(size: u32, out_ptr: *mut *mut u8) -> u32 {
-    if out_ptr.is_null() {
+    const MAX_PBUFFER_SIZE: u32 = 64 * 1024 * 1024;
+    const MAX_PBUFFERS: usize = 4096;
+    if out_ptr.is_null() || size > MAX_PBUFFER_SIZE {
         return E_INVALIDARG;
     }
     let Some(total) = (size as usize).checked_add(4) else {
         return E_INVALIDARG;
     };
+    let mut map = crate::sys::lock(&PBUFFERS);
+    if map.len() >= MAX_PBUFFERS {
+        return E_INVALIDARG;
+    }
     let mut buf = vec![0u8; total];
     buf[..4].copy_from_slice(&size.to_le_bytes());
     let ptr = buf.as_mut_ptr();
     let key = ptr as usize;
-    crate::sys::lock(&PBUFFERS).insert(key, buf);
+    map.insert(key, buf);
+    drop(map);
     unsafe { out_ptr.write_unaligned(ptr) };
     ERROR_SUCCESS
 }
