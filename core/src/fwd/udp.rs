@@ -18,8 +18,9 @@ pub(super) fn frame_udp_into<'a>(
     Some(&out[..total])
 }
 
-/// Reusable receive buffers for one UDP alias thread (`frame` carries the pre-populated
-/// 4-byte `[remote, local]` header so single-datagram receives need zero copies).
+/// Reusable receive buffers shared by the UDP alias reactor thread: `extra` holds up to
+/// `UDP_RECV_BATCH` raw datagrams drained non-blockingly per readable alias, and `frame`
+/// carries the 4-byte `[remote, local]` header followed by the payload.
 pub(super) struct UdpAliasBuf {
     pub(super) frame: Vec<u8>,
     pub(super) extra: Vec<Vec<u8>>,
@@ -27,38 +28,44 @@ pub(super) struct UdpAliasBuf {
 }
 
 impl UdpAliasBuf {
-    pub(super) fn new(remote: u16, local: u16) -> Self {
-        let mut frame = vec![0u8; 65536 + 4];
-        frame[0..2].copy_from_slice(&remote.to_be_bytes());
-        frame[2..4].copy_from_slice(&local.to_be_bytes());
+    pub(super) fn new() -> Self {
         Self {
-            frame,
-            extra: (1..UDP_RECV_BATCH).map(|_| vec![0u8; 65536]).collect(),
-            batch: Vec::with_capacity(UDP_RECV_BATCH - 1),
+            frame: vec![0u8; 65536 + 4],
+            extra: (0..UDP_RECV_BATCH).map(|_| vec![0u8; 65536]).collect(),
+            batch: Vec::with_capacity(UDP_RECV_BATCH),
         }
     }
 }
 
-/// Receives one blocking datagram into `bufs.frame[4..]` and drains any immediately
-/// queued burst via `recv_batch_nonblocking`, invoking `on_frame` for each datagram from
-/// our game's socket. Returns `true` if at least one datagram was forwarded.
-pub(super) fn pump_udp_alias_once(
+/// Drains up to `UDP_RECV_BATCH` immediately-available datagrams from a non-blocking
+/// alias socket, prepends `[remote_port, local_port]` in `bufs.frame`, and invokes
+/// `on_frame` for each datagram from our game's socket. Returns `true` if at least one
+/// datagram was forwarded.
+pub(super) fn drain_udp_alias(
     sock: &UdpSocket,
     target_ip: IpAddr,
+    remote_port: u16,
     local_port: u16,
     bufs: &mut UdpAliasBuf,
     mut on_frame: impl FnMut(&[u8]),
 ) -> bool {
-    let Ok((n, from)) = sock.recv_from(&mut bufs.frame[4..]) else {
-        return false;
-    };
-    let mut forwarded = false;
-    if from.port() == local_port && (from.ip() == target_ip || from.ip().is_loopback()) {
-        forwarded = true;
-        on_frame(&bufs.frame[..n + 4]);
-    }
     bufs.batch.clear();
     crate::sys::recv_batch_nonblocking(sock, &mut bufs.extra, 0, &mut bufs.batch);
+    bufs.frame[0..2].copy_from_slice(&remote_port.to_be_bytes());
+    bufs.frame[2..4].copy_from_slice(&local_port.to_be_bytes());
+    if bufs.batch.is_empty() {
+        // Fallback single non-blocking read: receives 0-byte datagrams and clears pending
+        // socket errors (e.g. ICMP port unreachable) that FIONREAD reports as 0 bytes.
+        if let Ok((n, from)) = sock.recv_from(&mut bufs.frame[4..])
+            && from.port() == local_port
+            && (from.ip() == target_ip || from.ip().is_loopback())
+        {
+            on_frame(&bufs.frame[..n + 4]);
+            return true;
+        }
+        return false;
+    }
+    let mut forwarded = false;
     for &(idx, len, from) in &bufs.batch {
         if from.port() != local_port || (from.ip() != target_ip && !from.ip().is_loopback()) {
             continue;
@@ -120,6 +127,324 @@ pub(super) struct Alias {
 pub(super) struct UdpRoutes {
     pub(super) udp: HashMap<(PeerId, u16, u16), Arc<Alias>>,
     pub(super) by_addr: HashMap<SocketAddr, Arc<Alias>>,
+}
+
+struct WakeSocket {
+    sock: UdpSocket,
+    addr: SocketAddr,
+    // Declared after `sock` so the OS socket closes before its port is unregistered.
+    _own: crate::own::Held,
+}
+
+impl WakeSocket {
+    fn new() -> Option<Self> {
+        let sock = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).ok()?;
+        let addr = sock.local_addr().ok()?;
+        sock.set_nonblocking(true).ok()?;
+        let own = crate::own::udp(addr.port());
+        Some(Self {
+            sock,
+            addr,
+            _own: own,
+        })
+    }
+
+    fn wake(&self) {
+        let _ = self.sock.send_to(&[1], self.addr);
+    }
+
+    fn drain(&self) {
+        let mut buf = [0u8; 64];
+        for _ in 0..256 {
+            if self.sock.recv_from(&mut buf).is_err() {
+                break;
+            }
+        }
+    }
+}
+
+pub(super) struct UdpReactorHandle {
+    wake: Arc<WakeSocket>,
+    gen_id: u64,
+}
+
+pub(super) struct UdpReactor {
+    pub(super) stop: Arc<AtomicBool>,
+    pub(super) state: Mutex<Option<UdpReactorHandle>>,
+    next_gen: AtomicU64,
+    #[cfg(test)]
+    pub(super) starts: AtomicUsize,
+}
+
+impl UdpReactor {
+    pub(super) fn new() -> Self {
+        Self {
+            stop: Arc::new(AtomicBool::new(false)),
+            state: Mutex::new(None),
+            next_gen: AtomicU64::new(1),
+            #[cfg(test)]
+            starts: AtomicUsize::new(0),
+        }
+    }
+
+    pub(super) fn wake(&self) {
+        if let Some(h) = self.state.lock().as_ref() {
+            h.wake.wake();
+        }
+    }
+
+    pub(super) fn stop(&self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(h) = self.state.lock().take() {
+            h.wake.wake();
+        }
+    }
+}
+
+#[cfg(unix)]
+type PollFd = libc::pollfd;
+
+#[cfg(unix)]
+fn poll_udp_sockets(
+    wake: &UdpSocket,
+    aliases: &[Arc<Alias>],
+    timeout: Duration,
+    pfds: &mut Vec<PollFd>,
+    ready: &mut Vec<usize>,
+) -> bool {
+    use std::os::unix::io::AsRawFd;
+
+    ready.clear();
+    pfds.clear();
+    pfds.push(libc::pollfd {
+        fd: wake.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    });
+    for a in aliases {
+        pfds.push(libc::pollfd {
+            fd: a.sock.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        });
+    }
+    let deadline = Instant::now().checked_add(timeout);
+    loop {
+        let ms = match deadline {
+            Some(dl) => {
+                let rem = dl.saturating_duration_since(Instant::now());
+                if rem.is_zero() {
+                    0
+                } else {
+                    rem.as_millis().clamp(1, libc::c_int::MAX as u128) as libc::c_int
+                }
+            }
+            None => libc::c_int::MAX,
+        };
+        for pfd in pfds.iter_mut() {
+            pfd.revents = 0;
+        }
+        let rc = unsafe { libc::poll(pfds.as_mut_ptr(), pfds.len() as libc::nfds_t, ms) };
+        if rc > 0 {
+            let wake_ready =
+                (pfds[0].revents & (libc::POLLIN | libc::POLLERR | libc::POLLHUP)) != 0;
+            for (i, pfd) in pfds[1..].iter().enumerate() {
+                if (pfd.revents & (libc::POLLIN | libc::POLLERR | libc::POLLHUP | libc::POLLNVAL))
+                    != 0
+                {
+                    ready.push(i);
+                }
+            }
+            return wake_ready;
+        }
+        if rc == 0 {
+            return false;
+        }
+        let err = std::io::Error::last_os_error();
+        if err.kind() == std::io::ErrorKind::Interrupted {
+            if deadline.is_some_and(|dl| Instant::now() >= dl) {
+                return false;
+            }
+            continue;
+        }
+        thread::sleep(Duration::from_millis(5));
+        return false;
+    }
+}
+
+#[cfg(windows)]
+type PollFd = windows_sys::Win32::Networking::WinSock::WSAPOLLFD;
+
+#[cfg(windows)]
+fn poll_udp_sockets(
+    wake: &UdpSocket,
+    aliases: &[Arc<Alias>],
+    timeout: Duration,
+    pfds: &mut Vec<PollFd>,
+    ready: &mut Vec<usize>,
+) -> bool {
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Networking::WinSock::{
+        POLLERR, POLLHUP, POLLNVAL, POLLRDNORM, SOCKET, WSAGetLastError, WSAPOLLFD, WSAPoll,
+    };
+
+    ready.clear();
+    pfds.clear();
+    pfds.push(WSAPOLLFD {
+        fd: wake.as_raw_socket() as SOCKET,
+        events: POLLRDNORM,
+        revents: 0,
+    });
+    for a in aliases {
+        pfds.push(WSAPOLLFD {
+            fd: a.sock.as_raw_socket() as SOCKET,
+            events: POLLRDNORM,
+            revents: 0,
+        });
+    }
+    let ms = if timeout.is_zero() {
+        0
+    } else {
+        timeout.as_millis().clamp(1, i32::MAX as u128) as i32
+    };
+    loop {
+        for pfd in pfds.iter_mut() {
+            pfd.revents = 0;
+        }
+        let rc = unsafe { WSAPoll(pfds.as_mut_ptr(), pfds.len() as u32, ms) };
+        if rc > 0 {
+            let wake_ready = (pfds[0].revents & (POLLRDNORM | POLLERR | POLLHUP)) != 0;
+            for (i, pfd) in pfds[1..].iter().enumerate() {
+                if (pfd.revents & (POLLRDNORM | POLLERR | POLLHUP | POLLNVAL)) != 0 {
+                    ready.push(i);
+                }
+            }
+            return wake_ready;
+        }
+        if rc == 0 {
+            return false;
+        }
+        let err = std::io::Error::from_raw_os_error(unsafe { WSAGetLastError() });
+        if err.kind() == std::io::ErrorKind::Interrupted {
+            continue;
+        }
+        thread::sleep(Duration::from_millis(5));
+        return false;
+    }
+}
+
+fn sweep_udp_aliases(me: &Forwarder, idle_limit: Duration) {
+    let mut routes = me.udp_routes.write();
+    routes.udp.retain(|_, a| {
+        if a.dead.load(Ordering::Relaxed) || a.idle() > idle_limit {
+            a.dead.store(true, Ordering::Relaxed);
+            false
+        } else {
+            true
+        }
+    });
+    routes.by_addr.retain(|_, a| {
+        if a.dead.load(Ordering::Relaxed) || a.idle() > idle_limit {
+            a.dead.store(true, Ordering::Relaxed);
+            false
+        } else {
+            true
+        }
+    });
+}
+
+fn run_udp_reactor(
+    weak: Weak<Forwarder>,
+    stop: Arc<AtomicBool>,
+    wake: Arc<WakeSocket>,
+    gen_id: u64,
+) {
+    let mut bufs = UdpAliasBuf::new();
+    let mut aliases: Vec<Arc<Alias>> = Vec::new();
+    let mut pfds: Vec<PollFd> = Vec::new();
+    let mut ready: Vec<usize> = Vec::new();
+    let mut last_sweep = Instant::now();
+
+    while !stop.load(Ordering::Acquire) {
+        let Some(me) = weak.upgrade() else { break };
+        let idle_limit = me.udp_idle_timeout();
+        let sweep_every = UDP_SWEEP_INTERVAL.min(idle_limit);
+
+        aliases.clear();
+        let mut has_evictable = false;
+        {
+            let routes = me.udp_routes.read();
+            for a in routes.udp.values() {
+                if a.dead.load(Ordering::Relaxed) || a.idle() > idle_limit {
+                    has_evictable = true;
+                } else {
+                    aliases.push(a.clone());
+                }
+            }
+        }
+        if has_evictable || last_sweep.elapsed() >= sweep_every {
+            sweep_udp_aliases(&me, idle_limit);
+            last_sweep = Instant::now();
+        }
+        if aliases.is_empty() {
+            let mut guard = me.udp_reactor.state.lock();
+            if me.udp_routes.read().udp.is_empty() {
+                if guard.as_ref().is_some_and(|h| h.gen_id == gen_id) {
+                    *guard = None;
+                }
+                break;
+            }
+            drop(guard);
+            continue;
+        }
+
+        let timeout = sweep_every
+            .saturating_sub(last_sweep.elapsed())
+            .max(Duration::from_millis(1));
+        // Release the strong Forwarder handle before blocking in poll/WSAPoll so dropping
+        // the last external Forwarder handle triggers Drop and wakes us immediately.
+        drop(me);
+
+        let wake_ready = poll_udp_sockets(&wake.sock, &aliases, timeout, &mut pfds, &mut ready);
+        if wake_ready {
+            wake.drain();
+        }
+        if stop.load(Ordering::Acquire) {
+            break;
+        }
+        if !ready.is_empty() {
+            let Some(me) = weak.upgrade() else { break };
+            for &idx in &ready {
+                let Some(a) = aliases.get(idx) else {
+                    continue;
+                };
+                if a.dead.load(Ordering::Relaxed) {
+                    continue;
+                }
+                if drain_udp_alias(
+                    &a.sock,
+                    a.target.ip(),
+                    a.remote,
+                    a.local,
+                    &mut bufs,
+                    |pkt| {
+                        me.lan
+                            .send(a.peer, UDP_SOCKET, DATA, pkt, false, true, true);
+                    },
+                ) {
+                    a.touch();
+                }
+            }
+        }
+    }
+
+    aliases.clear();
+    if let Some(me) = weak.upgrade() {
+        let mut guard = me.udp_reactor.state.lock();
+        if guard.as_ref().is_some_and(|h| h.gen_id == gen_id) {
+            *guard = None;
+        }
+    }
 }
 
 impl Alias {
@@ -267,6 +592,55 @@ impl Forwarder {
         Some(SocketAddrV4::new(a.shown, a.remote))
     }
 
+    fn udp_idle_timeout(&self) -> Duration {
+        #[cfg(test)]
+        {
+            let ms = self.udp_idle_ms.load(Ordering::Relaxed);
+            if ms > 0 {
+                return Duration::from_millis(ms);
+            }
+        }
+        UDP_IDLE
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_udp_idle(&self, d: Duration) {
+        self.udp_idle_ms
+            .store(d.as_millis().max(1) as u64, Ordering::Relaxed);
+        self.udp_reactor.wake();
+    }
+
+    fn ensure_udp_reactor(&self) -> bool {
+        if self.udp_reactor.stop.load(Ordering::Acquire) {
+            return false;
+        }
+        let mut guard = self.udp_reactor.state.lock();
+        if let Some(h) = guard.as_ref() {
+            h.wake.wake();
+            return true;
+        }
+        let Some(wake) = WakeSocket::new().map(Arc::new) else {
+            return false;
+        };
+        let gen_id = self.udp_reactor.next_gen.fetch_add(1, Ordering::Relaxed);
+        let weak = self.me.clone();
+        let stop = self.udp_reactor.stop.clone();
+        let wake_for_thread = wake.clone();
+        *guard = Some(UdpReactorHandle { wake, gen_id });
+        let spawned = thread::Builder::new()
+            .name("peerparty-ipfwd-udp".into())
+            .spawn(move || {
+                run_udp_reactor(weak, stop, wake_for_thread, gen_id);
+            });
+        if spawned.is_err() {
+            *guard = None;
+            return false;
+        }
+        #[cfg(test)]
+        self.udp_reactor.starts.fetch_add(1, Ordering::Relaxed);
+        true
+    }
+
     pub(super) fn alias(
         &self,
         peer: PeerId,
@@ -283,7 +657,6 @@ impl Forwarder {
         let ip = self
             .owner(Proto::Udp, local)
             .map_or(IpAddr::V4(Ipv4Addr::LOCALHOST), |p| p.udp_target());
-        let me = self.arc()?;
         let is_public = self.lan.peer_trust(peer).is_none_or(|t| t == Trust::Public);
         let mut routes = self.udp_routes.write();
         if let Some(a) = routes.udp.get(&key)
@@ -309,7 +682,7 @@ impl Forwarder {
         if !ip.is_loopback() {
             self.lan_aliases.store(true, Ordering::Relaxed);
         }
-        sock.set_read_timeout(Some(Duration::from_secs(1))).ok()?;
+        sock.set_nonblocking(true).ok()?;
         let a = Arc::new(Alias {
             sock,
             addr,
@@ -326,36 +699,7 @@ impl Forwarder {
         routes.udp.insert(key, a.clone());
         routes.by_addr.insert(addr, a.clone());
         drop(routes);
-        let a2 = a.clone();
-        let spawned = thread::Builder::new()
-            .name("peerparty-ipfwd-udp".into())
-            .spawn(move || {
-                let mut bufs = UdpAliasBuf::new(a2.remote, a2.local);
-                loop {
-                    if a2.dead.load(Ordering::Relaxed) || a2.idle() > UDP_IDLE {
-                        break;
-                    }
-                    if pump_udp_alias_once(&a2.sock, a2.target.ip(), a2.local, &mut bufs, |pkt| {
-                        me.lan
-                            .send(a2.peer, UDP_SOCKET, DATA, pkt, false, true, true);
-                    }) {
-                        a2.touch();
-                    }
-                }
-                a2.dead.store(true, Ordering::Relaxed);
-                let mut routes = me.udp_routes.write();
-                if routes.udp.get(&key).is_some_and(|x| Arc::ptr_eq(x, &a2)) {
-                    routes.udp.remove(&key);
-                }
-                if routes
-                    .by_addr
-                    .get(&a2.addr)
-                    .is_some_and(|x| Arc::ptr_eq(x, &a2))
-                {
-                    routes.by_addr.remove(&a2.addr);
-                }
-            });
-        if spawned.is_err() {
+        if !self.ensure_udp_reactor() {
             a.dead.store(true, Ordering::Relaxed);
             let mut routes = self.udp_routes.write();
             if routes.udp.get(&key).is_some_and(|x| Arc::ptr_eq(x, &a)) {

@@ -469,9 +469,7 @@ fn tcp_key_borrows_without_string_allocation() {
 #[test]
 fn udp_alias_batch_drains_burst_and_filters_foreign_ports() {
     let alias = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    alias
-        .set_read_timeout(Some(Duration::from_millis(200)))
-        .unwrap();
+    alias.set_nonblocking(true).unwrap();
     let game = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let foreign = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
 
@@ -485,13 +483,14 @@ fn udp_alias_batch_drains_burst_and_filters_foreign_ports() {
     foreign.send_to(b"bad", alias_addr).unwrap();
     game.send_to(&[b'g', 5], alias_addr).unwrap();
 
-    let mut bufs = UdpAliasBuf::new(remote_port, local_port);
+    let mut bufs = UdpAliasBuf::new();
     let mut got = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(2);
     while got.len() < 6 && Instant::now() < deadline {
-        pump_udp_alias_once(
+        if !drain_udp_alias(
             &alias,
             IpAddr::V4(Ipv4Addr::LOCALHOST),
+            remote_port,
             local_port,
             &mut bufs,
             |pkt| {
@@ -500,10 +499,257 @@ fn udp_alias_batch_drains_burst_and_filters_foreign_ports() {
                 assert_eq!(src, local_port);
                 got.push(payload.to_vec());
             },
-        );
+        ) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
     }
     let expected: Vec<Vec<u8>> = (0..6u8).map(|i| vec![b'g', i]).collect();
     assert_eq!(got, expected);
+}
+
+fn start_lan_pair(tag: &str) -> (Lan, Lan, Arc<Forwarder>, Arc<Forwarder>) {
+    fn quiet(_: &str) {}
+    let port = crate::test_ports::claim(1);
+    let game = format!("fwdtest:{tag}:{}", std::process::id());
+    let mk = |name: &str| {
+        Lan::start(crate::Options {
+            game: game.clone(),
+            identity: crate::Identity::ephemeral(name),
+            discovery_port: port,
+            extra_targets: Vec::new(),
+            log: quiet,
+            internet: None,
+            public: None,
+            lan_discovery: true,
+            public_voice: None,
+        })
+        .expect("start")
+    };
+    let a = mk("a");
+    let b = mk("b");
+    let (mut ma, mut mb) = (false, false);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !(ma && mb) {
+        assert!(Instant::now() < deadline, "engines didn't meet");
+        a.tick();
+        b.tick();
+        ma |= a.poll().contains(&Event::PeerJoined(b.me()));
+        mb |= b.poll().contains(&Event::PeerJoined(a.me()));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    a.send(b.me(), UDP_SOCKET, CONTROL, &[0], false, true, true);
+    let mut opened = false;
+    while !opened {
+        assert!(Instant::now() < deadline, "udp channel didn't open");
+        a.tick();
+        b.tick();
+        for ev in b.poll() {
+            if let Event::ChanRequest { peer, socket } = ev
+                && socket == UDP_SOCKET
+            {
+                b.accept(peer, &socket);
+            }
+        }
+        for ev in a.poll() {
+            if let Event::ChanOpen { socket, .. } = ev
+                && socket == UDP_SOCKET
+            {
+                opened = true;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let mut drain = Vec::new();
+    b.receive_batch_where(None, 16, |s| s == UDP_SOCKET, &mut drain);
+    let fa = Forwarder::new(a.clone(), None, quiet);
+    let fb = Forwarder::new(b.clone(), None, quiet);
+    (a, b, fa, fb)
+}
+
+#[test]
+fn udp_reactor_multiplexes_concurrent_aliases() {
+    let (a, b, fa, fb) = start_lan_pair("udp_mux");
+    let sb = Forwarder::address_of(b.me());
+
+    let mut games = Vec::new();
+    let mut vias = Vec::new();
+    for i in 0..4u16 {
+        let g = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let local = g.local_addr().unwrap().port();
+        let remote = 21000 + i;
+        let via = fa
+            .udp_dest(SocketAddrV4::new(sb, remote), local)
+            .expect("alias");
+        games.push((g, remote, local));
+        vias.push(via);
+    }
+    assert_eq!(fa.counts().1, 4);
+    assert_eq!(
+        fa.udp_reactor.starts.load(Ordering::Relaxed),
+        1,
+        "all aliases share a single reactor thread"
+    );
+
+    for seq in 0..3u8 {
+        for (idx, (g, _, _)) in games.iter().enumerate() {
+            g.send_to(&[idx as u8, seq], vias[idx]).unwrap();
+        }
+    }
+
+    let mut received: HashSet<(u16, u16, u8, u8)> = HashSet::new();
+    let mut batch = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while received.len() < 12 && Instant::now() < deadline {
+        a.tick();
+        b.tick();
+        let _ = a.poll();
+        let _ = b.poll();
+        batch.clear();
+        b.receive_batch_where(None, 32, |s| s == UDP_SOCKET, &mut batch);
+        for p in batch.drain(..) {
+            if let Some((dst, src, payload)) = parse_udp_frame(&p.data)
+                && payload.len() == 2
+            {
+                received.insert((dst, src, payload[0], payload[1]));
+            }
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+
+    for (idx, (_, remote, local)) in games.iter().enumerate() {
+        for seq in 0..3u8 {
+            assert!(
+                received.contains(&(*remote, *local, idx as u8, seq)),
+                "missing datagram ({remote}, {local}, {idx}, {seq})"
+            );
+        }
+    }
+
+    drop(fa);
+    drop(fb);
+    a.shutdown();
+    b.shutdown();
+}
+
+#[test]
+fn udp_reactor_wakes_immediately_for_new_alias() {
+    let (a, b, fa, fb) = start_lan_pair("udp_wake");
+    let sb = Forwarder::address_of(b.me());
+
+    // First alias starts the reactor and lets it settle into the 1s poll sleep.
+    let g1 = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let l1 = g1.local_addr().unwrap().port();
+    let _via1 = fa
+        .udp_dest(SocketAddrV4::new(sb, 22001), l1)
+        .expect("alias 1");
+    std::thread::sleep(Duration::from_millis(80));
+
+    // Register a second alias while the reactor is sleeping and send immediately.
+    let g2 = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let l2 = g2.local_addr().unwrap().port();
+    let t0 = Instant::now();
+    let via2 = fa
+        .udp_dest(SocketAddrV4::new(sb, 22002), l2)
+        .expect("alias 2");
+    g2.send_to(b"wake!", via2).unwrap();
+
+    let mut got = false;
+    let mut batch = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !got && Instant::now() < deadline {
+        a.tick();
+        b.tick();
+        let _ = a.poll();
+        let _ = b.poll();
+        batch.clear();
+        b.receive_batch_where(None, 16, |s| s == UDP_SOCKET, &mut batch);
+        for p in batch.drain(..) {
+            if let Some((22002, src, payload)) = parse_udp_frame(&p.data)
+                && src == l2
+                && payload == b"wake!"
+            {
+                got = true;
+                break;
+            }
+        }
+        if !got {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+    let elapsed = t0.elapsed();
+    assert!(got, "new alias datagram was not forwarded");
+    assert!(
+        elapsed < Duration::from_millis(600),
+        "reactor did not wake immediately (took {elapsed:?})"
+    );
+    assert_eq!(fa.udp_reactor.starts.load(Ordering::Relaxed), 1);
+
+    drop(fa);
+    drop(fb);
+    a.shutdown();
+    b.shutdown();
+}
+
+#[test]
+fn udp_reactor_evicts_idle_aliases_and_cleans_routes() {
+    fn quiet(_: &str) {}
+    let lan = Lan::start(crate::Options {
+        game: format!("fwdtest:udp_idle:{}", std::process::id()),
+        identity: crate::Identity::ephemeral("a"),
+        discovery_port: crate::test_ports::claim(1),
+        extra_targets: Vec::new(),
+        log: quiet,
+        internet: None,
+        public: None,
+        lan_discovery: false,
+        public_voice: None,
+    })
+    .expect("start");
+    let f = Forwarder::new(lan.clone(), None, quiet);
+    f.set_udp_idle(Duration::from_millis(80));
+
+    let a1 = f
+        .alias(PeerId([3; 16]), 27015, 30001, Ipv4Addr::new(198, 18, 0, 5))
+        .expect("alias 1");
+    assert_eq!(f.counts().1, 1);
+    assert!(f.udp_from(a1.addr).is_some());
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while f.counts().1 > 0 {
+        assert!(Instant::now() < deadline, "idle alias was not evicted");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(a1.dead.load(Ordering::Relaxed));
+    assert!(f.udp_from(a1.addr).is_none());
+    {
+        let routes = f.udp_routes.read();
+        assert!(routes.udp.is_empty());
+        assert!(routes.by_addr.is_empty());
+    }
+    // Reactor should exit cleanly once all aliases are gone.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while f.udp_reactor.state.lock().is_some() {
+        assert!(Instant::now() < deadline, "idle reactor did not exit");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    // Creating a new alias lazily restarts the reactor, and dropping Forwarder stops it.
+    let _a2 = f
+        .alias(PeerId([4; 16]), 27016, 30002, Ipv4Addr::new(198, 18, 0, 6))
+        .expect("alias 2");
+    assert_eq!(f.udp_reactor.starts.load(Ordering::Relaxed), 2);
+    let weak = Arc::downgrade(&f);
+    let stop = f.udp_reactor.stop.clone();
+    drop(f);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !stop.load(Ordering::Acquire) || weak.strong_count() != 0 {
+        assert!(
+            Instant::now() < deadline,
+            "dropped forwarder did not stop reactor"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    lan.shutdown();
 }
 
 #[test]
