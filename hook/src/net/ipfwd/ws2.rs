@@ -64,11 +64,34 @@ pub(super) enum UdpSendKind {
     },
 }
 
+/// Resolves whether UDP socket `s` belongs to PeerParty itself.
+///
+/// MUST be inlined directly into the top-level `#[inline(never)]` WinSock detours
+/// (`detour_sendto`, `detour_wsasendto`, `detour_sendmsg`) so `caller_is_peerparty()`
+/// inspects the detour's immediate caller rather than an intermediate hook helper frame.
+#[inline(always)]
+pub(super) fn resolve_udp_own_in_detour(s: usize, to: *const u8) -> bool {
+    if !crate::net::vlan::active() || crate::net::vlan::bypassed() || to.is_null() {
+        return false;
+    }
+    match crate::net::vlan::own_socket_cached(s) {
+        Some(own) => own,
+        None => {
+            let own =
+                !crate::net::vlan::is_tracked_socket(s) && crate::net::vlan::caller_is_peerparty();
+            crate::net::vlan::note_socket_owner(s, own);
+            own
+        }
+    }
+}
+
 /// Shared UDP VLAN/forwarder/broadcast dispatch for `WSASendMsg`, `sendto`, and `WSASendTo`.
+#[allow(clippy::too_many_arguments)]
 pub(super) unsafe fn dispatch_udp_send(
     s: usize,
     to: *const u8,
     len: i32,
+    own_udp: bool,
     kind: UdpSendKind,
     gather: impl Fn(usize, bool) -> Option<Vec<u8>>,
     send_to: impl Fn(*const u8, i32, *mut u32, *mut u8, *mut u8) -> i32,
@@ -82,7 +105,7 @@ pub(super) unsafe fn dispatch_udp_send(
         ),
         UdpSendKind::Wsa { sent, ov, done } => (sent, ov, done),
     };
-    if crate::net::vlan::active() && !crate::net::vlan::bypassed() && !to.is_null() {
+    if !own_udp && crate::net::vlan::active() && !crate::net::vlan::bypassed() && !to.is_null() {
         match unsafe { crate::net::vlan::plan_udp_send(s, to, len) } {
             crate::net::vlan::UdpSendAction::Pass => {}
             crate::net::vlan::UdpSendAction::Refuse(err) => {
@@ -420,11 +443,13 @@ crate::sys::ffi::ffi_fn! {
         len: i32,
     ) -> i32 {
         let real = HOOKS.sendto.get().unwrap();
+        let own_udp = resolve_udp_own_in_detour(s, to);
         unsafe {
             dispatch_udp_send(
                 s,
                 to,
                 len,
+                own_udp,
                 UdpSendKind::Sync { len: n },
                 |max, allow_empty| {
                     if allow_empty {
@@ -462,11 +487,13 @@ crate::sys::ffi::ffi_fn! {
     ) -> i32 {
         let real = HOOKS.wsasendto.get().unwrap();
         PENDING.overlapped_reused(ov as usize);
+        let own_udp = resolve_udp_own_in_detour(s, to);
         unsafe {
             dispatch_udp_send(
                 s,
                 to,
                 len,
+                own_udp,
                 UdpSendKind::Wsa { sent, ov, done },
                 |max, allow_empty| {
                     if allow_empty {

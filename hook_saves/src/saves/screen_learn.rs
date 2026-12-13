@@ -644,7 +644,7 @@ pub(crate) fn is_learning() -> bool {
 
 /// Fast lock-free check for whether on-sight guessing can still match or inspect files.
 pub(crate) fn guess_active() -> bool {
-    !GUESS_FULL.load(Ordering::Relaxed) || ANY_GUESSES.load(Ordering::Relaxed)
+    !GUESS_FULL.load(Ordering::Acquire) || ANY_GUESSES.load(Ordering::Acquire)
 }
 
 // --- Watching ---
@@ -1305,15 +1305,17 @@ pub(crate) fn guessed_for(path: &str) -> Vec<Rule> {
             .map(|(_, t)| guess_rules(&t))
             .unwrap_or_default()
     };
+    if !rules.is_empty() {
+        ANY_GUESSES.store(true, Ordering::Release);
+    }
     {
         let mut guesses = crate::sys::lock(&GUESSES);
         guesses.insert(id.clone(), rules.clone());
         if guesses.len() >= MAX_GUESS_FILES {
-            GUESS_FULL.store(true, Ordering::Relaxed);
+            GUESS_FULL.store(true, Ordering::Release);
         }
     }
     if !rules.is_empty() {
-        ANY_GUESSES.store(true, Ordering::Relaxed);
         let was = super::BUSY.with(|b| b.replace(true));
         remember(&format!("tried\t{id}"));
         super::BUSY.with(|b| b.set(was));

@@ -450,36 +450,32 @@ pub enum UdpSendAction {
     Refuse(i32),
 }
 
+/// Plans a virtual-LAN UDP send after the top-level WinSock detour has already verified
+/// that `s` is not one of PeerParty's own sockets (`resolve_udp_own_in_detour`).
 pub unsafe fn plan_udp_send(s: usize, to: *const u8, len: i32) -> UdpSendAction {
     let Some(st) = state() else {
         return UdpSendAction::Pass;
     };
-    unsafe { plan_udp_send_in(st, s, to, len) }
+    if bypassed() {
+        return UdpSendAction::Pass;
+    }
+    unsafe { plan_udp_send_body(st, s, to, len) }
 }
 
+#[cfg(test)]
 pub(super) unsafe fn plan_udp_send_in(
     st: &State,
     s: usize,
     to: *const u8,
     len: i32,
 ) -> UdpSendAction {
-    if bypassed() {
+    if bypassed() || is_own_socket(s) {
         return UdpSendAction::Pass;
     }
-    // PeerParty sockets that bypassed bind() (such as try_clone() duplicates) aren't
-    // in OWN_SOCKETS yet; detect them once on first send so vlan doesn't rewrite
-    // their replies before ipfwd's udp_target() runs.
-    let own = match own_socket_cached(s) {
-        Some(own) => own,
-        None => {
-            let own = !is_tracked_socket(s) && caller_is_peerparty();
-            note_socket_owner(s, own);
-            own
-        }
-    };
-    if own {
-        return UdpSendAction::Pass;
-    }
+    unsafe { plan_udp_send_body(st, s, to, len) }
+}
+
+unsafe fn plan_udp_send_body(st: &State, s: usize, to: *const u8, len: i32) -> UdpSendAction {
     let Some((dest, v6)) = (unsafe { parse_sa(to, len) }) else {
         return UdpSendAction::Pass;
     };
