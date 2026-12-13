@@ -30,13 +30,14 @@ jobs:
       test_core: ${{ steps.plan.outputs.test_core }}
       test_hook: ${{ steps.plan.outputs.test_hook }}
       test_launcher: ${{ steps.plan.outputs.test_launcher }}
-      test_vk_layer: ${{ steps.plan.outputs.test_vk_layer }}
-      test_vk_proto: ${{ steps.plan.outputs.test_vk_proto }}
       linux_ci: ${{ steps.plan.outputs.linux_ci }}
       win_full_build: ${{ steps.plan.outputs.win_full_build }}
       linux_full_build: ${{ steps.plan.outputs.linux_full_build }}
+      core_pkgs: ${{ steps.plan.outputs.core_pkgs }}
       hook_pkgs: ${{ steps.plan.outputs.hook_pkgs }}
+      hook_x86_pkgs: ${{ steps.plan.outputs.hook_x86_pkgs }}
       launcher_pkgs: ${{ steps.plan.outputs.launcher_pkgs }}
+      linux_pkgs: ${{ steps.plan.outputs.linux_pkgs }}
       hook_hash: ${{ steps.plan.outputs.hook_hash }}
       hooks_cached: ${{ steps.hook_cache.outputs.cache-hit == 'true' }}
 
@@ -199,10 +200,10 @@ jobs:
               r"\.(?:get\s*\([^)\s][^)]*\)|(?:get_mut|remove|take|pop|as_mut|as_ref|min|max|first|last|get_key_value)\s*\([^)]*\))\s*\.unwrap\s*\("
           )
           brittle_unwraps = []
-          proto_src_dirs = [
-              f"{m}/src" for m in ("protocol", "vk_proto") if (pathlib.Path(m) / "src").is_dir()
-          ]
-          for root in ["base/src", "core/src", *proto_src_dirs, *hook_src_dirs, *launcher_src_dirs, *vk_src_dirs]:
+          all_src_dirs = sorted(
+              f"{m}/src" for m in members if (pathlib.Path(m) / "src").is_dir()
+          )
+          for root in all_src_dirs:
               for f in sorted(pathlib.Path(root).rglob("*.rs")):
                   rel = f.as_posix()
                   if "test" in f.name or "/tests/" in rel or f.name == "loopback.rs":
@@ -211,7 +212,7 @@ jobs:
                       if brittle_unwrap_re.search(code):
                           brittle_unwraps.append(f"{rel}:{i} {line.strip()}")
           if brittle_unwraps:
-              sys.exit("Brittle map/option .unwrap() in base/src, core/src, protocol/src, vk_proto/src, hook*/src, launcher*/src, or vk_layer/src:\n" + "\n".join(brittle_unwraps))
+              sys.exit("Brittle map/option .unwrap() in workspace production code:\n" + "\n".join(brittle_unwraps))
 
           # Enforce centralized PEERPARTY_* environment variable constants:
           # production code outside protocol/src/env.rs (and core/src/env.rs, since
@@ -240,6 +241,7 @@ jobs:
 
           print("Hygiene checks passed.")
           EOF
+          python3 -m unittest discover -s tools -p 'test_*.py' -v
 
       - name: Compute affected crates and hook cache key
         id: plan
@@ -249,204 +251,7 @@ jobs:
           PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
           REPO: ${{ github.repository }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          HOOK_HASH: ${{ hashFiles('hook*/src/**', 'hook*/build.rs', 'hook*/Cargo.toml', 'base/src/**', 'base/Cargo.toml', 'core/src/**', 'core/Cargo.toml', 'protocol/src/**', 'protocol/Cargo.toml', 'vk_proto/src/**', 'vk_proto/Cargo.toml', 'vendor/**', 'Cargo.toml', 'Cargo.lock', '.cargo/config.toml', 'rust-toolchain.toml') }}
-        run: |
-          python3 - << 'EOF'
-          import json, os, pathlib, re, subprocess, tomllib
-
-          event = os.environ["EVENT_NAME"]
-          hook_hash = os.environ["HOOK_HASH"]
-          try:
-              labels = set(json.loads(os.environ.get("PR_LABELS") or "[]"))
-          except Exception:
-              labels = set()
-
-          def write_out(k, v):
-              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
-                  fh.write(f"{k}={v}\n")
-
-          root = pathlib.Path.cwd().resolve()
-          ws = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
-          members = ws.get("workspace", {}).get("members", [])
-          member_set = set(members)
-          ws_path_deps = {}
-          for dep_name, spec in ws.get("workspace", {}).get("dependencies", {}).items():
-              if isinstance(spec, dict) and "path" in spec:
-                  try:
-                      rel = (root / spec["path"]).resolve().relative_to(root).as_posix()
-                  except ValueError:
-                      rel = None
-                  if rel in member_set:
-                      ws_path_deps[dep_name] = rel
-
-          pkg_name = {}
-          rev_deps = {m: set() for m in members}
-          for m in members:
-              data = tomllib.loads((root / m / "Cargo.toml").read_text(encoding="utf-8"))
-              pkg_name[m] = data["package"]["name"]
-              dep_tables = [
-                  data.get("dependencies", {}),
-                  data.get("dev-dependencies", {}),
-                  data.get("build-dependencies", {}),
-              ]
-              for tgt in data.get("target", {}).values():
-                  if isinstance(tgt, dict):
-                      dep_tables.append(tgt.get("dependencies", {}))
-                      dep_tables.append(tgt.get("dev-dependencies", {}))
-                      dep_tables.append(tgt.get("build-dependencies", {}))
-              for tbl in dep_tables:
-                  if not isinstance(tbl, dict):
-                      continue
-                  for dep_key, spec in tbl.items():
-                      if not isinstance(spec, dict):
-                          continue
-                      dep_member = None
-                      if "path" in spec:
-                          try:
-                              rel = (root / m / spec["path"]).resolve().relative_to(root).as_posix()
-                          except ValueError:
-                              rel = None
-                          if rel in member_set:
-                              dep_member = rel
-                      elif spec.get("workspace") is True and dep_key in ws_path_deps:
-                          dep_member = ws_path_deps[dep_key]
-                      if dep_member and dep_member != m:
-                          rev_deps[dep_member].add(m)
-
-          all_hook_members = [m for m in members if m == "hook" or m.startswith("hook_")]
-          all_launcher_members = [m for m in members if m == "launcher" or m.startswith("launcher_")]
-          all_hook_pkgs = [pkg_name[m] for m in all_hook_members]
-          all_launcher_pkgs = [pkg_name[m] for m in all_launcher_members]
-          members_by_len = sorted(members, key=len, reverse=True)
-
-          run_all = event != "pull_request"
-          files = []
-          if not run_all:
-              pr_num = os.environ.get("PR_NUMBER", "")
-              repo = os.environ["REPO"]
-              res = subprocess.run(
-                  [
-                      "gh", "api", "--paginate", f"repos/{repo}/pulls/{pr_num}/files",
-                      "--jq", ".[] | .filename, (.previous_filename // empty)",
-                  ],
-                  capture_output=True, text=True,
-              )
-              if res.returncode != 0 or not res.stdout.strip():
-                  print(f"Could not list PR files (rc={res.returncode}); running full suite.")
-                  run_all = True
-              else:
-                  files = [line.strip() for line in res.stdout.splitlines() if line.strip()]
-                  if len(files) >= 3000:
-                      print("PR touches >=3000 files; running full suite.")
-                      run_all = True
-
-          non_code_re = re.compile(
-              r"^(docs/|\.github/(ISSUE_TEMPLATE/|PULL_REQUEST_TEMPLATE\.md$|ci/|workflows/(nightly|release|auto-merge|ci-image)\.yml$)|"
-              r"[^/]+\.md$|LICENSE$|\.gitignore$|\.git-blame-ignore-revs$)"
-          )
-          # Changes that affect packaging, linking, static CRT, DLL search safety, or CI itself
-          # run full `testexe` binary builds on PRs; routine source PRs take the fast test+clippy path.
-          full_trigger_re = re.compile(
-              r"^(Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|\.cargo/|(?:launcher|hook)/build\.rs$|"
-              r"\.github/(actions/|workflows/ci\.yml$)|tools/|vendor/)"
-          )
-
-          changed_members = set()
-          core_tests_only = False
-          if not run_all:
-              for f in files:
-                  if full_trigger_re.match(f):
-                      run_all = True
-                      break
-                  elif f.startswith("core/tests/"):
-                      core_tests_only = True
-                  elif f.startswith("launcher/locales/"):
-                      # launcher_rt/build.rs embeds launcher/locales/*.txt for i18n.rs.
-                      if "launcher_rt" in member_set:
-                          changed_members.add("launcher_rt")
-                      if "launcher" in member_set:
-                          changed_members.add("launcher")
-                  elif f.startswith("docs/examples/patterns/"):
-                      # hook_rt unit tests include_str! docs/examples/patterns/*.json.
-                      if "hook_rt" in member_set:
-                          changed_members.add("hook_rt")
-                  elif f.startswith("docs/examples/rallyhere/"):
-                      # hook_rallyhere unit tests include_str! docs/examples/rallyhere/*.json.
-                      if "hook_rallyhere" in member_set:
-                          changed_members.add("hook_rallyhere")
-                  elif non_code_re.match(f):
-                      continue
-                  else:
-                      owner = next((m for m in members_by_len if f == m or f.startswith(m + "/")), None)
-                      if owner is not None:
-                          changed_members.add(owner)
-                          # launcher/src/backend/windows/invite.rs tests include_str! hook/src/invite/mod.rs.
-                          if f == "hook/src/invite/mod.rs" and "launcher" in member_set:
-                              changed_members.add("launcher")
-                      else:
-                          # Conservatively run the full suite on unrecognized paths.
-                          run_all = True
-                          break
-
-          if run_all:
-              affected = set(members)
-              hook_pkgs = all_hook_pkgs
-              launcher_pkgs = all_launcher_pkgs
-              test_core = True
-              test_hook = bool(hook_pkgs)
-              test_launcher = bool(launcher_pkgs)
-              test_vk_layer = "vk_layer" in member_set
-              test_vk_proto = "vk_proto" in member_set
-              linux_ci = True
-              win_full_build = True
-              linux_full_build = True
-          else:
-              affected = set(changed_members)
-              queue = list(changed_members)
-              while queue:
-                  cur = queue.pop()
-                  for dep_by in rev_deps.get(cur, ()):
-                      if dep_by not in affected:
-                          affected.add(dep_by)
-                          queue.append(dep_by)
-
-              hook_pkgs = [pkg_name[m] for m in all_hook_members if m in affected]
-              launcher_affected = {m for m in all_launcher_members if m in affected}
-              # launcher_rt's i18n test scans all launcher*/src files for t!("...") keys.
-              if launcher_affected and "launcher_rt" in member_set:
-                  launcher_affected.add("launcher_rt")
-              launcher_pkgs = [pkg_name[m] for m in all_launcher_members if m in launcher_affected]
-              test_core = core_tests_only or ("base" in affected) or ("core" in affected) or ("protocol" in affected)
-              test_hook = bool(hook_pkgs)
-              test_launcher = bool(launcher_pkgs)
-              test_vk_layer = "vk_layer" in affected
-              test_vk_proto = "vk_proto" in affected
-              linux_ci = test_core or test_launcher or test_vk_layer or test_vk_proto
-              win_full_build = "build-exe" in labels
-              linux_full_build = "build-exe" in labels
-
-          write_out("hook_pkgs", " ".join(hook_pkgs))
-          write_out("launcher_pkgs", " ".join(launcher_pkgs))
-          write_out("hook_hash", hook_hash)
-
-          plan = {
-              "test_core": test_core,
-              "test_hook": test_hook,
-              "test_launcher": test_launcher,
-              "test_vk_layer": test_vk_layer,
-              "test_vk_proto": test_vk_proto,
-              "linux_ci": linux_ci,
-              "win_full_build": win_full_build,
-              "linux_full_build": linux_full_build,
-          }
-          for k, v in plan.items():
-              write_out(k, "true" if v else "false")
-          print(f"Changed files ({len(files)}): {files[:20]}")
-          print(f"Changed members: {sorted(changed_members)}, run_all={run_all}")
-          print(f"hook_pkgs ({len(hook_pkgs)}): {hook_pkgs}")
-          print(f"launcher_pkgs ({len(launcher_pkgs)}): {launcher_pkgs}")
-          print(f"Plan: {plan}, labels={sorted(labels)}, hook_hash={hook_hash[:12]}")
-          EOF
+        run: python3 tools/workspace_graph.py ci-plan --github-output
 
       - name: Check hook DLL cache
         id: hook_cache
@@ -454,14 +259,14 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: hook-dlls
-          key: hooks-testexe-v3-${{ steps.plan.outputs.hook_hash }}
+          key: hooks-testexe-v4-${{ steps.plan.outputs.hook_hash }}
           lookup-only: true
           enableCrossOsArchive: true
 
   win-core:
     name: Windows Tests (core)
     needs: changes
-    if: needs.changes.outputs.test_core == 'true'
+    if: needs.changes.outputs.test_core == 'true' && needs.changes.outputs.core_pkgs != ''
     runs-on: windows-latest
     timeout-minutes: 15
 
@@ -485,15 +290,21 @@ jobs:
       - name: Install cargo-nextest
         uses: taiki-e/install-action@nextest
 
-      - name: Run core & protocol tests
+      - name: Run core & shared crate tests
         shell: pwsh
         env:
           PEERPARTY_TEST_TURNS: "10"
+          CORE_PKGS: ${{ needs.changes.outputs.core_pkgs }}
           RUSTC_WRAPPER: sccache
         run: |
           $ErrorActionPreference = "Stop"
-          cargo nextest run --profile ci --test-threads 6 --locked -p peerparty_base -p peerparty_core -p peerparty_protocol
-          if ($LASTEXITCODE -ne 0) { throw "core/protocol nextest failed" }
+          $coreArgs = @()
+          foreach ($pkg in ($env:CORE_PKGS -split '\s+' | Where-Object { $_ })) {
+            $coreArgs += @("-p", $pkg)
+          }
+          if ($coreArgs.Count -eq 0) { throw "No core/shared workspace crates discovered" }
+          cargo nextest run --profile ci --test-threads 6 --locked @coreArgs
+          if ($LASTEXITCODE -ne 0) { throw "core/shared nextest failed" }
 
       - name: Show sccache stats
         if: always()
@@ -503,7 +314,7 @@ jobs:
   win-hook:
     name: Windows Tests (hook)
     needs: changes
-    if: (needs.changes.outputs.test_hook == 'true' && needs.changes.outputs.hook_pkgs != '') || needs.changes.outputs.test_vk_proto == 'true'
+    if: needs.changes.outputs.test_hook == 'true' && needs.changes.outputs.hook_pkgs != ''
     runs-on: windows-latest
     timeout-minutes: 15
 
@@ -531,16 +342,12 @@ jobs:
         shell: pwsh
         env:
           HOOK_PKGS: ${{ needs.changes.outputs.hook_pkgs }}
-          TEST_VK_PROTO: ${{ needs.changes.outputs.test_vk_proto }}
           RUSTC_WRAPPER: sccache
         run: |
           $ErrorActionPreference = "Stop"
           $hookArgs = @()
           foreach ($pkg in ($env:HOOK_PKGS -split '\s+' | Where-Object { $_ })) {
             $hookArgs += @("-p", $pkg)
-          }
-          if ($env:TEST_VK_PROTO -eq "true") {
-            $hookArgs += @("-p", "peerparty_vk_proto")
           }
           if ($hookArgs.Count -eq 0) { throw "No hook workspace crates discovered" }
           cargo nextest run --profile ci --locked @hookArgs
@@ -554,7 +361,7 @@ jobs:
   win-clippy:
     name: Windows Clippy (x64 & x86)
     needs: changes
-    if: needs.changes.outputs.test_core == 'true' || (needs.changes.outputs.test_hook == 'true' && needs.changes.outputs.hook_pkgs != '') || needs.changes.outputs.test_vk_proto == 'true'
+    if: (needs.changes.outputs.test_core == 'true' && needs.changes.outputs.core_pkgs != '') || (needs.changes.outputs.test_hook == 'true' && needs.changes.outputs.hook_pkgs != '')
     runs-on: windows-latest
     timeout-minutes: 15
 
@@ -565,7 +372,7 @@ jobs:
       - name: Setup Rust (Windows, clippy)
         uses: ./.github/actions/setup-rust-win
         with:
-          target: ${{ ((needs.changes.outputs.test_hook == 'true' && needs.changes.outputs.hook_pkgs != '') || needs.changes.outputs.test_vk_proto == 'true') && 'i686-pc-windows-msvc' || '' }}
+          target: ${{ needs.changes.outputs.hook_x86_pkgs != '' && 'i686-pc-windows-msvc' || '' }}
           component: clippy
 
       - name: Cache Cargo artifacts
@@ -581,34 +388,27 @@ jobs:
       - name: Run Clippy (core & hook x64/x86)
         shell: pwsh
         env:
-          TEST_CORE: ${{ needs.changes.outputs.test_core }}
-          TEST_HOOK: ${{ needs.changes.outputs.test_hook }}
-          TEST_VK_PROTO: ${{ needs.changes.outputs.test_vk_proto }}
+          CORE_PKGS: ${{ needs.changes.outputs.core_pkgs }}
           HOOK_PKGS: ${{ needs.changes.outputs.hook_pkgs }}
+          HOOK_X86_PKGS: ${{ needs.changes.outputs.hook_x86_pkgs }}
           RUSTC_WRAPPER: sccache
         run: |
           $ErrorActionPreference = "Stop"
-          $hookArgs = @()
-          foreach ($pkg in ($env:HOOK_PKGS -split '\s+' | Where-Object { $_ })) {
-            $hookArgs += @("-p", $pkg)
-          }
-          if ($env:TEST_VK_PROTO -eq "true") {
-            $hookArgs += @("-p", "peerparty_vk_proto")
-          }
           $pkgs = @()
-          if ($env:TEST_CORE -eq "true") {
-            $pkgs += @("-p", "peerparty_base", "-p", "peerparty_core", "-p", "peerparty_protocol")
+          foreach ($pkg in (($env:CORE_PKGS + " " + $env:HOOK_PKGS) -split '\s+' | Where-Object { $_ })) {
+            $pkgs += @("-p", $pkg)
           }
-          if ($env:TEST_HOOK -eq "true" -or $env:TEST_VK_PROTO -eq "true") {
-            if ($hookArgs.Count -eq 0) { throw "No hook workspace crates discovered" }
-            $pkgs += $hookArgs
-          }
+          if ($pkgs.Count -eq 0) { throw "No core/hook workspace crates discovered" }
 
           cargo clippy --locked --no-deps --all-targets @pkgs -- -D warnings
           if ($LASTEXITCODE -ne 0) { throw "x64 core/hook clippy failed" }
 
-          if ($env:TEST_HOOK -eq "true" -or $env:TEST_VK_PROTO -eq "true") {
-            cargo clippy --locked --no-deps --all-targets @hookArgs --target i686-pc-windows-msvc -- -D warnings
+          $x86Args = @()
+          foreach ($pkg in ($env:HOOK_X86_PKGS -split '\s+' | Where-Object { $_ })) {
+            $x86Args += @("-p", $pkg)
+          }
+          if ($x86Args.Count -gt 0) {
+            cargo clippy --locked --no-deps --all-targets @x86Args --target i686-pc-windows-msvc -- -D warnings
             if ($LASTEXITCODE -ne 0) { throw "x86 hook clippy failed" }
           }
 
@@ -841,7 +641,7 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: hook-dlls
-          key: hooks-testexe-v3-${{ needs.changes.outputs.hook_hash }}
+          key: hooks-testexe-v4-${{ needs.changes.outputs.hook_hash }}
           enableCrossOsArchive: true
 
       - name: Download freshly built x64 hook DLL
@@ -864,7 +664,7 @@ jobs:
         uses: actions/cache/save@v5
         with:
           path: hook-dlls
-          key: hooks-testexe-v3-${{ needs.changes.outputs.hook_hash }}
+          key: hooks-testexe-v4-${{ needs.changes.outputs.hook_hash }}
           enableCrossOsArchive: true
 
       - name: Install pinned Rust toolchain
@@ -1014,47 +814,30 @@ jobs:
           PEERPARTY_TEST_TURNS: "10"
           RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
           RUSTC_WRAPPER: sccache
-          TEST_CORE: ${{ needs.changes.outputs.test_core }}
-          TEST_LAUNCHER: ${{ needs.changes.outputs.test_launcher }}
-          TEST_VK_LAYER: ${{ needs.changes.outputs.test_vk_layer }}
-          TEST_VK_PROTO: ${{ needs.changes.outputs.test_vk_proto }}
-          LAUNCHER_PKGS: ${{ needs.changes.outputs.launcher_pkgs }}
+          CORE_PKGS: ${{ needs.changes.outputs.core_pkgs }}
+          LINUX_PKGS: ${{ needs.changes.outputs.linux_pkgs }}
         run: |
           set -euo pipefail
-          LAUNCHER_ARGS=()
-          if [ "$TEST_LAUNCHER" = "true" ]; then
-            for pkg in $LAUNCHER_PKGS; do
-              LAUNCHER_ARGS+=(-p "$pkg")
-            done
-            if [ "${#LAUNCHER_ARGS[@]}" -eq 0 ]; then
-              echo "TEST_LAUNCHER=true but no launcher workspace crates were selected" >&2
-              exit 1
-            fi
-          fi
-          if [ "$TEST_VK_LAYER" = "true" ]; then
-            LAUNCHER_ARGS+=(-p peerparty_vk_layer)
-          fi
-          if [ "$TEST_VK_PROTO" = "true" ]; then
-            LAUNCHER_ARGS+=(-p peerparty_vk_proto)
-          fi
+          CORE_ARGS=()
+          for pkg in $CORE_PKGS; do
+            CORE_ARGS+=(-p "$pkg")
+          done
+          LINUX_ARGS=()
+          for pkg in $LINUX_PKGS; do
+            LINUX_ARGS+=(-p "$pkg")
+          done
 
-          PKGS=()
-          if [ "$TEST_CORE" = "true" ]; then
-            PKGS+=(-p peerparty_base -p peerparty_core -p peerparty_protocol)
-          fi
-          if [ "${#LAUNCHER_ARGS[@]}" -gt 0 ]; then
-            PKGS+=("${LAUNCHER_ARGS[@]}")
-          fi
+          PKGS=("${CORE_ARGS[@]}" "${LINUX_ARGS[@]}")
           if [ "${#PKGS[@]}" -eq 0 ]; then
             echo "linux-ci ran with no selected packages" >&2
             exit 1
           fi
           cargo clippy --locked --no-deps --all-targets "${PKGS[@]}" -- -D warnings -D dead_code -D unused_imports
-          if [ "$TEST_CORE" = "true" ]; then
-            cargo nextest run --profile ci --test-threads 6 --locked -p peerparty_base -p peerparty_core -p peerparty_protocol
+          if [ "${#CORE_ARGS[@]}" -gt 0 ]; then
+            cargo nextest run --profile ci --test-threads 6 --locked "${CORE_ARGS[@]}"
           fi
-          if [ "${#LAUNCHER_ARGS[@]}" -gt 0 ]; then
-            cargo nextest run --profile ci --locked "${LAUNCHER_ARGS[@]}"
+          if [ "${#LINUX_ARGS[@]}" -gt 0 ]; then
+            cargo nextest run --profile ci --locked "${LINUX_ARGS[@]}"
           fi
 
       - name: Show sccache stats

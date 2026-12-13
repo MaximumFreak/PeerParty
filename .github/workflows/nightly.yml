@@ -72,9 +72,7 @@ jobs:
       - name: Compute hook cache key
         id: meta
         if: steps.check.outputs.should_build == 'true'
-        env:
-          HOOK_HASH: ${{ hashFiles('hook*/src/**', 'hook*/build.rs', 'hook*/Cargo.toml', 'base/src/**', 'base/Cargo.toml', 'core/src/**', 'core/Cargo.toml', 'protocol/src/**', 'protocol/Cargo.toml', 'vk_proto/src/**', 'vk_proto/Cargo.toml', 'vendor/**', 'Cargo.toml', 'Cargo.lock', '.cargo/config.toml', 'rust-toolchain.toml') }}
-        run: echo "hook_hash=$HOOK_HASH" >> "$GITHUB_OUTPUT"
+        run: python3 tools/workspace_graph.py hook-hash --github-output
 
       - name: Check nightly hook DLL cache
         id: hook_cache
@@ -82,7 +80,7 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: hook-dlls
-          key: hooks-testexe-v3-${{ steps.meta.outputs.hook_hash }}
+          key: hooks-testexe-v4-${{ steps.meta.outputs.hook_hash }}
           lookup-only: true
           enableCrossOsArchive: true
 
@@ -240,7 +238,7 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: hook-dlls
-          key: hooks-testexe-v3-${{ needs.check.outputs.hook_hash }}
+          key: hooks-testexe-v4-${{ needs.check.outputs.hook_hash }}
           enableCrossOsArchive: true
 
       - name: Download freshly built x64 hook DLL
@@ -263,7 +261,7 @@ jobs:
         uses: actions/cache/save@v5
         with:
           path: hook-dlls
-          key: hooks-testexe-v3-${{ needs.check.outputs.hook_hash }}
+          key: hooks-testexe-v4-${{ needs.check.outputs.hook_hash }}
           enableCrossOsArchive: true
 
       - name: Install pinned Rust toolchain

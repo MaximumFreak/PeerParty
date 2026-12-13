@@ -369,7 +369,14 @@ jobs:
       - name: Run Linux workspace tests
         env:
           PEERPARTY_HOOKS: none
-        run: cargo test --locked -p peerparty_base -p peerparty_core -p peerparty_protocol -p peerparty_vk_proto -p peerparty -p peerparty_vk_layer
+        run: |
+          set -euo pipefail
+          mapfile -t PKGS < <(python3 tools/workspace_graph.py linux-test-pkgs | tr ' ' '\n' | sed '/^$/d')
+          ARGS=()
+          for pkg in "${PKGS[@]}"; do
+            ARGS+=(-p "$pkg")
+          done
+          cargo test --locked "${ARGS[@]}"
 
       - name: Build shipping Linux / SteamOS binary and Vulkan capture layer
         env:
