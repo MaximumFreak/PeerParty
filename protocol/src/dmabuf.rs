@@ -27,7 +27,7 @@ use crate::frame_ring;
 /// 4-byte wire magic identifying PeerParty DMA-BUF messages.
 pub const MAGIC: [u8; 4] = *b"PPDB";
 /// Wire protocol version.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 /// Maximum DRM/Vulkan memory planes per DMA-BUF image.
 pub const MAX_PLANES: usize = 4;
 /// Maximum distinct raw Vulkan formats advertised in `DmabufHostCaps`.
