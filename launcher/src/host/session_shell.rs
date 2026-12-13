@@ -985,51 +985,71 @@ impl SessionHost {
             .max(30)
     }
 
-    pub(super) fn frame_shell_inner(&mut self, accept_input: bool, mode: ShellPresentMode) {
-        let shell_mon = self.shell.monitor.unwrap_or(0);
-        let Some((shell_mon, mon_bounds, mon_count, active_mon_bounds)) =
-            self.compositor.as_ref().filter(|c| c.hwnd() != 0).map(|c| {
-                let mons = c.monitors();
-                let clamped = shell_mon.min(mons.len().saturating_sub(1));
-                let active = self
-                    .shell
-                    .ui
-                    .studio
-                    .active_monitor
-                    .min(mons.len().saturating_sub(1));
-                (
-                    clamped,
-                    mons[clamped],
-                    mons.len().max(1),
-                    mons.get(active).copied().unwrap_or(mons[clamped]),
-                )
-            })
-        else {
-            self.finish_shell_close("compositor unavailable");
-            return;
+    /// Zero-allocation fingerprint of cheap host state that can change externally without
+    /// going through an explicit `bump_shell_view()` call (pane GPU live/fallback transitions,
+    /// controller button highlights, active monitor/tab/zoom, and Inputs-tab live input).
+    fn shell_fast_sig(
+        &mut self,
+        shell_mon: usize,
+        mon_count: usize,
+        active_mon_bounds: MonitorBounds,
+    ) -> u64 {
+        let mut h: u64 = 0xcbf29ce484222325;
+        let mut mix = |v: u64| {
+            h ^= v;
+            h = h.wrapping_mul(0x100000001b3);
         };
-        // Request a background telemetry refresh at most every ~500ms while shell is open
-        // so the Performance badge and top-bar FPS readout stay live with zero main-thread blocking.
-        let perf_snap = if self.perf.monitor.needs_sample(
-            self.instances.len(),
-            perf::SampleMode::Full,
-            Instant::now(),
-        ) {
-            let target_hz = self.cached_monitor_refresh_hz(shell_mon);
-            let diag = self.diag_context();
-            perf::sample_instances(
-                &mut self.perf.monitor,
-                &self.instances,
-                self.compositor.as_ref(),
-                target_hz,
-                &self.perf.monitor_refresh_hz,
-                diag,
-                perf::SampleMode::Full,
-            )
-        } else {
-            self.perf.monitor.snapshot()
-        };
-        let studio_info = self.build_studio_info();
+        mix(self.instances.len() as u64);
+        mix(self.stagger.total_count as u64);
+        mix(self.focus as u64);
+        mix(u64::from(self.routing.kbm_off));
+        mix(u64::from(self.close.is_closing()));
+        mix(shell_mon as u64);
+        mix(mon_count as u64);
+        mix(active_mon_bounds.x as u64);
+        mix(active_mon_bounds.y as u64);
+        mix(u64::from(active_mon_bounds.width));
+        mix(u64::from(active_mon_bounds.height));
+        mix(match self.shell.ui.tab {
+            shell_ui::ShellTab::Library => 1,
+            shell_ui::ShellTab::Players => 2,
+            shell_ui::ShellTab::Settings => 3,
+            shell_ui::ShellTab::Layout => 4,
+            shell_ui::ShellTab::Inputs => 5,
+            shell_ui::ShellTab::Performance => 6,
+        });
+        let input_stage_open = self.shell.ui.input_stage_open();
+        mix(u64::from(input_stage_open));
+        mix(self.shell.ui.studio.active_monitor as u64);
+        if let Some(c) = self.compositor.as_ref() {
+            mix(u64::from(c.zoomed()));
+            mix(c.focused() as u64);
+            mix(u64::from(c.upscale()));
+            mix(u64::from(c.render_scale()));
+        }
+        for (i, inst) in self.instances.iter().enumerate() {
+            let mut bits = u64::from(inst.gone);
+            if let Some(c) = self.compositor.as_ref() {
+                bits |= u64::from(c.is_gpu_live(i)) << 1;
+                bits |= u64::from(c.is_dwm_fallback(i)) << 2;
+                bits |= u64::from(c.pane_render_scale(i)) << 8;
+            }
+            let pad_pressed = (self.pane_pad(i) & PAD_BUTTONS) != 0;
+            bits |= u64::from(pad_pressed) << 3;
+            mix(bits);
+        }
+        if self.shell.ui.tab == shell_ui::ShellTab::Inputs
+            || (self.shell.ui.tab == shell_ui::ShellTab::Library && input_stage_open)
+        {
+            mix(peerparty_launcher_input::pad::input_seq());
+            mix(self.input.kbm_others());
+        }
+        h
+    }
+
+    /// Constructs the full `ShellSessionView` snapshot (called only when `prepare_tick`
+    /// determines that UI/input state, `view_gen`, or `perf_gen` changed).
+    fn build_shell_session_view(&mut self, mon_count: usize) -> shell_ui::ShellSessionView {
         let mut players = Vec::with_capacity(self.instances.len());
         for (i, inst) in self.instances.iter().enumerate() {
             let name = if !inst.state.me.is_empty() {
@@ -1041,8 +1061,7 @@ impl SessionHost {
                     .filter(|s| !s.is_empty())
                     .unwrap_or_else(|| crate::t!("overlay.player_n", n = i + 1))
             };
-            let pad_pressed =
-                (self.pane_pad(i) & !(pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT)) != 0;
+            let pad_pressed = (self.pane_pad(i) & PAD_BUTTONS) != 0;
             let visual_state = if inst.gone {
                 shell_ui::PaneVisualState::Closed
             } else if self.compositor.as_ref().is_some_and(|c| c.is_gpu_live(i)) {
@@ -1204,7 +1223,7 @@ impl SessionHost {
         );
         #[cfg(not(unix))]
         let (audio_per_display, audio_sinks, player_audio_labels) = (false, Vec::new(), Vec::new());
-        let view = shell_ui::ShellSessionView {
+        shell_ui::ShellSessionView {
             game_name: self.game_title.clone(),
             player_count: total_players.saturating_sub(gone_count).max(1),
             total_players,
@@ -1248,7 +1267,58 @@ impl SessionHost {
             audio_per_display,
             audio_sinks,
             player_audio_labels,
+        }
+    }
+
+    pub(super) fn frame_shell_inner(&mut self, accept_input: bool, mode: ShellPresentMode) {
+        let shell_mon = self.shell.monitor.unwrap_or(0);
+        let Some((shell_mon, mon_bounds, mon_count, active_mon_bounds)) =
+            self.compositor.as_ref().filter(|c| c.hwnd() != 0).map(|c| {
+                let mons = c.monitors();
+                let clamped = shell_mon.min(mons.len().saturating_sub(1));
+                let active = self
+                    .shell
+                    .ui
+                    .studio
+                    .active_monitor
+                    .min(mons.len().saturating_sub(1));
+                (
+                    clamped,
+                    mons[clamped],
+                    mons.len().max(1),
+                    mons.get(active).copied().unwrap_or(mons[clamped]),
+                )
+            })
+        else {
+            self.finish_shell_close("compositor unavailable");
+            return;
         };
+        // Request a background telemetry refresh at most every ~500ms while shell is open
+        // so the Performance badge and top-bar FPS readout stay live with zero main-thread blocking.
+        if self.perf.monitor.needs_sample(
+            self.instances.len(),
+            perf::SampleMode::Full,
+            Instant::now(),
+        ) {
+            let target_hz = self.cached_monitor_refresh_hz(shell_mon);
+            let diag = self.diag_context();
+            let _ = perf::sample_instances(
+                &mut self.perf.monitor,
+                &self.instances,
+                self.compositor.as_ref(),
+                target_hz,
+                &self.perf.monitor_refresh_hz,
+                diag,
+                perf::SampleMode::Full,
+            );
+        }
+        let (perf_gen, perf_snap) = self.perf.monitor.snapshot_with_gen();
+        let fast_sig = self.shell_fast_sig(shell_mon, mon_count, active_mon_bounds);
+        if fast_sig != self.shell.last_fast_sig {
+            self.shell.last_fast_sig = fast_sig;
+            self.bump_shell_view();
+        }
+        let view_gen = self.shell.view_gen;
         let pad = self.shell_pad(shell_mon);
         let use_gpu = self
             .compositor
@@ -1279,19 +1349,29 @@ impl SessionHost {
             .set_hardware_cursor(hw_cursor, (mon_bounds.x, mon_bounds.y));
         let prev_cursor_vis = self.shell.ui.pointer_visible();
         let prev_cursor_icon = self.shell.ui.cursor_icon();
-        let (actions, frame, stage_px) = self.shell.ui.tick(
+        let (actions, frame, stage_px) = if let Some(prepared) = self.shell.ui.prepare_tick(
             (mon_bounds.width, mon_bounds.height),
             dpi_scale,
             self.prefs.overlay_scale,
-            self.started.elapsed().as_secs_f64(),
             pad,
-            &studio_info,
-            &view,
-            &perf_snap,
-            use_gpu,
-            comp_hwnd,
+            view_gen,
+            perf_gen,
             accept_input,
-        );
+        ) {
+            let studio_info = self.build_studio_info();
+            let view = self.build_shell_session_view(mon_count);
+            self.shell.ui.finish_tick(
+                prepared,
+                self.started.elapsed().as_secs_f64(),
+                &studio_info,
+                &view,
+                &perf_snap,
+                use_gpu,
+                comp_hwnd,
+            )
+        } else {
+            (Vec::new(), None, self.shell.ui.last_stage_px())
+        };
         if mode == ShellPresentMode::Normal
             && (self.shell.ui.pointer_visible() != prev_cursor_vis
                 || self.shell.ui.cursor_icon() != prev_cursor_icon)

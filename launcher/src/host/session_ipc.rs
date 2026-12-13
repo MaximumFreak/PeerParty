@@ -21,11 +21,15 @@ impl SessionHost {
     /// A message from copy `i`'s hook.
     pub(super) fn message(&mut self, i: usize, msg: HookMsg) {
         match msg {
-            HookMsg::State(state) => self.state(i, &state),
+            HookMsg::State(state) => {
+                self.state(i, &state);
+                self.bump_shell_view();
+            }
             HookMsg::Note(note) => {
                 let p = &mut self.panes[i];
                 p.overlay.notice(&note, p.visible);
                 p.render.dirty = true;
+                self.bump_shell_view();
             }
             HookMsg::LocalSaves { service, .. } => {
                 let p = &mut self.panes[i];
@@ -35,6 +39,7 @@ impl SessionHost {
                     p.visible,
                 );
                 p.render.dirty = true;
+                self.bump_shell_view();
             }
             HookMsg::Close => self.hide(i),
             HookMsg::Open { page, peer } => {
@@ -92,6 +97,7 @@ impl SessionHost {
                     inst.set_viewport(v);
                     self.panes_stale = true;
                     self.panes[i].render.dirty = true;
+                    self.bump_shell_view();
                 }
             }
             HookMsg::Surface(m) => {
@@ -136,12 +142,14 @@ impl SessionHost {
                     }
                 }
                 self.instances[i].surface = Some(s);
+                self.bump_shell_view();
             }
             HookMsg::SurfaceCleared => {
                 if let Some(c) = self.compositor.as_mut() {
                     c.clear_frames(i);
                 }
                 self.instances[i].surface = None;
+                self.bump_shell_view();
             }
         }
     }
