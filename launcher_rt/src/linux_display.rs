@@ -505,13 +505,17 @@ pub fn connected_drm_displays() -> Vec<DrmDisplayInfo> {
 /// so Player 1 stays on the built-in handheld screen when both are active, laying them out
 /// side-by-side cleanly when sysfs has no virtual-desktop coordinates.
 pub fn read_drm_monitors(drm_root: &Path) -> Vec<MonitorInfo> {
-    let found: Vec<DrmDisplayInfo> = read_drm_displays_with_edid(drm_root).into_iter().filter(|d| d.enabled).collect();
-    let mut x = 0i32;
     let env_dpi = env_scale_dpi(
         std::env::var("QT_SCALE_FACTOR").ok().as_deref(),
         std::env::var("GDK_SCALE").ok().as_deref(),
     )
     .unwrap_or(96);
+    read_drm_monitors_with_dpi(drm_root, env_dpi)
+}
+
+fn read_drm_monitors_with_dpi(drm_root: &Path, env_dpi: u32) -> Vec<MonitorInfo> {
+    let found: Vec<DrmDisplayInfo> = read_drm_displays_with_edid(drm_root).into_iter().filter(|d| d.enabled).collect();
+    let mut x = 0i32;
     found
         .into_iter()
         .enumerate()
@@ -1546,17 +1550,7 @@ mod tests {
 
     #[test]
     fn read_drm_monitors_clamps_high_dpi_on_small_panel() {
-        struct EnvGuard(&'static str, Option<std::ffi::OsString>);
-        impl Drop for EnvGuard {
-            fn drop(&mut self) {
-                match &self.1 {
-                    Some(v) => unsafe { std::env::set_var(self.0, v) },
-                    None => unsafe { std::env::remove_var(self.0) },
-                }
-            }
-        }
-        let _qt = EnvGuard("QT_SCALE_FACTOR", std::env::var_os("QT_SCALE_FACTOR"));
-        unsafe { std::env::set_var("QT_SCALE_FACTOR", "2") };
+        let env_dpi = env_scale_dpi(Some("2"), None).unwrap_or(96);
 
         let dir = std::env::temp_dir().join(format!("peerparty-drm-dpi-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1570,7 +1564,7 @@ mod tests {
         std::fs::write(dir.join("card0-HDMI-A-1/enabled"), "enabled\n").unwrap();
         std::fs::write(dir.join("card0-HDMI-A-1/modes"), "3840x2160\n").unwrap();
 
-        let mons = read_drm_monitors(&dir);
+        let mons = read_drm_monitors_with_dpi(&dir, env_dpi);
         let _ = std::fs::remove_dir_all(&dir);
 
         assert_eq!(mons.len(), 2);

@@ -803,7 +803,7 @@ mod tests {
     fn two_copies_on_one_shared_account_see_each_other_and_route() {
         use peerparty_core::{Event, JoinResult, Lobby, MemberStatus, Query};
         // Loopback only: 127.0.0.1, no beacons on the network.
-        unsafe { std::env::set_var("PEERPARTY_LOOPBACK", "1") };
+        peerparty_core::force_loopback_for_test();
         let port = peerparty_core::test_ports::claim(1);
         let game = format!("test:steamids:{}", std::process::id());
         let (a, b) = (start(&game, port, "a"), start(&game, port, "b"));

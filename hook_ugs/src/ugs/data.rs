@@ -16,10 +16,8 @@
 //! runtime's request (`/api/v1/settings`, `configs.settings` in the answer).
 //! `PEERPARTY_UGS_DIR` replaces the folder, for tests.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use peerparty_core::sync::traced;
-#[cfg(test)]
-use peerparty_core::sync::Mutex;
 
 use crate::util::json::Json;
 use crate::log;
@@ -47,8 +45,8 @@ fn safe(name: &str) -> String {
     local_store::component(name)
 }
 
-fn store_path(owner: &str, access: &str) -> Option<PathBuf> {
-    Some(root()?.join("cloud-save").join(safe(owner)).join(format!("{}.json", safe(access))))
+fn store_path(root: Option<&Path>, owner: &str, access: &str) -> Option<PathBuf> {
+    Some(root?.join("cloud-save").join(safe(owner)).join(format!("{}.json", safe(access))))
 }
 
 /// key -> {value, writeLock, created, modified}, in key order.
@@ -177,6 +175,10 @@ fn conflict(key: &str) -> Reply {
 
 /// Cloud Save: `path` with its query.
 pub fn cloud_save(method: &str, path: &str, body: &Json) -> Reply {
+    cloud_save_in(root().as_deref(), method, path, body)
+}
+
+fn cloud_save_in(base: Option<&Path>, method: &str, path: &str, body: &Json) -> Reply {
     let route = path.split('?').next().unwrap_or_default();
     let parts: Vec<&str> = route.trim_matches('/').split('/').collect();
     // v1 / data / projects / <project> / ...
@@ -198,7 +200,7 @@ pub fn cloud_save(method: &str, path: &str, body: &Json) -> Reply {
             return (404, error_body(404, NOT_FOUND, "Not Found", "not a peerparty Cloud Save route"));
         }
     };
-    let path_buf = store_path(&owner, access);
+    let path_buf = store_path(base, &owner, access);
     let _guard = crate::sys::lock(&FILES);
     let mut items = load(&path_buf);
     let keys: Vec<String> = query_params(path, "keys")
@@ -270,12 +272,16 @@ pub fn cloud_save(method: &str, path: &str, body: &Json) -> Reply {
 
 /// Remote Config: the game's settings, from disk.
 pub fn remote_config(method: &str, path: &str) -> Reply {
+    remote_config_in(root().as_deref(), method, path)
+}
+
+fn remote_config_in(base: Option<&Path>, method: &str, path: &str) -> Reply {
     let route = path.split('?').next().unwrap_or_default();
     if !route.contains("settings") {
         crate::log::gap("ugs", &format!("{method} config.unity3d.com{route} (not carried, 404)"));
         return (404, error_body(404, 0, "Not Found", "not a peerparty Remote Config route"));
     }
-    let file = root().map(|r| r.join("remote-config.json"));
+    let file = base.map(|r| r.join("remote-config.json"));
     let settings = match file.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| Json::parse(&t)) {
         Some(j @ Json::Obj(_)) => j,
         _ => Json::Obj(vec![]),
@@ -307,14 +313,10 @@ mod tests {
         assert_eq!(query_param(&format!("/x?keys=%{e}&k=1"), "keys"), Some(format!("%{e}")));
     }
 
-    fn with_dir<T>(f: impl FnOnce() -> T) -> T {
-        static LOCK: Mutex<()> = Mutex::new(());
-        let _g = crate::sys::lock(&LOCK);
-        let dir = std::env::temp_dir().join(format!("peerparty-ugs-data-{}", std::process::id()));
+    fn with_dir<T>(tag: &str, f: impl FnOnce(&Path) -> T) -> T {
+        let dir = std::env::temp_dir().join(format!("peerparty-ugs-data-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        unsafe { std::env::set_var("PEERPARTY_UGS_DIR", &dir) };
-        crate::config::reload();
-        let r = f();
+        let r = f(&dir);
         let _ = std::fs::remove_dir_all(&dir);
         r
     }
@@ -325,40 +327,39 @@ mod tests {
 
     #[test]
     fn cloud_save_keeps_items_with_write_locks() {
-        with_dir(|| {
+        with_dir("cloud", |dir| {
             let base = "/v1/data/projects/p1/players/abc";
-            let r = cloud_save("POST", &format!("{base}/items"), &Json::parse(r#"{"key":"level","value":{"n":3}}"#).unwrap());
+            let r = cloud_save_in(Some(dir), "POST", &format!("{base}/items"), &Json::parse(r#"{"key":"level","value":{"n":3}}"#).unwrap());
             assert_eq!(r.0, 200);
             let lock = json(&r).get("writeLock").as_str().unwrap().to_string();
-            let got = json(&cloud_save("GET", &format!("{base}/items?keys=level"), &Json::Null));
+            let got = json(&cloud_save_in(Some(dir), "GET", &format!("{base}/items?keys=level"), &Json::Null));
             assert_eq!(got.get("results").as_arr()[0].get("value").get("n").as_f64(), Some(3.0));
             // A stale lock is a conflict; the current one works.
             let stale = Json::parse(r#"{"key":"level","value":4,"writeLock":"old"}"#).unwrap();
-            assert_eq!(cloud_save("POST", &format!("{base}/items"), &stale).0, 409);
+            assert_eq!(cloud_save_in(Some(dir), "POST", &format!("{base}/items"), &stale).0, 409);
             let good = Json::parse(&format!(r#"{{"data":[{{"key":"level","value":4,"writeLock":"{lock}"}},{{"key":"gold","value":"9"}}]}}"#)).unwrap();
-            assert_eq!(cloud_save("POST", &format!("{base}/item-batch"), &good).0, 200);
-            let keys = json(&cloud_save("GET", &format!("{base}/keys"), &Json::Null));
+            assert_eq!(cloud_save_in(Some(dir), "POST", &format!("{base}/item-batch"), &good).0, 200);
+            let keys = json(&cloud_save_in(Some(dir), "GET", &format!("{base}/keys"), &Json::Null));
             assert_eq!(keys.get("results").as_arr().len(), 2);
             // Repeated ?keys=a&keys=b query parameters (collectionFormat: multi) return all requested keys.
-            let multi = json(&cloud_save("GET", &format!("{base}/items?keys=level&keys=gold"), &Json::Null));
+            let multi = json(&cloud_save_in(Some(dir), "GET", &format!("{base}/items?keys=level&keys=gold"), &Json::Null));
             assert_eq!(multi.get("results").as_arr().len(), 2);
-            assert_eq!(cloud_save("DELETE", &format!("{base}/items/gold"), &Json::Null).0, 204);
-            assert_eq!(cloud_save("DELETE", &format!("{base}/items/gold"), &Json::Null).0, 404);
+            assert_eq!(cloud_save_in(Some(dir), "DELETE", &format!("{base}/items/gold"), &Json::Null).0, 204);
+            assert_eq!(cloud_save_in(Some(dir), "DELETE", &format!("{base}/items/gold"), &Json::Null).0, 404);
             // Public data is kept apart; protected data can't be written by the game.
-            assert_eq!(json(&cloud_save("GET", &format!("{base}/public/items"), &Json::Null)).get("results").as_arr().len(), 0);
-            assert_eq!(cloud_save("POST", &format!("{base}/protected/items"), &stale).0, 404);
+            assert_eq!(json(&cloud_save_in(Some(dir), "GET", &format!("{base}/public/items"), &Json::Null)).get("results").as_arr().len(), 0);
+            assert_eq!(cloud_save_in(Some(dir), "POST", &format!("{base}/protected/items"), &stale).0, 404);
         });
     }
 
     #[test]
     fn remote_config_reads_its_file() {
-        with_dir(|| {
-            let r = json(&remote_config("POST", "/api/v1/settings"));
+        with_dir("remote", |dir| {
+            let r = json(&remote_config_in(Some(dir), "POST", "/api/v1/settings"));
             assert!(matches!(r.get("configs").get("settings"), Json::Obj(v) if v.is_empty()));
-            let dir = root().unwrap();
-            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::create_dir_all(dir).unwrap();
             std::fs::write(dir.join("remote-config.json"), r#"{"difficulty":2,"motd":"hi"}"#).unwrap();
-            let r = json(&remote_config("POST", "/api/v1/settings"));
+            let r = json(&remote_config_in(Some(dir), "POST", "/api/v1/settings"));
             assert_eq!(r.get("configs").get("settings").get("difficulty").as_f64(), Some(2.0));
             assert_eq!(r.get("settings").get("motd").as_str(), Some("hi"));
         });

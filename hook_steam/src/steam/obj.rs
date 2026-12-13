@@ -209,7 +209,16 @@ pub fn wrap(real: usize, version: &str) -> usize {
 
 /// `wrap` for a client's interface or (`server`) the game server's.
 pub fn wrap_as(real: usize, version: &str, server: bool) -> usize {
-    if real == 0 || !crate::net::enabled() {
+    wrap_as_if(real, version, server, crate::net::enabled())
+}
+
+#[cfg(any(test, feature = "test-util"))]
+pub fn wrap_for_test(real: usize, version: &str) -> usize {
+    wrap_as_if(real, version, false, true)
+}
+
+fn wrap_as_if(real: usize, version: &str, server: bool, active: bool) -> usize {
+    if real == 0 || !active {
         return real;
     }
     if REALS.read().contains_key(&real) {
@@ -1842,15 +1851,13 @@ mod tests {
     /// the server gets a stand-in of its own (its P2P sessions are the server's).
     #[test]
     fn one_real_object_gets_a_players_and_a_servers_stand_in() {
-        unsafe { std::env::set_var("PEERPARTY_ACTIVE", "1") };
-        crate::config::reload();
         let vt = vec![0usize; layout("SteamNetworking006").unwrap().1.len()];
         let real = Box::leak(Box::new(Box::leak(vt.into_boxed_slice()).as_ptr() as usize)) as *const usize as usize;
-        let player = wrap_as(real, "SteamNetworking006", false);
-        let server = wrap_as(real, "SteamNetworking006", true);
+        let player = wrap_as_if(real, "SteamNetworking006", false, true);
+        let server = wrap_as_if(real, "SteamNetworking006", true, true);
         assert!(player != real && server != real && player != server);
         assert!(!is_server(player) && is_server(server));
-        assert_eq!(wrap_as(real, "SteamNetworking006", true), server, "same server stand-in again");
+        assert_eq!(wrap_as_if(real, "SteamNetworking006", true, true), server, "same server stand-in again");
         assert_eq!((unwrap(player), unwrap(server)), (real, real));
         let first = |p: usize| unsafe { **(p as *const *const usize) };
         assert_eq!(first(player), networking()[0].1, "the player's SendP2PPacket");
@@ -1859,17 +1866,15 @@ mod tests {
 
     #[test]
     fn stand_ins_forward_other_methods_to_the_real_object() {
-        unsafe { std::env::set_var("PEERPARTY_ACTIVE", "1") };
-        crate::config::reload();
         let n = layout("SteamNetworking005").unwrap().1.len();
         let mut vt = vec![0usize; n];
         vt[20] = fake_slot_20 as *const () as usize;
         vt[21] = fake_slot_21 as *const () as usize;
         // The real object: just a vtable pointer. Use a small address-like key for `this`.
         let real = Box::leak(Box::new(vt.as_ptr() as usize)) as *const usize as usize;
-        let proxy = wrap(real, "SteamNetworking005");
+        let proxy = wrap_for_test(real, "SteamNetworking005");
         assert_ne!(proxy, real, "wrapped");
-        assert_eq!(wrap(real, "SteamNetworking005"), proxy, "same stand-in again");
+        assert_eq!(wrap_for_test(real, "SteamNetworking005"), proxy, "same stand-in again");
         assert_eq!(unwrap(proxy), real);
         let pvt = unsafe { *(proxy as *const *const usize) };
         // Slot 0 is PeerParty's SendP2PPacket, not the real one.

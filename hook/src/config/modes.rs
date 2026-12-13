@@ -34,7 +34,11 @@ static DECIDED: Mutex<Vec<(&'static str, bool)>> = Mutex::new("config.modes.deci
 static STARTED: OnceLock<Instant> = OnceLock::new();
 
 pub fn mode(sdk: &str) -> Mode {
-    super::HookConfig::global().mode(sdk)
+    mode_in(super::HookConfig::global(), sdk)
+}
+
+fn mode_in(cfg: &super::HookConfig, sdk: &str) -> Mode {
+    cfg.mode(sdk)
 }
 
 /// Starts the checks for auto services (once).
@@ -177,14 +181,11 @@ mod tests {
 
     #[test]
     fn modes_read_from_the_environment() {
-        unsafe { std::env::set_var("PEERPARTY_MODE_TESTSDK", "Official") };
-        crate::config::reload();
-        assert_eq!(mode("testsdk"), Mode::Official);
-        unsafe { std::env::set_var("PEERPARTY_MODE_TESTSDK", "auto") };
-        crate::config::reload();
-        assert_eq!(mode("testsdk"), Mode::Auto);
-        unsafe { std::env::remove_var("PEERPARTY_MODE_TESTSDK") };
-        crate::config::reload();
-        assert_eq!(mode("testsdk"), Mode::Lan);
+        let official = super::super::HookConfig::from_vars([("PEERPARTY_MODE_TESTSDK".to_string(), "Official".to_string())]);
+        assert_eq!(mode_in(&official, "testsdk"), Mode::Official);
+        let auto = super::super::HookConfig::from_vars([("PEERPARTY_MODE_TESTSDK".to_string(), "auto".to_string())]);
+        assert_eq!(mode_in(&auto, "testsdk"), Mode::Auto);
+        let default = super::super::HookConfig::from_vars(std::iter::empty());
+        assert_eq!(mode_in(&default, "testsdk"), Mode::Lan);
     }
 }

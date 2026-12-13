@@ -238,7 +238,11 @@ crate::sys::ffi::ffi_fn! {
 /// fair share (`PEERPARTY_VRAM_SHARE`).
 pub fn clamp_vulkan_budget(props: *mut VkMemoryProperties2) {
     let Some(n) = share() else { return };
-    if props.is_null() {
+    clamp_vulkan_budget_with(props, n);
+}
+
+fn clamp_vulkan_budget_with(props: *mut VkMemoryProperties2, n: u32) {
+    if n < 2 || props.is_null() {
         return;
     }
     unsafe {
@@ -327,12 +331,7 @@ mod tests {
         props.memory_properties.memory_heaps[0] = VkMemoryHeap { size: 8 * GIB, flags: VK_MEMORY_HEAP_DEVICE_LOCAL_BIT };
         props.memory_properties.memory_heaps[1] = VkMemoryHeap { size: 16 * GIB, flags: 0 };
 
-        // Temporarily configure PEERPARTY_VRAM_SHARE=2.
-        unsafe { std::env::set_var(peerparty_protocol::env::VRAM_SHARE, "2") };
-        crate::config::reload();
-        clamp_vulkan_budget(&mut props);
-        unsafe { std::env::remove_var(peerparty_protocol::env::VRAM_SHARE) };
-        crate::config::reload();
+        clamp_vulkan_budget_with(&mut props, 2);
 
         assert_eq!(budget.heap_budget[0], (8 * GIB * 85 / 100) / 2, "device-local heap capped");
         assert_eq!(budget.heap_budget[1], 12 * GIB, "system RAM heap untouched");

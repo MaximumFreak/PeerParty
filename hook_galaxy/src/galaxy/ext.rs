@@ -215,7 +215,11 @@ fn with_stats<T>(f: impl FnOnce(&mut Stats) -> T) -> T {
 }
 
 fn load(st: &mut Stats) {
-    let Some(text) = root().and_then(|r| std::fs::read_to_string(r.join("stats.tsv")).ok()) else { return };
+    load_from(root().as_deref(), st);
+}
+
+fn load_from(dir: Option<&std::path::Path>, st: &mut Stats) {
+    let Some(text) = dir.and_then(|r| std::fs::read_to_string(r.join("stats.tsv")).ok()) else { return };
     for line in text.lines() {
         let mut it = line.splitn(3, '\t');
         let (Some(kind), Some(name), Some(value)) = (it.next(), it.next(), it.next()) else { continue };
@@ -240,6 +244,10 @@ fn load(st: &mut Stats) {
 }
 
 fn save(st: &Stats) -> bool {
+    save_to(root().as_deref(), st)
+}
+
+fn save_to(dir: Option<&std::path::Path>, st: &Stats) -> bool {
     let mut out = String::new();
     let clean = |n: &str| n.replace(['\t', '\n', '\r'], " ");
     for (k, v) in &st.ints {
@@ -254,7 +262,7 @@ fn save(st: &Stats) -> bool {
     for (k, v) in &st.achievements {
         out += &format!("a\t{}\t{v}\n", clean(k));
     }
-    write_file(root().map(|r| r.join("stats.tsv")), out.as_bytes())
+    write_file(dir.map(|r| r.join("stats.tsv")), out.as_bytes())
 }
 
 /// This player (GalaxyID() is 0) or another one.
@@ -1371,17 +1379,15 @@ mod tests {
     fn stats_round_trip_through_their_file() {
         let dir = std::env::temp_dir().join(format!("peerparty-galaxy-stats-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        unsafe { std::env::set_var("PEERPARTY_GALAXY_DIR", &dir) };
-        crate::config::reload();
         let mut st = Stats { loaded: true, ..Default::default() };
         st.ints.insert("kills".into(), 7);
         st.floats.insert("distance".into(), 1.5);
         st.rates.insert("rate".into(), (3.0, 2.0));
         st.achievements.insert("first blood".into(), 1234);
         st.achievements.insert("locked".into(), 0);
-        assert!(save(&st));
+        assert!(save_to(Some(&dir), &st));
         let mut back = Stats::default();
-        load(&mut back);
+        load_from(Some(&dir), &mut back);
         assert_eq!(back.ints, st.ints);
         assert_eq!(back.floats, st.floats);
         assert_eq!(back.rates, st.rates);

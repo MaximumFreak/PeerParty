@@ -83,8 +83,6 @@ unsafe extern "C" fn flat_for_015(obj: usize, id: u64, name_only: bool) -> bool 
 /// and the game crashed opening its multiplayer menu).
 #[test]
 fn calls_on_to_an_older_interface_use_its_own_slots() {
-    unsafe { std::env::set_var("PEERPARTY_ACTIVE", "1") };
-    crate::config::reload();
     let v = "SteamFriends014";
     let at = crate::steam::obj::slot(v, "RequestUserInformation").unwrap();
     // The case this guards: the flat API's slot is another method in this version.
@@ -95,7 +93,7 @@ fn calls_on_to_an_older_interface_use_its_own_slots() {
     let mut vt = vec![fake_other as *const () as usize; crate::steam::obj::layout(v).unwrap().1.len()];
     vt[at] = fake_request_user_information as *const () as usize;
     let real = Box::leak(Box::new(vt.as_ptr() as usize)) as *const usize as usize;
-    let proxy = crate::steam::obj::wrap(real, v);
+    let proxy = crate::steam::obj::wrap_for_test(real, v);
     assert_ne!(proxy, real, "ISteamFriends is a stand-in");
     REAL.write()
         .insert("SteamAPI_ISteamFriends_RequestUserInformation".into(), flat_for_015 as *const () as usize);

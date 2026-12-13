@@ -65,6 +65,10 @@ thread_local! {
 
 pub fn open(dll_dir: PathBuf, exe_name: &str) -> Option<PathBuf> {
     let dir = crate::config::HookConfig::global().log_dir.clone().unwrap_or_else(|| dll_dir.join("logs"));
+    open_in(dir, exe_name)
+}
+
+pub(crate) fn open_in(dir: PathBuf, exe_name: &str) -> Option<PathBuf> {
     let _ = std::fs::create_dir_all(&dir);
     let t = unsafe {
         let mut t = std::mem::zeroed();

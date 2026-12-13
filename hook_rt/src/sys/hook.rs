@@ -592,7 +592,6 @@ mod tests {
     use super::*;
     use std::ffi::CString;
     use std::hint::black_box;
-    use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
     // State of `freeze_does_not_touch_the_heap_while_paused`. All atomics: the freezer
@@ -767,9 +766,7 @@ mod tests {
     #[test]
     fn stub_preserves_registers_and_logs_the_version() {
         let dir = std::env::temp_dir().join(format!("peerparty-hook-test-{}", std::process::id()));
-        unsafe { std::env::set_var("PEERPARTY_LOG_DIR", &dir) };
-        crate::config::reload();
-        let log_path = log::open(PathBuf::from("."), "stub").expect("log");
+        let log_path = log::open_in(dir, "stub").expect("log");
 
         install(
             &[Export {

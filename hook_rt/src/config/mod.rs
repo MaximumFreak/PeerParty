@@ -7,7 +7,8 @@
 //! protocol/src/env.rs says: a switch is any of its yes or no words, any case, spaces
 //! around ignored.
 //!
-//! A test that sets a variable calls `reload()` after it, and the next `global()` sees it.
+//! Tests build a `HookConfig` directly with `from_lookup` or `from_vars` without mutating
+//! the process environment.
 //!
 //! - settings.rs: settings the overlay can change live.
 //! - modes.rs: per service, LAN stand-in or the official servers.
@@ -131,10 +132,21 @@ pub struct HookConfig {
 impl HookConfig {
     /// The settings in this process's environment now.
     pub fn from_env() -> HookConfig {
-        let modes = std::env::vars()
-            .filter_map(|(k, v)| Some((k.strip_prefix(env::MODE_PREFIX)?.to_ascii_lowercase(), v)))
+        Self::from_vars(std::env::vars())
+    }
+
+    /// The settings in `vars` (arbitrary `(key, value)` pairs, including any
+    /// `PEERPARTY_MODE_<SDK>` overrides outside the static catalog).
+    pub fn from_vars(vars: impl IntoIterator<Item = (String, String)>) -> HookConfig {
+        let entries: Vec<(String, String)> = vars.into_iter().collect();
+        let modes = entries
+            .iter()
+            .filter_map(|(k, v)| Some((k.strip_prefix(env::MODE_PREFIX)?.to_ascii_lowercase(), v.clone())))
             .collect();
-        HookConfig { modes, ..HookConfig::from_lookup(|k| std::env::var(k).ok()) }
+        HookConfig {
+            modes,
+            ..HookConfig::from_lookup(|k| entries.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()))
+        }
     }
 
     /// The settings `get` gives (a variable's value, None when unset). Modes are read
@@ -307,17 +319,6 @@ pub fn screen_on(id: &str) -> bool {
     on
 }
 
-/// Reads the environment again, for a test that just changed it. The old settings stay
-/// allocated (a thread may still be reading them). One reload at a time: two tests
-/// reloading together could otherwise store the older reading last, losing the variable
-/// the other had just set.
-#[cfg(any(test, feature = "test-util"))]
-pub fn reload() {
-    static RELOAD: peerparty_core::sync::Mutex<()> = peerparty_core::sync::Mutex::new(());
-    let _one = RELOAD.lock();
-    CURRENT.store(Box::into_raw(Box::new(HookConfig::from_env())), Ordering::Release);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -419,12 +420,10 @@ mod tests {
     }
 
     #[test]
-    fn a_reload_sees_a_changed_variable() {
-        unsafe { std::env::set_var("PEERPARTY_MODE_CONFIGTESTSDK", "auto") };
-        reload();
-        assert_eq!(HookConfig::global().mode("configtestsdk"), SdkMode::Auto);
-        unsafe { std::env::remove_var("PEERPARTY_MODE_CONFIGTESTSDK") };
-        reload();
-        assert_eq!(HookConfig::global().mode("configtestsdk"), SdkMode::Lan);
+    fn from_vars_reads_arbitrary_mode_variables() {
+        let with_mode = HookConfig::from_vars([("PEERPARTY_MODE_CONFIGTESTSDK".to_string(), "auto".to_string())]);
+        assert_eq!(with_mode.mode("configtestsdk"), SdkMode::Auto);
+        let without_mode = HookConfig::from_vars(std::iter::empty());
+        assert_eq!(without_mode.mode("configtestsdk"), SdkMode::Lan);
     }
 }
