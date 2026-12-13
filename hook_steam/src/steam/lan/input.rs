@@ -93,12 +93,13 @@ pub(super) fn filter_connected(this: usize, sibling: &str, handles_out: *mut u64
         return n;
     }
     let count = (n as usize).min(16);
-    let slice = unsafe { std::slice::from_raw_parts_mut(handles_out, count) };
-    let all: Vec<u64> = slice.to_vec();
+    let Some(all) = (unsafe { crate::sys::ffi::read_unaligned_vec(handles_out, count, 16) }) else {
+        return n;
+    };
     let mut kept = 0usize;
     for &handle in &all {
         if crate::input::steam_input_visible(handle, |h| gamepad_index(this, sibling, h), &all) {
-            slice[kept] = handle;
+            unsafe { handles_out.add(kept).write_unaligned(handle) };
             kept += 1;
         }
     }

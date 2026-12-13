@@ -135,10 +135,10 @@ fn patch_module_imports(base: usize) -> usize {
 }
 
 fn is_xlive_ansi(ptr: *const u8) -> bool {
-    if ptr.is_null() {
+    let Some(cstr) = (unsafe { crate::sys::ffi::bounded_cstr(ptr.cast(), 4096) }) else {
         return false;
-    }
-    let Ok(s) = (unsafe { CStr::from_ptr(ptr.cast()) }).to_str() else {
+    };
+    let Ok(s) = cstr.to_str() else {
         return false;
     };
     let file = s.rsplit(['\\', '/']).next().unwrap_or(s);
@@ -146,14 +146,9 @@ fn is_xlive_ansi(ptr: *const u8) -> bool {
 }
 
 fn is_xlive_wide(ptr: *const u16) -> bool {
-    if ptr.is_null() {
+    let Some(s) = (unsafe { crate::sys::ffi::read_unaligned_utf16(ptr, 4096) }) else {
         return false;
-    }
-    let mut len = 0usize;
-    while len < 4096 && unsafe { ptr.add(len).read() } != 0 {
-        len += 1;
-    }
-    let s = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(ptr, len) });
+    };
     let file = s.rsplit(['\\', '/']).next().unwrap_or(&s);
     file.eq_ignore_ascii_case("xlive.dll") || file.eq_ignore_ascii_case("xlive")
 }

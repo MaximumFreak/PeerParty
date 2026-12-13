@@ -657,18 +657,9 @@ fn set_state(o: *const abi::PtrOptions, cd: usize, cb: usize, new: i32, allowed:
 }
 
 fn players(o: &PlayersOptions) -> Result<Vec<peerparty_core::PeerId>, i32> {
-    let count = o.Count as usize;
-    if count == 0 {
-        return Ok(Vec::new());
-    }
-    let max_players = ((isize::MAX as usize) / size_of::<usize>()).min(1024);
-    if o.Players.is_null() || count > max_players {
-        return Err(INVALID_PARAMETERS);
-    }
-    Ok(unsafe { std::slice::from_raw_parts(o.Players, count) }
-        .iter()
-        .filter_map(|p| ids::peer_of_puid(*p))
-        .collect())
+    let raw = unsafe { crate::sys::ffi::read_unaligned_vec(o.Players, o.Count as usize, 1024) }
+        .ok_or(INVALID_PARAMETERS)?;
+    Ok(raw.into_iter().filter_map(ids::peer_of_puid).collect())
 }
 
 /// Players a register call changed, echoed back in its callback.

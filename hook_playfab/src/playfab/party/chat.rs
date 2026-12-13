@@ -1343,24 +1343,36 @@ crate::sys::ffi::ffi_fn! {
             return E_BAD_ARG;
         }
         // Chat text is UTF-8 of any length up to Party's limit (text() is for ASCII ids).
-        let message = unsafe { std::ffi::CStr::from_ptr(chat_text) }.to_string_lossy().into_owned();
+        let Some(cstr) = (unsafe { crate::sys::ffi::bounded_cstr(chat_text, MAX_TEXT * 4 + 1) }) else {
+            return E_BAD_ARG;
+        };
+        let message = cstr.to_string_lossy().into_owned();
         if message.chars().count() > MAX_TEXT {
             return E_BAD_ARG;
         }
+        let Some(bufs) = (unsafe {
+            crate::sys::ffi::read_unaligned_vec(buffers, buffer_count as usize, MAX_TEXT_BUFFERS as usize)
+        }) else {
+            return E_BAD_ARG;
+        };
         let mut data = Vec::new();
-        for i in 0..buffer_count as usize {
-            let b = unsafe { buffers.add(i).read_unaligned() };
-            if b.len > 0 && b.buffer == 0 {
+        for b in bufs {
+            let Some(chunk) = (unsafe {
+                crate::sys::ffi::bounded_bytes(
+                    b.buffer as *const u8,
+                    b.len as usize,
+                    MAX_TEXT_DATA.saturating_sub(data.len()),
+                )
+            }) else {
                 return E_BAD_ARG;
-            }
-            if data.len().saturating_add(b.len as usize) > MAX_TEXT_DATA {
-                return E_BAD_ARG;
-            }
-            if b.buffer != 0 && b.len > 0 {
-                data.extend_from_slice(unsafe { std::slice::from_raw_parts(b.buffer as *const u8, b.len as usize) });
-            }
+            };
+            data.extend_from_slice(chunk);
         }
-        let targets: Vec<usize> = (0..target_count as usize).map(|i| unsafe { targets.add(i).read_unaligned() }).collect();
+        let Some(targets) = (unsafe {
+            crate::sys::ffi::read_unaligned_vec(targets, target_count as usize, MAX_TEXT_TARGETS as usize)
+        }) else {
+            return E_BAD_ARG;
+        };
         let mut s = crate::sys::lock(&STATE);
         if s.forgotten(chat) {
             return E_BAD_HANDLE;
@@ -1959,11 +1971,16 @@ crate::sys::ffi::ffi_fn! {
         if st.kind == StreamKind::Voice {
             return E_BAD_HANDLE;
         }
-        let bytes = if b.len == 0 {
-            Vec::new()
-        } else {
-            unsafe { std::slice::from_raw_parts(b.buffer as *const u8, b.len as usize) }.to_vec()
+        let Some(bytes) = (unsafe {
+            crate::sys::ffi::bounded_bytes(
+                b.buffer as *const u8,
+                b.len as usize,
+                MAX_SINK_BUFFER_BYTES as usize,
+            )
+        }) else {
+            return E_BAD_ARG;
         };
+        let bytes = bytes.to_vec();
         let (kind, chat) = (st.kind, st.chat);
         let frame = to_frame(&st.format, &bytes);
         let Some(c) = s.chats.get(&chat) else {

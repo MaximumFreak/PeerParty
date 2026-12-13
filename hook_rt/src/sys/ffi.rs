@@ -1,10 +1,11 @@
-//! Panic boundaries for FFI entry points invoked by game threads.
+//! Panic boundaries and audited slice/pointer helpers for FFI entry points invoked by game threads.
 //!
 //! Rust edition 2024 treats `extern "C"`, `extern "system"`, and `extern "thiscall"` as
 //! `nounwind`: any uncaught panic reaching the boundary aborts the game process via
 //! `panic_cannot_unwind`. Wrapping entry points with [`catch_ffi`] keeps `log::install_panic_hook`
 //! logging the panic while returning a safe fallback value to the caller.
 
+use std::ffi::{CStr, c_char};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 /// Fallback values returned across an FFI boundary if a Rust panic is caught.
@@ -103,6 +104,184 @@ macro_rules! ffi_fn {
 }
 pub use crate::ffi_fn;
 
+/// Checks that `len` elements of `T` starting at `ptr` fit within `max_len`, do not exceed
+/// `isize::MAX` bytes, and do not wrap the address space.
+#[inline]
+fn check_span<T>(ptr_addr: usize, len: usize, max_len: usize) -> bool {
+    if len > max_len {
+        return false;
+    }
+    let Some(byte_len) = len.checked_mul(size_of::<T>()) else {
+        return false;
+    };
+    byte_len <= isize::MAX as usize && ptr_addr.checked_add(byte_len).is_some()
+}
+
+/// Forms a shared slice from a raw FFI pointer after verifying `len <= max_len`, non-null,
+/// proper alignment for `T`, `len * size_of::<T>() <= isize::MAX`, and no address wraparound.
+///
+/// A zero `len` returns `Some(&[])` even when `ptr` is null or unaligned (matching C/C++
+/// `(NULL, 0)` conventions).
+///
+/// # Safety
+/// When `len > 0`, `ptr` must point to `len` initialized, valid values of `T` within a single
+/// allocated object that is not mutated for lifetime `'a`.
+#[inline]
+pub unsafe fn bounded_slice<'a, T>(ptr: *const T, len: usize, max_len: usize) -> Option<&'a [T]> {
+    if len == 0 {
+        return Some(&[]);
+    }
+    if ptr.is_null() || !ptr.is_aligned() || !check_span::<T>(ptr as usize, len, max_len) {
+        return None;
+    }
+    Some(unsafe { std::slice::from_raw_parts(ptr, len) })
+}
+
+/// Forms a mutable slice from a raw FFI pointer after verifying `len <= max_len`, non-null,
+/// proper alignment for `T`, `len * size_of::<T>() <= isize::MAX`, and no address wraparound.
+///
+/// A zero `len` returns `Some(&mut [])` even when `ptr` is null or unaligned.
+///
+/// # Safety
+/// When `len > 0`, `ptr` must point to `len` initialized, valid, exclusively accessible values
+/// of `T` within a single allocated object for lifetime `'a`.
+#[inline]
+pub unsafe fn bounded_slice_mut<'a, T>(
+    ptr: *mut T,
+    len: usize,
+    max_len: usize,
+) -> Option<&'a mut [T]> {
+    if len == 0 {
+        return Some(&mut []);
+    }
+    if ptr.is_null() || !ptr.is_aligned() || !check_span::<T>(ptr as usize, len, max_len) {
+        return None;
+    }
+    Some(unsafe { std::slice::from_raw_parts_mut(ptr, len) })
+}
+
+/// Forms a shared byte slice from a raw FFI pointer with null, `max_len`, and `isize::MAX`
+/// checks. A zero `len` returns `Some(&[])`.
+///
+/// # Safety
+/// When `len > 0`, `ptr` must point to `len` initialized, readable bytes for lifetime `'a`.
+#[inline]
+pub unsafe fn bounded_bytes<'a>(ptr: *const u8, len: usize, max_len: usize) -> Option<&'a [u8]> {
+    unsafe { bounded_slice(ptr, len, max_len) }
+}
+
+/// Forms a mutable byte slice from a raw FFI pointer with null, `max_len`, and `isize::MAX`
+/// checks. A zero `len` returns `Some(&mut [])`.
+///
+/// # Safety
+/// When `len > 0`, `ptr` must point to `len` initialized, exclusively writable bytes for `'a`.
+#[inline]
+pub unsafe fn bounded_bytes_mut<'a>(
+    ptr: *mut u8,
+    len: usize,
+    max_len: usize,
+) -> Option<&'a mut [u8]> {
+    unsafe { bounded_slice_mut(ptr, len, max_len) }
+}
+
+/// Copies `len` elements of `T` from a potentially unaligned raw FFI pointer into a `Vec<T>`,
+/// after verifying `len <= max_len`, non-null, `len * size_of::<T>() <= isize::MAX`, and no
+/// address wraparound. A zero `len` returns `Some(Vec::new())`.
+///
+/// Use this instead of [`bounded_slice`] whenever the caller may pass an unaligned buffer
+/// (for example packed structs or game-side byte buffers cast to `*const u64`/`*const i16`).
+///
+/// # Safety
+/// When `len > 0`, `ptr` must point to `len` initialized, valid values of `T` within a single
+/// allocated object.
+pub unsafe fn read_unaligned_vec<T: Copy>(
+    ptr: *const T,
+    len: usize,
+    max_len: usize,
+) -> Option<Vec<T>> {
+    if len == 0 {
+        return Some(Vec::new());
+    }
+    if ptr.is_null() || !check_span::<T>(ptr as usize, len, max_len) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(len);
+    for i in 0..len {
+        out.push(unsafe { ptr.add(i).read_unaligned() });
+    }
+    Some(out)
+}
+
+/// Copies `dst.len()` elements of `T` from a potentially unaligned raw FFI pointer into `dst`,
+/// returning `false` if `src` is null or the byte span overflows `isize::MAX` / address space.
+/// An empty `dst` succeeds immediately and returns `true`.
+///
+/// # Safety
+/// When `!dst.is_empty()`, `src` must point to `dst.len()` initialized, valid values of `T`
+/// that do not overlap `dst`.
+pub unsafe fn copy_from_unaligned<T: Copy>(src: *const T, dst: &mut [T]) -> bool {
+    if dst.is_empty() {
+        return true;
+    }
+    if src.is_null() || !check_span::<T>(src as usize, dst.len(), dst.len()) {
+        return false;
+    }
+    for (i, slot) in dst.iter_mut().enumerate() {
+        *slot = unsafe { src.add(i).read_unaligned() };
+    }
+    true
+}
+
+/// Reads a NUL-terminated C string from `ptr`, scanning at most `max_bytes` bytes (including
+/// the terminating NUL). Returns `None` if `ptr` is null, `max_bytes == 0`, `max_bytes`
+/// exceeds `isize::MAX`, or no NUL byte is found within `max_bytes`.
+///
+/// # Safety
+/// `ptr`, when non-null, must be readable up to and including the first NUL byte or
+/// `max_bytes` bytes (whichever comes first) for lifetime `'a`.
+pub unsafe fn bounded_cstr<'a>(ptr: *const c_char, max_bytes: usize) -> Option<&'a CStr> {
+    if ptr.is_null() || max_bytes == 0 || max_bytes > isize::MAX as usize {
+        return None;
+    }
+    let p = ptr.cast::<u8>();
+    let limit = (usize::MAX - (p as usize)).min(max_bytes);
+    for i in 0..limit {
+        if unsafe { p.add(i).read() } == 0 {
+            let bytes = unsafe { std::slice::from_raw_parts(p, i + 1) };
+            return CStr::from_bytes_with_nul(bytes).ok();
+        }
+    }
+    None
+}
+
+/// Reads a NUL-terminated UTF-16 string from a potentially unaligned `*const u16`, scanning at
+/// most `max_units` code units (excluding the terminating NUL). Returns `None` if `ptr` is
+/// null or no NUL terminator is found within `max_units` code units.
+///
+/// # Safety
+/// `ptr`, when non-null, must be readable up to and including the terminating NUL `u16` or
+/// `max_units + 1` code units (whichever comes first).
+pub unsafe fn read_unaligned_utf16(ptr: *const u16, max_units: usize) -> Option<String> {
+    if ptr.is_null() {
+        return None;
+    }
+    let max_span = max_units.min((isize::MAX as usize) / size_of::<u16>());
+    let mut units = Vec::new();
+    for i in 0..=max_span {
+        let byte_off = i.checked_mul(size_of::<u16>())?;
+        (ptr as usize).checked_add(byte_off + size_of::<u16>())?;
+        let u = unsafe { ptr.add(i).read_unaligned() };
+        if u == 0 {
+            return Some(String::from_utf16_lossy(&units));
+        }
+        if i == max_span {
+            return None;
+        }
+        units.push(u);
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -138,5 +317,142 @@ mod tests {
         assert!(<*const std::ffi::c_char as FfiDefault>::ffi_default().is_null());
         assert!(<*mut u8 as FfiDefault>::ffi_default().is_null());
         assert!(<Option<u32> as FfiDefault>::ffi_default().is_none());
+    }
+
+    #[test]
+    fn bounded_slice_handles_null_zero_unaligned_oversized_and_valid() {
+        let data = [10u32, 20, 30, 40];
+        assert_eq!(
+            unsafe { bounded_slice::<u32>(std::ptr::null(), 0, 16) },
+            Some(&[][..])
+        );
+        assert_eq!(
+            unsafe { bounded_slice::<u32>(std::ptr::null(), 1, 16) },
+            None
+        );
+        assert_eq!(unsafe { bounded_slice(data.as_ptr(), 4, 3) }, None);
+        assert_eq!(
+            unsafe { bounded_slice(data.as_ptr(), (isize::MAX as usize) / 4 + 1, usize::MAX) },
+            None
+        );
+        assert_eq!(
+            unsafe { bounded_slice(data.as_ptr(), 4, 4) },
+            Some(&data[..])
+        );
+
+        let raw = [0u8; 16];
+        let unaligned = unsafe { raw.as_ptr().add(1) }.cast::<u32>();
+        assert_eq!(unsafe { bounded_slice(unaligned, 1, 4) }, None);
+        assert_eq!(unsafe { bounded_slice(unaligned, 0, 4) }, Some(&[][..]));
+    }
+
+    #[test]
+    fn bounded_slice_mut_handles_null_zero_unaligned_oversized_and_valid() {
+        let mut data = [1u32, 2, 3];
+        assert_eq!(
+            unsafe { bounded_slice_mut::<u32>(std::ptr::null_mut(), 0, 8) },
+            Some(&mut [][..])
+        );
+        assert_eq!(
+            unsafe { bounded_slice_mut::<u32>(std::ptr::null_mut(), 1, 8) },
+            None
+        );
+        assert_eq!(unsafe { bounded_slice_mut(data.as_mut_ptr(), 4, 3) }, None);
+
+        let mut raw = [0u8; 16];
+        let unaligned = unsafe { raw.as_mut_ptr().add(1) }.cast::<u32>();
+        assert_eq!(unsafe { bounded_slice_mut(unaligned, 1, 4) }, None);
+
+        let slice = unsafe { bounded_slice_mut(data.as_mut_ptr(), 3, 3) }.unwrap();
+        slice[1] = 99;
+        assert_eq!(data, [1, 99, 3]);
+    }
+
+    #[test]
+    fn bounded_bytes_and_mut_validate_bounds() {
+        let mut buf = [1u8, 2, 3, 4];
+        assert_eq!(
+            unsafe { bounded_bytes(std::ptr::null(), 0, 4) },
+            Some(&[][..])
+        );
+        assert_eq!(unsafe { bounded_bytes(std::ptr::null(), 2, 4) }, None);
+        assert_eq!(unsafe { bounded_bytes(buf.as_ptr(), 5, 4) }, None);
+        assert_eq!(unsafe { bounded_bytes(buf.as_ptr(), 4, 4) }, Some(&buf[..]));
+
+        let out = unsafe { bounded_bytes_mut(buf.as_mut_ptr(), 4, 4) }.unwrap();
+        out[0] = 7;
+        assert_eq!(buf, [7, 2, 3, 4]);
+    }
+
+    #[test]
+    fn read_unaligned_vec_and_copy_from_unaligned_read_unaligned_buffers() {
+        let mut raw = [0u8; 1 + 2 * size_of::<u64>()];
+        raw[1..9].copy_from_slice(&0x1122_3344_5566_7788u64.to_ne_bytes());
+        raw[9..17].copy_from_slice(&0x99aa_bbcc_ddee_ff00u64.to_ne_bytes());
+        let unaligned = unsafe { raw.as_ptr().add(1) }.cast::<u64>();
+
+        assert_eq!(
+            unsafe { read_unaligned_vec::<u64>(std::ptr::null(), 0, 8) },
+            Some(Vec::new())
+        );
+        assert_eq!(
+            unsafe { read_unaligned_vec::<u64>(std::ptr::null(), 1, 8) },
+            None
+        );
+        assert_eq!(unsafe { read_unaligned_vec(unaligned, 3, 2) }, None);
+        assert_eq!(
+            unsafe { read_unaligned_vec(unaligned, (isize::MAX as usize) / 8 + 1, usize::MAX) },
+            None
+        );
+        assert_eq!(
+            unsafe { read_unaligned_vec(unaligned, 2, 8) },
+            Some(vec![0x1122_3344_5566_7788u64, 0x99aa_bbcc_ddee_ff00u64])
+        );
+
+        let mut dst = [0u64; 2];
+        assert!(unsafe { copy_from_unaligned::<u64>(std::ptr::null(), &mut []) });
+        assert!(!unsafe { copy_from_unaligned::<u64>(std::ptr::null(), &mut dst) });
+        assert!(unsafe { copy_from_unaligned(unaligned, &mut dst) });
+        assert_eq!(dst, [0x1122_3344_5566_7788u64, 0x99aa_bbcc_ddee_ff00u64]);
+    }
+
+    #[test]
+    fn bounded_cstr_checks_null_and_bounds() {
+        assert_eq!(unsafe { bounded_cstr(std::ptr::null(), 16) }, None);
+        let s = b"hello\0";
+        let p = s.as_ptr().cast::<c_char>();
+        assert_eq!(unsafe { bounded_cstr(p, 0) }, None);
+        assert_eq!(unsafe { bounded_cstr(p, 5) }, None);
+        assert_eq!(
+            unsafe { bounded_cstr(p, 6) }.and_then(|c| c.to_str().ok()),
+            Some("hello")
+        );
+        let empty = b"\0";
+        assert_eq!(
+            unsafe { bounded_cstr(empty.as_ptr().cast::<c_char>(), 1) }
+                .and_then(|c| c.to_str().ok()),
+            Some("")
+        );
+    }
+
+    #[test]
+    fn read_unaligned_utf16_handles_unaligned_and_bounds() {
+        assert_eq!(unsafe { read_unaligned_utf16(std::ptr::null(), 16) }, None);
+        let units: Vec<u16> = "xlive.dll\0".encode_utf16().collect();
+        let mut raw = vec![0u8; 1 + units.len() * 2];
+        for (i, u) in units.iter().enumerate() {
+            raw[1 + i * 2..1 + i * 2 + 2].copy_from_slice(&u.to_ne_bytes());
+        }
+        let unaligned = unsafe { raw.as_ptr().add(1) }.cast::<u16>();
+        assert_eq!(unsafe { read_unaligned_utf16(unaligned, 8) }, None);
+        assert_eq!(
+            unsafe { read_unaligned_utf16(unaligned, 9) }.as_deref(),
+            Some("xlive.dll")
+        );
+        let empty = [0u16];
+        assert_eq!(
+            unsafe { read_unaligned_utf16(empty.as_ptr(), 0) }.as_deref(),
+            Some("")
+        );
     }
 }

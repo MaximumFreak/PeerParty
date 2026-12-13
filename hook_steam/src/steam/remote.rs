@@ -203,10 +203,9 @@ vmethod! {
             return ok;
         };
         let (Some(name), Ok(n)) = (name_of(file), usize::try_from(len)) else { return false };
-        if n > MAX_FILE || (data.is_null() && n > 0) {
+        let Some(bytes) = (unsafe { crate::sys::ffi::bounded_bytes(data, n, MAX_FILE) }) else {
             return false;
-        }
-        let bytes = if n == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(data, n) } };
+        };
         write_file(&d, &name, bytes)
     }
 }
@@ -258,11 +257,8 @@ vmethod! {
             return call;
         };
         let n = len as usize;
-        let ok = match name_of(file) {
-            Some(name) if n <= MAX_FILE && !(data.is_null() && n > 0) => {
-                let bytes = if n == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(data, n) } };
-                write_file(&d, &name, bytes)
-            }
+        let ok = match (name_of(file), unsafe { crate::sys::ffi::bounded_bytes(data, n, MAX_FILE) }) {
+            (Some(name), Some(bytes)) => write_file(&d, &name, bytes),
             _ => false,
         };
         let call = crate::steam::new_call();
@@ -404,12 +400,12 @@ vmethod! {
         let Ok(n) = usize::try_from(len) else { return false };
         let mut s = crate::sys::lock(&STREAMS);
         let Some((_, buf)) = s.get_mut(&handle) else { return false };
-        if buf.len().saturating_add(n) > MAX_FILE || (data.is_null() && n > 0) {
+        let Some(chunk) = (unsafe {
+            crate::sys::ffi::bounded_bytes(data, n, MAX_FILE.saturating_sub(buf.len()))
+        }) else {
             return false;
-        }
-        if n > 0 {
-            buf.extend_from_slice(unsafe { std::slice::from_raw_parts(data, n) });
-        }
+        };
+        buf.extend_from_slice(chunk);
         true
     }
 }

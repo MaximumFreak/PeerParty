@@ -374,19 +374,8 @@ unsafe fn records(o: *const RecordsOptions) -> Option<Vec<(String, Option<String
         return None;
     }
     let o = unsafe { &*o };
-    let max_records = ((isize::MAX as usize) / size_of::<DataRecord>()).min(1024);
-    if o.RecordsCount < 0
-        || (o.RecordsCount as usize) > max_records
-        || (o.RecordsCount > 0 && o.Records.is_null())
-    {
-        return None;
-    }
-    // No records may come as a null pointer, which a slice can't be made from.
-    let rs = if o.RecordsCount == 0 {
-        &[]
-    } else {
-        unsafe { std::slice::from_raw_parts(o.Records, o.RecordsCount as usize) }
-    };
+    let count = usize::try_from(o.RecordsCount).ok()?;
+    let rs = unsafe { crate::sys::ffi::bounded_slice(o.Records, count, 1024) }?;
     Some(
         rs.iter()
             .filter_map(|r| {
@@ -424,14 +413,14 @@ crate::sys::ffi::ffi_fn! {
             ApiVersion: i32,
             Key: *const c_char,
         }
-        let max_records = ((isize::MAX as usize) / size_of::<RecordId>()).min(1024);
-        if o.RecordsCount < 0
-            || (o.RecordsCount as usize) > max_records
-            || (o.RecordsCount > 0 && o.Records.is_null())
-        {
+        let Ok(count) = usize::try_from(o.RecordsCount) else {
             return INVALID_PARAMETERS;
-        }
-        let ids = if o.RecordsCount == 0 { &[] } else { unsafe { std::slice::from_raw_parts(o.Records as *const RecordId, o.RecordsCount as usize) } };
+        };
+        let Some(ids) = (unsafe {
+            crate::sys::ffi::bounded_slice(o.Records as *const RecordId, count, 1024)
+        }) else {
+            return INVALID_PARAMETERS;
+        };
         let keys: Vec<String> = ids.iter().filter_map(|r| unsafe { text(r.Key) }).collect();
         with_edit(h, |m| {
             for k in keys {

@@ -165,6 +165,7 @@ struct InvitationConfig {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 struct DataBuffer {
     buffer: usize,
     len: u32,

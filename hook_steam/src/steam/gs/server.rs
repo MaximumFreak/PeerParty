@@ -300,12 +300,10 @@ vmethod! {
     /// The old auth: prefers a signed PeerParty InitiateGameConnection ticket when
     /// present, else falls back to the LAN player at that address.
     fn send_user_connect(this: usize, ip: u32, data: *const u8, len: u32, out: *mut u64) -> bool {
-        let blob = if data.is_null() || len == 0 {
-            &[][..]
-        } else {
-            let n = (len as usize).min(4096);
-            unsafe { std::slice::from_raw_parts(data, n) }
-        };
+        let blob = unsafe {
+            crate::sys::ffi::bounded_bytes(data, (len as usize).min(4096), 4096)
+        }
+        .unwrap_or(&[]);
         let is_known = |peer: PeerId| {
             lan().is_some_and(|l| peer == l.me() || l.peers().iter().any(|(p, _)| *p == peer))
                 || crate::net::vlan::vlan_ip_for_peer(peer).is_some()

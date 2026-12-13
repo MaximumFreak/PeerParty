@@ -525,13 +525,9 @@ fn p2p_send<const SERVER: bool>(
         }
         return false;
     };
-    if (data.is_null() && len > 0) || len as usize > isize::MAX as usize {
+    let Some(body) = (unsafe { crate::sys::ffi::bounded_bytes(data, len as usize, MAX_EXT_BYTES) })
+    else {
         return false;
-    }
-    let body = if len == 0 {
-        &[][..]
-    } else {
-        unsafe { std::slice::from_raw_parts(data, len as usize) }
     };
     // EP2PSend: 0 unreliable, 1 unreliable no delay, 2 reliable, 3 reliable buffered.
     let reliable = kind >= 2;

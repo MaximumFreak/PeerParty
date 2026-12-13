@@ -98,11 +98,10 @@ pub unsafe fn add_ticket_proof(ticket: *mut u8, max: i32, len: *mut u32) {
 /// on its tickets (it has a real Steam client, whose tickets can't be checked here).
 pub fn auth_verdict(ticket: *const u8, len: i32, user: u64, peer: PeerId) -> i32 {
     let Some(lan) = net::lan() else { return 0 };
-    let bytes = if ticket.is_null() || len <= 0 {
-        &[][..]
-    } else {
-        unsafe { std::slice::from_raw_parts(ticket, len as usize) }
-    };
+    let bytes = usize::try_from(len)
+        .ok()
+        .and_then(|n| unsafe { crate::sys::ffi::bounded_bytes(ticket, n, 65536) })
+        .unwrap_or(&[]);
     let proves = lan.check_auth_ticket(bytes, peer);
     let wants_proof = lan
         .presence(peer)
@@ -229,11 +228,11 @@ pub fn encrypted_ticket_requested(data: *const u8, len: i32) -> Option<u64> {
     if !crate::demonware::active() {
         return None;
     }
-    let included = if data.is_null() || len <= 0 {
-        Vec::new()
-    } else {
-        unsafe { std::slice::from_raw_parts(data, len.min(1024) as usize) }.to_vec()
-    };
+    let included = usize::try_from(len)
+        .ok()
+        .and_then(|n| unsafe { crate::sys::ffi::bounded_bytes(data, n.min(1024), 1024) })
+        .unwrap_or(&[])
+        .to_vec();
     log!(
         "steam-lan encrypted app ticket requested ({} bytes of the game's inside): PeerParty's, for its Demonware service",
         included.len()

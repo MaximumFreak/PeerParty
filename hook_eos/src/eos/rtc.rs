@@ -487,11 +487,15 @@ crate::sys::ffi::ffi_fn! {
         if b.Frames.is_null() || b.FramesCount == 0 || b.Channels == 0 || b.SampleRate == 0 {
             return INVALID_PARAMETERS;
         }
-        let max_samples = (isize::MAX as usize) / size_of::<i16>();
-        let Some(n) = (b.FramesCount as usize).checked_mul(b.Channels as usize).filter(|&n| n <= max_samples) else {
+        const MAX_AUDIO_SAMPLES: usize = 1 << 20;
+        let Some(n) = (b.FramesCount as usize).checked_mul(b.Channels as usize) else {
             return INVALID_PARAMETERS;
         };
-        let samples = unsafe { std::slice::from_raw_parts(b.Frames, n) }.to_vec();
+        let Some(samples) = (unsafe {
+            crate::sys::ffi::read_unaligned_vec(b.Frames, n, MAX_AUDIO_SAMPLES)
+        }) else {
+            return INVALID_PARAMETERS;
+        };
         let room = str_of(o.RoomName);
         let f = Frame { rate: b.SampleRate, channels: b.Channels, samples };
         if voice::send_audio(lan, &key(&room), &f) { SUCCESS } else { NOT_FOUND }
@@ -888,14 +892,12 @@ crate::sys::ffi::ffi_fn! {
         if o.DataLengthBytes > MAX_DATA {
             return LIMIT_EXCEEDED;
         }
-        if o.Data.is_null() && o.DataLengthBytes > 0 {
+        let Some(data) = (unsafe {
+            crate::sys::ffi::bounded_bytes(o.Data, o.DataLengthBytes as usize, MAX_DATA as usize)
+        }) else {
             return INVALID_PARAMETERS;
-        }
-        let data = if o.DataLengthBytes == 0 {
-            Vec::new()
-        } else {
-            unsafe { std::slice::from_raw_parts(o.Data, o.DataLengthBytes as usize) }.to_vec()
         };
+        let data = data.to_vec();
         let room = str_of(o.RoomName);
         if voice::send_data(lan, &key(&room), &data) { SUCCESS } else { NOT_FOUND }
     }
