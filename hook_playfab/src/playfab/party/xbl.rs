@@ -69,6 +69,8 @@ struct State {
 
 /// Unfinished batches kept before the oldest is let go (a game that never finishes).
 const MAX_BATCHES: usize = 16;
+/// Upper bound on Xbox Live user IDs per entity-id query.
+const MAX_XUID_QUERY: u32 = 1024;
 
 unsafe impl Send for State {}
 
@@ -96,7 +98,7 @@ pub fn attach(base: usize, module_name: &str, exports: &[Export]) -> HashSet<usi
 fn resolve(name: &str) -> Option<usize> {
     Some(match name {
         "PartyXblInitialize" => initialize as *const () as usize,
-        "PartyXblCleanup" => ok1 as *const () as usize,
+        "PartyXblCleanup" => cleanup as *const () as usize,
         "PartyXblStartProcessingStateChanges" => start as *const () as usize,
         "PartyXblFinishProcessingStateChanges" => finish as *const () as usize,
         "PartyXblCreateLocalChatUser" => create_local as *const () as usize,
@@ -138,8 +140,8 @@ fn user_ptr(u: &ChatUser) -> usize {
     u as *const ChatUser as usize
 }
 
-fn find(h: usize) -> bool {
-    with(|s| s.handles.contains(&h))
+fn find_local(h: usize) -> bool {
+    with(|s| s.handles.contains(&h) && s.users.iter().any(|u| user_ptr(u) == h && u.local))
 }
 
 crate::sys::ffi::ffi_fn! {
@@ -154,7 +156,20 @@ crate::sys::ffi::ffi_fn! {
 }
 
 crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn ok1(_a: usize) -> PartyError {
+    unsafe extern "system" fn cleanup(_h: usize) -> PartyError {
+        let dropped = with(|s| {
+            let mut changes: Vec<Change> = s.queue.drain(..).collect();
+            for (_, b) in s.out.drain(..) {
+                changes.extend(b);
+            }
+            s.lists.clear();
+            s.handles.clear();
+            s.users.clear();
+            changes
+        });
+        for c in dropped {
+            (c.free)();
+        }
         OK
     }
 }
@@ -368,7 +383,7 @@ crate::sys::ffi::ffi_fn! {
             let list = s.handles.clone();
             unsafe {
                 *count = list.len() as u32;
-                *users = list.as_ptr();
+                *users = if list.is_empty() { std::ptr::null() } else { list.as_ptr() };
             }
             s.lists.push(list);
         });
@@ -393,7 +408,7 @@ unsafe impl Send for LoginCompleted {}
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn login(user: usize, async_id: usize) -> PartyError {
-        if !find(user) {
+        if !find_local(user) {
             return BAD;
         }
         let entity = CString::new(crate::playfab::entity_id()).unwrap_or_default();
@@ -456,7 +471,10 @@ fn peer_of_xuid(xuid: u64) -> Option<peerparty_core::PeerId> {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn entity_ids(_h: usize, count: u32, xuids: *const u64, user: usize, async_id: usize) -> PartyError {
-        let ids: Vec<u64> = if xuids.is_null() { Vec::new() } else { unsafe { std::slice::from_raw_parts(xuids, count as usize) }.to_vec() };
+        if (count > 0 && xuids.is_null()) || count > MAX_XUID_QUERY {
+            return BAD;
+        }
+        let ids: Vec<u64> = (0..count as usize).map(|i| unsafe { xuids.add(i).read_unaligned() }).collect();
         let mut strings = Vec::new();
         let mut maps = Vec::new();
         let mine: Vec<u64> = with(|s| {
@@ -488,7 +506,7 @@ crate::sys::ffi::ffi_fn! {
             user,
             async_id,
             count: maps.len() as u32,
-            mappings: maps.as_ptr(),
+            mappings: if maps.is_empty() { std::ptr::null() } else { maps.as_ptr() },
             _keep: (maps, strings),
         });
         OK
@@ -549,7 +567,7 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     /// PARTY_XBL_ACCESSIBILITY_SETTINGS: two PartyBools, the language (84 + 1 chars), gender.
     unsafe extern "system" fn accessibility(user: usize, out: *mut u8) -> PartyError {
-        if out.is_null() || !find(user) {
+        if out.is_null() || !find_local(user) {
             return BAD;
         }
         unsafe {
@@ -565,7 +583,7 @@ crate::sys::ffi::ffi_fn! {
     /// PARTY_XBL_CHAT_PERMISSION_INFO: what the real service allows with the target (see
     /// the module comment), everything when it hasn't said.
     unsafe extern "system" fn permission(user: usize, target: usize, out: *mut u32) -> PartyError {
-        if out.is_null() || !find(user) {
+        if out.is_null() || !find_local(user) {
             return BAD;
         }
         let xuid = with(|s| s.users.iter().find(|u| user_ptr(u) == target).map(|u| u.xuid));
@@ -580,7 +598,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn privacy(user: usize, out: *mut u32) -> PartyError {
-        if out.is_null() || !find(user) {
+        if out.is_null() || !find_local(user) {
             return BAD;
         }
         unsafe { *out = 0 };
@@ -674,6 +692,31 @@ mod tests {
             assert_eq!(r2, r);
             assert_eq!(get_context(r2, &mut ctx), OK);
             assert_eq!(ctx, 0);
+
+            // Local-only APIs reject remote chat users.
+            assert_eq!(login(r2, 11), BAD);
+
+            // entity_ids rejects null-with-nonzero-count and implausible counts, and
+            // emits a null mappings pointer when empty.
+            assert_eq!(entity_ids(h, 1, std::ptr::null(), u3, 12), BAD);
+            assert_eq!(entity_ids(h, MAX_XUID_QUERY + 1, std::ptr::NonNull::<u64>::dangling().as_ptr(), u3, 13), BAD);
+            assert_eq!(entity_ids(h, 0, std::ptr::null(), u3, 14), OK);
+            assert_eq!(start(h, &mut n, &mut list), OK);
+            assert!(n >= 1);
+            let last = &*(*list.add(n as usize - 1) as *const EntityIdsCompleted);
+            assert_eq!((last.kind, last.async_id, last.count), (5, 14, 0));
+            assert!(last.mappings.is_null());
+            assert_eq!(finish(h, n, list), OK);
+
+            // PartyXblCleanup resets users, handles, and pending state changes.
+            assert_eq!(cleanup(h), OK);
+            let (mut uc, mut ul) = (1u32, std::ptr::NonNull::<usize>::dangling().as_ptr().cast_const());
+            assert_eq!(get_users(h, &mut uc, &mut ul), OK);
+            assert_eq!(uc, 0);
+            assert!(ul.is_null());
+            assert_eq!(start(h, &mut n, &mut list), OK);
+            assert_eq!(n, 0);
+            assert!(list.is_null());
         }
     }
 }
