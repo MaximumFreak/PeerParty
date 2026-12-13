@@ -17,14 +17,15 @@
 //! A poisoned lock is taken as it is (like the rest of `sync`): `lock` returns the guard, not
 //! a `Result`.
 //!
-//! The uncontended path is `try_lock` plus three atomic stores, and a fence and a load to unlock:
-//! no allocation, no global registry and no global lock. A thread that finds the lock busy first
+//! The uncontended path is `try_lock` plus two atomic stores (no clock syscall), and an
+//! atomic swap on `owner` to unlock (checking bit 63 for `HAS_SLEEPERS`): no allocation, no
+//! `SeqCst` fence, no global registry and no global lock. A thread that finds the lock busy first
 //! spins and yields a little (a short contention never gets further), then enters a small global
 //! registry (an ordinary `std` mutex, touched only on this slow path, and once per thread to
 //! remember its name when it first locks) where it publishes what it waits for and who holds it,
-//! and sleeps on the lock's own condvar. An unlock that finds a sleeper wakes it at once, so a
-//! wait doesn't last until the next tick of the OS timer; the sleeper also looks again on its own
-//! (up to about every 2 ms) to report.
+//! sets `HAS_SLEEPERS` in `owner`, and sleeps on the lock's own condvar. An unlock that observes
+//! `HAS_SLEEPERS` wakes it at once, so a wait doesn't last until the next tick of the OS timer;
+//! the sleeper also looks again on its own (up to about every 2 ms) to report.
 //!
 //! Reports go through the function given to [`set_reporter`]. Locks are named when they are
 //! built, threads are shown by number, name and OS id, places by file:line: never an address
@@ -36,7 +37,7 @@ use std::io::Write;
 use std::ops::{Deref, DerefMut};
 use std::panic::Location;
 use std::ptr;
-use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, Ordering, fence};
+use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use std::sync::{OnceLock, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
@@ -63,8 +64,12 @@ const MAX_SLEEP: Duration = Duration::from_millis(2);
 const MAX_CYCLE: usize = 32;
 /// Threads that exited, kept for their name in a report about a lock they still hold.
 const DEAD_KEPT: usize = 64;
+/// High bit packed into `Mutex::owner` when at least one waiter is entering/in `sleep()`.
+const HAS_SLEEPERS: u64 = 1u64 << 63;
+/// Mask for the 63-bit holder thread id stored in `Mutex::owner`.
+const OWNER_MASK: u64 = !HAS_SLEEPERS;
 /// The id of a thread whose local storage is gone (it is exiting): never taken for a dead holder.
-const UNKNOWN: u64 = u64::MAX;
+const UNKNOWN: u64 = OWNER_MASK;
 
 static REPORTER: OnceLock<fn(&str)> = OnceLock::new();
 
@@ -81,11 +86,6 @@ fn emit(text: &str) {
             let _ = writeln!(std::io::stderr(), "{text}");
         }
     }
-}
-
-fn now_ns() -> u64 {
-    static EPOCH: OnceLock<Instant> = OnceLock::new();
-    EPOCH.get_or_init(Instant::now).elapsed().as_nanos() as u64
 }
 
 // ---- threads
@@ -113,13 +113,13 @@ fn snap_thread(reg: &Registry, id: u64) -> ThreadSnap {
 struct Holder {
     thread: u64,
     site: Option<&'static Location<'static>>,
-    since_ns: u64,
 }
 
 #[derive(Clone, Copy)]
 struct Wait {
     lock: &'static str,
     site: &'static Location<'static>,
+    since: Instant,
     holder: Holder,
 }
 
@@ -342,14 +342,15 @@ fn register_thread() -> u64 {
 pub struct Mutex<T> {
     name: &'static str,
     thresholds: Thresholds,
-    /// The holder's thread id, 0 when free (or just taken and not yet written down).
+    /// Low 63 bits: holder's thread id (`0` when free or just taken and not yet marked).
+    /// Bit 63 (`HAS_SLEEPERS`): set by waiters entering `sleep()` so uncontended unlocks
+    /// skip `gate` and `released.notify_all()`.
     owner: AtomicU64,
     /// Where it was taken, a `&'static Location`; meaningful with a non-zero `owner`.
     site: AtomicPtr<Location<'static>>,
-    since_ns: AtomicU64,
     /// How many times a lock found it busy (the slow path).
     contended: AtomicU64,
-    /// Waiters asleep on `released`, which an unlock wakes only when there are some.
+    /// Waiters currently asleep on `released` (slow path / diagnostics).
     sleepers: AtomicU32,
     gate: super::Mutex<()>,
     released: Condvar,
@@ -375,7 +376,6 @@ impl<T> Mutex<T> {
             thresholds,
             owner: AtomicU64::new(0),
             site: AtomicPtr::new(ptr::null_mut()),
-            since_ns: AtomicU64::new(0),
             contended: AtomicU64::new(0),
             sleepers: AtomicU32::new(0),
             gate: super::Mutex::new(()),
@@ -440,26 +440,24 @@ impl<T> Mutex<T> {
     }
 
     fn mark(&self, me: u64, site: &'static Location<'static>) {
-        self.since_ns.store(now_ns(), Ordering::Relaxed);
+        debug_assert_eq!(me & HAS_SLEEPERS, 0);
         self.site
             .store(ptr::from_ref(site).cast_mut(), Ordering::Relaxed);
         self.owner.store(me, Ordering::Release);
     }
 
-    fn unmark(&self) {
-        self.owner.store(0, Ordering::Release);
+    /// Clears the holder and returns whether any waiter had set `HAS_SLEEPERS`.
+    fn unmark(&self) -> bool {
+        self.owner.swap(0, Ordering::AcqRel) & HAS_SLEEPERS != 0
     }
 
-    /// After an unmark or an unlock: wakes the waiters asleep on the lock, if any.
+    /// After an unmark or an unlock that observed `HAS_SLEEPERS`: wakes the waiters asleep
+    /// on the lock.
+    #[cold]
     fn wake(&self) {
-        // Pairs with the fence in `sleep`: either this load sees the sleeper, or the sleeper sees
-        // the lock free or without a holder and doesn't sleep.
-        fence(Ordering::SeqCst);
-        if self.sleepers.load(Ordering::Relaxed) != 0 {
-            // Under the gate: a sleeper is either not yet past its last look, or waiting.
-            let _gate = self.gate.lock();
-            self.released.notify_all();
-        }
+        // Under the gate: a sleeper is either not yet past its last look, or waiting.
+        let _gate = self.gate.lock();
+        self.released.notify_all();
     }
 
     /// Sleeps until an unlock wakes it or `nap` has passed; the lock if it is free first.
@@ -470,32 +468,35 @@ impl<T> Mutex<T> {
         nap: Duration,
     ) -> Option<MutexGuard<'_, T>> {
         let gate = self.gate.lock();
-        self.sleepers.fetch_add(1, Ordering::Relaxed);
-        fence(Ordering::SeqCst);
+        // Publish our presence in `owner` before trying to acquire: pairs with `unmark`'s
+        // `owner.swap(0, AcqRel)` on the same atomic so either `unmark` sees `HAS_SLEEPERS`
+        // (and blocks on `gate` before notifying) or our `acquire`/`owner.load` sees the
+        // unlock or a fresh `mark()` without `HAS_SLEEPERS` and yields instead of sleeping.
+        self.owner.fetch_or(HAS_SLEEPERS, Ordering::AcqRel);
         let got = self.acquire(me, site);
-        // No holder on a taken lock only for a moment (a guard being dropped, or entering a
-        // condvar wait, which unlocks it without `wake` once it is in): yield, don't sleep.
-        if got.is_some() || self.owner.load(Ordering::Acquire) == 0 {
+        let cur = if got.is_none() {
+            self.owner.load(Ordering::Acquire)
+        } else {
+            0
+        };
+        if got.is_some() || (cur & OWNER_MASK) == 0 || (cur & HAS_SLEEPERS) == 0 {
             drop(gate);
             if got.is_none() {
                 std::thread::yield_now();
             }
         } else {
+            self.sleepers.fetch_add(1, Ordering::Relaxed);
             drop(self.released.wait_timeout(gate, nap));
+            self.sleepers.fetch_sub(1, Ordering::Relaxed);
         }
-        self.sleepers.fetch_sub(1, Ordering::Relaxed);
         got
     }
 
     fn holder_now(&self) -> Holder {
-        let thread = self.owner.load(Ordering::Acquire);
+        let thread = self.owner.load(Ordering::Acquire) & OWNER_MASK;
         // SAFETY: only ever null or a `&'static Location` stored by `mark`.
         let site = unsafe { self.site.load(Ordering::Relaxed).as_ref() };
-        Holder {
-            thread,
-            site,
-            since_ns: self.since_ns.load(Ordering::Relaxed),
-        }
+        Holder { thread, site }
     }
 
     /// The slow path: poll with a backoff, report what the registry shows. `None` after `within`.
@@ -571,6 +572,7 @@ impl<T> Mutex<T> {
                 Wait {
                     lock: self.name,
                     site,
+                    since: start,
                     holder,
                 },
             );
@@ -624,7 +626,6 @@ impl<T> Mutex<T> {
             return None;
         }
         turn.last = Some((sig, now));
-        let at = now_ns();
         // Snapshot thread metadata under REGISTRY and release the lock before
         // formatting: on Windows, `who()` resolves live thread names via Win32
         // APIs (OpenThread / GetThreadDescription / GetModuleHandleW /
@@ -636,11 +637,11 @@ impl<T> Mutex<T> {
                 let me_snap = snap_thread(&reg, me);
                 drop(reg);
                 format!(
-                    "deadlock: {} waits at {} for \"{}\", which it holds itself since {} (taken at {})",
+                    "deadlock: {} waits at {} for \"{}\", which it holds itself (waited {}, taken at {})",
                     who(&me_snap),
                     place(Some(site)),
                     self.name,
-                    age(at, holder.since_ns),
+                    fmt_duration(waited),
                     place(holder.site)
                 )
             }
@@ -662,12 +663,12 @@ impl<T> Mutex<T> {
                         text.push_str("; ");
                     }
                     text.push_str(&format!(
-                        "{} waits at {} for \"{}\", held by {} since {} (taken at {})",
+                        "{} waits at {} for \"{}\" ({}), held by {} (taken at {})",
                         who(waiter),
                         place(Some(w.site)),
                         w.lock,
+                        fmt_duration(now.duration_since(w.since)),
                         who(holder_snap),
-                        age(at, w.holder.since_ns),
                         place(w.holder.site)
                     ));
                 }
@@ -678,11 +679,10 @@ impl<T> Mutex<T> {
                 let me_snap = snap_thread(&reg, me);
                 drop(reg);
                 format!(
-                    "lock: \"{}\" is held by a thread that no longer exists, {} (taken at {}, {} ago); {} waits for it at {} since {}",
+                    "lock: \"{}\" is held by a thread that no longer exists, {} (taken at {}); {} waits for it at {} since {}",
                     self.name,
                     who(&holder_snap),
                     place(holder.site),
-                    age(at, holder.since_ns),
                     who(&me_snap),
                     place(Some(site)),
                     fmt_duration(waited)
@@ -693,13 +693,12 @@ impl<T> Mutex<T> {
                 let holder_snap = snap_thread(&reg, holder.thread);
                 drop(reg);
                 format!(
-                    "lock: {} has waited {} at {} for \"{}\", held by {} for {} (taken at {})",
+                    "lock: {} has waited {} at {} for \"{}\", held by {} (taken at {})",
                     who(&me_snap),
                     fmt_duration(waited),
                     place(Some(site)),
                     self.name,
                     who(&holder_snap),
-                    age(at, holder.since_ns),
                     place(holder.site)
                 )
             }
@@ -800,10 +799,6 @@ fn place(site: Option<&'static Location<'static>>) -> String {
     }
 }
 
-fn age(now_ns: u64, since_ns: u64) -> String {
-    fmt_duration(Duration::from_nanos(now_ns.saturating_sub(since_ns)))
-}
-
 fn fmt_duration(d: Duration) -> String {
     if d < Duration::from_secs(1) {
         format!("{} ms", d.as_millis())
@@ -839,9 +834,11 @@ impl<T> Drop for MutexGuard<'_, T> {
         // written down may be another thread's.
         if let Some(g) = self.inner.take() {
             // Before the std guard goes: nobody sees a stale holder on a free lock.
-            self.lock.unmark();
+            let had_sleepers = self.lock.unmark();
             drop(g);
-            self.lock.wake();
+            if had_sleepers {
+                self.lock.wake();
+            }
         }
     }
 }
@@ -853,10 +850,12 @@ impl<'a, T> MutexGuard<'a, T> {
     #[track_caller]
     pub fn wait_timeout(mut self, cv: &Condvar, dur: Duration) -> Self {
         let site = Location::caller();
-        self.lock.unmark();
+        let had_sleepers = self.lock.unmark();
         // The condvar unlocks it without `wake`; a sleeper woken now sees no holder and yields
         // until it is free.
-        self.lock.wake();
+        if had_sleepers {
+            self.lock.wake();
+        }
         if let Some(g) = self.inner.take() {
             self.inner = Some(cv.wait_timeout(g, dur).0);
         }
@@ -1218,6 +1217,59 @@ mod tests {
         // so a busy machine that is slow to schedule it once doesn't fail the test.
         let best = (0..3).map(|_| once()).min().unwrap();
         assert!(best < MAX_SLEEP, "taken {best:?} after the unlock");
+    }
+
+    #[test]
+    fn holder_masks_out_has_sleepers_bit_while_waiter_sleeps() {
+        let m = Arc::new(Mutex::new("mask.sleepers", 0u32));
+        let mine = current_thread_id();
+        let g = m.lock();
+        let waiter = {
+            let m = m.clone();
+            std::thread::spawn(move || {
+                let mut g = m.lock();
+                *g += 1;
+            })
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while m.sleepers.load(Ordering::Relaxed) == 0 {
+            assert!(Instant::now() < deadline, "waiter never entered sleep");
+            std::thread::yield_now();
+        }
+        // Raw owner carries HAS_SLEEPERS, but holder() must report only the clean thread id.
+        assert_ne!(m.owner.load(Ordering::Acquire) & HAS_SLEEPERS, 0);
+        assert_eq!(m.holder().map(|h| h.0), Some(mine));
+        drop(g);
+        waiter.join().unwrap();
+        assert_eq!(*m.lock(), 1);
+        assert_eq!(m.owner.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn contended_sleep_and_barge_wakeups_complete_without_lost_wakes() {
+        let m = Arc::new(Mutex::new("stress.wake", 0u64));
+        let threads: Vec<_> = (0..6)
+            .map(|id| {
+                let m = m.clone();
+                std::thread::spawn(move || {
+                    for i in 0..200 {
+                        let mut g = m.lock();
+                        *g += 1;
+                        // Hold briefly on some iterations so other threads enter `sleep()`
+                        // while barging threads concurrently race on `mark`/`unmark`.
+                        if (id + i) % 17 == 0 {
+                            std::thread::sleep(Duration::from_micros(150));
+                        }
+                    }
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        assert_eq!(*m.lock(), 1200);
+        assert_eq!(m.sleepers.load(Ordering::Relaxed), 0);
+        assert_eq!(m.owner.load(Ordering::Acquire), 0);
     }
 
     /// A rough cost of a lock/unlock pair against `std::sync::Mutex`, no threshold:

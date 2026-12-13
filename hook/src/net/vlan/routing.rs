@@ -118,7 +118,7 @@ pub(super) unsafe fn ensure_bound_vlan(
     is_udp: bool,
     v6: bool,
 ) -> Option<u16> {
-    let existing = crate::sys::lock(&SOCKETS).get(&s).copied();
+    let existing = SOCKETS.read().get(&s).copied();
     match existing {
         Some(SockKind::VlanBound { port, .. }) => return Some(port),
         Some(SockKind::DeferredTcp { v6: dv6 }) => {
@@ -126,7 +126,7 @@ pub(super) unsafe fn ensure_bound_vlan(
                 let port = unsafe { real_sockname(s) }
                     .map(|(a, _)| a.port())
                     .unwrap_or(0);
-                crate::sys::lock(&SOCKETS).insert(
+                SOCKETS.write().insert(
                     s,
                     SockKind::VlanBound {
                         is_udp: false,
@@ -148,7 +148,7 @@ pub(super) unsafe fn ensure_bound_vlan(
         let port = unsafe { real_sockname(s) }
             .map(|(a, _)| a.port())
             .unwrap_or(0);
-        crate::sys::lock(&SOCKETS).insert(
+        SOCKETS.write().insert(
             s,
             SockKind::VlanBound {
                 is_udp,
@@ -169,8 +169,11 @@ pub(super) unsafe fn ensure_bound_vlan(
 /// Flushes a deferred TCP `bind(0.0.0.0:0)` with real `0.0.0.0:0` before connecting to an
 /// external host (or `198.18.x.y` via `ipfwd`).
 pub(super) unsafe fn flush_deferred_tcp_external(s: usize) {
+    if !matches!(SOCKETS.read().get(&s), Some(SockKind::DeferredTcp { .. })) {
+        return;
+    }
     let deferred = {
-        let mut m = crate::sys::lock(&SOCKETS);
+        let mut m = SOCKETS.write();
         match m.get(&s).copied() {
             Some(SockKind::DeferredTcp { v6 }) => {
                 m.remove(&s);
@@ -387,7 +390,7 @@ pub unsafe fn rewrite_connect(s: usize, to: *const u8, len: i32, is_udp: bool) -
         unsafe { flush_deferred_tcp_external(s) };
         return ConnectAction::Pass;
     }
-    let vlan_bound = match crate::sys::lock(&SOCKETS).get(&s).copied() {
+    let vlan_bound = match SOCKETS.read().get(&s).copied() {
         Some(SockKind::VlanBound {
             is_udp: bound_udp,
             port,
@@ -460,7 +463,21 @@ pub(super) unsafe fn plan_udp_send_in(
     to: *const u8,
     len: i32,
 ) -> UdpSendAction {
-    if bypassed() || is_own_socket(s) {
+    if bypassed() {
+        return UdpSendAction::Pass;
+    }
+    // PeerParty sockets that bypassed bind() (such as try_clone() duplicates) aren't
+    // in OWN_SOCKETS yet; detect them once on first send so vlan doesn't rewrite
+    // their replies before ipfwd's udp_target() runs.
+    let own = match own_socket_cached(s) {
+        Some(own) => own,
+        None => {
+            let own = !is_tracked_socket(s) && caller_is_peerparty();
+            note_socket_owner(s, own);
+            own
+        }
+    };
+    if own {
         return UdpSendAction::Pass;
     }
     let Some((dest, v6)) = (unsafe { parse_sa(to, len) }) else {
@@ -474,7 +491,7 @@ pub(super) unsafe fn plan_udp_send_in(
         mark_lan_wanted();
         let local_port = unsafe { ensure_bound_vlan(s, st, true, v6) }.unwrap_or(0);
         let mcast_loop = matches!(
-            crate::sys::lock(&SOCKETS).get(&s),
+            SOCKETS.read().get(&s),
             Some(SockKind::VlanBound {
                 mcast_loop: true,
                 ..
@@ -624,7 +641,7 @@ pub(super) unsafe fn plan_udp_send_in(
 
     // 6. External IP: if `s` is NOT bound to `backing_ip`, leave untouched (zero overhead!).
     //    If `s` WAS bound to `backing_ip`, route out via a lazy companion OS UDP socket!
-    let bound_port = match crate::sys::lock(&SOCKETS).get(&s).copied() {
+    let bound_port = match SOCKETS.read().get(&s).copied() {
         Some(SockKind::VlanBound {
             is_udp: true, port, ..
         }) => Some(port),

@@ -83,23 +83,7 @@ pub(super) unsafe fn dispatch_udp_send(
         UdpSendKind::Wsa { sent, ov, done } => (sent, ov, done),
     };
     if crate::net::vlan::active() && !crate::net::vlan::bypassed() && !to.is_null() {
-        // PeerParty sockets that bypassed bind() (such as try_clone() duplicates) aren't
-        // in OWN_SOCKETS yet; detect them once on first send so vlan doesn't rewrite
-        // their replies before udp_target() runs.
-        let own = match crate::net::vlan::own_socket_cached(s) {
-            Some(own) => own,
-            None => {
-                let own = !crate::net::vlan::is_tracked_socket(s)
-                    && crate::net::vlan::caller_is_peerparty();
-                crate::net::vlan::note_socket_owner(s, own);
-                own
-            }
-        };
-        match if own {
-            crate::net::vlan::UdpSendAction::Pass
-        } else {
-            unsafe { crate::net::vlan::plan_udp_send(s, to, len) }
-        } {
+        match unsafe { crate::net::vlan::plan_udp_send(s, to, len) } {
             crate::net::vlan::UdpSendAction::Pass => {}
             crate::net::vlan::UdpSendAction::Refuse(err) => {
                 unsafe { windows_sys::Win32::Networking::WinSock::WSASetLastError(err) };
