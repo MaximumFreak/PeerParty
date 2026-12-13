@@ -62,6 +62,8 @@ impl Drop for InternalSubmitGuard {
 
 const MAX_DIMENSION: u32 = 16_384;
 const SLOT_WAIT_CAP_MS: u64 = 20;
+const VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO: u32 = 1_000_207_004;
+const VK_SEMAPHORE_WAIT_ANY_BIT: u32 = 1;
 const D3D11_BIND_SHADER_RESOURCE: u32 = 0x8;
 const D3D11_BIND_RENDER_TARGET: u32 = 0x20;
 const D3D11_BIND_UNORDERED_ACCESS: u32 = 0x80;
@@ -213,6 +215,9 @@ pub(super) struct VirtualSwapchain {
     images: Vec<(u64, u64)>,
     /// Imported `D3d11Ring::content_handle()` Vulkan timeline semaphore.
     content_sem: u64,
+    /// Imported `D3d11Ring::release_handle()` Vulkan timeline semaphore (optional; enables
+    /// event-driven `vkWaitSemaphores` in `vkAcquireNextImageKHR`).
+    release_sem: u64,
     is_concurrent: bool,
     retired: bool,
     reported_epoch: u64,
@@ -308,6 +313,7 @@ impl VirtualSwapchain {
             log!("video: virtual Vulkan swapchain timeline fence import failed; falling back");
             return None;
         };
+        let release_sem = vkcapture::import_fence(fx, more, dev, ring.release_handle() as usize).unwrap_or(0);
 
         let mut reported_epoch = 0u64;
         if capture::enabled() {
@@ -322,6 +328,7 @@ impl VirtualSwapchain {
             ring,
             images,
             content_sem,
+            release_sem,
             is_concurrent: info.sharing == 1,
             retired: false,
             reported_epoch,
@@ -414,6 +421,10 @@ impl VirtualSwapchain {
             unsafe { (fx.destroy_semaphore)(dev, self.content_sem, 0) };
             self.content_sem = 0;
         }
+        if self.release_sem != 0 {
+            unsafe { (fx.destroy_semaphore)(dev, self.release_sem, 0) };
+            self.release_sem = 0;
+        }
         for (img, mem) in self.images.drain(..) {
             unsafe {
                 (fx.destroy_image)(dev, img, 0);
@@ -460,13 +471,25 @@ pub(super) unsafe fn acquire(
     }
 
     let start = Instant::now();
+    let cap_deadline = start + Duration::from_millis(SLOT_WAIT_CAP_MS);
     let deadline = if timeout == 0 || timeout == u64::MAX {
         None
     } else {
         start.checked_add(Duration::from_nanos(timeout))
     };
+    let mut reading_yields = 0u32;
 
     let (slot_idx, signal_queue, default_family, submit_fn) = loop {
+        enum AcquireAttempt {
+            Picked(usize, Option<usize>, Option<u32>, unsafe extern "system" fn(usize, u32, *const SubmitInfo, u64) -> i32),
+            Wait {
+                wait_info: capture::SlotWaitInfo,
+                release_sem: u64,
+                wait_semaphores: Option<unsafe extern "system" fn(usize, *const vkcapture::SemaphoreWaitInfo, u64) -> i32>,
+                allow_busy_fallback: bool,
+            },
+        }
+
         let attempt = {
             let mut w = crate::sys::lock(&WORLD);
             let world = &mut *w;
@@ -503,22 +526,79 @@ pub(super) unsafe fn acquire(
                 let queue = vsc.present_queue.or_else(|| {
                     world.queues.iter().find(|(_, (qdev, _))| *qdev == dev).map(|(&q, _)| q)
                 });
-                Some((idx, queue, d.default_queue_family, fx.submit))
+                AcquireAttempt::Picked(idx, queue, d.default_queue_family, fx.submit)
             } else {
-                None
+                let wait_info = if live && !allow_busy_fallback {
+                    let slots = vsc.slots;
+                    capture::slot_wait_info_for(
+                        generation,
+                        SLOTS,
+                        |s| !slots[s].acquired && !slots[s].gpu_pending,
+                        released,
+                    )
+                } else {
+                    capture::SlotWaitInfo::default()
+                };
+                let wait_semaphores = d
+                    .capture
+                    .as_ref()
+                    .and_then(|c| c.more.as_ref())
+                    .and_then(|m| m.wait_semaphores);
+                AcquireAttempt::Wait {
+                    wait_info,
+                    release_sem: vsc.release_sem,
+                    wait_semaphores,
+                    allow_busy_fallback,
+                }
             }
         };
 
-        if let Some(picked) = attempt {
-            break picked;
-        }
+        let (wait_info, release_sem, wait_semaphores, allow_busy_fallback) = match attempt {
+            AcquireAttempt::Picked(idx, queue, fam, submit) => break (idx, queue, fam, submit),
+            AcquireAttempt::Wait { wait_info, release_sem, wait_semaphores, allow_busy_fallback } => {
+                (wait_info, release_sem, wait_semaphores, allow_busy_fallback)
+            }
+        };
         if timeout == 0 {
             return Some(VK_NOT_READY);
         }
-        if deadline.is_some_and(|d| Instant::now() >= d) {
+        let now = Instant::now();
+        if deadline.is_some_and(|d| now >= d) {
             return Some(VK_TIMEOUT);
         }
-        std::thread::sleep(Duration::from_millis(1));
+        if !allow_busy_fallback
+            && let Some(target_val) = wait_info.min_release_fence
+            && release_sem != 0
+            && let Some(wait_fn) = wait_semaphores
+        {
+            let wait_until = deadline.map_or(cap_deadline, |d| d.min(cap_deadline));
+            let rem_ns = wait_until.saturating_duration_since(now).as_nanos().min(u128::from(u64::MAX)) as u64;
+            if rem_ns > 0 {
+                reading_yields = 0;
+                let info = vkcapture::SemaphoreWaitInfo {
+                    s_type: VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
+                    next: 0,
+                    flags: VK_SEMAPHORE_WAIT_ANY_BIT,
+                    semaphore_count: 1,
+                    semaphores: &release_sem,
+                    values: &target_val,
+                };
+                let res = unsafe { wait_fn(dev, &info, rem_ns) };
+                if res == VK_SUCCESS || res == VK_TIMEOUT {
+                    continue;
+                }
+            }
+        }
+        if wait_info.has_reading_only && reading_yields < 4 {
+            reading_yields += 1;
+            std::thread::yield_now();
+        } else {
+            let max_sleep = Duration::from_millis(1);
+            let sleep_dur = deadline.map_or(max_sleep, |d| max_sleep.min(d.saturating_duration_since(Instant::now())));
+            if !sleep_dur.is_zero() {
+                std::thread::sleep(sleep_dur);
+            }
+        }
     };
 
     if semaphore != 0 || fence != 0 {

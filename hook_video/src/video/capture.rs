@@ -569,6 +569,65 @@ pub(super) fn is_slot_busy_for(generation: u32, slot: usize, release_completed: 
     .unwrap_or(false)
 }
 
+/// Summary of compositor release-fence wait state across candidate ring slots.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct SlotWaitInfo {
+    /// Lowest pending `RingHeader::released[slot]` fence value (`> release_completed`)
+    /// among eligible slots that are not currently being sampled (`reading`).
+    pub(super) min_release_fence: Option<u64>,
+    /// `true` when at least one eligible slot is currently marked in `reading` (so its
+    /// release-fence value has not been published yet).
+    pub(super) has_reading_only: bool,
+}
+
+/// Inspects `r` for `generation` across eligible slots in `0..slot_pool.min(SLOTS)` to
+/// find the lowest pending release-fence value (`> release_completed`) and whether any
+/// eligible slot is currently blocked only by `reading`.
+pub(super) fn slot_wait_info_in_ring(
+    r: &RingHeader,
+    generation: u32,
+    slot_pool: usize,
+    eligible: impl Fn(usize) -> bool,
+    release_completed: u64,
+) -> SlotWaitInfo {
+    let limit = slot_pool.min(SLOTS);
+    let reading = r.reading.load(Ordering::SeqCst);
+    let reading_slot = (reading != peerparty_protocol::frame_ring::NONE
+        && (reading >> 32) as u32 == generation)
+        .then_some((reading & 0xff) as usize);
+    let mut min_release_fence: Option<u64> = None;
+    let mut has_reading_only = false;
+    for slot in 0..limit {
+        if !eligible(slot) {
+            continue;
+        }
+        if reading_slot == Some(slot) {
+            has_reading_only = true;
+            continue;
+        }
+        if r.released_gen[slot].load(Ordering::SeqCst) == generation {
+            let val = r.released[slot].load(Ordering::SeqCst);
+            if val > release_completed {
+                min_release_fence = Some(min_release_fence.map_or(val, |cur| cur.min(val)));
+            }
+        }
+    }
+    SlotWaitInfo { min_release_fence, has_reading_only }
+}
+
+/// Inspects the active session ring for `generation` across eligible slots in
+/// `0..slot_pool.min(SLOTS)` to find the lowest pending release-fence value
+/// (`> release_completed`) and whether any eligible slot is currently in `reading`.
+pub(super) fn slot_wait_info_for(
+    generation: u32,
+    slot_pool: usize,
+    eligible: impl Fn(usize) -> bool,
+    release_completed: u64,
+) -> SlotWaitInfo {
+    with_ring(|r| slot_wait_info_in_ring(r, generation, slot_pool, eligible, release_completed))
+        .unwrap_or_default()
+}
+
 /// The set the session draws: the last one reported (0: none yet this setup), and when a
 /// frame of it was last published (`now_ms`).
 static CURRENT: AtomicU32 = AtomicU32::new(0);
@@ -929,6 +988,11 @@ impl D3d11Ring {
     /// The shared content fence's NT handle (for importing it into another API such as Vulkan).
     pub fn content_handle(&self) -> HANDLE {
         self.handles[SLOTS]
+    }
+
+    /// The shared release fence's NT handle (for importing it into another API such as Vulkan).
+    pub fn release_handle(&self) -> HANDLE {
+        self.handles[SLOTS + 1]
     }
 
     /// Advances and returns the next monotonically increasing content fence value.
@@ -1955,5 +2019,54 @@ pub(crate) mod tests {
         assert!(!should_cloak_pane(false, false, true, 0x1234), "solo mode never cloaks");
         assert!(!should_cloak_pane(false, true, false, 0x1234), "inactive/fallback compositor uncloaks");
         assert!(!should_cloak_pane(false, true, true, 0), "null hwnd never cloaks");
+    }
+
+    #[test]
+    fn slot_wait_info_finds_lowest_pending_fence_and_reading_state() {
+        let mut buf = [0u64; peerparty_protocol::frame_ring::BLOCK_SIZE / 8];
+        let hdr = unsafe { RingHeader::from_raw(buf.as_mut_ptr().cast(), peerparty_protocol::frame_ring::BLOCK_SIZE) }.unwrap();
+        hdr.init();
+        let ring_gen = 7u32;
+
+        // Fresh ring: nothing pending, nothing reading.
+        assert_eq!(
+            slot_wait_info_in_ring(hdr, ring_gen, SLOTS, |_| true, 0),
+            SlotWaitInfo { min_release_fence: None, has_reading_only: false }
+        );
+
+        // Two unreleased slots in the current generation + one from an older generation.
+        hdr.released_gen[0].store(ring_gen - 1, Ordering::SeqCst);
+        hdr.released[0].store(2, Ordering::SeqCst);
+        hdr.released_gen[1].store(ring_gen, Ordering::SeqCst);
+        hdr.released[1].store(9, Ordering::SeqCst);
+        hdr.released_gen[2].store(ring_gen, Ordering::SeqCst);
+        hdr.released[2].store(6, Ordering::SeqCst);
+        assert_eq!(
+            slot_wait_info_in_ring(hdr, ring_gen, SLOTS, |_| true, 4),
+            SlotWaitInfo { min_release_fence: Some(6), has_reading_only: false }
+        );
+
+        // Excluding slot 2 selects slot 1's fence value (9); completed >= 9 yields None.
+        assert_eq!(
+            slot_wait_info_in_ring(hdr, ring_gen, SLOTS, |s| s != 2, 4),
+            SlotWaitInfo { min_release_fence: Some(9), has_reading_only: false }
+        );
+        assert_eq!(
+            slot_wait_info_in_ring(hdr, ring_gen, SLOTS, |_| true, 9),
+            SlotWaitInfo { min_release_fence: None, has_reading_only: false }
+        );
+
+        // Slot 1 marked in `reading` while slot 2 has pending fence 6: reports both.
+        hdr.reading.store((u64::from(ring_gen) << 32) | 1, Ordering::SeqCst);
+        assert_eq!(
+            slot_wait_info_in_ring(hdr, ring_gen, SLOTS, |_| true, 4),
+            SlotWaitInfo { min_release_fence: Some(6), has_reading_only: true }
+        );
+
+        // 2-buffer pool (slots 0..2) with slot 0 excluded leaves only slot 1 (`reading`-only).
+        assert_eq!(
+            slot_wait_info_in_ring(hdr, ring_gen, 2, |s| s != 0, 4),
+            SlotWaitInfo { min_release_fence: None, has_reading_only: true }
+        );
     }
 }
