@@ -17,6 +17,12 @@ impl<T: Copy> StrKey<T> for (T, String) {
     }
 }
 
+impl<T: Copy> StrKey<T> for (T, Arc<str>) {
+    fn parts(&self) -> (T, &str) {
+        (self.0, &self.1)
+    }
+}
+
 impl<T: Copy> StrKey<T> for (T, &str) {
     fn parts(&self) -> (T, &str) {
         (self.0, self.1)
@@ -24,6 +30,12 @@ impl<T: Copy> StrKey<T> for (T, &str) {
 }
 
 impl<'a, T: Copy + 'a> Borrow<dyn StrKey<T> + 'a> for (T, String) {
+    fn borrow(&self) -> &(dyn StrKey<T> + 'a) {
+        self
+    }
+}
+
+impl<'a, T: Copy + 'a> Borrow<dyn StrKey<T> + 'a> for (T, Arc<str>) {
     fn borrow(&self) -> &(dyn StrKey<T> + 'a) {
         self
     }
@@ -80,6 +92,8 @@ pub enum ChanState {
 
 pub(super) struct Chan {
     pub(super) state: ChanState,
+    /// Interned socket name shared with queued [`Packet`]s and [`Inbox`] keys.
+    pub(super) socket: Arc<str>,
     pub(super) delayed: Vec<(u8, bool, Vec<u8>)>,
     pub(super) delayed_bytes: usize,
     /// What went each way since the last traffic report, and when last (`ChanTraffic`).
@@ -87,9 +101,10 @@ pub(super) struct Chan {
 }
 
 impl Chan {
-    pub(super) fn new(state: ChanState) -> Chan {
+    pub(super) fn new(state: ChanState, socket: impl Into<Arc<str>>) -> Chan {
         Chan {
             state,
+            socket: socket.into(),
             delayed: Vec::new(),
             delayed_bytes: 0,
             traffic: ChanTraffic::default(),
@@ -145,14 +160,22 @@ impl ChanTraffic {
     }
 
     fn note_got(&mut self, bytes: usize) {
+        self.note_got_at(bytes, Instant::now());
+    }
+
+    fn note_got_at(&mut self, bytes: usize, now: Instant) {
         self.got += 1;
         self.got_bytes += bytes as u64;
-        self.last_got = Some(Instant::now());
+        self.last_got = Some(now);
     }
 
     fn note_read(&mut self) {
-        self.read += 1;
-        self.last_read = Some(Instant::now());
+        self.note_read_at(1, Instant::now());
+    }
+
+    fn note_read_at(&mut self, count: u64, now: Instant) {
+        self.read += count;
+        self.last_read = Some(now);
     }
 
     /// Whether anything went either way since the last report.
@@ -220,7 +243,7 @@ pub(super) fn size_text(n: u64) -> String {
 #[derive(Default)]
 pub(super) struct Inbox {
     /// By (channel, socket); emptied ones may stay (`KEPT_EMPTY_QUEUES`).
-    pub(super) queues: HashMap<(u8, String), VecDeque<(u64, Packet)>>,
+    pub(super) queues: HashMap<(u8, Arc<str>), VecDeque<(u64, Packet)>>,
     pub(super) next: u64,
     pub(super) len: usize,
     pub(super) bytes: usize,
@@ -239,6 +262,11 @@ pub(super) struct Inbox {
 impl Inbox {
     pub(super) fn push(&mut self, p: Packet) {
         self.push_capped(p, INBOX_MAX_PACKETS, INBOX_MAX_BYTES);
+    }
+
+    /// Pushes `p` without signalling `arrived` (caller signals once per batch).
+    pub(super) fn push_quiet(&mut self, p: Packet) {
+        self.push_capped_inner(p, INBOX_MAX_PACKETS, INBOX_MAX_BYTES, false);
     }
 
     /// Whether a public player has room for another packet of `data_len` bytes within
@@ -263,6 +291,10 @@ impl Inbox {
     }
 
     pub(super) fn push_capped(&mut self, p: Packet, max_n: usize, max_bytes: usize) {
+        self.push_capped_inner(p, max_n, max_bytes, true);
+    }
+
+    fn push_capped_inner(&mut self, p: Packet, max_n: usize, max_bytes: usize, notify: bool) {
         self.bytes += p.data.len();
         self.len += 1;
         let e = self.per_peer.entry(p.peer).or_default();
@@ -270,13 +302,13 @@ impl Inbox {
         e.1 += p.data.len();
         let n = self.next;
         self.next += 1;
-        if let Some(q) = self.queues.get_mut(by(&(p.channel, p.socket.as_str()))) {
+        if let Some(q) = self.queues.get_mut(by(&(p.channel, p.socket.as_ref()))) {
             q.push_back((n, p));
         } else {
             self.queues
-                .insert((p.channel, p.socket.clone()), VecDeque::from([(n, p)]));
+                .insert((p.channel, Arc::clone(&p.socket)), VecDeque::from([(n, p)]));
         }
-        if self.waiting > 0 {
+        if notify && self.waiting > 0 {
             self.arrived.notify_all();
         }
         while self.len > max_n || (self.bytes > max_bytes && self.len > 1) {
@@ -295,6 +327,9 @@ impl Inbox {
         channel: Option<u8>,
         want: impl Fn(&str) -> bool,
     ) -> Option<&VecDeque<(u64, Packet)>> {
+        if self.len == 0 {
+            return None;
+        }
         self.queues
             .iter()
             .filter(|((ch, socket), q)| {
@@ -321,6 +356,18 @@ impl Inbox {
         channel: Option<u8>,
         want: impl Fn(&str) -> bool,
     ) -> Option<Packet> {
+        if self.len == 0 {
+            return None;
+        }
+        if self.queues.len() == 1 {
+            let ((ch, socket), q) = self.queues.iter_mut().next()?;
+            if q.is_empty() || channel.is_some_and(|c| c != *ch) || !want(socket) {
+                return None;
+            }
+            let (_, p) = q.pop_front()?;
+            self.forget(&p);
+            return Some(p);
+        }
         let many = self.queues.len() > KEPT_EMPTY_QUEUES;
         let (k, q) = self
             .queues
@@ -336,6 +383,69 @@ impl Inbox {
         }
         self.forget(&p);
         Some(p)
+    }
+
+    /// Drains up to `limit` packets on sockets `want` accepts into `out` in arrival order.
+    /// Fast-paths the common case where only one matching queue is non-empty.
+    pub(super) fn take_batch(
+        &mut self,
+        channel: Option<u8>,
+        limit: usize,
+        want: impl Fn(&str) -> bool,
+        out: &mut Vec<Packet>,
+    ) -> usize {
+        if self.len == 0 || limit == 0 {
+            return 0;
+        }
+        let start = out.len();
+        let mut sole: Option<(u8, Arc<str>)> = None;
+        let mut matches = 0usize;
+        for ((ch, socket), q) in &self.queues {
+            if !q.is_empty() && channel.is_none_or(|c| c == *ch) && want(socket) {
+                matches += 1;
+                if matches == 1 {
+                    sole = Some((*ch, Arc::clone(socket)));
+                } else {
+                    break;
+                }
+            }
+        }
+        match matches {
+            0 => 0,
+            1 => {
+                let Some(key) = sole else { return 0 };
+                let many = self.queues.len() > KEPT_EMPTY_QUEUES;
+                let mut emptied = false;
+                if let Some(q) = self.queues.get_mut(&key) {
+                    let take_n = limit.min(q.len());
+                    out.reserve(take_n);
+                    for _ in 0..take_n {
+                        let Some((_, p)) = q.pop_front() else {
+                            break;
+                        };
+                        out.push(p);
+                    }
+                    emptied = q.is_empty();
+                }
+                if emptied && many {
+                    self.queues.remove(&key);
+                }
+                let drained = out.len() - start;
+                for p in &out[start..] {
+                    self.forget(p);
+                }
+                drained
+            }
+            _ => {
+                for _ in 0..limit {
+                    let Some(p) = self.take(channel, &want) else {
+                        break;
+                    };
+                    out.push(p);
+                }
+                out.len() - start
+            }
+        }
     }
 
     /// Takes a packet that left the inbox off the counts.
@@ -429,8 +539,10 @@ impl Lan {
             if !auto_accept {
                 return SendResult::NoChannel;
             }
-            s.chans
-                .insert((peer, socket.to_string()), Chan::new(ChanState::Pending));
+            s.chans.insert(
+                (peer, socket.to_string()),
+                Chan::new(ChanState::Pending, socket),
+            );
             s.send_to(
                 peer,
                 &Msg::ChanRequest {
@@ -527,7 +639,7 @@ impl Lan {
                 },
             ),
             None => {
-                s.chans.insert(key, Chan::new(ChanState::Pending));
+                s.chans.insert(key, Chan::new(ChanState::Pending, socket));
                 s.send_to(
                     peer,
                     &Msg::ChanRequest {
@@ -623,7 +735,7 @@ impl Lan {
     ) -> Option<Packet> {
         let mut s = self.inner.state.lock();
         let p = s.inbox.take(channel, want)?;
-        if let Some(c) = s.chans.get_mut(by(&(p.peer, p.socket.as_str()))) {
+        if let Some(c) = s.chans.get_mut(by(&(p.peer, p.socket.as_ref()))) {
             c.traffic.note_read();
         }
         Some(p)
@@ -643,16 +755,30 @@ impl Lan {
         }
         let mut s = self.inner.state.lock();
         let start = out.len();
-        for _ in 0..limit {
-            let Some(p) = s.inbox.take(channel, &want) else {
-                break;
-            };
-            if let Some(c) = s.chans.get_mut(by(&(p.peer, p.socket.as_str()))) {
-                c.traffic.note_read();
-            }
-            out.push(p);
+        let drained = s.inbox.take_batch(channel, limit, want, out);
+        if drained == 0 {
+            return 0;
         }
-        out.len() - start
+        let now = Instant::now();
+        let mut run_peer = out[start].peer;
+        let mut run_socket = Arc::clone(&out[start].socket);
+        let mut run_count = 1u64;
+        for p in &out[start + 1..] {
+            if p.peer == run_peer && p.socket == run_socket {
+                run_count += 1;
+            } else {
+                if let Some(c) = s.chans.get_mut(by(&(run_peer, run_socket.as_ref()))) {
+                    c.traffic.note_read_at(run_count, now);
+                }
+                run_peer = p.peer;
+                run_socket = Arc::clone(&p.socket);
+                run_count = 1;
+            }
+        }
+        if let Some(c) = s.chans.get_mut(by(&(run_peer, run_socket.as_ref()))) {
+            c.traffic.note_read_at(run_count, now);
+        }
+        drained
     }
 
     /// `peer`, its connection's state, what went over our channels with it since the
@@ -810,7 +936,7 @@ impl State {
             .collect();
         if !drop_keys.is_empty() {
             self.inbox
-                .retain(|p| !drop_keys.contains(&(p.peer, p.socket.clone())));
+                .retain(|p| !drop_keys.contains(by(&(p.peer, p.socket.as_ref()))));
         }
     }
 
@@ -831,12 +957,11 @@ impl State {
         // (a disconnect) is often sent just before it leaves.
         if local {
             self.inbox
-                .retain(|p| !(p.peer == key.0 && p.socket == key.1));
+                .retain(|p| !(p.peer == key.0 && p.socket.as_ref() == key.1.as_str()));
         } else {
-            let has_unread =
-                self.inbox.queues.iter().any(|((_, socket), q)| {
-                    socket == &key.1 && q.iter().any(|(_, p)| p.peer == key.0)
-                });
+            let has_unread = self.inbox.queues.iter().any(|((_, socket), q)| {
+                socket.as_ref() == key.1.as_str() && q.iter().any(|(_, p)| p.peer == key.0)
+            });
             if has_unread {
                 let now = Instant::now();
                 if let Some((_, at)) = self.closed_unread.iter_mut().find(|(k, _)| *k == key) {
@@ -867,7 +992,8 @@ impl State {
                 let key = (from, socket.clone());
                 match self.chans.get(&key).map(|c| c.state) {
                     None => {
-                        self.chans.insert(key, Chan::new(ChanState::Requested));
+                        self.chans
+                            .insert(key, Chan::new(ChanState::Requested, socket.as_str()));
                         self.events
                             .push_back(Event::ChanRequest { peer: from, socket });
                     }
@@ -900,7 +1026,7 @@ impl State {
                     c.traffic.note_got(data.len());
                     let p = Packet {
                         peer: from,
-                        socket,
+                        socket: Arc::clone(&c.socket),
                         channel,
                         data,
                         ordered,
@@ -912,8 +1038,10 @@ impl State {
                     }
                 }
                 None => {
-                    self.chans
-                        .insert((from, socket.clone()), Chan::new(ChanState::Requested));
+                    self.chans.insert(
+                        (from, socket.clone()),
+                        Chan::new(ChanState::Requested, socket.as_str()),
+                    );
                     self.events
                         .push_back(Event::ChanRequest { peer: from, socket });
                 }
@@ -926,40 +1054,54 @@ impl State {
 
     /// Borrowed fast path for `Msg::ChanData`, avoiding `String`/`Vec<u8>` allocations
     /// when the channel isn't open or a public player's inbox share is full.
-    pub(super) fn handle_chan_data(
+    /// Returns `true` when a packet was pushed to `self.inbox`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn handle_chan_data_at(
         &mut self,
         from: PeerId,
         socket: &str,
         channel: u8,
         data: &[u8],
         ordered: bool,
-    ) {
+        now: Instant,
+        notify: bool,
+    ) -> bool {
         match self.chans.get_mut(by(&(from, socket))) {
             Some(c) if c.state == ChanState::Open => {
-                c.traffic.note_got(data.len());
+                c.traffic.note_got_at(data.len(), now);
                 if self.peers.get(&from).is_some_and(|p| p.stranger)
                     && !self.inbox.stranger_fits(from, data.len())
                 {
                     self.inbox.over_share += 1;
-                    return;
+                    return false;
                 }
                 let p = Packet {
                     peer: from,
-                    socket: socket.to_owned(),
+                    socket: Arc::clone(&c.socket),
                     channel,
                     data: data.to_vec(),
                     ordered,
                 };
-                self.inbox.push(p);
+                if notify {
+                    self.inbox.push(p);
+                } else {
+                    self.inbox.push_quiet(p);
+                }
+                true
             }
             None => {
-                let socket = socket.to_owned();
-                self.chans
-                    .insert((from, socket.clone()), Chan::new(ChanState::Requested));
-                self.events
-                    .push_back(Event::ChanRequest { peer: from, socket });
+                let socket_str = socket.to_owned();
+                self.chans.insert(
+                    (from, socket_str.clone()),
+                    Chan::new(ChanState::Requested, socket),
+                );
+                self.events.push_back(Event::ChanRequest {
+                    peer: from,
+                    socket: socket_str,
+                });
+                false
             }
-            Some(_) => {}
+            Some(_) => false,
         }
     }
 }

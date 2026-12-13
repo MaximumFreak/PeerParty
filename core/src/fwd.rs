@@ -33,7 +33,7 @@
 //! trust most, and of those the one here longest (`Lan::peers_by_standing`): a public
 //! player can't take over the address a friend or a LAN player already answers at.
 
-use crate::sync::{Condvar, Mutex};
+use crate::sync::{Condvar, Mutex, RwLock};
 use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -467,9 +467,13 @@ struct Tcp {
 }
 
 #[derive(Default)]
-struct St {
+struct UdpRoutes {
     udp: HashMap<(PeerId, u16, u16), Arc<Alias>>,
     by_addr: HashMap<SocketAddr, Arc<Alias>>,
+}
+
+#[derive(Default)]
+struct St {
     tcp: HashMap<(PeerId, String), Arc<Tcp>>,
     /// Client-side TCP listeners handed out by `tcp_dest`: local listener addr -> (id, original stand-in dest).
     tcp_dests: HashMap<SocketAddrV4, (u64, SocketAddrV4)>,
@@ -496,6 +500,10 @@ struct St {
 pub struct Forwarder {
     lan: Lan,
     st: Mutex<St>,
+    /// Read-mostly UDP alias routing tables (`udp` and `by_addr`), kept separate from
+    /// `st` so per-packet `udp_dest` / `udp_from` lookups don't contend with the pump thread.
+    /// Lock order: never acquire `st` while holding `udp_routes`.
+    udp_routes: RwLock<UdpRoutes>,
     me: Weak<Forwarder>,
     pumping: AtomicBool,
     /// The pump thread's (`ensure_pump`): it holds the forwarder only by `me`, a moment
@@ -570,6 +578,7 @@ impl Forwarder {
         Arc::new_cyclic(|me| Forwarder {
             lan,
             st: Mutex::new(St::default()),
+            udp_routes: RwLock::new(UdpRoutes::default()),
             me: me.clone(),
             pumping: AtomicBool::new(false),
             pump: Arc::new(Pump::default()),
@@ -846,20 +855,21 @@ impl Forwarder {
         } else {
             return None;
         };
-        let (peer, existing) = {
+        let peer = {
             let mut st = self.st.lock();
-            let peer = self.peer_at_locked(&mut st, ip, vlan_lookup)?;
-            let key = (peer, dest.port(), local);
-            let existing = st
-                .udp
-                .get(&key)
-                .filter(|a| !a.dead.load(Ordering::Relaxed))
-                .map(|a| {
-                    a.touch();
-                    a.addr
-                });
-            (peer, existing)
+            self.peer_at_locked(&mut st, ip, vlan_lookup)?
         };
+        let key = (peer, dest.port(), local);
+        let existing = self
+            .udp_routes
+            .read()
+            .udp
+            .get(&key)
+            .filter(|a| !a.dead.load(Ordering::Relaxed))
+            .map(|a| {
+                a.touch();
+                a.addr
+            });
         self.ensure_pump();
         if let Some(addr) = existing {
             return Some(addr);
@@ -872,8 +882,8 @@ impl Forwarder {
     /// What our game should see as the sender of a datagram from `from`: the peer's
     /// stand-in and port, when `from` is one of our aliases.
     pub fn udp_from(&self, from: SocketAddr) -> Option<SocketAddrV4> {
-        let st = self.st.lock();
-        let a = st.by_addr.get(&from)?;
+        let routes = self.udp_routes.read();
+        let a = routes.by_addr.get(&from)?;
         Some(SocketAddrV4::new(a.shown, a.remote))
     }
 
@@ -964,25 +974,26 @@ impl Forwarder {
                 self.refresh_relay_flags();
             }
             Event::PeerLeft(peer) => {
-                let (tcps, aliases): (Vec<_>, Vec<_>) = {
+                let tcps: Vec<_> = {
                     let mut st = self.st.lock();
                     st.connecting.retain(|(p, _)| p != peer);
                     st.pub_udp_budget.remove(peer);
                     self.sync_incoming_tcp(&st);
                     self.tcp_cv.notify_all();
-                    (
-                        st.tcp
-                            .values()
-                            .filter(|t| t.peer == *peer)
-                            .cloned()
-                            .collect(),
-                        st.udp
-                            .values()
-                            .filter(|a| a.peer == *peer)
-                            .cloned()
-                            .collect(),
-                    )
+                    st.tcp
+                        .values()
+                        .filter(|t| t.peer == *peer)
+                        .cloned()
+                        .collect()
                 };
+                let aliases: Vec<_> = self
+                    .udp_routes
+                    .read()
+                    .udp
+                    .values()
+                    .filter(|a| a.peer == *peer)
+                    .cloned()
+                    .collect();
                 self.refresh_relay_flags();
                 tcps.iter().for_each(|t| t.kill());
                 aliases
@@ -1011,7 +1022,7 @@ impl Forwarder {
     pub fn forwarded_peer(&self, game_sees: SocketAddr) -> Option<PeerId> {
         // The alias knows its peer: not through its stand-in address, which two peers
         // can share and which `peer_at` reads from a list that may not have it yet.
-        if let Some(a) = self.st.lock().by_addr.get(&game_sees) {
+        if let Some(a) = self.udp_routes.read().by_addr.get(&game_sees) {
             return Some(a.peer);
         }
         self.forwarded_tcp_peer(game_sees)
@@ -1052,8 +1063,9 @@ impl Forwarder {
 
     /// Streams and aliases alive (tests, the overlay).
     pub fn counts(&self) -> (usize, usize) {
-        let st = self.st.lock();
-        (st.tcp.len(), st.udp.len())
+        let tcp = self.st.lock().tcp.len();
+        let udp = self.udp_routes.read().udp.len();
+        (tcp, udp)
     }
 
     fn find_tcp(&self, peer: PeerId, socket: &str) -> Option<Arc<Tcp>> {
@@ -1341,7 +1353,7 @@ impl Forwarder {
 
     fn alias(&self, peer: PeerId, remote: u16, local: u16, shown: Ipv4Addr) -> Option<Arc<Alias>> {
         let key = (peer, remote, local);
-        if let Some(a) = self.st.lock().udp.get(&key)
+        if let Some(a) = self.udp_routes.read().udp.get(&key)
             && !a.dead.load(Ordering::Relaxed)
         {
             return Some(a.clone());
@@ -1351,17 +1363,17 @@ impl Forwarder {
             .map_or(IpAddr::V4(Ipv4Addr::LOCALHOST), |p| p.udp_target());
         let me = self.arc()?;
         let is_public = self.lan.peer_trust(peer).is_none_or(|t| t == Trust::Public);
-        let mut st = self.st.lock();
-        if let Some(a) = st.udp.get(&key)
+        let mut routes = self.udp_routes.write();
+        if let Some(a) = routes.udp.get(&key)
             && !a.dead.load(Ordering::Relaxed)
         {
             return Some(a.clone());
         }
-        if st.udp.keys().filter(|(p, _, _)| *p == peer).count() >= MAX_UDP_PER_PEER {
+        if routes.udp.keys().filter(|(p, _, _)| *p == peer).count() >= MAX_UDP_PER_PEER {
             return None;
         }
         if is_public {
-            let total_pub = st
+            let total_pub = routes
                 .udp
                 .keys()
                 .filter(|(p, _, _)| self.lan.peer_trust(*p).is_none_or(|t| t == Trust::Public))
@@ -1389,9 +1401,9 @@ impl Forwarder {
             dead: AtomicBool::new(false),
             _own: crate::own::udp(addr.port()),
         });
-        st.udp.insert(key, a.clone());
-        st.by_addr.insert(addr, a.clone());
-        drop(st);
+        routes.udp.insert(key, a.clone());
+        routes.by_addr.insert(addr, a.clone());
+        drop(routes);
         let a2 = a.clone();
         let spawned = thread::Builder::new()
             .name("peerparty-ipfwd-udp".into())
@@ -1409,26 +1421,30 @@ impl Forwarder {
                     }
                 }
                 a2.dead.store(true, Ordering::Relaxed);
-                let mut st = me.st.lock();
-                if st.udp.get(&key).is_some_and(|x| Arc::ptr_eq(x, &a2)) {
-                    st.udp.remove(&key);
+                let mut routes = me.udp_routes.write();
+                if routes.udp.get(&key).is_some_and(|x| Arc::ptr_eq(x, &a2)) {
+                    routes.udp.remove(&key);
                 }
-                if st
+                if routes
                     .by_addr
                     .get(&a2.addr)
                     .is_some_and(|x| Arc::ptr_eq(x, &a2))
                 {
-                    st.by_addr.remove(&a2.addr);
+                    routes.by_addr.remove(&a2.addr);
                 }
             });
         if spawned.is_err() {
             a.dead.store(true, Ordering::Relaxed);
-            let mut st = self.st.lock();
-            if st.udp.get(&key).is_some_and(|x| Arc::ptr_eq(x, &a)) {
-                st.udp.remove(&key);
+            let mut routes = self.udp_routes.write();
+            if routes.udp.get(&key).is_some_and(|x| Arc::ptr_eq(x, &a)) {
+                routes.udp.remove(&key);
             }
-            if st.by_addr.get(&a.addr).is_some_and(|x| Arc::ptr_eq(x, &a)) {
-                st.by_addr.remove(&a.addr);
+            if routes
+                .by_addr
+                .get(&a.addr)
+                .is_some_and(|x| Arc::ptr_eq(x, &a))
+            {
+                routes.by_addr.remove(&a.addr);
             }
             return None;
         }
@@ -1509,7 +1525,7 @@ impl Forwarder {
     }
 
     fn packet(&self, p: Packet, cache: &mut PacketCache) {
-        if p.socket == UDP_SOCKET {
+        if p.socket.as_ref() == UDP_SOCKET {
             if p.channel != DATA {
                 return;
             }
@@ -1527,8 +1543,8 @@ impl Forwarder {
                 // looked up. (Looked up always, a socket opened since the tables were last
                 // read lost the answer to its first datagram.)
                 let existing = self
-                    .st
-                    .lock()
+                    .udp_routes
+                    .read()
                     .udp
                     .get(&key)
                     .filter(|a| !a.dead.load(Ordering::Relaxed))

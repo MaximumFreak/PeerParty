@@ -441,6 +441,9 @@ pub(super) struct Session {
     pub(super) path_rx: Instant,
     /// The peer's IPv6 addresses (F_ADDRS6), checked.
     pub(super) alt: Vec<SocketAddr>,
+    /// Incremented whenever `alt` changes so `Shared::alt_sessions` can be synced after
+    /// releasing `SessionSlot::inner`.
+    pub(super) alt_gen: u64,
     pub(super) probe_until: Option<Instant>,
     pub(super) next_probe: Instant,
     pub(super) next_advert: Instant,
@@ -693,6 +696,7 @@ impl Session {
             path: addr,
             path_rx: now,
             alt: Vec::new(),
+            alt_gen: 0,
             probe_until: None,
             next_probe: now,
             next_advert: now,
@@ -999,14 +1003,36 @@ fn deliver_bytes(
     Ok(())
 }
 
-fn remove_slot_from_map(sh: &Shared, addr: SocketAddr, slot: &Arc<SessionSlot>) -> bool {
-    let mut ss = sh.sessions.write();
-    if ss.get(&addr).is_some_and(|cur| Arc::ptr_eq(cur, slot)) {
-        ss.remove(&addr);
-        true
-    } else {
-        false
+fn sync_alt_sessions(
+    sh: &Shared,
+    key: SocketAddr,
+    slot: &Arc<SessionSlot>,
+    new_alt: &[SocketAddr],
+) {
+    let mut alts = sh.alt_sessions.write();
+    alts.retain(|_, (_, cur)| !Arc::ptr_eq(cur, slot));
+    for &a in new_alt {
+        alts.insert(a, (key, slot.clone()));
     }
+}
+
+fn prune_alt_sessions(sh: &Shared, slot: &Arc<SessionSlot>) {
+    let mut alts = sh.alt_sessions.write();
+    alts.retain(|_, (_, cur)| !Arc::ptr_eq(cur, slot));
+}
+
+fn remove_slot_from_map(sh: &Shared, addr: SocketAddr, slot: &Arc<SessionSlot>) -> bool {
+    let removed = {
+        let mut ss = sh.sessions.write();
+        if ss.get(&addr).is_some_and(|cur| Arc::ptr_eq(cur, slot)) {
+            ss.remove(&addr);
+            true
+        } else {
+            false
+        }
+    };
+    prune_alt_sessions(sh, slot);
+    removed
 }
 
 /// Moves `slot` from `key_addr` to `from` in `sh.sessions` when a predicted-port
@@ -1105,6 +1131,7 @@ fn try_handle_data_on_slot(
             redact::addr(pkt.from)
         )));
     }
+    let alt_gen_before = s.alt_gen;
     let r = frames(&mut s, cx, plain, pkt.now, acts);
     // Acknowledgements may have opened the window for data waiting, or asked for a
     // resend: sent now, not at the next tick. (An acknowledgement alone waits for
@@ -1114,9 +1141,13 @@ fn try_handle_data_on_slot(
     }
     match r {
         Ok(()) => {
+            let new_alt = (s.alt_gen != alt_gen_before && !s.removed).then(|| s.alt.clone());
             let notify = s.stream.backlog() < stream::MAX_QUEUED
                 && slot.drain_waiters.load(Ordering::Relaxed) > 0;
             drop(s);
+            if let Some(new_alt) = new_alt {
+                sync_alt_sessions(sh, key, slot, &new_alt);
+            }
             if notify {
                 slot.drained.notify_all();
             }
@@ -1320,28 +1351,40 @@ pub(super) fn on_packet_relayed_into(
                         }
                     }
                 }
-                let mut ss = sh.sessions.write();
-                if let Some((old_addr, old_slot)) = evicted
-                    && ss
-                        .get(&old_addr)
-                        .is_some_and(|cur| Arc::ptr_eq(cur, &old_slot))
-                {
-                    ss.remove(&old_addr);
-                    acts.push(Act::Ended(old_addr, false));
+                let evicted_slot = {
+                    let mut ss = sh.sessions.write();
+                    let evicted_slot = if let Some((old_addr, old_slot)) = evicted
+                        && ss
+                            .get(&old_addr)
+                            .is_some_and(|cur| Arc::ptr_eq(cur, &old_slot))
+                    {
+                        ss.remove(&old_addr);
+                        acts.push(Act::Ended(old_addr, false));
+                        Some(old_slot)
+                    } else {
+                        None
+                    };
+                    let slot = if let Some(cur) = ss.get(&from).cloned() {
+                        Some(cur)
+                    } else if ss.len() >= sh.max_sessions {
+                        None
+                    } else {
+                        acts.push(Act::Log(format!("{} is punching through to us", tag())));
+                        let mut sess = Session::new(from, sh.epoch(), now, true, sh.mode());
+                        sess.set_relay_token(relay_token);
+                        let new_slot = SessionSlot::new(sess);
+                        ss.insert(from, new_slot.clone());
+                        Some(new_slot)
+                    };
+                    (evicted_slot, slot)
+                };
+                if let Some(old_slot) = evicted_slot.0 {
+                    prune_alt_sessions(sh, &old_slot);
                 }
-                if let Some(cur) = ss.get(&from).cloned() {
-                    cur
-                } else {
-                    if ss.len() >= sh.max_sessions {
-                        return;
-                    }
-                    acts.push(Act::Log(format!("{} is punching through to us", tag())));
-                    let mut sess = Session::new(from, sh.epoch(), now, true, sh.mode());
-                    sess.set_relay_token(relay_token);
-                    let new_slot = SessionSlot::new(sess);
-                    ss.insert(from, new_slot.clone());
-                    new_slot
-                }
+                let Some(slot) = evicted_slot.1 else {
+                    return;
+                };
+                slot
             };
             let mut s = slot.inner.lock();
             if s.removed {
@@ -1376,12 +1419,15 @@ pub(super) fn on_packet_relayed_into(
                     sess.send_confirm(&mut cx, now);
                     sess.send_init(&mut cx, now);
                     let new_slot = SessionSlot::new(sess);
-                    let mut ss = sh.sessions.write();
-                    if !sh.stop.load(Ordering::Relaxed)
-                        && ss.get(&from).is_none_or(|cur| Arc::ptr_eq(cur, &slot))
                     {
-                        ss.insert(from, new_slot);
+                        let mut ss = sh.sessions.write();
+                        if !sh.stop.load(Ordering::Relaxed)
+                            && ss.get(&from).is_none_or(|cur| Arc::ptr_eq(cur, &slot))
+                        {
+                            ss.insert(from, new_slot);
+                        }
                     }
+                    prune_alt_sessions(sh, &slot);
                     return;
                 }
                 if !s.set_peer(&cx, blob) {
@@ -1745,13 +1791,10 @@ pub(super) fn on_packet_relayed_into(
                 };
                 try_handle_data_on_slot(sh, from, &slot, pkt, &mut cx, acts);
             } else if from.is_ipv6() {
-                let candidates: Vec<(SocketAddr, Arc<SessionSlot>)> = sh
-                    .sessions
-                    .read()
-                    .iter()
-                    .map(|(k, v)| (*k, v.clone()))
-                    .collect();
-                for (k, slot) in candidates {
+                // Drop the read guard before `try_handle_data_on_slot`, which may write
+                // `alt_sessions` on `F_ADDRS6` or session removal.
+                let hit = sh.alt_sessions.read().get(&from).cloned();
+                if let Some((k, slot)) = hit {
                     let pkt = DataPkt {
                         from,
                         c,
@@ -1760,9 +1803,7 @@ pub(super) fn on_packet_relayed_into(
                         now,
                         require_alt: true,
                     };
-                    if try_handle_data_on_slot(sh, k, &slot, pkt, &mut cx, acts) {
-                        break;
-                    }
+                    try_handle_data_on_slot(sh, k, &slot, pkt, &mut cx, acts);
                 }
             }
         }
@@ -1850,7 +1891,7 @@ pub(super) fn frames(
                 let body = p.get(1..1 + n * 18).ok_or("bad addresses")?;
                 p = &p[1 + n * 18..];
                 if cx.sock6.is_some() {
-                    s.alt = body
+                    let new_alt: Vec<SocketAddr> = body
                         .as_chunks::<18>()
                         .0
                         .iter()
@@ -1863,6 +1904,10 @@ pub(super) fn frames(
                         .filter(|a| usable_v6(*a, cx.allow_private))
                         .take(MAX_ALT)
                         .collect();
+                    if new_alt != s.alt {
+                        s.alt = new_alt;
+                        s.alt_gen = s.alt_gen.wrapping_add(1);
+                    }
                     if s.path != s.addr && !s.alt.contains(&s.path) {
                         s.set_path(s.addr);
                     }
@@ -2089,6 +2134,10 @@ pub(super) fn tick_sessions_into(
                 }
             }
         }
+        {
+            let mut alts = sh.alt_sessions.write();
+            alts.retain(|_, (_, cur)| !remove.iter().any(|(_, s, _, _, _)| Arc::ptr_eq(cur, s)));
+        }
         for (addr, _, bridge, was_up, why) in remove {
             if !why.is_empty() {
                 acts.push(Act::Log(why));
@@ -2173,6 +2222,7 @@ mod tests {
             },
             stop: AtomicBool::new(false),
             sessions: RwLock::new(HashMap::new()),
+            alt_sessions: RwLock::new(HashMap::new()),
             workers: Arc::new(Workers::default()),
             naps: Naps::default(),
             ended: Mutex::new(Vec::new()),
@@ -2880,5 +2930,138 @@ mod tests {
             ss.get(&predicted)
                 .is_some_and(|c| Arc::ptr_eq(c, &live_slot))
         );
+    }
+
+    #[test]
+    fn alt_sessions_indexes_ipv6_data_lookup_and_prunes_on_update_and_removal() {
+        let now = Instant::now();
+        let mut cfg = Config::new(RoomCode::generate());
+        cfg.allow_private = true;
+        let sock = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let sock6 = UdpSocket::bind((Ipv6Addr::LOCALHOST, 0)).ok();
+        let Some(sock6) = sock6 else {
+            return;
+        };
+        let local_port = sock.local_addr().unwrap().port();
+        let me_id = PeerId([1; 16]);
+        let sh = Arc::new(Shared {
+            _own: Vec::new(),
+            room_id: cfg.room.room_id(),
+            init_key: cfg.room.init_key(),
+            psk: cfg.room.psk(),
+            disc: Mutex::new(Disc {
+                dht: None,
+                next_lookup: now,
+                started: now,
+                stun_servers: Vec::new(),
+                stun_tx: HashMap::new(),
+                stun_mapped: HashMap::new(),
+                next_stun: now,
+                cands: HashMap::new(),
+                statics: Vec::new(),
+                selves: HashSet::new(),
+                banned: HashMap::new(),
+                given_up: HashMap::new(),
+                next_resolve: now,
+                next_save: now + Duration::from_secs(60),
+                relay: RelayState::Unconfigured,
+                relay_peers: HashMap::new(),
+            }),
+            cfg,
+            host: Arc::new(DummyHost(me_id)),
+            sock,
+            sock6: Some(sock6),
+            own6: Mutex::new((None, Vec::new())),
+            local_port,
+            me: PeerInfo {
+                id: me_id,
+                game: "test:g".into(),
+                name: "me".into(),
+            },
+            stop: AtomicBool::new(false),
+            sessions: RwLock::new(HashMap::new()),
+            alt_sessions: RwLock::new(HashMap::new()),
+            workers: Arc::new(Workers::default()),
+            naps: Naps::default(),
+            ended: Mutex::new(Vec::new()),
+            next_gen: Mutex::new(0),
+            pubs: None,
+            limit: Mutex::new(public::RateLimit::new(PUBLIC_INIT_BURST, PUBLIC_INIT_RATE)),
+            max_sessions: MAX_SESSIONS,
+            blocked_addrs: Mutex::new(HashMap::new()),
+            cooldown: Mutex::new(HashMap::new()),
+            recent_blocks: Mutex::new(Vec::new()),
+            mapping: Mutex::new(None),
+            map_note: Mutex::new(None),
+            stop_mapping: AtomicBool::new(false),
+            full_logged: Mutex::new(HashSet::new()),
+            room_sig: Some(RoomSig {
+                key: Arc::new(public::IdentityKey::generate()),
+            }),
+            cookie_jar: CookieJar::new(now, COOKIE_FOR),
+            cookies: Mutex::new(public::RateLimit::new(COOKIE_BURST, COOKIE_RATE)),
+            relay_addr: Mutex::new(None),
+            relay_addr_v4: AtomicU64::new(0),
+            relay_room_tag: [0; 16],
+            relay_token: [0; 16],
+            nat_stride: AtomicI32::new(0),
+        });
+
+        let v4: SocketAddr = "127.0.0.1:41000".parse().unwrap();
+        let v6_a: SocketAddr = "[::1]:42001".parse().unwrap();
+        let v6_b: SocketAddr = "[::1]:42002".parse().unwrap();
+        let peer_eph = Ephemeral::new();
+        let mut sess = Session::new(v4, 1, now, false, Mode::Room);
+        let keys_peer = Keys::derive(&sh.psk, &peer_eph, &sess.eph.blob).unwrap();
+        let keys_ours = Keys::derive(&sh.psk, &sess.eph, &peer_eph.blob).unwrap();
+        sess.handshake.confirm(Some((peer_eph.blob, keys_ours)));
+        let slot = SessionSlot::new(sess);
+        sh.sessions.write().insert(v4, slot.clone());
+
+        let seal_pkt = |counter: u64, plain: &[u8]| {
+            let mut p = head(T_DATA).to_vec();
+            p.extend_from_slice(&counter.to_le_bytes());
+            let sealed = keys_peer.seal(counter, &p, plain);
+            p.extend_from_slice(&sealed);
+            p
+        };
+        let encode_addrs6 = |addrs: &[SocketAddr]| {
+            let mut f = vec![F_ADDRS6, addrs.len() as u8];
+            for a in addrs {
+                if let SocketAddr::V6(v6) = a {
+                    f.extend_from_slice(&v6.ip().octets());
+                    f.extend_from_slice(&v6.port().to_le_bytes());
+                }
+            }
+            f
+        };
+
+        // Advertise v6_a via F_ADDRS6 over v4 -> alt_sessions indexes v6_a.
+        let mut pkt1 = seal_pkt(1, &encode_addrs6(&[v6_a]));
+        on_packet(&sh, v4, &mut pkt1, now);
+        assert!(
+            sh.alt_sessions
+                .read()
+                .get(&v6_a)
+                .is_some_and(|(k, s)| *k == v4 && Arc::ptr_eq(s, &slot))
+        );
+
+        // Sending a T_DATA packet from v6_a resolves via alt_sessions in O(1) and switches path.
+        let mut ping = vec![F_PING];
+        ping.extend_from_slice(&123u64.to_le_bytes());
+        let mut pkt2 = seal_pkt(2, &ping);
+        on_packet(&sh, v6_a, &mut pkt2, now);
+        assert_eq!(slot.inner.lock().path, v6_a);
+
+        // Updating F_ADDRS6 over v6_a itself must not deadlock on alt_sessions, and
+        // prunes v6_a while indexing v6_b.
+        let mut pkt3 = seal_pkt(3, &encode_addrs6(&[v6_b]));
+        on_packet(&sh, v6_a, &mut pkt3, now);
+        assert!(!sh.alt_sessions.read().contains_key(&v6_a));
+        assert!(sh.alt_sessions.read().contains_key(&v6_b));
+
+        // Removing the slot prunes v6_b from alt_sessions.
+        assert!(remove_slot_from_map(&sh, v4, &slot));
+        assert!(sh.alt_sessions.read().is_empty());
     }
 }

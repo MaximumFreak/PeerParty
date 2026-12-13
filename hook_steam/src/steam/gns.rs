@@ -818,7 +818,65 @@ fn hand_out(
     Box::into_raw(o) as *mut Message
 }
 
-/// Takes up to `max` data messages for the connections `sockets` picks.
+/// Single-connection fast path for `ReceiveMessagesOnConnection`: avoids `Vec`, `HashMap`,
+/// and scanning `s.conns`, and drains LAN packets in one lock via `receive_batch_where`.
+fn receive_conn(h: u32, out: *mut *mut Message, max: i32) -> i32 {
+    let mut n = 0;
+    let socket = {
+        let mut s = crate::sys::lock(&S);
+        let Some(c) = s.conns.get_mut(&h) else {
+            return -1;
+        };
+        if out.is_null() || max <= 0 {
+            return 0;
+        }
+        while n < max {
+            let Some(data) = c.local.pop_front() else {
+                break;
+            };
+            c.received += 1;
+            let (num, user, from) = (c.received, c.user_data, remote_of(c));
+            unsafe { *out.add(n as usize) = hand_out(data, h, from, 0, num, user) };
+            n += 1;
+        }
+        if n >= max || c.peer.is_none() {
+            return n;
+        }
+        c.socket.clone()
+    };
+    let Some(lan) = lan() else { return n };
+    let limit = (max - n) as usize;
+    let mut pkts = Vec::new();
+    lan.receive_batch_where(Some(DATA), limit, |sock| sock == socket, &mut pkts);
+    if pkts.is_empty() {
+        return n;
+    }
+    for p in &mut pkts {
+        crate::steam::lan::ids_in(p.peer, &mut p.data);
+    }
+    let (mut num, user, remote) = {
+        let mut s = crate::sys::lock(&S);
+        let Some(c) = s.conns.get_mut(&h) else {
+            return n;
+        };
+        let base = c.received;
+        c.received += pkts.len() as i64;
+        (base, c.user_data, c.remote_id)
+    };
+    for p in pkts {
+        num += 1;
+        let from = if remote != 0 {
+            remote
+        } else {
+            steam_id(p.peer)
+        };
+        unsafe { *out.add(n as usize) = hand_out(p.data, h, from, 0, num, user) };
+        n += 1;
+    }
+    n
+}
+
+/// Takes up to `max` data messages for the connections `pick` selects.
 fn receive(out: *mut *mut Message, max: i32, pick: impl Fn(&State, u32) -> bool) -> i32 {
     if out.is_null() || max <= 0 {
         return 0;
@@ -827,46 +885,80 @@ fn receive(out: *mut *mut Message, max: i32, pick: impl Fn(&State, u32) -> bool)
     // Socket pairs and in-process loopback first: their messages never touch the LAN.
     {
         let mut s = crate::sys::lock(&S);
-        let handles: Vec<u32> = s.conns.keys().copied().filter(|h| pick(&s, *h)).collect();
-        for h in handles {
-            while n < max {
-                let Some(c) = s.conns.get_mut(&h) else { break };
-                let Some(data) = c.local.pop_front() else {
-                    break;
-                };
-                c.received += 1;
-                let (num, user, from) = (c.received, c.user_data, remote_of(c));
-                unsafe { *out.add(n as usize) = hand_out(data, h, from, 0, num, user) };
-                n += 1;
+        if s.conns
+            .iter()
+            .any(|(h, c)| !c.local.is_empty() && pick(&s, *h))
+        {
+            let handles: Vec<u32> = s
+                .conns
+                .iter()
+                .filter(|(h, c)| !c.local.is_empty() && pick(&s, **h))
+                .map(|(h, _)| *h)
+                .collect();
+            for h in handles {
+                while n < max {
+                    let Some(c) = s.conns.get_mut(&h) else { break };
+                    let Some(data) = c.local.pop_front() else {
+                        break;
+                    };
+                    c.received += 1;
+                    let (num, user, from) = (c.received, c.user_data, remote_of(c));
+                    unsafe { *out.add(n as usize) = hand_out(data, h, from, 0, num, user) };
+                    n += 1;
+                }
             }
         }
+    }
+    if n >= max {
+        return n;
     }
     let Some(lan) = lan() else { return n };
     // The connections' sockets, once a call (not once a message): one closed meanwhile
     // is passed over below, one opened meanwhile is read by the next call.
-    let sockets: HashMap<String, u32> = if n < max {
+    let sockets: HashMap<String, u32> = {
         let s = crate::sys::lock(&S);
         s.conns
             .iter()
             .filter(|(h, c)| c.peer.is_some() && pick(&s, **h))
             .map(|(h, c)| (c.socket.clone(), *h))
             .collect()
-    } else {
-        HashMap::new()
     };
-    while n < max && !sockets.is_empty() {
-        let Some(mut p) = lan.receive_where(Some(DATA), |sock| sockets.contains_key(sock)) else {
-            break;
-        };
+    if sockets.is_empty() {
+        return n;
+    }
+    let limit = (max - n) as usize;
+    let mut pkts = Vec::new();
+    lan.receive_batch_where(
+        Some(DATA),
+        limit,
+        |sock| sockets.contains_key(sock),
+        &mut pkts,
+    );
+    if pkts.is_empty() {
+        return n;
+    }
+    for p in &mut pkts {
         crate::steam::lan::ids_in(p.peer, &mut p.data);
-        let h = sockets[&p.socket];
-        let (num, user, remote) = {
-            let mut s = crate::sys::lock(&S);
+    }
+    let mut meta: Vec<Option<(u32, i64, i64, u64)>> = Vec::with_capacity(pkts.len());
+    {
+        let mut s = crate::sys::lock(&S);
+        for p in &pkts {
+            let Some(&h) = sockets.get(p.socket.as_ref()) else {
+                meta.push(None);
+                continue;
+            };
             let Some(c) = s.conns.get_mut(&h) else {
+                meta.push(None);
                 continue;
             };
             c.received += 1;
-            (c.received, c.user_data, c.remote_id)
+            meta.push(Some((h, c.received, c.user_data, c.remote_id)));
+        }
+    }
+    for (p, m) in pkts.into_iter().zip(meta) {
+        let Some((h, num, user, remote)) = m else {
+            continue;
         };
         let from = if remote != 0 {
             remote
@@ -1222,10 +1314,7 @@ vtable_group! {
             if crate::sys::lock(&S).conns.contains_key(&h) { OK } else { INVALID_PARAM }
         }
         "ReceiveMessagesOnConnection" fn receive_on_connection(_this: usize, h: u32, out: *mut *mut Message, max: i32) -> i32 {
-            if !crate::sys::lock(&S).conns.contains_key(&h) {
-                return -1;
-            }
-            receive(out, max, |_, c| c == h)
+            receive_conn(h, out, max)
         }
         "ReceiveMessagesOnListenSocket~3" fn receive_on_listen(_this: usize, l: u32, out: *mut *mut Message, max: i32) -> i32 {
             if !crate::sys::lock(&S).listens.contains_key(&l) {
@@ -1601,7 +1690,7 @@ pub fn tick() {
             let h = s
                 .conns
                 .iter()
-                .find(|(_, c)| c.peer == Some(p.peer) && c.socket == p.socket)
+                .find(|(_, c)| c.peer == Some(p.peer) && c.socket.as_str() == p.socket.as_ref())
                 .map(|(h, _)| *h);
             if let Some(h) = h
                 && p.data.len() >= 4
@@ -2053,5 +2142,56 @@ mod tests {
         let mut out = [0i64; 3];
         send_many(3, msgs.as_ptr(), out.as_mut_ptr(), false);
         assert_eq!(out, [-(INVALID_PARAM as i64); 3]);
+    }
+
+    #[test]
+    fn receive_conn_fast_path_and_multi_conn_receive_behave_consistently() {
+        let mut out = [std::ptr::null_mut::<Message>(); 4];
+        assert_eq!(receive_conn(999_999, out.as_mut_ptr(), 4), -1);
+
+        let port = 43542u16;
+        let lh = listen(None, Some(port), 0, false);
+        let addr = ip_addr(
+            Some(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)),
+            port,
+        );
+        let hc = unsafe { connect_ip(0, &addr, 0, std::ptr::null()) };
+        let hs = {
+            let s = crate::sys::lock(&S);
+            s.conns[&hc].pair.expect("loopback server handle")
+        };
+        assert_eq!(unsafe { accept_connection(0, hs) }, OK);
+
+        // Empty local queue returns 0 without error on both paths.
+        assert_eq!(receive_conn(hs, out.as_mut_ptr(), 4), 0);
+        assert_eq!(receive_conn(hs, std::ptr::null_mut(), 4), 0);
+        assert_eq!(receive_conn(hs, out.as_mut_ptr(), 0), 0);
+        assert_eq!(
+            receive(out.as_mut_ptr(), 4, |s, c| s
+                .conns
+                .get(&c)
+                .is_some_and(|c| c.listen == lh)),
+            0
+        );
+
+        // Multi-message burst on receive_conn drains in order and increments received.
+        assert_eq!(send(hc, b"m1", SEND_RELIABLE).0, OK);
+        assert_eq!(send(hc, b"m2", SEND_RELIABLE).0, OK);
+        assert_eq!(receive_conn(hs, out.as_mut_ptr(), 4), 2);
+        for (i, want) in [b"m1".as_slice(), b"m2".as_slice()].iter().enumerate() {
+            let m = unsafe { &*out[i] };
+            assert_eq!(
+                unsafe { std::slice::from_raw_parts(m.data, m.size as usize) },
+                *want
+            );
+            assert_eq!(m.number, (i + 1) as i64);
+            unsafe { (m.release.unwrap())(out[i]) };
+        }
+        assert_eq!(crate::sys::lock(&S).conns[&hs].received, 2);
+
+        assert!(close_conn(&mut crate::sys::lock(&S), hc, 0, "done"));
+        assert!(close_conn(&mut crate::sys::lock(&S), hs, 0, "done"));
+        crate::sys::lock(&S).listens.remove(&lh);
+        flush();
     }
 }

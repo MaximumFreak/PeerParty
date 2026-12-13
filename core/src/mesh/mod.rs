@@ -54,7 +54,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use board::Board;
-use datagram::{UdpRecvBuf, handle_datagram, parse_datagram, pump_udp_once};
+use datagram::{UdpRecvBuf, handle_datagram_into, parse_datagram, pump_udp_once};
 use transport::{Transport, handshake};
 
 use crate::id::PeerId;
@@ -84,6 +84,15 @@ const MAX_HANDSHAKES: usize = 128;
 /// an engine with a shorter one (`TestTiming`).
 pub(crate) const LAN_UPGRADE_EVERY: Duration = Duration::from_secs(15);
 
+/// One borrowed `Msg::ChanData` datagram queued for batched delivery to [`Sink::chan_data_batch`].
+pub(crate) struct ChanDataItem<'a> {
+    pub(crate) conn: Arc<Conn>,
+    pub(crate) socket: &'a str,
+    pub(crate) channel: u8,
+    pub(crate) reliable: bool,
+    pub(crate) data: &'a [u8],
+}
+
 pub(crate) trait Sink: Send + Sync + 'static {
     /// A handshaken connection. Returns false when we already have a better one: the
     /// new one is then retired, not cut, so what the peer already sent on it arrives.
@@ -102,6 +111,18 @@ pub(crate) trait Sink: Send + Sync + 'static {
             },
             false,
         );
+    }
+    /// Batched borrowed fast path for unreliable `Msg::ChanData` datagrams.
+    fn chan_data_batch(&self, items: &[ChanDataItem<'_>]) {
+        for item in items {
+            self.chan_data(
+                &item.conn,
+                item.socket,
+                item.channel,
+                item.reliable,
+                item.data,
+            );
+        }
     }
     fn disconnected(&self, conn: &Arc<Conn>);
     fn knows(&self, peer: PeerId) -> bool;
@@ -268,16 +289,41 @@ impl Mesh {
 
     /// Delivers an authenticated datagram received over a direct in-process tunnel.
     pub fn deliver_dgram(&self, mesh_addr: SocketAddr, d: &[u8]) {
-        let Some((kind, peer, body)) = parse_datagram(d) else {
-            return;
-        };
-        let Some(conn) = self.sink.conn(peer) else {
-            return;
-        };
-        if conn.addr != mesh_addr {
+        self.deliver_dgrams(&[(mesh_addr, d)]);
+    }
+
+    /// Delivers a batch of authenticated datagrams received over direct in-process tunnels,
+    /// coalescing `Msg::ChanData` frames into a single [`Sink::chan_data_batch`] call.
+    pub fn deliver_dgrams(&self, dgrams: &[(SocketAddr, &[u8])]) {
+        if dgrams.is_empty() {
             return;
         }
-        handle_datagram(kind, peer, body, None, false, &conn, &self.data, &self.sink);
+        let mut out = Vec::with_capacity(dgrams.len());
+        let mut last_conn: Option<(PeerId, Arc<Conn>)> = None;
+        for &(mesh_addr, d) in dgrams {
+            let Some((kind, peer, body)) = parse_datagram(d) else {
+                continue;
+            };
+            let conn = match &last_conn {
+                Some((p, c)) if *p == peer => c.clone(),
+                _ => {
+                    let Some(c) = self.sink.conn(peer) else {
+                        continue;
+                    };
+                    last_conn = Some((peer, c.clone()));
+                    c
+                }
+            };
+            if conn.addr != mesh_addr {
+                continue;
+            }
+            handle_datagram_into(
+                kind, peer, body, None, false, &conn, &self.data, &self.sink, &mut out,
+            );
+        }
+        if !out.is_empty() {
+            self.sink.chan_data_batch(&out);
+        }
     }
 
     /// Turns LAN beacons and the same-PC board on or off while running.

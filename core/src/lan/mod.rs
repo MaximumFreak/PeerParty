@@ -170,7 +170,7 @@ pub enum LobbyError {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Packet {
     pub peer: PeerId,
-    pub socket: String,
+    pub socket: Arc<str>,
     pub channel: u8,
     pub data: Vec<u8>,
     /// Arrived over the connection's ordered, reliable stream (TCP), rather than as a
@@ -1148,6 +1148,9 @@ impl inet::Host for InetHost {
     }
     fn tunnel_dgram(&self, mesh: SocketAddr, data: &[u8]) {
         self.mesh.deliver_dgram(mesh, data);
+    }
+    fn tunnel_dgrams(&self, dgrams: &[(SocketAddr, &[u8])]) {
+        self.mesh.deliver_dgrams(dgrams);
     }
     fn tunnel_up(&self, mesh: SocketAddr, t: inet::Tunnel) {
         self.inner.register_tunnel(mesh, t, None);
@@ -2398,57 +2401,105 @@ impl Inner {
     /// Mirrors `receive_one` for `Msg::ChanData` without allocating owned `String`/`Vec<u8>`
     /// fields until a packet is actually queued into the inbox or opens a new channel request.
     fn receive_chan_data(&self, conn: &Arc<Conn>, socket: &str, channel: u8, data: &[u8]) {
-        let public = self.is_public(conn);
-        if public {
-            if !self.public_voice.load(std::sync::atomic::Ordering::Relaxed) && voice_socket(socket)
-            {
-                self.note_drop(
+        self.receive_chan_data_batch(&[crate::mesh::ChanDataItem {
+            conn: conn.clone(),
+            socket,
+            channel,
+            reliable: false,
+            data,
+        }]);
+    }
+
+    /// Batched fast path for unreliable `Msg::ChanData` datagrams: acquires `Inner::state`
+    /// once per UDP burst, stamps a single `Instant::now()`, pushes all packets, and calls
+    /// `arrived.notify_all()` at most once.
+    fn receive_chan_data_batch(&self, items: &[crate::mesh::ChanDataItem<'_>]) {
+        if items.is_empty() {
+            return;
+        }
+        let public_voice = self.public_voice.load(std::sync::atomic::Ordering::Relaxed);
+        let now = Instant::now();
+        let mut drops: Vec<(PeerId, String, &'static str)> = Vec::new();
+        let mut inbox_logs: Vec<(PeerId, u64, u64, u64, u64)> = Vec::new();
+        {
+            let mut s = self.state.lock();
+            let mut pushed = false;
+            for item in items {
+                let conn = &item.conn;
+                let socket = item.socket;
+                let public = self.is_public(conn);
+                if public {
+                    if !public_voice && voice_socket(socket) {
+                        drops.push((
+                            conn.peer,
+                            socket.to_owned(),
+                            "voice from a public player ignored: voice chat with public players is off",
+                        ));
+                        continue;
+                    }
+                    if socket.len() > PUBLIC_SOCKET_BYTES {
+                        drops.push((
+                            conn.peer,
+                            "a channel".to_owned(),
+                            "ignored: its name is too long to be one of ours",
+                        ));
+                        continue;
+                    }
+                    if !s.chans.contains_key(by(&(conn.peer, socket)))
+                        && s.chans.keys().filter(|(p, _)| *p == conn.peer).count()
+                            >= PUBLIC_CHANNELS
+                    {
+                        drops.push((
+                            conn.peer,
+                            "channels".to_owned(),
+                            "a new one ignored: this public player has as many open as one may have",
+                        ));
+                        continue;
+                    }
+                }
+                let Some(p) = s.peers.get(&conn.peer) else {
+                    continue;
+                };
+                let current = Arc::ptr_eq(&p.conn, conn);
+                let prior = p.prior.iter().any(|x| Arc::ptr_eq(&x.conn, conn));
+                if !current
+                    && !prior
+                    && (!conn.retired() || self.rank_of(conn) != rank(p.trust, p.relayed))
+                {
+                    continue;
+                }
+                let (dropped, over) = (s.inbox.dropped, s.inbox.over_share);
+                if s.handle_chan_data_at(
                     conn.peer,
                     socket,
-                    "voice from a public player ignored: voice chat with public players is off",
-                );
-                return;
+                    item.channel,
+                    item.data,
+                    false,
+                    now,
+                    false,
+                ) {
+                    pushed = true;
+                }
+                if s.inbox.dropped != dropped || s.inbox.over_share != over {
+                    inbox_logs.push((
+                        conn.peer,
+                        dropped,
+                        over,
+                        s.inbox.dropped,
+                        s.inbox.over_share,
+                    ));
+                }
             }
-            if socket.len() > PUBLIC_SOCKET_BYTES {
-                self.note_drop(
-                    conn.peer,
-                    "a channel",
-                    "ignored: its name is too long to be one of ours",
-                );
-                return;
+            if pushed && s.inbox.waiting > 0 {
+                s.inbox.arrived.notify_all();
             }
         }
-        let mut s = self.state.lock();
-        if public
-            && !s.chans.contains_key(by(&(conn.peer, socket)))
-            && s.chans.keys().filter(|(p, _)| *p == conn.peer).count() >= PUBLIC_CHANNELS
-        {
-            drop(s);
-            self.note_drop(
-                conn.peer,
-                "channels",
-                "a new one ignored: this public player has as many open as one may have",
-            );
-            return;
+        for (peer, socket, why) in drops {
+            self.note_drop(peer, &socket, why);
         }
-        let Some(p) = s.peers.get_mut(&conn.peer) else {
-            return;
-        };
-        let current = Arc::ptr_eq(&p.conn, conn);
-        let prior = p.prior.iter().any(|x| Arc::ptr_eq(&x.conn, conn));
-        if !current && !prior && (!conn.retired() || self.rank_of(conn) != rank(p.trust, p.relayed))
-        {
-            return;
+        for (peer, dropped, over, now_dropped, now_over) in inbox_logs {
+            self.log_inbox_drops(peer, dropped, over, now_dropped, now_over);
         }
-        let (dropped, over) = (s.inbox.dropped, s.inbox.over_share);
-        s.handle_chan_data(conn.peer, socket, channel, data, false);
-        self.log_inbox_drops(
-            conn.peer,
-            dropped,
-            over,
-            s.inbox.dropped,
-            s.inbox.over_share,
-        );
     }
 
     fn log_inbox_drops(
@@ -2627,6 +2678,10 @@ impl Sink for Inner {
 
     fn chan_data(&self, conn: &Arc<Conn>, socket: &str, channel: u8, _reliable: bool, data: &[u8]) {
         self.receive_chan_data(conn, socket, channel, data);
+    }
+
+    fn chan_data_batch(&self, items: &[crate::mesh::ChanDataItem<'_>]) {
+        self.receive_chan_data_batch(items);
     }
 
     fn disconnected(&self, conn: &Arc<Conn>) {
