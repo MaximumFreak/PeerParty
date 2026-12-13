@@ -309,26 +309,38 @@ pub fn udp_buffers(sock: &UdpSocket, bytes: i32) {
 
 /// Drains up to `bufs.len()` immediately-available datagrams from `sock` without blocking
 /// or mutating socket flags, appending `(base_idx + i, len, from)` to `out`.
+///
+/// On Windows Winsock, `ioctlsocket(FIONREAD)` on a `SOCK_DGRAM` socket returns the total
+/// payload bytes queued across all pending datagrams (never more than what is queued, and
+/// capped at the socket receive buffer). Tracking the remaining unread byte budget lets a
+/// burst drain with a single `FIONREAD` check instead of calling `WSAPoll` before every
+/// `recv_from`, while re-checking whenever the budget reaches zero so `recv_from` never
+/// blocks.
 pub fn recv_batch_nonblocking(
     sock: &UdpSocket,
     bufs: &mut [Vec<u8>],
     base_idx: usize,
     out: &mut Vec<(usize, usize, SocketAddr)>,
 ) {
-    use windows_sys::Win32::Networking::WinSock::{POLLRDNORM, SOCKET, WSAPOLLFD, WSAPoll};
+    use windows_sys::Win32::Networking::WinSock::{FIONREAD, SOCKET, ioctlsocket};
+    if bufs.is_empty() {
+        return;
+    }
     let fd = sock.as_raw_socket() as SOCKET;
+    let mut remaining = 0usize;
     for (i, buf) in bufs.iter_mut().enumerate() {
-        let mut pfd = WSAPOLLFD {
-            fd,
-            events: POLLRDNORM,
-            revents: 0,
-        };
-        let ready = unsafe { WSAPoll(&mut pfd, 1, 0) };
-        if ready <= 0 || (pfd.revents & POLLRDNORM) == 0 {
-            break;
+        if remaining == 0 {
+            let mut avail = 0u32;
+            if unsafe { ioctlsocket(fd, FIONREAD, &mut avail) } != 0 || avail == 0 {
+                break;
+            }
+            remaining = avail as usize;
         }
         match sock.recv_from(buf) {
-            Ok((n, from)) => out.push((base_idx + i, n, from)),
+            Ok((n, from)) => {
+                out.push((base_idx + i, n, from));
+                remaining = remaining.saturating_sub(n);
+            }
             Err(_) => break,
         }
     }
@@ -596,5 +608,73 @@ mod tests {
             keepalive_ms(Duration::from_secs(u64::from(u32::MAX))),
             u32::MAX
         );
+    }
+
+    #[test]
+    fn recv_batch_nonblocking_drains_zero_one_and_burst_without_blocking() {
+        use std::time::Instant;
+
+        let rx = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        rx.set_read_timeout(Some(Duration::from_millis(500)))
+            .unwrap();
+        let tx = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let dst = rx.local_addr().unwrap();
+        let src = tx.local_addr().unwrap();
+
+        let mut bufs: Vec<Vec<u8>> = (0..32).map(|_| vec![0u8; 2048]).collect();
+        let mut out = Vec::with_capacity(32);
+
+        // 0 queued packets: returns immediately without blocking.
+        let t0 = Instant::now();
+        recv_batch_nonblocking(&rx, &mut bufs, 0, &mut out);
+        assert!(out.is_empty());
+        assert!(t0.elapsed() < Duration::from_millis(200));
+
+        // 1 queued packet: drains exactly 1 and stops without blocking.
+        tx.send_to(b"hello", dst).unwrap();
+        let t0 = Instant::now();
+        recv_batch_nonblocking(&rx, &mut bufs, 3, &mut out);
+        assert_eq!(out, vec![(3, 5, src)]);
+        assert_eq!(&bufs[0][..5], b"hello");
+        assert!(t0.elapsed() < Duration::from_millis(200));
+
+        // 16 queued packets of varying sizes: drains all 16 without blocking when empty.
+        let sizes = [
+            1usize, 7, 13, 32, 64, 128, 255, 512, 777, 1024, 1200, 19, 3, 400, 88, 16,
+        ];
+        for (i, &sz) in sizes.iter().enumerate() {
+            let payload = vec![i as u8; sz];
+            tx.send_to(&payload, dst).unwrap();
+        }
+        out.clear();
+        let t0 = Instant::now();
+        recv_batch_nonblocking(&rx, &mut bufs, 1, &mut out);
+        assert_eq!(out.len(), sizes.len());
+        for (i, &(idx, len, from)) in out.iter().enumerate() {
+            assert_eq!(idx, 1 + i);
+            assert_eq!(len, sizes[i]);
+            assert_eq!(from, src);
+            assert!(bufs[i][..len].iter().all(|&b| b == i as u8));
+        }
+        assert!(t0.elapsed() < Duration::from_millis(200));
+
+        // 0-byte datagram followed by a non-empty datagram: both drain without blocking.
+        tx.send_to(&[], dst).unwrap();
+        tx.send_to(b"after-empty", dst).unwrap();
+        out.clear();
+        let t0 = Instant::now();
+        recv_batch_nonblocking(&rx, &mut bufs, 0, &mut out);
+        assert_eq!(out, vec![(0, 0, src), (1, 11, src)]);
+        assert_eq!(&bufs[1][..11], b"after-empty");
+        assert!(t0.elapsed() < Duration::from_millis(200));
+
+        // Oversized datagram (WSAEMSGSIZE) breaks cleanly without blocking.
+        let mut small_bufs = vec![vec![0u8; 4], vec![0u8; 4]];
+        tx.send_to(&[0xAB; 32], dst).unwrap();
+        out.clear();
+        let t0 = Instant::now();
+        recv_batch_nonblocking(&rx, &mut small_bufs, 0, &mut out);
+        assert!(out.is_empty());
+        assert!(t0.elapsed() < Duration::from_millis(200));
     }
 }
