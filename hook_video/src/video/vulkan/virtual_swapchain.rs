@@ -27,9 +27,12 @@ static NEXT_VIRTUAL_HANDLE: AtomicU64 = AtomicU64::new(VIRTUAL_SWAPCHAIN_HANDLE_
 
 /// Fast-path flag indicating at least one virtual Vulkan swapchain is alive.
 pub(super) static HAS_VIRTUAL_SWAPCHAIN: AtomicBool = AtomicBool::new(false);
-/// Serializes queue submissions across threads while a virtual swapchain is active so
-/// `vkAcquireNextImageKHR`'s empty sync submit never races with the game's `vkQueueSubmit`.
-pub(super) static VIRTUAL_SUBMIT_LOCK: Mutex<()> = Mutex::new("video.vk.virtual_submit", ());
+/// Per-`VkQueue` mutex map serializing queue submissions on the same queue while a
+/// virtual swapchain is active so `vkAcquireNextImageKHR`'s empty sync submit and
+/// virtual present submits never race with the game's `vkQueueSubmit*` on that queue,
+/// without serializing independent queues (e.g. async compute/transfer vs. graphics).
+static QUEUE_SUBMIT_LOCKS: LazyLock<RwLock<HashMap<usize, Arc<Mutex<()>>>>> =
+    LazyLock::new(|| RwLock::new(HashMap::new()));
 
 thread_local! {
     static IN_INTERNAL_SUBMIT: Cell<bool> = const { Cell::new(false) };
@@ -39,8 +42,40 @@ pub(super) fn in_internal_submit() -> bool {
     IN_INTERNAL_SUBMIT.with(Cell::get)
 }
 
-pub(super) fn with_submit_lock<R>(f: impl FnOnce() -> R) -> R {
-    let _qguard = crate::sys::lock(&VIRTUAL_SUBMIT_LOCK);
+pub(super) fn ensure_queue_submit_lock(queue: usize) {
+    if QUEUE_SUBMIT_LOCKS.read().contains_key(&queue) {
+        return;
+    }
+    QUEUE_SUBMIT_LOCKS
+        .write()
+        .entry(queue)
+        .or_insert_with(|| Arc::new(Mutex::new("video.vk.queue_submit", ())));
+}
+
+pub(super) fn forget_queue_submit_locks(queues: &[usize]) {
+    if queues.is_empty() {
+        return;
+    }
+    let mut map = QUEUE_SUBMIT_LOCKS.write();
+    for q in queues {
+        map.remove(q);
+    }
+}
+
+fn queue_submit_lock(queue: usize) -> Arc<Mutex<()>> {
+    if let Some(lock) = QUEUE_SUBMIT_LOCKS.read().get(&queue) {
+        return Arc::clone(lock);
+    }
+    let mut map = QUEUE_SUBMIT_LOCKS.write();
+    Arc::clone(
+        map.entry(queue)
+            .or_insert_with(|| Arc::new(Mutex::new("video.vk.queue_submit", ()))),
+    )
+}
+
+pub(super) fn with_queue_submit_lock<R>(queue: usize, f: impl FnOnce() -> R) -> R {
+    let qlock = queue_submit_lock(queue);
+    let _qguard = crate::sys::lock(qlock.as_ref());
     let _internal = InternalSubmitGuard::enter();
     f()
 }
@@ -727,15 +762,13 @@ pub(super) unsafe fn acquire(
                 std::ptr::null()
             },
         };
-        let sync_res = {
-            let _qguard = crate::sys::lock(&VIRTUAL_SUBMIT_LOCK);
-            let _internal = InternalSubmitGuard::enter();
+        let sync_res = with_queue_submit_lock(queue, || {
             if semaphore != 0 {
                 unsafe { submit_fn(queue, 1, &submit_info, fence) }
             } else {
                 unsafe { submit_fn(queue, 0, std::ptr::null(), fence) }
             }
-        };
+        });
         if sync_res != VK_SUCCESS {
             let mut w = crate::sys::lock(&WORLD);
             if let Some(vsc) = w.virtual_swaps.get_mut(&swapchain) {
@@ -949,9 +982,7 @@ pub(super) fn present_slot(
         signals: signals_ptr,
     };
 
-    let submit_ok = {
-        let _qguard = crate::sys::lock(&VIRTUAL_SUBMIT_LOCK);
-        let _internal = InternalSubmitGuard::enter();
+    let submit_ok = with_queue_submit_lock(queue, || {
         let begin = BeginInfo {
             s_type: 42,
             next: 0,
@@ -974,7 +1005,7 @@ pub(super) fn present_slot(
         } else {
             false
         }
-    };
+    });
 
     {
         let mut w = crate::sys::lock(&WORLD);

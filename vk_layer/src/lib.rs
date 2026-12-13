@@ -87,7 +87,7 @@ mod linux {
     use std::ffi::{CStr, c_char, c_void};
     use std::ptr;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, MutexGuard, OnceLock};
+    use std::sync::{Arc, MutexGuard, OnceLock, RwLockReadGuard, RwLockWriteGuard};
     use std::time::{Duration, Instant};
 
     use crate::ffi::ffi_fn;
@@ -108,6 +108,24 @@ mod linux {
 
         pub(crate) fn lock(&self) -> MutexGuard<'_, T> {
             self.0.lock().unwrap_or_else(|e| e.into_inner())
+        }
+    }
+
+    /// Non-poisoning reader-writer lock wrapper for read-heavy lookup maps so a caught
+    /// panic inside a Vulkan entry point cannot permanently poison layer state.
+    pub(crate) struct RwLock<T>(std::sync::RwLock<T>);
+
+    impl<T> RwLock<T> {
+        pub(crate) const fn new(v: T) -> Self {
+            Self(std::sync::RwLock::new(v))
+        }
+
+        pub(crate) fn read(&self) -> RwLockReadGuard<'_, T> {
+            self.0.read().unwrap_or_else(|e| e.into_inner())
+        }
+
+        pub(crate) fn write(&self) -> RwLockWriteGuard<'_, T> {
+            self.0.write().unwrap_or_else(|e| e.into_inner())
         }
     }
 
@@ -194,7 +212,7 @@ mod linux {
         virtual_swapchain_enabled: bool,
         has_virtual_swapchain: AtomicBool,
         client_connect_lock: Mutex<()>,
-        queue_submit_lock: Mutex<()>,
+        queue_submit_locks: RwLock<HashMap<usize, Arc<Mutex<()>>>>,
         inner: Mutex<DeviceInner>,
         pacer: Mutex<FramePacer>,
     }
@@ -204,6 +222,36 @@ mod linux {
         fn device(&self) -> vk::VkDevice {
             self.device_handle as vk::VkDevice
         }
+
+        fn ensure_queue_lock(&self, queue: vk::VkQueue) {
+            let key = queue as usize;
+            if self.queue_submit_locks.read().contains_key(&key) {
+                return;
+            }
+            self.queue_submit_locks
+                .write()
+                .entry(key)
+                .or_insert_with(|| Arc::new(Mutex::new(())));
+        }
+
+        fn queue_lock(&self, queue: vk::VkQueue) -> Arc<Mutex<()>> {
+            let key = queue as usize;
+            if let Some(lock) = self.queue_submit_locks.read().get(&key) {
+                return Arc::clone(lock);
+            }
+            let mut map = self.queue_submit_locks.write();
+            Arc::clone(map.entry(key).or_insert_with(|| Arc::new(Mutex::new(()))))
+        }
+
+        fn with_all_queues_locked<R>(&self, f: impl FnOnce() -> R) -> R {
+            let map = self.queue_submit_locks.write();
+            let mut entries: Vec<(usize, &Arc<Mutex<()>>)> =
+                map.iter().map(|(&k, v)| (k, v)).collect();
+            entries.sort_unstable_by_key(|&(k, _)| k);
+            let _guards: Vec<MutexGuard<'_, ()>> =
+                entries.into_iter().map(|(_, m)| m.lock()).collect();
+            f()
+        }
     }
 
     // Raw Vulkan handles inside `SwapchainCapture` (`VkCommandBuffer`) are only accessed
@@ -211,14 +259,14 @@ mod linux {
     unsafe impl Send for DeviceInner {}
 
     static INSTANCES: OnceLock<Mutex<HashMap<usize, InstanceData>>> = OnceLock::new();
-    static DEVICES: OnceLock<Mutex<HashMap<usize, Arc<DeviceState>>>> = OnceLock::new();
+    static DEVICES: OnceLock<RwLock<HashMap<usize, Arc<DeviceState>>>> = OnceLock::new();
 
     fn instances() -> &'static Mutex<HashMap<usize, InstanceData>> {
         INSTANCES.get_or_init(|| Mutex::new(HashMap::new()))
     }
 
-    fn devices() -> &'static Mutex<HashMap<usize, Arc<DeviceState>>> {
-        DEVICES.get_or_init(|| Mutex::new(HashMap::new()))
+    fn devices() -> &'static RwLock<HashMap<usize, Arc<DeviceState>>> {
+        DEVICES.get_or_init(|| RwLock::new(HashMap::new()))
     }
 
     #[inline]
@@ -788,7 +836,7 @@ mod linux {
                         virtual_swapchain_enabled: capture_enabled && is_virtual_swapchain_enabled(),
                         has_virtual_swapchain: AtomicBool::new(false),
                         client_connect_lock: Mutex::new(()),
-                        queue_submit_lock: Mutex::new(()),
+                        queue_submit_locks: RwLock::new(HashMap::new()),
                         inner: Mutex::new(DeviceInner {
                             queue_families: HashMap::new(),
                             default_queue: None,
@@ -801,7 +849,7 @@ mod linux {
                         }),
                         pacer: Mutex::new(FramePacer::default()),
                     });
-                    devices().lock().insert(key, state);
+                    devices().write().insert(key, state);
                 }
                 res
             }
@@ -815,7 +863,7 @@ mod linux {
                     return;
                 }
                 let key = dispatch_key(device);
-                let state = devices().lock().remove(&key);
+                let state = devices().write().remove(&key);
                 if let Some(state) = state {
                     let mut drained = Vec::new();
                     let mut drained_virtual = Vec::new();
@@ -842,10 +890,11 @@ mod linux {
                             cap.destroy(device, funcs);
                         }
                         if !drained_virtual.is_empty() {
-                            let _qguard = state.queue_submit_lock.lock();
-                            for mut vsc in drained_virtual {
-                                vsc.destroy(device, funcs);
-                            }
+                            state.with_all_queues_locked(|| {
+                                for mut vsc in drained_virtual {
+                                    vsc.destroy(device, funcs);
+                                }
+                            });
                         }
                     }
                     if let Some(destroy) = state.destroy_device {
@@ -864,18 +913,21 @@ mod linux {
             p_queue: *mut vk::VkQueue,
         ) {
             unsafe {
-                let state = devices().lock().get(&dispatch_key(device)).cloned();
+                let state = devices().read().get(&dispatch_key(device)).cloned();
                 if let Some(state) = state {
                     if let Some(f) = state.get_device_queue {
                         f(device, queue_family_index, queue_index, p_queue);
                     }
                     if !p_queue.is_null() && !(*p_queue).is_null() {
                         let q = *p_queue;
-                        let mut inner = state.inner.lock();
-                        inner.queue_families.insert(q as usize, queue_family_index);
-                        if inner.default_queue.is_none() {
-                            inner.default_queue = Some((q, queue_family_index));
+                        {
+                            let mut inner = state.inner.lock();
+                            inner.queue_families.insert(q as usize, queue_family_index);
+                            if inner.default_queue.is_none() {
+                                inner.default_queue = Some((q, queue_family_index));
+                            }
                         }
+                        state.ensure_queue_lock(q);
                     }
                 }
             }
@@ -889,7 +941,7 @@ mod linux {
             p_queue: *mut vk::VkQueue,
         ) {
             unsafe {
-                let state = devices().lock().get(&dispatch_key(device)).cloned();
+                let state = devices().read().get(&dispatch_key(device)).cloned();
                 if let Some(state) = state {
                     if let Some(f) = state.get_device_queue2 {
                         f(device, p_queue_info, p_queue);
@@ -897,11 +949,14 @@ mod linux {
                     if !p_queue_info.is_null() && !p_queue.is_null() && !(*p_queue).is_null() {
                         let q = *p_queue;
                         let family = (*p_queue_info).queue_family_index;
-                        let mut inner = state.inner.lock();
-                        inner.queue_families.insert(q as usize, family);
-                        if inner.default_queue.is_none() {
-                            inner.default_queue = Some((q, family));
+                        {
+                            let mut inner = state.inner.lock();
+                            inner.queue_families.insert(q as usize, family);
+                            if inner.default_queue.is_none() {
+                                inner.default_queue = Some((q, family));
+                            }
                         }
+                        state.ensure_queue_lock(q);
                     }
                 }
             }
@@ -1008,7 +1063,7 @@ mod linux {
             p_swapchain: *mut vk::VkSwapchainKHR,
         ) -> vk::VkResult {
             unsafe {
-                let Some(state) = devices().lock().get(&dispatch_key(device)).cloned() else {
+                let Some(state) = devices().read().get(&dispatch_key(device)).cloned() else {
                     return vk::VK_ERROR_INITIALIZATION_FAILED;
                 };
                 let Some(next_create) = state.create_swapchain else {
@@ -1200,7 +1255,7 @@ mod linux {
             p_allocator: *const c_void,
         ) {
             unsafe {
-                let Some(state) = devices().lock().get(&dispatch_key(device)).cloned() else {
+                let Some(state) = devices().read().get(&dispatch_key(device)).cloned() else {
                     return;
                 };
                 let removed = {
@@ -1215,8 +1270,7 @@ mod linux {
                 match removed {
                     Some(SwapchainEntry::Virtual(mut vsc)) => {
                         if let Some(funcs) = state.capture_funcs.as_ref() {
-                            let _qguard = state.queue_submit_lock.lock();
-                            vsc.destroy(device, funcs);
+                            state.with_all_queues_locked(|| vsc.destroy(device, funcs));
                         }
                     }
                     Some(SwapchainEntry::Real(mut real)) => {
@@ -1248,7 +1302,7 @@ mod linux {
             p_swapchain_images: *mut vk::VkImage,
         ) -> vk::VkResult {
             unsafe {
-                let Some(state) = devices().lock().get(&dispatch_key(device)).cloned() else {
+                let Some(state) = devices().read().get(&dispatch_key(device)).cloned() else {
                     return vk::VK_ERROR_INITIALIZATION_FAILED;
                 };
                 {
@@ -1304,7 +1358,8 @@ mod linux {
                 ptr::null()
             },
         };
-        let _qguard = state.queue_submit_lock.lock();
+        let qlock = state.queue_lock(queue);
+        let _qguard = qlock.lock();
         if semaphore != 0 {
             unsafe { (funcs.queue_submit)(queue, 1, &submit_info, fence) }
         } else {
@@ -1452,7 +1507,7 @@ mod linux {
             p_image_index: *mut u32,
         ) -> vk::VkResult {
             unsafe {
-                let Some(state) = devices().lock().get(&dispatch_key(device)).cloned() else {
+                let Some(state) = devices().read().get(&dispatch_key(device)).cloned() else {
                     return vk::VK_ERROR_INITIALIZATION_FAILED;
                 };
                 if let Some(res) = acquire_virtual_swapchain(
@@ -1482,7 +1537,7 @@ mod linux {
             p_image_index: *mut u32,
         ) -> vk::VkResult {
             unsafe {
-                let Some(state) = devices().lock().get(&dispatch_key(device)).cloned() else {
+                let Some(state) = devices().read().get(&dispatch_key(device)).cloned() else {
                     return vk::VK_ERROR_INITIALIZATION_FAILED;
                 };
                 if !p_acquire_info.is_null() {
@@ -1516,14 +1571,15 @@ mod linux {
             fence: vk::VkFence,
         ) -> vk::VkResult {
             unsafe {
-                let Some(state) = devices().lock().get(&dispatch_key(queue)).cloned() else {
+                let Some(state) = devices().read().get(&dispatch_key(queue)).cloned() else {
                     return vk::VK_ERROR_INITIALIZATION_FAILED;
                 };
                 let Some(next_submit) = state.queue_submit else {
                     return vk::VK_ERROR_INITIALIZATION_FAILED;
                 };
                 if state.has_virtual_swapchain.load(Ordering::Acquire) {
-                    let _guard = state.queue_submit_lock.lock();
+                    let qlock = state.queue_lock(queue);
+                    let _guard = qlock.lock();
                     next_submit(queue, submit_count, p_submits, fence)
                 } else {
                     next_submit(queue, submit_count, p_submits, fence)
@@ -1541,14 +1597,15 @@ mod linux {
             fence: vk::VkFence,
         ) -> vk::VkResult {
             unsafe {
-                let Some(state) = devices().lock().get(&dispatch_key(queue)).cloned() else {
+                let Some(state) = devices().read().get(&dispatch_key(queue)).cloned() else {
                     return vk::VK_ERROR_INITIALIZATION_FAILED;
                 };
                 let Some(next_submit2) = state.queue_submit2 else {
                     return vk::VK_ERROR_INITIALIZATION_FAILED;
                 };
                 if state.has_virtual_swapchain.load(Ordering::Acquire) {
-                    let _guard = state.queue_submit_lock.lock();
+                    let qlock = state.queue_lock(queue);
+                    let _guard = qlock.lock();
                     next_submit2(queue, submit_count, p_submits, fence)
                 } else {
                     next_submit2(queue, submit_count, p_submits, fence)
@@ -1566,14 +1623,15 @@ mod linux {
             fence: vk::VkFence,
         ) -> vk::VkResult {
             unsafe {
-                let Some(state) = devices().lock().get(&dispatch_key(queue)).cloned() else {
+                let Some(state) = devices().read().get(&dispatch_key(queue)).cloned() else {
                     return vk::VK_ERROR_INITIALIZATION_FAILED;
                 };
                 let Some(next_submit2) = state.queue_submit2_khr else {
                     return vk::VK_ERROR_INITIALIZATION_FAILED;
                 };
                 if state.has_virtual_swapchain.load(Ordering::Acquire) {
-                    let _guard = state.queue_submit_lock.lock();
+                    let qlock = state.queue_lock(queue);
+                    let _guard = qlock.lock();
                     next_submit2(queue, submit_count, p_submits, fence)
                 } else {
                     next_submit2(queue, submit_count, p_submits, fence)
@@ -1601,7 +1659,7 @@ mod linux {
             p_present_info: *const vk::VkPresentInfoKHR,
         ) -> vk::VkResult {
             unsafe {
-                let Some(state) = devices().lock().get(&dispatch_key(queue)).cloned() else {
+                let Some(state) = devices().read().get(&dispatch_key(queue)).cloned() else {
                     return vk::VK_ERROR_INITIALIZATION_FAILED;
                 };
                 let Some(next_present) = state.queue_present else {
@@ -1669,7 +1727,8 @@ mod linux {
                                 (ptr::null(), 0)
                             };
                             let submit_res = {
-                                let _qguard = state.queue_submit_lock.lock();
+                                let qlock = state.queue_lock(queue);
+                                let _qguard = qlock.lock();
                                 record_and_submit_present(
                                     state.device(),
                                     queue,
@@ -1768,7 +1827,11 @@ mod linux {
                             sub_present.wait_semaphore_count = 0;
                             sub_present.p_wait_semaphores = ptr::null();
                         }
-                        let real_res = next_present(queue, &sub_present);
+                        let real_res = {
+                            let qlock = state.queue_lock(queue);
+                            let _qguard = qlock.lock();
+                            next_present(queue, &sub_present)
+                        };
                         if !present_info.p_results.is_null() {
                             for (&orig_i, &r) in real_indices.iter().zip(real_results.iter()) {
                                 *present_info.p_results.add(orig_i) = r;
@@ -1879,13 +1942,22 @@ mod linux {
                     }
                 }
 
+                let call_next_present = |info: *const vk::VkPresentInfoKHR| {
+                    if state.has_virtual_swapchain.load(Ordering::Acquire) {
+                        let qlock = state.queue_lock(queue);
+                        let _qguard = qlock.lock();
+                        next_present(queue, info)
+                    } else {
+                        next_present(queue, info)
+                    }
+                };
                 let res = if let Some(sem) = done_semaphore {
                     let mut modified = present_info;
                     modified.wait_semaphore_count = 1;
                     modified.p_wait_semaphores = &sem;
-                    next_present(queue, &modified)
+                    call_next_present(&modified)
                 } else {
-                    next_present(queue, p_present_info)
+                    call_next_present(p_present_info)
                 };
                 for mut cap in dead_captures {
                     cap.destroy(state.device(), funcs);
@@ -2008,7 +2080,7 @@ mod linux {
                 if device.is_null() {
                     return None;
                 }
-                let state = devices().lock().get(&dispatch_key(device)).cloned()?;
+                let state = devices().read().get(&dispatch_key(device)).cloned()?;
                 if let Some(f) = intercepted_device_proc(name, state.capture_enabled, Some(&state)) {
                     return Some(f);
                 }
@@ -2413,11 +2485,11 @@ mod linux {
                 virtual_swapchain_enabled: true,
                 has_virtual_swapchain: AtomicBool::new(false),
                 client_connect_lock: Mutex::new(()),
-                queue_submit_lock: Mutex::new(()),
+                queue_submit_locks: RwLock::new(HashMap::new()),
                 inner: Mutex::new(inner),
                 pacer: Mutex::new(FramePacer::default()),
             });
-            devices().lock().insert(dispatch_key_val, state.clone());
+            devices().write().insert(dispatch_key_val, state.clone());
 
             let next_present_before = NEXT_PRESENT_CALLS.load(Ordering::SeqCst);
             let next_destroy_before = NEXT_DESTROY_CALLS.load(Ordering::SeqCst);
@@ -2582,7 +2654,7 @@ mod linux {
             );
             assert!(!state.has_virtual_swapchain.load(Ordering::Acquire));
 
-            devices().lock().remove(&dispatch_key_val);
+            devices().write().remove(&dispatch_key_val);
         }
 
         #[test]
@@ -2638,11 +2710,11 @@ mod linux {
                 virtual_swapchain_enabled: true,
                 has_virtual_swapchain: AtomicBool::new(false),
                 client_connect_lock: Mutex::new(()),
-                queue_submit_lock: Mutex::new(()),
+                queue_submit_locks: RwLock::new(HashMap::new()),
                 inner: Mutex::new(inner),
                 pacer: Mutex::new(FramePacer::default()),
             });
-            devices().lock().insert(dispatch_key_val, state);
+            devices().write().insert(dispatch_key_val, state);
 
             let info = vk::VkSwapchainCreateInfoKHR {
                 s_type: vk::VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
@@ -2750,7 +2822,7 @@ mod linux {
                 destroy_swapchain_khr(fake_dev, sc2, ptr::null());
                 destroy_swapchain_khr(fake_dev, sc3, ptr::null());
             }
-            devices().lock().remove(&dispatch_key_val);
+            devices().write().remove(&dispatch_key_val);
         }
 
         #[test]
@@ -2824,11 +2896,11 @@ mod linux {
                 virtual_swapchain_enabled: true,
                 has_virtual_swapchain: AtomicBool::new(false),
                 client_connect_lock: Mutex::new(()),
-                queue_submit_lock: Mutex::new(()),
+                queue_submit_locks: RwLock::new(HashMap::new()),
                 inner: Mutex::new(inner),
                 pacer: Mutex::new(FramePacer::default()),
             });
-            devices().lock().insert(dispatch_key_val, state.clone());
+            devices().write().insert(dispatch_key_val, state.clone());
 
             let info = vk::VkSwapchainCreateInfoKHR {
                 s_type: vk::VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
@@ -2868,7 +2940,91 @@ mod linux {
                 "stale dead DmabufClient must be cleared from DeviceInner"
             );
 
-            devices().lock().remove(&dispatch_key_val);
+            devices().write().remove(&dispatch_key_val);
+        }
+
+        #[test]
+        fn per_queue_submit_locks_do_not_serialize_distinct_queues() {
+            let state = Arc::new(DeviceState {
+                device_handle: 0,
+                next_gdpa: mock_gdpa,
+                destroy_device: None,
+                get_device_queue: None,
+                get_device_queue2: None,
+                create_swapchain: None,
+                destroy_swapchain: None,
+                get_swapchain_images: None,
+                acquire_next_image: None,
+                acquire_next_image2: None,
+                queue_present: None,
+                queue_submit: None,
+                queue_submit2: None,
+                queue_submit2_khr: None,
+                capture_funcs: None,
+                mem_props: unsafe { std::mem::zeroed() },
+                local_mods: None,
+                has_drm_modifier: false,
+                has_external_fence_fd: false,
+                capture_enabled: true,
+                virtual_swapchain_enabled: true,
+                has_virtual_swapchain: AtomicBool::new(true),
+                client_connect_lock: Mutex::new(()),
+                queue_submit_locks: RwLock::new(HashMap::new()),
+                inner: Mutex::new(DeviceInner {
+                    queue_families: HashMap::new(),
+                    default_queue: None,
+                    swapchains: HashMap::new(),
+                    surface_force_linear: HashMap::new(),
+                    client: None,
+                    client_attempted: false,
+                    next_generation: 1,
+                    next_virtual_handle: VIRTUAL_SWAPCHAIN_HANDLE_BASE,
+                }),
+                pacer: Mutex::new(FramePacer::default()),
+            });
+
+            let q1 = 0x1001usize as vk::VkQueue;
+            let q2 = 0x1002usize as vk::VkQueue;
+            state.ensure_queue_lock(q1);
+            state.ensure_queue_lock(q2);
+            assert!(Arc::ptr_eq(&state.queue_lock(q1), &state.queue_lock(q1)));
+            assert!(!Arc::ptr_eq(&state.queue_lock(q1), &state.queue_lock(q2)));
+
+            // Two distinct queues can hold their submit locks concurrently without blocking.
+            let barrier = Arc::new(std::sync::Barrier::new(2));
+            let s1 = Arc::clone(&state);
+            let b1 = Arc::clone(&barrier);
+            let t1 = std::thread::spawn(move || {
+                let lock = s1.queue_lock(0x1001usize as vk::VkQueue);
+                let _g = lock.lock();
+                b1.wait();
+            });
+            {
+                let lock = state.queue_lock(q2);
+                let _g = lock.lock();
+                barrier.wait();
+            }
+            t1.join().expect("queue 1 thread completed");
+
+            // `with_all_queues_locked` drains active per-queue locks before running.
+            let all_done = Arc::new(AtomicBool::new(false));
+            let s2 = Arc::clone(&state);
+            let done_clone = Arc::clone(&all_done);
+            let q1_lock = state.queue_lock(q1);
+            let q1_guard = q1_lock.lock();
+            let t2 = std::thread::spawn(move || {
+                s2.with_all_queues_locked(|| {
+                    done_clone.store(true, Ordering::Release);
+                });
+            });
+            std::thread::sleep(Duration::from_millis(20));
+            assert!(
+                !all_done.load(Ordering::Acquire),
+                "with_all_queues_locked must wait for active per-queue lock"
+            );
+            drop(q1_guard);
+            t2.join().expect("all-queues thread completed");
+            assert!(all_done.load(Ordering::Acquire));
         }
     }
 }

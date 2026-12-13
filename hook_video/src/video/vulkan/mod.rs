@@ -35,11 +35,12 @@
 //! to its swap chains' usage, and the loader's exports of these functions patched too
 //! (for games that call them directly rather than through the lookups).
 
+use peerparty_core::sync::RwLock;
 use peerparty_core::sync::traced::Mutex;
 use std::collections::HashMap;
 use std::ffi::{CStr, c_char};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{LazyLock, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 
 use retour::GenericDetour;
 
@@ -406,7 +407,7 @@ fn install_now() {
         return;
     };
     {
-        let mut r = crate::sys::lock(&REAL);
+        let mut r = REAL.write();
         r.create_device = com::proc(m, c"vkCreateDevice").unwrap_or(0);
         r.get_queue = com::proc(m, c"vkGetDeviceQueue").unwrap_or(0);
         r.get_queue2 = com::proc(m, c"vkGetDeviceQueue2").unwrap_or(0);

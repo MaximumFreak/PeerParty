@@ -1040,7 +1040,7 @@ impl VirtualSwapchain {
 /// Records and submits a lightweight `PRESENT_SRC_KHR -> GENERAL` + external queue-family
 /// ownership release barrier (zero `vkCmdCopyImage`) and exports the `sync_file` fd.
 ///
-/// Caller must hold `DeviceState::queue_submit_lock` and MUST NOT hold `DeviceState::inner`.
+/// Caller must hold the per-queue submit lock for `queue` and MUST NOT hold `DeviceState::inner`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) unsafe fn record_and_submit_present(
     device: vk::VkDevice,
