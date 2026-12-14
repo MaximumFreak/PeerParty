@@ -43,17 +43,56 @@ use crate::sys::pe::Export;
 use crate::sys::vtable::vmethod;
 use crate::sys::win::{executable, readable, writable};
 
-/// The SteamID the game is shown, and steam_api's for the same player; 0 while unset.
-static OWN: AtomicU64 = AtomicU64::new(0);
-static STEAM: AtomicU64 = AtomicU64::new(0);
+fn init_copies() -> traced::Mutex<HashMap<usize, usize>> {
+    traced::Mutex::new("steam.own.copies", HashMap::new())
+}
+
+fn init_ours() -> traced::Mutex<HashSet<usize>> {
+    traced::Mutex::new("steam.own.ours", HashSet::new())
+}
+
+/// Consolidated runtime state for SteamID swapping and callback vtable wrapping.
+///
+/// # Lock ordering
+/// 1. `copies` (`steam.own.copies`) -> `ours` (`steam.own.ours`): `wrap()` holds `copies`
+///    while inserting a newly cloned vtable into `ours`. Never acquire `copies` while
+///    holding `ours`.
+/// 2. `real` (`RwLock`): independent leaf lock written once when `steam_api` loads and
+///    read lock-free of the mutexes on swapped flat calls.
+/// 3. `own` and `steam`: lock-free `AtomicU64` pair.
+struct OwnState {
+    /// The SteamID the game is shown, and steam_api's for the same player; 0 while unset.
+    own: AtomicU64,
+    steam: AtomicU64,
+    /// Original vtable -> PeerParty's copy (its slot 0).
+    copies: LazyLock<traced::Mutex<HashMap<usize, usize>>>,
+    ours: LazyLock<traced::Mutex<HashSet<usize>>>,
+    /// Written when steam_api loads, read on every swapped call: a read lock, so calls from
+    /// several game threads never wait on each other.
+    real: LazyLock<RwLock<HashMap<String, usize>>>,
+}
+
+impl OwnState {
+    const fn new() -> Self {
+        Self {
+            own: AtomicU64::new(0),
+            steam: AtomicU64::new(0),
+            copies: LazyLock::new(init_copies),
+            ours: LazyLock::new(init_ours),
+            real: LazyLock::new(RwLock::default),
+        }
+    }
+}
+
+static STATE: OwnState = OwnState::new();
 
 /// The game is shown `own`; steam_api knows the player as `steam`.
 pub fn set(own: u64, steam: u64) {
     if own == steam || own == 0 || steam == 0 || crate::net::skip("steamown") {
         return;
     }
-    STEAM.store(steam, Ordering::SeqCst);
-    if OWN.swap(own, Ordering::SeqCst) != own {
+    STATE.steam.store(steam, Ordering::SeqCst);
+    if STATE.own.swap(own, Ordering::SeqCst) != own {
         log!(
             "steamown: steam_api's SteamID {steam} is {own} to the game, both ways (calls in, callbacks out)"
         );
@@ -61,12 +100,12 @@ pub fn set(own: u64, steam: u64) {
 }
 
 fn pair() -> Option<(u64, u64)> {
-    let mut own = OWN.load(Ordering::Relaxed);
+    let mut own = STATE.own.load(Ordering::Relaxed);
     if own == 0 {
         crate::steam::lan::sync_own_id();
-        own = OWN.load(Ordering::Relaxed);
+        own = STATE.own.load(Ordering::Relaxed);
     }
-    (own != 0).then(|| (own, STEAM.load(Ordering::Relaxed)))
+    (own != 0).then(|| (own, STATE.steam.load(Ordering::Relaxed)))
 }
 
 /// A SteamID the game passes, as steam_api knows it.
@@ -139,12 +178,6 @@ const W: usize = size_of::<usize>();
 /// as soon as a slot past `CCallbackBase`'s three isn't an executable code pointer.
 const MAX_SLOTS: usize = 256;
 
-/// Original vtable -> PeerParty's copy (its slot 0).
-static COPIES: LazyLock<traced::Mutex<HashMap<usize, usize>>> =
-    LazyLock::new(|| traced::Mutex::new("steam.own.copies", Default::default()));
-static OURS: LazyLock<traced::Mutex<HashSet<usize>>> =
-    LazyLock::new(|| traced::Mutex::new("steam.own.ours", Default::default()));
-
 /// Whether registered callback objects get the swapping vtable: in a game started through PeerParty, unless
 /// the game keeps steam_api's SteamID (`steamlan::own_id_on`: `steamid` mode official,
 /// or auto with Valve's Steam client in the game), or `PEERPARTY_SKIP=steamown`. The
@@ -170,17 +203,17 @@ pub unsafe fn wrap(obj: usize) {
         return;
     }
     let vtable = unsafe { *(obj as *const usize) };
-    if vtable == 0 || crate::sys::lock(&OURS).contains(&vtable) {
+    if vtable == 0 || crate::sys::lock(&STATE.ours).contains(&vtable) {
         return;
     }
     let copy = {
-        let mut copies = crate::sys::lock(&COPIES);
+        let mut copies = crate::sys::lock(&STATE.copies);
         match copies.get(&vtable) {
             Some(c) => *c,
             None => {
                 let Some(c) = copy_vtable(vtable) else { return };
                 copies.insert(vtable, c);
-                crate::sys::lock(&OURS).insert(c);
+                crate::sys::lock(&STATE.ours).insert(c);
                 c
             }
         }
@@ -240,7 +273,7 @@ unsafe fn original(this: usize) -> usize {
 /// `obj` must point to a live `CCallbackBase` with a readable vtable pointer.
 pub unsafe fn original_vtable(obj: usize) -> usize {
     let vt = unsafe { *(obj as *const usize) };
-    if vt != 0 && crate::sys::lock(&OURS).contains(&vt) {
+    if vt != 0 && crate::sys::lock(&STATE.ours).contains(&vt) {
         unsafe { *((vt - 2 * W) as *const usize) }
     } else {
         vt
@@ -279,10 +312,6 @@ vmethod! {
 
 // ---- flat functions ----
 
-/// Written when steam_api loads, read on every swapped call: a read lock, so calls from
-/// several game threads never wait on each other.
-static REAL: LazyLock<RwLock<HashMap<String, usize>>> = LazyLock::new(RwLock::default);
-
 const FLAT: &[&str] = &[
     "SteamAPI_ISteamUserStats_RequestUserStats",
     "SteamAPI_ISteamUserStats_GetUserStatInt32",
@@ -298,7 +327,7 @@ const FLAT: &[&str] = &[
 
 /// steam_api's exports: the real flat functions this module stands in front of.
 pub fn note(exports: &[Export]) {
-    let mut real = REAL.write();
+    let mut real = STATE.real.write();
     for e in exports {
         if FLAT.contains(&e.name.as_str()) {
             real.insert(e.name.clone(), e.addr as usize);
@@ -307,7 +336,7 @@ pub fn note(exports: &[Export]) {
 }
 
 fn real(name: &str) -> Option<usize> {
-    REAL.read().get(name).copied()
+    STATE.real.read().get(name).copied()
 }
 
 /// PeerParty's stand-in for flat function `name`, if it maps SteamIDs or guards output buffers.
@@ -659,14 +688,14 @@ mod tests {
         let _one = crate::sys::lock(&ONE);
         let own = 0x0110_0001_8000_0042u64;
         let steam = 0x0110_0001_0000_1234u64;
-        OWN.store(0, Ordering::SeqCst);
+        STATE.own.store(0, Ordering::SeqCst);
         assert_eq!(to_steam(own), own);
         let mut cb = [0u8; 24];
         cb[..8].copy_from_slice(&480u64.to_le_bytes());
         cb[12..20].copy_from_slice(&steam.to_le_bytes());
         assert_eq!(rewrite(&mut cb.clone()), 0);
-        STEAM.store(steam, Ordering::SeqCst);
-        OWN.store(own, Ordering::SeqCst);
+        STATE.steam.store(steam, Ordering::SeqCst);
+        STATE.own.store(own, Ordering::SeqCst);
         assert_eq!(to_steam(own), steam);
         assert_eq!(to_game(steam), own);
         assert_eq!(to_steam(12345), 12345);
@@ -678,7 +707,7 @@ mod tests {
         assert_eq!(rewrite(&mut cb), 1);
         assert_eq!(u64::from_le_bytes(cb[12..20].try_into().unwrap()), own);
         assert_eq!(u32::from_le_bytes(cb[4..8].try_into().unwrap()), 0x1234);
-        OWN.store(0, Ordering::SeqCst);
+        STATE.own.store(0, Ordering::SeqCst);
     }
 
     vmethod! {
@@ -733,8 +762,8 @@ mod tests {
         let p = obj.as_mut_ptr() as usize;
         let copy = copy_vtable(vt.as_ptr() as usize + W).unwrap();
         unsafe { *(p as *mut usize) = copy };
-        STEAM.store(steam, Ordering::SeqCst);
-        OWN.store(own, Ordering::SeqCst);
+        STATE.steam.store(steam, Ordering::SeqCst);
+        STATE.own.store(own, Ordering::SeqCst);
         let mut param = [0u8; 16];
         param[..8].copy_from_slice(&steam.to_le_bytes());
         param[8] = 7;
@@ -746,7 +775,7 @@ mod tests {
 
         // Registering `copy` in `OURS` lets `original_vtable` unwrap it so `steam-lan`
         // callback delivery bypasses `steamown` and preserves another player's real SteamID.
-        crate::sys::lock(&OURS).insert(copy);
+        crate::sys::lock(&STATE.ours).insert(copy);
         let orig_vt = vt.as_ptr() as usize + W;
         assert_eq!(unsafe { original_vtable(p) }, orig_vt);
         let mut lan_param = [0u8; 16];
@@ -760,13 +789,13 @@ mod tests {
             "steam-lan callback delivered via original_vtable must not rewrite peer's SteamID"
         );
         assert_eq!(obj[1], 9);
-        crate::sys::lock(&OURS).remove(&copy);
+        crate::sys::lock(&STATE.ours).remove(&copy);
         assert_eq!(
             unsafe { original_vtable(p) },
             copy,
             "unwrapped vtable returned unchanged"
         );
-        OWN.store(0, Ordering::SeqCst);
+        STATE.own.store(0, Ordering::SeqCst);
     }
 
     #[test]

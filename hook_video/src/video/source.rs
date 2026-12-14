@@ -48,9 +48,6 @@ const SETTLE_DELAY: Duration = Duration::from_millis(150);
 const MIN_INTERVAL: Duration = Duration::from_millis(350);
 const FLAG_RESTORE_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// Fast-path gate checked on each Direct3D 9 present.
-static PENDING: AtomicBool = AtomicBool::new(false);
-
 enum ResizeMode {
     Active {
         pending: Option<(u32, u32, Instant)>,
@@ -64,7 +61,27 @@ struct State {
     patched_cmd: Option<(usize, u32, Instant)>,
 }
 
-static STATE: Mutex<Option<State>> = Mutex::new("video.source.state", None);
+/// Consolidated runtime state for debounced Source engine live resize.
+///
+/// # Lock ordering
+/// `pending` is a lock-free `AtomicBool` fast-path gate checked on each Direct3D 9 present;
+/// `inner` (`video.source.state`) is a leaf mutex never held across `issue_resize` or
+/// `restore_cmd_flags`.
+struct SourceState {
+    pending: AtomicBool,
+    inner: Mutex<Option<State>>,
+}
+
+impl SourceState {
+    const fn new() -> Self {
+        Self {
+            pending: AtomicBool::new(false),
+            inner: Mutex::new("video.source.state", None),
+        }
+    }
+}
+
+static SOURCE: SourceState = SourceState::new();
 
 type CreateInterfaceFn = unsafe extern "C" fn(*const c_char, *mut i32) -> usize;
 
@@ -133,7 +150,7 @@ pub(super) fn on_pane_resized(w: u32, h: u32) {
         return;
     }
     let now = Instant::now();
-    let mut g = crate::sys::lock(&STATE);
+    let mut g = crate::sys::lock(&SOURCE.inner);
     let s = g.get_or_insert_with(|| State {
         mode: ResizeMode::Active { pending: None },
         last_issued: None,
@@ -141,13 +158,13 @@ pub(super) fn on_pane_resized(w: u32, h: u32) {
     });
     if let ResizeMode::Active { pending } = &mut s.mode {
         *pending = Some((w, h, now + SETTLE_DELAY));
-        PENDING.store(true, Ordering::Release);
+        SOURCE.pending.store(true, Ordering::Release);
     }
 }
 
 /// Runs on the Direct3D 9 render thread after `Present`.
 pub(super) fn tick_present() {
-    if !PENDING.load(Ordering::Acquire) {
+    if !SOURCE.pending.load(Ordering::Acquire) {
         return;
     }
     let now = Instant::now();
@@ -156,9 +173,9 @@ pub(super) fn tick_present() {
     let mut restore: Option<(usize, u32)> = None;
 
     {
-        let mut g = crate::sys::lock(&STATE);
+        let mut g = crate::sys::lock(&SOURCE.inner);
         let Some(s) = g.as_mut() else {
-            PENDING.store(false, Ordering::Release);
+            SOURCE.pending.store(false, Ordering::Release);
             return;
         };
         if let Some((cmd_ptr, orig_flags, deadline)) = s.patched_cmd {
@@ -189,7 +206,7 @@ pub(super) fn tick_present() {
         }
         let has_pending = matches!(s.mode, ResizeMode::Active { pending: Some(_) });
         if !has_pending && s.patched_cmd.is_none() && issue.is_none() {
-            PENDING.store(false, Ordering::Release);
+            SOURCE.pending.store(false, Ordering::Release);
         }
     }
 
@@ -199,10 +216,10 @@ pub(super) fn tick_present() {
     if let Some((tw, th)) = issue {
         let patched = issue_resize(tw, th, vw, vh);
         if let Some((cmd_ptr, orig_flags)) = patched {
-            let mut g = crate::sys::lock(&STATE);
+            let mut g = crate::sys::lock(&SOURCE.inner);
             if let Some(s) = g.as_mut() {
                 s.patched_cmd = Some((cmd_ptr, orig_flags, Instant::now() + FLAG_RESTORE_TIMEOUT));
-                PENDING.store(true, Ordering::Release);
+                SOURCE.pending.store(true, Ordering::Release);
             }
         }
     }
@@ -210,11 +227,11 @@ pub(super) fn tick_present() {
 
 fn disable_with(reason: &str) {
     log!("video: {reason}");
-    let mut g = crate::sys::lock(&STATE);
+    let mut g = crate::sys::lock(&SOURCE.inner);
     if let Some(s) = g.as_mut() {
         s.mode = ResizeMode::Disabled;
         if s.patched_cmd.is_none() {
-            PENDING.store(false, Ordering::Release);
+            SOURCE.pending.store(false, Ordering::Release);
         }
     }
 }

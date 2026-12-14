@@ -295,8 +295,40 @@ struct World {
     virtual_swaps: HashMap<u64, virtual_swapchain::VirtualSwapchain>,
 }
 
-static WORLD: LazyLock<Mutex<World>> =
-    LazyLock::new(|| Mutex::new("video.vk.world", World::default()));
+fn init_world() -> Mutex<World> {
+    Mutex::new("video.vk.world", World::default())
+}
+
+/// Consolidated runtime state for Vulkan device/swapchain tracking and hook loading.
+///
+/// # Lock ordering
+/// Matches the Vulkan module hierarchy documented in `hooks.rs`:
+/// 1. `STATE.loading` (`video.vk.loading`, cold hook-installation serialization)
+/// 2. `HOOK_LOCK` (`sys::hook::with_lock`) -> `HOOKS.patched`
+/// 3. `STATE.world` (`video.vk.world`, devices/queues/swapchains) -> `HOOKS.windows.windows`
+/// 4. `HOOKS.queue_devs` / `HOOKS.dispatch` internal overflow locks (cold-path mutations only)
+/// 5. `virtual_swapchain` per-queue submit locks (never held while acquiring `STATE.world`)
+///
+/// `exports_patched` is a lock-free `AtomicBool`.
+struct VulkanState {
+    world: LazyLock<Mutex<World>>,
+    /// Hooks going in (`loaded` from a load notification and from the session's thread at
+    /// once go in one after the other).
+    loading: Mutex<()>,
+    exports_patched: AtomicBool,
+}
+
+impl VulkanState {
+    const fn new() -> Self {
+        Self {
+            world: LazyLock::new(init_world),
+            loading: Mutex::new("video.vk.loading", ()),
+            exports_patched: AtomicBool::new(false),
+        }
+    }
+}
+
+static STATE: VulkanState = VulkanState::new();
 
 pub fn install() -> bool {
     // The real work happened at load (`loaded`); this only says whether it did.
@@ -316,15 +348,10 @@ pub(super) fn module() -> windows_sys::Win32::Foundation::HMODULE {
     com::module("vulkan-1.dll")
 }
 
-/// Hooks going in (`loaded` from a load notification and from the session's thread at
-/// once go in one after the other).
-static LOADING: Mutex<()> = Mutex::new("video.vk.loading", ());
-static EXPORTS_PATCHED: AtomicBool = AtomicBool::new(false);
-
 /// The present hooks are wanted with vulkan-1.dll (or winevulkan.dll under Wine) loaded.
 /// The hooks go in once; the loader's other exports too once capture is wanted.
 pub fn loaded() {
-    let _one = crate::sys::lock(&LOADING);
+    let _one = crate::sys::lock(&STATE.loading);
     install_now();
 }
 
@@ -333,7 +360,7 @@ pub fn loaded() {
 /// is putting the hooks in already, if one is (it may need the loader lock this thread
 /// holds, to load winevulkan.dll).
 pub fn loaded_in_loader() {
-    let Some(_one) = LOADING.try_lock() else {
+    let Some(_one) = STATE.loading.try_lock() else {
         return;
     };
     install_now();
@@ -341,7 +368,7 @@ pub fn loaded_in_loader() {
 
 fn install_now() {
     if HOOKS.detours.get_device_proc.get().is_some() {
-        if super::capture::wanted() && !EXPORTS_PATCHED.swap(true, Ordering::AcqRel) {
+        if super::capture::wanted() && !STATE.exports_patched.swap(true, Ordering::AcqRel) {
             patch_exports(module());
         }
         return;
@@ -412,7 +439,7 @@ fn install_now() {
             )
         });
     }
-    if super::capture::wanted() && !EXPORTS_PATCHED.swap(true, Ordering::AcqRel) {
+    if super::capture::wanted() && !STATE.exports_patched.swap(true, Ordering::AcqRel) {
         patch_exports(m);
     }
     let ok = with_lock(|| {

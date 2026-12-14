@@ -25,6 +25,11 @@ impl SeatStatus {
 }
 
 /// Consolidated split-screen seat identity and opening claim-press replay state.
+///
+/// # Lock ordering
+/// `pads` and `steam_handles_seen` are independent leaf mutexes; never hold both at the
+/// same time, and never hold either across logging or SHM reads. All other fields are
+/// lock-free atomics or `OnceLock` caches.
 pub(super) struct SeatState {
     /// The split-screen copy's seat status as `Virtual` last reported it.
     pub(super) seen: AtomicU32,
@@ -53,6 +58,12 @@ pub(super) struct SeatState {
     pub(super) opening_first_ms: AtomicU64,
     /// How many times the game has read the opening press.
     pub(super) opening_reads: AtomicU32,
+    /// Cached `PEERPARTY_PLAYER_SLOT` index (0 if unset).
+    player_slot: OnceLock<usize>,
+    /// Recently logged `(steam_input_handle, is_own)` pairs for change-only logging.
+    steam_handles_seen: Mutex<Vec<(u64, bool)>>,
+    /// Monotonic origin for `since_start_ms()`.
+    start: OnceLock<std::time::Instant>,
 }
 
 impl SeatState {
@@ -69,6 +80,9 @@ impl SeatState {
             opening: AtomicU32::new(0),
             opening_first_ms: AtomicU64::new(0),
             opening_reads: AtomicU32::new(0),
+            player_slot: OnceLock::new(),
+            steam_handles_seen: Mutex::new(Vec::new()),
+            start: OnceLock::new(),
         }
     }
 
@@ -111,7 +125,7 @@ pub(super) fn virtual_policy(snap: InputSnapshot) -> Policy {
     } else {
         if SEAT.shm_pad_held.load(Ordering::Relaxed)
             && SEAT.shm_pad_held.swap(false, Ordering::Relaxed)
-            && INSTALLED.load(Ordering::Relaxed)
+            && STATE.installed.load(Ordering::Relaxed)
         {
             dinput::hidden();
             wgi::hidden();
@@ -362,8 +376,7 @@ pub(super) fn seat_stamp() -> u64 {
 
 /// This split-screen copy's player slot (`PEERPARTY_PLAYER_SLOT`, 0 if unset).
 pub(super) fn player_slot_index() -> usize {
-    static SLOT: OnceLock<usize> = OnceLock::new();
-    *SLOT.get_or_init(|| {
+    *SEAT.player_slot.get_or_init(|| {
         std::env::var(peerparty_protocol::env::PLAYER_SLOT)
             .ok()
             .and_then(|s| s.trim().parse::<usize>().ok())
@@ -469,8 +482,7 @@ pub fn steam_input_visible(
 
 /// Into the log when a Steam Input controller starts or stops being the copy's own.
 pub(super) fn note_steam_handle(handle: u64, own: bool) {
-    static SEEN: Mutex<Vec<(u64, bool)>> = Mutex::new(Vec::new());
-    let mut seen = SEEN.lock();
+    let mut seen = SEAT.steam_handles_seen.lock();
     match seen.iter_mut().find(|(h, _)| *h == handle) {
         Some((_, was)) if *was == own => return,
         Some((_, was)) => *was = own,
@@ -505,9 +517,8 @@ pub(super) fn seat_age() -> Option<std::time::Duration> {
 }
 
 pub(super) fn since_start_ms() -> u64 {
-    static START: OnceLock<std::time::Instant> = OnceLock::new();
     // 1 at the start, so 0 stays "never".
-    START
+    SEAT.start
         .get_or_init(std::time::Instant::now)
         .elapsed()
         .as_millis() as u64

@@ -228,12 +228,39 @@ struct State {
     sessions: HashSet<PeerId>,
 }
 
-static S: LazyLock<Mutex<State>> = LazyLock::new(|| Mutex::new("steam.gns.s", Default::default()));
-static ANNOUNCED: AtomicBool = AtomicBool::new(false);
-/// A game server's sockets interface is in use; SERVER_ANNOUNCED once it has been told
-/// the relay network and authentication are ready.
-static SERVER_USED: AtomicBool = AtomicBool::new(false);
-static SERVER_ANNOUNCED: AtomicBool = AtomicBool::new(false);
+fn init_gns_state() -> Mutex<State> {
+    Mutex::new("steam.gns.s", State::default())
+}
+
+/// Consolidated runtime state for `ISteamNetworkingSockets` / `ISteamNetworkingMessages`.
+///
+/// # Lock ordering
+/// `inner` (`steam.gns.s`) is the sole mutex in this module; never hold it across Steam
+/// callback dispatch (`crate::steam::inject`) or LAN receive loops. `announced`,
+/// `server_used`, `server_announced`, and `start` are lock-free.
+struct GnsState {
+    inner: LazyLock<Mutex<State>>,
+    announced: AtomicBool,
+    /// A game server's sockets interface is in use; `server_announced` once it has been told
+    /// the relay network and authentication are ready.
+    server_used: AtomicBool,
+    server_announced: AtomicBool,
+    start: OnceLock<Instant>,
+}
+
+impl GnsState {
+    const fn new() -> Self {
+        Self {
+            inner: LazyLock::new(init_gns_state),
+            announced: AtomicBool::new(false),
+            server_used: AtomicBool::new(false),
+            server_announced: AtomicBool::new(false),
+            start: OnceLock::new(),
+        }
+    }
+}
+
+static STATE: GnsState = GnsState::new();
 
 /// Our own SteamID on a connection: the game server's for a game server's (once it
 /// has logged on), else the player's.
@@ -259,7 +286,7 @@ fn remote_of(c: &Conn) -> u64 {
 fn server_side(this: usize) -> bool {
     let server = crate::steam::obj::is_server(this);
     if server {
-        SERVER_USED.store(true, Ordering::Relaxed);
+        STATE.server_used.store(true, Ordering::Relaxed);
     }
     server
 }
@@ -281,8 +308,7 @@ fn new_handle(s: &mut State) -> u32 {
 }
 
 fn now_us() -> i64 {
-    static START: OnceLock<Instant> = OnceLock::new();
-    START.get_or_init(Instant::now).elapsed().as_micros() as i64 + 1_000_000
+    STATE.start.get_or_init(Instant::now).elapsed().as_micros() as i64 + 1_000_000
 }
 
 fn steam_identity(id: u64) -> Identity {
@@ -404,7 +430,7 @@ fn set_state(s: &mut State, h: u32, state: i32) {
 fn flush() {
     loop {
         let next = {
-            let mut s = crate::sys::lock(&S);
+            let mut s = crate::sys::lock(&STATE.inner);
             // Nothing comes for a handle once the game has closed it (Steam promises
             // that, and the game may have freed what its user data points at).
             let s = &mut *s;
@@ -567,7 +593,7 @@ fn connect(
     wait_for: Option<Wait>,
 ) -> u32 {
     crate::steam::gs::note_join_activity();
-    let mut s = crate::sys::lock(&S);
+    let mut s = crate::sys::lock(&STATE.inner);
     let h = new_handle(&mut s);
     let mut c = new_conn(peer, socket.clone(), 0, cb, addr);
     c.server = server;
@@ -612,7 +638,7 @@ const IP_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
 fn retry_waiting() {
     let Some(lan) = lan() else { return };
     let waiting: Vec<(u32, Wait, Instant)> = {
-        let s = crate::sys::lock(&S);
+        let s = crate::sys::lock(&STATE.inner);
         s.conns
             .iter()
             .filter_map(|(h, c)| c.waiting.map(|(w, until)| (*h, w, until)))
@@ -637,7 +663,7 @@ fn retry_waiting() {
                 },
             ),
         };
-        let mut s = crate::sys::lock(&S);
+        let mut s = crate::sys::lock(&STATE.inner);
         let Some(c) = s.conns.get_mut(&h) else {
             continue;
         };
@@ -823,7 +849,7 @@ fn hand_out(
 fn receive_conn(h: u32, out: *mut *mut Message, max: i32) -> i32 {
     let mut n = 0;
     let socket = {
-        let mut s = crate::sys::lock(&S);
+        let mut s = crate::sys::lock(&STATE.inner);
         let Some(c) = s.conns.get_mut(&h) else {
             return -1;
         };
@@ -855,7 +881,7 @@ fn receive_conn(h: u32, out: *mut *mut Message, max: i32) -> i32 {
         crate::steam::lan::ids_in(p.peer, &mut p.data);
     }
     let (mut num, user, remote) = {
-        let mut s = crate::sys::lock(&S);
+        let mut s = crate::sys::lock(&STATE.inner);
         let Some(c) = s.conns.get_mut(&h) else {
             return n;
         };
@@ -884,7 +910,7 @@ fn receive(out: *mut *mut Message, max: i32, pick: impl Fn(&State, u32) -> bool)
     let mut n = 0;
     // Socket pairs and in-process loopback first: their messages never touch the LAN.
     {
-        let mut s = crate::sys::lock(&S);
+        let mut s = crate::sys::lock(&STATE.inner);
         if s.conns
             .iter()
             .any(|(h, c)| !c.local.is_empty() && pick(&s, *h))
@@ -916,7 +942,7 @@ fn receive(out: *mut *mut Message, max: i32, pick: impl Fn(&State, u32) -> bool)
     // The connections' sockets, once a call (not once a message): one closed meanwhile
     // is passed over below, one opened meanwhile is read by the next call.
     let sockets: HashMap<String, u32> = {
-        let s = crate::sys::lock(&S);
+        let s = crate::sys::lock(&STATE.inner);
         s.conns
             .iter()
             .filter(|(h, c)| c.peer.is_some() && pick(&s, **h))
@@ -942,7 +968,7 @@ fn receive(out: *mut *mut Message, max: i32, pick: impl Fn(&State, u32) -> bool)
     }
     let mut meta: Vec<Option<(u32, i64, i64, u64)>> = Vec::with_capacity(pkts.len());
     {
-        let mut s = crate::sys::lock(&S);
+        let mut s = crate::sys::lock(&STATE.inner);
         for p in &pkts {
             let Some(&h) = sockets.get(p.socket.as_ref()) else {
                 meta.push(None);
@@ -976,7 +1002,7 @@ fn send(h: u32, data: &[u8], flags: i32) -> (i32, i64) {
     if data.len() as u32 > MAX_MESSAGE {
         return (INVALID_PARAM, 0);
     }
-    let mut s = crate::sys::lock(&S);
+    let mut s = crate::sys::lock(&STATE.inner);
     let Some(c) = s.conns.get_mut(&h) else {
         return (INVALID_PARAM, 0);
     };
@@ -1022,7 +1048,7 @@ pub fn sockets(version: &str) -> Vec<(&'static str, usize)> {
 }
 
 fn listen(p2p_port: Option<i32>, ip_port: Option<u16>, cb: usize, server: bool) -> u32 {
-    let mut s = crate::sys::lock(&S);
+    let mut s = crate::sys::lock(&STATE.inner);
     let h = new_handle(&mut s);
     s.listens.insert(
         h,
@@ -1134,7 +1160,7 @@ fn make_socket_pair(
     let server = server_side(this);
     let id_a = unsafe { identity_steam_id(ia) }.unwrap_or(0);
     let id_b = unsafe { identity_steam_id(ib) }.unwrap_or(0);
-    let mut s = crate::sys::lock(&S);
+    let mut s = crate::sys::lock(&STATE.inner);
     let (ha, hb) = (new_handle(&mut s), new_handle(&mut s));
     for (h, other, remote_id) in [(ha, hb, id_b), (hb, ha, id_a)] {
         let mut c = new_conn(None, format!("{PREFIX}pair:{h:x}"), 0, 0, IpAddr::default());
@@ -1169,7 +1195,7 @@ vtable_group! {
             let socket = format!("{PREFIX}ip:{port}:{}", nonce());
             let explicit_loopback = ip.is_none() || ip.is_some_and(|v| v.is_loopback() || v.is_unspecified());
             if explicit_loopback || ip.is_some_and(is_local_ip) {
-                let mut s = crate::sys::lock(&S);
+                let mut s = crate::sys::lock(&STATE.inner);
                 if let Some((lh, lcb, lserver)) = find_local_listen(&s, "ip", port as i64, None, explicit_loopback) {
                     return connect_loopback(&mut s, socket, cb, a, client_server, 0, lh, lcb, lserver);
                 }
@@ -1202,7 +1228,7 @@ vtable_group! {
                 format!("{PREFIX}p2p:{port}:{}", nonce())
             };
             if peer.is_some() && peer == lan().map(|l| l.me()) {
-                let mut s = crate::sys::lock(&S);
+                let mut s = crate::sys::lock(&STATE.inner);
                 if let Some((lh, lcb, lserver)) = find_local_listen(&s, "p2p", port as i64, Some(remote != 0), false) {
                     return connect_loopback(&mut s, socket, cb, addr, client_server, remote, lh, lcb, lserver);
                 }
@@ -1218,7 +1244,7 @@ vtable_group! {
             unsafe { connect_p2p(this, who, port, 0, std::ptr::null()) }
         }
         "AcceptConnection" fn accept_connection(_this: usize, h: u32) -> i32 {
-            let mut s = crate::sys::lock(&S);
+            let mut s = crate::sys::lock(&STATE.inner);
             let Some(c) = s.conns.get(&h) else { return INVALID_PARAM };
             if c.listen == 0 || c.state != CONNECTING {
                 return INVALID_STATE;
@@ -1242,12 +1268,12 @@ vtable_group! {
         }
         "CloseConnection" fn close_connection(_this: usize, h: u32, reason: i32, debug: *const c_char, _linger: bool) -> bool {
             let debug = crate::sys::read::cstr(debug as usize).unwrap_or_default();
-            let closed = close_conn(&mut crate::sys::lock(&S), h, reason, &debug);
+            let closed = close_conn(&mut crate::sys::lock(&STATE.inner), h, reason, &debug);
             log!("steam-lan gns close {h:#x} reason={reason} {debug:?} -> {closed}");
             closed
         }
         "CloseListenSocket" fn close_listen(_this: usize, h: u32) -> bool {
-            let mut s = crate::sys::lock(&S);
+            let mut s = crate::sys::lock(&STATE.inner);
             if s.listens.remove(&h).is_none() {
                 return false;
             }
@@ -1260,7 +1286,7 @@ vtable_group! {
             true
         }
         "SetConnectionUserData" fn set_user_data(_this: usize, h: u32, data: i64) -> bool {
-            match crate::sys::lock(&S).conns.get_mut(&h) {
+            match crate::sys::lock(&STATE.inner).conns.get_mut(&h) {
                 Some(c) => {
                     c.user_data = data;
                     true
@@ -1269,15 +1295,15 @@ vtable_group! {
             }
         }
         "GetConnectionUserData" fn get_user_data(_this: usize, h: u32) -> i64 {
-            crate::sys::lock(&S).conns.get(&h).map_or(-1, |c| c.user_data)
+            crate::sys::lock(&STATE.inner).conns.get(&h).map_or(-1, |c| c.user_data)
         }
         "SetConnectionName" fn set_name(_this: usize, h: u32, name: *const c_char) {
-            if let Some(c) = crate::sys::lock(&S).conns.get_mut(&h) {
+            if let Some(c) = crate::sys::lock(&STATE.inner).conns.get_mut(&h) {
                 c.name = crate::sys::read::cstr(name as usize).unwrap_or_default();
             }
         }
         "GetConnectionName" fn get_name(_this: usize, h: u32, buf: *mut c_char, len: i32) -> bool {
-            let Some(name) = crate::sys::lock(&S).conns.get(&h).map(|c| c.name.clone()) else { return false };
+            let Some(name) = crate::sys::lock(&STATE.inner).conns.get(&h).map(|c| c.name.clone()) else { return false };
             if let Ok(n) = usize::try_from(len)
                 && n > 0
                 && let Some(dst) = (unsafe {
@@ -1313,32 +1339,32 @@ vtable_group! {
             send_many(n, msgs, out, true);
         }
         "FlushMessagesOnConnection" fn flush_messages(_this: usize, h: u32) -> i32 {
-            if crate::sys::lock(&S).conns.contains_key(&h) { OK } else { INVALID_PARAM }
+            if crate::sys::lock(&STATE.inner).conns.contains_key(&h) { OK } else { INVALID_PARAM }
         }
         "ReceiveMessagesOnConnection" fn receive_on_connection(_this: usize, h: u32, out: *mut *mut Message, max: i32) -> i32 {
             receive_conn(h, out, max)
         }
         "ReceiveMessagesOnListenSocket~3" fn receive_on_listen(_this: usize, l: u32, out: *mut *mut Message, max: i32) -> i32 {
-            if !crate::sys::lock(&S).listens.contains_key(&l) {
+            if !crate::sys::lock(&STATE.inner).listens.contains_key(&l) {
                 return -1;
             }
             receive(out, max, |s, c| s.conns.get(&c).is_some_and(|c| c.listen == l))
         }
         "ReceiveMessagesOnPollGroup" fn receive_on_poll_group(_this: usize, g: u32, out: *mut *mut Message, max: i32) -> i32 {
-            if !crate::sys::lock(&S).groups.contains(&g) {
+            if !crate::sys::lock(&STATE.inner).groups.contains(&g) {
                 return -1;
             }
             receive(out, max, |s, c| s.conns.get(&c).is_some_and(|c| c.group == g))
         }
         "GetConnectionInfo" fn get_connection_info(_this: usize, h: u32, out: *mut ConnInfo) -> bool {
-            let Some(info) = crate::sys::lock(&S).conns.get(&h).map(info_of) else { return false };
+            let Some(info) = crate::sys::lock(&STATE.inner).conns.get(&h).map(info_of) else { return false };
             if !out.is_null() {
                 unsafe { out.write(info) };
             }
             true
         }
         "GetConnectionRealTimeStatus" fn get_realtime_status(_this: usize, h: u32, out: *mut RealTimeStatus, lanes: i32, lane_out: *mut u8) -> i32 {
-            let Some(state) = crate::sys::lock(&S).conns.get(&h).map(|c| c.state) else { return INVALID_PARAM };
+            let Some(state) = crate::sys::lock(&STATE.inner).conns.get(&h).map(|c| c.state) else { return INVALID_PARAM };
             let lane_bytes = if !lane_out.is_null() && lanes > 0 {
                 let Some(bytes) = (lanes as usize).checked_mul(64).filter(|&b| b <= isize::MAX as usize) else {
                     return INVALID_PARAM;
@@ -1359,7 +1385,7 @@ vtable_group! {
         /// The older SteamNetworkingQuickConnectionStatus shares the real-time status's
         /// fields up to the queue time; only that much is written.
         "GetQuickConnectionStatus~2" fn get_quick_status(_this: usize, h: u32, out: *mut u8) -> bool {
-            let Some(state) = crate::sys::lock(&S).conns.get(&h).map(|c| c.state) else { return false };
+            let Some(state) = crate::sys::lock(&STATE.inner).conns.get(&h).map(|c| c.state) else { return false };
             if !out.is_null() {
                 let st = status_of(state);
                 unsafe { std::ptr::copy_nonoverlapping(&st as *const RealTimeStatus as *const u8, out, 56) };
@@ -1367,7 +1393,7 @@ vtable_group! {
             true
         }
         "GetDetailedConnectionStatus" fn get_detailed_status(_this: usize, h: u32, buf: *mut c_char, len: i32) -> i32 {
-            let Some(c) = crate::sys::lock(&S).conns.get(&h).map(|c| format!("PeerParty LAN connection on {} (state {})", c.socket, c.state)) else {
+            let Some(c) = crate::sys::lock(&STATE.inner).conns.get(&h).map(|c| format!("PeerParty LAN connection on {} (state {})", c.socket, c.state)) else {
                 return -1;
             };
             if buf.is_null() || len <= c.len() as i32 {
@@ -1382,7 +1408,7 @@ vtable_group! {
             0
         }
         "GetListenSocketAddress" fn get_listen_address(_this: usize, h: u32, out: *mut IpAddr) -> bool {
-            let Some(port) = crate::sys::lock(&S).listens.get(&h).and_then(|l| l.ip_port) else { return false };
+            let Some(port) = crate::sys::lock(&STATE.inner).listens.get(&h).and_then(|l| l.ip_port) else { return false };
             if !out.is_null() {
                 let ip = std::net::IpAddr::V4(crate::steam::gs::local_ipv4());
                 unsafe { std::ptr::write_unaligned(out, ip_addr(Some(ip), port)) };
@@ -1395,7 +1421,7 @@ vtable_group! {
         "CreateSocketPair~3" fn create_socket_pair_3(this: usize, a: *mut u32, b: *mut u32, _loopback: bool) -> bool {
             make_socket_pair(this, a, b, std::ptr::null(), std::ptr::null())
         }
-        "ConfigureConnectionLanes" fn configure_lanes(_this: usize, h: u32, _n: i32, _p: *const i32, _w: *const u16) -> i32 { if crate::sys::lock(&S).conns.contains_key(&h) { OK } else { INVALID_PARAM } }
+        "ConfigureConnectionLanes" fn configure_lanes(_this: usize, h: u32, _n: i32, _p: *const i32, _w: *const u16) -> i32 { if crate::sys::lock(&STATE.inner).conns.contains_key(&h) { OK } else { INVALID_PARAM } }
         "GetIdentity" fn get_identity(this: usize, out: *mut Identity) -> bool {
             let id = local_id(crate::steam::obj::is_server(this));
             if !out.is_null() {
@@ -1415,13 +1441,13 @@ vtable_group! {
             AVAILABLE
         }
         "CreatePollGroup" fn create_poll_group(_this: usize) -> u32 {
-            let mut s = crate::sys::lock(&S);
+            let mut s = crate::sys::lock(&STATE.inner);
             let g = new_handle(&mut s);
             s.groups.insert(g);
             g
         }
         "DestroyPollGroup" fn destroy_poll_group(_this: usize, g: u32) -> bool {
-            let mut s = crate::sys::lock(&S);
+            let mut s = crate::sys::lock(&STATE.inner);
             if !s.groups.remove(&g) {
                 return false;
             }
@@ -1431,7 +1457,7 @@ vtable_group! {
             true
         }
         "SetConnectionPollGroup" fn set_poll_group(_this: usize, h: u32, g: u32) -> bool {
-            let mut s = crate::sys::lock(&S);
+            let mut s = crate::sys::lock(&STATE.inner);
             if g != 0 && !s.groups.contains(&g) {
                 return false;
             }
@@ -1474,7 +1500,7 @@ vtable_group! {
             }) else {
                 return INVALID_PARAM;
             };
-            crate::sys::lock(&S).sessions.insert(peer);
+            crate::sys::lock(&STATE.inner).sessions.insert(peer);
             let body = crate::steam::lan::ids_out(peer, body);
             lan.send(peer, MSG_SOCKET, channel as u8, &body, flags & SEND_RELIABLE != 0, true, true);
             OK
@@ -1496,7 +1522,7 @@ vtable_group! {
         "AcceptSessionWithUser" fn accept_session(_this: usize, who: *const Identity) -> bool {
             match (unsafe { peer_of_identity(who) }, lan()) {
                 (Some(p), Some(lan)) => {
-                    crate::sys::lock(&S).sessions.insert(p);
+                    crate::sys::lock(&STATE.inner).sessions.insert(p);
                     lan.accept(p, MSG_SOCKET);
                     true
                 }
@@ -1506,7 +1532,7 @@ vtable_group! {
         "CloseSessionWithUser" fn close_session(_this: usize, who: *const Identity) -> bool {
             match (unsafe { peer_of_identity(who) }, lan()) {
                 (Some(p), Some(lan)) => {
-                    let had = crate::sys::lock(&S).sessions.remove(&p);
+                    let had = crate::sys::lock(&STATE.inner).sessions.remove(&p);
                     if had {
                         log!("steam-lan CloseSessionWithUser {}: the game ends its messages session; the link as it did: {}", steam_id(p), lan.describe_link(p));
                     }
@@ -1519,7 +1545,7 @@ vtable_group! {
         "CloseChannelWithUser" fn close_channel(_this: usize, who: *const Identity, _channel: i32) -> bool { unsafe { peer_of_identity(who) }.is_some() }
         "GetSessionConnectionInfo" fn session_info(_this: usize, who: *const Identity, info: *mut ConnInfo, status: *mut RealTimeStatus) -> i32 {
             let Some(p) = (unsafe { peer_of_identity(who) }) else { return NONE };
-            let state = if crate::sys::lock(&S).sessions.contains(&p) { CONNECTED } else { NONE };
+            let state = if crate::sys::lock(&STATE.inner).sessions.contains(&p) { CONNECTED } else { NONE };
             unsafe {
                 if !info.is_null() {
                     info.write(session_conn_info(p, state));
@@ -1591,7 +1617,7 @@ vtable_group! {
         "SetConfigValue" fn set_config_value(this: usize, value: i32, scope: i32, obj: isize, kind: i32, arg: *const u8) -> bool {
             if (CB_STATUS..=CB_SESSION_FAILED).contains(&value) && kind == CONFIG_PTR {
                 let f = if arg.is_null() { 0 } else { unsafe { *(arg as *const usize) } };
-                let mut s = crate::sys::lock(&S);
+                let mut s = crate::sys::lock(&STATE.inner);
                 let h = obj as u32;
                 match scope {
                     SCOPE_GLOBAL => {
@@ -1625,7 +1651,7 @@ vtable_group! {
 
 /// The game-side callback for `which`, set globally, or 0 for Steam's callback.
 fn global_cb(which: i32) -> usize {
-    crate::sys::lock(&S)
+    crate::sys::lock(&STATE.inner)
         .global
         .get(&which)
         .copied()
@@ -1673,9 +1699,9 @@ fn cleanup_server(s: &mut State) -> bool {
 }
 
 pub fn on_server_shutdown() {
-    SERVER_USED.store(false, Ordering::Relaxed);
-    SERVER_ANNOUNCED.store(false, Ordering::Relaxed);
-    let mut s = crate::sys::lock(&S);
+    STATE.server_used.store(false, Ordering::Relaxed);
+    STATE.server_announced.store(false, Ordering::Relaxed);
+    let mut s = crate::sys::lock(&STATE.inner);
     if cleanup_server(&mut s) {
         announce_ports(&s);
     }
@@ -1684,20 +1710,22 @@ pub fn on_server_shutdown() {
 /// Runs from the game's Steam dispatch: close reasons that arrived, then status
 /// changes waiting for the game.
 pub fn tick() {
-    if !ANNOUNCED.load(Ordering::Relaxed)
+    if !STATE.announced.load(Ordering::Relaxed)
         && (crate::steam::obj::seen("SteamNetworkingSockets").is_some()
             || crate::steam::obj::seen("SteamNetworkingUtils").is_some())
     {
-        ANNOUNCED.store(true, Ordering::Relaxed);
+        STATE.announced.store(true, Ordering::Relaxed);
         announce_ready(false);
     }
     // A dedicated server never fetches the game's interfaces: tell its own dispatch.
-    if SERVER_USED.load(Ordering::Relaxed) && !SERVER_ANNOUNCED.swap(true, Ordering::Relaxed) {
+    if STATE.server_used.load(Ordering::Relaxed)
+        && !STATE.server_announced.swap(true, Ordering::Relaxed)
+    {
         announce_ready(true);
     }
     if let Some(lan) = lan() {
         while let Some(p) = lan.receive_where(Some(CONTROL), |s| s.starts_with(PREFIX)) {
-            let mut s = crate::sys::lock(&S);
+            let mut s = crate::sys::lock(&STATE.inner);
             let h = s
                 .conns
                 .iter()
@@ -1722,7 +1750,7 @@ pub fn on_event(ev: &Event) {
             incoming(*peer, socket)
         }
         Event::ChanOpen { peer, socket } if socket.starts_with(PREFIX) => {
-            let mut s = crate::sys::lock(&S);
+            let mut s = crate::sys::lock(&STATE.inner);
             if let Some(h) = find(&s, *peer, socket) {
                 set_state(&mut s, h, CONNECTED);
             }
@@ -1732,7 +1760,7 @@ pub fn on_event(ev: &Event) {
             socket,
             reason,
         } if socket.starts_with(PREFIX) => {
-            let mut s = crate::sys::lock(&S);
+            let mut s = crate::sys::lock(&STATE.inner);
             let Some(h) = find(&s, *peer, socket) else {
                 return;
             };
@@ -1760,7 +1788,7 @@ pub fn on_event(ev: &Event) {
             socket,
             reason: CloseReason::Lost,
         } if socket == MSG_SOCKET => {
-            crate::sys::lock(&S).sessions.remove(peer);
+            crate::sys::lock(&STATE.inner).sessions.remove(peer);
             log!(
                 "steam-lan messages session with {} failed: PeerParty lost the player (SteamNetworkingMessagesSessionFailed_t to the game)",
                 steam_id(*peer)
@@ -1794,7 +1822,7 @@ fn incoming(peer: PeerId, socket: &str) {
     } else {
         None
     };
-    let mut s = crate::sys::lock(&S);
+    let mut s = crate::sys::lock(&STATE.inner);
     let listen = port.and_then(|p| find_local_listen(&s, kind, p, prefer_server, true));
     let Some((listen, cb, server)) = listen else {
         drop(s);
@@ -1910,7 +1938,7 @@ mod tests {
         let mut out = [std::ptr::null_mut::<Message>(); 4];
         // Without a LAN, only the pair's own queue is read.
         let n = {
-            let mut s = crate::sys::lock(&S);
+            let mut s = crate::sys::lock(&STATE.inner);
             let c = s.conns.get_mut(&b).unwrap();
             let data = c.local.pop_front().unwrap();
             out[0] = hand_out(data, b, 0, 0, 1, 0);
@@ -1927,7 +1955,7 @@ mod tests {
 
     /// A connection in the table, as `connect` or `incoming` would make it.
     fn add_conn(server: bool, remote_id: u64) -> u32 {
-        add_conn_to(&mut crate::sys::lock(&S), server, remote_id)
+        add_conn_to(&mut crate::sys::lock(&STATE.inner), server, remote_id)
     }
 
     /// `add_conn` under a lock the caller holds.
@@ -1956,7 +1984,7 @@ mod tests {
         // Looked at under the lock they were queued under: tests run at once, and any
         // other's `flush` delivers these too (the outcome below is the same either way).
         let (srv, game) = {
-            let mut s = crate::sys::lock(&S);
+            let mut s = crate::sys::lock(&STATE.inner);
             let (srv, game) = (add_conn_to(&mut s, true, 0), add_conn_to(&mut s, false, 0));
             assert!(
                 s.pending
@@ -1980,7 +2008,7 @@ mod tests {
     fn a_connection_to_a_game_server_shows_the_servers_steamid() {
         let gs = 0x0140_0000_0000_1234u64;
         let h = add_conn(false, gs);
-        let info = info_of(&crate::sys::lock(&S).conns[&h]);
+        let info = info_of(&crate::sys::lock(&STATE.inner).conns[&h]);
         assert_eq!(unsafe { identity_steam_id(&info.identity) }, Some(gs));
         flush();
     }
@@ -2028,15 +2056,15 @@ mod tests {
         );
         let hc = unsafe { connect_ip(0, &addr, 0, std::ptr::null()) };
         let hs = {
-            let s = crate::sys::lock(&S);
+            let s = crate::sys::lock(&STATE.inner);
             s.conns[&hc].pair.expect("loopback server handle")
         };
-        assert_eq!(crate::sys::lock(&S).conns[&hc].state, CONNECTING);
-        assert_eq!(crate::sys::lock(&S).conns[&hs].state, CONNECTING);
-        assert_eq!(crate::sys::lock(&S).conns[&hs].listen, lh);
+        assert_eq!(crate::sys::lock(&STATE.inner).conns[&hc].state, CONNECTING);
+        assert_eq!(crate::sys::lock(&STATE.inner).conns[&hs].state, CONNECTING);
+        assert_eq!(crate::sys::lock(&STATE.inner).conns[&hs].listen, lh);
         assert_eq!(unsafe { accept_connection(0, hs) }, OK);
-        assert_eq!(crate::sys::lock(&S).conns[&hc].state, CONNECTED);
-        assert_eq!(crate::sys::lock(&S).conns[&hs].state, CONNECTED);
+        assert_eq!(crate::sys::lock(&STATE.inner).conns[&hc].state, CONNECTED);
+        assert_eq!(crate::sys::lock(&STATE.inner).conns[&hs].state, CONNECTED);
 
         assert_eq!(send(hc, b"hello", SEND_RELIABLE).0, OK);
         let mut out = [std::ptr::null_mut::<Message>(); 4];
@@ -2048,11 +2076,24 @@ mod tests {
         );
         unsafe { (m.release.unwrap())(out[0]) };
 
-        assert!(close_conn(&mut crate::sys::lock(&S), hc, 0, "done"));
-        assert_eq!(crate::sys::lock(&S).conns[&hs].state, CLOSED_BY_PEER);
-        assert!(crate::sys::lock(&S).conns[&hs].pair.is_none());
-        assert!(close_conn(&mut crate::sys::lock(&S), hs, 0, "done"));
-        crate::sys::lock(&S).listens.remove(&lh);
+        assert!(close_conn(
+            &mut crate::sys::lock(&STATE.inner),
+            hc,
+            0,
+            "done"
+        ));
+        assert_eq!(
+            crate::sys::lock(&STATE.inner).conns[&hs].state,
+            CLOSED_BY_PEER
+        );
+        assert!(crate::sys::lock(&STATE.inner).conns[&hs].pair.is_none());
+        assert!(close_conn(
+            &mut crate::sys::lock(&STATE.inner),
+            hs,
+            0,
+            "done"
+        ));
+        crate::sys::lock(&STATE.inner).listens.remove(&lh);
         flush();
     }
 
@@ -2168,7 +2209,7 @@ mod tests {
         );
         let hc = unsafe { connect_ip(0, &addr, 0, std::ptr::null()) };
         let hs = {
-            let s = crate::sys::lock(&S);
+            let s = crate::sys::lock(&STATE.inner);
             s.conns[&hc].pair.expect("loopback server handle")
         };
         assert_eq!(unsafe { accept_connection(0, hs) }, OK);
@@ -2198,11 +2239,21 @@ mod tests {
             assert_eq!(m.number, (i + 1) as i64);
             unsafe { (m.release.unwrap())(out[i]) };
         }
-        assert_eq!(crate::sys::lock(&S).conns[&hs].received, 2);
+        assert_eq!(crate::sys::lock(&STATE.inner).conns[&hs].received, 2);
 
-        assert!(close_conn(&mut crate::sys::lock(&S), hc, 0, "done"));
-        assert!(close_conn(&mut crate::sys::lock(&S), hs, 0, "done"));
-        crate::sys::lock(&S).listens.remove(&lh);
+        assert!(close_conn(
+            &mut crate::sys::lock(&STATE.inner),
+            hc,
+            0,
+            "done"
+        ));
+        assert!(close_conn(
+            &mut crate::sys::lock(&STATE.inner),
+            hs,
+            0,
+            "done"
+        ));
+        crate::sys::lock(&STATE.inner).listens.remove(&lh);
         flush();
     }
 }

@@ -175,23 +175,21 @@ fn pad_policy() -> Policy {
     if shm::attached() || !crate::window::focus_spoofed() {
         return policy();
     }
-    static FIRST: OnceLock<std::time::Instant> = OnceLock::new();
-    let waited = FIRST.get_or_init(std::time::Instant::now).elapsed();
+    let waited = STATE
+        .first_pad_query
+        .get_or_init(std::time::Instant::now)
+        .elapsed();
     if waited >= BLOCK_WAIT {
-        static TOLD: AtomicBool = AtomicBool::new(false);
-        if !TOLD.swap(true, Ordering::Relaxed) {
+        if !STATE.told_wait_expired.swap(true, Ordering::Relaxed) {
             log!(
                 "input: this split-screen copy's input block still hasn't arrived after {} s: keeping controllers isolated so copies don't cross-talk",
                 BLOCK_WAIT.as_secs()
             );
         }
-    } else {
-        static TOLD: AtomicBool = AtomicBool::new(false);
-        if !TOLD.swap(true, Ordering::Relaxed) {
-            log!(
-                "input: the game asks for controllers before this copy's input block came: it has none until then (not the PC's every controller)"
-            );
-        }
+    } else if !STATE.told_waiting_for_shm.swap(true, Ordering::Relaxed) {
+        log!(
+            "input: the game asks for controllers before this copy's input block came: it has none until then (not the PC's every controller)"
+        );
     }
     Policy::Virtual(InputSnapshot {
         mode: InputMode::Virtual,
@@ -283,10 +281,43 @@ pub fn should_suppress_key_msg(msg: u32, wparam: usize) -> bool {
     OVERLAY_HOTKEYS.suppress_msg(msg, wparam, real_shift_down)
 }
 
-static INSTALL: Once = Once::new();
 const XINPUT_GUIDE_BIT: u16 = 0x0400;
 const XINPUT_SHM_FALLBACK_MS: u64 = 50;
-static INSTALLED: AtomicBool = AtomicBool::new(false);
+
+/// Consolidated lifecycle, pre-SHM wait logging, and last-notified seat state for `input`.
+///
+/// # Lock ordering
+/// `last_notified_seat` is a leaf mutex never nested with `SEAT.pads` or any other lock.
+/// `install`, `installed`, `first_pad_query`, and the log-once flags are lock-free.
+struct InputModState {
+    install: Once,
+    installed: AtomicBool,
+    first_pad_query: OnceLock<std::time::Instant>,
+    told_wait_expired: AtomicBool,
+    told_waiting_for_shm: AtomicBool,
+    /// Per-port seat state `(connected, slot_plus_one, hid_key)` as of the last
+    /// `devices_changed` notification, separate from `SEAT` which `policy()` may update
+    /// before the IPC arrives.
+    last_notified_seat:
+        Mutex<[(bool, u32, u64); peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE]>,
+}
+
+impl InputModState {
+    const fn new() -> Self {
+        Self {
+            install: Once::new(),
+            installed: AtomicBool::new(false),
+            first_pad_query: OnceLock::new(),
+            told_wait_expired: AtomicBool::new(false),
+            told_waiting_for_shm: AtomicBool::new(false),
+            last_notified_seat: Mutex::new(
+                [(false, 0, 0); peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE],
+            ),
+        }
+    }
+}
+
+static STATE: InputModState = InputModState::new();
 
 const XINPUT: [&str; 6] = [
     "xinput1_4.dll",
@@ -338,7 +369,7 @@ fn reset_transient_components() {
     XINPUT_STATE.reset_transient();
     device::set_standby_anchor(None);
     RAW_COUNTERS.clear_standby_handle();
-    if INSTALLED.load(Ordering::Relaxed) {
+    if STATE.installed.load(Ordering::Relaxed) {
         dinput::hidden();
         wgi::hidden();
         gameinput::hidden();
@@ -353,7 +384,7 @@ pub fn install() {
     if skipped() {
         return;
     }
-    INSTALL.call_once(|| {
+    STATE.install.call_once(|| {
         let mut n = 0;
         for dll in XINPUT {
             n += hook_xinput(dll);
@@ -369,7 +400,7 @@ pub fn install() {
             }
         }
         n += hid::install();
-        INSTALLED.store(true, Ordering::Relaxed);
+        STATE.installed.store(true, Ordering::Relaxed);
         log!("input: {n} input entry points hooked{}", if crate::watch::in_loader() { " (at start: GameInput's object methods and Windows.Gaming.Input's on a thread once the loader lock is free)" } else { "" });
         if shm::attached() {
             // A split-screen copy's CreateFile keeps other players' controllers from it
@@ -420,12 +451,6 @@ pub struct DeviceChange {
     pub removal_raw_handle: Option<isize>,
 }
 
-/// Per-port seat state `(connected, slot_plus_one, hid_key)` as of the last `devices_changed`
-/// notification, separate from `SEAT_*` which `policy()` may update before the IPC arrives.
-static LAST_NOTIFIED_SEAT: Mutex<
-    [(bool, u32, u64); peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE],
-> = Mutex::new([(false, 0, 0); peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE]);
-
 /// Classifies a seat transition `(connected, slot_plus_one, hid_key)` into
 /// `(arrived, removed)` for `WM_DEVICECHANGE`.
 fn classify_seat_change(prev: (bool, u32, u64), now: (bool, u32, u64)) -> (bool, bool) {
@@ -470,7 +495,7 @@ pub fn devices_changed() -> DeviceChange {
             );
         }
         let prev = {
-            let mut last = LAST_NOTIFIED_SEAT.lock();
+            let mut last = STATE.last_notified_seat.lock();
             std::mem::replace(&mut *last, now)
         };
         let mut arrived = false;
@@ -553,7 +578,7 @@ pub fn devices_changed() -> DeviceChange {
             ..Default::default()
         }
     };
-    if skipped() || !INSTALLED.load(Ordering::Relaxed) {
+    if skipped() || !STATE.installed.load(Ordering::Relaxed) {
         return change;
     }
     device::forget_devices();
@@ -575,7 +600,7 @@ pub fn log_summary() {
         return;
     }
     // Windows.Gaming.Input not hooked yet (no controller in its lists before): again.
-    if INSTALLED.load(Ordering::Relaxed) {
+    if STATE.installed.load(Ordering::Relaxed) {
         wgi::install();
     }
     let xi = XINPUT_STATE.take_diagnostics();
@@ -668,7 +693,7 @@ fn pad0_unasked(
 /// The overlay closed: what was held for this opening goes.
 pub fn hidden() {
     OVERLAY_HOTKEYS.reset_suppressed();
-    if INSTALLED.load(Ordering::Relaxed) {
+    if STATE.installed.load(Ordering::Relaxed) {
         dinput::hidden();
         wgi::hidden();
         gameinput::hidden();
@@ -719,7 +744,7 @@ pub fn module_loaded(name: &str) {
     }
     let early = (crate::ipc::enabled() || shm::attached()) && !skipped();
     if lower == "combase.dll" {
-        if early || INSTALLED.load(Ordering::Relaxed) {
+        if early || STATE.installed.load(Ordering::Relaxed) {
             wgi::hook_factory();
         }
         return;
@@ -728,7 +753,7 @@ pub fn module_loaded(name: &str) {
         // Loaded after the other hooks went in (a split-screen copy's go in when its
         // input block comes, often before the game starts on its controllers): without
         // this its reads stay unhooked, and every copy gets every controller.
-        if early || INSTALLED.load(Ordering::Relaxed) {
+        if early || STATE.installed.load(Ordering::Relaxed) {
             wgi::hook_factory();
             wgi::install();
         }
@@ -740,7 +765,7 @@ pub fn module_loaded(name: &str) {
         }
         return;
     }
-    if !INSTALLED.load(Ordering::Relaxed)
+    if !STATE.installed.load(Ordering::Relaxed)
         && !(early
             && (XINPUT.contains(&lower.as_str())
                 || matches!(lower.as_str(), "dinput8.dll" | "dinput.dll" | "winmm.dll")))

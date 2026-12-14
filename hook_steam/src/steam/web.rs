@@ -37,7 +37,25 @@ const WAITS: Waits = Waits {
 /// instead of each waiting out WAITS.
 const RETRY_AFTER: Duration = Duration::from_secs(20);
 
-static FAILED_AT: Mutex<Option<(Instant, String)>> = Mutex::new("steam.web.failed_at", None);
+/// Consolidated runtime state for Steam Web API pass-through.
+///
+/// Lock discipline: `failed_at` (`steam.web.failed_at`) is a leaf mutex never held across
+/// HTTP I/O; `unity` is a lock-free `OnceLock`.
+struct WebState {
+    failed_at: Mutex<Option<(Instant, String)>>,
+    unity: OnceLock<bool>,
+}
+
+impl WebState {
+    const fn new() -> Self {
+        Self {
+            failed_at: Mutex::new("steam.web.failed_at", None),
+            unity: OnceLock::new(),
+        }
+    }
+}
+
+static STATE: WebState = WebState::new();
 
 /// Whether `host` (a lookup or a Host header, port and case aside) is the Web API's.
 pub fn is_host(host: &str) -> bool {
@@ -80,8 +98,7 @@ fn wanted() -> Result<(), &'static str> {
 /// Whether the exe is a Unity player's: its `<name>_Data` folder and UnityPlayer.dll
 /// beside it (checked once).
 fn unity_game() -> bool {
-    static UNITY: OnceLock<bool> = OnceLock::new();
-    *UNITY.get_or_init(|| {
+    *STATE.unity.get_or_init(|| {
         let Ok(exe) = std::env::current_exe() else {
             return false;
         };
@@ -171,7 +188,7 @@ fn pass_to_steam(req: &Request, path: &str) -> (u16, String) {
             ),
         )
     };
-    if let Some((at, why)) = crate::sys::lock(&FAILED_AT).clone()
+    if let Some((at, why)) = crate::sys::lock(&STATE.failed_at).clone()
         && at.elapsed() < RETRY_AFTER
     {
         crate::log::throttled_key(("steam-web not passed", &path), 1, |n| {
@@ -186,7 +203,7 @@ fn pass_to_steam(req: &Request, path: &str) -> (u16, String) {
     let started = Instant::now();
     match pass_on(HOST, req, WAITS) {
         Ok((status, body)) => {
-            *crate::sys::lock(&FAILED_AT) = None;
+            *crate::sys::lock(&STATE.failed_at) = None;
             crate::log::throttled_key(("steam-web passed", &path), 2, |n| {
                 log!(
                     "steam-web {} {path}: passed on to Steam: {status}, {} bytes in {} ms n={n}",
@@ -203,7 +220,7 @@ fn pass_to_steam(req: &Request, path: &str) -> (u16, String) {
                 req.method,
                 started.elapsed().as_millis()
             );
-            *crate::sys::lock(&FAILED_AT) = Some((Instant::now(), why.clone()));
+            *crate::sys::lock(&STATE.failed_at) = Some((Instant::now(), why.clone()));
             unavailable(&why)
         }
     }

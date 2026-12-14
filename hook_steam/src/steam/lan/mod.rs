@@ -58,21 +58,52 @@ const CHANGE_GONE_OFFLINE: i32 = 0x08;
 const CHANGE_GAME_PLAYED: i32 = 0x10;
 const CHANGE_RICH_PRESENCE: i32 = 0x1000;
 
-static ON: AtomicBool = AtomicBool::new(false);
 /// Written when steam_api loads, read on every swapped call: a read lock, so calls from
-/// several game threads never wait on each other.
+/// several game threads never wait on each other. Kept as a top-level `pub static`
+/// because `peerparty_hook_steam::test_util::REAL` re-exports it for integration tests.
 pub static REAL: LazyLock<RwLock<HashMap<String, usize>>> = LazyLock::new(RwLock::default);
-static MY_PRESENCE: Mutex<BTreeMap<String, String>> =
-    Mutex::new("steam.lan.my_presence", BTreeMap::new());
-/// What each LAN player is shown as, and whether we clash (steamids.rs).
-static BOOK: LazyLock<Mutex<crate::steam::ids::Book>> =
-    LazyLock::new(|| Mutex::new("steam.lan.book", Default::default()));
-static STRINGS: LazyLock<Mutex<HashMap<String, CString>>> =
-    LazyLock::new(|| Mutex::new("steam.lan.strings", Default::default()));
-/// Our SteamID once settled (0 until then).
-static ME: AtomicU64 = AtomicU64::new(0);
-/// Whether `steamown` has been checked against `steam_api`'s SteamID after `ME` settled.
-static OWN_CHECKED: AtomicBool = AtomicBool::new(false);
+
+fn init_book() -> Mutex<crate::steam::ids::Book> {
+    Mutex::new("steam.lan.book", Default::default())
+}
+
+fn init_strings() -> Mutex<HashMap<String, CString>> {
+    Mutex::new("steam.lan.strings", HashMap::new())
+}
+
+/// Consolidated runtime state for Steam LAN friends, presence, ID book, and C-string interning.
+///
+/// # Lock ordering
+/// `my_presence` (`steam.lan.my_presence`), `book` (`steam.lan.book`), `strings`
+/// (`steam.lan.strings`), and top-level `REAL` (`RwLock`) are independent leaf locks;
+/// never hold more than one at a time, and never hold any of them across `lan.*` calls or
+/// Steam callback injection. `on`, `me`, and `own_checked` are lock-free atomics.
+pub(super) struct LanState {
+    pub(super) on: AtomicBool,
+    pub(super) my_presence: Mutex<BTreeMap<String, String>>,
+    /// What each LAN player is shown as, and whether we clash (steamids.rs).
+    pub(super) book: LazyLock<Mutex<crate::steam::ids::Book>>,
+    strings: LazyLock<Mutex<HashMap<String, CString>>>,
+    /// Our SteamID once settled (0 until then).
+    pub(super) me: AtomicU64,
+    /// Whether `steamown` has been checked against `steam_api`'s SteamID after `me` settled.
+    pub(super) own_checked: AtomicBool,
+}
+
+impl LanState {
+    const fn new() -> Self {
+        Self {
+            on: AtomicBool::new(false),
+            my_presence: Mutex::new("steam.lan.my_presence", BTreeMap::new()),
+            book: LazyLock::new(init_book),
+            strings: LazyLock::new(init_strings),
+            me: AtomicU64::new(0),
+            own_checked: AtomicBool::new(false),
+        }
+    }
+}
+
+pub(super) static STATE: LanState = LanState::new();
 
 /// Presence keys PeerParty keeps for itself; the game never sees them.
 const KEY_PREFIX: &str = "peerparty:";
@@ -154,18 +185,18 @@ pub fn attach(base: usize, module_name: &str, exports: &[Export]) {
     crate::steam::note_dispatch(exports);
     crate::host::swap::register(base, module_name, resolve);
     net::subscribe(Front::Steam);
-    ON.store(true, Ordering::Relaxed);
+    STATE.on.store(true, Ordering::Relaxed);
     log!("steam-lan on for {module_name}: LAN peers are friends, invites go over the LAN");
 }
 
 /// Whether PeerParty's Steam is on in this game (steam_api loaded, the layer on).
 pub fn on() -> bool {
-    ON.load(Ordering::Relaxed)
+    STATE.on.load(Ordering::Relaxed)
 }
 
 /// Whether a LAN invite with a Steam connect string reaches this game through Steam.
 pub fn takes_joins() -> bool {
-    ON.load(Ordering::Relaxed) && crate::steam::delivers(GAME_RICH_PRESENCE_JOIN_REQUESTED)
+    STATE.on.load(Ordering::Relaxed) && crate::steam::delivers(GAME_RICH_PRESENCE_JOIN_REQUESTED)
 }
 
 /// Hands the game a rich presence join from `from` (`GameRichPresenceJoinRequested_t`),
@@ -191,7 +222,8 @@ pub fn joined_by_lobby_or_connect(presence: &[(String, String)]) -> bool {
 
 /// Our rich presence `connect`: where a friend joining us should go.
 pub fn my_connect() -> String {
-    MY_PRESENCE
+    STATE
+        .my_presence
         .lock()
         .get("connect")
         .cloned()
@@ -294,7 +326,7 @@ fn resolve(name: &str) -> Option<usize> {
 }
 
 pub fn c_str(s: &str) -> *const c_char {
-    let mut m = crate::sys::lock(&STRINGS);
+    let mut m = crate::sys::lock(&STATE.strings);
     // Most are asked for again and again: no new key then.
     if let Some(c) = m.get(s) {
         return c.as_ptr();
@@ -370,7 +402,7 @@ pub fn bytes<T>(v: &T) -> Vec<u8> {
 
 /// Runs from the game's Steam dispatch (RunFrame / RunCallbacks).
 pub fn pump() {
-    if !ON.load(Ordering::Relaxed) {
+    if !STATE.on.load(Ordering::Relaxed) {
         return;
     }
     let _ = my_steam_id();

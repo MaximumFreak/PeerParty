@@ -29,7 +29,7 @@ use peerparty_protocol::frame_ring::SLOTS;
 use super::super::capture::{self, D3d11Ring, Kind, private_device};
 use super::super::pixels::{CpuFrames, PixelFile};
 use super::{
-    BeginInfo, Funcs, ImageBarrier, ImageInfo, MemAlloc, Pfn, PresentInfo, SubmitInfo, WORLD, com,
+    BeginInfo, Funcs, ImageBarrier, ImageInfo, MemAlloc, Pfn, PresentInfo, STATE, SubmitInfo, com,
     command_ring, destroy_ring, made,
 };
 use crate::log;
@@ -1140,7 +1140,7 @@ pub(super) fn capture(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Op
     if capture::pixels() {
         return read_back(queue, info, wait);
     }
-    let mut w = crate::sys::lock(&WORLD);
+    let mut w = crate::sys::lock(&STATE.world);
     let (dev, family) = *w.queues.get(&queue)?;
     let swap_id = unsafe { *info.swaps };
     let index = unsafe { *info.indices } as usize;
@@ -1335,7 +1335,7 @@ fn copies_on(d: &mut super::Dev, family: u32) -> bool {
 /// present must wait on instead, or None when this frame isn't copied.
 fn read_back(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Option<u64> {
     if capture::dmabuf_active() {
-        let mut w = crate::sys::lock(&WORLD);
+        let mut w = crate::sys::lock(&STATE.world);
         let dev = w.queues.get(&queue).map(|&(dev, _)| dev);
         if let Some(dev) = dev
             && let Some(d) = w.devices.get_mut(&dev)
@@ -1355,7 +1355,7 @@ fn read_back(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Option<u64>
         }
         return None;
     }
-    let mut w = crate::sys::lock(&WORLD);
+    let mut w = crate::sys::lock(&STATE.world);
     let (dev, family) = *w.queues.get(&queue)?;
     let swap_id = unsafe { *info.swaps };
     let index = unsafe { *info.indices } as usize;
@@ -1767,7 +1767,7 @@ mod tests {
         let luid = luid(phys);
         let swap_id = 0x7777u64;
         {
-            let mut world = crate::sys::lock(&WORLD);
+            let mut world = crate::sys::lock(&STATE.world);
             let mut cap = VkCapture::new(luid, true, plan.can_timeline);
             cap.more = more(dp);
             let mut d = Dev::new(phys, Some(cap));
@@ -1813,7 +1813,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(1));
         };
         let (has_timeline, has_worker) = {
-            let world = crate::sys::lock(&WORLD);
+            let world = crate::sys::lock(&STATE.world);
             let cap = world.devices[&dev].capture.as_ref().unwrap();
             (cap.content_sem.is_some(), cap.thread.is_some())
         };
@@ -1829,7 +1829,7 @@ mod tests {
         }
         unsafe { idle(queue) };
         if has_timeline {
-            let done = crate::sys::lock(&WORLD).devices[&dev]
+            let done = crate::sys::lock(&STATE.world).devices[&dev]
                 .capture
                 .as_ref()
                 .unwrap()
@@ -1844,7 +1844,7 @@ mod tests {
             );
         } else {
             let start = std::time::Instant::now();
-            while crate::sys::lock(&WORLD).devices[&dev]
+            while crate::sys::lock(&STATE.world).devices[&dev]
                 .capture
                 .as_ref()
                 .unwrap()
@@ -1860,7 +1860,7 @@ mod tests {
             }
         }
 
-        let handle = crate::sys::lock(&WORLD).devices[&dev]
+        let handle = crate::sys::lock(&STATE.world).devices[&dev]
             .capture
             .as_ref()
             .unwrap()
@@ -1923,7 +1923,7 @@ mod tests {
         // thread ends, and nothing of the device is kept.
         super::super::forget_device(dev);
         {
-            let world = crate::sys::lock(&WORLD);
+            let world = crate::sys::lock(&STATE.world);
             assert!(
                 !world.devices.contains_key(&dev)
                     && !world.queues.contains_key(&queue)

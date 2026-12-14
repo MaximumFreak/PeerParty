@@ -110,6 +110,7 @@ impl LinkState {
 ///    two generations so late `surface` duplications still succeed.
 struct CaptureState {
     atomics: CaptureAtomics,
+    start: std::sync::LazyLock<std::time::Instant>,
     link: Mutex<LinkState>,
     reported: Mutex<Vec<SurfaceMsg>>,
     retired: Mutex<Vec<Vec<usize>>>,
@@ -119,6 +120,7 @@ impl CaptureState {
     const fn new() -> Self {
         Self {
             atomics: CaptureAtomics::new(),
+            start: std::sync::LazyLock::new(std::time::Instant::now),
             link: Mutex::new("video.capture.link", LinkState::new()),
             reported: Mutex::new("video.capture.reported", Vec::new()),
             retired: Mutex::new("video.capture.retired", Vec::new()),
@@ -157,15 +159,12 @@ impl CaptureState {
 
 static STATE: CaptureState = CaptureState::new();
 
-static START: std::sync::LazyLock<std::time::Instant> =
-    std::sync::LazyLock::new(std::time::Instant::now);
-
 fn mono_us() -> u64 {
-    START.elapsed().as_micros() as u64 + 1
+    STATE.start.elapsed().as_micros() as u64 + 1
 }
 
 fn now_ms() -> u64 {
-    START.elapsed().as_millis() as u64
+    STATE.start.elapsed().as_millis() as u64
 }
 
 fn wide(s: &str) -> Vec<u16> {

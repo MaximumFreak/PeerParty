@@ -79,7 +79,7 @@ fn a_swap_chain_replacing_another_is_tried_once() {
         0x2,
         "as the game asked, the last try"
     );
-    let world = crate::sys::lock(&WORLD);
+    let world = crate::sys::lock(&STATE.world);
     let s = &world.swaps[&0x5a5a];
     assert!(
         !s.drawable && !s.capturable && s.dev == 0xd2,

@@ -82,8 +82,40 @@ fn bypassed() -> bool {
     UNFILTERED.with(std::cell::Cell::get)
 }
 
-/// Collections handed to the game with endpoints left out: the indices kept.
-static FILTERED: Mutex<Vec<(usize, Vec<u32>)>> = Mutex::new("input.audio.filtered", Vec::new());
+/// The device containers looked up last, for a moment for the same seat (looking means
+/// opening every HID device).
+type Cached = Option<(std::time::Instant, (bool, u64), Vec<[u8; 16]>)>;
+
+/// Consolidated runtime state for split-screen audio endpoint filtering.
+///
+/// # Lock ordering
+/// `filtered` (`input.audio.filtered`) and `cache` (`input.audio.cache`) are independent
+/// leaf mutexes; never hold both at the same time, and never hold either across COM or
+/// Win32 calls.
+struct AudioState {
+    /// Collections handed to the game with endpoints left out: the indices kept.
+    filtered: Mutex<Vec<(usize, Vec<u32>)>>,
+    /// Cached HID container IDs of other players' controllers.
+    cache: Mutex<Cached>,
+}
+
+impl AudioState {
+    const fn new() -> Self {
+        Self {
+            filtered: Mutex::new("input.audio.filtered", Vec::new()),
+            cache: Mutex::new("input.audio.cache", None),
+        }
+    }
+
+    #[cfg(test)]
+    #[allow(dead_code)]
+    fn reset(&self) {
+        self.filtered.lock().clear();
+        *self.cache.lock() = None;
+    }
+}
+
+static STATE: AudioState = AudioState::new();
 
 const E_NOTFOUND: i32 = 0x8007_0490_u32 as i32;
 const E_INVALIDARG: i32 = 0x8007_0057_u32 as i32;
@@ -307,13 +339,8 @@ crate::sys::ffi::ffi_fn! {
 
 /// Controllers changed: which devices are other players' is looked at again.
 pub(super) fn devices_changed() {
-    *CACHE.lock() = None;
+    *STATE.cache.lock() = None;
 }
-
-/// The device containers looked up last, for a moment for the same seat (looking means
-/// opening every HID device).
-type Cached = Option<(std::time::Instant, (bool, u64), Vec<[u8; 16]>)>;
-static CACHE: Mutex<Cached> = Mutex::new("input.audio.cache", None);
 
 /// The container of devices built into the PC (`GUID_CONTAINER_ID_BASE`,
 /// {00000000-0000-0000-FFFF-FFFFFFFFFFFF}): a handheld's own controller is in it, and so
@@ -339,7 +366,7 @@ fn others_containers() -> Vec<[u8; 16]> {
         _ => return Vec::new(),
     };
     let who = (seat.is_some(), super::seat_stamp());
-    if let Some((at, w, c)) = CACHE.lock().as_ref()
+    if let Some((at, w, c)) = STATE.cache.lock().as_ref()
         && *w == who
         && at.elapsed() < std::time::Duration::from_secs(2)
     {
@@ -363,7 +390,7 @@ fn others_containers() -> Vec<[u8; 16]> {
             keep
         })
         .collect();
-    *CACHE.lock() = Some((std::time::Instant::now(), who, found.clone()));
+    *STATE.cache.lock() = Some((std::time::Instant::now(), who, found.clone()));
     found
 }
 
@@ -489,7 +516,7 @@ crate::sys::ffi::ffi_fn! {
             return hr;
         }
         let coll = unsafe { *out };
-        let mut filtered = FILTERED.lock();
+        let mut filtered = STATE.filtered.lock();
         filtered.retain(|(c, _)| *c != coll);
         drop(filtered);
         if bypassed() {
@@ -517,7 +544,7 @@ crate::sys::ffi::ffi_fn! {
             release(dev);
         }
         if kept.len() < n as usize {
-            let mut filtered = FILTERED.lock();
+            let mut filtered = STATE.filtered.lock();
             if filtered.len() >= 32 {
                 filtered.remove(0);
             }
@@ -555,7 +582,7 @@ crate::sys::ffi::ffi_fn! {
         if n > 0 {
             unsafe { item(coll, 0, &mut first) };
         }
-        FILTERED.lock().retain(|(c, _)| *c != coll);
+        STATE.filtered.lock().retain(|(c, _)| *c != coll);
         release(coll);
         if first == 0 {
             log!("input: sound devices: the default one is another player's controller's, and no other is there: none");
@@ -594,7 +621,7 @@ crate::sys::ffi::ffi_fn! {
         if hr >= 0
             && !n.is_null()
             && !bypassed()
-            && let Some(k) = FILTERED.lock().iter().find(|(c, _)| *c == coll).map(|(_, k)| k.len())
+            && let Some(k) = STATE.filtered.lock().iter().find(|(c, _)| *c == coll).map(|(_, k)| k.len())
         {
             unsafe { *n = k as u32 };
         }
@@ -608,7 +635,7 @@ crate::sys::ffi::ffi_fn! {
         if bypassed() {
             return unsafe { real.call(coll, i, out) };
         }
-        let mapped = FILTERED.lock().iter().find(|(c, _)| *c == coll).map(|(_, k)| k.get(i as usize).copied());
+        let mapped = STATE.filtered.lock().iter().find(|(c, _)| *c == coll).map(|(_, k)| k.get(i as usize).copied());
         match mapped {
             None => unsafe { real.call(coll, i, out) },
             Some(Some(j)) => unsafe { real.call(coll, j, out) },
