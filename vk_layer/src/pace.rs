@@ -3,27 +3,14 @@
 //!
 //! Receives the slot's shared-memory `RingBlock` fd over `PEERPARTY_DMABUF_SOCK` via
 //! `SCM_RIGHTS` (`DmabufMsg::PaceRing`), maps `RingHeader` read-only with `MAP_SHARED`,
-//! and paces `vkQueuePresentKHR` against compositor presents, hidden-pane throttling,
-//! and explicit FPS caps with zero polling.
+//! and delegates pacing state and math to [`peerparty_vk_proto::pace`].
 
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::ptr;
 use std::sync::atomic::Ordering;
 
 use peerparty_protocol::frame_ring::{BLOCK_SIZE, RingHeader};
-
-/// Background tick interval while this copy's pane is hidden behind a zoomed pane (20 FPS).
-const HIDDEN_INTERVAL_US: u64 = 50_000;
-/// Snap window (2 ms): when both compositor sync and an FPS cap are active, finish the
-/// wait once within 2 ms of the target so the frame lands on the upcoming VBlank.
-const VBLANK_SNAP_US: u64 = 2_000;
-
-/// Maximum time a single VBlank wait may block so a stalled compositor can never deadlock
-/// a game; scales with `RingHeader::sync_divisor` (`1` -> 35 ms, `2` -> 70 ms, `3` -> 105 ms).
-#[inline]
-fn pace_timeout_ms(divisor: u8) -> u32 {
-    35 * u32::from(divisor.clamp(1, 4))
-}
+use peerparty_vk_proto::pace::{AtomicPaceState, PaceConfig, pace_timeout_ms, pace_wait_cancelled};
 
 #[inline]
 fn mono_us() -> u64 {
@@ -124,42 +111,43 @@ impl Drop for PaceRing {
     }
 }
 
+fn wait_vblank(h: &RingHeader, state: &AtomicPaceState) {
+    let now = h.presents.load(Ordering::Acquire);
+    let prev = state.last_paced_present.load(Ordering::Acquire);
+    if now != prev {
+        state.last_paced_present.store(now, Ordering::Release);
+        return;
+    }
+    let timeout_us = u64::from(pace_timeout_ms(h.sync_divisor())) * 1_000;
+    let deadline = mono_us().saturating_add(timeout_us);
+    loop {
+        let seq = h.pace_seq();
+        if h.presents.load(Ordering::Acquire) != prev
+            || !h.dmabuf_active()
+            || !h.sync_active()
+            || h.hidden()
+            || h.pace_us() > 0
+        {
+            break;
+        }
+        let rem = deadline.saturating_sub(mono_us());
+        if rem == 0 {
+            break;
+        }
+        futex_wait_us(h.pace_seq_ptr(), seq, rem);
+    }
+    state
+        .last_paced_present
+        .store(h.presents.load(Ordering::Acquire), Ordering::Release);
+}
+
 /// Per-device frame pacer invoked after `vkQueuePresentKHR` (outside `DeviceState::inner`).
 #[derive(Default)]
 pub(crate) struct FramePacer {
-    last_presents: u64,
-    next_frame_us: u64,
-    last_interval_us: u64,
+    state: AtomicPaceState,
 }
 
 impl FramePacer {
-    fn wait_vblank(&mut self, h: &RingHeader) {
-        let now = h.presents.load(Ordering::Acquire);
-        if now != self.last_presents {
-            self.last_presents = now;
-            return;
-        }
-        let timeout_us = u64::from(pace_timeout_ms(h.sync_divisor())) * 1_000;
-        let deadline = mono_us().saturating_add(timeout_us);
-        loop {
-            let seq = h.pace_seq();
-            if h.presents.load(Ordering::Acquire) != self.last_presents
-                || !h.dmabuf_active()
-                || !h.sync_active()
-                || h.hidden()
-                || h.pace_us() > 0
-            {
-                break;
-            }
-            let rem = deadline.saturating_sub(mono_us());
-            if rem == 0 {
-                break;
-            }
-            futex_wait_us(h.pace_seq_ptr(), seq, rem);
-        }
-        self.last_presents = h.presents.load(Ordering::Acquire);
-    }
-
     /// Paces this copy to the compositor's refresh boundary, an explicit FPS cap, or the
     /// 20 FPS background throttle while hidden behind a zoomed pane.
     ///
@@ -167,94 +155,19 @@ impl FramePacer {
     /// remain strictly mutually exclusive (preventing double-pacing during startup or
     /// CPU-readback fallback).
     pub(crate) fn pace(&mut self, ring: &PaceRing) {
-        let h = ring.header();
-        if !h.dmabuf_active() {
-            self.next_frame_us = 0;
-            self.last_interval_us = 0;
-            return;
-        }
-        let sync = h.sync_active();
-        let hidden = h.hidden();
-        let cap_us = u64::from(h.pace_us());
-        if !sync && !hidden && cap_us == 0 {
-            self.next_frame_us = 0;
-            self.last_interval_us = 0;
-            return;
-        }
-        if sync && !hidden && cap_us == 0 {
-            self.next_frame_us = 0;
-            self.last_interval_us = 0;
-            self.wait_vblank(h);
-            return;
-        }
-        let interval = if hidden { HIDDEN_INTERVAL_US } else { cap_us };
-        let now = mono_us();
-        let prev = if self.last_interval_us == interval {
-            self.next_frame_us
-        } else {
-            0
-        };
-        self.last_interval_us = interval;
-        if prev == 0 {
-            if sync && !hidden {
-                self.wait_vblank(h);
-            }
-            self.next_frame_us = mono_us();
-            return;
-        }
-        let target = prev.saturating_add(interval);
-        if now < target {
-            loop {
-                let cur = mono_us();
-                if cur >= target {
-                    break;
-                }
-                let rem = target - cur;
-                if sync && !hidden && rem <= VBLANK_SNAP_US {
-                    break;
-                }
+        self.state.pace_with(
+            ring.header(),
+            PaceConfig::LINUX,
+            mono_us,
+            wait_vblank,
+            |h, slice_us, hidden| {
                 let seq = h.pace_seq();
-                if hidden && !h.hidden() {
-                    self.next_frame_us = 0;
-                    self.last_presents = h.presents.load(Ordering::Acquire);
+                if pace_wait_cancelled(h, hidden) {
                     return;
                 }
-                if !hidden && h.pace_us() == 0 {
-                    self.next_frame_us = 0;
-                    self.last_presents = h.presents.load(Ordering::Acquire);
-                    return;
-                }
-                let max_slice_ms = if hidden {
-                    50
-                } else if sync {
-                    pace_timeout_ms(h.sync_divisor())
-                } else {
-                    50
-                };
-                futex_wait_us(
-                    h.pace_seq_ptr(),
-                    seq,
-                    rem.min(u64::from(max_slice_ms) * 1_000),
-                );
-                if hidden && !h.hidden() {
-                    self.next_frame_us = 0;
-                    self.last_presents = h.presents.load(Ordering::Acquire);
-                    return;
-                }
-                if !hidden && h.pace_us() == 0 {
-                    self.next_frame_us = 0;
-                    self.last_presents = h.presents.load(Ordering::Acquire);
-                    return;
-                }
-            }
-        }
-        let done = mono_us();
-        self.next_frame_us = if done.saturating_sub(target) > interval {
-            done
-        } else {
-            target
-        };
-        self.last_presents = h.presents.load(Ordering::Acquire);
+                futex_wait_us(h.pace_seq_ptr(), seq, slice_us);
+            },
+        );
     }
 }
 

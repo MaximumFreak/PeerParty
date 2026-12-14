@@ -1064,9 +1064,7 @@ pub(crate) unsafe fn record_and_submit_present(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use peerparty_vk_proto::vk_swapchain::{
-        is_virtual_swapchain_enabled_val, present_barrier_masks,
-    };
+    use peerparty_vk_proto::vk_swapchain::is_virtual_swapchain_enabled_val;
     use std::os::fd::AsRawFd;
     use std::os::unix::net::UnixStream;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1723,42 +1721,5 @@ mod tests {
         assert!(!vsc.force_linear());
 
         unsafe { vsc.destroy(dev, &funcs) };
-    }
-
-    #[test]
-    fn present_barrier_masks_narrows_by_image_usage() {
-        let base_stage =
-            vk::VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | vk::VK_PIPELINE_STAGE_TRANSFER_BIT;
-        let base_access =
-            vk::VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | vk::VK_ACCESS_TRANSFER_WRITE_BIT;
-        let storage_stage = base_stage
-            | vk::VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
-            | vk::VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT;
-        let storage_access = base_access | vk::VK_ACCESS_SHADER_WRITE_BIT;
-
-        assert_eq!(
-            present_barrier_masks(vk::VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT),
-            (base_stage, base_access)
-        );
-        assert_eq!(
-            present_barrier_masks(
-                vk::VK_IMAGE_USAGE_TRANSFER_SRC_BIT
-                    | vk::VK_IMAGE_USAGE_TRANSFER_DST_BIT
-                    | vk::VK_IMAGE_USAGE_SAMPLED_BIT
-            ),
-            (base_stage, base_access)
-        );
-        assert_eq!(
-            present_barrier_masks(vk::VK_IMAGE_USAGE_STORAGE_BIT),
-            (storage_stage, storage_access)
-        );
-        assert_eq!(
-            present_barrier_masks(
-                vk::VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | vk::VK_IMAGE_USAGE_STORAGE_BIT
-            ),
-            (storage_stage, storage_access)
-        );
-        assert_eq!(storage_stage & vk::VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0);
-        assert_eq!(storage_access & vk::VK_ACCESS_MEMORY_WRITE_BIT, 0);
     }
 }

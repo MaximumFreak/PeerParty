@@ -37,6 +37,10 @@ pub const MAX_VIRTUAL_SWAPCHAIN_DIMENSION: u32 = 16_384;
 /// Swapchain create flags supported by virtual swapchains (`MUTABLE_FORMAT_BIT_KHR` only).
 pub const ALLOWED_VIRTUAL_SWAPCHAIN_FLAGS: VkFlags = VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR;
 
+/// Maximum time (ms) a virtual swapchain acquire waits for a compositor-held slot before
+/// falling back to reusing a busy slot so a stalled host can never deadlock a game.
+pub const SLOT_WAIT_CAP_MS: u64 = 20;
+
 /// Maximum `pNext` chain hops inspected when searching for `VkImageFormatListCreateInfo`.
 const MAX_PNEXT_CHAIN_DEPTH: usize = 64;
 
