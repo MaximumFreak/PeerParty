@@ -237,8 +237,7 @@ impl<'a> SessionRegistry<'a> {
                     }
                 }
                 None => {
-                    let mut logged = self.sh.full_logged.lock();
-                    if logged.len() < 1024 && logged.insert(from) {
+                    if self.sh.record_full_logged(from) {
                         acts.push(Act::Log(format!(
                             "{} is punching through to us, but all {} sessions are in use: ignored",
                             redact::addr(from),
@@ -458,11 +457,7 @@ pub(in crate::inet) fn on_packet_relayed_into(
                         .cookie
                         .is_some_and(|c| sh.cookie_jar.verify(from, &pkt.blob, &c, now))
                 {
-                    if sh
-                        .cookies
-                        .lock()
-                        .allow(IpAddr::V4(Ipv4Addr::UNSPECIFIED), now)
-                    {
+                    if sh.allow_cookie(now) {
                         let mut p = head(T_COOKIE).to_vec();
                         p.extend_from_slice(&cx.room_id);
                         p.extend_from_slice(&pkt.blob);
@@ -506,7 +501,7 @@ pub(in crate::inet) fn on_packet_relayed_into(
                             return;
                         }
                     }
-                    if !sh.limit.lock().allow(from.ip(), now) {
+                    if !sh.allow_init(from.ip(), now) {
                         return;
                     }
                 }
