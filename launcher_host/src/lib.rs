@@ -75,9 +75,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
-#[cfg(test)]
-use peerparty_protocol::ipc::HookMsg;
-use peerparty_protocol::ipc::HostMsg;
+use peerparty_protocol::ipc::{HookMsg, HostMsg};
 use peerparty_protocol::session::{InputAssignment, InstanceId, InstanceSpec, PaneRect, PaneSlot};
 
 pub use compositor::{CompositorWindow, MonitorBounds, MonitorInfo};
@@ -983,18 +981,10 @@ impl SessionHost {
         rev
     }
 
-    /// Marks external (non-`Tracked`) host state feeding `ShellSessionView` / `StudioInfo`
-    /// as changed (e.g., monitor topology hotplug, pad hotplug/seating, or `shell_fast_sig`).
-    pub(crate) fn bump_external_view(&mut self) {
-        self.shell.external_view_gen = self.shell.external_view_gen.wrapping_add(1);
-    }
-
     /// Records which UI layer currently owns monitor `mon`'s GPU Layer 2 texture cache.
+    #[cfg_attr(all(windows, not(test)), allow(dead_code))]
     pub(crate) fn set_monitor_overlay_owner(&mut self, mon: usize, owner: Option<OverlayOwner>) {
-        if self.shell.monitor_overlay_owner.len() <= mon {
-            self.shell.monitor_overlay_owner.resize(mon + 1, None);
-        }
-        self.shell.monitor_overlay_owner[mon] = owner;
+        self.shell.set_monitor_overlay_owner(mon, owner);
     }
 
     /// Whether pane `i`'s game input is currently blocked by an open UI layer:
@@ -1002,10 +992,7 @@ impl SessionHost {
     /// `ShellUi` on the same monitor (or the pane that invoked `ShellUi` if moved off
     /// `shell_monitor`, or all panes if `shell_monitor` was emptied without a seated invoker).
     pub(crate) fn pane_blocked_by_ui(&self, i: usize) -> bool {
-        if self.overlay.under_steam_overlay {
-            return true;
-        }
-        if self.overlay.is_open(i) {
+        if self.overlay.under_steam_overlay || self.overlay.is_open(i) {
             return true;
         }
         if self.layout_studio.active {
@@ -1030,49 +1017,17 @@ impl SessionHost {
             .compositor
             .as_ref()
             .is_none_or(|c| c.pane_monitor(i) == shell_mon)
+            || self.shell.invoker == Some(i)
         {
             return true;
         }
-        if self.shell.invoker == Some(i) {
-            return true;
-        }
-        self.shell_uses_all_pads_fallback(shell_mon)
-    }
-
-    /// Whether `ShellUi` on `target_mon` has no running pane left on `target_mon` and no
-    /// live controller-seated invoker (nor spare controller), so controller navigation
-    /// falls back to all pads and all panes stay blocked to prevent input leaks.
-    pub(crate) fn shell_uses_all_pads_fallback(&self, target_mon: usize) -> bool {
-        if !self.shell.ui.is_visible()
-            || self.shell.monitor != Some(target_mon)
-            || self.has_running_pane_on(target_mon)
-        {
-            return false;
-        }
-        let invoker_has_seat = self.shell.invoker.is_some_and(|inv| {
-            self.instances.get(inv).is_some_and(|c| !c.is_gone())
-                && (self
-                    .routing
-                    .seat_map
-                    .get(inv)
-                    .is_some_and(|p| !p.is_empty())
-                    || matches!(
-                        self.instances[inv].spec.input_assignment,
-                        InputAssignment::Controller { .. }
-                    ))
-        });
-        !invoker_has_seat && self.pads.spare == 0
-    }
-
-    /// Whether at least one running (non-gone) pane currently lives on `target_mon`.
-    pub(crate) fn has_running_pane_on(&self, target_mon: usize) -> bool {
-        self.instances.iter().enumerate().any(|(i, inst)| {
-            !inst.is_gone()
-                && self
-                    .compositor
-                    .as_ref()
-                    .is_none_or(|c| c.pane_monitor(i) == target_mon)
-        })
+        self.shell.uses_all_pads_fallback(
+            shell_mon,
+            &self.instances,
+            &self.routing,
+            self.compositor.as_ref(),
+            &self.pads,
+        )
     }
 
     /// Refresh rate (Hz) of the monitor hosting copy `i` (`60` if no compositor).
@@ -1082,70 +1037,655 @@ impl SessionHost {
             .map_or(60, |c| c.pane_refresh_hz(i))
     }
 
-    /// Builds diagnostic context flags for `PerfMonitor::sample`.
-    pub(crate) fn diag_context(&self) -> perf::DiagContext {
-        let render_scale = match self.compositor.as_ref() {
-            Some(c) if c.render_scale() == peerparty_protocol::session::RENDER_SCALE_AUTO => self
-                .instances
-                .iter()
-                .enumerate()
-                .filter(|(_, inst)| !inst.is_gone())
-                .map(|(i, _)| c.pane_render_scale(i))
-                .max()
-                .unwrap_or(100),
-            Some(c) => c.render_scale(),
-            None => 100,
-        };
-        perf::DiagContext {
-            vram_budget_on: *self.perf.vram_budget_saved,
-            cpu_balance_on: *self.perf.cpu_balance_live,
-            priority_boost_on: *self.perf.priority_boost,
-            render_scale,
-        }
+    pub(crate) fn cur(&self) -> &InstanceConn {
+        &self.instances[*self.focus]
     }
 
-    /// Effective FPS cap for copy `i` (per-player override if set, else global `self.perf.fps_cap`,
-    /// falling back to `self.perf.auto_fps_cap` when global cap is `Display`).
+    pub(crate) fn in_front(&self) -> bool {
+        session_loop::focus::front_copy(self.compositor.as_ref(), &self.instances)
+            == Some(*self.focus)
+    }
+
+    pub(crate) fn shell_active(&self) -> bool {
+        self.shell.is_active(&self.layout_studio)
+    }
+
+    pub(crate) fn uses_compositor_overlay(&self, i: usize) -> bool {
+        platform::uses_compositor_overlay(self.compositor.as_ref(), self.shell.monitor, i)
+    }
+
+    pub(crate) fn diag_context(&self) -> perf::DiagContext {
+        self.perf
+            .diag_context(self.compositor.as_ref(), &self.instances)
+    }
+
+    #[cfg(test)]
     pub(crate) fn effective_fps_cap_for(
         &self,
         i: usize,
     ) -> peerparty_launcher_rt::launch_types::FpsCap {
-        match self.perf.pane_fps_caps.get(i).copied().flatten() {
-            Some(fps) if fps > 0 => {
-                peerparty_launcher_rt::launch_types::FpsCap::Fixed(fps.clamp(15, 240))
-            }
-            _ if *self.perf.fps_cap != peerparty_launcher_rt::launch_types::FpsCap::Display => {
-                *self.perf.fps_cap
-            }
-            _ => self.perf.auto_fps_cap.map_or(
-                *self.perf.fps_cap,
-                peerparty_launcher_rt::launch_types::FpsCap::Fixed,
-            ),
-        }
+        self.perf.effective_fps_cap_for(i)
     }
 
-    /// Resets any active handheld auto-pace cap when the player manually changes FPS or sync.
+    #[cfg(test)]
     pub(crate) fn clear_auto_fps_cap(&mut self, reason: &str) {
-        if let Some(prev) = self.perf.auto_fps_cap.take() {
-            peerparty_launcher_rt::logging::shell_note(&format!(
-                "perf: handheld auto-pace {prev} FPS -> off ({reason})"
-            ));
-        }
-        self.perf.auto_pacer.reset_with_settle(Instant::now());
+        self.perf.clear_auto_fps_cap(reason);
     }
 
-    /// Re-applies the active FPS cap / VSync divisor to every running copy using its
-    /// per-player override (when set) and hosting monitor's current refresh rate.
     pub(crate) fn sync_all_fps_caps(&self) {
-        for (i, inst) in self.instances.iter().enumerate() {
-            if !inst.is_gone() {
-                inst.set_fps_cap(
-                    self.effective_fps_cap_for(i),
-                    *self.perf.sync_frames,
-                    self.pane_refresh_hz(i),
+        self.perf
+            .sync_all_fps_caps(&self.instances, self.compositor.as_ref());
+    }
+
+    pub(crate) fn cached_monitor_refresh_hz(&mut self, mon: usize) -> u32 {
+        self.perf
+            .cached_monitor_refresh_hz(mon, self.compositor.as_ref())
+    }
+
+    pub(crate) fn studio_sync(&self) -> StudioSync {
+        self.perf.studio_sync()
+    }
+
+    pub(crate) fn pane_rect(&mut self, i: usize) -> Option<Rect> {
+        session_loop::focus::pane_rect(self.compositor.as_ref(), &mut self.instances, i)
+    }
+
+    pub(crate) fn game_rect(&mut self) -> Option<Rect> {
+        self.pane_rect(*self.focus)
+    }
+
+    pub(crate) fn canvas_size(&self, i: usize, r: &Rect) -> (usize, usize) {
+        session_loop::focus::canvas_size(
+            &self.instances[i],
+            r,
+            self.uses_compositor_overlay(i),
+            session_overlay::use_ingame_for(&self.instances[i], &self.prefs),
+        )
+    }
+
+    pub(crate) fn sync_audio_monitors(&mut self) {
+        let total = self.stagger.total_count.max(self.instances.len());
+        platform::sync_audio_monitors(&mut self.audio, self.compositor.as_ref(), total);
+    }
+
+    #[cfg_attr(windows, allow(dead_code))]
+    pub(crate) fn unix_shell_dpi_scale_ex(
+        mon: MonitorBounds,
+        per_output_dpi: bool,
+        couch: bool,
+        env_scale: Option<&str>,
+    ) -> f32 {
+        ShellState::unix_dpi_scale_ex(mon, per_output_dpi, couch, env_scale)
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn unix_shell_dpi_scale(
+        mon: MonitorBounds,
+        couch: bool,
+        env_scale: Option<&str>,
+    ) -> f32 {
+        ShellState::unix_dpi_scale(mon, couch, env_scale)
+    }
+
+    pub(crate) fn refresh_hints(&mut self) {
+        self.overlay
+            .refresh_hints(&self.prefs, *self.focus, self.compositor.is_some());
+    }
+
+    pub(crate) fn save_prefs(&mut self) {
+        self.prefs.save();
+    }
+
+    pub(crate) fn maybe_show_overlay_hint_toast(&mut self) {
+        self.overlay.maybe_show_hint_toast(
+            &self.prefs,
+            *self.focus,
+            self.shell_active(),
+            &self.instances,
+            self.compositor.as_ref(),
+            &self.pads,
+        );
+    }
+
+    pub(crate) fn pane_pad(&self, i: usize) -> u32 {
+        self.routing.pane_pad(
+            i,
+            *self.focus,
+            &self.instances,
+            self.compositor.as_ref(),
+            &self.pads,
+        )
+    }
+
+    pub(crate) fn shell_pad(&mut self, target_mon: usize) -> StudioPad {
+        session_shell::shell_pad(
+            target_mon,
+            *self.focus,
+            &self.instances,
+            self.compositor.as_ref(),
+            &self.routing,
+            &self.shell,
+            &self.prefs,
+            &self.pads,
+            &mut self.input,
+        )
+    }
+
+    pub(crate) fn seats(&mut self, me: usize) -> Option<ui::Seats> {
+        self.routing.seats(
+            me,
+            *self.focus,
+            &self.instances,
+            self.compositor.is_some(),
+            &mut self.input,
+        )
+    }
+
+    pub(crate) fn multi_mouse_active(&self) -> bool {
+        self.routing
+            .multi_mouse_active(*self.focus, &self.instances)
+    }
+
+    pub(crate) fn has_unblocked_kbm_instance(&self) -> bool {
+        self.routing
+            .has_unblocked_kbm_instance(*self.focus, &self.instances, |i| {
+                self.pane_blocked_by_ui(i)
+            })
+    }
+
+    pub(crate) fn other_monitor_has_unblocked_pinned_kbm(&self) -> bool {
+        let ui_mon = session_loop::focus::active_ui_monitor(
+            &self.shell,
+            &self.layout_studio,
+            &self.overlay,
+            *self.focus,
+            self.compositor.as_ref(),
+        );
+        self.routing.other_monitor_has_unblocked_pinned_kbm(
+            ui_mon,
+            &self.instances,
+            self.compositor.as_ref(),
+            |i| self.pane_blocked_by_ui(i),
+        )
+    }
+
+    pub(crate) fn sync_direct_routing(&mut self, front: bool) {
+        let shell_on = self.shell.ui.is_visible();
+        let shell_mon = self.shell.monitor.unwrap_or(0);
+        let focus = *self.focus;
+        let blocked: Vec<bool> = (0..self.instances.len())
+            .map(|i| self.pane_blocked_by_ui(i))
+            .collect();
+        self.routing.sync_direct_routing(
+            front,
+            focus,
+            shell_on,
+            shell_mon,
+            &mut self.instances,
+            self.compositor.as_ref(),
+            &mut self.input,
+            |i| blocked.get(i).copied().unwrap_or(false),
+        );
+    }
+
+    pub(crate) fn set_kbm_off(&mut self, off: bool) {
+        let focus = *self.focus;
+        self.routing.set_kbm_off(off, &self.instances[focus]);
+    }
+
+    pub(crate) fn set_inputs(&mut self, inputs: Vec<SlotInput>) {
+        if let Some(new_focus) = self.routing.set_inputs(
+            inputs,
+            *self.stagger.total_count,
+            &self.instances,
+            &mut self.input,
+            &mut self.pads,
+        ) {
+            self.set_focus(new_focus);
+        }
+    }
+
+    pub(crate) fn apply_live_profile(&mut self, k: usize, profile: InstanceInputs) {
+        self.routing.apply_live_profile(
+            k,
+            profile,
+            *self.stagger.total_count,
+            &self.instances,
+            &mut self.input,
+            &mut self.pads,
+        );
+    }
+
+    pub(crate) fn poll_pads(&mut self) {
+        let outcome = self.routing.poll_pads(
+            *self.focus,
+            *self.stagger.total_count,
+            self.compositor.is_some(),
+            self.prefs.toasts,
+            &self.instances,
+            &mut self.input,
+            &mut self.pads,
+        );
+        if outcome.view_changed {
+            self.shell.bump_external_view();
+        }
+        for (inst_idx, name) in outcome.seat_toasts {
+            if let Some(pane) = self.overlay.panes.get_mut(inst_idx) {
+                pane.overlay.toast(
+                    peerparty_launcher_rt::t!("toast.pad_connected", name = name),
+                    peerparty_launcher_rt::t!("toast.pad_connected_detail", n = inst_idx + 1),
+                );
+            } else {
+                self.stagger
+                    .pending_seat_toasts
+                    .retain(|(s, _)| *s != inst_idx);
+                self.stagger.pending_seat_toasts.push((inst_idx, name));
+            }
+        }
+    }
+
+    pub(crate) fn focus_pane_projection(
+        &self,
+        focus: Option<usize>,
+        front: bool,
+    ) -> peerparty_protocol::input_shm::PaneProjection {
+        session_loop::focus::focus_pane_projection(
+            self.compositor.as_ref(),
+            focus,
+            front,
+            self.overlay.any_open() || self.shell_active(),
+            *self.routing.kbm_off,
+        )
+    }
+
+    pub(crate) fn pane_compositor_hwnds(&self) -> Vec<u64> {
+        session_loop::focus::pane_compositor_hwnds(self.compositor.as_ref(), self.instances.len())
+    }
+
+    pub(crate) fn update_pointer(&mut self, front: bool) {
+        let focus = *self.focus;
+        let focus_blocked = self.pane_blocked_by_ui(focus);
+        self.routing.update_pointer(
+            front,
+            focus,
+            focus_blocked,
+            &self.instances,
+            &mut self.compositor,
+            &self.overlay,
+            &self.shell,
+            &self.layout_studio,
+        );
+    }
+
+    pub(crate) fn update_capture(&mut self) {
+        let focus = *self.focus;
+        let avoid_swallow = self.other_monitor_has_unblocked_pinned_kbm();
+        let focus_blocked = self.pane_blocked_by_ui(focus);
+        session_loop::focus::update_capture(
+            focus,
+            &self.overlay,
+            &self.shell,
+            &self.layout_studio,
+            self.compositor.as_ref(),
+            avoid_swallow,
+            focus_blocked,
+        );
+    }
+
+    pub(crate) fn set_focus(&mut self, i: usize) {
+        self.set_focus_inner(i, true);
+    }
+
+    pub(crate) fn set_focus_inner(&mut self, i: usize, activate: bool) {
+        if i >= self.instances.len() || i == *self.focus {
+            return;
+        }
+        let prev = *self.focus;
+        self.focus.set(i);
+        if let Some(exe) = peerparty_launcher_rt::os::process_exe(self.instances[i].pid) {
+            self.firewall.watcher.set_exe(exe);
+        }
+        if let Some(c) = self.compositor.as_mut() {
+            c.focus_pane(i);
+            if activate {
+                c.activate_pane(i, &self.instances);
+            }
+        }
+        self.routing.pointer_to_focus = true;
+        self.update_capture();
+        if self.instances.len() > 1 {
+            let text = format!(
+                "session: keyboard and mouse focus moved from player {} to player {}",
+                prev + 1,
+                i + 1
+            );
+            self.instances[i].send(&HostMsg::Note { text });
+        }
+    }
+
+    pub(crate) fn set_shell_unfocused(&mut self, unfocused: bool) {
+        if self.shell.unfocused == unfocused {
+            return;
+        }
+        self.shell.unfocused = unfocused;
+        if !unfocused {
+            let _ = input::take();
+            let shell_mon = self.shell.monitor.unwrap_or(0);
+            let pad_btns = self.shell_pad(shell_mon).buttons;
+            self.shell.ui.sync_pad_held(pad_btns);
+            if let Some(mon_bounds) = self.compositor.as_ref().filter(|c| c.hwnd() != 0).map(|c| {
+                c.monitors()
+                    .get(shell_mon)
+                    .copied()
+                    .unwrap_or_else(|| c.bounds())
+            }) {
+                self.shell.ui.sync_cursor_rel(
+                    (mon_bounds.width, mon_bounds.height),
+                    current_cursor_rel_to(mon_bounds),
                 );
             }
         }
+        self.update_capture();
+    }
+
+    pub(crate) fn show(&mut self, i: usize, page: Page, invite_mode: bool, why: &str) {
+        let rect = self.pane_rect(i);
+        let canvas = rect.map(|r| self.canvas_size(i, &r));
+        let pad = self.pane_pad(i);
+        let focus = *self.focus;
+        let opened = self.overlay.show_pane(
+            i,
+            page,
+            invite_mode,
+            why,
+            focus,
+            rect,
+            canvas,
+            pad,
+            self.prefs.overlay_scale,
+            &self.instances[i],
+            self.compositor.as_mut(),
+        );
+        if opened {
+            self.update_capture();
+        }
+    }
+
+    pub(crate) fn hide(&mut self, i: usize) {
+        let pad = self.pane_pad(i);
+        let studio_mon = self
+            .layout_studio
+            .active
+            .then_some(self.layout_studio.active_monitor);
+        let outcome = self.overlay.hide_pane(
+            i,
+            pad,
+            &mut self.instances[i],
+            self.compositor.as_ref(),
+            self.shell.monitor,
+            studio_mon,
+        );
+        if outcome.was_open {
+            if let Some(mon) = outcome.cleared_mon {
+                self.shell.set_monitor_overlay_owner(mon, None);
+            } else {
+                platform::on_pane_overlay_hidden_fallback(self, i);
+            }
+            self.update_capture();
+        }
+    }
+
+    pub(crate) fn reconcile_pane_overlay_monitors(&mut self) {
+        let Some(c) = self.compositor.as_ref() else {
+            return;
+        };
+        let shell_mon = self
+            .shell
+            .ui
+            .is_visible()
+            .then(|| self.shell.monitor.unwrap_or(0));
+        let studio_mon = self
+            .layout_studio
+            .active
+            .then_some(self.layout_studio.active_monitor);
+        let to_hide = self
+            .overlay
+            .conflicting_pane_overlays(*self.focus, c, shell_mon, studio_mon);
+        for i in to_hide {
+            self.hide(i);
+        }
+        if let Some(c) = self.compositor.as_ref() {
+            self.overlay
+                .clear_stale_pane_owners(c, &mut self.shell, studio_mon);
+        }
+    }
+
+    pub(crate) fn message(&mut self, i: usize, msg: HookMsg) {
+        let effects = session_ipc::handle_message(
+            i,
+            msg,
+            *self.focus,
+            &mut self.instances,
+            &mut self.overlay,
+            &mut self.compositor,
+            &mut self.audio,
+            &mut self.firewall,
+            &self.prefs,
+        );
+        if effects.panes_stale {
+            self.panes_stale = true;
+        }
+        if let Some(pane) = effects.hide_pane {
+            self.hide(pane);
+        }
+        if let Some(req) = effects.open_request {
+            let asked = format!("{} {}", req.page, req.peer.as_deref().unwrap_or(""));
+            let invite = req.page == "invite";
+            let friend_add = req.page == "friendadd";
+            let seats = self.seats(req.pane);
+            let landing = self.overlay.landing(req.pane, seats);
+            let page = match req.page.as_str() {
+                "friends" | "invite" | "invites" | "friendadd" => Page::Players,
+                "profile" => match req.peer {
+                    Some(p) => Page::Profile(p),
+                    None => Page::Players,
+                },
+                _ => landing,
+            };
+            let again = self.overlay.panes[req.pane].visible
+                && self.overlay.panes[req.pane].nav.game_asked.as_deref() == Some(asked.as_str());
+            if self.prefs.overlay && !again {
+                self.show(req.pane, page, invite, "the game");
+                if self.overlay.panes[req.pane].visible {
+                    if friend_add {
+                        self.overlay.panes[req.pane].overlay.players_mode =
+                            ui::PlayersMode::FriendAdd;
+                    }
+                    self.overlay.panes[req.pane].render.dirty = true;
+                    self.overlay.panes[req.pane].nav.game_asked = Some(asked);
+                }
+            }
+        }
+        if effects.refresh_hints {
+            self.refresh_hints();
+        }
+    }
+
+    pub(crate) fn open_shell_launching(&mut self) {
+        session_shell::open_shell_launching(self);
+    }
+
+    pub(crate) fn open_shell_on(
+        &mut self,
+        target_mon: usize,
+        invoker: Option<usize>,
+        tab: shell_ui::ShellTab,
+        why: &str,
+        allow_toggle: bool,
+        from_guide: bool,
+    ) {
+        session_shell::open_shell_on(
+            self,
+            target_mon,
+            invoker,
+            tab,
+            why,
+            allow_toggle,
+            from_guide,
+        );
+    }
+
+    pub(crate) fn open_layout_studio(&mut self) {
+        session_shell::open_layout_studio(self);
+    }
+
+    pub(crate) fn keyboard_step(&mut self, d: i32) {
+        if let Some(next) = self.routing.keyboard_step(d, *self.focus, &self.instances) {
+            self.set_focus(next);
+        }
+    }
+
+    pub(crate) fn apply_monitor_remap(
+        &mut self,
+        remap: Option<&[Option<usize>]>,
+        mon_count: usize,
+    ) -> (bool, bool) {
+        self.shell.apply_monitor_remap(
+            remap,
+            mon_count,
+            &mut self.layout_studio,
+            &mut self.studio_platform,
+        )
+    }
+
+    pub(crate) fn reset_recreated_monitor_overlays(
+        &mut self,
+        recreated: &[usize],
+        mon_count: usize,
+    ) {
+        self.shell.reset_recreated_monitor_overlays(
+            recreated,
+            mon_count,
+            &mut self.layout_studio,
+            &mut self.studio_platform,
+            &mut self.overlay,
+            self.compositor.as_ref(),
+        );
+    }
+
+    pub(crate) fn gather(&mut self, i: usize, r: Rect) -> (Nav, Vec<egui::Event>, bool) {
+        let hotkeys = self
+            .overlay
+            .hotkeys(&self.prefs, *self.focus, self.compositor.is_some());
+        let pad = self.pane_pad(i);
+        let style = session_loop::focus::pane_styles(
+            &mut self.input,
+            &self.routing,
+            self.instances.len(),
+            self.overlay.panes.len(),
+            self.compositor.is_some(),
+        )
+        .get(i)
+        .copied();
+        self.overlay
+            .gather(i, r, i == *self.focus, hotkeys, pad, style)
+    }
+
+    pub(crate) fn landing(&mut self, i: usize) -> Page {
+        let seats = self.seats(i);
+        self.overlay.landing(i, seats)
+    }
+
+    pub(crate) fn collect_open_triggers(&mut self) -> Vec<(usize, String, bool, bool)> {
+        self.overlay.collect_open_triggers(
+            *self.focus,
+            self.shell_active(),
+            &self.prefs,
+            &self.routing,
+            &mut self.input,
+            &self.pads,
+            &mut self.pads_logged,
+            &self.instances,
+            self.compositor.as_ref(),
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn apply_shell_actions(&mut self, actions: Vec<shell_ui::ShellAction>) {
+        session_actions::apply_shell_actions(self, actions);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn build_studio_info(&self) -> StudioInfo {
+        session_shell::build_studio_info(self)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn finish_shell_close(&mut self, why: &str) {
+        session_shell::finish_shell_close(self, why);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn click_can_focus(&self, i: usize) -> bool {
+        self.routing.click_can_focus(i)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn idle_compositor_deadline(&self, now: Instant) -> Option<Instant> {
+        session_loop::pacing::idle_compositor_deadline(
+            &self.overlay,
+            *self.close,
+            &self.stagger,
+            &self.perf,
+            &self.prefs,
+            now,
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tick_wait_at(&self, open: bool, now: Instant, in_front: bool) -> u32 {
+        session_loop::pacing::tick_wait_at(self, open, now, in_front)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn overlay_owns_mask(&self, ours: bool, hw_shell_cursor: bool) -> u64 {
+        self.overlay.overlay_owns_mask(
+            &self.shell,
+            &self.layout_studio,
+            self.compositor.as_ref(),
+            ours,
+            hw_shell_cursor,
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pane_for_pad(&self, k: Option<usize>) -> usize {
+        self.routing
+            .pane_for_pad(k, *self.focus, &self.instances, self.compositor.as_ref())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn rebuild_seat_map(&mut self) {
+        self.routing.rebuild_seat_map(
+            *self.stagger.total_count,
+            self.instances.len(),
+            &mut self.input,
+            &mut self.pads,
+        );
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seat_open(&self) -> Option<Vec<pad::Open>> {
+        self.routing.seat_open(
+            *self.stagger.total_count,
+            &self.instances,
+            self.compositor.is_some(),
+        )
+    }
+
+    #[cfg(all(windows, test))]
+    pub(crate) fn use_ingame(&self) -> bool {
+        session_overlay::use_ingame_for(&self.instances[*self.focus], &self.prefs)
     }
 }
 

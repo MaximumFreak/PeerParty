@@ -4,30 +4,33 @@ use eframe::egui;
 
 use super::super::*;
 
-impl SessionHost {
+impl OverlayController {
     /// Navigation for copy `i`'s open overlay: from the keyboard (through the hooks) and
     /// mouse while it's the focused copy's, and from its player's controller, with
     /// repeat for held directions. Also closes on a hotkey.
-    pub(in super::super) fn gather(&mut self, i: usize, r: Rect) -> (Nav, Vec<egui::Event>, bool) {
+    pub(in super::super) fn gather(
+        &mut self,
+        i: usize,
+        r: Rect,
+        kbm_owner: bool,
+        hotkeys: [(bool, u32); 4],
+        pad: u32,
+        style: Option<pad::Style>,
+    ) -> (Nav, Vec<egui::Event>, bool) {
         let mut nav = Nav::default();
         let mut events = Vec::new();
         let mut moved = false;
-        let screen = self.overlay.panes[i].render.screen_points();
-        let ppp = self.overlay.panes[i].render.ppp;
+        let screen = self.panes[i].render.screen_points();
+        let ppp = self.panes[i].render.ppp;
         let canvas = (
-            self.overlay.panes[i].render.render.canvas.w,
-            self.overlay.panes[i].render.render.canvas.h,
+            self.panes[i].render.render.canvas.w,
+            self.panes[i].render.render.canvas.h,
         );
-        let hotkeys = self.hotkeys();
-        // The PC's keyboard and mouse belong to the focused copy only when Unified Shell
-        // / Layout Studio is not active (otherwise `ShellUi` owns the shared input queue
-        // even if `self.focus` is on another monitor).
-        let kbm_owner = i == *self.focus && !self.shell_active();
         let global_poll = input::allow_global_key_poll();
         let taken = if kbm_owner { input::take() } else { Vec::new() };
-        let shift = &mut self.overlay.nav.shift;
-        let alt = &mut self.overlay.nav.alt;
-        let n = &mut self.overlay.panes[i].nav;
+        let shift = &mut self.nav.shift;
+        let alt = &mut self.nav.alt;
+        let n = &mut self.panes[i].nav;
         let mut hook_esc = false;
         let mut hook_close = [false; 4];
         for ev in taken {
@@ -143,29 +146,28 @@ impl SessionHost {
                 down(VK_MENU),
                 down(VK_ESCAPE),
                 keys_now,
-                &mut self.overlay.nav.esc_down,
-                &mut self.overlay.nav.close_keys_down,
+                &mut self.nav.esc_down,
+                &mut self.nav.close_keys_down,
             );
             nav.back |= poll_back;
             nav.close |= poll_close;
             if hook_esc {
-                self.overlay.nav.esc_down = true;
+                self.nav.esc_down = true;
             }
             for k in 0..4 {
                 if hook_close[k] {
-                    self.overlay.nav.close_keys_down[k] = true;
+                    self.nav.close_keys_down[k] = true;
                 }
             }
         } else if kbm_owner {
             // Keep global-poll latches high while monitor-scoped input is active so a later
             // transition back to global polling cannot trigger a false rising edge.
-            self.overlay.latch_dismiss_keys();
+            self.latch_dismiss_keys();
         }
-        let pad = self.pane_pad(i);
-        if let Some(&style) = self.pane_styles().get(i) {
-            self.overlay.panes[i].overlay.style = style;
+        if let Some(style) = style {
+            self.panes[i].overlay.style = style;
         }
-        let n = &mut self.overlay.panes[i].nav;
+        let n = &mut self.panes[i].nav;
         let pressed = pad & !n.pad_prev;
         n.pad_prev = pad;
         // Held directions repeat after 400 ms, every 110 ms.
