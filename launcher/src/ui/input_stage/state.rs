@@ -15,6 +15,9 @@ use crate::ui::icons::Icon;
 use crate::ui::store::GameOptions;
 use crate::ui::theme::{ACCENT_HI, GOOD, TEXT2, TEXT3, WARN};
 use peerparty_launcher_input::stage::{StageDevice, assign_device_to_instance};
+use peerparty_launcher_ui_kit::input_stage::kbm_label;
+#[cfg(test)]
+use peerparty_launcher_ui_kit::input_stage::{owner_of_kbm, owner_of_pad};
 
 /// Guided "Press to Assign All" walkthrough state.
 #[derive(Clone, Debug, Default)]
@@ -174,50 +177,6 @@ pub fn profile_chips(
         ));
     }
     chips
-}
-
-pub(super) fn kbm_label(
-    key: u64,
-    kind: KbmKind,
-    kbm: &[KbmDeviceInfo],
-    names: &HashMap<String, String>,
-) -> String {
-    if let Some(dev) = kbm.iter().find(|d| d.key == key && d.kind == kind) {
-        return dev.label.clone();
-    }
-    let prefix = match kind {
-        KbmKind::Keyboard => "kb",
-        KbmKind::Mouse => "mouse",
-    };
-    let tok = format!("{prefix}:{key:016x}");
-    names.get(&tok).cloned().unwrap_or_else(|| {
-        let short = &format!("{key:016x}")[..4];
-        match kind {
-            KbmKind::Keyboard => format!("Keyboard #{short}"),
-            KbmKind::Mouse => format!("Mouse #{short}"),
-        }
-    })
-}
-
-pub(super) fn owner_of_kbm(profiles: &[InstanceInputs], kind: KbmKind, key: u64) -> Option<usize> {
-    profiles.iter().position(|p| match kind {
-        KbmKind::Keyboard => p.keyboard == KbmDeviceBinding::Pinned(key),
-        KbmKind::Mouse => p.mouse == KbmDeviceBinding::Pinned(key),
-    })
-}
-
-pub(super) fn owner_of_pad(profiles: &[InstanceInputs], token: &str) -> Option<(usize, usize)> {
-    let pin = DevicePin::parse(token)?;
-    for (i, p) in profiles.iter().enumerate() {
-        if let Some(port) = p
-            .pads
-            .iter()
-            .position(|b| *b == PadPortBinding::Pinned(pin))
-        {
-            return Some((i, port));
-        }
-    }
-    None
 }
 
 pub(super) fn step_guided_wizard(

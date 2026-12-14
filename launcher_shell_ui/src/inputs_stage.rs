@@ -2,10 +2,7 @@ use std::time::Instant;
 
 use eframe::egui::{self, Align2, Color32, Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
 
-use super::inputs::{
-    PaneChip, draw_dashed_pill, draw_drag_ghost_card, effective_profiles, kbm_info_for,
-    layout_pane_chips, owner_of_device,
-};
+use super::inputs::{PaneChip, effective_profiles};
 use super::{
     DragPhase, INPUT_DRAG_PICKUP_SECS, INPUT_DRAG_THRESHOLD, INPUT_DROP_RIPPLE_SECS,
     INPUT_SNAP_BACK_SECS, InputDrag, ShellAction, ShellSessionView, ShellUi, SnapBack,
@@ -19,6 +16,9 @@ use peerparty_launcher_rt::launch_types::{
 };
 use peerparty_launcher_rt::t;
 use peerparty_launcher_ui_kit::icons::Icon;
+use peerparty_launcher_ui_kit::input_stage::{
+    draw_dashed_pill, draw_drag_ghost_card, kbm_info_for, layout_pane_chips, owner_of_device,
+};
 use peerparty_launcher_ui_kit::theme::{self, ACCENT_HI, CARD_HI, GOOD, TEXT, TEXT2, TEXT3, WARN};
 
 struct StagePointer {
