@@ -9,13 +9,15 @@
 
 use std::sync::OnceLock;
 
+use peerparty_base::com::ComPtr;
+#[cfg(test)]
+use peerparty_base::com::ComRef;
 use peerparty_base::com::d3d11::{
     ID3D11BlendState, ID3D11DepthStencilState, ID3D11Device, ID3D11DeviceContext,
     ID3D11InputLayout, ID3D11PixelShader, ID3D11RasterizerState, ID3D11RenderTargetView,
     ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader,
     Texture2dDesc,
 };
-use peerparty_base::com::{ComPtr, ComRef};
 
 use super::Frame;
 use super::com::{
@@ -377,6 +379,7 @@ impl Renderer {
     }
 
     /// Raw-handle adapter for [`Self::rtv_for_tex`] (transfers an owned COM reference).
+    #[cfg(test)]
     pub fn rtv_for(&self, texture: usize) -> usize {
         let Some(tex_ref) = (unsafe { ComRef::<ID3D11Texture2D>::from_raw(texture) }) else {
             return 0;
@@ -442,6 +445,7 @@ impl Renderer {
     }
 
     /// Raw-handle adapter for [`Self::draw_rtv`].
+    #[cfg(test)]
     pub fn draw(&mut self, rtv: usize, w: u32, h: u32, f: &Frame) {
         let Some(rtv_ref) = (unsafe { ComRef::<ID3D11RenderTargetView>::from_raw(rtv) }) else {
             return;

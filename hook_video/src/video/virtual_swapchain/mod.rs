@@ -18,6 +18,8 @@ mod tests;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
+use peerparty_base::com::d3d11::IDXGIFactory1;
+use peerparty_base::com::{ComPtr, ComRef, IUnknown};
 use peerparty_base::sync::traced::Mutex;
 use peerparty_protocol::env;
 use peerparty_protocol::frame_ring::{
@@ -29,15 +31,14 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect;
 
-use self::com::{SwapChain4Vtbl, VTABLE};
+use self::com::{
+    ComPtrExt, D3d12CommandQueueExt, DxgiAdapter1Ext, DxgiFactory1VscExt, FenceExt, FenceInterface,
+    ID3D12CommandQueue, IDXGIOutput, SharedFence, SwapChain4Vtbl, VTABLE, query_d3d11_device,
+};
 use self::d3d11_ring::SharedD3d11Ring;
 use self::d3d12_ring::SharedD3d12Ring;
 use super::capture;
-use super::com as dx_com;
-use super::com::{
-    Guid, IID_ID3D11DEVICE, IID_ID3D12COMMANDQUEUE, IID_ID3D12DEVICE, IID_IDXGIFACTORY1, release,
-    vcall,
-};
+use super::com::Guid;
 use super::dxgi::SwapChainDesc;
 use super::fullscreen::FullscreenDesc;
 use super::{d3d11, d3d12};
@@ -377,27 +378,27 @@ fn resolve_dimensions(hwnd: usize, req_w: u32, req_h: u32) -> Option<(u32, u32)>
 }
 
 /// `GetCompletedValue` is vtable slot 8 on both `ID3D11Fence` and `ID3D12Fence`.
-fn fence_completed(fence: usize) -> u64 {
-    if fence == 0 {
-        return 0;
-    }
-    vcall!(fence, 8, fn() -> u64)
+fn fence_completed<T: FenceInterface>(fence: Option<&ComPtr<T>>) -> u64 {
+    fence.map_or(0, FenceExt::completed_value_common)
 }
 
 /// Waits up to 1 s for `fence` to reach `target` (`SetEventOnCompletion` is slot 9 on both
 /// `ID3D11Fence` and `ID3D12Fence`).
-fn wait_fence_idle(fence: usize, target: u64) -> bool {
-    if target == 0 || fence == 0 || fence_completed(fence) >= target {
+fn wait_fence_idle<T: FenceInterface>(fence: Option<&ComPtr<T>>, target: u64) -> bool {
+    let Some(fence) = fence else {
+        return true;
+    };
+    if target == 0 || fence.completed_value_common() >= target {
         return true;
     }
     let ev = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
     if !ev.is_null() {
-        if vcall!(fence, 9, fn(u64, HANDLE) -> i32, target, ev) >= 0 {
+        if fence.set_event_on_completion(target, ev) >= 0 {
             unsafe { WaitForSingleObject(ev, 1000) };
         }
         unsafe { CloseHandle(ev) };
     }
-    fence_completed(fence) >= target
+    fence.completed_value_common() >= target
 }
 
 /// Waits up to `cap` for a free candidate slot in `0..slot_pool` (excluding `pub_slot`
@@ -406,12 +407,12 @@ fn wait_fence_idle(fence: usize, target: u64) -> bool {
 /// brief bounded yield/sleep only when all busy candidate slots are currently in
 /// `RingHeader::reading` without a pending release fence yet, or when `slot_event` /
 /// `SetEventOnCompletion` is unavailable.
-fn wait_for_free_slot(
+fn wait_for_free_slot<T: FenceInterface>(
     pub_slot: usize,
     slot_pool: usize,
     exclude_slot: Option<usize>,
     generation: u32,
-    rel_fence: usize,
+    rel_fence: Option<&ComPtr<T>>,
     slot_event: HANDLE,
     cap: Duration,
 ) -> Option<usize> {
@@ -440,13 +441,12 @@ fn wait_for_free_slot(
             rel_done,
         );
         if let Some(target_val) = wait_info.min_release_fence
-            && rel_fence != 0
+            && let Some(fence) = rel_fence
             && !slot_event.is_null()
         {
             reading_yields = 0;
             unsafe { ResetEvent(slot_event) };
-            // ID3D11Fence::SetEventOnCompletion / ID3D12Fence::SetEventOnCompletion is vtable slot 9.
-            if vcall!(rel_fence, 9, fn(u64, HANDLE) -> i32, target_val, slot_event) >= 0 {
+            if fence.set_event_on_completion(target_val, slot_event) >= 0 {
                 unsafe { WaitForSingleObject(slot_event, rem_ms) };
                 continue;
             }
@@ -468,20 +468,12 @@ fn wait_for_free_slot(
 
 enum PrivateData {
     Bytes(Vec<u8>),
-    Interface(usize),
-}
-
-impl Drop for PrivateData {
-    fn drop(&mut self) {
-        if let PrivateData::Interface(unk) = *self {
-            release(unk);
-        }
-    }
+    Interface(ComPtr<IUnknown>),
 }
 
 enum Backend {
     D3d12 {
-        queue: usize,
+        queue: Option<ComPtr<ID3D12CommandQueue>>,
         ring: Option<SharedD3d12Ring>,
         overlay: Option<Option<d3d12::Renderer>>,
     },
@@ -511,6 +503,19 @@ impl Backend {
         match self {
             Backend::D3d12 { ring, .. } => ring.as_ref().map(|r| r.generation),
             Backend::D3d11 { ring, .. } => ring.as_ref().map(|r| r.generation),
+        }
+    }
+
+    fn release_fence(&self) -> Option<ComPtr<SharedFence>> {
+        match self {
+            Backend::D3d12 { ring, .. } => ring
+                .as_ref()
+                .and_then(|r| r.release_fence.as_ref())
+                .map(FenceExt::to_shared_fence),
+            Backend::D3d11 { ring, .. } => ring
+                .as_ref()
+                .and_then(|r| r.release_fence.as_ref())
+                .map(FenceExt::to_shared_fence),
         }
     }
 
@@ -544,8 +549,8 @@ impl Backend {
 }
 
 struct VirtualSwapChainInner {
-    factory: usize,
-    device: usize,
+    factory: Option<ComPtr<IUnknown>>,
+    device: Option<ComPtr<IUnknown>>,
     backend: Backend,
     hwnd: usize,
     desc: SwapChainDesc1,
@@ -623,11 +628,10 @@ impl Drop for VirtualSwapChainInner {
         }
         self.private_data.clear();
         if let Backend::D3d12 { queue, .. } = &mut self.backend {
-            release(*queue);
-            *queue = 0;
+            *queue = None;
         }
-        release(self.device);
-        release(self.factory);
+        self.device = None;
+        self.factory = None;
     }
 }
 
@@ -656,7 +660,7 @@ pub(super) fn window_destroyed(hwnd: usize) -> bool {
     if hwnd == 0 {
         return false;
     }
-    let snapshot: Vec<usize> = {
+    let snapshot: Vec<ComPtr<IUnknown>> = {
         let active = crate::sys::lock(&ACTIVE);
         let mut out = Vec::new();
         for &ptr in active.iter() {
@@ -671,7 +675,9 @@ pub(super) fn window_destroyed(hwnd: usize) -> bool {
                     Ordering::Acquire,
                 ) {
                     Ok(_) => {
-                        out.push(ptr);
+                        if let Some(owned) = unsafe { ComPtr::<IUnknown>::from_raw(ptr) } {
+                            out.push(owned);
+                        }
                         break;
                     }
                     Err(actual) => c = actual,
@@ -683,27 +689,25 @@ pub(super) fn window_destroyed(hwnd: usize) -> bool {
     let mut matched = Vec::new();
     let mut matched_devs = Vec::new();
     let mut live_devs = Vec::new();
-    for ptr in snapshot {
+    for swap in snapshot {
+        let ptr = swap.as_raw();
         let com = unsafe { &*(ptr as *const VirtualSwapChainCom) };
         let (is_match, d3d12_dev) = {
             let inner = crate::sys::lock(&com.inner);
             let dev = if inner.backend.is_d3d12() {
-                inner.device
+                inner.device.as_ref().map_or(0, ComPtr::as_raw)
             } else {
                 0
             };
             (inner.hwnd == hwnd, dev)
         };
         if is_match {
-            matched.push(ptr);
+            matched.push(swap);
             if d3d12_dev != 0 && !matched_devs.contains(&d3d12_dev) {
                 matched_devs.push(d3d12_dev);
             }
-        } else {
-            if d3d12_dev != 0 && !live_devs.contains(&d3d12_dev) {
-                live_devs.push(d3d12_dev);
-            }
-            release(ptr);
+        } else if d3d12_dev != 0 && !live_devs.contains(&d3d12_dev) {
+            live_devs.push(d3d12_dev);
         }
     }
     if matched.is_empty() {
@@ -711,7 +715,8 @@ pub(super) fn window_destroyed(hwnd: usize) -> bool {
     }
     capture::clear_surface();
     let count = matched.len();
-    for ptr in matched {
+    for swap in matched {
+        let ptr = swap.as_raw();
         let com = unsafe { &*(ptr as *const VirtualSwapChainCom) };
         {
             let mut inner = crate::sys::lock(&com.inner);
@@ -720,7 +725,7 @@ pub(super) fn window_destroyed(hwnd: usize) -> bool {
         super::dxgi::forget(ptr);
         super::fullscreen::forget_swap(ptr);
         d3d12::forget_swap(ptr);
-        release(ptr);
+        drop(swap);
     }
     for dev in matched_devs {
         if !live_devs.contains(&dev) {
@@ -731,30 +736,17 @@ pub(super) fn window_destroyed(hwnd: usize) -> bool {
     true
 }
 
-fn find_containing_output(factory: usize) -> usize {
-    if factory == 0 {
-        return 0;
-    }
-    let f1 = dx_com::query(factory, &IID_IDXGIFACTORY1);
-    if f1 == 0 {
-        return 0;
-    }
-    let mut output = 0usize;
+fn find_containing_output(factory: Option<&ComPtr<IUnknown>>) -> Option<ComPtr<IDXGIOutput>> {
+    let f1 = factory?.query::<IDXGIFactory1>()?;
     for i in 0..8u32 {
-        let mut adapter = 0usize;
-        // IDXGIFactory1::EnumAdapters1 is slot 12.
-        if vcall!(f1, 12, fn(u32, *mut usize) -> i32, i, &mut adapter) < 0 || adapter == 0 {
+        let Some(adapter) = f1.enum_adapters1(i) else {
             break;
-        }
-        // IDXGIAdapter::EnumOutputs is slot 7.
-        let hr = vcall!(adapter, 7, fn(u32, *mut usize) -> i32, 0, &mut output);
-        release(adapter);
-        if hr >= 0 && output != 0 {
-            break;
+        };
+        if let Some(output) = adapter.enum_outputs(0) {
+            return Some(output);
         }
     }
-    release(f1);
-    output
+    None
 }
 
 /// Attempts to create a zero-copy virtual DXGI swapchain from `IDXGIFactory2::CreateSwapChainForHwnd`.
@@ -774,60 +766,35 @@ pub(super) unsafe fn try_create_for_hwnd(
     if !is_eligible_d3d11_desc(desc, hwnd, w, h) {
         return None;
     }
-    let (device, backend) = {
-        let queue = dx_com::query(device_or_queue, &IID_ID3D12COMMANDQUEUE);
-        if queue != 0 {
+    let (device, backend): (ComPtr<IUnknown>, Backend) = {
+        let input_ref = unsafe { ComRef::<IUnknown>::from_raw(device_or_queue) }?;
+        if let Some(queue) = input_ref.query::<ID3D12CommandQueue>() {
             if !is_eligible_desc(desc, hwnd, w, h) {
-                release(queue);
                 return None;
             }
-            let mut device = 0usize;
-            // ID3D12DeviceChild::GetDevice is slot 7.
-            if vcall!(
-                queue,
-                7,
-                fn(*const Guid, *mut usize) -> i32,
-                &IID_ID3D12DEVICE,
-                &mut device
-            ) < 0
-                || device == 0
-            {
-                release(queue);
-                return None;
-            }
-            let Some(ring) = SharedD3d12Ring::new(device, w, h, desc.format, desc.buffer_usage)
-            else {
-                release(device);
-                release(queue);
-                return None;
-            };
+            let d12_dev = queue.device()?;
+            let ring = SharedD3d12Ring::new(&d12_dev, w, h, desc.format, desc.buffer_usage)?;
             (
-                device,
+                d12_dev.into_unknown(),
                 Backend::D3d12 {
-                    queue,
+                    queue: Some(queue),
                     ring: Some(ring),
                     overlay: None,
                 },
             )
         } else {
-            let d11_dev = dx_com::query(device_or_queue, &IID_ID3D11DEVICE);
-            if d11_dev == 0 {
-                return None;
-            }
-            let Some(ring) = SharedD3d11Ring::new(
-                d11_dev,
+            let d11_dev = query_d3d11_device(&input_ref)?;
+            let ring = SharedD3d11Ring::new(
+                &d11_dev,
                 w,
                 h,
                 desc.format,
                 desc.buffer_usage,
                 desc.sample_count,
                 desc.sample_quality,
-            ) else {
-                release(d11_dev);
-                return None;
-            };
+            )?;
             (
-                d11_dev,
+                d11_dev.into_unknown(),
                 Backend::D3d11 {
                     ring: Some(ring),
                     overlay: None,
@@ -839,9 +806,7 @@ pub(super) unsafe fn try_create_for_hwnd(
         }
     };
 
-    if factory != 0 {
-        vcall!(factory, 1, fn() -> u32);
-    }
+    let factory_ptr = unsafe { ComPtr::<IUnknown>::from_borrowed(factory) };
     let mut effective_desc = *desc;
     effective_desc.width = w;
     effective_desc.height = h;
@@ -883,8 +848,8 @@ pub(super) unsafe fn try_create_for_hwnd(
     let api = backend.api_name();
 
     let inner = VirtualSwapChainInner {
-        factory,
-        device,
+        factory: factory_ptr,
+        device: Some(device),
         backend,
         hwnd,
         desc: effective_desc,
