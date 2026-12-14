@@ -111,7 +111,10 @@ where
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn connect(session: usize, server: *const u16, port: u16, reserved: u32) -> usize {
-        let h = unsafe { CONNECT.get().unwrap().call(session, server, port, reserved) };
+        let Some(orig) = CONNECT.get() else {
+            return 0;
+        };
+        let h = unsafe { orig.call(session, server, port, reserved) };
         if h != 0 {
             let host = wstr(server).trim_end_matches('.').to_ascii_lowercase();
             let mut s = crate::sys::lock(&H);
@@ -140,7 +143,10 @@ crate::sys::ffi::ffi_fn! {
         accept: usize,
         flags: u32,
     ) -> usize {
-        let h = unsafe { OPEN.get().unwrap().call(connection, verb, object, version, referrer, accept, flags) };
+        let Some(orig) = OPEN.get() else {
+            return 0;
+        };
+        let h = unsafe { orig.call(connection, verb, object, version, referrer, accept, flags) };
         if h == 0 {
             return 0;
         }
@@ -205,13 +211,17 @@ crate::sys::ffi::ffi_fn! {
         context: usize,
     ) -> i32 {
         trace_body(request, optional, optional_len, "sent");
-        unsafe { SEND.get().unwrap().call(request, headers, headers_len, optional, optional_len, total, context) }
+        SEND.get().map_or(0, |orig| unsafe {
+            orig.call(request, headers, headers_len, optional, optional_len, total, context)
+        })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn write(request: usize, data: *const u8, len: u32, written: *mut u32) -> i32 {
         trace_body(request, data, len, "sent more");
-        unsafe { WRITE.get().unwrap().call(request, data, len, written) }
+        WRITE.get().map_or(0, |orig| unsafe {
+            orig.call(request, data, len, written)
+        })
     }
 }

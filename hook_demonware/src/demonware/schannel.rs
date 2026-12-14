@@ -209,7 +209,9 @@ crate::sys::ffi::ffi_fn! {
         cred: *mut SecHandle,
         expiry: *mut i64,
     ) -> i32 {
-        let orig = ACQ_A.get().unwrap();
+        let Some(orig) = ACQ_A.get() else {
+            return -1;
+        };
         let r = unsafe { orig.call(principal, package, use_, logon, auth, get_key, arg, cred, expiry) };
         if r == 0
             && is_schannel(&unsafe { c_text(package) })
@@ -249,7 +251,9 @@ crate::sys::ffi::ffi_fn! {
         cred: *mut SecHandle,
         expiry: *mut i64,
     ) -> i32 {
-        let orig = ACQ_W.get().unwrap();
+        let Some(orig) = ACQ_W.get() else {
+            return -1;
+        };
         let r = unsafe { orig.call(principal, package, use_, logon, auth, get_key, arg, cred, expiry) };
         if r == 0
             && is_schannel(&unsafe { w_text(package) })
@@ -312,7 +316,9 @@ crate::sys::ffi::ffi_fn! {
     /// A credential freed: its twin goes with it, and its handle is forgotten before
     /// Windows can hand the same values out again.
     unsafe extern "system" fn free_cred(cred: *mut SecHandle) -> i32 {
-        let orig = FREE_CRED.get().unwrap();
+        let Some(orig) = FREE_CRED.get() else {
+            return -1;
+        };
         let twin = key(cred).and_then(|k| crate::sys::lock(&TWINS).as_mut().and_then(|t| t.remove(&k)));
         if let Some(mut twin) = twin {
             unsafe { orig.call(&mut twin) };
@@ -329,7 +335,10 @@ crate::sys::ffi::ffi_fn! {
         {
             s.remove(&k);
         }
-        unsafe { DELETE_CTX.get().unwrap().call(ctx) }
+        let Some(orig) = DELETE_CTX.get() else {
+            return -1;
+        };
+        unsafe { orig.call(ctx) }
     }
 }
 
@@ -359,7 +368,10 @@ crate::sys::ffi::ffi_fn! {
         let mut twin_handle = credential_for(cred, ctx, &unsafe { c_text(target) });
         let twin = twin_handle.is_some();
         let use_cred = twin_handle.as_mut().map_or(cred, |t| t as *mut SecHandle);
-        let r = unsafe { ISC_A.get().unwrap().call(use_cred, ctx, target, req, reserved, rep, input, reserved2, new_ctx, output, attrs, expiry) };
+        let Some(orig) = ISC_A.get() else {
+            return -1;
+        };
+        let r = unsafe { orig.call(use_cred, ctx, target, req, reserved, rep, input, reserved2, new_ctx, output, attrs, expiry) };
         if twin && r >= 0 {
             note_context(new_ctx);
         }
@@ -385,7 +397,10 @@ crate::sys::ffi::ffi_fn! {
         let mut twin_handle = credential_for(cred, ctx, &unsafe { w_text(target) });
         let twin = twin_handle.is_some();
         let use_cred = twin_handle.as_mut().map_or(cred, |t| t as *mut SecHandle);
-        let r = unsafe { ISC_W.get().unwrap().call(use_cred, ctx, target, req, reserved, rep, input, reserved2, new_ctx, output, attrs, expiry) };
+        let Some(orig) = ISC_W.get() else {
+            return -1;
+        };
+        let r = unsafe { orig.call(use_cred, ctx, target, req, reserved, rep, input, reserved2, new_ctx, output, attrs, expiry) };
         if twin && r >= 0 {
             note_context(new_ctx);
         }
@@ -412,7 +427,8 @@ pub fn attach(exports: &[Export]) -> usize {
                             // Kept before it's on: the detour reads it at once, from
                             // whichever thread calls first.
                             if $cell.set(h).is_ok()
-                                && unsafe { $cell.get().unwrap().enable() }.is_ok()
+                                && let Some(detour) = $cell.get()
+                                && unsafe { detour.enable() }.is_ok()
                             {
                                 n += 1;
                             }

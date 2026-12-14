@@ -164,7 +164,10 @@ unsafe fn method(obj: usize, i: usize) -> Option<usize> {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn query(clsid: *const [u8; 16], iid: *const [u8; 16], out: *mut usize) -> i32 {
-        let hr = unsafe { QUERY.get().unwrap().call(clsid, iid, out) };
+        let Some(orig) = QUERY.get() else {
+            return -1;
+        };
+        let hr = unsafe { orig.call(clsid, iid, out) };
         if hr >= 0 && !out.is_null() && !clsid.is_null() && !iid.is_null() && unsafe { *clsid } == CLSID_UI {
             let obj = unsafe { *out };
             let iid = unsafe { *iid };
@@ -240,7 +243,10 @@ crate::sys::ffi::ffi_fn! {
                 return 0;
             }
         }
-        unsafe { VERIFY.get().unwrap().call(this, request, info) }
+        let Some(orig) = VERIFY.get() else {
+            return -1;
+        };
+        unsafe { orig.call(this, request, info) }
     }
 }
 
@@ -368,14 +374,21 @@ fn result(async_block: usize) -> Option<i32> {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn activity_invite(this: usize, async_block: usize, user: usize) -> i32 {
-        take(async_block, "ShowMultiplayerActivityGameInvite")
-            .unwrap_or_else(|| unsafe { ACTIVITY.get().unwrap().call(this, async_block, user) })
+        take(async_block, "ShowMultiplayerActivityGameInvite").unwrap_or_else(|| {
+            ACTIVITY
+                .get()
+                .map_or(-1, |orig| unsafe { orig.call(this, async_block, user) })
+        })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn activity_result(this: usize, async_block: usize) -> i32 {
-        result(async_block).unwrap_or_else(|| unsafe { ACTIVITY_RESULT.get().unwrap().call(this, async_block) })
+        result(async_block).unwrap_or_else(|| {
+            ACTIVITY_RESULT
+                .get()
+                .map_or(-1, |orig| unsafe { orig.call(this, async_block) })
+        })
     }
 }
 
@@ -390,14 +403,20 @@ crate::sys::ffi::ffi_fn! {
         text: usize,
         context: usize,
     ) -> i32 {
-        take(async_block, "ShowSendGameInvite").unwrap_or_else(|| unsafe {
-            SEND.get().unwrap().call(this, async_block, user, config, template, session, text, context)
+        take(async_block, "ShowSendGameInvite").unwrap_or_else(|| {
+            SEND.get().map_or(-1, |orig| unsafe {
+                orig.call(this, async_block, user, config, template, session, text, context)
+            })
         })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn send_result(this: usize, async_block: usize) -> i32 {
-        result(async_block).unwrap_or_else(|| unsafe { SEND_RESULT.get().unwrap().call(this, async_block) })
+        result(async_block).unwrap_or_else(|| {
+            SEND_RESULT
+                .get()
+                .map_or(-1, |orig| unsafe { orig.call(this, async_block) })
+        })
     }
 }

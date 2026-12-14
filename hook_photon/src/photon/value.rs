@@ -407,7 +407,7 @@ impl<'a> Rd<'a> {
         Ok(self.take(1)?[0])
     }
     pub fn be<const N: usize>(&mut self) -> R<[u8; N]> {
-        Ok(self.take(N)?.try_into().unwrap())
+        self.take(N)?.try_into().map_err(|_| "truncated")
     }
     pub fn u16be(&mut self) -> R<u16> {
         Ok(u16::from_be_bytes(self.be()?))
@@ -466,5 +466,14 @@ mod tests {
             t.set(Value::Int(i), Value::Null).unwrap();
         }
         assert_eq!(t.done().len(), 100_000);
+    }
+
+    #[test]
+    fn truncated_be_reads_return_err() {
+        let mut r = Rd::new(&[1, 2]);
+        assert!(r.be::<4>().is_err());
+        assert!(r.u32be().is_err());
+        assert_eq!(r.u16be(), Ok(0x0102));
+        assert!(r.u16le().is_err());
     }
 }

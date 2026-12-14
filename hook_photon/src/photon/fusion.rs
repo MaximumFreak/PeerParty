@@ -62,8 +62,11 @@ impl BitWriter {
             if self.bits.is_multiple_of(8) {
                 self.data.push(0);
             }
-            if i < 64 && (value >> i) & 1 != 0 {
-                *self.data.last_mut().unwrap() |= 1 << (self.bits % 8);
+            if i < 64
+                && (value >> i) & 1 != 0
+                && let Some(last) = self.data.last_mut()
+            {
+                *last |= 1 << (self.bits % 8);
             }
             self.bits += 1;
         }
@@ -1183,7 +1186,7 @@ impl Plugin {
             Some(p) => p,
             None => (first_player(v)..)
                 .find(|i| !self.peers.values().any(|p| p.player == Some(*i)))
-                .unwrap(),
+                .unwrap_or_else(|| first_player(v)),
         }
     }
 

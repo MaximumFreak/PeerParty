@@ -296,12 +296,18 @@ impl Conn {
 
     /// Sends a packet: its sequence, and the acks of what this client sent.
     pub(super) fn push(&mut self, actor: i32, mut p: Vec<u8>, out: &mut Out) {
+        if p.len() < wire::HEADER {
+            return;
+        }
         self.send_seq = self.send_seq.wrapping_add(1);
         p[4..6].copy_from_slice(&self.send_seq.to_le_bytes());
         p[6..8].copy_from_slice(&self.recv_seq.to_le_bytes());
         p[8..16].copy_from_slice(&self.recv_mask.to_le_bytes());
         let channel = p[2];
-        let group = u32::from_le_bytes(p[16..20].try_into().unwrap());
+        let Ok(group_bytes) = p[16..20].try_into() else {
+            return;
+        };
+        let group = u32::from_le_bytes(group_bytes);
         let packet = if channel == wire::STREAMING {
             p.clone()
         } else {

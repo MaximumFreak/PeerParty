@@ -134,7 +134,7 @@ impl Session {
         let g = &self.game;
         (0..g.len().saturating_sub(8))
             .filter(|i| g[*i] == typed::UINT64)
-            .map(|i| u64::from_le_bytes(g[i + 1..i + 9].try_into().unwrap()))
+            .filter_map(|i| g.get(i + 1..i + 9)?.try_into().ok().map(u64::from_le_bytes))
             .collect()
     }
 
@@ -229,7 +229,11 @@ pub fn together(a: u64, b: u64) -> bool {
 
 /// A new session id.
 fn new_id() -> [u8; 8] {
-    crate::util::crypto::random_bytes(8).try_into().unwrap()
+    let mut id = [0u8; 8];
+    let rand = crate::util::crypto::random_bytes(8);
+    let n = rand.len().min(id.len());
+    id[..n].copy_from_slice(&rand[..n]);
+    id
 }
 
 /// Answers a bdMatchMaking task: Some(results) when it's handled here.

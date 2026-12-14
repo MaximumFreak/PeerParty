@@ -337,8 +337,13 @@ impl Server {
                     _ => random_string(32, b"0123456789ABCDEF"),
                 };
                 let t = new_token();
-                let secret =
-                    (code == op::AUTHENTICATE_ONCE).then(|| random_bytes(32).try_into().unwrap());
+                let secret = (code == op::AUTHENTICATE_ONCE).then(|| {
+                    let mut s = [0u8; 32];
+                    let r = random_bytes(32);
+                    let n = r.len().min(s.len());
+                    s[..n].copy_from_slice(&r[..n]);
+                    s
+                });
                 let p = Persist {
                     app: (app_id.to_owned(), version),
                     user_id,

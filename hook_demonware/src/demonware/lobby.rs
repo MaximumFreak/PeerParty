@@ -314,7 +314,10 @@ pub fn seal(keys: &Keys, count: u32, body: &[u8]) -> Vec<u8> {
     let mut plain = (body.len().saturating_sub(1) as u32).to_le_bytes().to_vec();
     plain.extend_from_slice(body);
     plain.resize(plain.len().div_ceil(16) * 16, 0);
-    let iv: [u8; 16] = crate::util::crypto::random_bytes(16).try_into().unwrap();
+    let mut iv = [0u8; 16];
+    let rand = crate::util::crypto::random_bytes(16);
+    let n = rand.len().min(iv.len());
+    iv[..n].copy_from_slice(&rand[..n]);
     let enc = crypto::cbc_encrypt(&keys.server_to_client, &iv, &plain);
     let mut msg = ((30 + enc.len()) as i32).to_le_bytes().to_vec();
     msg.extend_from_slice(&[MARK, ENCRYPTED]);
@@ -420,7 +423,8 @@ fn run(conn: &mut TcpStream, c: &mut Conn) -> io::Result<()> {
     let header = read_burst(conn)?;
     let first = header
         .get(..4)
-        .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+        .and_then(|b| b.try_into().ok())
+        .map(u32::from_le_bytes)
         .unwrap_or(0);
     log!(
         "demonware lobby: client header ({} bytes, starts {first:#x}): {}",
@@ -516,7 +520,13 @@ fn call(conn: &mut TcpStream, c: &mut Conn, keys: &Keys, plain: &[u8]) -> io::Re
     }
     // The length counts the service id and the task's bytes (after 0x86); the rest is
     // the cipher's zero padding.
-    let len = u32::from_le_bytes(plain[..4].try_into().unwrap()) as usize;
+    let Some(len) = plain
+        .get(..4)
+        .and_then(|b| b.try_into().ok())
+        .map(|b| u32::from_le_bytes(b) as usize)
+    else {
+        return Ok(());
+    };
     let Some(end) = 5usize
         .checked_add(len)
         .filter(|&end| (6..=plain.len()).contains(&end))

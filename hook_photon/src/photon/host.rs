@@ -577,7 +577,7 @@ impl Host {
                             let old_dgs = old.peer.disconnect(t);
                             feed(&mut server, &mut adapters, &senders, (sock, from), old_dgs, t);
                         }
-                        let challenge = u32::from_le_bytes(crate::util::crypto::random_bytes(4).try_into().unwrap());
+                        let challenge = random_u32();
                         let mut a = Adapter::new(Peer::connect(challenge, 32, t), stream, false, false);
                         let dgs = a.peer.flush(t);
                         adapters.insert((sock, from), a);
@@ -588,7 +588,7 @@ impl Host {
                             let old_dgs = old.peer.disconnect(t);
                             feed(&mut server, &mut adapters, &senders, (sock, from), old_dgs, t);
                         }
-                        let challenge = u32::from_le_bytes(crate::util::crypto::random_bytes(4).try_into().unwrap());
+                        let challenge = random_u32();
                         let mut a = Adapter::new(Peer::connect(challenge, 32, t), stream, is_ws(sock), made_init);
                         let dgs = a.peer.flush(t);
                         adapters.insert((sock, from), a);
@@ -707,4 +707,12 @@ impl Drop for Host {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
     }
+}
+
+fn random_u32() -> u32 {
+    let mut buf = [0u8; 4];
+    let rand = crate::util::crypto::random_bytes(4);
+    let n = rand.len().min(buf.len());
+    buf[..n].copy_from_slice(&rand[..n]);
+    u32::from_le_bytes(buf)
 }

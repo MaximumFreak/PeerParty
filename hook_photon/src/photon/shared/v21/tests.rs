@@ -747,3 +747,29 @@ fn reordered_fragments_and_in_flight_creates_and_room_reuse_behave_cleanly() {
         assert!(o.changed.iter().all(|&t| t <= 2));
     }
 }
+
+#[test]
+fn truncated_v21_wire_inputs_return_none() {
+    assert_eq!(Header::read(&[]), None);
+    let mut short = vec![wire::V2; wire::HEADER - 1];
+    assert_eq!(Header::read(&short), None);
+    short[0] = 0;
+    assert_eq!(Header::read(&short), None);
+
+    let mut r = Rd::new(&[1, 2, 3]);
+    assert_eq!(r.u32(), None);
+
+    let m = Msg {
+        flags: 0,
+        source: 0,
+        target: 0,
+        kind: 0,
+        object: (0, 0),
+        key: [0; 4],
+        tick: 0,
+        seq: 0,
+        payload: vec![1, 2, 3],
+    };
+    assert_eq!(m.u32_at(0), None);
+    assert_eq!(m.u32_at(usize::MAX), None);
+}
