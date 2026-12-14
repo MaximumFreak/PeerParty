@@ -1,5 +1,13 @@
+use peerparty_base::com::d3d11::{
+    ID3D11Fence, ID3D11ShaderResourceView, ID3D11Texture2D, ID3DBlob, IDXGIFactory1,
+};
+use peerparty_base::com::{ComIid, ComPtr, Guid};
 use windows_sys::Win32::Foundation::{HANDLE, HWND};
 
+use super::com::{
+    IDXGIAdapter1Ext, IDXGIFactory1Ext, IDXGIFactory2, IDXGIFactory2Ext, IDXGIFactory5,
+    IDXGIFactory5Ext, IDXGIOutput6, IDXGIOutput6Ext,
+};
 use super::*;
 
 // --- The drawing thread ----------------------------------------------------------------
@@ -236,16 +244,12 @@ pub(super) fn compile(entry: &std::ffi::CStr, target: &std::ffi::CStr) -> Option
             &mut errors,
         )
     };
-    release(errors);
-    if hr < 0 || code == 0 {
+    let _errors = unsafe { ComPtr::<ID3DBlob>::from_raw(errors) };
+    if hr < 0 {
         return None;
     }
-    // ID3DBlob: GetBufferPointer (3), GetBufferSize (4).
-    let p = vcall!(code, 3, fn() -> *const u8);
-    let n = vcall!(code, 4, fn() -> usize);
-    let out = unsafe { std::slice::from_raw_parts(p, n) }.to_vec();
-    release(code);
-    Some(out)
+    let code = unsafe { ComPtr::<ID3DBlob>::from_raw(code) }?;
+    Some(code.as_bytes().to_vec())
 }
 
 #[repr(C)]
@@ -286,9 +290,10 @@ pub(super) fn shared_srv_format(format: u32) -> u32 {
 /// A copy's textures opened on the device.
 pub(super) struct Opened {
     pub(super) surface: Arc<SharedSurface>,
-    pub(super) tex: [usize; SLOTS],
-    pub(super) srv: [usize; SLOTS],
-    pub(super) content: usize,
+    // Declared before `tex` so SRVs release before the textures they view.
+    pub(super) srv: [Option<ComPtr<ID3D11ShaderResourceView>>; SLOTS],
+    pub(super) tex: [Option<ComPtr<ID3D11Texture2D>>; SLOTS],
+    pub(super) content: Option<ComPtr<ID3D11Fence>>,
     /// Last `content` fence value armed with `SetEventOnCompletion` on the session's frame event.
     pub(super) armed_fence: u64,
     /// Highest `content` fence value submitted to `ID3D11DeviceContext4::Wait` (or completed)
@@ -300,7 +305,7 @@ pub(super) struct Opened {
     /// Whether the most recent `Present` submitted a GPU fence wait for this pane
     /// (cleared once the latency waitable signals or a waitable timeout consumes it).
     pub(super) last_present_waited: bool,
-    pub(super) release: usize,
+    pub(super) release: Option<ComPtr<ID3D11Fence>>,
     pub(super) released: u64,
     /// `cbuffer Pane`'s `input` for its frames.
     pub(super) input: u32,
@@ -309,19 +314,6 @@ pub(super) struct Opened {
     pub(super) uploaded: Option<(usize, u32)>,
     /// The slot and sequence last drawn.
     pub(super) last: Option<(usize, u32)>,
-}
-
-impl Drop for Opened {
-    fn drop(&mut self) {
-        for o in self
-            .srv
-            .into_iter()
-            .chain(self.tex)
-            .chain([self.content, self.release])
-        {
-            release(o);
-        }
-    }
 }
 
 pub(super) struct DisplayProbe {
@@ -438,36 +430,14 @@ impl Display {
     }
 }
 
-pub(super) const IID_IDXGIFACTORY5: Guid = Guid(
-    0x7632e1f5,
-    0xee65,
-    0x4dca,
-    [0x87, 0xfd, 0x84, 0xcd, 0x75, 0xf8, 0x83, 0x8d],
-);
-pub(super) const IID_IDXGIOUTPUT6: Guid = Guid(
-    0x068346e8,
-    0xaaec,
-    0x4b84,
-    [0xad, 0xd7, 0x13, 0x7f, 0x51, 0x3f, 0x77, 0xa1],
-);
-pub(super) const IID_IDXGISWAPCHAIN3: Guid = Guid(
-    0x94d99bdb,
-    0xf1f8,
-    0x4ab0,
-    [0xb2, 0x36, 0x7d, 0xa0, 0x17, 0x0e, 0xda, 0xb1],
-);
-
 /// Queries `IDXGIFactory5::CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING)`.
-pub(super) fn query_allow_tearing(factory: usize) -> bool {
-    let f5 = query(factory, &IID_IDXGIFACTORY5);
-    if f5 == 0 {
+pub(super) fn query_allow_tearing(factory: &ComPtr<IDXGIFactory1>) -> bool {
+    let Some(f5) = factory.query::<IDXGIFactory5>() else {
         return false;
-    }
-    let mut allow = 0u32;
-    // IDXGIFactory5::CheckFeatureSupport is slot 28; DXGI_FEATURE_PRESENT_ALLOW_TEARING = 0.
-    let hr = vcall!(f5, 28, fn(u32, *mut u32, u32) -> i32, 0, &mut allow, 4);
-    release(f5);
-    hr >= 0 && allow != 0
+    };
+    // DXGI_FEATURE_PRESENT_ALLOW_TEARING = 0.
+    f5.check_feature_support_u32(0)
+        .is_some_and(|allow| allow != 0)
 }
 
 /// DXGI_OUTPUT_DESC1.
@@ -494,34 +464,24 @@ pub(super) fn display_of(monitor: usize) -> Display {
     };
     let mut found = None;
     'adapters: for a in 0..16u32 {
-        let mut adapter = 0usize;
-        // IDXGIFactory1::EnumAdapters1 (12); IDXGIAdapter::EnumOutputs (7).
-        if vcall!(f, 12, fn(u32, *mut usize) -> i32, a, &mut adapter) < 0 {
+        let Some(adapter) = f.enum_adapters1(a) else {
             break;
-        }
+        };
         for o in 0..16u32 {
-            let mut output = 0usize;
-            if vcall!(adapter, 7, fn(u32, *mut usize) -> i32, o, &mut output) < 0 {
+            let Some(output) = adapter.enum_outputs(o) else {
                 break;
-            }
-            let out6 = query(output, &IID_IDXGIOUTPUT6);
-            release(output);
-            if out6 == 0 {
+            };
+            let Some(out6) = output.query::<IDXGIOutput6>() else {
                 continue;
-            }
-            let mut d: OutputDesc1 = unsafe { std::mem::zeroed() };
-            // IDXGIOutput6::GetDesc1 is slot 27.
-            let ok = vcall!(out6, 27, fn(*mut OutputDesc1) -> i32, &mut d) >= 0;
-            release(out6);
-            if ok && d.monitor == monitor {
+            };
+            if let Ok(d) = out6.desc1()
+                && d.monitor == monitor
+            {
                 found = Some(d);
-                release(adapter);
                 break 'adapters;
             }
         }
-        release(adapter);
     }
-    release(f);
     let Some(d) = found else { return Display::SDR };
     // DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020: Windows' HDR mode.
     let hdr = d.color_space == peerparty_protocol::frame_ring::COLOR_SPACE_HDR10;
@@ -619,47 +579,27 @@ pub(super) fn monitor_of(hwnd: HWND) -> usize {
     unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) as usize }
 }
 
-pub(super) fn factory() -> Option<usize> {
+pub(super) fn factory() -> Option<ComPtr<IDXGIFactory1>> {
     type Create = unsafe extern "system" fn(*const Guid, *mut usize) -> i32;
     let create: Create =
         unsafe { std::mem::transmute(system_proc("dxgi.dll", c"CreateDXGIFactory1")?) };
     let mut f = 0usize;
-    (unsafe { create(&IID_IDXGIFACTORY1, &mut f) } >= 0).then_some(f)
+    if unsafe { create(&IDXGIFactory1::IID, &mut f) } < 0 {
+        return None;
+    }
+    unsafe { ComPtr::from_raw(f) }
 }
 
 /// The first adapter's (where frames read back as pixels are drawn).
 pub(super) fn default_luid() -> Option<Luid> {
     let f = factory()?;
-    let mut adapter = 0usize;
-    // IDXGIFactory1::EnumAdapters1 (12); IDXGIAdapter1::GetDesc1 (10).
-    let ok = vcall!(f, 12, fn(u32, *mut usize) -> i32, 0, &mut adapter) >= 0;
-    release(f);
-    if !ok {
-        return None;
-    }
-    // DXGI_ADAPTER_DESC1: the LUID comes after the description (128 wide chars), four
-    // u32s and three sizes.
-    let mut d = [0u8; 128 * 2 + 16 + 3 * 8 + 8 + 4 + 8];
-    let ok = vcall!(adapter, 10, fn(*mut u8) -> i32, d.as_mut_ptr()) >= 0;
-    release(adapter);
-    let at = 128 * 2 + 16 + 3 * std::mem::size_of::<usize>();
-    ok.then(|| Luid {
-        low: u32::from_le_bytes(d[at..at + 4].try_into().unwrap()),
-        high: i32::from_le_bytes(d[at + 4..at + 8].try_into().unwrap()),
-    })
+    let adapter = f.enum_adapters1(0)?;
+    adapter.desc1_luid()
 }
 
 /// The adapter a shared texture lives on.
 pub(super) fn luid_of(handle: HANDLE) -> Option<Luid> {
     let f = factory()?;
-    let f2 = query(f, &IID_IDXGIFACTORY2);
-    release(f);
-    if f2 == 0 {
-        return None;
-    }
-    let mut l = Luid { low: 0, high: 0 };
-    // IDXGIFactory2::GetSharedResourceAdapterLuid is slot 17.
-    let hr = vcall!(f2, 17, fn(HANDLE, *mut Luid) -> i32, handle, &mut l);
-    release(f2);
-    (hr >= 0).then_some(l)
+    let f2 = f.query::<IDXGIFactory2>()?;
+    f2.get_shared_resource_adapter_luid(handle)
 }
