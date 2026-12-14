@@ -163,7 +163,11 @@ fn warp_d3d11_ring_shared_nt_handles_and_fence_signalling() {
             !ring.handle(i).is_null(),
             "slot {i} NT handle must be non-null"
         );
-        assert_ne!(ring.textures[i], 0, "slot {i} texture must be non-zero");
+        assert_ne!(
+            ring.textures[i].as_raw(),
+            0,
+            "slot {i} texture must be non-zero"
+        );
     }
     assert!(
         !ring.content_handle().is_null(),
@@ -174,7 +178,7 @@ fn warp_d3d11_ring_shared_nt_handles_and_fence_signalling() {
         "release fence handle must be non-null"
     );
     let slot = 0;
-    let rtv = warp.create_rtv(ring.textures[slot]);
+    let rtv = warp.create_rtv(ring.textures[slot].as_raw());
     // Clear slot texture to opaque magenta (R=1, G=0, B=1, A=1).
     vcall!(
         warp.ctx.raw(),
@@ -194,7 +198,13 @@ fn warp_d3d11_ring_shared_nt_handles_and_fence_signalling() {
         "content fence did not advance on WARP"
     );
 
-    let px = read_pixels(warp.dev.raw(), warp.ctx.raw(), ring.textures[slot], w, h);
+    let px = read_pixels(
+        warp.dev.raw(),
+        warp.ctx.raw(),
+        ring.textures[slot].as_raw(),
+        w,
+        h,
+    );
     let center = px[((h / 2) * w + (w / 2)) as usize];
     assert_eq!(
         center, 0xffff_00ff,
@@ -309,7 +319,7 @@ fn warp_d3d11_hlsl_compile_and_cross_device_ring_interop() {
     )
     .expect("D3d11Ring::new");
     let slot = 0;
-    let rtv = producer.create_rtv(ring.textures[slot]);
+    let rtv = producer.create_rtv(ring.textures[slot].as_raw());
     // Clear to opaque yellow (R=1, G=1, B=0, A=1 -> BGRA8 0xffff_ff00).
     vcall!(
         producer.ctx.raw(),
