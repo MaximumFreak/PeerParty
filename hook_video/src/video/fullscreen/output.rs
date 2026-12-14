@@ -3,10 +3,15 @@
 use std::cell::Cell;
 use std::sync::OnceLock;
 
+use peerparty_base::com::ComPtr;
+use peerparty_base::com::d3d11::IDXGIFactory1;
 use retour::GenericDetour;
 
 use crate::log;
-use crate::video::com::{self, Guid, IID_IDXGIFACTORY1, release, vcall};
+use crate::video::com::{
+    self, DxgiAdapter1Ext, DxgiFactory1Ext, DxgiOutput1Ext, DxgiOutputExt, Guid, IDXGIOutput1,
+    IID_IDXGIFACTORY1,
+};
 
 use super::{S_OK, arm};
 
@@ -50,12 +55,6 @@ thread_local! {
 }
 
 const DXGI_ERROR_MORE_DATA: i32 = 0x887A_0003u32 as i32;
-const IID_IDXGIOUTPUT1: Guid = Guid(
-    0x00cddea8,
-    0x939b,
-    0x4b83,
-    [0xa3, 0x40, 0xa6, 0x85, 0x22, 0x66, 0x66, 0xcc],
-);
 
 /// `DXGI_OUTPUT_DESC`.
 #[repr(C)]
@@ -109,64 +108,59 @@ pub(super) fn install_dxgi_output() -> usize {
     };
     type CreateFactory1 = unsafe extern "system" fn(*const Guid, *mut usize) -> i32;
     let create: CreateFactory1 = unsafe { std::mem::transmute(create_ptr) };
-    let mut factory = 0usize;
-    if unsafe { create(&IID_IDXGIFACTORY1, &mut factory) } < 0 || factory == 0 {
+    let mut factory_raw = 0usize;
+    if unsafe { create(&IID_IDXGIFACTORY1, &mut factory_raw) } < 0 {
         return 0;
     }
-    let mut output = 0usize;
+    let Some(factory) = (unsafe { ComPtr::<IDXGIFactory1>::from_raw(factory_raw) }) else {
+        return 0;
+    };
+    let mut output = None;
     for i in 0..8u32 {
-        let mut adapter = 0usize;
-        // IDXGIFactory1::EnumAdapters1 is slot 12.
-        if vcall!(factory, 12, fn(u32, *mut usize) -> i32, i, &mut adapter) < 0 || adapter == 0 {
+        let Some(adapter) = factory.enum_adapters1(i) else {
             break;
-        }
-        // IDXGIAdapter::EnumOutputs is slot 7.
-        let hr = vcall!(adapter, 7, fn(u32, *mut usize) -> i32, 0, &mut output);
-        release(adapter);
-        if hr >= 0 && output != 0 {
+        };
+        if let Some(found) = adapter.enum_outputs(0) {
+            output = Some(found);
             break;
         }
     }
-    release(factory);
-    if output == 0 {
+    let Some(output) = output else {
         return 0;
-    }
+    };
     let mut n = 0;
     n += arm(
         &OUTPUT_HOOKS.get_desc,
-        com::slot(output, 7),
+        output.get_desc_slot(),
         output_get_desc as OutputGetDesc,
         "IDXGIOutput::GetDesc",
     );
     n += arm(
         &OUTPUT_HOOKS.modes,
-        com::slot(output, 8),
+        output.get_display_mode_list_slot(),
         output_get_modes as GetDisplayModeList,
         "IDXGIOutput::GetDisplayModeList",
     );
     n += arm(
         &OUTPUT_HOOKS.closest,
-        com::slot(output, 9),
+        output.find_closest_matching_mode_slot(),
         output_find_closest as FindClosestMode,
         "IDXGIOutput::FindClosestMatchingMode",
     );
-    let out1 = com::query(output, &IID_IDXGIOUTPUT1);
-    if out1 != 0 {
+    if let Some(out1) = output.query::<IDXGIOutput1>() {
         n += arm(
             &OUTPUT_HOOKS.modes1,
-            com::slot(out1, 19),
+            out1.get_display_mode_list1_slot(),
             output_get_modes1 as GetDisplayModeList1,
             "IDXGIOutput1::GetDisplayModeList1",
         );
         n += arm(
             &OUTPUT_HOOKS.closest1,
-            com::slot(out1, 20),
+            out1.find_closest_matching_mode1_slot(),
             output_find_closest1 as FindClosestMode1,
             "IDXGIOutput1::FindClosestMatchingMode1",
         );
-        release(out1);
     }
-    release(output);
     n
 }
 

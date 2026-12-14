@@ -9,20 +9,17 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use peerparty_base::com::d3d11::IDXGIFactory1;
+use peerparty_base::com::{ComPtr, ComRef};
 pub use peerparty_vk_proto::vk_ffi::VkPhysicalDeviceMemoryProperties2 as VkMemoryProperties2;
 use peerparty_vk_proto::vram::{clamp_vulkan_budget_with, fair_budget};
 use retour::GenericDetour;
 
-use super::com::{self, Guid, IID_IDXGIFACTORY1, release, vcall};
+use super::com::{
+    self, DxgiAdapter1Ext, DxgiAdapter3Ext, DxgiFactory1Ext, Guid, IDXGIAdapter1, IDXGIAdapter3,
+    IID_IDXGIFACTORY1,
+};
 use crate::log;
-
-/// `IID_IDXGIAdapter3` (`{645967A4-1392-4310-A798-8053CE3E93FD}`).
-const IID_IDXGIADAPTER3: Guid = Guid(
-    0x645967a4,
-    0x1392,
-    0x4310,
-    [0xa7, 0x98, 0x80, 0x53, 0xce, 0x3e, 0x93, 0xfd],
-);
 
 /// `DXGI_MEMORY_SEGMENT_GROUP_LOCAL`.
 const SEGMENT_LOCAL: u32 = 0;
@@ -35,22 +32,6 @@ pub struct VideoMemoryInfo {
     pub current_usage: u64,
     pub available_for_reservation: u64,
     pub current_reservation: u64,
-}
-
-/// `DXGI_ADAPTER_DESC1` (ABI-exact on x86 and x64).
-#[repr(C)]
-struct AdapterDesc1 {
-    description: [u16; 128],
-    vendor_id: u32,
-    device_id: u32,
-    sub_sys_id: u32,
-    revision: u32,
-    dedicated_video_memory: usize,
-    dedicated_system_memory: usize,
-    shared_system_memory: usize,
-    luid_low: u32,
-    luid_high: i32,
-    flags: u32,
 }
 
 type QueryVideoMemoryInfoFn =
@@ -132,24 +113,20 @@ pub fn install_dxgi() -> bool {
     };
     type CreateFactory1 = unsafe extern "system" fn(*const Guid, *mut usize) -> i32;
     let create: CreateFactory1 = unsafe { std::mem::transmute(create_ptr) };
-    let mut factory = 0usize;
-    if unsafe { create(&IID_IDXGIFACTORY1, &mut factory) } < 0 || factory == 0 {
+    let mut factory_raw = 0usize;
+    if unsafe { create(&IID_IDXGIFACTORY1, &mut factory_raw) } < 0 {
         return false;
     }
-    let mut adapter = 0usize;
-    // IDXGIFactory1::EnumAdapters1 is slot 12.
-    let hr = vcall!(factory, 12, fn(u32, *mut usize) -> i32, 0, &mut adapter);
-    release(factory);
-    if hr < 0 || adapter == 0 {
+    let Some(factory) = (unsafe { ComPtr::<IDXGIFactory1>::from_raw(factory_raw) }) else {
         return false;
-    }
-    let a3 = com::query(adapter, &IID_IDXGIADAPTER3);
-    release(adapter);
-    if a3 == 0 {
+    };
+    let Some(adapter) = factory.enum_adapters1(0) else {
         return false;
-    }
-    let addr = com::slot(a3, 14);
-    release(a3);
+    };
+    let Some(a3) = adapter.query::<IDXGIAdapter3>() else {
+        return false;
+    };
+    let addr = a3.query_video_memory_info_slot();
     if addr == 0 {
         return false;
     }
@@ -174,11 +151,12 @@ fn dedicated_vram_of(adapter: usize) -> u64 {
     if let Some(bytes) = STATE.cached_vram(adapter) {
         return bytes;
     }
-    let mut desc: AdapterDesc1 = unsafe { std::mem::zeroed() };
-    // IDXGIAdapter1::GetDesc1 is slot 10.
-    if vcall!(adapter, 10, fn(*mut AdapterDesc1) -> i32, &mut desc) < 0 {
+    let Some(adapter_ref) = (unsafe { ComRef::<IDXGIAdapter1>::from_raw(adapter) }) else {
         return 0;
-    }
+    };
+    let Ok(desc) = adapter_ref.desc1() else {
+        return 0;
+    };
     let bytes = desc.dedicated_video_memory as u64;
     STATE.cache_vram(adapter, bytes);
     bytes

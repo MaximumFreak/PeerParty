@@ -4,10 +4,13 @@
 
 use std::sync::OnceLock;
 
+use peerparty_base::com::ComRef;
 use retour::GenericDetour;
 
 use crate::log;
-use crate::video::com::{self, Guid, release, vcall};
+use crate::video::com::{
+    DxgiFactory2Ext, DxgiFactoryExt, DxgiSwapChainExt, IDXGIFactory, IDXGIFactory2, IDXGISwapChain,
+};
 use crate::video::dxgi::SwapChainDesc;
 
 use super::fit::note_requested;
@@ -56,19 +59,6 @@ impl SwapChainHooks {
 
 static SWAPCHAIN_HOOKS: SwapChainHooks = SwapChainHooks::new();
 
-const IID_IDXGIFACTORY: Guid = Guid(
-    0x7b7166ec,
-    0x21c7,
-    0x44ae,
-    [0xb2, 0x1a, 0xc9, 0xae, 0x32, 0x1a, 0xe3, 0x69],
-);
-const IID_IDXGIFACTORY2: Guid = Guid(
-    0x50c83a1c,
-    0xe072,
-    0x4c48,
-    [0x87, 0xb0, 0x36, 0x30, 0xfa, 0x36, 0xa6, 0xd0],
-);
-
 /// `DXGI_MWA_NO_ALT_ENTER`.
 const NO_ALT_ENTER: u32 = 2;
 
@@ -99,59 +89,49 @@ pub(in crate::video) fn keep_flags(flags: u32, windowed: bool) -> u32 {
 /// Hooks the fullscreen calls of DXGI's swap chains, factories, and outputs, found through
 /// the throwaway swap chain `swap` (dxgi.rs): every swap chain, factory and output shares them.
 pub fn install_dxgi(swap: usize) -> usize {
+    let Some(swap_ref) = (unsafe { ComRef::<IDXGISwapChain>::from_raw(swap) }) else {
+        return 0;
+    };
     let mut n = 0;
     n += arm(
         &SWAPCHAIN_HOOKS.set_fullscreen,
-        com::slot(swap, 10),
+        swap_ref.set_fullscreen_state_slot(),
         set_fullscreen as SetFullscreen,
         "IDXGISwapChain::SetFullscreenState",
     );
     n += arm(
         &SWAPCHAIN_HOOKS.get_fullscreen,
-        com::slot(swap, 11),
+        swap_ref.get_fullscreen_state_slot(),
         get_fullscreen as GetFullscreen,
         "IDXGISwapChain::GetFullscreenState",
     );
     n += arm(
         &SWAPCHAIN_HOOKS.resize_target,
-        com::slot(swap, 14),
+        swap_ref.resize_target_slot(),
         resize_target as ResizeTarget,
         "IDXGISwapChain::ResizeTarget",
     );
-    let mut factory = 0usize;
-    // IDXGIObject::GetParent.
-    if vcall!(
-        swap,
-        6,
-        fn(*const Guid, *mut usize) -> i32,
-        &IID_IDXGIFACTORY,
-        &mut factory
-    ) >= 0
-        && factory != 0
-    {
+    if let Some(factory) = swap_ref.parent::<IDXGIFactory>() {
         n += arm(
             &SWAPCHAIN_HOOKS.create_swap_chain,
-            com::slot(factory, 10),
+            factory.create_swap_chain_slot(),
             create_swap_chain as CreateSwapChain,
             "IDXGIFactory::CreateSwapChain",
         );
         n += arm(
             &SWAPCHAIN_HOOKS.make_association,
-            com::slot(factory, 8),
+            factory.make_window_association_slot(),
             make_window_association as MakeWindowAssociation,
             "IDXGIFactory::MakeWindowAssociation",
         );
-        let f2 = com::query(factory, &IID_IDXGIFACTORY2);
-        if f2 != 0 {
+        if let Some(f2) = factory.query::<IDXGIFactory2>() {
             n += arm(
                 &SWAPCHAIN_HOOKS.create_for_hwnd,
-                com::slot(f2, 15),
+                f2.create_swap_chain_for_hwnd_slot(),
                 create_for_hwnd as CreateForHwnd,
                 "IDXGIFactory2::CreateSwapChainForHwnd",
             );
-            release(f2);
         }
-        release(factory);
     }
     n += install_dxgi_output();
     n
@@ -237,11 +217,12 @@ crate::sys::ffi::ffi_fn! {
             unsafe { fullscreen.write(1) };
         }
         // The output a fullscreen swap chain would be on: the one its window is on.
-        if !target.is_null() && unsafe { target.read() } == 0 {
-            let mut out = 0usize;
-            if vcall!(swap, 15, fn(*mut usize) -> i32, &mut out) >= 0 {
-                unsafe { target.write(out) };
-            }
+        if !target.is_null()
+            && unsafe { target.read() } == 0
+            && let Some(swap_ref) = (unsafe { ComRef::<IDXGISwapChain>::from_raw(swap) })
+            && let Some(out) = swap_ref.containing_output()
+        {
+            unsafe { target.write(out.into_raw()) };
         }
         hr
     }

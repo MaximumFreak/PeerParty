@@ -8,14 +8,15 @@
 
 use std::time::{Duration, Instant};
 
+use peerparty_base::com::ComPtr;
+use peerparty_base::com::d3d11::{
+    ID3D11Device, ID3D11Device5, ID3D11DeviceContext, ID3D11RenderTargetView, ID3D11Texture2D,
+    Texture2dDesc,
+};
 use peerparty_protocol::frame_ring::SLOTS;
-use windows_sys::Win32::Foundation::HANDLE;
 
 use super::capture::D3d11Ring;
-use super::com::{
-    self, Guid, IID_ID3D11DEVICE1, IID_ID3D11DEVICE5, IID_ID3D11FENCE, IID_ID3D11TEXTURE2D,
-    Texture2dDesc, query, release, vcall,
-};
+use super::com::{self, D3d11ContextExt, D3d11Device1Ext, D3d11Device5Ext, ID3D11Device1};
 use super::d3d11::{Renderer, read_pixels};
 use super::overlay::Frame;
 
@@ -26,25 +27,9 @@ const DXGI_FORMAT_B8G8R8A8_UNORM: u32 = 87;
 const D3D11_BIND_SHADER_RESOURCE: u32 = 0x8;
 const D3D11_BIND_RENDER_TARGET: u32 = 0x20;
 
-/// RAII guard that releases a raw COM interface pointer via `com::release`.
-struct ComGuard(usize);
-
-impl ComGuard {
-    fn raw(&self) -> usize {
-        self.0
-    }
-}
-
-impl Drop for ComGuard {
-    fn drop(&mut self) {
-        release(self.0);
-        self.0 = 0;
-    }
-}
-
 struct WarpDevice {
-    ctx: ComGuard,
-    dev: ComGuard,
+    ctx: ComPtr<ID3D11DeviceContext>,
+    dev: ComPtr<ID3D11Device>,
 }
 
 impl WarpDevice {
@@ -85,12 +70,12 @@ impl WarpDevice {
             "WARP D3D11CreateDevice failed: {hr:#x}"
         );
         Self {
-            ctx: ComGuard(ctx),
-            dev: ComGuard(dev),
+            ctx: unsafe { ComPtr::from_raw(ctx) }.expect("non-null ID3D11DeviceContext"),
+            dev: unsafe { ComPtr::from_raw(dev) }.expect("non-null ID3D11Device"),
         }
     }
 
-    fn create_bgra8_rt(&self, w: u32, h: u32) -> ComGuard {
+    fn create_bgra8_rt(&self, w: u32, h: u32) -> ComPtr<ID3D11Texture2D> {
         let desc = Texture2dDesc {
             width: w,
             height: h,
@@ -104,43 +89,22 @@ impl WarpDevice {
             cpu_access: 0,
             misc: 0,
         };
-        let mut tex = 0usize;
-        let hr = vcall!(
-            self.dev.raw(),
-            5,
-            fn(*const Texture2dDesc, usize, *mut usize) -> i32,
-            &desc,
-            0,
-            &mut tex
-        );
-        assert!(hr >= 0 && tex != 0, "CreateTexture2D failed: {hr:#x}");
-        ComGuard(tex)
+        self.dev
+            .create_texture_2d(&desc, None)
+            .expect("CreateTexture2D failed")
     }
 
-    fn create_rtv(&self, tex: usize) -> ComGuard {
-        let mut rtv = 0usize;
-        let hr = vcall!(
-            self.dev.raw(),
-            9,
-            fn(usize, usize, *mut usize) -> i32,
-            tex,
-            0,
-            &mut rtv
-        );
-        assert!(
-            hr >= 0 && rtv != 0,
-            "CreateRenderTargetView failed: {hr:#x}"
-        );
-        ComGuard(rtv)
+    fn create_rtv(&self, tex: &ComPtr<ID3D11Texture2D>) -> ComPtr<ID3D11RenderTargetView> {
+        self.dev
+            .create_render_target_view(tex)
+            .expect("CreateRenderTargetView failed")
     }
 }
 
 impl Drop for WarpDevice {
     fn drop(&mut self) {
-        if self.ctx.raw() != 0 {
-            vcall!(self.ctx.raw(), 110, fn() -> ()); // ClearState
-            vcall!(self.ctx.raw(), 111, fn() -> ()); // Flush
-        }
+        self.ctx.clear_state();
+        self.ctx.flush();
     }
 }
 
@@ -149,7 +113,7 @@ fn warp_d3d11_ring_shared_nt_handles_and_fence_signalling() {
     let warp = WarpDevice::new();
     let (w, h) = (64u32, 64u32);
     let mut ring = D3d11Ring::new(
-        warp.dev.raw(),
+        warp.dev.as_raw(),
         w,
         h,
         DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -178,15 +142,10 @@ fn warp_d3d11_ring_shared_nt_handles_and_fence_signalling() {
         "release fence handle must be non-null"
     );
     let slot = 0;
-    let rtv = warp.create_rtv(ring.textures[slot].as_raw());
+    let rtv = warp.create_rtv(&ring.textures[slot]);
     // Clear slot texture to opaque magenta (R=1, G=0, B=1, A=1).
-    vcall!(
-        warp.ctx.raw(),
-        50,
-        fn(usize, *const f32) -> (),
-        rtv.raw(),
-        [1.0f32, 0.0, 1.0, 1.0].as_ptr()
-    );
+    warp.ctx
+        .clear_render_target_view(&rtv, &[1.0f32, 0.0, 1.0, 1.0]);
     ring.finish(slot);
 
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -199,8 +158,8 @@ fn warp_d3d11_ring_shared_nt_handles_and_fence_signalling() {
     );
 
     let px = read_pixels(
-        warp.dev.raw(),
-        warp.ctx.raw(),
+        warp.dev.as_raw(),
+        warp.ctx.as_raw(),
         ring.textures[slot].as_raw(),
         w,
         h,
@@ -218,18 +177,14 @@ fn warp_d3d11_overlay_renderer_end_to_end_and_readback() {
     let (w, h) = (32u32, 32u32);
     let target = warp.create_bgra8_rt(w, h);
 
-    let mut renderer = Renderer::new(warp.dev.raw()).expect("d3d11::Renderer::new on WARP");
-    let rtv = ComGuard(renderer.rtv_for(target.raw()));
-    assert_ne!(rtv.raw(), 0, "Renderer::rtv_for returned null");
+    let mut renderer = Renderer::new(warp.dev.as_raw()).expect("d3d11::Renderer::new on WARP");
+    let rtv =
+        unsafe { ComPtr::<ID3D11RenderTargetView>::from_raw(renderer.rtv_for(target.as_raw())) }
+            .expect("Renderer::rtv_for returned null");
 
     // Clear target to solid green (BGRA8 = 0xff00_ff00).
-    vcall!(
-        warp.ctx.raw(),
-        50,
-        fn(usize, *const f32) -> (),
-        rtv.raw(),
-        [0.0f32, 1.0, 0.0, 1.0].as_ptr()
-    );
+    warp.ctx
+        .clear_render_target_view(&rtv, &[0.0f32, 1.0, 0.0, 1.0]);
 
     // Build an overlay frame: top half opaque cyan (0xff00_ffff), bottom half transparent.
     let mut overlay_px = vec![0u32; (w * h) as usize];
@@ -246,10 +201,10 @@ fn warp_d3d11_overlay_renderer_end_to_end_and_readback() {
         header: None,
     };
 
-    renderer.draw(rtv.raw(), w, h, &frame);
+    renderer.draw(rtv.as_raw(), w, h, &frame);
     renderer.flush();
 
-    let out = read_pixels(warp.dev.raw(), warp.ctx.raw(), target.raw(), w, h);
+    let out = read_pixels(warp.dev.as_raw(), warp.ctx.as_raw(), target.as_raw(), w, h);
     let top = out[(4 * w + 16) as usize];
     let bottom = out[((h - 4) * w + 16) as usize];
     assert_eq!(
@@ -279,39 +234,20 @@ fn warp_d3d11_hlsl_compile_and_cross_device_ring_interop() {
     // Verify com::compile + shader creation on producer WARP device.
     let vs_bc = com::compile(HLSL, c"vs", c"vs_4_0").expect("com::compile vs");
     let ps_bc = com::compile(HLSL, c"ps", c"ps_4_0").expect("com::compile ps");
-    let (mut vs, mut ps) = (0usize, 0usize);
-    assert!(
-        vcall!(
-            producer.dev.raw(),
-            12,
-            fn(*const u8, usize, usize, *mut usize) -> i32,
-            vs_bc.as_ptr(),
-            vs_bc.len(),
-            0,
-            &mut vs
-        ) >= 0
-            && vs != 0
-    );
-    let _vs = ComGuard(vs);
-    assert!(
-        vcall!(
-            producer.dev.raw(),
-            15,
-            fn(*const u8, usize, usize, *mut usize) -> i32,
-            ps_bc.as_ptr(),
-            ps_bc.len(),
-            0,
-            &mut ps
-        ) >= 0
-            && ps != 0
-    );
-    let _ps = ComGuard(ps);
+    let _vs = producer
+        .dev
+        .create_vertex_shader(&vs_bc)
+        .expect("CreateVertexShader");
+    let _ps = producer
+        .dev
+        .create_pixel_shader(&ps_bc)
+        .expect("CreatePixelShader");
 
     // Produce a frame into a D3d11Ring slot and hand it off via NT handle + fence to a
     // second independent WARP device.
     let (w, h) = (32u32, 32u32);
     let mut ring = D3d11Ring::new(
-        producer.dev.raw(),
+        producer.dev.as_raw(),
         w,
         h,
         DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -319,64 +255,42 @@ fn warp_d3d11_hlsl_compile_and_cross_device_ring_interop() {
     )
     .expect("D3d11Ring::new");
     let slot = 0;
-    let rtv = producer.create_rtv(ring.textures[slot].as_raw());
+    let rtv = producer.create_rtv(&ring.textures[slot]);
     // Clear to opaque yellow (R=1, G=1, B=0, A=1 -> BGRA8 0xffff_ff00).
-    vcall!(
-        producer.ctx.raw(),
-        50,
-        fn(usize, *const f32) -> (),
-        rtv.raw(),
-        [1.0f32, 1.0, 0.0, 1.0].as_ptr()
-    );
+    producer
+        .ctx
+        .clear_render_target_view(&rtv, &[1.0f32, 1.0, 0.0, 1.0]);
     ring.finish(slot);
 
-    let dev1 = ComGuard(query(consumer.dev.raw(), &IID_ID3D11DEVICE1));
-    assert_ne!(dev1.raw(), 0, "consumer ID3D11Device1");
-    let mut shared_tex = 0usize;
-    let hr = vcall!(
-        dev1.raw(),
-        48,
-        fn(HANDLE, *const Guid, *mut usize) -> i32,
-        ring.handle(slot),
-        &IID_ID3D11TEXTURE2D,
-        &mut shared_tex
-    );
-    assert!(
-        hr >= 0 && shared_tex != 0,
-        "OpenSharedResource1 failed: {hr:#x}"
-    );
-    let shared_tex = ComGuard(shared_tex);
+    let dev1 = consumer
+        .dev
+        .query::<ID3D11Device1>()
+        .expect("consumer ID3D11Device1");
+    let shared_tex = dev1
+        .open_shared_texture_2d(ring.handle(slot))
+        .expect("OpenSharedResource1");
 
-    let dev5 = ComGuard(query(consumer.dev.raw(), &IID_ID3D11DEVICE5));
-    assert_ne!(dev5.raw(), 0, "consumer ID3D11Device5");
-    let mut shared_fence = 0usize;
-    let hr = vcall!(
-        dev5.raw(),
-        67,
-        fn(HANDLE, *const Guid, *mut usize) -> i32,
-        ring.content_handle(),
-        &IID_ID3D11FENCE,
-        &mut shared_fence
-    );
-    assert!(
-        hr >= 0 && shared_fence != 0,
-        "OpenSharedFence failed: {hr:#x}"
-    );
-    let shared_fence = ComGuard(shared_fence);
+    let dev5 = consumer
+        .dev
+        .query::<ID3D11Device5>()
+        .expect("consumer ID3D11Device5");
+    let shared_fence = dev5
+        .open_shared_fence(ring.content_handle())
+        .expect("OpenSharedFence");
 
     let deadline = Instant::now() + Duration::from_secs(5);
-    while vcall!(shared_fence.raw(), 8, fn() -> u64) < 1 && Instant::now() < deadline {
+    while shared_fence.completed_value() < 1 && Instant::now() < deadline {
         std::thread::yield_now();
     }
     assert!(
-        vcall!(shared_fence.raw(), 8, fn() -> u64) >= 1,
+        shared_fence.completed_value() >= 1,
         "shared content fence did not reach 1 on consumer device"
     );
 
     let px = read_pixels(
-        consumer.dev.raw(),
-        consumer.ctx.raw(),
-        shared_tex.raw(),
+        consumer.dev.as_raw(),
+        consumer.ctx.as_raw(),
+        shared_tex.as_raw(),
         w,
         h,
     );

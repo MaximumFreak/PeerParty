@@ -13,6 +13,8 @@
 //! - Otherwise: uploaded into the shared textures of a `D3d11Ring` on a Direct3D 11
 //!   device of PeerParty's own, as a Vulkan or OpenGL game's frames are copied there.
 
+use peerparty_base::com::ComPtr;
+use peerparty_base::com::d3d11::{ID3D11Device, ID3D11DeviceContext};
 use peerparty_base::sync::traced::Mutex;
 use std::sync::Arc;
 
@@ -290,7 +292,7 @@ enum Target {
 pub struct CpuFrames {
     luid: Option<(u32, i32)>,
     api: &'static str,
-    private: Option<(usize, usize)>,
+    private: Option<(ComPtr<ID3D11Device>, ComPtr<ID3D11DeviceContext>)>,
     target: Target,
     /// The frames the target is for, also when it couldn't be made (not retried every
     /// frame), whether that was as pixels, and for which session setup (`epoch`).
@@ -337,13 +339,15 @@ impl CpuFrames {
             }
         } else {
             if self.private.is_none() {
-                self.private = private_device(self.luid);
+                self.private = private_device(self.luid).and_then(|(d, c)| unsafe {
+                    Some((ComPtr::from_raw(d)?, ComPtr::from_raw(c)?))
+                });
             }
-            let Some((device, _)) = self.private else {
+            let Some((device, _)) = self.private.as_ref() else {
                 return false;
             };
             if let Some(mut r) = D3d11Ring::new(
-                device,
+                device.as_raw(),
                 kind.width,
                 kind.height,
                 typeless(kind.format),
@@ -482,10 +486,6 @@ impl Drop for CpuFrames {
             retire(f);
         }
         self.target = Target::None;
-        if let Some((dev, ctx)) = self.private.take() {
-            super::com::release(ctx);
-            super::com::release(dev);
-        }
     }
 }
 

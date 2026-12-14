@@ -17,11 +17,14 @@
 
 use std::ffi::CStr;
 
+use peerparty_base::com::ComPtr;
+use peerparty_base::com::d3d11::{
+    ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, Texture2dDesc as BaseTexture2dDesc,
+};
 use peerparty_protocol::frame_ring::SLOTS;
 
-use super::super::capture::{D3d11Ring, Kind, Texture2dDesc, private_device};
+use super::super::capture::{D3d11Ring, Kind, private_device};
 use super::super::pixels::CpuFrames;
-use super::com::vcall;
 use crate::log;
 
 const TEXTURE_2D: u32 = 0x0DE1;
@@ -267,7 +270,7 @@ pub enum CaptureOutcome {
 enum Target {
     Direct([(u32, usize); SLOTS]),
     Staging {
-        pair: [(usize, u32, usize); 2],
+        pair: [(ComPtr<ID3D11Texture2D>, u32, usize); 2],
         idx: usize,
     },
 }
@@ -276,7 +279,7 @@ enum Target {
 pub struct GlCapture {
     fns: Fns,
     /// PeerParty's Direct3D 11 device, and its WGL interop handle.
-    device: usize,
+    device: ComPtr<ID3D11Device>,
     interop: usize,
     ring: Option<D3d11Ring>,
     target: Option<Target>,
@@ -319,13 +322,13 @@ impl GlCapture {
                 i32::from_le_bytes(b[4..8].try_into().unwrap()),
             )
         });
-        let (device, ctx) = private_device(luid.filter(|l| *l != (0, 0)))?;
+        let (device_raw, ctx_raw) = private_device(luid.filter(|l| *l != (0, 0)))?;
+        let device = unsafe { ComPtr::<ID3D11Device>::from_raw(device_raw) }?;
         // D3d11Ring acquires its own immediate context reference on `device`.
-        super::com::release(ctx);
-        let interop = unsafe { (fns.open_device)(device) };
+        drop(unsafe { ComPtr::<ID3D11DeviceContext>::from_raw(ctx_raw) });
+        let interop = unsafe { (fns.open_device)(device.as_raw()) };
         if interop == 0 {
             log!("video: OpenGL couldn't open the Direct3D 11 device for sharing");
-            super::com::release(device);
             return None;
         }
         let mut fbos = [0u32; SLOTS];
@@ -381,14 +384,13 @@ impl GlCapture {
                 }
             }
             Some(Target::Staging { pair, .. }) => {
-                for (tex11, name, obj) in pair {
+                for (_tex11, name, obj) in pair {
                     if !self.gl_gone {
                         unsafe {
                             (self.fns.unregister)(self.interop, obj);
                             (self.fns.delete_textures)(1, &name);
                         }
                     }
-                    super::com::release(tex11);
                 }
             }
             None => {}
@@ -480,8 +482,8 @@ impl GlCapture {
 
     /// Creates double-buffered non-shared D3D11 textures registered with `WGL_NV_DX_interop2`
     /// as a fallback when the driver refuses direct interop on NT-shared ring textures.
-    fn create_staging(&self, w: u32, h: u32) -> Option<[(usize, u32, usize); 2]> {
-        let desc = Texture2dDesc {
+    fn create_staging(&self, w: u32, h: u32) -> Option<[(ComPtr<ID3D11Texture2D>, u32, usize); 2]> {
+        let desc = BaseTexture2dDesc {
             width: w,
             height: h,
             mip_levels: 1,
@@ -494,34 +496,23 @@ impl GlCapture {
             cpu_access: 0,
             misc: 0,
         };
-        let mut pair = [(0usize, 0u32, 0usize); 2];
-        for (idx, entry) in pair.iter_mut().enumerate() {
-            let mut tex11 = 0usize;
-            // ID3D11Device::CreateTexture2D is slot 5.
-            if vcall!(
-                self.device,
-                5,
-                fn(*const Texture2dDesc, usize, *mut usize) -> i32,
-                &desc,
-                0,
-                &mut tex11
-            ) < 0
-            {
-                for &(t11, name, obj) in &pair[..idx] {
+        let mut pair: Vec<(ComPtr<ID3D11Texture2D>, u32, usize)> = Vec::with_capacity(2);
+        for _ in 0..2 {
+            let Ok(tex11) = self.device.create_texture_2d(&desc, None) else {
+                for (_, name, obj) in &pair {
                     unsafe {
-                        (self.fns.unregister)(self.interop, obj);
-                        (self.fns.delete_textures)(1, &name);
+                        (self.fns.unregister)(self.interop, *obj);
+                        (self.fns.delete_textures)(1, name);
                     }
-                    super::com::release(t11);
                 }
                 return None;
-            }
+            };
             let mut name = 0u32;
             unsafe { (self.fns.gen_textures)(1, &mut name) };
             let obj = unsafe {
                 (self.fns.register)(
                     self.interop,
-                    tex11,
+                    tex11.as_raw(),
                     name,
                     TEXTURE_2D,
                     WGL_ACCESS_WRITE_DISCARD_NV,
@@ -529,20 +520,18 @@ impl GlCapture {
             };
             if obj == 0 {
                 unsafe { (self.fns.delete_textures)(1, &name) };
-                super::com::release(tex11);
-                for &(t11, n, o) in &pair[..idx] {
+                for (_, n, o) in &pair {
                     unsafe {
-                        (self.fns.unregister)(self.interop, o);
-                        (self.fns.delete_textures)(1, &n);
+                        (self.fns.unregister)(self.interop, *o);
+                        (self.fns.delete_textures)(1, n);
                     }
-                    super::com::release(t11);
                 }
                 log!("video: OpenGL couldn't open a texture of the Direct3D 11 device");
                 return None;
             }
-            *entry = (tex11, name, obj);
+            pair.push((tex11, name, obj));
         }
-        Some(pair)
+        pair.try_into().ok()
     }
 
     #[cfg(test)]
@@ -649,7 +638,7 @@ impl GlCapture {
                 "video: the OpenGL back buffer is multisampled: resolved (format {format:#x}) before it's copied"
             );
         }
-        let Some(ring) = D3d11Ring::new(self.device, w, h, 87, 0x08 | 0x20) else {
+        let Some(ring) = D3d11Ring::new(self.device.as_raw(), w, h, 87, 0x08 | 0x20) else {
             return false;
         };
         let allow_direct = self.allow_direct();
@@ -692,7 +681,7 @@ impl GlCapture {
         let Some(slot) = self.ring.as_ref().and_then(|r| r.pick()) else {
             return CaptureOutcome::Skipped;
         };
-        let (tex, obj, fbo, fbo_idx, staging_tex11) = match self.target.as_mut() {
+        let (tex, obj, fbo, fbo_idx, staging_idx) = match self.target.as_mut() {
             Some(Target::Direct(slots)) => {
                 let (tex, obj) = slots[slot];
                 (tex, obj, self.fbos[slot], slot, None)
@@ -700,8 +689,8 @@ impl GlCapture {
             Some(Target::Staging { pair, idx }) => {
                 let cur = *idx;
                 *idx = (cur + 1) & 1;
-                let (tex11, tex, obj) = pair[cur];
-                (tex, obj, self.fbos[cur], cur, Some(tex11))
+                let (_, tex, obj) = pair[cur];
+                (tex, obj, self.fbos[cur], cur, Some(cur))
             }
             None => return CaptureOutcome::Failed,
         };
@@ -799,8 +788,10 @@ impl GlCapture {
             (f.unlock)(self.interop, 1, &obj);
         }
         if let Some(r) = self.ring.as_mut() {
-            if let Some(tex11) = staging_tex11 {
-                unsafe { r.ctx.copy_resource_from_raw(&r.textures[slot], tex11) };
+            if let (Some(cur), Some(Target::Staging { pair, .. })) =
+                (staging_idx, self.target.as_ref())
+            {
+                r.ctx.copy_resource(&r.textures[slot], &pair[cur].0);
             }
             r.finish(slot);
             return CaptureOutcome::Captured;
@@ -818,7 +809,6 @@ impl Drop for GlCapture {
                 (self.fns.close_device)(self.interop);
             }
         }
-        super::com::release(self.device);
     }
 }
 
@@ -1132,6 +1122,9 @@ impl Drop for GlReadback {
 
 #[cfg(test)]
 mod tests {
+    use peerparty_base::com::ComPtr;
+    use peerparty_base::com::d3d11::{ID3D11Device, ID3D11DeviceContext};
+
     use super::super::super::capture;
     use super::super::com;
 
@@ -1241,19 +1234,19 @@ mod tests {
             .expect("a capture");
         let ring = cap.ring.as_ref().unwrap();
         assert_eq!((ring.width, ring.height), (w, h), "the client area's size");
-        let (other, octx) = capture::private_device(None).unwrap();
-        let dev1 = com::query(other, &com::IID_ID3D11DEVICE1);
-        let mut tex = 0usize;
-        let hr = com::vcall!(
-            dev1,
-            48,
-            fn(windows_sys::Win32::Foundation::HANDLE, *const com::Guid, *mut usize) -> i32,
-            ring.handle(p.slot),
-            &com::IID_ID3D11TEXTURE2D,
-            &mut tex
+        let (other_raw, octx_raw) = capture::private_device(None).unwrap();
+        let other = unsafe { ComPtr::<ID3D11Device>::from_raw(other_raw) }.unwrap();
+        let octx = unsafe { ComPtr::<ID3D11DeviceContext>::from_raw(octx_raw) }.unwrap();
+        let dev1 = other.query::<com::ID3D11Device1>().unwrap();
+        let tex = com::D3d11Device1Ext::open_shared_texture_2d(&dev1, ring.handle(p.slot))
+            .expect("OpenSharedResource1");
+        let px = super::super::super::d3d11::read_pixels(
+            other.as_raw(),
+            octx.as_raw(),
+            tex.as_raw(),
+            w,
+            h,
         );
-        assert!(hr >= 0 && tex != 0, "OpenSharedResource1 {hr:#x}");
-        let px = super::super::super::d3d11::read_pixels(other, octx, tex, w, h);
         assert_eq!(
             px[(w / 2) as usize] & 0x00ff_ffff,
             0x0000ff,
@@ -1294,9 +1287,6 @@ mod tests {
         );
         assert_eq!(at(w / 2, h / 2), &[0xff, 0, 0xff], "magenta below");
         capture::configure(false, None, None);
-        for o in [tex, dev1, octx, other] {
-            com::release(o);
-        }
         unsafe {
             make_current(0, 0);
             delete_ctx(game);
@@ -1463,19 +1453,19 @@ mod tests {
         );
         let handle = cap.ring.as_ref().unwrap().handle(p.slot);
         drop(all);
-        let (other, octx) = capture::private_device(None).unwrap();
-        let dev1 = com::query(other, &com::IID_ID3D11DEVICE1);
-        let mut tex = 0usize;
-        let hr = com::vcall!(
-            dev1,
-            48,
-            fn(windows_sys::Win32::Foundation::HANDLE, *const com::Guid, *mut usize) -> i32,
-            handle,
-            &com::IID_ID3D11TEXTURE2D,
-            &mut tex
+        let (other_raw, octx_raw) = capture::private_device(None).unwrap();
+        let other = unsafe { ComPtr::<ID3D11Device>::from_raw(other_raw) }.unwrap();
+        let octx = unsafe { ComPtr::<ID3D11DeviceContext>::from_raw(octx_raw) }.unwrap();
+        let dev1 = other.query::<com::ID3D11Device1>().unwrap();
+        let tex = com::D3d11Device1Ext::open_shared_texture_2d(&dev1, handle)
+            .expect("OpenSharedResource1");
+        let px = super::super::super::d3d11::read_pixels(
+            other.as_raw(),
+            octx.as_raw(),
+            tex.as_raw(),
+            w,
+            h,
         );
-        assert!(hr >= 0 && tex != 0, "OpenSharedResource1 {hr:#x}");
-        let px = super::super::super::d3d11::read_pixels(other, octx, tex, w, h);
         assert_eq!(
             px[(w / 2) as usize] & 0x00ff_ffff,
             0x0000ff,
@@ -1487,9 +1477,6 @@ mod tests {
             "magenta below"
         );
         capture::configure(false, None, None);
-        for o in [tex, dev1, octx, other] {
-            com::release(o);
-        }
         unsafe { make_current()(0, 0) };
     }
 
@@ -1584,19 +1571,19 @@ mod tests {
         );
         let handle = ring.handle(p.slot);
         drop(all);
-        let (other, octx) = capture::private_device(None).unwrap();
-        let dev1 = com::query(other, &com::IID_ID3D11DEVICE1);
-        let mut tex = 0usize;
-        let hr = com::vcall!(
-            dev1,
-            48,
-            fn(windows_sys::Win32::Foundation::HANDLE, *const com::Guid, *mut usize) -> i32,
-            handle,
-            &com::IID_ID3D11TEXTURE2D,
-            &mut tex
+        let (other_raw, octx_raw) = capture::private_device(None).unwrap();
+        let other = unsafe { ComPtr::<ID3D11Device>::from_raw(other_raw) }.unwrap();
+        let octx = unsafe { ComPtr::<ID3D11DeviceContext>::from_raw(octx_raw) }.unwrap();
+        let dev1 = other.query::<com::ID3D11Device1>().unwrap();
+        let tex = com::D3d11Device1Ext::open_shared_texture_2d(&dev1, handle)
+            .expect("OpenSharedResource1");
+        let px = super::super::super::d3d11::read_pixels(
+            other.as_raw(),
+            octx.as_raw(),
+            tex.as_raw(),
+            w,
+            h,
         );
-        assert!(hr >= 0 && tex != 0, "OpenSharedResource1 {hr:#x}");
-        let px = super::super::super::d3d11::read_pixels(other, octx, tex, w, h);
         assert_eq!(
             px[(w / 2) as usize] & 0x00ff_ffff,
             0x0000ff,
@@ -1608,9 +1595,6 @@ mod tests {
             "staging bottom is magenta"
         );
         capture::configure(false, None, None);
-        for o in [tex, dev1, octx, other] {
-            com::release(o);
-        }
         unsafe { make_current()(0, 0) };
     }
 }
