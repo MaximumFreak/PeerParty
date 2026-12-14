@@ -8,7 +8,7 @@
 
 use peerparty_core::{Attr, Lobby, Permission, Value};
 
-use crate::https::Request;
+use crate::host::Request;
 use crate::util::json::Json;
 
 use super::Subdomain;
@@ -71,7 +71,7 @@ fn handle_presence(req: &Request) -> (&'static str, u16, String) {
     let method = req.method.as_str();
     if matches!(method, "POST" | "PUT" | "PATCH") {
         if let Some(kv) = parse_presence_kv(&req.body) {
-            crate::net::set_presence("shift", kv);
+            crate::host::net::set_presence("shift", kv);
         }
         return (
             "session.presence.update",
@@ -86,7 +86,7 @@ fn handle_presence(req: &Request) -> (&'static str, u16, String) {
 
     let (me, my_name) = account::current_identity();
     let mut entries = vec![presence_entry(me, &my_name, &[])];
-    if let Some(lan) = crate::net::lan() {
+    if let Some(lan) = crate::host::net::lan() {
         for (peer, name) in lan.peers().into_iter().take(MAX_SESSIONS) {
             if !lan.knows(peer) {
                 continue;
@@ -155,7 +155,7 @@ fn parse_presence_kv(body: &[u8]) -> Option<Vec<(String, String)>> {
 }
 
 fn handle_session(req: &Request, path: &str) -> (&'static str, u16, String) {
-    let Some(lan) = crate::net::lan() else {
+    let Some(lan) = crate::host::net::lan() else {
         return (
             "session.unavailable",
             503,
@@ -275,7 +275,7 @@ fn handle_session(req: &Request, path: &str) -> (&'static str, u16, String) {
 }
 
 /// Applies bounded attributes and player-cap fields from a JSON request body to `lobby`.
-pub(crate) fn apply_body_attrs(lobby: &mut Lobby, body: &[u8]) {
+pub fn apply_body_attrs(lobby: &mut Lobby, body: &[u8]) {
     let Ok(text) = std::str::from_utf8(body) else {
         return;
     };

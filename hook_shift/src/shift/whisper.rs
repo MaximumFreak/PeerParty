@@ -9,8 +9,7 @@
 use std::io::{self, Read, Write};
 use std::time::Duration;
 
-use crate::https::Request;
-use crate::https::tls::TlsStream;
+use crate::host::Request;
 use crate::log;
 use crate::util::json::Json;
 use crate::util::ws::{
@@ -21,7 +20,7 @@ use super::Subdomain;
 use super::trace;
 
 /// Read timeout on an upgraded WebSocket so idle connections don't block forever.
-const WS_READ_TIMEOUT: Duration = Duration::from_secs(30);
+pub const WS_READ_TIMEOUT: Duration = Duration::from_secs(30);
 /// Maximum buffered bytes retained while assembling a client WebSocket frame.
 const MAX_WS_BUF: usize = 128 * 1024;
 /// Maximum payload length accepted for a single client WebSocket frame.
@@ -57,14 +56,8 @@ pub fn handle_http(
     None
 }
 
-/// Takes over an HTTPS connection requesting `Upgrade: websocket` on a SHiFT host.
-pub fn serve(tls: TlsStream, req: &Request, pending: Vec<u8>) {
-    let _ = tls.set_read_timeout(Some(WS_READ_TIMEOUT));
-    serve_stream(tls, req, pending);
-}
-
 /// Generic RFC 6455 handler over any `Read + Write` stream (used by `serve` and unit tests).
-pub(crate) fn serve_stream<S: Read + Write>(mut stream: S, req: &Request, mut buf: Vec<u8>) {
+pub fn serve_stream<S: Read + Write>(mut stream: S, req: &Request, mut buf: Vec<u8>) {
     let host = req
         .header("Host")
         .unwrap_or("whisper.services.gearboxsoftware.com");
@@ -168,7 +161,7 @@ pub(crate) fn serve_stream<S: Read + Write>(mut stream: S, req: &Request, mut bu
 }
 
 /// Answers minimal JSON ping/heartbeat frames so keepalive loops don't drop the socket.
-pub(crate) fn maybe_json_reply(payload: &[u8]) -> Option<String> {
+pub fn maybe_json_reply(payload: &[u8]) -> Option<String> {
     let text = std::str::from_utf8(payload).ok()?.trim();
     let val = Json::parse(text)?;
     let ty = val
