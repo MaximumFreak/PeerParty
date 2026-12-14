@@ -1,6 +1,8 @@
 use super::hooks::HOOKS;
 use super::pending::PENDING;
 
+const WAIT_FAILED: u32 = 0xFFFF_FFFF;
+
 /// The handles a wait that returned `r` found signalled: all of them for a wait-all, the
 /// one it names otherwise (WAIT_OBJECT_0 + i). Read in place: no copy.
 pub(super) unsafe fn signalled<'a>(
@@ -32,7 +34,10 @@ fn after_wait(handles: &[usize]) {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_wait_one(h: usize, ms: u32) -> u32 {
-        let r = unsafe { HOOKS.wait_one.get().unwrap().call(h, ms) };
+        let Some(real) = HOOKS.wait_one.get() else {
+            return WAIT_FAILED;
+        };
+        let r = unsafe { real.call(h, ms) };
         if r == 0 && PENDING.waits_matter() {
             after_wait(&[h]);
         }
@@ -46,7 +51,10 @@ crate::sys::ffi::ffi_fn! {
         ms: u32,
         alertable: i32,
     ) -> u32 {
-        let r = unsafe { HOOKS.wait_one_ex.get().unwrap().call(h, ms, alertable) };
+        let Some(real) = HOOKS.wait_one_ex.get() else {
+            return WAIT_FAILED;
+        };
+        let r = unsafe { real.call(h, ms, alertable) };
         if r == 0 && PENDING.waits_matter() {
             after_wait(&[h]);
         }
@@ -61,7 +69,10 @@ crate::sys::ffi::ffi_fn! {
         all: i32,
         ms: u32,
     ) -> u32 {
-        let r = unsafe { HOOKS.wait_many.get().unwrap().call(n, handles, all, ms) };
+        let Some(real) = HOOKS.wait_many.get() else {
+            return WAIT_FAILED;
+        };
+        let r = unsafe { real.call(n, handles, all, ms) };
         if PENDING.waits_matter() {
             after_wait(unsafe { signalled(r, n, handles, all != 0) });
         }
@@ -77,7 +88,10 @@ crate::sys::ffi::ffi_fn! {
         ms: u32,
         alertable: i32,
     ) -> u32 {
-        let r = unsafe { HOOKS.wait_many_ex.get().unwrap().call(n, handles, all, ms, alertable) };
+        let Some(real) = HOOKS.wait_many_ex.get() else {
+            return WAIT_FAILED;
+        };
+        let r = unsafe { real.call(n, handles, all, ms, alertable) };
         if PENDING.waits_matter() {
             after_wait(unsafe { signalled(r, n, handles, all != 0) });
         }
@@ -93,7 +107,10 @@ crate::sys::ffi::ffi_fn! {
         ms: u32,
         alertable: i32,
     ) -> u32 {
-        let r = unsafe { HOOKS.wsa_wait.get().unwrap().call(n, events, all, ms, alertable) };
+        let Some(real) = HOOKS.wsa_wait.get() else {
+            return WAIT_FAILED;
+        };
+        let r = unsafe { real.call(n, events, all, ms, alertable) };
         if PENDING.waits_matter() {
             after_wait(unsafe { signalled(r, n, events, all != 0) });
         }

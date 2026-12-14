@@ -357,7 +357,9 @@ unsafe fn log_connect_diag(
 crate::sys::ffi::ffi_fn! {
     #[inline(never)]
     pub(super) unsafe extern "system" fn detour_connect(s: usize, name: *const u8, len: i32) -> i32 {
-        let real = HOOKS.connect.get().unwrap();
+        let Some(real) = HOOKS.connect.get() else {
+            return -1;
+        };
         let vlan_active = crate::net::vlan::active();
         let own = vlan_active && crate::net::vlan::caller_is_peerparty();
         let (plan_tag, rc, err) = match unsafe {
@@ -399,7 +401,9 @@ crate::sys::ffi::ffi_fn! {
         sqos: *mut u8,
         gqos: *mut u8,
     ) -> i32 {
-        let real = HOOKS.wsaconnect.get().unwrap();
+        let Some(real) = HOOKS.wsaconnect.get() else {
+            return -1;
+        };
         let vlan_active = crate::net::vlan::active();
         let own = vlan_active && crate::net::vlan::caller_is_peerparty();
         let (plan_tag, rc, err) = match unsafe {
@@ -442,7 +446,9 @@ crate::sys::ffi::ffi_fn! {
         to: *const u8,
         len: i32,
     ) -> i32 {
-        let real = HOOKS.sendto.get().unwrap();
+        let Some(real) = HOOKS.sendto.get() else {
+            return -1;
+        };
         let own_udp = resolve_udp_own_in_detour(s, to);
         unsafe {
             dispatch_udp_send(
@@ -485,7 +491,9 @@ crate::sys::ffi::ffi_fn! {
         ov: *mut u8,
         done: *mut u8,
     ) -> i32 {
-        let real = HOOKS.wsasendto.get().unwrap();
+        let Some(real) = HOOKS.wsasendto.get() else {
+            return -1;
+        };
         PENDING.overlapped_reused(ov as usize);
         let own_udp = resolve_udp_own_in_detour(s, to);
         unsafe {
@@ -520,7 +528,10 @@ crate::sys::ffi::ffi_fn! {
         from: *mut u8,
         fromlen: *mut i32,
     ) -> i32 {
-        let r = unsafe { HOOKS.recvfrom.get().unwrap().call(s, data, n, flags, from, fromlen) };
+        let Some(real) = HOOKS.recvfrom.get() else {
+            return -1;
+        };
+        let r = unsafe { real.call(s, data, n, flags, from, fromlen) };
         if r >= 0 {
             unsafe { fix_from(s, from, fromlen) };
         }
@@ -540,7 +551,9 @@ crate::sys::ffi::ffi_fn! {
         ov: *mut u8,
         done: *mut u8,
     ) -> i32 {
-        let real = HOOKS.wsarecvfrom.get().unwrap();
+        let Some(real) = HOOKS.wsarecvfrom.get() else {
+            return -1;
+        };
         // Overlapped with a sender wanted: noted before the call, since another thread can
         // collect the completion before this one returns. A completion routine is swapped
         // for ours, which fixes the sender and then calls it (it runs even when the
@@ -598,7 +611,10 @@ crate::sys::ffi::ffi_fn! {
         addr: *mut u8,
         addrlen: *mut i32,
     ) -> usize {
-        let r = unsafe { HOOKS.accept.get().unwrap().call(s, addr, addrlen) };
+        let Some(real) = HOOKS.accept.get() else {
+            return INVALID_SOCKET;
+        };
+        let r = unsafe { real.call(s, addr, addrlen) };
         if r != INVALID_SOCKET {
             unsafe { fix_accepted_peer(r, addr, addrlen) };
         }
@@ -614,7 +630,10 @@ crate::sys::ffi::ffi_fn! {
         cond: *const u8,
         data: usize,
     ) -> usize {
-        let r = unsafe { HOOKS.wsaaccept.get().unwrap().call(s, addr, addrlen, cond, data) };
+        let Some(real) = HOOKS.wsaaccept.get() else {
+            return INVALID_SOCKET;
+        };
+        let r = unsafe { real.call(s, addr, addrlen, cond, data) };
         if r != INVALID_SOCKET {
             unsafe { fix_accepted_peer(r, addr, addrlen) };
         }
@@ -628,7 +647,10 @@ crate::sys::ffi::ffi_fn! {
         name: *mut u8,
         namelen: *mut i32,
     ) -> i32 {
-        let r = unsafe { HOOKS.getpeername.get().unwrap().call(s, name, namelen) };
+        let Some(real) = HOOKS.getpeername.get() else {
+            return -1;
+        };
+        let r = unsafe { real.call(s, name, namelen) };
         if r == 0 {
             unsafe { fix_peer_name(s, name, namelen) };
         }
@@ -638,7 +660,10 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_closesocket(s: usize) -> i32 {
-        let rc = unsafe { HOOKS.closesocket.get().unwrap().call(s) };
+        let Some(real) = HOOKS.closesocket.get() else {
+            return -1;
+        };
+        let rc = unsafe { real.call(s) };
         STATE.forget_local_port(s);
         rc
     }

@@ -34,6 +34,8 @@ use crate::sys::pe::Export;
 const HKCU: isize = 0x8000_0001u32 as i32 as isize;
 /// Access that writes: set value, create subkey (KEY_WRITE, KEY_ALL_ACCESS), delete.
 const WRITE_ACCESS: u32 = 0x2 | 0x4 | 0x1_0000 | 0x0200_0000 | 0x1000_0000 | 0x4000_0000;
+/// `ERROR_GEN_FAILURE`, returned if a detour fires before its trampoline is stored.
+const ERROR_GEN_FAILURE: i32 = 31;
 
 fn init_software() -> Mutex<HashSet<isize>> {
     Mutex::new("saves.registry.software", HashSet::new())
@@ -673,122 +675,182 @@ fn get_value_impl<C: RegChar>(
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn open_ex_w(key: isize, sub: *const u16, options: u32, sam: u32, out: *mut isize) -> i32 {
-        open_ex_impl(key, sub, sam, out, |k, s| unsafe { OPEN_EX_W.get().unwrap().call(k, s, options, sam, out) })
+        let Some(real) = OPEN_EX_W.get() else {
+            return ERROR_GEN_FAILURE;
+        };
+        open_ex_impl(key, sub, sam, out, |k, s| unsafe { real.call(k, s, options, sam, out) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn open_ex_a(key: isize, sub: *const u8, options: u32, sam: u32, out: *mut isize) -> i32 {
-        open_ex_impl(key, sub, sam, out, |k, s| unsafe { OPEN_EX_A.get().unwrap().call(k, s, options, sam, out) })
+        let Some(real) = OPEN_EX_A.get() else {
+            return ERROR_GEN_FAILURE;
+        };
+        open_ex_impl(key, sub, sam, out, |k, s| unsafe { real.call(k, s, options, sam, out) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn create_ex_w(key: isize, sub: *const u16, reserved: u32, class: *mut u16, options: u32, sam: u32, sa: usize, out: *mut isize, disposition: *mut u32) -> i32 {
-        open_write_impl(key, sub, out, |k, s| unsafe { CREATE_EX_W.get().unwrap().call(k, s, reserved, class, options, sam, sa, out, disposition) })
+        let Some(real) = CREATE_EX_W.get() else {
+            return ERROR_GEN_FAILURE;
+        };
+        open_write_impl(key, sub, out, |k, s| unsafe { real.call(k, s, reserved, class, options, sam, sa, out, disposition) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn create_ex_a(key: isize, sub: *const u8, reserved: u32, class: *mut u8, options: u32, sam: u32, sa: usize, out: *mut isize, disposition: *mut u32) -> i32 {
-        open_write_impl(key, sub, out, |k, s| unsafe { CREATE_EX_A.get().unwrap().call(k, s, reserved, class, options, sam, sa, out, disposition) })
+        let Some(real) = CREATE_EX_A.get() else {
+            return ERROR_GEN_FAILURE;
+        };
+        open_write_impl(key, sub, out, |k, s| unsafe { real.call(k, s, reserved, class, options, sam, sa, out, disposition) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn open_w(key: isize, sub: *const u16, out: *mut isize) -> i32 {
-        open_write_impl(key, sub, out, |k, s| unsafe { OPEN_W.get().unwrap().call(k, s, out) })
+        let Some(real) = OPEN_W.get() else {
+            return ERROR_GEN_FAILURE;
+        };
+        open_write_impl(key, sub, out, |k, s| unsafe { real.call(k, s, out) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn open_a(key: isize, sub: *const u8, out: *mut isize) -> i32 {
-        open_write_impl(key, sub, out, |k, s| unsafe { OPEN_A.get().unwrap().call(k, s, out) })
+        let Some(real) = OPEN_A.get() else {
+            return ERROR_GEN_FAILURE;
+        };
+        open_write_impl(key, sub, out, |k, s| unsafe { real.call(k, s, out) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn create_w(key: isize, sub: *const u16, out: *mut isize) -> i32 {
-        open_write_impl(key, sub, out, |k, s| unsafe { CREATE_W.get().unwrap().call(k, s, out) })
+        let Some(real) = CREATE_W.get() else {
+            return ERROR_GEN_FAILURE;
+        };
+        open_write_impl(key, sub, out, |k, s| unsafe { real.call(k, s, out) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn create_a(key: isize, sub: *const u8, out: *mut isize) -> i32 {
-        open_write_impl(key, sub, out, |k, s| unsafe { CREATE_A.get().unwrap().call(k, s, out) })
+        let Some(real) = CREATE_A.get() else {
+            return ERROR_GEN_FAILURE;
+        };
+        open_write_impl(key, sub, out, |k, s| unsafe { real.call(k, s, out) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn delete_ex_w(key: isize, sub: *const u16, sam: u32, reserved: u32) -> i32 {
-        subkey_write_impl(key, sub, false, |k, s| unsafe { DELETE_EX_W.get().unwrap().call(k, s, sam, reserved) })
+        let Some(real) = DELETE_EX_W.get() else {
+            return ERROR_GEN_FAILURE;
+        };
+        subkey_write_impl(key, sub, false, |k, s| unsafe { real.call(k, s, sam, reserved) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn delete_ex_a(key: isize, sub: *const u8, sam: u32, reserved: u32) -> i32 {
-        subkey_write_impl(key, sub, false, |k, s| unsafe { DELETE_EX_A.get().unwrap().call(k, s, sam, reserved) })
+        let Some(real) = DELETE_EX_A.get() else {
+            return ERROR_GEN_FAILURE;
+        };
+        subkey_write_impl(key, sub, false, |k, s| unsafe { real.call(k, s, sam, reserved) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn delete_w(key: isize, sub: *const u16) -> i32 {
-        subkey_write_impl(key, sub, false, |k, s| unsafe { DELETE_W.get().unwrap().call(k, s) })
+        let Some(real) = DELETE_W.get() else {
+            return ERROR_GEN_FAILURE;
+        };
+        subkey_write_impl(key, sub, false, |k, s| unsafe { real.call(k, s) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn delete_a(key: isize, sub: *const u8) -> i32 {
-        subkey_write_impl(key, sub, false, |k, s| unsafe { DELETE_A.get().unwrap().call(k, s) })
+        let Some(real) = DELETE_A.get() else {
+            return ERROR_GEN_FAILURE;
+        };
+        subkey_write_impl(key, sub, false, |k, s| unsafe { real.call(k, s) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn delete_tree_w(key: isize, sub: *const u16) -> i32 {
+        let Some(real) = DELETE_TREE_W.get() else {
+            return ERROR_GEN_FAILURE;
+        };
         // No subkey: the key itself, which a routed open made the player's already.
-        subkey_write_impl(key, sub, true, |k, s| unsafe { DELETE_TREE_W.get().unwrap().call(k, s) })
+        subkey_write_impl(key, sub, true, |k, s| unsafe { real.call(k, s) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn delete_tree_a(key: isize, sub: *const u8) -> i32 {
-        subkey_write_impl(key, sub, true, |k, s| unsafe { DELETE_TREE_A.get().unwrap().call(k, s) })
+        let Some(real) = DELETE_TREE_A.get() else {
+            return ERROR_GEN_FAILURE;
+        };
+        subkey_write_impl(key, sub, true, |k, s| unsafe { real.call(k, s) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_value_w(key: isize, sub: *const u16, value: *const u16, flags: u32, kind: *mut u32, data: *mut u8, len: *mut u32) -> i32 {
-        get_value_impl(key, sub, |k, s| unsafe { GET_VALUE_W.get().unwrap().call(k, s, value, flags, kind, data, len) })
+        let Some(real) = GET_VALUE_W.get() else {
+            return ERROR_GEN_FAILURE;
+        };
+        get_value_impl(key, sub, |k, s| unsafe { real.call(k, s, value, flags, kind, data, len) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_value_a(key: isize, sub: *const u8, value: *const u8, flags: u32, kind: *mut u32, data: *mut u8, len: *mut u32) -> i32 {
-        get_value_impl(key, sub, |k, s| unsafe { GET_VALUE_A.get().unwrap().call(k, s, value, flags, kind, data, len) })
+        let Some(real) = GET_VALUE_A.get() else {
+            return ERROR_GEN_FAILURE;
+        };
+        get_value_impl(key, sub, |k, s| unsafe { real.call(k, s, value, flags, kind, data, len) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn set_key_value_w(key: isize, sub: *const u16, value: *const u16, kind: u32, data: *const u8, len: u32) -> i32 {
-        subkey_write_impl(key, sub, true, |k, s| unsafe { SET_KEY_VALUE_W.get().unwrap().call(k, s, value, kind, data, len) })
+        let Some(real) = SET_KEY_VALUE_W.get() else {
+            return ERROR_GEN_FAILURE;
+        };
+        subkey_write_impl(key, sub, true, |k, s| unsafe { real.call(k, s, value, kind, data, len) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn set_key_value_a(key: isize, sub: *const u8, value: *const u8, kind: u32, data: *const u8, len: u32) -> i32 {
-        subkey_write_impl(key, sub, true, |k, s| unsafe { SET_KEY_VALUE_A.get().unwrap().call(k, s, value, kind, data, len) })
+        let Some(real) = SET_KEY_VALUE_A.get() else {
+            return ERROR_GEN_FAILURE;
+        };
+        subkey_write_impl(key, sub, true, |k, s| unsafe { real.call(k, s, value, kind, data, len) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn delete_key_value_w(key: isize, sub: *const u16, value: *const u16) -> i32 {
-        subkey_write_impl(key, sub, true, |k, s| unsafe { DELETE_KEY_VALUE_W.get().unwrap().call(k, s, value) })
+        let Some(real) = DELETE_KEY_VALUE_W.get() else {
+            return ERROR_GEN_FAILURE;
+        };
+        subkey_write_impl(key, sub, true, |k, s| unsafe { real.call(k, s, value) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn delete_key_value_a(key: isize, sub: *const u8, value: *const u8) -> i32 {
-        subkey_write_impl(key, sub, true, |k, s| unsafe { DELETE_KEY_VALUE_A.get().unwrap().call(k, s, value) })
+        let Some(real) = DELETE_KEY_VALUE_A.get() else {
+            return ERROR_GEN_FAILURE;
+        };
+        subkey_write_impl(key, sub, true, |k, s| unsafe { real.call(k, s, value) })
     }
 }
 
@@ -798,7 +860,10 @@ crate::sys::ffi::ffi_fn! {
         if key != 0 {
             unfollow(key);
         }
-        unsafe { CLOSE.get().unwrap().call(key) }
+        let Some(real) = CLOSE.get() else {
+            return ERROR_GEN_FAILURE;
+        };
+        unsafe { real.call(key) }
     }
 }
 

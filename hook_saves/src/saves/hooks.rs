@@ -649,75 +649,108 @@ fn replace_impl<C: PathChar>(
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_create_file(name: *const u16, access: u32, share: u32, sa: usize, disposition: u32, flags: u32, template: isize) -> isize {
+        let Some(real) = CREATE_FILE.get() else {
+            return -1;
+        };
         create_file_impl(name, open_intent(access, disposition, flags), |n| unsafe {
-            CREATE_FILE.get().unwrap().call(n, access, share, sa, disposition, flags, template)
+            real.call(n, access, share, sa, disposition, flags, template)
         })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_create_file_a(name: *const u8, access: u32, share: u32, sa: usize, disposition: u32, flags: u32, template: isize) -> isize {
+        let Some(real) = CREATE_FILE_A.get() else {
+            return -1;
+        };
         create_file_impl(name, open_intent(access, disposition, flags), |n| unsafe {
-            CREATE_FILE_A.get().unwrap().call(n, access, share, sa, disposition, flags, template)
+            real.call(n, access, share, sa, disposition, flags, template)
         })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_create_file2(name: *const u16, access: u32, share: u32, disposition: u32, params: usize) -> isize {
+        let Some(real) = CREATE_FILE2.get() else {
+            return -1;
+        };
         // CREATEFILE2_EXTENDED_PARAMETERS: dwSize, dwFileAttributes, dwFileFlags.
         let flags = if params != 0 && crate::sys::win::readable(params, 12) { unsafe { *((params + 8) as *const u32) } } else { 0 };
         create_file_impl(name, open_intent(access, disposition, flags), |n| unsafe {
-            CREATE_FILE2.get().unwrap().call(n, access, share, disposition, params)
+            real.call(n, access, share, disposition, params)
         })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_attrs(name: *const u16) -> u32 {
-        one_path_impl(name, true, Intent::Read, u32::MAX, |n| unsafe { ATTRS.get().unwrap().call(n) })
+        let Some(real) = ATTRS.get() else {
+            return u32::MAX;
+        };
+        one_path_impl(name, true, Intent::Read, u32::MAX, |n| unsafe { real.call(n) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_attrs_a(name: *const u8) -> u32 {
-        one_path_impl(name, true, Intent::Read, u32::MAX, |n| unsafe { ATTRS_A.get().unwrap().call(n) })
+        let Some(real) = ATTRS_A.get() else {
+            return u32::MAX;
+        };
+        one_path_impl(name, true, Intent::Read, u32::MAX, |n| unsafe { real.call(n) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_attrs_ex(name: *const u16, level: i32, info: usize) -> i32 {
-        one_path_impl(name, true, Intent::Read, 0, |n| unsafe { ATTRS_EX.get().unwrap().call(n, level, info) })
+        let Some(real) = ATTRS_EX.get() else {
+            return 0;
+        };
+        one_path_impl(name, true, Intent::Read, 0, |n| unsafe { real.call(n, level, info) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_attrs_ex_a(name: *const u8, level: i32, info: usize) -> i32 {
-        one_path_impl(name, true, Intent::Read, 0, |n| unsafe { ATTRS_EX_A.get().unwrap().call(n, level, info) })
+        let Some(real) = ATTRS_EX_A.get() else {
+            return 0;
+        };
+        one_path_impl(name, true, Intent::Read, 0, |n| unsafe { real.call(n, level, info) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_find(name: *const u16, level: i32, data: usize, op: i32, filter: usize, flags: u32) -> isize {
-        find_impl(name, |n| unsafe { FIND.get().unwrap().call(n, level, data, op, filter, flags) })
+        let Some(real) = FIND.get() else {
+            return -1;
+        };
+        find_impl(name, |n| unsafe { real.call(n, level, data, op, filter, flags) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_find_a(name: *const u8, level: i32, data: usize, op: i32, filter: usize, flags: u32) -> isize {
-        find_impl(name, |n| unsafe { FIND_A.get().unwrap().call(n, level, data, op, filter, flags) })
+        let Some(real) = FIND_A.get() else {
+            return -1;
+        };
+        find_impl(name, |n| unsafe { real.call(n, level, data, op, filter, flags) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_find_plain(name: *const u16, data: usize) -> isize {
-        find_impl(name, |n| unsafe { FIND_PLAIN.get().unwrap().call(n, data) })
+        let Some(real) = FIND_PLAIN.get() else {
+            return -1;
+        };
+        find_impl(name, |n| unsafe { real.call(n, data) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_find_plain_a(name: *const u8, data: usize) -> isize {
-        find_impl(name, |n| unsafe { FIND_PLAIN_A.get().unwrap().call(n, data) })
+        let Some(real) = FIND_PLAIN_A.get() else {
+            return -1;
+        };
+        find_impl(name, |n| unsafe { real.call(n, data) })
     }
 }
 
@@ -743,28 +776,40 @@ fn in_game_dir_listing(pattern: &str) {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_mkdir(name: *const u16, sa: usize) -> i32 {
-        one_path_impl(name, true, Intent::Mkdir, 0, |n| unsafe { MKDIR.get().unwrap().call(n, sa) })
+        let Some(real) = MKDIR.get() else {
+            return 0;
+        };
+        one_path_impl(name, true, Intent::Mkdir, 0, |n| unsafe { real.call(n, sa) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_mkdir_a(name: *const u8, sa: usize) -> i32 {
-        one_path_impl(name, true, Intent::Mkdir, 0, |n| unsafe { MKDIR_A.get().unwrap().call(n, sa) })
+        let Some(real) = MKDIR_A.get() else {
+            return 0;
+        };
+        one_path_impl(name, true, Intent::Mkdir, 0, |n| unsafe { real.call(n, sa) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_mkdir_ex(template: *const u16, name: *const u16, sa: usize) -> i32 {
+        let Some(real) = MKDIR_EX.get() else {
+            return 0;
+        };
         two_path_impl(template, name, Some(name), Intent::Read, Intent::Mkdir, 0, |t, n| unsafe {
-            MKDIR_EX.get().unwrap().call(t, n, sa)
+            real.call(t, n, sa)
         })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_mkdir_ex_a(template: *const u8, name: *const u8, sa: usize) -> i32 {
+        let Some(real) = MKDIR_EX_A.get() else {
+            return 0;
+        };
         two_path_impl(template, name, Some(name), Intent::Read, Intent::Mkdir, 0, |t, n| unsafe {
-            MKDIR_EX_A.get().unwrap().call(t, n, sa)
+            real.call(t, n, sa)
         })
     }
 }
@@ -774,37 +819,55 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_delete(name: *const u16) -> i32 {
-        one_path_impl(name, false, Intent::Delete, done(), |n| unsafe { DELETE.get().unwrap().call(n) })
+        let Some(real) = DELETE.get() else {
+            return 0;
+        };
+        one_path_impl(name, false, Intent::Delete, done(), |n| unsafe { real.call(n) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_delete_a(name: *const u8) -> i32 {
-        one_path_impl(name, false, Intent::Delete, done(), |n| unsafe { DELETE_A.get().unwrap().call(n) })
+        let Some(real) = DELETE_A.get() else {
+            return 0;
+        };
+        one_path_impl(name, false, Intent::Delete, done(), |n| unsafe { real.call(n) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_rmdir(name: *const u16) -> i32 {
-        one_path_impl(name, false, Intent::RemoveDir, done(), |n| unsafe { RMDIR.get().unwrap().call(n) })
+        let Some(real) = RMDIR.get() else {
+            return 0;
+        };
+        one_path_impl(name, false, Intent::RemoveDir, done(), |n| unsafe { real.call(n) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_rmdir_a(name: *const u8) -> i32 {
-        one_path_impl(name, false, Intent::RemoveDir, done(), |n| unsafe { RMDIR_A.get().unwrap().call(n) })
+        let Some(real) = RMDIR_A.get() else {
+            return 0;
+        };
+        one_path_impl(name, false, Intent::RemoveDir, done(), |n| unsafe { real.call(n) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_set_attrs(name: *const u16, attrs: u32) -> i32 {
-        one_path_impl(name, false, Intent::Write, done(), |n| unsafe { SET_ATTRS.get().unwrap().call(n, attrs) })
+        let Some(real) = SET_ATTRS.get() else {
+            return 0;
+        };
+        one_path_impl(name, false, Intent::Write, done(), |n| unsafe { real.call(n, attrs) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_set_attrs_a(name: *const u8, attrs: u32) -> i32 {
-        one_path_impl(name, false, Intent::Write, done(), |n| unsafe { SET_ATTRS_A.get().unwrap().call(n, attrs) })
+        let Some(real) = SET_ATTRS_A.get() else {
+            return 0;
+        };
+        one_path_impl(name, false, Intent::Write, done(), |n| unsafe { real.call(n, attrs) })
     }
 }
 
@@ -815,12 +878,15 @@ fn moved<T>(a: &Own<T>, b: &Own<T>) -> bool {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_move(from: *const u16, to: *const u16) -> i32 {
+        let Some(real) = MOVE.get() else {
+            return 0;
+        };
         move_impl(from, to, |f, t, m| {
             if m {
                 // MoveFileW is MoveFileExW with COPY_ALLOWED already.
-                unsafe { MOVE_EX.get().map_or_else(|| MOVE.get().unwrap().call(f, t), |x| x.call(f, t, COPY_ALLOWED)) }
+                unsafe { MOVE_EX.get().map_or_else(|| real.call(f, t), |x| x.call(f, t, COPY_ALLOWED)) }
             } else {
-                unsafe { MOVE.get().unwrap().call(f, t) }
+                unsafe { real.call(f, t) }
             }
         })
     }
@@ -828,11 +894,14 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_move_a(from: *const u8, to: *const u8) -> i32 {
+        let Some(real) = MOVE_A.get() else {
+            return 0;
+        };
         move_impl(from, to, |f, t, m| {
             if m {
-                unsafe { MOVE_EX_A.get().map_or_else(|| MOVE_A.get().unwrap().call(f, t), |x| x.call(f, t, COPY_ALLOWED)) }
+                unsafe { MOVE_EX_A.get().map_or_else(|| real.call(f, t), |x| x.call(f, t, COPY_ALLOWED)) }
             } else {
-                unsafe { MOVE_A.get().unwrap().call(f, t) }
+                unsafe { real.call(f, t) }
             }
         })
     }
@@ -840,80 +909,110 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_move_ex(from: *const u16, to: *const u16, flags: u32) -> i32 {
+        let Some(real) = MOVE_EX.get() else {
+            return 0;
+        };
         move_impl(from, to, |f, t, m| unsafe {
-            MOVE_EX.get().unwrap().call(f, t, if m { flags | COPY_ALLOWED } else { flags })
+            real.call(f, t, if m { flags | COPY_ALLOWED } else { flags })
         })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_move_ex_a(from: *const u8, to: *const u8, flags: u32) -> i32 {
+        let Some(real) = MOVE_EX_A.get() else {
+            return 0;
+        };
         move_impl(from, to, |f, t, m| unsafe {
-            MOVE_EX_A.get().unwrap().call(f, t, if m { flags | COPY_ALLOWED } else { flags })
+            real.call(f, t, if m { flags | COPY_ALLOWED } else { flags })
         })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_move_progress(from: *const u16, to: *const u16, progress: usize, data: usize, flags: u32) -> i32 {
+        let Some(real) = MOVE_PROGRESS.get() else {
+            return 0;
+        };
         move_impl(from, to, |f, t, m| unsafe {
-            MOVE_PROGRESS.get().unwrap().call(f, t, progress, data, if m { flags | COPY_ALLOWED } else { flags })
+            real.call(f, t, progress, data, if m { flags | COPY_ALLOWED } else { flags })
         })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_move_progress_a(from: *const u8, to: *const u8, progress: usize, data: usize, flags: u32) -> i32 {
+        let Some(real) = MOVE_PROGRESS_A.get() else {
+            return 0;
+        };
         move_impl(from, to, |f, t, m| unsafe {
-            MOVE_PROGRESS_A.get().unwrap().call(f, t, progress, data, if m { flags | COPY_ALLOWED } else { flags })
+            real.call(f, t, progress, data, if m { flags | COPY_ALLOWED } else { flags })
         })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_replace(replaced: *const u16, replacement: *const u16, backup: *const u16, flags: u32, a: usize, b: usize) -> i32 {
+        let Some(real) = REPLACE.get() else {
+            return 0;
+        };
         replace_impl(replaced, replacement, backup, |r, n, bk| unsafe {
-            REPLACE.get().unwrap().call(r, n, bk, flags, a, b)
+            real.call(r, n, bk, flags, a, b)
         })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_replace_a(replaced: *const u8, replacement: *const u8, backup: *const u8, flags: u32, a: usize, b: usize) -> i32 {
+        let Some(real) = REPLACE_A.get() else {
+            return 0;
+        };
         replace_impl(replaced, replacement, backup, |r, n, bk| unsafe {
-            REPLACE_A.get().unwrap().call(r, n, bk, flags, a, b)
+            real.call(r, n, bk, flags, a, b)
         })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_copy(from: *const u16, to: *const u16, fail_if_exists: i32) -> i32 {
+        let Some(real) = COPY.get() else {
+            return 0;
+        };
         two_path_impl(from, to, Some(from), Intent::Read, Intent::Create, 0, |f, t| unsafe {
-            COPY.get().unwrap().call(f, t, fail_if_exists)
+            real.call(f, t, fail_if_exists)
         })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_copy_a(from: *const u8, to: *const u8, fail_if_exists: i32) -> i32 {
+        let Some(real) = COPY_A.get() else {
+            return 0;
+        };
         two_path_impl(from, to, Some(from), Intent::Read, Intent::Create, 0, |f, t| unsafe {
-            COPY_A.get().unwrap().call(f, t, fail_if_exists)
+            real.call(f, t, fail_if_exists)
         })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_copy_ex(from: *const u16, to: *const u16, progress: usize, data: usize, cancel: usize, flags: u32) -> i32 {
+        let Some(real) = COPY_EX.get() else {
+            return 0;
+        };
         two_path_impl(from, to, Some(from), Intent::Read, Intent::Create, 0, |f, t| unsafe {
-            COPY_EX.get().unwrap().call(f, t, progress, data, cancel, flags)
+            real.call(f, t, progress, data, cancel, flags)
         })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_copy_ex_a(from: *const u8, to: *const u8, progress: usize, data: usize, cancel: usize, flags: u32) -> i32 {
+        let Some(real) = COPY_EX_A.get() else {
+            return 0;
+        };
         two_path_impl(from, to, Some(from), Intent::Read, Intent::Create, 0, |f, t| unsafe {
-            COPY_EX_A.get().unwrap().call(f, t, progress, data, cancel, flags)
+            real.call(f, t, progress, data, cancel, flags)
         })
     }
 }
@@ -922,24 +1021,33 @@ crate::sys::ffi::ffi_fn! {
     /// `CopyFile2`: how .NET's `File.Copy` copies (an HRESULT back).
     unsafe extern "system" fn detour_copy2(from: *const u16, to: *const u16, params: usize) -> i32 {
         const E_FAIL: i32 = 0x8000_4005_u32 as i32;
+        let Some(real) = COPY2.get() else {
+            return E_FAIL;
+        };
         two_path_impl(from, to, Some(from), Intent::Read, Intent::Create, E_FAIL, |f, t| unsafe {
-            COPY2.get().unwrap().call(f, t, params)
+            real.call(f, t, params)
         })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_hard_link(new: *const u16, existing: *const u16, sa: usize) -> i32 {
+        let Some(real) = HARD_LINK.get() else {
+            return 0;
+        };
         two_path_impl(new, existing, None, Intent::Create, Intent::Read, 0, |n, e| unsafe {
-            HARD_LINK.get().unwrap().call(n, e, sa)
+            real.call(n, e, sa)
         })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_hard_link_a(new: *const u8, existing: *const u8, sa: usize) -> i32 {
+        let Some(real) = HARD_LINK_A.get() else {
+            return 0;
+        };
         two_path_impl(new, existing, None, Intent::Create, Intent::Read, 0, |n, e| unsafe {
-            HARD_LINK_A.get().unwrap().call(n, e, sa)
+            real.call(n, e, sa)
         })
     }
 }
@@ -997,7 +1105,10 @@ crate::sys::ffi::ffi_fn! {
         const LINK: i32 = 11;
         const RENAME_EX: i32 = 22;
         const LINK_EX: i32 = 23;
-        let real = || unsafe { SET_INFO.get().unwrap().call(handle, class, info, size) };
+        let Some(set_info) = SET_INFO.get() else {
+            return 0;
+        };
+        let real = || unsafe { set_info.call(handle, class, info, size) };
         let harvest = crate::demonware::storage::harvest_wanted();
         if !matches!(class, RENAME | LINK | RENAME_EX | LINK_EX) || (!vfs::active() && !harvest) || BUSY.with(|b| b.get()) {
             return real();
@@ -1022,7 +1133,7 @@ crate::sys::ffi::ffi_fn! {
                     buf[name_at + i * 2..name_at + i * 2 + 2].copy_from_slice(&c.to_le_bytes());
                 }
                 crate::log_throttled!(8, |_| log!("saves: a handle's rename onto {target} goes to {new}"));
-                unsafe { SET_INFO.get().unwrap().call(handle, class, buf.as_mut_ptr(), buf.len() as u32) }
+                unsafe { set_info.call(handle, class, buf.as_mut_ptr(), buf.len() as u32) }
             }
             _ => real(),
         };
@@ -1039,49 +1150,73 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_profile_str(app: *const u16, key: *const u16, default: *const u16, out: *mut u16, size: u32, file: *const u16) -> u32 {
-        one_path_impl(file, false, Intent::Read, 0, |f| unsafe { PROFILE_STR.get().unwrap().call(app, key, default, out, size, f) })
+        let Some(real) = PROFILE_STR.get() else {
+            return 0;
+        };
+        one_path_impl(file, false, Intent::Read, 0, |f| unsafe { real.call(app, key, default, out, size, f) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_profile_str_a(app: *const u8, key: *const u8, default: *const u8, out: *mut u8, size: u32, file: *const u8) -> u32 {
-        one_path_impl(file, false, Intent::Read, 0, |f| unsafe { PROFILE_STR_A.get().unwrap().call(app, key, default, out, size, f) })
+        let Some(real) = PROFILE_STR_A.get() else {
+            return 0;
+        };
+        one_path_impl(file, false, Intent::Read, 0, |f| unsafe { real.call(app, key, default, out, size, f) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_profile_int(app: *const u16, key: *const u16, default: i32, file: *const u16) -> u32 {
-        one_path_impl(file, false, Intent::Read, default as u32, |f| unsafe { PROFILE_INT.get().unwrap().call(app, key, default, f) })
+        let Some(real) = PROFILE_INT.get() else {
+            return default as u32;
+        };
+        one_path_impl(file, false, Intent::Read, default as u32, |f| unsafe { real.call(app, key, default, f) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_profile_int_a(app: *const u8, key: *const u8, default: i32, file: *const u8) -> u32 {
-        one_path_impl(file, false, Intent::Read, default as u32, |f| unsafe { PROFILE_INT_A.get().unwrap().call(app, key, default, f) })
+        let Some(real) = PROFILE_INT_A.get() else {
+            return default as u32;
+        };
+        one_path_impl(file, false, Intent::Read, default as u32, |f| unsafe { real.call(app, key, default, f) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_write_profile(app: *const u16, key: *const u16, value: *const u16, file: *const u16) -> i32 {
-        one_path_impl(file, false, Intent::Write, 0, |f| unsafe { WRITE_PROFILE.get().unwrap().call(app, key, value, f) })
+        let Some(real) = WRITE_PROFILE.get() else {
+            return 0;
+        };
+        one_path_impl(file, false, Intent::Write, 0, |f| unsafe { real.call(app, key, value, f) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_write_profile_a(app: *const u8, key: *const u8, value: *const u8, file: *const u8) -> i32 {
-        one_path_impl(file, false, Intent::Write, 0, |f| unsafe { WRITE_PROFILE_A.get().unwrap().call(app, key, value, f) })
+        let Some(real) = WRITE_PROFILE_A.get() else {
+            return 0;
+        };
+        one_path_impl(file, false, Intent::Write, 0, |f| unsafe { real.call(app, key, value, f) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_profile_section(app: *const u16, out: *mut u16, size: u32, file: *const u16) -> u32 {
-        one_path_impl(file, false, Intent::Read, 0, |f| unsafe { PROFILE_SECTION.get().unwrap().call(app, out, size, f) })
+        let Some(real) = PROFILE_SECTION.get() else {
+            return 0;
+        };
+        one_path_impl(file, false, Intent::Read, 0, |f| unsafe { real.call(app, out, size, f) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_profile_section_a(app: *const u8, out: *mut u8, size: u32, file: *const u8) -> u32 {
-        one_path_impl(file, false, Intent::Read, 0, |f| unsafe { PROFILE_SECTION_A.get().unwrap().call(app, out, size, f) })
+        let Some(real) = PROFILE_SECTION_A.get() else {
+            return 0;
+        };
+        one_path_impl(file, false, Intent::Read, 0, |f| unsafe { real.call(app, out, size, f) })
     }
 }
 

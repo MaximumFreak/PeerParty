@@ -90,12 +90,11 @@ crate::sys::ffi::ffi_fn! {
         ov: *mut u8,
         done: *mut u8,
     ) -> i32 {
+        let Some(real) = HOOKS.wsaioctl.get() else {
+            return -1;
+        };
         let r = unsafe {
-            HOOKS
-                .wsaioctl
-                .get()
-                .unwrap()
-                .call(s, code, inbuf, inlen, outbuf, outlen, returned, ov, done)
+            real.call(s, code, inbuf, inlen, outbuf, outlen, returned, ov, done)
         };
         if r == 0 && crate::net::vlan::active() && !crate::net::vlan::caller_is_peerparty() {
             unsafe { crate::net::vlan::fix_interface_list(code, outbuf, returned) };
@@ -164,9 +163,10 @@ crate::sys::ffi::ffi_fn! {
         sent: *mut u32,
         ov: *mut u8,
     ) -> i32 {
-        let real = unsafe {
-            std::mem::transmute::<usize, ConnectEx>(*HOOKS.real_connectex.get().unwrap())
+        let Some(real_addr) = HOOKS.real_connectex.get().copied() else {
+            return 0;
         };
+        let real = unsafe { std::mem::transmute::<usize, ConnectEx>(real_addr) };
         PENDING.overlapped_reused(ov as usize);
         let vlan_active = crate::net::vlan::active();
         let own = vlan_active && crate::net::vlan::caller_is_peerparty();
@@ -195,9 +195,10 @@ crate::sys::ffi::ffi_fn! {
         ov: *mut u8,
         done: *mut u8,
     ) -> i32 {
-        let real = unsafe {
-            std::mem::transmute::<usize, WsaRecvMsg>(*HOOKS.real_recvmsg.get().unwrap())
+        let Some(real_addr) = HOOKS.real_recvmsg.get().copied() else {
+            return -1;
         };
+        let real = unsafe { std::mem::transmute::<usize, WsaRecvMsg>(real_addr) };
         let (from, fromlen) = unsafe { msg_name(msg) };
         let track = !ov.is_null()
             && !from.is_null()
@@ -253,9 +254,10 @@ crate::sys::ffi::ffi_fn! {
         ov: *mut u8,
         done: *mut u8,
     ) -> i32 {
-        let real = unsafe {
-            std::mem::transmute::<usize, WsaSendMsg>(*HOOKS.real_sendmsg.get().unwrap())
+        let Some(real_addr) = HOOKS.real_sendmsg.get().copied() else {
+            return -1;
         };
+        let real = unsafe { std::mem::transmute::<usize, WsaSendMsg>(real_addr) };
         PENDING.overlapped_reused(ov as usize);
         let (to, len) = unsafe { msg_name(msg) };
         let len = if len.is_null() { 0 } else { unsafe { *len } };
@@ -297,11 +299,10 @@ crate::sys::ffi::ffi_fn! {
         remote_sa: *mut *mut u8,
         remote_sa_len: *mut i32,
     ) {
-        let real = unsafe {
-            std::mem::transmute::<usize, GetAcceptExSockaddrs>(
-                *HOOKS.real_getacceptexsockaddrs.get().unwrap(),
-            )
+        let Some(real_addr) = HOOKS.real_getacceptexsockaddrs.get().copied() else {
+            return;
         };
+        let real = unsafe { std::mem::transmute::<usize, GetAcceptExSockaddrs>(real_addr) };
         unsafe {
             real(
                 buf,
