@@ -177,7 +177,7 @@ pub fn is_ws(index: usize) -> bool {
 }
 
 pub fn socket_index(role: Role, alt: bool) -> usize {
-    Role::ALL.iter().position(|r| *r == role).unwrap() + if alt { 3 } else { 0 }
+    Role::ALL.iter().position(|r| *r == role).unwrap_or(0) + if alt { 3 } else { 0 }
 }
 
 pub fn socket_role(index: usize) -> (Role, bool) {

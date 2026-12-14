@@ -207,7 +207,7 @@ fn read_user_file_in(dw: Option<&Path>, owner: u64, name: &str) -> Option<Vec<u8
 
 fn file_id(name: &str) -> u64 {
     let h = sha1(name.as_bytes());
-    u64::from_le_bytes(h[..8].try_into().unwrap())
+    u64::from_le_bytes([h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]])
 }
 
 fn unix_now() -> u32 {

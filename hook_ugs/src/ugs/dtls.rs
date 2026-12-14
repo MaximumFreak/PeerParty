@@ -202,11 +202,11 @@ pub fn ciphers(
     let kb = prf(master, "key expansion", &seed, 40);
     let c = Cipher {
         aes: Aes::new(&kb[..16]),
-        salt: kb[32..36].try_into().unwrap(),
+        salt: [kb[32], kb[33], kb[34], kb[35]],
     };
     let s = Cipher {
         aes: Aes::new(&kb[16..32]),
-        salt: kb[36..40].try_into().unwrap(),
+        salt: [kb[36], kb[37], kb[38], kb[39]],
     };
     (c, s)
 }
@@ -228,13 +228,19 @@ pub fn records(d: &[u8]) -> Vec<(u8, [u8; 2], u64, &[u8])> {
     while at + 13 <= d.len() {
         let kind = d[at];
         let version = [d[at + 1], d[at + 2]];
-        let seq = u64::from_be_bytes(d[at + 3..at + 11].try_into().unwrap());
+        let Some(seq_bytes) = d.get(at + 3..at + 11).and_then(|b| b.try_into().ok()) else {
+            break;
+        };
+        let seq = u64::from_be_bytes(seq_bytes);
         let len = u16::from_be_bytes([d[at + 11], d[at + 12]]) as usize;
-        let Some(frag) = d.get(at + 13..at + 13 + len) else {
+        let Some(end) = at.checked_add(13).and_then(|v| v.checked_add(len)) else {
+            break;
+        };
+        let Some(frag) = d.get(at + 13..end) else {
             break;
         };
         out.push((kind, version, seq, frag));
-        at += 13 + len;
+        at = end;
     }
     out
 }
@@ -527,7 +533,10 @@ impl Session {
                 }
                 self.client_random = hello.random;
                 self.msg_seq = msg_seq;
-                self.server_random = random_bytes(32).try_into().unwrap();
+                self.server_random = [0u8; 32];
+                let rand = random_bytes(32);
+                let n = rand.len().min(self.server_random.len());
+                self.server_random[..n].copy_from_slice(&rand[..n]);
                 self.ems = hello.extensions.contains(&EXT_EMS);
                 self.renegotiation = hello.extensions.contains(&EXT_RENEGOTIATION)
                     || hello.suites.contains(&SCSV_RENEGOTIATION);

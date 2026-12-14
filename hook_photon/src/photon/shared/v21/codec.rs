@@ -137,15 +137,19 @@ impl Header {
         if b.len() < wire::HEADER || b[0] != wire::V2 {
             return None;
         }
-        let u32_at = |at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+        let u32_at = |at: usize| -> Option<u32> {
+            let bytes: [u8; 4] = b.get(at..at.checked_add(4)?)?.try_into().ok()?;
+            Some(u32::from_le_bytes(bytes))
+        };
+        let mask = u64::from_le_bytes(b.get(8..16)?.try_into().ok()?);
         Some(Header {
             kind: b[1],
             channel: b[2],
             seq: u16::from_le_bytes([b[4], b[5]]),
             ack: u16::from_le_bytes([b[6], b[7]]),
-            mask: u64::from_le_bytes(b[8..16].try_into().unwrap()),
-            group: u32_at(16),
-            index: u32_at(20),
+            mask,
+            group: u32_at(16)?,
+            index: u32_at(20)?,
         })
     }
     pub(super) fn bytes(&self) -> [u8; wire::HEADER] {
@@ -190,7 +194,8 @@ impl<'a> Rd<'a> {
         Some(s)
     }
     pub(super) fn u32(&mut self) -> Option<u32> {
-        Some(u32::from_le_bytes(self.bytes(4)?.try_into().unwrap()))
+        let bytes: [u8; 4] = self.bytes(4)?.try_into().ok()?;
+        Some(u32::from_le_bytes(bytes))
     }
     pub(super) fn i32(&mut self) -> Option<i32> {
         self.u32().map(|v| v as i32)
@@ -350,9 +355,9 @@ impl Msg {
     }
 
     pub(super) fn u32_at(&self, at: usize) -> Option<u32> {
-        self.payload
-            .get(at..at + 4)
-            .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+        let end = at.checked_add(4)?;
+        let bytes: [u8; 4] = self.payload.get(at..end)?.try_into().ok()?;
+        Some(u32::from_le_bytes(bytes))
     }
 }
 

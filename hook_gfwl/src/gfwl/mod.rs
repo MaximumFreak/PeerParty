@@ -158,7 +158,7 @@ crate::sys::ffi::ffi_fn! {
         if is_xlive_ansi(name) {
             return SYNTHETIC_HANDLE.load(Ordering::Acquire);
         }
-        unsafe { DETOUR_GMHA.get().unwrap().call(name) }
+        DETOUR_GMHA.get().map_or(0, |orig| unsafe { orig.call(name) })
     }
 }
 
@@ -167,7 +167,7 @@ crate::sys::ffi::ffi_fn! {
         if is_xlive_wide(name) {
             return SYNTHETIC_HANDLE.load(Ordering::Acquire);
         }
-        unsafe { DETOUR_GMHW.get().unwrap().call(name) }
+        DETOUR_GMHW.get().map_or(0, |orig| unsafe { orig.call(name) })
     }
 }
 
@@ -179,7 +179,7 @@ crate::sys::ffi::ffi_fn! {
             }
             return 1;
         }
-        unsafe { DETOUR_GMHEXA.get().unwrap().call(flags, name, out) }
+        DETOUR_GMHEXA.get().map_or(0, |orig| unsafe { orig.call(flags, name, out) })
     }
 }
 
@@ -191,7 +191,7 @@ crate::sys::ffi::ffi_fn! {
             }
             return 1;
         }
-        unsafe { DETOUR_GMHEXW.get().unwrap().call(flags, name, out) }
+        DETOUR_GMHEXW.get().map_or(0, |orig| unsafe { orig.call(flags, name, out) })
     }
 }
 
@@ -200,7 +200,7 @@ crate::sys::ffi::ffi_fn! {
         if is_xlive_ansi(name) {
             return SYNTHETIC_HANDLE.load(Ordering::Acquire);
         }
-        unsafe { DETOUR_LLA.get().unwrap().call(name) }
+        DETOUR_LLA.get().map_or(0, |orig| unsafe { orig.call(name) })
     }
 }
 
@@ -209,7 +209,7 @@ crate::sys::ffi::ffi_fn! {
         if is_xlive_wide(name) {
             return SYNTHETIC_HANDLE.load(Ordering::Acquire);
         }
-        unsafe { DETOUR_LLW.get().unwrap().call(name) }
+        DETOUR_LLW.get().map_or(0, |orig| unsafe { orig.call(name) })
     }
 }
 
@@ -218,7 +218,7 @@ crate::sys::ffi::ffi_fn! {
         if is_xlive_ansi(name) {
             return SYNTHETIC_HANDLE.load(Ordering::Acquire);
         }
-        unsafe { DETOUR_LLEXA.get().unwrap().call(name, file, flags) }
+        DETOUR_LLEXA.get().map_or(0, |orig| unsafe { orig.call(name, file, flags) })
     }
 }
 
@@ -227,7 +227,7 @@ crate::sys::ffi::ffi_fn! {
         if is_xlive_wide(name) {
             return SYNTHETIC_HANDLE.load(Ordering::Acquire);
         }
-        unsafe { DETOUR_LLEXW.get().unwrap().call(name, file, flags) }
+        DETOUR_LLEXW.get().map_or(0, |orig| unsafe { orig.call(name, file, flags) })
     }
 }
 
@@ -255,7 +255,7 @@ crate::sys::ffi::ffi_fn! {
             }
             return 0;
         }
-        unsafe { DETOUR_GPA.get().unwrap().call(module, name) }
+        DETOUR_GPA.get().map_or(0, |orig| unsafe { orig.call(module, name) })
     }
 }
 

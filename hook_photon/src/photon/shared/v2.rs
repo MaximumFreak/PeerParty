@@ -143,16 +143,20 @@ impl ReliableId {
         if b.len() < RELIABLE_ID_SIZE {
             return None;
         }
-        let i32_at = |at: usize| i32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+        let i32_at = |at: usize| -> Option<i32> {
+            let bytes: [u8; 4] = b.get(at..at.checked_add(4)?)?.try_into().ok()?;
+            Some(i32::from_le_bytes(bytes))
+        };
+        let sequence = u64::from_le_bytes(b.get(0..8)?.try_into().ok()?);
         Some(ReliableId {
-            sequence: u64::from_le_bytes(b[0..8].try_into().unwrap()),
-            slice_len: i32_at(8),
-            total_len: i32_at(12),
-            source: i32_at(16),
-            source_send: i32_at(20),
-            target: i32_at(24),
-            key: [i32_at(28), i32_at(32), i32_at(36), i32_at(40)],
-            padding: i32_at(44),
+            sequence,
+            slice_len: i32_at(8)?,
+            total_len: i32_at(12)?,
+            source: i32_at(16)?,
+            source_send: i32_at(20)?,
+            target: i32_at(24)?,
+            key: [i32_at(28)?, i32_at(32)?, i32_at(36)?, i32_at(40)?],
+            padding: i32_at(44)?,
         })
     }
 
@@ -1815,5 +1819,11 @@ mod tests {
         }
         let words: usize = s.objects.values().map(|o| o.words.len()).sum();
         assert!(words <= ROOM_WORDS, "{words} words held");
+    }
+
+    #[test]
+    fn truncated_reliable_id_returns_none() {
+        assert_eq!(ReliableId::read(&[]), None);
+        assert_eq!(ReliableId::read(&[0u8; RELIABLE_ID_SIZE - 1]), None);
     }
 }

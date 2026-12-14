@@ -170,7 +170,10 @@ impl Server {
                     out.push((actor, accepted(c.local_id, c.remote_id, c.counter)));
                     return;
                 }
-                let remote = u64::from_le_bytes(data[8..16].try_into().unwrap());
+                let Some(remote_bytes) = data.get(8..16).and_then(|b| b.try_into().ok()) else {
+                    return;
+                };
+                let remote = u64::from_le_bytes(remote_bytes);
                 let used: HashSet<usize> = self.conns.values().map(|c| c.player).collect();
                 // Fusion 2.1's players start at 1 (its plugin never gives 0).
                 let Some(player) =
@@ -457,9 +460,10 @@ impl Server {
             if complete {
                 let mut body = Vec::new();
                 for i in 0..n {
-                    let (_, d) = r.queue.remove(&(target, i)).unwrap();
-                    r.bytes -= d.len();
-                    body.extend_from_slice(&d);
+                    if let Some((_, d)) = r.queue.remove(&(target, i)) {
+                        r.bytes = r.bytes.saturating_sub(d.len());
+                        body.extend_from_slice(&d);
+                    }
                 }
                 r.group = target;
                 if ch == 1 {
@@ -497,7 +501,9 @@ impl Server {
             if d > 0 {
                 break;
             }
-            let f = c.window.pop_front().unwrap();
+            let Some(f) = c.window.pop_front() else {
+                break;
+            };
             let ok = -d < 64 && (h.mask >> -d) & 1 != 0;
             if f.channel == wire::STREAMING {
                 if !ok {
@@ -880,9 +886,15 @@ impl Server {
             self.parse_failed(actor, "reliable data header", 0, body.len(), None);
             return;
         }
-        let raw = self.conns[&actor].raw();
+        let Some(raw) = self.conns.get(&actor).map(|c| c.raw()) else {
+            return;
+        };
         let flags = body[0];
-        let target = i32::from_le_bytes(body[12..16].try_into().unwrap());
+        let Some(target_bytes) = body.get(12..16).and_then(|b| b.try_into().ok()) else {
+            self.parse_failed(actor, "reliable data header", 0, body.len(), None);
+            return;
+        };
+        let target = i32::from_le_bytes(target_bytes);
         let mut data = body.to_vec();
         data[8..12].copy_from_slice(&raw.to_le_bytes());
         let targets = self.targets(actor, flags, target);
@@ -978,7 +990,9 @@ impl Server {
             }
             b.extend_from_slice(&one);
             count += 1;
-            let m = c.out.pop_front().unwrap();
+            let Some(m) = c.out.pop_front() else {
+                break;
+            };
             if m.reliable() {
                 messages.push(m);
             }

@@ -163,12 +163,16 @@ struct Notify {
 
 impl Notify {
     fn read(b: &[u8]) -> Option<Notify> {
-        (b.len() >= packet::HEADER).then(|| Notify {
+        if b.len() < packet::HEADER {
+            return None;
+        }
+        let mask: [u8; 8] = b.get(6..14)?.try_into().ok()?;
+        Some(Notify {
             kind: b[0],
             fragment: b[1],
             seq: u16::from_le_bytes([b[2], b[3]]),
             ack: u16::from_le_bytes([b[4], b[5]]),
-            mask: u64::from_le_bytes(b[6..14].try_into().unwrap()),
+            mask: u64::from_le_bytes(mask),
         })
     }
     fn bytes(&self) -> [u8; packet::HEADER] {
@@ -358,13 +362,16 @@ impl Message {
         }
     }
     fn internal_kind(&self) -> Option<i32> {
-        (self.flags & msg::INTERNAL != 0 && self.data.len() >= 4)
-            .then(|| i32::from_le_bytes(self.data[..4].try_into().unwrap()))
+        if self.flags & msg::INTERNAL == 0 {
+            return None;
+        }
+        let bytes: [u8; 4] = self.data.get(..4)?.try_into().ok()?;
+        Some(i32::from_le_bytes(bytes))
     }
     fn i32_at(&self, at: usize) -> Option<i32> {
-        self.data
-            .get(at..at + 4)
-            .map(|b| i32::from_le_bytes(b.try_into().unwrap()))
+        let end = at.checked_add(4)?;
+        let bytes: [u8; 4] = self.data.get(at..end)?.try_into().ok()?;
+        Some(i32::from_le_bytes(bytes))
     }
 }
 
@@ -750,7 +757,10 @@ impl Server {
     fn command(&mut self, actor: i32, data: &[u8], now: i64, out: &mut Out) {
         match data.get(1).copied() {
             Some(packet::CONNECT) if data.len() >= 16 => {
-                let remote = u64::from_le_bytes(data[8..16].try_into().unwrap());
+                let Some(remote_bytes) = data.get(8..16).and_then(|b| b.try_into().ok()) else {
+                    return;
+                };
+                let remote = u64::from_le_bytes(remote_bytes);
                 if let Some(c) = self.conns.get(&actor) {
                     out.push((actor, accepted(c.local_id, c.remote_id, c.counter)));
                     return;
@@ -1155,8 +1165,10 @@ impl Server {
                 w[word::NESTING_ROOT] = root;
                 w[word::NESTING_KEY] = key;
                 if let Some(g) = guid {
-                    for (i, chunk) in g.chunks(4).enumerate() {
-                        w[word::SCENE_GUID + i] = i32::from_le_bytes(chunk.try_into().unwrap());
+                    for (i, &chunk) in g.as_chunks::<4>().0.iter().enumerate() {
+                        if let Some(slot) = w.get_mut(word::SCENE_GUID + i) {
+                            *slot = i32::from_le_bytes(chunk);
+                        }
                     }
                 }
                 w[word::WORD_COUNT] = count as i32;
@@ -1583,10 +1595,13 @@ impl Server {
 fn truncate(w: &mut BitWriter, at: usize) {
     let mut keep = BitWriter::default();
     let mut r = BitReader::new(&w.data);
-    let mut left = at;
+    let mut left = at.min(w.bit_len());
     while left > 0 {
         let n = left.min(64);
-        keep.bits(r.bits(n).unwrap(), n);
+        let Some(v) = r.bits(n) else {
+            break;
+        };
+        keep.bits(v, n);
         left -= n;
     }
     *w = keep;
@@ -2316,5 +2331,29 @@ mod tests {
                 Some(w[word::HEADER])
             );
         }
+    }
+
+    #[test]
+    fn truncated_shared_wire_inputs_return_none_without_panicking() {
+        assert_eq!(Notify::read(&[]), None);
+        assert_eq!(Notify::read(&[0u8; packet::HEADER - 1]), None);
+
+        let short_msg = Message {
+            bits: 24,
+            tick: 0,
+            source: 0,
+            target: 0,
+            flags: msg::INTERNAL,
+            seq: 0,
+            data: vec![1, 2, 3],
+        };
+        assert_eq!(short_msg.internal_kind(), None);
+        assert_eq!(short_msg.i32_at(0), None);
+        assert_eq!(short_msg.i32_at(usize::MAX), None);
+
+        let mut bw = BitWriter::default();
+        bw.bits(0b1011, 4);
+        truncate(&mut bw, 128);
+        assert_eq!(bw.bit_len(), 4);
     }
 }

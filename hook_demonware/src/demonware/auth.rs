@@ -62,8 +62,10 @@ pub struct Player {
 /// Reads an app ticket from `app_ticket`. Another kind (a real Steam ticket, which only
 /// the publisher can decrypt) gives what's known of this player instead.
 pub fn read_app_ticket(ticket: &[u8]) -> Player {
-    if ticket.len() >= 12 && &ticket[..4] == APP_TICKET_MAGIC {
-        let steam_id = u64::from_le_bytes(ticket[4..12].try_into().unwrap());
+    if let Some(steam_bytes) = ticket.get(4..12).and_then(|b| b.try_into().ok())
+        && &ticket[..4] == APP_TICKET_MAGIC
+    {
+        let steam_id = u64::from_le_bytes(steam_bytes);
         let included = &ticket[12..];
         let key = included.get(..24).unwrap_or_default().to_vec();
         let name_bytes = included.get(24..).unwrap_or_default();
@@ -324,7 +326,10 @@ pub fn handle(req: &Request) -> (u16, String) {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as u32)
         .unwrap_or(0);
-    let session_key: [u8; 24] = crate::util::crypto::random_bytes(24).try_into().unwrap();
+    let mut session_key = [0u8; 24];
+    let rand = crate::util::crypto::random_bytes(24);
+    let n = rand.len().min(session_key.len());
+    session_key[..n].copy_from_slice(&rand[..n]);
     let client = client_ticket(title_id, &player, &session_key, now);
     let server = server_ticket(&player, &session_key);
     super::lobby::remember_session_key(session_key);

@@ -586,8 +586,11 @@ fn read_payload(r: &mut Rd, tc: u8, depth: usize) -> R<Value> {
             let n = r_len(r)?;
             let b = r.take(n.checked_mul(4).ok_or("truncated")?)?;
             Value::Floats(
-                b.chunks(4)
-                    .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
+                b.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .copied()
+                    .map(f32::from_le_bytes)
                     .collect(),
             )
         }
@@ -595,8 +598,11 @@ fn read_payload(r: &mut Rd, tc: u8, depth: usize) -> R<Value> {
             let n = r_len(r)?;
             let b = r.take(n.checked_mul(8).ok_or("truncated")?)?;
             Value::Doubles(
-                b.chunks(8)
-                    .map(|c| f64::from_le_bytes(c.try_into().unwrap()))
+                b.as_chunks::<8>()
+                    .0
+                    .iter()
+                    .copied()
+                    .map(f64::from_le_bytes)
                     .collect(),
             )
         }
@@ -759,5 +765,16 @@ mod depth_tests {
     #[test]
     fn messages_nested_in_values_count_as_nesting() {
         gp_common::test_nested_messages::<Codec18>(REQUEST, EVENT, RESPONSE, NULL, &[1, 9]);
+    }
+
+    #[test]
+    fn truncated_float_and_double_arrays_return_err() {
+        // FLOATS array declaring 2 elements (8 bytes needed) with only 5 bytes present.
+        let bad_floats = [FLOATS, 2, 0, 0, 0, 0, 0];
+        assert!(read_value(&mut Rd::new(&bad_floats)).is_err());
+
+        // DOUBLES array declaring 1 element (8 bytes needed) with only 4 bytes present.
+        let bad_doubles = [DOUBLES, 1, 0, 0, 0, 0];
+        assert!(read_value(&mut Rd::new(&bad_doubles)).is_err());
     }
 }

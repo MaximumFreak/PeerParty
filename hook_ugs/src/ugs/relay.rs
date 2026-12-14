@@ -625,12 +625,17 @@ static ALLOCS: LazyLock<Mutex<HashMap<String, Alloc>>> = LazyLock::new(Mutex::de
 
 type Reply = (u16, String);
 
+fn random_array<const N: usize>() -> [u8; N] {
+    let mut out = [0u8; N];
+    let rand = random_bytes(N);
+    let n = rand.len().min(N);
+    out[..n].copy_from_slice(&rand[..n]);
+    out
+}
+
 fn meta(status: u16) -> Json {
     Json::obj(vec![
-        (
-            "requestId",
-            Json::str(guid(&random_bytes(16).try_into().unwrap())),
-        ),
+        ("requestId", Json::str(guid(&random_array::<16>()))),
         ("status", Json::Num(status as f64)),
     ])
 }
@@ -705,7 +710,7 @@ fn allocate(body: &Json) -> Reply {
             "PeerParty couldn't open its relay socket",
         );
     };
-    let id: AllocId = random_bytes(16).try_into().unwrap();
+    let id: AllocId = random_array();
     let key = new_key();
     let data = connection_data(&id, true, max as u16);
     crate::sys::lock(&r.server).add_host(id, max as u16, key.clone(), Instant::now());
@@ -910,7 +915,7 @@ fn make_client(code: &str) -> Option<(AllocId, Vec<u8>)> {
         return None;
     }
     let r = relay()?;
-    let id: AllocId = random_bytes(16).try_into().unwrap();
+    let id: AllocId = random_array();
     let key = new_key();
     crate::sys::lock(&r.server)
         .add_client(id, key.clone(), Instant::now())
@@ -925,7 +930,7 @@ fn ask_host(
     code: &str,
 ) -> Option<(AllocId, Vec<u8>)> {
     super::start_pump();
-    let ask: u64 = u64::from_le_bytes(random_bytes(8).try_into().unwrap());
+    let ask: u64 = u64::from_le_bytes(random_array());
     let mut m = ask.to_le_bytes().to_vec();
     m.extend_from_slice(code.as_bytes());
     let (lock, cv) = &*ANSWERS;
@@ -972,12 +977,19 @@ pub fn serve(lan: &peerparty_core::Lan) {
         let Some(ask) = p
             .data
             .get(..8)
-            .map(|b| u64::from_le_bytes(b.try_into().unwrap()))
+            .and_then(|b| b.try_into().ok())
+            .map(u64::from_le_bytes)
         else {
             continue;
         };
-        let made = (p.data.len() == 8 + 16 + 64)
-            .then(|| (p.data[8..24].try_into().unwrap(), p.data[24..].to_vec()));
+        let made = if p.data.len() == 8 + 16 + 64 {
+            p.data
+                .get(8..24)
+                .and_then(|b| b.try_into().ok())
+                .map(|id| (id, p.data[24..].to_vec()))
+        } else {
+            None
+        };
         let (lock, cv) = &*ANSWERS;
         // Only an answer someone here is waiting for.
         if let Some((expected_host, slot @ None)) = crate::sys::lock(lock).get_mut(&ask)
