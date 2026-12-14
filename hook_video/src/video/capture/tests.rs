@@ -1,3 +1,8 @@
+use peerparty_base::com::d3d11::{
+    ID3D11Device, ID3D11Device5, ID3D11DeviceContext, IDXGIFactory1,
+    Texture2dDesc as D3d11Texture2dDesc,
+};
+use peerparty_base::com::{ComIid, ComPtr, Guid};
 use peerparty_base::sync::traced::Mutex;
 use std::sync::atomic::Ordering;
 
@@ -5,18 +10,20 @@ use peerparty_protocol::frame_ring::{RingHeader, SLOTS};
 use peerparty_protocol::ipc::SurfaceMsg;
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 
-use super::super::com::{
-    self, Guid, IID_ID3D11DEVICE5, IID_ID3D11FENCE, IID_ID3D12COMMANDALLOCATOR,
-    IID_ID3D12GRAPHICSCOMMANDLIST, IID_ID3D12RESOURCE, IID_IDXGIFACTORY1, query, release, vcall,
+use super::super::com;
+use super::super::d3d12::d3d12_com::{
+    D3d11Device1Ext, D3d11Device5Ext, D3d12CommandQueueExt, D3d12DescriptorHeapExt, D3d12DeviceExt,
+    D3d12GraphicsCommandListExt, DxgiFactory4Ext, HeapProperties, ID3D11Device1, ID3D12Device,
+    IDXGIFactory4,
 };
 use super::cloak::{CLOAK, should_cloak_pane};
-use super::d3d12::{Barrier, HeapProperties, STATE_COMMON, barrier};
+use super::d3d12::{STATE_COMMON, barrier};
 use super::link::{open_link, open_ring, with_ring};
 use super::pace::{PACE, pace_timeout_ms};
 use super::ring::{FrameTimeWindow, TAKE_OVER_MS, slot_wait_info_in_ring};
 use super::*;
 
-fn warp() -> (usize, usize) {
+fn warp() -> (ComPtr<ID3D11Device>, ComPtr<ID3D11DeviceContext>) {
     let m = com::load("d3d11.dll");
     type Create = unsafe extern "system" fn(
         usize,
@@ -48,6 +55,8 @@ fn warp() -> (usize, usize) {
         )
     };
     assert!(hr >= 0, "D3D11CreateDevice {hr:#x}");
+    let device = unsafe { ComPtr::<ID3D11Device>::from_raw(device) }.expect("WARP device");
+    let ctx = unsafe { ComPtr::<ID3D11DeviceContext>::from_raw(ctx) }.expect("WARP ctx");
     (device, ctx)
 }
 
@@ -186,7 +195,7 @@ fn d3d11_frames_reach_another_device() {
     assert!(enabled());
     let (device, ctx) = warp();
     let (w, h) = (32u32, 16u32);
-    let desc = Texture2dDesc {
+    let desc = D3d11Texture2dDesc {
         width: w,
         height: h,
         mip_levels: 1,
@@ -199,38 +208,12 @@ fn d3d11_frames_reach_another_device() {
         cpu_access: 0,
         misc: 0,
     };
-    let mut back = 0usize;
-    assert!(
-        vcall!(
-            device,
-            5,
-            fn(*const Texture2dDesc, usize, *mut usize) -> i32,
-            &desc,
-            0,
-            &mut back
-        ) >= 0
-    );
-    let mut rtv = 0usize;
-    assert!(
-        vcall!(
-            device,
-            9,
-            fn(usize, usize, *mut usize) -> i32,
-            back,
-            0,
-            &mut rtv
-        ) >= 0
-    );
-    vcall!(
-        ctx,
-        50,
-        fn(usize, *const f32) -> (),
-        rtv,
-        [0.0f32, 1.0, 0.0, 1.0].as_ptr()
-    );
+    let back = device.create_texture_2d(&desc, None).unwrap();
+    let rtv = device.create_render_target_view(&back).unwrap();
+    ctx.clear_render_target_view(&rtv, &[0.0f32, 1.0, 0.0, 1.0]);
 
     let mut cap = D3d11Capture::default();
-    cap.capture(device, back, 0);
+    cap.capture(device.as_raw(), back.as_raw(), 0);
     let ring = cap.ring.as_ref().expect("a ring on WARP");
     assert_eq!(
         (ring.width, ring.height, ring.format),
@@ -242,52 +225,27 @@ fn d3d11_frames_reach_another_device() {
 
     // The session's side: a second device opens the texture and fence by handle.
     let (other, octx) = warp();
-    let dev1 = query(other, &super::super::com::IID_ID3D11DEVICE1);
-    let mut tex = 0usize;
-    let hr = vcall!(
-        dev1,
-        48,
-        fn(HANDLE, *const Guid, *mut usize) -> i32,
-        ring.handles[p.slot],
-        &super::super::com::IID_ID3D11TEXTURE2D,
-        &mut tex
-    );
-    assert!(hr >= 0 && tex != 0, "OpenSharedResource1 {hr:#x}");
-    let dev5 = query(other, &IID_ID3D11DEVICE5);
-    let mut fence = 0usize;
-    assert!(
-        vcall!(
-            dev5,
-            67,
-            fn(HANDLE, *const Guid, *mut usize) -> i32,
-            ring.handles[SLOTS],
-            &IID_ID3D11FENCE,
-            &mut fence
-        ) >= 0
-    );
+    let dev1 = other.query::<ID3D11Device1>().unwrap();
+    let tex = dev1
+        .open_shared_texture(ring.handles[p.slot])
+        .expect("OpenSharedResource1");
+    let dev5 = other.query::<ID3D11Device5>().unwrap();
+    let fence = dev5
+        .open_shared_fence(ring.handles[SLOTS])
+        .expect("OpenSharedFence");
     let start = std::time::Instant::now();
-    while vcall!(fence, 8, fn() -> u64) < p.ready && start.elapsed().as_secs() < 5 {
+    while fence.completed_value() < p.ready && start.elapsed().as_secs() < 5 {
         std::thread::yield_now();
     }
     assert!(
-        vcall!(fence, 8, fn() -> u64) >= p.ready,
+        fence.completed_value() >= p.ready,
         "the content fence got there"
     );
     // Read through a typed copy (the shared texture is typeless).
-    let typed_desc = Texture2dDesc { format: 87, ..desc };
-    let mut plain = 0usize;
-    assert!(
-        vcall!(
-            other,
-            5,
-            fn(*const Texture2dDesc, usize, *mut usize) -> i32,
-            &typed_desc,
-            0,
-            &mut plain
-        ) >= 0
-    );
-    vcall!(octx, 47, fn(usize, usize) -> (), plain, tex);
-    let px = super::super::d3d11::read_pixels(other, octx, plain, w, h);
+    let typed_desc = D3d11Texture2dDesc { format: 87, ..desc };
+    let plain = other.create_texture_2d(&typed_desc, None).unwrap();
+    octx.copy_resource(&plain, &tex);
+    let px = super::super::d3d11::read_pixels(other.as_raw(), octx.as_raw(), plain.as_raw(), w, h);
     assert_eq!(
         px[(h / 2 * w + w / 2) as usize] & 0x00ff_ffff,
         0x00ff00,
@@ -296,11 +254,11 @@ fn d3d11_frames_reach_another_device() {
 
     // The next frame goes to slot 1 (slot 0 is newest); with the compositor then
     // sampling slot 1, the one after goes to slot 2.
-    cap.capture(device, back, 0);
+    cap.capture(device.as_raw(), back.as_raw(), 0);
     let p1 = with_ring(|r| r.published()).flatten().unwrap();
     assert_eq!(p1.slot, 1);
     with_ring(|r| r.take(p1.generation)).flatten().unwrap();
-    cap.capture(device, back, 0);
+    cap.capture(device.as_raw(), back.as_raw(), 0);
     assert_eq!(with_ring(|r| r.published()).flatten().unwrap().slot, 2);
 
     // The same buffers again (a game resizing them without changing anything) keep
@@ -310,33 +268,18 @@ fn d3d11_frames_reach_another_device() {
         p.generation,
         "the same set"
     );
-    let small = Texture2dDesc {
+    let small = D3d11Texture2dDesc {
         width: 8,
         height: 8,
         ..desc
     };
-    let mut back2 = 0usize;
-    assert!(
-        vcall!(
-            device,
-            5,
-            fn(*const Texture2dDesc, usize, *mut usize) -> i32,
-            &small,
-            0,
-            &mut back2
-        ) >= 0
-    );
-    cap.capture(device, back2, 0);
+    let back2 = device.create_texture_2d(&small, None).unwrap();
+    cap.capture(device.as_raw(), back2.as_raw(), 0);
 
     let g2 = cap.ring.as_ref().unwrap().generation;
     assert!(g2 > p.generation);
     configure(false, None, None);
     drop(cap);
-    for o in [
-        fence, dev5, plain, tex, dev1, octx, other, rtv, back, back2, ctx, device,
-    ] {
-        release(o);
-    }
 }
 
 /// Asked for pixels, a Direct3D 11 frame is read back through a staging texture,
@@ -350,7 +293,7 @@ fn d3d11_frames_are_read_back_into_pixels() {
     assert!(pixel_dir().is_some_and(|d| !d.is_empty()));
     let (device, ctx) = warp();
     let (w, h) = (32u32, 16u32);
-    let desc = Texture2dDesc {
+    let desc = D3d11Texture2dDesc {
         width: w,
         height: h,
         mip_levels: 1,
@@ -363,39 +306,13 @@ fn d3d11_frames_are_read_back_into_pixels() {
         cpu_access: 0,
         misc: 0,
     };
-    let mut back = 0usize;
-    assert!(
-        vcall!(
-            device,
-            5,
-            fn(*const Texture2dDesc, usize, *mut usize) -> i32,
-            &desc,
-            0,
-            &mut back
-        ) >= 0
-    );
-    let mut rtv = 0usize;
-    assert!(
-        vcall!(
-            device,
-            9,
-            fn(usize, usize, *mut usize) -> i32,
-            back,
-            0,
-            &mut rtv
-        ) >= 0
-    );
-    vcall!(
-        ctx,
-        50,
-        fn(usize, *const f32) -> (),
-        rtv,
-        [1.0f32, 0.0, 0.0, 1.0].as_ptr()
-    );
+    let back = device.create_texture_2d(&desc, None).unwrap();
+    let rtv = device.create_render_target_view(&back).unwrap();
+    ctx.clear_render_target_view(&rtv, &[1.0f32, 0.0, 0.0, 1.0]);
     let mut cap = D3d11Capture::default();
     let start = std::time::Instant::now();
     let p = loop {
-        cap.capture(device, back, 0);
+        cap.capture(device.as_raw(), back.as_raw(), 0);
         if let Some(p) = with_ring(|r| r.published()).flatten() {
             break p;
         }
@@ -417,33 +334,12 @@ fn d3d11_frames_are_read_back_into_pixels() {
     );
     configure(false, None, None);
     drop(cap);
-    for o in [rtv, back, ctx, device] {
-        release(o);
-    }
 }
 
 /// A Direct3D 12 frame (a texture cleared red on a WARP device's queue) goes into a
 /// shared committed texture that a Direct3D 11 device opens, as the session does.
 #[test]
 fn d3d12_frames_reach_a_d3d11_device() {
-    const IID_IDXGIFACTORY4: Guid = Guid(
-        0x1bc6ea02,
-        0xef36,
-        0x464f,
-        [0xbf, 0x0c, 0x21, 0xca, 0x39, 0xe5, 0x16, 0x8a],
-    );
-    const IID_IDXGIADAPTER: Guid = Guid(
-        0x2411e7e1,
-        0x12ac,
-        0x4ccf,
-        [0xbd, 0x14, 0x97, 0x98, 0xe8, 0x53, 0x4d, 0xc0],
-    );
-    const IID_ID3D12DESCRIPTORHEAP: Guid = Guid(
-        0x8efb471d,
-        0x616c,
-        0x4f49,
-        [0x90, 0xf7, 0x12, 0x7b, 0xb7, 0x63, 0xfa, 0x51],
-    );
     let _turn = crate::sys::lock(&SERIAL);
     let (_map, name) = session_ring();
     configure(true, Some(&name), None);
@@ -452,45 +348,18 @@ fn d3d12_frames_reach_a_d3d11_device() {
     let cf: CreateFactory =
         unsafe { std::mem::transmute(com::proc(dxgi, c"CreateDXGIFactory1").unwrap()) };
     let mut factory = 0usize;
-    assert!(unsafe { cf(&IID_IDXGIFACTORY1, &mut factory) } >= 0);
-    let f4 = query(factory, &IID_IDXGIFACTORY4);
-    let mut adapter = 0usize;
-    assert!(
-        vcall!(
-            f4,
-            27,
-            fn(*const Guid, *mut usize) -> i32,
-            &IID_IDXGIADAPTER,
-            &mut adapter
-        ) >= 0,
-        "EnumWarpAdapter"
-    );
+    assert!(unsafe { cf(&IDXGIFactory1::IID, &mut factory) } >= 0);
+    let factory = unsafe { ComPtr::<IDXGIFactory1>::from_raw(factory) }.unwrap();
+    let f4 = factory.query::<IDXGIFactory4>().unwrap();
+    let adapter = f4.enum_warp_adapter().expect("EnumWarpAdapter");
     let d3d12 = com::load("d3d12.dll");
     type Create12 = unsafe extern "system" fn(usize, u32, *const Guid, *mut usize) -> i32;
     let c12: Create12 =
         unsafe { std::mem::transmute(com::proc(d3d12, c"D3D12CreateDevice").unwrap()) };
     let mut dev = 0usize;
-    assert!(
-        unsafe {
-            c12(
-                adapter,
-                0xb000,
-                &super::super::com::IID_ID3D12DEVICE,
-                &mut dev,
-            )
-        } >= 0
-    );
-    let mut queue = 0usize;
-    assert!(
-        vcall!(
-            dev,
-            8,
-            fn(*const u32, *const Guid, *mut usize) -> i32,
-            [0u32; 4].as_ptr(),
-            &super::super::com::IID_ID3D12COMMANDQUEUE,
-            &mut queue
-        ) >= 0
-    );
+    assert!(unsafe { c12(adapter.as_raw(), 0xb000, &ID3D12Device::IID, &mut dev) } >= 0);
+    let dev = unsafe { ComPtr::<ID3D12Device>::from_raw(dev) }.unwrap();
+    let queue = dev.create_command_queue(&[0u32; 4]).unwrap();
     let (w, h) = (32u32, 16u32);
     let heap = HeapProperties {
         kind: 1,
@@ -512,116 +381,41 @@ fn d3d12_frames_reach_a_d3d11_device() {
         layout: 0,
         flags: 0x1,
     };
-    let mut buffer = 0usize;
-    let hr = vcall!(
-        dev,
-        27,
-        fn(
-            *const HeapProperties,
-            u32,
-            *const ResourceDesc,
-            u32,
-            usize,
-            *const Guid,
-            *mut usize,
-        ) -> i32,
-        &heap,
-        0,
-        &desc,
-        0x4,
-        0,
-        &IID_ID3D12RESOURCE,
-        &mut buffer
-    );
-    assert!(hr >= 0, "the game's buffer {hr:#x}");
-    let mut rtv_heap = 0usize;
-    assert!(
-        vcall!(
-            dev,
-            14,
-            fn(*const u32, *const Guid, *mut usize) -> i32,
-            [2u32, 1, 0, 0].as_ptr(),
-            &IID_ID3D12DESCRIPTORHEAP,
-            &mut rtv_heap
-        ) >= 0
-    );
-    let mut handle = 0usize;
-    vcall!(rtv_heap, 9, fn(*mut usize) -> *mut usize, &mut handle);
-    vcall!(dev, 20, fn(usize, usize, usize) -> (), buffer, 0, handle);
-    let (mut alloc, mut list) = (0usize, 0usize);
-    assert!(
-        vcall!(
-            dev,
-            9,
-            fn(u32, *const Guid, *mut usize) -> i32,
-            0,
-            &IID_ID3D12COMMANDALLOCATOR,
-            &mut alloc
-        ) >= 0
-    );
-    assert!(
-        vcall!(
-            dev,
-            12,
-            fn(u32, u32, usize, usize, *const Guid, *mut usize) -> i32,
-            0,
-            0,
-            alloc,
-            0,
-            &IID_ID3D12GRAPHICSCOMMANDLIST,
-            &mut list
-        ) >= 0
-    );
-    vcall!(
-        list,
-        48,
-        fn(usize, *const f32, u32, usize) -> (),
-        handle,
-        [1.0f32, 0.0, 0.0, 1.0].as_ptr(),
-        0,
-        0
-    );
-    let to_present = barrier(buffer, 0x4, STATE_COMMON);
-    vcall!(list, 26, fn(u32, *const Barrier) -> (), 1, &to_present);
-    assert!(vcall!(list, 9, fn() -> i32) >= 0);
-    vcall!(queue, 10, fn(u32, *const usize) -> (), 1, &list);
+    let buffer = dev
+        .create_committed_resource(&heap, 0, &desc, 0x4, 0)
+        .expect("the game's buffer");
+    let rtv_heap = dev.create_descriptor_heap(&[2u32, 1, 0, 0]).unwrap();
+    let handle = rtv_heap.cpu_descriptor_handle_for_heap_start();
+    dev.create_render_target_view(&buffer, 0, handle);
+    let alloc = dev.create_command_allocator(0).unwrap();
+    let list = dev.create_command_list(0, 0, &alloc, 0).unwrap();
+    list.clear_render_target_view(handle, &[1.0f32, 0.0, 0.0, 1.0]);
+    let to_present = barrier(buffer.as_raw(), 0x4, STATE_COMMON);
+    list.resource_barrier(&[to_present]);
+    assert!(list.close() >= 0);
+    queue.execute_command_list(&list);
 
-    let mut cap = D3d12Capture::new(dev, queue, w, h, typeless(87))
+    let mut cap = D3d12Capture::new(dev.as_raw(), queue.as_raw(), w, h, typeless(87))
         .expect("shared Direct3D 12 textures on WARP");
-    cap.capture(buffer);
+    cap.capture(buffer.as_raw());
     let p = with_ring(|r| r.published()).flatten().expect("published");
     assert_eq!((p.generation, p.slot, p.ready), (cap.generation, 0, 1));
 
     let (other, octx) = warp();
-    let dev1 = query(other, &super::super::com::IID_ID3D11DEVICE1);
-    let mut tex = 0usize;
-    let hr = vcall!(
-        dev1,
-        48,
-        fn(HANDLE, *const Guid, *mut usize) -> i32,
-        cap.handles[p.slot],
-        &super::super::com::IID_ID3D11TEXTURE2D,
-        &mut tex
-    );
-    assert!(hr >= 0 && tex != 0, "OpenSharedResource1 {hr:#x}");
-    let dev5 = query(other, &IID_ID3D11DEVICE5);
-    let mut fence = 0usize;
-    assert!(
-        vcall!(
-            dev5,
-            67,
-            fn(HANDLE, *const Guid, *mut usize) -> i32,
-            cap.handles[SLOTS],
-            &IID_ID3D11FENCE,
-            &mut fence
-        ) >= 0
-    );
+    let dev1 = other.query::<ID3D11Device1>().unwrap();
+    let tex = dev1
+        .open_shared_texture(cap.handles[p.slot])
+        .expect("OpenSharedResource1");
+    let dev5 = other.query::<ID3D11Device5>().unwrap();
+    let fence = dev5
+        .open_shared_fence(cap.handles[SLOTS])
+        .expect("OpenSharedFence");
     let start = std::time::Instant::now();
-    while vcall!(fence, 8, fn() -> u64) < p.ready && start.elapsed().as_secs() < 5 {
+    while fence.completed_value() < p.ready && start.elapsed().as_secs() < 5 {
         std::thread::yield_now();
     }
-    assert!(vcall!(fence, 8, fn() -> u64) >= p.ready);
-    let typed_desc = Texture2dDesc {
+    assert!(fence.completed_value() >= p.ready);
+    let typed_desc = D3d11Texture2dDesc {
         width: w,
         height: h,
         mip_levels: 1,
@@ -634,19 +428,9 @@ fn d3d12_frames_reach_a_d3d11_device() {
         cpu_access: 0,
         misc: 0,
     };
-    let mut plain = 0usize;
-    assert!(
-        vcall!(
-            other,
-            5,
-            fn(*const Texture2dDesc, usize, *mut usize) -> i32,
-            &typed_desc,
-            0,
-            &mut plain
-        ) >= 0
-    );
-    vcall!(octx, 47, fn(usize, usize) -> (), plain, tex);
-    let px = super::super::d3d11::read_pixels(other, octx, plain, w, h);
+    let plain = other.create_texture_2d(&typed_desc, None).unwrap();
+    octx.copy_resource(&plain, &tex);
+    let px = super::super::d3d11::read_pixels(other.as_raw(), octx.as_raw(), plain.as_raw(), w, h);
     assert_eq!(
         px[(h / 2 * w + w / 2) as usize] & 0x00ff_ffff,
         0xff0000,
@@ -654,12 +438,6 @@ fn d3d12_frames_reach_a_d3d11_device() {
     );
     configure(false, None, None);
     drop(cap);
-    for o in [
-        fence, dev5, plain, tex, dev1, octx, other, list, alloc, rtv_heap, buffer, queue, dev,
-        adapter, f4, factory,
-    ] {
-        release(o);
-    }
 }
 
 #[test]

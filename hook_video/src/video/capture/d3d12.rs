@@ -1,25 +1,19 @@
 //! Direct3D 12 shared-texture capture (`D3d12Capture`, `D3d12Frames`).
 
+use peerparty_base::com::{ComPtr, ComRef, IUnknown};
 use peerparty_protocol::frame_ring::SLOTS;
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 
-use super::super::com::{
-    Guid, IID_ID3D12COMMANDALLOCATOR, IID_ID3D12FENCE, IID_ID3D12GRAPHICSCOMMANDLIST,
-    IID_ID3D12RESOURCE, IID_IDXGISWAPCHAIN3, query, release, vcall,
+use super::super::d3d12::d3d12_com::{
+    Barrier, D3d12CommandAllocatorExt, D3d12CommandQueueExt, D3d12DeviceExt, D3d12FenceExt,
+    D3d12GraphicsCommandListExt, D3d12ResourceExt, DxgiSwapChain3Ext, HeapProperties,
+    ID3D12CommandAllocator, ID3D12CommandQueue, ID3D12Device, ID3D12Fence,
+    ID3D12GraphicsCommandList, ID3D12Resource, IDXGISwapChain3,
 };
 use super::d3d11::GENERIC_ALL;
 use super::ring::{pick_ready, publish, report, retire};
 use super::{Kind, epoch, next_generation, typeless};
 use crate::log;
-
-#[repr(C)]
-pub(super) struct HeapProperties {
-    pub(super) kind: u32,
-    pub(super) cpu_page: u32,
-    pub(super) pool: u32,
-    pub(super) creation_mask: u32,
-    pub(super) visible_mask: u32,
-}
 
 #[repr(C)]
 pub(in crate::video) struct ResourceDesc {
@@ -34,16 +28,6 @@ pub(in crate::video) struct ResourceDesc {
     pub sample_quality: u32,
     pub layout: u32,
     pub flags: u32,
-}
-
-#[repr(C)]
-pub(super) struct Barrier {
-    kind: u32,
-    flags: u32,
-    resource: usize,
-    subresource: u32,
-    before: u32,
-    after: u32,
 }
 
 pub(super) const STATE_COMMON: u32 = 0;
@@ -62,18 +46,27 @@ pub(super) fn barrier(resource: usize, before: u32, after: u32) -> Barrier {
     }
 }
 
+struct CommandListEntry {
+    list: ComPtr<ID3D12GraphicsCommandList>,
+    allocator: ComPtr<ID3D12CommandAllocator>,
+    value: u64,
+}
+
 /// A Direct3D 12 game's frames: three shared committed textures and two shared fences on
 /// its device, and a ring of command lists that copy the presented buffer into a slot on
 /// its direct queue.
+///
+/// Field declaration order ensures child resources and command lists are released before
+/// `queue` and `device`.
 pub struct D3d12Capture {
-    device: usize,
-    queue: usize,
-    textures: [usize; SLOTS],
-    content: usize,
-    release_fence: usize,
+    /// (command list, allocator, the content value its last copy finishes at).
+    lists: Vec<CommandListEntry>,
+    textures: [Option<ComPtr<ID3D12Resource>>; SLOTS],
+    content: Option<ComPtr<ID3D12Fence>>,
+    release_fence: Option<ComPtr<ID3D12Fence>>,
+    queue: Option<ComPtr<ID3D12CommandQueue>>,
+    device: Option<ComPtr<ID3D12Device>>,
     pub(super) handles: Vec<HANDLE>,
-    /// (allocator, command list, the content value its last copy finishes at).
-    lists: Vec<(usize, usize, u64)>,
     pub(super) generation: u32,
     width: u32,
     height: u32,
@@ -91,16 +84,16 @@ impl D3d12Capture {
         height: u32,
         format: u32,
     ) -> Option<D3d12Capture> {
-        vcall!(device, 1, fn() -> u32);
-        vcall!(queue, 1, fn() -> u32);
+        let device = unsafe { ComPtr::<ID3D12Device>::from_borrowed(device) }?;
+        let queue = unsafe { ComPtr::<ID3D12CommandQueue>::from_borrowed(queue) }?;
         let mut c = D3d12Capture {
-            device,
-            queue,
-            textures: [0; SLOTS],
-            content: 0,
-            release_fence: 0,
-            handles: Vec::new(),
             lists: Vec::new(),
+            textures: [const { None }; SLOTS],
+            content: None,
+            release_fence: None,
+            queue: Some(queue),
+            device: Some(device),
+            handles: Vec::new(),
             generation: next_generation(),
             width,
             height,
@@ -128,7 +121,7 @@ impl D3d12Capture {
     }
 
     pub(in crate::video) fn content_fence(&self) -> usize {
-        self.content
+        self.content.as_ref().map_or(0, ComPtr::as_raw)
     }
 
     #[cfg(test)]
@@ -137,6 +130,9 @@ impl D3d12Capture {
     }
 
     fn make(&mut self) -> bool {
+        let Some(device) = self.device.as_ref() else {
+            return false;
+        };
         let heap = HeapProperties {
             kind: 1,
             cpu_page: 0,
@@ -157,159 +153,98 @@ impl D3d12Capture {
             layout: 0,
             flags: 0x1 | 0x20, // ALLOW_RENDER_TARGET | ALLOW_SIMULTANEOUS_ACCESS
         };
-        for i in 0..SLOTS {
-            let mut tex = 0usize;
-            // ID3D12Device::CreateCommittedResource is slot 27 (heap flag SHARED).
-            let hr = vcall!(
-                self.device,
-                27,
-                fn(
-                    *const HeapProperties,
-                    u32,
-                    *const ResourceDesc,
-                    u32,
-                    usize,
-                    *const Guid,
-                    *mut usize,
-                ) -> i32,
-                &heap,
-                0x1,
-                &desc,
-                STATE_COMMON,
-                0,
-                &IID_ID3D12RESOURCE,
-                &mut tex
-            );
-            if hr < 0 || tex == 0 {
-                log!("video: a shared Direct3D 12 texture couldn't be made ({hr:#x})");
-                return false;
+        for slot in &mut self.textures {
+            match device.create_committed_resource(&heap, 0x1, &desc, STATE_COMMON, 0) {
+                Ok(tex) => *slot = Some(tex),
+                Err(hr) => {
+                    log!("video: a shared Direct3D 12 texture couldn't be made ({hr:#x})");
+                    return false;
+                }
             }
-            self.textures[i] = tex;
         }
         for fence in [&mut self.content, &mut self.release_fence] {
-            // ID3D12Device::CreateFence is slot 36 (D3D12_FENCE_FLAG_SHARED).
-            let hr = vcall!(
-                self.device,
-                36,
-                fn(u64, u32, *const Guid, *mut usize) -> i32,
-                0,
-                0x1,
-                &IID_ID3D12FENCE,
-                fence
-            );
-            if hr < 0 || *fence == 0 {
-                log!("video: a shared Direct3D 12 fence couldn't be made ({hr:#x})");
-                return false;
+            match device.create_fence(0, 0x1) {
+                Ok(f) => *fence = Some(f),
+                Err(hr) => {
+                    log!("video: a shared Direct3D 12 fence couldn't be made ({hr:#x})");
+                    return false;
+                }
             }
         }
-        let objects: Vec<usize> = self
-            .textures
-            .iter()
-            .copied()
-            .chain([self.content, self.release_fence])
-            .collect();
-        for o in objects {
-            let mut h: HANDLE = std::ptr::null_mut();
-            // ID3D12Device::CreateSharedHandle is slot 31.
-            let hr = vcall!(
-                self.device,
-                31,
-                fn(usize, usize, u32, usize, *mut HANDLE) -> i32,
-                o,
-                0,
-                GENERIC_ALL,
-                0,
-                &mut h
-            );
-            if hr < 0 || h.is_null() {
-                log!("video: a Direct3D 12 shared handle couldn't be made ({hr:#x})");
-                return false;
+        for tex in self.textures.iter().flatten() {
+            match device.create_shared_handle(tex, GENERIC_ALL) {
+                Ok(h) => self.handles.push(h),
+                Err(hr) => {
+                    log!("video: a Direct3D 12 shared handle couldn't be made ({hr:#x})");
+                    return false;
+                }
             }
-            self.handles.push(h);
+        }
+        for fence in [self.content.as_ref(), self.release_fence.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            match device.create_shared_handle(fence, GENERIC_ALL) {
+                Ok(h) => self.handles.push(h),
+                Err(hr) => {
+                    log!("video: a Direct3D 12 shared handle couldn't be made ({hr:#x})");
+                    return false;
+                }
+            }
         }
         for _ in 0..SLOTS {
-            let (mut alloc, mut list) = (0usize, 0usize);
-            // ID3D12Device::CreateCommandAllocator (9) and CreateCommandList (12), DIRECT.
-            if vcall!(
-                self.device,
-                9,
-                fn(u32, *const Guid, *mut usize) -> i32,
-                0,
-                &IID_ID3D12COMMANDALLOCATOR,
-                &mut alloc
-            ) < 0
-            {
+            let Ok(alloc) = device.create_command_allocator(0) else {
                 log!("video: no Direct3D 12 command allocator for copying frames");
                 return false;
-            }
-            if vcall!(
-                self.device,
-                12,
-                fn(u32, u32, usize, usize, *const Guid, *mut usize) -> i32,
-                0,
-                0,
-                alloc,
-                0,
-                &IID_ID3D12GRAPHICSCOMMANDLIST,
-                &mut list
-            ) < 0
-            {
+            };
+            let Ok(list) = device.create_command_list(0, 0, &alloc, 0) else {
                 log!("video: no Direct3D 12 command list for copying frames");
-                release(alloc);
                 return false;
-            }
+            };
             // A new list is open: closed until it's used.
-            vcall!(list, 9, fn() -> i32);
-            self.lists.push((alloc, list, 0));
+            let _ = list.close();
+            self.lists.push(CommandListEntry {
+                list,
+                allocator: alloc,
+                value: 0,
+            });
         }
         true
-    }
-
-    fn completed(fence: usize) -> u64 {
-        // ID3D12Fence::GetCompletedValue is slot 8.
-        vcall!(fence, 8, fn() -> u64)
     }
 
     /// Copies `buffer` (the back buffer about to be presented) into a free slot, returning
     /// the signalled content-fence value if a copy was submitted.
     pub(in crate::video) fn capture_and_signal(&mut self, buffer: usize) -> Option<u64> {
-        let done = Self::completed(self.content);
-        let li = self.lists.iter().position(|l| l.2 <= done)?;
-        let slot = pick_ready(self.generation, Self::completed(self.release_fence), done)?;
-        let (alloc, list, _) = self.lists[li];
-        // ID3D12CommandAllocator::Reset (8); ID3D12GraphicsCommandList::Reset (10).
-        if vcall!(alloc, 8, fn() -> i32) < 0
-            || vcall!(list, 10, fn(usize, usize) -> i32, alloc, 0) < 0
-        {
+        let buf_ref = unsafe { ComRef::<ID3D12Resource>::from_raw(buffer) }?;
+        let content = self.content.as_ref()?;
+        let release_fence = self.release_fence.as_ref()?;
+        let queue = self.queue.as_ref()?;
+        let done = content.completed_value();
+        let li = self.lists.iter().position(|l| l.value <= done)?;
+        let slot = pick_ready(self.generation, release_fence.completed_value(), done)?;
+        let dst = self.textures[slot].as_ref()?;
+        let entry = &mut self.lists[li];
+        if entry.allocator.reset() < 0 || entry.list.reset(&entry.allocator, 0) < 0 {
             return None;
         }
-        let dst = self.textures[slot];
         let before = [
             barrier(buffer, STATE_COMMON, STATE_COPY_SOURCE),
-            barrier(dst, STATE_COMMON, STATE_COPY_DEST),
+            barrier(dst.as_raw(), STATE_COMMON, STATE_COPY_DEST),
         ];
         let after = [
             barrier(buffer, STATE_COPY_SOURCE, STATE_COMMON),
-            barrier(dst, STATE_COPY_DEST, STATE_COMMON),
+            barrier(dst.as_raw(), STATE_COPY_DEST, STATE_COMMON),
         ];
-        // ResourceBarrier (26), CopyResource (17), Close (9).
-        vcall!(list, 26, fn(u32, *const Barrier) -> (), 2, before.as_ptr());
-        vcall!(list, 17, fn(usize, usize) -> (), dst, buffer);
-        vcall!(list, 26, fn(u32, *const Barrier) -> (), 2, after.as_ptr());
-        if vcall!(list, 9, fn() -> i32) < 0 {
+        entry.list.resource_barrier(&before);
+        entry.list.copy_resource(dst, &buf_ref);
+        entry.list.resource_barrier(&after);
+        if entry.list.close() < 0 {
             return None;
         }
-        // ID3D12CommandQueue::ExecuteCommandLists (10), then Signal (14).
-        vcall!(self.queue, 10, fn(u32, *const usize) -> (), 1, &list);
+        queue.execute_command_list(&entry.list);
         self.value += 1;
-        vcall!(
-            self.queue,
-            14,
-            fn(usize, u64) -> i32,
-            self.content,
-            self.value
-        );
-        self.lists[li].2 = self.value;
+        queue.signal(content, self.value);
+        entry.value = self.value;
         publish(self.generation, slot, self.value);
         Some(self.value)
     }
@@ -324,7 +259,12 @@ impl Drop for D3d12Capture {
     fn drop(&mut self) {
         // The lists may still be running: wait (briefly) for the last copy.
         let last = self.value;
-        if last > 0 && Self::completed(self.content) < last {
+        if last > 0
+            && self
+                .content
+                .as_ref()
+                .is_some_and(|f| f.completed_value() < last)
+        {
             let ev = unsafe {
                 windows_sys::Win32::System::Threading::CreateEventW(
                     std::ptr::null(),
@@ -334,35 +274,58 @@ impl Drop for D3d12Capture {
                 )
             };
             if !ev.is_null() {
-                // ID3D12Fence::SetEventOnCompletion is slot 9.
-                vcall!(self.content, 9, fn(u64, HANDLE) -> i32, last, ev);
+                if let Some(content) = self.content.as_ref() {
+                    content.set_event_on_completion(last, ev);
+                }
                 unsafe {
                     windows_sys::Win32::System::Threading::WaitForSingleObject(ev, 1000);
                     CloseHandle(ev);
                 }
             }
         }
-        if last > 0 && Self::completed(self.content) < last {
+        if last > 0
+            && self
+                .content
+                .as_ref()
+                .is_some_and(|f| f.completed_value() < last)
+        {
             // Still running (a hung GPU, or a device being removed): its allocators,
             // lists and textures are left alive rather than freed under the GPU.
             log!(
                 "video: a Direct3D 12 frame copy didn't finish in a second; its objects are left alive rather than freed while in use"
             );
-            self.lists.clear();
+            for entry in self.lists.drain(..) {
+                let _ = entry.list.into_raw();
+                let _ = entry.allocator.into_raw();
+            }
+            for t in &mut self.textures {
+                if let Some(tex) = t.take() {
+                    let _ = tex.into_raw();
+                }
+            }
+            if let Some(f) = self.content.take() {
+                let _ = f.into_raw();
+            }
+            if let Some(f) = self.release_fence.take() {
+                let _ = f.into_raw();
+            }
+            if let Some(q) = self.queue.take() {
+                let _ = q.into_raw();
+            }
+            if let Some(d) = self.device.take() {
+                let _ = d.into_raw();
+            }
             retire(std::mem::take(&mut self.handles));
             return;
         }
-        for (alloc, list, _) in self.lists.drain(..) {
-            release(list);
-            release(alloc);
+        self.lists.clear();
+        for t in &mut self.textures {
+            t.take();
         }
-        for t in self.textures {
-            release(t);
-        }
-        release(self.content);
-        release(self.release_fence);
-        release(self.queue);
-        release(self.device);
+        self.content.take();
+        self.release_fence.take();
+        self.queue.take();
+        self.device.take();
         retire(std::mem::take(&mut self.handles));
     }
 }
@@ -381,36 +344,21 @@ impl D3d12Frames {
     /// Copies the buffer `swap` is about to present (its values in `color_space`), on
     /// `queue` of `device`.
     pub fn capture(&mut self, device: usize, queue: usize, swap: usize, color_space: u32) {
-        let swap3 = query(swap, &IID_IDXGISWAPCHAIN3);
-        if swap3 == 0 {
+        let Some(swap_ref) = (unsafe { ComRef::<IUnknown>::from_raw(swap) }) else {
+            return;
+        };
+        let Some(swap3) = swap_ref.query::<IDXGISwapChain3>() else {
             crate::log_throttled!(1, |_| log!(
                 "video: this Direct3D 12 swap chain has no IDXGISwapChain3; its frames can't be copied"
             ));
             return;
-        }
-        // IDXGISwapChain3::GetCurrentBackBufferIndex (36); IDXGISwapChain::GetBuffer (9).
-        let index = vcall!(swap3, 36, fn() -> u32);
-        let mut buffer = 0usize;
-        let hr = vcall!(
-            swap3,
-            9,
-            fn(u32, *const Guid, *mut usize) -> i32,
-            index,
-            &IID_ID3D12RESOURCE,
-            &mut buffer
-        );
-        release(swap3);
-        if hr < 0 || buffer == 0 {
+        };
+        let index = swap3.current_back_buffer_index();
+        let Some(buffer) = swap3.buffer::<ID3D12Resource>(index) else {
             return;
-        }
-        let mut desc: ResourceDesc = unsafe { std::mem::zeroed() };
-        // ID3D12Resource::GetDesc (slot 10) returns its struct through a hidden pointer.
-        vcall!(
-            buffer,
-            10,
-            fn(*mut ResourceDesc) -> *mut ResourceDesc,
-            &mut desc
-        );
+        };
+        drop(swap3);
+        let desc = buffer.desc();
         let (w, h, fmt) = (desc.width as u32, desc.height, typeless(desc.format));
         let kind = Kind {
             width: w,
@@ -443,8 +391,7 @@ impl D3d12Frames {
             }
         }
         if let Some(c) = self.cap.as_mut() {
-            c.capture(buffer);
+            c.capture(buffer.as_raw());
         }
-        release(buffer);
     }
 }
