@@ -98,6 +98,9 @@ pub(super) struct KbmState {
     /// Last cursor position a split-screen copy was given while it had the mouse, packed
     /// (x in the low half); `u64::MAX` for none yet.
     pub(super) last_cursor: AtomicU64,
+    told_async_key: AtomicBool,
+    told_key_state: AtomicBool,
+    told_keyboard_state: AtomicBool,
 }
 
 impl KbmState {
@@ -107,6 +110,9 @@ impl KbmState {
             state_down: [const { AtomicBool::new(false) }; 256],
             toggled: [const { AtomicBool::new(false) }; 256],
             last_cursor: AtomicU64::new(u64::MAX),
+            told_async_key: AtomicBool::new(false),
+            told_key_state: AtomicBool::new(false),
+            told_keyboard_state: AtomicBool::new(false),
         }
     }
 
@@ -238,8 +244,7 @@ crate::sys::ffi::ffi_fn! {
                 }
             }
             KbmPolicy::Virtual(kb, mouse) => {
-                static TOLD: AtomicBool = AtomicBool::new(false);
-                if !TOLD.swap(true, Ordering::Relaxed) {
+                if !KBM_STATE.told_async_key.swap(true, Ordering::Relaxed) {
                     log!("input: the game reads GetAsyncKeyState (keyboard active={})", kb.active);
                 }
                 if suppress_key_state_hotkey(vkey, || (kb.active && kb.is_down(0x10)) || real_shift_down()) {
@@ -291,8 +296,7 @@ crate::sys::ffi::ffi_fn! {
                 }
             }
             KbmPolicy::Virtual(kb, mouse) => {
-                static TOLD: AtomicBool = AtomicBool::new(false);
-                if !TOLD.swap(true, Ordering::Relaxed) {
+                if !KBM_STATE.told_key_state.swap(true, Ordering::Relaxed) {
                     log!("input: the game reads GetKeyState (keyboard active={})", kb.active);
                 }
                 if suppress_key_state_hotkey(vkey, || (kb.active && kb.is_down(0x10)) || real_shift_down()) {
@@ -369,8 +373,7 @@ crate::sys::ffi::ffi_fn! {
                 }
             }
             Policy::Virtual(snap) => {
-                static TOLD: AtomicBool = AtomicBool::new(false);
-                if !TOLD.swap(true, Ordering::Relaxed) {
+                if !KBM_STATE.told_keyboard_state.swap(true, Ordering::Relaxed) {
                     log!("input: the game reads GetKeyboardState (keyboard active={})", snap.keyboard.active);
                 }
                 let buf = unsafe { std::slice::from_raw_parts_mut(out, 256) };

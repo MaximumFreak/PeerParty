@@ -87,12 +87,67 @@ pub fn remote_storage() -> Vec<(&'static str, usize)> {
     ]
 }
 
+fn init_reads() -> Mutex<HashMap<u64, Vec<u8>>> {
+    Mutex::new("steam.remote.reads", HashMap::new())
+}
+
+fn init_streams() -> Mutex<HashMap<u64, (String, Vec<u8>)>> {
+    Mutex::new("steam.remote.streams", HashMap::new())
+}
+
+fn init_names() -> Mutex<HashMap<String, CString>> {
+    Mutex::new("steam.remote.names", HashMap::new())
+}
+
+/// Consolidated runtime state for Steam Remote Storage redirection.
+///
+/// # Lock ordering
+/// `reads` (`steam.remote.reads`), `streams` (`steam.remote.streams`), and `names`
+/// (`steam.remote.names`) are independent leaf mutexes; never hold more than one at a
+/// time, and never hold any of them across filesystem I/O. `told`, `noted`, and
+/// `next_stream` are lock-free atomics.
+struct RemoteState {
+    told: AtomicBool,
+    noted: AtomicBool,
+    /// Async reads done, waiting for `FileReadAsyncComplete`: call -> the bytes read.
+    reads: LazyLock<Mutex<HashMap<u64, Vec<u8>>>>,
+    /// Write streams open: handle -> (the game's name, the bytes so far).
+    streams: LazyLock<Mutex<HashMap<u64, (String, Vec<u8>)>>>,
+    next_stream: AtomicU64,
+    /// Names handed out by `GetFileNameAndSize`: the game reads them after the call.
+    names: LazyLock<Mutex<HashMap<String, CString>>>,
+}
+
+impl RemoteState {
+    const fn new() -> Self {
+        Self {
+            told: AtomicBool::new(false),
+            noted: AtomicBool::new(false),
+            reads: LazyLock::new(init_reads),
+            streams: LazyLock::new(init_streams),
+            next_stream: AtomicU64::new(0x5050_0000_0000_0001),
+            names: LazyLock::new(init_names),
+        }
+    }
+
+    #[cfg(test)]
+    #[allow(dead_code)]
+    fn reset(&self) {
+        self.told.store(false, Ordering::Relaxed);
+        self.noted.store(false, Ordering::Relaxed);
+        crate::sys::lock(&self.reads).clear();
+        crate::sys::lock(&self.streams).clear();
+        crate::sys::lock(&self.names).clear();
+    }
+}
+
+static STATE: RemoteState = RemoteState::new();
+
 /// A later player's folder for its files; None in player 1's copy.
 fn dir() -> Option<PathBuf> {
     let (slot, player) = crate::saves::vfs_slot_player_dir().filter(|(slot, _)| *slot != 0)?;
     let d = player.join(peerparty_protocol::saves::STEAM_REMOTE);
-    static TOLD: AtomicBool = AtomicBool::new(false);
-    if !TOLD.swap(true, Ordering::Relaxed) {
+    if !STATE.told.swap(true, Ordering::Relaxed) {
         log!(
             "steam-remote: player {}'s Steam Remote Storage files are its own, in {}",
             slot + 1,
@@ -104,9 +159,8 @@ fn dir() -> Option<PathBuf> {
 
 /// Player 1 writes through Steam Remote Storage: noted, when watching.
 fn watched() {
-    static NOTED: AtomicBool = AtomicBool::new(false);
     if crate::saves::vfs_slot_player_dir().is_some_and(|(slot, _)| slot == 0)
-        && !NOTED.swap(true, Ordering::Relaxed)
+        && !STATE.noted.swap(true, Ordering::Relaxed)
     {
         crate::saves::vfs_note_steam_remote();
     }
@@ -267,10 +321,6 @@ vmethod! {
     }
 }
 
-/// Async reads done, waiting for `FileReadAsyncComplete`: call -> the bytes read.
-static READS: LazyLock<Mutex<HashMap<u64, Vec<u8>>>> =
-    LazyLock::new(|| Mutex::new("steam.remote.reads", Default::default()));
-
 vmethod! {
     fn v_read_async(this: usize, file: *const c_char, offset: u32, len: u32) -> u64 {
         let Some(d) = dir() else {
@@ -296,7 +346,7 @@ vmethod! {
         r.extend_from_slice(&(got.len() as u32).to_le_bytes());
         r.extend_from_slice(&[0u8; 4]);
         if result == RESULT_OK {
-            let mut reads = crate::sys::lock(&READS);
+            let mut reads = crate::sys::lock(&STATE.reads);
             // A game that never collects its reads mustn't keep them all.
             if reads.len() >= 64
                 && let Some(old) = reads.keys().min().copied()
@@ -318,7 +368,7 @@ vmethod! {
         if len > 0 && out.is_null() {
             return false;
         }
-        let Some(data) = crate::sys::lock(&READS).remove(&call) else { return false };
+        let Some(data) = crate::sys::lock(&STATE.reads).remove(&call) else { return false };
         let k = data.len().min(len as usize);
         if k > 0 {
             unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), out, k) };
@@ -365,11 +415,6 @@ vmethod! {
     }
 }
 
-/// Write streams open: handle -> (the game's name, the bytes so far).
-static STREAMS: LazyLock<Mutex<HashMap<u64, (String, Vec<u8>)>>> =
-    LazyLock::new(|| Mutex::new("steam.remote.streams", Default::default()));
-static NEXT_STREAM: AtomicU64 = AtomicU64::new(0x5050_0000_0000_0001);
-
 vmethod! {
     fn v_stream_open(this: usize, file: *const c_char) -> u64 {
         let Some(d) = dir() else {
@@ -380,13 +425,13 @@ vmethod! {
         if file_in(&d, &name).is_none() {
             return u64::MAX;
         }
-        let mut s = crate::sys::lock(&STREAMS);
+        let mut s = crate::sys::lock(&STATE.streams);
         if s.len() >= 16
             && let Some(old) = s.keys().min().copied()
         {
             s.remove(&old);
         }
-        let h = NEXT_STREAM.fetch_add(1, Ordering::Relaxed);
+        let h = STATE.next_stream.fetch_add(1, Ordering::Relaxed);
         s.insert(h, (name, Vec::new()));
         h
     }
@@ -398,7 +443,7 @@ vmethod! {
             return call_real!(this, "FileWriteStreamWriteChunk", fn(u64, *const u8, i32) -> bool, false, handle, data, len);
         }
         let Ok(n) = usize::try_from(len) else { return false };
-        let mut s = crate::sys::lock(&STREAMS);
+        let mut s = crate::sys::lock(&STATE.streams);
         let Some((_, buf)) = s.get_mut(&handle) else { return false };
         let Some(chunk) = (unsafe {
             crate::sys::ffi::bounded_bytes(data, n, MAX_FILE.saturating_sub(buf.len()))
@@ -415,7 +460,7 @@ vmethod! {
         let Some(d) = dir() else {
             return call_real!(this, "FileWriteStreamClose", fn(u64) -> bool, false, handle);
         };
-        let Some((name, buf)) = crate::sys::lock(&STREAMS).remove(&handle) else { return false };
+        let Some((name, buf)) = crate::sys::lock(&STATE.streams).remove(&handle) else { return false };
         write_file(&d, &name, &buf)
     }
 }
@@ -425,7 +470,7 @@ vmethod! {
         if dir().is_none() {
             return call_real!(this, "FileWriteStreamCancel", fn(u64) -> bool, false, handle);
         }
-        crate::sys::lock(&STREAMS).remove(&handle).is_some()
+        crate::sys::lock(&STATE.streams).remove(&handle).is_some()
     }
 }
 
@@ -496,10 +541,6 @@ vmethod! {
     }
 }
 
-/// Names handed out by `GetFileNameAndSize`: the game reads them after the call.
-static NAMES: LazyLock<Mutex<HashMap<String, CString>>> =
-    LazyLock::new(|| Mutex::new("steam.remote.names", Default::default()));
-
 vmethod! {
     fn v_name_and_size(this: usize, i: i32, size: *mut i32) -> *const c_char {
         let Some(d) = dir() else {
@@ -516,7 +557,7 @@ vmethod! {
         if !size.is_null() {
             unsafe { *size = i32::try_from(*len).unwrap_or(i32::MAX) };
         }
-        let mut names = crate::sys::lock(&NAMES);
+        let mut names = crate::sys::lock(&STATE.names);
         if let Some(c) = names.get(name) {
             return c.as_ptr();
         }

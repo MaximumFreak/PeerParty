@@ -61,17 +61,35 @@ struct ActiveOverride {
     dll64_a: Vec<u8>,
 }
 
-static OVERRIDE: OnceLock<Option<ActiveOverride>> = OnceLock::new();
-
 type QueryValueExW =
     unsafe extern "system" fn(isize, *const u16, *const u32, *mut u32, *mut u8, *mut u32) -> i32;
 type QueryValueExA =
     unsafe extern "system" fn(isize, *const u8, *const u32, *mut u32, *mut u8, *mut u32) -> i32;
 type NtQueryKeyFn = unsafe extern "system" fn(isize, u32, *mut u8, u32, *mut u32) -> i32;
 
-static QUERY_W: OnceLock<GenericDetour<QueryValueExW>> = OnceLock::new();
-static QUERY_A: OnceLock<GenericDetour<QueryValueExA>> = OnceLock::new();
-static NT_QUERY_KEY: OnceLock<Option<NtQueryKeyFn>> = OnceLock::new();
+/// Consolidated detours and override config for Steam `ActiveProcess` registry repair.
+///
+/// Lock discipline: completely lock-free (`OnceLock` slots initialized once) so registry
+/// queries never contend on a mutex.
+struct ActiveHooks {
+    override_cfg: OnceLock<Option<ActiveOverride>>,
+    query_w: OnceLock<GenericDetour<QueryValueExW>>,
+    query_a: OnceLock<GenericDetour<QueryValueExA>>,
+    nt_query_key: OnceLock<Option<NtQueryKeyFn>>,
+}
+
+impl ActiveHooks {
+    const fn new() -> Self {
+        Self {
+            override_cfg: OnceLock::new(),
+            query_w: OnceLock::new(),
+            query_a: OnceLock::new(),
+            nt_query_key: OnceLock::new(),
+        }
+    }
+}
+
+static HOOKS: ActiveHooks = ActiveHooks::new();
 
 thread_local! {
     static BUSY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -84,7 +102,7 @@ pub fn ensure() {
     if !crate::net::enabled() || crate::net::skip("steam") {
         return;
     }
-    let _ = OVERRIDE.get_or_init(detect_and_arm);
+    let _ = HOOKS.override_cfg.get_or_init(detect_and_arm);
 }
 
 fn detect_and_arm() -> Option<ActiveOverride> {
@@ -404,12 +422,12 @@ fn arm_query_hooks() -> usize {
         arm_one(
             lists,
             "RegQueryValueExW",
-            &QUERY_W,
+            &HOOKS.query_w,
             detour_query_w as QueryValueExW,
         ) + arm_one(
             lists,
             "RegQueryValueExA",
-            &QUERY_A,
+            &HOOKS.query_a,
             detour_query_a as QueryValueExA,
         )
     })
@@ -438,7 +456,7 @@ where
 }
 
 fn nt_query_key() -> Option<NtQueryKeyFn> {
-    *NT_QUERY_KEY.get_or_init(|| {
+    *HOOKS.nt_query_key.get_or_init(|| {
         let w = wide_nul("ntdll.dll");
         let ntdll = unsafe { GetModuleHandleW(w.as_ptr()) };
         if ntdll.is_null() {
@@ -544,7 +562,7 @@ crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_query_w(key: isize, name: *const u16, reserved: *const u32, kind: *mut u32, data: *mut u8, len: *mut u32) -> i32 {
         if !name.is_null()
             && !BUSY.with(|b| b.get())
-            && let Some(Some(ov)) = OVERRIDE.get()
+            && let Some(Some(ov)) = HOOKS.override_cfg.get()
             && let Some(s) = read::wstr(name as usize)
             && let Some(field) = field_of(&s)
         {
@@ -565,7 +583,10 @@ crate::sys::ffi::ffi_fn! {
                 };
             }
         }
-        unsafe { QUERY_W.get().unwrap().call(key, name, reserved, kind, data, len) }
+        let Some(detour) = HOOKS.query_w.get() else {
+            return 1;
+        };
+        unsafe { detour.call(key, name, reserved, kind, data, len) }
     }
 }
 
@@ -573,7 +594,7 @@ crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_query_a(key: isize, name: *const u8, reserved: *const u32, kind: *mut u32, data: *mut u8, len: *mut u32) -> i32 {
         if !name.is_null()
             && !BUSY.with(|b| b.get())
-            && let Some(Some(ov)) = OVERRIDE.get()
+            && let Some(Some(ov)) = HOOKS.override_cfg.get()
             && let Some(s) = read::cstr(name as usize)
             && let Some(field) = field_of(&s)
         {
@@ -588,7 +609,10 @@ crate::sys::ffi::ffi_fn! {
                 };
             }
         }
-        unsafe { QUERY_A.get().unwrap().call(key, name, reserved, kind, data, len) }
+        let Some(detour) = HOOKS.query_a.get() else {
+            return 1;
+        };
+        unsafe { detour.call(key, name, reserved, kind, data, len) }
     }
 }
 

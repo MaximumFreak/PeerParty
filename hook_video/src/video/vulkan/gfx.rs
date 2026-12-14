@@ -914,7 +914,7 @@ pub(super) fn draw(queue: usize, info: &PresentInfo) -> Option<u64> {
     if info.swap_count == 0 {
         return None;
     }
-    let mut w = crate::sys::lock(&WORLD);
+    let mut w = crate::sys::lock(&STATE.world);
     let (dev, family) = *w.queues.get(&queue)?;
     let swap_id = unsafe { *info.swaps };
     let index = unsafe { *info.indices } as usize;
@@ -1070,7 +1070,7 @@ pub(super) fn draw(queue: usize, info: &PresentInfo) -> Option<u64> {
     if submit_res != 0 {
         // The fence was reset for this submit and nothing will signal it now: a signalled
         // one takes its place, or every later use of this entry would wait a second on it.
-        let mut w = crate::sys::lock(&WORLD);
+        let mut w = crate::sys::lock(&STATE.world);
         if let Some(d) = w.devices.get_mut(&dev)
             && let Some(fx) = d.funcs.as_ref()
         {

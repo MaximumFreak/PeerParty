@@ -384,7 +384,7 @@ pub(super) unsafe fn get_images(
         return None;
     }
     let images = {
-        let w = crate::sys::lock(&WORLD);
+        let w = crate::sys::lock(&STATE.world);
         w.virtual_swaps.get(&swapchain)?.vk_images()
     };
     Some(unsafe { copy_swapchain_images(&images, p_count, p_images) })
@@ -420,7 +420,7 @@ impl AcquireDriver for WinAcquireDriver {
         start: Instant,
         timeout_ns: u64,
     ) -> AcquireAttempt<Self::SignalCtx, Self::WaitCtx> {
-        let mut w = crate::sys::lock(&WORLD);
+        let mut w = crate::sys::lock(&STATE.world);
         let world = &mut *w;
         let Some(vsc) = world.virtual_swaps.get_mut(&self.swapchain) else {
             return AcquireAttempt::OutOfDate;
@@ -583,7 +583,7 @@ impl AcquireDriver for WinAcquireDriver {
     }
 
     fn cancel_acquired(&mut self, slot_idx: usize) {
-        let mut w = crate::sys::lock(&WORLD);
+        let mut w = crate::sys::lock(&STATE.world);
         if let Some(vsc) = w.virtual_swaps.get_mut(&self.swapchain) {
             vsc.core.cancel_acquired(slot_idx);
         }
@@ -604,7 +604,7 @@ pub(super) unsafe fn acquire(
         return None;
     }
     {
-        let w = crate::sys::lock(&WORLD);
+        let w = crate::sys::lock(&STATE.world);
         if !w.virtual_swaps.contains_key(&swapchain) {
             return None;
         }
@@ -623,7 +623,7 @@ pub(super) unsafe fn acquire(
 /// clears `acquired` so the caller can return `VK_ERROR_OUT_OF_DATE_KHR` without drawing
 /// or consuming the game's wait semaphores.
 pub(super) fn check_presentable(swapchain: u64, slot_idx: usize) -> bool {
-    let mut w = crate::sys::lock(&WORLD);
+    let mut w = crate::sys::lock(&STATE.world);
     let Some(vsc) = w.virtual_swaps.get_mut(&swapchain) else {
         return false;
     };
@@ -764,7 +764,7 @@ pub(super) fn present_slot(
     need_signal_sem: bool,
 ) -> (i32, Option<u64>) {
     let prep = {
-        let mut w = crate::sys::lock(&WORLD);
+        let mut w = crate::sys::lock(&STATE.world);
         let Some(&(dev, family)) = w.queues.get(&queue) else {
             return (VK_ERROR_OUT_OF_DATE_KHR, None);
         };
@@ -827,7 +827,7 @@ pub(super) fn present_slot(
     .is_some();
 
     {
-        let mut w = crate::sys::lock(&WORLD);
+        let mut w = crate::sys::lock(&STATE.world);
         if let Some(vsc) = w.virtual_swaps.get_mut(&swapchain) {
             vsc.core.complete_present(slot_idx, submit_ok, true, false);
         }

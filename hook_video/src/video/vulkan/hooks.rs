@@ -141,12 +141,12 @@ impl PresentClock {
 ///
 /// # Lock ordering
 /// Never acquire locks in reverse of this order:
-/// 1. `LOADING` (in `vulkan::mod`, cold hook-installation serialization)
+/// 1. `STATE.loading` (in `vulkan::mod`, cold hook-installation serialization)
 /// 2. `HOOK_LOCK` (`sys::hook::with_lock`) -> `HOOKS.patched`
-/// 3. `WORLD` (devices, queues, swapchains, virtual swapchains) -> `HOOKS.windows.windows`
+/// 3. `STATE.world` (devices, queues, swapchains, virtual swapchains) -> `HOOKS.windows.windows`
 /// 4. `HOOKS.queue_devs` / `HOOKS.dispatch` internal overflow locks (cold-path mutations
 ///    only; hot-path lookups are lock-free)
-/// 5. `virtual_swapchain` per-queue submit locks (never held while acquiring `WORLD`)
+/// 5. `virtual_swapchain` per-queue submit locks (never held while acquiring `STATE.world`)
 ///
 /// `HOOKS.windows.surfaces` is a leaf lock and never nests any other lock.
 pub(super) struct HookState {
@@ -599,7 +599,7 @@ pub(super) fn creating_device(
             .then(|| vkcapture::VkCapture::new(vkcapture::luid(phys), can_capture, can_timeline));
         let mut dev_state = Dev::new(phys, capture);
         dev_state.default_queue_family = default_queue_family;
-        crate::sys::lock(&WORLD).devices.insert(d, dev_state);
+        crate::sys::lock(&STATE.world).devices.insert(d, dev_state);
     }
     r
 }
@@ -623,7 +623,9 @@ pub(super) fn note_queue(out: *mut usize, dev: usize, family: u32) {
     if !out.is_null() {
         let q = unsafe { *out };
         if q != 0 {
-            crate::sys::lock(&WORLD).queues.insert(q, (dev, family));
+            crate::sys::lock(&STATE.world)
+                .queues
+                .insert(q, (dev, family));
             HOOKS.queue_devs.insert(q, dev);
             virtual_swapchain::ensure_queue_submit_lock(q);
         }
@@ -664,7 +666,7 @@ crate::sys::ffi::ffi_fn! {
 
 /// The image usages `surface` supports for swap chains of `dev` (None when not known).
 pub(super) fn surface_usage(dev: usize, surface: u64) -> Option<u32> {
-    let phys = crate::sys::lock(&WORLD).devices.get(&dev)?.phys;
+    let phys = crate::sys::lock(&STATE.world).devices.get(&dev)?.phys;
     type Caps = unsafe extern "system" fn(usize, u64, *mut [u32; 13]) -> i32;
     let caps: Caps = unsafe {
         std::mem::transmute(com::proc(
@@ -687,7 +689,11 @@ pub(super) fn preferred_present_mode(dev: usize, surface: u64, given_mode: u32) 
     {
         return given_mode;
     }
-    let Some(phys) = crate::sys::lock(&WORLD).devices.get(&dev).map(|d| d.phys) else {
+    let Some(phys) = crate::sys::lock(&STATE.world)
+        .devices
+        .get(&dev)
+        .map(|d| d.phys)
+    else {
         return given_mode;
     };
     type GetModes = unsafe extern "system" fn(usize, u64, *mut u32, *mut u32) -> i32;
@@ -737,7 +743,7 @@ pub(super) fn creating_swapchain(
     // clear `old` so the Vulkan driver never receives our synthetic handle.
     let old_was_virtual =
         if given.old != 0 && virtual_swapchain::HAS_VIRTUAL_SWAPCHAIN.load(Ordering::Acquire) {
-            let mut w = crate::sys::lock(&WORLD);
+            let mut w = crate::sys::lock(&STATE.world);
             if let Some(old_vsc) = w.virtual_swaps.get_mut(&given.old) {
                 old_vsc.retire();
                 true
@@ -750,7 +756,7 @@ pub(super) fn creating_swapchain(
 
     if !out.is_null() && virtual_swapchain::should_try() {
         let created = std::panic::catch_unwind(|| {
-            let mut w = crate::sys::lock(&WORLD);
+            let mut w = crate::sys::lock(&STATE.world);
             virtual_swapchain::VirtualSwapchain::try_create(&mut w, dev, &given)
         })
         .ok()
@@ -769,7 +775,7 @@ pub(super) fn creating_swapchain(
                 s.targets = vec![(0, 0); images.len()];
                 s.images = images;
                 s.capturable = true;
-                crate::sys::lock(&WORLD).swaps.insert(handle, s);
+                crate::sys::lock(&STATE.world).swaps.insert(handle, s);
                 note_window(handle, hwnd);
             });
             unsafe { *out = handle };
@@ -849,7 +855,7 @@ pub(super) fn note_swapchain(dev: usize, swap: u64, info: &SwapchainInfo) {
             }
         );
     }
-    crate::sys::lock(&WORLD).swaps.insert(swap, s);
+    crate::sys::lock(&STATE.world).swaps.insert(swap, s);
     note_window(swap, hwnd);
 }
 
@@ -994,7 +1000,7 @@ crate::sys::ffi::ffi_fn! {
 /// the real driver's `vkDestroySwapchainKHR`).
 pub(super) fn forget_swapchain(dev: usize, swap: u64) -> bool {
     forget_window(&[swap]);
-    let mut w = crate::sys::lock(&WORLD);
+    let mut w = crate::sys::lock(&STATE.world);
     let world = &mut *w;
     let vsc = world.virtual_swaps.remove(&swap);
     let was_virtual = vsc.is_some();
@@ -1047,7 +1053,7 @@ crate::sys::ffi::ffi_fn! {
 /// what it knew of its queues and swap chains.
 pub(super) fn forget_device(dev: usize) {
     let (d, swaps, vswaps, removed_queues) = {
-        let mut w = crate::sys::lock(&WORLD);
+        let mut w = crate::sys::lock(&STATE.world);
         let Some(d) = w.devices.remove(&dev) else {
             return;
         };
@@ -1157,7 +1163,7 @@ pub(super) fn presenting(
         let mut virtual_items: Vec<(usize, u64, usize)> = Vec::new();
         let mut real_indices: Vec<usize> = Vec::new();
         {
-            let w = crate::sys::lock(&WORLD);
+            let w = crate::sys::lock(&STATE.world);
             for idx in 0..count {
                 let sc = unsafe { *i.swaps.add(idx) };
                 let img_idx = unsafe { *i.indices.add(idx) } as usize;

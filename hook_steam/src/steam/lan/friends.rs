@@ -6,10 +6,9 @@ use peerparty_core::PeerId;
 use peerparty_core::sync::traced::Mutex;
 
 use super::{
-    BOOK, FRIEND_FLAG_IMMEDIATE, FriendGameInfo, GAME_OVERLAY_ACTIVATED, KEY_PREFIX,
-    KEY_STEAM_LOBBY, KEY_TICKETS, ME, MY_PRESENCE, ON, PERSONA_ONLINE, RELATIONSHIP_FRIEND, app_id,
-    bytes, c_str, ids_in_text, lan_friends, lan_peer, method_of, my_connect, my_steam_id, real,
-    real_steam_client, steam_id,
+    FRIEND_FLAG_IMMEDIATE, FriendGameInfo, GAME_OVERLAY_ACTIVATED, KEY_PREFIX, KEY_STEAM_LOBBY,
+    KEY_TICKETS, PERSONA_ONLINE, RELATIONSHIP_FRIEND, STATE, app_id, bytes, c_str, ids_in_text,
+    lan_friends, lan_peer, method_of, my_connect, my_steam_id, real, real_steam_client, steam_id,
 };
 use crate::log;
 use crate::net;
@@ -328,14 +327,15 @@ crate::sys::ffi::ffi_fn! {
 
 /// Tells the LAN our rich presence, our SteamID and the Steam lobby we're in.
 pub fn publish_presence() {
-    let mut kv: Vec<(String, String)> = MY_PRESENCE
+    let mut kv: Vec<(String, String)> = STATE
+        .my_presence
         .lock()
         .iter()
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
     {
-        let mut b = crate::sys::lock(&BOOK);
-        b.mine = ME.load(Ordering::Relaxed);
+        let mut b = crate::sys::lock(&STATE.book);
+        b.mine = STATE.me.load(Ordering::Relaxed);
         kv.extend(b.presence());
     }
     if let Some(lobby) = crate::steam::mm::own_lobby_id() {
@@ -357,7 +357,7 @@ crate::sys::ffi::ffi_fn! {
             let v = crate::sys::read::cstr(value as usize).unwrap_or_default();
             log!("steam-lan rich presence {k} = {v}");
             {
-                let mut p = crate::sys::lock(&MY_PRESENCE);
+                let mut p = crate::sys::lock(&STATE.my_presence);
                 if v.is_empty() {
                     p.remove(&k);
                 } else {
@@ -379,7 +379,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "C" fn clear_rich_presence(this: usize) {
-        crate::sys::lock(&MY_PRESENCE).clear();
+        crate::sys::lock(&STATE.my_presence).clear();
         publish_presence();
         real_call!(
             "SteamAPI_ISteamFriends_ClearRichPresence",
@@ -460,7 +460,7 @@ crate::sys::ffi::ffi_fn! {
 /// The game hears PeerParty's overlay open and close as Steam's (`GameOverlayActivated_t`),
 /// so it pauses or frees the cursor the way it does for Steam's.
 pub fn overlay_activated(active: bool) {
-    if !ON.load(Ordering::Relaxed) {
+    if !STATE.on.load(Ordering::Relaxed) {
         return;
     }
     #[repr(C)]

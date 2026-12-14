@@ -4,7 +4,36 @@ use std::sync::atomic::Ordering;
 use peerparty_core::PeerId;
 use peerparty_core::sync::Mutex;
 
-use super::{BOOK, ME, OWN_CHECKED, publish_presence, real};
+use super::{STATE as LAN, publish_presence, real};
+
+/// Consolidated config and diagnostic dump state for SteamID mapping.
+///
+/// # Lock ordering
+/// `dump_seen` and `dump_last` are independent leaf mutexes never held across
+/// `LAN.book` or logging. All `OnceLock` fields are lock-free after first init.
+struct IdsState {
+    accounts_on: std::sync::OnceLock<bool>,
+    dump_max: std::sync::OnceLock<usize>,
+    dump_seen: Mutex<Option<HashMap<String, usize>>>,
+    dump_last: Mutex<Option<HashMap<String, (String, usize)>>>,
+    own_id_on: std::sync::OnceLock<bool>,
+    app_id: std::sync::OnceLock<u32>,
+}
+
+impl IdsState {
+    const fn new() -> Self {
+        Self {
+            accounts_on: std::sync::OnceLock::new(),
+            dump_max: std::sync::OnceLock::new(),
+            dump_seen: Mutex::new(None),
+            dump_last: Mutex::new(None),
+            own_id_on: std::sync::OnceLock::new(),
+            app_id: std::sync::OnceLock::new(),
+        }
+    }
+}
+
+static IDS: IdsState = IdsState::new();
 use crate::log;
 use crate::net;
 use crate::steam::obj::{call_flat_id, call_real};
@@ -18,15 +47,15 @@ pub(super) fn lan_steam_id(peer: PeerId) -> u64 {
 
 /// The SteamID book, worked out again when presence may have changed.
 pub(super) fn book() -> peerparty_core::sync::traced::MutexGuard<'static, crate::steam::ids::Book> {
-    let mut b = crate::sys::lock(&BOOK);
+    let mut b = crate::sys::lock(&LAN.book);
     if b.stale()
         && let Some(lan) = net::lan()
     {
-        b.mine = ME.load(Ordering::Relaxed);
+        b.mine = LAN.me.load(Ordering::Relaxed);
         if b.refresh(lan).clashed_now {
             drop(b);
             publish_presence();
-            b = crate::sys::lock(&BOOK);
+            b = crate::sys::lock(&LAN.book);
         }
     }
     b
@@ -34,7 +63,7 @@ pub(super) fn book() -> peerparty_core::sync::traced::MutexGuard<'static, crate:
 
 /// Presence or players changed: work the SteamIDs out again on the next look.
 pub fn ids_changed() {
-    crate::sys::lock(&BOOK).dirty = true;
+    crate::sys::lock(&LAN.book).dirty = true;
 }
 
 /// A peer's SteamID as this game knows it: the one it goes by on the network, or its
@@ -58,8 +87,7 @@ pub fn steam_id(peer: PeerId) -> u64 {
 /// that two players share is usually small (a few hex digits), and as 4 bytes it turns
 /// up in ordinary game data, which swapping would corrupt.
 pub(super) fn accounts_on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
+    *IDS.accounts_on.get_or_init(|| {
         let on = crate::config::HookConfig::global().steam_accounts == Some(true);
         if on {
             log!("steam-lan account IDs in packets are swapped too on a SteamID clash (PEERPARTY_STEAM_ACCOUNTS=1)");
@@ -72,8 +100,7 @@ pub(super) fn accounts_on() -> bool {
 /// in hex, with every SteamID or account ID found in them and how it's encoded. A
 /// diagnostic for games whose players end up mixed up; off by default.
 pub(super) fn dump_max() -> usize {
-    static MAX: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *MAX.get_or_init(|| {
+    *IDS.dump_max.get_or_init(|| {
         let v = crate::config::HookConfig::global().steam_dump.clone();
         let n = match v.trim() {
             "" | "0" => 0,
@@ -96,7 +123,6 @@ pub fn dump(what: &str, peer: Option<PeerId>, data: &[u8]) {
     if max == 0 {
         return;
     }
-    static SEEN: Mutex<Option<HashMap<String, usize>>> = Mutex::new(None);
     let ids = book().all_ids();
     let mut all = ids.clone();
     all.push(my_steam_id());
@@ -104,7 +130,7 @@ pub fn dump(what: &str, peer: Option<PeerId>, data: &[u8]) {
     all.dedup();
     let found = crate::steam::ids::find_ids(data, &all);
     let k = {
-        let mut g = crate::sys::lock(&SEEN);
+        let mut g = crate::sys::lock(&IDS.dump_seen);
         let c = g
             .get_or_insert_with(HashMap::new)
             .entry(what.to_string())
@@ -135,9 +161,8 @@ pub fn dump_answer(what: &str, answer: impl FnOnce() -> String) {
     if max == 0 {
         return;
     }
-    static LAST: Mutex<Option<HashMap<String, (String, usize)>>> = Mutex::new(None);
     let answer = answer();
-    let mut g = crate::sys::lock(&LAST);
+    let mut g = crate::sys::lock(&IDS.dump_last);
     let e = g
         .get_or_insert_with(HashMap::new)
         .entry(what.to_string())
@@ -207,7 +232,7 @@ pub fn peer_of(id: u64) -> Option<PeerId> {
     }
     // Our network SteamID, should the game have picked it up.
     if let Some(lan) =
-        net::lan().filter(|l| id == lan_steam_id(l.me()) && crate::sys::lock(&BOOK).clashed)
+        net::lan().filter(|l| id == lan_steam_id(l.me()) && crate::sys::lock(&LAN.book).clashed)
     {
         return Some(lan.me());
     }
@@ -246,10 +271,10 @@ pub(super) fn resolve_steam_id(
 /// If our SteamID settled before `ISteamUser` was seen (possible on a second+ copy),
 /// finish wiring `steamown` once `steam_api`'s real SteamID can be read.
 pub(crate) fn sync_own_id() {
-    if OWN_CHECKED.load(Ordering::Acquire) {
+    if LAN.own_checked.load(Ordering::Acquire) {
         return;
     }
-    let known = ME.load(Ordering::Relaxed);
+    let known = LAN.me.load(Ordering::Relaxed);
     if known == 0 || crate::steam::obj::seen("SteamUser").is_none() {
         return;
     }
@@ -257,9 +282,9 @@ pub(crate) fn sync_own_id() {
         if game != known {
             crate::steam::own::set(known, game);
         }
-        OWN_CHECKED.store(true, Ordering::Release);
+        LAN.own_checked.store(true, Ordering::Release);
     } else if crate::steam::client_started() {
-        OWN_CHECKED.store(true, Ordering::Release);
+        LAN.own_checked.store(true, Ordering::Release);
     }
 }
 
@@ -269,7 +294,7 @@ pub(crate) fn sync_own_id() {
 /// kept (`steamid` mode, `own_id_on`), the one steam_api gives. A LAN one for a second
 /// copy, and for a dedicated server (which never holds the PC's first slot).
 pub fn my_steam_id() -> u64 {
-    let known = ME.load(Ordering::Relaxed);
+    let known = LAN.me.load(Ordering::Relaxed);
     if known != 0 {
         sync_own_id();
         return known;
@@ -302,12 +327,12 @@ pub fn my_steam_id() -> u64 {
         && crate::steam::obj::seen("SteamUser").is_some()
         && crate::steam::client_started();
     if real.is_some() || !first || no_real_needed {
-        ME.store(id, Ordering::Relaxed);
+        LAN.me.store(id, Ordering::Relaxed);
         if real.is_some() {
-            OWN_CHECKED.store(true, Ordering::Release);
+            LAN.own_checked.store(true, Ordering::Release);
         }
         {
-            let mut b = crate::sys::lock(&BOOK);
+            let mut b = crate::sys::lock(&LAN.book);
             b.mine = id;
             b.dirty = true;
         }
@@ -363,8 +388,7 @@ pub fn my_steam_id() -> u64 {
 /// game) `lan` always, `official` never, `auto` (the default) unless the Steam
 /// client is in the game, whose SteamIDs are each player's own already.
 pub(crate) fn own_id_on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
+    *IDS.own_id_on.get_or_init(|| {
         let mode = crate::config::HookConfig::global().mode_text("steamid");
         let (on, why) = match mode.as_str() {
             "lan" | "on" | "own" | "1" => (true, "steamid mode lan"),
@@ -446,8 +470,7 @@ pub(super) fn lan_friends() -> Vec<(PeerId, String)> {
 /// 24 bits (Steam sets both for a game it starts), else a `steam_appid.txt` in the
 /// working folder or beside the exe (where steam_api itself looks). Found once.
 pub fn app_id() -> u32 {
-    static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *ID.get_or_init(|| {
+    *IDS.app_id.get_or_init(|| {
         let env = |k: &str| {
             std::env::var(k)
                 .ok()

@@ -154,6 +154,32 @@ pub(super) struct RawDevice {
 
 pub(super) const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
 
+/// Consolidated lock-free log-once flags and WOW64 cache for Raw Input hooks.
+///
+/// Lock discipline: completely lock-free (`AtomicBool` + `OnceLock`) so Raw Input
+/// filtering never blocks on a mutex.
+struct RawState {
+    standby_raw_told: AtomicBool,
+    dropped_list_told: AtomicBool,
+    keyboard_read_told: AtomicBool,
+    mouse_read_told: AtomicBool,
+    wow64: OnceLock<bool>,
+}
+
+impl RawState {
+    const fn new() -> Self {
+        Self {
+            standby_raw_told: AtomicBool::new(false),
+            dropped_list_told: AtomicBool::new(false),
+            keyboard_read_told: AtomicBool::new(false),
+            mouse_read_told: AtomicBool::new(false),
+            wow64: OnceLock::new(),
+        }
+    }
+}
+
+static STATE: RawState = RawState::new();
+
 thread_local! {
     /// Inside `raw_device_list` on this thread: a hook of another program's on what the
     /// filter calls (an overlay's, of the HID functions) asked for the list again. That
@@ -250,8 +276,7 @@ crate::sys::ffi::ffi_fn! {
                 if !snap.any_pad_connected() {
                     XINPUT_STATE.was_standby.store(true, Ordering::Relaxed);
                 }
-                static STANDBY_RAW_TOLD: AtomicBool = AtomicBool::new(false);
-                if !STANDBY_RAW_TOLD.swap(true, Ordering::Relaxed) {
+                if !STATE.standby_raw_told.swap(true, Ordering::Relaxed) {
                     log!("input: Raw Input's device list exposing cloaked &IG_ carrier anchor (handle=0x{:x})", chosen as usize);
                 }
             }
@@ -261,8 +286,7 @@ crate::sys::ffi::ffi_fn! {
             device::set_standby_anchor(None);
             0
         };
-        static TOLD: AtomicBool = AtomicBool::new(false);
-        let log_dropped = !TOLD.load(Ordering::Relaxed);
+        let log_dropped = !STATE.dropped_list_told.load(Ordering::Relaxed);
         let before = all.len();
         let mut dropped = Vec::new();
         all.retain(|d| match d.kind {
@@ -288,7 +312,7 @@ crate::sys::ffi::ffi_fn! {
             }
             _ => true,
         });
-        if before != all.len() && !TOLD.swap(true, Ordering::Relaxed) {
+        if before != all.len() && !STATE.dropped_list_told.swap(true, Ordering::Relaxed) {
             log!("input: Raw Input's device list leaves out {} other players' controllers ({})", before - all.len(), dropped.join(", "));
         }
         let n = all.len() as u32;
@@ -426,8 +450,7 @@ fn keep_raw_with(report: &mut [u8], header: usize, pol: &Policy) -> bool {
                 }
             }
             RIM_TYPEKEYBOARD => {
-                static TOLD: AtomicBool = AtomicBool::new(false);
-                if !TOLD.swap(true, Ordering::Relaxed) {
+                if !STATE.keyboard_read_told.swap(true, Ordering::Relaxed) {
                     log!(
                         "input: the game reads Raw Input keyboard (active={}, device_key={:#x})",
                         snap.keyboard.active,
@@ -445,8 +468,7 @@ fn keep_raw_with(report: &mut [u8], header: usize, pol: &Policy) -> bool {
                 }
             }
             RIM_TYPEMOUSE => {
-                static TOLD: AtomicBool = AtomicBool::new(false);
-                if !TOLD.swap(true, Ordering::Relaxed) {
+                if !STATE.mouse_read_told.swap(true, Ordering::Relaxed) {
                     log!(
                         "input: the game reads Raw Input mouse (active={}, device_key={:#x})",
                         snap.mouse.active,
@@ -500,8 +522,7 @@ fn keep_raw_with(report: &mut [u8], header: usize, pol: &Policy) -> bool {
 
 /// Whether this is a 32-bit process on 64-bit Windows (WOW64, on x64 or Arm).
 pub(super) fn wow64() -> bool {
-    static WOW: OnceLock<bool> = OnceLock::new();
-    *WOW.get_or_init(|| {
+    *STATE.wow64.get_or_init(|| {
         if size_of::<usize>() == 8 {
             return false;
         }
