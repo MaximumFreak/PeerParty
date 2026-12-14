@@ -8,6 +8,13 @@
 //! and acquired / released around the draw; `release_buffers` lets them go before the
 //! game resizes its swap chain.
 
+#[path = "d3d12_com.rs"]
+pub(super) mod d3d12_com;
+
+use peerparty_base::com::d3d11::{
+    ID3D11Device, ID3D11DeviceContext, ID3D11RenderTargetView, ID3D11Texture2D,
+};
+use peerparty_base::com::{ComIid, ComPtr, ComRef, Guid, IUnknown};
 use peerparty_base::sync::traced::Mutex;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -15,13 +22,14 @@ use std::sync::{Once, OnceLock};
 
 use retour::GenericDetour;
 
-use super::com::{
-    self, Guid, IID_ID3D11ON12DEVICE, IID_ID3D11TEXTURE2D, IID_ID3D12COMMANDQUEUE,
-    IID_ID3D12DEVICE, IID_ID3D12RESOURCE, release, vcall,
-};
+use super::com;
 use super::{Frame, d3d11};
 use crate::log;
 use crate::sys::hook::with_lock;
+use d3d12_com::{
+    D3d11On12DeviceExt, D3d12CommandQueueExt, D3d12DeviceExt, DxgiSwapChain3Ext, ID3D11On12Device,
+    ID3D12CommandQueue, ID3D12Device, ID3D12Resource, IDXGISwapChain3,
+};
 
 type Execute = unsafe extern "system" fn(usize, u32, *const usize);
 
@@ -261,29 +269,23 @@ fn install_now() {
     };
     let create: Create = unsafe { std::mem::transmute(f) };
     let mut dev = 0usize;
-    if unsafe { create(0, 0xb000, &IID_ID3D12DEVICE, &mut dev) } < 0 || dev == 0 {
+    let hr = unsafe { create(0, 0xb000, &ID3D12Device::IID, &mut dev) };
+    let Some(dev) = (if hr >= 0 {
+        unsafe { ComPtr::<ID3D12Device>::from_raw(dev) }
+    } else {
+        None
+    }) else {
         log!("present: no throwaway D3D12 device; D3D12 games can't show the overlay inside");
         return;
-    }
+    };
     // D3D12_COMMAND_QUEUE_DESC: type DIRECT, priority, flags, node mask.
     let desc = [0u32; 4];
-    let mut queue = 0usize;
-    // ID3D12Device::CreateCommandQueue is slot 8.
-    if vcall!(
-        dev,
-        8,
-        fn(*const u32, *const Guid, *mut usize) -> i32,
-        desc.as_ptr(),
-        &IID_ID3D12COMMANDQUEUE,
-        &mut queue
-    ) < 0
-    {
-        release(dev);
+    let Ok(queue) = dev.create_command_queue(&desc) else {
         return;
-    }
-    let addr = com::slot(queue, 10);
-    release(queue);
-    release(dev);
+    };
+    let addr = com::slot(queue.as_raw(), 10);
+    drop(queue);
+    drop(dev);
     with_lock(|| {
         let target: Execute = unsafe { std::mem::transmute(addr) };
         match unsafe { GenericDetour::new(target, execute_hook as Execute) } {
@@ -315,9 +317,10 @@ fn note_queue(queue: usize) {
     if STATE.is_direct(queue) || STATE.is_ignored(queue) {
         return;
     }
-    // ID3D12CommandQueue::GetDesc (slot 18) returns its struct through a hidden pointer.
-    let mut desc = [0u32; 4];
-    vcall!(queue, 18, fn(*mut u32) -> *mut u32, desc.as_mut_ptr());
+    let Some(queue_ref) = (unsafe { ComRef::<ID3D12CommandQueue>::from_raw(queue) }) else {
+        return;
+    };
+    let desc = queue_ref.desc();
     if desc[0] != 0 {
         STATE.mark_ignored(queue);
         return; // not a direct queue
@@ -327,59 +330,45 @@ fn note_queue(queue: usize) {
         if q.contains(queue) {
             return;
         }
-        let mut dev = 0usize;
-        // ID3D12DeviceChild::GetDevice is slot 7.
-        if vcall!(
-            queue,
-            7,
-            fn(*const Guid, *mut usize) -> i32,
-            &IID_ID3D12DEVICE,
-            &mut dev
-        ) < 0
-        {
+        let Some(dev) = queue_ref.device() else {
             return;
-        }
-        vcall!(queue, 1, fn() -> u32);
-        let old = q.insert(queue, dev);
+        };
+        let old = q.insert(queue_ref.to_owned_ptr().into_raw(), dev.as_raw());
         q.sync_direct(&STATE.direct);
         STATE.has_queues.store(!q.is_empty(), Ordering::Release);
         (old, dev)
     };
-    release(dev);
+    drop(dev);
     if let Some(old) = old {
-        release(old);
+        drop(unsafe { ComPtr::<ID3D12CommandQueue>::from_raw(old) });
     }
 }
 
 /// An `AddRef`'d `ID3D12CommandQueue` reference, released on drop.
-pub struct QueueRef(usize);
+pub struct QueueRef(ComPtr<ID3D12CommandQueue>);
 
 impl QueueRef {
     pub fn raw(&self) -> usize {
-        self.0
-    }
-}
-
-impl Drop for QueueRef {
-    fn drop(&mut self) {
-        release(self.0);
+        self.0.as_raw()
     }
 }
 
 /// A swap chain was made on `device` (fullscreen.rs's CreateSwapChain hooks): for
 /// Direct3D 12 that's the queue it presents on, which it doesn't hand back later.
 pub fn note_swap(swap: usize, device: usize) {
-    if swap == 0 || device == 0 {
+    if swap == 0 {
         return;
     }
-    let queue = com::query(device, &IID_ID3D12COMMANDQUEUE);
-    if queue == 0 {
+    let Some(device_ref) = (unsafe { ComRef::<IUnknown>::from_raw(device) }) else {
         return;
-    }
-    STATE.unignore(queue);
+    };
+    let Some(queue) = device_ref.query::<ID3D12CommandQueue>() else {
+        return;
+    };
+    STATE.unignore(queue.as_raw());
     let (old, changed) = {
         let mut q = crate::sys::lock(&STATE.swap_queues);
-        let res = q.upsert(swap, queue);
+        let res = q.upsert(swap, queue.into_raw());
         STATE.has_swaps.store(!q.is_empty(), Ordering::Release);
         res
     };
@@ -389,7 +378,7 @@ pub fn note_swap(swap: usize, device: usize) {
         );
     }
     if let Some(old) = old {
-        release(old);
+        drop(unsafe { ComPtr::<ID3D12CommandQueue>::from_raw(old) });
     }
 }
 
@@ -401,8 +390,7 @@ pub fn swap_queue(swap: usize) -> Option<QueueRef> {
     }
     let q = crate::sys::lock(&STATE.swap_queues);
     let queue = q.get(swap)?;
-    vcall!(queue, 1, fn() -> u32);
-    Some(QueueRef(queue))
+    unsafe { ComRef::<ID3D12CommandQueue>::from_raw(queue) }.map(|r| QueueRef(r.to_owned_ptr()))
 }
 
 /// Drops `swap`'s held command-queue reference (when its window is destroyed).
@@ -417,7 +405,7 @@ pub fn forget_swap(swap: usize) {
     };
     STATE.clear_ignored();
     if let Some(queue) = old {
-        release(queue);
+        drop(unsafe { ComPtr::<ID3D12CommandQueue>::from_raw(queue) });
     }
 }
 
@@ -438,7 +426,7 @@ pub fn forget_device(device: usize) {
     };
     STATE.clear_ignored();
     for queue in removed {
-        release(queue);
+        drop(unsafe { ComPtr::<ID3D12CommandQueue>::from_raw(queue) });
     }
 }
 
@@ -456,8 +444,7 @@ pub fn queue_of(device: usize) -> Option<QueueRef> {
     }
     let q = crate::sys::lock(&STATE.queues);
     let queue = q.first_for_device(device)?;
-    vcall!(queue, 1, fn() -> u32);
-    Some(QueueRef(queue))
+    unsafe { ComRef::<ID3D12CommandQueue>::from_raw(queue) }.map(|r| QueueRef(r.to_owned_ptr()))
 }
 
 /// Whether a direct queue of `device` has been seen yet.
@@ -465,13 +452,18 @@ pub fn queue_known(device: usize) -> bool {
     STATE.has_queues.load(Ordering::Acquire) && crate::sys::lock(&STATE.queues).has_device(device)
 }
 
+struct WrappedBuffer {
+    rtv: Option<ComPtr<ID3D11RenderTargetView>>,
+    tex: ComPtr<ID3D11Texture2D>,
+}
+
 pub struct Renderer {
+    /// Per back buffer: the wrapped texture and its render target view.
+    buffers: Vec<Option<WrappedBuffer>>,
+    on12: ComPtr<ID3D11On12Device>,
     d11: d3d11::Renderer,
-    on12: usize,
     /// The queue it draws on.
     pub queue: usize,
-    /// Per back buffer: the wrapped texture and its render target view.
-    buffers: Vec<(usize, usize)>,
 }
 
 unsafe impl Send for Renderer {}
@@ -520,24 +512,28 @@ impl Renderer {
                 std::ptr::null_mut(),
             )
         };
-        if hr < 0 || d11 == 0 {
-            release(ctx);
+        let _ctx = unsafe { ComPtr::<ID3D11DeviceContext>::from_raw(ctx) };
+        if hr < 0 {
+            drop(unsafe { ComPtr::<ID3D11Device>::from_raw(d11) });
             log!("present: D3D11On12CreateDevice failed ({hr:#x})");
             return None;
         }
-        release(ctx);
-        let on12 = com::query(d11, &IID_ID3D11ON12DEVICE);
-        let r = d3d11::Renderer::new(d11);
-        release(d11);
+        let Some(d11_dev) = (unsafe { ComPtr::<ID3D11Device>::from_raw(d11) }) else {
+            log!("present: D3D11On12CreateDevice failed ({hr:#x})");
+            return None;
+        };
+        drop(_ctx);
+        let on12 = d11_dev.query::<ID3D11On12Device>();
+        let r = d3d11::Renderer::new(d11_dev.as_raw());
+        drop(d11_dev);
         match (r, on12) {
-            (Some(d11), on12) if on12 != 0 => Some(Renderer {
-                d11,
-                on12,
-                queue,
+            (Some(d11), Some(on12)) => Some(Renderer {
                 buffers: Vec::new(),
+                on12,
+                d11,
+                queue,
             }),
-            (_, on12) => {
-                release(on12);
+            _ => {
                 log!(
                     "present: no Direct3D 11 drawing on the Direct3D 12 game's queue; the overlay isn't drawn inside its frames"
                 );
@@ -546,54 +542,27 @@ impl Renderer {
         }
     }
 
-    fn wrap_resource(&mut self, i: usize, res: usize) -> Option<(usize, usize)> {
-        if let Some(b) = self.buffers.get(i).filter(|b| b.0 != 0) {
-            return Some(*b);
+    fn wrap_resource(&mut self, i: usize, res: &ComPtr<ID3D12Resource>) -> Option<usize> {
+        if self.buffers.get(i).and_then(|b| b.as_ref()).is_some() {
+            return Some(i);
         }
         // D3D11_RESOURCE_FLAGS: bind as a render target.
         let flags = [0x20u32, 0, 0, 0];
-        let mut tex = 0usize;
-        let hr = vcall!(
-            self.on12,
-            3,
-            fn(usize, *const u32, u32, u32, *const Guid, *mut usize) -> i32,
-            res,
-            flags.as_ptr(),
-            0,
-            0,
-            &IID_ID3D11TEXTURE2D,
-            &mut tex
-        );
-        if hr < 0 {
-            return None;
-        }
-        let rtv = self.d11.rtv_for(tex);
+        let tex = self.on12.create_wrapped_resource(res, &flags, 0, 0)?;
+        let rtv = self.d11.rtv_for_tex(&tex);
         if self.buffers.len() <= i {
-            self.buffers.resize(i + 1, (0, 0));
+            self.buffers.resize_with(i + 1, || None);
         }
-        self.buffers[i] = (tex, rtv);
-        Some((tex, rtv))
+        self.buffers[i] = Some(WrappedBuffer { rtv, tex });
+        Some(i)
     }
 
-    fn buffer(&mut self, swap: usize, i: usize) -> Option<(usize, usize)> {
-        if let Some(b) = self.buffers.get(i).filter(|b| b.0 != 0) {
-            return Some(*b);
+    fn buffer(&mut self, swap3: &ComPtr<IDXGISwapChain3>, i: usize) -> Option<usize> {
+        if self.buffers.get(i).and_then(|b| b.as_ref()).is_some() {
+            return Some(i);
         }
-        let mut res = 0usize;
-        if vcall!(
-            swap,
-            9,
-            fn(u32, *const Guid, *mut usize) -> i32,
-            i as u32,
-            &IID_ID3D12RESOURCE,
-            &mut res
-        ) < 0
-        {
-            return None;
-        }
-        let wrapped = self.wrap_resource(i, res);
-        release(res);
-        wrapped
+        let res = swap3.buffer::<ID3D12Resource>(i as u32)?;
+        self.wrap_resource(i, &res)
     }
 
     /// Draws `f` directly into backbuffer `resource` at slot `index` (used by the virtual
@@ -607,48 +576,55 @@ impl Renderer {
         f: &Frame,
         hdr10: bool,
     ) -> bool {
-        let Some((tex, rtv)) = self.wrap_resource(index, resource) else {
+        let Some(res_ref) = (unsafe { ComRef::<ID3D12Resource>::from_raw(resource) }) else {
             return false;
         };
-        if rtv == 0 {
+        let Some(idx) = self.wrap_resource(index, &res_ref) else {
             return false;
-        }
-        vcall!(self.on12, 5, fn(*const usize, u32) -> (), &tex, 1);
+        };
+        let Some(buf) = self.buffers[idx].as_ref() else {
+            return false;
+        };
+        let Some(rtv) = buf.rtv.as_ref() else {
+            return false;
+        };
+        self.on12.acquire_wrapped_resources(&buf.tex);
         self.d11.hdr10 = hdr10;
-        self.d11.draw(rtv, w, h, f);
-        vcall!(self.on12, 4, fn(*const usize, u32) -> (), &tex, 1);
+        self.d11.draw_rtv(rtv, w, h, f);
+        self.on12.release_wrapped_resources(&buf.tex);
         self.d11.flush();
         true
     }
 
     /// Draws `f` into the buffer `swap` presents next (`hdr10`: in HDR10's colour space).
     pub fn draw(&mut self, swap: usize, w: u32, h: u32, f: &Frame, hdr10: bool) -> bool {
-        let swap3 = com::query(swap, &com::IID_IDXGISWAPCHAIN3);
-        if swap3 == 0 {
-            return false;
-        }
-        let i = vcall!(swap3, 36, fn() -> u32) as usize;
-        release(swap3);
-        let Some((tex, rtv)) = self.buffer(swap, i) else {
+        let Some(swap_ref) = (unsafe { ComRef::<IUnknown>::from_raw(swap) }) else {
             return false;
         };
-        if rtv == 0 {
+        let Some(swap3) = swap_ref.query::<IDXGISwapChain3>() else {
             return false;
-        }
-        vcall!(self.on12, 5, fn(*const usize, u32) -> (), &tex, 1);
+        };
+        let i = swap3.current_back_buffer_index() as usize;
+        let Some(idx) = self.buffer(&swap3, i) else {
+            return false;
+        };
+        drop(swap3);
+        let Some(buf) = self.buffers[idx].as_ref() else {
+            return false;
+        };
+        let Some(rtv) = buf.rtv.as_ref() else {
+            return false;
+        };
+        self.on12.acquire_wrapped_resources(&buf.tex);
         self.d11.hdr10 = hdr10;
-        self.d11.draw(rtv, w, h, f);
-
-        vcall!(self.on12, 4, fn(*const usize, u32) -> (), &tex, 1);
+        self.d11.draw_rtv(rtv, w, h, f);
+        self.on12.release_wrapped_resources(&buf.tex);
         self.d11.flush();
         true
     }
 
     pub fn release_buffers(&mut self) {
-        for (tex, rtv) in self.buffers.drain(..) {
-            release(rtv);
-            release(tex);
-        }
+        self.buffers.clear();
         self.d11.flush();
     }
 }
@@ -656,7 +632,6 @@ impl Renderer {
 impl Drop for Renderer {
     fn drop(&mut self) {
         self.release_buffers();
-        release(self.on12);
     }
 }
 
