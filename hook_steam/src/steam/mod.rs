@@ -1042,27 +1042,20 @@ fn deliver_registered(server: bool) {
 }
 
 unsafe fn run_callback(obj: usize, data: &mut [u8]) {
-    unsafe {
-        let vt = crate::steam::own::original_vtable(obj) as *const usize;
-        let run = *vt.add(1);
-        #[cfg(target_arch = "x86_64")]
-        let f: unsafe extern "C" fn(usize, *mut u8) = mem::transmute(run);
-        #[cfg(target_arch = "x86")]
-        let f: unsafe extern "thiscall" fn(usize, *mut u8) = mem::transmute(run);
-        f(obj, data.as_mut_ptr());
-    }
+    let run = unsafe { *(crate::steam::own::original_vtable(obj) as *const usize).add(1) };
+    crate::steam::obj::call_vmethod!(run, obj, fn(*mut u8), data.as_mut_ptr());
 }
 
 unsafe fn run_result(obj: usize, data: &mut [u8], call: u64) {
-    unsafe {
-        let vt = crate::steam::own::original_vtable(obj) as *const usize;
-        let run = *vt;
-        #[cfg(target_arch = "x86_64")]
-        let f: unsafe extern "C" fn(usize, *mut u8, bool, u64) = mem::transmute(run);
-        #[cfg(target_arch = "x86")]
-        let f: unsafe extern "thiscall" fn(usize, *mut u8, bool, u64) = mem::transmute(run);
-        f(obj, data.as_mut_ptr(), false, call);
-    }
+    let run = unsafe { *(crate::steam::own::original_vtable(obj) as *const usize) };
+    crate::steam::obj::call_vmethod!(
+        run,
+        obj,
+        fn(*mut u8, bool, u64),
+        data.as_mut_ptr(),
+        false,
+        call
+    );
 }
 
 unsafe extern "C" fn detour_init() -> bool {

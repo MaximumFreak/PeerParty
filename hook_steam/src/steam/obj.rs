@@ -39,19 +39,26 @@ use crate::sys::hook::with_lock;
 use crate::sys::pe::Export;
 use crate::sys::vtable::{self, Names, exec_block, vmethod};
 
+/// Invokes a C++ virtual method pointer `f` on `this` (x86 `thiscall`, x64 `C`).
+macro_rules! call_vmethod {
+    ($f:expr, $this:expr, fn($($t:ty),* $(,)?) $(-> $r:ty)? $(, $arg:expr)* $(,)?) => {{
+        #[cfg(target_arch = "x86")]
+        let f: unsafe extern "thiscall" fn(usize $(, $t)*) $(-> $r)? =
+            unsafe { std::mem::transmute($f) };
+        #[cfg(not(target_arch = "x86"))]
+        let f: unsafe extern "C" fn(usize $(, $t)*) $(-> $r)? =
+            unsafe { std::mem::transmute($f) };
+        unsafe { f($this $(, $arg)*) }
+    }};
+}
+pub(crate) use call_vmethod;
+
 /// Calls the real object's method `name` for a stand-in `this`, or gives `default`
 /// when this version has no such method.
 macro_rules! call_real {
     ($this:expr, $name:expr, fn($($t:ty),*) -> $r:ty, $default:expr $(, $arg:expr)* $(,)?) => {{
         match unsafe { $crate::steam::obj::real_method($this, $name) } {
-            Some((real, f)) => {
-                #[cfg(target_arch = "x86")]
-                let f: unsafe extern "thiscall" fn(usize $(, $t)*) -> $r =
-                    unsafe { std::mem::transmute(f) };
-                #[cfg(not(target_arch = "x86"))]
-                let f: unsafe extern "C" fn(usize $(, $t)*) -> $r = unsafe { std::mem::transmute(f) };
-                unsafe { f(real $(, $arg)*) }
-            }
+            Some((real, f)) => $crate::steam::obj::call_vmethod!(f, real, fn($($t),*) -> $r $(, $arg)*),
             None => $default,
         }
     }};
@@ -573,63 +580,43 @@ pub fn seen(family: &str) -> Option<usize> {
 
 // ---- ISteamClient: hands out stand-ins ----
 
-fn client() -> Vec<(&'static str, usize)> {
-    vec![
-        ("GetISteamUser", get_user as *const () as usize),
-        ("GetISteamFriends", get_friends as *const () as usize),
-        (
-            "GetISteamMatchmaking",
-            get_matchmaking as *const () as usize,
-        ),
-        (
-            "GetISteamMatchmakingServers",
-            get_matchmaking_servers as *const () as usize,
-        ),
-        ("GetISteamNetworking", get_networking as *const () as usize),
-        ("GetISteamGameServer", get_game_server as *const () as usize),
-        (
-            "GetISteamGenericInterface",
-            get_generic as *const () as usize,
-        ),
-        ("GetISteamUtils", get_utils as *const () as usize),
-        ("GetISteamUserStats", get_user_stats as *const () as usize),
-        ("GetISteamApps", get_apps as *const () as usize),
-        ("GetISteamUGC", get_ugc as *const () as usize),
-        (
-            "GetISteamRemoteStorage",
-            get_remote_storage as *const () as usize,
-        ),
-        ("GetISteamController", get_controller as *const () as usize),
-        ("GetISteamInput", get_input as *const () as usize),
-    ]
-}
-
-macro_rules! client_getter {
-    ($fn:ident, $name:literal) => {
-        vmethod! {
-            fn $fn(this: usize, user: i32, pipe: i32, version: *const c_char) -> usize {
-                let real = call_real!(this, $name, fn(i32, i32, *const c_char) -> usize, 0, user, pipe, version);
-                // On the game server's pipe, it's the server's interface.
-                let server = crate::steam::gs::for_server(pipe, $name) || $name == "GetISteamGameServer";
-                wrap_as(real, &crate::sys::read::cstr(version as usize).unwrap_or_default(), server)
+macro_rules! client_getters {
+    ($( ($fn:ident, $name:literal) ),* $(,)?) => {
+        $(
+            vmethod! {
+                fn $fn(this: usize, user: i32, pipe: i32, version: *const c_char) -> usize {
+                    let real = call_real!(this, $name, fn(i32, i32, *const c_char) -> usize, 0, user, pipe, version);
+                    // On the game server's pipe, it's the server's interface.
+                    let server = crate::steam::gs::for_server(pipe, $name) || $name == "GetISteamGameServer";
+                    wrap_as(real, &crate::sys::read::cstr(version as usize).unwrap_or_default(), server)
+                }
             }
+        )*
+
+        fn client() -> Vec<(&'static str, usize)> {
+            vec![
+                $( ($name, $fn as *const () as usize), )*
+                ("GetISteamUtils", get_utils as *const () as usize),
+            ]
         }
     };
 }
 
-client_getter!(get_user, "GetISteamUser");
-client_getter!(get_friends, "GetISteamFriends");
-client_getter!(get_matchmaking, "GetISteamMatchmaking");
-client_getter!(get_matchmaking_servers, "GetISteamMatchmakingServers");
-client_getter!(get_networking, "GetISteamNetworking");
-client_getter!(get_game_server, "GetISteamGameServer");
-client_getter!(get_generic, "GetISteamGenericInterface");
-client_getter!(get_user_stats, "GetISteamUserStats");
-client_getter!(get_apps, "GetISteamApps");
-client_getter!(get_ugc, "GetISteamUGC");
-client_getter!(get_remote_storage, "GetISteamRemoteStorage");
-client_getter!(get_controller, "GetISteamController");
-client_getter!(get_input, "GetISteamInput");
+client_getters! {
+    (get_user, "GetISteamUser"),
+    (get_friends, "GetISteamFriends"),
+    (get_matchmaking, "GetISteamMatchmaking"),
+    (get_matchmaking_servers, "GetISteamMatchmakingServers"),
+    (get_networking, "GetISteamNetworking"),
+    (get_game_server, "GetISteamGameServer"),
+    (get_generic, "GetISteamGenericInterface"),
+    (get_user_stats, "GetISteamUserStats"),
+    (get_apps, "GetISteamApps"),
+    (get_ugc, "GetISteamUGC"),
+    (get_remote_storage, "GetISteamRemoteStorage"),
+    (get_controller, "GetISteamController"),
+    (get_input, "GetISteamInput"),
+}
 
 vmethod! {
     /// ISteamUtils takes only the pipe: the game server's pipe gets the server's.
@@ -710,63 +697,55 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-macro_rules! legacy {
-    ($fn:ident, $export:literal) => {
-        unsafe extern "C" fn $fn() -> usize {
-            let Some(l) = STATE
-                .flat
-                .legacy
-                .get()
-                .and_then(|l| l.iter().find(|l| l.export == $export))
-            else {
-                return 0;
-            };
-            let real = match &l.hook {
-                Some(h) => unsafe { h.call() },
-                None => unsafe { std::mem::transmute::<usize, LegacyFn>(l.addr)() },
-            };
-            match legacy_version(l, real) {
-                Some(version) => wrap_as(real, version, l.server),
-                None => real,
+macro_rules! legacy_accessors {
+    ($( ($fn:ident, $export:literal) ),* $(,)?) => {
+        $(
+            crate::sys::ffi::ffi_fn! {
+                unsafe extern "C" fn $fn() -> usize {
+                    let Some(l) = STATE
+                        .flat
+                        .legacy
+                        .get()
+                        .and_then(|l| l.iter().find(|l| l.export == $export))
+                    else {
+                        return 0;
+                    };
+                    let real = match &l.hook {
+                        Some(h) => unsafe { h.call() },
+                        None => unsafe { std::mem::transmute::<usize, LegacyFn>(l.addr)() },
+                    };
+                    match legacy_version(l, real) {
+                        Some(version) => wrap_as(real, version, l.server),
+                        None => real,
+                    }
+                }
             }
-        }
+        )*
+
+        /// The old accessors' stand-in functions, by export name, for the by-name swap.
+        const LEGACY_FNS: &[(&str, LegacyFn)] = &[
+            $( ($export, $fn as LegacyFn), )*
+        ];
     };
 }
 
-legacy!(legacy_client, "SteamClient");
-legacy!(legacy_user, "SteamUser");
-legacy!(legacy_friends, "SteamFriends");
-legacy!(legacy_matchmaking, "SteamMatchmaking");
-legacy!(legacy_networking, "SteamNetworking");
-legacy!(legacy_matchmaking_servers, "SteamMatchmakingServers");
-legacy!(legacy_game_server, "SteamGameServer");
-legacy!(legacy_game_server_networking, "SteamGameServerNetworking");
-legacy!(legacy_utils, "SteamUtils");
-legacy!(legacy_game_server_utils, "SteamGameServerUtils");
-legacy!(legacy_user_stats, "SteamUserStats");
-legacy!(legacy_apps, "SteamApps");
-legacy!(legacy_ugc, "SteamUGC");
-legacy!(legacy_remote_storage, "SteamRemoteStorage");
-legacy!(legacy_controller, "SteamController");
-
-/// The old accessors' stand-in functions, by export name, for the by-name swap.
-const LEGACY_FNS: [(&str, LegacyFn); 15] = [
-    ("SteamClient", legacy_client),
-    ("SteamUser", legacy_user),
-    ("SteamFriends", legacy_friends),
-    ("SteamMatchmaking", legacy_matchmaking),
-    ("SteamNetworking", legacy_networking),
-    ("SteamMatchmakingServers", legacy_matchmaking_servers),
-    ("SteamGameServer", legacy_game_server),
-    ("SteamGameServerNetworking", legacy_game_server_networking),
-    ("SteamUtils", legacy_utils),
-    ("SteamGameServerUtils", legacy_game_server_utils),
-    ("SteamUserStats", legacy_user_stats),
-    ("SteamApps", legacy_apps),
-    ("SteamUGC", legacy_ugc),
-    ("SteamRemoteStorage", legacy_remote_storage),
-    ("SteamController", legacy_controller),
-];
+legacy_accessors! {
+    (legacy_client, "SteamClient"),
+    (legacy_user, "SteamUser"),
+    (legacy_friends, "SteamFriends"),
+    (legacy_matchmaking, "SteamMatchmaking"),
+    (legacy_networking, "SteamNetworking"),
+    (legacy_matchmaking_servers, "SteamMatchmakingServers"),
+    (legacy_game_server, "SteamGameServer"),
+    (legacy_game_server_networking, "SteamGameServerNetworking"),
+    (legacy_utils, "SteamUtils"),
+    (legacy_game_server_utils, "SteamGameServerUtils"),
+    (legacy_user_stats, "SteamUserStats"),
+    (legacy_apps, "SteamApps"),
+    (legacy_ugc, "SteamUGC"),
+    (legacy_remote_storage, "SteamRemoteStorage"),
+    (legacy_controller, "SteamController"),
+}
 
 // ---- the flat API's accessors ----
 
@@ -1301,12 +1280,8 @@ macro_rules! flat_returns_id {
 
         unsafe extern "C" fn $fn(this: usize $(, $a: $t)*) -> u64 {
             if let Some(f) = unsafe { member(this, $method) } {
-                #[cfg(target_arch = "x86")]
-                let f: unsafe extern "thiscall" fn(usize, *mut u64 $(, $t)*) -> *mut u64 = unsafe { std::mem::transmute(f) };
-                #[cfg(not(target_arch = "x86"))]
-                let f: unsafe extern "C" fn(usize, *mut u64 $(, $t)*) -> *mut u64 = unsafe { std::mem::transmute(f) };
                 let mut id = 0u64;
-                unsafe { f(this, &mut id $(, $a)*) };
+                call_vmethod!(f, this, fn(*mut u64 $(, $t)*) -> *mut u64, &mut id $(, $a)*);
                 return id;
             }
             let Some(real) = STATE.flat.real.get().and_then(|r| r.get($flat).copied()) else { return 0 };
@@ -1430,13 +1405,16 @@ fn utils_set_config(
     arg: *const u8,
 ) -> bool {
     if let Some(f) = unsafe { member(this, "SetConfigValue") } {
-        #[cfg(target_arch = "x86")]
-        let f: unsafe extern "thiscall" fn(usize, i32, i32, isize, i32, *const u8) -> bool =
-            unsafe { std::mem::transmute(f) };
-        #[cfg(not(target_arch = "x86"))]
-        let f: unsafe extern "C" fn(usize, i32, i32, isize, i32, *const u8) -> bool =
-            unsafe { std::mem::transmute(f) };
-        return unsafe { f(this, value, scope, obj, kind, arg) };
+        return call_vmethod!(
+            f,
+            this,
+            fn(i32, i32, isize, i32, *const u8) -> bool,
+            value,
+            scope,
+            obj,
+            kind,
+            arg
+        );
     }
     let Some(real) = STATE.flat.real.get().and_then(|r| {
         r.get("SteamAPI_ISteamNetworkingUtils_SetConfigValue")
@@ -1449,69 +1427,37 @@ fn utils_set_config(
     unsafe { f(unwrap(this), value, scope, obj, kind, arg) }
 }
 
-unsafe extern "C" fn cfg_global_i32(this: usize, value: i32, v: i32) -> bool {
-    utils_set_config(
-        this,
-        value,
-        CFG_GLOBAL,
-        0,
-        CFG_INT32,
-        &v as *const i32 as *const u8,
-    )
+macro_rules! cfg_setters {
+    (global; $( $fn:ident($v:ident: $ty:ty) => ($kind:expr, $arg:expr); )*) => {
+        $(
+            unsafe extern "C" fn $fn(this: usize, value: i32, $v: $ty) -> bool {
+                utils_set_config(this, value, CFG_GLOBAL, 0, $kind, $arg)
+            }
+        )*
+    };
+    (conn; $( $fn:ident($v:ident: $ty:ty) => ($kind:expr, $arg:expr); )*) => {
+        $(
+            unsafe extern "C" fn $fn(this: usize, conn: u32, value: i32, $v: $ty) -> bool {
+                utils_set_config(this, value, CFG_CONNECTION, conn as isize, $kind, $arg)
+            }
+        )*
+    };
 }
-unsafe extern "C" fn cfg_global_f32(this: usize, value: i32, v: f32) -> bool {
-    utils_set_config(
-        this,
-        value,
-        CFG_GLOBAL,
-        0,
-        CFG_FLOAT,
-        &v as *const f32 as *const u8,
-    )
+
+cfg_setters! {
+    global;
+    cfg_global_i32(v: i32) => (CFG_INT32, &v as *const i32 as *const u8);
+    cfg_global_f32(v: f32) => (CFG_FLOAT, &v as *const f32 as *const u8);
+    cfg_global_str(v: *const c_char) => (CFG_STRING, v as *const u8);
+    // A pointer value is passed as a pointer to the pointer.
+    cfg_global_ptr(v: usize) => (CFG_PTR, &v as *const usize as *const u8);
 }
-unsafe extern "C" fn cfg_global_str(this: usize, value: i32, v: *const c_char) -> bool {
-    utils_set_config(this, value, CFG_GLOBAL, 0, CFG_STRING, v as *const u8)
-}
-/// A pointer value is passed as a pointer to the pointer.
-unsafe extern "C" fn cfg_global_ptr(this: usize, value: i32, v: usize) -> bool {
-    utils_set_config(
-        this,
-        value,
-        CFG_GLOBAL,
-        0,
-        CFG_PTR,
-        &v as *const usize as *const u8,
-    )
-}
-unsafe extern "C" fn cfg_conn_i32(this: usize, conn: u32, value: i32, v: i32) -> bool {
-    utils_set_config(
-        this,
-        value,
-        CFG_CONNECTION,
-        conn as isize,
-        CFG_INT32,
-        &v as *const i32 as *const u8,
-    )
-}
-unsafe extern "C" fn cfg_conn_f32(this: usize, conn: u32, value: i32, v: f32) -> bool {
-    utils_set_config(
-        this,
-        value,
-        CFG_CONNECTION,
-        conn as isize,
-        CFG_FLOAT,
-        &v as *const f32 as *const u8,
-    )
-}
-unsafe extern "C" fn cfg_conn_str(this: usize, conn: u32, value: i32, v: *const c_char) -> bool {
-    utils_set_config(
-        this,
-        value,
-        CFG_CONNECTION,
-        conn as isize,
-        CFG_STRING,
-        v as *const u8,
-    )
+
+cfg_setters! {
+    conn;
+    cfg_conn_i32(v: i32) => (CFG_INT32, &v as *const i32 as *const u8);
+    cfg_conn_f32(v: f32) => (CFG_FLOAT, &v as *const f32 as *const u8);
+    cfg_conn_str(v: *const c_char) => (CFG_STRING, v as *const u8);
 }
 
 /// `SteamNetworkingConfigValue_t`: the option, its type, and the value (a string's is
@@ -2476,13 +2422,9 @@ mod tests {
         let pvt = unsafe { *(proxy as *const *const usize) };
         // Slot 0 is PeerParty's SendP2PPacket, not the real one.
         assert_eq!(unsafe { *pvt }, networking()[0].1);
-        #[cfg(target_arch = "x86")]
-        type F = unsafe extern "thiscall" fn(usize, u32) -> usize;
-        #[cfg(not(target_arch = "x86"))]
-        type F = unsafe extern "C" fn(usize, u32) -> usize;
         for slot in [20usize, 21] {
-            let f: F = unsafe { std::mem::transmute(*pvt.add(slot)) };
-            let got = unsafe { f(proxy, 7) };
+            let f = unsafe { *pvt.add(slot) };
+            let got = call_vmethod!(f, proxy, fn(u32) -> usize, 7);
             assert_eq!(
                 got,
                 real.wrapping_add(slot * 100 + 7),
@@ -2772,5 +2714,23 @@ mod tests {
         assert_eq!(state.flat.id_abi.load(Ordering::Relaxed), ID_UNKNOWN);
         assert_eq!(state.flat.decoy_called.load(Ordering::Relaxed), 0);
         assert!(crate::sys::lock(&state.flat.decoy_tables).is_empty());
+    }
+
+    #[test]
+    fn client_and_legacy_tables_have_unique_entries() {
+        let mut seen_client = HashSet::new();
+        let client_entries = client();
+        assert_eq!(client_entries.len(), 14);
+        for (name, addr) in client_entries {
+            assert!(seen_client.insert(name), "duplicate client getter {name}");
+            assert_ne!(addr, 0);
+        }
+
+        let mut seen_legacy = HashSet::new();
+        assert_eq!(LEGACY_FNS.len(), 15);
+        for &(name, f) in LEGACY_FNS {
+            assert!(seen_legacy.insert(name), "duplicate legacy accessor {name}");
+            assert_ne!(f as usize, 0);
+        }
     }
 }

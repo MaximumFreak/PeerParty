@@ -508,17 +508,24 @@ fn real_method(this: usize, name: &str) -> Option<(usize, usize)> {
     Some((real, unsafe { *vt.add(i) }))
 }
 
+/// Invokes a virtual method pointer `f` on `this` (x86 `thiscall`, x64 `C`).
+macro_rules! call_vmethod {
+    ($f:expr, $this:expr, fn($($t:ty),* $(,)?) $(-> $r:ty)? $(, $arg:expr)* $(,)?) => {{
+        #[cfg(target_arch = "x86")]
+        let f: unsafe extern "thiscall" fn(usize $(, $t)*) $(-> $r)? =
+            unsafe { std::mem::transmute($f) };
+        #[cfg(not(target_arch = "x86"))]
+        let f: unsafe extern "C" fn(usize $(, $t)*) $(-> $r)? =
+            unsafe { std::mem::transmute($f) };
+        unsafe { f($this $(, $arg)*) }
+    }};
+}
+
 /// Calls the real object's method `name` for a stand-in `this`.
 macro_rules! real {
     ($this:expr, $name:literal, fn($($t:ty),*) -> $r:ty, $default:expr $(, $arg:expr)* $(,)?) => {{
         match real_method($this, $name) {
-            Some((real, f)) => {
-                #[cfg(target_arch = "x86")]
-                let f: unsafe extern "thiscall" fn(usize $(, $t)*) -> $r = unsafe { std::mem::transmute(f) };
-                #[cfg(not(target_arch = "x86"))]
-                let f: unsafe extern "C" fn(usize $(, $t)*) -> $r = unsafe { std::mem::transmute(f) };
-                unsafe { f(real $(, $arg)*) }
-            }
+            Some((real, f)) => call_vmethod!(f, real, fn($($t),*) -> $r $(, $arg)*),
             None => $default,
         }
     }};
@@ -531,14 +538,8 @@ macro_rules! virt {
     ($obj:expr, $slot:expr, fn($($t:ty),*) $(, $arg:expr)*) => {{
         let obj: usize = $obj;
         if !$crate::galaxy::listener_gone(obj) {
-            unsafe {
-                let f = *(*(obj as *const *const usize)).add($slot);
-                #[cfg(target_arch = "x86")]
-                let f: unsafe extern "thiscall" fn(usize $(, $t)*) = std::mem::transmute(f);
-                #[cfg(not(target_arch = "x86"))]
-                let f: unsafe extern "C" fn(usize $(, $t)*) = std::mem::transmute(f);
-                f(obj $(, $arg)*)
-            }
+            let f = unsafe { *(*(obj as *const *const usize)).add($slot) };
+            call_vmethod!(f, obj, fn($($t),*) $(, $arg)*)
         }
     }};
 }

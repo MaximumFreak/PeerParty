@@ -522,70 +522,36 @@ pub(super) fn accessor(iface: Iface) -> usize {
     wrap(real, iface)
 }
 
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "C" fn detour_registrar() -> usize {
-        accessor(Iface::Registrar)
-    }
+macro_rules! galaxy_accessors {
+    ($( ($detour:ident, $iface:ident, $prefix:literal) ),* $(,)?) => {
+        $(
+            crate::sys::ffi::ffi_fn! {
+                pub(super) unsafe extern "C" fn $detour() -> usize {
+                    accessor(Iface::$iface)
+                }
+            }
+        )*
+
+        pub(super) const ACCESSOR_SPECS: &[(&str, Iface, AccessorFn)] = &[
+            $( ($prefix, Iface::$iface, $detour as AccessorFn), )*
+        ];
+    };
 }
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "C" fn detour_user() -> usize {
-        accessor(Iface::User)
-    }
-}
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "C" fn detour_friends() -> usize {
-        accessor(Iface::Friends)
-    }
-}
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "C" fn detour_matchmaking() -> usize {
-        accessor(Iface::Matchmaking)
-    }
-}
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "C" fn detour_networking() -> usize {
-        accessor(Iface::Networking)
-    }
-}
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "C" fn detour_stats() -> usize {
-        accessor(Iface::Stats)
-    }
-}
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "C" fn detour_utils() -> usize {
-        accessor(Iface::Utils)
-    }
-}
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "C" fn detour_apps() -> usize {
-        accessor(Iface::Apps)
-    }
-}
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "C" fn detour_storage() -> usize {
-        accessor(Iface::Storage)
-    }
-}
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "C" fn detour_cloud_storage() -> usize {
-        accessor(Iface::CloudStorage)
-    }
-}
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "C" fn detour_telemetry() -> usize {
-        accessor(Iface::Telemetry)
-    }
-}
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "C" fn detour_chat() -> usize {
-        accessor(Iface::Chat)
-    }
-}
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "C" fn detour_custom_networking() -> usize {
-        accessor(Iface::CustomNetworking)
-    }
+
+galaxy_accessors! {
+    (detour_registrar, Registrar, "?ListenerRegistrar@api@galaxy@@"),
+    (detour_user, User, "?User@api@galaxy@@"),
+    (detour_friends, Friends, "?Friends@api@galaxy@@"),
+    (detour_matchmaking, Matchmaking, "?Matchmaking@api@galaxy@@"),
+    (detour_networking, Networking, "?Networking@api@galaxy@@"),
+    (detour_stats, Stats, "?Stats@api@galaxy@@"),
+    (detour_utils, Utils, "?Utils@api@galaxy@@"),
+    (detour_apps, Apps, "?Apps@api@galaxy@@"),
+    (detour_storage, Storage, "?Storage@api@galaxy@@"),
+    (detour_cloud_storage, CloudStorage, "?CloudStorage@api@galaxy@@"),
+    (detour_telemetry, Telemetry, "?Telemetry@api@galaxy@@"),
+    (detour_chat, Chat, "?Chat@api@galaxy@@"),
+    (detour_custom_networking, CustomNetworking, "?CustomNetworking@api@galaxy@@"),
 }
 
 crate::sys::ffi::ffi_fn! {
@@ -606,14 +572,8 @@ crate::sys::ffi::ffi_fn! {
         if err != 0 && SIGNED_IN.load(Ordering::Relaxed) {
             // A call PeerParty left to Galaxy failed: IError's GetMsg (slot 2)
             // names it ("RequestUserData: not logged on").
-            let msg = unsafe {
-                let f = *(*(err as *const *const usize)).add(2);
-                #[cfg(target_arch = "x86")]
-                let f: unsafe extern "thiscall" fn(usize) -> *const c_char = std::mem::transmute(f);
-                #[cfg(not(target_arch = "x86"))]
-                let f: unsafe extern "C" fn(usize) -> *const c_char = std::mem::transmute(f);
-                s(f(err))
-            };
+            let f = unsafe { *(*(err as *const *const usize)).add(2) };
+            let msg = s(call_vmethod!(f, err, fn() -> *const c_char));
             crate::log::gap("galaxy", &format!("{msg} (left to Galaxy, which failed)"));
         }
         err
@@ -631,61 +591,7 @@ pub fn attach(base: usize, name: &str, exports: &[Export]) -> Vec<usize> {
     };
     let mut patched = Vec::new();
     let mut accessors = Vec::new();
-    for (prefix, iface, f) in [
-        (
-            "?ListenerRegistrar@api@galaxy@@",
-            Iface::Registrar,
-            detour_registrar as AccessorFn,
-        ),
-        ("?User@api@galaxy@@", Iface::User, detour_user as AccessorFn),
-        (
-            "?Friends@api@galaxy@@",
-            Iface::Friends,
-            detour_friends as AccessorFn,
-        ),
-        (
-            "?Matchmaking@api@galaxy@@",
-            Iface::Matchmaking,
-            detour_matchmaking as AccessorFn,
-        ),
-        (
-            "?Networking@api@galaxy@@",
-            Iface::Networking,
-            detour_networking as AccessorFn,
-        ),
-        (
-            "?Stats@api@galaxy@@",
-            Iface::Stats,
-            detour_stats as AccessorFn,
-        ),
-        (
-            "?Utils@api@galaxy@@",
-            Iface::Utils,
-            detour_utils as AccessorFn,
-        ),
-        ("?Apps@api@galaxy@@", Iface::Apps, detour_apps as AccessorFn),
-        (
-            "?Storage@api@galaxy@@",
-            Iface::Storage,
-            detour_storage as AccessorFn,
-        ),
-        (
-            "?CloudStorage@api@galaxy@@",
-            Iface::CloudStorage,
-            detour_cloud_storage as AccessorFn,
-        ),
-        (
-            "?Telemetry@api@galaxy@@",
-            Iface::Telemetry,
-            detour_telemetry as AccessorFn,
-        ),
-        ("?Chat@api@galaxy@@", Iface::Chat, detour_chat as AccessorFn),
-        (
-            "?CustomNetworking@api@galaxy@@",
-            Iface::CustomNetworking,
-            detour_custom_networking as AccessorFn,
-        ),
-    ] {
+    for &(prefix, iface, f) in ACCESSOR_SPECS {
         let Some(a) = find(prefix) else { continue };
         let target: AccessorFn = unsafe { std::mem::transmute(a) };
         let h = with_lock(|| unsafe {
