@@ -1,101 +1,10 @@
 //! Per-frame staging, GPU render pass recording, fallback blit path, and queue submit.
 
 use super::*;
-
-/// Per-pane visual + content identity recorded on a swapchain target image.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct PaneSnapshot {
-    pub(super) pane_index: usize,
-    pub(super) dest: PaneRect,
-    pub(super) uv_bits: [u32; 4],
-    pub(super) z: u8,
-    pub(super) rotation: u8,
-    pub(super) sharpen: bool,
-    pub(super) source_key: u64,
-    pub(super) content_seq: u64,
-    pub(super) src_size: (u32, u32),
-    pub(super) shader_mode: u32,
-    pub(super) y_flip: bool,
-}
-
-impl PaneSnapshot {
-    fn same_geometry_and_style(&self, other: &Self) -> bool {
-        self.pane_index == other.pane_index
-            && self.dest == other.dest
-            && self.uv_bits == other.uv_bits
-            && self.z == other.z
-            && self.rotation == other.rotation
-            && self.sharpen == other.sharpen
-            && self.src_size == other.src_size
-            && self.shader_mode == other.shader_mode
-            && self.y_flip == other.y_flip
-    }
-
-    fn same_content(&self, other: &Self) -> bool {
-        self.source_key == other.source_key && self.content_seq == other.content_seq
-    }
-}
-
-/// Last composited state preserved on a swapchain target image.
-#[derive(Clone, Debug, Default)]
-pub(super) struct TargetHistory {
-    pub(super) panes: Vec<PaneSnapshot>,
-    pub(super) had_overlay: bool,
-    pub(super) final_layout: u32,
-}
-
-/// Render-pass strategy for compositing the current frame onto `target`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum PartialPlan {
-    /// Full redraw required (`clear_pass` or `dont_care_pass`).
-    Full,
-    /// `target` already holds all current panes unchanged in `PRESENT_SRC`; skip the pass.
-    SkipPass,
-    /// Preserve clean panes via `load_pass` with tight `dirty_area` (`[x, y, w, h]`),
-    /// drawing only panes flagged `true` in `dirty_flags`.
-    Partial { dirty_area: [u32; 4] },
-}
-
-fn rects_overlap(a: PaneRect, b: PaneRect) -> bool {
-    let a_x1 = i64::from(a.x) + i64::from(a.width);
-    let a_y1 = i64::from(a.y) + i64::from(a.height);
-    let b_x1 = i64::from(b.x) + i64::from(b.width);
-    let b_y1 = i64::from(b.y) + i64::from(b.height);
-    i64::from(a.x) < b_x1 && i64::from(b.x) < a_x1 && i64::from(a.y) < b_y1 && i64::from(b.y) < a_y1
-}
-
-fn clamp_dirty_bounds(
-    panes: &[PaneSnapshot],
-    dirty_flags: &[bool],
-    size: (u32, u32),
-) -> Option<[u32; 4]> {
-    let max_x = i64::from(size.0);
-    let max_y = i64::from(size.1);
-    let mut x0 = max_x;
-    let mut y0 = max_y;
-    let mut x1 = 0i64;
-    let mut y1 = 0i64;
-    for (p, &dirty) in panes.iter().zip(dirty_flags.iter()) {
-        if !dirty {
-            continue;
-        }
-        let px0 = i64::from(p.dest.x).clamp(0, max_x);
-        let py0 = i64::from(p.dest.y).clamp(0, max_y);
-        let px1 = (i64::from(p.dest.x) + i64::from(p.dest.width)).clamp(0, max_x);
-        let py1 = (i64::from(p.dest.y) + i64::from(p.dest.height)).clamp(0, max_y);
-        if px1 > px0 && py1 > py0 {
-            x0 = x0.min(px0);
-            y0 = y0.min(py0);
-            x1 = x1.max(px1);
-            y1 = y1.max(py1);
-        }
-    }
-    if x1 > x0 && y1 > y0 {
-        Some([x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32])
-    } else {
-        None
-    }
-}
+pub(super) use crate::frame_plan::{
+    PaneSnapshot, PartialCompositeInput, PartialPlan, TargetHistory, should_skip_clear,
+    should_use_pane_in_pass,
+};
 
 /// Decides whether `target` can preserve clean panes via `LOAD_OP_LOAD` (or skip the
 /// render pass altogether) instead of re-sampling every pane.
@@ -108,52 +17,47 @@ pub(super) fn plan_partial_composite(
     size: (u32, u32),
     dirty_flags: &mut Vec<bool>,
 ) -> PartialPlan {
-    dirty_flags.clear();
-    dirty_flags.resize(current.len(), true);
-    if caller_layout != PRESENT_SRC || final_layout != PRESENT_SRC || has_overlay {
-        return PartialPlan::Full;
+    crate::frame_plan::plan_partial_composite(
+        prev,
+        current,
+        PartialCompositeInput {
+            has_overlay,
+            caller_layout,
+            final_layout,
+            preserved_layout: PRESENT_SRC,
+            size,
+        },
+        dirty_flags,
+    )
+}
+
+fn image_barrier(image: u64, old: u32, new: u32, src_acc: u32, dst_acc: u32) -> ImageBarrier {
+    ImageBarrier {
+        s_type: 45,
+        next: 0,
+        src_access: src_acc,
+        dst_access: dst_acc,
+        old_layout: old,
+        new_layout: new,
+        src_family: IGNORED,
+        dst_family: IGNORED,
+        image,
+        aspect: 1,
+        base_mip: 0,
+        mips: 1,
+        base_layer: 0,
+        layers: 1,
     }
-    let Some(h) = prev else {
-        return PartialPlan::Full;
-    };
-    if h.had_overlay
-        || h.final_layout != PRESENT_SRC
-        || current.is_empty()
-        || h.panes.len() != current.len()
-    {
-        return PartialPlan::Full;
-    }
-    for (cur, old) in current.iter().zip(h.panes.iter()) {
-        if !cur.same_geometry_and_style(old) {
-            return PartialPlan::Full;
-        }
-    }
-    for (k, (cur, old)) in current.iter().zip(h.panes.iter()).enumerate() {
-        dirty_flags[k] = !cur.same_content(old);
-    }
-    // If a lower-z pane is dirty and a higher-z pane overlaps it, redraw the higher-z
-    // pane on top so z-order stays intact.
-    for a in 0..current.len() {
-        if !dirty_flags[a] {
-            continue;
-        }
-        for b in (a + 1)..current.len() {
-            if !dirty_flags[b] && rects_overlap(current[a].dest, current[b].dest) {
-                dirty_flags[b] = true;
-            }
-        }
-    }
-    let dirty_count = dirty_flags.iter().filter(|&&d| d).count();
-    if dirty_count == 0 {
-        return PartialPlan::SkipPass;
-    }
-    if dirty_count == current.len() {
-        return PartialPlan::Full;
-    }
-    match clamp_dirty_bounds(current, dirty_flags, size) {
-        Some(dirty_area) => PartialPlan::Partial { dirty_area },
-        None => PartialPlan::SkipPass,
-    }
+}
+
+struct GpuPassTarget {
+    target: u64,
+    framebuffer: u64,
+    size: (u32, u32),
+    target_format: u32,
+    layout: u32,
+    final_layout: u32,
+    passes: FormatPasses,
 }
 
 impl Blitter {
@@ -527,6 +431,47 @@ impl Blitter {
             None
         };
 
+        self.prepare_gpu_panes(panes);
+
+        let target_key = (target, size.0, size.1, target_format);
+        let has_overlay = egui_ready || ov_staged.is_some();
+        let partial_plan = plan_partial_composite(
+            self.target_history.get(&target_key),
+            &self.pane_snapshots_scratch,
+            has_overlay,
+            layout,
+            final_layout,
+            size,
+            &mut self.dirty_flags_scratch,
+        );
+
+        let ov_upload = ov_staged.is_some_and(|(_, u)| u);
+        self.record_gpu_uploads(partial_plan, ov_upload);
+        if egui_ready {
+            let slot = self.slot;
+            self.record_egui_uploads(self.cmds[slot], slot);
+        }
+        if partial_plan != PartialPlan::SkipPass {
+            let pass_target = GpuPassTarget {
+                target,
+                framebuffer,
+                size,
+                target_format,
+                layout,
+                final_layout,
+                passes,
+            };
+            let ov_draw = ov_staged.map(|(ov_set, _)| (ov_set, valid_ov.expect("valid_ov")));
+            self.record_gpu_render_pass(&pass_target, panes, partial_plan, ov_draw, egui_ready);
+        }
+        let hist = self.target_history.entry(target_key).or_default();
+        hist.panes.clone_from(&self.pane_snapshots_scratch);
+        hist.had_overlay = has_overlay;
+        hist.final_layout = final_layout;
+        Some(self.drawn_scratch.iter().map(|&(i, _)| i).collect())
+    }
+
+    fn prepare_gpu_panes(&mut self, panes: &[BlitPane]) {
         self.drawn_scratch.clear();
         for (i, pane) in panes.iter().enumerate() {
             if pane.dest.width == 0 || pane.dest.height == 0 {
@@ -551,62 +496,10 @@ impl Blitter {
         let mut keep_len = 0usize;
         for idx in 0..self.drawn_scratch.len() {
             let (i, is_dmabuf) = self.drawn_scratch[idx];
-            let pane = &panes[i];
-            #[cfg(unix)]
-            let meta = if is_dmabuf {
-                self.dmabuf_panes[i].as_ref().and_then(|dp| {
-                    let cur = dp.current_slot?;
-                    dp.slots.get(cur)?;
-                    let source_key = (Arc::as_ptr(&dp.receiver) as usize as u64)
-                        .wrapping_mul(0x9e37_79b9_7f4a_7c15)
-                        ^ (u64::from(dp.generation) << 1)
-                        | 1;
-                    let content_seq = (u64::from(dp.last_seq) << 8) | (cur as u64 & 0xff);
-                    Some((
-                        source_key,
-                        content_seq,
-                        (dp.width, dp.height),
-                        dp.shader_mode,
-                        dp.y_flip,
-                    ))
-                })
-            } else {
-                self.panes[i].as_ref().map(|p| {
-                    let source_key = ((Arc::as_ptr(&p.frames) as usize as u64)
-                        .wrapping_mul(0x9e37_79b9_7f4a_7c15)
-                        ^ (u64::from(p.frames.generation) << 1))
-                        & !1;
-                    let (s, seq) = p.staged.unwrap_or((0, 0));
-                    let content_seq = (u64::from(seq) << 8) | (s as u64 & 0xff);
-                    (
-                        source_key,
-                        content_seq,
-                        (p.frames.width, p.frames.height),
-                        p.shader_mode,
-                        false,
-                    )
-                })
-            };
-            #[cfg(not(unix))]
-            let meta = {
-                let _ = is_dmabuf;
-                self.panes[i].as_ref().map(|p| {
-                    let source_key = ((Arc::as_ptr(&p.frames) as usize as u64)
-                        .wrapping_mul(0x9e37_79b9_7f4a_7c15)
-                        ^ (u64::from(p.frames.generation) << 1))
-                        & !1;
-                    let (s, seq) = p.staged.unwrap_or((0, 0));
-                    let content_seq = (u64::from(seq) << 8) | (s as u64 & 0xff);
-                    (
-                        source_key,
-                        content_seq,
-                        (p.frames.width, p.frames.height),
-                        p.shader_mode,
-                        false,
-                    )
-                })
-            };
-            if let Some((source_key, content_seq, src_size, shader_mode, y_flip)) = meta {
+            if let Some((source_key, content_seq, src_size, shader_mode, y_flip)) =
+                self.snapshot_meta_for(i, is_dmabuf)
+            {
+                let pane = &panes[i];
                 self.drawn_scratch[keep_len] = (i, is_dmabuf);
                 keep_len += 1;
                 self.pane_snapshots_scratch.push(PaneSnapshot {
@@ -630,37 +523,78 @@ impl Blitter {
             }
         }
         self.drawn_scratch.truncate(keep_len);
+    }
 
-        let target_key = (target, size.0, size.1, target_format);
-        let has_overlay = egui_ready || ov_staged.is_some();
-        let partial_plan = plan_partial_composite(
-            self.target_history.get(&target_key),
-            &self.pane_snapshots_scratch,
-            has_overlay,
-            layout,
-            final_layout,
-            size,
-            &mut self.dirty_flags_scratch,
-        );
+    fn snapshot_meta_for(
+        &self,
+        i: usize,
+        is_dmabuf: bool,
+    ) -> Option<(u64, u64, (u32, u32), u32, bool)> {
+        #[cfg(unix)]
+        if is_dmabuf {
+            return self.dmabuf_panes[i].as_ref().and_then(|dp| {
+                let cur = dp.current_slot?;
+                dp.slots.get(cur)?;
+                let source_key = (Arc::as_ptr(&dp.receiver) as usize as u64)
+                    .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                    ^ (u64::from(dp.generation) << 1)
+                    | 1;
+                let content_seq = (u64::from(dp.last_seq) << 8) | (cur as u64 & 0xff);
+                Some((
+                    source_key,
+                    content_seq,
+                    (dp.width, dp.height),
+                    dp.shader_mode,
+                    dp.y_flip,
+                ))
+            });
+        }
+        #[cfg(not(unix))]
+        let _ = is_dmabuf;
+        self.panes[i].as_ref().map(|p| {
+            let source_key = ((Arc::as_ptr(&p.frames) as usize as u64)
+                .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                ^ (u64::from(p.frames.generation) << 1))
+                & !1;
+            let (s, seq) = p.staged.unwrap_or((0, 0));
+            let content_seq = (u64::from(seq) << 8) | (s as u64 & 0xff);
+            (
+                source_key,
+                content_seq,
+                (p.frames.width, p.frames.height),
+                p.shader_mode,
+                false,
+            )
+        })
+    }
 
+    fn pane_draw_binding(&self, i: usize, is_dmabuf: bool) -> Option<(u64, (u32, u32), u32, bool)> {
+        #[cfg(unix)]
+        if is_dmabuf {
+            let dp = self.dmabuf_panes[i].as_ref()?;
+            let cur = dp.current_slot?;
+            let slot_img = dp.slots.get(cur)?;
+            return Some((
+                slot_img.set,
+                (dp.width, dp.height),
+                dp.shader_mode,
+                dp.y_flip,
+            ));
+        }
+        #[cfg(not(unix))]
+        let _ = is_dmabuf;
+        let p = self.panes[i].as_ref()?;
+        Some((
+            p.set,
+            (p.frames.width, p.frames.height),
+            p.shader_mode,
+            false,
+        ))
+    }
+
+    fn record_gpu_uploads(&mut self, partial_plan: PartialPlan, ov_upload: bool) {
         let slot = self.slot;
         let cmd = self.cmds[slot];
-        let bar = |image, old, new, src_acc, dst_acc| ImageBarrier {
-            s_type: 45,
-            next: 0,
-            src_access: src_acc,
-            dst_access: dst_acc,
-            old_layout: old,
-            new_layout: new,
-            src_family: IGNORED,
-            dst_family: IGNORED,
-            image,
-            aspect: 1,
-            base_mip: 0,
-            mips: 1,
-            base_layer: 0,
-            layers: 1,
-        };
 
         // 1. Batch pre-upload barriers (UNDEFINED / SHADER_READ -> TRANSFER_DST).
         self.barriers_scratch.clear();
@@ -670,15 +604,24 @@ impl Blitter {
                 && !p.copied
             {
                 let src_acc = if p.layout == SHADER_READ { 0x20 } else { 0 };
-                self.barriers_scratch
-                    .push(bar(p.image, p.layout, TRANSFER_DST, src_acc, 0x1000));
+                self.barriers_scratch.push(image_barrier(
+                    p.image,
+                    p.layout,
+                    TRANSFER_DST,
+                    src_acc,
+                    0x1000,
+                ));
             }
         }
-        let ov_upload = ov_staged.is_some_and(|(_, u)| u);
         if ov_upload && let Some(o) = self.gfx.as_ref().and_then(|g| g.overlay.as_ref()) {
             let src_acc = if o.layout == SHADER_READ { 0x20 } else { 0 };
-            self.barriers_scratch
-                .push(bar(o.image, o.layout, TRANSFER_DST, src_acc, 0x1000));
+            self.barriers_scratch.push(image_barrier(
+                o.image,
+                o.layout,
+                TRANSFER_DST,
+                src_acc,
+                0x1000,
+            ));
         }
 
         unsafe {
@@ -705,11 +648,8 @@ impl Blitter {
             self.barriers_scratch.clear();
             for (k, &(i, is_dmabuf)) in self.drawn_scratch.iter().enumerate() {
                 if is_dmabuf {
-                    let pane_will_draw = match partial_plan {
-                        PartialPlan::Full => true,
-                        PartialPlan::SkipPass => false,
-                        PartialPlan::Partial { .. } => self.dirty_flags_scratch[k],
-                    };
+                    let pane_will_draw =
+                        should_use_pane_in_pass(partial_plan, &self.dirty_flags_scratch, k);
                     #[cfg(unix)]
                     if pane_will_draw
                         && let Some(dp) = self.dmabuf_panes[i].as_mut()
@@ -742,7 +682,7 @@ impl Blitter {
                     );
                     p.layout = SHADER_READ;
                     p.copied = true;
-                    self.barriers_scratch.push(bar(
+                    self.barriers_scratch.push(image_barrier(
                         p.image,
                         TRANSFER_DST,
                         SHADER_READ,
@@ -755,8 +695,13 @@ impl Blitter {
                 let region = BufferImageCopy::color_2d(0, 0, 0, o.width, o.height);
                 (self.fx.copy_to_image)(cmd, o.buffers[slot].0, o.image, TRANSFER_DST, 1, &region);
                 o.layout = SHADER_READ;
-                self.barriers_scratch
-                    .push(bar(o.image, TRANSFER_DST, SHADER_READ, 0x1000, 0x20));
+                self.barriers_scratch.push(image_barrier(
+                    o.image,
+                    TRANSFER_DST,
+                    SHADER_READ,
+                    0x1000,
+                    0x20,
+                ));
             }
             if !self.barriers_scratch.is_empty() {
                 (self.fx.barrier)(
@@ -773,200 +718,210 @@ impl Blitter {
                 );
             }
         }
-        if egui_ready {
-            self.record_egui_uploads(cmd, slot);
-        }
-        if partial_plan != PartialPlan::SkipPass {
-            let (active_pass, use_clear, render_area, att_dst_acc) = match partial_plan {
-                PartialPlan::Partial { dirty_area } => (
-                    passes.load_pass,
+    }
+
+    fn record_gpu_render_pass(
+        &mut self,
+        pass_target: &GpuPassTarget,
+        panes: &[BlitPane],
+        partial_plan: PartialPlan,
+        ov_draw: Option<(u64, &OverlayPixels)>,
+        egui_ready: bool,
+    ) {
+        let slot = self.slot;
+        let cmd = self.cmds[slot];
+        let size = pass_target.size;
+        let (active_pass, use_clear, render_area, att_dst_acc) = match partial_plan {
+            PartialPlan::Partial { dirty_area } => (
+                pass_target.passes.load_pass,
+                false,
+                dirty_area,
+                0x80 | 0x100, // COLOR_ATTACHMENT_READ | COLOR_ATTACHMENT_WRITE
+            ),
+            PartialPlan::Full => {
+                let skip_clear = should_skip_clear(
+                    true,
                     false,
-                    dirty_area,
-                    0x80 | 0x100, // COLOR_ATTACHMENT_READ | COLOR_ATTACHMENT_WRITE
-                ),
-                PartialPlan::Full => {
-                    let skip_clear = crate::geometry::panes_cover_viewport(
-                        self.pane_snapshots_scratch.iter().map(|s| s.dest),
-                        size,
-                    );
-                    (
-                        if skip_clear {
-                            passes.dont_care_pass
-                        } else {
-                            passes.clear_pass
-                        },
-                        !skip_clear,
-                        [0, 0, size.0, size.1],
-                        0x100, // COLOR_ATTACHMENT_WRITE
-                    )
-                }
-                PartialPlan::SkipPass => unreachable!(),
+                    false,
+                    self.pane_snapshots_scratch.iter().map(|s| s.dest),
+                    size,
+                );
+                (
+                    if skip_clear {
+                        pass_target.passes.dont_care_pass
+                    } else {
+                        pass_target.passes.clear_pass
+                    },
+                    !skip_clear,
+                    [0, 0, size.0, size.1],
+                    0x100, // COLOR_ATTACHMENT_WRITE
+                )
+            }
+            PartialPlan::SkipPass => return,
+        };
+        unsafe {
+            // 3. Transition target into COLOR_ATTACHMENT_OPTIMAL and run one render pass.
+            let to_att = image_barrier(
+                pass_target.target,
+                pass_target.layout,
+                COLOR_ATTACHMENT,
+                0,
+                att_dst_acc,
+            );
+            (self.fx.barrier)(cmd, 0x400 | 0x1, 0x400, 0, 0, 0, 0, 0, 1, &to_att);
+
+            let g = self.gfx.as_ref().expect("gfx checked");
+            let clear = [0.0f32, 0.0, 0.0, 1.0];
+            let pb = PassBegin {
+                s_type: 43,
+                next: 0,
+                pass: active_pass,
+                framebuffer: pass_target.framebuffer,
+                area: render_area,
+                clear_count: u32::from(use_clear),
+                clears: if use_clear { &clear } else { std::ptr::null() },
+            };
+            (g.f.begin_pass)(cmd, &pb, 0);
+            let vp: [f32; 6] = [0.0, 0.0, size.0 as f32, size.1 as f32, 0.0, 1.0];
+            (g.f.set_viewport)(cmd, 0, 1, &vp);
+            (g.f.set_scissor)(cmd, 0, 1, &render_area);
+
+            self.record_gpu_pane_draws(cmd, g, pass_target, panes, partial_plan);
+            if let Some((ov_set, ov)) = ov_draw {
+                Self::record_gpu_overlay_draw(cmd, g, pass_target, ov_set, ov);
+            }
+        }
+        if egui_ready {
+            self.record_egui_draw(
+                cmd,
+                slot,
+                pass_target.target_format,
+                pass_target.passes.clear_pass,
+                size,
+            );
+        }
+        unsafe {
+            let g = self.gfx.as_ref().expect("gfx checked");
+            (g.f.end_pass)(cmd);
+
+            // 4. Transition target out to `final_layout` (PRESENT_SRC or TRANSFER_SRC).
+            let (dst_stage, dst_acc) = if pass_target.final_layout == PRESENT_SRC {
+                (0x2000, 0)
+            } else {
+                (0x1000, 0x800)
+            };
+            let to_final = image_barrier(
+                pass_target.target,
+                COLOR_ATTACHMENT,
+                pass_target.final_layout,
+                0x100,
+                dst_acc,
+            );
+            (self.fx.barrier)(cmd, 0x400, dst_stage, 0, 0, 0, 0, 0, 1, &to_final);
+        }
+    }
+
+    unsafe fn record_gpu_pane_draws(
+        &self,
+        cmd: usize,
+        g: &Gfx,
+        pass_target: &GpuPassTarget,
+        panes: &[BlitPane],
+        partial_plan: PartialPlan,
+    ) {
+        if self.drawn_scratch.is_empty() {
+            return;
+        }
+        let inv_w = 2.0 / pass_target.size.0 as f32;
+        let inv_h = 2.0 / pass_target.size.1 as f32;
+        unsafe { (g.f.bind_pipeline)(cmd, 0, pass_target.passes.opaque_pipe) };
+        for (k, &(i, is_dmabuf)) in self.drawn_scratch.iter().enumerate() {
+            if !should_use_pane_in_pass(partial_plan, &self.dirty_flags_scratch, k) {
+                continue;
+            }
+            let Some((desc_set, src_size, shader_mode, y_flip)) =
+                self.pane_draw_binding(i, is_dmabuf)
+            else {
+                continue;
+            };
+            let d = panes[i].dest;
+            let x0 = d.x as f32 * inv_w - 1.0;
+            let y0 = d.y as f32 * inv_h - 1.0;
+            let x1 = (d.x + d.width as i32) as f32 * inv_w - 1.0;
+            let y1 = (d.y + d.height as i32) as f32 * inv_h - 1.0;
+            let uv = panes[i].uv;
+            let (dest_ndc, uv_rect) =
+                pane_quad_push_rects([x0, y0, x1, y1], uv, panes[i].rotation, y_flip);
+            let src_inv = [
+                if src_size.0 > 0 {
+                    1.0 / src_size.0 as f32
+                } else {
+                    0.0
+                },
+                if src_size.1 > 0 {
+                    1.0 / src_size.1 as f32
+                } else {
+                    0.0
+                },
+            ];
+            let sharpen =
+                cas_strength_for_pane(uv, src_size, d, panes[i].sharpen, panes[i].rotation);
+            let push = Push {
+                dest_ndc,
+                uv_rect,
+                src_inv,
+                sharpen,
+                mode: shader_mode,
+                rotation: u32::from(panes[i].rotation & 3),
             };
             unsafe {
-                // 3. Transition target into COLOR_ATTACHMENT_OPTIMAL and run one render pass.
-                let to_att = bar(target, layout, COLOR_ATTACHMENT, 0, att_dst_acc);
-                (self.fx.barrier)(cmd, 0x400 | 0x1, 0x400, 0, 0, 0, 0, 0, 1, &to_att);
-
-                let g = self.gfx.as_ref().expect("gfx checked");
-                let clear = [0.0f32, 0.0, 0.0, 1.0];
-                let pb = PassBegin {
-                    s_type: 43,
-                    next: 0,
-                    pass: active_pass,
-                    framebuffer,
-                    area: render_area,
-                    clear_count: u32::from(use_clear),
-                    clears: if use_clear { &clear } else { std::ptr::null() },
-                };
-                (g.f.begin_pass)(cmd, &pb, 0);
-                let vp: [f32; 6] = [0.0, 0.0, size.0 as f32, size.1 as f32, 0.0, 1.0];
-                (g.f.set_viewport)(cmd, 0, 1, &vp);
-                (g.f.set_scissor)(cmd, 0, 1, &render_area);
-
-                let inv_w = 2.0 / size.0 as f32;
-                let inv_h = 2.0 / size.1 as f32;
-                if !self.drawn_scratch.is_empty() {
-                    (g.f.bind_pipeline)(cmd, 0, passes.opaque_pipe);
-                    for (k, &(i, is_dmabuf)) in self.drawn_scratch.iter().enumerate() {
-                        if matches!(partial_plan, PartialPlan::Partial { .. })
-                            && !self.dirty_flags_scratch[k]
-                        {
-                            continue;
-                        }
-                        #[cfg(unix)]
-                        let (desc_set, src_size, shader_mode, y_flip) = if is_dmabuf {
-                            let Some(dp) = self.dmabuf_panes[i].as_ref() else {
-                                continue;
-                            };
-                            let Some(cur) = dp.current_slot else { continue };
-                            let Some(slot_img) = dp.slots.get(cur) else {
-                                continue;
-                            };
-                            (
-                                slot_img.set,
-                                (dp.width, dp.height),
-                                dp.shader_mode,
-                                dp.y_flip,
-                            )
-                        } else {
-                            let Some(p) = self.panes[i].as_ref() else {
-                                continue;
-                            };
-                            (
-                                p.set,
-                                (p.frames.width, p.frames.height),
-                                p.shader_mode,
-                                false,
-                            )
-                        };
-                        #[cfg(not(unix))]
-                        let (desc_set, src_size, shader_mode, y_flip) = {
-                            let _ = is_dmabuf;
-                            let Some(p) = self.panes[i].as_ref() else {
-                                continue;
-                            };
-                            (
-                                p.set,
-                                (p.frames.width, p.frames.height),
-                                p.shader_mode,
-                                false,
-                            )
-                        };
-                        let d = panes[i].dest;
-                        let x0 = d.x as f32 * inv_w - 1.0;
-                        let y0 = d.y as f32 * inv_h - 1.0;
-                        let x1 = (d.x + d.width as i32) as f32 * inv_w - 1.0;
-                        let y1 = (d.y + d.height as i32) as f32 * inv_h - 1.0;
-                        let uv = panes[i].uv;
-                        let (dest_ndc, uv_rect) =
-                            pane_quad_push_rects([x0, y0, x1, y1], uv, panes[i].rotation, y_flip);
-                        let src_inv = [
-                            if src_size.0 > 0 {
-                                1.0 / src_size.0 as f32
-                            } else {
-                                0.0
-                            },
-                            if src_size.1 > 0 {
-                                1.0 / src_size.1 as f32
-                            } else {
-                                0.0
-                            },
-                        ];
-                        let sharpen = cas_strength_for_pane(
-                            uv,
-                            src_size,
-                            d,
-                            panes[i].sharpen,
-                            panes[i].rotation,
-                        );
-                        let push = Push {
-                            dest_ndc,
-                            uv_rect,
-                            src_inv,
-                            sharpen,
-                            mode: shader_mode,
-                            rotation: u32::from(panes[i].rotation & 3),
-                        };
-                        (g.f.bind_sets)(cmd, 0, g.pipeline_layout, 0, 1, &desc_set, 0, 0);
-                        (g.f.push)(
-                            cmd,
-                            g.pipeline_layout,
-                            0x1 | 0x10,
-                            0,
-                            std::mem::size_of::<Push>() as u32,
-                            &push,
-                        );
-                        (g.f.draw)(cmd, 4, 1, 0, 0);
-                    }
-                }
-                if let Some((ov_set, _)) = ov_staged {
-                    let ov = valid_ov.expect("valid_ov");
-                    // Draw overlay at 1:1 pixels anchored at top-left (matching legacy CPU blend).
-                    let x1 = ov.width as f32 * inv_w - 1.0;
-                    let y1 = ov.height as f32 * inv_h - 1.0;
-                    let push = Push {
-                        dest_ndc: [-1.0, -1.0, x1, y1],
-                        uv_rect: [0.0, 0.0, 1.0, 1.0],
-                        src_inv: [0.0, 0.0],
-                        sharpen: 0.0,
-                        mode: 3,
-                        rotation: 0,
-                    };
-                    (g.f.bind_pipeline)(cmd, 0, passes.blend_pipe);
-                    (g.f.bind_sets)(cmd, 0, g.pipeline_layout, 0, 1, &ov_set, 0, 0);
-                    (g.f.push)(
-                        cmd,
-                        g.pipeline_layout,
-                        0x1 | 0x10,
-                        0,
-                        std::mem::size_of::<Push>() as u32,
-                        &push,
-                    );
-                    (g.f.draw)(cmd, 4, 1, 0, 0);
-                }
-            }
-            if egui_ready {
-                self.record_egui_draw(cmd, slot, target_format, passes.clear_pass, size);
-            }
-            unsafe {
-                let g = self.gfx.as_ref().expect("gfx checked");
-                (g.f.end_pass)(cmd);
-
-                // 4. Transition target out to `final_layout` (PRESENT_SRC or TRANSFER_SRC).
-                let (dst_stage, dst_acc) = if final_layout == PRESENT_SRC {
-                    (0x2000, 0)
-                } else {
-                    (0x1000, 0x800)
-                };
-                let to_final = bar(target, COLOR_ATTACHMENT, final_layout, 0x100, dst_acc);
-                (self.fx.barrier)(cmd, 0x400, dst_stage, 0, 0, 0, 0, 0, 1, &to_final);
+                (g.f.bind_sets)(cmd, 0, g.pipeline_layout, 0, 1, &desc_set, 0, 0);
+                (g.f.push)(
+                    cmd,
+                    g.pipeline_layout,
+                    0x1 | 0x10,
+                    0,
+                    std::mem::size_of::<Push>() as u32,
+                    &push,
+                );
+                (g.f.draw)(cmd, 4, 1, 0, 0);
             }
         }
-        let hist = self.target_history.entry(target_key).or_default();
-        hist.panes.clone_from(&self.pane_snapshots_scratch);
-        hist.had_overlay = has_overlay;
-        hist.final_layout = final_layout;
-        Some(self.drawn_scratch.iter().map(|&(i, _)| i).collect())
+    }
+
+    unsafe fn record_gpu_overlay_draw(
+        cmd: usize,
+        g: &Gfx,
+        pass_target: &GpuPassTarget,
+        ov_set: u64,
+        ov: &OverlayPixels,
+    ) {
+        let inv_w = 2.0 / pass_target.size.0 as f32;
+        let inv_h = 2.0 / pass_target.size.1 as f32;
+        // Draw overlay at 1:1 pixels anchored at top-left (matching legacy CPU blend).
+        let x1 = ov.width as f32 * inv_w - 1.0;
+        let y1 = ov.height as f32 * inv_h - 1.0;
+        let push = Push {
+            dest_ndc: [-1.0, -1.0, x1, y1],
+            uv_rect: [0.0, 0.0, 1.0, 1.0],
+            src_inv: [0.0, 0.0],
+            sharpen: 0.0,
+            mode: 3,
+            rotation: 0,
+        };
+        unsafe {
+            (g.f.bind_pipeline)(cmd, 0, pass_target.passes.blend_pipe);
+            (g.f.bind_sets)(cmd, 0, g.pipeline_layout, 0, 1, &ov_set, 0, 0);
+            (g.f.push)(
+                cmd,
+                g.pipeline_layout,
+                0x1 | 0x10,
+                0,
+                std::mem::size_of::<Push>() as u32,
+                &push,
+            );
+            (g.f.draw)(cmd, 4, 1, 0, 0);
+        }
     }
 
     /// Fallback `vkCmdBlitImage` / CPU path if a driver cannot render into the target image.

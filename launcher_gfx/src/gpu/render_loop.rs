@@ -12,6 +12,8 @@ use super::display::*;
 use super::draw::{CursorTex, ToastTex};
 use super::renderer::Renderer;
 use super::*;
+use crate::frame_plan::{LateLatchAction, decide_late_latch, should_defer_pace};
+pub(super) use crate::frame_plan::{pipelined_fence_limit, resolve_target_size};
 
 /// Packs an optional `(width, height)` render-size override into a single `u64` (`0` = none).
 pub(super) fn pack_size_override(size: Option<(u32, u32)>) -> u64 {
@@ -26,25 +28,6 @@ pub(super) fn unpack_size_override(packed: u64) -> Option<(u32, u32)> {
     let w = (packed >> 32) as u32;
     let h = packed as u32;
     (w > 0 && h > 0).then_some((w, h))
-}
-
-/// Pure helper: chooses the swap-chain render size. DirectComposition swap chains are
-/// independent of the HWND client rect, so a positive `size_override` takes precedence
-/// over `client`; non-composition swap chains always track `client`.
-pub(super) fn resolve_target_size(
-    composition: bool,
-    client: (u32, u32),
-    size_override: Option<(u32, u32)>,
-) -> (u32, u32) {
-    if composition
-        && let Some((ow, oh)) = size_override
-        && ow > 0
-        && oh > 0
-    {
-        (ow, oh)
-    } else {
-        client
-    }
 }
 
 pub(super) fn client_size(hwnd: HWND) -> (u32, u32) {
@@ -288,38 +271,6 @@ fn clear_last_present_waited(panes: &mut [Pane]) {
         if let Some(o) = p.opened.as_mut() {
             o.last_present_waited = false;
         }
-    }
-}
-
-/// Pure decision helper: returns the maximum `content` fence value acceptable for a
-/// shared-texture pane given the GPU's completed value `done`, the pane's previous
-/// submitted fence, its stall cooldown, whether an unshown CPU-completed frame is already
-/// ready, and the ring's newest `published` fence value.
-///
-/// Returns `done + 1` (enabling true GPU-to-GPU `ID3D11DeviceContext4::Wait` pipelining
-/// for at most 1 in-flight frame) only when the surface set has already completed at least
-/// one frame (`done > 0`), no previous compositor GPU wait is still pending, the pane is
-/// not in stall cooldown, no unshown CPU-completed frame is waiting, and the producer is
-/// not backed up with 2+ uncompleted frames.
-pub(super) fn pipelined_fence_limit(
-    allow_pipeline: bool,
-    done: u64,
-    last_submitted_fence: u64,
-    stall_cooldown: u8,
-    has_fresh_completed: bool,
-    published_ready: Option<u64>,
-) -> u64 {
-    if !allow_pipeline
-        || done == 0
-        || last_submitted_fence > done
-        || stall_cooldown > 0
-        || has_fresh_completed
-    {
-        return done;
-    }
-    match published_ready {
-        Some(r) if r > done && r <= done.saturating_add(1) => done.saturating_add(1),
-        _ => done,
     }
 }
 
@@ -636,61 +587,147 @@ pub(super) fn take_frames(
     (fresh, take, taken)
 }
 
-pub(super) fn run(
-    hwnd: usize,
-    shared: &Shared,
-    frames: HANDLE,
-    wake: HANDLE,
+struct LoopState {
+    hwnd: HWND,
     pause_on_occluded: bool,
-) {
-    let hwnd = hwnd as HWND;
-    let mut panes: Vec<Pane> = Vec::new();
-    let mut seen = u64::MAX;
-    let mut ui_seen = 0u64;
-    let mut stage_seen = 0u64;
-    let mut override_seen = 0u64;
-    let mut stage: Option<StageTransform> = None;
-    let mut underlay: Option<Arc<crate::gpu_egui::EguiLayer>> = None;
-    let mut overlay: Option<Arc<crate::gpu_egui::EguiLayer>> = None;
-    let mut underlay_cache = crate::gpu_egui::EguiTextureCache::default();
-    let mut overlay_cache = crate::gpu_egui::EguiTextureCache::default();
-    let mut gpu: Option<Renderer> = None;
+    panes: Vec<Pane>,
+    seen: u64,
+    ui_seen: u64,
+    stage_seen: u64,
+    override_seen: u64,
+    stage: Option<StageTransform>,
+    underlay: Option<Arc<crate::gpu_egui::EguiLayer>>,
+    overlay: Option<Arc<crate::gpu_egui::EguiLayer>>,
+    underlay_cache: crate::gpu_egui::EguiTextureCache,
+    overlay_cache: crate::gpu_egui::EguiTextureCache,
+    gpu: Option<Renderer>,
     // The adapter no device could be made on, so it isn't retried every frame.
-    let mut failed_luid: Option<Luid> = None;
+    failed_luid: Option<Luid>,
     // The adapter the next device goes on, when a copy's frames moved to another one.
-    let mut prefer: Option<Luid> = None;
+    prefer: Option<Luid>,
     // How many times the device was given up (logged the first few).
-    let mut lost = 0u32;
-    let mut wait_timeouts = 0u32;
-    let mut stall_logs = 0u32;
-    let mut hwnd_flip_stalls = 0u32;
-    let mut dirty = true;
-    // High-resolution timer for VBlank-aligned late-latch compositing deadlines.
-    let deadline_timer = unsafe {
-        CreateWaitableTimerExW(
-            std::ptr::null(),
-            std::ptr::null(),
-            CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
-            TIMER_ALL_ACCESS,
-        )
-    };
+    lost: u32,
+    wait_timeouts: u32,
+    stall_logs: u32,
+    hwnd_flip_stalls: u32,
+    dirty: bool,
     // Whether `r.waitable` has already been consumed for the upcoming `Present()`.
-    let mut waitable_ready = false;
+    waitable_ready: bool,
     // After a VSync late-latch `Present(interval, 0)` succeeds, wait for `r.waitable`
     // first and signal `pace` right at VBlank so games render during the upcoming refresh
     // and latch into the same VBlank (cutting 2-VBlank pipeline latency to 1 VBlank).
-    let mut waiting_for_vblank = false;
+    waiting_for_vblank: bool,
     // Timestamp of the VBlank we signaled `pace` for; cleared once presented or idle.
-    let mut vblank_at: Option<std::time::Instant> = None;
+    vblank_at: Option<std::time::Instant>,
     // Bitmask of visible synced panes that produced a fresh frame on the previous present.
-    let mut expected_mask = 0u64;
+    expected_mask: u64,
     // Since when Present has said the window can't be seen (DXGI_STATUS_OCCLUDED: the
     // screen locked, another window full screen over it): nothing is drawn meanwhile,
     // and a test present every OCCLUDED_RETRY says when it can be again.
-    let mut occluded: Option<std::time::Instant> = None;
-    loop {
-        let vblank_waitable = if waiting_for_vblank {
-            gpu.as_ref().map(|r| r.waitable).filter(|h| !h.is_null())
+    occluded: Option<std::time::Instant>,
+}
+
+impl LoopState {
+    fn new(hwnd: HWND, pause_on_occluded: bool) -> Self {
+        Self {
+            hwnd,
+            pause_on_occluded,
+            panes: Vec::new(),
+            seen: u64::MAX,
+            ui_seen: 0,
+            stage_seen: 0,
+            override_seen: 0,
+            stage: None,
+            underlay: None,
+            overlay: None,
+            underlay_cache: crate::gpu_egui::EguiTextureCache::default(),
+            overlay_cache: crate::gpu_egui::EguiTextureCache::default(),
+            gpu: None,
+            failed_luid: None,
+            prefer: None,
+            lost: 0,
+            wait_timeouts: 0,
+            stall_logs: 0,
+            hwnd_flip_stalls: 0,
+            dirty: true,
+            waitable_ready: false,
+            waiting_for_vblank: false,
+            vblank_at: None,
+            expected_mask: 0,
+            occluded: None,
+        }
+    }
+
+    fn reset_pacing(&mut self, clear_waitable_ready: bool) {
+        if self.waiting_for_vblank {
+            signal_pace_all(&self.panes);
+        }
+        self.waiting_for_vblank = false;
+        self.vblank_at = None;
+        if clear_waitable_ready {
+            self.waitable_ready = false;
+        }
+    }
+
+    fn drop_device(&mut self, shared: &Shared) {
+        self.reset_pacing(true);
+        shared.composition_active.store(false, Ordering::Release);
+        set_live(shared, &self.panes, false);
+        reset_gpu(&mut self.panes);
+        self.gpu = None;
+        self.failed_luid = None;
+        set_failed(shared, &self.panes, false);
+    }
+
+    fn handle_waitable_timeout(&mut self, shared: &Shared, rc: u32, check_sync_fallback: bool) {
+        let any_gpu_wait = note_waitable_timeout_gpu_waits(&mut self.panes);
+        self.wait_timeouts += 1;
+        // Release frame pacing right away so copies aren't throttled while the
+        // swap chain isn't signalling its latency waitable.
+        set_live(shared, &self.panes, false);
+        if self.wait_timeouts == 1 || self.wait_timeouts == MAX_WAIT_TIMEOUTS {
+            let msg = format!(
+                "session: compositor frame waitable timed out (rc={rc:#x}, count={})",
+                self.wait_timeouts
+            );
+            eprintln!("peerparty: {msg}");
+            note_all(&self.panes, &msg);
+        }
+        if !any_gpu_wait
+            && check_sync_fallback
+            && let Some(r) = self.gpu.as_mut()
+            && !r.composition
+            && self.wait_timeouts >= 2
+            && !r.fallbacks.dcomp_failed
+        {
+            r.fallbacks.hwnd_flip_failed = true;
+            note_all(
+                &self.panes,
+                "session: compositor HWND flip waitable timed out under VSync; falling back to DirectComposition",
+            );
+        }
+        if self.wait_timeouts >= MAX_WAIT_TIMEOUTS {
+            reset_gpu(&mut self.panes);
+            self.gpu = None;
+            self.failed_luid = None;
+            set_failed(shared, &self.panes, false);
+            self.wait_timeouts = 0;
+            self.waitable_ready = false;
+        }
+    }
+
+    fn wait_next_cycle(
+        &mut self,
+        shared: &Shared,
+        frames: HANDLE,
+        wake: HANDLE,
+        deadline_timer: HANDLE,
+    ) {
+        let vblank_waitable = if self.waiting_for_vblank {
+            self.gpu
+                .as_ref()
+                .map(|r| r.waitable)
+                .filter(|h| !h.is_null())
         } else {
             None
         };
@@ -699,50 +736,21 @@ pub(super) fn run(
             let handles = [w_handle, wake];
             let rc = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, 100 * sync_now) };
             if rc == WAIT_OBJECT_0 {
-                waiting_for_vblank = false;
-                waitable_ready = true;
-                wait_timeouts = 0;
-                clear_last_present_waited(&mut panes);
-                vblank_at = Some(std::time::Instant::now());
-                signal_pace_all(&panes);
+                self.waiting_for_vblank = false;
+                self.waitable_ready = true;
+                self.wait_timeouts = 0;
+                clear_last_present_waited(&mut self.panes);
+                self.vblank_at = Some(std::time::Instant::now());
+                signal_pace_all(&self.panes);
             } else if rc != WAIT_OBJECT_0 + 1 {
-                waiting_for_vblank = false;
-                vblank_at = None;
-                signal_pace_all(&panes);
-                let any_gpu_wait = note_waitable_timeout_gpu_waits(&mut panes);
-                wait_timeouts += 1;
-                set_live(shared, &panes, false);
-                if wait_timeouts == 1 || wait_timeouts == MAX_WAIT_TIMEOUTS {
-                    let msg = format!(
-                        "session: compositor frame waitable timed out (rc={rc:#x}, count={wait_timeouts})"
-                    );
-                    eprintln!("peerparty: {msg}");
-                    note_all(&panes, &msg);
-                }
-                if !any_gpu_wait
-                    && let Some(r) = gpu.as_mut()
-                    && !r.composition
-                    && wait_timeouts >= 2
-                    && !r.fallbacks.dcomp_failed
-                {
-                    r.fallbacks.hwnd_flip_failed = true;
-                    note_all(
-                        &panes,
-                        "session: compositor HWND flip waitable timed out under VSync; falling back to DirectComposition",
-                    );
-                }
-                if wait_timeouts >= MAX_WAIT_TIMEOUTS {
-                    reset_gpu(&mut panes);
-                    gpu = None;
-                    failed_luid = None;
-                    set_failed(shared, &panes, false);
-                    wait_timeouts = 0;
-                    waitable_ready = false;
-                }
+                self.waiting_for_vblank = false;
+                self.vblank_at = None;
+                signal_pace_all(&self.panes);
+                self.handle_waitable_timeout(shared, rc, true);
             }
-        } else if let Some(vb) = vblank_at {
+        } else if let Some(vb) = self.vblank_at {
             let sync_now = shared.sync_interval.load(Ordering::Acquire).clamp(1, 4);
-            let hz = gpu.as_ref().map_or(60, |r| r.display.refresh_hz);
+            let hz = self.gpu.as_ref().map_or(60, |r| r.display.refresh_hz);
             let deadline = vb + late_latch_window(hz, sync_now);
             if let Some(rem) = deadline.checked_duration_since(std::time::Instant::now())
                 && !rem.is_zero()
@@ -753,47 +761,56 @@ pub(super) fn run(
             let events = [frames, wake];
             unsafe { WaitForMultipleObjects(2, events.as_ptr(), 0, 250) };
         }
-        if shared.quit.load(Ordering::Acquire) {
-            break;
-        }
-        sync_shared_want(shared, &mut panes, &mut seen, &mut dirty);
+    }
+
+    fn sync_shared_state(&mut self, shared: &Shared) -> Option<(u32, u32)> {
+        sync_shared_want(shared, &mut self.panes, &mut self.seen, &mut self.dirty);
         sync_shared_ui(
             shared,
-            gpu.as_mut(),
-            &mut ui_seen,
-            &mut underlay,
-            &mut overlay,
-            &mut underlay_cache,
-            &mut overlay_cache,
-            &mut dirty,
+            self.gpu.as_mut(),
+            &mut self.ui_seen,
+            &mut self.underlay,
+            &mut self.overlay,
+            &mut self.underlay_cache,
+            &mut self.overlay_cache,
+            &mut self.dirty,
         );
         // Optional GPU stage zoom transform (zoom-out shell frame).
         {
             let s = shared.stage.lock();
-            if s.0 != stage_seen {
-                stage_seen = s.0;
-                stage = s.1;
-                dirty = true;
+            if s.0 != self.stage_seen {
+                self.stage_seen = s.0;
+                self.stage = s.1;
+                self.dirty = true;
             }
         }
         // Optional DirectComposition target-size override (pre-render before SetWindowPos).
         let override_packed = shared.target_size_override.load(Ordering::Acquire);
-        if override_packed != override_seen {
-            override_seen = override_packed;
-            if override_packed != 0 || gpu.as_ref().is_some_and(|r| r.size != client_size(hwnd)) {
-                dirty = true;
+        if override_packed != self.override_seen {
+            self.override_seen = override_packed;
+            if override_packed != 0
+                || self
+                    .gpu
+                    .as_ref()
+                    .is_some_and(|r| r.size != client_size(self.hwnd))
+            {
+                self.dirty = true;
             }
         }
-        let size_override = unpack_size_override(override_packed);
-        let has_ui = underlay.is_some()
-            || overlay.is_some()
-            || panes
+        unpack_size_override(override_packed)
+    }
+
+    fn ensure_device(&mut self, shared: &Shared) -> bool {
+        let has_ui = self.underlay.is_some()
+            || self.overlay.is_some()
+            || self
+                .panes
                 .iter()
                 .any(|p| p.draw.toast.is_some() || p.draw.hud.is_some());
         // A device on the copies' adapter (or default adapter when GPU UI is active).
-        if gpu.is_none()
-            && let Some(luid) = prefer.take().or_else(|| {
-                if let Some(s) = panes.iter().find_map(|p| p.draw.surface.clone()) {
+        if self.gpu.is_none()
+            && let Some(luid) = self.prefer.take().or_else(|| {
+                if let Some(s) = self.panes.iter().find_map(|p| p.draw.surface.clone()) {
                     if s.pixels.is_some() {
                         default_luid()
                     } else {
@@ -805,57 +822,57 @@ pub(super) fn run(
                     None
                 }
             })
-            && failed_luid != Some(luid)
+            && self.failed_luid != Some(luid)
         {
             // Always start in DirectComposition; the check below switches to HWND flip
             // only once the display HDR state and sync interval permit it.
-            gpu = Renderer::new_with_mode(hwnd, luid, true);
-            wait_timeouts = 0;
-            hwnd_flip_stalls = 0;
-            waitable_ready = false;
-            waiting_for_vblank = false;
-            vblank_at = None;
-            expected_mask = 0;
-            if let Some(r) = &gpu {
+            self.gpu = Renderer::new_with_mode(self.hwnd, luid, true);
+            self.wait_timeouts = 0;
+            self.hwnd_flip_stalls = 0;
+            self.waitable_ready = false;
+            self.waiting_for_vblank = false;
+            self.vblank_at = None;
+            self.expected_mask = 0;
+            if let Some(r) = &self.gpu {
                 let mode = r.swap_mode_desc();
                 note_all(
-                    &panes,
+                    &self.panes,
                     &format!(
                         "session: compositor swap chain ready ({mode}, 3 buffers, {})",
                         if r.display.hdr { "HDR scRGB" } else { "SDR" }
                     ),
                 );
             } else {
-                failed_luid = Some(luid);
+                self.failed_luid = Some(luid);
             }
-            dirty = true;
+            self.dirty = true;
         }
-        let Some(r) = gpu.as_mut() else {
+        let Some(r) = self.gpu.as_ref() else {
             shared.composition_active.store(false, Ordering::Release);
-            set_live(shared, &panes, false);
-            set_failed_with_uninit(shared, &panes, failed_luid.is_some(), true);
-            continue;
+            set_live(shared, &self.panes, false);
+            set_failed_with_uninit(shared, &self.panes, self.failed_luid.is_some(), true);
+            return false;
         };
         shared
             .composition_active
             .store(r.composition && r.dcomp_dev.is_some(), Ordering::Release);
-        if shared.hold_frame.load(Ordering::Acquire) && panes.is_empty() {
-            waiting_for_vblank = false;
-            vblank_at = None;
-            set_live(shared, &panes, false);
-            dirty = false;
-            continue;
+        true
+    }
+
+    fn reconcile_swap_chain(
+        &mut self,
+        shared: &Shared,
+        size_override: Option<(u32, u32)>,
+        sync_interval: u32,
+    ) -> bool {
+        if sync_interval == 0 && (self.waiting_for_vblank || self.vblank_at.is_some()) {
+            self.reset_pacing(false);
         }
+        let Some(r) = self.gpu.as_mut() else {
+            return false;
+        };
         if r.check_display() {
-            dirty = true;
-        }
-        let sync_interval = shared.sync_interval.load(Ordering::Acquire).min(4);
-        if sync_interval == 0 && (waiting_for_vblank || vblank_at.is_some()) {
-            if waiting_for_vblank {
-                signal_pace_all(&panes);
-            }
-            waiting_for_vblank = false;
-            vblank_at = None;
+            self.dirty = true;
         }
         let want_comp = size_override.is_some()
             || r.fallbacks.hwnd_flip_failed
@@ -865,251 +882,298 @@ pub(super) fn run(
                 r.allow_tearing,
                 r.display.hdr,
             );
-        if r.composition != want_comp
-            && if want_comp {
-                !r.fallbacks.dcomp_failed
+        if r.composition == want_comp
+            || if want_comp {
+                r.fallbacks.dcomp_failed
             } else {
-                !r.fallbacks.hwnd_flip_failed
+                r.fallbacks.hwnd_flip_failed
             }
         {
-            if r.switch_swap_chain_for(want_comp, sync_interval > 0) {
-                let mode = r.swap_mode_desc();
-                note_all(
-                    &panes,
-                    &format!("session: compositor swap chain switched to {mode}"),
-                );
-                if waiting_for_vblank {
-                    signal_pace_all(&panes);
-                }
-                waiting_for_vblank = false;
-                waitable_ready = false;
-                vblank_at = None;
-                hwnd_flip_stalls = 0;
-                shared
-                    .composition_active
-                    .store(r.composition && r.dcomp_dev.is_some(), Ordering::Release);
-                dirty = true;
-            } else if r.swap.is_none() {
-                note_all(
-                    &panes,
-                    "session: compositor swap chain switch lost the swap chain; making a new device",
-                );
-                if waiting_for_vblank {
-                    signal_pace_all(&panes);
-                }
-                waiting_for_vblank = false;
-                waitable_ready = false;
-                vblank_at = None;
-                shared.composition_active.store(false, Ordering::Release);
-                set_live(shared, &panes, false);
-                reset_gpu(&mut panes);
-                gpu = None;
-                failed_luid = None;
-                set_failed(shared, &panes, false);
-                continue;
-            } else {
-                if want_comp {
-                    r.fallbacks.dcomp_failed = true;
-                    note_all(
-                        &panes,
-                        "session: compositor DirectComposition swap chain unavailable; staying on HWND flip",
-                    );
-                } else {
-                    r.fallbacks.hwnd_flip_failed = true;
-                    note_all(
-                        &panes,
-                        "session: compositor HWND flip swap chain unavailable; staying on DirectComposition",
-                    );
-                }
-                // `switch_swap_chain_for` already tore down and recreated the fallback swap
-                // chain (with a fresh waitable handle), so reset VBlank pacing state and redraw.
-                if waiting_for_vblank {
-                    signal_pace_all(&panes);
-                }
-                waiting_for_vblank = false;
-                waitable_ready = false;
-                vblank_at = None;
-                hwnd_flip_stalls = 0;
-                shared
-                    .composition_active
-                    .store(r.composition && r.dcomp_dev.is_some(), Ordering::Release);
-                dirty = true;
-            }
+            return true;
         }
-        open_pane_surfaces(r, &mut panes, &mut dirty);
+        if r.switch_swap_chain_for(want_comp, sync_interval > 0) {
+            let mode = r.swap_mode_desc();
+            note_all(
+                &self.panes,
+                &format!("session: compositor swap chain switched to {mode}"),
+            );
+            let comp_active = r.composition && r.dcomp_dev.is_some();
+            self.reset_pacing(true);
+            self.hwnd_flip_stalls = 0;
+            shared
+                .composition_active
+                .store(comp_active, Ordering::Release);
+            self.dirty = true;
+            true
+        } else if r.swap.is_none() {
+            note_all(
+                &self.panes,
+                "session: compositor swap chain switch lost the swap chain; making a new device",
+            );
+            self.drop_device(shared);
+            false
+        } else {
+            if want_comp {
+                r.fallbacks.dcomp_failed = true;
+                note_all(
+                    &self.panes,
+                    "session: compositor DirectComposition swap chain unavailable; staying on HWND flip",
+                );
+            } else {
+                r.fallbacks.hwnd_flip_failed = true;
+                note_all(
+                    &self.panes,
+                    "session: compositor HWND flip swap chain unavailable; staying on DirectComposition",
+                );
+            }
+            // `switch_swap_chain_for` already tore down and recreated the fallback swap
+            // chain (with a fresh waitable handle), so reset VBlank pacing state and redraw.
+            let comp_active = r.composition && r.dcomp_dev.is_some();
+            self.reset_pacing(true);
+            self.hwnd_flip_stalls = 0;
+            shared
+                .composition_active
+                .store(comp_active, Ordering::Release);
+            self.dirty = true;
+            true
+        }
+    }
+
+    fn maybe_migrate_adapter(&mut self, shared: &Shared) -> bool {
         // The copies' frames moved to another adapter (a splash screen on one GPU, the
         // game on the other): with nothing drawn from this device, move to that one.
-        if panes
+        if self
+            .panes
             .iter()
             .all(|p| p.opened.is_none() && p.previous.is_none())
-            && let Some(other) = panes
+            && let Some(other) = self
+                .panes
                 .iter()
                 .find_map(|p| p.failed_on)
-                .filter(|l| failed_luid != Some(*l))
+                .filter(|l| self.failed_luid != Some(*l))
         {
             eprintln!(
                 "peerparty: session: the copies' frames are on another graphics adapter now; the window's device moves there"
             );
-            reset_gpu(&mut panes);
-            gpu = None;
-            prefer = Some(other);
-            if waiting_for_vblank {
-                signal_pace_all(&panes);
-            }
-            waiting_for_vblank = false;
-            waitable_ready = false;
-            vblank_at = None;
-            set_live(shared, &panes, false);
-            set_failed(shared, &panes, false);
-            continue;
+            reset_gpu(&mut self.panes);
+            self.gpu = None;
+            self.prefer = Some(other);
+            self.reset_pacing(true);
+            set_live(shared, &self.panes, false);
+            set_failed(shared, &self.panes, false);
+            return true;
         }
-        set_failed(shared, &panes, false);
+        false
+    }
+
+    fn check_occluded_or_minimized(&mut self, shared: &Shared) -> bool {
         // Minimized: nothing is shown, so nothing is taken, uploaded or presented.
-        if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsIconic(hwnd) } != 0 {
-            if waiting_for_vblank {
-                signal_pace_all(&panes);
-            }
-            waiting_for_vblank = false;
-            vblank_at = None;
-            set_live(shared, &panes, false);
-            continue;
+        if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsIconic(self.hwnd) } != 0 {
+            self.reset_pacing(false);
+            set_live(shared, &self.panes, false);
+            return true;
         }
         // Not seen: as minimized, until a test present (DXGI_PRESENT_TEST, nothing shown)
         // says it is again. Without vsync to wait on, drawing would only spin.
-        if let Some(since) = occluded {
-            if waiting_for_vblank {
-                signal_pace_all(&panes);
-            }
-            waiting_for_vblank = false;
-            vblank_at = None;
-            if since.elapsed() < OCCLUDED_RETRY
-                || r.swap
+        if let Some(since) = self.occluded {
+            self.reset_pacing(false);
+            let still_occluded = since.elapsed() < OCCLUDED_RETRY
+                || self
+                    .gpu
                     .as_ref()
-                    .is_none_or(|s| s.present(0, DXGI_PRESENT_TEST) == DXGI_STATUS_OCCLUDED)
-            {
+                    .and_then(|r| r.swap.as_ref())
+                    .is_none_or(|s| s.present(0, DXGI_PRESENT_TEST) == DXGI_STATUS_OCCLUDED);
+            if still_occluded {
                 if since.elapsed() >= OCCLUDED_RETRY {
-                    occluded = Some(std::time::Instant::now());
+                    self.occluded = Some(std::time::Instant::now());
                 }
-                set_live(shared, &panes, false);
-                continue;
+                set_live(shared, &self.panes, false);
+                return true;
             }
             eprintln!("peerparty: session: the window can be seen again; drawing resumes");
             note_all(
-                &panes,
+                &self.panes,
                 "session: the window can be seen again; drawing resumes",
             );
-            occluded = None;
-            dirty = true;
+            self.occluded = None;
+            self.dirty = true;
         }
-        if waiting_for_vblank {
-            if r.waitable.is_null() {
-                waiting_for_vblank = false;
-                signal_pace_all(&panes);
+        false
+    }
+
+    fn should_present_now(
+        &mut self,
+        shared: &Shared,
+        frames: HANDLE,
+        sync_interval: u32,
+    ) -> Option<bool> {
+        let r = self.gpu.as_ref()?;
+        let waitable_null = r.waitable.is_null();
+        let refresh_hz = r.display.refresh_hz;
+        if self.waiting_for_vblank {
+            if waitable_null {
+                self.waiting_for_vblank = false;
+                signal_pace_all(&self.panes);
             } else {
                 // `wake` interrupted our VBlank wait for a state/UI update: return to wait
                 // for `r.waitable` so we keep VBlank phase and consume the semaphore once.
-                continue;
+                return None;
             }
         }
-        let (fresh, all_expected) = any_fresh_with_expected(&mut panes, frames, expected_mask);
-        set_live(shared, &panes, true);
+        let (fresh, all_expected) =
+            any_fresh_with_expected(&mut self.panes, frames, self.expected_mask);
+        set_live(shared, &self.panes, true);
         let late_latch =
-            sync_interval > 0 && !r.waitable.is_null() && any_synced_visible_pane(&panes);
-        if let Some(vb) = vblank_at {
-            let deadline = vb + late_latch_window(r.display.refresh_hz, sync_interval.max(1));
+            sync_interval > 0 && !waitable_null && any_synced_visible_pane(&self.panes);
+        if let Some(vb) = self.vblank_at {
+            let deadline = vb + late_latch_window(refresh_hz, sync_interval.max(1));
             let past_deadline = std::time::Instant::now() >= deadline;
-            if !dirty && !past_deadline && !(fresh && all_expected) {
-                continue;
-            }
-            if !dirty && !fresh {
-                // Deadline arrived with no new frame from any pane: skip redundant present
-                // and keep `waitable_ready` armed so the next frame presents immediately.
-                vblank_at = None;
-                continue;
-            }
-        } else if !fresh && !dirty {
-            continue;
-        }
-        if !waitable_ready && !r.waitable.is_null() {
-            let rc = unsafe { WaitForSingleObjectEx(r.waitable, 100 * sync_interval.max(1), 1) };
-            if rc != WAIT_OBJECT_0 {
-                let any_gpu_wait = note_waitable_timeout_gpu_waits(&mut panes);
-                wait_timeouts += 1;
-                // Release frame pacing right away so copies aren't throttled while the
-                // swap chain isn't signalling its latency waitable.
-                set_live(shared, &panes, false);
-                if wait_timeouts == 1 || wait_timeouts == MAX_WAIT_TIMEOUTS {
-                    let msg = format!(
-                        "session: compositor frame waitable timed out (rc={rc:#x}, count={wait_timeouts})"
-                    );
-                    eprintln!("peerparty: {msg}");
-                    note_all(&panes, &msg);
+            match decide_late_latch(self.dirty, fresh, all_expected, past_deadline) {
+                LateLatchAction::Wait => return None,
+                LateLatchAction::SkipIdle => {
+                    // Deadline arrived with no new frame from any pane: skip redundant present
+                    // and keep `waitable_ready` armed so the next frame presents immediately.
+                    self.vblank_at = None;
+                    return None;
                 }
-                if !any_gpu_wait
-                    && !r.composition
-                    && sync_interval > 0
-                    && wait_timeouts >= 2
-                    && !r.fallbacks.dcomp_failed
+                LateLatchAction::Present => {}
+            }
+        } else if !fresh && !self.dirty {
+            return None;
+        }
+        Some(late_latch)
+    }
+
+    fn acquire_waitable(&mut self, shared: &Shared, sync_interval: u32) -> bool {
+        let waitable = self
+            .gpu
+            .as_ref()
+            .map(|r| r.waitable)
+            .unwrap_or(std::ptr::null_mut());
+        if !self.waitable_ready && !waitable.is_null() {
+            let rc = unsafe { WaitForSingleObjectEx(waitable, 100 * sync_interval.max(1), 1) };
+            if rc != WAIT_OBJECT_0 {
+                self.handle_waitable_timeout(shared, rc, sync_interval > 0);
+                return false;
+            }
+            self.wait_timeouts = 0;
+            self.waitable_ready = true;
+            clear_last_present_waited(&mut self.panes);
+        }
+        true
+    }
+
+    fn record_present_timing(
+        &mut self,
+        hr: i32,
+        present_ms: u128,
+        take: &[Option<(usize, u64)>],
+        sync_interval: u32,
+    ) {
+        let any_gpu_wait = take.iter().enumerate().any(|(i, t)| {
+            t.is_some_and(|(_, ready)| ready > 0)
+                || self
+                    .panes
+                    .get(i)
+                    .and_then(|p| p.opened.as_ref())
+                    .is_some_and(|o| o.last_present_waited)
+        });
+        if present_ms >= PRESENT_STALL_MS {
+            for (i, slot_opt) in take.iter().enumerate() {
+                if let Some(o) = self.panes[i].opened.as_mut()
+                    && (slot_opt.is_some_and(|(_, ready)| ready > 0) || o.last_present_waited)
                 {
+                    o.stall_cooldown = STALL_COOLDOWN_PRESENTS;
+                }
+            }
+            self.stall_logs += 1;
+            if self.stall_logs <= 5 {
+                let msg =
+                    format!("session: compositor Present stalled for {present_ms} ms (hr={hr:#x})");
+                eprintln!("peerparty: {msg}");
+                note_all(&self.panes, &msg);
+            }
+            if !any_gpu_wait
+                && sync_interval > 0
+                && let Some(r) = self.gpu.as_mut()
+                && !r.composition
+            {
+                self.hwnd_flip_stalls += 1;
+                if self.hwnd_flip_stalls >= 2 && !r.fallbacks.dcomp_failed {
                     r.fallbacks.hwnd_flip_failed = true;
                     note_all(
-                        &panes,
-                        "session: compositor HWND flip waitable timed out under VSync; falling back to DirectComposition",
+                        &self.panes,
+                        "session: compositor HWND flip stalled repeatedly under VSync; falling back to DirectComposition",
                     );
                 }
-                if wait_timeouts >= MAX_WAIT_TIMEOUTS {
-                    reset_gpu(&mut panes);
-                    gpu = None;
-                    failed_luid = None;
-                    set_failed(shared, &panes, false);
-                    wait_timeouts = 0;
-                    waitable_ready = false;
-                }
-                continue;
             }
-            wait_timeouts = 0;
-            waitable_ready = true;
-            clear_last_present_waited(&mut panes);
+        } else {
+            if sync_interval > 0 && self.gpu.as_ref().is_some_and(|r| !r.composition) {
+                self.hwnd_flip_stalls = 0;
+            }
+            if hr >= 0 {
+                for p in &mut self.panes {
+                    if p.draw.dest.width > 0
+                        && p.draw.dest.height > 0
+                        && let Some(o) = p.opened.as_mut()
+                        && o.stall_cooldown > 0
+                    {
+                        o.stall_cooldown -= 1;
+                    }
+                }
+            }
         }
+        for (i, slot_opt) in take.iter().enumerate() {
+            if let Some(o) = self.panes[i].opened.as_mut() {
+                o.last_present_waited = hr >= 0 && slot_opt.is_some_and(|(_, ready)| ready > 0);
+            }
+        }
+    }
+
+    fn present_and_finish(
+        &mut self,
+        shared: &Shared,
+        frames: HANDLE,
+        size_override: Option<(u32, u32)>,
+        sync_interval: u32,
+        late_latch: bool,
+    ) {
+        let Some(r) = self.gpu.as_mut() else {
+            return;
+        };
         // Taken once there's room (only looked at before the wait): the frame event woke
         // this for one copy's frame, and another copy's of this same refresh, published
         // while waiting, is drawn now. Taken only before the wait, the copy that published
         // second each refresh had its frame drawn a refresh late, shown twice and skipped
         // as the games' timing drifted; taken both times, each frame was copied twice.
         let (_, take, taken, new_expected_mask) =
-            take_frames_with_mask(r, &mut panes, &mut dirty, frames);
+            take_frames_with_mask(r, &mut self.panes, &mut self.dirty, frames);
         if new_expected_mask != 0 {
-            expected_mask = new_expected_mask;
+            self.expected_mask = new_expected_mask;
         }
         let Some(rtv) = r.target(size_override) else {
-            lost += 1;
-            if lost <= 5 {
+            self.lost += 1;
+            if self.lost <= 5 {
                 let msg = format!(
-                    "session: the window's swap chain couldn't be resized; making a new device (time {lost})"
+                    "session: the window's swap chain couldn't be resized; making a new device (time {})",
+                    self.lost
                 );
                 eprintln!("peerparty: {msg}");
-                note_all(&panes, &msg);
+                note_all(&self.panes, &msg);
             }
-            set_live(shared, &panes, false);
-            reset_gpu(&mut panes);
-            gpu = None;
-            failed_luid = None;
-            set_failed(shared, &panes, false);
-            waitable_ready = false;
-            waiting_for_vblank = false;
-            vblank_at = None;
-            continue;
+            self.drop_device(shared);
+            return;
         };
         let _drawn = r.draw_layered(
             &rtv,
-            &mut panes,
+            &mut self.panes,
             &take,
-            underlay.as_deref(),
-            &underlay_cache,
-            overlay.as_deref(),
-            &overlay_cache,
-            ui_seen,
-            stage,
+            self.underlay.as_deref(),
+            &self.underlay_cache,
+            self.overlay.as_deref(),
+            &self.overlay_cache,
+            self.ui_seen,
+            self.stage,
         );
         // IDXGISwapChain::Present (8): 0 = immediate/tearing, 1 = full, 2 = 1/2, 3 = 1/3.
         // A one-shot `instant_present` on DirectComposition uses `Present(0, 0)` (legal and
@@ -1127,7 +1191,7 @@ pub(super) fn run(
             None => -1,
         };
         if hr >= 0 {
-            waitable_ready = false;
+            self.waitable_ready = false;
             if r.needs_dcomp_commit
                 && let Some(dcomp_dev) = r.dcomp_dev.as_ref()
             {
@@ -1140,113 +1204,117 @@ pub(super) fn run(
             );
             shared.presented_rev.fetch_add(1, Ordering::Release);
         }
-        vblank_at = None;
+        self.vblank_at = None;
         let present_ms = present_at.elapsed().as_millis();
-        let any_gpu_wait = take.iter().enumerate().any(|(i, t)| {
-            t.is_some_and(|(_, ready)| ready > 0)
-                || panes
-                    .get(i)
-                    .and_then(|p| p.opened.as_ref())
-                    .is_some_and(|o| o.last_present_waited)
-        });
-        if present_ms >= PRESENT_STALL_MS {
-            for (i, slot_opt) in take.iter().enumerate() {
-                if let Some(o) = panes[i].opened.as_mut()
-                    && (slot_opt.is_some_and(|(_, ready)| ready > 0) || o.last_present_waited)
-                {
-                    o.stall_cooldown = STALL_COOLDOWN_PRESENTS;
-                }
-            }
-            stall_logs += 1;
-            if stall_logs <= 5 {
-                let msg =
-                    format!("session: compositor Present stalled for {present_ms} ms (hr={hr:#x})");
-                eprintln!("peerparty: {msg}");
-                note_all(&panes, &msg);
-            }
-            if !any_gpu_wait && !r.composition && sync_interval > 0 {
-                hwnd_flip_stalls += 1;
-                if hwnd_flip_stalls >= 2 && !r.fallbacks.dcomp_failed {
-                    r.fallbacks.hwnd_flip_failed = true;
-                    note_all(
-                        &panes,
-                        "session: compositor HWND flip stalled repeatedly under VSync; falling back to DirectComposition",
-                    );
-                }
-            }
-        } else {
-            if !r.composition && sync_interval > 0 {
-                hwnd_flip_stalls = 0;
-            }
-            if hr >= 0 {
-                for p in &mut panes {
-                    if p.draw.dest.width > 0
-                        && p.draw.dest.height > 0
-                        && let Some(o) = p.opened.as_mut()
-                        && o.stall_cooldown > 0
-                    {
-                        o.stall_cooldown -= 1;
-                    }
-                }
-            }
-        }
-        for (i, slot_opt) in take.iter().enumerate() {
-            if let Some(o) = panes[i].opened.as_mut() {
-                o.last_present_waited = hr >= 0 && slot_opt.is_some_and(|(_, ready)| ready > 0);
-            }
-        }
+        self.record_present_timing(hr, present_ms, &take, sync_interval);
         if hr < 0 {
-            set_live(shared, &panes, false);
+            set_live(shared, &self.panes, false);
         }
-        if pause_on_occluded && hr == DXGI_STATUS_OCCLUDED && occluded.is_none() {
+        if self.pause_on_occluded && hr == DXGI_STATUS_OCCLUDED && self.occluded.is_none() {
             let msg = "session: the window can't be seen (the screen is locked, or a full-screen window covers it); nothing is drawn until it can";
             eprintln!("peerparty: {msg}");
-            note_all(&panes, msg);
-            occluded = Some(std::time::Instant::now());
-            set_live(shared, &panes, false);
+            note_all(&self.panes, msg);
+            self.occluded = Some(std::time::Instant::now());
+            set_live(shared, &self.panes, false);
         }
         // When VBlank-aligned late-latch compositing is active on a live VSync present,
         // defer `signal_pace` until `r.waitable` unblocks at the upcoming VBlank so games
         // sample input at VBlank and land their frame in the same refresh (1-VBlank latency).
         // Release fences always signal immediately so GPU slots free without delay.
-        let defer_pace = late_latch && hr == 0 && !instant;
-        signal_post_present(r, &mut panes, &take, &taken, defer_pace);
-        if defer_pace {
-            waiting_for_vblank = true;
+        let defer_pace = should_defer_pace(late_latch, hr == 0, instant);
+        if let Some(r) = self.gpu.as_ref() {
+            signal_post_present(r, &mut self.panes, &take, &taken, defer_pace);
         }
-        dirty = false;
+        if defer_pace {
+            self.waiting_for_vblank = true;
+        }
+        self.dirty = false;
         // DXGI_ERROR_DEVICE_REMOVED / DEVICE_RESET: start over on a new device.
         if hr == 0x887A_0005_u32 as i32 || hr == 0x887A_0007_u32 as i32 {
             let msg = format!(
                 "session: the window's graphics device was lost ({hr:#x}); making a new one"
             );
             eprintln!("peerparty: {msg}");
-            note_all(&panes, &msg);
-            set_live(shared, &panes, false);
-            reset_gpu(&mut panes);
-            gpu = None;
-            failed_luid = None;
-            set_failed(shared, &panes, false);
-            waitable_ready = false;
-            waiting_for_vblank = false;
-            vblank_at = None;
+            note_all(&self.panes, &msg);
+            self.drop_device(shared);
         }
+    }
+
+    fn shutdown(mut self) {
+        for p in &self.panes {
+            if !p.draw.preview
+                && let Some(r) = &p.draw.ring
+            {
+                r.header().set_flag(FLAG_COMPOSITOR_LIVE, false);
+                r.header().set_flag(FLAG_HIDDEN, false);
+                r.signal_pace();
+                r.header().stop_reading();
+            }
+        }
+        self.panes.clear();
+        self.gpu = None;
+    }
+}
+
+pub(super) fn run(
+    hwnd: usize,
+    shared: &Shared,
+    frames: HANDLE,
+    wake: HANDLE,
+    pause_on_occluded: bool,
+) {
+    let mut state = LoopState::new(hwnd as HWND, pause_on_occluded);
+    // High-resolution timer for VBlank-aligned late-latch compositing deadlines.
+    let deadline_timer = unsafe {
+        CreateWaitableTimerExW(
+            std::ptr::null(),
+            std::ptr::null(),
+            CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+            TIMER_ALL_ACCESS,
+        )
+    };
+    loop {
+        state.wait_next_cycle(shared, frames, wake, deadline_timer);
+        if shared.quit.load(Ordering::Acquire) {
+            break;
+        }
+        let size_override = state.sync_shared_state(shared);
+        if !state.ensure_device(shared) {
+            continue;
+        }
+        if shared.hold_frame.load(Ordering::Acquire) && state.panes.is_empty() {
+            state.waiting_for_vblank = false;
+            state.vblank_at = None;
+            set_live(shared, &state.panes, false);
+            state.dirty = false;
+            continue;
+        }
+        let sync_interval = shared.sync_interval.load(Ordering::Acquire).min(4);
+        if !state.reconcile_swap_chain(shared, size_override, sync_interval) {
+            continue;
+        }
+        if let Some(r) = state.gpu.as_mut() {
+            open_pane_surfaces(r, &mut state.panes, &mut state.dirty);
+        }
+        if state.maybe_migrate_adapter(shared) {
+            continue;
+        }
+        set_failed(shared, &state.panes, false);
+        if state.check_occluded_or_minimized(shared) {
+            continue;
+        }
+        let Some(late_latch) = state.should_present_now(shared, frames, sync_interval) else {
+            continue;
+        };
+        if !state.acquire_waitable(shared, sync_interval) {
+            continue;
+        }
+        state.present_and_finish(shared, frames, size_override, sync_interval, late_latch);
     }
     if !deadline_timer.is_null() {
         unsafe { CloseHandle(deadline_timer) };
     }
-    for p in &panes {
-        if !p.draw.preview
-            && let Some(r) = &p.draw.ring
-        {
-            r.header().set_flag(FLAG_COMPOSITOR_LIVE, false);
-            r.header().set_flag(FLAG_HIDDEN, false);
-            r.signal_pace();
-            r.header().stop_reading();
-        }
-    }
-    drop(panes);
-    drop(gpu);
+    state.shutdown();
 }
 
 fn release_ring(r: &RingBlock) {

@@ -376,7 +376,7 @@ pub fn should_skip_d3d11_clear(
     rects: impl IntoIterator<Item = PaneRect>,
     size: (u32, u32),
 ) -> bool {
-    !dcomp_active && !has_underlay && !has_stage && panes_cover_viewport(rects, size)
+    crate::frame_plan::should_skip_clear(!dcomp_active, has_underlay, has_stage, rects, size)
 }
 
 #[cfg(test)]

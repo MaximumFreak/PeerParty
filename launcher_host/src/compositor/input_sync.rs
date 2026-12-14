@@ -104,342 +104,11 @@ impl CompositorWindow {
     ) -> Option<usize> {
         #[cfg(windows)]
         {
-            let events = win::drain_input();
-            if events.is_empty() {
-                return None;
-            }
-            let panes = self.display_panes();
-            let mons: Vec<usize> = (0..panes.len()).map(|i| self.pane_monitor(i)).collect();
-            let mut cur_focus = focus;
-            let mut switched = None;
-            for ev in events {
-                if let win::ForwardedInput::ReleaseAll = ev {
-                    for w in self.outputs.iter_mut().flatten() {
-                        w.raw_mut().release_all_pressed(cur_focus);
-                    }
-                    continue;
-                }
-                let hit_mon = match ev {
-                    win::ForwardedInput::Mouse { monitor, .. } => Some(monitor),
-                    _ => None,
-                };
-                if let win::ForwardedInput::Mouse {
-                    monitor,
-                    cx,
-                    cy,
-                    is_button_down: true,
-                    ..
-                } = ev
-                    && let Some(hit) = self.try_click_focus(
-                        monitor,
-                        cx,
-                        cy,
-                        cur_focus,
-                        forward_mouse,
-                        can_click_focus,
-                        instances,
-                    )
-                {
-                    cur_focus = hit;
-                    switched = Some(hit);
-                    if let Some(w) = self.outputs.get(monitor).and_then(Option::as_ref)
-                        && let Some(h) = w.source_hwnd(hit)
-                    {
-                        win::notify_active(h as u64);
-                    }
-                }
-                if let Some(held) = win::released(&ev) {
-                    let mut handled = false;
-                    for (m, w) in self.outputs.iter_mut().enumerate() {
-                        let Some(w) = w.as_mut() else { continue };
-                        if w.raw().has_pressed(held) {
-                            let is_focus_out = mons.get(cur_focus).copied().unwrap_or(0) == m
-                                && hit_mon.is_none_or(|hm| hm == m);
-                            w.raw_mut().handle_release(
-                                ev,
-                                held,
-                                cur_focus,
-                                is_focus_out,
-                                forward_kb,
-                                forward_mouse,
-                                instances,
-                            );
-                            handled = true;
-                            break;
-                        }
-                    }
-                    if handled {
-                        continue;
-                    }
-                }
-                let target_mon = mons.get(cur_focus).copied().unwrap_or(0);
-                if let Some(hm) = hit_mon
-                    && hm != target_mon
-                {
-                    continue;
-                }
-                let allow = match ev {
-                    win::ForwardedInput::Key { .. } => forward_kb,
-                    win::ForwardedInput::Mouse { .. } => forward_mouse,
-                    win::ForwardedInput::ReleaseAll => false,
-                };
-                if allow && let Some(w) = self.outputs.get_mut(target_mon).and_then(Option::as_mut)
-                {
-                    w.raw_mut().forward_event(ev, cur_focus, instances);
-                }
-            }
-            switched
+            self.forward_input_windows(focus, forward_kb, forward_mouse, can_click_focus, instances)
         }
         #[cfg(unix)]
         {
-            use crate::input_hub::linux_raw;
-            use crate::x11::{self, ForwardedInput};
-            use peerparty_protocol::input_shm::MOUSE_LEFT;
-            use peerparty_protocol::ipc::{HostMsg, WinInput};
-
-            let events = x11::drain_input();
-            if events.is_empty() {
-                return None;
-            }
-            let panes = self.display_panes();
-            let mons: Vec<usize> = (0..panes.len()).map(|i| self.pane_monitor(i)).collect();
-            let mut cur_focus = focus;
-            let mut switched = None;
-            let use_x11_kb = !linux_raw::evdev_has_keyboard();
-            let use_x11_ms = !linux_raw::evdev_has_mouse();
-            for ev in events {
-                match ev {
-                    ForwardedInput::ReleaseAll => {
-                        linux_raw::release_x11_fallback();
-                        for (bit, target, gx, gy) in self.platform.unix_pressed_buttons.drain(..) {
-                            if target < instances.len() && !instances[target].is_gone() {
-                                instances[target].send(&HostMsg::WinInput(WinInput::MouseButton {
-                                    x: gx,
-                                    y: gy,
-                                    bit,
-                                    down: false,
-                                    buttons: 0,
-                                }));
-                            }
-                        }
-                        for (vk, target) in self.platform.unix_pressed_keys.drain(..) {
-                            if target < instances.len() && !instances[target].is_gone() {
-                                instances[target]
-                                    .send(&HostMsg::WinInput(WinInput::Key { vk, down: false }));
-                            }
-                        }
-                    }
-                    ForwardedInput::Key {
-                        monitor: _,
-                        vk,
-                        down,
-                    } => {
-                        if linux_raw::should_drop_synthetic_wayland_key(vk, down) {
-                            continue;
-                        }
-                        if use_x11_kb && (forward_kb || !down) {
-                            linux_raw::feed_x11_key(vk, down);
-                        }
-                        if down {
-                            if forward_kb
-                                && cur_focus < instances.len()
-                                && !instances[cur_focus].is_gone()
-                            {
-                                if let Some(pos) = self
-                                    .platform
-                                    .unix_pressed_keys
-                                    .iter()
-                                    .position(|(k, _)| *k == vk)
-                                {
-                                    let (_, old_target) =
-                                        self.platform.unix_pressed_keys.swap_remove(pos);
-                                    if old_target != cur_focus
-                                        && old_target < instances.len()
-                                        && !instances[old_target].is_gone()
-                                    {
-                                        instances[old_target].send(&HostMsg::WinInput(
-                                            WinInput::Key { vk, down: false },
-                                        ));
-                                    }
-                                }
-                                if self.platform.unix_pressed_keys.len() < 64 {
-                                    self.platform.unix_pressed_keys.push((vk, cur_focus));
-                                }
-                                instances[cur_focus]
-                                    .send(&HostMsg::WinInput(WinInput::Key { vk, down: true }));
-                            }
-                        } else if let Some(pos) = self
-                            .platform
-                            .unix_pressed_keys
-                            .iter()
-                            .position(|(k, _)| *k == vk)
-                        {
-                            let (_, target) = self.platform.unix_pressed_keys.swap_remove(pos);
-                            if target < instances.len() && !instances[target].is_gone() {
-                                instances[target]
-                                    .send(&HostMsg::WinInput(WinInput::Key { vk, down: false }));
-                            }
-                        }
-                    }
-                    ForwardedInput::MouseButton {
-                        monitor,
-                        cx,
-                        cy,
-                        bit,
-                        down,
-                    } => {
-                        if linux_raw::should_drop_synthetic_wayland_mouse_button(down) {
-                            continue;
-                        }
-                        let mut just_switched = false;
-                        if down
-                            && bit == MOUSE_LEFT
-                            && let Some(hit) = self.try_click_focus(
-                                monitor,
-                                cx,
-                                cy,
-                                cur_focus,
-                                forward_mouse,
-                                can_click_focus,
-                                instances,
-                            )
-                        {
-                            cur_focus = hit;
-                            switched = Some(hit);
-                            just_switched = true;
-                        }
-                        let target_mon = mons.get(cur_focus).copied().unwrap_or(0);
-                        if !just_switched
-                            && use_x11_ms
-                            && ((forward_mouse && monitor == target_mon) || !down)
-                        {
-                            linux_raw::feed_x11_button(bit, down);
-                        }
-                        if down {
-                            if forward_mouse
-                                && cur_focus < instances.len()
-                                && !instances[cur_focus].is_gone()
-                                && let Some((gx, gy)) =
-                                    self.map_unix_pane_client(cur_focus, monitor, cx, cy, true)
-                            {
-                                let prev_buttons = self.unix_buttons_for(cur_focus);
-                                self.platform
-                                    .unix_pressed_buttons
-                                    .retain(|(b, _, _, _)| *b != bit);
-                                if self.platform.unix_pressed_buttons.len() < 16 {
-                                    self.platform
-                                        .unix_pressed_buttons
-                                        .push((bit, cur_focus, gx, gy));
-                                }
-                                if just_switched {
-                                    instances[cur_focus].send(&HostMsg::WinInput(
-                                        WinInput::MouseMove {
-                                            x: gx,
-                                            y: gy,
-                                            buttons: prev_buttons,
-                                        },
-                                    ));
-                                }
-                                let buttons = self.unix_buttons_for(cur_focus);
-                                instances[cur_focus].send(&HostMsg::WinInput(
-                                    WinInput::MouseButton {
-                                        x: gx,
-                                        y: gy,
-                                        bit,
-                                        down: true,
-                                        buttons,
-                                    },
-                                ));
-                            }
-                        } else if let Some(pos) = self
-                            .platform
-                            .unix_pressed_buttons
-                            .iter()
-                            .position(|(b, _, _, _)| *b == bit)
-                        {
-                            let (_, target, last_gx, last_gy) =
-                                self.platform.unix_pressed_buttons.swap_remove(pos);
-                            if target < instances.len() && !instances[target].is_gone() {
-                                let (gx, gy) = self
-                                    .map_unix_pane_client(target, monitor, cx, cy, false)
-                                    .unwrap_or((last_gx, last_gy));
-                                let buttons = self.unix_buttons_for(target);
-                                instances[target].send(&HostMsg::WinInput(WinInput::MouseButton {
-                                    x: gx,
-                                    y: gy,
-                                    bit,
-                                    down: false,
-                                    buttons,
-                                }));
-                            }
-                        }
-                    }
-                    ForwardedInput::MouseMove {
-                        monitor,
-                        cx,
-                        cy,
-                        dx,
-                        dy,
-                    } => {
-                        let target_mon = mons.get(cur_focus).copied().unwrap_or(0);
-                        if use_x11_ms
-                            && forward_mouse
-                            && monitor == target_mon
-                            && switched.is_none()
-                            && (dx != 0 || dy != 0)
-                        {
-                            linux_raw::feed_x11_motion(dx, dy);
-                        }
-                        if forward_mouse
-                            && monitor == target_mon
-                            && switched.is_none()
-                            && cur_focus < instances.len()
-                            && !instances[cur_focus].is_gone()
-                            && let Some((gx, gy)) =
-                                self.map_unix_pane_client(cur_focus, monitor, cx, cy, false)
-                        {
-                            let buttons = self.unix_buttons_for(cur_focus);
-                            instances[cur_focus].send(&HostMsg::WinInput(WinInput::MouseMove {
-                                x: gx,
-                                y: gy,
-                                buttons,
-                            }));
-                        }
-                    }
-                    ForwardedInput::MouseWheel {
-                        monitor,
-                        cx,
-                        cy,
-                        delta,
-                    } => {
-                        let target_mon = mons.get(cur_focus).copied().unwrap_or(0);
-                        if use_x11_ms
-                            && forward_mouse
-                            && monitor == target_mon
-                            && switched.is_none()
-                        {
-                            linux_raw::feed_x11_wheel(delta);
-                        }
-                        if forward_mouse
-                            && monitor == target_mon
-                            && switched.is_none()
-                            && cur_focus < instances.len()
-                            && !instances[cur_focus].is_gone()
-                            && let Some((gx, gy)) =
-                                self.map_unix_pane_client(cur_focus, monitor, cx, cy, true)
-                        {
-                            let buttons = self.unix_buttons_for(cur_focus);
-                            instances[cur_focus].send(&HostMsg::WinInput(WinInput::MouseWheel {
-                                x: gx,
-                                y: gy,
-                                delta,
-                                buttons,
-                            }));
-                        }
-                    }
-                }
-            }
-            switched
+            self.forward_input_unix(focus, forward_kb, forward_mouse, can_click_focus, instances)
         }
         #[cfg(not(any(windows, unix)))]
         {
@@ -748,8 +417,471 @@ impl CompositorWindow {
     }
 }
 
+#[cfg(windows)]
+struct WinForwardCtx<'a> {
+    mons: &'a [usize],
+    forward_kb: bool,
+    forward_mouse: bool,
+    can_click_focus: &'a [bool],
+    instances: &'a [InstanceConn],
+}
+
+#[cfg(windows)]
+impl CompositorWindow {
+    fn forward_input_windows(
+        &mut self,
+        focus: usize,
+        forward_kb: bool,
+        forward_mouse: bool,
+        can_click_focus: &[bool],
+        instances: &[InstanceConn],
+    ) -> Option<usize> {
+        let events = win::drain_input();
+        if events.is_empty() {
+            return None;
+        }
+        let panes = self.display_panes();
+        let mons: Vec<usize> = (0..panes.len()).map(|i| self.pane_monitor(i)).collect();
+        let ctx = WinForwardCtx {
+            mons: &mons,
+            forward_kb,
+            forward_mouse,
+            can_click_focus,
+            instances,
+        };
+        let mut cur_focus = focus;
+        let mut switched = None;
+        for ev in events {
+            if let win::ForwardedInput::ReleaseAll = ev {
+                for w in self.outputs.iter_mut().flatten() {
+                    w.raw_mut().release_all_pressed(cur_focus);
+                }
+                continue;
+            }
+            self.forward_windows_event(ev, &ctx, &mut cur_focus, &mut switched);
+        }
+        switched
+    }
+
+    fn forward_windows_event(
+        &mut self,
+        ev: win::ForwardedInput,
+        ctx: &WinForwardCtx<'_>,
+        cur_focus: &mut usize,
+        switched: &mut Option<usize>,
+    ) {
+        let hit_mon = match ev {
+            win::ForwardedInput::Mouse { monitor, .. } => Some(monitor),
+            _ => None,
+        };
+        if let win::ForwardedInput::Mouse {
+            monitor,
+            cx,
+            cy,
+            is_button_down: true,
+            ..
+        } = ev
+            && let Some(hit) = self.try_click_focus(
+                monitor,
+                cx,
+                cy,
+                *cur_focus,
+                ctx.forward_mouse,
+                ctx.can_click_focus,
+                ctx.instances,
+            )
+        {
+            *cur_focus = hit;
+            *switched = Some(hit);
+            if let Some(w) = self.outputs.get(monitor).and_then(Option::as_ref)
+                && let Some(h) = w.source_hwnd(hit)
+            {
+                win::notify_active(h as u64);
+            }
+        }
+        if let Some(held) = win::released(&ev)
+            && self.handle_windows_release(ev, held, *cur_focus, hit_mon, ctx)
+        {
+            return;
+        }
+        let target_mon = ctx.mons.get(*cur_focus).copied().unwrap_or(0);
+        if let Some(hm) = hit_mon
+            && hm != target_mon
+        {
+            return;
+        }
+        let allow = match ev {
+            win::ForwardedInput::Key { .. } => ctx.forward_kb,
+            win::ForwardedInput::Mouse { .. } => ctx.forward_mouse,
+            win::ForwardedInput::ReleaseAll => false,
+        };
+        if allow && let Some(w) = self.outputs.get_mut(target_mon).and_then(Option::as_mut) {
+            w.raw_mut().forward_event(ev, *cur_focus, ctx.instances);
+        }
+    }
+
+    fn handle_windows_release(
+        &mut self,
+        ev: win::ForwardedInput,
+        held: win::Held,
+        cur_focus: usize,
+        hit_mon: Option<usize>,
+        ctx: &WinForwardCtx<'_>,
+    ) -> bool {
+        for (m, w) in self.outputs.iter_mut().enumerate() {
+            let Some(w) = w.as_mut() else { continue };
+            if w.raw().has_pressed(held) {
+                let is_focus_out = ctx.mons.get(cur_focus).copied().unwrap_or(0) == m
+                    && hit_mon.is_none_or(|hm| hm == m);
+                w.raw_mut().handle_release(
+                    ev,
+                    held,
+                    cur_focus,
+                    is_focus_out,
+                    ctx.forward_kb,
+                    ctx.forward_mouse,
+                    ctx.instances,
+                );
+                return true;
+            }
+        }
+        false
+    }
+}
+
+#[cfg(unix)]
+struct UnixForwardCtx<'a> {
+    mons: &'a [usize],
+    forward_kb: bool,
+    forward_mouse: bool,
+    use_x11_kb: bool,
+    use_x11_ms: bool,
+    can_click_focus: &'a [bool],
+    instances: &'a [InstanceConn],
+}
+
 #[cfg(unix)]
 impl CompositorWindow {
+    fn forward_input_unix(
+        &mut self,
+        focus: usize,
+        forward_kb: bool,
+        forward_mouse: bool,
+        can_click_focus: &[bool],
+        instances: &[InstanceConn],
+    ) -> Option<usize> {
+        use crate::input_hub::linux_raw;
+        use crate::x11::{self, ForwardedInput};
+
+        let events = x11::drain_input();
+        if events.is_empty() {
+            return None;
+        }
+        let panes = self.display_panes();
+        let mons: Vec<usize> = (0..panes.len()).map(|i| self.pane_monitor(i)).collect();
+        let ctx = UnixForwardCtx {
+            mons: &mons,
+            forward_kb,
+            forward_mouse,
+            use_x11_kb: !linux_raw::evdev_has_keyboard(),
+            use_x11_ms: !linux_raw::evdev_has_mouse(),
+            can_click_focus,
+            instances,
+        };
+        let mut cur_focus = focus;
+        let mut switched = None;
+        for ev in events {
+            match ev {
+                ForwardedInput::ReleaseAll => self.release_all_unix_inputs(ctx.instances),
+                ForwardedInput::Key {
+                    monitor: _,
+                    vk,
+                    down,
+                } => self.forward_unix_key(vk, down, cur_focus, &ctx),
+                ForwardedInput::MouseButton {
+                    monitor,
+                    cx,
+                    cy,
+                    bit,
+                    down,
+                } => self.forward_unix_mouse_button(
+                    monitor,
+                    (cx, cy),
+                    bit,
+                    down,
+                    &mut cur_focus,
+                    &mut switched,
+                    &ctx,
+                ),
+                ForwardedInput::MouseMove {
+                    monitor,
+                    cx,
+                    cy,
+                    dx,
+                    dy,
+                } => self.forward_unix_mouse_move(
+                    monitor,
+                    (cx, cy),
+                    (dx, dy),
+                    cur_focus,
+                    switched,
+                    &ctx,
+                ),
+                ForwardedInput::MouseWheel {
+                    monitor,
+                    cx,
+                    cy,
+                    delta,
+                } => self.forward_unix_mouse_wheel(
+                    monitor,
+                    (cx, cy),
+                    delta,
+                    cur_focus,
+                    switched,
+                    &ctx,
+                ),
+            }
+        }
+        switched
+    }
+
+    fn release_all_unix_inputs(&mut self, instances: &[InstanceConn]) {
+        use crate::input_hub::linux_raw;
+        use peerparty_protocol::ipc::{HostMsg, WinInput};
+
+        linux_raw::release_x11_fallback();
+        for (bit, target, gx, gy) in self.platform.unix_pressed_buttons.drain(..) {
+            if target < instances.len() && !instances[target].is_gone() {
+                instances[target].send(&HostMsg::WinInput(WinInput::MouseButton {
+                    x: gx,
+                    y: gy,
+                    bit,
+                    down: false,
+                    buttons: 0,
+                }));
+            }
+        }
+        for (vk, target) in self.platform.unix_pressed_keys.drain(..) {
+            if target < instances.len() && !instances[target].is_gone() {
+                instances[target].send(&HostMsg::WinInput(WinInput::Key { vk, down: false }));
+            }
+        }
+    }
+
+    fn forward_unix_key(&mut self, vk: u8, down: bool, cur_focus: usize, ctx: &UnixForwardCtx<'_>) {
+        use crate::input_hub::linux_raw;
+        use peerparty_protocol::ipc::{HostMsg, WinInput};
+
+        if linux_raw::should_drop_synthetic_wayland_key(vk, down) {
+            return;
+        }
+        if ctx.use_x11_kb && (ctx.forward_kb || !down) {
+            linux_raw::feed_x11_key(vk, down);
+        }
+        if down {
+            if ctx.forward_kb
+                && cur_focus < ctx.instances.len()
+                && !ctx.instances[cur_focus].is_gone()
+            {
+                if let Some(pos) = self
+                    .platform
+                    .unix_pressed_keys
+                    .iter()
+                    .position(|(k, _)| *k == vk)
+                {
+                    let (_, old_target) = self.platform.unix_pressed_keys.swap_remove(pos);
+                    if old_target != cur_focus
+                        && old_target < ctx.instances.len()
+                        && !ctx.instances[old_target].is_gone()
+                    {
+                        ctx.instances[old_target]
+                            .send(&HostMsg::WinInput(WinInput::Key { vk, down: false }));
+                    }
+                }
+                if self.platform.unix_pressed_keys.len() < 64 {
+                    self.platform.unix_pressed_keys.push((vk, cur_focus));
+                }
+                ctx.instances[cur_focus].send(&HostMsg::WinInput(WinInput::Key { vk, down: true }));
+            }
+        } else if let Some(pos) = self
+            .platform
+            .unix_pressed_keys
+            .iter()
+            .position(|(k, _)| *k == vk)
+        {
+            let (_, target) = self.platform.unix_pressed_keys.swap_remove(pos);
+            if target < ctx.instances.len() && !ctx.instances[target].is_gone() {
+                ctx.instances[target].send(&HostMsg::WinInput(WinInput::Key { vk, down: false }));
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn forward_unix_mouse_button(
+        &mut self,
+        monitor: usize,
+        (cx, cy): (i32, i32),
+        bit: u32,
+        down: bool,
+        cur_focus: &mut usize,
+        switched: &mut Option<usize>,
+        ctx: &UnixForwardCtx<'_>,
+    ) {
+        use crate::input_hub::linux_raw;
+        use peerparty_protocol::input_shm::MOUSE_LEFT;
+        use peerparty_protocol::ipc::{HostMsg, WinInput};
+
+        if linux_raw::should_drop_synthetic_wayland_mouse_button(down) {
+            return;
+        }
+        let mut just_switched = false;
+        if down
+            && bit == MOUSE_LEFT
+            && let Some(hit) = self.try_click_focus(
+                monitor,
+                cx,
+                cy,
+                *cur_focus,
+                ctx.forward_mouse,
+                ctx.can_click_focus,
+                ctx.instances,
+            )
+        {
+            *cur_focus = hit;
+            *switched = Some(hit);
+            just_switched = true;
+        }
+        let target_mon = ctx.mons.get(*cur_focus).copied().unwrap_or(0);
+        if !just_switched
+            && ctx.use_x11_ms
+            && ((ctx.forward_mouse && monitor == target_mon) || !down)
+        {
+            linux_raw::feed_x11_button(bit, down);
+        }
+        if down {
+            if ctx.forward_mouse
+                && *cur_focus < ctx.instances.len()
+                && !ctx.instances[*cur_focus].is_gone()
+                && let Some((gx, gy)) = self.map_unix_pane_client(*cur_focus, monitor, cx, cy, true)
+            {
+                let prev_buttons = self.unix_buttons_for(*cur_focus);
+                self.platform
+                    .unix_pressed_buttons
+                    .retain(|(b, _, _, _)| *b != bit);
+                if self.platform.unix_pressed_buttons.len() < 16 {
+                    self.platform
+                        .unix_pressed_buttons
+                        .push((bit, *cur_focus, gx, gy));
+                }
+                if just_switched {
+                    ctx.instances[*cur_focus].send(&HostMsg::WinInput(WinInput::MouseMove {
+                        x: gx,
+                        y: gy,
+                        buttons: prev_buttons,
+                    }));
+                }
+                let buttons = self.unix_buttons_for(*cur_focus);
+                ctx.instances[*cur_focus].send(&HostMsg::WinInput(WinInput::MouseButton {
+                    x: gx,
+                    y: gy,
+                    bit,
+                    down: true,
+                    buttons,
+                }));
+            }
+        } else if let Some(pos) = self
+            .platform
+            .unix_pressed_buttons
+            .iter()
+            .position(|(b, _, _, _)| *b == bit)
+        {
+            let (_, target, last_gx, last_gy) = self.platform.unix_pressed_buttons.swap_remove(pos);
+            if target < ctx.instances.len() && !ctx.instances[target].is_gone() {
+                let (gx, gy) = self
+                    .map_unix_pane_client(target, monitor, cx, cy, false)
+                    .unwrap_or((last_gx, last_gy));
+                let buttons = self.unix_buttons_for(target);
+                ctx.instances[target].send(&HostMsg::WinInput(WinInput::MouseButton {
+                    x: gx,
+                    y: gy,
+                    bit,
+                    down: false,
+                    buttons,
+                }));
+            }
+        }
+    }
+
+    fn forward_unix_mouse_move(
+        &self,
+        monitor: usize,
+        (cx, cy): (i32, i32),
+        (dx, dy): (i32, i32),
+        cur_focus: usize,
+        switched: Option<usize>,
+        ctx: &UnixForwardCtx<'_>,
+    ) {
+        use crate::input_hub::linux_raw;
+        use peerparty_protocol::ipc::{HostMsg, WinInput};
+
+        let target_mon = ctx.mons.get(cur_focus).copied().unwrap_or(0);
+        if ctx.use_x11_ms
+            && ctx.forward_mouse
+            && monitor == target_mon
+            && switched.is_none()
+            && (dx != 0 || dy != 0)
+        {
+            linux_raw::feed_x11_motion(dx, dy);
+        }
+        if ctx.forward_mouse
+            && monitor == target_mon
+            && switched.is_none()
+            && cur_focus < ctx.instances.len()
+            && !ctx.instances[cur_focus].is_gone()
+            && let Some((gx, gy)) = self.map_unix_pane_client(cur_focus, monitor, cx, cy, false)
+        {
+            let buttons = self.unix_buttons_for(cur_focus);
+            ctx.instances[cur_focus].send(&HostMsg::WinInput(WinInput::MouseMove {
+                x: gx,
+                y: gy,
+                buttons,
+            }));
+        }
+    }
+
+    fn forward_unix_mouse_wheel(
+        &self,
+        monitor: usize,
+        (cx, cy): (i32, i32),
+        delta: i32,
+        cur_focus: usize,
+        switched: Option<usize>,
+        ctx: &UnixForwardCtx<'_>,
+    ) {
+        use crate::input_hub::linux_raw;
+        use peerparty_protocol::ipc::{HostMsg, WinInput};
+
+        let target_mon = ctx.mons.get(cur_focus).copied().unwrap_or(0);
+        if ctx.use_x11_ms && ctx.forward_mouse && monitor == target_mon && switched.is_none() {
+            linux_raw::feed_x11_wheel(delta);
+        }
+        if ctx.forward_mouse
+            && monitor == target_mon
+            && switched.is_none()
+            && cur_focus < ctx.instances.len()
+            && !ctx.instances[cur_focus].is_gone()
+            && let Some((gx, gy)) = self.map_unix_pane_client(cur_focus, monitor, cx, cy, true)
+        {
+            let buttons = self.unix_buttons_for(cur_focus);
+            ctx.instances[cur_focus].send(&HostMsg::WinInput(WinInput::MouseWheel {
+                x: gx,
+                y: gy,
+                delta,
+                buttons,
+            }));
+        }
+    }
+
     /// Held `MOUSE_*` button bitmask currently pressed on `target` via Unix WinInput forwarding.
     fn unix_buttons_for(&self, target: usize) -> u32 {
         self.platform

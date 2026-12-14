@@ -37,8 +37,8 @@ impl Renderer {
         ui_rev: u64,
         stage: Option<StageTransform>,
     ) -> &[(usize, usize)] {
-        let skip_clear = crate::geometry::should_skip_d3d11_clear(
-            self.dcomp_dev.is_some(),
+        let skip_clear = crate::frame_plan::should_skip_clear(
+            self.dcomp_dev.is_none(),
             underlay.is_some(),
             stage.is_some(),
             panes.iter().enumerate().filter_map(|(i, p)| {

@@ -32,31 +32,7 @@ pub(super) const MAX_WAIT_TIMEOUTS: u32 = 5;
 /// Present duration above which a stall is logged to the session's hook logs.
 pub(super) const PRESENT_STALL_MS: u128 = 200;
 
-/// Keeps DirectComposition whenever transparency is needed (GDI labels or DWM thumbnail
-/// fallback), HDR scRGB is active (avoiding FP16 HWND MPO quirks), or unsynced tearing
-/// was requested without DXGI tearing support. When all visible panes are GPU-drawn on
-/// SDR, uses an opaque HWND flip-model swap chain for both VSync (Independent Flip,
-/// bypassing DWM composition) and unsynced tearing.
-pub(super) fn want_composition(
-    need_transparency: bool,
-    sync_interval: u32,
-    allow_tearing: bool,
-    hdr: bool,
-) -> bool {
-    need_transparency || hdr || (sync_interval == 0 && !allow_tearing)
-}
-
-/// Maximum time to wait after a VBlank (`r.waitable` wakeup) for active synced panes to
-/// finish rendering before compositing the next VSync frame. Leaves a small headroom
-/// margin (`0.8..=2.5 ms`, at most 1/4 of the refresh period) so the GPU blit pass still
-/// lands cleanly before the upcoming VBlank.
-pub(super) fn late_latch_window(refresh_hz: u32, sync_interval: u32) -> std::time::Duration {
-    let hz = u64::from(refresh_hz.clamp(24, 500));
-    let div = u64::from(sync_interval.clamp(1, 4));
-    let period_us = (1_000_000 * div) / hz;
-    let margin_us = (period_us / 4).clamp(800, 2_500);
-    std::time::Duration::from_micros(period_us.saturating_sub(margin_us).max(1_000))
-}
+pub(super) use crate::frame_plan::{late_latch_window, want_composition};
 
 /// DXGI `Present(sync_interval, flags)` arguments: tearing is only legal when
 /// `sync_interval == 0` on an HWND flip-model swap chain created with `ALLOW_TEARING`.
@@ -192,9 +168,6 @@ pub(super) struct PaneParams {
     pub(super) sharpen: f32,
     pub(super) rotation: u32,
 }
-
-/// Default CAS sharpening strength when a pane is scaled up and Sharp upscaling is on.
-pub(super) const CAS_STRENGTH: f32 = 0.6;
 
 /// The nits an HDR frame's white is shown at on an SDR display (BT.2408's reference white).
 pub(super) const HDR_WHITE_NITS: f32 = 203.0;
@@ -393,19 +366,8 @@ impl Display {
         rotation: u8,
     ) -> PaneParams {
         let rot = u32::from(rotation & 3);
-        let uv_w = (uv[2] - uv[0]).abs();
-        let uv_h = (uv[3] - uv[1]).abs();
-        let eff_w = (src_size.0 as f32 * uv_w).round() as u32;
-        let eff_h = (src_size.1 as f32 * uv_h).round() as u32;
-        let (cmp_w, cmp_h) = if rot % 2 == 1 {
-            (eff_h, eff_w)
-        } else {
-            (eff_w, eff_h)
-        };
-        let upscaling = sharpen_on
-            && src_size.0 > 0
-            && src_size.1 > 0
-            && (dest.width > cmp_w || dest.height > cmp_h);
+        let sharpen =
+            crate::frame_plan::cas_strength_for_pane(uv, src_size, dest, sharpen_on, rotation);
         PaneParams {
             input,
             output: u32::from(self.hdr),
@@ -424,7 +386,7 @@ impl Display {
                     0.0
                 },
             ],
-            sharpen: if upscaling { CAS_STRENGTH } else { 0.0 },
+            sharpen,
             rotation: rot,
         }
     }
