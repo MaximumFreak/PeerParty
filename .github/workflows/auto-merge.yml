@@ -65,8 +65,13 @@ jobs:
             ' \
             | while read -r pr merged_at issue; do
                 [ -z "$issue" ] && continue
-                state="$(gh issue view "$issue" -R "$REPO" --json state -q .state </dev/null)"
+                issue_info="$(gh issue view "$issue" -R "$REPO" --json state,author -q '[.state, (.author.login // "")] | @tsv' </dev/null)"
+                IFS=$'\t' read -r state author <<<"$issue_info"
                 if [ "$state" != "OPEN" ]; then
+                  continue
+                fi
+                if [ "$author" != "MaximumFreak" ]; then
+                  echo "Skipping #$issue (authored by $author, not MaximumFreak)"
                   continue
                 fi
                 reopened="$(gh api "repos/$REPO/issues/$issue/timeline" --paginate --slurp </dev/null \
