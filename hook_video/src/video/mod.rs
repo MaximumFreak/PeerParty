@@ -23,6 +23,8 @@ mod virtual_swapchain;
 mod vkshaders;
 pub(crate) mod vram;
 mod vulkan;
+#[cfg(test)]
+mod warp_smoke_tests;
 
 use peerparty_base::sync::traced;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
