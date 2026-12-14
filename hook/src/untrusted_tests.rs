@@ -935,7 +935,11 @@ fn shift_parsers_reject_hostile_bytes() {
 
     let hosts = [
         "discovery.services.gearboxsoftware.com",
+        "discovery-prod.services.gearboxsoftware.com",
         "account.services.gearboxsoftware.com",
+        "archway.shift.services.gearbox.com",
+        "fellowship.shift.services.gearbox.com",
+        "shindig.shift.services.gearbox.com",
         "odyssey.services.gearboxsoftware.com",
         "whisper.services.gearboxsoftware.com",
         "maw.services.gearboxsoftware.com",
@@ -944,11 +948,15 @@ fn shift_parsers_reject_hostile_bytes() {
     let paths = [
         "/v2/client/pc/steam/testtitle/authentication",
         "/v2/client/pc/steam/testtitle/verification",
-        "/v2/auth/login",
-        "/v2/friends",
+        "/v1/auth/login",
+        "/v1/auth/testtitle/pc/steam/en?player_region=us&license_type=full",
+        "/v1/verify/testtitle/pc/steam/en/req-1?country=US",
+        "/v1/fellowship/friends/fetch",
+        "/v1/client/testtitle/user/hermesid",
+        "/v2/client/testtitle/lobbies",
         "/v2/sessions",
-        "/v2/entitlements",
-        "/v2/codes/redeem",
+        "/v1/users/entitlements",
+        "/v1/client/testtitle/shift_codes/redeem",
         "/v9/unknown",
     ];
     survives("shift", |b| {
@@ -960,6 +968,10 @@ fn shift_parsers_reject_hostile_bytes() {
         let _ = crate::shift::trace::path_shape(&text);
         let _ = crate::shift::trace::redact_body(b, 512);
         let _ = crate::shift::whisper::maybe_json_reply(b);
+        let mut xbuf = b.to_vec();
+        let _ = crate::shift::xmpp::next_xml_event(&mut xbuf);
+        let _ = crate::shift::xmpp::extract_attr(&text, "to");
+        let _ = crate::shift::xmpp::xml_escape(&text);
         let mut lobby = Lobby::new(crate::shift::session::NS);
         crate::shift::session::apply_body_attrs(&mut lobby, b);
         let host = hosts[b.len() % hosts.len()];
@@ -978,7 +990,7 @@ fn shift_parsers_reject_hostile_bytes() {
             body: b.to_vec(),
         });
     });
-    // Recursive JSON redaction and request handling stay within a small stack.
+    // Recursive JSON redaction, request handling, and XML stanza framing stay within a small stack.
     let deep = std::thread::Builder::new()
         .stack_size(256 * 1024)
         .spawn(move || {
@@ -991,6 +1003,8 @@ fn shift_parsers_reject_hostile_bytes() {
                     headers: vec![("Host".into(), "odyssey.services.gearboxsoftware.com".into())],
                     body: body.into_bytes(),
                 });
+                let mut xml = nest("<a>", "</a>", n).into_bytes();
+                let _ = crate::shift::xmpp::next_xml_event(&mut xml);
             }
         })
         .unwrap()

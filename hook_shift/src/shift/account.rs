@@ -61,29 +61,37 @@ pub fn current_identity() -> (PeerId, String) {
     }
 }
 
-/// Renders one player profile object in common SHiFT field shapes.
+/// Renders one player profile object in common SHiFT and Fellowship field shapes.
 pub fn player_json(peer: PeerId, name: &str, online: bool) -> Json {
     let id = shift_id_str(peer);
     let uuid = shift_uuid(peer);
     Json::obj(vec![
         ("id", Json::str(&id)),
+        ("friend_id", Json::str(&id)),
         ("shift_id", Json::str(&id)),
+        ("shift_service_id", Json::str(&id)),
         ("account_id", Json::str(&id)),
+        ("account_uid", Json::str(&id)),
         ("user_id", Json::str(&id)),
+        ("linked_service", Json::str("steam")),
+        ("linked_service_id", Json::str(&id)),
         ("uuid", Json::str(&uuid)),
+        ("name", Json::str(name)),
         ("display_name", Json::str(name)),
         ("username", Json::str(name)),
         ("platform", Json::str("pc")),
         ("service", Json::str("steam")),
+        ("groups", Json::Arr(Vec::new())),
         ("online", Json::Bool(online)),
         (
             "status",
-            Json::str(if online { "online" } else { "offline" }),
+            Json::str(if online { "friend" } else { "offline" }),
         ),
     ])
 }
 
-/// Handles `account.services.gearboxsoftware.com` and account/friends/profile routes.
+/// Handles `account` / `archway` / `monarchy` / `fellowship` / `portunus` / `mercury` /
+/// `tribe` / `news` and generic account/friends/profile routes.
 pub fn handle(sub: Subdomain, req: &Request, path: &str) -> Option<(&'static str, u16, String)> {
     let lower = path.to_ascii_lowercase();
     let is_account_host = matches!(sub, Subdomain::Account);
@@ -92,7 +100,65 @@ pub fn handle(sub: Subdomain, req: &Request, path: &str) -> Option<(&'static str
         return Some(("account.logout", 204, String::new()));
     }
 
-    if lower.contains("/friends")
+    if matches!(sub, Subdomain::News) || lower.starts_with("/api/v2/articles") {
+        return Some((
+            "news.articles",
+            200,
+            Json::obj(vec![
+                ("status", Json::str("ok")),
+                ("articles", Json::Arr(Vec::new())),
+                ("contents", Json::Arr(Vec::new())),
+            ])
+            .to_string(),
+        ));
+    }
+
+    if matches!(sub, Subdomain::Tribe) || (lower.ends_with("/players") && lower.starts_with("/v3/"))
+    {
+        return Some(("tribe.activity", 204, String::new()));
+    }
+
+    if matches!(sub, Subdomain::Portunus) || lower.ends_with("/credentials") {
+        return Some(("portunus.credentials", 200, portunus_credentials_body()));
+    }
+
+    if matches!(sub, Subdomain::Mercury)
+        || lower.ends_with("/tokens")
+        || lower.ends_with("/actions")
+    {
+        return Some(("mercury.voice", 200, mercury_voice_body()));
+    }
+
+    if lower.contains("/turn/") || lower.ends_with("/turn") {
+        return Some((
+            "archway.turn",
+            200,
+            Json::obj(vec![
+                ("status", Json::str("ok")),
+                ("urls", Json::Arr(Vec::new())),
+                ("credentials", Json::Arr(Vec::new())),
+            ])
+            .to_string(),
+        ));
+    }
+
+    if lower.contains("/eulas") || lower.contains("/agreement") {
+        return Some((
+            "account.eulas",
+            200,
+            Json::obj(vec![
+                ("status", Json::str("ok")),
+                ("state", Json::str("NO_AGREEMENTS_TO_SIGN")),
+                ("eulas", Json::Arr(Vec::new())),
+                ("sign_agreements", Json::Arr(Vec::new())),
+                ("eula_accepted", Json::Bool(true)),
+            ])
+            .to_string(),
+        ));
+    }
+
+    if matches!(sub, Subdomain::Fellowship)
+        || lower.contains("/friends")
         || lower.contains("/roster")
         || lower.contains("/relationship")
         || lower.contains("/social")
@@ -100,11 +166,13 @@ pub fn handle(sub: Subdomain, req: &Request, path: &str) -> Option<(&'static str
         return Some(("account.friends", 200, friends_body()));
     }
 
-    if lower.contains("/players") || lower.contains("/users") {
-        return Some(("account.players", 200, players_body(req)));
+    if lower.contains("/session_players") {
+        return Some(("account.session_players", 200, session_players_body()));
     }
 
-    if lower.contains("/display_name")
+    if lower.ends_with("/users/me/info")
+        || lower.ends_with("/users/me")
+        || lower.contains("/display_name")
         || lower.contains("/displayname")
         || lower.contains("/profile")
         || lower.ends_with("/me")
@@ -113,20 +181,83 @@ pub fn handle(sub: Subdomain, req: &Request, path: &str) -> Option<(&'static str
         return Some(("account.profile", 200, profile_body()));
     }
 
+    if lower.contains("/players") || lower.contains("/users") {
+        return Some(("account.players", 200, players_body(req)));
+    }
+
     if is_account_host
         || lower.starts_with("/verify")
+        || lower.starts_with("/v1/verify")
         || lower.contains("/auth")
         || lower.contains("/login")
         || lower.contains("/signin")
         || lower.contains("/token")
         || lower.contains("/account")
-        || lower.contains("/eula")
-        || lower.contains("/agreement")
     {
         return Some(("account.auth", 200, auth_body(path)));
     }
 
     None
+}
+
+fn portunus_credentials_body() -> String {
+    let (me, _) = current_identity();
+    Json::obj(vec![
+        ("status", Json::str("ok")),
+        ("cert", Json::str("")),
+        ("other_hash", Json::str("")),
+        ("shared_secret", Json::str(token_for(me))),
+    ])
+    .to_string()
+}
+
+fn mercury_voice_body() -> String {
+    let (me, _) = current_identity();
+    Json::obj(vec![
+        ("status", Json::str("ok")),
+        ("token", Json::str(token_for(me))),
+        ("success", Json::Bool(true)),
+    ])
+    .to_string()
+}
+
+fn session_players_body() -> String {
+    let (me, my_name) = current_identity();
+    let mut entries = vec![session_player_json(me, &my_name)];
+    if let Some(lan) = crate::host::net::lan() {
+        for (p, n) in lan.peers().into_iter().take(MAX_FRIENDS) {
+            if lan.knows(p) {
+                entries.push(session_player_json(p, &n));
+            }
+        }
+    }
+    Json::obj(vec![
+        ("status", Json::str("ok")),
+        ("session_players", Json::Arr(entries)),
+    ])
+    .to_string()
+}
+
+fn session_player_json(peer: PeerId, name: &str) -> Json {
+    let id = shift_id_str(peer);
+    let sid = shift_uuid(peer);
+    let service_info = Json::obj(vec![
+        ("service", Json::str("steam")),
+        ("service_id", Json::str(&id)),
+        ("display_name", Json::str(name)),
+    ]);
+    Json::obj(vec![
+        ("session_id", Json::str(&sid)),
+        ("account_uid", Json::str(&id)),
+        ("shift_service_id", Json::str(&id)),
+        ("display_name", Json::str(name)),
+        ("platform", Json::str("pc")),
+        ("service", Json::str("steam")),
+        ("service_id", Json::str(&id)),
+        ("local_service_info", service_info.clone()),
+        ("linked_service_info", service_info.clone()),
+        ("shift_service_info", service_info),
+    ])
 }
 
 fn auth_body(path: &str) -> String {
@@ -137,29 +268,98 @@ fn auth_body(path: &str) -> String {
     let now = time::unix_now();
     let expires_at = now.saturating_add(TOKEN_TTL);
     let platform = guess_platform(path);
+    let req_id = format!("req-{id}");
+    let hawk_key = format!("pp-hawk-{}", me.hex());
+    let lower = path.to_ascii_lowercase();
+    // Archway's `/v1/auth/{title}/{platform}/{service}/{lang}` initiates an async auth job
+    // and expects `in_progress: true` + `request_id` so the client advances to `/v1/verify/...`.
+    // `/v1/auth/login` (Monarchy) and `/v1/verify/...` complete synchronously.
+    let in_progress = lower.starts_with("/v1/auth/") && !lower.starts_with("/v1/auth/login");
+    let archway_obj = Json::obj(vec![
+        ("state", Json::str("complete")),
+        ("in_progress", Json::Bool(in_progress)),
+        ("disable_spark", Json::Bool(false)),
+        ("timeout", Json::Bool(false)),
+        ("has_shift_account", Json::Bool(true)),
+        ("is_confirmed", Json::Bool(true)),
+        ("account_uid", Json::str(&id)),
+        ("display_name", Json::str(&name)),
+        ("shift_service_id", Json::str(&id)),
+        ("request_id", Json::str(&req_id)),
+        ("emergency_message", Json::str("")),
+        ("new_account", Json::Bool(false)),
+        ("display_name_error", Json::str("")),
+        ("platforms", Json::Arr(Vec::new())),
+        ("entitlements", Json::Arr(Vec::new())),
+        ("user_offers", Json::Arr(Vec::new())),
+        ("sign_agreements", Json::Arr(Vec::new())),
+        ("nat_type", Json::str("open")),
+        ("in_queue", Json::Bool(false)),
+    ]);
+    let shift_obj = Json::obj(vec![
+        ("new_account", Json::Bool(false)),
+        ("display_name_error", Json::str("")),
+        ("state", Json::str("complete")),
+        ("shift_service_id", Json::str(&id)),
+        ("display_name", Json::str(&name)),
+        ("account_uid", Json::str(&id)),
+        ("platforms", Json::Arr(Vec::new())),
+        ("entitlements", Json::Arr(Vec::new())),
+        ("user_offers", Json::Arr(Vec::new())),
+        ("sign_agreements", Json::Arr(Vec::new())),
+        ("nat_type", Json::str("open")),
+        ("in_queue", Json::Bool(false)),
+    ]);
     Json::obj(vec![
         ("status", Json::str("ok")),
+        ("success", Json::Bool(true)),
+        ("messages", Json::Arr(Vec::new())),
+        ("state", Json::str("complete")),
+        ("in_progress", Json::Bool(in_progress)),
+        ("disable_spark", Json::Bool(false)),
+        ("timeout", Json::Bool(false)),
         ("authenticated", Json::Bool(true)),
         ("verified", Json::Bool(true)),
+        ("has_shift_account", Json::Bool(true)),
+        ("is_confirmed", Json::Bool(true)),
+        ("email_confirmed", Json::Bool(true)),
+        ("is_provisional", Json::Bool(false)),
+        ("new_account", Json::Bool(false)),
+        ("banned", Json::Bool(false)),
+        ("suspended", Json::Bool(false)),
         ("crossplay_enabled", Json::Bool(true)),
         ("eula_accepted", Json::Bool(true)),
+        ("request_id", Json::str(&req_id)),
+        ("mticket", Json::str(&token)),
         ("token", Json::str(&token)),
         ("access_token", Json::str(&token)),
         ("session_token", Json::str(&token)),
         ("refresh_token", Json::str(&token)),
+        ("secret", Json::str(&hawk_key)),
         ("token_type", Json::str("Bearer")),
         ("expires_in", Json::int(TOKEN_TTL)),
         ("expires_at", Json::int(expires_at)),
         ("server_time", Json::int(now)),
         ("id", Json::str(&id)),
         ("shift_id", Json::str(&id)),
+        ("shift_service_id", Json::str(&id)),
+        ("shift_platform_id", Json::str(&id)),
         ("account_id", Json::str(&id)),
+        ("account_uid", Json::str(&id)),
         ("user_id", Json::str(&id)),
+        ("service_id", Json::str(&id)),
+        ("session_id", Json::str(&uuid)),
         ("uuid", Json::str(&uuid)),
         ("display_name", Json::str(&name)),
         ("username", Json::str(&name)),
         ("platform", Json::str(platform)),
+        ("service", Json::str(platform)),
+        ("eulas", Json::Arr(Vec::new())),
+        ("sign_agreements", Json::Arr(Vec::new())),
+        ("archway", archway_obj),
+        ("shift", shift_obj),
         ("account", player_json(me, &name, true)),
+        ("user", player_json(me, &name, true)),
     ])
     .to_string()
 }
@@ -182,6 +382,8 @@ fn friends_body() -> String {
     Json::obj(vec![
         ("status", Json::str("ok")),
         ("count", Json::int(count)),
+        ("page", Json::int(1)),
+        ("page_size", Json::int(100)),
         ("friends", Json::Arr(friends.clone())),
         ("roster", Json::Arr(friends.clone())),
         ("relationships", Json::Arr(friends)),
@@ -284,6 +486,8 @@ mod tests {
         assert_eq!(status, 200);
         let v = Json::parse(&body).expect("json");
         assert_eq!(v.get("authenticated").as_bool(), Some(true));
+        assert_eq!(v.get("success").as_bool(), Some(true));
+        assert_eq!(v.get("archway").get("in_progress").as_bool(), Some(false));
         assert_eq!(v.get("platform").as_str(), Some("steam"));
         assert!(
             v.get("token")
@@ -291,11 +495,30 @@ mod tests {
                 .is_some_and(|t| t.starts_with("pp-shift-"))
         );
 
+        let auth_req = Request {
+            method: "POST".into(),
+            path: "/v1/auth/testtitle/pc/steam/en?player_region=us&license_type=full".into(),
+            headers: Vec::new(),
+            body: Vec::new(),
+        };
+        let (alabel, astatus, abody) = handle(
+            Subdomain::Account,
+            &auth_req,
+            "/v1/auth/testtitle/pc/steam/en",
+        )
+        .expect("archway auth handled");
+        assert_eq!(alabel, "account.auth");
+        assert_eq!(astatus, 200);
+        let av = Json::parse(&abody).expect("json");
+        assert_eq!(av.get("archway").get("in_progress").as_bool(), Some(true));
+
         let (flabel, fstatus, fbody) =
-            handle(Subdomain::Account, &req, "/v2/friends").expect("friends handled");
+            handle(Subdomain::Fellowship, &req, "/v1/fellowship/friends/fetch")
+                .expect("friends handled");
         assert_eq!(flabel, "account.friends");
         assert_eq!(fstatus, 200);
         let fv = Json::parse(&fbody).expect("json");
         assert_eq!(fv.get("status").as_str(), Some("ok"));
+        assert_eq!(fv.get("page").as_i64(), Some(1));
     }
 }

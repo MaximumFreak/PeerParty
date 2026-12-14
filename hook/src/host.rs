@@ -19,6 +19,30 @@ use crate::{
 /// Zero-sized host adapter wired once into `peerparty_hook_rt::host::set_host`.
 pub(crate) struct HookHost;
 
+struct HookTlsConn(https::tls::TlsStream);
+
+impl std::io::Read for HookTlsConn {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.0.read(buf)
+    }
+}
+
+impl std::io::Write for HookTlsConn {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
+    }
+}
+
+impl peerparty_hook_rt::host::TlsConn for HookTlsConn {
+    fn set_read_timeout(&self, dur: Option<std::time::Duration>) -> std::io::Result<()> {
+        self.0.set_read_timeout(dur)
+    }
+}
+
 fn to_hook_front(front: rt_net::Front) -> net::Front {
     match front {
         rt_net::Front::Eos => net::Front::Eos,
@@ -31,6 +55,7 @@ fn to_hook_front(front: rt_net::Front) -> net::Front {
         rt_net::Front::RallyHere => net::Front::RallyHere,
         rt_net::Front::Vivox => net::Front::Vivox,
         rt_net::Front::Gfwl => net::Front::Gfwl,
+        rt_net::Front::Shift => net::Front::Shift,
     }
 }
 
@@ -46,6 +71,7 @@ fn from_hook_front(front: net::Front) -> rt_net::Front {
         net::Front::RallyHere => rt_net::Front::RallyHere,
         net::Front::Vivox => rt_net::Front::Vivox,
         net::Front::Gfwl => rt_net::Front::Gfwl,
+        net::Front::Shift => rt_net::Front::Shift,
     }
 }
 
@@ -91,6 +117,14 @@ impl HttpsHost for HookHost {
 
     fn tls_is_peerparty(&self, context: *const CERT_CONTEXT) -> bool {
         https::tls::is_peerparty(context)
+    }
+
+    fn tls_accept(
+        &self,
+        stream: std::net::TcpStream,
+    ) -> std::io::Result<Box<dyn peerparty_hook_rt::host::TlsConn>> {
+        https::tls::TlsStream::accept(stream)
+            .map(|t| Box::new(HookTlsConn(t)) as Box<dyn peerparty_hook_rt::host::TlsConn>)
     }
 
     fn schannel_active(&self) -> bool {

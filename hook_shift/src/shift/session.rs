@@ -6,9 +6,12 @@
 //! Sessions and matchmaking tickets are backed by PeerParty's LAN lobbies under namespace
 //! `NS` (`"shift"`), with strict size/count bounds on untrusted attributes.
 
-use peerparty_core::{Attr, Lobby, Permission, Value};
+use std::time::{Duration, Instant};
+
+use peerparty_core::{Attr, Event, JoinResult, Lobby, Permission, Query, Value};
 
 use crate::host::Request;
+use crate::host::net::Front;
 use crate::util::json::Json;
 
 use super::Subdomain;
@@ -22,20 +25,39 @@ const MAX_KEY_LEN: usize = 64;
 const MAX_VAL_LEN: usize = 512;
 const MAX_MEMBERS: u32 = 16;
 const MAX_SESSIONS: usize = 32;
+const SEARCH_WAIT: Duration = Duration::from_millis(1200);
+const JOIN_WAIT: Duration = Duration::from_millis(2000);
 
 /// Handles telemetry, presence, and session/lobby/matchmaking routes.
 pub fn handle(sub: Subdomain, req: &Request, path: &str) -> Option<(&'static str, u16, String)> {
     let lower = path.to_ascii_lowercase();
 
     // Telemetry and analytics succeed fast with no content so clients never block.
-    if matches!(sub, Subdomain::Maw)
+    if matches!(sub, Subdomain::Maw | Subdomain::Caliber)
         || lower.contains("/telemetry")
         || lower.contains("/metrics")
         || lower.contains("/analytics")
         || lower.contains("/crash")
         || lower.contains("/diagnostics")
+        || lower.ends_with("/bundles")
     {
         return Some(("session.telemetry", 204, String::new()));
+    }
+
+    if lower.contains("/hermesid") {
+        return Some(handle_hermes_id(path));
+    }
+
+    if matches!(sub, Subdomain::Odyssey) && lower.contains("/experiences") {
+        return Some((
+            "odyssey.experiences",
+            200,
+            Json::obj(vec![
+                ("status", Json::str("ok")),
+                ("experiences", Json::Arr(Vec::new())),
+            ])
+            .to_string(),
+        ));
     }
 
     if matches!(sub, Subdomain::Presence)
@@ -49,10 +71,16 @@ pub fn handle(sub: Subdomain, req: &Request, path: &str) -> Option<(&'static str
 
     let is_session_host = matches!(
         sub,
-        Subdomain::Odyssey | Subdomain::Lobby | Subdomain::Matchmaking
+        Subdomain::Odyssey
+            | Subdomain::Hermes
+            | Subdomain::Lobby
+            | Subdomain::Matchmaking
+            | Subdomain::Zeppelin
     );
     if is_session_host
         || lower.contains("/session")
+        || lower.contains("/game_sessions")
+        || lower.contains("/hangout")
         || lower.contains("/lobby")
         || lower.contains("/lobbies")
         || lower.contains("/matchmaking")
@@ -65,6 +93,39 @@ pub fn handle(sub: Subdomain, req: &Request, path: &str) -> Option<(&'static str
     }
 
     None
+}
+
+fn handle_hermes_id(path: &str) -> (&'static str, u16, String) {
+    let (me, _) = account::current_identity();
+    let id = account::shift_id_str(me);
+    // Look up a target user id in `/v1/client/{title}/users/{uid}/hermesid/service/{svc}`
+    let segs: Vec<&str> = path
+        .split('?')
+        .next()
+        .unwrap_or(path)
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .take(12)
+        .collect();
+    let target = segs
+        .iter()
+        .position(|s| s.eq_ignore_ascii_case("users"))
+        .and_then(|i| segs.get(i + 1))
+        .copied()
+        .filter(|s| !s.eq_ignore_ascii_case("me") && s.len() <= 64)
+        .unwrap_or(&id);
+    let hermes_node = format!("shift_{target}");
+    let jid = format!("{hermes_node}@{}", super::xmpp::XMPP_DOMAIN);
+    (
+        "hermes.id",
+        200,
+        Json::obj(vec![
+            ("status", Json::str("ok")),
+            ("hermes_id", Json::str(&jid)),
+            ("jid", Json::str(&jid)),
+        ])
+        .to_string(),
+    )
 }
 
 fn handle_presence(req: &Request) -> (&'static str, u16, String) {
@@ -183,21 +244,9 @@ fn handle_session(req: &Request, path: &str) -> (&'static str, u16, String) {
         && (lower.ends_with("/join") || lower.ends_with("/members"))
         && let Some(id) = id_in_path
     {
-        return match lan.join_by_id(NS, &id) {
-            Ok(()) => {
-                let body = lan
-                    .lobby(&id)
-                    .map(|l| render_lobby(&l, lan))
-                    .unwrap_or_else(|| {
-                        Json::obj(vec![
-                            ("id", Json::str(&id)),
-                            ("status", Json::str("joined")),
-                        ])
-                    })
-                    .to_string();
-                ("session.join", 200, body)
-            }
-            Err(_) => (
+        return match lan_join_lobby(lan, &id) {
+            Some(lobby) => ("session.join", 200, render_lobby(&lobby, lan).to_string()),
+            None => (
                 "session.join.missing",
                 404,
                 Json::obj(vec![
@@ -225,13 +274,16 @@ fn handle_session(req: &Request, path: &str) -> (&'static str, u16, String) {
         );
     }
 
-    // Search or list sessions.
+    // Search or list sessions across all connected LAN peers.
     if method == "GET" || lower.contains("/search") || lower.contains("/browse") {
         if let Some(id) = id_in_path
             && !lower.contains("/search")
             && !lower.contains("/browse")
         {
-            if let Some(lobby) = lan.lobby(&id) {
+            if let Some(lobby) = lan
+                .lobby(&id)
+                .or_else(|| lan_search_lobbies(lan).into_iter().find(|l| l.id == id))
+            {
                 return ("session.get", 200, render_lobby(&lobby, lan).to_string());
             }
             return (
@@ -240,8 +292,7 @@ fn handle_session(req: &Request, path: &str) -> (&'static str, u16, String) {
                 Json::obj(vec![("error", Json::str("session_not_found"))]).to_string(),
             );
         }
-        let sessions: Vec<Json> = lan
-            .my_lobbies(NS)
+        let sessions: Vec<Json> = lan_search_lobbies(lan)
             .into_iter()
             .take(MAX_SESSIONS)
             .map(|l| render_lobby(&l, lan))
@@ -274,6 +325,55 @@ fn handle_session(req: &Request, path: &str) -> (&'static str, u16, String) {
     }
 }
 
+fn waited_for(e: &Event) -> bool {
+    matches!(e, Event::SearchDone { .. } | Event::JoinDone { .. })
+}
+
+/// Queries all visible SHiFT lobbies across the LAN (ours and connected peers').
+fn lan_search_lobbies(lan: &peerparty_core::Lan) -> Vec<Lobby> {
+    crate::host::net::subscribe(Front::Shift);
+    let mut q = Query::new(NS);
+    q.max_results = MAX_SESSIONS as u32;
+    let id = lan.search(q);
+    let deadline = Instant::now() + SEARCH_WAIT;
+    while Instant::now() < deadline {
+        let mine = |e: &Event| matches!(e, Event::SearchDone { search, .. } if *search == id);
+        if let Some(Event::SearchDone { results, .. }) =
+            crate::host::net::take_one(Front::Shift, mine, waited_for)
+        {
+            return results;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    lan.my_lobbies(NS)
+}
+
+/// Joins a LAN SHiFT lobby by ID, waiting briefly for the owner's confirmation.
+fn lan_join_lobby(lan: &peerparty_core::Lan, id: &str) -> Option<Lobby> {
+    if let Some(existing) = lan.lobby(id) {
+        return Some(existing);
+    }
+    crate::host::net::subscribe(Front::Shift);
+    match lan.join_by_id(NS, id) {
+        Ok(()) => {}
+        Err(peerparty_core::LobbyError::AlreadyIn) => return lan.lobby(id),
+        Err(_) => return None,
+    }
+    let deadline = Instant::now() + JOIN_WAIT;
+    while Instant::now() < deadline {
+        let mine = |e: &Event| matches!(e, Event::JoinDone { lobby, .. } if lobby == id);
+        if let Some(Event::JoinDone { result, .. }) =
+            crate::host::net::take_one(Front::Shift, mine, waited_for)
+        {
+            return matches!(result, JoinResult::Ok)
+                .then(|| lan.lobby(id))
+                .flatten();
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    lan.lobby(id)
+}
+
 /// Applies bounded attributes and player-cap fields from a JSON request body to `lobby`.
 pub fn apply_body_attrs(lobby: &mut Lobby, body: &[u8]) {
     let Ok(text) = std::str::from_utf8(body) else {
@@ -287,7 +387,10 @@ pub fn apply_body_attrs(lobby: &mut Lobby, body: &[u8]) {
         if key.is_empty() {
             continue;
         }
-        if key.eq_ignore_ascii_case("max_players") || key.eq_ignore_ascii_case("max_members") {
+        if key.eq_ignore_ascii_case("max_players")
+            || key.eq_ignore_ascii_case("max_members")
+            || key.eq_ignore_ascii_case("max_occupants")
+        {
             if let Some(n) = v.as_u64() {
                 lobby.max_members = (n as u32).clamp(1, MAX_MEMBERS);
             }
@@ -295,6 +398,18 @@ pub fn apply_body_attrs(lobby: &mut Lobby, body: &[u8]) {
         }
         if key.eq_ignore_ascii_case("public") && v.as_bool() == Some(true) {
             lobby.permission = Permission::Public;
+            continue;
+        }
+        if key.eq_ignore_ascii_case("privacy")
+            && let Some(p) = v.as_str()
+        {
+            if p.eq_ignore_ascii_case("public") {
+                lobby.permission = Permission::Public;
+            } else if p.eq_ignore_ascii_case("private") {
+                lobby.permission = Permission::InviteOnly;
+            } else {
+                lobby.permission = Permission::Friends;
+            }
             continue;
         }
         let attr_val = match v {
@@ -370,18 +485,32 @@ pub(crate) fn render_lobby(lobby: &Lobby, lan: &peerparty_core::Lan) -> Json {
             (a.key.chars().take(MAX_KEY_LEN).collect(), val)
         })
         .collect();
+    let jid = format!("{}@{}", lobby.id, super::xmpp::XMPP_HANGOUTS_DOMAIN);
+    let occupant_count = members.len() as i64;
+    let privacy = match lobby.permission {
+        Permission::Public => "public",
+        Permission::Friends | Permission::Presence => "friends_only",
+        Permission::InviteOnly | Permission::Unlisted => "private",
+    };
     Json::obj(vec![
         ("status", Json::str("active")),
         ("id", Json::str(&lobby.id)),
         ("session_id", Json::str(&lobby.id)),
         ("lobby_id", Json::str(&lobby.id)),
         ("ticket_id", Json::str(&lobby.id)),
+        ("jid", Json::str(&jid)),
         ("owner_id", Json::str(&owner_id)),
         ("host_id", Json::str(&owner_id)),
         ("max_players", Json::int(i64::from(lobby.max_members))),
+        ("max_occupants", Json::int(i64::from(lobby.max_members))),
+        ("occupant_count", Json::int(occupant_count)),
         ("open_slots", Json::int(i64::from(lobby.open_slots()))),
-        ("members", Json::Arr(members)),
-        ("attributes", Json::Obj(attrs)),
+        ("crossplay", Json::Bool(true)),
+        ("privacy", Json::str(privacy)),
+        ("members", Json::Arr(members.clone())),
+        ("occupants", Json::Arr(members)),
+        ("attributes", Json::Obj(attrs.clone())),
+        ("metadata", Json::Obj(attrs)),
     ])
 }
 

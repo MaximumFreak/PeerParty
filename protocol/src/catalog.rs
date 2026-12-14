@@ -490,6 +490,12 @@ pub const FRONTS: &[FrontEntry] = &[
         layer: "gfwl",
         invite_carrier: false,
     },
+    FrontEntry {
+        name: "Shift",
+        label: "Gearbox SHiFT",
+        layer: "shift",
+        invite_carrier: false,
+    },
 ];
 
 /// A front end by its name.

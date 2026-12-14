@@ -9,7 +9,7 @@ the release tooling; do not edit by hand.
 
 ## Code ported or copied from other projects
 
-### Luxon and Luxon Server (`hook/src/photon`)
+### Luxon and Luxon Server (`hook_photon/src/photon`)
 
 ```text
 The Photon server in this folder is a Rust port of parts of Luxon

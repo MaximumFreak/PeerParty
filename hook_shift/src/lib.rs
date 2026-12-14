@@ -5,8 +5,8 @@ mod shift;
 pub use peerparty_hook_rt::{config, host, log, util};
 
 pub use shift::{
-    HOST_EXACT, HOST_SUFFIX, Subdomain, active, discovery, handle, is_host, redirect, session,
-    subdomain_of, trace, wanted, whisper,
+    HOST_EXACT, HOST_EXACT_GBX, HOST_SUFFIX, HOST_SUFFIX_GBX, Subdomain, active, discovery, handle,
+    is_host, redirect, session, subdomain_of, trace, wanted, whisper, xmpp,
 };
 
 #[cfg(test)]
