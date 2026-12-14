@@ -8,9 +8,10 @@ use peerparty_base::com::d3d11::{
     ID3D11BlendState, ID3D11DepthStencilState, ID3D11Device, ID3D11DeviceContext,
     ID3D11InputLayout, ID3D11PixelShader, ID3D11RasterizerState, ID3D11RenderTargetView,
     ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader, ID3DBlob,
+    IDXGIFactory1,
 };
 #[cfg(test)]
-use peerparty_base::com::d3d11::{ID3D11Buffer, IDXGIAdapter};
+use peerparty_base::com::d3d11::{ID3D11Buffer, ID3D11Device5, ID3D11Fence, IDXGIAdapter};
 use peerparty_base::com::{ComIid, ComInterface, ComPtr, Guid as BaseGuid, IUnknown};
 
 pub use crate::sys::com::{Guid, release, vcall};
@@ -188,8 +189,15 @@ pub const IID_ID3D12GRAPHICSCOMMANDLIST: Guid = Guid(
 
 /// QueryInterface; 0 when the object doesn't have that interface.
 pub fn query(obj: usize, iid: &Guid) -> usize {
+    if obj == 0 {
+        return 0;
+    }
     let mut out = 0usize;
-    let hr = vcall!(obj, 0, fn(*const Guid, *mut usize) -> i32, iid, &mut out);
+    let hr = unsafe {
+        let f: unsafe extern "system" fn(usize, *const Guid, *mut usize) -> i32 =
+            std::mem::transmute(slot(obj, 0));
+        f(obj, iid, &mut out)
+    };
     if hr < 0 { 0 } else { out }
 }
 
@@ -303,11 +311,17 @@ pub(crate) struct ID3D11DomainShader;
 pub(crate) struct IDXGISwapChain;
 pub(crate) struct IDXGISwapChain1;
 pub(crate) struct IDXGISwapChain3;
+pub(crate) struct IDXGIFactory;
+pub(crate) struct IDXGIFactory2;
+pub(crate) struct IDXGIAdapter1;
+pub(crate) struct IDXGIAdapter3;
+pub(crate) struct IDXGIOutput;
+pub(crate) struct IDXGIOutput1;
 pub(crate) struct ID3D12Device;
 #[cfg(test)]
-pub(crate) struct ID3D12CommandQueue;
+pub(crate) struct ID3D11Device1;
 #[cfg(test)]
-pub(crate) struct IDXGIFactory2;
+pub(crate) struct ID3D12CommandQueue;
 #[cfg(test)]
 pub(crate) struct IDXGIFactory4;
 
@@ -319,11 +333,17 @@ unsafe impl ComInterface for ID3D11DomainShader {}
 unsafe impl ComInterface for IDXGISwapChain {}
 unsafe impl ComInterface for IDXGISwapChain1 {}
 unsafe impl ComInterface for IDXGISwapChain3 {}
+unsafe impl ComInterface for IDXGIFactory {}
+unsafe impl ComInterface for IDXGIFactory2 {}
+unsafe impl ComInterface for IDXGIAdapter1 {}
+unsafe impl ComInterface for IDXGIAdapter3 {}
+unsafe impl ComInterface for IDXGIOutput {}
+unsafe impl ComInterface for IDXGIOutput1 {}
 unsafe impl ComInterface for ID3D12Device {}
 #[cfg(test)]
-unsafe impl ComInterface for ID3D12CommandQueue {}
+unsafe impl ComInterface for ID3D11Device1 {}
 #[cfg(test)]
-unsafe impl ComInterface for IDXGIFactory2 {}
+unsafe impl ComInterface for ID3D12CommandQueue {}
 #[cfg(test)]
 unsafe impl ComInterface for IDXGIFactory4 {}
 
@@ -353,7 +373,15 @@ unsafe impl ComIid for ID3D12CommandQueue {
     const IID: BaseGuid = base_guid(IID_ID3D12COMMANDQUEUE);
 }
 
-#[cfg(test)]
+unsafe impl ComIid for IDXGIFactory {
+    const IID: BaseGuid = BaseGuid(
+        0x7b7166ec,
+        0x21c7,
+        0x44ae,
+        [0xb2, 0x1a, 0xc9, 0xae, 0x32, 0x1a, 0xe3, 0x69],
+    );
+}
+
 unsafe impl ComIid for IDXGIFactory2 {
     const IID: BaseGuid = BaseGuid(
         0x50c83a1c,
@@ -361,6 +389,29 @@ unsafe impl ComIid for IDXGIFactory2 {
         0x4c48,
         [0x87, 0xb0, 0x36, 0x30, 0xfa, 0x36, 0xa6, 0xd0],
     );
+}
+
+unsafe impl ComIid for IDXGIAdapter3 {
+    const IID: BaseGuid = BaseGuid(
+        0x645967a4,
+        0x1392,
+        0x4310,
+        [0xa7, 0x98, 0x80, 0x53, 0xce, 0x3e, 0x93, 0xfd],
+    );
+}
+
+unsafe impl ComIid for IDXGIOutput1 {
+    const IID: BaseGuid = BaseGuid(
+        0x00cddea8,
+        0x939b,
+        0x4b83,
+        [0xa3, 0x40, 0xa6, 0x85, 0x22, 0x66, 0x66, 0xcc],
+    );
+}
+
+#[cfg(test)]
+unsafe impl ComIid for ID3D11Device1 {
+    const IID: BaseGuid = base_guid(IID_ID3D11DEVICE1);
 }
 
 #[cfg(test)]
@@ -960,17 +1011,37 @@ impl D3d11ContextExt for ComPtr<ID3D11DeviceContext> {
 
 /// Extension methods on `ComPtr<IDXGISwapChain>`.
 pub(crate) trait DxgiSwapChainExt {
+    fn parent<U: ComIid>(&self) -> Option<ComPtr<U>>;
     fn device_d3d11(&self) -> Option<ComPtr<ID3D11Device>>;
     fn device_d3d12(&self) -> Option<ComPtr<ID3D12Device>>;
     #[cfg(test)]
     fn present(&self, sync_interval: u32, flags: u32) -> i32;
     fn get_buffer_d3d11(&self, buffer: u32) -> Option<ComPtr<ID3D11Texture2D>>;
     fn desc(&self) -> Result<SwapChainDesc, i32>;
+    fn containing_output(&self) -> Option<ComPtr<IDXGIOutput>>;
     fn present_slot(&self) -> usize;
+    fn set_fullscreen_state_slot(&self) -> usize;
+    fn get_fullscreen_state_slot(&self) -> usize;
     fn resize_buffers_slot(&self) -> usize;
+    fn resize_target_slot(&self) -> usize;
 }
 
 impl DxgiSwapChainExt for ComPtr<IDXGISwapChain> {
+    /// `IDXGIObject::GetParent` (slot 6).
+    #[inline]
+    fn parent<U: ComIid>(&self) -> Option<ComPtr<U>> {
+        let mut out = 0usize;
+        let hr = unsafe {
+            let f: unsafe extern "system" fn(usize, *const BaseGuid, *mut usize) -> i32 =
+                std::mem::transmute(slot(self.as_raw(), 6));
+            f(self.as_raw(), &U::IID, &mut out)
+        };
+        if hr < 0 {
+            return None;
+        }
+        unsafe { ComPtr::from_raw(out) }
+    }
+
     /// `IDXGISwapChain::GetDevice` (slot 7) for `ID3D11Device`.
     #[inline]
     fn device_d3d11(&self) -> Option<ComPtr<ID3D11Device>> {
@@ -1042,14 +1113,44 @@ impl DxgiSwapChainExt for ComPtr<IDXGISwapChain> {
         Ok(d)
     }
 
+    /// `IDXGISwapChain::GetContainingOutput` (slot 15).
+    #[inline]
+    fn containing_output(&self) -> Option<ComPtr<IDXGIOutput>> {
+        let mut out = 0usize;
+        let hr = unsafe {
+            let f: unsafe extern "system" fn(usize, *mut usize) -> i32 =
+                std::mem::transmute(slot(self.as_raw(), 15));
+            f(self.as_raw(), &mut out)
+        };
+        if hr < 0 {
+            return None;
+        }
+        unsafe { ComPtr::from_raw(out) }
+    }
+
     #[inline]
     fn present_slot(&self) -> usize {
         slot(self.as_raw(), 8)
     }
 
     #[inline]
+    fn set_fullscreen_state_slot(&self) -> usize {
+        slot(self.as_raw(), 10)
+    }
+
+    #[inline]
+    fn get_fullscreen_state_slot(&self) -> usize {
+        slot(self.as_raw(), 11)
+    }
+
+    #[inline]
     fn resize_buffers_slot(&self) -> usize {
         slot(self.as_raw(), 13)
+    }
+
+    #[inline]
+    fn resize_target_slot(&self) -> usize {
+        slot(self.as_raw(), 14)
     }
 }
 
@@ -1115,8 +1216,47 @@ impl D3d12DeviceExt for ComPtr<ID3D12Device> {
     }
 }
 
-#[cfg(test)]
+pub(crate) trait DxgiFactoryExt {
+    fn make_window_association_slot(&self) -> usize;
+    fn create_swap_chain_slot(&self) -> usize;
+}
+
+impl DxgiFactoryExt for ComPtr<IDXGIFactory> {
+    #[inline]
+    fn make_window_association_slot(&self) -> usize {
+        slot(self.as_raw(), 8)
+    }
+
+    #[inline]
+    fn create_swap_chain_slot(&self) -> usize {
+        slot(self.as_raw(), 10)
+    }
+}
+
+pub(crate) trait DxgiFactory1Ext {
+    fn enum_adapters1(&self, index: u32) -> Option<ComPtr<IDXGIAdapter1>>;
+}
+
+impl DxgiFactory1Ext for ComPtr<IDXGIFactory1> {
+    /// `IDXGIFactory1::EnumAdapters1` (slot 12).
+    #[inline]
+    fn enum_adapters1(&self, index: u32) -> Option<ComPtr<IDXGIAdapter1>> {
+        let mut out = 0usize;
+        let hr = unsafe {
+            let f: unsafe extern "system" fn(usize, u32, *mut usize) -> i32 =
+                std::mem::transmute(slot(self.as_raw(), 12));
+            f(self.as_raw(), index, &mut out)
+        };
+        if hr < 0 {
+            return None;
+        }
+        unsafe { ComPtr::from_raw(out) }
+    }
+}
+
 pub(crate) trait DxgiFactory2Ext {
+    fn create_swap_chain_for_hwnd_slot(&self) -> usize;
+    #[cfg(test)]
     fn create_swap_chain_for_hwnd(
         &self,
         device_or_queue: usize,
@@ -1125,9 +1265,14 @@ pub(crate) trait DxgiFactory2Ext {
     ) -> Result<ComPtr<IDXGISwapChain>, i32>;
 }
 
-#[cfg(test)]
 impl DxgiFactory2Ext for ComPtr<IDXGIFactory2> {
+    #[inline]
+    fn create_swap_chain_for_hwnd_slot(&self) -> usize {
+        slot(self.as_raw(), 15)
+    }
+
     /// `IDXGIFactory2::CreateSwapChainForHwnd` (slot 15).
+    #[cfg(test)]
     #[inline]
     fn create_swap_chain_for_hwnd(
         &self,
@@ -1178,6 +1323,178 @@ impl DxgiFactory4Ext for ComPtr<IDXGIFactory4> {
             let f: unsafe extern "system" fn(usize, *const Guid, *mut usize) -> i32 =
                 std::mem::transmute(slot(self.as_raw(), 27));
             f(self.as_raw(), &IID_IDXGIADAPTER, &mut out)
+        };
+        if hr < 0 {
+            return Err(hr);
+        }
+        unsafe { ComPtr::from_raw(out) }.ok_or(hr)
+    }
+}
+
+/// `DXGI_ADAPTER_DESC1` (ABI-exact on x86 and x64).
+#[repr(C)]
+#[allow(dead_code)]
+pub(crate) struct AdapterDesc1 {
+    pub description: [u16; 128],
+    pub vendor_id: u32,
+    pub device_id: u32,
+    pub sub_sys_id: u32,
+    pub revision: u32,
+    pub dedicated_video_memory: usize,
+    pub dedicated_system_memory: usize,
+    pub shared_system_memory: usize,
+    pub luid_low: u32,
+    pub luid_high: i32,
+    pub flags: u32,
+}
+
+pub(crate) trait DxgiAdapter1Ext {
+    fn enum_outputs(&self, index: u32) -> Option<ComPtr<IDXGIOutput>>;
+    fn desc1(&self) -> Result<AdapterDesc1, i32>;
+}
+
+impl DxgiAdapter1Ext for ComPtr<IDXGIAdapter1> {
+    /// `IDXGIAdapter::EnumOutputs` (slot 7).
+    #[inline]
+    fn enum_outputs(&self, index: u32) -> Option<ComPtr<IDXGIOutput>> {
+        let mut out = 0usize;
+        let hr = unsafe {
+            let f: unsafe extern "system" fn(usize, u32, *mut usize) -> i32 =
+                std::mem::transmute(slot(self.as_raw(), 7));
+            f(self.as_raw(), index, &mut out)
+        };
+        if hr < 0 {
+            return None;
+        }
+        unsafe { ComPtr::from_raw(out) }
+    }
+
+    /// `IDXGIAdapter1::GetDesc1` (slot 10).
+    #[inline]
+    fn desc1(&self) -> Result<AdapterDesc1, i32> {
+        let mut d: AdapterDesc1 = unsafe { std::mem::zeroed() };
+        let hr = unsafe {
+            let f: unsafe extern "system" fn(usize, *mut AdapterDesc1) -> i32 =
+                std::mem::transmute(slot(self.as_raw(), 10));
+            f(self.as_raw(), &mut d)
+        };
+        if hr < 0 {
+            return Err(hr);
+        }
+        Ok(d)
+    }
+}
+
+pub(crate) trait DxgiAdapter3Ext {
+    fn query_video_memory_info_slot(&self) -> usize;
+}
+
+impl DxgiAdapter3Ext for ComPtr<IDXGIAdapter3> {
+    /// `IDXGIAdapter3::QueryVideoMemoryInfo` (slot 14).
+    #[inline]
+    fn query_video_memory_info_slot(&self) -> usize {
+        slot(self.as_raw(), 14)
+    }
+}
+
+pub(crate) trait DxgiOutputExt {
+    fn get_desc_slot(&self) -> usize;
+    fn get_display_mode_list_slot(&self) -> usize;
+    fn find_closest_matching_mode_slot(&self) -> usize;
+}
+
+impl DxgiOutputExt for ComPtr<IDXGIOutput> {
+    #[inline]
+    fn get_desc_slot(&self) -> usize {
+        slot(self.as_raw(), 7)
+    }
+
+    #[inline]
+    fn get_display_mode_list_slot(&self) -> usize {
+        slot(self.as_raw(), 8)
+    }
+
+    #[inline]
+    fn find_closest_matching_mode_slot(&self) -> usize {
+        slot(self.as_raw(), 9)
+    }
+}
+
+pub(crate) trait DxgiOutput1Ext {
+    fn get_display_mode_list1_slot(&self) -> usize;
+    fn find_closest_matching_mode1_slot(&self) -> usize;
+}
+
+impl DxgiOutput1Ext for ComPtr<IDXGIOutput1> {
+    #[inline]
+    fn get_display_mode_list1_slot(&self) -> usize {
+        slot(self.as_raw(), 19)
+    }
+
+    #[inline]
+    fn find_closest_matching_mode1_slot(&self) -> usize {
+        slot(self.as_raw(), 20)
+    }
+}
+
+#[cfg(test)]
+pub(crate) trait D3d11Device1Ext {
+    fn open_shared_texture_2d(
+        &self,
+        handle: windows_sys::Win32::Foundation::HANDLE,
+    ) -> Result<ComPtr<ID3D11Texture2D>, i32>;
+}
+
+#[cfg(test)]
+impl D3d11Device1Ext for ComPtr<ID3D11Device1> {
+    /// `ID3D11Device1::OpenSharedResource1` (slot 48).
+    #[inline]
+    fn open_shared_texture_2d(
+        &self,
+        handle: windows_sys::Win32::Foundation::HANDLE,
+    ) -> Result<ComPtr<ID3D11Texture2D>, i32> {
+        let mut out = 0usize;
+        let hr = unsafe {
+            let f: unsafe extern "system" fn(
+                usize,
+                windows_sys::Win32::Foundation::HANDLE,
+                *const Guid,
+                *mut usize,
+            ) -> i32 = std::mem::transmute(slot(self.as_raw(), 48));
+            f(self.as_raw(), handle, &IID_ID3D11TEXTURE2D, &mut out)
+        };
+        if hr < 0 {
+            return Err(hr);
+        }
+        unsafe { ComPtr::from_raw(out) }.ok_or(hr)
+    }
+}
+
+#[cfg(test)]
+pub(crate) trait D3d11Device5Ext {
+    fn open_shared_fence(
+        &self,
+        handle: windows_sys::Win32::Foundation::HANDLE,
+    ) -> Result<ComPtr<ID3D11Fence>, i32>;
+}
+
+#[cfg(test)]
+impl D3d11Device5Ext for ComPtr<ID3D11Device5> {
+    /// `ID3D11Device5::OpenSharedFence` (slot 67).
+    #[inline]
+    fn open_shared_fence(
+        &self,
+        handle: windows_sys::Win32::Foundation::HANDLE,
+    ) -> Result<ComPtr<ID3D11Fence>, i32> {
+        let mut out = 0usize;
+        let hr = unsafe {
+            let f: unsafe extern "system" fn(
+                usize,
+                windows_sys::Win32::Foundation::HANDLE,
+                *const BaseGuid,
+                *mut usize,
+            ) -> i32 = std::mem::transmute(slot(self.as_raw(), 67));
+            f(self.as_raw(), handle, &ID3D11Fence::IID, &mut out)
         };
         if hr < 0 {
             return Err(hr);

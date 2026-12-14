@@ -48,6 +48,7 @@ pub(super) use ring::{
 };
 pub use ring::{has_free_slot, pick, publish};
 
+#[cfg(test)]
 pub(super) use super::com::Texture2dDesc;
 
 /// Lock-free hot-path flags and counters for the active capture session.

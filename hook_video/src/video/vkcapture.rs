@@ -22,6 +22,8 @@ use std::ffi::{CStr, c_char};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, mpsc};
 
+use peerparty_base::com::ComPtr;
+use peerparty_base::com::d3d11::{ID3D11Device, ID3D11DeviceContext};
 use peerparty_protocol::frame_ring::SLOTS;
 
 use super::super::capture::{self, D3d11Ring, Kind, private_device};
@@ -461,7 +463,7 @@ struct Readback {
 pub(super) struct VkCapture {
     luid: Option<(u32, i32)>,
     /// PeerParty's Direct3D 11 device and context (made at the first frame).
-    private: Option<(usize, usize)>,
+    private: Option<(ComPtr<ID3D11Device>, ComPtr<ID3D11DeviceContext>)>,
     ring: Option<D3d11Ring>,
     /// Per slot: the imported image and its memory.
     images: Vec<(u64, u64)>,
@@ -527,9 +529,10 @@ impl VkCapture {
     /// Returns PeerParty's private D3D11 device on this adapter, creating it lazily.
     pub(super) fn ensure_private(&mut self) -> Option<usize> {
         if self.private.is_none() {
-            self.private = private_device(self.luid);
+            self.private = private_device(self.luid)
+                .and_then(|(d, c)| unsafe { Some((ComPtr::from_raw(d)?, ComPtr::from_raw(c)?)) });
         }
-        self.private.map(|(dev, _)| dev)
+        self.private.as_ref().map(|(dev, _)| dev.as_raw())
     }
 
     /// Loads `More` device function pointers lazily.
@@ -735,10 +738,7 @@ impl VkCapture {
             );
             return false;
         };
-        if self.private.is_none() {
-            self.private = private_device(self.luid);
-        }
-        let Some((device, _)) = self.private else {
+        let Some(device) = self.ensure_private() else {
             return false;
         };
         let Some(mut ring) = D3d11Ring::new(device, w, h, dxgi, 0x08 | 0x20) else {
@@ -915,10 +915,6 @@ impl Drop for VkCapture {
         self.stop.store(true, Ordering::Release);
         self.tx = None;
         self.ring = None;
-        if let Some((device, ctx)) = self.private.take() {
-            com::release(ctx);
-            com::release(device);
-        }
     }
 }
 
@@ -1872,19 +1868,20 @@ mod tests {
             .as_ref()
             .unwrap()
             .handle(p.slot);
-        let (other, octx) = private_device(luid).expect("a Direct3D 11 device on the adapter");
-        let dev1 = com::query(other, &com::IID_ID3D11DEVICE1);
-        let mut tex = 0usize;
-        let hr = com::vcall!(
-            dev1,
-            48,
-            fn(windows_sys::Win32::Foundation::HANDLE, *const com::Guid, *mut usize) -> i32,
-            handle,
-            &com::IID_ID3D11TEXTURE2D,
-            &mut tex
+        let (other_raw, octx_raw) =
+            private_device(luid).expect("a Direct3D 11 device on the adapter");
+        let other = unsafe { ComPtr::<ID3D11Device>::from_raw(other_raw) }.unwrap();
+        let octx = unsafe { ComPtr::<ID3D11DeviceContext>::from_raw(octx_raw) }.unwrap();
+        let dev1 = other.query::<com::ID3D11Device1>().unwrap();
+        let tex = com::D3d11Device1Ext::open_shared_texture_2d(&dev1, handle)
+            .expect("OpenSharedResource1");
+        let px = super::super::super::d3d11::read_pixels(
+            other.as_raw(),
+            octx.as_raw(),
+            tex.as_raw(),
+            w,
+            h,
         );
-        assert!(hr >= 0 && tex != 0, "OpenSharedResource1 {hr:#x}");
-        let px = super::super::super::d3d11::read_pixels(other, octx, tex, w, h);
         assert_eq!(
             px[(h / 2 * w + w / 2) as usize] & 0x00ff_ffff,
             0x00ff00,
@@ -1941,9 +1938,6 @@ mod tests {
         let destroy_dev: unsafe extern "system" fn(usize, usize) =
             unsafe { std::mem::transmute(dp(c"vkDestroyDevice")) };
         unsafe { destroy_dev(dev, 0) };
-        for o in [tex, dev1, octx, other] {
-            com::release(o);
-        }
     }
 
     #[test]
