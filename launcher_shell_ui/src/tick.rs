@@ -14,6 +14,7 @@ use peerparty_launcher_input::pad;
 use peerparty_launcher_layout::{StudioAction, StudioInfo, StudioPad};
 use peerparty_launcher_perf::PerfSnapshot;
 use peerparty_launcher_rt::t;
+use peerparty_launcher_ui_kit::nav;
 use peerparty_launcher_ui_kit::theme::ACCENT_HI;
 use peerparty_launcher_ui_kit::widgets;
 
@@ -153,7 +154,7 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
         let pad_scrolling = accept_input
             && self.is_opening()
             && self.tab != ShellTab::Layout
-            && pad.ry.abs() > 0.25;
+            && pad.ry.abs() > nav::STICK_SCROLL_DEADZONE;
         let stick_active = (accept_input
             && self.tab == ShellTab::Layout
             && (pad.rx.abs() > 0.15 || pad.ry.abs() > 0.15))
@@ -531,15 +532,14 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
         // Controller LB / RB switch tabs cleanly across the top bar; B / Start resumes.
         // D-pad and left stick (already folded into UP/DOWN/LEFT/RIGHT by `Pads::poll`)
         // drive panel-first navigation with hold-to-repeat. Xbox / Guide NEVER closes the shell.
-        let dir_mask = pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT;
+        let raw_pressed = nav::rising_edges(pad.buttons, &mut self.input.pad_prev);
         let pressed_pad = if ui_state.accept_input {
-            pad.buttons & !self.input.pad_prev
+            raw_pressed
         } else {
             0
         };
-        self.input.pad_prev = pad.buttons;
         let held_dirs = if ui_state.accept_input {
-            pad.buttons & dir_mask
+            pad.buttons & nav::DIR_MASK
         } else {
             0
         };
@@ -557,8 +557,7 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
             && (!ui_state.modal_or_popup
                 || (!ui_state.popup_open && self.input_stage_allows_scroll()));
         self.input.pad_scroll_y = if can_pad_scroll {
-            let norm = ((pad.ry.abs() - 0.25) / 0.75).clamp(0.0, 1.0);
-            pad.ry.signum() * norm.powf(1.5) * 1400.0
+            nav::stick_scroll_velocity(pad.ry)
         } else {
             0.0
         };
@@ -578,40 +577,7 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
             self.input.last_nav_was_pad = true;
             self.pointer.visible = false;
         }
-        let now_hold = Instant::now();
-        let close_target = if self.tab == ShellTab::Players && self.input.last_nav_was_pad {
-            self.confirm_close
-                .as_ref()
-                .and_then(|c| c.btn_id)
-                .filter(|&id| self.ctx.memory(|m| m.focused()) == Some(id))
-        } else {
-            None
-        };
-        match self
-            .close_hold
-            .step_target(close_target, pad.buttons & pad::SOUTH != 0, now_hold)
-        {
-            peerparty_launcher_ui_kit::shared::HoldStep::Idle => {
-                if self.close_hold.is_animating(now_hold) {
-                    self.ctx.request_repaint_after(Duration::from_millis(16));
-                    self.cache.dirty = true;
-                }
-            }
-            peerparty_launcher_ui_kit::shared::HoldStep::Holding(haptic) => {
-                if let Some(h) = haptic {
-                    self.emit_haptic(h, out.actions);
-                }
-                self.ctx.request_repaint_after(Duration::from_millis(16));
-                self.cache.dirty = true;
-            }
-            peerparty_launcher_ui_kit::shared::HoldStep::Completed => {
-                self.emit_haptic(pad::Haptic::Launch, out.actions);
-                out.actions.push(ShellAction::CloseSession);
-                self.confirm_close = None;
-                self.cache.dirty = true;
-            }
-        }
-        if close_target.is_some() {
+        if self.handle_pad_close_hold(pad.buttons, out.actions) {
             nav_fire &= !pad::SOUTH;
         }
         if pressed_pad & pad::SOUTH != 0
@@ -622,62 +588,16 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
             // Consume SOUTH so egui doesn't also see Key::Enter and unfocus the TextEdit.
             nav_fire &= !pad::SOUTH;
         }
-        let tabs = ShellTab::tabs(true);
         let allow_tab_switch = !ui_state.modal_or_popup && !layout_adjusting;
-        if allow_tab_switch && pressed_pad & pad::LB != 0 {
-            let idx = tabs.iter().position(|&t| t == self.tab).unwrap_or(0);
-            let next = tabs[(idx + tabs.len() - 1) % tabs.len()];
-            self.studio.exit_pad_adjust();
-            self.switch_tab(next, true);
-            self.emit_haptic(pad::Haptic::Tick, out.actions);
-        } else if allow_tab_switch && pressed_pad & pad::RB != 0 {
-            let idx = tabs.iter().position(|&t| t == self.tab).unwrap_or(0);
-            let next = tabs[(idx + 1) % tabs.len()];
-            self.studio.exit_pad_adjust();
-            self.switch_tab(next, true);
-            self.emit_haptic(pad::Haptic::Tick, out.actions);
-        } else if !ui_state.modal_or_popup && self.tab == ShellTab::Layout {
-            if layout_adjusting
-                && studio_info.monitor_count > 1
-                && pressed_pad & (pad::LB | pad::RB) != 0
-            {
-                let mut sa = Vec::new();
-                self.studio
-                    .move_selected_monitor(studio_info.monitor_count, &mut sa);
-                out.actions.extend(sa.into_iter().map(ShellAction::Studio));
+        let bumper = nav::bumper_delta(pressed_pad);
+        if allow_tab_switch && bumper != 0 {
+            if let Some(&next) = nav::cycle_slice(ShellTab::tabs(true), &self.tab, bumper) {
+                self.studio.exit_pad_adjust();
+                self.switch_tab(next, true);
                 self.emit_haptic(pad::Haptic::Tick, out.actions);
-                self.cache.dirty = true;
-            } else if !layout_adjusting
-                && studio_info.monitor_count > 1
-                && pressed_pad & pad::BACK != 0
-            {
-                let mc = studio_info.monitor_count;
-                self.studio
-                    .set_active_monitor((self.studio.active_monitor + 1) % mc, mc);
-                self.emit_haptic(pad::Haptic::Tick, out.actions);
-                self.cache.dirty = true;
-            } else {
-                let mut studio_pad = pad;
-                // LB / RB are reserved for top-level tab switching (Browse) or monitor moves (Adjust).
-                studio_pad.buttons &= !(pad::LB | pad::RB);
-                if studio_info.monitor_count > 1 {
-                    // BACK cycles the active monitor on multi-monitor setups (matching other ShellUi tabs).
-                    studio_pad.buttons &= !pad::BACK;
-                }
-                let mut sa = Vec::new();
-                let studio_close = self.studio.handle_pad(studio_pad, studio_info, &mut sa);
-                out.actions.extend(sa.into_iter().map(ShellAction::Studio));
-                if pressed_pad & pad::START != 0 {
-                    self.studio.exit_pad_adjust();
-                    *out.close_reason = Some("controller Start");
-                } else if studio_close {
-                    self.studio.exit_pad_adjust();
-                    *out.close_reason = Some("controller B");
-                }
-                if self.studio.dirty {
-                    self.cache.dirty = true;
-                }
             }
+        } else if !ui_state.modal_or_popup && self.tab == ShellTab::Layout {
+            self.handle_pad_layout(pad, pressed_pad, layout_adjusting, studio_info, out);
         } else if !ui_state.modal_or_popup
             && !ui_state.wants_kb
             && self.tab == ShellTab::Library
@@ -689,204 +609,244 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
         } else if !ui_state.modal_or_popup && view.monitor_count > 1 && pressed_pad & pad::BACK != 0
         {
             let mc = view.monitor_count;
-            self.studio
-                .set_active_monitor((self.studio.active_monitor + 1) % mc, mc);
+            let next_mon = nav::step_index_wrap(self.studio.active_monitor, mc, 1);
+            self.studio.set_active_monitor(next_mon, mc);
             self.emit_haptic(pad::Haptic::Tick, out.actions);
             self.cache.dirty = true;
         } else if pressed_pad & pad::START != 0 {
             *out.close_reason = Some("controller Start");
         } else if pressed_pad & pad::EAST != 0 {
-            if ui_state.modal_open {
-                if let Some(app) = self.app.as_mut() {
-                    app.dismiss_embedded_modal();
-                }
-            } else if ui_state.popup_open {
-                out.events.push(egui::Event::Key {
-                    key: Key::Escape,
-                    physical_key: Some(Key::Escape),
-                    pressed: true,
-                    repeat: false,
-                    modifiers: Modifiers::NONE,
-                });
-                out.events.push(egui::Event::Key {
-                    key: Key::Escape,
-                    physical_key: Some(Key::Escape),
-                    pressed: false,
-                    repeat: false,
-                    modifiers: Modifiers::NONE,
-                });
-            } else if ui_state.wants_kb {
-                if let Some(id) = self.ctx.memory(|m| m.focused()) {
-                    self.ctx.memory_mut(|m| m.surrender_focus(id));
-                }
-            } else if self.inputs_tab.input_drag.take().is_some() {
-                self.cache.dirty = true;
-            } else if self.inputs_tab.pad_target_pane.is_some()
-                || self.inputs_tab.selected_device.is_some()
-            {
-                self.inputs_tab.pad_target_pane = None;
-                self.inputs_tab.selected_device = None;
-                self.arm_panel_focus();
-                self.cache.dirty = true;
-            } else if self.confirm_close.take().is_some() {
-                self.cache.dirty = true;
-            } else if self.tab == ShellTab::Performance && self.perf_tab.notices.is_some() {
-                self.close_perf_notices();
-                self.arm_panel_focus();
-                self.cache.dirty = true;
-            } else if self.players_tab.block_armed.take().is_some()
-                || self.players_tab.expanded_peer.take().is_some()
-            {
-                self.cache.dirty = true;
-            } else {
-                *out.close_reason = Some("controller B");
-            }
+            self.handle_pad_east(ui_state, out);
         } else if self.tab == ShellTab::Inputs
             && self.inputs_tab.pad_target_pane.is_some()
             && self.inputs_tab.selected_device.is_some()
         {
-            // Controller pane-targeting mode: D-pad moves the glowing target halo between
-            // dimmed live panes, South (A) assigns + ripples, West (X) unassigns if owned.
-            let total_players = view.total_players.max(view.player_count).max(1);
-            let mut cur_pane = self
-                .inputs_tab
-                .pad_target_pane
-                .unwrap_or(0)
-                .min(total_players - 1);
-            if !self.inputs_tab.pane_rects.is_empty()
-                && !self
-                    .inputs_tab
-                    .pane_rects
-                    .iter()
-                    .any(|(i, _)| *i == cur_pane)
-            {
-                cur_pane = self.inputs_tab.pane_rects[0].0;
-                self.inputs_tab.pad_target_pane = Some(cur_pane);
-            }
-            if nav_fire & dir_mask != 0 {
-                let next = step_target_pane(
-                    cur_pane,
-                    nav_fire & dir_mask,
-                    &self.inputs_tab.pane_rects,
-                    total_players,
-                );
-                if next != cur_pane {
-                    self.emit_haptic(pad::Haptic::Tick, out.actions);
-                }
-                self.inputs_tab.pad_target_pane = Some(next);
-                self.cache.dirty = true;
-            } else if pressed_pad & pad::SOUTH != 0 {
-                self.commit_target_pane_assign(cur_pane, view, out.actions);
-                self.emit_haptic(pad::Haptic::Launch, out.actions);
-            } else if pressed_pad & pad::WEST != 0 {
-                self.commit_target_pane_unassign(view, out.actions);
-                self.emit_haptic(pad::Haptic::Tick, out.actions);
-            }
+            self.handle_pad_inputs_targeting(nav_fire, pressed_pad, view, out);
         } else if self.tab == ShellTab::Inputs && pressed_pad & pad::WEST != 0 {
-            // Pressing X (West) on a focused device card in the sidebar unassigns it cleanly.
-            if let Some(dev) = self
-                .inputs_tab
-                .focused_device
-                .clone()
-                .or_else(|| self.inputs_tab.selected_device.clone())
-                && let Some((owner, _)) = owner_of_device(&view.profiles, &dev)
-            {
-                let (_, label) = dev.name_entry();
-                out.actions.push(ShellAction::UnassignInputDevice {
-                    target: owner,
-                    device: dev,
-                });
-                self.show_toast(
-                    t!("shell.inputs_toast_unassigned", dev = label, n = owner + 1),
-                    ACCENT_HI,
-                );
-                self.emit_haptic(pad::Haptic::Tick, out.actions);
-                self.cache.dirty = true;
-            }
+            self.handle_pad_inputs_unassign(view, out);
         } else if self.tab != ShellTab::Layout && nav_fire != 0 {
-            // When nothing is focused yet, arm panel-first focus so the focus ring lands
-            // directly on the active side panel's first interactive control instead of the
-            // top bar. Once focused, forward D-pad / left stick (with hold-to-repeat) and
-            // South (Enter) directly to egui.
-            if nav_fire & dir_mask != 0 && self.ctx.memory(|m| m.focused()).is_none() {
-                self.input.nav_prev_focus = None;
-                self.input.nav_haptic_armed = true;
-                self.arm_panel_focus();
-                self.cache.dirty = true;
-            } else {
-                if nav_fire & dir_mask != 0 && !ui_state.wants_kb {
-                    self.input.nav_prev_focus = self.ctx.memory(|m| m.focused());
-                    self.input.nav_haptic_armed = true;
-                }
-                for (bit, dir, key) in [
-                    (
-                        pad::UP,
-                        peerparty_launcher_ui_kit::nav::NavDir::Up,
-                        Key::ArrowUp,
-                    ),
-                    (
-                        pad::DOWN,
-                        peerparty_launcher_ui_kit::nav::NavDir::Down,
-                        Key::ArrowDown,
-                    ),
-                    (
-                        pad::LEFT,
-                        peerparty_launcher_ui_kit::nav::NavDir::Left,
-                        Key::ArrowLeft,
-                    ),
-                    (
-                        pad::RIGHT,
-                        peerparty_launcher_ui_kit::nav::NavDir::Right,
-                        Key::ArrowRight,
-                    ),
-                ] {
-                    if nav_fire & bit != 0 {
-                        match peerparty_launcher_ui_kit::nav::step(&self.ctx, dir) {
-                            peerparty_launcher_ui_kit::nav::StepOutcome::Moved(_) => {
-                                self.cache.dirty = true
-                            }
-                            peerparty_launcher_ui_kit::nav::StepOutcome::Blocked => {}
-                            peerparty_launcher_ui_kit::nav::StepOutcome::PassThrough
-                            | peerparty_launcher_ui_kit::nav::StepOutcome::Unhandled => {
-                                out.events.push(egui::Event::Key {
-                                    key,
-                                    physical_key: Some(key),
-                                    pressed: true,
-                                    repeat: false,
-                                    modifiers: Modifiers::NONE,
-                                });
-                                out.events.push(egui::Event::Key {
-                                    key,
-                                    physical_key: Some(key),
-                                    pressed: false,
-                                    repeat: false,
-                                    modifiers: Modifiers::NONE,
-                                });
-                                self.cache.dirty = true;
-                            }
-                        }
-                    }
-                }
-                if nav_fire & pad::SOUTH != 0 {
-                    out.events.push(egui::Event::Key {
-                        key: Key::Enter,
-                        physical_key: Some(Key::Enter),
-                        pressed: true,
-                        repeat: false,
-                        modifiers: Modifiers::NONE,
-                    });
-                    out.events.push(egui::Event::Key {
-                        key: Key::Enter,
-                        physical_key: Some(Key::Enter),
-                        pressed: false,
-                        repeat: false,
-                        modifiers: Modifiers::NONE,
-                    });
+            self.handle_pad_panel_nav(nav_fire, ui_state, out);
+        }
+        held_dirs
+    }
+
+    fn handle_pad_close_hold(&mut self, buttons: u32, actions: &mut Vec<ShellAction>) -> bool {
+        let now_hold = Instant::now();
+        let close_target = if self.tab == ShellTab::Players && self.input.last_nav_was_pad {
+            self.confirm_close
+                .as_ref()
+                .and_then(|c| c.btn_id)
+                .filter(|&id| self.ctx.memory(|m| m.focused()) == Some(id))
+        } else {
+            None
+        };
+        match self
+            .close_hold
+            .step_target(close_target, buttons & pad::SOUTH != 0, now_hold)
+        {
+            peerparty_launcher_ui_kit::shared::HoldStep::Idle => {
+                if self.close_hold.is_animating(now_hold) {
+                    self.ctx.request_repaint_after(Duration::from_millis(16));
                     self.cache.dirty = true;
                 }
             }
+            peerparty_launcher_ui_kit::shared::HoldStep::Holding(haptic) => {
+                if let Some(h) = haptic {
+                    self.emit_haptic(h, actions);
+                }
+                self.ctx.request_repaint_after(Duration::from_millis(16));
+                self.cache.dirty = true;
+            }
+            peerparty_launcher_ui_kit::shared::HoldStep::Completed => {
+                self.emit_haptic(pad::Haptic::Launch, actions);
+                actions.push(ShellAction::CloseSession);
+                self.confirm_close = None;
+                self.cache.dirty = true;
+            }
         }
-        held_dirs
+        close_target.is_some()
+    }
+
+    fn handle_pad_layout(
+        &mut self,
+        pad: StudioPad,
+        pressed_pad: u32,
+        layout_adjusting: bool,
+        studio_info: &StudioInfo,
+        out: &mut TickDispatch<'_>,
+    ) {
+        if layout_adjusting
+            && studio_info.monitor_count > 1
+            && pressed_pad & (pad::LB | pad::RB) != 0
+        {
+            let mut sa = Vec::new();
+            self.studio
+                .move_selected_monitor(studio_info.monitor_count, &mut sa);
+            out.actions.extend(sa.into_iter().map(ShellAction::Studio));
+            self.emit_haptic(pad::Haptic::Tick, out.actions);
+            self.cache.dirty = true;
+        } else if !layout_adjusting && studio_info.monitor_count > 1 && pressed_pad & pad::BACK != 0
+        {
+            let mc = studio_info.monitor_count;
+            let next_mon = nav::step_index_wrap(self.studio.active_monitor, mc, 1);
+            self.studio.set_active_monitor(next_mon, mc);
+            self.emit_haptic(pad::Haptic::Tick, out.actions);
+            self.cache.dirty = true;
+        } else {
+            let mut studio_pad = pad;
+            // LB / RB are reserved for top-level tab switching (Browse) or monitor moves (Adjust).
+            studio_pad.buttons &= !(pad::LB | pad::RB);
+            if studio_info.monitor_count > 1 {
+                // BACK cycles the active monitor on multi-monitor setups (matching other ShellUi tabs).
+                studio_pad.buttons &= !pad::BACK;
+            }
+            let mut sa = Vec::new();
+            let studio_close = self.studio.handle_pad(studio_pad, studio_info, &mut sa);
+            out.actions.extend(sa.into_iter().map(ShellAction::Studio));
+            if pressed_pad & pad::START != 0 {
+                self.studio.exit_pad_adjust();
+                *out.close_reason = Some("controller Start");
+            } else if studio_close {
+                self.studio.exit_pad_adjust();
+                *out.close_reason = Some("controller B");
+            }
+            if self.studio.dirty {
+                self.cache.dirty = true;
+            }
+        }
+    }
+
+    fn handle_pad_east(&mut self, ui_state: TickUiState, out: &mut TickDispatch<'_>) {
+        if ui_state.modal_open {
+            if let Some(app) = self.app.as_mut() {
+                app.dismiss_embedded_modal();
+            }
+        } else if ui_state.popup_open {
+            nav::push_key_tap(out.events, Key::Escape);
+        } else if ui_state.wants_kb {
+            if let Some(id) = self.ctx.memory(|m| m.focused()) {
+                self.ctx.memory_mut(|m| m.surrender_focus(id));
+            }
+        } else if self.inputs_tab.input_drag.take().is_some() {
+            self.cache.dirty = true;
+        } else if self.inputs_tab.pad_target_pane.is_some()
+            || self.inputs_tab.selected_device.is_some()
+        {
+            self.inputs_tab.pad_target_pane = None;
+            self.inputs_tab.selected_device = None;
+            self.arm_panel_focus();
+            self.cache.dirty = true;
+        } else if self.confirm_close.take().is_some() {
+            self.cache.dirty = true;
+        } else if self.tab == ShellTab::Performance && self.perf_tab.notices.is_some() {
+            self.close_perf_notices();
+            self.arm_panel_focus();
+            self.cache.dirty = true;
+        } else if self.players_tab.block_armed.take().is_some()
+            || self.players_tab.expanded_peer.take().is_some()
+        {
+            self.cache.dirty = true;
+        } else {
+            *out.close_reason = Some("controller B");
+        }
+    }
+
+    fn handle_pad_inputs_targeting(
+        &mut self,
+        nav_fire: u32,
+        pressed_pad: u32,
+        view: &ShellSessionView,
+        out: &mut TickDispatch<'_>,
+    ) {
+        // Controller pane-targeting mode: D-pad moves the glowing target halo between
+        // dimmed live panes, South (A) assigns + ripples, West (X) unassigns if owned.
+        let total_players = view.total_players.max(view.player_count).max(1);
+        let mut cur_pane = self
+            .inputs_tab
+            .pad_target_pane
+            .unwrap_or(0)
+            .min(total_players - 1);
+        if !self.inputs_tab.pane_rects.is_empty()
+            && !self
+                .inputs_tab
+                .pane_rects
+                .iter()
+                .any(|(i, _)| *i == cur_pane)
+        {
+            cur_pane = self.inputs_tab.pane_rects[0].0;
+            self.inputs_tab.pad_target_pane = Some(cur_pane);
+        }
+        if nav_fire & nav::DIR_MASK != 0 {
+            let next = step_target_pane(
+                cur_pane,
+                nav_fire & nav::DIR_MASK,
+                &self.inputs_tab.pane_rects,
+                total_players,
+            );
+            if next != cur_pane {
+                self.emit_haptic(pad::Haptic::Tick, out.actions);
+            }
+            self.inputs_tab.pad_target_pane = Some(next);
+            self.cache.dirty = true;
+        } else if pressed_pad & pad::SOUTH != 0 {
+            self.commit_target_pane_assign(cur_pane, view, out.actions);
+            self.emit_haptic(pad::Haptic::Launch, out.actions);
+        } else if pressed_pad & pad::WEST != 0 {
+            self.commit_target_pane_unassign(view, out.actions);
+            self.emit_haptic(pad::Haptic::Tick, out.actions);
+        }
+    }
+
+    fn handle_pad_inputs_unassign(&mut self, view: &ShellSessionView, out: &mut TickDispatch<'_>) {
+        // Pressing X (West) on a focused device card in the sidebar unassigns it cleanly.
+        if let Some(dev) = self
+            .inputs_tab
+            .focused_device
+            .clone()
+            .or_else(|| self.inputs_tab.selected_device.clone())
+            && let Some((owner, _)) = owner_of_device(&view.profiles, &dev)
+        {
+            let (_, label) = dev.name_entry();
+            out.actions.push(ShellAction::UnassignInputDevice {
+                target: owner,
+                device: dev,
+            });
+            self.show_toast(
+                t!("shell.inputs_toast_unassigned", dev = label, n = owner + 1),
+                ACCENT_HI,
+            );
+            self.emit_haptic(pad::Haptic::Tick, out.actions);
+            self.cache.dirty = true;
+        }
+    }
+
+    fn handle_pad_panel_nav(
+        &mut self,
+        nav_fire: u32,
+        ui_state: TickUiState,
+        out: &mut TickDispatch<'_>,
+    ) {
+        // When nothing is focused yet, arm panel-first focus so the focus ring lands
+        // directly on the active side panel's first interactive control instead of the
+        // top bar. Once focused, forward D-pad / left stick (with hold-to-repeat) and
+        // South (Enter) directly to egui.
+        if nav_fire & nav::DIR_MASK != 0 && self.ctx.memory(|m| m.focused()).is_none() {
+            self.input.nav_prev_focus = None;
+            self.input.nav_haptic_armed = true;
+            self.arm_panel_focus();
+            self.cache.dirty = true;
+            return;
+        }
+        if nav_fire & nav::DIR_MASK != 0 && !ui_state.wants_kb {
+            self.input.nav_prev_focus = self.ctx.memory(|m| m.focused());
+            self.input.nav_haptic_armed = true;
+        }
+        let res = nav::dispatch_pad_keys(&self.ctx, nav_fire, |key| {
+            nav::push_key_tap(out.events, key);
+        });
+        if res.any() {
+            self.cache.dirty = true;
+        }
     }
 
     fn handle_raw_inputs(
@@ -949,15 +909,13 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
                         }
                         if vk == 0x09 && mods.ctrl && !mods.alt {
                             if !ui_state.modal_or_popup {
-                                let tabs = ShellTab::tabs(true);
-                                let idx = tabs.iter().position(|&t| t == self.tab).unwrap_or(0);
-                                let next = if mods.shift {
-                                    tabs[(idx + tabs.len() - 1) % tabs.len()]
-                                } else {
-                                    tabs[(idx + 1) % tabs.len()]
-                                };
-                                widgets::set_nav_mode(true);
-                                self.switch_tab(next, true);
+                                let delta = if mods.shift { -1 } else { 1 };
+                                if let Some(&next) =
+                                    nav::cycle_slice(ShellTab::tabs(true), &self.tab, delta)
+                                {
+                                    widgets::set_nav_mode(true);
+                                    self.switch_tab(next, true);
+                                }
                             }
                             continue;
                         }

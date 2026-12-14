@@ -1,7 +1,20 @@
 use std::time::Instant;
 
+use peerparty_launcher_ui_kit::nav;
+
 use super::geometry::*;
 use super::*;
+
+#[derive(Clone, Copy)]
+struct PadFrame {
+    pad: StudioPad,
+    pressed: u32,
+    fire: u32,
+    lt_pressed: bool,
+    rt_pressed: bool,
+    stick_active: bool,
+    dt: f32,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum ToolbarItem {
@@ -147,17 +160,14 @@ impl LayoutStudio {
             self.dirty = true;
         }
 
-        let pressed_pad = pad.buttons & !self.pad.prev;
-        self.pad.prev = pad.buttons;
-        let lt_pressed = pad.lt && !self.pad.lt_prev;
-        self.pad.lt_prev = pad.lt;
-        let rt_pressed = pad.rt && !self.pad.rt_prev;
-        self.pad.rt_prev = pad.rt;
+        let pressed = nav::rising_edges(pad.buttons, &mut self.pad.prev);
+        let lt_pressed = nav::rising_edge_bool(pad.lt, &mut self.pad.lt_prev);
+        let rt_pressed = nav::rising_edge_bool(pad.rt, &mut self.pad.rt_prev);
 
-        let dirs = pad.buttons & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT);
-        let fire = pressed_pad | self.repeat.step(dirs, now);
+        let dirs = pad.buttons & nav::DIR_MASK;
+        let fire = pressed | self.repeat.step(dirs, now);
         let stick_active = pad.rx != 0.0 || pad.ry != 0.0;
-        if (pressed_pad != 0 || fire != 0 || lt_pressed || rt_pressed || stick_active)
+        if (pressed != 0 || fire != 0 || lt_pressed || rt_pressed || stick_active)
             && !self.pad.using_pad
         {
             self.pad.using_pad = true;
@@ -165,129 +175,235 @@ impl LayoutStudio {
             self.dirty = true;
         }
 
-        if pressed_pad & pad::START != 0 {
+        if pressed & pad::START != 0 {
             return true;
         }
 
+        let pf = PadFrame {
+            pad,
+            pressed,
+            fire,
+            lt_pressed,
+            rt_pressed,
+            stick_active,
+            dt,
+        };
         match self.pad.mode {
-            PadMode::Browse => {
-                if pressed_pad & pad::EAST != 0 {
-                    return true;
+            PadMode::Browse => self.handle_pad_browse(pf, info, actions),
+            PadMode::Toolbar { index } => {
+                self.handle_pad_toolbar(index, pf, info, actions);
+                false
+            }
+            PadMode::Adjust => {
+                self.handle_pad_adjust(pf, info, actions);
+                false
+            }
+        }
+    }
+
+    fn handle_pad_browse(
+        &mut self,
+        pf: PadFrame,
+        info: &StudioInfo,
+        actions: &mut Vec<StudioAction>,
+    ) -> bool {
+        if pf.pressed & pad::EAST != 0 {
+            return true;
+        }
+        if self.slots.is_empty() {
+            return false;
+        }
+        let mon_count = info.monitor_count.max(1);
+        let selected = self.selected_on_active_monitor(mon_count);
+        if pf.fire & pad::LEFT != 0 {
+            self.select_dir(-1, 0, mon_count);
+        } else if pf.fire & pad::RIGHT != 0 {
+            self.select_dir(1, 0, mon_count);
+        } else if pf.fire & pad::UP != 0 {
+            self.handle_pad_browse_up(selected, mon_count, info);
+        } else if pf.fire & pad::DOWN != 0 {
+            self.select_dir(0, 1, mon_count);
+        }
+        if pf.pressed & pad::SOUTH != 0
+            && let Some(i) = selected
+        {
+            self.pad.mode = PadMode::Adjust;
+            self.pad.moving = false;
+            // Edited by its picture, as a mouse grab is (`picture_rect`).
+            if let Some(pic) = picture_rect(
+                &self.slots[i],
+                info.pictures.get(i).copied().flatten(),
+                info.screen,
+            ) {
+                self.slots[i].rect = pic;
+                self.slots[i].keep_picture = true;
+                actions.push(StudioAction::Commit(self.slots.clone()));
+            }
+            self.dirty = true;
+        }
+        if pf.pressed & pad::LSTICK != 0
+            && let Some(f) = fit_pictures_on(
+                &self.slots,
+                &info.pictures,
+                info.screen,
+                self.active_monitor,
+                mon_count,
+            )
+            .filter(|f| *f != self.slots)
+        {
+            self.slots = f;
+            actions.push(StudioAction::Commit(self.slots.clone()));
+            self.dirty = true;
+        }
+        if pf.pressed & pad::NORTH != 0
+            && let Some(i) = selected
+        {
+            self.slots[i].fit = self.slots[i].fit.next();
+            actions.push(StudioAction::Commit(self.slots.clone()));
+            self.dirty = true;
+        }
+        if pf.pressed & pad::WEST != 0
+            && let Some(i) = selected
+        {
+            self.slots[i].aspect = self.slots[i].aspect.next();
+            actions.push(StudioAction::Commit(self.slots.clone()));
+            self.dirty = true;
+        }
+        if pf.lt_pressed
+            && let Some(i) = selected
+        {
+            actions.push(StudioAction::ToggleMute(i));
+            self.dirty = true;
+        }
+        if pf.rt_pressed
+            && let Some(i) = selected
+        {
+            actions.push(StudioAction::ToggleZoom(i));
+            self.dirty = true;
+        }
+        let bumper = nav::bumper_delta(pf.pressed);
+        if bumper != 0 {
+            let presets = preset_list(self.slots.len(), mon_count);
+            let cur_slots = self.slots.clone();
+            let cur_idx = presets
+                .iter()
+                .position(|(_, p, _)| p.to_slots_for(self.slots.len(), mon_count) == cur_slots)
+                .unwrap_or(0);
+            let next_idx = nav::step_index_wrap(cur_idx, presets.len(), bumper);
+            let next = presets[next_idx].1.clone();
+            self.slots = next.to_slots_for(self.slots.len(), mon_count);
+            self.active_monitor = self
+                .slots
+                .get(self.selected)
+                .map_or(0, |s| slot_monitor(s, mon_count));
+            actions.push(StudioAction::Preset(next));
+            self.dirty = true;
+        }
+        if pf.pressed & pad::BACK != 0 {
+            self.rotate_selected(mon_count, actions);
+        }
+        if pf.pressed & pad::RSTICK != 0 && self.slots != self.initial {
+            self.slots = self.initial.clone();
+            self.drag = None;
+            self.sync_selected_to_monitor(mon_count);
+            actions.push(StudioAction::Commit(self.slots.clone()));
+            self.dirty = true;
+        }
+        false
+    }
+
+    fn handle_pad_browse_up(
+        &mut self,
+        selected: Option<usize>,
+        mon_count: usize,
+        info: &StudioInfo,
+    ) {
+        let has_above = selected.is_some_and(|cur| {
+            let cur_mon = slot_monitor(&self.slots[cur], mon_count);
+            let c = self.slots[cur].rect;
+            let cy = f32::from(c.y) + f32::from(c.h) * 0.5;
+            self.slots.iter().enumerate().any(|(i, s)| {
+                i != cur
+                    && slot_monitor(s, mon_count) == cur_mon
+                    && (f32::from(s.rect.y) + f32::from(s.rect.h) * 0.5) < cy - 10.0
+            })
+        });
+        if has_above {
+            self.select_dir(0, -1, mon_count);
+        } else {
+            let items = self.toolbar_items(info);
+            if !items.is_empty() {
+                let count = self.slots.len();
+                let default_idx = items
+                    .iter()
+                    .position(|it| {
+                        matches!(it, ToolbarItem::Preset(p) if p.to_slots_for(count, mon_count) == self.slots)
+                    })
+                    .unwrap_or(0);
+                self.pad.mode = PadMode::Toolbar { index: default_idx };
+                self.dirty = true;
+            }
+        }
+    }
+
+    fn handle_pad_toolbar(
+        &mut self,
+        index: usize,
+        pf: PadFrame,
+        info: &StudioInfo,
+        actions: &mut Vec<StudioAction>,
+    ) {
+        let items = self.toolbar_items(info);
+        if items.is_empty() || pf.fire & pad::DOWN != 0 || pf.pressed & pad::EAST != 0 {
+            self.pad.mode = PadMode::Browse;
+            self.dirty = true;
+            return;
+        }
+        let mut idx = index.min(items.len() - 1);
+        let (dx, _) = nav::dir_delta(pf.fire);
+        if dx != 0 {
+            idx = nav::step_index_clamp(idx, items.len(), dx);
+            self.pad.mode = PadMode::Toolbar { index: idx };
+            self.dirty = true;
+        }
+        if pf.pressed & pad::SOUTH != 0 {
+            let mon_count = info.monitor_count.max(1);
+            match items[idx].clone() {
+                ToolbarItem::Monitor(m) => {
+                    self.set_active_monitor(m, mon_count);
                 }
-                if !self.slots.is_empty() {
-                    let mon_count = info.monitor_count.max(1);
-                    let selected = self.selected_on_active_monitor(mon_count);
-                    if fire & pad::LEFT != 0 {
-                        self.select_dir(-1, 0, mon_count);
-                    } else if fire & pad::RIGHT != 0 {
-                        self.select_dir(1, 0, mon_count);
-                    } else if fire & pad::UP != 0 {
-                        let has_above = selected.is_some_and(|cur| {
-                            let cur_mon = slot_monitor(&self.slots[cur], mon_count);
-                            let c = self.slots[cur].rect;
-                            let cy = f32::from(c.y) + f32::from(c.h) * 0.5;
-                            self.slots.iter().enumerate().any(|(i, s)| {
-                                i != cur
-                                    && slot_monitor(s, mon_count) == cur_mon
-                                    && (f32::from(s.rect.y) + f32::from(s.rect.h) * 0.5) < cy - 10.0
-                            })
-                        });
-                        if has_above {
-                            self.select_dir(0, -1, mon_count);
-                        } else {
-                            let items = self.toolbar_items(info);
-                            if !items.is_empty() {
-                                let count = self.slots.len();
-                                let default_idx = items
-                                    .iter()
-                                    .position(|it| matches!(it, ToolbarItem::Preset(p) if p.to_slots_for(count, mon_count) == self.slots))
-                                    .unwrap_or(0);
-                                self.pad.mode = PadMode::Toolbar { index: default_idx };
-                                self.dirty = true;
-                            }
-                        }
-                    } else if fire & pad::DOWN != 0 {
-                        self.select_dir(0, 1, mon_count);
-                    }
-                    if pressed_pad & pad::SOUTH != 0
-                        && let Some(i) = selected
-                    {
-                        self.pad.mode = PadMode::Adjust;
-                        self.pad.moving = false;
-                        // Edited by its picture, as a mouse grab is (`picture_rect`).
-                        if let Some(pic) = picture_rect(
-                            &self.slots[i],
-                            info.pictures.get(i).copied().flatten(),
-                            info.screen,
-                        ) {
-                            self.slots[i].rect = pic;
-                            self.slots[i].keep_picture = true;
-                            actions.push(StudioAction::Commit(self.slots.clone()));
-                        }
-                        self.dirty = true;
-                    }
-                    if pressed_pad & pad::LSTICK != 0
-                        && let Some(f) = fit_pictures_on(
-                            &self.slots,
-                            &info.pictures,
-                            info.screen,
-                            self.active_monitor,
-                            mon_count,
-                        )
-                        .filter(|f| *f != self.slots)
+                ToolbarItem::Preset(preset) => {
+                    self.slots = preset.to_slots_for(self.slots.len(), mon_count);
+                    self.active_monitor = self
+                        .slots
+                        .get(self.selected)
+                        .map_or(0, |s| slot_monitor(s, mon_count));
+                    self.drag = None;
+                    actions.push(StudioAction::Preset(preset));
+                    self.dirty = true;
+                }
+                ToolbarItem::FitPictures => {
+                    if let Some(f) = fit_pictures_on(
+                        &self.slots,
+                        &info.pictures,
+                        info.screen,
+                        self.active_monitor,
+                        mon_count,
+                    )
+                    .filter(|f| *f != self.slots)
                     {
                         self.slots = f;
+                        self.drag = None;
                         actions.push(StudioAction::Commit(self.slots.clone()));
                         self.dirty = true;
                     }
-                    if pressed_pad & pad::NORTH != 0
-                        && let Some(i) = selected
-                    {
-                        self.slots[i].fit = self.slots[i].fit.next();
-                        actions.push(StudioAction::Commit(self.slots.clone()));
-                        self.dirty = true;
-                    }
-                    if pressed_pad & pad::WEST != 0
-                        && let Some(i) = selected
-                    {
-                        self.slots[i].aspect = self.slots[i].aspect.next();
-                        actions.push(StudioAction::Commit(self.slots.clone()));
-                        self.dirty = true;
-                    }
-                    if lt_pressed && let Some(i) = selected {
-                        actions.push(StudioAction::ToggleMute(i));
-                        self.dirty = true;
-                    }
-                    if rt_pressed && let Some(i) = selected {
-                        actions.push(StudioAction::ToggleZoom(i));
-                        self.dirty = true;
-                    }
-                    if pressed_pad & (pad::LB | pad::RB) != 0 {
-                        let presets = preset_list(self.slots.len(), mon_count);
-                        let cur_slots = self.slots.clone();
-                        let cur_idx = presets
-                            .iter()
-                            .position(|(_, p, _)| {
-                                p.to_slots_for(self.slots.len(), mon_count) == cur_slots
-                            })
-                            .unwrap_or(0) as i32;
-                        let step = if pressed_pad & pad::RB != 0 { 1 } else { -1 };
-                        let next = presets
-                            [(cur_idx + step).rem_euclid(presets.len() as i32) as usize]
-                            .1
-                            .clone();
-                        self.slots = next.to_slots_for(self.slots.len(), mon_count);
-                        self.active_monitor = self
-                            .slots
-                            .get(self.selected)
-                            .map_or(0, |s| slot_monitor(s, mon_count));
-                        actions.push(StudioAction::Preset(next));
-                        self.dirty = true;
-                    }
-                    if pressed_pad & pad::BACK != 0 {
-                        self.rotate_selected(mon_count, actions);
-                    }
-                    if pressed_pad & pad::RSTICK != 0 && self.slots != self.initial {
+                }
+                ToolbarItem::Snap => {
+                    self.snap = !self.snap;
+                    self.dirty = true;
+                }
+                ToolbarItem::Reset => {
+                    if self.slots != self.initial {
                         self.slots = self.initial.clone();
                         self.drag = None;
                         self.sync_selected_to_monitor(mon_count);
@@ -296,178 +412,98 @@ impl LayoutStudio {
                     }
                 }
             }
-            PadMode::Toolbar { index } => {
-                let items = self.toolbar_items(info);
-                if items.is_empty() || fire & pad::DOWN != 0 || pressed_pad & pad::EAST != 0 {
-                    self.pad.mode = PadMode::Browse;
-                    self.dirty = true;
-                    return false;
-                }
-                let mut idx = index.min(items.len() - 1);
-                if fire & pad::LEFT != 0 {
-                    idx = idx.saturating_sub(1);
-                    self.pad.mode = PadMode::Toolbar { index: idx };
-                    self.dirty = true;
-                } else if fire & pad::RIGHT != 0 {
-                    idx = (idx + 1).min(items.len() - 1);
-                    self.pad.mode = PadMode::Toolbar { index: idx };
-                    self.dirty = true;
-                }
-                if pressed_pad & pad::SOUTH != 0 {
-                    let mon_count = info.monitor_count.max(1);
-                    match items[idx].clone() {
-                        ToolbarItem::Monitor(m) => {
-                            self.set_active_monitor(m, mon_count);
-                        }
-                        ToolbarItem::Preset(preset) => {
-                            self.slots = preset.to_slots_for(self.slots.len(), mon_count);
-                            self.active_monitor = self
-                                .slots
-                                .get(self.selected)
-                                .map_or(0, |s| slot_monitor(s, mon_count));
-                            self.drag = None;
-                            actions.push(StudioAction::Preset(preset));
-                            self.dirty = true;
-                        }
-                        ToolbarItem::FitPictures => {
-                            if let Some(f) = fit_pictures_on(
-                                &self.slots,
-                                &info.pictures,
-                                info.screen,
-                                self.active_monitor,
-                                mon_count,
-                            )
-                            .filter(|f| *f != self.slots)
-                            {
-                                self.slots = f;
-                                self.drag = None;
-                                actions.push(StudioAction::Commit(self.slots.clone()));
-                                self.dirty = true;
-                            }
-                        }
-                        ToolbarItem::Snap => {
-                            self.snap = !self.snap;
-                            self.dirty = true;
-                        }
-                        ToolbarItem::Reset => {
-                            if self.slots != self.initial {
-                                self.slots = self.initial.clone();
-                                self.drag = None;
-                                self.sync_selected_to_monitor(mon_count);
-                                actions.push(StudioAction::Commit(self.slots.clone()));
-                                self.dirty = true;
-                            }
-                        }
-                    }
-                    let new_len = self.toolbar_items(info).len();
-                    if new_len == 0 {
-                        self.pad.mode = PadMode::Browse;
-                    } else {
-                        self.pad.mode = PadMode::Toolbar {
-                            index: idx.min(new_len - 1),
-                        };
-                    }
-                }
-            }
-            PadMode::Adjust => {
-                if pressed_pad & (pad::SOUTH | pad::EAST) != 0 {
-                    if self.pad.moving {
-                        self.pad.moving = false;
-                        actions.push(StudioAction::Commit(self.slots.clone()));
-                    }
-                    self.pad.mode = PadMode::Browse;
-                    self.dirty = true;
-                    return false;
-                }
-                if !self.slots.is_empty() {
-                    let mon_count = info.monitor_count.max(1);
-                    let Some(i) = self.selected_on_active_monitor(mon_count) else {
-                        if self.pad.moving {
-                            self.pad.moving = false;
-                            actions.push(StudioAction::Commit(self.slots.clone()));
-                        }
-                        self.pad.mode = PadMode::Browse;
-                        self.dirty = true;
-                        return false;
-                    };
-                    let fine = pad.lt;
-                    let dx = if fire & pad::RIGHT != 0 {
-                        1
-                    } else if fire & pad::LEFT != 0 {
-                        -1
-                    } else {
-                        0
-                    };
-                    let dy = if fire & pad::DOWN != 0 {
-                        1
-                    } else if fire & pad::UP != 0 {
-                        -1
-                    } else {
-                        0
-                    };
-                    if (dx != 0 || dy != 0)
-                        && resize_pane_step(
-                            &mut self.slots,
-                            i,
-                            dx,
-                            dy,
-                            self.snap && !fine,
-                            fine,
-                            &info.pictures,
-                            info.screen,
-                            mon_count,
-                        )
-                    {
-                        actions.push(StudioAction::Commit(self.slots.clone()));
-                        self.dirty = true;
-                    }
-                    if stick_active {
-                        let speed = if fine { 1_500.0 } else { 4_500.0 };
-                        let mx = (pad.rx * speed * dt).round() as i32;
-                        let my = (-pad.ry * speed * dt).round() as i32;
-                        if mx != 0 || my != 0 {
-                            bring_to_front(&mut self.slots, i, mon_count);
-                            let cur = self.slots[i].rect;
-                            let next = move_rect_by(
-                                &self.slots,
-                                i,
-                                cur,
-                                mx,
-                                my,
-                                self.snap && !fine,
-                                mon_count,
-                            );
-                            if next != cur {
-                                self.slots[i].rect = next;
-                                self.pad.moving = true;
-                                actions.push(StudioAction::Preview(self.slots.clone()));
-                                self.dirty = true;
-                            }
-                        }
-                    } else if self.pad.moving {
-                        self.pad.moving = false;
-                        actions.push(StudioAction::Commit(self.slots.clone()));
-                        self.dirty = true;
-                    }
-                    if pressed_pad & pad::WEST != 0 && self.slots.len() > 1 {
-                        self.active_monitor = swap_next_visual(&mut self.slots, i, mon_count);
-                        actions.push(StudioAction::Commit(self.slots.clone()));
-                        self.dirty = true;
-                    }
-                    if mon_count > 1 && pressed_pad & (pad::LB | pad::RB) != 0 {
-                        self.move_selected_monitor(mon_count, actions);
-                    }
-                    if pressed_pad & pad::NORTH != 0 {
-                        self.snap = !self.snap;
-                        self.dirty = true;
-                    }
-                    if rt_pressed {
-                        self.rotate_selected(mon_count, actions);
-                    }
-                }
+            let new_len = self.toolbar_items(info).len();
+            if new_len == 0 {
+                self.pad.mode = PadMode::Browse;
+            } else {
+                self.pad.mode = PadMode::Toolbar {
+                    index: idx.min(new_len - 1),
+                };
             }
         }
-        false
+    }
+
+    fn handle_pad_adjust(
+        &mut self,
+        pf: PadFrame,
+        info: &StudioInfo,
+        actions: &mut Vec<StudioAction>,
+    ) {
+        if pf.pressed & (pad::SOUTH | pad::EAST) != 0 {
+            if self.pad.moving {
+                self.pad.moving = false;
+                actions.push(StudioAction::Commit(self.slots.clone()));
+            }
+            self.pad.mode = PadMode::Browse;
+            self.dirty = true;
+            return;
+        }
+        if self.slots.is_empty() {
+            return;
+        }
+        let mon_count = info.monitor_count.max(1);
+        let Some(i) = self.selected_on_active_monitor(mon_count) else {
+            if self.pad.moving {
+                self.pad.moving = false;
+                actions.push(StudioAction::Commit(self.slots.clone()));
+            }
+            self.pad.mode = PadMode::Browse;
+            self.dirty = true;
+            return;
+        };
+        let fine = pf.pad.lt;
+        let (dx, dy) = nav::dir_delta(pf.fire);
+        if (dx != 0 || dy != 0)
+            && resize_pane_step(
+                &mut self.slots,
+                i,
+                dx,
+                dy,
+                self.snap && !fine,
+                fine,
+                &info.pictures,
+                info.screen,
+                mon_count,
+            )
+        {
+            actions.push(StudioAction::Commit(self.slots.clone()));
+            self.dirty = true;
+        }
+        if pf.stick_active {
+            let speed = if fine { 1_500.0 } else { 4_500.0 };
+            let mx = (pf.pad.rx * speed * pf.dt).round() as i32;
+            let my = (-pf.pad.ry * speed * pf.dt).round() as i32;
+            if mx != 0 || my != 0 {
+                bring_to_front(&mut self.slots, i, mon_count);
+                let cur = self.slots[i].rect;
+                let next = move_rect_by(&self.slots, i, cur, mx, my, self.snap && !fine, mon_count);
+                if next != cur {
+                    self.slots[i].rect = next;
+                    self.pad.moving = true;
+                    actions.push(StudioAction::Preview(self.slots.clone()));
+                    self.dirty = true;
+                }
+            }
+        } else if self.pad.moving {
+            self.pad.moving = false;
+            actions.push(StudioAction::Commit(self.slots.clone()));
+            self.dirty = true;
+        }
+        if pf.pressed & pad::WEST != 0 && self.slots.len() > 1 {
+            self.active_monitor = swap_next_visual(&mut self.slots, i, mon_count);
+            actions.push(StudioAction::Commit(self.slots.clone()));
+            self.dirty = true;
+        }
+        if mon_count > 1 && pf.pressed & (pad::LB | pad::RB) != 0 {
+            self.move_selected_monitor(mon_count, actions);
+        }
+        if pf.pressed & pad::NORTH != 0 {
+            self.snap = !self.snap;
+            self.dirty = true;
+        }
+        if pf.rt_pressed {
+            self.rotate_selected(mon_count, actions);
+        }
     }
 
     /// Rotates the currently selected pane 90° clockwise (when it resides on `active_monitor`)
@@ -492,7 +528,7 @@ impl LayoutStudio {
             return;
         };
         let cur_m = slot_monitor(&self.slots[i], mon_count);
-        let next_m = (cur_m + 1) % mon_count;
+        let next_m = nav::step_index_wrap(cur_m, mon_count, 1);
         move_pane_to_monitor(&mut self.slots, i, next_m, mon_count);
         self.active_monitor = next_m;
         actions.push(StudioAction::Commit(self.slots.clone()));

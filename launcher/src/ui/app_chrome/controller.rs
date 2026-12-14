@@ -11,12 +11,9 @@ use crate::t;
 use crate::ui::{App, DangerConfirm, View, nav, shared, theme, welcome, widgets};
 
 pub(super) fn cycle_view(current: View, reverse: bool) -> View {
-    let idx = View::ALL.iter().position(|v| *v == current).unwrap_or(0);
-    if reverse {
-        View::ALL[(idx + View::ALL.len() - 1) % View::ALL.len()]
-    } else {
-        View::ALL[(idx + 1) % View::ALL.len()]
-    }
+    nav::cycle_slice(&View::ALL, &current, if reverse { -1 } else { 1 })
+        .copied()
+        .unwrap_or(View::Library)
 }
 
 pub(super) fn ease_out_cubic(t: f32) -> f32 {
@@ -25,15 +22,7 @@ pub(super) fn ease_out_cubic(t: f32) -> f32 {
 }
 
 pub(super) fn push_key(raw: &mut egui::RawInput, k: Key) {
-    for pressed in [true, false] {
-        raw.events.push(egui::Event::Key {
-            key: k,
-            physical_key: None,
-            pressed,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
-        });
-    }
+    nav::push_key_tap(&mut raw.events, k);
 }
 
 impl App {
@@ -86,7 +75,7 @@ impl App {
         }
         self.controller_right_stick_scroll(ctx, ry_gated);
         self.controller_trigger_page_jump(ctx, triggers, trig_held, trig_pressed, now);
-        let dirs = b & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT);
+        let dirs = b & nav::DIR_MASK;
         let mut fire = pressed | self.nav.repeat.step(dirs, now);
         let focused = ctx.memory(|m| m.focused());
         if self.controller_hold_confirm(ctx, b, focused, now) {
@@ -150,7 +139,7 @@ impl App {
         // any directional or confirm press lands focus cleanly on the page's first control.
         if self.views.current != View::Library
             && focused.is_none()
-            && fire & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT | pad::SOUTH) != 0
+            && fire & nav::NAV_WAKE_MASK != 0
         {
             self.nav.focus_first = true;
             return;
@@ -173,13 +162,13 @@ impl App {
             .input_stage
             .as_ref()
             .is_none_or(|s| !s.wizard_active() && !s.is_closing());
-        if ry_gated.abs() > 0.25
+        let scroll_vel = nav::stick_scroll_velocity(ry_gated);
+        if scroll_vel != 0.0
             && self.modals.welcome.is_none()
             && !self.update_modal_open()
             && stage_scrolling
         {
-            let norm = ((ry_gated.abs() - 0.25) / 0.75).clamp(0.0, 1.0);
-            self.nav.pad_scroll_y = ry_gated.signum() * norm.powf(1.5) * 1400.0;
+            self.nav.pad_scroll_y = scroll_vel;
             self.nav.pad_mode = true;
             widgets::set_nav_mode(true);
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
@@ -310,9 +299,7 @@ impl App {
             }
             return;
         }
-        if focused.is_none()
-            && fire & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT | pad::SOUTH) != 0
-        {
+        if focused.is_none() && fire & nav::NAV_WAKE_MASK != 0 {
             stage.request_focus_first();
             ctx.request_repaint();
             return;
@@ -360,9 +347,7 @@ impl App {
                 return;
             }
         }
-        if focused.is_none()
-            && fire & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT | pad::SOUTH) != 0
-        {
+        if focused.is_none() && fire & nav::NAV_WAKE_MASK != 0 {
             self.nav.focus_first = true;
             return;
         }
@@ -381,9 +366,7 @@ impl App {
             ctx.request_repaint();
             return;
         }
-        if focused.is_none()
-            && fire & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT | pad::SOUTH) != 0
-        {
+        if focused.is_none() && fire & nav::NAV_WAKE_MASK != 0 {
             self.checks.update_modal_focused = false;
             ctx.request_repaint();
             return;
@@ -402,11 +385,7 @@ impl App {
         now: Instant,
     ) -> bool {
         if fire & pad::NORTH != 0 && !popup {
-            let i = View::ALL
-                .iter()
-                .position(|v| *v == self.views.current)
-                .unwrap_or(0);
-            self.open_view(View::ALL[(i + 1) % View::ALL.len()], true);
+            self.open_view(cycle_view(self.views.current, false), true);
             if self.settings.prefs.haptics {
                 self.nav.pads.pulse(pad::Haptic::Tick);
             }
@@ -439,16 +418,16 @@ impl App {
             self.play(&k);
             return true;
         }
-        if fire & (pad::LB | pad::RB) != 0 && !popup {
-            let d = if fire & pad::RB != 0 { 1 } else { -1 };
+        let bumper = nav::bumper_delta(fire);
+        if bumper != 0 && !popup {
             match self.views.current {
                 View::Library => {
                     let cats = self.categories();
                     let i = cats
                         .iter()
                         .position(|(c, _)| *c == self.lib.shown())
-                        .unwrap_or(0) as i32;
-                    let next_cat = cats[(i + d).rem_euclid(cats.len() as i32) as usize].0;
+                        .unwrap_or(0);
+                    let next_cat = cats[nav::step_index_wrap(i, cats.len(), bumper)].0;
                     if next_cat != self.lib.shown() && self.settings.prefs.haptics {
                         self.nav.pads.pulse(pad::Haptic::Tick);
                     }
@@ -456,7 +435,7 @@ impl App {
                     self.ensure_visible_selection(None);
                 }
                 View::Settings => {
-                    self.set_settings_tab(self.views.settings_tab.step(d), true);
+                    self.set_settings_tab(self.views.settings_tab.step(bumper), true);
                     if self.settings.prefs.haptics {
                         self.nav.pads.pulse(pad::Haptic::Tick);
                     }
@@ -520,7 +499,7 @@ impl App {
 
     fn controller_library_grid(&mut self, ctx: &egui::Context, fire: u32) {
         if self.visible_is_empty() {
-            if fire & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT | pad::SOUTH) != 0 {
+            if fire & nav::NAV_WAKE_MASK != 0 {
                 if fire & pad::UP != 0 {
                     if let Some(bid) = self.lib.steamos_banner_first {
                         ctx.memory_mut(|m| m.request_focus(bid));
@@ -683,27 +662,13 @@ impl App {
         fire: u32,
         key: &dyn Fn(&mut egui::RawInput, Key),
     ) {
-        if fire & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT) != 0 && self.settings.prefs.haptics
-        {
+        if fire & nav::DIR_MASK != 0 && self.settings.prefs.haptics {
             self.nav.nav_prev_focus = self.ctx.memory(|m| m.focused());
             self.nav.nav_haptic_armed = true;
         }
-        for (bit, dir, k) in [
-            (pad::UP, nav::NavDir::Up, Key::ArrowUp),
-            (pad::DOWN, nav::NavDir::Down, Key::ArrowDown),
-            (pad::LEFT, nav::NavDir::Left, Key::ArrowLeft),
-            (pad::RIGHT, nav::NavDir::Right, Key::ArrowRight),
-        ] {
-            if fire & bit != 0 {
-                match nav::step(&self.ctx, dir) {
-                    nav::StepOutcome::Moved(_) => self.ctx.request_repaint(),
-                    nav::StepOutcome::Blocked => {}
-                    nav::StepOutcome::PassThrough | nav::StepOutcome::Unhandled => key(raw, k),
-                }
-            }
-        }
-        if fire & pad::SOUTH != 0 {
-            key(raw, Key::Enter);
+        let res = nav::dispatch_pad_keys(&self.ctx, fire, |k| key(raw, k));
+        if res.moved {
+            self.ctx.request_repaint();
         }
     }
 
@@ -738,24 +703,12 @@ impl App {
             ctx.request_repaint();
             return;
         }
-        let mv = |d: i32| {
-            at.map_or(0, |a| {
-                (a as i32 + d).clamp(0, visible.len() as i32 - 1) as usize
-            })
-        };
         let page_step = if self.settings.list_view { 8 } else { step * 2 };
         let next = if page_jump != 0 {
-            Some(mv(page_jump.saturating_mul(page_step)))
-        } else if fire & pad::RIGHT != 0 {
-            Some(mv(1))
-        } else if fire & pad::LEFT != 0 {
-            Some(mv(-1))
-        } else if fire & pad::DOWN != 0 {
-            Some(mv(step))
-        } else if fire & pad::UP != 0 {
-            Some(mv(-step))
+            let delta = page_jump.saturating_mul(page_step);
+            Some(at.map_or(0, |a| nav::step_index_clamp(a, visible.len(), delta)))
         } else {
-            None
+            nav::step_grid_index(at, visible.len(), step as usize, fire)
         };
         if let Some(n) = next {
             let next_key = self.lib.entry_key(visible[n]).to_string();
