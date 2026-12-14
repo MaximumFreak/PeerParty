@@ -1,13 +1,14 @@
 //! Direct3D 11 shared-texture capture (`D3d11Ring`, `D3d11Capture`), staging readback
 //! (`D3d11Readback`), and PeerParty's private D3D11 device helper for Vulkan/OpenGL.
 
+use peerparty_base::com::d3d11::{
+    ID3D11Device, ID3D11Device5, ID3D11DeviceContext, ID3D11DeviceContext4, ID3D11Fence,
+    ID3D11Texture2D, IDXGIAdapter, IDXGIFactory1, IDXGIResource1, Texture2dDesc,
+};
+use peerparty_base::com::{ComIid, ComPtr, ComRef, Guid};
 use peerparty_protocol::frame_ring::SLOTS;
 use windows_sys::Win32::Foundation::HANDLE;
 
-use super::super::com::{
-    Guid, IID_ID3D11DEVICE5, IID_ID3D11DEVICECONTEXT4, IID_ID3D11FENCE, IID_IDXGIFACTORY1,
-    IID_IDXGIRESOURCE1, Mapped, Texture2dDesc, query, release, vcall,
-};
 use super::super::pixels::CpuFrames;
 use super::ring::{has_free_slot, pick_ready, pick_ready_except, publish, report, retire};
 use super::{Kind, epoch, next_generation, pixels, typed, typeless};
@@ -19,14 +20,28 @@ const MISC_SHARED_NT: u32 = 0x2 | 0x800;
 const SHARED_READ_WRITE: u32 = 0x8000_0000 | 1;
 pub(super) const GENERIC_ALL: u32 = 0x1000_0000;
 
+/// Retires partially created NT handles if `D3d11Ring::new` bails out mid-construction.
+struct HandlesGuard(Vec<HANDLE>);
+
+impl Drop for HandlesGuard {
+    fn drop(&mut self) {
+        if !self.0.is_empty() {
+            retire(std::mem::take(&mut self.0));
+        }
+    }
+}
+
 /// Three shared textures and the two fences of one generation, on a Direct3D 11 device.
+///
+/// Field declaration order ensures child resources and contexts are released before `device`.
 pub struct D3d11Ring {
-    pub device: usize,
-    pub ctx: usize,
-    ctx4: usize,
-    pub textures: [usize; SLOTS],
-    content: usize,
-    release_fence: usize,
+    pub textures: [ComPtr<ID3D11Texture2D>; SLOTS],
+    content: ComPtr<ID3D11Fence>,
+    release_fence: ComPtr<ID3D11Fence>,
+    ctx4: ComPtr<ID3D11DeviceContext4>,
+    pub ctx: ComPtr<ID3D11DeviceContext>,
+    /// Keeps the device alive until all child textures, fences, and contexts drop.
+    _device: ComPtr<ID3D11Device>,
     pub(super) handles: Vec<HANDLE>,
     pub generation: u32,
     pub width: u32,
@@ -51,44 +66,23 @@ impl D3d11Ring {
         format: u32,
         bind: u32,
     ) -> Option<D3d11Ring> {
-        let dev5 = query(device, &IID_ID3D11DEVICE5);
-        if dev5 == 0 {
+        let dev_ref = unsafe { ComRef::<ID3D11Device>::from_raw(device) }?;
+        let Some(dev5) = dev_ref.query::<ID3D11Device5>() else {
             log!(
                 "video: this Direct3D 11 device can't share fences; the session shows the copy's window instead"
             );
             return None;
-        }
-        vcall!(device, 1, fn() -> u32);
-        let mut ctx = 0usize;
-        vcall!(device, 40, fn(*mut usize) -> (), &mut ctx);
-        let ctx4 = query(ctx, &IID_ID3D11DEVICECONTEXT4);
-        let mut r = D3d11Ring {
-            device,
-            ctx,
-            ctx4,
-            textures: [0; SLOTS],
-            content: 0,
-            release_fence: 0,
-            handles: Vec::new(),
-            generation: next_generation(),
+        };
+        let device = dev_ref.to_owned_ptr();
+        let ctx = device.immediate_context()?;
+        let ctx4 = ctx.query::<ID3D11DeviceContext4>()?;
+
+        let desc = Texture2dDesc {
             width,
             height,
-            format,
-            color_space: 0,
-            value: 0,
-        };
-        let ok = r.ctx4 != 0 && r.make(dev5, bind);
-        release(dev5);
-        ok.then_some(r)
-    }
-
-    fn make(&mut self, dev5: usize, bind: u32) -> bool {
-        let desc = Texture2dDesc {
-            width: self.width,
-            height: self.height,
             mip_levels: 1,
             array_size: 1,
-            format: self.format,
+            format,
             sample_count: 1,
             sample_quality: 0,
             usage: 0,
@@ -96,81 +90,62 @@ impl D3d11Ring {
             cpu_access: 0,
             misc: MISC_SHARED_NT,
         };
-        for i in 0..SLOTS {
-            let mut tex = 0usize;
-            let hr = vcall!(
-                self.device,
-                5,
-                fn(*const Texture2dDesc, usize, *mut usize) -> i32,
-                &desc,
-                0,
-                &mut tex
-            );
-            if hr < 0 || tex == 0 {
-                log!(
-                    "video: a shared {}x{} texture (format {}) couldn't be made ({hr:#x})",
-                    self.width,
-                    self.height,
-                    self.format
-                );
-                return false;
-            }
-            self.textures[i] = tex;
-            let res = query(tex, &IID_IDXGIRESOURCE1);
-            if res == 0 {
-                return false;
-            }
-            let mut h: HANDLE = std::ptr::null_mut();
-            // IDXGIResource1::CreateSharedHandle is slot 13.
-            let hr = vcall!(
-                res,
-                13,
-                fn(usize, u32, usize, *mut HANDLE) -> i32,
-                0,
-                SHARED_READ_WRITE,
-                0,
-                &mut h
-            );
-            release(res);
-            if hr < 0 || h.is_null() {
-                log!("video: a shared texture's handle couldn't be made ({hr:#x})");
-                return false;
-            }
-            self.handles.push(h);
+        let mut handles = HandlesGuard(Vec::with_capacity(SLOTS + 2));
+        let mut textures_vec = Vec::with_capacity(SLOTS);
+        for _ in 0..SLOTS {
+            let tex = match device.create_texture_2d(&desc, None) {
+                Ok(t) => t,
+                Err(hr) => {
+                    log!(
+                        "video: a shared {width}x{height} texture (format {format}) couldn't be made ({hr:#x})"
+                    );
+                    return None;
+                }
+            };
+            let res = tex.query::<IDXGIResource1>()?;
+            let h = match res.create_shared_handle(SHARED_READ_WRITE) {
+                Ok(h) => h,
+                Err(hr) => {
+                    log!("video: a shared texture's handle couldn't be made ({hr:#x})");
+                    return None;
+                }
+            };
+            handles.0.push(h);
+            textures_vec.push(tex);
         }
-        for fence in [&mut self.content, &mut self.release_fence] {
-            // ID3D11Device5::CreateFence is slot 68: initial value, D3D11_FENCE_FLAG_SHARED.
-            let hr = vcall!(
-                dev5,
-                68,
-                fn(u64, u32, *const Guid, *mut usize) -> i32,
-                0,
-                0x2,
-                &IID_ID3D11FENCE,
-                fence
-            );
-            if hr < 0 || *fence == 0 {
-                log!("video: a shared fence couldn't be made ({hr:#x})");
-                return false;
-            }
-            let mut h: HANDLE = std::ptr::null_mut();
-            // ID3D11Fence::CreateSharedHandle is slot 7.
-            if vcall!(
-                *fence,
-                7,
-                fn(usize, u32, usize, *mut HANDLE) -> i32,
-                0,
-                GENERIC_ALL,
-                0,
-                &mut h
-            ) < 0
-                || h.is_null()
-            {
-                return false;
-            }
-            self.handles.push(h);
-        }
-        true
+        let textures: [ComPtr<ID3D11Texture2D>; SLOTS] = textures_vec.try_into().ok()?;
+
+        // D3D11_FENCE_FLAG_SHARED = 0x2.
+        let mut make_fence = || -> Option<ComPtr<ID3D11Fence>> {
+            let fence = match dev5.create_fence(0, 0x2) {
+                Ok(f) => f,
+                Err(hr) => {
+                    log!("video: a shared fence couldn't be made ({hr:#x})");
+                    return None;
+                }
+            };
+            let h = fence.create_shared_handle(GENERIC_ALL).ok()?;
+            handles.0.push(h);
+            Some(fence)
+        };
+        let content = make_fence()?;
+        let release_fence = make_fence()?;
+
+        Some(D3d11Ring {
+            textures,
+            content,
+            release_fence,
+            ctx4,
+            ctx,
+            _device: device,
+            handles: std::mem::take(&mut handles.0),
+            generation: next_generation(),
+            width,
+            height,
+            format,
+            color_space: 0,
+            value: 0,
+        })
     }
 
     /// Slot `i`'s texture handle (for importing it into another API).
@@ -214,14 +189,12 @@ impl D3d11Ring {
 
     /// How far the session's GPU got through the textures (its release fence).
     pub fn released(&self) -> u64 {
-        // ID3D11Fence::GetCompletedValue is slot 8.
-        vcall!(self.release_fence, 8, fn() -> u64)
+        self.release_fence.completed_value()
     }
 
     /// How far this copy's GPU got through its own shared-texture copies (content fence).
     pub fn content_done(&self) -> u64 {
-        // ID3D11Fence::GetCompletedValue is slot 8.
-        vcall!(self.content, 8, fn() -> u64)
+        self.content.completed_value()
     }
 
     /// Read-only check whether a slot is free without claiming it.
@@ -243,29 +216,14 @@ impl D3d11Ring {
     /// after it, send it to the GPU, and publish the slot.
     pub fn finish(&mut self, slot: usize) {
         self.value += 1;
-        // ID3D11DeviceContext4::Signal is slot 147; ID3D11DeviceContext::Flush is 111.
-        vcall!(
-            self.ctx4,
-            147,
-            fn(usize, u64) -> i32,
-            self.content,
-            self.value
-        );
-        vcall!(self.ctx, 111, fn() -> ());
+        self.ctx4.signal(&self.content, self.value);
+        self.ctx.flush();
         publish(self.generation, slot, self.value);
     }
 }
 
 impl Drop for D3d11Ring {
     fn drop(&mut self) {
-        for t in self.textures {
-            release(t);
-        }
-        release(self.content);
-        release(self.release_fence);
-        release(self.ctx4);
-        release(self.ctx);
-        release(self.device);
         retire(std::mem::take(&mut self.handles));
     }
 }
@@ -298,14 +256,16 @@ fn pixel_twin(format: u32) -> u32 {
 /// Pixel mode for Direct3D 11: two staging textures the back buffer is copied (or
 /// resolved, through a texture of its own) into, mapped without waiting once the GPU is
 /// done, their rows handed to `CpuFrames`. A frame is skipped while both are in flight.
+///
+/// Field declaration order ensures textures and context are released before `device`.
 pub struct D3d11Readback {
-    device: usize,
-    ctx: usize,
+    /// Per staging texture: it, and the order it was filled in (0: free).
+    staging: [(ComPtr<ID3D11Texture2D>, u64); 2],
+    resolve: Option<ComPtr<ID3D11Texture2D>>,
+    ctx: ComPtr<ID3D11DeviceContext>,
+    device: ComPtr<ID3D11Device>,
     src: (u32, u32, u32, u32),
     kind: Kind,
-    /// Per staging texture: it, and the order it was filled in (0: free).
-    staging: [(usize, u64); 2],
-    resolve: usize,
     next: u64,
     frames: CpuFrames,
 }
@@ -317,26 +277,10 @@ impl D3d11Readback {
     fn new(device: usize, src: &Texture2dDesc, color_space: u32) -> Option<D3d11Readback> {
         let format = pixel_twin(src.format);
         peerparty_protocol::frame_ring::bytes_per_pixel(format)?;
-        vcall!(device, 1, fn() -> u32);
-        let mut ctx = 0usize;
-        vcall!(device, 40, fn(*mut usize) -> (), &mut ctx);
-        let mut r = D3d11Readback {
-            device,
-            ctx,
-            src: (src.width, src.height, src.format, src.sample_count),
-            kind: Kind {
-                width: src.width,
-                height: src.height,
-                format,
-                color_space,
-            },
-            staging: [(0, 0); 2],
-            resolve: 0,
-            next: 0,
-            frames: CpuFrames::new(None, "d3d11"),
-        };
+        let device = unsafe { ComPtr::<ID3D11Device>::from_borrowed(device) }?;
+        let ctx = device.immediate_context()?;
         // STAGING, CPU_ACCESS_READ, in the back buffer's own format.
-        let staging = Texture2dDesc {
+        let staging_desc = Texture2dDesc {
             width: src.width,
             height: src.height,
             mip_levels: 1,
@@ -349,41 +293,36 @@ impl D3d11Readback {
             cpu_access: 0x20000,
             misc: 0,
         };
-        for s in &mut r.staging {
-            if vcall!(
-                device,
-                5,
-                fn(*const Texture2dDesc, usize, *mut usize) -> i32,
-                &staging,
-                0,
-                &mut s.0
-            ) < 0
-            {
-                return None;
-            }
-        }
-        if src.sample_count > 1 {
+        let staging0 = device.create_texture_2d(&staging_desc, None).ok()?;
+        let staging1 = device.create_texture_2d(&staging_desc, None).ok()?;
+        let resolve = if src.sample_count > 1 {
             let plain = Texture2dDesc {
                 usage: 0,
                 cpu_access: 0,
-                ..staging
+                ..staging_desc
             };
-            if vcall!(
-                device,
-                5,
-                fn(*const Texture2dDesc, usize, *mut usize) -> i32,
-                &plain,
-                0,
-                &mut r.resolve
-            ) < 0
-            {
-                return None;
-            }
-        }
-        Some(r)
+            Some(device.create_texture_2d(&plain, None).ok()?)
+        } else {
+            None
+        };
+        Some(D3d11Readback {
+            staging: [(staging0, 0), (staging1, 0)],
+            resolve,
+            ctx,
+            device,
+            src: (src.width, src.height, src.format, src.sample_count),
+            kind: Kind {
+                width: src.width,
+                height: src.height,
+                format,
+                color_space,
+            },
+            next: 0,
+            frames: CpuFrames::new(None, "d3d11"),
+        })
     }
 
-    fn capture(&mut self, backbuffer: usize) {
+    fn capture(&mut self, backbuffer: &ComPtr<ID3D11Texture2D>) {
         // Hand over what's done, oldest first: D3D11_MAP_READ with DO_NOT_WAIT answers
         // DXGI_ERROR_WAS_STILL_DRAWING until then.
         let order = if self.staging[1].1 < self.staging[0].1 {
@@ -397,27 +336,11 @@ impl D3d11Readback {
             .zip(busy)
             .filter_map(|(i, b)| b.then_some(i))
         {
-            let mut m = Mapped {
-                data: std::ptr::null_mut(),
-                row_pitch: 0,
-                depth_pitch: 0,
-            };
-            // ID3D11DeviceContext::Map (14), Unmap (15).
-            if vcall!(
-                self.ctx,
-                14,
-                fn(usize, u32, u32, u32, *mut Mapped) -> i32,
-                self.staging[i].0,
-                0,
-                1,
-                0x10_0000,
-                &mut m
-            ) < 0
-            {
+            let Ok(m) = self.ctx.map(&self.staging[i].0, 0, 1, 0x10_0000) else {
                 break;
-            }
+            };
             unsafe { self.frames.deliver(self.kind, m.data, m.row_pitch as usize) };
-            vcall!(self.ctx, 15, fn(usize, u32) -> (), self.staging[i].0, 0);
+            self.ctx.unmap(&self.staging[i].0, 0);
             self.staging[i].1 = 0;
         }
         let Some(i) = (0..2).find(|&i| self.staging[i].1 == 0) else {
@@ -426,40 +349,21 @@ impl D3d11Readback {
         if !self.frames.wants(self.kind) {
             return;
         }
-        let dst = self.staging[i].0;
-        if self.resolve != 0 {
+        let dst = &self.staging[i].0;
+        if let Some(resolve) = self.resolve.as_ref() {
             let format = if typeless(self.src.2) == self.src.2 {
                 typed(self.src.2)
             } else {
                 self.src.2
             };
-            vcall!(
-                self.ctx,
-                57,
-                fn(usize, u32, usize, u32, u32) -> (),
-                self.resolve,
-                0,
-                backbuffer,
-                0,
-                format
-            );
-            vcall!(self.ctx, 47, fn(usize, usize) -> (), dst, self.resolve);
+            self.ctx
+                .resolve_subresource(resolve, 0, backbuffer, 0, format);
+            self.ctx.copy_resource(dst, resolve);
         } else {
-            vcall!(self.ctx, 47, fn(usize, usize) -> (), dst, backbuffer);
+            self.ctx.copy_resource(dst, backbuffer);
         }
         self.next += 1;
         self.staging[i].1 = self.next;
-    }
-}
-
-impl Drop for D3d11Readback {
-    fn drop(&mut self) {
-        for (t, _) in self.staging {
-            release(t);
-        }
-        release(self.resolve);
-        release(self.ctx);
-        release(self.device);
     }
 }
 
@@ -467,12 +371,13 @@ impl D3d11Capture {
     /// Copies `backbuffer` (an ID3D11Texture2D of `device`, its values in `color_space`)
     /// into a free slot.
     pub fn capture(&mut self, device: usize, backbuffer: usize, color_space: u32) {
-        if device == 0 || backbuffer == 0 {
+        if device == 0 {
             return;
         }
-        let mut src: Texture2dDesc = unsafe { std::mem::zeroed() };
-        // ID3D11Texture2D::GetDesc is slot 10.
-        vcall!(backbuffer, 10, fn(*mut Texture2dDesc) -> (), &mut src);
+        let Some(backbuffer) = (unsafe { ComRef::<ID3D11Texture2D>::from_raw(backbuffer) }) else {
+            return;
+        };
+        let src = backbuffer.desc();
         if src.width == 0 || src.height == 0 {
             return;
         }
@@ -480,7 +385,7 @@ impl D3d11Capture {
             self.ring = None;
             let shape = (src.width, src.height, src.format, src.sample_count);
             let same = |r: &D3d11Readback| {
-                r.device == device && r.src == shape && r.kind.color_space == color_space
+                r.device.as_raw() == device && r.src == shape && r.kind.color_space == color_space
             };
             let want = (device, shape, color_space, epoch());
             if !self.readback.as_ref().is_some_and(same) && self.readback_failed != Some(want) {
@@ -494,7 +399,7 @@ impl D3d11Capture {
                 }
             }
             if let Some(r) = self.readback.as_mut() {
-                r.capture(backbuffer);
+                r.capture(&backbuffer);
             }
             return;
         }
@@ -521,47 +426,22 @@ impl D3d11Capture {
         }
         let Some(r) = self.ring.as_mut() else { return };
         let Some(slot) = r.pick() else { return };
-        let dst = r.textures[slot];
+        let dst = &r.textures[slot];
         if src.sample_count > 1 {
             let resolve = if src.format == fmt {
                 typed(fmt)
             } else {
                 src.format
             };
-            // ID3D11DeviceContext::ResolveSubresource is slot 57.
-            vcall!(
-                r.ctx,
-                57,
-                fn(usize, u32, usize, u32, u32) -> (),
-                dst,
-                0,
-                backbuffer,
-                0,
-                resolve
-            );
+            r.ctx.resolve_subresource(dst, 0, &backbuffer, 0, resolve);
         } else {
-            // ID3D11DeviceContext::CopyResource is slot 47.
-            vcall!(r.ctx, 47, fn(usize, usize) -> (), dst, backbuffer);
+            r.ctx.copy_resource(dst, &backbuffer);
         }
         r.finish(slot);
     }
 }
 
 // --- A device of PeerParty's own, for Vulkan and OpenGL games ---------------------------
-
-#[repr(C)]
-struct AdapterDesc {
-    description: [u16; 128],
-    vendor: u32,
-    device: u32,
-    subsys: u32,
-    revision: u32,
-    video_memory: usize,
-    system_memory: usize,
-    shared_memory: usize,
-    luid_low: u32,
-    luid_high: i32,
-}
 
 /// A Direct3D 11 device (and its immediate context) on the adapter with `luid` (the
 /// default one when None or not found).
@@ -581,13 +461,14 @@ pub fn private_device(luid: Option<(u32, i32)>) -> Option<(usize, usize)> {
     ) -> i32;
     let create: Create =
         unsafe { std::mem::transmute(super::super::com::proc(m, c"D3D11CreateDevice")?) };
-    let adapter = luid.and_then(adapter_by_luid).unwrap_or(0);
+    let adapter = luid.and_then(adapter_by_luid);
+    let adapter_raw = adapter.as_ref().map_or(0, ComPtr::as_raw);
     let (mut dev, mut fl, mut ctx) = (0usize, 0u32, 0usize);
     // D3D_DRIVER_TYPE_UNKNOWN with an adapter, HARDWARE without; BGRA_SUPPORT.
     let hr = unsafe {
         create(
-            adapter,
-            if adapter != 0 { 0 } else { 1 },
+            adapter_raw,
+            if adapter_raw != 0 { 0 } else { 1 },
             0,
             0x20,
             std::ptr::null(),
@@ -598,7 +479,7 @@ pub fn private_device(luid: Option<(u32, i32)>) -> Option<(usize, usize)> {
             &mut ctx,
         )
     };
-    release(adapter);
+    drop(adapter);
     if hr < 0 || dev == 0 {
         log!("video: no Direct3D 11 device for sharing frames ({hr:#x})");
         return None;
@@ -606,32 +487,26 @@ pub fn private_device(luid: Option<(u32, i32)>) -> Option<(usize, usize)> {
     Some((dev, ctx))
 }
 
-fn adapter_by_luid((low, high): (u32, i32)) -> Option<usize> {
+fn adapter_by_luid((low, high): (u32, i32)) -> Option<ComPtr<IDXGIAdapter>> {
     let m = super::super::com::load("dxgi.dll");
     type CreateFactory = unsafe extern "system" fn(*const Guid, *mut usize) -> i32;
     let create: CreateFactory =
         unsafe { std::mem::transmute(super::super::com::proc(m, c"CreateDXGIFactory1")?) };
-    let mut factory = 0usize;
-    if unsafe { create(&IID_IDXGIFACTORY1, &mut factory) } < 0 {
+    let mut factory_raw = 0usize;
+    if unsafe { create(&IDXGIFactory1::IID, &mut factory_raw) } < 0 {
         return None;
     }
-    let mut found = None;
+    let factory = unsafe { ComPtr::<IDXGIFactory1>::from_raw(factory_raw) }?;
     for i in 0..16u32 {
-        let mut a = 0usize;
-        // IDXGIFactory::EnumAdapters (7); IDXGIAdapter::GetDesc (8).
-        if vcall!(factory, 7, fn(u32, *mut usize) -> i32, i, &mut a) < 0 {
+        let Some(a) = factory.enum_adapters(i) else {
             break;
-        }
-        let mut d: AdapterDesc = unsafe { std::mem::zeroed() };
-        if vcall!(a, 8, fn(*mut AdapterDesc) -> i32, &mut d) >= 0
+        };
+        if let Ok(d) = a.desc()
             && d.luid_low == low
             && d.luid_high == high
         {
-            found = Some(a);
-            break;
+            return Some(a);
         }
-        release(a);
     }
-    release(factory);
-    found
+    None
 }

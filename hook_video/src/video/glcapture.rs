@@ -445,7 +445,7 @@ impl GlCapture {
             let obj = unsafe {
                 (self.fns.register)(
                     self.interop,
-                    ring.textures[idx],
+                    ring.textures[idx].as_raw(),
                     name,
                     TEXTURE_2D,
                     WGL_ACCESS_WRITE_DISCARD_NV,
@@ -800,8 +800,7 @@ impl GlCapture {
         }
         if let Some(r) = self.ring.as_mut() {
             if let Some(tex11) = staging_tex11 {
-                // ID3D11DeviceContext::CopyResource is slot 47.
-                vcall!(r.ctx, 47, fn(usize, usize) -> (), r.textures[slot], tex11);
+                unsafe { r.ctx.copy_resource_from_raw(&r.textures[slot], tex11) };
             }
             r.finish(slot);
             return CaptureOutcome::Captured;

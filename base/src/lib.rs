@@ -12,6 +12,7 @@
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 
+pub mod com;
 pub mod hash;
 mod hex;
 pub mod own;
