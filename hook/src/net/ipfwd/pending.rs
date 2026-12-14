@@ -471,7 +471,10 @@ crate::sys::ffi::ffi_fn! {
         context: usize,
         env: usize,
     ) -> usize {
-        unsafe { wrap_tp_io(HOOKS.create_tp_io.get().unwrap(), file, callback, context, env) }
+        let Some(real) = HOOKS.create_tp_io.get() else {
+            return 0;
+        };
+        unsafe { wrap_tp_io(real, file, callback, context, env) }
     }
 }
 
@@ -482,7 +485,10 @@ crate::sys::ffi::ffi_fn! {
         context: usize,
         env: usize,
     ) -> usize {
-        unsafe { wrap_tp_io(HOOKS.create_tp_io_k32.get().unwrap(), file, callback, context, env) }
+        let Some(real) = HOOKS.create_tp_io_k32.get() else {
+            return 0;
+        };
+        unsafe { wrap_tp_io(real, file, callback, context, env) }
     }
 }
 
@@ -509,7 +515,9 @@ crate::sys::ffi::ffi_fn! {
         routine: usize,
         flags: u32,
     ) -> i32 {
-        let real = HOOKS.bind_io.get().unwrap();
+        let Some(real) = HOOKS.bind_io.get() else {
+            return 0;
+        };
         if !should_wrap_io(
             routine,
             STATE.fwd().is_some() || crate::net::vlan::active(),
@@ -530,10 +538,11 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn bind_shim(err: u32, bytes: u32, ov: *mut u8) {
         PENDING.completed(ov as usize, err == 0);
+        let Some(routine) = HOOKS.bind_routine.get().copied() else {
+            return;
+        };
         let f = unsafe {
-            std::mem::transmute::<usize, unsafe extern "system" fn(u32, u32, *mut u8)>(
-                *HOOKS.bind_routine.get().unwrap(),
-            )
+            std::mem::transmute::<usize, unsafe extern "system" fn(u32, u32, *mut u8)>(routine)
         };
         unsafe { f(err, bytes, ov) };
     }
@@ -562,7 +571,10 @@ crate::sys::ffi::ffi_fn! {
         ov: *mut *mut u8,
         ms: u32,
     ) -> i32 {
-        let r = unsafe { HOOKS.getqueued.get().unwrap().call(port, bytes, key, ov, ms) };
+        let Some(real) = HOOKS.getqueued.get() else {
+            return 0;
+        };
+        let r = unsafe { real.call(port, bytes, key, ov, ms) };
         if PENDING.any_pending() && !ov.is_null() {
             let o = unsafe { *ov };
             if !o.is_null() {
@@ -584,13 +596,10 @@ crate::sys::ffi::ffi_fn! {
         ms: u32,
         alertable: i32,
     ) -> i32 {
-        let r = unsafe {
-            HOOKS
-                .getqueued_ex
-                .get()
-                .unwrap()
-                .call(port, entries, count, removed, ms, alertable)
+        let Some(real) = HOOKS.getqueued_ex.get() else {
+            return 0;
         };
+        let r = unsafe { real.call(port, entries, count, removed, ms, alertable) };
         if r != 0 && PENDING.any_pending() && !entries.is_null() && !removed.is_null() {
             let err = unsafe { windows_sys::Win32::Foundation::GetLastError() };
             let n = unsafe { *removed }.min(count) as usize;
@@ -612,13 +621,10 @@ crate::sys::ffi::ffi_fn! {
         wait: i32,
         flags: *mut u32,
     ) -> i32 {
-        let r = unsafe {
-            HOOKS
-                .wsagetresult
-                .get()
-                .unwrap()
-                .call(s, ov, bytes, wait, flags)
+        let Some(real) = HOOKS.wsagetresult.get() else {
+            return 0;
         };
+        let r = unsafe { real.call(s, ov, bytes, wait, flags) };
         if PENDING.any_pending() {
             if r != 0 {
                 PENDING.completed_on(s, ov as usize, true);

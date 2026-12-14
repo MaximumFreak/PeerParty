@@ -203,7 +203,10 @@ where
     if slot.set(h).is_err() {
         return 0; // patched already
     }
-    if crate::sys::hook::frozen(addr, || unsafe { slot.get().unwrap().enable() }).is_ok() {
+    let Some(detour) = slot.get() else {
+        return 0;
+    };
+    if crate::sys::hook::frozen(addr, || unsafe { detour.enable() }).is_ok() {
         crate::sys::lock(&HOOKS.patched).push(addr);
         1
     } else {
@@ -358,14 +361,20 @@ pub(super) fn name_of<'a>(name: *const c_char) -> &'a str {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn get_device_proc(dev: usize, name: *const c_char) -> Pfn {
-        let real = unsafe { HOOKS.detours.get_device_proc.get().unwrap().call(dev, name) };
+        let Some(detour) = HOOKS.detours.get_device_proc.get() else {
+            return 0;
+        };
+        let real = unsafe { detour.call(dev, name) };
         std::panic::catch_unwind(|| ours(name_of(name), real, Some(dev))).ok().flatten().unwrap_or(real)
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn get_instance_proc(inst: usize, name: *const c_char) -> Pfn {
-        let real = unsafe { HOOKS.detours.get_instance_proc.get().unwrap().call(inst, name) };
+        let Some(detour) = HOOKS.detours.get_instance_proc.get() else {
+            return 0;
+        };
+        let real = unsafe { detour.call(inst, name) };
         std::panic::catch_unwind(|| ours(name_of(name), real, None)).ok().flatten().unwrap_or(real)
     }
 }
@@ -381,7 +390,10 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn create_surface_export(inst: usize, info: *const SurfaceInfo, alloc: usize, out: *mut u64) -> i32 {
-        let r = unsafe { HOOKS.detours.create_surface.get().unwrap().call(inst, info, alloc, out) };
+        let Some(detour) = HOOKS.detours.create_surface.get() else {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        };
+        let r = unsafe { detour.call(inst, info, alloc, out) };
         note_surface(r, info, out);
         r
     }
@@ -405,7 +417,10 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn get_mem_props2_export(phys: usize, props: *mut super::super::vram::VkMemoryProperties2) {
-        unsafe { HOOKS.detours.get_mem_props2.get().unwrap().call(phys, props) };
+        let Some(detour) = HOOKS.detours.get_mem_props2.get() else {
+            return;
+        };
+        unsafe { detour.call(phys, props) };
         let _ = std::panic::catch_unwind(|| super::super::vram::clamp_vulkan_budget(props));
     }
 }
@@ -478,7 +493,10 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn create_device_export(phys: usize, info: *const u8, alloc: usize, out: *mut usize) -> i32 {
-        creating_device(&|p, i, a, o| unsafe { HOOKS.detours.create_device.get().unwrap().call(p, i, a, o) }, phys, info, alloc, out)
+        let Some(detour) = HOOKS.detours.create_device.get() else {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        };
+        creating_device(&|p, i, a, o| unsafe { detour.call(p, i, a, o) }, phys, info, alloc, out)
     }
 }
 
@@ -614,7 +632,10 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn get_queue_export(dev: usize, family: u32, index: u32, out: *mut usize) {
-        unsafe { HOOKS.detours.get_queue.get().unwrap().call(dev, family, index, out) };
+        let Some(detour) = HOOKS.detours.get_queue.get() else {
+            return;
+        };
+        unsafe { detour.call(dev, family, index, out) };
         note_queue(out, dev, family);
     }
 }
@@ -644,7 +665,10 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn get_queue2_export(dev: usize, info: *const QueueInfo2, out: *mut usize) {
-        unsafe { HOOKS.detours.get_queue2.get().unwrap().call(dev, info, out) };
+        let Some(detour) = HOOKS.detours.get_queue2.get() else {
+            return;
+        };
+        unsafe { detour.call(dev, info, out) };
         if !info.is_null() {
             note_queue(out, dev, unsafe { (*info).family });
         }
@@ -660,7 +684,10 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn create_swapchain_export(dev: usize, info: *const SwapchainInfo, alloc: usize, out: *mut u64) -> i32 {
-        creating_swapchain(&|d, i, a, o| unsafe { HOOKS.detours.create_swapchain.get().unwrap().call(d, i, a, o) }, dev, info, alloc, out)
+        let Some(detour) = HOOKS.detours.create_swapchain.get() else {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        };
+        creating_swapchain(&|d, i, a, o| unsafe { detour.call(d, i, a, o) }, dev, info, alloc, out)
     }
 }
 
@@ -876,7 +903,10 @@ crate::sys::ffi::ffi_fn! {
         if was_virtual {
             return;
         }
-        unsafe { HOOKS.detours.destroy_swapchain.get().unwrap().call(dev, swap, alloc) }
+        let Some(detour) = HOOKS.detours.destroy_swapchain.get() else {
+            return;
+        };
+        unsafe { detour.call(dev, swap, alloc) }
     }
 }
 
@@ -895,7 +925,10 @@ crate::sys::ffi::ffi_fn! {
         if let Ok(Some(r)) = std::panic::catch_unwind(|| unsafe { virtual_swapchain::get_images(swap, count, images) }) {
             return r;
         }
-        unsafe { HOOKS.detours.get_swapchain_images.get().unwrap().call(dev, swap, count, images) }
+        let Some(detour) = HOOKS.detours.get_swapchain_images.get() else {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        };
+        unsafe { detour.call(dev, swap, count, images) }
     }
 }
 
@@ -914,7 +947,10 @@ crate::sys::ffi::ffi_fn! {
         if let Ok(Some(r)) = std::panic::catch_unwind(|| unsafe { virtual_swapchain::acquire(dev, swap, timeout, semaphore, fence, index) }) {
             return r;
         }
-        unsafe { HOOKS.detours.acquire_next_image.get().unwrap().call(dev, swap, timeout, semaphore, fence, index) }
+        let Some(detour) = HOOKS.detours.acquire_next_image.get() else {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        };
+        unsafe { detour.call(dev, swap, timeout, semaphore, fence, index) }
     }
 }
 
@@ -939,7 +975,10 @@ crate::sys::ffi::ffi_fn! {
                 return r;
             }
         }
-        unsafe { HOOKS.detours.acquire_next_image2.get().unwrap().call(dev, info, index) }
+        let Some(detour) = HOOKS.detours.acquire_next_image2.get() else {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        };
+        unsafe { detour.call(dev, info, index) }
     }
 }
 
@@ -956,10 +995,13 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn queue_submit_export(queue: usize, count: u32, submits: *const SubmitInfo, fence: u64) -> i32 {
+        let Some(detour) = HOOKS.detours.queue_submit.get() else {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        };
         if virtual_swapchain::HAS_VIRTUAL_SWAPCHAIN.load(Ordering::Acquire) && !virtual_swapchain::in_internal_submit() {
-            return virtual_swapchain::with_queue_submit_lock(queue, || unsafe { HOOKS.detours.queue_submit.get().unwrap().call(queue, count, submits, fence) });
+            return virtual_swapchain::with_queue_submit_lock(queue, || unsafe { detour.call(queue, count, submits, fence) });
         }
-        unsafe { HOOKS.detours.queue_submit.get().unwrap().call(queue, count, submits, fence) }
+        unsafe { detour.call(queue, count, submits, fence) }
     }
 }
 
@@ -987,10 +1029,13 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn queue_submit2_export(queue: usize, count: u32, submits: usize, fence: u64) -> i32 {
+        let Some(detour) = HOOKS.detours.queue_submit2.get() else {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        };
         if virtual_swapchain::HAS_VIRTUAL_SWAPCHAIN.load(Ordering::Acquire) && !virtual_swapchain::in_internal_submit() {
-            return virtual_swapchain::with_queue_submit_lock(queue, || unsafe { HOOKS.detours.queue_submit2.get().unwrap().call(queue, count, submits, fence) });
+            return virtual_swapchain::with_queue_submit_lock(queue, || unsafe { detour.call(queue, count, submits, fence) });
         }
-        unsafe { HOOKS.detours.queue_submit2.get().unwrap().call(queue, count, submits, fence) }
+        unsafe { detour.call(queue, count, submits, fence) }
     }
 }
 
@@ -1045,7 +1090,10 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn destroy_device_export(dev: usize, alloc: usize) {
         let _ = std::panic::catch_unwind(|| forget_device(dev));
-        unsafe { HOOKS.detours.destroy_device.get().unwrap().call(dev, alloc) }
+        let Some(detour) = HOOKS.detours.destroy_device.get() else {
+            return;
+        };
+        unsafe { detour.call(dev, alloc) }
     }
 }
 
@@ -1133,7 +1181,10 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn queue_present_export(queue: usize, info: *const PresentInfo) -> i32 {
-        presenting(&|q, i| unsafe { HOOKS.detours.present.get().unwrap().call(q, i) }, queue, info)
+        let Some(detour) = HOOKS.detours.present.get() else {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        };
+        presenting(&|q, i| unsafe { detour.call(q, i) }, queue, info)
     }
 }
 
