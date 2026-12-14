@@ -30,7 +30,7 @@ pub(super) fn portmap_loop(weak: std::sync::Weak<Shared>) {
             return;
         }
         if Instant::now() >= next {
-            let cur = sh.mapping.lock().clone();
+            let cur = sh.control.lock().mapping.clone();
             let local_port = sh.local_port;
             let renewing = cur.is_some();
             // Drop the strong ref before blocking on router I/O so Inet::stop can close
@@ -88,34 +88,30 @@ pub(super) fn set_mapping(sh: &Arc<Shared>, m: Option<portmap::Mapping>, why: Op
         None => format!("none ({})", why.as_deref().unwrap_or("?")),
     };
     let ext = m.as_ref().and_then(portmap::Mapping::external);
-    {
-        let mut cur = sh.mapping.lock();
-        if sh.stop_mapping.load(Ordering::Relaxed) {
+    let update =
+        sh.control
+            .lock()
+            .update_mapping(m, note.clone(), sh.stop_mapping.load(Ordering::Relaxed));
+    match update {
+        MappingUpdate::Stopped(m) => {
             if let Some(m) = m {
                 m.remove();
             }
-            return;
         }
-        *cur = m;
-    }
-    let mut n = sh.map_note.lock();
-    if n.as_deref() != Some(note.as_str()) {
-        sh.log(&format!(
-            "port mapping: {}",
-            why.map(|w| w.to_string()).unwrap_or(note.clone())
-        ));
-        *n = Some(note);
-        drop(n);
-        let mut d = sh.disc.lock();
-        if let Some(e) = ext {
-            d.selves.insert(e);
-        }
-        let port = ext.map(|e| e.port());
-        if let Some(x) = &mut d.dht
-            && x.mapped_port != port
-        {
-            x.mapped_port = port;
-            d.next_lookup = Instant::now();
+        MappingUpdate::Unchanged => {}
+        MappingUpdate::Changed => {
+            sh.log(&format!("port mapping: {}", why.unwrap_or(note)));
+            let mut d = sh.disc.lock();
+            if let Some(e) = ext {
+                d.selves.insert(e);
+            }
+            let port = ext.map(|e| e.port());
+            if let Some(x) = &mut d.dht
+                && x.mapped_port != port
+            {
+                x.mapped_port = port;
+                d.next_lookup = Instant::now();
+            }
         }
     }
 }

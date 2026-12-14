@@ -79,7 +79,6 @@ fn test_shared_with_host(now: Instant, me_id: PeerId, host: Arc<dyn Host>) -> Ar
         host,
         sock,
         sock6: None,
-        own6: Mutex::new((None, Vec::new())),
         local_port,
         me: PeerInfo {
             id: me_id,
@@ -91,24 +90,15 @@ fn test_shared_with_host(now: Instant, me_id: PeerId, host: Arc<dyn Host>) -> Ar
         alt_sessions: RwLock::new(HashMap::new()),
         workers: Arc::new(Workers::default()),
         naps: Naps::default(),
-        ended: Mutex::new(Vec::new()),
-        next_gen: Mutex::new(0),
         pubs: None,
-        limit: Mutex::new(public::RateLimit::new(PUBLIC_INIT_BURST, PUBLIC_INIT_RATE)),
         max_sessions: MAX_SESSIONS,
-        blocked_addrs: Mutex::new(HashMap::new()),
-        cooldown: Mutex::new(HashMap::new()),
-        recent_blocks: Mutex::new(Vec::new()),
-        mapping: Mutex::new(None),
-        map_note: Mutex::new(None),
+        abuse: Mutex::new(AbuseGuard::new()),
+        control: Mutex::new(ControlState::default()),
         stop_mapping: AtomicBool::new(false),
-        full_logged: Mutex::new(HashSet::new()),
         room_sig: Some(RoomSig {
             key: Arc::new(public::IdentityKey::generate()),
         }),
         cookie_jar: CookieJar::new(now, COOKIE_FOR),
-        cookies: Mutex::new(public::RateLimit::new(COOKIE_BURST, COOKIE_RATE)),
-        relay_addr: Mutex::new(None),
         relay_addr_v4: AtomicU64::new(0),
         relay_room_tag: [0; 16],
         relay_token: [0; 16],
@@ -482,7 +472,7 @@ fn relay_addr_lock_free_fast_path_and_v6_fallback() {
 
     // While the cold mutex is held, IPv4 reads still succeed lock-free.
     {
-        let _hold = sh.relay_addr.lock();
+        let _hold = sh.control.lock();
         assert_eq!(sh.relay_addr(), Some(v4));
     }
 
@@ -494,7 +484,7 @@ fn relay_addr_lock_free_fast_path_and_v6_fallback() {
     sh.set_relay_addr(None);
     assert_eq!(sh.relay_addr(), None);
     {
-        let _hold = sh.relay_addr.lock();
+        let _hold = sh.control.lock();
         assert_eq!(sh.relay_addr(), None);
     }
 }
@@ -525,12 +515,12 @@ fn session_tx_send_dgram_decoupled_from_sessions_lock() {
     let slot = SessionSlot::new(sess);
     sh.sessions.write().insert(peer_addr, slot.clone());
 
-    // Sending a datagram must not acquire `sh.sessions`, the session lock, or `sh.relay_addr`.
+    // Sending a datagram must not acquire `sh.sessions`, the session lock, or `sh.control`.
     let t1 = now + Duration::from_secs(1);
     {
         let _ss = sh.sessions.write();
         let _s = slot.inner.lock();
-        let _ra = sh.relay_addr.lock();
+        let _ra = sh.control.lock();
         tx_state.send_dgram(&keys, &mut sh.cx(), b"dgram-0", t1);
     }
 
@@ -844,7 +834,6 @@ fn alt_sessions_indexes_ipv6_data_lookup_and_prunes_on_update_and_removal() {
         host: Arc::new(DummyHost(me_id)),
         sock,
         sock6: Some(sock6),
-        own6: Mutex::new((None, Vec::new())),
         local_port,
         me: PeerInfo {
             id: me_id,
@@ -856,24 +845,15 @@ fn alt_sessions_indexes_ipv6_data_lookup_and_prunes_on_update_and_removal() {
         alt_sessions: RwLock::new(HashMap::new()),
         workers: Arc::new(Workers::default()),
         naps: Naps::default(),
-        ended: Mutex::new(Vec::new()),
-        next_gen: Mutex::new(0),
         pubs: None,
-        limit: Mutex::new(public::RateLimit::new(PUBLIC_INIT_BURST, PUBLIC_INIT_RATE)),
         max_sessions: MAX_SESSIONS,
-        blocked_addrs: Mutex::new(HashMap::new()),
-        cooldown: Mutex::new(HashMap::new()),
-        recent_blocks: Mutex::new(Vec::new()),
-        mapping: Mutex::new(None),
-        map_note: Mutex::new(None),
+        abuse: Mutex::new(AbuseGuard::new()),
+        control: Mutex::new(ControlState::default()),
         stop_mapping: AtomicBool::new(false),
-        full_logged: Mutex::new(HashSet::new()),
         room_sig: Some(RoomSig {
             key: Arc::new(public::IdentityKey::generate()),
         }),
         cookie_jar: CookieJar::new(now, COOKIE_FOR),
-        cookies: Mutex::new(public::RateLimit::new(COOKIE_BURST, COOKIE_RATE)),
-        relay_addr: Mutex::new(None),
         relay_addr_v4: AtomicU64::new(0),
         relay_room_tag: [0; 16],
         relay_token: [0; 16],

@@ -486,7 +486,7 @@ pub(super) fn disc_tick(sh: &Arc<Shared>, now: Instant) {
             }
         }
     }
-    let ended: Vec<(SocketAddr, bool)> = std::mem::take(&mut *sh.ended.lock());
+    let ended = sh.take_ended();
     let mut d = sh.disc.lock();
     let d = &mut *d;
     let local = sh.sock.local_addr().ok();

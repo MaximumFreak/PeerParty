@@ -98,7 +98,7 @@ const COOKIE_BURST: f32 = 64.0;
 const COOKIE_RATE: f32 = 32.0;
 /// How long a blocked player's address is ignored.
 const BLOCKED_FOR: Duration = Duration::from_secs(600);
-/// How many blocks remember the address they dropped (`Shared::recent_blocks`).
+/// How many blocks remember the address they dropped (`AbuseGuard::recent_blocks`).
 const RECENT_BLOCKS: usize = 64;
 /// After a block, how long keys we've never seen are refused from that player's internet
 /// address (one coming back with a new key). Known keys and friends still get in.
@@ -351,66 +351,230 @@ pub struct Status {
     pub peers: Vec<PeerStatus>,
 }
 
+/// Rate limits, temporary block/cooldown tables, and full-table log deduplication
+/// for public-session abuse protection. Always a leaf lock (Level 4).
+pub(super) struct AbuseGuard {
+    /// Handshakes per internet address (public sessions).
+    limit: public::RateLimit,
+    /// Cookies sent in all, whatever the addresses (one bucket for all addresses).
+    cookies: public::RateLimit,
+    /// Addresses of blocked players, ignored for `BLOCKED_FOR`.
+    blocked_addrs: HashMap<SocketAddr, Instant>,
+    /// Internet addresses of blocked players: no new keys from them for `NEW_KEY_COOLDOWN`.
+    cooldown: HashMap<IpAddr, Instant>,
+    /// The addresses players were dropped from when blocked (newest last, at most
+    /// `RECENT_BLOCKS`), so an unblock forgives them too.
+    recent_blocks: Vec<(String, SocketAddr)>,
+    /// Addresses whose handshake was turned away with every session in use, logged once each.
+    full_logged: HashSet<SocketAddr>,
+}
+
+impl AbuseGuard {
+    pub(super) fn new() -> Self {
+        Self {
+            limit: public::RateLimit::new(PUBLIC_INIT_BURST, PUBLIC_INIT_RATE),
+            cookies: public::RateLimit::new(COOKIE_BURST, COOKIE_RATE),
+            blocked_addrs: HashMap::new(),
+            cooldown: HashMap::new(),
+            recent_blocks: Vec::new(),
+            full_logged: HashSet::new(),
+        }
+    }
+
+    pub(super) fn allow_init(&mut self, ip: IpAddr, now: Instant) -> bool {
+        self.limit.allow(ip, now)
+    }
+
+    pub(super) fn allow_cookie(&mut self, now: Instant) -> bool {
+        self.cookies.allow(IpAddr::V4(Ipv4Addr::UNSPECIFIED), now)
+    }
+
+    pub(super) fn new_keys_cooling(&mut self, ip: IpAddr, now: Instant) -> bool {
+        self.cooldown.retain(|_, until| *until > now);
+        self.cooldown.contains_key(&public::limit_key(ip))
+    }
+
+    pub(super) fn is_blocked_addr(&mut self, addr: SocketAddr, now: Instant) -> bool {
+        self.blocked_addrs.retain(|_, until| *until > now);
+        self.blocked_addrs.contains_key(&addr)
+    }
+
+    /// Ignores a blocked player's address for a while, remembered under its fingerprint
+    /// so unblocking forgives it (whichever way the block found it).
+    pub(super) fn block_addr(&mut self, addr: SocketAddr, fp: Option<&str>, now: Instant) {
+        if let Some(fp) = fp.and_then(public::normalize_fingerprint) {
+            if self.recent_blocks.len() >= RECENT_BLOCKS {
+                self.recent_blocks.remove(0);
+            }
+            self.recent_blocks.push((fp, addr));
+        }
+        if self.blocked_addrs.len() < 4096 {
+            self.blocked_addrs.insert(addr, now + BLOCKED_FOR);
+        }
+        if self.cooldown.len() < 4096 {
+            self.cooldown
+                .insert(public::limit_key(addr.ip()), now + NEW_KEY_COOLDOWN);
+        }
+    }
+
+    /// Forgives any addresses recorded for normalized fingerprint `norm_fp`, returning
+    /// them so discovery can immediately punch them again.
+    pub(super) fn unblock_fingerprint(&mut self, norm_fp: &str) -> Vec<SocketAddr> {
+        let addrs: Vec<SocketAddr> = self
+            .recent_blocks
+            .iter()
+            .filter(|(f, _)| f == norm_fp)
+            .map(|(_, a)| *a)
+            .collect();
+        self.recent_blocks.retain(|(f, _)| f != norm_fp);
+        for a in &addrs {
+            self.blocked_addrs.remove(a);
+            self.cooldown.remove(&public::limit_key(a.ip()));
+        }
+        addrs
+    }
+
+    /// Records `addr` as having been logged for a full session table, returning `true`
+    /// the first time (bounded at 1024 entries).
+    pub(super) fn record_full_logged(&mut self, addr: SocketAddr) -> bool {
+        self.full_logged.len() < 1024 && self.full_logged.insert(addr)
+    }
+}
+
+/// Result of recording a port-mapping update under `ControlState`.
+pub(super) enum MappingUpdate {
+    /// Port mapping is shutting down; caller should remove the returned mapping outside the lock.
+    Stopped(Option<portmap::Mapping>),
+    /// Mapping note changed; caller should log and refresh discovery outside the lock.
+    Changed,
+    /// Mapping note did not change.
+    Unchanged,
+}
+
+/// Low-frequency control, reachability, and lifecycle bookkeeping shared across internet
+/// worker threads. Always a leaf lock (Level 4); never hold across network I/O or host logs.
+#[derive(Default)]
+pub(super) struct ControlState {
+    /// The port the router forwards to us.
+    pub(super) mapping: Option<portmap::Mapping>,
+    /// Human-readable status of the last port-mapping attempt.
+    pub(super) map_note: Option<String>,
+    /// Resolved address of the configured UDP relay (cold path for IPv6 and writer lock;
+    /// paired with the lock-free `Shared::relay_addr_v4` fast path).
+    pub(super) relay_addr: Option<SocketAddr>,
+    /// Cached IPv6 addresses as `F_ADDRS6` sends them, and when they were looked up.
+    own6: (Option<Instant>, Vec<SocketAddr>),
+    /// Sessions that ended since the last `disc_tick`, as `(addr, was_up)`.
+    ended: Vec<(SocketAddr, bool)>,
+    /// Monotonic session epoch counter.
+    next_gen: u64,
+}
+
+impl ControlState {
+    pub(super) fn next_epoch(&mut self) -> u64 {
+        self.next_gen += 1;
+        self.next_gen
+    }
+
+    pub(super) fn push_ended(&mut self, addr: SocketAddr, up: bool) {
+        self.ended.push((addr, up));
+    }
+
+    pub(super) fn take_ended(&mut self) -> Vec<(SocketAddr, bool)> {
+        std::mem::take(&mut self.ended)
+    }
+
+    pub(super) fn cached_own6(&self, now: Instant) -> Option<Vec<SocketAddr>> {
+        self.own6
+            .0
+            .is_some_and(|t| now.duration_since(t) < ADVERT_EVERY)
+            .then(|| self.own6.1.clone())
+    }
+
+    pub(super) fn set_own6(&mut self, now: Instant, addrs: Vec<SocketAddr>) {
+        self.own6 = (Some(now), addrs);
+    }
+
+    pub(super) fn update_mapping(
+        &mut self,
+        m: Option<portmap::Mapping>,
+        note: String,
+        stopped: bool,
+    ) -> MappingUpdate {
+        if stopped {
+            return MappingUpdate::Stopped(m);
+        }
+        self.mapping = m;
+        if self.map_note.as_deref() != Some(note.as_str()) {
+            self.map_note = Some(note);
+            MappingUpdate::Changed
+        } else {
+            MappingUpdate::Unchanged
+        }
+    }
+}
+
+/// Shared runtime state for the internet layer.
+///
+/// ## Lock ordering
+///
+/// Acquire locks strictly in ascending level order to prevent deadlocks:
+/// 1. `disc` — discovery, DHT, STUN, and relay registration state.
+/// 2. `sessions` — primary `SocketAddr -> Arc<SessionSlot>` map (read-mostly `RwLock`).
+/// 3. `SessionSlot::inner` — per-session state machine. **Never** hold `sessions` while
+///    locking `SessionSlot::inner`, and **never** acquire `sessions` while holding
+///    `SessionSlot::inner` (always clone/insert/remove the `Arc<SessionSlot>`, drop the
+///    `sessions` guard, then lock the slot).
+/// 4. Leaf locks (never acquire any other `Shared` or `SessionSlot` lock while holding one,
+///    never hold two leaf locks at once, and never hold across blocking I/O or host logs):
+///    - `alt_sessions` — secondary IPv6 `F_ADDRS6` lookup index (`RwLock`).
+///    - `abuse` — public-session rate limits, block/cooldown tables, and full-table log dedup.
+///    - `control` — port mapping, relay address cold path, cached IPv6 addresses, ended
+///      session queue, and session epoch counter.
+///
+/// `workers` and `naps` are independent lifecycle/sleep primitives that never acquire any
+/// of the locks above. Atomics (`stop`, `stop_mapping`, `relay_addr_v4`, `nat_stride`) are
+/// lock-free.
 struct Shared {
     cfg: Config,
     host: Arc<dyn Host>,
     sock: UdpSocket,
     /// IPv6 (data packets only: sessions start over IPv4), when there is one.
     sock6: Option<UdpSocket>,
-    /// Our IPv6 addresses as F_ADDRS6 sends them, and when they were looked up.
-    own6: Mutex<(Option<Instant>, Vec<SocketAddr>)>,
     local_port: u16,
     me: PeerInfo,
     room_id: [u8; 8],
     init_key: [u8; 32],
     psk: [u8; 32],
     stop: AtomicBool,
-    /// Per-session slots behind a read-mostly map lock. Lock order: never acquire
-    /// `sessions` while holding a `SessionSlot::inner` lock, and never lock a
-    /// `SessionSlot::inner` while holding `sessions` (always clone/insert/remove the
-    /// `Arc<SessionSlot>`, drop the map guard, then lock the slot).
+    /// Level 2: per-session slots behind a read-mostly map lock.
     sessions: RwLock<HashMap<SocketAddr, Arc<SessionSlot>>>,
-    /// Secondary O(1) index from a peer's advertised IPv6 alternate address (`F_ADDRS6`)
-    /// to `(primary_key, slot)` candidates. Leaf lock: never acquire `sessions` or
-    /// `SessionSlot::inner` while holding `alt_sessions`.
+    /// Level 4 (leaf): secondary O(1) index from a peer's advertised IPv6 alternate
+    /// address (`F_ADDRS6`) to `(primary_key, slot)` candidates.
     alt_sessions: RwLock<HashMap<SocketAddr, Vec<(SocketAddr, Arc<SessionSlot>)>>>,
     workers: Arc<Workers>,
     naps: Naps,
+    /// Level 1: discovery, DHT, STUN, and relay registration state.
     disc: Mutex<Disc>,
-    ended: Mutex<Vec<(SocketAddr, bool)>>,
-    next_gen: Mutex<u64>,
     /// Public sessions.
     pubs: Option<PubState>,
-    /// Handshakes per internet address (public sessions).
-    limit: Mutex<public::RateLimit>,
     max_sessions: usize,
-    /// Addresses of blocked players, ignored for a while (a leaf lock).
-    blocked_addrs: Mutex<HashMap<SocketAddr, Instant>>,
-    /// Internet addresses of blocked players: no new keys from them for a while (a leaf lock).
-    cooldown: Mutex<HashMap<IpAddr, Instant>>,
-    /// The addresses players were dropped from when blocked (newest last, at most
-    /// RECENT_BLOCKS), so an unblock forgives them too (a leaf lock).
-    recent_blocks: Mutex<Vec<(String, SocketAddr)>>,
-    /// The port the router forwards to us, and what the last try said (leaf locks).
-    mapping: Mutex<Option<portmap::Mapping>>,
-    map_note: Mutex<Option<String>>,
+    /// Level 4 (leaf): public-session abuse protection (rate limits, block/cooldown tables,
+    /// and full-table log deduplication).
+    abuse: Mutex<AbuseGuard>,
+    /// Level 4 (leaf): control, reachability, and lifecycle bookkeeping (port mapping,
+    /// relay address cold path, cached IPv6 addresses, ended queue, and epoch counter).
+    control: Mutex<ControlState>,
     /// No more mappings: stopping, or the game exits.
     stop_mapping: AtomicBool,
-    /// Addresses whose handshake was turned away with every session in use, logged once
-    /// each (a leaf lock).
-    full_logged: Mutex<HashSet<SocketAddr>>,
     /// Rooms' signing key and pins (None for public sessions, which have `pubs`).
     room_sig: Option<RoomSig>,
     /// Our sockets' ports are ours, not the game's: the typed-IP forwarder never delivers
     /// a peer's traffic to them (see `own`).
     _own: Vec<crate::own::Held>,
-    /// Public sessions' cookies (COOKIE_FOR): the rotating MAC jar and how many go out
-    /// (one bucket for all addresses).
+    /// Public sessions' stateless rotating HMAC cookie jar (`COOKIE_FOR`).
     cookie_jar: CookieJar,
-    cookies: Mutex<public::RateLimit>,
-    /// Resolved address of the configured UDP relay (cold path for IPv6 and writer lock).
-    relay_addr: Mutex<Option<SocketAddr>>,
-    /// Lock-free cache for `relay_addr` (`0` = none, bit 48 = IPv4, bit 49 = IPv6 fallback).
+    /// Lock-free cache for `control.relay_addr` (`0` = none, bit 48 = IPv4, bit 49 = IPv6 fallback).
     relay_addr_v4: AtomicU64,
     relay_room_tag: [u8; 16],
     relay_token: [u8; 16],
@@ -550,41 +714,32 @@ impl Shared {
         }
     }
     fn new_keys_cooling(&self, ip: IpAddr, now: Instant) -> bool {
-        let mut c = self.cooldown.lock();
-        c.retain(|_, until| *until > now);
-        c.contains_key(&public::limit_key(ip))
+        self.abuse.lock().new_keys_cooling(ip, now)
     }
 
     fn is_blocked_addr(&self, a: SocketAddr, now: Instant) -> bool {
-        let mut b = self.blocked_addrs.lock();
-        b.retain(|_, until| *until > now);
-        b.contains_key(&a)
+        self.abuse.lock().is_blocked_addr(a, now)
     }
 
-    /// Ignores a blocked player's address a while, remembered under its fingerprint so
-    /// unblocking forgives it (whichever way the block found it).
     fn block_addr(&self, a: SocketAddr, fp: Option<&str>, now: Instant) {
-        if let Some(fp) = fp.and_then(public::normalize_fingerprint) {
-            let mut r = self.recent_blocks.lock();
-            if r.len() >= RECENT_BLOCKS {
-                r.remove(0);
-            }
-            r.push((fp, a));
-        }
-        let mut b = self.blocked_addrs.lock();
-        if b.len() < 4096 {
-            b.insert(a, now + BLOCKED_FOR);
-        }
-        drop(b);
-        let mut c = self.cooldown.lock();
-        if c.len() < 4096 {
-            c.insert(public::limit_key(a.ip()), now + NEW_KEY_COOLDOWN);
-        }
+        self.abuse.lock().block_addr(a, fp, now);
+    }
+
+    fn allow_init(&self, ip: IpAddr, now: Instant) -> bool {
+        self.abuse.lock().allow_init(ip, now)
+    }
+
+    fn allow_cookie(&self, now: Instant) -> bool {
+        self.abuse.lock().allow_cookie(now)
+    }
+
+    fn record_full_logged(&self, addr: SocketAddr) -> bool {
+        self.abuse.lock().record_full_logged(addr)
     }
 
     pub(super) fn set_relay_addr(&self, addr: Option<SocketAddr>) {
-        let mut guard = self.relay_addr.lock();
-        *guard = addr;
+        let mut guard = self.control.lock();
+        guard.relay_addr = addr;
         self.relay_addr_v4
             .store(pack_relay_addr(addr), Ordering::Release);
     }
@@ -599,7 +754,7 @@ impl Shared {
             let port = raw as u16;
             return Some(SocketAddr::V4(SocketAddrV4::new(ip, port)));
         }
-        *self.relay_addr.lock()
+        self.control.lock().relay_addr
     }
 
     fn cx(&self) -> Ctx<'_> {
@@ -651,9 +806,8 @@ impl Shared {
         else {
             return Vec::new();
         };
-        let mut c = self.own6.lock();
-        if c.0.is_some_and(|t| now.duration_since(t) < ADVERT_EVERY) {
-            return c.1.clone();
+        if let Some(cached) = self.control.lock().cached_own6(now) {
+            return cached;
         }
         let mut v = Vec::new();
         if !crate::loopback_only()
@@ -673,14 +827,20 @@ impl Shared {
         if self.cfg.allow_private {
             v.push(SocketAddr::from((Ipv6Addr::LOCALHOST, port)));
         }
-        *c = (Some(now), v.clone());
+        self.control.lock().set_own6(now, v.clone());
         v
     }
 
     fn epoch(&self) -> u64 {
-        let mut g = self.next_gen.lock();
-        *g += 1;
-        *g
+        self.control.lock().next_epoch()
+    }
+
+    fn push_ended(&self, addr: SocketAddr, up: bool) {
+        self.control.lock().push_ended(addr, up);
+    }
+
+    pub(super) fn take_ended(&self) -> Vec<(SocketAddr, bool)> {
+        self.control.lock().take_ended()
     }
 }
 
@@ -863,7 +1023,6 @@ impl Inet {
             host,
             sock,
             sock6,
-            own6: Mutex::new((None, Vec::new())),
             local_port,
             me,
             stop: AtomicBool::new(false),
@@ -871,22 +1030,13 @@ impl Inet {
             alt_sessions: RwLock::new(HashMap::new()),
             workers: Arc::new(Workers::default()),
             naps: Naps::default(),
-            ended: Mutex::new(Vec::new()),
-            next_gen: Mutex::new(0),
             pubs,
-            limit: Mutex::new(public::RateLimit::new(PUBLIC_INIT_BURST, PUBLIC_INIT_RATE)),
             max_sessions,
-            blocked_addrs: Mutex::new(HashMap::new()),
-            cooldown: Mutex::new(HashMap::new()),
-            recent_blocks: Mutex::new(Vec::new()),
-            mapping: Mutex::new(None),
-            map_note: Mutex::new(None),
+            abuse: Mutex::new(AbuseGuard::new()),
+            control: Mutex::new(ControlState::default()),
             stop_mapping: AtomicBool::new(false),
-            full_logged: Mutex::new(HashSet::new()),
             room_sig,
             cookie_jar: CookieJar::new(now, COOKIE_FOR),
-            cookies: Mutex::new(public::RateLimit::new(COOKIE_BURST, COOKIE_RATE)),
-            relay_addr: Mutex::new(None),
             relay_addr_v4: AtomicU64::new(0),
             relay_room_tag,
             relay_token,
@@ -974,7 +1124,7 @@ impl Inet {
             }
             st.candidates = d.cands.len();
         }
-        st.port_map = self.sh.map_note.lock().clone();
+        st.port_map = self.sh.control.lock().map_note.clone();
         let slots: Vec<Arc<SessionSlot>> = self.sh.sessions.read().values().cloned().collect();
         st.peers = slots
             .iter()
@@ -1013,38 +1163,28 @@ impl Inet {
         };
         let removed = p.blocked.remove(fp)?;
         let norm = public::normalize_fingerprint(fp).unwrap_or_default();
-        let addrs: Vec<SocketAddr> = {
-            let mut r = self.sh.recent_blocks.lock();
-            let addrs = r
-                .iter()
-                .filter(|(f, _)| *f == norm)
-                .map(|(_, a)| *a)
-                .collect();
-            r.retain(|(f, _)| *f != norm);
-            addrs
-        };
+        let addrs = self.sh.abuse.lock().unblock_fingerprint(&norm);
         let now = Instant::now();
-        for a in &addrs {
-            self.sh.blocked_addrs.lock().remove(a);
-            self.sh.cooldown.lock().remove(&public::limit_key(a.ip()));
-            let mut d = self.sh.disc.lock();
-            d.banned.remove(a);
-            // Punched again now, not when its schedule from before the block comes round
-            // (a punch's PUNCH_FOR, or a back-off): the player is back at once even if
-            // its own side has backed off or given up on us.
-            let given_up = d.given_up.remove(a).is_some();
-            match d.cands.get_mut(a) {
-                Some(c) => {
-                    c.next_try = now;
-                    c.fails = 0;
-                }
-                None if given_up => {
-                    d.cands.insert(*a, disc::Cand::new(true, now));
-                }
-                None => {}
-            }
-        }
         if !addrs.is_empty() {
+            let mut d = self.sh.disc.lock();
+            for a in &addrs {
+                d.banned.remove(a);
+                // Punched again now, not when its schedule from before the block comes round
+                // (a punch's PUNCH_FOR, or a back-off): the player is back at once even if
+                // its own side has backed off or given up on us.
+                let given_up = d.given_up.remove(a).is_some();
+                match d.cands.get_mut(a) {
+                    Some(c) => {
+                        c.next_try = now;
+                        c.fails = 0;
+                    }
+                    None if given_up => {
+                        d.cands.insert(*a, disc::Cand::new(true, now));
+                    }
+                    None => {}
+                }
+            }
+            drop(d);
             self.sh.log(&format!(
                 "unblocked {norm}: punching its {} address(es) again now",
                 addrs.len()
@@ -1061,9 +1201,12 @@ impl Inet {
     /// Deletes the router's port mapping (the game is exiting). Never blocks on a lock.
     pub fn release_port_map(&self) {
         self.sh.stop_mapping.store(true, Ordering::Relaxed);
-        if let Some(mut m) = self.sh.mapping.try_lock()
-            && let Some(m) = m.take()
-        {
+        let mapping = self
+            .sh
+            .control
+            .try_lock()
+            .and_then(|mut c| c.mapping.take());
+        if let Some(m) = mapping {
             m.remove();
         }
     }
@@ -1360,7 +1503,7 @@ fn run(sh: &Arc<Shared>, acts: &mut ActBuf) {
                 }
             }
             Act::Log(s) => sh.log(&s),
-            Act::Ended(addr, up) => sh.ended.lock().push((addr, up)),
+            Act::Ended(addr, up) => sh.push_ended(addr, up),
             Act::Heard(addr) => {
                 let now = Instant::now();
                 let mut d = sh.disc.lock();
@@ -2218,5 +2361,60 @@ mod tests {
         crate::sys::recv_batch_nonblocking(&rx, &mut bufs, 0, &mut batch);
         assert!(batch.is_empty());
         assert!(t0.elapsed() < Duration::from_millis(100));
+    }
+
+    #[test]
+    fn abuse_guard_blocks_cools_and_unblocks_atomically() {
+        let mut g = AbuseGuard::new();
+        let now = Instant::now();
+        let addr: SocketAddr = "198.51.100.7:4100".parse().unwrap();
+        let fp = public::IdentityKey::generate().fingerprint();
+
+        assert!(!g.is_blocked_addr(addr, now));
+        assert!(!g.new_keys_cooling(addr.ip(), now));
+        assert!(g.record_full_logged(addr));
+        assert!(!g.record_full_logged(addr));
+
+        g.block_addr(addr, Some(&fp), now);
+        assert!(g.is_blocked_addr(addr, now));
+        assert!(g.new_keys_cooling(addr.ip(), now));
+
+        let norm = public::normalize_fingerprint(&fp).unwrap();
+        assert_eq!(g.unblock_fingerprint(&norm), vec![addr]);
+        assert!(!g.is_blocked_addr(addr, now));
+        assert!(!g.new_keys_cooling(addr.ip(), now));
+        assert!(g.unblock_fingerprint(&norm).is_empty());
+    }
+
+    #[test]
+    fn control_state_tracks_epochs_ended_and_mapping_notes() {
+        let mut c = ControlState::default();
+        assert_eq!(c.next_epoch(), 1);
+        assert_eq!(c.next_epoch(), 2);
+
+        let a: SocketAddr = "198.51.100.8:5000".parse().unwrap();
+        c.push_ended(a, true);
+        assert_eq!(c.take_ended(), vec![(a, true)]);
+        assert!(c.take_ended().is_empty());
+
+        let now = Instant::now();
+        assert_eq!(c.cached_own6(now), None);
+        let v6: SocketAddr = "[2001:db8::1]:5000".parse().unwrap();
+        c.set_own6(now, vec![v6]);
+        assert_eq!(c.cached_own6(now), Some(vec![v6]));
+        assert_eq!(c.cached_own6(now + ADVERT_EVERY), None);
+
+        assert!(matches!(
+            c.update_mapping(None, "none (test)".into(), false),
+            MappingUpdate::Changed
+        ));
+        assert!(matches!(
+            c.update_mapping(None, "none (test)".into(), false),
+            MappingUpdate::Unchanged
+        ));
+        assert!(matches!(
+            c.update_mapping(None, "none (other)".into(), true),
+            MappingUpdate::Stopped(None)
+        ));
     }
 }
