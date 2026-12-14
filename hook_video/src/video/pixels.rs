@@ -21,7 +21,6 @@ use peerparty_protocol::ipc::SurfaceMsg;
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
 
 use super::capture::{self, D3d11Ring, Kind, private_device, typeless};
-use super::com::vcall;
 use crate::log;
 
 /// One generation's pixel file, mapped for writing. The file goes when its last handle
@@ -396,18 +395,10 @@ impl CpuFrames {
         match &mut self.target {
             Target::Textures(r) => {
                 let Some(slot) = r.pick() else { return false };
-                // ID3D11DeviceContext::UpdateSubresource is slot 48.
-                vcall!(
-                    r.ctx,
-                    48,
-                    fn(usize, u32, usize, *const u8, u32, u32) -> (),
-                    r.textures[slot],
-                    0,
-                    0,
-                    bits,
-                    pitch as u32,
-                    0
-                );
+                unsafe {
+                    r.ctx
+                        .update_subresource(&r.textures[slot], 0, bits.cast(), pitch as u32, 0);
+                }
                 r.finish(slot);
                 true
             }
@@ -468,17 +459,15 @@ impl CpuFrames {
                         )
                     };
                 }
-                vcall!(
-                    r.ctx,
-                    48,
-                    fn(usize, u32, usize, *const u8, u32, u32) -> (),
-                    r.textures[slot],
-                    0,
-                    0,
-                    scratch.as_ptr(),
-                    row as u32,
-                    0
-                );
+                unsafe {
+                    r.ctx.update_subresource(
+                        &r.textures[slot],
+                        0,
+                        scratch.as_ptr().cast(),
+                        row as u32,
+                        0,
+                    );
+                }
                 r.finish(slot);
                 true
             }

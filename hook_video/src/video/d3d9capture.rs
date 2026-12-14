@@ -567,14 +567,10 @@ impl D3d9Capture {
                 Way::On12 { .. } => true,
                 Way::Shared { ring, .. } => match ring.pick() {
                     Some(slot) => {
-                        // ID3D11DeviceContext::CopyResource is slot 47.
-                        vcall!(
-                            ring.ctx,
-                            47,
-                            fn(usize, usize) -> (),
-                            ring.textures[slot],
-                            c.other
-                        );
+                        unsafe {
+                            ring.ctx
+                                .copy_resource_from_raw(&ring.textures[slot], c.other)
+                        };
                         ring.finish(slot);
                         true
                     }

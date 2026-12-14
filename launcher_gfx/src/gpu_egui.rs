@@ -178,19 +178,15 @@ mod d3d11 {
     use std::collections::HashMap;
 
     use eframe::egui;
+    use peerparty_base::com::d3d11::{
+        ID3D11BlendState, ID3D11Buffer, ID3D11DepthStencilState, ID3D11Device, ID3D11DeviceContext,
+        ID3D11InputLayout, ID3D11PixelShader, ID3D11RasterizerState, ID3D11SamplerState,
+        ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader, ID3DBlob, InputElementDesc,
+        Texture2dDesc,
+    };
+    use peerparty_base::com::{ComPtr, ComRef};
 
     use super::{EguiLayer, EguiTextureCache};
-    use peerparty_launcher_rt::os::windows::com_release as release;
-
-    /// Calls method `slot` of COM object `obj` (stdcall, `this` first).
-    macro_rules! vcall {
-        ($obj:expr, $slot:expr, fn($($t:ty),*) -> $r:ty $(, $arg:expr)* $(,)?) => {{
-            let obj = $obj as usize;
-            let vt = unsafe { *(obj as *const *const usize) };
-            let f: unsafe extern "system" fn(usize $(, $t)*) -> $r = unsafe { std::mem::transmute(*vt.add($slot)) };
-            unsafe { f(obj $(, $arg)*) }
-        }};
-    }
 
     const EGUI_HLSL: &str = r#"
 cbuffer EguiParams : register(b0) {
@@ -254,18 +250,11 @@ float4 egui_ps(VsOut i) : SV_Target {
     }
 
     struct GpuTex {
-        tex: usize,
-        srv: usize,
+        srv: ComPtr<ID3D11ShaderResourceView>,
+        tex: ComPtr<ID3D11Texture2D>,
         width: u32,
         height: u32,
         rev: u64,
-    }
-
-    impl Drop for GpuTex {
-        fn drop(&mut self) {
-            release(self.srv);
-            release(self.tex);
-        }
     }
 
     struct DrawBatch {
@@ -281,68 +270,46 @@ float4 egui_ps(VsOut i) : SV_Target {
     /// whenever the UI layer is static.
     #[derive(Default)]
     struct LayerMesh {
-        vb: usize,
-        vb_cap: usize,
-        ib: usize,
+        ib: Option<ComPtr<ID3D11Buffer>>,
         ib_cap: usize,
+        vb: Option<ComPtr<ID3D11Buffer>>,
+        vb_cap: usize,
         batches: Vec<DrawBatch>,
         /// `(layer_rev, target_w, target_h)` for the cached VB/IB/batches (`layer_rev == 0` disables caching).
         cached_key: (u64, u32, u32),
     }
 
     impl LayerMesh {
-        fn release(&mut self) {
-            release(self.ib);
-            release(self.vb);
-            self.ib = 0;
-            self.vb = 0;
-            self.ib_cap = 0;
-            self.vb_cap = 0;
-            self.batches.clear();
-            self.cached_key = (0, 0, 0);
-        }
-
-        fn ensure_buffers(&mut self, dev: usize, verts: usize, idxs: usize) -> bool {
+        fn ensure_buffers(
+            &mut self,
+            dev: &ComPtr<ID3D11Device>,
+            verts: usize,
+            idxs: usize,
+        ) -> bool {
             if verts > self.vb_cap {
-                release(self.vb);
-                self.vb = 0;
+                self.vb = None;
                 let cap = verts.next_power_of_two().max(1024);
                 let bytes = (cap * std::mem::size_of::<GpuVertex>()) as u32;
                 // D3D11_USAGE_DYNAMIC = 2, D3D11_BIND_VERTEX_BUFFER = 1, D3D11_CPU_ACCESS_WRITE = 0x10000.
                 let desc: [u32; 6] = [bytes, 2, 1, 0x10000, 0, 0];
-                if vcall!(
-                    dev,
-                    3,
-                    fn(*const u32, usize, *mut usize) -> i32,
-                    desc.as_ptr(),
-                    0,
-                    &mut self.vb
-                ) < 0
-                {
+                let Ok(vb) = dev.create_buffer(&desc) else {
                     self.vb_cap = 0;
                     return false;
-                }
+                };
+                self.vb = Some(vb);
                 self.vb_cap = cap;
             }
             if idxs > self.ib_cap {
-                release(self.ib);
-                self.ib = 0;
+                self.ib = None;
                 let cap = idxs.next_power_of_two().max(2048);
                 let bytes = (cap * std::mem::size_of::<u32>()) as u32;
                 // D3D11_USAGE_DYNAMIC = 2, D3D11_BIND_INDEX_BUFFER = 2, D3D11_CPU_ACCESS_WRITE = 0x10000.
                 let desc: [u32; 6] = [bytes, 2, 2, 0x10000, 0, 0];
-                if vcall!(
-                    dev,
-                    3,
-                    fn(*const u32, usize, *mut usize) -> i32,
-                    desc.as_ptr(),
-                    0,
-                    &mut self.ib
-                ) < 0
-                {
+                let Ok(ib) = dev.create_buffer(&desc) else {
                     self.ib_cap = 0;
                     return false;
-                }
+                };
+                self.ib = Some(ib);
                 self.ib_cap = cap;
             }
             true
@@ -352,30 +319,18 @@ float4 egui_ps(VsOut i) : SV_Target {
     /// Per-device D3D11 pipeline and dynamic vertex/index/texture caches for rendering
     /// `egui` tessellated meshes on the compositor swap chain.
     pub struct D3d11Egui {
-        vs: usize,
-        ps: usize,
-        layout: usize,
-        cb: usize,
-        last_params: Option<[u32; 4]>,
+        /// GPU textures mirrored per layer namespace (`0` = underlay, `1` = overlay).
+        textures: [HashMap<egui::TextureId, GpuTex>; 2],
         /// Per-layer cached vertex/index buffers & coalesced draw batches (`0` = underlay, `1` = overlay).
         meshes: [LayerMesh; 2],
+        cb: ComPtr<ID3D11Buffer>,
+        layout: ComPtr<ID3D11InputLayout>,
+        ps: ComPtr<ID3D11PixelShader>,
+        vs: ComPtr<ID3D11VertexShader>,
+        last_params: Option<[u32; 4]>,
         /// Reusable CPU staging scratch buffers (zero steady-state allocs even on UI redraws).
         verts_scratch: Vec<GpuVertex>,
         idxs_scratch: Vec<u32>,
-        /// GPU textures mirrored per layer namespace (`0` = underlay, `1` = overlay).
-        textures: [HashMap<egui::TextureId, GpuTex>; 2],
-    }
-
-    impl Drop for D3d11Egui {
-        fn drop(&mut self) {
-            self.textures[0].clear();
-            self.textures[1].clear();
-            self.meshes[0].release();
-            self.meshes[1].release();
-            for o in [self.cb, self.layout, self.ps, self.vs] {
-                release(o);
-            }
-        }
     }
 
     fn compile_egui(entry: &std::ffi::CStr, target: &std::ffi::CStr) -> Option<Vec<u8>> {
@@ -414,39 +369,22 @@ float4 egui_ps(VsOut i) : SV_Target {
                 &mut errors,
             )
         };
-        release(errors);
-        if hr < 0 || code == 0 {
+        let _errors = unsafe { ComPtr::<ID3DBlob>::from_raw(errors) };
+        if hr < 0 {
             return None;
         }
-        let p = vcall!(code, 3, fn() -> *const u8);
-        let n = vcall!(code, 4, fn() -> usize);
-        let out = unsafe { std::slice::from_raw_parts(p, n) }.to_vec();
-        release(code);
-        Some(out)
-    }
-
-    #[repr(C)]
-    struct InputElemDesc {
-        semantic_name: *const i8,
-        semantic_index: u32,
-        format: u32,
-        input_slot: u32,
-        aligned_byte_offset: u32,
-        input_slot_class: u32,
-        instance_data_step_rate: u32,
+        let code = unsafe { ComPtr::<ID3DBlob>::from_raw(code) }?;
+        Some(code.as_bytes().to_vec())
     }
 
     impl D3d11Egui {
         pub fn new(dev: usize) -> Option<D3d11Egui> {
+            let dev = unsafe { ComRef::<ID3D11Device>::from_raw(dev) }?;
             let vs_bc = compile_egui(c"egui_vs", c"vs_4_0")?;
             let ps_bc = compile_egui(c"egui_ps", c"ps_4_0")?;
-            let mut vs = 0usize;
-            let mut ps = 0usize;
-            let mut layout = 0usize;
-            let mut cb = 0usize;
             // DXGI_FORMAT_R32G32_FLOAT = 16, DXGI_FORMAT_R8G8B8A8_UNORM = 28.
             let elems = [
-                InputElemDesc {
+                InputElementDesc {
                     semantic_name: c"POSITION".as_ptr(),
                     semantic_index: 0,
                     format: 16,
@@ -455,7 +393,7 @@ float4 egui_ps(VsOut i) : SV_Target {
                     input_slot_class: 0,
                     instance_data_step_rate: 0,
                 },
-                InputElemDesc {
+                InputElementDesc {
                     semantic_name: c"TEXCOORD".as_ptr(),
                     semantic_index: 0,
                     format: 16,
@@ -464,7 +402,7 @@ float4 egui_ps(VsOut i) : SV_Target {
                     input_slot_class: 0,
                     instance_data_step_rate: 0,
                 },
-                InputElemDesc {
+                InputElementDesc {
                     semantic_name: c"COLOR".as_ptr(),
                     semantic_index: 0,
                     format: 28,
@@ -475,58 +413,20 @@ float4 egui_ps(VsOut i) : SV_Target {
                 },
             ];
             let cb_desc: [u32; 6] = [std::mem::size_of::<EguiParams>() as u32, 0, 0x4, 0, 0, 0];
-            let ok = vcall!(
-                dev,
-                12,
-                fn(*const u8, usize, usize, *mut usize) -> i32,
-                vs_bc.as_ptr(),
-                vs_bc.len(),
-                0,
-                &mut vs
-            ) >= 0
-                && vcall!(
-                    dev,
-                    15,
-                    fn(*const u8, usize, usize, *mut usize) -> i32,
-                    ps_bc.as_ptr(),
-                    ps_bc.len(),
-                    0,
-                    &mut ps
-                ) >= 0
-                && vcall!(
-                    dev,
-                    11,
-                    fn(*const InputElemDesc, u32, *const u8, usize, *mut usize) -> i32,
-                    elems.as_ptr(),
-                    elems.len() as u32,
-                    vs_bc.as_ptr(),
-                    vs_bc.len(),
-                    &mut layout
-                ) >= 0
-                && vcall!(
-                    dev,
-                    3,
-                    fn(*const u32, usize, *mut usize) -> i32,
-                    cb_desc.as_ptr(),
-                    0,
-                    &mut cb
-                ) >= 0;
-            if !ok {
-                for o in [cb, layout, ps, vs] {
-                    release(o);
-                }
-                return None;
-            }
+            let vs = dev.create_vertex_shader(&vs_bc).ok()?;
+            let ps = dev.create_pixel_shader(&ps_bc).ok()?;
+            let layout = dev.create_input_layout(&elems, &vs_bc).ok()?;
+            let cb = dev.create_buffer(&cb_desc).ok()?;
             Some(D3d11Egui {
-                vs,
-                ps,
-                layout,
-                cb,
-                last_params: None,
+                textures: [HashMap::new(), HashMap::new()],
                 meshes: [LayerMesh::default(), LayerMesh::default()],
+                cb,
+                layout,
+                ps,
+                vs,
+                last_params: None,
                 verts_scratch: Vec::new(),
                 idxs_scratch: Vec::new(),
-                textures: [HashMap::new(), HashMap::new()],
             })
         }
 
@@ -540,7 +440,13 @@ float4 egui_ps(VsOut i) : SV_Target {
             }
         }
 
-        fn sync_textures(&mut self, dev: usize, ctx: usize, ns: usize, cache: &EguiTextureCache) {
+        fn sync_textures(
+            &mut self,
+            dev: &ComPtr<ID3D11Device>,
+            ctx: &ComPtr<ID3D11DeviceContext>,
+            ns: usize,
+            cache: &EguiTextureCache,
+        ) {
             let map = &mut self.textures[ns];
             map.retain(|id, _| cache.get(id).is_some());
             for (&id, c) in cache.iter() {
@@ -557,64 +463,45 @@ float4 egui_ps(VsOut i) : SV_Target {
                     && existing.width == c.width
                     && existing.height == c.height
                 {
-                    vcall!(
-                        ctx,
-                        48,
-                        fn(usize, u32, usize, *const u8, u32, u32) -> (),
-                        existing.tex,
-                        0,
-                        0,
-                        c.rgba.as_ptr(),
-                        c.width * 4,
-                        0
-                    );
+                    unsafe {
+                        ctx.update_subresource(
+                            &existing.tex,
+                            0,
+                            c.rgba.as_ptr().cast(),
+                            c.width * 4,
+                            0,
+                        );
+                    }
                     existing.rev = c.rev;
                     continue;
                 }
                 // DXGI_FORMAT_R8G8B8A8_UNORM = 28, DEFAULT = 0, SHADER_RESOURCE = 0x8.
-                let desc: [u32; 11] = [c.width, c.height, 1, 1, 28, 1, 0, 0, 0x8, 0, 0];
-                #[repr(C)]
-                struct SubData {
-                    mem: *const u8,
-                    pitch: u32,
-                    slice_pitch: u32,
-                }
-                let init = SubData {
-                    mem: c.rgba.as_ptr(),
-                    pitch: c.width * 4,
-                    slice_pitch: 0,
+                let desc = Texture2dDesc {
+                    width: c.width,
+                    height: c.height,
+                    mip_levels: 1,
+                    array_size: 1,
+                    format: 28,
+                    sample_count: 1,
+                    sample_quality: 0,
+                    usage: 0,
+                    bind_flags: 0x8,
+                    cpu_access: 0,
+                    misc: 0,
                 };
-                let (mut tex, mut srv) = (0usize, 0usize);
-                if vcall!(
-                    dev,
-                    5,
-                    fn(*const u32, *const SubData, *mut usize) -> i32,
-                    desc.as_ptr(),
-                    &init,
-                    &mut tex
-                ) >= 0
-                    && vcall!(
-                        dev,
-                        7,
-                        fn(usize, usize, *mut usize) -> i32,
-                        tex,
-                        0,
-                        &mut srv
-                    ) >= 0
+                if let Ok(tex) = dev.create_texture_2d(&desc, Some((&c.rgba, c.width * 4)))
+                    && let Ok(srv) = dev.create_shader_resource_view(&tex)
                 {
                     map.insert(
                         id,
                         GpuTex {
-                            tex,
                             srv,
+                            tex,
                             width: c.width,
                             height: c.height,
                             rev: c.rev,
                         },
                     );
-                } else {
-                    release(srv);
-                    release(tex);
                 }
             }
         }
@@ -675,12 +562,19 @@ float4 egui_ps(VsOut i) : SV_Target {
             if target_size.0 == 0 || target_size.1 == 0 || layer.shapes.is_empty() {
                 return;
             }
-            self.sync_textures(dev, ctx, ns, cache);
+            let (Some(dev), Some(ctx)) =
+                (unsafe { ComRef::<ID3D11Device>::from_raw(dev) }, unsafe {
+                    ComRef::<ID3D11DeviceContext>::from_raw(ctx)
+                })
+            else {
+                return;
+            };
+            self.sync_textures(&dev, &ctx, ns, cache);
             let cache_key = (layer_rev, target_size.0, target_size.1);
             let hit = layer_rev != 0
                 && self.meshes[ns].cached_key == cache_key
-                && self.meshes[ns].vb != 0
-                && self.meshes[ns].ib != 0;
+                && self.meshes[ns].vb.is_some()
+                && self.meshes[ns].ib.is_some();
             if !hit {
                 let ppp = layer.pixels_per_point.max(0.25);
                 self.verts_scratch.clear();
@@ -737,7 +631,7 @@ float4 egui_ps(VsOut i) : SV_Target {
                 }
                 if mesh_slot.batches.is_empty()
                     || !mesh_slot.ensure_buffers(
-                        dev,
+                        &dev,
                         self.verts_scratch.len(),
                         self.idxs_scratch.len(),
                     )
@@ -745,57 +639,43 @@ float4 egui_ps(VsOut i) : SV_Target {
                     mesh_slot.cached_key = (0, 0, 0);
                     return;
                 }
-                // Upload vertex and index data once per revision with WRITE_DISCARD (4).
-                let mut mapped = [0usize; 2];
-                if vcall!(
-                    ctx,
-                    14,
-                    fn(usize, u32, u32, u32, *mut [usize; 2]) -> i32,
-                    mesh_slot.vb,
-                    0,
-                    4,
-                    0,
-                    &mut mapped
-                ) < 0
-                {
+                let (Some(vb), Some(ib)) = (mesh_slot.vb.as_ref(), mesh_slot.ib.as_ref()) else {
                     mesh_slot.cached_key = (0, 0, 0);
                     return;
-                }
+                };
+                // Upload vertex and index data once per revision with WRITE_DISCARD (4).
+                let Ok(mapped) = ctx.map(vb, 0, 4, 0) else {
+                    mesh_slot.cached_key = (0, 0, 0);
+                    return;
+                };
                 unsafe {
                     std::ptr::copy_nonoverlapping(
                         self.verts_scratch.as_ptr(),
-                        mapped[0] as *mut GpuVertex,
+                        mapped.data.cast::<GpuVertex>(),
                         self.verts_scratch.len(),
                     );
                 }
-                vcall!(ctx, 15, fn(usize, u32) -> (), mesh_slot.vb, 0);
+                ctx.unmap(vb, 0);
 
-                if vcall!(
-                    ctx,
-                    14,
-                    fn(usize, u32, u32, u32, *mut [usize; 2]) -> i32,
-                    mesh_slot.ib,
-                    0,
-                    4,
-                    0,
-                    &mut mapped
-                ) < 0
-                {
+                let Ok(mapped) = ctx.map(ib, 0, 4, 0) else {
                     mesh_slot.cached_key = (0, 0, 0);
                     return;
-                }
+                };
                 unsafe {
                     std::ptr::copy_nonoverlapping(
                         self.idxs_scratch.as_ptr(),
-                        mapped[0] as *mut u32,
+                        mapped.data.cast::<u32>(),
                         self.idxs_scratch.len(),
                     );
                 }
-                vcall!(ctx, 15, fn(usize, u32) -> (), mesh_slot.ib, 0);
+                ctx.unmap(ib, 0);
                 mesh_slot.cached_key = cache_key;
             }
 
             let mesh_slot = &self.meshes[ns];
+            let (Some(vb), Some(ib)) = (mesh_slot.vb.as_ref(), mesh_slot.ib.as_ref()) else {
+                return;
+            };
             if mesh_slot.batches.is_empty() {
                 return;
             }
@@ -811,19 +691,22 @@ float4 egui_ps(VsOut i) : SV_Target {
                     sdr_white,
                     output_hdr: u32::from(hdr),
                 };
-                vcall!(
-                    ctx,
-                    48,
-                    fn(usize, u32, usize, *const EguiParams, u32, u32) -> (),
-                    self.cb,
-                    0,
-                    0,
-                    &params,
-                    0,
-                    0
-                );
+                unsafe {
+                    ctx.update_subresource(
+                        &self.cb,
+                        0,
+                        (&params as *const EguiParams).cast(),
+                        0,
+                        0,
+                    );
+                }
                 self.last_params = Some(params_key);
             }
+
+            let blend = unsafe { ComRef::<ID3D11BlendState>::from_raw(blend) };
+            let raster = unsafe { ComRef::<ID3D11RasterizerState>::from_raw(raster_scissor) };
+            let depth = unsafe { ComRef::<ID3D11DepthStencilState>::from_raw(depth) };
+            let sampler = unsafe { ComRef::<ID3D11SamplerState>::from_raw(sampler) };
 
             let vp: [f32; 6] = [
                 0.0,
@@ -833,38 +716,20 @@ float4 egui_ps(VsOut i) : SV_Target {
                 0.0,
                 1.0,
             ];
-            vcall!(ctx, 44, fn(u32, *const [f32; 6]) -> (), 1, &vp);
-            vcall!(
-                ctx,
-                35,
-                fn(usize, *const f32, u32) -> (),
-                blend,
-                [0f32; 4].as_ptr(),
-                0xffff_ffff
-            );
-            vcall!(ctx, 36, fn(usize, u32) -> (), depth, 0);
-            vcall!(ctx, 43, fn(usize) -> (), raster_scissor);
-            vcall!(ctx, 17, fn(usize) -> (), self.layout);
-            vcall!(ctx, 24, fn(u32) -> (), 4); // D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST
+            ctx.rs_set_viewport(&vp);
+            ctx.om_set_blend_state(blend.as_deref(), &[0f32; 4], 0xffff_ffff);
+            ctx.om_set_depth_stencil_state(depth.as_deref(), 0);
+            ctx.rs_set_state(raster.as_deref());
+            ctx.ia_set_input_layout(&self.layout);
+            ctx.ia_set_primitive_topology(4); // D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST
             let stride = std::mem::size_of::<GpuVertex>() as u32;
-            let offset = 0u32;
-            // IASetVertexBuffers (18), IASetIndexBuffer (19, R32_UINT = 42).
-            vcall!(
-                ctx,
-                18,
-                fn(u32, u32, *const usize, *const u32, *const u32) -> (),
-                0,
-                1,
-                &mesh_slot.vb,
-                &stride,
-                &offset
-            );
-            vcall!(ctx, 19, fn(usize, u32, u32) -> (), mesh_slot.ib, 42, 0);
-            vcall!(ctx, 11, fn(usize, usize, u32) -> (), self.vs, 0, 0);
-            vcall!(ctx, 9, fn(usize, usize, u32) -> (), self.ps, 0, 0);
-            vcall!(ctx, 7, fn(u32, u32, *const usize) -> (), 0, 1, &self.cb); // VSSetConstantBuffers
-            vcall!(ctx, 16, fn(u32, u32, *const usize) -> (), 0, 1, &self.cb); // PSSetConstantBuffers
-            vcall!(ctx, 10, fn(u32, u32, *const usize) -> (), 0, 1, &sampler);
+            ctx.ia_set_vertex_buffer(0, vb, stride, 0);
+            ctx.ia_set_index_buffer(ib, 42, 0); // DXGI_FORMAT_R32_UINT = 42
+            ctx.vs_set_shader(&self.vs);
+            ctx.ps_set_shader(&self.ps);
+            ctx.vs_set_constant_buffer(0, &self.cb);
+            ctx.ps_set_constant_buffer(0, &self.cb);
+            ctx.ps_set_sampler(0, sampler.as_deref());
 
             let map = &self.textures[ns];
             let mut bound_tex: Option<egui::TextureId> = None;
@@ -874,26 +739,17 @@ float4 egui_ps(VsOut i) : SV_Target {
                     continue;
                 };
                 if bound_scissor != Some(b.scissor) {
-                    vcall!(ctx, 45, fn(u32, *const [i32; 4]) -> (), 1, &b.scissor);
+                    ctx.rs_set_scissor_rect(Some(&b.scissor));
                     bound_scissor = Some(b.scissor);
                 }
                 if bound_tex != Some(b.tex_id) {
-                    vcall!(ctx, 8, fn(u32, u32, *const usize) -> (), 0, 1, &tex.srv);
+                    ctx.ps_set_shader_resource(0, Some(&tex.srv));
                     bound_tex = Some(b.tex_id);
                 }
-                // ID3D11DeviceContext::DrawIndexed is slot 12.
-                vcall!(
-                    ctx,
-                    12,
-                    fn(u32, u32, i32) -> (),
-                    b.index_count,
-                    b.index_start,
-                    b.base_vertex
-                );
+                ctx.draw_indexed(b.index_count, b.index_start, b.base_vertex);
             }
-            let null = 0usize;
-            vcall!(ctx, 8, fn(u32, u32, *const usize) -> (), 0, 1, &null);
-            vcall!(ctx, 45, fn(u32, usize) -> (), 0, 0);
+            ctx.ps_set_shader_resource(0, None);
+            ctx.rs_set_scissor_rect(None);
         }
     }
 
@@ -924,7 +780,7 @@ float4 egui_ps(VsOut i) : SV_Target {
                         .expect("d3d11"),
                 )
             };
-            let (mut dev, mut ctx, mut fl) = (0usize, 0usize, 0u32);
+            let (mut dev_raw, mut ctx_raw, mut fl) = (0usize, 0usize, 0u32);
             // D3D_DRIVER_TYPE_WARP = 5, D3D11_SDK_VERSION = 7.
             assert!(
                 unsafe {
@@ -936,14 +792,17 @@ float4 egui_ps(VsOut i) : SV_Target {
                         std::ptr::null(),
                         0,
                         7,
-                        &mut dev,
+                        &mut dev_raw,
                         &mut fl,
-                        &mut ctx,
+                        &mut ctx_raw,
                     )
                 } >= 0
             );
+            let dev = unsafe { ComPtr::<ID3D11Device>::from_raw(dev_raw) }.expect("d3d11 dev");
+            let ctx =
+                unsafe { ComPtr::<ID3D11DeviceContext>::from_raw(ctx_raw) }.expect("d3d11 ctx");
 
-            let mut egui_gpu = D3d11Egui::new(dev).expect("compile egui shaders");
+            let mut egui_gpu = D3d11Egui::new(dev.as_raw()).expect("compile egui shaders");
 
             // Build shared blend, raster_scissor, depth, sampler states.
             let mut blend_desc = [0u32; 2 + 8 * 8];
@@ -965,43 +824,14 @@ float4 egui_ps(VsOut i) : SV_Target {
             smp_desc[5] = 1;
             smp_desc[6] = 1;
             smp_desc[12] = f32::MAX.to_bits();
-            let (mut blend, mut raster, mut depth, mut sampler) = (0usize, 0usize, 0usize, 0usize);
-            assert!(
-                vcall!(
-                    dev,
-                    20,
-                    fn(*const u32, *mut usize) -> i32,
-                    blend_desc.as_ptr(),
-                    &mut blend
-                ) >= 0
-            );
-            assert!(
-                vcall!(
-                    dev,
-                    21,
-                    fn(*const u32, *mut usize) -> i32,
-                    depth_desc.as_ptr(),
-                    &mut depth
-                ) >= 0
-            );
-            assert!(
-                vcall!(
-                    dev,
-                    22,
-                    fn(*const u32, *mut usize) -> i32,
-                    raster_desc.as_ptr(),
-                    &mut raster
-                ) >= 0
-            );
-            assert!(
-                vcall!(
-                    dev,
-                    23,
-                    fn(*const u32, *mut usize) -> i32,
-                    smp_desc.as_ptr(),
-                    &mut sampler
-                ) >= 0
-            );
+            let blend = dev.create_blend_state(&blend_desc).expect("blend state");
+            let depth = dev
+                .create_depth_stencil_state(&depth_desc)
+                .expect("depth state");
+            let raster = dev
+                .create_rasterizer_state(&raster_desc)
+                .expect("raster state");
+            let sampler = dev.create_sampler_state(&smp_desc).expect("sampler state");
 
             // Generate a real egui frame with a solid white box.
             let ectx = egui::Context::default();
@@ -1028,137 +858,96 @@ float4 egui_ps(VsOut i) : SV_Target {
                 pixels_per_point: 1.0,
             };
 
+            let make_rt_desc = |format: u32| Texture2dDesc {
+                width: 128,
+                height: 128,
+                mip_levels: 1,
+                array_size: 1,
+                format,
+                sample_count: 1,
+                sample_quality: 0,
+                usage: 0,
+                bind_flags: 0x20,
+                cpu_access: 0,
+                misc: 0,
+            };
+            let make_stg_desc = |format: u32| Texture2dDesc {
+                width: 128,
+                height: 128,
+                mip_levels: 1,
+                array_size: 1,
+                format,
+                sample_count: 1,
+                sample_quality: 0,
+                usage: 3,
+                bind_flags: 0,
+                cpu_access: 0x20000,
+                misc: 0,
+            };
+
             // 1. SDR R8G8B8A8_UNORM (28) render target.
-            let rt_desc: [u32; 11] = [128, 128, 1, 1, 28, 1, 0, 0, 0x20, 0, 0];
-            let stg_desc: [u32; 11] = [128, 128, 1, 1, 28, 1, 0, 3, 0, 0x20000, 0];
-            let (mut rt, mut rtv, mut stg) = (0usize, 0usize, 0usize);
-            assert!(
-                vcall!(
-                    dev,
-                    5,
-                    fn(*const u32, usize, *mut usize) -> i32,
-                    rt_desc.as_ptr(),
-                    0,
-                    &mut rt
-                ) >= 0
-            );
-            assert!(vcall!(dev, 9, fn(usize, usize, *mut usize) -> i32, rt, 0, &mut rtv) >= 0);
-            assert!(
-                vcall!(
-                    dev,
-                    5,
-                    fn(*const u32, usize, *mut usize) -> i32,
-                    stg_desc.as_ptr(),
-                    0,
-                    &mut stg
-                ) >= 0
-            );
+            let rt = dev
+                .create_texture_2d(&make_rt_desc(28), None)
+                .expect("sdr rt");
+            let rtv = dev.create_render_target_view(&rt).expect("sdr rtv");
+            let stg = dev
+                .create_texture_2d(&make_stg_desc(28), None)
+                .expect("sdr stg");
             let clear = [0.0f32, 0.0, 0.0, 0.0];
-            vcall!(ctx, 50, fn(usize, *const f32) -> (), rtv, clear.as_ptr());
-            vcall!(ctx, 33, fn(u32, *const usize, usize) -> (), 1, &rtv, 0);
+            ctx.clear_render_target_view(&rtv, &clear);
+            ctx.om_set_render_target(&rtv);
             egui_gpu.draw(
-                dev,
-                ctx,
+                dev.as_raw(),
+                ctx.as_raw(),
                 0,
                 &cache,
                 &layer,
                 (128, 128),
                 false,
                 1.0,
-                blend,
-                raster,
-                depth,
-                sampler,
+                blend.as_raw(),
+                raster.as_raw(),
+                depth.as_raw(),
+                sampler.as_raw(),
             );
-            vcall!(ctx, 47, fn(usize, usize) -> (), stg, rt); // CopyResource
-            let mut mapped = [0usize; 2];
-            assert!(
-                vcall!(
-                    ctx,
-                    14,
-                    fn(usize, u32, u32, u32, *mut [usize; 2]) -> i32,
-                    stg,
-                    0,
-                    1,
-                    0,
-                    &mut mapped
-                ) >= 0
-            );
-            let pitch = mapped[1] & 0xffff_ffff;
-            let px_inside = unsafe {
-                std::slice::from_raw_parts((mapped[0] + 40 * pitch + 40 * 4) as *const u8, 4)
-            };
-            let px_outside = unsafe {
-                std::slice::from_raw_parts((mapped[0] + 4 * pitch + 4 * 4) as *const u8, 4)
-            };
+            ctx.copy_resource(&stg, &rt);
+            let mapped = ctx.map(&stg, 0, 1, 0).expect("map sdr");
+            let pitch = mapped.row_pitch as usize;
+            let px_inside =
+                unsafe { std::slice::from_raw_parts(mapped.data.add(40 * pitch + 40 * 4), 4) };
+            let px_outside =
+                unsafe { std::slice::from_raw_parts(mapped.data.add(4 * pitch + 4 * 4), 4) };
             assert_eq!(px_inside, &[255, 255, 255, 255], "SDR white box rendered");
             assert_eq!(px_outside, &[0, 0, 0, 0], "outside box stays transparent");
-            vcall!(ctx, 15, fn(usize, u32) -> (), stg, 0);
+            ctx.unmap(&stg, 0);
 
             // 2. HDR scRGB R16G16B16A16_FLOAT (10) render target at sdr_white = 2.5 (200 nits).
-            let hdr_rt_desc: [u32; 11] = [128, 128, 1, 1, 10, 1, 0, 0, 0x20, 0, 0];
-            let hdr_stg_desc: [u32; 11] = [128, 128, 1, 1, 10, 1, 0, 3, 0, 0x20000, 0];
-            let (mut hrt, mut hrtv, mut hstg) = (0usize, 0usize, 0usize);
-            assert!(
-                vcall!(
-                    dev,
-                    5,
-                    fn(*const u32, usize, *mut usize) -> i32,
-                    hdr_rt_desc.as_ptr(),
-                    0,
-                    &mut hrt
-                ) >= 0
-            );
-            assert!(
-                vcall!(
-                    dev,
-                    9,
-                    fn(usize, usize, *mut usize) -> i32,
-                    hrt,
-                    0,
-                    &mut hrtv
-                ) >= 0
-            );
-            assert!(
-                vcall!(
-                    dev,
-                    5,
-                    fn(*const u32, usize, *mut usize) -> i32,
-                    hdr_stg_desc.as_ptr(),
-                    0,
-                    &mut hstg
-                ) >= 0
-            );
-            vcall!(ctx, 50, fn(usize, *const f32) -> (), hrtv, clear.as_ptr());
-            vcall!(ctx, 33, fn(u32, *const usize, usize) -> (), 1, &hrtv, 0);
+            let hrt = dev
+                .create_texture_2d(&make_rt_desc(10), None)
+                .expect("hdr rt");
+            let hrtv = dev.create_render_target_view(&hrt).expect("hdr rtv");
+            let hstg = dev
+                .create_texture_2d(&make_stg_desc(10), None)
+                .expect("hdr stg");
+            ctx.clear_render_target_view(&hrtv, &clear);
+            ctx.om_set_render_target(&hrtv);
             egui_gpu.draw(
-                dev,
-                ctx,
+                dev.as_raw(),
+                ctx.as_raw(),
                 0,
                 &cache,
                 &layer,
                 (128, 128),
                 true,
                 2.5,
-                blend,
-                raster,
-                depth,
-                sampler,
+                blend.as_raw(),
+                raster.as_raw(),
+                depth.as_raw(),
+                sampler.as_raw(),
             );
-            vcall!(ctx, 47, fn(usize, usize) -> (), hstg, hrt);
-            assert!(
-                vcall!(
-                    ctx,
-                    14,
-                    fn(usize, u32, u32, u32, *mut [usize; 2]) -> i32,
-                    hstg,
-                    0,
-                    1,
-                    0,
-                    &mut mapped
-                ) >= 0
-            );
-            let hpitch = mapped[1] & 0xffff_ffff;
+            ctx.copy_resource(&hstg, &hrt);
+            let mapped = ctx.map(&hstg, 0, 1, 0).expect("map hdr");
+            let hpitch = mapped.row_pitch as usize;
             let f16_to_f32 = |h: u16| -> f32 {
                 let s = u32::from((h >> 15) & 1) << 31;
                 let e = i32::from((h >> 10) & 0x1f);
@@ -1170,7 +959,7 @@ float4 egui_ps(VsOut i) : SV_Target {
                 }
             };
             let hpx = unsafe {
-                std::slice::from_raw_parts((mapped[0] + 40 * hpitch + 40 * 8) as *const u16, 4)
+                std::slice::from_raw_parts(mapped.data.add(40 * hpitch + 40 * 8).cast::<u16>(), 4)
             };
             let r_lin = f16_to_f32(hpx[0]);
             let a_lin = f16_to_f32(hpx[3]);
@@ -1182,13 +971,7 @@ float4 egui_ps(VsOut i) : SV_Target {
                 (a_lin - 1.0).abs() < 0.01,
                 "HDR scRGB alpha=1.0, got {a_lin}"
             );
-            vcall!(ctx, 15, fn(usize, u32) -> (), hstg, 0);
-
-            for o in [
-                hstg, hrtv, hrt, stg, rtv, rt, sampler, depth, raster, blend, ctx, dev,
-            ] {
-                release(o);
-            }
+            ctx.unmap(&hstg, 0);
         }
     }
 }
