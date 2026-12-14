@@ -96,10 +96,38 @@ impl Front {
 /// A front end's queue keeps at most this many events; the oldest go first.
 const QUEUE_LIMIT: usize = 4096;
 
-static LAN: OnceLock<Option<Lan>> = OnceLock::new();
-static QUEUES: LazyLock<Mutex<HashMap<Front, VecDeque<Event>>>> = LazyLock::new(Mutex::default);
-/// Each front end's part of our LAN presence ("steam", "eos").
-static PRESENCE: Mutex<BTreeMap<&'static str, Vec<(String, String)>>> = Mutex::new(BTreeMap::new());
+/// Consolidated runtime state for the process's LAN engine, per-front event queues,
+/// presence table, and layer-off/version-logging caches.
+///
+/// Lock discipline: `queues`, `presence`, `off_needed`, and `seen_versions` are
+/// independent leaf mutexes; never hold any of them across LAN I/O or callback dispatch.
+struct NetState {
+    lan: OnceLock<Option<Lan>>,
+    queues: LazyLock<Mutex<HashMap<Front, VecDeque<Event>>>>,
+    /// Each front end's part of our LAN presence ("steam", "eos").
+    presence: Mutex<BTreeMap<&'static str, Vec<(String, String)>>>,
+    dedicated: OnceLock<bool>,
+    skip_logged: std::sync::Once,
+    /// Turned-off layers this game turned out to need, in the order noticed (`needed_but_off`).
+    off_needed: Mutex<Vec<&'static str>>,
+    seen_versions: Mutex<Vec<Said>>,
+}
+
+impl NetState {
+    const fn new() -> Self {
+        Self {
+            lan: OnceLock::new(),
+            queues: LazyLock::new(Mutex::default),
+            presence: Mutex::new(BTreeMap::new()),
+            dedicated: OnceLock::new(),
+            skip_logged: std::sync::Once::new(),
+            off_needed: Mutex::new(Vec::new()),
+            seen_versions: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+static STATE: NetState = NetState::new();
 
 pub fn enabled() -> bool {
     crate::config::HookConfig::global().active
@@ -267,8 +295,7 @@ pub const HOST_KEY: &str = "peerparty:host";
 /// (`server_exe`). A server takes a server identity slot, never a player's (core's
 /// `Identity::claim_server`).
 pub fn dedicated() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
+    *STATE.dedicated.get_or_init(|| {
         let stem = exe_stem();
         let env = crate::config::HookConfig::global().dedicated.clone();
         let steam_alone = crate::steam::gs::server_started() && !crate::steam::client_started();
@@ -366,9 +393,8 @@ pub fn has_live_host(peer: peerparty_core::PeerId) -> bool {
 /// party, pfmp, playfab, photon, ugs, galaxy, dns, ipfwd, calls, ...) turns off one of
 /// PeerParty's layers, for a game that objects to it.
 pub fn skip(layer: &str) -> bool {
-    static LOGGED: std::sync::Once = std::sync::Once::new();
     let c = crate::config::HookConfig::global();
-    LOGGED.call_once(|| {
+    STATE.skip_logged.call_once(|| {
         if c.official_network {
             let off: Vec<&str> = catalog::network_layers().map(|l| l.id).collect();
             log!("network: Official Servers: peerparty's networking is off for this game (layers off: {}); every service uses its own servers", off.join(", "));
@@ -380,9 +406,6 @@ pub fn skip(layer: &str) -> bool {
     c.skips(layer)
 }
 
-/// Turned-off layers this game turned out to need, in the order noticed (`needed_but_off`).
-static OFF_NEEDED: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
-
 /// The game uses what `layer` covers (it loaded that service's SDK, or looked up its
 /// servers): if the player turned the layer off, it's noted for the overlay, which says
 /// what that costs and where to turn it back on. Nothing when the layer is on.
@@ -392,7 +415,7 @@ pub fn needed_but_off(layer: &'static str) {
     if !skip(layer) || official_servers() {
         return;
     }
-    let mut v = crate::sys::lock(&OFF_NEEDED);
+    let mut v = crate::sys::lock(&STATE.off_needed);
     if !v.contains(&layer) {
         v.push(layer);
         log!(
@@ -412,13 +435,13 @@ pub fn off_layers() -> Vec<&'static str> {
         .map(|l| l.id)
         .filter(|l| skip(l))
         .collect();
-    v.extend(crate::sys::lock(&OFF_NEEDED).iter().copied());
+    v.extend(crate::sys::lock(&STATE.off_needed).iter().copied());
     v
 }
 
 /// The service layers among `off_layers` (what invites and lobbies travel through).
 pub fn services_off() -> Vec<&'static str> {
-    crate::sys::lock(&OFF_NEEDED).clone()
+    crate::sys::lock(&STATE.off_needed).clone()
 }
 
 /// The engine, started on first use (only in a game started through PeerParty).
@@ -426,7 +449,7 @@ pub fn services_off() -> Vec<&'static str> {
 /// leases would end them anyway). Starts nothing that isn't running.
 pub fn on_exit() {
     vlan::on_exit();
-    if let Some(Some(l)) = LAN.get() {
+    if let Some(Some(l)) = STATE.lan.get() {
         l.release_port_maps();
         // A run started while this one finishes exiting gets this player's slot.
         l.release_slot();
@@ -439,48 +462,53 @@ pub fn lan() -> Option<&'static Lan> {
     if !enabled() || official_servers() {
         return None;
     }
-    LAN.get_or_init(|| match Lan::global(&game_key(), dedicated(), core_log) {
-        Ok(l) => {
-            if l.server() {
-                log!("lan: this copy takes a server slot of its own, not a player's");
-                crate::sys::lock(&PRESENCE).insert("server", vec![(SERVER_KEY.into(), "1".into())]);
-            }
-            if let Some(host) = crate::config::HookConfig::global().companion_of.as_deref() {
-                log!("lan: companion server of {host}");
-                crate::sys::lock(&PRESENCE).insert("host", vec![(HOST_KEY.into(), host.into())]);
-            }
-            crate::saves::learn_lan(&l);
-            crate::saves::learn_slot(&l);
-            crate::saves::adopt_earlier_ids(&l);
-            let build = build_id();
-            log!("lan: this copy's game build is {build}");
-            crate::sys::lock(&PRESENCE).insert("build", vec![(BUILD_KEY.into(), build)]);
-            let version = version();
-            log!("lan: this copy is peerparty {version}");
-            crate::sys::lock(&PRESENCE).insert("version", vec![(VERSION_KEY.into(), version)]);
-            l.set_presence(
-                crate::sys::lock(&PRESENCE)
-                    .values()
-                    .flatten()
-                    .cloned()
-                    .collect(),
-            );
-            std::thread::spawn(|| {
-                for wait in [0, 3, 10] {
-                    std::thread::sleep(std::time::Duration::from_secs(wait));
-                    if connect_patched_by().is_some() {
-                        break;
-                    }
+    STATE
+        .lan
+        .get_or_init(|| match Lan::global(&game_key(), dedicated(), core_log) {
+            Ok(l) => {
+                if l.server() {
+                    log!("lan: this copy takes a server slot of its own, not a player's");
+                    crate::sys::lock(&STATE.presence)
+                        .insert("server", vec![(SERVER_KEY.into(), "1".into())]);
                 }
-            });
-            Some(l)
-        }
-        Err(e) => {
-            log!("lan could not start: {e}");
-            None
-        }
-    })
-    .as_ref()
+                if let Some(host) = crate::config::HookConfig::global().companion_of.as_deref() {
+                    log!("lan: companion server of {host}");
+                    crate::sys::lock(&STATE.presence)
+                        .insert("host", vec![(HOST_KEY.into(), host.into())]);
+                }
+                crate::saves::learn_lan(&l);
+                crate::saves::learn_slot(&l);
+                crate::saves::adopt_earlier_ids(&l);
+                let build = build_id();
+                log!("lan: this copy's game build is {build}");
+                crate::sys::lock(&STATE.presence).insert("build", vec![(BUILD_KEY.into(), build)]);
+                let version = version();
+                log!("lan: this copy is peerparty {version}");
+                crate::sys::lock(&STATE.presence)
+                    .insert("version", vec![(VERSION_KEY.into(), version)]);
+                l.set_presence(
+                    crate::sys::lock(&STATE.presence)
+                        .values()
+                        .flatten()
+                        .cloned()
+                        .collect(),
+                );
+                std::thread::spawn(|| {
+                    for wait in [0, 3, 10] {
+                        std::thread::sleep(std::time::Duration::from_secs(wait));
+                        if connect_patched_by().is_some() {
+                            break;
+                        }
+                    }
+                });
+                Some(l)
+            }
+            Err(e) => {
+                log!("lan could not start: {e}");
+                None
+            }
+        })
+        .as_ref()
 }
 
 /// Another module in the game that has patched Winsock's `connect` (some builds block
@@ -575,12 +603,12 @@ fn connect_patched_by() -> Option<String> {
 
 /// The engine if something already started it (never starts it).
 pub fn lan_if_started() -> Option<&'static Lan> {
-    LAN.get().and_then(|l| l.as_ref())
+    STATE.lan.get().and_then(|l| l.as_ref())
 }
 
 /// The front ends that have subscribed: the SDKs the game uses through PeerParty.
 pub fn fronts() -> Vec<Front> {
-    let mut f: Vec<Front> = crate::sys::lock(&QUEUES).keys().copied().collect();
+    let mut f: Vec<Front> = crate::sys::lock(&STATE.queues).keys().copied().collect();
     f.sort_by_key(|f| f.name());
     f
 }
@@ -631,7 +659,6 @@ fn version_numbers(v: &str) -> Option<(u32, u32, u32)> {
 }
 
 fn check_version(lan: &Lan, peer: peerparty_core::PeerId) {
-    static SEEN: Mutex<Vec<Said>> = Mutex::new(Vec::new());
     let theirs = lan
         .presence(peer)
         .into_iter()
@@ -641,7 +668,7 @@ fn check_version(lan: &Lan, peer: peerparty_core::PeerId) {
     if !says_version(here, theirs.as_deref()) {
         return;
     }
-    if !note_version(&mut crate::sys::lock(&SEEN), peer, &theirs) {
+    if !note_version(&mut crate::sys::lock(&STATE.seen_versions), peer, &theirs) {
         return;
     }
     let mine = version();
@@ -743,7 +770,7 @@ pub fn same_build(peer: peerparty_core::PeerId) -> bool {
         .into_iter()
         .find(|(k, _)| k == BUILD_KEY)
         .map(|(_, v)| v);
-    let mine = crate::sys::lock(&PRESENCE)
+    let mine = crate::sys::lock(&STATE.presence)
         .get("build")
         .and_then(|v| v.first().map(|(_, b)| b.clone()));
     match (theirs, mine) {
@@ -755,7 +782,7 @@ pub fn same_build(peer: peerparty_core::PeerId) -> bool {
 /// Replaces one front end's part of our LAN presence; the LAN gets all of them.
 pub fn set_presence(source: &'static str, kv: Vec<(String, String)>) {
     let all: Vec<(String, String)> = {
-        let mut p = crate::sys::lock(&PRESENCE);
+        let mut p = crate::sys::lock(&STATE.presence);
         p.insert(source, kv);
         p.values().flatten().cloned().collect()
     };
@@ -766,15 +793,15 @@ pub fn set_presence(source: &'static str, kv: Vec<(String, String)>) {
 
 /// Front ends that want events. Events reach only the queues that exist.
 pub fn subscribe(front: Front) {
-    crate::sys::lock(&QUEUES).entry(front).or_default();
+    crate::sys::lock(&STATE.queues).entry(front).or_default();
 }
 
 /// Ticks the engine and hands `front` its events, oldest first.
 pub fn take(front: Front) -> Vec<Event> {
-    let Some(lan) = LAN.get().and_then(|l| l.as_ref()) else {
+    let Some(lan) = STATE.lan.get().and_then(|l| l.as_ref()) else {
         return Vec::new();
     };
-    let mut q = crate::sys::lock(&QUEUES);
+    let mut q = crate::sys::lock(&STATE.queues);
     tick_into(lan, &mut q);
     q.get_mut(&front)
         .map(|q| q.drain(..).collect())
@@ -792,8 +819,8 @@ pub fn take_one(
     want: impl Fn(&Event) -> bool,
     others: impl Fn(&Event) -> bool,
 ) -> Option<Event> {
-    let lan = LAN.get().and_then(|l| l.as_ref())?;
-    let mut q = crate::sys::lock(&QUEUES);
+    let lan = STATE.lan.get().and_then(|l| l.as_ref())?;
+    let mut q = crate::sys::lock(&STATE.queues);
     tick_into(lan, &mut q);
     pick(q.get_mut(&front)?, want, others)
 }
@@ -816,10 +843,10 @@ fn pick(
 /// Ticks the engine and hands its events to the front ends, without being one (the
 /// typed-IP forwarder, ipfwd.rs, runs a game with no SDK this way).
 pub fn pump() {
-    let Some(lan) = LAN.get().and_then(|l| l.as_ref()) else {
+    let Some(lan) = STATE.lan.get().and_then(|l| l.as_ref()) else {
         return;
     };
-    let mut q = crate::sys::lock(&QUEUES);
+    let mut q = crate::sys::lock(&STATE.queues);
     tick_into(lan, &mut q);
 }
 
@@ -890,14 +917,14 @@ fn distribute(q: &mut HashMap<Front, VecDeque<Event>>, ev: Event) {
 /// Hands an event to the front ends again: an invite the player accepted in the
 /// overlay (invite.rs). They pick it up on their next tick.
 pub fn redeliver(ev: Event) {
-    let mut q = crate::sys::lock(&QUEUES);
+    let mut q = crate::sys::lock(&STATE.queues);
     distribute(&mut q, ev);
 }
 
 /// An invite to a lobby we're already in, or to the place our own rich presence
 /// already points at, is dropped: games tend to leave and rejoin on it.
 fn already_there(connect: &str, lobby: Option<&peerparty_core::Lobby>) -> bool {
-    let Some(lan) = LAN.get().and_then(|l| l.as_ref()) else {
+    let Some(lan) = STATE.lan.get().and_then(|l| l.as_ref()) else {
         return false;
     };
     let mine = crate::invite::my_carrier_lobbies(lan);

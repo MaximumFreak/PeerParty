@@ -48,8 +48,33 @@ pub(super) enum Caller {
     Other,
 }
 
-/// Modules looked at by `from_graphics_driver`, by base.
-pub(super) static CALLERS: Mutex<Vec<(usize, Caller)>> = Mutex::new(Vec::new());
+/// Consolidated runtime state for display-driver caller detection and pane mode lists.
+///
+/// Lock discipline: `callers` and `mode_lists` are independent leaf mutexes; never hold
+/// either across Win32 display-enumeration detours.
+struct DisplayState {
+    /// Modules looked at by `from_graphics_driver`, by base.
+    callers: Mutex<Vec<(usize, Caller)>>,
+    /// The real numbered modes kept for `pane_mode`, per display (and A or W): the
+    /// monitor's modes at its current resolution and colour depth, by their real numbers.
+    mode_lists: Mutex<Vec<(String, Vec<u32>)>>,
+    /// Monitor handle `mode_lists` was built for; invalidated whenever a copy moves across monitors.
+    mode_lists_monitor: std::sync::atomic::AtomicIsize,
+    told_modes: AtomicBool,
+}
+
+impl DisplayState {
+    const fn new() -> Self {
+        Self {
+            callers: Mutex::new(Vec::new()),
+            mode_lists: Mutex::new(Vec::new()),
+            mode_lists_monitor: std::sync::atomic::AtomicIsize::new(0),
+            told_modes: AtomicBool::new(false),
+        }
+    }
+}
+
+static DISPLAY: DisplayState = DisplayState::new();
 
 /// Whether the call being answered comes from a graphics driver's module (one installed
 /// in Windows' driver store, such as the OpenGL driver a game loads through
@@ -97,7 +122,10 @@ pub(super) fn from_graphics_driver() -> bool {
 }
 
 pub(super) fn caller_kind(m: usize) -> Caller {
-    if let Some(&(_, k)) = crate::sys::lock(&CALLERS).iter().find(|(b, _)| *b == m) {
+    if let Some(&(_, k)) = crate::sys::lock(&DISPLAY.callers)
+        .iter()
+        .find(|(b, _)| *b == m)
+    {
         return k;
     }
     let mut buf = [0u16; 520];
@@ -127,7 +155,7 @@ pub(super) fn caller_kind(m: usize) -> Caller {
             "window: {name} (a graphics driver) asks for the screen's size: it's told the real one, not the pane's (told the pane's, it takes the display for the game's window as fullscreen)"
         );
     }
-    let mut c = crate::sys::lock(&CALLERS);
+    let mut c = crate::sys::lock(&DISPLAY.callers);
     if c.len() < 256 {
         c.push((m, kind));
     }
@@ -288,13 +316,6 @@ crate::sys::ffi::ffi_fn! {
 pub(super) const DEVMODEW_FULL: u16 = 220;
 pub(super) const DEVMODEA_FULL: u16 = 156;
 
-/// The real numbered modes kept for `pane_mode`, per display (and A or W): the
-/// monitor's modes at its current resolution and colour depth, by their real numbers.
-pub(super) static MODE_LISTS: Mutex<Vec<(String, Vec<u32>)>> = Mutex::new(Vec::new());
-/// Monitor handle `MODE_LISTS` was built for; invalidated whenever a copy moves across monitors.
-pub(super) static MODE_LISTS_MONITOR: std::sync::atomic::AtomicIsize =
-    std::sync::atomic::AtomicIsize::new(0);
-
 pub(super) fn mode_list_key(wide: bool, flags: u32, dev: &str) -> String {
     format!("{}:{flags:x}:{dev}", if wide { "w" } else { "a" })
 }
@@ -316,8 +337,8 @@ pub(super) fn pane_mode(
         return None;
     }
     let cur_mon = pane_monitor().unwrap_or(0);
-    if MODE_LISTS_MONITOR.swap(cur_mon, Ordering::AcqRel) != cur_mon {
-        MODE_LISTS.lock().clear();
+    if DISPLAY.mode_lists_monitor.swap(cur_mon, Ordering::AcqRel) != cur_mon {
+        DISPLAY.mode_lists.lock().clear();
     }
     let (w, h) = modes_for_caller()?;
     let (off_size, off_w, off_h, full) = if wide {
@@ -340,7 +361,7 @@ pub(super) fn pane_mode(
         return None;
     }
     let key = mode_list_key(wide, flags, &key);
-    let cached = crate::sys::lock(&MODE_LISTS)
+    let cached = crate::sys::lock(&DISPLAY.mode_lists)
         .iter()
         .find(|(k, _)| *k == key)
         .map(|(_, l)| l.clone());
@@ -371,7 +392,7 @@ pub(super) fn pane_mode(
                     l.push(i);
                 }
             }
-            let mut lists = crate::sys::lock(&MODE_LISTS);
+            let mut lists = crate::sys::lock(&DISPLAY.mode_lists);
             if !lists.iter().any(|(k, _)| *k == key) {
                 if lists.len() >= 64 {
                     lists.remove(0);
@@ -393,8 +414,7 @@ pub(super) fn pane_mode(
             (dm.add(off_w) as *mut u32).write_unaligned(w);
             (dm.add(off_h) as *mut u32).write_unaligned(h);
         }
-        static TOLD: AtomicBool = AtomicBool::new(false);
-        if !TOLD.swap(true, Ordering::Relaxed) {
+        if !DISPLAY.told_modes.swap(true, Ordering::Relaxed) {
             log!(
                 "window: the game lists the display's modes (EnumDisplaySettings): each reads as its pane's {w}x{h}, at the monitor's {} refresh rate(s)",
                 list.len()

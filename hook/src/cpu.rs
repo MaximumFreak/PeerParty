@@ -98,19 +98,36 @@ const GROUP_AFFINITY_SIZE: usize = std::mem::size_of::<GroupAffinity>();
 const PROCESSOR_GROUP_INFO_SIZE: usize = std::mem::size_of::<ProcessorGroupInfo>();
 const EX_HEADER_SIZE: usize = 8;
 
-static CAP: AtomicU32 = AtomicU32::new(0);
-static LOGGED: AtomicBool = AtomicBool::new(false);
+/// Consolidated runtime state for logical CPU count clamping hooks.
+///
+/// Lock discipline: completely lock-free (`Atomic*` + `OnceLock` detours) so kernel
+/// info queries never block or re-enter a mutex.
+struct CpuState {
+    cap: AtomicU32,
+    logged: AtomicBool,
+    get_system_info: OnceLock<GenericDetour<GetSystemInfoFn>>,
+    get_native_system_info: OnceLock<GenericDetour<GetSystemInfoFn>>,
+    get_active_processor_count: OnceLock<GenericDetour<GetActiveProcessorCountFn>>,
+    get_logical_processor_information: OnceLock<GenericDetour<GetLogicalProcessorInformationFn>>,
+    get_logical_processor_information_ex:
+        OnceLock<GenericDetour<GetLogicalProcessorInformationExFn>>,
+}
 
-static GET_SYSTEM_INFO: OnceLock<GenericDetour<GetSystemInfoFn>> = OnceLock::new();
-static GET_NATIVE_SYSTEM_INFO: OnceLock<GenericDetour<GetSystemInfoFn>> = OnceLock::new();
-static GET_ACTIVE_PROCESSOR_COUNT: OnceLock<GenericDetour<GetActiveProcessorCountFn>> =
-    OnceLock::new();
-static GET_LOGICAL_PROCESSOR_INFORMATION: OnceLock<
-    GenericDetour<GetLogicalProcessorInformationFn>,
-> = OnceLock::new();
-static GET_LOGICAL_PROCESSOR_INFORMATION_EX: OnceLock<
-    GenericDetour<GetLogicalProcessorInformationExFn>,
-> = OnceLock::new();
+impl CpuState {
+    const fn new() -> Self {
+        Self {
+            cap: AtomicU32::new(0),
+            logged: AtomicBool::new(false),
+            get_system_info: OnceLock::new(),
+            get_native_system_info: OnceLock::new(),
+            get_active_processor_count: OnceLock::new(),
+            get_logical_processor_information: OnceLock::new(),
+            get_logical_processor_information_ex: OnceLock::new(),
+        }
+    }
+}
+
+static STATE: CpuState = CpuState::new();
 
 /// Arms CPU core-count hooks if `PEERPARTY_CPU_CORES` requests a cap smaller than the
 /// machine's logical processor count.
@@ -129,12 +146,12 @@ pub fn init_from_env() {
     if real_info.number_of_processors <= cap {
         return;
     }
-    CAP.store(cap, Ordering::Release);
+    STATE.cap.store(cap, Ordering::Release);
     let mut hooked = 0usize;
     if let Some(addr) = resolve_kernel(c"GetSystemInfo") {
         let target: GetSystemInfoFn = unsafe { std::mem::transmute(addr) };
         if crate::sys::detour::try_arm(
-            &GET_SYSTEM_INFO,
+            &STATE.get_system_info,
             target,
             get_system_info_hook as GetSystemInfoFn,
             "cpu",
@@ -148,7 +165,7 @@ pub fn init_from_env() {
     if let Some(addr) = resolve_kernel(c"GetNativeSystemInfo") {
         let target: GetSystemInfoFn = unsafe { std::mem::transmute(addr) };
         if crate::sys::detour::try_arm(
-            &GET_NATIVE_SYSTEM_INFO,
+            &STATE.get_native_system_info,
             target,
             get_native_system_info_hook as GetSystemInfoFn,
             "cpu",
@@ -162,7 +179,7 @@ pub fn init_from_env() {
     if let Some(addr) = resolve_kernel(c"GetActiveProcessorCount") {
         let target: GetActiveProcessorCountFn = unsafe { std::mem::transmute(addr) };
         if crate::sys::detour::try_arm(
-            &GET_ACTIVE_PROCESSOR_COUNT,
+            &STATE.get_active_processor_count,
             target,
             get_active_processor_count_hook as GetActiveProcessorCountFn,
             "cpu",
@@ -176,7 +193,7 @@ pub fn init_from_env() {
     if let Some(addr) = resolve_kernel(c"GetLogicalProcessorInformation") {
         let target: GetLogicalProcessorInformationFn = unsafe { std::mem::transmute(addr) };
         if crate::sys::detour::try_arm(
-            &GET_LOGICAL_PROCESSOR_INFORMATION,
+            &STATE.get_logical_processor_information,
             target,
             get_logical_processor_information_hook as GetLogicalProcessorInformationFn,
             "cpu",
@@ -190,7 +207,7 @@ pub fn init_from_env() {
     if let Some(addr) = resolve_kernel(c"GetLogicalProcessorInformationEx") {
         let target: GetLogicalProcessorInformationExFn = unsafe { std::mem::transmute(addr) };
         if crate::sys::detour::try_arm(
-            &GET_LOGICAL_PROCESSOR_INFORMATION_EX,
+            &STATE.get_logical_processor_information_ex,
             target,
             get_logical_processor_information_ex_hook as GetLogicalProcessorInformationExFn,
             "cpu",
@@ -685,12 +702,15 @@ fn clamp_group_relationship(rec: &mut [u8], cap: u32, allowed_g0: Option<usize>)
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_system_info_hook(info: *mut SystemInfo) {
-        unsafe { GET_SYSTEM_INFO.get().unwrap().call(info) };
-        let cap = CAP.load(Ordering::Acquire);
+        let Some(detour) = STATE.get_system_info.get() else {
+            return;
+        };
+        unsafe { detour.call(info) };
+        let cap = STATE.cap.load(Ordering::Acquire);
         if !info.is_null() && cap > 0 {
             let before = unsafe { (*info).number_of_processors };
             clamp_system_info(unsafe { &mut *info }, cap);
-            if before > cap && !LOGGED.swap(true, Ordering::Relaxed) {
+            if before > cap && !STATE.logged.swap(true, Ordering::Relaxed) {
                 log!("cpu: clamped reported processor count {before} -> {cap}");
             }
         }
@@ -699,8 +719,11 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_native_system_info_hook(info: *mut SystemInfo) {
-        unsafe { GET_NATIVE_SYSTEM_INFO.get().unwrap().call(info) };
-        let cap = CAP.load(Ordering::Acquire);
+        let Some(detour) = STATE.get_native_system_info.get() else {
+            return;
+        };
+        unsafe { detour.call(info) };
+        let cap = STATE.cap.load(Ordering::Acquire);
         if !info.is_null() && cap > 0 {
             clamp_system_info(unsafe { &mut *info }, cap);
         }
@@ -709,8 +732,11 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_active_processor_count_hook(group: u16) -> u32 {
-        let real = unsafe { GET_ACTIVE_PROCESSOR_COUNT.get().unwrap().call(group) };
-        let cap = CAP.load(Ordering::Acquire);
+        let Some(detour) = STATE.get_active_processor_count.get() else {
+            return 0;
+        };
+        let real = unsafe { detour.call(group) };
+        let cap = STATE.cap.load(Ordering::Acquire);
         clamp_processor_count(group, real, cap)
     }
 }
@@ -720,11 +746,11 @@ crate::sys::ffi::ffi_fn! {
         buf: *mut SystemLogicalProcessorInformation,
         return_length: *mut u32,
     ) -> i32 {
-        let Some(detour) = GET_LOGICAL_PROCESSOR_INFORMATION.get() else {
+        let Some(detour) = STATE.get_logical_processor_information.get() else {
             return 0;
         };
         let ret = unsafe { detour.call(buf, return_length) };
-        let cap = CAP.load(Ordering::Acquire);
+        let cap = STATE.cap.load(Ordering::Acquire);
         if ret != 0 && !buf.is_null() && !return_length.is_null() && cap > 0 {
             let byte_len = unsafe { *return_length } as usize;
             let entry_size = std::mem::size_of::<SystemLogicalProcessorInformation>();
@@ -745,11 +771,11 @@ crate::sys::ffi::ffi_fn! {
         buf: *mut u8,
         return_length: *mut u32,
     ) -> i32 {
-        let Some(detour) = GET_LOGICAL_PROCESSOR_INFORMATION_EX.get() else {
+        let Some(detour) = STATE.get_logical_processor_information_ex.get() else {
             return 0;
         };
         let ret = unsafe { detour.call(relationship_type, buf, return_length) };
-        let cap = CAP.load(Ordering::Acquire);
+        let cap = STATE.cap.load(Ordering::Acquire);
         if ret != 0 && !buf.is_null() && !return_length.is_null() && cap > 0 {
             let byte_len = unsafe { *return_length } as usize;
             if byte_len >= EX_HEADER_SIZE {

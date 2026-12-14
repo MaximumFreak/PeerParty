@@ -205,16 +205,13 @@ enum LearnState {
     Learned(String),
 }
 
-/// This game's learned invite template, read once.
-static LEARNED: Mutex<LearnState> = Mutex::new("invite.learned", LearnState::Unprobed);
-
 fn learned_path() -> Option<std::path::PathBuf> {
     let name = crate::util::local_store::file_name(&net::game_key())?;
     Some(crate::util::local_store::sdk_dir("invite-templates")?.join(format!("{name}.txt")))
 }
 
 fn learned() -> Option<String> {
-    let mut l = crate::sys::lock(&LEARNED);
+    let mut l = crate::sys::lock(&STATE.learned);
     if matches!(*l, LearnState::Unprobed) {
         let loaded = learned_path()
             .and_then(|p| std::fs::read_to_string(p).ok())
@@ -264,7 +261,7 @@ fn learn(connect: &str) {
             .is_some_and(|d| std::fs::create_dir_all(d).is_ok())
             && crate::saves::write_whole(&p, t.as_bytes()).is_ok()
     });
-    *crate::sys::lock(&LEARNED) = LearnState::Learned(t);
+    *crate::sys::lock(&STATE.learned) = LearnState::Learned(t);
     log!(
         "invite: learned this game's invite from its own (the lobby id in it){}; peerparty's Invite and Join use it from now on",
         if saved {
@@ -371,7 +368,6 @@ pub fn current_lobby() -> Option<Lobby> {
 pub const JOIN_REQUEST: &str = "peerparty:join-request";
 
 /// Players we asked to invite us, and when: their invite is accepted without asking.
-static JOINING: Mutex<Vec<(PeerId, Instant)>> = Mutex::new("invite.joining", Vec::new());
 const JOIN_WAIT: Duration = Duration::from_secs(20);
 
 /// The answers to a Join request that sends no invite, back to the player who asked:
@@ -416,7 +412,7 @@ pub fn request_join(peer: PeerId) {
         return;
     }
     {
-        let mut j = crate::sys::lock(&JOINING);
+        let mut j = crate::sys::lock(&STATE.joining);
         j.retain(|(p, t)| *p != peer && t.elapsed() < JOIN_WAIT);
         j.push((peer, Instant::now()));
     }
@@ -463,7 +459,7 @@ pub fn join_requested(from: PeerId) {
 /// A player we asked to invite us answered without an invite (`JOIN_TOGETHER` or
 /// `JOIN_NOWHERE`): the overlay says why nothing came.
 pub fn join_answered(from: PeerId, what: &str) {
-    crate::sys::lock(&JOINING).retain(|(p, _)| *p != from);
+    crate::sys::lock(&STATE.joining).retain(|(p, _)| *p != from);
     let name = name_of(from);
     if what == JOIN_TOGETHER {
         log!("join: {from} says we're with them already");
@@ -476,7 +472,7 @@ pub fn join_answered(from: PeerId, what: &str) {
 
 /// Whether we asked this player to invite us a moment ago (peeks; `decision` takes it).
 fn joining(from: PeerId) -> bool {
-    crate::sys::lock(&JOINING)
+    crate::sys::lock(&STATE.joining)
         .iter()
         .any(|(p, t)| *p == from && t.elapsed() < JOIN_WAIT)
 }
@@ -688,16 +684,43 @@ impl Pending {
 
 type Key = (PeerId, String, Option<String>);
 
-static PENDING: Mutex<Vec<Pending>> = Mutex::new("invite.pending", Vec::new());
-/// Invites the player accepted, and when a front end was first told so. A game often
-/// runs two SDKs' front ends, each handed the same invite and each asking `decision`:
-/// all of them hear "accepted" for `FORCED_FOR` from the first, not only whichever
-/// asked first.
-static FORCED: Mutex<Vec<(Key, Option<Instant>)>> = Mutex::new("invite.forced", Vec::new());
+/// Consolidated runtime state for invite routing, join-request tracking, and pending queue.
+///
+/// Lock discipline: `learned` (`invite.learned`), `joining` (`invite.joining`), `pending`
+/// (`invite.pending`), and `forced` (`invite.forced`) are independent leaf mutexes; never
+/// hold more than one at a time, and release before sending over LAN or invoking carriers.
+struct InviteState {
+    /// This game's learned invite template, read once.
+    learned: Mutex<LearnState>,
+    joining: Mutex<Vec<(PeerId, Instant)>>,
+    pending: Mutex<Vec<Pending>>,
+    /// Invites the player accepted, and when a front end was first told so. A game often
+    /// runs two SDKs' front ends, each handed the same invite and each asking `decision`:
+    /// all of them hear "accepted" for `FORCED_FOR` from the first, not only whichever
+    /// asked first.
+    forced: Mutex<Vec<(Key, Option<Instant>)>>,
+    next_id: AtomicU64,
+    /// Bumped whenever the pending list changes, so ipc.rs knows to send it.
+    changes: AtomicU64,
+    start: Once,
+}
+
+impl InviteState {
+    const fn new() -> Self {
+        Self {
+            learned: Mutex::new("invite.learned", LearnState::Unprobed),
+            joining: Mutex::new("invite.joining", Vec::new()),
+            pending: Mutex::new("invite.pending", Vec::new()),
+            forced: Mutex::new("invite.forced", Vec::new()),
+            next_id: AtomicU64::new(1),
+            changes: AtomicU64::new(0),
+            start: Once::new(),
+        }
+    }
+}
+
+static STATE: InviteState = InviteState::new();
 const FORCED_FOR: Duration = Duration::from_secs(2);
-static NEXT_ID: AtomicU64 = AtomicU64::new(1);
-/// Bumped whenever the pending list changes, so ipc.rs knows to send it.
-pub static CHANGES: AtomicU64 = AtomicU64::new(0);
 
 /// Unanswered invites are dropped after this long.
 const PENDING_FOR: Duration = Duration::from_secs(600);
@@ -729,19 +752,19 @@ fn key(from: PeerId, connect: &str, lobby: Option<&Lobby>) -> Key {
 pub fn decision(from: PeerId, connect: &str, lobby: Option<&Lobby>) -> Decision {
     let k = key(from, connect, lobby);
     {
-        let mut j = crate::sys::lock(&JOINING);
+        let mut j = crate::sys::lock(&STATE.joining);
         if let Some(i) = j
             .iter()
             .position(|(p, t)| *p == from && t.elapsed() < JOIN_WAIT)
         {
             j.remove(i);
             log!("join: {from} invited us as asked; accepted");
-            crate::sys::lock(&FORCED).push((k, Some(Instant::now())));
+            crate::sys::lock(&STATE.forced).push((k, Some(Instant::now())));
             return Decision::Forced;
         }
     }
     {
-        let mut forced = crate::sys::lock(&FORCED);
+        let mut forced = crate::sys::lock(&STATE.forced);
         forced.retain(|(_, told)| told.is_none_or(|t| t.elapsed() < FORCED_FOR));
         if let Some((_, told)) = forced.iter_mut().find(|(f, _)| *f == k) {
             told.get_or_insert_with(Instant::now);
@@ -791,11 +814,11 @@ pub fn arrived(ev: &Event) {
     if auto_for(*from) || is_reply(connect) || joining(*from) {
         return;
     }
-    let mut p = crate::sys::lock(&PENDING);
+    let mut p = crate::sys::lock(&STATE.pending);
     p.retain(|x| x.code().is_some() || x.at.elapsed() < PENDING_FOR);
     let k = key(*from, connect, lobby.as_ref());
     p.retain(|x| key(x.from, &x.connect, x.lobby.as_ref()) != k);
-    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    let id = STATE.next_id.fetch_add(1, Ordering::Relaxed);
     log!("invite {id} from {from} waits for the player (auto-accept is off)");
     push_pending(
         &mut p,
@@ -807,7 +830,7 @@ pub fn arrived(ev: &Event) {
             at: Instant::now(),
         },
     );
-    CHANGES.fetch_add(1, Ordering::Relaxed);
+    STATE.changes.fetch_add(1, Ordering::Relaxed);
 }
 
 impl Pending {
@@ -825,9 +848,9 @@ pub fn code_arrived(from: PeerId, code: &str) {
         return;
     };
     let connect = format!("{CODE_PREFIX}{code}");
-    let mut p = crate::sys::lock(&PENDING);
+    let mut p = crate::sys::lock(&STATE.pending);
     p.retain(|x| x.code().is_none() && x.at.elapsed() < PENDING_FOR);
-    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    let id = STATE.next_id.fetch_add(1, Ordering::Relaxed);
     log!("room code {code} from {from} waits for the player (pending {id})");
     push_pending(
         &mut p,
@@ -839,7 +862,7 @@ pub fn code_arrived(from: PeerId, code: &str) {
             at: Instant::now(),
         },
     );
-    CHANGES.fetch_add(1, Ordering::Relaxed);
+    STATE.changes.fetch_add(1, Ordering::Relaxed);
 }
 
 /// The overlay's "type what's on the clipboard": a code copied from a chat, say.
@@ -857,15 +880,15 @@ pub fn type_clipboard() {
 
 /// Invites waiting for the player, oldest first.
 pub fn pending() -> Vec<Pending> {
-    let mut p = crate::sys::lock(&PENDING);
+    let mut p = crate::sys::lock(&STATE.pending);
     p.retain(|x| x.code().is_some() || x.at.elapsed() < PENDING_FOR);
     p.clone()
 }
 
 fn take_pending(id: u64) -> Option<Pending> {
-    let mut p = crate::sys::lock(&PENDING);
+    let mut p = crate::sys::lock(&STATE.pending);
     let i = p.iter().position(|x| x.id == id)?;
-    CHANGES.fetch_add(1, Ordering::Relaxed);
+    STATE.changes.fetch_add(1, Ordering::Relaxed);
     Some(p.remove(i))
 }
 
@@ -879,7 +902,7 @@ enum Accepted {
 }
 
 fn accept_pending(id: u64) -> Option<Accepted> {
-    let mut p = crate::sys::lock(&PENDING);
+    let mut p = crate::sys::lock(&STATE.pending);
     let i = p.iter().position(|x| x.id == id)?;
     if let Some(code) = p[i].code().map(str::to_string) {
         p[i].at = Instant::now();
@@ -888,7 +911,7 @@ fn accept_pending(id: u64) -> Option<Accepted> {
             code,
         });
     }
-    CHANGES.fetch_add(1, Ordering::Relaxed);
+    STATE.changes.fetch_add(1, Ordering::Relaxed);
     Some(Accepted::Invite(p.remove(i)))
 }
 
@@ -905,7 +928,8 @@ pub fn accept(id: u64) -> bool {
         }
         Some(Accepted::Invite(inv)) => {
             log!("invite {id} from {} accepted by the player", inv.from);
-            crate::sys::lock(&FORCED).push((key(inv.from, &inv.connect, inv.lobby.as_ref()), None));
+            crate::sys::lock(&STATE.forced)
+                .push((key(inv.from, &inv.connect, inv.lobby.as_ref()), None));
             net::redeliver(Event::Invite {
                 from: inv.from,
                 connect: inv.connect,
@@ -946,14 +970,12 @@ fn beep(ok: bool) {
     unsafe { MessageBeep(if ok { MB_ICONASTERISK } else { MB_ICONHAND }) };
 }
 
-static START: Once = Once::new();
-
 /// Starts the trigger thread (once).
 pub fn start() {
     if !net::enabled() {
         return;
     }
-    START.call_once(|| {
+    STATE.start.call_once(|| {
         let _ = std::thread::Builder::new()
             .name("peerparty-invite".into())
             .spawn(run);
@@ -1053,7 +1075,7 @@ mod tests {
         // A second front end handed the same delivery hears the same.
         assert_eq!(decision(from, "+connect_lobby 1", None), Decision::Forced);
         // Used up a moment later: the next delivery is an ordinary one again.
-        for (_, told) in crate::sys::lock(&FORCED)
+        for (_, told) in crate::sys::lock(&STATE.forced)
             .iter_mut()
             .filter(|(k, _)| k.0 == from)
         {
@@ -1072,7 +1094,7 @@ mod tests {
         crate::config::settings::set("auto_accept", "ask");
         // Asked to be invited: that player's invite is accepted without asking.
         let host = PeerId([9; 16]);
-        crate::sys::lock(&JOINING).push((host, Instant::now()));
+        crate::sys::lock(&STATE.joining).push((host, Instant::now()));
         let from_host = Event::Invite {
             from: host,
             connect: "x".into(),

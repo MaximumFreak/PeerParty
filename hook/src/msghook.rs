@@ -39,10 +39,6 @@ type SetHookFn = unsafe extern "system" fn(i32, usize, isize, u32) -> isize;
 type UnhookFn = unsafe extern "system" fn(isize) -> i32;
 type HookProc = unsafe extern "system" fn(i32, usize, isize) -> isize;
 
-static SET_A: OnceLock<GenericDetour<SetHookFn>> = OnceLock::new();
-static SET_W: OnceLock<GenericDetour<SetHookFn>> = OnceLock::new();
-static UNHOOK: OnceLock<GenericDetour<UnhookFn>> = OnceLock::new();
-
 /// One of the game's keyboard or mouse hooks: its handle, kind, procedure, and the
 /// thread it watches (0: every thread).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,10 +49,36 @@ struct Noted {
     thread: u32,
 }
 
-/// The game's hooks, oldest first.
-static NOTED: Mutex<Vec<Noted>> = Mutex::new("msghook.noted", Vec::new());
-/// Whether any are noted: forwarded input skips the lock without one.
-static ANY: AtomicBool = AtomicBool::new(false);
+/// Consolidated runtime state for tracking the game's `WH_KEYBOARD` / `WH_MOUSE` hooks.
+///
+/// Lock discipline: `noted` (`msghook.noted`) is a leaf mutex; callers copy out matching
+/// hook procedures and release `noted` before invoking any hook proc or Win32 detour.
+struct MsgHookState {
+    set_a: OnceLock<GenericDetour<SetHookFn>>,
+    set_w: OnceLock<GenericDetour<SetHookFn>>,
+    unhook: OnceLock<GenericDetour<UnhookFn>>,
+    /// The game's hooks, oldest first.
+    noted: Mutex<Vec<Noted>>,
+    /// Whether any are noted: forwarded input skips the lock without one.
+    any: AtomicBool,
+    /// Bitmask of hook kinds already logged once (`1` keyboard, `2` mouse).
+    told: AtomicU8,
+}
+
+impl MsgHookState {
+    const fn new() -> Self {
+        Self {
+            set_a: OnceLock::new(),
+            set_w: OnceLock::new(),
+            unhook: OnceLock::new(),
+            noted: Mutex::new("msghook.noted", Vec::new()),
+            any: AtomicBool::new(false),
+            told: AtomicU8::new(0),
+        }
+    }
+}
+
+static STATE: MsgHookState = MsgHookState::new();
 /// Most hooks called for one message; a game has one or two.
 const MAX_CALLED: usize = 8;
 /// Most hooks noted (a game unhooking and hooking again replaces its entry).
@@ -127,7 +149,7 @@ fn procs_for(noted: &[Noted], kind: i32, thread: u32) -> ([usize; MAX_CALLED], u
 }
 
 fn note(hook: isize, kind: i32, proc_: usize, thread: u32) {
-    let mut v = crate::sys::lock(&NOTED);
+    let mut v = crate::sys::lock(&STATE.noted);
     v.retain(|x| x.hook != hook);
     if v.len() >= MAX_NOTED {
         v.remove(0);
@@ -138,12 +160,11 @@ fn note(hook: isize, kind: i32, proc_: usize, thread: u32) {
         proc_,
         thread,
     });
-    ANY.store(true, Ordering::Release);
+    STATE.any.store(true, Ordering::Release);
     drop(v);
     // Once per kind.
-    static TOLD: AtomicU8 = AtomicU8::new(0);
     let bit = if kind == WH_KEYBOARD { 1 } else { 2 };
-    if TOLD.fetch_or(bit, Ordering::Relaxed) & bit == 0 {
+    if STATE.told.fetch_or(bit, Ordering::Relaxed) & bit == 0 {
         log!(
             "input: the game reads the {} in a hook of its own (SetWindowsHookEx {}, thread {thread}): in split screen its pane's forwarded {} are handed to it",
             if kind == WH_KEYBOARD {
@@ -182,43 +203,43 @@ fn set_hook(
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn set_hook_a(id: i32, proc_: usize, module: isize, thread: u32) -> isize {
-        set_hook(SET_A.get(), id, proc_, module, thread)
+        set_hook(STATE.set_a.get(), id, proc_, module, thread)
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn set_hook_w(id: i32, proc_: usize, module: isize, thread: u32) -> isize {
-        set_hook(SET_W.get(), id, proc_, module, thread)
+        set_hook(STATE.set_w.get(), id, proc_, module, thread)
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn unhook(hook: isize) -> i32 {
-        if ANY.load(Ordering::Acquire) {
-            let mut v = crate::sys::lock(&NOTED);
+        if STATE.any.load(Ordering::Acquire) {
+            let mut v = crate::sys::lock(&STATE.noted);
             v.retain(|x| x.hook != hook);
             if v.is_empty() {
-                ANY.store(false, Ordering::Release);
+                STATE.any.store(false, Ordering::Release);
             }
         }
-        UNHOOK.get().map_or(0, |h| unsafe { h.call(hook) })
+        STATE.unhook.get().map_or(0, |h| unsafe { h.call(hook) })
     }
 }
 
 /// Whether the game installed a keyboard or mouse hook that's still there.
 pub fn any() -> bool {
-    ANY.load(Ordering::Acquire)
+    STATE.any.load(Ordering::Acquire)
 }
 
 /// Calls the game's hooks of `kind` on this thread as Windows does for real input.
 /// True when one of them took the message (it's dropped then).
 fn call(kind: i32, w: usize, l: isize) -> bool {
-    if !ANY.load(Ordering::Acquire) {
+    if !STATE.any.load(Ordering::Acquire) {
         return false;
     }
     let thread = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
     // Copied out: a hook may unhook itself (or another) while it runs.
-    let (procs, n) = procs_for(&crate::sys::lock(&NOTED), kind, thread);
+    let (procs, n) = procs_for(&crate::sys::lock(&STATE.noted), kind, thread);
     for &p in &procs[..n] {
         let f: HookProc = unsafe { std::mem::transmute::<usize, HookProc>(p) };
         if unsafe { f(HC_ACTION, w, l) } != 0 {
@@ -232,7 +253,7 @@ fn call(kind: i32, w: usize, l: isize) -> bool {
 /// the game's `WH_KEYBOARD` hooks on this thread. True when one took it.
 pub fn forwarded_key(w: usize, l: isize) -> bool {
     let took = call(WH_KEYBOARD, w, l);
-    if ANY.load(Ordering::Relaxed) {
+    if STATE.any.load(Ordering::Relaxed) {
         crate::log_throttled!(1, |n| {
             log!(
                 "input: a forwarded key went to the game's keyboard hook (n={n}, vk=0x{:02x}{})",
@@ -248,7 +269,7 @@ pub fn forwarded_key(w: usize, l: isize) -> bool {
 /// on the screen for the wheels), for the game's `WH_MOUSE` hooks on this thread. True
 /// when one took it.
 pub fn forwarded_mouse(hwnd: isize, m: u32, w: usize, l: isize) -> bool {
-    if !ANY.load(Ordering::Acquire) || !is_mouse_message(m) {
+    if !STATE.any.load(Ordering::Acquire) || !is_mouse_message(m) {
         return false;
     }
     let (x, y) = (l as u16 as i16 as i32, (l >> 16) as u16 as i16 as i32);
@@ -278,9 +299,9 @@ pub fn arm(src: &crate::sys::detour::Source) -> usize {
             n += crate::sys::detour::arm_from(src, &$cell, $sym, $detour as $ty, "window");
         };
     }
-    one!(SET_A, c"SetWindowsHookExA", SetHookFn, set_hook_a);
-    one!(SET_W, c"SetWindowsHookExW", SetHookFn, set_hook_w);
-    one!(UNHOOK, c"UnhookWindowsHookEx", UnhookFn, unhook);
+    one!(STATE.set_a, c"SetWindowsHookExA", SetHookFn, set_hook_a);
+    one!(STATE.set_w, c"SetWindowsHookExW", SetHookFn, set_hook_w);
+    one!(STATE.unhook, c"UnhookWindowsHookEx", UnhookFn, unhook);
     n
 }
 
@@ -386,6 +407,6 @@ mod tests {
             call(WH_KEYBOARD, 0x42, 1),
             "a hook answering nonzero takes it"
         );
-        crate::sys::lock(&NOTED).retain(|x| x.hook != -7);
+        crate::sys::lock(&STATE.noted).retain(|x| x.hook != -7);
     }
 }

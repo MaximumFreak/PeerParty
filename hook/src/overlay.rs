@@ -34,8 +34,6 @@ use peerparty_core::{Lobby, PeerId};
 
 use crate::log;
 
-static VISIBLE: AtomicBool = AtomicBool::new(false);
-
 /// An SDK whose game hears PeerParty's overlay as its own (the table: hub/mod.rs
 /// `OVERLAY`): Steam's `GameOverlayActivated_t`, EOS's display settings, Galaxy's
 /// overlay visibility listener.
@@ -44,9 +42,37 @@ pub struct OverlayListener {
     pub on_overlay_visible: fn(bool),
 }
 
-/// Set while controllers are held back after the overlay closed (`HOLD` says how long).
-static HELD: AtomicBool = AtomicBool::new(false);
-static HOLD: traced::Mutex<Hold> = traced::Mutex::new("overlay.hold", Hold { until: None });
+/// Consolidated runtime state for the game-side overlay bridge.
+///
+/// Lock discipline: `hold`, `fresh`, and `dialog` are independent leaf mutexes
+/// (`overlay.hold`, `overlay.fresh`, `overlay.dialog`); never hold more than one at a
+/// time, and never call into input hooks or overlay listeners while holding any of them.
+struct OverlayState {
+    visible: AtomicBool,
+    /// Set while controllers are held back after the overlay closed (`hold` says how long).
+    held: AtomicBool,
+    hold: traced::Mutex<Hold>,
+    /// Set while the overlay is open and the buttons down when it opened aren't up yet
+    /// (`hid_reports_fresh`), and a moment after they are.
+    fresh: traced::Mutex<Hold>,
+    /// What the game's invite dialog asked to invite to: used by the overlay's invite
+    /// buttons until the overlay closes.
+    dialog: traced::Mutex<Option<(String, Option<Lobby>)>>,
+}
+
+impl OverlayState {
+    const fn new() -> Self {
+        Self {
+            visible: AtomicBool::new(false),
+            held: AtomicBool::new(false),
+            hold: traced::Mutex::new("overlay.hold", Hold { until: None }),
+            fresh: traced::Mutex::new("overlay.fresh", Hold { until: None }),
+            dialog: traced::Mutex::new("overlay.dialog", None),
+        }
+    }
+}
+
+static STATE: OverlayState = OverlayState::new();
 /// The launcher says when the buttons are up (within a second); this is in case it
 /// never does.
 const PADS_HELD_FOR: Duration = Duration::from_secs(2);
@@ -78,9 +104,6 @@ impl Hold {
     }
 }
 
-/// Set while the overlay is open and the buttons down when it opened aren't up yet
-/// (`hid_reports_fresh`), and a moment after they are.
-static FRESH: traced::Mutex<Hold> = traced::Mutex::new("overlay.fresh", Hold { until: None });
 /// How long reports are still taken once the launcher read the buttons up: its reading
 /// and the game's are a few milliseconds apart.
 const FRESH_AFTER_UP: Duration = Duration::from_millis(60);
@@ -88,16 +111,11 @@ const FRESH_AFTER_UP: Duration = Duration::from_millis(60);
 /// Whether a controller the game reads directly reports as it is while the overlay
 /// shows (the buttons that opened it aren't up yet), its held report taken afresh.
 pub fn hid_reports_fresh() -> bool {
-    crate::sys::lock(&FRESH).on(Instant::now())
+    crate::sys::lock(&STATE.fresh).on(Instant::now())
 }
 
-/// What the game's invite dialog asked to invite to: used by the overlay's invite
-/// buttons until the overlay closes.
-static DIALOG: traced::Mutex<Option<(String, Option<Lobby>)>> =
-    traced::Mutex::new("overlay.dialog", None);
-
 pub fn visible() -> bool {
-    VISIBLE.load(Ordering::Relaxed)
+    STATE.visible.load(Ordering::Relaxed)
 }
 
 /// Whether controllers are held back from the game: while the overlay shows, and after
@@ -106,10 +124,10 @@ pub fn pads_held_back() -> bool {
     if visible() {
         return true;
     }
-    if !HELD.load(Ordering::Relaxed) {
+    if !STATE.held.load(Ordering::Relaxed) {
         return false;
     }
-    if crate::sys::lock(&HOLD).on(Instant::now()) {
+    if crate::sys::lock(&STATE.hold).on(Instant::now()) {
         return true;
     }
     // The launcher never said the buttons were up (PADS_HELD_FOR): the hold ends here,
@@ -141,7 +159,7 @@ pub fn test_turn() -> std::sync::MutexGuard<'static, ()> {
 #[cfg(test)]
 pub fn set_visible_for_test(on: bool) {
     crate::input::register_host();
-    VISIBLE.store(on, Ordering::Relaxed);
+    STATE.visible.store(on, Ordering::Relaxed);
 }
 
 /// The launcher showed or hid the overlay.
@@ -155,16 +173,16 @@ pub fn set_visible(on: bool) {
 pub fn set_visible_holding(on: bool, pads_held: bool) {
     // Held before VISIBLE goes false, so no read in between gets through.
     if !on && pads_held && visible() {
-        crate::sys::lock(&HOLD).start(Instant::now());
-        HELD.store(true, Ordering::Relaxed);
+        crate::sys::lock(&STATE.hold).start(Instant::now());
+        STATE.held.store(true, Ordering::Relaxed);
     }
     if on && pads_held && !visible() {
-        crate::sys::lock(&FRESH).start(Instant::now());
+        crate::sys::lock(&STATE.fresh).start(Instant::now());
     }
     if !on {
-        crate::sys::lock(&FRESH).end();
+        crate::sys::lock(&STATE.fresh).end();
     }
-    if VISIBLE.swap(on, Ordering::Relaxed) == on {
+    if STATE.visible.swap(on, Ordering::Relaxed) == on {
         return;
     }
     let note = match (on, pads_held) {
@@ -180,8 +198,8 @@ pub fn set_visible_holding(on: bool, pads_held: bool) {
         }
         crate::input::install();
     } else {
-        *crate::sys::lock(&DIALOG) = None;
-        if !HELD.load(Ordering::Relaxed) {
+        *crate::sys::lock(&STATE.dialog) = None;
+        if !STATE.held.load(Ordering::Relaxed) {
             crate::input::hidden();
         }
     }
@@ -196,7 +214,7 @@ pub fn set_visible_holding(on: bool, pads_held: bool) {
 /// from now.
 pub fn pads_released() {
     if visible() {
-        crate::sys::lock(&FRESH).shorten(Instant::now(), FRESH_AFTER_UP);
+        crate::sys::lock(&STATE.fresh).shorten(Instant::now(), FRESH_AFTER_UP);
         return;
     }
     if end_hold() && !visible() {
@@ -206,8 +224,8 @@ pub fn pads_released() {
 }
 
 fn end_hold() -> bool {
-    HELD.store(false, Ordering::Relaxed);
-    crate::sys::lock(&HOLD).end()
+    STATE.held.store(false, Ordering::Relaxed);
+    crate::sys::lock(&STATE.hold).end()
 }
 
 /// Asks the launcher to close the overlay (a game's "hide the friends list").
@@ -226,7 +244,7 @@ pub fn invite_dialog(connect: &str, lobby: Option<Lobby>) -> bool {
     if !crate::ipc::connected() {
         return false;
     }
-    *crate::sys::lock(&DIALOG) = Some((connect.to_string(), lobby));
+    *crate::sys::lock(&STATE.dialog) = Some((connect.to_string(), lobby));
     page("invite", None)
 }
 
@@ -235,7 +253,7 @@ pub fn dialog_target() -> Option<(String, Option<Lobby>)> {
     if !visible() {
         return None;
     }
-    crate::sys::lock(&DIALOG).clone()
+    crate::sys::lock(&STATE.dialog).clone()
 }
 
 /// Steam's `ActivateGameOverlay` / `ActivateGameOverlayToUser` dialog names, to pages.
@@ -291,13 +309,15 @@ mod tests {
     fn a_hold_that_times_out_lets_the_controllers_go() {
         let _turn = test_turn();
         set_visible_for_test(false);
-        crate::sys::lock(&HOLD).until = Some(Instant::now() - Duration::from_millis(1));
-        HELD.store(true, Ordering::Relaxed);
+        crate::sys::lock(&STATE.hold).until = Some(Instant::now() - Duration::from_millis(1));
+        STATE.held.store(true, Ordering::Relaxed);
         assert!(!pads_held_back());
-        assert!(!HELD.load(Ordering::Relaxed) && crate::sys::lock(&HOLD).until.is_none());
+        assert!(
+            !STATE.held.load(Ordering::Relaxed) && crate::sys::lock(&STATE.hold).until.is_none()
+        );
         // One still on holds them.
-        crate::sys::lock(&HOLD).start(Instant::now());
-        HELD.store(true, Ordering::Relaxed);
+        crate::sys::lock(&STATE.hold).start(Instant::now());
+        STATE.held.store(true, Ordering::Relaxed);
         assert!(pads_held_back());
         end_hold();
     }
