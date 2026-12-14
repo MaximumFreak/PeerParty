@@ -25,6 +25,8 @@
 //! Vulkan hooks see the same frames, last: they draw and copy them, and this side only
 //! reports the viewport (`super::lower_layer_presents`).
 
+use peerparty_base::com::d3d11::{ID3D11Device, ID3D11DeviceContext};
+use peerparty_base::com::{ComPtr, ComRef};
 use peerparty_base::seqlock::SeqLock;
 use peerparty_base::sync::traced::Mutex;
 use std::collections::BTreeMap;
@@ -35,9 +37,10 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use retour::GenericDetour;
 
 use super::capture::{self, D3d11Capture, D3d12Frames};
+pub(super) use super::com::SwapChainDesc;
 use super::com::{
-    self, Guid, HiddenWindow, IID_ID3D11DEVICE, IID_ID3D11TEXTURE2D, IID_ID3D12DEVICE, release,
-    vcall,
+    self, DxgiSwapChain1Ext, DxgiSwapChain3Ext, DxgiSwapChainExt, Guid, HiddenWindow, ID3D12Device,
+    IDXGISwapChain, IDXGISwapChain1, IDXGISwapChain3,
 };
 use super::{d3d11, d3d12, frame};
 use crate::log;
@@ -569,14 +572,7 @@ pub(super) fn color_space(swap: usize, format: u32) -> u32 {
     }
 }
 
-const IID_IDXGISWAPCHAIN1: Guid = Guid(
-    0x790a45f7,
-    0x0d42,
-    0x4876,
-    [0x98, 0x3a, 0x0a, 0x55, 0xcf, 0xe6, 0xf4, 0xaa],
-);
-
-/// The swap chain's device, by API (its reference held by the `State`'s `Held`).
+/// The swap chain's device, by API (its reference held by the `State`'s `HeldDevice`).
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     D3d11(usize),
@@ -592,12 +588,20 @@ enum Drawer {
     None,
 }
 
-/// A COM reference PeerParty holds, let go when dropped.
-struct Held(usize);
+/// Owned COM reference to the swap chain's underlying device.
+enum HeldDevice {
+    D3d11(ComPtr<ID3D11Device>),
+    D3d12(ComPtr<ID3D12Device>),
+    Other,
+}
 
-impl Drop for Held {
-    fn drop(&mut self) {
-        release(self.0);
+impl HeldDevice {
+    fn kind(&self) -> Kind {
+        match self {
+            Self::D3d11(dev) => Kind::D3d11(dev.as_raw()),
+            Self::D3d12(dev) => Kind::D3d12(dev.as_raw()),
+            Self::Other => Kind::Other,
+        }
     }
 }
 
@@ -613,7 +617,7 @@ struct State {
     capture11: D3d11Capture,
     capture12: D3d12Frames,
     /// Last: let go after everything made on it.
-    _device: Held,
+    _device: HeldDevice,
 }
 
 /// Releases all swap chain states, capture rings, overlay drawers and D3D12 queue refs
@@ -661,25 +665,6 @@ pub(super) fn window_destroyed(hwnd: usize) -> bool {
     true
 }
 
-#[repr(C)]
-pub(super) struct SwapChainDesc {
-    pub(super) width: u32,
-    pub(super) height: u32,
-    pub(super) refresh_num: u32,
-    pub(super) refresh_den: u32,
-    pub(super) format: u32,
-    pub(super) scanline: u32,
-    pub(super) scaling: u32,
-    pub(super) sample_count: u32,
-    pub(super) sample_quality: u32,
-    pub(super) usage: u32,
-    pub(super) buffer_count: u32,
-    pub(super) window: usize,
-    pub(super) windowed: i32,
-    pub(super) effect: u32,
-    pub(super) flags: u32,
-}
-
 pub fn install() -> bool {
     if com::module("dxgi.dll").is_null() {
         return false;
@@ -723,7 +708,7 @@ pub fn install() -> bool {
         effect: 0,
         flags: 0,
     };
-    let (mut swap, mut dev, mut fl, mut ctx) = (0usize, 0usize, 0u32, 0usize);
+    let (mut swap_raw, mut dev_raw, mut fl, mut ctx_raw) = (0usize, 0usize, 0u32, 0usize);
     // WARP, else the GPU's driver (Wine's DXGI and DXVK have no WARP).
     let mut hr = 0;
     for driver in [5u32, 1] {
@@ -737,13 +722,13 @@ pub fn install() -> bool {
                 0,
                 7,
                 &desc,
-                &mut swap,
-                &mut dev,
+                &mut swap_raw,
+                &mut dev_raw,
                 &mut fl,
-                &mut ctx,
+                &mut ctx_raw,
             )
         };
-        if hr >= 0 && swap != 0 {
+        if hr >= 0 && swap_raw != 0 {
             break;
         }
         log!(
@@ -751,24 +736,32 @@ pub fn install() -> bool {
             if driver == 5 { "WARP" } else { "hardware" }
         );
     }
-    if hr < 0 || swap == 0 {
+    if hr < 0 {
         log!("video: no throwaway swap chain; DXGI not hooked");
         return false;
     }
-    let present = com::slot(swap, 8);
-    let resize = com::slot(swap, 13);
-    let swap1 = com::query(swap, &IID_IDXGISWAPCHAIN1);
-    let present1 = (swap1 != 0).then(|| com::slot(swap1, 22));
-    let swap3 = com::query(swap, &com::IID_IDXGISWAPCHAIN3);
-    let resize1 = (swap3 != 0).then(|| com::slot(swap3, 39));
-    let set_color_space = (swap3 != 0).then(|| com::slot(swap3, 38));
+    let Some(swap) = (unsafe { ComPtr::<IDXGISwapChain>::from_raw(swap_raw) }) else {
+        log!("video: no throwaway swap chain; DXGI not hooked");
+        return false;
+    };
+    let dev = unsafe { ComPtr::<ID3D11Device>::from_raw(dev_raw) };
+    let ctx = unsafe { ComPtr::<ID3D11DeviceContext>::from_raw(ctx_raw) };
+    let present = swap.present_slot();
+    let resize = swap.resize_buffers_slot();
+    let swap1 = swap.query::<IDXGISwapChain1>();
+    let present1 = swap1.as_ref().map(DxgiSwapChain1Ext::present1_slot);
+    let swap3 = swap.query::<IDXGISwapChain3>();
+    let resize1 = swap3.as_ref().map(DxgiSwapChain3Ext::resize_buffers1_slot);
+    let set_color_space = swap3.as_ref().map(DxgiSwapChain3Ext::set_color_space1_slot);
     let mut fullscreen = 0;
     let mut n = 0;
     crate::sys::detour::batch(|| {
-        fullscreen = super::fullscreen::install_dxgi(swap);
-        for o in [swap3, swap1, swap, ctx, dev] {
-            release(o);
-        }
+        fullscreen = super::fullscreen::install_dxgi(swap.as_raw());
+        drop(swap3);
+        drop(swap1);
+        drop(swap);
+        drop(ctx);
+        drop(dev);
         drop(win);
         d3d12::install();
         super::vram::install_dxgi();
@@ -813,56 +806,41 @@ where
     )
 }
 
-fn device(swap: usize, iid: &Guid) -> usize {
-    let mut d = 0usize;
-    let hr = vcall!(swap, 7, fn(*const Guid, *mut usize) -> i32, iid, &mut d);
-    if hr < 0 { 0 } else { d }
-}
-
-/// `swap`'s device by API, and its reference (held).
-fn kind_of(swap: usize) -> (Kind, Held) {
-    if let Some(dev) = Some(device(swap, &IID_ID3D11DEVICE)).filter(|d| *d != 0) {
-        (Kind::D3d11(dev), Held(dev))
-    } else if let Some(dev) = Some(device(swap, &IID_ID3D12DEVICE)).filter(|d| *d != 0) {
-        (Kind::D3d12(dev), Held(dev))
+/// `swap`'s device by API, and its owned COM reference.
+fn kind_of(swap: &ComPtr<IDXGISwapChain>) -> (Kind, HeldDevice) {
+    if let Some(dev) = swap.device_d3d11() {
+        let held = HeldDevice::D3d11(dev);
+        (held.kind(), held)
+    } else if let Some(dev) = swap.device_d3d12() {
+        let held = HeldDevice::D3d12(dev);
+        (held.kind(), held)
     } else {
-        (Kind::Other, Held(0))
+        (Kind::Other, HeldDevice::Other)
     }
 }
 
 /// `swap`'s state (looked up in O(log N) and marked most recently used, or created).
 fn state_for<'a>(
     st: &'a mut SwapStateTable<State>,
-    swap: usize,
+    swap_ref: &ComPtr<IDXGISwapChain>,
     window: usize,
     evicted: &mut Vec<State>,
 ) -> &'a mut State {
+    let swap = swap_ref.as_raw();
     let existing_kind = st.peek_mut(swap).map(|s| s.kind);
     let replacement = match existing_kind {
         Some(cached_kind) => {
             // Fast path: check the cached device kind first so D3D12 doesn't pay a failing
             // `IID_ID3D11DEVICE` QI every frame.
             let same_device = match cached_kind {
-                Kind::D3d11(dev) => {
-                    let d = device(swap, &IID_ID3D11DEVICE);
-                    if d != 0 {
-                        release(d);
-                    }
-                    d == dev
-                }
-                Kind::D3d12(dev) => {
-                    let d = device(swap, &IID_ID3D12DEVICE);
-                    if d != 0 {
-                        release(d);
-                    }
-                    d == dev
-                }
+                Kind::D3d11(dev) => swap_ref.device_d3d11().is_some_and(|d| d.as_raw() == dev),
+                Kind::D3d12(dev) => swap_ref.device_d3d12().is_some_and(|d| d.as_raw() == dev),
                 Kind::Other => false,
             };
             if same_device {
                 None
             } else {
-                let (kind, held) = kind_of(swap);
+                let (kind, held) = kind_of(swap_ref);
                 if cached_kind == kind {
                     None
                 } else {
@@ -874,7 +852,7 @@ fn state_for<'a>(
             }
         }
         None => {
-            let (kind, held) = kind_of(swap);
+            let (kind, held) = kind_of(swap_ref);
             Some((kind, held, true))
         }
     };
@@ -903,7 +881,7 @@ fn state_for<'a>(
         let s = st.touch_or_insert(
             swap,
             || {
-                let (kind, held) = kind_of(swap);
+                let (kind, held) = kind_of(swap_ref);
                 State {
                     swap,
                     window,
@@ -966,10 +944,12 @@ fn on_present(swap: usize, lower: bool) {
         return;
     }
 
-    let mut desc: SwapChainDesc = unsafe { std::mem::zeroed() };
-    if vcall!(swap, 12, fn(*mut SwapChainDesc) -> i32, &mut desc) < 0 {
+    let Some(swap_ref) = (unsafe { ComRef::<IDXGISwapChain>::from_raw(swap) }) else {
         return;
-    }
+    };
+    let Ok(desc) = swap_ref.desc() else {
+        return;
+    };
     if desc.width > 0 && desc.height > 0 {
         super::fullscreen::note_backbuffer_size(swap, desc.width, desc.height);
         if pending {
@@ -990,11 +970,9 @@ fn on_present(swap: usize, lower: bool) {
     }
     let (f, cap) = if lower { (None, false) } else { (f, cap) };
     if f.is_none() && !cap {
-        let api = if let Some(dev) = Some(device(swap, &IID_ID3D11DEVICE)).filter(|d| *d != 0) {
-            release(dev);
+        let api = if swap_ref.device_d3d11().is_some() {
             "d3d11"
-        } else if let Some(dev) = Some(device(swap, &IID_ID3D12DEVICE)).filter(|d| *d != 0) {
-            release(dev);
+        } else if swap_ref.device_d3d12().is_some() {
             "d3d12"
         } else {
             "dxgi"
@@ -1005,41 +983,27 @@ fn on_present(swap: usize, lower: bool) {
 
     let mut evicted = Vec::new();
     let mut st = crate::sys::lock(&STATE.states);
-    let s = state_for(&mut st, swap, desc.window, &mut evicted);
+    let s = state_for(&mut st, &swap_ref, desc.window, &mut evicted);
     let space = color_space(swap, desc.format);
     let hdr10 = space == peerparty_protocol::frame_ring::COLOR_SPACE_HDR10;
     match s.kind {
         Kind::D3d11(dev) => {
             super::report_viewport(desc.width, desc.height, desc.window, "d3d11");
-            let mut tex = 0usize;
-            if vcall!(
-                swap,
-                9,
-                fn(u32, *const Guid, *mut usize) -> i32,
-                0,
-                &IID_ID3D11TEXTURE2D,
-                &mut tex
-            ) < 0
-                || tex == 0
-            {
+            let Some(tex) = swap_ref.get_buffer_d3d11(0) else {
                 return;
-            }
+            };
             if let Some(f) = f
                 && let Some(Drawer::D3d11(r)) = drawer(s)
+                && let Some(rtv) = r.rtv_for_tex(&tex)
             {
-                let rtv = r.rtv_for(tex);
-                if rtv != 0 {
-                    r.hdr10 = hdr10;
-                    r.draw(rtv, desc.width, desc.height, &f);
-                    super::drew("Direct3D 11");
-                }
-                release(rtv);
+                r.hdr10 = hdr10;
+                r.draw_rtv(&rtv, desc.width, desc.height, &f);
+                super::drew("Direct3D 11");
             }
             // After the overlay: the session shows the frame as the window would.
             if cap {
-                s.capture11.capture(dev, tex, space);
+                s.capture11.capture(dev, tex.as_raw(), space);
             }
-            release(tex);
         }
         Kind::D3d12(dev) => {
             super::report_viewport(desc.width, desc.height, desc.window, "d3d12");
@@ -1110,12 +1074,10 @@ fn after_resize(swap: usize, w: u32, h: u32, hr: i32) {
 
 /// The window `swap` presents to.
 fn window_of(swap: usize) -> usize {
-    let mut desc: SwapChainDesc = unsafe { std::mem::zeroed() };
-    if vcall!(swap, 12, fn(*mut SwapChainDesc) -> i32, &mut desc) < 0 {
-        0
-    } else {
-        desc.window
-    }
+    let Some(swap_ref) = (unsafe { ComRef::<IDXGISwapChain>::from_raw(swap) }) else {
+        return 0;
+    };
+    swap_ref.desc().map_or(0, |d| d.window)
 }
 
 thread_local! {
@@ -1349,7 +1311,7 @@ mod tests {
             effect: 1,
             flags: 0,
         };
-        let (mut swap, mut dev, mut fl, mut ctx) = (0usize, 0usize, 0u32, 0usize);
+        let (mut swap_raw, mut dev_raw, mut fl, mut ctx_raw) = (0usize, 0usize, 0u32, 0usize);
         assert!(
             unsafe {
                 create(
@@ -1361,45 +1323,22 @@ mod tests {
                     0,
                     7,
                     &desc,
-                    &mut swap,
-                    &mut dev,
+                    &mut swap_raw,
+                    &mut dev_raw,
                     &mut fl,
-                    &mut ctx,
+                    &mut ctx_raw,
                 )
             } >= 0
         );
-        let mut tex = 0usize;
-        assert!(
-            vcall!(
-                swap,
-                9,
-                fn(u32, *const Guid, *mut usize) -> i32,
-                0,
-                &IID_ID3D11TEXTURE2D,
-                &mut tex
-            ) >= 0
-        );
-        let mut rtv = 0usize;
-        assert!(
-            vcall!(
-                dev,
-                9,
-                fn(usize, usize, *mut usize) -> i32,
-                tex,
-                0,
-                &mut rtv
-            ) >= 0
-        );
-        vcall!(
-            ctx,
-            50,
-            fn(usize, *const f32) -> (),
-            rtv,
-            [0.0f32, 0.0, 1.0, 1.0].as_ptr()
-        );
-        let hr = vcall!(swap, 8, fn(u32, u32) -> i32, 0, 0);
+        let swap = unsafe { ComPtr::<IDXGISwapChain>::from_raw(swap_raw) }.unwrap();
+        let dev = unsafe { ComPtr::<ID3D11Device>::from_raw(dev_raw) }.unwrap();
+        let ctx = unsafe { ComPtr::<ID3D11DeviceContext>::from_raw(ctx_raw) }.unwrap();
+        let tex = swap.get_buffer_d3d11(0).unwrap();
+        let rtv = dev.create_render_target_view(&tex).unwrap();
+        ctx.clear_render_target_view(&rtv, &[0.0, 0.0, 1.0, 1.0]);
+        let hr = swap.present(0, 0);
         assert!(hr >= 0, "Present {hr:#x}");
-        let px = d3d11::read_pixels(dev, ctx, tex, w, h);
+        let px = d3d11::read_pixels(dev.as_raw(), ctx.as_raw(), tex.as_raw(), w, h);
         let p = px[(h / 2 * w + w / 2) as usize];
         let (r, b) = ((p >> 16) & 0xff, p & 0xff);
         assert!(
@@ -1407,9 +1346,6 @@ mod tests {
             "pixel {p:#x}"
         );
         assert_eq!(super::super::api(), "Direct3D 11");
-        for o in [rtv, tex, ctx, dev, swap] {
-            release(o);
-        }
     }
 
     /// A Direct3D 12 game whose swap chain was made after the hooks went in (as an Unreal
@@ -1418,24 +1354,11 @@ mod tests {
     /// hook's work is called directly: installing every hook here would race other tests.)
     #[test]
     fn d3d12_presents_are_copied_for_the_session() {
-        const IID_IDXGIFACTORY2: Guid = Guid(
-            0x50c83a1c,
-            0xe072,
-            0x4c48,
-            [0x87, 0xb0, 0x36, 0x30, 0xfa, 0x36, 0xa6, 0xd0],
-        );
-        const IID_IDXGIFACTORY4: Guid = Guid(
-            0x1bc6ea02,
-            0xef36,
-            0x464f,
-            [0xbf, 0x0c, 0x21, 0xca, 0x39, 0xe5, 0x16, 0x8a],
-        );
-        const IID_IDXGIADAPTER: Guid = Guid(
-            0x2411e7e1,
-            0x12ac,
-            0x4ccf,
-            [0xbd, 0x14, 0x97, 0x98, 0xe8, 0x53, 0x4d, 0xc0],
-        );
+        use super::super::com::{
+            D3d12DeviceExt, DxgiFactory2Ext, DxgiFactory4Ext, IDXGIFactory2, IDXGIFactory4,
+            IID_ID3D12DEVICE,
+        };
+        use peerparty_base::com::d3d11::IDXGIFactory1;
         let _turn = crate::sys::lock(&capture::tests::SERIAL);
         let _ = com::load("d3d11.dll");
         let (_map, name) = capture::tests::session_ring();
@@ -1445,95 +1368,53 @@ mod tests {
         let cf: CreateFactory = unsafe {
             std::mem::transmute(com::proc(com::load("dxgi.dll"), c"CreateDXGIFactory1").unwrap())
         };
-        let mut factory = 0usize;
-        assert!(unsafe { cf(&com::IID_IDXGIFACTORY1, &mut factory) } >= 0);
-        let (f2, f4) = (
-            com::query(factory, &IID_IDXGIFACTORY2),
-            com::query(factory, &IID_IDXGIFACTORY4),
-        );
-        let mut adapter = 0usize;
-        assert!(
-            vcall!(
-                f4,
-                27,
-                fn(*const Guid, *mut usize) -> i32,
-                &IID_IDXGIADAPTER,
-                &mut adapter
-            ) >= 0
-        );
+        let mut factory_raw = 0usize;
+        assert!(unsafe { cf(&com::IID_IDXGIFACTORY1, &mut factory_raw) } >= 0);
+        let factory = unsafe { ComPtr::<IDXGIFactory1>::from_raw(factory_raw) }.unwrap();
+        let f2 = factory.query::<IDXGIFactory2>().unwrap();
+        let f4 = factory.query::<IDXGIFactory4>().unwrap();
+        let adapter = f4.enum_warp_adapter().unwrap();
         type Create12 = unsafe extern "system" fn(usize, u32, *const Guid, *mut usize) -> i32;
         let c12: Create12 = unsafe {
             std::mem::transmute(com::proc(com::load("d3d12.dll"), c"D3D12CreateDevice").unwrap())
         };
-        let mut dev = 0usize;
-        assert!(unsafe { c12(adapter, 0xb000, &IID_ID3D12DEVICE, &mut dev) } >= 0);
-        let mut queue = 0usize;
-        assert!(
-            vcall!(
-                dev,
-                8,
-                fn(*const u32, *const Guid, *mut usize) -> i32,
-                [0u32; 4].as_ptr(),
-                &com::IID_ID3D12COMMANDQUEUE,
-                &mut queue
-            ) >= 0
-        );
+        let mut dev_raw = 0usize;
+        assert!(unsafe { c12(adapter.as_raw(), 0xb000, &IID_ID3D12DEVICE, &mut dev_raw) } >= 0);
+        let dev = unsafe { ComPtr::<ID3D12Device>::from_raw(dev_raw) }.unwrap();
+        let queue = dev.create_command_queue(&[0u32; 4]).unwrap();
         let win = HiddenWindow::new().unwrap();
         // DXGI_SWAP_CHAIN_DESC1: 64x32 BGRA, 2 buffers, flip-discard.
         let desc: [u32; 12] = [64, 32, 87, 0, 1, 0, 0x20, 2, 0, 4, 0, 0];
-        let mut swap = 0usize;
-        let hr = vcall!(
-            f2,
-            15,
-            fn(usize, usize, *const u32, usize, usize, *mut usize) -> i32,
-            queue,
-            win.0 as usize,
-            desc.as_ptr(),
-            0,
-            0,
-            &mut swap
-        );
-        assert!(hr >= 0 && swap != 0, "CreateSwapChainForHwnd {hr:#x}");
+        let swap = f2
+            .create_swap_chain_for_hwnd(queue.as_raw(), win.0 as usize, &desc)
+            .expect("CreateSwapChainForHwnd");
         // What fullscreen.rs's CreateSwapChainForHwnd hook notes.
-        d3d12::note_swap(swap, queue);
-        assert_eq!(d3d12::swap_queue(swap).map(|q| q.raw()), Some(queue));
+        d3d12::note_swap(swap.as_raw(), queue.as_raw());
+        assert_eq!(
+            d3d12::swap_queue(swap.as_raw()).map(|q| q.raw()),
+            Some(queue.as_raw())
+        );
         for _ in 0..3 {
-            on_present(swap, false);
-            let hr = vcall!(swap, 8, fn(u32, u32) -> i32, 0, 0);
+            on_present(swap.as_raw(), false);
+            let hr = swap.present(0, 0);
             assert!(hr >= 0, "Present {hr:#x}");
         }
         let p = capture::published().expect("a Direct3D 12 frame published for the session");
         assert!(p.ready > 0);
         capture::configure(false, None, None);
         // The swap chain's state goes with it.
-        crate::sys::lock(&STATE.states).remove(swap);
-        for o in [swap, queue, dev, adapter, f4, f2, factory] {
-            release(o);
-        }
+        crate::sys::lock(&STATE.states).remove(swap.as_raw());
     }
 
     /// Destroying a wrapped game window (`WM_DESTROY`/`WM_NCDESTROY`) releases its swap
     /// chain state and Direct3D 12 command-queue refs before the game tears down its device.
     #[test]
     fn wm_ncdestroy_releases_d3d12_swap_chain_state() {
-        const IID_IDXGIFACTORY2: Guid = Guid(
-            0x50c83a1c,
-            0xe072,
-            0x4c48,
-            [0x87, 0xb0, 0x36, 0x30, 0xfa, 0x36, 0xa6, 0xd0],
-        );
-        const IID_IDXGIFACTORY4: Guid = Guid(
-            0x1bc6ea02,
-            0xef36,
-            0x464f,
-            [0xbf, 0x0c, 0x21, 0xca, 0x39, 0xe5, 0x16, 0x8a],
-        );
-        const IID_IDXGIADAPTER: Guid = Guid(
-            0x2411e7e1,
-            0x12ac,
-            0x4ccf,
-            [0xbd, 0x14, 0x97, 0x98, 0xe8, 0x53, 0x4d, 0xc0],
-        );
+        use super::super::com::{
+            D3d12DeviceExt, DxgiFactory2Ext, DxgiFactory4Ext, IDXGIFactory2, IDXGIFactory4,
+            IID_ID3D12DEVICE,
+        };
+        use peerparty_base::com::d3d11::IDXGIFactory1;
         let _turn = crate::sys::lock(&capture::tests::SERIAL);
         let _ = com::load("d3d11.dll");
         let (_map, name) = capture::tests::session_ring();
@@ -1543,77 +1424,50 @@ mod tests {
         let cf: CreateFactory = unsafe {
             std::mem::transmute(com::proc(com::load("dxgi.dll"), c"CreateDXGIFactory1").unwrap())
         };
-        let mut factory = 0usize;
-        assert!(unsafe { cf(&com::IID_IDXGIFACTORY1, &mut factory) } >= 0);
-        let (f2, f4) = (
-            com::query(factory, &IID_IDXGIFACTORY2),
-            com::query(factory, &IID_IDXGIFACTORY4),
-        );
-        let mut adapter = 0usize;
-        assert!(
-            vcall!(
-                f4,
-                27,
-                fn(*const Guid, *mut usize) -> i32,
-                &IID_IDXGIADAPTER,
-                &mut adapter
-            ) >= 0
-        );
+        let mut factory_raw = 0usize;
+        assert!(unsafe { cf(&com::IID_IDXGIFACTORY1, &mut factory_raw) } >= 0);
+        let factory = unsafe { ComPtr::<IDXGIFactory1>::from_raw(factory_raw) }.unwrap();
+        let f2 = factory.query::<IDXGIFactory2>().unwrap();
+        let f4 = factory.query::<IDXGIFactory4>().unwrap();
+        let adapter = f4.enum_warp_adapter().unwrap();
         type Create12 = unsafe extern "system" fn(usize, u32, *const Guid, *mut usize) -> i32;
         let c12: Create12 = unsafe {
             std::mem::transmute(com::proc(com::load("d3d12.dll"), c"D3D12CreateDevice").unwrap())
         };
-        let mut dev = 0usize;
-        assert!(unsafe { c12(adapter, 0xb000, &IID_ID3D12DEVICE, &mut dev) } >= 0);
-        let mut queue = 0usize;
-        assert!(
-            vcall!(
-                dev,
-                8,
-                fn(*const u32, *const Guid, *mut usize) -> i32,
-                [0u32; 4].as_ptr(),
-                &com::IID_ID3D12COMMANDQUEUE,
-                &mut queue
-            ) >= 0
-        );
+        let mut dev_raw = 0usize;
+        assert!(unsafe { c12(adapter.as_raw(), 0xb000, &IID_ID3D12DEVICE, &mut dev_raw) } >= 0);
+        let dev = unsafe { ComPtr::<ID3D12Device>::from_raw(dev_raw) }.unwrap();
+        let queue = dev.create_command_queue(&[0u32; 4]).unwrap();
         let win = HiddenWindow::new().unwrap();
         let hwnd = win.0 as usize;
 
         let desc: [u32; 12] = [64, 32, 87, 0, 1, 0, 0x20, 2, 0, 4, 0, 0];
-        let mut swap = 0usize;
-        let hr = vcall!(
-            f2,
-            15,
-            fn(usize, usize, *const u32, usize, usize, *mut usize) -> i32,
-            queue,
-            hwnd,
-            desc.as_ptr(),
-            0,
-            0,
-            &mut swap
+        let swap = f2
+            .create_swap_chain_for_hwnd(queue.as_raw(), hwnd, &desc)
+            .expect("CreateSwapChainForHwnd");
+        d3d12::note_swap(swap.as_raw(), queue.as_raw());
+        on_present(swap.as_raw(), false);
+        assert!(
+            crate::sys::lock(&STATE.states).any(|s| s.swap == swap.as_raw() && s.window == hwnd)
         );
-        assert!(hr >= 0 && swap != 0, "CreateSwapChainForHwnd {hr:#x}");
-        d3d12::note_swap(swap, queue);
-        on_present(swap, false);
-        assert!(crate::sys::lock(&STATE.states).any(|s| s.swap == swap && s.window == hwnd));
-        assert_eq!(d3d12::swap_queue(swap).map(|q| q.raw()), Some(queue));
+        assert_eq!(
+            d3d12::swap_queue(swap.as_raw()).map(|q| q.raw()),
+            Some(queue.as_raw())
+        );
 
         // Simulate WM_NCDESTROY cleanup via window_destroyed.
         drop(win);
         super::window_destroyed(hwnd);
         assert!(
-            !crate::sys::lock(&STATE.states).any(|s| s.swap == swap),
+            !crate::sys::lock(&STATE.states).any(|s| s.swap == swap.as_raw()),
             "swap chain state released"
         );
         assert!(
-            d3d12::swap_queue(swap).is_none(),
+            d3d12::swap_queue(swap.as_raw()).is_none(),
             "D3D12 swap queue released"
         );
 
         capture::configure(false, None, None);
-        for o in [swap, queue, dev, adapter, f4, f2, factory] {
-            release(o);
-        }
     }
 
     #[test]
