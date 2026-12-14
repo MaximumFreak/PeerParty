@@ -1,9 +1,14 @@
 //! Input Stage left hardware dock, Touch-to-Identify pills, live monitor, and drag ghost.
 
-use eframe::egui::{self, Align2, Color32, CornerRadius, Margin, Rect, Sense, Stroke, pos2, vec2};
+use eframe::egui::{self, Color32, CornerRadius, Margin, Rect, Sense, Stroke, pos2, vec2};
 use peerparty_launcher_input::stage::{StageDevice, assign_device_to_instance, multi_mouse_in};
+use peerparty_launcher_ui_kit::input_stage::{
+    DeviceCardFrame, QuickAssignPillDraw, kbm_activity_sub_badge, layout_quick_assign_pills,
+    owner_of_device, paint_device_card_frame, paint_owner_badge, paint_quick_assign_pill,
+    paint_truncated_text, stage_device_icon_and_label,
+};
 
-use super::state::{InputStage, owner_of_kbm, owner_of_pad};
+use super::state::InputStage;
 use crate::host::input_hub::{KbmDeviceInfo, KbmKind};
 use crate::host::layout_studio::PLAYER_COLORS;
 use crate::host::pad::{DeviceInfo, DevicePin};
@@ -11,7 +16,7 @@ use crate::launch::InstanceInputs;
 use crate::t;
 use crate::ui::icons::Icon;
 use crate::ui::store::GameOptions;
-use crate::ui::theme::{self, ACCENT, ACCENT_HI, GOOD, TEXT, TEXT2, TEXT3};
+use crate::ui::theme::{self, ACCENT_HI, GOOD, TEXT, TEXT2, TEXT3};
 use crate::ui::{fx, widgets};
 
 pub(super) fn draw_hardware_dock_column(
@@ -108,14 +113,14 @@ pub(super) fn draw_hardware_dock_column(
                                                 token: dev.id.clone(),
                                                 label: dev.label.clone(),
                                             };
-                                            let owner = owner_of_pad(profiles, &dev.id);
+                                            let owner = owner_of_device(profiles, &sd);
                                             if let Some(assign_to) = draw_dock_device(
                                                 ui,
                                                 Icon::Gamepad,
                                                 &dev.label,
                                                 &dev.badge,
                                                 dev.active,
-                                                owner.map(|(p, port)| (p, Some(port))),
+                                                owner,
                                                 stage.selected.as_ref() == Some(&sd),
                                                 count,
                                                 &sd,
@@ -180,19 +185,15 @@ fn draw_dock_kbm_section(
                 label: dev.label.clone(),
             },
         };
-        let owner = owner_of_kbm(profiles, kind, dev.key);
-        let sub_badge = if dev.active && !dev.last_activity.is_empty() {
-            format!("{} · {}", dev.last_activity, dev.badge)
-        } else {
-            dev.badge.clone()
-        };
+        let owner = owner_of_device(profiles, &sd);
+        let sub_badge = kbm_activity_sub_badge(dev);
         if let Some(assign_to) = draw_dock_device(
             ui,
             icon,
             &dev.label,
             &sub_badge,
             dev.active,
-            owner.map(|p| (p, None)),
+            owner,
             stage.selected.as_ref() == Some(&sd),
             count,
             &sd,
@@ -283,11 +284,7 @@ pub(super) fn draw_drag_ghost_pill(ctx: &egui::Context) {
     if let Some(drag_dev) = egui::DragAndDrop::payload::<StageDevice>(ctx)
         && let Some(pos) = ctx.pointer_hover_pos()
     {
-        let (icon, label) = match drag_dev.as_ref() {
-            StageDevice::Keyboard { label, .. } => (Icon::Keyboard, label.as_str()),
-            StageDevice::Mouse { label, .. } => (Icon::Mouse, label.as_str()),
-            StageDevice::Pad { label, .. } => (Icon::Gamepad, label.as_str()),
-        };
+        let (icon, label) = stage_device_icon_and_label(drag_dev.as_ref());
         egui::Area::new(egui::Id::unique("input-stage-drag-ghost"))
             .order(egui::Order::Tooltip)
             .constrain(true)
@@ -327,6 +324,7 @@ fn dock_section(ui: &mut egui::Ui, label: &str) {
 /// drag-and-drop payload, and 1-click quick-assign `P1..PN` pills.
 /// Returns `Some(Some(target))` if a quick-assign player pill was clicked, `Some(None)` if
 /// the device itself was clicked (toggle select), or `None` otherwise.
+#[allow(clippy::too_many_arguments)]
 fn draw_dock_device(
     ui: &mut egui::Ui,
     icon: Icon,
@@ -353,38 +351,16 @@ fn draw_dock_device(
         resp.hovered() || widgets::is_focused(&resp) || selected,
     );
     let p = ui.painter();
-    if active {
-        fx::glow(p, rect, 9.0, GOOD.gamma_multiply(0.26), 10.0);
-    } else if selected {
-        fx::glow(p, rect, 9.0, ACCENT.gamma_multiply(0.25), 8.0);
-    }
-    let bg = if selected {
-        ACCENT.gamma_multiply(0.18)
-    } else {
-        theme::mix(theme::CARD, theme::CARD_HI, hot)
-    };
-    let border = if active {
-        GOOD
-    } else if selected {
-        ACCENT_HI
-    } else {
-        theme::mix(theme::line(), theme::line_strong(), hot)
-    };
-    p.rect_filled(rect, 9.0, bg);
-    let top_hi = Rect::from_min_size(
-        rect.min + vec2(9.0, 1.0),
-        vec2((rect.width() - 18.0).max(0.0), 1.0),
-    );
-    p.rect_filled(
-        top_hi,
-        0.5,
-        Color32::from_white_alpha((10.0 + 12.0 * hot) as u8),
-    );
-    p.rect_stroke(
+    paint_device_card_frame(
+        p,
         rect,
-        9.0,
-        Stroke::new(if active || selected { 1.4 } else { 1.0 }, border),
-        egui::StrokeKind::Inside,
+        DeviceCardFrame {
+            active,
+            selected,
+            dimmed: false,
+            hot,
+            active_border_w: 1.4,
+        },
     );
 
     // Left icon + Touch-to-Identify status dot.
@@ -405,29 +381,7 @@ fn draw_dock_device(
     }
 
     // Owner badge on top-right.
-    let (owner_text, owner_col) = match owner {
-        Some((idx, Some(port))) => (
-            format!("P{}·{}", idx + 1, port + 1),
-            PLAYER_COLORS[idx % PLAYER_COLORS.len()],
-        ),
-        Some((idx, None)) => (
-            format!("P{}", idx + 1),
-            PLAYER_COLORS[idx % PLAYER_COLORS.len()],
-        ),
-        None => (t!("input_stage.free").to_string(), TEXT3),
-    };
-    let ogal = p.layout_no_wrap(owner_text, theme::strong(10.5), owner_col);
-    let ow = ogal.size().x + 10.0;
-    let orect = Rect::from_min_size(
-        pos2(rect.right() - ow - 8.0, rect.top() + 7.0),
-        vec2(ow, 17.0),
-    );
-    p.rect_filled(orect, 5.0, owner_col.gamma_multiply(0.16));
-    p.galley(
-        pos2(orect.left() + 5.0, orect.center().y - ogal.size().y / 2.0),
-        ogal,
-        owner_col,
-    );
+    let orect = paint_owner_badge(p, rect, owner, &PLAYER_COLORS);
 
     // Device name (top-left).
     let name_rect = Rect::from_min_max(
@@ -437,34 +391,10 @@ fn draw_dock_device(
             rect.top() + 25.0,
         ),
     );
-    let mut job =
-        egui::text::LayoutJob::simple_singleline(label.to_string(), theme::strong(12.0), TEXT);
-    job.wrap = egui::text::TextWrapping::truncate_at_width(name_rect.width());
-    let ngal = p.layout_job(job);
-    p.with_clip_rect(name_rect).galley(
-        pos2(name_rect.left(), name_rect.center().y - ngal.size().y / 2.0),
-        ngal,
-        TEXT,
-    );
+    paint_truncated_text(p, name_rect, label, theme::strong(12.0), TEXT);
 
-    // Quick-assign P1..PN mini-buttons at bottom-right (wrap into 2 rows when >8 players so
-    // 9–16 player sessions stay legible and never crowd out the device badge).
-    let (pill_w, pill_gap, pill_font) = if player_count <= 4 {
-        (22.0, 3.0, 9.5)
-    } else if player_count <= 6 {
-        (19.0, 2.0, 9.0)
-    } else {
-        (20.0, 2.0, 8.5)
-    };
-    let pill_h = 15.0;
-    let rows = if player_count > 8 { 2 } else { 1 };
-    let per_row = player_count.div_ceil(rows).max(1);
-    let pills_total_w = if player_count > 0 {
-        per_row as f32 * pill_w + (per_row - 1) as f32 * pill_gap
-    } else {
-        0.0
-    };
-    let pills_left = rect.right() - 8.0 - pills_total_w;
+    // Quick-assign P1..PN mini-buttons at bottom-right.
+    let pills = layout_quick_assign_pills(rect, player_count, true);
 
     // Bottom sub-row: badge + active indicator on left, clipped before the P1..PN pills.
     let sub = if active {
@@ -473,70 +403,46 @@ fn draw_dock_device(
         badge.to_string()
     };
     let sub_col = if active { GOOD } else { TEXT3 };
-    let sub_right = (pills_left - 6.0).max(rect.left() + 34.0);
+    let sub_right = (pills.pills_left - 6.0).max(rect.left() + 34.0);
     if sub_right > rect.left() + 44.0 {
         let sub_rect = Rect::from_min_max(
             pos2(rect.left() + 34.0, rect.bottom() - 21.0),
             pos2(sub_right, rect.bottom() - 3.0),
         );
-        let mut sjob = egui::text::LayoutJob::simple_singleline(sub, theme::font(10.5), sub_col);
-        sjob.wrap = egui::text::TextWrapping::truncate_at_width(sub_rect.width());
-        let sgal = p.layout_job(sjob);
-        p.with_clip_rect(sub_rect).galley(
-            pos2(sub_rect.left(), sub_rect.center().y - sgal.size().y / 2.0),
-            sgal,
-            sub_col,
-        );
+        paint_truncated_text(p, sub_rect, &sub, theme::font(10.5), sub_col);
     }
 
     let mut pill_clicked = false;
-    for r in 0..rows {
-        let row_start = r * per_row;
-        let row_end = (row_start + per_row).min(player_count);
-        let row_y = rect.bottom() - pill_h - 4.0 - ((rows - 1 - r) as f32) * (pill_h + 2.0);
-        let mut px = rect.right() - 8.0;
-        for i in (row_start..row_end).rev() {
-            px -= pill_w;
-            let pr = Rect::from_min_size(pos2(px, row_y), vec2(pill_w, pill_h));
-            let presp = ui
-                .interact(pr, id.with(("p", i)), Sense::click())
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
-            let pcol = PLAYER_COLORS[i % PLAYER_COLORS.len()];
-            let is_owner = owner.is_some_and(|(o, _)| o == i);
-            let phot = theme::anim(
-                ui.ctx(),
-                id.with(("phot", i)),
-                presp.hovered() || widgets::is_focused(&presp),
-            );
-            let fill = if is_owner {
-                pcol.gamma_multiply(0.32 + 0.10 * phot)
-            } else {
-                theme::mix(
-                    Color32::from_white_alpha(10),
-                    pcol.gamma_multiply(0.24),
-                    phot,
-                )
-            };
-            ui.painter().rect_filled(pr, 4.0, fill);
-            ui.painter().text(
-                pr.center(),
-                Align2::CENTER_CENTER,
-                format!("P{}", i + 1),
-                theme::strong(pill_font),
-                if is_owner {
-                    pcol
-                } else {
-                    theme::mix(TEXT3, pcol, phot)
-                },
-            );
-            widgets::ring(ui, &presp, 4.0);
-            if presp.clicked() {
-                result = Some(Some(i));
-                pill_clicked = true;
-            }
-            presp.on_hover_text(t!("game.input_player", n = i + 1));
-            px -= pill_gap;
+    for (i, pr) in pills.rects {
+        let presp = ui
+            .interact(pr, id.with(("p", i)), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let pcol = PLAYER_COLORS[i % PLAYER_COLORS.len()];
+        let is_owner = owner.is_some_and(|(o, _)| o == i);
+        let phot = theme::anim(
+            ui.ctx(),
+            id.with(("phot", i)),
+            presp.hovered() || widgets::is_focused(&presp),
+        );
+        paint_quick_assign_pill(
+            ui.painter(),
+            pr,
+            QuickAssignPillDraw {
+                player_idx: i,
+                player_col: pcol,
+                is_owner,
+                hot: phot,
+                font_size: pills.pill_font,
+                radius: 4.0,
+                stroke_owner: false,
+            },
+        );
+        widgets::ring(ui, &presp, 4.0);
+        if presp.clicked() {
+            result = Some(Some(i));
+            pill_clicked = true;
         }
+        presp.on_hover_text(t!("game.input_player", n = i + 1));
     }
 
     widgets::ring(ui, &resp, 9.0);

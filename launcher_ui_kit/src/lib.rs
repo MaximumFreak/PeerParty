@@ -4,6 +4,7 @@
 
 pub mod fx;
 pub mod icons;
+pub mod input_stage;
 pub mod nav;
 pub mod padgate;
 pub mod pads;
