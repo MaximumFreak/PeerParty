@@ -155,7 +155,13 @@ impl Lan {
             slot: opts.identity.slot,
             server: opts.identity.server,
             game: opts.game.clone(),
-            state: crate::sync::traced::Mutex::new("lan.state", State::default()),
+            state: crate::sync::traced::Mutex::new(
+                "lan.state",
+                State {
+                    me: Some(opts.identity.id),
+                    ..State::default()
+                },
+            ),
             wake: Condvar::new(),
             log: opts.log,
             tunnels: Mutex::new(HashMap::new()),

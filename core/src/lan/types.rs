@@ -397,6 +397,9 @@ pub(super) struct State {
     pub(super) relay: relay::Relays,
     /// When the last traffic report covered up to (`traffic_report`).
     pub(super) traffic_at: Option<Instant>,
+    /// This engine's own peer id, when started via `Lan::start_with` (used to label
+    /// local loopback channels in traffic reports).
+    pub(super) me: Option<PeerId>,
 }
 
 /// PeerParty's proof at the end of a sign-in ticket (`Lan::auth_ticket`): magic, key,

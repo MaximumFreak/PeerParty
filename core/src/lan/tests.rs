@@ -1519,3 +1519,93 @@ fn chan_data_interns_socket_arc_across_packets() {
     assert_eq!(s.chans[&key].traffic.got, 2);
     assert_eq!(s.chans[&key].traffic.last_got, Some(now));
 }
+
+#[test]
+fn loopback_channel_delivers_held_and_live_packets() {
+    let port = crate::test_ports::claim(1);
+    let lan = Lan::start(Options {
+        game: "test-loopback".into(),
+        identity: Identity::ephemeral("host"),
+        discovery_port: port,
+        extra_targets: Vec::new(),
+        log: |_| {},
+        internet: None,
+        public: None,
+        lan_discovery: false,
+        public_voice: None,
+    })
+    .expect("start");
+    let me = lan.me();
+
+    // auto_accept = false does not open a new loopback channel.
+    assert_eq!(
+        lan.send(me, "steam:p2p:gs", 0, b"nope", true, true, false),
+        SendResult::NoChannel
+    );
+
+    // Oversized loopback payload is dropped cleanly.
+    let huge = vec![0u8; crate::wire::MAX_FRAME];
+    assert_eq!(
+        lan.send(me, "steam:p2p:gs", 0, &huge, true, true, true),
+        SendResult::Dropped
+    );
+
+    // Client -> in-process game server: first packet holds and emits ChanRequest.
+    assert_eq!(
+        lan.send(me, "steam:p2p:gs", 0, b"hello-gs", true, true, true),
+        SendResult::Held
+    );
+    assert!(
+        lan.receive_where(Some(0), |s| s == "steam:p2p:gs")
+            .is_none()
+    );
+    let events = lan.poll();
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Event::ChanRequest { peer, socket } if *peer == me && socket == "steam:p2p:gs"
+    )));
+
+    // Accepting the loopback channel opens it and flushes the held packet into the inbox.
+    lan.accept(me, "steam:p2p:gs");
+    let pkt = lan
+        .receive_where(Some(0), |s| s == "steam:p2p:gs")
+        .expect("held packet delivered");
+    assert_eq!(pkt.peer, me);
+    assert_eq!(pkt.data, b"hello-gs");
+    assert!(pkt.ordered);
+
+    // Subsequent sends deliver immediately (reliable and unreliable).
+    assert_eq!(
+        lan.send(me, "steam:p2p:gs", 0, b"ping", false, true, true),
+        SendResult::Sent
+    );
+    let pkt2 = lan
+        .receive_where(Some(0), |s| s == "steam:p2p:gs")
+        .expect("live packet delivered");
+    assert_eq!(pkt2.data, b"ping");
+    assert!(!pkt2.ordered);
+
+    // Traffic report labels the self-channel as loopback rather than disconnected.
+    let desc = lan.describe_link(me);
+    assert!(desc.contains("(loopback)"), "unexpected link text: {desc}");
+
+    // Receiver pre-accepting before sender's first packet opens immediately on send.
+    lan.accept(me, "steam:p2p:gc");
+    assert_eq!(
+        lan.send(me, "steam:p2p:gc", 0, b"reply-gc", true, true, true),
+        SendResult::Sent
+    );
+    let reply = lan
+        .receive_where(Some(0), |s| s == "steam:p2p:gc")
+        .expect("pre-accepted reply delivered");
+    assert_eq!(reply.peer, me);
+    assert_eq!(reply.data, b"reply-gc");
+
+    // Closing drops the channel cleanly and allows reopening.
+    lan.close(me, Some("steam:p2p:gs"));
+    assert!(lan.channel_info(me, "steam:p2p:gs").is_none());
+    assert_eq!(
+        lan.send(me, "steam:p2p:gs", 0, b"reopen", true, true, true),
+        SendResult::Held
+    );
+}

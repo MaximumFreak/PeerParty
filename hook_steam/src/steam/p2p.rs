@@ -221,14 +221,16 @@ fn session_state(lan: &Lan, server: bool, remote: u64) -> Option<SessionState> {
         .iter()
         .any(|i| i.state == peerparty_core::ChanState::Open);
     let connecting = !open
-        && infos
-            .iter()
-            .any(|i| i.state == peerparty_core::ChanState::Pending);
+        && infos.iter().any(|i| {
+            i.state == peerparty_core::ChanState::Pending
+                || (peer == lan.me() && i.state == peerparty_core::ChanState::Requested)
+        });
     if !open && !connecting {
         return None;
     }
     let ip = match lan.peer_ip(peer) {
         Some(std::net::IpAddr::V4(v4)) if open => u32::from(v4),
+        _ if open && peer == lan.me() => u32::from(std::net::Ipv4Addr::LOCALHOST),
         _ => 0,
     };
     Some(SessionState {
