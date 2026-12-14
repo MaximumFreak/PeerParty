@@ -19,9 +19,10 @@ use peerparty_vk_proto::dmabuf::{
     MAX_PLANES, vk_color_space_to_dxgi,
 };
 use peerparty_vk_proto::vk_swapchain::{
-    PresentReleaseBarrier, PresentWaitStages, VirtualSlotRing, VirtualSwapchainGeometry,
-    copy_swapchain_images, extract_virtual_image_params,
-    is_virtual_swapchain_eligible as is_proto_virtual_swapchain_eligible,
+    CommandPoolBackend, PresentBarrierBackend, PresentReleaseBarrier, PresentSlotPlan,
+    PresentWaitStages, SwapchainStatus, VirtualSwapchainCore, VirtualSwapchainGeometry,
+    extract_virtual_image_params,
+    is_virtual_swapchain_eligible as is_proto_virtual_swapchain_eligible, submit_present_release,
     virtual_swapchain_format_pair,
 };
 pub(crate) use peerparty_vk_proto::vk_swapchain::{
@@ -71,23 +72,80 @@ pub(crate) enum DrainOutcome {
 /// barrier outside `DeviceState::inner`.
 #[derive(Clone, Copy)]
 pub(crate) struct PresentPrep {
-    pub image: vk::VkImage,
-    pub cmd: vk::VkCommandBuffer,
+    pub plan: PresentSlotPlan<vk::VkCommandBuffer>,
     pub done_semaphore: vk::VkSemaphore,
     pub export_fence: vk::VkFence,
-    pub queue_family: u32,
-    pub image_usage: vk::VkFlags,
-    pub is_concurrent: bool,
     pub has_external_fence_fd: bool,
 }
 
 struct VirtualSlot {
     image: vk::VkImage,
     memory: vk::VkDeviceMemory,
-    cmd: vk::VkCommandBuffer,
     done_semaphore: vk::VkSemaphore,
     export_fence: vk::VkFence,
     sync: SlotSync,
+}
+
+struct LinuxCmdPoolBackend<'a> {
+    device: vk::VkDevice,
+    funcs: &'a CaptureFuncs,
+    wait_idle_on_destroy: bool,
+}
+
+impl CommandPoolBackend for LinuxCmdPoolBackend<'_> {
+    type Pool = vk::VkCommandPool;
+    type Entry = vk::VkCommandBuffer;
+
+    fn create_pool(
+        &mut self,
+        queue_family: u32,
+        slot_count: usize,
+    ) -> Option<(Self::Pool, Vec<Self::Entry>)> {
+        let pool_info = vk::VkCommandPoolCreateInfo {
+            s_type: vk::VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+            p_next: ptr::null(),
+            flags: vk::VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
+            queue_family_index: queue_family,
+        };
+        let mut cmd_pool: vk::VkCommandPool = 0;
+        if unsafe {
+            (self.funcs.create_command_pool)(self.device, &pool_info, ptr::null(), &mut cmd_pool)
+        } != vk::VK_SUCCESS
+            || cmd_pool == 0
+        {
+            return None;
+        }
+        let alloc_info = vk::VkCommandBufferAllocateInfo {
+            s_type: vk::VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+            p_next: ptr::null(),
+            command_pool: cmd_pool,
+            level: vk::VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+            command_buffer_count: slot_count as u32,
+        };
+        let mut cmds = vec![ptr::null_mut(); slot_count];
+        if unsafe {
+            (self.funcs.allocate_command_buffers)(self.device, &alloc_info, cmds.as_mut_ptr())
+        } != vk::VK_SUCCESS
+        {
+            unsafe { (self.funcs.destroy_command_pool)(self.device, cmd_pool, ptr::null()) };
+            return None;
+        }
+        Some((cmd_pool, cmds))
+    }
+
+    fn destroy_pool(
+        &mut self,
+        pool: Self::Pool,
+        _entries: Vec<Self::Entry>,
+        _pending_gpu_slots: &[usize],
+    ) {
+        unsafe {
+            if self.wait_idle_on_destroy {
+                let _ = (self.funcs.device_wait_idle)(self.device);
+            }
+            (self.funcs.destroy_command_pool)(self.device, pool, ptr::null());
+        }
+    }
 }
 
 struct ImageSpec<'a> {
@@ -106,19 +164,12 @@ pub(crate) struct VirtualSwapchain {
     surface: vk::VkSurfaceKHR,
     generation: u32,
     capture_vk_format: u32,
-    image_usage: vk::VkFlags,
-    is_concurrent: bool,
     can_drm_mod: bool,
     negotiated_with_caps: bool,
     force_linear: bool,
     has_external_fence_fd: bool,
-    suboptimal: bool,
-    cmd_pool: vk::VkCommandPool,
-    cmd_pool_family: Option<u32>,
-    present_queue: Option<vk::VkQueue>,
     slots: Vec<VirtualSlot>,
-    ring: VirtualSlotRing,
-    seq: u32,
+    core: VirtualSwapchainCore<vk::VkQueue, vk::VkCommandPool, vk::VkCommandBuffer>,
 }
 
 type VirtualSlotSet = (
@@ -243,24 +294,17 @@ impl VirtualSwapchain {
         let send_res = client.send_msg(&DmabufMsg::Surface(surface), &export_fds);
         close_fds(&export_fds);
 
-        let slot_count = slots.len();
+        let vk_images: Vec<vk::VkImage> = slots.iter().map(|s| s.image).collect();
         let mut vsc = Self {
             surface: orig.surface,
             generation,
             capture_vk_format,
-            image_usage: orig.image_usage,
-            is_concurrent: params.is_concurrent,
             can_drm_mod,
             negotiated_with_caps,
             force_linear,
             has_external_fence_fd: use_fence_fd,
-            suboptimal: false,
-            cmd_pool: 0,
-            cmd_pool_family: None,
-            present_queue: None,
             slots,
-            ring: VirtualSlotRing::new(slot_count),
-            seq: 0,
+            core: VirtualSwapchainCore::new(vk_images, orig.image_usage, params.is_concurrent),
         };
 
         if send_res.is_err() {
@@ -591,7 +635,6 @@ impl VirtualSwapchain {
         let slot = VirtualSlot {
             image,
             memory,
-            cmd: ptr::null_mut(),
             done_semaphore,
             export_fence,
             sync: SlotSync::Ready,
@@ -647,24 +690,28 @@ impl VirtualSwapchain {
         self.force_linear
     }
 
+    pub(crate) fn status(&self) -> SwapchainStatus {
+        self.core.status()
+    }
+
     pub(crate) fn is_suboptimal(&self) -> bool {
-        self.suboptimal
+        self.core.is_suboptimal()
     }
 
     pub(crate) fn present_queue(&self) -> Option<vk::VkQueue> {
-        self.present_queue
+        self.core.present_queue()
     }
 
     pub(crate) fn retire(&mut self) {
-        self.ring.retire();
+        self.core.retire();
     }
 
     pub(crate) fn on_release(&mut self, slot: u8) {
-        self.ring.mark_host_released(usize::from(slot));
+        self.core.mark_host_released(usize::from(slot));
     }
 
     pub(crate) fn on_surface_reject(&mut self, force_linear: bool) {
-        self.ring.retire();
+        self.core.retire();
         if force_linear {
             self.force_linear = true;
         }
@@ -677,7 +724,7 @@ impl VirtualSwapchain {
         local_mods: Option<&LocalModifierSupport>,
         host_caps: Option<&DmabufHostCaps>,
     ) -> DrainOutcome {
-        if self.ring.is_retired() {
+        if self.core.is_retired() {
             return DrainOutcome::OutOfDate {
                 force_linear: self.force_linear,
             };
@@ -692,7 +739,7 @@ impl VirtualSwapchain {
                 host_caps,
                 self.capture_vk_format,
             ) {
-                self.suboptimal = true;
+                self.core.mark_suboptimal();
             }
         }
         DrainOutcome::Ok
@@ -704,8 +751,7 @@ impl VirtualSwapchain {
         p_count: *mut u32,
         p_images: *mut vk::VkImage,
     ) -> vk::VkResult {
-        let images: Vec<vk::VkImage> = self.slots.iter().map(|s| s.image).collect();
-        unsafe { copy_swapchain_images(&images, p_count, p_images) }
+        unsafe { self.core.get_swapchain_images(p_count, p_images) }
     }
 
     /// Drains non-blocking host replies (`Release`, `SurfaceReject`, `HostCaps`) and
@@ -773,7 +819,7 @@ impl VirtualSwapchain {
         funcs: &CaptureFuncs,
     ) -> Option<usize> {
         let slots = &mut self.slots;
-        self.ring.try_acquire(
+        self.core.try_acquire(
             false,
             |_| false,
             |i| Self::poll_slot_gpu_ready(&mut slots[i], device, funcs),
@@ -785,7 +831,7 @@ impl VirtualSwapchain {
     pub(crate) fn collect_wait_fds(&self) -> impl Iterator<Item = RawFd> + '_ {
         self.slots
             .iter()
-            .zip(self.ring.slots().iter())
+            .zip(self.core.slots().iter())
             .filter_map(|(slot, state)| {
                 if !state.acquired
                     && !state.host_busy
@@ -799,61 +845,6 @@ impl VirtualSwapchain {
             })
     }
 
-    unsafe fn ensure_cmd_pool(
-        &mut self,
-        device: vk::VkDevice,
-        funcs: &CaptureFuncs,
-        queue_family: u32,
-    ) -> bool {
-        if self.cmd_pool != 0 && self.cmd_pool_family == Some(queue_family) {
-            return true;
-        }
-        if self.cmd_pool != 0 {
-            unsafe {
-                let _ = (funcs.device_wait_idle)(device);
-                (funcs.destroy_command_pool)(device, self.cmd_pool, ptr::null());
-            }
-            self.cmd_pool = 0;
-            self.cmd_pool_family = None;
-            for slot in &mut self.slots {
-                slot.cmd = ptr::null_mut();
-            }
-        }
-        let pool_info = vk::VkCommandPoolCreateInfo {
-            s_type: vk::VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
-            p_next: ptr::null(),
-            flags: vk::VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
-            queue_family_index: queue_family,
-        };
-        let mut cmd_pool: vk::VkCommandPool = 0;
-        if unsafe { (funcs.create_command_pool)(device, &pool_info, ptr::null(), &mut cmd_pool) }
-            != vk::VK_SUCCESS
-            || cmd_pool == 0
-        {
-            return false;
-        }
-        let alloc_info = vk::VkCommandBufferAllocateInfo {
-            s_type: vk::VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
-            p_next: ptr::null(),
-            command_pool: cmd_pool,
-            level: vk::VK_COMMAND_BUFFER_LEVEL_PRIMARY,
-            command_buffer_count: self.slots.len() as u32,
-        };
-        let mut cmds = vec![ptr::null_mut(); self.slots.len()];
-        if unsafe { (funcs.allocate_command_buffers)(device, &alloc_info, cmds.as_mut_ptr()) }
-            != vk::VK_SUCCESS
-        {
-            unsafe { (funcs.destroy_command_pool)(device, cmd_pool, ptr::null()) };
-            return false;
-        }
-        for (slot, cmd) in self.slots.iter_mut().zip(cmds) {
-            slot.cmd = cmd;
-        }
-        self.cmd_pool = cmd_pool;
-        self.cmd_pool_family = Some(queue_family);
-        true
-    }
-
     /// Prepares a virtual slot for zero-copy presentation on `queue` (`queue_family`).
     pub(crate) unsafe fn prepare_present(
         &mut self,
@@ -863,22 +854,19 @@ impl VirtualSwapchain {
         queue_family: u32,
         queue: vk::VkQueue,
     ) -> Option<PresentPrep> {
-        if self.ring.is_retired() || slot_idx >= self.slots.len() {
-            return None;
-        }
-        self.present_queue = Some(queue);
-        if !unsafe { self.ensure_cmd_pool(device, funcs, queue_family) } {
-            return None;
-        }
-        let slot = &self.slots[slot_idx];
+        let mut pool_backend = LinuxCmdPoolBackend {
+            device,
+            funcs,
+            wait_idle_on_destroy: true,
+        };
+        let plan =
+            self.core
+                .prepare_present(&mut pool_backend, slot_idx, queue_family, queue, false)?;
+        let slot = self.slots.get(slot_idx)?;
         Some(PresentPrep {
-            image: slot.image,
-            cmd: slot.cmd,
+            plan,
             done_semaphore: slot.done_semaphore,
             export_fence: slot.export_fence,
-            queue_family,
-            image_usage: self.image_usage,
-            is_concurrent: self.is_concurrent,
             has_external_fence_fd: self.has_external_fence_fd,
         })
     }
@@ -900,7 +888,7 @@ impl VirtualSwapchain {
             return;
         };
         let Some((sync_fd, exported_sync_fd)) = submit_result else {
-            self.ring.finish_present(slot_idx, false, false, false);
+            self.core.complete_present(slot_idx, false, false, false);
             return;
         };
         if let SlotSync::SyncFd(old_fd) = slot.sync {
@@ -911,7 +899,7 @@ impl VirtualSwapchain {
             generation: self.generation,
             slot: slot_idx as u8,
             has_sync_fd,
-            seq: self.seq,
+            seq: self.core.present_seq(),
         });
         let fds: &[RawFd] = if has_sync_fd {
             std::slice::from_ref(&sync_fd)
@@ -929,31 +917,132 @@ impl VirtualSwapchain {
             slot.sync = SlotSync::Fence;
             true
         };
-        self.ring
-            .finish_present(slot_idx, true, gpu_pending, host_busy);
-        self.seq = self.seq.wrapping_add(1);
+        self.core
+            .complete_present(slot_idx, true, gpu_pending, host_busy);
     }
 
     /// Releases `acquired` if a present failed before `finish_present` ran.
     pub(crate) fn cancel_acquired(&mut self, slot_idx: usize) {
-        self.ring.cancel_acquired(slot_idx);
+        self.core.cancel_acquired(slot_idx);
     }
 
     /// Destroys all Vulkan resources owned by this virtual swapchain.
     pub(crate) unsafe fn destroy(&mut self, device: vk::VkDevice, funcs: &CaptureFuncs) {
+        let mut waited = false;
         if !self.slots.is_empty() {
             unsafe {
                 let _ = (funcs.device_wait_idle)(device);
             }
+            waited = true;
         }
         for slot in self.slots.drain(..) {
             unsafe { Self::destroy_slot(device, funcs, slot) };
         }
-        if self.cmd_pool != 0 {
-            unsafe { (funcs.destroy_command_pool)(device, self.cmd_pool, ptr::null()) };
-            self.cmd_pool = 0;
-            self.cmd_pool_family = None;
+        let mut pool_backend = LinuxCmdPoolBackend {
+            device,
+            funcs,
+            wait_idle_on_destroy: !waited,
+        };
+        self.core.destroy_cmd_pool(&mut pool_backend);
+    }
+}
+
+struct LinuxPresentBarrierBackend<'a> {
+    device: vk::VkDevice,
+    queue: vk::VkQueue,
+    funcs: &'a CaptureFuncs,
+    prep: &'a PresentPrep,
+    wait_semaphores: *const vk::VkSemaphore,
+    signal_done_sem: bool,
+}
+
+impl PresentBarrierBackend for LinuxPresentBarrierBackend<'_> {
+    type Output = (c_int, bool);
+
+    fn reset_and_begin(&mut self) -> bool {
+        let cmd = self.prep.plan.cmd_entry;
+        if unsafe { (self.funcs.reset_command_buffer)(cmd, 0) } != vk::VK_SUCCESS {
+            return false;
         }
+        if unsafe { (self.funcs.reset_fences)(self.device, 1, &self.prep.export_fence) }
+            != vk::VK_SUCCESS
+        {
+            return false;
+        }
+        let begin_info = vk::VkCommandBufferBeginInfo {
+            s_type: vk::VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+            p_next: ptr::null(),
+            flags: vk::VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+            p_inheritance_info: ptr::null(),
+        };
+        unsafe { (self.funcs.begin_command_buffer)(cmd, &begin_info) == vk::VK_SUCCESS }
+    }
+
+    fn record_barrier(&mut self, rel: &PresentReleaseBarrier) {
+        let cmd = self.prep.plan.cmd_entry;
+        unsafe {
+            (self.funcs.cmd_pipeline_barrier)(
+                cmd,
+                rel.src_stage_mask,
+                rel.dst_stage_mask,
+                0,
+                0,
+                ptr::null(),
+                0,
+                ptr::null(),
+                1,
+                &rel.barrier,
+            );
+        }
+    }
+
+    fn end_and_submit(&mut self, wait_stages: &PresentWaitStages) -> Option<Self::Output> {
+        let cmd = self.prep.plan.cmd_entry;
+        if unsafe { (self.funcs.end_command_buffer)(cmd) } != vk::VK_SUCCESS {
+            return None;
+        }
+        let wait_count = wait_stages.count();
+        let submit_info = vk::VkSubmitInfo {
+            s_type: vk::VK_STRUCTURE_TYPE_SUBMIT_INFO,
+            p_next: ptr::null(),
+            wait_semaphore_count: wait_count,
+            p_wait_semaphores: if wait_count > 0 {
+                self.wait_semaphores
+            } else {
+                ptr::null()
+            },
+            p_wait_dst_stage_mask: wait_stages.as_ptr(),
+            command_buffer_count: 1,
+            p_command_buffers: &cmd,
+            signal_semaphore_count: u32::from(self.signal_done_sem),
+            p_signal_semaphores: if self.signal_done_sem {
+                &self.prep.done_semaphore
+            } else {
+                ptr::null()
+            },
+        };
+        if unsafe { (self.funcs.queue_submit)(self.queue, 1, &submit_info, self.prep.export_fence) }
+            != vk::VK_SUCCESS
+        {
+            return None;
+        }
+
+        let mut sync_fd: c_int = -1;
+        let mut exported_sync_fd = false;
+        if self.prep.has_external_fence_fd
+            && let Some(get_fence_fd) = self.funcs.get_fence_fd
+        {
+            let fd_info = vk::VkFenceGetFdInfoKHR {
+                s_type: vk::VK_STRUCTURE_TYPE_FENCE_GET_FD_INFO_KHR,
+                p_next: ptr::null(),
+                fence: self.prep.export_fence,
+                handle_type: vk::VK_EXTERNAL_FENCE_HANDLE_TYPE_SYNC_FD_BIT,
+            };
+            if unsafe { get_fence_fd(self.device, &fd_info, &mut sync_fd) } == vk::VK_SUCCESS {
+                exported_sync_fd = true;
+            }
+        }
+        Some((sync_fd, exported_sync_fd))
     }
 }
 
@@ -970,95 +1059,20 @@ pub(crate) unsafe fn record_and_submit_present(
     wait_semaphore_count: u32,
     signal_done_sem: bool,
 ) -> Option<(c_int, bool)> {
-    if unsafe { (funcs.reset_command_buffer)(prep.cmd, 0) } != vk::VK_SUCCESS {
-        return None;
-    }
-    if unsafe { (funcs.reset_fences)(device, 1, &prep.export_fence) } != vk::VK_SUCCESS {
-        return None;
-    }
-    let begin_info = vk::VkCommandBufferBeginInfo {
-        s_type: vk::VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-        p_next: ptr::null(),
-        flags: vk::VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
-        p_inheritance_info: ptr::null(),
+    let mut backend = LinuxPresentBarrierBackend {
+        device,
+        queue,
+        funcs,
+        prep,
+        wait_semaphores,
+        signal_done_sem,
     };
-    if unsafe { (funcs.begin_command_buffer)(prep.cmd, &begin_info) } != vk::VK_SUCCESS {
-        return None;
-    }
-
-    let rel = PresentReleaseBarrier::new(
-        prep.image,
-        prep.image_usage,
-        prep.is_concurrent,
-        prep.queue_family,
-    );
-    unsafe {
-        (funcs.cmd_pipeline_barrier)(
-            prep.cmd,
-            rel.src_stage_mask,
-            rel.dst_stage_mask,
-            0,
-            0,
-            ptr::null(),
-            0,
-            ptr::null(),
-            1,
-            &rel.barrier,
-        );
-    }
-
-    if unsafe { (funcs.end_command_buffer)(prep.cmd) } != vk::VK_SUCCESS {
-        return None;
-    }
-
-    let wait_stages = PresentWaitStages::new(
+    submit_present_release(
+        &prep.plan,
         wait_semaphore_count,
         !wait_semaphores.is_null(),
-        rel.src_stage_mask,
-    );
-    let wait_count = wait_stages.count();
-
-    let submit_info = vk::VkSubmitInfo {
-        s_type: vk::VK_STRUCTURE_TYPE_SUBMIT_INFO,
-        p_next: ptr::null(),
-        wait_semaphore_count: wait_count,
-        p_wait_semaphores: if wait_count > 0 {
-            wait_semaphores
-        } else {
-            ptr::null()
-        },
-        p_wait_dst_stage_mask: wait_stages.as_ptr(),
-        command_buffer_count: 1,
-        p_command_buffers: &prep.cmd,
-        signal_semaphore_count: u32::from(signal_done_sem),
-        p_signal_semaphores: if signal_done_sem {
-            &prep.done_semaphore
-        } else {
-            ptr::null()
-        },
-    };
-
-    if unsafe { (funcs.queue_submit)(queue, 1, &submit_info, prep.export_fence) } != vk::VK_SUCCESS
-    {
-        return None;
-    }
-
-    let mut sync_fd: c_int = -1;
-    let mut exported_sync_fd = false;
-    if prep.has_external_fence_fd
-        && let Some(get_fence_fd) = funcs.get_fence_fd
-    {
-        let fd_info = vk::VkFenceGetFdInfoKHR {
-            s_type: vk::VK_STRUCTURE_TYPE_FENCE_GET_FD_INFO_KHR,
-            p_next: ptr::null(),
-            fence: prep.export_fence,
-            handle_type: vk::VK_EXTERNAL_FENCE_HANDLE_TYPE_SYNC_FD_BIT,
-        };
-        if unsafe { get_fence_fd(device, &fd_info, &mut sync_fd) } == vk::VK_SUCCESS {
-            exported_sync_fd = true;
-        }
-    }
-    Some((sync_fd, exported_sync_fd))
+        &mut backend,
+    )
 }
 
 #[cfg(test)]
@@ -1667,7 +1681,7 @@ mod tests {
 
         let idx = vsc.try_acquire_slot(dev, &funcs).expect("slot");
         let prep = unsafe { vsc.prepare_present(dev, &funcs, idx, 2, queue) }.expect("prep");
-        assert!(prep.is_concurrent);
+        assert!(prep.plan.is_concurrent);
         assert!(
             unsafe { record_and_submit_present(dev, queue, &funcs, &prep, ptr::null(), 0, false) }
                 .is_some()

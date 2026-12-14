@@ -11,21 +11,22 @@ use crate::dmabuf::{vk_format_raw_unorm, vk_format_to_dxgi};
 use crate::vk_ffi::{
     VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT,
     VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ERROR_INITIALIZATION_FAILED,
-    VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT, VK_IMAGE_LAYOUT_GENERAL,
-    VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+    VK_ERROR_OUT_OF_DATE_KHR, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT,
+    VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
     VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_UNDEFINED,
     VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_USAGE_STORAGE_BIT, VK_INCOMPLETE,
     VK_MAX_MEMORY_TYPES, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
-    VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+    VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, VK_NOT_READY,
     VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
     VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
     VK_PIPELINE_STAGE_TRANSFER_BIT, VK_QUEUE_FAMILY_EXTERNAL, VK_QUEUE_FAMILY_IGNORED,
     VK_SHARING_MODE_CONCURRENT, VK_SHARING_MODE_EXCLUSIVE,
     VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO, VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-    VK_SUCCESS, VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR, VkBaseInStructure, VkExtent3D, VkFlags,
-    VkFormat, VkImage, VkImageCopy, VkImageFormatListCreateInfo, VkImageMemoryBarrier,
-    VkImageSubresourceLayers, VkImageSubresourceRange, VkOffset3D,
-    VkPhysicalDeviceMemoryProperties, VkResult, VkSwapchainKHR, raw,
+    VK_SUBOPTIMAL_KHR, VK_SUCCESS, VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR, VK_TIMEOUT,
+    VkBaseInStructure, VkExtent3D, VkFlags, VkFormat, VkImage, VkImageCopy,
+    VkImageFormatListCreateInfo, VkImageMemoryBarrier, VkImageSubresourceLayers,
+    VkImageSubresourceRange, VkOffset3D, VkPhysicalDeviceMemoryProperties, VkResult,
+    VkSwapchainKHR, raw,
 };
 
 /// Base value for synthetic non-null `VkSwapchainKHR` handles owned by PeerParty (`"PPVS"`).
@@ -859,13 +860,504 @@ impl VirtualSlotRing {
     }
 }
 
+/// High-level health state of a virtual Vulkan swapchain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SwapchainStatus {
+    /// Active and optimal (`VK_SUCCESS`).
+    Optimal,
+    /// Active, but host capabilities or configuration changed (`VK_SUBOPTIMAL_KHR`).
+    Suboptimal,
+    /// Retired or rejected; further acquires and presents must fail (`VK_ERROR_OUT_OF_DATE_KHR`).
+    OutOfDate,
+}
+
+impl SwapchainStatus {
+    /// Converts this status to the corresponding Vulkan `VkResult`.
+    pub const fn vk_result(self) -> VkResult {
+        match self {
+            Self::Optimal => VK_SUCCESS,
+            Self::Suboptimal => VK_SUBOPTIMAL_KHR,
+            Self::OutOfDate => VK_ERROR_OUT_OF_DATE_KHR,
+        }
+    }
+}
+
+/// Platform backend for creating and destroying per-queue-family command pools and
+/// per-slot command-buffer entries owned by a [`VirtualSwapchainCore`].
+pub trait CommandPoolBackend {
+    type Pool;
+    type Entry;
+
+    /// Creates a command pool on `queue_family` and allocates `slot_count` per-slot
+    /// command entries. Returns `None` on Vulkan allocation failure.
+    fn create_pool(
+        &mut self,
+        queue_family: u32,
+        slot_count: usize,
+    ) -> Option<(Self::Pool, Vec<Self::Entry>)>;
+
+    /// Waits for any in-flight GPU work referencing `pool`/`entries` (identified by
+    /// `pending_gpu_slots`) and destroys the command pool and any associated per-slot
+    /// objects.
+    fn destroy_pool(
+        &mut self,
+        pool: Self::Pool,
+        entries: Vec<Self::Entry>,
+        pending_gpu_slots: &[usize],
+    );
+}
+
+/// Platform-independent snapshot of a slot prepared for zero-copy present barrier
+/// recording and submission outside the swapchain lock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PresentSlotPlan<E> {
+    pub slot_idx: usize,
+    pub image: VkImage,
+    pub cmd_entry: E,
+    pub queue_family: u32,
+    pub image_usage: VkFlags,
+    pub is_concurrent: bool,
+    pub gpu_pending: bool,
+}
+
+impl<E> PresentSlotPlan<E> {
+    /// Builds the `PRESENT_SRC_KHR -> GENERAL` + external queue-family ownership
+    /// release barrier for this prepared slot.
+    pub fn release_barrier(&self) -> PresentReleaseBarrier {
+        PresentReleaseBarrier::new(
+            self.image,
+            self.image_usage,
+            self.is_concurrent,
+            self.queue_family,
+        )
+    }
+}
+
+/// Platform-independent virtual Vulkan swapchain lifecycle and state machine shared
+/// between `hook_video` (Windows) and `vk_layer` (Linux).
+///
+/// Manages swapchain image handles, status transitions (`Optimal` / `Suboptimal` /
+/// `OutOfDate`), round-robin slot acquisition/release/retirement via [`VirtualSlotRing`],
+/// per-queue-family command-pool lifecycle, present-slot preparation, and present
+/// sequence tracking.
+pub struct VirtualSwapchainCore<Q, P, E> {
+    images: Vec<VkImage>,
+    image_usage: VkFlags,
+    is_concurrent: bool,
+    suboptimal: bool,
+    present_queue: Option<Q>,
+    cmd_pool: Option<(u32, P)>,
+    cmd_entries: Vec<E>,
+    ring: VirtualSlotRing,
+    present_seq: u32,
+}
+
+impl<Q: Copy, P, E: Copy> VirtualSwapchainCore<Q, P, E> {
+    /// Creates a new active virtual swapchain state machine for `images`.
+    pub fn new(images: Vec<VkImage>, image_usage: VkFlags, is_concurrent: bool) -> Self {
+        let slot_count = images.len();
+        Self {
+            images,
+            image_usage,
+            is_concurrent,
+            suboptimal: false,
+            present_queue: None,
+            cmd_pool: None,
+            cmd_entries: Vec::new(),
+            ring: VirtualSlotRing::new(slot_count),
+            present_seq: 0,
+        }
+    }
+
+    /// Backing `VkImage` handles owned by this virtual swapchain.
+    pub fn images(&self) -> &[VkImage] {
+        &self.images
+    }
+
+    /// Number of swapchain image slots.
+    pub fn slot_count(&self) -> usize {
+        self.ring.len()
+    }
+
+    /// Image usage flags configured on the backing images.
+    pub fn image_usage(&self) -> VkFlags {
+        self.image_usage
+    }
+
+    /// Whether backing images were created with `VK_SHARING_MODE_CONCURRENT`.
+    pub fn is_concurrent(&self) -> bool {
+        self.is_concurrent
+    }
+
+    /// Current health status (`OutOfDate` takes precedence over `Suboptimal`).
+    pub fn status(&self) -> SwapchainStatus {
+        if self.ring.is_retired() {
+            SwapchainStatus::OutOfDate
+        } else if self.suboptimal {
+            SwapchainStatus::Suboptimal
+        } else {
+            SwapchainStatus::Optimal
+        }
+    }
+
+    /// Returns `true` once the swapchain has been retired / marked out-of-date.
+    pub fn is_retired(&self) -> bool {
+        self.ring.is_retired()
+    }
+
+    /// Returns `true` when the swapchain is marked suboptimal (and not retired).
+    pub fn is_suboptimal(&self) -> bool {
+        self.suboptimal && !self.ring.is_retired()
+    }
+
+    /// Marks the swapchain retired so further acquires and presents fail with out-of-date.
+    pub fn retire(&mut self) {
+        self.ring.retire();
+    }
+
+    /// Marks the swapchain suboptimal (no-op if already retired).
+    pub fn mark_suboptimal(&mut self) {
+        if !self.ring.is_retired() {
+            self.suboptimal = true;
+        }
+    }
+
+    /// Last queue observed presenting this swapchain, if any.
+    pub fn present_queue(&self) -> Option<Q> {
+        self.present_queue
+    }
+
+    /// Monotonic count of submitted presents (wraps on overflow).
+    pub fn present_seq(&self) -> u32 {
+        self.present_seq
+    }
+
+    /// Queue family index of the active command pool, if allocated.
+    pub fn cmd_pool_family(&self) -> Option<u32> {
+        self.cmd_pool.as_ref().map(|(f, _)| *f)
+    }
+
+    /// Slice of per-slot command entries for the active command pool (empty before first present).
+    pub fn cmd_entries(&self) -> &[E] {
+        &self.cmd_entries
+    }
+
+    /// Direct read-only access to per-slot states.
+    pub fn slots(&self) -> &[SlotState] {
+        self.ring.slots()
+    }
+
+    /// State of slot `idx`, or `None` if out of bounds.
+    pub fn slot(&self, idx: usize) -> Option<SlotState> {
+        self.ring.slot(idx)
+    }
+
+    /// High-level lifecycle phase of slot `idx`, or `None` if out of bounds.
+    pub fn phase(&self, idx: usize) -> Option<SlotPhase> {
+        self.ring.phase(idx)
+    }
+
+    /// Implements `vkGetSwapchainImagesKHR` count/array/`VK_INCOMPLETE` semantics.
+    ///
+    /// # Safety
+    /// Same pointer validity requirements as [`copy_swapchain_images`].
+    pub unsafe fn get_swapchain_images(
+        &self,
+        p_count: *mut u32,
+        p_images: *mut VkImage,
+    ) -> VkResult {
+        unsafe { copy_swapchain_images(&self.images, p_count, p_images) }
+    }
+
+    /// Marks `idx` as released by the host compositor (`host_busy = false`).
+    pub fn mark_host_released(&mut self, idx: usize) {
+        self.ring.mark_host_released(idx);
+    }
+
+    /// Reclaims any `gpu_pending` slots whose fence/sync has signaled.
+    pub fn reclaim_gpu_slots(&mut self, mut is_signaled: impl FnMut(usize, Option<E>) -> bool) {
+        let cmd_entries = &self.cmd_entries;
+        self.ring
+            .reclaim_gpu_slots(|i| is_signaled(i, cmd_entries.get(i).copied()));
+    }
+
+    /// Acquires the next available slot round-robin, marking it `acquired`.
+    pub fn try_acquire(
+        &mut self,
+        check_external_busy: bool,
+        is_external_busy: impl FnMut(usize) -> bool,
+        try_reclaim_gpu: impl FnMut(usize) -> bool,
+    ) -> Option<usize> {
+        self.ring
+            .try_acquire(check_external_busy, is_external_busy, try_reclaim_gpu)
+    }
+
+    /// Clears `acquired` on `idx` when an acquire sync submit or pre-present check fails.
+    pub fn cancel_acquired(&mut self, idx: usize) {
+        self.ring.cancel_acquired(idx);
+    }
+
+    /// Checks whether `idx` is valid and presentable; clears `acquired` when retired or
+    /// `extra_invalid` is `true`.
+    pub fn check_presentable(&mut self, idx: usize, extra_invalid: bool) -> bool {
+        self.ring.check_presentable(idx, extra_invalid)
+    }
+
+    /// Ensures a command pool and per-slot command entries exist for `queue_family`,
+    /// tearing down and recreating any pool previously bound to a different queue family.
+    pub fn ensure_cmd_pool<B>(&mut self, backend: &mut B, queue_family: u32) -> bool
+    where
+        B: CommandPoolBackend<Pool = P, Entry = E>,
+    {
+        if self
+            .cmd_pool
+            .as_ref()
+            .is_some_and(|(f, _)| *f == queue_family)
+        {
+            return true;
+        }
+        self.destroy_cmd_pool(backend);
+        let slot_count = self.ring.len();
+        let Some((pool, entries)) = backend.create_pool(queue_family, slot_count) else {
+            return false;
+        };
+        if entries.len() != slot_count {
+            backend.destroy_pool(pool, entries, &[]);
+            return false;
+        }
+        self.cmd_pool = Some((queue_family, pool));
+        self.cmd_entries = entries;
+        true
+    }
+
+    /// Waits for any in-flight GPU submissions and destroys the active command pool, if any.
+    pub fn destroy_cmd_pool<B>(&mut self, backend: &mut B)
+    where
+        B: CommandPoolBackend<Pool = P, Entry = E>,
+    {
+        if let Some((_, old_pool)) = self.cmd_pool.take() {
+            let pending: Vec<usize> = self.ring.pending_gpu_indices().collect();
+            let old_entries = std::mem::take(&mut self.cmd_entries);
+            backend.destroy_pool(old_pool, old_entries, &pending);
+            self.ring.clear_all_gpu_pending();
+        }
+    }
+
+    /// Validates that `slot_idx` is presentable, records `queue` as the presenting queue,
+    /// ensures a command pool exists for `queue_family`, and returns a [`PresentSlotPlan`]
+    /// for unlocked barrier recording and queue submission.
+    ///
+    /// On failure (retired, `extra_invalid`, out-of-bounds, or pool creation failure),
+    /// clears `acquired` on `slot_idx` and returns `None`.
+    pub fn prepare_present<B>(
+        &mut self,
+        backend: &mut B,
+        slot_idx: usize,
+        queue_family: u32,
+        queue: Q,
+        extra_invalid: bool,
+    ) -> Option<PresentSlotPlan<E>>
+    where
+        B: CommandPoolBackend<Pool = P, Entry = E>,
+    {
+        if !self.ring.check_presentable(slot_idx, extra_invalid) {
+            return None;
+        }
+        self.present_queue = Some(queue);
+        if !self.ensure_cmd_pool(backend, queue_family) {
+            self.ring.cancel_acquired(slot_idx);
+            return None;
+        }
+        let image = *self.images.get(slot_idx)?;
+        let cmd_entry = *self.cmd_entries.get(slot_idx)?;
+        let gpu_pending = self.ring.slot(slot_idx).is_some_and(|s| s.gpu_pending);
+        Some(PresentSlotPlan {
+            slot_idx,
+            image,
+            cmd_entry,
+            queue_family,
+            image_usage: self.image_usage,
+            is_concurrent: self.is_concurrent,
+            gpu_pending,
+        })
+    }
+
+    /// Completes a present on `slot_idx`: always clears `acquired`; when `submitted` is
+    /// `true`, updates `gpu_pending`/`host_busy` and increments `present_seq`.
+    pub fn complete_present(
+        &mut self,
+        slot_idx: usize,
+        submitted: bool,
+        gpu_pending: bool,
+        host_busy: bool,
+    ) {
+        self.ring
+            .finish_present(slot_idx, submitted, gpu_pending, host_busy);
+        if submitted {
+            self.present_seq = self.present_seq.wrapping_add(1);
+        }
+    }
+}
+
+/// Platform backend for recording and submitting a virtual swapchain's
+/// `PRESENT_SRC_KHR -> GENERAL` + external release barrier outside the swapchain lock.
+pub trait PresentBarrierBackend {
+    /// Platform-specific payload returned on successful submission.
+    type Output;
+
+    /// Waits for the previous GPU submission on this slot when `plan.gpu_pending` is
+    /// `true`. Called before entering the queue submit lock. Returns `false` if waiting
+    /// failed or timed out.
+    fn wait_previous_gpu(&mut self) -> bool {
+        true
+    }
+
+    /// Runs `f` while holding the per-queue submit lock (or directly if the caller
+    /// already holds it).
+    fn with_submit_lock<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        f(self)
+    }
+
+    /// Resets the slot's fence and command buffer and begins one-time-submit recording.
+    fn reset_and_begin(&mut self) -> bool;
+
+    /// Records the `PRESENT_SRC_KHR -> GENERAL` + external release barrier.
+    fn record_barrier(&mut self, barrier: &PresentReleaseBarrier);
+
+    /// Ends the command buffer, submits it to the presenting queue with `wait_stages`,
+    /// and performs any post-submit export (e.g. `vkGetFenceFdKHR`).
+    fn end_and_submit(&mut self, wait_stages: &PresentWaitStages) -> Option<Self::Output>;
+}
+
+/// Executes the shared virtual swapchain present-barrier sequence for `plan`:
+/// 1. Waits on the previous GPU fence if `plan.gpu_pending` is set.
+/// 2. Builds the narrowed [`PresentReleaseBarrier`] and [`PresentWaitStages`].
+/// 3. Under `backend.with_submit_lock`, resets/begins the command buffer, records the
+///    release barrier, ends recording, and submits to the presenting queue.
+pub fn submit_present_release<E, B: PresentBarrierBackend>(
+    plan: &PresentSlotPlan<E>,
+    wait_count: u32,
+    has_waits: bool,
+    backend: &mut B,
+) -> Option<B::Output> {
+    if plan.gpu_pending && !backend.wait_previous_gpu() {
+        return None;
+    }
+    let rel = plan.release_barrier();
+    let wait_stages = PresentWaitStages::new(wait_count, has_waits, rel.src_stage_mask);
+    backend.with_submit_lock(|b| {
+        if !b.reset_and_begin() {
+            return None;
+        }
+        b.record_barrier(&rel);
+        b.end_and_submit(&wait_stages)
+    })
+}
+
+/// Result of a single locked acquire attempt inside [`drive_acquire`].
+pub enum AcquireAttempt<S, W> {
+    /// A slot was acquired; `status` is `VK_SUCCESS` or `VK_SUBOPTIMAL_KHR`.
+    Acquired {
+        slot_idx: usize,
+        status: VkResult,
+        signal_ctx: S,
+    },
+    /// No slot is currently free; caller may wait using `wait_ctx` and retry.
+    Wait(W),
+    /// Swapchain is retired, rejected, or disconnected; return `VK_ERROR_OUT_OF_DATE_KHR`.
+    OutOfDate,
+}
+
+/// Platform driver for the shared `vkAcquireNextImage*KHR` retry, timeout, and
+/// semaphore/fence signaling loop in [`drive_acquire`].
+pub trait AcquireDriver {
+    type SignalCtx;
+    type WaitCtx;
+
+    /// Attempts to acquire a free slot (typically under the swapchain state lock).
+    fn try_acquire_step(
+        &mut self,
+        start: Instant,
+        timeout_ns: u64,
+    ) -> AcquireAttempt<Self::SignalCtx, Self::WaitCtx>;
+
+    /// Waits for a slot to become available up to `deadline`. Returns `false` if the
+    /// deadline expired before waiting could start.
+    fn wait_for_slot(&mut self, wait_ctx: Self::WaitCtx, deadline: Option<Instant>) -> bool;
+
+    /// Submits an empty queue sync to signal `semaphore` and/or `fence` (called only
+    /// when `semaphore != 0 || fence != 0`).
+    fn signal_acquire_sync(
+        &mut self,
+        signal_ctx: Self::SignalCtx,
+        semaphore: u64,
+        fence: u64,
+    ) -> VkResult;
+
+    /// Rolls back `acquired` on `slot_idx` when `signal_acquire_sync` fails.
+    fn cancel_acquired(&mut self, slot_idx: usize);
+}
+
+/// Drives the shared `vkAcquireNextImage*KHR` state machine: validates `out_index`,
+/// loops `try_acquire_step` / `wait_for_slot` with `VK_NOT_READY` and `VK_TIMEOUT`
+/// semantics, signals `semaphore`/`fence` with rollback on failure, and writes
+/// `*out_index`.
+///
+/// # Safety
+/// If `out_index` is non-null, it must be valid for a single `u32` write.
+pub unsafe fn drive_acquire<D: AcquireDriver>(
+    driver: &mut D,
+    timeout_ns: u64,
+    semaphore: u64,
+    fence: u64,
+    out_index: *mut u32,
+) -> VkResult {
+    if out_index.is_null() {
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    let start = Instant::now();
+    let deadline = acquire_deadline(start, timeout_ns);
+
+    let (slot_idx, status, signal_ctx) = loop {
+        match driver.try_acquire_step(start, timeout_ns) {
+            AcquireAttempt::Acquired {
+                slot_idx,
+                status,
+                signal_ctx,
+            } => break (slot_idx, status, signal_ctx),
+            AcquireAttempt::OutOfDate => return VK_ERROR_OUT_OF_DATE_KHR,
+            AcquireAttempt::Wait(wait_ctx) => {
+                if timeout_ns == 0 {
+                    return VK_NOT_READY;
+                }
+                if deadline.is_some_and(|d| Instant::now() >= d) {
+                    return VK_TIMEOUT;
+                }
+                if !driver.wait_for_slot(wait_ctx, deadline) {
+                    return VK_TIMEOUT;
+                }
+            }
+        }
+    };
+
+    if semaphore != 0 || fence != 0 {
+        let sync_res = driver.signal_acquire_sync(signal_ctx, semaphore, fence);
+        if sync_res != VK_SUCCESS {
+            driver.cancel_acquired(slot_idx);
+            return sync_res;
+        }
+    }
+
+    unsafe { *out_index = slot_idx as u32 };
+    status
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::vk_ffi::{
-        VK_ACCESS_MEMORY_WRITE_BIT, VK_ERROR_OUT_OF_DATE_KHR, VK_IMAGE_USAGE_SAMPLED_BIT,
-        VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
-        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_SUBOPTIMAL_KHR,
+        VK_ACCESS_MEMORY_WRITE_BIT, VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+        VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
         VK_SWAPCHAIN_CREATE_PROTECTED_BIT_KHR,
         VK_SWAPCHAIN_CREATE_SPLIT_INSTANCE_BIND_REGIONS_BIT_KHR,
     };
@@ -1574,5 +2066,439 @@ mod tests {
         let mut new_ring = VirtualSlotRing::new(SLOTS);
         assert_eq!(new_ring.next_idx(), 0);
         assert_eq!(new_ring.try_acquire(false, |_| false, |_| false), Some(0));
+    }
+
+    struct MockPoolBackend {
+        next_pool_id: u64,
+        fail_create: bool,
+        short_entries: bool,
+        created: Vec<(u32, u64)>,
+        destroyed: Vec<(u64, Vec<usize>)>,
+    }
+
+    impl MockPoolBackend {
+        fn new() -> Self {
+            Self {
+                next_pool_id: 1,
+                fail_create: false,
+                short_entries: false,
+                created: Vec::new(),
+                destroyed: Vec::new(),
+            }
+        }
+    }
+
+    impl CommandPoolBackend for MockPoolBackend {
+        type Pool = u64;
+        type Entry = u64;
+
+        fn create_pool(
+            &mut self,
+            queue_family: u32,
+            slot_count: usize,
+        ) -> Option<(Self::Pool, Vec<Self::Entry>)> {
+            if self.fail_create {
+                return None;
+            }
+            let id = self.next_pool_id;
+            self.next_pool_id += 1;
+            self.created.push((queue_family, id));
+            let count = if self.short_entries {
+                slot_count.saturating_sub(1)
+            } else {
+                slot_count
+            };
+            let entries = (0..count).map(|i| id * 100 + i as u64).collect();
+            Some((id, entries))
+        }
+
+        fn destroy_pool(
+            &mut self,
+            pool: Self::Pool,
+            _entries: Vec<Self::Entry>,
+            pending_gpu_slots: &[usize],
+        ) {
+            self.destroyed.push((pool, pending_gpu_slots.to_vec()));
+        }
+    }
+
+    #[test]
+    fn virtual_swapchain_core_status_pool_and_present_lifecycle() {
+        let mut core: VirtualSwapchainCore<usize, u64, u64> = VirtualSwapchainCore::new(
+            vec![0x100, 0x200, 0x300],
+            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT,
+            false,
+        );
+        let mut backend = MockPoolBackend::new();
+
+        assert_eq!(core.slot_count(), 3);
+        assert_eq!(core.images(), &[0x100, 0x200, 0x300]);
+        assert_eq!(core.status(), SwapchainStatus::Optimal);
+        assert_eq!(core.status().vk_result(), VK_SUCCESS);
+        assert!(!core.is_suboptimal());
+        assert!(!core.is_retired());
+        assert_eq!(core.present_queue(), None);
+        assert_eq!(core.cmd_pool_family(), None);
+        assert_eq!(core.present_seq(), 0);
+
+        // get_swapchain_images works directly from core.images.
+        let mut img_out = [0u64; 3];
+        let mut count = 3u32;
+        assert_eq!(
+            unsafe { core.get_swapchain_images(&mut count, img_out.as_mut_ptr()) },
+            VK_SUCCESS
+        );
+        assert_eq!(img_out, [0x100, 0x200, 0x300]);
+
+        // Acquire slot 0 and prepare present on family 2 -> creates pool 1 lazily.
+        let s0 = core
+            .try_acquire(false, |_| false, |_| false)
+            .expect("slot 0");
+        assert_eq!(s0, 0);
+        let plan0 = core
+            .prepare_present(&mut backend, s0, 2, 0xAAA, false)
+            .expect("plan 0");
+        assert_eq!(plan0.slot_idx, 0);
+        assert_eq!(plan0.image, 0x100);
+        assert_eq!(plan0.cmd_entry, 100);
+        assert_eq!(plan0.queue_family, 2);
+        assert!(!plan0.gpu_pending);
+        assert_eq!(core.present_queue(), Some(0xAAA));
+        assert_eq!(core.cmd_pool_family(), Some(2));
+        assert_eq!(backend.created, vec![(2, 1)]);
+
+        // Complete present on slot 0 -> gpu_pending=true, host_busy=true, seq=1.
+        core.complete_present(s0, true, true, true);
+        assert_eq!(core.present_seq(), 1);
+        assert_eq!(core.phase(0), Some(SlotPhase::Submitted));
+
+        // Failed present on slot 1 clears acquired without incrementing seq.
+        let s1 = core
+            .try_acquire(false, |_| false, |_| false)
+            .expect("slot 1");
+        assert_eq!(s1, 1);
+        let plan1 = core
+            .prepare_present(&mut backend, s1, 2, 0xAAA, false)
+            .expect("plan 1");
+        assert_eq!(plan1.cmd_entry, 101);
+        // Same queue family reuses pool 1.
+        assert_eq!(backend.created.len(), 1);
+        core.complete_present(s1, false, true, true);
+        assert_eq!(core.present_seq(), 1);
+        assert_eq!(core.phase(1), Some(SlotPhase::Free));
+
+        // Queue family switch (2 -> 5) destroys pool 1 with pending_gpu_slots=[0],
+        // clears gpu_pending, and creates pool 2.
+        let s2 = core
+            .try_acquire(false, |_| false, |_| false)
+            .expect("slot 2");
+        assert_eq!(s2, 2);
+        let plan2 = core
+            .prepare_present(&mut backend, s2, 5, 0xBBB, false)
+            .expect("plan 2");
+        assert_eq!(plan2.cmd_entry, 202);
+        assert_eq!(core.cmd_pool_family(), Some(5));
+        assert_eq!(backend.destroyed, vec![(1, vec![0])]);
+        assert_eq!(backend.created, vec![(2, 1), (5, 2)]);
+        assert_eq!(core.phase(0), Some(SlotPhase::Presented));
+        core.mark_host_released(0);
+        assert_eq!(core.phase(0), Some(SlotPhase::Free));
+
+        // Suboptimal -> OutOfDate precedence.
+        core.mark_suboptimal();
+        assert_eq!(core.status(), SwapchainStatus::Suboptimal);
+        assert_eq!(core.status().vk_result(), VK_SUBOPTIMAL_KHR);
+        assert!(core.is_suboptimal());
+
+        // Pool creation failure on family switch cancels acquired and leaves no active pool.
+        backend.fail_create = true;
+        assert!(
+            core.prepare_present(&mut backend, s2, 7, 0xCCC, false)
+                .is_none()
+        );
+        assert_eq!(core.phase(s2), Some(SlotPhase::Free));
+        assert_eq!(core.cmd_pool_family(), None);
+
+        // Short entry allocation destroys malformed pool and cancels acquired.
+        backend.fail_create = false;
+        backend.short_entries = true;
+        let s_retry = core.try_acquire(false, |_| false, |_| false).expect("slot");
+        assert!(
+            core.prepare_present(&mut backend, s_retry, 7, 0xCCC, false)
+                .is_none()
+        );
+        assert_eq!(core.phase(s_retry), Some(SlotPhase::Free));
+        assert_eq!(core.cmd_pool_family(), None);
+        assert_eq!(backend.destroyed.last().map(|&(id, _)| id), Some(3));
+
+        // Retiring overrides suboptimal and blocks acquire & present.
+        core.retire();
+        assert_eq!(core.status(), SwapchainStatus::OutOfDate);
+        assert_eq!(core.status().vk_result(), VK_ERROR_OUT_OF_DATE_KHR);
+        assert!(!core.is_suboptimal());
+        core.mark_suboptimal();
+        assert_eq!(core.status(), SwapchainStatus::OutOfDate);
+        assert_eq!(core.try_acquire(false, |_| false, |_| true), None);
+
+        // destroy_cmd_pool is idempotent.
+        let destroyed_before = backend.destroyed.len();
+        core.destroy_cmd_pool(&mut backend);
+        assert_eq!(backend.destroyed.len(), destroyed_before);
+    }
+
+    struct MockBarrierBackend {
+        wait_ok: bool,
+        begin_ok: bool,
+        submit_ok: bool,
+        events: Vec<&'static str>,
+        seen_src_family: Option<u32>,
+        seen_wait_count: Option<u32>,
+    }
+
+    impl MockBarrierBackend {
+        fn new() -> Self {
+            Self {
+                wait_ok: true,
+                begin_ok: true,
+                submit_ok: true,
+                events: Vec::new(),
+                seen_src_family: None,
+                seen_wait_count: None,
+            }
+        }
+    }
+
+    impl PresentBarrierBackend for MockBarrierBackend {
+        type Output = u64;
+
+        fn wait_previous_gpu(&mut self) -> bool {
+            self.events.push("wait");
+            self.wait_ok
+        }
+
+        fn with_submit_lock<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+            self.events.push("lock_enter");
+            let out = f(self);
+            self.events.push("lock_exit");
+            out
+        }
+
+        fn reset_and_begin(&mut self) -> bool {
+            self.events.push("begin");
+            self.begin_ok
+        }
+
+        fn record_barrier(&mut self, barrier: &PresentReleaseBarrier) {
+            self.events.push("barrier");
+            self.seen_src_family = Some(barrier.barrier.src_queue_family_index);
+        }
+
+        fn end_and_submit(&mut self, wait_stages: &PresentWaitStages) -> Option<Self::Output> {
+            self.events.push("submit");
+            self.seen_wait_count = Some(wait_stages.count());
+            self.submit_ok.then_some(0xF00D)
+        }
+    }
+
+    #[test]
+    fn submit_present_release_orders_wait_lock_barrier_and_early_aborts() {
+        let plan = PresentSlotPlan {
+            slot_idx: 1,
+            image: 0xABCD,
+            cmd_entry: 42u64,
+            queue_family: 3,
+            image_usage: VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+            is_concurrent: false,
+            gpu_pending: true,
+        };
+
+        // Full happy path with gpu_pending=true.
+        let mut ok_backend = MockBarrierBackend::new();
+        assert_eq!(
+            submit_present_release(&plan, 2, true, &mut ok_backend),
+            Some(0xF00D)
+        );
+        assert_eq!(
+            ok_backend.events,
+            vec![
+                "wait",
+                "lock_enter",
+                "begin",
+                "barrier",
+                "submit",
+                "lock_exit"
+            ]
+        );
+        assert_eq!(ok_backend.seen_src_family, Some(3));
+        assert_eq!(ok_backend.seen_wait_count, Some(2));
+
+        // gpu_pending=false skips wait_previous_gpu; concurrent uses QUEUE_FAMILY_IGNORED.
+        let conc_plan = PresentSlotPlan {
+            is_concurrent: true,
+            gpu_pending: false,
+            ..plan
+        };
+        let mut conc_backend = MockBarrierBackend::new();
+        assert_eq!(
+            submit_present_release(&conc_plan, 0, false, &mut conc_backend),
+            Some(0xF00D)
+        );
+        assert_eq!(
+            conc_backend.events,
+            vec!["lock_enter", "begin", "barrier", "submit", "lock_exit"]
+        );
+        assert_eq!(conc_backend.seen_src_family, Some(VK_QUEUE_FAMILY_IGNORED));
+        assert_eq!(conc_backend.seen_wait_count, Some(0));
+
+        // wait_previous_gpu failure aborts before taking submit lock.
+        let mut wait_fail = MockBarrierBackend::new();
+        wait_fail.wait_ok = false;
+        assert_eq!(submit_present_release(&plan, 1, true, &mut wait_fail), None);
+        assert_eq!(wait_fail.events, vec!["wait"]);
+
+        // reset_and_begin failure aborts before barrier and submit.
+        let mut begin_fail = MockBarrierBackend::new();
+        begin_fail.begin_ok = false;
+        assert_eq!(
+            submit_present_release(&plan, 1, true, &mut begin_fail),
+            None
+        );
+        assert_eq!(
+            begin_fail.events,
+            vec!["wait", "lock_enter", "begin", "lock_exit"]
+        );
+    }
+
+    struct MockAcquireDriver {
+        steps: Vec<AcquireAttempt<u32, u32>>,
+        wait_ok: bool,
+        wait_calls: Vec<u32>,
+        sync_result: VkResult,
+        sync_calls: Vec<(u32, u64, u64)>,
+        cancelled: Vec<usize>,
+    }
+
+    impl MockAcquireDriver {
+        fn new(steps: Vec<AcquireAttempt<u32, u32>>) -> Self {
+            Self {
+                steps,
+                wait_ok: true,
+                wait_calls: Vec::new(),
+                sync_result: VK_SUCCESS,
+                sync_calls: Vec::new(),
+                cancelled: Vec::new(),
+            }
+        }
+    }
+
+    impl AcquireDriver for MockAcquireDriver {
+        type SignalCtx = u32;
+        type WaitCtx = u32;
+
+        fn try_acquire_step(
+            &mut self,
+            _start: Instant,
+            _timeout_ns: u64,
+        ) -> AcquireAttempt<Self::SignalCtx, Self::WaitCtx> {
+            if self.steps.is_empty() {
+                AcquireAttempt::Wait(99)
+            } else {
+                self.steps.remove(0)
+            }
+        }
+
+        fn wait_for_slot(&mut self, wait_ctx: Self::WaitCtx, _deadline: Option<Instant>) -> bool {
+            self.wait_calls.push(wait_ctx);
+            self.wait_ok
+        }
+
+        fn signal_acquire_sync(
+            &mut self,
+            signal_ctx: Self::SignalCtx,
+            semaphore: u64,
+            fence: u64,
+        ) -> VkResult {
+            self.sync_calls.push((signal_ctx, semaphore, fence));
+            self.sync_result
+        }
+
+        fn cancel_acquired(&mut self, slot_idx: usize) {
+            self.cancelled.push(slot_idx);
+        }
+    }
+
+    #[test]
+    fn drive_acquire_handles_null_not_ready_timeout_retry_suboptimal_and_rollback() {
+        // Null out_index fails immediately without invoking driver.
+        let mut d_null = MockAcquireDriver::new(vec![AcquireAttempt::Acquired {
+            slot_idx: 0,
+            status: VK_SUCCESS,
+            signal_ctx: 1,
+        }]);
+        assert_eq!(
+            unsafe { drive_acquire(&mut d_null, 0, 0, 0, ptr::null_mut()) },
+            VK_ERROR_INITIALIZATION_FAILED
+        );
+        assert_eq!(d_null.steps.len(), 1);
+
+        // timeout == 0 when busy returns VK_NOT_READY without waiting.
+        let mut out = 99u32;
+        let mut d_busy = MockAcquireDriver::new(vec![AcquireAttempt::Wait(1)]);
+        assert_eq!(
+            unsafe { drive_acquire(&mut d_busy, 0, 0, 0, &mut out) },
+            VK_NOT_READY
+        );
+        assert!(d_busy.wait_calls.is_empty());
+        assert_eq!(out, 99);
+
+        // OutOfDate stops immediately.
+        let mut d_ood = MockAcquireDriver::new(vec![AcquireAttempt::OutOfDate]);
+        assert_eq!(
+            unsafe { drive_acquire(&mut d_ood, u64::MAX, 0, 0, &mut out) },
+            VK_ERROR_OUT_OF_DATE_KHR
+        );
+
+        // Wait returning false yields VK_TIMEOUT.
+        let mut d_to = MockAcquireDriver::new(vec![AcquireAttempt::Wait(7)]);
+        d_to.wait_ok = false;
+        assert_eq!(
+            unsafe { drive_acquire(&mut d_to, 50_000_000, 0, 0, &mut out) },
+            VK_TIMEOUT
+        );
+        assert_eq!(d_to.wait_calls, vec![7]);
+
+        // Retry then succeed with VK_SUBOPTIMAL_KHR and skip signal when sem==0 && fence==0.
+        let mut d_sub = MockAcquireDriver::new(vec![
+            AcquireAttempt::Wait(3),
+            AcquireAttempt::Acquired {
+                slot_idx: 2,
+                status: VK_SUBOPTIMAL_KHR,
+                signal_ctx: 11,
+            },
+        ]);
+        assert_eq!(
+            unsafe { drive_acquire(&mut d_sub, u64::MAX, 0, 0, &mut out) },
+            VK_SUBOPTIMAL_KHR
+        );
+        assert_eq!(out, 2);
+        assert_eq!(d_sub.wait_calls, vec![3]);
+        assert!(d_sub.sync_calls.is_empty());
+
+        // Non-zero semaphore invokes signal_acquire_sync; failure rolls back acquired slot
+        // without clobbering out_index.
+        out = 77;
+        let mut d_fail_sync = MockAcquireDriver::new(vec![AcquireAttempt::Acquired {
+            slot_idx: 1,
+            status: VK_SUCCESS,
+            signal_ctx: 5,
+        }]);
+        d_fail_sync.sync_result = VK_ERROR_INITIALIZATION_FAILED;
+        assert_eq!(
+            unsafe { drive_acquire(&mut d_fail_sync, u64::MAX, 0xBEEF, 0, &mut out) },
+            VK_ERROR_INITIALIZATION_FAILED
+        );
+        assert_eq!(d_fail_sync.sync_calls, vec![(5, 0xBEEF, 0)]);
+        assert_eq!(d_fail_sync.cancelled, vec![1]);
+        assert_eq!(out, 77);
     }
 }

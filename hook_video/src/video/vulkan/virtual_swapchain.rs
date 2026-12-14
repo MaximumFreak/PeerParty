@@ -21,9 +21,10 @@ use peerparty_vk_proto::vk_ffi::{
     VK_SEMAPHORE_WAIT_ANY_BIT, VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
 };
 use peerparty_vk_proto::vk_swapchain::{
-    PresentReleaseBarrier, PresentWaitStages, SLOT_WAIT_CAP_MS, VirtualSlotRing,
-    VirtualSwapchainGeometry, acquire_deadline, copy_swapchain_images,
-    extract_virtual_image_params, is_virtual_swapchain_eligible,
+    AcquireAttempt, AcquireDriver, CommandPoolBackend, PresentBarrierBackend,
+    PresentReleaseBarrier, PresentSlotPlan, PresentWaitStages, SLOT_WAIT_CAP_MS,
+    VirtualSwapchainCore, VirtualSwapchainGeometry, copy_swapchain_images, drive_acquire,
+    extract_virtual_image_params, is_virtual_swapchain_eligible, submit_present_release,
     virtual_image_usage as proto_virtual_image_usage,
 };
 pub(super) use peerparty_vk_proto::vk_swapchain::{
@@ -133,26 +134,66 @@ pub(super) fn sync_has_virtual_swapchain(world: &World) {
     HAS_VIRTUAL_SWAPCHAIN.store(!world.virtual_swaps.is_empty(), Ordering::Release);
 }
 
+/// Per-slot command entry on Windows: `(VkCommandBuffer, VkFence, done_VkSemaphore)`.
+type WinCmdEntry = (usize, u64, u64);
+
+struct WinCmdPoolBackend<'a> {
+    dev: usize,
+    fx: &'a Funcs,
+}
+
+impl CommandPoolBackend for WinCmdPoolBackend<'_> {
+    type Pool = u64;
+    type Entry = WinCmdEntry;
+
+    fn create_pool(
+        &mut self,
+        queue_family: u32,
+        slot_count: usize,
+    ) -> Option<(Self::Pool, Vec<Self::Entry>)> {
+        let (pool, entries, _) = command_ring(self.fx, self.dev, queue_family, slot_count, false)?;
+        Some((pool, entries))
+    }
+
+    fn destroy_pool(
+        &mut self,
+        pool: Self::Pool,
+        entries: Vec<Self::Entry>,
+        pending_gpu_slots: &[usize],
+    ) {
+        let pending_fences: Vec<u64> = pending_gpu_slots
+            .iter()
+            .filter_map(|&i| entries.get(i).map(|e| e.1))
+            .collect();
+        if !pending_fences.is_empty() {
+            unsafe {
+                (self.fx.wait_fences)(
+                    self.dev,
+                    pending_fences.len() as u32,
+                    pending_fences.as_ptr(),
+                    1,
+                    1_000_000_000,
+                )
+            };
+        }
+        destroy_ring(self.fx, self.dev, pool, entries);
+    }
+}
+
 /// Zero-copy virtual Vulkan swapchain backed directly by `D3d11Ring` shared textures and
 /// an imported `ID3D11Fence` timeline semaphore.
 pub(super) struct VirtualSwapchain {
     pub(super) dev: usize,
     ring: D3d11Ring,
-    /// Per slot: `(VkImage, VkDeviceMemory)`.
-    images: Vec<(u64, u64)>,
+    /// Per-slot `VkDeviceMemory` handles matching `core.images()`.
+    image_memories: Vec<u64>,
     /// Imported `D3d11Ring::content_handle()` Vulkan timeline semaphore.
     content_sem: u64,
     /// Imported `D3d11Ring::release_handle()` Vulkan timeline semaphore (optional; enables
     /// event-driven `vkWaitSemaphores` in `vkAcquireNextImageKHR`).
     release_sem: u64,
-    image_usage: u32,
-    is_concurrent: bool,
     reported_epoch: u64,
-    present_queue: Option<usize>,
-    /// Command pool and per-slot `(cmd, fence, done_sem)` on the presenting queue family.
-    cmd_pool: Option<(u32, u64)>,
-    cmd_entries: Vec<(usize, u64, u64)>,
-    slot_ring: VirtualSlotRing,
+    core: VirtualSwapchainCore<usize, u64, WinCmdEntry>,
 }
 
 unsafe impl Send for VirtualSwapchain {}
@@ -260,21 +301,16 @@ impl VirtualSwapchain {
             reported_epoch = capture::epoch();
         }
 
-        let vk_images: Vec<u64> = images.iter().map(|&(img, _)| img).collect();
+        let (vk_images, image_memories): (Vec<u64>, Vec<u64>) = images.into_iter().unzip();
         let handle = NEXT_VIRTUAL_HANDLE.fetch_add(1, Ordering::Relaxed);
         let vsc = VirtualSwapchain {
             dev,
             ring,
-            images,
+            image_memories,
             content_sem,
             release_sem,
-            image_usage: usage,
-            is_concurrent: params.is_concurrent,
             reported_epoch,
-            present_queue: None,
-            cmd_pool: None,
-            cmd_entries: Vec::new(),
-            slot_ring: VirtualSlotRing::new(SLOTS),
+            core: VirtualSwapchainCore::new(vk_images.clone(), usage, params.is_concurrent),
         };
         world.virtual_swaps.insert(handle, vsc);
         sync_has_virtual_swapchain(world);
@@ -288,11 +324,11 @@ impl VirtualSwapchain {
     }
 
     pub(super) fn retire(&mut self) {
-        self.slot_ring.retire();
+        self.core.retire();
     }
 
     pub(super) fn vk_images(&self) -> Vec<u64> {
-        self.images.iter().map(|&(img, _)| img).collect()
+        self.core.images().to_vec()
     }
 
     fn ensure_reported(&mut self) {
@@ -309,69 +345,17 @@ impl VirtualSwapchain {
 
     fn reclaim_gpu_slots(&mut self, fx: &Funcs) {
         let dev = self.dev;
-        let cmd_entries = &self.cmd_entries;
-        self.slot_ring.reclaim_gpu_slots(|i| {
-            cmd_entries.get(i).is_some_and(
-                |&(_, fence, _)| unsafe { (fx.wait_fences)(dev, 1, &fence, 1, 0) } == 0,
-            )
+        self.core.reclaim_gpu_slots(|_, entry| {
+            entry
+                .is_some_and(|(_, fence, _)| unsafe { (fx.wait_fences)(dev, 1, &fence, 1, 0) } == 0)
         });
-    }
-
-    fn ensure_cmd_pool(&mut self, fx: &Funcs, family: u32) -> bool {
-        if self.cmd_pool.is_some_and(|(f, _)| f == family) {
-            return true;
-        }
-        if let Some((_, old_pool)) = self.cmd_pool.take() {
-            let fences: Vec<u64> = self.cmd_entries.iter().map(|e| e.1).collect();
-            if !fences.is_empty() {
-                unsafe {
-                    (fx.wait_fences)(
-                        self.dev,
-                        fences.len() as u32,
-                        fences.as_ptr(),
-                        1,
-                        1_000_000_000,
-                    )
-                };
-            }
-            self.slot_ring.clear_all_gpu_pending();
-            destroy_ring(
-                fx,
-                self.dev,
-                old_pool,
-                std::mem::take(&mut self.cmd_entries),
-            );
-        }
-        let Some((pool, entries, _)) = command_ring(fx, self.dev, family, SLOTS, false) else {
-            return false;
-        };
-        self.cmd_pool = Some((family, pool));
-        self.cmd_entries = entries;
-        true
     }
 
     /// Destroys all Vulkan resources owned by this virtual swapchain (after waiting for any
     /// in-flight present submits) and drops its `D3d11Ring`.
     pub(super) fn destroy(mut self, fx: &Funcs, dev: usize) {
-        let pending_fences: Vec<u64> = self
-            .slot_ring
-            .pending_gpu_indices()
-            .filter_map(|i| self.cmd_entries.get(i).map(|e| e.1))
-            .collect();
-        if !pending_fences.is_empty() {
-            unsafe {
-                (fx.wait_fences)(
-                    dev,
-                    pending_fences.len() as u32,
-                    pending_fences.as_ptr(),
-                    1,
-                    1_000_000_000,
-                )
-            };
-        }
-        if let Some((_, pool)) = self.cmd_pool.take() {
-            destroy_ring(fx, dev, pool, std::mem::take(&mut self.cmd_entries));
-        }
+        let mut pool_backend = WinCmdPoolBackend { dev, fx };
+        self.core.destroy_cmd_pool(&mut pool_backend);
         if self.content_sem != 0 {
             unsafe { (fx.destroy_semaphore)(dev, self.content_sem, 0) };
             self.content_sem = 0;
@@ -380,7 +364,7 @@ impl VirtualSwapchain {
             unsafe { (fx.destroy_semaphore)(dev, self.release_sem, 0) };
             self.release_sem = 0;
         }
-        for (img, mem) in self.images.drain(..) {
+        for (&img, mem) in self.core.images().iter().zip(self.image_memories.drain(..)) {
             unsafe {
                 (fx.destroy_image)(dev, img, 0);
                 (fx.free_mem)(dev, mem, 0);
@@ -406,6 +390,206 @@ pub(super) unsafe fn get_images(
     Some(unsafe { copy_swapchain_images(&images, p_count, p_images) })
 }
 
+struct WinSignalCtx {
+    queue: Option<usize>,
+    default_family: Option<u32>,
+    submit_fn: unsafe extern "system" fn(usize, u32, *const SubmitInfo, u64) -> i32,
+}
+
+struct WinWaitCtx {
+    wait_info: capture::SlotWaitInfo,
+    release_sem: u64,
+    wait_semaphores:
+        Option<unsafe extern "system" fn(usize, *const vkcapture::SemaphoreWaitInfo, u64) -> i32>,
+    allow_busy_fallback: bool,
+}
+
+struct WinAcquireDriver {
+    dev: usize,
+    swapchain: u64,
+    cap_deadline: Instant,
+    reading_yields: u32,
+}
+
+impl AcquireDriver for WinAcquireDriver {
+    type SignalCtx = WinSignalCtx;
+    type WaitCtx = WinWaitCtx;
+
+    fn try_acquire_step(
+        &mut self,
+        start: Instant,
+        timeout_ns: u64,
+    ) -> AcquireAttempt<Self::SignalCtx, Self::WaitCtx> {
+        let mut w = crate::sys::lock(&WORLD);
+        let world = &mut *w;
+        let Some(vsc) = world.virtual_swaps.get_mut(&self.swapchain) else {
+            return AcquireAttempt::OutOfDate;
+        };
+        if vsc.core.is_retired() || capture::pixels() {
+            return AcquireAttempt::OutOfDate;
+        }
+        let Some(d) = world.devices.get_mut(&self.dev) else {
+            return AcquireAttempt::OutOfDate;
+        };
+        if d.funcs.is_none() {
+            d.funcs = super::funcs(self.dev);
+        }
+        let Some(fx) = d.funcs.as_ref() else {
+            return AcquireAttempt::OutOfDate;
+        };
+        vsc.reclaim_gpu_slots(fx);
+
+        let live = capture::compositor_live();
+        let generation = vsc.ring.generation;
+        let released = vsc.ring.released();
+        let allow_busy_fallback =
+            timeout_ns > 0 && start.elapsed() >= Duration::from_millis(SLOT_WAIT_CAP_MS);
+        if let Some(idx) = vsc.core.try_acquire(
+            live && !allow_busy_fallback,
+            |s| capture::is_slot_busy_for(generation, s, released),
+            |_| false,
+        ) {
+            let queue = vsc.core.present_queue().or_else(|| {
+                world
+                    .queues
+                    .iter()
+                    .find(|(_, (qdev, _))| *qdev == self.dev)
+                    .map(|(&q, _)| q)
+            });
+            AcquireAttempt::Acquired {
+                slot_idx: idx,
+                status: vsc.core.status().vk_result(),
+                signal_ctx: WinSignalCtx {
+                    queue,
+                    default_family: d.default_queue_family,
+                    submit_fn: fx.submit,
+                },
+            }
+        } else {
+            let wait_info = if live && !allow_busy_fallback {
+                let core = &vsc.core;
+                capture::slot_wait_info_for(
+                    generation,
+                    SLOTS,
+                    |s| {
+                        core.slot(s)
+                            .is_some_and(|st| !st.acquired && !st.gpu_pending)
+                    },
+                    released,
+                )
+            } else {
+                capture::SlotWaitInfo::default()
+            };
+            let wait_semaphores = d
+                .capture
+                .as_ref()
+                .and_then(|c| c.more.as_ref())
+                .and_then(|m| m.wait_semaphores);
+            AcquireAttempt::Wait(WinWaitCtx {
+                wait_info,
+                release_sem: vsc.release_sem,
+                wait_semaphores,
+                allow_busy_fallback,
+            })
+        }
+    }
+
+    fn wait_for_slot(&mut self, wait_ctx: Self::WaitCtx, deadline: Option<Instant>) -> bool {
+        let now = Instant::now();
+        if !wait_ctx.allow_busy_fallback
+            && let Some(target_val) = wait_ctx.wait_info.min_release_fence
+            && wait_ctx.release_sem != 0
+            && let Some(wait_fn) = wait_ctx.wait_semaphores
+        {
+            let wait_until = deadline.map_or(self.cap_deadline, |d| d.min(self.cap_deadline));
+            let rem_ns = wait_until
+                .saturating_duration_since(now)
+                .as_nanos()
+                .min(u128::from(u64::MAX)) as u64;
+            if rem_ns > 0 {
+                self.reading_yields = 0;
+                let info = vkcapture::SemaphoreWaitInfo {
+                    s_type: VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
+                    next: 0,
+                    flags: VK_SEMAPHORE_WAIT_ANY_BIT,
+                    semaphore_count: 1,
+                    semaphores: &wait_ctx.release_sem,
+                    values: &target_val,
+                };
+                let res = unsafe { wait_fn(self.dev, &info, rem_ns) };
+                if res == VK_SUCCESS || res == VK_TIMEOUT {
+                    return true;
+                }
+            }
+        }
+        if wait_ctx.wait_info.has_reading_only && self.reading_yields < 4 {
+            self.reading_yields += 1;
+            std::thread::yield_now();
+        } else {
+            let max_sleep = Duration::from_millis(1);
+            let sleep_dur = deadline.map_or(max_sleep, |d| {
+                max_sleep.min(d.saturating_duration_since(Instant::now()))
+            });
+            if !sleep_dur.is_zero() {
+                std::thread::sleep(sleep_dur);
+            }
+        }
+        true
+    }
+
+    fn signal_acquire_sync(&mut self, ctx: Self::SignalCtx, semaphore: u64, fence: u64) -> i32 {
+        let queue = match ctx.queue {
+            Some(q) if q != 0 => q,
+            _ => {
+                let mut q = 0usize;
+                if let Some(fam) = ctx.default_family {
+                    let get_q_pfn = real_for(Some(self.dev), DispatchFn::GetQueue);
+                    if get_q_pfn != 0 {
+                        let get_q: GetQueue = unsafe { std::mem::transmute(get_q_pfn) };
+                        unsafe { get_q(self.dev, fam, 0, &mut q) };
+                        if q != 0 {
+                            note_queue(&mut q, self.dev, fam);
+                        }
+                    }
+                }
+                q
+            }
+        };
+        if queue == 0 {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        let submit_info = SubmitInfo {
+            s_type: 4,
+            next: 0,
+            wait_count: 0,
+            waits: std::ptr::null(),
+            stages: std::ptr::null(),
+            cmd_count: 0,
+            cmds: std::ptr::null(),
+            signal_count: u32::from(semaphore != 0),
+            signals: if semaphore != 0 {
+                &semaphore
+            } else {
+                std::ptr::null()
+            },
+        };
+        with_queue_submit_lock(queue, || {
+            if semaphore != 0 {
+                unsafe { (ctx.submit_fn)(queue, 1, &submit_info, fence) }
+            } else {
+                unsafe { (ctx.submit_fn)(queue, 0, std::ptr::null(), fence) }
+            }
+        })
+    }
+
+    fn cancel_acquired(&mut self, slot_idx: usize) {
+        let mut w = crate::sys::lock(&WORLD);
+        if let Some(vsc) = w.virtual_swaps.get_mut(&self.swapchain) {
+            vsc.core.cancel_acquired(slot_idx);
+        }
+    }
+}
+
 /// Handles `vkAcquireNextImageKHR` / `vkAcquireNextImage2KHR` when `swapchain` is virtual.
 /// Returns `None` if `swapchain` is a real WSI swapchain.
 pub(super) unsafe fn acquire(
@@ -425,219 +609,13 @@ pub(super) unsafe fn acquire(
             return None;
         }
     }
-    if out_index.is_null() {
-        return Some(VK_ERROR_INITIALIZATION_FAILED);
-    }
-
-    let start = Instant::now();
-    let cap_deadline = start + Duration::from_millis(SLOT_WAIT_CAP_MS);
-    let deadline = acquire_deadline(start, timeout);
-    let mut reading_yields = 0u32;
-
-    let (slot_idx, signal_queue, default_family, submit_fn) = loop {
-        enum AcquireAttempt {
-            Picked(
-                usize,
-                Option<usize>,
-                Option<u32>,
-                unsafe extern "system" fn(usize, u32, *const SubmitInfo, u64) -> i32,
-            ),
-            Wait {
-                wait_info: capture::SlotWaitInfo,
-                release_sem: u64,
-                wait_semaphores: Option<
-                    unsafe extern "system" fn(
-                        usize,
-                        *const vkcapture::SemaphoreWaitInfo,
-                        u64,
-                    ) -> i32,
-                >,
-                allow_busy_fallback: bool,
-            },
-        }
-
-        let attempt = {
-            let mut w = crate::sys::lock(&WORLD);
-            let world = &mut *w;
-            let Some(vsc) = world.virtual_swaps.get_mut(&swapchain) else {
-                return Some(VK_ERROR_OUT_OF_DATE_KHR);
-            };
-            if vsc.slot_ring.is_retired() || capture::pixels() {
-                return Some(VK_ERROR_OUT_OF_DATE_KHR);
-            }
-            let Some(d) = world.devices.get_mut(&dev) else {
-                return Some(VK_ERROR_OUT_OF_DATE_KHR);
-            };
-            if d.funcs.is_none() {
-                d.funcs = super::funcs(dev);
-            }
-            let Some(fx) = d.funcs.as_ref() else {
-                return Some(VK_ERROR_OUT_OF_DATE_KHR);
-            };
-            vsc.reclaim_gpu_slots(fx);
-
-            let live = capture::compositor_live();
-            let generation = vsc.ring.generation;
-            let released = vsc.ring.released();
-            let allow_busy_fallback =
-                timeout > 0 && start.elapsed() >= Duration::from_millis(SLOT_WAIT_CAP_MS);
-            if let Some(idx) = vsc.slot_ring.try_acquire(
-                live && !allow_busy_fallback,
-                |s| capture::is_slot_busy_for(generation, s, released),
-                |_| false,
-            ) {
-                let queue = vsc.present_queue.or_else(|| {
-                    world
-                        .queues
-                        .iter()
-                        .find(|(_, (qdev, _))| *qdev == dev)
-                        .map(|(&q, _)| q)
-                });
-                AcquireAttempt::Picked(idx, queue, d.default_queue_family, fx.submit)
-            } else {
-                let wait_info = if live && !allow_busy_fallback {
-                    let slot_ring = &vsc.slot_ring;
-                    capture::slot_wait_info_for(
-                        generation,
-                        SLOTS,
-                        |s| {
-                            slot_ring
-                                .slot(s)
-                                .is_some_and(|st| !st.acquired && !st.gpu_pending)
-                        },
-                        released,
-                    )
-                } else {
-                    capture::SlotWaitInfo::default()
-                };
-                let wait_semaphores = d
-                    .capture
-                    .as_ref()
-                    .and_then(|c| c.more.as_ref())
-                    .and_then(|m| m.wait_semaphores);
-                AcquireAttempt::Wait {
-                    wait_info,
-                    release_sem: vsc.release_sem,
-                    wait_semaphores,
-                    allow_busy_fallback,
-                }
-            }
-        };
-
-        let (wait_info, release_sem, wait_semaphores, allow_busy_fallback) = match attempt {
-            AcquireAttempt::Picked(idx, queue, fam, submit) => break (idx, queue, fam, submit),
-            AcquireAttempt::Wait {
-                wait_info,
-                release_sem,
-                wait_semaphores,
-                allow_busy_fallback,
-            } => (wait_info, release_sem, wait_semaphores, allow_busy_fallback),
-        };
-        if timeout == 0 {
-            return Some(VK_NOT_READY);
-        }
-        let now = Instant::now();
-        if deadline.is_some_and(|d| now >= d) {
-            return Some(VK_TIMEOUT);
-        }
-        if !allow_busy_fallback
-            && let Some(target_val) = wait_info.min_release_fence
-            && release_sem != 0
-            && let Some(wait_fn) = wait_semaphores
-        {
-            let wait_until = deadline.map_or(cap_deadline, |d| d.min(cap_deadline));
-            let rem_ns = wait_until
-                .saturating_duration_since(now)
-                .as_nanos()
-                .min(u128::from(u64::MAX)) as u64;
-            if rem_ns > 0 {
-                reading_yields = 0;
-                let info = vkcapture::SemaphoreWaitInfo {
-                    s_type: VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
-                    next: 0,
-                    flags: VK_SEMAPHORE_WAIT_ANY_BIT,
-                    semaphore_count: 1,
-                    semaphores: &release_sem,
-                    values: &target_val,
-                };
-                let res = unsafe { wait_fn(dev, &info, rem_ns) };
-                if res == VK_SUCCESS || res == VK_TIMEOUT {
-                    continue;
-                }
-            }
-        }
-        if wait_info.has_reading_only && reading_yields < 4 {
-            reading_yields += 1;
-            std::thread::yield_now();
-        } else {
-            let max_sleep = Duration::from_millis(1);
-            let sleep_dur = deadline.map_or(max_sleep, |d| {
-                max_sleep.min(d.saturating_duration_since(Instant::now()))
-            });
-            if !sleep_dur.is_zero() {
-                std::thread::sleep(sleep_dur);
-            }
-        }
+    let mut driver = WinAcquireDriver {
+        dev,
+        swapchain,
+        cap_deadline: Instant::now() + Duration::from_millis(SLOT_WAIT_CAP_MS),
+        reading_yields: 0,
     };
-
-    if semaphore != 0 || fence != 0 {
-        let queue = match signal_queue {
-            Some(q) if q != 0 => q,
-            _ => {
-                let mut q = 0usize;
-                if let Some(fam) = default_family {
-                    let get_q_pfn = real_for(Some(dev), DispatchFn::GetQueue);
-                    if get_q_pfn != 0 {
-                        let get_q: GetQueue = unsafe { std::mem::transmute(get_q_pfn) };
-                        unsafe { get_q(dev, fam, 0, &mut q) };
-                        if q != 0 {
-                            note_queue(&mut q, dev, fam);
-                        }
-                    }
-                }
-                q
-            }
-        };
-        if queue == 0 {
-            let mut w = crate::sys::lock(&WORLD);
-            if let Some(vsc) = w.virtual_swaps.get_mut(&swapchain) {
-                vsc.slot_ring.cancel_acquired(slot_idx);
-            }
-            return Some(VK_ERROR_INITIALIZATION_FAILED);
-        }
-        let submit_info = SubmitInfo {
-            s_type: 4,
-            next: 0,
-            wait_count: 0,
-            waits: std::ptr::null(),
-            stages: std::ptr::null(),
-            cmd_count: 0,
-            cmds: std::ptr::null(),
-            signal_count: u32::from(semaphore != 0),
-            signals: if semaphore != 0 {
-                &semaphore
-            } else {
-                std::ptr::null()
-            },
-        };
-        let sync_res = with_queue_submit_lock(queue, || {
-            if semaphore != 0 {
-                unsafe { submit_fn(queue, 1, &submit_info, fence) }
-            } else {
-                unsafe { submit_fn(queue, 0, std::ptr::null(), fence) }
-            }
-        });
-        if sync_res != VK_SUCCESS {
-            let mut w = crate::sys::lock(&WORLD);
-            if let Some(vsc) = w.virtual_swaps.get_mut(&swapchain) {
-                vsc.slot_ring.cancel_acquired(slot_idx);
-            }
-            return Some(sync_res);
-        }
-    }
-
-    unsafe { *out_index = slot_idx as u32 };
-    Some(VK_SUCCESS)
+    Some(unsafe { drive_acquire(&mut driver, timeout, semaphore, fence, out_index) })
 }
 
 /// Pre-checks whether `swapchain`/`slot_idx` is still active and eligible for virtual
@@ -649,20 +627,13 @@ pub(super) fn check_presentable(swapchain: u64, slot_idx: usize) -> bool {
     let Some(vsc) = w.virtual_swaps.get_mut(&swapchain) else {
         return false;
     };
-    vsc.slot_ring.check_presentable(slot_idx, capture::pixels())
+    vsc.core.check_presentable(slot_idx, capture::pixels())
 }
 
 struct PresentPrep {
     dev: usize,
-    family: u32,
-    image: u64,
-    cmd: usize,
-    fence: u64,
-    done_sem: u64,
+    plan: PresentSlotPlan<WinCmdEntry>,
     content_sem: u64,
-    image_usage: u32,
-    is_concurrent: bool,
-    gpu_pending: bool,
     generation: u32,
     ready: u64,
     wait_fences: unsafe extern "system" fn(usize, u32, *const u64, u32, u64) -> i32,
@@ -683,6 +654,101 @@ struct PresentPrep {
     ),
     end: unsafe extern "system" fn(usize) -> i32,
     submit: unsafe extern "system" fn(usize, u32, *const SubmitInfo, u64) -> i32,
+}
+
+struct WinPresentBarrierBackend<'a> {
+    queue: usize,
+    prep: &'a PresentPrep,
+    waits: *const u64,
+    need_signal_sem: bool,
+}
+
+impl PresentBarrierBackend for WinPresentBarrierBackend<'_> {
+    type Output = ();
+
+    fn wait_previous_gpu(&mut self) -> bool {
+        let (_, fence, _) = self.prep.plan.cmd_entry;
+        unsafe { (self.prep.wait_fences)(self.prep.dev, 1, &fence, 1, 1_000_000_000) == VK_SUCCESS }
+    }
+
+    fn with_submit_lock<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        with_queue_submit_lock(self.queue, || f(self))
+    }
+
+    fn reset_and_begin(&mut self) -> bool {
+        let (cmd, fence, _) = self.prep.plan.cmd_entry;
+        let begin = BeginInfo {
+            s_type: 42,
+            next: 0,
+            flags: 0x1,
+            inheritance: 0,
+        };
+        unsafe {
+            (self.prep.reset_fences)(self.prep.dev, 1, &fence) == VK_SUCCESS
+                && (self.prep.reset_cmd)(cmd, 0) == VK_SUCCESS
+                && (self.prep.begin)(cmd, &begin) == VK_SUCCESS
+        }
+    }
+
+    fn record_barrier(&mut self, rel: &PresentReleaseBarrier) {
+        let (cmd, _, _) = self.prep.plan.cmd_entry;
+        let bar = rel.to_raw();
+        unsafe {
+            (self.prep.barrier)(
+                cmd,
+                rel.src_stage_mask,
+                rel.dst_stage_mask,
+                0,
+                0,
+                0,
+                0,
+                0,
+                1,
+                &bar,
+            );
+        }
+    }
+
+    fn end_and_submit(&mut self, wait_stages: &PresentWaitStages) -> Option<Self::Output> {
+        let (cmd, fence, done_sem) = self.prep.plan.cmd_entry;
+        if unsafe { (self.prep.end)(cmd) } != VK_SUCCESS {
+            return None;
+        }
+        let signals_two = [done_sem, self.prep.content_sem];
+        let signal_values_two = [0u64, self.prep.ready];
+        let signals_one = [self.prep.content_sem];
+        let signal_values_one = [self.prep.ready];
+        let (signal_count, signals_ptr, signal_values_ptr) = if self.need_signal_sem {
+            (2u32, signals_two.as_ptr(), signal_values_two.as_ptr())
+        } else {
+            (1u32, signals_one.as_ptr(), signal_values_one.as_ptr())
+        };
+        let tl = vkcapture::TimelineSubmitInfo {
+            s_type: 1000207003,
+            next: 0,
+            wait_count: 0,
+            wait_values: std::ptr::null(),
+            signal_count,
+            signal_values: signal_values_ptr,
+        };
+        let actual_wait_count = wait_stages.count();
+        let submit = SubmitInfo {
+            s_type: 4,
+            next: &tl as *const vkcapture::TimelineSubmitInfo as usize,
+            wait_count: actual_wait_count,
+            waits: if actual_wait_count > 0 {
+                self.waits
+            } else {
+                std::ptr::null()
+            },
+            stages: wait_stages.as_ptr(),
+            cmd_count: 1,
+            cmds: &cmd,
+            signal_count,
+            signals: signals_ptr,
+        };
+        (unsafe { (self.prep.submit)(self.queue, 1, &submit, fence) } == VK_SUCCESS).then_some(())
+    }
 }
 
 /// Presents one virtual swapchain slot: transitions `PRESENT_SRC_KHR -> GENERAL`, releases
@@ -706,40 +772,34 @@ pub(super) fn present_slot(
         let Some(vsc) = world.virtual_swaps.get_mut(&swapchain) else {
             return (VK_ERROR_OUT_OF_DATE_KHR, None);
         };
-        if !vsc.slot_ring.check_presentable(slot_idx, capture::pixels()) {
+        let pixels = capture::pixels();
+        if !vsc.core.check_presentable(slot_idx, pixels) {
             return (VK_ERROR_OUT_OF_DATE_KHR, None);
         }
         vsc.ensure_reported();
-        vsc.present_queue = Some(queue);
         let Some(d) = world.devices.get_mut(&dev) else {
-            vsc.slot_ring.cancel_acquired(slot_idx);
+            vsc.core.cancel_acquired(slot_idx);
             return (VK_ERROR_OUT_OF_DATE_KHR, None);
         };
         if d.funcs.is_none() {
             d.funcs = super::funcs(dev);
         }
         let Some(fx) = d.funcs.as_ref() else {
-            vsc.slot_ring.cancel_acquired(slot_idx);
+            vsc.core.cancel_acquired(slot_idx);
             return (VK_ERROR_OUT_OF_DATE_KHR, None);
         };
-        if !vsc.ensure_cmd_pool(fx, family) {
-            vsc.slot_ring.cancel_acquired(slot_idx);
+        let mut pool_backend = WinCmdPoolBackend { dev, fx };
+        let Some(plan) =
+            vsc.core
+                .prepare_present(&mut pool_backend, slot_idx, family, queue, false)
+        else {
             return (VK_ERROR_OUT_OF_DATE_KHR, None);
-        }
-        let (cmd, fence, done_sem) = vsc.cmd_entries[slot_idx];
-        let image = vsc.images[slot_idx].0;
+        };
         let ready = vsc.ring.next_content_value();
         PresentPrep {
             dev,
-            family,
-            image,
-            cmd,
-            fence,
-            done_sem,
+            plan,
             content_sem: vsc.content_sem,
-            image_usage: vsc.image_usage,
-            is_concurrent: vsc.is_concurrent,
-            gpu_pending: vsc.slot_ring.slot(slot_idx).is_some_and(|s| s.gpu_pending),
             generation: vsc.ring.generation,
             ready,
             wait_fences: fx.wait_fences,
@@ -752,101 +812,24 @@ pub(super) fn present_slot(
         }
     };
 
-    if prep.gpu_pending
-        && unsafe { (prep.wait_fences)(prep.dev, 1, &prep.fence, 1, 1_000_000_000) } != VK_SUCCESS
-    {
-        let mut w = crate::sys::lock(&WORLD);
-        if let Some(vsc) = w.virtual_swaps.get_mut(&swapchain) {
-            vsc.slot_ring.cancel_acquired(slot_idx);
-        }
-        return (VK_ERROR_OUT_OF_DATE_KHR, None);
-    }
-
-    let rel = PresentReleaseBarrier::new(
-        prep.image,
-        prep.image_usage,
-        prep.is_concurrent,
-        prep.family,
-    );
-    let bar = rel.to_raw();
-    let wait_stages = PresentWaitStages::new(wait_count, !waits.is_null(), rel.src_stage_mask);
-    let actual_wait_count = wait_stages.count();
-
-    let signals_two = [prep.done_sem, prep.content_sem];
-    let signal_values_two = [0u64, prep.ready];
-    let signals_one = [prep.content_sem];
-    let signal_values_one = [prep.ready];
-    let (signal_count, signals_ptr, signal_values_ptr) = if need_signal_sem {
-        (2u32, signals_two.as_ptr(), signal_values_two.as_ptr())
-    } else {
-        (1u32, signals_one.as_ptr(), signal_values_one.as_ptr())
+    let mut barrier_backend = WinPresentBarrierBackend {
+        queue,
+        prep: &prep,
+        waits,
+        need_signal_sem,
     };
-
-    let tl = vkcapture::TimelineSubmitInfo {
-        s_type: 1000207003,
-        next: 0,
-        wait_count: 0,
-        wait_values: std::ptr::null(),
-        signal_count,
-        signal_values: signal_values_ptr,
-    };
-    let submit = SubmitInfo {
-        s_type: 4,
-        next: &tl as *const vkcapture::TimelineSubmitInfo as usize,
-        wait_count: actual_wait_count,
-        waits: if actual_wait_count > 0 {
-            waits
-        } else {
-            std::ptr::null()
-        },
-        stages: wait_stages.as_ptr(),
-        cmd_count: 1,
-        cmds: &prep.cmd,
-        signal_count,
-        signals: signals_ptr,
-    };
-
-    let submit_ok = with_queue_submit_lock(queue, || {
-        let begin = BeginInfo {
-            s_type: 42,
-            next: 0,
-            flags: 0x1,
-            inheritance: 0,
-        };
-        let ok = unsafe {
-            (prep.reset_fences)(prep.dev, 1, &prep.fence) == VK_SUCCESS
-                && (prep.reset_cmd)(prep.cmd, 0) == VK_SUCCESS
-                && (prep.begin)(prep.cmd, &begin) == VK_SUCCESS
-        };
-        if ok {
-            unsafe {
-                (prep.barrier)(
-                    prep.cmd,
-                    rel.src_stage_mask,
-                    rel.dst_stage_mask,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    1,
-                    &bar,
-                );
-            }
-            unsafe {
-                (prep.end)(prep.cmd) == VK_SUCCESS
-                    && (prep.submit)(queue, 1, &submit, prep.fence) == VK_SUCCESS
-            }
-        } else {
-            false
-        }
-    });
+    let submit_ok = submit_present_release(
+        &prep.plan,
+        wait_count,
+        !waits.is_null(),
+        &mut barrier_backend,
+    )
+    .is_some();
 
     {
         let mut w = crate::sys::lock(&WORLD);
         if let Some(vsc) = w.virtual_swaps.get_mut(&swapchain) {
-            vsc.slot_ring
-                .finish_present(slot_idx, submit_ok, true, false);
+            vsc.core.complete_present(slot_idx, submit_ok, true, false);
         }
     }
 
@@ -860,5 +843,6 @@ pub(super) fn present_slot(
     if capture::enabled() {
         capture::publish(prep.generation, slot_idx, prep.ready);
     }
-    (VK_SUCCESS, need_signal_sem.then_some(prep.done_sem))
+    let (_, _, done_sem) = prep.plan.cmd_entry;
+    (VK_SUCCESS, need_signal_sem.then_some(done_sem))
 }

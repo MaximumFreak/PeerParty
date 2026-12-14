@@ -7,7 +7,9 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use peerparty_vk_proto::dmabuf::{vk_color_space_to_dxgi, vk_format_to_dxgi};
-use peerparty_vk_proto::vk_swapchain::{acquire_deadline, merge_present_result};
+use peerparty_vk_proto::vk_swapchain::{
+    AcquireAttempt, AcquireDriver, drive_acquire, merge_present_result,
+};
 
 use crate::capture::{
     CaptureFuncs, LocalModifierSupport, PresentAction, SwapchainCapture, SwapchainMeta,
@@ -429,6 +431,131 @@ pub(super) unsafe fn signal_acquire_sync(
     }
 }
 
+struct LinuxAcquireDriver<'a> {
+    state: &'a DeviceState,
+    device: vk::VkDevice,
+    funcs: &'a CaptureFuncs,
+    swapchain: vk::VkSwapchainKHR,
+}
+
+impl AcquireDriver for LinuxAcquireDriver<'_> {
+    type SignalCtx = Option<vk::VkQueue>;
+    type WaitCtx = ([libc::pollfd; 8], usize);
+
+    fn try_acquire_step(
+        &mut self,
+        _start: Instant,
+        _timeout_ns: u64,
+    ) -> AcquireAttempt<Self::SignalCtx, Self::WaitCtx> {
+        let mut inner = self.state.inner.lock();
+        match drain_device_messages(&mut inner, self.state.local_mods.as_ref(), self.swapchain) {
+            DrainOutcome::Ok => {}
+            DrainOutcome::OutOfDate { force_linear } => {
+                if force_linear
+                    && let Some(SwapchainEntry::Virtual(vsc)) =
+                        inner.swapchains.get(&self.swapchain)
+                {
+                    let surf = vsc.surface();
+                    inner.surface_force_linear.insert(surf, true);
+                }
+                return AcquireAttempt::OutOfDate;
+            }
+            DrainOutcome::SocketDead => return AcquireAttempt::OutOfDate,
+        }
+        let DeviceInner {
+            swapchains,
+            client,
+            default_queue,
+            ..
+        } = &mut *inner;
+        let Some(SwapchainEntry::Virtual(vsc)) = swapchains.get_mut(&self.swapchain) else {
+            return AcquireAttempt::OutOfDate;
+        };
+        if let Some(slot_idx) = vsc.try_acquire_slot(self.device, self.funcs) {
+            let status = vsc.status().vk_result();
+            let signal_queue = vsc
+                .present_queue()
+                .or_else(|| default_queue.map(|(q, _)| q));
+            AcquireAttempt::Acquired {
+                slot_idx,
+                status,
+                signal_ctx: signal_queue,
+            }
+        } else {
+            let mut poll_fds = [libc::pollfd {
+                fd: -1,
+                events: 0,
+                revents: 0,
+            }; 8];
+            let mut poll_fd_len = 0usize;
+            if let Some(client_ref) = client.as_ref()
+                && poll_fd_len < poll_fds.len()
+            {
+                poll_fds[poll_fd_len] = libc::pollfd {
+                    fd: client_ref.raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                poll_fd_len += 1;
+            }
+            for fd in vsc.collect_wait_fds() {
+                if poll_fd_len >= poll_fds.len() {
+                    break;
+                }
+                poll_fds[poll_fd_len] = libc::pollfd {
+                    fd,
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                poll_fd_len += 1;
+            }
+            AcquireAttempt::Wait((poll_fds, poll_fd_len))
+        }
+    }
+
+    fn wait_for_slot(&mut self, wait_ctx: Self::WaitCtx, deadline: Option<Instant>) -> bool {
+        let (mut poll_fds, poll_fd_len) = wait_ctx;
+        let wait_ms = match deadline {
+            Some(d) => match d.checked_duration_since(Instant::now()) {
+                Some(rem) => (rem.as_millis().min(5) as i32).max(1),
+                None => return false,
+            },
+            None => 5,
+        };
+        if poll_fd_len > 0 {
+            unsafe {
+                libc::poll(poll_fds.as_mut_ptr(), poll_fd_len as libc::nfds_t, wait_ms);
+            }
+        }
+        true
+    }
+
+    fn signal_acquire_sync(
+        &mut self,
+        signal_queue: Self::SignalCtx,
+        semaphore: u64,
+        fence: u64,
+    ) -> vk::VkResult {
+        unsafe {
+            signal_acquire_sync(
+                self.state,
+                self.device,
+                self.funcs,
+                signal_queue,
+                semaphore,
+                fence,
+            )
+        }
+    }
+
+    fn cancel_acquired(&mut self, slot_idx: usize) {
+        let mut inner = self.state.inner.lock();
+        if let Some(SwapchainEntry::Virtual(vsc)) = inner.swapchains.get_mut(&self.swapchain) {
+            vsc.cancel_acquired(slot_idx);
+        }
+    }
+}
+
 pub(super) unsafe fn acquire_virtual_swapchain(
     state: &DeviceState,
     device: vk::VkDevice,
@@ -453,111 +580,13 @@ pub(super) unsafe fn acquire_virtual_swapchain(
     let Some(funcs) = state.capture_funcs.as_ref() else {
         return Some(vk::VK_ERROR_OUT_OF_DATE_KHR);
     };
-    let deadline = acquire_deadline(Instant::now(), timeout);
-
-    loop {
-        let mut poll_fds = [libc::pollfd {
-            fd: -1,
-            events: 0,
-            revents: 0,
-        }; 8];
-        let mut poll_fd_len = 0usize;
-        let acquired = {
-            let mut inner = state.inner.lock();
-            match drain_device_messages(&mut inner, state.local_mods.as_ref(), swapchain) {
-                DrainOutcome::Ok => {}
-                DrainOutcome::OutOfDate { force_linear } => {
-                    if force_linear
-                        && let Some(SwapchainEntry::Virtual(vsc)) = inner.swapchains.get(&swapchain)
-                    {
-                        let surf = vsc.surface();
-                        inner.surface_force_linear.insert(surf, true);
-                    }
-                    return Some(vk::VK_ERROR_OUT_OF_DATE_KHR);
-                }
-                DrainOutcome::SocketDead => {
-                    return Some(vk::VK_ERROR_OUT_OF_DATE_KHR);
-                }
-            }
-            let DeviceInner {
-                swapchains,
-                client,
-                default_queue,
-                ..
-            } = &mut *inner;
-            let Some(SwapchainEntry::Virtual(vsc)) = swapchains.get_mut(&swapchain) else {
-                return Some(vk::VK_ERROR_OUT_OF_DATE_KHR);
-            };
-            if let Some(slot_idx) = vsc.try_acquire_slot(device, funcs) {
-                let suboptimal = vsc.is_suboptimal();
-                let signal_queue = vsc
-                    .present_queue()
-                    .or_else(|| default_queue.map(|(q, _)| q));
-                Some((slot_idx, suboptimal, signal_queue))
-            } else {
-                if timeout == 0 {
-                    return Some(vk::VK_NOT_READY);
-                }
-                if deadline.is_some_and(|d| Instant::now() >= d) {
-                    return Some(vk::VK_TIMEOUT);
-                }
-                if let Some(client_ref) = client.as_ref()
-                    && poll_fd_len < poll_fds.len()
-                {
-                    poll_fds[poll_fd_len] = libc::pollfd {
-                        fd: client_ref.raw_fd(),
-                        events: libc::POLLIN,
-                        revents: 0,
-                    };
-                    poll_fd_len += 1;
-                }
-                for fd in vsc.collect_wait_fds() {
-                    if poll_fd_len >= poll_fds.len() {
-                        break;
-                    }
-                    poll_fds[poll_fd_len] = libc::pollfd {
-                        fd,
-                        events: libc::POLLIN,
-                        revents: 0,
-                    };
-                    poll_fd_len += 1;
-                }
-                None
-            }
-        };
-
-        if let Some((slot_idx, suboptimal, signal_queue)) = acquired {
-            let sync_res = unsafe {
-                signal_acquire_sync(state, device, funcs, signal_queue, semaphore, fence)
-            };
-            if sync_res != vk::VK_SUCCESS {
-                let mut inner = state.inner.lock();
-                if let Some(SwapchainEntry::Virtual(vsc)) = inner.swapchains.get_mut(&swapchain) {
-                    vsc.cancel_acquired(slot_idx);
-                }
-                return Some(sync_res);
-            }
-            unsafe { *p_image_index = slot_idx as u32 };
-            return Some(if suboptimal {
-                vk::VK_SUBOPTIMAL_KHR
-            } else {
-                vk::VK_SUCCESS
-            });
-        }
-
-        let wait_ms = match deadline {
-            Some(d) => match d.checked_duration_since(Instant::now()) {
-                Some(rem) => (rem.as_millis().min(5) as i32).max(1),
-                None => return Some(vk::VK_TIMEOUT),
-            },
-            None => 5,
-        };
-        if poll_fd_len > 0 {
-            unsafe {
-                libc::poll(poll_fds.as_mut_ptr(), poll_fd_len as libc::nfds_t, wait_ms);
-            }
-        }
-    }
+    let mut driver = LinuxAcquireDriver {
+        state,
+        device,
+        funcs,
+        swapchain,
+    };
+    Some(unsafe { drive_acquire(&mut driver, timeout, semaphore, fence, p_image_index) })
 }
 
 ffi_fn! {
