@@ -48,7 +48,7 @@ NON_CODE_RE = re.compile(
 )
 FULL_TRIGGER_RE = re.compile(
     r"^(Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|\.cargo/|"
-    r"(?:launcher|hook)/build\.rs$|"
+    r"(?:launcher|hook)/build\.rs$|launcher/build_support/|"
     r"\.github/(actions/|workflows/ci\.yml$)|tools/|vendor/)"
 )
 

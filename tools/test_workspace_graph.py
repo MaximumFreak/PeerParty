@@ -249,7 +249,7 @@ class SyntheticWorkspaceTests(unittest.TestCase):
             h_crlf, _ = wg.compute_hook_hash(g_std)
             self.assertEqual(h_lf, h_crlf)
 
-            # CI plan edge cases: vendor/ triggers run_all; nightly.yml is non-code.
+            # CI plan edge cases: vendor/ and launcher/build_support/ trigger run_all; nightly.yml is non-code.
             p_vendor = wg.compute_ci_plan(
                 g_std,
                 event_name="pull_request",
@@ -257,6 +257,15 @@ class SyntheticWorkspaceTests(unittest.TestCase):
                 pr_labels=set(),
             )
             self.assertTrue(p_vendor["run_all"])
+            p_build_support = wg.compute_ci_plan(
+                g_std,
+                event_name="pull_request",
+                changed_files=["launcher/build_support/hooks.rs"],
+                pr_labels=set(),
+            )
+            self.assertTrue(p_build_support["run_all"])
+            self.assertTrue(p_build_support["win_full_build"])
+            self.assertTrue(p_build_support["linux_full_build"])
             p_nightly = wg.compute_ci_plan(
                 g_std,
                 event_name="pull_request",
