@@ -42,6 +42,13 @@ pub fn log_missing_name(name: &str) {
     }
 }
 
+#[inline]
+unsafe fn write_opt<T>(ptr: *mut T, val: T) {
+    if !ptr.is_null() {
+        unsafe { ptr.write_unaligned(val) };
+    }
+}
+
 macro_rules! winsock_forward {
     ($( $name:ident($($arg:ident: $ty:ty),* $(,)?) $(-> $ret:ty)? => $target:ident; )*) => {
         $(
@@ -62,6 +69,16 @@ macro_rules! winsock_forward {
             }
         )*
     };
+    (guarded_async; $( $name:ident($($arg:ident: $ty:ty),* $(,)?) => $target:ident; )*) => {
+        $(
+            crate::sys::ffi::ffi_fn! {
+                pub unsafe extern "system" fn $name($($arg: $ty,)* ov: *mut c_void, comp: *const c_void) -> i32 {
+                    let _g = crate::net::vlan::GameCallerGuard::enter();
+                    unsafe { $target($($arg,)* ov.cast(), std::mem::transmute(comp)) }
+                }
+            }
+        )*
+    };
 }
 
 macro_rules! stub_ret {
@@ -70,6 +87,18 @@ macro_rules! stub_ret {
             crate::sys::ffi::ffi_fn! {
                 $vis unsafe extern "system" fn $name($($arg: $ty),*) $(-> $ret)? {
                     $val
+                }
+            }
+        )*
+    };
+}
+
+macro_rules! overlapped_stub {
+    ($( $name:ident($($arg:ident: $ty:ty),* $(,)?) => $status:expr; )*) => {
+        $(
+            crate::sys::ffi::ffi_fn! {
+                pub unsafe extern "system" fn $name($($arg: $ty,)* ov: *mut c_void) -> u32 {
+                    unsafe { state::complete_overlapped(ov, $status, 0) }
                 }
             }
         )*
@@ -88,8 +117,28 @@ macro_rules! empty_enum {
     };
 }
 
+macro_rules! com_vtable {
+    (struct $vtbl:ident, static $inst:ident, this = $this:ty {
+        $( $slot:ident($($arg:ty),* $(,)?) -> $ret:ty => $func:ident, )*
+    }) => {
+        #[repr(C)]
+        struct $vtbl {
+            $( $slot: unsafe extern "system" fn($this $(, $arg)*) -> $ret, )*
+        }
+
+        static $inst: $vtbl = $vtbl {
+            $( $slot: $func, )*
+        };
+    };
+}
+
 macro_rules! gfwl_table {
     ($( ($ord:literal, $name:literal, $func:ident) ),* $(,)?) => {
+        #[cfg(test)]
+        const ALL_EXPORTS: &[(u16, &str)] = &[
+            $( ($ord, $name), )*
+        ];
+
         pub fn resolve_ordinal(ord: u16) -> Option<usize> {
             let addr = match ord {
                 $( $ord => $func as *const () as usize, )*
@@ -163,68 +212,12 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xwsa_recv(
-        s: SOCKET,
-        bufs: *mut WSABUF,
-        count: u32,
-        recvd: *mut u32,
-        flags: *mut u32,
-        ov: *mut c_void,
-        comp: *const c_void,
-    ) -> i32 {
-        let _g = crate::net::vlan::GameCallerGuard::enter();
-        unsafe { WSARecv(s, bufs, count, recvd, flags, ov.cast(), std::mem::transmute(comp)) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xwsa_recv_from(
-        s: SOCKET,
-        bufs: *mut WSABUF,
-        count: u32,
-        recvd: *mut u32,
-        flags: *mut u32,
-        from: *mut SOCKADDR,
-        fromlen: *mut i32,
-        ov: *mut c_void,
-        comp: *const c_void,
-    ) -> i32 {
-        let _g = crate::net::vlan::GameCallerGuard::enter();
-        unsafe { WSARecvFrom(s, bufs, count, recvd, flags, from, fromlen, ov.cast(), std::mem::transmute(comp)) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xwsa_send(
-        s: SOCKET,
-        bufs: *mut WSABUF,
-        count: u32,
-        sent: *mut u32,
-        flags: u32,
-        ov: *mut c_void,
-        comp: *const c_void,
-    ) -> i32 {
-        let _g = crate::net::vlan::GameCallerGuard::enter();
-        unsafe { WSASend(s, bufs, count, sent, flags, ov.cast(), std::mem::transmute(comp)) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xwsa_send_to(
-        s: SOCKET,
-        bufs: *mut WSABUF,
-        count: u32,
-        sent: *mut u32,
-        flags: u32,
-        to: *const SOCKADDR,
-        tolen: i32,
-        ov: *mut c_void,
-        comp: *const c_void,
-    ) -> i32 {
-        let _g = crate::net::vlan::GameCallerGuard::enter();
-        unsafe { WSASendTo(s, bufs, count, sent, flags, to, tolen, ov.cast(), std::mem::transmute(comp)) }
-    }
+winsock_forward! {
+    guarded_async;
+    xwsa_recv(s: SOCKET, bufs: *mut WSABUF, count: u32, recvd: *mut u32, flags: *mut u32) => WSARecv;
+    xwsa_recv_from(s: SOCKET, bufs: *mut WSABUF, count: u32, recvd: *mut u32, flags: *mut u32, from: *mut SOCKADDR, fromlen: *mut i32) => WSARecvFrom;
+    xwsa_send(s: SOCKET, bufs: *mut WSABUF, count: u32, sent: *mut u32, flags: u32) => WSASend;
+    xwsa_send_to(s: SOCKET, bufs: *mut WSABUF, count: u32, sent: *mut u32, flags: u32, to: *const SOCKADDR, tolen: i32) => WSASendTo;
 }
 
 // --- Fixed-return & overlapped-completion stubs -----------------------------------------
@@ -262,24 +255,8 @@ stub_ret! {
     pub xonline_get_nat_type() -> u32 => XONLINE_NAT_OPEN;
     pub xshow_marketplace_ui(_user: u32, _entry_point: u32, _offer_id: u64, _categories: u32) -> u32 => ERROR_SUCCESS;
 
-    // Overlapped-only completion stubs
     pub xlive_signout(ov: *mut c_void) -> i32 => unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) as i32 };
-    pub xuser_read_gamer_picture_by_key(_key: *const c_void, _small: i32, _buf: *mut u8, _pitch: u32, _height: u32, ov: *mut c_void) -> u32 => unsafe { state::complete_overlapped(ov, ERROR_FILE_NOT_FOUND, 0) };
-    pub xuser_write_achievements(_count: u32, _ach: *const c_void, ov: *mut c_void) -> u32 => unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) };
-    pub xuser_read_gamer_picture(_user: u32, _small: i32, _buf: *mut u8, _pitch: u32, _height: u32, ov: *mut c_void) -> u32 => unsafe { state::complete_overlapped(ov, ERROR_FILE_NOT_FOUND, 0) };
-    pub xstorage_upload_from_memory(_user: u32, _path: *const u16, _size: u32, _buf: *const u8, ov: *mut c_void) -> u32 => unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) };
-    pub xsession_write_stats(_session: usize, _xuid: u64, _views: u32, _pviews: *const c_void, ov: *mut c_void) -> u32 => unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) };
-    pub xsession_start(_session: usize, _flags: u32, ov: *mut c_void) -> u32 => unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) };
-    pub xsession_modify(_session: usize, _flags: u32, _max_pub: u32, _max_priv: u32, ov: *mut c_void) -> u32 => unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) };
-    pub xsession_leave_local(_session: usize, _count: u32, _users: *const u32, ov: *mut c_void) -> u32 => unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) };
-    pub xsession_join_remote(_session: usize, _count: u32, _xuids: *const u64, _privs: *const i32, ov: *mut c_void) -> u32 => unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) };
-    pub xsession_join_local(_session: usize, _count: u32, _users: *const u32, _privs: *const i32, ov: *mut c_void) -> u32 => unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) };
-    pub xsession_flush_stats(_session: usize, ov: *mut c_void) -> u32 => unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) };
     pub xsession_delete(session: usize, ov: *mut c_void) -> u32 => unsafe { state::session_delete(session, ov) };
-    pub xsession_end(_session: usize, ov: *mut c_void) -> u32 => unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) };
-    pub xsession_leave_remote(_session: usize, _count: u32, _xuids: *const u64, ov: *mut c_void) -> u32 => unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) };
-    pub xuser_write_profile_settings(_user: u32, _count: u32, _settings: *const c_void, ov: *mut c_void) -> u32 => unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) };
-    pub xstorage_download_to_memory(_user: u32, _path: *const u16, _size: u32, _buf: *mut u8, _cb_res: u32, _res: *mut c_void, ov: *mut c_void) -> u32 => unsafe { state::complete_overlapped(ov, ERROR_FILE_NOT_FOUND, 0) };
 
     // Thin state forwarders
     pub xnet_xnaddr_to_inaddr(pxna: *const u8, pxnkid: *const c_void, pina: *mut u32) -> i32 => unsafe { state::register_xnaddr(pxna, pxnkid.cast(), pina) };
@@ -310,6 +287,24 @@ stub_ret! {
     pub xsession_search_ex(_proc: u32, _user: u32, max_res: u32, _num_users: u32, _num_props: u16, _num_ctxs: u16, _props: *const c_void, _ctxs: *const c_void, cb_buf: *mut u32, results: *mut c_void, ov: *mut c_void) -> u32 => unsafe { state::session_search(max_res, cb_buf, results, ov) };
     pub xsession_search_by_id(session_id: u64, _user: u32, cb_buf: *mut u32, results: *mut c_void, ov: *mut c_void) -> u32 => unsafe { state::session_search_filtered(Some(session_id), 1, cb_buf, results, ov) };
     pub xsession_search(_proc: u32, _user: u32, max_res: u32, _num_props: u16, _num_ctxs: u16, _props: *const c_void, _ctxs: *const c_void, cb_buf: *mut u32, results: *mut c_void, ov: *mut c_void) -> u32 => unsafe { state::session_search(max_res, cb_buf, results, ov) };
+}
+
+overlapped_stub! {
+    xuser_read_gamer_picture_by_key(_key: *const c_void, _small: i32, _buf: *mut u8, _pitch: u32, _height: u32) => ERROR_FILE_NOT_FOUND;
+    xuser_write_achievements(_count: u32, _ach: *const c_void) => ERROR_SUCCESS;
+    xuser_read_gamer_picture(_user: u32, _small: i32, _buf: *mut u8, _pitch: u32, _height: u32) => ERROR_FILE_NOT_FOUND;
+    xstorage_upload_from_memory(_user: u32, _path: *const u16, _size: u32, _buf: *const u8) => ERROR_SUCCESS;
+    xsession_write_stats(_session: usize, _xuid: u64, _views: u32, _pviews: *const c_void) => ERROR_SUCCESS;
+    xsession_start(_session: usize, _flags: u32) => ERROR_SUCCESS;
+    xsession_modify(_session: usize, _flags: u32, _max_pub: u32, _max_priv: u32) => ERROR_SUCCESS;
+    xsession_leave_local(_session: usize, _count: u32, _users: *const u32) => ERROR_SUCCESS;
+    xsession_join_remote(_session: usize, _count: u32, _xuids: *const u64, _privs: *const i32) => ERROR_SUCCESS;
+    xsession_join_local(_session: usize, _count: u32, _users: *const u32, _privs: *const i32) => ERROR_SUCCESS;
+    xsession_flush_stats(_session: usize) => ERROR_SUCCESS;
+    xsession_end(_session: usize) => ERROR_SUCCESS;
+    xsession_leave_remote(_session: usize, _count: u32, _xuids: *const u64) => ERROR_SUCCESS;
+    xuser_write_profile_settings(_user: u32, _count: u32, _settings: *const c_void) => ERROR_SUCCESS;
+    xstorage_download_to_memory(_user: u32, _path: *const u16, _size: u32, _buf: *mut u8, _cb_res: u32, _res: *mut c_void) => ERROR_FILE_NOT_FOUND;
 }
 
 empty_enum! {
@@ -353,9 +348,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub unsafe extern "system" fn xnet_server_to_inaddr(ina: u32, _service_id: u32, pina: *mut u32) -> i32 {
-        if !pina.is_null() {
-            unsafe { pina.write_unaligned(ina) };
-        }
+        unsafe { write_opt(pina, ina) };
         0
     }
 }
@@ -378,9 +371,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub unsafe extern "system" fn xnet_dns_lookup(_host: *const u8, _event: HANDLE, out_dns: *mut *mut c_void) -> i32 {
-        if !out_dns.is_null() {
-            unsafe { out_dns.write_unaligned(std::ptr::null_mut()) };
-        }
+        unsafe { write_opt(out_dns, std::ptr::null_mut()) };
         state::WSAEINVAL
     }
 }
@@ -427,11 +418,9 @@ crate::sys::ffi::ffi_fn! {
         let Some((id, param)) = state::pop_notification(handle, filter) else {
             return 0;
         };
-        if !out_id.is_null() {
-            unsafe { out_id.write_unaligned(id) };
-        }
-        if !out_param.is_null() {
-            unsafe { out_param.write_unaligned(param) };
+        unsafe {
+            write_opt(out_id, id);
+            write_opt(out_param, param);
         }
         1
     }
@@ -451,42 +440,6 @@ crate::sys::ffi::ffi_fn! {
         state::poll_lan_events();
         0
     }
-}
-
-#[repr(C)]
-struct XhvEngineVtbl {
-    add_ref: unsafe extern "system" fn(*mut XhvEngine) -> i32,
-    release: unsafe extern "system" fn(*mut XhvEngine) -> i32,
-    lock: unsafe extern "system" fn(*mut XhvEngine, u32) -> i32,
-    start_local_processing_modes:
-        unsafe extern "system" fn(*mut XhvEngine, u32, *const c_void, u32) -> i32,
-    stop_local_processing_modes:
-        unsafe extern "system" fn(*mut XhvEngine, u32, *const c_void, u32) -> i32,
-    start_remote_processing_modes:
-        unsafe extern "system" fn(*mut XhvEngine, u64, *const c_void, u32) -> i32,
-    stop_remote_processing_modes:
-        unsafe extern "system" fn(*mut XhvEngine, u64, *const c_void, u32) -> i32,
-    set_max_decode_packets: unsafe extern "system" fn(*mut XhvEngine, u32) -> i32,
-    register_local_talker: unsafe extern "system" fn(*mut XhvEngine, u32) -> i32,
-    unregister_local_talker: unsafe extern "system" fn(*mut XhvEngine, u32) -> i32,
-    register_remote_talker: unsafe extern "system" fn(
-        *mut XhvEngine,
-        u64,
-        *mut c_void,
-        *mut c_void,
-        *mut c_void,
-    ) -> i32,
-    unregister_remote_talker: unsafe extern "system" fn(*mut XhvEngine, u64) -> i32,
-    get_remote_talkers: unsafe extern "system" fn(*mut XhvEngine, *mut u32, *mut u64) -> i32,
-    is_local_talking: unsafe extern "system" fn(*mut XhvEngine, u32) -> i32,
-    is_remote_talking: unsafe extern "system" fn(*mut XhvEngine, u64) -> i32,
-    is_headset_present: unsafe extern "system" fn(*mut XhvEngine, u32) -> i32,
-    get_data_ready_flags: unsafe extern "system" fn(*mut XhvEngine) -> u32,
-    get_local_chat_data:
-        unsafe extern "system" fn(*mut XhvEngine, u32, *mut u8, *mut u32, *mut u32) -> i32,
-    set_playback_priority: unsafe extern "system" fn(*mut XhvEngine, u64, u32, u32) -> i32,
-    submit_incoming_chat_data:
-        unsafe extern "system" fn(*mut XhvEngine, u64, *const u8, *mut u32) -> i32,
 }
 
 #[repr(C)]
@@ -534,9 +487,7 @@ stub_ret! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn xhv_get_remote_talkers(_this: *mut XhvEngine, count: *mut u32, _xuids: *mut u64) -> i32 {
-        if !count.is_null() {
-            unsafe { count.write_unaligned(0) };
-        }
+        unsafe { write_opt(count, 0) };
         0
     }
 }
@@ -549,38 +500,38 @@ crate::sys::ffi::ffi_fn! {
         size: *mut u32,
         packets: *mut u32,
     ) -> i32 {
-        if !size.is_null() {
-            unsafe { size.write_unaligned(0) };
-        }
-        if !packets.is_null() {
-            unsafe { packets.write_unaligned(0) };
+        unsafe {
+            write_opt(size, 0);
+            write_opt(packets, 0);
         }
         0
     }
 }
 
-static XHV_VTBL: XhvEngineVtbl = XhvEngineVtbl {
-    add_ref: xhv_add_ref,
-    release: xhv_release,
-    lock: xhv_ok_u32,
-    start_local_processing_modes: xhv_ok_local_modes,
-    stop_local_processing_modes: xhv_ok_local_modes,
-    start_remote_processing_modes: xhv_ok_remote_modes,
-    stop_remote_processing_modes: xhv_ok_remote_modes,
-    set_max_decode_packets: xhv_ok_u32,
-    register_local_talker: xhv_ok_u32,
-    unregister_local_talker: xhv_ok_u32,
-    register_remote_talker: xhv_ok_reg_remote,
-    unregister_remote_talker: xhv_ok_u64,
-    get_remote_talkers: xhv_get_remote_talkers,
-    is_local_talking: xhv_false_u32,
-    is_remote_talking: xhv_false_u64,
-    is_headset_present: xhv_false_u32,
-    get_data_ready_flags: xhv_get_data_ready_flags,
-    get_local_chat_data: xhv_get_local_chat_data,
-    set_playback_priority: xhv_set_playback_priority,
-    submit_incoming_chat_data: xhv_submit_incoming_chat_data,
-};
+com_vtable! {
+    struct XhvEngineVtbl, static XHV_VTBL, this = *mut XhvEngine {
+        add_ref() -> i32 => xhv_add_ref,
+        release() -> i32 => xhv_release,
+        lock(u32) -> i32 => xhv_ok_u32,
+        start_local_processing_modes(u32, *const c_void, u32) -> i32 => xhv_ok_local_modes,
+        stop_local_processing_modes(u32, *const c_void, u32) -> i32 => xhv_ok_local_modes,
+        start_remote_processing_modes(u64, *const c_void, u32) -> i32 => xhv_ok_remote_modes,
+        stop_remote_processing_modes(u64, *const c_void, u32) -> i32 => xhv_ok_remote_modes,
+        set_max_decode_packets(u32) -> i32 => xhv_ok_u32,
+        register_local_talker(u32) -> i32 => xhv_ok_u32,
+        unregister_local_talker(u32) -> i32 => xhv_ok_u32,
+        register_remote_talker(u64, *mut c_void, *mut c_void, *mut c_void) -> i32 => xhv_ok_reg_remote,
+        unregister_remote_talker(u64) -> i32 => xhv_ok_u64,
+        get_remote_talkers(*mut u32, *mut u64) -> i32 => xhv_get_remote_talkers,
+        is_local_talking(u32) -> i32 => xhv_false_u32,
+        is_remote_talking(u64) -> i32 => xhv_false_u64,
+        is_headset_present(u32) -> i32 => xhv_false_u32,
+        get_data_ready_flags() -> u32 => xhv_get_data_ready_flags,
+        get_local_chat_data(u32, *mut u8, *mut u32, *mut u32) -> i32 => xhv_get_local_chat_data,
+        set_playback_priority(u64, u32, u32) -> i32 => xhv_set_playback_priority,
+        submit_incoming_chat_data(u64, *const u8, *mut u32) -> i32 => xhv_submit_incoming_chat_data,
+    }
+}
 
 crate::sys::ffi::ffi_fn! {
     pub unsafe extern "system" fn xhv_create_engine(
@@ -591,9 +542,7 @@ crate::sys::ffi::ffi_fn! {
         if engine.is_null() {
             return 0x8007_0057u32 as i32; // E_INVALIDARG
         }
-        if !thread.is_null() {
-            unsafe { thread.write_unaligned(0) };
-        }
+        unsafe { write_opt(thread, 0) };
         let obj = Box::into_raw(Box::new(XhvEngine {
             vtbl: &XHV_VTBL,
             refs: std::sync::atomic::AtomicI32::new(1),
@@ -662,9 +611,7 @@ crate::sys::ffi::ffi_fn! {
         _info: *const c_void,
         out_handle: *mut usize,
     ) -> i32 {
-        if !out_handle.is_null() {
-            unsafe { out_handle.write_unaligned(0x4746_9001) };
-        }
+        unsafe { write_opt(out_handle, 0x4746_9001) };
         0
     }
 }
@@ -766,9 +713,7 @@ crate::sys::ffi::ffi_fn! {
         result: *mut i32,
         ov: *mut c_void,
     ) -> u32 {
-        if !result.is_null() {
-            unsafe { result.write_unaligned(1) };
-        }
+        unsafe { write_opt(result, 1) };
         unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) }
     }
 }
@@ -779,9 +724,7 @@ crate::sys::ffi::ffi_fn! {
         _priv_type: u32,
         result: *mut i32,
     ) -> u32 {
-        if !result.is_null() {
-            unsafe { result.write_unaligned(if user == 0 { 1 } else { 0 }) };
-        }
+        unsafe { write_opt(result, i32::from(user == 0)) };
         ERROR_SUCCESS
     }
 }
@@ -798,9 +741,7 @@ crate::sys::ffi::ffi_fn! {
         result: *mut u32,
         ov: *mut c_void,
     ) -> u32 {
-        if !result.is_null() {
-            unsafe { result.write_unaligned(focus) };
-        }
+        unsafe { write_opt(result, focus) };
         unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) }
     }
 }
@@ -1018,9 +959,7 @@ crate::sys::ffi::ffi_fn! {
         _xuid: u64,
         on_mute: *mut i32,
     ) -> u32 {
-        if !on_mute.is_null() {
-            unsafe { on_mute.write_unaligned(0) };
-        }
+        unsafe { write_opt(on_mute, 0) };
         ERROR_SUCCESS
     }
 }
@@ -1067,9 +1006,7 @@ crate::sys::ffi::ffi_fn! {
         _details: *mut c_void,
         ov: *mut c_void,
     ) -> u32 {
-        if !cb_buf.is_null() {
-            unsafe { cb_buf.write_unaligned(0) };
-        }
+        unsafe { write_opt(cb_buf, 0) };
         unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) }
     }
 }
@@ -1128,9 +1065,7 @@ crate::sys::ffi::ffi_fn! {
         out_h: *mut usize,
         ov: *mut c_void,
     ) -> u32 {
-        if !out_h.is_null() {
-            unsafe { out_h.write_unaligned(state::INVALID_HANDLE_VALUE) };
-        }
+        unsafe { write_opt(out_h, state::INVALID_HANDLE_VALUE) };
         unsafe { state::complete_overlapped(ov, ERROR_FILE_NOT_FOUND, 0) }
     }
 }
@@ -1141,9 +1076,7 @@ crate::sys::ffi::ffi_fn! {
         _offer_id: u64,
         result: *mut u32,
     ) -> u32 {
-        if !result.is_null() {
-            unsafe { result.write_unaligned(0) };
-        }
+        unsafe { write_opt(result, 0) };
         ERROR_FILE_NOT_FOUND
     }
 }
@@ -1386,5 +1319,19 @@ mod tests {
         assert_eq!(rc, ERROR_NO_MORE_FILES);
         assert_eq!(&buf[..12], &[0u8; 12]);
         assert_eq!(&buf[12..], &[0xAAu8; 4]);
+    }
+
+    #[test]
+    fn gfwl_export_table_unique_and_consistent() {
+        let mut seen_ords = HashSet::new();
+        let mut seen_names = HashSet::new();
+        for &(ord, name) in ALL_EXPORTS {
+            assert!(seen_ords.insert(ord), "duplicate GFWL ordinal #{ord}");
+            assert!(seen_names.insert(name), "duplicate GFWL export name {name}");
+            let by_ord = resolve_ordinal(ord).expect("ordinal should resolve");
+            let by_name = resolve_name(name).expect("name should resolve");
+            assert_ne!(by_ord, 0);
+            assert_eq!(by_ord, by_name, "mismatch for #{ord} ({name})");
+        }
     }
 }

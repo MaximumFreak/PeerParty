@@ -517,79 +517,33 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "C" fn avatar_small(this: usize, id: u64) -> i32 {
-        match lan_peer(id) {
-            Some(_) => 0,
-            None => real_call!(
-                "SteamAPI_ISteamFriends_GetSmallFriendAvatar",
-                fn(usize, u64) -> i32,
-                0,
-                this,
-                crate::steam::own::to_steam(id)
-            ),
-        }
-    }
+macro_rules! lan_or_real_friend {
+    ($( $fn:ident -> $ret:ty = $default:expr => $export:literal; )*) => {
+        $(
+            crate::sys::ffi::ffi_fn! {
+                pub(super) unsafe extern "C" fn $fn(this: usize, id: u64) -> $ret {
+                    match lan_peer(id) {
+                        Some(_) => $default,
+                        None => real_call!(
+                            $export,
+                            fn(usize, u64) -> $ret,
+                            $default,
+                            this,
+                            crate::steam::own::to_steam(id)
+                        ),
+                    }
+                }
+            }
+        )*
+    };
 }
 
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "C" fn avatar_medium(this: usize, id: u64) -> i32 {
-        match lan_peer(id) {
-            Some(_) => 0,
-            None => real_call!(
-                "SteamAPI_ISteamFriends_GetMediumFriendAvatar",
-                fn(usize, u64) -> i32,
-                0,
-                this,
-                crate::steam::own::to_steam(id)
-            ),
-        }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "C" fn avatar_large(this: usize, id: u64) -> i32 {
-        match lan_peer(id) {
-            Some(_) => 0,
-            None => real_call!(
-                "SteamAPI_ISteamFriends_GetLargeFriendAvatar",
-                fn(usize, u64) -> i32,
-                0,
-                this,
-                crate::steam::own::to_steam(id)
-            ),
-        }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "C" fn get_player_nickname(this: usize, id: u64) -> *const c_char {
-        match lan_peer(id) {
-            Some(_) => std::ptr::null(),
-            None => real_call!(
-                "SteamAPI_ISteamFriends_GetPlayerNickname",
-                fn(usize, u64) -> *const c_char,
-                std::ptr::null(),
-                this,
-                crate::steam::own::to_steam(id)
-            ),
-        }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "C" fn get_friend_steam_level(this: usize, id: u64) -> i32 {
-        match lan_peer(id) {
-            Some(_) => 0,
-            None => real_call!(
-                "SteamAPI_ISteamFriends_GetFriendSteamLevel",
-                fn(usize, u64) -> i32,
-                0,
-                this,
-                crate::steam::own::to_steam(id)
-            ),
-        }
-    }
+lan_or_real_friend! {
+    avatar_small -> i32 = 0 => "SteamAPI_ISteamFriends_GetSmallFriendAvatar";
+    avatar_medium -> i32 = 0 => "SteamAPI_ISteamFriends_GetMediumFriendAvatar";
+    avatar_large -> i32 = 0 => "SteamAPI_ISteamFriends_GetLargeFriendAvatar";
+    get_player_nickname -> *const c_char = std::ptr::null() => "SteamAPI_ISteamFriends_GetPlayerNickname";
+    get_friend_steam_level -> i32 = 0 => "SteamAPI_ISteamFriends_GetFriendSteamLevel";
 }
 
 // ---- the same methods for C++ callers (steamobj.rs) ----

@@ -173,17 +173,23 @@ vmethod! {
     }
 }
 
-vmethod! { fn sign_in_0(_this: usize, listener: usize) { signed_in_now(listener) } }
-vmethod! { fn sign_in_1(_this: usize, _a: usize, listener: usize) { signed_in_now(listener) } }
-vmethod! { fn sign_in_2(_this: usize, _a: usize, _b: usize, listener: usize) { signed_in_now(listener) } }
-vmethod! { fn sign_in_3(_this: usize, _a: usize, _b: usize, _c: usize, listener: usize) { signed_in_now(listener) } }
-vmethod! { fn sign_in_4(_this: usize, _a: usize, _b: usize, _c: usize, _d: usize, listener: usize) { signed_in_now(listener) } }
-// Old SignIn overloads without a listener (results go to global ones).
-vmethod! { fn sign_in_bare_0(_this: usize) { signed_in_now(0) } }
-vmethod! { fn sign_in_bare_1(_this: usize, _a: usize) { signed_in_now(0) } }
-vmethod! { fn sign_in_bare_2(_this: usize, _a: usize, _b: usize) { signed_in_now(0) } }
-vmethod! { fn sign_in_bare_3(_this: usize, _a: usize, _b: usize, _c: usize) { signed_in_now(0) } }
-vmethod! { fn sign_in_bare_4(_this: usize, _a: usize, _b: usize, _c: usize, _d: usize) { signed_in_now(0) } }
+macro_rules! sign_in_shims {
+    ($( $with_listener:ident / $bare:ident ($($pad:ident),*) ; )*) => {
+        $(
+            vmethod! { fn $with_listener(_this: usize, $($pad: usize,)* listener: usize) { signed_in_now(listener) } }
+            vmethod! { fn $bare(_this: usize $(, $pad: usize)*) { signed_in_now(0) } }
+        )*
+    };
+}
+
+// SignIn overloads with a trailing listener and older bare overloads (global listeners).
+sign_in_shims! {
+    sign_in_0 / sign_in_bare_0();
+    sign_in_1 / sign_in_bare_1(_a);
+    sign_in_2 / sign_in_bare_2(_a, _b);
+    sign_in_3 / sign_in_bare_3(_a, _b, _c);
+    sign_in_4 / sign_in_bare_4(_a, _b, _c, _d);
+}
 
 // User data: Galaxy keeps it on GOG's servers and throws "not logged on" when
 // asked without them. Ours lives for the run; anyone else's is empty.

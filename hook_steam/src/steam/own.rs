@@ -249,49 +249,31 @@ pub unsafe fn original_vtable(obj: usize) -> usize {
 
 /// `GetCallbackSizeBytes`, slot 2.
 unsafe fn param_size(this: usize, vtable: usize) -> usize {
-    unsafe {
-        let f = *((vtable + 2 * W) as *const usize);
-        #[cfg(target_arch = "x86")]
-        let f: unsafe extern "thiscall" fn(usize) -> i32 = std::mem::transmute(f);
-        #[cfg(not(target_arch = "x86"))]
-        let f: unsafe extern "C" fn(usize) -> i32 = std::mem::transmute(f);
-        f(this).max(0) as usize
-    }
+    let f = unsafe { *((vtable + 2 * W) as *const usize) };
+    crate::steam::obj::call_vmethod!(f, this, fn() -> i32).max(0) as usize
 }
 
 vmethod! {
     /// `Run(void* param)`.
     fn run(this: usize, param: *mut u8) {
-        unsafe {
-            let vtable = original(this);
-            if pair().is_some() {
-                rewrite_raw(param, param_size(this, vtable));
-            }
-            let f = *((vtable + W) as *const usize);
-            #[cfg(target_arch = "x86")]
-            let f: unsafe extern "thiscall" fn(usize, *mut u8) = std::mem::transmute(f);
-            #[cfg(not(target_arch = "x86"))]
-            let f: unsafe extern "C" fn(usize, *mut u8) = std::mem::transmute(f);
-            f(this, param)
+        let vtable = unsafe { original(this) };
+        if pair().is_some() {
+            unsafe { rewrite_raw(param, param_size(this, vtable)) };
         }
+        let f = unsafe { *((vtable + W) as *const usize) };
+        crate::steam::obj::call_vmethod!(f, this, fn(*mut u8), param)
     }
 }
 
 vmethod! {
     /// `Run(void* param, bool io_failure, SteamAPICall_t call)`.
     fn run_result(this: usize, param: *mut u8, failed: bool, call: u64) {
-        unsafe {
-            let vtable = original(this);
-            if pair().is_some() && !failed {
-                rewrite_raw(param, param_size(this, vtable));
-            }
-            let f = *(vtable as *const usize);
-            #[cfg(target_arch = "x86")]
-            let f: unsafe extern "thiscall" fn(usize, *mut u8, bool, u64) = std::mem::transmute(f);
-            #[cfg(not(target_arch = "x86"))]
-            let f: unsafe extern "C" fn(usize, *mut u8, bool, u64) = std::mem::transmute(f);
-            f(this, param, failed, call)
+        let vtable = unsafe { original(this) };
+        if pair().is_some() && !failed {
+            unsafe { rewrite_raw(param, param_size(this, vtable)) };
         }
+        let f = unsafe { *(vtable as *const usize) };
+        crate::steam::obj::call_vmethod!(f, this, fn(*mut u8, bool, u64), param, failed, call)
     }
 }
 
@@ -374,43 +356,24 @@ macro_rules! flat {
     };
 }
 
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "C" fn request_user_stats(this: usize, id: u64) -> u64 {
-        flat!("SteamAPI_ISteamUserStats_RequestUserStats", fn(usize, u64) -> u64, 0, this, to_steam(id))
-    }
+macro_rules! flat_user_stats {
+    ($( $fn:ident($($a:ident: $t:ty),* $(,)?) -> $r:ty = $default:expr => $export:literal; )*) => {
+        $(
+            crate::sys::ffi::ffi_fn! {
+                unsafe extern "C" fn $fn(this: usize, id: u64 $(, $a: $t)*) -> $r {
+                    flat!($export, fn(usize, u64 $(, $t)*) -> $r, $default, this, to_steam(id) $(, $a)*)
+                }
+            }
+        )*
+    };
 }
 
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "C" fn get_user_stat_i32(this: usize, id: u64, name: *const c_char, out: *mut i32) -> bool {
-        flat!("SteamAPI_ISteamUserStats_GetUserStatInt32", fn(usize, u64, *const c_char, *mut i32) -> bool, false, this, to_steam(id), name, out)
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "C" fn get_user_stat_f32(this: usize, id: u64, name: *const c_char, out: *mut f32) -> bool {
-        flat!("SteamAPI_ISteamUserStats_GetUserStatFloat", fn(usize, u64, *const c_char, *mut f32) -> bool, false, this, to_steam(id), name, out)
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "C" fn get_user_achievement(this: usize, id: u64, name: *const c_char, out: *mut bool) -> bool {
-        flat!("SteamAPI_ISteamUserStats_GetUserAchievement", fn(usize, u64, *const c_char, *mut bool) -> bool, false, this, to_steam(id), name, out)
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "C" fn get_user_achievement_time(this: usize, id: u64, name: *const c_char, out: *mut bool, time: *mut u32) -> bool {
-        flat!(
-            "SteamAPI_ISteamUserStats_GetUserAchievementAndUnlockTime",
-            fn(usize, u64, *const c_char, *mut bool, *mut u32) -> bool,
-            false,
-            this,
-            to_steam(id),
-            name,
-            out,
-            time
-        )
-    }
+flat_user_stats! {
+    request_user_stats() -> u64 = 0 => "SteamAPI_ISteamUserStats_RequestUserStats";
+    get_user_stat_i32(name: *const c_char, out: *mut i32) -> bool = false => "SteamAPI_ISteamUserStats_GetUserStatInt32";
+    get_user_stat_f32(name: *const c_char, out: *mut f32) -> bool = false => "SteamAPI_ISteamUserStats_GetUserStatFloat";
+    get_user_achievement(name: *const c_char, out: *mut bool) -> bool = false => "SteamAPI_ISteamUserStats_GetUserAchievement";
+    get_user_achievement_time(name: *const c_char, out: *mut bool, time: *mut u32) -> bool = false => "SteamAPI_ISteamUserStats_GetUserAchievementAndUnlockTime";
 }
 
 crate::sys::ffi::ffi_fn! {
@@ -751,11 +714,7 @@ mod tests {
         let copy = copy_vtable(vt).unwrap();
         let slot23 = unsafe { *((copy + 23 * W) as *const usize) };
         assert_eq!(slot23, test_extra as *const () as usize);
-        #[cfg(target_arch = "x86")]
-        let f: unsafe extern "thiscall" fn(usize) -> i32 = unsafe { std::mem::transmute(slot23) };
-        #[cfg(not(target_arch = "x86"))]
-        let f: unsafe extern "C" fn(usize) -> i32 = unsafe { std::mem::transmute(slot23) };
-        assert_eq!(unsafe { f(0) }, 42);
+        assert_eq!(crate::steam::obj::call_vmethod!(slot23, 0, fn() -> i32), 42);
     }
 
     #[test]
@@ -793,14 +752,8 @@ mod tests {
         let mut lan_param = [0u8; 16];
         lan_param[..8].copy_from_slice(&steam.to_le_bytes());
         lan_param[8] = 9;
-        unsafe {
-            let slot = *((original_vtable(p) + W) as *const usize);
-            #[cfg(target_arch = "x86")]
-            let f: unsafe extern "thiscall" fn(usize, *mut u8) = std::mem::transmute(slot);
-            #[cfg(not(target_arch = "x86"))]
-            let f: unsafe extern "C" fn(usize, *mut u8) = std::mem::transmute(slot);
-            f(p, lan_param.as_mut_ptr());
-        }
+        let slot = unsafe { *((original_vtable(p) + W) as *const usize) };
+        crate::steam::obj::call_vmethod!(slot, p, fn(*mut u8), lan_param.as_mut_ptr());
         assert_eq!(
             u64::from_le_bytes(lan_param[..8].try_into().unwrap()),
             steam,

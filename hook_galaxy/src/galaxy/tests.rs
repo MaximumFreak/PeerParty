@@ -517,3 +517,15 @@ fn targets_locked_handles_unattached_sdk_and_specific_listener() {
     assert_eq!(find_first(b"abcdef", b"zz"), None);
     assert_eq!(find_first(b"ab", b"abcd"), None);
 }
+
+#[test]
+fn accessor_specs_cover_all_interfaces_uniquely() {
+    let mut seen_prefixes = HashSet::new();
+    let mut seen_ifaces = HashSet::new();
+    assert_eq!(networking::ACCESSOR_SPECS.len(), vt::CLASSES.len());
+    for &(prefix, iface, f) in networking::ACCESSOR_SPECS {
+        assert!(seen_prefixes.insert(prefix), "duplicate prefix {prefix}");
+        assert!(seen_ifaces.insert(iface as usize), "duplicate iface");
+        assert_ne!(f as *const () as usize, 0);
+    }
+}
