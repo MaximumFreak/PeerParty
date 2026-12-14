@@ -21,6 +21,122 @@ pub fn slot(obj: usize, slot: usize) -> usize {
     unsafe { *(*(obj as *const *const usize)).add(slot) }
 }
 
+/// Declares zero-sized COM interface marker types with `ComInterface` and optional `ComIid` impls.
+macro_rules! com_interfaces {
+    ($(#[$meta:meta])* $vis:vis struct $name:ident = $iid:expr; $($rest:tt)*) => {
+        $(#[$meta])*
+        $vis struct $name;
+        $(#[$meta])*
+        unsafe impl ::peerparty_base::com::ComInterface for $name {}
+        $(#[$meta])*
+        unsafe impl ::peerparty_base::com::ComIid for $name {
+            const IID: ::peerparty_base::com::Guid = $iid;
+        }
+        $crate::video::com::com_interfaces!($($rest)*);
+    };
+    ($(#[$meta:meta])* $vis:vis struct $name:ident; $($rest:tt)*) => {
+        $(#[$meta])*
+        $vis struct $name;
+        $(#[$meta])*
+        unsafe impl ::peerparty_base::com::ComInterface for $name {}
+        $crate::video::com::com_interfaces!($($rest)*);
+    };
+    () => {};
+}
+pub(crate) use com_interfaces;
+
+/// Calls COM vtable `slot` on raw COM pointer `obj` with typed `extern "system"` arguments.
+///
+/// Pairing each argument value with its ABI type (`arg => Type`) eliminates manual
+/// `std::mem::transmute` boilerplate and prevents positional type/argument mismatches.
+macro_rules! com_call {
+    ($obj:expr, $slot:expr, ($($arg:expr => $ty:ty),* $(,)?) -> $ret:ty) => {{
+        let __com_obj: usize = $obj;
+        unsafe {
+            let __com_fn: unsafe extern "system" fn(usize $(, $ty)*) -> $ret =
+                ::std::mem::transmute($crate::video::com::slot(__com_obj, $slot));
+            __com_fn(__com_obj $(, $arg)*)
+        }
+    }};
+    ($obj:expr, $slot:expr, ($($arg:expr => $ty:ty),* $(,)?)) => {
+        $crate::video::com::com_call!($obj, $slot, ($($arg => $ty),*) -> ())
+    };
+}
+pub(crate) use com_call;
+
+/// Calls a COM method whose trailing out-parameter is `*mut usize` returning `HRESULT`,
+/// wrapping a non-negative result in `Option<ComPtr<_>>`.
+macro_rules! com_call_ptr_opt {
+    ($obj:expr, $slot:expr, ($($arg:expr => $ty:ty),* $(,)?)) => {{
+        let mut __com_out = 0usize;
+        let __com_hr: i32 = $crate::video::com::com_call!(
+            $obj,
+            $slot,
+            ($($arg => $ty,)* &mut __com_out => *mut usize) -> i32
+        );
+        if __com_hr < 0 {
+            None
+        } else {
+            unsafe { ::peerparty_base::com::ComPtr::from_raw(__com_out) }
+        }
+    }};
+}
+pub(crate) use com_call_ptr_opt;
+
+/// Calls a COM method whose trailing out-parameter is `*mut usize` returning `HRESULT`,
+/// wrapping the result in `Result<ComPtr<_>, i32>`.
+macro_rules! com_call_ptr_res {
+    ($obj:expr, $slot:expr, ($($arg:expr => $ty:ty),* $(,)?)) => {{
+        let mut __com_out = 0usize;
+        let __com_hr: i32 = $crate::video::com::com_call!(
+            $obj,
+            $slot,
+            ($($arg => $ty,)* &mut __com_out => *mut usize) -> i32
+        );
+        if __com_hr < 0 {
+            Err(__com_hr)
+        } else {
+            unsafe { ::peerparty_base::com::ComPtr::from_raw(__com_out) }.ok_or(__com_hr)
+        }
+    }};
+}
+pub(crate) use com_call_ptr_res;
+
+/// Calls a COM method whose trailing out-parameter is `*mut Out` returning `HRESULT`,
+/// returning `Result<Out, i32>`.
+macro_rules! com_call_out_res {
+    ($obj:expr, $slot:expr, ($($arg:expr => $ty:ty),* $(,)?) => $out:ty) => {{
+        let mut __com_out: $out = unsafe { ::std::mem::zeroed() };
+        let __com_hr: i32 = $crate::video::com::com_call!(
+            $obj,
+            $slot,
+            ($($arg => $ty,)* &mut __com_out => *mut $out) -> i32
+        );
+        if __com_hr < 0 {
+            Err(__com_hr)
+        } else {
+            Ok(__com_out)
+        }
+    }};
+}
+#[cfg(test)]
+pub(crate) use com_call_out_res;
+
+/// Calls a COM method whose trailing out-parameter is `*mut Out` returning `HRESULT`,
+/// returning `Option<Out>`.
+macro_rules! com_call_out_opt {
+    ($obj:expr, $slot:expr, ($($arg:expr => $ty:ty),* $(,)?) => $out:ty) => {{
+        let mut __com_out: $out = unsafe { ::std::mem::zeroed() };
+        let __com_hr: i32 = $crate::video::com::com_call!(
+            $obj,
+            $slot,
+            ($($arg => $ty,)* &mut __com_out => *mut $out) -> i32
+        );
+        (__com_hr >= 0).then_some(__com_out)
+    }};
+}
+pub(crate) use com_call_out_opt;
+
 /// D3DLOCKED_RECT, shared across Direct3D 9 overlay uploads and CPU readback.
 #[repr(C)]
 pub(crate) struct LockedRect {
@@ -249,120 +365,57 @@ pub fn compile(src: &str, entry: &std::ffi::CStr, target: &std::ffi::CStr) -> Op
 // Typed D3D11 / DXGI COM interfaces & extensions not yet in `peerparty_base`
 // ---------------------------------------------------------------------------
 
-pub(crate) struct ID3D11DepthStencilView;
-pub(crate) struct ID3D11UnorderedAccessView;
-pub(crate) struct ID3D11GeometryShader;
-pub(crate) struct ID3D11HullShader;
-pub(crate) struct ID3D11DomainShader;
-pub(crate) struct IDXGISwapChain;
-pub(crate) struct IDXGISwapChain1;
-pub(crate) struct IDXGISwapChain3;
-pub(crate) struct IDXGIFactory;
-pub(crate) struct IDXGIFactory2;
-pub(crate) struct IDXGIAdapter1;
-pub(crate) struct IDXGIAdapter3;
-pub(crate) struct IDXGIOutput;
-pub(crate) struct IDXGIOutput1;
-pub(crate) struct ID3D12Device;
-#[cfg(test)]
-pub(crate) struct ID3D11Device1;
-#[cfg(test)]
-pub(crate) struct ID3D12CommandQueue;
-#[cfg(test)]
-pub(crate) struct IDXGIFactory4;
-
-unsafe impl ComInterface for ID3D11DepthStencilView {}
-unsafe impl ComInterface for ID3D11UnorderedAccessView {}
-unsafe impl ComInterface for ID3D11GeometryShader {}
-unsafe impl ComInterface for ID3D11HullShader {}
-unsafe impl ComInterface for ID3D11DomainShader {}
-unsafe impl ComInterface for IDXGISwapChain {}
-unsafe impl ComInterface for IDXGISwapChain1 {}
-unsafe impl ComInterface for IDXGISwapChain3 {}
-unsafe impl ComInterface for IDXGIFactory {}
-unsafe impl ComInterface for IDXGIFactory2 {}
-unsafe impl ComInterface for IDXGIAdapter1 {}
-unsafe impl ComInterface for IDXGIAdapter3 {}
-unsafe impl ComInterface for IDXGIOutput {}
-unsafe impl ComInterface for IDXGIOutput1 {}
-unsafe impl ComInterface for ID3D12Device {}
-#[cfg(test)]
-unsafe impl ComInterface for ID3D11Device1 {}
-#[cfg(test)]
-unsafe impl ComInterface for ID3D12CommandQueue {}
-#[cfg(test)]
-unsafe impl ComInterface for IDXGIFactory4 {}
-
 const fn base_guid(g: Guid) -> BaseGuid {
     BaseGuid(g.0, g.1, g.2, g.3)
 }
 
-unsafe impl ComIid for IDXGISwapChain1 {
-    const IID: BaseGuid = BaseGuid(
+com_interfaces! {
+    pub(crate) struct ID3D11DepthStencilView;
+    pub(crate) struct ID3D11UnorderedAccessView;
+    pub(crate) struct ID3D11GeometryShader;
+    pub(crate) struct ID3D11HullShader;
+    pub(crate) struct ID3D11DomainShader;
+    pub(crate) struct IDXGISwapChain;
+    pub(crate) struct IDXGISwapChain1 = BaseGuid(
         0x790a45f7,
         0x0d42,
         0x4876,
         [0x98, 0x3a, 0x0a, 0x55, 0xcf, 0xe6, 0xf4, 0xaa],
     );
-}
-
-unsafe impl ComIid for IDXGISwapChain3 {
-    const IID: BaseGuid = base_guid(IID_IDXGISWAPCHAIN3);
-}
-
-unsafe impl ComIid for ID3D12Device {
-    const IID: BaseGuid = base_guid(IID_ID3D12DEVICE);
-}
-
-#[cfg(test)]
-unsafe impl ComIid for ID3D12CommandQueue {
-    const IID: BaseGuid = base_guid(IID_ID3D12COMMANDQUEUE);
-}
-
-unsafe impl ComIid for IDXGIFactory {
-    const IID: BaseGuid = BaseGuid(
+    pub(crate) struct IDXGISwapChain3 = base_guid(IID_IDXGISWAPCHAIN3);
+    pub(crate) struct IDXGIFactory = BaseGuid(
         0x7b7166ec,
         0x21c7,
         0x44ae,
         [0xb2, 0x1a, 0xc9, 0xae, 0x32, 0x1a, 0xe3, 0x69],
     );
-}
-
-unsafe impl ComIid for IDXGIFactory2 {
-    const IID: BaseGuid = BaseGuid(
+    pub(crate) struct IDXGIFactory2 = BaseGuid(
         0x50c83a1c,
         0xe072,
         0x4c48,
         [0x87, 0xb0, 0x36, 0x30, 0xfa, 0x36, 0xa6, 0xd0],
     );
-}
-
-unsafe impl ComIid for IDXGIAdapter3 {
-    const IID: BaseGuid = BaseGuid(
+    pub(crate) struct IDXGIAdapter1;
+    pub(crate) struct IDXGIAdapter3 = BaseGuid(
         0x645967a4,
         0x1392,
         0x4310,
         [0xa7, 0x98, 0x80, 0x53, 0xce, 0x3e, 0x93, 0xfd],
     );
-}
-
-unsafe impl ComIid for IDXGIOutput1 {
-    const IID: BaseGuid = BaseGuid(
+    pub(crate) struct IDXGIOutput;
+    pub(crate) struct IDXGIOutput1 = BaseGuid(
         0x00cddea8,
         0x939b,
         0x4b83,
         [0xa3, 0x40, 0xa6, 0x85, 0x22, 0x66, 0x66, 0xcc],
     );
-}
-
-#[cfg(test)]
-unsafe impl ComIid for ID3D11Device1 {
-    const IID: BaseGuid = base_guid(IID_ID3D11DEVICE1);
-}
-
-#[cfg(test)]
-unsafe impl ComIid for IDXGIFactory4 {
-    const IID: BaseGuid = BaseGuid(
+    pub(crate) struct ID3D12Device = base_guid(IID_ID3D12DEVICE);
+    #[cfg(test)]
+    pub(crate) struct ID3D11Device1 = base_guid(IID_ID3D11DEVICE1);
+    #[cfg(test)]
+    pub(crate) struct ID3D12CommandQueue = base_guid(IID_ID3D12COMMANDQUEUE);
+    #[cfg(test)]
+    pub(crate) struct IDXGIFactory4 = BaseGuid(
         0x1bc6ea02,
         0xef36,
         0x464f,
@@ -381,14 +434,26 @@ const IID_IDXGIADAPTER: Guid = Guid(
 /// Current COM reference count (calls `AddRef` then `Release`), for tests.
 #[cfg(test)]
 pub(crate) fn ref_count<T: ComInterface>(ptr: &ComPtr<T>) -> u32 {
-    unsafe {
-        let add_ref: unsafe extern "system" fn(usize) -> u32 =
-            std::mem::transmute(slot(ptr.as_raw(), 1));
-        let rel: unsafe extern "system" fn(usize) -> u32 =
-            std::mem::transmute(slot(ptr.as_raw(), 2));
-        add_ref(ptr.as_raw());
-        rel(ptr.as_raw())
-    }
+    com_call!(ptr.as_raw(), 1, () -> u32);
+    com_call!(ptr.as_raw(), 2, () -> u32)
+}
+
+/// Declares an extension trait exposing vtable slot addresses on `ComPtr<I>`.
+macro_rules! com_slot_ext {
+    ($vis:vis trait $trait_name:ident for $iface:ty { $($fn_name:ident => $slot:expr),* $(,)? }) => {
+        $vis trait $trait_name {
+            $(fn $fn_name(&self) -> usize;)*
+        }
+
+        impl $trait_name for ComPtr<$iface> {
+            $(
+                #[inline]
+                fn $fn_name(&self) -> usize {
+                    slot(self.as_raw(), $slot)
+                }
+            )*
+        }
+    };
 }
 
 /// Extension methods on `ComPtr<ID3D11Device>` beyond `peerparty_base::com::d3d11`.
@@ -411,11 +476,7 @@ impl D3d11DeviceExt for ComPtr<ID3D11Device> {
     /// `ID3D11Device::GetFeatureLevel` (slot 37).
     #[inline]
     fn feature_level(&self) -> u32 {
-        unsafe {
-            let f: unsafe extern "system" fn(usize) -> u32 =
-                std::mem::transmute(slot(self.as_raw(), 37));
-            f(self.as_raw())
-        }
+        com_call!(self.as_raw(), 37, () -> u32)
     }
 
     /// `ID3D11Device::CreateRenderTargetView` (slot 9) with an explicit `RtvDesc`.
@@ -425,16 +486,7 @@ impl D3d11DeviceExt for ComPtr<ID3D11Device> {
         resource: &ComPtr<ID3D11Texture2D>,
         desc: &RtvDesc,
     ) -> Result<ComPtr<ID3D11RenderTargetView>, i32> {
-        let mut out = 0usize;
-        let hr = unsafe {
-            let f: unsafe extern "system" fn(usize, usize, *const RtvDesc, *mut usize) -> i32 =
-                std::mem::transmute(slot(self.as_raw(), 9));
-            f(self.as_raw(), resource.as_raw(), desc, &mut out)
-        };
-        if hr < 0 {
-            return Err(hr);
-        }
-        unsafe { ComPtr::from_raw(out) }.ok_or(hr)
+        com_call_ptr_res!(self.as_raw(), 9, (resource.as_raw() => usize, desc => *const RtvDesc))
     }
 
     /// `ID3D11Device::CreateUnorderedAccessView` (slot 8).
@@ -445,16 +497,7 @@ impl D3d11DeviceExt for ComPtr<ID3D11Device> {
         resource: &ComPtr<R>,
         desc: &[u32; 5],
     ) -> Result<ComPtr<ID3D11UnorderedAccessView>, i32> {
-        let mut out = 0usize;
-        let hr = unsafe {
-            let f: unsafe extern "system" fn(usize, usize, *const u32, *mut usize) -> i32 =
-                std::mem::transmute(slot(self.as_raw(), 8));
-            f(self.as_raw(), resource.as_raw(), desc.as_ptr(), &mut out)
-        };
-        if hr < 0 {
-            return Err(hr);
-        }
-        unsafe { ComPtr::from_raw(out) }.ok_or(hr)
+        com_call_ptr_res!(self.as_raw(), 8, (resource.as_raw() => usize, desc.as_ptr() => *const u32))
     }
 }
 
@@ -468,11 +511,7 @@ impl D3d11RtvExt for ComPtr<ID3D11RenderTargetView> {
     #[inline]
     fn desc(&self) -> RtvDesc {
         let mut d = RtvDesc::default();
-        unsafe {
-            let f: unsafe extern "system" fn(usize, *mut RtvDesc) -> () =
-                std::mem::transmute(slot(self.as_raw(), 8));
-            f(self.as_raw(), &mut d);
-        }
+        com_call!(self.as_raw(), 8, (&mut d => *mut RtvDesc));
         d
     }
 }
@@ -482,6 +521,33 @@ pub(crate) struct SavedOutputMerger {
     pub rtvs: [Option<ComPtr<ID3D11RenderTargetView>>; 8],
     pub dsv: Option<ComPtr<ID3D11DepthStencilView>>,
     pub uavs: [Option<ComPtr<ID3D11UnorderedAccessView>>; UAV_SLOTS_11_1],
+}
+
+#[inline]
+fn set_d3d11_shader<S: ComInterface>(
+    ctx: &ComPtr<ID3D11DeviceContext>,
+    slot_idx: usize,
+    shader: Option<&ComPtr<S>>,
+) {
+    com_call!(
+        ctx.as_raw(),
+        slot_idx,
+        (shader.map_or(0, ComPtr::as_raw) => usize, std::ptr::null() => *const usize, 0 => u32)
+    );
+}
+
+#[inline]
+fn get_d3d11_shader<S: ComInterface>(
+    ctx: &ComPtr<ID3D11DeviceContext>,
+    slot_idx: usize,
+) -> Option<ComPtr<S>> {
+    let mut out = 0usize;
+    com_call!(
+        ctx.as_raw(),
+        slot_idx,
+        (&mut out => *mut usize, std::ptr::null_mut() => *mut usize, std::ptr::null_mut() => *mut u32)
+    );
+    unsafe { ComPtr::from_raw(out) }
 }
 
 /// Extension methods on `ComPtr<ID3D11DeviceContext>` for state backup/restore and drawing.
@@ -536,66 +602,31 @@ impl D3d11ContextExt for ComPtr<ID3D11DeviceContext> {
     /// `ID3D11DeviceContext::PSSetShader` (slot 9).
     #[inline]
     fn ps_set_shader_opt(&self, shader: Option<&ComPtr<ID3D11PixelShader>>) {
-        unsafe {
-            let f: unsafe extern "system" fn(usize, usize, *const usize, u32) -> () =
-                std::mem::transmute(slot(self.as_raw(), 9));
-            f(
-                self.as_raw(),
-                shader.map_or(0, ComPtr::as_raw),
-                std::ptr::null(),
-                0,
-            );
-        }
+        set_d3d11_shader(self, 9, shader);
     }
 
     /// `ID3D11DeviceContext::VSSetShader` (slot 11).
     #[inline]
     fn vs_set_shader_opt(&self, shader: Option<&ComPtr<ID3D11VertexShader>>) {
-        unsafe {
-            let f: unsafe extern "system" fn(usize, usize, *const usize, u32) -> () =
-                std::mem::transmute(slot(self.as_raw(), 11));
-            f(
-                self.as_raw(),
-                shader.map_or(0, ComPtr::as_raw),
-                std::ptr::null(),
-                0,
-            );
-        }
+        set_d3d11_shader(self, 11, shader);
     }
 
     /// `ID3D11DeviceContext::Draw` (slot 13).
     #[inline]
     fn draw(&self, vertex_count: u32, start_vertex: u32) {
-        unsafe {
-            let f: unsafe extern "system" fn(usize, u32, u32) -> () =
-                std::mem::transmute(slot(self.as_raw(), 13));
-            f(self.as_raw(), vertex_count, start_vertex);
-        }
+        com_call!(self.as_raw(), 13, (vertex_count => u32, start_vertex => u32));
     }
 
     /// `ID3D11DeviceContext::IASetInputLayout` (slot 17).
     #[inline]
     fn ia_set_input_layout_opt(&self, layout: Option<&ComPtr<ID3D11InputLayout>>) {
-        unsafe {
-            let f: unsafe extern "system" fn(usize, usize) -> () =
-                std::mem::transmute(slot(self.as_raw(), 17));
-            f(self.as_raw(), layout.map_or(0, ComPtr::as_raw));
-        }
+        com_call!(self.as_raw(), 17, (layout.map_or(0, ComPtr::as_raw) => usize));
     }
 
     /// `ID3D11DeviceContext::GSSetShader` (slot 23).
     #[inline]
     fn gs_set_shader(&self, shader: Option<&ComPtr<ID3D11GeometryShader>>) {
-        unsafe {
-            let f: unsafe extern "system" fn(usize, usize, *const usize, u32) -> () =
-                std::mem::transmute(slot(self.as_raw(), 23));
-            f(
-                self.as_raw(),
-                shader.map_or(0, ComPtr::as_raw),
-                std::ptr::null(),
-                0,
-            );
-        }
+        set_d3d11_shader(self, 23, shader);
     }
 
     /// `ID3D11DeviceContext::OMSetRenderTargets` (slot 33).
@@ -610,16 +641,11 @@ impl D3d11ContextExt for ComPtr<ID3D11DeviceContext> {
         for (dst, src) in raw.iter_mut().zip(rtvs.iter()) {
             *dst = src.as_ref().map_or(0, ComPtr::as_raw);
         }
-        unsafe {
-            let f: unsafe extern "system" fn(usize, u32, *const usize, usize) -> () =
-                std::mem::transmute(slot(self.as_raw(), 33));
-            f(
-                self.as_raw(),
-                n as u32,
-                raw.as_ptr(),
-                dsv.map_or(0, ComPtr::as_raw),
-            );
-        }
+        com_call!(
+            self.as_raw(),
+            33,
+            (n as u32 => u32, raw.as_ptr() => *const usize, dsv.map_or(0, ComPtr::as_raw) => usize)
+        );
     }
 
     /// `ID3D11DeviceContext::OMSetRenderTargetsAndUnorderedAccessViews` (slot 34).
@@ -642,38 +668,29 @@ impl D3d11ContextExt for ComPtr<ID3D11DeviceContext> {
         for (dst, src) in raw_uavs.iter_mut().zip(uavs.iter()) {
             *dst = src.as_ref().map_or(0, ComPtr::as_raw);
         }
-        unsafe {
-            let f: unsafe extern "system" fn(
-                usize,
-                u32,
-                *const usize,
-                usize,
-                u32,
-                u32,
-                *const usize,
-                *const u32,
-            ) -> () = std::mem::transmute(slot(self.as_raw(), 34));
-            f(
-                self.as_raw(),
-                n_rtvs as u32,
-                raw_rtvs.as_ptr(),
-                dsv.map_or(0, ComPtr::as_raw),
-                uav_start_slot,
-                n_uavs as u32,
-                raw_uavs.as_ptr(),
-                initial_counts.as_ptr(),
-            );
-        }
+        com_call!(
+            self.as_raw(),
+            34,
+            (
+                n_rtvs as u32 => u32,
+                raw_rtvs.as_ptr() => *const usize,
+                dsv.map_or(0, ComPtr::as_raw) => usize,
+                uav_start_slot => u32,
+                n_uavs as u32 => u32,
+                raw_uavs.as_ptr() => *const usize,
+                initial_counts.as_ptr() => *const u32,
+            )
+        );
     }
 
     /// `ID3D11DeviceContext::RSSetViewports` (slot 44).
     #[inline]
     fn rs_set_viewports(&self, viewports: &[Viewport]) {
-        unsafe {
-            let f: unsafe extern "system" fn(usize, u32, *const Viewport) -> () =
-                std::mem::transmute(slot(self.as_raw(), 44));
-            f(self.as_raw(), viewports.len() as u32, viewports.as_ptr());
-        }
+        com_call!(
+            self.as_raw(),
+            44,
+            (viewports.len() as u32 => u32, viewports.as_ptr() => *const Viewport)
+        );
     }
 
     /// `ID3D11DeviceContext::CopyStructureCount` (slot 49).
@@ -685,144 +702,72 @@ impl D3d11ContextExt for ComPtr<ID3D11DeviceContext> {
         dst_aligned_byte_offset: u32,
         src_view: &ComPtr<ID3D11UnorderedAccessView>,
     ) {
-        unsafe {
-            let f: unsafe extern "system" fn(usize, usize, u32, usize) -> () =
-                std::mem::transmute(slot(self.as_raw(), 49));
-            f(
-                self.as_raw(),
-                dst_buffer.as_raw(),
-                dst_aligned_byte_offset,
-                src_view.as_raw(),
-            );
-        }
+        com_call!(
+            self.as_raw(),
+            49,
+            (dst_buffer.as_raw() => usize, dst_aligned_byte_offset => u32, src_view.as_raw() => usize)
+        );
     }
 
     /// `ID3D11DeviceContext::HSSetShader` (slot 60).
     #[inline]
     fn hs_set_shader(&self, shader: Option<&ComPtr<ID3D11HullShader>>) {
-        unsafe {
-            let f: unsafe extern "system" fn(usize, usize, *const usize, u32) -> () =
-                std::mem::transmute(slot(self.as_raw(), 60));
-            f(
-                self.as_raw(),
-                shader.map_or(0, ComPtr::as_raw),
-                std::ptr::null(),
-                0,
-            );
-        }
+        set_d3d11_shader(self, 60, shader);
     }
 
     /// `ID3D11DeviceContext::DSSetShader` (slot 64).
     #[inline]
     fn ds_set_shader(&self, shader: Option<&ComPtr<ID3D11DomainShader>>) {
-        unsafe {
-            let f: unsafe extern "system" fn(usize, usize, *const usize, u32) -> () =
-                std::mem::transmute(slot(self.as_raw(), 64));
-            f(
-                self.as_raw(),
-                shader.map_or(0, ComPtr::as_raw),
-                std::ptr::null(),
-                0,
-            );
-        }
+        set_d3d11_shader(self, 64, shader);
     }
 
     /// `ID3D11DeviceContext::PSGetShaderResources` (slot 73) for a single slot.
     #[inline]
     fn ps_get_shader_resource(&self, slot_idx: u32) -> Option<ComPtr<ID3D11ShaderResourceView>> {
         let mut out = 0usize;
-        unsafe {
-            let f: unsafe extern "system" fn(usize, u32, u32, *mut usize) -> () =
-                std::mem::transmute(slot(self.as_raw(), 73));
-            f(self.as_raw(), slot_idx, 1, &mut out);
-            ComPtr::from_raw(out)
-        }
+        com_call!(self.as_raw(), 73, (slot_idx => u32, 1 => u32, &mut out => *mut usize));
+        unsafe { ComPtr::from_raw(out) }
     }
 
     /// `ID3D11DeviceContext::PSGetShader` (slot 74).
     #[inline]
     fn ps_get_shader(&self) -> Option<ComPtr<ID3D11PixelShader>> {
-        let mut out = 0usize;
-        unsafe {
-            let f: unsafe extern "system" fn(usize, *mut usize, *mut usize, *mut u32) -> () =
-                std::mem::transmute(slot(self.as_raw(), 74));
-            f(
-                self.as_raw(),
-                &mut out,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            );
-            ComPtr::from_raw(out)
-        }
+        get_d3d11_shader(self, 74)
     }
 
     /// `ID3D11DeviceContext::PSGetSamplers` (slot 75) for a single slot.
     #[inline]
     fn ps_get_sampler(&self, slot_idx: u32) -> Option<ComPtr<ID3D11SamplerState>> {
         let mut out = 0usize;
-        unsafe {
-            let f: unsafe extern "system" fn(usize, u32, u32, *mut usize) -> () =
-                std::mem::transmute(slot(self.as_raw(), 75));
-            f(self.as_raw(), slot_idx, 1, &mut out);
-            ComPtr::from_raw(out)
-        }
+        com_call!(self.as_raw(), 75, (slot_idx => u32, 1 => u32, &mut out => *mut usize));
+        unsafe { ComPtr::from_raw(out) }
     }
 
     /// `ID3D11DeviceContext::VSGetShader` (slot 76).
     #[inline]
     fn vs_get_shader(&self) -> Option<ComPtr<ID3D11VertexShader>> {
-        let mut out = 0usize;
-        unsafe {
-            let f: unsafe extern "system" fn(usize, *mut usize, *mut usize, *mut u32) -> () =
-                std::mem::transmute(slot(self.as_raw(), 76));
-            f(
-                self.as_raw(),
-                &mut out,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            );
-            ComPtr::from_raw(out)
-        }
+        get_d3d11_shader(self, 76)
     }
 
     /// `ID3D11DeviceContext::IAGetInputLayout` (slot 78).
     #[inline]
     fn ia_get_input_layout(&self) -> Option<ComPtr<ID3D11InputLayout>> {
         let mut out = 0usize;
-        unsafe {
-            let f: unsafe extern "system" fn(usize, *mut usize) -> () =
-                std::mem::transmute(slot(self.as_raw(), 78));
-            f(self.as_raw(), &mut out);
-            ComPtr::from_raw(out)
-        }
+        com_call!(self.as_raw(), 78, (&mut out => *mut usize));
+        unsafe { ComPtr::from_raw(out) }
     }
 
     /// `ID3D11DeviceContext::GSGetShader` (slot 82).
     #[inline]
     fn gs_get_shader(&self) -> Option<ComPtr<ID3D11GeometryShader>> {
-        let mut out = 0usize;
-        unsafe {
-            let f: unsafe extern "system" fn(usize, *mut usize, *mut usize, *mut u32) -> () =
-                std::mem::transmute(slot(self.as_raw(), 82));
-            f(
-                self.as_raw(),
-                &mut out,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            );
-            ComPtr::from_raw(out)
-        }
+        get_d3d11_shader(self, 82)
     }
 
     /// `ID3D11DeviceContext::IAGetPrimitiveTopology` (slot 83).
     #[inline]
     fn ia_get_primitive_topology(&self) -> u32 {
         let mut topology = 0u32;
-        unsafe {
-            let f: unsafe extern "system" fn(usize, *mut u32) -> () =
-                std::mem::transmute(slot(self.as_raw(), 83));
-            f(self.as_raw(), &mut topology);
-        }
+        com_call!(self.as_raw(), 83, (&mut topology => *mut u32));
         topology
     }
 
@@ -833,25 +778,19 @@ impl D3d11ContextExt for ComPtr<ID3D11DeviceContext> {
         let mut raw_dsv = 0usize;
         let mut raw_uavs = [0usize; UAV_SLOTS_11_1];
         let count = uav_slots.min(UAV_SLOTS_11_1) as u32;
+        com_call!(
+            self.as_raw(),
+            90,
+            (
+                8 => u32,
+                raw_rtvs.as_mut_ptr() => *mut usize,
+                &mut raw_dsv => *mut usize,
+                0 => u32,
+                count => u32,
+                raw_uavs.as_mut_ptr() => *mut usize,
+            )
+        );
         unsafe {
-            let f: unsafe extern "system" fn(
-                usize,
-                u32,
-                *mut usize,
-                *mut usize,
-                u32,
-                u32,
-                *mut usize,
-            ) -> () = std::mem::transmute(slot(self.as_raw(), 90));
-            f(
-                self.as_raw(),
-                8,
-                raw_rtvs.as_mut_ptr(),
-                &mut raw_dsv,
-                0,
-                count,
-                raw_uavs.as_mut_ptr(),
-            );
             SavedOutputMerger {
                 rtvs: std::array::from_fn(|i| ComPtr::from_raw(raw_rtvs[i])),
                 dsv: ComPtr::from_raw(raw_dsv),
@@ -864,36 +803,28 @@ impl D3d11ContextExt for ComPtr<ID3D11DeviceContext> {
     #[inline]
     fn om_get_blend_state(&self) -> (Option<ComPtr<ID3D11BlendState>>, [f32; 4], u32) {
         let (mut blend, mut factor, mut mask) = (0usize, [0f32; 4], 0u32);
-        unsafe {
-            let f: unsafe extern "system" fn(usize, *mut usize, *mut f32, *mut u32) -> () =
-                std::mem::transmute(slot(self.as_raw(), 91));
-            f(self.as_raw(), &mut blend, factor.as_mut_ptr(), &mut mask);
-            (ComPtr::from_raw(blend), factor, mask)
-        }
+        com_call!(
+            self.as_raw(),
+            91,
+            (&mut blend => *mut usize, factor.as_mut_ptr() => *mut f32, &mut mask => *mut u32)
+        );
+        (unsafe { ComPtr::from_raw(blend) }, factor, mask)
     }
 
     /// `ID3D11DeviceContext::OMGetDepthStencilState` (slot 92).
     #[inline]
     fn om_get_depth_stencil_state(&self) -> (Option<ComPtr<ID3D11DepthStencilState>>, u32) {
         let (mut depth, mut stencil_ref) = (0usize, 0u32);
-        unsafe {
-            let f: unsafe extern "system" fn(usize, *mut usize, *mut u32) -> () =
-                std::mem::transmute(slot(self.as_raw(), 92));
-            f(self.as_raw(), &mut depth, &mut stencil_ref);
-            (ComPtr::from_raw(depth), stencil_ref)
-        }
+        com_call!(self.as_raw(), 92, (&mut depth => *mut usize, &mut stencil_ref => *mut u32));
+        (unsafe { ComPtr::from_raw(depth) }, stencil_ref)
     }
 
     /// `ID3D11DeviceContext::RSGetState` (slot 94).
     #[inline]
     fn rs_get_state(&self) -> Option<ComPtr<ID3D11RasterizerState>> {
         let mut raster = 0usize;
-        unsafe {
-            let f: unsafe extern "system" fn(usize, *mut usize) -> () =
-                std::mem::transmute(slot(self.as_raw(), 94));
-            f(self.as_raw(), &mut raster);
-            ComPtr::from_raw(raster)
-        }
+        com_call!(self.as_raw(), 94, (&mut raster => *mut usize));
+        unsafe { ComPtr::from_raw(raster) }
     }
 
     /// `ID3D11DeviceContext::RSGetViewports` (slot 95).
@@ -901,57 +832,27 @@ impl D3d11ContextExt for ComPtr<ID3D11DeviceContext> {
     fn rs_get_viewports(&self) -> (u32, [Viewport; 16]) {
         let mut nvp = 16u32;
         let mut vps = [Viewport::default(); 16];
-        unsafe {
-            let f: unsafe extern "system" fn(usize, *mut u32, *mut Viewport) -> () =
-                std::mem::transmute(slot(self.as_raw(), 95));
-            f(self.as_raw(), &mut nvp, vps.as_mut_ptr());
-        }
+        com_call!(self.as_raw(), 95, (&mut nvp => *mut u32, vps.as_mut_ptr() => *mut Viewport));
         (nvp, vps)
     }
 
     /// `ID3D11DeviceContext::HSGetShader` (slot 98).
     #[inline]
     fn hs_get_shader(&self) -> Option<ComPtr<ID3D11HullShader>> {
-        let mut out = 0usize;
-        unsafe {
-            let f: unsafe extern "system" fn(usize, *mut usize, *mut usize, *mut u32) -> () =
-                std::mem::transmute(slot(self.as_raw(), 98));
-            f(
-                self.as_raw(),
-                &mut out,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            );
-            ComPtr::from_raw(out)
-        }
+        get_d3d11_shader(self, 98)
     }
 
     /// `ID3D11DeviceContext::DSGetShader` (slot 102).
     #[inline]
     fn ds_get_shader(&self) -> Option<ComPtr<ID3D11DomainShader>> {
-        let mut out = 0usize;
-        unsafe {
-            let f: unsafe extern "system" fn(usize, *mut usize, *mut usize, *mut u32) -> () =
-                std::mem::transmute(slot(self.as_raw(), 102));
-            f(
-                self.as_raw(),
-                &mut out,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            );
-            ComPtr::from_raw(out)
-        }
+        get_d3d11_shader(self, 102)
     }
 
     /// `ID3D11DeviceContext::ClearState` (slot 110).
     #[cfg(test)]
     #[inline]
     fn clear_state(&self) {
-        unsafe {
-            let f: unsafe extern "system" fn(usize) -> () =
-                std::mem::transmute(slot(self.as_raw(), 110));
-            f(self.as_raw());
-        }
+        com_call!(self.as_raw(), 110, ());
     }
 }
 
@@ -976,102 +877,44 @@ impl DxgiSwapChainExt for ComPtr<IDXGISwapChain> {
     /// `IDXGIObject::GetParent` (slot 6).
     #[inline]
     fn parent<U: ComIid>(&self) -> Option<ComPtr<U>> {
-        let mut out = 0usize;
-        let hr = unsafe {
-            let f: unsafe extern "system" fn(usize, *const BaseGuid, *mut usize) -> i32 =
-                std::mem::transmute(slot(self.as_raw(), 6));
-            f(self.as_raw(), &U::IID, &mut out)
-        };
-        if hr < 0 {
-            return None;
-        }
-        unsafe { ComPtr::from_raw(out) }
+        com_call_ptr_opt!(self.as_raw(), 6, (&U::IID => *const BaseGuid))
     }
 
     /// `IDXGISwapChain::GetDevice` (slot 7) for `ID3D11Device`.
     #[inline]
     fn device_d3d11(&self) -> Option<ComPtr<ID3D11Device>> {
-        let mut out = 0usize;
-        let hr = unsafe {
-            let f: unsafe extern "system" fn(usize, *const Guid, *mut usize) -> i32 =
-                std::mem::transmute(slot(self.as_raw(), 7));
-            f(self.as_raw(), &IID_ID3D11DEVICE, &mut out)
-        };
-        if hr < 0 {
-            return None;
-        }
-        unsafe { ComPtr::from_raw(out) }
+        com_call_ptr_opt!(self.as_raw(), 7, (&IID_ID3D11DEVICE => *const Guid))
     }
 
     /// `IDXGISwapChain::GetDevice` (slot 7) for `ID3D12Device`.
     #[inline]
     fn device_d3d12(&self) -> Option<ComPtr<ID3D12Device>> {
-        let mut out = 0usize;
-        let hr = unsafe {
-            let f: unsafe extern "system" fn(usize, *const Guid, *mut usize) -> i32 =
-                std::mem::transmute(slot(self.as_raw(), 7));
-            f(self.as_raw(), &IID_ID3D12DEVICE, &mut out)
-        };
-        if hr < 0 {
-            return None;
-        }
-        unsafe { ComPtr::from_raw(out) }
+        com_call_ptr_opt!(self.as_raw(), 7, (&IID_ID3D12DEVICE => *const Guid))
     }
 
     /// `IDXGISwapChain::Present` (slot 8).
     #[cfg(test)]
     #[inline]
     fn present(&self, sync_interval: u32, flags: u32) -> i32 {
-        unsafe {
-            let f: unsafe extern "system" fn(usize, u32, u32) -> i32 =
-                std::mem::transmute(slot(self.as_raw(), 8));
-            f(self.as_raw(), sync_interval, flags)
-        }
+        com_call!(self.as_raw(), 8, (sync_interval => u32, flags => u32) -> i32)
     }
 
     /// `IDXGISwapChain::GetBuffer` (slot 9) for `ID3D11Texture2D`.
     #[inline]
     fn get_buffer_d3d11(&self, buffer: u32) -> Option<ComPtr<ID3D11Texture2D>> {
-        let mut out = 0usize;
-        let hr = unsafe {
-            let f: unsafe extern "system" fn(usize, u32, *const Guid, *mut usize) -> i32 =
-                std::mem::transmute(slot(self.as_raw(), 9));
-            f(self.as_raw(), buffer, &IID_ID3D11TEXTURE2D, &mut out)
-        };
-        if hr < 0 {
-            return None;
-        }
-        unsafe { ComPtr::from_raw(out) }
+        com_call_ptr_opt!(self.as_raw(), 9, (buffer => u32, &IID_ID3D11TEXTURE2D => *const Guid))
     }
 
     /// `IDXGISwapChain::GetDesc` (slot 12).
     #[inline]
     fn desc(&self) -> Result<SwapChainDesc, i32> {
-        let mut d: SwapChainDesc = unsafe { std::mem::zeroed() };
-        let hr = unsafe {
-            let f: unsafe extern "system" fn(usize, *mut SwapChainDesc) -> i32 =
-                std::mem::transmute(slot(self.as_raw(), 12));
-            f(self.as_raw(), &mut d)
-        };
-        if hr < 0 {
-            return Err(hr);
-        }
-        Ok(d)
+        com_call_out_res!(self.as_raw(), 12, () => SwapChainDesc)
     }
 
     /// `IDXGISwapChain::GetContainingOutput` (slot 15).
     #[inline]
     fn containing_output(&self) -> Option<ComPtr<IDXGIOutput>> {
-        let mut out = 0usize;
-        let hr = unsafe {
-            let f: unsafe extern "system" fn(usize, *mut usize) -> i32 =
-                std::mem::transmute(slot(self.as_raw(), 15));
-            f(self.as_raw(), &mut out)
-        };
-        if hr < 0 {
-            return None;
-        }
-        unsafe { ComPtr::from_raw(out) }
+        com_call_ptr_opt!(self.as_raw(), 15, ())
     }
 
     #[inline]
@@ -1100,35 +943,14 @@ impl DxgiSwapChainExt for ComPtr<IDXGISwapChain> {
     }
 }
 
-/// Extension methods on `ComPtr<IDXGISwapChain1>`.
-pub(crate) trait DxgiSwapChain1Ext {
-    fn present1_slot(&self) -> usize;
-}
+com_slot_ext!(pub(crate) trait DxgiSwapChain1Ext for IDXGISwapChain1 {
+    present1_slot => 22,
+});
 
-impl DxgiSwapChain1Ext for ComPtr<IDXGISwapChain1> {
-    #[inline]
-    fn present1_slot(&self) -> usize {
-        slot(self.as_raw(), 22)
-    }
-}
-
-/// Extension methods on `ComPtr<IDXGISwapChain3>`.
-pub(crate) trait DxgiSwapChain3Ext {
-    fn set_color_space1_slot(&self) -> usize;
-    fn resize_buffers1_slot(&self) -> usize;
-}
-
-impl DxgiSwapChain3Ext for ComPtr<IDXGISwapChain3> {
-    #[inline]
-    fn set_color_space1_slot(&self) -> usize {
-        slot(self.as_raw(), 38)
-    }
-
-    #[inline]
-    fn resize_buffers1_slot(&self) -> usize {
-        slot(self.as_raw(), 39)
-    }
-}
+com_slot_ext!(pub(crate) trait DxgiSwapChain3Ext for IDXGISwapChain3 {
+    set_color_space1_slot => 38,
+    resize_buffers1_slot => 39,
+});
 
 #[cfg(test)]
 pub(crate) trait D3d12DeviceExt {
@@ -1140,44 +962,18 @@ impl D3d12DeviceExt for ComPtr<ID3D12Device> {
     /// `ID3D12Device::CreateCommandQueue` (slot 8).
     #[inline]
     fn create_command_queue(&self, desc: &[u32; 4]) -> Result<ComPtr<ID3D12CommandQueue>, i32> {
-        let mut out = 0usize;
-        let hr = unsafe {
-            let f: unsafe extern "system" fn(
-                usize,
-                *const u32,
-                *const BaseGuid,
-                *mut usize,
-            ) -> i32 = std::mem::transmute(slot(self.as_raw(), 8));
-            f(
-                self.as_raw(),
-                desc.as_ptr(),
-                &ID3D12CommandQueue::IID,
-                &mut out,
-            )
-        };
-        if hr < 0 {
-            return Err(hr);
-        }
-        unsafe { ComPtr::from_raw(out) }.ok_or(hr)
+        com_call_ptr_res!(
+            self.as_raw(),
+            8,
+            (desc.as_ptr() => *const u32, &ID3D12CommandQueue::IID => *const BaseGuid)
+        )
     }
 }
 
-pub(crate) trait DxgiFactoryExt {
-    fn make_window_association_slot(&self) -> usize;
-    fn create_swap_chain_slot(&self) -> usize;
-}
-
-impl DxgiFactoryExt for ComPtr<IDXGIFactory> {
-    #[inline]
-    fn make_window_association_slot(&self) -> usize {
-        slot(self.as_raw(), 8)
-    }
-
-    #[inline]
-    fn create_swap_chain_slot(&self) -> usize {
-        slot(self.as_raw(), 10)
-    }
-}
+com_slot_ext!(pub(crate) trait DxgiFactoryExt for IDXGIFactory {
+    make_window_association_slot => 8,
+    create_swap_chain_slot => 10,
+});
 
 pub(crate) trait DxgiFactory1Ext {
     fn enum_adapters1(&self, index: u32) -> Option<ComPtr<IDXGIAdapter1>>;
@@ -1187,16 +983,7 @@ impl DxgiFactory1Ext for ComPtr<IDXGIFactory1> {
     /// `IDXGIFactory1::EnumAdapters1` (slot 12).
     #[inline]
     fn enum_adapters1(&self, index: u32) -> Option<ComPtr<IDXGIAdapter1>> {
-        let mut out = 0usize;
-        let hr = unsafe {
-            let f: unsafe extern "system" fn(usize, u32, *mut usize) -> i32 =
-                std::mem::transmute(slot(self.as_raw(), 12));
-            f(self.as_raw(), index, &mut out)
-        };
-        if hr < 0 {
-            return None;
-        }
-        unsafe { ComPtr::from_raw(out) }
+        com_call_ptr_opt!(self.as_raw(), 12, (index => u32))
     }
 }
 
@@ -1226,31 +1013,17 @@ impl DxgiFactory2Ext for ComPtr<IDXGIFactory2> {
         hwnd: usize,
         desc: &[u32; 12],
     ) -> Result<ComPtr<IDXGISwapChain>, i32> {
-        let mut out = 0usize;
-        let hr = unsafe {
-            let f: unsafe extern "system" fn(
-                usize,
-                usize,
-                usize,
-                *const u32,
-                usize,
-                usize,
-                *mut usize,
-            ) -> i32 = std::mem::transmute(slot(self.as_raw(), 15));
-            f(
-                self.as_raw(),
-                device_or_queue,
-                hwnd,
-                desc.as_ptr(),
-                0,
-                0,
-                &mut out,
+        com_call_ptr_res!(
+            self.as_raw(),
+            15,
+            (
+                device_or_queue => usize,
+                hwnd => usize,
+                desc.as_ptr() => *const u32,
+                0 => usize,
+                0 => usize,
             )
-        };
-        if hr < 0 {
-            return Err(hr);
-        }
-        unsafe { ComPtr::from_raw(out) }.ok_or(hr)
+        )
     }
 }
 
@@ -1264,16 +1037,7 @@ impl DxgiFactory4Ext for ComPtr<IDXGIFactory4> {
     /// `IDXGIFactory4::EnumWarpAdapter` (slot 27).
     #[inline]
     fn enum_warp_adapter(&self) -> Result<ComPtr<IDXGIAdapter>, i32> {
-        let mut out = 0usize;
-        let hr = unsafe {
-            let f: unsafe extern "system" fn(usize, *const Guid, *mut usize) -> i32 =
-                std::mem::transmute(slot(self.as_raw(), 27));
-            f(self.as_raw(), &IID_IDXGIADAPTER, &mut out)
-        };
-        if hr < 0 {
-            return Err(hr);
-        }
-        unsafe { ComPtr::from_raw(out) }.ok_or(hr)
+        com_call_ptr_res!(self.as_raw(), 27, (&IID_IDXGIADAPTER => *const Guid))
     }
 }
 
@@ -1303,85 +1067,30 @@ impl DxgiAdapter1Ext for ComPtr<IDXGIAdapter1> {
     /// `IDXGIAdapter::EnumOutputs` (slot 7).
     #[inline]
     fn enum_outputs(&self, index: u32) -> Option<ComPtr<IDXGIOutput>> {
-        let mut out = 0usize;
-        let hr = unsafe {
-            let f: unsafe extern "system" fn(usize, u32, *mut usize) -> i32 =
-                std::mem::transmute(slot(self.as_raw(), 7));
-            f(self.as_raw(), index, &mut out)
-        };
-        if hr < 0 {
-            return None;
-        }
-        unsafe { ComPtr::from_raw(out) }
+        com_call_ptr_opt!(self.as_raw(), 7, (index => u32))
     }
 
     /// `IDXGIAdapter1::GetDesc1` (slot 10).
     #[inline]
     fn desc1(&self) -> Result<AdapterDesc1, i32> {
-        let mut d: AdapterDesc1 = unsafe { std::mem::zeroed() };
-        let hr = unsafe {
-            let f: unsafe extern "system" fn(usize, *mut AdapterDesc1) -> i32 =
-                std::mem::transmute(slot(self.as_raw(), 10));
-            f(self.as_raw(), &mut d)
-        };
-        if hr < 0 {
-            return Err(hr);
-        }
-        Ok(d)
+        com_call_out_res!(self.as_raw(), 10, () => AdapterDesc1)
     }
 }
 
-pub(crate) trait DxgiAdapter3Ext {
-    fn query_video_memory_info_slot(&self) -> usize;
-}
+com_slot_ext!(pub(crate) trait DxgiAdapter3Ext for IDXGIAdapter3 {
+    query_video_memory_info_slot => 14,
+});
 
-impl DxgiAdapter3Ext for ComPtr<IDXGIAdapter3> {
-    /// `IDXGIAdapter3::QueryVideoMemoryInfo` (slot 14).
-    #[inline]
-    fn query_video_memory_info_slot(&self) -> usize {
-        slot(self.as_raw(), 14)
-    }
-}
+com_slot_ext!(pub(crate) trait DxgiOutputExt for IDXGIOutput {
+    get_desc_slot => 7,
+    get_display_mode_list_slot => 8,
+    find_closest_matching_mode_slot => 9,
+});
 
-pub(crate) trait DxgiOutputExt {
-    fn get_desc_slot(&self) -> usize;
-    fn get_display_mode_list_slot(&self) -> usize;
-    fn find_closest_matching_mode_slot(&self) -> usize;
-}
-
-impl DxgiOutputExt for ComPtr<IDXGIOutput> {
-    #[inline]
-    fn get_desc_slot(&self) -> usize {
-        slot(self.as_raw(), 7)
-    }
-
-    #[inline]
-    fn get_display_mode_list_slot(&self) -> usize {
-        slot(self.as_raw(), 8)
-    }
-
-    #[inline]
-    fn find_closest_matching_mode_slot(&self) -> usize {
-        slot(self.as_raw(), 9)
-    }
-}
-
-pub(crate) trait DxgiOutput1Ext {
-    fn get_display_mode_list1_slot(&self) -> usize;
-    fn find_closest_matching_mode1_slot(&self) -> usize;
-}
-
-impl DxgiOutput1Ext for ComPtr<IDXGIOutput1> {
-    #[inline]
-    fn get_display_mode_list1_slot(&self) -> usize {
-        slot(self.as_raw(), 19)
-    }
-
-    #[inline]
-    fn find_closest_matching_mode1_slot(&self) -> usize {
-        slot(self.as_raw(), 20)
-    }
-}
+com_slot_ext!(pub(crate) trait DxgiOutput1Ext for IDXGIOutput1 {
+    get_display_mode_list1_slot => 19,
+    find_closest_matching_mode1_slot => 20,
+});
 
 #[cfg(test)]
 pub(crate) trait D3d11Device1Ext {
@@ -1399,20 +1108,11 @@ impl D3d11Device1Ext for ComPtr<ID3D11Device1> {
         &self,
         handle: windows_sys::Win32::Foundation::HANDLE,
     ) -> Result<ComPtr<ID3D11Texture2D>, i32> {
-        let mut out = 0usize;
-        let hr = unsafe {
-            let f: unsafe extern "system" fn(
-                usize,
-                windows_sys::Win32::Foundation::HANDLE,
-                *const Guid,
-                *mut usize,
-            ) -> i32 = std::mem::transmute(slot(self.as_raw(), 48));
-            f(self.as_raw(), handle, &IID_ID3D11TEXTURE2D, &mut out)
-        };
-        if hr < 0 {
-            return Err(hr);
-        }
-        unsafe { ComPtr::from_raw(out) }.ok_or(hr)
+        com_call_ptr_res!(
+            self.as_raw(),
+            48,
+            (handle => windows_sys::Win32::Foundation::HANDLE, &IID_ID3D11TEXTURE2D => *const Guid)
+        )
     }
 }
 
@@ -1432,19 +1132,10 @@ impl D3d11Device5Ext for ComPtr<ID3D11Device5> {
         &self,
         handle: windows_sys::Win32::Foundation::HANDLE,
     ) -> Result<ComPtr<ID3D11Fence>, i32> {
-        let mut out = 0usize;
-        let hr = unsafe {
-            let f: unsafe extern "system" fn(
-                usize,
-                windows_sys::Win32::Foundation::HANDLE,
-                *const BaseGuid,
-                *mut usize,
-            ) -> i32 = std::mem::transmute(slot(self.as_raw(), 67));
-            f(self.as_raw(), handle, &ID3D11Fence::IID, &mut out)
-        };
-        if hr < 0 {
-            return Err(hr);
-        }
-        unsafe { ComPtr::from_raw(out) }.ok_or(hr)
+        com_call_ptr_res!(
+            self.as_raw(),
+            67,
+            (handle => windows_sys::Win32::Foundation::HANDLE, &ID3D11Fence::IID => *const BaseGuid)
+        )
     }
 }
