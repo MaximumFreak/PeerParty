@@ -9,8 +9,19 @@
 
 use std::sync::OnceLock;
 
+use peerparty_base::com::d3d11::{
+    ID3D11BlendState, ID3D11DepthStencilState, ID3D11Device, ID3D11DeviceContext,
+    ID3D11InputLayout, ID3D11PixelShader, ID3D11RasterizerState, ID3D11RenderTargetView,
+    ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader,
+    Texture2dDesc,
+};
+use peerparty_base::com::{ComPtr, ComRef};
+
 use super::Frame;
-use super::com::{Mapped, Texture2dDesc, compile, release, vcall};
+use super::com::{
+    D3d11ContextExt, D3d11DeviceExt, D3d11RtvExt, ID3D11DomainShader, ID3D11GeometryShader,
+    ID3D11HullShader, RtvDesc, SavedOutputMerger, UAV_SLOTS_11_1, Viewport, compile,
+};
 
 const HLSL: &str = r#"
 struct V { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
@@ -78,46 +89,139 @@ fn target_of(format: u32, hdr10: bool) -> Target {
 
 const FORMAT_B8G8R8A8_UNORM: u32 = 87;
 
-/// D3D11_1_UAV_SLOT_COUNT.
-const UAV_SLOTS_11_1: usize = 64;
-
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct Viewport {
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    min_depth: f32,
-    max_depth: f32,
+/// RAII backup of every Direct3D 11 pipeline state slot touched by [`Renderer::draw_rtv`].
+/// Restores the game's state on drop, then releases the COM references returned by `Get*`.
+struct StateGuard<'a> {
+    ctx: &'a ComPtr<ID3D11DeviceContext>,
+    om: SavedOutputMerger,
+    blend: Option<ComPtr<ID3D11BlendState>>,
+    factor: [f32; 4],
+    mask: u32,
+    depth: Option<ComPtr<ID3D11DepthStencilState>>,
+    stencil_ref: u32,
+    raster: Option<ComPtr<ID3D11RasterizerState>>,
+    nvp: u32,
+    vps: [Viewport; 16],
+    layout: Option<ComPtr<ID3D11InputLayout>>,
+    topology: u32,
+    vs: Option<ComPtr<ID3D11VertexShader>>,
+    ps: Option<ComPtr<ID3D11PixelShader>>,
+    gs: Option<ComPtr<ID3D11GeometryShader>>,
+    hs: Option<ComPtr<ID3D11HullShader>>,
+    ds: Option<ComPtr<ID3D11DomainShader>>,
+    srv0: Option<ComPtr<ID3D11ShaderResourceView>>,
+    samp0: Option<ComPtr<ID3D11SamplerState>>,
 }
 
-#[repr(C)]
-struct RtvDesc {
-    format: u32,
-    dimension: u32,
-    mip_slice: u32,
-    pad: [u32; 2],
+impl<'a> StateGuard<'a> {
+    fn save(ctx: &'a ComPtr<ID3D11DeviceContext>, uav_slots: usize) -> Self {
+        // Save. With the RTVs the pixel shader's UAVs, which share their slots: setting
+        // the render targets alone would unbind them.
+        let om = ctx.om_get_render_targets_and_uavs(uav_slots);
+        let (blend, factor, mask) = ctx.om_get_blend_state();
+        let (depth, stencil_ref) = ctx.om_get_depth_stencil_state();
+        let raster = ctx.rs_get_state();
+        let (nvp, vps) = ctx.rs_get_viewports();
+        let layout = ctx.ia_get_input_layout();
+        let topology = ctx.ia_get_primitive_topology();
+        let vs = ctx.vs_get_shader();
+        let ps = ctx.ps_get_shader();
+        let gs = ctx.gs_get_shader();
+        let hs = ctx.hs_get_shader();
+        let ds = ctx.ds_get_shader();
+        let srv0 = ctx.ps_get_shader_resource(0);
+        let samp0 = ctx.ps_get_sampler(0);
+        Self {
+            ctx,
+            om,
+            blend,
+            factor,
+            mask,
+            depth,
+            stencil_ref,
+            raster,
+            nvp,
+            vps,
+            layout,
+            topology,
+            vs,
+            ps,
+            gs,
+            hs,
+            ds,
+            srv0,
+            samp0,
+        }
+    }
 }
 
+impl Drop for StateGuard<'_> {
+    fn drop(&mut self) {
+        // Restore (the Get calls added a reference to each object; Set takes its own,
+        // and Rust drops our owned ComPtr fields immediately after this method returns).
+        match (
+            self.om.uavs.iter().position(Option::is_some),
+            self.om.uavs.iter().rposition(Option::is_some),
+        ) {
+            (Some(first), Some(last)) => {
+                // No RTV is bound at or past the first UAV's slot (D3D11 refuses the
+                // overlap), so the RTVs below it are all there were. A count of -1 keeps
+                // each append/consume buffer's counter where the game left it.
+                let n = last - first + 1;
+                let counts = [u32::MAX; UAV_SLOTS_11_1];
+                self.ctx.om_set_render_targets_and_uavs(
+                    &self.om.rtvs[..first.min(8)],
+                    self.om.dsv.as_ref(),
+                    first as u32,
+                    &self.om.uavs[first..first + n],
+                    &counts[..n],
+                );
+            }
+            _ => self
+                .ctx
+                .om_set_render_targets(&self.om.rtvs, self.om.dsv.as_ref()),
+        }
+        self.ctx
+            .om_set_blend_state(self.blend.as_ref(), &self.factor, self.mask);
+        self.ctx
+            .om_set_depth_stencil_state(self.depth.as_ref(), self.stencil_ref);
+        self.ctx.rs_set_state(self.raster.as_ref());
+        self.ctx
+            .rs_set_viewports(&self.vps[..(self.nvp as usize).min(self.vps.len())]);
+        self.ctx.ia_set_input_layout_opt(self.layout.as_ref());
+        self.ctx.ia_set_primitive_topology(self.topology);
+        self.ctx.vs_set_shader_opt(self.vs.as_ref());
+        self.ctx.ps_set_shader_opt(self.ps.as_ref());
+        self.ctx.gs_set_shader(self.gs.as_ref());
+        self.ctx.hs_set_shader(self.hs.as_ref());
+        self.ctx.ds_set_shader(self.ds.as_ref());
+        self.ctx.ps_set_shader_resource(0, self.srv0.as_ref());
+        self.ctx.ps_set_sampler(0, self.samp0.as_ref());
+    }
+}
+
+/// Overlay renderer on a Direct3D 11 device.
+///
+/// Field declaration order ensures child resources and the immediate context are released
+/// before `device`.
 pub struct Renderer {
-    device: usize,
-    ctx: usize,
-    vs: usize,
-    ps: usize,
+    srv: Option<ComPtr<ID3D11ShaderResourceView>>,
+    tex: Option<ComPtr<ID3D11Texture2D>>,
+    sampler: ComPtr<ID3D11SamplerState>,
+    depth: ComPtr<ID3D11DepthStencilState>,
+    raster: ComPtr<ID3D11RasterizerState>,
+    blend: ComPtr<ID3D11BlendState>,
     /// The pixel shaders for linear targets (`Target::Srgb`, `Target::ScRgb`) and HDR10,
-    /// made the first time a target needs one (0 until then).
-    ps_srgb: usize,
-    ps_scrgb: usize,
-    ps_pq: usize,
+    /// made the first time a target needs one (`None` until then).
+    ps_pq: Option<ComPtr<ID3D11PixelShader>>,
+    ps_scrgb: Option<ComPtr<ID3D11PixelShader>>,
+    ps_srgb: Option<ComPtr<ID3D11PixelShader>>,
+    ps: ComPtr<ID3D11PixelShader>,
+    vs: ComPtr<ID3D11VertexShader>,
+    ctx: ComPtr<ID3D11DeviceContext>,
+    device: ComPtr<ID3D11Device>,
     /// The target is in HDR10's colour space (the swap chain's, `dxgi::color_space`).
     pub hdr10: bool,
-    sampler: usize,
-    blend: usize,
-    raster: usize,
-    depth: usize,
-    tex: usize,
-    srv: usize,
     size: (u32, u32),
     seq: Option<u32>,
     /// The output-merger slots a UAV can sit in: 8 below feature level 11_1, 64 from it
@@ -130,110 +234,70 @@ unsafe impl Send for Renderer {}
 
 impl Renderer {
     pub fn new(device: usize) -> Option<Renderer> {
-        vcall!(device, 1, fn() -> u32);
-        let mut ctx = 0usize;
-        vcall!(device, 40, fn(*mut usize) -> (), &mut ctx);
-        if ctx == 0 {
-            release(device);
-            return None;
-        }
-        let mut r = Renderer {
-            device,
+        let device = unsafe { ComPtr::<ID3D11Device>::from_borrowed(device) }?;
+        let ctx = device.immediate_context()?;
+        let uav_slots = if device.feature_level() >= 0xb100 {
+            UAV_SLOTS_11_1
+        } else {
+            8
+        };
+        let vs_code = shader_code(Shader::Vs)?;
+        let vs = device.create_vertex_shader(vs_code).ok()?;
+        let ps_code = shader_code(Shader::Ps)?;
+        let ps = device.create_pixel_shader(ps_code).ok()?;
+        // D3D11_BLEND_DESC: premultiplied "over" on render target 0.
+        let mut blend_desc = [0u32; 2 + 8 * 8];
+        blend_desc[2] = 1; // BlendEnable
+        blend_desc[3] = 2; // SrcBlend ONE
+        blend_desc[4] = 6; // DestBlend INV_SRC_ALPHA
+        blend_desc[5] = 1; // BlendOp ADD
+        blend_desc[6] = 2; // SrcBlendAlpha ONE
+        blend_desc[7] = 6; // DestBlendAlpha INV_SRC_ALPHA
+        blend_desc[8] = 1; // BlendOpAlpha ADD
+        blend_desc[9] = 0xf; // RenderTargetWriteMask ALL
+        // D3D11_RASTERIZER_DESC: solid, no culling, depth clip on.
+        let raster_desc: [u32; 10] = [3, 1, 0, 0, 0, 0, 1, 0, 0, 0];
+        // D3D11_DEPTH_STENCIL_DESC: everything off (functions still valid values).
+        let depth_desc: [u32; 13] = [0, 0, 8, 0, 0xffff, 1, 1, 1, 8, 1, 1, 1, 8];
+        // D3D11_SAMPLER_DESC: point filtering, clamp.
+        let mut sampler_desc = [0u32; 13];
+        sampler_desc[1] = 3;
+        sampler_desc[2] = 3;
+        sampler_desc[3] = 3;
+        sampler_desc[5] = 1;
+        sampler_desc[6] = 1;
+        sampler_desc[12] = f32::MAX.to_bits();
+        let blend = device.create_blend_state(&blend_desc).ok()?;
+        let raster = device.create_rasterizer_state(&raster_desc).ok()?;
+        let depth = device.create_depth_stencil_state(&depth_desc).ok()?;
+        let sampler = device.create_sampler_state(&sampler_desc).ok()?;
+        Some(Renderer {
+            srv: None,
+            tex: None,
+            sampler,
+            depth,
+            raster,
+            blend,
+            ps_pq: None,
+            ps_scrgb: None,
+            ps_srgb: None,
+            ps,
+            vs,
             ctx,
-            vs: 0,
-            ps: 0,
-            ps_srgb: 0,
-            ps_scrgb: 0,
-            ps_pq: 0,
+            device,
             hdr10: false,
-            sampler: 0,
-            blend: 0,
-            raster: 0,
-            depth: 0,
-            tex: 0,
-            srv: 0,
             size: (0, 0),
             seq: None,
-            uav_slots: 8,
-        };
-        // ID3D11Device::GetFeatureLevel.
-        if vcall!(device, 37, fn() -> u32) >= 0xb100 {
-            r.uav_slots = UAV_SLOTS_11_1;
-        }
-        let vs = shader_code(Shader::Vs)?;
-        let ok = |hr: i32| hr >= 0;
-        if !ok(vcall!(
-            device,
-            12,
-            fn(*const u8, usize, usize, *mut usize) -> i32,
-            vs.as_ptr(),
-            vs.len(),
-            0,
-            &mut r.vs
-        )) || r.pixel_shader(Shader::Ps) == 0
-        {
-            return None;
-        }
-        // D3D11_BLEND_DESC: premultiplied "over" on render target 0.
-        let mut blend = [0u32; 2 + 8 * 8];
-        blend[2] = 1; // BlendEnable
-        blend[3] = 2; // SrcBlend ONE
-        blend[4] = 6; // DestBlend INV_SRC_ALPHA
-        blend[5] = 1; // BlendOp ADD
-        blend[6] = 2; // SrcBlendAlpha ONE
-        blend[7] = 6; // DestBlendAlpha INV_SRC_ALPHA
-        blend[8] = 1; // BlendOpAlpha ADD
-        blend[9] = 0xf; // RenderTargetWriteMask ALL
-        // D3D11_RASTERIZER_DESC: solid, no culling, depth clip on.
-        let raster: [u32; 10] = [3, 1, 0, 0, 0, 0, 1, 0, 0, 0];
-        // D3D11_DEPTH_STENCIL_DESC: everything off (functions still valid values).
-        let depth: [u32; 13] = [0, 0, 8, 0, 0xffff, 1, 1, 1, 8, 1, 1, 1, 8];
-        // D3D11_SAMPLER_DESC: point filtering, clamp.
-        let mut sampler = [0u32; 13];
-        sampler[1] = 3;
-        sampler[2] = 3;
-        sampler[3] = 3;
-        sampler[5] = 1;
-        sampler[6] = 1;
-        sampler[12] = f32::MAX.to_bits();
-        if !ok(vcall!(
-            device,
-            20,
-            fn(*const u32, *mut usize) -> i32,
-            blend.as_ptr(),
-            &mut r.blend
-        )) || !ok(vcall!(
-            device,
-            22,
-            fn(*const u32, *mut usize) -> i32,
-            raster.as_ptr(),
-            &mut r.raster
-        )) || !ok(vcall!(
-            device,
-            21,
-            fn(*const u32, *mut usize) -> i32,
-            depth.as_ptr(),
-            &mut r.depth
-        )) || !ok(vcall!(
-            device,
-            23,
-            fn(*const u32, *mut usize) -> i32,
-            sampler.as_ptr(),
-            &mut r.sampler
-        )) {
-            return None;
-        }
-        Some(r)
+            uav_slots,
+        })
     }
 
     fn ensure_texture(&mut self, w: u32, h: u32) -> bool {
-        if self.size == (w, h) && self.tex != 0 {
+        if self.size == (w, h) && self.tex.is_some() {
             return true;
         }
-        release(self.srv);
-        release(self.tex);
-        self.srv = 0;
-        self.tex = 0;
+        self.srv = None;
+        self.tex = None;
         self.seq = None;
         let desc = Texture2dDesc {
             width: w,
@@ -248,31 +312,14 @@ impl Renderer {
             cpu_access: 0x10000, // WRITE
             misc: 0,
         };
-        if vcall!(
-            self.device,
-            5,
-            fn(*const Texture2dDesc, usize, *mut usize) -> i32,
-            &desc,
-            0,
-            &mut self.tex
-        ) < 0
-        {
-            self.tex = 0;
+        let Ok(tex) = self.device.create_texture_2d(&desc, None) else {
             return false;
-        }
-        if vcall!(
-            self.device,
-            7,
-            fn(usize, usize, *mut usize) -> i32,
-            self.tex,
-            0,
-            &mut self.srv
-        ) < 0
-        {
-            release(self.tex);
-            self.tex = 0;
+        };
+        let Ok(srv) = self.device.create_shader_resource_view(&tex) else {
             return false;
-        }
+        };
+        self.tex = Some(tex);
+        self.srv = Some(srv);
         self.size = (w, h);
         true
     }
@@ -281,27 +328,15 @@ impl Renderer {
         if self.seq == Some(f.seq) || f.writing() {
             return;
         }
+        let Some(tex) = self.tex.as_ref() else {
+            return;
+        };
         // The frame read whole first: WRITE_DISCARD hands back undefined memory, which
         // must not be left unwritten (the texture would be drawn with it).
         let Some(px) = f.stable() else { return };
-        let mut m = Mapped {
-            data: std::ptr::null_mut(),
-            row_pitch: 0,
-            depth_pitch: 0,
-        };
-        if vcall!(
-            self.ctx,
-            14,
-            fn(usize, u32, u32, u32, *mut Mapped) -> i32,
-            self.tex,
-            0,
-            4,
-            0,
-            &mut m
-        ) < 0
-        {
+        let Ok(m) = self.ctx.map(tex, 0, 4, 0) else {
             return;
-        }
+        };
         let valid = !m.data.is_null()
             && (f.w as usize)
                 .checked_mul(4)
@@ -309,28 +344,18 @@ impl Renderer {
         if valid {
             unsafe { f.write_rows(&px, m.data, m.row_pitch as usize) };
         }
-        vcall!(self.ctx, 15, fn(usize, u32) -> (), self.tex, 0);
+        self.ctx.unmap(tex, 0);
         if valid {
             self.seq = Some(f.seq);
         }
     }
 
     /// A render target view for a back buffer (typeless formats get their UNORM view).
-    pub fn rtv_for(&self, texture: usize) -> usize {
-        let mut d = Texture2dDesc {
-            width: 0,
-            height: 0,
-            mip_levels: 0,
-            array_size: 0,
-            format: 0,
-            sample_count: 0,
-            sample_quality: 0,
-            usage: 0,
-            bind_flags: 0,
-            cpu_access: 0,
-            misc: 0,
-        };
-        vcall!(texture, 10, fn(*mut Texture2dDesc) -> (), &mut d);
+    pub(super) fn rtv_for_tex(
+        &self,
+        texture: &ComPtr<ID3D11Texture2D>,
+    ) -> Option<ComPtr<ID3D11RenderTargetView>> {
+        let d = texture.desc();
         let format = match d.format {
             27 => 28, // R8G8B8A8_TYPELESS -> UNORM
             90 => 87, // B8G8R8A8_TYPELESS -> UNORM
@@ -346,23 +371,27 @@ impl Renderer {
             mip_slice: 0,
             pad: [0; 2],
         };
-        let mut rtv = 0usize;
-        if vcall!(
-            self.device,
-            9,
-            fn(usize, *const RtvDesc, *mut usize) -> i32,
-            texture,
-            &desc,
-            &mut rtv
-        ) < 0
-        {
+        self.device
+            .create_render_target_view_with_desc(texture, &desc)
+            .ok()
+    }
+
+    /// Raw-handle adapter for [`Self::rtv_for_tex`] (transfers an owned COM reference).
+    pub fn rtv_for(&self, texture: usize) -> usize {
+        let Some(tex_ref) = (unsafe { ComRef::<ID3D11Texture2D>::from_raw(texture) }) else {
             return 0;
-        }
-        rtv
+        };
+        self.rtv_for_tex(&tex_ref).map_or(0, ComPtr::into_raw)
     }
 
     /// Draws `f` over render target `rtv` (`w` x `h` pixels), leaving the game's state.
-    pub fn draw(&mut self, rtv: usize, w: u32, h: u32, f: &Frame) {
+    pub(super) fn draw_rtv(
+        &mut self,
+        rtv: &ComPtr<ID3D11RenderTargetView>,
+        w: u32,
+        h: u32,
+        f: &Frame,
+    ) {
         if !self.ensure_texture(f.w, f.h) {
             return;
         }
@@ -370,309 +399,75 @@ impl Renderer {
         if self.seq.is_none() {
             return;
         }
-        let c = self.ctx;
         // ID3D11RenderTargetView::GetDesc: the view's format says how to write to it.
-        let mut view = RtvDesc {
-            format: 0,
-            dimension: 0,
-            mip_slice: 0,
-            pad: [0; 2],
-        };
-        vcall!(rtv, 8, fn(*mut RtvDesc) -> (), &mut view);
-        let shader = self.pixel_shader(match target_of(view.format, self.hdr10) {
-            Target::Plain => Shader::Ps,
-            Target::Srgb => Shader::PsSrgb,
-            Target::ScRgb => Shader::PsScRgb,
-            Target::Pq => Shader::PsPq,
-        });
-        if shader == 0 {
+        let target = target_of(rtv.desc().format, self.hdr10);
+        if !self.ensure_pixel_shader(target) {
             return;
         }
-        // Save. With the RTVs the pixel shader's UAVs, which share their slots: setting
-        // the render targets alone would unbind them.
-        let mut rtvs = [0usize; 8];
-        let mut dsv = 0usize;
-        let mut uavs = [0usize; UAV_SLOTS_11_1];
-        vcall!(
-            c,
-            90,
-            fn(u32, *mut usize, *mut usize, u32, u32, *mut usize) -> (),
-            8,
-            rtvs.as_mut_ptr(),
-            &mut dsv,
-            0,
-            self.uav_slots as u32,
-            uavs.as_mut_ptr()
-        );
-        let (mut blend, mut factor, mut mask) = (0usize, [0f32; 4], 0u32);
-        vcall!(
-            c,
-            91,
-            fn(*mut usize, *mut f32, *mut u32) -> (),
-            &mut blend,
-            factor.as_mut_ptr(),
-            &mut mask
-        );
-        let (mut depth, mut stencil_ref) = (0usize, 0u32);
-        vcall!(
-            c,
-            92,
-            fn(*mut usize, *mut u32) -> (),
-            &mut depth,
-            &mut stencil_ref
-        );
-        let mut raster = 0usize;
-        vcall!(c, 94, fn(*mut usize) -> (), &mut raster);
-        let mut nvp = 16u32;
-        let mut vps = [Viewport::default(); 16];
-        vcall!(
-            c,
-            95,
-            fn(*mut u32, *mut Viewport) -> (),
-            &mut nvp,
-            vps.as_mut_ptr()
-        );
-        let mut layout = 0usize;
-        vcall!(c, 78, fn(*mut usize) -> (), &mut layout);
-        let mut topology = 0u32;
-        vcall!(c, 83, fn(*mut u32) -> (), &mut topology);
-        let (mut vs, mut ps, mut gs, mut hs, mut ds) = (0usize, 0usize, 0usize, 0usize, 0usize);
-        vcall!(
-            c,
-            76,
-            fn(*mut usize, *mut usize, *mut u32) -> (),
-            &mut vs,
-            std::ptr::null_mut(),
-            std::ptr::null_mut()
-        );
-        vcall!(
-            c,
-            74,
-            fn(*mut usize, *mut usize, *mut u32) -> (),
-            &mut ps,
-            std::ptr::null_mut(),
-            std::ptr::null_mut()
-        );
-        vcall!(
-            c,
-            82,
-            fn(*mut usize, *mut usize, *mut u32) -> (),
-            &mut gs,
-            std::ptr::null_mut(),
-            std::ptr::null_mut()
-        );
-        vcall!(
-            c,
-            98,
-            fn(*mut usize, *mut usize, *mut u32) -> (),
-            &mut hs,
-            std::ptr::null_mut(),
-            std::ptr::null_mut()
-        );
-        vcall!(
-            c,
-            102,
-            fn(*mut usize, *mut usize, *mut u32) -> (),
-            &mut ds,
-            std::ptr::null_mut(),
-            std::ptr::null_mut()
-        );
-        let mut srv0 = 0usize;
-        vcall!(c, 73, fn(u32, u32, *mut usize) -> (), 0, 1, &mut srv0);
-        let mut samp0 = 0usize;
-        vcall!(c, 75, fn(u32, u32, *mut usize) -> (), 0, 1, &mut samp0);
+        let shader = match target {
+            Target::Plain => &self.ps,
+            Target::Srgb => match self.ps_srgb.as_ref() {
+                Some(s) => s,
+                None => return,
+            },
+            Target::ScRgb => match self.ps_scrgb.as_ref() {
+                Some(s) => s,
+                None => return,
+            },
+            Target::Pq => match self.ps_pq.as_ref() {
+                Some(s) => s,
+                None => return,
+            },
+        };
+        let _guard = StateGuard::save(&self.ctx, self.uav_slots);
 
         // Draw.
-        let vp = Viewport {
-            x: 0.0,
-            y: 0.0,
-            w: w as f32,
-            h: h as f32,
-            min_depth: 0.0,
-            max_depth: 1.0,
-        };
-        vcall!(c, 33, fn(u32, *const usize, usize) -> (), 1, &rtv, 0);
-        vcall!(
-            c,
-            35,
-            fn(usize, *const f32, u32) -> (),
-            self.blend,
-            [0f32; 4].as_ptr(),
-            0xffff_ffff
-        );
-        vcall!(c, 36, fn(usize, u32) -> (), self.depth, 0);
-        vcall!(c, 43, fn(usize) -> (), self.raster);
-        vcall!(c, 44, fn(u32, *const Viewport) -> (), 1, &vp);
-        vcall!(c, 17, fn(usize) -> (), 0);
-        vcall!(c, 24, fn(u32) -> (), 4); // TRIANGLELIST
-        vcall!(
-            c,
-            11,
-            fn(usize, *const usize, u32) -> (),
-            self.vs,
-            std::ptr::null(),
-            0
-        );
-        vcall!(
-            c,
-            9,
-            fn(usize, *const usize, u32) -> (),
-            shader,
-            std::ptr::null(),
-            0
-        );
-        vcall!(
-            c,
-            23,
-            fn(usize, *const usize, u32) -> (),
-            0,
-            std::ptr::null(),
-            0
-        );
-        vcall!(
-            c,
-            60,
-            fn(usize, *const usize, u32) -> (),
-            0,
-            std::ptr::null(),
-            0
-        );
-        vcall!(
-            c,
-            64,
-            fn(usize, *const usize, u32) -> (),
-            0,
-            std::ptr::null(),
-            0
-        );
-        vcall!(c, 8, fn(u32, u32, *const usize) -> (), 0, 1, &self.srv);
-        vcall!(c, 10, fn(u32, u32, *const usize) -> (), 0, 1, &self.sampler);
-        vcall!(c, 13, fn(u32, u32) -> (), 3, 0);
+        let vp = [0.0, 0.0, w as f32, h as f32, 0.0, 1.0];
+        self.ctx.om_set_render_target(rtv);
+        self.ctx
+            .om_set_blend_state(Some(&self.blend), &[0f32; 4], 0xffff_ffff);
+        self.ctx.om_set_depth_stencil_state(Some(&self.depth), 0);
+        self.ctx.rs_set_state(Some(&self.raster));
+        self.ctx.rs_set_viewport(&vp);
+        self.ctx.ia_set_input_layout_opt(None);
+        self.ctx.ia_set_primitive_topology(4); // TRIANGLELIST
+        self.ctx.vs_set_shader(&self.vs);
+        self.ctx.ps_set_shader(shader);
+        self.ctx.gs_set_shader(None);
+        self.ctx.hs_set_shader(None);
+        self.ctx.ds_set_shader(None);
+        self.ctx.ps_set_shader_resource(0, self.srv.as_ref());
+        self.ctx.ps_set_sampler(0, Some(&self.sampler));
+        self.ctx.draw(3, 0);
+    }
 
-        // Restore (the Get calls added a reference to each object; Set takes its own).
-        match (
-            uavs.iter().position(|&u| u != 0),
-            uavs.iter().rposition(|&u| u != 0),
-        ) {
-            (Some(first), Some(last)) => {
-                // No RTV is bound at or past the first UAV's slot (D3D11 refuses the
-                // overlap), so the RTVs below it are all there were. A count of -1 keeps
-                // each append/consume buffer's counter where the game left it.
-                let n = last - first + 1;
-                let counts = [u32::MAX; UAV_SLOTS_11_1];
-                vcall!(
-                    c,
-                    34,
-                    fn(u32, *const usize, usize, u32, u32, *const usize, *const u32) -> (),
-                    first.min(8) as u32,
-                    rtvs.as_ptr(),
-                    dsv,
-                    first as u32,
-                    n as u32,
-                    uavs[first..].as_ptr(),
-                    counts.as_ptr()
-                );
-            }
-            _ => vcall!(
-                c,
-                33,
-                fn(u32, *const usize, usize) -> (),
-                8,
-                rtvs.as_ptr(),
-                dsv
-            ),
-        }
-        vcall!(
-            c,
-            35,
-            fn(usize, *const f32, u32) -> (),
-            blend,
-            factor.as_ptr(),
-            mask
-        );
-        vcall!(c, 36, fn(usize, u32) -> (), depth, stencil_ref);
-        vcall!(c, 43, fn(usize) -> (), raster);
-        vcall!(c, 44, fn(u32, *const Viewport) -> (), nvp, vps.as_ptr());
-        vcall!(c, 17, fn(usize) -> (), layout);
-        vcall!(c, 24, fn(u32) -> (), topology);
-        vcall!(
-            c,
-            11,
-            fn(usize, *const usize, u32) -> (),
-            vs,
-            std::ptr::null(),
-            0
-        );
-        vcall!(
-            c,
-            9,
-            fn(usize, *const usize, u32) -> (),
-            ps,
-            std::ptr::null(),
-            0
-        );
-        vcall!(
-            c,
-            23,
-            fn(usize, *const usize, u32) -> (),
-            gs,
-            std::ptr::null(),
-            0
-        );
-        vcall!(
-            c,
-            60,
-            fn(usize, *const usize, u32) -> (),
-            hs,
-            std::ptr::null(),
-            0
-        );
-        vcall!(
-            c,
-            64,
-            fn(usize, *const usize, u32) -> (),
-            ds,
-            std::ptr::null(),
-            0
-        );
-        vcall!(c, 8, fn(u32, u32, *const usize) -> (), 0, 1, &srv0);
-        vcall!(c, 10, fn(u32, u32, *const usize) -> (), 0, 1, &samp0);
-        for o in rtvs.into_iter().chain(uavs).chain([
-            dsv, blend, depth, raster, layout, vs, ps, gs, hs, ds, srv0, samp0,
-        ]) {
-            release(o);
-        }
+    /// Raw-handle adapter for [`Self::draw_rtv`].
+    pub fn draw(&mut self, rtv: usize, w: u32, h: u32, f: &Frame) {
+        let Some(rtv_ref) = (unsafe { ComRef::<ID3D11RenderTargetView>::from_raw(rtv) }) else {
+            return;
+        };
+        self.draw_rtv(&rtv_ref, w, h, f);
     }
 
     pub fn flush(&self) {
-        vcall!(self.ctx, 111, fn() -> ());
+        self.ctx.flush();
     }
 
-    /// The pixel shader `which`, made now if it hasn't been (0 if it can't be).
-    fn pixel_shader(&mut self, which: Shader) -> usize {
-        let device = self.device;
-        let slot = match which {
-            Shader::Ps => &mut self.ps,
-            Shader::PsSrgb => &mut self.ps_srgb,
-            Shader::PsScRgb => &mut self.ps_scrgb,
-            Shader::PsPq => &mut self.ps_pq,
-            Shader::Vs => return self.vs,
+    /// Ensures the pixel shader for `target` has been created.
+    fn ensure_pixel_shader(&mut self, target: Target) -> bool {
+        let (slot, which) = match target {
+            Target::Plain => return true,
+            Target::Srgb => (&mut self.ps_srgb, Shader::PsSrgb),
+            Target::ScRgb => (&mut self.ps_scrgb, Shader::PsScRgb),
+            Target::Pq => (&mut self.ps_pq, Shader::PsPq),
         };
-        if *slot == 0
+        if slot.is_none()
             && let Some(code) = shader_code(which)
-            && vcall!(
-                device,
-                15,
-                fn(*const u8, usize, usize, *mut usize) -> i32,
-                code.as_ptr(),
-                code.len(),
-                0,
-                slot
-            ) < 0
+            && let Ok(ps) = self.device.create_pixel_shader(code)
         {
-            *slot = 0;
+            *slot = Some(ps);
         }
-        *slot
+        slot.is_some()
     }
 }
 
@@ -707,31 +502,12 @@ fn shader_code(which: Shader) -> Option<&'static [u8]> {
         .as_deref()
 }
 
-impl Drop for Renderer {
-    fn drop(&mut self) {
-        for o in [
-            self.srv,
-            self.tex,
-            self.sampler,
-            self.depth,
-            self.raster,
-            self.blend,
-            self.ps_pq,
-            self.ps_scrgb,
-            self.ps_srgb,
-            self.ps,
-            self.vs,
-            self.ctx,
-            self.device,
-        ] {
-            release(o);
-        }
-    }
-}
-
 /// Reads back a render target texture's top-left pixel region, for tests.
 #[cfg(test)]
 pub fn read_pixels(device: usize, ctx: usize, tex: usize, w: u32, h: u32) -> Vec<u32> {
+    let device = unsafe { ComRef::<ID3D11Device>::from_raw(device) }.expect("device");
+    let ctx = unsafe { ComRef::<ID3D11DeviceContext>::from_raw(ctx) }.expect("ctx");
+    let tex = unsafe { ComRef::<ID3D11Texture2D>::from_raw(tex) }.expect("tex");
     let desc = Texture2dDesc {
         width: w,
         height: h,
@@ -745,35 +521,11 @@ pub fn read_pixels(device: usize, ctx: usize, tex: usize, w: u32, h: u32) -> Vec
         cpu_access: 0x20000,
         misc: 0,
     };
-    let mut staging = 0usize;
-    assert!(
-        vcall!(
-            device,
-            5,
-            fn(*const Texture2dDesc, usize, *mut usize) -> i32,
-            &desc,
-            0,
-            &mut staging
-        ) >= 0
-    );
-    vcall!(ctx, 47, fn(usize, usize) -> (), staging, tex);
-    let mut m = Mapped {
-        data: std::ptr::null_mut(),
-        row_pitch: 0,
-        depth_pitch: 0,
-    };
-    assert!(
-        vcall!(
-            ctx,
-            14,
-            fn(usize, u32, u32, u32, *mut Mapped) -> i32,
-            staging,
-            0,
-            1,
-            0,
-            &mut m
-        ) >= 0
-    );
+    let staging = device
+        .create_texture_2d(&desc, None)
+        .expect("staging texture");
+    ctx.copy_resource(&staging, &tex);
+    let m = ctx.map(&staging, 0, 1, 0).expect("map staging");
     let mut out = Vec::with_capacity((w * h) as usize);
     for y in 0..h as usize {
         let row = unsafe {
@@ -784,13 +536,13 @@ pub fn read_pixels(device: usize, ctx: usize, tex: usize, w: u32, h: u32) -> Vec
         };
         out.extend_from_slice(row);
     }
-    vcall!(ctx, 15, fn(usize, u32) -> (), staging, 0);
-    release(staging);
+    ctx.unmap(&staging, 0);
     out
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::com::ref_count;
     use super::*;
 
     /// A WARP device, an offscreen render target filled blue, and a frame that is half
@@ -830,6 +582,8 @@ mod tests {
             )
         };
         assert!(hr >= 0, "D3D11CreateDevice {hr:#x}");
+        let device = unsafe { ComPtr::<ID3D11Device>::from_raw(device) }.unwrap();
+        let ctx = unsafe { ComPtr::<ID3D11DeviceContext>::from_raw(ctx) }.unwrap();
         let (w, h) = (64u32, 32u32);
         let desc = Texture2dDesc {
             width: w,
@@ -844,27 +598,10 @@ mod tests {
             cpu_access: 0,
             misc: 0,
         };
-        let mut target = 0usize;
-        assert!(
-            vcall!(
-                device,
-                5,
-                fn(*const Texture2dDesc, usize, *mut usize) -> i32,
-                &desc,
-                0,
-                &mut target
-            ) >= 0
-        );
-        let mut r = Renderer::new(device).expect("renderer");
-        let rtv = r.rtv_for(target);
-        assert_ne!(rtv, 0);
-        vcall!(
-            ctx,
-            50,
-            fn(usize, *const f32) -> (),
-            rtv,
-            [0.0f32, 0.0, 1.0, 1.0].as_ptr()
-        );
+        let target = device.create_texture_2d(&desc, None).unwrap();
+        let mut r = Renderer::new(device.as_raw()).expect("renderer");
+        let rtv = r.rtv_for_tex(&target).expect("rtv");
+        ctx.clear_render_target_view(&rtv, &[0.0, 0.0, 1.0, 1.0]);
         // Left half clear, right half 50% red, premultiplied.
         let mut px = vec![0u32; (w * h) as usize];
         for y in 0..h as usize {
@@ -881,36 +618,23 @@ mod tests {
         };
         // The frame isn't in shared memory: upload it by hand.
         assert!(r.ensure_texture(w, h));
-        let mut m = Mapped {
-            data: std::ptr::null_mut(),
-            row_pitch: 0,
-            depth_pitch: 0,
-        };
-        assert!(
-            vcall!(
-                ctx,
-                14,
-                fn(usize, u32, u32, u32, *mut Mapped) -> i32,
-                r.tex,
-                0,
-                4,
-                0,
-                &mut m
-            ) >= 0
-        );
-        for y in 0..h as usize {
-            unsafe {
-                std::ptr::copy_nonoverlapping(
-                    px.as_ptr().add(y * w as usize) as *const u8,
-                    m.data.add(y * m.row_pitch as usize),
-                    w as usize * 4,
-                )
-            };
+        {
+            let tex = r.tex.as_ref().expect("tex");
+            let m = ctx.map(tex, 0, 4, 0).unwrap();
+            for y in 0..h as usize {
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        px.as_ptr().add(y * w as usize) as *const u8,
+                        m.data.add(y * m.row_pitch as usize),
+                        w as usize * 4,
+                    )
+                };
+            }
+            ctx.unmap(tex, 0);
         }
-        vcall!(ctx, 15, fn(usize, u32) -> (), r.tex, 0);
         r.seq = Some(2);
-        r.draw(rtv, w, h, &f);
-        let out = read_pixels(device, ctx, target, w, h);
+        r.draw_rtv(&rtv, w, h, &f);
+        let out = read_pixels(device.as_raw(), ctx.as_raw(), target.as_raw(), w, h);
         let left = out[(h as usize / 2) * w as usize + 4];
         let right = out[(h as usize / 2) * w as usize + w as usize - 4];
         assert_eq!(left & 0x00ff_ffff, 0x0000_00ff, "left {left:#x}");
@@ -919,11 +643,6 @@ mod tests {
             (rr as i32 - 128).abs() <= 2 && (bb as i32 - 127).abs() <= 2,
             "right {right:#x}"
         );
-        release(rtv);
-        drop(r);
-        release(target);
-        release(ctx);
-        release(device);
     }
 
     /// A game's pixel-shader UAV, bound beside its render target, must still be bound
@@ -948,14 +667,12 @@ mod tests {
         let create: Create = unsafe {
             std::mem::transmute(super::super::com::proc(m, c"D3D11CreateDevice").unwrap())
         };
-        let refs = |o: usize| {
-            vcall!(o, 1, fn() -> u32);
-            vcall!(o, 2, fn() -> u32)
-        };
         for (level, slot) in [(0xb000u32, 1usize), (0xb100, 9)] {
             let (mut device, mut ctx, mut fl) = (0usize, 0usize, 0u32);
             let hr = unsafe { create(0, 5, 0, 0x20, &level, 1, 7, &mut device, &mut fl, &mut ctx) };
             assert!(hr >= 0, "D3D11CreateDevice {level:#x} {hr:#x}");
+            let device = unsafe { ComPtr::<ID3D11Device>::from_raw(device) }.unwrap();
+            let ctx = unsafe { ComPtr::<ID3D11DeviceContext>::from_raw(ctx) }.unwrap();
             let (w, h) = (16u32, 16u32);
             let desc = Texture2dDesc {
                 width: w,
@@ -970,58 +687,24 @@ mod tests {
                 cpu_access: 0,
                 misc: 0,
             };
-            let mut target = 0usize;
-            assert!(
-                vcall!(
-                    device,
-                    5,
-                    fn(*const Texture2dDesc, usize, *mut usize) -> i32,
-                    &desc,
-                    0,
-                    &mut target
-                ) >= 0
-            );
+            let target = device.create_texture_2d(&desc, None).unwrap();
             // An append buffer: structured, 16 uints, its UAV with a counter.
             let buf_desc: [u32; 6] = [64, 0, 0x80, 0, 0x40, 4];
-            let mut buf = 0usize;
-            assert!(
-                vcall!(
-                    device,
-                    3,
-                    fn(*const u32, usize, *mut usize) -> i32,
-                    buf_desc.as_ptr(),
-                    0,
-                    &mut buf
-                ) >= 0
-            );
+            let buf = device.create_buffer(&buf_desc).unwrap();
             let uav_desc: [u32; 5] = [0, 1, 0, 16, 4];
-            let mut uav = 0usize;
-            assert!(
-                vcall!(
-                    device,
-                    8,
-                    fn(usize, *const u32, *mut usize) -> i32,
-                    buf,
-                    uav_desc.as_ptr(),
-                    &mut uav
-                ) >= 0
-            );
-            let mut r = Renderer::new(device).expect("renderer");
-            let rtv = r.rtv_for(target);
-            assert_ne!(rtv, 0);
-            vcall!(
-                ctx,
-                34,
-                fn(u32, *const usize, usize, u32, u32, *const usize, *const u32) -> (),
-                1,
-                &rtv,
-                0,
+            let uav = device
+                .create_unordered_access_view(&buf, &uav_desc)
+                .unwrap();
+            let mut r = Renderer::new(device.as_raw()).expect("renderer");
+            let rtv = r.rtv_for_tex(&target).expect("rtv");
+            ctx.om_set_render_targets_and_uavs(
+                &[Some(rtv.clone())],
+                None,
                 slot as u32,
-                1,
-                &uav,
-                &5u32
+                &[Some(uav.clone())],
+                &[5u32],
             );
-            let (rtv_refs, uav_refs) = (refs(rtv), refs(uav));
+            let (rtv_refs, uav_refs) = (ref_count(&rtv), ref_count(&uav));
             let px = vec![0x8080_8080u32; (w * h) as usize];
             let f = Frame {
                 seq: 2,
@@ -1032,76 +715,37 @@ mod tests {
             };
             assert!(r.ensure_texture(w, h));
             r.seq = Some(2);
-            r.draw(rtv, w, h, &f);
+            r.draw_rtv(&rtv, w, h, &f);
 
-            let (mut rtvs, mut dsv, mut uavs) = ([0usize; 8], 0usize, [0usize; UAV_SLOTS_11_1]);
-            vcall!(
-                ctx,
-                90,
-                fn(u32, *mut usize, *mut usize, u32, u32, *mut usize) -> (),
-                8,
-                rtvs.as_mut_ptr(),
-                &mut dsv,
-                0,
-                r.uav_slots as u32,
-                uavs.as_mut_ptr()
-            );
-            assert_eq!(rtvs[0], rtv, "feature level {level:#x}");
-            assert_eq!(uavs[slot], uav, "feature level {level:#x}");
-            assert_eq!(uavs.iter().filter(|&&u| u != 0).count(), 1);
-            for o in rtvs.into_iter().chain(uavs).chain([dsv]) {
-                release(o);
-            }
+            let saved = ctx.om_get_render_targets_and_uavs(r.uav_slots);
             assert_eq!(
-                (refs(rtv), refs(uav)),
+                saved.rtvs[0].as_ref().map(ComPtr::as_raw),
+                Some(rtv.as_raw()),
+                "feature level {level:#x}"
+            );
+            assert_eq!(
+                saved.uavs[slot].as_ref().map(ComPtr::as_raw),
+                Some(uav.as_raw()),
+                "feature level {level:#x}"
+            );
+            assert_eq!(saved.uavs.iter().filter(|u| u.is_some()).count(), 1);
+            drop(saved);
+            assert_eq!(
+                (ref_count(&rtv), ref_count(&uav)),
                 (rtv_refs, uav_refs),
                 "references left behind"
             );
             // The counter is still the 5 it was bound with (an initial count of 0 would
             // have reset it).
             let staging_desc: [u32; 6] = [16, 3, 0, 0x20000, 0, 0];
-            let mut staging = 0usize;
-            assert!(
-                vcall!(
-                    device,
-                    3,
-                    fn(*const u32, usize, *mut usize) -> i32,
-                    staging_desc.as_ptr(),
-                    0,
-                    &mut staging
-                ) >= 0
-            );
-            vcall!(ctx, 49, fn(usize, u32, usize) -> (), staging, 0, uav);
-            let mut mp = Mapped {
-                data: std::ptr::null_mut(),
-                row_pitch: 0,
-                depth_pitch: 0,
-            };
-            assert!(
-                vcall!(
-                    ctx,
-                    14,
-                    fn(usize, u32, u32, u32, *mut Mapped) -> i32,
-                    staging,
-                    0,
-                    1,
-                    0,
-                    &mut mp
-                ) >= 0
-            );
+            let staging = device.create_buffer(&staging_desc).unwrap();
+            ctx.copy_structure_count(&staging, 0, &uav);
+            let mp = ctx.map(&staging, 0, 1, 0).unwrap();
             let count = unsafe { *(mp.data as *const u32) };
-            vcall!(ctx, 15, fn(usize, u32) -> (), staging, 0);
+            ctx.unmap(&staging, 0);
             assert_eq!(count, 5, "feature level {level:#x}");
 
-            vcall!(ctx, 110, fn() -> ());
-            release(staging);
-            release(rtv);
-            drop(r);
-            release(uav);
-            release(buf);
-            release(target);
-            release(ctx);
-            release(device);
+            ctx.clear_state();
         }
     }
 
@@ -1141,6 +785,8 @@ mod tests {
             )
         };
         assert!(hr >= 0, "D3D11CreateDevice {hr:#x}");
+        let device = unsafe { ComPtr::<ID3D11Device>::from_raw(device) }.unwrap();
+        let ctx = unsafe { ComPtr::<ID3D11DeviceContext>::from_raw(ctx) }.unwrap();
         let (w, h) = (16u32, 16u32);
         let desc = Texture2dDesc {
             width: w,
@@ -1155,27 +801,10 @@ mod tests {
             cpu_access: 0,
             misc: 0,
         };
-        let mut target = 0usize;
-        assert!(
-            vcall!(
-                device,
-                5,
-                fn(*const Texture2dDesc, usize, *mut usize) -> i32,
-                &desc,
-                0,
-                &mut target
-            ) >= 0
-        );
-        let mut r = Renderer::new(device).expect("renderer");
-        let rtv = r.rtv_for(target);
-        assert_ne!(rtv, 0);
-        vcall!(
-            ctx,
-            50,
-            fn(usize, *const f32) -> (),
-            rtv,
-            [0.0f32, 0.0, 0.0, 1.0].as_ptr()
-        );
+        let target = device.create_texture_2d(&desc, None).unwrap();
+        let mut r = Renderer::new(device.as_raw()).expect("renderer");
+        let rtv = r.rtv_for_tex(&target).expect("rtv");
+        ctx.clear_render_target_view(&rtv, &[0.0, 0.0, 0.0, 1.0]);
         let px = vec![0xff80_8080u32; (w * h) as usize];
         let f = Frame {
             seq: 2,
@@ -1185,36 +814,23 @@ mod tests {
             header: None,
         };
         assert!(r.ensure_texture(w, h));
-        let mut mp = Mapped {
-            data: std::ptr::null_mut(),
-            row_pitch: 0,
-            depth_pitch: 0,
-        };
-        assert!(
-            vcall!(
-                ctx,
-                14,
-                fn(usize, u32, u32, u32, *mut Mapped) -> i32,
-                r.tex,
-                0,
-                4,
-                0,
-                &mut mp
-            ) >= 0
-        );
-        for y in 0..h as usize {
-            unsafe {
-                std::ptr::copy_nonoverlapping(
-                    px.as_ptr().add(y * w as usize) as *const u8,
-                    mp.data.add(y * mp.row_pitch as usize),
-                    w as usize * 4,
-                )
-            };
+        {
+            let tex = r.tex.as_ref().expect("tex");
+            let mp = ctx.map(tex, 0, 4, 0).unwrap();
+            for y in 0..h as usize {
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        px.as_ptr().add(y * w as usize) as *const u8,
+                        mp.data.add(y * mp.row_pitch as usize),
+                        w as usize * 4,
+                    )
+                };
+            }
+            ctx.unmap(tex, 0);
         }
-        vcall!(ctx, 15, fn(usize, u32) -> (), r.tex, 0);
         r.seq = Some(2);
-        r.draw(rtv, w, h, &f);
-        let out = read_pixels(device, ctx, target, w, h);
+        r.draw_rtv(&rtv, w, h, &f);
+        let out = read_pixels(device.as_raw(), ctx.as_raw(), target.as_raw(), w, h);
         let g = out[(h as usize / 2) * w as usize + 4] & 0xff;
         assert!(
             (g as i32 - 0x80).abs() <= 2,
@@ -1225,11 +841,5 @@ mod tests {
         assert_eq!(target_of(87, true), Target::Plain);
         assert_eq!(target_of(24, false), Target::Plain);
         assert_eq!(target_of(24, true), Target::Pq);
-
-        release(rtv);
-        drop(r);
-        release(target);
-        release(ctx);
-        release(device);
     }
 }
