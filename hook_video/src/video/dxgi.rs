@@ -25,6 +25,7 @@
 //! Vulkan hooks see the same frames, last: they draw and copy them, and this side only
 //! reports the viewport (`super::lower_layer_presents`).
 
+use peerparty_base::seqlock::SeqLock;
 use peerparty_base::sync::traced::Mutex;
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
@@ -308,27 +309,27 @@ impl DxgiState {
 
     /// Updates the lock-free seqlock cache (must only be called while holding `color_spaces`).
     fn write_cs_cache(&self, swap: usize, space: u32) {
-        let s = self.cs_seq.load(Ordering::Relaxed);
-        self.cs_seq.store(s.wrapping_add(1), Ordering::Relaxed);
-        std::sync::atomic::fence(Ordering::Release);
-        self.cs_last_swap.store(swap, Ordering::Relaxed);
-        self.cs_last_space.store(space, Ordering::Relaxed);
-        self.cs_seq.store(s.wrapping_add(2), Ordering::Release);
+        SeqLock::new(&self.cs_seq).write(|| {
+            self.cs_last_swap.store(swap, Ordering::Relaxed);
+            self.cs_last_space.store(space, Ordering::Relaxed);
+        });
     }
 
     fn lookup_color_space(&self, swap: usize) -> Option<u32> {
         if !self.has_color_spaces.load(Ordering::Acquire) {
             return None;
         }
-        let s1 = self.cs_seq.load(Ordering::Acquire);
-        if s1 & 1 == 0 {
-            let cached_swap = self.cs_last_swap.load(Ordering::Relaxed);
-            let cached_space = self.cs_last_space.load(Ordering::Relaxed);
-            std::sync::atomic::fence(Ordering::Acquire);
-            if self.cs_seq.load(Ordering::Relaxed) == s1 && cached_swap == swap && cached_swap != 0
-            {
-                return Some(cached_space);
-            }
+        if let Some((cached_swap, cached_space)) =
+            SeqLock::new(&self.cs_seq).read_once(false, |_| {
+                (
+                    self.cs_last_swap.load(Ordering::Relaxed),
+                    self.cs_last_space.load(Ordering::Relaxed),
+                )
+            })
+            && cached_swap == swap
+            && cached_swap != 0
+        {
+            return Some(cached_space);
         }
         crate::sys::lock(&self.color_spaces).get(swap)
     }

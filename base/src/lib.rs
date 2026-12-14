@@ -1,6 +1,7 @@
 //! Low-level primitives shared across PeerParty's crates (hooks, launcher, and LAN core):
 //!
 //! - [`sync`]: non-poisoning `Mutex`, `RwLock`, `Condvar`, and [`sync::traced::Mutex`]
+//! - [`seqlock`]: lightweight lock-free-reader [`seqlock::SeqLock`] over `AtomicU32` or `AtomicU64`
 //! - [`hash`]: FNV-1a 32-bit and 64-bit hashing
 //! - [`hex`] / [`unhex`]: lowercase hex encoding and fixed-size decoding
 //! - [`own`]: tracking PeerParty's own listening TCP/UDP ports
@@ -15,6 +16,7 @@ pub mod hash;
 mod hex;
 pub mod own;
 pub mod redact;
+pub mod seqlock;
 pub mod sync;
 
 pub use hex::{hex, unhex};

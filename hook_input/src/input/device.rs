@@ -21,6 +21,7 @@
 //! - Thread-local re-entrancy guards: `ASKING` (prevents `of_path`'s `CreateFileW` from
 //!   re-entering `refuse_open`/`opened`) and `LOOKING` (prevents nested `of_raw` lookups).
 
+use peerparty_base::seqlock::SeqLock;
 use peerparty_base::sync::traced::Mutex;
 use std::cell::Cell;
 use std::sync::OnceLock;
@@ -163,24 +164,20 @@ impl KbmDeviceCache {
     }
 
     fn lookup(&self, dev: isize, start: usize) -> Option<u64> {
-        let epoch = self.epoch.load(Ordering::Acquire);
-        if epoch & 1 == 0 {
+        SeqLock::new(&self.epoch).try_read_once(false, |_| {
             for probe in 0..KBM_CACHE_CAP {
                 let idx = (start + probe) & (KBM_CACHE_CAP - 1);
                 let h = self.dev[idx].load(Ordering::Acquire);
                 if h == dev {
                     let k = self.key[idx].load(Ordering::Acquire);
-                    if self.epoch.load(Ordering::Acquire) == epoch && k != 0 {
-                        return Some(k);
-                    }
-                    break;
+                    return (k != 0).then_some(k);
                 }
                 if h == 0 {
                     break;
                 }
             }
-        }
-        None
+            None
+        })
     }
 
     fn insert(&self, dev: isize, start: usize, key: u64) {
@@ -198,12 +195,12 @@ impl KbmDeviceCache {
 
     fn clear(&self) {
         let _g = self.write.lock();
-        self.epoch.fetch_add(1, Ordering::AcqRel);
-        for i in 0..KBM_CACHE_CAP {
-            self.dev[i].store(0, Ordering::Release);
-            self.key[i].store(0, Ordering::Release);
-        }
-        self.epoch.fetch_add(1, Ordering::Release);
+        SeqLock::new(&self.epoch).write(|| {
+            for i in 0..KBM_CACHE_CAP {
+                self.dev[i].store(0, Ordering::Release);
+                self.key[i].store(0, Ordering::Release);
+            }
+        });
     }
 }
 
