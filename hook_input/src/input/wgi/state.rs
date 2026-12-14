@@ -4,6 +4,7 @@
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
+use peerparty_base::seqlock::SeqLock;
 use peerparty_base::sync::{Mutex, traced};
 use peerparty_protocol::input_shm::{InputSnapshot, VirtualPad};
 use retour::GenericDetour;
@@ -258,10 +259,10 @@ impl Learner {
     }
 
     fn write_cache(&self, stamp: u64, this: usize) {
-        self.cached_gen.fetch_add(1, Ordering::AcqRel);
-        self.cached_stamp.store(stamp, Ordering::Relaxed);
-        self.cached_this.store(this, Ordering::Relaxed);
-        self.cached_gen.fetch_add(1, Ordering::Release);
+        SeqLock::new(&self.cached_gen).write(|| {
+            self.cached_stamp.store(stamp, Ordering::Relaxed);
+            self.cached_this.store(this, Ordering::Relaxed);
+        });
     }
 
     /// Object `this` read `real` buttons while the copy's controller has `own` down.
@@ -302,14 +303,13 @@ impl Learner {
     /// Whether `this` is the copy's own, once one is learnt for its seat.
     /// Lock-free on the hot path (WGI is polled at 1000+ Hz per controller).
     pub(super) fn is(&self, this: usize) -> Option<bool> {
-        let g1 = self.cached_gen.load(Ordering::Acquire);
-        if g1 & 1 == 0 {
-            let d = self.cached_this.load(Ordering::Relaxed);
-            let s = self.cached_stamp.load(Ordering::Relaxed);
-            std::sync::atomic::fence(Ordering::Acquire);
-            if self.cached_gen.load(Ordering::Relaxed) == g1 {
-                return (d != 0 && s == super::super::seat_stamp()).then_some(d == this);
-            }
+        if let Some((d, s)) = SeqLock::new(&self.cached_gen).read_once(false, |_| {
+            (
+                self.cached_this.load(Ordering::Relaxed),
+                self.cached_stamp.load(Ordering::Relaxed),
+            )
+        }) {
+            return (d != 0 && s == super::super::seat_stamp()).then_some(d == this);
         }
         let l = *self.learnt.lock();
         l.filter(|(s, _, _)| *s == super::super::seat_stamp())

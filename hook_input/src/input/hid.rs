@@ -30,6 +30,7 @@
 //!   handle classifier safe inside `CloseHandle` and under the loader lock), and
 //!   `verdict_cache` (lock-free seqlock `judge(h)` cache for steady-state polling).
 
+use peerparty_base::seqlock::SeqLock;
 use peerparty_base::sync::traced::Mutex;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -439,20 +440,18 @@ fn verdict_cache_get(h: usize, epoch: u32, stamp: u64) -> Option<(Read, u64)> {
     let base = (handle_hash(h) & (VERDICT_CACHE_BUCKETS - 1)) * VERDICT_CACHE_WAYS;
     for i in 0..VERDICT_CACHE_WAYS {
         let slot = &STATE.verdict_cache.slots[base + i];
-        let s1 = slot.seq.load(Ordering::Acquire);
-        if s1 == 0 || (s1 & 1) != 0 {
-            continue;
-        }
-        if slot.handle.load(Ordering::Relaxed) != h
-            || slot.epoch.load(Ordering::Relaxed) != epoch
-            || slot.stamp.load(Ordering::Relaxed) != stamp
-        {
-            continue;
-        }
-        let v = slot.verdict.load(Ordering::Relaxed);
-        let own_key = slot.own_key.load(Ordering::Relaxed);
-        std::sync::atomic::fence(Ordering::Acquire);
-        if slot.seq.load(Ordering::Relaxed) == s1 {
+        if let Some((v, own_key)) = SeqLock::new(&slot.seq).try_read_once(true, |_| {
+            if slot.handle.load(Ordering::Relaxed) != h
+                || slot.epoch.load(Ordering::Relaxed) != epoch
+                || slot.stamp.load(Ordering::Relaxed) != stamp
+            {
+                return None;
+            }
+            Some((
+                slot.verdict.load(Ordering::Relaxed),
+                slot.own_key.load(Ordering::Relaxed),
+            ))
+        }) {
             return decode_read(v).map(|r| (r, own_key));
         }
     }
@@ -492,38 +491,19 @@ fn verdict_cache_put(h: usize, epoch: u32, hc_epoch: u32, stamp: u64, r: Read, o
         base + v
     });
     let slot = &STATE.verdict_cache.slots[idx];
-    let s = slot.seq.load(Ordering::Acquire);
-    if (s & 1) != 0 {
-        return;
-    }
-    let odd = s.wrapping_add(1);
-    if slot
-        .seq
-        .compare_exchange(s, odd, Ordering::Acquire, Ordering::Relaxed)
-        .is_err()
-    {
-        return;
-    }
-    // Seqlock write barrier: publish odd `seq` before any relaxed field stores so readers
-    // cannot observe torn fields with `s2 == s1` on weakly ordered architectures.
-    std::sync::atomic::fence(Ordering::Release);
-    if STATE.handle_cache.epoch.load(Ordering::Acquire) != hc_epoch
-        || STATE.verdict_cache.epoch.load(Ordering::Acquire) != epoch
-    {
-        slot.handle.store(0, Ordering::Relaxed);
-        let next = odd.wrapping_add(1);
-        slot.seq
-            .store(if next == 0 { 2 } else { next }, Ordering::Release);
-        return;
-    }
-    slot.handle.store(h, Ordering::Relaxed);
-    slot.epoch.store(epoch, Ordering::Relaxed);
-    slot.stamp.store(stamp, Ordering::Relaxed);
-    slot.own_key.store(own_key, Ordering::Relaxed);
-    slot.verdict.store(encode_read(r), Ordering::Relaxed);
-    let next = odd.wrapping_add(1);
-    slot.seq
-        .store(if next == 0 { 2 } else { next }, Ordering::Release);
+    SeqLock::new(&slot.seq).try_write(|| {
+        if STATE.handle_cache.epoch.load(Ordering::Acquire) != hc_epoch
+            || STATE.verdict_cache.epoch.load(Ordering::Acquire) != epoch
+        {
+            slot.handle.store(0, Ordering::Relaxed);
+            return;
+        }
+        slot.handle.store(h, Ordering::Relaxed);
+        slot.epoch.store(epoch, Ordering::Relaxed);
+        slot.stamp.store(stamp, Ordering::Relaxed);
+        slot.own_key.store(own_key, Ordering::Relaxed);
+        slot.verdict.store(encode_read(r), Ordering::Relaxed);
+    });
 }
 
 /// Computes a lock-free stamp covering all policy, overlay, and seat inputs that determine

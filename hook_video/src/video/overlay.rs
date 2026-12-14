@@ -2,6 +2,7 @@
 //! shared-memory overlay pixels and reads lock-free complete frames for the graphics
 //! backends to composite onto the game's back buffer.
 
+use peerparty_base::seqlock::SeqLock;
 use peerparty_base::sync::{Mutex, traced};
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
@@ -261,10 +262,9 @@ impl Frame {
             std::ptr::copy_nonoverlapping(self.px, copy.as_mut_ptr(), n);
             copy.set_len(n);
         }
-        let unchanged = self.header.is_none_or(|h| {
-            std::sync::atomic::fence(Ordering::Acquire);
-            h.seq.load(Ordering::Acquire) == self.seq
-        });
+        let unchanged = self
+            .header
+            .is_none_or(|h| SeqLock::new(&h.seq).unchanged(self.seq));
         unchanged.then_some(copy)
     }
 
