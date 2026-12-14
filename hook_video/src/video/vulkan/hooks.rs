@@ -1131,7 +1131,7 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-pub(super) use peerparty_vk_proto::vk_swapchain::merge_present_result;
+use peerparty_vk_proto::vk_swapchain::merge_present_result;
 
 /// The overlay drawn into the image, then the image copied for the session's window (or,
 /// for a virtual swapchain, released directly to `VK_QUEUE_FAMILY_EXTERNAL` with the shared

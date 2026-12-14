@@ -1,17 +1,16 @@
 //! Fair-share GPU memory budget reporting for split-screen copies (`PEERPARTY_VRAM_SHARE`).
 //!
-//! When 2–4 copies run on one GPU, each queries `IDXGIAdapter3::QueryVideoMemoryInfo`
-//! (D3D11/12) or `VK_EXT_memory_budget` (Vulkan) and sizes its texture streaming pool for
-//! the whole GPU. Clamping the reported budget to `min(real_budget, fair_cap)`—where
-//! `fair_cap` is `85% * physical_vram / N` (with a 512 MiB floor)—lets engines downsize
-//! their own streaming pools gracefully without WDDM PCIe paging stutter, and never
-//! double-divides when WDDM has already lowered the per-process budget.
+//! Hooks Windows `IDXGIAdapter3::QueryVideoMemoryInfo` (D3D11/12) and delegates shared
+//! fair-share budget math and Vulkan `VK_EXT_memory_budget` `pNext` clamping to
+//! [`peerparty_vk_proto::vram`].
 
 use peerparty_base::sync::traced::Mutex;
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+pub use peerparty_vk_proto::vk_ffi::VkPhysicalDeviceMemoryProperties2 as VkMemoryProperties2;
+use peerparty_vk_proto::vram::{clamp_vulkan_budget_with, fair_budget};
 use retour::GenericDetour;
 
 use super::com::{self, Guid, IID_IDXGIFACTORY1, release, vcall};
@@ -24,11 +23,6 @@ const IID_IDXGIADAPTER3: Guid = Guid(
     0x4310,
     [0xa7, 0x98, 0x80, 0x53, 0xce, 0x3e, 0x93, 0xfd],
 );
-
-/// Headroom left for DWM, the PeerParty compositor, and shared frame textures (85% to copies).
-const USABLE_PCT: u64 = 85;
-/// Safety floor (512 MiB) so tiny GPUs or 4-way splits on small cards never report near-zero.
-const MIN_BUDGET_BYTES: u64 = 512 * 1024 * 1024;
 
 /// `DXGI_MEMORY_SEGMENT_GROUP_LOCAL`.
 const SEGMENT_LOCAL: u32 = 0;
@@ -58,55 +52,6 @@ struct AdapterDesc1 {
     luid_high: i32,
     flags: u32,
 }
-
-/// `VkBaseOutStructure` header for walking Vulkan `pNext` chains.
-#[repr(C)]
-struct VkBaseOut {
-    s_type: u32,
-    p_next: *mut VkBaseOut,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub struct VkMemoryType {
-    pub property_flags: u32,
-    pub heap_index: u32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub struct VkMemoryHeap {
-    pub size: u64,
-    pub flags: u32,
-}
-
-#[repr(C)]
-pub struct VkMemoryProperties {
-    pub memory_type_count: u32,
-    pub memory_types: [VkMemoryType; 32],
-    pub memory_heap_count: u32,
-    pub memory_heaps: [VkMemoryHeap; 16],
-}
-
-/// `VkPhysicalDeviceMemoryProperties2`.
-#[repr(C)]
-pub struct VkMemoryProperties2 {
-    pub s_type: u32,
-    pub p_next: *mut u8,
-    pub memory_properties: VkMemoryProperties,
-}
-
-/// `VkPhysicalDeviceMemoryBudgetPropertiesEXT` (`sType = 1000237000`).
-#[repr(C)]
-pub struct VkMemoryBudgetProperties {
-    pub s_type: u32,
-    pub p_next: *mut u8,
-    pub heap_budget: [u64; 16],
-    pub heap_usage: [u64; 16],
-}
-
-const VK_STRUCTURE_TYPE_MEMORY_BUDGET: u32 = 1000237000;
-const VK_MEMORY_HEAP_DEVICE_LOCAL_BIT: u32 = 1;
 
 type QueryVideoMemoryInfoFn =
     unsafe extern "system" fn(usize, u32, u32, *mut VideoMemoryInfo) -> i32;
@@ -169,18 +114,6 @@ pub fn share() -> Option<u32> {
     crate::config::HookConfig::global()
         .vram_share
         .filter(|&n| n >= 2)
-}
-
-/// Computes the fair-share VRAM budget cap for one copy out of `share`, never exceeding
-/// `real_budget` and never double-dividing when the OS already reduced `real_budget`.
-pub fn fair_budget(physical_bytes: u64, real_budget: u64, share: u32) -> u64 {
-    if share <= 1 || physical_bytes == 0 || real_budget == 0 {
-        return real_budget;
-    }
-    let usable = physical_bytes.saturating_mul(USABLE_PCT) / 100;
-    let floor = physical_bytes.min(MIN_BUDGET_BYTES);
-    let fair_cap = (usable / u64::from(share)).max(floor);
-    real_budget.min(fair_cap)
 }
 
 /// Hooks `IDXGIAdapter3::QueryVideoMemoryInfo` (slot 14) once `dxgi.dll` is loaded, when
@@ -296,46 +229,15 @@ crate::sys::ffi::ffi_fn! {
 /// fair share (`PEERPARTY_VRAM_SHARE`).
 pub fn clamp_vulkan_budget(props: *mut VkMemoryProperties2) {
     let Some(n) = share() else { return };
-    clamp_vulkan_budget_with(props, n);
-}
-
-fn clamp_vulkan_budget_with(props: *mut VkMemoryProperties2, n: u32) {
-    if n < 2 || props.is_null() {
-        return;
-    }
-    unsafe {
-        let mem = &(*props).memory_properties;
-        let heap_count = (mem.memory_heap_count as usize).min(16);
-        let mut cur = (*props).p_next as *mut VkBaseOut;
-        // Bound chain length so a malformed or cyclic pNext can never loop forever.
-        for _ in 0..64 {
-            if cur.is_null() {
-                break;
-            }
-            if (*cur).s_type == VK_STRUCTURE_TYPE_MEMORY_BUDGET {
-                let budget = &mut *(cur as *mut VkMemoryBudgetProperties);
-                for i in 0..heap_count {
-                    let heap = mem.memory_heaps[i];
-                    if heap.flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT == 0 {
-                        continue;
-                    }
-                    let before = budget.heap_budget[i];
-                    let capped = fair_budget(heap.size, before, n);
-                    if capped < before {
-                        budget.heap_budget[i] = capped;
-                        if !STATE.logged_vk.swap(true, Ordering::Relaxed) {
-                            log!(
-                                "video: Vulkan device-local VRAM budget {} MiB -> {} MiB (fair share for {n} copies of {} MiB heap)",
-                                before / (1024 * 1024),
-                                capped / (1024 * 1024),
-                                heap.size / (1024 * 1024)
-                            );
-                        }
-                    }
-                }
-            }
-            cur = (*cur).p_next;
-        }
+    if let Some(clamped) = unsafe { clamp_vulkan_budget_with(props, n) }
+        && !STATE.logged_vk.swap(true, Ordering::Relaxed)
+    {
+        log!(
+            "video: Vulkan device-local VRAM budget {} MiB -> {} MiB (fair share for {n} copies of {} MiB heap)",
+            clamped.before / (1024 * 1024),
+            clamped.capped / (1024 * 1024),
+            clamped.heap_size / (1024 * 1024)
+        );
     }
 }
 
@@ -344,66 +246,6 @@ mod tests {
     use super::*;
 
     const GIB: u64 = 1024 * 1024 * 1024;
-    const MIB: u64 = 1024 * 1024;
-
-    #[test]
-    fn fair_budget_caps_without_double_dividing() {
-        // 8 GiB GPU, 2 copies: fair cap = 85% * 8 GiB / 2 = 3.4 GiB.
-        let cap2 = fair_budget(8 * GIB, 7 * GIB, 2);
-        assert_eq!(cap2, (8 * GIB * 85 / 100) / 2);
-
-        // If WDDM already lowered the process budget to 2.5 GiB, keep 2.5 GiB (never double-divide).
-        assert_eq!(fair_budget(8 * GIB, 2560 * MIB, 2), 2560 * MIB);
-
-        // 4 copies on 2 GiB GPU: 85% * 2 GiB / 4 = 435 MiB -> clamped up to 512 MiB floor.
-        assert_eq!(fair_budget(2 * GIB, 1800 * MIB, 4), 512 * MIB);
-
-        // Tiny GPU under 512 MiB: floor doesn't exceed physical size or real budget.
-        assert_eq!(fair_budget(256 * MIB, 200 * MIB, 4), 200 * MIB);
-
-        // Share 0 or 1 leaves real budget untouched.
-        assert_eq!(fair_budget(8 * GIB, 7 * GIB, 1), 7 * GIB);
-        assert_eq!(fair_budget(8 * GIB, 7 * GIB, 0), 7 * GIB);
-    }
-
-    #[test]
-    fn vulkan_pnext_budget_clamping_only_touches_device_local_heaps() {
-        let mut budget = VkMemoryBudgetProperties {
-            s_type: VK_STRUCTURE_TYPE_MEMORY_BUDGET,
-            p_next: std::ptr::null_mut(),
-            heap_budget: [0; 16],
-            heap_usage: [0; 16],
-        };
-        budget.heap_budget[0] = 7 * GIB;
-        budget.heap_budget[1] = 12 * GIB;
-        let mut props = VkMemoryProperties2 {
-            s_type: 1000059006,
-            p_next: &mut budget as *mut _ as *mut u8,
-            memory_properties: VkMemoryProperties {
-                memory_type_count: 0,
-                memory_types: [VkMemoryType::default(); 32],
-                memory_heap_count: 2,
-                memory_heaps: [VkMemoryHeap::default(); 16],
-            },
-        };
-        props.memory_properties.memory_heaps[0] = VkMemoryHeap {
-            size: 8 * GIB,
-            flags: VK_MEMORY_HEAP_DEVICE_LOCAL_BIT,
-        };
-        props.memory_properties.memory_heaps[1] = VkMemoryHeap {
-            size: 16 * GIB,
-            flags: 0,
-        };
-
-        clamp_vulkan_budget_with(&mut props, 2);
-
-        assert_eq!(
-            budget.heap_budget[0],
-            (8 * GIB * 85 / 100) / 2,
-            "device-local heap capped"
-        );
-        assert_eq!(budget.heap_budget[1], 12 * GIB, "system RAM heap untouched");
-    }
 
     #[test]
     fn vram_state_caches_adapters_and_bounds_entries() {

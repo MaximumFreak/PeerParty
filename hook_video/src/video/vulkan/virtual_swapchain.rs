@@ -16,22 +16,18 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use peerparty_protocol::frame_ring::SLOTS;
-pub(super) use peerparty_vk_proto::vk_dispatch::FAST_QUEUE_SLOTS;
-use peerparty_vk_proto::vk_dispatch::{FastQueueFns, FastQueueSubmitTable};
+use peerparty_vk_proto::vk_dispatch::{FAST_QUEUE_SLOTS, FastQueueFns, FastQueueSubmitTable};
 use peerparty_vk_proto::vk_ffi::{
     VK_SEMAPHORE_WAIT_ANY_BIT, VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
 };
 use peerparty_vk_proto::vk_swapchain::{
-    PresentReleaseBarrier, PresentWaitStages, VirtualSlotRing, VirtualSwapchainGeometry,
-    acquire_deadline, extract_virtual_image_params, is_virtual_swapchain_eligible,
+    PresentReleaseBarrier, PresentWaitStages, SLOT_WAIT_CAP_MS, VirtualSlotRing,
+    VirtualSwapchainGeometry, acquire_deadline, copy_swapchain_images,
+    extract_virtual_image_params, is_virtual_swapchain_eligible,
     virtual_image_usage as proto_virtual_image_usage,
 };
-#[cfg(test)]
 pub(super) use peerparty_vk_proto::vk_swapchain::{
-    SlotState, is_virtual_swapchain_enabled_val, pick_virtual_slot, present_barrier_masks,
-};
-pub(super) use peerparty_vk_proto::vk_swapchain::{
-    VIRTUAL_SWAPCHAIN_HANDLE_BASE, copy_swapchain_images, is_virtual_swapchain_enabled,
+    VIRTUAL_SWAPCHAIN_HANDLE_BASE, is_virtual_swapchain_enabled,
 };
 
 use super::super::capture::{self, D3d11Ring};
@@ -54,11 +50,6 @@ thread_local! {
 
 pub(super) fn in_internal_submit() -> bool {
     IN_INTERNAL_SUBMIT.with(Cell::get)
-}
-
-#[cfg(test)]
-pub(super) fn is_in_fast_queue_table(queue: usize) -> bool {
-    QUEUE_SUBMIT_LOCKS.is_in_fast_table(queue)
 }
 
 pub(super) fn ensure_queue_submit_lock(queue: usize) {
@@ -91,7 +82,6 @@ impl Drop for InternalSubmitGuard {
     }
 }
 
-const SLOT_WAIT_CAP_MS: u64 = 20;
 const D3D11_BIND_SHADER_RESOURCE: u32 = 0x8;
 const D3D11_BIND_RENDER_TARGET: u32 = 0x20;
 const D3D11_BIND_UNORDERED_ACCESS: u32 = 0x80;

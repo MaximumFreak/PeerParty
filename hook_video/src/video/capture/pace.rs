@@ -1,71 +1,25 @@
 //! Frame pacing: compositor VBlank sync, explicit split-screen FPS caps, and hidden-pane
 //! background throttling.
+//!
+//! Thin Windows waitable-timer / event wrapper around [`peerparty_vk_proto::pace`].
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 
 use peerparty_protocol::frame_ring::RingHeader;
+pub(super) use peerparty_vk_proto::pace::pace_timeout_ms;
+use peerparty_vk_proto::pace::{AtomicPaceState, PaceConfig};
 use windows_sys::Win32::Foundation::HANDLE;
 
 use super::{STATE, enabled, mono_us};
 use crate::log;
 
-/// Lock-free frame-pacing state updated on the presenting thread.
-pub(super) struct PaceState {
-    /// The compositor's `RingHeader::presents` counter as last seen by `pace()`.
-    pub(super) last_paced_present: AtomicU64,
-    /// Drift-free frame deadline (microseconds since process start) for FPS caps and
-    /// hidden-pane throttling; `0` means uninitialized.
-    pub(super) next_frame_us: AtomicU64,
-    /// Last pacing interval (`0` when uninitialized): changing modes (visible <-> hidden or
-    /// changing FPS cap) resets `next_frame_us` cleanly.
-    pub(super) last_interval_us: AtomicU64,
-}
+pub(super) static PACE: AtomicPaceState = AtomicPaceState::new();
 
-impl PaceState {
-    const fn new() -> Self {
-        Self {
-            last_paced_present: AtomicU64::new(0),
-            next_frame_us: AtomicU64::new(0),
-            last_interval_us: AtomicU64::new(0),
-        }
-    }
-
-    pub(super) fn reset(&self) {
-        self.last_paced_present.store(0, Ordering::Release);
-        self.next_frame_us.store(0, Ordering::Release);
-        self.last_interval_us.store(0, Ordering::Release);
-    }
-
-    fn clear_deadline(&self) {
-        self.next_frame_us.store(0, Ordering::Release);
-        self.last_interval_us.store(0, Ordering::Release);
-    }
-}
-
-pub(super) static PACE: PaceState = PaceState::new();
-
-/// Safety cap (ms) per compositor VBlank on waiting for the pace event so a stall or crash
-/// can never deadlock a copy; scales with `RingHeader::sync_divisor` (`1` -> 35 ms, `2` ->
-/// 70 ms, `3` -> 105 ms) so half- or third-rate VSync on 50-60 Hz displays never times out
-/// early.
-const PACE_TIMEOUT_MS: u32 = 35;
-
-pub(super) fn pace_timeout_ms(divisor: u8) -> u32 {
-    PACE_TIMEOUT_MS * u32::from(divisor.clamp(1, 4))
-}
-
-/// Background tick interval (50 ms = 20 FPS) for panes hidden while another pane is zoomed,
-/// keeping LAN simulation and netcode alive while freeing GPU/CPU for the zoomed player.
-const HIDDEN_INTERVAL_US: u64 = 50_000;
-/// Snap window (1.5 ms) so a capped copy whose VBlank arrives just before its deadline
-/// releases right on the VBlank without slipping an extra refresh.
-const VBLANK_SNAP_US: u64 = 1_500;
-
-fn wait_vblank(h: &RingHeader, pace: HANDLE) {
+fn wait_vblank(h: &RingHeader, state: &AtomicPaceState, pace: HANDLE) {
     let now = h.presents.load(Ordering::Acquire);
-    let prev = PACE.last_paced_present.load(Ordering::Acquire);
+    let prev = state.last_paced_present.load(Ordering::Acquire);
     if now != prev {
-        PACE.last_paced_present.store(now, Ordering::Release);
+        state.last_paced_present.store(now, Ordering::Release);
         if !pace.is_null() {
             // Drain any stale signal so the next fast frame waits cleanly for a fresh VBlank.
             unsafe { windows_sys::Win32::System::Threading::WaitForSingleObject(pace, 0) };
@@ -90,7 +44,8 @@ fn wait_vblank(h: &RingHeader, pace: HANDLE) {
             }
         }
     }
-    PACE.last_paced_present
+    state
+        .last_paced_present
         .store(h.presents.load(Ordering::Acquire), Ordering::Release);
 }
 
@@ -109,63 +64,18 @@ pub fn pace() {
         return;
     };
     // When zero-copy Linux DMA-BUF capture is active, `libpeerparty_vk_layer.so` paces
-    // `vkQueuePresentKHR` natively via cross-process Linux futex on `RingHeader`, so skip
-    // Wine-side pacing here to avoid double-pacing. (`pace_active()` / `pacing_wanted()`
-    // still return true so `dxgi.rs` suppresses DXVK double-VSync.)
-    if h.dmabuf_active() {
-        PACE.clear_deadline();
-        return;
-    }
-    let sync = h.sync_active();
-    let hidden = h.hidden();
-    let cap_us = u64::from(h.pace_us());
-    if !sync && !hidden && cap_us == 0 {
-        PACE.clear_deadline();
-        return;
-    }
-    // Plain compositor VBlank sync with no FPS cap and pane visible.
-    if sync && !hidden && cap_us == 0 {
-        PACE.clear_deadline();
-        wait_vblank(h, link.pace);
-        return;
-    }
-    let interval = if hidden { HIDDEN_INTERVAL_US } else { cap_us };
-    let now = mono_us();
-    let prev_interval = PACE.last_interval_us.swap(interval, Ordering::AcqRel);
-    let prev = if prev_interval == interval {
-        PACE.next_frame_us.load(Ordering::Acquire)
-    } else {
-        0
-    };
-    if prev == 0 {
-        if sync && !hidden {
-            wait_vblank(h, link.pace);
-        }
-        PACE.next_frame_us.store(mono_us(), Ordering::Release);
-        return;
-    }
-    let target = prev.saturating_add(interval);
-    if now < target {
-        loop {
-            let cur = mono_us();
-            if cur >= target {
-                break;
-            }
-            let rem = target - cur;
-            if sync && !hidden && rem <= VBLANK_SNAP_US {
-                break;
-            }
-            // Wait on `link.pace` (when available) so unzooming, turning off sync/cap, or
-            // landing on a VBlank wakes this copy immediately rather than sleeping blindly.
-            let max_slice = if hidden {
-                50
-            } else if sync {
-                pace_timeout_ms(h.sync_divisor())
-            } else {
-                50
-            };
-            let wait_ms = ((rem + 500) / 1000).clamp(1, u64::from(max_slice)) as u32;
-            if !wait_until(link.pace, rem.min(u64::from(max_slice) * 1000)) {
+    // `vkQueuePresentKHR` natively via cross-process Linux futex on `RingHeader`, so
+    // `PaceConfig::WINDOWS` skips Wine-side pacing here to avoid double-pacing.
+    // (`pace_active()` / `pacing_wanted()` still return true so `dxgi.rs` suppresses
+    // DXVK double-VSync.)
+    PACE.pace_with(
+        h,
+        PaceConfig::WINDOWS,
+        mono_us,
+        |hdr, state| wait_vblank(hdr, state, link.pace),
+        |_hdr, slice_us, _hidden| {
+            let wait_ms = ((slice_us + 500) / 1000).max(1) as u32;
+            if !wait_until(link.pace, slice_us) {
                 if !link.pace.is_null() {
                     unsafe {
                         windows_sys::Win32::System::Threading::WaitForSingleObject(
@@ -176,31 +86,8 @@ pub fn pace() {
                     std::thread::sleep(std::time::Duration::from_millis(u64::from(wait_ms)));
                 }
             }
-            // Bail out immediately if unzoomed or cap cleared while waiting.
-            if hidden && !h.hidden() {
-                PACE.next_frame_us.store(0, Ordering::Release);
-                PACE.last_paced_present
-                    .store(h.presents.load(Ordering::Acquire), Ordering::Release);
-                return;
-            }
-            if !hidden && h.pace_us() == 0 {
-                PACE.next_frame_us.store(0, Ordering::Release);
-                PACE.last_paced_present
-                    .store(h.presents.load(Ordering::Acquire), Ordering::Release);
-                return;
-            }
-        }
-    }
-    let done = mono_us();
-    // Keep drift-free cadence when hitting the target; re-anchor after a slow frame.
-    let next_base = if done.saturating_sub(target) > interval {
-        done
-    } else {
-        target
-    };
-    PACE.next_frame_us.store(next_base, Ordering::Release);
-    PACE.last_paced_present
-        .store(h.presents.load(Ordering::Acquire), Ordering::Release);
+        },
+    );
 }
 
 /// Waits `us` microseconds, or until `pace` (when there is one) is signalled, on a

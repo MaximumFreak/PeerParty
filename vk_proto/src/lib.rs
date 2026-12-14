@@ -3,17 +3,23 @@
 //!
 //! - `dmabuf`: binary Unix-socket wire protocol (`SCM_RIGHTS`) for zero-copy Linux
 //!   DMA-BUF frame handoff between the native Vulkan layer and the host compositor.
+//! - `pace`: platform-independent frame-pacing math, timeouts, and lock-free state
+//!   machine shared by `vk_layer` and `hook_video`.
 //! - `vk_dispatch`: lock-free inline fast-path handle, dispatch, and per-queue submit
 //!   tables with non-poisoning overflow fallback shared by `vk_layer` and `hook_video`.
 //! - `vk_ffi`: shared `#[repr(C)]` Vulkan types, constants, PFN aliases, and compact raw
 //!   structs used by `vk_layer`, `hook_video`, and `launcher_gfx`.
 //! - `vk_swapchain`: platform-independent virtual Vulkan swapchain eligibility, barrier
 //!   mask, `pNext` format-list, memory-type, image-copy, and round-robin slot-ring helpers.
+//! - `vram`: fair-share VRAM budgeting and `VK_EXT_memory_budget` `pNext`-chain clamping
+//!   shared by `vk_layer` and `hook_video`.
 //!
 //! No third-party dependencies and no OS calls: it builds for the x64 and x86 hooks
 //! and for Linux alike.
 
 pub mod dmabuf;
+pub mod pace;
 pub mod vk_dispatch;
 pub mod vk_ffi;
 pub mod vk_swapchain;
+pub mod vram;
