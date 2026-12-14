@@ -1245,6 +1245,14 @@ mod tests {
             0x800B_010F,
             "CERT_E_CN_NO_MATCH"
         );
+        // Gearbox SHiFT's service hosts (shift/), and not the user-facing web portal.
+        assert_eq!(verdict("discovery.services.gearboxsoftware.com"), 0);
+        assert_eq!(verdict("account.services.gearboxsoftware.com"), 0);
+        assert_eq!(
+            verdict("shift.gearboxsoftware.com"),
+            0x800B_010F,
+            "CERT_E_CN_NO_MATCH"
+        );
         // So do the Xbox Live friends hosts (xboxlive/), and no other Xbox Live host.
         assert_eq!(verdict("social.xboxlive.com"), 0);
         assert_eq!(verdict("profile.xboxlive.com"), 0);

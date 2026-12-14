@@ -48,6 +48,10 @@ players on one PC, directly with friends, and after its online services have clo
   - RallyHere sign-in succeeds as this copy's player, and the tokens handed back are
     PeerParty's own; inventory reads come back empty, an entitlement check grants
     nothing, and store writes are refused;
+  - Gearbox SHiFT (`*.services.gearboxsoftware.com`) discovery, sign-in, profile,
+    friends, presence, sessions and real-time notifications are answered locally with
+    PeerParty's own tokens and LAN peers; store, entitlement, DLC and code-redemption
+    queries come back empty or are refused as unavailable;
   - Games for Windows Live (`xlive.dll`) sign-in reports signed in locally as the
     PeerParty player with multiplayer privileges enabled, friends and sessions reflect
     PeerParty's LAN players, and content and marketplace queries come back empty or
@@ -142,6 +146,7 @@ compatible with.
   Entertainment Inc.
 - Nintendo and Nintendo Switch are trademarks of Nintendo.
 - BattlEye is a trademark of BattlEye Innovations e.K.
+- Gearbox and SHiFT are trademarks of Gearbox Software, LLC.
 - All other trademarks, game names and game artwork are the property of their owners.
   Screenshots and the trailer show games running through PeerParty only to show what it
   does.

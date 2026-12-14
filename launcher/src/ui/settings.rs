@@ -1403,6 +1403,7 @@ mod tests {
                 ("playfab", "lan"),
                 ("rallyhere", "lan"),
                 ("demonware", "lan"),
+                ("shift", "lan"),
                 ("steam", "lan"),
                 ("galaxy", "lan"),
                 ("steamid", "auto")

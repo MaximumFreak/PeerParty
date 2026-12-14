@@ -97,7 +97,7 @@ pub struct HookConfig {
     pub voice_aec: Option<bool>,
 
     /// The services' own switches: `PEERPARTY_PHOTON`, `_PLAYFAB`, `_UGS`, `_RALLYHERE`,
-    /// `_XBL`, `_DEMONWARE`, `_VIVOX`.
+    /// `_XBL`, `_DEMONWARE`, `_SHIFT`, `_VIVOX`.
     pub photon: Option<bool>,
     pub playfab: Option<bool>,
     pub ugs: Option<bool>,
@@ -106,6 +106,7 @@ pub struct HookConfig {
     pub rallyhere_hosts: Vec<String>,
     pub xbl: Option<bool>,
     pub demonware: Option<bool>,
+    pub shift: Option<bool>,
     pub vivox: Option<bool>,
     /// `PEERPARTY_XBL_REAL`: pass the privacy calls on to the real Xbox Live.
     pub xbl_real: Option<bool>,
@@ -114,9 +115,10 @@ pub struct HookConfig {
     pub steam_dump: String,
     /// `PEERPARTY_STEAM_WEB`: PeerParty answers Steam's Web API host (steam/web.rs).
     pub steam_web: Option<bool>,
-    /// `PEERPARTY_PHOTON_TRACE`, `PEERPARTY_XBL_TRACE`: log every message.
+    /// `PEERPARTY_PHOTON_TRACE`, `PEERPARTY_XBL_TRACE`, `PEERPARTY_SHIFT_TRACE`: log every message.
     pub photon_trace: bool,
     pub xbl_trace: bool,
+    pub shift_trace: bool,
     /// `PEERPARTY_HTTP_TRACE`: log the game's HTTP calls to known services (curl/).
     pub http_trace: bool,
     /// `PEERPARTY_PATTERNS_DIR`: the pattern files' folder (hooks.rs) in place of the usual one.
@@ -249,6 +251,7 @@ impl HookConfig {
                 .collect(),
             xbl: switch(env::XBL),
             demonware: switch(env::DEMONWARE),
+            shift: switch(env::SHIFT),
             vivox: switch(env::VIVOX),
             xbl_real: switch(env::XBL_REAL),
             steam_accounts: switch(env::STEAM_ACCOUNTS),
@@ -256,6 +259,7 @@ impl HookConfig {
             steam_web: switch(env::STEAM_WEB),
             photon_trace: switch(env::PHOTON_TRACE) == Some(true),
             xbl_trace: switch(env::XBL_TRACE) == Some(true),
+            shift_trace: switch(env::SHIFT_TRACE) == Some(true),
             http_trace: switch(env::HTTP_TRACE) == Some(true),
             patterns_dir: dir(env::PATTERNS_DIR),
             photon_ip: text(env::PHOTON_IP)
@@ -441,6 +445,8 @@ mod tests {
             ("PEERPARTY_RALLYHERE_DIR", r"C:\rh"),
             ("PEERPARTY_GALAXY_DIR", r"C:\g"),
             ("PEERPARTY_DEMONWARE_DIR", r"C:\dw"),
+            ("PEERPARTY_SHIFT", "1"),
+            ("PEERPARTY_SHIFT_TRACE", "yes"),
             ("PEERPARTY_MODE_PHOTON", " Official "),
             ("PEERPARTY_MODE_STEAMID", "Shared"),
         ]);
@@ -450,7 +456,8 @@ mod tests {
             (c.playfab, c.ugs, c.photon),
             (Some(true), Some(false), None)
         );
-        assert!(c.xbl_trace && c.swap_inline && !c.http_trace);
+        assert!(c.xbl_trace && c.shift_trace && c.swap_inline && !c.http_trace);
+        assert_eq!(c.shift, Some(true));
         assert_eq!(c.patterns_dir, Some(PathBuf::from(r"C:\h")));
         assert_eq!(c.room, None, "only spaces is no room");
         assert_eq!(c.ipc.as_deref(), Some(r"\\.\pipe\x"));
@@ -487,6 +494,7 @@ mod tests {
             "playfab",
             "galaxy",
             "demonware",
+            "shift",
             "xboxlive",
             "xgameui",
             "vivox",
@@ -506,7 +514,15 @@ mod tests {
         for id in ["padblock", "present", "vlan", "input", "video"] {
             assert!(!c.skips(id), "{id} stays on");
         }
-        for id in ["photon", "eos", "steam", "steamid", "demonware", "anything"] {
+        for id in [
+            "photon",
+            "eos",
+            "steam",
+            "steamid",
+            "demonware",
+            "shift",
+            "anything",
+        ] {
             assert_eq!(c.mode(id), SdkMode::Official, "{id}");
         }
         assert_eq!((c.room, c.public, c.voice), (None, None, Some(false)));

@@ -1,5 +1,5 @@
 pub use peerparty_hook_xboxlive::{
-    learn, my_xuid, own_xuid_in, peer_of, real, shape, title, ui, winhttp, xuid_of,
+    learn, my_xuid, own_xuid_in, peer_of, real, shape, ui, winhttp, xuid_of,
 };
 
 /// The Xbox Live friends hosts on the local HTTPS server (named one by one: the rest of

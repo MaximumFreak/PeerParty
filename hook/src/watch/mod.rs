@@ -824,10 +824,10 @@ fn attach_crypt32(m: &Mod, exports: &[pe::Export]) {
 }
 
 fn attach_sspicli(m: &Mod, exports: &[pe::Export]) {
-    if crate::demonware::wanted() {
+    if crate::demonware::wanted() || crate::shift::wanted() {
         let n = crate::demonware::schannel::attach(exports);
         log!(
-            "demonware {} hooked {n} (SChannel's certificate check, for Demonware hosts only)",
+            "schannel {} hooked {n} (SChannel's certificate check, for PeerParty's own hosts only)",
             m.full
         );
     }
@@ -840,14 +840,10 @@ fn attach_xcurl(m: &Mod, exports: &[pe::Export]) {
 }
 
 fn attach_winhttp(m: &Mod, exports: &[pe::Export]) {
-    if crate::net::enabled()
-        && !crate::net::skip("xboxlive")
-        && crate::curl::trace()
-        && crate::xboxlive::title().is_some()
-    {
+    if crate::net::enabled() && crate::curl::trace() {
         let n = crate::xboxlive::winhttp::attach(exports);
         log!(
-            "xboxlive {} hooked {n} (the game's Xbox Live calls are traced)",
+            "winhttp {} hooked {n} (service HTTP calls are traced)",
             m.full
         );
     }

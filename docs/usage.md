@@ -321,6 +321,10 @@ both.
   where its saves are).
 - `PEERPARTY_DEMONWARE=0`: PeerParty doesn't answer Demonware (Activision's online
   service), and the game reaches the real servers.
+- `PEERPARTY_SHIFT=0`: PeerParty doesn't answer Gearbox SHiFT
+  (`*.services.gearboxsoftware.com`), and the game reaches the real servers.
+  `PEERPARTY_SHIFT_TRACE=1` logs redacted request and response payloads for SHiFT calls
+  (including through libcurl and WinHTTP).
 - `PEERPARTY_LOOPBACK=1`: every socket binds to 127.0.0.1 and no beacons are broadcast,
   so copies on one PC meet only through the peer board and Windows Firewall never asks.
   The tests set it (and `cargo` sets it for what it runs, .cargo/config.toml).
@@ -341,7 +345,7 @@ both.
   `display_change` (`WM_DISPLAYCHANGE` when the pane is resized) and `dpi` (DPI
   awareness). All are on by default.
 - `PEERPARTY_SKIP=layer,...`: turns PeerParty layers off for a game that objects to
-  one: `swap`, `invite`, `eos`, `steam`, `party`, `pfmp`, `playfab`, `photon`, `ugs`, `rallyhere`, `galaxy`, `demonware`, `dns`,
+  one: `swap`, `invite`, `eos`, `steam`, `party`, `pfmp`, `playfab`, `photon`, `ugs`, `rallyhere`, `galaxy`, `demonware`, `shift`, `dns`,
   `padblock` (holding controllers back while the overlay shows), `present` (drawing the
   overlay inside the game), `ipfwd` (typed-IP forwarding to internet players, and the
   path to another PC's Photon servers; without it they're reached directly, which that
@@ -404,8 +408,9 @@ both.
   started from among them.
 - `PEERPARTY_HTTP_TRACE=1`: log the HTTP calls the game makes, through its curl or
   WinHTTP, to the services PeerParty stands in for (PlayFab, Unity Gaming Services,
-  RallyHere, Xbox Live, Demonware, Steam's Web API), with their URLs and bodies (up to 4 KB each;
-  never their headers). Other hosts aren't logged. `PEERPARTY_XBL_TRACE=1` does the same.
+  RallyHere, Xbox Live, Demonware, Gearbox SHiFT, Steam's Web API), with their URLs and
+  bodies (up to 4 KB each; never their headers). Other hosts aren't logged.
+  `PEERPARTY_XBL_TRACE=1` and `PEERPARTY_SHIFT_TRACE=1` do the same.
 - `PEERPARTY_PATTERNS_DIR=folder`: the folder of pattern files to read instead of
   `%LOCALAPPDATA%\peerparty\patterns` (below).
 

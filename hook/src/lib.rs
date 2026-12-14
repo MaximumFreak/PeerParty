@@ -40,6 +40,7 @@ mod gfwl;
 mod photon;
 mod playfab;
 mod rallyhere;
+mod shift;
 mod steam;
 mod ugs;
 mod xboxlive;
@@ -121,6 +122,11 @@ pub(crate) fn register_host_services() {
                 https::client::pass_on(host, req, w)
             },
             tls_is_peerparty: https::tls::is_peerparty,
+            schannel_active: || demonware::active() || shift::active(),
+            schannel_host: |host| {
+                (demonware::active() && demonware::is_host(host))
+                    || (shift::active() && shift::is_host(host))
+            },
         },
         hub: HubServices {
             my_steam_id: hub::accounts::my_steam_id,
@@ -151,6 +157,7 @@ pub(crate) fn register_host_services() {
         net: NetServices {
             enabled: net::enabled,
             skip: net::skip,
+            is_service_host: net::dns::is_service_host,
             lan: net::lan,
             lan_if_started: net::lan_if_started,
             fronts: || net::fronts().into_iter().map(from_hook_front).collect(),

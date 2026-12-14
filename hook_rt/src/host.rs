@@ -64,6 +64,8 @@ pub struct HttpsServices {
     pub add_header: fn(&str, &str),
     pub pass_on: HttpsPassOnFn,
     pub tls_is_peerparty: fn(*const CERT_CONTEXT) -> bool,
+    pub schannel_active: fn() -> bool,
+    pub schannel_host: fn(&str) -> bool,
 }
 
 /// Cross-platform account identity and privacy mapping callbacks.
@@ -123,6 +125,7 @@ pub struct NetVlanServices {
 pub struct NetServices {
     pub enabled: fn() -> bool,
     pub skip: fn(&str) -> bool,
+    pub is_service_host: fn(&str) -> bool,
     pub lan: fn() -> Option<&'static Lan>,
     pub lan_if_started: fn() -> Option<&'static Lan>,
     pub fronts: fn() -> Vec<net::Front>,
@@ -367,6 +370,14 @@ pub mod https {
     pub fn serving() -> bool {
         super::host().is_some_and(|h| (h.https.serving)())
     }
+
+    pub fn schannel_active() -> bool {
+        super::host().is_some_and(|h| (h.https.schannel_active)())
+    }
+
+    pub fn schannel_host(host: &str) -> bool {
+        super::host().is_some_and(|h| (h.https.schannel_host)(host))
+    }
 }
 
 pub mod hub {
@@ -511,6 +522,10 @@ pub mod net {
 
     pub fn skip(name: &str) -> bool {
         super::host().is_some_and(|h| (h.net.skip)(name))
+    }
+
+    pub fn is_service_host(host: &str) -> bool {
+        super::host().is_some_and(|h| (h.net.is_service_host)(host))
     }
 
     pub fn lan() -> Option<&'static Lan> {

@@ -928,3 +928,72 @@ fn rallyhere_harvest_rejects_hostile_answers() {
         .join();
     assert!(deep.is_ok(), "deep nesting overflowed the stack");
 }
+
+#[test]
+fn shift_parsers_reject_hostile_bytes() {
+    use peerparty_core::Lobby;
+
+    let hosts = [
+        "discovery.services.gearboxsoftware.com",
+        "account.services.gearboxsoftware.com",
+        "odyssey.services.gearboxsoftware.com",
+        "whisper.services.gearboxsoftware.com",
+        "maw.services.gearboxsoftware.com",
+        "other.services.gearboxsoftware.com",
+    ];
+    let paths = [
+        "/v2/client/pc/steam/testtitle/authentication",
+        "/v2/client/pc/steam/testtitle/verification",
+        "/v2/auth/login",
+        "/v2/friends",
+        "/v2/sessions",
+        "/v2/entitlements",
+        "/v2/codes/redeem",
+        "/v9/unknown",
+    ];
+    survives("shift", |b| {
+        let text = String::from_utf8_lossy(b);
+        let _ = crate::shift::is_host(&text);
+        let _ = crate::shift::subdomain_of(&text);
+        let _ = crate::shift::discovery::parse_client_route(&text);
+        let _ = crate::shift::trace::redact_path(&text);
+        let _ = crate::shift::trace::path_shape(&text);
+        let _ = crate::shift::trace::redact_body(b, 512);
+        let _ = crate::shift::whisper::maybe_json_reply(b);
+        let mut lobby = Lobby::new(crate::shift::session::NS);
+        crate::shift::session::apply_body_attrs(&mut lobby, b);
+        let host = hosts[b.len() % hosts.len()];
+        let path = paths[b.first().copied().unwrap_or(0) as usize % paths.len()];
+        let _ = crate::shift::handle(&Request {
+            method: if b.len().is_multiple_of(2) {
+                "POST".into()
+            } else {
+                "GET".into()
+            },
+            path: path.into(),
+            headers: vec![
+                ("Host".into(), host.into()),
+                ("Authorization".into(), text.into_owned()),
+            ],
+            body: b.to_vec(),
+        });
+    });
+    // Recursive JSON redaction and request handling stay within a small stack.
+    let deep = std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(move || {
+            for n in [MAX_DEPTH - 2, MAX_DEPTH, 20_000] {
+                let body = nest("{\"a\":", "}", n);
+                let _ = crate::shift::trace::redact_body(body.as_bytes(), 512);
+                let _ = crate::shift::handle(&Request {
+                    method: "POST".into(),
+                    path: "/v2/sessions".into(),
+                    headers: vec![("Host".into(), "odyssey.services.gearboxsoftware.com".into())],
+                    body: body.into_bytes(),
+                });
+            }
+        })
+        .unwrap()
+        .join();
+    assert!(deep.is_ok(), "shift deep nesting overflowed the stack");
+}
