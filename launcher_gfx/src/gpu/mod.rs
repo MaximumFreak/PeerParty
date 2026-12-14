@@ -25,16 +25,7 @@
 //! again when the window moves to another and once a second (HDR turned on or off, the
 //! SDR white level moved).
 
-/// Calls method `slot` of COM object `obj` (stdcall, `this` first).
-macro_rules! vcall {
-    ($obj:expr, $slot:expr, fn($($t:ty),*) -> $r:ty $(, $arg:expr)* $(,)?) => {{
-        let obj = $obj as usize;
-        let vt = unsafe { *(obj as *const *const usize) };
-        let f: unsafe extern "system" fn(usize $(, $t)*) -> $r = unsafe { std::mem::transmute(*vt.add($slot)) };
-        unsafe { f(obj $(, $arg)*) }
-    }};
-}
-
+mod com;
 mod display;
 mod draw;
 mod render_loop;
@@ -56,89 +47,6 @@ use windows_sys::Win32::System::Threading::{CreateEventW, SetEvent};
 use render_loop::{pack_size_override, run};
 
 use peerparty_base::wide_str as wide;
-use peerparty_launcher_rt::os::windows::{Guid, com_release as release};
-
-const IID_IDXGIFACTORY1: Guid = Guid(
-    0x770aae78,
-    0xf26f,
-    0x4dba,
-    [0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87],
-);
-const IID_IDXGIFACTORY2: Guid = Guid(
-    0x50c83a1c,
-    0xe072,
-    0x4c48,
-    [0x87, 0xb0, 0x36, 0x30, 0xfa, 0x36, 0xa6, 0xd0],
-);
-const IID_IDXGIFACTORY4: Guid = Guid(
-    0x1bc6ea02,
-    0xef36,
-    0x464f,
-    [0xbf, 0x0c, 0x21, 0xca, 0x39, 0xe5, 0x16, 0x8a],
-);
-const IID_IDXGIADAPTER: Guid = Guid(
-    0x2411e7e1,
-    0x12ac,
-    0x4ccf,
-    [0xbd, 0x14, 0x97, 0x98, 0xe8, 0x53, 0x4d, 0xc0],
-);
-const IID_IDXGISWAPCHAIN2: Guid = Guid(
-    0xa8be2ac4,
-    0x199f,
-    0x4946,
-    [0xb3, 0x31, 0x79, 0x59, 0x9f, 0xb9, 0x8d, 0xe7],
-);
-const IID_ID3D11DEVICE1: Guid = Guid(
-    0xa04bfb29,
-    0x08ef,
-    0x43d6,
-    [0xa4, 0x9c, 0xa9, 0xbd, 0xbd, 0xcb, 0xe6, 0x86],
-);
-const IID_ID3D11DEVICE5: Guid = Guid(
-    0x8ffde202,
-    0xa0e7,
-    0x45df,
-    [0x9e, 0x01, 0xe8, 0x37, 0x80, 0x1b, 0x5e, 0xa0],
-);
-const IID_ID3D11DEVICECONTEXT4: Guid = Guid(
-    0x917600da,
-    0xf58c,
-    0x4c33,
-    [0x98, 0xd8, 0x3e, 0x15, 0xb3, 0x90, 0xfa, 0x24],
-);
-const IID_ID3D11FENCE: Guid = Guid(
-    0xaffde9d1,
-    0x1df7,
-    0x4bb7,
-    [0x8a, 0x34, 0x0f, 0x46, 0x25, 0x1d, 0xab, 0x80],
-);
-const IID_ID3D11TEXTURE2D: Guid = Guid(
-    0x6f15aaf2,
-    0xd208,
-    0x4e89,
-    [0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c],
-);
-const IID_IDXGIDEVICE: Guid = Guid(
-    0x54ec77fa,
-    0x1377,
-    0x44e6,
-    [0x8c, 0x32, 0x88, 0xfd, 0x5f, 0x44, 0xc8, 0x4c],
-);
-const IID_IDCOMPOSITIONDEVICE: Guid = Guid(
-    0xc37ea93a,
-    0xe7aa,
-    0x450d,
-    [0xb1, 0x6f, 0x97, 0x46, 0xcb, 0x04, 0x07, 0xf3],
-);
-
-fn query(obj: usize, iid: &Guid) -> usize {
-    let mut out = 0usize;
-    if obj == 0 || vcall!(obj, 0, fn(*const Guid, *mut usize) -> i32, iid, &mut out) < 0 {
-        0
-    } else {
-        out
-    }
-}
 
 pub fn system_proc_pub(dll: &str, name: &std::ffi::CStr) -> Option<usize> {
     system_proc(dll, name)

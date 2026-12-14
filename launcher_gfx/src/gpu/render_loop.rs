@@ -7,6 +7,7 @@ use windows_sys::Win32::System::Threading::{
     TIMER_ALL_ACCESS, WaitForMultipleObjects, WaitForSingleObjectEx,
 };
 
+use super::com::{ID3D11FenceExt, IDCompositionDeviceExt, IDXGISwapChain1Ext};
 use super::display::*;
 use super::draw::{CursorTex, ToastTex};
 use super::renderer::Renderer;
@@ -235,11 +236,7 @@ impl Pane {
 
 /// Completed value of `o.content`, or `None` when missing / device-removed (`u64::MAX`).
 pub(super) fn content_completed(o: &Opened) -> Option<u64> {
-    if o.content == 0 {
-        return None;
-    }
-    // ID3D11Fence::GetCompletedValue is slot 8.
-    let done = vcall!(o.content, 8, fn() -> u64);
+    let done = o.content.as_ref()?.completed_value();
     (done != u64::MAX).then_some(done)
 }
 
@@ -250,11 +247,13 @@ pub(super) fn arm_content_fence(o: &mut Opened, done: u64, target: u64, wake_eve
     if target <= done || wake_event.is_null() {
         return;
     }
-    if o.armed_fence <= done || o.armed_fence > target {
-        // ID3D11Fence::SetEventOnCompletion is slot 9.
-        if vcall!(o.content, 9, fn(u64, HANDLE) -> i32, target, wake_event) >= 0 {
-            o.armed_fence = target;
-        }
+    let Some(content) = o.content.as_ref() else {
+        return;
+    };
+    if (o.armed_fence <= done || o.armed_fence > target)
+        && content.set_event_on_completion(target, wake_event) >= 0
+    {
+        o.armed_fence = target;
     }
 }
 
@@ -839,7 +838,7 @@ pub(super) fn run(
         };
         shared
             .composition_active
-            .store(r.composition && r.dcomp_dev != 0, Ordering::Release);
+            .store(r.composition && r.dcomp_dev.is_some(), Ordering::Release);
         if shared.hold_frame.load(Ordering::Acquire) && panes.is_empty() {
             waiting_for_vblank = false;
             vblank_at = None;
@@ -888,9 +887,9 @@ pub(super) fn run(
                 hwnd_flip_stalls = 0;
                 shared
                     .composition_active
-                    .store(r.composition && r.dcomp_dev != 0, Ordering::Release);
+                    .store(r.composition && r.dcomp_dev.is_some(), Ordering::Release);
                 dirty = true;
-            } else if r.swap == 0 {
+            } else if r.swap.is_none() {
                 note_all(
                     &panes,
                     "session: compositor swap chain switch lost the swap chain; making a new device",
@@ -933,7 +932,7 @@ pub(super) fn run(
                 hwnd_flip_stalls = 0;
                 shared
                     .composition_active
-                    .store(r.composition && r.dcomp_dev != 0, Ordering::Release);
+                    .store(r.composition && r.dcomp_dev.is_some(), Ordering::Release);
                 dirty = true;
             }
         }
@@ -984,8 +983,9 @@ pub(super) fn run(
             waiting_for_vblank = false;
             vblank_at = None;
             if since.elapsed() < OCCLUDED_RETRY
-                || vcall!(r.swap, 8, fn(u32, u32) -> i32, 0, DXGI_PRESENT_TEST)
-                    == DXGI_STATUS_OCCLUDED
+                || r.swap
+                    .as_ref()
+                    .is_none_or(|s| s.present(0, DXGI_PRESENT_TEST) == DXGI_STATUS_OCCLUDED)
             {
                 if since.elapsed() >= OCCLUDED_RETRY {
                     occluded = Some(std::time::Instant::now());
@@ -1101,7 +1101,7 @@ pub(super) fn run(
             continue;
         };
         let _drawn = r.draw_layered(
-            rtv,
+            &rtv,
             &mut panes,
             &take,
             underlay.as_deref(),
@@ -1122,11 +1122,16 @@ pub(super) fn run(
             present_args(sync_interval, r.composition, r.allow_tearing)
         };
         let present_at = std::time::Instant::now();
-        let hr = vcall!(r.swap, 8, fn(u32, u32) -> i32, interval, flags);
+        let hr = match r.swap.as_ref() {
+            Some(swap) => swap.present(interval, flags),
+            None => -1,
+        };
         if hr >= 0 {
             waitable_ready = false;
-            if r.needs_dcomp_commit && r.dcomp_dev != 0 {
-                vcall!(r.dcomp_dev, 3, fn() -> i32); // Commit
+            if r.needs_dcomp_commit
+                && let Some(dcomp_dev) = r.dcomp_dev.as_ref()
+            {
+                dcomp_dev.commit();
                 r.needs_dcomp_commit = false;
             }
             shared.presented_size.store(
@@ -1475,11 +1480,13 @@ fn signal_post_present(
             continue;
         };
         o.released += 1;
-        vcall!(r.ctx4, 147, fn(usize, u64) -> i32, o.release, o.released);
+        if let Some(release_fence) = o.release.as_ref() {
+            r.ctx4.signal(release_fence, o.released);
+        }
         ring.header()
             .release(o.surface.generation, slot, o.released);
     }
-    vcall!(r.ctx, 111, fn() -> ());
+    r.ctx.flush();
     // Each pane's frames as shown, in its copy's log now and then.
     let now = std::time::Instant::now();
     for (i, p) in panes.iter_mut().enumerate() {

@@ -1,3 +1,10 @@
+use peerparty_base::com::ComPtr;
+use peerparty_base::com::d3d11::{
+    ID3D11Device, ID3D11Device5, ID3D11DeviceContext, ID3D11DeviceContext4, ID3D11Fence,
+    ID3D11Texture2D, IDXGIResource1, Texture2dDesc,
+};
+
+use super::com::IDXGISwapChain1Ext;
 use super::display::*;
 use super::render_loop::*;
 use super::renderer::*;
@@ -38,105 +45,7 @@ fn a_panes_frames_are_counted_as_shown() {
     assert_eq!(s.missed, 2);
 }
 
-/// D3D11_TEXTURE2D_DESC.
-#[repr(C)]
-struct TexDesc {
-    width: u32,
-    height: u32,
-    mips: u32,
-    array: u32,
-    format: u32,
-    samples: u32,
-    quality: u32,
-    usage: u32,
-    bind: u32,
-    cpu: u32,
-    misc: u32,
-}
-
-fn surface_again(m: &SurfaceMsg) -> SharedSurface {
-    SharedSurface::duplicate(m).expect("handles duplicated")
-}
-
-/// `tex`'s pixels (BGRA, w x h), through a staging copy.
-fn read(r: &Renderer, tex: usize, w: u32, h: u32) -> Vec<u32> {
-    let desc = TexDesc {
-        width: w,
-        height: h,
-        mips: 1,
-        array: 1,
-        format: 87,
-        samples: 1,
-        quality: 0,
-        usage: 3,
-        bind: 0,
-        cpu: 0x20000,
-        misc: 0,
-    };
-    let mut staging = 0usize;
-    assert!(
-        vcall!(
-            r.dev,
-            5,
-            fn(*const TexDesc, usize, *mut usize) -> i32,
-            &desc,
-            0,
-            &mut staging
-        ) >= 0
-    );
-    vcall!(r.ctx, 47, fn(usize, usize) -> (), staging, tex);
-    let mut mapped = [0usize; 2];
-    assert!(
-        vcall!(
-            r.ctx,
-            14,
-            fn(usize, u32, u32, u32, *mut [usize; 2]) -> i32,
-            staging,
-            0,
-            1,
-            0,
-            &mut mapped
-        ) >= 0
-    );
-    let pitch = mapped[1] & 0xffff_ffff;
-    let mut out = Vec::new();
-    for y in 0..h as usize {
-        out.extend_from_slice(unsafe {
-            std::slice::from_raw_parts((mapped[0] + y * pitch) as *const u32, w as usize)
-        });
-    }
-    vcall!(r.ctx, 15, fn(usize, u32) -> (), staging, 0);
-    release(staging);
-    out
-}
-
-/// The whole way round on WARP, in this process: a "copy" (a device of its own) puts a
-/// frame in a shared texture and publishes it; the window's thread opens the textures
-/// on a device of its own on the same adapter, draws the frame, presents, and signals
-/// the release fence, which the copy's device sees completed.
-#[test]
-fn a_published_frame_is_drawn_and_released() {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_POPUP};
-    let class = wide("STATIC");
-    let hwnd = unsafe {
-        CreateWindowExW(
-            0,
-            class.as_ptr(),
-            class.as_ptr(),
-            WS_POPUP,
-            0,
-            0,
-            128,
-            64,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null(),
-        )
-    };
-    assert!(!hwnd.is_null());
-
-    // The copy's side: WARP, three shared textures (the first cleared red) and two fences.
+fn create_warp_device() -> (ComPtr<ID3D11Device>, ComPtr<ID3D11DeviceContext>) {
     type Create = unsafe extern "system" fn(
         usize,
         u32,
@@ -168,107 +77,120 @@ fn a_published_frame_is_drawn_and_released() {
             )
         } >= 0
     );
-    let dev5 = query(dev, &IID_ID3D11DEVICE5);
-    let ctx4 = query(ctx, &IID_ID3D11DEVICECONTEXT4);
-    const IID_IDXGIRESOURCE1: Guid = Guid(
-        0x30961379,
-        0x4609,
-        0x4a41,
-        [0x99, 0x8e, 0x54, 0xfe, 0x56, 0x7e, 0xe0, 0xc1],
-    );
-    let (w, h) = (32u32, 16u32);
-    let desc = TexDesc {
+    (
+        unsafe { ComPtr::<ID3D11Device>::from_raw(dev) }.expect("WARP device"),
+        unsafe { ComPtr::<ID3D11DeviceContext>::from_raw(ctx) }.expect("WARP context"),
+    )
+}
+
+fn surface_again(m: &SurfaceMsg) -> SharedSurface {
+    SharedSurface::duplicate(m).expect("handles duplicated")
+}
+
+/// `tex`'s pixels (BGRA, w x h), through a staging copy.
+fn read(r: &Renderer, tex: &ComPtr<ID3D11Texture2D>, w: u32, h: u32) -> Vec<u32> {
+    let desc = Texture2dDesc {
         width: w,
         height: h,
-        mips: 1,
-        array: 1,
+        mip_levels: 1,
+        array_size: 1,
         format: 87,
-        samples: 1,
-        quality: 0,
+        sample_count: 1,
+        sample_quality: 0,
+        usage: 3,
+        bind_flags: 0,
+        cpu_access: 0x20000,
+        misc: 0,
+    };
+    let staging = r.dev.create_texture_2d(&desc, None).expect("staging");
+    r.ctx.copy_resource(&staging, tex);
+    let mapped = r.ctx.map(&staging, 0, 1, 0).expect("map staging");
+    let pitch = mapped.row_pitch as usize;
+    let mut out = Vec::new();
+    for y in 0..h as usize {
+        out.extend_from_slice(unsafe {
+            std::slice::from_raw_parts(mapped.data.add(y * pitch) as *const u32, w as usize)
+        });
+    }
+    r.ctx.unmap(&staging, 0);
+    out
+}
+
+/// The whole way round on WARP, in this process: a "copy" (a device of its own) puts a
+/// frame in a shared texture and publishes it; the window's thread opens the textures
+/// on a device of its own on the same adapter, draws the frame, presents, and signals
+/// the release fence, which the copy's device sees completed.
+#[test]
+fn a_published_frame_is_drawn_and_released() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_POPUP};
+    let class = wide("STATIC");
+    let hwnd = unsafe {
+        CreateWindowExW(
+            0,
+            class.as_ptr(),
+            class.as_ptr(),
+            WS_POPUP,
+            0,
+            0,
+            128,
+            64,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        )
+    };
+    assert!(!hwnd.is_null());
+
+    // The copy's side: WARP, three shared textures (the first cleared red) and two fences.
+    let (dev, ctx) = create_warp_device();
+    let dev5 = dev.query::<ID3D11Device5>().expect("ID3D11Device5");
+    let ctx4 = ctx
+        .query::<ID3D11DeviceContext4>()
+        .expect("ID3D11DeviceContext4");
+    let (w, h) = (32u32, 16u32);
+    let desc = Texture2dDesc {
+        width: w,
+        height: h,
+        mip_levels: 1,
+        array_size: 1,
+        format: 87,
+        sample_count: 1,
+        sample_quality: 0,
         usage: 0,
-        bind: 0x28,
-        cpu: 0,
+        bind_flags: 0x28,
+        cpu_access: 0,
         misc: 0x802,
     };
     let mut textures = Vec::new();
     let mut handles = Vec::new();
     for _ in 0..SLOTS {
-        let mut t = 0usize;
-        assert!(
-            vcall!(
-                dev,
-                5,
-                fn(*const TexDesc, usize, *mut usize) -> i32,
-                &desc,
-                0,
-                &mut t
-            ) >= 0
-        );
-        let r1 = query(t, &IID_IDXGIRESOURCE1);
-        let mut hnd: HANDLE = std::ptr::null_mut();
-        assert!(
-            vcall!(
-                r1,
-                13,
-                fn(usize, u32, usize, *mut HANDLE) -> i32,
-                0,
-                0x8000_0001,
-                0,
-                &mut hnd
-            ) >= 0
-        );
-        release(r1);
+        let t = dev.create_texture_2d(&desc, None).expect("shared texture");
+        let r1 = t.query::<IDXGIResource1>().expect("IDXGIResource1");
+        let hnd = r1
+            .create_shared_handle(0x8000_0001)
+            .expect("shared tex handle");
         textures.push(t);
         handles.push(hnd as usize as u64);
     }
-    let mut rtv = 0usize;
-    assert!(
-        vcall!(
-            dev,
-            9,
-            fn(usize, usize, *mut usize) -> i32,
-            textures[0],
-            0,
-            &mut rtv
-        ) >= 0
-    );
-    vcall!(
-        ctx,
-        50,
-        fn(usize, *const f32) -> (),
-        rtv,
-        [1.0f32, 0.0, 0.0, 1.0].as_ptr()
-    );
-    let mut fences = [0usize; 2];
-    let mut fence_handles = [0u64; 2];
-    for i in 0..2 {
-        assert!(
-            vcall!(
-                dev5,
-                68,
-                fn(u64, u32, *const Guid, *mut usize) -> i32,
-                0,
-                0x2,
-                &IID_ID3D11FENCE,
-                &mut fences[i]
-            ) >= 0
-        );
-        let mut hnd: HANDLE = std::ptr::null_mut();
-        assert!(
-            vcall!(
-                fences[i],
-                7,
-                fn(usize, u32, usize, *mut HANDLE) -> i32,
-                0,
-                0x1000_0000,
-                0,
-                &mut hnd
-            ) >= 0
-        );
-        fence_handles[i] = hnd as usize as u64;
-    }
-    vcall!(ctx4, 147, fn(usize, u64) -> i32, fences[0], 1);
-    vcall!(ctx, 111, fn() -> ());
+    let rtv = dev
+        .create_render_target_view(&textures[0])
+        .expect("slot 0 RTV");
+    ctx.clear_render_target_view(&rtv, &[1.0, 0.0, 0.0, 1.0]);
+    let fences = [
+        dev5.create_fence(0, 0x2).expect("content fence"),
+        dev5.create_fence(0, 0x2).expect("release fence"),
+    ];
+    let fence_handles = [
+        fences[0]
+            .create_shared_handle(0x1000_0000)
+            .expect("content fence handle") as usize as u64,
+        fences[1]
+            .create_shared_handle(0x1000_0000)
+            .expect("release fence handle") as usize as u64,
+    ];
+    ctx4.signal(&fences[0], 1);
+    ctx.flush();
     let ring = RingBlock::create(std::process::id()).expect("a ring block");
     ring.header().publish(1, 0, 1);
 
@@ -328,7 +250,7 @@ fn a_published_frame_is_drawn_and_released() {
     );
     let released = ring.header().released[0].load(Ordering::SeqCst);
     assert!(released > 0, "slot 0's release noted");
-    while vcall!(fences[1], 8, fn() -> u64) < released {
+    while fences[1].completed_value() < released {
         assert!(
             start.elapsed().as_secs() < 10,
             "the copy's device sees the release"
@@ -393,46 +315,26 @@ fn a_published_frame_is_drawn_and_released() {
         pane.opened.is_some(),
         "the textures open on the window's device"
     );
-    let target_desc = TexDesc {
+    let target_desc = Texture2dDesc {
         width: 128,
         height: 64,
-        mips: 1,
-        array: 1,
+        mip_levels: 1,
+        array_size: 1,
         format: 87,
-        samples: 1,
-        quality: 0,
+        sample_count: 1,
+        sample_quality: 0,
         usage: 0,
-        bind: 0x20,
-        cpu: 0,
+        bind_flags: 0x20,
+        cpu_access: 0,
         misc: 0,
     };
-    let mut target = 0usize;
-    assert!(
-        vcall!(
-            r.dev,
-            5,
-            fn(*const TexDesc, usize, *mut usize) -> i32,
-            &target_desc,
-            0,
-            &mut target
-        ) >= 0
-    );
-    let mut trtv = 0usize;
-    assert!(
-        vcall!(
-            r.dev,
-            9,
-            fn(usize, usize, *mut usize) -> i32,
-            target,
-            0,
-            &mut trtv
-        ) >= 0
-    );
+    let target = r.dev.create_texture_2d(&target_desc, None).expect("target");
+    let trtv = r.dev.create_render_target_view(&target).expect("trtv");
     assert_eq!(
-        r.draw(trtv, std::slice::from_mut(&mut pane), &[Some((0, 1))]),
+        r.draw(&trtv, std::slice::from_mut(&mut pane), &[Some((0, 1))]),
         vec![(0, 0)]
     );
-    let px = read(&r, target, 128, 64);
+    let px = read(&r, &target, 128, 64);
     assert_eq!(
         px[40 * 128 / 2 + 64] & 0x00ff_ffff,
         0xff0000,
@@ -446,21 +348,14 @@ fn a_published_frame_is_drawn_and_released() {
         "its top-left pixel"
     );
     drop(pane);
-    for o in [trtv, target] {
-        release(o);
-    }
+    drop(trtv);
+    drop(target);
     drop(r);
     unsafe {
         CloseHandle(event);
         DestroyWindow(hwnd);
     }
-    for o in textures
-        .into_iter()
-        .chain(fences)
-        .chain([rtv, ctx4, dev5, ctx, dev])
-    {
-        release(o);
-    }
+    drop((textures, fences, rtv, ctx4, dev5, ctx, dev));
 }
 
 /// PQ's inverse EOTF: nits to a code value.
@@ -484,154 +379,96 @@ fn half(h: u16) -> f32 {
 }
 
 /// One pixel of `tex` (an R16G16B16A16_FLOAT texture, `w x h`).
-fn read_float(r: &Renderer, tex: usize, w: u32, h: u32, x: u32, y: u32) -> [f32; 4] {
-    let desc = TexDesc {
+fn read_float(
+    r: &Renderer,
+    tex: &ComPtr<ID3D11Texture2D>,
+    w: u32,
+    h: u32,
+    x: u32,
+    y: u32,
+) -> [f32; 4] {
+    let desc = Texture2dDesc {
         width: w,
         height: h,
-        mips: 1,
-        array: 1,
+        mip_levels: 1,
+        array_size: 1,
         format: 10,
-        samples: 1,
-        quality: 0,
+        sample_count: 1,
+        sample_quality: 0,
         usage: 3,
-        bind: 0,
-        cpu: 0x20000,
+        bind_flags: 0,
+        cpu_access: 0x20000,
         misc: 0,
     };
-    let mut staging = 0usize;
-    assert!(
-        vcall!(
-            r.dev,
-            5,
-            fn(*const TexDesc, usize, *mut usize) -> i32,
-            &desc,
-            0,
-            &mut staging
-        ) >= 0
-    );
-    vcall!(r.ctx, 47, fn(usize, usize) -> (), staging, tex);
-    let mut mapped = [0usize; 2];
-    assert!(
-        vcall!(
-            r.ctx,
-            14,
-            fn(usize, u32, u32, u32, *mut [usize; 2]) -> i32,
-            staging,
-            0,
-            1,
-            0,
-            &mut mapped
-        ) >= 0
-    );
-    let pitch = mapped[1] & 0xffff_ffff;
+    let staging = r.dev.create_texture_2d(&desc, None).expect("staging");
+    r.ctx.copy_resource(&staging, tex);
+    let mapped = r.ctx.map(&staging, 0, 1, 0).expect("map staging");
+    let pitch = mapped.row_pitch as usize;
     let p = unsafe {
         std::slice::from_raw_parts(
-            (mapped[0] + y as usize * pitch + x as usize * 8) as *const u16,
+            mapped.data.add(y as usize * pitch + x as usize * 8) as *const u16,
             4,
         )
     };
     let out = [half(p[0]), half(p[1]), half(p[2]), half(p[3])];
-    vcall!(r.ctx, 15, fn(usize, u32) -> (), staging, 0);
-    release(staging);
+    r.ctx.unmap(&staging, 0);
     out
+}
+
+struct SharedTestObjects {
+    _textures: Vec<ComPtr<ID3D11Texture2D>>,
+    fences: [ComPtr<ID3D11Fence>; 2],
 }
 
 /// A "copy's" set of shared textures in `format`, each cleared to `color`, and its
 /// fences, on WARP device `dev`: what a hook reports.
 fn shared_set(
-    dev: usize,
-    ctx: usize,
+    dev: &ComPtr<ID3D11Device>,
+    ctx: &ComPtr<ID3D11DeviceContext>,
     format: u32,
     color: [f32; 4],
     color_space: u32,
-) -> (SurfaceMsg, Vec<usize>) {
-    const IID_IDXGIRESOURCE1: Guid = Guid(
-        0x30961379,
-        0x4609,
-        0x4a41,
-        [0x99, 0x8e, 0x54, 0xfe, 0x56, 0x7e, 0xe0, 0xc1],
-    );
-    let dev5 = query(dev, &IID_ID3D11DEVICE5);
+) -> (SurfaceMsg, SharedTestObjects) {
+    let dev5 = dev.query::<ID3D11Device5>().expect("ID3D11Device5");
     let (w, h) = (16u32, 16u32);
-    let desc = TexDesc {
+    let desc = Texture2dDesc {
         width: w,
         height: h,
-        mips: 1,
-        array: 1,
+        mip_levels: 1,
+        array_size: 1,
         format,
-        samples: 1,
-        quality: 0,
+        sample_count: 1,
+        sample_quality: 0,
         usage: 0,
-        bind: 0x28,
-        cpu: 0,
+        bind_flags: 0x28,
+        cpu_access: 0,
         misc: 0x802,
     };
-    let (mut objects, mut handles) = (Vec::new(), Vec::new());
+    let (mut textures, mut handles) = (Vec::new(), Vec::new());
     for _ in 0..SLOTS {
-        let mut t = 0usize;
-        assert!(
-            vcall!(
-                dev,
-                5,
-                fn(*const TexDesc, usize, *mut usize) -> i32,
-                &desc,
-                0,
-                &mut t
-            ) >= 0,
-            "a shared texture in format {format}"
-        );
-        let mut rtv = 0usize;
-        assert!(vcall!(dev, 9, fn(usize, usize, *mut usize) -> i32, t, 0, &mut rtv) >= 0);
-        vcall!(ctx, 50, fn(usize, *const f32) -> (), rtv, color.as_ptr());
-        release(rtv);
-        let r1 = query(t, &IID_IDXGIRESOURCE1);
-        let mut hnd: HANDLE = std::ptr::null_mut();
-        assert!(
-            vcall!(
-                r1,
-                13,
-                fn(usize, u32, usize, *mut HANDLE) -> i32,
-                0,
-                0x8000_0001,
-                0,
-                &mut hnd
-            ) >= 0
-        );
-        release(r1);
-        objects.push(t);
+        let t = dev
+            .create_texture_2d(&desc, None)
+            .unwrap_or_else(|hr| panic!("a shared texture in format {format}: {hr:#x}"));
+        let rtv = dev.create_render_target_view(&t).expect("shared RTV");
+        ctx.clear_render_target_view(&rtv, &color);
+        let r1 = t.query::<IDXGIResource1>().expect("IDXGIResource1");
+        let hnd = r1.create_shared_handle(0x8000_0001).expect("shared handle");
+        textures.push(t);
         handles.push(hnd as usize as u64);
     }
-    let mut fence_handles = [0u64; 2];
-    for fh in &mut fence_handles {
-        let mut f = 0usize;
-        assert!(
-            vcall!(
-                dev5,
-                68,
-                fn(u64, u32, *const Guid, *mut usize) -> i32,
-                0,
-                0x2,
-                &IID_ID3D11FENCE,
-                &mut f
-            ) >= 0
-        );
-        let mut hnd: HANDLE = std::ptr::null_mut();
-        assert!(
-            vcall!(
-                f,
-                7,
-                fn(usize, u32, usize, *mut HANDLE) -> i32,
-                0,
-                0x1000_0000,
-                0,
-                &mut hnd
-            ) >= 0
-        );
-        *fh = hnd as usize as u64;
-        objects.push(f);
-    }
-    release(dev5);
-    vcall!(ctx, 111, fn() -> ());
+    let fences = [
+        dev5.create_fence(0, 0x2).expect("content fence"),
+        dev5.create_fence(0, 0x2).expect("release fence"),
+    ];
+    let fence_handles = [
+        fences[0]
+            .create_shared_handle(0x1000_0000)
+            .expect("content fence handle") as usize as u64,
+        fences[1]
+            .create_shared_handle(0x1000_0000)
+            .expect("release fence handle") as usize as u64,
+    ];
+    ctx.flush();
     let m = SurfaceMsg {
         pid: std::process::id(),
         generation: 1,
@@ -646,17 +483,23 @@ fn shared_set(
         pixels: None,
         stride: 0,
     };
-    (m, objects)
+    (
+        m,
+        SharedTestObjects {
+            _textures: textures,
+            fences,
+        },
+    )
 }
 
 /// Pane `set` of `sets` drawn into a new 16x16 target in `format` for `display`.
 fn draw_for(
     r: &mut Renderer,
-    sets: &[(SurfaceMsg, Vec<usize>)],
+    sets: &[(SurfaceMsg, SharedTestObjects)],
     format: u32,
     display: Display,
     set: usize,
-) -> usize {
+) -> ComPtr<ID3D11Texture2D> {
     r.display = display;
     r.params = None;
     let s = Arc::new(surface_again(&sets[set].0));
@@ -688,47 +531,26 @@ fn draw_for(
     };
     pane.opened = r.open(&s);
     assert!(pane.opened.is_some(), "set {set} opens");
-    let desc = TexDesc {
+    let desc = Texture2dDesc {
         width: 16,
         height: 16,
-        mips: 1,
-        array: 1,
+        mip_levels: 1,
+        array_size: 1,
         format,
-        samples: 1,
-        quality: 0,
+        sample_count: 1,
+        sample_quality: 0,
         usage: 0,
-        bind: 0x20,
-        cpu: 0,
+        bind_flags: 0x20,
+        cpu_access: 0,
         misc: 0,
     };
-    let mut t = 0usize;
-    assert!(
-        vcall!(
-            r.dev,
-            5,
-            fn(*const TexDesc, usize, *mut usize) -> i32,
-            &desc,
-            0,
-            &mut t
-        ) >= 0
-    );
-    let mut rtv = 0usize;
-    assert!(
-        vcall!(
-            r.dev,
-            9,
-            fn(usize, usize, *mut usize) -> i32,
-            t,
-            0,
-            &mut rtv
-        ) >= 0
-    );
+    let t = r.dev.create_texture_2d(&desc, None).expect("target tex");
+    let rtv = r.dev.create_render_target_view(&t).expect("target rtv");
     assert_eq!(
-        r.draw(rtv, std::slice::from_mut(&mut pane), &[Some((0, 0))])
+        r.draw(&rtv, std::slice::from_mut(&mut pane), &[Some((0, 0))])
             .len(),
         1
     );
-    release(rtv);
     t
 }
 
@@ -764,57 +586,27 @@ fn hdr10_and_sdr_frames_on_hdr_and_sdr_displays() {
             std::ptr::null(),
         )
     };
-    type Create = unsafe extern "system" fn(
-        usize,
-        u32,
-        usize,
-        u32,
-        *const u32,
-        u32,
-        u32,
-        *mut usize,
-        *mut u32,
-        *mut usize,
-    ) -> i32;
-    let create: Create =
-        unsafe { std::mem::transmute(system_proc("d3d11.dll", c"D3D11CreateDevice").unwrap()) };
-    let (mut dev, mut fl, mut ctx) = (0usize, 0u32, 0usize);
-    assert!(
-        unsafe {
-            create(
-                0,
-                5,
-                0,
-                0x20,
-                std::ptr::null(),
-                0,
-                7,
-                &mut dev,
-                &mut fl,
-                &mut ctx,
-            )
-        } >= 0
-    );
+    let (dev, ctx) = create_warp_device();
 
     let grey100 = pq(100.0);
     let sets = [
         shared_set(
-            dev,
-            ctx,
+            &dev,
+            &ctx,
             24,
             [grey100, grey100, grey100, 1.0],
             COLOR_SPACE_HDR10,
         ),
-        shared_set(dev, ctx, 24, [grey100, 0.0, 0.0, 1.0], COLOR_SPACE_HDR10),
+        shared_set(&dev, &ctx, 24, [grey100, 0.0, 0.0, 1.0], COLOR_SPACE_HDR10),
         shared_set(
-            dev,
-            ctx,
+            &dev,
+            &ctx,
             24,
             [pq(203.0), pq(203.0), pq(203.0), 1.0],
             COLOR_SPACE_HDR10,
         ),
-        shared_set(dev, ctx, 87, [0.5, 0.5, 0.5, 1.0], COLOR_SPACE_SRGB),
-        shared_set(dev, ctx, 10, [2.5, 2.5, 2.5, 1.0], COLOR_SPACE_SCRGB),
+        shared_set(&dev, &ctx, 87, [0.5, 0.5, 0.5, 1.0], COLOR_SPACE_SRGB),
+        shared_set(&dev, &ctx, 10, [2.5, 2.5, 2.5, 1.0], COLOR_SPACE_SCRGB),
     ];
     let mut r = Renderer::new(
         hwnd,
@@ -829,59 +621,47 @@ fn hdr10_and_sdr_frames_on_hdr_and_sdr_displays() {
 
     // An HDR display (scRGB, 1.0 = 80 nits).
     let t = draw_for(&mut r, &sets, 10, hdr, 0);
-    let p = read_float(&r, t, 16, 16, 8, 8);
+    let p = read_float(&r, &t, 16, 16, 8, 8);
     for c in &p[..3] {
         near(*c, 100.0 / 80.0, "100-nit grey");
     }
-    release(t);
     let t = draw_for(&mut r, &sets, 10, hdr, 1);
-    let p = read_float(&r, t, 16, 16, 8, 8);
+    let p = read_float(&r, &t, 16, 16, 8, 8);
     near(p[0], 1.660_491 * 100.0 / 80.0, "BT.2020 red's red");
     near(
         p[1],
         -0.124_55 * 100.0 / 80.0,
         "BT.2020 red's green, out of gamut",
     );
-    release(t);
     let t = draw_for(&mut r, &sets, 10, hdr, 3);
     near(
-        read_float(&r, t, 16, 16, 8, 8)[1],
+        read_float(&r, &t, 16, 16, 8, 8)[1],
         0.215_86 * 2.5,
         "SDR grey at SDR white",
     );
-    release(t);
     let t = draw_for(&mut r, &sets, 10, hdr, 4);
-    near(read_float(&r, t, 16, 16, 8, 8)[2], 2.5, "scRGB as it is");
-    release(t);
+    near(read_float(&r, &t, 16, 16, 8, 8)[2], 2.5, "scRGB as it is");
 
     // An SDR display (sRGB-encoded BGRA).
-    let px = |r: &Renderer, t: usize| read(r, t, 16, 16)[8 * 16 + 8];
+    let px = |r: &Renderer, t: &ComPtr<ID3D11Texture2D>| read(r, t, 16, 16)[8 * 16 + 8];
     let t = draw_for(&mut r, &sets, 87, Display::SDR, 2);
-    let g = (px(&r, t) >> 8) & 0xff;
+    let g = (px(&r, &t) >> 8) & 0xff;
     assert!(
         (242..=245).contains(&g),
         "203-nit grey rolled off just under white: {g}"
     );
-    release(t);
     let t = draw_for(&mut r, &sets, 87, Display::SDR, 3);
-    assert_eq!(px(&r, t) & 0x00ff_ffff, 0x80_8080, "SDR as it is");
-    release(t);
+    assert_eq!(px(&r, &t) & 0x00ff_ffff, 0x80_8080, "SDR as it is");
     let t = draw_for(&mut r, &sets, 87, Display::SDR, 0);
-    let g = (px(&r, t) >> 8) & 0xff;
+    let g = (px(&r, &t) >> 8) & 0xff;
     assert!(
         (183..=189).contains(&g),
         "100-nit grey, under the knee: {g}"
     );
-    release(t);
+    drop(t);
 
     drop(r);
-    for (_, objects) in sets {
-        for o in objects {
-            release(o);
-        }
-    }
-    release(ctx);
-    release(dev);
+    drop((sets, ctx, dev));
     unsafe { DestroyWindow(hwnd) };
 }
 
@@ -968,90 +748,49 @@ fn a_pixel_file_pane_is_uploaded_and_drawn() {
     assert!(o.pixels);
     r.upload(o, 1, 5);
     assert_eq!(o.uploaded, Some((1, 5)));
-    let desc = TexDesc {
+    let desc = Texture2dDesc {
         width: 16,
         height: 16,
-        mips: 1,
-        array: 1,
+        mip_levels: 1,
+        array_size: 1,
         format: 87,
-        samples: 1,
-        quality: 0,
+        sample_count: 1,
+        sample_quality: 0,
         usage: 0,
-        bind: 0x20,
-        cpu: 0,
+        bind_flags: 0x20,
+        cpu_access: 0,
         misc: 0,
     };
-    let mut t = 0usize;
-    assert!(
-        vcall!(
-            r.dev,
-            5,
-            fn(*const TexDesc, usize, *mut usize) -> i32,
-            &desc,
-            0,
-            &mut t
-        ) >= 0
-    );
-    let mut rtv = 0usize;
-    assert!(
-        vcall!(
-            r.dev,
-            9,
-            fn(usize, usize, *mut usize) -> i32,
-            t,
-            0,
-            &mut rtv
-        ) >= 0
-    );
+    let t = r.dev.create_texture_2d(&desc, None).expect("target tex");
+    let rtv = r.dev.create_render_target_view(&t).expect("target rtv");
     // Simulate an injected OSD (such as RTSS) leaving scissor + cull + zero write mask
     // dirty on the D3D11 context before `draw`: `draw` must rebind its own state.
     let mut bad_blend_desc = [0u32; 2 + 8 * 8];
     bad_blend_desc[9] = 0; // RenderTargetWriteMask = 0 (blocks all writes)
     let bad_raster_desc: [u32; 10] = [3, 3, 0, 0, 0, 0, 1, 1, 0, 0]; // CULL_BACK + ScissorEnable = TRUE
-    let (mut bad_blend, mut bad_raster) = (0usize, 0usize);
-    assert!(
-        vcall!(
-            r.dev,
-            20,
-            fn(*const u32, *mut usize) -> i32,
-            bad_blend_desc.as_ptr(),
-            &mut bad_blend
-        ) >= 0
-    );
-    assert!(
-        vcall!(
-            r.dev,
-            22,
-            fn(*const u32, *mut usize) -> i32,
-            bad_raster_desc.as_ptr(),
-            &mut bad_raster
-        ) >= 0
-    );
+    let bad_blend = r
+        .dev
+        .create_blend_state(&bad_blend_desc)
+        .expect("bad blend");
+    let bad_raster = r
+        .dev
+        .create_rasterizer_state(&bad_raster_desc)
+        .expect("bad raster");
     let empty_scissor = [0i32; 4];
-    vcall!(
-        r.ctx,
-        35,
-        fn(usize, *const f32, u32) -> (),
-        bad_blend,
-        [0f32; 4].as_ptr(),
-        0
-    );
-    vcall!(r.ctx, 43, fn(usize) -> (), bad_raster);
-    vcall!(r.ctx, 45, fn(u32, *const [i32; 4]) -> (), 1, &empty_scissor);
+    r.ctx.om_set_blend_state(Some(&bad_blend), &[0.0; 4], 0);
+    r.ctx.rs_set_state(Some(&bad_raster));
+    r.ctx.rs_set_scissor_rect(Some(&empty_scissor));
 
     assert_eq!(
-        r.draw(rtv, std::slice::from_mut(&mut pane), &[Some((1, 0))]),
+        r.draw(&rtv, std::slice::from_mut(&mut pane), &[Some((1, 0))]),
         vec![(0, 1)]
     );
     assert_eq!(
-        read(&r, t, 16, 16)[8 * 16 + 8] & 0x00ff_ffff,
+        read(&r, &t, 16, 16)[8 * 16 + 8] & 0x00ff_ffff,
         0xff0000,
         "red from slot 1 even after dirty D3D11 state"
     );
-    release(bad_raster);
-    release(bad_blend);
-    release(rtv);
-    release(t);
+    drop((bad_raster, bad_blend, rtv, t));
     drop(pane);
     drop(r);
     drop(s);
@@ -1184,50 +923,20 @@ fn typed_srgb_shared_textures_render_without_double_decode() {
             std::ptr::null(),
         )
     };
-    type Create = unsafe extern "system" fn(
-        usize,
-        u32,
-        usize,
-        u32,
-        *const u32,
-        u32,
-        u32,
-        *mut usize,
-        *mut u32,
-        *mut usize,
-    ) -> i32;
-    let create: Create =
-        unsafe { std::mem::transmute(system_proc("d3d11.dll", c"D3D11CreateDevice").unwrap()) };
-    let (mut dev, mut fl, mut ctx) = (0usize, 0u32, 0usize);
-    assert!(
-        unsafe {
-            create(
-                0,
-                5,
-                0,
-                0x20,
-                std::ptr::null(),
-                0,
-                7,
-                &mut dev,
-                &mut fl,
-                &mut ctx,
-            )
-        } >= 0
-    );
+    let (dev, ctx) = create_warp_device();
 
     // Linear 0.21586 hardware-encodes to sRGB 0.5 (0x80) when cleared via an _SRGB RTV.
     let sets = [
         shared_set(
-            dev,
-            ctx,
+            &dev,
+            &ctx,
             29,
             [0.215_86, 0.215_86, 0.215_86, 1.0],
             COLOR_SPACE_SRGB,
         ),
         shared_set(
-            dev,
-            ctx,
+            &dev,
+            &ctx,
             91,
             [0.215_86, 0.215_86, 0.215_86, 1.0],
             COLOR_SPACE_SRGB,
@@ -1247,29 +956,21 @@ fn typed_srgb_shared_textures_render_without_double_decode() {
     for (idx, label) in [(0, "R8G8B8A8_UNORM_SRGB"), (1, "B8G8R8A8_UNORM_SRGB")] {
         // SDR display: linear sample re-encoded to sRGB 0x80 (not dark linear ~0x37).
         let t_sdr = draw_for(&mut r, &sets, 87, Display::SDR, idx);
-        let px = read(&r, t_sdr, 16, 16)[8 * 16 + 8];
+        let px = read(&r, &t_sdr, 16, 16)[8 * 16 + 8];
         let g = (px >> 8) & 0xff;
         assert!(
             (126..=130).contains(&g),
             "{label} on SDR display: got {g:#x}, expected ~0x80"
         );
-        release(t_sdr);
 
         // HDR display: linear sample scaled directly by sdr_white (no double srgb_decode).
         let t_hdr = draw_for(&mut r, &sets, 10, hdr, idx);
-        let p = read_float(&r, t_hdr, 16, 16, 8, 8);
+        let p = read_float(&r, &t_hdr, 16, 16, 8, 8);
         near(p[1], 0.215_86 * 2.5, label);
-        release(t_hdr);
     }
 
     drop(r);
-    for (_, objects) in sets {
-        for o in objects {
-            release(o);
-        }
-    }
-    release(ctx);
-    release(dev);
+    drop((sets, ctx, dev));
     unsafe { DestroyWindow(hwnd) };
 }
 
@@ -1331,41 +1032,21 @@ fn cas_upscaling_sharpens_edges_and_can_be_disabled() {
     };
     let mut r = Renderer::new(hwnd, default_luid().expect("adapter")).expect("renderer");
     r.display = Display::SDR;
-    let desc = TexDesc {
+    let desc = Texture2dDesc {
         width: 32,
         height: 32,
-        mips: 1,
-        array: 1,
+        mip_levels: 1,
+        array_size: 1,
         format: 87,
-        samples: 1,
-        quality: 0,
+        sample_count: 1,
+        sample_quality: 0,
         usage: 0,
-        bind: 0x20,
-        cpu: 0,
+        bind_flags: 0x20,
+        cpu_access: 0,
         misc: 0,
     };
-    let mut target = 0usize;
-    assert!(
-        vcall!(
-            r.dev,
-            5,
-            fn(*const TexDesc, usize, *mut usize) -> i32,
-            &desc,
-            0,
-            &mut target
-        ) >= 0
-    );
-    let mut rtv = 0usize;
-    assert!(
-        vcall!(
-            r.dev,
-            9,
-            fn(usize, usize, *mut usize) -> i32,
-            target,
-            0,
-            &mut rtv
-        ) >= 0
-    );
+    let target = r.dev.create_texture_2d(&desc, None).expect("target");
+    let rtv = r.dev.create_render_target_view(&target).expect("rtv");
 
     let mut pane = Pane {
         opened: r.open(&s),
@@ -1399,13 +1080,13 @@ fn cas_upscaling_sharpens_edges_and_can_be_disabled() {
         hud: None,
         preview: false,
     };
-    r.draw(rtv, std::slice::from_mut(&mut pane), &[Some((0, 0))]);
-    let plain = read(&r, target, 32, 32);
+    r.draw(&rtv, std::slice::from_mut(&mut pane), &[Some((0, 0))]);
+    let plain = read(&r, &target, 32, 32);
 
     // Draw with CAS ON.
     pane.draw.sharpen = true;
-    r.draw(rtv, std::slice::from_mut(&mut pane), &[Some((0, 0))]);
-    let sharp = read(&r, target, 32, 32);
+    r.draw(&rtv, std::slice::from_mut(&mut pane), &[Some((0, 0))]);
+    let sharp = read(&r, &target, 32, 32);
 
     // Check mid-row pixels across the vertical edge: every pixel stays bounded in [40, 215],
     // and the transition pixels just left/right of the seam become sharper (higher contrast).
@@ -1424,9 +1105,7 @@ fn cas_upscaling_sharpens_edges_and_can_be_disabled() {
         "CAS increased edge contrast ({sharp_diff} vs {plain_diff})"
     );
 
-    release(rtv);
-    release(target);
-    drop(pane);
+    drop((rtv, target, pane));
     drop(r);
     drop(s);
     unsafe { DestroyWindow(hwnd) };
@@ -1510,40 +1189,12 @@ fn unready_content_fence_falls_back_to_previous_slot_without_stalling() {
             std::ptr::null(),
         )
     };
-    type Create = unsafe extern "system" fn(
-        usize,
-        u32,
-        usize,
-        u32,
-        *const u32,
-        u32,
-        u32,
-        *mut usize,
-        *mut u32,
-        *mut usize,
-    ) -> i32;
-    let create: Create =
-        unsafe { std::mem::transmute(system_proc("d3d11.dll", c"D3D11CreateDevice").unwrap()) };
-    let (mut dev, mut fl, mut ctx) = (0usize, 0u32, 0usize);
-    assert!(
-        unsafe {
-            create(
-                0,
-                5,
-                0,
-                0x20,
-                std::ptr::null(),
-                0,
-                7,
-                &mut dev,
-                &mut fl,
-                &mut ctx,
-            )
-        } >= 0
-    );
-    let ctx4 = query(ctx, &IID_ID3D11DEVICECONTEXT4);
-    let (m, objects) = shared_set(dev, ctx, 87, [0.0, 1.0, 0.0, 1.0], 0);
-    let content_fence = objects[SLOTS];
+    let (dev, ctx) = create_warp_device();
+    let ctx4 = ctx
+        .query::<ID3D11DeviceContext4>()
+        .expect("ID3D11DeviceContext4");
+    let (m, objects) = shared_set(&dev, &ctx, 87, [0.0, 1.0, 0.0, 1.0], 0);
+    let content_fence = &objects.fences[0];
 
     let surface = Arc::new(surface_again(&m));
     let ring = RingBlock::create(std::process::id()).expect("ring block");
@@ -1581,8 +1232,8 @@ fn unready_content_fence_falls_back_to_previous_slot_without_stalling() {
 
     // Frame 1 in slot 0: signal content fence to 1 and wait for completion via `frames`.
     ring.header().publish(1, 0, 1);
-    vcall!(ctx4, 147, fn(usize, u64) -> i32, content_fence, 1);
-    vcall!(ctx, 111, fn() -> ());
+    ctx4.signal(content_fence, 1);
+    ctx.flush();
     if !any_fresh(std::slice::from_mut(&mut pane), frames) {
         assert_eq!(unsafe { WaitForSingleObject(frames, 1000) }, WAIT_OBJECT_0);
     }
@@ -1639,8 +1290,8 @@ fn unready_content_fence_falls_back_to_previous_slot_without_stalling() {
     // Once the producer signals content fence to 2 (while Frame 3 in slot 2 is STILL
     // in flight!), `frames` wakes immediately and completed slot 1 is taken without
     // being starved by pipelined slot 2.
-    vcall!(ctx4, 147, fn(usize, u64) -> i32, content_fence, 2);
-    vcall!(ctx, 111, fn() -> ());
+    ctx4.signal(content_fence, 2);
+    ctx.flush();
     assert_eq!(
         unsafe { WaitForSingleObject(frames, 1000) },
         WAIT_OBJECT_0,
@@ -1655,8 +1306,8 @@ fn unready_content_fence_falls_back_to_previous_slot_without_stalling() {
     assert_eq!(ring.header().reading.load(Ordering::SeqCst), (1 << 32) | 1);
 
     // Now Frame 3 completes -> `frames` wakes and slot 2 is taken.
-    vcall!(ctx4, 147, fn(usize, u64) -> i32, content_fence, 3);
-    vcall!(ctx, 111, fn() -> ());
+    ctx4.signal(content_fence, 3);
+    ctx.flush();
     assert_eq!(
         unsafe { WaitForSingleObject(frames, 1000) },
         WAIT_OBJECT_0,
@@ -1670,24 +1321,19 @@ fn unready_content_fence_falls_back_to_previous_slot_without_stalling() {
     assert_eq!(taken, vec![true]);
     assert_eq!(ring.header().reading.load(Ordering::SeqCst), (1 << 32) | 2);
     if system_proc("dcomp.dll", c"DCompositionCreateDevice").is_some() {
-        assert_ne!(
-            r.dcomp_dev, 0,
+        assert!(
+            r.dcomp_dev.is_some(),
             "DirectComposition device bound when dcomp.dll is present"
         );
-        assert_ne!(r.dcomp_target, 0);
-        assert_ne!(r.dcomp_visual, 0);
+        assert!(r.dcomp_target.is_some());
+        assert!(r.dcomp_visual.is_some());
     }
 
     drop(pane);
     drop(r);
     drop(surface);
     unsafe { CloseHandle(frames) };
-    for o in objects {
-        release(o);
-    }
-    release(ctx4);
-    release(ctx);
-    release(dev);
+    drop((objects, ctx4, ctx, dev));
     unsafe { DestroyWindow(hwnd) };
 }
 
@@ -1742,10 +1388,10 @@ fn swap_chain_switches_between_dcomp_and_hwnd_flip_cleanly() {
     assert!(!hwnd.is_null());
     let mut r =
         Renderer::new_with_mode(hwnd, default_luid().expect("an adapter"), true).expect("renderer");
-    let orig_dev = r.dev;
+    let orig_dev = r.dev.as_raw();
     if system_proc("dcomp.dll", c"DCompositionCreateDevice").is_some() {
         assert!(r.composition, "starts in DirectComposition mode");
-        assert_ne!(r.dcomp_dev, 0);
+        assert!(r.dcomp_dev.is_some());
     }
     // Switch to opaque HWND flip-model swap chain.
     assert!(
@@ -1753,9 +1399,10 @@ fn swap_chain_switches_between_dcomp_and_hwnd_flip_cleanly() {
         "switching to HWND flip-model swap chain must succeed"
     );
     assert!(!r.composition);
-    assert_eq!(r.dcomp_dev, 0);
+    assert!(r.dcomp_dev.is_none());
     assert_eq!(
-        r.dev, orig_dev,
+        r.dev.as_raw(),
+        orig_dev,
         "D3D11 device stays alive across swap chain switch"
     );
     assert!(
@@ -1763,7 +1410,11 @@ fn swap_chain_switches_between_dcomp_and_hwnd_flip_cleanly() {
         "backbuffer RTV ready on HWND flip swap chain"
     );
     let (interval, flags) = present_args(0, r.composition, r.allow_tearing);
-    let hr = vcall!(r.swap, 8, fn(u32, u32) -> i32, interval, flags);
+    let hr = r
+        .swap
+        .as_ref()
+        .expect("swap chain")
+        .present(interval, flags);
     assert!(
         hr >= 0,
         "Present({interval}, {flags:#x}) on HWND flip swap chain failed: {hr:#x}"
@@ -1776,8 +1427,8 @@ fn swap_chain_switches_between_dcomp_and_hwnd_flip_cleanly() {
             "switching back to DirectComposition must succeed"
         );
         assert!(r.composition);
-        assert_ne!(r.dcomp_dev, 0);
-        assert_eq!(r.dev, orig_dev);
+        assert!(r.dcomp_dev.is_some());
+        assert_eq!(r.dev.as_raw(), orig_dev);
         assert!(
             r.target(None).is_some(),
             "backbuffer RTV ready on DirectComposition swap chain"
@@ -1788,7 +1439,7 @@ fn swap_chain_switches_between_dcomp_and_hwnd_flip_cleanly() {
             "DirectComposition target_size_override resizes independently of HWND"
         );
         assert_eq!(r.size, (128, 96));
-        let hr = vcall!(r.swap, 8, fn(u32, u32) -> i32, 1, 0);
+        let hr = r.swap.as_ref().expect("swap chain").present(1, 0);
         assert!(
             hr >= 0,
             "Present(1, 0) on DirectComposition failed: {hr:#x}"
@@ -2179,40 +1830,12 @@ fn healthy_single_in_flight_frame_pipelines_on_gpu_without_backwards_regression(
             std::ptr::null(),
         )
     };
-    type Create = unsafe extern "system" fn(
-        usize,
-        u32,
-        usize,
-        u32,
-        *const u32,
-        u32,
-        u32,
-        *mut usize,
-        *mut u32,
-        *mut usize,
-    ) -> i32;
-    let create: Create =
-        unsafe { std::mem::transmute(system_proc("d3d11.dll", c"D3D11CreateDevice").unwrap()) };
-    let (mut dev, mut fl, mut ctx) = (0usize, 0u32, 0usize);
-    assert!(
-        unsafe {
-            create(
-                0,
-                5,
-                0,
-                0x20,
-                std::ptr::null(),
-                0,
-                7,
-                &mut dev,
-                &mut fl,
-                &mut ctx,
-            )
-        } >= 0
-    );
-    let ctx4 = query(ctx, &IID_ID3D11DEVICECONTEXT4);
-    let (m, objects) = shared_set(dev, ctx, 87, [0.0, 1.0, 0.0, 1.0], 0);
-    let content_fence = objects[SLOTS];
+    let (dev, ctx) = create_warp_device();
+    let ctx4 = ctx
+        .query::<ID3D11DeviceContext4>()
+        .expect("ID3D11DeviceContext4");
+    let (m, objects) = shared_set(&dev, &ctx, 87, [0.0, 1.0, 0.0, 1.0], 0);
+    let content_fence = &objects.fences[0];
 
     let surface = Arc::new(surface_again(&m));
     let ring = RingBlock::create(std::process::id()).expect("ring block");
@@ -2250,8 +1873,8 @@ fn healthy_single_in_flight_frame_pipelines_on_gpu_without_backwards_regression(
 
     // Frame 1 (slot 0, ready=1) completes on GPU first (`done == 1`).
     ring.header().publish(1, 0, 1);
-    vcall!(ctx4, 147, fn(usize, u64) -> i32, content_fence, 1);
-    vcall!(ctx, 111, fn() -> ());
+    ctx4.signal(content_fence, 1);
+    ctx.flush();
     if !any_fresh(std::slice::from_mut(&mut pane), frames) {
         assert_eq!(unsafe { WaitForSingleObject(frames, 1000) }, WAIT_OBJECT_0);
     }
@@ -2300,8 +1923,8 @@ fn healthy_single_in_flight_frame_pipelines_on_gpu_without_backwards_regression(
 
     // Once fence 2 completes (`done == 2`), Frame 3 (ready=3) is now 1 frame in flight and
     // pipelines cleanly with GPU fence value `3`.
-    vcall!(ctx4, 147, fn(usize, u64) -> i32, content_fence, 2);
-    vcall!(ctx, 111, fn() -> ());
+    ctx4.signal(content_fence, 2);
+    ctx.flush();
     assert_eq!(
         unsafe { WaitForSingleObject(frames, 1000) },
         WAIT_OBJECT_0,
@@ -2316,8 +1939,8 @@ fn healthy_single_in_flight_frame_pipelines_on_gpu_without_backwards_regression(
 
     // Putting the pane into stall cooldown forces strict CPU completion until cooldown clears.
     pane.opened.as_mut().unwrap().stall_cooldown = STALL_COOLDOWN_PRESENTS;
-    vcall!(ctx4, 147, fn(usize, u64) -> i32, content_fence, 3);
-    vcall!(ctx, 111, fn() -> ());
+    ctx4.signal(content_fence, 3);
+    ctx.flush();
     while content_completed(pane.opened.as_ref().unwrap()) < Some(3) {
         std::thread::yield_now();
     }
@@ -2331,12 +1954,7 @@ fn healthy_single_in_flight_frame_pipelines_on_gpu_without_backwards_regression(
     drop(r);
     drop(surface);
     unsafe { CloseHandle(frames) };
-    for o in objects {
-        release(o);
-    }
-    release(ctx4);
-    release(ctx);
-    release(dev);
+    drop((objects, ctx4, ctx, dev));
     unsafe { DestroyWindow(hwnd) };
 }
 
@@ -2375,14 +1993,14 @@ fn dynamic_hud_and_toast_textures_reuse_allocation_when_size_matches() {
     };
     pane.draw.hud = Some(mk(16, 8, 0x40));
     let srv1 = r.sync_hud_tex(&mut pane).expect("initial hud srv");
-    let tex1 = pane.hud_tex.as_ref().unwrap().tex;
+    let tex1 = pane.hud_tex.as_ref().unwrap().tex.as_raw();
 
     // New bitmap with identical dimensions updates in place via Map(WRITE_DISCARD).
     pane.draw.hud = Some(mk(16, 8, 0x80));
     let srv2 = r.sync_hud_tex(&mut pane).expect("updated hud srv");
     assert_eq!(srv2, srv1, "SRV reused in place when dimensions match");
     assert_eq!(
-        pane.hud_tex.as_ref().unwrap().tex,
+        pane.hud_tex.as_ref().unwrap().tex.as_raw(),
         tex1,
         "D3D11 texture reused in place"
     );
@@ -2390,7 +2008,7 @@ fn dynamic_hud_and_toast_textures_reuse_allocation_when_size_matches() {
     // Different dimensions reallocate texture and SRV cleanly.
     pane.draw.hud = Some(mk(24, 8, 0xc0));
     let srv3 = r.sync_hud_tex(&mut pane).expect("resized hud srv");
-    assert_ne!(srv3, 0);
+    assert_ne!(srv3.as_raw(), 0);
     assert_eq!(pane.hud_tex.as_ref().unwrap().width, 24);
 
     drop(pane);
@@ -2485,40 +2103,12 @@ fn waitable_timeout_sets_stall_cooldown_and_previous_preserves_pending_fence() {
             std::ptr::null(),
         )
     };
-    type Create = unsafe extern "system" fn(
-        usize,
-        u32,
-        usize,
-        u32,
-        *const u32,
-        u32,
-        u32,
-        *mut usize,
-        *mut u32,
-        *mut usize,
-    ) -> i32;
-    let create: Create =
-        unsafe { std::mem::transmute(system_proc("d3d11.dll", c"D3D11CreateDevice").unwrap()) };
-    let (mut dev, mut fl, mut ctx) = (0usize, 0u32, 0usize);
-    assert!(
-        unsafe {
-            create(
-                0,
-                5,
-                0,
-                0x20,
-                std::ptr::null(),
-                0,
-                7,
-                &mut dev,
-                &mut fl,
-                &mut ctx,
-            )
-        } >= 0
-    );
-    let ctx4 = query(ctx, &IID_ID3D11DEVICECONTEXT4);
-    let (m, objects) = shared_set(dev, ctx, 87, [0.0, 1.0, 0.0, 1.0], 0);
-    let content_fence = objects[SLOTS];
+    let (dev, ctx) = create_warp_device();
+    let ctx4 = ctx
+        .query::<ID3D11DeviceContext4>()
+        .expect("ID3D11DeviceContext4");
+    let (m, objects) = shared_set(&dev, &ctx, 87, [0.0, 1.0, 0.0, 1.0], 0);
+    let content_fence = &objects.fences[0];
 
     let surface = Arc::new(surface_again(&m));
     let ring = RingBlock::create(std::process::id()).expect("ring block");
@@ -2556,8 +2146,8 @@ fn waitable_timeout_sets_stall_cooldown_and_previous_preserves_pending_fence() {
 
     // Frame 1 completes (`done == 1`), then Frame 2 pipelines (`last_submitted_fence == 2`).
     ring.header().publish(1, 0, 1);
-    vcall!(ctx4, 147, fn(usize, u64) -> i32, content_fence, 1);
-    vcall!(ctx, 111, fn() -> ());
+    ctx4.signal(content_fence, 1);
+    ctx.flush();
     while content_completed(pane.opened.as_ref().unwrap()) < Some(1) {
         std::thread::yield_now();
     }
@@ -2593,8 +2183,8 @@ fn waitable_timeout_sets_stall_cooldown_and_previous_preserves_pending_fence() {
     );
 
     // Once fence 2 completes, `previous` no longer emits a GPU wait.
-    vcall!(ctx4, 147, fn(usize, u64) -> i32, content_fence, 2);
-    vcall!(ctx, 111, fn() -> ());
+    ctx4.signal(content_fence, 2);
+    ctx.flush();
     while content_completed(pane.previous.as_ref().unwrap()) < Some(2) {
         std::thread::yield_now();
     }
@@ -2622,11 +2212,6 @@ fn waitable_timeout_sets_stall_cooldown_and_previous_preserves_pending_fence() {
     drop(r);
     drop(surface);
     unsafe { CloseHandle(frames) };
-    for o in objects {
-        release(o);
-    }
-    release(ctx4);
-    release(ctx);
-    release(dev);
+    drop((objects, ctx4, ctx, dev));
     unsafe { DestroyWindow(hwnd) };
 }
