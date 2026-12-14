@@ -841,6 +841,18 @@ jobs:
       - name: Setup sccache
         uses: mozilla-actions/sccache-action@v0.0.9
 
+      - name: Install headless Vulkan ICD (Lavapipe)
+        if: >-
+          contains(needs.changes.outputs.linux_pkgs, 'peerparty_launcher_gfx') ||
+          contains(needs.changes.outputs.linux_pkgs, 'peerparty_vk_layer')
+        shell: bash
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          set -euo pipefail
+          apt-get update -qq -o Acquire::Retries=3
+          apt-get install -y -qq --no-install-recommends -o Acquire::Retries=3 mesa-vulkan-drivers vulkan-tools
+
       - name: Run Linux Clippy and tests
         shell: bash
         env:
@@ -853,6 +865,9 @@ jobs:
           LINUX_PKGS: ${{ needs.changes.outputs.linux_pkgs }}
         run: |
           set -euo pipefail
+          if [ -f /usr/share/vulkan/icd.d/lvp_icd.x86_64.json ]; then
+            export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+          fi
           CORE_ARGS=()
           for pkg in $CORE_PKGS; do
             CORE_ARGS+=(-p "$pkg")
@@ -879,13 +894,10 @@ jobs:
         if: contains(needs.changes.outputs.linux_pkgs, 'peerparty_vk_layer')
         shell: bash
         env:
-          DEBIAN_FRONTEND: noninteractive
           RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
           RUSTC_WRAPPER: sccache
         run: |
           set -euo pipefail
-          apt-get update -qq -o Acquire::Retries=3
-          apt-get install -y -qq --no-install-recommends -o Acquire::Retries=3 mesa-vulkan-drivers vulkan-tools
           cargo build --locked -p peerparty_vk_layer
           python3 tests/linux_runtime_probe.py --vk-layer target/debug/libpeerparty_vk_layer.so
 
