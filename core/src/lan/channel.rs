@@ -503,6 +503,7 @@ impl Lan {
         // Pre-encode reliable channel data outside `state.lock()` in a single buffer so
         // the critical section only stamps the sequence number and enqueues a shared Arc.
         let mut pre_encoded = if reliable
+            && peer != self.inner.me
             && data.len().saturating_add(socket.len()).saturating_add(64) <= crate::wire::MAX_FRAME
         {
             Some(crate::wire::encode_numbered_chan_data_unnumbered(
@@ -512,6 +513,66 @@ impl Lan {
             None
         };
         let mut s = self.inner.state.lock();
+        if peer == self.inner.me {
+            let max = crate::wire::MAX_FRAME;
+            if data.len().saturating_add(socket.len()).saturating_add(64) > max {
+                drop(s);
+                self.inner.note_drop(
+                    peer,
+                    socket,
+                    &format!(
+                        "not sent: {} bytes in one message, more than the {max} a message to this player can carry",
+                        data.len()
+                    ),
+                );
+                return SendResult::Dropped;
+            }
+            let key = (peer, socket.to_string());
+            match s.chans.get(&key).map(|c| c.state) {
+                None => {
+                    if !auto_accept {
+                        return SendResult::NoChannel;
+                    }
+                    s.chans
+                        .insert(key.clone(), Chan::new(ChanState::Requested, socket));
+                    s.events.push_back(Event::ChanRequest {
+                        peer,
+                        socket: socket.to_string(),
+                    });
+                }
+                // Receiver already pre-accepted locally before the sender's first packet.
+                Some(ChanState::Pending) => s.open_local_chan(&key),
+                Some(ChanState::Requested | ChanState::Open) => {}
+            }
+            let Some(chan) = s.chans.get_mut(&key) else {
+                return SendResult::Dropped;
+            };
+            if chan.state != ChanState::Open {
+                if !allow_delayed
+                    || !chan.hold(
+                        channel,
+                        reliable,
+                        data,
+                        DELAYED_MAX_PACKETS,
+                        DELAYED_MAX_BYTES,
+                    )
+                {
+                    let why = if allow_delayed {
+                        "not sent: the channel isn't open yet and its hold buffer is full"
+                    } else {
+                        "not sent: the channel isn't open yet"
+                    };
+                    drop(s);
+                    self.inner.note_drop(peer, socket, why);
+                    return SendResult::Dropped;
+                }
+                chan.traffic.note_sent(data.len());
+                return SendResult::Held;
+            }
+            chan.traffic.note_sent(data.len());
+            s.deliver_local(&key, channel, data.to_vec(), reliable);
+            return SendResult::Sent;
+        }
         if voice_socket(socket)
             && !self.public_voice()
             && s.peers.get(&peer).is_some_and(|p| p.trust == Trust::Public)
@@ -621,6 +682,16 @@ impl Lan {
     pub fn accept(&self, peer: PeerId, socket: &str) {
         let mut s = self.inner.state.lock();
         let key = (peer, socket.to_string());
+        if peer == self.inner.me {
+            match s.chans.get(&key).map(|c| c.state) {
+                Some(ChanState::Open | ChanState::Pending) => {}
+                Some(ChanState::Requested) => s.open_local_chan(&key),
+                None => {
+                    s.chans.insert(key, Chan::new(ChanState::Pending, socket));
+                }
+            }
+            return;
+        }
         match s.chans.get(&key).map(|c| c.state) {
             Some(ChanState::Open) => {}
             Some(ChanState::Requested) => {
@@ -887,6 +958,7 @@ impl State {
                     .dgram_drops
                     .load(std::sync::atomic::Ordering::Relaxed)
             ),
+            None if self.me == Some(peer) => "loopback".to_string(),
             None => "no longer connected".to_string(),
         };
         format!(
@@ -894,6 +966,50 @@ impl State {
             chans.join("; "),
             size_text(unread_bytes as u64)
         )
+    }
+
+    pub(super) fn deliver_local(
+        &mut self,
+        key: &(PeerId, String),
+        channel: u8,
+        data: Vec<u8>,
+        ordered: bool,
+    ) {
+        let Some(chan) = self.chans.get_mut(key) else {
+            return;
+        };
+        chan.traffic.note_got(data.len());
+        let socket = Arc::clone(&chan.socket);
+        self.inbox.push(Packet {
+            peer: key.0,
+            socket,
+            channel,
+            data,
+            ordered,
+        });
+    }
+
+    pub(super) fn open_local_chan(&mut self, key: &(PeerId, String)) {
+        let Some(chan) = self.chans.get_mut(key) else {
+            return;
+        };
+        chan.state = ChanState::Open;
+        let delayed = chan.take_delayed();
+        let socket = Arc::clone(&chan.socket);
+        for (channel, reliable, data) in delayed {
+            chan.traffic.note_got(data.len());
+            self.inbox.push(Packet {
+                peer: key.0,
+                socket: Arc::clone(&socket),
+                channel,
+                data,
+                ordered: reliable,
+            });
+        }
+        self.events.push_back(Event::ChanOpen {
+            peer: key.0,
+            socket: key.1.clone(),
+        });
     }
 
     pub(super) fn open_chan(&mut self, key: &(PeerId, String)) {
