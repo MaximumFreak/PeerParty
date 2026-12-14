@@ -14,27 +14,11 @@ use peerparty_base::com::d3d11::{
 use peerparty_base::com::d3d11::{ID3D11Buffer, ID3D11Device5, ID3D11Fence, IDXGIAdapter};
 use peerparty_base::com::{ComIid, ComInterface, ComPtr, Guid as BaseGuid, IUnknown};
 
-pub use crate::sys::com::{Guid, release, vcall};
+pub use crate::sys::com::Guid;
 
 /// The function at `slot` of `obj`'s vtable.
 pub fn slot(obj: usize, slot: usize) -> usize {
     unsafe { *(*(obj as *const *const usize)).add(slot) }
-}
-
-/// D3D11_TEXTURE2D_DESC, shared across capture and overlay rendering.
-#[repr(C)]
-pub(crate) struct Texture2dDesc {
-    pub width: u32,
-    pub height: u32,
-    pub mip_levels: u32,
-    pub array_size: u32,
-    pub format: u32,
-    pub sample_count: u32,
-    pub sample_quality: u32,
-    pub usage: u32,
-    pub bind_flags: u32,
-    pub cpu_access: u32,
-    pub misc: u32,
 }
 
 /// D3DLOCKED_RECT, shared across Direct3D 9 overlay uploads and CPU readback.
@@ -131,12 +115,6 @@ pub const IID_IDXGISWAPCHAIN3: Guid = Guid(
     0x4ab0,
     [0xb2, 0x36, 0x7d, 0xa0, 0x17, 0x0e, 0xda, 0xb1],
 );
-pub const IID_IDXGIRESOURCE1: Guid = Guid(
-    0x30961379,
-    0x4609,
-    0x4a41,
-    [0x99, 0x8e, 0x54, 0xfe, 0x56, 0x7e, 0xe0, 0xc1],
-);
 pub const IID_IDXGIFACTORY1: Guid = Guid(
     0x770aae78,
     0xf26f,
@@ -149,24 +127,6 @@ pub const IID_ID3D11DEVICE1: Guid = Guid(
     0x08ef,
     0x43d6,
     [0xa4, 0x9c, 0xa9, 0xbd, 0xbd, 0xcb, 0xe6, 0x86],
-);
-pub const IID_ID3D11DEVICE5: Guid = Guid(
-    0x8ffde202,
-    0xa0e7,
-    0x45df,
-    [0x9e, 0x01, 0xe8, 0x37, 0x80, 0x1b, 0x5e, 0xa0],
-);
-pub const IID_ID3D11DEVICECONTEXT4: Guid = Guid(
-    0x917600da,
-    0xf58c,
-    0x4c33,
-    [0x98, 0xd8, 0x3e, 0x15, 0xb3, 0x90, 0xfa, 0x24],
-);
-pub const IID_ID3D11FENCE: Guid = Guid(
-    0xaffde9d1,
-    0x1df7,
-    0x4bb7,
-    [0x8a, 0x34, 0x0f, 0x46, 0x25, 0x1d, 0xab, 0x80],
 );
 pub const IID_ID3D12FENCE: Guid = Guid(
     0x0a753dcf,
@@ -186,20 +146,6 @@ pub const IID_ID3D12GRAPHICSCOMMANDLIST: Guid = Guid(
     0x4185,
     [0x8b, 0xa8, 0xb3, 0xae, 0x42, 0xa5, 0xa4, 0x55],
 );
-
-/// QueryInterface; 0 when the object doesn't have that interface.
-pub fn query(obj: usize, iid: &Guid) -> usize {
-    if obj == 0 {
-        return 0;
-    }
-    let mut out = 0usize;
-    let hr = unsafe {
-        let f: unsafe extern "system" fn(usize, *const Guid, *mut usize) -> i32 =
-            std::mem::transmute(slot(obj, 0));
-        f(obj, iid, &mut out)
-    };
-    if hr < 0 { 0 } else { out }
-}
 
 pub fn module(name: &str) -> windows_sys::Win32::Foundation::HMODULE {
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
