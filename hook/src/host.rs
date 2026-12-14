@@ -1,0 +1,475 @@
+//! Zero-sized host adapter implementing `peerparty_hook_rt::host` capability traits.
+
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
+
+use peerparty_core::{Event, Lan, Lobby, PeerId};
+use peerparty_hook_rt::host::{
+    BridgeHost, ConfigHost, HttpsHost, HubHost, InviteDecision, InviteHost, IpcHost, NetHost,
+    NetIpfwdHost, NetVlanHost, OverlayHost, ProcessHost, Request, SavesHost, Waits, net as rt_net,
+};
+use peerparty_protocol::ipc::Notice;
+use windows_sys::Win32::Security::Cryptography::CERT_CONTEXT;
+
+use crate::{
+    child, config, curl, demonware, eos, gfwl, https, hub, input, invite, ipc, net, overlay,
+    playfab, saves, screen_prefs, shift, steam, sys, ugs, watch, window, xboxlive,
+};
+
+/// Zero-sized host adapter wired once into `peerparty_hook_rt::host::set_host`.
+pub(crate) struct HookHost;
+
+fn to_hook_front(front: rt_net::Front) -> net::Front {
+    match front {
+        rt_net::Front::Eos => net::Front::Eos,
+        rt_net::Front::Steam => net::Front::Steam,
+        rt_net::Front::Party => net::Front::Party,
+        rt_net::Front::PlayFab => net::Front::PlayFab,
+        rt_net::Front::PfLobby => net::Front::PfLobby,
+        rt_net::Front::Galaxy => net::Front::Galaxy,
+        rt_net::Front::Ugs => net::Front::Ugs,
+        rt_net::Front::RallyHere => net::Front::RallyHere,
+        rt_net::Front::Vivox => net::Front::Vivox,
+        rt_net::Front::Gfwl => net::Front::Gfwl,
+    }
+}
+
+fn from_hook_front(front: net::Front) -> rt_net::Front {
+    match front {
+        net::Front::Eos => rt_net::Front::Eos,
+        net::Front::Steam => rt_net::Front::Steam,
+        net::Front::Party => rt_net::Front::Party,
+        net::Front::PlayFab => rt_net::Front::PlayFab,
+        net::Front::PfLobby => rt_net::Front::PfLobby,
+        net::Front::Galaxy => rt_net::Front::Galaxy,
+        net::Front::Ugs => rt_net::Front::Ugs,
+        net::Front::RallyHere => rt_net::Front::RallyHere,
+        net::Front::Vivox => rt_net::Front::Vivox,
+        net::Front::Gfwl => rt_net::Front::Gfwl,
+    }
+}
+
+impl ConfigHost for HookHost {
+    fn modes_official(&self, layer: &'static str) -> bool {
+        config::modes::official(layer)
+    }
+
+    fn modes_official_now(&self, layer: &'static str) -> bool {
+        config::modes::official_now(layer)
+    }
+
+    fn modes_is_official_mode(&self, layer: &'static str) -> bool {
+        config::modes::mode(layer) == config::modes::Mode::Official
+    }
+}
+
+impl HttpsHost for HookHost {
+    fn server(&self) -> Option<Ipv4Addr> {
+        https::server()
+    }
+
+    fn serving(&self) -> bool {
+        https::serving()
+    }
+
+    fn add_header(&self, name: &str, value: &str) {
+        https::server::add_header(name, value);
+    }
+
+    fn pass_on(
+        &self,
+        host: &'static str,
+        req: &Request,
+        waits: Waits,
+    ) -> Result<(u16, String), String> {
+        let w = https::client::Waits {
+            connect: waits.connect,
+            answer: waits.answer,
+        };
+        https::client::pass_on(host, req, w)
+    }
+
+    fn tls_is_peerparty(&self, context: *const CERT_CONTEXT) -> bool {
+        https::tls::is_peerparty(context)
+    }
+
+    fn schannel_active(&self) -> bool {
+        demonware::active() || shift::active()
+    }
+
+    fn schannel_host(&self, host: &str) -> bool {
+        (demonware::active() && demonware::is_host(host))
+            || (shift::active() && shift::is_host(host))
+    }
+}
+
+impl HubHost for HookHost {
+    fn my_steam_id(&self) -> u64 {
+        hub::accounts::my_steam_id()
+    }
+
+    fn steam_id(&self, peer: PeerId) -> u64 {
+        hub::accounts::steam_id(peer)
+    }
+
+    fn peer_of_steam_id(&self, id: u64) -> Option<PeerId> {
+        hub::accounts::peer_of_steam_id(id)
+    }
+
+    fn xuid(&self, peer: PeerId) -> u64 {
+        hub::accounts::xuid(peer)
+    }
+
+    fn peer_of_xuid(&self, xuid: u64) -> Option<PeerId> {
+        hub::accounts::peer_of_xuid(xuid)
+    }
+
+    fn xbox_chat_permission(&self, target: u64) -> (u32, u32) {
+        hub::accounts::xbox_chat_permission(target)
+    }
+
+    fn xbox_privacy_generation(&self) -> u64 {
+        hub::accounts::xbox_privacy_generation()
+    }
+}
+
+impl InviteHost for HookHost {
+    fn connect_of(&self, front: rt_net::Front) -> String {
+        invite::connect_of(to_hook_front(front))
+    }
+
+    fn decision(&self, from: PeerId, connect: &str, lobby: Option<&Lobby>) -> InviteDecision {
+        match invite::decision(from, connect, lobby) {
+            invite::Decision::Auto => InviteDecision::Auto,
+            invite::Decision::Ask => InviteDecision::Ask,
+            invite::Decision::Forced => InviteDecision::Forced,
+        }
+    }
+
+    fn send(&self, to: Option<PeerId>, connect: &str) -> usize {
+        invite::send(to, connect)
+    }
+
+    fn send_lobby(&self, to: Option<PeerId>, lobby: Lobby) -> usize {
+        invite::send_lobby(to, lobby)
+    }
+}
+
+impl IpcHost for HookHost {
+    fn connected(&self) -> bool {
+        ipc::connected()
+    }
+
+    fn enabled(&self) -> bool {
+        ipc::enabled()
+    }
+
+    fn local_store(&self, service: &'static str, path: &Path) {
+        ipc::local_store(service, path);
+    }
+
+    fn note_notice(&self, notice: Notice) {
+        ipc::note_notice(notice);
+    }
+
+    fn on_this_pc(&self, peer: PeerId) -> bool {
+        ipc::on_this_pc(peer)
+    }
+}
+
+impl NetIpfwdHost for HookHost {
+    fn active(&self) -> bool {
+        net::ipfwd::active()
+    }
+
+    fn hooks_connect(&self) -> bool {
+        net::ipfwd::hooks_connect()
+    }
+
+    fn forwarded_peer(&self, addr: SocketAddr) -> Option<PeerId> {
+        net::ipfwd::forwarded_peer(addr)
+    }
+}
+
+impl NetVlanHost for HookHost {
+    fn active(&self) -> bool {
+        net::vlan::active()
+    }
+
+    fn ip_for_peer(&self, peer: PeerId) -> Option<Ipv4Addr> {
+        net::vlan::vlan_ip_for_peer(peer)
+    }
+
+    fn peer_for_ip(&self, ip: Ipv4Addr) -> Option<PeerId> {
+        net::vlan::peer_for_vlan_ip(ip)
+    }
+
+    fn own_virtual_ip(&self) -> Option<Ipv4Addr> {
+        net::vlan::own_virtual_ip()
+    }
+
+    fn enter_game_caller(&self) {
+        net::vlan::enter_game_caller();
+    }
+
+    fn leave_game_caller(&self) {
+        net::vlan::leave_game_caller();
+    }
+
+    fn note_own_socket(&self, s: usize) {
+        net::vlan::note_own_socket(s);
+    }
+
+    fn other_slot_peer_for_backing(&self, ip: IpAddr) -> Option<PeerId> {
+        net::vlan::other_slot_peer_for_backing(ip)
+    }
+}
+
+impl NetHost for HookHost {
+    fn enabled(&self) -> bool {
+        net::enabled()
+    }
+
+    fn skip(&self, name: &str) -> bool {
+        net::skip(name)
+    }
+
+    fn is_service_host(&self, host: &str) -> bool {
+        net::dns::is_service_host(host)
+    }
+
+    fn lan(&self) -> Option<&'static Lan> {
+        net::lan()
+    }
+
+    fn lan_if_started(&self) -> Option<&'static Lan> {
+        net::lan_if_started()
+    }
+
+    fn fronts(&self) -> Vec<rt_net::Front> {
+        net::fronts().into_iter().map(from_hook_front).collect()
+    }
+
+    fn companions_of(&self, host: PeerId) -> Vec<PeerId> {
+        net::companions_of(host)
+    }
+
+    fn my_companions(&self) -> Vec<PeerId> {
+        net::my_companions()
+    }
+
+    fn has_live_host(&self, peer: PeerId) -> bool {
+        net::has_live_host(peer)
+    }
+
+    fn set_presence(&self, source: &'static str, kv: Vec<(String, String)>) {
+        net::set_presence(source, kv);
+    }
+
+    fn subscribe(&self, front: rt_net::Front) {
+        net::subscribe(to_hook_front(front));
+    }
+
+    fn take(&self, front: rt_net::Front) -> Vec<Event> {
+        net::take(to_hook_front(front))
+    }
+
+    fn take_one(
+        &self,
+        front: rt_net::Front,
+        want: &dyn Fn(&Event) -> bool,
+        others: &dyn Fn(&Event) -> bool,
+    ) -> Option<Event> {
+        net::take_one(to_hook_front(front), want, others)
+    }
+}
+
+impl OverlayHost for HookHost {
+    fn visible(&self) -> bool {
+        overlay::visible()
+    }
+
+    fn close(&self) {
+        overlay::close();
+    }
+
+    fn page(&self, page: &str, peer: Option<PeerId>) -> bool {
+        overlay::page(page, peer)
+    }
+
+    fn invite_dialog(&self, connect: &str, lobby: Option<Lobby>) -> bool {
+        overlay::invite_dialog(connect, lobby)
+    }
+
+    fn steam_dialog(&self, dialog: &str, peer: Option<PeerId>) -> bool {
+        overlay::steam_dialog(dialog, peer)
+    }
+}
+
+impl SavesHost for HookHost {
+    fn adopt_on(&self) -> bool {
+        saves::adopt_on()
+    }
+
+    fn adopt_steam(&self, own: u64, game: u64, earlier: &[u64]) {
+        saves::adopt_steam(own, game, earlier);
+    }
+
+    fn arm_now(&self) {
+        saves::arm_now();
+    }
+
+    fn earlier_own_steam_ids(&self) -> Vec<u64> {
+        saves::earlier_own_steam_ids()
+    }
+
+    fn first_slot(&self) -> Option<PeerId> {
+        saves::first_slot()
+    }
+
+    fn learn(&self, lan: &str, main: &str) {
+        saves::learn(lan, main);
+    }
+
+    fn own_saves(&self) -> bool {
+        saves::own_saves()
+    }
+
+    fn set_aside_unreadable(&self, path: &Path, what: &str) {
+        saves::set_aside_unreadable(path, what);
+    }
+
+    fn watching(&self) -> bool {
+        saves::watching()
+    }
+
+    fn write_whole(&self, path: &Path, data: &[u8]) -> std::io::Result<()> {
+        saves::write_whole(path, data)
+    }
+
+    fn vfs_slot_player_dir(&self) -> Option<(u32, PathBuf)> {
+        saves::vfs::state().map(|s| (s.slot, s.player.clone()))
+    }
+
+    fn vfs_note_steam_remote(&self) {
+        if let Some(st) = saves::vfs::state().filter(|s| s.slot == 0) {
+            saves::vfs::note(&st, peerparty_protocol::saves::Discovered::SteamRemote);
+        }
+    }
+}
+
+impl ProcessHost for HookHost {
+    fn child_sdk_loaded(&self, name: &str) {
+        child::sdk_loaded(name);
+    }
+
+    fn screen_prefs_get_value_hooked(&self) -> bool {
+        screen_prefs::get_value_hooked()
+    }
+
+    fn screen_prefs_is_default(&self, name: &str) -> Option<bool> {
+        screen_prefs::screen_value(name).map(|s| s == screen_prefs::Screen::Default)
+    }
+
+    fn swap_register(&self, base: usize, name: &str, resolve: fn(&str) -> Option<usize>) {
+        sys::swap::register(base, name, resolve);
+    }
+
+    fn swap_patch_imports(&self) {
+        sys::swap::patch_imports();
+    }
+
+    fn swap_importers_patched(&self, base: usize) -> usize {
+        sys::swap::importers_patched(base)
+    }
+
+    fn watch_stop(&self, what: &str) -> ! {
+        watch::stop(what)
+    }
+
+    fn window_session_slot(&self) -> Option<u32> {
+        window::session_slot()
+    }
+
+    fn window_virtual_size(&self) -> Option<(u32, u32)> {
+        window::virtual_size()
+    }
+}
+
+impl BridgeHost for HookHost {
+    fn curl_trace(&self) -> bool {
+        curl::trace()
+    }
+
+    fn curl_xcurl_traced(&self) -> bool {
+        curl::xcurl_traced()
+    }
+
+    fn demonware_active(&self) -> bool {
+        demonware::active()
+    }
+
+    fn demonware_app_ticket(&self, steam_id: u64, included: &[u8]) -> Vec<u8> {
+        demonware::auth::app_ticket(steam_id, included)
+    }
+
+    fn demonware_harvest_wanted(&self) -> bool {
+        demonware::storage::harvest_wanted()
+    }
+
+    fn demonware_note_lpc_write(&self, path: &str, finalized: bool) {
+        demonware::storage::note_lpc_write(path, finalized);
+    }
+
+    fn eos_product_user_id(&self, peer: PeerId) -> String {
+        eos::product_user_id(peer)
+    }
+
+    fn gfwl_active(&self) -> bool {
+        gfwl::active()
+    }
+
+    fn gfwl_peer_xuid(&self, peer: PeerId) -> u64 {
+        gfwl::state::peer_xuid(peer)
+    }
+
+    fn input_refuse_open_w(&self, name: *const u16) -> bool {
+        input::refuse_open_w(name)
+    }
+
+    fn input_opened_w(&self, name: *const u16, handle: isize) {
+        input::opened_w(name, handle);
+    }
+
+    fn input_refuse_open_a(&self, name: *const u8) -> bool {
+        input::refuse_open_a(name)
+    }
+
+    fn input_opened_a(&self, name: *const u8, handle: isize) {
+        input::opened_a(name, handle);
+    }
+
+    fn playfab_entity_of(&self, peer: PeerId) -> String {
+        playfab::entity_of(peer)
+    }
+
+    fn steam_lan_steam_id(&self, peer: PeerId) -> u64 {
+        steam::ids::lan_steam_id(peer)
+    }
+
+    fn ugs_wanted(&self) -> bool {
+        ugs::wanted()
+    }
+
+    fn xboxlive_learn(&self, xuid: u64) {
+        xboxlive::learn(xuid);
+    }
+
+    fn xboxlive_my_xuid(&self) -> Option<u64> {
+        xboxlive::my_xuid()
+    }
+
+    fn xboxlive_peer_of(&self, xuid: u64) -> Option<PeerId> {
+        xboxlive::peer_of(xuid)
+    }
+}

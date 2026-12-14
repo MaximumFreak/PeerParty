@@ -97,7 +97,35 @@ struct Cert {
 unsafe impl Send for Cert {}
 unsafe impl Sync for Cert {}
 
-static CERT: OnceLock<Option<Cert>> = OnceLock::new();
+/// Consolidated process-wide TLS certificate and crypt32 hook state.
+///
+/// Lock discipline: completely lock-free (`OnceLock` + `AtomicUsize`); detour installation
+/// is serialized by `with_lock` without holding locks across crypt32 callbacks.
+struct TlsState {
+    cert: OnceLock<Option<Cert>>,
+    pin: OnceLock<Option<std::ffi::CString>>,
+    get_chain: OnceLock<GenericDetour<GetChainFn>>,
+    /// Where crypt32's `CertGetCertificateChain` is, noted when crypt32 loads.
+    chain_target: std::sync::atomic::AtomicUsize,
+    open_store: OnceLock<GenericDetour<OpenStoreFn>>,
+    /// Where crypt32's `CertOpenStore` is, noted when crypt32 loads.
+    open_store_target: std::sync::atomic::AtomicUsize,
+}
+
+impl TlsState {
+    const fn new() -> Self {
+        Self {
+            cert: OnceLock::new(),
+            pin: OnceLock::new(),
+            get_chain: OnceLock::new(),
+            chain_target: std::sync::atomic::AtomicUsize::new(0),
+            open_store: OnceLock::new(),
+            open_store_target: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+}
+
+static STATE: TlsState = TlsState::new();
 
 pub(super) fn os_error(what: &str) -> String {
     format!("{what}: {}", io::Error::last_os_error())
@@ -105,20 +133,22 @@ pub(super) fn os_error(what: &str) -> String {
 
 /// The certificate and server credentials, made on first use.
 fn cert() -> Option<&'static Cert> {
-    CERT.get_or_init(|| match make_cert() {
-        Ok(c) => {
-            log!(
-                "https tls certificate ready ({} bytes, key container {CONTAINER})",
-                c.encoded.len()
-            );
-            Some(c)
-        }
-        Err(e) => {
-            log!("https tls unavailable: {e}{}", crate::sys::wine::tag());
-            None
-        }
-    })
-    .as_ref()
+    STATE
+        .cert
+        .get_or_init(|| match make_cert() {
+            Ok(c) => {
+                log!(
+                    "https tls certificate ready ({} bytes, key container {CONTAINER})",
+                    c.encoded.len()
+                );
+                Some(c)
+            }
+            Err(e) => {
+                log!("https tls unavailable: {e}{}", crate::sys::wine::tag());
+                None
+            }
+        })
+        .as_ref()
 }
 
 pub fn ready() -> bool {
@@ -388,11 +418,6 @@ type GetChainFn = unsafe extern "system" fn(
     *mut *mut core::ffi::c_void,
 ) -> i32;
 
-static GET_CHAIN: OnceLock<GenericDetour<GetChainFn>> = OnceLock::new();
-
-/// Where crypt32's `CertGetCertificateChain` is, noted when crypt32 loads.
-static CHAIN_TARGET: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
 /// Notes crypt32's `CertGetCertificateChain` without touching it; it's hooked only once
 /// the local HTTPS server starts (`arm_crypt32`), for compatibility, and then changes
 /// the chain only for PeerParty's own certificate.
@@ -400,16 +425,20 @@ pub fn note_crypt32(exports: &[Export]) -> bool {
     let Some(e) = exports.iter().find(|e| e.name == "CertGetCertificateChain") else {
         return false;
     };
-    CHAIN_TARGET.store(e.addr as usize, std::sync::atomic::Ordering::Relaxed);
+    STATE
+        .chain_target
+        .store(e.addr as usize, std::sync::atomic::Ordering::Relaxed);
     true
 }
 
 /// Hooks the noted `CertGetCertificateChain` (once). 1 if it's hooked now.
 pub fn arm_crypt32() -> usize {
-    if GET_CHAIN.get().is_some() {
+    if STATE.get_chain.get().is_some() {
         return 1;
     }
-    let addr = CHAIN_TARGET.load(std::sync::atomic::Ordering::Relaxed);
+    let addr = STATE
+        .chain_target
+        .load(std::sync::atomic::Ordering::Relaxed);
     if addr == 0 {
         return 0;
     }
@@ -419,10 +448,15 @@ pub fn arm_crypt32() -> usize {
             log!("https CertGetCertificateChain not hooked");
             return 0;
         };
-        if GET_CHAIN.set(hook).is_err() {
+        if STATE.get_chain.set(hook).is_err() {
             return 0;
         }
-        usize::from(unsafe { GET_CHAIN.get().unwrap().enable() }.is_ok())
+        usize::from(
+            STATE
+                .get_chain
+                .get()
+                .is_some_and(|h| unsafe { h.enable() }.is_ok()),
+        )
     })
 }
 
@@ -437,13 +471,14 @@ pub fn is_peerparty(context: *const CERT_CONTEXT) -> bool {
 /// certificate checks are off for PeerParty's hosts still talks only to the server with
 /// this key (curl/tls.rs).
 pub fn curl_pin() -> Option<&'static std::ffi::CStr> {
-    static PIN: OnceLock<Option<std::ffi::CString>> = OnceLock::new();
-    PIN.get_or_init(|| {
-        let der = public_key_info(cert()?)?;
-        let hash = crate::util::crypto::sha256(&der);
-        std::ffi::CString::new(format!("sha256//{}", crate::util::encoding::base64(&hash))).ok()
-    })
-    .as_deref()
+    STATE
+        .pin
+        .get_or_init(|| {
+            let der = public_key_info(cert()?)?;
+            let hash = crate::util::crypto::sha256(&der);
+            std::ffi::CString::new(format!("sha256//{}", crate::util::encoding::base64(&hash))).ok()
+        })
+        .as_deref()
 }
 
 /// The certificate's SubjectPublicKeyInfo, DER-encoded.
@@ -491,7 +526,7 @@ fn public_key_info(cert: &Cert) -> Option<Vec<u8>> {
 }
 
 fn is_ours(context: *const CERT_CONTEXT) -> Option<isize> {
-    let cert = CERT.get()?.as_ref()?;
+    let cert = STATE.cert.get()?.as_ref()?;
     if context.is_null() {
         return None;
     }
@@ -514,7 +549,7 @@ crate::sys::ffi::ffi_fn! {
         reserved: *const core::ffi::c_void,
         out: *mut *mut core::ffi::c_void,
     ) -> i32 {
-        let Some(hook) = GET_CHAIN.get() else { return 0 };
+        let Some(hook) = STATE.get_chain.get() else { return 0 };
         let engine = match is_ours(context) {
             Some(ours) => {
                 crate::log_throttled!(2, |n| {
@@ -550,11 +585,6 @@ type OpenStoreFn = unsafe extern "system" fn(
     *const core::ffi::c_void,
 ) -> *mut core::ffi::c_void;
 
-static OPEN_STORE: OnceLock<GenericDetour<OpenStoreFn>> = OnceLock::new();
-
-/// Where crypt32's `CertOpenStore` is, noted when crypt32 loads.
-static OPEN_STORE_TARGET: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
 const CERT_STORE_PROV_SYSTEM_A: usize = 9;
 const CERT_STORE_PROV_SYSTEM_W: usize = 10;
 const CERT_STORE_PROV_COLLECTION: usize = 11;
@@ -575,7 +605,9 @@ pub fn note_open_store(exports: &[Export]) -> bool {
     let Some(e) = exports.iter().find(|e| e.name == "CertOpenStore") else {
         return false;
     };
-    OPEN_STORE_TARGET.store(e.addr as usize, std::sync::atomic::Ordering::Relaxed);
+    STATE
+        .open_store_target
+        .store(e.addr as usize, std::sync::atomic::Ordering::Relaxed);
     true
 }
 
@@ -583,10 +615,12 @@ pub fn note_open_store(exports: &[Export]) -> bool {
 /// PeerParty's certificate too. 1 if it's hooked now. Safe under the loader lock: the
 /// certificate is made on the first ROOT store opened after this, not here.
 pub fn arm_root_store() -> usize {
-    if OPEN_STORE.get().is_some() {
+    if STATE.open_store.get().is_some() {
         return 1;
     }
-    let addr = OPEN_STORE_TARGET.load(std::sync::atomic::Ordering::Relaxed);
+    let addr = STATE
+        .open_store_target
+        .load(std::sync::atomic::Ordering::Relaxed);
     if addr == 0 {
         return 0;
     }
@@ -596,10 +630,15 @@ pub fn arm_root_store() -> usize {
             log!("tls CertOpenStore not hooked");
             return 0;
         };
-        if OPEN_STORE.set(hook).is_err() {
+        if STATE.open_store.set(hook).is_err() {
             return 0;
         }
-        usize::from(unsafe { OPEN_STORE.get().unwrap().enable() }.is_ok())
+        usize::from(
+            STATE
+                .open_store
+                .get()
+                .is_some_and(|h| unsafe { h.enable() }.is_ok()),
+        )
     })
 }
 
@@ -684,7 +723,7 @@ crate::sys::ffi::ffi_fn! {
         flags: u32,
         para: *const core::ffi::c_void,
     ) -> *mut core::ffi::c_void {
-        let Some(hook) = OPEN_STORE.get() else { return ptr::null_mut() };
+        let Some(hook) = STATE.open_store.get() else { return ptr::null_mut() };
         // A system store opens its physical stores (.Default, .LocalMachine, .GroupPolicy and
         // so on) through CertOpenStore again: only the outermost call is the game's.
         let nested = MAKING.with(|m| m.replace(true));
@@ -1344,7 +1383,7 @@ mod tests {
         let real = unsafe {
             let w = wide("ROOT");
             MAKING.with(|m| m.set(true));
-            let s = OPEN_STORE.get().unwrap().call(
+            let s = STATE.open_store.get().unwrap().call(
                 CERT_STORE_PROV_SYSTEM_W as _,
                 0,
                 0,

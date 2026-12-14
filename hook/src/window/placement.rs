@@ -67,11 +67,37 @@ pub(super) fn find_own_window() -> usize {
     f.best as usize
 }
 
-/// The pane the game's window is to be put in next (`reposition_window`), whether a live
-/// pane resize should also bracket `SetWindowPos` with `WM_ENTERSIZEMOVE`/`WM_EXITSIZEMOVE`,
-/// and whether a thread is doing it.
-pub(super) static PENDING_PANE: Mutex<Option<(PaneRect, bool)>> = Mutex::new(None);
-pub(super) static REPOSITIONING: AtomicBool = AtomicBool::new(false);
+/// Consolidated runtime state for pane repositioning and `WM_MOVE` rate limiting.
+///
+/// Lock discipline: `pending_pane` and `move_tell` are independent leaf mutexes; never
+/// hold either across `SetWindowPos` or `PostMessageW`.
+pub(super) struct PlacementState {
+    /// The pane the game's window is to be put in next (`reposition_window`), and whether
+    /// a live pane resize should also bracket `SetWindowPos` with `WM_ENTERSIZEMOVE`/`WM_EXITSIZEMOVE`.
+    pub(super) pending_pane: Mutex<Option<(PaneRect, bool)>>,
+    pub(super) repositioning: AtomicBool,
+    pub(super) move_tell: Mutex<MoveTell>,
+    told_move: AtomicUsize,
+    told_kept: AtomicUsize,
+}
+
+impl PlacementState {
+    const fn new() -> Self {
+        Self {
+            pending_pane: Mutex::new(None),
+            repositioning: AtomicBool::new(false),
+            move_tell: Mutex::new(MoveTell {
+                owed: None,
+                since: None,
+                told: 0,
+            }),
+            told_move: AtomicUsize::new(0),
+            told_kept: AtomicUsize::new(0),
+        }
+    }
+}
+
+pub(super) static PLACEMENT: PlacementState = PlacementState::new();
 
 /// Puts the game's window in `pane`, on a thread of its own: the calls wait on the
 /// game's window thread, and the one asking (the session's connection) mustn't wait on
@@ -86,11 +112,11 @@ pub(super) fn reposition_window_with(pane: PaneRect, notify_resize: bool) {
         return;
     }
     {
-        let mut g = crate::sys::lock(&PENDING_PANE);
+        let mut g = crate::sys::lock(&PLACEMENT.pending_pane);
         let keep_notify = g.is_some_and(|(_, n)| n);
         *g = Some((pane, notify_resize || keep_notify));
     }
-    if REPOSITIONING.swap(true, Ordering::AcqRel) {
+    if PLACEMENT.repositioning.swap(true, Ordering::AcqRel) {
         return;
     }
     let spawned = std::thread::Builder::new()
@@ -98,23 +124,23 @@ pub(super) fn reposition_window_with(pane: PaneRect, notify_resize: bool) {
         .spawn(|| {
             loop {
                 loop {
-                    let Some((p, notify)) = crate::sys::lock(&PENDING_PANE).take() else {
+                    let Some((p, notify)) = crate::sys::lock(&PLACEMENT.pending_pane).take() else {
                         break;
                     };
                     put_in_pane(p, notify);
                 }
-                REPOSITIONING.store(false, Ordering::Release);
+                PLACEMENT.repositioning.store(false, Ordering::Release);
                 // One asked for between the last look and the flag going down.
-                if crate::sys::lock(&PENDING_PANE).is_none()
-                    || REPOSITIONING.swap(true, Ordering::AcqRel)
+                if crate::sys::lock(&PLACEMENT.pending_pane).is_none()
+                    || PLACEMENT.repositioning.swap(true, Ordering::AcqRel)
                 {
                     break;
                 }
             }
         });
     if spawned.is_err() {
-        REPOSITIONING.store(false, Ordering::Release);
-        let pending = crate::sys::lock(&PENDING_PANE).take();
+        PLACEMENT.repositioning.store(false, Ordering::Release);
+        let pending = crate::sys::lock(&PLACEMENT.pending_pane).take();
         if let Some((p, notify)) = pending {
             put_in_pane(p, notify);
         }
@@ -533,12 +559,6 @@ pub(super) struct MoveTell {
     pub(super) told: u32,
 }
 
-pub(super) static MOVE_TELL: Mutex<MoveTell> = Mutex::new(MoveTell {
-    owed: None,
-    since: None,
-    told: 0,
-});
-
 /// A posted `WM_MOVE` not handled in this long (a window procedure PeerParty doesn't
 /// wrap) no longer holds the next one back.
 pub(super) const MOVE_OWED_FOR: Duration = Duration::from_millis(500);
@@ -594,7 +614,7 @@ pub(super) fn tell_true_place(h: isize, asked: (i32, i32)) {
     if !crate::config::screen_on("windowed") {
         return;
     }
-    let due = move_tell_due(&mut crate::sys::lock(&MOVE_TELL), Instant::now());
+    let due = move_tell_due(&mut crate::sys::lock(&PLACEMENT.move_tell), Instant::now());
     if !due {
         return;
     }
@@ -607,8 +627,7 @@ pub(super) fn tell_true_place(h: isize, asked: (i32, i32)) {
             move_lparam(o),
         )
     } != 0;
-    static TOLD: AtomicUsize = AtomicUsize::new(0);
-    if ok && TOLD.fetch_add(1, Ordering::Relaxed) < 3 {
+    if ok && PLACEMENT.told_move.fetch_add(1, Ordering::Relaxed) < 3 {
         log!(
             "window: the game asked for its window at ({}, {}); kept in its pane, it's told it's at ({}, {}) (WM_MOVE), so its mouse and cursor clip are worked out from where it is",
             asked.0,
@@ -621,8 +640,7 @@ pub(super) fn tell_true_place(h: isize, asked: (i32, i32)) {
 
 /// Says once in the log that the game tried to move its window out of its pane.
 pub(super) fn told_kept(what: &str) {
-    static TOLD: AtomicUsize = AtomicUsize::new(0);
-    if TOLD.fetch_add(1, Ordering::Relaxed) < 3 {
+    if PLACEMENT.told_kept.fetch_add(1, Ordering::Relaxed) < 3 {
         log!("window: the game's {what} would take its window out of its pane: kept there");
     }
 }

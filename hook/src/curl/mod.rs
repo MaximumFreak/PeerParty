@@ -124,15 +124,10 @@ impl Copy {
 
 /// The copies a process may have hooked at once; a game has one or two.
 const COPIES_MAX: usize = 4;
-static COPIES: [Copy; COPIES_MAX] = [const { Copy::new() }; COPIES_MAX];
-static USED: AtomicUsize = AtomicUsize::new(0);
 /// The detours, one set per copy (each knows its copy by its index).
 const SETOPTS: [SetOpt; COPIES_MAX] = [setopt::<0>, setopt::<1>, setopt::<2>, setopt::<3>];
 const CLEANUPS: [Cleanup; COPIES_MAX] = [cleanup::<0>, cleanup::<1>, cleanup::<2>, cleanup::<3>];
 const RESETS: [Cleanup; COPIES_MAX] = [reset::<0>, reset::<1>, reset::<2>, reset::<3>];
-/// Every function address hooked here: one found twice (exported and listed) is
-/// hooked once.
-static HOOKED: traced::Mutex<Vec<usize>> = traced::Mutex::new("curl.hooked", Vec::new());
 
 #[derive(Default)]
 struct Call {
@@ -230,10 +225,42 @@ struct Calls {
     slots: HashMap<usize, &'static Slot>,
 }
 
-static CALLS: LazyLock<traced::Mutex<Calls>> =
-    LazyLock::new(|| traced::Mutex::new("curl.calls", Default::default()));
-static TLS: LazyLock<traced::Mutex<tls::Handles>> =
-    LazyLock::new(|| traced::Mutex::new("curl.tls", Default::default()));
+fn new_calls() -> traced::Mutex<Calls> {
+    traced::Mutex::new("curl.calls", Default::default())
+}
+
+fn new_tls() -> traced::Mutex<tls::Handles> {
+    traced::Mutex::new("curl.tls", Default::default())
+}
+
+/// Consolidated runtime state for hooked libcurl/XCurl copies, tracing, and TLS pinning.
+///
+/// Lock discipline: `hooked` (`curl.hooked`), `calls` (`curl.calls`), and `tls`
+/// (`curl.tls`) are independent leaf mutexes; never hold any of them across libcurl
+/// detours or nested calls.
+struct CurlState {
+    copies: [Copy; COPIES_MAX],
+    used: AtomicUsize,
+    /// Every function address hooked here: one found twice (exported and listed) is
+    /// hooked once.
+    hooked: traced::Mutex<Vec<usize>>,
+    calls: LazyLock<traced::Mutex<Calls>>,
+    tls: LazyLock<traced::Mutex<tls::Handles>>,
+}
+
+impl CurlState {
+    const fn new() -> Self {
+        Self {
+            copies: [const { Copy::new() }; COPIES_MAX],
+            used: AtomicUsize::new(0),
+            hooked: traced::Mutex::new("curl.hooked", Vec::new()),
+            calls: LazyLock::new(new_calls),
+            tls: LazyLock::new(new_tls),
+        }
+    }
+}
+
+static STATE: CurlState = CurlState::new();
 
 /// Whether the game's calls are traced (curl's here, WinHTTP's in xboxlive/winhttp.rs).
 pub fn trace() -> bool {
@@ -248,7 +275,8 @@ pub fn enabled() -> bool {
 
 /// Whether XCurl's calls are traced here (xboxlive/winhttp.rs then leaves them to this module).
 pub fn xcurl_traced() -> bool {
-    COPIES
+    STATE
+        .copies
         .iter()
         .any(|c| c.kind() == Some(Kind::XCurl) && c.setopt.get().is_some())
 }
@@ -416,19 +444,19 @@ fn install(
         return 0;
     }
     {
-        let mut hooked = crate::sys::lock(&HOOKED);
+        let mut hooked = crate::sys::lock(&STATE.hooked);
         if hooked.contains(&setopt) {
             log!("curl {module}: this curl is hooked already");
             return 0;
         }
         hooked.extend([setopt, cleanup, reset].into_iter().filter(|a| *a != 0));
     }
-    let i = USED.fetch_add(1, Ordering::Relaxed);
+    let i = STATE.used.fetch_add(1, Ordering::Relaxed);
     if i >= COPIES_MAX {
         log!("curl {module}: more than {COPIES_MAX} copies of curl; not hooked");
         return 0;
     }
-    let copy = &COPIES[i];
+    let copy = &STATE.copies[i];
     let _ = copy.what.set((kind, module.to_string()));
     let arm = |slot: &OnceLock<GenericDetour<Cleanup>>, at: usize, detour: Cleanup, label: &str| {
         at != 0
@@ -443,7 +471,7 @@ fn install(
     };
     // Cleanup and reset first: by the time setopt notes a handle, its end is seen too.
     if !arm(&copy.cleanup, cleanup, CLEANUPS[i], "curl_easy_cleanup") {
-        crate::sys::lock(&HOOKED).retain(|a| *a != setopt && *a != cleanup && *a != reset);
+        crate::sys::lock(&STATE.hooked).retain(|a| *a != setopt && *a != cleanup && *a != reset);
         log!("curl {module}: curl_easy_cleanup couldn't be hooked; curl_easy_setopt left alone");
         return 0;
     }
@@ -568,7 +596,7 @@ unsafe extern "C" fn setopt<const I: usize>(
 }
 
 unsafe fn setopt_inner<const I: usize>(h: usize, option: u32, value: usize, high: usize) -> u32 {
-    let copy = &COPIES[I];
+    let copy = &STATE.copies[I];
     let Some(hook) = copy.setopt.get() else {
         return BAD_ARGUMENT;
     };
@@ -594,14 +622,18 @@ unsafe fn setopt_inner<const I: usize>(h: usize, option: u32, value: usize, high
             let text = (option == tls::OPT_PINNEDPUBLICKEY && value != 0)
                 .then(|| crate::sys::read::utf8(value, URL_MAX).and_then(|t| CString::new(t).ok()))
                 .flatten();
-            if let Some(v) =
-                crate::sys::lock(&TLS).set(h, option, value, text, crate::https::tls::curl_pin)
-            {
+            if let Some(v) = crate::sys::lock(&STATE.tls).set(
+                h,
+                option,
+                value,
+                text,
+                crate::https::tls::curl_pin,
+            ) {
                 value = v.arg();
                 text_value = Some(v);
             }
         } else if option == OPT_CURLU && value != 0 {
-            if crate::sys::lock(&TLS).is_ours(h) {
+            if crate::sys::lock(&STATE.tls).is_ours(h) {
                 certificates(copy, h, "");
             }
             crate::log::throttled_key(("curl curlu", copy.label()), 1, |_| {
@@ -615,7 +647,7 @@ unsafe fn setopt_inner<const I: usize>(h: usize, option: u32, value: usize, high
     let mut also = None;
     let mut over = None;
     {
-        let mut calls = crate::sys::lock(&CALLS);
+        let mut calls = crate::sys::lock(&STATE.calls);
         let c = &mut *calls;
         if c.by_handle.len() >= KEEP && !c.by_handle.contains_key(&h) {
             c.by_handle.clear();
@@ -679,21 +711,21 @@ unsafe fn setopt_inner<const I: usize>(h: usize, option: u32, value: usize, high
 /// key; when it was and isn't any more, the game's settings go back (tls.rs).
 fn certificates(copy: &Copy, h: usize, url: &str) {
     let local = tls::https_host(url).is_some_and(|host| answered_here(&host));
-    let Some(pin) = (if local || crate::sys::lock(&TLS).is_ours(h) {
+    let Some(pin) = (if local || crate::sys::lock(&STATE.tls).is_ours(h) {
         crate::https::tls::curl_pin()
     } else {
         None
     }) else {
         return;
     };
-    let plan = crate::sys::lock(&TLS).url(h, local, pin);
+    let plan = crate::sys::lock(&STATE.tls).url(h, local, pin);
     let Some(hook) = copy.setopt.get() else {
         return;
     };
     for (i, (option, v)) in plan.iter().enumerate() {
         let code = unsafe { hook.call(h, *option, v.arg(), 0) };
         if i == 0 && local && code != 0 {
-            crate::sys::lock(&TLS).unpinned(h);
+            crate::sys::lock(&STATE.tls).unpinned(h);
             crate::log::throttled_key(("curl no pin", copy.label()), 1, |_| {
                 log!(
                     "gap: curl {} can't pin a public key (CURLcode {code}): its certificate check is left as it is, and refuses PeerParty's",
@@ -741,7 +773,7 @@ fn original(data: usize, write: bool) -> Option<(usize, DataFn, usize)> {
 }
 
 fn keep(h: usize, bytes: &[u8], write: bool) {
-    let mut calls = crate::sys::lock(&CALLS);
+    let mut calls = crate::sys::lock(&STATE.calls);
     if let Some(call) = calls.by_handle.get_mut(&h) {
         // The harvest takes answers only; without the trace nothing else is kept.
         let max = if call.harvest && write {
@@ -787,16 +819,16 @@ unsafe extern "C" fn write_wrap(buf: *mut u8, size: usize, n: usize, data: usize
 /// pinned, and the handle's last call is over.
 unsafe extern "C" fn reset<const I: usize>(h: usize) {
     let call = {
-        let mut calls = crate::sys::lock(&CALLS);
+        let mut calls = crate::sys::lock(&STATE.calls);
         calls.slots.remove(&h);
         calls.by_handle.remove(&h)
     };
-    crate::sys::lock(&TLS).forget(h);
+    crate::sys::lock(&STATE.tls).forget(h);
     if let Some(call) = call.filter(Call::done) {
-        let copy = &COPIES[I];
+        let copy = &STATE.copies[I];
         finish(copy, copy.kind().unwrap_or(Kind::XCurl), call);
     }
-    if let Some(hook) = COPIES[I].reset.get() {
+    if let Some(hook) = STATE.copies[I].reset.get() {
         unsafe { hook.call(h) }
     }
 }
@@ -811,17 +843,17 @@ fn text(bytes: &[u8]) -> String {
 }
 
 unsafe extern "C" fn cleanup<const I: usize>(h: usize) {
-    let copy = &COPIES[I];
+    let copy = &STATE.copies[I];
     let kind = copy.kind().unwrap_or(Kind::XCurl);
     let call = {
         // The slot itself stays (never freed): a copy made of this handle may still
         // point at it. Only the handle's claim on it goes, since curl_easy_init can
         // hand the same address out again, and a new handle starts with nothing wrapped.
-        let mut calls = crate::sys::lock(&CALLS);
+        let mut calls = crate::sys::lock(&STATE.calls);
         calls.slots.remove(&h);
         calls.by_handle.remove(&h)
     };
-    crate::sys::lock(&TLS).forget(h);
+    crate::sys::lock(&STATE.tls).forget(h);
     if let Some(call) = call {
         finish(copy, kind, call);
     }
@@ -934,7 +966,7 @@ mod tests {
             assert_eq!(setopt(h, 13, 10 as std::ffi::c_long), 0);
         }
         assert!(
-            crate::sys::lock(&TLS).is_ours(h),
+            crate::sys::lock(&STATE.tls).is_ours(h),
             "the hook read the URL through the ellipsis"
         );
         let code = unsafe { perform(h) };
@@ -946,7 +978,7 @@ mod tests {
         // Pointed at another host, the handle is the game's again.
         let other = std::ffi::CString::new("https://www.example.com/").unwrap();
         unsafe { setopt(h, OPT_URL, other.as_ptr()) };
-        assert!(!crate::sys::lock(&TLS).is_ours(h));
+        assert!(!crate::sys::lock(&STATE.tls).is_ours(h));
         unsafe { done(h) };
         // The control: the same request, with the host not answered here, so the hook
         // leaves the handle alone; curl's own check refuses PeerParty's certificate.
@@ -957,7 +989,7 @@ mod tests {
             setopt(h, OPT_WRITEFUNCTION, sink as DataFn);
             setopt(h, 13, 10 as std::ffi::c_long);
         }
-        assert!(!crate::sys::lock(&TLS).is_ours(h));
+        assert!(!crate::sys::lock(&STATE.tls).is_ours(h));
         let code = unsafe { perform(h) };
         // CURLE_PEER_FAILED_VERIFICATION, or CURLE_SSL_CONNECT_ERROR from some back ends.
         assert!(
@@ -1186,7 +1218,12 @@ mod tests {
         let setopt = std::hint::black_box(fake_setopt as SetOpt);
         let cleanup = std::hint::black_box(fake_cleanup as Cleanup);
         let reset = std::hint::black_box(fake_reset as Cleanup);
-        let method = |h: usize| crate::sys::lock(&CALLS).by_handle.get(&h).map(Call::method);
+        let method = |h: usize| {
+            crate::sys::lock(&STATE.calls)
+                .by_handle
+                .get(&h)
+                .map(Call::method)
+        };
         let custom = |h: usize, m: Option<&std::ffi::CStr>| unsafe {
             setopt(
                 h,
@@ -1241,7 +1278,7 @@ mod tests {
         // Sign-in holds no title data: its answer isn't even held.
         answer(h, br#"{"access_token":"made-up"}"#);
         assert!(
-            crate::sys::lock(&CALLS)
+            crate::sys::lock(&STATE.calls)
                 .by_handle
                 .get(&h)
                 .is_some_and(|c| !c.harvest && c.got.is_empty())

@@ -58,12 +58,40 @@ impl IpcPhase {
     }
 }
 
-static START: Once = Once::new();
-static OUT: Mutex<Option<Sender<String>>> = Mutex::new("ipc.out", None);
-static PHASE: AtomicU8 = AtomicU8::new(IpcPhase::Disconnected as u8);
+/// Consolidated runtime state for the launcher IPC pipe and overlay state caches.
+///
+/// Lock discipline: `out` (`ipc.out`), `blocked` (`ipc.blocked`), `said` (`ipc.said`),
+/// `lan_ip_cache`, and `seen_on_pc` are independent leaf mutexes; never hold more than
+/// one at a time, and never perform blocking pipe I/O while holding any of them.
+struct IpcState {
+    start: Once,
+    out: Mutex<Option<Sender<String>>>,
+    phase: AtomicU8,
+    /// Players blocked from the overlay in this run, with their fingerprints (for Undo).
+    blocked: Mutex<Vec<(PeerId, String)>>,
+    said: Mutex<Vec<&'static str>>,
+    lan_ip_cache: peerparty_core::sync::Mutex<Option<(Instant, Option<std::net::Ipv4Addr>)>>,
+    seen_on_pc: peerparty_core::sync::Mutex<Vec<(peerparty_core::PeerId, bool)>>,
+}
+
+impl IpcState {
+    const fn new() -> Self {
+        Self {
+            start: Once::new(),
+            out: Mutex::new("ipc.out", None),
+            phase: AtomicU8::new(IpcPhase::Disconnected as u8),
+            blocked: Mutex::new("ipc.blocked", Vec::new()),
+            said: Mutex::new("ipc.said", Vec::new()),
+            lan_ip_cache: peerparty_core::sync::Mutex::new(None),
+            seen_on_pc: peerparty_core::sync::Mutex::new(Vec::new()),
+        }
+    }
+}
+
+static STATE: IpcState = IpcState::new();
 
 fn phase(order: Ordering) -> IpcPhase {
-    IpcPhase::from_u8(PHASE.load(order))
+    IpcPhase::from_u8(STATE.phase.load(order))
 }
 
 /// How often the state is checked for changes.
@@ -94,7 +122,7 @@ pub fn connected() -> bool {
 /// Starts the connection's threads if the launcher named where it is.
 pub fn start() {
     let Some(spec) = endpoint_var() else { return };
-    START.call_once(|| {
+    STATE.start.call_once(|| {
         let _ = std::thread::Builder::new()
             .name("peerparty-ipc".into())
             .spawn(move || {
@@ -108,16 +136,17 @@ pub fn start() {
 /// the game's own copy of the hook takes the overlay. Our writer ends when its sender
 /// goes, closing our end; the launcher talks to the newest connection.
 pub fn hand_over() {
-    let mut out = crate::sys::lock(&OUT);
-    let prev = IpcPhase::from_u8(PHASE.swap(IpcPhase::HandedOver as u8, Ordering::AcqRel));
+    let mut out = crate::sys::lock(&STATE.out);
+    let prev = IpcPhase::from_u8(
+        STATE
+            .phase
+            .swap(IpcPhase::HandedOver as u8, Ordering::AcqRel),
+    );
     if prev == IpcPhase::Connected {
         log!("ipc: handing the launcher over to the game this process started");
     }
     *out = None;
 }
-
-/// Players blocked from the overlay in this run, with their fingerprints (for Undo).
-static BLOCKED: Mutex<Vec<(PeerId, String)>> = Mutex::new("ipc.blocked", Vec::new());
 
 /// Whether this process has let the launcher go to a program it started.
 pub fn handed_over() -> bool {
@@ -126,7 +155,7 @@ pub fn handed_over() -> bool {
 
 /// Sends one message to the launcher (dropped when there's none).
 pub fn send(msg: HookMsg) {
-    if let Some(tx) = crate::sys::lock(&OUT).as_ref() {
+    if let Some(tx) = crate::sys::lock(&STATE.out).as_ref() {
         let _ = tx.send(msg.to_line());
     }
 }
@@ -144,9 +173,8 @@ pub fn note_notice(notice: Notice) {
 /// and as a notice in the overlay (in the player's language), that it stays on this PC
 /// in `path`, out of reach of the real service and of other PCs.
 pub fn local_store(service: &'static str, path: &std::path::Path) {
-    static SAID: Mutex<Vec<&'static str>> = Mutex::new("ipc.said", Vec::new());
     {
-        let mut said = crate::sys::lock(&SAID);
+        let mut said = crate::sys::lock(&STATE.said);
         if said.contains(&service) {
             return;
         }
@@ -320,12 +348,14 @@ fn run_tcp(addr: std::net::SocketAddr, token: &str) {
 fn serve(up: Up, down: impl Read) {
     let (tx, rx) = mpsc::channel::<String>();
     {
-        let mut out = crate::sys::lock(&OUT);
+        let mut out = crate::sys::lock(&STATE.out);
         if phase(Ordering::Acquire) == IpcPhase::HandedOver {
             return;
         }
         *out = Some(tx);
-        PHASE.store(IpcPhase::Connected as u8, Ordering::Release);
+        STATE
+            .phase
+            .store(IpcPhase::Connected as u8, Ordering::Release);
     }
     let _ = std::thread::Builder::new()
         .name("peerparty-ipc-out".into())
@@ -350,13 +380,13 @@ fn serve(up: Up, down: impl Read) {
         return;
     }
     log!("ipc: the launcher went away");
-    let _ = PHASE.compare_exchange(
+    let _ = STATE.phase.compare_exchange(
         IpcPhase::Connected as u8,
         IpcPhase::Disconnected as u8,
         Ordering::AcqRel,
         Ordering::Relaxed,
     );
-    *crate::sys::lock(&OUT) = None;
+    *crate::sys::lock(&STATE.out) = None;
     crate::overlay::set_visible(false);
     crate::overlay::pads_released();
     crate::window::restore_from_compositor();
@@ -441,7 +471,7 @@ fn command(cmd: HostMsg) {
                 match lan.block_peer(p) {
                     Ok(fp) => {
                         log!("ipc: blocked public player {p} ({fp})");
-                        let mut b = crate::sys::lock(&BLOCKED);
+                        let mut b = crate::sys::lock(&STATE.blocked);
                         b.retain(|(q, _)| *q != p);
                         if b.len() >= 16 {
                             b.remove(0);
@@ -471,7 +501,7 @@ fn command(cmd: HostMsg) {
             if let Some(p) = peer_of(&peer)
                 && let Some(lan) = crate::net::lan_if_started()
             {
-                let fp = crate::sys::lock(&BLOCKED)
+                let fp = crate::sys::lock(&STATE.blocked)
                     .iter()
                     .find(|(q, _)| *q == p)
                     .map(|(_, f)| f.clone());
@@ -622,10 +652,8 @@ fn detect_foreign_overlays(
 /// This PC's primary private LAN IPv4 address (never a public internet address), cached
 /// briefly so `state()` doesn't re-enumerate adapters every second.
 fn own_lan_ip() -> Option<std::net::Ipv4Addr> {
-    static CACHE: peerparty_core::sync::Mutex<Option<(Instant, Option<std::net::Ipv4Addr>)>> =
-        peerparty_core::sync::Mutex::new(None);
     let now = Instant::now();
-    if let Some((at, ip)) = *crate::sys::lock(&CACHE)
+    if let Some((at, ip)) = *crate::sys::lock(&STATE.lan_ip_cache)
         && now.saturating_duration_since(at) < Duration::from_secs(10)
     {
         return ip;
@@ -643,7 +671,7 @@ fn own_lan_ip() -> Option<std::net::Ipv4Addr> {
                     && peerparty_core::inet::redact::is_local(std::net::IpAddr::V4(*ip))
             })
         });
-    *crate::sys::lock(&CACHE) = Some((now, picked));
+    *crate::sys::lock(&STATE.lan_ip_cache) = Some((now, picked));
     picked
 }
 
@@ -984,9 +1012,7 @@ pub(crate) fn on_this_pc(peer: peerparty_core::PeerId) -> bool {
     if crate::net::vlan::vlan_ip_for_peer(peer).is_some() {
         return true;
     }
-    static SEEN: peerparty_core::sync::Mutex<Vec<(peerparty_core::PeerId, bool)>> =
-        peerparty_core::sync::Mutex::new(Vec::new());
-    let mut seen = crate::sys::lock(&SEEN);
+    let mut seen = crate::sys::lock(&STATE.seen_on_pc);
     if let Some((_, here)) = seen.iter().find(|(p, _)| *p == peer) {
         return *here;
     }

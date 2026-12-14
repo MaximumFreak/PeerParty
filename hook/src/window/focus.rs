@@ -413,7 +413,7 @@ crate::sys::ffi::ffi_fn! {
         // Where the window really is, also in the `WM_MOVE` `tell_true_place` posted (its
         // place may have changed since).
         if m == WM_MOVE {
-            crate::sys::lock(&MOVE_TELL).owed = None;
+            crate::sys::lock(&PLACEMENT.move_tell).owed = None;
             if contained(h as isize).is_some()
                 && let Some(o) = client_origin(h as isize)
             {

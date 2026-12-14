@@ -66,36 +66,56 @@ crate::sys::ffi::ffi_fn! {
 /// (`DispatchMessageW` / `DispatchMessageA`), for its log (`log_mouse`, with the frame
 /// rate): plain mouse messages, pointer messages, "the mouse left", key downs, Raw Input,
 /// and the last mouse position given.
-pub(super) static MOUSE_MOVES: AtomicUsize = AtomicUsize::new(0);
-pub(super) static MOUSE_BUTTONS: AtomicUsize = AtomicUsize::new(0);
-pub(super) static POINTER_MSGS: AtomicUsize = AtomicUsize::new(0);
-pub(super) static MOUSE_LEAVES: AtomicUsize = AtomicUsize::new(0);
-pub(super) static KEY_DOWNS: AtomicUsize = AtomicUsize::new(0);
-pub(super) static RAW_MSGS: AtomicUsize = AtomicUsize::new(0);
-pub(super) static LAST_MOVE: AtomicUsize = AtomicUsize::new(usize::MAX);
+struct MessageCounters {
+    mouse_moves: AtomicUsize,
+    mouse_buttons: AtomicUsize,
+    pointer_msgs: AtomicUsize,
+    mouse_leaves: AtomicUsize,
+    key_downs: AtomicUsize,
+    raw_msgs: AtomicUsize,
+    last_move: AtomicUsize,
+}
+
+impl MessageCounters {
+    const fn new() -> Self {
+        Self {
+            mouse_moves: AtomicUsize::new(0),
+            mouse_buttons: AtomicUsize::new(0),
+            pointer_msgs: AtomicUsize::new(0),
+            mouse_leaves: AtomicUsize::new(0),
+            key_downs: AtomicUsize::new(0),
+            raw_msgs: AtomicUsize::new(0),
+            last_move: AtomicUsize::new(usize::MAX),
+        }
+    }
+}
+
+static COUNTERS: MessageCounters = MessageCounters::new();
 
 pub(super) fn count_dispatched(msg: *const Msg) {
     if STATE.focus_spoof.load(Ordering::Relaxed) && !msg.is_null() {
         let (m, l) = unsafe { ((*msg).message, (*msg).lparam) };
         match m {
             0x0200 => {
-                MOUSE_MOVES.fetch_add(1, Ordering::Relaxed);
-                LAST_MOVE.store(l as u32 as usize, Ordering::Relaxed);
+                COUNTERS.mouse_moves.fetch_add(1, Ordering::Relaxed);
+                COUNTERS
+                    .last_move
+                    .store(l as u32 as usize, Ordering::Relaxed);
             }
             0x0201..=0x020D => {
-                MOUSE_BUTTONS.fetch_add(1, Ordering::Relaxed);
+                COUNTERS.mouse_buttons.fetch_add(1, Ordering::Relaxed);
             }
             0x0241..=0x0251 => {
-                POINTER_MSGS.fetch_add(1, Ordering::Relaxed);
+                COUNTERS.pointer_msgs.fetch_add(1, Ordering::Relaxed);
             }
             0x02A3 => {
-                MOUSE_LEAVES.fetch_add(1, Ordering::Relaxed);
+                COUNTERS.mouse_leaves.fetch_add(1, Ordering::Relaxed);
             }
             0x0100 | 0x0104 => {
-                KEY_DOWNS.fetch_add(1, Ordering::Relaxed);
+                COUNTERS.key_downs.fetch_add(1, Ordering::Relaxed);
             }
             0x00FF => {
-                RAW_MSGS.fetch_add(1, Ordering::Relaxed);
+                COUNTERS.raw_msgs.fetch_add(1, Ordering::Relaxed);
             }
             _ => {}
         }
@@ -323,14 +343,14 @@ pub fn log_mouse() {
     }
     let take = |a: &AtomicUsize| a.swap(0, Ordering::Relaxed);
     let (moves, buttons, pointer, leaves, keys, raw) = (
-        take(&MOUSE_MOVES),
-        take(&MOUSE_BUTTONS),
-        take(&POINTER_MSGS),
-        take(&MOUSE_LEAVES),
-        take(&KEY_DOWNS),
-        take(&RAW_MSGS),
+        take(&COUNTERS.mouse_moves),
+        take(&COUNTERS.mouse_buttons),
+        take(&COUNTERS.pointer_msgs),
+        take(&COUNTERS.mouse_leaves),
+        take(&COUNTERS.key_downs),
+        take(&COUNTERS.raw_msgs),
     );
-    let last = LAST_MOVE.load(Ordering::Relaxed);
+    let last = COUNTERS.last_move.load(Ordering::Relaxed);
     let at = if last == usize::MAX {
         "none".to_string()
     } else {
