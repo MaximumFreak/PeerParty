@@ -760,9 +760,9 @@ impl Blitter {
         }
     }
 
-    /// Copies `image` (BGRA, `w x h`, in TRANSFER_SRC) into `buffer` (tests).
-    #[cfg(test)]
-    pub(super) fn read_back(&mut self, image: u64, w: u32, h: u32, buffer: u64) {
+    /// Copies `image` (BGRA, `w x h`, in TRANSFER_SRC) into `buffer` (integration/unit tests).
+    #[doc(hidden)]
+    pub fn read_back(&mut self, image: u64, w: u32, h: u32, buffer: u64) {
         self.wait_slot();
         let cmd = self.cmds[self.slot];
         unsafe {
@@ -773,6 +773,24 @@ impl Blitter {
         }
         self.submit(0, 0);
         self.wait();
+    }
+
+    /// Destroys a test-allocated `VkImage` and its backing `VkDeviceMemory` (integration tests).
+    #[doc(hidden)]
+    pub fn destroy_image_and_mem(&self, image: u64, mem: u64) {
+        unsafe {
+            (self.fx.destroy_image)(self.dev, image, 0);
+            (self.fx.free_mem)(self.dev, mem, 0);
+        }
+    }
+
+    /// Destroys a test-allocated `VkBuffer` and its backing `VkDeviceMemory` (integration tests).
+    #[doc(hidden)]
+    pub fn destroy_buffer_and_mem(&self, buffer: u64, mem: u64) {
+        unsafe {
+            (self.fx.destroy_buffer)(self.dev, buffer, 0);
+            (self.fx.free_mem)(self.dev, mem, 0);
+        }
     }
 }
 

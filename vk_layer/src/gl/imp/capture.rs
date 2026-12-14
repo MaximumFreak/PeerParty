@@ -376,24 +376,25 @@ pub(super) struct GlCaptureResult {
     pub(super) skip_real_swap: bool,
 }
 
-pub(super) unsafe fn capture_current_frame(
-    ctx_key: usize,
-    drawable_key: usize,
-    width: u32,
-    height: u32,
-    egl_ctx_info: Option<(*mut c_void, *mut c_void)>,
-) -> GlCaptureResult {
-    if !gl_layer_enabled() || crate::vk_capture_active() {
-        return GlCaptureResult::default();
-    }
-    if !(1..=MAX_DIMENSION).contains(&width) || !(1..=MAX_DIMENSION).contains(&height) {
-        return GlCaptureResult::default();
-    }
-    let Some((sx0, sy0, sx1, sy1)) = upright_blit_rect(width, height) else {
-        return GlCaptureResult::default();
-    };
+#[inline]
+fn reset_swap_skip(entry: &mut GlContextEntry, size: (u32, u32)) {
+    entry.skipped_since_real = 0;
+    entry.last_real_swap_size = Some(size);
+}
 
-    let mut inner = gl_state().inner.lock();
+/// Connects the shared `DmabufClient` on first use and ensures a `GlContextEntry`
+/// exists for `ctx_key` (capped at 8 contexts), returning split mutable borrows across
+/// `GlInner` or `None` if capture cannot proceed.
+unsafe fn ensure_client_and_context(
+    inner: &mut GlInner,
+    ctx_key: usize,
+    prefer_egl: bool,
+) -> Option<(
+    &mut DmabufClient,
+    &mut Option<GlxVkAllocator>,
+    &mut bool,
+    &mut GlContextEntry,
+)> {
     if !inner.client_attempted {
         inner.client_attempted = true;
         if let Some(mut c) = DmabufClient::connect() {
@@ -403,21 +404,14 @@ pub(super) unsafe fn capture_current_frame(
             }
         }
     }
-    let Some(client) = inner.client.as_mut() else {
-        return GlCaptureResult::default();
-    };
-    if client.is_dead() {
-        return GlCaptureResult::default();
+    if inner.client.as_ref().is_none_or(DmabufClient::is_dead) {
+        return None;
     }
-
-    let prefer_egl = egl_ctx_info.is_some();
     if !inner.contexts.contains_key(&ctx_key) {
         if inner.contexts.len() >= 8 {
-            return GlCaptureResult::default();
+            return None;
         }
-        let Some(gl) = (unsafe { GlFuncs::load(prefer_egl) }) else {
-            return GlCaptureResult::default();
-        };
+        let gl = unsafe { GlFuncs::load(prefer_egl) }?;
         inner.contexts.insert(
             ctx_key,
             GlContextEntry {
@@ -431,31 +425,27 @@ pub(super) unsafe fn capture_current_frame(
             },
         );
     }
-
-    // Split borrows cleanly across `inner` fields.
     let GlInner {
         client,
         vk_alloc,
         vk_alloc_attempted,
         contexts,
         ..
-    } = &mut *inner;
-    let Some(client) = client.as_mut() else {
-        return GlCaptureResult::default();
-    };
-    let Some(entry) = contexts.get_mut(&ctx_key) else {
-        return GlCaptureResult::default();
-    };
-    on_drawable_change(
-        &mut entry.last_drawable,
-        drawable_key,
-        &mut entry.last_real_swap_size,
-        &mut entry.skipped_since_real,
-        entry.capture.as_mut().map(|c| &mut c.default_fb_props),
-    );
-    let gl = entry.gl;
+    } = inner;
+    let client = client.as_mut()?;
+    let entry = contexts.get_mut(&ctx_key)?;
+    Some((client, vk_alloc, vk_alloc_attempted, entry))
+}
 
-    // Drain host replies (`Release`, `SurfaceReject`, `PaceRing`) without blocking.
+/// Drains non-blocking host replies (`Release`, `SurfaceReject`, `PaceRing`) and tears
+/// down the current capture if the host rejected tiled modifiers (`force_linear`).
+/// Returns `false` if the host socket failed.
+unsafe fn drain_host_messages(
+    client: &mut DmabufClient,
+    entry: &mut GlContextEntry,
+    vk_alloc: Option<&GlxVkAllocator>,
+) -> bool {
+    let gl = entry.gl;
     let active_gen = entry.capture.as_ref().map(|c| c.generation);
     let mut rejected_linear = false;
     if client
@@ -476,19 +466,31 @@ pub(super) unsafe fn capture_current_frame(
         )
         .is_err()
     {
-        entry.skipped_since_real = 0;
-        entry.last_real_swap_size = Some((width, height));
-        return GlCaptureResult::default();
+        return false;
     }
-
     if rejected_linear {
         entry.force_linear = true;
         entry.failed_dims = None;
         if let Some(mut old) = entry.capture.take() {
-            unsafe { old.destroy(&gl, vk_alloc.as_ref()) };
+            unsafe { old.destroy(&gl, vk_alloc) };
         }
     }
+    true
+}
 
+/// Ensures `entry.capture` matches `(width, height)` and the latest host modifier
+/// capabilities, rebuilding via EGL or Vulkan external-memory export when needed.
+/// Returns `Err(result)` when capture creation is suppressed or failed for these dims.
+unsafe fn ensure_surface_capture<'a>(
+    entry: &'a mut GlContextEntry,
+    client: &mut DmabufClient,
+    vk_alloc: &mut Option<GlxVkAllocator>,
+    vk_alloc_attempted: &mut bool,
+    size: (u32, u32),
+    egl_ctx_info: Option<(*mut c_void, *mut c_void)>,
+) -> Result<&'a mut GlSurfaceCapture, GlCaptureResult> {
+    let (width, height) = size;
+    let gl = entry.gl;
     let upgrade_tiled = entry.capture.as_ref().is_some_and(|c| {
         !c.is_egl
             && should_upgrade_on_host_caps(
@@ -503,18 +505,17 @@ pub(super) unsafe fn capture_current_frame(
             )
     });
     let need_rebuild = upgrade_tiled
-        || match entry.capture.as_ref() {
-            Some(c) => c.width != width || c.height != height,
-            None => true,
-        };
+        || entry
+            .capture
+            .as_ref()
+            .is_none_or(|c| c.width != width || c.height != height);
     if need_rebuild {
-        if entry.failed_dims == Some((width, height)) {
-            entry.skipped_since_real = 0;
-            entry.last_real_swap_size = Some((width, height));
-            return GlCaptureResult {
+        if entry.failed_dims == Some(size) {
+            reset_swap_skip(entry, size);
+            return Err(GlCaptureResult {
                 pace_ring: client.pace_ring(),
                 skip_real_swap: false,
-            };
+            });
         }
         if let Some(mut old) = entry.capture.take() {
             unsafe { old.destroy(&gl, vk_alloc.as_ref()) };
@@ -553,34 +554,73 @@ pub(super) unsafe fn capture_current_frame(
                 entry.failed_dims = None;
             }
             None => {
-                entry.failed_dims = Some((width, height));
-                entry.skipped_since_real = 0;
-                entry.last_real_swap_size = Some((width, height));
-                return GlCaptureResult::default();
+                entry.failed_dims = Some(size);
+                reset_swap_skip(entry, size);
+                return Err(GlCaptureResult::default());
             }
         }
     }
-
-    let Some(cap) = entry.capture.as_mut() else {
-        entry.skipped_since_real = 0;
-        entry.last_real_swap_size = Some((width, height));
-        return GlCaptureResult::default();
-    };
-    let mut ready = [false; SLOTS];
-    let count = cap.slots.len().min(SLOTS);
-    for (i, r) in ready.iter_mut().take(count).enumerate() {
-        *r = cap.is_slot_ready(&gl, i);
+    if entry.capture.is_none() {
+        reset_swap_skip(entry, size);
+        return Err(GlCaptureResult::default());
     }
-    let Some(slot_idx) = select_free_slot(cap.seq, &ready[..count]) else {
-        entry.skipped_since_real = 0;
-        entry.last_real_swap_size = Some((width, height));
-        return GlCaptureResult {
-            pace_ring: client.pace_ring(),
-            skip_real_swap: false,
-        };
-    };
+    entry.capture.as_mut().ok_or_else(GlCaptureResult::default)
+}
 
-    let slot_fbo = cap.slots[slot_idx].fbo;
+/// Queries the default framebuffer's double-buffering, sRGB encoding, and read-buffer
+/// state once per drawable so subsequent frames can use the DSA fast path.
+unsafe fn query_default_fb_props(gl: GlFuncs, prev_read_buf: i32) -> DefaultFbProps {
+    let mut double_buf = 1i32;
+    if !gl.is_gles {
+        unsafe { (gl.get_integerv)(GL_DOUBLEBUFFER, &mut double_buf) };
+    }
+    let is_double = double_buf != 0;
+    let needs_srgb_disable = if gl.has_framebuffer_srgb
+        && let Some(get_att) = gl.get_framebuffer_attachment_parameteriv
+    {
+        let attachment = if gl.is_gles {
+            GL_BACK
+        } else if is_double {
+            GL_BACK_LEFT
+        } else {
+            GL_FRONT_LEFT
+        };
+        let mut encoding = 0i32;
+        unsafe {
+            get_att(
+                GL_READ_FRAMEBUFFER,
+                attachment,
+                GL_FRAMEBUFFER_ATTACHMENT_COLOR_ENCODING,
+                &mut encoding,
+            );
+        }
+        if encoding == 0 {
+            // Clear any error if an older driver rejected the query.
+            unsafe { (gl.get_error)() };
+        }
+        // Both `slot_fbo` (GL_RGBA8) and a linear default framebuffer have
+        // linear color encoding, where `GL_FRAMEBUFFER_SRGB` is a no-op.
+        encoding != GL_LINEAR
+    } else {
+        gl.has_framebuffer_srgb
+    };
+    DefaultFbProps {
+        is_double_buffered: is_double,
+        needs_srgb_disable,
+        default_read_buf_ok: is_default_read_buffer(prev_read_buf, is_double),
+    }
+}
+
+/// Blits the default framebuffer upright into `slot_fbo`, preserving all caller GL state
+/// via `GlBlitStateGuard` and using DSA (`glBlitNamedFramebuffer`) once default-FB
+/// properties have been verified.
+unsafe fn blit_backbuffer_to_slot(
+    gl: GlFuncs,
+    cap: &mut GlSurfaceCapture,
+    slot_fbo: u32,
+    rect: (i32, i32, i32, i32),
+) {
+    let (sx0, sy0, sx1, sy1) = rect;
     if let Some(props) = cap.default_fb_props
         && props.default_read_buf_ok
         && let Some(blit_named) = gl.blit_named_framebuffer
@@ -604,82 +644,49 @@ pub(super) unsafe fn capture_current_frame(
                 GL_NEAREST as u32,
             );
         }
-    } else {
-        let check_srgb = cap.default_fb_props.is_none_or(|p| p.needs_srgb_disable);
-        let skip_read_buf = cap.default_fb_props.is_some_and(|p| p.default_read_buf_ok);
-        let mut guard = unsafe { GlBlitStateGuard::enter(gl, check_srgb, skip_read_buf) };
-        let props = match cap.default_fb_props {
-            Some(p) => p,
-            None => {
-                let mut double_buf = 1i32;
-                if !gl.is_gles {
-                    unsafe { (gl.get_integerv)(GL_DOUBLEBUFFER, &mut double_buf) };
-                }
-                let is_double = double_buf != 0;
-                let needs_srgb_disable = if gl.has_framebuffer_srgb
-                    && let Some(get_att) = gl.get_framebuffer_attachment_parameteriv
-                {
-                    let attachment = if gl.is_gles {
-                        GL_BACK
-                    } else if is_double {
-                        GL_BACK_LEFT
-                    } else {
-                        GL_FRONT_LEFT
-                    };
-                    let mut encoding = 0i32;
-                    unsafe {
-                        get_att(
-                            GL_READ_FRAMEBUFFER,
-                            attachment,
-                            GL_FRAMEBUFFER_ATTACHMENT_COLOR_ENCODING,
-                            &mut encoding,
-                        );
-                    }
-                    if encoding == 0 {
-                        // Clear any error if an older driver rejected the query.
-                        unsafe { (gl.get_error)() };
-                    }
-                    // Both `slot_fbo` (GL_RGBA8) and a linear default framebuffer have
-                    // linear color encoding, where `GL_FRAMEBUFFER_SRGB` is a no-op.
-                    encoding != GL_LINEAR
-                } else {
-                    gl.has_framebuffer_srgb
-                };
-                let p = DefaultFbProps {
-                    is_double_buffered: is_double,
-                    needs_srgb_disable,
-                    default_read_buf_ok: is_default_read_buffer(guard.prev_read_buf, is_double),
-                };
-                cap.default_fb_props = Some(p);
-                p
-            }
-        };
-        // Single-pass upright blit works for both MSAA resolves and non-MSAA backbuffers;
-        // the host compositor performs the vertical flip in its shader (`y_flip = true`).
-        unsafe {
-            if !skip_read_buf {
-                guard.set_read_buffer(if props.is_double_buffered {
-                    GL_BACK
-                } else {
-                    GL_FRONT
-                });
-            }
-            (gl.bind_framebuffer)(GL_DRAW_FRAMEBUFFER, slot_fbo);
-            (gl.blit_framebuffer)(
-                sx0,
-                sy0,
-                sx1,
-                sy1,
-                sx0,
-                sy0,
-                sx1,
-                sy1,
-                GL_COLOR_BUFFER_BIT,
-                GL_NEAREST as u32,
-            );
-        }
+        return;
     }
 
+    let check_srgb = cap.default_fb_props.is_none_or(|p| p.needs_srgb_disable);
+    let skip_read_buf = cap.default_fb_props.is_some_and(|p| p.default_read_buf_ok);
+    let mut guard = unsafe { GlBlitStateGuard::enter(gl, check_srgb, skip_read_buf) };
+    let props = *cap
+        .default_fb_props
+        .get_or_insert_with(|| unsafe { query_default_fb_props(gl, guard.prev_read_buf) });
+    // Single-pass upright blit works for both MSAA resolves and non-MSAA backbuffers;
+    // the host compositor performs the vertical flip in its shader (`y_flip = true`).
+    unsafe {
+        if !skip_read_buf {
+            guard.set_read_buffer(if props.is_double_buffered {
+                GL_BACK
+            } else {
+                GL_FRONT
+            });
+        }
+        (gl.bind_framebuffer)(GL_DRAW_FRAMEBUFFER, slot_fbo);
+        (gl.blit_framebuffer)(
+            sx0,
+            sy0,
+            sx1,
+            sy1,
+            sx0,
+            sy0,
+            sx1,
+            sy1,
+            GL_COLOR_BUFFER_BIT,
+            GL_NEAREST as u32,
+        );
+    }
+}
+
+/// Exports a GPU completion sync handle for the blitted slot in priority order:
+/// EGL native fence FD -> GLX/Vulkan semaphore relay -> `glFenceSync` + single `glFlush`.
+unsafe fn export_slot_sync(
+    gl: GlFuncs,
+    cap: &mut GlSurfaceCapture,
+    slot_idx: usize,
+    vk_alloc: Option<&GlxVkAllocator>,
+) -> (RawFd, GlSlotSync) {
     let slot = &mut cap.slots[slot_idx];
     let sync_outcome = if cap.is_egl
         && cap.has_native_fence
@@ -704,7 +711,7 @@ pub(super) unsafe fn capture_current_frame(
     } else if let SlotBacking::VkMem { sync_relay, .. } = &mut slot.backing
         && let Some(relay) = sync_relay.as_ref().copied()
         && let Some(signal_sem) = gl.signal_semaphore_ext
-        && let Some(alloc) = vk_alloc.as_ref()
+        && let Some(alloc) = vk_alloc
     {
         let dst_layout = GL_LAYOUT_GENERAL_EXT;
         let slot_tex = slot.tex;
@@ -725,7 +732,7 @@ pub(super) unsafe fn capture_current_frame(
         SyncRelayOutcome::Fallback
     };
 
-    let (sync_fd, slot_sync) = match sync_outcome {
+    match sync_outcome {
         SyncRelayOutcome::SyncFd(fd) => (fd, GlSlotSync::SyncFd(fd)),
         SyncRelayOutcome::AlreadySignaled => (-1, GlSlotSync::Ready),
         SyncRelayOutcome::Fallback => {
@@ -747,9 +754,22 @@ pub(super) unsafe fn capture_current_frame(
                 (-1, GlSlotSync::Ready)
             }
         }
-    };
-    slot.sync = slot_sync;
+    }
+}
 
+/// Publishes the captured slot to the host compositor over `client`, updates swap-skip
+/// tracking, and returns the pace ring and whether the real `SwapBuffers` can be skipped.
+fn publish_frame_and_decide_swap_skip(
+    client: &mut DmabufClient,
+    entry: &mut GlContextEntry,
+    slot_idx: usize,
+    sync_fd: RawFd,
+    size: (u32, u32),
+) -> GlCaptureResult {
+    let Some(cap) = entry.capture.as_mut() else {
+        reset_swap_skip(entry, size);
+        return GlCaptureResult::default();
+    };
     let seq = cap.seq.wrapping_add(1);
     cap.seq = seq;
     let frame = DmabufFrame {
@@ -761,7 +781,7 @@ pub(super) unsafe fn capture_current_frame(
     let send_fds = if sync_fd >= 0 { &[sync_fd][..] } else { &[] };
     let send_ok = client.send_msg(&DmabufMsg::Frame(frame), send_fds).is_ok();
     if send_ok {
-        slot.host_busy = true;
+        cap.slots[slot_idx].host_busy = true;
     }
     let pace_ring = client.pace_ring();
     let (dmabuf_active, compositor_live, pace_active) =
@@ -780,18 +800,91 @@ pub(super) unsafe fn capture_current_frame(
         dmabuf_active,
         compositor_live,
         pace_active,
-        (width, height),
+        size,
         entry.last_real_swap_size,
         entry.skipped_since_real,
     );
     if skip_real_swap {
         entry.skipped_since_real = entry.skipped_since_real.saturating_add(1);
     } else {
-        entry.last_real_swap_size = Some((width, height));
-        entry.skipped_since_real = 0;
+        reset_swap_skip(entry, size);
     }
     GlCaptureResult {
         pace_ring,
         skip_real_swap,
     }
+}
+
+pub(super) unsafe fn capture_current_frame(
+    ctx_key: usize,
+    drawable_key: usize,
+    width: u32,
+    height: u32,
+    egl_ctx_info: Option<(*mut c_void, *mut c_void)>,
+) -> GlCaptureResult {
+    if !gl_layer_enabled() || crate::vk_capture_active() {
+        return GlCaptureResult::default();
+    }
+    if !(1..=MAX_DIMENSION).contains(&width) || !(1..=MAX_DIMENSION).contains(&height) {
+        return GlCaptureResult::default();
+    }
+    let Some(rect) = upright_blit_rect(width, height) else {
+        return GlCaptureResult::default();
+    };
+    let size = (width, height);
+
+    let mut inner = gl_state().inner.lock();
+    let Some((client, vk_alloc, vk_alloc_attempted, entry)) =
+        (unsafe { ensure_client_and_context(&mut inner, ctx_key, egl_ctx_info.is_some()) })
+    else {
+        return GlCaptureResult::default();
+    };
+
+    on_drawable_change(
+        &mut entry.last_drawable,
+        drawable_key,
+        &mut entry.last_real_swap_size,
+        &mut entry.skipped_since_real,
+        entry.capture.as_mut().map(|c| &mut c.default_fb_props),
+    );
+    let gl = entry.gl;
+
+    if !unsafe { drain_host_messages(client, entry, vk_alloc.as_ref()) } {
+        reset_swap_skip(entry, size);
+        return GlCaptureResult::default();
+    }
+
+    let cap = match unsafe {
+        ensure_surface_capture(
+            entry,
+            client,
+            vk_alloc,
+            vk_alloc_attempted,
+            size,
+            egl_ctx_info,
+        )
+    } {
+        Ok(cap) => cap,
+        Err(res) => return res,
+    };
+
+    let mut ready = [false; SLOTS];
+    let count = cap.slots.len().min(SLOTS);
+    for (i, r) in ready.iter_mut().take(count).enumerate() {
+        *r = cap.is_slot_ready(&gl, i);
+    }
+    let Some(slot_idx) = select_free_slot(cap.seq, &ready[..count]) else {
+        reset_swap_skip(entry, size);
+        return GlCaptureResult {
+            pace_ring: client.pace_ring(),
+            skip_real_swap: false,
+        };
+    };
+
+    let slot_fbo = cap.slots[slot_idx].fbo;
+    unsafe { blit_backbuffer_to_slot(gl, cap, slot_fbo, rect) };
+    let (sync_fd, slot_sync) = unsafe { export_slot_sync(gl, cap, slot_idx, vk_alloc.as_ref()) };
+    cap.slots[slot_idx].sync = slot_sync;
+
+    publish_frame_and_decide_swap_skip(client, entry, slot_idx, sync_fd, size)
 }

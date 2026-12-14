@@ -738,6 +738,7 @@ fn vulkan_egui_renders_meshes_scissors_and_texture_updates() {
         Some((&layer1, 1, &cache)),
     );
     assert!(b.submit(0, 0));
+    assert_eq!(b.frame_slot(), 1);
     b.wait();
 
     let (buf, buf_mem, ptr) = b.buffer((w * h * 4) as usize, 0x2).expect("readback");
@@ -796,7 +797,8 @@ fn vulkan_egui_renders_meshes_scissors_and_texture_updates() {
         pixels_per_point: 1.0,
     };
     b.wait_slot();
-    assert_eq!(b.frame_slot(), 1);
+    // `read_back` submits its own command buffer, advancing the 2-slot ring back to 0.
+    assert_eq!(b.frame_slot(), 0);
     b.record_with_egui_fmt(
         target,
         (w, h),
