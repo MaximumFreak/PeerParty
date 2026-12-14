@@ -238,7 +238,7 @@ static TLS: LazyLock<traced::Mutex<tls::Handles>> =
 /// Whether the game's calls are traced (curl's here, WinHTTP's in xboxlive/winhttp.rs).
 pub fn trace() -> bool {
     let c = crate::config::HookConfig::global();
-    c.http_trace || c.xbl_trace
+    c.http_trace || c.xbl_trace || c.shift_trace
 }
 
 /// Whether a curl other than XCurl is hooked in this game.

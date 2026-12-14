@@ -115,7 +115,9 @@ crate::sys::ffi::ffi_fn! {
         if h != 0 {
             let host = wstr(server).trim_end_matches('.').to_ascii_lowercase();
             let mut s = crate::sys::lock(&H);
-            if host.ends_with(".xboxlive.com") {
+            let is_xbl = host.ends_with(".xboxlive.com");
+            let is_service = crate::curl::trace() && crate::net::is_service_host(&host);
+            if is_xbl || is_service {
                 if s.hosts.len() >= KEEP {
                     s.hosts.clear();
                 }
@@ -154,10 +156,11 @@ crate::sys::ffi::ffi_fn! {
         };
         let verb = Some(wstr(verb)).filter(|v| !v.is_empty()).unwrap_or_else(|| "GET".into()).to_ascii_uppercase();
         let path = Some(wstr(object)).filter(|p| !p.is_empty()).unwrap_or_else(|| "/".into());
-        if let Some(x) = super::own_xuid_in(&host, &path) {
+        let is_xbl = host.ends_with(".xboxlive.com");
+        if is_xbl && let Some(x) = super::own_xuid_in(&host, &path) {
             super::learn(x);
         }
-        if crate::curl::xcurl_traced() {
+        if is_xbl && crate::curl::xcurl_traced() {
             crate::sys::lock(&H).requests.remove(&h);
             return h;
         }

@@ -1,7 +1,7 @@
-pub use peerparty_hook_demonware::{active, auth, mm, schannel, storage, wanted};
+pub use peerparty_hook_demonware::{active, auth, is_host, mm, schannel, storage, wanted};
 
 #[cfg(test)]
-pub use peerparty_hook_demonware::{crypto, is_host, lobby, set_active, stun};
+pub use peerparty_hook_demonware::{crypto, lobby, set_active, stun};
 
 /// Demonware's sign-in hosts on the local HTTPS server.
 pub static HTTPS: crate::https::HttpsService = crate::https::HttpsService {

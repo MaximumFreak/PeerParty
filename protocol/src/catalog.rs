@@ -164,6 +164,19 @@ pub const SDKS: &[SdkEntry] = &[
             },
         )
     },
+    SdkEntry {
+        layer: Some("shift"),
+        uses_https: true,
+        ..sdk(
+            "shift",
+            "Gearbox SHiFT",
+            env::MODE_SHIFT,
+            AutoProbe::Tcp {
+                host: "discovery.services.gearboxsoftware.com",
+                port: 443,
+            },
+        )
+    },
     // Its Web API host's liveness check is answered on the HTTPS server (hook/src/steam/web.rs).
     SdkEntry {
         layer: Some("steam"),
@@ -289,6 +302,10 @@ pub const LAYERS: &[LayerEntry] = &[
     LayerEntry {
         on_game_page: false,
         ..service("demonware", false)
+    },
+    LayerEntry {
+        on_game_page: false,
+        ..service("shift", false)
     },
     LayerEntry {
         on_game_page: false,
@@ -542,6 +559,7 @@ mod tests {
                 "playfab",
                 "rallyhere",
                 "demonware",
+                "shift",
                 "steam",
                 "galaxy",
                 "steamid"
@@ -555,6 +573,7 @@ mod tests {
                 "playfab",
                 "rallyhere",
                 "demonware",
+                "shift",
                 "steam",
                 "xboxlive"
             ]
@@ -567,6 +586,7 @@ mod tests {
                 "playfab",
                 "rallyhere",
                 "demonware",
+                "shift",
                 "steam",
                 "xboxlive"
             ]
@@ -579,10 +599,12 @@ mod tests {
         assert_eq!(sdk_entry("steamid").unwrap().default_mode, SdkMode::Auto);
         assert!(sdk_entry("steam").unwrap().has_skip_toggle());
         assert!(!sdk_entry("demonware").unwrap().has_skip_toggle());
+        assert!(!sdk_entry("shift").unwrap().has_skip_toggle());
         assert!(!sdk_entry("steamid").unwrap().has_skip_toggle());
         // The hook's names for services left on their servers (modes.rs official_in_use).
         assert_eq!(sdk_label("ugs"), "Unity Gaming Services");
         assert_eq!(sdk_label("rallyhere"), "RallyHere");
+        assert_eq!(sdk_label("shift"), "Gearbox SHiFT");
         assert_eq!(sdk_entry("rallyhere").unwrap().auto_probe, AutoProbe::None);
         assert_eq!(sdk_label("nothing"), "an online service");
     }
@@ -603,6 +625,7 @@ mod tests {
             "playfab",
             "galaxy",
             "demonware",
+            "shift",
             "xboxlive",
             "xgameui",
             "vivox",
@@ -705,6 +728,7 @@ mod tests {
             "xboxlive",
             "xgameui",
             "demonware",
+            "shift",
             "invite",
             "padblock",
             "present",

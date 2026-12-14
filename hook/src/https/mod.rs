@@ -184,6 +184,10 @@ mod tests {
             service_for(Some("title-pc-auth3.prod.demonware.net")).name,
             "demonware"
         );
+        assert_eq!(
+            service_for(Some("discovery.services.gearboxsoftware.com")).name,
+            "shift"
+        );
         assert_eq!(service_for(Some("social.xboxlive.com")).name, "xboxlive");
         assert_eq!(service_for(Some("a3cac.playfabapi.com")).name, "playfab");
         assert_eq!(service_for(Some("api.steampowered.com")).name, "steam");
@@ -201,6 +205,7 @@ mod tests {
             "*.services.api.unity.com",
             "wire.unity3d.com",
             "*.demonware.net",
+            "*.services.gearboxsoftware.com",
             "privacy.xboxlive.com",
             "api.steampowered.com",
         ] {

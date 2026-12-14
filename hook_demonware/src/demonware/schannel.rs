@@ -137,9 +137,17 @@ fn is_schannel(package: &str) -> bool {
         || package.eq_ignore_ascii_case("Schannel")
 }
 
+fn is_target_active() -> bool {
+    super::active() || crate::https::schannel_active()
+}
+
+fn is_target_host(target: &str) -> bool {
+    (super::active() && super::is_host(target)) || crate::https::schannel_host(target)
+}
+
 /// The twin's SCHANNEL_CRED for `auth`, if it's an outbound one with automatic validation.
 fn twin_cred(use_: u32, auth: *const c_void) -> Option<SCHANNEL_CRED> {
-    if use_ & SECPKG_CRED_OUTBOUND == 0 || auth.is_null() || !super::active() {
+    if use_ & SECPKG_CRED_OUTBOUND == 0 || auth.is_null() || !is_target_active() {
         return None;
     }
     let mut sc: SCHANNEL_CRED = unsafe { std::ptr::read_unaligned(auth as *const SCHANNEL_CRED) };
@@ -280,17 +288,17 @@ fn credential_for(cred: *mut SecHandle, ctx: *mut SecHandle, target: &str) -> Op
             .as_ref()
             .is_some_and(|s| s.contains(&c))
     });
-    let first_to_demonware = key(ctx).is_none() && super::active() && super::is_host(target);
-    if !(started_here || first_to_demonware) {
+    let first_to_ours = key(ctx).is_none() && is_target_host(target);
+    if !(started_here || first_to_ours) {
         return None;
     }
     let twins = crate::sys::lock(&TWINS);
     match twins.as_ref().and_then(|t| t.get(&k)) {
         Some(t) => {
-            if first_to_demonware {
-                crate::log::throttled_key(("demonware tls", &target), 2, |n| {
+            if first_to_ours {
+                crate::log::throttled_key(("schannel tls", &target), 2, |n| {
                     log!(
-                        "demonware tls: {target} is PeerParty's own server; the game's certificate check for it is PeerParty's n={n}"
+                        "schannel tls: {target} is PeerParty's own server; the game's certificate check for it is PeerParty's n={n}"
                     )
                 });
             }
