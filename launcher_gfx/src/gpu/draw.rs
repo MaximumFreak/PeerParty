@@ -1,9 +1,9 @@
 use peerparty_base::com::ComPtr;
 use peerparty_base::com::d3d11::{
-    ID3D11RenderTargetView, ID3D11ShaderResourceView, ID3D11Texture2D, Texture2dDesc,
+    ID3D11DeviceContextExt, ID3D11RenderTargetView, ID3D11ShaderResourceView, ID3D11Texture2D,
+    Texture2dDesc,
 };
 
-use super::com::{ID3D11DeviceContext4Ext, ID3D11DeviceContextExt};
 use super::display::*;
 use super::render_loop::Pane;
 use super::renderer::Renderer;

@@ -1,13 +1,14 @@
 use peerparty_base::com::d3d11::{
-    ID3D11Fence, ID3D11ShaderResourceView, ID3D11Texture2D, ID3DBlob, IDXGIFactory1,
+    ID3D11Fence, ID3D11ShaderResourceView, ID3D11Texture2D, ID3DBlob,
+};
+use peerparty_base::com::dxgi::{
+    IDXGIFactory1, IDXGIFactory1Ext, IDXGIFactory2, IDXGIFactory5, IDXGIOutput6,
 };
 use peerparty_base::com::{ComIid, ComPtr, Guid};
 use windows_sys::Win32::Foundation::{HANDLE, HWND};
 
-use super::com::{
-    IDXGIAdapter1Ext, IDXGIFactory1Ext, IDXGIFactory2, IDXGIFactory2Ext, IDXGIFactory5,
-    IDXGIFactory5Ext, IDXGIOutput6, IDXGIOutput6Ext,
-};
+pub(super) use peerparty_base::com::dxgi::Luid;
+
 use super::*;
 
 // --- The drawing thread ----------------------------------------------------------------
@@ -225,13 +226,6 @@ pub(super) fn compile(entry: &std::ffi::CStr, target: &std::ffi::CStr) -> Option
     Some(code.as_bytes().to_vec())
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) struct Luid {
-    pub(super) low: u32,
-    pub(super) high: i32,
-}
-
 /// The format a pixel frame's dynamic texture is created as: UNORM, also for an sRGB one,
 /// so sRGB-encoded values stay so and the shader decodes them when it needs linear light.
 pub(super) fn view_format(format: u32) -> u32 {
@@ -400,22 +394,6 @@ pub(super) fn query_allow_tearing(factory: &ComPtr<IDXGIFactory1>) -> bool {
     // DXGI_FEATURE_PRESENT_ALLOW_TEARING = 0.
     f5.check_feature_support_u32(0)
         .is_some_and(|allow| allow != 0)
-}
-
-/// DXGI_OUTPUT_DESC1.
-#[repr(C)]
-pub(super) struct OutputDesc1 {
-    pub(super) device_name: [u16; 32],
-    pub(super) desktop: [i32; 4],
-    pub(super) attached: i32,
-    pub(super) rotation: u32,
-    pub(super) monitor: usize,
-    pub(super) bits_per_color: u32,
-    pub(super) color_space: u32,
-    pub(super) primaries: [f32; 8],
-    pub(super) min_luminance: f32,
-    pub(super) max_luminance: f32,
-    pub(super) max_full_frame_luminance: f32,
 }
 
 /// What `monitor` shows, from a fresh factory (an old one's outputs keep the colour space

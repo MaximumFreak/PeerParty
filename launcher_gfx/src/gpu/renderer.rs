@@ -1,21 +1,19 @@
 use std::sync::Arc;
 
 use peerparty_base::com::d3d11::{
-    ID3D11BlendState, ID3D11Buffer, ID3D11DepthStencilState, ID3D11Device, ID3D11Device5,
-    ID3D11DeviceContext, ID3D11DeviceContext4, ID3D11PixelShader, ID3D11RasterizerState,
+    ID3D11BlendState, ID3D11Buffer, ID3D11DepthStencilState, ID3D11Device, ID3D11Device1,
+    ID3D11Device5, ID3D11Device5Ext, ID3D11DeviceContext, ID3D11DeviceContext4,
+    ID3D11DeviceContextExt, ID3D11DeviceExt, ID3D11PixelShader, ID3D11RasterizerState,
     ID3D11RenderTargetView, ID3D11SamplerState, ID3D11VertexShader, Texture2dDesc,
+};
+use peerparty_base::com::dcomp::{IDCompositionDevice, IDCompositionTarget, IDCompositionVisual};
+use peerparty_base::com::dxgi::{
+    IDXGIDevice, IDXGIFactory2, IDXGIFactory4, IDXGISwapChain1, IDXGISwapChain2, IDXGISwapChain3,
 };
 use peerparty_base::com::{ComIid, ComPtr, Guid};
 use peerparty_protocol::frame_ring::SLOTS;
 use windows_sys::Win32::Foundation::HWND;
 
-use super::com::{
-    ID3D11Device1, ID3D11Device1Ext, ID3D11Device5Ext, ID3D11DeviceContextExt, ID3D11DeviceExt,
-    IDCompositionDevice, IDCompositionDeviceExt, IDCompositionTarget, IDCompositionTargetExt,
-    IDCompositionVisual, IDCompositionVisualExt, IDXGIDevice, IDXGIFactory2, IDXGIFactory2Ext,
-    IDXGIFactory4, IDXGIFactory4Ext, IDXGISwapChain1, IDXGISwapChain1Ext, IDXGISwapChain2,
-    IDXGISwapChain2Ext, IDXGISwapChain3, IDXGISwapChain3Ext,
-};
 use super::display::*;
 use super::render_loop::{client_size, note_external_osd, resolve_target_size};
 use super::*;
