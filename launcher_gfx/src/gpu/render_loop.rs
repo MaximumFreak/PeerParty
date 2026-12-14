@@ -7,7 +7,8 @@ use windows_sys::Win32::System::Threading::{
     TIMER_ALL_ACCESS, WaitForMultipleObjects, WaitForSingleObjectEx,
 };
 
-use super::com::{ID3D11FenceExt, IDCompositionDeviceExt, IDXGISwapChain1Ext};
+use peerparty_base::com::d3d11::ID3D11FenceExt;
+
 use super::display::*;
 use super::draw::{CursorTex, ToastTex};
 use super::renderer::Renderer;

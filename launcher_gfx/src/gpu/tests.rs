@@ -4,7 +4,6 @@ use peerparty_base::com::d3d11::{
     ID3D11Texture2D, IDXGIResource1, Texture2dDesc,
 };
 
-use super::com::IDXGISwapChain1Ext;
 use super::display::*;
 use super::render_loop::*;
 use super::renderer::*;

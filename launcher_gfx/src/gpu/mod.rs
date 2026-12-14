@@ -25,7 +25,6 @@
 //! again when the window moves to another and once a second (HDR turned on or off, the
 //! SDR white level moved).
 
-mod com;
 mod display;
 mod draw;
 mod render_loop;
