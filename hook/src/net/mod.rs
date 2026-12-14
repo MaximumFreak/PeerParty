@@ -44,11 +44,13 @@ pub enum Front {
     /// Games for Windows Live (gfwl/).
     #[cfg_attr(not(target_arch = "x86"), allow(dead_code))]
     Gfwl,
+    /// Gearbox SHiFT (shift/), drained from its HTTP/XMPP handlers.
+    Shift,
 }
 
 impl Front {
     #[cfg(test)]
-    pub const ALL: [Front; 10] = [
+    pub const ALL: [Front; 11] = [
         Front::Eos,
         Front::Steam,
         Front::Party,
@@ -59,6 +61,7 @@ impl Front {
         Front::RallyHere,
         Front::Vivox,
         Front::Gfwl,
+        Front::Shift,
     ];
 
     /// Its name in the overlay state's `sdks` and in the catalog (`catalog::FRONTS`).
@@ -74,6 +77,7 @@ impl Front {
             Front::RallyHere => "RallyHere",
             Front::Vivox => "Vivox",
             Front::Gfwl => "Gfwl",
+            Front::Shift => "Shift",
         }
     }
 

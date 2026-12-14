@@ -1,7 +1,7 @@
 pub use peerparty_hook_shift::{active, is_host, session, wanted};
 
 #[cfg(test)]
-pub use peerparty_hook_shift::{discovery, handle, subdomain_of, trace, whisper};
+pub use peerparty_hook_shift::{discovery, handle, subdomain_of, trace, whisper, xmpp};
 
 /// Gearbox SHiFT on PeerParty's local HTTPS server.
 pub static HTTPS: crate::https::HttpsService = crate::https::HttpsService {
@@ -10,13 +10,18 @@ pub static HTTPS: crate::https::HttpsService = crate::https::HttpsService {
         vec![
             "*.services.gearboxsoftware.com",
             "services.gearboxsoftware.com",
+            "chat.services.gearboxsoftware.com",
+            "*.shift.services.gearbox.com",
+            "*.data.shift.services.gearbox.com",
+            "*.services.gearbox.com",
+            "services.gearbox.com",
         ]
     },
     is_host: peerparty_hook_shift::is_host,
     handle: https_handle,
     upgrade: Some(upgrade),
-    // Unreal Engine's FSslCertificateManager reads Windows' ROOT store at startup before
-    // the game's first SHiFT DNS lookup.
+    // Unreal Engine's FSslCertificateManager and Gearbox's Bifrost SDK (`win_pinner.cpp`)
+    // read Windows' ROOT store at startup before the first SHiFT DNS lookup.
     reads_root_early: peerparty_hook_shift::wanted,
 };
 

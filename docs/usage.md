@@ -322,9 +322,10 @@ both.
 - `PEERPARTY_DEMONWARE=0`: PeerParty doesn't answer Demonware (Activision's online
   service), and the game reaches the real servers.
 - `PEERPARTY_SHIFT=0`: PeerParty doesn't answer Gearbox SHiFT
-  (`*.services.gearboxsoftware.com`), and the game reaches the real servers.
-  `PEERPARTY_SHIFT_TRACE=1` logs redacted request and response payloads for SHiFT calls
-  (including through libcurl and WinHTTP).
+  (`*.services.gearboxsoftware.com`, `*.services.gearbox.com`, and its local XMPP
+  messaging channel), and the game reaches the real servers. `PEERPARTY_SHIFT_TRACE=1`
+  logs redacted request and response payloads for SHiFT HTTP and XMPP calls (including
+  through libcurl and WinHTTP).
 - `PEERPARTY_LOOPBACK=1`: every socket binds to 127.0.0.1 and no beacons are broadcast,
   so copies on one PC meet only through the peer board and Windows Firewall never asks.
   The tests set it (and `cargo` sets it for what it runs, .cargo/config.toml).

@@ -6,7 +6,8 @@
 //! zero-sized host adapter in `peerparty_hook`, while exposing a flat free-function
 //! facade so SDK crates stay concise and conflict-free.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -51,6 +52,11 @@ pub trait ConfigHost: Send + Sync {
     fn modes_is_official_mode(&self, layer: &'static str) -> bool;
 }
 
+/// Server-side TLS connection handed back by `HttpsHost::tls_accept` (e.g. XMPP STARTTLS).
+pub trait TlsConn: io::Read + io::Write + Send {
+    fn set_read_timeout(&self, dur: Option<Duration>) -> io::Result<()>;
+}
+
 /// Local HTTPS server, pass-through client, and TLS inspection capability.
 pub trait HttpsHost: Send + Sync {
     fn server(&self) -> Option<Ipv4Addr>;
@@ -63,6 +69,7 @@ pub trait HttpsHost: Send + Sync {
         waits: Waits,
     ) -> Result<(u16, String), String>;
     fn tls_is_peerparty(&self, context: *const CERT_CONTEXT) -> bool;
+    fn tls_accept(&self, stream: TcpStream) -> io::Result<Box<dyn TlsConn>>;
     fn schannel_active(&self) -> bool;
     fn schannel_host(&self, host: &str) -> bool;
 }
@@ -392,12 +399,22 @@ pub mod https {
     }
 
     pub mod tls {
+        use std::io;
+        use std::net::TcpStream;
+
         use windows_sys::Win32::Security::Cryptography::CERT_CONTEXT;
 
         use super::super::HttpsHost;
+        pub use super::super::TlsConn;
 
         pub fn is_peerparty(context: *const CERT_CONTEXT) -> bool {
             super::super::host().is_some_and(|h| HttpsHost::tls_is_peerparty(h, context))
+        }
+
+        pub fn accept(stream: TcpStream) -> io::Result<Box<dyn TlsConn>> {
+            super::super::host()
+                .ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "host not registered"))
+                .and_then(|h| HttpsHost::tls_accept(h, stream))
         }
     }
 
@@ -559,6 +576,7 @@ pub mod net {
         RallyHere,
         Vivox,
         Gfwl,
+        Shift,
     }
 
     pub fn enabled() -> bool {
@@ -959,6 +977,9 @@ mod tests {
         }
         fn tls_is_peerparty(&self, _: *const CERT_CONTEXT) -> bool {
             false
+        }
+        fn tls_accept(&self, _: TcpStream) -> io::Result<Box<dyn TlsConn>> {
+            Err(io::Error::new(io::ErrorKind::Unsupported, "stub tls"))
         }
         fn schannel_active(&self) -> bool {
             false
