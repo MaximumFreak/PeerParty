@@ -12,11 +12,191 @@
 //!   (e.g. dismissing an alert, closing a confirmation, or a device/peer disconnecting).
 
 use peerparty_base::sync::Mutex;
+use peerparty_launcher_input::pad;
 use std::sync::Arc;
 
 use eframe::egui::{self, Pos2, Rect, Response, Ui};
 
 use super::widgets;
+
+/// Bitmask of the four cardinal D-pad / left-stick navigation directions.
+pub const DIR_MASK: u32 = pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT;
+
+/// Bitmask of gamepad buttons that wake initial focus when nothing is focused.
+pub const NAV_WAKE_MASK: u32 = DIR_MASK | pad::SOUTH;
+
+/// Deadzone threshold for right-stick vertical scrolling.
+pub const STICK_SCROLL_DEADZONE: f32 = 0.25;
+
+/// Maximum right-stick scroll velocity in logical pixels per second.
+pub const STICK_SCROLL_MAX_SPEED: f32 = 1400.0;
+
+/// Outcome of dispatching gamepad directional and confirm buttons through spatial nav.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PadKeyDispatch {
+    /// At least one directional press moved spatial focus directly.
+    pub moved: bool,
+    /// At least one synthetic key event was emitted to egui.
+    pub emitted_key: bool,
+}
+
+impl PadKeyDispatch {
+    /// Returns `true` if either spatial focus moved or a key event was emitted.
+    #[inline]
+    pub fn any(self) -> bool {
+        self.moved || self.emitted_key
+    }
+}
+
+/// Extracts newly pressed button bits (`current & !*prev`) and updates `*prev`.
+#[inline]
+pub fn rising_edges(current: u32, prev: &mut u32) -> u32 {
+    let pressed = current & !*prev;
+    *prev = current;
+    pressed
+}
+
+/// Extracts a rising boolean edge (`current && !*prev`) and updates `*prev`.
+#[inline]
+pub fn rising_edge_bool(current: bool, prev: &mut bool) -> bool {
+    let pressed = current && !*prev;
+    *prev = current;
+    pressed
+}
+
+/// Returns `-1` for `LB`, `+1` for `RB`, and `0` when neither (or both) are pressed.
+#[inline]
+pub fn bumper_delta(buttons: u32) -> i32 {
+    i32::from(buttons & pad::RB != 0) - i32::from(buttons & pad::LB != 0)
+}
+
+/// Converts directional button bits (`LEFT`/`RIGHT`, `UP`/`DOWN`) into a `(dx, dy)` step vector
+/// with each component in `-1..=1`.
+#[inline]
+pub fn dir_delta(buttons: u32) -> (i32, i32) {
+    let dx = i32::from(buttons & pad::RIGHT != 0) - i32::from(buttons & pad::LEFT != 0);
+    let dy = i32::from(buttons & pad::DOWN != 0) - i32::from(buttons & pad::UP != 0);
+    (dx, dy)
+}
+
+/// Steps `current` by `delta` within `0..len` with Euclidean wrap-around.
+/// Returns `0` when `len == 0`.
+#[inline]
+pub fn step_index_wrap(current: usize, len: usize, delta: i32) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    let len_i = len as isize;
+    let cur = (current % len) as isize;
+    let d = (delta as isize).rem_euclid(len_i);
+    ((cur + d) % len_i) as usize
+}
+
+/// Steps `current` by `delta` within `0..len`, clamping at both ends.
+/// Returns `0` when `len == 0`.
+#[inline]
+pub fn step_index_clamp(current: usize, len: usize, delta: i32) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    let max = (len - 1) as isize;
+    let cur = current.min(len - 1) as isize;
+    cur.saturating_add(delta as isize).clamp(0, max) as usize
+}
+
+/// Cycles `current` inside `items` by `delta` with wrap-around (defaulting to index `0` if
+/// `current` is absent). Returns `None` only when `items` is empty.
+pub fn cycle_slice<'a, T: PartialEq>(items: &'a [T], current: &T, delta: i32) -> Option<&'a T> {
+    if items.is_empty() {
+        return None;
+    }
+    let idx = items.iter().position(|x| x == current).unwrap_or(0);
+    items.get(step_index_wrap(idx, items.len(), delta))
+}
+
+/// Steps a 2D row-major grid selection by directional button bits (`RIGHT`/`LEFT` step by 1,
+/// `DOWN`/`UP` step by `cols.max(1)`), clamping to `0..len`. When `current` is `None`, any
+/// directional press selects index `0`. Returns `None` when `len == 0` or no direction is set.
+pub fn step_grid_index(
+    current: Option<usize>,
+    len: usize,
+    cols: usize,
+    buttons: u32,
+) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    let row_step = cols.clamp(1, i32::MAX as usize) as i32;
+    let delta = if buttons & pad::RIGHT != 0 {
+        1
+    } else if buttons & pad::LEFT != 0 {
+        -1
+    } else if buttons & pad::DOWN != 0 {
+        row_step
+    } else if buttons & pad::UP != 0 {
+        -row_step
+    } else {
+        return None;
+    };
+    Some(current.map_or(0, |at| step_index_clamp(at, len, delta)))
+}
+
+/// Maps a normalized right-stick Y axis (`-1.0..=1.0`) to scroll velocity in logical px/s,
+/// applying [`STICK_SCROLL_DEADZONE`] and a `1.5` response curve. Returns `0.0` inside deadzone.
+#[inline]
+pub fn stick_scroll_velocity(axis: f32) -> f32 {
+    if axis.abs() <= STICK_SCROLL_DEADZONE {
+        return 0.0;
+    }
+    let norm =
+        ((axis.abs() - STICK_SCROLL_DEADZONE) / (1.0 - STICK_SCROLL_DEADZONE)).clamp(0.0, 1.0);
+    axis.signum() * norm.powf(1.5) * STICK_SCROLL_MAX_SPEED
+}
+
+/// Pushes a synthetic key press + release pair onto `events` with no modifiers.
+pub fn push_key_tap(events: &mut Vec<egui::Event>, key: egui::Key) {
+    for pressed in [true, false] {
+        events.push(egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+}
+
+/// Dispatches gamepad directional bits through [`step`], invoking `emit_key` with the matching
+/// arrow key on `PassThrough`/`Unhandled` and with [`egui::Key::Enter`] when `pad::SOUTH` fires.
+pub fn dispatch_pad_keys(
+    ctx: &egui::Context,
+    fire: u32,
+    mut emit_key: impl FnMut(egui::Key),
+) -> PadKeyDispatch {
+    let mut out = PadKeyDispatch::default();
+    for (bit, dir, key) in [
+        (pad::UP, NavDir::Up, egui::Key::ArrowUp),
+        (pad::DOWN, NavDir::Down, egui::Key::ArrowDown),
+        (pad::LEFT, NavDir::Left, egui::Key::ArrowLeft),
+        (pad::RIGHT, NavDir::Right, egui::Key::ArrowRight),
+    ] {
+        if fire & bit != 0 {
+            match step(ctx, dir) {
+                StepOutcome::Moved(_) => out.moved = true,
+                StepOutcome::Blocked => {}
+                StepOutcome::PassThrough | StepOutcome::Unhandled => {
+                    emit_key(key);
+                    out.emitted_key = true;
+                }
+            }
+        }
+    }
+    if fire & pad::SOUTH != 0 {
+        emit_key(egui::Key::Enter);
+        out.emitted_key = true;
+    }
+    out
+}
 
 /// Cardinal direction for D-pad / stick spatial focus moves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -844,5 +1024,120 @@ mod tests {
         }
         end_frame(&ctx);
         assert_eq!(ctx.memory(|m| m.focused()), Some(neighbor.id));
+    }
+
+    #[test]
+    fn rising_edges_and_bool_track_transitions() {
+        let mut prev = 0u32;
+        assert_eq!(
+            rising_edges(pad::SOUTH | pad::UP, &mut prev),
+            pad::SOUTH | pad::UP
+        );
+        assert_eq!(rising_edges(pad::SOUTH | pad::UP, &mut prev), 0);
+        assert_eq!(rising_edges(pad::SOUTH | pad::DOWN, &mut prev), pad::DOWN);
+        assert_eq!(rising_edges(0, &mut prev), 0);
+        assert_eq!(prev, 0);
+
+        let mut prev_b = false;
+        assert!(rising_edge_bool(true, &mut prev_b));
+        assert!(!rising_edge_bool(true, &mut prev_b));
+        assert!(!rising_edge_bool(false, &mut prev_b));
+        assert!(rising_edge_bool(true, &mut prev_b));
+    }
+
+    #[test]
+    fn bumper_and_dir_deltas_handle_single_and_canceling_inputs() {
+        assert_eq!(bumper_delta(0), 0);
+        assert_eq!(bumper_delta(pad::LB), -1);
+        assert_eq!(bumper_delta(pad::RB), 1);
+        assert_eq!(bumper_delta(pad::LB | pad::RB), 0);
+
+        assert_eq!(dir_delta(0), (0, 0));
+        assert_eq!(dir_delta(pad::LEFT), (-1, 0));
+        assert_eq!(dir_delta(pad::RIGHT | pad::DOWN), (1, 1));
+        assert_eq!(dir_delta(pad::UP | pad::DOWN), (0, 0));
+        assert_eq!(dir_delta(pad::LEFT | pad::RIGHT), (0, 0));
+    }
+
+    #[test]
+    fn step_index_wrap_and_clamp_cover_edges_and_empty() {
+        assert_eq!(step_index_wrap(0, 0, 1), 0);
+        assert_eq!(step_index_wrap(0, 4, -1), 3);
+        assert_eq!(step_index_wrap(3, 4, 1), 0);
+        assert_eq!(step_index_wrap(1, 4, -5), 0);
+        assert_eq!(step_index_wrap(0, 3, i32::MIN), 1);
+
+        assert_eq!(step_index_clamp(0, 0, 1), 0);
+        assert_eq!(step_index_clamp(0, 4, -1), 0);
+        assert_eq!(step_index_clamp(3, 4, 1), 3);
+        assert_eq!(step_index_clamp(1, 4, 2), 3);
+        assert_eq!(step_index_clamp(2, 4, i32::MIN), 0);
+        assert_eq!(step_index_clamp(9, 4, 0), 3);
+    }
+
+    #[test]
+    fn cycle_slice_wraps_and_defaults_missing_items() {
+        let tabs = ["a", "b", "c"];
+        assert_eq!(cycle_slice(&tabs, &"a", 1), Some(&"b"));
+        assert_eq!(cycle_slice(&tabs, &"a", -1), Some(&"c"));
+        assert_eq!(cycle_slice(&tabs, &"c", 1), Some(&"a"));
+        assert_eq!(cycle_slice(&tabs, &"missing", 1), Some(&"b"));
+        let empty: [&str; 0] = [];
+        assert_eq!(cycle_slice(&empty, &"a", 1), None);
+    }
+
+    #[test]
+    fn step_grid_index_steps_rows_cols_and_clamps() {
+        assert_eq!(step_grid_index(None, 0, 3, pad::RIGHT), None);
+        assert_eq!(step_grid_index(None, 7, 3, pad::DOWN), Some(0));
+        assert_eq!(step_grid_index(Some(1), 7, 3, 0), None);
+        assert_eq!(step_grid_index(Some(1), 7, 3, pad::RIGHT), Some(2));
+        assert_eq!(step_grid_index(Some(0), 7, 3, pad::LEFT), Some(0));
+        assert_eq!(step_grid_index(Some(1), 7, 3, pad::DOWN), Some(4));
+        assert_eq!(step_grid_index(Some(5), 7, 3, pad::DOWN), Some(6));
+        assert_eq!(step_grid_index(Some(4), 7, 3, pad::UP), Some(1));
+        assert_eq!(step_grid_index(Some(1), 7, 3, pad::UP), Some(0));
+    }
+
+    #[test]
+    fn stick_scroll_velocity_respects_deadzone_and_sign() {
+        assert_eq!(stick_scroll_velocity(0.0), 0.0);
+        assert_eq!(stick_scroll_velocity(0.25), 0.0);
+        assert_eq!(stick_scroll_velocity(-0.25), 0.0);
+        assert!((stick_scroll_velocity(1.0) - STICK_SCROLL_MAX_SPEED).abs() < 1e-3);
+        assert!((stick_scroll_velocity(-1.0) + STICK_SCROLL_MAX_SPEED).abs() < 1e-3);
+        assert!(stick_scroll_velocity(0.5) > 0.0);
+        assert!(stick_scroll_velocity(-0.5) < 0.0);
+    }
+
+    #[test]
+    fn push_key_tap_and_dispatch_pad_keys_emit_expected_events() {
+        let mut events = Vec::new();
+        push_key_tap(&mut events, egui::Key::Escape);
+        assert_eq!(events.len(), 2);
+        assert!(matches!(
+            events[0],
+            egui::Event::Key {
+                key: egui::Key::Escape,
+                pressed: true,
+                ..
+            }
+        ));
+        assert!(matches!(
+            events[1],
+            egui::Event::Key {
+                key: egui::Key::Escape,
+                pressed: false,
+                ..
+            }
+        ));
+
+        let ctx = egui::Context::default();
+        let mut keys = Vec::new();
+        let res = dispatch_pad_keys(&ctx, pad::DOWN | pad::SOUTH, |k| keys.push(k));
+        assert!(!res.moved);
+        assert!(res.emitted_key);
+        assert!(res.any());
+        assert_eq!(keys, vec![egui::Key::ArrowDown, egui::Key::Enter]);
     }
 }
