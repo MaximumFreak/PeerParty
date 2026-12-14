@@ -6,7 +6,6 @@
 use std::ffi::{CStr, c_void};
 
 use peerparty_protocol::frame_ring::COLOR_SPACE_HDR10;
-use peerparty_protocol::session::PaneRect;
 pub use peerparty_vk_proto::vk_ffi::raw::{AllocInfo, ImageBarrier, Pfn, SubmitInfo};
 pub(super) use peerparty_vk_proto::vk_ffi::raw::{
     AppInfo, BlendState, BufferImageCopy, BufferInfo, DescPoolInfo, DeviceInfo, DynamicState,
@@ -150,40 +149,9 @@ pub(super) struct Push {
 
 const _: () = assert!(std::mem::size_of::<Push>() == 52);
 
-/// Default CAS sharpening strength when a pane is scaled up and Sharp upscaling is on
-/// (matches `gpu/display.rs` on Windows).
-pub const CAS_STRENGTH: f32 = 0.6;
-
-/// Returns the CAS sharpening strength (`0.0` or `CAS_STRENGTH`) for a pane with source
-/// UV crop `uv`, source texture dimensions `src_size`, destination pixel rect `dest`,
-/// `sharpen_on` toggle, and quarter-turn `rotation`. Activates only when enabled AND
-/// strictly upscaling (`dest > effective source`).
-pub fn cas_strength_for_pane(
-    uv: [f32; 4],
-    src_size: (u32, u32),
-    dest: PaneRect,
-    sharpen_on: bool,
-    rotation: u8,
-) -> f32 {
-    if !sharpen_on || src_size.0 == 0 || src_size.1 == 0 {
-        return 0.0;
-    }
-    let rot = rotation & 3;
-    let uv_w = (uv[2] - uv[0]).abs();
-    let uv_h = (uv[3] - uv[1]).abs();
-    let eff_w = (src_size.0 as f32 * uv_w).round() as u32;
-    let eff_h = (src_size.1 as f32 * uv_h).round() as u32;
-    let (cmp_w, cmp_h) = if rot % 2 == 1 {
-        (eff_h, eff_w)
-    } else {
-        (eff_w, eff_h)
-    };
-    if dest.width > cmp_w || dest.height > cmp_h {
-        CAS_STRENGTH
-    } else {
-        0.0
-    }
-}
+#[cfg(test)]
+pub use crate::frame_plan::CAS_STRENGTH;
+pub use crate::frame_plan::cas_strength_for_pane;
 
 /// Builds the Vulkan image memory barrier that acquires a DMA-BUF slot image exported
 /// in `VK_IMAGE_LAYOUT_GENERAL` (`VK_QUEUE_FAMILY_EXTERNAL`) into `dst_family` for

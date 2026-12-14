@@ -3,6 +3,7 @@
 
 pub mod dmabuf;
 pub mod frame;
+pub mod frame_plan;
 pub mod geometry;
 #[cfg(windows)]
 pub mod gpu;
