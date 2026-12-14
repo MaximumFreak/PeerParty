@@ -28,43 +28,19 @@
 //! logs redacted request and response payloads for every call.
 
 pub(crate) mod account;
-pub(crate) mod discovery;
-pub(crate) mod session;
-pub(crate) mod trace;
-pub(crate) mod whisper;
+pub mod discovery;
+pub mod session;
+pub mod trace;
+pub mod whisper;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::https::Request;
+use crate::host::Request;
 use crate::log;
 use crate::util::json::Json;
 
 pub const HOST_SUFFIX: &str = ".services.gearboxsoftware.com";
 pub const HOST_EXACT: &str = "services.gearboxsoftware.com";
-
-/// Gearbox SHiFT on PeerParty's local HTTPS server.
-pub static HTTPS: crate::https::HttpsService = crate::https::HttpsService {
-    name: "shift",
-    cert_names: || {
-        vec![
-            "*.services.gearboxsoftware.com",
-            "services.gearboxsoftware.com",
-        ]
-    },
-    is_host,
-    handle,
-    upgrade: Some(whisper::serve),
-    // Unreal Engine's FSslCertificateManager reads Windows' ROOT store at startup before
-    // the game's first SHiFT DNS lookup.
-    reads_root_early: wanted,
-};
-
-/// Lookups of Gearbox SHiFT service hosts.
-pub static DNS: crate::net::dns::DnsService = crate::net::dns::DnsService {
-    layer: "shift",
-    is_host,
-    redirect,
-};
 
 /// Classified Gearbox SHiFT service subdomain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -138,10 +114,10 @@ pub fn subdomain_of(host: &str) -> Subdomain {
 
 /// Whether the SHiFT stand-in is enabled for this run.
 pub fn wanted() -> bool {
-    crate::net::enabled()
-        && !crate::net::skip("shift")
+    crate::host::net::enabled()
+        && !crate::host::net::skip("shift")
         && crate::config::HookConfig::global().shift != Some(false)
-        && !crate::config::modes::official("shift")
+        && !crate::host::modes::official("shift")
 }
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -162,7 +138,7 @@ pub fn redirect(host: &str) -> Option<String> {
         return None;
     }
     let h = normalize_host(host);
-    let ip = crate::https::server()?;
+    let ip = crate::host::https::server()?;
     ACTIVE.store(true, Ordering::Relaxed);
     crate::log::throttled_key(("shift redirect", &h), 2, |n| {
         log!("shift dns: {h} -> {ip} (PeerParty's SHiFT service) n={n}");

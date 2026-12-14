@@ -7,7 +7,7 @@
 
 use peerparty_core::PeerId;
 
-use crate::https::Request;
+use crate::host::Request;
 use crate::util::encoding;
 use crate::util::json::Json;
 use crate::util::time;
@@ -48,7 +48,7 @@ pub fn token_for(peer: PeerId) -> String {
 /// Returns `(PeerId, display_name)` for this copy, falling back cleanly if the LAN engine
 /// isn't running yet (such as in standalone unit tests).
 pub fn current_identity() -> (PeerId, String) {
-    if let Some(lan) = crate::net::lan() {
+    if let Some(lan) = crate::host::net::lan() {
         let name = lan.name();
         let display = if name.trim().is_empty() {
             "Player".to_string()
@@ -194,7 +194,7 @@ fn friends_body() -> String {
 fn players_body(req: &Request) -> String {
     let (me, my_name) = current_identity();
     let mut all = vec![(me, my_name)];
-    if let Some(lan) = crate::net::lan() {
+    if let Some(lan) = crate::host::net::lan() {
         for (p, n) in lan.peers().into_iter().take(MAX_FRIENDS) {
             if lan.knows(p) {
                 all.push((p, n));
@@ -230,7 +230,7 @@ fn players_body(req: &Request) -> String {
 }
 
 fn live_peers_json() -> Vec<Json> {
-    let Some(lan) = crate::net::lan() else {
+    let Some(lan) = crate::host::net::lan() else {
         return Vec::new();
     };
     lan.peers()

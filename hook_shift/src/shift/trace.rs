@@ -4,7 +4,7 @@
 //! so a field log from a player's PC shows every route and payload shape a title uses,
 //! without recording account tokens, passwords, cookies, tickets, emails, or store codes.
 
-use crate::https::Request;
+use crate::host::Request;
 use crate::util::json::Json;
 
 /// Maximum body bytes parsed or inspected when formatting a diagnostic line.

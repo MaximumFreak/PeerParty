@@ -1,0 +1,37 @@
+pub use peerparty_hook_shift::{active, is_host, session, wanted};
+
+#[cfg(test)]
+pub use peerparty_hook_shift::{discovery, handle, subdomain_of, trace, whisper};
+
+/// Gearbox SHiFT on PeerParty's local HTTPS server.
+pub static HTTPS: crate::https::HttpsService = crate::https::HttpsService {
+    name: "shift",
+    cert_names: || {
+        vec![
+            "*.services.gearboxsoftware.com",
+            "services.gearboxsoftware.com",
+        ]
+    },
+    is_host: peerparty_hook_shift::is_host,
+    handle: https_handle,
+    upgrade: Some(upgrade),
+    // Unreal Engine's FSslCertificateManager reads Windows' ROOT store at startup before
+    // the game's first SHiFT DNS lookup.
+    reads_root_early: peerparty_hook_shift::wanted,
+};
+
+/// Lookups of Gearbox SHiFT service hosts.
+pub static DNS: crate::net::dns::DnsService = crate::net::dns::DnsService {
+    layer: "shift",
+    is_host: peerparty_hook_shift::is_host,
+    redirect: peerparty_hook_shift::redirect,
+};
+
+fn https_handle(req: &crate::https::Request) -> (u16, String) {
+    peerparty_hook_shift::handle(req)
+}
+
+fn upgrade(tls: crate::https::tls::TlsStream, req: &crate::https::Request, pending: Vec<u8>) {
+    let _ = tls.set_read_timeout(Some(peerparty_hook_shift::whisper::WS_READ_TIMEOUT));
+    peerparty_hook_shift::whisper::serve_stream(tls, req, pending);
+}

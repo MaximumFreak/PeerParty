@@ -7,7 +7,7 @@
 //! Pointing every service URL back at `https://<svc>.services.gearboxsoftware.com` keeps
 //! all follow-up requests inside PeerParty's DNS redirect and local HTTPS server.
 
-use crate::https::Request;
+use crate::host::Request;
 use crate::log;
 use crate::util::json::Json;
 
