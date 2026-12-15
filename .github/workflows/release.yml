@@ -14,6 +14,14 @@ on:
         description: "Mark as Pre-release (auto-enabled whenever tag contains '-')"
         type: boolean
         default: false
+      make_latest:
+        description: "Publish as Latest full release even if tag contains '-' (e.g. public beta)"
+        type: boolean
+        default: false
+      title:
+        description: "Optional custom release title (defaults to 'PeerParty <version>')"
+        type: string
+        default: ""
 
 permissions:
   contents: write
@@ -35,6 +43,8 @@ jobs:
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
+      make_latest: ${{ steps.meta.outputs.make_latest }}
+      title: ${{ steps.meta.outputs.title }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
@@ -49,6 +59,8 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           INPUT_TAG: ${{ inputs.tag }}
           INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          INPUT_MAKE_LATEST: ${{ inputs.make_latest }}
+          INPUT_TITLE: ${{ inputs.title }}
         run: |
           $ErrorActionPreference = "Stop"
           $tag = if ($env:EVENT_NAME -eq "push") { $env:REF_NAME } else { $env:INPUT_TAG.Trim() }
@@ -63,9 +75,19 @@ jobs:
               }
             }
           }
-          $isPre = ($tag -match "-") -or ($env:INPUT_PRERELEASE -eq "true")
+          $makeLatest = ($env:EVENT_NAME -eq "workflow_dispatch") -and ($env:INPUT_MAKE_LATEST -eq "true")
+          if ($makeLatest -and ($env:INPUT_PRERELEASE -eq "true")) {
+            throw "Cannot set both prerelease and make_latest."
+          }
+          $isPre = if ($makeLatest) { $false } else { ($tag -match "-") -or ($env:INPUT_PRERELEASE -eq "true") }
+          $title = if ($env:EVENT_NAME -eq "workflow_dispatch") { $env:INPUT_TITLE.Trim() } else { "" }
+          if ($title -match "[`r`n]") {
+            throw "Release title must be a single line."
+          }
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "prerelease=$($isPre.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "make_latest=$($makeLatest.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "title=$title" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
   test-windows:
     name: Release Windows Tests
@@ -455,11 +477,14 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.prepare.outputs.tag }}
           PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+          MAKE_LATEST: ${{ needs.prepare.outputs.make_latest }}
+          CUSTOM_TITLE: ${{ needs.prepare.outputs.title }}
           WIN_SHA: ${{ needs.build-windows.outputs.sha256 }}
           LINUX_SHA: ${{ steps.package.outputs.sha256 }}
           TARGET_SHA: ${{ github.sha }}
         run: |
           VERSION="${TAG#v}"
+          TITLE="${CUSTOM_TITLE:-PeerParty $VERSION}"
           NOTES=$(printf 'SHA-256 checksums:\n- `peerparty.exe`: `%s`\n- `PeerParty-Linux-SteamOS.AppImage`: `%s`\n' "$WIN_SHA" "$LINUX_SHA")
           ARGS=(
             release create "$TAG"
@@ -469,11 +494,13 @@ jobs:
             release-assets/PeerParty-Linux-SteamOS.AppImage.sha256
             THIRD-PARTY-NOTICES.md
             --target "$TARGET_SHA"
-            --title "PeerParty $VERSION"
+            --title "$TITLE"
             --generate-notes
             --notes "$NOTES"
           )
           if [ "$PRERELEASE" = "true" ]; then
             ARGS+=(--prerelease)
+          elif [ "$MAKE_LATEST" = "true" ]; then
+            ARGS+=(--latest)
           fi
           gh "${ARGS[@]}"
