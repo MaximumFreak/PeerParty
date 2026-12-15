@@ -13,23 +13,11 @@ use super::display::*;
 use super::draw::{CursorTex, ToastTex};
 use super::renderer::Renderer;
 use super::*;
+pub(super) use crate::frame_plan::{
+    CADENCE_REPORT_INTERVAL as SHOWN_EVERY, PresentationCadence as Shown, pack_size_override,
+    pipelined_fence_limit, resolve_target_size, unpack_size_override,
+};
 use crate::frame_plan::{LateLatchAction, decide_late_latch, should_defer_pace};
-pub(super) use crate::frame_plan::{pipelined_fence_limit, resolve_target_size};
-
-/// Packs an optional `(width, height)` render-size override into a single `u64` (`0` = none).
-pub(super) fn pack_size_override(size: Option<(u32, u32)>) -> u64 {
-    match size {
-        Some((w, h)) if w > 0 && h > 0 => ((w as u64) << 32) | (h as u64),
-        _ => 0,
-    }
-}
-
-/// Unpacks a packed render-size override (`0` -> `None`).
-pub(super) fn unpack_size_override(packed: u64) -> Option<(u32, u32)> {
-    let w = (packed >> 32) as u32;
-    let h = packed as u32;
-    (w > 0 && h > 0).then_some((w, h))
-}
 
 pub(super) fn client_size(hwnd: HWND) -> (u32, u32) {
     use windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect;
@@ -126,68 +114,6 @@ impl Default for Pane {
             toast_tex: None,
             hud_tex: None,
         }
-    }
-}
-
-/// How a pane's frames were shown since `since`, said in its copy's log every
-/// `SHOWN_EVERY`: an even pane shows each of its frames once; one shown twice and the
-/// next never shown is a stutter.
-#[derive(Default)]
-pub(super) struct Shown {
-    pub(super) since: Option<std::time::Instant>,
-    /// The sequence number last drawn.
-    pub(super) last: Option<u32>,
-    pub(super) new: u32,
-    pub(super) again: u32,
-    pub(super) missed: u32,
-    pub(super) presents: u32,
-}
-
-pub(super) const SHOWN_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
-
-impl Shown {
-    /// The window presented with frame `seq` of this pane drawn (None: a frame of an older
-    /// set, not counted).
-    pub(super) fn presented(&mut self, seq: Option<u32>) {
-        self.presents += 1;
-        let Some(seq) = seq else { return };
-        match self.last {
-            Some(l) if l == seq => self.again += 1,
-            Some(l) => {
-                self.new += 1;
-                // Sequence numbers are 24 bits (`frame_ring::pack`); a jump of more than
-                // a few seconds' frames is a ring set up again, not frames missed.
-                let gap = seq.wrapping_sub(l) & 0xff_ffff;
-                if gap <= 1000 {
-                    self.missed += gap - 1;
-                }
-            }
-            None => self.new += 1,
-        }
-        self.last = Some(seq);
-    }
-
-    /// The line for the last `SHOWN_EVERY`, once it's over (and the counts start again).
-    pub(super) fn report(&mut self, now: std::time::Instant) -> Option<String> {
-        let since = *self.since.get_or_insert(now);
-        let secs = now.duration_since(since).as_secs_f32();
-        if secs < SHOWN_EVERY.as_secs_f32() {
-            return None;
-        }
-        let line = format!(
-            "{} new frames shown ({:.0} a second), {} shown again while it had none newer, {} it made never shown; the window drew {:.0} a second",
-            self.new,
-            self.new as f32 / secs,
-            self.again,
-            self.missed,
-            self.presents as f32 / secs
-        );
-        *self = Shown {
-            since: Some(now),
-            last: self.last,
-            ..Shown::default()
-        };
-        Some(line)
     }
 }
 

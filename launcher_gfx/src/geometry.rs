@@ -363,6 +363,97 @@ pub fn panes_cover_viewport(rects: impl IntoIterator<Item = PaneRect>, size: (u3
     true
 }
 
+/// Maps Layer 1 game panes from full-monitor coordinates `[0..source_size]` into a
+/// zoomed-out stage rectangle `dest_rect` (`[x, y, w, h]` in swap-chain pixels) without
+/// ever resizing or sending `WM_SIZE` to running games.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StageTransform {
+    pub source_size: (u32, u32),
+    pub dest_rect: [f32; 4],
+}
+
+impl StageTransform {
+    /// Maps a pane's full-monitor destination rect into the zoomed stage viewport.
+    pub fn map_rect(&self, d: PaneRect) -> PaneRect {
+        let (sw, sh) = (
+            self.source_size.0.max(1) as f32,
+            self.source_size.1.max(1) as f32,
+        );
+        let sx = self.dest_rect[2].max(1.0) / sw;
+        let sy = self.dest_rect[3].max(1.0) / sh;
+        let x0 = (self.dest_rect[0] + d.x as f32 * sx).round();
+        let y0 = (self.dest_rect[1] + d.y as f32 * sy).round();
+        let x1 = (self.dest_rect[0] + (d.x as f32 + d.width as f32) * sx).round();
+        let y1 = (self.dest_rect[1] + (d.y as f32 + d.height as f32) * sy).round();
+        PaneRect {
+            x: x0 as i32,
+            y: y0 as i32,
+            width: (x1 - x0).max(0.0) as u32,
+            height: (y1 - y0).max(0.0) as u32,
+        }
+    }
+}
+
+/// Projects a game-space virtual cursor `(gx, gy)` inside `src_size` into compositor
+/// target pixels inside `dest`, applying the inverse of `uv` cropping and clockwise 90°
+/// pane `rotation` (`0` = 0°, `1` = 90° CW, `2` = 180°, `3` = 270° CW).
+pub fn project_cursor_pos(
+    gx: i32,
+    gy: i32,
+    src_size: (u32, u32),
+    dest: PaneRect,
+    uv: [f32; 4],
+    rotation: u8,
+) -> (f32, f32) {
+    let (src_w, src_h) = (src_size.0.max(1) as f32, src_size.1.max(1) as f32);
+    let u = (gx as f32 / src_w).clamp(0.0, 1.0);
+    let v = (gy as f32 / src_h).clamp(0.0, 1.0);
+    let du = (uv[2] - uv[0]).max(1e-5);
+    let dv = (uv[3] - uv[1]).max(1e-5);
+    let ru = ((u - uv[0]) / du).clamp(0.0, 1.0);
+    let rv = ((v - uv[1]) / dv).clamp(0.0, 1.0);
+    let (px, py) = match rotation & 3 {
+        1 => (1.0 - rv, ru),
+        2 => (1.0 - ru, 1.0 - rv),
+        3 => (rv, 1.0 - ru),
+        _ => (ru, rv),
+    };
+    (
+        dest.x as f32 + px * dest.width as f32,
+        dest.y as f32 + py * dest.height as f32,
+    )
+}
+
+/// Converts a `PaneRect` into a non-negative `[left, top, right, bottom]` scissor rect
+/// suitable for D3D11 `RSSetScissorRects`.
+pub fn pane_scissor_rect(rect: PaneRect) -> [i32; 4] {
+    [
+        rect.x.max(0),
+        rect.y.max(0),
+        rect.x
+            .saturating_add(i32::try_from(rect.width).unwrap_or(i32::MAX))
+            .max(0),
+        rect.y
+            .saturating_add(i32::try_from(rect.height).unwrap_or(i32::MAX))
+            .max(0),
+    ]
+}
+
+/// Clamps `rect` to `[0..bounds.0, 0..bounds.1]` and returns `[x0, y0, x1, y1]` when the
+/// clipped intersection is non-empty, or `None` when completely outside or zero-sized.
+pub fn clamp_rect_to_bounds(rect: PaneRect, bounds: (u32, u32)) -> Option<[u32; 4]> {
+    if rect.width == 0 || rect.height == 0 || bounds.0 == 0 || bounds.1 == 0 {
+        return None;
+    }
+    let max_x = i64::from(bounds.0);
+    let max_y = i64::from(bounds.1);
+    let x0 = i64::from(rect.x).clamp(0, max_x);
+    let y0 = i64::from(rect.y).clamp(0, max_y);
+    let x1 = (i64::from(rect.x) + i64::from(rect.width)).clamp(x0, max_x);
+    let y1 = (i64::from(rect.y) + i64::from(rect.height)).clamp(y0, max_y);
+    (x1 > x0 && y1 > y0).then_some([x0 as u32, y0 as u32, x1 as u32, y1 as u32])
+}
+
 /// Returns `true` when D3D11 `draw_layered` can safely skip `ClearRenderTargetView`:
 /// only on an opaque HWND flip swap chain (`!dcomp_active`, never on DirectComposition
 /// where transparent alpha clears are needed for fallback DWM thumbnails / GDI labels),
@@ -566,5 +657,58 @@ mod tests {
             partial,
             (1920, 1080)
         ));
+    }
+
+    #[test]
+    fn stage_transform_and_scissor_clamping_handle_edges() {
+        let st = StageTransform {
+            source_size: (1920, 1080),
+            dest_rect: [200.0, 100.0, 960.0, 540.0],
+        };
+        assert_eq!(st.map_rect(rect(0, 0, 960, 1080)), rect(200, 100, 480, 540));
+        assert_eq!(
+            st.map_rect(rect(960, 540, 960, 540)),
+            rect(680, 370, 480, 270)
+        );
+
+        assert_eq!(pane_scissor_rect(rect(-10, -20, 100, 50)), [0, 0, 90, 30]);
+        assert_eq!(pane_scissor_rect(rect(-100, -50, 20, 10)), [0, 0, 0, 0]);
+        assert_eq!(
+            pane_scissor_rect(rect(i32::MAX - 5, 10, 100, 20)),
+            [i32::MAX - 5, 10, i32::MAX, 30]
+        );
+
+        assert_eq!(
+            clamp_rect_to_bounds(rect(-10, 20, 100, 50), (80, 60)),
+            Some([0, 20, 80, 60])
+        );
+        assert_eq!(clamp_rect_to_bounds(rect(100, 0, 50, 50), (80, 60)), None);
+        assert_eq!(clamp_rect_to_bounds(rect(0, 0, 0, 50), (80, 60)), None);
+    }
+
+    #[test]
+    fn project_cursor_pos_is_inverse_of_map_point_for_all_rotations() {
+        let src = (1280, 720);
+        let dest = rect(100, 50, 640, 360);
+        let uv = [0.1, 0.2, 0.9, 0.8];
+        for rot in 0..4u8 {
+            for &(gx, gy) in &[(256, 216), (640, 360), (1024, 504)] {
+                let (sx, sy) = project_cursor_pos(gx, gy, src, dest, uv, rot);
+                let (mx, my) = map_point_to_source_uv_rotated(
+                    sx.round() as i32,
+                    sy.round() as i32,
+                    dest,
+                    uv,
+                    src.0,
+                    src.1,
+                    rot,
+                )
+                .expect("mapped back");
+                assert!(
+                    (mx - gx).abs() <= 4 && (my - gy).abs() <= 4,
+                    "rot={rot} ({gx},{gy}) -> ({sx:.1},{sy:.1}) -> ({mx},{my})"
+                );
+            }
+        }
     }
 }

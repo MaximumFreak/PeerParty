@@ -10,8 +10,7 @@
 
 use std::sync::OnceLock;
 
-/// The nits shown as white (BT.2408's reference white), as in gpu.rs.
-const HDR_WHITE_NITS: f32 = 203.0;
+use crate::frame_plan::HDR_WHITE_NITS;
 /// Linear light in `0..=1` to an sRGB byte, in this many steps.
 const ENCODE_STEPS: usize = 16384;
 
