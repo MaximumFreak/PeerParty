@@ -15,6 +15,8 @@ pub enum Sdk {
     Galaxy,
     /// Vivox's core SDK (vivoxsdk.dll), under Unity's Vivox package.
     Vivox,
+    /// Gearbox SHiFT / Bifrost client SDK (bifrost.dll).
+    Shift,
 }
 
 pub fn label(sdk: Sdk) -> &'static str {
@@ -28,6 +30,7 @@ pub fn label(sdk: Sdk) -> &'static str {
         Sdk::Eos => "eos",
         Sdk::Galaxy => "gog-galaxy",
         Sdk::Vivox => "vivox",
+        Sdk::Shift => "shift",
     }
 }
 
@@ -42,6 +45,7 @@ pub fn identify<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<Sdk> {
     let mut eos = false;
     let mut galaxy = false;
     let mut vivox = false;
+    let mut shift = false;
     for name in names {
         if name.starts_with("?ProcessData@api@galaxy@@") {
             galaxy = true;
@@ -58,6 +62,7 @@ pub fn identify<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<Sdk> {
             "PFServiceConfigCreateHandle" | "PFInitialize" => core = true,
             "EOS_Platform_Create" => eos = true,
             "vx_initialize3" => vivox = true,
+            "bifrost_session_loginLegacy" | "bifrost_messaging_isInitialized" => shift = true,
             _ => {}
         }
     }
@@ -89,6 +94,9 @@ pub fn identify<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<Sdk> {
     }
     if vivox {
         return Some(Sdk::Vivox);
+    }
+    if shift {
+        return Some(Sdk::Shift);
     }
     None
 }
@@ -173,6 +181,12 @@ mod tests {
             ]),
             Some(Sdk::Galaxy)
         );
+        assert_eq!(identify(["bifrost_session_loginLegacy"]), Some(Sdk::Shift));
+        assert_eq!(
+            identify(["bifrost_messaging_isInitialized"]),
+            Some(Sdk::Shift)
+        );
+        assert_eq!(label(Sdk::Shift), "shift");
         assert_eq!(identify(["GetProcAddress"]), None);
     }
 

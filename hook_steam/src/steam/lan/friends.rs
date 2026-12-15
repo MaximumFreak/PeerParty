@@ -114,6 +114,22 @@ crate::sys::ffi::ffi_fn! {
 }
 
 crate::sys::ffi::ffi_fn! {
+    /// Reports online while PeerParty's LAN is up, matching `ISteamUser::BLoggedOn` so
+    /// Steam's offline mode doesn't hide online/SHiFT multiplayer menus.
+    pub(super) unsafe extern "C" fn get_persona_state(this: usize) -> i32 {
+        if net::lan().is_some() {
+            return PERSONA_ONLINE;
+        }
+        real_call!(
+            "SteamAPI_ISteamFriends_GetPersonaState",
+            fn(usize) -> i32,
+            PERSONA_ONLINE,
+            this
+        )
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
     /// Our name is PeerParty's in every copy, the first included: LAN players see the same
     /// name in every service (the launcher's Settings).
     pub(super) unsafe extern "C" fn get_persona_name(this: usize) -> *const c_char {
@@ -551,6 +567,7 @@ lan_or_real_friend! {
 pub fn friends() -> Vec<(&'static str, usize)> {
     vec![
         ("GetPersonaName", v_get_persona_name as *const () as usize),
+        ("GetPersonaState", v_get_persona_state as *const () as usize),
         ("GetFriendCount", v_get_friend_count as *const () as usize),
         (
             "GetFriendByIndex",
@@ -636,6 +653,7 @@ pub fn friends() -> Vec<(&'static str, usize)> {
 }
 
 vmethod! { fn v_get_persona_name(this: usize) -> *const c_char { unsafe { get_persona_name(this) } } }
+vmethod! { fn v_get_persona_state(this: usize) -> i32 { unsafe { get_persona_state(this) } } }
 vmethod! { fn v_get_friend_count(this: usize, flags: i32) -> i32 { unsafe { get_friend_count(this, flags) } } }
 vmethod! {
     /// Returns a CSteamID: through the hidden pointer MSVC passes after `this`.

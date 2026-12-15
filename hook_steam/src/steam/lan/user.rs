@@ -92,6 +92,36 @@ pub unsafe fn add_ticket_proof(ticket: *mut u8, max: i32, len: *mut u32) {
     }
 }
 
+/// Ensures `ticket` / `*len` holds non-empty bytes carrying PeerParty's proof: when
+/// `steam_api` returned a ticket (`h != 0`), appends PeerParty's proof; when no real Steam
+/// client answered (`h == 0`), seeds a synthetic ticket matching `web_ticket_issued` first
+/// so callers that reject empty auth tickets still proceed.
+///
+/// # Safety
+/// `ticket` holds `max` bytes and `len` points at the length out-parameter.
+pub unsafe fn ensure_ticket_bytes(h: u32, ticket: *mut u8, max: i32, len: *mut u32) {
+    if h != 0 {
+        unsafe { add_ticket_proof(ticket, max, len) };
+        return;
+    }
+    if real_steam_client() || ticket.is_null() || len.is_null() {
+        return;
+    }
+    let cap = max.max(0) as usize;
+    if cap >= 16 {
+        let mut seed = [0u8; 16];
+        seed[..8].copy_from_slice(&my_steam_id().to_le_bytes());
+        seed[8..16].copy_from_slice(b"peerpart");
+        unsafe {
+            std::ptr::copy_nonoverlapping(seed.as_ptr(), ticket, seed.len());
+            *len = seed.len() as u32;
+        }
+    } else {
+        unsafe { *len = 0 };
+    }
+    unsafe { add_ticket_proof(ticket, max, len) };
+}
+
 /// BeginAuthSession for a LAN player's SteamID `user` (`peer`): 0 (OK) or 1
 /// (k_EBeginAuthSessionResultInvalidTicket). A ticket with PeerParty's proof must be
 /// that player's; one without is that player's only if their copy doesn't put proofs
@@ -190,9 +220,7 @@ crate::sys::ffi::ffi_fn! {
             len,
             identity
         );
-        if h != 0 {
-            unsafe { add_ticket_proof(ticket, max, len) };
-        }
+        unsafe { ensure_ticket_bytes(h, ticket, max, len) };
         auth_ticket_issued(h)
     }
 }
@@ -309,5 +337,26 @@ crate::sys::ffi::ffi_fn! {
             max,
             len
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ensure_ticket_bytes_seeds_synthetic_ticket_when_handle_zero() {
+        let mut buf = [0u8; 64];
+        let mut len = 99u32;
+        unsafe { ensure_ticket_bytes(0, buf.as_mut_ptr(), buf.len() as i32, &mut len) };
+        assert_eq!(len, 16);
+        assert_eq!(&buf[8..16], b"peerpart");
+
+        let mut tiny = [0u8; 8];
+        let mut tiny_len = 5u32;
+        unsafe { ensure_ticket_bytes(0, tiny.as_mut_ptr(), tiny.len() as i32, &mut tiny_len) };
+        assert_eq!(tiny_len, 0);
+
+        unsafe { ensure_ticket_bytes(0, std::ptr::null_mut(), 64, std::ptr::null_mut()) };
     }
 }

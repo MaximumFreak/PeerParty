@@ -298,6 +298,7 @@ fn resolve(name: &str) -> Option<usize> {
             get_friend_steam_level as *const () as usize
         }
         "SteamAPI_ISteamFriends_GetPersonaName" => get_persona_name as *const () as usize,
+        "SteamAPI_ISteamFriends_GetPersonaState" => get_persona_state as *const () as usize,
         "SteamAPI_ISteamUser_GetAuthSessionTicket" => get_auth_session_ticket as *const () as usize,
         "SteamAPI_ISteamUser_GetAuthTicketForWebApi" => {
             get_auth_ticket_for_web_api as *const () as usize
@@ -390,8 +391,8 @@ use input::*;
 pub(crate) use user::real_steam_client;
 use user::*;
 pub use user::{
-    add_ticket_proof, auth_ticket_issued, auth_verdict, encrypted_ticket,
-    encrypted_ticket_requested, is_synthetic_auth_ticket, web_ticket_issued,
+    auth_ticket_issued, auth_verdict, encrypted_ticket, encrypted_ticket_requested,
+    ensure_ticket_bytes, is_synthetic_auth_ticket, web_ticket_issued,
 };
 
 // ---- events -> Steam callbacks ----

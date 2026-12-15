@@ -62,6 +62,7 @@ pub trait HttpsHost: Send + Sync {
     fn server(&self) -> Option<Ipv4Addr>;
     fn serving(&self) -> bool;
     fn add_header(&self, name: &str, value: &str);
+    fn set_binary_body(&self, content_type: &'static str, body: Vec<u8>);
     fn pass_on(
         &self,
         host: &'static str,
@@ -379,6 +380,12 @@ pub mod https {
         pub fn add_header(name: &str, value: &str) {
             if let Some(h) = super::super::host() {
                 HttpsHost::add_header(h, name, value);
+            }
+        }
+
+        pub fn set_binary(content_type: &'static str, body: Vec<u8>) {
+            if let Some(h) = super::super::host() {
+                HttpsHost::set_binary_body(h, content_type, body);
             }
         }
     }
@@ -972,6 +979,7 @@ mod tests {
             true
         }
         fn add_header(&self, _: &str, _: &str) {}
+        fn set_binary_body(&self, _: &'static str, _: Vec<u8>) {}
         fn pass_on(&self, _: &'static str, _: &Request, _: Waits) -> Result<(u16, String), String> {
             Ok((200, String::new()))
         }

@@ -952,13 +952,19 @@ fn shift_parsers_reject_hostile_bytes() {
         "/v1/auth/testtitle/pc/steam/en?player_region=us&license_type=full",
         "/v1/verify/testtitle/pc/steam/en/req-1?country=US",
         "/v1/fellowship/friends/fetch",
+        "/v1/users/search",
+        "/v1/users/nat",
         "/v1/client/testtitle/user/hermesid",
+        "/v1/client/testtitle/crossplay",
+        "/v2_0/qos_servers",
+        "/sparktms/testtitle/pc/steam/TestTMS-prod.cfg",
         "/v2/client/testtitle/lobbies",
         "/v2/sessions",
         "/v1/users/entitlements",
         "/v1/client/testtitle/shift_codes/redeem",
         "/v9/unknown",
     ];
+    let stun_from: std::net::SocketAddr = "127.80.0.1:40000".parse().unwrap();
     survives("shift", |b| {
         let text = String::from_utf8_lossy(b);
         let _ = crate::shift::is_host(&text);
@@ -968,6 +974,7 @@ fn shift_parsers_reject_hostile_bytes() {
         let _ = crate::shift::trace::path_shape(&text);
         let _ = crate::shift::trace::redact_body(b, 512);
         let _ = crate::shift::whisper::maybe_json_reply(b);
+        let _ = crate::shift::xmpp::stun_binding_response(b, stun_from);
         let mut xbuf = b.to_vec();
         let _ = crate::shift::xmpp::next_xml_event(&mut xbuf);
         let _ = crate::shift::xmpp::extract_attr(&text, "to");

@@ -142,6 +142,18 @@ pub fn handle(sub: Subdomain, req: &Request, path: &str) -> Option<(&'static str
         ));
     }
 
+    if lower.ends_with("/users/nat") || lower.ends_with("/nat") {
+        return Some((
+            "account.nat",
+            200,
+            Json::obj(vec![
+                ("status", Json::str("ok")),
+                ("nat_type", Json::str("open")),
+            ])
+            .to_string(),
+        ));
+    }
+
     if lower.contains("/eulas") || lower.contains("/agreement") {
         return Some((
             "account.eulas",
@@ -150,7 +162,7 @@ pub fn handle(sub: Subdomain, req: &Request, path: &str) -> Option<(&'static str
                 ("status", Json::str("ok")),
                 ("state", Json::str("NO_AGREEMENTS_TO_SIGN")),
                 ("eulas", Json::Arr(Vec::new())),
-                ("sign_agreements", Json::Arr(Vec::new())),
+                ("sign_agreements", Json::str("NO_AGREEMENTS_TO_SIGN")),
                 ("eula_accepted", Json::Bool(true)),
             ])
             .to_string(),
@@ -286,19 +298,16 @@ fn auth_body(path: &str) -> String {
         ("display_name", Json::str(&name)),
         ("shift_service_id", Json::str(&id)),
         ("request_id", Json::str(&req_id)),
-        ("emergency_message", Json::str("")),
         ("new_account", Json::Bool(false)),
-        ("display_name_error", Json::str("")),
         ("platforms", Json::Arr(Vec::new())),
         ("entitlements", Json::Arr(Vec::new())),
         ("user_offers", Json::Arr(Vec::new())),
-        ("sign_agreements", Json::Arr(Vec::new())),
+        ("sign_agreements", Json::str("NO_AGREEMENTS_TO_SIGN")),
         ("nat_type", Json::str("open")),
         ("in_queue", Json::Bool(false)),
     ]);
     let shift_obj = Json::obj(vec![
         ("new_account", Json::Bool(false)),
-        ("display_name_error", Json::str("")),
         ("state", Json::str("complete")),
         ("shift_service_id", Json::str(&id)),
         ("display_name", Json::str(&name)),
@@ -306,7 +315,7 @@ fn auth_body(path: &str) -> String {
         ("platforms", Json::Arr(Vec::new())),
         ("entitlements", Json::Arr(Vec::new())),
         ("user_offers", Json::Arr(Vec::new())),
-        ("sign_agreements", Json::Arr(Vec::new())),
+        ("sign_agreements", Json::str("NO_AGREEMENTS_TO_SIGN")),
         ("nat_type", Json::str("open")),
         ("in_queue", Json::Bool(false)),
     ]);
@@ -327,6 +336,11 @@ fn auth_body(path: &str) -> String {
         ("new_account", Json::Bool(false)),
         ("banned", Json::Bool(false)),
         ("suspended", Json::Bool(false)),
+        ("in_queue", Json::Bool(false)),
+        ("nat_type", Json::str("open")),
+        ("platforms", Json::Arr(Vec::new())),
+        ("entitlements", Json::Arr(Vec::new())),
+        ("user_offers", Json::Arr(Vec::new())),
         ("crossplay_enabled", Json::Bool(true)),
         ("eula_accepted", Json::Bool(true)),
         ("request_id", Json::str(&req_id)),
@@ -355,7 +369,7 @@ fn auth_body(path: &str) -> String {
         ("platform", Json::str(platform)),
         ("service", Json::str(platform)),
         ("eulas", Json::Arr(Vec::new())),
-        ("sign_agreements", Json::Arr(Vec::new())),
+        ("sign_agreements", Json::str("NO_AGREEMENTS_TO_SIGN")),
         ("archway", archway_obj),
         ("shift", shift_obj),
         ("account", player_json(me, &name, true)),
@@ -403,23 +417,50 @@ fn players_body(req: &Request) -> String {
             }
         }
     }
-    let filter = std::str::from_utf8(&req.body)
-        .ok()
-        .and_then(Json::parse)
-        .and_then(|v| {
-            v.get("display_name")
-                .as_str()
-                .or_else(|| v.get("query").as_str())
-                .or_else(|| v.get("username").as_str())
-                .map(|q| q.trim().to_ascii_lowercase())
-        })
-        .filter(|q| !q.is_empty());
+    let mut id_filters: Vec<String> = Vec::new();
+    let mut text_filter: Option<String> = None;
+    if let Some(v) = std::str::from_utf8(&req.body).ok().and_then(Json::parse) {
+        let qobj = v.get("query");
+        text_filter = qobj
+            .get("display_name")
+            .as_str()
+            .or_else(|| qobj.get("username").as_str())
+            .or_else(|| v.get("display_name").as_str())
+            .or_else(|| qobj.as_str())
+            .or_else(|| v.get("username").as_str())
+            .map(|q| q.trim().to_ascii_lowercase())
+            .filter(|q| !q.is_empty());
+        for src in [qobj, &v] {
+            if let Some(sid) = src.get("service_id").as_str() {
+                let s = sid.trim();
+                if !s.is_empty() && id_filters.len() < MAX_FRIENDS {
+                    id_filters.push(s.to_string());
+                }
+            }
+            for item in src.get("service_ids").as_arr().iter().take(MAX_FRIENDS) {
+                if id_filters.len() >= MAX_FRIENDS {
+                    break;
+                }
+                if let Some(sid) = item.as_str() {
+                    let s = sid.trim();
+                    if !s.is_empty() {
+                        id_filters.push(s.to_string());
+                    }
+                }
+            }
+        }
+    }
 
     let list: Vec<Json> = all
         .into_iter()
-        .filter(|(p, n)| match &filter {
-            Some(q) => n.to_ascii_lowercase().contains(q) || shift_id_str(*p) == *q,
-            None => true,
+        .filter(|(p, n)| {
+            let sid = shift_id_str(*p);
+            let id_ok = id_filters.is_empty() || id_filters.contains(&sid);
+            let text_ok = match &text_filter {
+                Some(q) => n.to_ascii_lowercase().contains(q) || sid == *q,
+                None => true,
+            };
+            id_ok && text_ok
         })
         .map(|(p, n)| player_json(p, &n, true))
         .collect();
@@ -520,5 +561,86 @@ mod tests {
         let fv = Json::parse(&fbody).expect("json");
         assert_eq!(fv.get("status").as_str(), Some("ok"));
         assert_eq!(fv.get("page").as_i64(), Some(1));
+    }
+
+    #[test]
+    fn auth_includes_required_verify_fields_and_nat_route() {
+        let req = Request {
+            method: "GET".into(),
+            path: "/v1/verify/testtitle/pc/steam/en/req-1".into(),
+            headers: Vec::new(),
+            body: Vec::new(),
+        };
+        let (_, status, body) =
+            handle(Subdomain::Account, &req, &req.path).expect("verify handled");
+        assert_eq!(status, 200);
+        let v = Json::parse(&body).expect("json");
+        assert_eq!(
+            v.get("sign_agreements").as_str(),
+            Some("NO_AGREEMENTS_TO_SIGN")
+        );
+        assert_eq!(v.get("nat_type").as_str(), Some("open"));
+        assert_eq!(v.get("in_queue").as_bool(), Some(false));
+        assert!(v.get("platforms").as_arr().is_empty());
+        assert!(v.get("entitlements").as_arr().is_empty());
+        assert!(v.get("user_offers").as_arr().is_empty());
+
+        let nat_req = Request {
+            method: "PUT".into(),
+            path: "/v1/users/nat".into(),
+            headers: Vec::new(),
+            body: br#"{"nat_type":"open"}"#.to_vec(),
+        };
+        let (label, nstatus, nbody) =
+            handle(Subdomain::Account, &nat_req, &nat_req.path).expect("nat handled");
+        assert_eq!(label, "account.nat");
+        assert_eq!(nstatus, 200);
+        assert_eq!(
+            Json::parse(&nbody).unwrap().get("nat_type").as_str(),
+            Some("open")
+        );
+    }
+
+    #[test]
+    fn users_search_filters_nested_query_service_ids_and_display_name() {
+        let (me, _) = current_identity();
+        let my_id = shift_id_str(me);
+
+        let match_req = Request {
+            method: "POST".into(),
+            path: "/v1/users/search".into(),
+            headers: Vec::new(),
+            body: format!(
+                r#"{{"query":{{"email":"","display_name":"","service_id":"","service_ids":["{my_id}"]}}}}"#
+            )
+            .into_bytes(),
+        };
+        let (label, status, body) =
+            handle(Subdomain::Account, &match_req, &match_req.path).expect("search handled");
+        assert_eq!(label, "account.players");
+        assert_eq!(status, 200);
+        let v = Json::parse(&body).expect("json");
+        assert_eq!(v.get("users").as_arr().len(), 1);
+        assert_eq!(
+            v.get("users").as_arr()[0].get("shift_service_id").as_str(),
+            Some(my_id.as_str())
+        );
+
+        let miss_req = Request {
+            method: "POST".into(),
+            path: "/v1/users/search".into(),
+            headers: Vec::new(),
+            body: br#"{"query":{"email":"","display_name":"","service_id":"","service_ids":["9999999999"]}}"#
+                .to_vec(),
+        };
+        let (_, _, miss_body) =
+            handle(Subdomain::Account, &miss_req, &miss_req.path).expect("search handled");
+        assert!(
+            Json::parse(&miss_body)
+                .unwrap()
+                .get("users")
+                .as_arr()
+                .is_empty()
+        );
     }
 }

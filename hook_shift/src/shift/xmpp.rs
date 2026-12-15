@@ -14,7 +14,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Read, Write};
-use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -44,6 +44,7 @@ const READ_POLL: Duration = Duration::from_millis(80);
 const PEER_SYNC_EVERY: Duration = Duration::from_secs(2);
 
 static SERVER_PORT: OnceLock<Option<u16>> = OnceLock::new();
+static STUN_PORT: OnceLock<Option<u16>> = OnceLock::new();
 
 /// Starts the local XMPP server (once) on this process's loopback address and returns its
 /// bound port so Discovery can advertise it in `Chat.EndpointPort`.
@@ -52,6 +53,95 @@ pub fn port() -> Option<u16> {
         let ip = crate::host::https::server()?;
         start_on(ip)
     })
+}
+
+/// Starts a lightweight local RFC 5389 STUN Binding responder (once) on this process's
+/// loopback address and returns its UDP port for `Crossroad.GlobalXirsysPort`.
+pub fn stun_port() -> Option<u16> {
+    *STUN_PORT.get_or_init(|| {
+        let ip = crate::host::https::server()?;
+        start_stun_on(ip)
+    })
+}
+
+fn start_stun_on(ip: Ipv4Addr) -> Option<u16> {
+    let sock = match UdpSocket::bind(SocketAddrV4::new(ip, 0)) {
+        Ok(s) => s,
+        Err(e) => {
+            log!("shift stun: could not bind {ip}:0: {e}");
+            return None;
+        }
+    };
+    let port = sock.local_addr().ok()?.port();
+    peerparty_core::own::udp(port).forever();
+    log!("shift stun: listening on {ip}:{port} (for stun.services.gearboxsoftware.com)");
+    let _ = std::thread::Builder::new()
+        .name("peerparty-shift-stun".into())
+        .spawn(move || {
+            let mut buf = [0u8; 1500];
+            loop {
+                let Ok((n, from)) = sock.recv_from(&mut buf) else {
+                    std::thread::sleep(Duration::from_millis(20));
+                    continue;
+                };
+                if let Some(resp) = stun_binding_response(&buf[..n], from) {
+                    let sent = sock.send_to(&resp, from);
+                    if trace::enabled() {
+                        log!(
+                            "shift stun: binding request ({n}B) from port {} -> reply {:?}",
+                            from.port(),
+                            sent
+                        );
+                    }
+                } else if trace::enabled() {
+                    log!(
+                        "shift stun: ignored udp packet ({n}B) from port {} head={:02x?}",
+                        from.port(),
+                        &buf[..n.min(8)]
+                    );
+                }
+            }
+        });
+    Some(port)
+}
+
+/// Builds an RFC 5389 Binding Success Response (`0x0101`) with `XOR-MAPPED-ADDRESS` and
+/// `MAPPED-ADDRESS` for an IPv4 STUN Binding Request (`0x0001`).
+pub fn stun_binding_response(req: &[u8], from: SocketAddr) -> Option<Vec<u8>> {
+    const MAGIC: u32 = 0x2112_A442;
+    if req.len() < 20 || req[0] != 0x00 || req[1] != 0x01 {
+        return None;
+    }
+    if u32::from_be_bytes([req[4], req[5], req[6], req[7]]) != MAGIC {
+        return None;
+    }
+    let SocketAddr::V4(v4) = from else {
+        return None;
+    };
+    let port = v4.port();
+    let ip_bytes = v4.ip().octets();
+    let xport = port ^ ((MAGIC >> 16) as u16);
+    let magic_bytes = MAGIC.to_be_bytes();
+    let xip = [
+        ip_bytes[0] ^ magic_bytes[0],
+        ip_bytes[1] ^ magic_bytes[1],
+        ip_bytes[2] ^ magic_bytes[2],
+        ip_bytes[3] ^ magic_bytes[3],
+    ];
+    // 20-byte header + 12-byte XOR-MAPPED-ADDRESS + 12-byte MAPPED-ADDRESS = 44 bytes.
+    let mut out = Vec::with_capacity(44);
+    out.extend_from_slice(&[0x01, 0x01]); // Binding Success Response
+    out.extend_from_slice(&24u16.to_be_bytes()); // payload length
+    out.extend_from_slice(&req[4..20]); // magic cookie + 12-byte transaction ID
+    // XOR-MAPPED-ADDRESS (0x0020)
+    out.extend_from_slice(&[0x00, 0x20, 0x00, 0x08, 0x00, 0x01]);
+    out.extend_from_slice(&xport.to_be_bytes());
+    out.extend_from_slice(&xip);
+    // MAPPED-ADDRESS (0x0001)
+    out.extend_from_slice(&[0x00, 0x01, 0x00, 0x08, 0x00, 0x01]);
+    out.extend_from_slice(&port.to_be_bytes());
+    out.extend_from_slice(&ip_bytes);
+    Some(out)
 }
 
 fn start_on(ip: Ipv4Addr) -> Option<u16> {
@@ -507,7 +597,13 @@ fn handle_presence(state: &mut SessionState, xml: &str) -> String {
     }
     broadcast_to_lan(outgoing.as_bytes());
 
+    // Echo available presence back to the sender preserving `id="..."` and stamping the
+    // bare JID in `from` so Bifrost's presence-response matcher recognises the ACK and
+    // marks messaging as initialized.
     let mut reply = String::new();
+    if !ptype.eq_ignore_ascii_case("unavailable") {
+        reply.push_str(&rewrite_from_and_to(xml, &state.bare_jid, &state.full_jid));
+    }
     if !state.initial_presence_sent {
         state.initial_presence_sent = true;
         if let Some(lan) = crate::host::net::lan() {
@@ -1270,5 +1366,56 @@ mod tests {
                 .as_deref()
                 .is_some_and(|p| p.contains("from='"))
         );
+    }
+
+    #[test]
+    fn self_presence_echo_uses_bare_jid_from_and_preserves_id() {
+        let mut state = SessionState::new();
+        let req = "<presence id=\"ack-42\"><show>chat</show><status>ok</status></presence>";
+        let Action::Reply(reply) = handle_stanza(&mut state, req) else {
+            panic!("expected reply");
+        };
+        assert!(reply.contains("id=\"ack-42\""), "reply={reply}");
+        assert!(
+            reply.contains(&format!("from='{}'", state.bare_jid)),
+            "expected bare JID in from, got: {reply}"
+        );
+        assert!(
+            reply.contains(&format!("to='{}'", state.full_jid)),
+            "expected full JID in to, got: {reply}"
+        );
+    }
+
+    #[test]
+    fn stun_binding_response_encodes_xor_mapped_and_rejects_invalid() {
+        let mut req = vec![0x00, 0x01, 0x00, 0x00, 0x21, 0x12, 0xA4, 0x42];
+        req.extend_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+        let from: SocketAddr = "127.80.1.2:43210".parse().unwrap();
+        let resp = stun_binding_response(&req, from).expect("valid stun response");
+        assert_eq!(resp.len(), 44);
+        assert_eq!(&resp[0..4], &[0x01, 0x01, 0x00, 0x18]);
+        assert_eq!(&resp[4..20], &req[4..20]);
+        // XOR-MAPPED-ADDRESS port & IP decode back to `from`.
+        let xport = u16::from_be_bytes([resp[26], resp[27]]) ^ 0x2112;
+        assert_eq!(xport, 43210);
+        assert_eq!(
+            [
+                resp[28] ^ 0x21,
+                resp[29] ^ 0x12,
+                resp[30] ^ 0xA4,
+                resp[31] ^ 0x42
+            ],
+            [127, 80, 1, 2]
+        );
+        // Rejects short packet, wrong magic, wrong type, and IPv6.
+        assert!(stun_binding_response(&req[..19], from).is_none());
+        let mut bad_magic = req.clone();
+        bad_magic[4] = 0x00;
+        assert!(stun_binding_response(&bad_magic, from).is_none());
+        let mut bad_type = req.clone();
+        bad_type[1] = 0x02;
+        assert!(stun_binding_response(&bad_type, from).is_none());
+        let v6: SocketAddr = "[::1]:1234".parse().unwrap();
+        assert!(stun_binding_response(&req, v6).is_none());
     }
 }

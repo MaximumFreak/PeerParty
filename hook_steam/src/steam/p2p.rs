@@ -872,18 +872,14 @@ vtable_group! {
                 len,
                 identity
             );
-            if h != 0 {
-                unsafe { crate::steam::lan::add_ticket_proof(ticket, max, len) };
-            }
+            unsafe { crate::steam::lan::ensure_ticket_bytes(h, ticket, max, len) };
             crate::steam::lan::auth_ticket_issued(h)
         }
         /// The shape before SteamUser022 (SDK 1.57), with no identity for the ticket: its
         /// tickets need PeerParty's proof just the same, or the host refuses them.
         "GetAuthSessionTicket~3" fn get_auth_session_ticket_3(this: usize, ticket: *mut u8, max: i32, len: *mut u32) -> u32 {
             let h = call_real!(this, "GetAuthSessionTicket~3", fn(*mut u8, i32, *mut u32) -> u32, 0, ticket, max, len);
-            if h != 0 {
-                unsafe { crate::steam::lan::add_ticket_proof(ticket, max, len) };
-            }
+            unsafe { crate::steam::lan::ensure_ticket_bytes(h, ticket, max, len) };
             crate::steam::lan::auth_ticket_issued(h)
         }
         "GetAuthTicketForWebApi" fn get_auth_ticket_for_web_api(this: usize, identity: *const core::ffi::c_char) -> u32 {

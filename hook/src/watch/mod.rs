@@ -464,6 +464,7 @@ fn notify_disabled_sdk_layer(kind: sdk::Sdk) {
         sdk::Sdk::PlayFabMultiplayer => Some("pfmp"),
         sdk::Sdk::Galaxy => Some("galaxy"),
         sdk::Sdk::Vivox => Some("vivox"),
+        sdk::Sdk::Shift => Some("shift"),
         sdk::Sdk::SteamClient => None,
     };
     if let Some(layer) = layer {
@@ -559,7 +560,7 @@ fn attach_sdk_layer(
                 typed.skip.extend(mine);
             }
         }
-        sdk::Sdk::SteamClient => {}
+        sdk::Sdk::SteamClient | sdk::Sdk::Shift => {}
     }
 }
 
@@ -584,8 +585,10 @@ fn consider_sdk_module(m: &Mod, kind: sdk::Sdk, table: &pe::ExportTable) {
     // The call-logging hooks are diagnostics only. Steam's own client DLL is never
     // patched: PeerParty's Steam layer works through steam_api.
     // Nor is Vivox's: its calls are taken over by name only (vivox.rs).
-    let watch =
-        kind != sdk::Sdk::SteamClient && kind != sdk::Sdk::Vivox && !crate::net::skip("calls");
+    let watch = kind != sdk::Sdk::SteamClient
+        && kind != sdk::Sdk::Vivox
+        && (kind != sdk::Sdk::Shift || peerparty_hook_shift::trace::enabled())
+        && !crate::net::skip("calls");
     let mut typed = if watch {
         crate::steam::attach(kind, &table.code)
     } else {
