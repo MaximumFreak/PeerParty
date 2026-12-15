@@ -3581,7 +3581,20 @@ fn embedded_modal_input_and_command_bridge_routes_through_shell() {
 
     shell.forget_cached_images();
     shell.arm_panel_focus();
+    // Closing the shell must reset pad_scroll_y to 0.0 without clobbering pad_mode when
+    // the user was navigating with a controller.
+    shell.input.last_nav_was_pad = true;
+    shell.input.pad_scroll_y = 240.0;
+    shell.close_now();
     let app = shell.take_app().expect("app should be returned");
+    assert!(
+        app.last_input.pad_mode,
+        "close_now must preserve controller pad_mode for the returned launcher App"
+    );
+    assert_eq!(
+        app.last_input.pad_scroll_y, 0.0,
+        "close_now must clear pad scroll velocity"
+    );
     assert_eq!(
         app.commands,
         vec![
@@ -3589,4 +3602,17 @@ fn embedded_modal_input_and_command_bridge_routes_through_shell() {
             EmbeddedCommand::RequestFocus,
         ]
     );
+}
+
+#[test]
+fn idle_osk_helpers_honor_explicit_steamos_flag() {
+    assert!(crate::IdleShellUi::can_open_osk_for(true, true));
+    assert!(!crate::IdleShellUi::can_open_osk_for(false, true));
+    let mut shell = crate::IdleShellUi::new_desktop();
+    shell.on_steamos = true;
+    assert!(
+        !shell.trigger_osk_for(true, false),
+        "explicit on_steamos=false must override shell.on_steamos when not in Gamescope"
+    );
+    assert!(!shell.osk_triggered());
 }

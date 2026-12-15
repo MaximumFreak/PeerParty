@@ -312,9 +312,25 @@ impl<A: EmbeddedApp, S> ShellUi<A, S> {
         res
     }
 
-    /// Unified SteamOS on-screen keyboard trigger with 600 ms debounce.
+    /// Returns `true` when Steam's native on-screen keyboard should be offered for a focused
+    /// text field given `pad_mode` and `on_steamos`.
+    pub fn can_open_osk_for(pad_mode: bool, on_steamos: bool) -> bool {
+        #[cfg(unix)]
+        let in_gamescope = peerparty_launcher_rt::linux_display::in_gamescope();
+        #[cfg(not(unix))]
+        let in_gamescope = false;
+        peerparty_launcher_rt::steamos::should_open_steam_keyboard(
+            pad_mode,
+            in_gamescope,
+            on_steamos,
+            true,
+        )
+    }
+
+    /// Unified SteamOS on-screen keyboard trigger with 600 ms debounce using an explicit
+    /// `on_steamos` flag (so callers owning `SteamOsState` stay in sync with `can_open_osk_for`).
     /// Returns `true` when OSK mode is active so callers suppress `Key::Enter` unfocus.
-    pub fn trigger_osk(&mut self, pad_mode: bool) -> bool {
+    pub fn trigger_osk_for(&mut self, pad_mode: bool, on_steamos: bool) -> bool {
         #[cfg(unix)]
         let in_gamescope = peerparty_launcher_rt::linux_display::in_gamescope();
         #[cfg(not(unix))]
@@ -322,7 +338,7 @@ impl<A: EmbeddedApp, S> ShellUi<A, S> {
         if !peerparty_launcher_rt::steamos::should_open_steam_keyboard(
             pad_mode,
             in_gamescope,
-            self.on_steamos,
+            on_steamos,
             true,
         ) {
             return false;
@@ -337,6 +353,12 @@ impl<A: EmbeddedApp, S> ShellUi<A, S> {
             peerparty_launcher_rt::steamos::open_steam_keyboard(in_gamescope);
         }
         true
+    }
+
+    /// Unified SteamOS on-screen keyboard trigger with 600 ms debounce.
+    /// Returns `true` when OSK mode is active so callers suppress `Key::Enter` unfocus.
+    pub fn trigger_osk(&mut self, pad_mode: bool) -> bool {
+        self.trigger_osk_for(pad_mode, self.on_steamos)
     }
 
     /// Shows a unified snackbar/toast with [`SnackTone`] semantics (5s for `Ok`, 4s for
