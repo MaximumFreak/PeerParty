@@ -25,7 +25,6 @@ use retour::GenericDetour;
 use super::com;
 use super::{Frame, d3d11};
 use crate::log;
-use crate::sys::hook::with_lock;
 use d3d12_com::{
     D3d11On12DeviceExt, D3d12CommandQueueExt, D3d12DeviceExt, DxgiSwapChain3Ext, ID3D11On12Device,
     ID3D12CommandQueue, ID3D12Device, ID3D12Resource, IDXGISwapChain3,
@@ -286,22 +285,17 @@ fn install_now() {
     let addr = com::slot(queue.as_raw(), 10);
     drop(queue);
     drop(dev);
-    with_lock(|| {
+    if addr != 0 {
         let target: Execute = unsafe { std::mem::transmute(addr) };
-        match unsafe { GenericDetour::new(target, execute_hook as Execute) } {
-            Ok(h) => {
-                let _ = HOOKS.execute.set(h);
-                if crate::sys::hook::frozen(addr, || unsafe {
-                    HOOKS.execute.get().unwrap().enable()
-                })
-                .is_err()
-                {
-                    log!("present: ExecuteCommandLists not enabled");
-                }
-            }
-            Err(e) => log!("present: ExecuteCommandLists not hooked: {e}"),
-        }
-    });
+        let _ = crate::sys::detour::try_arm(
+            &HOOKS.execute,
+            target,
+            execute_hook as Execute,
+            "present",
+            "ExecuteCommandLists",
+            true,
+        );
+    }
 }
 
 crate::sys::ffi::ffi_fn! {
