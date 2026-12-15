@@ -22,6 +22,7 @@ pub(super) type SessionOutcome = (
     Duration,
     Result<u32, String>,
     Option<crate::ui::SwitchGameRequest>,
+    Option<Box<App>>,
 );
 
 pub(super) struct SessionEnv<'a> {
@@ -94,13 +95,13 @@ pub(super) fn start_inprocess_session(
         "in-process split-screen start: t+0ms players={split_players} staggered={staggered}"
     ));
     ctx.forget_all_images();
-    if let Some(mut app) = app_slot.take() {
+    let handed_app = app_slot.take().map(|mut app| {
         if !env.couch {
             app.save_window_place(window_place(env.hwnd));
         }
         app.clear_cached_textures();
-        crate::host::stash_launcher_app(app);
-    }
+        app
+    });
     // Morph to borderless fullscreen *once* immediately on launch start so the window
     // never jumps or flickers when `morph_to_session` attaches.
     if !env.couch && !env.state.fullscreen_morphed.load(Ordering::Acquire) {
@@ -129,6 +130,7 @@ pub(super) fn start_inprocess_session(
         env.hwnd as usize,
         launch_meta.clone(),
         tx,
+        handed_app,
         (key, name, args, split_players),
     ) {
         Ok(handle) => Some(ActiveSession {
@@ -149,19 +151,21 @@ fn spawn_session_thread(
     hwnd_raw: usize,
     t_meta: Arc<Mutex<LaunchMeta>>,
     tx: std::sync::mpsc::Sender<SessionOutcome>,
+    handed_app: Option<Box<App>>,
     initial: (String, String, Vec<String>, u8),
 ) -> std::io::Result<std::thread::JoinHandle<()>> {
     let (mut cur_key, mut cur_name, mut cur_args, mut cur_players) = initial;
     std::thread::Builder::new()
         .name("peerparty-session".into())
         .spawn(move || {
+            let handoff = crate::host::SessionHandoff::enter(handed_app);
             let mut cur_started_wall = SystemTime::now();
             let mut cur_started = Instant::now();
             let mut res;
             let mut pending_non_split_switch = None;
             loop {
                 res = crate::cli::run_launch_in_process(&cur_args);
-                if let Some(req) = crate::host::take_pending_switch_game() {
+                if let Some(req) = handoff.take_pending_switch() {
                     if req.split_players >= 2 {
                         crate::launch::shell_note(&format!(
                             "in-process split->split switch: launching {} ({}P) directly in the same window",
@@ -195,6 +199,7 @@ fn spawn_session_thread(
                 }
                 break;
             }
+            let returned_app = handoff.into_app();
             let _ = tx.send((
                 cur_key,
                 cur_name,
@@ -203,6 +208,7 @@ fn spawn_session_thread(
                 cur_started.elapsed(),
                 res,
                 pending_non_split_switch,
+                returned_app,
             ));
             unsafe { PostMessageW(hwnd_raw as HWND, WM_APP_REPAINT, 0, 0) };
         })
@@ -223,11 +229,8 @@ fn rollback_failed_session_start(
         dwm_flush();
         set_dwm_transitions_disabled(env.hwnd, false);
     }
-    let mut app = crate::host::take_returned_launcher_app().unwrap_or_else(|| {
-        let mut fresh = Box::new(App::new(ctx.clone(), Settings::load()));
-        fresh.enable_inprocess_split();
-        fresh
-    });
+    let mut app = Box::new(App::new(ctx.clone(), Settings::load()));
+    app.enable_inprocess_split();
     app.detach_embedded();
     app.say(format!("Failed to start session thread: {err}"), false);
     *app_slot = Some(app);
@@ -253,7 +256,33 @@ pub(super) fn finish_inprocess_session(
     if env.state.mode() == ShellMode::Session {
         unsafe { restore_to_launcher(env.hwnd, env.state, false, true, None) };
     }
-    let mut app = crate::host::take_returned_launcher_app().unwrap_or_else(|| {
+    let (fallback_name, fallback_players) = {
+        let g = sess.launch_meta.lock();
+        (g.0.clone(), g.1)
+    };
+    let (
+        key,
+        name,
+        split_players,
+        started_wall,
+        run_duration,
+        res,
+        pending_non_split_switch,
+        returned_app,
+    ) = match outcome {
+        Ok(v) => v,
+        Err(()) => (
+            String::new(),
+            fallback_name,
+            fallback_players,
+            SystemTime::now(),
+            Duration::ZERO,
+            Err("session thread exited unexpectedly".into()),
+            None,
+            None,
+        ),
+    };
+    let mut app = returned_app.unwrap_or_else(|| {
         let mut fresh = Box::new(App::new(ctx.clone(), Settings::load()));
         fresh.enable_inprocess_split();
         fresh
@@ -263,23 +292,6 @@ pub(super) fn finish_inprocess_session(
         *app_slot = Some(app);
         return true;
     }
-    let (fallback_name, fallback_players) = {
-        let g = sess.launch_meta.lock();
-        (g.0.clone(), g.1)
-    };
-    let (key, name, split_players, started_wall, run_duration, res, pending_non_split_switch) =
-        match outcome {
-            Ok(v) => v,
-            Err(()) => (
-                String::new(),
-                fallback_name,
-                fallback_players,
-                SystemTime::now(),
-                Duration::ZERO,
-                Err("session thread exited unexpectedly".into()),
-                None,
-            ),
-        };
     let evicted = env.state.underlay_evicted.take();
     crate::launch::shell_note(&format!(
         "in-process split-screen ended: result={res:?} evicted={evicted} switch={}",

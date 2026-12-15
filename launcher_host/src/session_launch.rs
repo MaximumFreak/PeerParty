@@ -190,20 +190,21 @@ pub struct SessionLaunch {
     pub stop: Option<Box<dyn StopCopy>>,
 }
 
-pub(super) static STASHED_APP: peerparty_core::sync::Mutex<
-    Option<Box<crate::app_bridge::DynEmbeddedApp>>,
-> = peerparty_core::sync::Mutex::new(None);
-pub(super) static PENDING_SWITCH_GAME: peerparty_core::sync::Mutex<
-    Option<peerparty_launcher_shell_ui::SwitchGameRequest>,
-> = peerparty_core::sync::Mutex::new(None);
-
 /// Runs until the game has ended: `process` says so then (on Windows the game's process,
 /// or tree.rs's event for the game's programs; on Linux the flag the thread waiting for
 /// it sets). Returns when it has.
-pub fn run(process: Ended, pid: u32, pipe: pipe::Pipe, exe: &Path, prefs: Prefs, packaged: bool) {
+pub fn run(
+    process: Ended,
+    pid: u32,
+    pipe: pipe::Pipe,
+    exe: &Path,
+    prefs: Prefs,
+    packaged: bool,
+    app_factory: EmbeddedAppFactory,
+) {
     prepare(&prefs);
     let copy = InstanceConn::new(InstanceSpec::solo(InstanceId(0), 0), process, pid, pipe);
-    let host = SessionHost::new(vec![copy], None, exe, prefs, packaged);
+    let host = SessionHost::new(vec![copy], None, exe, prefs, packaged, app_factory);
     host.run();
 }
 
@@ -275,6 +276,8 @@ pub struct SessionLook {
     /// Optional per-player audio output override tokens (Unix).
     #[cfg_attr(not(unix), allow(dead_code))]
     pub audio_outputs: Vec<String>,
+    /// Injected factory for constructing/configuring the launcher's embedded `App` in `ShellUi`.
+    pub app_factory: EmbeddedAppFactory,
 }
 
 /// Runs a split-screen session until every copy in it has ended: one window shows them
@@ -330,27 +333,35 @@ pub fn run_session(
     } else {
         0
     });
-    let mut host = SessionHost::new(copies, Some(compositor), exe, prefs, packaged);
+    let _factory_scope = crate::app_bridge::FactoryScope::enter(look.app_factory);
+    let mut host = SessionHost::new(
+        copies,
+        Some(compositor),
+        exe,
+        prefs,
+        packaged,
+        look.app_factory,
+    );
     if let Some(pre) = look.prewarmed_input {
-        host.input = pre.input;
+        host.input.hub = pre.input;
     }
-    host.stagger.total_count.set(total);
-    host.routing.kbm_player.resize(total, false);
-    host.pixels = look.pixels;
+    host.lifecycle.stagger.total_count.set(total);
+    host.input.routing.kbm_player.resize(total, false);
+    host.lifecycle.pixels = look.pixels;
     host.perf.sync_frames.set(look.sync);
     host.perf.fps_cap.set(look.fps);
     host.perf.vram_budget_at_launch.set(look.vram_budget);
     host.perf.vram_budget_saved.set(look.vram_budget);
     host.perf.cpu_balance_at_launch.set(look.cpu_balance);
     host.perf.cpu_balance_live.set(look.cpu_balance);
-    host.stagger.mode = look.stagger;
+    host.lifecycle.stagger.mode = look.stagger;
     if let Some(sp) = spawner {
         let start = host.instances.len() as u32;
         for slot in start..total as u32 {
-            host.stagger.pending_spawns.push_back(slot);
+            host.lifecycle.stagger.pending_spawns.push_back(slot);
         }
-        host.stagger.spawner = Some(sp);
-        host.stagger.last_spawned_at = Instant::now();
+        host.lifecycle.stagger.spawner = Some(sp);
+        host.lifecycle.stagger.last_spawned_at = Instant::now();
     }
     let all_inputs = if look.all_inputs.is_empty() {
         inputs
@@ -390,10 +401,10 @@ pub fn run_session(
     let virtual_cursors = host.multi_mouse_active();
     let focus_pane = host.focus_pane_projection(None, false);
     let pane_hwnds = host.pane_compositor_hwnds();
-    host.input.publish_session_profiles(
+    host.input.hub.publish_session_profiles(
         &mut host.instances,
-        &host.routing.profiles,
-        &host.routing.seat_map,
+        &host.input.routing.profiles,
+        &host.input.routing.seat_map,
         &open,
         &pads_held,
         None,

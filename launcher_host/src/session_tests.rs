@@ -304,6 +304,7 @@ fn session(n: u32) -> SessionHost {
         Path::new(r"C:\Games\Some Game\bin\game.exe"),
         Prefs::default(),
         false,
+        EmbeddedAppFactory::noop(),
     )
 }
 
@@ -487,8 +488,9 @@ fn each_player_works_their_own_overlay() {
         Path::new(r"C:\Games\Some Game\game.exe"),
         Prefs::default(),
         false,
+        EmbeddedAppFactory::noop(),
     );
-    host.pads = PadFrame {
+    host.input.pads = PadFrame {
         all: pad::SOUTH | pad::EAST | pad::NORTH | pad::WEST,
         per: vec![pad::SOUTH, 0, pad::EAST, pad::NORTH],
         spare: pad::WEST,
@@ -515,7 +517,7 @@ fn each_player_works_their_own_overlay() {
     assert_eq!(host.pane_for_pad(None), 1);
     // A copy alone reads them all.
     let mut solo = session(1);
-    solo.pads = PadFrame {
+    solo.input.pads = PadFrame {
         all: pad::SOUTH | pad::EAST,
         per: vec![pad::SOUTH, pad::EAST],
         spare: 0,
@@ -551,6 +553,7 @@ fn seats_open_by_what_players_play_with() {
         Path::new(r"C:\Games\Some Game\game.exe"),
         Prefs::default(),
         false,
+        EmbeddedAppFactory::noop(),
     );
     host.set_inputs(vec![
         SlotInput::Auto,
@@ -558,7 +561,7 @@ fn seats_open_by_what_players_play_with() {
         SlotInput::Controller,
     ]);
     assert_eq!(*host.focus, 1, "the keyboard player's pane has the focus");
-    host.routing.kbm_player[0] = true;
+    host.input.routing.kbm_player[0] = true;
     host.instances[3].mark_gone();
     assert_eq!(
         host.seat_open(),
@@ -578,13 +581,13 @@ fn seats_open_by_what_players_play_with() {
     assert_eq!((seats.me, seats.keyboard), (0, Some(1)));
     assert!(seats.players[0].can_swap && !seats.players[1].can_swap && !seats.players[3].can_swap);
     host.keyboard_step(1);
-    assert_eq!((*host.focus, *host.routing.kbm_off), (2, false));
+    assert_eq!((*host.focus, *host.input.routing.kbm_off), (2, false));
     host.keyboard_step(1);
-    assert!(*host.routing.kbm_off, "Off step in the cycle");
+    assert!(*host.input.routing.kbm_off, "Off step in the cycle");
     assert_eq!(host.seats(0).unwrap().keyboard, None);
     host.keyboard_step(1);
     assert_eq!(
-        (*host.focus, *host.routing.kbm_off),
+        (*host.focus, *host.input.routing.kbm_off),
         (0, false),
         "wraps past the one that ended"
     );
@@ -736,6 +739,7 @@ fn multi_monitor_session() -> SessionHost {
         Path::new(r"C:\Games\Some Game\game.exe"),
         Prefs::default(),
         false,
+        EmbeddedAppFactory::noop(),
     )
 }
 
@@ -781,8 +785,8 @@ fn pane_blocked_by_ui_isolates_shell_per_monitor() {
     // Standalone Layout Studio scopes blocking to `layout_studio.active_monitor` (clamped).
     host.shell.ui.active = false;
     host.shell.monitor = None;
-    host.layout_studio.active = true;
-    host.layout_studio.active_monitor = 0;
+    host.shell.studio.active = true;
+    host.shell.studio.active_monitor = 0;
     assert!(
         host.pane_blocked_by_ui(0),
         "pane 0 is on Monitor 0 with LayoutStudio"
@@ -796,7 +800,7 @@ fn pane_blocked_by_ui_isolates_shell_per_monitor() {
         "pane 2 on Monitor 1 stays unblocked"
     );
 
-    host.layout_studio.active_monitor = 1;
+    host.shell.studio.active_monitor = 1;
     assert!(
         !host.pane_blocked_by_ui(0),
         "pane 0 on Monitor 0 stays unblocked"
@@ -811,7 +815,7 @@ fn pane_blocked_by_ui_isolates_shell_per_monitor() {
     );
 
     // Stale out-of-range `active_monitor` clamps to the last valid monitor (Monitor 1).
-    host.layout_studio.active_monitor = 5;
+    host.shell.studio.active_monitor = 5;
     assert!(!host.pane_blocked_by_ui(0));
     assert!(host.pane_blocked_by_ui(1) && host.pane_blocked_by_ui(2));
 }
@@ -852,7 +856,7 @@ fn pane_blocked_by_ui_isolates_compact_overlay_per_pane() {
 #[test]
 fn shell_pad_isolates_gamepad_input_to_target_monitor() {
     let mut host = multi_monitor_session();
-    host.pads = PadFrame {
+    host.input.pads = PadFrame {
         all: pad::SOUTH | pad::EAST | pad::NORTH | pad::WEST,
         per: vec![pad::SOUTH, pad::EAST, pad::NORTH],
         spare: pad::WEST,
@@ -890,7 +894,7 @@ fn shell_pad_isolates_gamepad_input_to_target_monitor() {
 #[test]
 fn moving_last_pane_off_shell_monitor_preserves_navigation_and_blocks_invoker() {
     let mut host = multi_monitor_session();
-    host.pads = PadFrame {
+    host.input.pads = PadFrame {
         all: pad::SOUTH | pad::EAST | pad::NORTH,
         per: vec![pad::SOUTH, pad::EAST, pad::NORTH],
         spare: 0,
@@ -945,7 +949,7 @@ fn other_monitor_has_unblocked_pinned_kbm_is_windows_only() {
     let mut host = multi_monitor_session();
     host.shell.ui.active = true;
     host.shell.monitor = Some(0);
-    host.routing.profiles.get_mut()[1].keyboard =
+    host.input.routing.profiles.get_mut()[1].keyboard =
         peerparty_launcher_rt::launch_types::KbmDeviceBinding::Pinned(42);
     #[cfg(windows)]
     {
@@ -1026,8 +1030,8 @@ fn overlay_owns_mask_tracks_independent_monitors_and_hw_cursor() {
     host.shell.ui.active = false;
     host.shell.monitor = None;
     host.overlay.panes[1].visible = false;
-    host.layout_studio.active = true;
-    host.layout_studio.active_monitor = 1;
+    host.shell.studio.active = true;
+    host.shell.studio.active_monitor = 1;
     assert_eq!(host.overlay_owns_mask(true, false), 0b10);
 }
 
@@ -1412,15 +1416,15 @@ fn reset_recreated_monitor_overlays_clears_stale_owner_and_dirties_overlays() {
     );
 
     host.shell.monitor = Some(1);
-    host.layout_studio.active = true;
-    host.layout_studio.active_monitor = 1;
-    host.layout_studio.dirty = false;
+    host.shell.studio.active = true;
+    host.shell.studio.active_monitor = 1;
+    host.shell.studio.dirty = false;
 
     host.reset_recreated_monitor_overlays(&recreated, 2);
     assert_eq!(host.shell.monitor_overlay_owner[1], None);
     assert_eq!(host.shell.last_gpu_mon, None);
     assert!(
-        host.layout_studio.dirty,
+        host.shell.studio.dirty,
         "standalone LayoutStudio on recreated monitor must redraw"
     );
     assert!(
@@ -1689,7 +1693,7 @@ fn compact_overlay_gather_isolates_esc_and_hotkeys_when_global_poll_disabled() {
     {
         host.focus.set(0);
         host.overlay.panes[0].visible = true;
-        host.routing.profiles.get_mut()[1].keyboard =
+        host.input.routing.profiles.get_mut()[1].keyboard =
             peerparty_launcher_rt::launch_types::KbmDeviceBinding::Pinned(42);
         host.update_capture();
         let _ = input::take();
@@ -1809,7 +1813,7 @@ fn live_shell_kbm_and_layout_actions_refresh_capture() {
         target: 1,
         device: kb.clone(),
     }]);
-    assert!(host.routing.profiles[1].has_pinned_kbm());
+    assert!(host.input.routing.profiles[1].has_pinned_kbm());
     #[cfg(windows)]
     assert_eq!(
         input::local_fallback_monitor(),
@@ -1824,7 +1828,7 @@ fn live_shell_kbm_and_layout_actions_refresh_capture() {
         target: 1,
         device: kb,
     }]);
-    assert!(!host.routing.profiles[1].has_pinned_kbm());
+    assert!(!host.input.routing.profiles[1].has_pinned_kbm());
     #[cfg(windows)]
     assert_eq!(
         input::local_fallback_monitor(),
@@ -1839,7 +1843,7 @@ fn live_shell_kbm_and_layout_actions_refresh_capture() {
         target: 1,
         profile: pinned_mouse,
     }]);
-    assert!(host.routing.profiles[1].has_pinned_kbm());
+    assert!(host.input.routing.profiles[1].has_pinned_kbm());
     #[cfg(windows)]
     assert_eq!(
         input::local_fallback_monitor(),
@@ -1853,7 +1857,7 @@ fn live_shell_kbm_and_layout_actions_refresh_capture() {
         );
         3
     ])]);
-    assert!(!host.routing.profiles[1].has_pinned_kbm());
+    assert!(!host.input.routing.profiles[1].has_pinned_kbm());
     #[cfg(windows)]
     assert_eq!(
         input::local_fallback_monitor(),
@@ -2105,7 +2109,7 @@ fn tick_wait_relaxes_idle_event_driven_compositor_and_clamps_active_timers() {
 
     // Baseline idle compositor wait: 16 ms when XInput polling is active (Windows),
     // relaxed to 66 ms on event-driven Unix/Linux.
-    if host.input.uses_xinput_polling() {
+    if host.input.hub.uses_xinput_polling() {
         assert_eq!(host.tick_wait_at(false, now, true), 16);
     } else {
         assert_eq!(host.tick_wait_at(false, now, true), 66);
@@ -2127,13 +2131,13 @@ fn tick_wait_relaxes_idle_event_driven_compositor_and_clamps_active_timers() {
         .idle_compositor_deadline(now)
         .expect("chord hold deadline");
     assert_eq!(d.saturating_duration_since(now), Duration::from_millis(20));
-    if !host.input.uses_xinput_polling() {
+    if !host.input.hub.uses_xinput_polling() {
         assert_eq!(host.tick_wait_at(false, now, true), 20);
     }
     host.overlay.panes[0].nav.chord = ChordState::Idle;
 
     // Close escalation timers (`CLOSE_WAIT` / `FORCE_CLOSE_WAIT`) clamp the idle wait.
-    host.close.set(ClosePhase::Waiting {
+    host.lifecycle.close.set(ClosePhase::Waiting {
         since: now - (CLOSE_WAIT - Duration::from_millis(15)),
     });
     assert_eq!(
@@ -2142,10 +2146,10 @@ fn tick_wait_relaxes_idle_event_driven_compositor_and_clamps_active_timers() {
             .saturating_duration_since(now),
         Duration::from_millis(15)
     );
-    if !host.input.uses_xinput_polling() {
+    if !host.input.hub.uses_xinput_polling() {
         assert_eq!(host.tick_wait_at(false, now, true), 15);
     }
-    host.close.set(ClosePhase::Escalated {
+    host.lifecycle.close.set(ClosePhase::Escalated {
         at: now - (FORCE_CLOSE_WAIT - Duration::from_millis(10)),
     });
     assert_eq!(
@@ -2154,33 +2158,34 @@ fn tick_wait_relaxes_idle_event_driven_compositor_and_clamps_active_timers() {
             .saturating_duration_since(now),
         Duration::from_millis(10)
     );
-    if !host.input.uses_xinput_polling() {
+    if !host.input.hub.uses_xinput_polling() {
         assert_eq!(host.tick_wait_at(false, now, true), 10);
     }
-    host.close.set(ClosePhase::Idle);
+    host.lifecycle.close.set(ClosePhase::Idle);
 
     // Active stagger spawn settle deadline clamps the idle wait.
-    host.stagger.pending_spawns.push_back(3);
-    host.stagger.spawner = Some(Box::new(|_, _, _, _| Err("stub".into())));
-    host.stagger.mode = StaggerMode::Smart;
-    host.stagger.ready_at = Some(now - (SMART_STAGGER_WINDOW_SETTLE - Duration::from_millis(25)));
+    host.lifecycle.stagger.pending_spawns.push_back(3);
+    host.lifecycle.stagger.spawner = Some(Box::new(|_, _, _, _| Err("stub".into())));
+    host.lifecycle.stagger.mode = StaggerMode::Smart;
+    host.lifecycle.stagger.ready_at =
+        Some(now - (SMART_STAGGER_WINDOW_SETTLE - Duration::from_millis(25)));
     assert_eq!(
         host.idle_compositor_deadline(now)
             .expect("stagger settle deadline")
             .saturating_duration_since(now),
         Duration::from_millis(25)
     );
-    if !host.input.uses_xinput_polling() {
+    if !host.input.hub.uses_xinput_polling() {
         assert_eq!(host.tick_wait_at(false, now, true), 25);
     }
-    host.stagger.pending_spawns.clear();
-    host.stagger.spawner = None;
-    host.stagger.ready_at = None;
+    host.lifecycle.stagger.pending_spawns.clear();
+    host.lifecycle.stagger.spawner = None;
+    host.lifecycle.stagger.ready_at = None;
 
     // Active perf HUD (never sampled yet) clamps to `now` (1 ms floor).
     host.prefs.get_mut().perf_hud = "minimal".into();
     assert_eq!(host.idle_compositor_deadline(now), Some(now));
-    if !host.input.uses_xinput_polling() {
+    if !host.input.hub.uses_xinput_polling() {
         assert_eq!(host.tick_wait_at(false, now, true), 1);
     }
     host.prefs.get_mut().perf_hud = "off".into();
@@ -2264,7 +2269,7 @@ fn shell_view_gen_bumps_on_host_state_changes() {
     let g10 = host.view_gen();
     assert!(g10 > g9, "priority_boost change must bump view_gen");
 
-    host.close.set(ClosePhase::Waiting {
+    host.lifecycle.close.set(ClosePhase::Waiting {
         since: Instant::now(),
     });
     let g11 = host.view_gen();
@@ -2297,12 +2302,12 @@ fn shell_view_gen_no_bump_on_reads_or_noop_writes() {
     let _ = (
         *host.focus,
         host.prefs.perf_hud.as_str(),
-        *host.close,
+        *host.lifecycle.close,
         host.audio.is_slot_muted(0, 0),
-        *host.routing.kbm_off,
-        host.routing.inputs.len(),
+        *host.input.routing.kbm_off,
+        host.input.routing.inputs.len(),
         *host.perf.sync_frames,
-        *host.stagger.total_count,
+        *host.lifecycle.stagger.total_count,
         host.instances[0].is_gone(),
         host.instances[0].viewport.is_some(),
         host.instances[0].surface.is_some(),
@@ -2417,8 +2422,8 @@ fn prefs_state_deref_and_revision_tracking() {
 #[test]
 fn platform_boundary_monitor_remap_swaps_studio_and_recreated_overlays() {
     let mut host = multi_monitor_session();
-    host.layout_studio.active = true;
-    host.layout_studio.active_monitor = 0;
+    host.shell.studio.active = true;
+    host.shell.studio.active_monitor = 0;
     host.set_monitor_overlay_owner(0, Some(OverlayOwner::Pane(0)));
     host.set_monitor_overlay_owner(1, Some(OverlayOwner::Pane(2)));
 
@@ -2430,7 +2435,7 @@ fn platform_boundary_monitor_remap_swaps_studio_and_recreated_overlays() {
         studio_changed,
         "swapping monitors must move active studio monitor"
     );
-    assert_eq!(host.layout_studio.active_monitor, 1);
+    assert_eq!(host.shell.studio.active_monitor, 1);
     assert_eq!(
         host.shell.monitor_overlay_owner.first().copied().flatten(),
         Some(OverlayOwner::Pane(2))
@@ -2441,7 +2446,7 @@ fn platform_boundary_monitor_remap_swaps_studio_and_recreated_overlays() {
     );
 
     // Recreating monitor 1 clears its overlay owner and dirties the active Layout Studio.
-    host.layout_studio.dirty = false;
+    host.shell.studio.dirty = false;
     host.overlay.panes[2].visible = true;
     host.overlay.panes[2].render.dirty = false;
     host.reset_recreated_monitor_overlays(&[1], 2);
@@ -2449,7 +2454,7 @@ fn platform_boundary_monitor_remap_swaps_studio_and_recreated_overlays() {
         host.shell.monitor_overlay_owner.get(1).copied().flatten(),
         None
     );
-    assert!(host.layout_studio.dirty);
+    assert!(host.shell.studio.dirty);
     assert!(host.overlay.panes[2].render.dirty);
 }
 
@@ -2472,8 +2477,8 @@ fn platform_boundary_focus_and_overlay_handoff_reconciles_without_os_windows() {
     assert!(host.overlay.panes[2].visible);
 
     // Activating Layout Studio on monitor 1 hides pane 2's overlay while leaving monitor 0 intact.
-    host.layout_studio.active = true;
-    host.layout_studio.active_monitor = 1;
+    host.shell.studio.active = true;
+    host.shell.studio.active_monitor = 1;
     host.reconcile_pane_overlay_monitors();
     assert!(host.overlay.panes[0].visible);
     assert!(!host.overlay.panes[2].visible);
@@ -2515,18 +2520,21 @@ fn platform_boundary_shell_zoom_out_clears_shell_state_and_overlay_owner() {
 #[test]
 fn platform_boundary_close_phase_transitions_via_shell_action() {
     let mut host = multi_monitor_session();
-    assert!(matches!(*host.close, ClosePhase::Idle));
-    assert!(!host.close.is_closing());
+    assert!(matches!(*host.lifecycle.close, ClosePhase::Idle));
+    assert!(!host.lifecycle.close.is_closing());
 
     // First CloseSession moves Idle -> Waiting.
     host.apply_shell_actions(vec![shell_ui::ShellAction::CloseSession]);
-    assert!(matches!(*host.close, ClosePhase::Waiting { .. }));
-    assert!(host.close.is_closing());
+    assert!(matches!(*host.lifecycle.close, ClosePhase::Waiting { .. }));
+    assert!(host.lifecycle.close.is_closing());
 
     // Second CloseSession escalates Waiting -> Escalated.
     host.apply_shell_actions(vec![shell_ui::ShellAction::CloseSession]);
-    assert!(matches!(*host.close, ClosePhase::Escalated { .. }));
-    assert!(host.close.is_closing());
+    assert!(matches!(
+        *host.lifecycle.close,
+        ClosePhase::Escalated { .. }
+    ));
+    assert!(host.lifecycle.close.is_closing());
 
     // Platform-neutral HUD shell actions dispatch cleanly on every OS.
     host.apply_shell_actions(vec![

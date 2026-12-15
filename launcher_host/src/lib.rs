@@ -40,7 +40,7 @@
 //! hooks, the window over the game and Game Bar are stand-ins (unix.rs).
 
 pub mod app_bridge;
-pub use app_bridge::{DynEmbeddedApp, register_embedded_app};
+pub use app_bridge::{DynEmbeddedApp, EmbeddedAppFactory, SessionHandoff};
 #[cfg(windows)]
 pub mod shell_bridge;
 
@@ -184,7 +184,7 @@ mod session_shell;
 mod session_tests;
 
 pub use session_launch::RECORD_FOR;
-use session_launch::{PENDING_SWITCH_GAME, STASHED_APP, usable_hotkeys};
+use session_launch::usable_hotkeys;
 pub use session_launch::{
     PendingSpawner, PrewarmedInput, SessionLaunch, SessionLook, create_input_block_for_slot,
     initial_session_monitors, run, run_session,
@@ -477,10 +477,50 @@ impl InputRoutingState {
     }
 }
 
-/// Unified Zoom-Out Top-Tab Shell (`ShellUi`) hosting, GPU Layer 2 ownership, and deferred messages.
+/// Cohesive input subsystem owning the physical/virtual `InputHub`, the current tick's
+/// `PadFrame`, controller discovery log state, and per-player routing/seat mapping.
+struct InputController {
+    hub: InputHub,
+    /// This tick's controllers (`poll_pads`).
+    pads: PadFrame,
+    /// The controllers last named in the game's log (none named yet: `None`).
+    pads_logged: Option<Vec<String>>,
+    routing: InputRoutingState,
+}
+
+impl InputController {
+    fn new(count: usize) -> Self {
+        let routing = InputRoutingState {
+            inputs: Tracked::new(vec![SlotInput::Auto; count]),
+            profiles: Tracked::new(vec![InstanceInputs::auto(); count]),
+            seat_map: Tracked::new((0..count).map(|i| vec![i]).collect()),
+            kbm_player: vec![false; count],
+            ..InputRoutingState::default()
+        };
+        Self {
+            hub: InputHub::new(),
+            pads: PadFrame::default(),
+            pads_logged: None,
+            routing,
+        }
+    }
+
+    fn view_rev(&self) -> u64 {
+        self.routing.view_rev()
+    }
+}
+
+/// Unified Zoom-Out Top-Tab Shell (`ShellUi`), interactive `LayoutStudio`, GPU Layer 2
+/// ownership, and deferred post-close hook messages.
 struct ShellState {
     /// Unified Zoom-Out Top-Tab Shell (`Library` · `Players` · `Settings` | `Layout` · `Inputs` · `Performance`).
     ui: shell_ui::ShellUi<crate::app_bridge::DynEmbeddedApp>,
+    /// Injected factory used when `ShellUi` constructs or configures an embedded `App`.
+    app_factory: crate::app_bridge::EmbeddedAppFactory,
+    /// Interactive Layout Studio canvas drawn live over the compositor panes.
+    studio: LayoutStudio,
+    /// Platform-specific Layout Studio monitor/overlay tracking state.
+    studio_platform: platform::StudioPlatformState,
     /// Which monitor currently hosts `ShellUi` (set in `open_shell_on`, cleared in `finish_shell_close`).
     monitor: Option<usize>,
     /// Pane index that summoned `ShellUi`, if any.
@@ -577,6 +617,51 @@ struct StaggerState {
 impl StaggerState {
     fn view_rev(&self) -> u64 {
         self.total_count.rev()
+    }
+}
+
+/// Session identity, graceful-close escalation, launch stagger queue, and event-loop
+/// health/wake tracking.
+struct SessionLifecycle {
+    game_title: String,
+    started: Instant,
+    close: Tracked<ClosePhase>,
+    /// The panes need telling to the copies again (a layout change, a copy's window
+    /// reported).
+    panes_stale: bool,
+    pixels: bool,
+    /// Ticks that panicked (each is caught; the first few go to the game's log).
+    panics: u32,
+    /// Last `pipe::hook_msg_seq()` observed by `SessionHost::step()` so incoming IPC messages
+    /// wake the host loop immediately on a full tick even between idle wakeups.
+    last_hook_msg_seq: u64,
+    stagger: StaggerState,
+}
+
+impl SessionLifecycle {
+    fn new(game_title: String, total_count: usize, panes_stale: bool) -> Self {
+        Self {
+            game_title,
+            started: Instant::now(),
+            close: Tracked::new(ClosePhase::Idle),
+            panes_stale,
+            pixels: false,
+            panics: 0,
+            last_hook_msg_seq: pipe::hook_msg_seq(),
+            stagger: StaggerState {
+                total_count: Tracked::new(total_count),
+                pending_seat_toasts: Vec::new(),
+                pending_spawns: VecDeque::new(),
+                spawner: None,
+                mode: StaggerMode::Smart,
+                last_spawned_at: Instant::now(),
+                ready_at: None,
+            },
+        }
+    }
+
+    fn view_rev(&self) -> u64 {
+        self.close.rev().wrapping_add(self.stagger.view_rev())
     }
 }
 
@@ -797,53 +882,29 @@ impl std::ops::Deref for AudioState {
 struct SessionHost {
     /// Every copy, in pane order; a copy that ended stays, `gone`.
     instances: Vec<InstanceConn>,
-    /// Per-pane overlays, hotkey latches, system-overlay pause state, and launch hints.
-    overlay: OverlayController,
+    /// A split-screen session's window (none for a copy alone).
+    compositor: Option<CompositorWindow>,
     /// The copy in front, or the last one that was: the PC's keyboard and mouse work its
     /// overlay, and the log lines about the session as a whole go to it.
     focus: Tracked<usize>,
-    input: InputHub,
-    /// This tick's controllers (`poll_pads`).
-    pads: PadFrame,
-    firewall: FirewallState,
-    /// A split-screen session's window (none for a copy alone).
-    compositor: Option<CompositorWindow>,
-    /// The panes need telling to the copies again (a layout change, a copy's window
-    /// reported).
-    panes_stale: bool,
-    close: Tracked<ClosePhase>,
-    prefs: PrefsState,
-    started: Instant,
-    /// The controllers last named in the game's log (none named yet: `None`).
-    pads_logged: Option<Vec<String>>,
-    /// Ticks that panicked (each is caught; the first few go to the game's log).
-    panics: u32,
-    routing: InputRoutingState,
-    /// Interactive Layout Studio canvas drawn live over the compositor panes.
-    layout_studio: LayoutStudio,
-    /// Platform-specific Layout Studio monitor/overlay tracking state.
-    studio_platform: platform::StudioPlatformState,
+    /// Controllers, virtual input hub, seat mapping, Raw Input cache, and KB/M routing.
+    input: InputController,
+    /// Per-pane overlays, hotkey latches, system-overlay pause state, and launch hints.
+    overlay: OverlayController,
+    /// Unified Zoom-Out Top-Tab Shell (`ShellUi`), interactive `LayoutStudio`, and GPU Layer 2 ownership.
     shell: ShellState,
+    /// Live performance telemetry, in-game HUD rasterizer, FPS caps, and handheld fair-share pacing.
     perf: PerfState,
     /// Per-copy audio mute/output controller and refresh schedule.
     audio: AudioState,
-    stagger: StaggerState,
-    pixels: bool,
-    /// Last `pipe::hook_msg_seq()` observed by `SessionHost::step()` so incoming IPC messages
-    /// wake the host loop immediately on a full tick even between idle wakeups.
-    last_hook_msg_seq: u64,
-    game_title: String,
+    /// Effective session preferences, `ui.json` hot-reload snapshot, and async disk saver.
+    prefs: PrefsState,
+    /// Windows Firewall check/fix watcher and tracked UI mirror of its latest warning.
+    firewall: FirewallState,
+    /// Session identity, shutdown escalation, launch stagger queue, and event-loop health state.
+    lifecycle: SessionLifecycle,
+    /// Reusable per-tick scratch buffers avoiding heap allocations on 60-1000 Hz host loops.
     scratch: TickScratch,
-}
-
-impl Drop for SessionHost {
-    fn drop(&mut self) {
-        if peerparty_launcher_rt::shell_state::is_unified_shell_mode()
-            && let Some(app) = self.shell.ui.take_app()
-        {
-            *STASHED_APP.lock() = Some(app);
-        }
-    }
 }
 
 /// This process's part before a session starts: real pixels, the keyboard and mouse
@@ -869,7 +930,9 @@ impl SessionHost {
         exe: &Path,
         prefs: Prefs,
         packaged: bool,
+        app_factory: EmbeddedAppFactory,
     ) -> SessionHost {
+        let _factory_scope = crate::app_bridge::FactoryScope::enter(app_factory);
         let name = exe
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
@@ -877,31 +940,21 @@ impl SessionHost {
         let pid = instances.first().map_or(0, |i| i.pid);
         let title = game_title(exe, &name);
         let total_count = instances.len();
+        let panes_stale = compositor.is_some();
         let overlay = OverlayController::new(total_count, &title);
         let mut host = SessionHost {
             instances,
-            overlay,
-            focus: Tracked::new(0),
-            input: InputHub::new(),
-            pads: PadFrame::default(),
-            firewall: FirewallState::new(
-                peerparty_launcher_rt::os::process_exe(pid).unwrap_or_else(|| exe.to_path_buf()),
-                packaged,
-            ),
-            panes_stale: compositor.is_some(),
-            close: Tracked::new(ClosePhase::Idle),
             compositor,
-            prefs: PrefsState::new(exe, prefs),
-            started: Instant::now(),
-            pads_logged: None,
-            panics: 0,
-            routing: InputRoutingState::default(),
-            layout_studio: LayoutStudio::new(),
-            studio_platform: platform::StudioPlatformState::new(),
+            focus: Tracked::new(0),
+            input: InputController::new(total_count),
+            overlay,
             shell: ShellState {
                 ui: shell_ui::ShellUi::new(
                     peerparty_launcher_rt::shell_state::is_unified_shell_mode(),
                 ),
+                app_factory,
+                studio: LayoutStudio::new(),
+                studio_platform: platform::StudioPlatformState::new(),
                 monitor: None,
                 invoker: None,
                 tex_cache: gpu_egui::EguiTextureCache::default(),
@@ -933,25 +986,15 @@ impl SessionHost {
                 auto_pace_logged: false,
             },
             audio: AudioState::new(),
-            stagger: StaggerState {
-                total_count: Tracked::new(total_count),
-                pending_seat_toasts: Vec::new(),
-                pending_spawns: VecDeque::new(),
-                spawner: None,
-                mode: StaggerMode::Smart,
-                last_spawned_at: Instant::now(),
-                ready_at: None,
-            },
-            pixels: false,
-            last_hook_msg_seq: pipe::hook_msg_seq(),
-            game_title: title,
+            prefs: PrefsState::new(exe, prefs),
+            firewall: FirewallState::new(
+                peerparty_launcher_rt::os::process_exe(pid).unwrap_or_else(|| exe.to_path_buf()),
+                packaged,
+            ),
+            lifecycle: SessionLifecycle::new(title, total_count, panes_stale),
             scratch: TickScratch::default(),
         };
-        host.routing.inputs = Tracked::new(vec![SlotInput::Auto; host.instances.len()]);
-        host.routing.profiles = Tracked::new(vec![InstanceInputs::auto(); host.instances.len()]);
-        host.routing.seat_map = Tracked::new((0..host.instances.len()).map(|i| vec![i]).collect());
-        host.routing.kbm_player = vec![false; host.instances.len()];
-        if let Some(app) = STASHED_APP.lock().take() {
+        if let Some(app) = crate::app_bridge::take_handoff_app() {
             host.shell.ui.set_app(app);
             host.shell.ui.sync_prefs(&host.prefs);
         }
@@ -968,12 +1011,11 @@ impl SessionHost {
             .external_view_gen
             .wrapping_add(self.focus.rev())
             .wrapping_add(self.prefs.view_rev())
-            .wrapping_add(self.close.rev())
+            .wrapping_add(self.lifecycle.view_rev())
             .wrapping_add(self.audio.view_rev())
             .wrapping_add(self.firewall.view_rev())
-            .wrapping_add(self.routing.view_rev())
+            .wrapping_add(self.input.view_rev())
             .wrapping_add(self.perf.view_rev())
-            .wrapping_add(self.stagger.view_rev())
             .wrapping_add(self.instances.len() as u64);
         for inst in &self.instances {
             rev = rev.wrapping_add(inst.view_rev());
@@ -995,9 +1037,10 @@ impl SessionHost {
         if self.overlay.under_steam_overlay || self.overlay.is_open(i) {
             return true;
         }
-        if self.layout_studio.active {
+        if self.shell.studio.active {
             let studio_mon = self.compositor.as_ref().map_or(0, |c| {
-                self.layout_studio
+                self.shell
+                    .studio
                     .active_monitor
                     .min(c.monitors().len().saturating_sub(1))
             });
@@ -1024,9 +1067,9 @@ impl SessionHost {
         self.shell.uses_all_pads_fallback(
             shell_mon,
             &self.instances,
-            &self.routing,
+            &self.input.routing,
             self.compositor.as_ref(),
-            &self.pads,
+            &self.input.pads,
         )
     }
 
@@ -1047,7 +1090,7 @@ impl SessionHost {
     }
 
     pub(crate) fn shell_active(&self) -> bool {
-        self.shell.is_active(&self.layout_studio)
+        self.shell.is_active()
     }
 
     pub(crate) fn uses_compositor_overlay(&self, i: usize) -> bool {
@@ -1104,7 +1147,7 @@ impl SessionHost {
     }
 
     pub(crate) fn sync_audio_monitors(&mut self) {
-        let total = self.stagger.total_count.max(self.instances.len());
+        let total = self.lifecycle.stagger.total_count.max(self.instances.len());
         platform::sync_audio_monitors(&mut self.audio, self.compositor.as_ref(), total);
     }
 
@@ -1143,18 +1186,13 @@ impl SessionHost {
             self.shell_active(),
             &self.instances,
             self.compositor.as_ref(),
-            &self.pads,
+            &self.input.pads,
         );
     }
 
     pub(crate) fn pane_pad(&self, i: usize) -> u32 {
-        self.routing.pane_pad(
-            i,
-            *self.focus,
-            &self.instances,
-            self.compositor.as_ref(),
-            &self.pads,
-        )
+        self.input
+            .pane_pad(i, *self.focus, &self.instances, self.compositor.as_ref())
     }
 
     pub(crate) fn shell_pad(&mut self, target_mon: usize) -> StudioPad {
@@ -1163,31 +1201,26 @@ impl SessionHost {
             *self.focus,
             &self.instances,
             self.compositor.as_ref(),
-            &self.routing,
             &self.shell,
             &self.prefs,
-            &self.pads,
             &mut self.input,
         )
     }
 
     pub(crate) fn seats(&mut self, me: usize) -> Option<ui::Seats> {
-        self.routing.seats(
-            me,
-            *self.focus,
-            &self.instances,
-            self.compositor.is_some(),
-            &mut self.input,
-        )
+        self.input
+            .seats(me, *self.focus, &self.instances, self.compositor.is_some())
     }
 
     pub(crate) fn multi_mouse_active(&self) -> bool {
-        self.routing
+        self.input
+            .routing
             .multi_mouse_active(*self.focus, &self.instances)
     }
 
     pub(crate) fn has_unblocked_kbm_instance(&self) -> bool {
-        self.routing
+        self.input
+            .routing
             .has_unblocked_kbm_instance(*self.focus, &self.instances, |i| {
                 self.pane_blocked_by_ui(i)
             })
@@ -1196,12 +1229,11 @@ impl SessionHost {
     pub(crate) fn other_monitor_has_unblocked_pinned_kbm(&self) -> bool {
         let ui_mon = session_loop::focus::active_ui_monitor(
             &self.shell,
-            &self.layout_studio,
             &self.overlay,
             *self.focus,
             self.compositor.as_ref(),
         );
-        self.routing.other_monitor_has_unblocked_pinned_kbm(
+        self.input.routing.other_monitor_has_unblocked_pinned_kbm(
             ui_mon,
             &self.instances,
             self.compositor.as_ref(),
@@ -1216,55 +1248,47 @@ impl SessionHost {
         let blocked: Vec<bool> = (0..self.instances.len())
             .map(|i| self.pane_blocked_by_ui(i))
             .collect();
-        self.routing.sync_direct_routing(
+        self.input.sync_direct_routing(
             front,
             focus,
             shell_on,
             shell_mon,
             &mut self.instances,
             self.compositor.as_ref(),
-            &mut self.input,
             |i| blocked.get(i).copied().unwrap_or(false),
         );
     }
 
     pub(crate) fn set_kbm_off(&mut self, off: bool) {
         let focus = *self.focus;
-        self.routing.set_kbm_off(off, &self.instances[focus]);
+        self.input.routing.set_kbm_off(off, &self.instances[focus]);
     }
 
     pub(crate) fn set_inputs(&mut self, inputs: Vec<SlotInput>) {
-        if let Some(new_focus) = self.routing.set_inputs(
-            inputs,
-            *self.stagger.total_count,
-            &self.instances,
-            &mut self.input,
-            &mut self.pads,
-        ) {
+        if let Some(new_focus) =
+            self.input
+                .set_inputs(inputs, *self.lifecycle.stagger.total_count, &self.instances)
+        {
             self.set_focus(new_focus);
         }
     }
 
     pub(crate) fn apply_live_profile(&mut self, k: usize, profile: InstanceInputs) {
-        self.routing.apply_live_profile(
+        self.input.apply_live_profile(
             k,
             profile,
-            *self.stagger.total_count,
+            *self.lifecycle.stagger.total_count,
             &self.instances,
-            &mut self.input,
-            &mut self.pads,
         );
     }
 
     pub(crate) fn poll_pads(&mut self) {
-        let outcome = self.routing.poll_pads(
+        let outcome = self.input.poll_pads(
             *self.focus,
-            *self.stagger.total_count,
+            *self.lifecycle.stagger.total_count,
             self.compositor.is_some(),
             self.prefs.toasts,
             &self.instances,
-            &mut self.input,
-            &mut self.pads,
         );
         if outcome.view_changed {
             self.shell.bump_external_view();
@@ -1276,10 +1300,14 @@ impl SessionHost {
                     peerparty_launcher_rt::t!("toast.pad_connected_detail", n = inst_idx + 1),
                 );
             } else {
-                self.stagger
+                self.lifecycle
+                    .stagger
                     .pending_seat_toasts
                     .retain(|(s, _)| *s != inst_idx);
-                self.stagger.pending_seat_toasts.push((inst_idx, name));
+                self.lifecycle
+                    .stagger
+                    .pending_seat_toasts
+                    .push((inst_idx, name));
             }
         }
     }
@@ -1294,7 +1322,7 @@ impl SessionHost {
             focus,
             front,
             self.overlay.any_open() || self.shell_active(),
-            *self.routing.kbm_off,
+            *self.input.routing.kbm_off,
         )
     }
 
@@ -1305,7 +1333,7 @@ impl SessionHost {
     pub(crate) fn update_pointer(&mut self, front: bool) {
         let focus = *self.focus;
         let focus_blocked = self.pane_blocked_by_ui(focus);
-        self.routing.update_pointer(
+        self.input.routing.update_pointer(
             front,
             focus,
             focus_blocked,
@@ -1313,7 +1341,6 @@ impl SessionHost {
             &mut self.compositor,
             &self.overlay,
             &self.shell,
-            &self.layout_studio,
         );
     }
 
@@ -1325,7 +1352,6 @@ impl SessionHost {
             focus,
             &self.overlay,
             &self.shell,
-            &self.layout_studio,
             self.compositor.as_ref(),
             avoid_swallow,
             focus_blocked,
@@ -1351,7 +1377,7 @@ impl SessionHost {
                 c.activate_pane(i, &self.instances);
             }
         }
-        self.routing.pointer_to_focus = true;
+        self.input.routing.pointer_to_focus = true;
         self.update_capture();
         if self.instances.len() > 1 {
             let text = format!(
@@ -1414,9 +1440,10 @@ impl SessionHost {
     pub(crate) fn hide(&mut self, i: usize) {
         let pad = self.pane_pad(i);
         let studio_mon = self
-            .layout_studio
+            .shell
+            .studio
             .active
-            .then_some(self.layout_studio.active_monitor);
+            .then_some(self.shell.studio.active_monitor);
         let outcome = self.overlay.hide_pane(
             i,
             pad,
@@ -1445,9 +1472,10 @@ impl SessionHost {
             .is_visible()
             .then(|| self.shell.monitor.unwrap_or(0));
         let studio_mon = self
-            .layout_studio
+            .shell
+            .studio
             .active
-            .then_some(self.layout_studio.active_monitor);
+            .then_some(self.shell.studio.active_monitor);
         let to_hide = self
             .overlay
             .conflicting_pane_overlays(*self.focus, c, shell_mon, studio_mon);
@@ -1473,7 +1501,7 @@ impl SessionHost {
             &self.prefs,
         );
         if effects.panes_stale {
-            self.panes_stale = true;
+            self.lifecycle.panes_stale = true;
         }
         if let Some(pane) = effects.hide_pane {
             self.hide(pane);
@@ -1540,7 +1568,11 @@ impl SessionHost {
     }
 
     pub(crate) fn keyboard_step(&mut self, d: i32) {
-        if let Some(next) = self.routing.keyboard_step(d, *self.focus, &self.instances) {
+        if let Some(next) = self
+            .input
+            .routing
+            .keyboard_step(d, *self.focus, &self.instances)
+        {
             self.set_focus(next);
         }
     }
@@ -1550,12 +1582,7 @@ impl SessionHost {
         remap: Option<&[Option<usize>]>,
         mon_count: usize,
     ) -> (bool, bool) {
-        self.shell.apply_monitor_remap(
-            remap,
-            mon_count,
-            &mut self.layout_studio,
-            &mut self.studio_platform,
-        )
+        self.shell.apply_monitor_remap(remap, mon_count)
     }
 
     pub(crate) fn reset_recreated_monitor_overlays(
@@ -1566,8 +1593,6 @@ impl SessionHost {
         self.shell.reset_recreated_monitor_overlays(
             recreated,
             mon_count,
-            &mut self.layout_studio,
-            &mut self.studio_platform,
             &mut self.overlay,
             self.compositor.as_ref(),
         );
@@ -1579,8 +1604,8 @@ impl SessionHost {
             .hotkeys(&self.prefs, *self.focus, self.compositor.is_some());
         let pad = self.pane_pad(i);
         let style = session_loop::focus::pane_styles(
-            &mut self.input,
-            &self.routing,
+            &mut self.input.hub,
+            &self.input.routing,
             self.instances.len(),
             self.overlay.panes.len(),
             self.compositor.is_some(),
@@ -1601,10 +1626,10 @@ impl SessionHost {
             *self.focus,
             self.shell_active(),
             &self.prefs,
-            &self.routing,
-            &mut self.input,
-            &self.pads,
-            &mut self.pads_logged,
+            &self.input.routing,
+            &mut self.input.hub,
+            &self.input.pads,
+            &mut self.input.pads_logged,
             &self.instances,
             self.compositor.as_ref(),
         )
@@ -1627,15 +1652,14 @@ impl SessionHost {
 
     #[cfg(test)]
     pub(crate) fn click_can_focus(&self, i: usize) -> bool {
-        self.routing.click_can_focus(i)
+        self.input.routing.click_can_focus(i)
     }
 
     #[cfg(test)]
     pub(crate) fn idle_compositor_deadline(&self, now: Instant) -> Option<Instant> {
         session_loop::pacing::idle_compositor_deadline(
             &self.overlay,
-            *self.close,
-            &self.stagger,
+            &self.lifecycle,
             &self.perf,
             &self.prefs,
             now,
@@ -1649,35 +1673,27 @@ impl SessionHost {
 
     #[cfg(test)]
     pub(crate) fn overlay_owns_mask(&self, ours: bool, hw_shell_cursor: bool) -> u64 {
-        self.overlay.overlay_owns_mask(
-            &self.shell,
-            &self.layout_studio,
-            self.compositor.as_ref(),
-            ours,
-            hw_shell_cursor,
-        )
+        self.overlay
+            .overlay_owns_mask(&self.shell, self.compositor.as_ref(), ours, hw_shell_cursor)
     }
 
     #[cfg(test)]
     pub(crate) fn pane_for_pad(&self, k: Option<usize>) -> usize {
-        self.routing
+        self.input
+            .routing
             .pane_for_pad(k, *self.focus, &self.instances, self.compositor.as_ref())
     }
 
     #[cfg(test)]
     pub(crate) fn rebuild_seat_map(&mut self) {
-        self.routing.rebuild_seat_map(
-            *self.stagger.total_count,
-            self.instances.len(),
-            &mut self.input,
-            &mut self.pads,
-        );
+        self.input
+            .rebuild_seat_map(*self.lifecycle.stagger.total_count, self.instances.len());
     }
 
     #[cfg(test)]
     pub(crate) fn seat_open(&self) -> Option<Vec<pad::Open>> {
-        self.routing.seat_open(
-            *self.stagger.total_count,
+        self.input.routing.seat_open(
+            *self.lifecycle.stagger.total_count,
             &self.instances,
             self.compositor.is_some(),
         )

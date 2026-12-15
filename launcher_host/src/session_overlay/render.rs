@@ -332,7 +332,7 @@ pub(in super::super) fn frame_open(host: &mut SessionHost, i: usize) {
             i,
             target,
             frame,
-            host.started,
+            host.lifecycle.started,
             &mut prefs,
             &mut cmds,
             host.compositor.as_ref(),
@@ -343,7 +343,7 @@ pub(in super::super) fn frame_open(host: &mut SessionHost, i: usize) {
         match host.overlay.render_open_pane_software_pass(
             i,
             frame,
-            host.started,
+            host.lifecycle.started,
             needs_recomposite,
             &mut prefs,
             &mut cmds,
@@ -414,10 +414,13 @@ fn apply_open_pane_commands(host: &mut SessionHost, i: usize, cmds: Vec<Cmd>) {
                 }
             }
             Cmd::SwapSeat(k) => {
-                if let Some(pair) =
-                    host.routing
-                        .swap_seat(k, i, &host.instances, &mut host.input, &mut host.pads)
-                {
+                if let Some(pair) = host.input.routing.swap_seat(
+                    k,
+                    i,
+                    &host.instances,
+                    &mut host.input.hub,
+                    &mut host.input.pads,
+                ) {
                     for j in pair {
                         if j < host.overlay.panes.len() {
                             let pad = host.pane_pad(j);
@@ -432,11 +435,12 @@ fn apply_open_pane_commands(host: &mut SessionHost, i: usize, cmds: Vec<Cmd>) {
                 }
             }
             Cmd::FreeSeat(k) => {
-                host.routing
-                    .free_seat(k, i, &host.instances, &mut host.input);
+                host.input
+                    .routing
+                    .free_seat(k, i, &host.instances, &mut host.input.hub);
             }
             Cmd::AddPadSlot(k) => {
-                if let Some(mut prof) = host.routing.profiles.get(k).cloned()
+                if let Some(mut prof) = host.input.routing.profiles.get(k).cloned()
                     && prof.pads.len() < peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE
                 {
                     prof.pads.push(PadPortBinding::AnyPad);

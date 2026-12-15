@@ -375,47 +375,49 @@ pub(super) fn apply_shell_actions(host: &mut SessionHost, actions: Vec<shell_ui:
         match act {
             ShellAction::Studio(sa) => apply_studio_action(host, sa),
             ShellAction::Resume => {
-                host.input.stop_rumble();
+                host.input.hub.stop_rumble();
             }
             ShellAction::CloseSession => {
-                host.input.stop_rumble();
+                host.input.hub.stop_rumble();
                 host.shell.ui.cancel_auto_zoom();
                 if let Some(c) = host.compositor.as_ref() {
-                    match *host.close {
+                    match *host.lifecycle.close {
                         ClosePhase::Idle => {
                             c.close_instances(&host.instances, "Close Session in Unified Shell");
-                            host.close.set(ClosePhase::Waiting {
+                            host.lifecycle.close.set(ClosePhase::Waiting {
                                 since: Instant::now(),
                             });
                         }
                         ClosePhase::Waiting { .. } => {
-                            host.close.set(ClosePhase::Escalated { at: Instant::now() });
+                            host.lifecycle
+                                .close
+                                .set(ClosePhase::Escalated { at: Instant::now() });
                             c.terminate_instances(&host.instances, "Force Close in Unified Shell");
                         }
                         ClosePhase::Escalated { .. } => {}
                     }
-                } else if !host.close.is_closing() {
-                    host.close.set(ClosePhase::Waiting {
+                } else if !host.lifecycle.close.is_closing() {
+                    host.lifecycle.close.set(ClosePhase::Waiting {
                         since: Instant::now(),
                     });
                 }
             }
             ShellAction::SwitchGame(req) => {
-                host.input.stop_rumble();
+                host.input.hub.stop_rumble();
                 host.shell.ui.cancel_auto_zoom();
                 if peerparty_launcher_rt::shell_state::is_unified_shell_mode() {
                     peerparty_launcher_rt::shell_state::set_pending_split_switch(
                         req.split_players >= 2,
                     );
-                    *PENDING_SWITCH_GAME.lock() = Some(req);
+                    crate::app_bridge::set_pending_switch_game(req);
                 } else if let Ok(exe) = std::env::current_exe() {
                     let _ = std::process::Command::new(exe).args(&req.args).spawn();
                 }
                 if let Some(c) = host.compositor.as_ref() {
                     c.close_instances(&host.instances, "Switch Game from Unified Shell Library");
                 }
-                if !host.close.is_closing() {
-                    host.close.set(ClosePhase::Waiting {
+                if !host.lifecycle.close.is_closing() {
+                    host.lifecycle.close.set(ClosePhase::Waiting {
                         since: Instant::now(),
                     });
                 }
@@ -520,13 +522,13 @@ pub(super) fn apply_shell_actions(host: &mut SessionHost, actions: Vec<shell_ui:
             | ShellAction::SetLiveProfile { .. }
             | ShellAction::ApplyLivePreset(_) => {
                 let focus_idx = *host.focus;
-                let outcome = host.routing.apply_shell_action(
+                let outcome = host.input.routing.apply_shell_action(
                     act,
-                    *host.stagger.total_count,
+                    *host.lifecycle.stagger.total_count,
                     &host.instances,
                     &host.instances[focus_idx],
-                    &mut host.input,
-                    &mut host.pads,
+                    &mut host.input.hub,
+                    &mut host.input.pads,
                 );
                 if outcome.sync_direct {
                     host.sync_direct_routing(true);
@@ -568,10 +570,10 @@ pub(super) fn apply_shell_actions(host: &mut SessionHost, actions: Vec<shell_ui:
                     &host.instances[focus_idx],
                 );
                 if effects.panes_stale {
-                    host.panes_stale = true;
+                    host.lifecycle.panes_stale = true;
                 }
                 if effects.studio_dirty {
-                    host.layout_studio.dirty = true;
+                    host.shell.studio.dirty = true;
                 }
                 if !effects.follow_up.is_empty() {
                     apply_shell_actions(host, effects.follow_up);
@@ -600,7 +602,7 @@ pub(super) fn apply_shell_actions(host: &mut SessionHost, actions: Vec<shell_ui:
                 }
             }
             ShellAction::Haptic(h) => {
-                host.input.rumble(h);
+                host.input.hub.rumble(h);
             }
         }
     }
@@ -652,7 +654,7 @@ pub(super) fn apply_studio_action(host: &mut SessionHost, action: StudioAction) 
                 }
             }
             host.sync_audio_monitors();
-            host.panes_stale = true;
+            host.lifecycle.panes_stale = true;
         }
         StudioAction::Preset(preset) => {
             if let Some(c) = host.compositor.as_mut() {
@@ -662,7 +664,7 @@ pub(super) fn apply_studio_action(host: &mut SessionHost, action: StudioAction) 
             host.reconcile_pane_overlay_monitors();
             host.update_capture();
             host.sync_audio_monitors();
-            host.panes_stale = true;
+            host.lifecycle.panes_stale = true;
         }
         StudioAction::ToggleMute(i) => {
             if let Some(inst) = host.instances.get(i) {
@@ -673,7 +675,7 @@ pub(super) fn apply_studio_action(host: &mut SessionHost, action: StudioAction) 
                     format!("session: unmuted player {}'s game audio", i + 1)
                 };
                 inst.send(&HostMsg::Note { text: msg });
-                host.layout_studio.dirty = true;
+                host.shell.studio.dirty = true;
             }
         }
         StudioAction::ToggleZoom(i) => {
@@ -684,7 +686,7 @@ pub(super) fn apply_studio_action(host: &mut SessionHost, action: StudioAction) 
                     c.focus_pane(i);
                     c.set_zoomed(!same);
                 }
-                host.panes_stale = true;
+                host.lifecycle.panes_stale = true;
                 session_shell::close_layout_studio(host);
             }
         }
@@ -704,7 +706,7 @@ pub(super) fn apply_studio_action(host: &mut SessionHost, action: StudioAction) 
                 "VSync updated",
                 short,
             );
-            host.layout_studio.dirty = true;
+            host.shell.studio.dirty = true;
         }
         StudioAction::Save(slots) => {
             if let Some(c) = host.compositor.as_mut() {
@@ -720,7 +722,7 @@ pub(super) fn apply_studio_action(host: &mut SessionHost, action: StudioAction) 
                 host.cur(),
             );
             host.sync_audio_monitors();
-            host.panes_stale = true;
+            host.lifecycle.panes_stale = true;
         }
         StudioAction::Close => session_shell::close_layout_studio(host),
     }

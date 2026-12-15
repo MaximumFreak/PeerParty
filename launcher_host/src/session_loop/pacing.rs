@@ -323,8 +323,7 @@ impl PerfState {
 /// before `IDLE_EVENT_DRIVEN_WAIT_MS` elapses.
 pub(in super::super) fn idle_compositor_deadline(
     overlay: &OverlayController,
-    close: ClosePhase,
-    stagger: &StaggerState,
+    lifecycle: &SessionLifecycle,
     perf: &PerfState,
     prefs: &Prefs,
     now: Instant,
@@ -335,9 +334,10 @@ pub(in super::super) fn idle_compositor_deadline(
             earliest = Some(earliest.map_or(at, |cur| cur.min(at)));
         }
     };
+    let close = *lifecycle.close;
     fold(overlay.idle_deadline());
     fold(close.idle_deadline());
-    fold(stagger.idle_deadline(close.is_closing(), now));
+    fold(lifecycle.stagger.idle_deadline(close.is_closing(), now));
     fold(perf.idle_deadline(prefs, now));
     earliest
 }
@@ -351,8 +351,8 @@ pub(in super::super) fn tick_wait_at(
 ) -> u32 {
     let last_frame = if host.shell.ui.is_visible() {
         host.shell.ui.last_frame
-    } else if host.layout_studio.active {
-        host.layout_studio.last_frame
+    } else if host.shell.studio.active {
+        host.shell.studio.last_frame
     } else {
         host.overlay.panes[*host.focus].render.last_frame
     };
@@ -377,7 +377,7 @@ pub(in super::super) fn tick_wait_at(
     } else if open || host.overlay.panes.iter().any(|p| p.overlay.has_toasts()) {
         16
     } else if host.compositor.is_some() && in_front {
-        if host.input.uses_xinput_polling() {
+        if host.input.hub.uses_xinput_polling() {
             // Windows XInput requires 60 Hz polling because XInput has no event wake API.
             16
         } else {
@@ -387,8 +387,7 @@ pub(in super::super) fn tick_wait_at(
             let cap = Duration::from_millis(u64::from(IDLE_EVENT_DRIVEN_WAIT_MS));
             let deadline = idle_compositor_deadline(
                 &host.overlay,
-                *host.close,
-                &host.stagger,
+                &host.lifecycle,
                 &host.perf,
                 &host.prefs,
                 now,

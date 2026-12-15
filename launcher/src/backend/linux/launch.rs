@@ -345,9 +345,15 @@ mod run {
             status
         });
         match pipe {
-            Some(pipe) if prefs.overlay => {
-                host::run(ended.clone(), pid, pipe, &t.exe, prefs, false)
-            }
+            Some(pipe) if prefs.overlay => host::run(
+                ended.clone(),
+                pid,
+                pipe,
+                &t.exe,
+                prefs,
+                false,
+                host::EmbeddedAppFactory::for_type::<crate::ui::App>(),
+            ),
             // The overlay is off: the hook's messages are only read (and the connection
             // kept for `--invite`).
             Some(pipe) => {
@@ -835,6 +841,7 @@ mod run {
             prewarmed_input,
             audio_per_display: split.audio_per_display,
             audio_outputs: split.audio_outputs.clone(),
+            app_factory: host::EmbeddedAppFactory::for_type::<crate::ui::App>(),
         };
         host::run_session(launches, look, spawner, &t.exe, prefs, false);
 

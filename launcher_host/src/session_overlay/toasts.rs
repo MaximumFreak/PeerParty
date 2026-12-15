@@ -51,7 +51,7 @@ impl OverlayController {
 pub(in super::super) fn frame_toasts(host: &mut SessionHost) {
     let front = host.in_front();
     let shell_open = host.shell_active();
-    let time = host.started.elapsed().as_secs_f64();
+    let time = host.lifecycle.started.elapsed().as_secs_f64();
     let scale = host.prefs.overlay_scale;
     platform::frame_compositor_toasts_pre(host, scale, time);
     for i in 0..host.overlay.panes.len() {

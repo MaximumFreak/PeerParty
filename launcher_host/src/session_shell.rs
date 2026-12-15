@@ -19,8 +19,8 @@ impl ShellState {
         self.external_view_gen = self.external_view_gen.wrapping_add(1);
     }
 
-    pub(crate) fn is_active(&self, layout_studio: &LayoutStudio) -> bool {
-        self.ui.is_visible() || layout_studio.active
+    pub(crate) fn is_active(&self) -> bool {
+        self.ui.is_visible() || self.studio.active
     }
 
     /// Whether `ShellUi` on `target_mon` has no running pane left on `target_mon` and no
@@ -104,8 +104,6 @@ impl ShellState {
         &mut self,
         recreated: &[usize],
         mon_count: usize,
-        layout_studio: &mut LayoutStudio,
-        studio_platform: &mut platform::StudioPlatformState,
         overlay: &mut OverlayController,
         compositor: Option<&CompositorWindow>,
     ) {
@@ -122,10 +120,11 @@ impl ShellState {
                 }
                 self.ui.mark_dirty();
             }
-            if layout_studio.active && layout_studio.active_monitor == m {
-                layout_studio.mark_dirty();
+            if self.studio.active && self.studio.active_monitor == m {
+                self.studio.mark_dirty();
             }
-            studio_platform.on_monitor_recreated(m, layout_studio);
+            self.studio_platform
+                .on_monitor_recreated(m, &mut self.studio);
             if let Some(c) = compositor {
                 for (i, p) in overlay.panes.iter_mut().enumerate() {
                     if p.visible && c.pane_monitor(i) == m {
@@ -143,8 +142,6 @@ impl ShellState {
         &mut self,
         remap: Option<&[Option<usize>]>,
         mon_count: usize,
-        layout_studio: &mut LayoutStudio,
-        studio_platform: &mut platform::StudioPlatformState,
     ) -> (bool, bool) {
         let max_mon = mon_count.saturating_sub(1);
         let map_mon = |m: usize| -> Option<usize> {
@@ -167,7 +164,7 @@ impl ShellState {
             }
             self.monitor_overlay_owner = next_owners;
             self.last_gpu_mon = self.last_gpu_mon.and_then(map_mon);
-            studio_platform.remap_monitors(map_mon);
+            self.studio_platform.remap_monitors(map_mon);
         }
         let shell_mon_gone = if let Some(old_m) = self.monitor {
             if let Some(new_m) = map_mon(old_m) {
@@ -175,7 +172,7 @@ impl ShellState {
                 false
             } else {
                 self.monitor = None;
-                self.is_active(layout_studio)
+                self.is_active()
             }
         } else {
             false
@@ -188,14 +185,14 @@ impl ShellState {
             self.ui.studio.sync_selected_to_monitor(mon_count);
             self.ui.mark_dirty();
         }
-        if layout_studio.active {
-            let prev = layout_studio.active_monitor;
+        if self.studio.active {
+            let prev = self.studio.active_monitor;
             let next = map_mon(prev).unwrap_or(0).min(max_mon);
             if next != prev {
-                layout_studio.active_monitor = next;
+                self.studio.active_monitor = next;
                 studio_changed = true;
             }
-            layout_studio.sync_selected_to_monitor(mon_count);
+            self.studio.sync_selected_to_monitor(mon_count);
         }
         (shell_mon_gone, studio_changed)
     }
@@ -303,12 +300,12 @@ pub(super) fn shell_pad(
     focus: usize,
     instances: &[InstanceConn],
     compositor: Option<&CompositorWindow>,
-    routing: &InputRoutingState,
     shell: &ShellState,
     prefs: &Prefs,
-    pads: &PadFrame,
-    input: &mut InputHub,
+    input: &mut InputController,
 ) -> StudioPad {
+    let routing = &input.routing;
+    let pads = &input.pads;
     let mut seats = routing.seats_on_monitor(target_mon, instances, compositor);
     let mut buttons = 0u32;
     for i in 0..instances.len() {
@@ -341,7 +338,7 @@ pub(super) fn shell_pad(
             seats.push(k);
         }
     }
-    let seat_info = input.pads().seat_info();
+    let seat_info = input.hub.pads().seat_info();
     let has_seated = seats
         .iter()
         .any(|&flat| seat_info.get(flat).is_some_and(Option::is_some));
@@ -361,13 +358,13 @@ pub(super) fn shell_pad(
         shell.uses_all_pads_fallback(target_mon, instances, routing, compositor, pads);
     let (lt, rt, rx, ry, connected) = if fallback_all {
         buttons |= pads.all;
-        input.pads().studio_analog()
+        input.hub.pads().studio_analog()
     } else {
-        let (lt_val, rt_val, rx, ry) = input.pads().studio_analog_for(&seats);
-        let connected = has_seated || pads.spare != 0 || input.pads().has_any_physical_pad();
+        let (lt_val, rt_val, rx, ry) = input.hub.pads().studio_analog_for(&seats);
+        let connected = has_seated || pads.spare != 0 || input.hub.pads().has_any_physical_pad();
         (lt_val > 0.5, rt_val > 0.5, rx, ry, connected)
     };
-    let style = studio_glyph_style(prefs, input);
+    let style = studio_glyph_style(prefs, &mut input.hub);
     StudioPad {
         buttons,
         lt,
@@ -587,7 +584,7 @@ pub(super) fn open_shell_on(
 
 /// Begins zooming back into the live game from the Unified Shell.
 pub(super) fn close_shell(host: &mut SessionHost, why: &str) {
-    if !host.shell.ui.is_visible() || host.close.is_closing() {
+    if !host.shell.ui.is_visible() || host.lifecycle.close.is_closing() {
         return;
     }
     peerparty_launcher_rt::logging::shell_note(&format!(
@@ -607,9 +604,9 @@ pub(super) fn finish_shell_close(host: &mut SessionHost, why: &str) {
     let fallback_all = host.shell.uses_all_pads_fallback(
         shell_mon,
         &host.instances,
-        &host.routing,
+        &host.input.routing,
         host.compositor.as_ref(),
-        &host.pads,
+        &host.input.pads,
     );
     let invoker = host.shell.invoker.take();
     host.shell.ui.close_now();
@@ -694,7 +691,7 @@ pub(super) fn open_layout_studio(host: &mut SessionHost) {
         );
         return;
     }
-    if host.layout_studio.active {
+    if host.shell.studio.active {
         return;
     }
     let Some(bounds) = host
@@ -723,8 +720,8 @@ pub(super) fn open_layout_studio(host: &mut SessionHost) {
         right: bounds.x.saturating_add(w),
         bottom: bounds.y.saturating_add(h),
     };
-    let pad = studio_pad(&host.prefs, &host.pads, &mut host.input);
-    host.layout_studio.open(
+    let pad = studio_pad(&host.prefs, &host.input.pads, &mut host.input.hub);
+    host.shell.studio.open(
         slots,
         *host.focus,
         host.perf.studio_sync(),
@@ -732,7 +729,7 @@ pub(super) fn open_layout_studio(host: &mut SessionHost) {
         host.prefs.overlay_scale,
         pad,
     );
-    host.studio_platform.reset();
+    host.shell.studio_platform.reset();
     for i in 0..host.overlay.panes.len() {
         if host.overlay.panes[i].visible {
             host.hide(i);
@@ -749,20 +746,22 @@ pub(super) fn close_layout_studio(host: &mut SessionHost) {
     if host.shell.ui.is_visible() {
         finish_shell_close(host, "layout studio closed");
     }
-    if !host.layout_studio.active {
+    if !host.shell.studio.active {
         return;
     }
-    host.layout_studio.close();
+    host.shell.studio.close();
     if let Some(c) = host.compositor.as_ref() {
         let active_mon = host
-            .layout_studio
+            .shell
+            .studio
             .active_monitor
             .min(c.monitors().len().saturating_sub(1));
         c.clear_overlay_ui(active_mon);
-        host.studio_platform
+        host.shell
+            .studio_platform
             .clear_other_monitor(host.compositor.as_ref(), active_mon);
     } else {
-        host.studio_platform.reset();
+        host.shell.studio_platform.reset();
     }
     host.overlay.latch_open_keys();
     host.update_capture();
@@ -820,7 +819,8 @@ pub(super) fn frame_studio(host: &mut SessionHost) {
         host.compositor.as_ref().filter(|c| c.hwnd() != 0).map(|c| {
             let mons = c.monitors();
             let active = host
-                .layout_studio
+                .shell
+                .studio
                 .active_monitor
                 .min(mons.len().saturating_sub(1));
             (
@@ -843,27 +843,28 @@ pub(super) fn frame_studio(host: &mut SessionHost) {
         right: bounds.x.saturating_add(w),
         bottom: bounds.y.saturating_add(h),
     };
-    let total = host.layout_studio.slots.len().max(host.instances.len());
+    let total = host.shell.studio.slots.len().max(host.instances.len());
     let info = build_studio_info_for(host, bounds, monitor_count, zoomed, total);
-    let pad = studio_pad(&host.prefs, &host.pads, &mut host.input);
+    let pad = studio_pad(&host.prefs, &host.input.pads, &mut host.input.hub);
     let active_mon = host
-        .layout_studio
+        .shell
+        .studio
         .active_monitor
         .min(monitor_count.saturating_sub(1));
-    host.studio_platform.clear_if_changed(
+    host.shell.studio_platform.clear_if_changed(
         host.compositor.as_ref(),
         active_mon,
-        &mut host.layout_studio,
+        &mut host.shell.studio,
     );
     let use_gpu = host
         .compositor
         .as_ref()
         .is_some_and(|c| c.supports_gpu_overlay(active_mon));
     let actions = if use_gpu {
-        let (actions, frame) = host.layout_studio.tick_gpu(
+        let (actions, frame) = host.shell.studio.tick_gpu(
             rect,
             host.prefs.overlay_scale,
-            host.started.elapsed().as_secs_f64(),
+            host.lifecycle.started.elapsed().as_secs_f64(),
             pad,
             &info,
         );
@@ -871,22 +872,22 @@ pub(super) fn frame_studio(host: &mut SessionHost) {
             && let Some(c) = host.compositor.as_ref()
         {
             c.set_overlay_ui(active_mon, Some(layer), delta);
-            host.studio_platform.record_gpu_monitor(active_mon);
+            host.shell.studio_platform.record_gpu_monitor(active_mon);
         }
         actions
     } else {
-        let acts = host.layout_studio.tick(
+        let acts = host.shell.studio.tick(
             rect,
             host.prefs.overlay_scale,
-            host.started.elapsed().as_secs_f64(),
+            host.lifecycle.started.elapsed().as_secs_f64(),
             pad,
             &info,
         );
-        host.studio_platform.present_software_studio(
+        host.shell.studio_platform.present_software_studio(
             host.compositor.as_ref(),
             active_mon,
             monitor_count,
-            &mut host.layout_studio,
+            &mut host.shell.studio,
         );
         acts
     };
@@ -968,10 +969,10 @@ fn build_studio_info_for(
     total: usize,
 ) -> StudioInfo {
     StudioInfo {
-        players: build_studio_players(&host.instances, &host.routing, &host.audio, total),
+        players: build_studio_players(&host.instances, &host.input.routing, &host.audio, total),
         screen: (bounds.width, bounds.height),
         monitor_count,
-        keyboard: (!*host.routing.kbm_off).then_some(*host.focus),
+        keyboard: (!*host.input.routing.kbm_off).then_some(*host.focus),
         zoomed,
         sync: host.perf.studio_sync(),
         pictures: (0..total)
@@ -1011,7 +1012,7 @@ pub(super) fn build_studio_info(host: &SessionHost) -> StudioInfo {
         .studio
         .slots
         .len()
-        .max(host.layout_studio.slots.len())
+        .max(host.shell.studio.slots.len())
         .max(host.instances.len());
     build_studio_info_for(host, bounds, monitor_count, zoomed, total)
 }
@@ -1062,7 +1063,7 @@ fn build_shell_session_view(
     }
     // Keep staggered copies visible as "Starting…" rows in the Local Players card
     // until `stagger_tick()` spawns them.
-    for i in host.instances.len()..*host.stagger.total_count {
+    for i in host.instances.len()..*host.lifecycle.stagger.total_count {
         players.push(shell_ui::ShellPlayerRow {
             index: i,
             name: peerparty_launcher_rt::t!("overlay.player_n", n = i + 1),
@@ -1099,26 +1100,28 @@ fn build_shell_session_view(
     {
         input_hub::ensure_kbm_monitor();
         if host
+            .input
             .routing
             .kbm_devices_at
             .is_none_or(|at| at.elapsed() >= Duration::from_millis(80))
         {
-            host.routing.kbm_devices_cache = input_hub::list_kbm_devices();
-            host.routing.kbm_devices_at = Some(Instant::now());
+            host.input.routing.kbm_devices_cache = input_hub::list_kbm_devices();
+            host.input.routing.kbm_devices_at = Some(Instant::now());
         }
-        let seats = host.input.pads().seat_info();
-        let pad_devices = host.input.pads().device_list_for_ui(true);
-        let total_slots = host.stagger.total_count.max(host.instances.len());
+        let seats = host.input.hub.pads().seat_info();
+        let pad_devices = host.input.hub.pads().device_list_for_ui(true);
+        let total_slots = host.lifecycle.stagger.total_count.max(host.instances.len());
         let seated = (0..total_slots)
             .map(|i| {
-                host.routing
+                host.input
+                    .routing
                     .seat_map
                     .get(i)
                     .map(|ports| {
                         ports
                             .iter()
                             .map(|&f| {
-                                if let Some(tok) = host.input.pads().seat_pin_token(f)
+                                if let Some(tok) = host.input.hub.pads().seat_pin_token(f)
                                     && let Some(dev) = pad_devices.iter().find(|d| d.id == tok)
                                 {
                                     return dev.label.clone();
@@ -1135,26 +1138,27 @@ fn build_shell_session_view(
             .collect();
         (
             true,
-            host.routing.profiles.clone(),
-            host.routing.kbm_devices_cache.clone(),
+            host.input.routing.profiles.clone(),
+            host.input.routing.kbm_devices_cache.clone(),
             pad_devices,
             seated,
         )
     } else if host.shell.ui.tab == shell_ui::ShellTab::Library && host.shell.ui.input_stage_open() {
         input_hub::ensure_kbm_monitor();
         if host
+            .input
             .routing
             .kbm_devices_at
             .is_none_or(|at| at.elapsed() >= Duration::from_millis(80))
         {
-            host.routing.kbm_devices_cache = input_hub::list_kbm_devices();
-            host.routing.kbm_devices_at = Some(Instant::now());
+            host.input.routing.kbm_devices_cache = input_hub::list_kbm_devices();
+            host.input.routing.kbm_devices_at = Some(Instant::now());
         }
-        let pad_devices = host.input.pads().device_list();
+        let pad_devices = host.input.hub.pads().device_list();
         (
             false,
             Vec::new(),
-            host.routing.kbm_devices_cache.clone(),
+            host.input.routing.kbm_devices_cache.clone(),
             pad_devices,
             Vec::new(),
         )
@@ -1162,7 +1166,12 @@ fn build_shell_session_view(
         (false, Vec::new(), Vec::new(), Vec::new(), Vec::new())
     };
     let gone_count = host.instances.iter().filter(|i| i.is_gone()).count();
-    let total_players = host.stagger.total_count.max(host.instances.len()).max(1);
+    let total_players = host
+        .lifecycle
+        .stagger
+        .total_count
+        .max(host.instances.len())
+        .max(1);
     let pane_render_scales: Vec<u8> = (0..total_players)
         .map(|i| {
             host.compositor
@@ -1183,7 +1192,7 @@ fn build_shell_session_view(
     let (audio_per_display, audio_sinks, player_audio_labels) =
         platform::shell_audio_state(&host.audio, total_players);
     shell_ui::ShellSessionView {
-        game_name: host.game_title.clone(),
+        game_name: host.lifecycle.game_title.clone(),
         player_count: total_players.saturating_sub(gone_count).max(1),
         total_players,
         players,
@@ -1193,8 +1202,8 @@ fn build_shell_session_view(
         focus_copy,
         firewall,
         room_code: (!host.prefs.room.is_empty()).then(|| host.prefs.room.clone()),
-        kbm_off: *host.routing.kbm_off,
-        kbm_player: (!*host.routing.kbm_off).then_some(*host.focus),
+        kbm_off: *host.input.routing.kbm_off,
+        kbm_player: (!*host.input.routing.kbm_off).then_some(*host.focus),
         sync: host.perf.studio_sync(),
         fps_cap: fps_cap_u16,
         upscale: host
@@ -1216,7 +1225,7 @@ fn build_shell_session_view(
         perf_hud: perf::PerfHudMode::from_pref(&host.prefs.perf_hud),
         perf_hud_graph: host.prefs.perf_hud_graph,
         monitor_count: mon_count,
-        closing: host.close.is_closing(),
+        closing: host.lifecycle.close.is_closing(),
         inputs_ready,
         profiles,
         kbm_devices,
@@ -1228,7 +1237,7 @@ fn build_shell_session_view(
                 &host.prefs,
                 *host.focus,
                 host.compositor.is_some(),
-                &host.pads,
+                &host.input.pads,
             )
             .unwrap_or_default(),
         audio_per_display,
@@ -1301,9 +1310,9 @@ pub(super) fn frame_shell_inner(
         *host.focus,
         &host.instances,
         host.compositor.as_ref(),
-        &host.routing,
-        &host.pads,
-        &mut host.input,
+        &host.input.routing,
+        &host.input.pads,
+        &mut host.input.hub,
     );
     if fast_sig != host.shell.last_fast_sig {
         host.shell.last_fast_sig = fast_sig;
@@ -1350,7 +1359,7 @@ pub(super) fn frame_shell_inner(
         let view = build_shell_session_view(host, mon_count);
         host.shell.ui.finish_tick(
             prepared,
-            host.started.elapsed().as_secs_f64(),
+            host.lifecycle.started.elapsed().as_secs_f64(),
             &studio_info,
             &view,
             &perf_snap,

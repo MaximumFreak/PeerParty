@@ -166,7 +166,15 @@ pub fn start(
     let watch = tree.map(|t| t.watch(pi.hProcess, pi.dwProcessId, exe.clone()));
     let done = watch.as_ref().map_or(pi.hProcess, |w| w.0);
     if let Some(pipe) = pipe {
-        host::run(done, pi.dwProcessId, pipe, &exe, prefs, false);
+        host::run(
+            done,
+            pi.dwProcessId,
+            pipe,
+            &exe,
+            prefs,
+            false,
+            host::EmbeddedAppFactory::for_type::<crate::ui::App>(),
+        );
     }
     unsafe {
         let waited = WaitForSingleObject(done, INFINITE) != WAIT_FAILED;
@@ -460,6 +468,7 @@ pub fn start_session(
             prewarmed_input,
             audio_per_display: false,
             audio_outputs: Vec::new(),
+            app_factory: host::EmbeddedAppFactory::for_type::<crate::ui::App>(),
         },
         spawner,
         &exe,
@@ -740,7 +749,15 @@ fn run_packaged(
         .ok_or_else(|| LaunchError::Other("the game's process never appeared".into()))?;
     listen_for_close(tree::Closer::process(process));
     if let Some(pipe) = pipe {
-        host::run(process, pid, pipe, &pkg.game, prefs, true);
+        host::run(
+            process,
+            pid,
+            pipe,
+            &pkg.game,
+            prefs,
+            true,
+            host::EmbeddedAppFactory::for_type::<crate::ui::App>(),
+        );
     }
     unsafe {
         let mut code = 0u32;

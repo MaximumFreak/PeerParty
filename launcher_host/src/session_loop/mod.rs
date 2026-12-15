@@ -98,6 +98,7 @@ fn classify_step(
 
 impl SessionHost {
     pub(super) fn run(mut self) {
+        let _factory_scope = crate::app_bridge::FactoryScope::enter(self.shell.app_factory);
         peerparty_launcher_input::pad::set_input_wake(Some(std::sync::Arc::new(
             desktop::notify_input,
         )));
@@ -106,7 +107,7 @@ impl SessionHost {
         // overlay open and no key/button/home transition needing a full tick, only the
         // lightweight `kbm_tick` / `pad_tick` path runs.
         let mut due = Instant::now();
-        let mut others = self.input.kbm_others();
+        let mut others = self.input.hub.kbm_others();
         let mut pad_seq = peerparty_launcher_input::pad::input_seq();
         let mut pad_home = peerparty_launcher_input::pad::home_seq();
         while self.step(&mut due, &mut others, &mut pad_seq, &mut pad_home) {}
@@ -135,19 +136,19 @@ impl SessionHost {
         if self.wait(wait_ms) {
             return false;
         }
-        let o = self.input.kbm_others();
+        let o = self.input.hub.kbm_others();
         let ps = peerparty_launcher_input::pad::input_seq();
         let ph = peerparty_launcher_input::pad::home_seq();
         let hm = pipe::hook_msg_seq();
         let fast = classify_step(
-            self.close.is_closing(),
-            self.panes_stale,
+            self.lifecycle.close.is_closing(),
+            self.lifecycle.panes_stale,
             open,
             self.has_unblocked_kbm_instance(),
             o != *others,
             ps != *pad_seq,
             ph != *pad_home,
-            hm != self.last_hook_msg_seq,
+            hm != self.lifecycle.last_hook_msg_seq,
             Instant::now() >= *due,
             open && input::pending(),
         );
@@ -184,7 +185,7 @@ impl SessionHost {
         *others = o;
         *pad_seq = ps;
         *pad_home = ph;
-        self.last_hook_msg_seq = hm;
+        self.lifecycle.last_hook_msg_seq = hm;
         // The next wait starts over from its full length, as after any tick.
         *due = Instant::now();
         if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.tick())) {
@@ -196,12 +197,13 @@ impl SessionHost {
     /// Tears down input capture, direct routing, and flushes saved preferences after a session ends.
     pub(crate) fn finish(mut self) {
         let had_compositor = self.compositor.is_some();
-        if had_compositor || self.close.is_closing() {
+        if had_compositor || self.lifecycle.close.is_closing() {
             peerparty_launcher_rt::logging::shell_note(
                 "session: all copies exited; finishing host",
             );
         }
         self.input
+            .hub
             .set_direct_routing(input_hub::DirectRouting::default());
         peerparty_launcher_input::pad::set_input_wake(None);
         platform::clear_input_capture_state();
@@ -216,8 +218,8 @@ impl SessionHost {
 
     /// A tick panicked: said (the first few times) in the focused copy's log.
     pub(super) fn tick_failed(&mut self, e: Box<dyn std::any::Any + Send>) {
-        self.panics += 1;
-        if self.panics <= 3 {
+        self.lifecycle.panics += 1;
+        if self.lifecycle.panics <= 3 {
             let what = e
                 .downcast_ref::<&str>()
                 .map(|s| s.to_string())
@@ -237,10 +239,9 @@ impl SessionHost {
     pub(super) fn kbm_tick(&mut self) {
         self.forward_queued_input();
         let front = self.in_front();
-        let focus =
-            self.compositor.as_ref().map(|_| *self.focus).filter(|_| {
-                front && !*self.routing.kbm_off && !self.pane_blocked_by_ui(*self.focus)
-            });
+        let focus = self.compositor.as_ref().map(|_| *self.focus).filter(|_| {
+            front && !*self.input.routing.kbm_off && !self.pane_blocked_by_ui(*self.focus)
+        });
         let multi_mouse = self.multi_mouse_active();
         let focus_cursor = if multi_mouse {
             None
@@ -254,9 +255,9 @@ impl SessionHost {
             self.instances.len(),
         );
         self.sync_direct_routing(front);
-        self.input.publish_kbm_profiles(
+        self.input.hub.publish_kbm_profiles(
             &mut self.instances,
-            &self.routing.profiles,
+            &self.input.routing.profiles,
             focus,
             multi_mouse,
             focus_cursor,
@@ -282,10 +283,10 @@ impl SessionHost {
                 .iter()
                 .map(|p| !p.visible && p.nav.pads_held.is_some()),
         );
-        self.input.publish_pads_profiles(
+        self.input.hub.publish_pads_profiles(
             &mut self.instances,
-            &self.routing.profiles,
-            &self.routing.seat_map,
+            &self.input.routing.profiles,
+            &self.input.routing.seat_map,
             &self.scratch.open,
             &self.scratch.pads_held,
         );
@@ -315,7 +316,7 @@ impl SessionHost {
             return true;
         }
         if any_ended {
-            self.panes_stale = true;
+            self.lifecycle.panes_stale = true;
             for i in 0..self.instances.len() {
                 if self.instances[i].is_gone() {
                     self.hide(i);
@@ -337,7 +338,7 @@ impl SessionHost {
         let clicked = session_tick::forward_queued_input(
             *self.focus,
             self.overlay.any_open() || self.shell_active(),
-            &self.routing,
+            &self.input.routing,
             &self.instances,
             self.compositor.as_mut(),
             &mut self.scratch.can_click,
@@ -435,23 +436,23 @@ impl SessionHost {
     }
 
     fn stagger_tick(&mut self) {
-        let spawned = self.stagger.tick(stagger::StaggerTickCtx {
+        let spawned = self.lifecycle.stagger.tick(stagger::StaggerTickCtx {
             instances: &mut self.instances,
             compositor: &mut self.compositor,
-            input: &mut self.input,
-            pads: &mut self.pads,
-            routing: &mut self.routing,
+            input: &mut self.input.hub,
+            pads: &mut self.input.pads,
+            routing: &mut self.input.routing,
             overlay: &mut self.overlay,
             audio: &mut self.audio,
             perf: &self.perf,
             prefs: &self.prefs,
-            pixels: self.pixels,
-            started: self.started,
-            closing: self.close.is_closing(),
-            game_title: &self.game_title,
+            pixels: self.lifecycle.pixels,
+            started: self.lifecycle.started,
+            closing: self.lifecycle.close.is_closing(),
+            game_title: &self.lifecycle.game_title,
         });
         if spawned {
-            self.panes_stale = true;
+            self.lifecycle.panes_stale = true;
             self.overlay
                 .refresh_hints(&self.prefs, *self.focus, self.compositor.is_some());
             self.sync_audio_monitors();
@@ -467,7 +468,7 @@ impl SessionHost {
             return;
         }
         if let Some(c) = self.compositor.as_mut()
-            && !ClosePhase::advance(&mut self.close, c, &mut self.instances)
+            && !ClosePhase::advance(&mut self.lifecycle.close, c, &mut self.instances)
         {
             return;
         }
@@ -477,10 +478,9 @@ impl SessionHost {
                 *self.focus,
                 shell_on,
                 &self.instances,
-                &self.routing,
+                &self.input.routing,
                 &mut self.overlay,
                 &mut self.shell,
-                &mut self.layout_studio,
             )
         } else {
             return;
@@ -503,7 +503,7 @@ impl SessionHost {
         if actions.toggle_studio {
             if self.shell.ui.is_visible() {
                 session_shell::open_layout_studio(self);
-            } else if self.layout_studio.active {
+            } else if self.shell.studio.active {
                 session_shell::close_layout_studio(self);
             } else {
                 session_shell::open_layout_studio(self);
@@ -512,20 +512,20 @@ impl SessionHost {
         session_tick::maintain_compositor_and_notes(
             self.compositor.as_mut(),
             &self.instances,
-            &self.stagger,
+            &self.lifecycle.stagger,
             &mut self.scratch.pending,
         );
         self.forward_queued_input();
     }
 
     fn reconcile_compositor_monitors(&mut self) -> bool {
-        let poll_monitors = !self.close.is_closing();
+        let poll_monitors = !self.lifecycle.close.is_closing();
         let (reconciled, hz_changed) = {
             let Some(c) = self.compositor.as_mut() else {
                 return false;
             };
             let rec = if c.tick_with_poll(poll_monitors) {
-                self.panes_stale = true;
+                self.lifecycle.panes_stale = true;
                 Some((
                     c.take_recreated_outputs(),
                     c.take_monitor_remap(),
@@ -545,8 +545,8 @@ impl SessionHost {
             if self.shell.ui.is_visible() {
                 self.shell.ui.studio.set_slots(slots.clone());
             }
-            if self.layout_studio.active {
-                self.layout_studio.set_slots(slots);
+            if self.shell.studio.active {
+                self.shell.studio.set_slots(slots);
             }
             let (gone, studio_changed) = self.apply_monitor_remap(remap.as_deref(), mon_count);
             shell_mon_gone = gone;
@@ -604,13 +604,13 @@ impl SessionHost {
         }
         if let Some(i) = focus.filter(|&i| i < self.instances.len() && !self.instances[i].is_gone())
         {
-            let was_kbm_off = *self.routing.kbm_off;
+            let was_kbm_off = *self.input.routing.kbm_off;
             if keyed == Some(i) {
-                self.routing.kbm_off.set(false);
+                self.input.routing.kbm_off.set(false);
             }
             if i != *self.focus {
                 self.set_focus(i);
-                self.panes_stale = true;
+                self.lifecycle.panes_stale = true;
             } else if keyed == Some(i)
                 && was_kbm_off
                 && let Some(c) = self.compositor.as_ref()
@@ -629,10 +629,10 @@ impl SessionHost {
     fn sync_stale_panes(&mut self) {
         for inst in &mut self.instances {
             if inst.refresh_window() {
-                self.panes_stale = true;
+                self.lifecycle.panes_stale = true;
             }
         }
-        if std::mem::take(&mut self.panes_stale) {
+        if std::mem::take(&mut self.lifecycle.panes_stale) {
             if let Some(c) = self.compositor.as_mut() {
                 c.sync_instances(&mut self.instances);
                 for (i, inst) in self.instances.iter_mut().enumerate() {
@@ -704,13 +704,13 @@ impl SessionHost {
         let focus_idx = *self.focus;
         session_ipc::track_focus(&mut self.instances[focus_idx], front);
         let focus_blocked = self.pane_blocked_by_ui(focus_idx);
-        self.routing.watch_keyboard(
+        self.input.routing.watch_keyboard(
             front,
             focus_idx,
             focus_blocked,
             &self.instances,
             self.compositor.as_ref(),
-            &mut self.input,
+            &mut self.input.hub,
         );
         // Game Bar opens over the whole screen: when `ShellUi` is open, scope the check to
         // `shell_monitor` so Game Bar on another monitor doesn't pause `ShellUi`; otherwise
@@ -734,7 +734,7 @@ impl SessionHost {
                 let mon = if self.shell.ui.is_visible() {
                     self.shell.monitor.unwrap_or(0)
                 } else {
-                    self.layout_studio.active_monitor
+                    self.shell.studio.active_monitor
                 };
                 let b = c.monitors().get(mon).copied().unwrap_or_else(|| c.bounds());
                 self.overlay.gamebar.open(Some(to_rect(b)))
@@ -808,12 +808,14 @@ impl SessionHost {
                     session_overlay::lifecycle::gamebar_changed(self, true);
                 }
             } else if !shell_front
-                && (guide_grace || self.shell.ui.is_auto_zoom_pending() || self.close.is_closing())
+                && (guide_grace
+                    || self.shell.ui.is_auto_zoom_pending()
+                    || self.lifecycle.close.is_closing())
             {
                 self.set_shell_unfocused(true);
                 let pad_btns = self.shell_pad(self.shell.monitor.unwrap_or(0)).buttons;
                 self.shell.ui.sync_pad_held(pad_btns);
-                if self.shell.ui.is_auto_zoom_pending() || self.close.is_closing() {
+                if self.shell.ui.is_auto_zoom_pending() || self.lifecycle.close.is_closing() {
                     session_shell::frame_shell(self, false);
                 }
             } else if !shell_front {
@@ -823,18 +825,18 @@ impl SessionHost {
                 session_shell::finish_shell_close(self, &format!("lost foreground to {who}"));
             } else {
                 self.set_shell_unfocused(false);
-                if !self.pads.homes.is_empty() {
+                if !self.input.pads.homes.is_empty() {
                     peerparty_launcher_rt::logging::shell_note(
                         "shell: Home/Guide pressed while open (ignored — Guide only opens, never closes)",
                     );
                 }
                 session_shell::frame_shell(self, true);
             }
-        } else if self.layout_studio.active {
+        } else if self.shell.studio.active {
             let fg_is_gamebar = !shell_front && is_gamebar_pid(desktop::foreground().pid);
             if sys_overlay || fg_is_gamebar {
-                let pad_btns = self.shell_pad(self.layout_studio.active_monitor).buttons;
-                self.layout_studio.sync_pad_held(pad_btns);
+                let pad_btns = self.shell_pad(self.shell.studio.active_monitor).buttons;
+                self.shell.studio.sync_pad_held(pad_btns);
             } else if !shell_front {
                 session_shell::close_layout_studio(self);
             } else {
@@ -880,13 +882,13 @@ impl SessionHost {
                     &self.prefs,
                     focus_idx,
                     self.compositor.is_some(),
-                    &self.pads,
-                    &mut self.input,
-                    &mut self.pads_logged,
+                    &self.input.pads,
+                    &mut self.input.hub,
+                    &mut self.input.pads_logged,
                     &self.instances[focus_idx],
                 );
             }
-            self.input.pads().hold_home();
+            self.input.hub.pads().hold_home();
             self.overlay.latch_open_keys();
         }
         for i in 0..self.overlay.panes.len() {
@@ -922,10 +924,9 @@ impl SessionHost {
                 .iter()
                 .map(|p| !p.visible && p.nav.pads_held.is_some()),
         );
-        let focus =
-            self.compositor.as_ref().map(|_| *self.focus).filter(|_| {
-                front && !*self.routing.kbm_off && !self.pane_blocked_by_ui(*self.focus)
-            });
+        let focus = self.compositor.as_ref().map(|_| *self.focus).filter(|_| {
+            front && !*self.input.routing.kbm_off && !self.pane_blocked_by_ui(*self.focus)
+        });
         let virtual_cursors = self.multi_mouse_active();
         let focus_cursor = if virtual_cursors {
             None
@@ -941,10 +942,10 @@ impl SessionHost {
             self.instances.len(),
         );
         self.sync_direct_routing(front);
-        self.input.publish_session_profiles(
+        self.input.hub.publish_session_profiles(
             &mut self.instances,
-            &self.routing.profiles,
-            &self.routing.seat_map,
+            &self.input.routing.profiles,
+            &self.input.routing.seat_map,
             &self.scratch.open,
             &self.scratch.pads_held,
             focus,
