@@ -78,14 +78,16 @@ type CreateDeviceAndSwap11 = unsafe extern "system" fn(
     *mut u32,
     *mut usize,
 ) -> i32;
+type CreateDevice12 = unsafe extern "system" fn(usize, u32, *const Guid, *mut usize) -> i32;
 
 type SetColorSpace = unsafe extern "system" fn(usize, u32) -> i32;
 
+const E_FAIL: i32 = 0x8000_4005u32 as i32;
 const MAX_COLOR_SPACES: usize = 8;
 const MAX_STATES: usize = 4;
 
-/// Armed DXGI and D3D11 entry-point detours (`OnceLock`, write-once during install or
-/// early redirect, lock-free on read).
+/// Armed DXGI, D3D11, and D3D12 entry-point detours (`OnceLock`, write-once during
+/// install or early redirect, lock-free on read).
 struct DxgiHooks {
     present: OnceLock<GenericDetour<Present>>,
     present1: OnceLock<GenericDetour<Present1>>,
@@ -97,6 +99,7 @@ struct DxgiHooks {
     create_factory2: OnceLock<GenericDetour<CreateFactory2>>,
     d3d11_create_dev: OnceLock<GenericDetour<CreateDevice11>>,
     d3d11_create_dev_swap: OnceLock<GenericDetour<CreateDeviceAndSwap11>>,
+    d3d12_create_dev: OnceLock<GenericDetour<CreateDevice12>>,
 }
 
 impl DxgiHooks {
@@ -112,6 +115,7 @@ impl DxgiHooks {
             create_factory2: OnceLock::new(),
             d3d11_create_dev: OnceLock::new(),
             d3d11_create_dev_swap: OnceLock::new(),
+            d3d12_create_dev: OnceLock::new(),
         }
     }
 
@@ -121,6 +125,7 @@ impl DxgiHooks {
             || self.create_factory2.get().is_some()
             || self.d3d11_create_dev.get().is_some()
             || self.d3d11_create_dev_swap.get().is_some()
+            || self.d3d12_create_dev.get().is_some()
     }
 }
 
@@ -367,16 +372,23 @@ thread_local! {
     static EARLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// Whether early DXGI/D3D11/D3D12 entry-point detours are armed and still waiting to
+/// install the full DXGI hooks synchronously on the game's first factory/device call.
+pub(super) fn has_early_redirect() -> bool {
+    HOOKS.has_early_redirect() && !STATE.early_done.load(Ordering::Acquire)
+}
+
 /// Ensures all DXGI hooks (output mode enumeration, swap-chain creation, fullscreen
 /// interception, present/resize, VRAM budget) are installed before the game's first
-/// DXGI factory or D3D11 device call returns.
+/// DXGI factory or D3D11/D3D12 device call returns.
 fn early_hooks() {
     if STATE.early_done.load(Ordering::Acquire) || EARLY.with(|e| e.get()) {
         return;
     }
     let _guard = super::FlagGuard::enter(&EARLY);
-    super::ensure_dxgi_hooks();
-    STATE.early_done.store(true, Ordering::Release);
+    if super::ensure_dxgi_hooks() {
+        STATE.early_done.store(true, Ordering::Release);
+    }
 }
 
 crate::sys::ffi::ffi_fn! {
@@ -443,11 +455,27 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-/// Called from `video::module_loaded` under the loader lock when `dxgi.dll` or `d3d11.dll`
-/// loads in a split-screen copy: arms lightweight entry-point detours so the full DXGI
-/// hooks (`install`) go in synchronously before the game's first factory/device call
-/// instead of racing an async background thread. Returns true when entry-point detours
-/// are armed so `module_loaded` skips spawning the background `peerparty-video` thread.
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn d3d12_create_device_hook(
+        adapter: usize,
+        min_feature_level: u32,
+        riid: *const Guid,
+        device: *mut usize,
+    ) -> i32 {
+        early_hooks();
+        let Some(real) = HOOKS.d3d12_create_dev.get() else {
+            return E_FAIL;
+        };
+        unsafe { real.call(adapter, min_feature_level, riid, device) }
+    }
+}
+
+/// Called from `video::module_loaded` under the loader lock when `dxgi.dll`, `d3d11.dll`,
+/// or `d3d12.dll` loads in a split-screen copy: arms lightweight entry-point detours so
+/// the full DXGI hooks (`install`) go in synchronously before the game's first
+/// factory/device call instead of racing an async background thread. Returns true when
+/// entry-point detours are armed so `module_loaded` skips spawning the background
+/// `peerparty-video` thread.
 pub fn redirect(name: &str, module: windows_sys::Win32::Foundation::HMODULE) -> bool {
     if !(crate::window::in_pane() || crate::window::compositor_capture())
         || STATE.early_done.load(Ordering::Acquire)
@@ -538,6 +566,24 @@ pub fn redirect(name: &str, module: windows_sys::Win32::Foundation::HMODULE) -> 
                 }
             });
             2
+        }
+        "d3d12.dll" => {
+            crate::sys::detour::batch(|| {
+                if let Some(a) = com::proc(module, c"D3D12CreateDevice") {
+                    let target: CreateDevice12 = unsafe { std::mem::transmute(a) };
+                    n += usize::from(
+                        crate::sys::detour::try_arm(
+                            &HOOKS.d3d12_create_dev,
+                            target,
+                            d3d12_create_device_hook,
+                            "video",
+                            "D3D12CreateDevice",
+                            true,
+                        ) == crate::sys::detour::Armed::Hooked,
+                    );
+                }
+            });
+            1
         }
         _ => return HOOKS.has_early_redirect(),
     };

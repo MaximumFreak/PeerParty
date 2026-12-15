@@ -467,11 +467,12 @@ pub fn module_loaded(name: &str, module: windows_sys::Win32::Foundation::HMODULE
 }
 
 /// Installs DXGI hooks synchronously (or waits for an in-flight install to complete),
-/// called from `dxgi::redirect` before the game's first DXGI factory or D3D11 device call
-/// so output mode enumeration and swap-chain creation never race the background thread.
-pub(super) fn ensure_dxgi_hooks() {
+/// called from `dxgi::redirect` before the game's first DXGI factory or D3D11/D3D12
+/// device call so output mode enumeration and swap-chain creation never race a background
+/// thread. Returns true once DXGI installation has settled (`HOOKED` or `FAILED`).
+pub(super) fn ensure_dxgi_hooks() -> bool {
     if skipped() {
-        return;
+        return true;
     }
     VIDEO.wanted.store(true, Ordering::Release);
     if let Some(ok) = Api::Dxgi.try_install() {
@@ -480,6 +481,7 @@ pub(super) fn ensure_dxgi_hooks() {
             if ok { "hooked" } else { "couldn't be hooked" }
         );
     }
+    matches!(Api::Dxgi.state().load(Ordering::Acquire), HOOKED | FAILED)
 }
 
 /// Installs Direct3D 9 hooks synchronously (or waits for an in-flight install to complete),
@@ -594,13 +596,28 @@ pub fn attach_split_screen() {
     }
 }
 
+/// Whether `ensure_hooks` should eagerly install `api` on the calling (typically IPC)
+/// thread rather than letting an armed early-entry detour install it synchronously on
+/// the game's first factory/device call.
+fn should_eager_install(deferred_to_entry: bool, state: u8) -> bool {
+    !deferred_to_entry && state == NOT_TRIED
+}
+
 /// Installs the present hooks of every graphics API whose module is loaded and that
-/// isn't hooked yet; the others go in when the game loads theirs (`module_loaded`).
+/// isn't hooked yet; the others go in when the game loads theirs (`module_loaded`) or,
+/// when early entry-point detours are armed, on the game's first factory/device call.
 /// Logged the first time, and whenever it hooks something.
 fn ensure_hooks() {
     let first = !VIDEO.wanted.swap(true, Ordering::AcqRel);
     let (mut hooked, mut failed, mut later) = (Vec::new(), Vec::new(), Vec::new());
     for api in Api::ALL {
+        let deferred_to_entry = api == Api::Dxgi && dxgi::has_early_redirect();
+        if !should_eager_install(deferred_to_entry, api.state().load(Ordering::Acquire)) {
+            if api.state().load(Ordering::Acquire) == NOT_TRIED {
+                later.push(api.label());
+            }
+            continue;
+        }
         match api.try_install() {
             Some(true) => hooked.push(api.label()),
             Some(false) => failed.push(api.label()),
@@ -632,7 +649,7 @@ fn ensure_hooks() {
 mod tests {
     use super::{
         Api, FAILED, HOOKED, INSTALLING, NOT_TRIED, TryInstallGuard, VideoState,
-        should_spawn_install_thread,
+        should_eager_install, should_spawn_install_thread,
     };
 
     #[test]
@@ -660,6 +677,15 @@ mod tests {
         assert!(!should_spawn_install_thread(false, true, false, INSTALLING));
         assert!(!should_spawn_install_thread(false, true, false, HOOKED));
         assert!(!should_spawn_install_thread(false, true, false, FAILED));
+    }
+
+    #[test]
+    fn early_redirect_defers_eager_ipc_install() {
+        assert!(!should_eager_install(true, NOT_TRIED));
+        assert!(should_eager_install(false, NOT_TRIED));
+        assert!(!should_eager_install(false, INSTALLING));
+        assert!(!should_eager_install(false, HOOKED));
+        assert!(!should_eager_install(false, FAILED));
     }
 
     #[test]
