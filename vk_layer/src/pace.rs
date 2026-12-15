@@ -7,10 +7,9 @@
 
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::ptr;
-use std::sync::atomic::Ordering;
 
 use peerparty_protocol::frame_ring::{BLOCK_SIZE, RingHeader};
-use peerparty_vk_proto::pace::{AtomicPaceState, PaceConfig, pace_timeout_ms, pace_wait_cancelled};
+use peerparty_vk_proto::pace::{AtomicPaceState, PaceConfig, pace_wait_cancelled};
 
 #[inline]
 fn mono_us() -> u64 {
@@ -112,33 +111,9 @@ impl Drop for PaceRing {
 }
 
 fn wait_vblank(h: &RingHeader, state: &AtomicPaceState) {
-    let now = h.presents.load(Ordering::Acquire);
-    let prev = state.last_paced_present.load(Ordering::Acquire);
-    if now != prev {
-        state.last_paced_present.store(now, Ordering::Release);
-        return;
-    }
-    let timeout_us = u64::from(pace_timeout_ms(h.sync_divisor())) * 1_000;
-    let deadline = mono_us().saturating_add(timeout_us);
-    loop {
-        let seq = h.pace_seq();
-        if h.presents.load(Ordering::Acquire) != prev
-            || !h.dmabuf_active()
-            || !h.sync_active()
-            || h.hidden()
-            || h.pace_us() > 0
-        {
-            break;
-        }
-        let rem = deadline.saturating_sub(mono_us());
-        if rem == 0 {
-            break;
-        }
-        futex_wait_us(h.pace_seq_ptr(), seq, rem);
-    }
-    state
-        .last_paced_present
-        .store(h.presents.load(Ordering::Acquire), Ordering::Release);
+    state.wait_vblank_with(h, PaceConfig::LINUX, mono_us, |hdr, seq, rem| {
+        futex_wait_us(hdr.pace_seq_ptr(), seq, rem);
+    });
 }
 
 /// Per-device frame pacer invoked after `vkQueuePresentKHR` (outside `DeviceState::inner`).

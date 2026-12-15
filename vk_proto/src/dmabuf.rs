@@ -461,7 +461,7 @@ pub fn vk_format_raw_unorm(vk_format: u32) -> Option<u32> {
 }
 
 /// Maps a Vulkan swapchain `VkFormat` to the corresponding `DXGI_FORMAT` accepted by
-/// `frame_ring::bytes_per_pixel` (matching `hook/src/video/vkcapture.rs`).
+/// `frame_ring::bytes_per_pixel` (matching `hook_video/src/video/vkcapture.rs`).
 pub fn vk_format_to_dxgi(vk_format: u32) -> Option<u32> {
     match vk_format {
         44 | 50 => Some(87), // B8G8R8A8_UNORM / SRGB
@@ -470,6 +470,14 @@ pub fn vk_format_to_dxgi(vk_format: u32) -> Option<u32> {
         97 => Some(10),      // R16G16B16A16_SFLOAT
         _ => None,
     }
+}
+
+/// Maps a Vulkan swapchain `VkFormat` to `(DXGI_FORMAT, bytes_per_pixel)` for CPU
+/// readback and surface metadata.
+pub fn vk_format_dxgi_and_bpp(vk_format: u32) -> Option<(u32, u32)> {
+    let dxgi = vk_format_to_dxgi(vk_format)?;
+    let bpp = frame_ring::bytes_per_pixel(dxgi)?;
+    Some((dxgi, bpp))
 }
 
 /// Maps a Vulkan `VkColorSpaceKHR` to `frame_ring::COLOR_SPACE_*` (matching
@@ -771,6 +779,13 @@ mod tests {
         assert_eq!(vk_format_to_dxgi(64), Some(24));
         assert_eq!(vk_format_to_dxgi(97), Some(10));
         assert_eq!(vk_format_to_dxgi(1), None);
+        assert_eq!(vk_format_dxgi_and_bpp(44), Some((87, 4)));
+        assert_eq!(vk_format_dxgi_and_bpp(50), Some((87, 4)));
+        assert_eq!(vk_format_dxgi_and_bpp(37), Some((28, 4)));
+        assert_eq!(vk_format_dxgi_and_bpp(43), Some((28, 4)));
+        assert_eq!(vk_format_dxgi_and_bpp(64), Some((24, 4)));
+        assert_eq!(vk_format_dxgi_and_bpp(97), Some((10, 8)));
+        assert_eq!(vk_format_dxgi_and_bpp(1), None);
         for vk in [44, 50, 37, 43, 64, 97] {
             let dxgi = vk_format_to_dxgi(vk).unwrap();
             assert!(frame_ring::bytes_per_pixel(dxgi).is_some());

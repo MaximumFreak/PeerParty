@@ -29,8 +29,8 @@ use peerparty_protocol::frame_ring::SLOTS;
 use super::super::capture::{self, D3d11Ring, Kind, private_device};
 use super::super::pixels::{CpuFrames, PixelFile};
 use super::{
-    BeginInfo, Funcs, ImageBarrier, ImageInfo, MemAlloc, Pfn, PresentInfo, STATE, SubmitInfo, com,
-    command_ring, destroy_ring, made,
+    BeginInfo, Funcs, ImageInfo, MemAlloc, Pfn, PresentInfo, STATE, SubmitInfo, com, command_ring,
+    destroy_ring, made,
 };
 use crate::log;
 
@@ -59,9 +59,10 @@ const D3D11_TEXTURE: u32 = 0x8;
 const D3D12_FENCE: u32 = 0x8;
 const SEMAPHORE_TYPE_TIMELINE: u32 = 1;
 pub(super) const IGNORED: u32 = u32::MAX;
-pub(super) const PRESENT_SRC: u32 = 1000001002;
 const TRANSFER_SRC: u32 = 6;
 const TRANSFER_DST: u32 = 7;
+#[cfg(test)]
+const PRESENT_SRC: u32 = 1000001002;
 
 /// `VkPhysicalDeviceTimelineSemaphoreFeatures` (`sType = 1000207000`).
 #[repr(C)]
@@ -277,13 +278,7 @@ pub(super) fn dxgi_color_space(vk: u32) -> u32 {
 
 /// A swap chain format's `DXGI_FORMAT` for its pixels read back, and its bytes per pixel.
 fn pixel_format(vk: u32) -> Option<(u32, u32)> {
-    match vk {
-        44 | 50 => Some((87, 4)), // B8G8R8A8
-        37 | 43 => Some((28, 4)), // R8G8B8A8
-        64 => Some((24, 4)),      // A2B10G10R10 = R10G10B10A2
-        97 => Some((10, 8)),      // R16G16B16A16_SFLOAT
-        _ => None,
-    }
+    peerparty_vk_proto::dmabuf::vk_format_dxgi_and_bpp(vk)
 }
 
 /// The few device functions the copy needs that the overlay's `Funcs` doesn't.
@@ -1426,29 +1421,16 @@ fn read_back(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Option<u64>
         }
         None
     };
-    let e = (0..c.entries.len())
-        .map(|i| (c.next + i) % c.entries.len())
-        .find(|&i| !c.entries[i].gpu_pending && !c.entries[i].busy.load(Ordering::Acquire))?;
+    let e =
+        peerparty_vk_proto::vk_swapchain::pick_round_robin_slot(c.entries.len(), c.next, |i| {
+            !c.entries[i].gpu_pending && !c.entries[i].busy.load(Ordering::Acquire)
+        })?;
     c.next = (e + 1) % c.entries.len();
     let (cmd, fence, sem) = (c.entries[e].cmd, c.entries[e].fence, c.entries[e].sem);
     let (buffer, mem, bits, coherent) = r.buffers[e];
     let more = c.more.as_ref()?;
-    let bar = |old, new, src_access, dst_access| ImageBarrier {
-        s_type: 45,
-        next: 0,
-        src_access,
-        dst_access,
-        old_layout: old,
-        new_layout: new,
-        src_family: IGNORED,
-        dst_family: IGNORED,
-        image,
-        aspect: 1,
-        base_mip: 0,
-        mips: 1,
-        base_layer: 0,
-        layers: 1,
-    };
+    let (before_bar, after_bar) =
+        peerparty_vk_proto::vk_swapchain::ReadbackCopyBarriers::new(image).to_raw();
     let buf_bar = BufferBarrier {
         s_type: 44,
         next: 0,
@@ -1460,21 +1442,7 @@ fn read_back(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Option<u64>
         offset: 0,
         size: u64::MAX,
     };
-    let region = super::BufferImageCopy {
-        offset: 0,
-        row_length: 0,
-        image_height: 0,
-        aspect: 1,
-        mip: 0,
-        base_layer: 0,
-        layers: 1,
-        x: 0,
-        y: 0,
-        z: 0,
-        w: sw,
-        h: sh,
-        d: 1,
-    };
+    let region = super::BufferImageCopy::color_2d(0, 0, 0, sw, sh);
     unsafe {
         (fx.reset_fences)(dev, 1, &fence);
         (fx.reset_cmd)(cmd, 0);
@@ -1485,18 +1453,7 @@ fn read_back(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Option<u64>
             inheritance: 0,
         };
         (fx.begin)(cmd, &begin);
-        (fx.barrier)(
-            cmd,
-            0x1000,
-            0x1000,
-            0,
-            0,
-            0,
-            0,
-            0,
-            1,
-            &bar(PRESENT_SRC, TRANSFER_SRC, 0, 0x800),
-        );
+        (fx.barrier)(cmd, 0x1000, 0x1000, 0, 0, 0, 0, 0, 1, &before_bar);
         (more.copy_to_buffer)(cmd, image, TRANSFER_SRC, buffer, 1, &region);
         // Make transfer writes visible to host reads (required for HOST_CACHED) and restore image layout.
         (fx.barrier)(
@@ -1509,7 +1466,7 @@ fn read_back(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Option<u64>
             1,
             &buf_bar as *const BufferBarrier as usize,
             1,
-            &bar(TRANSFER_SRC, PRESENT_SRC, 0x800, 0),
+            &after_bar,
         );
         (fx.end)(cmd);
     }
@@ -1517,20 +1474,23 @@ fn read_back(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Option<u64>
         Some(s) => (1, s as *const u64),
         None => (info.wait_count, info.waits),
     };
-    let (short, long);
-    let stages: &[u32] = if wait_count <= 16 {
-        short = [0x1000u32; 16];
-        &short[..wait_count as usize]
+    let wait_stages = peerparty_vk_proto::vk_swapchain::PresentWaitStages::new(
+        wait_count,
+        !waits.is_null(),
+        peerparty_vk_proto::vk_ffi::VK_PIPELINE_STAGE_TRANSFER_BIT,
+    );
+    let wait_count = wait_stages.count();
+    let waits = if wait_count > 0 {
+        waits
     } else {
-        long = vec![0x1000u32; wait_count as usize];
-        &long
+        std::ptr::null()
     };
     let submit = SubmitInfo {
         s_type: 4,
         next: 0,
         wait_count,
         waits,
-        stages: stages.as_ptr(),
+        stages: wait_stages.as_ptr(),
         cmd_count: 1,
         cmds: &cmd,
         signal_count: 1,
@@ -1571,7 +1531,7 @@ fn read_back(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Option<u64>
 #[cfg(test)]
 mod tests {
     use super::super::test_vk::{QueueInfo, TestInstance};
-    use super::super::{AllocInfo, Dev, Flagged, Swap, funcs_with};
+    use super::super::{AllocInfo, Dev, Flagged, ImageBarrier, Swap, funcs_with};
     use super::*;
 
     /// A device of the PC's own (skipped without a Vulkan driver that imports shared

@@ -1188,7 +1188,7 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-use peerparty_vk_proto::vk_swapchain::merge_present_result;
+use peerparty_vk_proto::vk_swapchain::{PresentWaitChain, merge_present_result};
 
 /// The overlay drawn into the image, then the image copied for the session's window (or,
 /// for a virtual swapchain, released directly to `VK_QUEUE_FAMILY_EXTERNAL` with the shared
@@ -1227,8 +1227,7 @@ pub(super) fn presenting(
         }
         if !virtual_items.is_empty() {
             let mut overall_res = VK_SUCCESS;
-            let mut orig_waits_consumed = false;
-            let mut carry_wait_sem: Option<u64> = None;
+            let mut wait_chain = PresentWaitChain::new(i.wait_count, i.waits);
             let has_real = !real_indices.is_empty();
 
             for (v_pos, &(batch_i, sc, slot_idx)) in virtual_items.iter().enumerate() {
@@ -1239,19 +1238,10 @@ pub(super) fn presenting(
                     overall_res = merge_present_result(overall_res, VK_ERROR_OUT_OF_DATE_KHR);
                     continue;
                 }
-                let need_signal_sem = has_real || (v_pos + 1 < virtual_items.len());
-                let carried = if orig_waits_consumed {
-                    carry_wait_sem.take()
-                } else {
-                    None
-                };
-                let (base_wait_count, base_waits) = if !orig_waits_consumed {
-                    (i.wait_count, i.waits)
-                } else if let Some(ref sem) = carried {
-                    (1u32, sem as *const u64)
-                } else {
-                    (0u32, std::ptr::null())
-                };
+                let need_signal_sem =
+                    PresentWaitChain::needs_signal_sem(v_pos, virtual_items.len(), has_real);
+                let step = wait_chain.begin_step();
+                let (base_wait_count, base_waits) = step.waits();
                 let slot_u32 = slot_idx as u32;
                 let single_info = PresentInfo {
                     s_type: i.s_type,
@@ -1268,7 +1258,6 @@ pub(super) fn presenting(
                     .flatten();
                 if drew.is_some() {
                     super::super::drew("Vulkan");
-                    orig_waits_consumed = true;
                 }
                 let (wait_count, waits) = match drew.as_ref() {
                     Some(sem) => (1u32, sem as *const u64),
@@ -1286,14 +1275,13 @@ pub(super) fn presenting(
                 })
                 .unwrap_or((VK_ERROR_OUT_OF_DATE_KHR, None));
                 if item_res >= 0 {
-                    orig_waits_consumed = true;
-                    carry_wait_sem = next_sem;
+                    wait_chain.finish_step(step, true, next_sem);
                 } else if drew.is_some() {
                     // Overlay already consumed the wait semaphores and signalled `drew`;
                     // keep it in the chain for any remaining swapchains in this batch.
-                    carry_wait_sem = drew;
-                } else if carried.is_some() {
-                    carry_wait_sem = carried;
+                    wait_chain.finish_step(step, true, drew);
+                } else {
+                    wait_chain.finish_step(step, false, None);
                 }
                 if !i.results.is_null() {
                     unsafe { *i.results.add(batch_i) = item_res };
@@ -1311,18 +1299,8 @@ pub(super) fn presenting(
                     .map(|&idx| unsafe { *i.indices.add(idx) })
                     .collect();
                 let mut real_results = vec![VK_SUCCESS; real_indices.len()];
-                let carried = if orig_waits_consumed {
-                    carry_wait_sem.take()
-                } else {
-                    None
-                };
-                let (wait_count, waits) = if !orig_waits_consumed {
-                    (i.wait_count, i.waits)
-                } else if let Some(ref sem) = carried {
-                    (1u32, sem as *const u64)
-                } else {
-                    (0u32, std::ptr::null())
-                };
+                let real_step = wait_chain.begin_step();
+                let (wait_count, waits) = real_step.waits();
                 let filtered = PresentInfo {
                     s_type: i.s_type,
                     next: i.next,

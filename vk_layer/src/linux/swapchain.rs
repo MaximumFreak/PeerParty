@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 use peerparty_vk_proto::dmabuf::{vk_color_space_to_dxgi, vk_format_to_dxgi};
 use peerparty_vk_proto::vk_dispatch::FastQueueSlot;
 use peerparty_vk_proto::vk_swapchain::{
-    AcquireAttempt, AcquireDriver, drive_acquire, merge_present_result,
+    AcquireAttempt, AcquireDriver, PresentWaitChain, drive_acquire, empty_signal_submit_info,
+    merge_present_result,
 };
 
 use crate::capture::{
@@ -459,21 +460,7 @@ pub(super) unsafe fn signal_acquire_sync(
             q
         }
     };
-    let submit_info = vk::VkSubmitInfo {
-        s_type: vk::VK_STRUCTURE_TYPE_SUBMIT_INFO,
-        p_next: ptr::null(),
-        wait_semaphore_count: 0,
-        p_wait_semaphores: ptr::null(),
-        p_wait_dst_stage_mask: ptr::null(),
-        command_buffer_count: 0,
-        p_command_buffers: ptr::null(),
-        signal_semaphore_count: u32::from(semaphore != 0),
-        p_signal_semaphores: if semaphore != 0 {
-            &semaphore
-        } else {
-            ptr::null()
-        },
-    };
+    let submit_info = empty_signal_submit_info(&semaphore);
     let qlock = state.queue_lock(queue);
     let _qguard = qlock.lock();
     if semaphore != 0 {
@@ -1253,12 +1240,15 @@ ffi_fn! {
             let qlock = submit_qlock.unwrap_or_else(|| state.queue_lock(queue));
             let mut overall_res = vk::VK_SUCCESS;
             let mut pace_ring: Option<Arc<PaceRing>> = None;
-            let mut orig_waits_consumed = false;
-            let mut carry_wait_sem: Option<vk::VkSemaphore> = None;
+            let mut wait_chain = PresentWaitChain::new(
+                present_info.wait_semaphore_count,
+                present_info.p_wait_semaphores,
+            );
             let has_real = !real_indices.is_empty();
 
             for (v_pos, &(batch_i, sc, img_idx)) in virtual_items.iter().enumerate() {
-                let need_signal_sem = has_real || (v_pos + 1 < virtual_items.len());
+                let need_signal_sem =
+                    PresentWaitChain::needs_signal_sem(v_pos, virtual_items.len(), has_real);
                 let prep = {
                     let mut inner = state.inner.lock();
                     if let Some(SwapchainEntry::Virtual(vsc)) = inner.swapchains.get_mut(&sc) {
@@ -1269,14 +1259,8 @@ ffi_fn! {
                 };
 
                 let item_res = if let Some(prep) = prep {
-                    let carried = if orig_waits_consumed { carry_wait_sem.take() } else { None };
-                    let (wait_ptr, wait_cnt) = if !orig_waits_consumed {
-                        (present_info.p_wait_semaphores, present_info.wait_semaphore_count)
-                    } else if let Some(ref sem) = carried {
-                        (sem as *const vk::VkSemaphore, 1)
-                    } else {
-                        (ptr::null(), 0)
-                    };
+                    let step = wait_chain.begin_step();
+                    let (wait_cnt, wait_ptr) = step.waits();
                     let submit_res = {
                         let _qguard = qlock.lock();
                         record_and_submit_present(
@@ -1289,12 +1273,11 @@ ffi_fn! {
                             need_signal_sem,
                         )
                     };
-                    if submit_res.is_some() {
-                        orig_waits_consumed = true;
-                        if need_signal_sem {
-                            carry_wait_sem = Some(prep.done_semaphore);
-                        }
-                    }
+                    wait_chain.finish_step(
+                        step,
+                        submit_res.is_some(),
+                        need_signal_sem.then_some(prep.done_semaphore),
+                    );
                     let (res, ring) = finish_virtual_present(&state, sc, img_idx, submit_res);
                     if pace_ring.is_none() {
                         pace_ring = ring;
@@ -1321,6 +1304,8 @@ ffi_fn! {
                     .map(|&i| *present_info.p_image_indices.add(i))
                     .collect();
                 let mut real_results = vec![vk::VK_SUCCESS; real_indices.len()];
+                let real_step = wait_chain.begin_step();
+                let (wait_cnt, wait_ptr) = real_step.waits();
                 let mut sub_present = present_info;
                 sub_present.swapchain_count = real_scs.len() as u32;
                 sub_present.p_swapchains = real_scs.as_ptr();
@@ -1330,13 +1315,8 @@ ffi_fn! {
                 } else {
                     real_results.as_mut_ptr()
                 };
-                if let Some(ref sem) = carry_wait_sem {
-                    sub_present.wait_semaphore_count = 1;
-                    sub_present.p_wait_semaphores = sem;
-                } else if orig_waits_consumed {
-                    sub_present.wait_semaphore_count = 0;
-                    sub_present.p_wait_semaphores = ptr::null();
-                }
+                sub_present.wait_semaphore_count = wait_cnt;
+                sub_present.p_wait_semaphores = wait_ptr;
                 let real_res = {
                     let _qguard = qlock.lock();
                     next_present(queue, &sub_present)

@@ -22,11 +22,11 @@ use crate::vk_ffi::{
     VK_PIPELINE_STAGE_TRANSFER_BIT, VK_QUEUE_FAMILY_EXTERNAL, VK_QUEUE_FAMILY_IGNORED,
     VK_SHARING_MODE_CONCURRENT, VK_SHARING_MODE_EXCLUSIVE,
     VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO, VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-    VK_SUBOPTIMAL_KHR, VK_SUCCESS, VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR, VK_TIMEOUT,
-    VkBaseInStructure, VkExtent3D, VkFlags, VkFormat, VkImage, VkImageCopy,
-    VkImageFormatListCreateInfo, VkImageMemoryBarrier, VkImageSubresourceLayers,
-    VkImageSubresourceRange, VkOffset3D, VkPhysicalDeviceMemoryProperties, VkResult,
-    VkSwapchainKHR, raw,
+    VK_STRUCTURE_TYPE_SUBMIT_INFO, VK_SUBOPTIMAL_KHR, VK_SUCCESS,
+    VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR, VK_TIMEOUT, VkBaseInStructure, VkExtent3D, VkFlags,
+    VkFormat, VkImage, VkImageCopy, VkImageFormatListCreateInfo, VkImageMemoryBarrier,
+    VkImageSubresourceLayers, VkImageSubresourceRange, VkOffset3D,
+    VkPhysicalDeviceMemoryProperties, VkResult, VkSemaphore, VkSubmitInfo, VkSwapchainKHR, raw,
 };
 
 /// Base value for synthetic non-null `VkSwapchainKHR` handles owned by PeerParty (`"PPVS"`).
@@ -430,6 +430,197 @@ impl CaptureCopyBarriers {
                 to_raw_image_barrier(&self.after[1]),
             ],
         )
+    }
+}
+
+/// Pre-copy and post-copy `VkImageMemoryBarrier` pair for CPU readback copies
+/// (`PRESENT_SRC_KHR -> TRANSFER_SRC_OPTIMAL` before `vkCmdCopyImageToBuffer`, and
+/// `TRANSFER_SRC_OPTIMAL -> PRESENT_SRC_KHR` after).
+pub struct ReadbackCopyBarriers {
+    pub before: VkImageMemoryBarrier,
+    pub after: VkImageMemoryBarrier,
+}
+
+impl ReadbackCopyBarriers {
+    /// Builds the pre-copy and post-copy image barriers for reading back `src_image`.
+    pub fn new(src_image: VkImage) -> Self {
+        let range = color_subresource_range();
+        let before = VkImageMemoryBarrier {
+            s_type: VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            p_next: std::ptr::null(),
+            src_access_mask: 0,
+            dst_access_mask: VK_ACCESS_TRANSFER_READ_BIT,
+            old_layout: VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+            new_layout: VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            src_queue_family_index: VK_QUEUE_FAMILY_IGNORED,
+            dst_queue_family_index: VK_QUEUE_FAMILY_IGNORED,
+            image: src_image,
+            subresource_range: range,
+        };
+        let after = VkImageMemoryBarrier {
+            s_type: VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            p_next: std::ptr::null(),
+            src_access_mask: VK_ACCESS_TRANSFER_READ_BIT,
+            dst_access_mask: 0,
+            old_layout: VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            new_layout: VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+            src_queue_family_index: VK_QUEUE_FAMILY_IGNORED,
+            dst_queue_family_index: VK_QUEUE_FAMILY_IGNORED,
+            image: src_image,
+            subresource_range: range,
+        };
+        Self { before, after }
+    }
+
+    /// Converts both barriers to `vk_ffi::raw::ImageBarrier` for `hook_video`.
+    pub fn to_raw(&self) -> (raw::ImageBarrier, raw::ImageBarrier) {
+        (
+            to_raw_image_barrier(&self.before),
+            to_raw_image_barrier(&self.after),
+        )
+    }
+}
+
+/// Builds an empty `VkSubmitInfo` that only signals `signal_semaphore` (when non-zero),
+/// used by virtual swapchain `vkAcquireNextImageKHR` to satisfy Vulkan semaphore/fence
+/// signaling semantics on the presenting queue.
+pub fn empty_signal_submit_info(signal_semaphore: &VkSemaphore) -> VkSubmitInfo {
+    let has_sem = *signal_semaphore != 0;
+    VkSubmitInfo {
+        s_type: VK_STRUCTURE_TYPE_SUBMIT_INFO,
+        p_next: std::ptr::null(),
+        wait_semaphore_count: 0,
+        p_wait_semaphores: std::ptr::null(),
+        p_wait_dst_stage_mask: std::ptr::null(),
+        command_buffer_count: 0,
+        p_command_buffers: std::ptr::null(),
+        signal_semaphore_count: u32::from(has_sem),
+        p_signal_semaphores: if has_sem {
+            signal_semaphore as *const VkSemaphore
+        } else {
+            std::ptr::null()
+        },
+    }
+}
+
+/// Compact `vk_ffi::raw::SubmitInfo` equivalent of [`empty_signal_submit_info`] for
+/// `hook_video`.
+pub fn empty_signal_raw_submit_info(signal_semaphore: &VkSemaphore) -> raw::SubmitInfo {
+    let has_sem = *signal_semaphore != 0;
+    raw::SubmitInfo {
+        s_type: VK_STRUCTURE_TYPE_SUBMIT_INFO,
+        next: 0,
+        wait_count: 0,
+        waits: std::ptr::null(),
+        stages: std::ptr::null(),
+        cmd_count: 0,
+        cmds: std::ptr::null(),
+        signal_count: u32::from(has_sem),
+        signals: if has_sem {
+            signal_semaphore as *const VkSemaphore
+        } else {
+            std::ptr::null()
+        },
+    }
+}
+
+/// Tracks wait-semaphore consumption and chaining across mixed virtual + real
+/// `vkQueuePresentKHR` batches so the game's original wait semaphores are consumed
+/// exactly once and downstream swapchains in the same batch serialize behind the
+/// previous item's `done_semaphore`.
+pub struct PresentWaitChain {
+    orig_wait_count: u32,
+    orig_waits: *const VkSemaphore,
+    orig_consumed: bool,
+    carry_sem: Option<VkSemaphore>,
+}
+
+/// Stack-owned wait-semaphore state for a single step in a [`PresentWaitChain`].
+/// Keep this value alive for the duration of the step so [`Self::waits`] remains valid.
+pub struct PresentWaitStep {
+    orig_wait_count: u32,
+    orig_waits: *const VkSemaphore,
+    orig_consumed: bool,
+    carried: Option<VkSemaphore>,
+}
+
+impl PresentWaitStep {
+    /// Returns `(wait_semaphore_count, p_wait_semaphores)` for this step.
+    /// The returned pointer is valid as long as `self` (and the original present info)
+    /// remain alive and unmoved.
+    pub fn waits(&self) -> (u32, *const VkSemaphore) {
+        if !self.orig_consumed {
+            if self.orig_waits.is_null() {
+                (0, std::ptr::null())
+            } else {
+                (self.orig_wait_count, self.orig_waits)
+            }
+        } else if let Some(ref sem) = self.carried {
+            (1, sem as *const VkSemaphore)
+        } else {
+            (0, std::ptr::null())
+        }
+    }
+
+    /// Returns `true` if the game's original wait semaphores were already consumed by an
+    /// earlier step.
+    pub fn orig_consumed(&self) -> bool {
+        self.orig_consumed
+    }
+}
+
+impl PresentWaitChain {
+    /// Creates a new wait-semaphore chain for a present batch with `orig_wait_count`
+    /// semaphores at `orig_waits`.
+    pub fn new(orig_wait_count: u32, orig_waits: *const VkSemaphore) -> Self {
+        Self {
+            orig_wait_count,
+            orig_waits,
+            orig_consumed: false,
+            carry_sem: None,
+        }
+    }
+
+    /// Returns `true` when the `v_pos`-th virtual swapchain (of `virtual_count`) must
+    /// signal a `done_semaphore` for a subsequent virtual or real swapchain in the batch.
+    #[inline]
+    pub const fn needs_signal_sem(v_pos: usize, virtual_count: usize, has_real: bool) -> bool {
+        has_real || (v_pos + 1 < virtual_count)
+    }
+
+    /// Begins the next step in the batch, taking ownership of any carried semaphore.
+    pub fn begin_step(&mut self) -> PresentWaitStep {
+        let carried = if self.orig_consumed {
+            self.carry_sem.take()
+        } else {
+            None
+        };
+        PresentWaitStep {
+            orig_wait_count: self.orig_wait_count,
+            orig_waits: self.orig_waits,
+            orig_consumed: self.orig_consumed,
+            carried,
+        }
+    }
+
+    /// Completes a step started by [`Self::begin_step`].
+    ///
+    /// - When `consumed` is `true`, marks the original wait semaphores consumed and
+    ///   carries `next_sem` forward to the next step.
+    /// - When `consumed` is `false`, preserves any previously carried semaphore so a
+    ///   failed or skipped swapchain never drops synchronization for later items.
+    pub fn finish_step(
+        &mut self,
+        step: PresentWaitStep,
+        consumed: bool,
+        next_sem: Option<VkSemaphore>,
+    ) {
+        if consumed {
+            self.orig_consumed = true;
+            self.carry_sem = next_sem;
+        } else if step.carried.is_some() {
+            self.carry_sem = step.carried;
+        }
     }
 }
 
@@ -2500,5 +2691,180 @@ mod tests {
         assert_eq!(d_fail_sync.sync_calls, vec![(5, 0xBEEF, 0)]);
         assert_eq!(d_fail_sync.cancelled, vec![1]);
         assert_eq!(out, 77);
+    }
+
+    #[test]
+    fn readback_copy_barriers_and_empty_signal_submit_helpers() {
+        let rb = ReadbackCopyBarriers::new(0x5555);
+        assert_eq!(rb.before.old_layout, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+        assert_eq!(rb.before.new_layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        assert_eq!(rb.before.src_access_mask, 0);
+        assert_eq!(rb.before.dst_access_mask, VK_ACCESS_TRANSFER_READ_BIT);
+        assert_eq!(rb.before.src_queue_family_index, VK_QUEUE_FAMILY_IGNORED);
+        assert_eq!(rb.before.dst_queue_family_index, VK_QUEUE_FAMILY_IGNORED);
+        assert_eq!(rb.before.image, 0x5555);
+
+        assert_eq!(rb.after.old_layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        assert_eq!(rb.after.new_layout, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+        assert_eq!(rb.after.src_access_mask, VK_ACCESS_TRANSFER_READ_BIT);
+        assert_eq!(rb.after.dst_access_mask, 0);
+        assert_eq!(rb.after.image, 0x5555);
+
+        let (raw_before, raw_after) = rb.to_raw();
+        assert_eq!(raw_before.old_layout, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+        assert_eq!(raw_before.new_layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        assert_eq!(raw_before.dst_access, VK_ACCESS_TRANSFER_READ_BIT);
+        assert_eq!(raw_after.old_layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        assert_eq!(raw_after.new_layout, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+        assert_eq!(raw_after.src_access, VK_ACCESS_TRANSFER_READ_BIT);
+
+        let sem = 0xCAFEu64;
+        let si = empty_signal_submit_info(&sem);
+        assert_eq!(si.s_type, VK_STRUCTURE_TYPE_SUBMIT_INFO);
+        assert_eq!(si.wait_semaphore_count, 0);
+        assert_eq!(si.command_buffer_count, 0);
+        assert_eq!(si.signal_semaphore_count, 1);
+        assert_eq!(si.p_signal_semaphores, &sem as *const u64);
+
+        let raw_si = empty_signal_raw_submit_info(&sem);
+        assert_eq!(raw_si.s_type, VK_STRUCTURE_TYPE_SUBMIT_INFO);
+        assert_eq!(raw_si.signal_count, 1);
+        assert_eq!(raw_si.signals, &sem as *const u64);
+
+        let zero = 0u64;
+        let si_zero = empty_signal_submit_info(&zero);
+        assert_eq!(si_zero.signal_semaphore_count, 0);
+        assert!(si_zero.p_signal_semaphores.is_null());
+        let raw_zero = empty_signal_raw_submit_info(&zero);
+        assert_eq!(raw_zero.signal_count, 0);
+        assert!(raw_zero.signals.is_null());
+    }
+
+    #[test]
+    fn present_wait_chain_handles_mixed_batches_and_failure_preservation() {
+        assert!(PresentWaitChain::needs_signal_sem(0, 2, false));
+        assert!(!PresentWaitChain::needs_signal_sem(1, 2, false));
+        assert!(PresentWaitChain::needs_signal_sem(0, 1, true));
+        assert!(PresentWaitChain::needs_signal_sem(1, 2, true));
+
+        let orig = [10u64, 20u64];
+        let mut chain = PresentWaitChain::new(2, orig.as_ptr());
+
+        // Step 0 fails before consuming waits -> original waits remain intact for Step 1.
+        let s0 = chain.begin_step();
+        assert!(!s0.orig_consumed());
+        assert_eq!(s0.waits(), (2, orig.as_ptr()));
+        chain.finish_step(s0, false, None);
+
+        // Step 1 consumes original waits and produces done_sem = 100.
+        let s1 = chain.begin_step();
+        assert!(!s1.orig_consumed());
+        assert_eq!(s1.waits(), (2, orig.as_ptr()));
+        chain.finish_step(s1, true, Some(100));
+
+        // Step 2 receives carried sem 100, fails without consuming -> sem 100 is preserved!
+        let s2 = chain.begin_step();
+        assert!(s2.orig_consumed());
+        let (cnt2, ptr2) = s2.waits();
+        assert_eq!(cnt2, 1);
+        assert_eq!(unsafe { *ptr2 }, 100);
+        chain.finish_step(s2, false, None);
+
+        // Trailing real swapchain still receives carried sem 100.
+        let s_real = chain.begin_step();
+        assert!(s_real.orig_consumed());
+        let (cnt_r, ptr_r) = s_real.waits();
+        assert_eq!(cnt_r, 1);
+        assert_eq!(unsafe { *ptr_r }, 100);
+        chain.finish_step(s_real, true, None);
+
+        // After final step with next_sem = None, subsequent steps see (0, null).
+        let s_empty = chain.begin_step();
+        assert!(s_empty.orig_consumed());
+        assert_eq!(s_empty.waits(), (0, ptr::null()));
+
+        // Null original pointer yields (0, null) even when orig_wait_count > 0.
+        let mut null_chain = PresentWaitChain::new(3, ptr::null());
+        let sn = null_chain.begin_step();
+        assert_eq!(sn.waits(), (0, ptr::null()));
+    }
+
+    #[test]
+    fn resize_recreation_suboptimal_monotonicity_and_queue_family_migration() {
+        // Old swapchain starts Optimal on queue family 0, goes Suboptimal, then migrates
+        // to queue family 1, then retires on resize while a slot is still acquired.
+        let mut old_sc: VirtualSwapchainCore<u64, u64, u64> = VirtualSwapchainCore::new(
+            vec![100, 101, 102],
+            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+            false,
+        );
+        let mut pool_backend = MockPoolBackend::new();
+
+        // Acquire & present slot 0 on queue family 0.
+        let s0 = old_sc.try_acquire(false, |_| false, |_| false).unwrap();
+        assert_eq!(s0, 0);
+        let plan0 = old_sc
+            .prepare_present(&mut pool_backend, s0, 0, 0xA0, false)
+            .unwrap();
+        assert_eq!(old_sc.cmd_pool_family(), Some(0));
+        assert_eq!(plan0.image, 100);
+        old_sc.complete_present(s0, true, true, false);
+        assert_eq!(old_sc.present_seq(), 1);
+
+        // Mark suboptimal (e.g., late HostCaps or surface resize hint) -> VK_SUBOPTIMAL_KHR.
+        old_sc.mark_suboptimal();
+        assert!(old_sc.is_suboptimal());
+        assert_eq!(old_sc.status(), SwapchainStatus::Suboptimal);
+        assert_eq!(old_sc.status().vk_result(), VK_SUBOPTIMAL_KHR);
+
+        // Acquire slot 1 and migrate present to queue family 1: old pool on family 0 must be
+        // destroyed with slot 0 listed in pending_gpu_slots, and gpu_pending cleared.
+        let s1 = old_sc.try_acquire(false, |_| false, |_| false).unwrap();
+        assert_eq!(s1, 1);
+        let plan1 = old_sc
+            .prepare_present(&mut pool_backend, s1, 1, 0xB1, false)
+            .unwrap();
+        assert_eq!(old_sc.cmd_pool_family(), Some(1));
+        assert_eq!(plan1.queue_family, 1);
+        assert_eq!(pool_backend.destroyed.len(), 1);
+        assert_eq!(pool_backend.destroyed[0].1, vec![0]);
+        assert!(!old_sc.slot(0).unwrap().gpu_pending);
+        old_sc.complete_present(s1, true, true, true);
+
+        // Acquire slot 2, then resize retires old_sc before slot 2 is presented.
+        let s2 = old_sc.try_acquire(false, |_| false, |_| false).unwrap();
+        assert_eq!(s2, 2);
+        old_sc.retire();
+        assert!(old_sc.is_retired());
+        assert!(!old_sc.is_suboptimal());
+        assert_eq!(old_sc.status(), SwapchainStatus::OutOfDate);
+        // mark_suboptimal after retire must remain OutOfDate.
+        old_sc.mark_suboptimal();
+        assert_eq!(old_sc.status(), SwapchainStatus::OutOfDate);
+        // check_presentable clears acquired on s2 and returns false.
+        assert!(!old_sc.check_presentable(s2, false));
+        assert!(!old_sc.slot(s2).unwrap().acquired);
+        assert!(old_sc.try_acquire(false, |_| false, |_| false).is_none());
+
+        // New swapchain created for resized extent starts cleanly at slot 0, seq 0, Optimal.
+        let mut new_sc: VirtualSwapchainCore<u64, u64, u64> = VirtualSwapchainCore::new(
+            vec![200, 201, 202],
+            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+            false,
+        );
+        assert_eq!(new_sc.status(), SwapchainStatus::Optimal);
+        assert_eq!(new_sc.present_seq(), 0);
+        let ns0 = new_sc.try_acquire(false, |_| false, |_| false).unwrap();
+        assert_eq!(ns0, 0);
+
+        // Pool creation failure during prepare_present cancels acquired cleanly.
+        pool_backend.fail_create = true;
+        assert!(
+            new_sc
+                .prepare_present(&mut pool_backend, ns0, 0, 0xA0, false)
+                .is_none()
+        );
+        assert!(!new_sc.slot(ns0).unwrap().acquired);
+        assert_eq!(new_sc.present_seq(), 0);
     }
 }
