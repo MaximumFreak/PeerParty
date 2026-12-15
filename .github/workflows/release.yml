@@ -109,11 +109,14 @@ jobs:
           shared-key: release-win-dev-workspace
           cache-workspace-crates: true
 
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@nextest
+
       - name: Run workspace tests
         shell: pwsh
         env:
           PEERPARTY_HOOKS: none
-        run: cargo test --workspace --locked -- --test-threads=1
+        run: cargo nextest run --profile ci --locked --workspace
 
   build-hook-x64:
     name: Release Windows Hook (x64)
