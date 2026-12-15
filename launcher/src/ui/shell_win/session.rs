@@ -126,11 +126,12 @@ pub(super) fn start_inprocess_session(
         staggered,
         Instant::now(),
     )));
+    let handed_app = Arc::new(Mutex::new(handed_app));
     match spawn_session_thread(
         env.hwnd as usize,
         launch_meta.clone(),
         tx,
-        handed_app,
+        Arc::clone(&handed_app),
         (key, name, args, split_players),
     ) {
         Ok(handle) => Some(ActiveSession {
@@ -141,7 +142,7 @@ pub(super) fn start_inprocess_session(
             join: Some(handle),
         }),
         Err(e) => {
-            rollback_failed_session_start(env, ctx, app_slot, e);
+            rollback_failed_session_start(env, ctx, app_slot, handed_app.lock().take(), e);
             None
         }
     }
@@ -151,14 +152,14 @@ fn spawn_session_thread(
     hwnd_raw: usize,
     t_meta: Arc<Mutex<LaunchMeta>>,
     tx: std::sync::mpsc::Sender<SessionOutcome>,
-    handed_app: Option<Box<App>>,
+    handed_app: Arc<Mutex<Option<Box<App>>>>,
     initial: (String, String, Vec<String>, u8),
 ) -> std::io::Result<std::thread::JoinHandle<()>> {
     let (mut cur_key, mut cur_name, mut cur_args, mut cur_players) = initial;
     std::thread::Builder::new()
         .name("peerparty-session".into())
         .spawn(move || {
-            let handoff = crate::host::SessionHandoff::enter(handed_app);
+            let handoff = crate::host::SessionHandoff::enter(handed_app.lock().take());
             let mut cur_started_wall = SystemTime::now();
             let mut cur_started = Instant::now();
             let mut res;
@@ -218,6 +219,7 @@ fn rollback_failed_session_start(
     env: &SessionEnv<'_>,
     ctx: &egui::Context,
     app_slot: &mut Option<Box<App>>,
+    returned_app: Option<Box<App>>,
     err: std::io::Error,
 ) {
     crate::host::set_unified_shell_mode(false);
@@ -229,8 +231,11 @@ fn rollback_failed_session_start(
         dwm_flush();
         set_dwm_transitions_disabled(env.hwnd, false);
     }
-    let mut app = Box::new(App::new(ctx.clone(), Settings::load()));
-    app.enable_inprocess_split();
+    let mut app = returned_app.unwrap_or_else(|| {
+        let mut fresh = Box::new(App::new(ctx.clone(), Settings::load()));
+        fresh.enable_inprocess_split();
+        fresh
+    });
     app.detach_embedded();
     app.say(format!("Failed to start session thread: {err}"), false);
     *app_slot = Some(app);

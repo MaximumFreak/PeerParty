@@ -132,7 +132,15 @@ impl<T: EmbeddedApp + Send + 'static> EmbeddedAppObject for T {
 /// Typed handle delegating [`EmbeddedAppObject`] calls to a caller-owned `Box<A>` stored
 /// inside a [`SessionHandoff`], allowing `SessionHost` to borrow the live desktop `App`
 /// across one or more in-process sessions without `Box<dyn Any>` downcasting.
-struct SharedEmbeddedApp<A>(Arc<Mutex<Option<Box<A>>>>);
+struct SharedEmbeddedApp<A: EmbeddedApp + Send + 'static>(Arc<Mutex<Option<Box<A>>>>);
+
+impl<A: EmbeddedApp + Send + 'static> Drop for SharedEmbeddedApp<A> {
+    fn drop(&mut self) {
+        if let Some(app) = self.0.lock().as_mut() {
+            app.detach_embedded();
+        }
+    }
+}
 
 impl<A: EmbeddedApp + Send + 'static> EmbeddedAppObject for SharedEmbeddedApp<A> {
     fn attach_embedded(&mut self, ctx: egui::Context, live_session: bool) {
@@ -367,9 +375,14 @@ impl<A: EmbeddedApp + Send + 'static> SessionHandoff<A> {
 
 impl<A: EmbeddedApp + Send + 'static> Drop for SessionHandoff<A> {
     fn drop(&mut self) {
+        let prev = self.prev.take();
+        let is_outermost = prev.is_none();
         ACTIVE_HANDOFF.with(|cell| {
-            *cell.borrow_mut() = self.prev.take();
+            *cell.borrow_mut() = prev;
         });
+        if is_outermost {
+            peerparty_launcher_rt::shell_state::set_pending_split_switch(false);
+        }
     }
 }
 
@@ -500,6 +513,7 @@ mod tests {
     struct MockApp {
         count: usize,
         rescans: usize,
+        detaches: usize,
     }
 
     impl EmbeddedApp for MockApp {
@@ -507,13 +521,16 @@ mod tests {
             Self {
                 count: 7,
                 rescans: 0,
+                detaches: 0,
             }
         }
         fn version_tag() -> String {
             "mock-1.0".into()
         }
         fn attach_embedded(&mut self, _ctx: egui::Context, _live_session: bool) {}
-        fn detach_embedded(&mut self) {}
+        fn detach_embedded(&mut self) {
+            self.detaches += 1;
+        }
         fn sync_prefs_from_host(&mut self, _prefs: &Prefs) {}
         fn step_embedded(&mut self, _ctx: &egui::Context) -> bool {
             false
@@ -598,6 +615,7 @@ mod tests {
         let handoff = SessionHandoff::enter(Some(Box::new(MockApp {
             count: 42,
             rescans: 0,
+            detaches: 0,
         })));
         assert_eq!(DynEmbeddedApp::version_tag(), "mock-1.0");
 
@@ -628,6 +646,29 @@ mod tests {
         let returned = handoff.into_app().expect("typed app should be reclaimed");
         assert_eq!(returned.count, 42);
         assert_eq!(returned.rescans, 2);
+        assert_eq!(returned.detaches, 2);
         assert!(take_handoff_app().is_none());
+    }
+
+    #[test]
+    fn session_handoff_drop_clears_pending_split_switch_flag() {
+        {
+            let _handoff = SessionHandoff::enter(Some(Box::new(MockApp {
+                count: 1,
+                rescans: 0,
+                detaches: 0,
+            })));
+            peerparty_launcher_rt::shell_state::set_pending_split_switch(true);
+            assert!(peerparty_launcher_rt::shell_state::has_pending_split_switch());
+        }
+        assert!(
+            !peerparty_launcher_rt::shell_state::has_pending_split_switch(),
+            "dropping SessionHandoff without take_pending_switch must clear pending_split_switch"
+        );
+        assert!(take_handoff_app().is_none());
+        assert_eq!(
+            DynEmbeddedApp::version_tag(),
+            NoopEmbeddedApp::version_tag()
+        );
     }
 }
