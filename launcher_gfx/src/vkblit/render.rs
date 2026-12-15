@@ -2,8 +2,8 @@
 
 use super::*;
 pub(super) use crate::frame_plan::{
-    PaneSnapshot, PartialCompositeInput, PartialPlan, TargetHistory, should_skip_clear,
-    should_use_pane_in_pass,
+    PaneSnapshot, PartialCompositeInput, PartialPlan, TargetHistory,
+    pane_quad_rects as pane_quad_push_rects, should_skip_clear, should_use_pane_in_pass,
 };
 
 /// Decides whether `target` can preserve clean panes via `LOAD_OP_LOAD` (or skip the
@@ -29,25 +29,6 @@ pub(super) fn plan_partial_composite(
         },
         dirty_flags,
     )
-}
-
-fn image_barrier(image: u64, old: u32, new: u32, src_acc: u32, dst_acc: u32) -> ImageBarrier {
-    ImageBarrier {
-        s_type: 45,
-        next: 0,
-        src_access: src_acc,
-        dst_access: dst_acc,
-        old_layout: old,
-        new_layout: new,
-        src_family: IGNORED,
-        dst_family: IGNORED,
-        image,
-        aspect: 1,
-        base_mip: 0,
-        mips: 1,
-        base_layer: 0,
-        layers: 1,
-    }
 }
 
 struct GpuPassTarget {
@@ -490,7 +471,7 @@ impl Blitter {
                 self.drawn_scratch.push((i, false));
             }
         }
-        self.drawn_scratch.sort_by_key(|&(i, _)| (panes[i].z, i));
+        crate::frame_plan::sort_pane_order(&mut self.drawn_scratch, |&(i, _)| (panes[i].z, i));
 
         self.pane_snapshots_scratch.clear();
         let mut keep_len = 0usize;
@@ -832,8 +813,6 @@ impl Blitter {
         if self.drawn_scratch.is_empty() {
             return;
         }
-        let inv_w = 2.0 / pass_target.size.0 as f32;
-        let inv_h = 2.0 / pass_target.size.1 as f32;
         unsafe { (g.f.bind_pipeline)(cmd, 0, pass_target.passes.opaque_pipe) };
         for (k, &(i, is_dmabuf)) in self.drawn_scratch.iter().enumerate() {
             if !should_use_pane_in_pass(partial_plan, &self.dirty_flags_scratch, k) {
@@ -845,25 +824,10 @@ impl Blitter {
                 continue;
             };
             let d = panes[i].dest;
-            let x0 = d.x as f32 * inv_w - 1.0;
-            let y0 = d.y as f32 * inv_h - 1.0;
-            let x1 = (d.x + d.width as i32) as f32 * inv_w - 1.0;
-            let y1 = (d.y + d.height as i32) as f32 * inv_h - 1.0;
+            let raw_ndc = crate::frame_plan::pane_dest_ndc(d, pass_target.size);
             let uv = panes[i].uv;
-            let (dest_ndc, uv_rect) =
-                pane_quad_push_rects([x0, y0, x1, y1], uv, panes[i].rotation, y_flip);
-            let src_inv = [
-                if src_size.0 > 0 {
-                    1.0 / src_size.0 as f32
-                } else {
-                    0.0
-                },
-                if src_size.1 > 0 {
-                    1.0 / src_size.1 as f32
-                } else {
-                    0.0
-                },
-            ];
+            let (dest_ndc, uv_rect) = pane_quad_push_rects(raw_ndc, uv, panes[i].rotation, y_flip);
+            let src_inv = crate::frame_plan::texel_step(src_size);
             let sharpen =
                 cas_strength_for_pane(uv, src_size, d, panes[i].sharpen, panes[i].rotation);
             let push = Push {
@@ -896,13 +860,18 @@ impl Blitter {
         ov_set: u64,
         ov: &OverlayPixels,
     ) {
-        let inv_w = 2.0 / pass_target.size.0 as f32;
-        let inv_h = 2.0 / pass_target.size.1 as f32;
         // Draw overlay at 1:1 pixels anchored at top-left (matching legacy CPU blend).
-        let x1 = ov.width as f32 * inv_w - 1.0;
-        let y1 = ov.height as f32 * inv_h - 1.0;
+        let dest_ndc = crate::frame_plan::pane_dest_ndc(
+            PaneRect {
+                x: 0,
+                y: 0,
+                width: ov.width,
+                height: ov.height,
+            },
+            pass_target.size,
+        );
         let push = Push {
-            dest_ndc: [-1.0, -1.0, x1, y1],
+            dest_ndc,
             uv_rect: [0.0, 0.0, 1.0, 1.0],
             src_inv: [0.0, 0.0],
             sharpen: 0.0,
@@ -946,7 +915,7 @@ impl Blitter {
                 drawn.push(i);
             }
         }
-        drawn.sort_by_key(|&i| (panes[i].z, i));
+        crate::frame_plan::sort_pane_order(&mut drawn, |&i| (panes[i].z, i));
 
         let slot = self.slot;
         let cmd = self.cmds[slot];
@@ -992,22 +961,6 @@ impl Blitter {
             }
 
             let fx = &self.fx;
-            let bar = |image, old, new, src, dst_acc| ImageBarrier {
-                s_type: 45,
-                next: 0,
-                src_access: src,
-                dst_access: dst_acc,
-                old_layout: old,
-                new_layout: new,
-                src_family: IGNORED,
-                dst_family: IGNORED,
-                image,
-                aspect: 1,
-                base_mip: 0,
-                mips: 1,
-                base_layer: 0,
-                layers: 1,
-            };
             unsafe {
                 (fx.reset_cmd)(cmd, 0);
                 let begin: [usize; 4] = [42, 0, 0x1, 0];
@@ -1022,7 +975,7 @@ impl Blitter {
                     0,
                     0,
                     1,
-                    &bar(target, layout, TRANSFER_DST, 0, 0x1000),
+                    &image_barrier(target, layout, TRANSFER_DST, 0, 0x1000),
                 );
                 let region = BufferImageCopy::color_2d(0, 0, 0, size.0, size.1);
                 (fx.copy_to_image)(cmd, stage_buf, target, TRANSFER_DST, 1, &region);
@@ -1041,29 +994,13 @@ impl Blitter {
                     0,
                     0,
                     1,
-                    &bar(target, TRANSFER_DST, final_layout, 0x1000, to),
+                    &image_barrier(target, TRANSFER_DST, final_layout, 0x1000, to),
                 );
             }
             return drawn;
         }
 
         let fx = &self.fx;
-        let bar = |image, old, new, src, dst| ImageBarrier {
-            s_type: 45,
-            next: 0,
-            src_access: src,
-            dst_access: dst,
-            old_layout: old,
-            new_layout: new,
-            src_family: IGNORED,
-            dst_family: IGNORED,
-            image,
-            aspect: 1,
-            base_mip: 0,
-            mips: 1,
-            base_layer: 0,
-            layers: 1,
-        };
         let range: [u32; 5] = [1, 0, 1, 0, 1];
         unsafe {
             (fx.reset_cmd)(cmd, 0);
@@ -1079,7 +1016,7 @@ impl Blitter {
                 0,
                 0,
                 1,
-                &bar(target, layout, TRANSFER_DST, 0, 0x1000),
+                &image_barrier(target, layout, TRANSFER_DST, 0, 0x1000),
             );
             (fx.clear)(cmd, target, TRANSFER_DST, &[0.0, 0.0, 0.0, 1.0], 1, &range);
         }
@@ -1100,7 +1037,7 @@ impl Blitter {
                         0,
                         0,
                         1,
-                        &bar(p.image, p.layout, TRANSFER_DST, 0, 0x1000),
+                        &image_barrier(p.image, p.layout, TRANSFER_DST, 0, 0x1000),
                     );
                     let region = BufferImageCopy::color_2d(0, 0, 0, w, h);
                     (fx.copy_to_image)(
@@ -1121,18 +1058,17 @@ impl Blitter {
                         0,
                         0,
                         1,
-                        &bar(p.image, TRANSFER_DST, TRANSFER_SRC, 0x1000, 0x800),
+                        &image_barrier(p.image, TRANSFER_DST, TRANSFER_SRC, 0x1000, 0x800),
                     );
                     p.layout = TRANSFER_SRC;
                     p.copied = true;
                 }
-                let d = panes[i].dest;
-                let (x0, y0) = (d.x.clamp(0, size.0 as i32), d.y.clamp(0, size.1 as i32));
-                let x1 = d.x.saturating_add(d.width as i32).clamp(x0, size.0 as i32);
-                let y1 = d.y.saturating_add(d.height as i32).clamp(y0, size.1 as i32);
-                if x1 <= x0 || y1 <= y0 {
+                let Some([x0, y0, x1, y1]) =
+                    crate::geometry::clamp_rect_to_bounds(panes[i].dest, size)
+                else {
                     continue;
-                }
+                };
+                let (x0, y0, x1, y1) = (x0 as i32, y0 as i32, x1 as i32, y1 as i32);
                 let uv = panes[i].uv;
                 let sx0 = (uv[0].clamp(0.0, 1.0) * w as f32).round() as i32;
                 let sy0 = (uv[1].clamp(0.0, 1.0) * h as f32).round() as i32;
@@ -1173,7 +1109,7 @@ impl Blitter {
                 0,
                 0,
                 1,
-                &bar(target, TRANSFER_DST, final_layout, 0x1000, to),
+                &image_barrier(target, TRANSFER_DST, final_layout, 0x1000, to),
             );
         }
         drawn
@@ -1273,37 +1209,4 @@ impl Blitter {
         self.slot = (s + 1) % FRAMES;
         ok
     }
-}
-
-/// Computes `(dest_ndc, uv_rect)` push constants for `compositor.vert`.
-///
-/// When `y_flip` is `true` (bottom-up OpenGL DMA-BUF surface), vertically mirrors the
-/// sampled source image without modifying the precompiled SPIR-V shaders by remapping
-/// `uv_rect` to `[u0, 1 - v1, du, dv]` (keeping `du >= 0` and `dv >= 0` so `sample_cas`
-/// neighbor clamping stays valid) and swapping the destination NDC axis corresponding
-/// to source Y (`cull` is `VK_CULL_MODE_NONE`).
-pub(super) fn pane_quad_push_rects(
-    dest_ndc: [f32; 4],
-    uv: [f32; 4],
-    rotation: u8,
-    y_flip: bool,
-) -> ([f32; 4], [f32; 4]) {
-    let u0 = uv[0].clamp(0.0, 1.0);
-    let v0 = uv[1].clamp(0.0, 1.0);
-    let u1 = uv[2].clamp(0.0, 1.0);
-    let v1 = uv[3].clamp(0.0, 1.0);
-    let du = (u1 - u0).clamp(0.0, 1.0);
-    let dv = (v1 - v0).clamp(0.0, 1.0);
-    if !y_flip {
-        return (dest_ndc, [u0, v0, du, dv]);
-    }
-    let uv_rect = [u0, (1.0 - v1).clamp(0.0, 1.0), du, dv];
-    let flipped_ndc = if (rotation & 3) % 2 == 1 {
-        // 90° / 270° rotation: source vertical axis maps to screen X.
-        [dest_ndc[2], dest_ndc[1], dest_ndc[0], dest_ndc[3]]
-    } else {
-        // 0° / 180° rotation: source vertical axis maps to screen Y.
-        [dest_ndc[0], dest_ndc[3], dest_ndc[2], dest_ndc[1]]
-    };
-    (flipped_ndc, uv_rect)
 }

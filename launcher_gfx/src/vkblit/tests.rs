@@ -610,7 +610,7 @@ fn vulkan_egui_build_batches_clips_and_coalesces_meshes() {
     let mut verts = Vec::new();
     let mut indices = Vec::new();
     let mut batches = Vec::new();
-    super::egui::build_batches(&layer, (128, 128), &mut verts, &mut indices, &mut batches);
+    crate::gpu_egui::build_egui_batches(&layer, (128, 128), &mut verts, &mut indices, &mut batches);
 
     assert_eq!(verts.len(), 12, "3 visible quads * 4 vertices");
     assert_eq!(indices.len(), 18, "3 visible quads * 6 indices");
@@ -622,7 +622,8 @@ fn vulkan_egui_build_batches_clips_and_coalesces_meshes() {
     assert_eq!(batches[0].tex_id, tex0);
     assert_eq!(batches[0].index_start, 0);
     assert_eq!(batches[0].index_count, 12);
-    assert_eq!(batches[0].scissor, [0, 0, 128, 128]);
+    assert_eq!(batches[0].scissor.to_vk(), [0, 0, 128, 128]);
+    assert_eq!(batches[0].scissor.to_d3d11(), [0, 0, 128, 128]);
     assert_eq!(batches[1].tex_id, tex1);
     assert_eq!(batches[1].index_start, 12);
     assert_eq!(batches[1].index_count, 6);

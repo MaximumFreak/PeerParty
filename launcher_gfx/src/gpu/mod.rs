@@ -205,36 +205,7 @@ impl Drop for SharedSurface {
 /// Full-texture UV rectangle `[u0, v0, u1, v1]`.
 pub const FULL_UV: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 
-/// Maps Layer 1 game panes from full-monitor coordinates `[0..source_size]` into a
-/// zoomed-out stage rectangle `dest_rect` (`[x, y, w, h]` in swap-chain pixels) without
-/// ever resizing or sending `WM_SIZE` to running games.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct StageTransform {
-    pub source_size: (u32, u32),
-    pub dest_rect: [f32; 4],
-}
-
-impl StageTransform {
-    /// Maps a pane's full-monitor destination rect into the zoomed stage viewport.
-    pub fn map_rect(&self, d: PaneRect) -> PaneRect {
-        let (sw, sh) = (
-            self.source_size.0.max(1) as f32,
-            self.source_size.1.max(1) as f32,
-        );
-        let sx = self.dest_rect[2].max(1.0) / sw;
-        let sy = self.dest_rect[3].max(1.0) / sh;
-        let x0 = (self.dest_rect[0] + d.x as f32 * sx).round();
-        let y0 = (self.dest_rect[1] + d.y as f32 * sy).round();
-        let x1 = (self.dest_rect[0] + (d.x as f32 + d.width as f32) * sx).round();
-        let y1 = (self.dest_rect[1] + (d.y as f32 + d.height as f32) * sy).round();
-        PaneRect {
-            x: x0 as i32,
-            y: y0 as i32,
-            width: (x1 - x0).max(0.0) as u32,
-            height: (y1 - y0).max(0.0) as u32,
-        }
-    }
-}
+pub use crate::geometry::StageTransform;
 
 /// Premultiplied BGRA8 corner toast bitmap positioned inside a pane's un-zoomed rect.
 pub struct PaneToast {

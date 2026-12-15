@@ -101,7 +101,7 @@ impl Renderer {
         self.ctx.ps_set_sampler(0, Some(&self.sampler));
         self.order_scratch.clear();
         self.order_scratch.extend(0..panes.len());
-        self.order_scratch.sort_by_key(|&i| (panes[i].draw.z, i));
+        crate::frame_plan::sort_pane_order(&mut self.order_scratch, |&i| (panes[i].draw.z, i));
         self.drawn_scratch.clear();
         let order_len = self.order_scratch.len();
         for idx in 0..order_len {
@@ -193,69 +193,52 @@ impl Renderer {
         &self.drawn_scratch
     }
 
+    fn sync_pane_bitmap_tex(
+        &self,
+        src: Option<&Arc<PaneToast>>,
+        cache: &mut Option<ToastTex>,
+    ) -> Option<ComPtr<ID3D11ShaderResourceView>> {
+        let Some(bitmap) = src else {
+            *cache = None;
+            return None;
+        };
+        if let Some(cur) = cache.as_mut() {
+            if Arc::ptr_eq(&cur.src, bitmap) {
+                return Some(cur.srv.clone());
+            }
+            if cur.width == bitmap.width
+                && cur.height == bitmap.height
+                && self.update_dynamic_bgra_tex(&cur.tex, bitmap.width, bitmap.height, &bitmap.bgra)
+            {
+                cur.src = Arc::clone(bitmap);
+                return Some(cur.srv.clone());
+            }
+        }
+        let (tex, srv) = self.create_dynamic_bgra_tex(bitmap.width, bitmap.height, &bitmap.bgra)?;
+        let out = srv.clone();
+        *cache = Some(ToastTex {
+            srv,
+            tex,
+            width: bitmap.width,
+            height: bitmap.height,
+            src: Arc::clone(bitmap),
+        });
+        Some(out)
+    }
+
     /// Ensures `pane.toast_tex` matches `pane.draw.toast` and returns its SRV, reusing the
     /// underlying dynamic D3D11 texture via `WRITE_DISCARD` whenever dimensions match.
     pub(super) fn sync_toast_tex(
         &self,
         pane: &mut Pane,
     ) -> Option<ComPtr<ID3D11ShaderResourceView>> {
-        let Some(toast) = pane.draw.toast.as_ref() else {
-            pane.toast_tex = None;
-            return None;
-        };
-        if let Some(cur) = pane.toast_tex.as_mut() {
-            if Arc::ptr_eq(&cur.src, toast) {
-                return Some(cur.srv.clone());
-            }
-            if cur.width == toast.width
-                && cur.height == toast.height
-                && self.update_dynamic_bgra_tex(&cur.tex, toast.width, toast.height, &toast.bgra)
-            {
-                cur.src = Arc::clone(toast);
-                return Some(cur.srv.clone());
-            }
-        }
-        let (tex, srv) = self.create_dynamic_bgra_tex(toast.width, toast.height, &toast.bgra)?;
-        let out = srv.clone();
-        pane.toast_tex = Some(ToastTex {
-            srv,
-            tex,
-            width: toast.width,
-            height: toast.height,
-            src: Arc::clone(toast),
-        });
-        Some(out)
+        self.sync_pane_bitmap_tex(pane.draw.toast.as_ref(), &mut pane.toast_tex)
     }
 
     /// Ensures `pane.hud_tex` matches `pane.draw.hud` and returns its SRV, reusing the
     /// underlying dynamic D3D11 texture via `WRITE_DISCARD` whenever dimensions match.
     pub(super) fn sync_hud_tex(&self, pane: &mut Pane) -> Option<ComPtr<ID3D11ShaderResourceView>> {
-        let Some(hud) = pane.draw.hud.as_ref() else {
-            pane.hud_tex = None;
-            return None;
-        };
-        if let Some(cur) = pane.hud_tex.as_mut() {
-            if Arc::ptr_eq(&cur.src, hud) {
-                return Some(cur.srv.clone());
-            }
-            if cur.width == hud.width
-                && cur.height == hud.height
-                && self.update_dynamic_bgra_tex(&cur.tex, hud.width, hud.height, &hud.bgra)
-            {
-                cur.src = Arc::clone(hud);
-                return Some(cur.srv.clone());
-            }
-        }
-        let (tex, srv) = self.create_dynamic_bgra_tex(hud.width, hud.height, &hud.bgra)?;
-        let out = srv.clone();
-        pane.hud_tex = Some(ToastTex {
-            srv,
-            tex,
-            width: hud.width,
-            height: hud.height,
-            src: Arc::clone(hud),
-        });
-        Some(out)
+        self.sync_pane_bitmap_tex(pane.draw.hud.as_ref(), &mut pane.hud_tex)
     }
 
     /// Draws a pane's top-left performance HUD bitmap inside its pane rect in Layer 1.
@@ -335,18 +318,7 @@ impl Renderer {
             .om_set_blend_state(Some(&self.cursor_blend), &[0.0; 4], 0xffff_ffff);
         self.ctx.ps_set_shader(&self.cursor_ps);
         self.ctx.rs_set_state(Some(&self.raster_scissor));
-        let scissor = [
-            pane_clip.x.max(0),
-            pane_clip.y.max(0),
-            pane_clip
-                .x
-                .saturating_add(i32::try_from(pane_clip.width).unwrap_or(i32::MAX))
-                .max(0),
-            pane_clip
-                .y
-                .saturating_add(i32::try_from(pane_clip.height).unwrap_or(i32::MAX))
-                .max(0),
-        ];
+        let scissor = crate::geometry::pane_scissor_rect(pane_clip);
         self.ctx.rs_set_scissor_rect(Some(&scissor));
         unsafe {
             self.ctx
@@ -623,14 +595,7 @@ impl Renderer {
             let Some((srv, cw, ch, hx, hy)) = self.sync_cursor_tex(p) else {
                 continue;
             };
-            let scissor: [i32; 4] = [
-                d.x.max(0),
-                d.y.max(0),
-                d.x.saturating_add(i32::try_from(d.width).unwrap_or(i32::MAX))
-                    .max(0),
-                d.y.saturating_add(i32::try_from(d.height).unwrap_or(i32::MAX))
-                    .max(0),
-            ];
+            let scissor = crate::geometry::pane_scissor_rect(d);
             self.ctx.rs_set_scissor_rect(Some(&scissor));
             let vp: [f32; 6] = [
                 sx - hx as f32,
@@ -649,35 +614,7 @@ impl Renderer {
     }
 }
 
-/// Projects a game-space virtual cursor `(gx, gy)` inside `src_size` into compositor
-/// target pixels inside `dest`, applying the inverse of `uv` cropping and clockwise 90°
-/// pane `rotation` (`0` = 0°, `1` = 90° CW, `2` = 180°, `3` = 270° CW).
-pub(super) fn project_cursor_pos(
-    gx: i32,
-    gy: i32,
-    src_size: (u32, u32),
-    dest: PaneRect,
-    uv: [f32; 4],
-    rotation: u8,
-) -> (f32, f32) {
-    let (src_w, src_h) = (src_size.0.max(1) as f32, src_size.1.max(1) as f32);
-    let u = (gx as f32 / src_w).clamp(0.0, 1.0);
-    let v = (gy as f32 / src_h).clamp(0.0, 1.0);
-    let du = (uv[2] - uv[0]).max(1e-5);
-    let dv = (uv[3] - uv[1]).max(1e-5);
-    let ru = ((u - uv[0]) / du).clamp(0.0, 1.0);
-    let rv = ((v - uv[1]) / dv).clamp(0.0, 1.0);
-    let (px, py) = match rotation & 3 {
-        1 => (1.0 - rv, ru),
-        2 => (1.0 - ru, 1.0 - rv),
-        3 => (rv, 1.0 - ru),
-        _ => (ru, rv),
-    };
-    (
-        dest.x as f32 + px * dest.width as f32,
-        dest.y as f32 + py * dest.height as f32,
-    )
-}
+pub(super) use crate::geometry::project_cursor_pos;
 
 pub(super) struct CursorTex {
     // Declared before `_tex` so the SRV releases before the texture it views.

@@ -1,15 +1,181 @@
 //! Backend-agnostic compositor frame-planning, partial-pass, clear-skip, upscaling,
 //! and VSync/fence pacing decisions shared across the D3D11 and Vulkan backends.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use peerparty_protocol::frame_ring::{COLOR_SPACE_HDR10, COLOR_SPACE_SCRGB};
 use peerparty_protocol::session::PaneRect;
 
 use crate::geometry::panes_cover_viewport;
 
+/// Reference white in nits used when tone-mapping HDR frames onto an SDR display
+/// (ITU-R BT.2408), shared across the D3D11 HLSL shader, Vulkan SPIR-V shader, and CPU tonemapper.
+pub const HDR_WHITE_NITS: f32 = 203.0;
+
 /// Default Contrast Adaptive Sharpening (CAS) strength when a pane is upscaled and
 /// sharp upscaling is enabled.
 pub const CAS_STRENGTH: f32 = 0.6;
+
+/// Classifies a DXGI surface `(format, color_space)` into the compositor shader's input
+/// encoding mode:
+/// - `0`: sRGB-encoded SDR
+/// - `1`: linear scRGB float (`DXGI_FORMAT_R16G16B16A16_FLOAT` / `COLOR_SPACE_SCRGB`)
+/// - `2`: HDR10 PQ BT.2020 (`COLOR_SPACE_HDR10`)
+/// - `3`: hardware-decoded linear SDR (only when `hw_srgb_decode` is `true`, e.g. D3D11 `_SRGB` SRV)
+pub fn input_encoding(format: u32, color_space: u32, hw_srgb_decode: bool) -> u32 {
+    match (format, color_space) {
+        (_, COLOR_SPACE_HDR10) => 2,
+        (9 | 10, _) | (_, COLOR_SPACE_SCRGB) => 1,
+        (29 | 91 | 93, _) if hw_srgb_decode => 3,
+        _ => 0,
+    }
+}
+
+/// Returns `[1.0 / src_w, 1.0 / src_h]` (or `0.0` for zero axes) for CAS texel stepping.
+pub fn texel_step(src_size: (u32, u32)) -> [f32; 2] {
+    [
+        if src_size.0 > 0 {
+            1.0 / src_size.0 as f32
+        } else {
+            0.0
+        },
+        if src_size.1 > 0 {
+            1.0 / src_size.1 as f32
+        } else {
+            0.0
+        },
+    ]
+}
+
+/// Converts a pixel destination `rect` inside `target_size` into top-left-origin Vulkan
+/// NDC bounds `[x0, y0, x1, y1]` in `-1.0..=1.0`.
+pub fn pane_dest_ndc(rect: PaneRect, target_size: (u32, u32)) -> [f32; 4] {
+    if target_size.0 == 0 || target_size.1 == 0 {
+        return [-1.0, -1.0, -1.0, -1.0];
+    }
+    let inv_w = 2.0 / target_size.0 as f32;
+    let inv_h = 2.0 / target_size.1 as f32;
+    [
+        rect.x as f32 * inv_w - 1.0,
+        rect.y as f32 * inv_h - 1.0,
+        (rect.x + rect.width as i32) as f32 * inv_w - 1.0,
+        (rect.y + rect.height as i32) as f32 * inv_h - 1.0,
+    ]
+}
+
+/// Computes `(dest_ndc, uv_rect)` where `uv_rect` is `[u0, v0, du, dv]` clamped to `0..=1`.
+///
+/// When `y_flip` is `true` (bottom-up OpenGL DMA-BUF surface), vertically mirrors the
+/// sampled source image by remapping `uv_rect` to `[u0, 1 - v1, du, dv]` (keeping
+/// `du >= 0` and `dv >= 0` so CAS neighbor clamping stays valid) and swapping the
+/// destination NDC axis corresponding to source Y.
+pub fn pane_quad_rects(
+    dest_ndc: [f32; 4],
+    uv: [f32; 4],
+    rotation: u8,
+    y_flip: bool,
+) -> ([f32; 4], [f32; 4]) {
+    let u0 = uv[0].clamp(0.0, 1.0);
+    let v0 = uv[1].clamp(0.0, 1.0);
+    let u1 = uv[2].clamp(0.0, 1.0);
+    let v1 = uv[3].clamp(0.0, 1.0);
+    let du = (u1 - u0).clamp(0.0, 1.0);
+    let dv = (v1 - v0).clamp(0.0, 1.0);
+    if !y_flip {
+        return (dest_ndc, [u0, v0, du, dv]);
+    }
+    let uv_rect = [u0, (1.0 - v1).clamp(0.0, 1.0), du, dv];
+    let flipped_ndc = if (rotation & 3) % 2 == 1 {
+        [dest_ndc[2], dest_ndc[1], dest_ndc[0], dest_ndc[3]]
+    } else {
+        [dest_ndc[0], dest_ndc[3], dest_ndc[2], dest_ndc[1]]
+    };
+    (flipped_ndc, uv_rect)
+}
+
+/// Sorts pane draw entries by ascending `(z, original_index)` so higher Z draws on top
+/// with deterministic tie-breaking across both D3D11 and Vulkan compositors.
+pub fn sort_pane_order<T>(items: &mut [T], key: impl FnMut(&T) -> (u8, usize)) {
+    items.sort_by_key(key);
+}
+
+/// Packs an optional positive `(width, height)` render-size override into a single `u64`
+/// (`0` = none) for lock-free atomic sharing between UI and render threads.
+pub fn pack_size_override(size: Option<(u32, u32)>) -> u64 {
+    match size {
+        Some((w, h)) if w > 0 && h > 0 => (u64::from(w) << 32) | u64::from(h),
+        _ => 0,
+    }
+}
+
+/// Unpacks a packed render-size override (`0` or zero-axis -> `None`).
+pub fn unpack_size_override(packed: u64) -> Option<(u32, u32)> {
+    let w = (packed >> 32) as u32;
+    let h = packed as u32;
+    (w > 0 && h > 0).then_some((w, h))
+}
+
+/// Interval between periodic frame-presentation cadence log summaries.
+pub const CADENCE_REPORT_INTERVAL: Duration = Duration::from_secs(30);
+
+/// Tracks how a pane's frames were presented over [`CADENCE_REPORT_INTERVAL`]: an even
+/// pane shows each frame once; repeated or skipped sequence numbers surface stutter.
+#[derive(Default, Debug)]
+pub struct PresentationCadence {
+    pub since: Option<Instant>,
+    /// The 24-bit sequence number last drawn.
+    pub last: Option<u32>,
+    pub new: u32,
+    pub again: u32,
+    pub missed: u32,
+    pub presents: u32,
+}
+
+impl PresentationCadence {
+    /// Records one compositor present with frame sequence `seq` (`None` when showing an
+    /// older surface set that should not be counted against the new ring's cadence).
+    pub fn presented(&mut self, seq: Option<u32>) {
+        self.presents += 1;
+        let Some(seq) = seq else { return };
+        match self.last {
+            Some(l) if l == seq => self.again += 1,
+            Some(l) => {
+                self.new += 1;
+                // Sequence numbers are 24 bits (`frame_ring::pack`); a jump of more than
+                // a few seconds' frames is a ring set up again, not frames missed.
+                let gap = seq.wrapping_sub(l) & 0xff_ffff;
+                if gap <= 1000 {
+                    self.missed += gap - 1;
+                }
+            }
+            None => self.new += 1,
+        }
+        self.last = Some(seq);
+    }
+
+    /// Formats and resets the cadence summary once [`CADENCE_REPORT_INTERVAL`] has elapsed.
+    pub fn report(&mut self, now: Instant) -> Option<String> {
+        let since = *self.since.get_or_insert(now);
+        let secs = now.duration_since(since).as_secs_f32();
+        if secs < CADENCE_REPORT_INTERVAL.as_secs_f32() {
+            return None;
+        }
+        let line = format!(
+            "{} new frames shown ({:.0} a second), {} shown again while it had none newer, {} it made never shown; the window drew {:.0} a second",
+            self.new,
+            self.new as f32 / secs,
+            self.again,
+            self.missed,
+            self.presents as f32 / secs
+        );
+        *self = Self {
+            since: Some(now),
+            last: self.last,
+            ..Self::default()
+        };
+        Some(line)
+    }
+}
 
 /// Returns the CAS sharpening strength (`0.0` or [`CAS_STRENGTH`]) for a pane with source
 /// UV crop `uv`, source texture dimensions `src_size`, destination pixel rect `dest`,
@@ -639,5 +805,86 @@ mod tests {
         assert!(want_composition(false, 0, false, false));
         assert!(!want_composition(false, 1, true, false));
         assert!(!want_composition(false, 0, true, false));
+    }
+
+    #[test]
+    fn input_encoding_texel_step_and_ndc_conformance() {
+        // Shared SDR / scRGB / HDR10 classification across D3D11 (hw_srgb_decode=true) & Vulkan (false).
+        assert_eq!(input_encoding(87, 0, true), 0);
+        assert_eq!(input_encoding(87, 0, false), 0);
+        assert_eq!(input_encoding(91, 0, true), 3);
+        assert_eq!(input_encoding(91, 0, false), 0);
+        assert_eq!(input_encoding(29, 0, true), 3);
+        assert_eq!(input_encoding(10, 0, true), 1);
+        assert_eq!(input_encoding(10, 0, false), 1);
+        assert_eq!(input_encoding(24, COLOR_SPACE_HDR10, true), 2);
+        assert_eq!(input_encoding(24, COLOR_SPACE_HDR10, false), 2);
+        assert_eq!(input_encoding(24, 0, false), 0);
+        assert_eq!(input_encoding(87, COLOR_SPACE_SCRGB, false), 1);
+
+        assert_eq!(texel_step((1920, 1080)), [1.0 / 1920.0, 1.0 / 1080.0]);
+        assert_eq!(texel_step((0, 1080)), [0.0, 1.0 / 1080.0]);
+        assert_eq!(texel_step((1920, 0)), [1.0 / 1920.0, 0.0]);
+
+        // Fullscreen rect -> [-1, -1, 1, 1]; right-half -> [0, -1, 1, 1].
+        assert_eq!(
+            pane_dest_ndc(rect(0, 0, 1920, 1080), (1920, 1080)),
+            [-1.0, -1.0, 1.0, 1.0]
+        );
+        assert_eq!(
+            pane_dest_ndc(rect(960, 0, 960, 1080), (1920, 1080)),
+            [0.0, -1.0, 1.0, 1.0]
+        );
+        assert_eq!(
+            pane_dest_ndc(rect(0, 0, 100, 100), (0, 1080)),
+            [-1.0, -1.0, -1.0, -1.0]
+        );
+
+        // Y-flip swaps Y for 0/180° and X for 90/270°, while keeping du/dv non-negative.
+        let (ndc_0, uv_0) = pane_quad_rects([-1.0, -1.0, 0.0, 1.0], [0.1, 0.2, 0.9, 0.8], 0, true);
+        assert_eq!(ndc_0, [-1.0, 1.0, 0.0, -1.0]);
+        assert!((uv_0[0] - 0.1).abs() < 1e-6 && (uv_0[1] - 0.2).abs() < 1e-6);
+        assert!((uv_0[2] - 0.8).abs() < 1e-6 && (uv_0[3] - 0.6).abs() < 1e-6);
+
+        let (ndc_90, _) = pane_quad_rects([-1.0, -1.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0], 1, true);
+        assert_eq!(ndc_90, [0.0, -1.0, -1.0, 1.0]);
+    }
+
+    #[test]
+    fn size_override_packing_z_order_and_cadence_invariants() {
+        assert_eq!(pack_size_override(None), 0);
+        assert_eq!(pack_size_override(Some((0, 1080))), 0);
+        assert_eq!(pack_size_override(Some((1920, 0))), 0);
+        assert_eq!(unpack_size_override(0), None);
+        let packed = pack_size_override(Some((3440, 1440)));
+        assert_eq!(unpack_size_override(packed), Some((3440, 1440)));
+
+        // Z-order sorting breaks ties by original index.
+        let mut order = [(1u8, 0usize), (0, 1), (1, 2), (0, 3)];
+        sort_pane_order(&mut order, |&item| item);
+        assert_eq!(order, [(0, 1), (0, 3), (1, 0), (1, 2)]);
+
+        // Presentation cadence tracks new/again/missed frames, 24-bit wraparound, and resets.
+        let mut cadence = PresentationCadence::default();
+        let t0 = Instant::now();
+        assert!(cadence.report(t0).is_none());
+        cadence.presented(Some(0xff_fffe));
+        cadence.presented(Some(0xff_fffe)); // again
+        cadence.presented(Some(0xff_ffff)); // +1
+        cadence.presented(Some(1)); // wrapped +2 -> 1 missed (seq 0)
+        cadence.presented(Some(5000)); // >1000 jump -> ring reset, not counted as missed
+        cadence.presented(None); // older set, increments presents only
+        assert_eq!(cadence.new, 4);
+        assert_eq!(cadence.again, 1);
+        assert_eq!(cadence.missed, 1);
+        assert_eq!(cadence.presents, 6);
+        let report = cadence
+            .report(t0 + CADENCE_REPORT_INTERVAL)
+            .expect("report");
+        assert!(report.contains("4 new frames shown"));
+        assert!(report.contains("1 shown again"));
+        assert!(report.contains("1 it made never shown"));
+        assert_eq!(cadence.new, 0);
+        assert_eq!(cadence.last, Some(5000));
     }
 }

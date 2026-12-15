@@ -170,20 +170,13 @@ pub(super) struct PaneParams {
     pub(super) rotation: u32,
 }
 
-/// The nits an HDR frame's white is shown at on an SDR display (BT.2408's reference white).
-pub(super) const HDR_WHITE_NITS: f32 = 203.0;
+pub(super) use crate::frame_plan::HDR_WHITE_NITS;
 
 /// How a frame's values are encoded, for `cbuffer Pane`'s `input`: from its colour space,
 /// and its SRV format (a float frame is linear light whatever it said; a typed `_SRGB`
 /// SRV is already hardware-decoded to linear SDR).
 pub(super) fn input_of(format: u32, color_space: u32) -> u32 {
-    use peerparty_protocol::frame_ring::{COLOR_SPACE_HDR10, COLOR_SPACE_SCRGB};
-    match (format, color_space) {
-        (_, COLOR_SPACE_HDR10) => 2,
-        (9 | 10, _) | (_, COLOR_SPACE_SCRGB) => 1,
-        (29 | 91 | 93, _) => 3,
-        _ => 0,
-    }
+    crate::frame_plan::input_encoding(format, color_space, true)
 }
 
 pub(super) fn compile(entry: &std::ffi::CStr, target: &std::ffi::CStr) -> Option<Vec<u8>> {
@@ -368,18 +361,7 @@ impl Display {
             sdr_white: self.sdr_white,
             hdr_white: HDR_WHITE_NITS,
             uv_rect: [uv[0], uv[1], uv[2] - uv[0], uv[3] - uv[1]],
-            src_inv: [
-                if src_size.0 > 0 {
-                    1.0 / src_size.0 as f32
-                } else {
-                    0.0
-                },
-                if src_size.1 > 0 {
-                    1.0 / src_size.1 as f32
-                } else {
-                    0.0
-                },
-            ],
+            src_inv: crate::frame_plan::texel_step(src_size),
             sharpen,
             rotation: rot,
         }

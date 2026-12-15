@@ -17,7 +17,9 @@ use peerparty_vk_proto::vk_ffi::{
     VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
 };
 
-use super::super::gpu_egui::{EguiLayer, EguiTextureCache};
+use super::super::gpu_egui::{
+    EguiDrawBatch, EguiLayer, EguiTextureCache, EguiVertex, build_egui_batches, egui_mesh_cache_hit,
+};
 use super::super::vkblit_shaders::{EGUI_FRAG, EGUI_VERT};
 use super::Blitter;
 use super::ffi::*;
@@ -25,24 +27,6 @@ use super::gfx::Gfx;
 
 /// Dedicated descriptor pool capacity for egui textures (font atlas, covers, icons).
 const EGUI_MAX_DESC_SETS: u32 = 256;
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub(super) struct EguiVertex {
-    pub(super) pos: [f32; 2],
-    uv: [f32; 2],
-    color: [u8; 4],
-}
-
-const _: () = assert!(std::mem::size_of::<EguiVertex>() == 20);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct DrawBatch {
-    pub(super) scissor: [u32; 4],
-    pub(super) tex_id: egui::TextureId,
-    pub(super) index_start: u32,
-    pub(super) index_count: u32,
-}
 
 struct HostBuf {
     buffer: u64,
@@ -78,85 +62,6 @@ struct PendingUpload {
     offset: u64,
 }
 
-/// Pure geometry helper: flattens tessellated `egui` meshes into `verts`, `idxs`, and
-/// coalesced `(scissor, tex_id)` draw batches clipped to `target_size`.
-pub(super) fn build_batches(
-    layer: &EguiLayer,
-    target_size: (u32, u32),
-    verts: &mut Vec<EguiVertex>,
-    idxs: &mut Vec<u32>,
-    batches: &mut Vec<DrawBatch>,
-) {
-    verts.clear();
-    idxs.clear();
-    batches.clear();
-    if target_size.0 == 0 || target_size.1 == 0 || layer.shapes.is_empty() {
-        return;
-    }
-    let ppp = layer.pixels_per_point.max(0.25);
-    let (tw, th) = (target_size.0 as i32, target_size.1 as i32);
-
-    for clipped in &layer.shapes {
-        let egui::epaint::Primitive::Mesh(mesh) = &clipped.primitive else {
-            continue;
-        };
-        if mesh.vertices.is_empty() || mesh.indices.is_empty() {
-            continue;
-        }
-        let r = clipped.clip_rect;
-        let left = (r.min.x * ppp).floor().clamp(0.0, tw as f32) as i32;
-        let top = (r.min.y * ppp).floor().clamp(0.0, th as f32) as i32;
-        let right = (r.max.x * ppp).ceil().clamp(0.0, tw as f32) as i32;
-        let bottom = (r.max.y * ppp).ceil().clamp(0.0, th as f32) as i32;
-        if right <= left || bottom <= top {
-            continue;
-        }
-        let Ok(base) = u32::try_from(verts.len()) else {
-            break;
-        };
-        let Ok(index_start) = u32::try_from(idxs.len()) else {
-            break;
-        };
-        let Some(max_idx) = mesh.indices.iter().copied().max() else {
-            continue;
-        };
-        if base.checked_add(max_idx).is_none() {
-            break;
-        }
-        verts.reserve(mesh.vertices.len());
-        for v in &mesh.vertices {
-            verts.push(EguiVertex {
-                pos: [v.pos.x * ppp, v.pos.y * ppp],
-                uv: [v.uv.x, v.uv.y],
-                color: v.color.to_array(),
-            });
-        }
-        idxs.reserve(mesh.indices.len());
-        for &idx in &mesh.indices {
-            idxs.push(base + idx);
-        }
-        let scissor = [
-            left as u32,
-            top as u32,
-            (right - left) as u32,
-            (bottom - top) as u32,
-        ];
-        if let Some(prev) = batches.last_mut()
-            && prev.scissor == scissor
-            && prev.tex_id == mesh.texture_id
-        {
-            prev.index_count += mesh.indices.len() as u32;
-        } else {
-            batches.push(DrawBatch {
-                scissor,
-                tex_id: mesh.texture_id,
-                index_start,
-                index_count: mesh.indices.len() as u32,
-            });
-        }
-    }
-}
-
 /// Per-device Vulkan pipeline, texture cache, and per-slot dynamic buffers for `egui`.
 pub(super) struct VulkanEgui {
     linear_sampler: u64,
@@ -178,7 +83,7 @@ pub(super) struct VulkanEgui {
     /// Per-slot persistently mapped vertex & index buffers and cached batch metadata.
     vb: [Option<HostBuf>; FRAMES],
     ib: [Option<HostBuf>; FRAMES],
-    slot_batches: [Vec<DrawBatch>; FRAMES],
+    slot_batches: [Vec<EguiDrawBatch>; FRAMES],
     /// `(cache_id, layer_rev, width, height)` cached in each swapchain frame slot.
     slot_key: [(u64, u64, u32, u32); FRAMES],
     verts_scratch: Vec<EguiVertex>,
@@ -663,16 +568,10 @@ impl Blitter {
         let mut dirty_ids: Vec<(egui::TextureId, u32, u32, usize)> = Vec::new();
         let mut total_bytes: usize = 0;
         for (&id, c) in cache.iter() {
-            if c.width == 0 || c.height == 0 {
+            let Some(bytes) = c.byte_len() else {
                 continue;
-            }
-            let bytes = (c.width as usize)
-                .saturating_mul(c.height as usize)
-                .saturating_mul(4);
-            if c.rgba.len() < bytes {
-                continue;
-            }
-            let linear = c.options.magnification != egui::TextureFilter::Nearest;
+            };
+            let linear = c.uses_linear_filter();
             let tex_key = (cache_id, id);
             let up_to_date = egui.textures.get(&tex_key).is_some_and(|t| {
                 t.rev == c.rev && t.width == c.width && t.height == c.height && t.linear == linear
@@ -758,12 +657,14 @@ impl Blitter {
 
         // 3. Build and upload vertex/index buffers only when `cache_id`, `layer_rev`, or `size` changed.
         let key = (cache_id, layer_rev, size.0, size.1);
-        let hit = layer_rev != 0
-            && egui.slot_key[slot] == key
-            && egui.vb[slot].is_some()
-            && egui.ib[slot].is_some();
+        let hit = egui_mesh_cache_hit(
+            layer_rev,
+            &egui.slot_key[slot],
+            &key,
+            egui.vb[slot].is_some() && egui.ib[slot].is_some(),
+        );
         if !hit {
-            build_batches(
+            build_egui_batches(
                 layer,
                 size,
                 &mut egui.verts_scratch,
@@ -820,28 +721,17 @@ impl Blitter {
             egui.pending_uploads.clear();
             return;
         };
-        let bar = |image, old, new, src_acc, dst_acc| ImageBarrier {
-            s_type: 45,
-            next: 0,
-            src_access: src_acc,
-            dst_access: dst_acc,
-            old_layout: old,
-            new_layout: new,
-            src_family: IGNORED,
-            dst_family: IGNORED,
-            image,
-            aspect: 1,
-            base_mip: 0,
-            mips: 1,
-            base_layer: 0,
-            layers: 1,
-        };
         self.barriers_scratch.clear();
         for u in &egui.pending_uploads {
             if let Some(t) = egui.textures.get(&(u.cache_id, u.tex_id)) {
                 let src_acc = if t.layout == SHADER_READ { 0x20 } else { 0 };
-                self.barriers_scratch
-                    .push(bar(t.image, t.layout, TRANSFER_DST, src_acc, 0x1000));
+                self.barriers_scratch.push(image_barrier(
+                    t.image,
+                    t.layout,
+                    TRANSFER_DST,
+                    src_acc,
+                    0x1000,
+                ));
             }
         }
         unsafe {
@@ -865,7 +755,7 @@ impl Blitter {
                     let region = BufferImageCopy::color_2d(u.offset, 0, 0, u.width, u.height);
                     (self.fx.copy_to_image)(cmd, stage_buf, t.image, TRANSFER_DST, 1, &region);
                     t.layout = SHADER_READ;
-                    self.barriers_scratch.push(bar(
+                    self.barriers_scratch.push(image_barrier(
                         t.image,
                         TRANSFER_DST,
                         SHADER_READ,
@@ -940,9 +830,10 @@ impl Blitter {
                 else {
                     continue;
                 };
-                if last_scissor != Some(batch.scissor) {
-                    (g.f.set_scissor)(cmd, 0, 1, &batch.scissor);
-                    last_scissor = Some(batch.scissor);
+                let scissor = batch.scissor.to_vk();
+                if last_scissor != Some(scissor) {
+                    (g.f.set_scissor)(cmd, 0, 1, &scissor);
+                    last_scissor = Some(scissor);
                 }
                 if last_tex != Some(batch.tex_id) {
                     (g.f.bind_sets)(cmd, 0, egui.pipeline_layout, 0, 1, &tex.set, 0, 0);

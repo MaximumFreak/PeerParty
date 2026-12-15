@@ -13,19 +13,15 @@ pub(super) fn blit_bgra_cpu(
     dh: usize,
     dest: PaneRect,
 ) {
-    let x0 = dest.x.clamp(0, dw as i32) as usize;
-    let y0 = dest.y.clamp(0, dh as i32) as usize;
-    let x1 = dest
-        .x
-        .saturating_add(dest.width as i32)
-        .clamp(x0 as i32, dw as i32) as usize;
-    let y1 = dest
-        .y
-        .saturating_add(dest.height as i32)
-        .clamp(y0 as i32, dh as i32) as usize;
-    if x1 <= x0 || y1 <= y0 || sw == 0 || sh == 0 {
+    let Some([x0, y0, x1, y1]) =
+        crate::geometry::clamp_rect_to_bounds(dest, (dw as u32, dh as u32))
+    else {
+        return;
+    };
+    if sw == 0 || sh == 0 {
         return;
     }
+    let (x0, y0, x1, y1) = (x0 as usize, y0 as usize, x1 as usize, y1 as usize);
     let u0 = uv[0].clamp(0.0, 1.0);
     let v0 = uv[1].clamp(0.0, 1.0);
     let u_span = (uv[2] - uv[0]).clamp(0.0, 1.0);

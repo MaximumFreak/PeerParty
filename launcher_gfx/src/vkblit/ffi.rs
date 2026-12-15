@@ -5,7 +5,6 @@
 
 use std::ffi::{CStr, c_void};
 
-use peerparty_protocol::frame_ring::COLOR_SPACE_HDR10;
 pub use peerparty_vk_proto::vk_ffi::raw::{AllocInfo, ImageBarrier, Pfn, SubmitInfo};
 pub(super) use peerparty_vk_proto::vk_ffi::raw::{
     AppInfo, BlendState, BufferImageCopy, BufferInfo, DescPoolInfo, DeviceInfo, DynamicState,
@@ -153,6 +152,32 @@ const _: () = assert!(std::mem::size_of::<Push>() == 52);
 pub use crate::frame_plan::CAS_STRENGTH;
 pub use crate::frame_plan::cas_strength_for_pane;
 
+/// Builds a standard color-aspect `VkImageMemoryBarrier` with `VK_QUEUE_FAMILY_IGNORED`.
+pub(super) fn image_barrier(
+    image: u64,
+    old: u32,
+    new: u32,
+    src_acc: u32,
+    dst_acc: u32,
+) -> ImageBarrier {
+    ImageBarrier {
+        s_type: VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+        next: 0,
+        src_access: src_acc,
+        dst_access: dst_acc,
+        old_layout: old,
+        new_layout: new,
+        src_family: IGNORED,
+        dst_family: IGNORED,
+        image,
+        aspect: VK_IMAGE_ASPECT_COLOR_BIT,
+        base_mip: 0,
+        mips: 1,
+        base_layer: 0,
+        layers: 1,
+    }
+}
+
 /// Builds the Vulkan image memory barrier that acquires a DMA-BUF slot image exported
 /// in `VK_IMAGE_LAYOUT_GENERAL` (`VK_QUEUE_FAMILY_EXTERNAL`) into `dst_family` for
 /// fragment-shader sampling (`VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL`).
@@ -178,19 +203,12 @@ pub(super) fn dmabuf_acquire_barrier(image: u64, dst_family: u32) -> ImageBarrie
 /// Maps a DXGI pixel format + color space to its native Vulkan sampled-image format,
 /// bytes per pixel, and compositor fragment-shader mode (0 = SDR, 1 = scRGB, 2 = HDR10 PQ).
 pub(super) fn raw_vk_format(dxgi: u32, color_space: u32) -> Option<(u32, usize, u32)> {
+    let mode = crate::frame_plan::input_encoding(dxgi, color_space, false);
     match dxgi {
         87 | 91 | 88 | 93 => Some((B8G8R8A8_UNORM, 4, 0)),
         28 | 29 => Some((R8G8B8A8_UNORM, 4, 0)),
-        24 => Some((
-            A2B10G10R10_UNORM,
-            4,
-            if color_space == COLOR_SPACE_HDR10 {
-                2
-            } else {
-                0
-            },
-        )),
-        10 => Some((R16G16B16A16_SFLOAT, 8, 1)),
+        24 => Some((A2B10G10R10_UNORM, 4, mode)),
+        10 => Some((R16G16B16A16_SFLOAT, 8, mode)),
         _ => None,
     }
 }
