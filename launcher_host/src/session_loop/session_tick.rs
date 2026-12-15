@@ -102,7 +102,6 @@ pub(super) fn poll_session_focus_and_hotkeys(
     routing: &InputRoutingState,
     overlay: &mut OverlayController,
     shell: &mut ShellState,
-    layout_studio: &mut LayoutStudio,
 ) -> SessionKeyActions {
     let click = compositor.take_click_with_monitor();
     let clicked_pane = if *routing.kbm_off || shell_on {
@@ -135,8 +134,8 @@ pub(super) fn poll_session_focus_and_hotkeys(
                     if shell.ui.is_visible() {
                         shell.ui.studio.set_slots(compositor.slots().to_vec());
                     }
-                    if layout_studio.active {
-                        layout_studio.set_slots(compositor.slots().to_vec());
+                    if shell.studio.active {
+                        shell.studio.set_slots(compositor.slots().to_vec());
                     }
                     actions.layout_cycled = true;
                     actions.panes_stale = true;

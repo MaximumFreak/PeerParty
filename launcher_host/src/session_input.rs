@@ -16,6 +16,110 @@ pub(super) struct InputShellActionOutcome {
     pub toast_other_monitors: Option<(&'static str, &'static str)>,
 }
 
+impl InputController {
+    pub(super) fn pane_pad(
+        &self,
+        i: usize,
+        focus: usize,
+        instances: &[InstanceConn],
+        compositor: Option<&CompositorWindow>,
+    ) -> u32 {
+        self.routing
+            .pane_pad(i, focus, instances, compositor, &self.pads)
+    }
+
+    pub(super) fn seats(
+        &mut self,
+        me: usize,
+        focus: usize,
+        instances: &[InstanceConn],
+        has_compositor: bool,
+    ) -> Option<ui::Seats> {
+        self.routing
+            .seats(me, focus, instances, has_compositor, &mut self.hub)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn sync_direct_routing(
+        &mut self,
+        front: bool,
+        focus: usize,
+        shell_on: bool,
+        shell_mon: usize,
+        instances: &mut [InstanceConn],
+        compositor: Option<&CompositorWindow>,
+        pane_blocked: impl Fn(usize) -> bool,
+    ) {
+        self.routing.sync_direct_routing(
+            front,
+            focus,
+            shell_on,
+            shell_mon,
+            instances,
+            compositor,
+            &mut self.hub,
+            pane_blocked,
+        );
+    }
+
+    pub(super) fn set_inputs(
+        &mut self,
+        inputs: Vec<SlotInput>,
+        total_count: usize,
+        instances: &[InstanceConn],
+    ) -> Option<usize> {
+        self.routing.set_inputs(
+            inputs,
+            total_count,
+            instances,
+            &mut self.hub,
+            &mut self.pads,
+        )
+    }
+
+    pub(super) fn apply_live_profile(
+        &mut self,
+        k: usize,
+        profile: InstanceInputs,
+        total_count: usize,
+        instances: &[InstanceConn],
+    ) {
+        self.routing.apply_live_profile(
+            k,
+            profile,
+            total_count,
+            instances,
+            &mut self.hub,
+            &mut self.pads,
+        );
+    }
+
+    pub(super) fn poll_pads(
+        &mut self,
+        focus: usize,
+        total_count: usize,
+        has_compositor: bool,
+        toasts_enabled: bool,
+        instances: &[InstanceConn],
+    ) -> PollPadsOutcome {
+        self.routing.poll_pads(
+            focus,
+            total_count,
+            has_compositor,
+            toasts_enabled,
+            instances,
+            &mut self.hub,
+            &mut self.pads,
+        )
+    }
+
+    #[cfg(test)]
+    pub(super) fn rebuild_seat_map(&mut self, total_count: usize, instance_count: usize) {
+        self.routing
+            .rebuild_seat_map(total_count, instance_count, &mut self.hub, &mut self.pads);
+    }
+}
+
 impl InputRoutingState {
     /// Which running split-screen copy owns controller `pad_index` (if any).
     pub(super) fn instance_for_pad(instances: &[InstanceConn], pad_index: usize) -> Option<usize> {
@@ -44,7 +148,6 @@ impl InputRoutingState {
         compositor: &mut Option<CompositorWindow>,
         overlay: &OverlayController,
         shell: &ShellState,
-        layout_studio: &LayoutStudio,
     ) {
         let f = focus;
         // The mouse went to another player: a pointer left over another pane would hold
@@ -83,7 +186,7 @@ impl InputRoutingState {
             .and_then(|b| b.cursor_bitmap());
         let multi_mouse = self.multi_mouse_active(f, instances);
         let shell_visible = shell.ui.is_visible();
-        let shell_on = shell.is_active(layout_studio);
+        let shell_on = shell.is_active();
         let shell_mon = shell.monitor.unwrap_or(0);
         let (ours, hw_shell_cursor, shell_mon_bounds) = {
             let Some(c) = compositor.as_ref() else {
@@ -112,14 +215,9 @@ impl InputRoutingState {
         };
         input::set_hardware_cursor(hw_shell_cursor, shell_mon_bounds);
         let shell_ptr_visible = shell.ui.pointer_visible();
-        let studio_on = layout_studio.active;
-        let overlay_owns_mask = overlay.overlay_owns_mask(
-            shell,
-            layout_studio,
-            compositor.as_ref(),
-            ours,
-            hw_shell_cursor,
-        );
+        let studio_on = shell.studio.active;
+        let overlay_owns_mask =
+            overlay.overlay_owns_mask(shell, compositor.as_ref(), ours, hw_shell_cursor);
         let Some(c) = compositor.as_mut() else {
             return;
         };

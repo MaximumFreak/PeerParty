@@ -371,11 +371,12 @@ pub(in super::super) fn check_open(host: &mut SessionHost) {
     let qam_allowed = platform::quick_access_button_allowed();
     let qam_held = qam_allowed
         && (host
+            .input
             .pads
             .per
             .iter()
             .copied()
-            .fold(host.pads.spare, |a, b| a | b)
+            .fold(host.input.pads.spare, |a, b| a | b)
             & pad::QUICK_ACCESS
             != 0);
     if qam_held
@@ -531,9 +532,9 @@ pub(in super::super) fn steam_overlay_changed(host: &mut SessionHost, open: bool
             let pad_btns = host.shell_pad(host.shell.monitor.unwrap_or(0)).buttons;
             host.shell.ui.sync_pad_held(pad_btns);
         }
-        if host.layout_studio.active {
-            let pad_btns = host.shell_pad(host.layout_studio.active_monitor).buttons;
-            host.layout_studio.sync_pad_held(pad_btns);
+        if host.shell.studio.active {
+            let pad_btns = host.shell_pad(host.shell.studio.active_monitor).buttons;
+            host.shell.studio.sync_pad_held(pad_btns);
         }
         for i in 0..host.overlay.panes.len() {
             let pad = host.pane_pad(i);

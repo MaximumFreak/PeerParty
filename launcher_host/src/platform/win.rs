@@ -30,9 +30,7 @@ use crate::input_hub::{self, InputBlock};
 use crate::instance::Viewport;
 use crate::layout_studio::{LayoutStudio, StudioSync};
 use crate::pipe::{Current, Pipe, reader};
-use crate::session_launch::{
-    PENDING_SWITCH_GAME, STASHED_APP, SessionLaunch, initial_session_monitors,
-};
+use crate::session_launch::{SessionLaunch, initial_session_monitors};
 use crate::{AudioState, SessionHost, frame, perf, ring, shell_ui};
 use peerparty_launcher_rt::os::windows::owner_only;
 
@@ -50,8 +48,7 @@ pub mod crate_exports {
     pub use super::gamebar;
     pub use super::{
         clear_persistent_shell, has_pending_split_switch, is_unified_shell_mode,
-        persistent_shell_hwnd, register_persistent_shell, stash_launcher_app,
-        take_pending_switch_game, take_returned_launcher_app,
+        persistent_shell_hwnd, register_persistent_shell,
     };
 }
 
@@ -90,26 +87,6 @@ pub fn persistent_shell_hwnd() -> usize {
 /// `HostWindow` keeps the persistent window in borderless fullscreen with zero desktop flash.
 pub fn has_pending_split_switch() -> bool {
     peerparty_launcher_rt::shell_state::has_pending_split_switch()
-}
-
-/// Hands the desktop shell's live `App` into the in-process split-screen session so the
-/// in-game Unified Shell reuses the exact same scanned Library, Play Together, and Settings.
-pub fn stash_launcher_app<A: peerparty_launcher_shell_ui::EmbeddedApp + Send + 'static>(
-    app: Box<A>,
-) {
-    *STASHED_APP.lock() = Some(Box::new(crate::app_bridge::DynEmbeddedApp::from_boxed(app)));
-}
-
-/// Reclaims the live `App` after an in-process split-screen session ends.
-pub fn take_returned_launcher_app<A: peerparty_launcher_shell_ui::EmbeddedApp + Send + 'static>()
--> Option<Box<A>> {
-    STASHED_APP.lock().take().and_then(|app| app.into_boxed())
-}
-
-/// Takes any "Switch Game" launch queued from the in-game Library tab before the session closed.
-pub fn take_pending_switch_game() -> Option<peerparty_launcher_shell_ui::SwitchGameRequest> {
-    peerparty_launcher_rt::shell_state::set_pending_split_switch(false);
-    PENDING_SWITCH_GAME.lock().take()
 }
 
 pub fn desktop_dpi_aware() {
@@ -722,7 +699,7 @@ pub(crate) fn frame_perf_hud(host: &mut SessionHost) {
     }
     host.perf.platform_hud.hud_gen = Some(snap_gen);
     let scale = host.prefs.overlay_scale;
-    let time = host.started.elapsed().as_secs_f64();
+    let time = host.lifecycle.started.elapsed().as_secs_f64();
     let show_graph = host.prefs.perf_hud_graph;
     let sync = host.studio_sync();
     let global_cap = match *host.perf.fps_cap {

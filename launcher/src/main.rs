@@ -58,7 +58,6 @@ fn main() -> ExitCode {
     // Before any thread: a `peerparty-data` folder beside the exe is PeerParty's folder.
     portable::init();
     steamos::set_current_build_id(update::current_version_tag());
-    host::register_embedded_app::<ui::App>();
     #[cfg(unix)]
     {
         backend::linux::display::init_x11_threads();

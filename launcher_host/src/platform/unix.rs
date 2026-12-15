@@ -622,7 +622,7 @@ pub(crate) fn present_composited_panes(host: &SessionHost, i: usize) -> Option<u
 pub(crate) fn on_pane_overlay_hidden_fallback(host: &mut SessionHost, i: usize) {
     if let Some(mon) = host.compositor.as_ref().map(|c| c.pane_monitor(i))
         && host.shell.monitor != Some(mon)
-        && !(host.layout_studio.active && host.layout_studio.active_monitor == mon)
+        && !(host.shell.studio.active && host.shell.studio.active_monitor == mon)
     {
         host.set_monitor_overlay_owner(mon, None);
     }
@@ -648,8 +648,9 @@ pub(crate) fn frame_compositor_toasts_pre(host: &mut SessionHost, scale: f32, ti
         return;
     };
     let mon_count = monitors.len();
-    let studio_mon = host.layout_studio.active.then(|| {
-        host.layout_studio
+    let studio_mon = host.shell.studio.active.then(|| {
+        host.shell
+            .studio
             .active_monitor
             .min(mon_count.saturating_sub(1))
     });

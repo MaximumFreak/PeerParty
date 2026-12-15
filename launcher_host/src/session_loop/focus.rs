@@ -198,7 +198,6 @@ pub(in super::super) fn pane_styles(
 /// Returns which monitor currently hosts an active UI overlay for capture-scoping purposes.
 pub(in super::super) fn active_ui_monitor(
     shell: &ShellState,
-    layout_studio: &LayoutStudio,
     overlay: &OverlayController,
     focus: usize,
     compositor: Option<&CompositorWindow>,
@@ -207,8 +206,8 @@ pub(in super::super) fn active_ui_monitor(
     let max_mon = c.monitors().len().saturating_sub(1);
     if shell.ui.is_visible() {
         Some(shell.monitor.unwrap_or(0).min(max_mon))
-    } else if layout_studio.active {
-        Some(layout_studio.active_monitor.min(max_mon))
+    } else if shell.studio.active {
+        Some(shell.studio.active_monitor.min(max_mon))
     } else if overlay.is_open(focus) {
         Some(c.pane_monitor(focus))
     } else {
@@ -219,23 +218,21 @@ pub(in super::super) fn active_ui_monitor(
 /// The keyboard and mouse are taken from the games while the focused copy's overlay
 /// or Layout Studio is open (and neither Game Bar nor a foreground popup is over it);
 /// another copy's open overlay is worked with its player's controller alone.
-#[allow(clippy::too_many_arguments)]
 pub(in super::super) fn update_capture(
     focus: usize,
     overlay: &OverlayController,
     shell: &ShellState,
-    layout_studio: &LayoutStudio,
     compositor: Option<&CompositorWindow>,
     avoid_swallow: bool,
     focus_blocked: bool,
 ) {
     let overlay_open = overlay.panes[focus].visible;
-    let shell_on = shell.is_active(layout_studio) && !shell.unfocused;
+    let shell_on = shell.is_active() && !shell.unfocused;
     let max_mon = compositor.map_or(0, |c| c.monitors().len().saturating_sub(1));
     let target_mon = if shell.ui.is_visible() && !shell.unfocused {
         Some(shell.monitor.unwrap_or(0).min(max_mon))
-    } else if layout_studio.active && !shell.unfocused {
-        Some(layout_studio.active_monitor.min(max_mon))
+    } else if shell.studio.active && !shell.unfocused {
+        Some(shell.studio.active_monitor.min(max_mon))
     } else if overlay_open {
         compositor.map(|c| c.pane_monitor(focus))
     } else {

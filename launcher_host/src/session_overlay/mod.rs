@@ -510,7 +510,6 @@ impl OverlayController {
     pub(super) fn overlay_owns_mask(
         &self,
         shell: &ShellState,
-        layout_studio: &LayoutStudio,
         compositor: Option<&CompositorWindow>,
         ours: bool,
         hw_shell_cursor: bool,
@@ -528,10 +527,8 @@ impl OverlayController {
         if shell_visible && (!hw_shell_cursor || !shell.ui.pointer_visible()) && shell_mon < 64 {
             mask |= 1u64 << shell_mon;
         }
-        if layout_studio.active {
-            let sm = layout_studio
-                .active_monitor
-                .min(mon_count.saturating_sub(1));
+        if shell.studio.active {
+            let sm = shell.studio.active_monitor.min(mon_count.saturating_sub(1));
             if sm < 64 {
                 mask |= 1u64 << sm;
             }
