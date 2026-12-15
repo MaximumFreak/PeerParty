@@ -135,7 +135,7 @@ pub fn start(
 
     let tree = tree::Tree::new(root);
 
-    let pi = unsafe {
+    let (pi, loaded) = unsafe {
         start_injected(
             &exe,
             &cmdline,
@@ -163,7 +163,11 @@ pub fn start(
         |t| t.closer(pi.hProcess),
     );
     listen_for_close(closer);
-    let watch = tree.map(|t| t.watch(pi.hProcess, pi.dwProcessId, exe.clone()));
+    let fallback = loaded.map(|starter_loaded| tree::FallbackAttach {
+        starter_loaded,
+        dll: dll.clone(),
+    });
+    let watch = tree.map(|t| t.watch(pi.hProcess, pi.dwProcessId, exe.clone(), fallback));
     let done = watch.as_ref().map_or(pi.hProcess, |w| w.0);
     if let Some(pipe) = pipe {
         host::run(
@@ -605,7 +609,7 @@ impl SpawnCtx {
         // window (in Windows Terminal, on Windows 11) over the session's window, where it
         // only hides the panes, and closing it ends that player's game. Its console stays;
         // only the window goes.
-        let pi = unsafe {
+        let (pi, loaded) = unsafe {
             start_injected(
                 &self.exe,
                 &line,
@@ -638,7 +642,12 @@ impl SpawnCtx {
             || tree::Closer::process(pi.hProcess),
             |tr| tr.closer(pi.hProcess),
         );
-        let watch = tree.map(|tr| tr.watch(pi.hProcess, pi.dwProcessId, self.exe.clone()));
+        let fallback = loaded.map(|starter_loaded| tree::FallbackAttach {
+            starter_loaded,
+            dll: self.dll.clone(),
+        });
+        let watch =
+            tree.map(|tr| tr.watch(pi.hProcess, pi.dwProcessId, self.exe.clone(), fallback));
         let done = watch.as_ref().map_or(pi.hProcess, |w| w.0);
         let launch = SessionLaunch {
             process: done,
@@ -835,7 +844,7 @@ unsafe fn start_injected(
     tree: Option<&tree::Tree>,
     cpu_sets: Option<&[u32]>,
     opt_out_bg_throttling: bool,
-) -> Result<PROCESS_INFORMATION, LaunchError> {
+) -> Result<(PROCESS_INFORMATION, Option<HANDLE>), LaunchError> {
     unsafe {
         let app = wide(exe);
         let mut cmd = wide(cmdline);
@@ -897,16 +906,17 @@ unsafe fn start_injected(
         }
         // An x64 game's hook loads once it runs (the APC): it says so on this event, and
         // a game it never loads in is reported (a 32-bit one's load was waited for).
-        if !x86 {
-            watch_hook_load(&pi);
-        }
+        let loaded = if !x86 { watch_hook_load(&pi) } else { None };
         if ResumeThread(pi.hThread) == u32::MAX {
+            if let Some(ev) = loaded {
+                CloseHandle(ev);
+            }
             return Err(fail(LaunchError::Other(format!(
                 "ResumeThread failed: {}",
                 std::io::Error::last_os_error()
             ))));
         }
-        Ok(pi)
+        Ok((pi, loaded))
     }
 }
 
@@ -947,7 +957,10 @@ pub fn loaded_event(pid: u32) -> Vec<u16> {
 /// Made before the game runs: a thread waits for the hook's word that it loaded, and
 /// says so in PeerParty's output when it hasn't within LOAD_WAIT while the game still
 /// runs (security software can stop a DLL from loading without a word to us).
-unsafe fn watch_hook_load(pi: &PROCESS_INFORMATION) {
+/// Returns a duplicate of the manual-reset loaded event so `tree::Tree` can tell if the
+/// starter exited before the hook ever ran (e.g. a static import's `DllMain` or TLS
+/// callback relaunched the game before `NtTestAlert` delivered the early-bird APC).
+unsafe fn watch_hook_load(pi: &PROCESS_INFORMATION) -> Option<HANDLE> {
     use windows_sys::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, WAIT_TIMEOUT};
     use windows_sys::Win32::System::Threading::{
         CreateEventW, GetCurrentProcess, WaitForMultipleObjects,
@@ -956,10 +969,10 @@ unsafe fn watch_hook_load(pi: &PROCESS_INFORMATION) {
     unsafe {
         let event = CreateEventW(ptr::null(), 1, 0, loaded_event(pi.dwProcessId).as_ptr());
         if event.is_null() {
-            return;
+            return None;
         }
-        let mut process = ptr::null_mut();
         let me = GetCurrentProcess();
+        let mut process = ptr::null_mut();
         if DuplicateHandle(
             me,
             pi.hProcess,
@@ -971,8 +984,18 @@ unsafe fn watch_hook_load(pi: &PROCESS_INFORMATION) {
         ) == 0
         {
             CloseHandle(event);
-            return;
+            return None;
         }
+        let mut caller_event = ptr::null_mut();
+        let _ = DuplicateHandle(
+            me,
+            event,
+            me,
+            &mut caller_event,
+            0,
+            0,
+            DUPLICATE_SAME_ACCESS,
+        );
         let (event, process, pid) = (event as usize, process as usize, pi.dwProcessId);
         std::thread::spawn(move || {
             let handles = [event as _, process as _];
@@ -987,14 +1010,15 @@ unsafe fn watch_hook_load(pi: &PROCESS_INFORMATION) {
             CloseHandle(event as _);
             CloseHandle(process as _);
         });
+        (!caller_event.is_null()).then_some(caller_event)
     }
 }
 
-/// Copies `bytes` into a new read-write region of the game process.
-pub unsafe fn write_remote(pi: &PROCESS_INFORMATION, bytes: &[u8]) -> Result<usize, String> {
+/// Copies `bytes` into a new read-write region of `process`.
+unsafe fn write_remote_process(process: HANDLE, bytes: &[u8]) -> Result<usize, String> {
     unsafe {
         let remote = VirtualAllocEx(
-            pi.hProcess,
+            process,
             ptr::null(),
             bytes.len(),
             MEM_COMMIT | MEM_RESERVE,
@@ -1004,7 +1028,7 @@ pub unsafe fn write_remote(pi: &PROCESS_INFORMATION, bytes: &[u8]) -> Result<usi
             return Err(os_error("VirtualAllocEx"));
         }
         if WriteProcessMemory(
-            pi.hProcess,
+            process,
             remote,
             bytes.as_ptr() as *const c_void,
             bytes.len(),
@@ -1015,6 +1039,11 @@ pub unsafe fn write_remote(pi: &PROCESS_INFORMATION, bytes: &[u8]) -> Result<usi
         }
         Ok(remote as usize)
     }
+}
+
+/// Copies `bytes` into a new read-write region of the game process.
+pub unsafe fn write_remote(pi: &PROCESS_INFORMATION, bytes: &[u8]) -> Result<usize, String> {
+    unsafe { write_remote_process(pi.hProcess, bytes) }
 }
 
 /// Early bird: the APC runs on the main thread after the loader maps static imports.
@@ -1031,6 +1060,71 @@ pub unsafe fn inject_x64(pi: &PROCESS_INFORMATION, dll: &Path) -> Result<(), Str
             return Err(os_error("QueueUserAPC"));
         }
         Ok(())
+    }
+}
+
+/// Fallback injection into an already-running x64 child process when its starter exited
+/// before early-bird APC injection could run (so `hook`'s `CreateProcess` child-following
+/// hooks never installed in the starter). Returns `Ok(true)` if a remote `LoadLibraryW`
+/// thread was started, `Ok(false)` if the hook had already signaled its loaded event.
+pub unsafe fn inject_running_x64(pid: u32, dll: &Path) -> Result<bool, String> {
+    use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+    use windows_sys::Win32::System::Threading::{
+        CreateRemoteThread, IsWow64Process2, OpenEventW, OpenProcess, PROCESS_CREATE_THREAD,
+        PROCESS_QUERY_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_VM_OPERATION, PROCESS_VM_READ,
+        PROCESS_VM_WRITE,
+    };
+    unsafe {
+        let ev = OpenEventW(PROCESS_SYNCHRONIZE, 0, loaded_event(pid).as_ptr());
+        if !ev.is_null() {
+            let already = WaitForSingleObject(ev, 0) == WAIT_OBJECT_0;
+            CloseHandle(ev);
+            if already {
+                return Ok(false);
+            }
+        }
+        let h = OpenProcess(
+            PROCESS_CREATE_THREAD
+                | PROCESS_QUERY_INFORMATION
+                | PROCESS_VM_OPERATION
+                | PROCESS_VM_WRITE
+                | PROCESS_VM_READ,
+            0,
+            pid,
+        );
+        if h.is_null() {
+            return Err(os_error("OpenProcess"));
+        }
+        let res = (|| -> Result<bool, String> {
+            let (mut machine, mut native) = (0u16, 0u16);
+            if IsWow64Process2(h, &mut machine, &mut native) == 0 {
+                return Err(os_error("IsWow64Process2"));
+            }
+            if machine != 0 {
+                return Err(format!("child process is 32-bit (machine {machine:#x})"));
+            }
+            let remote = write_remote_process(h, &wide_bytes(dll.as_os_str()))?;
+            let k32 = GetModuleHandleW(wide("kernel32.dll").as_ptr());
+            let load_library = GetProcAddress(k32, c"LoadLibraryW".as_ptr() as *const u8)
+                .ok_or_else(|| os_error("GetProcAddress(LoadLibraryW)"))?;
+            let start: unsafe extern "system" fn(*mut c_void) -> u32 = mem::transmute(load_library);
+            let thread = CreateRemoteThread(
+                h,
+                ptr::null(),
+                0,
+                Some(start),
+                remote as *const c_void,
+                0,
+                ptr::null_mut(),
+            );
+            if thread.is_null() {
+                return Err(os_error("CreateRemoteThread"));
+            }
+            CloseHandle(thread);
+            Ok(true)
+        })();
+        CloseHandle(h);
+        res
     }
 }
 
