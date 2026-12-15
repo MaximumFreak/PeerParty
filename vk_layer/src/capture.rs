@@ -156,6 +156,478 @@ pub(crate) enum SlotSync {
     SyncFd(RawFd),
 }
 
+impl SlotSync {
+    /// Closes any owned `sync_file` fd and transitions to `SlotSync::Ready`.
+    pub(crate) fn close_if_fd(&mut self) {
+        if let SlotSync::SyncFd(fd) = std::mem::replace(self, SlotSync::Ready)
+            && fd >= 0
+        {
+            unsafe { libc::close(fd) };
+        }
+    }
+
+    /// Non-blocking check for GPU completion of this slot's last submission.
+    /// Transitions to `SlotSync::Ready` (closing any signaled sync fd) when complete.
+    pub(crate) fn poll_ready(
+        &mut self,
+        device: vk::VkDevice,
+        funcs: &CaptureFuncs,
+        export_fence: vk::VkFence,
+    ) -> bool {
+        match *self {
+            SlotSync::Ready => true,
+            SlotSync::Fence => {
+                if unsafe { (funcs.get_fence_status)(device, export_fence) } != vk::VK_SUCCESS {
+                    return false;
+                }
+                *self = SlotSync::Ready;
+                true
+            }
+            SlotSync::SyncFd(fd) => {
+                if !poll_sync_fd_signaled(fd) {
+                    return false;
+                }
+                unsafe { libc::close(fd) };
+                *self = SlotSync::Ready;
+                true
+            }
+        }
+    }
+}
+
+/// Exports a `SYNC_FD` from `export_fence` when `has_external_fence_fd` is enabled.
+/// Returns `(sync_fd, exported_sync_fd)` where `exported_sync_fd && sync_fd < 0` means
+/// the fence was already signaled at export time.
+pub(crate) unsafe fn export_fence_sync_fd(
+    device: vk::VkDevice,
+    funcs: &CaptureFuncs,
+    export_fence: vk::VkFence,
+    has_external_fence_fd: bool,
+) -> (c_int, bool) {
+    let mut sync_fd: c_int = -1;
+    let mut exported_sync_fd = false;
+    if has_external_fence_fd && let Some(get_fence_fd) = funcs.get_fence_fd {
+        let fd_info = vk::VkFenceGetFdInfoKHR {
+            s_type: vk::VK_STRUCTURE_TYPE_FENCE_GET_FD_INFO_KHR,
+            p_next: ptr::null(),
+            fence: export_fence,
+            handle_type: vk::VK_EXTERNAL_FENCE_HANDLE_TYPE_SYNC_FD_BIT,
+        };
+        if unsafe { get_fence_fd(device, &fd_info, &mut sync_fd) } == vk::VK_SUCCESS {
+            exported_sync_fd = true;
+        }
+    }
+    (sync_fd, exported_sync_fd)
+}
+
+/// Image creation parameters for allocating a `SLOTS`-image DMA-BUF-exportable ring
+/// shared by `SwapchainCapture` (copy path) and `VirtualSwapchain` (zero-copy path).
+pub(crate) struct DmabufImageSpec<'a> {
+    pub width: u32,
+    pub height: u32,
+    pub vk_format: vk::VkFormat,
+    pub usage: vk::VkFlags,
+    pub flags: vk::VkFlags,
+    pub sharing_mode: u32,
+    pub queue_families: &'a [u32],
+    pub view_formats: &'a [vk::VkFormat],
+}
+
+/// Per-slot Vulkan handles allocated for one DMA-BUF-exportable image slot.
+pub(crate) struct ExportedSlotResources {
+    pub image: vk::VkImage,
+    pub memory: vk::VkDeviceMemory,
+    pub done_semaphore: vk::VkSemaphore,
+    pub export_fence: vk::VkFence,
+}
+
+/// Result of allocating `SLOTS` uniform DMA-BUF-exportable slots.
+pub(crate) type ExportedSlotSet = (
+    Vec<ExportedSlotResources>,
+    Vec<RawFd>,
+    u64,
+    usize,
+    [DmabufPlane; MAX_PLANES],
+);
+
+pub(crate) unsafe fn destroy_exported_slot(
+    device: vk::VkDevice,
+    funcs: &CaptureFuncs,
+    slot: ExportedSlotResources,
+) {
+    unsafe {
+        (funcs.destroy_fence)(device, slot.export_fence, ptr::null());
+        (funcs.destroy_semaphore)(device, slot.done_semaphore, ptr::null());
+        (funcs.free_memory)(device, slot.memory, ptr::null());
+        (funcs.destroy_image)(device, slot.image, ptr::null());
+    }
+}
+
+fn build_dmabuf_image_create_info(
+    p_next: *const c_void,
+    spec: &DmabufImageSpec<'_>,
+    tiling: u32,
+) -> vk::VkImageCreateInfo {
+    let (q_count, q_ptr) = if spec.sharing_mode == vk::VK_SHARING_MODE_CONCURRENT {
+        (
+            spec.queue_families.len() as u32,
+            spec.queue_families.as_ptr(),
+        )
+    } else {
+        (0, ptr::null())
+    };
+    vk::VkImageCreateInfo {
+        s_type: vk::VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+        p_next,
+        flags: spec.flags,
+        image_type: vk::VK_IMAGE_TYPE_2D,
+        format: spec.vk_format,
+        extent: vk::VkExtent3D {
+            width: spec.width,
+            height: spec.height,
+            depth: 1,
+        },
+        mip_levels: 1,
+        array_layers: 1,
+        samples: vk::VK_SAMPLE_COUNT_1_BIT,
+        tiling,
+        usage: spec.usage,
+        sharing_mode: spec.sharing_mode,
+        queue_family_index_count: q_count,
+        p_queue_family_indices: q_ptr,
+        initial_layout: vk::VK_IMAGE_LAYOUT_UNDEFINED,
+    }
+}
+
+unsafe fn allocate_dmabuf_slot(
+    device: vk::VkDevice,
+    funcs: &CaptureFuncs,
+    mem_props: &vk::VkPhysicalDeviceMemoryProperties,
+    spec: &DmabufImageSpec<'_>,
+    can_drm_mod: bool,
+    use_fence_fd: bool,
+    negotiated: &[(u64, u32)],
+) -> Option<(
+    ExportedSlotResources,
+    RawFd,
+    u64,
+    usize,
+    [DmabufPlane; MAX_PLANES],
+)> {
+    let linear_mod = DRM_FORMAT_MOD_LINEAR;
+    let mod_candidates: Vec<u64> = negotiated.iter().map(|&(m, _)| m).collect();
+    let mut image: vk::VkImage = 0;
+    let mut used_drm_mod = false;
+
+    let format_list_info =
+        (!spec.view_formats.is_empty()).then_some(vk::VkImageFormatListCreateInfo {
+            s_type: vk::VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO,
+            p_next: ptr::null(),
+            view_format_count: spec.view_formats.len() as u32,
+            p_view_formats: spec.view_formats.as_ptr(),
+        });
+    let format_list_ptr = format_list_info.as_ref().map_or(ptr::null(), |f| {
+        (f as *const vk::VkImageFormatListCreateInfo).cast::<c_void>()
+    });
+
+    if can_drm_mod {
+        let (mod_ptr, mod_count) = if !mod_candidates.is_empty() {
+            (mod_candidates.as_ptr(), mod_candidates.len() as u32)
+        } else {
+            (&linear_mod as *const u64, 1u32)
+        };
+        let mod_list = vk::VkImageDrmFormatModifierListCreateInfoEXT {
+            s_type: vk::VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT,
+            p_next: format_list_ptr,
+            drm_format_modifier_count: mod_count,
+            p_drm_format_modifiers: mod_ptr,
+        };
+        let ext_img = vk::VkExternalMemoryImageCreateInfo {
+            s_type: vk::VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
+            p_next: (&mod_list as *const vk::VkImageDrmFormatModifierListCreateInfoEXT)
+                .cast::<c_void>(),
+            handle_types: vk::VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
+        };
+        let img_info = build_dmabuf_image_create_info(
+            (&ext_img as *const vk::VkExternalMemoryImageCreateInfo).cast::<c_void>(),
+            spec,
+            vk::VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
+        );
+        if unsafe { (funcs.create_image)(device, &img_info, ptr::null(), &mut image) }
+            == vk::VK_SUCCESS
+            && image != 0
+        {
+            used_drm_mod = true;
+        } else if !mod_candidates.is_empty() {
+            // Negotiated tiled modifier attempt failed: let caller fall back cleanly to linear.
+            return None;
+        }
+    }
+
+    if image == 0 {
+        let ext_img = vk::VkExternalMemoryImageCreateInfo {
+            s_type: vk::VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
+            p_next: format_list_ptr,
+            handle_types: vk::VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
+        };
+        let img_info = build_dmabuf_image_create_info(
+            (&ext_img as *const vk::VkExternalMemoryImageCreateInfo).cast::<c_void>(),
+            spec,
+            vk::VK_IMAGE_TILING_LINEAR,
+        );
+        if unsafe { (funcs.create_image)(device, &img_info, ptr::null(), &mut image) }
+            != vk::VK_SUCCESS
+            || image == 0
+        {
+            return None;
+        }
+    }
+
+    struct SlotCleanup<'a> {
+        device: vk::VkDevice,
+        funcs: &'a CaptureFuncs,
+        image: vk::VkImage,
+        memory: vk::VkDeviceMemory,
+        done_semaphore: vk::VkSemaphore,
+        export_fence: vk::VkFence,
+        dmabuf_fd: c_int,
+    }
+    impl Drop for SlotCleanup<'_> {
+        fn drop(&mut self) {
+            unsafe {
+                if self.dmabuf_fd >= 0 {
+                    libc::close(self.dmabuf_fd);
+                }
+                if self.export_fence != 0 {
+                    (self.funcs.destroy_fence)(self.device, self.export_fence, ptr::null());
+                }
+                if self.done_semaphore != 0 {
+                    (self.funcs.destroy_semaphore)(self.device, self.done_semaphore, ptr::null());
+                }
+                if self.image != 0 {
+                    (self.funcs.destroy_image)(self.device, self.image, ptr::null());
+                }
+                if self.memory != 0 {
+                    (self.funcs.free_memory)(self.device, self.memory, ptr::null());
+                }
+            }
+        }
+    }
+
+    let mut cleanup = SlotCleanup {
+        device,
+        funcs,
+        image,
+        memory: 0,
+        done_semaphore: 0,
+        export_fence: 0,
+        dmabuf_fd: -1,
+    };
+
+    let mut mem_reqs = vk::VkMemoryRequirements::default();
+    unsafe { (funcs.get_image_memory_requirements)(device, image, &mut mem_reqs) };
+    let mem_type_index = find_memory_type(mem_props, mem_reqs.memory_type_bits)?;
+
+    let dedicated = vk::VkMemoryDedicatedAllocateInfo {
+        s_type: vk::VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
+        p_next: ptr::null(),
+        image,
+        buffer: 0,
+    };
+    let export_alloc = vk::VkExportMemoryAllocateInfo {
+        s_type: vk::VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO,
+        p_next: (&dedicated as *const vk::VkMemoryDedicatedAllocateInfo).cast::<c_void>(),
+        handle_types: vk::VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
+    };
+    let alloc_info = vk::VkMemoryAllocateInfo {
+        s_type: vk::VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+        p_next: (&export_alloc as *const vk::VkExportMemoryAllocateInfo).cast::<c_void>(),
+        allocation_size: mem_reqs.size,
+        memory_type_index: mem_type_index,
+    };
+
+    let mut memory: vk::VkDeviceMemory = 0;
+    if unsafe { (funcs.allocate_memory)(device, &alloc_info, ptr::null(), &mut memory) }
+        != vk::VK_SUCCESS
+        || memory == 0
+    {
+        return None;
+    }
+    cleanup.memory = memory;
+
+    if unsafe { (funcs.bind_image_memory)(device, image, memory, 0) } != vk::VK_SUCCESS {
+        return None;
+    }
+
+    let mut drm_mod = DRM_FORMAT_MOD_LINEAR;
+    let mut plane_count = 1usize;
+    if used_drm_mod {
+        let get_mod = funcs.get_image_drm_format_modifier_properties?;
+        let mut props = vk::VkImageDrmFormatModifierPropertiesEXT {
+            s_type: vk::VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_PROPERTIES_EXT,
+            p_next: ptr::null_mut(),
+            drm_format_modifier: DRM_FORMAT_MOD_LINEAR,
+        };
+        if unsafe { get_mod(device, image, &mut props) } != vk::VK_SUCCESS {
+            return None;
+        }
+        drm_mod = props.drm_format_modifier;
+        if !mod_candidates.is_empty() {
+            let &(_, pc) = negotiated.iter().find(|&&(m, _)| m == drm_mod)?;
+            plane_count = (pc as usize).clamp(1, MAX_PLANES);
+        }
+    }
+
+    let mut planes = [DmabufPlane::default(); MAX_PLANES];
+    for (p, plane) in planes.iter_mut().enumerate().take(plane_count) {
+        let aspect_mask = if used_drm_mod {
+            vk::VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT << p
+        } else {
+            vk::VK_IMAGE_ASPECT_COLOR_BIT
+        };
+        let subres = vk::VkImageSubresource {
+            aspect_mask,
+            mip_level: 0,
+            array_layer: 0,
+        };
+        let mut layout = vk::VkSubresourceLayout::default();
+        unsafe { (funcs.get_image_subresource_layout)(device, image, &subres, &mut layout) };
+        let offset = u32::try_from(layout.offset).ok()?;
+        let stride = u32::try_from(layout.row_pitch).ok().filter(|&s| s > 0)?;
+        *plane = DmabufPlane { offset, stride };
+    }
+
+    let fd_info = vk::VkMemoryGetFdInfoKHR {
+        s_type: vk::VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR,
+        p_next: ptr::null(),
+        memory,
+        handle_type: vk::VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
+    };
+    let mut dmabuf_fd: c_int = -1;
+    if unsafe { (funcs.get_memory_fd)(device, &fd_info, &mut dmabuf_fd) } != vk::VK_SUCCESS
+        || dmabuf_fd < 0
+    {
+        return None;
+    }
+    cleanup.dmabuf_fd = dmabuf_fd;
+
+    let sem_info = vk::VkSemaphoreCreateInfo {
+        s_type: vk::VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
+        p_next: ptr::null(),
+        flags: 0,
+    };
+    let mut done_semaphore: vk::VkSemaphore = 0;
+    if unsafe { (funcs.create_semaphore)(device, &sem_info, ptr::null(), &mut done_semaphore) }
+        != vk::VK_SUCCESS
+        || done_semaphore == 0
+    {
+        return None;
+    }
+    cleanup.done_semaphore = done_semaphore;
+
+    let export_fence_ext = vk::VkExportFenceCreateInfo {
+        s_type: vk::VK_STRUCTURE_TYPE_EXPORT_FENCE_CREATE_INFO,
+        p_next: ptr::null(),
+        handle_types: vk::VK_EXTERNAL_FENCE_HANDLE_TYPE_SYNC_FD_BIT,
+    };
+    let fence_info = vk::VkFenceCreateInfo {
+        s_type: vk::VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
+        p_next: if use_fence_fd {
+            (&export_fence_ext as *const vk::VkExportFenceCreateInfo).cast::<c_void>()
+        } else {
+            ptr::null()
+        },
+        flags: vk::VK_FENCE_CREATE_SIGNALED_BIT,
+    };
+    let mut export_fence: vk::VkFence = 0;
+    if unsafe { (funcs.create_fence)(device, &fence_info, ptr::null(), &mut export_fence) }
+        != vk::VK_SUCCESS
+        || export_fence == 0
+    {
+        return None;
+    }
+    cleanup.export_fence = export_fence;
+
+    std::mem::forget(cleanup);
+    Some((
+        ExportedSlotResources {
+            image,
+            memory,
+            done_semaphore,
+            export_fence,
+        },
+        dmabuf_fd,
+        drm_mod,
+        plane_count,
+        planes,
+    ))
+}
+
+/// Allocates `SLOTS` uniform DMA-BUF-exportable image slots (preferring `negotiated`
+/// tiled/compressed modifiers and falling back to linear when `negotiated` is empty).
+pub(crate) unsafe fn allocate_dmabuf_slot_set(
+    device: vk::VkDevice,
+    funcs: &CaptureFuncs,
+    mem_props: &vk::VkPhysicalDeviceMemoryProperties,
+    spec: &DmabufImageSpec<'_>,
+    can_drm_mod: bool,
+    use_fence_fd: bool,
+    negotiated: &[(u64, u32)],
+) -> Option<ExportedSlotSet> {
+    let mut slots = Vec::with_capacity(SLOTS);
+    let mut export_fds = Vec::with_capacity(SLOTS);
+    let mut surface_modifier = DRM_FORMAT_MOD_LINEAR;
+    let mut surface_plane_count = 1usize;
+    let mut surface_planes = [DmabufPlane::default(); MAX_PLANES];
+
+    for _ in 0..SLOTS {
+        let Some((slot, fd, drm_mod, plane_count, planes)) = (unsafe {
+            allocate_dmabuf_slot(
+                device,
+                funcs,
+                mem_props,
+                spec,
+                can_drm_mod,
+                use_fence_fd,
+                negotiated,
+            )
+        }) else {
+            close_fds(&export_fds);
+            for s in slots {
+                unsafe { destroy_exported_slot(device, funcs, s) };
+            }
+            return None;
+        };
+        if slots.is_empty() {
+            surface_modifier = drm_mod;
+            surface_plane_count = plane_count;
+            surface_planes = planes;
+        } else if drm_mod != surface_modifier
+            || plane_count != surface_plane_count
+            || planes != surface_planes
+        {
+            unsafe {
+                libc::close(fd);
+                destroy_exported_slot(device, funcs, slot);
+            }
+            close_fds(&export_fds);
+            for s in slots {
+                unsafe { destroy_exported_slot(device, funcs, s) };
+            }
+            return None;
+        }
+        slots.push(slot);
+        export_fds.push(fd);
+    }
+    Some((
+        slots,
+        export_fds,
+        surface_modifier,
+        surface_plane_count,
+        surface_planes,
+    ))
+}
+
 struct CaptureSlot {
     image: vk::VkImage,
     memory: vk::VkDeviceMemory,
@@ -200,14 +672,6 @@ pub(crate) fn poll_sync_fd_signaled(fd: RawFd) -> bool {
     let rc = unsafe { libc::poll(&mut pfd, 1, 0) };
     rc != 0
 }
-
-type CaptureSlots = (
-    Vec<CaptureSlot>,
-    Vec<RawFd>,
-    u64,
-    usize,
-    [DmabufPlane; MAX_PLANES],
-);
 
 impl SwapchainCapture {
     /// Allocates `SLOTS` DMA-BUF-exportable images and announces them to the host
@@ -290,17 +754,25 @@ impl SwapchainCapture {
             Vec::new()
         };
 
+        let spec = DmabufImageSpec {
+            width: meta.width,
+            height: meta.height,
+            vk_format: capture_vk_format,
+            usage: vk::VK_IMAGE_USAGE_TRANSFER_DST_BIT | vk::VK_IMAGE_USAGE_SAMPLED_BIT,
+            flags: 0,
+            sharing_mode: vk::VK_SHARING_MODE_EXCLUSIVE,
+            queue_families: &[],
+            view_formats: &[],
+        };
+
         // Try negotiated tiled/compressed modifiers first; fall back to linear seamlessly.
         let built = if !negotiated.is_empty() {
             unsafe {
-                Self::create_slot_set(
+                allocate_dmabuf_slot_set(
                     device,
                     funcs,
                     mem_props,
-                    meta.width,
-                    meta.height,
-                    capture_vk_format,
-                    &cmds,
+                    &spec,
                     can_drm_mod,
                     use_fence_fd,
                     &negotiated,
@@ -310,26 +782,36 @@ impl SwapchainCapture {
             None
         }
         .or_else(|| unsafe {
-            Self::create_slot_set(
+            allocate_dmabuf_slot_set(
                 device,
                 funcs,
                 mem_props,
-                meta.width,
-                meta.height,
-                capture_vk_format,
-                &cmds,
+                &spec,
                 can_drm_mod,
                 use_fence_fd,
                 &[],
             )
         });
 
-        let Some((slots, export_fds, surface_modifier, surface_plane_count, surface_planes)) =
+        let Some((res_slots, export_fds, surface_modifier, surface_plane_count, surface_planes)) =
             built
         else {
             unsafe { (funcs.destroy_command_pool)(device, cmd_pool, ptr::null()) };
             return None;
         };
+        let slots: Vec<CaptureSlot> = res_slots
+            .into_iter()
+            .zip(cmds)
+            .map(|(res, cmd)| CaptureSlot {
+                image: res.image,
+                memory: res.memory,
+                cmd,
+                done_semaphore: res.done_semaphore,
+                export_fence: res.export_fence,
+                sync: SlotSync::Ready,
+                host_busy: false,
+            })
+            .collect();
 
         let surface = DmabufSurface {
             generation,
@@ -370,370 +852,19 @@ impl SwapchainCapture {
         Some(capture)
     }
 
-    unsafe fn create_slot_set(
-        device: vk::VkDevice,
-        funcs: &CaptureFuncs,
-        mem_props: &vk::VkPhysicalDeviceMemoryProperties,
-        width: u32,
-        height: u32,
-        vk_format: vk::VkFormat,
-        cmds: &[vk::VkCommandBuffer; SLOTS],
-        can_drm_mod: bool,
-        use_fence_fd: bool,
-        negotiated: &[(u64, u32)],
-    ) -> Option<CaptureSlots> {
-        let mut slots = Vec::with_capacity(SLOTS);
-        let mut export_fds = Vec::with_capacity(SLOTS);
-        let mut surface_modifier = DRM_FORMAT_MOD_LINEAR;
-        let mut surface_plane_count = 1usize;
-        let mut surface_planes = [DmabufPlane::default(); MAX_PLANES];
-
-        for &cmd in cmds {
-            let Some((slot, fd, drm_mod, plane_count, planes)) = (unsafe {
-                Self::create_slot(
-                    device,
-                    funcs,
-                    mem_props,
-                    width,
-                    height,
-                    vk_format,
-                    cmd,
-                    can_drm_mod,
-                    use_fence_fd,
-                    negotiated,
-                )
-            }) else {
-                close_fds(&export_fds);
-                for slot in slots {
-                    unsafe { Self::destroy_slot(device, funcs, slot) };
-                }
-                return None;
-            };
-            if slots.is_empty() {
-                surface_modifier = drm_mod;
-                surface_plane_count = plane_count;
-                surface_planes = planes;
-            } else if drm_mod != surface_modifier
-                || plane_count != surface_plane_count
-                || planes != surface_planes
-            {
-                unsafe {
-                    libc::close(fd);
-                    Self::destroy_slot(device, funcs, slot);
-                }
-                close_fds(&export_fds);
-                for s in slots {
-                    unsafe { Self::destroy_slot(device, funcs, s) };
-                }
-                return None;
-            }
-            slots.push(slot);
-            export_fds.push(fd);
-        }
-        Some((
-            slots,
-            export_fds,
-            surface_modifier,
-            surface_plane_count,
-            surface_planes,
-        ))
-    }
-
-    unsafe fn destroy_slot(device: vk::VkDevice, funcs: &CaptureFuncs, slot: CaptureSlot) {
-        if let SlotSync::SyncFd(fd) = slot.sync {
-            unsafe { libc::close(fd) };
-        }
+    unsafe fn destroy_slot(device: vk::VkDevice, funcs: &CaptureFuncs, mut slot: CaptureSlot) {
+        slot.sync.close_if_fd();
         unsafe {
-            (funcs.destroy_fence)(device, slot.export_fence, ptr::null());
-            (funcs.destroy_semaphore)(device, slot.done_semaphore, ptr::null());
-            (funcs.free_memory)(device, slot.memory, ptr::null());
-            (funcs.destroy_image)(device, slot.image, ptr::null());
-        }
-    }
-
-    unsafe fn create_slot(
-        device: vk::VkDevice,
-        funcs: &CaptureFuncs,
-        mem_props: &vk::VkPhysicalDeviceMemoryProperties,
-        width: u32,
-        height: u32,
-        vk_format: vk::VkFormat,
-        cmd: vk::VkCommandBuffer,
-        can_drm_mod: bool,
-        use_fence_fd: bool,
-        negotiated: &[(u64, u32)],
-    ) -> Option<(CaptureSlot, RawFd, u64, usize, [DmabufPlane; MAX_PLANES])> {
-        let linear_mod = DRM_FORMAT_MOD_LINEAR;
-        let mod_candidates: Vec<u64> = negotiated.iter().map(|&(m, _)| m).collect();
-        let mut image: vk::VkImage = 0;
-        let mut used_drm_mod = false;
-
-        if can_drm_mod {
-            let (mod_ptr, mod_count) = if !mod_candidates.is_empty() {
-                (mod_candidates.as_ptr(), mod_candidates.len() as u32)
-            } else {
-                (&linear_mod as *const u64, 1u32)
-            };
-            let mod_list = vk::VkImageDrmFormatModifierListCreateInfoEXT {
-                s_type: vk::VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT,
-                p_next: ptr::null(),
-                drm_format_modifier_count: mod_count,
-                p_drm_format_modifiers: mod_ptr,
-            };
-            let ext_img = vk::VkExternalMemoryImageCreateInfo {
-                s_type: vk::VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
-                p_next: (&mod_list as *const vk::VkImageDrmFormatModifierListCreateInfoEXT)
-                    .cast::<c_void>(),
-                handle_types: vk::VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
-            };
-            let img_info = Self::image_create_info(
-                (&ext_img as *const vk::VkExternalMemoryImageCreateInfo).cast::<c_void>(),
-                width,
-                height,
-                vk_format,
-                vk::VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
+            destroy_exported_slot(
+                device,
+                funcs,
+                ExportedSlotResources {
+                    image: slot.image,
+                    memory: slot.memory,
+                    done_semaphore: slot.done_semaphore,
+                    export_fence: slot.export_fence,
+                },
             );
-            if unsafe { (funcs.create_image)(device, &img_info, ptr::null(), &mut image) }
-                == vk::VK_SUCCESS
-                && image != 0
-            {
-                used_drm_mod = true;
-            } else if !mod_candidates.is_empty() {
-                // Negotiated tiled modifier attempt failed: let caller fall back cleanly to linear.
-                return None;
-            }
-        }
-
-        if image == 0 {
-            let ext_img = vk::VkExternalMemoryImageCreateInfo {
-                s_type: vk::VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
-                p_next: ptr::null(),
-                handle_types: vk::VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
-            };
-            let img_info = Self::image_create_info(
-                (&ext_img as *const vk::VkExternalMemoryImageCreateInfo).cast::<c_void>(),
-                width,
-                height,
-                vk_format,
-                vk::VK_IMAGE_TILING_LINEAR,
-            );
-            if unsafe { (funcs.create_image)(device, &img_info, ptr::null(), &mut image) }
-                != vk::VK_SUCCESS
-                || image == 0
-            {
-                return None;
-            }
-        }
-
-        struct SlotCleanup<'a> {
-            device: vk::VkDevice,
-            funcs: &'a CaptureFuncs,
-            image: vk::VkImage,
-            memory: vk::VkDeviceMemory,
-            done_semaphore: vk::VkSemaphore,
-            export_fence: vk::VkFence,
-            dmabuf_fd: c_int,
-        }
-        impl Drop for SlotCleanup<'_> {
-            fn drop(&mut self) {
-                unsafe {
-                    if self.dmabuf_fd >= 0 {
-                        libc::close(self.dmabuf_fd);
-                    }
-                    if self.export_fence != 0 {
-                        (self.funcs.destroy_fence)(self.device, self.export_fence, ptr::null());
-                    }
-                    if self.done_semaphore != 0 {
-                        (self.funcs.destroy_semaphore)(
-                            self.device,
-                            self.done_semaphore,
-                            ptr::null(),
-                        );
-                    }
-                    if self.image != 0 {
-                        (self.funcs.destroy_image)(self.device, self.image, ptr::null());
-                    }
-                    if self.memory != 0 {
-                        (self.funcs.free_memory)(self.device, self.memory, ptr::null());
-                    }
-                }
-            }
-        }
-
-        let mut cleanup = SlotCleanup {
-            device,
-            funcs,
-            image,
-            memory: 0,
-            done_semaphore: 0,
-            export_fence: 0,
-            dmabuf_fd: -1,
-        };
-
-        let mut mem_reqs = vk::VkMemoryRequirements::default();
-        unsafe { (funcs.get_image_memory_requirements)(device, image, &mut mem_reqs) };
-        let mem_type_index = find_memory_type(mem_props, mem_reqs.memory_type_bits)?;
-
-        let dedicated = vk::VkMemoryDedicatedAllocateInfo {
-            s_type: vk::VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
-            p_next: ptr::null(),
-            image,
-            buffer: 0,
-        };
-        let export_alloc = vk::VkExportMemoryAllocateInfo {
-            s_type: vk::VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO,
-            p_next: (&dedicated as *const vk::VkMemoryDedicatedAllocateInfo).cast::<c_void>(),
-            handle_types: vk::VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
-        };
-        let alloc_info = vk::VkMemoryAllocateInfo {
-            s_type: vk::VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-            p_next: (&export_alloc as *const vk::VkExportMemoryAllocateInfo).cast::<c_void>(),
-            allocation_size: mem_reqs.size,
-            memory_type_index: mem_type_index,
-        };
-
-        let mut memory: vk::VkDeviceMemory = 0;
-        if unsafe { (funcs.allocate_memory)(device, &alloc_info, ptr::null(), &mut memory) }
-            != vk::VK_SUCCESS
-            || memory == 0
-        {
-            return None;
-        }
-        cleanup.memory = memory;
-
-        if unsafe { (funcs.bind_image_memory)(device, image, memory, 0) } != vk::VK_SUCCESS {
-            return None;
-        }
-
-        let mut drm_mod = DRM_FORMAT_MOD_LINEAR;
-        let mut plane_count = 1usize;
-        if used_drm_mod {
-            let get_mod = funcs.get_image_drm_format_modifier_properties?;
-            let mut props = vk::VkImageDrmFormatModifierPropertiesEXT {
-                s_type: vk::VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_PROPERTIES_EXT,
-                p_next: ptr::null_mut(),
-                drm_format_modifier: DRM_FORMAT_MOD_LINEAR,
-            };
-            if unsafe { get_mod(device, image, &mut props) } != vk::VK_SUCCESS {
-                return None;
-            }
-            drm_mod = props.drm_format_modifier;
-            if !mod_candidates.is_empty() {
-                let &(_, pc) = negotiated.iter().find(|&&(m, _)| m == drm_mod)?;
-                plane_count = (pc as usize).clamp(1, MAX_PLANES);
-            }
-        }
-
-        let mut planes = [DmabufPlane::default(); MAX_PLANES];
-        for (p, plane) in planes.iter_mut().enumerate().take(plane_count) {
-            let aspect_mask = if used_drm_mod {
-                vk::VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT << p
-            } else {
-                vk::VK_IMAGE_ASPECT_COLOR_BIT
-            };
-            let subres = vk::VkImageSubresource {
-                aspect_mask,
-                mip_level: 0,
-                array_layer: 0,
-            };
-            let mut layout = vk::VkSubresourceLayout::default();
-            unsafe { (funcs.get_image_subresource_layout)(device, image, &subres, &mut layout) };
-            let offset = u32::try_from(layout.offset).ok()?;
-            let stride = u32::try_from(layout.row_pitch).ok().filter(|&s| s > 0)?;
-            *plane = DmabufPlane { offset, stride };
-        }
-
-        let fd_info = vk::VkMemoryGetFdInfoKHR {
-            s_type: vk::VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR,
-            p_next: ptr::null(),
-            memory,
-            handle_type: vk::VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
-        };
-        let mut dmabuf_fd: c_int = -1;
-        if unsafe { (funcs.get_memory_fd)(device, &fd_info, &mut dmabuf_fd) } != vk::VK_SUCCESS
-            || dmabuf_fd < 0
-        {
-            return None;
-        }
-        cleanup.dmabuf_fd = dmabuf_fd;
-
-        let sem_info = vk::VkSemaphoreCreateInfo {
-            s_type: vk::VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
-            p_next: ptr::null(),
-            flags: 0,
-        };
-        let mut done_semaphore: vk::VkSemaphore = 0;
-        if unsafe { (funcs.create_semaphore)(device, &sem_info, ptr::null(), &mut done_semaphore) }
-            != vk::VK_SUCCESS
-            || done_semaphore == 0
-        {
-            return None;
-        }
-        cleanup.done_semaphore = done_semaphore;
-
-        let export_fence_ext = vk::VkExportFenceCreateInfo {
-            s_type: vk::VK_STRUCTURE_TYPE_EXPORT_FENCE_CREATE_INFO,
-            p_next: ptr::null(),
-            handle_types: vk::VK_EXTERNAL_FENCE_HANDLE_TYPE_SYNC_FD_BIT,
-        };
-        let fence_info = vk::VkFenceCreateInfo {
-            s_type: vk::VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
-            p_next: if use_fence_fd {
-                (&export_fence_ext as *const vk::VkExportFenceCreateInfo).cast::<c_void>()
-            } else {
-                ptr::null()
-            },
-            flags: vk::VK_FENCE_CREATE_SIGNALED_BIT,
-        };
-        let mut export_fence: vk::VkFence = 0;
-        if unsafe { (funcs.create_fence)(device, &fence_info, ptr::null(), &mut export_fence) }
-            != vk::VK_SUCCESS
-            || export_fence == 0
-        {
-            return None;
-        }
-        cleanup.export_fence = export_fence;
-
-        std::mem::forget(cleanup);
-        let slot = CaptureSlot {
-            image,
-            memory,
-            cmd,
-            done_semaphore,
-            export_fence,
-            sync: SlotSync::Ready,
-            host_busy: false,
-        };
-        Some((slot, dmabuf_fd, drm_mod, plane_count, planes))
-    }
-
-    fn image_create_info(
-        p_next: *const c_void,
-        width: u32,
-        height: u32,
-        vk_format: vk::VkFormat,
-        tiling: u32,
-    ) -> vk::VkImageCreateInfo {
-        vk::VkImageCreateInfo {
-            s_type: vk::VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
-            p_next,
-            flags: 0,
-            image_type: vk::VK_IMAGE_TYPE_2D,
-            format: vk_format,
-            extent: vk::VkExtent3D {
-                width,
-                height,
-                depth: 1,
-            },
-            mip_levels: 1,
-            array_layers: 1,
-            samples: vk::VK_SAMPLE_COUNT_1_BIT,
-            tiling,
-            usage: vk::VK_IMAGE_USAGE_TRANSFER_DST_BIT | vk::VK_IMAGE_USAGE_SAMPLED_BIT,
-            sharing_mode: vk::VK_SHARING_MODE_EXCLUSIVE,
-            queue_family_index_count: 0,
-            p_queue_family_indices: ptr::null(),
-            initial_layout: vk::VK_IMAGE_LAYOUT_UNDEFINED,
         }
     }
 
@@ -742,25 +873,7 @@ impl SwapchainCapture {
         if slot.host_busy {
             return false;
         }
-        match slot.sync {
-            SlotSync::Ready => true,
-            SlotSync::Fence => {
-                if unsafe { (funcs.get_fence_status)(device, slot.export_fence) } != vk::VK_SUCCESS
-                {
-                    return false;
-                }
-                slot.sync = SlotSync::Ready;
-                true
-            }
-            SlotSync::SyncFd(fd) => {
-                if !poll_sync_fd_signaled(fd) {
-                    return false;
-                }
-                unsafe { libc::close(fd) };
-                slot.sync = SlotSync::Ready;
-                true
-            }
-        }
+        slot.sync.poll_ready(device, funcs, slot.export_fence)
     }
 
     /// Records and submits a GPU-only copy of `swapchain_image` into the next free slot.
@@ -916,21 +1029,9 @@ impl SwapchainCapture {
             return (None, PresentAction::Keep);
         }
 
-        let mut sync_fd: c_int = -1;
-        let mut exported_sync_fd = false;
-        if self.has_external_fence_fd
-            && let Some(get_fence_fd) = funcs.get_fence_fd
-        {
-            let fd_info = vk::VkFenceGetFdInfoKHR {
-                s_type: vk::VK_STRUCTURE_TYPE_FENCE_GET_FD_INFO_KHR,
-                p_next: ptr::null(),
-                fence: slot.export_fence,
-                handle_type: vk::VK_EXTERNAL_FENCE_HANDLE_TYPE_SYNC_FD_BIT,
-            };
-            if unsafe { get_fence_fd(device, &fd_info, &mut sync_fd) } == vk::VK_SUCCESS {
-                exported_sync_fd = true;
-            }
-        }
+        let (sync_fd, exported_sync_fd) = unsafe {
+            export_fence_sync_fd(device, funcs, slot.export_fence, self.has_external_fence_fd)
+        };
 
         let has_sync_fd = exported_sync_fd && sync_fd >= 0;
         let frame_msg = DmabufMsg::Frame(DmabufFrame {

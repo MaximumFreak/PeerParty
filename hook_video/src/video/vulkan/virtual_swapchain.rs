@@ -24,8 +24,8 @@ use peerparty_vk_proto::vk_swapchain::{
     AcquireAttempt, AcquireDriver, CommandPoolBackend, PresentBarrierBackend,
     PresentReleaseBarrier, PresentSlotPlan, PresentWaitStages, SLOT_WAIT_CAP_MS,
     VirtualSwapchainCore, VirtualSwapchainGeometry, copy_swapchain_images, drive_acquire,
-    extract_virtual_image_params, is_virtual_swapchain_eligible, submit_present_release,
-    virtual_image_usage as proto_virtual_image_usage,
+    empty_signal_raw_submit_info, extract_virtual_image_params, is_virtual_swapchain_eligible,
+    submit_present_release, virtual_image_usage as proto_virtual_image_usage,
 };
 pub(super) use peerparty_vk_proto::vk_swapchain::{
     VIRTUAL_SWAPCHAIN_HANDLE_BASE, is_virtual_swapchain_enabled,
@@ -558,21 +558,7 @@ impl AcquireDriver for WinAcquireDriver {
         if queue == 0 {
             return VK_ERROR_INITIALIZATION_FAILED;
         }
-        let submit_info = SubmitInfo {
-            s_type: 4,
-            next: 0,
-            wait_count: 0,
-            waits: std::ptr::null(),
-            stages: std::ptr::null(),
-            cmd_count: 0,
-            cmds: std::ptr::null(),
-            signal_count: u32::from(semaphore != 0),
-            signals: if semaphore != 0 {
-                &semaphore
-            } else {
-                std::ptr::null()
-            },
-        };
+        let submit_info = empty_signal_raw_submit_info(&semaphore);
         with_queue_submit_lock(queue, || {
             if semaphore != 0 {
                 unsafe { (ctx.submit_fn)(queue, 1, &submit_info, fence) }

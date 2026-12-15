@@ -129,6 +129,51 @@ impl AtomicPaceState {
         self.last_interval_us.store(0, Ordering::Release);
     }
 
+    /// Waits for the host compositor's `presents` counter to advance past
+    /// `last_paced_present` using a platform-supplied sequence wait (`wait_step`),
+    /// bounded by `pace_timeout_ms(h.sync_divisor())`.
+    ///
+    /// Bails out immediately if `presents` already advanced, if `dmabuf_active()` no
+    /// longer matches `cfg.expect_dmabuf_active`, or if the host turns off sync, hides
+    /// the pane, or enables an explicit FPS cap.
+    pub fn wait_vblank_with<N, W>(
+        &self,
+        h: &RingHeader,
+        cfg: PaceConfig,
+        mut now_us: N,
+        mut wait_step: W,
+    ) where
+        N: FnMut() -> u64,
+        W: FnMut(&RingHeader, u32, u64),
+    {
+        let now = h.presents.load(Ordering::Acquire);
+        let prev = self.last_paced_present.load(Ordering::Acquire);
+        if now != prev {
+            self.last_paced_present.store(now, Ordering::Release);
+            return;
+        }
+        let timeout_us = u64::from(pace_timeout_ms(h.sync_divisor())) * 1_000;
+        let deadline = now_us().saturating_add(timeout_us);
+        loop {
+            let seq = h.pace_seq();
+            if h.presents.load(Ordering::Acquire) != prev
+                || h.dmabuf_active() != cfg.expect_dmabuf_active
+                || !h.sync_active()
+                || h.hidden()
+                || h.pace_us() > 0
+            {
+                break;
+            }
+            let rem = deadline.saturating_sub(now_us());
+            if rem == 0 {
+                break;
+            }
+            wait_step(h, seq, rem);
+        }
+        self.last_paced_present
+            .store(h.presents.load(Ordering::Acquire), Ordering::Release);
+    }
+
     /// Runs one frame-pacing step against `h` using platform-supplied clock and wait hooks:
     /// - `now_us`: monotonic timestamp in microseconds.
     /// - `wait_vblank`: waits for the next compositor present and updates `last_paced_present`.
@@ -396,5 +441,178 @@ mod tests {
         assert_eq!(slice_calls, 1);
         assert_eq!(state.next_frame_us.load(Ordering::Acquire), 0);
         assert_eq!(state.last_paced_present.load(Ordering::Acquire), 2);
+    }
+
+    #[test]
+    fn wait_vblank_with_fast_path_timeout_scaling_and_cancellation() {
+        let block = test_ring();
+        let h = ring_header(&block);
+        h.set_flag(FLAG_DMABUF_ACTIVE, true);
+        h.set_flag(FLAG_SYNC_WANTED, true);
+        h.set_flag(FLAG_COMPOSITOR_LIVE, true);
+        h.set_sync_divisor(2); // 70 ms timeout
+        h.presented();
+
+        let state = AtomicPaceState::new();
+        // Fast path: presents already differs from last_paced_present (1 vs 0).
+        let mut waits = Vec::new();
+        state.wait_vblank_with(
+            h,
+            PaceConfig::LINUX,
+            || 1_000,
+            |_, seq, rem| {
+                waits.push((seq, rem));
+            },
+        );
+        assert!(waits.is_empty());
+        assert_eq!(state.last_paced_present.load(Ordering::Acquire), 1);
+
+        // Blocking path: wakes when compositor increments presents on second iteration.
+        let clock = Cell::new(10_000u64);
+        let mut iter = 0u32;
+        state.wait_vblank_with(
+            h,
+            PaceConfig::LINUX,
+            || clock.get(),
+            |hdr, seq, rem| {
+                waits.push((seq, rem));
+                iter += 1;
+                if iter == 1 {
+                    clock.set(clock.get() + 15_000);
+                } else {
+                    hdr.presented();
+                }
+            },
+        );
+        assert_eq!(waits, vec![(0, 70_000), (0, 55_000)]);
+        assert_eq!(state.last_paced_present.load(Ordering::Acquire), 2);
+
+        // Timeout path: stops once clock reaches deadline without presents changing.
+        waits.clear();
+        clock.set(100_000);
+        state.wait_vblank_with(
+            h,
+            PaceConfig::LINUX,
+            || clock.get(),
+            |_, seq, rem| {
+                waits.push((seq, rem));
+                clock.set(clock.get() + rem);
+            },
+        );
+        assert_eq!(waits, vec![(0, 70_000)]);
+        assert_eq!(state.last_paced_present.load(Ordering::Acquire), 2);
+
+        // Cancellation paths: hidden, pace_us > 0, sync off, or dmabuf_active flip.
+        waits.clear();
+        h.set_flag(FLAG_HIDDEN, true);
+        state.wait_vblank_with(
+            h,
+            PaceConfig::LINUX,
+            || 200_000,
+            |_, s, r| waits.push((s, r)),
+        );
+        assert!(waits.is_empty());
+
+        h.set_flag(FLAG_HIDDEN, false);
+        h.set_pace_us(16_667);
+        state.wait_vblank_with(
+            h,
+            PaceConfig::LINUX,
+            || 200_000,
+            |_, s, r| waits.push((s, r)),
+        );
+        assert!(waits.is_empty());
+
+        h.set_pace_us(0);
+        h.set_flag(FLAG_DMABUF_ACTIVE, false);
+        state.wait_vblank_with(
+            h,
+            PaceConfig::LINUX,
+            || 200_000,
+            |_, s, r| waits.push((s, r)),
+        );
+        assert!(waits.is_empty());
+    }
+
+    #[test]
+    fn pace_with_slow_frame_reanchor_fps_cap_cancel_and_reset() {
+        let block = test_ring();
+        let h = ring_header(&block);
+        h.set_pace_us(16_000);
+
+        let clock = Cell::new(50_000u64);
+        let state = AtomicPaceState::new();
+
+        // Prime first capped frame (Windows, no sync).
+        state.pace_with(
+            h,
+            PaceConfig::WINDOWS,
+            || clock.get(),
+            |_, _| unreachable!(),
+            |_, _, _| unreachable!(),
+        );
+        assert_eq!(state.next_frame_us.load(Ordering::Acquire), 50_000);
+
+        // Slow frame (>1 interval late: 50_000 + 16_000 = 66_000, arrives at 90_000) re-anchors.
+        clock.set(90_000);
+        state.pace_with(
+            h,
+            PaceConfig::WINDOWS,
+            || clock.get(),
+            |_, _| unreachable!(),
+            |_, _, _| unreachable!(),
+        );
+        assert_eq!(state.next_frame_us.load(Ordering::Acquire), 90_000);
+
+        // Next frame arrives early at 92_000 (target 106_000); host clears FPS cap mid-wait.
+        clock.set(92_000);
+        let mut waited = Vec::new();
+        state.pace_with(
+            h,
+            PaceConfig::WINDOWS,
+            || clock.get(),
+            |_, _| unreachable!(),
+            |hdr, us, hidden| {
+                assert!(!hidden);
+                waited.push(us);
+                hdr.set_pace_us(0);
+            },
+        );
+        assert_eq!(waited, vec![14_000]);
+        assert_eq!(state.next_frame_us.load(Ordering::Acquire), 0);
+
+        // Windows snap window is 1_500 us (vs Linux 2_000 us).
+        h.set_flag(FLAG_SYNC_WANTED, true);
+        h.set_flag(FLAG_COMPOSITOR_LIVE, true);
+        h.set_pace_us(16_000);
+        clock.set(200_000);
+        state.pace_with(
+            h,
+            PaceConfig::WINDOWS,
+            || clock.get(),
+            |_, _| {},
+            |_, _, _| unreachable!(),
+        );
+        // Arriving 1_800 us before 216_000 is OUTSIDE Windows 1_500 us snap window -> waits.
+        clock.set(214_200);
+        waited.clear();
+        state.pace_with(
+            h,
+            PaceConfig::WINDOWS,
+            || clock.get(),
+            |_, _| unreachable!(),
+            |_, us, _| {
+                waited.push(us);
+                clock.set(clock.get() + us);
+            },
+        );
+        assert_eq!(waited, vec![1_800]);
+        assert_eq!(state.next_frame_us.load(Ordering::Acquire), 216_000);
+
+        // Reset clears all counters cleanly.
+        state.reset();
+        assert_eq!(state.last_paced_present.load(Ordering::Acquire), 0);
+        assert_eq!(state.next_frame_us.load(Ordering::Acquire), 0);
+        assert_eq!(state.last_interval_us.load(Ordering::Acquire), 0);
     }
 }
