@@ -928,6 +928,7 @@ fn inbound_lan_beacon_response_rewrites_embedded_host_ip_to_stand_in() {
             socket: UDP_SOCKET.into(),
             channel: DATA,
             data: framed,
+            ordered: false,
         },
         &mut cache,
     );
