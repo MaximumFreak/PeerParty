@@ -524,6 +524,9 @@ try {
         # Close all. The test starts peerparty itself; the session window stays hidden.
         # No SDK DLL.
         @{ Name = 'split_screen'; Py = 'split_screen_test.py'; Var = $null; Files = @(); File = $false; Env = @(); Roles = @('A'); Direct = $true },
+        # Headless WARP D3D11/DXGI GPU capture probe (virtual DXGI swapchain + copy-capture,
+        # resize handling, shared-ring delivery, and clean teardown). No hardware GPU or SDK DLL.
+        @{ Name = 'warp_capture'; Py = 'warp_capture_test.py'; Var = $null; Files = @(); File = $false; Env = @(); Roles = @('A'); Direct = $true },
         @{ Name = 'ipfwd'; Py = 'ipfwd_test.py'; Var = $null; Files = @(); File = $false; Env = @($inet + "PPTEST_IPFWD_PORT=$($p1 + 2)"); NeedsRoom = $true; RoleEnv = @("A:PEERPARTY_INET_PORT=$p1", "B:PEERPARTY_INET_PORT=$($p1 + 1)", "B:PEERPARTY_INET_PEERS=127.0.0.1:$p1") }
     )
     foreach ($p in $pairs) {
