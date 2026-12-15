@@ -127,7 +127,7 @@ pub(super) fn host_buffer(
             type_index,
         };
         made(unsafe { (fx.alloc_mem)(dev, &ma, 0, &mut mem) }, &mut mem)
-            && unsafe { (fx.bind)(dev, buf, mem, 0) } == 0
+            && unsafe { (fx.bind_buffer)(dev, buf, mem, 0) } == 0
             && unsafe { (fx.map)(dev, mem, 0, u64::MAX, 0, &mut ptr) } == 0
     });
     if !ok {
@@ -186,7 +186,7 @@ pub(super) fn readback_buffer(
             type_index,
         };
         made(unsafe { (fx.alloc_mem)(dev, &ma, 0, &mut mem) }, &mut mem)
-            && unsafe { (fx.bind)(dev, buf, mem, 0) } == 0
+            && unsafe { (fx.bind_buffer)(dev, buf, mem, 0) } == 0
             && unsafe { (fx.map)(dev, mem, 0, u64::MAX, 0, &mut ptr) } == 0
     });
     if !ok {
@@ -237,12 +237,12 @@ impl Gfx {
     pub(super) fn destroy(self, fx: &Funcs, dev: usize) {
         unsafe {
             for (_, (pass, pipeline)) in self.passes {
-                (fx.destroy_pipeline)(dev, pipeline, 0);
-                (fx.destroy_render_pass)(dev, pass, 0);
+                (fx.gfx.destroy_pipeline)(dev, pipeline, 0);
+                (fx.gfx.destroy_render_pass)(dev, pass, 0);
             }
             if let Some((image, mem, _, _, views, _, _)) = self.tex {
                 for v in views {
-                    (fx.destroy_view)(dev, v, 0);
+                    (fx.gfx.destroy_view)(dev, v, 0);
                 }
                 (fx.destroy_image)(dev, image, 0);
                 (fx.free_mem)(dev, mem, 0);
@@ -262,13 +262,13 @@ impl Gfx {
                 self.scrgb_frag,
                 self.pq_frag,
             ] {
-                (fx.destroy_shader)(dev, m, 0);
+                (fx.gfx.destroy_shader)(dev, m, 0);
             }
-            (fx.destroy_pipeline_layout)(dev, self.layout, 0);
+            (fx.gfx.destroy_pipeline_layout)(dev, self.layout, 0);
             // Its set goes with it.
-            (fx.destroy_desc_pool)(dev, self.desc_pool, 0);
-            (fx.destroy_set_layout)(dev, self.set_layout, 0);
-            (fx.destroy_sampler)(dev, self.sampler, 0);
+            (fx.gfx.destroy_desc_pool)(dev, self.desc_pool, 0);
+            (fx.gfx.destroy_set_layout)(dev, self.set_layout, 0);
+            (fx.gfx.destroy_sampler)(dev, self.sampler, 0);
         }
     }
 
@@ -292,7 +292,7 @@ impl Gfx {
             unnormalized: 0,
         };
         if !made(
-            unsafe { (fx.create_sampler)(dev, &si, 0, &mut self.sampler) },
+            unsafe { (fx.gfx.create_sampler)(dev, &si, 0, &mut self.sampler) },
             &mut self.sampler,
         ) {
             return false;
@@ -330,7 +330,7 @@ impl Gfx {
             bindings: bindings.as_ptr(),
         };
         if !made(
-            unsafe { (fx.create_set_layout)(dev, &sli, 0, &mut self.set_layout) },
+            unsafe { (fx.gfx.create_set_layout)(dev, &sli, 0, &mut self.set_layout) },
             &mut self.set_layout,
         ) {
             return false;
@@ -346,7 +346,7 @@ impl Gfx {
             sizes: sizes.as_ptr(),
         };
         if !made(
-            unsafe { (fx.create_desc_pool)(dev, &dpi, 0, &mut self.desc_pool) },
+            unsafe { (fx.gfx.create_desc_pool)(dev, &dpi, 0, &mut self.desc_pool) },
             &mut self.desc_pool,
         ) {
             return false;
@@ -359,7 +359,7 @@ impl Gfx {
             layouts: &self.set_layout,
         };
         if !made(
-            unsafe { (fx.alloc_sets)(dev, &sai, &mut self.set) },
+            unsafe { (fx.gfx.alloc_sets)(dev, &sai, &mut self.set) },
             &mut self.set,
         ) {
             return false;
@@ -376,7 +376,7 @@ impl Gfx {
             pushes: &push,
         };
         if !made(
-            unsafe { (fx.create_pipeline_layout)(dev, &pli, 0, &mut self.layout) },
+            unsafe { (fx.gfx.create_pipeline_layout)(dev, &pli, 0, &mut self.layout) },
             &mut self.layout,
         ) {
             return false;
@@ -395,7 +395,10 @@ impl Gfx {
                 size: code.len() * 4,
                 code: code.as_ptr(),
             };
-            if !made(unsafe { (fx.create_shader)(dev, &info, 0, &mut *out) }, out) {
+            if !made(
+                unsafe { (fx.gfx.create_shader)(dev, &info, 0, &mut *out) },
+                out,
+            ) {
                 return false;
             }
         }
@@ -459,7 +462,7 @@ impl Gfx {
         };
         let mut pass = 0u64;
         if !made(
-            unsafe { (fx.create_render_pass)(dev, &rpi, 0, &mut pass) },
+            unsafe { (fx.gfx.create_render_pass)(dev, &rpi, 0, &mut pass) },
             &mut pass,
         ) {
             return None;
@@ -579,8 +582,8 @@ impl Gfx {
             base_index: -1,
         };
         let mut pipeline = 0u64;
-        if unsafe { (fx.create_pipelines)(dev, 0, 1, &pi, 0, &mut pipeline) } != 0 {
-            unsafe { (fx.destroy_render_pass)(dev, pass, 0) };
+        if unsafe { (fx.gfx.create_pipelines)(dev, 0, 1, &pi, 0, &mut pipeline) } != 0 {
+            unsafe { (fx.gfx.destroy_render_pass)(dev, pass, 0) };
             return None;
         }
         if enc != Encoding::Plain {
@@ -607,7 +610,7 @@ impl Gfx {
             if let Some((image, mem, _, _, views, _, _)) = self.tex.take() {
                 unsafe {
                     for v in views {
-                        (fx.destroy_view)(dev, v, 0);
+                        (fx.gfx.destroy_view)(dev, v, 0);
                     }
                     (fx.destroy_image)(dev, image, 0);
                     (fx.free_mem)(dev, mem, 0);
@@ -664,12 +667,15 @@ impl Gfx {
                         components: [0; 4],
                         range: [1, 0, 1, 0, 1],
                     };
-                    made(unsafe { (fx.create_view)(dev, &vi, 0, &mut *view) }, view)
+                    made(
+                        unsafe { (fx.gfx.create_view)(dev, &vi, 0, &mut *view) },
+                        view,
+                    )
                 });
             if !ok {
                 unsafe {
                     for v in views {
-                        (fx.destroy_view)(dev, v, 0);
+                        (fx.gfx.destroy_view)(dev, v, 0);
                     }
                     (fx.destroy_image)(dev, image, 0);
                     (fx.free_mem)(dev, mem, 0);
@@ -755,7 +761,7 @@ impl Gfx {
             write(1, 2, &texture),
             write(2, 0, &sampler),
         ];
-        unsafe { (fx.update_sets)(dev, writes.len() as u32, writes.as_ptr(), 0, 0) };
+        unsafe { (fx.gfx.update_sets)(dev, writes.len() as u32, writes.as_ptr(), 0, 0) };
         t.6 = Some(which);
     }
 
@@ -803,7 +809,7 @@ impl Gfx {
             let region = BufferImageCopy::color_2d(0, t.2, t.3, t.2, t.3);
             unsafe {
                 (fx.barrier)(cmd, src_stage, 0x1000, 0, 0, 0, 0, 0, 1, &to_dst);
-                (fx.copy)(cmd, staging.0, t.0, TRANSFER_DST, 1, &region);
+                (fx.copy_to_image)(cmd, staging.0, t.0, TRANSFER_DST, 1, &region);
                 (fx.barrier)(cmd, 0x1000, 0x80, 0, 0, 0, 0, 0, 1, &to_read);
             }
             t.5 = true;
@@ -829,15 +835,15 @@ impl Gfx {
         let push = [2.0 / qw.max(1) as f32, 2.0 / qh.max(1) as f32, -1.0, -1.0];
         let offset = 0u64;
         unsafe {
-            (fx.begin_pass)(cmd, &begin, 0);
-            (fx.bind_pipeline)(cmd, 0, pass.1);
-            (fx.set_viewport)(cmd, 0, 1, &viewport);
-            (fx.set_scissor)(cmd, 0, 1, &scissor);
-            (fx.bind_sets)(cmd, 0, self.layout, 0, 1, &self.set, 0, 0);
-            (fx.bind_vertex)(cmd, 0, 1, &quad.0, &offset);
-            (fx.push)(cmd, self.layout, 0x1, 0, 16, push.as_ptr());
-            (fx.draw)(cmd, 6, 1, 0, 0);
-            (fx.end_pass)(cmd);
+            (fx.gfx.begin_pass)(cmd, &begin, 0);
+            (fx.gfx.bind_pipeline)(cmd, 0, pass.1);
+            (fx.gfx.set_viewport)(cmd, 0, 1, &viewport);
+            (fx.gfx.set_scissor)(cmd, 0, 1, &scissor);
+            (fx.gfx.bind_sets)(cmd, 0, self.layout, 0, 1, &self.set, 0, 0);
+            (fx.gfx.bind_vertex_buffers)(cmd, 0, 1, &quad.0, &offset);
+            (fx.gfx.push_raw)(cmd, self.layout, 0x1, 0, 16, push.as_ptr().cast());
+            (fx.gfx.draw)(cmd, 6, 1, 0, 0);
+            (fx.gfx.end_pass)(cmd);
         }
     }
 
@@ -994,7 +1000,7 @@ pub(super) fn draw(queue: usize, info: &PresentInfo) -> Option<u64> {
             range: [1, 0, 1, 0, 1],
         };
         if !made(
-            unsafe { (fx.create_view)(dev, &vi, 0, &mut target.0) },
+            unsafe { (fx.gfx.create_view)(dev, &vi, 0, &mut target.0) },
             &mut target.0,
         ) {
             return None;
@@ -1011,10 +1017,10 @@ pub(super) fn draw(queue: usize, info: &PresentInfo) -> Option<u64> {
             layers: 1,
         };
         if !made(
-            unsafe { (fx.create_framebuffer)(dev, &fbi, 0, &mut target.1) },
+            unsafe { (fx.gfx.create_framebuffer)(dev, &fbi, 0, &mut target.1) },
             &mut target.1,
         ) {
-            unsafe { (fx.destroy_view)(dev, target.0, 0) };
+            unsafe { (fx.gfx.destroy_view)(dev, target.0, 0) };
             target.0 = 0;
             return None;
         }

@@ -2,6 +2,7 @@
 //! between `vk_layer` (Linux DMA-BUF) and `hook_video` (Windows D3D11 interop).
 
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use peerparty_protocol::env;
@@ -31,6 +32,46 @@ use crate::vk_ffi::{
 
 /// Base value for synthetic non-null `VkSwapchainKHR` handles owned by PeerParty (`"PPVS"`).
 pub const VIRTUAL_SWAPCHAIN_HANDLE_BASE: VkSwapchainKHR = 0x5050_5653_0000_0001;
+
+/// Lock-free monotonic allocator for synthetic `VkSwapchainKHR` handles starting at
+/// [`VIRTUAL_SWAPCHAIN_HANDLE_BASE`].
+pub struct VirtualHandleAllocator(AtomicU64);
+
+impl Default for VirtualHandleAllocator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl VirtualHandleAllocator {
+    /// Creates a new handle allocator starting at [`VIRTUAL_SWAPCHAIN_HANDLE_BASE`].
+    pub const fn new() -> Self {
+        Self(AtomicU64::new(VIRTUAL_SWAPCHAIN_HANDLE_BASE))
+    }
+
+    /// Allocates the next non-zero synthetic virtual swapchain handle.
+    pub fn alloc(&self) -> VkSwapchainKHR {
+        self.0.fetch_add(1, Ordering::Relaxed)
+    }
+}
+
+/// Allocates the next synthetic virtual swapchain handle from a caller-locked counter,
+/// clamping wrap-around back to [`VIRTUAL_SWAPCHAIN_HANDLE_BASE`].
+pub fn next_virtual_swapchain_handle(next: &mut VkSwapchainKHR) -> VkSwapchainKHR {
+    let handle = (*next).max(VIRTUAL_SWAPCHAIN_HANDLE_BASE);
+    *next = handle.wrapping_add(1).max(VIRTUAL_SWAPCHAIN_HANDLE_BASE);
+    handle
+}
+
+/// Strips a synthetic virtual `old_swapchain` handle before forwarding swapchain creation
+/// to the real ICD so synthetic PeerParty handles are never passed downstream.
+#[inline]
+pub const fn sanitize_old_swapchain_handle(
+    old_swapchain: VkSwapchainKHR,
+    old_is_virtual: bool,
+) -> VkSwapchainKHR {
+    if old_is_virtual { 0 } else { old_swapchain }
+}
 
 /// Maximum width or height supported by a virtual swapchain image.
 pub const MAX_VIRTUAL_SWAPCHAIN_DIMENSION: u32 = 16_384;
@@ -1334,6 +1375,21 @@ impl<Q: Copy, P, E: Copy> VirtualSwapchainCore<Q, P, E> {
         }
     }
 
+    /// Retires the swapchain, drains/destroys its command pool via `pool_backend`, invokes
+    /// `destroy_resources` with the owned backing `VkImage` slice, and clears `images`.
+    pub fn destroy_with<B>(
+        &mut self,
+        pool_backend: &mut B,
+        destroy_resources: impl FnOnce(&[VkImage]),
+    ) where
+        B: CommandPoolBackend<Pool = P, Entry = E>,
+    {
+        self.retire();
+        self.destroy_cmd_pool(pool_backend);
+        destroy_resources(&self.images);
+        self.images.clear();
+    }
+
     /// Validates that `slot_idx` is presentable, records `queue` as the presenting queue,
     /// ensures a command pool exists for `queue_family`, and returns a [`PresentSlotPlan`]
     /// for unlocked barrier recording and queue submission.
@@ -1541,6 +1597,115 @@ pub unsafe fn drive_acquire<D: AcquireDriver>(
 
     unsafe { *out_index = slot_idx as u32 };
     status
+}
+
+/// One virtual swapchain entry inside a multi-swapchain `vkQueuePresentKHR` batch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PresentBatchItem {
+    pub batch_index: usize,
+    pub swapchain: VkSwapchainKHR,
+    pub image_index: usize,
+}
+
+/// Outcome of presenting one virtual swapchain item inside [`drive_present_batch`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PresentVirtualOutcome {
+    pub result: VkResult,
+    pub consumed_waits: bool,
+    pub next_semaphore: Option<VkSemaphore>,
+}
+
+/// Platform backend for orchestrating a mixed virtual + real `vkQueuePresentKHR` batch
+/// via [`drive_present_batch`].
+pub trait PresentBatchBackend {
+    /// Presents one virtual swapchain item with the current step's wait semaphores.
+    fn present_virtual(
+        &mut self,
+        item: PresentBatchItem,
+        wait_count: u32,
+        wait_semaphores: *const VkSemaphore,
+        need_signal_sem: bool,
+    ) -> PresentVirtualOutcome;
+
+    /// Forwards all non-virtual swapchains in the batch to the real ICD `vkQueuePresentKHR`.
+    fn present_real(
+        &mut self,
+        swapchains: &[VkSwapchainKHR],
+        image_indices: &[u32],
+        results_out: *mut VkResult,
+        wait_count: u32,
+        wait_semaphores: *const VkSemaphore,
+    ) -> VkResult;
+}
+
+/// Drives a mixed virtual + real `vkQueuePresentKHR` batch:
+/// 1. Presents every virtual swapchain in `virtual_items`, chaining wait/done semaphores
+///    via [`PresentWaitChain`] so the game's wait semaphores are consumed exactly once.
+/// 2. If `real_indices` is non-empty, gathers the real swapchains/image indices and
+///    forwards them to `backend.present_real`, scattering per-swapchain results back into
+///    `p_results`.
+/// 3. Folds all results with [`merge_present_result`].
+///
+/// # Safety
+/// For every index `i` in `virtual_items` (via `batch_index`) and `real_indices`,
+/// `p_swapchains.add(i)` and `p_image_indices.add(i)` must be valid for reads, and if
+/// `p_results` is non-null, `p_results.add(i)` must be valid for writes. If `orig_waits`
+/// is non-null, it must be valid for `orig_wait_count` reads for the duration of this call.
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn drive_present_batch<B: PresentBatchBackend>(
+    virtual_items: &[PresentBatchItem],
+    real_indices: &[usize],
+    p_swapchains: *const VkSwapchainKHR,
+    p_image_indices: *const u32,
+    p_results: *mut VkResult,
+    orig_wait_count: u32,
+    orig_waits: *const VkSemaphore,
+    backend: &mut B,
+) -> VkResult {
+    let mut overall_res = VK_SUCCESS;
+    let mut wait_chain = PresentWaitChain::new(orig_wait_count, orig_waits);
+    let has_real = !real_indices.is_empty();
+
+    for (v_pos, &item) in virtual_items.iter().enumerate() {
+        let need_signal_sem =
+            PresentWaitChain::needs_signal_sem(v_pos, virtual_items.len(), has_real);
+        let step = wait_chain.begin_step();
+        let (wait_cnt, wait_ptr) = step.waits();
+        let outcome = backend.present_virtual(item, wait_cnt, wait_ptr, need_signal_sem);
+        wait_chain.finish_step(step, outcome.consumed_waits, outcome.next_semaphore);
+        if !p_results.is_null() {
+            unsafe { *p_results.add(item.batch_index) = outcome.result };
+        }
+        overall_res = merge_present_result(overall_res, outcome.result);
+    }
+
+    if has_real {
+        let real_scs: Vec<VkSwapchainKHR> = real_indices
+            .iter()
+            .map(|&i| unsafe { *p_swapchains.add(i) })
+            .collect();
+        let real_imgs: Vec<u32> = real_indices
+            .iter()
+            .map(|&i| unsafe { *p_image_indices.add(i) })
+            .collect();
+        let mut real_results = vec![VK_SUCCESS; real_indices.len()];
+        let real_step = wait_chain.begin_step();
+        let (wait_cnt, wait_ptr) = real_step.waits();
+        let results_ptr = if p_results.is_null() {
+            std::ptr::null_mut()
+        } else {
+            real_results.as_mut_ptr()
+        };
+        let real_res = backend.present_real(&real_scs, &real_imgs, results_ptr, wait_cnt, wait_ptr);
+        if !p_results.is_null() {
+            for (&orig_i, &r) in real_indices.iter().zip(real_results.iter()) {
+                unsafe { *p_results.add(orig_i) = r };
+            }
+        }
+        overall_res = merge_present_result(overall_res, real_res);
+    }
+
+    overall_res
 }
 
 #[cfg(test)]
@@ -2866,5 +3031,225 @@ mod tests {
         );
         assert!(!new_sc.slot(ns0).unwrap().acquired);
         assert_eq!(new_sc.present_seq(), 0);
+    }
+
+    #[test]
+    fn virtual_handle_allocator_and_old_swapchain_sanitization() {
+        let alloc = VirtualHandleAllocator::new();
+        assert_eq!(alloc.alloc(), VIRTUAL_SWAPCHAIN_HANDLE_BASE);
+        assert_eq!(alloc.alloc(), VIRTUAL_SWAPCHAIN_HANDLE_BASE + 1);
+
+        let mut next_id = 0u64;
+        assert_eq!(
+            next_virtual_swapchain_handle(&mut next_id),
+            VIRTUAL_SWAPCHAIN_HANDLE_BASE
+        );
+        assert_eq!(next_id, VIRTUAL_SWAPCHAIN_HANDLE_BASE + 1);
+
+        assert_eq!(sanitize_old_swapchain_handle(0x1234, true), 0);
+        assert_eq!(sanitize_old_swapchain_handle(0x1234, false), 0x1234);
+    }
+
+    #[test]
+    fn destroy_with_drains_pool_and_invokes_resource_cleanup() {
+        let mut sc: VirtualSwapchainCore<u64, u64, u64> =
+            VirtualSwapchainCore::new(vec![10, 11], VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, false);
+        let mut pool_backend = MockPoolBackend::new();
+        let s0 = sc.try_acquire(false, |_| false, |_| false).unwrap();
+        let _plan = sc
+            .prepare_present(&mut pool_backend, s0, 2, 0x99, false)
+            .unwrap();
+        sc.complete_present(s0, true, true, false);
+
+        let mut cleaned_images = Vec::new();
+        sc.destroy_with(&mut pool_backend, |images| {
+            cleaned_images = images.to_vec();
+        });
+
+        assert_eq!(pool_backend.destroyed.len(), 1);
+        assert_eq!(pool_backend.destroyed[0].1, vec![0]);
+        assert_eq!(cleaned_images, vec![10, 11]);
+        assert!(sc.is_retired());
+        assert_eq!(sc.cmd_pool_family(), None);
+        assert!(!sc.slot(0).unwrap().gpu_pending);
+    }
+
+    struct MockPresentBackend {
+        virtual_outcomes: Vec<(u64, PresentVirtualOutcome)>,
+        virtual_calls: Vec<(PresentBatchItem, u32, bool)>,
+        real_calls: Vec<(Vec<u64>, Vec<u32>, u32)>,
+        real_result: VkResult,
+    }
+
+    impl PresentBatchBackend for MockPresentBackend {
+        fn present_virtual(
+            &mut self,
+            item: PresentBatchItem,
+            wait_count: u32,
+            _wait_semaphores: *const VkSemaphore,
+            need_signal_sem: bool,
+        ) -> PresentVirtualOutcome {
+            self.virtual_calls.push((item, wait_count, need_signal_sem));
+            self.virtual_outcomes
+                .iter()
+                .find(|(sc, _)| *sc == item.swapchain)
+                .map(|(_, o)| *o)
+                .unwrap()
+        }
+
+        fn present_real(
+            &mut self,
+            swapchains: &[VkSwapchainKHR],
+            image_indices: &[u32],
+            results_out: *mut VkResult,
+            wait_count: u32,
+            _wait_semaphores: *const VkSemaphore,
+        ) -> VkResult {
+            self.real_calls
+                .push((swapchains.to_vec(), image_indices.to_vec(), wait_count));
+            if !results_out.is_null() {
+                for i in 0..swapchains.len() {
+                    unsafe { *results_out.add(i) = self.real_result };
+                }
+            }
+            self.real_result
+        }
+    }
+
+    #[test]
+    fn drive_present_batch_handles_virtual_only_mixed_and_wait_consumption() {
+        let waits = [100u64, 101u64];
+
+        // 1. Virtual-only batch with two virtual swapchains: first consumes waits and signals
+        // a chaining semaphore, second receives that 1 semaphore.
+        let mut backend = MockPresentBackend {
+            virtual_outcomes: vec![
+                (
+                    1,
+                    PresentVirtualOutcome {
+                        result: VK_SUCCESS,
+                        consumed_waits: true,
+                        next_semaphore: Some(500),
+                    },
+                ),
+                (
+                    2,
+                    PresentVirtualOutcome {
+                        result: VK_SUBOPTIMAL_KHR,
+                        consumed_waits: true,
+                        next_semaphore: None,
+                    },
+                ),
+            ],
+            virtual_calls: Vec::new(),
+            real_calls: Vec::new(),
+            real_result: VK_SUCCESS,
+        };
+        let scs = [1u64, 2u64];
+        let imgs = [0u32, 1u32];
+        let mut per_results = [0i32; 2];
+        let v_items = [
+            PresentBatchItem {
+                batch_index: 0,
+                swapchain: 1,
+                image_index: 0,
+            },
+            PresentBatchItem {
+                batch_index: 1,
+                swapchain: 2,
+                image_index: 1,
+            },
+        ];
+        let res = unsafe {
+            drive_present_batch(
+                &v_items,
+                &[],
+                scs.as_ptr(),
+                imgs.as_ptr(),
+                per_results.as_mut_ptr(),
+                waits.len() as u32,
+                waits.as_ptr(),
+                &mut backend,
+            )
+        };
+        assert_eq!(res, VK_SUBOPTIMAL_KHR);
+        assert_eq!(per_results, [VK_SUCCESS, VK_SUBOPTIMAL_KHR]);
+        assert!(backend.real_calls.is_empty());
+        assert_eq!(backend.virtual_calls[0].1, 2);
+        assert!(backend.virtual_calls[0].2);
+        assert_eq!(backend.virtual_calls[1].1, 1);
+        assert!(!backend.virtual_calls[1].2);
+
+        // 2. Mixed batch where virtual fails without consuming waits -> real swapchain
+        // receives the original wait semaphores.
+        let mut mixed = MockPresentBackend {
+            virtual_outcomes: vec![(
+                10,
+                PresentVirtualOutcome {
+                    result: VK_ERROR_OUT_OF_DATE_KHR,
+                    consumed_waits: false,
+                    next_semaphore: None,
+                },
+            )],
+            virtual_calls: Vec::new(),
+            real_calls: Vec::new(),
+            real_result: VK_SUCCESS,
+        };
+        let mixed_scs = [10u64, 20u64];
+        let mixed_imgs = [0u32, 3u32];
+        let mut mixed_results = [0i32; 2];
+        let mixed_v = [PresentBatchItem {
+            batch_index: 0,
+            swapchain: 10,
+            image_index: 0,
+        }];
+        let res = unsafe {
+            drive_present_batch(
+                &mixed_v,
+                &[1],
+                mixed_scs.as_ptr(),
+                mixed_imgs.as_ptr(),
+                mixed_results.as_mut_ptr(),
+                waits.len() as u32,
+                waits.as_ptr(),
+                &mut mixed,
+            )
+        };
+        assert_eq!(res, VK_ERROR_OUT_OF_DATE_KHR);
+        assert_eq!(mixed_results, [VK_ERROR_OUT_OF_DATE_KHR, VK_SUCCESS]);
+        assert_eq!(mixed.real_calls.len(), 1);
+        assert_eq!(mixed.real_calls[0], (vec![20], vec![3], 2));
+
+        // 3. Mixed batch where virtual consumes waits without next_semaphore -> real swapchain
+        // receives 0 wait semaphores.
+        let mut consumed = MockPresentBackend {
+            virtual_outcomes: vec![(
+                10,
+                PresentVirtualOutcome {
+                    result: VK_SUCCESS,
+                    consumed_waits: true,
+                    next_semaphore: None,
+                },
+            )],
+            virtual_calls: Vec::new(),
+            real_calls: Vec::new(),
+            real_result: VK_SUBOPTIMAL_KHR,
+        };
+        let consumed_imgs = [1u32, 2u32];
+        let res = unsafe {
+            drive_present_batch(
+                &mixed_v,
+                &[1],
+                mixed_scs.as_ptr(),
+                consumed_imgs.as_ptr(),
+                std::ptr::null_mut(),
+                waits.len() as u32,
+                waits.as_ptr(),
+                &mut consumed,
+            )
+        };
+        assert_eq!(res, VK_SUBOPTIMAL_KHR);
+        assert_eq!(consumed.real_calls.len(), 1);
+        assert_eq!(consumed.real_calls[0], (vec![20], vec![2], 0));
     }
 }

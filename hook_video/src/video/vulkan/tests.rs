@@ -211,7 +211,7 @@ fn draw_once(
         range: [1, 0, 1, 0, 1],
     };
     let mut tview = 0u64;
-    assert_eq!(unsafe { (fx.create_view)(dev, &vi, 0, &mut tview) }, 0);
+    assert_eq!(unsafe { (fx.gfx.create_view)(dev, &vi, 0, &mut tview) }, 0);
 
     // The overlay's objects, with the frame put in staging by hand (copy_to reads the
     // shared block, which a test doesn't have).
@@ -244,7 +244,10 @@ fn draw_once(
         layers: 1,
     };
     let mut fb = 0u64;
-    assert_eq!(unsafe { (fx.create_framebuffer)(dev, &fbi, 0, &mut fb) }, 0);
+    assert_eq!(
+        unsafe { (fx.gfx.create_framebuffer)(dev, &fbi, 0, &mut fb) },
+        0
+    );
     let size = (w * h * bpp) as usize;
     let (rbuf, _, rptr) = host_buffer(&fx, dev, phys, size, 0x2).unwrap();
 

@@ -59,13 +59,16 @@ pub const VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO: VkStructureType = 2;
 pub const VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO: VkStructureType = 3;
 pub const VK_STRUCTURE_TYPE_SUBMIT_INFO: VkStructureType = 4;
 pub const VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO: VkStructureType = 5;
+pub const VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE: VkStructureType = 6;
 pub const VK_STRUCTURE_TYPE_FENCE_CREATE_INFO: VkStructureType = 8;
 pub const VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO: VkStructureType = 9;
 pub const VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO: VkStructureType = 14;
 pub const VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO: VkStructureType = 39;
 pub const VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO: VkStructureType = 40;
 pub const VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO: VkStructureType = 42;
+pub const VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER: VkStructureType = 44;
 pub const VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER: VkStructureType = 45;
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES: VkStructureType = 51;
 pub const VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR: VkStructureType = 1000001000;
 pub const VK_STRUCTURE_TYPE_PRESENT_INFO_KHR: VkStructureType = 1000001001;
 pub const VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR: VkStructureType = 1000009000;
@@ -81,12 +84,15 @@ pub const VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES: VkStructureType = 
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES: VkStructureType = 1000071004;
 pub const VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO: VkStructureType = 1000072001;
 pub const VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO: VkStructureType = 1000072002;
+pub const VK_STRUCTURE_TYPE_IMPORT_MEMORY_WIN32_HANDLE_INFO_KHR: VkStructureType = 1_000_073_000;
+pub const VK_STRUCTURE_TYPE_MEMORY_WIN32_HANDLE_PROPERTIES_KHR: VkStructureType = 1_000_073_001;
 pub const VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR: VkStructureType = 1_000_074_000;
 pub const VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR: VkStructureType = 1_000_074_001;
 pub const VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR: VkStructureType = 1000074002;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_SEMAPHORE_INFO: VkStructureType = 1000076000;
 pub const VK_STRUCTURE_TYPE_EXTERNAL_SEMAPHORE_PROPERTIES: VkStructureType = 1000076001;
 pub const VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO: VkStructureType = 1000077000;
+pub const VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_WIN32_HANDLE_INFO_KHR: VkStructureType = 1_000_078_000;
 pub const VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_FD_INFO_KHR: VkStructureType = 1_000_079_000;
 pub const VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR: VkStructureType = 1000079001;
 pub const VK_STRUCTURE_TYPE_EXPORT_FENCE_CREATE_INFO: VkStructureType = 1000113000;
@@ -101,6 +107,9 @@ pub const VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT: VkSt
 pub const VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT: VkStructureType =
     1_000_158_004;
 pub const VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_PROPERTIES_EXT: VkStructureType = 1000158005;
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES: VkStructureType =
+    1_000_207_000;
+pub const VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO: VkStructureType = 1_000_207_002;
 pub const VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO: VkStructureType = 1000207003;
 pub const VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO: VkStructureType = 1000207004;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT: VkStructureType =
@@ -140,13 +149,16 @@ pub const VK_IMAGE_ASPECT_COLOR_BIT: VkFlags = 0x0000_0001;
 pub const VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT: VkFlags = 0x0000_0080;
 
 pub const VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT: VkFlags = 0x0000_0001;
+pub const VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D11_TEXTURE_BIT: VkFlags = 0x0000_0008;
 pub const VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT: VkFlags = 0x0000_0200;
 pub const VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT: VkFlags = 0x0000_0002;
 pub const VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT: VkFlags = 0x0000_0004;
 pub const VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT: VkFlags = 0x0000_0001;
+pub const VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_D3D12_FENCE_BIT: VkFlags = 0x0000_0008;
 pub const VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT: VkFlags = 0x0000_0010;
 pub const VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT: VkFlags = 0x0000_0001;
 pub const VK_SEMAPHORE_IMPORT_TEMPORARY_BIT: VkFlags = 0x0000_0001;
+pub const VK_SEMAPHORE_TYPE_TIMELINE: u32 = 1;
 pub const VK_EXTERNAL_FENCE_HANDLE_TYPE_SYNC_FD_BIT: VkFlags = 0x0000_0008;
 
 pub const VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT: VkFlags = 0x0000_0001;
@@ -938,23 +950,49 @@ pub struct VkFenceGetFdInfoKHR {
 /// Compact `usize`-handle `#[repr(C)]` Vulkan structs and `extern "system"` PFN aliases
 /// shared by the overlay/compositor graphics pipelines (`hook_video` and `launcher_gfx`).
 pub mod raw {
-    use std::ffi::c_char;
+    use std::ffi::{c_char, c_void};
 
     /// Raw opaque function pointer returned by `vkGetInstanceProcAddr` / `vkGetDeviceProcAddr`.
     pub type Pfn = usize;
 
     pub type PfnGetProcAddr = unsafe extern "system" fn(usize, *const c_char) -> Pfn;
     pub type PfnDestroyHandle = unsafe extern "system" fn(usize, u64, usize);
+    pub type PfnDestroyInstance = unsafe extern "system" fn(usize, usize);
     pub type PfnDestroyDevice = unsafe extern "system" fn(usize, usize);
     pub type PfnDeviceWaitIdle = unsafe extern "system" fn(usize) -> i32;
     pub type PfnBindMemory = unsafe extern "system" fn(usize, u64, u64, u64) -> i32;
     pub type PfnGetMemReqs = unsafe extern "system" fn(usize, u64, *mut [u64; 3]);
     pub type PfnCreateInstance =
         unsafe extern "system" fn(*const InstanceInfo, usize, *mut usize) -> i32;
+    pub type PfnEnumeratePhysicalDevices =
+        unsafe extern "system" fn(usize, *mut u32, *mut usize) -> i32;
+    pub type PfnGetPhysicalDeviceQueueFamilyProperties =
+        unsafe extern "system" fn(usize, *mut u32, *mut [u32; 6]);
+    pub type PfnGetPhysicalDeviceMemoryProperties = unsafe extern "system" fn(usize, *mut u8);
     pub type PfnCreateDevice =
         unsafe extern "system" fn(usize, *const DeviceInfo, usize, *mut usize) -> i32;
+    pub type PfnGetDeviceQueue = unsafe extern "system" fn(usize, u32, u32, *mut usize);
+    pub type PfnGetDeviceQueue2 = unsafe extern "system" fn(usize, *const QueueInfo2, *mut usize);
+    pub type PfnCreateWin32Surface =
+        unsafe extern "system" fn(usize, *const SurfaceInfo, usize, *mut u64) -> i32;
+    pub type PfnCreateSwapchain =
+        unsafe extern "system" fn(usize, *const SwapchainInfo, usize, *mut u64) -> i32;
+    pub type PfnGetSwapchainImages =
+        unsafe extern "system" fn(usize, u64, *mut u32, *mut u64) -> i32;
+    pub type PfnAcquireNextImage =
+        unsafe extern "system" fn(usize, u64, u64, u64, u64, *mut u32) -> i32;
+    pub type PfnAcquireNextImage2 =
+        unsafe extern "system" fn(usize, *const AcquireNextImageInfo, *mut u32) -> i32;
+    pub type PfnQueuePresent = unsafe extern "system" fn(usize, *const PresentInfo) -> i32;
+    pub type PfnQueueSubmit2 = unsafe extern "system" fn(usize, u32, usize, u64) -> i32;
+    pub type PfnCreateFlagged =
+        unsafe extern "system" fn(usize, *const Flagged, usize, *mut u64) -> i32;
+    pub type PfnCreateFlaggedWords =
+        unsafe extern "system" fn(usize, *const [usize; 3], usize, *mut u64) -> i32;
     pub type PfnAllocCmdBuffers =
         unsafe extern "system" fn(usize, *const AllocInfo, *mut usize) -> i32;
+    pub type PfnBeginCmdBuffer = unsafe extern "system" fn(usize, *const BeginInfo) -> i32;
+    pub type PfnBeginCmdBufferWords = unsafe extern "system" fn(usize, *const [usize; 4]) -> i32;
     pub type PfnEndCmdBuffer = unsafe extern "system" fn(usize) -> i32;
     pub type PfnResetCmdBuffer = unsafe extern "system" fn(usize, u32) -> i32;
     pub type PfnCmdPipelineBarrier = unsafe extern "system" fn(
@@ -969,6 +1007,12 @@ pub mod raw {
         u32,
         *const ImageBarrier,
     );
+    pub type PfnCmdCopyImage =
+        unsafe extern "system" fn(usize, u64, u32, u64, u32, u32, *const super::VkImageCopy);
+    pub type PfnCmdBlitImage =
+        unsafe extern "system" fn(usize, u64, u32, u64, u32, u32, *const [i32; 20], u32);
+    pub type PfnCmdClearColorImage =
+        unsafe extern "system" fn(usize, u64, u32, *const [f32; 4], u32, *const [u32; 5]);
     pub type PfnCmdCopyBufferToImage =
         unsafe extern "system" fn(usize, u64, u64, u32, u32, *const BufferImageCopy);
     pub type PfnCmdCopyImageToBuffer =
@@ -977,6 +1021,14 @@ pub mod raw {
     pub type PfnWaitForFences = unsafe extern "system" fn(usize, u32, *const u64, u32, u64) -> i32;
     pub type PfnResetFences = unsafe extern "system" fn(usize, u32, *const u64) -> i32;
     pub type PfnGetFenceStatus = unsafe extern "system" fn(usize, u64) -> i32;
+    pub type PfnGetMemoryWin32HandleProperties =
+        unsafe extern "system" fn(usize, u32, usize, *mut Win32Props) -> i32;
+    pub type PfnImportSemaphoreWin32Handle =
+        unsafe extern "system" fn(usize, *const ImportSemaphoreWin32) -> i32;
+    pub type PfnWaitSemaphores =
+        unsafe extern "system" fn(usize, *const SemaphoreWaitInfo, u64) -> i32;
+    pub type PfnInvalidateMappedMemoryRanges =
+        unsafe extern "system" fn(usize, u32, *const MappedMemoryRange) -> i32;
     pub type PfnCreateImage =
         unsafe extern "system" fn(usize, *const ImageInfo, usize, *mut u64) -> i32;
     pub type PfnCreateBuffer =
@@ -1015,6 +1067,8 @@ pub mod raw {
     pub type PfnCmdBindVertexBuffers =
         unsafe extern "system" fn(usize, u32, u32, *const u64, *const u64);
     pub type PfnCmdBindIndexBuffer = unsafe extern "system" fn(usize, u64, u64, u32);
+    pub type PfnCmdPushConstants =
+        unsafe extern "system" fn(usize, u64, u32, u32, u32, *const c_void);
     pub type PfnCmdSetViewport = unsafe extern "system" fn(usize, u32, u32, *const [f32; 6]);
     pub type PfnCmdSetScissor = unsafe extern "system" fn(usize, u32, u32, *const [u32; 4]);
     pub type PfnCmdDraw = unsafe extern "system" fn(usize, u32, u32, u32, u32);
@@ -1055,6 +1109,7 @@ pub mod raw {
     }
 
     #[repr(C)]
+    #[derive(Clone, Copy)]
     pub struct DeviceInfo {
         pub s_type: u32,
         pub next: usize,
@@ -1579,6 +1634,116 @@ pub mod raw {
         pub height: u32,
         pub layers: u32,
     }
+
+    /// `VkPhysicalDeviceTimelineSemaphoreFeatures` (`sType = 1000207000`).
+    #[repr(C)]
+    pub struct TimelineSemaphoreFeatures {
+        pub s_type: u32,
+        pub next: usize,
+        pub timeline_semaphore: u32,
+    }
+
+    /// `VkSemaphoreWaitInfo` (`sType = 1000207004`).
+    #[repr(C)]
+    pub struct SemaphoreWaitInfo {
+        pub s_type: u32,
+        pub next: usize,
+        pub flags: u32,
+        pub semaphore_count: u32,
+        pub semaphores: *const u64,
+        pub values: *const u64,
+    }
+
+    /// `VkSemaphoreTypeCreateInfo` (`sType = 1000207002`).
+    #[repr(C)]
+    pub struct SemaphoreTypeInfo {
+        pub s_type: u32,
+        pub next: usize,
+        pub semaphore_type: u32,
+        pub initial_value: u64,
+    }
+
+    /// `VkImportSemaphoreWin32HandleInfoKHR` (`sType = 1000078000`).
+    #[repr(C)]
+    pub struct ImportSemaphoreWin32 {
+        pub s_type: u32,
+        pub next: usize,
+        pub semaphore: u64,
+        pub flags: u32,
+        pub handle_type: u32,
+        pub handle: usize,
+        pub name: usize,
+    }
+
+    /// `VkTimelineSemaphoreSubmitInfo` (`sType = 1000207003`).
+    #[repr(C)]
+    pub struct TimelineSubmitInfo {
+        pub s_type: u32,
+        pub next: usize,
+        pub wait_count: u32,
+        pub wait_values: *const u64,
+        pub signal_count: u32,
+        pub signal_values: *const u64,
+    }
+
+    /// `VkBufferMemoryBarrier` (`sType = 44`).
+    #[repr(C)]
+    pub struct BufferBarrier {
+        pub s_type: u32,
+        pub next: usize,
+        pub src_access: u32,
+        pub dst_access: u32,
+        pub src_family: u32,
+        pub dst_family: u32,
+        pub buffer: u64,
+        pub offset: u64,
+        pub size: u64,
+    }
+
+    /// `VkMappedMemoryRange` (`sType = 6`).
+    #[repr(C)]
+    pub struct MappedMemoryRange {
+        pub s_type: u32,
+        pub next: usize,
+        pub memory: u64,
+        pub offset: u64,
+        pub size: u64,
+    }
+
+    /// `VkMemoryWin32HandlePropertiesKHR` (`sType = 1000073001`).
+    #[repr(C)]
+    pub struct Win32Props {
+        pub s_type: u32,
+        pub next: usize,
+        pub bits: u32,
+    }
+
+    /// `VkExternalMemoryImageCreateInfo` (`sType = 1000072001`).
+    #[repr(C)]
+    pub struct ExternalImage {
+        pub s_type: u32,
+        pub next: usize,
+        pub handle_types: u32,
+    }
+
+    /// `VkImportMemoryWin32HandleInfoKHR` (`sType = 1000073000`).
+    #[repr(C)]
+    pub struct ImportWin32Memory {
+        pub s_type: u32,
+        pub next: usize,
+        pub handle_type: u32,
+        pub handle: usize,
+        pub name: usize,
+    }
+
+    /// `VkMemoryDedicatedAllocateInfo` (`sType = 1000127001`).
+    #[repr(C)]
+    pub struct DedicatedAlloc {
+        pub s_type: u32,
+        pub next: usize,
+        pub image: u64,
+        pub buffer: u64,
+    }
 }
 
 #[cfg(test)]
@@ -1843,5 +2008,69 @@ mod tests {
         assert_eq!(offset_of!(raw::SetLayoutBinding, samplers), 16);
         assert_eq!(offset_of!(raw::WriteSet, set), size_of::<usize>() * 2);
         assert_eq!(offset_of!(raw::PassBegin, pass), size_of::<usize>() * 2);
+        assert_eq!(
+            size_of::<raw::ExternalImage>(),
+            size_of::<VkExternalMemoryImageCreateInfo>()
+        );
+        assert_eq!(
+            size_of::<raw::DedicatedAlloc>(),
+            size_of::<VkMemoryDedicatedAllocateInfo>()
+        );
+        assert_eq!(
+            offset_of!(raw::TimelineSemaphoreFeatures, timeline_semaphore),
+            size_of::<usize>() * 2
+        );
+        assert_eq!(
+            offset_of!(raw::SemaphoreWaitInfo, flags),
+            size_of::<usize>() * 2
+        );
+        assert_eq!(
+            offset_of!(raw::SemaphoreTypeInfo, semaphore_type),
+            size_of::<usize>() * 2
+        );
+        assert_eq!(
+            offset_of!(raw::ImportSemaphoreWin32, semaphore),
+            size_of::<usize>() * 2
+        );
+        assert_eq!(
+            offset_of!(raw::TimelineSubmitInfo, wait_count),
+            size_of::<usize>() * 2
+        );
+        assert_eq!(
+            offset_of!(raw::BufferBarrier, buffer),
+            size_of::<usize>() * 2 + 16
+        );
+        assert_eq!(
+            offset_of!(raw::MappedMemoryRange, memory),
+            size_of::<usize>() * 2
+        );
+        assert_eq!(offset_of!(raw::Win32Props, bits), size_of::<usize>() * 2);
+        assert_eq!(
+            offset_of!(raw::ImportWin32Memory, handle_type),
+            size_of::<usize>() * 2
+        );
+        assert_eq!(VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, 6);
+        assert_eq!(VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER, 44);
+        assert_eq!(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, 51);
+        assert_eq!(
+            VK_STRUCTURE_TYPE_IMPORT_MEMORY_WIN32_HANDLE_INFO_KHR,
+            1_000_073_000
+        );
+        assert_eq!(
+            VK_STRUCTURE_TYPE_MEMORY_WIN32_HANDLE_PROPERTIES_KHR,
+            1_000_073_001
+        );
+        assert_eq!(
+            VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_WIN32_HANDLE_INFO_KHR,
+            1_000_078_000
+        );
+        assert_eq!(
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES,
+            1_000_207_000
+        );
+        assert_eq!(VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, 1_000_207_002);
+        assert_eq!(VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D11_TEXTURE_BIT, 0x8);
+        assert_eq!(VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_D3D12_FENCE_BIT, 0x8);
+        assert_eq!(VK_SEMAPHORE_TYPE_TIMELINE, 1);
     }
 }

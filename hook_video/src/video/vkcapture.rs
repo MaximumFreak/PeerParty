@@ -25,6 +25,28 @@ use std::sync::{Arc, mpsc};
 use peerparty_base::com::ComPtr;
 use peerparty_base::com::d3d11::{ID3D11Device, ID3D11DeviceContext};
 use peerparty_protocol::frame_ring::SLOTS;
+#[cfg(test)]
+use peerparty_vk_proto::vk_ffi::VK_IMAGE_LAYOUT_PRESENT_SRC_KHR as PRESENT_SRC;
+pub(super) use peerparty_vk_proto::vk_ffi::VK_QUEUE_FAMILY_IGNORED as IGNORED;
+use peerparty_vk_proto::vk_ffi::raw::{
+    BufferBarrier, DedicatedAlloc as Dedicated, ExternalImage, ImportWin32Memory as Import,
+    MappedMemoryRange, PfnCmdCopyImage, PfnCmdCopyImageToBuffer, PfnGetMemoryWin32HandleProperties,
+    PfnImportSemaphoreWin32Handle, PfnInvalidateMappedMemoryRanges, PfnWaitSemaphores,
+    SemaphoreTypeInfo,
+};
+pub(super) use peerparty_vk_proto::vk_ffi::raw::{
+    ImportSemaphoreWin32, SemaphoreWaitInfo, TimelineSemaphoreFeatures, TimelineSubmitInfo,
+    Win32Props,
+};
+use peerparty_vk_proto::vk_ffi::{
+    VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D11_TEXTURE_BIT as D3D11_TEXTURE,
+    VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_D3D12_FENCE_BIT as D3D12_FENCE,
+    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL as TRANSFER_DST,
+    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL as TRANSFER_SRC,
+    VK_SEMAPHORE_TYPE_TIMELINE as SEMAPHORE_TYPE_TIMELINE,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
+};
 
 use super::super::capture::{self, D3d11Ring, Kind, private_device};
 use super::super::pixels::{CpuFrames, PixelFile};
@@ -53,25 +75,6 @@ const SEMAPHORE_EXTENSIONS: [&CStr; 3] = [
 const WIN32_SEMAPHORE: &CStr = c"VK_KHR_external_semaphore_win32";
 const TIMELINE_SEMAPHORE: &CStr = c"VK_KHR_timeline_semaphore";
 
-const D3D11_TEXTURE: u32 = 0x8;
-/// `VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_D3D12_FENCE_BIT` (used for both `ID3D12Fence` and
-/// shared `ID3D11Fence` NT handles).
-const D3D12_FENCE: u32 = 0x8;
-const SEMAPHORE_TYPE_TIMELINE: u32 = 1;
-pub(super) const IGNORED: u32 = u32::MAX;
-const TRANSFER_SRC: u32 = 6;
-const TRANSFER_DST: u32 = 7;
-#[cfg(test)]
-const PRESENT_SRC: u32 = 1000001002;
-
-/// `VkPhysicalDeviceTimelineSemaphoreFeatures` (`sType = 1000207000`).
-#[repr(C)]
-pub(super) struct TimelineSemaphoreFeatures {
-    pub s_type: u32,
-    pub next: usize,
-    pub timeline_semaphore: u32,
-}
-
 /// Returns true if the `VkDeviceCreateInfo::pNext` chain already contains either
 /// `VkPhysicalDeviceTimelineSemaphoreFeatures` (`1000207000`) or
 /// `VkPhysicalDeviceVulkan12Features` (`51`), so we don't violate
@@ -87,7 +90,9 @@ pub(super) fn has_timeline_feature_struct(mut next: usize) -> bool {
             return false;
         }
         let header = unsafe { &*(next as *const BaseIn) };
-        if header.s_type == 1000207000 || header.s_type == 51 {
+        if header.s_type == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES
+            || header.s_type == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES
+        {
             return true;
         }
         next = header.next;
@@ -283,120 +288,16 @@ fn pixel_format(vk: u32) -> Option<(u32, u32)> {
 
 /// The few device functions the copy needs that the overlay's `Funcs` doesn't.
 pub(super) struct More {
-    copy_image: unsafe extern "system" fn(
-        usize,
-        u64,
-        u32,
-        u64,
-        u32,
-        u32,
-        *const peerparty_vk_proto::vk_ffi::VkImageCopy,
-    ),
-    copy_to_buffer:
-        unsafe extern "system" fn(usize, u64, u32, u64, u32, *const super::BufferImageCopy),
+    copy_image: PfnCmdCopyImage,
+    copy_to_buffer: PfnCmdCopyImageToBuffer,
     /// Only for importing shared textures.
-    pub(super) win32_props:
-        Option<unsafe extern "system" fn(usize, u32, usize, *mut Win32Props) -> i32>,
+    pub(super) win32_props: Option<PfnGetMemoryWin32HandleProperties>,
     /// Imports `D3d11Ring`'s shared `ID3D11Fence` as a Vulkan timeline semaphore.
-    pub(super) import_sem_win32:
-        Option<unsafe extern "system" fn(usize, *const ImportSemaphoreWin32) -> i32>,
+    pub(super) import_sem_win32: Option<PfnImportSemaphoreWin32Handle>,
     /// Waits on one or more timeline semaphores (`vkWaitSemaphores` / `vkWaitSemaphoresKHR`).
-    pub(super) wait_semaphores:
-        Option<unsafe extern "system" fn(usize, *const SemaphoreWaitInfo, u64) -> i32>,
+    pub(super) wait_semaphores: Option<PfnWaitSemaphores>,
     /// Invalidates non-coherent `HOST_CACHED` readback memory before CPU reads.
-    invalidate_mem: Option<unsafe extern "system" fn(usize, u32, *const MappedMemoryRange) -> i32>,
-}
-
-#[repr(C)]
-pub(super) struct SemaphoreWaitInfo {
-    pub(super) s_type: u32,
-    pub(super) next: usize,
-    pub(super) flags: u32,
-    pub(super) semaphore_count: u32,
-    pub(super) semaphores: *const u64,
-    pub(super) values: *const u64,
-}
-
-#[repr(C)]
-struct SemaphoreTypeInfo {
-    s_type: u32,
-    next: usize,
-    semaphore_type: u32,
-    initial_value: u64,
-}
-
-#[repr(C)]
-pub(super) struct ImportSemaphoreWin32 {
-    s_type: u32,
-    next: usize,
-    semaphore: u64,
-    flags: u32,
-    handle_type: u32,
-    handle: usize,
-    name: usize,
-}
-
-#[repr(C)]
-pub(super) struct TimelineSubmitInfo {
-    pub(super) s_type: u32,
-    pub(super) next: usize,
-    pub(super) wait_count: u32,
-    pub(super) wait_values: *const u64,
-    pub(super) signal_count: u32,
-    pub(super) signal_values: *const u64,
-}
-
-#[repr(C)]
-struct BufferBarrier {
-    s_type: u32,
-    next: usize,
-    src_access: u32,
-    dst_access: u32,
-    src_family: u32,
-    dst_family: u32,
-    buffer: u64,
-    offset: u64,
-    size: u64,
-}
-
-#[repr(C)]
-struct MappedMemoryRange {
-    s_type: u32,
-    next: usize,
-    memory: u64,
-    offset: u64,
-    size: u64,
-}
-
-#[repr(C)]
-pub(super) struct Win32Props {
-    s_type: u32,
-    next: usize,
-    bits: u32,
-}
-
-#[repr(C)]
-struct ExternalImage {
-    s_type: u32,
-    next: usize,
-    handle_types: u32,
-}
-
-#[repr(C)]
-struct Import {
-    s_type: u32,
-    next: usize,
-    handle_type: u32,
-    handle: usize,
-    name: usize,
-}
-
-#[repr(C)]
-struct Dedicated {
-    s_type: u32,
-    next: usize,
-    image: u64,
-    buffer: u64,
+    invalidate_mem: Option<PfnInvalidateMappedMemoryRanges>,
 }
 
 struct Entry {

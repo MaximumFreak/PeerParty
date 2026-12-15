@@ -550,22 +550,25 @@ impl VirtualSwapchain {
 
     /// Destroys all Vulkan resources owned by this virtual swapchain.
     pub(crate) unsafe fn destroy(&mut self, device: vk::VkDevice, funcs: &CaptureFuncs) {
-        let mut waited = false;
-        if !self.slots.is_empty() {
-            unsafe {
-                let _ = (funcs.device_wait_idle)(device);
-            }
-            waited = true;
-        }
-        for slot in self.slots.drain(..) {
-            unsafe { Self::destroy_slot(device, funcs, slot) };
-        }
+        let had_pool = self.core.cmd_pool_family().is_some();
         let mut pool_backend = LinuxCmdPoolBackend {
             device,
             funcs,
-            wait_idle_on_destroy: !waited,
+            wait_idle_on_destroy: true,
         };
-        self.core.destroy_cmd_pool(&mut pool_backend);
+        let mut slots = std::mem::take(&mut self.slots);
+        self.core.destroy_with(&mut pool_backend, |_| {
+            if !slots.is_empty() {
+                if !had_pool {
+                    unsafe {
+                        let _ = (funcs.device_wait_idle)(device);
+                    }
+                }
+                for slot in slots.drain(..) {
+                    unsafe { Self::destroy_slot(device, funcs, slot) };
+                }
+            }
+        });
     }
 }
 

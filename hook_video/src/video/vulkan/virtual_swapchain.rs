@@ -12,7 +12,7 @@
 
 use std::cell::Cell;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use peerparty_protocol::frame_ring::SLOTS;
@@ -20,21 +20,20 @@ use peerparty_vk_proto::vk_dispatch::{FAST_QUEUE_SLOTS, FastQueueFns, FastQueueS
 use peerparty_vk_proto::vk_ffi::{
     VK_SEMAPHORE_WAIT_ANY_BIT, VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
 };
+pub(super) use peerparty_vk_proto::vk_swapchain::is_virtual_swapchain_enabled;
 use peerparty_vk_proto::vk_swapchain::{
     AcquireAttempt, AcquireDriver, CommandPoolBackend, PresentBarrierBackend,
     PresentReleaseBarrier, PresentSlotPlan, PresentWaitStages, SLOT_WAIT_CAP_MS,
-    VirtualSwapchainCore, VirtualSwapchainGeometry, copy_swapchain_images, drive_acquire,
-    empty_signal_raw_submit_info, extract_virtual_image_params, is_virtual_swapchain_eligible,
-    submit_present_release, virtual_image_usage as proto_virtual_image_usage,
-};
-pub(super) use peerparty_vk_proto::vk_swapchain::{
-    VIRTUAL_SWAPCHAIN_HANDLE_BASE, is_virtual_swapchain_enabled,
+    VirtualHandleAllocator, VirtualSwapchainCore, VirtualSwapchainGeometry, copy_swapchain_images,
+    drive_acquire, empty_signal_raw_submit_info, extract_virtual_image_params,
+    is_virtual_swapchain_eligible, submit_present_release,
+    virtual_image_usage as proto_virtual_image_usage,
 };
 
 use super::super::capture::{self, D3d11Ring};
 use super::*;
 
-static NEXT_VIRTUAL_HANDLE: AtomicU64 = AtomicU64::new(VIRTUAL_SWAPCHAIN_HANDLE_BASE);
+static NEXT_VIRTUAL_HANDLE: VirtualHandleAllocator = VirtualHandleAllocator::new();
 
 /// Fast-path flag indicating at least one virtual Vulkan swapchain is alive.
 pub(super) static HAS_VIRTUAL_SWAPCHAIN: AtomicBool = AtomicBool::new(false);
@@ -302,7 +301,7 @@ impl VirtualSwapchain {
         }
 
         let (vk_images, image_memories): (Vec<u64>, Vec<u64>) = images.into_iter().unzip();
-        let handle = NEXT_VIRTUAL_HANDLE.fetch_add(1, Ordering::Relaxed);
+        let handle = NEXT_VIRTUAL_HANDLE.alloc();
         let vsc = VirtualSwapchain {
             dev,
             ring,
@@ -355,21 +354,23 @@ impl VirtualSwapchain {
     /// in-flight present submits) and drops its `D3d11Ring`.
     pub(super) fn destroy(mut self, fx: &Funcs, dev: usize) {
         let mut pool_backend = WinCmdPoolBackend { dev, fx };
-        self.core.destroy_cmd_pool(&mut pool_backend);
-        if self.content_sem != 0 {
-            unsafe { (fx.destroy_semaphore)(dev, self.content_sem, 0) };
-            self.content_sem = 0;
-        }
-        if self.release_sem != 0 {
-            unsafe { (fx.destroy_semaphore)(dev, self.release_sem, 0) };
-            self.release_sem = 0;
-        }
-        for (&img, mem) in self.core.images().iter().zip(self.image_memories.drain(..)) {
-            unsafe {
-                (fx.destroy_image)(dev, img, 0);
-                (fx.free_mem)(dev, mem, 0);
+        let content_sem = std::mem::take(&mut self.content_sem);
+        let release_sem = std::mem::take(&mut self.release_sem);
+        let mut image_memories = std::mem::take(&mut self.image_memories);
+        self.core.destroy_with(&mut pool_backend, |images| {
+            if content_sem != 0 {
+                unsafe { (fx.destroy_semaphore)(dev, content_sem, 0) };
             }
-        }
+            if release_sem != 0 {
+                unsafe { (fx.destroy_semaphore)(dev, release_sem, 0) };
+            }
+            for (&img, mem) in images.iter().zip(image_memories.drain(..)) {
+                unsafe {
+                    (fx.destroy_image)(dev, img, 0);
+                    (fx.free_mem)(dev, mem, 0);
+                }
+            }
+        });
     }
 }
 
