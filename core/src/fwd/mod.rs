@@ -51,12 +51,14 @@ use std::time::{Duration, Instant};
 use crate::redact::{stand_in, vlan_ip};
 use crate::{Event, Lan, Packet, PeerId, SendResult, Trust};
 
+mod lan_beacon;
 mod owned;
 mod tcp;
 #[cfg(test)]
 mod tests;
 mod udp;
 
+pub use lan_beacon::{MAX_LAN_BEACON_BYTES, rewrite_lan_beacon_host_ip};
 use owned::*;
 pub use owned::{is_routable, is_stand_in, is_vlan_backing, is_vlan_ip};
 use tcp::*;
@@ -213,6 +215,8 @@ pub struct Forwarder {
     next: AtomicU64,
     /// Streams a peer asked for that were refused: their log lines are thinned out.
     refused: AtomicU64,
+    /// Forwarded LAN beacon replies whose embedded host IPv4 was rewritten to a stand-in.
+    beacon_rewrites: AtomicU64,
     /// Public players are kept off ports the game bound to loopback only (see the
     /// module docs). Off in `loopback_only()` mode, where every socket is on loopback.
     loopback_private: AtomicBool,
@@ -287,6 +291,7 @@ impl Forwarder {
             tick,
             next: AtomicU64::new(1),
             refused: AtomicU64::new(0),
+            beacon_rewrites: AtomicU64::new(0),
             loopback_private: AtomicBool::new(!crate::loopback_only()),
             lan_aliases: AtomicBool::new(false),
             tcp_cv: Condvar::new(),
@@ -691,7 +696,21 @@ impl Forwarder {
             }
             let Some((_, a)) = &cache.udp else { return };
             a.touch();
-            let _ = a.sock.send_to(payload, a.target);
+            let mut rewritten = [0u8; MAX_LAN_BEACON_BYTES];
+            let wire = match rewrite_lan_beacon_host_ip(payload, a.shown, &mut rewritten) {
+                Some((n, port)) => {
+                    let count = self.beacon_rewrites.fetch_add(1, Ordering::Relaxed) + 1;
+                    if count <= 4 || count.is_power_of_two() {
+                        (self.log)(&format!(
+                            "ipfwd: rewrote LAN beacon host address to {}:{port} (n={count})",
+                            a.shown
+                        ));
+                    }
+                    &rewritten[..n]
+                }
+                None => payload,
+            };
+            let _ = a.sock.send_to(wire, a.target);
             return;
         }
         if !cache.tcp_hit(p.peer, &p.socket) {

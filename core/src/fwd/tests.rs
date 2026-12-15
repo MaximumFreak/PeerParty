@@ -863,3 +863,83 @@ fn peer_cache_fresh_hit_does_not_lock_forwarder_st() {
     drop(f);
     lan.shutdown();
 }
+
+#[test]
+fn inbound_lan_beacon_response_rewrites_embedded_host_ip_to_stand_in() {
+    fn quiet(_: &str) {}
+    let lan = Lan::start(crate::Options {
+        game: format!("fwdtest:lanbeacon:{}", std::process::id()),
+        identity: crate::Identity::ephemeral("client"),
+        discovery_port: crate::test_ports::claim(1),
+        extra_targets: Vec::new(),
+        log: quiet,
+        internet: None,
+        public: None,
+        lan_discovery: false,
+        public_voice: None,
+    })
+    .expect("start");
+    let f = Forwarder::new(lan.clone(), None, quiet);
+    let peer = PeerId([0xCD; 16]);
+    let stand = Forwarder::address_of(peer);
+    {
+        let mut cache = f.peer_cache.write();
+        cache.peers = vec![(stand, peer)];
+        cache.peers_at = Some(Instant::now());
+    }
+    let client_sock = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind client");
+    client_sock
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .expect("timeout");
+    let client_port = client_sock.local_addr().expect("addr").port();
+    // Register the UDP alias as if the client just broadcast to the host's beacon port 14001.
+    let alias_addr = f
+        .udp_dest(SocketAddrV4::new(stand, 14001), client_port)
+        .expect("alias");
+
+    let mut beacon = Vec::new();
+    beacon.push(10);
+    beacon.push(1);
+    beacon.extend_from_slice(&0x1122_3344i32.to_be_bytes());
+    beacon.extend_from_slice(b"SR");
+    beacon.extend_from_slice(&0x5566_7788_99AA_BBCCu64.to_be_bytes());
+    for s in ["host-user-1", "Host"] {
+        beacon.extend_from_slice(&(s.len() as i32).to_be_bytes());
+        beacon.extend_from_slice(s.as_bytes());
+    }
+    beacon.extend_from_slice(&0i32.to_be_bytes());
+    beacon.extend_from_slice(&3i32.to_be_bytes());
+    let ip_offset = beacon.len();
+    beacon.extend_from_slice(&Ipv4Addr::new(192, 168, 1, 77).octets());
+    beacon.extend_from_slice(&7777i32.to_be_bytes());
+    let sid = "A1B2C3D4E5F60718293A4B5C6D7E8F90";
+    beacon.extend_from_slice(&(sid.len() as i32).to_be_bytes());
+    beacon.extend_from_slice(sid.as_bytes());
+
+    let mut framed = vec![0u8; 4 + beacon.len()];
+    framed[0..2].copy_from_slice(&client_port.to_be_bytes());
+    framed[2..4].copy_from_slice(&14001u16.to_be_bytes());
+    framed[4..].copy_from_slice(&beacon);
+
+    let mut cache = PacketCache::default();
+    f.packet(
+        Packet {
+            peer,
+            socket: UDP_SOCKET.into(),
+            channel: DATA,
+            data: framed,
+        },
+        &mut cache,
+    );
+
+    let mut recv = [0u8; 512];
+    let (n, from) = client_sock.recv_from(&mut recv).expect("recv rewritten beacon");
+    assert_eq!(from, alias_addr);
+    assert_eq!(n, beacon.len());
+    assert_eq!(&recv[ip_offset..ip_offset + 4], &stand.octets());
+    assert_eq!(&recv[ip_offset + 4..ip_offset + 8], &7777i32.to_be_bytes());
+    assert_eq!(f.udp_from(from), Some(SocketAddrV4::new(stand, 14001)));
+
+    drop(f);
+    lan.shutdown();
+}

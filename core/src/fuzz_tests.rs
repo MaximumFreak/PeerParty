@@ -304,6 +304,42 @@ fn beacons_survive_mutation_and_noise() {
 }
 
 #[test]
+fn lan_beacon_rewriter_survives_mutation_and_noise() {
+    let mut r = Rng(0x7065_6572_7061_7274);
+    let mut seed = Vec::new();
+    seed.push(10);
+    seed.push(1);
+    seed.extend_from_slice(&0x1234_5678i32.to_be_bytes());
+    seed.extend_from_slice(b"SR");
+    seed.extend_from_slice(&0xDEAD_BEEF_CAFE_BABEu64.to_be_bytes());
+    for s in ["owner-id", "OwnerName"] {
+        seed.extend_from_slice(&(s.len() as i32).to_be_bytes());
+        seed.extend_from_slice(s.as_bytes());
+    }
+    seed.extend_from_slice(&0i32.to_be_bytes());
+    seed.extend_from_slice(&3i32.to_be_bytes());
+    seed.extend_from_slice(&[192, 168, 1, 50]);
+    seed.extend_from_slice(&7777i32.to_be_bytes());
+    let sid = "A1B2C3D4E5F60718293A4B5C6D7E8F90";
+    seed.extend_from_slice(&(sid.len() as i32).to_be_bytes());
+    seed.extend_from_slice(sid.as_bytes());
+
+    let shown = std::net::Ipv4Addr::new(198, 18, 10, 20);
+    let mut out = [0u8; crate::fwd::MAX_LAN_BEACON_BYTES];
+    for i in 0..ROUNDS {
+        let d = if i % 3 == 0 {
+            r.noise(256)
+        } else {
+            r.mutate(&seed)
+        };
+        if let Some((n, port)) = crate::fwd::rewrite_lan_beacon_host_ip(&d, shown, &mut out) {
+            assert_eq!(n, d.len());
+            assert!(port >= 1024);
+        }
+    }
+}
+
+#[test]
 fn bencode_and_dht_replies_survive_mutation_and_noise() {
     let mut r = Rng(0x5eed_5eed_5eed_5eed);
     let nodes: Vec<u8> = (0..8)
