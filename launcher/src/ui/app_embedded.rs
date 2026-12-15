@@ -353,7 +353,6 @@ impl App {
 
         // Full Library grid + elevated right-side Game Details card matching the other tabs.
         let had_stage = self.modals.input_stage.is_some();
-        let mut content = ui.available_rect_before_wrap();
         if let Some(key) = self.lib.selected.clone() {
             nav::bridge_horizontal(&ctx, "shell-library", "shell-details");
             let (det_ease, det_slide) = self.details_anim(&ctx);
@@ -419,7 +418,6 @@ impl App {
                     }),
             )
             .show(ui, |ui| {
-                content = ui.max_rect();
                 let p = ui.painter();
                 let full = ui.clip_rect();
                 fx::light(
@@ -465,7 +463,6 @@ impl App {
                 }
             }
         }
-        self.snackbar(&ctx, content);
         outcome
     }
 
@@ -506,9 +503,7 @@ impl App {
         ui: &mut egui::Ui,
     ) -> Option<(store::Prefs, store::Prefs)> {
         let before = self.settings.prefs.clone();
-        let content = ui.available_rect_before_wrap();
         self.settings_page(ui);
-        self.snackbar(ui.ctx(), content);
         (self.settings.prefs != before).then(|| (before, self.settings.prefs.clone()))
     }
 
@@ -632,44 +627,38 @@ impl peerparty_launcher_shell_ui::EmbeddedApp for App {
         App::step_embedded(self, ctx)
     }
 
-    fn has_embedded_modal(&self) -> bool {
-        App::has_embedded_modal(self)
+    fn embedded_modal_state(&self) -> peerparty_launcher_shell_ui::EmbeddedModalState {
+        peerparty_launcher_shell_ui::EmbeddedModalState {
+            modal_open: App::has_embedded_modal(self),
+            input_stage_open: App::has_input_stage_open(self),
+            input_stage_allows_scroll: App::input_stage_allows_scroll(self),
+        }
     }
 
     fn dismiss_embedded_modal(&mut self) -> bool {
         App::dismiss_embedded_modal(self)
     }
 
-    fn has_input_stage_open(&self) -> bool {
-        App::has_input_stage_open(self)
+    fn sync_embedded_input(&mut self, input: peerparty_launcher_shell_ui::EmbeddedInput) {
+        App::set_embedded_pad_mode(self, input.pad_mode);
+        App::set_embedded_pad_scroll(self, input.pad_scroll_y);
     }
 
-    fn input_stage_allows_scroll(&self) -> bool {
-        App::input_stage_allows_scroll(self)
-    }
-
-    fn set_embedded_pad_mode(&mut self, pad_mode: bool) {
-        App::set_embedded_pad_mode(self, pad_mode);
-    }
-
-    fn set_embedded_pad_scroll(&mut self, vel: f32) {
-        App::set_embedded_pad_scroll(self, vel);
-    }
-
-    fn focus_library_search(&mut self) {
-        App::focus_library_search(self);
-    }
-
-    fn rescan_embedded(&mut self) {
-        App::rescan_embedded(self);
-    }
-
-    fn request_embedded_focus(&mut self) {
-        App::request_embedded_focus(self);
-    }
-
-    fn clear_cached_textures(&mut self) {
-        App::clear_cached_textures(self);
+    fn embedded_command(&mut self, cmd: peerparty_launcher_shell_ui::EmbeddedCommand) {
+        match cmd {
+            peerparty_launcher_shell_ui::EmbeddedCommand::FocusLibrarySearch => {
+                App::focus_library_search(self);
+            }
+            peerparty_launcher_shell_ui::EmbeddedCommand::RescanLibrary => {
+                App::rescan_embedded(self);
+            }
+            peerparty_launcher_shell_ui::EmbeddedCommand::RequestFocus => {
+                App::request_embedded_focus(self);
+            }
+            peerparty_launcher_shell_ui::EmbeddedCommand::ClearCachedTextures => {
+                App::clear_cached_textures(self);
+            }
+        }
     }
 
     fn library_count(&self) -> usize {

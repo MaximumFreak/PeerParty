@@ -20,6 +20,30 @@ impl SnackTone {
     }
 }
 
+/// Snapshot of modal overlays currently open inside the embedded launcher `App`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EmbeddedModalState {
+    pub modal_open: bool,
+    pub input_stage_open: bool,
+    pub input_stage_allows_scroll: bool,
+}
+
+/// Controller/navigation input state forwarded from `ShellUi` into the embedded `App`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct EmbeddedInput {
+    pub pad_mode: bool,
+    pub pad_scroll_y: f32,
+}
+
+/// Discrete one-shot commands dispatched from `ShellUi` to the embedded `App`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EmbeddedCommand {
+    FocusLibrarySearch,
+    RescanLibrary,
+    RequestFocus,
+    ClearCachedTextures,
+}
+
 #[derive(Clone, Debug)]
 pub struct SwitchGameRequest {
     pub key: String,
@@ -35,7 +59,7 @@ pub struct EmbeddedLibraryOutcome {
     pub switch_game: Option<SwitchGameRequest>,
 }
 
-/// Interface implemented by the launcher's `App` so `ShellUi` can embed the Library,
+/// Narrow interface implemented by the launcher's `App` so `ShellUi` can embed the Library,
 /// Play Together, and Settings panels without depending on the `launcher` binary crate.
 pub trait EmbeddedApp {
     fn new_embedded(ctx: egui::Context) -> Self;
@@ -50,18 +74,13 @@ pub trait EmbeddedApp {
     fn detach_embedded(&mut self);
     fn sync_prefs_from_host(&mut self, prefs: &Prefs);
     fn step_embedded(&mut self, ctx: &egui::Context) -> bool;
-    fn has_embedded_modal(&self) -> bool;
+    fn embedded_modal_state(&self) -> EmbeddedModalState;
     fn dismiss_embedded_modal(&mut self) -> bool;
-    fn has_input_stage_open(&self) -> bool;
-    fn input_stage_allows_scroll(&self) -> bool;
-    fn set_embedded_pad_mode(&mut self, pad_mode: bool);
-    fn set_embedded_pad_scroll(&mut self, vel: f32);
-    fn focus_library_search(&mut self);
-    fn rescan_embedded(&mut self);
-    fn request_embedded_focus(&mut self);
-    fn clear_cached_textures(&mut self);
+    fn sync_embedded_input(&mut self, input: EmbeddedInput);
+    fn embedded_command(&mut self, cmd: EmbeddedCommand);
     fn library_count(&self) -> usize;
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_library_embedded(
         &mut self,
         ui: &mut egui::Ui,
@@ -78,7 +97,7 @@ pub trait EmbeddedApp {
     fn take_embedded_snack(&mut self) -> Option<(String, SnackTone)>;
 }
 
-/// Default no-op [`EmbeddedApp`] used by standalone `ShellUi` unit tests.
+/// Default no-op [`EmbeddedApp`] used by Idle-mode `ShellUi` and standalone unit tests.
 #[derive(Default)]
 pub struct NoopEmbeddedApp;
 
@@ -93,24 +112,14 @@ impl EmbeddedApp for NoopEmbeddedApp {
     fn step_embedded(&mut self, _ctx: &egui::Context) -> bool {
         false
     }
-    fn has_embedded_modal(&self) -> bool {
-        false
+    fn embedded_modal_state(&self) -> EmbeddedModalState {
+        EmbeddedModalState::default()
     }
     fn dismiss_embedded_modal(&mut self) -> bool {
         false
     }
-    fn has_input_stage_open(&self) -> bool {
-        false
-    }
-    fn input_stage_allows_scroll(&self) -> bool {
-        false
-    }
-    fn set_embedded_pad_mode(&mut self, _pad_mode: bool) {}
-    fn set_embedded_pad_scroll(&mut self, _vel: f32) {}
-    fn focus_library_search(&mut self) {}
-    fn rescan_embedded(&mut self) {}
-    fn request_embedded_focus(&mut self) {}
-    fn clear_cached_textures(&mut self) {}
+    fn sync_embedded_input(&mut self, _input: EmbeddedInput) {}
+    fn embedded_command(&mut self, _cmd: EmbeddedCommand) {}
     fn library_count(&self) -> usize {
         0
     }

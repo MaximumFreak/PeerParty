@@ -4,7 +4,7 @@ use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Stroke, StrokeKind, 
 
 use super::{
     AUTO_ZOOM_READY_HOLD_SECS, PaneVisualState, ShellAction, ShellSessionView, ShellTab, ShellUi,
-    TAB_TRANSITION_SECS, TOAST_IN_SECS, TOAST_OUT_SECS, TOAST_SHOW_SECS, map_slot_to_stage,
+    TAB_TRANSITION_SECS, TOAST_IN_SECS, TOAST_OUT_SECS, map_slot_to_stage,
 };
 use peerparty_launcher_input::pad::Style;
 use peerparty_launcher_layout::{StudioAction, StudioInfo, slot_monitor};
@@ -102,6 +102,18 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
             actions,
             ask_close_shell,
         );
+
+        // 3a. Centrally drain any snack/toast emitted by an embedded tab (Library, Players/Together, Settings).
+        if matches!(
+            self.tab,
+            ShellTab::Library | ShellTab::Players | ShellTab::Settings
+        ) && let Some((msg, tone)) = self
+            .app
+            .as_deref_mut()
+            .and_then(crate::embedded::EmbeddedApp::take_embedded_snack)
+        {
+            self.show_snack(msg, tone);
+        }
 
         // 3b. Dimmed Live View Panes & Fluid Drag-and-Drop Overlay for `ShellTab::Inputs`.
         if self.tab == ShellTab::Inputs
@@ -694,7 +706,7 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
                                 }
                                 let mut tab_strip =
                                     shell_chrome::TabStrip::begin(ui, "shell-top-tabs");
-                                for &tab in ShellTab::tabs(true) {
+                                for &tab in ShellTab::tabs_for(self.mode) {
                                     if tab == ShellTab::Layout {
                                         shell_chrome::top_bar_divider(ui);
                                     }
@@ -1318,80 +1330,63 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
         self.next_wakeup = None;
         let Some(toast) = &self.toast else { return };
         let age = toast.at.elapsed().as_secs_f32();
-        if age >= TOAST_SHOW_SECS {
-            self.toast = None;
-            return;
-        }
-        let fade = if self.animations {
+        let fade = if let Some(dur) = toast.duration {
+            let show = dur.as_secs_f32();
+            if age >= show {
+                self.toast = None;
+                return;
+            }
+            let f = if self.animations {
+                let in_f = (age / TOAST_IN_SECS).clamp(0.0, 1.0);
+                let out_f = ((show - age) / TOAST_OUT_SECS).clamp(0.0, 1.0);
+                let raw = in_f.min(out_f);
+                (1.0 - (1.0 - raw).powi(3)) * shell_ease
+            } else {
+                shell_ease
+            };
+            let wakeup_wait = if self.animations {
+                let fade_out_at = show - TOAST_OUT_SECS;
+                (age >= TOAST_IN_SECS && age < fade_out_at)
+                    .then(|| Duration::from_secs_f32((fade_out_at - age).max(0.01)))
+            } else {
+                Some(Duration::from_secs_f32((show - age).max(0.01)))
+            };
+            if let Some(wait) = wakeup_wait {
+                ctx.request_repaint_after(wait);
+                self.next_wakeup = Some(Instant::now() + wait);
+            }
+            f
+        } else if self.animations {
             let in_f = (age / TOAST_IN_SECS).clamp(0.0, 1.0);
-            let out_f = ((TOAST_SHOW_SECS - age) / TOAST_OUT_SECS).clamp(0.0, 1.0);
-            let raw = in_f.min(out_f);
-            (1.0 - (1.0 - raw).powi(3)) * shell_ease
+            (1.0 - (1.0 - in_f).powi(3)) * shell_ease
         } else {
             shell_ease
         };
-        let wakeup_wait = if self.animations {
-            let fade_out_at = TOAST_SHOW_SECS - TOAST_OUT_SECS;
-            (age >= TOAST_IN_SECS && age < fade_out_at)
-                .then(|| Duration::from_secs_f32((fade_out_at - age).max(0.01)))
-        } else {
-            Some(Duration::from_secs_f32((TOAST_SHOW_SECS - age).max(0.01)))
-        };
-        if let Some(wait) = wakeup_wait {
-            ctx.request_repaint_after(wait);
-            self.next_wakeup = Some(Instant::now() + wait);
-        }
-        let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("shell-toast"));
-        let p = ctx.layer_painter(layer);
-        let text_col = TEXT.gamma_multiply(fade);
-        let gal = p.layout(
-            toast.text.clone(),
-            theme::strong(12.0),
-            text_col,
-            (screen.x - 120.0).max(180.0),
-        );
-        let w = gal.size().x + 42.0;
-        let h = gal.size().y + 16.0;
         let y_off = if self.animations {
             (1.0 - fade) * 8.0
         } else {
             0.0
         };
-        let rect = Rect::from_center_size(
-            pos2(screen.x * 0.5, screen.y - BOTTOM_BAR_H - 28.0 + y_off),
-            vec2(w, h),
+        let (_rect, dismissed) = shell_chrome::draw_toast_pill(
+            ctx,
+            Rect::from_min_size(Pos2::ZERO, screen),
+            BOTTOM_BAR_H + 28.0,
+            y_off,
+            shell_chrome::ToastSpec {
+                text: &toast.text,
+                color: toast.color,
+                icon: toast.icon,
+                fade,
+                dismissible: toast.dismissible,
+                font_size: 12.0,
+                strong_font: true,
+                layer_salt: "shell-toast",
+            },
         );
-        peerparty_launcher_ui_kit::fx::shadow(&p, rect, 10.0, 20, 6, (125.0 * fade) as u8);
-        peerparty_launcher_ui_kit::fx::glow(
-            &p,
-            rect,
-            10.0,
-            toast.color.gamma_multiply(0.18 * fade),
-            12.0,
-        );
-        p.rect_filled(rect, 10.0, CARD_HI.gamma_multiply(fade));
-        let top_hi = Rect::from_min_size(
-            rect.min + vec2(10.0, 1.0),
-            vec2((rect.width() - 20.0).max(0.0), 1.0),
-        );
-        p.rect_filled(top_hi, 0.5, Color32::from_white_alpha((28.0 * fade) as u8));
-        p.rect_stroke(
-            rect,
-            10.0,
-            Stroke::new(1.0, toast.color.gamma_multiply(0.50 * fade)),
-            StrokeKind::Inside,
-        );
-        toast.icon.paint(
-            &p,
-            pos2(rect.left() + 16.0, rect.center().y),
-            13.0,
-            toast.color.gamma_multiply(fade),
-        );
-        p.galley(
-            pos2(rect.left() + 30.0, rect.center().y - gal.size().y * 0.5),
-            gal,
-            text_col,
-        );
+        if dismissed {
+            self.toast = None;
+            self.cache.dirty = true;
+        }
     }
 }
 

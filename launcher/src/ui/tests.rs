@@ -2484,7 +2484,7 @@ fn pad_mode_text_fields_do_not_trap_dpad_or_auto_open_osk() {
     });
     assert_eq!(ctx.memory(|m| m.focused()), Some(id_p2));
     assert!(
-        app.nav.osk_last_at.is_none(),
+        !app.idle_shell.osk_triggered(),
         "focusing a text field must not auto-invoke the Steam OSK"
     );
 

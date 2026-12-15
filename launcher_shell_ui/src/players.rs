@@ -5,15 +5,12 @@ use eframe::egui::{self, Color32, CornerRadius, Rect, RichText, Sense, Stroke, v
 use super::chrome::take_panel_focus;
 use super::players_rows::{draw_warn_card, peer_detail};
 use super::{ShellAction, ShellSessionView, ShellUi};
-use crate::embedded::SnackTone;
 use peerparty_launcher_input::pad;
 use peerparty_launcher_rt::store::Prefs;
 use peerparty_launcher_rt::t;
 use peerparty_launcher_ui_kit::icons::Icon;
 use peerparty_launcher_ui_kit::shell_chrome;
-use peerparty_launcher_ui_kit::theme::{
-    self, ACCENT, ACCENT_HI, BAD, GOOD, TEXT, TEXT2, TEXT3, WARN,
-};
+use peerparty_launcher_ui_kit::theme::{self, ACCENT, ACCENT_HI, GOOD, TEXT, TEXT2, TEXT3, WARN};
 use peerparty_launcher_ui_kit::widgets;
 
 struct ActivePlayersCtx<'a> {
@@ -813,15 +810,6 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
                 self.ensure_app().draw_together_embedded_sections(ui)
             })
             .inner;
-        if let Some((msg, tone)) = self.app.as_deref_mut().and_then(A::take_embedded_snack) {
-            let (col, icon) = match tone {
-                SnackTone::Ok => (GOOD, Icon::Check),
-                SnackTone::Error => (BAD, Icon::Warning),
-                SnackTone::PadConnected => (GOOD, Icon::Gamepad),
-                SnackTone::PadDisconnected => (WARN, Icon::Gamepad),
-            };
-            self.show_toast_with_icon(msg, col, icon);
-        }
         ui.add_space(12.0);
         updated_prefs
     }

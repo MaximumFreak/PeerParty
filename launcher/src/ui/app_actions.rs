@@ -582,7 +582,7 @@ impl App {
             && self.sessions.pending.is_empty()
         {
             self.window.hidden_for_session = false;
-            self.nav.last_pointer_pos = None;
+            self.idle_shell.reset_idle_pointer();
             if self.window.couch_mode || self.steamos.on_steamos {
                 self.nav.pad_mode = true;
                 widgets::set_nav_mode(true);

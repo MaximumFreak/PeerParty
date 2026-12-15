@@ -14,7 +14,11 @@ use eframe::egui::{self, Color32, Key, Modifiers, Pos2, Rect, pos2, vec2};
 use peerparty_protocol::session::PaneSlot;
 
 pub use embedded::{
-    EmbeddedApp, EmbeddedLibraryOutcome, NoopEmbeddedApp, SnackTone, SwitchGameRequest,
+    EmbeddedApp, EmbeddedCommand, EmbeddedInput, EmbeddedLibraryOutcome, EmbeddedModalState,
+    NoopEmbeddedApp, SnackTone, SwitchGameRequest,
+};
+pub use idle::{
+    IdleBottomBarState, IdlePendingLaunch, IdleShortcutResult, IdleTopBarOutput, IdleTopBarState,
 };
 use peerparty_launcher_gfx::render;
 #[cfg(test)]
@@ -53,11 +57,13 @@ const INPUT_SNAP_BACK_SECS: f32 = 0.18;
 /// smoothly zooming into fullscreen gameplay (user can still click to enter immediately).
 const AUTO_ZOOM_READY_HOLD_SECS: f32 = 2.0;
 
-struct ShellToast {
-    text: String,
-    color: Color32,
-    icon: peerparty_launcher_ui_kit::icons::Icon,
-    at: Instant,
+pub(crate) struct ShellToast {
+    pub(crate) text: String,
+    pub(crate) color: Color32,
+    pub(crate) icon: peerparty_launcher_ui_kit::icons::Icon,
+    pub(crate) at: Instant,
+    pub(crate) duration: Option<Duration>,
+    pub(crate) dismissible: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -119,6 +125,7 @@ mod embedded;
 mod geometry;
 #[cfg(windows)]
 pub use geometry::vk_to_key;
+mod idle;
 mod inputs;
 mod inputs_stage;
 mod perf;
@@ -134,7 +141,8 @@ mod types;
 pub use geometry::map_slot_to_stage;
 pub use geometry::{compute_stage_rect, compute_stage_rect_for_aspect};
 pub use types::{
-    PaneVisualState, ShellAction, ShellInviteRow, ShellPlayerRow, ShellSessionView, ShellTab,
+    PaneVisualState, ShellAction, ShellInviteRow, ShellMode, ShellPlayerRow, ShellSessionView,
+    ShellTab,
 };
 
 use inputs::{owner_of_device, step_target_pane};
@@ -312,9 +320,14 @@ struct RenderCache {
     overlay_dirty: bool,
 }
 
-pub struct ShellUi<A: EmbeddedApp = NoopEmbeddedApp> {
+/// `Send`-safe Idle-mode [`ShellUi`] without a session [`LayoutStudio`] (which owns
+/// platform-specific preview window handles on Windows).
+pub type IdleShellUi = ShellUi<NoopEmbeddedApp, ()>;
+
+pub struct ShellUi<A: EmbeddedApp = NoopEmbeddedApp, S = LayoutStudio> {
     pub active: bool,
     pub tab: ShellTab,
+    pub(crate) mode: ShellMode,
     phase: ShellPhase,
     pub stage_t: f32,
     /// Smoothed logical stage rect so switching between tabs glides the live game panes
@@ -323,7 +336,7 @@ pub struct ShellUi<A: EmbeddedApp = NoopEmbeddedApp> {
     anim_at: Instant,
     animations: bool,
     haptics: bool,
-    pub studio: LayoutStudio,
+    pub studio: S,
     /// The unified PeerParty launcher `App` (handed in from `shell_win.rs` or lazily
     /// constructed for CLI launches) providing the full Library, Play Together, and Settings.
     app: Option<Box<A>>,
@@ -356,19 +369,20 @@ impl<A: EmbeddedApp> Default for ShellUi<A> {
     }
 }
 
-impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
-    pub fn new(_has_library: bool) -> ShellUi<A> {
+impl<A: crate::embedded::EmbeddedApp, S> ShellUi<A, S> {
+    pub(crate) fn new_with_studio(studio: S) -> ShellUi<A, S> {
         let now = Instant::now();
         ShellUi {
             active: false,
             tab: ShellTab::Players,
+            mode: ShellMode::Session,
             phase: ShellPhase::Closed,
             stage_t: 0.0,
             visual_stage: None,
             anim_at: now,
             animations: true,
             haptics: true,
-            studio: LayoutStudio::new(),
+            studio,
             app: None,
             ctx: egui::Context::default(),
             render: render::Renderer::transparent(),
@@ -457,6 +471,91 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
         }
     }
 
+    fn ensure_fonts(&mut self) {
+        if self.fonts {
+            return;
+        }
+        A::install_image_loaders(&self.ctx);
+        theme::install_fonts(&self.ctx);
+        theme::apply(&self.ctx);
+        self.fonts = true;
+    }
+
+    fn ensure_app(&mut self) -> &mut A {
+        self.ensure_fonts();
+        if self.app.is_none() {
+            self.app = Some(Box::new(A::new_embedded(self.ctx.clone())));
+        }
+        self.app.as_mut().expect("embedded app initialized")
+    }
+
+    fn clear_inputs_interaction(&mut self) {
+        self.inputs_tab.selected_device = None;
+        self.inputs_tab.pad_target_pane = None;
+        self.inputs_tab.focused_device = None;
+        self.inputs_tab.input_drag = None;
+        self.inputs_tab.drop_ripples.clear();
+        self.inputs_tab.snap_backs.clear();
+        self.inputs_tab.pane_rects.clear();
+        self.inputs_tab.any_active = false;
+    }
+
+    fn close_perf_notices(&mut self) {
+        self.perf_tab.notices = None;
+    }
+
+    /// Switches the active top-level tab with directional cross-fade/slide choreography and
+    /// optional panel-first focus (used for gamepad navigation).
+    pub fn switch_tab(&mut self, next: ShellTab, focus_panel: bool) {
+        if self.mode == ShellMode::Idle && next.is_session_only() {
+            return;
+        }
+        if self.tab == next {
+            return;
+        }
+        let tabs = ShellTab::tabs_for(self.mode);
+        let old_idx = tabs.iter().position(|&t| t == self.tab).unwrap_or(0);
+        let new_idx = tabs.iter().position(|&t| t == next).unwrap_or(0);
+        self.tab_slide_dir = if new_idx >= old_idx { 1.0 } else { -1.0 };
+        self.tab_anim_at = Some(Instant::now());
+        self.tab = next;
+        self.clear_inputs_interaction();
+        self.close_perf_notices();
+        self.confirm_close = None;
+        self.players_tab.expanded_peer = None;
+        self.players_tab.block_armed = None;
+        self.ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
+        peerparty_launcher_ui_kit::nav::reset(&self.ctx);
+        if focus_panel {
+            self.arm_panel_focus();
+        } else {
+            self.focus_panel = false;
+        }
+        self.cache.dirty = true;
+    }
+
+    /// Arms panel-first focus on the next frame so gamepad navigation lands directly on the
+    /// first interactive control inside the active side panel rather than the top bar.
+    fn arm_panel_focus(&mut self) {
+        if matches!(self.tab, ShellTab::Library | ShellTab::Settings) {
+            self.ensure_app()
+                .embedded_command(EmbeddedCommand::RequestFocus);
+            self.focus_panel = false;
+        } else {
+            self.focus_panel = self.tab != ShellTab::Layout;
+        }
+    }
+}
+
+impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
+    pub fn new(_has_library: bool) -> ShellUi<A> {
+        Self::new_with_studio(LayoutStudio::new())
+    }
+
     /// Attaches the live launcher `App` handed in from the desktop GPU shell.
     pub fn set_app(&mut self, mut app: Box<A>) {
         self.ensure_fonts();
@@ -493,14 +592,6 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
         }
     }
 
-    fn ensure_app(&mut self) -> &mut A {
-        self.ensure_fonts();
-        if self.app.is_none() {
-            self.app = Some(Box::new(A::new_embedded(self.ctx.clone())));
-        }
-        self.app.as_mut().expect("embedded app initialized")
-    }
-
     /// True whenever the shell is open OR still animating back into fullscreen.
     pub fn is_visible(&self) -> bool {
         self.active || self.stage_t > 0.001
@@ -508,7 +599,9 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
 
     /// True while the embedded Library's Input Stage modal is open (needs live `InputHub` devices).
     pub fn input_stage_open(&self) -> bool {
-        self.app.as_ref().is_some_and(|a| a.has_input_stage_open())
+        self.app
+            .as_ref()
+            .is_some_and(|a| a.embedded_modal_state().input_stage_open)
     }
 
     /// True while the embedded Library's Input Stage modal is open and allows right-stick scrolling.
@@ -517,7 +610,7 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
             && self
                 .app
                 .as_ref()
-                .is_some_and(|a| a.input_stage_allows_scroll())
+                .is_some_and(|a| a.embedded_modal_state().input_stage_allows_scroll)
     }
 
     /// Configures whether the OS hardware cursor is driving the shell pointer on Windows,
@@ -605,9 +698,13 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
                 && opening
                 && self.toast.as_ref().is_some_and(|t| {
                     let age = t.at.elapsed().as_secs_f32();
-                    age < TOAST_IN_SECS + 0.015
-                        || (TOAST_SHOW_SECS - TOAST_OUT_SECS - 0.015..TOAST_SHOW_SECS + 0.015)
-                            .contains(&age)
+                    if age < TOAST_IN_SECS + 0.015 {
+                        return true;
+                    }
+                    t.duration.is_some_and(|d| {
+                        let show = d.as_secs_f32();
+                        (show - TOAST_OUT_SECS - 0.015..show + 0.015).contains(&age)
+                    })
                 }))
     }
 
@@ -670,6 +767,8 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
             color,
             icon,
             at: Instant::now(),
+            duration: Some(Duration::from_secs_f32(TOAST_SHOW_SECS)),
+            dismissible: false,
         });
         self.cache.dirty = true;
     }
@@ -677,39 +776,7 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
     /// Invokes Steam's OSK when explicitly pressing `A` on a focused text field inside `ShellUi`.
     /// Returns `true` when OSK mode is active so callers can suppress `Key::Enter` unfocus.
     fn trigger_osk_now(&mut self) -> bool {
-        #[cfg(unix)]
-        let in_gamescope = peerparty_launcher_rt::linux_display::in_gamescope();
-        #[cfg(not(unix))]
-        let in_gamescope = false;
-        if !peerparty_launcher_rt::steamos::should_open_steam_keyboard(
-            self.input.last_nav_was_pad,
-            in_gamescope,
-            self.on_steamos,
-            true,
-        ) {
-            return false;
-        }
-        let now = Instant::now();
-        if self
-            .input
-            .osk_last_at
-            .is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_millis(600))
-        {
-            self.input.osk_last_at = Some(now);
-            peerparty_launcher_rt::steamos::open_steam_keyboard(in_gamescope);
-        }
-        true
-    }
-
-    fn clear_inputs_interaction(&mut self) {
-        self.inputs_tab.selected_device = None;
-        self.inputs_tab.pad_target_pane = None;
-        self.inputs_tab.focused_device = None;
-        self.inputs_tab.input_drag = None;
-        self.inputs_tab.drop_ripples.clear();
-        self.inputs_tab.snap_backs.clear();
-        self.inputs_tab.pane_rects.clear();
-        self.inputs_tab.any_active = false;
+        self.trigger_osk(self.input.last_nav_was_pad)
     }
 
     fn spawn_drop_ripple(&mut self, pane: usize, center: Option<Pos2>) {
@@ -819,13 +886,11 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
             || self.players_tab.expanded_peer.take().is_some()
         {
             self.cache.dirty = true;
+        } else if self.has_error_toast() {
+            self.dismiss_toast();
         } else {
             *close_reason = Some("Esc");
         }
-    }
-
-    fn close_perf_notices(&mut self) {
-        self.perf_tab.notices = None;
     }
 
     fn handle_inputs_targeting_key(
@@ -905,48 +970,6 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
         }
     }
 
-    /// Switches the active top-level tab with directional cross-fade/slide choreography and
-    /// optional panel-first focus (used for gamepad navigation).
-    fn switch_tab(&mut self, next: ShellTab, focus_panel: bool) {
-        if self.tab == next {
-            return;
-        }
-        let tabs = ShellTab::tabs(true);
-        let old_idx = tabs.iter().position(|&t| t == self.tab).unwrap_or(0);
-        let new_idx = tabs.iter().position(|&t| t == next).unwrap_or(0);
-        self.tab_slide_dir = if new_idx >= old_idx { 1.0 } else { -1.0 };
-        self.tab_anim_at = Some(Instant::now());
-        self.tab = next;
-        self.clear_inputs_interaction();
-        self.close_perf_notices();
-        self.confirm_close = None;
-        self.players_tab.expanded_peer = None;
-        self.players_tab.block_armed = None;
-        self.ctx.memory_mut(|m| {
-            if let Some(id) = m.focused() {
-                m.surrender_focus(id);
-            }
-        });
-        peerparty_launcher_ui_kit::nav::reset(&self.ctx);
-        if focus_panel {
-            self.arm_panel_focus();
-        } else {
-            self.focus_panel = false;
-        }
-        self.cache.dirty = true;
-    }
-
-    /// Arms panel-first focus on the next frame so gamepad navigation lands directly on the
-    /// first interactive control inside the active side panel rather than the top bar.
-    fn arm_panel_focus(&mut self) {
-        if matches!(self.tab, ShellTab::Library | ShellTab::Settings) {
-            self.ensure_app().request_embedded_focus();
-            self.focus_panel = false;
-        } else {
-            self.focus_panel = self.tab != ShellTab::Layout;
-        }
-    }
-
     /// Opens the unified shell immediately in framed `Players` launch mode (`stage_t = 1.0`,
     /// zero jump from the desktop launching bridge) and arms automatic zoom-in once the
     /// live game panes start rendering.
@@ -1010,6 +1033,7 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
         initial_pad: u32,
         show_pointer: bool,
     ) {
+        self.mode = ShellMode::Session;
         self.tab = tab;
         self.active = true;
         self.phase = ShellPhase::Open {
@@ -1161,7 +1185,10 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
         self.input.pad_repeat.reset();
         self.input.pad_scroll_y = 0.0;
         if let Some(app) = self.app.as_mut() {
-            app.set_embedded_pad_scroll(0.0);
+            app.sync_embedded_input(EmbeddedInput {
+                pad_mode: self.input.last_nav_was_pad,
+                pad_scroll_y: 0.0,
+            });
         }
         self.anim_at = Instant::now();
         if !self.animations {
@@ -1202,7 +1229,10 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
         self.input.pad_repeat.reset();
         self.input.pad_scroll_y = 0.0;
         if let Some(app) = self.app.as_mut() {
-            app.set_embedded_pad_scroll(0.0);
+            app.sync_embedded_input(EmbeddedInput {
+                pad_mode: false,
+                pad_scroll_y: 0.0,
+            });
         }
         self.studio.close();
     }
@@ -1223,7 +1253,7 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
     pub fn forget_cached_images(&mut self) {
         self.ctx.forget_all_images();
         if let Some(app) = self.app.as_mut() {
-            app.clear_cached_textures();
+            app.embedded_command(EmbeddedCommand::ClearCachedTextures);
         }
     }
 
@@ -1381,16 +1411,6 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
         }
         self.cache.overlay_dirty = false;
         self.cache.overlay_rgba.clone()
-    }
-
-    fn ensure_fonts(&mut self) {
-        if self.fonts {
-            return;
-        }
-        A::install_image_loaders(&self.ctx);
-        theme::install_fonts(&self.ctx);
-        theme::apply(&self.ctx);
-        self.fonts = true;
     }
 
     fn current_modifiers(&self) -> Modifiers {

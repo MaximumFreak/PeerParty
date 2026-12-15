@@ -318,7 +318,10 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
 
         let wants_kb = widgets::focused_is_text_edit(&self.ctx);
         let popup_open = egui::Popup::is_any_open(&self.ctx);
-        let modal_open = self.app.as_ref().is_some_and(|a| a.has_embedded_modal());
+        let modal_open = self
+            .app
+            .as_ref()
+            .is_some_and(|a| a.embedded_modal_state().modal_open);
         let modal_or_popup = popup_open || modal_open;
         let ui_state = TickUiState {
             accept_input,
@@ -405,7 +408,10 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
             widgets::reset_focus_scroll(&self.ctx);
         }
         if let Some(app) = self.app.as_mut() {
-            app.set_embedded_pad_mode(self.input.last_nav_was_pad);
+            app.sync_embedded_input(crate::embedded::EmbeddedInput {
+                pad_mode: self.input.last_nav_was_pad,
+                pad_scroll_y: self.input.pad_scroll_y,
+            });
         }
 
         self.update_auto_zoom(view, perf, &mut close_reason);
@@ -561,9 +567,6 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
         } else {
             0.0
         };
-        if let Some(app) = self.app.as_mut() {
-            app.set_embedded_pad_scroll(self.input.pad_scroll_y);
-        }
         if !(ui_state.accept_input && self.is_opening()) {
             return held_dirs;
         }
@@ -591,7 +594,8 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
         let allow_tab_switch = !ui_state.modal_or_popup && !layout_adjusting;
         let bumper = nav::bumper_delta(pressed_pad);
         if allow_tab_switch && bumper != 0 {
-            if let Some(&next) = nav::cycle_slice(ShellTab::tabs(true), &self.tab, bumper) {
+            if let Some(&next) = nav::cycle_slice(ShellTab::tabs_for(self.mode), &self.tab, bumper)
+            {
                 self.studio.exit_pad_adjust();
                 self.switch_tab(next, true);
                 self.emit_haptic(pad::Haptic::Tick, out.actions);
@@ -603,7 +607,8 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
             && self.tab == ShellTab::Library
             && pressed_pad & pad::BACK != 0
         {
-            self.ensure_app().focus_library_search();
+            self.ensure_app()
+                .embedded_command(crate::embedded::EmbeddedCommand::FocusLibrarySearch);
             self.emit_haptic(pad::Haptic::Tick, out.actions);
             self.cache.dirty = true;
         } else if !ui_state.modal_or_popup && view.monitor_count > 1 && pressed_pad & pad::BACK != 0
@@ -746,6 +751,8 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
             || self.players_tab.expanded_peer.take().is_some()
         {
             self.cache.dirty = true;
+        } else if self.has_error_toast() {
+            self.dismiss_toast();
         } else {
             *out.close_reason = Some("controller B");
         }
@@ -910,9 +917,11 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
                         if vk == 0x09 && mods.ctrl && !mods.alt {
                             if !ui_state.modal_or_popup {
                                 let delta = if mods.shift { -1 } else { 1 };
-                                if let Some(&next) =
-                                    nav::cycle_slice(ShellTab::tabs(true), &self.tab, delta)
-                                {
+                                if let Some(&next) = nav::cycle_slice(
+                                    ShellTab::tabs_for(self.mode),
+                                    &self.tab,
+                                    delta,
+                                ) {
                                     widgets::set_nav_mode(true);
                                     self.switch_tab(next, true);
                                 }
@@ -950,12 +959,16 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
                                 && !mods.shift
                                 && vk == 0xBF
                             {
-                                self.ensure_app().focus_library_search();
+                                self.ensure_app().embedded_command(
+                                    crate::embedded::EmbeddedCommand::FocusLibrarySearch,
+                                );
                                 self.cache.dirty = true;
                                 continue;
                             }
                             if !mods.ctrl && !mods.alt && !mods.shift && vk == 0x74 {
-                                self.ensure_app().rescan_embedded();
+                                self.ensure_app().embedded_command(
+                                    crate::embedded::EmbeddedCommand::RescanLibrary,
+                                );
                                 self.cache.dirty = true;
                                 continue;
                             }
@@ -968,7 +981,9 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
                                     if self.tab != ShellTab::Library {
                                         self.switch_tab(ShellTab::Library, false);
                                     }
-                                    self.ensure_app().focus_library_search();
+                                    self.ensure_app().embedded_command(
+                                        crate::embedded::EmbeddedCommand::FocusLibrarySearch,
+                                    );
                                     self.cache.dirty = true;
                                     continue;
                                 }
@@ -976,12 +991,14 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
                                     && !ui_state.modal_or_popup
                                     && self.tab == ShellTab::Library =>
                                 {
-                                    self.ensure_app().rescan_embedded();
+                                    self.ensure_app().embedded_command(
+                                        crate::embedded::EmbeddedCommand::RescanLibrary,
+                                    );
                                     self.cache.dirty = true;
                                     continue;
                                 }
                                 0x31..=0x36 if !mods.shift && !ui_state.modal_or_popup => {
-                                    let tabs = ShellTab::tabs(true);
+                                    let tabs = ShellTab::tabs_for(self.mode);
                                     if let Some(&target) = tabs.get((vk - 0x31) as usize) {
                                         widgets::set_nav_mode(true);
                                         self.switch_tab(target, true);
