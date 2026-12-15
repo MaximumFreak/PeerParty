@@ -3,44 +3,53 @@
 //! changed afterwards by the launcher process over the pipe (ipc.rs), when the player
 //! flips a switch in the overlay or the launcher window.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use crate::log;
 
+const UNINIT: u8 = 0;
+const OFF: u8 = 1;
+const ON: u8 = 2;
+
 /// Consolidated mutable runtime settings for `hook_rt`.
 ///
-/// Lock discipline: lock-free atomics only. `initialized` guards lazy first-read seeding
-/// from `HookConfig::global()` and can be cleared in tests via `reset_for_test`.
+/// Lock discipline: lock-free atomics only. `auto_accept` uses a single tri-state
+/// `AtomicU8` (`UNINIT`/`OFF`/`ON`) initialized via `compare_exchange` so concurrent
+/// readers never observe a half-initialized value and concurrent `set()` calls are
+/// never clobbered by a racing first-read initializer.
 struct RuntimeSettings {
-    /// Invites from other players are accepted without asking. Off unless
-    /// `PEERPARTY_INVITES=auto`: with it off the game hears an invite arrived (where its SDK
-    /// has such an event) and the overlay asks the player.
-    auto_accept: AtomicBool,
-    initialized: AtomicBool,
+    /// Invites from other players are accepted without asking (`UNINIT`/`OFF`/`ON`).
+    /// Off unless `PEERPARTY_INVITES=auto`: with it off the game hears an invite arrived
+    /// (where its SDK has such an event) and the overlay asks the player.
+    auto_accept: AtomicU8,
 }
 
 impl RuntimeSettings {
     const fn new() -> Self {
         Self {
-            auto_accept: AtomicBool::new(false),
-            initialized: AtomicBool::new(false),
+            auto_accept: AtomicU8::new(UNINIT),
         }
     }
 
-    fn ensure_init(&self) {
-        if !self.initialized.load(Ordering::Acquire) {
-            let invites = &super::HookConfig::global().invites;
-            let on = parse_auto_accept(invites);
-            if !self.initialized.swap(true, Ordering::AcqRel) {
-                self.auto_accept.store(on, Ordering::Relaxed);
-            }
+    fn ensure_init(&self) -> u8 {
+        let cur = self.auto_accept.load(Ordering::Acquire);
+        if cur != UNINIT {
+            return cur;
+        }
+        let invites = &super::HookConfig::global().invites;
+        let next = if parse_auto_accept(invites) { ON } else { OFF };
+        match self
+            .auto_accept
+            .compare_exchange(UNINIT, next, Ordering::AcqRel, Ordering::Acquire)
+        {
+            Ok(_) => next,
+            Err(existing) => existing,
         }
     }
 
     #[cfg(test)]
     fn reset_for_test(&self) {
-        self.auto_accept.store(false, Ordering::Relaxed);
-        self.initialized.store(false, Ordering::Release);
+        self.auto_accept.store(UNINIT, Ordering::Release);
     }
 }
 
@@ -54,8 +63,7 @@ fn parse_auto_accept(v: &str) -> bool {
 }
 
 pub fn auto_accept() -> bool {
-    SETTINGS.ensure_init();
-    SETTINGS.auto_accept.load(Ordering::Relaxed)
+    SETTINGS.ensure_init() == ON
 }
 
 /// A setting changed in the launcher process. Unknown keys are ignored (an older hook
@@ -65,7 +73,8 @@ pub fn set(key: &str, value: &str) -> bool {
     match key {
         "auto_accept" => {
             let on = parse_auto_accept(value);
-            if SETTINGS.auto_accept.swap(on, Ordering::Relaxed) != on {
+            let next = if on { ON } else { OFF };
+            if SETTINGS.auto_accept.swap(next, Ordering::AcqRel) != next {
                 log!(
                     "settings: invites from other players are {}",
                     if on {
