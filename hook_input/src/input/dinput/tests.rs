@@ -8,7 +8,7 @@ use super::abi::{
 };
 use super::binding::{Joy, bound_port, joystick};
 use super::device_hooks::{background_level, shared_level};
-use super::format::{parse_format, standard_joystick};
+use super::format::{is_keyboard_format, is_mouse_format, parse_format, standard_joystick};
 use super::pack::{
     apply_keyboard_state, buttons_down, keep_events, middle, pack, pack_keyboard, pack_mouse_state,
 };
@@ -359,6 +359,7 @@ fn standby_carrier_rests_unseated_then_carries_claimed_pad() {
     let d = Dev {
         this: dev_ptr,
         kind: Kind::Joystick,
+        dev_type: 0x15,
         hid: Some(device::Hid {
             vid: 0x045e,
             pid: 0x028e,
@@ -454,4 +455,200 @@ fn parse_format_rejects_overflowing_offset_and_saturates_povs() {
         "overflowing offset must be rejected"
     );
     assert_eq!(f.objs.len(), 260);
+}
+
+#[test]
+fn xinput_side_own_joystick_serves_live_pad_while_non_xinput_stays_own() {
+    let _turn = crate::overlay::test_turn();
+    STATE.reset();
+    let pad = VirtualPad {
+        connected: true,
+        buttons: 0x1000,
+        xinput_slot: Some(0),
+        hid_key: 0xAAAA,
+        ..Default::default()
+    };
+    let snap = InputSnapshot {
+        mode: peerparty_protocol::input_shm::InputMode::Virtual,
+        ..Default::default()
+    }
+    .with_pads(&[pad]);
+
+    let ig_dev = Dev {
+        this: 0x1000,
+        kind: Kind::Joystick,
+        dev_type: 0x15,
+        hid: Some(device::Hid {
+            vid: 0x045e,
+            pid: 0x0b12,
+            key: 0,
+            inst: 0xAAAA,
+            controller: true,
+        }),
+        xinput_side: true,
+        format: None,
+        ranges: None,
+        last: None,
+        last_mouse: None,
+    };
+    STATE.devs.lock().push(ig_dev.clone());
+    assert_eq!(
+        joystick(&ig_dev, &snap, 0),
+        Joy::Pad(pad),
+        "XInput-side &IG_ joystick must serve live XInput/SHM pad even when background HID is silent"
+    );
+
+    // An unrelated device without a HID key must not also claim port 0 when ig_dev already owns it.
+    let spurious = Dev {
+        this: 0x2000,
+        kind: Kind::Joystick,
+        dev_type: 0x11,
+        hid: None,
+        xinput_side: false,
+        format: None,
+        ranges: None,
+        last: None,
+        last_mouse: None,
+    };
+    assert_eq!(
+        joystick(&spurious, &snap, 0),
+        Joy::Rest,
+        "spurious joystick must not duplicate a port already owned by another open DirectInput joystick"
+    );
+
+    // Non-XInput native HID controllers (e.g. DualSense / wheel) still return Joy::Own.
+    let native_pad = VirtualPad {
+        connected: true,
+        buttons: 0x1000,
+        xinput_slot: None,
+        hid_key: 0xBBBB,
+        ..Default::default()
+    };
+    let native_snap = InputSnapshot {
+        mode: peerparty_protocol::input_shm::InputMode::Virtual,
+        ..Default::default()
+    }
+    .with_pads(&[native_pad]);
+    let native_dev = Dev {
+        this: 0x3000,
+        kind: Kind::Joystick,
+        dev_type: 0x15,
+        hid: Some(device::Hid {
+            vid: 0x054c,
+            pid: 0x0ce6,
+            key: 0xBBBB,
+            inst: 0xCCCC,
+            controller: true,
+        }),
+        xinput_side: false,
+        format: None,
+        ranges: None,
+        last: None,
+        last_mouse: None,
+    };
+    assert_eq!(joystick(&native_dev, &native_snap, 0), Joy::Own);
+
+    STATE.reset();
+}
+
+#[test]
+fn mouse_and_keyboard_data_formats_are_recognized() {
+    let x = guid(
+        0xA36D02E0,
+        0xC9F3,
+        0x11CF,
+        [0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00],
+    );
+    let y = guid(
+        0xA36D02E1,
+        0xC9F3,
+        0x11CF,
+        [0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00],
+    );
+    let z = guid(
+        0xA36D02E2,
+        0xC9F3,
+        0x11CF,
+        [0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00],
+    );
+    let objs = [
+        ObjFormat {
+            guid: &x,
+            ofs: 0,
+            ty: 0x03 | 0x00FF_FF00,
+            flags: 0,
+        },
+        ObjFormat {
+            guid: &y,
+            ofs: 4,
+            ty: 0x03 | 0x00FF_FF00,
+            flags: 0,
+        },
+        ObjFormat {
+            guid: &z,
+            ofs: 8,
+            ty: 0x03 | 0x00FF_FF00,
+            flags: 0,
+        },
+        ObjFormat {
+            guid: std::ptr::null(),
+            ofs: 12,
+            ty: 0x0C | 0x00FF_FF00,
+            flags: 0,
+        },
+        ObjFormat {
+            guid: std::ptr::null(),
+            ofs: 13,
+            ty: 0x0C | 0x00FF_FF00,
+            flags: 0,
+        },
+        ObjFormat {
+            guid: std::ptr::null(),
+            ofs: 14,
+            ty: 0x0C | 0x00FF_FF00,
+            flags: 0,
+        },
+        ObjFormat {
+            guid: std::ptr::null(),
+            ofs: 15,
+            ty: 0x0C | 0x00FF_FF00,
+            flags: 0,
+        },
+    ];
+    let mouse_df = DataFormat {
+        size: 24 + size_of::<usize>() as u32,
+        obj_size: size_of::<ObjFormat>() as u32,
+        flags: 2, // DIDF_RELAXIS
+        data_size: 16,
+        num_objs: objs.len() as u32,
+        objs: objs.as_ptr(),
+    };
+    let parsed_mouse = parse_format(&mouse_df).unwrap();
+    assert!(is_mouse_format(&mouse_df, &parsed_mouse));
+
+    // Same layout with DIDF_ABSAXIS is not a relative mouse format.
+    let abs_df = DataFormat {
+        flags: 1, // DIDF_ABSAXIS
+        ..mouse_df
+    };
+    assert!(!is_mouse_format(&abs_df, &parsed_mouse));
+    assert!(!is_mouse_format(&mouse_df, &standard_joystick(80).unwrap()));
+
+    let kb_objs: Vec<ObjFormat> = (0..256u32)
+        .map(|i| ObjFormat {
+            guid: std::ptr::null(),
+            ofs: i,
+            ty: 0x0C | 0x00FF_FF00,
+            flags: 0,
+        })
+        .collect();
+    let kb_df = DataFormat {
+        size: 24 + size_of::<usize>() as u32,
+        obj_size: size_of::<ObjFormat>() as u32,
+        flags: 2,
+        data_size: 256,
+        num_objs: 256,
+        objs: kb_objs.as_ptr(),
+    };
+    assert!(is_keyboard_format(&parse_format(&kb_df).unwrap()));
 }

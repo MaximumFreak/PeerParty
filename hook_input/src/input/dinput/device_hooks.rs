@@ -8,11 +8,13 @@ use super::abi::{
     DISCL_FOREGROUND, DISCL_NONEXCLUSIVE, DISCL_NOWINKEY, DataFormat, E_FAIL, EVENT_MIN,
 };
 use super::binding::{Joy, is_own, joystick};
-use super::format::{format_of, parse_format, ranges_for, standard_joystick};
+use super::format::{
+    format_of, is_keyboard_format, is_mouse_format, parse_format, ranges_for, standard_joystick,
+};
 use super::pack::{
     apply_keyboard_state, buttons_down, keep_events, pack, pack_keyboard, pack_mouse_state,
 };
-use super::state::{COUNTERS, DETOURS, Kind, STATE, What, dev, remove_dev, update_dev};
+use super::state::{COUNTERS, DETOURS, Kind, STATE, What, dev, remove_dev, unbind_dev, update_dev};
 use crate::input::{API_USAGE, Policy, device, first_use, policy, shm, topology};
 use crate::log;
 
@@ -386,24 +388,44 @@ pub(super) fn set_data_format(i: usize, this: usize, format: *const DataFormat) 
     };
     let hr = unsafe { h.call(this, format) };
     if hr >= 0 && !format.is_null() {
-        let f = parse_format(unsafe { &*format });
+        let raw = unsafe { &*format };
+        let f = parse_format(raw);
         let d = dev(this);
-        if d.kind == Kind::Joystick
-            && let Some(f) = &f
-            && standard_joystick(f.size).as_deref() != Some(f)
-        {
-            log!(
-                "input: DirectInput joystick {this:#x} reads a format of its own ({} bytes, {} objects)",
-                f.size,
-                f.objs.len()
-            );
+        let mut new_kind = None;
+        if let Some(f) = &f {
+            if is_mouse_format(raw, f) && d.hid.is_none_or(|h| !h.controller) {
+                if d.kind != Kind::Mouse {
+                    log!(
+                        "input: DirectInput device {this:#x} (dev_type={:#x}) set mouse data format ({} bytes, {} objects): treating as Mouse",
+                        d.dev_type,
+                        f.size,
+                        f.objs.len()
+                    );
+                    new_kind = Some(Kind::Mouse);
+                }
+            } else if d.kind == Kind::Other && is_keyboard_format(f) {
+                new_kind = Some(Kind::Keyboard);
+            } else if d.kind == Kind::Joystick && standard_joystick(f.size).as_deref() != Some(f) {
+                log!(
+                    "input: DirectInput joystick {this:#x} reads a format of its own ({} bytes, {} objects, dev_type={:#x})",
+                    f.size,
+                    f.objs.len(),
+                    d.dev_type
+                );
+            }
         }
         let f = f.map(Arc::new);
         update_dev(this, |d| {
+            if let Some(k) = new_kind {
+                d.kind = k;
+            }
             d.format = f;
             d.ranges = None;
             d.last = None;
         });
+        if new_kind.is_some() {
+            unbind_dev(this);
+        }
     }
     hr
 }

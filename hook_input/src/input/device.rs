@@ -634,17 +634,22 @@ pub(super) fn is_own(d: &Hid, snap: &InputSnapshot) -> bool {
     own_hid_key(d, snap) != 0
 }
 
-/// The matching `hid_key` among this copy's connected controllers (`0` if `d` isn't one).
-pub(super) fn own_hid_key(d: &Hid, snap: &InputSnapshot) -> u64 {
+/// The matching `(port, hid_key)` among this copy's connected controllers.
+pub(super) fn own_pad_port(d: &Hid, snap: &InputSnapshot) -> Option<(usize, u64)> {
     for i in 0..snap.effective_pad_count() {
         if let Some(p) = snap.pad_at(i)
             && p.connected
             && d.is(p.hid_key)
         {
-            return p.hid_key;
+            return Some((i, p.hid_key));
         }
     }
-    0
+    None
+}
+
+/// The matching `hid_key` among this copy's connected controllers (`0` if `d` isn't one).
+pub(super) fn own_hid_key(d: &Hid, snap: &InputSnapshot) -> u64 {
+    own_pad_port(d, snap).map_or(0, |(_, key)| key)
 }
 
 /// Whether device `d` is a game controller that isn't this copy's: another player's, or
@@ -716,15 +721,16 @@ pub(super) fn standby_anchor() -> Option<Hid> {
     *STATE.standby_anchor.lock()
 }
 
-/// Whether this copy has a connected pure-virtual controller (`xinput_slot: None`,
-/// `hid_key: 0`, e.g. Linux evdev under Proton/Wine or WGI overflow) that has no matching
-/// Windows HID device key and therefore needs a single cloaked carrier anchor in Raw Input,
-/// HID, and DirectInput so engines discover and poll XInput/DirectInput from SHM.
+/// Whether this copy's connected controller(s) have no matched Windows HID key (`hid_key == 0`,
+/// e.g. Linux evdev under Proton/Wine, WGI overflow, or an XInput wireless receiver before
+/// live-input correlation matches its `&IG_` HID) and therefore need a single cloaked carrier
+/// anchor in Raw Input, HID, and DirectInput so engines discover and poll XInput/DirectInput
+/// without losing their joystick handle.
 pub(super) fn needs_virtual_carrier(snap: &InputSnapshot) -> bool {
     snap.any_pad_connected()
         && (0..snap.effective_pad_count()).all(|i| {
             snap.pad_at(i)
-                .is_none_or(|p| !p.connected || (p.xinput_slot.is_none() && p.hid_key == 0))
+                .is_none_or(|p| !p.connected || p.hid_key == 0)
         })
 }
 
@@ -1460,6 +1466,17 @@ mod tests {
             },
             ..Default::default()
         };
+        let uncorrelated_xinput_snap = InputSnapshot {
+            mode: InputMode::Virtual,
+            flags: 0,
+            pad: VirtualPad {
+                connected: true,
+                xinput_slot: Some(2),
+                hid_key: 0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
 
         set_standby_anchor(None);
         assert!(
@@ -1493,6 +1510,14 @@ mod tests {
         assert!(
             !is_standby_anchor_path(&ig1, &h1, &virtual_pad_snap),
             "pure virtual SHM pad refuses second &IG_ pad"
+        );
+        assert!(
+            is_standby_anchor_path(&ig0, &h0, &uncorrelated_xinput_snap),
+            "uncorrelated XInput pad (hid_key == 0) keeps single &IG_ carrier anchor"
+        );
+        assert!(
+            !is_standby_anchor_path(&ig1, &h1, &uncorrelated_xinput_snap),
+            "uncorrelated XInput pad refuses second &IG_ pad"
         );
         set_standby_anchor(None);
     }
