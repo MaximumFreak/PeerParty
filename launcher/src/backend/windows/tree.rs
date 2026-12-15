@@ -48,6 +48,32 @@ pub struct Ended {
     pub starter: Option<(u32, PathBuf, Option<u32>)>,
 }
 
+/// Fallback attachment for x64 children spawned before early-bird APC injection could
+/// run (for example, a static import's `DllMain` or TLS callback that relaunches the
+/// executable and exits before `NtTestAlert`).
+pub struct FallbackAttach {
+    /// Manual-reset event signaled by the hook once it loads in the starter process.
+    pub starter_loaded: HANDLE,
+    /// Hook DLL path to load into surviving x64 children if `starter_loaded` never fired.
+    pub dll: PathBuf,
+}
+
+unsafe impl Send for FallbackAttach {}
+
+impl Drop for FallbackAttach {
+    fn drop(&mut self) {
+        if !self.starter_loaded.is_null() {
+            unsafe { CloseHandle(self.starter_loaded) };
+        }
+    }
+}
+
+/// Whether `starter_loaded` has not been signaled yet (meaning the starter exited before
+/// the hook loaded and its `CreateProcess` child-following hooks never ran).
+fn starter_unhooked(starter_loaded: HANDLE) -> bool {
+    !starter_loaded.is_null() && unsafe { WaitForSingleObject(starter_loaded, 0) } != WAIT_OBJECT_0
+}
+
 pub struct Tree {
     job: HANDLE,
     root: Option<String>,
@@ -92,19 +118,26 @@ impl Tree {
         first: HANDLE,
         pid: u32,
         exe: PathBuf,
+        fallback: Option<FallbackAttach>,
     ) -> (HANDLE, Arc<Mutex<Option<Ended>>>) {
         let done = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
         let result = Arc::new(Mutex::new(None));
         let (out, first, ev) = (result.clone(), first as usize, done as usize);
         std::thread::spawn(move || {
-            let ended = self.wait(first as HANDLE, pid, exe);
+            let ended = self.wait(first as HANDLE, pid, exe, fallback);
             *out.lock() = Some(ended);
             unsafe { SetEvent(ev as HANDLE) };
         });
         (done, result)
     }
 
-    fn wait(self, first: HANDLE, pid: u32, exe: PathBuf) -> Ended {
+    fn wait(
+        self,
+        first: HANDLE,
+        pid: u32,
+        exe: PathBuf,
+        fallback: Option<FallbackAttach>,
+    ) -> Ended {
         let mut ended = unsafe {
             WaitForSingleObject(first, INFINITE);
             Ended {
@@ -115,6 +148,11 @@ impl Tree {
                 starter: None,
             }
         };
+        let fallback_dll = fallback
+            .as_ref()
+            .filter(|fb| starter_unhooked(fb.starter_loaded))
+            .map(|fb| fb.dll.clone());
+        drop(fallback);
         let Some(root) = self.root.clone() else {
             return ended;
         };
@@ -138,6 +176,23 @@ impl Tree {
                         .collect::<Vec<_>>()
                         .join(", ")
                 );
+                if let Some(dll) = &fallback_dll {
+                    for (child_pid, child_exe, _) in &left {
+                        match unsafe { super::launch::inject_running_x64(*child_pid, dll) } {
+                            Ok(true) => eprintln!(
+                                "peerparty: {} ended before peerparty loaded; attached to {} (pid {child_pid})",
+                                ended.exe.display(),
+                                child_exe.display()
+                            ),
+                            Ok(false) => {}
+                            Err(why) => eprintln!(
+                                "peerparty: {} ended before peerparty loaded; couldn't attach to {} (pid {child_pid}): {why}",
+                                ended.exe.display(),
+                                child_exe.display()
+                            ),
+                        }
+                    }
+                }
                 ended.starter = Some((ended.pid, ended.exe.clone(), ended.code));
             }
             // At most 64 at once (MAXIMUM_WAIT_OBJECTS): more makes every wait fail, and
@@ -438,5 +493,28 @@ mod tests {
         assert!(!status.success(), "ended, not finished");
         assert!(started.elapsed() < Duration::from_secs(20));
         assert!(members(closer.job).is_empty());
+    }
+
+    #[test]
+    fn starter_loaded_event_gates_fallback() {
+        let ev = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+        assert!(!ev.is_null());
+        assert!(starter_unhooked(ev));
+        unsafe { SetEvent(ev) };
+        assert!(!starter_unhooked(ev));
+        unsafe { CloseHandle(ev) };
+    }
+
+    #[test]
+    fn inject_running_x64_skips_already_loaded() {
+        let pid = std::process::id();
+        let name = super::super::launch::loaded_event(pid);
+        let ev = unsafe { CreateEventW(std::ptr::null(), 1, 1, name.as_ptr()) };
+        assert!(!ev.is_null());
+        let res = unsafe {
+            super::super::launch::inject_running_x64(pid, Path::new("nonexistent-hook.dll"))
+        };
+        unsafe { CloseHandle(ev) };
+        assert_eq!(res, Ok(false));
     }
 }
