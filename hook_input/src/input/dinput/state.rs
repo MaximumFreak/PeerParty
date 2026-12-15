@@ -131,6 +131,7 @@ pub(super) struct Format {
 pub(super) struct Dev {
     pub(super) this: usize,
     pub(super) kind: Kind,
+    pub(super) dev_type: u32,
     pub(super) hid: Option<device::Hid>,
     /// An XInput controller's HID side (`&IG_` in its path): XInput's routing decides.
     pub(super) xinput_side: bool,
@@ -168,6 +169,7 @@ pub(super) struct DirectInputLogOnce {
     pub(super) data_mouse_active: AtomicBool,
     pub(super) data_kb_unfocused: AtomicBool,
     pub(super) standby_anchor: AtomicBool,
+    pub(super) xinput_side_pad: AtomicBool,
     pub(super) enum_dropped: AtomicU32,
 }
 
@@ -180,6 +182,7 @@ impl DirectInputLogOnce {
             data_mouse_active: AtomicBool::new(false),
             data_kb_unfocused: AtomicBool::new(false),
             standby_anchor: AtomicBool::new(false),
+            xinput_side_pad: AtomicBool::new(false),
             enum_dropped: AtomicU32::new(u32::MAX),
         }
     }
@@ -192,6 +195,7 @@ impl DirectInputLogOnce {
         self.data_mouse_active.store(false, Ordering::Relaxed);
         self.data_kb_unfocused.store(false, Ordering::Relaxed);
         self.standby_anchor.store(false, Ordering::Relaxed);
+        self.xinput_side_pad.store(false, Ordering::Relaxed);
         self.enum_dropped.store(u32::MAX, Ordering::Relaxed);
     }
 }
@@ -253,16 +257,17 @@ pub(super) fn dev(this: usize) -> Dev {
     let caps: GetCaps = unsafe { std::mem::transmute(slot(this, 3)) };
     let mut c = [0u32; 11];
     c[0] = 44;
-    // DIDEVCAPS.dwDevType's low byte (DI8DEVTYPE_*).
-    let kind = if unsafe { caps(this, &mut c) } < 0 {
-        Kind::Other
+    // DIDEVCAPS.dwDevType's low byte (DI8DEVTYPE_* and legacy DIDEVTYPE_*).
+    let (dev_type, mut kind) = if unsafe { caps(this, &mut c) } < 0 {
+        (0, Kind::Other)
     } else {
-        match c[2] & 0xFF {
-            0x13 => Kind::Keyboard,
-            0x12 => Kind::Mouse,
-            0x11 | 0x14..=0x1C => Kind::Joystick,
+        let kind = match c[2] & 0xFF {
+            0x13 | 0x03 => Kind::Keyboard,
+            0x12 | 0x02 | 0x1A => Kind::Mouse,
+            0x14..=0x19 | 0x1B..=0x1C | 0x04 => Kind::Joystick,
             _ => Kind::Other,
-        }
+        };
+        (c[2], kind)
     };
     type GetProperty = unsafe extern "system" fn(usize, usize, *mut PropPath) -> i32;
     let get: GetProperty = unsafe { std::mem::transmute(slot(this, 5)) };
@@ -288,9 +293,18 @@ pub(super) fn dev(this: usize) -> Dev {
     } else {
         (None, false)
     };
+    // Generic `DI8DEVTYPE_DEVICE` (0x11) / `DIDEVTYPE_DEVICE` (0x01) is only treated as a
+    // joystick when its HID collection is actually a game controller.
+    if kind == Kind::Other
+        && matches!(dev_type & 0xFF, 0x11 | 0x01)
+        && hid.is_some_and(|h| h.controller)
+    {
+        kind = Kind::Joystick;
+    }
     let d = Dev {
         this,
         kind,
+        dev_type,
         hid,
         xinput_side,
         format: None,
@@ -315,12 +329,16 @@ pub(super) fn update_dev(this: usize, f: impl FnOnce(&mut Dev)) {
     }
 }
 
+pub(super) fn unbind_dev(this: usize) {
+    STATE.bound.lock().entries.retain(|(d, _, _)| *d != this);
+}
+
 pub(super) fn remove_dev(this: usize) {
     let _ = STATE
         .standby_dev
         .compare_exchange(this, 0, Ordering::Relaxed, Ordering::Relaxed);
     STATE.devs.lock().retain(|d| d.this != this);
-    STATE.bound.lock().entries.retain(|(d, _, _)| *d != this);
+    unbind_dev(this);
 }
 
 pub(super) fn allow_standby_guid(guid: &[u8; 16]) -> bool {
@@ -340,6 +358,15 @@ pub(super) fn has_other_own_joystick(this: usize, snap: &InputSnapshot) -> bool 
             && o.kind == Kind::Joystick
             && o.hid.is_some_and(|h| device::is_own(&h, snap))
     })
+}
+
+pub(super) fn has_other_own_joystick_for_key(this: usize, key: u64) -> bool {
+    key != 0
+        && STATE
+            .devs
+            .lock()
+            .iter()
+            .any(|o| o.this != this && o.kind == Kind::Joystick && o.hid.is_some_and(|h| h.is(key)))
 }
 
 /// The overlay closed: ranges are asked again at the next read.

@@ -324,16 +324,37 @@ impl Pads {
             self.ig_snap = snap;
             return;
         }
+        // Ensure VID/PID metadata is cached for connected unlocked slots so both live
+        // matching and unique-device lock checks see identical-controller siblings.
+        for i in 0..4 {
+            if self.connected[i] && !self.x_hid_locked[i] {
+                let _ = self.x_ids[i].get_or_insert_with(|| xinput_ids(i as u32).unwrap_or((0, 0)));
+            }
+        }
         // 1. Live-input correlation: if an unlocked XInput slot is active and exactly one
-        // `&IG_` HID device currently reports the same state, lock that pairing.
+        // unlocked `&IG_` HID device currently reports the same state, lock that pairing.
         for i in 0..4 {
             if !self.connected[i] || self.x_hid_locked[i] || !self.x_state[i].in_use() {
                 continue;
             }
             let xs = self.x_state[i];
+            let ids = self.x_ids[i].unwrap_or((0, 0));
+            let locked_elsewhere = |key: u64| {
+                (0..4).any(|j| j != i && self.x_hid_locked[j] && self.x_hid_keys[j] == key)
+            };
+            // Prefer candidates matching this slot's VID/PID when present in `snap`; fall
+            // back to all unlocked `&IG_` devices when a wireless receiver reports a
+            // different PID via XInput vs HID.
+            let filter_by_ids = ids != (0, 0)
+                && snap
+                    .iter()
+                    .any(|&(v, p, _, k, _)| (v, p) == ids && !locked_elsewhere(k));
             let mut unique: Option<(u16, u16, u64)> = None;
             let mut match_count = 0usize;
             for &(vid, pid, _, key, st) in &snap {
+                if locked_elsewhere(key) || (filter_by_ids && (vid, pid) != ids) {
+                    continue;
+                }
                 if state_alike(st, xs) {
                     match_count += 1;
                     if match_count == 1 {
@@ -361,15 +382,19 @@ impl Pads {
                 }
             }
         }
-        // 2. Boot-time / reconnect assignment for slots without a key yet: unique `(vid, pid)`
-        // locks immediately; identical pads fall back to `&IG_0{slot}` or unclaimed order
-        // (tentative until live input verifies).
+        // 2. Boot-time / reconnect assignment for slots without a key yet: lock only when
+        // `(vid, pid)` is unambiguous (every other matching `&IG_` device is already locked
+        // and no sibling unlocked slot shares the same `(vid, pid)`); identical pads stay
+        // tentative until live input verifies so a swap can cleanly reassign both slots.
         for i in 0..4 {
             if !self.connected[i] || self.x_hid_keys[i] != 0 {
                 continue;
             }
             let ids = *self.x_ids[i].get_or_insert_with(|| xinput_ids(i as u32).unwrap_or((0, 0)));
             let claimed = |key: u64| self.x_hid_keys.contains(&key);
+            let locked_elsewhere = |key: u64| {
+                (0..4).any(|j| j != i && self.x_hid_locked[j] && self.x_hid_keys[j] == key)
+            };
             let matching: Vec<&(u16, u16, Option<u8>, u64, State)> = if ids != (0, 0) {
                 snap.iter()
                     .filter(|(v, p, _, k, _)| (*v, *p) == ids && !claimed(*k))
@@ -378,7 +403,20 @@ impl Pads {
                 snap.iter().filter(|(_, _, _, k, _)| !claimed(*k)).collect()
             };
             let picked = match matching.as_slice() {
-                [only] => Some((*only, ids != (0, 0))),
+                [only] => {
+                    let all_other_same_ids_locked = ids != (0, 0)
+                        && snap
+                            .iter()
+                            .filter(|(v, p, _, k, _)| (*v, *p) == ids && *k != only.3)
+                            .all(|(_, _, _, k, _)| locked_elsewhere(*k));
+                    let other_unlocked_same_ids = (0..4).any(|j| {
+                        j != i
+                            && self.connected[j]
+                            && !self.x_hid_locked[j]
+                            && self.x_ids[j] == Some(ids)
+                    });
+                    Some((*only, all_other_same_ids_locked && !other_unlocked_same_ids))
+                }
                 many if !many.is_empty() => many
                     .iter()
                     .find(|(_, _, ig_idx, _, _)| *ig_idx == Some(i as u8))

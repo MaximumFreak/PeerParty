@@ -82,6 +82,43 @@ pub(super) fn parse_format(f: &DataFormat) -> Option<Format> {
     })
 }
 
+/// Whether `raw` / `parsed` matches DirectInput's relative mouse data format
+/// (`c_dfDIMouse`: 16 bytes, 7 objects; or `c_dfDIMouse2`: 20 bytes, 11 objects —
+/// relative X/Y/Z axes at offsets 0/4/8 and 4 or 8 buttons at 12..16/20, no POVs).
+pub(super) fn is_mouse_format(raw: &DataFormat, parsed: &Format) -> bool {
+    const DIDF_RELAXIS: u32 = 0x2;
+    let expected_btns = match parsed.size {
+        16 => 4u8,
+        20 => 8u8,
+        _ => return false,
+    };
+    if raw.flags & DIDF_RELAXIS == 0 {
+        return false;
+    }
+    let mut axes = 0u8;
+    let mut buttons = 0u16;
+    for o in &parsed.objs {
+        match o.what {
+            What::Axis(a @ 0..=2) if o.ofs == u32::from(a) * 4 => axes |= 1 << a,
+            What::Button(b) if b < expected_btns && o.ofs == 12 + u32::from(b) => {
+                buttons |= 1 << b;
+            }
+            _ => return false,
+        }
+    }
+    axes == 0b111 && buttons == ((1u16 << expected_btns) - 1)
+}
+
+/// Whether `parsed` matches DirectInput's 256-key keyboard format (`c_dfDIKeyboard`).
+pub(super) fn is_keyboard_format(parsed: &Format) -> bool {
+    parsed.size == 256
+        && parsed.objs.len() == 256
+        && parsed
+            .objs
+            .iter()
+            .all(|o| matches!(o.what, What::Button(_)))
+}
+
 /// DirectInput's standard joystick format of `size` bytes (`DIJOYSTATE`, 80, or
 /// `DIJOYSTATE2`, 272): eight axes, four hats, then 32 or 128 buttons.
 pub(super) fn standard_joystick(size: u32) -> Option<Arc<Format>> {

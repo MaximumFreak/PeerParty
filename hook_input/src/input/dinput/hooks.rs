@@ -14,7 +14,7 @@ use super::device_hooks::{
     create_effect, dev_data, dev_release, dev_state, send_command, set_cooperative_level,
     set_data_format, set_property,
 };
-use super::state::{DETOURS, Kind, STATE, allow_standby_guid, dev};
+use super::state::{DETOURS, Dev, Kind, STATE, allow_standby_guid, dev};
 use crate::input::{Policy, arm, arm_once, device, module, proc_addr, release, slot, topology};
 use crate::log;
 
@@ -249,7 +249,7 @@ crate::sys::ffi::ffi_fn! {
         let ctx = unsafe { &mut *(rf as *mut EnumCtx) };
         // DIDEVICEINSTANCE: dwSize, guidInstance (4), guidProduct (20), dwDevType (36).
         let ty = unsafe { *(inst.add(36) as *const u32) } & 0xFF;
-        if (0x14..=0x1C).contains(&ty) && hidden_from_copy(ctx, unsafe { inst.add(4) } as *const [u8; 16]) {
+        if matches!(ty, 0x14..=0x19 | 0x1B..=0x1C) && hidden_from_copy(ctx, unsafe { inst.add(4) } as *const [u8; 16]) {
             ctx.dropped += 1;
             // DIENUM_CONTINUE.
             return 1;
@@ -264,6 +264,20 @@ struct EnumCtx {
     context: usize,
     di: usize,
     dropped: u32,
+}
+
+/// Whether DirectInput device `info` matches the single shared cloaked `&IG_` carrier
+/// anchor (agreeing with `device::standby_anchor()` used by Raw Input and `CreateFileW`,
+/// falling back to the first DirectInput GUID when HID placement isn't available).
+fn is_dinput_carrier_anchor(info: &Dev, guid: *const [u8; 16]) -> bool {
+    if let Some(h) = info.hid
+        && h.placed()
+    {
+        let anchor = device::latch_standby_anchor(h);
+        return (anchor.inst != 0 && h.inst == anchor.inst)
+            || (anchor.key != 0 && h.key == anchor.key);
+    }
+    !guid.is_null() && allow_standby_guid(unsafe { &*guid })
 }
 
 /// Whether the game controller `guid` is another player's HID one (made with the real
@@ -281,16 +295,16 @@ fn hidden_from_copy(ctx: &EnumCtx, guid: *const [u8; 16]) -> bool {
     }
     let info = dev(d);
     release(d);
-    if device::needs_carrier_anchor(&snap)
+    let carrier_needed = device::needs_carrier_anchor(&snap);
+    if carrier_needed
         && (info.xinput_side || crate::sys::wine::is_wine())
-        && !guid.is_null()
-        && allow_standby_guid(unsafe { &*guid })
+        && is_dinput_carrier_anchor(&info, guid)
     {
         return false;
     }
     info.hid
         .is_some_and(|h| device::is_others(&h, &snap) && h.placed())
-        && (!info.xinput_side || xinput_isolated(&snap))
+        && (!info.xinput_side || xinput_isolated(&snap) || carrier_needed)
 }
 
 fn enum_devices(i: usize, this: usize, kind: u32, cb: usize, rf: usize, flags: u32) -> i32 {
@@ -351,11 +365,11 @@ fn create_device(
     }
     if let Policy::Virtual(snap) = topology() {
         let d = dev(made);
+        let carrier_needed = device::needs_carrier_anchor(&snap);
         if d.kind == Kind::Joystick
             && (d.xinput_side || crate::sys::wine::is_wine())
-            && device::needs_carrier_anchor(&snap)
-            && !guid.is_null()
-            && allow_standby_guid(unsafe { &*guid })
+            && carrier_needed
+            && is_dinput_carrier_anchor(&d, guid)
         {
             let _ =
                 STATE
@@ -383,7 +397,7 @@ fn create_device(
             }
         }
         if d.kind == Kind::Joystick
-            && (!d.xinput_side || xinput_isolated(&snap))
+            && (!d.xinput_side || xinput_isolated(&snap) || carrier_needed)
             && let Some(hid) = d.hid.filter(|h| device::is_others(h, &snap) && h.placed())
         {
             log!(

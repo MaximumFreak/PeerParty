@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 use peerparty_protocol::input_shm::{InputSnapshot, VirtualPad};
 
 use super::pack::BTN_BITS;
-use super::state::{Dev, STATE, has_other_own_joystick};
+use super::state::{Dev, STATE, has_other_own_joystick, has_other_own_joystick_for_key};
 use crate::input::{
     Policy, device, note_own_hid_read, own_hid_read, own_pad_at, seat_stamp, topology,
 };
@@ -99,12 +99,26 @@ pub(super) fn bound_port(
 }
 
 pub(super) fn joystick(d: &Dev, snap: &InputSnapshot, real_down: u32) -> Joy {
-    if let Some(h) = d.hid {
-        let own_key = device::own_hid_key(&h, snap);
-        if own_key != 0 {
-            note_own_hid_read(own_key);
-            return Joy::Own;
+    if let Some(h) = d.hid
+        && let Some((port, own_key)) = device::own_pad_port(&h, snap)
+    {
+        if d.xinput_side {
+            // Windows 10/11 suppresses HID/DirectInput reports to background windows for
+            // modern Xbox GIP controllers (`xinputhid.sys`), while XInput/SHM still carries
+            // live state. Serve this copy's `&IG_` joystick from the matching port's live
+            // XInput/virtual pad instead of passing through a potentially silent HID buffer.
+            if !STATE.log_once.xinput_side_pad.swap(true, Ordering::Relaxed) {
+                log!(
+                    "input: DirectInput XInput-side joystick {:#x} (port {port}, HID {:04x}:{:04x}) served from live XInput/virtual pad",
+                    d.this,
+                    h.vid,
+                    h.pid
+                );
+            }
+            return own_pad_at(snap, port).map_or(Joy::Rest, Joy::Pad);
         }
+        note_own_hid_read(own_key);
+        return Joy::Own;
     }
     let is_standby_carrier = d.this != 0 && d.this == STATE.standby_dev.load(Ordering::Relaxed);
     if is_standby_carrier && snap.any_pad_connected() {
@@ -124,6 +138,9 @@ pub(super) fn joystick(d: &Dev, snap: &InputSnapshot, real_down: u32) -> Joy {
     for port in 0..snap.effective_pad_count() {
         if let Some(raw_vp) = snap.pad_at(port).filter(|p| p.connected) {
             if raw_vp.xinput_slot.is_none() && own_hid_read(raw_vp.hid_key) {
+                continue;
+            }
+            if raw_vp.hid_key != 0 && has_other_own_joystick_for_key(d.this, raw_vp.hid_key) {
                 continue;
             }
             if let Some(pad) = own_pad_at(snap, port) {

@@ -1446,3 +1446,104 @@ fn publish_hid_state_quantizes_jitter_and_tracks_home_transitions() {
 
     set_input_wake(None);
 }
+
+#[cfg(windows)]
+#[test]
+fn correlate_xinput_hid_keeps_identical_pads_tentative_and_swaps_cleanly() {
+    let (_g, mut pads) = fake_session();
+    let add_ig = |vid: u16, pid: u16, ig_index: Option<u8>, inst_key: u64| {
+        let state = Arc::new(Mutex::new(State::default()));
+        pads.x_ig.lock().push(IgHid {
+            path: format!(
+                "\\\\?\\hid#vid_{vid:04x}&pid_{pid:04x}&ig_{:02x}#{inst_key:x}",
+                ig_index.unwrap_or(0)
+            ),
+            vid,
+            pid,
+            product: String::new(),
+            ig_index,
+            inst_key,
+            state: Arc::clone(&state),
+            alive: Arc::new(AtomicBool::new(true)),
+            readable: true,
+        });
+        state
+    };
+
+    let ig_xb1 = add_ig(0x045e, 0x0b12, Some(0), 0x1111);
+    let ig_360 = add_ig(0x045e, 0x02a1, Some(0), 0x2222);
+    let ig_dup_a = add_ig(0x2dc8, 0x310a, Some(8), 0xaaaa);
+    let ig_dup_b = add_ig(0x2dc8, 0x310a, Some(9), 0xbbbb);
+
+    pads.connected = [true, true, true, true];
+    pads.x_ids = [
+        Some((0x045e, 0x0b12)),
+        Some((0x2dc8, 0x310a)),
+        Some((0x045e, 0x028e)), // wireless receiver PID differs from HID PID 0x02a1
+        Some((0x2dc8, 0x310a)),
+    ];
+    pads.seats = vec![
+        Some(Seat::XInput(0)),
+        Some(Seat::XInput(2)),
+        Some(Seat::XInput(1)),
+        Some(Seat::XInput(3)),
+    ];
+    pads.claim_press = vec![None; 4];
+
+    // Boot correlation: unique device locks immediately; both identical pads stay tentative;
+    // mismatched wireless receiver waits for live input.
+    pads.correlate_xinput_hid();
+    assert_eq!(pads.x_hid_keys[0], 0x1111);
+    assert!(pads.x_hid_locked[0], "unique device locks immediately");
+    assert_eq!(pads.x_hid_keys[2], 0, "mismatched PID waits for live input");
+    assert!(!pads.x_hid_locked[2]);
+    assert_eq!(pads.x_hid_keys[1], 0xaaaa);
+    assert!(!pads.x_hid_locked[1], "first identical pad stays tentative");
+    assert_eq!(pads.x_hid_keys[3], 0xbbbb);
+    assert!(
+        !pads.x_hid_locked[3],
+        "second identical pad must stay tentative until live input verifies"
+    );
+
+    // Live input reveals slot 1 is actually 0xbbbb (tentatively given to slot 3):
+    // slot 1 locks to 0xbbbb and slot 3 immediately swaps and locks to 0xaaaa with no collision.
+    pads.x_state[1].buttons = SOUTH;
+    ig_dup_b.lock().buttons = SOUTH;
+    pads.correlate_xinput_hid();
+    assert_eq!(pads.x_hid_keys[1], 0xbbbb);
+    assert!(pads.x_hid_locked[1]);
+    assert_eq!(pads.x_hid_keys[3], 0xaaaa);
+    assert!(pads.x_hid_locked[3]);
+    pads.x_state[1].buttons = 0;
+    ig_dup_b.lock().buttons = 0;
+    let _ = ig_dup_a;
+
+    // Live input on both slot 0 (already locked to 0x1111) and slot 2 (0x2222) at once:
+    // slot 2 skips slot 0's locked key and locks cleanly to 0x2222 without colliding.
+    pads.x_state[0].buttons = SOUTH;
+    ig_xb1.lock().buttons = SOUTH;
+    pads.x_state[2].buttons = SOUTH;
+    ig_360.lock().buttons = SOUTH;
+    pads.correlate_xinput_hid();
+    assert_eq!(pads.x_hid_keys[0], 0x1111);
+    assert_eq!(pads.x_hid_keys[2], 0x2222);
+    assert!(pads.x_hid_locked[2]);
+
+    // All 4 readings must carry unique non-zero hid_keys (unique_keys must not zero any).
+    let mut out = Vec::new();
+    for slot in 0..4u32 {
+        out.push(Some(Reading {
+            name: format!("XInput slot {slot}"),
+            style: Style::Xbox,
+            kind: DeviceKind::Gamepad,
+            state: State::default(),
+            xinput: Some((slot, [0; 12])),
+            hid_key: pads.x_hid_keys[slot as usize],
+            wgi_id: 0,
+            claim_press: false,
+        }));
+    }
+    polling::unique_keys(&mut out);
+    let keys: Vec<u64> = out.iter().map(|r| r.as_ref().unwrap().hid_key).collect();
+    assert_eq!(keys, vec![0x1111, 0xbbbb, 0x2222, 0xaaaa]);
+}
