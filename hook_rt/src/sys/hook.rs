@@ -1154,15 +1154,15 @@ mod tests {
 
     #[test]
     fn reset_swapped_for_test_clears_swapped_table() {
-        let _g = hook_lock();
-        crate::sys::lock(&STATE.swapped).insert((0xdead_beef, "test_export".to_string()), 0x1234);
+        let local = HookRuntimeState::new();
+        crate::sys::lock(&local.swapped).insert((0xdead_beef, "test_export".to_string()), 0x1234);
         assert!(
-            crate::sys::lock(&STATE.swapped)
+            crate::sys::lock(&local.swapped)
                 .contains_key(&(0xdead_beef, "test_export".to_string()))
         );
-        STATE.reset_swapped_for_test();
+        local.reset_swapped_for_test();
         assert!(
-            !crate::sys::lock(&STATE.swapped)
+            !crate::sys::lock(&local.swapped)
                 .contains_key(&(0xdead_beef, "test_export".to_string()))
         );
     }

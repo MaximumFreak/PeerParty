@@ -680,15 +680,18 @@ mod tests {
 
     #[test]
     fn reset_throttle_for_test_clears_sharded_tables() {
-        let key = ("reset-isolation-key", 99u32);
-        let mut before = Vec::new();
-        throttled_key(key, 1, |n| before.push(n));
-        assert_eq!(before, vec![1]);
+        let local = LogState::new();
+        let hash = hash_key(&("reset-isolation-key", 99u32));
+        let call_shard = &local.calls[(hash as usize) & (SHARDS - 1)];
+        let gap_shard = &local.seen_gaps[(hash as usize) & (SHARDS - 1)];
+        assert_eq!(throttle_hash(call_shard, hash, 1, MAX_SHARD_KEYS), Some(1));
+        assert_eq!(throttle_hash(call_shard, hash, 1, MAX_SHARD_KEYS), Some(2));
+        assert!(record_gap_hash(gap_shard, hash, MAX_SHARD_KEYS));
+        assert!(!record_gap_hash(gap_shard, hash, MAX_SHARD_KEYS));
 
-        reset_throttle_for_test();
+        local.reset_throttle_for_test();
 
-        let mut after = Vec::new();
-        throttled_key(key, 1, |n| after.push(n));
-        assert_eq!(after, vec![1]);
+        assert_eq!(throttle_hash(call_shard, hash, 1, MAX_SHARD_KEYS), Some(1));
+        assert!(record_gap_hash(gap_shard, hash, MAX_SHARD_KEYS));
     }
 }
