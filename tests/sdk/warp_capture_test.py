@@ -187,8 +187,9 @@ def run_warp_game():
     hooks_ready = False
     while time.time() < deadline:
         text = read_own_log(log_dir)
+        text_lower = text.lower()
         if "video: frames for the session's window on (shared textures)" in text and (
-            "DXGI hooks go in before the game's first factory/device call" in text
+            "video: d3d11.dll loaded in a split-screen copy" in text_lower
             or "DXGI fullscreen calls hooked" in text
         ):
             hooks_ready = True
@@ -375,6 +376,16 @@ def run_warp_game():
                 time.sleep(0.016)
             return ok, last_hr
 
+        def wait_for_compositor_surface(width, height, timeout=10.0):
+            needle = f"session: player {slot + 1}'s frames come as {width}x{height} shared textures"
+            end = time.time() + timeout
+            while time.time() < end:
+                pump_messages(user32)
+                if needle in read_own_log(log_dir):
+                    return True
+                time.sleep(0.05)
+            return needle in read_own_log(log_dir)
+
         hr_rt, backbuf, rtv, init_info = acquire_rtv()
         report["init_rtv_hr"] = int(hr_rt)
         report["init_tex"] = list(init_info) if init_info else None
@@ -385,6 +396,8 @@ def run_warp_game():
         ok_init, last_hr_init = present_frames(rtv, color, FRAMES_PER_PHASE)
         report["init_presents_ok"] = ok_init
         report["init_last_present_hr"] = last_hr_init
+        # Wait for the compositor to open the initial shared ring before ResizeBuffers replaces it.
+        report["init_compositor_ack"] = wait_for_compositor_surface(INIT_W, INIT_H)
 
         # Release back buffer references before ResizeBuffers (required by DXGI).
         com_release(rtv.value)
@@ -417,6 +430,8 @@ def run_warp_game():
         ok_res, last_hr_res = present_frames(rtv, color2, FRAMES_PER_PHASE)
         report["resized_presents_ok"] = ok_res
         report["resized_last_present_hr"] = last_hr_res
+        # Wait for the compositor to open the resized shared ring before DestroyWindow drops handles.
+        report["resized_compositor_ack"] = wait_for_compositor_surface(RESIZE_W, RESIZE_H)
     finally:
         com_release(rtv.value)
         com_release(backbuf.value)
@@ -437,8 +452,11 @@ if ROLE == "G":
         res = run_warp_game()
     except Exception:
         res = {"slot": slot, "pid": os.getpid(), "error": traceback.format_exc()}
-    with open(os.path.join(phase_dir, f"warp-{slot}.json"), "w", encoding="utf-8") as fh:
+    report_path = os.path.join(phase_dir, f"warp-{slot}.json")
+    tmp_path = report_path + ".tmp"
+    with open(tmp_path, "w", encoding="utf-8") as fh:
         json.dump(res, fh)
+    os.replace(tmp_path, report_path)
     # Stay alive briefly so the driver can verify Close all tears down both games cleanly.
     time.sleep(60)
     sys.exit(0)
@@ -618,12 +636,18 @@ def run_capture_phase(label, virtual_swapchain):
         k32.SetEvent(ctypes.c_void_p(ev))
         k32.CloseHandle(ctypes.c_void_p(ev))
     try:
-        rc = session.wait(timeout=25)
-    except subprocess.TimeoutExpired:
-        rc = None
-        session.kill()
+        try:
+            rc = session.wait(timeout=25)
+        except subprocess.TimeoutExpired:
+            rc = None
+            session.kill()
+            try:
+                session.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+    finally:
+        err_fh.close()
     took = time.time() - asked
-    err_fh.close()
     check(f"{label}: session exited cleanly after Close all", rc is not None and took < 20, f"rc={rc} {took:.1f}s")
 
     pids = [reports[s]["pid"] for s in (0, 1) if "pid" in reports.get(s, {})]
