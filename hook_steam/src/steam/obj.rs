@@ -29,7 +29,7 @@ use peerparty_core::sync::RwLock;
 use peerparty_core::sync::traced::Mutex;
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_char;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::sync::{LazyLock, OnceLock};
 
 use retour::GenericDetour;
@@ -158,6 +158,7 @@ struct ObjDetours {
     create: OnceLock<GenericDetour<CreateFn>>,
     find_user: OnceLock<GenericDetour<UserFn>>,
     find_server: OnceLock<GenericDetour<UserFn>>,
+    context_init: OnceLock<GenericDetour<ContextInitFn>>,
 }
 
 impl ObjDetours {
@@ -166,6 +167,7 @@ impl ObjDetours {
             create: OnceLock::new(),
             find_user: OnceLock::new(),
             find_server: OnceLock::new(),
+            context_init: OnceLock::new(),
         }
     }
 }
@@ -250,6 +252,12 @@ struct ObjState {
     seen_passes: LazyLock<Mutex<HashSet<(usize, String)>>>,
     /// Cached `slot(version, name)` lookups keyed by `version.as_ptr() as usize`.
     slots: LazyLock<RwLock<HashMap<usize, HashMap<String, Option<usize>>>>>,
+    /// Whether at least one Steam interface has been wrapped by a stand-in proxy.
+    wrapped_any: AtomicBool,
+    /// Number of `SteamInternal_ContextInit` calls observed while no interface is wrapped.
+    context_init_calls: AtomicU32,
+    /// Whether the one-time `SteamInternal_ContextInit` bypass diagnostic has been logged.
+    context_init_logged: AtomicBool,
     flat: FlatApiState,
 }
 
@@ -261,6 +269,9 @@ impl ObjState {
             seen: LazyLock::new(init_seen),
             seen_passes: LazyLock::new(init_seen_passes),
             slots: LazyLock::new(RwLock::default),
+            wrapped_any: AtomicBool::new(false),
+            context_init_calls: AtomicU32::new(0),
+            context_init_logged: AtomicBool::new(false),
             flat: FlatApiState::new(),
         }
     }
@@ -276,6 +287,9 @@ impl ObjState {
         crate::sys::lock(&self.seen).clear();
         crate::sys::lock(&self.seen_passes).clear();
         self.slots.write().clear();
+        self.wrapped_any.store(false, Ordering::Relaxed);
+        self.context_init_calls.store(0, Ordering::Relaxed);
+        self.context_init_logged.store(false, Ordering::Relaxed);
         self.flat.returns_class.store(false, Ordering::Relaxed);
         self.flat.public_ip_struct.store(false, Ordering::Relaxed);
         self.flat.id_abi.store(ID_UNKNOWN, Ordering::Relaxed);
@@ -430,6 +444,7 @@ fn wrap_as_if(real: usize, version: &str, server: bool, active: bool) -> usize {
         }
         proxies.insert((real, server), proxy);
         STATE.reals.write().insert(proxy, real);
+        STATE.wrapped_any.store(true, Ordering::Relaxed);
     }
     if !server {
         STATE
@@ -631,6 +646,7 @@ vmethod! {
 
 type CreateFn = unsafe extern "C" fn(*const c_char) -> usize;
 type UserFn = unsafe extern "C" fn(i32, *const c_char) -> usize;
+type ContextInitFn = unsafe extern "C" fn(usize) -> usize;
 type LegacyFn = unsafe extern "C" fn() -> usize;
 
 /// An old accessor (`SteamMatchmaking()` and the rest): they take no version, so it's
@@ -648,14 +664,51 @@ struct Legacy {
     seen: OnceLock<Option<&'static str>>,
     server: bool,
 }
-const INTERNAL_NAMES: [&str; 3] = [
+const INTERNAL_NAMES: [&str; 4] = [
     "SteamInternal_CreateInterface",
     "SteamInternal_FindOrCreateUserInterface",
     "SteamInternal_FindOrCreateGameServerInterface",
+    "SteamInternal_ContextInit",
 ];
 
 fn internal(name: &str) -> Option<usize> {
     STATE.flat.internal.get()?.get(name).copied()
+}
+
+fn note_null_factory(export: &'static str, version: &str, enabled: bool) {
+    if !enabled {
+        return;
+    }
+    log::throttled_key(("steam-lan null-factory", export, version), 1, |_| {
+        log!("steam-lan {export}({version:?}) returned null");
+    });
+}
+
+fn read_context_init_header(data: usize) -> Option<(usize, usize)> {
+    let step = std::mem::size_of::<usize>();
+    if data == 0 || !crate::sys::read::readable(data, 2 * step) {
+        return None;
+    }
+    // SAFETY: `readable` verified 2 * size_of::<usize>() bytes starting at `data`.
+    unsafe {
+        let pfn = std::ptr::read_unaligned(data as *const usize);
+        let counter = std::ptr::read_unaligned(data.wrapping_add(step) as *const usize);
+        Some((pfn, counter))
+    }
+}
+
+fn should_log_context_init_bypass(state: &ObjState, enabled: bool) -> Option<u32> {
+    if !enabled
+        || state.wrapped_any.load(Ordering::Relaxed)
+        || state.context_init_logged.load(Ordering::Relaxed)
+    {
+        return None;
+    }
+    let n = state.context_init_calls.fetch_add(1, Ordering::Relaxed) + 1;
+    if n < 2 || state.context_init_logged.swap(true, Ordering::Relaxed) {
+        return None;
+    }
+    Some(n)
 }
 
 crate::sys::ffi::ffi_fn! {
@@ -667,7 +720,12 @@ crate::sys::ffi::ffi_fn! {
                 None => return 0,
             },
         };
-        wrap(real, &crate::sys::read::cstr(version as usize).unwrap_or_default())
+        let ver = crate::sys::read::cstr(version as usize).unwrap_or_default();
+        if real == 0 {
+            note_null_factory("SteamInternal_CreateInterface", &ver, crate::net::enabled());
+            return 0;
+        }
+        wrap(real, &ver)
     }
 }
 
@@ -680,7 +738,12 @@ crate::sys::ffi::ffi_fn! {
                 None => return 0,
             },
         };
-        wrap(real, &crate::sys::read::cstr(version as usize).unwrap_or_default())
+        let ver = crate::sys::read::cstr(version as usize).unwrap_or_default();
+        if real == 0 {
+            note_null_factory("SteamInternal_FindOrCreateUserInterface", &ver, crate::net::enabled());
+            return 0;
+        }
+        wrap(real, &ver)
     }
 }
 
@@ -693,7 +756,48 @@ crate::sys::ffi::ffi_fn! {
                 None => return 0,
             },
         };
-        wrap_as(real, &crate::sys::read::cstr(version as usize).unwrap_or_default(), true)
+        let ver = crate::sys::read::cstr(version as usize).unwrap_or_default();
+        if real == 0 {
+            note_null_factory(
+                "SteamInternal_FindOrCreateGameServerInterface",
+                &ver,
+                crate::net::enabled(),
+            );
+            return 0;
+        }
+        wrap_as(real, &ver, true)
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn detour_context_init(data: usize) -> usize {
+        let call_real = |d: usize| -> usize {
+            match DETOURS.context_init.get() {
+                Some(h) => unsafe { h.call(d) },
+                None => match internal("SteamInternal_ContextInit") {
+                    Some(f) => unsafe { std::mem::transmute::<usize, ContextInitFn>(f)(d) },
+                    None => 0,
+                },
+            }
+        };
+        if STATE.wrapped_any.load(Ordering::Relaxed)
+            || STATE.context_init_logged.load(Ordering::Relaxed)
+        {
+            return call_real(data);
+        }
+        let before = read_context_init_header(data);
+        let ret = call_real(data);
+        if let Some(n) = should_log_context_init_bypass(&STATE, crate::net::enabled()) {
+            let after = read_context_init_header(data);
+            let inline_ctx =
+                data != 0 && ret == data.wrapping_add(2 * std::mem::size_of::<usize>());
+            let (before_fn, before_counter) = before.unwrap_or((0, 0));
+            let after_counter = after.map(|(_, c)| c).unwrap_or(0);
+            log!(
+                "steam-lan SteamInternal_ContextInit bypassed interface wrapping (call #{n}, data={data:#x}, ret={ret:#x}, inline_ctx={inline_ctx}, pfn={before_fn:#x}, counter={before_counter:#x}->{after_counter:#x})"
+            );
+        }
+        ret
     }
 }
 
@@ -1627,6 +1731,7 @@ fn accessor_swap(name: &str) -> Option<usize> {
         "SteamInternal_FindOrCreateGameServerInterface" => {
             Some(detour_find_server as *const () as usize)
         }
+        "SteamInternal_ContextInit" => Some(detour_context_init as *const () as usize),
         _ => None,
     };
     if let Some(f) = internal {
@@ -1731,6 +1836,16 @@ pub fn attach(base: usize, exports: &[Export]) -> Vec<usize> {
     if let Some(a) = find("SteamInternal_FindOrCreateGameServerInterface")
         .filter(|&a| unique("SteamInternal_FindOrCreateGameServerInterface", a))
         && arm(&DETOURS.find_server, a, detour_find_server as UserFn)
+    {
+        patched.push(a);
+    }
+    if let Some(a) =
+        find("SteamInternal_ContextInit").filter(|&a| unique("SteamInternal_ContextInit", a))
+        && arm(
+            &DETOURS.context_init,
+            a,
+            detour_context_init as ContextInitFn,
+        )
     {
         patched.push(a);
     }
@@ -2696,6 +2811,9 @@ mod tests {
             .entry(1)
             .or_default()
             .insert("GetSteamID".into(), Some(2));
+        state.wrapped_any.store(true, Ordering::Relaxed);
+        state.context_init_calls.store(3, Ordering::Relaxed);
+        state.context_init_logged.store(true, Ordering::Relaxed);
         state.flat.returns_class.store(true, Ordering::Relaxed);
         state.flat.public_ip_struct.store(true, Ordering::Relaxed);
         state.flat.id_abi.store(ID_CLASS, Ordering::Relaxed);
@@ -2709,6 +2827,9 @@ mod tests {
         assert!(crate::sys::lock(&state.seen).is_empty());
         assert!(crate::sys::lock(&state.seen_passes).is_empty());
         assert!(state.slots.read().is_empty());
+        assert!(!state.wrapped_any.load(Ordering::Relaxed));
+        assert_eq!(state.context_init_calls.load(Ordering::Relaxed), 0);
+        assert!(!state.context_init_logged.load(Ordering::Relaxed));
         assert!(!state.flat.returns_class.load(Ordering::Relaxed));
         assert!(!state.flat.public_ip_struct.load(Ordering::Relaxed));
         assert_eq!(state.flat.id_abi.load(Ordering::Relaxed), ID_UNKNOWN);
@@ -2732,5 +2853,29 @@ mod tests {
             assert!(seen_legacy.insert(name), "duplicate legacy accessor {name}");
             assert_ne!(f as usize, 0);
         }
+    }
+
+    #[test]
+    fn context_init_bypass_logs_once_when_unwrapped_and_skips_when_wrapped() {
+        let state = ObjState::new();
+        assert_eq!(should_log_context_init_bypass(&state, false), None);
+        assert_eq!(state.context_init_calls.load(Ordering::Relaxed), 0);
+
+        assert_eq!(should_log_context_init_bypass(&state, true), None);
+        assert_eq!(should_log_context_init_bypass(&state, true), Some(2));
+        assert_eq!(should_log_context_init_bypass(&state, true), None);
+
+        let wrapped = ObjState::new();
+        wrapped.wrapped_any.store(true, Ordering::Relaxed);
+        assert_eq!(should_log_context_init_bypass(&wrapped, true), None);
+        assert_eq!(should_log_context_init_bypass(&wrapped, true), None);
+    }
+
+    #[test]
+    fn read_context_init_header_reads_valid_struct_and_rejects_null() {
+        assert_eq!(read_context_init_header(0), None);
+        let header: [usize; 2] = [0x1234_5678, 7];
+        let ptr = header.as_ptr() as usize;
+        assert_eq!(read_context_init_header(ptr), Some((0x1234_5678, 7)));
     }
 }
