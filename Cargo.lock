@@ -1893,7 +1893,7 @@ dependencies = [
 
 [[package]]
 name = "peerparty"
-version = "1.5.4"
+version = "2.0.0-beta.1"
 dependencies = [
  "eframe",
  "image",
@@ -1925,7 +1925,7 @@ dependencies = [
 
 [[package]]
 name = "peerparty_base"
-version = "1.5.4"
+version = "2.0.0-beta.1"
 dependencies = [
  "getrandom 0.2.17",
  "hmac",
@@ -1936,7 +1936,7 @@ dependencies = [
 
 [[package]]
 name = "peerparty_core"
-version = "1.5.4"
+version = "2.0.0-beta.1"
 dependencies = [
  "chacha20poly1305",
  "ed25519-dalek",
@@ -1952,7 +1952,7 @@ dependencies = [
 
 [[package]]
 name = "peerparty_hook"
-version = "1.5.4"
+version = "2.0.0-beta.1"
 dependencies = [
  "peerparty_core",
  "peerparty_hook_demonware",
@@ -1980,7 +1980,7 @@ dependencies = [
 
 [[package]]
 name = "peerparty_hook_demonware"
-version = "1.5.4"
+version = "2.0.0-beta.1"
 dependencies = [
  "peerparty_base",
  "peerparty_hook_rt",
@@ -1991,7 +1991,7 @@ dependencies = [
 
 [[package]]
 name = "peerparty_hook_eos"
-version = "1.5.4"
+version = "2.0.0-beta.1"
 dependencies = [
  "peerparty_core",
  "peerparty_hook_rt",
@@ -2001,7 +2001,7 @@ dependencies = [
 
 [[package]]
 name = "peerparty_hook_galaxy"
-version = "1.5.4"
+version = "2.0.0-beta.1"
 dependencies = [
  "peerparty_core",
  "peerparty_hook_rt",
@@ -2012,7 +2012,7 @@ dependencies = [
 
 [[package]]
 name = "peerparty_hook_gfwl"
-version = "1.5.4"
+version = "2.0.0-beta.1"
 dependencies = [
  "peerparty_core",
  "peerparty_hook_rt",
@@ -2022,7 +2022,7 @@ dependencies = [
 
 [[package]]
 name = "peerparty_hook_input"
-version = "1.5.4"
+version = "2.0.0-beta.1"
 dependencies = [
  "peerparty_base",
  "peerparty_hook_rt",
@@ -2033,7 +2033,7 @@ dependencies = [
 
 [[package]]
 name = "peerparty_hook_photon"
-version = "1.5.4"
+version = "2.0.0-beta.1"
 dependencies = [
  "peerparty_core",
  "peerparty_hook_rt",
@@ -2041,7 +2041,7 @@ dependencies = [
 
 [[package]]
 name = "peerparty_hook_playfab"
-version = "1.5.4"
+version = "2.0.0-beta.1"
 dependencies = [
  "peerparty_core",
  "peerparty_hook_rt",
@@ -2050,7 +2050,7 @@ dependencies = [
 
 [[package]]
 name = "peerparty_hook_rallyhere"
-version = "1.5.4"
+version = "2.0.0-beta.1"
 dependencies = [
  "peerparty_core",
  "peerparty_hook_rt",
@@ -2058,7 +2058,7 @@ dependencies = [
 
 [[package]]
 name = "peerparty_hook_rt"
-version = "1.5.4"
+version = "2.0.0-beta.1"
 dependencies = [
  "peerparty_core",
  "peerparty_protocol",
@@ -2069,7 +2069,7 @@ dependencies = [
 
 [[package]]
 name = "peerparty_hook_saves"
-version = "1.5.4"
+version = "2.0.0-beta.1"
 dependencies = [
  "peerparty_core",
  "peerparty_hook_rt",
@@ -2080,7 +2080,7 @@ dependencies = [
 
 [[package]]
 name = "peerparty_hook_shift"
-version = "1.5.4"
+version = "2.0.0-beta.1"
 dependencies = [
  "peerparty_core",
  "peerparty_hook_rt",
@@ -2088,7 +2088,7 @@ dependencies = [
 
 [[package]]
 name = "peerparty_hook_steam"
-version = "1.5.4"
+version = "2.0.0-beta.1"
 dependencies = [
  "peerparty_core",
  "peerparty_hook_input",
@@ -2101,7 +2101,7 @@ dependencies = [
 
 [[package]]
 name = "peerparty_hook_ugs"
-version = "1.5.4"
+version = "2.0.0-beta.1"
 dependencies = [
  "peerparty_core",
  "peerparty_hook_rt",
@@ -2109,7 +2109,7 @@ dependencies = [
 
 [[package]]
 name = "peerparty_hook_video"
-version = "1.5.4"
+version = "2.0.0-beta.1"
 dependencies = [
  "peerparty_base",
  "peerparty_hook_rt",
@@ -2121,7 +2121,7 @@ dependencies = [
 
 [[package]]
 name = "peerparty_hook_voice"
-version = "1.5.4"
+version = "2.0.0-beta.1"
 dependencies = [
  "peerparty_core",
  "peerparty_hook_input",
@@ -2132,7 +2132,7 @@ dependencies = [
 
 [[package]]
 name = "peerparty_hook_xboxlive"
-version = "1.5.4"
+version = "2.0.0-beta.1"
 dependencies = [
  "peerparty_core",
  "peerparty_hook_rt",
@@ -2142,7 +2142,7 @@ dependencies = [
 
 [[package]]
 name = "peerparty_launcher_display"
-version = "1.5.4"
+version = "2.0.0-beta.1"
 dependencies = [
  "libc",
  "peerparty_base",
@@ -2157,7 +2157,7 @@ dependencies = [
 
 [[package]]
 name = "peerparty_launcher_gfx"
-version = "1.5.4"
+version = "2.0.0-beta.1"
 dependencies = [
  "eframe",
  "libc",
@@ -2171,7 +2171,7 @@ dependencies = [
 
 [[package]]
 name = "peerparty_launcher_host"
-version = "1.5.4"
+version = "2.0.0-beta.1"
 dependencies = [
  "eframe",
  "image",
@@ -2195,7 +2195,7 @@ dependencies = [
 
 [[package]]
 name = "peerparty_launcher_input"
-version = "1.5.4"
+version = "2.0.0-beta.1"
 dependencies = [
  "libc",
  "peerparty_base",
@@ -2206,7 +2206,7 @@ dependencies = [
 
 [[package]]
 name = "peerparty_launcher_layout"
-version = "1.5.4"
+version = "2.0.0-beta.1"
 dependencies = [
  "eframe",
  "peerparty_launcher_display",
@@ -2219,7 +2219,7 @@ dependencies = [
 
 [[package]]
 name = "peerparty_launcher_overlay"
-version = "1.5.4"
+version = "2.0.0-beta.1"
 dependencies = [
  "eframe",
  "image",
@@ -2235,7 +2235,7 @@ dependencies = [
 
 [[package]]
 name = "peerparty_launcher_perf"
-version = "1.5.4"
+version = "2.0.0-beta.1"
 dependencies = [
  "eframe",
  "libc",
@@ -2250,7 +2250,7 @@ dependencies = [
 
 [[package]]
 name = "peerparty_launcher_rt"
-version = "1.5.4"
+version = "2.0.0-beta.1"
 dependencies = [
  "libc",
  "peerparty_base",
@@ -2265,7 +2265,7 @@ dependencies = [
 
 [[package]]
 name = "peerparty_launcher_scan"
-version = "1.5.4"
+version = "2.0.0-beta.1"
 dependencies = [
  "libc",
  "peerparty_core",
@@ -2281,7 +2281,7 @@ dependencies = [
 
 [[package]]
 name = "peerparty_launcher_shell_ui"
-version = "1.5.4"
+version = "2.0.0-beta.1"
 dependencies = [
  "eframe",
  "peerparty_launcher_display",
@@ -2300,7 +2300,7 @@ dependencies = [
 
 [[package]]
 name = "peerparty_launcher_steamos"
-version = "1.5.4"
+version = "2.0.0-beta.1"
 dependencies = [
  "image",
  "libc",
@@ -2315,7 +2315,7 @@ dependencies = [
 
 [[package]]
 name = "peerparty_launcher_sys"
-version = "1.5.4"
+version = "2.0.0-beta.1"
 dependencies = [
  "image",
  "libc",
@@ -2330,7 +2330,7 @@ dependencies = [
 
 [[package]]
 name = "peerparty_launcher_ui_kit"
-version = "1.5.4"
+version = "2.0.0-beta.1"
 dependencies = [
  "eframe",
  "peerparty_base",
@@ -2343,11 +2343,11 @@ dependencies = [
 
 [[package]]
 name = "peerparty_protocol"
-version = "1.5.4"
+version = "2.0.0-beta.1"
 
 [[package]]
 name = "peerparty_vk_layer"
-version = "1.5.4"
+version = "2.0.0-beta.1"
 dependencies = [
  "libc",
  "peerparty_protocol",
@@ -2356,7 +2356,7 @@ dependencies = [
 
 [[package]]
 name = "peerparty_vk_proto"
-version = "1.5.4"
+version = "2.0.0-beta.1"
 dependencies = [
  "peerparty_protocol",
 ]

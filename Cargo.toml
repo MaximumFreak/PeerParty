@@ -4,7 +4,7 @@ members = ["launcher", "launcher_rt", "launcher_input", "launcher_gfx", "launche
 
 [workspace.package]
 # Tagged `v<version>` in git; peerparty.exe adds the commits since that tag (launcher/build.rs).
-version = "1.5.4"
+version = "2.0.0-beta.1"
 edition = "2024"
 license = "MIT"
 
