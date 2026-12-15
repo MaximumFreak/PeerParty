@@ -501,15 +501,9 @@ impl App {
     }
 
     fn can_open_osk(&self) -> bool {
-        #[cfg(unix)]
-        let in_gamescope = crate::backend::linux::display::in_gamescope();
-        #[cfg(not(unix))]
-        let in_gamescope = false;
-        crate::steamos::should_open_steam_keyboard(
+        peerparty_launcher_shell_ui::IdleShellUi::can_open_osk_for(
             self.nav.pad_mode,
-            in_gamescope,
             self.steamos.on_steamos,
-            true,
         )
     }
 
@@ -517,7 +511,8 @@ impl App {
     /// focused text field on Steam Deck / Gamescope. Returns `true` when OSK mode is active
     /// so callers suppress `Key::Enter` unfocus.
     pub(crate) fn trigger_osk_now(&mut self) -> bool {
-        self.idle_shell.trigger_osk(self.nav.pad_mode)
+        self.idle_shell
+            .trigger_osk_for(self.nav.pad_mode, self.steamos.on_steamos)
     }
 }
 

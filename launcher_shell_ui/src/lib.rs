@@ -1219,6 +1219,7 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
         self.toast = None;
         self.next_wakeup = None;
         self.perf_tab.sparkline_focused = false;
+        let last_pad_mode = self.input.last_nav_was_pad;
         self.input.last_nav_was_pad = false;
         self.pointer.pad_pointer_anchor = None;
         self.input.shift_from_os = false;
@@ -1230,7 +1231,7 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
         self.input.pad_scroll_y = 0.0;
         if let Some(app) = self.app.as_mut() {
             app.sync_embedded_input(EmbeddedInput {
-                pad_mode: false,
+                pad_mode: last_pad_mode,
                 pad_scroll_y: 0.0,
             });
         }
