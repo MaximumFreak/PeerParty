@@ -787,18 +787,21 @@ jobs:
           }
           Write-Host "CLI smoke checks passed (--help, --new-room)."
 
-          # Run the deterministic SDK-free split-screen runtime probe (hook injection, starter-to-game
-          # handover, LocalLow/Registry/GameDir save isolation, XInput/keyboard virtual input block,
-          # Close all teardown, and --player 2 solo resume/duplicate guard).
-          $expectedProbes = @("split_screen")
+          # Run the deterministic SDK-free Windows runtime probes:
+          # - split_screen: hook injection, starter-to-game handover, LocalLow/Registry/GameDir
+          #   save isolation, XInput/keyboard virtual input block, Close all teardown, --player 2
+          # - warp_capture: headless WARP D3D11/DXGI GPU capture (zero-copy virtual DXGI swapchain
+          #   and real swapchain D3d11Capture copy-capture, resize handling, shared-ring delivery,
+          #   and clean teardown)
+          $expectedProbes = @("split_screen", "warp_capture")
           $probeLog = Join-Path $env:RUNNER_TEMP "win-runtime-probes.log"
-          powershell -NoProfile -ExecutionPolicy Bypass -File tests/run_all.ps1 -SkipBuild -Only ($expectedProbes -join ",") -Jobs 1 | Tee-Object -FilePath $probeLog
+          powershell -NoProfile -ExecutionPolicy Bypass -File tests/run_all.ps1 -SkipBuild -Only ($expectedProbes -join ",") -Jobs 2 | Tee-Object -FilePath $probeLog
           $probeRc = $LASTEXITCODE
           $probeText = if (Test-Path $probeLog) { Get-Content -LiteralPath $probeLog -Raw } else { "" }
           $missing = @($expectedProbes | Where-Object { $probeText -notmatch "(?m)^$([regex]::Escape($_))\s+pass\b" })
           if ($probeRc -ne 0 -or $missing.Count -gt 0) {
             Write-Host "::group::Failed runtime probe job logs"
-            Get-ChildItem -Path (Join-Path $env:TEMP "ppwork") -Recurse -Include "out.txt","err.txt" -ErrorAction SilentlyContinue | ForEach-Object {
+            Get-ChildItem -Path (Join-Path $env:TEMP "ppwork") -Recurse -Include "out.txt","err.txt","*.err" -ErrorAction SilentlyContinue | ForEach-Object {
               Write-Host "=== $($_.FullName) ==="
               Get-Content -LiteralPath $_.FullName -Tail 80 -ErrorAction SilentlyContinue
             }
