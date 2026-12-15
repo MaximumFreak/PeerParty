@@ -113,7 +113,7 @@ jobs:
         shell: pwsh
         env:
           PEERPARTY_HOOKS: none
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked -- --test-threads=1
 
   build-hook-x64:
     name: Release Windows Hook (x64)
@@ -388,6 +388,12 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: release-linux-lto-launcher
+
+      - name: Install headless Vulkan ICD (Lavapipe)
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends -o Acquire::Retries=3 mesa-vulkan-drivers vulkan-tools
 
       - name: Run Linux workspace tests
         env:
