@@ -16,6 +16,9 @@ use crate::util::http::{Dechunk, find, reason};
 thread_local! {
     /// Headers the service asked for on the answer it is building.
     static EXTRA: std::cell::RefCell<Vec<(String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Optional binary response body `(content_type, bytes)` set by a handler for
+    /// non-JSON endpoints (e.g. compressed binary config containers).
+    static BINARY: std::cell::RefCell<Option<(&'static str, Vec<u8>)>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Adds a header to the answer the calling service is building (`handle` returns only a
@@ -25,6 +28,12 @@ pub fn add_header(name: &str, value: &str) {
     if !value.contains(['\r', '\n']) && !name.contains(['\r', '\n', ':']) {
         EXTRA.with(|e| e.borrow_mut().push((name.to_string(), value.to_string())));
     }
+}
+
+/// Replaces the response body for the current request with raw binary bytes and an
+/// explicit `Content-Type`. Call it from `handle`; cleared once the answer is sent.
+pub fn set_binary_body(content_type: &'static str, body: Vec<u8>) {
+    BINARY.with(|b| *b.borrow_mut() = Some((content_type, body)));
 }
 
 pub fn serve(conn: TcpStream) {
@@ -39,23 +48,8 @@ pub fn serve(conn: TcpStream) {
     };
     let mut pending = Vec::new();
     loop {
-        let req = match read_request(&mut tls, &mut pending) {
-            Ok(Some(r)) => r,
-            Ok(None) => return,
-            Err(e) => {
-                // The game closing its connection (quitting) isn't news, and neither is a
-                // kept-alive connection the game left idle past the read timeout.
-                if !matches!(
-                    e.kind(),
-                    io::ErrorKind::UnexpectedEof
-                        | io::ErrorKind::ConnectionReset
-                        | io::ErrorKind::TimedOut
-                        | io::ErrorKind::WouldBlock
-                ) {
-                    log!("https connection ended: {e}");
-                }
-                return;
-            }
+        let Some(req) = next_request(&mut tls, &mut pending, "https") else {
+            return;
         };
         let close = req
             .header("Connection")
@@ -69,31 +63,98 @@ pub fn serve(conn: TcpStream) {
             upgrade(tls, &req, pending);
             return;
         }
-        EXTRA.with(|e| e.borrow_mut().clear());
-        let (status, body) = (service.handle)(&req);
-        let extra: String = EXTRA.with(|e| {
-            e.borrow_mut()
-                .drain(..)
-                .map(|(k, v)| format!("{k}: {v}\r\n"))
-                .collect()
-        });
-        let head = format!(
-            "HTTP/1.1 {status} {}\r\n{extra}{}Content-Length: {}\r\nX-RequestId: peerparty\r\n{}\r\n",
-            reason(status),
-            if status == 204 {
-                ""
-            } else {
-                "Content-Type: application/json; charset=utf-8\r\n"
-            },
-            body.len(),
-            if close { "Connection: close\r\n" } else { "" }
-        );
-        let mut out = head.into_bytes();
-        out.extend_from_slice(body.as_bytes());
-        if tls.write_all(&out).is_err() || close {
+        if !dispatch_request(&mut tls, service, &req, close) {
             return;
         }
     }
+}
+
+/// Serves plain HTTP/1.1 requests on port 80 for services whose clients make cleartext
+/// calls to the redirected hostname (e.g. CDN / config endpoints).
+pub fn serve_plain(mut conn: TcpStream) {
+    let _ = conn.set_read_timeout(Some(Duration::from_secs(120)));
+    let _ = conn.set_nodelay(true);
+    let mut pending = Vec::new();
+    loop {
+        let Some(req) = next_request(&mut conn, &mut pending, "http") else {
+            return;
+        };
+        let close = req
+            .header("Connection")
+            .is_some_and(|v| v.eq_ignore_ascii_case("close"));
+        let service = super::service_for(req.header("Host"));
+        if !dispatch_request(&mut conn, service, &req, close) {
+            return;
+        }
+    }
+}
+
+fn next_request<S: Read + Write>(
+    stream: &mut S,
+    pending: &mut Vec<u8>,
+    scheme: &str,
+) -> Option<Request> {
+    match read_request(stream, pending) {
+        Ok(Some(r)) => Some(r),
+        Ok(None) => None,
+        Err(e) => {
+            // The game closing its connection (quitting) isn't news, and neither is a
+            // kept-alive connection the game left idle past the read timeout.
+            if !matches!(
+                e.kind(),
+                io::ErrorKind::UnexpectedEof
+                    | io::ErrorKind::ConnectionReset
+                    | io::ErrorKind::TimedOut
+                    | io::ErrorKind::WouldBlock
+            ) {
+                log!("{scheme} connection ended: {e}");
+            }
+            None
+        }
+    }
+}
+
+fn dispatch_request<S: Write>(
+    stream: &mut S,
+    service: &'static super::HttpsService,
+    req: &Request,
+    close: bool,
+) -> bool {
+    EXTRA.with(|e| e.borrow_mut().clear());
+    BINARY.with(|b| *b.borrow_mut() = None);
+    let (status, body) = (service.handle)(req);
+    let extra: String = EXTRA.with(|e| {
+        e.borrow_mut()
+            .drain(..)
+            .map(|(k, v)| format!("{k}: {v}\r\n"))
+            .collect()
+    });
+    let binary = BINARY.with(|b| b.borrow_mut().take());
+    let (content_type, payload): (&str, Vec<u8>) = match binary {
+        Some((ct, bytes)) => (ct, bytes),
+        None => (
+            if status == 204 || body.is_empty() {
+                ""
+            } else {
+                "application/json; charset=utf-8"
+            },
+            body.into_bytes(),
+        ),
+    };
+    let head = format!(
+        "HTTP/1.1 {status} {}\r\n{extra}{}Content-Length: {}\r\nX-RequestId: peerparty\r\n{}\r\n",
+        reason(status),
+        if content_type.is_empty() {
+            String::new()
+        } else {
+            format!("Content-Type: {content_type}\r\n")
+        },
+        payload.len(),
+        if close { "Connection: close\r\n" } else { "" }
+    );
+    let mut out = head.into_bytes();
+    out.extend_from_slice(&payload);
+    stream.write_all(&out).is_ok() && !close
 }
 
 /// The most a request's head and body may be. Only this PC's own programs reach this
@@ -106,7 +167,10 @@ fn too_big() -> io::Error {
 }
 
 /// Reads one request. `pending` holds bytes read past the previous one.
-fn read_request(tls: &mut TlsStream, pending: &mut Vec<u8>) -> io::Result<Option<Request>> {
+fn read_request<S: Read + Write>(
+    stream: &mut S,
+    pending: &mut Vec<u8>,
+) -> io::Result<Option<Request>> {
     let mut chunk = [0u8; 8192];
     let head_end = loop {
         if let Some(i) = find(pending, b"\r\n\r\n") {
@@ -115,7 +179,7 @@ fn read_request(tls: &mut TlsStream, pending: &mut Vec<u8>) -> io::Result<Option
         if pending.len() > MAX_HEAD {
             return Err(too_big());
         }
-        let n = tls.read(&mut chunk)?;
+        let n = stream.read(&mut chunk)?;
         if n == 0 {
             return Ok(None);
         }
@@ -147,9 +211,9 @@ fn read_request(tls: &mut TlsStream, pending: &mut Vec<u8>) -> io::Result<Option
             .is_some_and(|v| v.eq_ignore_ascii_case("100-continue"))
             && pending.is_empty()
         {
-            tls.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
+            stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
         }
-        req.body = read_chunked(tls, pending)?;
+        req.body = read_chunked(stream, pending)?;
         return Ok(Some(req));
     }
     let len = parse_content_length(&req.headers)?;
@@ -162,10 +226,10 @@ fn read_request(tls: &mut TlsStream, pending: &mut Vec<u8>) -> io::Result<Option
         .is_some_and(|v| v.eq_ignore_ascii_case("100-continue"))
         && pending.len() < len
     {
-        tls.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
+        stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
     }
     while pending.len() < len {
-        let n = tls.read(&mut chunk)?;
+        let n = stream.read(&mut chunk)?;
         if n == 0 {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
@@ -176,14 +240,14 @@ fn read_request(tls: &mut TlsStream, pending: &mut Vec<u8>) -> io::Result<Option
 }
 
 /// A chunked request body (RFC 9112 section 7.1; util/http.rs decodes it).
-fn read_chunked(tls: &mut TlsStream, pending: &mut Vec<u8>) -> io::Result<Vec<u8>> {
+fn read_chunked<S: Read>(stream: &mut S, pending: &mut Vec<u8>) -> io::Result<Vec<u8>> {
     let mut chunk = [0u8; 8192];
     let mut body = Dechunk::new(MAX_BODY);
     while !body.feed(pending)? {
         if pending.len() > MAX_BODY + MAX_HEAD {
             return Err(too_big());
         }
-        let n = tls.read(&mut chunk)?;
+        let n = stream.read(&mut chunk)?;
         if n == 0 {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
@@ -250,5 +314,82 @@ mod tests {
         );
         assert!(parse_content_length(&hdrs(&[("Content-Length", "abc")])).is_err());
         assert!(parse_content_length(&hdrs(&[("Content-Length", "+5")])).is_err());
+    }
+
+    #[test]
+    fn dispatch_request_sends_binary_payload_and_clears_tls_slot() {
+        fn bin_handler(_: &Request) -> (u16, String) {
+            set_binary_body("application/octet-stream", vec![0xDE, 0xAD, 0xBE, 0xEF]);
+            (200, String::new())
+        }
+        fn json_handler(_: &Request) -> (u16, String) {
+            (200, r#"{"ok":true}"#.into())
+        }
+        fn no_certs() -> Vec<&'static str> {
+            Vec::new()
+        }
+        fn never(_: &str) -> bool {
+            false
+        }
+        fn no_early() -> bool {
+            false
+        }
+        static BIN_SVC: super::super::HttpsService = super::super::HttpsService {
+            name: "test-bin",
+            cert_names: no_certs,
+            is_host: never,
+            handle: bin_handler,
+            upgrade: None,
+            reads_root_early: no_early,
+        };
+        static JSON_SVC: super::super::HttpsService = super::super::HttpsService {
+            name: "test-json",
+            cert_names: no_certs,
+            is_host: never,
+            handle: json_handler,
+            upgrade: None,
+            reads_root_early: no_early,
+        };
+        let req = Request {
+            method: "GET".into(),
+            path: "/asset.bin".into(),
+            headers: Vec::new(),
+            body: Vec::new(),
+        };
+        let mut out = Vec::new();
+        assert!(!dispatch_request(&mut out, &BIN_SVC, &req, true));
+        let sep = find(&out, b"\r\n\r\n").expect("http header separator");
+        let head = std::str::from_utf8(&out[..sep]).expect("utf8 head");
+        assert!(head.contains("HTTP/1.1 200 OK"));
+        assert!(head.contains("Content-Type: application/octet-stream\r\n"));
+        assert!(head.contains("Content-Length: 4\r\n"));
+        assert_eq!(&out[sep + 4..], &[0xDE, 0xAD, 0xBE, 0xEF]);
+
+        let mut out2 = Vec::new();
+        assert!(dispatch_request(&mut out2, &JSON_SVC, &req, false));
+        let sep2 = find(&out2, b"\r\n\r\n").expect("http header separator");
+        let head2 = std::str::from_utf8(&out2[..sep2]).expect("utf8 head");
+        assert!(head2.contains("Content-Type: application/json; charset=utf-8\r\n"));
+        assert_eq!(&out2[sep2 + 4..], br#"{"ok":true}"#);
+    }
+
+    #[test]
+    fn serve_plain_handles_cleartext_http_request() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("local addr");
+        let server = std::thread::spawn(move || {
+            let (sock, _) = listener.accept().expect("accept");
+            serve_plain(sock);
+        });
+        let mut client = TcpStream::connect(addr).expect("connect");
+        client
+            .write_all(b"GET /v2/client/pc/steam/testtitle/authentication HTTP/1.1\r\nHost: discovery.services.gearboxsoftware.com\r\nConnection: close\r\n\r\n")
+            .expect("write");
+        let mut resp = Vec::new();
+        client.read_to_end(&mut resp).expect("read");
+        server.join().expect("server thread");
+        let text = String::from_utf8_lossy(&resp);
+        assert!(text.starts_with("HTTP/1.1 200 OK\r\n"), "got: {text}");
+        assert!(text.contains("application/json"));
     }
 }

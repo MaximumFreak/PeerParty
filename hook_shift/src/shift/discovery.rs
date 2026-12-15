@@ -56,7 +56,7 @@ pub fn parse_client_route(path: &str) -> Option<ClientRoute> {
 
 /// Handles discovery, verification, service directory, and hotfix/CDN config requests.
 /// Returns `Some((handler_label, status, body))` when matched.
-pub fn handle(sub: Subdomain, _req: &Request, path: &str) -> Option<(&'static str, u16, String)> {
+pub fn handle(sub: Subdomain, req: &Request, path: &str) -> Option<(&'static str, u16, String)> {
     let lower = path.to_ascii_lowercase();
 
     if matches!(sub, Subdomain::Discovery | Subdomain::Other)
@@ -111,6 +111,27 @@ pub fn handle(sub: Subdomain, _req: &Request, path: &str) -> Option<(&'static st
             None
         }
         Subdomain::Cdn | Subdomain::Mercury | Subdomain::Spark => {
+            // Unreal Engine's SparkTMS bootstrap downloads
+            // `/sparktms/{title}/{platform}/{store}/{Title}TMS-{env}.cfg` (binary
+            // UE4 zlib-chunk container holding `Spark.ini` with `[DiscoveryTMS]`,
+            // `[ArchwayTMS]`, and `[ContentTMS]` endpoint URLs). Synthesize a valid
+            // container pointing back at `*.services.gearboxsoftware.com`; return 404
+            // for any other binary asset so JSON is never fed to a binary parser.
+            if lower.contains("sparktms") && lower.ends_with(".cfg") {
+                let bytes = build_spark_tms_cfg(req, path);
+                crate::host::https::server::set_binary("application/octet-stream", bytes);
+                return Some(("discovery.sparktms", 200, String::new()));
+            }
+            let wants_binary = req
+                .header("Accept")
+                .is_some_and(|a| a.to_ascii_lowercase().contains("octet-stream"))
+                || lower.ends_with(".cfg")
+                || lower.ends_with(".bin")
+                || lower.ends_with(".dat")
+                || lower.ends_with(".pak");
+            if wants_binary {
+                return Some(("discovery.cdn.binary", 404, String::new()));
+            }
             if lower.contains("sparktms")
                 || lower.contains("hotfix")
                 || lower.contains("patch")
@@ -119,7 +140,6 @@ pub fn handle(sub: Subdomain, _req: &Request, path: &str) -> Option<(&'static st
                 || lower.contains("config")
                 || lower.contains("status")
                 || lower.ends_with(".json")
-                || lower.ends_with(".cfg")
             {
                 return Some(("discovery.cdn", 200, empty_content_body()));
             }
@@ -216,6 +236,9 @@ fn post_auth_services() -> Json {
     let xmpp_port = super::xmpp::port()
         .map(|p| p.to_string())
         .unwrap_or_else(|| "5222".to_string());
+    let stun_port = super::xmpp::stun_port()
+        .map(|p| p.to_string())
+        .unwrap_or_else(|| "3478".to_string());
     Json::Arr(vec![
         service_config(
             "Verify",
@@ -336,7 +359,7 @@ fn post_auth_services() -> Json {
             vec![
                 ("DefaultRegionCode", "global"),
                 ("GlobalXirsysEndpoint", "stun.services.gearboxsoftware.com"),
-                ("GlobalXirsysPort", "3478"),
+                ("GlobalXirsysPort", &stun_port),
             ],
         ),
         service_config(
@@ -455,7 +478,13 @@ fn post_auth_services() -> Json {
                 ("NotSignedInStatus", "Not signed in"),
             ],
         ),
-        service_config("Micropatch", Vec::new()),
+        service_config(
+            "Micropatch",
+            vec![
+                ("EndpointUrl", "https://cdn.services.gearboxsoftware.com"),
+                ("SupportsCompression", "false"),
+            ],
+        ),
     ])
 }
 
@@ -563,6 +592,147 @@ fn empty_content_body() -> String {
     .to_string()
 }
 
+/// Builds a minimal Unreal Engine SparkTMS binary `.cfg` container containing a single
+/// `Spark.ini` entry pointing `[DiscoveryTMS]`, `[ArchwayTMS]`, and `[ContentTMS]` at
+/// `*.services.gearboxsoftware.com` (intercepted by PeerParty's DNS + local HTTPS server).
+pub fn build_spark_tms_cfg(req: &Request, path: &str) -> Vec<u8> {
+    // UE4 clients send `User-Agent: <ProjectName>/<Build> ...`; extract the project name
+    // generically without hardcoding any title.
+    let project: String = req
+        .header("User-Agent")
+        .and_then(|ua| ua.split('/').next())
+        .map(|p| {
+            p.trim()
+                .chars()
+                .take(48)
+                .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+                .collect::<String>()
+        })
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Game".to_string());
+
+    // Extract the environment suffix from `...TMS-<env>.cfg` (default `prod`).
+    let env_name: String = path
+        .split('?')
+        .next()
+        .unwrap_or(path)
+        .rsplit('/')
+        .next()
+        .and_then(|name| {
+            name.strip_suffix(".cfg")
+                .or_else(|| name.strip_suffix(".CFG"))
+        })
+        .and_then(|stem| stem.rsplit_once('-').map(|(_, e)| e))
+        .map(|e| {
+            e.chars()
+                .take(24)
+                .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+                .collect::<String>()
+        })
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "prod".to_string());
+
+    let ini_path = format!("../../../{project}/TMS/Windows/{env_name}/Spark.ini");
+    let ini_body = concat!(
+        "[DiscoveryTMS]\r\n",
+        "EndpointUrl=\"https://discovery-%ENV%.services.gearboxsoftware.com\"\r\n",
+        "ProductionEndpointUrl=\"https://discovery.services.gearboxsoftware.com\"\r\n",
+        "MaxRetryAttempts=1\r\n",
+        "HttpTimeout=25\r\n",
+        "BaseRetrySeconds=5\r\n",
+        "RetryMultiplier=2\r\n",
+        "RetryJitter=2\r\n",
+        "Environment=production\r\n",
+        "SupportsCompression=false\r\n",
+        "\r\n",
+        "[ArchwayTMS]\r\n",
+        "EndpointUrl=\"https://account-%ENV%.services.gearboxsoftware.com\"\r\n",
+        "ProductionEndpointUrl=\"https://account.services.gearboxsoftware.com\"\r\n",
+        "MaxRetryAttempts=1\r\n",
+        "HttpTimeout=25\r\n",
+        "BaseRetrySeconds=5\r\n",
+        "RetryMultiplier=2\r\n",
+        "RetryJitter=2\r\n",
+        "Environment=production\r\n",
+        "\r\n",
+        "[ContentTMS]\r\n",
+        "EndpointUrl=\"https://cdn-qa.services.gearboxsoftware.com/%ENV%\"\r\n",
+        "ProductionEndpointUrl=\"https://cdn.services.gearboxsoftware.com\"\r\n",
+    );
+
+    let mut raw = Vec::new();
+    push_ue_fstring(&mut raw, &ini_path);
+    push_ue_fstring(&mut raw, ini_body);
+
+    let compressed = zlib_stored(&raw);
+    let uncomp_u32 = raw.len() as u32;
+    let uncomp_u64 = raw.len() as u64;
+    let comp_u64 = compressed.len() as u64;
+
+    const UE_PACKAGE_FILE_TAG: u64 = 0x9E2A_83C1;
+    const UE_CHUNK_SIZE: u64 = 131_072;
+
+    let mut out = Vec::with_capacity(56 + compressed.len() + 64);
+    out.extend_from_slice(&uncomp_u32.to_le_bytes());
+    out.extend_from_slice(&1u32.to_le_bytes()); // entry count = 1 (Spark.ini)
+    out.extend_from_slice(&UE_PACKAGE_FILE_TAG.to_le_bytes());
+    out.extend_from_slice(&UE_CHUNK_SIZE.to_le_bytes());
+    out.extend_from_slice(&comp_u64.to_le_bytes());
+    out.extend_from_slice(&uncomp_u64.to_le_bytes());
+    out.extend_from_slice(&comp_u64.to_le_bytes());
+    out.extend_from_slice(&uncomp_u64.to_le_bytes());
+    out.extend_from_slice(&compressed);
+
+    // Trailing metadata block (version=3, date, user, host, revision, flags).
+    out.extend_from_slice(&3u32.to_le_bytes());
+    push_ue_fstring(&mut out, "01/01/25 00:00:00");
+    push_ue_fstring(&mut out, "peerparty");
+    push_ue_fstring(&mut out, "peerparty");
+    out.extend_from_slice(&1u32.to_le_bytes());
+    out.extend_from_slice(&9u32.to_le_bytes());
+    out
+}
+
+fn push_ue_fstring(out: &mut Vec<u8>, s: &str) {
+    let bytes = s.as_bytes();
+    let len = (bytes.len() + 1) as i32;
+    out.extend_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(bytes);
+    out.push(0);
+}
+
+/// Encodes `data` as a valid RFC 1950 zlib stream using uncompressed DEFLATE stored
+/// blocks (RFC 1951 section 3.2.4) so no compression dependency is needed.
+fn zlib_stored(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len() + 16);
+    out.push(0x78); // CMF: deflate, 32K window
+    out.push(0x01); // FLG: no dict, check bits (0x7801 % 31 == 0)
+    let mut pos = 0;
+    loop {
+        let remain = data.len() - pos;
+        let chunk_len = remain.min(65_535);
+        let is_final = pos + chunk_len >= data.len();
+        out.push(if is_final { 0x01 } else { 0x00 });
+        let len16 = chunk_len as u16;
+        out.extend_from_slice(&len16.to_le_bytes());
+        out.extend_from_slice(&(!len16).to_le_bytes());
+        out.extend_from_slice(&data[pos..pos + chunk_len]);
+        pos += chunk_len;
+        if is_final {
+            break;
+        }
+    }
+    let mut s1: u32 = 1;
+    let mut s2: u32 = 0;
+    for &b in data {
+        s1 = (s1 + u32::from(b)) % 65_521;
+        s2 = (s2 + s1) % 65_521;
+    }
+    let adler = (s2 << 16) | s1;
+    out.extend_from_slice(&adler.to_be_bytes());
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -608,5 +778,46 @@ mod tests {
             Some("https://whisper.services.gearboxsoftware.com")
         );
         assert_eq!(parsed.get("title").as_str(), Some("testtitle"));
+    }
+
+    #[test]
+    fn sparktms_cfg_synthesizes_valid_ue_zlib_container() {
+        let req = Request {
+            method: "GET".into(),
+            path: "/sparktms/testtitle/pc/steam/TestTMS-prod.cfg".into(),
+            headers: vec![
+                ("Accept".into(), "application/octet-stream".into()),
+                ("User-Agent".into(), "TestGame/BUILD-1 Windows/10.0".into()),
+            ],
+            body: Vec::new(),
+        };
+        let (label, status, body) = handle(Subdomain::Cdn, &req, &req.path).expect("handled");
+        assert_eq!(label, "discovery.sparktms");
+        assert_eq!(status, 200);
+        assert!(body.is_empty());
+
+        let bytes = build_spark_tms_cfg(&req, &req.path);
+        assert!(bytes.len() > 64);
+        let uncomp = u32::from_le_bytes(bytes[0..4].try_into().unwrap());
+        let count = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
+        let tag = u64::from_le_bytes(bytes[8..16].try_into().unwrap());
+        assert_eq!(count, 1);
+        assert_eq!(tag, 0x9E2A_83C1);
+        assert!(uncomp > 100);
+        assert_eq!(&bytes[56..58], &[0x78, 0x01]);
+    }
+
+    #[test]
+    fn other_binary_cdn_assets_return_empty_404_not_json() {
+        let req = Request {
+            method: "GET".into(),
+            path: "/assets/testtitle/banner.bin".into(),
+            headers: vec![("Accept".into(), "application/octet-stream".into())],
+            body: Vec::new(),
+        };
+        let (label, status, body) = handle(Subdomain::Cdn, &req, &req.path).expect("handled");
+        assert_eq!(label, "discovery.cdn.binary");
+        assert_eq!(status, 404);
+        assert!(body.is_empty());
     }
 }

@@ -102,6 +102,10 @@ impl HttpsHost for HookHost {
         https::server::add_header(name, value);
     }
 
+    fn set_binary_body(&self, content_type: &'static str, body: Vec<u8>) {
+        https::server::set_binary_body(content_type, body);
+    }
+
     fn pass_on(
         &self,
         host: &'static str,

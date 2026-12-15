@@ -48,6 +48,35 @@ pub fn handle(sub: Subdomain, req: &Request, path: &str) -> Option<(&'static str
         return Some(handle_hermes_id(path));
     }
 
+    if lower.contains("/crossplay") {
+        return Some((
+            "hermes.crossplay",
+            200,
+            Json::obj(vec![
+                ("status", Json::str("ok")),
+                ("enabled", Json::Bool(true)),
+                (
+                    "services",
+                    Json::Arr(vec![Json::str("steam"), Json::str("epic"), Json::str("pc")]),
+                ),
+            ])
+            .to_string(),
+        ));
+    }
+
+    if matches!(sub, Subdomain::Zeppelin) || lower.contains("/qos_servers") {
+        return Some((
+            "zeppelin.qos",
+            200,
+            Json::obj(vec![
+                ("status", Json::str("ok")),
+                ("qos_servers", Json::Arr(Vec::new())),
+                ("servers", Json::Arr(Vec::new())),
+            ])
+            .to_string(),
+        ));
+    }
+
     if matches!(sub, Subdomain::Odyssey) && lower.contains("/experiences") {
         return Some((
             "odyssey.experiences",
@@ -556,5 +585,35 @@ mod tests {
         assert_eq!(lobby.permission, Permission::Public);
         assert_eq!(lobby.attrs.len(), 1);
         assert_eq!(lobby.attrs[0].value.text().len(), MAX_VAL_LEN);
+    }
+
+    #[test]
+    fn crossplay_and_qos_servers_return_expected_json() {
+        let cp_req = Request {
+            method: "GET".into(),
+            path: "/v1/client/testtitle/crossplay".into(),
+            headers: Vec::new(),
+            body: Vec::new(),
+        };
+        let (label, status, body) =
+            handle(Subdomain::Hermes, &cp_req, &cp_req.path).expect("crossplay handled");
+        assert_eq!(label, "hermes.crossplay");
+        assert_eq!(status, 200);
+        let cv = Json::parse(&body).expect("json");
+        assert_eq!(cv.get("enabled").as_bool(), Some(true));
+        assert!(!cv.get("services").as_arr().is_empty());
+
+        let qos_req = Request {
+            method: "GET".into(),
+            path: "/v2_0/qos_servers".into(),
+            headers: Vec::new(),
+            body: Vec::new(),
+        };
+        let (qlabel, qstatus, qbody) =
+            handle(Subdomain::Zeppelin, &qos_req, &qos_req.path).expect("qos handled");
+        assert_eq!(qlabel, "zeppelin.qos");
+        assert_eq!(qstatus, 200);
+        let qv = Json::parse(&qbody).expect("json");
+        assert!(qv.get("qos_servers").as_arr().is_empty());
     }
 }

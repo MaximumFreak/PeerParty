@@ -127,16 +127,40 @@ pub fn server() -> Option<Ipv4Addr> {
         // to it.
         peerparty_core::own::tcp(443).forever();
         log!("https service on https://{ip}:443 (the stand-ins' hosts resolve here)");
-        std::thread::spawn(move || {
-            static OPEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-            use std::sync::atomic::Ordering::SeqCst;
-            for conn in listener.incoming() {
-                let Ok(conn) = conn else { continue };
-                while OPEN.load(SeqCst) >= MAX_CONNECTIONS {
-                    std::thread::sleep(std::time::Duration::from_millis(50));
-                }
-                OPEN.fetch_add(1, SeqCst);
-                let started = std::thread::Builder::new().name("peerparty-https-conn".into()).spawn(move || {
+        spawn_accept_loop(listener, "peerparty-https-conn", server::serve);
+        // Also answer plain HTTP on port 80 on this process's loopback address for
+        // cleartext service/CDN checks that hit a redirected hostname over HTTP.
+        match TcpListener::bind(SocketAddrV4::new(ip, 80)) {
+            Ok(http_listener) => {
+                peerparty_core::own::tcp(80).forever();
+                log!("http service on http://{ip}:80 (cleartext stand-in calls)");
+                spawn_accept_loop(http_listener, "peerparty-http-conn", server::serve_plain);
+            }
+            Err(e) => {
+                log!("http service could not listen on {ip}:80: {e}");
+            }
+        }
+        Some(ip)
+    })
+}
+
+fn spawn_accept_loop(
+    listener: TcpListener,
+    thread_name: &'static str,
+    handler: fn(std::net::TcpStream),
+) {
+    std::thread::spawn(move || {
+        static OPEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        use std::sync::atomic::Ordering::SeqCst;
+        for conn in listener.incoming() {
+            let Ok(conn) = conn else { continue };
+            while OPEN.load(SeqCst) >= MAX_CONNECTIONS {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            OPEN.fetch_add(1, SeqCst);
+            let started = std::thread::Builder::new()
+                .name(thread_name.into())
+                .spawn(move || {
                     struct Done;
                     impl Drop for Done {
                         fn drop(&mut self) {
@@ -144,15 +168,13 @@ pub fn server() -> Option<Ipv4Addr> {
                         }
                     }
                     let _done = Done;
-                    server::serve(conn)
+                    handler(conn)
                 });
-                if started.is_err() {
-                    OPEN.fetch_sub(1, SeqCst);
-                }
+            if started.is_err() {
+                OPEN.fetch_sub(1, SeqCst);
             }
-        });
-        Some(ip)
-    })
+        }
+    });
 }
 
 /// crypt32 loaded: its certificate check is noted, to hook when the server starts; and
