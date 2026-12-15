@@ -793,9 +793,10 @@ jobs:
           # - warp_capture: headless WARP D3D11/DXGI GPU capture (zero-copy virtual DXGI swapchain
           #   and real swapchain D3d11Capture copy-capture, resize handling, shared-ring delivery,
           #   and clean teardown)
-          $expectedProbes = @("split_screen", "warp_capture")
+          # - pf_rest: two-copy local PlayFab HTTPS/TLS REST lobby, stats, user data, and friends
+          $expectedProbes = @("split_screen", "warp_capture", "pf_rest")
           $probeLog = Join-Path $env:RUNNER_TEMP "win-runtime-probes.log"
-          powershell -NoProfile -ExecutionPolicy Bypass -File tests/run_all.ps1 -SkipBuild -Only ($expectedProbes -join ",") -Jobs 2 | Tee-Object -FilePath $probeLog
+          powershell -NoProfile -ExecutionPolicy Bypass -File tests/run_all.ps1 -SkipBuild -Only ($expectedProbes -join ",") -Jobs 3 | Tee-Object -FilePath $probeLog
           $probeRc = $LASTEXITCODE
           $probeText = if (Test-Path $probeLog) { Get-Content -LiteralPath $probeLog -Raw } else { "" }
           $missing = @($expectedProbes | Where-Object { $probeText -notmatch "(?m)^$([regex]::Escape($_))\s+pass\b" })

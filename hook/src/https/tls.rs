@@ -23,6 +23,9 @@ use std::ptr;
 use std::sync::OnceLock;
 
 use retour::GenericDetour;
+use windows_sys::Win32::Foundation::{
+    CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_ABANDONED, WAIT_OBJECT_0,
+};
 use windows_sys::Win32::Security::Authentication::Identity::{
     AcceptSecurityContext, AcquireCredentialsHandleW, DecryptMessage, DeleteSecurityContext,
     EncryptMessage, FreeContextBuffer, FreeCredentialsHandle, QueryContextAttributesW,
@@ -38,6 +41,7 @@ use windows_sys::Win32::Security::Cryptography::{
     CryptAcquireContextW, CryptDestroyKey, CryptEncodeObjectEx, CryptGenKey, CryptGetUserKey,
     CryptReleaseContext, MS_ENH_RSA_AES_PROV_W, X509_ALTERNATE_NAME,
 };
+use windows_sys::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
 
 use crate::log;
 use crate::sys::hook::with_lock;
@@ -46,6 +50,10 @@ use crate::sys::win::wide;
 
 const SUBJECT: &str = "CN=*.playfabapi.com";
 const CONTAINER: &str = "peerparty-playfab";
+/// Cross-process mutex serializing initialization of the shared `CONTAINER` key set.
+/// Contains `peerparty` so `instance.rs` never renames it per process.
+const CONTAINER_MUTEX: &str = "Local\\peerparty-tls-key-init";
+const CONTAINER_MUTEX_TIMEOUT_MS: u32 = 30_000;
 
 const X509_ASN_ENCODING: u32 = 1;
 const CERT_X500_NAME_STR: u32 = 3;
@@ -155,7 +163,50 @@ pub fn ready() -> bool {
     cert().is_some()
 }
 
+struct KeyContainerLock(HANDLE);
+
+impl KeyContainerLock {
+    fn acquire() -> Result<Option<Self>, String> {
+        let name = wide(CONTAINER_MUTEX);
+        let handle = unsafe { CreateMutexW(ptr::null(), 0, name.as_ptr()) };
+        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+            log!(
+                "https: CreateMutexW({CONTAINER_MUTEX}) failed ({}); continuing without cross-process lock",
+                io::Error::last_os_error()
+            );
+            return Ok(None);
+        }
+        let wait = unsafe { WaitForSingleObject(handle, CONTAINER_MUTEX_TIMEOUT_MS) };
+        if wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED {
+            if wait == WAIT_ABANDONED {
+                log!("https: recovered abandoned TLS key-container mutex");
+            }
+            Ok(Some(Self(handle)))
+        } else {
+            let err = io::Error::last_os_error();
+            unsafe { CloseHandle(handle) };
+            Err(format!(
+                "WaitForSingleObject({CONTAINER_MUTEX}) failed ({wait:#x}): {err}"
+            ))
+        }
+    }
+}
+
+impl Drop for KeyContainerLock {
+    fn drop(&mut self) {
+        unsafe {
+            ReleaseMutex(self.0);
+            CloseHandle(self.0);
+        }
+    }
+}
+
 fn make_cert() -> Result<Cert, String> {
+    // Serialize key-container open/create, key generation, certificate signing, and
+    // SChannel credential acquisition across concurrent processes sharing `CONTAINER`,
+    // so two processes starting on a fresh account cannot both run `CryptGenKey` and
+    // overwrite each other's key pair.
+    let _container_lock = KeyContainerLock::acquire()?;
     struct Prov(usize);
     impl Drop for Prov {
         fn drop(&mut self) {
@@ -1409,5 +1460,35 @@ mod tests {
             wide("ROOTS").as_ptr() as *const _
         ));
         assert!(!opens_root(CERT_STORE_PROV_MEMORY as _, 0, ptr::null()));
+    }
+
+    #[test]
+    fn concurrent_make_cert_shares_one_keypair() {
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(4));
+        let threads: Vec<_> = (0..4)
+            .map(|_| {
+                let barrier = std::sync::Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    let cert = make_cert().expect("concurrent make_cert");
+                    assert!(!cert.encoded.is_empty());
+                    let spki = public_key_info(&cert).expect("public key info");
+                    unsafe {
+                        FreeCredentialsHandle(&cert.credentials);
+                        CertFreeCertificateChainEngine(cert.engine as _);
+                        CertFreeCertificateContext(cert.context);
+                    }
+                    spki
+                })
+            })
+            .collect();
+        let keys: Vec<Vec<u8>> = threads
+            .into_iter()
+            .map(|t| t.join().expect("worker thread"))
+            .collect();
+        assert!(!keys[0].is_empty());
+        for key in &keys[1..] {
+            assert_eq!(key, &keys[0], "concurrent init must use the same keypair");
+        }
     }
 }
