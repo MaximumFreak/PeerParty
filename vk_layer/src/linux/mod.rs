@@ -13,12 +13,13 @@ pub use dispatch::{
 };
 
 use std::collections::HashMap;
-use std::ffi::{CStr, c_void};
+use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use peerparty_vk_proto::vk_dispatch::{
     FAST_QUEUE_SLOTS, FastQueueFns, FastQueueSlot, FastQueueSubmitTable, QueueLock,
+    load_device_proc, load_instance_proc,
 };
 
 use crate::capture::{CaptureFuncs, LocalModifierSupport, SwapchainCapture, SwapchainMeta};
@@ -178,71 +179,12 @@ unsafe fn dispatch_key(handle: *mut c_void) -> usize {
 
 #[inline]
 fn as_void_fn(ptr: *const ()) -> vk::PfnVkVoidFunction {
-    Some(unsafe { std::mem::transmute::<*const (), unsafe extern "C" fn()>(ptr) })
-}
-
-unsafe fn load_instance_proc<T>(
-    gipa: vk::PfnVkGetInstanceProcAddr,
-    instance: vk::VkInstance,
-    name: &CStr,
-) -> Option<T> {
-    let f = unsafe { gipa(instance, name.as_ptr()) }?;
-    Some(unsafe { std::mem::transmute_copy(&f) })
-}
-
-unsafe fn load_device_proc<T>(
-    gdpa: vk::PfnVkGetDeviceProcAddr,
-    device: vk::VkDevice,
-    name: &CStr,
-) -> Option<T> {
-    let f = unsafe { gdpa(device, name.as_ptr()) }?;
-    Some(unsafe { std::mem::transmute_copy(&f) })
+    unsafe { peerparty_vk_proto::vk_dispatch::as_void_fn(ptr) }
 }
 
 unsafe fn load_capture_funcs(
     gdpa: vk::PfnVkGetDeviceProcAddr,
     device: vk::VkDevice,
 ) -> Option<CaptureFuncs> {
-    unsafe {
-        Some(CaptureFuncs {
-            create_image: load_device_proc(gdpa, device, c"vkCreateImage")?,
-            destroy_image: load_device_proc(gdpa, device, c"vkDestroyImage")?,
-            get_image_memory_requirements: load_device_proc(
-                gdpa,
-                device,
-                c"vkGetImageMemoryRequirements",
-            )?,
-            get_image_subresource_layout: load_device_proc(
-                gdpa,
-                device,
-                c"vkGetImageSubresourceLayout",
-            )?,
-            get_image_drm_format_modifier_properties: load_device_proc(
-                gdpa,
-                device,
-                c"vkGetImageDrmFormatModifierPropertiesEXT",
-            ),
-            allocate_memory: load_device_proc(gdpa, device, c"vkAllocateMemory")?,
-            free_memory: load_device_proc(gdpa, device, c"vkFreeMemory")?,
-            bind_image_memory: load_device_proc(gdpa, device, c"vkBindImageMemory")?,
-            get_memory_fd: load_device_proc(gdpa, device, c"vkGetMemoryFdKHR")?,
-            create_command_pool: load_device_proc(gdpa, device, c"vkCreateCommandPool")?,
-            destroy_command_pool: load_device_proc(gdpa, device, c"vkDestroyCommandPool")?,
-            allocate_command_buffers: load_device_proc(gdpa, device, c"vkAllocateCommandBuffers")?,
-            reset_command_buffer: load_device_proc(gdpa, device, c"vkResetCommandBuffer")?,
-            begin_command_buffer: load_device_proc(gdpa, device, c"vkBeginCommandBuffer")?,
-            end_command_buffer: load_device_proc(gdpa, device, c"vkEndCommandBuffer")?,
-            cmd_pipeline_barrier: load_device_proc(gdpa, device, c"vkCmdPipelineBarrier")?,
-            cmd_copy_image: load_device_proc(gdpa, device, c"vkCmdCopyImage")?,
-            queue_submit: load_device_proc(gdpa, device, c"vkQueueSubmit")?,
-            create_fence: load_device_proc(gdpa, device, c"vkCreateFence")?,
-            destroy_fence: load_device_proc(gdpa, device, c"vkDestroyFence")?,
-            reset_fences: load_device_proc(gdpa, device, c"vkResetFences")?,
-            get_fence_status: load_device_proc(gdpa, device, c"vkGetFenceStatus")?,
-            get_fence_fd: load_device_proc(gdpa, device, c"vkGetFenceFdKHR"),
-            create_semaphore: load_device_proc(gdpa, device, c"vkCreateSemaphore")?,
-            destroy_semaphore: load_device_proc(gdpa, device, c"vkDestroySemaphore")?,
-            device_wait_idle: load_device_proc(gdpa, device, c"vkDeviceWaitIdle")?,
-        })
-    }
+    unsafe { CaptureFuncs::load(gdpa, device) }
 }

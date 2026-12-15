@@ -810,10 +810,9 @@ pub(super) fn creating_swapchain(
         }
     }
 
-    let fallback_given = if old_was_virtual {
-        SwapchainInfo { old: 0, ..given }
-    } else {
-        given
+    let fallback_given = SwapchainInfo {
+        old: sanitize_old_swapchain_handle(given.old, old_was_virtual),
+        ..given
     };
     let mode = std::panic::catch_unwind(|| {
         preferred_present_mode(dev, fallback_given.surface, fallback_given.mode)
@@ -1188,7 +1187,10 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-use peerparty_vk_proto::vk_swapchain::{PresentWaitChain, merge_present_result};
+use peerparty_vk_proto::vk_swapchain::{
+    PresentBatchBackend, PresentBatchItem, PresentVirtualOutcome, drive_present_batch,
+    sanitize_old_swapchain_handle,
+};
 
 /// The overlay drawn into the image, then the image copied for the session's window (or,
 /// for a virtual swapchain, released directly to `VK_QUEUE_FAMILY_EXTERNAL` with the shared
@@ -1211,7 +1213,7 @@ pub(super) fn presenting(
         && !i.indices.is_null()
     {
         let count = i.swap_count as usize;
-        let mut virtual_items: Vec<(usize, u64, usize)> = Vec::new();
+        let mut virtual_items: Vec<PresentBatchItem> = Vec::new();
         let mut real_indices: Vec<usize> = Vec::new();
         {
             let w = crate::sys::lock(&STATE.world);
@@ -1219,111 +1221,134 @@ pub(super) fn presenting(
                 let sc = unsafe { *i.swaps.add(idx) };
                 let img_idx = unsafe { *i.indices.add(idx) } as usize;
                 if w.virtual_swaps.contains_key(&sc) {
-                    virtual_items.push((idx, sc, img_idx));
+                    virtual_items.push(PresentBatchItem {
+                        batch_index: idx,
+                        swapchain: sc,
+                        image_index: img_idx,
+                    });
                 } else {
                     real_indices.push(idx);
                 }
             }
         }
         if !virtual_items.is_empty() {
-            let mut overall_res = VK_SUCCESS;
-            let mut wait_chain = PresentWaitChain::new(i.wait_count, i.waits);
-            let has_real = !real_indices.is_empty();
+            struct WinPresentBatchBackend<'a> {
+                real: &'a dyn Fn(usize, *const PresentInfo) -> i32,
+                queue: usize,
+                info: &'a PresentInfo,
+            }
 
-            for (v_pos, &(batch_i, sc, slot_idx)) in virtual_items.iter().enumerate() {
-                if !virtual_swapchain::check_presentable(sc, slot_idx) {
-                    if !i.results.is_null() {
-                        unsafe { *i.results.add(batch_i) = VK_ERROR_OUT_OF_DATE_KHR };
+            impl PresentBatchBackend for WinPresentBatchBackend<'_> {
+                fn present_virtual(
+                    &mut self,
+                    item: PresentBatchItem,
+                    wait_count: u32,
+                    wait_semaphores: *const u64,
+                    need_signal_sem: bool,
+                ) -> PresentVirtualOutcome {
+                    if !virtual_swapchain::check_presentable(item.swapchain, item.image_index) {
+                        return PresentVirtualOutcome {
+                            result: VK_ERROR_OUT_OF_DATE_KHR,
+                            consumed_waits: false,
+                            next_semaphore: None,
+                        };
                     }
-                    overall_res = merge_present_result(overall_res, VK_ERROR_OUT_OF_DATE_KHR);
-                    continue;
-                }
-                let need_signal_sem =
-                    PresentWaitChain::needs_signal_sem(v_pos, virtual_items.len(), has_real);
-                let step = wait_chain.begin_step();
-                let (base_wait_count, base_waits) = step.waits();
-                let slot_u32 = slot_idx as u32;
-                let single_info = PresentInfo {
-                    s_type: i.s_type,
-                    next: 0,
-                    wait_count: base_wait_count,
-                    waits: base_waits,
-                    swap_count: 1,
-                    swaps: &sc,
-                    indices: &slot_u32,
-                    results: std::ptr::null_mut(),
-                };
-                let drew = std::panic::catch_unwind(|| draw(queue, &single_info))
-                    .ok()
-                    .flatten();
-                if drew.is_some() {
-                    super::super::drew("Vulkan");
-                }
-                let (wait_count, waits) = match drew.as_ref() {
-                    Some(sem) => (1u32, sem as *const u64),
-                    None => (base_wait_count, base_waits),
-                };
-                let (item_res, next_sem) = std::panic::catch_unwind(|| {
-                    virtual_swapchain::present_slot(
-                        queue,
-                        sc,
-                        slot_idx,
+                    let slot_u32 = item.image_index as u32;
+                    let single_info = PresentInfo {
+                        s_type: self.info.s_type,
+                        next: 0,
                         wait_count,
-                        waits,
-                        need_signal_sem,
-                    )
-                })
-                .unwrap_or((VK_ERROR_OUT_OF_DATE_KHR, None));
-                if item_res >= 0 {
-                    wait_chain.finish_step(step, true, next_sem);
-                } else if drew.is_some() {
-                    // Overlay already consumed the wait semaphores and signalled `drew`;
-                    // keep it in the chain for any remaining swapchains in this batch.
-                    wait_chain.finish_step(step, true, drew);
-                } else {
-                    wait_chain.finish_step(step, false, None);
-                }
-                if !i.results.is_null() {
-                    unsafe { *i.results.add(batch_i) = item_res };
-                }
-                overall_res = merge_present_result(overall_res, item_res);
-            }
-
-            if has_real {
-                let real_swaps: Vec<u64> = real_indices
-                    .iter()
-                    .map(|&idx| unsafe { *i.swaps.add(idx) })
-                    .collect();
-                let real_img_indices: Vec<u32> = real_indices
-                    .iter()
-                    .map(|&idx| unsafe { *i.indices.add(idx) })
-                    .collect();
-                let mut real_results = vec![VK_SUCCESS; real_indices.len()];
-                let real_step = wait_chain.begin_step();
-                let (wait_count, waits) = real_step.waits();
-                let filtered = PresentInfo {
-                    s_type: i.s_type,
-                    next: i.next,
-                    wait_count,
-                    waits,
-                    swap_count: real_swaps.len() as u32,
-                    swaps: real_swaps.as_ptr(),
-                    indices: real_img_indices.as_ptr(),
-                    results: if i.results.is_null() {
-                        std::ptr::null_mut()
+                        waits: wait_semaphores,
+                        swap_count: 1,
+                        swaps: &item.swapchain,
+                        indices: &slot_u32,
+                        results: std::ptr::null_mut(),
+                    };
+                    let drew = std::panic::catch_unwind(|| draw(self.queue, &single_info))
+                        .ok()
+                        .flatten();
+                    if drew.is_some() {
+                        super::super::drew("Vulkan");
+                    }
+                    let (cur_wait_count, cur_waits) = match drew.as_ref() {
+                        Some(sem) => (1u32, sem as *const u64),
+                        None => (wait_count, wait_semaphores),
+                    };
+                    let (item_res, next_sem) = std::panic::catch_unwind(|| {
+                        virtual_swapchain::present_slot(
+                            self.queue,
+                            item.swapchain,
+                            item.image_index,
+                            cur_wait_count,
+                            cur_waits,
+                            need_signal_sem,
+                        )
+                    })
+                    .unwrap_or((VK_ERROR_OUT_OF_DATE_KHR, None));
+                    if item_res >= 0 {
+                        PresentVirtualOutcome {
+                            result: item_res,
+                            consumed_waits: true,
+                            next_semaphore: next_sem,
+                        }
+                    } else if drew.is_some() {
+                        // Overlay already consumed the wait semaphores and signalled `drew`;
+                        // keep it in the chain for any remaining swapchains in this batch.
+                        PresentVirtualOutcome {
+                            result: item_res,
+                            consumed_waits: true,
+                            next_semaphore: drew,
+                        }
                     } else {
-                        real_results.as_mut_ptr()
-                    },
-                };
-                let real_res =
-                    virtual_swapchain::with_queue_submit_lock(queue, || real(queue, &filtered));
-                if !i.results.is_null() {
-                    for (r_pos, &batch_i) in real_indices.iter().enumerate() {
-                        unsafe { *i.results.add(batch_i) = real_results[r_pos] };
+                        PresentVirtualOutcome {
+                            result: item_res,
+                            consumed_waits: false,
+                            next_semaphore: None,
+                        }
                     }
                 }
-                overall_res = merge_present_result(overall_res, real_res);
+
+                fn present_real(
+                    &mut self,
+                    swapchains: &[u64],
+                    image_indices: &[u32],
+                    results_out: *mut i32,
+                    wait_count: u32,
+                    wait_semaphores: *const u64,
+                ) -> i32 {
+                    let filtered = PresentInfo {
+                        s_type: self.info.s_type,
+                        next: self.info.next,
+                        wait_count,
+                        waits: wait_semaphores,
+                        swap_count: swapchains.len() as u32,
+                        swaps: swapchains.as_ptr(),
+                        indices: image_indices.as_ptr(),
+                        results: results_out,
+                    };
+                    virtual_swapchain::with_queue_submit_lock(self.queue, || {
+                        (self.real)(self.queue, &filtered)
+                    })
+                }
             }
+
+            let mut backend = WinPresentBatchBackend {
+                real,
+                queue,
+                info: i,
+            };
+            let overall_res = unsafe {
+                drive_present_batch(
+                    &virtual_items,
+                    &real_indices,
+                    i.swaps,
+                    i.indices,
+                    i.results,
+                    i.wait_count,
+                    i.waits,
+                    &mut backend,
+                )
+            };
             super::super::capture::pace();
             return overall_res;
         }

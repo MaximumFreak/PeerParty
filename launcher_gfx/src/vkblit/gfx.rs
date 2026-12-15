@@ -49,46 +49,7 @@ pub(super) struct OverlayTex {
 
 impl Gfx {
     pub(super) fn new(dev: usize, d: &impl Fn(&CStr) -> Pfn) -> Option<Gfx> {
-        macro_rules! f {
-            ($n:literal) => {
-                vkfn!(d($n), _)?
-            };
-        }
-        let f = GfxFns {
-            create_view: f!(c"vkCreateImageView"),
-            destroy_view: f!(c"vkDestroyImageView"),
-            create_sampler: f!(c"vkCreateSampler"),
-            destroy_sampler: f!(c"vkDestroySampler"),
-            create_set_layout: f!(c"vkCreateDescriptorSetLayout"),
-            destroy_set_layout: f!(c"vkDestroyDescriptorSetLayout"),
-            create_desc_pool: f!(c"vkCreateDescriptorPool"),
-            destroy_desc_pool: f!(c"vkDestroyDescriptorPool"),
-            alloc_sets: f!(c"vkAllocateDescriptorSets"),
-            free_sets: f!(c"vkFreeDescriptorSets"),
-            update_sets: f!(c"vkUpdateDescriptorSets"),
-            create_pipeline_layout: f!(c"vkCreatePipelineLayout"),
-            destroy_pipeline_layout: f!(c"vkDestroyPipelineLayout"),
-            create_shader: f!(c"vkCreateShaderModule"),
-            destroy_shader: f!(c"vkDestroyShaderModule"),
-            create_render_pass: f!(c"vkCreateRenderPass"),
-            destroy_render_pass: f!(c"vkDestroyRenderPass"),
-            create_pipelines: f!(c"vkCreateGraphicsPipelines"),
-            destroy_pipeline: f!(c"vkDestroyPipeline"),
-            create_framebuffer: f!(c"vkCreateFramebuffer"),
-            destroy_framebuffer: f!(c"vkDestroyFramebuffer"),
-            begin_pass: f!(c"vkCmdBeginRenderPass"),
-            end_pass: f!(c"vkCmdEndRenderPass"),
-            bind_pipeline: f!(c"vkCmdBindPipeline"),
-            bind_sets: f!(c"vkCmdBindDescriptorSets"),
-            push: f!(c"vkCmdPushConstants"),
-            push_raw: f!(c"vkCmdPushConstants"),
-            set_viewport: f!(c"vkCmdSetViewport"),
-            set_scissor: f!(c"vkCmdSetScissor"),
-            draw: f!(c"vkCmdDraw"),
-            bind_vertex_buffers: f!(c"vkCmdBindVertexBuffers"),
-            bind_index_buffer: f!(c"vkCmdBindIndexBuffer"),
-            draw_indexed: f!(c"vkCmdDrawIndexed"),
-        };
+        let f = GfxFns::load(d)?;
         let mut g = Gfx {
             f,
             sampler: 0,

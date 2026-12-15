@@ -386,8 +386,10 @@ impl Blitter {
             #[cfg(not(unix))]
             return None;
         }
-        type Gdpa = unsafe extern "system" fn(usize, *const c_char) -> Pfn;
-        let gdpa = vkfn!(vk.instance_fn(instance, c"vkGetDeviceProcAddr"), Gdpa)?;
+        let gdpa = vkfn!(
+            vk.instance_fn(instance, c"vkGetDeviceProcAddr"),
+            PfnGetProcAddr
+        )?;
         let d = |n: &CStr| unsafe { gdpa(dev, n.as_ptr()) };
         #[cfg(unix)]
         {
@@ -398,47 +400,8 @@ impl Blitter {
                 dmabuf_ext.import_semaphore_fd = vkfn!(d(c"vkImportSemaphoreFdKHR"), _);
             }
         }
-        macro_rules! f {
-            ($n:literal) => {
-                vkfn!(d($n), _)?
-            };
-        }
-        let fx = DeviceFns {
-            create_pool: f!(c"vkCreateCommandPool"),
-            destroy_pool: f!(c"vkDestroyCommandPool"),
-            alloc_cmd: f!(c"vkAllocateCommandBuffers"),
-            begin: f!(c"vkBeginCommandBuffer"),
-            end: f!(c"vkEndCommandBuffer"),
-            reset_cmd: f!(c"vkResetCommandBuffer"),
-            barrier: f!(c"vkCmdPipelineBarrier"),
-            copy_to_image: f!(c"vkCmdCopyBufferToImage"),
-            copy_to_buffer: f!(c"vkCmdCopyImageToBuffer"),
-            blit: f!(c"vkCmdBlitImage"),
-            clear: f!(c"vkCmdClearColorImage"),
-            submit: f!(c"vkQueueSubmit"),
-            create_fence: f!(c"vkCreateFence"),
-            destroy_fence: f!(c"vkDestroyFence"),
-            get_fence_status: f!(c"vkGetFenceStatus"),
-            wait_fences: f!(c"vkWaitForFences"),
-            reset_fences: f!(c"vkResetFences"),
-            create_semaphore: f!(c"vkCreateSemaphore"),
-            destroy_semaphore: f!(c"vkDestroySemaphore"),
-            create_image: f!(c"vkCreateImage"),
-            destroy_image: f!(c"vkDestroyImage"),
-            image_reqs: f!(c"vkGetImageMemoryRequirements"),
-            bind_image: f!(c"vkBindImageMemory"),
-            create_buffer: f!(c"vkCreateBuffer"),
-            destroy_buffer: f!(c"vkDestroyBuffer"),
-            buffer_reqs: f!(c"vkGetBufferMemoryRequirements"),
-            bind_buffer: f!(c"vkBindBufferMemory"),
-            alloc_mem: f!(c"vkAllocateMemory"),
-            free_mem: f!(c"vkFreeMemory"),
-            map: f!(c"vkMapMemory"),
-            device_idle: f!(c"vkDeviceWaitIdle"),
-            destroy_device: f!(c"vkDestroyDevice"),
-        };
-        type GetQueue = unsafe extern "system" fn(usize, u32, u32, *mut usize);
-        let get_queue: GetQueue = vkfn!(d(c"vkGetDeviceQueue"), GetQueue)?;
+        let fx = DeviceFns::load(&d)?;
+        let get_queue = vkfn!(d(c"vkGetDeviceQueue"), PfnGetDeviceQueue)?;
         let mut queue = 0usize;
         unsafe { get_queue(dev, family, 0, &mut queue) };
         let mut props = [0u8; 520];

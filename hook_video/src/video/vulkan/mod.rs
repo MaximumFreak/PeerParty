@@ -281,8 +281,8 @@ impl Dev {
 fn destroy_targets(fx: &Funcs, dev: usize, targets: Vec<(u64, u64)>) {
     for (view, fb) in targets {
         unsafe {
-            (fx.destroy_framebuffer)(dev, fb, 0);
-            (fx.destroy_view)(dev, view, 0);
+            (fx.gfx.destroy_framebuffer)(dev, fb, 0);
+            (fx.gfx.destroy_view)(dev, view, 0);
         }
     }
 }

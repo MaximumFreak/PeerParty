@@ -4,24 +4,19 @@
 //! `peerparty_vk_proto::vk_ffi` and are re-exported here.
 
 use std::ffi::{CStr, c_void};
+use std::ops::Deref;
 
+use peerparty_vk_proto::vk_dispatch::{RawDeviceCoreFns, RawGfxPipelineFns, load_raw_proc};
 pub use peerparty_vk_proto::vk_ffi::raw::{AllocInfo, ImageBarrier, Pfn, SubmitInfo};
 pub(super) use peerparty_vk_proto::vk_ffi::raw::{
     AppInfo, BlendState, BufferImageCopy, BufferInfo, DescPoolInfo, DeviceInfo, DynamicState,
     FramebufferInfo, ImageDesc, ImageInfo, InputAssembly, InstanceInfo, MemAlloc, Multisample,
-    PassBegin, PfnAllocCmdBuffers, PfnAllocDescSets, PfnAllocateMemory, PfnBindMemory,
-    PfnCmdBeginRenderPass, PfnCmdBindDescSets, PfnCmdBindIndexBuffer, PfnCmdBindPipeline,
-    PfnCmdBindVertexBuffers, PfnCmdCopyBufferToImage, PfnCmdCopyImageToBuffer, PfnCmdDraw,
-    PfnCmdDrawIndexed, PfnCmdEndRenderPass, PfnCmdPipelineBarrier, PfnCmdSetScissor,
-    PfnCmdSetViewport, PfnCreateBuffer, PfnCreateDescPool, PfnCreateFramebuffer,
-    PfnCreateGraphicsPipelines, PfnCreateImage, PfnCreateImageView, PfnCreatePipelineLayout,
-    PfnCreateRenderPass, PfnCreateSampler, PfnCreateSetLayout, PfnCreateShaderModule,
-    PfnDestroyDevice, PfnDestroyHandle, PfnDeviceWaitIdle, PfnEndCmdBuffer, PfnFreeDescSets,
-    PfnGetFenceStatus, PfnGetMemReqs, PfnGetProcAddr, PfnMapMemory, PfnQueueSubmit,
-    PfnResetCmdBuffer, PfnResetFences, PfnUpdateDescSets, PfnWaitForFences, PipelineInfo,
-    PipelineLayoutInfo, QueueInfo, Raster, RenderPassInfo, SamplerInfo, SetAllocInfo,
-    SetLayoutBinding as Binding, SetLayoutInfo, ShaderInfo, StageInfo, Subpass, VertexAttribute,
-    VertexBinding, VertexInput, ViewInfo, ViewportState, WriteSet,
+    PassBegin, PfnBeginCmdBufferWords, PfnCmdBindIndexBuffer, PfnCmdBlitImage,
+    PfnCmdClearColorImage, PfnCmdCopyImageToBuffer, PfnCmdDrawIndexed, PfnCreateFlaggedWords,
+    PfnDestroyDevice, PfnDeviceWaitIdle, PfnFreeDescSets, PfnGetDeviceQueue, PfnGetFenceStatus,
+    PfnGetProcAddr, PipelineInfo, PipelineLayoutInfo, QueueInfo, Raster, RenderPassInfo,
+    SamplerInfo, SetAllocInfo, SetLayoutBinding as Binding, SetLayoutInfo, ShaderInfo, StageInfo,
+    Subpass, VertexAttribute, VertexBinding, VertexInput, ViewInfo, ViewportState, WriteSet,
 };
 use peerparty_vk_proto::vk_ffi::{
     VK_ACCESS_SHADER_READ_BIT, VK_IMAGE_ASPECT_COLOR_BIT, VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
@@ -215,77 +210,72 @@ pub(super) fn raw_vk_format(dxgi: u32, color_space: u32) -> Option<(u32, usize, 
 
 /// Graphics pipeline functions (optional: only required for the full-GPU shader compositor).
 pub(super) struct GfxFns {
-    pub(super) create_view: PfnCreateImageView,
-    pub(super) destroy_view: PfnDestroyHandle,
-    pub(super) create_sampler: PfnCreateSampler,
-    pub(super) destroy_sampler: PfnDestroyHandle,
-    pub(super) create_set_layout: PfnCreateSetLayout,
-    pub(super) destroy_set_layout: PfnDestroyHandle,
-    pub(super) create_desc_pool: PfnCreateDescPool,
-    pub(super) destroy_desc_pool: PfnDestroyHandle,
-    pub(super) alloc_sets: PfnAllocDescSets,
+    pub(super) core: RawGfxPipelineFns,
     pub(super) free_sets: PfnFreeDescSets,
-    pub(super) update_sets: PfnUpdateDescSets,
-    pub(super) create_pipeline_layout: PfnCreatePipelineLayout,
-    pub(super) destroy_pipeline_layout: PfnDestroyHandle,
-    pub(super) create_shader: PfnCreateShaderModule,
-    pub(super) destroy_shader: PfnDestroyHandle,
-    pub(super) create_render_pass: PfnCreateRenderPass,
-    pub(super) destroy_render_pass: PfnDestroyHandle,
-    pub(super) create_pipelines: PfnCreateGraphicsPipelines,
-    pub(super) destroy_pipeline: PfnDestroyHandle,
-    pub(super) create_framebuffer: PfnCreateFramebuffer,
-    pub(super) destroy_framebuffer: PfnDestroyHandle,
-    pub(super) begin_pass: PfnCmdBeginRenderPass,
-    pub(super) end_pass: PfnCmdEndRenderPass,
-    pub(super) bind_pipeline: PfnCmdBindPipeline,
-    pub(super) bind_sets: PfnCmdBindDescSets,
     pub(super) push: unsafe extern "system" fn(usize, u64, u32, u32, u32, *const Push),
-    pub(super) push_raw: unsafe extern "system" fn(usize, u64, u32, u32, u32, *const c_void),
-    pub(super) set_viewport: PfnCmdSetViewport,
-    pub(super) set_scissor: PfnCmdSetScissor,
-    pub(super) draw: PfnCmdDraw,
-    pub(super) bind_vertex_buffers: PfnCmdBindVertexBuffers,
     pub(super) bind_index_buffer: PfnCmdBindIndexBuffer,
     pub(super) draw_indexed: PfnCmdDrawIndexed,
 }
 
+impl Deref for GfxFns {
+    type Target = RawGfxPipelineFns;
+
+    fn deref(&self) -> &Self::Target {
+        &self.core
+    }
+}
+
+impl GfxFns {
+    pub(super) fn load(d: &impl Fn(&CStr) -> Pfn) -> Option<Self> {
+        Some(Self {
+            core: unsafe { RawGfxPipelineFns::load(d)? },
+            free_sets: unsafe { load_raw_proc(d, c"vkFreeDescriptorSets")? },
+            push: unsafe { load_raw_proc(d, c"vkCmdPushConstants")? },
+            bind_index_buffer: unsafe { load_raw_proc(d, c"vkCmdBindIndexBuffer")? },
+            draw_indexed: unsafe { load_raw_proc(d, c"vkCmdDrawIndexed")? },
+        })
+    }
+}
+
 /// The device-level functions the blits use.
 pub struct DeviceFns {
-    pub create_pool: unsafe extern "system" fn(usize, *const [usize; 3], usize, *mut u64) -> i32,
-    pub destroy_pool: PfnDestroyHandle,
-    pub alloc_cmd: PfnAllocCmdBuffers,
-    pub begin: unsafe extern "system" fn(usize, *const [usize; 4]) -> i32,
-    pub end: PfnEndCmdBuffer,
-    pub reset_cmd: PfnResetCmdBuffer,
-    pub barrier: PfnCmdPipelineBarrier,
-    pub(super) copy_to_image: PfnCmdCopyBufferToImage,
+    pub core: RawDeviceCoreFns,
+    pub create_pool: PfnCreateFlaggedWords,
+    pub begin: PfnBeginCmdBufferWords,
     #[cfg_attr(not(test), allow(dead_code))]
     pub(super) copy_to_buffer: PfnCmdCopyImageToBuffer,
-    pub(super) blit:
-        unsafe extern "system" fn(usize, u64, u32, u64, u32, u32, *const [i32; 20], u32),
-    pub(super) clear:
-        unsafe extern "system" fn(usize, u64, u32, *const [f32; 4], u32, *const [u32; 5]),
-    pub submit: PfnQueueSubmit,
-    pub create_fence: unsafe extern "system" fn(usize, *const [usize; 3], usize, *mut u64) -> i32,
-    pub destroy_fence: PfnDestroyHandle,
+    pub(super) blit: PfnCmdBlitImage,
+    pub(super) clear: PfnCmdClearColorImage,
+    pub create_fence: PfnCreateFlaggedWords,
     pub get_fence_status: PfnGetFenceStatus,
-    pub wait_fences: PfnWaitForFences,
-    pub reset_fences: PfnResetFences,
-    pub create_semaphore:
-        unsafe extern "system" fn(usize, *const [usize; 3], usize, *mut u64) -> i32,
-    pub destroy_semaphore: PfnDestroyHandle,
-    pub(super) create_image: PfnCreateImage,
-    pub(super) destroy_image: PfnDestroyHandle,
-    pub(super) image_reqs: PfnGetMemReqs,
-    pub(super) bind_image: PfnBindMemory,
-    pub(super) create_buffer: PfnCreateBuffer,
-    pub(super) destroy_buffer: PfnDestroyHandle,
-    pub(super) buffer_reqs: PfnGetMemReqs,
-    pub(super) bind_buffer: PfnBindMemory,
-    pub(super) alloc_mem: PfnAllocateMemory,
-    pub(super) free_mem: PfnDestroyHandle,
-    pub(super) map: PfnMapMemory,
+    pub create_semaphore: PfnCreateFlaggedWords,
     pub device_idle: PfnDeviceWaitIdle,
     pub destroy_device: PfnDestroyDevice,
+}
+
+impl Deref for DeviceFns {
+    type Target = RawDeviceCoreFns;
+
+    fn deref(&self) -> &Self::Target {
+        &self.core
+    }
+}
+
+impl DeviceFns {
+    pub(super) fn load(d: &impl Fn(&CStr) -> Pfn) -> Option<Self> {
+        let core = unsafe { RawDeviceCoreFns::load(d)? };
+        Some(Self {
+            create_pool: unsafe { load_raw_proc(d, c"vkCreateCommandPool")? },
+            begin: unsafe { load_raw_proc(d, c"vkBeginCommandBuffer")? },
+            copy_to_buffer: unsafe { load_raw_proc(d, c"vkCmdCopyImageToBuffer")? },
+            blit: unsafe { load_raw_proc(d, c"vkCmdBlitImage")? },
+            clear: unsafe { load_raw_proc(d, c"vkCmdClearColorImage")? },
+            create_fence: unsafe { load_raw_proc(d, c"vkCreateFence")? },
+            get_fence_status: unsafe { load_raw_proc(d, c"vkGetFenceStatus")? },
+            create_semaphore: unsafe { load_raw_proc(d, c"vkCreateSemaphore")? },
+            device_idle: core.device_wait_idle,
+            destroy_device: unsafe { load_raw_proc(d, c"vkDestroyDevice")? },
+            core,
+        })
+    }
 }

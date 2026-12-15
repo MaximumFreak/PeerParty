@@ -9,8 +9,9 @@ use std::time::{Duration, Instant};
 use peerparty_vk_proto::dmabuf::{vk_color_space_to_dxgi, vk_format_to_dxgi};
 use peerparty_vk_proto::vk_dispatch::FastQueueSlot;
 use peerparty_vk_proto::vk_swapchain::{
-    AcquireAttempt, AcquireDriver, PresentWaitChain, drive_acquire, empty_signal_submit_info,
-    merge_present_result,
+    AcquireAttempt, AcquireDriver, PresentBatchBackend, PresentBatchItem, PresentVirtualOutcome,
+    drive_acquire, drive_present_batch, empty_signal_submit_info, next_virtual_swapchain_handle,
+    sanitize_old_swapchain_handle,
 };
 
 use crate::capture::{
@@ -21,8 +22,7 @@ use crate::ipc::DmabufClient;
 use crate::pace::PaceRing;
 
 use crate::virtual_swapchain::{
-    DrainOutcome, VIRTUAL_SWAPCHAIN_HANDLE_BASE, VirtualSwapchain, is_virtual_swapchain_eligible,
-    record_and_submit_present,
+    DrainOutcome, VirtualSwapchain, is_virtual_swapchain_eligible, record_and_submit_present,
 };
 use crate::vk;
 
@@ -99,14 +99,11 @@ pub(super) fn drain_device_messages(
 /// Strips a virtual `old_swapchain` handle before forwarding to the ICD's
 /// `vkCreateSwapchainKHR` so synthetic handles are never passed downstream.
 pub(super) fn sanitize_old_swapchain(
-    orig: vk::VkSwapchainCreateInfoKHR,
+    mut orig: vk::VkSwapchainCreateInfoKHR,
     old_is_virtual: bool,
 ) -> vk::VkSwapchainCreateInfoKHR {
-    let mut sanitized = orig;
-    if old_is_virtual {
-        sanitized.old_swapchain = 0;
-    }
-    sanitized
+    orig.old_swapchain = sanitize_old_swapchain_handle(orig.old_swapchain, old_is_virtual);
+    orig
 }
 
 pub(super) fn prepare_connected_client(
@@ -267,11 +264,7 @@ ffi_fn! {
                     {
                         old_vsc.retire();
                     }
-                    let handle = inner.next_virtual_handle;
-                    inner.next_virtual_handle = inner
-                        .next_virtual_handle
-                        .wrapping_add(1)
-                        .max(VIRTUAL_SWAPCHAIN_HANDLE_BASE);
+                    let handle = next_virtual_swapchain_handle(&mut inner.next_virtual_handle);
                     if inner.swapchains.insert(handle, SwapchainEntry::Virtual(vsc)).is_none() {
                         crate::inc_vk_capture_swapchains();
                     }
@@ -1183,7 +1176,7 @@ ffi_fn! {
                 .has_virtual_swapchain
                 .load(Ordering::Acquire)
                 .then(|| state.queue_lock(queue));
-            let mut virtual_items: Vec<(usize, vk::VkSwapchainKHR, usize)> = Vec::new();
+            let mut virtual_items: Vec<PresentBatchItem> = Vec::new();
             let mut real_indices: Vec<usize> = Vec::new();
             let (queue_family, real_capture) = {
                 let mut inner = state.inner.lock();
@@ -1193,7 +1186,11 @@ ffi_fn! {
                     let img_idx = *present_info.p_image_indices.add(i) as usize;
                     match inner.swapchains.get(&sc) {
                         Some(SwapchainEntry::Virtual(_)) => {
-                            virtual_items.push((i, sc, img_idx));
+                            virtual_items.push(PresentBatchItem {
+                                batch_index: i,
+                                swapchain: sc,
+                                image_index: img_idx,
+                            });
                         }
                         Some(SwapchainEntry::Real(_)) => {
                             if first_real.is_none() {
@@ -1238,98 +1235,125 @@ ffi_fn! {
             }
 
             let qlock = submit_qlock.unwrap_or_else(|| state.queue_lock(queue));
-            let mut overall_res = vk::VK_SUCCESS;
-            let mut pace_ring: Option<Arc<PaceRing>> = None;
-            let mut wait_chain = PresentWaitChain::new(
+            struct LinuxPresentBatchBackend<'a> {
+                state: &'a DeviceState,
+                next_present: vk::PfnVkQueuePresentKHR,
+                funcs: &'a CaptureFuncs,
+                queue: vk::VkQueue,
+                queue_family: u32,
+                qlock: &'a QueueLock<'a>,
+                present_info: vk::VkPresentInfoKHR,
+                pace_ring: Option<Arc<PaceRing>>,
+            }
+
+            impl PresentBatchBackend for LinuxPresentBatchBackend<'_> {
+                fn present_virtual(
+                    &mut self,
+                    item: PresentBatchItem,
+                    wait_count: u32,
+                    wait_semaphores: *const vk::VkSemaphore,
+                    need_signal_sem: bool,
+                ) -> PresentVirtualOutcome {
+                    let prep = {
+                        let mut inner = self.state.inner.lock();
+                        if let Some(SwapchainEntry::Virtual(vsc)) =
+                            inner.swapchains.get_mut(&item.swapchain)
+                        {
+                            unsafe {
+                                vsc.prepare_present(
+                                    self.state.device(),
+                                    self.funcs,
+                                    item.image_index,
+                                    self.queue_family,
+                                    self.queue,
+                                )
+                            }
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(prep) = prep {
+                        let submit_res = {
+                            let _qguard = self.qlock.lock();
+                            unsafe {
+                                record_and_submit_present(
+                                    self.state.device(),
+                                    self.queue,
+                                    self.funcs,
+                                    &prep,
+                                    wait_semaphores,
+                                    wait_count,
+                                    need_signal_sem,
+                                )
+                            }
+                        };
+                        let consumed_waits = submit_res.is_some();
+                        let (res, ring) = unsafe {
+                            finish_virtual_present(
+                                self.state,
+                                item.swapchain,
+                                item.image_index,
+                                submit_res,
+                            )
+                        };
+                        if self.pace_ring.is_none() {
+                            self.pace_ring = ring;
+                        }
+                        PresentVirtualOutcome {
+                            result: res,
+                            consumed_waits,
+                            next_semaphore: need_signal_sem.then_some(prep.done_semaphore),
+                        }
+                    } else {
+                        PresentVirtualOutcome {
+                            result: vk::VK_ERROR_OUT_OF_DATE_KHR,
+                            consumed_waits: false,
+                            next_semaphore: None,
+                        }
+                    }
+                }
+
+                fn present_real(
+                    &mut self,
+                    swapchains: &[vk::VkSwapchainKHR],
+                    image_indices: &[u32],
+                    results_out: *mut vk::VkResult,
+                    wait_count: u32,
+                    wait_semaphores: *const vk::VkSemaphore,
+                ) -> vk::VkResult {
+                    let mut sub_present = self.present_info;
+                    sub_present.swapchain_count = swapchains.len() as u32;
+                    sub_present.p_swapchains = swapchains.as_ptr();
+                    sub_present.p_image_indices = image_indices.as_ptr();
+                    sub_present.p_results = results_out;
+                    sub_present.wait_semaphore_count = wait_count;
+                    sub_present.p_wait_semaphores = wait_semaphores;
+                    let _qguard = self.qlock.lock();
+                    unsafe { (self.next_present)(self.queue, &sub_present) }
+                }
+            }
+
+            let mut backend = LinuxPresentBatchBackend {
+                state: &state,
+                next_present,
+                funcs,
+                queue,
+                queue_family,
+                qlock: &qlock,
+                present_info,
+                pace_ring: None,
+            };
+            let overall_res = drive_present_batch(
+                &virtual_items,
+                &real_indices,
+                present_info.p_swapchains,
+                present_info.p_image_indices,
+                present_info.p_results,
                 present_info.wait_semaphore_count,
                 present_info.p_wait_semaphores,
+                &mut backend,
             );
-            let has_real = !real_indices.is_empty();
-
-            for (v_pos, &(batch_i, sc, img_idx)) in virtual_items.iter().enumerate() {
-                let need_signal_sem =
-                    PresentWaitChain::needs_signal_sem(v_pos, virtual_items.len(), has_real);
-                let prep = {
-                    let mut inner = state.inner.lock();
-                    if let Some(SwapchainEntry::Virtual(vsc)) = inner.swapchains.get_mut(&sc) {
-                        vsc.prepare_present(state.device(), funcs, img_idx, queue_family, queue)
-                    } else {
-                        None
-                    }
-                };
-
-                let item_res = if let Some(prep) = prep {
-                    let step = wait_chain.begin_step();
-                    let (wait_cnt, wait_ptr) = step.waits();
-                    let submit_res = {
-                        let _qguard = qlock.lock();
-                        record_and_submit_present(
-                            state.device(),
-                            queue,
-                            funcs,
-                            &prep,
-                            wait_ptr,
-                            wait_cnt,
-                            need_signal_sem,
-                        )
-                    };
-                    wait_chain.finish_step(
-                        step,
-                        submit_res.is_some(),
-                        need_signal_sem.then_some(prep.done_semaphore),
-                    );
-                    let (res, ring) = finish_virtual_present(&state, sc, img_idx, submit_res);
-                    if pace_ring.is_none() {
-                        pace_ring = ring;
-                    }
-                    res
-                } else {
-                    vk::VK_ERROR_OUT_OF_DATE_KHR
-                };
-
-                if !present_info.p_results.is_null() {
-                    *present_info.p_results.add(batch_i) = item_res;
-                }
-                overall_res = merge_present_result(overall_res, item_res);
-            }
-
-            // Mixed batch: forward any non-virtual swapchains to the ICD.
-            if has_real {
-                let real_scs: Vec<vk::VkSwapchainKHR> = real_indices
-                    .iter()
-                    .map(|&i| *present_info.p_swapchains.add(i))
-                    .collect();
-                let real_imgs: Vec<u32> = real_indices
-                    .iter()
-                    .map(|&i| *present_info.p_image_indices.add(i))
-                    .collect();
-                let mut real_results = vec![vk::VK_SUCCESS; real_indices.len()];
-                let real_step = wait_chain.begin_step();
-                let (wait_cnt, wait_ptr) = real_step.waits();
-                let mut sub_present = present_info;
-                sub_present.swapchain_count = real_scs.len() as u32;
-                sub_present.p_swapchains = real_scs.as_ptr();
-                sub_present.p_image_indices = real_imgs.as_ptr();
-                sub_present.p_results = if present_info.p_results.is_null() {
-                    ptr::null_mut()
-                } else {
-                    real_results.as_mut_ptr()
-                };
-                sub_present.wait_semaphore_count = wait_cnt;
-                sub_present.p_wait_semaphores = wait_ptr;
-                let real_res = {
-                    let _qguard = qlock.lock();
-                    next_present(queue, &sub_present)
-                };
-                if !present_info.p_results.is_null() {
-                    for (&orig_i, &r) in real_indices.iter().zip(real_results.iter()) {
-                        *present_info.p_results.add(orig_i) = r;
-                    }
-                }
-                overall_res = merge_present_result(overall_res, real_res);
-            }
-
-            pace_if_present(&state, pace_ring);
+            pace_if_present(&state, backend.pace_ring);
             overall_res
         }
     }

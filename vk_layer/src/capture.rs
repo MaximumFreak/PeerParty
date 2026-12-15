@@ -105,36 +105,7 @@ pub(crate) fn should_upgrade_on_host_caps(
 }
 
 /// Resolved device-level Vulkan functions used by `SwapchainCapture`.
-#[derive(Clone, Copy)]
-pub(crate) struct CaptureFuncs {
-    pub create_image: vk::PfnVkCreateImage,
-    pub destroy_image: vk::PfnVkDestroyImage,
-    pub get_image_memory_requirements: vk::PfnVkGetImageMemoryRequirements,
-    pub get_image_subresource_layout: vk::PfnVkGetImageSubresourceLayout,
-    pub get_image_drm_format_modifier_properties:
-        Option<vk::PfnVkGetImageDrmFormatModifierPropertiesEXT>,
-    pub allocate_memory: vk::PfnVkAllocateMemory,
-    pub free_memory: vk::PfnVkFreeMemory,
-    pub bind_image_memory: vk::PfnVkBindImageMemory,
-    pub get_memory_fd: vk::PfnVkGetMemoryFdKHR,
-    pub create_command_pool: vk::PfnVkCreateCommandPool,
-    pub destroy_command_pool: vk::PfnVkDestroyCommandPool,
-    pub allocate_command_buffers: vk::PfnVkAllocateCommandBuffers,
-    pub reset_command_buffer: vk::PfnVkResetCommandBuffer,
-    pub begin_command_buffer: vk::PfnVkBeginCommandBuffer,
-    pub end_command_buffer: vk::PfnVkEndCommandBuffer,
-    pub cmd_pipeline_barrier: vk::PfnVkCmdPipelineBarrier,
-    pub cmd_copy_image: vk::PfnVkCmdCopyImage,
-    pub queue_submit: vk::PfnVkQueueSubmit,
-    pub create_fence: vk::PfnVkCreateFence,
-    pub destroy_fence: vk::PfnVkDestroyFence,
-    pub reset_fences: vk::PfnVkResetFences,
-    pub get_fence_status: vk::PfnVkGetFenceStatus,
-    pub get_fence_fd: Option<vk::PfnVkGetFenceFdKHR>,
-    pub create_semaphore: vk::PfnVkCreateSemaphore,
-    pub destroy_semaphore: vk::PfnVkDestroySemaphore,
-    pub device_wait_idle: vk::PfnVkDeviceWaitIdle,
-}
+pub(crate) use peerparty_vk_proto::vk_dispatch::VkCaptureDeviceFns as CaptureFuncs;
 
 /// Swapchain metadata recorded at `vkCreateSwapchainKHR`.
 pub(crate) struct SwapchainMeta {
