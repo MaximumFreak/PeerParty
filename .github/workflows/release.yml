@@ -73,6 +73,7 @@ jobs:
               if ($LASTEXITCODE -eq 0) {
                 throw "Tag '$tag' already exists; pick a new version or prerelease number."
               }
+              $global:LASTEXITCODE = 0
             }
           }
           $makeLatest = ($env:EVENT_NAME -eq "workflow_dispatch") -and ($env:INPUT_MAKE_LATEST -eq "true")
