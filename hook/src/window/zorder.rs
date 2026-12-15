@@ -99,11 +99,10 @@ crate::sys::ffi::ffi_fn! {
         let is_contained = contained(h).is_some();
         let cmd = if is_contained {
             let kept = kept_show(cmd);
-            if kept != cmd {
-                static TOLD: AtomicUsize = AtomicUsize::new(0);
-                if TOLD.fetch_add(1, Ordering::Relaxed) < 3 {
-                    log!("window: the game's ShowWindow({cmd}) on its window is shown without minimizing, maximizing or taking the foreground ({kept})");
-                }
+            if kept != cmd && STATE.told_show_clamped.fetch_add(1, Ordering::Relaxed) < 3 {
+                log!(
+                    "window: the game's ShowWindow({cmd}) on its window is shown without minimizing, maximizing or taking the foreground ({kept})"
+                );
             }
             kept
         } else {
@@ -199,8 +198,7 @@ pub(super) fn hand_foreground_on_leaving(h: isize, destroying: bool) {
         Some(f) => unsafe { f.call(comp) != 0 },
         None => unsafe { SetForegroundWindow(comp as HWND) != 0 },
     };
-    static TOLD: AtomicUsize = AtomicUsize::new(0);
-    if TOLD.fetch_add(1, Ordering::Relaxed) < 5 {
+    if STATE.told_foreground_taken.fetch_add(1, Ordering::Relaxed) < 5 {
         log!(
             "window: the game takes its window 0x{h:x} away while it's in front ({}): {}",
             if destroying {
@@ -471,8 +469,7 @@ pub(super) fn place_other_created(
 /// was put over its own pane.
 pub(super) fn told_other_placed(h: isize, from: (i32, i32), to: (i32, i32), is_dlg: bool) {
     if is_dlg {
-        static TOLD_DLG: AtomicUsize = AtomicUsize::new(0);
-        if TOLD_DLG.fetch_add(1, Ordering::Relaxed) < 5 {
+        if STATE.told_dialog_placed.fetch_add(1, Ordering::Relaxed) < 5 {
             log!(
                 "window: the game placed its dialog/splash 0x{h:x} at ({}, {}): put at ({}, {}), over its own pane",
                 from.0,
@@ -483,8 +480,7 @@ pub(super) fn told_other_placed(h: isize, from: (i32, i32), to: (i32, i32), is_d
         }
         return;
     }
-    static TOLD: AtomicUsize = AtomicUsize::new(0);
-    if TOLD.fetch_add(1, Ordering::Relaxed) < 5 {
+    if STATE.told_other_placed.fetch_add(1, Ordering::Relaxed) < 5 {
         log!(
             "window: the game placed its other window 0x{h:x} (not the one in the pane, such as a splash screen) at ({}, {}) on the screen it's told of: put at ({}, {}), over its own pane",
             from.0,

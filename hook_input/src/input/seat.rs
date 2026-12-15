@@ -296,7 +296,7 @@ pub(super) fn replay_opening(out: *mut u8) {
 /// pad, then lost it when the overlay closed and was left with no controller.
 pub(super) fn seat() -> Option<InputSnapshot> {
     #[cfg(test)]
-    if TEST_POLICY.lock().is_some() {
+    if test_policy().lock().is_some() {
         return None;
     }
     let seen = seat_status();
@@ -401,7 +401,7 @@ pub fn steam_input_held(
         Policy::BlockAll => true,
         Policy::Virtual(snap) => {
             first_use(
-                &API_USAGE.steam_input,
+                &GLOBALS.api_usage.steam_input,
                 "Steam Input actions (its own controllers only)",
             );
             if !snap.any_pad_connected() {

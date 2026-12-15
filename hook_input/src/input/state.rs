@@ -45,9 +45,21 @@ impl InputApiUsage {
             steam_input: AtomicBool::new(false),
         }
     }
-}
 
-pub(super) static API_USAGE: InputApiUsage = InputApiUsage::new();
+    #[cfg(test)]
+    pub(super) fn reset_for_test(&self) {
+        self.xinput.store(false, Ordering::Relaxed);
+        self.raw_hid.store(false, Ordering::Relaxed);
+        self.raw_buffer.store(false, Ordering::Relaxed);
+        self.dinput.store(false, Ordering::Relaxed);
+        self.wgi.store(false, Ordering::Relaxed);
+        self.wgi_raw.store(false, Ordering::Relaxed);
+        self.gameinput.store(false, Ordering::Relaxed);
+        self.winmm.store(false, Ordering::Relaxed);
+        self.wgi_other.store(false, Ordering::Relaxed);
+        self.steam_input.store(false, Ordering::Relaxed);
+    }
+}
 
 /// Installed XInput export detours across all loaded `xinput*.dll` variants.
 pub(super) struct XInputDetours {
@@ -137,8 +149,6 @@ impl InputDetours {
         }
     }
 }
-
-pub(super) static DETOURS: InputDetours = InputDetours::new();
 
 /// Claimed `Shift+<vk>` overlay hotkeys (`HostMsg::Hotkeys`) and per-path suppression latches.
 pub(super) struct OverlayHotkeyState {
@@ -246,8 +256,6 @@ impl OverlayHotkeyState {
     }
 }
 
-pub(super) static OVERLAY_HOTKEYS: OverlayHotkeyState = OverlayHotkeyState::new();
-
 /// Per-overlay-opening counters and edge detectors for input held back vs. input that
 /// reached the game while the overlay was visible.
 pub(super) struct OverlayHoldCounters {
@@ -316,8 +324,6 @@ impl OverlayHoldCounters {
         let _ = self.take_reached();
     }
 }
-
-pub(super) static OVERLAY_HOLD: OverlayHoldCounters = OverlayHoldCounters::new();
 
 /// Snapshot of 30-second XInput diagnostic counters taken by `log_summary`.
 pub(super) struct XInputDiagnostics {
@@ -413,8 +419,6 @@ impl XInputRuntimeState {
     }
 }
 
-pub(super) static XINPUT_STATE: XInputRuntimeState = XInputRuntimeState::new();
-
 /// Lock-free Raw Input & WinMM counters and cloaked standby handle state.
 pub(super) struct RawCounters {
     /// Cloaked Raw Input `&IG_` anchor handle exposed while in Standby (0 when none).
@@ -450,8 +454,6 @@ impl RawCounters {
         self.standby_raw_handle.swap(0, Ordering::Relaxed)
     }
 }
-
-pub(super) static RAW_COUNTERS: RawCounters = RawCounters::new();
 
 /// Generation-stamped session lifecycle coordinator for transient per-session input state.
 ///
@@ -544,4 +546,77 @@ impl SessionLifecycle {
     }
 }
 
-pub(super) static SESSION: SessionLifecycle = SessionLifecycle::new();
+/// Consolidated root state for lock-free input hooks, counters, hotkeys, and session lifecycle.
+///
+/// Lock discipline:
+/// - Every field is lock-free (`Atomic*` or write-once `OnceLock` detours); no mutexes are
+///   held on hot input paths, so re-entrant Win32/COM callbacks cannot deadlock.
+pub(super) struct InputGlobals {
+    pub(super) api_usage: InputApiUsage,
+    pub(super) detours: InputDetours,
+    pub(super) overlay_hotkeys: OverlayHotkeyState,
+    pub(super) overlay_hold: OverlayHoldCounters,
+    pub(super) xinput: XInputRuntimeState,
+    pub(super) raw_counters: RawCounters,
+    pub(super) session: SessionLifecycle,
+}
+
+impl InputGlobals {
+    pub(super) const fn new() -> Self {
+        Self {
+            api_usage: InputApiUsage::new(),
+            detours: InputDetours::new(),
+            overlay_hotkeys: OverlayHotkeyState::new(),
+            overlay_hold: OverlayHoldCounters::new(),
+            xinput: XInputRuntimeState::new(),
+            raw_counters: RawCounters::new(),
+            session: SessionLifecycle::new(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn reset_for_test(&self) {
+        self.api_usage.reset_for_test();
+        self.overlay_hotkeys.set(&[]);
+        self.overlay_hold.reset_transient();
+        let _ = self.xinput.take_diagnostics();
+        self.xinput.pad0_at_ms.store(0, Ordering::Relaxed);
+        self.xinput.reset_transient();
+        let _ = self.raw_counters.take_diagnostics();
+        self.raw_counters.clear_standby_handle();
+        self.session.active.store(false, Ordering::Release);
+        self.session.shm_generation.store(0, Ordering::Release);
+        self.session.reset_epoch.store(0, Ordering::Release);
+    }
+}
+
+pub(super) static GLOBALS: InputGlobals = InputGlobals::new();
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn input_globals_reset_for_test_clears_mutable_state() {
+        let g = InputGlobals::new();
+        g.api_usage.xinput.store(true, Ordering::Relaxed);
+        g.overlay_hotkeys.set(&[0x41]);
+        g.overlay_hold.held_xinput.store(7, Ordering::Relaxed);
+        g.xinput.calls.store(9, Ordering::Relaxed);
+        g.xinput.was_standby.store(true, Ordering::Relaxed);
+        g.raw_counters
+            .standby_raw_handle
+            .store(0x55, Ordering::Relaxed);
+        g.session.bump_epoch();
+
+        g.reset_for_test();
+
+        assert!(!g.api_usage.xinput.load(Ordering::Relaxed));
+        assert!(!g.overlay_hotkeys.has_any());
+        assert_eq!(g.overlay_hold.held_xinput.load(Ordering::Relaxed), 0);
+        assert_eq!(g.xinput.calls.load(Ordering::Relaxed), 0);
+        assert!(!g.xinput.was_standby.load(Ordering::Relaxed));
+        assert_eq!(g.raw_counters.standby_raw_handle.load(Ordering::Relaxed), 0);
+        assert_eq!(g.session.reset_epoch(), 0);
+    }
+}

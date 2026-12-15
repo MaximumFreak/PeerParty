@@ -15,7 +15,7 @@ use super::pack::{
     apply_keyboard_state, buttons_down, keep_events, pack, pack_keyboard, pack_mouse_state,
 };
 use super::state::{COUNTERS, DETOURS, Kind, STATE, What, dev, remove_dev, unbind_dev, update_dev};
-use crate::input::{API_USAGE, Policy, device, first_use, policy, shm, topology};
+use crate::input::{GLOBALS, Policy, device, first_use, policy, shm, topology};
 use crate::log;
 
 pub(super) fn dev_state(i: usize, this: usize, size: u32, out: *mut u8) -> i32 {
@@ -109,7 +109,7 @@ pub(super) fn dev_state(i: usize, this: usize, size: u32, out: *mut u8) -> i32 {
                 Policy::Virtual(snap) => {
                     COUNTERS.reads.fetch_add(1, Ordering::Relaxed);
                     first_use(
-                        &API_USAGE.dinput,
+                        &GLOBALS.api_usage.dinput,
                         "DirectInput joysticks (its own reads as it is; one carries its controller, the others rest)",
                     );
                     match joystick(&d, &snap, buttons_down(&f, buf)) {

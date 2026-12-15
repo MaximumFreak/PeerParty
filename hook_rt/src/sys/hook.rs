@@ -20,14 +20,42 @@ pub struct CallObserver {
     pub check_bypass: fn(&str, usize) -> Option<String>,
 }
 
-static CALL_OBSERVER: OnceLock<CallObserver> = OnceLock::new();
+/// Consolidated process-global hooking runtime state.
+///
+/// Lock discipline:
+/// - `hook_lock` serializes detour/IAT patching and thread freezing. Acquire `hook_lock`
+///   before `arena` or `swapped`; never acquire `hook_lock` while holding either.
+/// - Never call Windows loader APIs (`GetProcAddress`, `LoadLibrary*`) while holding `hook_lock`.
+/// - `call_observer` is write-once (`OnceLock`) and read lock-free on every logged export call.
+struct HookRuntimeState {
+    call_observer: OnceLock<CallObserver>,
+    hook_lock: Mutex<()>,
+    arena: Mutex<Arena>,
+    swapped: LazyLock<Mutex<HashMap<(usize, String), usize>>>,
+}
+
+impl HookRuntimeState {
+    const fn new() -> Self {
+        Self {
+            call_observer: OnceLock::new(),
+            hook_lock: Mutex::new(()),
+            arena: Mutex::new(Arena { chunks: Vec::new() }),
+            swapped: LazyLock::new(Mutex::default),
+        }
+    }
+
+    #[cfg(test)]
+    fn reset_swapped_for_test(&self) {
+        crate::sys::lock(&self.swapped).clear();
+    }
+}
+
+static STATE: HookRuntimeState = HookRuntimeState::new();
 
 /// Registers the host hook's per-call observer (SDK call tracking and bypass gap checks).
 pub fn set_call_observer(observer: CallObserver) {
-    let _ = CALL_OBSERVER.set(observer);
+    let _ = STATE.call_observer.set(observer);
 }
-
-static HOOK_LOCK: Mutex<()> = Mutex::new(());
 
 /// Runs `f` (which must not allocate, lock or log: a paused thread may hold the heap or
 /// a lock) with every other thread of the process paused, none of them with its next
@@ -164,8 +192,6 @@ fn inside(thread: windows_sys::Win32::Foundation::HANDLE, at: usize) -> bool {
     (at..at.saturating_add(32)).contains(&ip)
 }
 
-static ARENA: Mutex<Arena> = Mutex::new(Arena { chunks: Vec::new() });
-
 #[cfg(test)]
 thread_local! {
     static LAST_ARGS: std::cell::Cell<[usize; 7]> = const { std::cell::Cell::new([0; 7]) };
@@ -237,7 +263,7 @@ pub fn with_lock<R>(f: impl FnOnce() -> R) -> R {
 /// OS/Wine loader lock, so callers must never invoke loader APIs (`GetModuleHandle*`,
 /// `GetProcAddress`, `LoadLibrary*`) while holding `HOOK_LOCK`.
 pub fn hook_lock() -> std::sync::MutexGuard<'static, ()> {
-    crate::sys::lock(&HOOK_LOCK)
+    crate::sys::lock(&STATE.hook_lock)
 }
 
 /// Hooks every code export except `skip` (already typed-hooked) and anti-cheat
@@ -250,12 +276,10 @@ pub fn install(exports: &[Export], skip: &HashSet<usize>, swapped: Option<usize>
 }
 
 /// (SDK base, export name) -> its call-logging stub, for SDKs logged through the swap.
-static SWAPPED: LazyLock<Mutex<HashMap<(usize, String), usize>>> = LazyLock::new(Mutex::default);
-
 /// The call-logging stub of export `name` of the SDK at `base`, when its calls are
 /// logged through the swap.
 pub fn stub_for(base: usize, name: &str) -> Option<usize> {
-    crate::sys::lock(&SWAPPED)
+    crate::sys::lock(&STATE.swapped)
         .get(&(base, name.to_string()))
         .copied()
 }
@@ -312,7 +336,7 @@ fn install_locked(exports: &[Export], skip: &HashSet<usize>, swapped: Option<usi
         };
         if let Some(base) = swapped {
             unsafe { stub_w.add(tramp_off).cast::<usize>().write_unaligned(addr) };
-            let mut map = crate::sys::lock(&SWAPPED);
+            let mut map = crate::sys::lock(&STATE.swapped);
             for n in names {
                 map.insert((base, n.clone()), stub as usize);
             }
@@ -384,7 +408,7 @@ fn leak_cstr(name: &str) -> *const u8 {
 /// address's offset in it).
 fn place_stub(name: *const u8) -> Option<(*mut u8, *mut u8, usize)> {
     let (bytes, tramp_off) = stub_bytes(name as usize, on_enter as *const () as usize);
-    let mut arena = crate::sys::lock(&ARENA);
+    let mut arena = crate::sys::lock(&STATE.arena);
     let need = (bytes.len() + 15) & !15;
     let last_ok = arena
         .chunks
@@ -533,7 +557,7 @@ unsafe extern "C" fn on_enter(
             return;
         }
         let text = unsafe { CStr::from_ptr(name.cast()) }.to_string_lossy();
-        if let Some(obs) = CALL_OBSERVER.get() {
+        if let Some(obs) = STATE.call_observer.get() {
             (obs.on_call)(&text);
         }
         #[cfg(test)]
@@ -550,7 +574,8 @@ unsafe extern "C" fn on_enter(
                 log!("call {text} n={n} {extra}");
             }
         });
-        if let Some(method) = CALL_OBSERVER
+        if let Some(method) = STATE
+            .call_observer
             .get()
             .and_then(|obs| (obs.check_bypass)(&text, a1))
         {
@@ -1125,5 +1150,20 @@ mod tests {
     #[test]
     fn wx_block_rejects_zero_size() {
         assert!(wx_block(0).is_none());
+    }
+
+    #[test]
+    fn reset_swapped_for_test_clears_swapped_table() {
+        let _g = hook_lock();
+        crate::sys::lock(&STATE.swapped).insert((0xdead_beef, "test_export".to_string()), 0x1234);
+        assert!(
+            crate::sys::lock(&STATE.swapped)
+                .contains_key(&(0xdead_beef, "test_export".to_string()))
+        );
+        STATE.reset_swapped_for_test();
+        assert!(
+            !crate::sys::lock(&STATE.swapped)
+                .contains_key(&(0xdead_beef, "test_export".to_string()))
+        );
     }
 }

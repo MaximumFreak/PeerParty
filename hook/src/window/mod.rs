@@ -265,15 +265,20 @@ const MAX_CONTAINED_TRACKED: usize = 32;
 /// tracking, and one-shot user32/DPI initialization.
 ///
 /// Lock discipline:
-/// - `spec` and `contained_at_create` are independent leaf mutexes
-///   (`peerparty_core::sync::Mutex`); never hold both at once, and never hold either across
-///   Win32 calls, `RAW_DEVNOTIFY_HWNDS`, or graphics/input subsystem locks.
+/// - `spec`, `contained_at_create`, `wrapped`, and `raw_devnotify_hwnds` are independent
+///   leaf mutexes (`peerparty_core::sync::Mutex`); never hold more than one at once, and
+///   never hold any of them across Win32 calls or graphics/input subsystem locks.
 /// - `viewport_active`, `focus_spoof`, `primary_hwnd`, `primary_drawn`,
-///   `raw_sinks_upgraded`, and `told_display_mode` are lock-free atomics preserving the
-///   existing `Relaxed`/`Acquire`/`Release`/`AcqRel` fast paths on every window message.
-/// - `install` and `dpi_done` are `Once` guards for one-shot hook and DPI setup.
+///   `raw_sinks_upgraded`, `told_display_mode`, and the one-shot/throttled log counters
+///   are lock-free atomics preserving the existing fast paths on every window message.
+/// - `install`, `dpi_done`, and `devnotify_tx` are one-shot `Once`/`OnceLock` guards.
 pub(super) struct WindowState {
     pub(super) told_display_mode: AtomicBool,
+    pub(super) told_focus_suppressed: AtomicBool,
+    pub(super) told_show_clamped: AtomicUsize,
+    pub(super) told_foreground_taken: AtomicUsize,
+    pub(super) told_dialog_placed: AtomicUsize,
+    pub(super) told_other_placed: AtomicUsize,
     pub(super) raw_sinks_upgraded: AtomicBool,
     install: Once,
     dpi_done: Once,
@@ -287,6 +292,14 @@ pub(super) struct WindowState {
     /// created after an earlier hidden helper window takes over `primary_hwnd` as soon as it
     /// is configured, shown, or brought to the foreground (before its first rendered frame).
     contained_at_create: Mutex<Vec<usize>>,
+    /// Every focus-wrapped game window, until it is destroyed (`WM_NCDESTROY`).
+    wrapped: Mutex<Vec<focus::Wrapped>>,
+    /// HWNDs that registered `RIDEV_DEVNOTIFY` for HID gamepads/joysticks via
+    /// `RegisterRawInputDevices`, so `notify_devices_changed` can synthesize
+    /// `WM_INPUT_DEVICE_CHANGE` (`GIDC_ARRIVAL` / `GIDC_REMOVAL`).
+    pub(super) raw_devnotify_hwnds: Mutex<Vec<usize>>,
+    /// Worker-thread channel delivering pointer-carrying `WM_DEVICECHANGE` messages.
+    devnotify_tx: OnceLock<Option<Mutex<std::sync::mpsc::Sender<device::DeviceNotifyJob>>>>,
     pub(super) spec: Mutex<Option<InstanceSpec>>,
 }
 
@@ -294,6 +307,11 @@ impl WindowState {
     const fn new() -> Self {
         Self {
             told_display_mode: AtomicBool::new(false),
+            told_focus_suppressed: AtomicBool::new(false),
+            told_show_clamped: AtomicUsize::new(0),
+            told_foreground_taken: AtomicUsize::new(0),
+            told_dialog_placed: AtomicUsize::new(0),
+            told_other_placed: AtomicUsize::new(0),
             raw_sinks_upgraded: AtomicBool::new(false),
             install: Once::new(),
             dpi_done: Once::new(),
@@ -302,8 +320,30 @@ impl WindowState {
             primary_hwnd: AtomicUsize::new(0),
             primary_drawn: AtomicBool::new(false),
             contained_at_create: Mutex::new(Vec::new()),
+            wrapped: Mutex::new(Vec::new()),
+            raw_devnotify_hwnds: Mutex::new(Vec::new()),
+            devnotify_tx: OnceLock::new(),
             spec: Mutex::new(None),
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn reset_for_test(&self) {
+        self.told_display_mode.store(false, Ordering::Relaxed);
+        self.told_focus_suppressed.store(false, Ordering::Relaxed);
+        self.told_show_clamped.store(0, Ordering::Relaxed);
+        self.told_foreground_taken.store(0, Ordering::Relaxed);
+        self.told_dialog_placed.store(0, Ordering::Relaxed);
+        self.told_other_placed.store(0, Ordering::Relaxed);
+        self.raw_sinks_upgraded.store(false, Ordering::Relaxed);
+        self.viewport_active.store(false, Ordering::Relaxed);
+        self.focus_spoof.store(false, Ordering::Relaxed);
+        self.primary_hwnd.store(0, Ordering::Relaxed);
+        self.primary_drawn.store(false, Ordering::Relaxed);
+        self.contained_at_create.lock().clear();
+        self.wrapped.lock().clear();
+        self.raw_devnotify_hwnds.lock().clear();
+        *self.spec.lock() = None;
     }
 }
 
@@ -455,7 +495,7 @@ fn forget_window(hwnd: usize) {
         }
     });
     crate::sys::lock(&STATE.contained_at_create).retain(|&x| x != hwnd);
-    RAW_DEVNOTIFY_HWNDS.lock().retain(|&x| x != hwnd);
+    STATE.raw_devnotify_hwnds.lock().retain(|&x| x != hwnd);
     if STATE
         .primary_hwnd
         .compare_exchange(hwnd, 0, Ordering::Relaxed, Ordering::Relaxed)

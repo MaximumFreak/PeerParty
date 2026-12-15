@@ -6,9 +6,7 @@ use std::sync::atomic::Ordering;
 use peerparty_protocol::input_shm::VirtualPad;
 use retour::GenericDetour;
 
-use super::super::{
-    API_USAGE, Policy, first_use, policy, real_xinput_vibrate, seat_stamp, topology,
-};
+use super::super::{GLOBALS, Policy, first_use, policy, real_xinput_vibrate, seat_stamp, topology};
 use super::abi::{GamepadReading, Vibration};
 use super::state::{STATE, assign_multi_gamepad, nav_one, own_pad, own_pad_at, stamp, the_one};
 use crate::log;
@@ -98,7 +96,7 @@ crate::sys::ffi::ffi_fn! {
             Policy::Virtual(snap) => {
                 STATE.counters.reads.fetch_add(1, Ordering::Relaxed);
                 first_use(
-                    &API_USAGE.wgi,
+                    &GLOBALS.api_usage.wgi,
                     "Windows.Gaming.Input gamepads (its own controllers, the others at rest)",
                 );
                 let buf = unsafe { &mut *(out as *mut [u8; 64]) };
@@ -287,7 +285,7 @@ fn at_rest(
         };
         if hold {
             first_use(
-                &API_USAGE.wgi_other,
+                &GLOBALS.api_usage.wgi_other,
                 "Windows.Gaming.Input arcade sticks, flight sticks or wheels (held at rest when not assigned to this copy)",
             );
             rest(out);

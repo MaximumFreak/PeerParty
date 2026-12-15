@@ -49,7 +49,7 @@ crate::sys::ffi::ffi_fn! {
             return;
         }
         super::super::first_use(
-            &super::super::API_USAGE.gameinput,
+            &super::super::GLOBALS.api_usage.gameinput,
             "GameInput controllers (its own device's callbacks and readings only)",
         );
         hook_rumble(device);

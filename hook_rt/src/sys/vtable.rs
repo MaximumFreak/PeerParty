@@ -164,10 +164,31 @@ pub unsafe fn exec_block(n: usize, each: usize, code: impl Fn(usize) -> Vec<u8>)
     p as usize
 }
 
+/// Consolidated executable stub allocations for vtable forwarding and noting stubs.
+///
+/// Lock discipline:
+/// - `forward_base` is a write-once `OnceLock` populated on first stub request.
+/// - `note_blocks` is a leaf mutex guarding per-callback executable stub pages; never
+///   acquire other subsystem locks while holding it.
+struct VtableState {
+    forward_base: OnceLock<usize>,
+    note_blocks: peerparty_core::sync::Mutex<Vec<(usize, usize)>>,
+}
+
+impl VtableState {
+    const fn new() -> Self {
+        Self {
+            forward_base: OnceLock::new(),
+            note_blocks: peerparty_core::sync::Mutex::new(Vec::new()),
+        }
+    }
+}
+
+static STATE: VtableState = VtableState::new();
+
 /// Every slot's forwarding stub, in one executable block.
 fn stubs() -> Option<usize> {
-    static BASE: OnceLock<usize> = OnceLock::new();
-    let base = *BASE.get_or_init(|| unsafe {
+    let base = *STATE.forward_base.get_or_init(|| unsafe {
         exec_block(MAX_SLOTS, STUB, |i| {
             let disp = ((i * size_of::<usize>()) as u32).to_le_bytes();
             #[cfg(target_arch = "x86_64")]
@@ -263,10 +284,9 @@ const NOTE_STUB: usize = 128;
 /// Every slot's noting stub for `note`, in one executable block per note (a game asks
 /// for one; a test process may ask for more).
 fn note_stubs(note: Note) -> Option<usize> {
-    static BLOCKS: OnceLock<peerparty_core::sync::Mutex<Vec<(usize, usize)>>> = OnceLock::new();
     let base = stubs()?;
     let f = note as usize;
-    let mut blocks = BLOCKS.get_or_init(Default::default).lock();
+    let mut blocks = STATE.note_blocks.lock();
     if let Some(&(_, block)) = blocks.iter().find(|&&(n, _)| n == f) {
         return Some(block);
     }

@@ -1,9 +1,9 @@
 use super::*;
 
 /// A key-state path answered `vkey` as `down`: whether that's a press during this opening
-/// (`OVERLAY_HOLD.key_seen_up`; path 0 `GetAsyncKeyState`, 1 `GetKeyState`, 2 `GetKeyboardState`).
+/// (`GLOBALS.overlay_hold.key_seen_up`; path 0 `GetAsyncKeyState`, 1 `GetKeyState`, 2 `GetKeyboardState`).
 pub(super) fn key_pressed(path: usize, vkey: usize, down: bool) -> bool {
-    let Some(seen) = OVERLAY_HOLD.key_seen_up[path].get(vkey) else {
+    let Some(seen) = GLOBALS.overlay_hold.key_seen_up[path].get(vkey) else {
         return false;
     };
     if down {
@@ -16,7 +16,10 @@ pub(super) fn key_pressed(path: usize, vkey: usize, down: bool) -> bool {
 /// A `GetAsyncKeyState` or `GetKeyState` answer that went to the game while the overlay showed.
 pub(super) fn note_key_answer(path: usize, vkey: i32, answer: i16) {
     if overlay::visible() && usize::try_from(vkey).is_ok_and(|k| key_pressed(path, k, answer < 0)) {
-        OVERLAY_HOLD.reached_keys.fetch_add(1, Ordering::Relaxed);
+        GLOBALS
+            .overlay_hold
+            .reached_keys
+            .fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -27,9 +30,15 @@ pub(super) fn note_cursor_answer(x: i32, y: i32) {
         return;
     }
     let now = u64::from(x as u32) | (u64::from(y as u32) << 32);
-    let before = OVERLAY_HOLD.reached_cursor_at.swap(now, Ordering::Relaxed);
+    let before = GLOBALS
+        .overlay_hold
+        .reached_cursor_at
+        .swap(now, Ordering::Relaxed);
     if before != u64::MAX && before != now {
-        OVERLAY_HOLD.reached_cursor.fetch_add(1, Ordering::Relaxed);
+        GLOBALS
+            .overlay_hold
+            .reached_cursor
+            .fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -40,7 +49,7 @@ pub(super) fn hook_kbm() -> usize {
     let mut n = 0;
     if let Some(a) = proc_addr(m, c"GetAsyncKeyState".as_ptr().cast()) {
         n += arm_once(
-            &DETOURS.kbm.async_key,
+            &GLOBALS.detours.kbm.async_key,
             a,
             async_key_state as GetAsyncKeyStateFn,
             "GetAsyncKeyState",
@@ -48,7 +57,7 @@ pub(super) fn hook_kbm() -> usize {
     }
     if let Some(a) = proc_addr(m, c"GetKeyState".as_ptr().cast()) {
         n += arm_once(
-            &DETOURS.kbm.key_state,
+            &GLOBALS.detours.kbm.key_state,
             a,
             key_state as GetKeyStateFn,
             "GetKeyState",
@@ -56,7 +65,7 @@ pub(super) fn hook_kbm() -> usize {
     }
     if let Some(a) = proc_addr(m, c"GetKeyboardState".as_ptr().cast()) {
         n += arm_once(
-            &DETOURS.kbm.keyboard_state,
+            &GLOBALS.detours.kbm.keyboard_state,
             a,
             keyboard_state as GetKeyboardStateFn,
             "GetKeyboardState",
@@ -64,7 +73,7 @@ pub(super) fn hook_kbm() -> usize {
     }
     if let Some(a) = proc_addr(m, c"GetCursorPos".as_ptr().cast()) {
         n += arm_once(
-            &DETOURS.kbm.cursor_pos,
+            &GLOBALS.detours.kbm.cursor_pos,
             a,
             cursor_pos as GetCursorPosFn,
             "GetCursorPos",
@@ -184,7 +193,7 @@ enum KbmPolicy {
 /// ~560-byte `InputSnapshot` + `MultiPadsBlock` + seat hashing on 256-VK polling loops.
 fn kbm_policy() -> KbmPolicy {
     #[cfg(test)]
-    if let Some(p) = *TEST_POLICY.lock() {
+    if let Some(p) = *test_policy().lock() {
         return match p {
             Policy::PassThrough => KbmPolicy::PassThrough,
             Policy::BlockAll => KbmPolicy::BlockAll,
@@ -232,13 +241,13 @@ crate::sys::ffi::ffi_fn! {
                 if suppress_key_state_hotkey(vkey, real_shift_down) {
                     return 0;
                 }
-                DETOURS.kbm.async_key.get().map_or(0, |h| unsafe { h.call(vkey) })
+                GLOBALS.detours.kbm.async_key.get().map_or(0, |h| unsafe { h.call(vkey) })
             }
             KbmPolicy::BlockAll => {
                 if shm::attached() || suppress_key_state_hotkey(vkey, real_shift_down) {
                     0
                 } else {
-                    let answer = DETOURS.kbm.async_key.get().map_or(0, |h| unsafe { h.call(vkey) });
+                    let answer = GLOBALS.detours.kbm.async_key.get().map_or(0, |h| unsafe { h.call(vkey) });
                     note_key_answer(0, vkey, answer);
                     answer
                 }
@@ -266,7 +275,8 @@ pub(super) fn toggle_of(vkey: i32) -> i16 {
     if !matches!(vkey, 0x14 | 0x90 | 0x91) {
         return 0;
     }
-    DETOURS
+    GLOBALS
+        .detours
         .kbm
         .key_state
         .get()
@@ -284,13 +294,13 @@ crate::sys::ffi::ffi_fn! {
                 if suppress_key_state_hotkey(vkey, real_shift_down) {
                     return 0;
                 }
-                DETOURS.kbm.key_state.get().map_or(0, |h| unsafe { h.call(vkey) })
+                GLOBALS.detours.kbm.key_state.get().map_or(0, |h| unsafe { h.call(vkey) })
             }
             KbmPolicy::BlockAll => {
                 if shm::attached() || suppress_key_state_hotkey(vkey, real_shift_down) {
                     toggle_of(vkey)
                 } else {
-                    let answer = DETOURS.kbm.key_state.get().map_or(0, |h| unsafe { h.call(vkey) });
+                    let answer = GLOBALS.detours.kbm.key_state.get().map_or(0, |h| unsafe { h.call(vkey) });
                     note_key_answer(1, vkey, answer);
                     answer
                 }
@@ -319,17 +329,15 @@ fn mask_keyboard_state_hotkeys(buf: &mut [u8], shift_down: impl FnOnce() -> bool
     if !has_overlay_hotkeys() || buf.len() < 256 {
         return;
     }
-    let any_hotkey_down = buf
-        .iter()
-        .enumerate()
-        .take(256)
-        .any(|(vk, &b)| (b & 0x80) != 0 && OVERLAY_HOTKEYS.claimed[vk].load(Ordering::Relaxed));
+    let any_hotkey_down = buf.iter().enumerate().take(256).any(|(vk, &b)| {
+        (b & 0x80) != 0 && GLOBALS.overlay_hotkeys.claimed[vk].load(Ordering::Relaxed)
+    });
     if !any_hotkey_down {
         return;
     }
     if ((buf[0x10] | buf[0xA0] | buf[0xA1]) & 0x80) != 0 || shift_down() {
         for (vk, slot) in buf.iter_mut().enumerate().take(256) {
-            if OVERLAY_HOTKEYS.claimed[vk].load(Ordering::Relaxed) {
+            if GLOBALS.overlay_hotkeys.claimed[vk].load(Ordering::Relaxed) {
                 *slot &= !0x80;
             }
         }
@@ -343,7 +351,7 @@ crate::sys::ffi::ffi_fn! {
         }
         match policy() {
             Policy::PassThrough => {
-                let rc = DETOURS.kbm.keyboard_state.get().map_or(0, |h| unsafe { h.call(out) });
+                let rc = GLOBALS.detours.kbm.keyboard_state.get().map_or(0, |h| unsafe { h.call(out) });
                 if rc != 0 {
                     mask_keyboard_state_hotkeys(unsafe { std::slice::from_raw_parts_mut(out, 256) }, real_shift_down);
                 }
@@ -357,7 +365,7 @@ crate::sys::ffi::ffi_fn! {
                     }
                     1
                 } else {
-                    let rc = DETOURS.kbm.keyboard_state.get().map_or(0, |h| unsafe { h.call(out) });
+                    let rc = GLOBALS.detours.kbm.keyboard_state.get().map_or(0, |h| unsafe { h.call(out) });
                     if rc != 0 {
                         let buf = unsafe { std::slice::from_raw_parts_mut(out, 256) };
                         mask_keyboard_state_hotkeys(buf, real_shift_down);
@@ -365,7 +373,10 @@ crate::sys::ffi::ffi_fn! {
                             // Every key's state is followed; the call counts once at most.
                             let pressed = buf.iter().enumerate().fold(false, |any, (vk, b)| key_pressed(2, vk, b & 0x80 != 0) | any);
                             if pressed {
-                                OVERLAY_HOLD.reached_keys.fetch_add(1, Ordering::Relaxed);
+                                GLOBALS
+            .overlay_hold
+            .reached_keys
+            .fetch_add(1, Ordering::Relaxed);
                             }
                         }
                     }
@@ -400,7 +411,7 @@ pub(super) const OFF_WINDOW: (i32, i32) = (-32000, -32000);
 
 /// Calls the real (unhooked) Win32 `GetCursorPos` directly.
 pub(super) fn real_cursor_pos(pt: *mut POINT) -> i32 {
-    match DETOURS.kbm.cursor_pos.get() {
+    match GLOBALS.detours.kbm.cursor_pos.get() {
         Some(h) => unsafe { h.call(pt) },
         None => unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(pt) },
     }
@@ -439,7 +450,7 @@ crate::sys::ffi::ffi_fn! {
             }
             return 1;
         }
-        let rc = DETOURS.kbm.cursor_pos.get().map_or(0, |h| unsafe { h.call(pt) });
+        let rc = GLOBALS.detours.kbm.cursor_pos.get().map_or(0, |h| unsafe { h.call(pt) });
         if block_all && rc != 0 && !pt.is_null() {
             let at = unsafe { *pt };
             note_cursor_answer(at.x, at.y);

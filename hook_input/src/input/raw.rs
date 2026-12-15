@@ -14,12 +14,14 @@ pub(super) fn note_raw_reached(kind: u32, report: &[u8], header: usize) {
                 && u16::from_le_bytes([report[header + 2], report[header + 3]]) & RI_KEY_BREAK
                     == 0 =>
         {
-            OVERLAY_HOLD
+            GLOBALS
+                .overlay_hold
                 .reached_raw_keys
                 .fetch_add(1, Ordering::Relaxed);
         }
         RIM_TYPEMOUSE if raw_mouse_input(report, header) => {
-            OVERLAY_HOLD
+            GLOBALS
+                .overlay_hold
                 .reached_raw_mouse
                 .fetch_add(1, Ordering::Relaxed);
         }
@@ -47,7 +49,7 @@ pub(super) fn hook_raw_input() -> usize {
     let mut n = 0;
     if let Some(a) = proc_addr(m, c"GetRawInputData".as_ptr().cast()) {
         n += arm_once(
-            &DETOURS.raw.data,
+            &GLOBALS.detours.raw.data,
             a,
             raw_input_data as GetRawInputData,
             "GetRawInputData",
@@ -55,7 +57,7 @@ pub(super) fn hook_raw_input() -> usize {
     }
     if let Some(a) = proc_addr(m, c"GetRawInputBuffer".as_ptr().cast()) {
         n += arm_once(
-            &DETOURS.raw.buffer,
+            &GLOBALS.detours.raw.buffer,
             a,
             raw_input_buffer as GetRawInputBuffer,
             "GetRawInputBuffer",
@@ -63,7 +65,7 @@ pub(super) fn hook_raw_input() -> usize {
     }
     if let Some(a) = proc_addr(m, c"GetRawInputDeviceList".as_ptr().cast()) {
         n += arm_once(
-            &DETOURS.raw.list,
+            &GLOBALS.detours.raw.list,
             a,
             raw_device_list as GetRawInputDeviceList,
             "GetRawInputDeviceList",
@@ -71,7 +73,7 @@ pub(super) fn hook_raw_input() -> usize {
     }
     if let Some(a) = proc_addr(m, c"GetRawInputDeviceInfoW".as_ptr().cast()) {
         n += arm_once(
-            &DETOURS.raw.info_w,
+            &GLOBALS.detours.raw.info_w,
             a,
             raw_device_info_w as GetRawInputDeviceInfo,
             "GetRawInputDeviceInfoW",
@@ -79,7 +81,7 @@ pub(super) fn hook_raw_input() -> usize {
     }
     if let Some(a) = proc_addr(m, c"GetRawInputDeviceInfoA".as_ptr().cast()) {
         n += arm_once(
-            &DETOURS.raw.info_a,
+            &GLOBALS.detours.raw.info_a,
             a,
             raw_device_info_a as GetRawInputDeviceInfo,
             "GetRawInputDeviceInfoA",
@@ -91,7 +93,7 @@ pub(super) fn hook_raw_input() -> usize {
 /// The hook of `GetRawInputDeviceInfoW` (its `call` is the real one), once hooked:
 /// device.rs asks devices' paths, which the hook itself would ask again.
 pub(super) fn real_raw_device_info_w() -> Option<&'static GenericDetour<GetRawInputDeviceInfo>> {
-    DETOURS.raw.info_w.get()
+    GLOBALS.detours.raw.info_w.get()
 }
 
 /// Picks the best `&IG_` Raw Input anchor handle for Standby mode, preferring the lowest
@@ -116,7 +118,11 @@ pub(super) fn raw_device_info(
     if let Policy::Virtual(snap) = topology() {
         let is_standby_anchor = device::needs_carrier_anchor(&snap)
             && dev != 0
-            && dev == RAW_COUNTERS.standby_raw_handle.load(Ordering::Relaxed);
+            && dev
+                == GLOBALS
+                    .raw_counters
+                    .standby_raw_handle
+                    .load(Ordering::Relaxed);
         if !is_standby_anchor
             && let Some(d) = device::of_raw(dev)
             && device::is_others(&d, &snap)
@@ -134,13 +140,13 @@ pub(super) fn raw_device_info(
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn raw_device_info_w(dev: isize, cmd: u32, data: *mut u8, size: *mut u32) -> u32 {
-        DETOURS.raw.info_w.get().map_or(u32::MAX, |h| raw_device_info(h, dev, cmd, data, size))
+        GLOBALS.detours.raw.info_w.get().map_or(u32::MAX, |h| raw_device_info(h, dev, cmd, data, size))
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn raw_device_info_a(dev: isize, cmd: u32, data: *mut u8, size: *mut u32) -> u32 {
-        DETOURS.raw.info_a.get().map_or(u32::MAX, |h| raw_device_info(h, dev, cmd, data, size))
+        GLOBALS.detours.raw.info_a.get().map_or(u32::MAX, |h| raw_device_info(h, dev, cmd, data, size))
     }
 }
 
@@ -191,7 +197,7 @@ crate::sys::ffi::ffi_fn! {
     /// Raw Input's devices, without other players' game controllers in a split-screen copy
     /// (`device::is_others`): the copy never learns they're there.
     pub(super) unsafe extern "system" fn raw_device_list(list: *mut RawDevice, count: *mut u32, size: u32) -> u32 {
-        let Some(real) = DETOURS.raw.list.get() else { return u32::MAX };
+        let Some(real) = GLOBALS.detours.raw.list.get() else { return u32::MAX };
         if LISTING.with(|l| l.replace(true)) {
             return unsafe { real.call(list, count, size) };
         }
@@ -203,7 +209,7 @@ crate::sys::ffi::ffi_fn! {
         }
         let _done = Done;
         let Policy::Virtual(snap) = topology() else { return unsafe { real.call(list, count, size) } };
-        RAW_COUNTERS.raw_list_probes.fetch_add(1, Ordering::Relaxed);
+        GLOBALS.raw_counters.raw_list_probes.fetch_add(1, Ordering::Relaxed);
         if count.is_null() || size as usize != size_of::<RawDevice>() {
             return unsafe { real.call(list, count, size) };
         }
@@ -268,13 +274,13 @@ crate::sys::ffi::ffi_fn! {
                 .or_else(|| pick_standby_ig_anchor(&ig_candidates))
                 .or(wine_fallback)
                 .unwrap_or(0);
-            RAW_COUNTERS.standby_raw_handle.store(chosen, Ordering::Relaxed);
+            GLOBALS.raw_counters.standby_raw_handle.store(chosen, Ordering::Relaxed);
             if let Some(h) = (chosen != 0).then(|| device::of_raw(chosen)).flatten() {
                 let _ = device::latch_standby_anchor(h);
             }
             if chosen != 0 {
                 if !snap.any_pad_connected() {
-                    XINPUT_STATE.was_standby.store(true, Ordering::Relaxed);
+                    GLOBALS.xinput.was_standby.store(true, Ordering::Relaxed);
                 }
                 if !STATE.standby_raw_told.swap(true, Ordering::Relaxed) {
                     log!("input: Raw Input's device list exposing cloaked &IG_ carrier anchor (handle=0x{:x})", chosen as usize);
@@ -282,7 +288,7 @@ crate::sys::ffi::ffi_fn! {
             }
             chosen
         } else {
-            RAW_COUNTERS.standby_raw_handle.store(0, Ordering::Relaxed);
+            GLOBALS.raw_counters.standby_raw_handle.store(0, Ordering::Relaxed);
             device::set_standby_anchor(None);
             0
         };
@@ -337,7 +343,7 @@ pub(super) const RIM_TYPEHID: u32 = 2;
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn raw_input_data(h: isize, cmd: u32, data: *mut u8, size: *mut u32, header: u32) -> u32 {
-        let Some(d) = DETOURS.raw.data.get() else { return u32::MAX };
+        let Some(d) = GLOBALS.detours.raw.data.get() else { return u32::MAX };
         let rc = unsafe { d.call(h, cmd, data, size, header) };
         if cmd != RID_INPUT || data.is_null() || rc == u32::MAX || (rc as usize) < 4 {
             return rc;
@@ -357,7 +363,7 @@ crate::sys::ffi::ffi_fn! {
 /// but not the relative motion Windows hands to raw input, so the camera would still turn;
 /// its keyboard hook takes the keys, but Windows silently removes a low-level hook that
 /// exceeds its timeout, so this is a second barrier. Counts the reports it holds back,
-/// whole or not (`OVERLAY_HOLD.held_raw`, `OVERLAY_HOLD.held_raw_keys`, `OVERLAY_HOLD.held_raw_mouse`).
+/// whole or not (`GLOBALS.overlay_hold.held_raw`, `GLOBALS.overlay_hold.held_raw_keys`, `GLOBALS.overlay_hold.held_raw_mouse`).
 /// Pure helper: rewrites `RAWINPUTHEADER.wParam` from `RIM_INPUTSINK` (1) to `RIM_INPUT`
 /// (0) in a `header`-byte header (16 bytes for 32-bit, 24 bytes for 64-bit / WOW64) so
 /// split-screen copies treat kept Raw Input reports as foreground input. Returns true if
@@ -414,18 +420,26 @@ fn keep_raw_with(report: &mut [u8], header: usize, pol: &Policy) -> bool {
         Policy::Virtual(snap) => match kind {
             RIM_TYPEHID => {
                 first_use(
-                    &API_USAGE.raw_hid,
+                    &GLOBALS.api_usage.raw_hid,
                     "Raw Input reports from HID controllers (only its own reach it)",
                 );
                 match device::of_raw(dev()) {
                     Some(d) if device::is_own(&d, snap) => {
                         note_own_hid_read(device::own_hid_key(&d, snap));
-                        RAW_COUNTERS.raw_hid_kept.fetch_add(1, Ordering::Relaxed);
+                        GLOBALS
+                            .raw_counters
+                            .raw_hid_kept
+                            .fetch_add(1, Ordering::Relaxed);
                         false
                     }
                     Some(d) if !d.controller => false,
                     other => {
-                        if RAW_COUNTERS.raw_hid_dropped.fetch_add(1, Ordering::Relaxed) == 0 {
+                        if GLOBALS
+                            .raw_counters
+                            .raw_hid_dropped
+                            .fetch_add(1, Ordering::Relaxed)
+                            == 0
+                        {
                             match other {
                                 Some(d) => log!(
                                     "input: Raw Input HID dropped report from {:04x}:{:04x} (inst={:#x}, key={:#x}; seat connected={}, xinput_slot={:?}, hid_key={:#x})",
@@ -511,9 +525,9 @@ fn keep_raw_with(report: &mut [u8], header: usize, pol: &Policy) -> bool {
     // An absolute mouse report is held whole, whatever it carries.
     if !kept || held_input {
         let count = match (overlay_held, kind) {
-            (false, _) => &OVERLAY_HOLD.held_raw,
-            (true, RIM_TYPEKEYBOARD) => &OVERLAY_HOLD.held_raw_keys,
-            (true, _) => &OVERLAY_HOLD.held_raw_mouse,
+            (false, _) => &GLOBALS.overlay_hold.held_raw,
+            (true, RIM_TYPEKEYBOARD) => &GLOBALS.overlay_hold.held_raw_keys,
+            (true, _) => &GLOBALS.overlay_hold.held_raw_mouse,
         };
         count.fetch_add(1, Ordering::Relaxed);
     }
@@ -553,7 +567,7 @@ crate::sys::ffi::ffi_fn! {
     /// out and the rest moved up, each where the next block starts (aligned in memory, as
     /// `NEXTRAWINPUTBLOCK` finds it).
     pub(super) unsafe extern "system" fn raw_input_buffer(data: *mut u8, size: *mut u32, header: u32) -> u32 {
-        let Some(d) = DETOURS.raw.buffer.get() else { return u32::MAX };
+        let Some(d) = GLOBALS.detours.raw.buffer.get() else { return u32::MAX };
         let n = unsafe { d.call(data, size, header) };
         if data.is_null() || n == 0 || n == u32::MAX {
             return n;
@@ -562,7 +576,7 @@ crate::sys::ffi::ffi_fn! {
         if matches!(pol, Policy::PassThrough) && !has_overlay_hotkeys() {
             return n;
         }
-        first_use_with(&API_USAGE.raw_buffer, || format!("Raw Input in batches (GetRawInputBuffer, {}-byte headers)", batch_layout().0));
+        first_use_with(&GLOBALS.api_usage.raw_buffer, || format!("Raw Input in batches (GetRawInputBuffer, {}-byte headers)", batch_layout().0));
         // `size`: the buffer's size in bytes (the reports are inside it).
         let room = unsafe { size.as_ref() }.map_or(0, |s| *s as usize);
         unsafe { filter_batch(data, room, n, batch_layout(), |report, hdr| keep_raw_with(report, hdr, &pol)) }

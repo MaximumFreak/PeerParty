@@ -47,9 +47,46 @@ const MAX_BYTES: u64 = 256 << 20;
 /// don't contend on a single lock. Must be a power of two.
 const SHARDS: usize = 16;
 
-static LOG: OnceLock<Log> = OnceLock::new();
-static CALLS: LazyLock<[Mutex<HashMap<u64, u64>>; SHARDS]> =
-    LazyLock::new(|| std::array::from_fn(|_| Mutex::new(HashMap::new())));
+/// Consolidated process-global logging state: file sink, panic-hook guard, and sharded
+/// throttle / gap deduplication tables.
+///
+/// Lock discipline:
+/// - `calls` and `seen` shards are independent leaf mutexes; never hold more than one
+///   shard at a time, and never hold a shard while calling `line()` (which locks `Log::file`).
+struct LogState {
+    log: OnceLock<Log>,
+    panic_hook: Once,
+    calls: LazyLock<[Mutex<HashMap<u64, u64>>; SHARDS]>,
+    seen_gaps: LazyLock<[Mutex<HashSet<u64>>; SHARDS]>,
+}
+
+impl LogState {
+    const fn new() -> Self {
+        Self {
+            log: OnceLock::new(),
+            panic_hook: Once::new(),
+            calls: LazyLock::new(|| std::array::from_fn(|_| Mutex::new(HashMap::new()))),
+            seen_gaps: LazyLock::new(|| std::array::from_fn(|_| Mutex::new(HashSet::new()))),
+        }
+    }
+
+    #[cfg(test)]
+    fn reset_throttle_for_test(&self) {
+        for shard in self.calls.iter() {
+            shard.lock().clear();
+        }
+        for shard in self.seen_gaps.iter() {
+            shard.lock().clear();
+        }
+    }
+}
+
+static STATE: LogState = LogState::new();
+
+#[cfg(test)]
+pub fn reset_throttle_for_test() {
+    STATE.reset_throttle_for_test();
+}
 
 thread_local! {
     /// Set while this thread is inside PeerParty code, so hooked calls made by our own
@@ -97,14 +134,16 @@ pub(crate) fn open_in(dir: PathBuf, exe_name: &str) -> Option<PathBuf> {
         .append(true)
         .open(&path)
         .ok()?;
-    LOG.set(Log {
-        file: Mutex::new(file),
-        start: Instant::now(),
-        written: AtomicU64::new(0),
-        tx: OnceLock::new(),
-        dropped: AtomicU64::new(0),
-    })
-    .ok()?;
+    STATE
+        .log
+        .set(Log {
+            file: Mutex::new(file),
+            start: Instant::now(),
+            written: AtomicU64::new(0),
+            tx: OnceLock::new(),
+            dropped: AtomicU64::new(0),
+        })
+        .ok()?;
     Some(path)
 }
 
@@ -112,7 +151,7 @@ pub(crate) fn open_in(dir: PathBuf, exe_name: &str) -> Option<PathBuf> {
 /// synchronous `WriteFile` syscalls. Must be called outside `DllMain` (never under
 /// the Windows loader lock).
 pub fn enable_async() {
-    let Some(log) = LOG.get() else { return };
+    let Some(log) = STATE.log.get() else { return };
     if log.tx.get().is_some() {
         return;
     }
@@ -201,7 +240,7 @@ fn line_sync(log: &Log, entry: RawEntry) {
 
 #[inline(never)]
 pub fn line(args: fmt::Arguments) {
-    let Some(log) = LOG.get() else { return };
+    let Some(log) = STATE.log.get() else { return };
     if log.written.load(Ordering::Relaxed) >= MAX_BYTES {
         return;
     }
@@ -243,8 +282,7 @@ impl Drop for ClearPanic {
 /// inside the injected DLL are written to the hook log rather than disappearing into
 /// a GUI game's absent stderr. Chains to the previous hook afterwards.
 pub fn install_panic_hook() {
-    static INSTALLED: Once = Once::new();
-    INSTALLED.call_once(|| {
+    STATE.panic_hook.call_once(|| {
         let prev = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             log_panic(info);
@@ -292,7 +330,7 @@ fn log_panic_with(emit: impl FnOnce()) -> bool {
 
 fn log_panic(info: &std::panic::PanicHookInfo<'_>) {
     log_panic_with(|| {
-        let Some(log) = LOG.get() else { return };
+        let Some(log) = STATE.log.get() else { return };
         // Always write panics synchronously so they reach disk even if the process aborts immediately.
         line_sync(
             log,
@@ -366,7 +404,7 @@ fn enter_busy() -> Option<ClearBusy> {
 #[inline(never)]
 fn due_hash(hash: u64, first: u64) -> Option<(u64, ClearBusy)> {
     let inside = enter_busy()?;
-    let shard = &CALLS[(hash as usize) & (SHARDS - 1)];
+    let shard = &STATE.calls[(hash as usize) & (SHARDS - 1)];
     let n = throttle_hash(shard, hash, first, MAX_SHARD_KEYS)?;
     Some((n, inside))
 }
@@ -386,10 +424,8 @@ pub fn gap_static(seen: &'static AtomicBool, layer: &str, what: &str) {
 pub fn gap(layer: &str, what: &str) {
     // By a sharded FNV-1a hash of the two, so a gap a game hits every frame builds no
     // text once logged and doesn't contend across unrelated subsystems.
-    static SEEN: LazyLock<[Mutex<HashSet<u64>>; SHARDS]> =
-        LazyLock::new(|| std::array::from_fn(|_| Mutex::new(HashSet::new())));
     let hash = hash_key(&(layer, what));
-    let shard = &SEEN[(hash as usize) & (SHARDS - 1)];
+    let shard = &STATE.seen_gaps[(hash as usize) & (SHARDS - 1)];
     if record_gap_hash(shard, hash, MAX_SHARD_KEYS) {
         crate::log!("gap: {layer} {what}");
     }
@@ -640,5 +676,19 @@ mod tests {
         assert!(record_gap_hash(&seen, 2, 2));
         assert!(!record_gap_hash(&seen, 3, 2));
         assert_eq!(seen.lock().len(), 2);
+    }
+
+    #[test]
+    fn reset_throttle_for_test_clears_sharded_tables() {
+        let key = ("reset-isolation-key", 99u32);
+        let mut before = Vec::new();
+        throttled_key(key, 1, |n| before.push(n));
+        assert_eq!(before, vec![1]);
+
+        reset_throttle_for_test();
+
+        let mut after = Vec::new();
+        throttled_key(key, 1, |n| after.push(n));
+        assert_eq!(after, vec![1]);
     }
 }

@@ -64,11 +64,6 @@ pub(super) const RIDEV_REMOVE_FLAG: u32 = 0x0000_0001;
 pub(super) const RIDEV_PAGEONLY_FLAG: u32 = 0x0000_0020;
 pub(super) const RIDEV_DEVNOTIFY_FLAG: u32 = 0x0000_2000;
 
-/// HWNDs that registered `RIDEV_DEVNOTIFY` for HID gamepads/joysticks via
-/// `RegisterRawInputDevices`, so `notify_devices_changed` can also synthesize
-/// `WM_INPUT_DEVICE_CHANGE` (`GIDC_ARRIVAL` / `GIDC_REMOVAL`).
-pub(super) static RAW_DEVNOTIFY_HWNDS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
-
 pub(super) fn is_controller_raw_devnotify(d: &RawInputDevice) -> bool {
     if d.flags & RIDEV_DEVNOTIFY_FLAG == 0 {
         return false;
@@ -79,7 +74,7 @@ pub(super) fn is_controller_raw_devnotify(d: &RawInputDevice) -> bool {
 }
 
 pub(super) fn record_raw_devnotify(slice: &[RawInputDevice], fallback: isize) {
-    let mut hwnds = RAW_DEVNOTIFY_HWNDS.lock();
+    let mut hwnds = STATE.raw_devnotify_hwnds.lock();
     for d in slice {
         let target = if d.hwnd_target != 0 {
             d.hwnd_target as usize
@@ -189,8 +184,7 @@ pub(super) fn deliver_device_change(job: &DeviceNotifyJob) -> (usize, usize, u32
 
 pub(super) fn device_notify_sender()
 -> Option<&'static Mutex<std::sync::mpsc::Sender<DeviceNotifyJob>>> {
-    static TX: OnceLock<Option<Mutex<std::sync::mpsc::Sender<DeviceNotifyJob>>>> = OnceLock::new();
-    TX.get_or_init(|| {
+    STATE.devnotify_tx.get_or_init(|| {
         let (tx, rx) = std::sync::mpsc::channel::<DeviceNotifyJob>();
         std::thread::Builder::new()
             .name("peerparty-devchg".into())
@@ -293,7 +287,7 @@ pub fn notify_devices_changed(change: &crate::input::DeviceChange) {
         }
     }
     let raw_notify_hwnds = {
-        let mut reg = RAW_DEVNOTIFY_HWNDS.lock();
+        let mut reg = STATE.raw_devnotify_hwnds.lock();
         reg.retain(
             |&h| unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(h as HWND) } != 0,
         );
