@@ -1122,11 +1122,36 @@ fn forget_window_clears_raw_devnotify_and_virtual_capture() {
         }],
         0,
     );
-    assert!(RAW_DEVNOTIFY_HWNDS.lock().contains(&hwnd));
+    assert!(STATE.raw_devnotify_hwnds.lock().contains(&hwnd));
     VIRTUAL_CAPTURE.with(|c| c.set(hwnd as isize));
 
     forget_window(hwnd);
 
-    assert!(!RAW_DEVNOTIFY_HWNDS.lock().contains(&hwnd));
+    assert!(!STATE.raw_devnotify_hwnds.lock().contains(&hwnd));
     assert_eq!(VIRTUAL_CAPTURE.with(|c| c.get()), 0);
+}
+
+#[test]
+fn window_state_reset_for_test_clears_consolidated_state() {
+    let local = WindowState::new();
+    local.viewport_active.store(true, Ordering::Relaxed);
+    local.focus_spoof.store(true, Ordering::Relaxed);
+    local.primary_hwnd.store(0x1234, Ordering::Relaxed);
+    local.told_show_clamped.store(3, Ordering::Relaxed);
+    local.raw_devnotify_hwnds.lock().push(0x5678);
+    local.wrapped.lock().push(focus::Wrapped {
+        hwnd: 0x1234,
+        old: 0x9999,
+        unicode: true,
+        owed_active: true,
+    });
+
+    local.reset_for_test();
+
+    assert!(!local.viewport_active.load(Ordering::Relaxed));
+    assert!(!local.focus_spoof.load(Ordering::Relaxed));
+    assert_eq!(local.primary_hwnd.load(Ordering::Relaxed), 0);
+    assert_eq!(local.told_show_clamped.load(Ordering::Relaxed), 0);
+    assert!(local.raw_devnotify_hwnds.lock().is_empty());
+    assert!(local.wrapped.lock().is_empty());
 }

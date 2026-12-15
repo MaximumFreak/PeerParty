@@ -107,11 +107,9 @@ use seat::{
     BLOCK_WAIT, SEAT, SeatStatus, seat_status, set_seat_status, since_start_ms, sync_seat_from_shm,
     virtual_policy,
 };
+use state::GLOBALS;
 #[cfg(test)]
 use state::SessionLifecycle;
-use state::{
-    API_USAGE, DETOURS, OVERLAY_HOLD, OVERLAY_HOTKEYS, RAW_COUNTERS, SESSION, XINPUT_STATE,
-};
 use xinput::{hook_xinput, primary_own_hid_read, reset_xinput_shm_fallback};
 
 /// What the input hooks do on the current call.
@@ -135,16 +133,18 @@ pub(super) fn first_use_with(flag: &AtomicBool, what: impl FnOnce() -> String) {
     }
 }
 
-/// Optional test override so unit tests can exercise `BlockAll` / `Virtual` without
-/// mutating global overlay or SHM state.
+/// Optional test override accessor backed by `STATE.test_policy` so unit tests can
+/// exercise `BlockAll` / `Virtual` without mutating global overlay or SHM state.
 #[cfg(test)]
-static TEST_POLICY: Mutex<Option<Policy>> = Mutex::new(None);
+pub(super) fn test_policy() -> &'static Mutex<Option<Policy>> {
+    &STATE.test_policy
+}
 
 /// Current input policy. Fast path when the overlay is closed and no input SHM is
 /// attached: two relaxed/acquire atomic loads, zero locks.
 pub fn policy() -> Policy {
     #[cfg(test)]
-    if let Some(p) = *TEST_POLICY.lock() {
+    if let Some(p) = *STATE.test_policy.lock() {
         return p;
     }
     if pads_held_back() {
@@ -238,22 +238,23 @@ impl<T: retour::Function, const N: usize> Slots<T, N> {
 
 /// Updates the set of `Shift+<vk>` overlay hotkeys PeerParty is claiming for this game.
 pub fn set_overlay_hotkeys(vks: &[u32]) {
-    OVERLAY_HOTKEYS.set(vks);
+    GLOBALS.overlay_hotkeys.set(vks);
 }
 
 #[inline]
 pub(super) fn has_overlay_hotkeys() -> bool {
-    OVERLAY_HOTKEYS.has_any()
+    GLOBALS.overlay_hotkeys.has_any()
 }
 
 #[inline]
 pub(super) fn is_overlay_hotkey(vk: u32) -> bool {
-    OVERLAY_HOTKEYS.is_claimed(vk)
+    GLOBALS.overlay_hotkeys.is_claimed(vk)
 }
 
 #[inline]
 pub(super) fn real_shift_down() -> bool {
-    DETOURS
+    GLOBALS
+        .detours
         .kbm
         .async_key
         .get()
@@ -272,13 +273,17 @@ pub(super) fn suppress_raw_keyboard_hotkey(
     is_break: bool,
     shift_down: impl FnOnce() -> bool,
 ) -> bool {
-    OVERLAY_HOTKEYS.suppress_raw(vk, is_break, shift_down)
+    GLOBALS
+        .overlay_hotkeys
+        .suppress_raw(vk, is_break, shift_down)
 }
 
 /// Returns true if a dispatched `WM_KEYDOWN`/`WM_KEYUP` message should be suppressed
 /// before `DispatchMessage` hands it to `WndProc` (including in-process overlay hooks).
 pub fn should_suppress_key_msg(msg: u32, wparam: usize) -> bool {
-    OVERLAY_HOTKEYS.suppress_msg(msg, wparam, real_shift_down)
+    GLOBALS
+        .overlay_hotkeys
+        .suppress_msg(msg, wparam, real_shift_down)
 }
 
 const XINPUT_GUIDE_BIT: u16 = 0x0400;
@@ -300,6 +305,8 @@ struct InputModState {
     /// before the IPC arrives.
     last_notified_seat:
         Mutex<[(bool, u32, u64); peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE]>,
+    #[cfg(test)]
+    test_policy: Mutex<Option<Policy>>,
 }
 
 impl InputModState {
@@ -313,6 +320,8 @@ impl InputModState {
             last_notified_seat: Mutex::new(
                 [(false, 0, 0); peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE],
             ),
+            #[cfg(test)]
+            test_policy: Mutex::new(None),
         }
     }
 }
@@ -335,7 +344,9 @@ pub fn init_from_env() {
     if skipped() {
         return;
     }
-    SESSION.on_attach(shm::init_from_env(), reset_transient_components, install);
+    GLOBALS
+        .session
+        .on_attach(shm::init_from_env(), reset_transient_components, install);
 }
 
 /// Attaches a virtual input SHM block announced by the host via `HostMsg::InputShm`.
@@ -348,7 +359,9 @@ pub fn attach_shm(name: &str) {
     if skipped() {
         return;
     }
-    SESSION.on_attach(shm::attach(name), reset_transient_components, install);
+    GLOBALS
+        .session
+        .on_attach(shm::attach(name), reset_transient_components, install);
 }
 
 /// Resets all transient per-opening and per-session input state across `hook_input`:
@@ -356,19 +369,19 @@ pub fn attach_shm(name: &str) {
 /// tracking, seat opening-replay state, XInput SHM-fallback/standby latches, cloaked
 /// Raw Input standby handle & HID anchor, and backend held-report caches.
 pub fn reset_transient_state() {
-    SESSION.bump_epoch();
+    GLOBALS.session.bump_epoch();
     reset_transient_components();
 }
 
 fn reset_transient_components() {
-    OVERLAY_HOLD.reset_transient();
-    OVERLAY_HOTKEYS.reset_suppressed();
+    GLOBALS.overlay_hold.reset_transient();
+    GLOBALS.overlay_hotkeys.reset_suppressed();
     kbm::KBM_STATE.reset_transient();
     SEAT.reset_transient();
     reset_xinput_shm_fallback();
-    XINPUT_STATE.reset_transient();
+    GLOBALS.xinput.reset_transient();
     device::set_standby_anchor(None);
-    RAW_COUNTERS.clear_standby_handle();
+    GLOBALS.raw_counters.clear_standby_handle();
     if STATE.installed.load(Ordering::Relaxed) {
         dinput::hidden();
         wgi::hidden();
@@ -510,13 +523,14 @@ pub fn devices_changed() -> DeviceChange {
             matches!(topology(), Policy::Virtual(s) if device::needs_carrier_anchor(&s));
         let old_standby_raw = if !keeping_carrier {
             device::set_standby_anchor(None);
-            RAW_COUNTERS.clear_standby_handle()
+            GLOBALS.raw_counters.clear_standby_handle()
         } else {
             0
         };
         if now.iter().any(|p| p.0) {
-            if XINPUT_STATE.was_standby.swap(false, Ordering::Relaxed) {
-                let absent = XINPUT_STATE
+            if GLOBALS.xinput.was_standby.swap(false, Ordering::Relaxed) {
+                let absent = GLOBALS
+                    .xinput
                     .absent_by_pad
                     .each_ref()
                     .map(|a| a.load(Ordering::Relaxed));
@@ -524,13 +538,13 @@ pub fn devices_changed() -> DeviceChange {
                     "input: seat transitioned from cloaked standby to connected controller (xinput_slot={:?}, hid_key={:#x}, standby_xinput_calls={}, total_xinput_calls={}, absent_by_pad={:?})",
                     now[0].1.checked_sub(1),
                     now[0].2,
-                    XINPUT_STATE.standby.load(Ordering::Relaxed),
-                    XINPUT_STATE.calls.load(Ordering::Relaxed),
+                    GLOBALS.xinput.standby.load(Ordering::Relaxed),
+                    GLOBALS.xinput.calls.load(Ordering::Relaxed),
                     absent,
                 );
             }
         } else if !staying_in_standby {
-            XINPUT_STATE.was_standby.store(false, Ordering::Relaxed);
+            GLOBALS.xinput.was_standby.store(false, Ordering::Relaxed);
         }
         for i in 0..now.len() {
             if prev[i] == now[i]
@@ -603,7 +617,7 @@ pub fn log_summary() {
     if STATE.installed.load(Ordering::Relaxed) {
         wgi::install();
     }
-    let xi = XINPUT_STATE.take_diagnostics();
+    let xi = GLOBALS.xinput.take_diagnostics();
     let (calls, ok, err, active, absent, standby, reent, absent_by_pad) = (
         xi.calls,
         xi.ok,
@@ -614,7 +628,7 @@ pub fn log_summary() {
         xi.reentrant,
         xi.absent_by_pad,
     );
-    let (raw_kept, raw_drop, raw_list, winmm) = RAW_COUNTERS.take_diagnostics();
+    let (raw_kept, raw_drop, raw_list, winmm) = GLOBALS.raw_counters.take_diagnostics();
     let di = dinput::COUNTERS.reads.swap(0, Ordering::Relaxed);
     let (hid_own, hid_unplugged) = hid::take_counts();
     let hid_blocked = hid::take_blocked_writes();
@@ -625,7 +639,7 @@ pub fn log_summary() {
         Policy::Virtual(s) => pad0_unasked(
             s.pad.connected,
             SEAT.at_ms.load(Ordering::Relaxed),
-            XINPUT_STATE.pad0_at_ms.load(Ordering::Relaxed),
+            GLOBALS.xinput.pad0_at_ms.load(Ordering::Relaxed),
             since_start_ms(),
         ),
         _ => None,
@@ -646,8 +660,9 @@ pub fn log_summary() {
         Policy::BlockAll => "BlockAll".into(),
         Policy::PassThrough => "PassThrough".into(),
     };
-    let real_pkt = XINPUT_STATE.real_pkt[0].load(Ordering::Relaxed);
-    let shm_fb = if XINPUT_STATE
+    let real_pkt = GLOBALS.xinput.real_pkt[0].load(Ordering::Relaxed);
+    let shm_fb = if GLOBALS
+        .xinput
         .use_shm
         .iter()
         .any(|b| b.load(Ordering::Relaxed))
@@ -692,7 +707,7 @@ fn pad0_unasked(
 
 /// The overlay closed: what was held for this opening goes.
 pub fn hidden() {
-    OVERLAY_HOTKEYS.reset_suppressed();
+    GLOBALS.overlay_hotkeys.reset_suppressed();
     if STATE.installed.load(Ordering::Relaxed) {
         dinput::hidden();
         wgi::hidden();
@@ -705,7 +720,7 @@ pub fn hidden() {
 
 /// The "held back" log line for the opening that ended, and a fresh start for the next.
 fn take_held() -> String {
-    let (x, r, rk, rm) = OVERLAY_HOLD.take_held();
+    let (x, r, rk, rm) = GLOBALS.overlay_hold.take_held();
     let (d, h) = (
         dinput::COUNTERS.held.swap(0, Ordering::Relaxed),
         hid::take_held(),
@@ -719,7 +734,7 @@ fn take_held() -> String {
 /// next (the counts, and the keys' and the cursor's state of it).
 fn take_reached() -> String {
     let [gk, gm, gp] = gameinput::take_reached();
-    let (rk, rm, ks, cur) = OVERLAY_HOLD.take_reached();
+    let (rk, rm, ks, cur) = GLOBALS.overlay_hold.take_reached();
     format!(
         "input: reached the game while the overlay showed: GameInput {gk} keyboard/{gm} mouse/{gp} controller readings, {rk} raw-input keyboard reports, {rm} raw-input mouse reports, {ks} key-state presses, {cur} cursor moves"
     )

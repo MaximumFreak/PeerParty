@@ -90,7 +90,7 @@ pub(super) fn filtered(kind: u32) -> Option<InputSnapshot> {
     match policy() {
         Policy::Virtual(snap) if held_kind(kind) => {
             super::first_use(
-                &super::API_USAGE.gameinput,
+                &super::GLOBALS.api_usage.gameinput,
                 "GameInput controllers (its own device's readings only)",
             );
             Some(snap)

@@ -3,19 +3,23 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, OnceLock};
 
 use peerparty_core::fwd::Forwarder;
-use peerparty_core::sync::RwLock;
+use peerparty_core::sync::{Condvar, Mutex, RwLock};
 
 /// Consolidated runtime state for the typed-IP forwarder and per-socket local port cache.
 ///
 /// Lock discipline:
 /// - `local_ports` is a leaf `RwLock`; never acquire it while holding `PendingState` locks,
 ///   and never call into WinSock while holding it.
-/// - `fwd` is write-once (`OnceLock`) after the starter thread finishes; `starting` is a
-///   relaxed flag used only by `forwarder_soon` to bound wait time for early stand-in traffic.
+/// - `ready_lock` / `ready_cv` is an independent leaf wait pair used only by `forwarder_soon`,
+///   `set_fwd`, and `set_starting` so waiters wake immediately without sleep polling.
+/// - `fwd` is write-once (`OnceLock`) after the starter thread finishes; `starting` is an
+///   atomic flag paired with `ready_cv` notifications.
 pub(super) struct IpfwdState {
     fwd: OnceLock<Arc<Forwarder>>,
     /// The forwarder's start is under way (its thread is running).
     starting: AtomicBool,
+    ready_lock: Mutex<()>,
+    ready_cv: Condvar,
     /// Cached `socket -> local_port` map so `local_port()` avoids calling `getsockname()`
     /// on every outbound UDP packet. Only non-zero ports are cached, and entries are removed
     /// on `closesocket` (either via `detour_closesocket` here or `vlan::hooks::detour_closesocket`).
@@ -27,6 +31,8 @@ impl IpfwdState {
         Self {
             fwd: OnceLock::new(),
             starting: AtomicBool::new(false),
+            ready_lock: Mutex::new(()),
+            ready_cv: Condvar::new(),
             local_ports: LazyLock::new(RwLock::default),
         }
     }
@@ -36,11 +42,20 @@ impl IpfwdState {
     }
 
     pub(super) fn set_fwd(&self, f: Arc<Forwarder>) -> Result<(), Arc<Forwarder>> {
-        self.fwd.set(f)
+        let res = self.fwd.set(f);
+        if res.is_ok() {
+            let _g = self.ready_lock.lock();
+            self.ready_cv.notify_all();
+        }
+        res
     }
 
     pub(super) fn set_starting(&self, v: bool) {
-        self.starting.store(v, Ordering::Relaxed);
+        let _g = self.ready_lock.lock();
+        self.starting.store(v, Ordering::Release);
+        if !v {
+            self.ready_cv.notify_all();
+        }
     }
 
     /// The forwarder, for traffic to a stand-in address. It starts on a thread of its own
@@ -52,17 +67,33 @@ impl IpfwdState {
         if let Some(f) = self.fwd.get() {
             return Some(f);
         }
-        if !self.starting.load(Ordering::Relaxed) {
+        if !self.starting.load(Ordering::Acquire) {
             return None;
         }
-        let until = std::time::Instant::now() + FWD_WAIT;
-        while std::time::Instant::now() < until {
-            std::thread::sleep(std::time::Duration::from_millis(20));
+        let deadline = std::time::Instant::now() + FWD_WAIT;
+        let mut guard = self.ready_lock.lock();
+        loop {
             if let Some(f) = self.fwd.get() {
                 return Some(f);
             }
+            if !self.starting.load(Ordering::Acquire) {
+                return None;
+            }
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                return self.fwd.get();
+            }
+            let (g, timed_out) = self.ready_cv.wait_timeout_while(guard, remaining, |_| {
+                self.fwd.get().is_none() && self.starting.load(Ordering::Acquire)
+            });
+            guard = g;
+            if let Some(f) = self.fwd.get() {
+                return Some(f);
+            }
+            if timed_out.timed_out() || !self.starting.load(Ordering::Acquire) {
+                return None;
+            }
         }
-        None
     }
 
     pub(super) fn note_local_port(&self, s: usize, port: u16) {
@@ -85,9 +116,38 @@ impl IpfwdState {
 
     #[cfg(test)]
     pub(super) fn reset(&self) {
-        self.starting.store(false, Ordering::Relaxed);
+        self.set_starting(false);
         self.local_ports.write().clear();
     }
 }
 
 pub(super) static STATE: IpfwdState = IpfwdState::new();
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn forwarder_soon_wakes_immediately_when_starting_clears() {
+        static LOCAL: IpfwdState = IpfwdState::new();
+        LOCAL.reset();
+        LOCAL.set_starting(true);
+        let started = Instant::now();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(20));
+                LOCAL.set_starting(false);
+            });
+            assert!(LOCAL.forwarder_soon().is_none());
+        });
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "forwarder_soon should wake on condvar instead of waiting full timeout"
+        );
+        LOCAL.note_local_port(0x1234, 7777);
+        assert_eq!(LOCAL.cached_local_port(0x1234), Some(7777));
+        LOCAL.reset();
+        assert_eq!(LOCAL.cached_local_port(0x1234), None);
+    }
+}

@@ -9,9 +9,6 @@ pub(super) struct Wrapped {
     pub(super) owed_active: bool,
 }
 
-/// Every wrapped window, until it's destroyed (`WM_NCDESTROY`).
-pub(super) static WRAPPED: Mutex<Vec<Wrapped>> = Mutex::new(Vec::new());
-
 /// More wrapped windows than this is a game making and dropping windows: the rest are
 /// left alone.
 pub(super) const MAX_WRAPPED: usize = 64;
@@ -24,7 +21,7 @@ pub(super) fn keep_focus(hwnd: usize) {
     use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowUnicode;
     let h = hwnd as HWND;
     {
-        let w = crate::sys::lock(&WRAPPED);
+        let w = crate::sys::lock(&STATE.wrapped);
         if w.iter().any(|x| x.hwnd == hwnd) {
             return;
         }
@@ -44,7 +41,7 @@ pub(super) fn keep_focus(hwnd: usize) {
         return;
     }
     {
-        let mut w = crate::sys::lock(&WRAPPED);
+        let mut w = crate::sys::lock(&STATE.wrapped);
         if w.iter().any(|x| x.hwnd == hwnd) {
             return;
         }
@@ -64,7 +61,7 @@ pub(super) fn keep_focus(hwnd: usize) {
     }
     let was = unsafe { set_real_proc(h, unicode, wrap) };
     {
-        let mut w = crate::sys::lock(&WRAPPED);
+        let mut w = crate::sys::lock(&STATE.wrapped);
         if was == 0 || was == wrap {
             w.retain(|x| x.hwnd != hwnd);
             return;
@@ -111,7 +108,7 @@ pub(super) fn owe_active_until_shown(hwnd: usize) -> bool {
     if unsafe { IsWindowVisible(hwnd as HWND) } != 0 {
         return false;
     }
-    let mut w = crate::sys::lock(&WRAPPED);
+    let mut w = crate::sys::lock(&STATE.wrapped);
     let Some(x) = w.iter_mut().find(|x| x.hwnd == hwnd) else {
         return false;
     };
@@ -131,7 +128,7 @@ pub(super) fn tell_active_owed(h: usize) {
         return;
     }
     {
-        let mut w = crate::sys::lock(&WRAPPED);
+        let mut w = crate::sys::lock(&STATE.wrapped);
         let Some(x) = w.iter_mut().find(|x| x.hwnd == h && x.owed_active) else {
             return;
         };
@@ -242,7 +239,7 @@ pub(super) unsafe fn set_real_proc(h: HWND, unicode: bool, v: isize) -> isize {
 /// game's again (SDL2 subclasses so a window whose procedure isn't its own after
 /// CreateWindowEx), until the stack runs out.
 pub(super) fn proc_seen_by_game(h: isize, unicode: bool) -> Option<isize> {
-    let x = crate::sys::lock(&WRAPPED)
+    let x = crate::sys::lock(&STATE.wrapped)
         .iter()
         .find(|x| x.hwnd == h as usize)
         .copied()?;
@@ -270,7 +267,7 @@ pub(super) fn proc_seen_by_game(h: isize, unicode: bool) -> Option<isize> {
 /// The game setting wrapped window `h`'s procedure to `v`: the wrapper stays in front and
 /// calls `v` from now on; the procedure the game had read before (None: Windows sets it).
 pub(super) fn proc_set_by_game(h: isize, unicode: bool, v: isize) -> Option<isize> {
-    let x = crate::sys::lock(&WRAPPED)
+    let x = crate::sys::lock(&STATE.wrapped)
         .iter()
         .find(|x| x.hwnd == h as usize)
         .copied()?;
@@ -302,7 +299,7 @@ pub(super) fn proc_set_by_game(h: isize, unicode: bool, v: isize) -> Option<isiz
     if v == wrapper() {
         return Some(x.old as isize);
     }
-    let mut w = crate::sys::lock(&WRAPPED);
+    let mut w = crate::sys::lock(&STATE.wrapped);
     let e = w.iter_mut().find(|e| e.hwnd == h as usize)?;
     let prev = std::mem::replace(&mut e.old, v as usize);
     drop(w);
@@ -360,13 +357,15 @@ pub fn spoof_raw_input_wparam(msg: u32, wparam: usize, focus_spoof: bool) -> usi
 
 #[cfg(test)]
 pub(crate) fn is_wrapped_for_test(hwnd: usize) -> bool {
-    crate::sys::lock(&WRAPPED).iter().any(|x| x.hwnd == hwnd)
+    crate::sys::lock(&STATE.wrapped)
+        .iter()
+        .any(|x| x.hwnd == hwnd)
 }
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn focus_proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
         use windows_sys::Win32::UI::WindowsAndMessaging::{CallWindowProcA, CallWindowProcW, DefWindowProcA, DefWindowProcW, WNDPROC};
-        let me = crate::sys::lock(&WRAPPED).iter().find(|x| x.hwnd == h as usize).copied();
+        let me = crate::sys::lock(&STATE.wrapped).iter().find(|x| x.hwnd == h as usize).copied();
         let (old, unicode) = me.map_or((0, true), |x| (x.old, x.unicode));
         // The procedure it wraps handing the same message back: one that holds the wrapper as
         // its own previous procedure (set past PeerParty's hooks). Windows' default answers
@@ -378,8 +377,7 @@ crate::sys::ffi::ffi_fn! {
             return unsafe { if unicode { DefWindowProcW(h, m, w, l) } else { DefWindowProcA(h, m, w, l) } };
         }
         if should_suppress_focus_loss(m, w, STATE.focus_spoof.load(Ordering::Relaxed)) {
-            static TOLD: AtomicBool = AtomicBool::new(false);
-            if !TOLD.swap(true, Ordering::Relaxed) {
+            if !STATE.told_focus_suppressed.swap(true, Ordering::Relaxed) {
                 log!("window: a focus loss (message 0x{m:x}) didn't reach the game");
             }
             // WM_NCACTIVATE's answer lets the frame go inactive: TRUE, as if drawn.
@@ -512,7 +510,7 @@ crate::sys::ffi::ffi_fn! {
         }
         if m == WM_NCDESTROY {
             // The window's last message: its entry goes (a later window may get its handle).
-            crate::sys::lock(&WRAPPED).retain(|x| x.hwnd != h as usize);
+            crate::sys::lock(&STATE.wrapped).retain(|x| x.hwnd != h as usize);
             forget_window(h as usize);
             crate::video::window_destroyed(h as usize);
         }

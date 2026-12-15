@@ -512,7 +512,7 @@ fn verdict_cache_put(h: usize, epoch: u32, hc_epoch: u32, stamp: u64, r: Read, o
 /// `TEST_POLICY`).
 fn verdict_stamp(pol: &Policy) -> Option<u64> {
     #[cfg(test)]
-    if super::TEST_POLICY.lock().is_some() {
+    if super::test_policy().lock().is_some() {
         return None;
     }
     if crate::watch::in_loader() {

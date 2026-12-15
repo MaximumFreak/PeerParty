@@ -262,7 +262,7 @@ fn device_relay_filters_and_replays_own_controller_only() {
         },
         ..Default::default()
     };
-    *super::super::TEST_POLICY.lock() = Some(Policy::Virtual(snap));
+    *super::super::test_policy().lock() = Some(Policy::Virtual(snap));
 
     let arc = Arc::new(DeviceRelay {
         gi: 0,
@@ -324,7 +324,7 @@ fn device_relay_filters_and_replays_own_controller_only() {
     unregistered(0x99, true);
     assert!(STATE.device_relays.lock().is_empty());
     STATE.reset();
-    *super::super::TEST_POLICY.lock() = None;
+    *super::super::test_policy().lock() = None;
 }
 
 #[test]

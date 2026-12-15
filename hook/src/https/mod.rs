@@ -14,6 +14,7 @@ pub(crate) mod client;
 pub(crate) mod server;
 pub(crate) mod tls;
 
+use peerparty_core::sync::{Condvar, Mutex};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
 use std::sync::OnceLock;
 
@@ -87,18 +88,53 @@ fn addresses() -> impl Iterator<Item = Ipv4Addr> {
 /// one more than this waits to be accepted until one ends.
 const MAX_CONNECTIONS: usize = 64;
 
-static SERVER: OnceLock<Option<Ipv4Addr>> = OnceLock::new();
+/// Consolidated runtime state for the local HTTPS/HTTP stand-in server.
+///
+/// Lock discipline:
+/// - `open_connections` is a leaf mutex paired with `conn_slot_cv` to bound concurrent
+///   connection handler threads without sleep polling; never hold it across I/O or thread spawn.
+struct HttpsState {
+    server: OnceLock<Option<Ipv4Addr>>,
+    open_connections: Mutex<usize>,
+    conn_slot_cv: Condvar,
+}
+
+impl HttpsState {
+    const fn new() -> Self {
+        Self {
+            server: OnceLock::new(),
+            open_connections: Mutex::new(0),
+            conn_slot_cv: Condvar::new(),
+        }
+    }
+
+    fn acquire_connection_slot(&self, max: usize) {
+        let mut open = self.open_connections.lock();
+        while *open >= max {
+            open = self.conn_slot_cv.wait(open);
+        }
+        *open += 1;
+    }
+
+    fn release_connection_slot(&self) {
+        let mut open = self.open_connections.lock();
+        *open = open.saturating_sub(1);
+        self.conn_slot_cv.notify_one();
+    }
+}
+
+static STATE: HttpsState = HttpsState::new();
 
 /// Whether the server is up: then the game's web services are PeerParty's (PlayFab's
 /// entity for every player is the one their PeerParty id gives, `playfab::entity_of`).
 pub fn serving() -> bool {
-    SERVER.get().is_some_and(|s| s.is_some())
+    STATE.server.get().is_some_and(|s| s.is_some())
 }
 
 /// Starts the server (once) and returns its address: the first service a lookup is
 /// redirected for starts it, and with it the certificate check hooks.
 pub fn server() -> Option<Ipv4Addr> {
-    *SERVER.get_or_init(|| {
+    *STATE.server.get_or_init(|| {
         if !tls::ready() {
             return None;
         }
@@ -150,28 +186,23 @@ fn spawn_accept_loop(
     handler: fn(std::net::TcpStream),
 ) {
     std::thread::spawn(move || {
-        static OPEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        use std::sync::atomic::Ordering::SeqCst;
         for conn in listener.incoming() {
             let Ok(conn) = conn else { continue };
-            while OPEN.load(SeqCst) >= MAX_CONNECTIONS {
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-            OPEN.fetch_add(1, SeqCst);
+            STATE.acquire_connection_slot(MAX_CONNECTIONS);
             let started = std::thread::Builder::new()
                 .name(thread_name.into())
                 .spawn(move || {
                     struct Done;
                     impl Drop for Done {
                         fn drop(&mut self) {
-                            OPEN.fetch_sub(1, SeqCst);
+                            STATE.release_connection_slot();
                         }
                     }
                     let _done = Done;
                     handler(conn)
                 });
             if started.is_err() {
-                OPEN.fetch_sub(1, SeqCst);
+                STATE.release_connection_slot();
             }
         }
     });
@@ -316,5 +347,21 @@ stderr: {err}"
             2 - signed_in,
             "{text}"
         );
+    }
+
+    #[test]
+    fn connection_slots_wake_waiter_via_condvar() {
+        let state = HttpsState::new();
+        state.acquire_connection_slot(1);
+        std::thread::scope(|scope| {
+            let handle = scope.spawn(|| {
+                state.acquire_connection_slot(1);
+                state.release_connection_slot();
+            });
+            std::thread::sleep(std::time::Duration::from_millis(15));
+            state.release_connection_slot();
+            handle.join().unwrap();
+        });
+        assert_eq!(*state.open_connections.lock(), 0);
     }
 }

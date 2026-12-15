@@ -13,8 +13,21 @@ use crate::log;
 
 type Terminate = unsafe extern "system" fn(usize, u32) -> i32;
 
-static EXIT: OnceLock<GenericDetour<unsafe extern "system" fn(u32)>> = OnceLock::new();
-static TERMINATE: OnceLock<GenericDetour<Terminate>> = OnceLock::new();
+struct ExitLogHooks {
+    exit: OnceLock<GenericDetour<unsafe extern "system" fn(u32)>>,
+    terminate: OnceLock<GenericDetour<Terminate>>,
+}
+
+impl ExitLogHooks {
+    const fn new() -> Self {
+        Self {
+            exit: OnceLock::new(),
+            terminate: OnceLock::new(),
+        }
+    }
+}
+
+static HOOKS: ExitLogHooks = ExitLogHooks::new();
 
 pub fn attach(kernelbase: &[crate::sys::pe::Export]) -> usize {
     let mut n = 0;
@@ -28,11 +41,15 @@ pub fn attach(kernelbase: &[crate::sys::pe::Export]) -> usize {
     } {
         // It never returns; declared returning nothing so the detour can carry on to it.
         let target: unsafe extern "system" fn(u32) = unsafe { std::mem::transmute(f) };
-        n += arm(&EXIT, target, exit_hook as unsafe extern "system" fn(u32));
+        n += arm(
+            &HOOKS.exit,
+            target,
+            exit_hook as unsafe extern "system" fn(u32),
+        );
     }
     if let Some(e) = kernelbase.iter().find(|e| e.name == "TerminateProcess") {
         let target: Terminate = unsafe { std::mem::transmute(e.addr) };
-        n += arm(&TERMINATE, target, terminate_hook as Terminate);
+        n += arm(&HOOKS.terminate, target, terminate_hook as Terminate);
     }
     n
 }
@@ -92,7 +109,7 @@ crate::sys::ffi::ffi_fn! {
         }
         crate::net::on_exit();
         crate::saves::screen_ini::on_exit();
-        unsafe { EXIT.get().unwrap().call(code) }
+        unsafe { HOOKS.exit.get().unwrap().call(code) }
     }
 }
 
@@ -106,6 +123,6 @@ crate::sys::ffi::ffi_fn! {
             crate::net::on_exit();
             crate::saves::screen_ini::on_exit();
         }
-        unsafe { TERMINATE.get().unwrap().call(process, code) }
+        unsafe { HOOKS.terminate.get().unwrap().call(process, code) }
     }
 }

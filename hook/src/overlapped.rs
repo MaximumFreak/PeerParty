@@ -23,8 +23,21 @@ type GetResultEx = unsafe extern "system" fn(usize, *mut Overlapped, *mut u32, u
 
 pub use crate::sys::win::Overlapped;
 
-static RESULT: OnceLock<GenericDetour<GetResult>> = OnceLock::new();
-static RESULT_EX: OnceLock<GenericDetour<GetResultEx>> = OnceLock::new();
+struct OverlappedHooks {
+    result: OnceLock<GenericDetour<GetResult>>,
+    result_ex: OnceLock<GenericDetour<GetResultEx>>,
+}
+
+impl OverlappedHooks {
+    const fn new() -> Self {
+        Self {
+            result: OnceLock::new(),
+            result_ex: OnceLock::new(),
+        }
+    }
+}
+
+static HOOKS: OverlappedHooks = OverlappedHooks::new();
 
 /// Hooks `GetOverlappedResult` and `GetOverlappedResultEx` in `kernelbase.dll` once.
 /// Returns the number of entry points newly hooked.
@@ -34,11 +47,16 @@ pub fn install() -> usize {
     };
     let mut n = 0;
     if let Some(a) = proc_addr(kb, c"GetOverlappedResult") {
-        n += arm(&RESULT, a, get_result as GetResult, "GetOverlappedResult");
+        n += arm(
+            &HOOKS.result,
+            a,
+            get_result as GetResult,
+            "GetOverlappedResult",
+        );
     }
     if let Some(a) = proc_addr(kb, c"GetOverlappedResultEx") {
         n += arm(
-            &RESULT_EX,
+            &HOOKS.result_ex,
             a,
             get_result_ex as GetResultEx,
             "GetOverlappedResultEx",
@@ -87,7 +105,7 @@ fn dispatch(h: usize, ol: *mut Overlapped, n: *mut u32, ok: bool) {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_result(h: usize, ol: *mut Overlapped, n: *mut u32, wait: i32) -> i32 {
-        let ok = unsafe { RESULT.get().unwrap().call(h, ol, n, wait) };
+        let ok = unsafe { HOOKS.result.get().unwrap().call(h, ol, n, wait) };
         dispatch(h, ol, n, ok != 0);
         ok
     }
@@ -95,7 +113,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_result_ex(h: usize, ol: *mut Overlapped, n: *mut u32, ms: u32, alertable: i32) -> i32 {
-        let ok = unsafe { RESULT_EX.get().unwrap().call(h, ol, n, ms, alertable) };
+        let ok = unsafe { HOOKS.result_ex.get().unwrap().call(h, ol, n, ms, alertable) };
         dispatch(h, ol, n, ok != 0);
         ok
     }

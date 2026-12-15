@@ -413,10 +413,10 @@ fn xinput_calls_go_to_the_copys_own_controller() {
     let set: SetState =
         unsafe { std::mem::transmute(proc_addr(m, c"XInputSetState".as_ptr().cast()).unwrap()) };
     let mut v = [0u8; 4];
-    *TEST_POLICY.lock() = Some(Policy::Virtual(snap(true, None)));
+    *test_policy().lock() = Some(Policy::Virtual(snap(true, None)));
     let virtual_rc = unsafe { set(0, v.as_mut_ptr()) };
     let other_rc = unsafe { set(1, v.as_mut_ptr()) };
-    *TEST_POLICY.lock() = None;
+    *test_policy().lock() = None;
     assert_eq!((virtual_rc, other_rc), (0, ERROR_DEVICE_NOT_CONNECTED));
     // A wrapper DLL (xinput1_3) forwarding a remapped slot (> 0) into hooked xinput1_4
     // must pass through instead of being rejected by `pad != 0`.
@@ -435,10 +435,10 @@ fn xinput_calls_go_to_the_copys_own_controller() {
                 let _g = XInputCall::enter();
                 unsafe { get14(slot, direct.as_mut_ptr()) }
             };
-            *TEST_POLICY.lock() = Some(Policy::Virtual(snap(true, Some(slot as u8))));
+            *test_policy().lock() = Some(Policy::Virtual(snap(true, Some(slot as u8))));
             let mut routed = [0u8; 16];
             let got = unsafe { get13(0, routed.as_mut_ptr()) };
-            *TEST_POLICY.lock() = None;
+            *test_policy().lock() = None;
             assert_eq!(got, expected, "xinput1_3 controller 0 -> real slot {slot}");
         }
     }
@@ -518,9 +518,9 @@ fn raw_report(kind: u32, at: usize, bytes: &[u8]) -> Vec<u8> {
 fn reset_raw_counts() {
     take_reached();
     for c in [
-        &OVERLAY_HOLD.held_raw,
-        &OVERLAY_HOLD.held_raw_keys,
-        &OVERLAY_HOLD.held_raw_mouse,
+        &GLOBALS.overlay_hold.held_raw,
+        &GLOBALS.overlay_hold.held_raw_keys,
+        &GLOBALS.overlay_hold.held_raw_mouse,
     ] {
         c.store(0, Ordering::Relaxed);
     }
@@ -608,18 +608,18 @@ fn raw_keyboard_and_mouse_held_while_shown() {
     // Hidden: with the controller hold on too (the overlay closed with a button still down) as without.
     let _reset = PolicyReset;
     for policy in [None, Some(Policy::BlockAll)] {
-        *TEST_POLICY.lock() = policy;
+        *test_policy().lock() = policy;
         for (report, ..) in &cases {
             let mut c = report.clone();
             assert!(keep_raw(&mut c, header));
             assert_eq!(&c, report, "untouched");
         }
     }
-    *TEST_POLICY.lock() = None;
+    *test_policy().lock() = None;
     assert_eq!(
         (
-            OVERLAY_HOLD.held_raw_keys.load(Ordering::Relaxed),
-            OVERLAY_HOLD.held_raw_mouse.load(Ordering::Relaxed)
+            GLOBALS.overlay_hold.held_raw_keys.load(Ordering::Relaxed),
+            GLOBALS.overlay_hold.held_raw_mouse.load(Ordering::Relaxed)
         ),
         (0, 0),
         "hidden: nothing held"
@@ -628,15 +628,15 @@ fn raw_keyboard_and_mouse_held_while_shown() {
     crate::overlay::set_visible_for_test(true);
     for (report, kept, out, held) in &cases {
         let before = [
-            OVERLAY_HOLD.held_raw_keys.load(Ordering::Relaxed),
-            OVERLAY_HOLD.held_raw_mouse.load(Ordering::Relaxed),
+            GLOBALS.overlay_hold.held_raw_keys.load(Ordering::Relaxed),
+            GLOBALS.overlay_hold.held_raw_mouse.load(Ordering::Relaxed),
         ];
         let mut c = report.clone();
         assert_eq!(keep_raw(&mut c, header), *kept, "{report:?}");
         assert_eq!(&c, out, "{report:?}");
         let now = [
-            OVERLAY_HOLD.held_raw_keys.load(Ordering::Relaxed),
-            OVERLAY_HOLD.held_raw_mouse.load(Ordering::Relaxed),
+            GLOBALS.overlay_hold.held_raw_keys.load(Ordering::Relaxed),
+            GLOBALS.overlay_hold.held_raw_mouse.load(Ordering::Relaxed),
         ];
         assert_eq!(
             [
@@ -648,7 +648,7 @@ fn raw_keyboard_and_mouse_held_while_shown() {
         );
     }
     assert_eq!(
-        OVERLAY_HOLD.held_raw.load(Ordering::Relaxed),
+        GLOBALS.overlay_hold.held_raw.load(Ordering::Relaxed),
         0,
         "not as a controller's"
     );
@@ -671,17 +671,17 @@ fn raw_batch_of_every_kind_while_shown() {
     // The HID report is from an unknown device: held as a controller's.
     assert_eq!(kept, 2, "the key release and the emptied mouse report stay");
     assert_eq!(
-        OVERLAY_HOLD.held_raw_keys.load(Ordering::Relaxed),
+        GLOBALS.overlay_hold.held_raw_keys.load(Ordering::Relaxed),
         1,
         "the key press"
     );
     assert_eq!(
-        OVERLAY_HOLD.held_raw_mouse.load(Ordering::Relaxed),
+        GLOBALS.overlay_hold.held_raw_mouse.load(Ordering::Relaxed),
         1,
         "the mouse move"
     );
     assert_eq!(
-        OVERLAY_HOLD.held_raw.load(Ordering::Relaxed),
+        GLOBALS.overlay_hold.held_raw.load(Ordering::Relaxed),
         1,
         "the HID report"
     );
@@ -724,11 +724,11 @@ fn raw_mouse_batch_is_held_and_packed() {
         "the absolute report and the key press are taken out"
     );
     assert_eq!(
-        OVERLAY_HOLD.held_raw_mouse.load(Ordering::Relaxed),
+        GLOBALS.overlay_hold.held_raw_mouse.load(Ordering::Relaxed),
         3,
         "the moved, the released-with-motion and the absolute report"
     );
-    assert_eq!(OVERLAY_HOLD.held_raw.load(Ordering::Relaxed), 0);
+    assert_eq!(GLOBALS.overlay_hold.held_raw.load(Ordering::Relaxed), 0);
     let body = |i: usize| &buf[at + i * len + header..at + (i + 1) * len];
     assert_eq!(
         body(0)[4..20],
@@ -755,10 +755,16 @@ fn raw_mouse_batch_is_held_and_packed() {
 fn hide_reports_held_raw_keyboard_and_mouse() {
     let _turn = crate::overlay::test_turn();
     let _turn = GAMEINPUT_TESTS.lock();
-    OVERLAY_HOLD.held_xinput.store(1, Ordering::Relaxed);
-    OVERLAY_HOLD.held_raw.store(2, Ordering::Relaxed);
-    OVERLAY_HOLD.held_raw_keys.store(4, Ordering::Relaxed);
-    OVERLAY_HOLD.held_raw_mouse.store(3, Ordering::Relaxed);
+    GLOBALS.overlay_hold.held_xinput.store(1, Ordering::Relaxed);
+    GLOBALS.overlay_hold.held_raw.store(2, Ordering::Relaxed);
+    GLOBALS
+        .overlay_hold
+        .held_raw_keys
+        .store(4, Ordering::Relaxed);
+    GLOBALS
+        .overlay_hold
+        .held_raw_mouse
+        .store(3, Ordering::Relaxed);
     dinput::COUNTERS.held.store(0, Ordering::Relaxed);
     hid::take_held();
     assert_eq!(
@@ -781,7 +787,7 @@ fn key_state_counts_a_press_during_the_opening() {
     take_reached();
     note_key_answer(0, 0x41, i16::MIN);
     assert_eq!(
-        OVERLAY_HOLD.reached_keys.load(Ordering::Relaxed),
+        GLOBALS.overlay_hold.reached_keys.load(Ordering::Relaxed),
         0,
         "hidden: nothing"
     );
@@ -790,14 +796,14 @@ fn key_state_counts_a_press_during_the_opening() {
     for _ in 0..3 {
         note_key_answer(0, 0x10, i16::MIN);
     }
-    assert_eq!(OVERLAY_HOLD.reached_keys.load(Ordering::Relaxed), 0);
+    assert_eq!(GLOBALS.overlay_hold.reached_keys.load(Ordering::Relaxed), 0);
     note_key_answer(0, 0x41, 0);
     note_key_answer(0, 0x41, i16::MIN);
     note_key_answer(0, 0x41, i16::MIN);
-    assert_eq!(OVERLAY_HOLD.reached_keys.load(Ordering::Relaxed), 1);
+    assert_eq!(GLOBALS.overlay_hold.reached_keys.load(Ordering::Relaxed), 1);
     // Another path follows its own answers.
     note_key_answer(1, 0x41, i16::MIN);
-    assert_eq!(OVERLAY_HOLD.reached_keys.load(Ordering::Relaxed), 1);
+    assert_eq!(GLOBALS.overlay_hold.reached_keys.load(Ordering::Relaxed), 1);
     for vk in [0x42, 0x43] {
         assert!(!key_pressed(2, vk, false));
     }
@@ -825,7 +831,7 @@ fn cursor_counts_a_move_during_the_opening() {
     note_cursor_answer(10, 10);
     note_cursor_answer(10, 10);
     assert_eq!(
-        OVERLAY_HOLD.reached_cursor.load(Ordering::Relaxed),
+        GLOBALS.overlay_hold.reached_cursor.load(Ordering::Relaxed),
         0,
         "the first answer is where it was"
     );
@@ -843,10 +849,22 @@ fn hide_reports_and_resets_what_reached_the_game() {
     let _turn = crate::overlay::test_turn();
     let _turn = GAMEINPUT_TESTS.lock();
     take_reached();
-    OVERLAY_HOLD.reached_raw_keys.store(1, Ordering::Relaxed);
-    OVERLAY_HOLD.reached_raw_mouse.store(2, Ordering::Relaxed);
-    OVERLAY_HOLD.reached_keys.store(3, Ordering::Relaxed);
-    OVERLAY_HOLD.reached_cursor.store(4, Ordering::Relaxed);
+    GLOBALS
+        .overlay_hold
+        .reached_raw_keys
+        .store(1, Ordering::Relaxed);
+    GLOBALS
+        .overlay_hold
+        .reached_raw_mouse
+        .store(2, Ordering::Relaxed);
+    GLOBALS
+        .overlay_hold
+        .reached_keys
+        .store(3, Ordering::Relaxed);
+    GLOBALS
+        .overlay_hold
+        .reached_cursor
+        .store(4, Ordering::Relaxed);
     assert_eq!(
         take_reached(),
         "input: reached the game while the overlay showed: GameInput 0 keyboard/0 mouse/0 controller readings, 1 raw-input keyboard reports, 2 raw-input mouse reports, 3 key-state presses, 4 cursor moves"
@@ -858,7 +876,7 @@ fn hide_reports_and_resets_what_reached_the_game() {
 struct PolicyReset;
 impl Drop for PolicyReset {
     fn drop(&mut self) {
-        *TEST_POLICY.lock() = None;
+        *test_policy().lock() = None;
     }
 }
 
@@ -879,7 +897,7 @@ fn xinput_reads_rest_while_the_overlay_shows() {
         packet_number: 9,
         ..Default::default()
     };
-    *TEST_POLICY.lock() = Some(Policy::Virtual(InputSnapshot {
+    *test_policy().lock() = Some(Policy::Virtual(InputSnapshot {
         mode: InputMode::Virtual,
         pad: vpad,
         ..Default::default()
@@ -893,7 +911,7 @@ fn xinput_reads_rest_while_the_overlay_shows() {
         ERROR_DEVICE_NOT_CONNECTED,
         "slots 1..3 hidden"
     );
-    *TEST_POLICY.lock() = None;
+    *test_policy().lock() = None;
 
     let mut s = [0xAAu8; 16];
     if unsafe { get(0, s.as_mut_ptr()) } != 0 {
@@ -901,7 +919,7 @@ fn xinput_reads_rest_while_the_overlay_shows() {
         return;
     }
     crate::overlay::set_visible_for_test(true);
-    let before = OVERLAY_HOLD.held_xinput.load(Ordering::Relaxed);
+    let before = GLOBALS.overlay_hold.held_xinput.load(Ordering::Relaxed);
     let mut s = [0xAAu8; 16];
     let rc = unsafe { get(0, s.as_mut_ptr()) };
     crate::overlay::set_visible_for_test(false);
@@ -911,7 +929,7 @@ fn xinput_reads_rest_while_the_overlay_shows() {
         &[0u8; 12],
         "buttons, triggers and sticks at rest"
     );
-    assert!(OVERLAY_HOLD.held_xinput.load(Ordering::Relaxed) > before);
+    assert!(GLOBALS.overlay_hold.held_xinput.load(Ordering::Relaxed) > before);
 }
 
 #[test]
@@ -950,7 +968,7 @@ fn steam_input_native_mode_and_xinput_capabilities_ex() {
         ..Default::default()
     };
     // XInput slot match vs native action mode (`-1`) fallback by connected handle index.
-    *TEST_POLICY.lock() = Some(Policy::Virtual(snap(true, Some(1))));
+    *test_policy().lock() = Some(Policy::Virtual(snap(true, Some(1))));
     let handles = [0x101u64, 0x102u64, 0x103u64];
     assert!(!steam_input_held(0x102, |_| Some(1), || handles.to_vec()));
     assert!(steam_input_held(0x101, |_| Some(0), || handles.to_vec()));
@@ -960,7 +978,7 @@ fn steam_input_native_mode_and_xinput_capabilities_ex() {
     assert!(steam_input_visible(0x102, |_| Some(-1), &handles));
     assert!(!steam_input_visible(0x101, |_| Some(-1), &handles));
     // Disconnected seat hides and holds all Steam Input handles.
-    *TEST_POLICY.lock() = Some(Policy::Virtual(snap(false, None)));
+    *test_policy().lock() = Some(Policy::Virtual(snap(false, None)));
     assert!(steam_input_held(0x101, |_| Some(-1), || handles.to_vec()));
     assert!(!steam_input_visible(0x101, |_| Some(-1), &handles));
     // XInputGetCapabilitiesEx (ordinal 108) routes virtual pad on 0 and hides 1..3.
@@ -969,7 +987,7 @@ fn steam_input_native_mode_and_xinput_capabilities_ex() {
     let m = module("xinput1_4.dll").unwrap();
     if let Some(a) = proc_addr(m, 108 as *const u8) {
         let caps_ex: GetCapabilitiesEx = unsafe { std::mem::transmute(a) };
-        *TEST_POLICY.lock() = Some(Policy::Virtual(snap(true, None)));
+        *test_policy().lock() = Some(Policy::Virtual(snap(true, None)));
         let mut out = [0u8; 32];
         assert_eq!(unsafe { caps_ex(1, 0, 0, out.as_mut_ptr()) }, 0);
         assert_eq!(u16::from_le_bytes([out[20], out[21]]), 0x045E);
@@ -979,7 +997,7 @@ fn steam_input_native_mode_and_xinput_capabilities_ex() {
             ERROR_DEVICE_NOT_CONNECTED
         );
     }
-    *TEST_POLICY.lock() = None;
+    *test_policy().lock() = None;
 }
 
 #[test]
@@ -1224,23 +1242,42 @@ fn reset_transient_state_clears_all_overlay_and_session_latches() {
     let _gi_turn = GAMEINPUT_TESTS.lock();
 
     // Populate overlay hold/reached counters & edge detectors.
-    OVERLAY_HOLD.held_xinput.store(3, Ordering::Relaxed);
-    OVERLAY_HOLD.held_raw.store(4, Ordering::Relaxed);
-    OVERLAY_HOLD.held_raw_keys.store(5, Ordering::Relaxed);
-    OVERLAY_HOLD.held_raw_mouse.store(6, Ordering::Relaxed);
-    OVERLAY_HOLD.reached_raw_keys.store(7, Ordering::Relaxed);
-    OVERLAY_HOLD.reached_raw_mouse.store(8, Ordering::Relaxed);
-    OVERLAY_HOLD.reached_keys.store(9, Ordering::Relaxed);
-    OVERLAY_HOLD.reached_cursor.store(10, Ordering::Relaxed);
-    OVERLAY_HOLD.key_seen_up[0][0x41].store(true, Ordering::Relaxed);
-    OVERLAY_HOLD
+    GLOBALS.overlay_hold.held_xinput.store(3, Ordering::Relaxed);
+    GLOBALS.overlay_hold.held_raw.store(4, Ordering::Relaxed);
+    GLOBALS
+        .overlay_hold
+        .held_raw_keys
+        .store(5, Ordering::Relaxed);
+    GLOBALS
+        .overlay_hold
+        .held_raw_mouse
+        .store(6, Ordering::Relaxed);
+    GLOBALS
+        .overlay_hold
+        .reached_raw_keys
+        .store(7, Ordering::Relaxed);
+    GLOBALS
+        .overlay_hold
+        .reached_raw_mouse
+        .store(8, Ordering::Relaxed);
+    GLOBALS
+        .overlay_hold
+        .reached_keys
+        .store(9, Ordering::Relaxed);
+    GLOBALS
+        .overlay_hold
+        .reached_cursor
+        .store(10, Ordering::Relaxed);
+    GLOBALS.overlay_hold.key_seen_up[0][0x41].store(true, Ordering::Relaxed);
+    GLOBALS
+        .overlay_hold
         .reached_cursor_at
         .store(0x0001_0002, Ordering::Relaxed);
 
     // Populate overlay hotkey config + suppression latches.
     set_overlay_hotkeys(&[0x09]);
     assert!(suppress_raw_keyboard_hotkey(0x09, false, || true));
-    assert!(OVERLAY_HOTKEYS.suppress_msg(0x0100, 0x09, || true));
+    assert!(GLOBALS.overlay_hotkeys.suppress_msg(0x0100, 0x09, || true));
 
     // Populate virtual KBM down/toggle and last cursor state.
     kbm::KBM_STATE.async_down[0x57].store(true, Ordering::Relaxed);
@@ -1255,13 +1292,14 @@ fn reset_transient_state_clears_all_overlay_and_session_latches() {
     SEAT.opening_reads.store(2, Ordering::Relaxed);
 
     // Populate XInput fallback/standby latches & Raw standby handle.
-    XINPUT_STATE.use_shm[0].store(true, Ordering::Relaxed);
-    XINPUT_STATE.phys_use_shm[1].store(true, Ordering::Relaxed);
-    XINPUT_STATE.shm_pkt_offset[0].store(42, Ordering::Relaxed);
-    XINPUT_STATE.dead_since_ms[0].store(1234, Ordering::Relaxed);
-    XINPUT_STATE.was_standby.store(true, Ordering::Relaxed);
-    XINPUT_STATE.last_pkt[0].store(77, Ordering::Relaxed);
-    RAW_COUNTERS
+    GLOBALS.xinput.use_shm[0].store(true, Ordering::Relaxed);
+    GLOBALS.xinput.phys_use_shm[1].store(true, Ordering::Relaxed);
+    GLOBALS.xinput.shm_pkt_offset[0].store(42, Ordering::Relaxed);
+    GLOBALS.xinput.dead_since_ms[0].store(1234, Ordering::Relaxed);
+    GLOBALS.xinput.was_standby.store(true, Ordering::Relaxed);
+    GLOBALS.xinput.last_pkt[0].store(77, Ordering::Relaxed);
+    GLOBALS
+        .raw_counters
         .standby_raw_handle
         .store(0x5555, Ordering::Relaxed);
     device::set_standby_anchor(Some(device::Hid {
@@ -1273,22 +1311,25 @@ fn reset_transient_state_clears_all_overlay_and_session_latches() {
     }));
 
     // Single centralized reset boundary.
-    let epoch_before = SESSION.reset_epoch();
+    let epoch_before = GLOBALS.session.reset_epoch();
     reset_transient_state();
-    assert_eq!(SESSION.reset_epoch(), epoch_before + 1);
+    assert_eq!(GLOBALS.session.reset_epoch(), epoch_before + 1);
 
-    assert_eq!(OVERLAY_HOLD.take_held(), (0, 0, 0, 0));
-    assert_eq!(OVERLAY_HOLD.take_reached(), (0, 0, 0, 0));
-    assert!(!OVERLAY_HOLD.key_seen_up[0][0x41].load(Ordering::Relaxed));
+    assert_eq!(GLOBALS.overlay_hold.take_held(), (0, 0, 0, 0));
+    assert_eq!(GLOBALS.overlay_hold.take_reached(), (0, 0, 0, 0));
+    assert!(!GLOBALS.overlay_hold.key_seen_up[0][0x41].load(Ordering::Relaxed));
     assert_eq!(
-        OVERLAY_HOLD.reached_cursor_at.load(Ordering::Relaxed),
+        GLOBALS
+            .overlay_hold
+            .reached_cursor_at
+            .load(Ordering::Relaxed),
         u64::MAX
     );
 
     // Configured hotkeys stay claimed, while key-down suppression latches are cleared.
     assert!(is_overlay_hotkey(0x09));
     assert!(!suppress_raw_keyboard_hotkey(0x09, true, || false));
-    assert!(!OVERLAY_HOTKEYS.suppress_msg(0x0101, 0x09, || false));
+    assert!(!GLOBALS.overlay_hotkeys.suppress_msg(0x0101, 0x09, || false));
     set_overlay_hotkeys(&[]);
 
     assert!(!kbm::KBM_STATE.async_down[0x57].load(Ordering::Relaxed));
@@ -1301,13 +1342,19 @@ fn reset_transient_state_clears_all_overlay_and_session_latches() {
     assert_eq!(SEAT.opening_first_ms.load(Ordering::Relaxed), 0);
     assert_eq!(SEAT.opening_reads.load(Ordering::Relaxed), 0);
 
-    assert!(!XINPUT_STATE.use_shm[0].load(Ordering::Relaxed));
-    assert!(!XINPUT_STATE.phys_use_shm[1].load(Ordering::Relaxed));
-    assert_eq!(XINPUT_STATE.shm_pkt_offset[0].load(Ordering::Relaxed), 0);
-    assert_eq!(XINPUT_STATE.dead_since_ms[0].load(Ordering::Relaxed), 0);
-    assert!(!XINPUT_STATE.was_standby.load(Ordering::Relaxed));
-    assert_eq!(XINPUT_STATE.last_pkt[0].load(Ordering::Relaxed), 0);
-    assert_eq!(RAW_COUNTERS.standby_raw_handle.load(Ordering::Relaxed), 0);
+    assert!(!GLOBALS.xinput.use_shm[0].load(Ordering::Relaxed));
+    assert!(!GLOBALS.xinput.phys_use_shm[1].load(Ordering::Relaxed));
+    assert_eq!(GLOBALS.xinput.shm_pkt_offset[0].load(Ordering::Relaxed), 0);
+    assert_eq!(GLOBALS.xinput.dead_since_ms[0].load(Ordering::Relaxed), 0);
+    assert!(!GLOBALS.xinput.was_standby.load(Ordering::Relaxed));
+    assert_eq!(GLOBALS.xinput.last_pkt[0].load(Ordering::Relaxed), 0);
+    assert_eq!(
+        GLOBALS
+            .raw_counters
+            .standby_raw_handle
+            .load(Ordering::Relaxed),
+        0
+    );
     assert!(device::standby_anchor().is_none());
 }
 

@@ -14,9 +14,9 @@
 //! Decisions made from the game's own threads (host lookups) wait for the check, up to
 //! two seconds.
 
-use peerparty_core::sync::traced::Mutex;
+use peerparty_core::sync::{Condvar, Mutex, traced};
 use std::net::{TcpStream, ToSocketAddrs};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use peerparty_protocol::catalog::{AutoProbe, SDKS, SdkEntry, sdk_entry, sdk_label};
@@ -27,11 +27,76 @@ use crate::log;
 const PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
 const WAIT: Duration = Duration::from_secs(2);
 
-/// Each auto service's check result, when it has finished.
-static PROBED: Mutex<Vec<(&'static str, bool)>> = Mutex::new("config.modes.probed", Vec::new());
-/// Decisions already made (they don't change during a run).
-static DECIDED: Mutex<Vec<(&'static str, bool)>> = Mutex::new("config.modes.decided", Vec::new());
-static STARTED: OnceLock<Instant> = OnceLock::new();
+/// Consolidated runtime state for per-SDK `lan`/`official`/`auto` mode probes and decisions.
+///
+/// Lock discipline:
+/// - `probed` and `decided` are independent leaf mutexes; never hold both at the same time.
+/// - `probed_cv` is always notified after inserting into `probed` (or marking probing done)
+///   so `decide(..., true)` wakes immediately without polling.
+struct ModesState {
+    /// Each auto service's check result, when it has finished.
+    probed: Mutex<Vec<(&'static str, bool)>>,
+    probed_cv: Condvar,
+    /// Decisions already made (they don't change during a run).
+    decided: traced::Mutex<Vec<(&'static str, bool)>>,
+    /// Whether `start()` has been invoked for this run.
+    started: AtomicBool,
+}
+
+impl ModesState {
+    const fn new() -> Self {
+        Self {
+            probed: Mutex::new(Vec::new()),
+            probed_cv: Condvar::new(),
+            decided: traced::Mutex::new("config.modes.decided", Vec::new()),
+            started: AtomicBool::new(false),
+        }
+    }
+
+    fn record_probe(&self, sdk: &'static str, up: bool) {
+        self.probed.lock().push((sdk, up));
+        self.probed_cv.notify_all();
+    }
+
+    fn wait_for_probe(&self, sdk: &'static str, timeout: Duration) -> Option<bool> {
+        let mut probed = self.probed.lock();
+        if let Some((_, v)) = probed.iter().find(|(s, _)| *s == sdk) {
+            return Some(*v);
+        }
+        if timeout.is_zero() || !self.started.load(Ordering::Acquire) {
+            return None;
+        }
+        let deadline = Instant::now() + timeout;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return probed.iter().find(|(s, _)| *s == sdk).map(|(_, v)| *v);
+            }
+            let (guard, timed_out) = self
+                .probed_cv
+                .wait_timeout_while(probed, remaining, |list| {
+                    !list.iter().any(|(s, _)| *s == sdk) && self.started.load(Ordering::Acquire)
+                });
+            probed = guard;
+            if let Some((_, v)) = probed.iter().find(|(s, _)| *s == sdk) {
+                return Some(*v);
+            }
+            if timed_out.timed_out() || !self.started.load(Ordering::Acquire) {
+                return None;
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn reset_for_test(&self) {
+        self.started.store(false, Ordering::Release);
+        self.probed.lock().clear();
+        crate::sys::lock(&self.decided).clear();
+        self.probed_cv.notify_all();
+    }
+}
+
+static STATE: ModesState = ModesState::new();
 
 pub fn mode(sdk: &str) -> Mode {
     mode_in(super::HookConfig::global(), sdk)
@@ -43,7 +108,7 @@ fn mode_in(cfg: &super::HookConfig, sdk: &str) -> Mode {
 
 /// Starts the checks for auto services (once).
 pub fn start() {
-    if !crate::net::enabled() || STARTED.set(Instant::now()).is_err() {
+    if !crate::net::enabled() || STATE.started.swap(true, Ordering::AcqRel) {
         return;
     }
     // The services with a check (catalog.rs); one without (the Steam player ID's
@@ -76,7 +141,7 @@ pub fn start() {
                         "no answer, using LAN"
                     }
                 );
-                crate::sys::lock(&PROBED).push((s.id, up));
+                STATE.record_probe(s.id, up);
             }
         });
 }
@@ -155,7 +220,10 @@ fn process_running(exe: &str) -> bool {
 }
 
 fn decide(sdk: &'static str, wait: bool) -> bool {
-    if let Some((_, v)) = crate::sys::lock(&DECIDED).iter().find(|(s, _)| *s == sdk) {
+    if let Some((_, v)) = crate::sys::lock(&STATE.decided)
+        .iter()
+        .find(|(s, _)| *s == sdk)
+    {
         return *v;
     }
     let official = match mode(sdk) {
@@ -169,18 +237,17 @@ fn decide(sdk: &'static str, wait: bool) -> bool {
             } else {
                 // Under the loader lock the check's thread can't load what it needs, so
                 // waiting for it would only stall the game.
-                let wait = wait && !crate::watch::in_loader();
-                let deadline = Instant::now() + if wait { WAIT } else { Duration::ZERO };
-                loop {
-                    if let Some((_, v)) = crate::sys::lock(&PROBED).iter().find(|(s, _)| *s == sdk)
-                    {
-                        break *v;
-                    }
-                    if Instant::now() >= deadline || STARTED.get().is_none() {
+                let timeout = if wait && !crate::watch::in_loader() {
+                    WAIT
+                } else {
+                    Duration::ZERO
+                };
+                match STATE.wait_for_probe(sdk, timeout) {
+                    Some(v) => v,
+                    None => {
                         log!("modes: {sdk} is auto but its check hasn't finished; using LAN");
-                        break false;
+                        false
                     }
-                    std::thread::sleep(Duration::from_millis(25));
                 }
             }
         }
@@ -188,7 +255,7 @@ fn decide(sdk: &'static str, wait: bool) -> bool {
     if mode(sdk) == Mode::Official {
         log!("modes: {sdk} uses its official servers");
     }
-    crate::sys::lock(&DECIDED).push((sdk, official));
+    crate::sys::lock(&STATE.decided).push((sdk, official));
     official
 }
 
@@ -201,7 +268,7 @@ pub fn official_now(sdk: &'static str) -> bool {
 /// The services this run decided to leave on their official servers (decided only once
 /// the game used them), by name for the overlay: PeerParty can't invite through these.
 pub fn official_in_use() -> Vec<&'static str> {
-    crate::sys::lock(&DECIDED)
+    crate::sys::lock(&STATE.decided)
         .iter()
         .filter(|(_, official)| *official)
         .map(|(sdk, _)| sdk_label(sdk))
@@ -231,5 +298,23 @@ mod tests {
         assert_eq!(mode_in(&auto, "testsdk"), Mode::Auto);
         let default = super::super::HookConfig::from_vars(std::iter::empty());
         assert_eq!(mode_in(&default, "testsdk"), Mode::Lan);
+    }
+
+    #[test]
+    fn wait_for_probe_wakes_via_condvar_and_resets_cleanly() {
+        let state = ModesState::new();
+        state.started.store(true, Ordering::Release);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(15));
+                state.record_probe("eos", true);
+            });
+            assert_eq!(
+                state.wait_for_probe("eos", Duration::from_secs(1)),
+                Some(true)
+            );
+        });
+        state.reset_for_test();
+        assert_eq!(state.wait_for_probe("eos", Duration::from_millis(5)), None);
     }
 }

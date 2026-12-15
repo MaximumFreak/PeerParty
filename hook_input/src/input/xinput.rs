@@ -84,7 +84,7 @@ impl XInputHookState {
 static STATE: XInputHookState = XInputHookState::new();
 
 pub(super) fn reset_xinput_shm_fallback() {
-    XINPUT_STATE.reset_shm_fallback();
+    GLOBALS.xinput.reset_shm_fallback();
     for cache in &STATE.real_cache {
         cache.lock().at_us = 0;
     }
@@ -129,9 +129,15 @@ pub(super) fn hook_xinput(dll: &str) -> usize {
         (100 as *const u8, "XInputGetStateEx", true),
     ] {
         if let Some(a) = proc_addr(m, name)
-            && arm_slot(&DETOURS.xinput.states, a, state_detours(), label, |slot| {
-                DETOURS.xinput.states_is_ex[slot].store(is_ex, Ordering::Relaxed);
-            })
+            && arm_slot(
+                &GLOBALS.detours.xinput.states,
+                a,
+                state_detours(),
+                label,
+                |slot| {
+                    GLOBALS.detours.xinput.states_is_ex[slot].store(is_ex, Ordering::Relaxed);
+                },
+            )
             .is_some()
         {
             names.push(format!("{label} at {a:#x}"));
@@ -140,7 +146,7 @@ pub(super) fn hook_xinput(dll: &str) -> usize {
     }
     if let Some(a) = proc_addr(m, c"XInputGetKeystroke".as_ptr().cast()) {
         n += arm(
-            &DETOURS.xinput.keystrokes,
+            &GLOBALS.detours.xinput.keystrokes,
             a,
             keystroke_detours(),
             "XInputGetKeystroke",
@@ -148,7 +154,7 @@ pub(super) fn hook_xinput(dll: &str) -> usize {
     }
     if let Some(a) = proc_addr(m, c"XInputSetState".as_ptr().cast()) {
         n += arm(
-            &DETOURS.xinput.set_states,
+            &GLOBALS.detours.xinput.set_states,
             a,
             per_slot!(SetState, [0, 1, 2, 3, 4, 5], set_state, (pad: u32, v: *mut u8) -> u32),
             "XInputSetState",
@@ -156,7 +162,7 @@ pub(super) fn hook_xinput(dll: &str) -> usize {
     }
     if let Some(a) = proc_addr(m, c"XInputGetCapabilities".as_ptr().cast()) {
         n += arm(
-            &DETOURS.xinput.capabilities,
+            &GLOBALS.detours.xinput.capabilities,
             a,
             per_slot!(GetCapabilities, [0, 1, 2, 3, 4, 5], capabilities, (pad: u32, flags: u32, out: *mut u8) -> u32),
             "XInputGetCapabilities",
@@ -164,7 +170,7 @@ pub(super) fn hook_xinput(dll: &str) -> usize {
     }
     if let Some(a) = proc_addr(m, 108 as *const u8) {
         n += arm(
-            &DETOURS.xinput.capabilities_ex,
+            &GLOBALS.detours.xinput.capabilities_ex,
             a,
             per_slot!(GetCapabilitiesEx, [0, 1, 2, 3, 4, 5], capabilities_ex, (reserved: u32, pad: u32, flags: u32, out: *mut u8) -> u32),
             "XInputGetCapabilitiesEx",
@@ -172,7 +178,7 @@ pub(super) fn hook_xinput(dll: &str) -> usize {
     }
     if let Some(a) = proc_addr(m, c"XInputEnable".as_ptr().cast()) {
         n += arm(
-            &DETOURS.xinput.enables,
+            &GLOBALS.detours.xinput.enables,
             a,
             per_slot!(XInputEnableFn, [0, 1, 2, 3, 4, 5], xinput_enable, (enable: i32) -> ()),
             "XInputEnable",
@@ -180,7 +186,7 @@ pub(super) fn hook_xinput(dll: &str) -> usize {
     }
     if let Some(a) = proc_addr(m, c"XInputGetBatteryInformation".as_ptr().cast()) {
         n += arm(
-            &DETOURS.xinput.batteries,
+            &GLOBALS.detours.xinput.batteries,
             a,
             per_slot!(GetBattery, [0, 1, 2, 3, 4, 5], battery, (pad: u32, kind: u8, out: *mut u8) -> u32),
             "XInputGetBatteryInformation",
@@ -188,7 +194,7 @@ pub(super) fn hook_xinput(dll: &str) -> usize {
     }
     if let Some(a) = proc_addr(m, c"XInputGetAudioDeviceIds".as_ptr().cast()) {
         n += arm(
-            &DETOURS.xinput.audio_ids,
+            &GLOBALS.detours.xinput.audio_ids,
             a,
             per_slot!(GetAudioDeviceIds, [0, 1, 2, 3, 4, 5], audio_ids, (pad: u32, render: *mut u16, render_n: *mut u32, capture: *mut u16, capture_n: *mut u32) -> u32),
             "XInputGetAudioDeviceIds",
@@ -196,7 +202,7 @@ pub(super) fn hook_xinput(dll: &str) -> usize {
     }
     if let Some(a) = proc_addr(m, c"XInputGetDSoundAudioDeviceGuids".as_ptr().cast()) {
         n += arm(
-            &DETOURS.xinput.dsound_guids,
+            &GLOBALS.detours.xinput.dsound_guids,
             a,
             per_slot!(GetDSoundGuids, [0, 1, 2, 3, 4, 5], dsound_guids, (pad: u32, render: *mut [u8; 16], capture: *mut [u8; 16]) -> u32),
             "XInputGetDSoundAudioDeviceGuids",
@@ -304,7 +310,7 @@ pub(super) fn xinput_inspect(out: *mut u8) -> Option<(u32, u16, u8, u8, i16, i16
 
 pub(super) fn note_xinput_active(out: *mut u8) {
     if let Some((_, btns, lt, rt, lx, ly, rx, ry, true)) = xinput_inspect(out) {
-        XINPUT_STATE.active.fetch_add(1, Ordering::Relaxed);
+        GLOBALS.xinput.active.fetch_add(1, Ordering::Relaxed);
         if !STATE.log_once.first_active.swap(true, Ordering::Relaxed) {
             log!(
                 "input: XInput delivered first active input to the game (buttons={btns:#06x}, lt={lt}, rt={rt}, L=({lx},{ly}), R=({rx},{ry}))"
@@ -315,22 +321,22 @@ pub(super) fn note_xinput_active(out: *mut u8) {
 
 pub(super) fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
     if in_xinput() {
-        XINPUT_STATE.reentrant.fetch_add(1, Ordering::Relaxed);
-        let Some(h) = DETOURS.xinput.states.hooks[i].get() else {
+        GLOBALS.xinput.reentrant.fetch_add(1, Ordering::Relaxed);
+        let Some(h) = GLOBALS.detours.xinput.states.hooks[i].get() else {
             return ERROR_DEVICE_NOT_CONNECTED;
         };
         return unsafe { h.call(pad, out) };
     }
     match pad_policy() {
         Policy::PassThrough => {
-            let Some(h) = DETOURS.xinput.states.hooks[i].get() else {
+            let Some(h) = GLOBALS.detours.xinput.states.hooks[i].get() else {
                 return ERROR_DEVICE_NOT_CONNECTED;
             };
             let _g = XInputCall::enter();
             unsafe { h.call(pad, out) }
         }
         Policy::BlockAll => {
-            let Some(h) = DETOURS.xinput.states.hooks[i].get() else {
+            let Some(h) = GLOBALS.detours.xinput.states.hooks[i].get() else {
                 return ERROR_DEVICE_NOT_CONNECTED;
             };
             // A split-screen copy's controllers stay the ones it has (`seat_or_nothing`), at rest.
@@ -342,15 +348,18 @@ pub(super) fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                     return ERROR_DEVICE_NOT_CONNECTED;
                 }
                 Some(Route::Standby) => {
-                    XINPUT_STATE.was_standby.store(true, Ordering::Relaxed);
+                    GLOBALS.xinput.was_standby.store(true, Ordering::Relaxed);
                     prime_xinput14();
                     if !out.is_null() {
                         let mut buf = [0u8; 16];
-                        let pkt = XINPUT_STATE.last_pkt[0].load(Ordering::Relaxed).max(1);
+                        let pkt = GLOBALS.xinput.last_pkt[0].load(Ordering::Relaxed).max(1);
                         buf[0..4].copy_from_slice(&pkt.to_le_bytes());
                         unsafe { std::ptr::copy_nonoverlapping(buf.as_ptr(), out, 16) };
                     }
-                    OVERLAY_HOLD.held_xinput.fetch_add(1, Ordering::Relaxed);
+                    GLOBALS
+                        .overlay_hold
+                        .held_xinput
+                        .fetch_add(1, Ordering::Relaxed);
                     return 0;
                 }
                 Some(Route::Virtual) => {
@@ -366,7 +375,10 @@ pub(super) fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                         );
                         unsafe { std::ptr::copy_nonoverlapping(buf.as_ptr(), out, 16) };
                     }
-                    OVERLAY_HOLD.held_xinput.fetch_add(1, Ordering::Relaxed);
+                    GLOBALS
+                        .overlay_hold
+                        .held_xinput
+                        .fetch_add(1, Ordering::Relaxed);
                     return 0;
                 }
             };
@@ -377,14 +389,18 @@ pub(super) fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
             if rc == 0 && !out.is_null() {
                 // XINPUT_STATE: packet number (kept), then the 12-byte XINPUT_GAMEPAD.
                 unsafe { std::ptr::write_bytes(out.add(4), 0, 12) };
-                OVERLAY_HOLD.held_xinput.fetch_add(1, Ordering::Relaxed);
+                GLOBALS
+                    .overlay_hold
+                    .held_xinput
+                    .fetch_add(1, Ordering::Relaxed);
             }
             rc
         }
         Policy::Virtual(snap) => {
-            XINPUT_STATE.calls.fetch_add(1, Ordering::Relaxed);
+            GLOBALS.xinput.calls.fetch_add(1, Ordering::Relaxed);
             if pad == 0 {
-                XINPUT_STATE
+                GLOBALS
+                    .xinput
                     .pad0_at_ms
                     .store(since_start_ms(), Ordering::Relaxed);
             }
@@ -392,18 +408,18 @@ pub(super) fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                 Route::Real(k) => {
                     let port = (pad as usize).min(3);
                     let vp = snap.pad_at(port).copied().unwrap_or(snap.pad);
-                    let is_ex = DETOURS.xinput.states_is_ex[i].load(Ordering::Relaxed);
-                    if port == 0 && XINPUT_STATE.was_standby.swap(false, Ordering::Relaxed) {
+                    let is_ex = GLOBALS.detours.xinput.states_is_ex[i].load(Ordering::Relaxed);
+                    if port == 0 && GLOBALS.xinput.was_standby.swap(false, Ordering::Relaxed) {
                         log!(
                             "input: XInput controller 0 transitioned from cloaked standby to real XInput slot {k}"
                         );
                     }
-                    if XINPUT_STATE.use_shm[port].load(Ordering::Acquire) {
+                    if GLOBALS.xinput.use_shm[port].load(Ordering::Acquire) {
                         if !out.is_null() {
                             let mut buf = [0u8; 16];
-                            let off = XINPUT_STATE.shm_pkt_offset[port].load(Ordering::Relaxed);
+                            let off = GLOBALS.xinput.shm_pkt_offset[port].load(Ordering::Relaxed);
                             pack_xinput_state_for_slot(&vp, is_ex, off, &mut buf);
-                            XINPUT_STATE.last_pkt[port].store(
+                            GLOBALS.xinput.last_pkt[port].store(
                                 u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]),
                                 Ordering::Relaxed,
                             );
@@ -412,11 +428,11 @@ pub(super) fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                                 replay_opening(out);
                             }
                         }
-                        XINPUT_STATE.ok.fetch_add(1, Ordering::Relaxed);
+                        GLOBALS.xinput.ok.fetch_add(1, Ordering::Relaxed);
                         note_xinput_active(out);
                         return 0;
                     }
-                    let Some(h) = DETOURS.xinput.states.hooks[i].get() else {
+                    let Some(h) = GLOBALS.detours.xinput.states.hooks[i].get() else {
                         return ERROR_DEVICE_NOT_CONNECTED;
                     };
                     let rc = {
@@ -424,32 +440,32 @@ pub(super) fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                         unsafe { h.call(k, out) }
                     };
                     if rc == 0 {
-                        XINPUT_STATE.ok.fetch_add(1, Ordering::Relaxed);
+                        GLOBALS.xinput.ok.fetch_add(1, Ordering::Relaxed);
                         if let Some((pkt, .., real_active)) = xinput_inspect(out) {
-                            XINPUT_STATE.real_pkt[port].store(pkt, Ordering::Relaxed);
-                            XINPUT_STATE.last_pkt[port].store(pkt, Ordering::Relaxed);
+                            GLOBALS.xinput.real_pkt[port].store(pkt, Ordering::Relaxed);
+                            GLOBALS.xinput.last_pkt[port].store(pkt, Ordering::Relaxed);
                             if (port != 0 || SEAT.opening.load(Ordering::Relaxed) == 0)
                                 && should_latch_shm_fallback(
                                     real_active,
                                     virtual_pad_active(&vp, is_ex),
                                     since_start_ms(),
-                                    &XINPUT_STATE.dead_since_ms[port],
+                                    &GLOBALS.xinput.dead_since_ms[port],
                                 )
                             {
                                 let off = pkt.wrapping_add(1).wrapping_sub(vp.packet_number);
-                                XINPUT_STATE.shm_pkt_offset[port].store(off, Ordering::Relaxed);
+                                GLOBALS.xinput.shm_pkt_offset[port].store(off, Ordering::Relaxed);
                                 if (k as usize) < 4 {
-                                    XINPUT_STATE.phys_use_shm[k as usize]
+                                    GLOBALS.xinput.phys_use_shm[k as usize]
                                         .store(true, Ordering::Release);
                                 }
-                                if !XINPUT_STATE.use_shm[port].swap(true, Ordering::Release) {
+                                if !GLOBALS.xinput.use_shm[port].swap(true, Ordering::Release) {
                                     log!(
                                         "input: in-process XInput slot {k} (port {port}) read at rest while the session's input block had live input; serving XInput state from the virtual pad"
                                     );
                                 }
                                 let mut buf = [0u8; 16];
                                 pack_xinput_state_for_slot(&vp, is_ex, off, &mut buf);
-                                XINPUT_STATE.last_pkt[port].store(
+                                GLOBALS.xinput.last_pkt[port].store(
                                     u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]),
                                     Ordering::Relaxed,
                                 );
@@ -461,14 +477,14 @@ pub(super) fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                         }
                         note_xinput_active(out);
                     } else {
-                        XINPUT_STATE.err.fetch_add(1, Ordering::Relaxed);
+                        GLOBALS.xinput.err.fetch_add(1, Ordering::Relaxed);
                         if !STATE.log_once.err.swap(true, Ordering::Relaxed) {
                             log!(
                                 "input: XInput real slot {k} (from controller {pad}, hook slot {i}) returned error {rc}"
                             );
                         }
                     }
-                    if !API_USAGE.xinput.load(Ordering::Relaxed) {
+                    if !GLOBALS.api_usage.xinput.load(Ordering::Relaxed) {
                         let detail = match (rc, xinput_inspect(out)) {
                             (0, Some((pkt, btns, ..))) => {
                                 format!("rc=0, pkt={pkt}, buttons={btns:#06x}")
@@ -476,7 +492,7 @@ pub(super) fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                             _ => format!("rc={rc}"),
                         };
                         first_use(
-                            &API_USAGE.xinput,
+                            &GLOBALS.api_usage.xinput,
                             &format!(
                                 "XInput (hook slot {i}): controller {pad} -> XInput slot {k} as it is ({detail})"
                             ),
@@ -488,14 +504,14 @@ pub(super) fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                     prime_xinput14();
                     let port = (pad as usize).min(3);
                     let vp = snap.pad_at(port).copied().unwrap_or(snap.pad);
-                    if port == 0 && XINPUT_STATE.was_standby.swap(false, Ordering::Relaxed) {
+                    if port == 0 && GLOBALS.xinput.was_standby.swap(false, Ordering::Relaxed) {
                         log!(
                             "input: XInput controller 0 transitioned from cloaked standby to virtual pad (wgi_id={:#x}, hid_key={:#x})",
                             vp.wgi_id,
                             vp.hid_key
                         );
                     }
-                    first_use_with(&API_USAGE.xinput, || {
+                    first_use_with(&GLOBALS.api_usage.xinput, || {
                         format!(
                             "XInput (hook slot {i}): controller {pad} is a virtual pad (wgi_id={:#x}, hid_key={:#x})",
                             vp.wgi_id, vp.hid_key
@@ -505,11 +521,11 @@ pub(super) fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                         let mut buf = [0u8; 16];
                         pack_xinput_state_for_slot(
                             &vp,
-                            DETOURS.xinput.states_is_ex[i].load(Ordering::Relaxed),
+                            GLOBALS.detours.xinput.states_is_ex[i].load(Ordering::Relaxed),
                             0,
                             &mut buf,
                         );
-                        XINPUT_STATE.last_pkt[port].store(
+                        GLOBALS.xinput.last_pkt[port].store(
                             u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]),
                             Ordering::Relaxed,
                         );
@@ -518,14 +534,14 @@ pub(super) fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                             replay_opening(out);
                         }
                     }
-                    XINPUT_STATE.ok.fetch_add(1, Ordering::Relaxed);
+                    GLOBALS.xinput.ok.fetch_add(1, Ordering::Relaxed);
                     note_xinput_active(out);
                     0
                 }
                 Route::Standby => {
                     prime_xinput14();
-                    XINPUT_STATE.was_standby.store(true, Ordering::Relaxed);
-                    let pkt = XINPUT_STATE.last_pkt[0].load(Ordering::Relaxed).max(1);
+                    GLOBALS.xinput.was_standby.store(true, Ordering::Relaxed);
+                    let pkt = GLOBALS.xinput.last_pkt[0].load(Ordering::Relaxed).max(1);
                     if !STATE.log_once.standby.swap(true, Ordering::Relaxed) {
                         log!(
                             "input: XInput (hook slot {i}): controller 0 serving cloaked standby pad at rest (frozen pkt={pkt})"
@@ -536,14 +552,14 @@ pub(super) fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                         buf[0..4].copy_from_slice(&pkt.to_le_bytes());
                         unsafe { std::ptr::copy_nonoverlapping(buf.as_ptr(), out, 16) };
                     }
-                    XINPUT_STATE.ok.fetch_add(1, Ordering::Relaxed);
-                    XINPUT_STATE.standby.fetch_add(1, Ordering::Relaxed);
+                    GLOBALS.xinput.ok.fetch_add(1, Ordering::Relaxed);
+                    GLOBALS.xinput.standby.fetch_add(1, Ordering::Relaxed);
                     0
                 }
                 Route::Absent => {
                     prime_xinput14();
-                    XINPUT_STATE.absent.fetch_add(1, Ordering::Relaxed);
-                    XINPUT_STATE.absent_by_pad[(pad as usize).min(3)]
+                    GLOBALS.xinput.absent.fetch_add(1, Ordering::Relaxed);
+                    GLOBALS.xinput.absent_by_pad[(pad as usize).min(3)]
                         .fetch_add(1, Ordering::Relaxed);
                     if pad == 0 {
                         if !snap.any_pad_connected() {
@@ -621,7 +637,7 @@ pub(super) fn since_start_us() -> u64 {
 /// detour's own way to the real call: the hooked export would route it as the copy's).
 pub(super) fn real_xinput(slot: u32) -> Option<[u8; 16]> {
     let idx = slot as usize;
-    if idx < 4 && XINPUT_STATE.phys_use_shm[idx].load(Ordering::Acquire) {
+    if idx < 4 && GLOBALS.xinput.phys_use_shm[idx].load(Ordering::Acquire) {
         return None;
     }
     let now_us = if idx < 4 {
@@ -634,7 +650,13 @@ pub(super) fn real_xinput(slot: u32) -> Option<[u8; 16]> {
     } else {
         0
     };
-    let h = DETOURS.xinput.states.hooks.iter().find_map(|h| h.get())?;
+    let h = GLOBALS
+        .detours
+        .xinput
+        .states
+        .hooks
+        .iter()
+        .find_map(|h| h.get())?;
     // 20 bytes so calling through an `XInputGetStateEx` slot never overruns the stack.
     let mut s = [0u8; 20];
     let _g = XInputCall::enter();
@@ -650,7 +672,14 @@ pub(super) fn real_xinput(slot: u32) -> Option<[u8; 16]> {
 /// Shakes XInput slot `slot`'s motors (`XINPUT_VIBRATION`), through the detour's own way
 /// to the real call.
 pub(super) fn real_xinput_vibrate(slot: u32, left: u16, right: u16) {
-    let Some(h) = DETOURS.xinput.set_states.hooks.iter().find_map(|h| h.get()) else {
+    let Some(h) = GLOBALS
+        .detours
+        .xinput
+        .set_states
+        .hooks
+        .iter()
+        .find_map(|h| h.get())
+    else {
         return;
     };
     let mut v = [0u8; 4];
@@ -778,7 +807,7 @@ pub(super) fn route_with(pad: u32, snap: &InputSnapshot, own_hid: u64) -> Route 
 /// Vibration: a split-screen copy's goes to its own controller (none for a virtual pad:
 /// it would shake another player's).
 pub(super) fn set_state(i: usize, pad: u32, v: *mut u8) -> u32 {
-    let Some(h) = DETOURS.xinput.set_states.hooks[i].get() else {
+    let Some(h) = GLOBALS.detours.xinput.set_states.hooks[i].get() else {
         return ERROR_DEVICE_NOT_CONNECTED;
     };
     if in_xinput() {
@@ -826,7 +855,7 @@ pub(super) fn caps_log_tag(r: Route, rc: u32) -> u64 {
 }
 
 pub(super) fn capabilities(i: usize, pad: u32, flags: u32, out: *mut u8) -> u32 {
-    let Some(h) = DETOURS.xinput.capabilities.hooks[i].get() else {
+    let Some(h) = GLOBALS.detours.xinput.capabilities.hooks[i].get() else {
         return ERROR_DEVICE_NOT_CONNECTED;
     };
     if in_xinput() {
@@ -843,7 +872,7 @@ pub(super) fn capabilities(i: usize, pad: u32, flags: u32, out: *mut u8) -> u32 
                 Route::Virtual | Route::Standby => {
                     prime_xinput14();
                     if r == Route::Standby {
-                        XINPUT_STATE.was_standby.store(true, Ordering::Relaxed);
+                        GLOBALS.xinput.was_standby.store(true, Ordering::Relaxed);
                     }
                     if !out.is_null() {
                         let mut caps = [0u8; 20];
@@ -874,7 +903,7 @@ pub(super) fn capabilities(i: usize, pad: u32, flags: u32, out: *mut u8) -> u32 
 /// (`XINPUT_CAPABILITIES` + VID, PID, version, unk). Routed like `XInputGetCapabilities`
 /// so games and input libraries don't see other players' controllers through ordinal 108.
 pub(super) fn capabilities_ex(i: usize, reserved: u32, pad: u32, flags: u32, out: *mut u8) -> u32 {
-    let Some(h) = DETOURS.xinput.capabilities_ex.hooks[i].get() else {
+    let Some(h) = GLOBALS.detours.xinput.capabilities_ex.hooks[i].get() else {
         return ERROR_DEVICE_NOT_CONNECTED;
     };
     if in_xinput() {
@@ -890,7 +919,7 @@ pub(super) fn capabilities_ex(i: usize, reserved: u32, pad: u32, flags: u32, out
                 }
                 Route::Virtual | Route::Standby => {
                     if r == Route::Standby {
-                        XINPUT_STATE.was_standby.store(true, Ordering::Relaxed);
+                        GLOBALS.xinput.was_standby.store(true, Ordering::Relaxed);
                     }
                     if !out.is_null() {
                         let mut caps_ex = [0u8; 32];
@@ -924,7 +953,7 @@ pub(super) fn capabilities_ex(i: usize, reserved: u32, pad: u32, flags: u32, out
 /// `XInputEnable(FALSE)` on focus loss would silently zero every `XInputGetState` read
 /// across the process. Ignore `FALSE` in split-screen.
 pub(super) fn xinput_enable(i: usize, enable: i32) {
-    let Some(h) = DETOURS.xinput.enables.hooks[i].get() else {
+    let Some(h) = GLOBALS.detours.xinput.enables.hooks[i].get() else {
         return;
     };
     if in_xinput() {
@@ -944,7 +973,7 @@ pub(super) fn xinput_enable(i: usize, enable: i32) {
 }
 
 pub(super) fn battery(i: usize, pad: u32, kind: u8, out: *mut u8) -> u32 {
-    let Some(h) = DETOURS.xinput.batteries.hooks[i].get() else {
+    let Some(h) = GLOBALS.detours.xinput.batteries.hooks[i].get() else {
         return ERROR_DEVICE_NOT_CONNECTED;
     };
     if in_xinput() {
@@ -982,7 +1011,7 @@ pub(super) fn audio_ids(
     capture: *mut u16,
     capture_n: *mut u32,
 ) -> u32 {
-    let Some(h) = DETOURS.xinput.audio_ids.hooks[i].get() else {
+    let Some(h) = GLOBALS.detours.xinput.audio_ids.hooks[i].get() else {
         return ERROR_DEVICE_NOT_CONNECTED;
     };
     if in_xinput() {
@@ -1023,7 +1052,7 @@ pub(super) fn dsound_guids(
     render: *mut [u8; 16],
     capture: *mut [u8; 16],
 ) -> u32 {
-    let Some(h) = DETOURS.xinput.dsound_guids.hooks[i].get() else {
+    let Some(h) = GLOBALS.detours.xinput.dsound_guids.hooks[i].get() else {
         return ERROR_DEVICE_NOT_CONNECTED;
     };
     if in_xinput() {
@@ -1061,7 +1090,7 @@ pub(super) const ERROR_EMPTY: u32 = 0x10D2;
 pub(super) const ANY_USER: u32 = 0xFF;
 
 pub(super) fn get_keystroke(i: usize, pad: u32, reserved: u32, out: *mut u8) -> u32 {
-    let Some(h) = DETOURS.xinput.keystrokes.hooks[i].get() else {
+    let Some(h) = GLOBALS.detours.xinput.keystrokes.hooks[i].get() else {
         return ERROR_EMPTY;
     };
     if in_xinput() {

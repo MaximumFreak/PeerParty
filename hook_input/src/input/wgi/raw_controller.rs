@@ -1,7 +1,7 @@
 //! `IRawGameController` identity resolution (`NonRoamableId` -> `wgi_id`/`hid_inst`)
 //! and `GetCurrentReading` hook with axis rest-position learning.
 
-use super::super::{API_USAGE, Policy, first_use, module, policy, proc_addr, release, slot};
+use super::super::{GLOBALS, Policy, first_use, module, policy, proc_addr, release, slot};
 use super::abi::{
     IID_IRAW_GAME_CONTROLLER2, add_ref_raw, get_weak_ref, query_interface_raw, weak_ref_alive,
 };
@@ -146,7 +146,7 @@ crate::sys::ffi::ffi_fn! {
         }
         if let Policy::Virtual(snap) = p {
             first_use(
-                &API_USAGE.wgi_raw,
+                &GLOBALS.api_usage.wgi_raw,
                 "Windows.Gaming.Input raw controllers (its own reads as it is, the others at rest)",
             );
             if snap.any_pad_connected() {

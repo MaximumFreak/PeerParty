@@ -87,11 +87,12 @@ fn which(id: u32) -> Joy {
         Policy::PassThrough => Joy::Real,
         Policy::BlockAll => Joy::Rest,
         Policy::Virtual(snap) => {
-            super::RAW_COUNTERS
+            super::GLOBALS
+                .raw_counters
                 .winmm_probes
                 .fetch_add(1, Ordering::Relaxed);
             super::first_use(
-                &super::API_USAGE.winmm,
+                &super::GLOBALS.api_usage.winmm,
                 "winmm joysticks (this copy's assigned controllers, the others aren't there)",
             );
             let joy = which_for(id, &snap, &super::policy());
