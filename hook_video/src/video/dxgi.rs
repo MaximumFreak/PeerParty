@@ -462,10 +462,21 @@ crate::sys::ffi::ffi_fn! {
         riid: *const Guid,
         device: *mut usize,
     ) -> i32 {
+        if !STATE.early_done.load(Ordering::Acquire)
+            && !EARLY.with(|e| e.get())
+            && com::module("dxgi.dll").is_null()
+        {
+            let _ = com::load("dxgi.dll");
+        }
         early_hooks();
         let Some(real) = HOOKS.d3d12_create_dev.get() else {
             return E_FAIL;
         };
+        // Keep `EARLY` set across the real `D3D12CreateDevice` call so an internal
+        // `CreateDXGIFactory*` callback can never re-enter `dxgi::install()` ->
+        // `d3d12::install()` -> `D3D12CreateDevice` while D3D12's internal init lock
+        // is held on this thread.
+        let _guard = super::FlagGuard::enter(&EARLY);
         unsafe { real.call(adapter, min_feature_level, riid, device) }
     }
 }
