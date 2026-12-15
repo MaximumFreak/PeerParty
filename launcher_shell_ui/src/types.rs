@@ -10,7 +10,20 @@ use peerparty_launcher_rt::store::Prefs;
 use peerparty_launcher_rt::t;
 use peerparty_launcher_ui_kit::icons::Icon;
 
-/// Unified top-level tabs in the in-game shell: global launcher tabs stay pinned on the
+/// Operating mode of the unified [`crate::ShellUi`].
+///
+/// - [`ShellMode::Idle`]: Out-of-game desktop/couch launcher (3 global tabs: Library,
+///   Players, Settings; window controls and idle status pills).
+/// - [`ShellMode::Session`]: In-game zoom-out shell (all 6 tabs, live stage, Resume CTA,
+///   and live session status pills).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ShellMode {
+    #[default]
+    Idle,
+    Session,
+}
+
+/// Unified top-level tabs in the PeerParty shell: global launcher tabs stay pinned on the
 /// left in their exact idle positions, with live session tabs appearing to their right.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShellTab {
@@ -23,6 +36,10 @@ pub enum ShellTab {
 }
 
 impl ShellTab {
+    /// Global tabs visible in [`ShellMode::Idle`] (out-of-game desktop/couch launcher).
+    pub const IDLE: [ShellTab; 3] = [ShellTab::Library, ShellTab::Players, ShellTab::Settings];
+
+    /// Full tab set visible in [`ShellMode::Session`] (in-game zoom-out shell).
     pub const ALL: [ShellTab; 6] = [
         ShellTab::Library,
         ShellTab::Players,
@@ -52,6 +69,19 @@ impl ShellTab {
             ShellTab::Players => Icon::People,
             ShellTab::Settings => Icon::Settings,
         }
+    }
+
+    /// Returns the active tab list for `mode` (`IDLE` in Idle mode, `ALL` in Session mode).
+    pub fn tabs_for(mode: ShellMode) -> &'static [ShellTab] {
+        match mode {
+            ShellMode::Idle => &Self::IDLE,
+            ShellMode::Session => &Self::ALL,
+        }
+    }
+
+    /// True if this tab requires a live split-screen session (`Layout`, `Inputs`, `Performance`).
+    pub fn is_session_only(self) -> bool {
+        matches!(self, Self::Layout | Self::Inputs | Self::Performance)
     }
 
     pub fn tabs(_has_library: bool) -> &'static [ShellTab] {

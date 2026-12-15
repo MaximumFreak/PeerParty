@@ -3081,3 +3081,512 @@ fn prepare_tick_gates_idle_view_construction_until_dirty() {
         "tab switch must wake prepare_tick"
     );
 }
+
+#[test]
+fn idle_and_session_mode_transitions_and_tab_clamping() {
+    fn assert_send<T: Send>() {}
+    assert_send::<crate::IdleShellUi>();
+
+    let mut shell = ShellUi::new_idle();
+    assert_eq!(shell.mode(), ShellMode::Idle);
+    assert_eq!(shell.tab, ShellTab::Library);
+    assert!(shell.active);
+    assert_eq!(ShellTab::tabs_for(ShellMode::Idle), &ShellTab::IDLE);
+    assert_eq!(ShellTab::tabs_for(ShellMode::Session), &ShellTab::ALL);
+
+    // Session-only tabs are rejected while in Idle mode.
+    for tab in [ShellTab::Layout, ShellTab::Inputs, ShellTab::Performance] {
+        assert!(tab.is_session_only());
+        shell.switch_tab(tab, false);
+        assert_eq!(
+            shell.tab,
+            ShellTab::Library,
+            "Idle mode must ignore session-only tab {tab:?}"
+        );
+    }
+
+    // Idle cycling wraps strictly across Library -> Players -> Settings -> Library.
+    assert!(shell.cycle_tab(1, false));
+    assert_eq!(shell.tab, ShellTab::Players);
+    assert!(shell.cycle_tab(1, false));
+    assert_eq!(shell.tab, ShellTab::Settings);
+    assert!(shell.cycle_tab(1, false));
+    assert_eq!(shell.tab, ShellTab::Library);
+    assert!(shell.cycle_tab(-1, false));
+    assert_eq!(shell.tab, ShellTab::Settings);
+
+    // Opening a session switches to Session mode and unlocks all 6 tabs.
+    shell.open(
+        ShellTab::Layout,
+        vec![PaneSlot::new(peerparty_protocol::session::NormRect::FULL)],
+        StudioSync::default(),
+        false,
+        (1280, 800),
+        1.0,
+        1.0,
+        None,
+        0,
+        true,
+    );
+    assert_eq!(shell.mode(), ShellMode::Session);
+    assert_eq!(shell.tab, ShellTab::Layout);
+    assert!(shell.cycle_tab(1, false));
+    assert_eq!(shell.tab, ShellTab::Inputs);
+    assert!(shell.cycle_tab(1, false));
+    assert_eq!(shell.tab, ShellTab::Performance);
+
+    // Exiting session returns to Idle mode and clamps session-only tab back to Library.
+    shell.exit_session();
+    assert_eq!(shell.mode(), ShellMode::Idle);
+    assert_eq!(shell.tab, ShellTab::Library);
+    assert!(shell.active);
+
+    // Exiting session from a shared tab (Settings) preserves it.
+    shell.open(
+        ShellTab::Settings,
+        vec![PaneSlot::new(peerparty_protocol::session::NormRect::FULL)],
+        StudioSync::default(),
+        false,
+        (1280, 800),
+        1.0,
+        1.0,
+        None,
+        0,
+        true,
+    );
+    shell.exit_session();
+    assert_eq!(shell.mode(), ShellMode::Idle);
+    assert_eq!(shell.tab, ShellTab::Settings);
+}
+
+#[test]
+fn idle_tab_transition_direction_and_animation_toggle() {
+    let ctx = egui::Context::default();
+    let mut shell = ShellUi::new_idle();
+    shell.switch_tab(ShellTab::Settings, false);
+    assert_eq!(shell.tab, ShellTab::Settings);
+
+    // With animations enabled, transition starts eased < 1.0 with positive slide direction.
+    let (ease, slide) = shell.tab_transition(&ctx, true);
+    assert!((0.0..=1.0).contains(&ease));
+    assert!(slide >= 0.0, "forward tab switch should slide from right");
+
+    // Backward switch flips slide direction negative.
+    shell.switch_tab(ShellTab::Library, false);
+    let (_ease_b, slide_b) = shell.tab_transition(&ctx, true);
+    assert!(slide_b <= 0.0, "backward tab switch should slide from left");
+
+    // Disabling animations immediately settles to (1.0, 0.0).
+    let (ease_off, slide_off) = shell.tab_transition(&ctx, false);
+    assert_eq!(ease_off, 1.0);
+    assert_eq!(slide_off, 0.0);
+}
+
+#[test]
+fn idle_raw_events_filter_pointer_jitter_and_exit_pad_mode_on_deliberate_move() {
+    let mut shell = ShellUi::new_idle();
+    let mut pad_mode = true;
+
+    // First pointer move establishes the anchor and keeps pad_mode active.
+    let raw_anchor = egui::RawInput {
+        focused: true,
+        events: vec![egui::Event::PointerMoved(pos2(100.0, 100.0))],
+        ..Default::default()
+    };
+    shell.process_idle_raw_events(&raw_anchor, &mut pad_mode);
+    assert!(pad_mode, "initial pointer anchor must not exit pad_mode");
+
+    // Sub-threshold jitter stays in pad_mode.
+    let raw_jitter = egui::RawInput {
+        focused: true,
+        events: vec![egui::Event::PointerMoved(pos2(104.0, 102.0))],
+        ..Default::default()
+    };
+    shell.process_idle_raw_events(&raw_jitter, &mut pad_mode);
+    assert!(pad_mode, "sub-threshold pointer jitter must keep pad_mode");
+
+    // Deliberate travel past POINTER_EXIT_PAD_DIST exits pad_mode.
+    let raw_move = egui::RawInput {
+        focused: true,
+        events: vec![egui::Event::PointerMoved(pos2(
+            100.0 + peerparty_launcher_ui_kit::shared::POINTER_EXIT_PAD_DIST + 4.0,
+            100.0,
+        ))],
+        ..Default::default()
+    };
+    shell.process_idle_raw_events(&raw_move, &mut pad_mode);
+    assert!(!pad_mode, "deliberate pointer move must exit pad_mode");
+
+    // Unfocused pointer move while in pad_mode is ignored and resets the anchor.
+    pad_mode = true;
+    let raw_unfocused = egui::RawInput {
+        focused: false,
+        events: vec![egui::Event::PointerMoved(pos2(500.0, 500.0))],
+        ..Default::default()
+    };
+    shell.process_idle_raw_events(&raw_unfocused, &mut pad_mode);
+    assert!(pad_mode, "unfocused pointer move must not exit pad_mode");
+
+    // Arrow key navigation exits pad_mode into keyboard nav_mode.
+    let raw_key = egui::RawInput {
+        focused: true,
+        events: vec![egui::Event::Key {
+            key: egui::Key::ArrowDown,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        ..Default::default()
+    };
+    shell.process_idle_raw_events(&raw_key, &mut pad_mode);
+    assert!(!pad_mode, "keyboard arrow must switch off pad_mode");
+}
+
+#[test]
+fn idle_shortcuts_route_tabs_search_rescan_and_respect_modals() {
+    let ctx = egui::Context::default();
+    let mut shell = ShellUi::new_idle();
+
+    let key_raw = |key: egui::Key, modifiers: egui::Modifiers| egui::RawInput {
+        focused: true,
+        events: vec![egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }],
+        ..Default::default()
+    };
+
+    // Ctrl+Tab cycles Library -> Players.
+    let mut got = IdleShortcutResult::default();
+    ctx.run_ui(key_raw(egui::Key::Tab, egui::Modifiers::COMMAND), |_| {
+        got = shell.handle_idle_shortcuts(&ctx, false, false, false, true);
+    })
+    .textures_delta
+    .clear();
+    assert_eq!(got.switched_tab, Some((ShellTab::Players, true)));
+
+    // Ctrl+3 jumps directly to Settings.
+    ctx.run_ui(key_raw(egui::Key::Num3, egui::Modifiers::COMMAND), |_| {
+        got = shell.handle_idle_shortcuts(&ctx, false, false, false, true);
+    })
+    .textures_delta
+    .clear();
+    assert_eq!(got.switched_tab, Some((ShellTab::Settings, true)));
+
+    // Ctrl+F switches to Library and focuses search.
+    shell.switch_tab(ShellTab::Settings, false);
+    ctx.run_ui(key_raw(egui::Key::F, egui::Modifiers::COMMAND), |_| {
+        got = shell.handle_idle_shortcuts(&ctx, false, false, false, true);
+    })
+    .textures_delta
+    .clear();
+    assert_eq!(got.switched_tab, Some((ShellTab::Library, false)));
+    assert!(got.focus_search);
+
+    // F5 on Library triggers rescan when not already scanning.
+    shell.switch_tab(ShellTab::Library, false);
+    ctx.run_ui(key_raw(egui::Key::F5, egui::Modifiers::NONE), |_| {
+        got = shell.handle_idle_shortcuts(&ctx, false, false, false, true);
+    })
+    .textures_delta
+    .clear();
+    assert!(got.rescan);
+
+    // Slash focuses search only when not typing and no modal is open.
+    ctx.run_ui(key_raw(egui::Key::Slash, egui::Modifiers::NONE), |_| {
+        got = shell.handle_idle_shortcuts(&ctx, false, false, true, true);
+    })
+    .textures_delta
+    .clear();
+    assert!(!got.focus_search, "slash while typing must not steal focus");
+    ctx.run_ui(key_raw(egui::Key::Slash, egui::Modifiers::NONE), |_| {
+        got = shell.handle_idle_shortcuts(&ctx, true, false, false, true);
+    })
+    .textures_delta
+    .clear();
+    assert!(
+        !got.focus_search,
+        "slash with modal open must not steal focus"
+    );
+    ctx.run_ui(key_raw(egui::Key::Slash, egui::Modifiers::NONE), |_| {
+        got = shell.handle_idle_shortcuts(&ctx, false, false, false, true);
+    })
+    .textures_delta
+    .clear();
+    assert!(got.focus_search);
+}
+
+#[test]
+fn unified_snack_and_error_toast_lifecycle() {
+    let ctx = egui::Context::default();
+    let mut shell = ShellUi::new_idle();
+    assert!(!shell.has_toast());
+    assert!(!shell.has_error_toast());
+
+    // Ok snack is transient and non-dismissible.
+    shell.show_snack("Saved!", SnackTone::Ok);
+    assert!(shell.has_toast());
+    assert!(!shell.has_error_toast());
+
+    // Error snack is persistent and dismissible.
+    shell.show_snack("Firewall rule failed", SnackTone::Error);
+    assert!(shell.has_toast());
+    assert!(shell.has_error_toast());
+
+    // Esc in Session mode dismisses a persistent error toast before closing the shell.
+    let mut esc_handled = false;
+    let mut events = Vec::new();
+    let mut close_reason = None;
+    shell.handle_esc_dismiss(
+        &mut esc_handled,
+        false,
+        false,
+        false,
+        false,
+        &mut events,
+        &mut close_reason,
+    );
+    assert!(
+        !shell.has_toast(),
+        "Esc should dismiss persistent error toast first"
+    );
+    assert!(
+        close_reason.is_none(),
+        "dismissing error toast must not close the shell"
+    );
+
+    // Second Esc with no error toast requests shell close.
+    esc_handled = false;
+    shell.handle_esc_dismiss(
+        &mut esc_handled,
+        false,
+        false,
+        false,
+        false,
+        &mut events,
+        &mut close_reason,
+    );
+    assert_eq!(close_reason, Some("Esc"));
+
+    // draw_snack_pill paints active toast and returns None once expired.
+    let area = egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 720.0));
+    let mut painted = None;
+    ctx.run_ui(egui::RawInput::default(), |_| {
+        painted = ShellUi::draw_snack_pill(
+            &ctx,
+            area,
+            "Controller connected",
+            SnackTone::PadConnected,
+            Instant::now(),
+            Some(Duration::from_secs(4)),
+        );
+    })
+    .textures_delta
+    .clear();
+    let (rect, dismissed) = painted.expect("fresh snack should paint");
+    assert!(rect.width() > 40.0 && rect.height() > 20.0);
+    assert!(!dismissed);
+
+    let expired_at = Instant::now()
+        .checked_sub(Duration::from_secs(10))
+        .unwrap_or_else(Instant::now);
+    ctx.run_ui(egui::RawInput::default(), |_| {
+        painted = ShellUi::draw_snack_pill(
+            &ctx,
+            area,
+            "Expired",
+            SnackTone::Ok,
+            expired_at,
+            Some(Duration::from_secs(5)),
+        );
+    })
+    .textures_delta
+    .clear();
+    assert!(painted.is_none(), "expired snack should not paint");
+}
+
+#[test]
+fn idle_top_and_bottom_bars_render_cleanly_in_desktop_and_pad_modes() {
+    let ctx = egui::Context::default();
+    let mut shell = ShellUi::new_idle();
+    let raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            pos2(0.0, 0.0),
+            vec2(1280.0, 720.0),
+        )),
+        ..Default::default()
+    };
+
+    let mut bar_id_count = 0usize;
+    let mut desktop_hints = 0usize;
+    let mut pad_hints = 0usize;
+    ctx.run_ui(raw.clone(), |ui| {
+        let top_out = shell.draw_idle_top_bar(
+            ui,
+            &IdleTopBarState {
+                library_count: 12,
+                pad_mode: false,
+                pad_style: peerparty_launcher_input::pad::Style::Xbox,
+                pad_count: 2,
+                pad_tooltip: "Pad 1\nPad 2".into(),
+                room_summary: "Room ABCD",
+                room_dot: Some(peerparty_launcher_ui_kit::theme::GOOD),
+                version_tag: "v1.0.0",
+                custom_chrome: true,
+                maximized: false,
+                embedded_live_session: false,
+                running_sessions: 0,
+                confirm_close: false,
+                focus_close_cancel: false,
+                close_hold_progress: 0.0,
+                pending_launch: None,
+            },
+        );
+        bar_id_count = top_out.bar_ids.len();
+        desktop_hints = shell.draw_idle_bottom_bar(
+            ui,
+            &IdleBottomBarState {
+                pad_mode: false,
+                pad_style: peerparty_launcher_input::pad::Style::Xbox,
+                visible_count: 12,
+                scanning: false,
+                version_tag: "v1.0.0",
+                has_selected_game: true,
+                search_non_empty: false,
+                in_grid: true,
+                typing: false,
+                can_open_osk: false,
+                on_danger_confirm: false,
+                can_start_play: false,
+                show_page_hint: true,
+                welcome_open: false,
+                input_stage_open: false,
+                update_modal_open: false,
+                update_restarting: false,
+            },
+        );
+        pad_hints = shell.draw_idle_bottom_bar(
+            ui,
+            &IdleBottomBarState {
+                pad_mode: true,
+                pad_style: peerparty_launcher_input::pad::Style::PlayStation,
+                visible_count: 12,
+                scanning: false,
+                version_tag: "v1.0.0",
+                has_selected_game: true,
+                search_non_empty: true,
+                in_grid: true,
+                typing: false,
+                can_open_osk: false,
+                on_danger_confirm: false,
+                can_start_play: false,
+                show_page_hint: true,
+                welcome_open: false,
+                input_stage_open: false,
+                update_modal_open: false,
+                update_restarting: false,
+            },
+        );
+    })
+    .textures_delta
+    .clear();
+    assert!(
+        bar_id_count >= 3,
+        "idle top bar should register at least the 3 global tabs"
+    );
+    assert!(desktop_hints >= 2, "desktop bottom bar should render hints");
+    assert!(pad_hints >= 4, "gamepad bottom bar should render hints");
+}
+
+#[test]
+fn embedded_modal_input_and_command_bridge_routes_through_shell() {
+    #[derive(Default)]
+    struct RecordingApp {
+        modal: EmbeddedModalState,
+        last_input: EmbeddedInput,
+        commands: Vec<EmbeddedCommand>,
+        snack: Option<(String, SnackTone)>,
+    }
+
+    impl EmbeddedApp for RecordingApp {
+        fn new_embedded(_ctx: egui::Context) -> Self {
+            Self::default()
+        }
+        fn attach_embedded(&mut self, _ctx: egui::Context, _live_session: bool) {}
+        fn detach_embedded(&mut self) {}
+        fn sync_prefs_from_host(&mut self, _prefs: &Prefs) {}
+        fn step_embedded(&mut self, _ctx: &egui::Context) -> bool {
+            false
+        }
+        fn embedded_modal_state(&self) -> EmbeddedModalState {
+            self.modal
+        }
+        fn dismiss_embedded_modal(&mut self) -> bool {
+            let had = self.modal.modal_open;
+            self.modal = EmbeddedModalState::default();
+            had
+        }
+        fn sync_embedded_input(&mut self, input: EmbeddedInput) {
+            self.last_input = input;
+        }
+        fn embedded_command(&mut self, cmd: EmbeddedCommand) {
+            self.commands.push(cmd);
+        }
+        fn library_count(&self) -> usize {
+            3
+        }
+        fn draw_library_embedded(
+            &mut self,
+            _ui: &mut egui::Ui,
+            _live_game_name: &str,
+            _live_players: usize,
+            _live_fps: f32,
+            _confirm_close: &mut bool,
+            _live_pads: &[peerparty_launcher_input::pad::DeviceInfo],
+            _live_kbm: &[peerparty_launcher_input::input_hub::KbmDeviceInfo],
+        ) -> EmbeddedLibraryOutcome {
+            EmbeddedLibraryOutcome::default()
+        }
+        fn draw_settings_embedded(&mut self, _ui: &mut egui::Ui) -> Option<(Prefs, Prefs)> {
+            None
+        }
+        fn draw_together_embedded_sections(
+            &mut self,
+            _ui: &mut egui::Ui,
+        ) -> Option<(Prefs, Prefs)> {
+            None
+        }
+        fn take_embedded_snack(&mut self) -> Option<(String, SnackTone)> {
+            self.snack.take()
+        }
+    }
+
+    let mut shell: super::ShellUi<RecordingApp> = super::ShellUi::new(true);
+    shell.set_app(Box::new(RecordingApp {
+        modal: EmbeddedModalState {
+            modal_open: true,
+            input_stage_open: true,
+            input_stage_allows_scroll: true,
+        },
+        snack: Some(("Copied!".into(), SnackTone::Ok)),
+        ..RecordingApp::default()
+    }));
+    shell.tab = ShellTab::Library;
+    assert!(shell.input_stage_open());
+    assert!(shell.input_stage_allows_scroll());
+
+    shell.forget_cached_images();
+    shell.arm_panel_focus();
+    let app = shell.take_app().expect("app should be returned");
+    assert_eq!(
+        app.commands,
+        vec![
+            EmbeddedCommand::ClearCachedTextures,
+            EmbeddedCommand::RequestFocus,
+        ]
+    );
+}

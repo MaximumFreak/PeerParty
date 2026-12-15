@@ -3,7 +3,7 @@
 mod bars;
 mod controller;
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use eframe::egui::{self, Color32, Key, Margin, Pos2, Rect, pos2, vec2};
 
@@ -11,12 +11,9 @@ use crate::host::pad;
 use crate::platform;
 use crate::t;
 use crate::ui::theme::{self, ACCENT, SIDEBAR};
-use crate::ui::{
-    App, POINTER_EXIT_PAD_DIST, SnackTone, View, fx, input_stage, nav, shell_chrome, widgets,
-};
+use crate::ui::{App, SnackTone, View, fx, input_stage, nav, shell_chrome, widgets};
 #[cfg(not(windows))]
 use crate::ui::{couch_physical_size, couch_target_ppp, couch_zoom_for_native};
-use controller::{cycle_view, ease_out_cubic};
 
 impl App {
     pub(crate) fn prepare_raw_input(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
@@ -28,57 +25,9 @@ impl App {
         {
             self.nav.pads.pulse(pad::Haptic::Tick);
         }
-        if !raw.focused {
-            self.nav.last_pointer_pos = None;
-        }
         // The pointer hides the focus ring; the keyboard and controller show it.
-        for e in &raw.events {
-            match e {
-                egui::Event::PointerMoved(pos) => {
-                    if !raw.focused && self.nav.pad_mode {
-                        continue;
-                    }
-                    let deliberate = if self.nav.pad_mode {
-                        match self.nav.last_pointer_pos {
-                            None => {
-                                self.nav.last_pointer_pos = Some(*pos);
-                                false
-                            }
-                            Some(anchor) if anchor.distance(*pos) >= POINTER_EXIT_PAD_DIST => {
-                                self.nav.last_pointer_pos = Some(*pos);
-                                true
-                            }
-                            Some(_) => false,
-                        }
-                    } else {
-                        self.nav.last_pointer_pos = Some(*pos);
-                        true
-                    };
-                    if deliberate {
-                        widgets::set_nav_mode(false);
-                        self.nav.pad_mode = false;
-                    }
-                }
-                egui::Event::PointerButton { pos, .. } | egui::Event::Touch { pos, .. } => {
-                    self.nav.last_pointer_pos = Some(*pos);
-                    widgets::set_nav_mode(false);
-                    self.nav.pad_mode = false;
-                }
-                egui::Event::MouseWheel { .. } => {
-                    widgets::set_nav_mode(false);
-                    self.nav.pad_mode = false;
-                }
-                egui::Event::Key {
-                    key: Key::Tab | Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight,
-                    pressed: true,
-                    ..
-                } => {
-                    widgets::set_nav_mode(true);
-                    self.nav.pad_mode = false;
-                }
-                _ => {}
-            }
-        }
+        self.idle_shell
+            .process_idle_raw_events(raw, &mut self.nav.pad_mode);
         self.controller(ctx, raw);
     }
 
@@ -265,61 +214,30 @@ impl App {
         modal_open: bool,
         popup_open: bool,
     ) -> bool {
-        if !modal_open && !popup_open {
-            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::F)) {
-                self.open_view(View::Library, false);
-                self.lib.focus_search = true;
-            }
-            let prev_tab = ctx.input_mut(|i| {
-                i.consume_key(
-                    egui::Modifiers {
-                        command: true,
-                        shift: true,
-                        ..egui::Modifiers::NONE
-                    },
-                    Key::Tab,
-                )
-            });
-            let next_tab =
-                !prev_tab && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Tab));
-            if prev_tab || next_tab {
-                let next = cycle_view(self.views.current, prev_tab);
-                widgets::set_nav_mode(true);
-                self.nav.pad_mode = false;
-                self.open_view(next, true);
-            }
-            for (k, v) in [
-                (Key::Num1, View::Library),
-                (Key::Num2, View::Together),
-                (Key::Num3, View::Settings),
-            ] {
-                if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, k)) {
-                    widgets::set_nav_mode(true);
-                    self.nav.pad_mode = false;
-                    self.open_view(v, true);
-                    break;
-                }
-            }
-            if self.views.current == View::Library
-                && !self.lib.scanning
-                && ctx.input_mut(|i| {
-                    i.consume_key(egui::Modifiers::NONE, Key::F5)
-                        || i.consume_key(egui::Modifiers::COMMAND, Key::R)
-                })
-            {
-                self.rescan();
-            }
-        }
         let typing = widgets::focused_is_text_edit(ctx);
-        if !modal_open
-            && !typing
-            && !popup_open
-            && self.views.current == View::Library
-            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Slash))
+        self.idle_shell.tab = self.views.current.to_shell_tab();
+        let shortcuts = self.idle_shell.handle_idle_shortcuts(
+            ctx,
+            modal_open,
+            popup_open,
+            typing,
+            !self.lib.scanning,
+        );
+        if let Some((tab, focus)) = shortcuts.switched_tab
+            && let Some(view) = View::from_shell_tab(tab)
         {
+            if focus {
+                self.nav.pad_mode = false;
+            }
+            self.open_view(view, focus);
+        }
+        if shortcuts.focus_search {
             self.lib.focus_search = true;
         }
-        if !modal_open && ctx.input(|i| i.key_pressed(Key::Escape)) && !popup_open {
+        if shortcuts.rescan {
+            self.rescan();
+        }
+        if shortcuts.esc_pressed {
             if let Some(focused) = ctx.memory(|m| m.focused()) {
                 ctx.memory_mut(|m| m.surrender_focus(focused));
             } else if self.views.current != View::Library {
@@ -370,26 +288,7 @@ impl App {
     }
 
     fn view_transition_state(&mut self, ctx: &egui::Context) -> (f32, f32) {
-        let view_t = if theme::effects() {
-            self.views
-                .anim_at
-                .map_or(1.0, |t| (t.elapsed().as_secs_f32() / 0.12).clamp(0.0, 1.0))
-        } else {
-            1.0
-        };
-        let view_ease = if view_t < 1.0 {
-            ctx.request_repaint();
-            ease_out_cubic(view_t)
-        } else {
-            self.views.anim_at = None;
-            1.0
-        };
-        let view_slide = if view_ease < 1.0 {
-            self.views.slide_dir * 10.0 * (1.0 - view_ease)
-        } else {
-            0.0
-        };
-        (view_ease, view_slide)
+        self.idle_shell.tab_transition(ctx, theme::effects())
     }
 
     fn draw_details_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, view_ease: f32) {
@@ -618,28 +517,7 @@ impl App {
     /// focused text field on Steam Deck / Gamescope. Returns `true` when OSK mode is active
     /// so callers suppress `Key::Enter` unfocus.
     pub(crate) fn trigger_osk_now(&mut self) -> bool {
-        #[cfg(unix)]
-        let in_gamescope = crate::backend::linux::display::in_gamescope();
-        #[cfg(not(unix))]
-        let in_gamescope = false;
-        if !crate::steamos::should_open_steam_keyboard(
-            self.nav.pad_mode,
-            in_gamescope,
-            self.steamos.on_steamos,
-            true,
-        ) {
-            return false;
-        }
-        let now = Instant::now();
-        if self
-            .nav
-            .osk_last_at
-            .is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_millis(600))
-        {
-            self.nav.osk_last_at = Some(now);
-            crate::steamos::open_steam_keyboard(in_gamescope);
-        }
-        true
+        self.idle_shell.trigger_osk(self.nav.pad_mode)
     }
 }
 

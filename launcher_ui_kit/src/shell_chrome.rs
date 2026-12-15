@@ -1369,6 +1369,143 @@ pub fn bottom_hint_bar(
     shown
 }
 
+/// Visual specification for a unified floating shell toast/snackbar pill.
+pub struct ToastSpec<'a> {
+    pub text: &'a str,
+    pub color: Color32,
+    pub icon: Icon,
+    pub fade: f32,
+    pub dismissible: bool,
+    pub font_size: f32,
+    pub strong_font: bool,
+    pub layer_salt: &'static str,
+}
+
+/// Renders the unified glassmorphic floating toast/snackbar pill shared between idle
+/// desktop/couch mode and the in-game zoom-out shell.
+///
+/// Returns `(pill_rect, dismissed_by_click)`.
+pub fn draw_toast_pill(
+    ctx: &egui::Context,
+    area: Rect,
+    bottom_offset: f32,
+    y_offset: f32,
+    spec: ToastSpec<'_>,
+) -> (Rect, bool) {
+    let fade = spec.fade.clamp(0.0, 1.0);
+    let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique(spec.layer_salt));
+    let p = ctx.layer_painter(layer);
+    let text_col = TEXT.gamma_multiply(fade);
+    let font = if spec.strong_font {
+        theme::strong(spec.font_size)
+    } else {
+        theme::font(spec.font_size)
+    };
+    let max_w = (area.width() - 120.0).max(180.0);
+    let gal = p.layout(spec.text.to_string(), font, text_col, max_w);
+    let compact = spec.strong_font;
+    let radius = if compact { 10.0 } else { 12.0 };
+    let pad_w = if spec.dismissible {
+        if compact { 68.0 } else { 80.0 }
+    } else if compact {
+        42.0
+    } else {
+        54.0
+    };
+    let pad_h = if compact { 16.0 } else { 22.0 };
+    let w = gal.size().x + pad_w;
+    let h = gal.size().y + pad_h;
+    let rect = Rect::from_center_size(
+        pos2(area.center().x, area.bottom() - bottom_offset + y_offset),
+        vec2(w, h),
+    );
+    fx::shadow(
+        &p,
+        rect,
+        radius,
+        if compact { 20 } else { 24 },
+        if compact { 6 } else { 8 },
+        ((if compact { 125.0 } else { 120.0 }) * fade) as u8,
+    );
+    fx::glow(
+        &p,
+        rect,
+        radius,
+        spec.color.gamma_multiply(0.18 * fade),
+        if compact { 12.0 } else { 14.0 },
+    );
+    p.rect_filled(rect, radius, CARD_HI.gamma_multiply(fade));
+    let top_hi = Rect::from_min_size(
+        rect.min + vec2(radius, 1.0),
+        vec2((rect.width() - radius * 2.0).max(0.0), 1.0),
+    );
+    p.rect_filled(
+        top_hi,
+        0.5,
+        Color32::from_white_alpha(((if compact { 28.0 } else { 26.0 }) * fade) as u8),
+    );
+    p.rect_stroke(
+        rect,
+        radius,
+        Stroke::new(
+            1.0,
+            spec.color
+                .gamma_multiply((if compact { 0.50 } else { 0.45 }) * fade),
+        ),
+        StrokeKind::Inside,
+    );
+    let icon_x = rect.left() + if compact { 16.0 } else { 20.0 };
+    let icon_sz = if compact { 13.0 } else { 15.0 };
+    spec.icon.paint(
+        &p,
+        pos2(icon_x, rect.center().y),
+        icon_sz,
+        spec.color.gamma_multiply(fade),
+    );
+    let text_x = rect.left() + if compact { 30.0 } else { 38.0 };
+    p.galley(
+        pos2(text_x, rect.center().y - gal.size().y * 0.5),
+        gal,
+        text_col,
+    );
+    if !spec.dismissible {
+        return (rect, false);
+    }
+    let hit = egui::Area::new(egui::Id::unique((spec.layer_salt, "close")))
+        .order(egui::Order::Foreground)
+        .fixed_pos(rect.min)
+        .show(ctx, |ui| {
+            let r = ui
+                .allocate_rect(rect, Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            widgets::ring(ui, &r, radius);
+            r
+        })
+        .inner;
+    let xhot = theme::anim(
+        ctx,
+        hit.id.with("hot"),
+        hit.hovered() || widgets::is_focused(&hit),
+    );
+    let xpress = theme::anim(ctx, hit.id.with("down"), hit.is_pointer_button_down_on());
+    let xc = pos2(rect.right() - 20.0, rect.center().y);
+    if xhot > 0.01 {
+        p.circle_filled(
+            xc,
+            11.0,
+            Color32::from_white_alpha((22.0 * xhot * fade) as u8),
+        );
+    }
+    let x = theme::mix(TEXT2, TEXT, xhot);
+    Icon::Close.paint(
+        &p,
+        xc + vec2(0.0, 0.6 * xpress),
+        12.0,
+        x.gamma_multiply(fade),
+    );
+    (rect, hit.clicked())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -16,7 +16,8 @@ use peerparty_launcher_input::input_hub::KbmDeviceInfo;
 use peerparty_launcher_input::pad::DeviceInfo;
 use peerparty_launcher_rt::store::Prefs;
 use peerparty_launcher_shell_ui::{
-    EmbeddedApp, EmbeddedLibraryOutcome, NoopEmbeddedApp, SnackTone, SwitchGameRequest,
+    EmbeddedApp, EmbeddedCommand, EmbeddedInput, EmbeddedLibraryOutcome, EmbeddedModalState,
+    NoopEmbeddedApp, SnackTone, SwitchGameRequest,
 };
 
 trait EmbeddedAppObject: Send + 'static {
@@ -24,16 +25,10 @@ trait EmbeddedAppObject: Send + 'static {
     fn detach_embedded(&mut self);
     fn sync_prefs_from_host(&mut self, prefs: &Prefs);
     fn step_embedded(&mut self, ctx: &egui::Context) -> bool;
-    fn has_embedded_modal(&self) -> bool;
+    fn embedded_modal_state(&self) -> EmbeddedModalState;
     fn dismiss_embedded_modal(&mut self) -> bool;
-    fn has_input_stage_open(&self) -> bool;
-    fn input_stage_allows_scroll(&self) -> bool;
-    fn set_embedded_pad_mode(&mut self, pad_mode: bool);
-    fn set_embedded_pad_scroll(&mut self, vel: f32);
-    fn focus_library_search(&mut self);
-    fn rescan_embedded(&mut self);
-    fn request_embedded_focus(&mut self);
-    fn clear_cached_textures(&mut self);
+    fn sync_embedded_input(&mut self, input: EmbeddedInput);
+    fn embedded_command(&mut self, cmd: EmbeddedCommand);
     fn library_count(&self) -> usize;
     #[allow(clippy::too_many_arguments)]
     fn draw_library_embedded(
@@ -64,35 +59,17 @@ impl<T: EmbeddedApp + Send + 'static> EmbeddedAppObject for T {
     fn step_embedded(&mut self, ctx: &egui::Context) -> bool {
         EmbeddedApp::step_embedded(self, ctx)
     }
-    fn has_embedded_modal(&self) -> bool {
-        EmbeddedApp::has_embedded_modal(self)
+    fn embedded_modal_state(&self) -> EmbeddedModalState {
+        EmbeddedApp::embedded_modal_state(self)
     }
     fn dismiss_embedded_modal(&mut self) -> bool {
         EmbeddedApp::dismiss_embedded_modal(self)
     }
-    fn has_input_stage_open(&self) -> bool {
-        EmbeddedApp::has_input_stage_open(self)
+    fn sync_embedded_input(&mut self, input: EmbeddedInput) {
+        EmbeddedApp::sync_embedded_input(self, input);
     }
-    fn input_stage_allows_scroll(&self) -> bool {
-        EmbeddedApp::input_stage_allows_scroll(self)
-    }
-    fn set_embedded_pad_mode(&mut self, pad_mode: bool) {
-        EmbeddedApp::set_embedded_pad_mode(self, pad_mode);
-    }
-    fn set_embedded_pad_scroll(&mut self, vel: f32) {
-        EmbeddedApp::set_embedded_pad_scroll(self, vel);
-    }
-    fn focus_library_search(&mut self) {
-        EmbeddedApp::focus_library_search(self);
-    }
-    fn rescan_embedded(&mut self) {
-        EmbeddedApp::rescan_embedded(self);
-    }
-    fn request_embedded_focus(&mut self) {
-        EmbeddedApp::request_embedded_focus(self);
-    }
-    fn clear_cached_textures(&mut self) {
-        EmbeddedApp::clear_cached_textures(self);
+    fn embedded_command(&mut self, cmd: EmbeddedCommand) {
+        EmbeddedApp::embedded_command(self, cmd);
     }
     fn library_count(&self) -> usize {
         EmbeddedApp::library_count(self)
@@ -164,11 +141,13 @@ impl<A: EmbeddedApp + Send + 'static> EmbeddedAppObject for SharedEmbeddedApp<A>
             .as_mut()
             .is_some_and(|app| app.step_embedded(ctx))
     }
-    fn has_embedded_modal(&self) -> bool {
+    fn embedded_modal_state(&self) -> EmbeddedModalState {
         self.0
             .lock()
             .as_ref()
-            .is_some_and(|app| app.has_embedded_modal())
+            .map_or_else(EmbeddedModalState::default, |app| {
+                app.embedded_modal_state()
+            })
     }
     fn dismiss_embedded_modal(&mut self) -> bool {
         self.0
@@ -176,46 +155,14 @@ impl<A: EmbeddedApp + Send + 'static> EmbeddedAppObject for SharedEmbeddedApp<A>
             .as_mut()
             .is_some_and(|app| app.dismiss_embedded_modal())
     }
-    fn has_input_stage_open(&self) -> bool {
-        self.0
-            .lock()
-            .as_ref()
-            .is_some_and(|app| app.has_input_stage_open())
-    }
-    fn input_stage_allows_scroll(&self) -> bool {
-        self.0
-            .lock()
-            .as_ref()
-            .is_some_and(|app| app.input_stage_allows_scroll())
-    }
-    fn set_embedded_pad_mode(&mut self, pad_mode: bool) {
+    fn sync_embedded_input(&mut self, input: EmbeddedInput) {
         if let Some(app) = self.0.lock().as_mut() {
-            app.set_embedded_pad_mode(pad_mode);
+            app.sync_embedded_input(input);
         }
     }
-    fn set_embedded_pad_scroll(&mut self, vel: f32) {
+    fn embedded_command(&mut self, cmd: EmbeddedCommand) {
         if let Some(app) = self.0.lock().as_mut() {
-            app.set_embedded_pad_scroll(vel);
-        }
-    }
-    fn focus_library_search(&mut self) {
-        if let Some(app) = self.0.lock().as_mut() {
-            app.focus_library_search();
-        }
-    }
-    fn rescan_embedded(&mut self) {
-        if let Some(app) = self.0.lock().as_mut() {
-            app.rescan_embedded();
-        }
-    }
-    fn request_embedded_focus(&mut self) {
-        if let Some(app) = self.0.lock().as_mut() {
-            app.request_embedded_focus();
-        }
-    }
-    fn clear_cached_textures(&mut self) {
-        if let Some(app) = self.0.lock().as_mut() {
-            app.clear_cached_textures();
+            app.embedded_command(cmd);
         }
     }
     fn library_count(&self) -> usize {
@@ -442,35 +389,17 @@ impl EmbeddedApp for DynEmbeddedApp {
     fn step_embedded(&mut self, ctx: &egui::Context) -> bool {
         self.0.step_embedded(ctx)
     }
-    fn has_embedded_modal(&self) -> bool {
-        self.0.has_embedded_modal()
+    fn embedded_modal_state(&self) -> EmbeddedModalState {
+        self.0.embedded_modal_state()
     }
     fn dismiss_embedded_modal(&mut self) -> bool {
         self.0.dismiss_embedded_modal()
     }
-    fn has_input_stage_open(&self) -> bool {
-        self.0.has_input_stage_open()
+    fn sync_embedded_input(&mut self, input: EmbeddedInput) {
+        self.0.sync_embedded_input(input);
     }
-    fn input_stage_allows_scroll(&self) -> bool {
-        self.0.input_stage_allows_scroll()
-    }
-    fn set_embedded_pad_mode(&mut self, pad_mode: bool) {
-        self.0.set_embedded_pad_mode(pad_mode);
-    }
-    fn set_embedded_pad_scroll(&mut self, vel: f32) {
-        self.0.set_embedded_pad_scroll(vel);
-    }
-    fn focus_library_search(&mut self) {
-        self.0.focus_library_search();
-    }
-    fn rescan_embedded(&mut self) {
-        self.0.rescan_embedded();
-    }
-    fn request_embedded_focus(&mut self) {
-        self.0.request_embedded_focus();
-    }
-    fn clear_cached_textures(&mut self) {
-        self.0.clear_cached_textures();
+    fn embedded_command(&mut self, cmd: EmbeddedCommand) {
+        self.0.embedded_command(cmd);
     }
     fn library_count(&self) -> usize {
         self.0.library_count()
@@ -535,26 +464,18 @@ mod tests {
         fn step_embedded(&mut self, _ctx: &egui::Context) -> bool {
             false
         }
-        fn has_embedded_modal(&self) -> bool {
-            false
+        fn embedded_modal_state(&self) -> EmbeddedModalState {
+            EmbeddedModalState::default()
         }
         fn dismiss_embedded_modal(&mut self) -> bool {
             false
         }
-        fn has_input_stage_open(&self) -> bool {
-            false
+        fn sync_embedded_input(&mut self, _input: EmbeddedInput) {}
+        fn embedded_command(&mut self, cmd: EmbeddedCommand) {
+            if cmd == EmbeddedCommand::RescanLibrary {
+                self.rescans += 1;
+            }
         }
-        fn input_stage_allows_scroll(&self) -> bool {
-            false
-        }
-        fn set_embedded_pad_mode(&mut self, _pad_mode: bool) {}
-        fn set_embedded_pad_scroll(&mut self, _vel: f32) {}
-        fn focus_library_search(&mut self) {}
-        fn rescan_embedded(&mut self) {
-            self.rescans += 1;
-        }
-        fn request_embedded_focus(&mut self) {}
-        fn clear_cached_textures(&mut self) {}
         fn library_count(&self) -> usize {
             self.count
         }
@@ -623,7 +544,7 @@ mod tests {
         {
             let mut app = take_handoff_app().expect("handoff app should be present");
             assert_eq!(EmbeddedApp::library_count(&*app), 42);
-            EmbeddedApp::rescan_embedded(&mut *app);
+            EmbeddedApp::embedded_command(&mut *app, EmbeddedCommand::RescanLibrary);
             set_pending_switch_game(SwitchGameRequest {
                 key: "k".into(),
                 name: "Next".into(),
@@ -640,7 +561,7 @@ mod tests {
         // Second simulated session (after split->split switch) borrows the same live app.
         {
             let mut app = take_handoff_app().expect("handoff app should persist across switches");
-            EmbeddedApp::rescan_embedded(&mut *app);
+            EmbeddedApp::embedded_command(&mut *app, EmbeddedCommand::RescanLibrary);
         }
 
         let returned = handoff.into_app().expect("typed app should be reclaimed");

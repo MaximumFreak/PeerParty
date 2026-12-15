@@ -9,10 +9,8 @@ use eframe::egui;
 use peerparty_launcher_scan::compat;
 use peerparty_launcher_ui_kit::{padgate, pads, shared};
 
-use super::icons::Icon;
 use super::scan::Source;
 use super::{SnackTone, SwitchGameRequest, input_stage, saves, settings, store, welcome};
-use crate::t;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum View {
@@ -24,19 +22,20 @@ pub(crate) enum View {
 impl View {
     pub(crate) const ALL: [View; 3] = [View::Library, View::Together, View::Settings];
 
-    pub(crate) fn name(self) -> &'static str {
+    pub(crate) fn to_shell_tab(self) -> peerparty_launcher_shell_ui::ShellTab {
         match self {
-            View::Library => t!("nav.library"),
-            View::Together => t!("nav.together"),
-            View::Settings => t!("nav.settings"),
+            View::Library => peerparty_launcher_shell_ui::ShellTab::Library,
+            View::Together => peerparty_launcher_shell_ui::ShellTab::Players,
+            View::Settings => peerparty_launcher_shell_ui::ShellTab::Settings,
         }
     }
 
-    pub(crate) fn icon(self) -> Icon {
-        match self {
-            View::Library => Icon::Library,
-            View::Together => Icon::People,
-            View::Settings => Icon::Settings,
+    pub(crate) fn from_shell_tab(tab: peerparty_launcher_shell_ui::ShellTab) -> Option<View> {
+        match tab {
+            peerparty_launcher_shell_ui::ShellTab::Library => Some(View::Library),
+            peerparty_launcher_shell_ui::ShellTab::Players => Some(View::Together),
+            peerparty_launcher_shell_ui::ShellTab::Settings => Some(View::Settings),
+            _ => None,
         }
     }
 }
@@ -159,9 +158,6 @@ pub(crate) struct InputNav {
     pub(crate) pad_scroll_y: f32,
     /// The controller was the last thing used (its hints show).
     pub(crate) pad_mode: bool,
-    /// Anchor pointer position used to ignore synthetic startup/refocus `PointerMoved`
-    /// events and sub-threshold jitter while `pad_mode` is active.
-    pub(crate) last_pointer_pos: Option<egui::Pos2>,
     /// The first control of the page just opened takes the focus (controller, keyboard).
     pub(crate) focus_first: bool,
     /// The game panel's Play button takes the focus.
@@ -172,8 +168,6 @@ pub(crate) struct InputNav {
     pub(crate) saved_focus: Option<egui::Id>,
     /// Interactive control IDs inside `unified_top_bar` this frame.
     pub(crate) shell_bar_ids: HashSet<egui::Id>,
-    /// Debounce timestamp for explicit `A`-press Steam OSK invocation (prevents spam).
-    pub(crate) osk_last_at: Option<Instant>,
     /// Snapshot of connected controllers (`(id, label)`) and generation counter for toasts.
     pub(crate) known_pads: Vec<(String, String)>,
     pub(crate) known_pads_gen: u64,
@@ -208,13 +202,11 @@ impl InputNav {
             pad_page_jump: 0,
             pad_scroll_y: 0.0,
             pad_mode: false,
-            last_pointer_pos: None,
             focus_first: false,
             focus_play: false,
             focus_configure: false,
             saved_focus: None,
             shell_bar_ids: HashSet::new(),
-            osk_last_at: None,
             known_pads: Vec::new(),
             known_pads_gen: 0,
             started_at: Instant::now(),
@@ -231,8 +223,6 @@ impl InputNav {
 /// Active top-level view, Settings sub-tab, and slide/drawer transition timers.
 pub(crate) struct ViewState {
     pub(crate) current: View,
-    pub(crate) anim_at: Option<Instant>,
-    pub(crate) slide_dir: f32,
     pub(crate) details_anim_at: Option<Instant>,
     /// Settings' open section.
     pub(crate) settings_tab: settings::Tab,
@@ -244,8 +234,6 @@ impl Default for ViewState {
     fn default() -> Self {
         Self {
             current: View::Library,
-            anim_at: None,
-            slide_dir: 0.0,
             details_anim_at: None,
             settings_tab: settings::Tab::General,
             settings_tab_anim_at: None,
@@ -408,7 +396,6 @@ mod tests {
         let views = ViewState::default();
         assert_eq!(views.current, View::Library);
         assert_eq!(views.settings_tab, settings::Tab::General);
-        assert!(views.anim_at.is_none());
         assert!(views.details_anim_at.is_none());
 
         let shell_scan = ShellState::new(true);

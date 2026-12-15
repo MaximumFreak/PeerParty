@@ -139,6 +139,7 @@ pub(crate) fn want_couch_fullscreen() -> bool {
 
 /// Minimum logical-point pointer travel required to leave controller mode, ignoring
 /// synthetic initial `PointerMoved` events (winit/XWayland/Gamescope) and trackpad jitter.
+#[cfg(test)]
 pub(crate) use peerparty_launcher_ui_kit::shared::POINTER_EXIT_PAD_DIST;
 
 /// Default non-maximized window size in logical points (fits comfortably at 1280x800).
@@ -301,6 +302,7 @@ pub(crate) struct App {
     saves_view: saves::SavesView,
     diag: DiagState,
     shell: ShellState,
+    pub(crate) idle_shell: peerparty_launcher_shell_ui::IdleShellUi,
     window: WindowState,
     /// SteamOS / Linux Gaming Mode self-installation prompt and Settings card state.
     pub(super) steamos: SteamOsState,
@@ -408,6 +410,7 @@ impl App {
             saves_view: saves::SavesView::default(),
             diag: DiagState::default(),
             shell: ShellState::new(scan),
+            idle_shell: peerparty_launcher_shell_ui::IdleShellUi::new_desktop(),
             window: WindowState::new(),
             steamos,
         };

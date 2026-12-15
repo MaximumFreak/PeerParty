@@ -16,11 +16,6 @@ pub(super) fn cycle_view(current: View, reverse: bool) -> View {
         .unwrap_or(View::Library)
 }
 
-pub(super) fn ease_out_cubic(t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    1.0 - (1.0 - t).powi(3)
-}
-
 pub(super) fn push_key(raw: &mut egui::RawInput, k: Key) {
     nav::push_key_tap(&mut raw.events, k);
 }
@@ -753,14 +748,5 @@ mod tests {
         assert_eq!(cycle_view(View::Library, true), View::Settings);
         assert_eq!(cycle_view(View::Settings, true), View::Together);
         assert_eq!(cycle_view(View::Together, true), View::Library);
-    }
-
-    #[test]
-    fn ease_out_cubic_clamps_and_eases() {
-        assert_eq!(ease_out_cubic(-0.5), 0.0);
-        assert_eq!(ease_out_cubic(0.0), 0.0);
-        assert!((ease_out_cubic(0.5) - 0.875).abs() < 1e-6);
-        assert_eq!(ease_out_cubic(1.0), 1.0);
-        assert_eq!(ease_out_cubic(1.5), 1.0);
     }
 }
