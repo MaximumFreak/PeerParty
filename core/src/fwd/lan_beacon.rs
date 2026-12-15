@@ -220,7 +220,10 @@ mod tests {
             rewrite_lan_beacon_host_ip(&pkt, shown, &mut out).expect("should rewrite");
         assert_eq!(len, pkt.len());
         assert_eq!(port, 7777);
-        assert_eq!(&out[..len], &build_standard_beacon(shown, 7777, "A1B2C3D4E5F60718293A4B5C6D7E8F90")[..]);
+        assert_eq!(
+            &out[..len],
+            &build_standard_beacon(shown, 7777, "A1B2C3D4E5F60718293A4B5C6D7E8F90")[..]
+        );
     }
 
     #[test]
@@ -259,7 +262,8 @@ mod tests {
         let mut out = [0u8; MAX_LAN_BEACON_BYTES];
 
         // Query ('S', 'Q') is never rewritten.
-        let mut query = build_standard_beacon(Ipv4Addr::new(192, 168, 1, 10), 7777, "A1B2C3D4E5F60718");
+        let mut query =
+            build_standard_beacon(Ipv4Addr::new(192, 168, 1, 10), 7777, "A1B2C3D4E5F60718");
         query[7] = b'Q';
         assert_eq!(rewrite_lan_beacon_host_ip(&query, shown, &mut out), None);
 
@@ -268,7 +272,11 @@ mod tests {
         assert_eq!(rewrite_lan_beacon_host_ip(&already, shown, &mut out), None);
 
         // Loopback / unspecified / broadcast are not rewritten.
-        for bad in [Ipv4Addr::LOCALHOST, Ipv4Addr::UNSPECIFIED, Ipv4Addr::BROADCAST] {
+        for bad in [
+            Ipv4Addr::LOCALHOST,
+            Ipv4Addr::UNSPECIFIED,
+            Ipv4Addr::BROADCAST,
+        ] {
             let p = build_standard_beacon(bad, 7777, "A1B2C3D4E5F60718");
             assert_eq!(rewrite_lan_beacon_host_ip(&p, shown, &mut out), None);
         }

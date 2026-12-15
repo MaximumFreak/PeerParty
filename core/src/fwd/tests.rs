@@ -933,7 +933,9 @@ fn inbound_lan_beacon_response_rewrites_embedded_host_ip_to_stand_in() {
     );
 
     let mut recv = [0u8; 512];
-    let (n, from) = client_sock.recv_from(&mut recv).expect("recv rewritten beacon");
+    let (n, from) = client_sock
+        .recv_from(&mut recv)
+        .expect("recv rewritten beacon");
     assert_eq!(from, alias_addr);
     assert_eq!(n, beacon.len());
     assert_eq!(&recv[ip_offset..ip_offset + 4], &stand.octets());
