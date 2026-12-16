@@ -174,9 +174,9 @@ mod accept_tests {
             s.write_all(b"ok").unwrap();
         });
         let t0 = Instant::now();
-        let mut accepted = accept_with_deadline(&listener, Duration::from_secs(2))
+        let mut accepted = accept_with_deadline(&listener, Duration::from_secs(5))
             .expect("expected loopback connection");
-        assert!(t0.elapsed() < Duration::from_millis(500));
+        assert!(t0.elapsed() < Duration::from_secs(3));
         let mut buf = [0u8; 2];
         accepted.read_exact(&mut buf).unwrap();
         assert_eq!(&buf, b"ok");

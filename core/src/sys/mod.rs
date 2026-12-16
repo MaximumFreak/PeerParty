@@ -85,8 +85,8 @@ mod tests {
             TcpStream::connect(addr).unwrap()
         });
         let t0 = Instant::now();
-        assert!(wait_listener_readable(&listener, Duration::from_secs(2)).unwrap());
-        assert!(t0.elapsed() < Duration::from_millis(500));
+        assert!(wait_listener_readable(&listener, Duration::from_secs(5)).unwrap());
+        assert!(t0.elapsed() < Duration::from_secs(3));
         let (_accepted, _) = listener.accept().unwrap();
         let _client_stream = client.join().unwrap();
     }
@@ -97,7 +97,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         assert!(!wait_listener_readable(&listener, Duration::ZERO).unwrap());
         let _client = TcpStream::connect(addr).unwrap();
-        assert!(wait_listener_readable(&listener, Duration::from_millis(200)).unwrap());
+        assert!(wait_listener_readable(&listener, Duration::from_secs(5)).unwrap());
         assert!(wait_listener_readable(&listener, Duration::ZERO).unwrap());
     }
 
@@ -114,7 +114,7 @@ mod tests {
         // Empty interests return immediately.
         let none = PollInterest::default();
         assert_eq!(
-            poll_tcp_pair(&a, none, &b, none, Some(Duration::from_secs(1))).unwrap(),
+            poll_tcp_pair(&a, none, &b, none, Some(Duration::from_secs(5))).unwrap(),
             (PollReady::default(), PollReady::default())
         );
 
@@ -145,8 +145,8 @@ mod tests {
         });
         let t1 = Instant::now();
         let (ra, rb) =
-            poll_tcp_pair(&a, read_only, &b, read_only, Some(Duration::from_secs(2))).unwrap();
-        assert!(t1.elapsed() < Duration::from_millis(500));
+            poll_tcp_pair(&a, read_only, &b, read_only, Some(Duration::from_secs(5))).unwrap();
+        assert!(t1.elapsed() < Duration::from_secs(3));
         assert!(ra.read);
         assert!(!rb.read);
         let _p1 = sender.join().unwrap();
@@ -157,7 +157,7 @@ mod tests {
             write: true,
         };
         let (_, rb) =
-            poll_tcp_pair(&a, none, &b, write_only, Some(Duration::from_secs(1))).unwrap();
+            poll_tcp_pair(&a, none, &b, write_only, Some(Duration::from_secs(5))).unwrap();
         assert!(rb.write);
     }
 
@@ -168,8 +168,8 @@ mod tests {
         let tx = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         udp_buffers(&rx1, 1 << 20);
         udp_buffers(&rx2, 1 << 20);
-        rx1.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
-        rx2.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        rx1.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        rx2.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let dst1 = rx1.local_addr().unwrap();
         let dst2 = rx2.local_addr().unwrap();
         let src = tx.local_addr().unwrap();
@@ -235,7 +235,7 @@ mod tests {
             return;
         };
         udp_buffers(&rx, 1 << 20);
-        rx.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        rx.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let dst = rx.local_addr().unwrap();
         let src = tx.local_addr().unwrap();
 

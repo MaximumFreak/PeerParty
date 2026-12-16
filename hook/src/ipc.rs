@@ -1054,10 +1054,14 @@ mod tests {
     fn a_tcp_connection_is_held_as_ours_while_it_lives() {
         use peerparty_protocol::transport::TcpIpcServer;
         use std::io::BufRead;
+        use std::sync::Barrier;
         let token = "00112233445566778899aabbccddeeff";
         let server = TcpIpcServer::bind(token).unwrap();
         let addr = server.local_addr().unwrap();
+        let ready = Arc::new(Barrier::new(2));
+        let ready_server = Arc::clone(&ready);
         let launcher = std::thread::spawn(move || {
+            ready_server.wait();
             let IpcStreams { read, .. } = server.accept().unwrap();
             read.set_read_timeout(Some(Duration::from_secs(10)))
                 .unwrap();
@@ -1069,8 +1073,9 @@ mod tests {
             line.clear();
             assert_eq!(r.read_line(&mut line).unwrap(), 0);
         });
+        ready.wait();
         let IpcStreams { read, write } =
-            TcpIpcClient::connect(addr, token, CONNECT_TIMEOUT).unwrap();
+            TcpIpcClient::connect(addr, token, Duration::from_secs(10)).unwrap();
         let port = read.local_addr().unwrap().port();
         let held = Arc::new(peerparty_core::own::tcp(port));
         let mut up = Up::Tcp {

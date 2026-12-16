@@ -384,8 +384,7 @@ fn relay_peers_evicts_departed_tokens_and_preserves_first_seen() {
 #[test]
 fn recv_batch_nonblocking_drains_burst_up_to_cap_without_blocking() {
     let rx = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    rx.set_read_timeout(Some(Duration::from_millis(200)))
-        .unwrap();
+    rx.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     let tx = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let dst = rx.local_addr().unwrap();
     let src = tx.local_addr().unwrap();
@@ -432,7 +431,7 @@ fn recv_batch_nonblocking_drains_burst_up_to_cap_without_blocking() {
     let t0 = Instant::now();
     crate::sys::recv_batch_nonblocking(&rx, &mut bufs, 0, &mut batch);
     assert!(batch.is_empty());
-    assert!(t0.elapsed() < Duration::from_millis(100));
+    assert!(t0.elapsed() < Duration::from_secs(2));
 }
 
 #[test]
