@@ -895,7 +895,9 @@ struct State {
 // Only plain data and handles; raw pointers are kept as usize.
 unsafe impl Send for State {}
 
-static STATE: LazyLock<Mutex<State>> = LazyLock::new(Mutex::default);
+static STATE: LazyLock<peerparty_core::sync::traced::Mutex<State>> = LazyLock::new(|| {
+    peerparty_core::sync::traced::Mutex::new("playfab.mp.state", Default::default())
+});
 static NEXT_HANDLE: AtomicUsize = AtomicUsize::new(0x504D_0000);
 static LOADED: AtomicBool = AtomicBool::new(false);
 const MP_HANDLE: usize = 0x504D_5048;
@@ -941,7 +943,8 @@ pub fn current_connect() -> Option<String> {
 }
 
 /// The connection string `current_connect` answers with while STATE is held.
-static JOINED: Mutex<Option<String>> = Mutex::new(None);
+static JOINED: peerparty_core::sync::traced::Mutex<Option<String>> =
+    peerparty_core::sync::traced::Mutex::new("playfab.mp.joined", None);
 
 fn joined_connect(s: &State) -> Option<String> {
     let c = s

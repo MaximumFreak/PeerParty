@@ -454,7 +454,7 @@ crate::sys::ffi::ffi_fn! {
         if o.is_null() {
             return INVALID_PARAMETERS;
         }
-        *crate::sys::lock(&STATE.ports) = unsafe { ((*o).Port, (*o).MaxAdditionalPortsToTry) };
+        *super::lock_sdk(&STATE.ports, "eos.p2p.ports") = unsafe { ((*o).Port, (*o).MaxAdditionalPortsToTry) };
         SUCCESS
     }
 }
@@ -464,7 +464,7 @@ crate::sys::ffi::ffi_fn! {
         if port.is_null() || extra.is_null() {
             return INVALID_PARAMETERS;
         }
-        let (p, n) = *crate::sys::lock(&STATE.ports);
+        let (p, n) = *super::lock_sdk(&STATE.ports, "eos.p2p.ports");
         unsafe {
             *port = p;
             *extra = n;
@@ -478,7 +478,7 @@ crate::sys::ffi::ffi_fn! {
         if o.is_null() {
             return INVALID_PARAMETERS;
         }
-        *crate::sys::lock(&STATE.queue_limits) = unsafe {
+        *super::lock_sdk(&STATE.queue_limits, "eos.p2p.queue_limits") = unsafe {
             (
                 (*o).IncomingPacketQueueMaxSizeBytes,
                 (*o).OutgoingPacketQueueMaxSizeBytes,
@@ -494,7 +494,7 @@ crate::sys::ffi::ffi_fn! {
             return INVALID_PARAMETERS;
         }
         let (count, bytes) = lan().map_or((0, 0), |l| l.inbox_size());
-        let (max_in, max_out) = *crate::sys::lock(&STATE.queue_limits);
+        let (max_in, max_out) = *super::lock_sdk(&STATE.queue_limits, "eos.p2p.queue_limits");
         unsafe {
             out.write(abi::PacketQueueInfo {
                 IncomingPacketQueueMaxSizeBytes: max_in,

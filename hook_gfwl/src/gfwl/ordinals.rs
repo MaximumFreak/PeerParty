@@ -31,13 +31,15 @@ static LOGGED_MISSING_NAMES: LazyLock<Mutex<HashSet<String>>> =
     LazyLock::new(|| Mutex::new("gfwl.ordinals.logged_missing_names", Default::default()));
 
 pub fn log_missing_ordinal(ord: u16) {
-    if crate::sys::lock(&LOGGED_MISSING).insert(ord) {
+    if super::lock_sdk(&LOGGED_MISSING, "gfwl.ordinals.logged_missing").insert(ord) {
         log!("gfwl: gap: unimplemented ordinal #{ord}");
     }
 }
 
 pub fn log_missing_name(name: &str) {
-    if crate::sys::lock(&LOGGED_MISSING_NAMES).insert(name.to_string()) {
+    if super::lock_sdk(&LOGGED_MISSING_NAMES, "gfwl.ordinals.logged_missing_names")
+        .insert(name.to_string())
+    {
         log!("gfwl: gap: unimplemented export {name}");
     }
 }

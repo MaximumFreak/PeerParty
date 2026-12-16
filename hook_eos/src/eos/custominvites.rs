@@ -275,7 +275,7 @@ crate::sys::ffi::ffi_fn! {
             return INVALID_PARAMETERS;
         }
         trace("EOS_CustomInvites_SetCustomInvite", || format!("payload={payload:?}"));
-        crate::sys::lock(&S).payload = Some(payload);
+        super::lock_sdk(&S, "eos.custominvites.s").payload = Some(payload);
         SUCCESS
     }
 }
@@ -292,7 +292,7 @@ crate::sys::ffi::ffi_fn! {
             .unwrap_or_default();
             (o.LocalUserId, targets)
         };
-        let payload = crate::sys::lock(&S).payload.clone();
+        let payload = super::lock_sdk(&S, "eos.custominvites.s").payload.clone();
         let r = match payload {
             _ if targets.is_empty() => INVALID_PARAMETERS,
             // The SDK wants SetCustomInvite first.
@@ -327,7 +327,7 @@ crate::sys::ffi::ffi_fn! {
             return INVALID_PARAMETERS;
         }
         let id = unsafe { text((*o).CustomInviteId) }.unwrap_or_default();
-        if crate::sys::lock(&S).received.remove(&id).is_some() { SUCCESS } else { NOT_FOUND }
+        if super::lock_sdk(&S, "eos.custominvites.s").received.remove(&id).is_some() { SUCCESS } else { NOT_FOUND }
     }
 }
 
@@ -356,7 +356,7 @@ crate::sys::ffi::ffi_fn! {
         let (local, target) = local_target(o);
         let r = match ids::peer_of_puid(target) {
             Some(peer) if send_to(peer, RTJ) => {
-                crate::sys::lock(&S).ask(peer, Instant::now());
+                super::lock_sdk(&S, "eos.custominvites.s").ask(peer, Instant::now());
                 SUCCESS
             }
             Some(_) => NOT_FOUND,
@@ -369,7 +369,10 @@ crate::sys::ffi::ffi_fn! {
 
 /// Answers a request to join we received; false if there was none from that player.
 fn answer(peer: PeerId, accept: bool) -> bool {
-    if !crate::sys::lock(&S).requests.remove(&peer) {
+    if !super::lock_sdk(&S, "eos.custominvites.s")
+        .requests
+        .remove(&peer)
+    {
         return false;
     }
     send_to(peer, if accept { RTJ_ACCEPT } else { RTJ_REJECT })
@@ -406,7 +409,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn disable_request_to_join(_h: usize, _o: usize) -> i32 {
-        crate::sys::lock(&S).rtj_disabled = true;
+        super::lock_sdk(&S, "eos.custominvites.s").rtj_disabled = true;
         SUCCESS
     }
 }
@@ -469,7 +472,7 @@ fn receive_invite(from: PeerId, connect: &str, payload: &str) {
         return;
     }
     let decision = crate::invite::decision(from, connect, None);
-    let id = crate::sys::lock(&S).keep_received(from, payload);
+    let id = super::lock_sdk(&S, "eos.custominvites.s").keep_received(from, payload);
     trace("CustomInviteReceived", || {
         format!("{id} from {from}: {payload:?}")
     });
@@ -498,14 +501,16 @@ fn receive_invite(from: PeerId, connect: &str, payload: &str) {
 /// gets it; otherwise the game's own Accept / RejectRequestToJoin answers.
 fn receive_request(from: PeerId, connect: &str) {
     let Some(me) = me() else { return };
-    if crate::sys::lock(&S).rtj_disabled {
+    if super::lock_sdk(&S, "eos.custominvites.s").rtj_disabled {
         trace("RequestToJoinReceived", || {
             format!("from {from}: ignored, the game disabled requests to join")
         });
         return;
     }
     let decision = crate::invite::decision(from, connect, None);
-    crate::sys::lock(&S).requests.insert(from);
+    super::lock_sdk(&S, "eos.custominvites.s")
+        .requests
+        .insert(from);
     trace("RequestToJoinReceived", || format!("from {from}"));
     for (f, cd) in listeners(Kind::RequestToJoinReceived, None)
         .into_iter()
@@ -535,7 +540,7 @@ fn receive_request(from: PeerId, connect: &str) {
 
 fn receive_response(from: PeerId, accepted: bool) {
     let Some(me) = me() else { return };
-    if !crate::sys::lock(&S).answered_by(from, Instant::now()) {
+    if !super::lock_sdk(&S, "eos.custominvites.s").answered_by(from, Instant::now()) {
         trace("RequestToJoinResponseReceived", || {
             format!("from {from}: dropped, we didn't ask them")
         });
@@ -666,7 +671,9 @@ mod tests {
     #[test]
     fn set_custom_invite_validates_null_and_max_payload_and_finalize_removes_once() {
         let _guard = super::super::test_lock();
-        let prev_payload = crate::sys::lock(&S).payload.clone();
+        let prev_payload = crate::eos::lock_sdk(&S, "eos.custominvites.s")
+            .payload
+            .clone();
         assert_eq!(
             unsafe { set_custom_invite(0, std::ptr::null()) },
             INVALID_PARAMETERS
@@ -695,7 +702,8 @@ mod tests {
             unsafe { finalize_invite(0, std::ptr::null()) },
             INVALID_PARAMETERS
         );
-        let id = crate::sys::lock(&S).keep_received(PeerId([0x61; 16]), "hello");
+        let id = crate::eos::lock_sdk(&S, "eos.custominvites.s")
+            .keep_received(PeerId([0x61; 16]), "hello");
         let cid = std::ffi::CString::new(id).unwrap();
         let fin = FinalizeInviteOptions {
             ApiVersion: 1,
@@ -706,13 +714,13 @@ mod tests {
         };
         assert_eq!(unsafe { finalize_invite(0, &fin) }, SUCCESS);
         assert_eq!(unsafe { finalize_invite(0, &fin) }, NOT_FOUND);
-        crate::sys::lock(&S).payload = prev_payload;
+        crate::eos::lock_sdk(&S, "eos.custominvites.s").payload = prev_payload;
     }
 
     #[test]
     fn send_custom_invite_and_request_to_join_validate_null_and_overflow_targets() {
         let _guard = super::super::test_lock();
-        let prev_rtj = crate::sys::lock(&S).rtj_disabled;
+        let prev_rtj = crate::eos::lock_sdk(&S, "eos.custominvites.s").rtj_disabled;
         use std::sync::atomic::{AtomicI32, Ordering};
         static SEND_RES: AtomicI32 = AtomicI32::new(-1);
         static RTJ_RES: AtomicI32 = AtomicI32::new(-1);
@@ -743,7 +751,7 @@ mod tests {
         assert!(is_request(RTJ) && !is_response(RTJ));
         assert!(is_response(RTJ_ACCEPT) && is_response(RTJ_REJECT) && !is_request(RTJ_ACCEPT));
         assert_eq!(unsafe { disable_request_to_join(0, 0) }, SUCCESS);
-        assert!(crate::sys::lock(&S).rtj_disabled);
+        assert!(crate::eos::lock_sdk(&S, "eos.custominvites.s").rtj_disabled);
 
         unsafe { accept_request_to_join(0, std::ptr::null(), 3, on_rtj as *const () as usize) };
         super::super::run_later();
@@ -760,6 +768,6 @@ mod tests {
         unsafe { reject_request_to_join(0, &valid_target, 5, on_rtj as *const () as usize) };
         super::super::run_later();
         assert_eq!(RTJ_RES.load(Ordering::SeqCst), SUCCESS);
-        crate::sys::lock(&S).rtj_disabled = prev_rtj;
+        crate::eos::lock_sdk(&S, "eos.custominvites.s").rtj_disabled = prev_rtj;
     }
 }

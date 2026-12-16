@@ -35,12 +35,20 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{LazyLock, OnceLock};
 use std::time::{Duration, Instant};
 
+use crate::sys::detour::DetourSlot;
+use crate::sys::win::LastErrorGuard;
 use peerparty_core::{Event, Lan, Lobby, PeerId};
-use retour::GenericDetour;
 
 use crate::log;
 use crate::net::{self, Front};
 use crate::sys::pe::Export;
+
+pub(crate) fn lock_sdk<'a, L: crate::sys::Lockable + ?Sized>(
+    m: &'a L,
+    name: &'static str,
+) -> crate::sys::lock_order::OrderedGuard<L::Guard<'a>> {
+    crate::sys::lock_order::lock_ordered(m, crate::sys::lock_order::LockLevel::SdkState, name)
+}
 
 pub fn enabled() -> bool {
     net::enabled()
@@ -549,18 +557,18 @@ type RestartCheckFn = unsafe extern "system" fn(usize) -> i32;
 
 /// Detours armed on the real EOS SDK's platform lifecycle exports.
 struct EosDetours {
-    create: OnceLock<GenericDetour<PlatformCreateFn>>,
-    tick: OnceLock<GenericDetour<PlatformTickFn>>,
-    restart_check: OnceLock<GenericDetour<RestartCheckFn>>,
+    create: DetourSlot<PlatformCreateFn>,
+    tick: DetourSlot<PlatformTickFn>,
+    restart_check: DetourSlot<RestartCheckFn>,
     logged_restart_check: std::sync::Once,
 }
 
 impl EosDetours {
     const fn new() -> Self {
         Self {
-            create: OnceLock::new(),
-            tick: OnceLock::new(),
-            restart_check: OnceLock::new(),
+            create: DetourSlot::new(),
+            tick: DetourSlot::new(),
+            restart_check: DetourSlot::new(),
             logged_restart_check: std::sync::Once::new(),
         }
     }
@@ -594,11 +602,11 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-fn arm<T>(slot: &OnceLock<GenericDetour<T>>, target: T, detour: T, label: &str) -> bool
+fn arm<T>(slot: &DetourSlot<T>, target: T, detour: T, label: &str) -> bool
 where
     T: retour::Function + Copy + Send + Sync + 'static,
 {
-    crate::sys::detour::arm(slot, target, detour, "eos-lan", label)
+    slot.arm(target, detour, "eos-lan", label)
 }
 
 /// The game's EOS SDK just loaded. Returns the exports hooked here, which the generic
@@ -646,23 +654,22 @@ crate::sys::ffi::ffi_fn! {
         }
         lan();
         crate::host::swap::patch_imports();
-        let Some(hook) = DETOURS.create.get() else {
-            return 0;
-        };
-        let platform = unsafe { hook.call(options) };
-        log!(
-            "eos-lan EOS_Platform_Create product={} -> {platform:#x}",
-            product.unwrap_or_default()
-        );
+        let platform = DETOURS.create.call_or(0, |hook| unsafe { hook.call(options) });
+        {
+            let _err = LastErrorGuard::new();
+            log!(
+                "eos-lan EOS_Platform_Create product={} -> {platform:#x}",
+                product.unwrap_or_default()
+            );
+        }
         platform
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_tick(platform: usize) {
-        if let Some(hook) = DETOURS.tick.get() {
-            unsafe { hook.call(platform) };
-        }
+        DETOURS.tick.call_or((), |hook| unsafe { hook.call(platform) });
+        let _err = LastErrorGuard::new();
         let _ = std::panic::catch_unwind(pump);
     }
 }

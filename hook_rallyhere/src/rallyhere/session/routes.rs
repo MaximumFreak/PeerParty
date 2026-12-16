@@ -78,7 +78,7 @@ pub fn templates(st: &State, if_none_match: Option<&str>) -> Reply {
 pub fn create(world: &World, state: &Mutex<State>, body: &Json) -> Reply {
     let kind = body.get("session_type").as_str().unwrap_or_default();
     let (template, platform) = {
-        let st = crate::sys::lock(state);
+        let st = crate::rallyhere::lock_sdk(state, "rallyhere.state");
         (template(&st, kind).cloned(), st.platform_name())
     };
     let Some(t) = template else {
@@ -467,7 +467,8 @@ pub(super) struct Joining(pub(super) PeerId, pub(super) String);
 
 impl Drop for Joining {
     fn drop(&mut self) {
-        crate::sys::lock(&JOINING).retain(|(p, i)| !(*p == self.0 && *i == self.1));
+        crate::rallyhere::lock_sdk(&JOINING, "rallyhere.session.joining")
+            .retain(|(p, i)| !(*p == self.0 && *i == self.1));
     }
 }
 
@@ -587,7 +588,7 @@ pub fn join(world: &World, state: &Mutex<State>, id: &str, body: &Json) -> Reply
     let deadline = Instant::now() + JOIN_WAIT;
     let key = id.to_ascii_lowercase();
     {
-        let mut running = crate::sys::lock(&JOINING);
+        let mut running = crate::rallyhere::lock_sdk(&JOINING, "rallyhere.session.joining");
         if running.iter().any(|(p, i)| *p == me && *i == key) || running.len() >= MAX_WAITS {
             return Reply::err(
                 400,
@@ -652,7 +653,7 @@ pub fn join(world: &World, state: &Mutex<State>, id: &str, body: &Json) -> Reply
         }
         return join_error(result);
     }
-    let platform = crate::sys::lock(state).platform_name();
+    let platform = crate::rallyhere::lock_sdk(state, "rallyhere.state").platform_name();
     let mine = PlayerFields {
         team: Some(team),
         status: None,

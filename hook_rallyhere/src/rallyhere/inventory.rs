@@ -30,7 +30,7 @@ static INVENTORY: LazyLock<Mutex<Inventory>> = LazyLock::new(Default::default);
 /// player uuid.
 pub fn handle(method: &str, path: &str, body: &Json, player: &str) -> (u16, String) {
     handle_in(
-        &mut crate::sys::lock(&INVENTORY),
+        &mut super::lock_sdk(&INVENTORY, "rallyhere.inventory"),
         method,
         path,
         body,

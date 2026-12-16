@@ -150,7 +150,7 @@ fn filters_and_sorts_like_playfab() {
 #[test]
 fn current_connect_answers_while_state_is_held() {
     // An invite delivered from pump (STATE held) asks current_connect: it mustn't lock again.
-    let s = crate::sys::lock(&STATE);
+    let s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
     joined_connect(&s);
     assert_eq!(current_connect(), None);
     drop(s);

@@ -48,7 +48,7 @@ pub(super) fn hook_raw_input() -> usize {
     };
     let mut n = 0;
     if let Some(a) = proc_addr(m, c"GetRawInputData".as_ptr().cast()) {
-        n += arm_once(
+        n += arm_detour(
             &GLOBALS.detours.raw.data,
             a,
             raw_input_data as GetRawInputData,
@@ -56,7 +56,7 @@ pub(super) fn hook_raw_input() -> usize {
         );
     }
     if let Some(a) = proc_addr(m, c"GetRawInputBuffer".as_ptr().cast()) {
-        n += arm_once(
+        n += arm_detour(
             &GLOBALS.detours.raw.buffer,
             a,
             raw_input_buffer as GetRawInputBuffer,
@@ -64,7 +64,7 @@ pub(super) fn hook_raw_input() -> usize {
         );
     }
     if let Some(a) = proc_addr(m, c"GetRawInputDeviceList".as_ptr().cast()) {
-        n += arm_once(
+        n += arm_detour(
             &GLOBALS.detours.raw.list,
             a,
             raw_device_list as GetRawInputDeviceList,
@@ -72,7 +72,7 @@ pub(super) fn hook_raw_input() -> usize {
         );
     }
     if let Some(a) = proc_addr(m, c"GetRawInputDeviceInfoW".as_ptr().cast()) {
-        n += arm_once(
+        n += arm_detour(
             &GLOBALS.detours.raw.info_w,
             a,
             raw_device_info_w as GetRawInputDeviceInfo,
@@ -80,7 +80,7 @@ pub(super) fn hook_raw_input() -> usize {
         );
     }
     if let Some(a) = proc_addr(m, c"GetRawInputDeviceInfoA".as_ptr().cast()) {
-        n += arm_once(
+        n += arm_detour(
             &GLOBALS.detours.raw.info_a,
             a,
             raw_device_info_a as GetRawInputDeviceInfo,
@@ -140,13 +140,13 @@ pub(super) fn raw_device_info(
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn raw_device_info_w(dev: isize, cmd: u32, data: *mut u8, size: *mut u32) -> u32 {
-        GLOBALS.detours.raw.info_w.get().map_or(u32::MAX, |h| raw_device_info(h, dev, cmd, data, size))
+        GLOBALS.detours.raw.info_w.call_or(u32::MAX, |h| raw_device_info(h, dev, cmd, data, size))
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn raw_device_info_a(dev: isize, cmd: u32, data: *mut u8, size: *mut u32) -> u32 {
-        GLOBALS.detours.raw.info_a.get().map_or(u32::MAX, |h| raw_device_info(h, dev, cmd, data, size))
+        GLOBALS.detours.raw.info_a.call_or(u32::MAX, |h| raw_device_info(h, dev, cmd, data, size))
     }
 }
 
@@ -348,6 +348,7 @@ crate::sys::ffi::ffi_fn! {
         if cmd != RID_INPUT || data.is_null() || rc == u32::MAX || (rc as usize) < 4 {
             return rc;
         }
+        let _err = crate::sys::win::LastErrorGuard::new();
         // `rc`: the bytes written to `data` (the process's own layout, whatever Windows'
         // is: `GetRawInputData` converts it).
         let report = unsafe { std::slice::from_raw_parts_mut(data, rc as usize) };
@@ -572,6 +573,7 @@ crate::sys::ffi::ffi_fn! {
         if data.is_null() || n == 0 || n == u32::MAX {
             return n;
         }
+        let _err = crate::sys::win::LastErrorGuard::new();
         let pol = policy();
         if matches!(pol, Policy::PassThrough) && !has_overlay_hotkeys() {
             return n;

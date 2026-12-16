@@ -11,10 +11,10 @@ pub mod ordinals;
 pub mod state;
 
 use std::ffi::CStr;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use retour::GenericDetour;
+use crate::sys::detour::DetourSlot;
+use crate::sys::win::LastErrorGuard;
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc};
 
@@ -36,15 +36,22 @@ type LoadLibraryExAFn = unsafe extern "system" fn(*const u8, usize, u32) -> usiz
 type LoadLibraryExWFn = unsafe extern "system" fn(*const u16, usize, u32) -> usize;
 type GetProcAddressFn = unsafe extern "system" fn(usize, *const u8) -> usize;
 
-static DETOUR_GMHA: OnceLock<GenericDetour<GetModuleHandleAFn>> = OnceLock::new();
-static DETOUR_GMHW: OnceLock<GenericDetour<GetModuleHandleWFn>> = OnceLock::new();
-static DETOUR_GMHEXA: OnceLock<GenericDetour<GetModuleHandleExAFn>> = OnceLock::new();
-static DETOUR_GMHEXW: OnceLock<GenericDetour<GetModuleHandleExWFn>> = OnceLock::new();
-static DETOUR_LLA: OnceLock<GenericDetour<LoadLibraryAFn>> = OnceLock::new();
-static DETOUR_LLW: OnceLock<GenericDetour<LoadLibraryWFn>> = OnceLock::new();
-static DETOUR_LLEXA: OnceLock<GenericDetour<LoadLibraryExAFn>> = OnceLock::new();
-static DETOUR_LLEXW: OnceLock<GenericDetour<LoadLibraryExWFn>> = OnceLock::new();
-static DETOUR_GPA: OnceLock<GenericDetour<GetProcAddressFn>> = OnceLock::new();
+static DETOUR_GMHA: DetourSlot<GetModuleHandleAFn> = DetourSlot::new();
+static DETOUR_GMHW: DetourSlot<GetModuleHandleWFn> = DetourSlot::new();
+static DETOUR_GMHEXA: DetourSlot<GetModuleHandleExAFn> = DetourSlot::new();
+static DETOUR_GMHEXW: DetourSlot<GetModuleHandleExWFn> = DetourSlot::new();
+static DETOUR_LLA: DetourSlot<LoadLibraryAFn> = DetourSlot::new();
+static DETOUR_LLW: DetourSlot<LoadLibraryWFn> = DetourSlot::new();
+static DETOUR_LLEXA: DetourSlot<LoadLibraryExAFn> = DetourSlot::new();
+static DETOUR_LLEXW: DetourSlot<LoadLibraryExWFn> = DetourSlot::new();
+static DETOUR_GPA: DetourSlot<GetProcAddressFn> = DetourSlot::new();
+
+pub(crate) fn lock_sdk<'a, L: crate::sys::Lockable + ?Sized>(
+    m: &'a L,
+    name: &'static str,
+) -> crate::sys::lock_order::OrderedGuard<L::Guard<'a>> {
+    crate::sys::lock_order::lock_ordered(m, crate::sys::lock_order::LockLevel::SdkState, name)
+}
 
 pub fn wanted() -> bool {
     net::enabled() && !net::skip("gfwl")
@@ -135,6 +142,7 @@ fn patch_module_imports(base: usize) -> usize {
 }
 
 fn is_xlive_ansi(ptr: *const u8) -> bool {
+    let _err = LastErrorGuard::new();
     let Some(cstr) = (unsafe { crate::sys::ffi::bounded_cstr(ptr.cast(), 4096) }) else {
         return false;
     };
@@ -146,6 +154,7 @@ fn is_xlive_ansi(ptr: *const u8) -> bool {
 }
 
 fn is_xlive_wide(ptr: *const u16) -> bool {
+    let _err = LastErrorGuard::new();
     let Some(s) = (unsafe { crate::sys::ffi::read_unaligned_utf16(ptr, 4096) }) else {
         return false;
     };
@@ -158,7 +167,7 @@ crate::sys::ffi::ffi_fn! {
         if is_xlive_ansi(name) {
             return SYNTHETIC_HANDLE.load(Ordering::Acquire);
         }
-        DETOUR_GMHA.get().map_or(0, |orig| unsafe { orig.call(name) })
+        DETOUR_GMHA.call_or(0, |orig| unsafe { orig.call(name) })
     }
 }
 
@@ -167,7 +176,7 @@ crate::sys::ffi::ffi_fn! {
         if is_xlive_wide(name) {
             return SYNTHETIC_HANDLE.load(Ordering::Acquire);
         }
-        DETOUR_GMHW.get().map_or(0, |orig| unsafe { orig.call(name) })
+        DETOUR_GMHW.call_or(0, |orig| unsafe { orig.call(name) })
     }
 }
 
@@ -179,7 +188,7 @@ crate::sys::ffi::ffi_fn! {
             }
             return 1;
         }
-        DETOUR_GMHEXA.get().map_or(0, |orig| unsafe { orig.call(flags, name, out) })
+        DETOUR_GMHEXA.call_or(0, |orig| unsafe { orig.call(flags, name, out) })
     }
 }
 
@@ -191,7 +200,7 @@ crate::sys::ffi::ffi_fn! {
             }
             return 1;
         }
-        DETOUR_GMHEXW.get().map_or(0, |orig| unsafe { orig.call(flags, name, out) })
+        DETOUR_GMHEXW.call_or(0, |orig| unsafe { orig.call(flags, name, out) })
     }
 }
 
@@ -200,7 +209,7 @@ crate::sys::ffi::ffi_fn! {
         if is_xlive_ansi(name) {
             return SYNTHETIC_HANDLE.load(Ordering::Acquire);
         }
-        DETOUR_LLA.get().map_or(0, |orig| unsafe { orig.call(name) })
+        DETOUR_LLA.call_or(0, |orig| unsafe { orig.call(name) })
     }
 }
 
@@ -209,7 +218,7 @@ crate::sys::ffi::ffi_fn! {
         if is_xlive_wide(name) {
             return SYNTHETIC_HANDLE.load(Ordering::Acquire);
         }
-        DETOUR_LLW.get().map_or(0, |orig| unsafe { orig.call(name) })
+        DETOUR_LLW.call_or(0, |orig| unsafe { orig.call(name) })
     }
 }
 
@@ -218,7 +227,7 @@ crate::sys::ffi::ffi_fn! {
         if is_xlive_ansi(name) {
             return SYNTHETIC_HANDLE.load(Ordering::Acquire);
         }
-        DETOUR_LLEXA.get().map_or(0, |orig| unsafe { orig.call(name, file, flags) })
+        DETOUR_LLEXA.call_or(0, |orig| unsafe { orig.call(name, file, flags) })
     }
 }
 
@@ -227,7 +236,7 @@ crate::sys::ffi::ffi_fn! {
         if is_xlive_wide(name) {
             return SYNTHETIC_HANDLE.load(Ordering::Acquire);
         }
-        DETOUR_LLEXW.get().map_or(0, |orig| unsafe { orig.call(name, file, flags) })
+        DETOUR_LLEXW.call_or(0, |orig| unsafe { orig.call(name, file, flags) })
     }
 }
 
@@ -235,6 +244,7 @@ crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_gpa(module: usize, name: *const u8) -> usize {
         let synth = SYNTHETIC_HANDLE.load(Ordering::Acquire);
         if synth != 0 && module == synth {
+            let _err = LastErrorGuard::new();
             let addr = name as usize;
             if addr == 0 {
                 return 0;
@@ -255,7 +265,7 @@ crate::sys::ffi::ffi_fn! {
             }
             return 0;
         }
-        DETOUR_GPA.get().map_or(0, |orig| unsafe { orig.call(module, name) })
+        DETOUR_GPA.call_or(0, |orig| unsafe { orig.call(module, name) })
     }
 }
 
@@ -274,51 +284,39 @@ fn install_loader_hooks() {
     };
     if let Some(p) = find(c"GetModuleHandleA") {
         let t: GetModuleHandleAFn = unsafe { std::mem::transmute(p) };
-        crate::sys::detour::arm(&DETOUR_GMHA, t, detour_gmha, "gfwl", "GetModuleHandleA");
+        DETOUR_GMHA.arm(t, detour_gmha, "gfwl", "GetModuleHandleA");
     }
     if let Some(p) = find(c"GetModuleHandleW") {
         let t: GetModuleHandleWFn = unsafe { std::mem::transmute(p) };
-        crate::sys::detour::arm(&DETOUR_GMHW, t, detour_gmhw, "gfwl", "GetModuleHandleW");
+        DETOUR_GMHW.arm(t, detour_gmhw, "gfwl", "GetModuleHandleW");
     }
     if let Some(p) = find(c"GetModuleHandleExA") {
         let t: GetModuleHandleExAFn = unsafe { std::mem::transmute(p) };
-        crate::sys::detour::arm(
-            &DETOUR_GMHEXA,
-            t,
-            detour_gmhexa,
-            "gfwl",
-            "GetModuleHandleExA",
-        );
+        DETOUR_GMHEXA.arm(t, detour_gmhexa, "gfwl", "GetModuleHandleExA");
     }
     if let Some(p) = find(c"GetModuleHandleExW") {
         let t: GetModuleHandleExWFn = unsafe { std::mem::transmute(p) };
-        crate::sys::detour::arm(
-            &DETOUR_GMHEXW,
-            t,
-            detour_gmhexw,
-            "gfwl",
-            "GetModuleHandleExW",
-        );
+        DETOUR_GMHEXW.arm(t, detour_gmhexw, "gfwl", "GetModuleHandleExW");
     }
     if let Some(p) = find(c"LoadLibraryA") {
         let t: LoadLibraryAFn = unsafe { std::mem::transmute(p) };
-        crate::sys::detour::arm(&DETOUR_LLA, t, detour_lla, "gfwl", "LoadLibraryA");
+        DETOUR_LLA.arm(t, detour_lla, "gfwl", "LoadLibraryA");
     }
     if let Some(p) = find(c"LoadLibraryW") {
         let t: LoadLibraryWFn = unsafe { std::mem::transmute(p) };
-        crate::sys::detour::arm(&DETOUR_LLW, t, detour_llw, "gfwl", "LoadLibraryW");
+        DETOUR_LLW.arm(t, detour_llw, "gfwl", "LoadLibraryW");
     }
     if let Some(p) = find(c"LoadLibraryExA") {
         let t: LoadLibraryExAFn = unsafe { std::mem::transmute(p) };
-        crate::sys::detour::arm(&DETOUR_LLEXA, t, detour_llexa, "gfwl", "LoadLibraryExA");
+        DETOUR_LLEXA.arm(t, detour_llexa, "gfwl", "LoadLibraryExA");
     }
     if let Some(p) = find(c"LoadLibraryExW") {
         let t: LoadLibraryExWFn = unsafe { std::mem::transmute(p) };
-        crate::sys::detour::arm(&DETOUR_LLEXW, t, detour_llexw, "gfwl", "LoadLibraryExW");
+        DETOUR_LLEXW.arm(t, detour_llexw, "gfwl", "LoadLibraryExW");
     }
     if let Some(p) = find(c"GetProcAddress") {
         let t: GetProcAddressFn = unsafe { std::mem::transmute(p) };
-        crate::sys::detour::arm(&DETOUR_GPA, t, detour_gpa, "gfwl", "GetProcAddress");
+        DETOUR_GPA.arm(t, detour_gpa, "gfwl", "GetProcAddress");
     }
 }
 

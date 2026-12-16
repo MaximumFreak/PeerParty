@@ -25,7 +25,8 @@ use peerparty_core::sync::traced::Mutex;
 use std::collections::HashSet;
 use std::sync::OnceLock;
 
-use retour::GenericDetour;
+use crate::sys::detour::DetourSlot;
+use crate::sys::win::LastErrorGuard;
 
 use crate::log;
 use crate::sys::pe::Export;
@@ -119,12 +120,12 @@ const SLOT_GET_STATUS: usize = 3;
 const SLOT_RUN: usize = 6;
 const E_FAIL: i32 = 0x8000_4005_u32 as i32;
 
-static QUERY: OnceLock<GenericDetour<QueryApi>> = OnceLock::new();
-static SEND: OnceLock<GenericDetour<SendInvite>> = OnceLock::new();
-static SEND_RESULT: OnceLock<GenericDetour<InviteResult>> = OnceLock::new();
-static ACTIVITY: OnceLock<GenericDetour<ActivityInvite>> = OnceLock::new();
-static ACTIVITY_RESULT: OnceLock<GenericDetour<InviteResult>> = OnceLock::new();
-static VERIFY: OnceLock<GenericDetour<VerifyCert>> = OnceLock::new();
+static QUERY: DetourSlot<QueryApi> = DetourSlot::new();
+static SEND: DetourSlot<SendInvite> = DetourSlot::new();
+static SEND_RESULT: DetourSlot<InviteResult> = DetourSlot::new();
+static ACTIVITY: DetourSlot<ActivityInvite> = DetourSlot::new();
+static ACTIVITY_RESULT: DetourSlot<InviteResult> = DetourSlot::new();
+static VERIFY: DetourSlot<VerifyCert> = DetourSlot::new();
 /// xgameruntime.dll's base: every vtable entry hooked must point inside it.
 static MODULE: OnceLock<usize> = OnceLock::new();
 /// The async blocks PeerParty finished, until the game asks for their result.
@@ -141,12 +142,11 @@ pub fn attach(exports: &[Export]) -> usize {
     usize::from(arm(&QUERY, target, query as QueryApi, "QueryApiImpl"))
 }
 
-fn arm<T>(slot: &OnceLock<GenericDetour<T>>, target: T, detour: T, label: &str) -> bool
+fn arm<T>(slot: &DetourSlot<T>, target: T, detour: T, label: &str) -> bool
 where
     T: retour::Function + Copy + Send + Sync + 'static,
 {
-    crate::sys::detour::try_arm(slot, target, detour, "xgameui", label, true)
-        == crate::sys::detour::Armed::Hooked
+    slot.try_arm(target, detour, "xgameui", label, true) == crate::sys::detour::Armed::Hooked
 }
 unsafe fn slot(obj: usize, i: usize) -> usize {
     let vtbl = unsafe { *(obj as *const *const usize) };
@@ -164,10 +164,7 @@ unsafe fn method(obj: usize, i: usize) -> Option<usize> {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn query(clsid: *const [u8; 16], iid: *const [u8; 16], out: *mut usize) -> i32 {
-        let Some(orig) = QUERY.get() else {
-            return -1;
-        };
-        let hr = unsafe { orig.call(clsid, iid, out) };
+        let hr = QUERY.call_or(-1, |orig| unsafe { orig.call(clsid, iid, out) });
         if hr >= 0 && !out.is_null() && !clsid.is_null() && !iid.is_null() && unsafe { *clsid } == CLSID_UI {
             let obj = unsafe { *out };
             let iid = unsafe { *iid };
@@ -179,7 +176,7 @@ crate::sys::ffi::ffi_fn! {
             let obj = unsafe { *out };
             let iid = unsafe { *iid };
             if obj != 0
-                && VERIFY.get().is_none()
+                && !VERIFY.is_armed()
                 && (iid == XNETWORKING || iid == IID_XNETWORKING_2)
                 && crate::xboxlive::wanted()
                 && let Some(f) = unsafe { method(obj, SLOT_VERIFY_CERT) }
@@ -233,26 +230,31 @@ fn server_cert(
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn verify_cert(this: usize, request: usize, info: usize) -> i32 {
-        if let Some(cert) = server_cert(request) {
-            let ours = crate::https::tls::is_peerparty(cert);
-            unsafe { windows_sys::Win32::Security::Cryptography::CertFreeCertificateContext(cert) };
-            if ours {
-                crate::log_throttled!(2, |n| {
-                    log!("xgameui: the pin check met PeerParty's certificate n={n}, passed")
-                });
-                return 0;
+        let ours = {
+            let _err = LastErrorGuard::new();
+            if let Some(cert) = server_cert(request) {
+                let matched = crate::https::tls::is_peerparty(cert);
+                unsafe { windows_sys::Win32::Security::Cryptography::CertFreeCertificateContext(cert) };
+                if matched {
+                    crate::log_throttled!(2, |n| {
+                        log!("xgameui: the pin check met PeerParty's certificate n={n}, passed")
+                    });
+                }
+                matched
+            } else {
+                false
             }
-        }
-        let Some(orig) = VERIFY.get() else {
-            return -1;
         };
-        unsafe { orig.call(this, request, info) }
+        if ours {
+            return 0;
+        }
+        VERIFY.call_or(-1, |orig| unsafe { orig.call(this, request, info) })
     }
 }
 
 unsafe fn hook_methods(obj: usize, extended: bool) {
     let mut n = 0;
-    if SEND.get().is_none()
+    if !SEND.is_armed()
         && let (Some(a), Some(r)) =
             unsafe { (method(obj, SLOT_SEND), method(obj, SLOT_SEND_RESULT)) }
     {
@@ -270,7 +272,7 @@ unsafe fn hook_methods(obj: usize, extended: bool) {
         ));
     }
     if extended
-        && ACTIVITY.get().is_none()
+        && !ACTIVITY.is_armed()
         && let (Some(a), Some(r)) = unsafe {
             (
                 method(obj, SLOT_ACTIVITY),
@@ -328,7 +330,7 @@ fn take(async_block: usize, what: &str) -> Option<i32> {
         return None;
     }
     // Marked before it starts: the game may ask for the result as soon as it's done.
-    crate::sys::lock(&OURS)
+    super::lock_sdk(&OURS, "xboxlive.ui.ours")
         .get_or_insert_with(HashSet::new)
         .insert(async_block);
     let hr = unsafe {
@@ -343,7 +345,7 @@ fn take(async_block: usize, what: &str) -> Option<i32> {
     }
     .unwrap_or(E_FAIL);
     if hr < 0 {
-        crate::sys::lock(&OURS)
+        super::lock_sdk(&OURS, "xboxlive.ui.ours")
             .as_mut()
             .map(|s| s.remove(&async_block));
     }
@@ -353,7 +355,7 @@ fn take(async_block: usize, what: &str) -> Option<i32> {
 
 /// The result of a request PeerParty finished, or None for one Xbox's screen took.
 fn result(async_block: usize) -> Option<i32> {
-    if !crate::sys::lock(&OURS)
+    if !super::lock_sdk(&OURS, "xboxlive.ui.ours")
         .as_mut()
         .is_some_and(|s| s.remove(&async_block))
     {

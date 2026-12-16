@@ -406,6 +406,14 @@ pub fn player_muted(peer: PeerId) -> bool {
     crate::sys::lock(&PLAYER_MUTED).contains(&peer)
 }
 
+#[cfg(target_pointer_width = "64")]
+pub(crate) fn lock_sdk<'a, L: crate::sys::Lockable + ?Sized>(
+    m: &'a L,
+    name: &'static str,
+) -> crate::sys::lock_order::OrderedGuard<L::Guard<'a>> {
+    crate::sys::lock_order::lock_ordered(m, crate::sys::lock_order::LockLevel::SdkState, name)
+}
+
 /// Whether any voice room is joined (the overlay shows its voice switches then).
 pub fn in_use() -> bool {
     !crate::sys::lock(&S).rooms.is_empty()

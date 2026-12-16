@@ -11,9 +11,10 @@
 
 use peerparty_core::sync::traced::Mutex;
 use std::collections::HashMap;
-use std::sync::{LazyLock, OnceLock};
+use std::sync::LazyLock;
 
-use retour::GenericDetour;
+use crate::sys::detour::DetourSlot;
+use crate::sys::win::LastErrorGuard;
 
 use crate::log;
 use crate::sys::pe::Export;
@@ -32,10 +33,10 @@ type SendRequest =
     unsafe extern "system" fn(usize, *const u16, u32, *const u8, u32, u32, usize) -> i32;
 type WriteData = unsafe extern "system" fn(usize, *const u8, u32, *mut u32) -> i32;
 
-static CONNECT: OnceLock<GenericDetour<Connect>> = OnceLock::new();
-static OPEN: OnceLock<GenericDetour<OpenRequest>> = OnceLock::new();
-static SEND: OnceLock<GenericDetour<SendRequest>> = OnceLock::new();
-static WRITE: OnceLock<GenericDetour<WriteData>> = OnceLock::new();
+static CONNECT: DetourSlot<Connect> = DetourSlot::new();
+static OPEN: DetourSlot<OpenRequest> = DetourSlot::new();
+static SEND: DetourSlot<SendRequest> = DetourSlot::new();
+static WRITE: DetourSlot<WriteData> = DetourSlot::new();
 
 const BODY_MAX: usize = 4096;
 /// Handles remembered at most; WinHTTP's are never reused while open, and old ones are
@@ -102,22 +103,20 @@ pub fn attach(exports: &[Export]) -> usize {
     n
 }
 
-fn arm<T>(slot: &OnceLock<GenericDetour<T>>, target: T, detour: T, label: &str) -> bool
+fn arm<T>(slot: &DetourSlot<T>, target: T, detour: T, label: &str) -> bool
 where
     T: retour::Function + Copy + Send + Sync + 'static,
 {
-    crate::sys::detour::arm(slot, target, detour, "xboxlive", label)
+    slot.arm(target, detour, "xboxlive", label)
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn connect(session: usize, server: *const u16, port: u16, reserved: u32) -> usize {
-        let Some(orig) = CONNECT.get() else {
-            return 0;
-        };
-        let h = unsafe { orig.call(session, server, port, reserved) };
+        let h = CONNECT.call_or(0, |orig| unsafe { orig.call(session, server, port, reserved) });
         if h != 0 {
+            let _err = LastErrorGuard::new();
             let host = wstr(server).trim_end_matches('.').to_ascii_lowercase();
-            let mut s = crate::sys::lock(&H);
+            let mut s = super::lock_sdk(&H, "xboxlive.winhttp.h");
             let is_xbl = host.ends_with(".xboxlive.com");
             let is_service = crate::curl::trace() && crate::net::is_service_host(&host);
             if is_xbl || is_service {
@@ -143,15 +142,15 @@ crate::sys::ffi::ffi_fn! {
         accept: usize,
         flags: u32,
     ) -> usize {
-        let Some(orig) = OPEN.get() else {
-            return 0;
-        };
-        let h = unsafe { orig.call(connection, verb, object, version, referrer, accept, flags) };
+        let h = OPEN.call_or(0, |orig| unsafe {
+            orig.call(connection, verb, object, version, referrer, accept, flags)
+        });
         if h == 0 {
             return 0;
         }
+        let _err = LastErrorGuard::new();
         let host = {
-            let mut s = crate::sys::lock(&H);
+            let mut s = super::lock_sdk(&H, "xboxlive.winhttp.h");
             match s.hosts.get(&connection).cloned() {
                 Some(host) => host,
                 None => {
@@ -167,11 +166,11 @@ crate::sys::ffi::ffi_fn! {
             super::learn(x);
         }
         if is_xbl && crate::curl::xcurl_traced() {
-            crate::sys::lock(&H).requests.remove(&h);
+            super::lock_sdk(&H, "xboxlive.winhttp.h").requests.remove(&h);
             return h;
         }
         if crate::curl::trace() {
-            let mut s = crate::sys::lock(&H);
+            let mut s = super::lock_sdk(&H, "xboxlive.winhttp.h");
             if s.requests.len() >= KEEP {
                 s.requests.clear();
             }
@@ -187,7 +186,11 @@ crate::sys::ffi::ffi_fn! {
 }
 
 fn trace_body(request: usize, data: *const u8, len: u32, what: &str) {
-    let Some(call) = crate::sys::lock(&H).requests.get(&request).cloned() else {
+    let Some(call) = super::lock_sdk(&H, "xboxlive.winhttp.h")
+        .requests
+        .get(&request)
+        .cloned()
+    else {
         return;
     };
     let len = (len as usize).min(BODY_MAX);
@@ -210,8 +213,11 @@ crate::sys::ffi::ffi_fn! {
         total: u32,
         context: usize,
     ) -> i32 {
-        trace_body(request, optional, optional_len, "sent");
-        SEND.get().map_or(0, |orig| unsafe {
+        {
+            let _err = LastErrorGuard::new();
+            trace_body(request, optional, optional_len, "sent");
+        }
+        SEND.call_or(0, |orig| unsafe {
             orig.call(request, headers, headers_len, optional, optional_len, total, context)
         })
     }
@@ -219,8 +225,11 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn write(request: usize, data: *const u8, len: u32, written: *mut u32) -> i32 {
-        trace_body(request, data, len, "sent more");
-        WRITE.get().map_or(0, |orig| unsafe {
+        {
+            let _err = LastErrorGuard::new();
+            trace_body(request, data, len, "sent more");
+        }
+        WRITE.call_or(0, |orig| unsafe {
             orig.call(request, data, len, written)
         })
     }

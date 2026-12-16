@@ -452,7 +452,7 @@ fn merged(old: Vec<(String, Json)>, new: Vec<(String, Json)>) -> Vec<(String, Js
 pub fn keep(dir: &Path, r: Resource, v: Json) -> Result<bool, String> {
     // Two calls finishing at once on two threads of the game write one after the other.
     static WRITING: Mutex<()> = Mutex::new(());
-    let _one = crate::sys::lock(&WRITING);
+    let _one = super::lock_sdk(&WRITING, "rallyhere.harvest.writing");
     let v = if r == Resource::Instance {
         let new = config::instance_value(&v)?;
         let old = match read(dir, r) {

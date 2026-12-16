@@ -151,7 +151,7 @@ pub fn told<T, E>(
     why: Why,
     change: impl FnOnce() -> Result<T, E>,
 ) -> Result<T, E> {
-    let mut seen = crate::sys::lock(&SEEN);
+    let mut seen = crate::rallyhere::lock_sdk(&SEEN, "rallyhere.session.seen");
     let out = change();
     let notes = observe(
         &mut seen,
@@ -165,7 +165,7 @@ pub fn told<T, E>(
 }
 
 pub(super) fn was_seen(lan: &Lan, id: &str) -> bool {
-    crate::sys::lock(&SEEN)
+    crate::rallyhere::lock_sdk(&SEEN, "rallyhere.session.seen")
         .iter()
         .any(|((p, i), _)| *p == lan.me() && i == id)
 }

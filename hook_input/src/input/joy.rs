@@ -5,33 +5,33 @@
 //! controllers they read at rest. Hooked by export when winmm.dll is there: nothing in it
 //! is called from a load notification.
 
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use peerparty_protocol::input_shm::{InputSnapshot, VirtualPad};
 use retour::GenericDetour;
 
-use super::{Policy, arm_once, module, proc_addr};
+use super::{Policy, arm_detour, module, proc_addr};
 use crate::log;
+use crate::sys::detour::DetourSlot;
 
 type GetPosEx = unsafe extern "system" fn(u32, *mut u32) -> u32;
 type GetPos = unsafe extern "system" fn(u32, *mut u32) -> u32;
 type GetDevCaps = unsafe extern "system" fn(usize, *mut u8, u32) -> u32;
 
 struct JoyDetours {
-    pos_ex: OnceLock<GenericDetour<GetPosEx>>,
-    pos: OnceLock<GenericDetour<GetPos>>,
-    caps_w: OnceLock<GenericDetour<GetDevCaps>>,
-    caps_a: OnceLock<GenericDetour<GetDevCaps>>,
+    pos_ex: DetourSlot<GetPosEx>,
+    pos: DetourSlot<GetPos>,
+    caps_w: DetourSlot<GetDevCaps>,
+    caps_a: DetourSlot<GetDevCaps>,
 }
 
 impl JoyDetours {
     const fn new() -> Self {
         Self {
-            pos_ex: OnceLock::new(),
-            pos: OnceLock::new(),
-            caps_w: OnceLock::new(),
-            caps_a: OnceLock::new(),
+            pos_ex: DetourSlot::new(),
+            pos: DetourSlot::new(),
+            caps_w: DetourSlot::new(),
+            caps_a: DetourSlot::new(),
         }
     }
 }
@@ -49,16 +49,16 @@ pub(super) fn module_loaded() -> usize {
     };
     let mut n = 0;
     if let Some(a) = proc_addr(m, c"joyGetPosEx".as_ptr().cast()) {
-        n += arm_once(&DETOURS.pos_ex, a, get_pos_ex as GetPosEx, "joyGetPosEx");
+        n += arm_detour(&DETOURS.pos_ex, a, get_pos_ex as GetPosEx, "joyGetPosEx");
     }
     if let Some(a) = proc_addr(m, c"joyGetPos".as_ptr().cast()) {
-        n += arm_once(&DETOURS.pos, a, get_pos as GetPos, "joyGetPos");
+        n += arm_detour(&DETOURS.pos, a, get_pos as GetPos, "joyGetPos");
     }
     if let Some(a) = proc_addr(m, c"joyGetDevCapsW".as_ptr().cast()) {
-        n += arm_once(&DETOURS.caps_w, a, caps_w as GetDevCaps, "joyGetDevCapsW");
+        n += arm_detour(&DETOURS.caps_w, a, caps_w as GetDevCaps, "joyGetDevCapsW");
     }
     if let Some(a) = proc_addr(m, c"joyGetDevCapsA".as_ptr().cast()) {
-        n += arm_once(&DETOURS.caps_a, a, caps_a as GetDevCaps, "joyGetDevCapsA");
+        n += arm_detour(&DETOURS.caps_a, a, caps_a as GetDevCaps, "joyGetDevCapsA");
     }
     n
 }
@@ -278,13 +278,13 @@ fn caps(h: &GenericDetour<GetDevCaps>, id: usize, caps: *mut u8, size: u32, wide
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn caps_w(id: usize, out: *mut u8, size: u32) -> u32 {
-        DETOURS.caps_w.get().map_or(JOYERR_UNPLUGGED, |h| caps(h, id, out, size, true))
+        DETOURS.caps_w.call_or(JOYERR_UNPLUGGED, |h| caps(h, id, out, size, true))
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn caps_a(id: usize, out: *mut u8, size: u32) -> u32 {
-        DETOURS.caps_a.get().map_or(JOYERR_UNPLUGGED, |h| caps(h, id, out, size, false))
+        DETOURS.caps_a.call_or(JOYERR_UNPLUGGED, |h| caps(h, id, out, size, false))
     }
 }
 

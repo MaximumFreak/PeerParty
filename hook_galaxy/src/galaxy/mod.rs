@@ -42,13 +42,13 @@ use std::sync::{LazyLock, OnceLock};
 use peerparty_core::{
     Attr, Event, JoinResult, Lan, Lobby, MemberStatus, PeerId, Permission, Query, Value,
 };
-use retour::GenericDetour;
 
 use crate::log;
 use crate::net::{self, Front};
-use crate::sys::hook::with_lock;
+use crate::sys::detour::DetourSlot;
 use crate::sys::pe::Export;
 use crate::sys::vtable::{Names, vmethod};
+use crate::sys::win::LastErrorGuard;
 
 pub const NS: &str = "galaxy.lobby";
 const P2P: &str = "galaxy:p2p";
@@ -628,7 +628,8 @@ struct State {
     ids: HashMap<u64, PeerId>,
 }
 
-static S: LazyLock<Mutex<State>> = LazyLock::new(Mutex::default);
+static S: LazyLock<peerparty_core::sync::traced::Mutex<State>> =
+    LazyLock::new(|| peerparty_core::sync::traced::Mutex::new("galaxy.s", Default::default()));
 static ME: AtomicU64 = AtomicU64::new(0);
 static SIGNED_IN: AtomicBool = AtomicBool::new(false);
 static STRINGS: LazyLock<Mutex<HashMap<String, CString>>> = LazyLock::new(Mutex::default);
@@ -674,14 +675,16 @@ fn copy_out(text: &str, buf: *mut c_char, len: u32) {
 }
 
 fn later(f: impl FnOnce() + Send + 'static) {
-    crate::sys::lock(&S).queue.push_back(Box::new(f));
+    crate::galaxy::lock_sdk(&S, "galaxy.s")
+        .queue
+        .push_back(Box::new(f));
 }
 
 /// The listener given with a call plus the global ones of its type, each once.
 fn targets(kind: &str, specific: usize) -> Vec<usize> {
     // A listener handed to a call is live, even at an address an unregistered one had.
     listener_live(specific);
-    targets_locked(&crate::sys::lock(&S), kind, specific)
+    targets_locked(&crate::galaxy::lock_sdk(&S, "galaxy.s"), kind, specific)
 }
 
 // ---- ids ----
@@ -703,7 +706,7 @@ fn galaxy_id(peer: PeerId) -> u64 {
         .find(|(k, _)| k == KEY_ID)
         .and_then(|(_, v)| v.parse::<u64>().ok());
     let id = id_of(peer, told);
-    crate::sys::lock(&S).ids.insert(id, peer);
+    crate::galaxy::lock_sdk(&S, "galaxy.s").ids.insert(id, peer);
     id
 }
 
@@ -726,7 +729,11 @@ fn peer_of(id: u64) -> Option<PeerId> {
     if id != 0 && id == my_id() {
         return Some(lan.me());
     }
-    if let Some(p) = crate::sys::lock(&S).ids.get(&id).copied() {
+    if let Some(p) = crate::galaxy::lock_sdk(&S, "galaxy.s")
+        .ids
+        .get(&id)
+        .copied()
+    {
         return Some(p);
     }
     lan.peers()
@@ -760,7 +767,7 @@ fn friends_list() -> Vec<(PeerId, String)> {
 }
 
 fn publish() {
-    let mut kv: Vec<(String, String)> = crate::sys::lock(&S)
+    let mut kv: Vec<(String, String)> = crate::galaxy::lock_sdk(&S, "galaxy.s")
         .rich
         .iter()
         .map(|(k, v)| (format!("{KEY_RP}{k}"), v.clone()))
@@ -774,7 +781,7 @@ fn publish() {
 
 fn presence_of(id: u64) -> Vec<(String, String)> {
     if id == 0 || id == my_id() {
-        return crate::sys::lock(&S)
+        return crate::galaxy::lock_sdk(&S, "galaxy.s")
             .rich
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
@@ -789,15 +796,25 @@ fn presence_of(id: u64) -> Vec<(String, String)> {
         .collect()
 }
 
+pub(crate) fn lock_sdk<'a, L: crate::sys::Lockable + ?Sized>(
+    m: &'a L,
+    name: &'static str,
+) -> crate::sys::lock_order::OrderedGuard<L::Guard<'a>> {
+    crate::sys::lock_order::lock_ordered(m, crate::sys::lock_order::LockLevel::SdkState, name)
+}
+
 /// Our rich presence "connect": where a friend joining us should go.
 pub fn my_connect() -> Option<String> {
-    crate::sys::lock(&S).rich.get("connect").cloned()
+    crate::galaxy::lock_sdk(&S, "galaxy.s")
+        .rich
+        .get("connect")
+        .cloned()
 }
 
 /// Whether the game takes LAN invites with a connection string through Galaxy.
 pub fn takes_joins() -> bool {
     SIGNED_IN.load(Ordering::Relaxed) && {
-        let st = crate::sys::lock(&S);
+        let st = crate::galaxy::lock_sdk(&S, "galaxy.s");
         [GAME_JOIN_REQUESTED, GAME_INVITATION_RECEIVED]
             .iter()
             .filter_map(|k| listener_type(k))

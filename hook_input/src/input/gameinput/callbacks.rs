@@ -212,7 +212,8 @@ fn probe_loop() {
                 }
             }
             if count > 1 {
-                let learned_ports = STATE.own.lock().learned_extra_ports_for_seat(stamp);
+                let learned_ports = crate::input::lock_state(&STATE.own, "input.gameinput.own")
+                    .learned_extra_ports_for_seat(stamp);
                 for port in 1..count {
                     if learned_ports.contains(&port) {
                         continue;
@@ -280,7 +281,10 @@ fn probe_loop() {
                                     learn_own(dev_id, how);
                                 } else if super::super::seat_stamp() == stamp {
                                     let added = {
-                                        let mut own = STATE.own.lock();
+                                        let mut own = crate::input::lock_state(
+                                            &STATE.own,
+                                            "input.gameinput.own",
+                                        );
                                         own.sync_extra_stamp(stamp);
                                         if !own
                                             .extra
@@ -510,7 +514,8 @@ fn register_device(
         }
         let extra_devs = {
             let stamp = super::super::seat_stamp();
-            STATE.own.lock().extra_devices_for_seat(stamp)
+            crate::input::lock_state(&STATE.own, "input.gameinput.own")
+                .extra_devices_for_seat(stamp)
         };
         for dev in extra_devs {
             replay_device_callbacks(dev);

@@ -389,25 +389,28 @@ pub fn channel(id: &str) -> String {
 
 /// Lobbies whose changes this copy follows.
 pub fn tracked() -> Vec<String> {
-    crate::sys::lock(&TRACK).keys().cloned().collect()
+    super::lock_sdk(&TRACK, "ugs.lobby.track")
+        .keys()
+        .cloned()
+        .collect()
 }
 
 /// A LAN member status change: we may have been kicked.
 pub fn member_status(id: &str, member: PeerId, status: MemberStatus) {
     let Some(lan) = net::lan() else { return };
-    if !crate::sys::lock(&TRACK).contains_key(id) {
+    if !super::lock_sdk(&TRACK, "ugs.lobby.track").contains_key(id) {
         return;
     }
     if member == lan.me() && status == MemberStatus::Kicked {
-        crate::sys::lock(&KICKED).insert(id.to_string());
+        super::lock_sdk(&KICKED, "ugs.lobby.kicked").insert(id.to_string());
     }
     log!("ugs lobby {id}: player {} {status:?}", player_id(member));
 }
 
 /// Stops following a lobby without telling the game it's gone (we left or deleted it).
 fn forget(id: &str) {
-    crate::sys::lock(&TRACK).remove(id);
-    crate::sys::lock(&KICKED).remove(id);
+    super::lock_sdk(&TRACK, "ugs.lobby.track").remove(id);
+    super::lock_sdk(&KICKED, "ugs.lobby.kicked").remove(id);
 }
 
 /// Our copy's current view of a lobby we're in, with its version; changes since the
@@ -418,7 +421,7 @@ pub fn refresh(id: &str) -> Option<Json> {
         Some(l) if l.namespace == NS => {
             let view = render(&l, lan.me());
             let now = now_iso();
-            let mut t = crate::sys::lock(&TRACK);
+            let mut t = super::lock_sdk(&TRACK, "ugs.lobby.track");
             let e = t.entry(id.to_string()).or_insert_with(|| Tracked {
                 version: 1,
                 view: view.clone(),
@@ -435,9 +438,9 @@ pub fn refresh(id: &str) -> Option<Json> {
         }
         Some(_) => None,
         None => {
-            let gone = crate::sys::lock(&TRACK).remove(id);
+            let gone = super::lock_sdk(&TRACK, "ugs.lobby.track").remove(id);
             if let Some(e) = gone {
-                if crate::sys::lock(&KICKED).remove(id) {
+                if super::lock_sdk(&KICKED, "ugs.lobby.kicked").remove(id) {
                     log!("ugs lobby {id}: we were removed");
                     wire::kick(&channel(id));
                 } else {
@@ -451,7 +454,7 @@ pub fn refresh(id: &str) -> Option<Json> {
 }
 
 fn version_of(id: &str) -> (i64, String) {
-    crate::sys::lock(&TRACK)
+    super::lock_sdk(&TRACK, "ugs.lobby.track")
         .get(id)
         .map(|t| (t.version, t.updated.clone()))
         .unwrap_or((1, now_iso()))

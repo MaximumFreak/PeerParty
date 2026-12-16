@@ -46,7 +46,7 @@ static NEXT_CONN: AtomicU64 = AtomicU64::new(1);
 /// Sends a lobby event (a LobbyPatches JSON text) to the channel's subscribers.
 pub fn publish(channel: &str, payload: &str) {
     let offset = {
-        let mut o = crate::sys::lock(&OFFSETS);
+        let mut o = super::lock_sdk(&OFFSETS, "ugs.wire.offsets");
         let n = o.entry(channel.to_string()).or_insert(0);
         *n += 1;
         *n
@@ -71,7 +71,7 @@ pub fn publish(channel: &str, payload: &str) {
         ]),
     )])
     .to_string();
-    let subs = crate::sys::lock(&SUBS);
+    let subs = super::lock_sdk(&SUBS, "ugs.wire.subs");
     let n = subs.get(channel).map(|v| v.len()).unwrap_or(0);
     for (_, tx) in subs.get(channel).into_iter().flatten() {
         let _ = tx.send(Out::Text(msg.clone()));
@@ -97,7 +97,7 @@ pub fn kick(channel: &str) {
         ]),
     )])
     .to_string();
-    if let Some(subs) = crate::sys::lock(&SUBS).remove(channel) {
+    if let Some(subs) = super::lock_sdk(&SUBS, "ugs.wire.subs").remove(channel) {
         for (_, tx) in subs {
             let _ = tx.send(Out::Text(msg.clone()));
         }
@@ -105,7 +105,7 @@ pub fn kick(channel: &str) {
 }
 
 fn subscribe(channel: &str, conn: u64, tx: &Sender<Out>) {
-    let mut s = crate::sys::lock(&SUBS);
+    let mut s = super::lock_sdk(&SUBS, "ugs.wire.subs");
     let list = s.entry(channel.to_string()).or_default();
     if !list.iter().any(|(c, _)| *c == conn) {
         list.push((conn, tx.clone()));
@@ -114,7 +114,7 @@ fn subscribe(channel: &str, conn: u64, tx: &Sender<Out>) {
 }
 
 fn unsubscribe(channel: Option<&str>, conn: u64) {
-    let mut s = crate::sys::lock(&SUBS);
+    let mut s = super::lock_sdk(&SUBS, "ugs.wire.subs");
     for (ch, list) in s.iter_mut() {
         if channel.is_none_or(|c| c == ch) {
             list.retain(|(c, _)| *c != conn);
@@ -124,7 +124,7 @@ fn unsubscribe(channel: Option<&str>, conn: u64) {
 }
 
 fn offset_of(channel: &str) -> u64 {
-    crate::sys::lock(&OFFSETS)
+    super::lock_sdk(&OFFSETS, "ugs.wire.offsets")
         .get(channel)
         .copied()
         .unwrap_or(0)

@@ -18,15 +18,14 @@
 use peerparty_base::sync::traced::Mutex;
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
-use std::sync::OnceLock;
 
-use retour::GenericDetour;
 use windows_sys::Win32::Security::Authentication::Identity::{SCHANNEL_CRED, SecBufferDesc};
 use windows_sys::Win32::Security::Credentials::SecHandle;
 
 use crate::log;
-use crate::sys::hook::with_lock;
+use crate::sys::detour::DetourSlot;
 use crate::sys::pe::Export;
+use crate::sys::win::LastErrorGuard;
 
 type AcquireA = unsafe extern "system" fn(
     *const i8,
@@ -81,12 +80,12 @@ type IscW = unsafe extern "system" fn(
 
 type FreeHandle = unsafe extern "system" fn(*mut SecHandle) -> i32;
 
-static ACQ_A: OnceLock<GenericDetour<AcquireA>> = OnceLock::new();
-static FREE_CRED: OnceLock<GenericDetour<FreeHandle>> = OnceLock::new();
-static DELETE_CTX: OnceLock<GenericDetour<FreeHandle>> = OnceLock::new();
-static ACQ_W: OnceLock<GenericDetour<AcquireW>> = OnceLock::new();
-static ISC_A: OnceLock<GenericDetour<IscA>> = OnceLock::new();
-static ISC_W: OnceLock<GenericDetour<IscW>> = OnceLock::new();
+static ACQ_A: DetourSlot<AcquireA> = DetourSlot::new();
+static FREE_CRED: DetourSlot<FreeHandle> = DetourSlot::new();
+static DELETE_CTX: DetourSlot<FreeHandle> = DetourSlot::new();
+static ACQ_W: DetourSlot<AcquireW> = DetourSlot::new();
+static ISC_A: DetourSlot<IscA> = DetourSlot::new();
+static ISC_W: DetourSlot<IscW> = DetourSlot::new();
 
 const SECPKG_CRED_OUTBOUND: u32 = 2;
 const SCHANNEL_CRED_VERSION: u32 = 4;
@@ -160,7 +159,7 @@ fn twin_cred(use_: u32, auth: *const c_void) -> Option<SCHANNEL_CRED> {
 
 fn remember_twin(real: *const SecHandle, twin: SecHandle) {
     let displaced = if let Some(k) = key(real) {
-        crate::sys::lock(&TWINS)
+        super::lock_sdk(&TWINS, "demonware.schannel.twins")
             .get_or_insert_with(HashMap::new)
             .insert(k, twin)
     } else {
@@ -213,10 +212,11 @@ crate::sys::ffi::ffi_fn! {
             return -1;
         };
         let r = unsafe { orig.call(principal, package, use_, logon, auth, get_key, arg, cred, expiry) };
-        if r == 0
-            && is_schannel(&unsafe { c_text(package) })
-            && let Some(sc) = twin_cred(use_, auth)
-        {
+        if r == 0 {
+            let _err = LastErrorGuard::new();
+            if is_schannel(&unsafe { c_text(package) })
+                && let Some(sc) = twin_cred(use_, auth)
+            {
             let mut twin: SecHandle = unsafe { std::mem::zeroed() };
             let ok = unsafe {
                 orig.call(
@@ -231,8 +231,9 @@ crate::sys::ffi::ffi_fn! {
                     std::ptr::null_mut(),
                 )
             };
-            if ok == 0 {
-                remember_twin(cred, twin);
+                if ok == 0 {
+                    remember_twin(cred, twin);
+                }
             }
         }
         r
@@ -255,10 +256,11 @@ crate::sys::ffi::ffi_fn! {
             return -1;
         };
         let r = unsafe { orig.call(principal, package, use_, logon, auth, get_key, arg, cred, expiry) };
-        if r == 0
-            && is_schannel(&unsafe { w_text(package) })
-            && let Some(sc) = twin_cred(use_, auth)
-        {
+        if r == 0 {
+            let _err = LastErrorGuard::new();
+            if is_schannel(&unsafe { w_text(package) })
+                && let Some(sc) = twin_cred(use_, auth)
+            {
             let mut twin: SecHandle = unsafe { std::mem::zeroed() };
             let ok = unsafe {
                 orig.call(
@@ -273,8 +275,9 @@ crate::sys::ffi::ffi_fn! {
                     std::ptr::null_mut(),
                 )
             };
-            if ok == 0 {
-                remember_twin(cred, twin);
+                if ok == 0 {
+                    remember_twin(cred, twin);
+                }
             }
         }
         r
@@ -288,7 +291,7 @@ crate::sys::ffi::ffi_fn! {
 fn credential_for(cred: *mut SecHandle, ctx: *mut SecHandle, target: &str) -> Option<SecHandle> {
     let k = key(cred)?;
     let started_here = key(ctx).is_some_and(|c| {
-        crate::sys::lock(&OURS)
+        super::lock_sdk(&OURS, "demonware.schannel.ours")
             .as_ref()
             .is_some_and(|s| s.contains(&c))
     });
@@ -296,7 +299,7 @@ fn credential_for(cred: *mut SecHandle, ctx: *mut SecHandle, target: &str) -> Op
     if !(started_here || first_to_ours) {
         return None;
     }
-    let twins = crate::sys::lock(&TWINS);
+    let twins = super::lock_sdk(&TWINS, "demonware.schannel.twins");
     match twins.as_ref().and_then(|t| t.get(&k)) {
         Some(t) => {
             if first_to_ours {
@@ -319,9 +322,12 @@ crate::sys::ffi::ffi_fn! {
         let Some(orig) = FREE_CRED.get() else {
             return -1;
         };
-        let twin = key(cred).and_then(|k| crate::sys::lock(&TWINS).as_mut().and_then(|t| t.remove(&k)));
-        if let Some(mut twin) = twin {
-            unsafe { orig.call(&mut twin) };
+        {
+            let _err = LastErrorGuard::new();
+            let twin = key(cred).and_then(|k| super::lock_sdk(&TWINS, "demonware.schannel.twins").as_mut().and_then(|t| t.remove(&k)));
+            if let Some(mut twin) = twin {
+                unsafe { orig.call(&mut twin) };
+            }
         }
         unsafe { orig.call(cred) }
     }
@@ -330,21 +336,21 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     /// A context deleted: forgotten before its handle's values can come back.
     unsafe extern "system" fn delete_ctx(ctx: *mut SecHandle) -> i32 {
-        if let Some(k) = key(ctx)
-            && let Some(s) = crate::sys::lock(&OURS).as_mut()
         {
-            s.remove(&k);
+            let _err = LastErrorGuard::new();
+            if let Some(k) = key(ctx)
+                && let Some(s) = super::lock_sdk(&OURS, "demonware.schannel.ours").as_mut()
+            {
+                s.remove(&k);
+            }
         }
-        let Some(orig) = DELETE_CTX.get() else {
-            return -1;
-        };
-        unsafe { orig.call(ctx) }
+        DELETE_CTX.call_or(-1, |orig| unsafe { orig.call(ctx) })
     }
 }
 
 fn note_context(new_ctx: *mut SecHandle) {
     if let Some(c) = key(new_ctx) {
-        crate::sys::lock(&OURS)
+        super::lock_sdk(&OURS, "demonware.schannel.ours")
             .get_or_insert_with(HashSet::new)
             .insert(c);
     }
@@ -365,14 +371,17 @@ crate::sys::ffi::ffi_fn! {
         attrs: *mut u32,
         expiry: *mut i64,
     ) -> i32 {
-        let mut twin_handle = credential_for(cred, ctx, &unsafe { c_text(target) });
+        let mut twin_handle = {
+            let _err = LastErrorGuard::new();
+            credential_for(cred, ctx, &unsafe { c_text(target) })
+        };
         let twin = twin_handle.is_some();
         let use_cred = twin_handle.as_mut().map_or(cred, |t| t as *mut SecHandle);
-        let Some(orig) = ISC_A.get() else {
-            return -1;
-        };
-        let r = unsafe { orig.call(use_cred, ctx, target, req, reserved, rep, input, reserved2, new_ctx, output, attrs, expiry) };
+        let r = ISC_A.call_or(-1, |orig| unsafe {
+            orig.call(use_cred, ctx, target, req, reserved, rep, input, reserved2, new_ctx, output, attrs, expiry)
+        });
         if twin && r >= 0 {
+            let _err = LastErrorGuard::new();
             note_context(new_ctx);
         }
         r
@@ -394,14 +403,17 @@ crate::sys::ffi::ffi_fn! {
         attrs: *mut u32,
         expiry: *mut i64,
     ) -> i32 {
-        let mut twin_handle = credential_for(cred, ctx, &unsafe { w_text(target) });
+        let mut twin_handle = {
+            let _err = LastErrorGuard::new();
+            credential_for(cred, ctx, &unsafe { w_text(target) })
+        };
         let twin = twin_handle.is_some();
         let use_cred = twin_handle.as_mut().map_or(cred, |t| t as *mut SecHandle);
-        let Some(orig) = ISC_W.get() else {
-            return -1;
-        };
-        let r = unsafe { orig.call(use_cred, ctx, target, req, reserved, rep, input, reserved2, new_ctx, output, attrs, expiry) };
+        let r = ISC_W.call_or(-1, |orig| unsafe {
+            orig.call(use_cred, ctx, target, req, reserved, rep, input, reserved2, new_ctx, output, attrs, expiry)
+        });
         if twin && r >= 0 {
+            let _err = LastErrorGuard::new();
             note_context(new_ctx);
         }
         r
@@ -417,33 +429,22 @@ pub fn attach(exports: &[Export]) -> usize {
             .map(|e| e.addr as usize)
     };
     let mut n = 0;
-    with_lock(|| {
-        macro_rules! hook {
-            ($cell:ident, $ty:ty, $name:literal, $detour:ident) => {
-                if $cell.get().is_none() {
-                    if let Some(addr) = find($name) {
-                        let target: $ty = unsafe { std::mem::transmute(addr) };
-                        if let Ok(h) = unsafe { GenericDetour::new(target, $detour) } {
-                            // Kept before it's on: the detour reads it at once, from
-                            // whichever thread calls first.
-                            if $cell.set(h).is_ok()
-                                && let Some(detour) = $cell.get()
-                                && unsafe { detour.enable() }.is_ok()
-                            {
-                                n += 1;
-                            }
-                        }
-                    }
-                }
-            };
-        }
-        hook!(ACQ_A, AcquireA, "AcquireCredentialsHandleA", acquire_a);
-        hook!(ACQ_W, AcquireW, "AcquireCredentialsHandleW", acquire_w);
-        hook!(ISC_A, IscA, "InitializeSecurityContextA", isc_a);
-        hook!(ISC_W, IscW, "InitializeSecurityContextW", isc_w);
-        hook!(FREE_CRED, FreeHandle, "FreeCredentialsHandle", free_cred);
-        hook!(DELETE_CTX, FreeHandle, "DeleteSecurityContext", delete_ctx);
-    });
+    macro_rules! hook {
+        ($cell:ident, $name:literal, $detour:ident) => {
+            if !$cell.is_armed()
+                && let Some(addr) = find($name)
+                && $cell.arm_at(addr, $detour, "schannel", $name)
+            {
+                n += 1;
+            }
+        };
+    }
+    hook!(ACQ_A, "AcquireCredentialsHandleA", acquire_a);
+    hook!(ACQ_W, "AcquireCredentialsHandleW", acquire_w);
+    hook!(ISC_A, "InitializeSecurityContextA", isc_a);
+    hook!(ISC_W, "InitializeSecurityContextW", isc_w);
+    hook!(FREE_CRED, "FreeCredentialsHandle", free_cred);
+    hook!(DELETE_CTX, "DeleteSecurityContext", delete_ctx);
     n
 }
 

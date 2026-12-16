@@ -77,7 +77,7 @@ unsafe impl Send for State {}
 static S: Mutex<Option<State>> = Mutex::new("playfab.party.xbl.s", None);
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
-    let mut g = crate::sys::lock(&S);
+    let mut g = crate::playfab::lock_sdk(&S, "playfab.party.xbl.s");
     f(g.get_or_insert_with(State::default))
 }
 

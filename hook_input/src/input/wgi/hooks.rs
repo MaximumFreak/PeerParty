@@ -1,12 +1,11 @@
 //! WinRT activation-factory hooking, synchronous controller vtable installation,
 //! background polling fallback, and hook status reporting.
 
-use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
 
-use retour::GenericDetour;
+use crate::sys::detour::DetourSlot;
 
-use super::super::{arm_once as arm, module, proc_addr, release, slot};
+use super::super::{arm_detour as arm, module, proc_addr, release, slot};
 use super::abi::{
     AddEventHandler, CreateString, DeleteString, Factory, GamepadReading, GetVectorView,
     IID_ARCADE_STATICS, IID_EVENT_HANDLER_GAMEPAD, IID_EVENT_HANDLER_NAV, IID_EVENT_HANDLER_RAW,
@@ -24,7 +23,7 @@ use crate::log;
 /// statics are intercepted synchronously when the game first requests them (no polling
 /// race). Safe under the loader lock: detours an already-loaded export and calls nothing.
 pub fn hook_factory() {
-    if STATE.detours.ro_factory.get().is_some() {
+    if STATE.detours.ro_factory.is_armed() {
         return;
     }
     let Some(combase) = module("combase.dll") else {
@@ -269,7 +268,7 @@ crate::sys::ffi::ffi_fn! {
 }
 
 unsafe fn add_added_event(
-    detour: &OnceLock<GenericDetour<AddEventHandler>>,
+    detour: &DetourSlot<AddEventHandler>,
     bit: u32,
     iid: [u8; 16],
     hook_item: fn(usize) -> usize,

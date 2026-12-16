@@ -376,7 +376,7 @@ pub(super) fn watch_ticket(h: usize, id: String) {
     std::thread::spawn(move || {
         loop {
             std::thread::sleep(Duration::from_millis(750));
-            let active = crate::sys::lock(&STATE)
+            let active = crate::playfab::lock_sdk(&STATE, "playfab.mp.state")
                 .tickets
                 .get(&h)
                 .is_some_and(|t| !t.done && t.outcome.is_none());
@@ -387,7 +387,9 @@ pub(super) fn watch_ticket(h: usize, id: String) {
             if matches!(poll, Poll::Waiting) {
                 continue;
             }
-            if let Some(t) = crate::sys::lock(&STATE).tickets.get_mut(&h)
+            if let Some(t) = crate::playfab::lock_sdk(&STATE, "playfab.mp.state")
+                .tickets
+                .get_mut(&h)
                 && t.outcome.is_none()
             {
                 t.outcome = Some(poll);

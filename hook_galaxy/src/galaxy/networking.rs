@@ -31,7 +31,7 @@ pub(super) fn take_packets() {
     while let Some(p) = lan.receive_where(None, |s| s == P2P) {
         let from = galaxy_id(p.peer);
         let (channel, len) = (p.channel, p.data.len() as u32);
-        let mut st = crate::sys::lock(&S);
+        let mut st = crate::galaxy::lock_sdk(&S, "galaxy.s");
         let st = &mut *st;
         let dropped = hold_packet(&mut st.packets, &mut st.packet_bytes, channel, from, p.data);
         if dropped > 0 {
@@ -99,7 +99,7 @@ vmethod! {
 
 pub(super) fn front(channel: u8, take: bool) -> Option<(u64, Vec<u8>)> {
     take_packets();
-    let mut st = crate::sys::lock(&S);
+    let mut st = crate::galaxy::lock_sdk(&S, "galaxy.s");
     let st = &mut *st;
     let q = st.packets.get_mut(&channel)?;
     if !take {
@@ -184,7 +184,10 @@ pub(super) fn on_event(ev: &Event) {
         Event::SearchDone { search, results } => search_done(*search, results),
         Event::JoinDone { lobby, result } => {
             let Some(id) = lobby_of(lobby) else { return };
-            let listener = crate::sys::lock(&S).joins.remove(lobby).unwrap_or(0);
+            let listener = crate::galaxy::lock_sdk(&S, "galaxy.s")
+                .joins
+                .remove(lobby)
+                .unwrap_or(0);
             // LOBBY_ENTER_RESULT_SUCCESS, DOES_NOT_EXIST, IS_FULL, ERROR.
             let code = match result {
                 JoinResult::Ok => 0,
@@ -195,10 +198,16 @@ pub(super) fn on_event(ev: &Event) {
             if code == 0
                 && let Some(l) = lan().and_then(|lan| lan.lobby(lobby))
             {
-                crate::sys::lock(&S).owners.insert(id, l.owner);
+                crate::galaxy::lock_sdk(&S, "galaxy.s")
+                    .owners
+                    .insert(id, l.owner);
             }
             log!("galaxy lobby {id} entered: {result:?}");
-            let to = targets_locked(&crate::sys::lock(&S), LOBBY_ENTERED, listener);
+            let to = targets_locked(
+                &crate::galaxy::lock_sdk(&S, "galaxy.s"),
+                LOBBY_ENTERED,
+                listener,
+            );
             later(move || {
                 for l in to {
                     virt!(l, 1, fn(*const u64, u32), &id, code);
@@ -209,7 +218,7 @@ pub(super) fn on_event(ev: &Event) {
             let Some(id) = lobby_of(lobby) else { return };
             let owner = lan().and_then(|l| l.lobby(lobby)).map(|l| l.owner);
             let changed = owner.is_some_and(|o| {
-                crate::sys::lock(&S)
+                crate::galaxy::lock_sdk(&S, "galaxy.s")
                     .owners
                     .insert(id, o)
                     .is_some_and(|was| was != o)
@@ -337,7 +346,7 @@ pub(super) fn on_event(ev: &Event) {
 }
 
 pub(super) fn search_done(search: u64, results: &[Lobby]) {
-    let mut st = crate::sys::lock(&S);
+    let mut st = crate::galaxy::lock_sdk(&S, "galaxy.s");
     if let Some((id, listener)) = st.data_requests.remove(&search) {
         let found = results
             .iter()
@@ -465,7 +474,7 @@ pub(super) fn pump() {
             }
         }
         // Only from members of lobbies we're in (lobbychat.rs).
-        let mut inbox = std::mem::take(&mut crate::sys::lock(&S).inbox);
+        let mut inbox = std::mem::take(&mut crate::galaxy::lock_sdk(&S, "galaxy.s").inbox);
         let me = lan.me();
         let heard = inbox.sort(
             fresh,
@@ -476,14 +485,14 @@ pub(super) fn pump() {
                     .is_some_and(|l| l.member(me).is_some() && l.member(who).is_some())
             },
         );
-        crate::sys::lock(&S).inbox = inbox;
+        crate::galaxy::lock_sdk(&S, "galaxy.s").inbox = inbox;
         for (lobby, who, body) in heard {
             received_message(lobby, galaxy_id(who), body);
         }
     }
     ext::pump();
     take_packets();
-    let fresh = std::mem::take(&mut crate::sys::lock(&S).unannounced);
+    let fresh = std::mem::take(&mut crate::galaxy::lock_sdk(&S, "galaxy.s").unannounced);
     if !fresh.is_empty() {
         let to = targets(NETWORKING, 0);
         later(move || {
@@ -495,7 +504,7 @@ pub(super) fn pump() {
         });
     }
     loop {
-        let next = crate::sys::lock(&S).queue.pop_front();
+        let next = crate::galaxy::lock_sdk(&S, "galaxy.s").queue.pop_front();
         let Some(f) = next else { break };
         f();
     }
@@ -507,58 +516,55 @@ pub(super) type AccessorFn = unsafe extern "C" fn() -> usize;
 pub(super) type VoidFn = unsafe extern "C" fn();
 pub(super) type ErrorFn = unsafe extern "C" fn() -> usize;
 
-pub(super) static ACCESSORS: OnceLock<Vec<(Iface, GenericDetour<AccessorFn>)>> = OnceLock::new();
-pub(super) static PROCESS: OnceLock<GenericDetour<VoidFn>> = OnceLock::new();
-pub(super) static GET_ERROR: OnceLock<GenericDetour<ErrorFn>> = OnceLock::new();
+pub(super) static PROCESS: DetourSlot<VoidFn> = DetourSlot::new();
+pub(super) static GET_ERROR: DetourSlot<ErrorFn> = DetourSlot::new();
 
-pub(super) fn accessor(iface: Iface) -> usize {
-    let Some((_, h)) = ACCESSORS
-        .get()
-        .and_then(|v| v.iter().find(|(i, _)| *i == iface))
-    else {
+pub(super) fn accessor(slot: &DetourSlot<AccessorFn>, iface: Iface) -> usize {
+    let real = slot.call_or(0, |h| unsafe { h.call() });
+    if real == 0 {
         return 0;
-    };
-    let real = unsafe { h.call() };
+    }
+    let _err = LastErrorGuard::new();
     wrap(real, iface)
 }
 
 macro_rules! galaxy_accessors {
-    ($( ($detour:ident, $iface:ident, $prefix:literal) ),* $(,)?) => {
+    ($( ($slot:ident, $detour:ident, $iface:ident, $prefix:literal) ),* $(,)?) => {
         $(
+            static $slot: DetourSlot<AccessorFn> = DetourSlot::new();
             crate::sys::ffi::ffi_fn! {
                 pub(super) unsafe extern "C" fn $detour() -> usize {
-                    accessor(Iface::$iface)
+                    accessor(&$slot, Iface::$iface)
                 }
             }
         )*
 
-        pub(super) const ACCESSOR_SPECS: &[(&str, Iface, AccessorFn)] = &[
-            $( ($prefix, Iface::$iface, $detour as AccessorFn), )*
+        pub(super) const ACCESSOR_SPECS: &[(&str, &DetourSlot<AccessorFn>, AccessorFn)] = &[
+            $( ($prefix, &$slot, $detour as AccessorFn), )*
         ];
     };
 }
 
 galaxy_accessors! {
-    (detour_registrar, Registrar, "?ListenerRegistrar@api@galaxy@@"),
-    (detour_user, User, "?User@api@galaxy@@"),
-    (detour_friends, Friends, "?Friends@api@galaxy@@"),
-    (detour_matchmaking, Matchmaking, "?Matchmaking@api@galaxy@@"),
-    (detour_networking, Networking, "?Networking@api@galaxy@@"),
-    (detour_stats, Stats, "?Stats@api@galaxy@@"),
-    (detour_utils, Utils, "?Utils@api@galaxy@@"),
-    (detour_apps, Apps, "?Apps@api@galaxy@@"),
-    (detour_storage, Storage, "?Storage@api@galaxy@@"),
-    (detour_cloud_storage, CloudStorage, "?CloudStorage@api@galaxy@@"),
-    (detour_telemetry, Telemetry, "?Telemetry@api@galaxy@@"),
-    (detour_chat, Chat, "?Chat@api@galaxy@@"),
-    (detour_custom_networking, CustomNetworking, "?CustomNetworking@api@galaxy@@"),
+    (ACC_REGISTRAR, detour_registrar, Registrar, "?ListenerRegistrar@api@galaxy@@"),
+    (ACC_USER, detour_user, User, "?User@api@galaxy@@"),
+    (ACC_FRIENDS, detour_friends, Friends, "?Friends@api@galaxy@@"),
+    (ACC_MATCHMAKING, detour_matchmaking, Matchmaking, "?Matchmaking@api@galaxy@@"),
+    (ACC_NETWORKING, detour_networking, Networking, "?Networking@api@galaxy@@"),
+    (ACC_STATS, detour_stats, Stats, "?Stats@api@galaxy@@"),
+    (ACC_UTILS, detour_utils, Utils, "?Utils@api@galaxy@@"),
+    (ACC_APPS, detour_apps, Apps, "?Apps@api@galaxy@@"),
+    (ACC_STORAGE, detour_storage, Storage, "?Storage@api@galaxy@@"),
+    (ACC_CLOUD_STORAGE, detour_cloud_storage, CloudStorage, "?CloudStorage@api@galaxy@@"),
+    (ACC_TELEMETRY, detour_telemetry, Telemetry, "?Telemetry@api@galaxy@@"),
+    (ACC_CHAT, detour_chat, Chat, "?Chat@api@galaxy@@"),
+    (ACC_CUSTOM_NETWORKING, detour_custom_networking, CustomNetworking, "?CustomNetworking@api@galaxy@@"),
 }
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "C" fn detour_process() {
-        if let Some(h) = PROCESS.get() {
-            unsafe { h.call() };
-        }
+        PROCESS.call_or((), |h| unsafe { h.call() });
+        let _err = LastErrorGuard::new();
         let _ = std::panic::catch_unwind(pump);
     }
 }
@@ -568,8 +574,9 @@ crate::sys::ffi::ffi_fn! {
         if OURS_LAST.with(|c| c.replace(false)) {
             return 0;
         }
-        let err = GET_ERROR.get().map_or(0, |h| unsafe { h.call() });
+        let err = GET_ERROR.call_or(0, |h| unsafe { h.call() });
         if err != 0 && SIGNED_IN.load(Ordering::Relaxed) {
+            let _err = LastErrorGuard::new();
             // A call PeerParty left to Galaxy failed: IError's GetMsg (slot 2)
             // names it ("RequestUserData: not logged on").
             let f = unsafe { *(*(err as *const *const usize)).add(2) };
@@ -590,24 +597,14 @@ pub fn attach(base: usize, name: &str, exports: &[Export]) -> Vec<usize> {
             .map(|e| e.addr as usize)
     };
     let mut patched = Vec::new();
-    let mut accessors = Vec::new();
-    for &(prefix, iface, f) in ACCESSOR_SPECS {
+    for &(prefix, slot, f) in ACCESSOR_SPECS {
         let Some(a) = find(prefix) else { continue };
-        let target: AccessorFn = unsafe { std::mem::transmute(a) };
-        let h = with_lock(|| unsafe {
-            let h = GenericDetour::new(target, f).ok()?;
-            h.enable().ok()?;
-            Some(h)
-        });
-        match h {
-            Some(h) => {
-                accessors.push((iface, h));
-                patched.push(a);
-            }
-            None => log!("galaxy {prefix}: not hooked"),
+        if slot.arm_at(a, f, "galaxy", prefix) {
+            patched.push(a);
+        } else {
+            log!("galaxy {prefix}: not hooked");
         }
     }
-    let _ = ACCESSORS.set(accessors);
     if let Some(a) = find("?ProcessData@api@galaxy@@")
         && arm(&PROCESS, a, detour_process as VoidFn)
     {
@@ -626,9 +623,9 @@ pub fn attach(base: usize, name: &str, exports: &[Export]) -> Vec<usize> {
     patched
 }
 
-pub(super) fn arm<T>(slot: &OnceLock<GenericDetour<T>>, addr: usize, detour: T) -> bool
+pub(super) fn arm<T>(slot: &DetourSlot<T>, addr: usize, detour: T) -> bool
 where
     T: retour::Function + Copy + Send + Sync + 'static,
 {
-    crate::sys::detour::arm_at(slot, addr, detour, "galaxy", "detour")
+    slot.arm_at(addr, detour, "galaxy", "detour")
 }

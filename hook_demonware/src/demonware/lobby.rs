@@ -38,7 +38,7 @@ use super::hex;
 static LAST_KEY: Mutex<Option<[u8; 24]>> = Mutex::new("demonware.lobby.last_key", None);
 
 pub fn remember_session_key(key: [u8; 24]) {
-    *crate::sys::lock(&LAST_KEY) = Some(key);
+    *super::lock_sdk(&LAST_KEY, "demonware.lobby.last_key") = Some(key);
 }
 
 /// The session key in a client auth message: the 24 bytes before PeerParty's mark in
@@ -48,7 +48,7 @@ pub fn session_key_in(auth: &[u8]) -> Option<[u8; 24]> {
     if let Some(i) = at.filter(|i| *i >= 24) {
         return auth[i - 24..i].try_into().ok();
     }
-    *crate::sys::lock(&LAST_KEY)
+    *super::lock_sdk(&LAST_KEY, "demonware.lobby.last_key")
 }
 
 const CLIENT_HEADER: u32 = 0xC8;

@@ -329,14 +329,17 @@ impl GameInputState {
     /// and freeing registered relay boxes/arcs outside locks.
     #[cfg(test)]
     pub(super) fn reset(&self) {
-        let held: Vec<(u32, usize, usize)> = self.held.lock().drain(..).collect();
+        let held: Vec<(u32, usize, usize)> =
+            crate::input::lock_state(&self.held, "input.gameinput.held")
+                .drain(..)
+                .collect();
         for (_, _, r) in held {
             if r != 0 {
                 release(r);
             }
         }
         {
-            let mut own = self.own.lock();
+            let mut own = crate::input::lock_state(&self.own, "input.gameinput.own");
             own.clear();
             own.extra_stamp = 0;
         }

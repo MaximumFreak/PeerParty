@@ -119,7 +119,7 @@ pub(super) fn gamepad_matches(want: &GamepadState, got: &GamepadState) -> bool {
 
 pub(super) fn own_for_seat() -> Option<usize> {
     let stamp = super::super::seat_stamp();
-    STATE.own.lock().primary_for_seat(stamp)
+    crate::input::lock_state(&STATE.own, "input.gameinput.own").primary_for_seat(stamp)
 }
 
 /// Learns `dev` as this copy's controller for the current seat (unless another device was
@@ -127,7 +127,7 @@ pub(super) fn own_for_seat() -> Option<usize> {
 pub(super) fn learn_own(dev: usize, how: &str) -> bool {
     let stamp = super::super::seat_stamp();
     let learned = {
-        let mut own = STATE.own.lock();
+        let mut own = crate::input::lock_state(&STATE.own, "input.gameinput.own");
         if let Some((s, d, _)) = own.primary
             && s == stamp
         {
@@ -150,7 +150,7 @@ pub(super) fn learn_own(dev: usize, how: &str) -> bool {
 /// `OWN_DISAGREES` consecutive mismatches so a coincidence self-corrects.
 pub(super) fn verify_own(dev: usize, want: &GamepadState, got: &GamepadState) -> bool {
     let stamp = super::super::seat_stamp();
-    let mut own = STATE.own.lock();
+    let mut own = crate::input::lock_state(&STATE.own, "input.gameinput.own");
     let Some((s, d, ref mut disagrees)) = own.primary else {
         return false;
     };
@@ -212,7 +212,7 @@ pub(super) fn own_reading(reading: usize, snap: &InputSnapshot) -> bool {
     // Additional ports `1..count`: match already-learned extra devices or learn a free port.
     let stamp = super::super::seat_stamp();
     let got = gamepad_state(reading);
-    let mut own = STATE.own.lock();
+    let mut own = crate::input::lock_state(&STATE.own, "input.gameinput.own");
     own.sync_extra_stamp(stamp);
     if let Some(pos) = own.extra.iter().position(|(_, d, _)| *d == dev) {
         let port = own.extra[pos].0;
@@ -252,7 +252,7 @@ pub(super) fn own_reading(reading: usize, snap: &InputSnapshot) -> bool {
 /// for the current seat stamp.
 pub(super) fn is_own_device(dev_id: usize) -> bool {
     let stamp = super::super::seat_stamp();
-    STATE.own.lock().is_own(stamp, dev_id)
+    crate::input::lock_state(&STATE.own, "input.gameinput.own").is_own(stamp, dev_id)
 }
 
 /// Whether all assigned pad ports for `snap` have been learned for the current seat.
@@ -267,7 +267,7 @@ pub(super) fn all_own_known(snap: &InputSnapshot) -> bool {
 /// Whether any assigned controller for this copy's current seat is known.
 pub(super) fn any_own_known() -> bool {
     let stamp = super::super::seat_stamp();
-    STATE.own.lock().any_known(stamp)
+    crate::input::lock_state(&STATE.own, "input.gameinput.own").any_known(stamp)
 }
 
 /// Whether any assigned controller for `snap` currently has active input.

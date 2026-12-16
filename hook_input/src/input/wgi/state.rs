@@ -1,13 +1,12 @@
 //! Consolidated process-global state for `Windows.Gaming.Input` hooks, controller
 //! learning, axis rest tracking, weak-ref metadata caching, and routing tables.
 
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
+use crate::sys::detour::DetourSlot;
 use peerparty_base::seqlock::SeqLock;
 use peerparty_base::sync::{Mutex, traced};
 use peerparty_protocol::input_shm::{InputSnapshot, VirtualPad};
-use retour::GenericDetour;
 
 use super::super::release;
 use super::abi::{
@@ -29,39 +28,39 @@ pub(super) const MAX_HELD_RAW: usize = 16;
 pub(super) const LEARNER_DISAGREES: u32 = 15;
 
 pub(super) struct WgiDetours {
-    pub(super) gamepad: OnceLock<GenericDetour<GamepadReading>>,
-    pub(super) raw: OnceLock<GenericDetour<RawReading>>,
-    pub(super) vibration: OnceLock<GenericDetour<PutVibration>>,
-    pub(super) nav: OnceLock<GenericDetour<GamepadReading>>,
-    pub(super) arcade: OnceLock<GenericDetour<GamepadReading>>,
-    pub(super) flight: OnceLock<GenericDetour<GamepadReading>>,
-    pub(super) wheel: OnceLock<GenericDetour<GamepadReading>>,
-    pub(super) ro_factory: OnceLock<GenericDetour<RoGetFactory>>,
-    pub(super) get_gamepads: OnceLock<GenericDetour<GetVectorView>>,
-    pub(super) get_raws: OnceLock<GenericDetour<GetVectorView>>,
-    pub(super) get_navs: OnceLock<GenericDetour<GetVectorView>>,
-    pub(super) add_gamepad_added: OnceLock<GenericDetour<AddEventHandler>>,
-    pub(super) add_raw_added: OnceLock<GenericDetour<AddEventHandler>>,
-    pub(super) add_nav_added: OnceLock<GenericDetour<AddEventHandler>>,
+    pub(super) gamepad: DetourSlot<GamepadReading>,
+    pub(super) raw: DetourSlot<RawReading>,
+    pub(super) vibration: DetourSlot<PutVibration>,
+    pub(super) nav: DetourSlot<GamepadReading>,
+    pub(super) arcade: DetourSlot<GamepadReading>,
+    pub(super) flight: DetourSlot<GamepadReading>,
+    pub(super) wheel: DetourSlot<GamepadReading>,
+    pub(super) ro_factory: DetourSlot<RoGetFactory>,
+    pub(super) get_gamepads: DetourSlot<GetVectorView>,
+    pub(super) get_raws: DetourSlot<GetVectorView>,
+    pub(super) get_navs: DetourSlot<GetVectorView>,
+    pub(super) add_gamepad_added: DetourSlot<AddEventHandler>,
+    pub(super) add_raw_added: DetourSlot<AddEventHandler>,
+    pub(super) add_nav_added: DetourSlot<AddEventHandler>,
 }
 
 impl WgiDetours {
     const fn new() -> Self {
         Self {
-            gamepad: OnceLock::new(),
-            raw: OnceLock::new(),
-            vibration: OnceLock::new(),
-            nav: OnceLock::new(),
-            arcade: OnceLock::new(),
-            flight: OnceLock::new(),
-            wheel: OnceLock::new(),
-            ro_factory: OnceLock::new(),
-            get_gamepads: OnceLock::new(),
-            get_raws: OnceLock::new(),
-            get_navs: OnceLock::new(),
-            add_gamepad_added: OnceLock::new(),
-            add_raw_added: OnceLock::new(),
-            add_nav_added: OnceLock::new(),
+            gamepad: DetourSlot::new(),
+            raw: DetourSlot::new(),
+            vibration: DetourSlot::new(),
+            nav: DetourSlot::new(),
+            arcade: DetourSlot::new(),
+            flight: DetourSlot::new(),
+            wheel: DetourSlot::new(),
+            ro_factory: DetourSlot::new(),
+            get_gamepads: DetourSlot::new(),
+            get_raws: DetourSlot::new(),
+            get_navs: DetourSlot::new(),
+            add_gamepad_added: DetourSlot::new(),
+            add_raw_added: DetourSlot::new(),
+            add_nav_added: DetourSlot::new(),
         }
     }
 }

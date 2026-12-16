@@ -728,7 +728,7 @@ macro_rules! vivox_exports {
 
 vivox_exports! {
     vx_initialize3(config: usize, size: usize) -> i32 => call2(config, size) {
-        let mut s = crate::sys::lock(&STATE);
+        let mut s = crate::voice::lock_sdk(&STATE, "voice.vivox.x64.state");
         if s.initialized {
             return E_ALREADY_INITIALIZED;
         }
@@ -742,7 +742,7 @@ vivox_exports! {
         E_SUCCESS
     }
     vx_uninitialize() -> i32 => call0() {
-        let mut s = crate::sys::lock(&STATE);
+        let mut s = crate::voice::lock_sdk(&STATE, "voice.vivox.x64.state");
         if !s.initialized {
             return E_NOT_INITIALIZED;
         }
@@ -761,13 +761,13 @@ vivox_exports! {
         log!("vivox: uninitialized");
         E_SUCCESS
     }
-    vx_is_initialized() -> i32 => call0() { crate::sys::lock(&STATE).initialized as i32 }
+    vx_is_initialized() -> i32 => call0() { crate::voice::lock_sdk(&STATE, "voice.vivox.x64.state").initialized as i32 }
     vx_issue_request(req: usize) -> i32 => call1(req) { issue(req) }
     vx_issue_request2(req: usize) -> i32 => call1(req) { issue(req) }
     vx_issue_request3(req: usize, count: *mut i32) -> i32 => call2(req, count as usize) {
         let r = issue(req);
         if !count.is_null() {
-            unsafe { count.write(crate::sys::lock(&STATE).queue.len() as i32) };
+            unsafe { count.write(crate::voice::lock_sdk(&STATE, "voice.vivox.x64.state").queue.len() as i32) };
         }
         r
     }
@@ -775,7 +775,7 @@ vivox_exports! {
         if out.is_null() {
             return E_INVALID_ARGUMENT;
         }
-        let mut s = crate::sys::lock(&STATE);
+        let mut s = crate::voice::lock_sdk(&STATE, "voice.vivox.x64.state");
         if !s.initialized {
             return E_NOT_INITIALIZED;
         }
@@ -829,7 +829,7 @@ fn issue(req: usize) -> i32 {
     if req == 0 {
         return E_INVALID_ARGUMENT;
     }
-    let mut s = crate::sys::lock(&STATE);
+    let mut s = crate::voice::lock_sdk(&STATE, "voice.vivox.x64.state");
     if !s.initialized {
         return E_NOT_INITIALIZED;
     }

@@ -570,8 +570,11 @@ fn relay() -> Option<&'static Running> {
                     // away as an error on the next receive.
                     Err(_) => continue,
                 };
-                let out =
-                    crate::sys::lock(&running.server).datagram(from, &buf[..n], Instant::now());
+                let out = super::lock_sdk(&running.server, "ugs.relay.server").datagram(
+                    from,
+                    &buf[..n],
+                    Instant::now(),
+                );
                 for (to, pkt) in out {
                     let _ = sock.send_to(&pkt, to);
                 }
@@ -585,9 +588,9 @@ fn relay() -> Option<&'static Running> {
 /// Housekeeping from the event pump.
 pub fn tick() {
     if let Some(Some(r)) = RELAY_SERVER.get() {
-        let gone = crate::sys::lock(&r.server).expire(Instant::now());
+        let gone = super::lock_sdk(&r.server, "ugs.relay.server").expire(Instant::now());
         for id in gone {
-            let Some(a) = crate::sys::lock(&ALLOCS).remove(&guid(&id)) else {
+            let Some(a) = super::lock_sdk(&ALLOCS, "ugs.relay.allocs").remove(&guid(&id)) else {
                 continue;
             };
             log!(
@@ -713,9 +716,14 @@ fn allocate(body: &Json) -> Reply {
     let id: AllocId = random_array();
     let key = new_key();
     let data = connection_data(&id, true, max as u16);
-    crate::sys::lock(&r.server).add_host(id, max as u16, key.clone(), Instant::now());
+    super::lock_sdk(&r.server, "ugs.relay.server").add_host(
+        id,
+        max as u16,
+        key.clone(),
+        Instant::now(),
+    );
     let region = body.get("region").as_str().unwrap_or("lan").to_string();
-    crate::sys::lock(&ALLOCS).insert(
+    super::lock_sdk(&ALLOCS, "ugs.relay.allocs").insert(
         guid(&id),
         Alloc {
             id,
@@ -750,7 +758,7 @@ fn join_code(body: &Json) -> Reply {
         .as_str()
         .unwrap_or_default()
         .to_ascii_lowercase();
-    let mut allocs = crate::sys::lock(&ALLOCS);
+    let mut allocs = super::lock_sdk(&ALLOCS, "ugs.relay.allocs");
     let Some(a) = allocs.get_mut(&key) else {
         return err(
             404,
@@ -908,7 +916,7 @@ fn join(body: &Json) -> Reply {
 
 /// A joiner's allocation on this copy's relay, for one of this copy's join codes.
 fn make_client(code: &str) -> Option<(AllocId, Vec<u8>)> {
-    if !crate::sys::lock(&ALLOCS)
+    if !super::lock_sdk(&ALLOCS, "ugs.relay.allocs")
         .values()
         .any(|a| a.code.as_deref() == Some(code))
     {
@@ -917,7 +925,7 @@ fn make_client(code: &str) -> Option<(AllocId, Vec<u8>)> {
     let r = relay()?;
     let id: AllocId = random_array();
     let key = new_key();
-    crate::sys::lock(&r.server)
+    super::lock_sdk(&r.server, "ugs.relay.server")
         .add_client(id, key.clone(), Instant::now())
         .then_some((id, key))
 }

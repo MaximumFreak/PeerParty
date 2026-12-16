@@ -125,7 +125,7 @@ fn strings_of(j: &Json) -> BTreeMap<String, String> {
 }
 
 fn with_saved<T>(f: impl FnOnce(&mut Saved) -> T) -> T {
-    let mut st = crate::sys::lock(&STATE);
+    let mut st = super::lock_sdk(&STATE, "playfab.api.state");
     let s = &mut st.saved;
     if !s.loaded
         && let Some(path) = saved_path()
@@ -366,7 +366,7 @@ pub fn handle(req: &Request) -> (u16, String) {
         )])),
         "/Client/UpdateAvatarUrl" => {
             if let Some(url) = body.get("ImageUrl").as_str() {
-                crate::sys::lock(&STATE).avatar_url = url.to_string();
+                super::lock_sdk(&STATE, "playfab.api.state").avatar_url = url.to_string();
             }
             ok(Json::Obj(vec![]))
         }
@@ -608,7 +608,7 @@ pub fn handle(req: &Request) -> (u16, String) {
         }
         "/Match/ListMatchmakingTicketsForPlayer" => {
             let queue = body.get("QueueName").as_str().unwrap_or_default();
-            let ids: Vec<Json> = crate::sys::lock(&STATE)
+            let ids: Vec<Json> = super::lock_sdk(&STATE, "playfab.api.state")
                 .tickets
                 .iter()
                 .filter(|(_, t)| t.queue == queue && t.canceled.is_none() && t.matched.is_none())
@@ -791,7 +791,9 @@ fn empty_result(path: &str, body: &Json, now: &str) -> Json {
 }
 
 fn player_profile() -> Json {
-    let avatar = crate::sys::lock(&STATE).avatar_url.clone();
+    let avatar = super::lock_sdk(&STATE, "playfab.api.state")
+        .avatar_url
+        .clone();
     Json::obj(vec![
         ("PlayerId", Json::str(playfab_id())),
         ("TitleId", Json::str("")),
@@ -890,7 +892,7 @@ pub(crate) fn open_ticket(
     }
     lan.create_lobby(lobby).map_err(|e| format!("{e:?}"))?;
     log!("playfab ticket {id} queue={queue} data={data}");
-    crate::sys::lock(&STATE).tickets.insert(
+    super::lock_sdk(&STATE, "playfab.api.state").tickets.insert(
         id.clone(),
         Ticket {
             queue,
@@ -917,7 +919,7 @@ pub(crate) fn poll_ticket(id: &str) -> Option<Poll> {
     if !advance(lan, id) {
         return None;
     }
-    let s = crate::sys::lock(&STATE);
+    let s = super::lock_sdk(&STATE, "playfab.api.state");
     let t = s.tickets.get(id)?;
     Some(match (&t.matched, t.canceled) {
         (Some((m, _)), _) => {
@@ -930,7 +932,7 @@ pub(crate) fn poll_ticket(id: &str) -> Option<Poll> {
 
 fn cancel(which: impl Fn(&str, &Ticket) -> bool, reason: &'static str) {
     let lan = net::lan();
-    let mut s = crate::sys::lock(&STATE);
+    let mut s = super::lock_sdk(&STATE, "playfab.api.state");
     for (id, t) in s.tickets.iter_mut() {
         if t.canceled.is_none() && t.matched.is_none() && which(id, t) {
             t.canceled = Some(reason);
@@ -945,7 +947,7 @@ fn cancel(which: impl Fn(&str, &Ticket) -> bool, reason: &'static str) {
 /// Matched tickets leave the LAN once the other side has had time to adopt the match.
 fn tidy(lan: &peerparty_core::Lan) {
     let expired: Vec<String> = {
-        let mut s = crate::sys::lock(&STATE);
+        let mut s = super::lock_sdk(&STATE, "playfab.api.state");
         s.tickets
             .iter_mut()
             .filter_map(|(id, t)| {
@@ -1484,7 +1486,7 @@ fn get_ticket(body: &Json) -> (u16, String) {
     if !advance(lan, &id) {
         return error(400, "MatchmakingTicketNotFound", 2053, "Ticket not found.");
     }
-    let s = crate::sys::lock(&STATE);
+    let s = super::lock_sdk(&STATE, "playfab.api.state");
     let Some(t) = s.tickets.get(&id) else {
         return error(400, "MatchmakingTicketNotFound", 2053, "Ticket not found.");
     };
@@ -1496,7 +1498,7 @@ fn get_ticket(body: &Json) -> (u16, String) {
 fn advance(lan: &peerparty_core::Lan, id: &str) -> bool {
     let id = id.to_string();
     let read = || {
-        let s = crate::sys::lock(&STATE);
+        let s = super::lock_sdk(&STATE, "playfab.api.state");
         let t = s.tickets.get(&id)?;
         let open = t.canceled.is_none() && t.matched.is_none();
         Some(open.then(|| {
@@ -1546,7 +1548,7 @@ fn advance(lan: &peerparty_core::Lan, id: &str) -> bool {
         };
         if let Some((match_id, members)) = find_match(&me, &all) {
             let committed = {
-                let mut s = crate::sys::lock(&STATE);
+                let mut s = super::lock_sdk(&STATE, "playfab.api.state");
                 match s.tickets.get_mut(&id) {
                     Some(t) if t.canceled.is_none() && t.matched.is_none() => {
                         t.matched = Some((match_id.clone(), Instant::now()));
@@ -1739,7 +1741,7 @@ fn get_match(body: &Json) -> (u16, String) {
     let id = body.get("MatchId").as_str().unwrap_or_default();
     let escaped = matches!(body.get("EscapeObject"), Json::Bool(true));
     let with_attrs = !matches!(body.get("ReturnMemberAttributes"), Json::Bool(false));
-    let s = crate::sys::lock(&STATE);
+    let s = super::lock_sdk(&STATE, "playfab.api.state");
     let Some(members) = s.matches.get(id) else {
         return error(400, "MatchNotFound", 2056, "Match not found.");
     };

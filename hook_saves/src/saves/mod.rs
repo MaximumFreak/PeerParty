@@ -266,7 +266,7 @@ pub fn adopt_steam(own: u64, game: u64, earlier: &[u64]) {
     if should_guess_earlier(earlier, current_legacy) {
         let mut never = vec![game];
         never.extend(other_slot_steam_ids());
-        *crate::sys::lock(&STATE.guess) = Some((own, never));
+        *lock_sdk(&STATE.guess, "saves.guess") = Some((own, never));
     }
     if n > 0 {
         log!(
@@ -333,7 +333,7 @@ pub fn adopt_earlier_ids(lan: &peerparty_core::Lan) {
     if gfwl_guess {
         let mut never = other_slot_gfwl_xuids();
         never.push(own_xuid);
-        *crate::sys::lock(&STATE.guess_gfwl) = Some((own_xuid, never));
+        *lock_sdk(&STATE.guess_gfwl, "saves.guess_gfwl") = Some((own_xuid, never));
         for form in [format!("{own_xuid:016x}"), format!("{own_xuid:x}")] {
             n += usize::from(add_pair(&form, "", true, true));
         }
@@ -541,7 +541,7 @@ fn pick_newest(candidates: &[(PathBuf, Option<std::time::SystemTime>)]) -> Optio
 /// an earlier PeerParty SteamID beside it, if one can be told (module docs). Every
 /// candidate is logged, and why the one taken was.
 fn guess_earlier(root: &Path) -> Option<PathBuf> {
-    let (own, never) = crate::sys::lock(&STATE.guess).clone()?;
+    let (own, never) = lock_sdk(&STATE.guess, "saves.guess").clone()?;
     let candidates = earlier_candidates(root, own, &never);
     if candidates.is_empty() {
         return None;
@@ -643,7 +643,7 @@ fn gfwl_candidates(
 /// For `root`, a synthetic GFWL XUID save with no earlier PeerParty save found: adopt
 /// from the newest existing sibling XUID save beside it (excluding other PeerParty slots).
 fn guess_gfwl(root: &Path, want_dir: Option<bool>) -> Option<PathBuf> {
-    let (own, never) = crate::sys::lock(&STATE.guess_gfwl).clone()?;
+    let (own, never) = lock_sdk(&STATE.guess_gfwl, "saves.guess_gfwl").clone()?;
     let candidates = gfwl_candidates(root, own, &never, want_dir);
     if candidates.is_empty() {
         return None;
@@ -1044,7 +1044,7 @@ fn seen(path: &str) {
         return;
     };
     let _copying = crate::sys::lock(&STATE.copying);
-    if !crate::sys::lock(&STATE.done).insert(root.to_ascii_lowercase()) {
+    if !lock_sdk(&STATE.done, "saves.done").insert(root.to_ascii_lowercase()) {
         return;
     }
     // A later player's id-keyed save is in its own folder: the copy goes there, from
@@ -1324,6 +1324,13 @@ fn ansi(p: *const u8) -> Option<String> {
 }
 
 // ---- a later player's own saves ----
+
+pub(crate) fn lock_sdk<'a, L: crate::sys::Lockable + ?Sized>(
+    m: &'a L,
+    name: &'static str,
+) -> crate::sys::lock_order::OrderedGuard<L::Guard<'a>> {
+    crate::sys::lock_order::lock_ordered(m, crate::sys::lock_order::LockLevel::SdkState, name)
+}
 
 /// Whether this copy's saves are its own (a later player's), known already.
 pub fn own_saves() -> bool {

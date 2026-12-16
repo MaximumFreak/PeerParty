@@ -2,7 +2,7 @@
 //! identity, notification queue, overlapped completion, enumerators, XNet/LAN session
 //! mapping, and protected buffers.
 
-use peerparty_core::sync::{Mutex, traced};
+use peerparty_core::sync::traced;
 use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
 use std::net::{IpAddr, Ipv4Addr};
@@ -88,23 +88,26 @@ struct NotifyState {
 #[cfg(test)]
 pub(super) static NOTIFY_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-static NOTIFY: LazyLock<Mutex<NotifyState>> = LazyLock::new(|| {
-    Mutex::new(NotifyState {
-        listeners: HashMap::new(),
-        queue: VecDeque::new(),
-    })
+static NOTIFY: LazyLock<traced::Mutex<NotifyState>> = LazyLock::new(|| {
+    traced::Mutex::new(
+        "gfwl.state.notify",
+        NotifyState {
+            listeners: HashMap::new(),
+            queue: VecDeque::new(),
+        },
+    )
 });
 
 pub fn mark_initialized() {
     if !INITIALIZED.swap(true, Ordering::AcqRel) {
-        let mut n = crate::sys::lock(&NOTIFY);
+        let mut n = super::lock_sdk(&NOTIFY, "gfwl.state.notify");
         n.queue.push_back((XNOTIFY_SYS_SIGNINCHANGED, 1));
         n.queue.push_back((XNOTIFY_LIVE_CONNECTIONCHANGED, 0));
     }
 }
 
 pub fn push_notification(id: u32, param: u32) {
-    let mut n = crate::sys::lock(&NOTIFY);
+    let mut n = super::lock_sdk(&NOTIFY, "gfwl.state.notify");
     if n.queue.len() < 256 {
         n.queue.push_back((id, param));
     }
@@ -113,13 +116,15 @@ pub fn push_notification(id: u32, param: u32) {
 pub fn create_listener(areas: u64) -> usize {
     mark_initialized();
     let h = alloc_handle();
-    crate::sys::lock(&NOTIFY).listeners.insert(h, areas);
+    super::lock_sdk(&NOTIFY, "gfwl.state.notify")
+        .listeners
+        .insert(h, areas);
     h
 }
 
 pub fn pop_notification(handle: usize, filter: u32) -> Option<(u32, u32)> {
     poll_lan_events();
-    let mut n = crate::sys::lock(&NOTIFY);
+    let mut n = super::lock_sdk(&NOTIFY, "gfwl.state.notify");
     let areas = *n.listeners.get(&handle)?;
     let matches_area = |id: u32| -> bool {
         if areas == 0 {
@@ -183,7 +188,7 @@ pub fn poll_lan_events() {
         let host_ip = peer_v4(from);
         let session_id =
             u64::from_str_radix(connect.trim(), 16).unwrap_or_else(|_| peer_xuid(from));
-        *crate::sys::lock(&ACCEPTED_INVITE) = Some(AcceptedInvite {
+        *super::lock_sdk(&ACCEPTED_INVITE, "gfwl.state.accepted_invite") = Some(AcceptedInvite {
             inviter_xuid: peer_xuid(from),
             session_id,
             host_ip,
@@ -197,7 +202,7 @@ pub fn invite_send(recipients: &[u64]) -> u32 {
     let Some(lan) = net::lan() else {
         return ERROR_SUCCESS;
     };
-    let lobby_id = crate::sys::lock(&SESSIONS)
+    let lobby_id = super::lock_sdk(&SESSIONS, "gfwl.state.sessions")
         .values()
         .find_map(|s| s.lobby_id.clone());
     let Some(lobby_id) = lobby_id else {
@@ -222,7 +227,7 @@ pub unsafe fn invite_get_accepted_info(out_info: *mut u8) -> u32 {
     if out_info.is_null() {
         return ERROR_INVALID_PARAMETER;
     }
-    let Some(inv) = crate::sys::lock(&ACCEPTED_INVITE).clone() else {
+    let Some(inv) = super::lock_sdk(&ACCEPTED_INVITE, "gfwl.state.accepted_invite").clone() else {
         return ERROR_FILE_NOT_FOUND;
     };
     // 32-bit XINVITE_INFO (88 bytes):
@@ -250,28 +255,32 @@ static USER_PROPS: LazyLock<traced::Mutex<HashMap<u32, Vec<u8>>>> =
     LazyLock::new(|| traced::Mutex::new("gfwl.state.user_props", Default::default()));
 
 pub fn set_user_context(ctx_id: u32, val: u32) {
-    let mut map = crate::sys::lock(&USER_CONTEXTS);
+    let mut map = super::lock_sdk(&USER_CONTEXTS, "gfwl.state.user_contexts");
     if map.len() < 256 || map.contains_key(&ctx_id) {
         map.insert(ctx_id, val);
     }
 }
 
 pub fn get_user_context(ctx_id: u32) -> Option<u32> {
-    crate::sys::lock(&USER_CONTEXTS).get(&ctx_id).copied()
+    super::lock_sdk(&USER_CONTEXTS, "gfwl.state.user_contexts")
+        .get(&ctx_id)
+        .copied()
 }
 
 pub fn set_user_property(prop_id: u32, data: &[u8]) {
     if data.len() > 4096 {
         return;
     }
-    let mut map = crate::sys::lock(&USER_PROPS);
+    let mut map = super::lock_sdk(&USER_PROPS, "gfwl.state.user_props");
     if map.len() < 256 || map.contains_key(&prop_id) {
         map.insert(prop_id, data.to_vec());
     }
 }
 
 pub fn get_user_property(prop_id: u32) -> Option<Vec<u8>> {
-    crate::sys::lock(&USER_PROPS).get(&prop_id).cloned()
+    super::lock_sdk(&USER_PROPS, "gfwl.state.user_props")
+        .get(&prop_id)
+        .cloned()
 }
 
 // --- XOVERLAPPED ------------------------------------------------------------------------
@@ -342,7 +351,7 @@ pub fn create_empty_enum(buf_size: *mut u32, out_handle: *mut usize) -> u32 {
         unsafe { buf_size.write_unaligned(64) };
     }
     let h = alloc_handle();
-    crate::sys::lock(&ENUMS).insert(h, EnumKind::Empty);
+    super::lock_sdk(&ENUMS, "gfwl.state.enums").insert(h, EnumKind::Empty);
     if !out_handle.is_null() {
         unsafe { out_handle.write_unaligned(h) };
     }
@@ -364,7 +373,7 @@ pub fn create_friends_enum(buf_size: *mut u32, out_handle: *mut usize) -> u32 {
         unsafe { buf_size.write_unaligned(needed) };
     }
     let h = alloc_handle();
-    crate::sys::lock(&ENUMS).insert(h, EnumKind::Friends { items, pos: 0 });
+    super::lock_sdk(&ENUMS, "gfwl.state.enums").insert(h, EnumKind::Friends { items, pos: 0 });
     if !out_handle.is_null() {
         unsafe { out_handle.write_unaligned(h) };
     }
@@ -385,7 +394,7 @@ pub fn create_presence_enum(xuids: &[u64], buf_size: *mut u32, out_handle: *mut 
         unsafe { buf_size.write_unaligned(needed) };
     }
     let h = alloc_handle();
-    crate::sys::lock(&ENUMS).insert(h, EnumKind::Presence { items, pos: 0 });
+    super::lock_sdk(&ENUMS, "gfwl.state.enums").insert(h, EnumKind::Presence { items, pos: 0 });
     if !out_handle.is_null() {
         unsafe { out_handle.write_unaligned(h) };
     }
@@ -399,7 +408,7 @@ pub unsafe fn enumerate(
     count_out: *mut u32,
     overlapped: *mut c_void,
 ) -> u32 {
-    let mut enums = crate::sys::lock(&ENUMS);
+    let mut enums = super::lock_sdk(&ENUMS, "gfwl.state.enums");
     let Some(kind) = enums.get_mut(&handle) else {
         if !count_out.is_null() {
             unsafe { count_out.write_unaligned(0) };
@@ -549,7 +558,7 @@ pub unsafe fn session_create(
         }
     }
     let h = alloc_handle();
-    crate::sys::lock(&SESSIONS).insert(h, SessionState { lobby_id });
+    super::lock_sdk(&SESSIONS, "gfwl.state.sessions").insert(h, SessionState { lobby_id });
     if !out_handle.is_null() {
         unsafe { out_handle.write_unaligned(h) };
     }
@@ -673,7 +682,7 @@ pub unsafe fn session_search(
 }
 
 pub unsafe fn session_delete(session: usize, overlapped: *mut c_void) -> u32 {
-    let lobby_id = crate::sys::lock(&SESSIONS)
+    let lobby_id = super::lock_sdk(&SESSIONS, "gfwl.state.sessions")
         .get_mut(&session)
         .and_then(|s| s.lobby_id.take());
     if let (Some(lid), Some(lan)) = (lobby_id, net::lan()) {
@@ -686,9 +695,11 @@ pub fn close_handle(h: usize) -> i32 {
     if h == 0 || h == INVALID_HANDLE_VALUE {
         return 0;
     }
-    crate::sys::lock(&NOTIFY).listeners.remove(&h);
-    crate::sys::lock(&ENUMS).remove(&h);
-    let removed = crate::sys::lock(&SESSIONS).remove(&h);
+    super::lock_sdk(&NOTIFY, "gfwl.state.notify")
+        .listeners
+        .remove(&h);
+    super::lock_sdk(&ENUMS, "gfwl.state.enums").remove(&h);
+    let removed = super::lock_sdk(&SESSIONS, "gfwl.state.sessions").remove(&h);
     if let Some(s) = removed
         && let (Some(lid), Some(lan)) = (s.lobby_id, net::lan())
     {
@@ -711,7 +722,7 @@ pub unsafe fn pbuffer_alloc(size: u32, out_ptr: *mut *mut u8) -> u32 {
     let Some(total) = (size as usize).checked_add(4) else {
         return E_INVALIDARG;
     };
-    let mut map = crate::sys::lock(&PBUFFERS);
+    let mut map = super::lock_sdk(&PBUFFERS, "gfwl.state.pbuffers");
     if map.len() >= MAX_PBUFFERS {
         return E_INVALIDARG;
     }
@@ -727,13 +738,13 @@ pub unsafe fn pbuffer_alloc(size: u32, out_ptr: *mut *mut u8) -> u32 {
 
 pub fn pbuffer_free(ptr: *mut u8) -> u32 {
     if !ptr.is_null() {
-        crate::sys::lock(&PBUFFERS).remove(&(ptr as usize));
+        super::lock_sdk(&PBUFFERS, "gfwl.state.pbuffers").remove(&(ptr as usize));
     }
     ERROR_SUCCESS
 }
 
 pub unsafe fn pbuffer_get_bytes(ptr: *mut u8, offset: u32, dst: *mut u8, size: u32) -> u32 {
-    let map = crate::sys::lock(&PBUFFERS);
+    let map = super::lock_sdk(&PBUFFERS, "gfwl.state.pbuffers");
     let Some(buf) = map.get(&(ptr as usize)) else {
         return E_INVALIDARG;
     };
@@ -751,7 +762,7 @@ pub unsafe fn pbuffer_get_bytes(ptr: *mut u8, offset: u32, dst: *mut u8, size: u
 }
 
 pub unsafe fn pbuffer_set_bytes(ptr: *mut u8, offset: u32, src: *const u8, size: u32) -> u32 {
-    let mut map = crate::sys::lock(&PBUFFERS);
+    let mut map = super::lock_sdk(&PBUFFERS, "gfwl.state.pbuffers");
     let Some(buf) = map.get_mut(&(ptr as usize)) else {
         return E_INVALIDARG;
     };
@@ -848,7 +859,7 @@ pub unsafe fn qos_lookup(count: u32, event: HANDLE, out_qos: *mut *mut c_void) -
     }
     let ptr = buf.as_mut_ptr().cast::<c_void>();
     {
-        let mut map = crate::sys::lock(&XNET_QOS);
+        let mut map = super::lock_sdk(&XNET_QOS, "gfwl.state.xnet_qos");
         if map.len() >= 256 {
             return WSAEINVAL;
         }
@@ -863,7 +874,7 @@ pub unsafe fn qos_lookup(count: u32, event: HANDLE, out_qos: *mut *mut c_void) -
 
 pub fn qos_release(qos: *mut c_void) -> i32 {
     if !qos.is_null() {
-        crate::sys::lock(&XNET_QOS).remove(&(qos as usize));
+        super::lock_sdk(&XNET_QOS, "gfwl.state.xnet_qos").remove(&(qos as usize));
     }
     0
 }
@@ -893,7 +904,7 @@ pub unsafe fn register_xnaddr(pxna: *const u8, pxnkid: *const u8, pina: *mut u32
         u32::from_ne_bytes(Ipv4Addr::LOCALHOST.octets())
     };
     {
-        let mut map = crate::sys::lock(&XNET_ADDRS);
+        let mut map = super::lock_sdk(&XNET_ADDRS, "gfwl.state.xnet_addrs");
         if map.len() < 1024 || map.contains_key(&ina) {
             map.insert(ina, (raw, xnkid));
         }
@@ -903,7 +914,10 @@ pub unsafe fn register_xnaddr(pxna: *const u8, pxnkid: *const u8, pina: *mut u32
 }
 
 pub unsafe fn lookup_xnaddr(ina: u32, pxna: *mut u8, pxnkid: *mut u8) -> i32 {
-    let Some((raw, xnkid)) = crate::sys::lock(&XNET_ADDRS).get(&ina).copied() else {
+    let Some((raw, xnkid)) = super::lock_sdk(&XNET_ADDRS, "gfwl.state.xnet_addrs")
+        .get(&ina)
+        .copied()
+    else {
         return WSAEINVAL;
     };
     if !pxna.is_null() {
@@ -916,7 +930,7 @@ pub unsafe fn lookup_xnaddr(ina: u32, pxna: *mut u8, pxnkid: *mut u8) -> i32 {
 }
 
 pub fn unregister_inaddr(ina: u32) -> i32 {
-    crate::sys::lock(&XNET_ADDRS).remove(&ina);
+    super::lock_sdk(&XNET_ADDRS, "gfwl.state.xnet_addrs").remove(&ina);
     0
 }
 
@@ -1273,7 +1287,7 @@ mod tests {
             ERROR_INVALID_PARAMETER
         );
         let mut buf = [0u8; 88];
-        if crate::sys::lock(&ACCEPTED_INVITE).is_none() {
+        if crate::gfwl::lock_sdk(&ACCEPTED_INVITE, "gfwl.state.accepted_invite").is_none() {
             assert_eq!(
                 unsafe { invite_get_accepted_info(buf.as_mut_ptr()) },
                 ERROR_FILE_NOT_FOUND

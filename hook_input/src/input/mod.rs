@@ -900,25 +900,6 @@ where
     usize::from(slot.try_arm_at(addr, detour, "input", label, true) == Armed::Hooked)
 }
 
-pub(super) fn arm_once<T>(
-    cell: &OnceLock<GenericDetour<T>>,
-    addr: usize,
-    detour: T,
-    label: &str,
-) -> usize
-where
-    T: retour::Function + Copy + Send + Sync + 'static,
-{
-    if addr == 0 {
-        return 0;
-    }
-    let target: T = unsafe { T::from_ptr(addr as *const ()) };
-    usize::from(
-        crate::sys::detour::try_arm(cell, target, detour, "input", label, true)
-            == crate::sys::detour::Armed::Hooked,
-    )
-}
-
 /// The function at `i` of `obj`'s COM vtable.
 pub(super) fn slot(obj: usize, i: usize) -> usize {
     unsafe { *(*(obj as *const *const usize)).add(i) }

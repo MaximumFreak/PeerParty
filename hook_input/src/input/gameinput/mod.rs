@@ -100,7 +100,10 @@ pub(super) fn filtered(kind: u32) -> Option<InputSnapshot> {
 }
 
 pub fn hidden() {
-    let held: Vec<(u32, usize, usize)> = STATE.held.lock().drain(..).collect();
+    let held: Vec<(u32, usize, usize)> =
+        crate::input::lock_state(&STATE.held, "input.gameinput.held")
+            .drain(..)
+            .collect();
     for (_, _, r) in held {
         release(r);
     }
@@ -108,7 +111,7 @@ pub fn hidden() {
 
 /// Controllers changed: the copy's own device is learnt again.
 pub(super) fn devices_changed() {
-    STATE.own.lock().clear();
+    crate::input::lock_state(&STATE.own, "input.gameinput.own").clear();
     if !STATE.device_relays.lock().is_empty() && !STATE.seen_devices.lock().is_empty() {
         callbacks::wake_probe();
     }
