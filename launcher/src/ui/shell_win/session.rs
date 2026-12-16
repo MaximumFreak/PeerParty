@@ -22,7 +22,7 @@ pub(super) type SessionOutcome = (
     Duration,
     Result<u32, String>,
     Option<crate::ui::SwitchGameRequest>,
-    Option<Box<App>>,
+    Option<Box<DesktopState>>,
 );
 
 pub(super) struct SessionEnv<'a> {
@@ -78,13 +78,13 @@ pub(super) fn poll_session_done(sess: &ActiveSession) -> Option<Result<SessionOu
 pub(super) fn start_inprocess_session(
     env: &SessionEnv<'_>,
     ctx: &egui::Context,
-    app_slot: &mut Option<Box<App>>,
+    shell: &mut IdleShellUi,
     launch: (String, String, Vec<String>, u8),
 ) -> Option<ActiveSession> {
     let (key, name, args, split_players) = launch;
     mark_launch_start();
-    let lib_count = app_slot.as_ref().map_or(0, |a| a.library_count());
-    let overlay_scale = app_slot.as_ref().map_or(1.0, |a| a.overlay_scale());
+    let lib_count = shell.desktop().library_count();
+    let overlay_scale = shell.desktop().overlay_scale();
     let target_bounds = target_monitor_from_args(&args);
     let launching_slots =
         crate::ui::shell_chrome::launching_slots_from_args(&args, usize::from(split_players));
@@ -95,12 +95,12 @@ pub(super) fn start_inprocess_session(
         "in-process split-screen start: t+0ms players={split_players} staggered={staggered}"
     ));
     ctx.forget_all_images();
-    let handed_app = app_slot.take().map(|mut app| {
+    let handed_app = shell.take_desktop().map(|mut desktop| {
         if !env.couch {
-            app.save_window_place(window_place(env.hwnd));
+            desktop.save_window_place(window_place(env.hwnd));
         }
-        app.clear_cached_textures();
-        app
+        desktop.clear_cached_textures();
+        desktop
     });
     // Morph to borderless fullscreen *once* immediately on launch start so the window
     // never jumps or flickers when `morph_to_session` attaches.
@@ -142,7 +142,7 @@ pub(super) fn start_inprocess_session(
             join: Some(handle),
         }),
         Err(e) => {
-            rollback_failed_session_start(env, ctx, app_slot, handed_app.lock().take(), e);
+            rollback_failed_session_start(env, ctx, shell, handed_app.lock().take(), e);
             None
         }
     }
@@ -152,7 +152,7 @@ fn spawn_session_thread(
     hwnd_raw: usize,
     t_meta: Arc<Mutex<LaunchMeta>>,
     tx: std::sync::mpsc::Sender<SessionOutcome>,
-    handed_app: Arc<Mutex<Option<Box<App>>>>,
+    handed_app: Arc<Mutex<Option<Box<DesktopState>>>>,
     initial: (String, String, Vec<String>, u8),
 ) -> std::io::Result<std::thread::JoinHandle<()>> {
     let (mut cur_key, mut cur_name, mut cur_args, mut cur_players) = initial;
@@ -200,7 +200,7 @@ fn spawn_session_thread(
                 }
                 break;
             }
-            let returned_app = handoff.into_app();
+            let returned_app = handoff.into_desktop();
             let _ = tx.send((
                 cur_key,
                 cur_name,
@@ -218,8 +218,8 @@ fn spawn_session_thread(
 fn rollback_failed_session_start(
     env: &SessionEnv<'_>,
     ctx: &egui::Context,
-    app_slot: &mut Option<Box<App>>,
-    returned_app: Option<Box<App>>,
+    shell: &mut IdleShellUi,
+    returned_app: Option<Box<DesktopState>>,
     err: std::io::Error,
 ) {
     crate::host::set_unified_shell_mode(false);
@@ -231,14 +231,18 @@ fn rollback_failed_session_start(
         dwm_flush();
         set_dwm_transitions_disabled(env.hwnd, false);
     }
-    let mut app = returned_app.unwrap_or_else(|| {
-        let mut fresh = Box::new(App::new(ctx.clone(), Settings::load()));
+    let mut desktop = returned_app.unwrap_or_else(|| {
+        let mut fresh = Box::new(DesktopState::new(
+            ctx.clone(),
+            Settings::load(),
+            crate::ui::backend(),
+        ));
         fresh.enable_inprocess_split();
         fresh
     });
-    app.detach_embedded();
-    app.say(format!("Failed to start session thread: {err}"), false);
-    *app_slot = Some(app);
+    desktop.detach_embedded();
+    desktop.say_public(format!("Failed to start session thread: {err}"), false);
+    shell.put_desktop(desktop);
 }
 
 /// Reclaims launcher ownership when a split-screen session thread exits.
@@ -246,7 +250,7 @@ fn rollback_failed_session_start(
 pub(super) fn finish_inprocess_session(
     env: &SessionEnv<'_>,
     ctx: &mut egui::Context,
-    app_slot: &mut Option<Box<App>>,
+    shell: &mut IdleShellUi,
     sess: ActiveSession,
     outcome: Result<SessionOutcome, ()>,
 ) -> bool {
@@ -287,14 +291,18 @@ pub(super) fn finish_inprocess_session(
             None,
         ),
     };
-    let mut app = returned_app.unwrap_or_else(|| {
-        let mut fresh = Box::new(App::new(ctx.clone(), Settings::load()));
+    let mut desktop = returned_app.unwrap_or_else(|| {
+        let mut fresh = Box::new(DesktopState::new(
+            ctx.clone(),
+            Settings::load(),
+            crate::ui::backend(),
+        ));
         fresh.enable_inprocess_split();
         fresh
     });
-    app.detach_embedded();
+    desktop.detach_embedded();
     if env.state.close_requested.load(Ordering::Acquire) {
-        *app_slot = Some(app);
+        shell.put_desktop(desktop);
         return true;
     }
     let evicted = env.state.underlay_evicted.take();
@@ -317,7 +325,7 @@ pub(super) fn finish_inprocess_session(
     }
     if env.state.gpu.lock().is_none() {
         crate::launch::shell_note("error: Gpu::start failed after session exit");
-        *app_slot = Some(app);
+        shell.put_desktop(desktop);
         return true;
     }
     let dpi_now = unsafe { GetDpiForWindow(env.hwnd) }.max(96);
@@ -329,23 +337,22 @@ pub(super) fn finish_inprocess_session(
         // reused `Gpu` with zero partial-patch misses.
         *ctx = make_egui_context(env.hwnd);
     }
-    app.reset_gpu_context(ctx.clone());
-    app.on_inprocess_split_ended(&key, &name, split_players, started_wall, run_duration, res);
+    desktop.reset_gpu_context(ctx.clone());
+    desktop.on_inprocess_split_ended(&key, &name, split_players, started_wall, run_duration, res);
     if let Some(req) = pending_non_split_switch {
-        app.queue_inprocess_switch(req);
+        desktop.queue_inprocess_switch(req);
     }
+    shell.put_desktop(desktop);
 
     if evicted && unsafe { IsIconic(env.hwnd) } == 0 {
-        warmup_library_underlay(env, ctx, &mut app);
+        warmup_library_underlay(env, ctx, shell);
     }
 
-    if restore_window_after_session(env, ctx, &mut app) {
-        *app_slot = Some(app);
+    if restore_window_after_session(env, ctx, shell) {
         return true;
     }
 
     env.state.session_restored.clear();
-    *app_slot = Some(app);
     env.state.resized.store(true, Ordering::Release);
     env.state.repaint.store(true, Ordering::Release);
     false
@@ -354,7 +361,7 @@ pub(super) fn finish_inprocess_session(
 /// Queues `TexturesDelta` directly into `Gpu` in pass order during offscreen warm-up so
 /// font-atlas and decoded cover textures are never lost if the window minimizes or closes
 /// before the first `set_underlay`.
-fn warmup_library_underlay(env: &SessionEnv<'_>, ctx: &egui::Context, app: &mut App) {
+fn warmup_library_underlay(env: &SessionEnv<'_>, ctx: &egui::Context, shell: &mut IdleShellUi) {
     let (cw, ch) = client_size(env.hwnd);
     let dpi_cur = unsafe { GetDpiForWindow(env.hwnd) }.max(96);
     env.state.dpi.store(dpi_cur, Ordering::Release);
@@ -372,9 +379,11 @@ fn warmup_library_underlay(env: &SessionEnv<'_>, ctx: &egui::Context, app: &mut 
             .entry(egui::ViewportId::ROOT)
             .or_default()
             .native_pixels_per_point = Some(ppp);
-        app.set_window_chrome(!env.couch, unsafe { IsZoomed(env.hwnd) != 0 });
-        app.step_logic(ctx);
-        let out = ctx.run_ui(raw, |ui| app.draw_frame(ui));
+        shell
+            .desktop_mut()
+            .set_window_chrome(!env.couch, unsafe { IsZoomed(env.hwnd) != 0 });
+        shell.step_logic(ctx);
+        let out = ctx.run_ui(raw, |ui| shell.draw_frame(ui));
         if let Some(g) = env.state.gpu.lock().as_ref() {
             g.queue_underlay_delta(out.textures_delta);
         } else {
@@ -399,7 +408,7 @@ fn warmup_library_underlay(env: &SessionEnv<'_>, ctx: &egui::Context, app: &mut 
 fn paint_library_frame(
     env: &SessionEnv<'_>,
     ctx: &egui::Context,
-    app: &mut App,
+    shell: &mut IdleShellUi,
     wait_timeout: Option<Duration>,
     maximized_override: Option<bool>,
 ) {
@@ -421,12 +430,12 @@ fn paint_library_frame(
         .entry(egui::ViewportId::ROOT)
         .or_default()
         .native_pixels_per_point = Some(ppp);
-    app.set_window_chrome(
+    shell.desktop_mut().set_window_chrome(
         !env.couch,
         maximized_override.unwrap_or_else(|| unsafe { IsZoomed(env.hwnd) != 0 }),
     );
-    app.step_logic(ctx);
-    let out = ctx.run_ui(raw, |ui| app.draw_frame(ui));
+    shell.step_logic(ctx);
+    let out = ctx.run_ui(raw, |ui| shell.draw_frame(ui));
     let shapes = ctx.tessellate(out.shapes, ppp);
     let guard = env.state.gpu.lock();
     if let Some(g) = guard.as_ref() {
@@ -449,14 +458,24 @@ fn paint_library_frame(
 
 /// Restores desktop window chrome and placement (if morphed and not couch) without black
 /// flashes or DWM bounce animations. Returns `true` if close was requested during glide.
-fn restore_window_after_session(env: &SessionEnv<'_>, ctx: &egui::Context, app: &mut App) -> bool {
+fn restore_window_after_session(
+    env: &SessionEnv<'_>,
+    ctx: &egui::Context,
+    shell: &mut IdleShellUi,
+) -> bool {
     if !env.couch && env.state.fullscreen_morphed.load(Ordering::Acquire) {
         let glide_target =
             (*env.state.saved_screen_rect.lock()).map(clamp_glide_target_to_surviving_monitor);
         if let Some(dst) = glide_target {
             // Paint warmed-up Library first while still borderless fullscreen so the
             // glide starts on a live Library frame with zero black/stale flash.
-            paint_library_frame(env, ctx, app, Some(Duration::from_millis(120)), Some(false));
+            paint_library_frame(
+                env,
+                ctx,
+                shell,
+                Some(Duration::from_millis(120)),
+                Some(false),
+            );
             let mut src: RECT = unsafe { std::mem::zeroed() };
             if unsafe { GetWindowRect(env.hwnd, &mut src) } != 0
                 && (src.left != dst.left
@@ -491,7 +510,7 @@ fn restore_window_after_session(env: &SessionEnv<'_>, ctx: &egui::Context, app: 
                     paint_library_frame(
                         env,
                         ctx,
-                        app,
+                        shell,
                         Some(Duration::from_millis(20)),
                         Some(false),
                     );
@@ -509,22 +528,34 @@ fn restore_window_after_session(env: &SessionEnv<'_>, ctx: &egui::Context, app: 
             }
             set_dwm_transitions_disabled(env.hwnd, true);
             unsafe { finish_window_restore(env.hwnd, env.state) };
-            paint_library_frame(env, ctx, app, Some(Duration::from_millis(120)), None);
+            paint_library_frame(env, ctx, shell, Some(Duration::from_millis(120)), None);
             dwm_flush();
             set_dwm_transitions_disabled(env.hwnd, false);
         } else {
             // Restoring to maximized: paint warmed-up Library at fullscreen first with
             // the maximized chrome glyph so DWM holds a live Library frame during the
             // style/size swap, then restore atomically with DWM transitions disabled.
-            paint_library_frame(env, ctx, app, Some(Duration::from_millis(120)), Some(true));
+            paint_library_frame(
+                env,
+                ctx,
+                shell,
+                Some(Duration::from_millis(120)),
+                Some(true),
+            );
             set_dwm_transitions_disabled(env.hwnd, true);
             unsafe { finish_window_restore(env.hwnd, env.state) };
-            paint_library_frame(env, ctx, app, Some(Duration::from_millis(120)), Some(true));
+            paint_library_frame(
+                env,
+                ctx,
+                shell,
+                Some(Duration::from_millis(120)),
+                Some(true),
+            );
             dwm_flush();
             set_dwm_transitions_disabled(env.hwnd, false);
         }
     } else {
-        paint_library_frame(env, ctx, app, Some(Duration::from_millis(120)), None);
+        paint_library_frame(env, ctx, shell, Some(Duration::from_millis(120)), None);
     }
     false
 }

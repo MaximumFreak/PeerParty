@@ -177,7 +177,7 @@ pub fn start(
             &exe,
             prefs,
             false,
-            host::EmbeddedAppFactory::for_type::<crate::ui::App>(),
+            crate::ui::backend(),
         );
     }
     unsafe {
@@ -472,7 +472,7 @@ pub fn start_session(
             prewarmed_input,
             audio_per_display: false,
             audio_outputs: Vec::new(),
-            app_factory: host::EmbeddedAppFactory::for_type::<crate::ui::App>(),
+            backend: crate::ui::backend(),
         },
         spawner,
         &exe,
@@ -765,7 +765,7 @@ fn run_packaged(
             &pkg.game,
             prefs,
             true,
-            host::EmbeddedAppFactory::for_type::<crate::ui::App>(),
+            crate::ui::backend(),
         );
     }
     unsafe {

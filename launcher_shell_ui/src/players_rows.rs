@@ -17,7 +17,7 @@ use peerparty_launcher_ui_kit::theme::{
 };
 use peerparty_launcher_ui_kit::widgets;
 
-impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
+impl ShellUi {
     pub(super) fn draw_local_player_row(
         &mut self,
         ui: &mut egui::Ui,

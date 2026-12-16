@@ -304,7 +304,7 @@ fn session(n: u32) -> SessionHost {
         Path::new(r"C:\Games\Some Game\bin\game.exe"),
         Prefs::default(),
         false,
-        EmbeddedAppFactory::noop(),
+        std::sync::Arc::new(shell_ui::backend::NoopLauncherBackend),
     )
 }
 
@@ -488,7 +488,7 @@ fn each_player_works_their_own_overlay() {
         Path::new(r"C:\Games\Some Game\game.exe"),
         Prefs::default(),
         false,
-        EmbeddedAppFactory::noop(),
+        std::sync::Arc::new(shell_ui::backend::NoopLauncherBackend),
     );
     host.input.pads = PadFrame {
         all: pad::SOUTH | pad::EAST | pad::NORTH | pad::WEST,
@@ -553,7 +553,7 @@ fn seats_open_by_what_players_play_with() {
         Path::new(r"C:\Games\Some Game\game.exe"),
         Prefs::default(),
         false,
-        EmbeddedAppFactory::noop(),
+        std::sync::Arc::new(shell_ui::backend::NoopLauncherBackend),
     );
     host.set_inputs(vec![
         SlotInput::Auto,
@@ -739,7 +739,7 @@ fn multi_monitor_session() -> SessionHost {
         Path::new(r"C:\Games\Some Game\game.exe"),
         Prefs::default(),
         false,
-        EmbeddedAppFactory::noop(),
+        std::sync::Arc::new(shell_ui::backend::NoopLauncherBackend),
     )
 }
 

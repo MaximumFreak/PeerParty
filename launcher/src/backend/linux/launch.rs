@@ -352,7 +352,7 @@ mod run {
                 &t.exe,
                 prefs,
                 false,
-                host::EmbeddedAppFactory::for_type::<crate::ui::App>(),
+                crate::ui::backend(),
             ),
             // The overlay is off: the hook's messages are only read (and the connection
             // kept for `--invite`).
@@ -841,7 +841,7 @@ mod run {
             prewarmed_input,
             audio_per_display: split.audio_per_display,
             audio_outputs: split.audio_outputs.clone(),
-            app_factory: host::EmbeddedAppFactory::for_type::<crate::ui::App>(),
+            backend: crate::ui::backend(),
         };
         host::run_session(launches, look, spawner, &t.exe, prefs, false);
 

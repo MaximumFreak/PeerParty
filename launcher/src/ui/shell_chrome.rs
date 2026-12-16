@@ -1,6 +1,7 @@
 //! Unified Shell Chrome re-exports from `peerparty_launcher_ui_kit::shell_chrome`
 //! plus the Windows launching-session shell preview that coordinates with `ShellUi`.
 
+#[cfg(windows)]
 pub use peerparty_launcher_ui_kit::shell_chrome::*;
 
 #[cfg(windows)]
@@ -13,13 +14,9 @@ use crate::host::pad::Style;
 #[cfg(windows)]
 use crate::t;
 #[cfg(windows)]
-use crate::ui::fx;
-#[cfg(windows)]
-use crate::ui::icons::Icon;
-#[cfg(windows)]
 use crate::ui::theme::{self, ACCENT, ACCENT_HI, CARD_HI, GOOD, TEXT, TEXT2, TEXT3};
 #[cfg(windows)]
-use crate::ui::widgets;
+use peerparty_launcher_ui_kit::{fx, icons::Icon, widgets};
 
 /// to the default split-screen preset for `player_count`.
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -296,7 +293,7 @@ pub fn draw_launching_shell(
                     );
                     ui.painter()
                         .rect_filled(top_hi, 0.5, Color32::from_white_alpha(26));
-                    super::widgets::vscroll()
+                    widgets::vscroll()
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
                             ui.label(

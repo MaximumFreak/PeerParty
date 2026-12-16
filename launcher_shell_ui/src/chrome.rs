@@ -17,7 +17,7 @@ use peerparty_launcher_ui_kit::theme::{
 };
 use peerparty_launcher_ui_kit::widgets;
 
-impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
+impl ShellUi {
     pub(super) fn draw_shell(
         &mut self,
         ui: &mut egui::Ui,
@@ -107,10 +107,7 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
         if matches!(
             self.tab,
             ShellTab::Library | ShellTab::Players | ShellTab::Settings
-        ) && let Some((msg, tone)) = self
-            .app
-            .as_deref_mut()
-            .and_then(crate::embedded::EmbeddedApp::take_embedded_snack)
+        ) && let Some((msg, tone)) = self.with_desktop_mut(|d| d.take_embedded_snack()).flatten()
         {
             self.show_snack(msg, tone);
         }
@@ -663,7 +660,7 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
         pad_connected: bool,
         ask_close_shell: &mut bool,
     ) {
-        let lib_count = self.app.as_ref().map_or(0, |a| a.library_count());
+        let lib_count = self.with_desktop_ref(|d| d.library_count()).unwrap_or(0);
 
         let top_y = (ease - 1.0) * TOP_BAR_H;
         egui::Area::new(egui::Id::unique("shell-top-bar"))
@@ -893,7 +890,7 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
                     pos2(screen.x - 16.0, screen.y - BOTTOM_BAR_H - 8.0),
                 );
                 let mut confirm_close = self.confirm_close.is_some();
-                let mut outcome = crate::embedded::EmbeddedLibraryOutcome::default();
+                let mut outcome = crate::types::LibraryPanelOutcome::default();
                 egui::Area::new(egui::Id::unique("shell-library-embedded"))
                     .order(egui::Order::Middle)
                     .fade_in(false)
@@ -909,15 +906,17 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
                             .corner_radius(CornerRadius::same(12))
                             .inner_margin(egui::Margin::same(14))
                             .show(ui, |ui| {
-                                outcome = self.ensure_app().draw_library_embedded(
-                                    ui,
-                                    &view.game_name,
-                                    view.player_count,
-                                    avg_fps,
-                                    &mut confirm_close,
-                                    &view.pad_devices,
-                                    &view.kbm_devices,
-                                );
+                                outcome = self.ensure_desktop_with(|d| {
+                                    d.draw_library_embedded(
+                                        ui,
+                                        &view.game_name,
+                                        view.player_count,
+                                        avg_fps,
+                                        &mut confirm_close,
+                                        &view.pad_devices,
+                                        &view.kbm_devices,
+                                    )
+                                });
                             });
                     });
                 if self.is_opening() {
@@ -1005,7 +1004,7 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
                             peerparty_launcher_ui_kit::nav::scope_trapped(
                                 ui,
                                 ("shell-panel", ShellTab::Settings as u8),
-                                |ui| this.ensure_app().draw_settings_embedded(ui),
+                                |ui| this.ensure_desktop_with(|d| d.draw_settings_embedded(ui)),
                             )
                         },
                     )
@@ -1321,7 +1320,7 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
                         ],
                     }
                 };
-                let right = format!("PeerParty {}", A::version_tag());
+                let right = format!("PeerParty {}", self.backend.version_tag());
                 shell_chrome::bottom_hint_bar(ui, &hints, pad_style, &right);
             });
     }

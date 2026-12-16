@@ -26,7 +26,7 @@ struct PeerBucket<'a> {
     peers: &'a [&'a peerparty_launcher_overlay::Peer],
 }
 
-impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
+impl ShellUi {
     pub(super) fn draw_players_panel(
         &mut self,
         ui: &mut egui::Ui,
@@ -807,7 +807,7 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
                         .color(TEXT3),
                 );
                 ui.add_space(6.0);
-                self.ensure_app().draw_together_embedded_sections(ui)
+                self.ensure_desktop_with(|d| d.draw_together_embedded_sections(ui))
             })
             .inner;
         ui.add_space(12.0);

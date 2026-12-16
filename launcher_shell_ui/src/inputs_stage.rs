@@ -54,7 +54,7 @@ struct PaneLayout {
     is_auto: bool,
 }
 
-impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
+impl ShellUi {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_inputs_stage_overlay(
         &mut self,
