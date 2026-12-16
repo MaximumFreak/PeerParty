@@ -136,6 +136,7 @@ pub fn capped_poll_timeout_ms(
     match deadline {
         Some(d) => d
             .checked_duration_since(now)
+            .filter(|rem| !rem.is_zero())
             .map(|rem| (rem.as_millis().min(u128::from(cap)) as i32).max(1)),
         None => Some(cap as i32),
     }
@@ -2166,6 +2167,7 @@ mod tests {
             capped_poll_timeout_ms(Some(now + Duration::from_micros(100)), now, 5),
             Some(1)
         );
+        assert_eq!(capped_poll_timeout_ms(Some(now), now, 5), None);
         assert_eq!(
             capped_poll_timeout_ms(now.checked_sub(Duration::from_millis(1)), now, 5),
             None

@@ -1274,7 +1274,7 @@ pub(super) fn presenting(
                         Some(sem) => (1u32, sem as *const u64),
                         None => (wait_count, wait_semaphores),
                     };
-                    let (item_res, next_sem) = std::panic::catch_unwind(|| {
+                    let outcome = std::panic::catch_unwind(|| {
                         virtual_swapchain::present_slot(
                             self.queue,
                             item.swapchain,
@@ -1284,27 +1284,23 @@ pub(super) fn presenting(
                             need_signal_sem,
                         )
                     })
-                    .unwrap_or((VK_ERROR_OUT_OF_DATE_KHR, None));
-                    if item_res >= 0 {
-                        PresentVirtualOutcome {
-                            result: item_res,
-                            consumed_waits: true,
-                            next_semaphore: next_sem,
-                        }
+                    .unwrap_or(PresentVirtualOutcome {
+                        result: VK_ERROR_OUT_OF_DATE_KHR,
+                        consumed_waits: false,
+                        next_semaphore: None,
+                    });
+                    if outcome.consumed_waits {
+                        outcome
                     } else if drew.is_some() {
                         // Overlay already consumed the wait semaphores and signalled `drew`;
                         // keep it in the chain for any remaining swapchains in this batch.
                         PresentVirtualOutcome {
-                            result: item_res,
+                            result: outcome.result,
                             consumed_waits: true,
                             next_semaphore: drew,
                         }
                     } else {
-                        PresentVirtualOutcome {
-                            result: item_res,
-                            consumed_waits: false,
-                            next_semaphore: None,
-                        }
+                        outcome
                     }
                 }
 

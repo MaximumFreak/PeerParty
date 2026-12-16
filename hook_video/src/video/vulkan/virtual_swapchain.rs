@@ -18,8 +18,9 @@ use std::time::{Duration, Instant};
 use peerparty_protocol::frame_ring::SLOTS;
 use peerparty_vk_proto::swapchain_lifecycle::{
     AcquireAttempt, AcquireDriver, CommandPoolBackend, PresentBarrierBackend, PresentSlotPlan,
-    SLOT_WAIT_CAP_MS, SwapchainExtent, SwapchainStatus, VirtualSwapchainCore,
-    capped_wait_timeout_ns, drive_acquire, should_allow_busy_fallback, submit_present_release,
+    PresentVirtualOutcome, SLOT_WAIT_CAP_MS, SwapchainExtent, SwapchainStatus,
+    VirtualSwapchainCore, capped_wait_timeout_ns, drive_acquire, should_allow_busy_fallback,
+    submit_present_release,
 };
 use peerparty_vk_proto::vk_dispatch::{FAST_QUEUE_SLOTS, FastQueueFns, FastQueueSubmitTable};
 use peerparty_vk_proto::vk_ffi::{
@@ -743,7 +744,7 @@ impl PresentBarrierBackend for WinPresentBarrierBackend<'_> {
 /// Presents one virtual swapchain slot: transitions `PRESENT_SRC_KHR -> GENERAL`, releases
 /// queue-family ownership to `VK_QUEUE_FAMILY_EXTERNAL`, signals the shared `ID3D11Fence`
 /// timeline semaphore in a single `vkQueueSubmit`, and publishes `(generation, slot, ready)`
-/// to `RingHeader`. Returns `(VkResult, Option<done_semaphore_to_carry>)`.
+/// to `RingHeader`.
 pub(super) fn present_slot(
     queue: usize,
     swapchain: u64,
@@ -751,38 +752,43 @@ pub(super) fn present_slot(
     wait_count: u32,
     waits: *const u64,
     need_signal_sem: bool,
-) -> (i32, Option<u64>) {
+) -> PresentVirtualOutcome {
+    const NOT_SUBMITTED_OOD: PresentVirtualOutcome = PresentVirtualOutcome {
+        result: VK_ERROR_OUT_OF_DATE_KHR,
+        consumed_waits: false,
+        next_semaphore: None,
+    };
     let prep = {
         let mut w = crate::sys::lock(&STATE.world);
         let Some(&(dev, family)) = w.queues.get(&queue) else {
-            return (VK_ERROR_OUT_OF_DATE_KHR, None);
+            return NOT_SUBMITTED_OOD;
         };
         let world = &mut *w;
         let Some(vsc) = world.virtual_swaps.get_mut(&swapchain) else {
-            return (VK_ERROR_OUT_OF_DATE_KHR, None);
+            return NOT_SUBMITTED_OOD;
         };
         let pixels = capture::pixels();
         if !vsc.core.check_presentable(slot_idx, pixels) {
-            return (VK_ERROR_OUT_OF_DATE_KHR, None);
+            return NOT_SUBMITTED_OOD;
         }
         vsc.ensure_reported();
         let Some(d) = world.devices.get_mut(&dev) else {
             vsc.core.cancel_acquired(slot_idx);
-            return (VK_ERROR_OUT_OF_DATE_KHR, None);
+            return NOT_SUBMITTED_OOD;
         };
         if d.funcs.is_none() {
             d.funcs = super::funcs(dev);
         }
         let Some(fx) = d.funcs.as_ref() else {
             vsc.core.cancel_acquired(slot_idx);
-            return (VK_ERROR_OUT_OF_DATE_KHR, None);
+            return NOT_SUBMITTED_OOD;
         };
         let mut pool_backend = WinCmdPoolBackend { dev, fx };
         let Some(plan) =
             vsc.core
                 .prepare_present(&mut pool_backend, slot_idx, family, queue, false)
         else {
-            return (VK_ERROR_OUT_OF_DATE_KHR, None);
+            return NOT_SUBMITTED_OOD;
         };
         let ready = vsc.ring.next_content_value();
         PresentPrep {
@@ -815,13 +821,13 @@ pub(super) fn present_slot(
     )
     .is_some();
 
-    let status = {
+    let (status, alive) = {
         let mut w = crate::sys::lock(&STATE.world);
         if let Some(vsc) = w.virtual_swaps.get_mut(&swapchain) {
             vsc.core.complete_present(slot_idx, submit_ok, true, false);
-            vsc.core.status()
+            (vsc.core.status(), true)
         } else {
-            SwapchainStatus::OutOfDate
+            (SwapchainStatus::OutOfDate, false)
         }
     };
 
@@ -829,15 +835,16 @@ pub(super) fn present_slot(
         crate::log_throttled!(3, |n| log!(
             "video: virtual Vulkan swapchain present submit failed (call {n})"
         ));
-        return (VK_ERROR_OUT_OF_DATE_KHR, None);
+        return NOT_SUBMITTED_OOD;
     }
 
     if capture::enabled() {
         capture::publish(prep.generation, slot_idx, prep.ready);
     }
     let (_, _, done_sem) = prep.plan.cmd_entry;
-    (
-        status.present_result(true),
-        need_signal_sem.then_some(done_sem),
-    )
+    PresentVirtualOutcome {
+        result: status.present_result(true),
+        consumed_waits: true,
+        next_semaphore: (need_signal_sem && alive).then_some(done_sem),
+    }
 }
