@@ -51,12 +51,14 @@ const SESSION_REQUEST: i32 = 1251;
 const SESSION_FAILED: i32 = 1252;
 const RELAY_STATUS: i32 = 1281;
 
-// ESteamNetworkingConfigValue callbacks
+// ESteamNetworkingConfigValue
+const CONFIG_USER_DATA: i32 = 40;
 const CB_STATUS: i32 = 201;
 const CB_AUTH: i32 = 202;
 const CB_RELAY: i32 = 203;
 const CB_SESSION_REQUEST: i32 = 204;
 const CB_SESSION_FAILED: i32 = 205;
+const CONFIG_INT64: i32 = 2;
 const CONFIG_PTR: i32 = 5;
 const SCOPE_GLOBAL: i32 = 1;
 const SCOPE_LISTEN: i32 = 3;
@@ -187,9 +189,9 @@ struct Conn {
     sent: i64,
     received: i64,
     addr: IpAddr,
-    /// The other end of a socket pair, and what it sent us: `(payload, lane)`.
+    /// The other end of a socket pair, and what it sent us: `(payload, lane, send_flags)`.
     pair: Option<u32>,
-    local: VecDeque<(Vec<u8>, u16)>,
+    local: VecDeque<(Vec<u8>, u16, i32)>,
     /// Number of configured lanes (`ConfigureConnectionLanes`; default 1, max `MAX_LANES`).
     lanes: u16,
     /// Made through a game server's interface: its status changes go to the game
@@ -215,6 +217,7 @@ struct Listen {
     p2p_port: Option<i32>,
     ip_port: Option<u16>,
     status_cb: usize,
+    user_data: Option<i64>,
     /// A game server's: what connects to it is the game server's too.
     server: bool,
 }
@@ -227,6 +230,8 @@ struct State {
     next: u32,
     /// Callback functions set globally (ESteamNetworkingConfigValue -> function).
     global: HashMap<i32, usize>,
+    /// Global default `ConnectionUserData` (overrides `-1` for new connections).
+    default_user_data: Option<i64>,
     /// Status changes waiting for the game's dispatch.
     /// (callback, change, for the game server's dispatch)
     pending: VecDeque<(usize, StatusChanged, bool)>,
@@ -377,17 +382,29 @@ fn text_into(dst: &mut [u8], s: &str) {
     dst[n] = 0;
 }
 
-/// A ptr-valued config callback in an options array.
-unsafe fn option_callback(n: i32, opts: *const ConfigValue, which: i32) -> usize {
+#[derive(Clone, Copy, Default)]
+struct CreateOpts {
+    status_cb: usize,
+    user_data: Option<i64>,
+}
+
+/// Extracts connection/listen creation options from a `pOptions` array.
+unsafe fn read_create_opts(n: i32, opts: *const ConfigValue) -> CreateOpts {
     let Ok(count) = usize::try_from(n) else {
-        return 0;
+        return CreateOpts::default();
     };
     let Some(opts) = (unsafe { crate::sys::ffi::read_unaligned_vec(opts, count, 1024) }) else {
-        return 0;
+        return CreateOpts::default();
     };
-    opts.iter()
-        .find(|o| o.value == which && o.kind == CONFIG_PTR)
-        .map_or(0, |o| o.data as usize)
+    let mut out = CreateOpts::default();
+    for o in &opts {
+        if o.value == CB_STATUS && o.kind == CONFIG_PTR {
+            out.status_cb = o.data as usize;
+        } else if o.value == CONFIG_USER_DATA && o.kind == CONFIG_INT64 {
+            out.user_data = Some(o.data as i64);
+        }
+    }
+    out
 }
 
 fn info_of(c: &Conn) -> ConnInfo {
@@ -519,7 +536,7 @@ fn find_local_listen(
     port: i64,
     prefer_server: Option<bool>,
     allow_wildcard: bool,
-) -> Option<(u32, usize, bool)> {
+) -> Option<(u32, usize, Option<i64>, bool)> {
     let exact = |l: &Listen| match kind {
         // Out of range doesn't wrap onto another port (65536 isn't port 0).
         "p2p" => i32::try_from(port).is_ok_and(|p| l.p2p_port == Some(p)),
@@ -529,16 +546,16 @@ fn find_local_listen(
     let wildcard = |l: &Listen| {
         allow_wildcard && kind == "ip" && u16::try_from(port).is_ok() && l.ip_port == Some(0)
     };
-    let pick = |pred: &dyn Fn(&Listen) -> bool| -> Option<(u32, usize, bool)> {
+    let pick = |pred: &dyn Fn(&Listen) -> bool| -> Option<(u32, usize, Option<i64>, bool)> {
         if let Some(want) = prefer_server
             && let Some((h, l)) = s.listens.iter().find(|(_, l)| l.server == want && pred(l))
         {
-            return Some((*h, l.status_cb, l.server));
+            return Some((*h, l.status_cb, l.user_data, l.server));
         }
         s.listens
             .iter()
             .find(|(_, l)| pred(l))
-            .map(|(h, l)| (*h, l.status_cb, l.server))
+            .map(|(h, l)| (*h, l.status_cb, l.user_data, l.server))
     };
     pick(&exact).or_else(|| pick(&wildcard))
 }
@@ -555,21 +572,24 @@ fn is_local_ip(ip: std::net::Ipv4Addr) -> bool {
 /// Connects a client and a listen socket in the same process (listen-server host joining
 /// itself) using paired local queues, following the normal Connecting -> AcceptConnection
 /// -> Connected -> CloseConnection lifecycle.
+#[allow(clippy::too_many_arguments)]
 fn connect_loopback(
     s: &mut State,
     socket: String,
-    client_cb: usize,
+    client_opts: CreateOpts,
     addr: IpAddr,
     client_server: bool,
     remote_id: u64,
     listen_h: u32,
     listen_cb: usize,
+    listen_user_data: Option<i64>,
     listen_server: bool,
 ) -> u32 {
     let global = s.global.get(&CB_STATUS).copied().unwrap_or(0);
     let hc = new_handle(s);
     let hs = new_handle(s);
-    let mut cc = new_conn(None, socket.clone(), 0, client_cb, addr);
+    let mut cc = new_conn(None, socket.clone(), 0, client_opts.status_cb, addr);
+    cc.user_data = client_opts.user_data.or(s.default_user_data).unwrap_or(-1);
     cc.pair = Some(hs);
     cc.server = client_server;
     cc.remote_id = if remote_id != 0 {
@@ -579,6 +599,7 @@ fn connect_loopback(
     };
     let scb = if listen_cb != 0 { listen_cb } else { global };
     let mut cs = new_conn(None, socket.clone(), listen_h, scb, addr);
+    cs.user_data = listen_user_data.or(s.default_user_data).unwrap_or(-1);
     cs.pair = Some(hc);
     cs.server = listen_server;
     cs.remote_id = local_id(client_server);
@@ -601,7 +622,7 @@ fn connect_loopback(
 fn connect(
     peer: Option<PeerId>,
     socket: String,
-    cb: usize,
+    opts: CreateOpts,
     addr: IpAddr,
     server: bool,
     remote_id: u64,
@@ -611,7 +632,8 @@ fn connect(
     let _ = my_steam_id();
     let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
     let h = new_handle(&mut s);
-    let mut c = new_conn(peer, socket.clone(), 0, cb, addr);
+    let mut c = new_conn(peer, socket.clone(), 0, opts.status_cb, addr);
+    c.user_data = opts.user_data.or(s.default_user_data).unwrap_or(-1);
     c.server = server;
     c.remote_id = remote_id;
     s.conns.insert(h, c);
@@ -829,6 +851,7 @@ struct Owned {
     data: Vec<u8>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn hand_out(
     data: Vec<u8>,
     conn: u32,
@@ -837,6 +860,7 @@ fn hand_out(
     number: i64,
     user: i64,
     lane: u16,
+    flags: i32,
 ) -> *mut Message {
     let mut o = Box::new(Owned {
         msg: Message {
@@ -850,7 +874,7 @@ fn hand_out(
             free_data: None,
             release: Some(release_message),
             channel,
-            flags: 0,
+            flags: flags & SEND_RELIABLE,
             user_data: 0,
             lane,
             pad: 0,
@@ -874,12 +898,12 @@ fn receive_conn(h: u32, out: *mut *mut Message, max: i32) -> i32 {
             return 0;
         }
         while n < max {
-            let Some((data, lane)) = c.local.pop_front() else {
+            let Some((data, lane, flags)) = c.local.pop_front() else {
                 break;
             };
             c.received += 1;
             let (num, user, from) = (c.received, c.user_data, remote_of(c));
-            unsafe { *out.add(n as usize) = hand_out(data, h, from, 0, num, user, lane) };
+            unsafe { *out.add(n as usize) = hand_out(data, h, from, 0, num, user, lane, flags) };
             n += 1;
         }
         if n >= max || c.peer.is_none() {
@@ -914,7 +938,8 @@ fn receive_conn(h: u32, out: *mut *mut Message, max: i32) -> i32 {
             steam_id(p.peer)
         };
         let lane = u16::from(p.channel);
-        unsafe { *out.add(n as usize) = hand_out(p.data, h, from, 0, num, user, lane) };
+        let flags = if p.ordered { SEND_RELIABLE } else { 0 };
+        unsafe { *out.add(n as usize) = hand_out(p.data, h, from, 0, num, user, lane, flags) };
         n += 1;
     }
     n
@@ -942,12 +967,14 @@ fn receive(out: *mut *mut Message, max: i32, pick: impl Fn(&State, u32) -> bool)
             for h in handles {
                 while n < max {
                     let Some(c) = s.conns.get_mut(&h) else { break };
-                    let Some((data, lane)) = c.local.pop_front() else {
+                    let Some((data, lane, flags)) = c.local.pop_front() else {
                         break;
                     };
                     c.received += 1;
                     let (num, user, from) = (c.received, c.user_data, remote_of(c));
-                    unsafe { *out.add(n as usize) = hand_out(data, h, from, 0, num, user, lane) };
+                    unsafe {
+                        *out.add(n as usize) = hand_out(data, h, from, 0, num, user, lane, flags);
+                    }
                     n += 1;
                 }
             }
@@ -1009,7 +1036,8 @@ fn receive(out: *mut *mut Message, max: i32, pick: impl Fn(&State, u32) -> bool)
             steam_id(p.peer)
         };
         let lane = u16::from(p.channel);
-        unsafe { *out.add(n as usize) = hand_out(p.data, h, from, 0, num, user, lane) };
+        let flags = if p.ordered { SEND_RELIABLE } else { 0 };
+        unsafe { *out.add(n as usize) = hand_out(p.data, h, from, 0, num, user, lane, flags) };
         n += 1;
     }
     n
@@ -1034,7 +1062,8 @@ fn send(h: u32, data: &[u8], flags: i32, lane: u16) -> (i32, i64) {
     let number = c.sent;
     if let Some(other) = c.pair {
         if let Some(o) = s.conns.get_mut(&other) {
-            o.local.push_back((data.to_vec(), lane));
+            o.local
+                .push_back((data.to_vec(), lane, flags & SEND_RELIABLE));
         }
         return (OK, number);
     }
@@ -1068,7 +1097,7 @@ pub fn sockets(version: &str) -> Vec<(&'static str, usize)> {
     sockets_table()
 }
 
-fn listen(p2p_port: Option<i32>, ip_port: Option<u16>, cb: usize, server: bool) -> u32 {
+fn listen(p2p_port: Option<i32>, ip_port: Option<u16>, opts: CreateOpts, server: bool) -> u32 {
     let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
     let h = new_handle(&mut s);
     s.listens.insert(
@@ -1076,7 +1105,8 @@ fn listen(p2p_port: Option<i32>, ip_port: Option<u16>, cb: usize, server: bool) 
         Listen {
             p2p_port,
             ip_port,
-            status_cb: cb,
+            status_cb: opts.status_cb,
+            user_data: opts.user_data,
             server,
         },
     );
@@ -1092,6 +1122,7 @@ fn listen(p2p_port: Option<i32>, ip_port: Option<u16>, cb: usize, server: bool) 
 
 /// Ends a connection from our side: the peer hears why, the handle is gone.
 fn close_conn(s: &mut State, h: u32, reason: i32, debug: &str) -> bool {
+    let reason = if reason == 0 { END_APP_GENERIC } else { reason };
     let Some(c) = s.conns.remove(&h) else {
         return false;
     };
@@ -1184,8 +1215,12 @@ fn make_socket_pair(
     let id_b = unsafe { identity_steam_id(ib) }.unwrap_or(0);
     let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
     let (ha, hb) = (new_handle(&mut s), new_handle(&mut s));
-    for (h, other, remote_id) in [(ha, hb, id_b), (hb, ha, id_a)] {
+    // Valve's CreateSocketPair: pPeerIdentity1 is the remote identity observed by
+    // connection 1, and pPeerIdentity2 is the remote identity observed by connection 2.
+    let user_data = s.default_user_data.unwrap_or(-1);
+    for (h, other, remote_id) in [(ha, hb, id_a), (hb, ha, id_b)] {
         let mut c = new_conn(None, format!("{PREFIX}pair:{h:x}"), 0, 0, IpAddr::default());
+        c.user_data = user_data;
         c.pair = Some(other);
         c.state = CONNECTED;
         c.server = server;
@@ -1203,7 +1238,7 @@ vtable_group! {
     fn sockets_table() {
         "CreateListenSocketIP" fn create_listen_ip(this: usize, addr: *const IpAddr, n: i32, opts: *const ConfigValue) -> u32 {
             let port = if addr.is_null() { 0 } else { unsafe { std::ptr::read_unaligned(addr) }.port };
-            listen(None, Some(port), unsafe { option_callback(n, opts, CB_STATUS) }, server_side(this))
+            listen(None, Some(port), unsafe { read_create_opts(n, opts) }, server_side(this))
         }
         "CreateListenSocketIP~1" fn create_listen_ip_1(this: usize, addr: *const IpAddr) -> u32 {
             unsafe { create_listen_ip(this, addr, 0, std::ptr::null()) }
@@ -1212,15 +1247,15 @@ vtable_group! {
             let a = if addr.is_null() { IpAddr::default() } else { unsafe { std::ptr::read_unaligned(addr) } };
             let ip = ipv4_of(&a);
             let port = a.port;
-            let cb = unsafe { option_callback(n, opts, CB_STATUS) };
+            let copts = unsafe { read_create_opts(n, opts) };
             let client_server = server_side(this);
             let socket = format!("{PREFIX}ip:{port}:{}", nonce());
             let explicit_loopback = ip.is_none() || ip.is_some_and(|v| v.is_loopback() || v.is_unspecified());
             if explicit_loopback || ip.is_some_and(is_local_ip) {
                 let _ = my_steam_id();
                 let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
-                if let Some((lh, lcb, lserver)) = find_local_listen(&s, "ip", port as i64, None, explicit_loopback) {
-                    let h = connect_loopback(&mut s, socket, cb, a, client_server, 0, lh, lcb, lserver);
+                if let Some((lh, lcb, lud, lserver)) = find_local_listen(&s, "ip", port as i64, None, explicit_loopback) {
+                    let h = connect_loopback(&mut s, socket, copts, a, client_server, 0, lh, lcb, lud, lserver);
                     drop(s);
                     crate::steam::gs::note_join_activity();
                     return h;
@@ -1230,13 +1265,13 @@ vtable_group! {
             let peer = find_ip_listener(remote_ip, port);
             let remote = peer.map_or(0, |p| ip_listener_server(p, port));
             let wait = Some(Wait::Ip(remote_ip, port));
-            connect(peer, socket, cb, a, client_server, remote, wait)
+            connect(peer, socket, copts, a, client_server, remote, wait)
         }
         "ConnectByIPAddress~1" fn connect_ip_1(this: usize, addr: *const IpAddr) -> u32 {
             unsafe { connect_ip(this, addr, 0, std::ptr::null()) }
         }
         "CreateListenSocketP2P" fn create_listen_p2p(this: usize, port: i32, n: i32, opts: *const ConfigValue) -> u32 {
-            listen(Some(port), None, unsafe { option_callback(n, opts, CB_STATUS) }, server_side(this))
+            listen(Some(port), None, unsafe { read_create_opts(n, opts) }, server_side(this))
         }
         "CreateListenSocketP2P~1" fn create_listen_p2p_1(this: usize, port: i32) -> u32 {
             unsafe { create_listen_p2p(this, port, 0, std::ptr::null()) }
@@ -1246,7 +1281,7 @@ vtable_group! {
             let addr = ip_addr(peer.and_then(|p| lan()?.peer_ip(p)), 0);
             // A game server's SteamID: it, not its host player, is who answers.
             let remote = unsafe { identity_steam_id(who) }.filter(|id| crate::steam::gs::is_server(*id)).unwrap_or(0);
-            let cb = unsafe { option_callback(n, opts, CB_STATUS) };
+            let copts = unsafe { read_create_opts(n, opts) };
             let client_server = server_side(this);
             let socket = if remote != 0 {
                 format!("{PREFIX}p2p:{port}:gs:{}", nonce())
@@ -1256,19 +1291,19 @@ vtable_group! {
             if peer.is_some() && peer == lan().map(|l| l.me()) {
                 let _ = my_steam_id();
                 let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
-                if let Some((lh, lcb, lserver)) = find_local_listen(&s, "p2p", port as i64, Some(remote != 0), false) {
-                    let h = connect_loopback(&mut s, socket, cb, addr, client_server, remote, lh, lcb, lserver);
+                if let Some((lh, lcb, lud, lserver)) = find_local_listen(&s, "p2p", port as i64, Some(remote != 0), false) {
+                    let h = connect_loopback(&mut s, socket, copts, addr, client_server, remote, lh, lcb, lud, lserver);
                     drop(s);
                     crate::steam::gs::note_join_activity();
                     return h;
                 }
                 drop(s);
-                return connect(None, socket, cb, addr, client_server, remote, None);
+                return connect(None, socket, copts, addr, client_server, remote, None);
             }
             // A SteamID not known yet (an invite read before its sender's presence came
             // in) waits for them a few seconds, as Steam would while it found the route.
             let wait = unsafe { identity_steam_id(who) }.filter(|&id| id != 0).map(Wait::Steam);
-            connect(peer, socket, cb, addr, client_server, remote, wait)
+            connect(peer, socket, copts, addr, client_server, remote, wait)
         }
         "ConnectP2P~2" fn connect_p2p_2(this: usize, who: *const Identity, port: i32) -> u32 {
             unsafe { connect_p2p(this, who, port, 0, std::ptr::null()) }
@@ -1453,13 +1488,16 @@ vtable_group! {
             make_socket_pair(this, a, b, std::ptr::null(), std::ptr::null())
         }
         "ConfigureConnectionLanes" fn configure_lanes(_this: usize, h: u32, n: i32, _p: *const i32, _w: *const u16) -> i32 {
-            if n <= 0 || n > MAX_LANES as i32 {
-                return INVALID_PARAM;
-            }
             let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
             let Some(c) = s.conns.get_mut(&h) else {
-                return INVALID_PARAM;
+                return NO_CONNECTION;
             };
+            if c.state != CONNECTED && c.state != CONNECTING {
+                return INVALID_STATE;
+            }
+            if n <= 0 || n > MAX_LANES as i32 || (n as u16) < c.lanes {
+                return INVALID_PARAM;
+            }
             c.lanes = n as u16;
             OK
         }
@@ -1563,7 +1601,11 @@ vtable_group! {
             while n < max {
                 let Some(mut p) = lan.receive_where(Some(channel as u8), |s| s == MSG_SOCKET) else { break };
                 crate::steam::lan::ids_in(p.peer, &mut p.data);
-                unsafe { *out.add(n as usize) = hand_out(p.data, 0, steam_id(p.peer), channel, 0, 0, 0) };
+                let flags = if p.ordered { SEND_RELIABLE } else { 0 };
+                unsafe {
+                    *out.add(n as usize) =
+                        hand_out(p.data, 0, steam_id(p.peer), channel, 0, 0, 0, flags);
+                }
                 n += 1;
             }
             n
@@ -1674,7 +1716,18 @@ vtable_group! {
             }
             true
         }
-        "CheckPingDataUpToDate" fn ping_up_to_date(_this: usize, _age: f32) -> bool { true }
+        "CheckPingDataUpToDate" fn ping_up_to_date(this: usize, age: f32) -> bool {
+            // `ISteamNetworkingUtils::InitRelayNetworkAccess()` inlines to
+            // `CheckPingDataUpToDate(1e10f)` in Valve's headers.
+            if age >= 1e9 {
+                let bits = pending_relay_bits(
+                    server_side(this),
+                    STATE.server_used.load(Ordering::Relaxed),
+                );
+                STATE.pending_ready.fetch_or(bits, Ordering::Release);
+            }
+            true
+        }
         "GetPingToDataCenter" fn ping_to_data_center(_this: usize, _pop: u32, via: *mut u32) -> i32 {
             if !via.is_null() {
                 unsafe { *via = 0 };
@@ -1707,6 +1760,31 @@ vtable_group! {
                             if value == CB_STATUS {
                                 c.status_cb = f;
                             }
+                            return true;
+                        }
+                    }
+                    _ => {}
+                }
+            } else if value == CONFIG_USER_DATA && (kind == CONFIG_INT64 || arg.is_null()) {
+                let v = (!arg.is_null()).then(|| unsafe { std::ptr::read_unaligned(arg as *const i64) });
+                let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
+                let h = obj as u32;
+                match scope {
+                    SCOPE_GLOBAL => {
+                        s.default_user_data = v;
+                    }
+                    SCOPE_LISTEN => {
+                        if let Some(l) = s.listens.get_mut(&h) {
+                            l.user_data = v;
+                            return true;
+                        }
+                    }
+                    SCOPE_CONNECTION => {
+                        if let Some(c) = s.conns.get_mut(&h) {
+                            let Some(v) = v else {
+                                return false;
+                            };
+                            c.user_data = v;
                             return true;
                         }
                     }
@@ -1935,7 +2013,7 @@ fn incoming(peer: PeerId, socket: &str) {
     let _ = my_steam_id();
     let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
     let listen = port.and_then(|p| find_local_listen(&s, kind, p, prefer_server, true));
-    let Some((listen, cb, server)) = listen else {
+    let Some((listen, cb, listen_user_data, server)) = listen else {
         drop(s);
         log!("steam-lan gns {peer} asked for {socket}; nothing listens there");
         lan.close(peer, Some(socket));
@@ -1956,6 +2034,7 @@ fn incoming(peer: PeerId, socket: &str) {
     );
     let h = new_handle(&mut s);
     let mut c = new_conn(Some(peer), socket.into(), listen, cb, addr);
+    c.user_data = listen_user_data.or(s.default_user_data).unwrap_or(-1);
     c.server = server;
     s.conns.insert(h, c);
     set_state(&mut s, h, CONNECTING);
@@ -2051,8 +2130,8 @@ mod tests {
         let n = {
             let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
             let c = s.conns.get_mut(&b).unwrap();
-            let (data, lane) = c.local.pop_front().unwrap();
-            out[0] = hand_out(data, b, 0, 0, 1, 0, lane);
+            let (data, lane, flags) = c.local.pop_front().unwrap();
+            out[0] = hand_out(data, b, 0, 0, 1, 0, lane, flags);
             1
         };
         assert_eq!(n, 1);
@@ -2134,6 +2213,7 @@ mod tests {
             p2p_port: None,
             ip_port,
             status_cb: 0,
+            user_data: None,
             server,
         };
         let ls = [l(Some(2456), true), l(Some(7777), false), l(None, true)];
@@ -2164,7 +2244,7 @@ mod tests {
     #[test]
     fn in_process_loopback_ip_connect_accept_send_receive_and_close() {
         let port = 43540u16;
-        let lh = listen(None, Some(port), 0, false);
+        let lh = listen(None, Some(port), CreateOpts::default(), false);
         let addr = ip_addr(
             Some(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)),
             port,
@@ -2251,6 +2331,7 @@ mod tests {
                 p2p_port: Some(27099),
                 ip_port: Some(33540),
                 status_cb: 0,
+                user_data: None,
                 server: true,
             },
         );
@@ -2260,18 +2341,20 @@ mod tests {
                 p2p_port: None,
                 ip_port: Some(33541),
                 status_cb: 0,
+                user_data: None,
                 server: false,
             },
         );
         let hc = connect_loopback(
             &mut s,
             format!("{PREFIX}ip:33540:test"),
-            0,
+            CreateOpts::default(),
             IpAddr::default(),
             false,
             0,
             ls,
             0,
+            None,
             true,
         );
         let hs = s.conns[&hc].pair.unwrap();
@@ -2338,7 +2421,7 @@ mod tests {
         assert_eq!(receive_conn(999_999, out.as_mut_ptr(), 4), -1);
 
         let port = 43542u16;
-        let lh = listen(None, Some(port), 0, false);
+        let lh = listen(None, Some(port), CreateOpts::default(), false);
         let addr = ip_addr(
             Some(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)),
             port,
@@ -2421,6 +2504,19 @@ mod tests {
             "InitAuthentication queues a callback"
         );
         STATE.pending_ready.store(0, Ordering::Release);
+        assert_eq!(unsafe { ping_up_to_date(0, 60.0) }, 1);
+        assert_eq!(
+            STATE.pending_ready.load(Ordering::Acquire) & PENDING_RELAY_CLIENT,
+            0,
+            "regular ping-age poll should not queue a relay callback"
+        );
+        assert_eq!(unsafe { ping_up_to_date(0, 1e10) }, 1);
+        assert_ne!(
+            STATE.pending_ready.load(Ordering::Acquire) & PENDING_RELAY_CLIENT,
+            0,
+            "InitRelayNetworkAccess (1e10f sentinel) queues a relay callback"
+        );
+        STATE.pending_ready.store(0, Ordering::Release);
         assert_eq!(pending_relay_bits(false, false), PENDING_RELAY_CLIENT);
         assert_eq!(
             pending_relay_bits(false, true),
@@ -2443,7 +2539,7 @@ mod tests {
         assert_eq!(send(a, b"bad", SEND_RELIABLE, 1).0, INVALID_PARAM);
         assert_eq!(
             unsafe { configure_lanes(0, 999_999, 2, std::ptr::null(), std::ptr::null()) },
-            INVALID_PARAM
+            NO_CONNECTION
         );
         assert_eq!(
             unsafe { configure_lanes(0, a, 0, std::ptr::null(), std::ptr::null()) },
@@ -2542,6 +2638,191 @@ mod tests {
             0,
             "done"
         ));
+        flush();
+    }
+
+    #[test]
+    fn socket_pair_assigns_peer_identities_and_propagates_reliable_flag() {
+        let id1 = 0x0110_0001_0000_0001u64;
+        let id2 = 0x0110_0001_0000_0002u64;
+        let p1 = steam_identity(id1);
+        let p2 = steam_identity(id2);
+        let (mut a, mut b) = (0u32, 0u32);
+        assert!(unsafe { create_socket_pair(0, &mut a, &mut b, false, &p1, &p2) } != 0);
+
+        {
+            let s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
+            assert_eq!(
+                unsafe { identity_steam_id(&info_of(&s.conns[&a]).identity) },
+                Some(id1),
+                "pPeerIdentity1 is the remote identity observed by connection 1"
+            );
+            assert_eq!(
+                unsafe { identity_steam_id(&info_of(&s.conns[&b]).identity) },
+                Some(id2),
+                "pPeerIdentity2 is the remote identity observed by connection 2"
+            );
+        }
+
+        // Reliable vs unreliable flag propagation on received messages.
+        assert_eq!(send(a, b"rel", SEND_RELIABLE, 0).0, OK);
+        assert_eq!(send(a, b"unrel", 0, 0).0, OK);
+        let mut out = [std::ptr::null_mut::<Message>(); 4];
+        assert_eq!(receive_conn(b, out.as_mut_ptr(), 4), 2);
+        let m0 = unsafe { &*out[0] };
+        let m1 = unsafe { &*out[1] };
+        assert_eq!(m0.flags, SEND_RELIABLE);
+        assert_eq!(m1.flags, 0);
+        unsafe {
+            (m0.release.unwrap())(out[0]);
+            (m1.release.unwrap())(out[1]);
+        }
+
+        // Closing with reason 0 normalizes to END_APP_GENERIC on the peer.
+        assert!(close_conn(
+            &mut crate::steam::lock_sdk(&STATE.inner, "steam.gns.s"),
+            a,
+            0,
+            ""
+        ));
+        {
+            let s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
+            assert_eq!(s.conns[&b].state, CLOSED_BY_PEER);
+            assert_eq!(s.conns[&b].end_reason, END_APP_GENERIC);
+        }
+        // ConfigureConnectionLanes rejects closed connections with INVALID_STATE.
+        assert_eq!(
+            unsafe { configure_lanes(0, b, 2, std::ptr::null(), std::ptr::null()) },
+            INVALID_STATE
+        );
+        assert!(close_conn(
+            &mut crate::steam::lock_sdk(&STATE.inner, "steam.gns.s"),
+            b,
+            0,
+            ""
+        ));
+        flush();
+    }
+
+    #[test]
+    fn configure_lanes_rejects_reducing_lane_count() {
+        let (mut a, mut b) = (0u32, 0u32);
+        assert!(
+            unsafe {
+                create_socket_pair(0, &mut a, &mut b, false, std::ptr::null(), std::ptr::null())
+            } != 0
+        );
+        assert_eq!(
+            unsafe { configure_lanes(0, a, 4, std::ptr::null(), std::ptr::null()) },
+            OK
+        );
+        assert_eq!(
+            unsafe { configure_lanes(0, a, 2, std::ptr::null(), std::ptr::null()) },
+            INVALID_PARAM
+        );
+        assert_eq!(
+            unsafe { configure_lanes(0, a, 4, std::ptr::null(), std::ptr::null()) },
+            OK
+        );
+        assert!(close_conn(
+            &mut crate::steam::lock_sdk(&STATE.inner, "steam.gns.s"),
+            a,
+            0,
+            ""
+        ));
+        assert!(close_conn(
+            &mut crate::steam::lock_sdk(&STATE.inner, "steam.gns.s"),
+            b,
+            0,
+            ""
+        ));
+        flush();
+    }
+
+    #[test]
+    fn connection_user_data_option_applies_at_creation_and_set_config_value() {
+        let port = 43544u16;
+        let listen_opt = ConfigValue {
+            value: CONFIG_USER_DATA,
+            kind: CONFIG_INT64,
+            data: 777i64 as u64,
+        };
+        let addr = ip_addr(
+            Some(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)),
+            port,
+        );
+        let lh = unsafe { create_listen_ip(0, &addr, 1, &listen_opt) };
+        let client_opt = ConfigValue {
+            value: CONFIG_USER_DATA,
+            kind: CONFIG_INT64,
+            data: 4242i64 as u64,
+        };
+        let hc = unsafe { connect_ip(0, &addr, 1, &client_opt) };
+        let hs = {
+            let s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
+            assert_eq!(s.conns[&hc].user_data, 4242);
+            let hs = s.conns[&hc].pair.expect("loopback server handle");
+            assert_eq!(s.conns[&hs].user_data, 777);
+            assert!(
+                s.pending
+                    .iter()
+                    .any(|(_, ev, _)| ev.conn == hc && ev.info.user_data == 4242),
+                "initial Connecting callback carries pOptions user_data"
+            );
+            assert!(
+                s.pending
+                    .iter()
+                    .any(|(_, ev, _)| ev.conn == hs && ev.info.user_data == 777),
+                "incoming Connecting callback inherits listen user_data"
+            );
+            hs
+        };
+
+        // SetConfigValue updates connection user_data and rejects clearing (null) at conn scope.
+        let updated = 9001i64;
+        assert_eq!(
+            unsafe {
+                set_config_value(
+                    0,
+                    CONFIG_USER_DATA,
+                    SCOPE_CONNECTION,
+                    hc as isize,
+                    CONFIG_INT64,
+                    &updated as *const i64 as *const u8,
+                )
+            },
+            1
+        );
+        assert_eq!(unsafe { get_user_data(0, hc) }, 9001);
+        assert_eq!(
+            unsafe {
+                set_config_value(
+                    0,
+                    CONFIG_USER_DATA,
+                    SCOPE_CONNECTION,
+                    hc as isize,
+                    CONFIG_INT64,
+                    std::ptr::null(),
+                )
+            },
+            0
+        );
+
+        assert!(close_conn(
+            &mut crate::steam::lock_sdk(&STATE.inner, "steam.gns.s"),
+            hc,
+            0,
+            ""
+        ));
+        assert!(close_conn(
+            &mut crate::steam::lock_sdk(&STATE.inner, "steam.gns.s"),
+            hs,
+            0,
+            ""
+        ));
+        crate::steam::lock_sdk(&STATE.inner, "steam.gns.s")
+            .listens
+            .remove(&lh);
         flush();
     }
 }
