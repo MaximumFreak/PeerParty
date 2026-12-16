@@ -9,12 +9,12 @@ use std::sync::LazyLock;
 
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Networking::WinSock::{
-    __WSAFDIsSet, FD_SET, SOCKADDR, SOCKET, TIMEVAL, WSABUF, WSACleanup, WSACloseEvent,
-    WSACreateEvent, WSADATA, WSAEVENT, WSAEventSelect, WSAGetLastError, WSAGetOverlappedResult,
-    WSARecv, WSARecvFrom, WSAResetEvent, WSASend, WSASendTo, WSASetEvent, WSASetLastError,
-    WSAStartup, WSAWaitForMultipleEvents, accept, bind, closesocket, connect, getpeername,
-    getsockname, getsockopt, htonl, htons, inet_addr, ioctlsocket, listen, ntohl, ntohs, recv,
-    recvfrom, select, send, sendto, setsockopt, shutdown, socket,
+    __WSAFDIsSet, FD_SET, IPPROTO_TCP, IPPROTO_UDP, SOCK_STREAM, SOCKADDR, SOCKET, TIMEVAL, WSABUF,
+    WSACleanup, WSACloseEvent, WSACreateEvent, WSADATA, WSAEVENT, WSAEventSelect, WSAGetLastError,
+    WSAGetOverlappedResult, WSARecv, WSARecvFrom, WSAResetEvent, WSASend, WSASendTo, WSASetEvent,
+    WSASetLastError, WSAStartup, WSAWaitForMultipleEvents, accept, bind, closesocket, connect,
+    getpeername, getsockname, getsockopt, htonl, htons, inet_addr, ioctlsocket, listen, ntohl,
+    ntohs, recv, recvfrom, select, send, sendto, setsockopt, shutdown, socket,
 };
 use windows_sys::Win32::Security::Cryptography::BCryptGenRandom;
 
@@ -180,9 +180,23 @@ winsock_forward! {
     xsocket_htons(v: u16) -> u16 => htons;
 }
 
+crate::sys::ffi::ffi_fn! {
+    pub unsafe extern "system" fn xsocket_create(af: i32, ty: i32, proto: i32) -> SOCKET {
+        const IPPROTO_VDP: i32 = 254;
+        let (ty, proto) = if ty == 0 && proto == 0 {
+            (SOCK_STREAM, IPPROTO_TCP)
+        } else if proto == IPPROTO_VDP {
+            (ty, IPPROTO_UDP)
+        } else {
+            (ty, proto)
+        };
+        let _g = crate::net::vlan::GameCallerGuard::enter();
+        unsafe { socket(af, ty, proto) }
+    }
+}
+
 winsock_forward! {
     guarded;
-    xsocket_create(af: i32, ty: i32, proto: i32) -> SOCKET => socket;
     xsocket_close(s: SOCKET) -> i32 => closesocket;
     xsocket_ioctl(s: SOCKET, cmd: i32, argp: *mut u32) -> i32 => ioctlsocket;
     xsocket_bind(s: SOCKET, name: *const SOCKADDR, namelen: i32) -> i32 => bind;
@@ -234,9 +248,8 @@ stub_ret! {
     pub xnet_get_connect_status(_ina: u32) -> u32 => XNET_CONNECT_STATUS_CONNECTED;
     pub xnet_qos_listen(_pxnkid: *const c_void, _pb: *const u8, _cb: u32, _bits_per_sec: u32, _flags: u32) -> i32 => 0;
     pub xnet_dns_release(_dns: *mut c_void) -> i32 => 0;
-    pub xnet_get_ethernet_link_status() -> u32 => 0x0001 | 0x0002 | 0x0004; // active + 100mbps + full duplex
+    pub xnet_get_ethernet_link_status() -> u32 => 0x0001 | 0x0002 | 0x0008; // active + 100mbps + full duplex
     pub xnotify_position_ui(_pos: u32) => ();
-    pub xlive_input(_p_input: *mut c_void) -> i32 => 0;
     pub xlive_uninitialize() -> i32 => 0;
     pub xlive_on_create_device(_d3d: *mut c_void, _pp: *mut c_void) -> i32 => 0;
     pub xlive_on_reset_device(_pp: *mut c_void) -> i32 => 0;
@@ -438,6 +451,17 @@ crate::sys::ffi::ffi_fn! {
 }
 
 crate::sys::ffi::ffi_fn! {
+    pub unsafe extern "system" fn xlive_input(p_input: *mut c_void) -> i32 {
+        if p_input.is_null() {
+            return 0x8000_4003u32 as i32; // E_POINTER
+        }
+        // XLIVE_INPUT_INFO (32-bit): +20 is BOOL fHandled.
+        unsafe { p_input.cast::<u8>().add(20).cast::<i32>().write_unaligned(0) };
+        0
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
     pub unsafe extern "system" fn xlive_render() -> i32 {
         state::poll_lan_events();
         0
@@ -602,9 +626,13 @@ crate::sys::ffi::ffi_fn! {
         in_size: u32,
         out_buf: *mut u8,
         out_size: *mut u32,
-        _ctx: *mut c_void,
+        out_ctx: *mut usize,
     ) -> i32 {
-        unsafe { xlive_protect_data(in_buf, in_size, out_buf, out_size, std::ptr::null_mut()) }
+        let hr = unsafe {
+            xlive_protect_data(in_buf, in_size, out_buf, out_size, std::ptr::null_mut())
+        };
+        unsafe { write_opt(out_ctx, if hr == 0 { 0x4746_9001 } else { 0 }) };
+        hr
     }
 }
 
@@ -899,11 +927,22 @@ crate::sys::ffi::ffi_fn! {
         results: *mut u8,
         ov: *mut c_void,
     ) -> u32 {
-        let Some(needed) = (count as usize).checked_mul(4).and_then(|n| n.checked_add(8)) else {
+        // Packed 32-bit STRING_VERIFY_RESPONSE (6 bytes): +0 u16 wNumStrings, +2 u32 pStringResult.
+        let Some(needed) = (count as usize).checked_mul(4).and_then(|n| n.checked_add(6)) else {
             return ERROR_INVALID_PARAMETER;
         };
-        if !results.is_null() && (cb_res as usize) >= needed {
-            unsafe { std::ptr::write_bytes(results, 0, needed) };
+        if results.is_null() || (cb_res as usize) < needed {
+            return ERROR_INSUFFICIENT_BUFFER;
+        }
+        unsafe {
+            std::ptr::write_bytes(results, 0, needed);
+            results
+                .cast::<u16>()
+                .write_unaligned(count.min(u16::MAX as u32) as u16);
+            results
+                .add(2)
+                .cast::<u32>()
+                .write_unaligned(results.add(6) as usize as u32);
         }
         unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) }
     }
@@ -1321,6 +1360,97 @@ mod tests {
         assert_eq!(rc, ERROR_NO_MORE_FILES);
         assert_eq!(&buf[..12], &[0u8; 12]);
         assert_eq!(&buf[12..], &[0xAAu8; 4]);
+    }
+
+    #[test]
+    fn ethernet_link_input_unprotect_and_string_verify_abi() {
+        // ACTIVE | 100MBPS | FULL_DUPLEX (not 10MBPS).
+        assert_eq!(
+            unsafe { xnet_get_ethernet_link_status() },
+            0x0001 | 0x0002 | 0x0008
+        );
+
+        // XLiveInput rejects null with E_POINTER and clears fHandled (+20).
+        assert_eq!(
+            unsafe { xlive_input(std::ptr::null_mut()) },
+            0x8000_4003u32 as i32
+        );
+        let mut input = [0x1122_3344u32; 7];
+        assert_eq!(unsafe { xlive_input(input.as_mut_ptr().cast()) }, 0);
+        assert_eq!(input[4], 0x1122_3344);
+        assert_eq!(input[5], 0);
+        assert_eq!(input[6], 0x1122_3344);
+
+        // XLiveUnprotectData writes context handle on success, 0 on insufficient buffer.
+        let src = *b"abcd";
+        let mut dst = [0u8; 4];
+        let mut out_len = 0u32;
+        let mut ctx = 0xDEADusize;
+        assert_eq!(
+            unsafe {
+                xlive_unprotect_data(
+                    src.as_ptr(),
+                    src.len() as u32,
+                    dst.as_mut_ptr(),
+                    &mut out_len,
+                    &mut ctx,
+                )
+            },
+            HRESULT_INSUFFICIENT_BUFFER as i32
+        );
+        assert_eq!(ctx, 0);
+        assert_eq!(out_len, 4);
+        assert_eq!(
+            unsafe {
+                xlive_unprotect_data(
+                    src.as_ptr(),
+                    src.len() as u32,
+                    dst.as_mut_ptr(),
+                    &mut out_len,
+                    &mut ctx,
+                )
+            },
+            0
+        );
+        assert_eq!(ctx, 0x4746_9001);
+        assert_eq!(&dst, b"abcd");
+
+        // XStringVerify uses packed 6-byte STRING_VERIFY_RESPONSE + count * 4 HRESULTs.
+        let mut small = [0u8; 10];
+        assert_eq!(
+            unsafe {
+                xstring_verify(
+                    0,
+                    std::ptr::null(),
+                    2,
+                    std::ptr::null(),
+                    small.len() as u32,
+                    small.as_mut_ptr(),
+                    std::ptr::null_mut(),
+                )
+            },
+            ERROR_INSUFFICIENT_BUFFER
+        );
+        let mut buf = [0xCCu8; 18];
+        assert_eq!(
+            unsafe {
+                xstring_verify(
+                    0,
+                    std::ptr::null(),
+                    2,
+                    std::ptr::null(),
+                    14,
+                    buf.as_mut_ptr(),
+                    std::ptr::null_mut(),
+                )
+            },
+            ERROR_SUCCESS
+        );
+        assert_eq!(u16::from_le_bytes([buf[0], buf[1]]), 2);
+        let ptr_field = u32::from_le_bytes([buf[2], buf[3], buf[4], buf[5]]);
+        assert_eq!(ptr_field, (unsafe { buf.as_ptr().add(6) }) as usize as u32);
+        assert_eq!(&buf[6..14], &[0u8; 8]);
+        assert_eq!(&buf[14..18], &[0xCC; 4]);
     }
 
     #[test]
