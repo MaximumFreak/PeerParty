@@ -383,6 +383,22 @@ crate::sys::ffi::ffi_fn! {
             // WM_NCACTIVATE's answer lets the frame go inactive: TRUE, as if drawn.
             return isize::from(m == WM_NCACTIVATE);
         }
+        if m == WM_CAPTURECHANGED
+            && should_suppress_capture_changed(
+                m,
+                l,
+                is_our_window(l),
+                STATE.focus_spoof.load(Ordering::Relaxed),
+            )
+        {
+            crate::log_throttled!(1, |_| {
+                log!(
+                    "window: suppressed external WM_CAPTURECHANGED (new capture 0x{:x})",
+                    l as usize
+                );
+            });
+            return 0;
+        }
         struct ForwardingGuard((usize, u32, usize, isize));
         impl Drop for ForwardingGuard {
             fn drop(&mut self) {
@@ -643,6 +659,20 @@ pub fn should_suppress_focus_loss(msg: u32, wparam: usize, focus_spoof: bool) ->
         WM_NCACTIVATE => wparam == 0,
         _ => false,
     }
+}
+
+/// Pure helper: whether a `WM_CAPTURECHANGED` message (`lparam` = window gaining capture,
+/// `0` if none) should be suppressed while `focus_spoof` is active. Suppresses only
+/// capture transfers to another process's window (e.g. the split-screen compositor taking
+/// foreground), leaving in-process `ReleaseCapture()` (`lparam == 0`) and transfers
+/// between the game's own windows untouched.
+pub fn should_suppress_capture_changed(
+    msg: u32,
+    lparam: isize,
+    lparam_is_ours: bool,
+    focus_spoof: bool,
+) -> bool {
+    focus_spoof && msg == WM_CAPTURECHANGED && lparam != 0 && !lparam_is_ours
 }
 
 /// Pure helper: chooses the returned HWND for `GetForegroundWindow` / `GetActiveWindow` /
