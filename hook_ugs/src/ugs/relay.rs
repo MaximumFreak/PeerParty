@@ -576,7 +576,10 @@ fn relay() -> Option<&'static Running> {
                 return None;
             }
         };
-        peerparty_core::own::udp(port).forever();
+        // Do NOT register `port` with `peerparty_core::own::udp`: `Forwarder::for_peer`
+        // refuses all tunneled traffic to `own` ports (`Refused::Own`), which would block
+        // remote internet peers reaching this relay via the host's `198.18.0.0/15` stand-in.
+        // Outbound sends from this socket already bypass `vlan`/`ipfwd` via `caller_is_peerparty()`.
         let running: &'static Running = Box::leak(Box::new(Running {
             port,
             server: Mutex::new("ugs.relay.server", Server::default()),
@@ -1613,5 +1616,14 @@ mod tests {
             Some(stand_in)
         );
         assert_eq!(resolve_join_ip(false, false, None), None);
+    }
+
+    #[test]
+    fn relay_port_is_not_held_as_own_for_internet_forwarding() {
+        let r = relay().expect("ugs relay server should bind");
+        assert!(
+            !peerparty_core::own::is_held(false, r.port),
+            "UGS Relay UDP port must stay reachable by Forwarder for remote internet peers"
+        );
     }
 }
