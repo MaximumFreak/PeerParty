@@ -8,15 +8,14 @@
 //! `Library` ? `Players` ? `Settings` | `Layout` ? `Inputs` ? `Performance`
 //! plus live status pills, bottom hint bar, and `? Resume`.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, Key, Modifiers, Pos2, Rect, pos2, vec2};
 use peerparty_protocol::session::PaneSlot;
 
-pub use embedded::{
-    EmbeddedApp, EmbeddedCommand, EmbeddedInput, EmbeddedLibraryOutcome, EmbeddedModalState,
-    NoopEmbeddedApp, SnackTone, SwitchGameRequest,
-};
+use backend::{LauncherBackend, NoopLauncherBackend};
+use desktop::{DesktopSlot, DesktopState};
 pub use idle::{
     IdleBottomBarState, IdlePendingLaunch, IdleShortcutResult, IdleTopBarOutput, IdleTopBarState,
 };
@@ -120,8 +119,9 @@ struct SnapBack {
     started_at: Instant,
 }
 
+pub mod backend;
 mod chrome;
-mod embedded;
+pub mod desktop;
 mod geometry;
 #[cfg(windows)]
 pub use geometry::vk_to_key;
@@ -136,13 +136,13 @@ mod players_rows;
 #[cfg(test)]
 mod tests;
 mod tick;
-mod types;
+pub mod types;
 
 pub use geometry::map_slot_to_stage;
 pub use geometry::{compute_stage_rect, compute_stage_rect_for_aspect};
 pub use types::{
-    PaneVisualState, ShellAction, ShellInviteRow, ShellMode, ShellPlayerRow, ShellSessionView,
-    ShellTab,
+    LibraryPanelOutcome, PaneVisualState, ShellAction, ShellInviteRow, ShellMode, ShellPlayerRow,
+    ShellSessionView, ShellTab, SnackTone, SwitchGameRequest,
 };
 
 use inputs::{owner_of_device, step_target_pane};
@@ -322,9 +322,9 @@ struct RenderCache {
 
 /// `Send`-safe Idle-mode [`ShellUi`] without a session [`LayoutStudio`] (which owns
 /// platform-specific preview window handles on Windows).
-pub type IdleShellUi = ShellUi<NoopEmbeddedApp, ()>;
+pub type IdleShellUi = ShellUi<()>;
 
-pub struct ShellUi<A: EmbeddedApp = NoopEmbeddedApp, S = LayoutStudio> {
+pub struct ShellUi<S = LayoutStudio> {
     pub active: bool,
     pub tab: ShellTab,
     pub(crate) mode: ShellMode,
@@ -337,9 +337,10 @@ pub struct ShellUi<A: EmbeddedApp = NoopEmbeddedApp, S = LayoutStudio> {
     animations: bool,
     haptics: bool,
     pub studio: S,
-    /// The unified PeerParty launcher `App` (handed in from `shell_win.rs` or lazily
-    /// constructed for CLI launches) providing the full Library, Play Together, and Settings.
-    app: Option<Box<A>>,
+    /// Narrow backend boundary for OS/library/update/SteamOS operations.
+    backend: Arc<dyn LauncherBackend>,
+    /// Unified desktop/embedded state (`Owned` in Idle/CLI mode, `Shared` during in-process sessions).
+    desktop: DesktopSlot,
     ctx: egui::Context,
     #[cfg_attr(windows, allow(dead_code))]
     render: render::Renderer,
@@ -363,14 +364,14 @@ pub struct ShellUi<A: EmbeddedApp = NoopEmbeddedApp, S = LayoutStudio> {
     cache: RenderCache,
 }
 
-impl<A: EmbeddedApp> Default for ShellUi<A> {
-    fn default() -> ShellUi<A> {
+impl Default for ShellUi {
+    fn default() -> ShellUi {
         ShellUi::new(true)
     }
 }
 
-impl<A: crate::embedded::EmbeddedApp, S> ShellUi<A, S> {
-    pub(crate) fn new_with_studio(studio: S) -> ShellUi<A, S> {
+impl<S> ShellUi<S> {
+    pub(crate) fn new_with_studio(studio: S, backend: Arc<dyn LauncherBackend>) -> ShellUi<S> {
         let now = Instant::now();
         ShellUi {
             active: false,
@@ -383,7 +384,8 @@ impl<A: crate::embedded::EmbeddedApp, S> ShellUi<A, S> {
             animations: true,
             haptics: true,
             studio,
-            app: None,
+            backend,
+            desktop: DesktopSlot::Empty,
             ctx: egui::Context::default(),
             render: render::Renderer::transparent(),
             fonts: false,
@@ -475,18 +477,26 @@ impl<A: crate::embedded::EmbeddedApp, S> ShellUi<A, S> {
         if self.fonts {
             return;
         }
-        A::install_image_loaders(&self.ctx);
+        self.backend.install_image_loaders(&self.ctx);
         theme::install_fonts(&self.ctx);
         theme::apply(&self.ctx);
         self.fonts = true;
     }
 
-    fn ensure_app(&mut self) -> &mut A {
+    pub(crate) fn with_desktop_ref<R>(&self, f: impl FnOnce(&DesktopState) -> R) -> Option<R> {
+        self.desktop.with_ref(f)
+    }
+
+    pub(crate) fn with_desktop_mut<R>(
+        &mut self,
+        f: impl FnOnce(&mut DesktopState) -> R,
+    ) -> Option<R> {
+        self.desktop.with_mut(f)
+    }
+
+    pub(crate) fn ensure_desktop_with<R>(&mut self, f: impl FnOnce(&mut DesktopState) -> R) -> R {
         self.ensure_fonts();
-        if self.app.is_none() {
-            self.app = Some(Box::new(A::new_embedded(self.ctx.clone())));
-        }
-        self.app.as_mut().expect("embedded app initialized")
+        self.desktop.ensure_with(&self.ctx, &self.backend, f)
     }
 
     fn clear_inputs_interaction(&mut self) {
@@ -542,8 +552,7 @@ impl<A: crate::embedded::EmbeddedApp, S> ShellUi<A, S> {
     /// first interactive control inside the active side panel rather than the top bar.
     fn arm_panel_focus(&mut self) {
         if matches!(self.tab, ShellTab::Library | ShellTab::Settings) {
-            self.ensure_app()
-                .embedded_command(EmbeddedCommand::RequestFocus);
+            self.ensure_desktop_with(|d| d.request_embedded_focus());
             self.focus_panel = false;
         } else {
             self.focus_panel = self.tab != ShellTab::Layout;
@@ -551,34 +560,36 @@ impl<A: crate::embedded::EmbeddedApp, S> ShellUi<A, S> {
     }
 }
 
-impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
-    pub fn new(_has_library: bool) -> ShellUi<A> {
-        Self::new_with_studio(LayoutStudio::new())
+impl ShellUi {
+    pub fn new(_has_library: bool) -> ShellUi {
+        Self::new_with_studio(LayoutStudio::new(), Arc::new(NoopLauncherBackend))
     }
 
-    /// Attaches the live launcher `App` handed in from the desktop GPU shell.
-    pub fn set_app(&mut self, mut app: Box<A>) {
+    pub fn new_with_backend(backend: Arc<dyn LauncherBackend>) -> ShellUi {
+        Self::new_with_studio(LayoutStudio::new(), backend)
+    }
+
+    /// Attaches a live [`DesktopSlot`] handed in from the desktop GPU shell.
+    pub fn set_desktop_slot(&mut self, mut slot: DesktopSlot) {
         self.ensure_fonts();
-        app.attach_embedded(self.ctx.clone(), true);
-        self.app = Some(app);
+        let ctx = self.ctx.clone();
+        slot.with_mut(|d| d.attach_embedded(ctx, true));
+        self.desktop = slot;
         self.cache.has_rendered_frame = false;
     }
 
-    /// Takes back the embedded `App` when the session ends so the desktop shell resumes with
-    /// the exact same library, settings, and selection.
-    pub fn take_app(&mut self) -> Option<Box<A>> {
-        let mut app = self.app.take()?;
-        app.detach_embedded();
-        Some(app)
+    /// Detaches the active [`DesktopSlot`] when the session ends so the desktop shell
+    /// resumes with the exact same library, settings, and selection.
+    pub fn detach_desktop(&mut self) {
+        self.desktop.with_mut(|d| d.detach_embedded());
+        self.desktop = DesktopSlot::Empty;
     }
 
-    /// Keeps embedded `App` preferences synchronized when `SessionHost` updates `Prefs`.
+    /// Keeps embedded [`DesktopState`] preferences synchronized when `SessionHost` updates `Prefs`.
     pub fn sync_prefs(&mut self, prefs: &Prefs) {
         self.animations = prefs.effects;
         self.haptics = prefs.haptics;
-        if let Some(app) = self.app.as_mut() {
-            app.sync_prefs_from_host(prefs);
-        }
+        self.with_desktop_mut(|d| d.sync_prefs_from_host(prefs));
         self.cache.dirty = true;
     }
 
@@ -599,18 +610,16 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
 
     /// True while the embedded Library's Input Stage modal is open (needs live `InputHub` devices).
     pub fn input_stage_open(&self) -> bool {
-        self.app
-            .as_ref()
-            .is_some_and(|a| a.embedded_modal_state().input_stage_open)
+        self.with_desktop_ref(|d| d.has_input_stage_open())
+            .unwrap_or(false)
     }
 
     /// True while the embedded Library's Input Stage modal is open and allows right-stick scrolling.
     pub(crate) fn input_stage_allows_scroll(&self) -> bool {
         self.tab == ShellTab::Library
             && self
-                .app
-                .as_ref()
-                .is_some_and(|a| a.embedded_modal_state().input_stage_allows_scroll)
+                .with_desktop_ref(|d| d.input_stage_allows_scroll())
+                .unwrap_or(false)
     }
 
     /// Configures whether the OS hardware cursor is driving the shell pointer on Windows,
@@ -843,9 +852,7 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
         }
         *esc_handled = true;
         if modal_open {
-            if let Some(app) = self.app.as_mut() {
-                app.dismiss_embedded_modal();
-            }
+            self.with_desktop_mut(|d| d.dismiss_embedded_modal());
         } else if popup_open {
             events.push(egui::Event::Key {
                 key: Key::Escape,
@@ -1184,12 +1191,11 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
         self.focus_panel = false;
         self.input.pad_repeat.reset();
         self.input.pad_scroll_y = 0.0;
-        if let Some(app) = self.app.as_mut() {
-            app.sync_embedded_input(EmbeddedInput {
-                pad_mode: self.input.last_nav_was_pad,
-                pad_scroll_y: 0.0,
-            });
-        }
+        let pad_mode = self.input.last_nav_was_pad;
+        self.with_desktop_mut(|d| {
+            d.set_embedded_pad_mode(pad_mode);
+            d.set_embedded_pad_scroll(0.0);
+        });
         self.anim_at = Instant::now();
         if !self.animations {
             self.stage_t = 0.0;
@@ -1229,12 +1235,10 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
         self.cache.last_stage_px = None;
         self.input.pad_repeat.reset();
         self.input.pad_scroll_y = 0.0;
-        if let Some(app) = self.app.as_mut() {
-            app.sync_embedded_input(EmbeddedInput {
-                pad_mode: last_pad_mode,
-                pad_scroll_y: 0.0,
-            });
-        }
+        self.with_desktop_mut(|d| {
+            d.set_embedded_pad_mode(last_pad_mode);
+            d.set_embedded_pad_scroll(0.0);
+        });
         self.studio.close();
     }
 
@@ -1253,9 +1257,7 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
     /// returns to zero the instant gameplay resumes or the user leaves Library.
     pub fn forget_cached_images(&mut self) {
         self.ctx.forget_all_images();
-        if let Some(app) = self.app.as_mut() {
-            app.embedded_command(EmbeddedCommand::ClearCachedTextures);
-        }
+        self.with_desktop_mut(|d| d.clear_cached_textures());
     }
 
     /// Advances the zoom animation clock and smooth tab-to-tab stage glide, returning

@@ -19,7 +19,7 @@ const COL_GPU: Color32 = Color32::from_rgb(245, 182, 72);
 const COL_VRAM: Color32 = Color32::from_rgb(80, 212, 232);
 const COL_CPU: Color32 = Color32::from_rgb(112, 178, 255);
 
-impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
+impl ShellUi {
     pub(super) fn draw_performance_panel(
         &mut self,
         ui: &mut egui::Ui,

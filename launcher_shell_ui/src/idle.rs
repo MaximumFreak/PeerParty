@@ -4,13 +4,17 @@
 //! so out-of-game and in-game share ONE top bar, ONE bottom hint bar, ONE toast/snack
 //! renderer, ONE tab transition engine, and ONE pointer/pad mode state machine.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, Key, Margin, Rect, Sense, vec2};
 
-use crate::embedded::{EmbeddedApp, SnackTone};
+use crate::backend::{LauncherBackend, NoopLauncherBackend};
+use crate::desktop::{DesktopSlot, DesktopState};
+use crate::types::SnackTone;
 use crate::{ShellMode, ShellTab, ShellUi};
 use peerparty_launcher_input::pad::Style;
+use peerparty_launcher_rt::store::Settings;
 use peerparty_launcher_rt::t;
 use peerparty_launcher_ui_kit::icons::{self, Glyph, Icon};
 use peerparty_launcher_ui_kit::nav;
@@ -20,23 +24,23 @@ use peerparty_launcher_ui_kit::theme::{self, ACCENT, BAD, GOOD, TEXT2, WARN};
 use peerparty_launcher_ui_kit::widgets;
 
 /// Pending staggered non-split game launch shown in the Idle top bar.
-pub struct IdlePendingLaunch<'a> {
-    pub key: &'a str,
-    pub name: &'a str,
+pub struct IdlePendingLaunch {
+    pub key: String,
+    pub name: String,
     pub player: u8,
     pub secs_left: u64,
 }
 
 /// Snapshot of launcher state needed to render the unified Idle-mode top bar.
-pub struct IdleTopBarState<'a> {
+pub struct IdleTopBarState {
     pub library_count: usize,
     pub pad_mode: bool,
     pub pad_style: Style,
     pub pad_count: usize,
     pub pad_tooltip: String,
-    pub room_summary: &'a str,
+    pub room_summary: String,
     pub room_dot: Option<Color32>,
-    pub version_tag: &'a str,
+    pub version_tag: String,
     pub custom_chrome: bool,
     pub maximized: bool,
     pub embedded_live_session: bool,
@@ -44,7 +48,7 @@ pub struct IdleTopBarState<'a> {
     pub confirm_close: bool,
     pub focus_close_cancel: bool,
     pub close_hold_progress: f32,
-    pub pending_launch: Option<IdlePendingLaunch<'a>>,
+    pub pending_launch: Option<IdlePendingLaunch>,
 }
 
 /// Actions and widget metadata emitted by [`ShellUi::draw_idle_top_bar`].
@@ -66,12 +70,12 @@ pub struct IdleTopBarOutput {
 
 /// Snapshot of launcher state needed to render the unified Idle-mode bottom hint bar.
 #[allow(clippy::struct_excessive_bools)]
-pub struct IdleBottomBarState<'a> {
+pub struct IdleBottomBarState {
     pub pad_mode: bool,
     pub pad_style: Style,
     pub visible_count: usize,
     pub scanning: bool,
-    pub version_tag: &'a str,
+    pub version_tag: String,
     pub has_selected_game: bool,
     pub search_non_empty: bool,
     pub in_grid: bool,
@@ -95,10 +99,13 @@ pub struct IdleShortcutResult {
     pub esc_pressed: bool,
 }
 
-impl<A: EmbeddedApp> ShellUi<A> {
+impl ShellUi {
     /// Creates a unified shell starting in [`ShellMode::Idle`] on [`ShellTab::Library`].
-    pub fn new_idle() -> ShellUi<A> {
-        Self::init_idle(peerparty_launcher_layout::LayoutStudio::new())
+    pub fn new_idle() -> ShellUi {
+        Self::init_idle(
+            peerparty_launcher_layout::LayoutStudio::new(),
+            Arc::new(NoopLauncherBackend),
+        )
     }
 
     /// Transitions from [`ShellMode::Session`] back to [`ShellMode::Idle`], resetting
@@ -119,13 +126,63 @@ impl<A: EmbeddedApp> ShellUi<A> {
 impl crate::IdleShellUi {
     /// Creates a `Send`-safe desktop Idle-mode shell (without a session `LayoutStudio`).
     pub fn new_desktop() -> Self {
-        Self::init_idle(())
+        Self::init_idle((), Arc::new(NoopLauncherBackend))
+    }
+
+    /// Creates a `Send`-safe desktop Idle-mode shell owning a live [`DesktopState`].
+    pub fn new_desktop_with(
+        ctx: egui::Context,
+        settings: Settings,
+        backend: Arc<dyn LauncherBackend>,
+    ) -> Self {
+        Self::new_desktop_with_scan(ctx, settings, true, backend)
+    }
+
+    /// Creates a `Send`-safe desktop Idle-mode shell with configurable initial library scan.
+    pub fn new_desktop_with_scan(
+        ctx: egui::Context,
+        settings: Settings,
+        scan: bool,
+        backend: Arc<dyn LauncherBackend>,
+    ) -> Self {
+        let mut s = Self::init_idle((), Arc::clone(&backend));
+        s.ctx = ctx.clone();
+        s.desktop = DesktopSlot::Owned(Box::new(DesktopState::with(ctx, settings, scan, backend)));
+        s
+    }
+
+    pub fn desktop(&self) -> &DesktopState {
+        match &self.desktop {
+            DesktopSlot::Owned(d) => d,
+            _ => unreachable!("IdleShellUi always owns DesktopState while active"),
+        }
+    }
+
+    pub fn desktop_mut(&mut self) -> &mut DesktopState {
+        match &mut self.desktop {
+            DesktopSlot::Owned(d) => d,
+            _ => unreachable!("IdleShellUi always owns DesktopState while active"),
+        }
+    }
+
+    pub fn take_desktop(&mut self) -> Option<Box<DesktopState>> {
+        match std::mem::take(&mut self.desktop) {
+            DesktopSlot::Owned(d) => Some(d),
+            other => {
+                self.desktop = other;
+                None
+            }
+        }
+    }
+
+    pub fn put_desktop(&mut self, d: Box<DesktopState>) {
+        self.desktop = DesktopSlot::Owned(d);
     }
 }
 
-impl<A: EmbeddedApp, S> ShellUi<A, S> {
-    pub(crate) fn init_idle(studio: S) -> Self {
-        let mut s = Self::new_with_studio(studio);
+impl<S> ShellUi<S> {
+    pub(crate) fn init_idle(studio: S, backend: Arc<dyn LauncherBackend>) -> Self {
+        let mut s = Self::new_with_studio(studio, backend);
         s.mode = ShellMode::Idle;
         s.tab = ShellTab::Library;
         s.active = true;
@@ -328,9 +385,11 @@ impl<A: EmbeddedApp, S> ShellUi<A, S> {
     }
 
     /// Unified SteamOS on-screen keyboard trigger with 600 ms debounce using an explicit
-    /// `on_steamos` flag (so callers owning `SteamOsState` stay in sync with `can_open_osk_for`).
-    /// Returns `true` when OSK mode is active so callers suppress `Key::Enter` unfocus.
-    pub fn trigger_osk_for(&mut self, pad_mode: bool, on_steamos: bool) -> bool {
+    pub fn trigger_osk_for_state(
+        osk_last_at: &mut Option<Instant>,
+        pad_mode: bool,
+        on_steamos: bool,
+    ) -> bool {
         #[cfg(unix)]
         let in_gamescope = peerparty_launcher_rt::linux_display::in_gamescope();
         #[cfg(not(unix))]
@@ -344,15 +403,19 @@ impl<A: EmbeddedApp, S> ShellUi<A, S> {
             return false;
         }
         let now = Instant::now();
-        if self
-            .input
-            .osk_last_at
+        if osk_last_at
             .is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_millis(600))
         {
-            self.input.osk_last_at = Some(now);
+            *osk_last_at = Some(now);
             peerparty_launcher_rt::steamos::open_steam_keyboard(in_gamescope);
         }
         true
+    }
+
+    /// `on_steamos` flag (so callers owning `SteamOsState` stay in sync with `can_open_osk_for`).
+    /// Returns `true` when OSK mode is active so callers suppress `Key::Enter` unfocus.
+    pub fn trigger_osk_for(&mut self, pad_mode: bool, on_steamos: bool) -> bool {
+        Self::trigger_osk_for_state(&mut self.input.osk_last_at, pad_mode, on_steamos)
     }
 
     /// Unified SteamOS on-screen keyboard trigger with 600 ms debounce.
@@ -400,7 +463,7 @@ impl<A: EmbeddedApp, S> ShellUi<A, S> {
     pub fn draw_idle_top_bar(
         &mut self,
         ui: &mut egui::Ui,
-        state: &IdleTopBarState<'_>,
+        state: &IdleTopBarState,
     ) -> IdleTopBarOutput {
         let mut out = IdleTopBarOutput::default();
         let full = ui.max_rect();
@@ -477,7 +540,7 @@ impl<A: EmbeddedApp, S> ShellUi<A, S> {
 
     fn draw_idle_running_controls(
         ui: &mut egui::Ui,
-        state: &IdleTopBarState<'_>,
+        state: &IdleTopBarState,
         out: &mut IdleTopBarOutput,
     ) {
         if state.running_sessions > 0 {
@@ -576,15 +639,15 @@ impl<A: EmbeddedApp, S> ShellUi<A, S> {
 
     fn draw_idle_status_pills(
         ui: &mut egui::Ui,
-        state: &IdleTopBarState<'_>,
+        state: &IdleTopBarState,
         out: &mut IdleTopBarOutput,
     ) {
         ui.push_id("top-bar-idle-pills", |ui| {
-            let ver_w = shell_chrome::status_pill_width(ui, state.version_tag, false);
+            let ver_w = shell_chrome::status_pill_width(ui, &state.version_tag, false);
             let pad_w = (state.pad_count > 0)
                 .then(|| shell_chrome::gamepad_pill_width(ui, state.pad_count));
             let room_w = (!state.room_summary.is_empty())
-                .then(|| shell_chrome::status_pill_width(ui, state.room_summary, true));
+                .then(|| shell_chrome::status_pill_width(ui, &state.room_summary, true));
             let (show_ver, show_pad, show_room) = shell_chrome::fit_idle_top_bar_pills(
                 ui.available_width(),
                 ver_w,
@@ -593,7 +656,7 @@ impl<A: EmbeddedApp, S> ShellUi<A, S> {
                 ui.spacing().item_spacing.x,
             );
             if show_ver {
-                shell_chrome::status_pill(ui, state.version_tag, None, false);
+                shell_chrome::status_pill(ui, &state.version_tag, None, false);
             }
             if show_pad {
                 let gp = shell_chrome::gamepad_pill(ui, state.pad_count, state.pad_mode);
@@ -605,7 +668,7 @@ impl<A: EmbeddedApp, S> ShellUi<A, S> {
                 ui.push_id("top-bar-room-pill", |ui| {
                     let pill_r = shell_chrome::status_pill(
                         ui,
-                        state.room_summary,
+                        &state.room_summary,
                         state.room_dot.or(Some(ACCENT)),
                         true,
                     );
@@ -619,7 +682,7 @@ impl<A: EmbeddedApp, S> ShellUi<A, S> {
     }
 
     /// Renders the unified Idle-mode 34 px bottom hint bar.
-    pub fn draw_idle_bottom_bar(&self, ui: &mut egui::Ui, state: &IdleBottomBarState<'_>) -> usize {
+    pub fn draw_idle_bottom_bar(&self, ui: &mut egui::Ui, state: &IdleBottomBarState) -> usize {
         let right = if self.tab == ShellTab::Library {
             if state.scanning {
                 t!("library.scanning").to_string()

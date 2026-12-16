@@ -38,7 +38,7 @@ use crate::host::gpu_egui::EguiLayer;
 use crate::platform;
 use crate::t;
 use crate::ui::store::{Settings, WindowPlace};
-use crate::ui::{App, covers, theme};
+use crate::ui::{DesktopState, IdleShellUi, covers, theme};
 
 mod dwm;
 mod morph;
@@ -367,18 +367,16 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
     let (hwnd, icon_big, icon_small) = create_shell_window(&state, couch, settings.window)?;
 
     let mut ctx = make_egui_context(hwnd);
-    let mut app_slot = Some(Box::new(App::new(ctx.clone(), settings)));
-    if let Some(app) = app_slot.as_mut() {
-        app.enable_inprocess_split();
-        if moved {
-            app.say(
-                t!(
-                    "settings.portable_moved",
-                    folder = platform::data_dir().display()
-                ),
-                true,
-            );
-        }
+    let mut shell = IdleShellUi::new_desktop_with(ctx.clone(), settings, crate::ui::backend());
+    shell.desktop_mut().enable_inprocess_split();
+    if moved {
+        shell.desktop_mut().say_public(
+            t!(
+                "settings.portable_moved",
+                folder = platform::data_dir().display()
+            ),
+            true,
+        );
     }
 
     let initial_gpu = Gpu::start(hwnd).ok_or_else(|| {
@@ -412,9 +410,9 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
         }
 
         if active_session.is_none()
-            && let Some(launch) = app_slot.as_mut().and_then(|a| a.take_inprocess_split())
+            && let Some(launch) = shell.desktop_mut().take_inprocess_split()
         {
-            active_session = start_inprocess_session(&env, &ctx, &mut app_slot, launch);
+            active_session = start_inprocess_session(&env, &ctx, &mut shell, launch);
             state.repaint.store(true, Ordering::Release);
             next_repaint = Some(Instant::now());
         }
@@ -425,7 +423,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                 let Some(sess) = active_session.take() else {
                     continue;
                 };
-                if finish_inprocess_session(&env, &mut ctx, &mut app_slot, sess, outcome) {
+                if finish_inprocess_session(&env, &mut ctx, &mut shell, sess, outcome) {
                     break;
                 }
                 next_repaint = Some(Instant::now());
@@ -450,10 +448,6 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
             continue;
         }
 
-        let Some(app) = app_slot.as_mut() else {
-            break;
-        };
-
         if let Some(at) = DELAYED_REPAINT.lock().take() {
             next_repaint = Some(next_repaint.map_or(at, |t| t.min(at)));
         }
@@ -462,7 +456,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
             || state.resized.swap(false, Ordering::AcqRel)
             || due;
         if need_paint && unsafe { IsIconic(hwnd) } == 0 {
-            next_repaint = paint_launcher_frame(&env, &ctx, app, &mut last_place_check);
+            next_repaint = paint_launcher_frame(&env, &ctx, &mut shell, &mut last_place_check);
         } else {
             // Sleep cleanly with 0% CPU until the next Win32 message or egui repaint timer.
             let wait_ms = compute_idle_wait_ms(next_repaint, Instant::now());
@@ -472,7 +466,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
         }
     }
 
-    shutdown_shell_window(hwnd, &state, &mut app_slot, couch, icon_big, icon_small);
+    shutdown_shell_window(hwnd, &state, &mut shell, couch, icon_big, icon_small);
     let _ = PointCheck(POINT { x: 0, y: 0 });
     Ok(())
 }
@@ -482,7 +476,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
 fn paint_launcher_frame(
     env: &SessionEnv<'_>,
     ctx: &egui::Context,
-    app: &mut App,
+    shell: &mut IdleShellUi,
     last_place_check: &mut Instant,
 ) -> Option<Instant> {
     let (cw, ch) = client_size(env.hwnd);
@@ -501,24 +495,29 @@ fn paint_launcher_frame(
         .or_default()
         .native_pixels_per_point = Some(ppp);
 
-    app.set_window_chrome(!env.couch, unsafe { IsZoomed(env.hwnd) != 0 });
-    app.prepare_raw_input(ctx, &mut raw);
-    app.step_logic(ctx);
-    let out = ctx.run_ui(raw, |ui| app.draw_frame(ui));
+    shell
+        .desktop_mut()
+        .set_window_chrome(!env.couch, unsafe { IsZoomed(env.hwnd) != 0 });
+    shell.prepare_raw_input(ctx, &mut raw);
+    shell.step_logic(ctx);
+    let out = ctx.run_ui(raw, |ui| shell.draw_frame(ui));
     let popup_open = egui::Popup::is_any_open(ctx);
     *env.state.drag_rect_px.lock() = if !env.couch
         && !env.state.fullscreen_morphed.load(Ordering::Acquire)
         && !popup_open
-        && !app.has_modal()
+        && !shell.desktop().has_modal()
     {
-        app.titlebar_drag_rect().map(|r| rect_to_px(r, ppp))
+        shell
+            .desktop()
+            .titlebar_drag_rect()
+            .map(|r| rect_to_px(r, ppp))
     } else {
         None
     };
 
     let next_repaint = apply_platform_and_viewport_outputs(env.hwnd, env.state, ctx, &out);
 
-    if app.has_pending_inprocess_split() {
+    if shell.desktop().has_pending_inprocess_split() {
         // Skip presenting the click frame (which otherwise races with the
         // immediately-following fullscreen launch handoff): preserve any font-atlas
         // deltas in order and jump straight into `take_inprocess_split()`.
@@ -549,7 +548,9 @@ fn paint_launcher_frame(
     // Refresh window geometry periodically (and keep cursor position synced when moving).
     if !env.couch && last_place_check.elapsed() >= Duration::from_secs(1) {
         *last_place_check = Instant::now();
-        app.save_window_place(window_place(env.hwnd));
+        shell
+            .desktop_mut()
+            .save_window_place(window_place(env.hwnd));
     }
     next_repaint
 }
@@ -611,17 +612,14 @@ fn apply_platform_and_viewport_outputs(
 fn shutdown_shell_window(
     hwnd: HWND,
     state: &ShellState,
-    app_slot: &mut Option<Box<App>>,
+    shell: &mut IdleShellUi,
     couch: bool,
     icon_big: HICON,
     icon_small: HICON,
 ) {
     crate::host::clear_persistent_shell();
-    if !couch
-        && !state.fullscreen_morphed.load(Ordering::Acquire)
-        && let Some(app) = app_slot.as_mut()
-    {
-        app.save_window_place(window_place(hwnd));
+    if !couch && !state.fullscreen_morphed.load(Ordering::Acquire) {
+        shell.desktop_mut().save_window_place(window_place(hwnd));
     }
     let shutdown_gpu = state.gpu.lock().take();
     drop(shutdown_gpu);

@@ -39,8 +39,8 @@
 //! drawn inside its frames only, worked with controllers (evdev), and the keyboard
 //! hooks, the window over the game and Game Bar are stand-ins (unix.rs).
 
-pub mod app_bridge;
-pub use app_bridge::{DynEmbeddedApp, EmbeddedAppFactory, SessionHandoff};
+pub mod session_handoff;
+pub use session_handoff::SessionHandoff;
 #[cfg(windows)]
 pub mod shell_bridge;
 
@@ -514,9 +514,7 @@ impl InputController {
 /// ownership, and deferred post-close hook messages.
 struct ShellState {
     /// Unified Zoom-Out Top-Tab Shell (`Library` · `Players` · `Settings` | `Layout` · `Inputs` · `Performance`).
-    ui: shell_ui::ShellUi<crate::app_bridge::DynEmbeddedApp>,
-    /// Injected factory used when `ShellUi` constructs or configures an embedded `App`.
-    app_factory: crate::app_bridge::EmbeddedAppFactory,
+    ui: shell_ui::ShellUi,
     /// Interactive Layout Studio canvas drawn live over the compositor panes.
     studio: LayoutStudio,
     /// Platform-specific Layout Studio monitor/overlay tracking state.
@@ -930,9 +928,8 @@ impl SessionHost {
         exe: &Path,
         prefs: Prefs,
         packaged: bool,
-        app_factory: EmbeddedAppFactory,
+        backend: std::sync::Arc<dyn shell_ui::backend::LauncherBackend>,
     ) -> SessionHost {
-        let _factory_scope = crate::app_bridge::FactoryScope::enter(app_factory);
         let name = exe
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
@@ -949,10 +946,7 @@ impl SessionHost {
             input: InputController::new(total_count),
             overlay,
             shell: ShellState {
-                ui: shell_ui::ShellUi::new(
-                    peerparty_launcher_rt::shell_state::is_unified_shell_mode(),
-                ),
-                app_factory,
+                ui: shell_ui::ShellUi::new_with_backend(backend),
                 studio: LayoutStudio::new(),
                 studio_platform: platform::StudioPlatformState::new(),
                 monitor: None,
@@ -994,8 +988,8 @@ impl SessionHost {
             lifecycle: SessionLifecycle::new(title, total_count, panes_stale),
             scratch: TickScratch::default(),
         };
-        if let Some(app) = crate::app_bridge::take_handoff_app() {
-            host.shell.ui.set_app(app);
+        if let Some(slot) = crate::session_handoff::take_handoff_slot() {
+            host.shell.ui.set_desktop_slot(slot);
             host.shell.ui.sync_prefs(&host.prefs);
         }
         host.refresh_hints();

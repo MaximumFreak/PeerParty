@@ -579,7 +579,7 @@ impl PerfHudPlatformState {
 }
 
 pub(crate) fn mark_shell_dirty_if_needed(
-    _ui: &mut shell_ui::ShellUi<crate::app_bridge::DynEmbeddedApp>,
+    _ui: &mut shell_ui::ShellUi,
     _use_gpu: bool,
     _need_snapshot: bool,
 ) {
@@ -587,7 +587,7 @@ pub(crate) fn mark_shell_dirty_if_needed(
 
 pub(crate) fn present_shell_frame(
     c: &mut CompositorWindow,
-    _ui: &mut shell_ui::ShellUi<crate::app_bridge::DynEmbeddedApp>,
+    _ui: &mut shell_ui::ShellUi,
     shell_mon: usize,
     use_gpu: bool,
     gpu_frame: Option<(crate::gpu_egui::EguiLayer, eframe::egui::TexturesDelta)>,

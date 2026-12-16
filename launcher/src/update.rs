@@ -270,23 +270,6 @@ pub fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
-/// A newer release, for the window's preview pictures.
-#[cfg(test)]
-pub fn preview() {
-    let expected = Some(Expected {
-        sha256: [0; 32],
-        size: Some(1),
-    });
-    set(Status::Available(Release {
-        version: "0.2.0".into(),
-        page: releases_page(),
-        url: String::new(),
-        expected,
-        why: None,
-        commit: None,
-    }));
-}
-
 /// Asks GitHub on its own thread; `wake` runs when the answer is in [`status`].
 pub fn check_in_background(channel: Channel, wake: impl Fn() + Send + 'static) {
     if busy() {

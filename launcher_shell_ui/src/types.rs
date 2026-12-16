@@ -1,4 +1,3 @@
-use crate::embedded::SwitchGameRequest;
 use peerparty_launcher_input::input_hub::KbmDeviceInfo;
 use peerparty_launcher_input::pad::DeviceInfo;
 use peerparty_launcher_input::stage::StageDevice;
@@ -9,6 +8,35 @@ use peerparty_launcher_rt::launch_types::InstanceInputs;
 use peerparty_launcher_rt::store::Prefs;
 use peerparty_launcher_rt::t;
 use peerparty_launcher_ui_kit::icons::Icon;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SnackTone {
+    Ok,
+    Error,
+    PadConnected,
+    PadDisconnected,
+}
+
+impl SnackTone {
+    pub fn is_error(self) -> bool {
+        matches!(self, SnackTone::Error)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct SwitchGameRequest {
+    pub key: String,
+    pub name: String,
+    pub args: Vec<String>,
+    pub split_players: u8,
+}
+
+#[derive(Default)]
+pub struct LibraryPanelOutcome {
+    pub resume: bool,
+    pub close_session: bool,
+    pub switch_game: Option<SwitchGameRequest>,
+}
 
 /// Operating mode of the unified [`crate::ShellUi`].
 ///

@@ -1,5 +1,5 @@
 use super::*;
-type ShellUi = super::ShellUi<super::NoopEmbeddedApp>;
+type ShellUi = super::ShellUi;
 use super::chrome::draw_gpu_cursor;
 use super::inputs::{layout_pane_chips, next_unassigned_pane, step_target_pane};
 
@@ -3433,9 +3433,9 @@ fn idle_top_and_bottom_bars_render_cleanly_in_desktop_and_pad_modes() {
                 pad_style: peerparty_launcher_input::pad::Style::Xbox,
                 pad_count: 2,
                 pad_tooltip: "Pad 1\nPad 2".into(),
-                room_summary: "Room ABCD",
+                room_summary: "Room ABCD".into(),
                 room_dot: Some(peerparty_launcher_ui_kit::theme::GOOD),
-                version_tag: "v1.0.0",
+                version_tag: "v1.0.0".into(),
                 custom_chrome: true,
                 maximized: false,
                 embedded_live_session: false,
@@ -3454,7 +3454,7 @@ fn idle_top_and_bottom_bars_render_cleanly_in_desktop_and_pad_modes() {
                 pad_style: peerparty_launcher_input::pad::Style::Xbox,
                 visible_count: 12,
                 scanning: false,
-                version_tag: "v1.0.0",
+                version_tag: "v1.0.0".into(),
                 has_selected_game: true,
                 search_non_empty: false,
                 in_grid: true,
@@ -3476,7 +3476,7 @@ fn idle_top_and_bottom_bars_render_cleanly_in_desktop_and_pad_modes() {
                 pad_style: peerparty_launcher_input::pad::Style::PlayStation,
                 visible_count: 12,
                 scanning: false,
-                version_tag: "v1.0.0",
+                version_tag: "v1.0.0".into(),
                 has_selected_game: true,
                 search_non_empty: true,
                 in_grid: true,
@@ -3503,105 +3503,37 @@ fn idle_top_and_bottom_bars_render_cleanly_in_desktop_and_pad_modes() {
 }
 
 #[test]
-fn embedded_modal_input_and_command_bridge_routes_through_shell() {
-    #[derive(Default)]
-    struct RecordingApp {
-        modal: EmbeddedModalState,
-        last_input: EmbeddedInput,
-        commands: Vec<EmbeddedCommand>,
-        snack: Option<(String, SnackTone)>,
-    }
-
-    impl EmbeddedApp for RecordingApp {
-        fn new_embedded(_ctx: egui::Context) -> Self {
-            Self::default()
-        }
-        fn attach_embedded(&mut self, _ctx: egui::Context, _live_session: bool) {}
-        fn detach_embedded(&mut self) {}
-        fn sync_prefs_from_host(&mut self, _prefs: &Prefs) {}
-        fn step_embedded(&mut self, _ctx: &egui::Context) -> bool {
-            false
-        }
-        fn embedded_modal_state(&self) -> EmbeddedModalState {
-            self.modal
-        }
-        fn dismiss_embedded_modal(&mut self) -> bool {
-            let had = self.modal.modal_open;
-            self.modal = EmbeddedModalState::default();
-            had
-        }
-        fn sync_embedded_input(&mut self, input: EmbeddedInput) {
-            self.last_input = input;
-        }
-        fn embedded_command(&mut self, cmd: EmbeddedCommand) {
-            self.commands.push(cmd);
-        }
-        fn library_count(&self) -> usize {
-            3
-        }
-        fn draw_library_embedded(
-            &mut self,
-            _ui: &mut egui::Ui,
-            _live_game_name: &str,
-            _live_players: usize,
-            _live_fps: f32,
-            _confirm_close: &mut bool,
-            _live_pads: &[peerparty_launcher_input::pad::DeviceInfo],
-            _live_kbm: &[peerparty_launcher_input::input_hub::KbmDeviceInfo],
-        ) -> EmbeddedLibraryOutcome {
-            EmbeddedLibraryOutcome::default()
-        }
-        fn draw_settings_embedded(&mut self, _ui: &mut egui::Ui) -> Option<(Prefs, Prefs)> {
-            None
-        }
-        fn draw_together_embedded_sections(
-            &mut self,
-            _ui: &mut egui::Ui,
-        ) -> Option<(Prefs, Prefs)> {
-            None
-        }
-        fn take_embedded_snack(&mut self) -> Option<(String, SnackTone)> {
-            self.snack.take()
-        }
-    }
-
-    let mut shell: super::ShellUi<RecordingApp> = super::ShellUi::new(true);
-    shell.set_app(Box::new(RecordingApp {
-        modal: EmbeddedModalState {
-            modal_open: true,
-            input_stage_open: true,
-            input_stage_allows_scroll: true,
-        },
-        snack: Some(("Copied!".into(), SnackTone::Ok)),
-        ..RecordingApp::default()
-    }));
+fn embedded_desktop_slot_and_command_routes_through_shell() {
+    use std::sync::Arc;
+    let mut shell = super::ShellUi::new(true);
+    let desktop = crate::desktop::DesktopState::new_embedded(
+        egui::Context::default(),
+        Arc::new(crate::backend::NoopLauncherBackend),
+    );
+    shell.set_desktop_slot(crate::desktop::DesktopSlot::Owned(Box::new(desktop)));
     shell.tab = ShellTab::Library;
-    assert!(shell.input_stage_open());
-    assert!(shell.input_stage_allows_scroll());
+    assert!(!shell.input_stage_open());
 
     shell.forget_cached_images();
     shell.arm_panel_focus();
-    // Closing the shell must reset pad_scroll_y to 0.0 without clobbering pad_mode when
-    // the user was navigating with a controller.
     shell.input.last_nav_was_pad = true;
     shell.input.pad_scroll_y = 240.0;
     shell.close_now();
-    let app = shell.take_app().expect("app should be returned");
+    let pad_mode = shell.with_desktop_ref(|d| d.nav.pad_mode).unwrap_or(false);
+    let pad_scroll = shell
+        .with_desktop_ref(|d| d.nav.pad_scroll_y)
+        .unwrap_or(-1.0);
+    let focus_first = shell
+        .with_desktop_ref(|d| d.nav.focus_first)
+        .unwrap_or(false);
     assert!(
-        app.last_input.pad_mode,
-        "close_now must preserve controller pad_mode for the returned launcher App"
+        pad_mode,
+        "close_now must preserve controller pad_mode for the desktop state"
     );
-    assert_eq!(
-        app.last_input.pad_scroll_y, 0.0,
-        "close_now must clear pad scroll velocity"
-    );
-    assert_eq!(
-        app.commands,
-        vec![
-            EmbeddedCommand::ClearCachedTextures,
-            EmbeddedCommand::RequestFocus,
-        ]
-    );
+    assert_eq!(pad_scroll, 0.0, "close_now must clear pad scroll velocity");
+    assert!(focus_first, "arm_panel_focus must set nav.focus_first");
+    shell.detach_desktop();
+    assert!(shell.with_desktop_ref(|_| ()).is_none());
 }
 
 #[test]

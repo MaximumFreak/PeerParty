@@ -200,11 +200,11 @@ pub fn run(
     exe: &Path,
     prefs: Prefs,
     packaged: bool,
-    app_factory: EmbeddedAppFactory,
+    backend: std::sync::Arc<dyn shell_ui::backend::LauncherBackend>,
 ) {
     prepare(&prefs);
     let copy = InstanceConn::new(InstanceSpec::solo(InstanceId(0), 0), process, pid, pipe);
-    let host = SessionHost::new(vec![copy], None, exe, prefs, packaged, app_factory);
+    let host = SessionHost::new(vec![copy], None, exe, prefs, packaged, backend);
     host.run();
 }
 
@@ -276,8 +276,8 @@ pub struct SessionLook {
     /// Optional per-player audio output override tokens (Unix).
     #[cfg_attr(not(unix), allow(dead_code))]
     pub audio_outputs: Vec<String>,
-    /// Injected factory for constructing/configuring the launcher's embedded `App` in `ShellUi`.
-    pub app_factory: EmbeddedAppFactory,
+    /// Injected backend for constructing/configuring `DesktopState` in `ShellUi`.
+    pub backend: std::sync::Arc<dyn shell_ui::backend::LauncherBackend>,
 }
 
 /// Runs a split-screen session until every copy in it has ended: one window shows them
@@ -333,15 +333,7 @@ pub fn run_session(
     } else {
         0
     });
-    let _factory_scope = crate::app_bridge::FactoryScope::enter(look.app_factory);
-    let mut host = SessionHost::new(
-        copies,
-        Some(compositor),
-        exe,
-        prefs,
-        packaged,
-        look.app_factory,
-    );
+    let mut host = SessionHost::new(copies, Some(compositor), exe, prefs, packaged, look.backend);
     if let Some(pre) = look.prewarmed_input {
         host.input.hub = pre.input;
     }

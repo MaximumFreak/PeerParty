@@ -13,7 +13,7 @@ use peerparty_launcher_layout::{PLAYER_COLORS, StudioInfo, slot_monitor};
 use peerparty_launcher_perf::hud as perf_hud;
 use peerparty_launcher_perf::{PerfHudMode, PerfSnapshot};
 
-impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
+impl ShellUi {
     /// Draws top-left RTSS-style telemetry OSD cards on each live pane in `stage_rect`
     /// plus the top-right System Telemetry Ribbon. Returns `true` if the pointer is
     /// hovering or clicked one of the interactive OSD cards (so stage-click Resume stays

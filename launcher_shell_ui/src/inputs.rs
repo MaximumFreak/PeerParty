@@ -47,7 +47,7 @@ struct SidebarCardState {
     pill_hit: bool,
 }
 
-impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
+impl ShellUi {
     pub(super) fn draw_inputs_panel(
         &mut self,
         ui: &mut egui::Ui,

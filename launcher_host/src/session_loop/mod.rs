@@ -98,7 +98,6 @@ fn classify_step(
 
 impl SessionHost {
     pub(super) fn run(mut self) {
-        let _factory_scope = crate::app_bridge::FactoryScope::enter(self.shell.app_factory);
         peerparty_launcher_input::pad::set_input_wake(Some(std::sync::Arc::new(
             desktop::notify_input,
         )));
@@ -209,6 +208,7 @@ impl SessionHost {
         platform::clear_input_capture_state();
         input::capture(false);
         input::watch_hotkeys(&[]);
+        self.shell.ui.detach_desktop();
         self.prefs.finish();
         if had_compositor {
             self.compositor = None;

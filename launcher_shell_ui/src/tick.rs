@@ -79,7 +79,7 @@ pub struct PreparedTick {
     perf_gen: Option<u64>,
 }
 
-impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
+impl ShellUi {
     /// Checks whether the Unified Zoom-Out Shell needs a frame update given lightweight
     /// input/display state and monotonic `(view_gen, perf_gen)` counters.
     ///
@@ -133,7 +133,7 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
             ShellTab::Library | ShellTab::Players | ShellTab::Settings
         ) {
             let ctx_step = self.ctx.clone();
-            self.ensure_app().step_embedded(&ctx_step)
+            self.ensure_desktop_with(|d| d.step_embedded(&ctx_step))
         } else {
             false
         };
@@ -319,9 +319,8 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
         let wants_kb = widgets::focused_is_text_edit(&self.ctx);
         let popup_open = egui::Popup::is_any_open(&self.ctx);
         let modal_open = self
-            .app
-            .as_ref()
-            .is_some_and(|a| a.embedded_modal_state().modal_open);
+            .with_desktop_ref(|d| d.has_embedded_modal())
+            .unwrap_or(false);
         let modal_or_popup = popup_open || modal_open;
         let ui_state = TickUiState {
             accept_input,
@@ -407,12 +406,12 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
         if !widgets::nav_mode() || self.ctx.memory(|m| m.focused()).is_none() {
             widgets::reset_focus_scroll(&self.ctx);
         }
-        if let Some(app) = self.app.as_mut() {
-            app.sync_embedded_input(crate::embedded::EmbeddedInput {
-                pad_mode: self.input.last_nav_was_pad,
-                pad_scroll_y: self.input.pad_scroll_y,
-            });
-        }
+        let pad_mode = self.input.last_nav_was_pad;
+        let pad_scroll = self.input.pad_scroll_y;
+        self.with_desktop_mut(|d| {
+            d.set_embedded_pad_mode(pad_mode);
+            d.set_embedded_pad_scroll(pad_scroll);
+        });
 
         self.update_auto_zoom(view, perf, &mut close_reason);
 
@@ -607,8 +606,7 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
             && self.tab == ShellTab::Library
             && pressed_pad & pad::BACK != 0
         {
-            self.ensure_app()
-                .embedded_command(crate::embedded::EmbeddedCommand::FocusLibrarySearch);
+            self.ensure_desktop_with(|d| d.focus_library_search());
             self.emit_haptic(pad::Haptic::Tick, out.actions);
             self.cache.dirty = true;
         } else if !ui_state.modal_or_popup && view.monitor_count > 1 && pressed_pad & pad::BACK != 0
@@ -723,9 +721,7 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
 
     fn handle_pad_east(&mut self, ui_state: TickUiState, out: &mut TickDispatch<'_>) {
         if ui_state.modal_open {
-            if let Some(app) = self.app.as_mut() {
-                app.dismiss_embedded_modal();
-            }
+            self.with_desktop_mut(|d| d.dismiss_embedded_modal());
         } else if ui_state.popup_open {
             nav::push_key_tap(out.events, Key::Escape);
         } else if ui_state.wants_kb {
@@ -959,16 +955,12 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
                                 && !mods.shift
                                 && vk == 0xBF
                             {
-                                self.ensure_app().embedded_command(
-                                    crate::embedded::EmbeddedCommand::FocusLibrarySearch,
-                                );
+                                self.ensure_desktop_with(|d| d.focus_library_search());
                                 self.cache.dirty = true;
                                 continue;
                             }
                             if !mods.ctrl && !mods.alt && !mods.shift && vk == 0x74 {
-                                self.ensure_app().embedded_command(
-                                    crate::embedded::EmbeddedCommand::RescanLibrary,
-                                );
+                                self.ensure_desktop_with(|d| d.rescan_embedded());
                                 self.cache.dirty = true;
                                 continue;
                             }
@@ -981,9 +973,7 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
                                     if self.tab != ShellTab::Library {
                                         self.switch_tab(ShellTab::Library, false);
                                     }
-                                    self.ensure_app().embedded_command(
-                                        crate::embedded::EmbeddedCommand::FocusLibrarySearch,
-                                    );
+                                    self.ensure_desktop_with(|d| d.focus_library_search());
                                     self.cache.dirty = true;
                                     continue;
                                 }
@@ -991,9 +981,7 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
                                     && !ui_state.modal_or_popup
                                     && self.tab == ShellTab::Library =>
                                 {
-                                    self.ensure_app().embedded_command(
-                                        crate::embedded::EmbeddedCommand::RescanLibrary,
-                                    );
+                                    self.ensure_desktop_with(|d| d.rescan_embedded());
                                     self.cache.dirty = true;
                                     continue;
                                 }

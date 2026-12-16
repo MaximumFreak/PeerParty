@@ -409,7 +409,7 @@ pub(super) fn apply_shell_actions(host: &mut SessionHost, actions: Vec<shell_ui:
                     peerparty_launcher_rt::shell_state::set_pending_split_switch(
                         req.split_players >= 2,
                     );
-                    crate::app_bridge::set_pending_switch_game(req);
+                    crate::session_handoff::set_pending_switch_game(req);
                 } else if let Ok(exe) = std::env::current_exe() {
                     let _ = std::process::Command::new(exe).args(&req.args).spawn();
                 }
