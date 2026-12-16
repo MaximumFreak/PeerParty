@@ -527,6 +527,9 @@ try {
         # Headless WARP D3D11/DXGI GPU capture probe (virtual DXGI swapchain + copy-capture,
         # resize handling, shared-ring delivery, and clean teardown). No hardware GPU or SDK DLL.
         @{ Name = 'warp_capture'; Py = 'warp_capture_test.py'; Var = $null; Files = @(); File = $false; Env = @(); Roles = @('A'); Direct = $true },
+        # Headless WARP D3D12/DXGI GPU capture probe (virtual DXGI swapchain + D3d12Capture
+        # copy-capture, resize handling, shared-ring delivery, and clean teardown).
+        @{ Name = 'warp_d3d12_capture'; Py = 'warp_d3d12_capture_test.py'; Var = $null; Files = @(); File = $false; Env = @(); Roles = @('A'); Direct = $true },
         @{ Name = 'ipfwd'; Py = 'ipfwd_test.py'; Var = $null; Files = @(); File = $false; Env = @($inet + "PPTEST_IPFWD_PORT=$($p1 + 2)"); NeedsRoom = $true; RoleEnv = @("A:PEERPARTY_INET_PORT=$p1", "B:PEERPARTY_INET_PORT=$($p1 + 1)", "B:PEERPARTY_INET_PEERS=127.0.0.1:$p1") }
     )
     foreach ($p in $pairs) {

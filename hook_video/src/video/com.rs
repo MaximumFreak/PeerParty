@@ -137,6 +137,18 @@ macro_rules! com_call_out_opt {
 }
 pub(crate) use com_call_out_opt;
 
+/// Calls a COM method using the MSVC C++ hidden-sret ABI (`fn(this, out: *mut Out) -> *mut Out`)
+/// used by D3D12 value-returning methods such as `ID3D12Resource::GetDesc` and
+/// `ID3D12CommandQueue::GetDesc`, returning the populated `Out`.
+macro_rules! com_call_sret {
+    ($obj:expr, $slot:expr => $out:ty) => {{
+        let mut __com_out: $out = unsafe { ::std::mem::zeroed() };
+        $crate::video::com::com_call!($obj, $slot, (&mut __com_out => *mut $out) -> *mut $out);
+        __com_out
+    }};
+}
+pub(crate) use com_call_sret;
+
 /// D3DLOCKED_RECT, shared across Direct3D 9 overlay uploads and CPU readback.
 #[repr(C)]
 pub(crate) struct LockedRect {
@@ -1137,5 +1149,209 @@ impl D3d11Device5Ext for ComPtr<ID3D11Device5> {
             67,
             (handle => windows_sys::Win32::Foundation::HANDLE, &ID3D11Fence::IID => *const BaseGuid)
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use peerparty_base::com::{ComIid, ComPtr, Guid as BaseGuid};
+
+    use super::slot;
+
+    const S_OK: i32 = 0;
+    const E_FAIL: i32 = -2147467259; // 0x80004005
+    const E_INVALIDARG: i32 = -2147024809; // 0x80070057
+
+    const TEST_IID: BaseGuid = BaseGuid(
+        0x11223344,
+        0x5566,
+        0x7788,
+        [0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x00],
+    );
+
+    com_interfaces! {
+        struct IFakeCom = TEST_IID;
+    }
+
+    com_slot_ext!(trait FakeSlotExt for IFakeCom {
+        add_pair_slot => 3,
+        set_tag_slot => 4,
+    });
+
+    #[repr(C)]
+    struct FakeVtbl {
+        query_interface: unsafe extern "system" fn(usize, *const BaseGuid, *mut usize) -> i32,
+        add_ref: unsafe extern "system" fn(usize) -> u32,
+        release: unsafe extern "system" fn(usize) -> u32,
+        add_pair: unsafe extern "system" fn(usize, u32, u32) -> u32,
+        set_tag: unsafe extern "system" fn(usize, u32),
+        get_child: unsafe extern "system" fn(usize, i32, *mut usize) -> i32,
+        get_pair: unsafe extern "system" fn(usize, u32, *mut [u32; 2]) -> i32,
+        get_sret: unsafe extern "system" fn(usize, *mut [u32; 2]) -> *mut [u32; 2],
+    }
+
+    #[repr(C)]
+    struct FakeObj {
+        vtbl: *const FakeVtbl,
+        refs: AtomicU32,
+        tag: AtomicU32,
+    }
+
+    unsafe extern "system" fn fake_qi(_this: usize, _iid: *const BaseGuid, out: *mut usize) -> i32 {
+        if !out.is_null() {
+            unsafe { *out = 0 };
+        }
+        E_FAIL
+    }
+
+    unsafe extern "system" fn fake_add_ref(this: usize) -> u32 {
+        let obj = unsafe { &*(this as *const FakeObj) };
+        obj.refs.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    unsafe extern "system" fn fake_release(this: usize) -> u32 {
+        let obj = unsafe { &*(this as *const FakeObj) };
+        obj.refs.fetch_sub(1, Ordering::Relaxed).saturating_sub(1)
+    }
+
+    unsafe extern "system" fn fake_add_pair(this: usize, a: u32, b: u32) -> u32 {
+        let obj = unsafe { &*(this as *const FakeObj) };
+        a + b + obj.tag.load(Ordering::Relaxed)
+    }
+
+    unsafe extern "system" fn fake_set_tag(this: usize, tag: u32) {
+        let obj = unsafe { &*(this as *const FakeObj) };
+        obj.tag.store(tag, Ordering::Relaxed);
+    }
+
+    unsafe extern "system" fn fake_get_child(this: usize, mode: i32, out: *mut usize) -> i32 {
+        match mode {
+            0 => {
+                unsafe { fake_add_ref(this) };
+                unsafe { *out = this };
+                S_OK
+            }
+            1 => {
+                unsafe { *out = 0 };
+                S_OK
+            }
+            _ => {
+                unsafe { *out = this };
+                E_FAIL
+            }
+        }
+    }
+
+    unsafe extern "system" fn fake_get_pair(this: usize, scale: u32, out: *mut [u32; 2]) -> i32 {
+        if scale == 0 {
+            return E_INVALIDARG;
+        }
+        let obj = unsafe { &*(this as *const FakeObj) };
+        let tag = obj.tag.load(Ordering::Relaxed);
+        unsafe { *out = [scale, scale * 2 + tag] };
+        S_OK
+    }
+
+    unsafe extern "system" fn fake_get_sret(this: usize, out: *mut [u32; 2]) -> *mut [u32; 2] {
+        let obj = unsafe { &*(this as *const FakeObj) };
+        unsafe { *out = [0x1234, obj.tag.load(Ordering::Relaxed)] };
+        out
+    }
+
+    static FAKE_VTBL: FakeVtbl = FakeVtbl {
+        query_interface: fake_qi,
+        add_ref: fake_add_ref,
+        release: fake_release,
+        add_pair: fake_add_pair,
+        set_tag: fake_set_tag,
+        get_child: fake_get_child,
+        get_pair: fake_get_pair,
+        get_sret: fake_get_sret,
+    };
+
+    fn make_fake() -> Box<FakeObj> {
+        Box::new(FakeObj {
+            vtbl: &FAKE_VTBL,
+            refs: AtomicU32::new(1),
+            tag: AtomicU32::new(0),
+        })
+    }
+
+    #[test]
+    fn com_interfaces_and_slot_ext_bind_iid_and_slots() {
+        assert_eq!(IFakeCom::IID, TEST_IID);
+        let obj = make_fake();
+        let raw = (&*obj as *const FakeObj) as usize;
+        let ptr = unsafe { ComPtr::<IFakeCom>::from_borrowed(raw) }.unwrap();
+        assert_eq!(ptr.add_pair_slot(), fake_add_pair as *const () as usize);
+        assert_eq!(ptr.set_tag_slot(), fake_set_tag as *const () as usize);
+        drop(ptr);
+        assert_eq!(obj.refs.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn com_call_dispatches_value_and_void_slots() {
+        let obj = make_fake();
+        let raw = (&*obj as *const FakeObj) as usize;
+        assert_eq!(com_call!(raw, 3, (10 => u32, 20 => u32) -> u32), 30);
+        com_call!(raw, 4, (7 => u32));
+        assert_eq!(com_call!(raw, 3, (10 => u32, 20 => u32) -> u32), 37);
+    }
+
+    #[test]
+    fn com_call_ptr_opt_and_res_handle_ok_null_and_err() {
+        let obj = make_fake();
+        let raw = (&*obj as *const FakeObj) as usize;
+
+        // S_OK with non-null out pointer returns ComPtr and releases on drop.
+        let child_opt: Option<ComPtr<IFakeCom>> = com_call_ptr_opt!(raw, 5, (0 => i32));
+        let child_opt = child_opt.expect("S_OK with non-null pointer");
+        assert_eq!(child_opt.as_raw(), raw);
+        assert_eq!(obj.refs.load(Ordering::Relaxed), 2);
+        drop(child_opt);
+        assert_eq!(obj.refs.load(Ordering::Relaxed), 1);
+
+        let child_res: Result<ComPtr<IFakeCom>, i32> = com_call_ptr_res!(raw, 5, (0 => i32));
+        let child_res = child_res.expect("S_OK with non-null pointer");
+        assert_eq!(obj.refs.load(Ordering::Relaxed), 2);
+        drop(child_res);
+        assert_eq!(obj.refs.load(Ordering::Relaxed), 1);
+
+        // S_OK with null out pointer yields None / Err(S_OK).
+        let null_opt: Option<ComPtr<IFakeCom>> = com_call_ptr_opt!(raw, 5, (1 => i32));
+        assert!(null_opt.is_none());
+        let null_res: Result<ComPtr<IFakeCom>, i32> = com_call_ptr_res!(raw, 5, (1 => i32));
+        assert!(matches!(null_res, Err(S_OK)));
+
+        // Negative HRESULT ignores out pointer and yields None / Err(E_FAIL) without releasing.
+        let err_opt: Option<ComPtr<IFakeCom>> = com_call_ptr_opt!(raw, 5, (-1 => i32));
+        assert!(err_opt.is_none());
+        let err_res: Result<ComPtr<IFakeCom>, i32> = com_call_ptr_res!(raw, 5, (-1 => i32));
+        assert!(matches!(err_res, Err(E_FAIL)));
+        assert_eq!(obj.refs.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn com_call_out_and_sret_populate_outputs_and_propagate_hr() {
+        let obj = make_fake();
+        let raw = (&*obj as *const FakeObj) as usize;
+        com_call!(raw, 4, (5 => u32));
+
+        assert_eq!(
+            com_call_out_res!(raw, 6, (3 => u32) => [u32; 2]),
+            Ok([3, 11])
+        );
+        assert_eq!(
+            com_call_out_res!(raw, 6, (0 => u32) => [u32; 2]),
+            Err(E_INVALIDARG)
+        );
+        assert_eq!(
+            com_call_out_opt!(raw, 6, (4 => u32) => [u32; 2]),
+            Some([4, 13])
+        );
+        assert_eq!(com_call_out_opt!(raw, 6, (0 => u32) => [u32; 2]), None);
+        assert_eq!(com_call_sret!(raw, 7 => [u32; 2]), [0x1234, 5]);
     }
 }

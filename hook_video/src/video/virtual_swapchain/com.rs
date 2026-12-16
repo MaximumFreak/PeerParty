@@ -260,7 +260,7 @@ pub(super) mod test_com {
     use crate::video::com::{
         Guid, ID3D11UnorderedAccessView, ID3D12CommandQueue, ID3D12Device, IID_ID3D11DEVICE1,
         IID_ID3D12COMMANDALLOCATOR, IID_ID3D12GRAPHICSCOMMANDLIST, com_call, com_call_out_res,
-        com_call_ptr_res, com_interfaces,
+        com_call_ptr_res, com_call_sret, com_interfaces,
     };
     use crate::video::dxgi::SwapChainDesc;
     use crate::video::virtual_swapchain::{IID_IDXGISWAPCHAIN4, SwapChainDesc1};
@@ -447,9 +447,7 @@ pub(super) mod test_com {
         /// `ID3D12DescriptorHeap::GetCPUDescriptorHandleForHeapStart` (slot 9).
         #[inline]
         fn cpu_handle_start(&self) -> usize {
-            let mut handle = 0usize;
-            com_call!(self.as_raw(), 9, (&mut handle => *mut usize) -> *mut usize);
-            handle
+            com_call_sret!(self.as_raw(), 9 => usize)
         }
     }
 
