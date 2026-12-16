@@ -154,6 +154,7 @@ impl CaptureState {
     fn reset(&self) {
         self.apply_link(None, false);
         cloak::CLOAK.reset();
+        super::reset_higher_layer();
     }
 }
 

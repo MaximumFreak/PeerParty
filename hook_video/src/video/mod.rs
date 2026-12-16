@@ -27,7 +27,7 @@ mod vulkan;
 mod warp_smoke_tests;
 
 use peerparty_base::sync::traced;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use peerparty_protocol::ipc::HookMsg;
@@ -43,21 +43,95 @@ struct Pace {
     longest: Duration,
 }
 
+/// How long after a higher-level graphics API (DXGI/D3D11/D3D12/D3D9) presents to an
+/// `hwnd` that OpenGL swaps on the same `hwnd` are treated as an in-process translation
+/// backend (such as WineD3D) rather than an independent OpenGL renderer.
+const HIGHER_LAYER_IDLE_MS: u64 = 2_000;
+const MAX_HIGHER_LAYER_HWNDS: usize = 8;
+
+/// Tracks windows currently presented by a higher-level graphics API (D3D11/D3D12/D3D9)
+/// so an in-process OpenGL translation backend on the same `hwnd` does not hijack
+/// capture, double-pace, or thrash viewport/generation state.
+struct HigherLayerTracker {
+    /// Lock-free count of tracked windows (`0` on genuine OpenGL games -> fast return).
+    count: AtomicUsize,
+    /// Bounded LRU list of `(hwnd, last_present_ms, api)`.
+    entries: traced::Mutex<Vec<(usize, u64, &'static str)>>,
+}
+
+impl HigherLayerTracker {
+    const fn new() -> Self {
+        Self {
+            count: AtomicUsize::new(0),
+            entries: traced::Mutex::new("video.higher_layer", Vec::new()),
+        }
+    }
+
+    fn note_at(&self, hwnd: usize, api: &'static str, now_ms: u64) {
+        if hwnd == 0 {
+            return;
+        }
+        let mut entries = crate::sys::lock(&self.entries);
+        if let Some(pos) = entries.iter().position(|e| e.0 == hwnd) {
+            entries.remove(pos);
+        } else if entries.len() >= MAX_HIGHER_LAYER_HWNDS {
+            entries.remove(0);
+        }
+        entries.push((hwnd, now_ms, api));
+        self.count.store(entries.len(), Ordering::Release);
+    }
+
+    fn active_at(&self, hwnd: usize, now_ms: u64) -> Option<&'static str> {
+        if hwnd == 0 || self.count.load(Ordering::Acquire) == 0 {
+            return None;
+        }
+        let mut entries = crate::sys::lock(&self.entries);
+        let prev_len = entries.len();
+        entries.retain(|&(_, ts, _)| now_ms.saturating_sub(ts) < HIGHER_LAYER_IDLE_MS);
+        if entries.len() != prev_len {
+            self.count.store(entries.len(), Ordering::Release);
+        }
+        entries.iter().find(|e| e.0 == hwnd).map(|e| e.2)
+    }
+
+    fn forget(&self, hwnd: usize) {
+        if hwnd == 0 || self.count.load(Ordering::Acquire) == 0 {
+            return;
+        }
+        let mut entries = crate::sys::lock(&self.entries);
+        let prev_len = entries.len();
+        entries.retain(|e| e.0 != hwnd);
+        if entries.len() != prev_len {
+            self.count.store(entries.len(), Ordering::Release);
+        }
+    }
+
+    #[cfg(test)]
+    fn reset(&self) {
+        let mut entries = crate::sys::lock(&self.entries);
+        entries.clear();
+        self.count.store(0, Ordering::Release);
+    }
+}
+
 /// Consolidated top-level video coordinator state.
 ///
 /// Lock discipline:
-/// - `api`, `last_viewport`, `pace`, and `install_locks[..]` are independent leaf
-///   `traced::Mutex`es; none is acquired while holding another `VideoState` lock.
+/// - `api`, `last_viewport`, `pace`, `higher_layer`, and `install_locks[..]` are
+///   independent leaf `traced::Mutex`es; none is acquired while holding another
+///   `VideoState` lock.
 /// - `last_vp_hash` (`AtomicU64`, `Relaxed`) provides a lock-free fast path for steady-
 ///   state `report_viewport` calls so repeated presents do not take `last_viewport`.
 /// - `install_state` (`[AtomicU8; 4]`, `Acquire`/`Release`) and `wanted` (`AtomicBool`)
 ///   are read lock-free before acquiring `install_locks[api]`.
 struct VideoState {
+    start: std::sync::LazyLock<Instant>,
     /// Which API drew a frame last ("" until one has).
     api: traced::Mutex<&'static str>,
     last_viewport: traced::Mutex<(u32, u32, usize, &'static str)>,
     last_vp_hash: AtomicU64,
     pace: traced::Mutex<Option<Pace>>,
+    higher_layer: HigherLayerTracker,
     /// Per API (`Api as usize`), how far its hooks got.
     install_state: [AtomicU8; 4],
     /// Serializes per-API hook installation so a game thread entering an early-entry hook
@@ -71,10 +145,12 @@ struct VideoState {
 impl VideoState {
     const fn new() -> Self {
         Self {
+            start: std::sync::LazyLock::new(Instant::now),
             api: traced::Mutex::new("video.api", ""),
             last_viewport: traced::Mutex::new("video.last_viewport", (0, 0, 0, "")),
             last_vp_hash: AtomicU64::new(0),
             pace: traced::Mutex::new("video.pace", None),
+            higher_layer: HigherLayerTracker::new(),
             install_state: [const { AtomicU8::new(NOT_TRIED) }; 4],
             install_locks: [
                 traced::Mutex::new("video.install.dxgi", ()),
@@ -125,6 +201,33 @@ pub(crate) fn lower_layer_presents(hwnd: impl FnOnce() -> usize) -> bool {
         return false;
     }
     vulkan::presents_to(hwnd()) || vulkan::presented_recently()
+}
+
+fn video_now_ms() -> u64 {
+    VIDEO.start.elapsed().as_millis() as u64 + 1
+}
+
+/// Records that a higher-level graphics API (`d3d11`, `d3d12`, `d3d9`) actively presented
+/// to `hwnd`, so an in-process OpenGL translation backend (such as WineD3D) presenting on
+/// the same `hwnd` yields to it instead of hijacking capture or thrashing viewports.
+pub(crate) fn note_higher_layer_present(hwnd: usize, api: &'static str) {
+    VIDEO.higher_layer.note_at(hwnd, api, video_now_ms());
+}
+
+/// Returns the active higher-level graphics API name if DXGI/D3D11/D3D12/D3D9 recently
+/// presented to `hwnd`.
+pub(crate) fn higher_layer_presents(hwnd: usize) -> Option<&'static str> {
+    VIDEO.higher_layer.active_at(hwnd, video_now_ms())
+}
+
+/// Clears higher-level API ownership for `hwnd` immediately (called on window teardown).
+pub(crate) fn forget_higher_layer(hwnd: usize) {
+    VIDEO.higher_layer.forget(hwnd);
+}
+
+#[cfg(test)]
+pub(crate) fn reset_higher_layer() {
+    VIDEO.higher_layer.reset();
 }
 
 /// The last reported framebuffer size (`(0, 0)` before the first present).
@@ -568,6 +671,7 @@ pub fn set_capture(
 pub fn window_destroyed(hwnd: usize) {
     capture::clear_cloak(hwnd);
     fullscreen::forget_window(hwnd);
+    forget_higher_layer(hwnd);
     if !skipped() {
         let _ = dxgi::window_destroyed(hwnd);
     }
@@ -648,8 +752,10 @@ fn ensure_hooks() {
 #[cfg(test)]
 mod tests {
     use super::{
-        Api, FAILED, HOOKED, INSTALLING, NOT_TRIED, TryInstallGuard, VideoState,
-        should_eager_install, should_spawn_install_thread,
+        Api, FAILED, HIGHER_LAYER_IDLE_MS, HOOKED, HigherLayerTracker, INSTALLING,
+        MAX_HIGHER_LAYER_HWNDS, NOT_TRIED, TryInstallGuard, VideoState, higher_layer_presents,
+        note_higher_layer_present, should_eager_install, should_spawn_install_thread,
+        window_destroyed,
     };
 
     #[test]
@@ -718,5 +824,69 @@ mod tests {
             TryInstallGuard::enter(Api::Dxgi).is_some(),
             "bit cleared after drop"
         );
+    }
+
+    #[test]
+    fn higher_layer_tracker_tracks_expires_evicts_and_forgets() {
+        let tracker = HigherLayerTracker::new();
+        assert_eq!(tracker.active_at(0, 100), None);
+        assert_eq!(tracker.active_at(0x100, 100), None);
+
+        // Zero hwnd is ignored.
+        tracker.note_at(0, "d3d11", 100);
+        assert_eq!(tracker.active_at(0, 100), None);
+
+        // Active on hwnd A only; independent OpenGL window B is unaffected.
+        tracker.note_at(0x100, "d3d11", 100);
+        assert_eq!(tracker.active_at(0x100, 100), Some("d3d11"));
+        assert_eq!(
+            tracker.active_at(0x100, 100 + HIGHER_LAYER_IDLE_MS - 1),
+            Some("d3d11")
+        );
+        assert_eq!(tracker.active_at(0x200, 150), None);
+
+        // Expires once idle for HIGHER_LAYER_IDLE_MS so legitimate API transitions work.
+        assert_eq!(tracker.active_at(0x100, 100 + HIGHER_LAYER_IDLE_MS), None);
+
+        // Refreshing updates the API and timestamp; forget clears immediately.
+        tracker.note_at(0x100, "d3d9", 500);
+        assert_eq!(tracker.active_at(0x100, 600), Some("d3d9"));
+        tracker.note_at(0x100, "d3d12", 700);
+        assert_eq!(tracker.active_at(0x100, 800), Some("d3d12"));
+        tracker.forget(0x100);
+        assert_eq!(tracker.active_at(0x100, 800), None);
+
+        // Bounded LRU eviction: touching hwnd 1 promotes it so hwnd 2 is evicted.
+        for i in 1..=MAX_HIGHER_LAYER_HWNDS {
+            tracker.note_at(i, "d3d11", 1000 + i as u64);
+        }
+        tracker.note_at(1, "d3d11", 1050);
+        tracker.note_at(99, "d3d11", 1060);
+        assert_eq!(tracker.active_at(1, 1060), Some("d3d11"));
+        assert_eq!(tracker.active_at(2, 1060), None);
+        assert_eq!(tracker.active_at(99, 1060), Some("d3d11"));
+    }
+
+    #[test]
+    fn higher_layer_suppression_clears_on_window_destroyed_and_capture_reset() {
+        let _turn = super::capture::tests::scoped_capture_test();
+        let (hwnd_a, hwnd_b) = (0xA0028usize, 0xB0028usize);
+        assert_eq!(higher_layer_presents(hwnd_a), None);
+
+        note_higher_layer_present(hwnd_a, "d3d11");
+        assert_eq!(higher_layer_presents(hwnd_a), Some("d3d11"));
+        assert_eq!(higher_layer_presents(hwnd_b), None);
+
+        window_destroyed(hwnd_a);
+        assert_eq!(
+            higher_layer_presents(hwnd_a),
+            None,
+            "window teardown immediately releases OpenGL suppression"
+        );
+
+        note_higher_layer_present(hwnd_a, "d3d9");
+        assert_eq!(higher_layer_presents(hwnd_a), Some("d3d9"));
+        super::capture::reset();
+        assert_eq!(higher_layer_presents(hwnd_a), None);
     }
 }

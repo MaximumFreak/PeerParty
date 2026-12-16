@@ -659,6 +659,8 @@ fn presenting(dev: usize, wnd: usize, real: impl FnOnce() -> i32) -> i32 {
         d3d9capture::lower_layer_took_over();
     }
     if outer && !lost && !lower {
+        let hwnd = dev_ref.as_ref().map_or(wnd, |d| device_hwnd(d, wnd));
+        super::note_higher_layer_present(hwnd, "d3d9");
         super::presented();
         if let Some(dev_ref) = dev_ref.as_ref() {
             let _ = std::panic::catch_unwind(|| draw(dev_ref, wnd));

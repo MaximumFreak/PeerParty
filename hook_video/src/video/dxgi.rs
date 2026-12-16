@@ -690,6 +690,7 @@ pub(super) fn window_destroyed(hwnd: usize) -> bool {
     if hwnd == 0 {
         return false;
     }
+    super::forget_higher_layer(hwnd);
     let released_virtual = super::virtual_swapchain::window_destroyed(hwnd);
     let (removed, dead_d3d12_devs) = {
         let mut st = lock_ordered(&STATE.states, LockLevel::Video, "video.dxgi.states");
@@ -1034,6 +1035,9 @@ fn on_present(swap: usize, lower: bool) {
         } else {
             "dxgi"
         };
+        if !lower && api != "dxgi" {
+            super::note_higher_layer_present(desc.window, api);
+        }
         super::report_viewport(desc.width, desc.height, desc.window, api);
         return;
     }
@@ -1049,6 +1053,7 @@ fn on_present(swap: usize, lower: bool) {
         let s = state_for(&mut st, &swap_ref, desc.window, &mut evicted);
         match s.kind {
             Kind::D3d11(dev) => {
+                super::note_higher_layer_present(desc.window, "d3d11");
                 super::report_viewport(desc.width, desc.height, desc.window, "d3d11");
                 if let Some(tex) = swap_ref.get_buffer_d3d11(0) {
                     if let Some(f) = f
@@ -1066,6 +1071,7 @@ fn on_present(swap: usize, lower: bool) {
                 }
             }
             Kind::D3d12(dev) => {
+                super::note_higher_layer_present(desc.window, "d3d12");
                 super::report_viewport(desc.width, desc.height, desc.window, "d3d12");
                 if let Some(f) = f
                     && let Some(Drawer::D3d12(r)) = drawer(s, &mut need_d3d12_install)
