@@ -495,6 +495,16 @@ mod tests {
                     "{name} returns a C string and must not be stubbed with Zero (NULL)"
                 );
             }
+            if matches!(
+                name,
+                "EOS_Platform_GetActiveCountryCode" | "EOS_Platform_GetActiveLocaleCode"
+            ) {
+                assert_ne!(
+                    class,
+                    Class::Pass,
+                    "{name} takes a PeerParty-minted EOS_EpicAccountId and must not pass through to the real SDK"
+                );
+            }
         }
     }
 }
