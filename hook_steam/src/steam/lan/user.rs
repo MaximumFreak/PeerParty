@@ -265,7 +265,7 @@ pub fn encrypted_ticket_requested(data: *const u8, len: i32) -> Option<u64> {
         "steam-lan encrypted app ticket requested ({} bytes of the game's inside): PeerParty's, for its Demonware service",
         included.len()
     );
-    *crate::sys::lock(&TICKET_DATA) = included;
+    *crate::steam::lock_sdk(&TICKET_DATA, "steam.lan.user.ticket_data") = included;
     let call = crate::steam::new_call();
     crate::steam::complete(
         call,
@@ -284,7 +284,10 @@ pub unsafe fn encrypted_ticket(ticket: *mut u8, max: i32, len: *mut u32) -> Opti
     if !crate::demonware::active() {
         return None;
     }
-    let t = crate::demonware::auth::app_ticket(my_steam_id(), &crate::sys::lock(&TICKET_DATA));
+    let t = crate::demonware::auth::app_ticket(
+        my_steam_id(),
+        &crate::steam::lock_sdk(&TICKET_DATA, "steam.lan.user.ticket_data"),
+    );
     if ticket.is_null() || max < 0 || t.len() > max as usize {
         log!(
             "steam-lan encrypted app ticket: {} bytes don't fit the game's {max}",

@@ -207,7 +207,7 @@ pub unsafe fn wrap(obj: usize) {
         return;
     }
     let copy = {
-        let mut copies = crate::sys::lock(&STATE.copies);
+        let mut copies = crate::steam::lock_sdk(&STATE.copies, "steam.own.copies");
         match copies.get(&vtable) {
             Some(c) => *c,
             None => {

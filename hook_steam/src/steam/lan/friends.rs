@@ -57,7 +57,7 @@ pub(super) fn real_friends(this: usize) -> Vec<u64> {
         FRIEND_FLAG_IMMEDIATE
     )
     .max(0);
-    let mut cache = crate::sys::lock(&CACHE);
+    let mut cache = crate::steam::lock_sdk(&CACHE, "steam.lan.friends.cache");
     if let Some((at, when, ids)) = cache.as_ref()
         && *at == this
         && ids.len() == n as usize
@@ -343,12 +343,11 @@ crate::sys::ffi::ffi_fn! {
 
 /// Tells the LAN our rich presence, our SteamID and the Steam lobby we're in.
 pub fn publish_presence() {
-    let mut kv: Vec<(String, String)> = STATE
-        .my_presence
-        .lock()
-        .iter()
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect();
+    let mut kv: Vec<(String, String)> =
+        crate::steam::lock_sdk(&STATE.my_presence, "steam.lan.my_presence")
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
     {
         let mut b = crate::sys::lock(&STATE.book);
         b.mine = STATE.me.load(Ordering::Relaxed);
@@ -373,7 +372,7 @@ crate::sys::ffi::ffi_fn! {
             let v = crate::sys::read::cstr(value as usize).unwrap_or_default();
             log!("steam-lan rich presence {k} = {v}");
             {
-                let mut p = crate::sys::lock(&STATE.my_presence);
+                let mut p = crate::steam::lock_sdk(&STATE.my_presence, "steam.lan.my_presence");
                 if v.is_empty() {
                     p.remove(&k);
                 } else {
@@ -395,7 +394,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "C" fn clear_rich_presence(this: usize) {
-        crate::sys::lock(&STATE.my_presence).clear();
+        crate::steam::lock_sdk(&STATE.my_presence, "steam.lan.my_presence").clear();
         publish_presence();
         real_call!(
             "SteamAPI_ISteamFriends_ClearRichPresence",

@@ -188,7 +188,7 @@ fn pass_to_steam(req: &Request, path: &str) -> (u16, String) {
             ),
         )
     };
-    if let Some((at, why)) = crate::sys::lock(&STATE.failed_at).clone()
+    if let Some((at, why)) = crate::steam::lock_sdk(&STATE.failed_at, "steam.web.failed_at").clone()
         && at.elapsed() < RETRY_AFTER
     {
         crate::log::throttled_key(("steam-web not passed", &path), 1, |n| {
@@ -203,7 +203,7 @@ fn pass_to_steam(req: &Request, path: &str) -> (u16, String) {
     let started = Instant::now();
     match pass_on(HOST, req, WAITS) {
         Ok((status, body)) => {
-            *crate::sys::lock(&STATE.failed_at) = None;
+            *crate::steam::lock_sdk(&STATE.failed_at, "steam.web.failed_at") = None;
             crate::log::throttled_key(("steam-web passed", &path), 2, |n| {
                 log!(
                     "steam-web {} {path}: passed on to Steam: {status}, {} bytes in {} ms n={n}",
@@ -220,7 +220,8 @@ fn pass_to_steam(req: &Request, path: &str) -> (u16, String) {
                 req.method,
                 started.elapsed().as_millis()
             );
-            *crate::sys::lock(&STATE.failed_at) = Some((Instant::now(), why.clone()));
+            *crate::steam::lock_sdk(&STATE.failed_at, "steam.web.failed_at") =
+                Some((Instant::now(), why.clone()));
             unavailable(&why)
         }
     }

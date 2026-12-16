@@ -71,11 +71,11 @@ impl P2pState {
     #[cfg(test)]
     #[allow(dead_code)]
     fn reset(&self) {
-        crate::sys::lock(&self.contacted).clear();
-        crate::sys::lock(&self.used).clear();
-        crate::sys::lock(&self.game_conns).clear();
-        crate::sys::lock(&self.last_failure).clear();
-        *crate::sys::lock(&self.ext_inbox) = ExtInbox::default();
+        crate::steam::lock_sdk(&self.contacted, "steam.p2p.contacted").clear();
+        crate::steam::lock_sdk(&self.used, "steam.p2p.used").clear();
+        crate::steam::lock_sdk(&self.game_conns, "steam.p2p.game_conns").clear();
+        crate::steam::lock_sdk(&self.last_failure, "steam.p2p.last_failure").clear();
+        *crate::steam::lock_sdk(&self.ext_inbox, "steam.p2p.ext_inbox") = ExtInbox::default();
     }
 }
 
@@ -170,7 +170,7 @@ fn is_peerparty_game_server(server_id: u64, server_ip: u32) -> bool {
 }
 
 fn used(server: bool, remote: u64, chan: i32) {
-    crate::sys::lock(&STATE.used)
+    crate::steam::lock_sdk(&STATE.used, "steam.p2p.used")
         .entry((server, remote))
         .or_default()
         .insert(chan);
@@ -178,7 +178,7 @@ fn used(server: bool, remote: u64, chan: i32) {
 
 /// Closes one channel; true when it was the last one with that remote.
 fn close_used(server: bool, remote: u64, chan: i32) -> bool {
-    let mut m = crate::sys::lock(&STATE.used);
+    let mut m = crate::steam::lock_sdk(&STATE.used, "steam.p2p.used");
     let Some(set) = m.get_mut(&(server, remote)) else {
         return false;
     };
@@ -256,7 +256,7 @@ fn session_state(lan: &Lan, server: bool, remote: u64) -> Option<SessionState> {
 /// Whether a lost session is news: not reported for the same side and SteamID in the
 /// last two seconds.
 fn first_failure(server: bool, remote: u64) -> bool {
-    let mut m = crate::sys::lock(&STATE.last_failure);
+    let mut m = crate::steam::lock_sdk(&STATE.last_failure, "steam.p2p.last_failure");
     let now = std::time::Instant::now();
     m.retain(|_, t| now.duration_since(*t) < std::time::Duration::from_secs(2));
     m.insert((server, remote), now).is_none()
@@ -489,7 +489,7 @@ fn next_packet_size(lan: &Lan, server: bool, chan: i32) -> Option<usize> {
         let want: fn(&str) -> bool = if server { is_to_server } else { is_steam_p2p };
         return lan.next_packet_size_where(Some(chan as u8), want);
     }
-    let mut ext = crate::sys::lock(&STATE.ext_inbox);
+    let mut ext = crate::steam::lock_sdk(&STATE.ext_inbox, "steam.p2p.ext_inbox");
     ext.drain(lan, server);
     ext.peek_len(server, chan)
 }
@@ -499,7 +499,7 @@ fn take_packet(lan: &Lan, server: bool, chan: i32) -> Option<peerparty_core::Pac
         let want: fn(&str) -> bool = if server { is_to_server } else { is_steam_p2p };
         return lan.receive_where(Some(chan as u8), want);
     }
-    let mut ext = crate::sys::lock(&STATE.ext_inbox);
+    let mut ext = crate::steam::lock_sdk(&STATE.ext_inbox, "steam.p2p.ext_inbox");
     ext.drain(lan, server);
     ext.take(server, chan)
 }
@@ -563,7 +563,7 @@ fn p2p_send<const SERVER: bool>(
     // EP2PSend: 0 unreliable, 1 unreliable no delay, 2 reliable, 3 reliable buffered.
     let reliable = kind >= 2;
     if !SERVER && socket == TO_SERVER {
-        crate::sys::lock(&STATE.contacted).insert(peer);
+        crate::steam::lock_sdk(&STATE.contacted, "steam.p2p.contacted").insert(peer);
     }
     used(SERVER, remote, chan);
     let body = crate::steam::lan::ids_out(peer, body);
@@ -646,11 +646,15 @@ fn p2p_accept<const SERVER: bool>(remote: u64) -> bool {
 }
 
 fn p2p_close_session<const SERVER: bool>(remote: u64) -> bool {
-    crate::sys::lock(&STATE.used).remove(&(SERVER, remote));
+    crate::steam::lock_sdk(&STATE.used, "steam.p2p.used").remove(&(SERVER, remote));
     if SERVER {
         match (lan(), peer_of(remote)) {
             (Some(lan), Some(p)) => {
-                crate::sys::lock(&STATE.ext_inbox).drop_peer(true, p, Some(TO_SERVER));
+                crate::steam::lock_sdk(&STATE.ext_inbox, "steam.p2p.ext_inbox").drop_peer(
+                    true,
+                    p,
+                    Some(TO_SERVER),
+                );
                 lan.close(p, Some(TO_SERVER));
                 lan.close(p, Some(TO_CLIENT));
                 true
@@ -665,10 +669,14 @@ fn p2p_close_session<const SERVER: bool>(remote: u64) -> bool {
                 } else {
                     SOCKET
                 };
-                crate::sys::lock(&STATE.ext_inbox).drop_peer(false, p, Some(recv_socket));
+                crate::steam::lock_sdk(&STATE.ext_inbox, "steam.p2p.ext_inbox").drop_peer(
+                    false,
+                    p,
+                    Some(recv_socket),
+                );
                 lan.close(p, Some(socket));
                 if socket == TO_SERVER {
-                    crate::sys::lock(&STATE.contacted).remove(&p);
+                    crate::steam::lock_sdk(&STATE.contacted, "steam.p2p.contacted").remove(&p);
                     lan.close(p, Some(TO_CLIENT));
                 }
                 true
@@ -699,7 +707,7 @@ fn p2p_close_channel<const SERVER: bool>(remote: u64, chan: i32) -> bool {
         )
     };
     if !is_direct_channel(chan) {
-        let mut ext = crate::sys::lock(&STATE.ext_inbox);
+        let mut ext = crate::steam::lock_sdk(&STATE.ext_inbox, "steam.p2p.ext_inbox");
         if let Some(lan) = lan() {
             ext.drain(lan, SERVER);
         }
@@ -799,7 +807,7 @@ vtable_group! {
                 let id = my_steam_id();
                 let n = write_game_conn_blob(auth_blob, max_auth_blob, id, &proof);
                 if n > 0 {
-                    let mut conns = crate::sys::lock(&STATE.game_conns);
+                    let mut conns = crate::steam::lock_sdk(&STATE.game_conns, "steam.p2p.game_conns");
                     if conns.len() < MAX_GAME_CONNS {
                         conns.insert((server_ip, server_port));
                     }
@@ -822,7 +830,7 @@ vtable_group! {
             )
         }
         "TerminateGameConnection" fn terminate_game_connection(this: usize, server_ip: u32, server_port: u16) {
-            let ours = crate::sys::lock(&STATE.game_conns).remove(&(server_ip, server_port));
+            let ours = crate::steam::lock_sdk(&STATE.game_conns, "steam.p2p.game_conns").remove(&(server_ip, server_port));
             if ours || (lan().is_some() && is_peerparty_game_server(0, server_ip)) {
                 return;
             }
@@ -943,7 +951,9 @@ vtable_group! {
 pub fn on_event(ev: &Event) {
     match ev {
         Event::ChanRequest { peer, socket }
-            if socket == TO_CLIENT && crate::sys::lock(&STATE.contacted).contains(peer) =>
+            if socket == TO_CLIENT
+                && crate::steam::lock_sdk(&STATE.contacted, "steam.p2p.contacted")
+                    .contains(peer) =>
         {
             if let Some(lan) = lan() {
                 lan.accept(*peer, TO_CLIENT);
@@ -972,7 +982,8 @@ pub fn on_event(ev: &Event) {
             // this host's game server hears that the game server is gone; the host's
             // game server hears that the player is.
             let server_link = socket == TO_SERVER || socket == TO_CLIENT;
-            let client_side = !server_link || crate::sys::lock(&STATE.contacted).contains(peer);
+            let client_side = !server_link
+                || crate::steam::lock_sdk(&STATE.contacted, "steam.p2p.contacted").contains(peer);
             let remote = if server_link && client_side {
                 crate::steam::gs::server_id_of(*peer).unwrap_or_else(|| steam_id(*peer))
             } else {
@@ -982,7 +993,7 @@ pub fn on_event(ev: &Event) {
             if !first_failure(!client_side, remote) {
                 return;
             }
-            crate::sys::lock(&STATE.used).remove(&(!client_side, remote));
+            crate::steam::lock_sdk(&STATE.used, "steam.p2p.used").remove(&(!client_side, remote));
             let recv_socket = if !client_side {
                 TO_SERVER
             } else if server_link {
@@ -990,7 +1001,11 @@ pub fn on_event(ev: &Event) {
             } else {
                 SOCKET
             };
-            crate::sys::lock(&STATE.ext_inbox).drop_peer(!client_side, *peer, Some(recv_socket));
+            crate::steam::lock_sdk(&STATE.ext_inbox, "steam.p2p.ext_inbox").drop_peer(
+                !client_side,
+                *peer,
+                Some(recv_socket),
+            );
             let fail = bytes(&ConnectFail {
                 remote,
                 error: P2P_TIMEOUT,
@@ -1002,8 +1017,8 @@ pub fn on_event(ev: &Event) {
             }
         }
         Event::PeerLeft(peer) => {
-            crate::sys::lock(&STATE.contacted).remove(peer);
-            let mut ext = crate::sys::lock(&STATE.ext_inbox);
+            crate::steam::lock_sdk(&STATE.contacted, "steam.p2p.contacted").remove(peer);
+            let mut ext = crate::steam::lock_sdk(&STATE.ext_inbox, "steam.p2p.ext_inbox");
             ext.drop_peer(false, *peer, None);
             ext.drop_peer(true, *peer, None);
         }
@@ -1229,8 +1244,8 @@ mod tests {
     fn peer_left_clears_contacted_state() {
         let key = peerparty_core::identity_key::IdentityKey::generate();
         let peer = peerparty_core::PeerId::of_key(&key.public());
-        crate::sys::lock(&STATE.contacted).insert(peer);
+        crate::steam::lock_sdk(&STATE.contacted, "steam.p2p.contacted").insert(peer);
         on_event(&Event::PeerLeft(peer));
-        assert!(!crate::sys::lock(&STATE.contacted).contains(&peer));
+        assert!(!crate::steam::lock_sdk(&STATE.contacted, "steam.p2p.contacted").contains(&peer));
     }
 }

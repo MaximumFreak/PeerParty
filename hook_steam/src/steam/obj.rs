@@ -32,6 +32,7 @@ use std::ffi::c_char;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::sync::{LazyLock, OnceLock};
 
+use crate::sys::detour::DetourSlot;
 use retour::GenericDetour;
 
 use crate::log;
@@ -155,19 +156,19 @@ fn init_decoy_tables() -> Mutex<HashMap<usize, usize>> {
 
 /// Detours armed on `SteamInternal_*` interface-factory exports.
 struct ObjDetours {
-    create: OnceLock<GenericDetour<CreateFn>>,
-    find_user: OnceLock<GenericDetour<UserFn>>,
-    find_server: OnceLock<GenericDetour<UserFn>>,
-    context_init: OnceLock<GenericDetour<ContextInitFn>>,
+    create: DetourSlot<CreateFn>,
+    find_user: DetourSlot<UserFn>,
+    find_server: DetourSlot<UserFn>,
+    context_init: DetourSlot<ContextInitFn>,
 }
 
 impl ObjDetours {
     const fn new() -> Self {
         Self {
-            create: OnceLock::new(),
-            find_user: OnceLock::new(),
-            find_server: OnceLock::new(),
-            context_init: OnceLock::new(),
+            create: DetourSlot::new(),
+            find_user: DetourSlot::new(),
+            find_server: DetourSlot::new(),
+            context_init: DetourSlot::new(),
         }
     }
 }
@@ -280,12 +281,12 @@ impl ObjState {
     #[cfg(test)]
     fn reset(&self) {
         {
-            let mut proxies = crate::sys::lock(&self.proxies);
+            let mut proxies = crate::steam::lock_sdk(&self.proxies, "steam.obj.proxies");
             proxies.clear();
             self.reals.write().clear();
         }
-        crate::sys::lock(&self.seen).clear();
-        crate::sys::lock(&self.seen_passes).clear();
+        crate::steam::lock_sdk(&self.seen, "steam.obj.seen").clear();
+        crate::steam::lock_sdk(&self.seen_passes, "steam.obj.seen_passes").clear();
         self.slots.write().clear();
         self.wrapped_any.store(false, Ordering::Relaxed);
         self.context_init_calls.store(0, Ordering::Relaxed);
@@ -396,7 +397,9 @@ fn wrap_as_if(real: usize, version: &str, server: bool, active: bool) -> usize {
     if STATE.reals.read().contains_key(&real) {
         return real;
     }
-    if let Some(p) = crate::sys::lock(&STATE.proxies).get(&(real, server)) {
+    if let Some(p) =
+        crate::steam::lock_sdk(&STATE.proxies, "steam.obj.proxies").get(&(real, server))
+    {
         return *p;
     }
     let fam = family(version);
@@ -438,7 +441,7 @@ fn wrap_as_if(real: usize, version: &str, server: bool, active: bool) -> usize {
     {
         // Another thread may have wrapped the same object meanwhile: the game must get
         // one stand-in per object, so the first one in stays (this one goes unused).
-        let mut proxies = crate::sys::lock(&STATE.proxies);
+        let mut proxies = crate::steam::lock_sdk(&STATE.proxies, "steam.obj.proxies");
         if let Some(p) = proxies.get(&(real, server)) {
             return *p;
         }
@@ -447,9 +450,7 @@ fn wrap_as_if(real: usize, version: &str, server: bool, active: bool) -> usize {
         STATE.wrapped_any.store(true, Ordering::Relaxed);
     }
     if !server {
-        STATE
-            .seen
-            .lock()
+        crate::steam::lock_sdk(&STATE.seen, "steam.obj.seen")
             .entry(family(version))
             .or_insert((real, version));
     }
@@ -510,7 +511,7 @@ pub fn passed_on(this: usize, method: &str, why: impl FnOnce() -> String) {
     } else {
         ("?", false)
     };
-    if !crate::sys::lock(&STATE.seen_passes).insert((
+    if !crate::steam::lock_sdk(&STATE.seen_passes, "steam.obj.seen_passes").insert((
         version.as_ptr() as usize ^ server as usize,
         method.to_string(),
     )) {
@@ -587,8 +588,8 @@ pub fn is_server(this: usize) -> bool {
 /// A real interface the game has fetched (family "SteamUser"), as its stand-in, for
 /// PeerParty's own calls into it.
 pub fn seen(family: &str) -> Option<usize> {
-    let (real, _) = *crate::sys::lock(&STATE.seen).get(family)?;
-    crate::sys::lock(&STATE.proxies)
+    let (real, _) = *crate::steam::lock_sdk(&STATE.seen, "steam.obj.seen").get(family)?;
+    crate::steam::lock_sdk(&STATE.proxies, "steam.obj.proxies")
         .get(&(real, false))
         .copied()
 }
@@ -1018,7 +1019,7 @@ fn probe_flat_id(arg_bytes: usize, class: &dyn Fn(*mut u64) -> u64) -> Option<Pr
         return None;
     }
     let _reentry_guard = ProbingFlatIdGuard;
-    let trying = crate::sys::lock(&STATE.flat.trying);
+    let trying = crate::steam::lock_sdk(&STATE.flat.trying, "steam.obj.trying");
     match STATE.flat.id_abi.load(Acquire) {
         ID_CLASS => {
             drop(trying);
@@ -2019,11 +2020,11 @@ pub fn attach(base: usize, exports: &[Export]) -> Vec<usize> {
     patched
 }
 
-fn arm<T>(slot: &OnceLock<GenericDetour<T>>, addr: usize, detour: T) -> bool
+fn arm<T>(slot: &DetourSlot<T>, addr: usize, detour: T) -> bool
 where
     T: retour::Function + Copy + Send + Sync + 'static,
 {
-    crate::sys::detour::arm_at(slot, addr, detour, "steam-lan", "detour")
+    slot.arm_at(addr, detour, "steam-lan", "detour")
 }
 
 /// A module's readable, initialized, non-code sections (where its strings are): not the

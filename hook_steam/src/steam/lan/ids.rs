@@ -130,7 +130,7 @@ pub fn dump(what: &str, peer: Option<PeerId>, data: &[u8]) {
     all.dedup();
     let found = crate::steam::ids::find_ids(data, &all);
     let k = {
-        let mut g = crate::sys::lock(&IDS.dump_seen);
+        let mut g = crate::steam::lock_sdk(&IDS.dump_seen, "steam.lan.ids.dump_seen");
         let c = g
             .get_or_insert_with(HashMap::new)
             .entry(what.to_string())
@@ -162,7 +162,7 @@ pub fn dump_answer(what: &str, answer: impl FnOnce() -> String) {
         return;
     }
     let answer = answer();
-    let mut g = crate::sys::lock(&IDS.dump_last);
+    let mut g = crate::steam::lock_sdk(&IDS.dump_last, "steam.lan.ids.dump_last");
     let e = g
         .get_or_insert_with(HashMap::new)
         .entry(what.to_string())

@@ -43,8 +43,8 @@ use std::ffi::c_char;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{LazyLock, OnceLock};
 
+use crate::sys::detour::DetourSlot;
 use peerparty_core::{Attr, Event, Lan, Lobby, PeerId, Permission, Query, Value};
-use retour::GenericDetour;
 
 use crate::log;
 use crate::net;
@@ -162,7 +162,7 @@ pub(crate) fn local_ipv4() -> std::net::Ipv4Addr {
 
 /// Host-order IPv4 reported by ISteamGameServer::GetPublicIP (0 before logon).
 pub fn public_ip_v4() -> u32 {
-    let st = crate::sys::lock(&STATE.inner);
+    let st = crate::steam::lock_sdk(&STATE.inner, "steam.gs.inner");
     let Some(s) = st.server.as_ref().filter(|s| s.logged_on) else {
         return 0;
     };
@@ -305,33 +305,33 @@ fn init_state() -> Mutex<State> {
 
 /// Detours armed on `steam_api`'s game server and pipe-getter exports.
 struct GsDetours {
-    server_pipe: OnceLock<GenericDetour<PipeFn>>,
-    client_pipe: OnceLock<GenericDetour<PipeFn>>,
-    client_pipe_old: OnceLock<GenericDetour<PipeFn>>,
-    init_v2: OnceLock<GenericDetour<server::InitV2Fn>>,
-    init: OnceLock<GenericDetour<server::InitFn>>,
-    init_legacy: OnceLock<GenericDetour<server::InitFn>>,
-    init_safe: OnceLock<GenericDetour<server::InitFn>>,
-    shutdown: OnceLock<GenericDetour<server::VoidFn>>,
-    run_callbacks: OnceLock<GenericDetour<server::VoidFn>>,
-    get_id: OnceLock<GenericDetour<server::IdFn>>,
-    bsecure: OnceLock<GenericDetour<server::BoolFn>>,
+    server_pipe: DetourSlot<PipeFn>,
+    client_pipe: DetourSlot<PipeFn>,
+    client_pipe_old: DetourSlot<PipeFn>,
+    init_v2: DetourSlot<server::InitV2Fn>,
+    init: DetourSlot<server::InitFn>,
+    init_legacy: DetourSlot<server::InitFn>,
+    init_safe: DetourSlot<server::InitFn>,
+    shutdown: DetourSlot<server::VoidFn>,
+    run_callbacks: DetourSlot<server::VoidFn>,
+    get_id: DetourSlot<server::IdFn>,
+    bsecure: DetourSlot<server::BoolFn>,
 }
 
 impl GsDetours {
     const fn new() -> Self {
         Self {
-            server_pipe: OnceLock::new(),
-            client_pipe: OnceLock::new(),
-            client_pipe_old: OnceLock::new(),
-            init_v2: OnceLock::new(),
-            init: OnceLock::new(),
-            init_legacy: OnceLock::new(),
-            init_safe: OnceLock::new(),
-            shutdown: OnceLock::new(),
-            run_callbacks: OnceLock::new(),
-            get_id: OnceLock::new(),
-            bsecure: OnceLock::new(),
+            server_pipe: DetourSlot::new(),
+            client_pipe: DetourSlot::new(),
+            client_pipe_old: DetourSlot::new(),
+            init_v2: DetourSlot::new(),
+            init: DetourSlot::new(),
+            init_legacy: DetourSlot::new(),
+            init_safe: DetourSlot::new(),
+            shutdown: DetourSlot::new(),
+            run_callbacks: DetourSlot::new(),
+            get_id: DetourSlot::new(),
+            bsecure: DetourSlot::new(),
         }
     }
 }
@@ -355,6 +355,9 @@ struct GsAtomics {
     /// Fast-path mirror of `pending_join.is_some()` (`Acquire`/`Release`) to avoid locking on
     /// every Winsock/Steam call when no synthesized `+connect` watch is active.
     has_pending_join: AtomicBool,
+    /// Lock-free mirror of the logged-on game server's SteamID (`0` when not logged on),
+    /// updated under `STATE.inner` so callers such as `gns` never nest `gs` under another `SdkState` lock.
+    logged_on_server_id: AtomicU64,
 }
 
 impl GsAtomics {
@@ -368,6 +371,7 @@ impl GsAtomics {
             pipes_logged: AtomicU8::new(0),
             shared_server_dispatch: AtomicBool::new(false),
             has_pending_join: AtomicBool::new(false),
+            logged_on_server_id: AtomicU64::new(0),
         }
     }
 }
@@ -417,7 +421,7 @@ impl GsState {
     #[cfg(test)]
     fn reset(&self) {
         {
-            let mut st = crate::sys::lock(&self.inner);
+            let mut st = crate::steam::lock_sdk(&self.inner, "steam.gs.inner");
             st.server = None;
             st.advert = None;
             st.dirty = false;
@@ -428,9 +432,9 @@ impl GsState {
         }
         crate::sys::lock(&self.pending_empty).clear();
         crate::sys::lock(&self.delivering).clear();
-        *crate::sys::lock(&self.published) = None;
+        *crate::steam::lock_sdk(&self.published, "steam.gs.published") = None;
         {
-            let mut pj = crate::sys::lock(&self.pending_join);
+            let mut pj = crate::steam::lock_sdk(&self.pending_join, "steam.gs.pending_join");
             *pj = None;
             self.atomics
                 .has_pending_join
@@ -443,6 +447,7 @@ impl GsState {
         self.atomics.get_pipe.store(0, Ordering::Relaxed);
         self.atomics.get_client_pipe.store(0, Ordering::Relaxed);
         self.atomics.server_started.store(false, Ordering::Relaxed);
+        self.atomics.logged_on_server_id.store(0, Ordering::Release);
         self.atomics.pipes_logged.store(0, Ordering::Relaxed);
         self.atomics
             .shared_server_dispatch
@@ -497,7 +502,7 @@ fn s(p: *const c_char) -> String {
 
 /// Changes our server, if there is one, and marks the advert for an update.
 fn with_server(f: impl FnOnce(&mut Server)) {
-    let mut st = crate::sys::lock(&STATE.inner);
+    let mut st = crate::steam::lock_sdk(&STATE.inner, "steam.gs.inner");
     let st = &mut *st;
     let server = st.server.get_or_insert_with(Server::default);
     f(server);
@@ -506,11 +511,7 @@ fn with_server(f: impl FnOnce(&mut Server)) {
 
 /// The game server SteamID we're using, 0 before logging on.
 pub fn my_server_id() -> u64 {
-    crate::sys::lock(&STATE.inner)
-        .server
-        .as_ref()
-        .filter(|s| s.logged_on)
-        .map_or(0, |s| s.id)
+    STATE.atomics.logged_on_server_id.load(Ordering::Acquire)
 }
 
 /// The LAN host of game server `id` (us included).
@@ -522,7 +523,11 @@ pub fn host_of(id: u64) -> Option<PeerId> {
     if id == my_server_id() {
         return Some(lan.me());
     }
-    if let Some(p) = crate::sys::lock(&STATE.inner).hosts.get(&id).copied() {
+    if let Some(p) = crate::steam::lock_sdk(&STATE.inner, "steam.gs.inner")
+        .hosts
+        .get(&id)
+        .copied()
+    {
         return Some(p);
     }
     let found = lan
@@ -531,7 +536,9 @@ pub fn host_of(id: u64) -> Option<PeerId> {
         .map(|(p, _)| p)
         .find(|p| server_id_of(*p) == Some(id));
     if let Some(p) = found {
-        crate::sys::lock(&STATE.inner).hosts.insert(id, p);
+        crate::steam::lock_sdk(&STATE.inner, "steam.gs.inner")
+            .hosts
+            .insert(id, p);
     }
     found
 }
@@ -565,12 +572,12 @@ pub fn server_started() -> bool {
 /// true whenever `SteamGameServer_RunCallbacks` isn't hooked at its own address (e.g.
 /// it shares `SteamAPI_RunCallbacks`'s code, was folded into a stub, or isn't exported).
 pub fn piggyback_run_callbacks() -> bool {
-    DETOURS.run_callbacks.get().is_none()
+    !DETOURS.run_callbacks.is_armed()
 }
 
 /// Whether SteamGameServer_RunCallbacks's own code carries PeerParty's hook.
 pub fn run_callbacks_hooked() -> bool {
-    DETOURS.run_callbacks.get().is_some()
+    DETOURS.run_callbacks.is_armed()
 }
 
 /// The game server's dispatch pipe, once the game has started a game server.
@@ -675,20 +682,17 @@ type PipeFn = unsafe extern "C" fn() -> i32;
 
 unsafe extern "C" fn detour_server_pipe() -> i32 {
     asked(Asked::Server);
-    DETOURS.server_pipe.get().map_or(0, |h| unsafe { h.call() })
+    DETOURS.server_pipe.call_or(0, |h| unsafe { h.call() })
 }
 
 unsafe extern "C" fn detour_client_pipe() -> i32 {
     asked(Asked::Client);
-    DETOURS.client_pipe.get().map_or(0, |h| unsafe { h.call() })
+    DETOURS.client_pipe.call_or(0, |h| unsafe { h.call() })
 }
 
 unsafe extern "C" fn detour_client_pipe_old() -> i32 {
     asked(Asked::Client);
-    DETOURS
-        .client_pipe_old
-        .get()
-        .map_or(0, |h| unsafe { h.call() })
+    DETOURS.client_pipe_old.call_or(0, |h| unsafe { h.call() })
 }
 
 /// Calls a pipe getter; PeerParty's own asking doesn't count as the game's (`asked`).
