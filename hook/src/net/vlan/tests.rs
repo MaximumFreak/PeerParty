@@ -540,3 +540,239 @@ fn udp_route_log_cap_stops_locking_after_limit() {
     let _hold = crate::sys::lock(&RUNTIME.udp_route_logged);
     assert!(!should_log_udp_route(250, 1, 65000));
 }
+
+#[test]
+fn adapters_info_truncates_secondary_adapters_and_extra_ip_lists() {
+    use windows_sys::Win32::NetworkManagement::IpHelper::IP_ADDR_STRING;
+
+    let vip = Ipv4Addr::new(10, 240, 2, 3);
+    let vmac = [0x02, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE];
+
+    let mut extra_ip: IP_ADDR_STRING = unsafe { std::mem::zeroed() };
+    write_ip_str(
+        &mut extra_ip.IpAddress.String,
+        Ipv4Addr::new(192, 168, 1, 99),
+    );
+    let mut extra_gw: IP_ADDR_STRING = unsafe { std::mem::zeroed() };
+    write_ip_str(
+        &mut extra_gw.IpAddress.String,
+        Ipv4Addr::new(192, 168, 1, 254),
+    );
+
+    let mut wifi: IP_ADAPTER_INFO = unsafe { std::mem::zeroed() };
+    wifi.Type = 71;
+    write_ip_str(
+        &mut wifi.IpAddressList.IpAddress.String,
+        Ipv4Addr::new(10, 8, 0, 5),
+    );
+
+    let mut eth: IP_ADAPTER_INFO = unsafe { std::mem::zeroed() };
+    eth.Type = 6;
+    write_ip_str(
+        &mut eth.IpAddressList.IpAddress.String,
+        Ipv4Addr::new(192, 168, 1, 50),
+    );
+    eth.IpAddressList.Next = &mut extra_ip;
+    write_ip_str(
+        &mut eth.GatewayList.IpAddress.String,
+        Ipv4Addr::new(192, 168, 1, 1),
+    );
+    eth.GatewayList.Next = &mut extra_gw;
+    eth.Next = &mut wifi;
+
+    let mut lo: IP_ADAPTER_INFO = unsafe { std::mem::zeroed() };
+    lo.Type = IF_TYPE_SOFTWARE_LOOPBACK;
+    write_ip_str(&mut lo.IpAddressList.IpAddress.String, Ipv4Addr::LOCALHOST);
+    lo.Next = &mut eth;
+
+    unsafe { rewrite_adapters_info(&mut lo, vip, vmac) };
+
+    let cstr_of = |buf: &[i8; 16]| -> String {
+        let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+        let bytes: Vec<u8> = buf[..len].iter().map(|&b| b as u8).collect();
+        String::from_utf8(bytes).unwrap()
+    };
+    assert_eq!(cstr_of(&lo.IpAddressList.IpAddress.String), "127.0.0.1");
+    assert_eq!(lo.Next, &mut eth as *mut IP_ADAPTER_INFO);
+    assert_eq!(cstr_of(&eth.IpAddressList.IpAddress.String), "10.240.2.3");
+    assert_eq!(cstr_of(&eth.IpAddressList.IpMask.String), "255.240.0.0");
+    assert!(eth.IpAddressList.Next.is_null());
+    assert_eq!(cstr_of(&eth.GatewayList.IpAddress.String), "10.240.0.1");
+    assert!(eth.GatewayList.Next.is_null());
+    assert_eq!(&eth.Address[..6], &vmac);
+    assert_eq!(eth.AddressLength, 6);
+    assert!(eth.Next.is_null());
+}
+
+#[test]
+fn ip_addr_table_compacts_secondary_ipv4_rows() {
+    let vip = Ipv4Addr::new(10, 240, 4, 5);
+    let zero: MIB_IPADDRTABLE = unsafe { std::mem::zeroed() };
+    let make_row = |ip: Ipv4Addr| {
+        let mut r = zero.table[0];
+        r.dwAddr = u32::from_ne_bytes(ip.octets());
+        r.dwMask = u32::from_ne_bytes([255, 255, 255, 0]);
+        r
+    };
+
+    #[repr(C)]
+    struct FakeTable<R> {
+        num: u32,
+        rows: [R; 5],
+    }
+    let mut tbl = FakeTable {
+        num: 5,
+        rows: [
+            make_row(Ipv4Addr::new(192, 168, 1, 50)),
+            make_row(Ipv4Addr::LOCALHOST),
+            make_row(Ipv4Addr::new(10, 8, 0, 2)),
+            make_row(Ipv4Addr::UNSPECIFIED),
+            make_row(Ipv4Addr::new(172, 24, 0, 1)),
+        ],
+    };
+
+    unsafe {
+        rewrite_ip_addr_table(
+            (&mut tbl as *mut FakeTable<_>).cast::<MIB_IPADDRTABLE>(),
+            vip,
+        );
+    }
+
+    assert_eq!(tbl.num, 3);
+    assert_eq!(Ipv4Addr::from(tbl.rows[0].dwAddr.to_ne_bytes()), vip);
+    assert_eq!(Ipv4Addr::from(tbl.rows[0].dwMask.to_ne_bytes()), VLAN_MASK);
+    assert_eq!(
+        Ipv4Addr::from(tbl.rows[1].dwAddr.to_ne_bytes()),
+        Ipv4Addr::LOCALHOST
+    );
+    assert_eq!(
+        Ipv4Addr::from(tbl.rows[2].dwAddr.to_ne_bytes()),
+        Ipv4Addr::UNSPECIFIED
+    );
+}
+
+#[test]
+fn adapters_addresses_overwrites_secondary_and_down_unicast_ipv4() {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        IP_ADAPTER_GATEWAY_ADDRESS_LH, IP_ADAPTER_UNICAST_ADDRESS_LH,
+    };
+
+    let vip = Ipv4Addr::new(10, 240, 6, 7);
+    let vmac = [0x02, 0x11, 0x22, 0x33, 0x44, 0x55];
+    let make_sin = |ip: Ipv4Addr| -> SOCKADDR_IN {
+        let mut sin: SOCKADDR_IN = unsafe { std::mem::zeroed() };
+        sin.sin_family = AF_INET;
+        sin.sin_addr = IN_ADDR {
+            S_un: windows_sys::Win32::Networking::WinSock::IN_ADDR_0 {
+                S_addr: u32::from_ne_bytes(ip.octets()),
+            },
+        };
+        sin
+    };
+
+    let mut sin_lo = make_sin(Ipv4Addr::LOCALHOST);
+    let mut sin_down = make_sin(Ipv4Addr::new(169, 254, 1, 2));
+    let mut sin_pri = make_sin(Ipv4Addr::new(192, 168, 1, 50));
+    let mut sin_gw = make_sin(Ipv4Addr::new(192, 168, 1, 1));
+    let mut sin_sec = make_sin(Ipv4Addr::new(10, 8, 0, 5));
+
+    let make_ua = |sin: &mut SOCKADDR_IN| -> IP_ADAPTER_UNICAST_ADDRESS_LH {
+        let mut ua: IP_ADAPTER_UNICAST_ADDRESS_LH = unsafe { std::mem::zeroed() };
+        ua.Address.lpSockaddr = (sin as *mut SOCKADDR_IN).cast::<SOCKADDR>();
+        ua.Address.iSockaddrLength = size_of::<SOCKADDR_IN>() as i32;
+        ua.OnLinkPrefixLength = 24;
+        ua
+    };
+    let mut ua_lo = make_ua(&mut sin_lo);
+    let mut ua_down = make_ua(&mut sin_down);
+    let mut ua_pri = make_ua(&mut sin_pri);
+    let mut ua_sec = make_ua(&mut sin_sec);
+
+    let mut gw_pri: IP_ADAPTER_GATEWAY_ADDRESS_LH = unsafe { std::mem::zeroed() };
+    gw_pri.Address.lpSockaddr = (&mut sin_gw as *mut SOCKADDR_IN).cast::<SOCKADDR>();
+    gw_pri.Address.iSockaddrLength = size_of::<SOCKADDR_IN>() as i32;
+
+    let mut sec: IP_ADAPTER_ADDRESSES_LH = unsafe { std::mem::zeroed() };
+    sec.IfType = 71;
+    sec.OperStatus = IF_OPER_STATUS_UP;
+    sec.FirstUnicastAddress = &mut ua_sec;
+
+    let mut pri: IP_ADAPTER_ADDRESSES_LH = unsafe { std::mem::zeroed() };
+    pri.IfType = 6;
+    pri.OperStatus = IF_OPER_STATUS_UP;
+    pri.FirstUnicastAddress = &mut ua_pri;
+    pri.FirstGatewayAddress = &mut gw_pri;
+    pri.Next = &mut sec;
+
+    let mut down_before: IP_ADAPTER_ADDRESSES_LH = unsafe { std::mem::zeroed() };
+    down_before.IfType = 6;
+    down_before.OperStatus = IF_OPER_STATUS_DOWN;
+    down_before.FirstUnicastAddress = &mut ua_down;
+    down_before.Next = &mut pri;
+
+    let mut lo: IP_ADAPTER_ADDRESSES_LH = unsafe { std::mem::zeroed() };
+    lo.IfType = IF_TYPE_SOFTWARE_LOOPBACK;
+    lo.OperStatus = IF_OPER_STATUS_UP;
+    lo.FirstUnicastAddress = &mut ua_lo;
+    lo.Next = &mut down_before;
+
+    unsafe { rewrite_adapters_addresses(&mut lo, vip, vmac) };
+
+    let sin_ip = |sin: &SOCKADDR_IN| -> Ipv4Addr {
+        Ipv4Addr::from(unsafe { sin.sin_addr.S_un.S_addr }.to_ne_bytes())
+    };
+    assert_eq!(sin_ip(&sin_lo), Ipv4Addr::LOCALHOST);
+    assert_eq!(sin_ip(&sin_down), vip);
+    assert_eq!(ua_down.OnLinkPrefixLength, 12);
+    assert_eq!(down_before.OperStatus, IF_OPER_STATUS_DOWN);
+
+    assert_eq!(sin_ip(&sin_pri), vip);
+    assert_eq!(ua_pri.OnLinkPrefixLength, 12);
+    assert_eq!(pri.OperStatus, IF_OPER_STATUS_UP);
+    assert_eq!(&pri.PhysicalAddress[..6], &vmac);
+    assert_eq!(pri.PhysicalAddressLength, 6);
+    assert_eq!(sin_ip(&sin_gw), VLAN_GATEWAY);
+
+    assert_eq!(sin_ip(&sin_sec), vip);
+    assert_eq!(ua_sec.OnLinkPrefixLength, 12);
+    assert_eq!(sec.OperStatus, IF_OPER_STATUS_DOWN);
+}
+
+#[test]
+fn local_dns_ip_matches_empty_real_and_synthetic_hostnames() {
+    let p0 = PeerId([0x55; 16]);
+    let vip = Ipv4Addr::new(10, 240, 8, 9);
+    let st = State {
+        slot: 0,
+        peer_id: p0,
+        virtual_ip: vip,
+        virtual_mac: redact::vlan_mac(&p0.0),
+        backing_ip: backing_for_slot(0),
+        loopback_base: 0,
+        loopback_span: 16,
+        hostname_lower: "workstation".into(),
+        synthetic_hostname: Some("player-000001".into()),
+        real_ifaces: OnceLock::new(),
+        board: None,
+        snap: traced::Mutex::new(
+            "vlan.test.dns_snap",
+            (Instant::now() - Duration::from_secs(10), Vec::new()),
+        ),
+    };
+
+    assert_eq!(local_dns_ip_in(&st, ""), Some(vip.to_string()));
+    assert_eq!(local_dns_ip_in(&st, "workstation"), Some(vip.to_string()));
+    assert_eq!(
+        local_dns_ip_in(&st, "WORKSTATION.local."),
+        Some(vip.to_string())
+    );
+    assert_eq!(local_dns_ip_in(&st, "player-000001"), Some(vip.to_string()));
+    assert_eq!(
+        local_dns_ip_in(&st, "PLAYER-000001."),
+        Some(vip.to_string())
+    );
+    // NULL sentinel ("-"), DNS root ("."), and unrelated domains must never match.
+    assert_eq!(local_dns_ip_in(&st, "-"), None);
+    assert_eq!(local_dns_ip_in(&st, "."), None);
+    assert_eq!(local_dns_ip_in(&st, "example.com"), None);
+}

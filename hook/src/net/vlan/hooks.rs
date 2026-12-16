@@ -504,6 +504,112 @@ pub(super) fn write_ip_str(dst: &mut [i8; 16], ip: Ipv4Addr) {
     }
 }
 
+pub(super) unsafe fn rewrite_adapters_addresses(
+    buf: *mut IP_ADAPTER_ADDRESSES_LH,
+    virtual_ip: Ipv4Addr,
+    virtual_mac: [u8; 6],
+) {
+    let mut primary_done = false;
+    let mut p = buf;
+    while !p.is_null() {
+        let a = unsafe { &mut *p };
+        if a.IfType != IF_TYPE_SOFTWARE_LOOPBACK {
+            let mut has_v4 = false;
+            let mut u = a.FirstUnicastAddress;
+            while !u.is_null() {
+                let ua = unsafe { &mut *u };
+                if !ua.Address.lpSockaddr.is_null()
+                    && ua.Address.iSockaddrLength >= size_of::<SOCKADDR_IN>() as i32
+                {
+                    let sin = unsafe { &mut *(ua.Address.lpSockaddr.cast::<SOCKADDR_IN>()) };
+                    if sin.sin_family == AF_INET {
+                        has_v4 = true;
+                        sin.sin_addr = IN_ADDR {
+                            S_un: windows_sys::Win32::Networking::WinSock::IN_ADDR_0 {
+                                S_addr: u32::from_ne_bytes(virtual_ip.octets()),
+                            },
+                        };
+                        ua.OnLinkPrefixLength = 12;
+                    }
+                }
+                u = ua.Next;
+            }
+            if has_v4 {
+                if !primary_done && a.OperStatus == IF_OPER_STATUS_UP {
+                    a.PhysicalAddress[..6].copy_from_slice(&virtual_mac);
+                    a.PhysicalAddressLength = 6;
+                    let mut gw = a.FirstGatewayAddress;
+                    while !gw.is_null() {
+                        let g = unsafe { &mut *gw };
+                        if !g.Address.lpSockaddr.is_null()
+                            && g.Address.iSockaddrLength >= size_of::<SOCKADDR_IN>() as i32
+                        {
+                            let sin = unsafe { &mut *(g.Address.lpSockaddr.cast::<SOCKADDR_IN>()) };
+                            if sin.sin_family == AF_INET {
+                                sin.sin_addr = IN_ADDR {
+                                    S_un: windows_sys::Win32::Networking::WinSock::IN_ADDR_0 {
+                                        S_addr: u32::from_ne_bytes(VLAN_GATEWAY.octets()),
+                                    },
+                                };
+                            }
+                        }
+                        gw = g.Next;
+                    }
+                    primary_done = true;
+                } else if primary_done && a.OperStatus == IF_OPER_STATUS_UP {
+                    a.OperStatus = IF_OPER_STATUS_DOWN;
+                }
+            }
+        }
+        p = a.Next;
+    }
+}
+
+pub(super) unsafe fn rewrite_adapters_info(
+    buf: *mut IP_ADAPTER_INFO,
+    virtual_ip: Ipv4Addr,
+    virtual_mac: [u8; 6],
+) {
+    let mut p = buf;
+    while !p.is_null() {
+        let a = unsafe { &mut *p };
+        if a.Type != IF_TYPE_SOFTWARE_LOOPBACK {
+            write_ip_str(&mut a.IpAddressList.IpAddress.String, virtual_ip);
+            write_ip_str(&mut a.IpAddressList.IpMask.String, VLAN_MASK);
+            a.IpAddressList.Next = std::ptr::null_mut();
+            write_ip_str(&mut a.GatewayList.IpAddress.String, VLAN_GATEWAY);
+            a.GatewayList.Next = std::ptr::null_mut();
+            a.Address[..6].copy_from_slice(&virtual_mac);
+            a.AddressLength = 6;
+            a.Next = std::ptr::null_mut();
+            break;
+        }
+        p = a.Next;
+    }
+}
+
+pub(super) unsafe fn rewrite_ip_addr_table(table: *mut MIB_IPADDRTABLE, virtual_ip: Ipv4Addr) {
+    let count = unsafe { (*table).dwNumEntries } as usize;
+    let rows = unsafe { std::slice::from_raw_parts_mut((*table).table.as_mut_ptr(), count) };
+    let mut write_idx = 0usize;
+    let mut done = false;
+    for read_idx in 0..rows.len() {
+        let mut row = rows[read_idx];
+        let ip = Ipv4Addr::from(row.dwAddr.to_ne_bytes());
+        if ip.is_loopback() || ip.is_unspecified() {
+            rows[write_idx] = row;
+            write_idx += 1;
+        } else if !done {
+            row.dwAddr = u32::from_ne_bytes(virtual_ip.octets());
+            row.dwMask = u32::from_ne_bytes(VLAN_MASK.octets());
+            rows[write_idx] = row;
+            write_idx += 1;
+            done = true;
+        }
+    }
+    unsafe { (*table).dwNumEntries = write_idx as u32 };
+}
+
 crate::sys::ffi::ffi_fn! {
     #[inline(never)]
     pub(super) unsafe extern "system" fn detour_get_adapters_addresses(
@@ -520,58 +626,7 @@ crate::sys::ffi::ffi_fn! {
         }
         let Some(st) = state() else { return rc };
         let _err = LastErrorGuard::new();
-        let mut primary_done = false;
-        let mut p = buf;
-        while !p.is_null() {
-            let a = unsafe { &mut *p };
-            if a.IfType != IF_TYPE_SOFTWARE_LOOPBACK {
-                let mut has_v4 = false;
-                let mut u = a.FirstUnicastAddress;
-                while !u.is_null() {
-                    let ua = unsafe { &mut *u };
-                    if !ua.Address.lpSockaddr.is_null() && ua.Address.iSockaddrLength >= size_of::<SOCKADDR_IN>() as i32 {
-                        let sin = unsafe { &mut *(ua.Address.lpSockaddr.cast::<SOCKADDR_IN>()) };
-                        if sin.sin_family == AF_INET {
-                            has_v4 = true;
-                            if !primary_done && a.OperStatus == IF_OPER_STATUS_UP {
-                                sin.sin_addr = IN_ADDR {
-                                    S_un: windows_sys::Win32::Networking::WinSock::IN_ADDR_0 {
-                                        S_addr: u32::from_ne_bytes(st.virtual_ip.octets()),
-                                    },
-                                };
-                                ua.OnLinkPrefixLength = 12;
-                            }
-                        }
-                    }
-                    u = ua.Next;
-                }
-                if has_v4 {
-                    if !primary_done && a.OperStatus == IF_OPER_STATUS_UP {
-                        a.PhysicalAddress[..6].copy_from_slice(&st.virtual_mac);
-                        a.PhysicalAddressLength = 6;
-                        let mut gw = a.FirstGatewayAddress;
-                        while !gw.is_null() {
-                            let g = unsafe { &mut *gw };
-                            if !g.Address.lpSockaddr.is_null() && g.Address.iSockaddrLength >= size_of::<SOCKADDR_IN>() as i32 {
-                                let sin = unsafe { &mut *(g.Address.lpSockaddr.cast::<SOCKADDR_IN>()) };
-                                if sin.sin_family == AF_INET {
-                                    sin.sin_addr = IN_ADDR {
-                                        S_un: windows_sys::Win32::Networking::WinSock::IN_ADDR_0 {
-                                            S_addr: u32::from_ne_bytes(VLAN_GATEWAY.octets()),
-                                        },
-                                    };
-                                }
-                            }
-                            gw = g.Next;
-                        }
-                        primary_done = true;
-                    } else if primary_done && a.OperStatus == IF_OPER_STATUS_UP {
-                        a.OperStatus = IF_OPER_STATUS_DOWN;
-                    }
-                }
-            }
-            p = a.Next;
-        }
+        unsafe { rewrite_adapters_addresses(buf, st.virtual_ip, st.virtual_mac) };
         rc
     }
 }
@@ -586,19 +641,7 @@ crate::sys::ffi::ffi_fn! {
         }
         let Some(st) = state() else { return rc };
         let _err = LastErrorGuard::new();
-        let mut p = buf;
-        while !p.is_null() {
-            let a = unsafe { &mut *p };
-            if a.Type != IF_TYPE_SOFTWARE_LOOPBACK {
-                write_ip_str(&mut a.IpAddressList.IpAddress.String, st.virtual_ip);
-                write_ip_str(&mut a.IpAddressList.IpMask.String, VLAN_MASK);
-                write_ip_str(&mut a.GatewayList.IpAddress.String, VLAN_GATEWAY);
-                a.Address[..6].copy_from_slice(&st.virtual_mac);
-                a.AddressLength = 6;
-                break;
-            }
-            p = a.Next;
-        }
+        unsafe { rewrite_adapters_info(buf, st.virtual_ip, st.virtual_mac) };
         rc
     }
 }
@@ -613,20 +656,7 @@ crate::sys::ffi::ffi_fn! {
         }
         let Some(st) = state() else { return rc };
         let _err = LastErrorGuard::new();
-        let count = unsafe { (*table).dwNumEntries } as usize;
-        let rows = unsafe { std::slice::from_raw_parts_mut((*table).table.as_mut_ptr(), count) };
-        let mut done = false;
-        for r in rows {
-            let ip = Ipv4Addr::from(r.dwAddr.to_ne_bytes());
-            if ip.is_loopback() || ip.is_unspecified() {
-                continue;
-            }
-            if !done {
-                r.dwAddr = u32::from_ne_bytes(st.virtual_ip.octets());
-                r.dwMask = u32::from_ne_bytes(VLAN_MASK.octets());
-                done = true;
-            }
-        }
+        unsafe { rewrite_ip_addr_table(table, st.virtual_ip) };
         rc
     }
 }
