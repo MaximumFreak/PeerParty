@@ -15,9 +15,11 @@ use std::net::Ipv4Addr;
 pub const MAX_LAN_BEACON_BYTES: usize = 2048;
 
 const HEADER_LEN: usize = 16;
+const EXTENDED_HEADER_BASE_LEN: usize = 20;
 const MIN_BEACON_LEN: usize = HEADER_LEN + 8;
 const MAX_VERSION: u8 = 32;
 const MAX_PLATFORM: u8 = 32;
+const MAX_SUBSYS_LEN: usize = 64;
 const MAX_NBO_STR_LEN: usize = 256;
 const MAX_SESSION_ID_LEN: usize = 128;
 const MAX_OPEN_CONNECTIONS: i32 = 1024;
@@ -27,14 +29,49 @@ const MIN_GAME_PORT: u16 = 1024;
 /// rewrite buffer.
 #[inline]
 pub fn may_be_lan_beacon_reply(payload: &[u8]) -> bool {
-    // `LAN_BEACON_PACKET_HEADER`: [version, platform, game_id(4), 'S', 'R', nonce(8)].
-    payload.len() >= MIN_BEACON_LEN
-        && payload.len() <= MAX_LAN_BEACON_BYTES
-        && payload[6] == b'S'
-        && payload[7] == b'R'
-        && payload[0] != 0
-        && payload[0] <= MAX_VERSION
-        && payload[1] <= MAX_PLATFORM
+    parse_beacon_body_offset(payload).is_some()
+}
+
+/// Parses either the standard 16-byte `LAN_BEACON_PACKET_HEADER`
+/// (`[version, platform, game_id(4), 'S', 'R', nonce(8)]`) or the extended
+/// subsystem-tagged header (`[version, platform, subsys_len(4), subsys_name(L),
+/// game_id(4), 'S', 'R', nonce(8)]`), returning the byte offset where the session
+/// body begins.
+#[inline]
+fn parse_beacon_body_offset(payload: &[u8]) -> Option<usize> {
+    if payload.len() < MIN_BEACON_LEN
+        || payload.len() > MAX_LAN_BEACON_BYTES
+        || payload[0] == 0
+        || payload[0] > MAX_VERSION
+        || payload[1] > MAX_PLATFORM
+    {
+        return None;
+    }
+    if payload[6] == b'S' && payload[7] == b'R' {
+        return Some(HEADER_LEN);
+    }
+    if payload[2] != 0 || payload[3] != 0 || payload[4] != 0 {
+        return None;
+    }
+    let subsys_len = usize::from(payload[5]);
+    if subsys_len > MAX_SUBSYS_LEN {
+        return None;
+    }
+    let header_len = EXTENDED_HEADER_BASE_LEN + subsys_len;
+    if payload.len() < header_len + 8 {
+        return None;
+    }
+    if payload[10 + subsys_len] != b'S' || payload[11 + subsys_len] != b'R' {
+        return None;
+    }
+    let subsys = &payload[6..6 + subsys_len];
+    if !subsys.is_empty() {
+        let trimmed = subsys.strip_suffix(&[0]).unwrap_or(subsys);
+        if trimmed.is_empty() || !trimmed.iter().all(|b| b.is_ascii_graphic()) {
+            return None;
+        }
+    }
+    Some(header_len)
 }
 
 /// Rewrites the embedded host IPv4 address inside an Unreal-style LAN beacon response
@@ -64,22 +101,25 @@ enum StandardReply {
 }
 
 fn find_host_ip_offset(payload: &[u8], shown: Ipv4Addr) -> Option<(usize, u16)> {
-    if !may_be_lan_beacon_reply(payload) {
-        return None;
-    }
-    match parse_standard_session_reply(payload, shown) {
+    let body_start = parse_beacon_body_offset(payload)?;
+    match parse_standard_session_reply(payload, body_start, shown) {
         StandardReply::Rewrite(offset, port) => Some((offset, port)),
         StandardReply::MatchedNoOp => None,
-        StandardReply::NotStandard => scan_session_info_fallback(payload, shown),
+        StandardReply::NotStandard => scan_session_info_fallback(payload, body_start, shown),
     }
 }
 
-/// Pass 1: strict parse of standard `OnlineSubsystemNull` LAN beacon response layout:
+/// Pass 1: strict parse of `OnlineSubsystemNull`-style LAN beacon response layouts:
 /// `OwningUserId (NBO string)`, `OwningUserName (NBO string)`,
 /// `NumOpenPrivateConnections (i32 BE)`, `NumOpenPublicConnections (i32 BE)`,
-/// `HostAddr (u32 BE IPv4 + i32 BE port)`, `SessionId (NBO string)`.
-fn parse_standard_session_reply(payload: &[u8], shown: Ipv4Addr) -> StandardReply {
-    let Some((ip_offset, ip, port)) = parse_standard_session_fields(payload) else {
+/// followed by either `HostAddr (u32 BE IPv4 + i32 BE port), SessionId (NBO string)`
+/// or `SessionId (NBO string), HostAddr (u32 BE IPv4 + i32 BE port)`.
+fn parse_standard_session_reply(
+    payload: &[u8],
+    body_start: usize,
+    shown: Ipv4Addr,
+) -> StandardReply {
+    let Some((ip_offset, ip, port)) = parse_standard_session_fields(payload, body_start) else {
         return StandardReply::NotStandard;
     };
     if is_rewritable_ipv4(ip, shown) {
@@ -89,8 +129,11 @@ fn parse_standard_session_reply(payload: &[u8], shown: Ipv4Addr) -> StandardRepl
     }
 }
 
-fn parse_standard_session_fields(payload: &[u8]) -> Option<(usize, Ipv4Addr, u16)> {
-    let mut cur = HEADER_LEN;
+fn parse_standard_session_fields(
+    payload: &[u8],
+    body_start: usize,
+) -> Option<(usize, Ipv4Addr, u16)> {
+    let mut cur = body_start;
     let _owner_id = read_nbo_str(payload, &mut cur, MAX_NBO_STR_LEN)?;
     let _owner_name = read_nbo_str(payload, &mut cur, MAX_NBO_STR_LEN)?;
     let open_priv = read_be_i32(payload, &mut cur)?;
@@ -100,58 +143,110 @@ fn parse_standard_session_fields(payload: &[u8]) -> Option<(usize, Ipv4Addr, u16
     {
         return None;
     }
-    let ip_offset = cur;
-    let ip = read_be_ipv4(payload, &mut cur)?;
-    let port = read_be_game_port(payload, &mut cur)?;
-    let sid = read_nbo_str(payload, &mut cur, MAX_SESSION_ID_LEN)?;
+
+    let mut addr_first = cur;
+    if let Some((ip_offset, ip, port)) = read_host_addr(payload, &mut addr_first)
+        && let Some(sid) = read_nbo_str(payload, &mut addr_first, MAX_SESSION_ID_LEN)
+        && is_printable_session_id(sid)
+    {
+        return Some((ip_offset, ip, port));
+    }
+
+    let mut sid_first = cur;
+    let sid = read_nbo_str(payload, &mut sid_first, MAX_SESSION_ID_LEN)?;
     if !is_printable_session_id(sid) {
         return None;
     }
+    read_host_addr(payload, &mut sid_first)
+}
+
+fn read_host_addr(payload: &[u8], cur: &mut usize) -> Option<(usize, Ipv4Addr, u16)> {
+    let ip_offset = *cur;
+    let ip = read_be_ipv4(payload, cur)?;
+    let port = read_be_game_port(payload, cur)?;
     Some((ip_offset, ip, port))
 }
 
-/// Pass 2: structured scan for `[ipv4: 4B BE][port: 4B BE (1024..=65535)][sid_len: 4B BE (16..=65)][hex/UUID sid]`
-/// for engine forks that prepend extra fields before `FOnlineSessionInfo`.
-fn scan_session_info_fallback(payload: &[u8], shown: Ipv4Addr) -> Option<(usize, u16)> {
+/// Pass 2: structured scan for either `[ipv4: 4B BE][port: 4B BE][sid_len: 4B BE][hex/UUID sid]`
+/// or `[sid_len: 4B BE][hex/UUID sid][ipv4: 4B BE][port: 4B BE]` for engine forks that prepend
+/// extra fields before `FOnlineSessionInfo`.
+fn scan_session_info_fallback(
+    payload: &[u8],
+    body_start: usize,
+    shown: Ipv4Addr,
+) -> Option<(usize, u16)> {
     let min_tail = 4 + 4 + 4 + 16;
-    if payload.len() < HEADER_LEN + min_tail {
+    if payload.len() < body_start + min_tail {
         return None;
     }
     let end = payload.len() - min_tail;
-    for i in HEADER_LEN..=end {
-        if payload[i + 4] != 0 || payload[i + 5] != 0 {
-            continue;
-        }
-        let port = u16::from_be_bytes([payload[i + 6], payload[i + 7]]);
-        if port < MIN_GAME_PORT {
-            continue;
-        }
-        if payload[i + 8] != 0 || payload[i + 9] != 0 || payload[i + 10] != 0 {
-            continue;
-        }
-        let sid_len = usize::from(payload[i + 11]);
-        if !(16..=65).contains(&sid_len) {
-            continue;
-        }
-        let sid_start = i + 12;
-        let Some(sid_end) = sid_start.checked_add(sid_len) else {
-            continue;
-        };
-        if sid_end > payload.len() {
-            continue;
-        }
-        if !is_hex_or_uuid_session_id(&payload[sid_start..sid_end]) {
-            continue;
-        }
-        let ip = Ipv4Addr::new(payload[i], payload[i + 1], payload[i + 2], payload[i + 3]);
-        if ip == shown {
-            return None;
-        }
-        if is_rewritable_ipv4(ip, shown) {
-            return Some((i, port));
+    for i in body_start..=end {
+        if let Some((ip_offset, ip, port)) =
+            match_addr_then_sid(&payload[i..], i).or_else(|| match_sid_then_addr(&payload[i..], i))
+        {
+            if ip == shown {
+                return None;
+            }
+            if is_rewritable_ipv4(ip, shown) {
+                return Some((ip_offset, port));
+            }
         }
     }
     None
+}
+
+fn match_addr_then_sid(slice: &[u8], base_offset: usize) -> Option<(usize, Ipv4Addr, u16)> {
+    if slice.len() < 12 + 16 || slice[4] != 0 || slice[5] != 0 {
+        return None;
+    }
+    let port = u16::from_be_bytes([slice[6], slice[7]]);
+    if port < MIN_GAME_PORT {
+        return None;
+    }
+    if slice[8] != 0 || slice[9] != 0 || slice[10] != 0 {
+        return None;
+    }
+    let sid_len = usize::from(slice[11]);
+    if !(16..=65).contains(&sid_len) {
+        return None;
+    }
+    let sid_start: usize = 12;
+    let sid_end = sid_start.checked_add(sid_len)?;
+    if sid_end > slice.len() || !is_hex_or_uuid_session_id(&slice[sid_start..sid_end]) {
+        return None;
+    }
+    let ip = Ipv4Addr::new(slice[0], slice[1], slice[2], slice[3]);
+    Some((base_offset, ip, port))
+}
+
+fn match_sid_then_addr(slice: &[u8], base_offset: usize) -> Option<(usize, Ipv4Addr, u16)> {
+    if slice.len() < 4 + 16 + 8 || slice[0] != 0 || slice[1] != 0 || slice[2] != 0 {
+        return None;
+    }
+    let sid_len = usize::from(slice[3]);
+    if !(16..=65).contains(&sid_len) {
+        return None;
+    }
+    let sid_start: usize = 4;
+    let sid_end = sid_start.checked_add(sid_len)?;
+    let addr_end = sid_end.checked_add(8)?;
+    if addr_end > slice.len() || !is_hex_or_uuid_session_id(&slice[sid_start..sid_end]) {
+        return None;
+    }
+    if slice[sid_end + 4] != 0 || slice[sid_end + 5] != 0 {
+        return None;
+    }
+    let port = u16::from_be_bytes([slice[sid_end + 6], slice[sid_end + 7]]);
+    if port < MIN_GAME_PORT {
+        return None;
+    }
+    let ip = Ipv4Addr::new(
+        slice[sid_end],
+        slice[sid_end + 1],
+        slice[sid_end + 2],
+        slice[sid_end + 3],
+    );
+    Some((base_offset + sid_end, ip, port))
 }
 
 fn is_rewritable_ipv4(ip: Ipv4Addr, shown: Ipv4Addr) -> bool {
@@ -368,5 +463,96 @@ mod tests {
         pkt.extend_from_slice(&8888i32.to_be_bytes());
         push_nbo_str(&mut pkt, "fedcba9876543210fedcba9876543210");
         assert_eq!(rewrite_lan_beacon_host_ip(&pkt, shown, &mut out), None);
+    }
+
+    fn build_extended_beacon(
+        subsys: &str,
+        ip: Ipv4Addr,
+        port: u16,
+        session_id: &str,
+        sid_first: bool,
+    ) -> Vec<u8> {
+        let mut pkt = Vec::new();
+        pkt.push(11); // extended version
+        pkt.push(1); // platform
+        push_nbo_str(&mut pkt, subsys);
+        pkt.extend_from_slice(&0x1234_5678i32.to_be_bytes()); // game id
+        pkt.extend_from_slice(b"SR");
+        pkt.extend_from_slice(&0xDEAD_BEEF_CAFE_BABEu64.to_be_bytes()); // nonce
+        push_nbo_str(&mut pkt, "player-host-1");
+        push_nbo_str(&mut pkt, "HostPlayer");
+        pkt.extend_from_slice(&0i32.to_be_bytes()); // open private
+        pkt.extend_from_slice(&3i32.to_be_bytes()); // open public
+        if sid_first {
+            push_nbo_str(&mut pkt, session_id);
+            pkt.extend_from_slice(&ip.octets());
+            pkt.extend_from_slice(&i32::from(port).to_be_bytes());
+        } else {
+            pkt.extend_from_slice(&ip.octets());
+            pkt.extend_from_slice(&i32::from(port).to_be_bytes());
+            push_nbo_str(&mut pkt, session_id);
+        }
+        pkt.extend_from_slice(b"trailing-session-settings");
+        pkt
+    }
+
+    #[test]
+    fn rewrites_extended_header_with_sid_first_and_addr_first() {
+        let orig_ip = Ipv4Addr::new(26, 207, 231, 249);
+        let shown = Ipv4Addr::new(198, 19, 109, 66);
+        let sid = "A1B2C3D4E5F60718293A4B5C6D7E8F90";
+        let mut out = [0u8; MAX_LAN_BEACON_BYTES];
+
+        for sid_first in [true, false] {
+            let pkt = build_extended_beacon("RELAY", orig_ip, 7777, sid, sid_first);
+            let (len, port) =
+                rewrite_lan_beacon_host_ip(&pkt, shown, &mut out).expect("should rewrite");
+            assert_eq!(len, pkt.len());
+            assert_eq!(port, 7777);
+            assert_eq!(
+                &out[..len],
+                &build_extended_beacon("RELAY", shown, 7777, sid, sid_first)[..]
+            );
+        }
+
+        // Extended header query ('S', 'Q') is never rewritten.
+        let mut query = build_extended_beacon("RELAY", orig_ip, 7777, sid, true);
+        query[6 + 5 + 4 + 1] = b'Q';
+        assert_eq!(rewrite_lan_beacon_host_ip(&query, shown, &mut out), None);
+
+        // Already rewritten IP in sid-first layout stops without falling through to Pass 2.
+        let mut already = build_extended_beacon("RELAY", shown, 7777, sid, true);
+        already.extend_from_slice(&Ipv4Addr::new(192, 168, 1, 99).octets());
+        already.extend_from_slice(&8888i32.to_be_bytes());
+        push_nbo_str(&mut already, "0123456789abcdef0123456789abcdef");
+        assert_eq!(rewrite_lan_beacon_host_ip(&already, shown, &mut out), None);
+    }
+
+    #[test]
+    fn fallback_rewrites_extended_header_with_prefix_and_sid_first() {
+        let orig_ip = Ipv4Addr::new(192, 168, 1, 151);
+        let shown = Ipv4Addr::new(198, 19, 109, 66);
+        let mut pkt = Vec::new();
+        pkt.push(11);
+        pkt.push(1);
+        push_nbo_str(&mut pkt, "RELAY");
+        pkt.extend_from_slice(&0x2222_3333i32.to_be_bytes());
+        pkt.extend_from_slice(b"SR");
+        pkt.extend_from_slice(&99u64.to_be_bytes());
+        pkt.extend_from_slice(&[0x01, 0x02, 0x03, 0x04, 0x05]);
+        push_nbo_str(&mut pkt, "01234567-89ab-cdef-0123-456789abcdef");
+        let ip_pos = pkt.len();
+        pkt.extend_from_slice(&orig_ip.octets());
+        pkt.extend_from_slice(&7777i32.to_be_bytes());
+        pkt.extend_from_slice(&[0xBB; 32]);
+
+        let mut out = [0u8; MAX_LAN_BEACON_BYTES];
+        let (len, port) =
+            rewrite_lan_beacon_host_ip(&pkt, shown, &mut out).expect("should rewrite");
+        assert_eq!(len, pkt.len());
+        assert_eq!(port, 7777);
+        assert_eq!(&out[ip_pos..ip_pos + 4], &shown.octets());
+        assert_eq!(&out[..ip_pos], &pkt[..ip_pos]);
+        assert_eq!(&out[ip_pos + 4..len], &pkt[ip_pos + 4..]);
     }
 }
