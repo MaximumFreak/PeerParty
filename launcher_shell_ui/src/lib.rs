@@ -256,7 +256,7 @@ struct InputState {
     shift_from_os: bool,
     ctrl_from_os: bool,
     tab_armed: bool,
-    esc_prev: bool,
+    esc_prev: peerparty_launcher_ui_kit::shared::EdgeLatch,
     pad_prev: u32,
     pad_repeat: peerparty_launcher_ui_kit::shared::RepeatTimer,
     pad_scroll_y: f32,
@@ -423,7 +423,7 @@ impl<S> ShellUi<S> {
                 shift_from_os: false,
                 ctrl_from_os: false,
                 tab_armed: true,
-                esc_prev: false,
+                esc_prev: peerparty_launcher_ui_kit::shared::EdgeLatch::new(false),
                 pad_prev: 0,
                 pad_repeat: peerparty_launcher_ui_kit::shared::RepeatTimer::default(),
                 pad_scroll_y: 0.0,
@@ -1108,7 +1108,7 @@ impl ShellUi {
         self.confirm_close = None;
         self.players_tab.active_copy_synced = false;
         self.clear_inputs_interaction();
-        self.input.esc_prev = input::global_esc_down();
+        self.input.esc_prev.set(input::global_esc_down());
         let dummy = peerparty_launcher_display::desktop::Rect {
             left: 0,
             top: 0,
@@ -1135,7 +1135,7 @@ impl ShellUi {
     pub fn sync_pad_held(&mut self, buttons: u32) {
         self.input.pad_prev = buttons;
         self.input.pad_repeat.reset();
-        self.input.esc_prev = input::global_esc_down();
+        self.input.esc_prev.set(input::global_esc_down());
         self.pointer.down = false;
         self.sync_modifiers();
         self.cache.dirty = true;

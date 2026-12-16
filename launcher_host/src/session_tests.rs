@@ -125,8 +125,8 @@ fn dismiss_keys_fire_on_rising_edge_without_hook() {
         (false, VK_F2),
     ];
     // Opened by Shift+Tab (still held): doesn't close immediately.
-    let mut esc_prev = false;
-    let mut keys_prev = [true, false, false, false];
+    let mut esc_prev = EdgeLatch::new(false);
+    let mut keys_prev = KeyEdges::from_array([true, false, false, false]);
     assert_eq!(
         poll_dismiss_keys(
             hk,
@@ -1629,8 +1629,8 @@ fn compact_overlay_gather_isolates_esc_and_hotkeys_when_global_poll_disabled() {
         let _ = input::take();
         input::clear_keys();
         host.overlay.nav.shift = false;
-        host.overlay.nav.esc_down = false;
-        host.overlay.nav.close_keys_down = [false; 4];
+        host.overlay.nav.esc_down.set(false);
+        host.overlay.nav.close_keys_down.set_all(false);
 
         // Pressing Esc and Shift+Tab on Monitor 0 updates global KEYS_DOWN, but must
         // never dismiss Pane 1's Compact Overlay on Monitor 1.
@@ -1652,7 +1652,10 @@ fn compact_overlay_gather_isolates_esc_and_hotkeys_when_global_poll_disabled() {
             !nav.close,
             "Shift+Tab on Monitor 0 must not dismiss Monitor 1's Compact Overlay"
         );
-        assert!(host.overlay.nav.esc_down && host.overlay.nav.close_keys_down == [true; 4]);
+        assert!(
+            host.overlay.nav.esc_down.is_down()
+                && host.overlay.nav.close_keys_down.as_array() == &[true; 4]
+        );
 
         // Release Monitor 0 keys, then verify Monitor 1's own Esc and Shift+Tab still work.
         assert!(!input::push_key_on(0, 0x1B, false));
@@ -1700,8 +1703,8 @@ fn compact_overlay_gather_isolates_esc_and_hotkeys_when_global_poll_disabled() {
         assert_eq!(input::local_fallback_monitor(), Some(0));
         assert!(!input::allow_global_key_poll());
         host.overlay.nav.shift = false;
-        host.overlay.nav.esc_down = false;
-        host.overlay.nav.close_keys_down = [false; 4];
+        host.overlay.nav.esc_down.set(false);
+        host.overlay.nav.close_keys_down.set_all(false);
 
         let pane_rect = Rect {
             left: 0,
@@ -1711,7 +1714,10 @@ fn compact_overlay_gather_isolates_esc_and_hotkeys_when_global_poll_disabled() {
         };
         let (nav, _, _) = host.gather(0, pane_rect);
         assert!(!nav.back && !nav.close);
-        assert!(host.overlay.nav.esc_down && host.overlay.nav.close_keys_down == [true; 4]);
+        assert!(
+            host.overlay.nav.esc_down.is_down()
+                && host.overlay.nav.close_keys_down.as_array() == &[true; 4]
+        );
 
         // Monitor-scoped local fallback keys still dismiss the Compact Overlay.
         input::push_local_key(0x1B, true);
@@ -1752,7 +1758,7 @@ fn collect_open_triggers_skips_global_kbm_while_shell_active() {
     host.focus.set(1);
     host.shell.ui.active = true;
     host.shell.monitor = Some(0);
-    host.overlay.nav.keys_down = [false; 4];
+    host.overlay.nav.keys_down.set_all(false);
 
     #[cfg(unix)]
     {
@@ -1770,7 +1776,8 @@ fn collect_open_triggers_skips_global_kbm_while_shell_active() {
         "global Shift+Tab while ShellUi is open must not open Pane 1's overlay"
     );
     assert_eq!(
-        host.overlay.nav.keys_down, [true; 4],
+        host.overlay.nav.keys_down.as_array(),
+        &[true; 4],
         "global hotkey latches stay high while ShellUi is active"
     );
     assert_eq!(
@@ -2373,15 +2380,15 @@ fn overlay_controller_tracks_open_panes_system_overlays_latches_and_notices() {
     ctrl.redraw_all();
     assert!(ctrl.panes[0].render.dirty && ctrl.panes[1].render.dirty);
 
-    ctrl.nav.keys_down = [false; 4];
+    ctrl.nav.keys_down.set_all(false);
     ctrl.latch_open_keys();
-    assert_eq!(ctrl.nav.keys_down, [true; 4]);
+    assert_eq!(ctrl.nav.keys_down.as_array(), &[true; 4]);
 
-    ctrl.nav.esc_down = false;
-    ctrl.nav.close_keys_down = [false; 4];
+    ctrl.nav.esc_down.set(false);
+    ctrl.nav.close_keys_down.set_all(false);
     ctrl.latch_dismiss_keys();
-    assert!(ctrl.nav.esc_down);
-    assert_eq!(ctrl.nav.close_keys_down, [true; 4]);
+    assert!(ctrl.nav.esc_down.is_down());
+    assert_eq!(ctrl.nav.close_keys_down.as_array(), &[true; 4]);
 
     let now = Instant::now();
     ctrl.panes[0].render.dirty = false;
