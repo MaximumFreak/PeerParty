@@ -12,8 +12,8 @@ use peerparty_protocol::ipc::Notice;
 use windows_sys::Win32::Security::Cryptography::CERT_CONTEXT;
 
 use crate::{
-    child, config, curl, demonware, eos, gfwl, https, hub, input, invite, ipc, net, overlay,
-    playfab, saves, screen_prefs, shift, steam, sys, ugs, watch, window, xboxlive,
+    child, config, curl, demonware, eos, gfwl, https, hub, invite, ipc, net, overlay, playfab,
+    saves, screen_prefs, shift, steam, sys, ugs, watch, xboxlive,
 };
 
 /// Zero-sized host adapter wired once into `peerparty_hook_rt::host::set_host`.
@@ -392,14 +392,6 @@ impl ProcessHost for HookHost {
     fn watch_stop(&self, what: &str) -> ! {
         watch::stop(what)
     }
-
-    fn window_session_slot(&self) -> Option<u32> {
-        window::session_slot()
-    }
-
-    fn window_virtual_size(&self) -> Option<(u32, u32)> {
-        window::virtual_size()
-    }
 }
 
 impl BridgeHost for HookHost {
@@ -437,22 +429,6 @@ impl BridgeHost for HookHost {
 
     fn gfwl_peer_xuid(&self, peer: PeerId) -> u64 {
         gfwl::state::peer_xuid(peer)
-    }
-
-    fn input_refuse_open_w(&self, name: *const u16) -> bool {
-        input::refuse_open_w(name)
-    }
-
-    fn input_opened_w(&self, name: *const u16, handle: isize) {
-        input::opened_w(name, handle);
-    }
-
-    fn input_refuse_open_a(&self, name: *const u8) -> bool {
-        input::refuse_open_a(name)
-    }
-
-    fn input_opened_a(&self, name: *const u8, handle: isize) {
-        input::opened_a(name, handle);
     }
 
     fn playfab_entity_of(&self, peer: PeerId) -> String {

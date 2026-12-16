@@ -136,7 +136,7 @@ pub trait SavesHost: Send + Sync {
     fn vfs_note_steam_remote(&self);
 }
 
-/// Process lifecycle, import-table swap, module watch, and window slot capability.
+/// Process lifecycle, import-table swap, and module watch capability.
 pub trait ProcessHost: Send + Sync {
     fn child_sdk_loaded(&self, name: &str);
     fn screen_prefs_get_value_hooked(&self) -> bool;
@@ -145,8 +145,6 @@ pub trait ProcessHost: Send + Sync {
     fn swap_patch_imports(&self);
     fn swap_importers_patched(&self, base: usize) -> usize;
     fn watch_stop(&self, what: &str) -> !;
-    fn window_session_slot(&self) -> Option<u32>;
-    fn window_virtual_size(&self) -> Option<(u32, u32)>;
 }
 
 /// Cross-SDK bridge capability shared between hook crates.
@@ -160,10 +158,6 @@ pub trait BridgeHost: Send + Sync {
     fn eos_product_user_id(&self, peer: PeerId) -> String;
     fn gfwl_active(&self) -> bool;
     fn gfwl_peer_xuid(&self, peer: PeerId) -> u64;
-    fn input_refuse_open_w(&self, name: *const u16) -> bool;
-    fn input_opened_w(&self, name: *const u16, handle: isize);
-    fn input_refuse_open_a(&self, name: *const u8) -> bool;
-    fn input_opened_a(&self, name: *const u8, handle: isize);
     fn playfab_entity_of(&self, peer: PeerId) -> String;
     fn steam_lan_steam_id(&self, peer: PeerId) -> u64;
     fn ugs_wanted(&self) -> bool;

@@ -19,6 +19,7 @@ it does and docs/usage.md how to use it; this file is about how changes get in.
 - `hook_rallyhere`: RallyHere HTTP, session, matchmaking, and config-harvest layer extracted from `hook`.
 - `hook_video`: graphics interception layer (`DXGI`, `D3D9`/`11`/`12`, `OpenGL`, `Vulkan`, overlay blitting, split-screen frame capture, fullscreen containment) extracted from `hook`.
 - `hook_voice`: shared voice chat engine (WASAPI capture/playback, AEC, Opus codec, device watcher) and Vivox interception layer extracted from `hook`.
+- `hook_window`: per-instance window containment, virtual viewport/display spoofing, focus spoofing, message hooks (`msghook`), and mouse-in-pointer translation (`pointer`) extracted from `hook`.
 - `hook_eos`: Epic Online Services (EOS) SDK interception layer (auth/connect, lobbies, sessions, P2P, presence, custom invites, storage, UI, RTC voice bridge) extracted from `hook`.
 - `hook_playfab`: PlayFab web API, Multiplayer (Lobby & Matchmaking), and Party (networks, voice chat, Xbox Live chat permissions) interception layer extracted from `hook`.
 - `hook_steam`: Steamworks SDK interception, LAN stand-in, lobbies/matchmaking, P2P/GNS networking, game servers, remote storage, and Web API layer extracted from `hook`.

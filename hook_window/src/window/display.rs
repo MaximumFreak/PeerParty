@@ -27,14 +27,14 @@ pub(super) fn keep_display_mode(mode: usize) -> Option<i32> {
 /// borderless window covering "the whole monitor" and takes the display for it as
 /// fullscreen, drawing straight to the screen (zoomed, over every window including the
 /// session's and the Start menu, and unseen by screen captures).
-pub(crate) fn screen_for_caller() -> Option<(u32, u32)> {
+pub fn screen_for_caller() -> Option<(u32, u32)> {
     let size = virtual_size()?;
     (!from_graphics_driver() && crate::config::screen_on("screen_size")).then_some(size)
 }
 
 /// The size the display mode lists (DXGI's, Direct3D 9's, user32's) are made of in a
 /// pane: as `screen_for_caller`, for `modes`.
-pub(crate) fn modes_for_caller() -> Option<(u32, u32)> {
+pub fn modes_for_caller() -> Option<(u32, u32)> {
     let size = virtual_size()?;
     (!from_graphics_driver() && crate::config::screen_on("modes")).then_some(size)
 }
@@ -553,7 +553,7 @@ pub(super) type MonitorEnumProc = unsafe extern "system" fn(isize, isize, *mut R
 
 /// The monitor holding the current split-screen pane (the single monitor
 /// `detour_enum_display_monitors` exposes to the game), or `None` outside a pane.
-pub(crate) fn pane_monitor() -> Option<isize> {
+pub fn pane_monitor() -> Option<isize> {
     let pane = current_pane()?;
     let at = windows_sys::Win32::Foundation::POINT {
         x: pane.x.saturating_add(clamp_i32(pane.width / 2)),
@@ -566,7 +566,7 @@ pub(crate) fn pane_monitor() -> Option<isize> {
 
 /// The Win32 display device name (such as `\\.\DISPLAY1`) of `mon`, read past
 /// PeerParty's `GetMonitorInfoA` detour.
-pub(crate) fn monitor_device_name(mon: isize) -> Option<[u8; 32]> {
+pub fn monitor_device_name(mon: isize) -> Option<[u8; 32]> {
     if mon == 0 {
         return None;
     }

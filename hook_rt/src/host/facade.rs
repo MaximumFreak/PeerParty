@@ -89,30 +89,6 @@ pub mod gfwl {
     }
 }
 
-pub mod input {
-    use crate::host::traits::BridgeHost;
-
-    pub fn refuse_open_w(name: *const u16) -> bool {
-        crate::host::host().is_some_and(|h| BridgeHost::input_refuse_open_w(h, name))
-    }
-
-    pub fn opened_w(name: *const u16, handle: isize) {
-        if let Some(h) = crate::host::host() {
-            BridgeHost::input_opened_w(h, name, handle);
-        }
-    }
-
-    pub fn refuse_open_a(name: *const u8) -> bool {
-        crate::host::host().is_some_and(|h| BridgeHost::input_refuse_open_a(h, name))
-    }
-
-    pub fn opened_a(name: *const u8, handle: isize) {
-        if let Some(h) = crate::host::host() {
-            BridgeHost::input_opened_a(h, name, handle);
-        }
-    }
-}
-
 pub mod https {
     use std::net::Ipv4Addr;
 
@@ -654,18 +630,6 @@ pub mod steam {
             let account = u32::from_le_bytes(b) | 0x8000_0000;
             (1u64 << 56) | (1u64 << 52) | (1u64 << 32) | u64::from(account)
         }
-    }
-}
-
-pub mod window {
-    use crate::host::traits::ProcessHost;
-
-    pub fn session_slot() -> Option<u32> {
-        crate::host::host().and_then(ProcessHost::window_session_slot)
-    }
-
-    pub fn virtual_size() -> Option<(u32, u32)> {
-        crate::host::host().and_then(ProcessHost::window_virtual_size)
     }
 }
 

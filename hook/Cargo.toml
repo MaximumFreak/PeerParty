@@ -25,6 +25,7 @@ peerparty_hook_steam = { path = "../hook_steam" }
 peerparty_hook_ugs = { path = "../hook_ugs" }
 peerparty_hook_video = { path = "../hook_video" }
 peerparty_hook_voice = { path = "../hook_voice" }
+peerparty_hook_window = { path = "../hook_window" }
 peerparty_hook_xboxlive = { path = "../hook_xboxlive" }
 peerparty_protocol = { path = "../protocol" }
 retour = { workspace = true }
