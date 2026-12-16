@@ -691,6 +691,7 @@ pub(super) fn window_destroyed(hwnd: usize) -> bool {
         return false;
     }
     super::forget_higher_layer(hwnd);
+    STATE.viewport_dirty.store(true, Ordering::Release);
     let released_virtual = super::virtual_swapchain::window_destroyed(hwnd);
     let (removed, dead_d3d12_devs) = {
         let mut st = lock_ordered(&STATE.states, LockLevel::Video, "video.dxgi.states");
@@ -997,7 +998,8 @@ fn on_present(swap: usize, lower: bool) {
     let cap = capture::enabled();
     let dirty = STATE.viewport_dirty.swap(false, Ordering::AcqRel);
     let pending = super::fullscreen::has_pending_resize();
-    if f.is_none() && !cap && !dirty && !pending {
+    let refresh_higher = !lower && super::higher_layer_needs_refresh();
+    if f.is_none() && !cap && !dirty && !pending && !refresh_higher {
         return;
     }
 

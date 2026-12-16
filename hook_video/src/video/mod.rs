@@ -47,6 +47,10 @@ struct Pace {
 /// `hwnd` that OpenGL swaps on the same `hwnd` are treated as an in-process translation
 /// backend (such as WineD3D) rather than an independent OpenGL renderer.
 const HIGHER_LAYER_IDLE_MS: u64 = 2_000;
+/// Refresh cadence for idle DXGI presents (`!cap && f.is_none()`) so active higher-level
+/// windows never expire out of `HigherLayerTracker` while keeping steady-state overhead to
+/// at most one refresh per second.
+const HIGHER_LAYER_REFRESH_MS: u64 = HIGHER_LAYER_IDLE_MS / 2;
 const MAX_HIGHER_LAYER_HWNDS: usize = 8;
 
 /// Tracks windows currently presented by a higher-level graphics API (D3D11/D3D12/D3D9)
@@ -55,6 +59,9 @@ const MAX_HIGHER_LAYER_HWNDS: usize = 8;
 struct HigherLayerTracker {
     /// Lock-free count of tracked windows (`0` on genuine OpenGL games -> fast return).
     count: AtomicUsize,
+    /// Lock-free timestamp (ms) of the oldest tracked entry (`entries[0].1`, or `0` when
+    /// empty) so idle DXGI presents only refresh once `HIGHER_LAYER_REFRESH_MS` elapses.
+    oldest_ms: AtomicU64,
     /// Bounded LRU list of `(hwnd, last_present_ms, api)`.
     entries: traced::Mutex<Vec<(usize, u64, &'static str)>>,
 }
@@ -63,8 +70,15 @@ impl HigherLayerTracker {
     const fn new() -> Self {
         Self {
             count: AtomicUsize::new(0),
+            oldest_ms: AtomicU64::new(0),
             entries: traced::Mutex::new("video.higher_layer", Vec::new()),
         }
+    }
+
+    fn sync_atomics(&self, entries: &[(usize, u64, &'static str)]) {
+        self.oldest_ms
+            .store(entries.first().map_or(0, |e| e.1), Ordering::Relaxed);
+        self.count.store(entries.len(), Ordering::Release);
     }
 
     fn note_at(&self, hwnd: usize, api: &'static str, now_ms: u64) {
@@ -72,13 +86,14 @@ impl HigherLayerTracker {
             return;
         }
         let mut entries = crate::sys::lock(&self.entries);
+        entries.retain(|&(_, ts, _)| now_ms.saturating_sub(ts) < HIGHER_LAYER_IDLE_MS);
         if let Some(pos) = entries.iter().position(|e| e.0 == hwnd) {
             entries.remove(pos);
         } else if entries.len() >= MAX_HIGHER_LAYER_HWNDS {
             entries.remove(0);
         }
         entries.push((hwnd, now_ms, api));
-        self.count.store(entries.len(), Ordering::Release);
+        self.sync_atomics(&entries);
     }
 
     fn active_at(&self, hwnd: usize, now_ms: u64) -> Option<&'static str> {
@@ -89,9 +104,16 @@ impl HigherLayerTracker {
         let prev_len = entries.len();
         entries.retain(|&(_, ts, _)| now_ms.saturating_sub(ts) < HIGHER_LAYER_IDLE_MS);
         if entries.len() != prev_len {
-            self.count.store(entries.len(), Ordering::Release);
+            self.sync_atomics(&entries);
         }
         entries.iter().find(|e| e.0 == hwnd).map(|e| e.2)
+    }
+
+    fn needs_refresh_at(&self, now_ms: u64) -> bool {
+        if self.count.load(Ordering::Acquire) == 0 {
+            return false;
+        }
+        now_ms.saturating_sub(self.oldest_ms.load(Ordering::Relaxed)) >= HIGHER_LAYER_REFRESH_MS
     }
 
     fn forget(&self, hwnd: usize) {
@@ -102,7 +124,7 @@ impl HigherLayerTracker {
         let prev_len = entries.len();
         entries.retain(|e| e.0 != hwnd);
         if entries.len() != prev_len {
-            self.count.store(entries.len(), Ordering::Release);
+            self.sync_atomics(&entries);
         }
     }
 
@@ -110,7 +132,7 @@ impl HigherLayerTracker {
     fn reset(&self) {
         let mut entries = crate::sys::lock(&self.entries);
         entries.clear();
-        self.count.store(0, Ordering::Release);
+        self.sync_atomics(&entries);
     }
 }
 
@@ -218,6 +240,13 @@ pub(crate) fn note_higher_layer_present(hwnd: usize, api: &'static str) {
 /// presented to `hwnd`.
 pub(crate) fn higher_layer_presents(hwnd: usize) -> Option<&'static str> {
     VIDEO.higher_layer.active_at(hwnd, video_now_ms())
+}
+
+/// Returns `true` when at least one tracked higher-level window is due for a keepalive
+/// timestamp refresh so idle DXGI presents (`!cap && f.is_none()`) do not let active
+/// higher-level ownership expire after `HIGHER_LAYER_IDLE_MS`.
+pub(crate) fn higher_layer_needs_refresh() -> bool {
+    VIDEO.higher_layer.needs_refresh_at(video_now_ms())
 }
 
 /// Clears higher-level API ownership for `hwnd` immediately (called on window teardown).
@@ -752,10 +781,10 @@ fn ensure_hooks() {
 #[cfg(test)]
 mod tests {
     use super::{
-        Api, FAILED, HIGHER_LAYER_IDLE_MS, HOOKED, HigherLayerTracker, INSTALLING,
-        MAX_HIGHER_LAYER_HWNDS, NOT_TRIED, TryInstallGuard, VideoState, higher_layer_presents,
-        note_higher_layer_present, should_eager_install, should_spawn_install_thread,
-        window_destroyed,
+        Api, FAILED, HIGHER_LAYER_IDLE_MS, HIGHER_LAYER_REFRESH_MS, HOOKED, HigherLayerTracker,
+        INSTALLING, MAX_HIGHER_LAYER_HWNDS, NOT_TRIED, TryInstallGuard, VideoState,
+        higher_layer_presents, note_higher_layer_present, should_eager_install,
+        should_spawn_install_thread, window_destroyed,
     };
 
     #[test]
@@ -865,6 +894,39 @@ mod tests {
         assert_eq!(tracker.active_at(1, 1060), Some("d3d11"));
         assert_eq!(tracker.active_at(2, 1060), None);
         assert_eq!(tracker.active_at(99, 1060), Some("d3d11"));
+    }
+
+    #[test]
+    fn higher_layer_tracker_refresh_cadence_and_stale_pruning() {
+        let tracker = HigherLayerTracker::new();
+        assert!(!tracker.needs_refresh_at(100));
+
+        tracker.note_at(0x100, "d3d11", 1_000);
+        assert!(!tracker.needs_refresh_at(1_000));
+        assert!(!tracker.needs_refresh_at(1_000 + HIGHER_LAYER_REFRESH_MS - 1));
+        assert!(tracker.needs_refresh_at(1_000 + HIGHER_LAYER_REFRESH_MS));
+
+        // Refreshing resets the oldest timestamp so steady-state frames return to the fast path.
+        tracker.note_at(0x100, "d3d11", 2_000);
+        assert!(!tracker.needs_refresh_at(2_000));
+        assert!(!tracker.needs_refresh_at(2_000 + HIGHER_LAYER_REFRESH_MS - 1));
+
+        // With two windows, a stopped window keeps refresh armed until it expires and is pruned.
+        tracker.note_at(0x200, "d3d11", 2_500);
+        assert!(tracker.needs_refresh_at(2_000 + HIGHER_LAYER_REFRESH_MS));
+        tracker.note_at(0x200, "d3d11", 3_100);
+        assert!(
+            tracker.needs_refresh_at(3_100),
+            "older window 0x100 is still due for refresh"
+        );
+        // Once 0x100 passes HIGHER_LAYER_IDLE_MS, noting 0x200 prunes 0x100 and clears refresh.
+        tracker.note_at(0x200, "d3d11", 2_000 + HIGHER_LAYER_IDLE_MS);
+        assert!(!tracker.needs_refresh_at(2_000 + HIGHER_LAYER_IDLE_MS));
+        assert_eq!(tracker.active_at(0x100, 2_000 + HIGHER_LAYER_IDLE_MS), None);
+        assert_eq!(
+            tracker.active_at(0x200, 2_000 + HIGHER_LAYER_IDLE_MS),
+            Some("d3d11")
+        );
     }
 
     #[test]
