@@ -21,7 +21,7 @@
 use peerparty_core::sync::traced::Mutex;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::c_char;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{LazyLock, OnceLock};
 use std::time::Instant;
 
@@ -232,12 +232,17 @@ fn init_gns_state() -> Mutex<State> {
     Mutex::new("steam.gns.s", State::default())
 }
 
+const PENDING_AUTH_CLIENT: u8 = 1 << 0;
+const PENDING_AUTH_SERVER: u8 = 1 << 1;
+const PENDING_RELAY_CLIENT: u8 = 1 << 2;
+const PENDING_RELAY_SERVER: u8 = 1 << 3;
+
 /// Consolidated runtime state for `ISteamNetworkingSockets` / `ISteamNetworkingMessages`.
 ///
 /// # Lock ordering
 /// `inner` (`steam.gns.s`) is the sole mutex in this module; never hold it across Steam
 /// callback dispatch (`crate::steam::inject`) or LAN receive loops. `announced`,
-/// `server_used`, `server_announced`, and `start` are lock-free.
+/// `server_used`, `server_announced`, `pending_ready`, and `start` are lock-free.
 struct GnsState {
     inner: LazyLock<Mutex<State>>,
     announced: AtomicBool,
@@ -245,6 +250,9 @@ struct GnsState {
     /// the relay network and authentication are ready.
     server_used: AtomicBool,
     server_announced: AtomicBool,
+    /// Explicit `InitAuthentication` / `InitRelayNetworkAccess` (`GetRelayNetworkStatus(null)`)
+    /// requests queued for the next `tick()`, avoiding synchronous reentrancy into game callbacks.
+    pending_ready: AtomicU8,
     start: OnceLock<Instant>,
 }
 
@@ -255,6 +263,7 @@ impl GnsState {
             announced: AtomicBool::new(false),
             server_used: AtomicBool::new(false),
             server_announced: AtomicBool::new(false),
+            pending_ready: AtomicU8::new(0),
             start: OnceLock::new(),
         }
     }
@@ -1429,7 +1438,15 @@ vtable_group! {
             }
             id != 0
         }
-        "InitAuthentication" fn init_authentication(_this: usize) -> i32 { AVAILABLE }
+        "InitAuthentication" fn init_authentication(this: usize) -> i32 {
+            let bit = if server_side(this) {
+                PENDING_AUTH_SERVER
+            } else {
+                PENDING_AUTH_CLIENT
+            };
+            STATE.pending_ready.fetch_or(bit, Ordering::Release);
+            AVAILABLE
+        }
         "GetAuthenticationStatus" fn get_auth_status(_this: usize, out: *mut u8) -> i32 {
             // SteamNetAuthenticationStatus_t: availability, then a 256-byte message.
             if !out.is_null() {
@@ -1572,10 +1589,19 @@ fn relay_bytes() -> Vec<u8> {
 
 vtable_group! {
     pub fn utils() {
-        "GetRelayNetworkStatus" fn relay_status(_this: usize, out: *mut u8) -> i32 {
+        "GetRelayNetworkStatus" fn relay_status(this: usize, out: *mut u8) -> i32 {
             if !out.is_null() {
                 let b = relay_bytes();
                 unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), out, b.len()) };
+            } else {
+                // `InitRelayNetworkAccess()` is an inline helper that calls
+                // `GetRelayNetworkStatus(nullptr)`: queue a status callback on the next tick.
+                let bit = if server_side(this) {
+                    PENDING_RELAY_SERVER
+                } else {
+                    PENDING_RELAY_CLIENT
+                };
+                STATE.pending_ready.fetch_or(bit, Ordering::Release);
             }
             AVAILABLE
         }
@@ -1673,11 +1699,15 @@ fn post_to(server: bool, which: i32, id: i32, mut data: Vec<u8>) {
     }
 }
 
-fn announce_ready(server: bool) {
-    post_to(server, CB_RELAY, RELAY_STATUS, relay_bytes());
+fn auth_bytes() -> Vec<u8> {
     let mut auth = vec![0u8; 260];
     auth[..4].copy_from_slice(&AVAILABLE.to_le_bytes());
-    post_to(server, CB_AUTH, AUTH_STATUS, auth);
+    auth
+}
+
+fn announce_ready(server: bool) {
+    post_to(server, CB_RELAY, RELAY_STATUS, relay_bytes());
+    post_to(server, CB_AUTH, AUTH_STATUS, auth_bytes());
 }
 
 /// Resets game-server GNS state when the local game server logs off or shuts down so a
@@ -1701,6 +1731,7 @@ fn cleanup_server(s: &mut State) -> bool {
 pub fn on_server_shutdown() {
     STATE.server_used.store(false, Ordering::Relaxed);
     STATE.server_announced.store(false, Ordering::Relaxed);
+    STATE.pending_ready.fetch_and(!(PENDING_AUTH_SERVER | PENDING_RELAY_SERVER), Ordering::AcqRel);
     let mut s = crate::sys::lock(&STATE.inner);
     if cleanup_server(&mut s) {
         announce_ports(&s);
@@ -1710,18 +1741,41 @@ pub fn on_server_shutdown() {
 /// Runs from the game's Steam dispatch: close reasons that arrived, then status
 /// changes waiting for the game.
 pub fn tick() {
+    let mut announced_client = false;
     if !STATE.announced.load(Ordering::Relaxed)
         && (crate::steam::obj::seen("SteamNetworkingSockets").is_some()
             || crate::steam::obj::seen("SteamNetworkingUtils").is_some())
     {
         STATE.announced.store(true, Ordering::Relaxed);
         announce_ready(false);
+        announced_client = true;
     }
     // A dedicated server never fetches the game's interfaces: tell its own dispatch.
+    let mut announced_server = false;
     if STATE.server_used.load(Ordering::Relaxed)
         && !STATE.server_announced.swap(true, Ordering::Relaxed)
     {
         announce_ready(true);
+        announced_server = true;
+    }
+    let mut pending = STATE.pending_ready.swap(0, Ordering::AcqRel);
+    if announced_client {
+        pending &= !(PENDING_AUTH_CLIENT | PENDING_RELAY_CLIENT);
+    }
+    if announced_server {
+        pending &= !(PENDING_AUTH_SERVER | PENDING_RELAY_SERVER);
+    }
+    if pending & PENDING_RELAY_CLIENT != 0 {
+        post_to(false, CB_RELAY, RELAY_STATUS, relay_bytes());
+    }
+    if pending & PENDING_AUTH_CLIENT != 0 {
+        post_to(false, CB_AUTH, AUTH_STATUS, auth_bytes());
+    }
+    if pending & PENDING_RELAY_SERVER != 0 {
+        post_to(true, CB_RELAY, RELAY_STATUS, relay_bytes());
+    }
+    if pending & PENDING_AUTH_SERVER != 0 {
+        post_to(true, CB_AUTH, AUTH_STATUS, auth_bytes());
     }
     if let Some(lan) = lan() {
         while let Some(p) = lan.receive_where(Some(CONTROL), |s| s.starts_with(PREFIX)) {
@@ -2255,5 +2309,30 @@ mod tests {
         ));
         crate::sys::lock(&STATE.inner).listens.remove(&lh);
         flush();
+    }
+
+    #[test]
+    fn explicit_init_auth_and_relay_queue_pending_callbacks() {
+        STATE.pending_ready.store(0, Ordering::Release);
+        let mut buf = [0u8; 16 + 256];
+        assert_eq!(unsafe { relay_status(0, buf.as_mut_ptr()) }, AVAILABLE);
+        assert_eq!(
+            STATE.pending_ready.load(Ordering::Acquire) & PENDING_RELAY_CLIENT,
+            0,
+            "non-null GetRelayNetworkStatus poll should not queue a callback"
+        );
+        assert_eq!(unsafe { relay_status(0, std::ptr::null_mut()) }, AVAILABLE);
+        assert_ne!(
+            STATE.pending_ready.load(Ordering::Acquire) & PENDING_RELAY_CLIENT,
+            0,
+            "null GetRelayNetworkStatus (InitRelayNetworkAccess) queues a callback"
+        );
+        assert_eq!(unsafe { init_authentication(0) }, AVAILABLE);
+        assert_ne!(
+            STATE.pending_ready.load(Ordering::Acquire) & PENDING_AUTH_CLIENT,
+            0,
+            "InitAuthentication queues a callback"
+        );
+        STATE.pending_ready.store(0, Ordering::Release);
     }
 }

@@ -538,3 +538,14 @@ fn gs_state_reset_clears_server_browser_and_advert_state() {
     assert_eq!(state.atomics.get_pipe.load(Ordering::Relaxed), 0);
     assert_eq!(state.atomics.get_client_pipe.load(Ordering::Relaxed), 0);
 }
+
+#[test]
+fn unauthenticated_bot_id_is_anon_game_server_and_positive_i32() {
+    for _ in 0..32 {
+        let id = server::unauthenticated_bot_id();
+        assert_eq!((id >> 56) & 0xff, 1, "public universe");
+        assert_eq!((id >> 52) & 0xf, 4, "k_EAccountTypeAnonGameServer");
+        let acc = id as u32;
+        assert!(acc >= 1 && (acc as i32) > 0, "positive signed i32 account");
+    }
+}
