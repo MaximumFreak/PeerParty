@@ -465,7 +465,7 @@ pub fn private_device(luid: Option<(u32, i32)>) -> Option<(usize, usize)> {
     let adapter_raw = adapter.as_ref().map_or(0, ComPtr::as_raw);
     let (mut dev, mut fl, mut ctx) = (0usize, 0u32, 0usize);
     // D3D_DRIVER_TYPE_UNKNOWN with an adapter, HARDWARE without; BGRA_SUPPORT.
-    let hr = unsafe {
+    let mut hr = unsafe {
         create(
             adapter_raw,
             if adapter_raw != 0 { 0 } else { 1 },
@@ -479,6 +479,25 @@ pub fn private_device(luid: Option<(u32, i32)>) -> Option<(usize, usize)> {
             &mut ctx,
         )
     };
+    if (hr < 0 || dev == 0) && adapter_raw == 0 {
+        // Headless/VM fallback: try D3D_DRIVER_TYPE_WARP (5) when no hardware adapter exists.
+        dev = 0;
+        ctx = 0;
+        hr = unsafe {
+            create(
+                0,
+                5,
+                0,
+                0x20,
+                std::ptr::null(),
+                0,
+                7,
+                &mut dev,
+                &mut fl,
+                &mut ctx,
+            )
+        };
+    }
     drop(adapter);
     if hr < 0 || dev == 0 {
         log!("video: no Direct3D 11 device for sharing frames ({hr:#x})");
