@@ -17,6 +17,17 @@ use peerparty_launcher_ui_kit::theme::{
 };
 use peerparty_launcher_ui_kit::widgets;
 
+struct StageBackdropCtx<'a> {
+    sr: Rect,
+    ease: f32,
+    backdrop: Color32,
+    studio_info: &'a StudioInfo,
+    view: &'a ShellSessionView,
+    perf: &'a PerfSnapshot,
+    cursor: Pos2,
+    pressed_now: bool,
+}
+
 impl ShellUi {
     pub(super) fn draw_shell(
         &mut self,
@@ -157,434 +168,439 @@ impl ShellUi {
         released_now: bool,
         ask_close_shell: &mut bool,
     ) -> bool {
-        let mut clicked_mon_pill = false;
         let bg_painter = ui.ctx().layer_painter(egui::LayerId::background());
         if self.tab == ShellTab::Library {
             bg_painter.rect_filled(Rect::from_min_size(Pos2::ZERO, screen), 0.0, backdrop);
-        } else {
-            let sr = stage_rect;
-            bg_painter.rect_filled(
-                Rect::from_min_max(pos2(0.0, 0.0), pos2(screen.x, sr.top().max(0.0))),
-                0.0,
-                backdrop,
-            );
-            bg_painter.rect_filled(
-                Rect::from_min_max(
-                    pos2(0.0, sr.bottom().min(screen.y)),
-                    pos2(screen.x, screen.y),
-                ),
-                0.0,
-                backdrop,
-            );
-            bg_painter.rect_filled(
-                Rect::from_min_max(pos2(0.0, sr.top()), pos2(sr.left().max(0.0), sr.bottom())),
-                0.0,
-                backdrop,
-            );
-            bg_painter.rect_filled(
-                Rect::from_min_max(
-                    pos2(sr.right().min(screen.x), sr.top()),
-                    pos2(screen.x, sr.bottom()),
-                ),
-                0.0,
-                backdrop,
-            );
-
-            // Crisp stage frame bezel + non-GPU pane placeholders + hover Resume pill + multi-monitor quick switcher.
-            if ease > 0.05 {
-                if view.session.closing {
-                    let scrim = Color32::from_rgba_unmultiplied(
-                        BG.r(),
-                        BG.g(),
-                        BG.b(),
-                        (245.0 * ease).round() as u8,
-                    );
-                    bg_painter.rect_filled(sr, 0.0, scrim);
-                } else if self.tab != ShellTab::Layout && sr.width() > 60.0 && sr.height() > 40.0 {
-                    // While no pane on this monitor is live yet (e.g., launching handoff),
-                    // fill the stage interior with `backdrop` (`theme::BG`) so the 2px gaps
-                    // between placeholder cards match `draw_launching_shell` instead of
-                    // flashing pure black from the D3D11 clear color.
-                    let mon_count = view.chrome.monitor_count.max(1);
-                    let active_mon = self.studio.active_monitor.min(mon_count - 1);
-                    let any_live_on_mon = self.studio.slots.iter().enumerate().any(|(i, slot)| {
-                        slot_monitor(slot, mon_count) == active_mon
-                            && studio_info.zoomed.is_none_or(|z| z == i)
-                            && view.session.players.get(i).is_some_and(|p| {
-                                matches!(
-                                    p.visual_state,
-                                    PaneVisualState::GpuLive | PaneVisualState::FallbackLive
-                                )
-                            })
-                    });
-                    if !any_live_on_mon {
-                        bg_painter.rect_filled(sr, 0.0, backdrop);
-                    }
-                    for (i, slot) in self.studio.slots.iter().enumerate() {
-                        if slot_monitor(slot, mon_count) != active_mon {
-                            continue;
-                        }
-                        if let Some(z) = studio_info.zoomed
-                            && z != i
-                        {
-                            continue;
-                        }
-                        let visual = view
-                            .session
-                            .players
-                            .get(i)
-                            .map_or(PaneVisualState::Waiting, |p| p.visual_state);
-                        if visual == PaneVisualState::GpuLive {
-                            continue;
-                        }
-                        let mapped = if studio_info.zoomed == Some(i) {
-                            sr
-                        } else {
-                            map_slot_to_stage(slot, sr)
-                        };
-                        if mapped.width() < 24.0 || mapped.height() < 16.0 {
-                            continue;
-                        }
-                        let (lbl, col) = match visual {
-                            PaneVisualState::GpuLive => continue,
-                            PaneVisualState::Starting => {
-                                (t!("shell.pane_starting", n = i + 1), TEXT2)
-                            }
-                            PaneVisualState::Waiting => {
-                                (t!("shell.pane_waiting", n = i + 1), TEXT3)
-                            }
-                            PaneVisualState::FallbackLive => {
-                                (t!("shell.pane_fallback", n = i + 1), GOOD)
-                            }
-                            PaneVisualState::Closed => (t!("shell.pane_closed", n = i + 1), TEXT3),
-                        };
-                        paint_stage_placeholder_card(&bg_painter, mapped, lbl, col, ease);
-                    }
-                }
-                let mut stage_focused = false;
-                let mut stage_hovered = false;
-                let mut stage_activated = false;
-                if self.tab == ShellTab::Players
-                    && !view.session.closing
-                    && ease >= 0.25
-                    && sr.width() > 60.0
-                    && sr.height() > 40.0
-                {
-                    egui::Area::new(egui::Id::unique("shell-stage-enter"))
-                        .order(egui::Order::Background)
-                        .fade_in(false)
-                        .interactable(self.is_opening())
-                        .fixed_pos(sr.min)
-                        .show(ui.ctx(), |ui| {
-                            ui.set_min_size(sr.size());
-                            ui.set_max_size(sr.size());
-                            peerparty_launcher_ui_kit::nav::scope_trapped(
-                                ui,
-                                "shell-stage",
-                                |ui| {
-                                    let (_, resp) =
-                                        ui.allocate_exact_size(sr.size(), egui::Sense::click());
-                                    peerparty_launcher_ui_kit::nav::register(ui, &resp);
-                                    if self.is_auto_zoom_pending() {
-                                        take_panel_focus(&resp, &mut self.focus_panel, false);
-                                    }
-                                    stage_focused = widgets::is_focused(&resp);
-                                    stage_hovered = resp.hovered();
-                                    stage_activated = resp.clicked();
-                                },
-                            );
-                        });
-                    peerparty_launcher_ui_kit::nav::bridge_horizontal(
-                        ui.ctx(),
-                        "shell-stage",
-                        ("shell-panel", ShellTab::Players as u8),
-                    );
-                }
-                if stage_focused {
-                    peerparty_launcher_ui_kit::fx::focus_ring(&bg_painter, sr, 9.0);
-                } else {
-                    paint_stage_bezel(&bg_painter, sr, ease);
-                }
-                let pointer_free = !ui.ctx().is_pointer_over_egui() || stage_hovered;
-                let mut hovered_mon_pill = false;
-                if !view.session.closing && self.tab != ShellTab::Layout && sr.width() > 180.0 {
-                    if view.chrome.monitor_count > 1 {
-                        // Paint monitor pills above the dimmed Inputs pane overlay so they stay
-                        // legible and never get covered by the glass scrim.
-                        let mon_painter =
-                            if matches!(self.tab, ShellTab::Inputs | ShellTab::Performance) {
-                                ui.ctx().layer_painter(egui::LayerId::new(
-                                    egui::Order::Foreground,
-                                    egui::Id::unique("shell-stage-mon-pills"),
-                                ))
-                            } else {
-                                bg_painter.clone()
-                            };
-                        let mut mx = sr.left() + 10.0;
-                        let my = sr.top() + 10.0;
-                        let active_mon = self
-                            .studio
-                            .active_monitor
-                            .min(view.chrome.monitor_count - 1);
-                        for m in 0..view.chrome.monitor_count {
-                            let active_m = active_mon == m;
-                            let lbl = format!("M{}", m + 1);
-                            let gal = mon_painter.layout_no_wrap(
-                                lbl,
-                                theme::strong(11.0),
-                                if active_m { Color32::WHITE } else { TEXT2 },
-                            );
-                            let mr =
-                                Rect::from_min_size(pos2(mx, my), gal.size() + vec2(14.0, 8.0));
-                            let hov_m = mr.contains(cursor)
-                                && self.pointer.visible
-                                && !egui::Popup::is_any_open(ui.ctx())
-                                && pointer_free;
-                            if hov_m {
-                                hovered_mon_pill = true;
-                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                            }
-                            let hot = theme::anim(
-                                ui.ctx(),
-                                egui::Id::unique(("stage-mon-pill", m)),
-                                hov_m,
-                            );
-                            let fill = if active_m {
-                                ACCENT
-                            } else {
-                                theme::mix(
-                                    Color32::from_rgba_unmultiplied(18, 22, 32, 215),
-                                    CARD_HI,
-                                    hot * 0.7,
-                                )
-                            };
-                            mon_painter.rect_filled(mr, 6.0, fill);
-                            if active_m || hot > 0.05 {
-                                let top_hi = Rect::from_min_size(
-                                    mr.min + vec2(6.0, 1.0),
-                                    vec2((mr.width() - 12.0).max(0.0), 1.0),
-                                );
-                                mon_painter.rect_filled(
-                                    top_hi,
-                                    0.5,
-                                    Color32::from_white_alpha(if active_m {
-                                        44
-                                    } else {
-                                        (24.0 * hot) as u8
-                                    }),
-                                );
-                            }
-                            mon_painter.rect_stroke(
-                                mr,
-                                6.0,
-                                Stroke::new(
-                                    1.0,
-                                    if active_m {
-                                        ACCENT_HI
-                                    } else {
-                                        theme::mix(theme::line_strong(), ACCENT_HI, hot * 0.6)
-                                    },
-                                ),
-                                StrokeKind::Inside,
-                            );
-                            mon_painter.galley(mr.center() - gal.size() * 0.5, gal, Color32::WHITE);
-                            if pressed_now && hov_m {
-                                self.studio.set_active_monitor(m, view.chrome.monitor_count);
-                                clicked_mon_pill = true;
-                            }
-                            mx = mr.right() + 6.0;
-                        }
-                    }
-                    // Draw un-dimmed RTSS-style per-pane overlays on the Performance Live Stage
-                    // before evaluating hover-Resume so clicking a pane's OSD inspects it cleanly.
-                    let hovered_perf_osd = if self.tab == ShellTab::Performance {
-                        self.draw_perf_stage_overlay(
-                            ui.ctx(),
-                            sr,
-                            ease,
-                            studio_info,
-                            view,
-                            perf,
-                            cursor,
-                            pressed_now,
-                            clicked_mon_pill,
-                        )
-                    } else {
-                        false
-                    };
-                    // On `ShellTab::Inputs` the stage is an interactive drop/target canvas, so
-                    // clicking panes assigns devices instead of resuming gameplay.
-                    let hovered_stage = self.tab != ShellTab::Inputs
-                        && !hovered_perf_osd
-                        && sr.contains(cursor)
-                        && self.pointer.visible
-                        && !hovered_mon_pill
-                        && !clicked_mon_pill
-                        && !egui::Popup::is_any_open(ui.ctx())
-                        && pointer_free;
-                    if hovered_stage {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    }
-                    let resume_t = theme::anim(
-                        ui.ctx(),
-                        egui::Id::unique("stage-resume-pill"),
-                        (hovered_stage || stage_focused) && !self.is_auto_zoom_pending(),
-                    );
-                    if self.is_auto_zoom_pending() && self.tab == ShellTab::Players {
-                        let ready_since = self.phase.ready_since();
-                        let target = view
-                            .session
-                            .total_players
-                            .max(view.session.player_count)
-                            .max(1);
-                        let live = perf
-                            .copies
-                            .iter()
-                            .filter(|c| !c.gone && c.fps >= 0.5)
-                            .count();
-                        let lbl = if let Some(since) = ready_since {
-                            let pct = (since.elapsed().as_secs_f32() / AUTO_ZOOM_READY_HOLD_SECS)
-                                .clamp(0.0, 1.0);
-                            if live >= target {
-                                t!("shell.all_ready_zoom", pct = format!("{:.0}", pct * 100.0))
-                            } else {
-                                t!(
-                                    "shell.entering_session_zoom",
-                                    live = live,
-                                    total = target,
-                                    pct = format!("{:.0}", pct * 100.0)
-                                )
-                            }
-                        } else {
-                            t!(
-                                "shell.starting_players",
-                                game = view.session.game_name,
-                                live = live,
-                                total = target
-                            )
-                        };
-                        let pill_stroke = if ready_since.is_some() {
-                            GOOD
-                        } else if stage_focused {
-                            ACCENT_HI
-                        } else {
-                            ACCENT
-                        };
-                        let pr = paint_stage_status_pill(
-                            &bg_painter,
-                            sr,
-                            lbl,
-                            pill_stroke,
-                            if stage_focused { 1.6 } else { 1.2 },
-                            ease,
-                        );
-                        if let Some(since) = ready_since {
-                            let pct = (since.elapsed().as_secs_f32() / AUTO_ZOOM_READY_HOLD_SECS)
-                                .clamp(0.0, 1.0);
-                            let bar = Rect::from_min_size(
-                                pos2(pr.left() + 8.0, pr.bottom() - 3.5),
-                                vec2((pr.width() - 16.0) * pct, 2.5),
-                            );
-                            bg_painter.rect_filled(bar, 1.5, GOOD);
-                        }
-                        if !view.chrome.overlay_hint.is_empty() && sr.height() > 140.0 {
-                            let hint_lbl = format!(
-                                "{} · {}",
-                                t!("toast.overlay_menu_title"),
-                                t!(
-                                    "toast.overlay_menu_detail",
-                                    keys = &view.chrome.overlay_hint
-                                )
-                            );
-                            let max_hw = (sr.width() - 36.0).max(120.0);
-                            let mut hjob = egui::text::LayoutJob::simple_singleline(
-                                hint_lbl,
-                                theme::font(11.5),
-                                TEXT2.gamma_multiply(ease),
-                            );
-                            hjob.wrap = egui::text::TextWrapping::truncate_at_width(max_hw);
-                            let hgal = bg_painter.layout_job(hjob);
-                            let hr = Rect::from_center_size(
-                                pos2(sr.center().x, pr.top() - 18.0),
-                                hgal.size() + vec2(20.0, 10.0),
-                            );
-                            bg_painter.rect_filled(
-                                hr,
-                                8.0,
-                                Color32::from_rgba_unmultiplied(16, 20, 30, (215.0 * ease) as u8),
-                            );
-                            bg_painter.rect_stroke(
-                                hr,
-                                8.0,
-                                Stroke::new(1.0, theme::line().gamma_multiply(ease)),
-                                StrokeKind::Inside,
-                            );
-                            bg_painter.galley(
-                                hr.center() - hgal.size() * 0.5,
-                                hgal,
-                                TEXT2.gamma_multiply(ease),
-                            );
-                        }
-                        if pressed_now && (pr.contains(cursor) || hovered_stage) {
-                            *ask_close_shell = true;
-                        }
-                    } else if resume_t > 0.01 {
-                        let a = ease * resume_t;
-                        let pill_bg =
-                            Color32::from_rgba_unmultiplied(18, 22, 32, (232.0 * a) as u8);
-                        let lbl = t!("shell.click_to_resume");
-                        let text_col = TEXT.gamma_multiply(a);
-                        let gal =
-                            bg_painter.layout_no_wrap(lbl.into(), theme::strong(13.0), text_col);
-                        let y_off = (1.0 - resume_t) * 6.0;
-                        let pr = Rect::from_center_size(
-                            pos2(sr.center().x, sr.bottom() - 26.0 + y_off),
-                            gal.size() + vec2(26.0, 14.0),
-                        );
-                        peerparty_launcher_ui_kit::fx::shadow(
-                            &bg_painter,
-                            pr,
-                            10.0,
-                            18,
-                            6,
-                            (110.0 * a) as u8,
-                        );
-                        bg_painter.rect_filled(pr, 10.0, pill_bg);
-                        let top_hi = Rect::from_min_size(
-                            pr.min + vec2(10.0, 1.0),
-                            vec2((pr.width() - 20.0).max(0.0), 1.0),
-                        );
-                        bg_painter.rect_filled(
-                            top_hi,
-                            0.5,
-                            Color32::from_white_alpha((28.0 * a) as u8),
-                        );
-                        let stroke_col = if stage_focused { ACCENT_HI } else { ACCENT };
-                        bg_painter.rect_stroke(
-                            pr,
-                            10.0,
-                            Stroke::new(
-                                if stage_focused { 1.6 } else { 1.2 },
-                                stroke_col.gamma_multiply(a),
-                            ),
-                            StrokeKind::Inside,
-                        );
-                        bg_painter.galley(pr.center() - gal.size() * 0.5, gal, text_col);
-                        if pressed_now && hovered_stage {
-                            *ask_close_shell = true;
-                        }
-                    }
-                }
-                if stage_activated
-                    && !released_now
-                    && !clicked_mon_pill
-                    && !egui::Popup::is_any_open(ui.ctx())
-                {
-                    *ask_close_shell = true;
-                }
+            return false;
+        }
+        paint_stage_outer_backdrop(&bg_painter, screen, stage_rect, backdrop);
+        if ease <= 0.05 {
+            return false;
+        }
+        let ctx = StageBackdropCtx {
+            sr: stage_rect,
+            ease,
+            backdrop,
+            studio_info,
+            view,
+            perf,
+            cursor,
+            pressed_now,
+        };
+        self.draw_stage_placeholders(&bg_painter, &ctx);
+        let (stage_focused, stage_hovered, stage_activated) =
+            self.draw_stage_focus_area(ui, &bg_painter, &ctx);
+        let pointer_free = !ui.ctx().is_pointer_over_egui() || stage_hovered;
+        let mut clicked_mon_pill = false;
+        if !view.session.closing && self.tab != ShellTab::Layout && stage_rect.width() > 180.0 {
+            let (hovered_mon_pill, clicked) =
+                self.draw_stage_monitor_pills(ui, &bg_painter, &ctx, pointer_free);
+            clicked_mon_pill = clicked;
+            // Draw un-dimmed RTSS-style per-pane overlays on the Performance Live Stage
+            // before evaluating hover-Resume so clicking a pane's OSD inspects it cleanly.
+            let hovered_perf_osd = if self.tab == ShellTab::Performance {
+                self.draw_perf_stage_overlay(
+                    ui.ctx(),
+                    stage_rect,
+                    ease,
+                    studio_info,
+                    view,
+                    perf,
+                    cursor,
+                    pressed_now,
+                    clicked_mon_pill,
+                )
+            } else {
+                false
+            };
+            // On `ShellTab::Inputs` the stage is an interactive drop/target canvas, so
+            // clicking panes assigns devices instead of resuming gameplay.
+            let hovered_stage = self.tab != ShellTab::Inputs
+                && !hovered_perf_osd
+                && stage_rect.contains(cursor)
+                && self.pointer.visible
+                && !hovered_mon_pill
+                && !clicked_mon_pill
+                && !egui::Popup::is_any_open(ui.ctx())
+                && pointer_free;
+            if hovered_stage {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
+            self.draw_stage_action_pill(
+                ui,
+                &bg_painter,
+                &ctx,
+                hovered_stage,
+                stage_focused,
+                ask_close_shell,
+            );
+        }
+        if stage_activated
+            && !released_now
+            && !clicked_mon_pill
+            && !egui::Popup::is_any_open(ui.ctx())
+        {
+            *ask_close_shell = true;
         }
         clicked_mon_pill
+    }
+
+    fn draw_stage_placeholders(&self, bg_painter: &egui::Painter, ctx: &StageBackdropCtx<'_>) {
+        if ctx.view.session.closing {
+            let scrim = Color32::from_rgba_unmultiplied(
+                BG.r(),
+                BG.g(),
+                BG.b(),
+                (245.0 * ctx.ease).round() as u8,
+            );
+            bg_painter.rect_filled(ctx.sr, 0.0, scrim);
+            return;
+        }
+        if self.tab == ShellTab::Layout || ctx.sr.width() <= 60.0 || ctx.sr.height() <= 40.0 {
+            return;
+        }
+        // While no pane on this monitor is live yet (e.g., launching handoff),
+        // fill the stage interior with `backdrop` (`theme::BG`) so the 2px gaps
+        // between placeholder cards match `draw_launching_shell` instead of
+        // flashing pure black from the D3D11 clear color.
+        let mon_count = ctx.view.chrome.monitor_count.max(1);
+        let active_mon = self.studio.active_monitor.min(mon_count - 1);
+        let any_live_on_mon = self.studio.slots.iter().enumerate().any(|(i, slot)| {
+            slot_monitor(slot, mon_count) == active_mon
+                && ctx.studio_info.zoomed.is_none_or(|z| z == i)
+                && ctx.view.session.players.get(i).is_some_and(|p| {
+                    matches!(
+                        p.visual_state,
+                        PaneVisualState::GpuLive | PaneVisualState::FallbackLive
+                    )
+                })
+        });
+        if !any_live_on_mon {
+            bg_painter.rect_filled(ctx.sr, 0.0, ctx.backdrop);
+        }
+        for (i, slot) in self.studio.slots.iter().enumerate() {
+            if slot_monitor(slot, mon_count) != active_mon {
+                continue;
+            }
+            if let Some(z) = ctx.studio_info.zoomed
+                && z != i
+            {
+                continue;
+            }
+            let visual = ctx
+                .view
+                .session
+                .players
+                .get(i)
+                .map_or(PaneVisualState::Waiting, |p| p.visual_state);
+            if visual == PaneVisualState::GpuLive {
+                continue;
+            }
+            let mapped = if ctx.studio_info.zoomed == Some(i) {
+                ctx.sr
+            } else {
+                map_slot_to_stage(slot, ctx.sr)
+            };
+            if mapped.width() < 24.0 || mapped.height() < 16.0 {
+                continue;
+            }
+            let (lbl, col) = match visual {
+                PaneVisualState::GpuLive => continue,
+                PaneVisualState::Starting => (t!("shell.pane_starting", n = i + 1), TEXT2),
+                PaneVisualState::Waiting => (t!("shell.pane_waiting", n = i + 1), TEXT3),
+                PaneVisualState::FallbackLive => (t!("shell.pane_fallback", n = i + 1), GOOD),
+                PaneVisualState::Closed => (t!("shell.pane_closed", n = i + 1), TEXT3),
+            };
+            paint_stage_placeholder_card(bg_painter, mapped, lbl, col, ctx.ease);
+        }
+    }
+
+    fn draw_stage_focus_area(
+        &mut self,
+        ui: &mut egui::Ui,
+        bg_painter: &egui::Painter,
+        ctx: &StageBackdropCtx<'_>,
+    ) -> (bool, bool, bool) {
+        let mut stage_focused = false;
+        let mut stage_hovered = false;
+        let mut stage_activated = false;
+        if self.tab == ShellTab::Players
+            && !ctx.view.session.closing
+            && ctx.ease >= 0.25
+            && ctx.sr.width() > 60.0
+            && ctx.sr.height() > 40.0
+        {
+            egui::Area::new(egui::Id::unique("shell-stage-enter"))
+                .order(egui::Order::Background)
+                .fade_in(false)
+                .interactable(self.is_opening())
+                .fixed_pos(ctx.sr.min)
+                .show(ui.ctx(), |ui| {
+                    ui.set_min_size(ctx.sr.size());
+                    ui.set_max_size(ctx.sr.size());
+                    peerparty_launcher_ui_kit::nav::scope_trapped(ui, "shell-stage", |ui| {
+                        let (_, resp) = ui.allocate_exact_size(ctx.sr.size(), egui::Sense::click());
+                        peerparty_launcher_ui_kit::nav::register(ui, &resp);
+                        if self.is_auto_zoom_pending() {
+                            take_panel_focus(&resp, &mut self.focus_panel, false);
+                        }
+                        stage_focused = widgets::is_focused(&resp);
+                        stage_hovered = resp.hovered();
+                        stage_activated = resp.clicked();
+                    });
+                });
+            peerparty_launcher_ui_kit::nav::bridge_horizontal(
+                ui.ctx(),
+                "shell-stage",
+                ("shell-panel", ShellTab::Players as u8),
+            );
+        }
+        if stage_focused {
+            peerparty_launcher_ui_kit::fx::focus_ring(bg_painter, ctx.sr, 9.0);
+        } else {
+            paint_stage_bezel(bg_painter, ctx.sr, ctx.ease);
+        }
+        (stage_focused, stage_hovered, stage_activated)
+    }
+
+    fn draw_stage_monitor_pills(
+        &mut self,
+        ui: &mut egui::Ui,
+        bg_painter: &egui::Painter,
+        ctx: &StageBackdropCtx<'_>,
+        pointer_free: bool,
+    ) -> (bool, bool) {
+        if ctx.view.chrome.monitor_count <= 1 {
+            return (false, false);
+        }
+        let mut hovered_mon_pill = false;
+        let mut clicked_mon_pill = false;
+        // Paint monitor pills above the dimmed Inputs pane overlay so they stay
+        // legible and never get covered by the glass scrim.
+        let mon_painter = if matches!(self.tab, ShellTab::Inputs | ShellTab::Performance) {
+            ui.ctx().layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::unique("shell-stage-mon-pills"),
+            ))
+        } else {
+            bg_painter.clone()
+        };
+        let mut mx = ctx.sr.left() + 10.0;
+        let my = ctx.sr.top() + 10.0;
+        let active_mon = self
+            .studio
+            .active_monitor
+            .min(ctx.view.chrome.monitor_count - 1);
+        for m in 0..ctx.view.chrome.monitor_count {
+            let active_m = active_mon == m;
+            let lbl = format!("M{}", m + 1);
+            let gal = mon_painter.layout_no_wrap(
+                lbl,
+                theme::strong(11.0),
+                if active_m { Color32::WHITE } else { TEXT2 },
+            );
+            let mr = Rect::from_min_size(pos2(mx, my), gal.size() + vec2(14.0, 8.0));
+            let hov_m = mr.contains(ctx.cursor)
+                && self.pointer.visible
+                && !egui::Popup::is_any_open(ui.ctx())
+                && pointer_free;
+            if hov_m {
+                hovered_mon_pill = true;
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            let hot = theme::anim(ui.ctx(), egui::Id::unique(("stage-mon-pill", m)), hov_m);
+            let fill = if active_m {
+                ACCENT
+            } else {
+                theme::mix(
+                    Color32::from_rgba_unmultiplied(18, 22, 32, 215),
+                    CARD_HI,
+                    hot * 0.7,
+                )
+            };
+            mon_painter.rect_filled(mr, 6.0, fill);
+            if active_m || hot > 0.05 {
+                let top_hi = Rect::from_min_size(
+                    mr.min + vec2(6.0, 1.0),
+                    vec2((mr.width() - 12.0).max(0.0), 1.0),
+                );
+                mon_painter.rect_filled(
+                    top_hi,
+                    0.5,
+                    Color32::from_white_alpha(if active_m { 44 } else { (24.0 * hot) as u8 }),
+                );
+            }
+            mon_painter.rect_stroke(
+                mr,
+                6.0,
+                Stroke::new(
+                    1.0,
+                    if active_m {
+                        ACCENT_HI
+                    } else {
+                        theme::mix(theme::line_strong(), ACCENT_HI, hot * 0.6)
+                    },
+                ),
+                StrokeKind::Inside,
+            );
+            mon_painter.galley(mr.center() - gal.size() * 0.5, gal, Color32::WHITE);
+            if ctx.pressed_now && hov_m {
+                self.studio
+                    .set_active_monitor(m, ctx.view.chrome.monitor_count);
+                clicked_mon_pill = true;
+            }
+            mx = mr.right() + 6.0;
+        }
+        (hovered_mon_pill, clicked_mon_pill)
+    }
+
+    fn draw_stage_action_pill(
+        &self,
+        ui: &mut egui::Ui,
+        bg_painter: &egui::Painter,
+        ctx: &StageBackdropCtx<'_>,
+        hovered_stage: bool,
+        stage_focused: bool,
+        ask_close_shell: &mut bool,
+    ) {
+        let resume_t = theme::anim(
+            ui.ctx(),
+            egui::Id::unique("stage-resume-pill"),
+            (hovered_stage || stage_focused) && !self.is_auto_zoom_pending(),
+        );
+        if self.is_auto_zoom_pending() && self.tab == ShellTab::Players {
+            let ready_since = self.phase.ready_since();
+            let target = ctx
+                .view
+                .session
+                .total_players
+                .max(ctx.view.session.player_count)
+                .max(1);
+            let live = ctx
+                .perf
+                .copies
+                .iter()
+                .filter(|c| !c.gone && c.fps >= 0.5)
+                .count();
+            let lbl = if let Some(since) = ready_since {
+                let pct =
+                    (since.elapsed().as_secs_f32() / AUTO_ZOOM_READY_HOLD_SECS).clamp(0.0, 1.0);
+                if live >= target {
+                    t!("shell.all_ready_zoom", pct = format!("{:.0}", pct * 100.0))
+                } else {
+                    t!(
+                        "shell.entering_session_zoom",
+                        live = live,
+                        total = target,
+                        pct = format!("{:.0}", pct * 100.0)
+                    )
+                }
+            } else {
+                t!(
+                    "shell.starting_players",
+                    game = ctx.view.session.game_name,
+                    live = live,
+                    total = target
+                )
+            };
+            let pill_stroke = if ready_since.is_some() {
+                GOOD
+            } else if stage_focused {
+                ACCENT_HI
+            } else {
+                ACCENT
+            };
+            let pr = paint_stage_status_pill(
+                bg_painter,
+                ctx.sr,
+                lbl,
+                pill_stroke,
+                if stage_focused { 1.6 } else { 1.2 },
+                ctx.ease,
+            );
+            if let Some(since) = ready_since {
+                let pct =
+                    (since.elapsed().as_secs_f32() / AUTO_ZOOM_READY_HOLD_SECS).clamp(0.0, 1.0);
+                let bar = Rect::from_min_size(
+                    pos2(pr.left() + 8.0, pr.bottom() - 3.5),
+                    vec2((pr.width() - 16.0) * pct, 2.5),
+                );
+                bg_painter.rect_filled(bar, 1.5, GOOD);
+            }
+            if !ctx.view.chrome.overlay_hint.is_empty() && ctx.sr.height() > 140.0 {
+                let hint_lbl = format!(
+                    "{} · {}",
+                    t!("toast.overlay_menu_title"),
+                    t!(
+                        "toast.overlay_menu_detail",
+                        keys = &ctx.view.chrome.overlay_hint
+                    )
+                );
+                let max_hw = (ctx.sr.width() - 36.0).max(120.0);
+                let mut hjob = egui::text::LayoutJob::simple_singleline(
+                    hint_lbl,
+                    theme::font(11.5),
+                    TEXT2.gamma_multiply(ctx.ease),
+                );
+                hjob.wrap = egui::text::TextWrapping::truncate_at_width(max_hw);
+                let hgal = bg_painter.layout_job(hjob);
+                let hr = Rect::from_center_size(
+                    pos2(ctx.sr.center().x, pr.top() - 18.0),
+                    hgal.size() + vec2(20.0, 10.0),
+                );
+                bg_painter.rect_filled(
+                    hr,
+                    8.0,
+                    Color32::from_rgba_unmultiplied(16, 20, 30, (215.0 * ctx.ease) as u8),
+                );
+                bg_painter.rect_stroke(
+                    hr,
+                    8.0,
+                    Stroke::new(1.0, theme::line().gamma_multiply(ctx.ease)),
+                    StrokeKind::Inside,
+                );
+                bg_painter.galley(
+                    hr.center() - hgal.size() * 0.5,
+                    hgal,
+                    TEXT2.gamma_multiply(ctx.ease),
+                );
+            }
+            if ctx.pressed_now && (pr.contains(ctx.cursor) || hovered_stage) {
+                *ask_close_shell = true;
+            }
+        } else if resume_t > 0.01 {
+            let a = ctx.ease * resume_t;
+            let pill_bg = Color32::from_rgba_unmultiplied(18, 22, 32, (232.0 * a) as u8);
+            let lbl = t!("shell.click_to_resume");
+            let text_col = TEXT.gamma_multiply(a);
+            let gal = bg_painter.layout_no_wrap(lbl.into(), theme::strong(13.0), text_col);
+            let y_off = (1.0 - resume_t) * 6.0;
+            let pr = Rect::from_center_size(
+                pos2(ctx.sr.center().x, ctx.sr.bottom() - 26.0 + y_off),
+                gal.size() + vec2(26.0, 14.0),
+            );
+            peerparty_launcher_ui_kit::fx::shadow(bg_painter, pr, 10.0, 18, 6, (110.0 * a) as u8);
+            bg_painter.rect_filled(pr, 10.0, pill_bg);
+            let top_hi = Rect::from_min_size(
+                pr.min + vec2(10.0, 1.0),
+                vec2((pr.width() - 20.0).max(0.0), 1.0),
+            );
+            bg_painter.rect_filled(top_hi, 0.5, Color32::from_white_alpha((28.0 * a) as u8));
+            let stroke_col = if stage_focused { ACCENT_HI } else { ACCENT };
+            bg_painter.rect_stroke(
+                pr,
+                10.0,
+                Stroke::new(
+                    if stage_focused { 1.6 } else { 1.2 },
+                    stroke_col.gamma_multiply(a),
+                ),
+                StrokeKind::Inside,
+            );
+            bg_painter.galley(pr.center() - gal.size() * 0.5, gal, text_col);
+            if ctx.pressed_now && hovered_stage {
+                *ask_close_shell = true;
+            }
+        }
     }
 
     fn draw_top_bar(
@@ -1330,6 +1346,40 @@ impl ShellUi {
             self.cache.dirty = true;
         }
     }
+}
+
+fn paint_stage_outer_backdrop(
+    bg_painter: &egui::Painter,
+    screen: Vec2,
+    sr: Rect,
+    backdrop: Color32,
+) {
+    bg_painter.rect_filled(
+        Rect::from_min_max(pos2(0.0, 0.0), pos2(screen.x, sr.top().max(0.0))),
+        0.0,
+        backdrop,
+    );
+    bg_painter.rect_filled(
+        Rect::from_min_max(
+            pos2(0.0, sr.bottom().min(screen.y)),
+            pos2(screen.x, screen.y),
+        ),
+        0.0,
+        backdrop,
+    );
+    bg_painter.rect_filled(
+        Rect::from_min_max(pos2(0.0, sr.top()), pos2(sr.left().max(0.0), sr.bottom())),
+        0.0,
+        backdrop,
+    );
+    bg_painter.rect_filled(
+        Rect::from_min_max(
+            pos2(sr.right().min(screen.x), sr.top()),
+            pos2(screen.x, sr.bottom()),
+        ),
+        0.0,
+        backdrop,
+    );
 }
 
 /// Paints a dark split-screen placeholder pane card inside `mapped` (shared between

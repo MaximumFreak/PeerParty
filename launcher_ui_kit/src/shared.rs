@@ -145,6 +145,103 @@ pub fn brand_mark(p: &egui::Painter, r: Rect) {
     );
 }
 
+/// Single-boolean rising-edge latch for polled keys and buttons.
+///
+/// Tracks whether the input was held on the previous tick so callers can detect
+/// `false -> true` transitions via [`Self::update`] or pre-latch high via [`Self::latched`]
+/// / [`Self::latch`] to suppress a spurious edge while a key is already held.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EdgeLatch {
+    down: bool,
+}
+
+impl EdgeLatch {
+    pub const fn new(down: bool) -> Self {
+        Self { down }
+    }
+
+    pub const fn latched() -> Self {
+        Self { down: true }
+    }
+
+    pub const fn is_down(&self) -> bool {
+        self.down
+    }
+
+    pub fn set(&mut self, down: bool) {
+        self.down = down;
+    }
+
+    pub fn latch(&mut self) {
+        self.down = true;
+    }
+
+    /// Updates the tracked state and returns `true` on a `false -> true` rising edge.
+    pub fn update(&mut self, now: bool) -> bool {
+        let rose = now && !self.down;
+        self.down = now;
+        rose
+    }
+
+    /// Returns `true` if `now` would produce a rising edge without mutating the latch.
+    pub const fn would_rise(&self, now: bool) -> bool {
+        now && !self.down
+    }
+}
+
+/// Fixed-size array of rising-edge latches for polled hotkey and shortcut tables.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyEdges<const N: usize> {
+    down: [bool; N],
+}
+
+impl<const N: usize> Default for KeyEdges<N> {
+    fn default() -> Self {
+        Self::new(false)
+    }
+}
+
+impl<const N: usize> KeyEdges<N> {
+    pub const fn new(initial: bool) -> Self {
+        Self { down: [initial; N] }
+    }
+
+    pub const fn latched() -> Self {
+        Self::new(true)
+    }
+
+    pub const fn from_array(down: [bool; N]) -> Self {
+        Self { down }
+    }
+
+    pub const fn as_array(&self) -> &[bool; N] {
+        &self.down
+    }
+
+    pub fn set_all(&mut self, down: bool) {
+        self.down = [down; N];
+    }
+
+    pub fn latch_all(&mut self) {
+        self.down = [true; N];
+    }
+
+    pub fn set_from(&mut self, down: [bool; N]) {
+        self.down = down;
+    }
+
+    pub fn latch(&mut self, index: usize) {
+        self.down[index] = true;
+    }
+
+    /// Updates slot `index` and returns `true` on a `false -> true` rising edge.
+    pub fn update(&mut self, index: usize, now: bool) -> bool {
+        let rose = now && !self.down[index];
+        self.down[index] = now;
+        rose
+    }
+}
+
 /// D-pad / stick / trigger repeat timer: fires once after `initial`, then every `period`
 /// while the exact same bitmask stays held.
 pub struct RepeatTimer {
@@ -401,6 +498,65 @@ pub fn top_bar_divider_h(ui: &mut egui::Ui, h: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edge_latch_detects_rising_edges_and_respects_initial_latch() {
+        let mut e = EdgeLatch::default();
+        assert!(!e.is_down());
+        assert!(!e.would_rise(false));
+        assert!(e.would_rise(true));
+        // Still unmutated after `would_rise`.
+        assert!(!e.is_down());
+        assert!(e.update(true));
+        assert!(e.is_down());
+        // Holding stays quiet.
+        assert!(!e.would_rise(true));
+        assert!(!e.update(true));
+        // Release re-arms.
+        assert!(!e.update(false));
+        assert!(!e.is_down());
+        assert!(e.update(true));
+
+        // Pre-latched state suppresses held key until released.
+        let mut latched = EdgeLatch::latched();
+        assert!(latched.is_down());
+        assert!(!latched.update(true));
+        assert!(!latched.update(false));
+        assert!(latched.update(true));
+
+        latched.set(false);
+        assert!(!latched.is_down());
+        latched.latch();
+        assert!(latched.is_down());
+        assert!(!latched.update(true));
+    }
+
+    #[test]
+    fn key_edges_tracks_independent_slots_and_latched_defaults() {
+        let mut keys = KeyEdges::<4>::latched();
+        assert_eq!(keys.as_array(), &[true; 4]);
+        // Held keys on initial latched state do not fire.
+        assert!(!keys.update(0, true));
+        assert!(!keys.update(1, true));
+        // Releasing slot 0 re-arms only slot 0.
+        assert!(!keys.update(0, false));
+        assert!(keys.update(0, true));
+        assert!(!keys.update(0, true));
+        assert!(!keys.update(1, true));
+
+        // Latching all suppresses subsequent held polls across every slot.
+        keys.set_all(false);
+        assert_eq!(keys.as_array(), &[false; 4]);
+        keys.latch(2);
+        assert_eq!(keys.as_array(), &[false, false, true, false]);
+        assert!(!keys.update(2, true));
+        assert!(keys.update(3, true));
+
+        keys.set_from([true, false, true, false]);
+        assert_eq!(keys.as_array(), &[true, false, true, false]);
+        keys.latch_all();
+        assert_eq!(keys.as_array(), &[true; 4]);
+    }
 
     #[test]
     fn repeat_timer_fires_after_initial_delay_and_period() {

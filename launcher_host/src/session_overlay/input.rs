@@ -152,11 +152,11 @@ impl OverlayController {
             nav.back |= poll_back;
             nav.close |= poll_close;
             if hook_esc {
-                self.nav.esc_down = true;
+                self.nav.esc_down.latch();
             }
-            for k in 0..4 {
-                if hook_close[k] {
-                    self.nav.close_keys_down[k] = true;
+            for (k, &closed) in hook_close.iter().enumerate() {
+                if closed {
+                    self.nav.close_keys_down.latch(k);
                 }
             }
         } else if kbm_owner {
@@ -168,8 +168,7 @@ impl OverlayController {
             self.panes[i].overlay.style = style;
         }
         let n = &mut self.panes[i].nav;
-        let pressed = pad & !n.pad_prev;
-        n.pad_prev = pad;
+        let pressed = peerparty_launcher_ui_kit::nav::rising_edges(pad, &mut n.pad_prev);
         // Held directions repeat after 400 ms, every 110 ms.
         let dirs = pad & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT);
         let fire = pressed | n.repeat.step(dirs, Instant::now());

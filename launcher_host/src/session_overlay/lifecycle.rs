@@ -28,8 +28,8 @@ impl OverlayController {
         instances: &[InstanceConn],
         compositor: Option<&CompositorWindow>,
     ) -> Vec<(usize, String, bool, bool)> {
-        self.nav.diag_keys = [true; 4];
-        self.nav.diag_home = true;
+        self.nav.diag_keys.latch_all();
+        self.nav.diag_home.latch();
         // (copy, what opened it, Home / Guide did, triggered by global KBM hotkey)
         let mut opens: Vec<(usize, String, bool, bool)> = Vec::new();
         let has_comp = compositor.is_some();
@@ -46,11 +46,10 @@ impl OverlayController {
             // read below), or seen by polling where there's no hook.
             let hit = input::take_hotkey();
             for (k, (on, vk)) in keys.iter().enumerate() {
-                let d = down(*vk as i32);
-                if *on && ((shift && d && !self.nav.keys_down[k]) || hit == Some(*vk)) {
+                let rose = self.nav.keys_down.update(k, down(*vk as i32));
+                if *on && ((shift && rose) || hit == Some(*vk)) {
                     opens.push((focus, HOTKEY_NAMES[k].to_string(), false, true));
                 }
-                self.nav.keys_down[k] = d;
             }
         }
         if let Some(inst_idx) = input.take_overlay_hotkey_instance()
@@ -187,13 +186,13 @@ impl OverlayController {
             if input::allow_global_key_poll() {
                 self.nav.shift = down(VK_SHIFT);
                 self.nav.alt = down(VK_MENU);
-                self.nav.esc_down = down(VK_ESCAPE);
-                self.nav.close_keys_down = [
+                self.nav.esc_down.set(down(VK_ESCAPE));
+                self.nav.close_keys_down.set_from([
                     down(VK_TAB as i32),
                     down(VK_F3 as i32),
                     down(VK_F1 as i32),
                     down(VK_F2 as i32),
-                ];
+                ]);
             } else {
                 self.nav.shift = false;
                 self.nav.alt = false;
@@ -379,11 +378,9 @@ pub(in super::super) fn check_open(host: &mut SessionHost) {
             .fold(host.input.pads.spare, |a, b| a | b)
             & pad::QUICK_ACCESS
             != 0);
-    if qam_held
-        && !host.overlay.nav.qam_down
+    if host.overlay.nav.qam_down.update(qam_held)
         && host.compositor.as_ref().is_some_and(|c| c.hwnd() != 0)
     {
-        host.overlay.nav.qam_down = true;
         host.open_shell_on(
             0,
             Some(*host.focus),
@@ -394,7 +391,6 @@ pub(in super::super) fn check_open(host: &mut SessionHost) {
         );
         return;
     }
-    host.overlay.nav.qam_down = qam_held;
 
     let opens = host.collect_open_triggers();
     for (i, why, home, from_global_kbm) in opens {

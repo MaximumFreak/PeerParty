@@ -345,21 +345,20 @@ pub(super) fn why_not_open(
         .iter()
         .enumerate()
     {
-        let d = down(*vk as i32);
-        if *on && shift && d && !overlay.nav.diag_keys[i] {
+        let rose = overlay.nav.diag_keys.update(i, down(*vk as i32));
+        if *on && shift && rose {
             pressed = Some(HOTKEY_NAMES[i]);
         }
-        overlay.nav.diag_keys[i] = d;
     }
     // Controllers are read every tick, so the log names them whether or not the
     // game is ever in front. Home with Game Bar over the game is Game Bar's (it
     // closes it).
     let home = pads.all & pad::HOME != 0;
     log_pads(input, pads_logged, cur);
-    if home && !overlay.nav.diag_home && !front && guide_opens(prefs) {
+    let home_rose = overlay.nav.diag_home.update(home);
+    if home_rose && !front && guide_opens(prefs) {
         pressed = pressed.or(Some("Home / Guide"));
     }
-    overlay.nav.diag_home = home;
     let Some(key) = pressed else { return };
     let why = if !prefs.overlay {
         "the overlay is turned off for this game".to_string()

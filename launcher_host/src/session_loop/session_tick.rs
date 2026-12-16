@@ -124,8 +124,7 @@ pub(super) fn poll_session_focus_and_hotkeys(
     let held = ours || instances.iter().any(|i| i.in_front());
     let chord = held && ctrl_alt(down);
     for (k, vk) in SESSION_KEYS.iter().enumerate() {
-        let d = chord && down(*vk);
-        if d && !overlay.nav.session_keys[k] {
+        if overlay.nav.session_keys.update(k, chord && down(*vk)) {
             match k {
                 0 => {
                     compositor.cycle_layout();
@@ -190,7 +189,6 @@ pub(super) fn poll_session_focus_and_hotkeys(
                 }
             }
         }
-        overlay.nav.session_keys[k] = d;
     }
     actions
 }

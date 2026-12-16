@@ -295,43 +295,45 @@ impl PaneNav {
     }
 }
 
+use peerparty_launcher_ui_kit::shared::{EdgeLatch, KeyEdges};
+
 /// The PC's keyboard's edges, the same for every pane (it works the focused one's
 /// overlay): the opening hotkeys, Shift, and a split-screen session's keys.
 struct NavState {
-    keys_down: [bool; 4],
+    keys_down: KeyEdges<4>,
     /// Closing hotkeys (`HOTKEY_NAMES`) held at the last tick while the focused overlay
     /// is open (rising-edge fallback alongside the low-level keyboard hook).
-    close_keys_down: [bool; 4],
+    close_keys_down: KeyEdges<4>,
     /// Esc held at the last tick while the focused overlay is open (same fallback).
-    esc_down: bool,
+    esc_down: EdgeLatch,
     shift: bool,
     alt: bool,
     /// Opening hotkeys held at the last tick, seen whether or not they could open the
     /// overlay, so a press that couldn't says why in the game's log.
-    diag_keys: [bool; 4],
+    diag_keys: KeyEdges<4>,
     /// Some controller's Home / Guide was down at the last tick, the same for Home.
-    diag_home: bool,
+    diag_home: EdgeLatch,
     /// A split-screen session's keys held at the last tick (`SESSION_KEYS`).
-    session_keys: [bool; SESSION_KEYS.len()],
+    session_keys: KeyEdges<{ SESSION_KEYS.len() }>,
     /// When Home last went down on a controller a copy was given (`real_homes`).
     given_home_at: Option<Instant>,
     /// Steam Deck Quick Access ("...") button held at the last tick (rising-edge latch).
-    qam_down: bool,
+    qam_down: EdgeLatch,
 }
 
 impl NavState {
     fn new() -> NavState {
         NavState {
-            keys_down: [false; 4],
-            close_keys_down: [true; 4],
-            esc_down: true,
+            keys_down: KeyEdges::new(false),
+            close_keys_down: KeyEdges::latched(),
+            esc_down: EdgeLatch::latched(),
             shift: false,
             alt: false,
-            diag_keys: [false; 4],
-            diag_home: true,
-            session_keys: [true; SESSION_KEYS.len()],
+            diag_keys: KeyEdges::new(false),
+            diag_home: EdgeLatch::latched(),
+            session_keys: KeyEdges::latched(),
             given_home_at: None,
-            qam_down: false,
+            qam_down: EdgeLatch::new(false),
         }
     }
 }
@@ -347,18 +349,16 @@ fn poll_dismiss_keys(
     alt: bool,
     esc_now: bool,
     keys_now: [bool; 4],
-    esc_prev: &mut bool,
-    keys_prev: &mut [bool; 4],
+    esc_prev: &mut EdgeLatch,
+    keys_prev: &mut KeyEdges<4>,
 ) -> (bool, bool) {
-    let back = esc_now && !*esc_prev;
-    *esc_prev = esc_now;
+    let back = esc_prev.update(esc_now);
     let mut close = false;
     for (k, (on, _)) in hotkeys.iter().enumerate() {
-        let d = keys_now[k];
-        if *on && shift && !alt && d && !keys_prev[k] {
+        let rose = keys_prev.update(k, keys_now[k]);
+        if *on && shift && !alt && rose {
             close = true;
         }
-        keys_prev[k] = d;
     }
     (back, close)
 }
@@ -728,13 +728,13 @@ impl OverlayController {
 
     /// Latches all opening hotkeys high so currently-held keys do not re-trigger an open.
     fn latch_open_keys(&mut self) {
-        self.nav.keys_down = [true; 4];
+        self.nav.keys_down.latch_all();
     }
 
     /// Latches Esc and closing hotkeys high so held keys do not trigger a false rising edge.
     fn latch_dismiss_keys(&mut self) {
-        self.nav.esc_down = true;
-        self.nav.close_keys_down = [true; 4];
+        self.nav.esc_down.latch();
+        self.nav.close_keys_down.latch_all();
     }
 
     /// Clears pane `i`'s transient notice banner if its deadline has passed, marking the
