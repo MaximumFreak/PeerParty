@@ -831,14 +831,8 @@ pub unsafe fn copy_swapchain_images(
     }
 }
 
-pub use crate::swapchain_lifecycle::{
-    AcquireAttempt, AcquireDriver, CommandPoolBackend, InFlightCounts, PresentBarrierBackend,
-    PresentBatchBackend, PresentBatchItem, PresentSlotPlan, PresentVirtualOutcome,
-    SLOT_WAIT_CAP_MS, SlotPhase, SlotState, SwapchainExtent, SwapchainStatus, VirtualSlotRing,
-    VirtualSwapchainCore, acquire_deadline, capped_poll_timeout_ms, capped_wait_timeout_ns,
-    clamp_virtual_image_count, drive_acquire, drive_present_batch, next_swapchain_generation,
-    pick_round_robin_slot, pick_virtual_slot, should_allow_busy_fallback, submit_present_release,
-};
+// Retained for non-virtual capture rings (`vk_layer/src/capture.rs`, `hook_video/src/video/vkcapture.rs`).
+pub use crate::swapchain_lifecycle::pick_round_robin_slot;
 
 #[cfg(test)]
 mod tests {
