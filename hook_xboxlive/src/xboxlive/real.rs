@@ -44,7 +44,7 @@ const RETRY_AFTER: Duration = Duration::from_secs(60);
 static FAILED_AT: Mutex<Option<Instant>> = Mutex::new("xboxlive.real.failed_at", None);
 
 fn wanted() -> bool {
-    crate::config::HookConfig::global().xbl_real != Some(false)
+    crate::config::HookConfig::global().sdk.xbl_real != Some(false)
 }
 
 /// The real service's answer to the game's request: (status, body). None when it can't

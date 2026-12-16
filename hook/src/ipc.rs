@@ -106,7 +106,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 /// Where the launcher is: `PEERPARTY_IPC`, else `PEERPARTY_PIPE` (either may hold any
 /// `IpcEndpoint`).
 fn endpoint_var() -> Option<String> {
-    crate::config::HookConfig::global().ipc.clone()
+    crate::config::HookConfig::global().process.ipc.clone()
 }
 
 /// Whether the launcher that started the game has the overlay on (it named where it is).

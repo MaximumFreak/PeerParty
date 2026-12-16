@@ -163,7 +163,7 @@ pub fn game_wants() -> Option<bool> {
     {
         return Some(false);
     }
-    match crate::config::HookConfig::global().playfab {
+    match crate::config::HookConfig::global().sdk.playfab {
         Some(on) => Some(on),
         None => (crate::playfab::party::loaded()
             || crate::playfab::mp::loaded()

@@ -255,7 +255,11 @@ fn game_dirs() -> &'static Vec<String> {
                 }
             }
         };
-        if let Some(root) = crate::config::HookConfig::global().game_root.as_deref() {
+        if let Some(root) = crate::config::HookConfig::global()
+            .process
+            .game_root
+            .as_deref()
+        {
             push(root);
         }
         if let Some(dir) = std::env::current_exe()
@@ -379,7 +383,7 @@ fn stem() -> &'static str {
 }
 
 pub fn enabled() -> bool {
-    crate::config::HookConfig::global().multi_instance
+    crate::config::HookConfig::global().split.multi_instance
 }
 
 /// Hooks kernelbase's mutex entry points. kernel32's exports forward here.

@@ -176,6 +176,7 @@ pub fn state() -> Option<Arc<State>> {
 /// This game's id for its saves: the launcher's, else one from the exe's path.
 pub fn game_id() -> String {
     crate::config::HookConfig::global()
+        .saves
         .save_game
         .clone()
         .unwrap_or_else(|| {
@@ -202,19 +203,19 @@ pub fn roots() -> Roots {
     );
     shared.extend(
         [
-            &c.galaxy_dir,
-            &c.playfab_dir,
-            &c.ugs_dir,
-            &c.rallyhere_dir,
-            &c.demonware_dir,
-            &c.log_dir,
+            &c.sdk.galaxy_dir,
+            &c.sdk.playfab_dir,
+            &c.sdk.ugs_dir,
+            &c.sdk.rallyhere_dir,
+            &c.sdk.demonware_dir,
+            &c.log.log_dir,
         ]
         .into_iter()
         .flatten()
         .map(|d| d.to_string_lossy().into_owned()),
     );
-    shared.extend(c.shared_save_paths.iter().cloned());
-    let game_dir = c.game_root.clone().or_else(|| {
+    shared.extend(c.saves.shared_save_paths.iter().cloned());
+    let game_dir = c.process.game_root.clone().or_else(|| {
         std::env::current_exe()
             .ok()?
             .parent()
@@ -229,7 +230,7 @@ pub fn roots() -> Roots {
         saved_games: shell_folder("{4C5C32FF-BB9D-43B0-B5B4-2D72E54EAAA4}")
             .or_else(|| under_profile("Saved Games")),
         game_dir,
-        extra: c.save_paths.clone(),
+        extra: c.saves.save_paths.clone(),
         shared,
     }
 }
@@ -290,7 +291,7 @@ pub fn start(slot: u32) {
         roots,
         compiled,
         game,
-        seed: c.save_seed || c.copy_saves,
+        seed: c.saves.save_seed || c.saves.copy_saves,
     };
     let show = |o: &Option<String>| o.clone().unwrap_or_else(|| "unknown".into());
     if slot == 0 {

@@ -127,7 +127,7 @@ static STATE: SwapState = SwapState::new();
 fn inline() -> bool {
     *STATE
         .inline
-        .get_or_init(|| crate::config::HookConfig::global().swap_inline)
+        .get_or_init(|| crate::config::HookConfig::global().process.swap_inline)
 }
 
 /// A module loaded (watch::consider): the next passes look at every module again.

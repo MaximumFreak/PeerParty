@@ -101,6 +101,7 @@ const MAX_PATTERNS: usize = 16;
 /// The folder the files are in.
 fn dir() -> Option<PathBuf> {
     super::HookConfig::global()
+        .log
         .patterns_dir
         .clone()
         .or_else(|| Some(crate::util::local_store::peerparty_dir()?.join("patterns")))

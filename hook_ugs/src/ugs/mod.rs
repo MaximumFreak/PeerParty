@@ -85,7 +85,7 @@ pub(crate) fn lock_sdk<'a, L: crate::sys::Lockable + ?Sized>(
 pub fn wanted() -> bool {
     net::enabled()
         && !net::skip("ugs")
-        && match crate::config::HookConfig::global().ugs {
+        && match crate::config::HookConfig::global().sdk.ugs {
             Some(on) => on,
             None => ships_multiplayer(),
         }

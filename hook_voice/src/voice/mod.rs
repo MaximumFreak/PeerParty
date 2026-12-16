@@ -420,7 +420,7 @@ pub fn in_use() -> bool {
 }
 
 pub fn devices_allowed() -> bool {
-    crate::config::HookConfig::global().voice != Some(false) && !quiet_copy()
+    crate::config::HookConfig::global().net.voice != Some(false) && !quiet_copy()
 }
 
 /// A split-screen session's copies share one microphone and one set of speakers: the
@@ -1399,7 +1399,7 @@ mod devices {
             );
             return false;
         }
-        crate::config::HookConfig::global().voice_aec != Some(false)
+        crate::config::HookConfig::global().net.voice_aec != Some(false)
     }
 
     /// The microphone through the Voice Capture DSP, while a room wants it and the

@@ -92,6 +92,7 @@ static STATE: VramState = VramState::new();
 /// Fair-share divisor (`2..=16`) when `PEERPARTY_VRAM_SHARE` is enabled, else None.
 pub fn share() -> Option<u32> {
     crate::config::HookConfig::global()
+        .split
         .vram_share
         .filter(|&n| n >= 2)
 }

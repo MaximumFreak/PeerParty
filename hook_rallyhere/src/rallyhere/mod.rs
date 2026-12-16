@@ -109,14 +109,14 @@ fn hosts() -> &'static [String] {
     static HOSTS: OnceLock<Vec<String>> = OnceLock::new();
     HOSTS.get_or_init(|| {
         let c = crate::config::HookConfig::global();
-        if c.rallyhere == Some(false) || !net::enabled() || net::skip("rallyhere") {
+        if c.sdk.rallyhere == Some(false) || !net::enabled() || net::skip("rallyhere") {
             return Vec::new();
         }
         // A refused config.json has had its one log line (config::load_from): off, quietly.
         let loaded = config::load();
         let local = (!config::refused()).then_some(loaded);
-        let hosts = choose_hosts(&c.rallyhere_hosts, local);
-        if local.is_some() && decide(c.rallyhere, !hosts.is_empty()) == Decision::MissingHosts {
+        let hosts = choose_hosts(&c.sdk.rallyhere_hosts, local);
+        if local.is_some() && decide(c.sdk.rallyhere, !hosts.is_empty()) == Decision::MissingHosts {
             log!("rallyhere: PEERPARTY_RALLYHERE is on but no hosts are known (PEERPARTY_RALLYHERE_HOSTS or \"hosts\" in config.json): staying off");
         }
         hosts
@@ -150,7 +150,7 @@ pub fn wanted() -> bool {
     let on = net::enabled()
         && !net::skip("rallyhere")
         && decide(
-            crate::config::HookConfig::global().rallyhere,
+            crate::config::HookConfig::global().sdk.rallyhere,
             !hosts().is_empty(),
         ) == Decision::On
         && !crate::host::config_modes_official("rallyhere");

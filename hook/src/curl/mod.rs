@@ -263,7 +263,7 @@ static STATE: CurlState = CurlState::new();
 /// Whether the game's calls are traced (curl's here, WinHTTP's in xboxlive/winhttp.rs).
 pub fn trace() -> bool {
     let c = crate::config::HookConfig::global();
-    c.http_trace || c.xbl_trace || c.shift_trace
+    c.log.http_trace || c.log.xbl_trace || c.log.shift_trace
 }
 
 /// Whether a curl other than XCurl is hooked in this game.

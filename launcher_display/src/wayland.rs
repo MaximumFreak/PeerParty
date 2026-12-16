@@ -267,7 +267,7 @@ mod imp {
     };
     use crate::linux_present;
     use crate::x11::{
-        ForwardedInput, Shared, SwapFns, WaylandWindowGuard, apply_pending_bounds_update,
+        ForwardedInput, Shared, Swap, SwapFns, WaylandWindowGuard, apply_pending_bounds_update,
         demote_xwayland_game_windows, drop_swap, lock, make_swap_for, minimize_steam_windows,
         present_mode_name, push_forwarded, set_wayland_focus, should_hide_x11_cursor,
         sync_swap_extent, wayland_any_focused,
@@ -990,21 +990,32 @@ mod imp {
         Ok(())
     }
 
-    /// Runs a native Wayland Vulkan compositor window pinned to `output_name` / `target_bounds`.
-    /// Signals `ready` with `true` once the Vulkan swapchain is live, or `false` so
-    /// `LinuxWindow::open_named` can fall back cleanly to X11/XWayland.
-    pub(crate) fn run(
+    struct WaylandSurface {
+        conn: Connection,
+        queue: wayland_client::EventQueue<WlState>,
+        state: WlState,
+        surface: wl_surface::WlSurface,
+        frac_scale: Option<wp_fractional_scale_v1::WpFractionalScaleV1>,
+        viewport: Option<wp_viewport::WpViewport>,
+        xdg_surf: xdg_surface::XdgSurface,
+        toplevel: xdg_toplevel::XdgToplevel,
+    }
+
+    struct WaylandVk {
+        b: Blitter,
+        f: SwapFns,
+        surface: u64,
+        swap: Option<Swap>,
+    }
+
+    fn init_wayland_surface(
         shared: &Arc<Shared>,
         monitor: usize,
         target_bounds: MonitorBounds,
         output_name: Option<&str>,
         title: &str,
-        ready: &mpsc::Sender<bool>,
-    ) {
-        let Ok(conn) = Connection::connect_to_env() else {
-            let _ = ready.send(false);
-            return;
-        };
+    ) -> Option<WaylandSurface> {
+        let conn = Connection::connect_to_env().ok()?;
         let mut queue = conn.new_event_queue::<WlState>();
         let qh = queue.handle();
         let _reg = conn.display().get_registry(&qh, ());
@@ -1047,13 +1058,11 @@ mod imp {
             cur_cursor_hidden: false,
         };
         if queue.roundtrip(&mut state).is_err() || queue.roundtrip(&mut state).is_err() {
-            let _ = ready.send(false);
-            return;
+            return None;
         }
         let (Some(compositor), Some(wm_base)) = (state.compositor.clone(), state.wm_base.clone())
         else {
-            let _ = ready.send(false);
-            return;
+            return None;
         };
         let surface = compositor.create_surface(&qh, ());
         let frac_scale = state
@@ -1108,38 +1117,30 @@ mod imp {
         let conf_start = Instant::now();
         while !state.configured && conf_start.elapsed() < Duration::from_millis(800) {
             if queue.roundtrip(&mut state).is_err() {
-                let _ = ready.send(false);
-                return;
+                return None;
             }
         }
         if !state.configured {
-            let _ = ready.send(false);
-            return;
+            return None;
         }
-        // Apply wp_viewport destination size so the Vulkan swapchain can render 1:1 native
-        // physical pixels with buffer_scale == 1 (zero XWayland fractional blur).
-        if let Some(vp) = &viewport {
-            vp.set_destination(state.logical_size.0 as i32, state.logical_size.1 as i32);
-        }
-        let (swap_req, phys_size, raw_phys, snapped, capped) = state.resolve_swapchain_extent();
-        state.swap_size = swap_req;
-        let eff_scale_120 = state.effective_scale_120();
-        shared
-            .live_scale_120
-            .store(eff_scale_120, Ordering::Release);
-        {
-            let mut bnd = lock(&shared.bounds);
-            bnd.width = swap_req.0;
-            bnd.height = swap_req.1;
-            bnd.dpi = scale_to_dpi(eff_scale_120 as f32 / 120.0);
-        }
-        let wl_display_ptr = conn.backend().display_ptr().cast::<c_void>();
-        let wl_surface_ptr = surface.id().as_ptr().cast::<c_void>();
-        if wl_display_ptr.is_null() || wl_surface_ptr.is_null() {
-            let _ = ready.send(false);
-            return;
-        }
+        Some(WaylandSurface {
+            conn,
+            queue,
+            state,
+            surface,
+            frac_scale,
+            viewport,
+            xdg_surf,
+            toplevel,
+        })
+    }
 
+    fn create_wayland_vk(
+        wl_display_ptr: *mut c_void,
+        wl_surface_ptr: *mut c_void,
+        swap_req: (u32, u32),
+        cur_sync: u8,
+    ) -> Option<WaylandVk> {
         type CreateWayland = unsafe extern "system" fn(
             usize,
             *const WaylandSurfaceCreateInfo,
@@ -1147,7 +1148,8 @@ mod imp {
             *mut u64,
         ) -> i32;
         type Support = unsafe extern "system" fn(usize, u32, u64, *mut u32) -> i32;
-        let made = Blitter::new(
+        type DestroySurface = unsafe extern "system" fn(usize, u64, usize);
+        let (mut b, vk_surface) = Blitter::new(
             &[c"VK_KHR_surface", c"VK_KHR_wayland_surface"],
             &[c"VK_KHR_swapchain"],
             |vk, instance| {
@@ -1178,13 +1180,8 @@ mod imp {
                 let mut yes = 0u32;
                 vk_surf != 0 && unsafe { support(phys, family, vk_surf, &mut yes) } == 0 && yes != 0
             },
-        );
-        let Some((mut b, vk_surface)) = made else {
-            let _ = ready.send(false);
-            return;
-        };
+        )?;
         let Some(f) = SwapFns::load(&b) else {
-            type DestroySurface = unsafe extern "system" fn(usize, u64, usize);
             if let Some(destroy_surface) = vkfn!(
                 b.vk.instance_fn(b.instance, c"vkDestroySurfaceKHR"),
                 DestroySurface
@@ -1192,27 +1189,217 @@ mod imp {
                 unsafe { destroy_surface(b.instance, vk_surface, 0) };
             }
             drop(b);
-            let _ = ready.send(false);
-            return;
+            return None;
         };
-        let mut cur_sync = shared.sync_interval.load(Ordering::Acquire);
-        let mut cur_upscale = shared.upscale.load(Ordering::Acquire);
-        let mut swap = make_swap_for(&mut b, &f, vk_surface, swap_req, cur_sync, None, true);
+        let swap = make_swap_for(&mut b, &f, vk_surface, swap_req, cur_sync, None, true);
         if swap.is_none() {
             unsafe { (f.destroy_surface)(b.instance, vk_surface, 0) };
             drop(b);
+            return None;
+        }
+        Some(WaylandVk {
+            b,
+            f,
+            surface: vk_surface,
+            swap,
+        })
+    }
+
+    fn apply_wayland_resize(
+        ws: &mut WaylandSurface,
+        shared: &Arc<Shared>,
+        vk: &mut WaylandVk,
+        cur_sync: u8,
+        sync_mode_changed: bool,
+        pl: &mut linux_present::PresentLoop,
+    ) {
+        ws.state.size_changed = false;
+        ws.state.scale_changed = false;
+        if let Some(vp) = &ws.viewport {
+            vp.set_destination(
+                ws.state.logical_size.0 as i32,
+                ws.state.logical_size.1 as i32,
+            );
+        }
+        let (next_swap, next_phys, raw_phys, snapped, capped) = ws.state.resolve_swapchain_extent();
+        if vk.swap.as_ref().is_none_or(|s| s.size != next_swap) || sync_mode_changed {
+            vk.b.wait();
+            vk.swap = make_swap_for(
+                &mut vk.b,
+                &vk.f,
+                vk.surface,
+                next_swap,
+                cur_sync,
+                vk.swap.take(),
+                true,
+            );
+            shared.supports_gpu_egui.store(
+                vk.b.has_gpu_egui() && vk.swap.as_ref().is_some_and(|s| s.can_render_target),
+                Ordering::Release,
+            );
+            let new_size = vk.swap.as_ref().map_or(next_swap, |s| s.size);
+            let mode_name = vk
+                .swap
+                .as_ref()
+                .map_or("NONE", |s| present_mode_name(s.present_mode));
+            let img_count = vk.swap.as_ref().map_or(0, |s| s.images.len());
+            ws.state.swap_size = new_size;
+            let eff_s120 = ws.state.effective_scale_120();
+            shared.live_scale_120.store(eff_s120, Ordering::Release);
+            {
+                let mut bnd = lock(&shared.bounds);
+                bnd.dpi = scale_to_dpi(eff_s120 as f32 / 120.0);
+            }
+            peerparty_launcher_rt::logging::shell_note(&format!(
+                "wayland: mon {} resize logical={}x{} scale={:.3}x ({}/120) raw={}x{} -> phys={}x{} swap={}x{} (snapped={snapped}, capped={capped}, mode={mode_name}, images={img_count})",
+                ws.state.monitor,
+                ws.state.logical_size.0,
+                ws.state.logical_size.1,
+                ws.state.scale_120 as f32 / 120.0,
+                ws.state.scale_120,
+                raw_phys.0,
+                raw_phys.1,
+                next_phys.0,
+                next_phys.1,
+                new_size.0,
+                new_size.1,
+            ));
+            sync_swap_extent(shared, new_size);
+            pl.last_present = None;
+            pl.dirty = true;
+        }
+    }
+
+    fn update_xwayland_demotion(
+        shared: &Arc<Shared>,
+        any_visible_source: bool,
+        live_change: Option<(bool, bool)>,
+        demote_until: &mut Option<Instant>,
+        last_demote: &mut Option<Instant>,
+    ) {
+        if let Some((newly_live, any_live)) = live_change {
+            if any_live && !shared.quit.load(Ordering::Acquire) {
+                demote_xwayland_game_windows();
+                if newly_live {
+                    minimize_steam_windows();
+                }
+                let now = Instant::now();
+                *last_demote = Some(now);
+                *demote_until = Some(now + Duration::from_secs(15));
+            }
+        } else if any_visible_source
+            && !shared.quit.load(Ordering::Acquire)
+            && demote_until.is_some_and(|until| Instant::now() < until)
+            && last_demote.is_none_or(|t| t.elapsed() >= Duration::from_millis(1500))
+        {
+            demote_xwayland_game_windows();
+            *last_demote = Some(Instant::now());
+        }
+    }
+
+    fn teardown_wayland(
+        mut ws: WaylandSurface,
+        shared: &Arc<Shared>,
+        pl: linux_present::PresentLoop,
+        mut vk: WaylandVk,
+    ) {
+        pl.detach_all_rings();
+        vk.b.wait();
+        if let Some(s) = vk.swap.take() {
+            drop_swap(&mut vk.b, &vk.f, s);
+        }
+        unsafe { (vk.f.destroy_surface)(vk.b.instance, vk.surface, 0) };
+        drop(vk.b);
+        shared.supports_gpu_egui.store(false, Ordering::Release);
+        shared.xid.store(0, Ordering::Release);
+        shared.live_scale_120.store(0, Ordering::Release);
+        if let Some(rp) = ws.state.rel_pointer.take() {
+            rp.destroy();
+        }
+        if let Some(dev) = ws.state.cursor_shape_dev.take() {
+            dev.destroy();
+        }
+        if let Some(ptr) = ws.state.pointer.take()
+            && ptr.version() >= 3
+        {
+            ptr.release();
+        }
+        if let Some(kb) = ws.state.keyboard.take()
+            && kb.version() >= 3
+        {
+            kb.release();
+        }
+        if let Some(fs) = ws.frac_scale {
+            fs.destroy();
+        }
+        if let Some(vp) = ws.viewport {
+            vp.destroy();
+        }
+        ws.toplevel.destroy();
+        ws.xdg_surf.destroy();
+        ws.surface.destroy();
+        let _ = ws.conn.flush();
+    }
+
+    /// Runs a native Wayland Vulkan compositor window pinned to `output_name` / `target_bounds`.
+    /// Signals `ready` with `true` once the Vulkan swapchain is live, or `false` so
+    /// `LinuxWindow::open_named` can fall back cleanly to X11/XWayland.
+    pub(crate) fn run(
+        shared: &Arc<Shared>,
+        monitor: usize,
+        target_bounds: MonitorBounds,
+        output_name: Option<&str>,
+        title: &str,
+        ready: &mpsc::Sender<bool>,
+    ) {
+        let Some(mut ws) = init_wayland_surface(shared, monitor, target_bounds, output_name, title)
+        else {
+            let _ = ready.send(false);
+            return;
+        };
+        // Apply wp_viewport destination size so the Vulkan swapchain can render 1:1 native
+        // physical pixels with buffer_scale == 1 (zero XWayland fractional blur).
+        if let Some(vp) = &ws.viewport {
+            vp.set_destination(
+                ws.state.logical_size.0 as i32,
+                ws.state.logical_size.1 as i32,
+            );
+        }
+        let (swap_req, phys_size, raw_phys, snapped, capped) = ws.state.resolve_swapchain_extent();
+        ws.state.swap_size = swap_req;
+        let eff_scale_120 = ws.state.effective_scale_120();
+        shared
+            .live_scale_120
+            .store(eff_scale_120, Ordering::Release);
+        {
+            let mut bnd = lock(&shared.bounds);
+            bnd.width = swap_req.0;
+            bnd.height = swap_req.1;
+            bnd.dpi = scale_to_dpi(eff_scale_120 as f32 / 120.0);
+        }
+        let wl_display_ptr = ws.conn.backend().display_ptr().cast::<c_void>();
+        let wl_surface_ptr = ws.surface.id().as_ptr().cast::<c_void>();
+        if wl_display_ptr.is_null() || wl_surface_ptr.is_null() {
             let _ = ready.send(false);
             return;
         }
+
+        let mut cur_sync = shared.sync_interval.load(Ordering::Acquire);
+        let mut cur_upscale = shared.upscale.load(Ordering::Acquire);
+        let Some(mut vk) = create_wayland_vk(wl_display_ptr, wl_surface_ptr, swap_req, cur_sync)
+        else {
+            let _ = ready.send(false);
+            return;
+        };
         shared.supports_gpu_egui.store(
-            b.has_gpu_egui() && swap.as_ref().is_some_and(|s| s.can_render_target),
+            vk.b.has_gpu_egui() && vk.swap.as_ref().is_some_and(|s| s.can_render_target),
             Ordering::Release,
         );
         shared.xid.store(wl_surface_ptr as u64, Ordering::Release);
         let _wl_guard = WaylandWindowGuard::register(monitor);
-        let (actual_swap, mode_name, img_count) = if let Some(s) = &swap {
-            state.swap_size = s.size;
-            let eff_s120 = state.effective_scale_120();
+        let (actual_swap, mode_name, img_count) = if let Some(s) = &vk.swap {
+            ws.state.swap_size = s.size;
+            let eff_s120 = ws.state.effective_scale_120();
             shared.live_scale_120.store(eff_s120, Ordering::Release);
             let mut bnd = lock(&shared.bounds);
             bnd.width = s.size.0;
@@ -1224,17 +1411,17 @@ mod imp {
         };
         let open_msg = format!(
             "wayland: mon {monitor} open logical={}x{} scale={:.3}x ({}/120) raw={}x{} -> phys={}x{} swap={}x{} (snapped={snapped}, capped={capped}, mode={mode_name}, images={img_count}, viewport={})",
-            state.logical_size.0,
-            state.logical_size.1,
-            state.scale_120 as f32 / 120.0,
-            state.scale_120,
+            ws.state.logical_size.0,
+            ws.state.logical_size.1,
+            ws.state.scale_120 as f32 / 120.0,
+            ws.state.scale_120,
             raw_phys.0,
             raw_phys.1,
             phys_size.0,
             phys_size.1,
             actual_swap.0,
             actual_swap.1,
-            viewport.is_some()
+            ws.viewport.is_some()
         );
         eprintln!("peerparty: session: {open_msg}");
         peerparty_launcher_rt::logging::shell_note(&open_msg);
@@ -1243,14 +1430,14 @@ mod imp {
         let mut pl = linux_present::PresentLoop::new();
         let mut xwayland_demote_until: Option<Instant> = None;
         let mut last_xwayland_demote: Option<Instant> = None;
-        state.scale_changed = false;
-        state.size_changed = false;
+        ws.state.scale_changed = false;
+        ws.state.size_changed = false;
 
         while !shared.quit.load(Ordering::Acquire) {
             if let Some(w) = &shared.wake {
                 w.drain();
             }
-            if let Err(e) = queue.dispatch_pending(&mut state) {
+            if let Err(e) = ws.queue.dispatch_pending(&mut ws.state) {
                 peerparty_launcher_rt::logging::shell_note(&format!(
                     "wayland: mon {monitor} dispatch_pending failed: {e}"
                 ));
@@ -1258,20 +1445,22 @@ mod imp {
                 break;
             }
             if let Some((wx, wy)) = lock(&shared.pending_warp).take() {
-                state.pointer_pos_phys = (wx, wy);
-                state.last_ptr_phys = Some((wx, wy));
-                if let (Some(warp), Some(ptr), Some(serial)) =
-                    (&state.ptr_warp, &state.pointer, state.pointer_enter_serial)
-                {
-                    let (lx, ly) = physical_to_logical_pos(wx, wy, state.effective_scale_120());
-                    warp.warp_pointer(&surface, ptr, lx, ly, serial);
+                ws.state.pointer_pos_phys = (wx, wy);
+                ws.state.last_ptr_phys = Some((wx, wy));
+                if let (Some(warp), Some(ptr), Some(serial)) = (
+                    &ws.state.ptr_warp,
+                    &ws.state.pointer,
+                    ws.state.pointer_enter_serial,
+                ) {
+                    let (lx, ly) = physical_to_logical_pos(wx, wy, ws.state.effective_scale_120());
+                    warp.warp_pointer(&ws.surface, ptr, lx, ly, serial);
                 }
             }
             if let Some(nb) = lock(&shared.pending_bounds).take() {
                 apply_pending_bounds_update(shared, nb, true);
                 pl.dirty = true;
             }
-            state.sync_cursor_visibility();
+            ws.state.sync_cursor_visibility();
             let want_sync = shared.sync_interval.load(Ordering::Acquire);
             let sync_mode_changed = wayland_sync_bucket(want_sync) != wayland_sync_bucket(cur_sync);
             cur_sync = want_sync;
@@ -1280,81 +1469,28 @@ mod imp {
                 cur_upscale = want_upscale;
                 pl.dirty = true;
             }
-            if state.size_changed || state.scale_changed || sync_mode_changed {
-                state.size_changed = false;
-                state.scale_changed = false;
-                if let Some(vp) = &viewport {
-                    vp.set_destination(state.logical_size.0 as i32, state.logical_size.1 as i32);
-                }
-                let (next_swap, next_phys, raw_phys, snapped, capped) =
-                    state.resolve_swapchain_extent();
-                if swap.as_ref().is_none_or(|s| s.size != next_swap) || sync_mode_changed {
-                    b.wait();
-                    swap = make_swap_for(
-                        &mut b,
-                        &f,
-                        vk_surface,
-                        next_swap,
-                        cur_sync,
-                        swap.take(),
-                        true,
-                    );
-                    shared.supports_gpu_egui.store(
-                        b.has_gpu_egui() && swap.as_ref().is_some_and(|s| s.can_render_target),
-                        Ordering::Release,
-                    );
-                    let new_size = swap.as_ref().map_or(next_swap, |s| s.size);
-                    let mode_name = swap
-                        .as_ref()
-                        .map_or("NONE", |s| present_mode_name(s.present_mode));
-                    let img_count = swap.as_ref().map_or(0, |s| s.images.len());
-                    state.swap_size = new_size;
-                    let eff_s120 = state.effective_scale_120();
-                    shared.live_scale_120.store(eff_s120, Ordering::Release);
-                    {
-                        let mut bnd = lock(&shared.bounds);
-                        bnd.dpi = scale_to_dpi(eff_s120 as f32 / 120.0);
-                    }
-                    peerparty_launcher_rt::logging::shell_note(&format!(
-                        "wayland: mon {monitor} resize logical={}x{} scale={:.3}x ({}/120) raw={}x{} -> phys={}x{} swap={}x{} (snapped={snapped}, capped={capped}, mode={mode_name}, images={img_count})",
-                        state.logical_size.0,
-                        state.logical_size.1,
-                        state.scale_120 as f32 / 120.0,
-                        state.scale_120,
-                        raw_phys.0,
-                        raw_phys.1,
-                        next_phys.0,
-                        next_phys.1,
-                        new_size.0,
-                        new_size.1,
-                    ));
-                    sync_swap_extent(shared, new_size);
-                    pl.last_present = None;
-                    pl.dirty = true;
-                }
+            if ws.state.size_changed || ws.state.scale_changed || sync_mode_changed {
+                apply_wayland_resize(
+                    &mut ws,
+                    shared,
+                    &mut vk,
+                    cur_sync,
+                    sync_mode_changed,
+                    &mut pl,
+                );
             }
-            let _ = conn.flush();
+            let _ = ws.conn.flush();
 
             pl.sync_overlays(shared);
-            let (poll, live_change) = pl.sync_wants_and_poll(shared, &mut b);
-            if let Some((newly_live, any_live)) = live_change {
-                if any_live && !shared.quit.load(Ordering::Acquire) {
-                    demote_xwayland_game_windows();
-                    if newly_live {
-                        minimize_steam_windows();
-                    }
-                    let now = Instant::now();
-                    last_xwayland_demote = Some(now);
-                    xwayland_demote_until = Some(now + Duration::from_secs(15));
-                }
-            } else if poll.any_visible_source
-                && !shared.quit.load(Ordering::Acquire)
-                && xwayland_demote_until.is_some_and(|until| Instant::now() < until)
-                && last_xwayland_demote.is_none_or(|t| t.elapsed() >= Duration::from_millis(1500))
-            {
-                demote_xwayland_game_windows();
-                last_xwayland_demote = Some(Instant::now());
-            }
+            let (poll, live_change) = pl.sync_wants_and_poll(shared, &mut vk.b);
+            update_xwayland_demotion(
+                shared,
+                poll.any_visible_source,
+                live_change,
+                &mut xwayland_demote_until,
+                &mut last_xwayland_demote,
+            );
+            let vk_surface = vk.surface;
             if !pl.step_present(
                 "wayland",
                 monitor,
@@ -1362,11 +1498,11 @@ mod imp {
                 cur_sync,
                 cur_upscale,
                 poll,
-                &mut b,
-                &f,
-                &mut swap,
+                &mut vk.b,
+                &vk.f,
+                &mut vk.swap,
                 |timeout_ms| {
-                    if let Err(reason) = poll_wayland(&mut queue, shared, timeout_ms) {
+                    if let Err(reason) = poll_wayland(&mut ws.queue, shared, timeout_ms) {
                         peerparty_launcher_rt::logging::shell_note(&format!(
                             "wayland: mon {monitor} {reason}; closing window"
                         ));
@@ -1376,16 +1512,16 @@ mod imp {
                     true
                 },
                 |b, swap| {
-                    let (next_swap, _, _, _, _) = state.resolve_swapchain_extent();
+                    let (next_swap, _, _, _, _) = ws.state.resolve_swapchain_extent();
                     *swap =
-                        make_swap_for(b, &f, vk_surface, next_swap, cur_sync, swap.take(), true);
+                        make_swap_for(b, &vk.f, vk_surface, next_swap, cur_sync, swap.take(), true);
                     shared.supports_gpu_egui.store(
                         b.has_gpu_egui() && swap.as_ref().is_some_and(|s| s.can_render_target),
                         Ordering::Release,
                     );
                     swap.as_ref().is_some_and(|ns| {
-                        state.swap_size = ns.size;
-                        let eff_s120 = state.effective_scale_120();
+                        ws.state.swap_size = ns.size;
+                        let eff_s120 = ws.state.effective_scale_120();
                         shared.live_scale_120.store(eff_s120, Ordering::Release);
                         {
                             let mut bnd = lock(&shared.bounds);
@@ -1399,42 +1535,7 @@ mod imp {
             }
         }
 
-        pl.detach_all_rings();
-        b.wait();
-        if let Some(s) = swap.take() {
-            drop_swap(&mut b, &f, s);
-        }
-        unsafe { (f.destroy_surface)(b.instance, vk_surface, 0) };
-        drop(b);
-        shared.supports_gpu_egui.store(false, Ordering::Release);
-        shared.xid.store(0, Ordering::Release);
-        shared.live_scale_120.store(0, Ordering::Release);
-        if let Some(rp) = state.rel_pointer.take() {
-            rp.destroy();
-        }
-        if let Some(dev) = state.cursor_shape_dev.take() {
-            dev.destroy();
-        }
-        if let Some(ptr) = state.pointer.take()
-            && ptr.version() >= 3
-        {
-            ptr.release();
-        }
-        if let Some(kb) = state.keyboard.take()
-            && kb.version() >= 3
-        {
-            kb.release();
-        }
-        if let Some(fs) = frac_scale {
-            fs.destroy();
-        }
-        if let Some(vp) = viewport {
-            vp.destroy();
-        }
-        toplevel.destroy();
-        xdg_surf.destroy();
-        surface.destroy();
-        let _ = conn.flush();
+        teardown_wayland(ws, shared, pl, vk);
     }
 }
 

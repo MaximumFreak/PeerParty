@@ -84,7 +84,7 @@ pub fn enabled() -> bool {
         return on;
     }
     let c = crate::config::HookConfig::global();
-    c.copy_saves || c.save_seed
+    c.saves.copy_saves || c.saves.save_seed
 }
 
 #[cfg(test)]
@@ -96,7 +96,7 @@ thread_local! {
 /// Whether a game given a SteamID of its own starts from the saves under steam_api's
 /// (`PEERPARTY_STEAM_SAVES`, on unless 0).
 pub fn adopt_on() -> bool {
-    crate::config::HookConfig::global().steam_saves != Some(false)
+    crate::config::HookConfig::global().saves.steam_saves != Some(false)
 }
 
 /// A larger save than this (a folder of replays, say) isn't copied: copying runs inside
@@ -215,7 +215,13 @@ fn add_pair(ours: &str, from: &str, once: bool, fallback: bool) -> bool {
 pub fn learn(lan: &str, main: &str) {
     // `--copy-saves` replaces the copy's save each run; starting from player 1's
     // (`SAVE_SEED`) copies only while it has none.
-    if enabled() && add(lan, main, !crate::config::HookConfig::global().copy_saves) {
+    if enabled()
+        && add(
+            lan,
+            main,
+            !crate::config::HookConfig::global().saves.copy_saves,
+        )
+    {
         log!("saves: paths with {lan} start from {main}'s copy");
     }
 }
@@ -289,7 +295,11 @@ fn should_guess_earlier(earlier: &[u64], current_legacy: Option<u64>) -> bool {
 /// positive-`i32` LAN SteamID, once only. Skipped under `--copy-saves` so player 1's save
 /// replaces it instead.
 pub fn adopt_legacy_steam(own: u64, legacy: u64) {
-    if own == 0 || legacy == 0 || own == legacy || crate::config::HookConfig::global().copy_saves {
+    if own == 0
+        || legacy == 0
+        || own == legacy
+        || crate::config::HookConfig::global().saves.copy_saves
+    {
         return;
     }
     let mut n = 0;
@@ -1356,7 +1366,7 @@ pub fn own_slot_from_launcher(slot: u32, why: &str) {
     if slot == u32::MAX {
         return;
     }
-    if c.separate_saves == Some(false) {
+    if c.saves.separate_saves == Some(false) {
         if slot != 0 {
             log!(
                 "saves: player {}'s saves are player 1's (PEERPARTY_SEPARATE_SAVES=0, \"Shared with Player 1\")",
@@ -1367,7 +1377,7 @@ pub fn own_slot_from_launcher(slot: u32, why: &str) {
     }
     STATE.slot_given.store(true, Ordering::Relaxed);
     if slot == 0 {
-        if c.save_watch {
+        if c.saves.save_watch {
             vfs::start(0);
         }
         return;
@@ -1401,7 +1411,7 @@ pub fn learn_slot(lan: &peerparty_core::Lan) {
         }
         return;
     }
-    if slot == 0 || crate::config::HookConfig::global().separate_saves == Some(false) {
+    if slot == 0 || crate::config::HookConfig::global().saves.separate_saves == Some(false) {
         return;
     }
     if STATE.own_slot.swap(slot, Ordering::Relaxed) == slot {

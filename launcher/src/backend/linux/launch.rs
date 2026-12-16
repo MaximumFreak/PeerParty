@@ -404,6 +404,446 @@ mod run {
     /// Runs `split.instances` copies in one `SessionHost` (`run_session`), with prewarmed
     /// controller seating, smart ready-gate launch staggering, multi-monitor pane sizing,
     /// and fair-share CPU affinity matching the Windows launcher.
+    struct SlotAudioEnv {
+        chosen_sink: Option<String>,
+        target: crate::host::audio::SlotAudioTarget,
+        merged_pulse_prop: String,
+        pw_props: String,
+    }
+
+    struct SlotSpawnContext {
+        command: Vec<OsString>,
+        base_env: ChildEnv,
+        game_exe: PathBuf,
+        split: SplitScreen,
+        compositor: Option<String>,
+        monitors: Vec<host::MonitorBounds>,
+        slots: Vec<peerparty_protocol::session::PaneSlot>,
+        count: u32,
+        simultaneous: bool,
+        host_pid: u32,
+        audio_routing_any: bool,
+        initial_audio_snap: Option<crate::backend::linux::audio_map::LiveAudioSnapshot>,
+        vk_layer_dir: Option<PathBuf>,
+        cpu_cores: Option<u32>,
+        shared_waiters: Arc<peerparty_core::sync::Mutex<Vec<(u32, Waiter)>>>,
+        shared_pids: Arc<peerparty_core::sync::Mutex<Vec<(u32, Arc<AtomicBool>)>>>,
+    }
+
+    impl SlotSpawnContext {
+        fn build_slot_spec(
+            &self,
+            slot: u32,
+            pane: Option<peerparty_protocol::session::PaneRect>,
+            virt: Option<(u32, u32)>,
+            env: &mut ChildEnv,
+        ) -> InstanceSpec {
+            let mut spec = InstanceSpec::solo(InstanceId(slot), slot);
+            spec.focus_spoof = self.count > 1;
+            // The session's window draws the copy's frames itself (host/x11.rs), read back
+            // into a file by its hook, unless told to leave the copies' windows be.
+            spec.compositor_capture = !self.compositor.as_deref().is_some_and(|v| {
+                matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "dwm" | "off" | "none"
+                )
+            });
+            spec.input_assignment = self.split.input(slot).assignment(slot);
+            spec.identity_override = self.split.name(slot);
+            env.set(penv::PLAYER_SLOT, slot.to_string());
+            if !self.split.no_vram_budget && self.count >= 2 {
+                env.set_default(penv::VRAM_SHARE, self.count.to_string());
+            }
+            if let Some(cores) = self.cpu_cores {
+                env.set_default(penv::CPU_CORES, cores.to_string());
+            }
+            if let Some(pane) = pane {
+                let players = self.count as usize;
+                let (vw, vh) = virt.unwrap_or_else(|| {
+                    peerparty_protocol::session::scale_dimensions_for(
+                        pane.width,
+                        pane.height,
+                        self.split.render_scale,
+                        players,
+                    )
+                });
+                let eff = peerparty_protocol::session::resolve_render_scale_for(
+                    pane.width,
+                    pane.height,
+                    self.split.render_scale,
+                    players,
+                );
+                let cfg =
+                    if self.split.render_scale == peerparty_protocol::session::RENDER_SCALE_AUTO {
+                        format!(
+                            "auto(budget={}px)",
+                            peerparty_protocol::session::auto_low_power_pixel_budget(players)
+                        )
+                    } else {
+                        format!("{}%", self.split.render_scale)
+                    };
+                let mon = self
+                    .slots
+                    .get(slot as usize)
+                    .map_or(0, |s| usize::from(s.monitor))
+                    .min(self.monitors.len().saturating_sub(1));
+                let dpi = self.monitors.get(mon).map_or(96, |b| b.dpi);
+                crate::launch::shell_note(&format!(
+                    "scale: launch P{} mon={mon} pane={}x{} players={players} cfg={cfg} -> {eff}% virtual={vw}x{vh} cas={}",
+                    slot + 1,
+                    pane.width,
+                    pane.height,
+                    !self.split.no_upscale && (vw < pane.width || vh < pane.height),
+                ));
+                spec.pane = Some(peerparty_protocol::session::PaneRect {
+                    x: pane.x,
+                    y: pane.y,
+                    width: vw,
+                    height: vh,
+                });
+                spec.virtual_width = Some(vw);
+                spec.virtual_height = Some(vh);
+                spec.dpi = Some(dpi);
+            }
+            env.set(penv::INSTANCE, spec.to_json().to_string());
+            spec
+        }
+
+        fn setup_slot_dmabuf(
+            &self,
+            slot: u32,
+            env: &mut ChildEnv,
+        ) -> Option<Arc<host::dmabuf::DmabufReceiver>> {
+            let Some(layer_dir) = &self.vk_layer_dir else {
+                env.remove(penv::VK_LAYER);
+                env.remove(penv::DMABUF_SOCK);
+                return None;
+            };
+            let Some(rx) = host::dmabuf::DmabufReceiver::create(
+                &crate::backend::linux::shared_frame_dir(),
+                self.host_pid,
+                slot,
+            ) else {
+                env.remove(penv::VK_LAYER);
+                env.remove(penv::DMABUF_SOCK);
+                eprintln!(
+                    "peerparty: dmabuf: couldn't create socket for slot {slot}; using CPU SHM frame path"
+                );
+                return None;
+            };
+            env.set(penv::DMABUF_SOCK, rx.sock_path());
+            env.set(penv::VK_LAYER, "1");
+            let existing = env
+                .get("VK_ADD_IMPLICIT_LAYER_PATH")
+                .map(|v| v.to_string_lossy().into_owned());
+            let merged = crate::backend::linux::vk_layer::append_vk_layer_path(
+                existing.as_deref(),
+                layer_dir,
+            );
+            env.set("VK_ADD_IMPLICIT_LAYER_PATH", merged);
+            let gl_layer_env = env
+                .get(penv::GL_LAYER)
+                .map(|v| v.to_string_lossy().into_owned());
+            if crate::backend::linux::vk_layer::should_preload_gl_layer(gl_layer_env.as_deref()) {
+                let staged_so = layer_dir.join(crate::backend::linux::vk_layer::LAYER_SO_NAME);
+                let existing_preload = env
+                    .get("LD_PRELOAD")
+                    .map(|v| v.to_string_lossy().into_owned());
+                let merged_preload = crate::backend::linux::vk_layer::append_ld_preload(
+                    existing_preload.as_deref(),
+                    &staged_so,
+                );
+                env.set("LD_PRELOAD", merged_preload);
+            }
+            Some(rx)
+        }
+
+        fn configure_slot_proton(&self, slot: u32, env: &mut ChildEnv) {
+            let has_compat = env
+                .get("STEAM_COMPAT_DATA_PATH")
+                .is_some_and(|v| !v.is_empty());
+            if let Some((slot_compat, slot_pfx)) =
+                crate::backend::linux::proton::compat_data_for_split_slot(
+                    &self.game_exe,
+                    &crate::platform::data_dir(),
+                    slot,
+                    self.count,
+                    has_compat,
+                )
+            {
+                let _ = std::fs::create_dir_all(&slot_compat);
+                env.set(
+                    "STEAM_COMPAT_DATA_PATH",
+                    slot_compat.to_string_lossy().into_owned(),
+                );
+                env.set("WINEPREFIX", slot_pfx.to_string_lossy().into_owned());
+            }
+            if self.count >= 2 {
+                for (var, dir) in crate::backend::linux::proton::shared_shader_cache_env(
+                    &self.game_exe,
+                    &crate::platform::data_dir(),
+                ) {
+                    if !env.is_set(var) && std::fs::create_dir_all(&dir).is_ok() {
+                        env.set_default(var, dir.to_string_lossy().into_owned());
+                    }
+                }
+            }
+        }
+
+        fn configure_slot_audio(&self, slot: u32, env: &mut ChildEnv) -> SlotAudioEnv {
+            // Stamp each split-screen copy with session+slot PipeWire/PulseAudio metadata
+            // so streams survive `pressure-vessel` PID namespaces and never pollute
+            // WirePlumber's solo-launch `restore-stream` profile.
+            let pulse_tag = format!(
+                "peerparty.session={} peerparty.slot={slot} application.id=peerparty.slot.{slot}",
+                self.host_pid
+            );
+            let merged_pulse_prop = match env.get("PULSE_PROP") {
+                Some(prev) if !prev.is_empty() => {
+                    format!("{} {pulse_tag}", prev.to_string_lossy())
+                }
+                _ => pulse_tag,
+            };
+            env.set("PULSE_PROP", merged_pulse_prop.clone());
+            let pw_props = format!(
+                "{{ peerparty.session = {} peerparty.slot = {slot} }}",
+                self.host_pid
+            );
+            env.set_default("PIPEWIRE_PROPS", pw_props.clone());
+
+            let mut chosen_sink: Option<String> = None;
+            let slot_tok = self
+                .split
+                .audio_outputs
+                .get(slot as usize)
+                .map(String::as_str)
+                .unwrap_or("");
+            let target = crate::host::audio::SlotAudioTarget::from_token(
+                slot_tok,
+                self.split.audio_per_display,
+            );
+            match &target {
+                crate::host::audio::SlotAudioTarget::Sink(s) => {
+                    chosen_sink = Some(s.clone());
+                }
+                crate::host::audio::SlotAudioTarget::FollowDisplay => {
+                    if let Some(snap) = &self.initial_audio_snap {
+                        let mon_idx = self
+                            .slots
+                            .get(slot as usize)
+                            .map_or(0, |s| usize::from(s.monitor));
+                        if let Some(route) = snap.routes.get(mon_idx) {
+                            chosen_sink = route.sink_name.clone();
+                        }
+                    }
+                }
+                crate::host::audio::SlotAudioTarget::SystemDefault => {}
+            }
+            if let Some(sink) = &chosen_sink {
+                env.set_default("PULSE_SINK", sink.clone());
+                env.set_default("PIPEWIRE_NODE", sink.clone());
+            }
+            SlotAudioEnv {
+                chosen_sink,
+                target,
+                merged_pulse_prop,
+                pw_props,
+            }
+        }
+
+        fn spawn_slot(
+            &self,
+            slot: u32,
+            pane: Option<peerparty_protocol::session::PaneRect>,
+            virt: Option<(u32, u32)>,
+            initial_snap: Option<peerparty_protocol::input_shm::InputSnapshot>,
+        ) -> Result<SessionLaunch, LaunchError> {
+            let mut env = self.base_env.clone();
+            if slot == 0 {
+                env.remove(penv::COPY_SAVES);
+            }
+            let pipe =
+                host::pipe::Pipe::for_game(env.get(penv::IPC).as_deref()).ok_or_else(|| {
+                    LaunchError::Other(format!(
+                        "couldn't create IPC socket for player {}",
+                        slot + 1
+                    ))
+                })?;
+            launch::connect(&mut env, &pipe);
+            let spec = self.build_slot_spec(slot, pane, virt, &mut env);
+
+            let mut input_block = (self.count > 1)
+                .then(|| host::create_input_block_for_slot(slot, &pipe))
+                .flatten();
+            if let Some(b) = &mut input_block {
+                if let Some(snap) = &initial_snap {
+                    b.publish(snap);
+                }
+                env.set(penv::INPUT_SHM, b.name.clone());
+            }
+            let dmabuf = self.setup_slot_dmabuf(slot, &mut env);
+
+            let slot_cmd = crate::backend::linux::proton::command_for_split_slot(
+                &self.command,
+                slot,
+                self.count,
+                self.simultaneous,
+            );
+            self.configure_slot_proton(slot, &mut env);
+            let audio_env = self.configure_slot_audio(slot, &mut env);
+
+            let mut cmd = std::process::Command::new(&slot_cmd[0]);
+            cmd.args(&slot_cmd[1..]);
+            env.apply(&mut cmd);
+            cmd.process_group(0);
+            let mut child = cmd.spawn().map_err(|e| {
+                LaunchError::os(format!("{}: {e}", Path::new(&slot_cmd[0]).display()), &e)
+            })?;
+            let pid = child.id();
+            if self.audio_routing_any {
+                crate::launch::shell_note(&format!(
+                    "[audio-route] spawn P{} launch_pid={pid} target={:?} initial_sink={:?} PULSE_PROP={:?} PIPEWIRE_PROPS={:?}",
+                    slot + 1,
+                    audio_env.target,
+                    audio_env.chosen_sink.as_deref().unwrap_or("<default>"),
+                    audio_env.merged_pulse_prop,
+                    audio_env.pw_props
+                ));
+            }
+            eprintln!(
+                "peerparty: session: started player {}/{} (pid {pid}, bin={}{})",
+                slot + 1,
+                self.count,
+                Path::new(&slot_cmd[0])
+                    .file_name()
+                    .map(|n| n.to_string_lossy())
+                    .unwrap_or_default(),
+                if slot_cmd != self.command {
+                    ", proton verb=run"
+                } else {
+                    ""
+                },
+            );
+            if !self.split.no_cpu_balance && self.count >= 2 {
+                apply_cpu_affinity(pid, slot, self.count);
+            }
+            let started = Instant::now();
+            let ended = Arc::new(AtomicBool::new(false));
+            let done = ended.clone();
+            // How long this copy ran, its own clock.
+            let waiter = std::thread::spawn(move || {
+                let status = child.wait();
+                done.store(true, Ordering::SeqCst);
+                host::notify_ended();
+                (status, started.elapsed())
+            });
+            self.shared_pids.lock().push((pid, ended.clone()));
+            self.shared_waiters.lock().push((pid, waiter));
+            let stop = GroupStop {
+                pid,
+                ended: ended.clone(),
+            };
+            Ok(SessionLaunch {
+                process: ended,
+                pid,
+                pipe,
+                spec,
+                input: self.split.input(slot),
+                input_block,
+                dmabuf,
+                stop: Some(Box::new(stop)),
+            })
+        }
+    }
+
+    fn initial_slot_geometry(
+        panes: &[(host::MonitorBounds, peerparty_protocol::session::PaneRect)],
+        slots: &[peerparty_protocol::session::PaneSlot],
+        slot: u32,
+        render_scale: u8,
+        count: u32,
+    ) -> (
+        Option<peerparty_protocol::session::PaneRect>,
+        Option<(u32, u32)>,
+    ) {
+        let pane = panes
+            .get(slot as usize)
+            .map(|&(b, p)| peerparty_protocol::session::PaneRect {
+                x: b.x.saturating_add(p.x),
+                y: b.y.saturating_add(p.y),
+                width: p.width,
+                height: p.height,
+            });
+        let virt = pane.and_then(|p| {
+            let b = panes.get(slot as usize)?.0;
+            let (w, h) = slots.get(slot as usize)?.aspect.size_for(
+                p,
+                slots[slot as usize].fit,
+                b.width,
+                b.height,
+            );
+            Some(peerparty_protocol::session::scale_dimensions_for(
+                w,
+                h,
+                render_scale,
+                count as usize,
+            ))
+        });
+        (pane, virt)
+    }
+
+    fn collect_session_exits(
+        waiters: Vec<(u32, Waiter)>,
+        log_dir: &Path,
+        exe: &Path,
+    ) -> Result<Exited, LaunchError> {
+        // The first player's exit, unless another player's game ended with an error.
+        // Share a single bounded deadline across all waiters so a wedged child never
+        // delays teardown linearly with player count.
+        const WAITER_JOIN_TIMEOUT: Duration = Duration::from_secs(3);
+        let until = Instant::now() + WAITER_JOIN_TIMEOUT;
+        let mut exits = Vec::with_capacity(waiters.len());
+        for (i, (pid, waiter)) in waiters.into_iter().enumerate() {
+            while !waiter.is_finished() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            if !waiter.is_finished() {
+                unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGKILL) };
+                kill_descendants(pid, libc::SIGKILL);
+                launch::shell_note(&format!(
+                    "session: player {} (pid {pid}) waiter did not exit within {}s; detaching",
+                    i + 1,
+                    WAITER_JOIN_TIMEOUT.as_secs()
+                ));
+                exits.push(launch::report_exit(log_dir, exe, pid, Some(137), None));
+                continue;
+            }
+            let (status, ran) = waiter
+                .join()
+                .map_err(|_| LaunchError::Other("waiting for the game failed".into()))?;
+            let status =
+                status.map_err(|e| LaunchError::Other(format!("waiting for the game: {e}")))?;
+            let code = status
+                .code()
+                .map(|c| c as u32)
+                .or_else(|| status.signal().map(|s| 128 + s as u32));
+            if code != Some(0) {
+                eprintln!(
+                    "peerparty: player {}'s game ended with {}",
+                    i + 1,
+                    code.map_or("no exit code".into(), |c| format!("exit code {c}"))
+                );
+            }
+            exits.push(launch::report_exit(log_dir, exe, pid, code, Some(ran)));
+        }
+        let first = exits.first().map_or(Exited(Some(0)), |e| Exited(e.0));
+        Ok(if first.0 == Some(0) {
+            exits.into_iter().find(|e| e.0 != Some(0)).unwrap_or(first)
+        } else {
+            first
+        })
+    }
+
     pub fn start_session(
         t: Target,
         mut base_env: ChildEnv,
@@ -446,7 +886,6 @@ mod run {
             split.audio_per_display || split.audio_outputs.iter().any(|s| !s.trim().is_empty());
         let initial_audio_snap = (audio_routing_any || monitors.len() >= 2)
             .then(crate::backend::linux::audio_map::resolve_live_snapshot);
-        let host_pid = std::process::id();
         let use_dmabuf = !compositor.as_deref().is_some_and(|v| {
             matches!(
                 v.trim().to_ascii_lowercase().as_str(),
@@ -470,339 +909,33 @@ mod run {
             None
         };
 
-        let spawn_slot = {
-            let command = command.clone();
-            let base_env = base_env.clone();
-            let game_exe = t.exe.clone();
-            let split = split.clone();
-            let compositor = compositor.clone();
-            let monitors = monitors.clone();
-            let slots = slots.clone();
-            let shared_waiters = shared_waiters.clone();
-            let shared_pids = shared_pids.clone();
-            let initial_audio_snap = initial_audio_snap.clone();
-            let vk_layer_dir = vk_layer_dir.clone();
-            move |slot: u32,
-                  pane: Option<peerparty_protocol::session::PaneRect>,
-                  virt: Option<(u32, u32)>,
-                  initial_snap: Option<peerparty_protocol::input_shm::InputSnapshot>|
-                  -> Result<SessionLaunch, LaunchError> {
-                let mut env = base_env.clone();
-                if slot == 0 {
-                    env.remove(penv::COPY_SAVES);
-                }
-                let pipe =
-                    host::pipe::Pipe::for_game(env.get(penv::IPC).as_deref()).ok_or_else(|| {
-                        LaunchError::Other(format!(
-                            "couldn't create IPC socket for player {}",
-                            slot + 1
-                        ))
-                    })?;
-                launch::connect(&mut env, &pipe);
-                let mut spec = InstanceSpec::solo(InstanceId(slot), slot);
-                spec.focus_spoof = count > 1;
-                // The session's window draws the copy's frames itself (host/x11.rs), read back
-                // into a file by its hook, unless told to leave the copies' windows be.
-                spec.compositor_capture = !compositor.as_deref().is_some_and(|v| {
-                    matches!(
-                        v.trim().to_ascii_lowercase().as_str(),
-                        "dwm" | "off" | "none"
-                    )
-                });
-                spec.input_assignment = split.input(slot).assignment(slot);
-                spec.identity_override = split.name(slot);
-                env.set(penv::PLAYER_SLOT, slot.to_string());
-                if !split.no_vram_budget && count >= 2 {
-                    env.set_default(penv::VRAM_SHARE, count.to_string());
-                }
-                if let Some(cores) = cpu_cores {
-                    env.set_default(penv::CPU_CORES, cores.to_string());
-                }
-                if let Some(pane) = pane {
-                    let players = count as usize;
-                    let (vw, vh) = virt.unwrap_or_else(|| {
-                        peerparty_protocol::session::scale_dimensions_for(
-                            pane.width,
-                            pane.height,
-                            split.render_scale,
-                            players,
-                        )
-                    });
-                    let eff = peerparty_protocol::session::resolve_render_scale_for(
-                        pane.width,
-                        pane.height,
-                        split.render_scale,
-                        players,
-                    );
-                    let cfg =
-                        if split.render_scale == peerparty_protocol::session::RENDER_SCALE_AUTO {
-                            format!(
-                                "auto(budget={}px)",
-                                peerparty_protocol::session::auto_low_power_pixel_budget(players)
-                            )
-                        } else {
-                            format!("{}%", split.render_scale)
-                        };
-                    let mon = slots
-                        .get(slot as usize)
-                        .map_or(0, |s| usize::from(s.monitor))
-                        .min(monitors.len().saturating_sub(1));
-                    let dpi = monitors.get(mon).map_or(96, |b| b.dpi);
-                    crate::launch::shell_note(&format!(
-                        "scale: launch P{} mon={mon} pane={}x{} players={players} cfg={cfg} -> {eff}% virtual={vw}x{vh} cas={}",
-                        slot + 1,
-                        pane.width,
-                        pane.height,
-                        !split.no_upscale && (vw < pane.width || vh < pane.height),
-                    ));
-                    spec.pane = Some(peerparty_protocol::session::PaneRect {
-                        x: pane.x,
-                        y: pane.y,
-                        width: vw,
-                        height: vh,
-                    });
-                    spec.virtual_width = Some(vw);
-                    spec.virtual_height = Some(vh);
-                    spec.dpi = Some(dpi);
-                }
-                env.set(penv::INSTANCE, spec.to_json().to_string());
-                let mut input_block = (count > 1)
-                    .then(|| host::create_input_block_for_slot(slot, &pipe))
-                    .flatten();
-                if let Some(b) = &mut input_block {
-                    if let Some(snap) = &initial_snap {
-                        b.publish(snap);
-                    }
-                    env.set(penv::INPUT_SHM, b.name.clone());
-                }
-                let dmabuf = if let Some(layer_dir) = &vk_layer_dir {
-                    match host::dmabuf::DmabufReceiver::create(
-                        &crate::backend::linux::shared_frame_dir(),
-                        host_pid,
-                        slot,
-                    ) {
-                        Some(rx) => {
-                            env.set(penv::DMABUF_SOCK, rx.sock_path());
-                            env.set(penv::VK_LAYER, "1");
-                            let existing = env
-                                .get("VK_ADD_IMPLICIT_LAYER_PATH")
-                                .map(|v| v.to_string_lossy().into_owned());
-                            let merged = crate::backend::linux::vk_layer::append_vk_layer_path(
-                                existing.as_deref(),
-                                layer_dir,
-                            );
-                            env.set("VK_ADD_IMPLICIT_LAYER_PATH", merged);
-                            let gl_layer_env = env
-                                .get(penv::GL_LAYER)
-                                .map(|v| v.to_string_lossy().into_owned());
-                            if crate::backend::linux::vk_layer::should_preload_gl_layer(
-                                gl_layer_env.as_deref(),
-                            ) {
-                                let staged_so =
-                                    layer_dir.join(crate::backend::linux::vk_layer::LAYER_SO_NAME);
-                                let existing_preload = env
-                                    .get("LD_PRELOAD")
-                                    .map(|v| v.to_string_lossy().into_owned());
-                                let merged_preload =
-                                    crate::backend::linux::vk_layer::append_ld_preload(
-                                        existing_preload.as_deref(),
-                                        &staged_so,
-                                    );
-                                env.set("LD_PRELOAD", merged_preload);
-                            }
-                            Some(rx)
-                        }
-                        None => {
-                            env.remove(penv::VK_LAYER);
-                            env.remove(penv::DMABUF_SOCK);
-                            eprintln!(
-                                "peerparty: dmabuf: couldn't create socket for slot {slot}; using CPU SHM frame path"
-                            );
-                            None
-                        }
-                    }
-                } else {
-                    env.remove(penv::VK_LAYER);
-                    env.remove(penv::DMABUF_SOCK);
-                    None
-                };
-
-                let slot_cmd = crate::backend::linux::proton::command_for_split_slot(
-                    &command,
-                    slot,
-                    count,
-                    simultaneous,
-                );
-                let has_compat = env
-                    .get("STEAM_COMPAT_DATA_PATH")
-                    .is_some_and(|v| !v.is_empty());
-                if let Some((slot_compat, slot_pfx)) =
-                    crate::backend::linux::proton::compat_data_for_split_slot(
-                        &game_exe,
-                        &crate::platform::data_dir(),
-                        slot,
-                        count,
-                        has_compat,
-                    )
-                {
-                    let _ = std::fs::create_dir_all(&slot_compat);
-                    env.set(
-                        "STEAM_COMPAT_DATA_PATH",
-                        slot_compat.to_string_lossy().into_owned(),
-                    );
-                    env.set("WINEPREFIX", slot_pfx.to_string_lossy().into_owned());
-                }
-                if count >= 2 {
-                    for (var, dir) in crate::backend::linux::proton::shared_shader_cache_env(
-                        &game_exe,
-                        &crate::platform::data_dir(),
-                    ) {
-                        if !env.is_set(var) && std::fs::create_dir_all(&dir).is_ok() {
-                            env.set_default(var, dir.to_string_lossy().into_owned());
-                        }
-                    }
-                }
-                let mut cmd = std::process::Command::new(&slot_cmd[0]);
-                cmd.args(&slot_cmd[1..]);
-                // Stamp each split-screen copy with session+slot PipeWire/PulseAudio metadata
-                // so streams survive `pressure-vessel` PID namespaces and never pollute
-                // WirePlumber's solo-launch `restore-stream` profile.
-                let pulse_tag = format!(
-                    "peerparty.session={host_pid} peerparty.slot={slot} application.id=peerparty.slot.{slot}"
-                );
-                let merged_pulse_prop = match env.get("PULSE_PROP") {
-                    Some(prev) if !prev.is_empty() => {
-                        format!("{} {pulse_tag}", prev.to_string_lossy())
-                    }
-                    _ => pulse_tag,
-                };
-                env.set("PULSE_PROP", merged_pulse_prop.clone());
-                let pw_props =
-                    format!("{{ peerparty.session = {host_pid} peerparty.slot = {slot} }}");
-                env.set_default("PIPEWIRE_PROPS", pw_props.clone());
-
-                let mut chosen_sink: Option<String> = None;
-                let slot_tok = split
-                    .audio_outputs
-                    .get(slot as usize)
-                    .map(String::as_str)
-                    .unwrap_or("");
-                let target = crate::host::audio::SlotAudioTarget::from_token(
-                    slot_tok,
-                    split.audio_per_display,
-                );
-                match &target {
-                    crate::host::audio::SlotAudioTarget::Sink(s) => {
-                        chosen_sink = Some(s.clone());
-                    }
-                    crate::host::audio::SlotAudioTarget::FollowDisplay => {
-                        if let Some(snap) = &initial_audio_snap {
-                            let mon_idx = slots
-                                .get(slot as usize)
-                                .map_or(0, |s| usize::from(s.monitor));
-                            if let Some(route) = snap.routes.get(mon_idx) {
-                                chosen_sink = route.sink_name.clone();
-                            }
-                        }
-                    }
-                    crate::host::audio::SlotAudioTarget::SystemDefault => {}
-                }
-                if let Some(sink) = &chosen_sink {
-                    env.set_default("PULSE_SINK", sink.clone());
-                    env.set_default("PIPEWIRE_NODE", sink.clone());
-                }
-
-                env.apply(&mut cmd);
-                cmd.process_group(0);
-                let mut child = cmd.spawn().map_err(|e| {
-                    LaunchError::os(format!("{}: {e}", Path::new(&slot_cmd[0]).display()), &e)
-                })?;
-                let pid = child.id();
-                if audio_routing_any {
-                    crate::launch::shell_note(&format!(
-                        "[audio-route] spawn P{} launch_pid={pid} target={:?} initial_sink={:?} PULSE_PROP={:?} PIPEWIRE_PROPS={:?}",
-                        slot + 1,
-                        target,
-                        chosen_sink.as_deref().unwrap_or("<default>"),
-                        merged_pulse_prop,
-                        pw_props
-                    ));
-                }
-                eprintln!(
-                    "peerparty: session: started player {}/{count} (pid {pid}, bin={}{})",
-                    slot + 1,
-                    Path::new(&slot_cmd[0])
-                        .file_name()
-                        .map(|n| n.to_string_lossy())
-                        .unwrap_or_default(),
-                    if slot_cmd != command {
-                        ", proton verb=run"
-                    } else {
-                        ""
-                    },
-                );
-                if !split.no_cpu_balance && count >= 2 {
-                    apply_cpu_affinity(pid, slot, count);
-                }
-                let started = Instant::now();
-                let ended = Arc::new(AtomicBool::new(false));
-                let done = ended.clone();
-                // How long this copy ran, its own clock.
-                let waiter = std::thread::spawn(move || {
-                    let status = child.wait();
-                    done.store(true, Ordering::SeqCst);
-                    host::notify_ended();
-                    (status, started.elapsed())
-                });
-                shared_pids.lock().push((pid, ended.clone()));
-                shared_waiters.lock().push((pid, waiter));
-                let stop = GroupStop {
-                    pid,
-                    ended: ended.clone(),
-                };
-                Ok(SessionLaunch {
-                    process: ended,
-                    pid,
-                    pipe,
-                    spec,
-                    input: split.input(slot),
-                    input_block,
-                    dmabuf,
-                    stop: Some(Box::new(stop)),
-                })
-            }
-        };
+        let ctx = Arc::new(SlotSpawnContext {
+            command,
+            base_env,
+            game_exe: t.exe.clone(),
+            split: split.clone(),
+            compositor: compositor.clone(),
+            monitors: monitors.clone(),
+            slots: slots.clone(),
+            count,
+            simultaneous,
+            host_pid: std::process::id(),
+            audio_routing_any,
+            initial_audio_snap,
+            vk_layer_dir,
+            cpu_cores,
+            shared_waiters: shared_waiters.clone(),
+            shared_pids: shared_pids.clone(),
+        });
 
         let mut launches = Vec::with_capacity(initial_count as usize);
         for slot in 0..initial_count {
-            let pane =
-                panes
-                    .get(slot as usize)
-                    .map(|&(b, p)| peerparty_protocol::session::PaneRect {
-                        x: b.x.saturating_add(p.x),
-                        y: b.y.saturating_add(p.y),
-                        width: p.width,
-                        height: p.height,
-                    });
-            let virt = pane.and_then(|p| {
-                let b = panes.get(slot as usize)?.0;
-                let (w, h) = slots.get(slot as usize)?.aspect.size_for(
-                    p,
-                    slots[slot as usize].fit,
-                    b.width,
-                    b.height,
-                );
-                Some(peerparty_protocol::session::scale_dimensions_for(
-                    w,
-                    h,
-                    split.render_scale,
-                    count as usize,
-                ))
-            });
+            let (pane, virt) =
+                initial_slot_geometry(&panes, &slots, slot, split.render_scale, count);
             let initial_snap = prewarmed_input
                 .as_mut()
                 .map(|p| p.initial_snapshot(slot as usize));
-            match spawn_slot(slot, pane, virt, initial_snap) {
+            match ctx.spawn_slot(slot, pane, virt, initial_snap) {
                 Ok(l) => launches.push(l),
                 Err(e) => {
                     let pids = std::mem::take(&mut *shared_pids.lock());
@@ -813,8 +946,10 @@ mod run {
         }
 
         let spawner: Option<host::PendingSpawner> = (!simultaneous).then(|| {
+            let ctx = ctx.clone();
             Box::new(move |slot, pane, virt, initial_snap| {
-                spawn_slot(slot, pane, virt, initial_snap).map_err(|e| e.to_string())
+                ctx.spawn_slot(slot, pane, virt, initial_snap)
+                    .map_err(|e| e.to_string())
             }) as host::PendingSpawner
         });
 
@@ -845,52 +980,8 @@ mod run {
         };
         host::run_session(launches, look, spawner, &t.exe, prefs, false);
 
-        // The first player's exit, unless another player's game ended with an error.
-        // Share a single bounded deadline across all waiters so a wedged child never
-        // delays teardown linearly with player count.
-        const WAITER_JOIN_TIMEOUT: Duration = Duration::from_secs(3);
-        let until = Instant::now() + WAITER_JOIN_TIMEOUT;
         let waiters = std::mem::take(&mut *shared_waiters.lock());
-        let mut exits = Vec::with_capacity(waiters.len());
-        for (i, (pid, waiter)) in waiters.into_iter().enumerate() {
-            while !waiter.is_finished() && Instant::now() < until {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            if !waiter.is_finished() {
-                unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGKILL) };
-                kill_descendants(pid, libc::SIGKILL);
-                launch::shell_note(&format!(
-                    "session: player {} (pid {pid}) waiter did not exit within {}s; detaching",
-                    i + 1,
-                    WAITER_JOIN_TIMEOUT.as_secs()
-                ));
-                exits.push(launch::report_exit(log_dir, &t.exe, pid, Some(137), None));
-                continue;
-            }
-            let (status, ran) = waiter
-                .join()
-                .map_err(|_| LaunchError::Other("waiting for the game failed".into()))?;
-            let status =
-                status.map_err(|e| LaunchError::Other(format!("waiting for the game: {e}")))?;
-            let code = status
-                .code()
-                .map(|c| c as u32)
-                .or_else(|| status.signal().map(|s| 128 + s as u32));
-            if code != Some(0) {
-                eprintln!(
-                    "peerparty: player {}'s game ended with {}",
-                    i + 1,
-                    code.map_or("no exit code".into(), |c| format!("exit code {c}"))
-                );
-            }
-            exits.push(launch::report_exit(log_dir, &t.exe, pid, code, Some(ran)));
-        }
-        let first = exits.first().map_or(Exited(Some(0)), |e| Exited(e.0));
-        Ok(if first.0 == Some(0) {
-            exits.into_iter().find(|e| e.0 != Some(0)).unwrap_or(first)
-        } else {
-            first
-        })
+        collect_session_exits(waiters, log_dir, &t.exe)
     }
 
     type Waiter = std::thread::JoinHandle<(std::io::Result<std::process::ExitStatus>, Duration)>;

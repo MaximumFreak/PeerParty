@@ -174,6 +174,7 @@ pub(super) fn follow_verdict(image: &str, cmdline: &str) -> Result<Follow, &'sta
     if is_peerparty(
         &path,
         crate::config::HookConfig::global()
+            .process
             .exe
             .as_deref()
             .map(norm_path)

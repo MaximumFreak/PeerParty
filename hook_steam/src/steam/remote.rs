@@ -36,8 +36,8 @@ pub fn remote_storage() -> Vec<(&'static str, usize)> {
     let c = crate::config::HookConfig::global();
     if !(crate::saves::own_saves()
         || crate::saves::watching()
-        || c.multi_instance
-        || c.player_slot.is_some())
+        || c.split.multi_instance
+        || c.split.player_slot.is_some())
     {
         return Vec::new();
     }

@@ -84,7 +84,7 @@ pub(crate) fn lock_sdk<'a, L: crate::sys::Lockable + ?Sized>(
 pub fn wanted() -> bool {
     net::enabled()
         && !net::skip("xboxlive")
-        && match crate::config::HookConfig::global().xbl {
+        && match crate::config::HookConfig::global().sdk.xbl {
             Some(on) => on,
             None => title().is_some(),
         }

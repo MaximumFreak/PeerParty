@@ -73,7 +73,7 @@ pub fn decided_early() -> Option<bool> {
     if !net::enabled() || net::skip("steam") || crate::host::modes::official_now("steam") {
         return Some(false);
     }
-    match crate::config::HookConfig::global().steam_web {
+    match crate::config::HookConfig::global().sdk.steam_web {
         Some(on) => Some(on),
         None => unity_game().then_some(true),
     }

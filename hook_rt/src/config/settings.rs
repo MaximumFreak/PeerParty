@@ -36,7 +36,7 @@ impl RuntimeSettings {
         if cur != UNINIT {
             return cur;
         }
-        let invites = &super::HookConfig::global().invites;
+        let invites = &super::HookConfig::global().process.invites;
         let next = if parse_auto_accept(invites) { ON } else { OFF };
         match self
             .auto_accept

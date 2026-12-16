@@ -159,7 +159,7 @@ pub fn subdomain_of(host: &str) -> Subdomain {
 pub fn wanted() -> bool {
     crate::host::net::enabled()
         && !crate::host::net::skip("shift")
-        && crate::config::HookConfig::global().shift != Some(false)
+        && crate::config::HookConfig::global().sdk.shift != Some(false)
         && !crate::host::modes::official("shift")
 }
 

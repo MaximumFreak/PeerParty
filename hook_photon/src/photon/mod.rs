@@ -109,7 +109,7 @@ pub(crate) fn lock_sdk<'a, L: crate::sys::Lockable + ?Sized>(
 pub fn wanted() -> bool {
     crate::net::enabled()
         && !crate::net::skip("photon")
-        && crate::config::HookConfig::global().photon != Some(false)
+        && crate::config::HookConfig::global().sdk.photon != Some(false)
         && !crate::host::config_modes_official("photon")
 }
 
@@ -513,6 +513,7 @@ fn target() -> Option<(IpAddr, String)> {
         return None;
     }
     let bind = crate::config::HookConfig::global()
+        .sdk
         .photon_ip
         .unwrap_or_else(peerparty_core::bind_ip);
     if bind != peerparty_core::bind_ip() {
@@ -562,6 +563,7 @@ fn target() -> Option<(IpAddr, String)> {
 /// `PEERPARTY_PHOTON_IP`'s.
 fn own_ip() -> Ipv4Addr {
     crate::config::HookConfig::global()
+        .sdk
         .photon_ip
         .unwrap_or(Ipv4Addr::LOCALHOST)
 }

@@ -296,7 +296,7 @@ pub mod net {
 
     pub fn enabled() -> bool {
         crate::host::host().map_or_else(
-            || crate::config::HookConfig::global().active,
+            || crate::config::HookConfig::global().process.active,
             NetHost::enabled,
         )
     }
