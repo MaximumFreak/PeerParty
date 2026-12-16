@@ -57,18 +57,21 @@ pub(super) fn real_friends(this: usize) -> Vec<u64> {
         FRIEND_FLAG_IMMEDIATE
     )
     .max(0);
-    let mut cache = crate::steam::lock_sdk(&CACHE, "steam.lan.friends.cache");
-    if let Some((at, when, ids)) = cache.as_ref()
-        && *at == this
-        && ids.len() == n as usize
-        && when.elapsed() < Duration::from_secs(2)
     {
-        return ids.clone();
+        let cache = crate::steam::lock_sdk(&CACHE, "steam.lan.friends.cache");
+        if let Some((at, when, ids)) = cache.as_ref()
+            && *at == this
+            && ids.len() == n as usize
+            && when.elapsed() < Duration::from_secs(2)
+        {
+            return ids.clone();
+        }
     }
     let ids: Vec<u64> = (0..n)
         .map(|i| real_friend_by_index(this, i, FRIEND_FLAG_IMMEDIATE))
         .collect();
-    *cache = Some((this, Instant::now(), ids.clone()));
+    *crate::steam::lock_sdk(&CACHE, "steam.lan.friends.cache") =
+        Some((this, Instant::now(), ids.clone()));
     ids
 }
 

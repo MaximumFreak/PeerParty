@@ -68,6 +68,29 @@ pub fn ids_changed() {
 
 /// A peer's SteamID as this game knows it: the one it goes by on the network, or its
 /// LAN one (no SteamID told, or one that clashes). Ours for ourselves.
+/// Lock-free read of our settled SteamID (`0` before settling).
+/// Safe while holding a `LockLevel::SdkState` lock; callers that want to settle
+/// or sync `LAN.me` should call [`my_steam_id`] before acquiring `SdkState`.
+pub(crate) fn cached_my_steam_id() -> u64 {
+    LAN.me.load(Ordering::Acquire)
+}
+
+/// Like [`steam_id`], but uses [`cached_my_steam_id`] for our own peer so callers
+/// holding a `LockLevel::SdkState` lock never re-enter `SdkState` via `my_steam_id`.
+pub(crate) fn steam_id_cached(peer: PeerId) -> u64 {
+    let lan = net::lan();
+    if lan.is_some_and(|l| l.me() == peer) {
+        return cached_my_steam_id();
+    }
+    let mut b = book();
+    if let Some(id) = b.shown(peer) {
+        return id;
+    }
+    let id = lan_steam_id(peer);
+    b.note(id, peer);
+    id
+}
+
 pub fn steam_id(peer: PeerId) -> u64 {
     let lan = net::lan();
     if lan.is_some_and(|l| l.me() == peer) {
@@ -327,7 +350,7 @@ pub fn my_steam_id() -> u64 {
         && crate::steam::obj::seen("SteamUser").is_some()
         && crate::steam::client_started();
     if real.is_some() || !first || no_real_needed {
-        LAN.me.store(id, Ordering::Relaxed);
+        LAN.me.store(id, Ordering::Release);
         if real.is_some() {
             LAN.own_checked.store(true, Ordering::Release);
         }

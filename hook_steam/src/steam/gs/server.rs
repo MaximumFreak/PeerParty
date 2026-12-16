@@ -596,7 +596,8 @@ crate::sys::ffi::ffi_fn! {
         log_off();
         crate::steam::gns::on_server_shutdown();
         {
-            crate::steam::lock_sdk(&STATE.inner, "steam.gs.inner").server = None;
+            let mut st = crate::steam::lock_sdk(&STATE.inner, "steam.gs.inner");
+            st.server = None;
             STATE.atomics.logged_on_server_id.store(0, Ordering::Release);
         }
         crate::steam::clear_server_callbacks();

@@ -423,6 +423,7 @@ impl GsState {
         {
             let mut st = crate::steam::lock_sdk(&self.inner, "steam.gs.inner");
             st.server = None;
+            self.atomics.logged_on_server_id.store(0, Ordering::Release);
             st.advert = None;
             st.dirty = false;
             st.last_advert = None;
@@ -447,7 +448,6 @@ impl GsState {
         self.atomics.get_pipe.store(0, Ordering::Relaxed);
         self.atomics.get_client_pipe.store(0, Ordering::Relaxed);
         self.atomics.server_started.store(false, Ordering::Relaxed);
-        self.atomics.logged_on_server_id.store(0, Ordering::Release);
         self.atomics.pipes_logged.store(0, Ordering::Relaxed);
         self.atomics
             .shared_server_dispatch

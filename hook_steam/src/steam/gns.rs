@@ -29,7 +29,9 @@ use peerparty_core::{CloseReason, Event, Lan, PeerId};
 
 use crate::log;
 use crate::net;
-use crate::steam::lan::{bytes, my_steam_id, peer_of, steam_id};
+use crate::steam::lan::{
+    bytes, cached_my_steam_id, my_steam_id, peer_of, steam_id, steam_id_cached,
+};
 use crate::steam::obj::{call_real, vtable_group};
 
 const PREFIX: &str = "steam:gns:";
@@ -283,14 +285,14 @@ fn local_id(server: bool) -> u64 {
     } else {
         0
     };
-    if id != 0 { id } else { my_steam_id() }
+    if id != 0 { id } else { cached_my_steam_id() }
 }
 
 /// The SteamID at the other end of a connection.
 fn remote_of(c: &Conn) -> u64 {
     match c.peer {
         _ if c.remote_id != 0 => c.remote_id,
-        Some(p) => steam_id(p),
+        Some(p) => steam_id_cached(p),
         None => local_id(c.server),
     }
 }
@@ -606,6 +608,7 @@ fn connect(
     wait_for: Option<Wait>,
 ) -> u32 {
     crate::steam::gs::note_join_activity();
+    let _ = my_steam_id();
     let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
     let h = new_handle(&mut s);
     let mut c = new_conn(peer, socket.clone(), 0, cb, addr);
@@ -1214,6 +1217,7 @@ vtable_group! {
             let socket = format!("{PREFIX}ip:{port}:{}", nonce());
             let explicit_loopback = ip.is_none() || ip.is_some_and(|v| v.is_loopback() || v.is_unspecified());
             if explicit_loopback || ip.is_some_and(is_local_ip) {
+                let _ = my_steam_id();
                 let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
                 if let Some((lh, lcb, lserver)) = find_local_listen(&s, "ip", port as i64, None, explicit_loopback) {
                     let h = connect_loopback(&mut s, socket, cb, a, client_server, 0, lh, lcb, lserver);
@@ -1250,6 +1254,7 @@ vtable_group! {
                 format!("{PREFIX}p2p:{port}:{}", nonce())
             };
             if peer.is_some() && peer == lan().map(|l| l.me()) {
+                let _ = my_steam_id();
                 let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
                 if let Some((lh, lcb, lserver)) = find_local_listen(&s, "p2p", port as i64, Some(remote != 0), false) {
                     let h = connect_loopback(&mut s, socket, cb, addr, client_server, remote, lh, lcb, lserver);
@@ -1382,6 +1387,7 @@ vtable_group! {
             receive(out, max, |s, c| s.conns.get(&c).is_some_and(|c| c.group == g))
         }
         "GetConnectionInfo" fn get_connection_info(_this: usize, h: u32, out: *mut ConnInfo) -> bool {
+            let _ = my_steam_id();
             let Some(info) = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s").conns.get(&h).map(info_of) else { return false };
             if !out.is_null() {
                 unsafe { out.write(info) };
@@ -1926,6 +1932,7 @@ fn incoming(peer: PeerId, socket: &str) {
     } else {
         None
     };
+    let _ = my_steam_id();
     let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
     let listen = port.and_then(|p| find_local_listen(&s, kind, p, prefer_server, true));
     let Some((listen, cb, server)) = listen else {
