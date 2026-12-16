@@ -408,20 +408,23 @@ pub mod net {
 
         use crate::host::traits::NetVlanHost;
 
-        pub struct GameCallerGuard;
+        pub struct GameCallerGuard {
+            host: Option<&'static dyn crate::host::Host>,
+        }
 
         impl GameCallerGuard {
             pub fn enter() -> Self {
-                if let Some(h) = crate::host::host() {
+                let host = crate::host::host();
+                if let Some(h) = host {
                     NetVlanHost::enter_game_caller(h);
                 }
-                GameCallerGuard
+                GameCallerGuard { host }
             }
         }
 
         impl Drop for GameCallerGuard {
             fn drop(&mut self) {
-                if let Some(h) = crate::host::host() {
+                if let Some(h) = self.host {
                     NetVlanHost::leave_game_caller(h);
                 }
             }

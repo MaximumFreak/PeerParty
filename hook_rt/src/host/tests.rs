@@ -8,6 +8,11 @@ use windows_sys::Win32::Security::Cryptography::CERT_CONTEXT;
 
 use super::*;
 
+std::thread_local! {
+    static STUB_GAME_CALLER_DEPTH: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+    static ALT_GAME_CALLER_DEPTH: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+}
+
 struct StubHost;
 
 impl ConfigHost for StubHost {
@@ -126,8 +131,12 @@ impl NetVlanHost for StubHost {
     fn own_virtual_ip(&self) -> Option<Ipv4Addr> {
         Some(Ipv4Addr::new(10, 66, 0, 1))
     }
-    fn enter_game_caller(&self) {}
-    fn leave_game_caller(&self) {}
+    fn enter_game_caller(&self) {
+        let _ = STUB_GAME_CALLER_DEPTH.try_with(|c| c.set(c.get() + 1));
+    }
+    fn leave_game_caller(&self) {
+        let _ = STUB_GAME_CALLER_DEPTH.try_with(|c| c.set(c.get() - 1));
+    }
     fn note_own_socket(&self, _: usize) {}
     fn other_slot_peer_for_backing(&self, _: IpAddr) -> Option<PeerId> {
         None
@@ -417,8 +426,12 @@ impl NetVlanHost for AltHost {
     fn own_virtual_ip(&self) -> Option<Ipv4Addr> {
         None
     }
-    fn enter_game_caller(&self) {}
-    fn leave_game_caller(&self) {}
+    fn enter_game_caller(&self) {
+        let _ = ALT_GAME_CALLER_DEPTH.try_with(|c| c.set(c.get() + 1));
+    }
+    fn leave_game_caller(&self) {
+        let _ = ALT_GAME_CALLER_DEPTH.try_with(|c| c.set(c.get() - 1));
+    }
     fn note_own_socket(&self, _: usize) {}
     fn other_slot_peer_for_backing(&self, _: IpAddr) -> Option<PeerId> {
         None
@@ -710,4 +723,31 @@ fn scoped_test_host_restores_across_panic_unwind() {
 
     assert_eq!(hub::accounts::my_steam_id(), 42);
     assert!(modes::official("steam"));
+}
+
+#[test]
+fn game_caller_guard_leaves_the_same_host_it_entered() {
+    let _outer = with_test_host(&StubHost);
+    assert_eq!(STUB_GAME_CALLER_DEPTH.with(std::cell::Cell::get), 0);
+    assert_eq!(ALT_GAME_CALLER_DEPTH.with(std::cell::Cell::get), 0);
+
+    {
+        let guard = net::vlan::GameCallerGuard::enter();
+        assert_eq!(STUB_GAME_CALLER_DEPTH.with(std::cell::Cell::get), 1);
+
+        let _inner = with_test_host(&AltHost);
+        assert_eq!(ALT_GAME_CALLER_DEPTH.with(std::cell::Cell::get), 0);
+        drop(guard);
+
+        assert_eq!(STUB_GAME_CALLER_DEPTH.with(std::cell::Cell::get), 0);
+        assert_eq!(ALT_GAME_CALLER_DEPTH.with(std::cell::Cell::get), 0);
+    }
+
+    {
+        let _cleared = without_test_host();
+        let guard = net::vlan::GameCallerGuard::enter();
+        let _reinstalled = with_test_host(&StubHost);
+        drop(guard);
+        assert_eq!(STUB_GAME_CALLER_DEPTH.with(std::cell::Cell::get), 0);
+    }
 }

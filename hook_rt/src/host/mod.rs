@@ -50,7 +50,7 @@ pub struct TestHostGuard {
 #[cfg(any(test, feature = "test-util"))]
 impl Drop for TestHostGuard {
     fn drop(&mut self) {
-        TEST_HOST.with(|slot| slot.set(self.prev));
+        let _ = TEST_HOST.try_with(|slot| slot.set(self.prev));
     }
 }
 
@@ -59,7 +59,10 @@ impl Drop for TestHostGuard {
 #[cfg(any(test, feature = "test-util"))]
 #[must_use = "dropping the guard immediately restores the previous host"]
 pub fn with_test_host(host: &'static dyn Host) -> TestHostGuard {
-    let prev = TEST_HOST.with(|slot| slot.replace(Some(Some(host))));
+    let prev = TEST_HOST
+        .try_with(|slot| slot.replace(Some(Some(host))))
+        .ok()
+        .flatten();
     TestHostGuard {
         prev,
         _not_send: std::marker::PhantomData,
@@ -71,7 +74,10 @@ pub fn with_test_host(host: &'static dyn Host) -> TestHostGuard {
 #[cfg(any(test, feature = "test-util"))]
 #[must_use = "dropping the guard immediately restores the previous host"]
 pub fn without_test_host() -> TestHostGuard {
-    let prev = TEST_HOST.with(|slot| slot.replace(Some(None)));
+    let prev = TEST_HOST
+        .try_with(|slot| slot.replace(Some(None)))
+        .ok()
+        .flatten();
     TestHostGuard {
         prev,
         _not_send: std::marker::PhantomData,
@@ -81,7 +87,7 @@ pub fn without_test_host() -> TestHostGuard {
 #[inline]
 pub(crate) fn host() -> Option<&'static dyn Host> {
     #[cfg(any(test, feature = "test-util"))]
-    if let Some(override_host) = TEST_HOST.with(std::cell::Cell::get) {
+    if let Some(override_host) = TEST_HOST.try_with(std::cell::Cell::get).ok().flatten() {
         return override_host;
     }
     HOST.get().copied()
