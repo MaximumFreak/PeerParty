@@ -291,13 +291,19 @@ crate::sys::ffi::ffi_fn! {
     /// breaking click-and-hold movement and dragging. Track virtual capture per thread (matching
     /// Win32's thread-local capture semantics) while focus-spoofing is active.
     pub(super) unsafe extern "system" fn detour_set_capture(hwnd: isize) -> isize {
+        if hwnd == 0 {
+            // Clear virtual capture before calling Win32 so synchronous WM_CAPTURECHANGED(0)
+            // passes through and re-entrant SetCapture in the handler isn't clobbered.
+            let prev = VIRTUAL_CAPTURE.with(|c| c.replace(0));
+            let real = SET_CAPTURE.get().map_or(0, |h| unsafe { h.call(0) });
+            if !STATE.focus_spoof.load(Ordering::Relaxed) {
+                return real;
+            }
+            return if real != 0 { real } else { prev };
+        }
         let real = SET_CAPTURE.get().map_or(0, |h| unsafe { h.call(hwnd) });
         if !STATE.focus_spoof.load(Ordering::Relaxed) {
             return real;
-        }
-        if hwnd == 0 {
-            let prev = VIRTUAL_CAPTURE.with(|c| c.replace(0));
-            return if real != 0 { real } else { prev };
         }
         if real == 0 && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(hwnd as HWND) } == 0 {
             return 0;
@@ -324,11 +330,13 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_release_capture() -> i32 {
+        // Clear virtual capture before calling Win32 so synchronous WM_CAPTURECHANGED(0)
+        // passes through and re-entrant SetCapture in the handler isn't clobbered.
+        let had = VIRTUAL_CAPTURE.with(|c| c.replace(0)) != 0;
         let real = RELEASE_CAPTURE.get().map_or(0, |h| unsafe { h.call() });
         if !STATE.focus_spoof.load(Ordering::Relaxed) {
             return real;
         }
-        let had = VIRTUAL_CAPTURE.with(|c| c.replace(0)) != 0;
         if real != 0 || had { 1 } else { 0 }
     }
 }

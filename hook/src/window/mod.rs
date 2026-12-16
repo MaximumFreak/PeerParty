@@ -617,11 +617,11 @@ fn enable_dpi_awareness() {
 }
 
 fn disable_window_ghosting() {
+    let Some(u32_mod) = module("user32.dll") else {
+        return;
+    };
     STATE.ghosting_done.call_once(|| {
         type DisableGhosting = unsafe extern "system" fn();
-        let Some(u32_mod) = module("user32.dll") else {
-            return;
-        };
         if let Some(a) = proc_addr(u32_mod, c"DisableProcessWindowsGhosting") {
             let f: DisableGhosting = unsafe { std::mem::transmute(a) };
             unsafe { f() };
