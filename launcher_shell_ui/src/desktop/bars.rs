@@ -123,12 +123,7 @@ impl DesktopState {
     /// the user's `Settings > Overlay > Button icons` override before falling back to
     /// the auto-detected controller style.
     pub(crate) fn glyph_style(&self) -> pad::Style {
-        match self.settings.prefs.glyphs.as_str() {
-            "xbox" => pad::Style::Xbox,
-            "playstation" => pad::Style::PlayStation,
-            "nintendo" => pad::Style::Nintendo,
-            _ => self.nav.pads.style,
-        }
+        crate::resolve_glyph_style(&self.settings.prefs.glyphs, self.nav.pads.style)
     }
 
     /// The message of the moment, floating over the bottom of the content, rendered via

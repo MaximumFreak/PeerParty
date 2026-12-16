@@ -417,7 +417,7 @@ impl ShellUi {
 
         if let Some(why) = close_reason
             && self.is_opening()
-            && !view.closing
+            && !view.session.closing
         {
             peerparty_launcher_rt::logging::shell_note(&format!(
                 "shell_ui: begin_close triggered by {why}"
@@ -490,7 +490,7 @@ impl ShellUi {
             studio_info,
             &mut actions,
         );
-        if ask_close_shell && self.is_opening() && !view.closing {
+        if ask_close_shell && self.is_opening() && !view.session.closing {
             peerparty_launcher_rt::logging::shell_note(
                 "shell_ui: begin_close triggered by UI Resume / stage click",
             );
@@ -609,9 +609,11 @@ impl ShellUi {
             self.ensure_desktop_with(|d| d.focus_library_search());
             self.emit_haptic(pad::Haptic::Tick, out.actions);
             self.cache.dirty = true;
-        } else if !ui_state.modal_or_popup && view.monitor_count > 1 && pressed_pad & pad::BACK != 0
+        } else if !ui_state.modal_or_popup
+            && view.chrome.monitor_count > 1
+            && pressed_pad & pad::BACK != 0
         {
-            let mc = view.monitor_count;
+            let mc = view.chrome.monitor_count;
             let next_mon = nav::step_index_wrap(self.studio.active_monitor, mc, 1);
             self.studio.set_active_monitor(next_mon, mc);
             self.emit_haptic(pad::Haptic::Tick, out.actions);
@@ -763,7 +765,11 @@ impl ShellUi {
     ) {
         // Controller pane-targeting mode: D-pad moves the glowing target halo between
         // dimmed live panes, South (A) assigns + ripples, West (X) unassigns if owned.
-        let total_players = view.total_players.max(view.player_count).max(1);
+        let total_players = view
+            .session
+            .total_players
+            .max(view.session.player_count)
+            .max(1);
         let mut cur_pane = self
             .inputs_tab
             .pad_target_pane
@@ -807,7 +813,7 @@ impl ShellUi {
             .focused_device
             .clone()
             .or_else(|| self.inputs_tab.selected_device.clone())
-            && let Some((owner, _)) = owner_of_device(&view.profiles, &dev)
+            && let Some((owner, _)) = owner_of_device(&view.input.profiles, &dev)
         {
             let (_, label) = dev.name_entry();
             out.actions.push(ShellAction::UnassignInputDevice {
@@ -1192,7 +1198,11 @@ impl ShellUi {
             ..
         } = &mut self.phase
         {
-            let target = view.total_players.max(view.player_count).max(1);
+            let target = view
+                .session
+                .total_players
+                .max(view.session.player_count)
+                .max(1);
             let gone = perf.copies.iter().filter(|c| c.gone).count();
             let effective_target = target.saturating_sub(gone).max(1);
             let live = perf

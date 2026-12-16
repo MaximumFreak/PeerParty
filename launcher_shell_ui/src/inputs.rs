@@ -1,28 +1,29 @@
 use eframe::egui::{
-    self, Color32, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, pos2, vec2,
+    self, Color32, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, vec2,
 };
 
 use super::chrome::take_panel_focus;
+use super::input_widgets::{
+    DeviceCardBody, device_card_tooltip, draw_device_section_header, kbm_section_meta,
+    paint_device_card_body, player_color, stage_device_for_kbm, stage_device_for_pad,
+};
 use super::{DragPhase, InputDrag, ShellAction, ShellSessionView, ShellUi};
 use peerparty_launcher_input::input_hub::{KbmDeviceInfo, KbmKind};
-use peerparty_launcher_input::pad::DevicePin;
 use peerparty_launcher_input::stage::{StageDevice, apply_preset_pads_only, multi_mouse_in};
-use peerparty_launcher_layout::PLAYER_COLORS;
 use peerparty_launcher_rt::launch_types::InstanceInputs;
 use peerparty_launcher_rt::t;
 use peerparty_launcher_ui_kit::icons::Icon;
 #[cfg(test)]
 pub(super) use peerparty_launcher_ui_kit::input_stage::layout_pane_chips;
 use peerparty_launcher_ui_kit::input_stage::{
-    DeviceCardFrame, QuickAssignLayout, QuickAssignPillDraw, draw_drag_grip,
-    kbm_activity_sub_badge, layout_quick_assign_pills, paint_device_card_frame, paint_owner_badge,
-    paint_quick_assign_pill, paint_truncated_text,
+    QuickAssignLayout, QuickAssignPillDraw, kbm_activity_sub_badge, layout_quick_assign_pills,
+    paint_quick_assign_pill,
 };
 pub(super) use peerparty_launcher_ui_kit::input_stage::{
     next_unassigned_pane, owner_of_device, step_target_pane,
 };
 use peerparty_launcher_ui_kit::shell_chrome;
-use peerparty_launcher_ui_kit::theme::{self, ACCENT, ACCENT_HI, GOOD, R_MD, TEXT, TEXT2, TEXT3};
+use peerparty_launcher_ui_kit::theme::{self, ACCENT, ACCENT_HI, R_MD, TEXT, TEXT3};
 use peerparty_launcher_ui_kit::widgets;
 
 struct SidebarDevice<'a> {
@@ -56,26 +57,33 @@ impl ShellUi {
         pressed_now: bool,
         actions: &mut Vec<ShellAction>,
     ) {
-        let count = view.total_players.max(view.player_count).max(1);
+        let count = view
+            .session
+            .total_players
+            .max(view.session.player_count)
+            .max(1);
         let profiles = effective_profiles(view, count);
         let ptr = SidebarPointer {
             cursor,
             pressed_now,
         };
         let kbs: Vec<&KbmDeviceInfo> = view
+            .input
             .kbm_devices
             .iter()
             .filter(|d| d.kind == KbmKind::Keyboard)
             .collect();
         let mice: Vec<&KbmDeviceInfo> = view
+            .input
             .kbm_devices
             .iter()
             .filter(|d| d.kind == KbmKind::Mouse)
             .collect();
-        let has_any_device = !kbs.is_empty() || !mice.is_empty() || !view.pad_devices.is_empty();
-        self.inputs_tab.any_active = view.kbm_devices.iter().any(|d| d.active)
-            || view.pad_devices.iter().any(|d| d.active)
-            || view.players.iter().any(|p| p.pad_pressed);
+        let has_any_device =
+            !kbs.is_empty() || !mice.is_empty() || !view.input.pad_devices.is_empty();
+        self.inputs_tab.any_active = view.input.kbm_devices.iter().any(|d| d.active)
+            || view.input.pad_devices.iter().any(|d| d.active)
+            || view.session.players.iter().any(|p| p.pad_pressed);
         self.inputs_tab.focused_device = None;
 
         ui.label(
@@ -107,27 +115,22 @@ impl ShellUi {
         ui.add_space(8.0);
 
         // --- Controllers ---
-        draw_inputs_section_header(
+        draw_device_section_header(
             ui,
-            Icon::Gamepad,
+            Some(Icon::Gamepad),
             t!("input_stage.sec_controllers"),
-            view.pad_devices.len(),
+            Some(view.input.pad_devices.len()),
         );
-        if view.pad_devices.is_empty() {
+        if view.input.pad_devices.is_empty() {
             ui.label(
                 RichText::new(t!("input_stage.none"))
                     .font(theme::font(11.5))
                     .color(TEXT3),
             );
         } else {
-            for dev in &view.pad_devices {
-                let Some(pin) = DevicePin::parse(&dev.id) else {
+            for dev in &view.input.pad_devices {
+                let Some(sd) = stage_device_for_pad(dev) else {
                     continue;
-                };
-                let sd = StageDevice::Pad {
-                    pin,
-                    token: dev.id.clone(),
-                    label: dev.label.clone(),
                 };
                 let item = SidebarDevice {
                     icon: Icon::Gamepad,
@@ -157,7 +160,7 @@ impl ShellUi {
                 ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
                 let auto_r =
                     shell_chrome::pill_button_resp(ui, t!("input_stage.preset_auto"), false);
-                if view.inputs_ready && !has_any_device {
+                if view.input.inputs_ready && !has_any_device {
                     take_panel_focus(&auto_r, &mut self.focus_panel, true);
                 }
                 if auto_r.clicked() {
@@ -185,12 +188,12 @@ impl ShellUi {
                 }
                 if shell_chrome::pill_button(
                     ui,
-                    if view.kbm_off {
+                    if view.input.kbm_off {
                         t!("shell.kbm_off")
                     } else {
                         t!("shell.kbm_on")
                     },
-                    !view.kbm_off,
+                    !view.input.kbm_off,
                 ) {
                     actions.push(ShellAction::ToggleKbmOff);
                 }
@@ -275,11 +278,8 @@ impl ShellUi {
         ptr: SidebarPointer,
         actions: &mut Vec<ShellAction>,
     ) {
-        let (icon, title) = match kind {
-            KbmKind::Keyboard => (Icon::Keyboard, t!("input_stage.sec_keyboards")),
-            KbmKind::Mouse => (Icon::Mouse, t!("input_stage.sec_mice")),
-        };
-        draw_inputs_section_header(ui, icon, title, devs.len());
+        let (icon, title) = kbm_section_meta(kind);
+        draw_device_section_header(ui, Some(icon), title, Some(devs.len()));
         if devs.is_empty() {
             ui.label(
                 RichText::new(t!("input_stage.none"))
@@ -289,16 +289,7 @@ impl ShellUi {
             return;
         }
         for dev in devs {
-            let sd = match kind {
-                KbmKind::Keyboard => StageDevice::Keyboard {
-                    key: dev.key,
-                    label: dev.label.clone(),
-                },
-                KbmKind::Mouse => StageDevice::Mouse {
-                    key: dev.key,
-                    label: dev.label.clone(),
-                },
-            };
+            let sd = stage_device_for_kbm(dev);
             let sub = kbm_activity_sub_badge(dev);
             let item = SidebarDevice {
                 icon,
@@ -422,7 +413,7 @@ impl ShellUi {
                 .interact(pr, id.with(("p", i)), Sense::hover())
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
             let phov = pointer_free && ui.clip_rect().intersect(pr).contains(ptr.cursor);
-            let pcol = PLAYER_COLORS[i % PLAYER_COLORS.len()];
+            let pcol = player_color(i);
             let is_owner = item.owner.is_some_and(|(o, _)| o == i);
             let phot = theme::anim(ui.ctx(), id.with(("phot", i)), phov);
             paint_quick_assign_pill(
@@ -531,11 +522,7 @@ impl ShellUi {
         }
 
         widgets::ring(ui, &resp, 9.0);
-        resp.on_hover_text(if item.badge.is_empty() {
-            item.label.to_string()
-        } else {
-            format!("{}\n{}", item.label, item.badge)
-        });
+        resp.on_hover_text(device_card_tooltip(item.label, item.badge));
     }
 }
 
@@ -548,62 +535,6 @@ fn paint_sidebar_device_card(
     dragging_this: bool,
     hot: f32,
 ) {
-    let p = ui.painter();
-    paint_device_card_frame(
-        p,
-        rect,
-        DeviceCardFrame {
-            active: item.active,
-            selected,
-            dimmed: dragging_this,
-            hot,
-            active_border_w: 1.5,
-        },
-    );
-
-    // Subtle 6-dot drag grip on the far left that brightens on hover.
-    let grip_col = theme::mix(TEXT3.gamma_multiply(0.55), TEXT, hot);
-    draw_drag_grip(p, pos2(rect.left() + 10.0, rect.center().y), grip_col);
-
-    // Device icon + Touch-to-Identify live green pulse dot.
-    let icon_c = pos2(rect.left() + 28.0, rect.top() + 17.0);
-    item.icon.paint(
-        p,
-        icon_c,
-        14.0,
-        if item.active {
-            GOOD
-        } else if selected {
-            ACCENT_HI
-        } else {
-            TEXT2
-        },
-    );
-    if item.active {
-        let pulse =
-            ((ui.ctx().input(|i| i.time) * 7.0).sin() as f32 * 0.25 + 0.75).clamp(0.45, 1.0);
-        peerparty_launcher_ui_kit::fx::dot(
-            p,
-            pos2(rect.left() + 36.0, rect.top() + 10.0),
-            3.2 * pulse,
-            GOOD,
-        );
-    }
-
-    // Color-coded owner pill on top-right (`P1`, `P1·2`, or `Free`).
-    let orect = paint_owner_badge(p, rect, item.owner, &PLAYER_COLORS);
-
-    // Actual hardware device name (truncated cleanly).
-    let name_rect = Rect::from_min_max(
-        pos2(rect.left() + 44.0, rect.top() + 5.0),
-        pos2(
-            (orect.left() - 6.0).max(rect.left() + 64.0),
-            rect.top() + 25.0,
-        ),
-    );
-    paint_truncated_text(p, name_rect, item.label, theme::strong(12.0), TEXT);
-
-    // Bottom-left badge + live activity readout.
     let sub_text = if item.active {
         if item.badge.is_empty() {
             format!("● {}", t!("input_stage.active"))
@@ -613,15 +544,24 @@ fn paint_sidebar_device_card(
     } else {
         item.badge.to_string()
     };
-    let sub_col = if item.active { GOOD } else { TEXT3 };
-    let sub_right = (pills_left - 6.0).max(rect.left() + 44.0);
-    if sub_right > rect.left() + 54.0 {
-        let sub_rect = Rect::from_min_max(
-            pos2(rect.left() + 44.0, rect.bottom() - 22.0),
-            pos2(sub_right, rect.bottom() - 4.0),
-        );
-        paint_truncated_text(p, sub_rect, &sub_text, theme::font(10.5), sub_col);
-    }
+    paint_device_card_body(
+        ui,
+        rect,
+        &DeviceCardBody {
+            icon: item.icon,
+            label: item.label,
+            sub_text: &sub_text,
+            active: item.active,
+            owner: item.owner,
+            selected,
+            dimmed: dragging_this,
+            hot,
+            pills_left,
+            show_grip: true,
+            pulse_active_dot: true,
+            active_border_w: 1.5,
+        },
+    );
 }
 
 pub(super) struct PaneChip {
@@ -633,30 +573,7 @@ pub(super) struct PaneChip {
 }
 
 pub(super) fn effective_profiles(view: &ShellSessionView, count: usize) -> Vec<InstanceInputs> {
-    let mut out = view.profiles.clone();
+    let mut out = view.input.profiles.clone();
     out.resize_with(count, InstanceInputs::auto);
     out
-}
-
-fn draw_inputs_section_header(ui: &mut egui::Ui, icon: Icon, label: &str, count: usize) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        let (ir, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-        icon.paint(ui.painter(), ir.center(), 12.5, TEXT3);
-        ui.label(
-            RichText::new(label.to_uppercase())
-                .font(theme::strong(10.5))
-                .color(TEXT3),
-        );
-        let badge = format!("{count}");
-        let gal = ui
-            .painter()
-            .layout_no_wrap(badge, theme::strong(9.5), TEXT2);
-        let (br, _) = ui.allocate_exact_size(vec2(gal.size().x + 8.0, 15.0), Sense::hover());
-        ui.painter()
-            .rect_filled(br, 4.0, Color32::from_white_alpha(12));
-        ui.painter()
-            .galley(br.center() - gal.size() * 0.5, gal, TEXT2);
-    });
-    ui.add_space(4.0);
 }

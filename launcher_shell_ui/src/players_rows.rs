@@ -49,7 +49,7 @@ impl ShellUi {
 
         let fill = if pl.zoomed {
             ACCENT.gamma_multiply(0.14)
-        } else if is_active && view.total_players > 1 {
+        } else if is_active && view.session.total_players > 1 {
             col.gamma_multiply(0.08)
         } else {
             CARD_HI.gamma_multiply(0.58)
@@ -58,7 +58,7 @@ impl ShellUi {
             ACCENT.gamma_multiply(0.65)
         } else if expanded {
             ACCENT.gamma_multiply(0.55)
-        } else if is_active && view.total_players > 1 {
+        } else if is_active && view.session.total_players > 1 {
             col.gamma_multiply(0.42)
         } else {
             theme::line()
@@ -100,14 +100,16 @@ impl ShellUi {
                                 actions.push(ShellAction::ToggleMute(pl.index));
                             }
                             #[cfg(unix)]
-                            if view.monitor_count >= 2 || view.audio_sinks.len() > 1 {
+                            if view.chrome.monitor_count >= 2 || view.chrome.audio_sinks.len() > 1 {
                                 let out_lbl = view
+                                    .chrome
                                     .player_audio_labels
                                     .get(pl.index)
                                     .filter(|s| !s.is_empty())
                                     .map(String::as_str)
                                     .unwrap_or("Default");
-                                let active_route = view.audio_per_display || out_lbl != "Default";
+                                let active_route =
+                                    view.chrome.audio_per_display || out_lbl != "Default";
                                 if shell_chrome::pill_button(
                                     ui,
                                     &t!("shell.audio_output_pill", device = out_lbl),
@@ -322,7 +324,7 @@ impl ShellUi {
                                             copy_idx: active_copy,
                                             peer_id: peer.id.clone(),
                                         });
-                                        if view.total_players <= 1 {
+                                        if view.session.total_players <= 1 {
                                             *ask_close_shell = true;
                                         }
                                     }

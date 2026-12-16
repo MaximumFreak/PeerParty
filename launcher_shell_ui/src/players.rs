@@ -57,9 +57,13 @@ impl ShellUi {
         self.draw_players_invites(ui, &pctx, actions, ask_close_shell);
 
         // Partition `active_game.peers` cleanly into our 4 buckets, matching local copies
-        // onto our split-screen `view.players` rows so no local player ever appears twice.
-        let (player_peers, extra_local_players) =
-            partition_local_peers(game, &view.players, &view.copies, active_copy);
+        // onto our split-screen `view.session.players` rows so no local player ever appears twice.
+        let (player_peers, extra_local_players) = partition_local_peers(
+            game,
+            &view.session.players,
+            &view.session.copies,
+            active_copy,
+        );
         let local_servers: Vec<&peerparty_launcher_overlay::Peer> = game
             .peers
             .iter()
@@ -133,16 +137,22 @@ impl ShellUi {
     }
 
     fn resolve_active_copy(&mut self, view: &ShellSessionView) -> usize {
-        let copy_count = view.copies.len().max(view.players.len()).max(1);
+        let copy_count = view
+            .session
+            .copies
+            .len()
+            .max(view.session.players.len())
+            .max(1);
         if !self.players_tab.active_copy_synced || self.players_tab.active_copy >= copy_count {
-            self.players_tab.active_copy = view.focus_copy.min(copy_count - 1);
+            self.players_tab.active_copy = view.session.focus_copy.min(copy_count - 1);
             self.players_tab.active_copy_synced = true;
         }
         if view
+            .session
             .players
             .get(self.players_tab.active_copy)
             .is_some_and(|p| p.gone)
-            && let Some(live_p) = view.players.iter().find(|p| !p.gone)
+            && let Some(live_p) = view.session.players.iter().find(|p| !p.gone)
         {
             self.players_tab.active_copy = live_p.index;
         }
@@ -166,11 +176,12 @@ impl ShellUi {
                     if let Some(c) = &mut self.confirm_close {
                         c.btn_id = None;
                     }
-                    let has_urgent =
-                        self.gamebar_tip || view.firewall.is_some() || !view.invites.is_empty();
-                    let no_live_players = !view.players.iter().any(|p| !p.gone);
+                    let has_urgent = self.gamebar_tip
+                        || view.session.firewall.is_some()
+                        || !view.session.invites.is_empty();
+                    let no_live_players = !view.session.players.iter().any(|p| !p.gone);
                     ui.push_id("players-close-btn", |ui| {
-                        if view.closing {
+                        if view.session.closing {
                             let fr =
                                 shell_chrome::danger_button_resp(ui, t!("shell.force_close"), true);
                             if !has_urgent && no_live_players {
@@ -317,7 +328,7 @@ impl ShellUi {
                 ui.add_space(8.0);
             }
 
-            if let Some(fw) = &view.firewall {
+            if let Some(fw) = &view.session.firewall {
                 ui.push_id("players-firewall", |ui| {
                     let mut fix_choice = None;
                     draw_warn_card(ui, Icon::Shield, WARN, &fw.title, &fw.detail, |ui| {
@@ -418,12 +429,12 @@ impl ShellUi {
         let view = pctx.view;
         let game = pctx.game;
         let mut photon_rooms: Vec<(usize, &peerparty_launcher_overlay::LobbyInfo)> = Vec::new();
-        if view.copies.is_empty() {
+        if view.session.copies.is_empty() {
             if let Some(l) = game.lobby.as_ref().filter(|l| l.kind == "photon.room") {
                 photon_rooms.push((pctx.active_copy, l));
             }
         } else {
-            for (ci, cs) in view.copies.iter().enumerate() {
+            for (ci, cs) in view.session.copies.iter().enumerate() {
                 if let Some(l) = cs.lobby.as_ref().filter(|l| l.kind == "photon.room")
                     && !photon_rooms.iter().any(|(_, existing)| existing.id == l.id)
                 {
@@ -438,17 +449,17 @@ impl ShellUi {
                 None => !game.invite_note.is_empty(),
             };
         ui.push_id("players-invites", |ui| {
-            if !view.invites.is_empty() || !photon_rooms.is_empty() || show_invite_block {
+            if !view.session.invites.is_empty() || !photon_rooms.is_empty() || show_invite_block {
                 shell_chrome::section_card(
                     ui,
                     Some(t!("shell.invites_and_codes")),
                     Some(Icon::Bell),
                     |ui| {
                         for (ci, l) in &photon_rooms {
-                            self.draw_photon_room_card(ui, *ci, l, view.total_players);
+                            self.draw_photon_room_card(ui, *ci, l, view.session.total_players);
                         }
 
-                        for inv in &view.invites {
+                        for inv in &view.session.invites {
                             self.draw_invite_card(ui, view, inv, actions, ask_close_shell);
                         }
 
@@ -567,7 +578,7 @@ impl ShellUi {
         } else {
             peerparty_launcher_overlay::invite_text(sender_name, &inv.kind)
         };
-        let title = if view.total_players > 1 {
+        let title = if view.session.total_players > 1 {
             format!("{base_title} → P{}", inv.copy_idx + 1)
         } else {
             base_title
@@ -618,7 +629,7 @@ impl ShellUi {
                         take_panel_focus(&ar, &mut self.focus_panel, true);
                         if ar.clicked() {
                             actions.push(ShellAction::AcceptInvite(inv.copy_idx, inv.seq));
-                            if is_code || view.total_players <= 1 {
+                            if is_code || view.session.total_players <= 1 {
                                 *ask_close_shell = true;
                             } else {
                                 self.show_toast(
@@ -671,7 +682,7 @@ impl ShellUi {
         let view = pctx.view;
         let game = pctx.game;
         let active_copy = pctx.active_copy;
-        if view.players.is_empty() && extra_local_players.is_empty() {
+        if view.session.players.is_empty() && extra_local_players.is_empty() {
             return;
         }
         shell_chrome::section_card(
@@ -679,9 +690,9 @@ impl ShellUi {
             Some(t!("shell.local_players")),
             Some(Icon::People),
             |ui| {
-                let live_local_count = view.players.iter().filter(|p| !p.gone).count();
+                let live_local_count = view.session.players.iter().filter(|p| !p.gone).count();
                 #[cfg(unix)]
-                let show_screen_audio = view.monitor_count >= 2;
+                let show_screen_audio = view.chrome.monitor_count >= 2;
                 #[cfg(not(unix))]
                 let show_screen_audio = false;
                 if live_local_count > 1 || show_screen_audio {
@@ -693,7 +704,7 @@ impl ShellUi {
                                     .font(theme::strong(11.0))
                                     .color(TEXT3),
                             );
-                            for p in view.players.iter().filter(|p| !p.gone) {
+                            for p in view.session.players.iter().filter(|p| !p.gone) {
                                 let is_active = p.index == active_copy;
                                 let lbl = format!("P{} {}", p.index + 1, p.name);
                                 if shell_chrome::pill_button(ui, &lbl, is_active) && !is_active {
@@ -706,21 +717,22 @@ impl ShellUi {
                         }
                         #[cfg(unix)]
                         if show_screen_audio {
-                            let lbl = if view.audio_per_display {
+                            let lbl = if view.chrome.audio_per_display {
                                 t!("shell.screen_audio_on")
                             } else {
                                 t!("shell.screen_audio_off")
                             };
-                            if shell_chrome::pill_button(ui, lbl, view.audio_per_display) {
-                                actions
-                                    .push(ShellAction::SetAudioPerDisplay(!view.audio_per_display));
+                            if shell_chrome::pill_button(ui, lbl, view.chrome.audio_per_display) {
+                                actions.push(ShellAction::SetAudioPerDisplay(
+                                    !view.chrome.audio_per_display,
+                                ));
                             }
                         }
                     });
                     ui.add_space(6.0);
                 }
 
-                for (pl, matched_peer) in view.players.iter().zip(player_peers.iter()) {
+                for (pl, matched_peer) in view.session.players.iter().zip(player_peers.iter()) {
                     ui.push_id(("local-player", pl.index), |ui| {
                         self.draw_local_player_row(
                             ui,
@@ -736,7 +748,7 @@ impl ShellUi {
                 }
 
                 if !extra_local_players.is_empty() {
-                    if !view.players.is_empty() {
+                    if !view.session.players.is_empty() {
                         ui.add_space(4.0);
                         ui.label(
                             RichText::new(t!("overlay.net_home").to_uppercase())
@@ -750,7 +762,7 @@ impl ShellUi {
                             self.draw_peer_row(
                                 ui,
                                 active_copy,
-                                view.total_players,
+                                view.session.total_players,
                                 game,
                                 peer,
                                 actions,
@@ -781,7 +793,7 @@ impl ShellUi {
                     self.draw_peer_row(
                         ui,
                         pctx.active_copy,
-                        pctx.view.total_players,
+                        pctx.view.session.total_players,
                         pctx.game,
                         peer,
                         actions,

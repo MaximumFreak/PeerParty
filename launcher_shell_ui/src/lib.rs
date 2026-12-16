@@ -126,6 +126,7 @@ mod geometry;
 #[cfg(windows)]
 pub use geometry::vk_to_key;
 mod idle;
+mod input_widgets;
 mod inputs;
 mod inputs_stage;
 mod perf;
@@ -138,11 +139,13 @@ mod tests;
 mod tick;
 pub mod types;
 
+pub use chrome::{paint_stage_bezel, paint_stage_placeholder_card, paint_stage_status_pill};
 pub use geometry::map_slot_to_stage;
 pub use geometry::{compute_stage_rect, compute_stage_rect_for_aspect};
 pub use types::{
-    LibraryPanelOutcome, PaneVisualState, ShellAction, ShellInviteRow, ShellMode, ShellPlayerRow,
-    ShellSessionView, ShellTab, SnackTone, SwitchGameRequest,
+    LibraryPanelOutcome, PaneVisualState, ShellAction, ShellChromeView, ShellInputView,
+    ShellInviteRow, ShellMode, ShellPerfView, ShellPlayerRow, ShellPlayersView, ShellSessionView,
+    ShellTab, SnackTone, SwitchGameRequest, resolve_glyph_style,
 };
 
 use inputs::{owner_of_device, step_target_pane};
@@ -832,7 +835,7 @@ impl ShellUi {
     ) {
         if let Some(dev) = self.inputs_tab.selected_device.take() {
             let (_, label) = dev.name_entry();
-            let prev_owner = owner_of_device(&view.profiles, &dev).map(|(p, _)| p);
+            let prev_owner = owner_of_device(&view.input.profiles, &dev).map(|(p, _)| p);
             actions.push(ShellAction::AssignInputDevice {
                 target,
                 device: dev,
@@ -925,7 +928,11 @@ impl ShellUi {
         {
             return false;
         }
-        let total_players = view.total_players.max(view.player_count).max(1);
+        let total_players = view
+            .session
+            .total_players
+            .max(view.session.player_count)
+            .max(1);
         let mut cur_pane = self
             .inputs_tab
             .pad_target_pane
@@ -972,7 +979,7 @@ impl ShellUi {
         actions: &mut Vec<ShellAction>,
     ) {
         if let Some(dev) = self.inputs_tab.selected_device.clone()
-            && let Some((owner, _)) = owner_of_device(&view.profiles, &dev)
+            && let Some((owner, _)) = owner_of_device(&view.input.profiles, &dev)
         {
             let (_, label) = dev.name_entry();
             actions.push(ShellAction::UnassignInputDevice {

@@ -42,13 +42,13 @@ impl ShellUi {
 
         // Preview the chosen In-Game HUD density live on the stage (defaulting to Compact when
         // In-Game HUD is Off so the Performance tab's Live View always displays rich metrics).
-        let stage_mode = match view.perf_hud {
+        let stage_mode = match view.perf.perf_hud {
             PerfHudMode::Off => PerfHudMode::Compact,
             other => other,
         };
-        let mon_count = view.monitor_count.max(1);
+        let mon_count = view.chrome.monitor_count.max(1);
         let active_mon = self.studio.active_monitor.min(mon_count - 1);
-        let mon_pills_right = stage_rect.left() + view.monitor_count as f32 * 38.0 + 18.0;
+        let mon_pills_right = stage_rect.left() + view.chrome.monitor_count as f32 * 38.0 + 18.0;
 
         let mut hovered_any_osd = false;
         let mut system_ribbon_top_y = stage_rect.top() + 10.0;
@@ -76,7 +76,7 @@ impl ShellUi {
 
             let margin = 8.0;
             // Offset top-left pane OSD below the M1/M2 switcher pills when multi-monitor is active.
-            let mon_off = if view.monitor_count > 1
+            let mon_off = if view.chrome.monitor_count > 1
                 && mapped.top() < stage_rect.top() + 34.0
                 && mapped.left() < mon_pills_right
             {
@@ -88,14 +88,15 @@ impl ShellUi {
             let max_w = (mapped.width() - margin * 2.0).max(80.0);
             let max_h = (mapped.height() - margin * 2.0 - mon_off).max(28.0);
             let pane_cap = view
+                .perf
                 .pane_fps_caps
                 .get(i)
                 .copied()
                 .flatten()
-                .unwrap_or(view.fps_cap);
+                .unwrap_or(view.perf.fps_cap);
             let target_fps = copy_target_fps(
                 pane_cap,
-                view.sync,
+                view.perf.sync,
                 if copy.monitor_hz >= 30 {
                     copy.monitor_hz
                 } else {
@@ -112,8 +113,8 @@ impl ShellUi {
                 copy,
                 target_fps,
                 stage_mode,
-                view.perf_hud_graph,
-                view.upscale,
+                view.perf.perf_hud_graph,
+                view.perf.upscale,
                 ease,
                 selected,
             );
