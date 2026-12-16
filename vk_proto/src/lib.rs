@@ -9,8 +9,11 @@
 //!   tables with non-poisoning overflow fallback shared by `vk_layer` and `hook_video`.
 //! - `vk_ffi`: shared `#[repr(C)]` Vulkan types, constants, PFN aliases, and compact raw
 //!   structs used by `vk_layer`, `hook_video`, and `launcher_gfx`.
+//! - `swapchain_lifecycle`: platform-independent virtual Vulkan swapchain lifecycle
+//!   state machine (slot ring, status transitions, extent/image-count clamping, acquire
+//!   driver, present barrier/batch orchestration, and teardown bookkeeping).
 //! - `vk_swapchain`: platform-independent virtual Vulkan swapchain eligibility, barrier
-//!   mask, `pNext` format-list, memory-type, image-copy, and round-robin slot-ring helpers.
+//!   mask, `pNext` format-list, memory-type, and image-copy helpers.
 //! - `vram`: fair-share VRAM budgeting and `VK_EXT_memory_budget` `pNext`-chain clamping
 //!   shared by `vk_layer` and `hook_video`.
 //!
@@ -19,6 +22,7 @@
 
 pub mod dmabuf;
 pub mod pace;
+pub mod swapchain_lifecycle;
 pub mod vk_dispatch;
 pub mod vk_ffi;
 pub mod vk_swapchain;

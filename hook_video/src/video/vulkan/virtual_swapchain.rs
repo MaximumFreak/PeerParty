@@ -16,18 +16,20 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use peerparty_protocol::frame_ring::SLOTS;
+use peerparty_vk_proto::swapchain_lifecycle::{
+    AcquireAttempt, AcquireDriver, CommandPoolBackend, PresentBarrierBackend, PresentSlotPlan,
+    SLOT_WAIT_CAP_MS, SwapchainExtent, SwapchainStatus, VirtualSwapchainCore,
+    capped_wait_timeout_ns, drive_acquire, should_allow_busy_fallback, submit_present_release,
+};
 use peerparty_vk_proto::vk_dispatch::{FAST_QUEUE_SLOTS, FastQueueFns, FastQueueSubmitTable};
 use peerparty_vk_proto::vk_ffi::{
     VK_SEMAPHORE_WAIT_ANY_BIT, VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
 };
 pub(super) use peerparty_vk_proto::vk_swapchain::is_virtual_swapchain_enabled;
 use peerparty_vk_proto::vk_swapchain::{
-    AcquireAttempt, AcquireDriver, CommandPoolBackend, PresentBarrierBackend,
-    PresentReleaseBarrier, PresentSlotPlan, PresentWaitStages, SLOT_WAIT_CAP_MS,
-    VirtualHandleAllocator, VirtualSwapchainCore, VirtualSwapchainGeometry, copy_swapchain_images,
-    drive_acquire, empty_signal_raw_submit_info, extract_virtual_image_params,
-    is_virtual_swapchain_eligible, submit_present_release,
-    virtual_image_usage as proto_virtual_image_usage,
+    PresentReleaseBarrier, PresentWaitStages, VirtualHandleAllocator, VirtualSwapchainGeometry,
+    copy_swapchain_images, empty_signal_raw_submit_info, extract_virtual_image_params,
+    is_virtual_swapchain_eligible, virtual_image_usage as proto_virtual_image_usage,
 };
 
 use super::super::capture::{self, D3d11Ring};
@@ -309,7 +311,12 @@ impl VirtualSwapchain {
             content_sem,
             release_sem,
             reported_epoch,
-            core: VirtualSwapchainCore::new(vk_images.clone(), usage, params.is_concurrent),
+            core: VirtualSwapchainCore::with_extent(
+                vk_images.clone(),
+                SwapchainExtent::new(info.width, info.height),
+                usage,
+                params.is_concurrent,
+            ),
         };
         world.virtual_swaps.insert(handle, vsc);
         sync_has_virtual_swapchain(world);
@@ -443,8 +450,7 @@ impl AcquireDriver for WinAcquireDriver {
         let live = capture::compositor_live();
         let generation = vsc.ring.generation;
         let released = vsc.ring.released();
-        let allow_busy_fallback =
-            timeout_ns > 0 && start.elapsed() >= Duration::from_millis(SLOT_WAIT_CAP_MS);
+        let allow_busy_fallback = should_allow_busy_fallback(timeout_ns, start.elapsed());
         if let Some(idx) = vsc.core.try_acquire(
             live && !allow_busy_fallback,
             |s| capture::is_slot_busy_for(generation, s, released),
@@ -502,11 +508,7 @@ impl AcquireDriver for WinAcquireDriver {
             && wait_ctx.release_sem != 0
             && let Some(wait_fn) = wait_ctx.wait_semaphores
         {
-            let wait_until = deadline.map_or(self.cap_deadline, |d| d.min(self.cap_deadline));
-            let rem_ns = wait_until
-                .saturating_duration_since(now)
-                .as_nanos()
-                .min(u128::from(u64::MAX)) as u64;
+            let rem_ns = capped_wait_timeout_ns(deadline, self.cap_deadline, now);
             if rem_ns > 0 {
                 self.reading_yields = 0;
                 let info = vkcapture::SemaphoreWaitInfo {
@@ -813,12 +815,15 @@ pub(super) fn present_slot(
     )
     .is_some();
 
-    {
+    let status = {
         let mut w = crate::sys::lock(&STATE.world);
         if let Some(vsc) = w.virtual_swaps.get_mut(&swapchain) {
             vsc.core.complete_present(slot_idx, submit_ok, true, false);
+            vsc.core.status()
+        } else {
+            SwapchainStatus::OutOfDate
         }
-    }
+    };
 
     if !submit_ok {
         crate::log_throttled!(3, |n| log!(
@@ -831,5 +836,8 @@ pub(super) fn present_slot(
         capture::publish(prep.generation, slot_idx, prep.ready);
     }
     let (_, _, done_sem) = prep.plan.cmd_entry;
-    (VK_SUCCESS, need_signal_sem.then_some(done_sem))
+    (
+        status.present_result(true),
+        need_signal_sem.then_some(done_sem),
+    )
 }

@@ -16,11 +16,14 @@ use std::time::Duration;
 use peerparty_vk_proto::dmabuf::{
     DmabufFrame, DmabufHostCaps, DmabufMsg, DmabufSurface, vk_color_space_to_dxgi,
 };
+use peerparty_vk_proto::swapchain_lifecycle::{
+    CommandPoolBackend, PresentBarrierBackend, PresentSlotPlan, SwapchainExtent, SwapchainStatus,
+    VirtualSwapchainCore, submit_present_release,
+};
 use peerparty_vk_proto::vk_swapchain::{
-    CommandPoolBackend, PresentBarrierBackend, PresentReleaseBarrier, PresentSlotPlan,
-    PresentWaitStages, SwapchainStatus, VirtualSwapchainCore, VirtualSwapchainGeometry,
+    PresentReleaseBarrier, PresentWaitStages, VirtualSwapchainGeometry,
     extract_virtual_image_params,
-    is_virtual_swapchain_eligible as is_proto_virtual_swapchain_eligible, submit_present_release,
+    is_virtual_swapchain_eligible as is_proto_virtual_swapchain_eligible,
     virtual_swapchain_format_pair,
 };
 pub(crate) use peerparty_vk_proto::vk_swapchain::{
@@ -294,7 +297,12 @@ impl VirtualSwapchain {
             force_linear,
             has_external_fence_fd: use_fence_fd,
             slots,
-            core: VirtualSwapchainCore::new(vk_images, orig.image_usage, params.is_concurrent),
+            core: VirtualSwapchainCore::with_extent(
+                vk_images,
+                SwapchainExtent::new(orig.image_extent.width, orig.image_extent.height),
+                orig.image_usage,
+                params.is_concurrent,
+            ),
         };
 
         if send_res.is_err() {
@@ -336,6 +344,7 @@ impl VirtualSwapchain {
         self.core.status()
     }
 
+    #[cfg(test)]
     pub(crate) fn is_suboptimal(&self) -> bool {
         self.core.is_suboptimal()
     }
