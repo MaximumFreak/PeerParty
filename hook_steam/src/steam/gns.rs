@@ -58,6 +58,7 @@ const CB_AUTH: i32 = 202;
 const CB_RELAY: i32 = 203;
 const CB_SESSION_REQUEST: i32 = 204;
 const CB_SESSION_FAILED: i32 = 205;
+const CONFIG_INT32: i32 = 1;
 const CONFIG_INT64: i32 = 2;
 const CONFIG_PTR: i32 = 5;
 const SCOPE_GLOBAL: i32 = 1;
@@ -400,8 +401,12 @@ unsafe fn read_create_opts(n: i32, opts: *const ConfigValue) -> CreateOpts {
     for o in &opts {
         if o.value == CB_STATUS && o.kind == CONFIG_PTR {
             out.status_cb = o.data as usize;
-        } else if o.value == CONFIG_USER_DATA && o.kind == CONFIG_INT64 {
-            out.user_data = Some(o.data as i64);
+        } else if o.value == CONFIG_USER_DATA {
+            if o.kind == CONFIG_INT64 {
+                out.user_data = Some(o.data as i64);
+            } else if o.kind == CONFIG_INT32 {
+                out.user_data = Some(i64::from(o.data as i32));
+            }
         }
     }
     out
@@ -1765,8 +1770,16 @@ vtable_group! {
                     }
                     _ => {}
                 }
-            } else if value == CONFIG_USER_DATA && (kind == CONFIG_INT64 || arg.is_null()) {
-                let v = (!arg.is_null()).then(|| unsafe { std::ptr::read_unaligned(arg as *const i64) });
+            } else if value == CONFIG_USER_DATA
+                && (kind == CONFIG_INT64 || kind == CONFIG_INT32 || arg.is_null())
+            {
+                let v = (!arg.is_null()).then(|| unsafe {
+                    if kind == CONFIG_INT32 {
+                        i64::from(std::ptr::read_unaligned(arg as *const i32))
+                    } else {
+                        std::ptr::read_unaligned(arg as *const i64)
+                    }
+                });
                 let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
                 let h = obj as u32;
                 match scope {
@@ -2794,6 +2807,29 @@ mod tests {
             1
         );
         assert_eq!(unsafe { get_user_data(0, hc) }, 9001);
+        // Int32 coercion matches Valve's AssignConfigValueTyped(int64*) (used by
+        // SetConnectionConfigValueInt32 / SetGlobalConfigValueInt32).
+        let updated_i32 = -42i32;
+        assert_eq!(
+            unsafe {
+                set_config_value(
+                    0,
+                    CONFIG_USER_DATA,
+                    SCOPE_CONNECTION,
+                    hc as isize,
+                    CONFIG_INT32,
+                    &updated_i32 as *const i32 as *const u8,
+                )
+            },
+            1
+        );
+        assert_eq!(unsafe { get_user_data(0, hc) }, -42);
+        let opt_i32 = ConfigValue {
+            value: CONFIG_USER_DATA,
+            kind: CONFIG_INT32,
+            data: (-7i32 as u32) as u64,
+        };
+        assert_eq!(unsafe { read_create_opts(1, &opt_i32) }.user_data, Some(-7));
         assert_eq!(
             unsafe {
                 set_config_value(
