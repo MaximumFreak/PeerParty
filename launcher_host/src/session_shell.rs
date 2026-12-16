@@ -19,6 +19,34 @@ impl ShellState {
         self.external_view_gen = self.external_view_gen.wrapping_add(1);
     }
 
+    /// Updates the cached `fast_sig` and bumps `external_view_gen` when external state changed.
+    pub(crate) fn sync_fast_sig(&mut self, sig: u64) {
+        if sig != self.last_fast_sig {
+            self.last_fast_sig = sig;
+            self.bump_external_view();
+        }
+    }
+
+    /// Retargets the Layout tab's active monitor and synchronizes the compositor stage preview.
+    pub(crate) fn retarget_layout_monitor(
+        &mut self,
+        target_mon: usize,
+        mon_count: usize,
+        compositor: Option<&mut CompositorWindow>,
+        instances: &[InstanceConn],
+    ) {
+        self.ui.studio.active_monitor = target_mon;
+        self.ui.studio.sync_selected_to_monitor(mon_count);
+        let host_mon = self.monitor.unwrap_or(0).min(mon_count.saturating_sub(1));
+        if let Some(c) = compositor {
+            c.set_stage_monitor_on(
+                host_mon,
+                (target_mon != host_mon).then_some(target_mon),
+                instances,
+            );
+        }
+    }
+
     pub(crate) fn is_active(&self) -> bool {
         self.ui.is_visible() || self.studio.active
     }
@@ -268,12 +296,7 @@ impl ShellState {
 
 /// Controller button glyph style for Layout Studio (honors the user's glyph setting).
 pub(super) fn studio_glyph_style(prefs: &Prefs, input: &mut InputHub) -> pad::Style {
-    match prefs.glyphs.as_str() {
-        "xbox" => pad::Style::Xbox,
-        "playstation" => pad::Style::PlayStation,
-        "nintendo" => pad::Style::Nintendo,
-        _ => input.pads().style,
-    }
+    shell_ui::resolve_glyph_style(&prefs.glyphs, input.pads().style)
 }
 
 /// Snapshot of combined controller buttons, triggers, right stick and style for Layout Studio.
@@ -463,20 +486,12 @@ pub(super) fn open_shell_on(
             tab == shell_ui::ShellTab::Layout && target_mon != host.shell.ui.studio.active_monitor;
         if host.shell.ui.tab == tab {
             if retarget_layout {
-                host.shell.ui.studio.active_monitor = target_mon;
-                host.shell.ui.studio.sync_selected_to_monitor(mon_count);
-                let host_mon = host
-                    .shell
-                    .monitor
-                    .unwrap_or(0)
-                    .min(mon_count.saturating_sub(1));
-                if let Some(c) = host.compositor.as_mut() {
-                    c.set_stage_monitor_on(
-                        host_mon,
-                        (target_mon != host_mon).then_some(target_mon),
-                        &host.instances,
-                    );
-                }
+                host.shell.retarget_layout_monitor(
+                    target_mon,
+                    mon_count,
+                    host.compositor.as_mut(),
+                    &host.instances,
+                );
                 host.shell.ui.mark_dirty();
                 peerparty_launcher_rt::logging::shell_note(&format!(
                     "shell: retargeted Layout tab to monitor {target_mon} via {why}"
@@ -497,20 +512,12 @@ pub(super) fn open_shell_on(
             ));
             host.shell.ui.tab = tab;
             if retarget_layout {
-                host.shell.ui.studio.active_monitor = target_mon;
-                host.shell.ui.studio.sync_selected_to_monitor(mon_count);
-                let host_mon = host
-                    .shell
-                    .monitor
-                    .unwrap_or(0)
-                    .min(mon_count.saturating_sub(1));
-                if let Some(c) = host.compositor.as_mut() {
-                    c.set_stage_monitor_on(
-                        host_mon,
-                        (target_mon != host_mon).then_some(target_mon),
-                        &host.instances,
-                    );
-                }
+                host.shell.retarget_layout_monitor(
+                    target_mon,
+                    mon_count,
+                    host.compositor.as_mut(),
+                    &host.instances,
+                );
             }
             host.shell.ui.mark_dirty();
         }
@@ -1017,13 +1024,19 @@ pub(super) fn build_studio_info(host: &SessionHost) -> StudioInfo {
     build_studio_info_for(host, bounds, monitor_count, zoomed, total)
 }
 
-/// Constructs the full `ShellSessionView` snapshot (called only when `prepare_tick`
-/// determines that UI/input state, `view_gen`, or `perf_gen` changed).
-fn build_shell_session_view(
-    host: &mut SessionHost,
-    mon_count: usize,
-) -> shell_ui::ShellSessionView {
-    let mut players = Vec::with_capacity(host.instances.len());
+fn refresh_kbm_devices_cache(routing: &mut InputRoutingState) {
+    input_hub::ensure_kbm_monitor();
+    if routing
+        .kbm_devices_at
+        .is_none_or(|at| at.elapsed() >= Duration::from_millis(80))
+    {
+        routing.kbm_devices_cache = input_hub::list_kbm_devices();
+        routing.kbm_devices_at = Some(Instant::now());
+    }
+}
+
+fn project_players_view(host: &SessionHost, total_players: usize) -> shell_ui::ShellPlayersView {
+    let mut players = Vec::with_capacity(total_players);
     for (i, inst) in host.instances.iter().enumerate() {
         let name = if !inst.state.me.is_empty() {
             inst.state.me.clone()
@@ -1090,28 +1103,30 @@ fn build_shell_session_view(
     let game = host.cur().state.clone();
     let copies: Vec<ui::GameState> = host.instances.iter().map(|i| i.state.clone()).collect();
     let focus_copy = (*host.focus).min(copies.len().saturating_sub(1));
-    let firewall = host.firewall.status.clone();
-    let fps_cap_u16 = match *host.perf.fps_cap {
-        peerparty_launcher_rt::launch_types::FpsCap::Fixed(n) => n,
-        _ => 0,
-    };
+    let gone_count = host.instances.iter().filter(|i| i.is_gone()).count();
+    shell_ui::ShellPlayersView {
+        game_name: host.lifecycle.game_title.clone(),
+        player_count: total_players.saturating_sub(gone_count).max(1),
+        total_players,
+        players,
+        invites,
+        game,
+        copies,
+        focus_copy,
+        firewall: host.firewall.status.clone(),
+        room_code: (!host.prefs.room.is_empty()).then(|| host.prefs.room.clone()),
+        closing: host.lifecycle.close.is_closing(),
+    }
+}
+
+fn project_input_view(host: &mut SessionHost, total_players: usize) -> shell_ui::ShellInputView {
     let (inputs_ready, profiles, kbm_devices, pad_devices, seated_pads) = if host.shell.ui.tab
         == shell_ui::ShellTab::Inputs
     {
-        input_hub::ensure_kbm_monitor();
-        if host
-            .input
-            .routing
-            .kbm_devices_at
-            .is_none_or(|at| at.elapsed() >= Duration::from_millis(80))
-        {
-            host.input.routing.kbm_devices_cache = input_hub::list_kbm_devices();
-            host.input.routing.kbm_devices_at = Some(Instant::now());
-        }
+        refresh_kbm_devices_cache(&mut host.input.routing);
         let seats = host.input.hub.pads().seat_info();
         let pad_devices = host.input.hub.pads().device_list_for_ui(true);
-        let total_slots = host.lifecycle.stagger.total_count.max(host.instances.len());
-        let seated = (0..total_slots)
+        let seated = (0..total_players)
             .map(|i| {
                 host.input
                     .routing
@@ -1144,16 +1159,7 @@ fn build_shell_session_view(
             seated,
         )
     } else if host.shell.ui.tab == shell_ui::ShellTab::Library && host.shell.ui.input_stage_open() {
-        input_hub::ensure_kbm_monitor();
-        if host
-            .input
-            .routing
-            .kbm_devices_at
-            .is_none_or(|at| at.elapsed() >= Duration::from_millis(80))
-        {
-            host.input.routing.kbm_devices_cache = input_hub::list_kbm_devices();
-            host.input.routing.kbm_devices_at = Some(Instant::now());
-        }
+        refresh_kbm_devices_cache(&mut host.input.routing);
         let pad_devices = host.input.hub.pads().device_list();
         (
             false,
@@ -1165,47 +1171,42 @@ fn build_shell_session_view(
     } else {
         (false, Vec::new(), Vec::new(), Vec::new(), Vec::new())
     };
-    let gone_count = host.instances.iter().filter(|i| i.is_gone()).count();
-    let total_players = host
-        .lifecycle
-        .stagger
-        .total_count
-        .max(host.instances.len())
-        .max(1);
-    let pane_render_scales: Vec<u8> = (0..total_players)
+    shell_ui::ShellInputView {
+        kbm_off: *host.input.routing.kbm_off,
+        kbm_player: (!*host.input.routing.kbm_off).then_some(*host.focus),
+        inputs_ready,
+        profiles,
+        kbm_devices,
+        pad_devices,
+        seated_pads,
+    }
+}
+
+fn project_perf_view(host: &SessionHost, total_players: usize) -> shell_ui::ShellPerfView {
+    let fps_cap = match *host.perf.fps_cap {
+        peerparty_launcher_rt::launch_types::FpsCap::Fixed(n) => n,
+        _ => 0,
+    };
+    let pane_render_scales = (0..total_players)
         .map(|i| {
             host.compositor
                 .as_ref()
                 .map_or(100, |c| c.pane_render_scale(i))
         })
         .collect();
-    let pane_scale_overrides: Vec<Option<u8>> = (0..total_players)
+    let pane_scale_overrides = (0..total_players)
         .map(|i| {
             host.compositor
                 .as_ref()
                 .and_then(|c| c.pane_render_scale_override(i))
         })
         .collect();
-    let pane_fps_caps: Vec<Option<u16>> = (0..total_players)
+    let pane_fps_caps = (0..total_players)
         .map(|i| host.perf.pane_fps_caps.get(i).copied().flatten())
         .collect();
-    let (audio_per_display, audio_sinks, player_audio_labels) =
-        platform::shell_audio_state(&host.audio, total_players);
-    shell_ui::ShellSessionView {
-        game_name: host.lifecycle.game_title.clone(),
-        player_count: total_players.saturating_sub(gone_count).max(1),
-        total_players,
-        players,
-        invites,
-        game,
-        copies,
-        focus_copy,
-        firewall,
-        room_code: (!host.prefs.room.is_empty()).then(|| host.prefs.room.clone()),
-        kbm_off: *host.input.routing.kbm_off,
-        kbm_player: (!*host.input.routing.kbm_off).then_some(*host.focus),
+    shell_ui::ShellPerfView {
         sync: host.perf.studio_sync(),
-        fps_cap: fps_cap_u16,
+        fps_cap,
         upscale: host
             .compositor
             .as_ref()
@@ -1224,13 +1225,18 @@ fn build_shell_session_view(
         priority_boost: *host.perf.priority_boost,
         perf_hud: perf::PerfHudMode::from_pref(&host.prefs.perf_hud),
         perf_hud_graph: host.prefs.perf_hud_graph,
+    }
+}
+
+fn project_chrome_view(
+    host: &SessionHost,
+    mon_count: usize,
+    total_players: usize,
+) -> shell_ui::ShellChromeView {
+    let (audio_per_display, audio_sinks, player_audio_labels) =
+        platform::shell_audio_state(&host.audio, total_players);
+    shell_ui::ShellChromeView {
         monitor_count: mon_count,
-        closing: host.lifecycle.close.is_closing(),
-        inputs_ready,
-        profiles,
-        kbm_devices,
-        pad_devices,
-        seated_pads,
         overlay_hint: host
             .overlay
             .overlay_toast_hint(
@@ -1243,6 +1249,26 @@ fn build_shell_session_view(
         audio_per_display,
         audio_sinks,
         player_audio_labels,
+    }
+}
+
+/// Constructs the full `ShellSessionView` snapshot (called only when `prepare_tick`
+/// determines that UI/input state, `view_gen`, or `perf_gen` changed).
+fn build_shell_session_view(
+    host: &mut SessionHost,
+    mon_count: usize,
+) -> shell_ui::ShellSessionView {
+    let total_players = host
+        .lifecycle
+        .stagger
+        .total_count
+        .max(host.instances.len())
+        .max(1);
+    shell_ui::ShellSessionView {
+        session: project_players_view(host, total_players),
+        input: project_input_view(host, total_players),
+        perf: project_perf_view(host, total_players),
+        chrome: project_chrome_view(host, mon_count, total_players),
     }
 }
 
@@ -1314,10 +1340,7 @@ pub(super) fn frame_shell_inner(
         &host.input.pads,
         &mut host.input.hub,
     );
-    if fast_sig != host.shell.last_fast_sig {
-        host.shell.last_fast_sig = fast_sig;
-        host.shell.bump_external_view();
-    }
+    host.shell.sync_fast_sig(fast_sig);
     let view_gen = host.view_gen();
     let pad = host.shell_pad(shell_mon);
     let use_gpu = host

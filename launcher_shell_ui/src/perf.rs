@@ -351,11 +351,11 @@ impl ShellUi {
                     ui.add_space(6.0);
 
                     for c in &perf.copies {
-                        let pane_cap = view.pane_fps_caps.get(c.index).copied().flatten();
-                        let eff_cap = pane_cap.unwrap_or(view.fps_cap);
+                        let pane_cap = view.perf.pane_fps_caps.get(c.index).copied().flatten();
+                        let eff_cap = pane_cap.unwrap_or(view.perf.fps_cap);
                         let target_fps = copy_target_fps(
                             eff_cap,
-                            view.sync,
+                            view.perf.sync,
                             if c.monitor_hz >= 30 {
                                 c.monitor_hz
                             } else {
@@ -378,10 +378,15 @@ impl ShellUi {
         actions: &mut Vec<ShellAction>,
     ) {
         ui.push_id(("perf-player", c.index), |ui| {
-            let pane_cap = view.pane_fps_caps.get(c.index).copied().flatten();
+            let pane_cap = view.perf.pane_fps_caps.get(c.index).copied().flatten();
             let col = PLAYER_COLORS[c.index % PLAYER_COLORS.len()];
             let selected = self.perf_tab.selected_pane == Some(c.index);
-            let scale_ov = view.pane_scale_overrides.get(c.index).copied().flatten();
+            let scale_ov = view
+                .perf
+                .pane_scale_overrides
+                .get(c.index)
+                .copied()
+                .flatten();
             let has_custom = scale_ov.is_some() || pane_cap.is_some();
 
             let card_stroke = if selected {
@@ -581,7 +586,7 @@ impl ShellUi {
                             ("1/3", StudioSync::Third),
                             (t!("common.off"), StudioSync::Off),
                         ] {
-                            if shell_chrome::pill_button(ui, lbl, view.sync == mode) {
+                            if shell_chrome::pill_button(ui, lbl, view.perf.sync == mode) {
                                 actions.push(ShellAction::SetSync(mode));
                             }
                         }
@@ -602,7 +607,7 @@ impl ShellUi {
                             ("90", 90),
                             ("120", 120),
                         ] {
-                            if shell_chrome::pill_button(ui, lbl, view.fps_cap == cap) {
+                            if shell_chrome::pill_button(ui, lbl, view.perf.fps_cap == cap) {
                                 actions.push(ShellAction::SetFpsCap(cap));
                             }
                         }
@@ -614,12 +619,13 @@ impl ShellUi {
                                 .font(theme::font(11.5))
                                 .color(TEXT2),
                         );
-                        let any_override = view.pane_scale_overrides.iter().any(Option::is_some);
+                        let any_override =
+                            view.perf.pane_scale_overrides.iter().any(Option::is_some);
                         let auto_val = peerparty_protocol::session::RENDER_SCALE_AUTO;
                         if shell_chrome::pill_button(
                             ui,
                             t!("shell.fps_auto"),
-                            !any_override && view.render_scale == auto_val,
+                            !any_override && view.perf.render_scale == auto_val,
                         ) {
                             actions.push(ShellAction::SetRenderScale(auto_val));
                         }
@@ -627,21 +633,21 @@ impl ShellUi {
                             if shell_chrome::pill_button(
                                 ui,
                                 &format!("{pct}%"),
-                                !any_override && view.render_scale == pct,
+                                !any_override && view.perf.render_scale == pct,
                             ) {
                                 actions.push(ShellAction::SetRenderScale(pct));
                             }
                         }
                         if shell_chrome::pill_button(
                             ui,
-                            if view.upscale {
+                            if view.perf.upscale {
                                 t!("shell.cas_on")
                             } else {
                                 t!("shell.cas_off")
                             },
-                            view.upscale,
+                            view.perf.upscale,
                         ) {
-                            actions.push(ShellAction::SetUpscale(!view.upscale));
+                            actions.push(ShellAction::SetUpscale(!view.perf.upscale));
                         }
                     });
                     ui.add_space(3.0);
@@ -794,12 +800,12 @@ fn draw_perf_player_tune_controls(
                     .font(theme::font(11.0))
                     .color(TEXT2),
             );
-            let eff_global = if view.render_scale == peerparty_protocol::session::RENDER_SCALE_AUTO
-            {
-                c.render_scale
-            } else {
-                view.render_scale
-            };
+            let eff_global =
+                if view.perf.render_scale == peerparty_protocol::session::RENDER_SCALE_AUTO {
+                    c.render_scale
+                } else {
+                    view.perf.render_scale
+                };
             let auto_lbl = format!("{} ({}%)", t!("shell.fps_auto"), eff_global);
             if shell_chrome::pill_button(ui, &auto_lbl, scale_ov.is_none()) {
                 actions.push(ShellAction::SetPaneRenderScale {
@@ -853,8 +859,8 @@ fn draw_perf_hardware_card(
             Some(Icon::Settings),
             |ui| {
                 // Share GPU memory budget (Restart required!)
-                let mut vram_on = view.vram_budget_saved;
-                let vram_pending = view.vram_budget_saved != view.vram_budget_at_launch;
+                let mut vram_on = view.perf.vram_budget_saved;
+                let vram_pending = view.perf.vram_budget_saved != view.perf.vram_budget_at_launch;
                 widgets::action_row(
                     ui,
                     |ui| {
@@ -892,8 +898,8 @@ fn draw_perf_hardware_card(
                 ui.add_space(6.0);
 
                 // Balance CPU cores (Affinity applies LIVE; worker thread scaling applies on Restart!)
-                let mut cpu_on = view.cpu_balance_live;
-                let cpu_pending = view.cpu_balance_live != view.cpu_balance_at_launch;
+                let mut cpu_on = view.perf.cpu_balance_live;
+                let cpu_pending = view.perf.cpu_balance_live != view.perf.cpu_balance_at_launch;
                 widgets::action_row(
                     ui,
                     |ui| {
@@ -931,7 +937,7 @@ fn draw_perf_hardware_card(
                 ui.add_space(6.0);
 
                 // Boost game process priority & disable Windows background EcoQoS throttling (100% Live!)
-                let mut boost_on = view.priority_boost;
+                let mut boost_on = view.perf.priority_boost;
                 widgets::action_row(
                     ui,
                     |ui| {
@@ -975,13 +981,13 @@ fn draw_perf_hud_card(ui: &mut egui::Ui, view: &ShellSessionView, actions: &mut 
                         .color(TEXT2),
                 );
                 for mode in PerfHudMode::ALL {
-                    if shell_chrome::pill_button(ui, mode.label(), view.perf_hud == mode) {
+                    if shell_chrome::pill_button(ui, mode.label(), view.perf.perf_hud == mode) {
                         actions.push(ShellAction::SetPerfHudMode(mode));
                     }
                 }
             });
             ui.add_space(5.0);
-            let mut show_graph = view.perf_hud_graph;
+            let mut show_graph = view.perf.perf_hud_graph;
             widgets::action_row(
                 ui,
                 |ui| {

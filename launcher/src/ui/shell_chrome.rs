@@ -6,7 +6,7 @@ pub use peerparty_launcher_ui_kit::shell_chrome::*;
 
 #[cfg(windows)]
 use eframe::egui::{
-    self, Color32, CornerRadius, Margin, Rect, RichText, Sense, Stroke, StrokeKind, pos2, vec2,
+    self, Color32, CornerRadius, Margin, Rect, RichText, Sense, Stroke, pos2, vec2,
 };
 
 #[cfg(windows)]
@@ -198,66 +198,24 @@ pub fn draw_launching_shell(
             if mapped.width() < 24.0 || mapped.height() < 16.0 {
                 continue;
             }
-            let card = mapped.shrink(2.0);
-            let fill = Color32::from_rgba_unmultiplied(16, 20, 30, 238);
-            bg_p.rect_filled(card, 6.0, fill);
-            bg_p.rect_stroke(
-                card,
-                6.0,
-                Stroke::new(1.0, theme::line()),
-                StrokeKind::Inside,
-            );
             let waiting = staggered && i > 0;
             let (lbl, col) = if waiting {
                 (t!("shell.pane_waiting", n = i + 1), TEXT3)
             } else {
                 (t!("shell.pane_starting", n = i + 1), TEXT2)
             };
-            let max_w = (card.width() - 16.0).max(20.0);
-            let mut font_px = (card.height() * 0.065).clamp(10.0, 15.0);
-            let mut gal = bg_p.layout_no_wrap(lbl.clone(), theme::strong(font_px), col);
-            if gal.size().x > max_w {
-                font_px = (font_px * (max_w / gal.size().x.max(1.0))).clamp(9.0, 15.0);
-                gal = bg_p.layout(lbl, theme::strong(font_px), col, max_w);
-            }
-            let clipped = bg_p.with_clip_rect(card);
-            clipped.galley(card.center() - gal.size() * 0.5, gal, col);
+            crate::host::shell_ui::paint_stage_placeholder_card(&bg_p, mapped, lbl, col, 1.0);
         }
     }
-    bg_p.rect_stroke(
-        stage.expand(4.0),
-        CornerRadius::same(13),
-        Stroke::new(3.0, ACCENT.gamma_multiply(0.18)),
-        StrokeKind::Outside,
-    );
-    bg_p.rect_stroke(
-        stage.expand(1.5),
-        CornerRadius::same(10),
-        Stroke::new(1.8, ACCENT.gamma_multiply(0.62)),
-        StrokeKind::Outside,
-    );
+    crate::host::shell_ui::paint_stage_bezel(&bg_p, stage, 1.0);
     if stage.width() > 180.0 {
-        let pill_bg = Color32::from_rgba_unmultiplied(18, 22, 32, 238);
         let lbl = t!(
             "shell.starting_players",
             game = game_name,
             live = 0,
             total = count
         );
-        let gal = bg_p.layout_no_wrap(lbl, theme::strong(12.5), TEXT);
-        let pr = Rect::from_center_size(
-            pos2(stage.center().x, stage.bottom() - 28.0),
-            gal.size() + vec2(28.0, 16.0),
-        );
-        fx::shadow(&bg_p, pr, 10.0, 18, 6, 110);
-        bg_p.rect_filled(pr, 10.0, pill_bg);
-        let top_hi = Rect::from_min_size(
-            pr.min + vec2(10.0, 1.0),
-            vec2((pr.width() - 20.0).max(0.0), 1.0),
-        );
-        bg_p.rect_filled(top_hi, 0.5, Color32::from_white_alpha(26));
-        bg_p.rect_stroke(pr, 10.0, Stroke::new(1.2, ACCENT), StrokeKind::Inside);
-        bg_p.galley(pr.center() - gal.size() * 0.5, gal, TEXT);
+        crate::host::shell_ui::paint_stage_status_pill(&bg_p, stage, lbl, ACCENT, 1.2, 1.0);
     }
 
     // 3. Matching right-side Players panel (identical width, outer ScrollArea, spacing,

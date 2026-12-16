@@ -111,19 +111,25 @@ impl ShellTab {
     pub fn is_session_only(self) -> bool {
         matches!(self, Self::Layout | Self::Inputs | Self::Performance)
     }
+}
 
-    pub fn tabs(_has_library: bool) -> &'static [ShellTab] {
-        &Self::ALL
+/// Resolves the controller button glyph style, honoring the user's `prefs.glyphs`
+/// override before falling back to the auto-detected `detected` controller style.
+pub fn resolve_glyph_style(
+    pref: &str,
+    detected: peerparty_launcher_input::pad::Style,
+) -> peerparty_launcher_input::pad::Style {
+    match pref {
+        "xbox" => peerparty_launcher_input::pad::Style::Xbox,
+        "playstation" => peerparty_launcher_input::pad::Style::PlayStation,
+        "nintendo" => peerparty_launcher_input::pad::Style::Nintendo,
+        _ => detected,
     }
 }
 
-/// Snapshot of live session state displayed across the unified shell tabs.
+/// Session identity, local players, peer/lobby state, invites, and firewall alerts.
 #[derive(Clone, Debug, Default, PartialEq)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "read-only UI snapshot of orthogonal session toggles"
-)]
-pub struct ShellSessionView {
+pub struct ShellPlayersView {
     pub game_name: String,
     pub player_count: usize,
     pub total_players: usize,
@@ -134,8 +140,24 @@ pub struct ShellSessionView {
     pub focus_copy: usize,
     pub firewall: Option<ui::Firewall>,
     pub room_code: Option<String>,
+    pub closing: bool,
+}
+
+/// Live input routing profiles, connected KB/M and controller hardware, and seated pad labels.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ShellInputView {
     pub kbm_off: bool,
     pub kbm_player: Option<usize>,
+    pub inputs_ready: bool,
+    pub profiles: Vec<InstanceInputs>,
+    pub kbm_devices: Vec<KbmDeviceInfo>,
+    pub pad_devices: Vec<DeviceInfo>,
+    pub seated_pads: Vec<Vec<String>>,
+}
+
+/// Frame pacing, resolution scaling, per-pane overrides, performance toggles, and HUD settings.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ShellPerfView {
     pub sync: StudioSync,
     pub fps_cap: u16,
     pub upscale: bool,
@@ -150,13 +172,12 @@ pub struct ShellSessionView {
     pub priority_boost: bool,
     pub perf_hud: PerfHudMode,
     pub perf_hud_graph: bool,
+}
+
+/// Display topology, overlay hint text, and per-display/per-player audio routing state.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ShellChromeView {
     pub monitor_count: usize,
-    pub closing: bool,
-    pub inputs_ready: bool,
-    pub profiles: Vec<InstanceInputs>,
-    pub kbm_devices: Vec<KbmDeviceInfo>,
-    pub pad_devices: Vec<DeviceInfo>,
-    pub seated_pads: Vec<Vec<String>>,
     /// Active button combo / hotkey hint for opening the in-game PeerParty menu.
     pub overlay_hint: String,
     /// Whether per-display audio routing is currently enabled (Linux/SteamOS).
@@ -165,14 +186,24 @@ pub struct ShellSessionView {
     /// Selectable PipeWire audio outputs for per-player override (Linux/SteamOS).
     #[cfg_attr(not(unix), allow(dead_code))]
     pub audio_sinks: Vec<peerparty_launcher_sys::audio::AudioSinkOption>,
-    /// Compact active audio output labels parallel to `players` (Linux/SteamOS).
+    /// Compact active audio output labels parallel to `session.players` (Linux/SteamOS).
     #[cfg_attr(not(unix), allow(dead_code))]
     pub player_audio_labels: Vec<String>,
 }
 
+/// Snapshot of live session state displayed across the unified shell tabs,
+/// decomposed into domain-scoped sub-views.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ShellSessionView {
+    pub session: ShellPlayersView,
+    pub input: ShellInputView,
+    pub perf: ShellPerfView,
+    pub chrome: ShellChromeView,
+}
+
 impl ShellSessionView {
     pub fn copy_state(&self, idx: usize) -> &ui::GameState {
-        self.copies.get(idx).unwrap_or(&self.game)
+        self.session.copies.get(idx).unwrap_or(&self.session.game)
     }
 
     pub fn has_alerts(&self) -> bool {
@@ -181,7 +212,9 @@ impl ShellSessionView {
                 || g.other_version > 0
                 || !g.layers_off.is_empty()
         };
-        self.firewall.is_some() || game_alert(&self.game) || self.copies.iter().any(game_alert)
+        self.session.firewall.is_some()
+            || game_alert(&self.session.game)
+            || self.session.copies.iter().any(game_alert)
     }
 }
 

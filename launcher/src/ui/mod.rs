@@ -13,12 +13,13 @@ mod tests;
 
 pub(crate) use backend_impl::backend;
 pub use peerparty_launcher_rt::store;
-#[allow(unused_imports)]
+pub(crate) use peerparty_launcher_shell_ui::IdleShellUi;
+#[cfg(windows)]
+pub(crate) use peerparty_launcher_shell_ui::SwitchGameRequest;
+#[cfg(windows)]
 pub(crate) use peerparty_launcher_shell_ui::desktop::DesktopState;
-#[allow(unused_imports)]
+#[cfg(any(not(windows), test))]
 pub use peerparty_launcher_shell_ui::desktop::{DEFAULT_WINDOW_SIZE, MIN_WINDOW_SIZE};
-#[allow(unused_imports)]
-pub(crate) use peerparty_launcher_shell_ui::{IdleShellUi, SnackTone, SwitchGameRequest};
 pub use peerparty_launcher_ui_kit::theme;
 
 #[cfg(not(windows))]

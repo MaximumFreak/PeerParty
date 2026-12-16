@@ -69,16 +69,25 @@ fn shell_ui_renders_all_six_unified_tabs_and_animates_open_close() {
         pictures: vec![None],
     };
     let view = ShellSessionView {
-        game_name: "Test Co-op".into(),
-        player_count: 2,
-        monitor_count: 2,
-        render_scale: 100,
-        upscale: true,
+        session: ShellPlayersView {
+            game_name: "Test Co-op".into(),
+            player_count: 2,
+            ..Default::default()
+        },
+        perf: ShellPerfView {
+            render_scale: 100,
+            upscale: true,
+            ..Default::default()
+        },
+        chrome: ShellChromeView {
+            monitor_count: 2,
+            ..Default::default()
+        },
         ..Default::default()
     };
     let perf = PerfSnapshot::default();
-    assert_eq!(ShellTab::tabs(true).len(), 6);
-    for &tab in ShellTab::tabs(true) {
+    assert_eq!(ShellTab::ALL.len(), 6);
+    for tab in ShellTab::ALL {
         shell.tab = tab;
         let (_, layer, stage_px) = shell.tick(
             (1920, 1080),
@@ -158,55 +167,64 @@ fn players_tab_renders_live_session_overlay_features_and_room_settings() {
     }));
     game.voice_in_use = true;
     let view = ShellSessionView {
-        game_name: "Starlight Co-op".into(),
-        player_count: 2,
-        total_players: 2,
-        players: vec![
-            ShellPlayerRow {
-                index: 0,
-                name: "Alice".into(),
-                gone: false,
-                visual_state: PaneVisualState::GpuLive,
-                muted: false,
-                zoomed: false,
-                pad_pressed: false,
-            },
-            ShellPlayerRow {
-                index: 1,
-                name: "Bob".into(),
-                gone: false,
-                visual_state: PaneVisualState::Starting,
-                muted: true,
-                zoomed: false,
-                pad_pressed: false,
-            },
-        ],
-        invites: vec![
-            ShellInviteRow {
-                copy_idx: 0,
-                seq: 1,
-                from: "lan1".into(),
-                name: "Casey".into(),
-                kind: "invited you".into(),
-                code: String::new(),
-            },
-            ShellInviteRow {
-                copy_idx: 1,
-                seq: 2,
-                from: "pub1".into(),
-                name: "Morgan".into(),
-                kind: String::new(),
-                code: "XY77".into(),
-            },
-        ],
-        game,
-        firewall: Some(peerparty_launcher_overlay::Firewall {
-            title: "Windows Firewall blocks game.exe".into(),
-            detail: "Other players can't connect to you.".into(),
-        }),
-        monitor_count: 1,
-        render_scale: 100,
-        upscale: true,
+        session: ShellPlayersView {
+            game_name: "Starlight Co-op".into(),
+            player_count: 2,
+            total_players: 2,
+            players: vec![
+                ShellPlayerRow {
+                    index: 0,
+                    name: "Alice".into(),
+                    gone: false,
+                    visual_state: PaneVisualState::GpuLive,
+                    muted: false,
+                    zoomed: false,
+                    pad_pressed: false,
+                },
+                ShellPlayerRow {
+                    index: 1,
+                    name: "Bob".into(),
+                    gone: false,
+                    visual_state: PaneVisualState::Starting,
+                    muted: true,
+                    zoomed: false,
+                    pad_pressed: false,
+                },
+            ],
+            invites: vec![
+                ShellInviteRow {
+                    copy_idx: 0,
+                    seq: 1,
+                    from: "lan1".into(),
+                    name: "Casey".into(),
+                    kind: "invited you".into(),
+                    code: String::new(),
+                },
+                ShellInviteRow {
+                    copy_idx: 1,
+                    seq: 2,
+                    from: "pub1".into(),
+                    name: "Morgan".into(),
+                    kind: String::new(),
+                    code: "XY77".into(),
+                },
+            ],
+            game,
+            firewall: Some(peerparty_launcher_overlay::Firewall {
+                title: "Windows Firewall blocks game.exe".into(),
+                detail: "Other players can't connect to you.".into(),
+            }),
+            ..Default::default()
+        },
+        perf: ShellPerfView {
+            render_scale: 100,
+            upscale: true,
+            ..Default::default()
+        },
+        chrome: ShellChromeView {
+            monitor_count: 1,
+            ..Default::default()
+        },
         ..Default::default()
     };
     assert!(view.has_alerts());
@@ -286,35 +304,44 @@ fn players_tab_command_centre_deduplicates_local_peers_and_tracks_multi_copy_ale
     }));
     copy1.other_version = 1;
     let view = ShellSessionView {
-        game_name: "Test Co-op".into(),
-        player_count: 2,
-        total_players: 2,
-        focus_copy: 1,
-        players: vec![
-            ShellPlayerRow {
-                index: 0,
-                name: "Timber".into(),
-                gone: false,
-                visual_state: PaneVisualState::GpuLive,
-                muted: false,
-                zoomed: false,
-                pad_pressed: false,
-            },
-            ShellPlayerRow {
-                index: 1,
-                name: "Timber2".into(),
-                gone: false,
-                visual_state: PaneVisualState::GpuLive,
-                muted: false,
-                zoomed: false,
-                pad_pressed: false,
-            },
-        ],
-        game: copy0.clone(),
-        copies: vec![copy0, copy1],
-        monitor_count: 1,
-        render_scale: 100,
-        upscale: true,
+        session: ShellPlayersView {
+            game_name: "Test Co-op".into(),
+            player_count: 2,
+            total_players: 2,
+            focus_copy: 1,
+            players: vec![
+                ShellPlayerRow {
+                    index: 0,
+                    name: "Timber".into(),
+                    gone: false,
+                    visual_state: PaneVisualState::GpuLive,
+                    muted: false,
+                    zoomed: false,
+                    pad_pressed: false,
+                },
+                ShellPlayerRow {
+                    index: 1,
+                    name: "Timber2".into(),
+                    gone: false,
+                    visual_state: PaneVisualState::GpuLive,
+                    muted: false,
+                    zoomed: false,
+                    pad_pressed: false,
+                },
+            ],
+            game: copy0.clone(),
+            copies: vec![copy0, copy1],
+            ..Default::default()
+        },
+        perf: ShellPerfView {
+            render_scale: 100,
+            upscale: true,
+            ..Default::default()
+        },
+        chrome: ShellChromeView {
+            monitor_count: 1,
+            ..Default::default()
+        },
         ..Default::default()
     };
     assert!(
@@ -377,12 +404,21 @@ fn launch_mode_starts_framed_on_players_tab_and_cancels_auto_zoom_on_tab_switch(
         pictures: vec![None],
     };
     let view = ShellSessionView {
-        game_name: "Test Co-op".into(),
-        player_count: 2,
-        total_players: 2,
-        monitor_count: 1,
-        render_scale: 100,
-        upscale: true,
+        session: ShellPlayersView {
+            game_name: "Test Co-op".into(),
+            player_count: 2,
+            total_players: 2,
+            ..Default::default()
+        },
+        perf: ShellPerfView {
+            render_scale: 100,
+            upscale: true,
+            ..Default::default()
+        },
+        chrome: ShellChromeView {
+            monitor_count: 1,
+            ..Default::default()
+        },
         ..Default::default()
     };
     let perf = PerfSnapshot::default();
@@ -433,12 +469,21 @@ fn unfocused_shell_ignores_input_and_syncs_cursor_on_return() {
         pictures: vec![None],
     };
     let view = ShellSessionView {
-        game_name: "Test Co-op".into(),
-        player_count: 2,
-        total_players: 2,
-        monitor_count: 1,
-        render_scale: 100,
-        upscale: true,
+        session: ShellPlayersView {
+            game_name: "Test Co-op".into(),
+            player_count: 2,
+            total_players: 2,
+            ..Default::default()
+        },
+        perf: ShellPerfView {
+            render_scale: 100,
+            upscale: true,
+            ..Default::default()
+        },
+        chrome: ShellChromeView {
+            monitor_count: 1,
+            ..Default::default()
+        },
         ..Default::default()
     };
     let perf = PerfSnapshot::default();
@@ -559,64 +604,75 @@ fn sample_inputs_view() -> (Vec<PaneSlot>, StudioInfo, ShellSessionView) {
         pictures: vec![None, None],
     };
     let view = ShellSessionView {
-        game_name: "Starlight Co-op".into(),
-        player_count: 2,
-        total_players: 2,
-        monitor_count: 1,
-        render_scale: 100,
-        upscale: true,
-        inputs_ready: true,
-        players: vec![
-            ShellPlayerRow {
-                index: 0,
-                name: "Alice".into(),
-                gone: false,
-                visual_state: PaneVisualState::GpuLive,
-                muted: false,
-                zoomed: false,
-                pad_pressed: false,
-            },
-            ShellPlayerRow {
-                index: 1,
-                name: "Bob".into(),
-                gone: false,
-                visual_state: PaneVisualState::GpuLive,
-                muted: false,
-                zoomed: false,
-                pad_pressed: false,
-            },
-        ],
-        profiles: vec![InstanceInputs::auto(), InstanceInputs::auto()],
-        kbm_devices: vec![
-            KbmDeviceInfo {
-                key: 0x1111,
-                token: "kb:0000000000001111".into(),
-                kind: KbmKind::Keyboard,
-                label: "Mechanical Keyboard".into(),
-                badge: "USB".into(),
-                active: true,
-                last_activity: "W".into(),
-            },
-            KbmDeviceInfo {
-                key: 0x2222,
-                token: "mouse:0000000000002222".into(),
-                kind: KbmKind::Mouse,
-                label: "Optical Mouse".into(),
-                badge: "USB".into(),
+        session: ShellPlayersView {
+            game_name: "Starlight Co-op".into(),
+            player_count: 2,
+            total_players: 2,
+            players: vec![
+                ShellPlayerRow {
+                    index: 0,
+                    name: "Alice".into(),
+                    gone: false,
+                    visual_state: PaneVisualState::GpuLive,
+                    muted: false,
+                    zoomed: false,
+                    pad_pressed: false,
+                },
+                ShellPlayerRow {
+                    index: 1,
+                    name: "Bob".into(),
+                    gone: false,
+                    visual_state: PaneVisualState::GpuLive,
+                    muted: false,
+                    zoomed: false,
+                    pad_pressed: false,
+                },
+            ],
+            ..Default::default()
+        },
+        input: ShellInputView {
+            inputs_ready: true,
+            profiles: vec![InstanceInputs::auto(), InstanceInputs::auto()],
+            kbm_devices: vec![
+                KbmDeviceInfo {
+                    key: 0x1111,
+                    token: "kb:0000000000001111".into(),
+                    kind: KbmKind::Keyboard,
+                    label: "Mechanical Keyboard".into(),
+                    badge: "USB".into(),
+                    active: true,
+                    last_activity: "W".into(),
+                },
+                KbmDeviceInfo {
+                    key: 0x2222,
+                    token: "mouse:0000000000002222".into(),
+                    kind: KbmKind::Mouse,
+                    label: "Optical Mouse".into(),
+                    badge: "USB".into(),
+                    active: false,
+                    last_activity: String::new(),
+                },
+            ],
+            pad_devices: vec![DeviceInfo {
+                id: "xinput:0".into(),
+                label: "Wireless Gamepad #1".into(),
+                badge: "XInput #1".into(),
+                kind: peerparty_launcher_input::pad::DeviceKind::Gamepad,
+                style: Style::Xbox,
                 active: false,
-                last_activity: String::new(),
-            },
-        ],
-        pad_devices: vec![DeviceInfo {
-            id: "xinput:0".into(),
-            label: "Wireless Gamepad #1".into(),
-            badge: "XInput #1".into(),
-            kind: peerparty_launcher_input::pad::DeviceKind::Gamepad,
-            style: Style::Xbox,
-            active: false,
-        }],
-        seated_pads: vec![vec![], vec!["Wireless Gamepad #1".into()]],
-        ..Default::default()
+            }],
+            seated_pads: vec![vec![], vec!["Wireless Gamepad #1".into()]],
+            ..Default::default()
+        },
+        perf: ShellPerfView {
+            render_scale: 100,
+            upscale: true,
+            ..Default::default()
+        },
+        chrome: ShellChromeView {
+            monitor_count: 1,
+            ..Default::default()
+        },
     };
     (slots, info, view)
 }
@@ -1097,7 +1153,7 @@ fn inputs_tab_quick_assign_pills_toggle_assign_and_unassign() {
     );
 
     // Apply assignment to view and click P1 pill again -> emits UnassignInputDevice { target: 0 }.
-    peerparty_launcher_input::stage::assign_device_to_instance(&mut view.profiles, 0, &kb);
+    peerparty_launcher_input::stage::assign_device_to_instance(&mut view.input.profiles, 0, &kb);
     actions.clear();
     click_at(&mut shell, &view, p1_rect.center(), 1.6, &mut actions);
     assert!(
@@ -1569,9 +1625,15 @@ fn off_monitor_esc_does_not_dismiss_shell_ui() {
         pictures: vec![None],
     };
     let view = ShellSessionView {
-        game_name: "Test Co-op".into(),
-        player_count: 2,
-        monitor_count: 2,
+        session: ShellPlayersView {
+            game_name: "Test Co-op".into(),
+            player_count: 2,
+            ..Default::default()
+        },
+        chrome: ShellChromeView {
+            monitor_count: 2,
+            ..Default::default()
+        },
         ..Default::default()
     };
     let perf = PerfSnapshot::default();
@@ -1709,9 +1771,15 @@ fn off_monitor_modifiers_and_tab_do_not_leak_into_shell_ui() {
         pictures: vec![None],
     };
     let view = ShellSessionView {
-        game_name: "Test Co-op".into(),
-        player_count: 2,
-        monitor_count: 2,
+        session: ShellPlayersView {
+            game_name: "Test Co-op".into(),
+            player_count: 2,
+            ..Default::default()
+        },
+        chrome: ShellChromeView {
+            monitor_count: 2,
+            ..Default::default()
+        },
         ..Default::default()
     };
     let perf = PerfSnapshot::default();
@@ -1792,22 +1860,31 @@ fn performance_tab_renders_live_stage_osd_and_per_player_controls() {
         pictures: vec![Some((960, 1080)), Some((960, 1080))],
     };
     let view = ShellSessionView {
-        game_name: "Split Test".into(),
-        player_count: 2,
-        total_players: 2,
-        render_scale: 85,
-        pane_render_scales: vec![100, 75],
-        pane_scale_overrides: vec![Some(100), Some(75)],
-        pane_fps_caps: vec![None, Some(60)],
-        vram_budget_at_launch: true,
-        vram_budget_saved: false,
-        cpu_balance_at_launch: true,
-        cpu_balance_live: true,
-        priority_boost: true,
-        perf_hud: PerfHudMode::Full,
-        perf_hud_graph: true,
-        upscale: true,
-        monitor_count: 1,
+        session: ShellPlayersView {
+            game_name: "Split Test".into(),
+            player_count: 2,
+            total_players: 2,
+            ..Default::default()
+        },
+        perf: ShellPerfView {
+            render_scale: 85,
+            pane_render_scales: vec![100, 75],
+            pane_scale_overrides: vec![Some(100), Some(75)],
+            pane_fps_caps: vec![None, Some(60)],
+            vram_budget_at_launch: true,
+            vram_budget_saved: false,
+            cpu_balance_at_launch: true,
+            cpu_balance_live: true,
+            priority_boost: true,
+            perf_hud: PerfHudMode::Full,
+            perf_hud_graph: true,
+            upscale: true,
+            ..Default::default()
+        },
+        chrome: ShellChromeView {
+            monitor_count: 1,
+            ..Default::default()
+        },
         ..Default::default()
     };
     let copy = |i: usize, fps: f32, scale: u8| CopyPerf {
@@ -1968,10 +2045,16 @@ fn performance_notices_appearing_do_not_steal_or_shift_dpad_focus() {
         pictures: vec![Some((640, 800)), Some((640, 800))],
     };
     let view = ShellSessionView {
-        game_name: "Deck Test".into(),
-        player_count: 2,
-        total_players: 2,
-        monitor_count: 1,
+        session: ShellPlayersView {
+            game_name: "Deck Test".into(),
+            player_count: 2,
+            total_players: 2,
+            ..Default::default()
+        },
+        chrome: ShellChromeView {
+            monitor_count: 1,
+            ..Default::default()
+        },
         ..Default::default()
     };
     let copy = |i: usize| CopyPerf {
@@ -2127,9 +2210,15 @@ fn shift_from_os_self_heals_while_hook_shift_persists() {
         pictures: vec![None],
     };
     let view = ShellSessionView {
-        game_name: "Test".into(),
-        player_count: 1,
-        monitor_count: 1,
+        session: ShellPlayersView {
+            game_name: "Test".into(),
+            player_count: 1,
+            ..Default::default()
+        },
+        chrome: ShellChromeView {
+            monitor_count: 1,
+            ..Default::default()
+        },
         ..Default::default()
     };
     let perf = PerfSnapshot::default();
@@ -2221,9 +2310,15 @@ fn wheel_scroll_stays_vertical_after_reopen_and_arms_fast_anim() {
         pictures: vec![None],
     };
     let view = ShellSessionView {
-        game_name: "Test".into(),
-        player_count: 1,
-        monitor_count: 1,
+        session: ShellPlayersView {
+            game_name: "Test".into(),
+            player_count: 1,
+            ..Default::default()
+        },
+        chrome: ShellChromeView {
+            monitor_count: 1,
+            ..Default::default()
+        },
         ..Default::default()
     };
     let perf = PerfSnapshot::default();
@@ -2349,9 +2444,15 @@ fn shell_pad_mode_starts_active_on_steamos_and_ignores_synthetic_pointer_jitter(
         pictures: vec![None],
     };
     let view = ShellSessionView {
-        game_name: "Test".into(),
-        player_count: 1,
-        monitor_count: 1,
+        session: ShellPlayersView {
+            game_name: "Test".into(),
+            player_count: 1,
+            ..Default::default()
+        },
+        chrome: ShellChromeView {
+            monitor_count: 1,
+            ..Default::default()
+        },
         ..Default::default()
     };
     let perf = PerfSnapshot::default();
@@ -2545,30 +2646,36 @@ fn players_panel_traps_dpad_up_and_keeps_focus_when_alerts_appear() {
         pictures: vec![Some((640, 800)), Some((640, 800))],
     };
     let mut view = ShellSessionView {
-        game_name: "Spatial Nav Test".into(),
-        player_count: 2,
-        total_players: 2,
-        monitor_count: 1,
-        players: vec![
-            ShellPlayerRow {
-                index: 0,
-                name: "P1".into(),
-                gone: false,
-                visual_state: PaneVisualState::GpuLive,
-                muted: false,
-                zoomed: false,
-                pad_pressed: false,
-            },
-            ShellPlayerRow {
-                index: 1,
-                name: "P2".into(),
-                gone: false,
-                visual_state: PaneVisualState::GpuLive,
-                muted: false,
-                zoomed: false,
-                pad_pressed: false,
-            },
-        ],
+        session: ShellPlayersView {
+            game_name: "Spatial Nav Test".into(),
+            player_count: 2,
+            total_players: 2,
+            players: vec![
+                ShellPlayerRow {
+                    index: 0,
+                    name: "P1".into(),
+                    gone: false,
+                    visual_state: PaneVisualState::GpuLive,
+                    muted: false,
+                    zoomed: false,
+                    pad_pressed: false,
+                },
+                ShellPlayerRow {
+                    index: 1,
+                    name: "P2".into(),
+                    gone: false,
+                    visual_state: PaneVisualState::GpuLive,
+                    muted: false,
+                    zoomed: false,
+                    pad_pressed: false,
+                },
+            ],
+            ..Default::default()
+        },
+        chrome: ShellChromeView {
+            monitor_count: 1,
+            ..Default::default()
+        },
         ..Default::default()
     };
     let perf = PerfSnapshot::default();
@@ -2735,7 +2842,7 @@ fn players_panel_traps_dpad_up_and_keeps_focus_when_alerts_appear() {
     );
 
     shell.gamebar_tip = true;
-    view.firewall = Some(peerparty_launcher_overlay::Firewall {
+    view.session.firewall = Some(peerparty_launcher_overlay::Firewall {
         title: "Firewall blocked".into(),
         detail: "Allow PeerParty".into(),
     });
@@ -2789,30 +2896,36 @@ fn launching_focuses_stage_pane_and_enters_on_confirm() {
         pictures: vec![None, None],
     };
     let view = ShellSessionView {
-        game_name: "Launch Focus Test".into(),
-        player_count: 2,
-        total_players: 2,
-        monitor_count: 1,
-        players: vec![
-            ShellPlayerRow {
-                index: 0,
-                name: "P1".into(),
-                gone: false,
-                visual_state: PaneVisualState::Starting,
-                muted: false,
-                zoomed: false,
-                pad_pressed: false,
-            },
-            ShellPlayerRow {
-                index: 1,
-                name: "P2".into(),
-                gone: false,
-                visual_state: PaneVisualState::Waiting,
-                muted: false,
-                zoomed: false,
-                pad_pressed: false,
-            },
-        ],
+        session: ShellPlayersView {
+            game_name: "Launch Focus Test".into(),
+            player_count: 2,
+            total_players: 2,
+            players: vec![
+                ShellPlayerRow {
+                    index: 0,
+                    name: "P1".into(),
+                    gone: false,
+                    visual_state: PaneVisualState::Starting,
+                    muted: false,
+                    zoomed: false,
+                    pad_pressed: false,
+                },
+                ShellPlayerRow {
+                    index: 1,
+                    name: "P2".into(),
+                    gone: false,
+                    visual_state: PaneVisualState::Waiting,
+                    muted: false,
+                    zoomed: false,
+                    pad_pressed: false,
+                },
+            ],
+            ..Default::default()
+        },
+        chrome: ShellChromeView {
+            monitor_count: 1,
+            ..Default::default()
+        },
         ..Default::default()
     };
     let perf = PerfSnapshot::default();
@@ -2993,10 +3106,16 @@ fn prepare_tick_gates_idle_view_construction_until_dirty() {
         pictures: vec![Some((640, 800)), Some((640, 800))],
     };
     let view = ShellSessionView {
-        game_name: "Gate Test".into(),
-        player_count: 2,
-        total_players: 2,
-        monitor_count: 1,
+        session: ShellPlayersView {
+            game_name: "Gate Test".into(),
+            player_count: 2,
+            total_players: 2,
+            ..Default::default()
+        },
+        chrome: ShellChromeView {
+            monitor_count: 1,
+            ..Default::default()
+        },
         ..Default::default()
     };
     let perf = PerfSnapshot::default();

@@ -114,7 +114,7 @@ impl ShellUi {
 
         // 3b. Dimmed Live View Panes & Fluid Drag-and-Drop Overlay for `ShellTab::Inputs`.
         if self.tab == ShellTab::Inputs
-            && !view.closing
+            && !view.session.closing
             && ease > 0.05
             && stage_rect.width() > 60.0
             && stage_rect.height() > 40.0
@@ -192,7 +192,7 @@ impl ShellUi {
 
             // Crisp stage frame bezel + non-GPU pane placeholders + hover Resume pill + multi-monitor quick switcher.
             if ease > 0.05 {
-                if view.closing {
+                if view.session.closing {
                     let scrim = Color32::from_rgba_unmultiplied(
                         BG.r(),
                         BG.g(),
@@ -205,12 +205,12 @@ impl ShellUi {
                     // fill the stage interior with `backdrop` (`theme::BG`) so the 2px gaps
                     // between placeholder cards match `draw_launching_shell` instead of
                     // flashing pure black from the D3D11 clear color.
-                    let mon_count = view.monitor_count.max(1);
+                    let mon_count = view.chrome.monitor_count.max(1);
                     let active_mon = self.studio.active_monitor.min(mon_count - 1);
                     let any_live_on_mon = self.studio.slots.iter().enumerate().any(|(i, slot)| {
                         slot_monitor(slot, mon_count) == active_mon
                             && studio_info.zoomed.is_none_or(|z| z == i)
-                            && view.players.get(i).is_some_and(|p| {
+                            && view.session.players.get(i).is_some_and(|p| {
                                 matches!(
                                     p.visual_state,
                                     PaneVisualState::GpuLive | PaneVisualState::FallbackLive
@@ -230,6 +230,7 @@ impl ShellUi {
                             continue;
                         }
                         let visual = view
+                            .session
                             .players
                             .get(i)
                             .map_or(PaneVisualState::Waiting, |p| p.visual_state);
@@ -244,20 +245,6 @@ impl ShellUi {
                         if mapped.width() < 24.0 || mapped.height() < 16.0 {
                             continue;
                         }
-                        let card = mapped.shrink(2.0);
-                        let fill = Color32::from_rgba_unmultiplied(
-                            16,
-                            20,
-                            30,
-                            (238.0 * ease).round() as u8,
-                        );
-                        bg_painter.rect_filled(card, 6.0, fill);
-                        bg_painter.rect_stroke(
-                            card,
-                            6.0,
-                            Stroke::new(1.0, theme::line().gamma_multiply(ease)),
-                            StrokeKind::Inside,
-                        );
                         let (lbl, col) = match visual {
                             PaneVisualState::GpuLive => continue,
                             PaneVisualState::Starting => {
@@ -271,35 +258,14 @@ impl ShellUi {
                             }
                             PaneVisualState::Closed => (t!("shell.pane_closed", n = i + 1), TEXT3),
                         };
-                        let max_w = (card.width() - 16.0).max(20.0);
-                        let mut font_px = (card.height() * 0.065).clamp(10.0, 15.0);
-                        let mut gal = bg_painter.layout_no_wrap(
-                            lbl.clone(),
-                            theme::strong(font_px),
-                            col.gamma_multiply(ease),
-                        );
-                        if gal.size().x > max_w {
-                            font_px = (font_px * (max_w / gal.size().x.max(1.0))).clamp(9.0, 15.0);
-                            gal = bg_painter.layout(
-                                lbl,
-                                theme::strong(font_px),
-                                col.gamma_multiply(ease),
-                                max_w,
-                            );
-                        }
-                        let clipped = bg_painter.with_clip_rect(card);
-                        clipped.galley(
-                            card.center() - gal.size() * 0.5,
-                            gal,
-                            col.gamma_multiply(ease),
-                        );
+                        paint_stage_placeholder_card(&bg_painter, mapped, lbl, col, ease);
                     }
                 }
                 let mut stage_focused = false;
                 let mut stage_hovered = false;
                 let mut stage_activated = false;
                 if self.tab == ShellTab::Players
-                    && !view.closing
+                    && !view.session.closing
                     && ease >= 0.25
                     && sr.width() > 60.0
                     && sr.height() > 40.0
@@ -337,25 +303,12 @@ impl ShellUi {
                 if stage_focused {
                     peerparty_launcher_ui_kit::fx::focus_ring(&bg_painter, sr, 9.0);
                 } else {
-                    let outer_glow = ACCENT.gamma_multiply(0.18 * ease);
-                    let border_col = ACCENT.gamma_multiply(0.62 * ease);
-                    bg_painter.rect_stroke(
-                        sr.expand(4.0),
-                        CornerRadius::same(13),
-                        Stroke::new(3.0, outer_glow),
-                        StrokeKind::Outside,
-                    );
-                    bg_painter.rect_stroke(
-                        sr.expand(1.5),
-                        CornerRadius::same(10),
-                        Stroke::new(1.8, border_col),
-                        StrokeKind::Outside,
-                    );
+                    paint_stage_bezel(&bg_painter, sr, ease);
                 }
                 let pointer_free = !ui.ctx().is_pointer_over_egui() || stage_hovered;
                 let mut hovered_mon_pill = false;
-                if !view.closing && self.tab != ShellTab::Layout && sr.width() > 180.0 {
-                    if view.monitor_count > 1 {
+                if !view.session.closing && self.tab != ShellTab::Layout && sr.width() > 180.0 {
+                    if view.chrome.monitor_count > 1 {
                         // Paint monitor pills above the dimmed Inputs pane overlay so they stay
                         // legible and never get covered by the glass scrim.
                         let mon_painter =
@@ -369,8 +322,11 @@ impl ShellUi {
                             };
                         let mut mx = sr.left() + 10.0;
                         let my = sr.top() + 10.0;
-                        let active_mon = self.studio.active_monitor.min(view.monitor_count - 1);
-                        for m in 0..view.monitor_count {
+                        let active_mon = self
+                            .studio
+                            .active_monitor
+                            .min(view.chrome.monitor_count - 1);
+                        for m in 0..view.chrome.monitor_count {
                             let active_m = active_mon == m;
                             let lbl = format!("M{}", m + 1);
                             let gal = mon_painter.layout_no_wrap(
@@ -433,7 +389,7 @@ impl ShellUi {
                             );
                             mon_painter.galley(mr.center() - gal.size() * 0.5, gal, Color32::WHITE);
                             if pressed_now && hov_m {
-                                self.studio.set_active_monitor(m, view.monitor_count);
+                                self.studio.set_active_monitor(m, view.chrome.monitor_count);
                                 clicked_mon_pill = true;
                             }
                             mx = mr.right() + 6.0;
@@ -476,14 +432,16 @@ impl ShellUi {
                     );
                     if self.is_auto_zoom_pending() && self.tab == ShellTab::Players {
                         let ready_since = self.phase.ready_since();
-                        let target = view.total_players.max(view.player_count).max(1);
+                        let target = view
+                            .session
+                            .total_players
+                            .max(view.session.player_count)
+                            .max(1);
                         let live = perf
                             .copies
                             .iter()
                             .filter(|c| !c.gone && c.fps >= 0.5)
                             .count();
-                        let pill_bg =
-                            Color32::from_rgba_unmultiplied(18, 22, 32, (238.0 * ease) as u8);
                         let lbl = if let Some(since) = ready_since {
                             let pct = (since.elapsed().as_secs_f32() / AUTO_ZOOM_READY_HOLD_SECS)
                                 .clamp(0.0, 1.0);
@@ -500,34 +458,11 @@ impl ShellUi {
                         } else {
                             t!(
                                 "shell.starting_players",
-                                game = view.game_name,
+                                game = view.session.game_name,
                                 live = live,
                                 total = target
                             )
                         };
-                        let gal = bg_painter.layout_no_wrap(lbl, theme::strong(12.5), TEXT);
-                        let pr = Rect::from_center_size(
-                            pos2(sr.center().x, sr.bottom() - 28.0),
-                            gal.size() + vec2(28.0, 16.0),
-                        );
-                        peerparty_launcher_ui_kit::fx::shadow(
-                            &bg_painter,
-                            pr,
-                            10.0,
-                            18,
-                            6,
-                            (110.0 * ease) as u8,
-                        );
-                        bg_painter.rect_filled(pr, 10.0, pill_bg);
-                        let top_hi = Rect::from_min_size(
-                            pr.min + vec2(10.0, 1.0),
-                            vec2((pr.width() - 20.0).max(0.0), 1.0),
-                        );
-                        bg_painter.rect_filled(
-                            top_hi,
-                            0.5,
-                            Color32::from_white_alpha((26.0 * ease) as u8),
-                        );
                         let pill_stroke = if ready_since.is_some() {
                             GOOD
                         } else if stage_focused {
@@ -535,13 +470,14 @@ impl ShellUi {
                         } else {
                             ACCENT
                         };
-                        bg_painter.rect_stroke(
-                            pr,
-                            10.0,
-                            Stroke::new(if stage_focused { 1.6 } else { 1.2 }, pill_stroke),
-                            StrokeKind::Inside,
+                        let pr = paint_stage_status_pill(
+                            &bg_painter,
+                            sr,
+                            lbl,
+                            pill_stroke,
+                            if stage_focused { 1.6 } else { 1.2 },
+                            ease,
                         );
-                        bg_painter.galley(pr.center() - gal.size() * 0.5, gal, TEXT);
                         if let Some(since) = ready_since {
                             let pct = (since.elapsed().as_secs_f32() / AUTO_ZOOM_READY_HOLD_SECS)
                                 .clamp(0.0, 1.0);
@@ -551,11 +487,14 @@ impl ShellUi {
                             );
                             bg_painter.rect_filled(bar, 1.5, GOOD);
                         }
-                        if !view.overlay_hint.is_empty() && sr.height() > 140.0 {
+                        if !view.chrome.overlay_hint.is_empty() && sr.height() > 140.0 {
                             let hint_lbl = format!(
                                 "{} · {}",
                                 t!("toast.overlay_menu_title"),
-                                t!("toast.overlay_menu_detail", keys = &view.overlay_hint)
+                                t!(
+                                    "toast.overlay_menu_detail",
+                                    keys = &view.chrome.overlay_hint
+                                )
                             );
                             let max_hw = (sr.width() - 36.0).max(120.0);
                             let mut hjob = egui::text::LayoutJob::simple_singleline(
@@ -709,8 +648,8 @@ impl ShellUi {
                                     }
                                     let active = self.tab == tab;
                                     let (badge, warn_badge) = match tab {
-                                        ShellTab::Players if !view.invites.is_empty() => {
-                                            (Some(view.invites.len().to_string()), false)
+                                        ShellTab::Players if !view.session.invites.is_empty() => {
+                                            (Some(view.session.invites.len().to_string()), false)
                                         }
                                         ShellTab::Players if view.has_alerts() => {
                                             (Some("!".to_string()), true)
@@ -756,7 +695,7 @@ impl ShellUi {
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
                                         ui.spacing_mut().item_spacing.x = 8.0;
-                                        if view.closing {
+                                        if view.session.closing {
                                             shell_chrome::status_pill(
                                                 ui,
                                                 t!("shell.closing_session"),
@@ -772,6 +711,7 @@ impl ShellUi {
                                             *ask_close_shell = true;
                                         }
                                         let room_text = view
+                                            .session
                                             .room_code
                                             .as_deref()
                                             .map(|code| t!("shell.room_pill", code = code));
@@ -792,8 +732,8 @@ impl ShellUi {
                                             if !perf.issues.is_empty() { WARN } else { GOOD };
                                         if let Some(status) = shell_chrome::fit_session_status(
                                             ui,
-                                            &view.game_name,
-                                            view.player_count,
+                                            &view.session.game_name,
+                                            view.session.player_count,
                                             avg_fps,
                                             status_avail,
                                         ) && shell_chrome::status_pill(
@@ -807,8 +747,11 @@ impl ShellUi {
                                             self.switch_tab(ShellTab::Performance, false);
                                         }
                                         if room_fits
-                                            && let (Some(code), Some(txt), Some(rw)) =
-                                                (&view.room_code, room_text.as_deref(), room_w)
+                                            && let (Some(code), Some(txt), Some(rw)) = (
+                                                &view.session.room_code,
+                                                room_text.as_deref(),
+                                                room_w,
+                                            )
                                             && ui.available_width() >= rw
                                             && shell_chrome::status_pill(
                                                 ui,
@@ -909,12 +852,12 @@ impl ShellUi {
                                 outcome = self.ensure_desktop_with(|d| {
                                     d.draw_library_embedded(
                                         ui,
-                                        &view.game_name,
-                                        view.player_count,
+                                        &view.session.game_name,
+                                        view.session.player_count,
                                         avg_fps,
                                         &mut confirm_close,
-                                        &view.pad_devices,
-                                        &view.kbm_devices,
+                                        &view.input.pad_devices,
+                                        &view.input.kbm_devices,
                                     )
                                 });
                             });
@@ -1186,7 +1129,7 @@ impl ShellUi {
                                 (Some(Glyph::Dpad), "", t!("studio.pad_resize")),
                                 (Some(Glyph::RStick), "", t!("studio.pad_move")),
                             ];
-                            if view.monitor_count > 1 {
+                            if view.chrome.monitor_count > 1 {
                                 h.push((Some(Glyph::Lb), "", t!("shell.hint_monitor")));
                             }
                             h.push((Some(Glyph::South), "", t!("studio.pad_back")));
@@ -1197,7 +1140,7 @@ impl ShellUi {
                                 (Some(Glyph::Dpad), "", t!("studio.pad_select")),
                                 (Some(Glyph::Lb), "", t!("shell.hint_switch_tab")),
                             ];
-                            if view.monitor_count > 1 {
+                            if view.chrome.monitor_count > 1 {
                                 h.push((Some(Glyph::Back), "", t!("shell.hint_monitor")));
                             }
                             h.push((Some(Glyph::East), "", t!("shell.hint_resume")));
@@ -1387,6 +1330,96 @@ impl ShellUi {
             self.cache.dirty = true;
         }
     }
+}
+
+/// Paints a dark split-screen placeholder pane card inside `mapped` (shared between
+/// `ShellUi`'s live stage backdrop and the Windows pre-handoff launching preview).
+pub fn paint_stage_placeholder_card(
+    painter: &egui::Painter,
+    mapped: Rect,
+    label: String,
+    col: Color32,
+    ease: f32,
+) {
+    let card = mapped.shrink(2.0);
+    let fill = Color32::from_rgba_unmultiplied(16, 20, 30, (238.0 * ease).round() as u8);
+    painter.rect_filled(card, 6.0, fill);
+    painter.rect_stroke(
+        card,
+        6.0,
+        Stroke::new(1.0, theme::line().gamma_multiply(ease)),
+        StrokeKind::Inside,
+    );
+    let max_w = (card.width() - 16.0).max(20.0);
+    let mut font_px = (card.height() * 0.065).clamp(10.0, 15.0);
+    let mut gal = painter.layout_no_wrap(
+        label.clone(),
+        theme::strong(font_px),
+        col.gamma_multiply(ease),
+    );
+    if gal.size().x > max_w {
+        font_px = (font_px * (max_w / gal.size().x.max(1.0))).clamp(9.0, 15.0);
+        gal = painter.layout(
+            label,
+            theme::strong(font_px),
+            col.gamma_multiply(ease),
+            max_w,
+        );
+    }
+    let clipped = painter.with_clip_rect(card);
+    clipped.galley(
+        card.center() - gal.size() * 0.5,
+        gal,
+        col.gamma_multiply(ease),
+    );
+}
+
+/// Paints the framed accent bezel glow around the live stage rectangle.
+pub fn paint_stage_bezel(painter: &egui::Painter, stage: Rect, ease: f32) {
+    painter.rect_stroke(
+        stage.expand(4.0),
+        CornerRadius::same(13),
+        Stroke::new(3.0, ACCENT.gamma_multiply(0.18 * ease)),
+        StrokeKind::Outside,
+    );
+    painter.rect_stroke(
+        stage.expand(1.5),
+        CornerRadius::same(10),
+        Stroke::new(1.8, ACCENT.gamma_multiply(0.62 * ease)),
+        StrokeKind::Outside,
+    );
+}
+
+/// Paints the centered bottom status pill inside `stage` and returns its painted `Rect`.
+pub fn paint_stage_status_pill(
+    painter: &egui::Painter,
+    stage: Rect,
+    label: String,
+    stroke_color: Color32,
+    stroke_width: f32,
+    ease: f32,
+) -> Rect {
+    let pill_bg = Color32::from_rgba_unmultiplied(18, 22, 32, (238.0 * ease).round() as u8);
+    let gal = painter.layout_no_wrap(label, theme::strong(12.5), TEXT);
+    let pr = Rect::from_center_size(
+        pos2(stage.center().x, stage.bottom() - 28.0),
+        gal.size() + vec2(28.0, 16.0),
+    );
+    peerparty_launcher_ui_kit::fx::shadow(painter, pr, 10.0, 18, 6, (110.0 * ease) as u8);
+    painter.rect_filled(pr, 10.0, pill_bg);
+    let top_hi = Rect::from_min_size(
+        pr.min + vec2(10.0, 1.0),
+        vec2((pr.width() - 20.0).max(0.0), 1.0),
+    );
+    painter.rect_filled(top_hi, 0.5, Color32::from_white_alpha((26.0 * ease) as u8));
+    painter.rect_stroke(
+        pr,
+        10.0,
+        Stroke::new(stroke_width, stroke_color),
+        StrokeKind::Inside,
+    );
+    painter.galley(pr.center() - gal.size() * 0.5, gal, TEXT);
+    pr
 }
 
 pub(super) fn take_panel_focus(resp: &egui::Response, flag: &mut bool, scroll: bool) {

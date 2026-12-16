@@ -5,8 +5,9 @@ use std::time::Instant;
 
 use eframe::egui::Color32;
 
+use crate::input_widgets::{stage_device_for_kbm, stage_device_for_pad};
 use peerparty_launcher_input::input_hub::{self, KbmDeviceInfo, KbmKind};
-use peerparty_launcher_input::pad::{DeviceInfo, DevicePin};
+use peerparty_launcher_input::pad::DeviceInfo;
 use peerparty_launcher_input::stage::{StageDevice, assign_device_to_instance};
 use peerparty_launcher_rt::launch_types::{
     InstanceInputMode, InstanceInputs, KbmDeviceBinding, PadPortBinding, SplitScreen,
@@ -203,16 +204,7 @@ pub(super) fn step_guided_wizard(
             || (dev.kind == KbmKind::Mouse && wizard_banner_hovered)
             || (dev.kind == KbmKind::Keyboard && dev.last_activity == "Esc");
         if dev.active && !was && !skip {
-            let sd = match dev.kind {
-                KbmKind::Keyboard => StageDevice::Keyboard {
-                    key: dev.key,
-                    label: dev.label.clone(),
-                },
-                KbmKind::Mouse => StageDevice::Mouse {
-                    key: dev.key,
-                    label: dev.label.clone(),
-                },
-            };
+            let sd = stage_device_for_kbm(dev);
             assign_device_to_instance(profiles, wiz.slot, &sd);
             let (tok, lbl) = sd.name_entry();
             o.remember_input_name(&tok, &lbl);
@@ -227,13 +219,8 @@ pub(super) fn step_guided_wizard(
         && !closed
         && let Some(dev) = active_pad
         && wiz.last_pad_id.as_deref() != Some(dev.id.as_str())
-        && let Some(pin) = DevicePin::parse(&dev.id)
+        && let Some(sd) = stage_device_for_pad(dev)
     {
-        let sd = StageDevice::Pad {
-            pin,
-            token: dev.id.clone(),
-            label: dev.label.clone(),
-        };
         assign_device_to_instance(profiles, wiz.slot, &sd);
         o.remember_input_name(&dev.id, &dev.label);
         wiz.last_pad_id = Some(dev.id.clone());

@@ -78,8 +78,9 @@ impl ShellUi {
         self.inputs_tab.last_tick = now;
 
         let count = view
+            .session
             .total_players
-            .max(view.player_count)
+            .max(view.session.player_count)
             .max(self.studio.slots.len())
             .max(1);
         let profiles = effective_profiles(view, count);
@@ -181,7 +182,7 @@ impl ShellUi {
         view: &ShellSessionView,
         count: usize,
     ) {
-        let mon_count = view.monitor_count.max(1);
+        let mon_count = view.chrome.monitor_count.max(1);
         let active_mon = self.studio.active_monitor.min(mon_count - 1);
         self.inputs_tab.pane_rects.clear();
         for (i, slot) in self.studio.slots.iter().enumerate() {
@@ -377,8 +378,8 @@ impl ShellUi {
         let pad_in = 10.0;
         // Offset the top-left pane header below the multi-monitor M1/M2 pills when present.
         let mon_pills_right =
-            stage.stage_rect.left() + stage.view.monitor_count as f32 * 38.0 + 16.0;
-        let mon_header_offset = if stage.view.monitor_count > 1
+            stage.stage_rect.left() + stage.view.chrome.monitor_count as f32 * 38.0 + 16.0;
+        let mon_header_offset = if stage.view.chrome.monitor_count > 1
             && card.top() < stage.stage_rect.top() + 34.0
             && card.left() < mon_pills_right
         {
@@ -564,6 +565,7 @@ impl ShellUi {
         // Left side of header: P{n} pill + player name + status pill.
         let pname = stage
             .view
+            .session
             .players
             .get(i)
             .map_or_else(|| t!("game.input_player", n = i + 1), |pl| pl.name.clone());
@@ -962,7 +964,7 @@ fn collect_pane_chips(
     // Keyboard chip
     match prof.keyboard {
         KbmDeviceBinding::Pinned(key) => {
-            let (lbl, active) = kbm_info_for(key, KbmKind::Keyboard, &view.kbm_devices);
+            let (lbl, active) = kbm_info_for(key, KbmKind::Keyboard, &view.input.kbm_devices);
             chips.push(PaneChip {
                 icon: Icon::Keyboard,
                 label: lbl.clone(),
@@ -971,11 +973,14 @@ fn collect_pane_chips(
                 pinned_dev: Some(StageDevice::Keyboard { key, label: lbl }),
             });
         }
-        KbmDeviceBinding::Shared if !view.kbm_off && view.kbm_player == Some(pane_idx) => {
+        KbmDeviceBinding::Shared
+            if !view.input.kbm_off && view.input.kbm_player == Some(pane_idx) =>
+        {
             chips.push(PaneChip {
                 icon: Icon::Keyboard,
                 label: t!("input_stage.kb_shared").to_string(),
                 active: view
+                    .input
                     .kbm_devices
                     .iter()
                     .any(|d| d.kind == KbmKind::Keyboard && d.active),
@@ -988,7 +993,7 @@ fn collect_pane_chips(
     // Mouse chip
     match prof.mouse {
         KbmDeviceBinding::Pinned(key) => {
-            let (lbl, active) = kbm_info_for(key, KbmKind::Mouse, &view.kbm_devices);
+            let (lbl, active) = kbm_info_for(key, KbmKind::Mouse, &view.input.kbm_devices);
             chips.push(PaneChip {
                 icon: Icon::Mouse,
                 label: lbl.clone(),
@@ -997,11 +1002,14 @@ fn collect_pane_chips(
                 pinned_dev: Some(StageDevice::Mouse { key, label: lbl }),
             });
         }
-        KbmDeviceBinding::Shared if !view.kbm_off && view.kbm_player == Some(pane_idx) => {
+        KbmDeviceBinding::Shared
+            if !view.input.kbm_off && view.input.kbm_player == Some(pane_idx) =>
+        {
             chips.push(PaneChip {
                 icon: Icon::Mouse,
                 label: t!("input_stage.mouse_shared").to_string(),
                 active: view
+                    .input
                     .kbm_devices
                     .iter()
                     .any(|d| d.kind == KbmKind::Mouse && d.active),
@@ -1013,12 +1021,16 @@ fn collect_pane_chips(
     }
     // Controller chip(s)
     let multi_pad = prof.pads.len() > 1;
-    let pad_pressed = view.players.get(pane_idx).is_some_and(|pl| pl.pad_pressed);
+    let pad_pressed = view
+        .session
+        .players
+        .get(pane_idx)
+        .is_some_and(|pl| pl.pad_pressed);
     for (port_idx, binding) in prof.pads.iter().enumerate() {
         match binding {
             PadPortBinding::Pinned(pin) => {
                 let tok = pin.to_token();
-                let (raw_lbl, active) = match view.pad_devices.iter().find(|d| d.id == tok) {
+                let (raw_lbl, active) = match view.input.pad_devices.iter().find(|d| d.id == tok) {
                     Some(dev) => (dev.label.clone(), dev.active || pad_pressed),
                     None => (tok.clone(), pad_pressed),
                 };
@@ -1041,6 +1053,7 @@ fn collect_pane_chips(
             }
             PadPortBinding::Auto | PadPortBinding::AnyPad => {
                 if let Some(name) = view
+                    .input
                     .seated_pads
                     .get(pane_idx)
                     .and_then(|v| v.get(port_idx))
@@ -1052,6 +1065,7 @@ fn collect_pane_chips(
                         name.clone()
                     };
                     let dev_active = view
+                        .input
                         .pad_devices
                         .iter()
                         .find(|d| d.label == *name)
