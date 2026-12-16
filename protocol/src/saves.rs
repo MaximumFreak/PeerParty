@@ -837,9 +837,8 @@ const LAN_ACCOUNT_MASK: u32 = 0x07FF_FFFF;
 
 /// The SteamID the hook gives a LAN player with peer id `peer` (hook steam/ids.rs).
 pub fn lan_steam_id(peer: &[u8; 16]) -> u64 {
-    let account =
-        (u32::from_le_bytes([peer[0], peer[1], peer[2], peer[3]]) & LAN_ACCOUNT_MASK)
-            | LAN_ACCOUNT_BASE;
+    let account = (u32::from_le_bytes([peer[0], peer[1], peer[2], peer[3]]) & LAN_ACCOUNT_MASK)
+        | LAN_ACCOUNT_BASE;
     (1u64 << 56) | (1u64 << 52) | (1u64 << 32) | u64::from(account)
 }
 
