@@ -505,7 +505,7 @@ pub(crate) fn clear_own_socket(s: usize) {
 /// skipped (`PEERPARTY_SKIP=vlan`). Runs in Official Servers mode too (`LOCAL_LAYERS`).
 pub fn enabled() -> bool {
     let c = crate::config::HookConfig::global();
-    c.active && c.multi_instance && !crate::net::skip("vlan")
+    c.process.active && c.split.multi_instance && !crate::net::skip("vlan")
 }
 
 pub fn active() -> bool {
@@ -816,7 +816,7 @@ pub fn init() -> bool {
             let _bypass = BypassGuard::enter();
             let game_key = crate::net::game_key();
             let board = open_board(&game_key);
-            let preferred = crate::config::HookConfig::global().player_slot.filter(|&s| (s as usize) < MAX_SLOTS);
+            let preferred = crate::config::HookConfig::global().split.player_slot.filter(|&s| (s as usize) < MAX_SLOTS);
             let slot = claim_slot(board.as_ref(), preferred);
             let dir = Identity::default_dir();
             let peer_id = Identity::slot_peer_id(&dir, slot);
@@ -905,7 +905,7 @@ fn state() -> Option<&'static State> {
 /// Synthetic RFC-safe hostname used in Public Sessions mode so games that put
 /// `gethostname()` into LAN server names don't leak the PC's computer name.
 fn public_synthetic_hostname(peer: &PeerId) -> Option<String> {
-    if crate::config::HookConfig::global().public != Some(true) {
+    if crate::config::HookConfig::global().net.public != Some(true) {
         return None;
     }
     let raw = std::env::var(peerparty_protocol::env::PUBLIC_NAME)

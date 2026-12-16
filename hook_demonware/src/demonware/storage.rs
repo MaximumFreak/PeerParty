@@ -65,7 +65,11 @@ pub fn root() -> Option<PathBuf> {
 
 /// The game's own install folder (`PEERPARTY_GAME_ROOT`, else the executable's folder).
 fn game_dir() -> Option<PathBuf> {
-    if let Some(r) = crate::config::HookConfig::global().game_root.as_deref() {
+    if let Some(r) = crate::config::HookConfig::global()
+        .process
+        .game_root
+        .as_deref()
+    {
         let p = PathBuf::from(r);
         if !r.is_empty() {
             return Some(p);

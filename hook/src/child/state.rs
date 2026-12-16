@@ -102,6 +102,7 @@ impl ChildState {
         self.game_root
             .get_or_init(|| {
                 crate::config::HookConfig::global()
+                    .process
                     .game_root
                     .as_deref()
                     .and_then(norm_dir)
@@ -170,7 +171,7 @@ impl ChildState {
 pub(super) static STATE: ChildState = ChildState::new();
 
 pub(super) fn follow_all() -> bool {
-    crate::config::HookConfig::global().follow
+    crate::config::HookConfig::global().process.follow
 }
 
 /// True when this process was launched by a starter that passed PeerParty on.

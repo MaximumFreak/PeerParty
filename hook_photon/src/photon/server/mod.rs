@@ -88,7 +88,7 @@ pub type Player = [u8; 16];
 /// the log (for finding why a game leaves a room).
 fn trace() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| crate::config::HookConfig::global().photon_trace)
+    *ON.get_or_init(|| crate::config::HookConfig::global().log.photon_trace)
 }
 
 /// Fusion's packets are logged without the variable too, the first 80 of a run: a

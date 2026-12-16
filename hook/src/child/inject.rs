@@ -53,6 +53,7 @@ fn is_x86(process: usize) -> Option<bool> {
 fn attach_from_outside(pi: &ProcessInformation) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     let exe = crate::config::HookConfig::global()
+        .process
         .exe
         .clone()
         .ok_or("no PEERPARTY_EXE to attach to child")?;

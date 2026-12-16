@@ -208,7 +208,7 @@ pub(super) fn is_real_private_lan(ip: Ipv4Addr) -> bool {
 /// refuses unsolicited outbound traffic to real private LAN devices (`192.168.x`, etc.) or
 /// arbitrary raw external IPs that were never resolved through DNS.
 pub(super) fn external_allowed_in_public(ip: Ipv4Addr) -> bool {
-    if crate::config::HookConfig::global().public != Some(true) {
+    if crate::config::HookConfig::global().net.public != Some(true) {
         return true;
     }
     if is_real_private_lan(ip) {

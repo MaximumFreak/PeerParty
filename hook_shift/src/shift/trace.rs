@@ -55,7 +55,7 @@ const SENSITIVE_KEYS: &[&str] = &[
 /// Whether verbose SHiFT request/response body tracing is enabled.
 pub fn enabled() -> bool {
     let c = crate::config::HookConfig::global();
-    c.shift_trace || c.http_trace || c.xbl_trace
+    c.log.shift_trace || c.log.http_trace || c.log.xbl_trace
 }
 
 fn is_sensitive_key(name: &str) -> bool {

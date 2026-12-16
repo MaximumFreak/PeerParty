@@ -131,6 +131,7 @@ static STATE: CpuState = CpuState::new();
 /// machine's logical processor count.
 pub fn init_from_env() {
     let Some(cap) = crate::config::HookConfig::global()
+        .split
         .cpu_cores
         .filter(|&c| c >= 1)
     else {

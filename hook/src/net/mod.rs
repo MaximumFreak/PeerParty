@@ -60,7 +60,7 @@ impl NetState {
 static STATE: NetState = NetState::new();
 
 pub fn enabled() -> bool {
-    crate::config::HookConfig::global().active
+    crate::config::HookConfig::global().process.active
 }
 
 /// The game was started with Official Servers (`PEERPARTY_NETWORK=official`): every
@@ -68,7 +68,7 @@ pub fn enabled() -> bool {
 /// never starts. Input, windows, split screen, saves and the overlay still run.
 pub fn official_servers() -> bool {
     let c = crate::config::HookConfig::global();
-    c.active && c.official_network
+    c.process.active && c.net.official
 }
 
 fn core_log(line: &str) {
@@ -80,7 +80,7 @@ fn core_log(line: &str) {
 /// MyGameServer-Win64-Shipping.exe meets MyGame-Win64-Shipping.exe).
 pub(crate) fn game_key() -> String {
     let stem = exe_stem();
-    let env = crate::config::HookConfig::global().game.as_deref();
+    let env = crate::config::HookConfig::global().process.game.as_deref();
     let key = key_for(&stem, env);
     if env.is_none_or(|e| e.trim().is_empty())
         && key != format!("exe:{}", stem.to_ascii_lowercase())
@@ -227,7 +227,10 @@ pub const HOST_KEY: &str = "peerparty:host";
 pub fn dedicated() -> bool {
     *STATE.dedicated.get_or_init(|| {
         let stem = exe_stem();
-        let env = crate::config::HookConfig::global().dedicated.clone();
+        let env = crate::config::HookConfig::global()
+            .process
+            .dedicated
+            .clone();
         let steam_alone = crate::steam::gs::server_started() && !crate::steam::client_started();
         let (on, why) = dedicated_for(&stem, env.as_deref(), steam_alone);
         log!(
@@ -325,12 +328,12 @@ pub fn has_live_host(peer: peerparty_core::PeerId) -> bool {
 pub fn skip(layer: &str) -> bool {
     let c = crate::config::HookConfig::global();
     STATE.skip_logged.call_once(|| {
-        if c.official_network {
+        if c.net.official {
             let off: Vec<&str> = catalog::network_layers().map(|l| l.id).collect();
             log!("network: Official Servers: peerparty's networking is off for this game (layers off: {}); every service uses its own servers", off.join(", "));
         }
-        if !c.skip.is_empty() {
-            log!("skipping peerparty layers: {}", c.skip.join(", "));
+        if !c.net.skip.is_empty() {
+            log!("skipping peerparty layers: {}", c.net.skip.join(", "));
         }
     });
     c.skips(layer)
@@ -401,7 +404,11 @@ pub fn lan() -> Option<&'static Lan> {
                     crate::sys::lock(&STATE.presence)
                         .insert("server", vec![(SERVER_KEY.into(), "1".into())]);
                 }
-                if let Some(host) = crate::config::HookConfig::global().companion_of.as_deref() {
+                if let Some(host) = crate::config::HookConfig::global()
+                    .process
+                    .companion_of
+                    .as_deref()
+                {
                     log!("lan: companion server of {host}");
                     crate::sys::lock(&STATE.presence)
                         .insert("host", vec![(HOST_KEY.into(), host.into())]);
@@ -554,6 +561,7 @@ pub const VERSION_KEY: &str = "peerparty:version";
 /// which it sets for the game), else the hook's package version.
 pub fn version() -> String {
     crate::config::HookConfig::global()
+        .process
         .version
         .clone()
         .filter(|v| !v.trim().is_empty())

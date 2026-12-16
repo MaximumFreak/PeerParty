@@ -68,7 +68,7 @@ pub(crate) fn lock_sdk<'a, L: crate::sys::Lockable + ?Sized>(
 pub fn wanted() -> bool {
     crate::net::enabled()
         && !crate::net::skip("demonware")
-        && crate::config::HookConfig::global().demonware != Some(false)
+        && crate::config::HookConfig::global().sdk.demonware != Some(false)
         && !crate::host::modes::official("demonware")
 }
 

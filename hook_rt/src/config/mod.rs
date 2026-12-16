@@ -22,14 +22,9 @@ use std::sync::atomic::{AtomicPtr, Ordering};
 
 use peerparty_protocol::env::{self, SdkMode};
 
-/// Every `PEERPARTY_*` variable the hook reads. A switch that can be on, off or left to
-/// PeerParty (`Option<bool>`) is None when it's unset or says neither.
+/// Process identity, launcher wiring, and child-process following settings.
 #[derive(Clone, Debug, Default, PartialEq)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "orthogonal PEERPARTY_* environment config flags"
-)]
-pub struct HookConfig {
+pub struct ProcessConfig {
     /// `PEERPARTY_ACTIVE`: the game was started through PeerParty (set at all).
     pub active: bool,
     /// `PEERPARTY_VERSION`: the launcher's version.
@@ -46,33 +41,54 @@ pub struct HookConfig {
     pub game_root: Option<String>,
     /// `PEERPARTY_FOLLOW`: follow the processes a launcher starts into the game.
     pub follow: bool,
-    /// `PEERPARTY_LOG_DIR`: where the log goes.
-    pub log_dir: Option<PathBuf>,
     /// `PEERPARTY_IPC` (else `PEERPARTY_PIPE`): the launcher's pipe or socket.
     pub ipc: Option<String>,
+    /// `PEERPARTY_SWAP=inline`: functions are swapped in place, not in import tables.
+    pub swap_inline: bool,
+    /// `PEERPARTY_INVITES`: its starting value.
+    pub invites: String,
+}
+
+/// Network mode, layer skips, internet room/public play, and voice settings.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NetworkConfig {
     /// `PEERPARTY_NETWORK=official`: Official Servers. Every networking layer counts as
     /// skipped (`catalog::is_network_layer`), every service's mode as official, and there
     /// is no LAN engine, internet play or voice: only PeerParty's local features run.
-    pub official_network: bool,
+    pub official: bool,
     /// `PEERPARTY_SKIP`: layers turned off for this game, lowercase.
     pub skip: Vec<String>,
-    /// `PEERPARTY_SCREEN_OFF`: split screen's ways of fitting the game to its pane turned
-    /// off (`catalog::SCREEN_METHODS`, or `all`), lowercase.
-    pub screen_off: Vec<String>,
     /// `PEERPARTY_MODE_<SDK>`: each service's mode as written, by lowercase id.
     pub modes: Vec<(String, String)>,
     /// `PEERPARTY_ROOM` (non-empty) and `PEERPARTY_PUBLIC`: internet play.
     pub room: Option<String>,
     pub public: Option<bool>,
+    /// `PEERPARTY_VOICE`, `PEERPARTY_VOICE_AEC`.
+    pub voice: Option<bool>,
+    pub voice_aec: Option<bool>,
+}
 
+/// Multi-instance, split-screen slot, screen-fitting, and resource-cap settings.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SplitScreenConfig {
     /// `PEERPARTY_MULTI_INSTANCE`: a second copy may start (set at all).
     pub multi_instance: bool,
+    /// `PEERPARTY_PLAYER_SLOT`: the player this copy plays as (0 is player 1).
+    pub player_slot: Option<u32>,
+    /// `PEERPARTY_SCREEN_OFF`: split screen's ways of fitting the game to its pane turned
+    /// off (`catalog::SCREEN_METHODS`, or `all`), lowercase.
+    pub screen_off: Vec<String>,
     /// `PEERPARTY_VRAM_SHARE`: split-screen copy count (`2..=16`) for fair-share VRAM
     /// budget reporting (`video/vram.rs`).
     pub vram_share: Option<u32>,
     /// `PEERPARTY_CPU_CORES`: logical processor count cap (`1..=256`) for split-screen
     /// copies (`cpu.rs`).
     pub cpu_cores: Option<u32>,
+}
+
+/// Save-file isolation, seeding, watching, and path override settings.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SavesConfig {
     /// `PEERPARTY_COPY_SAVES` (set at all), `PEERPARTY_STEAM_SAVES`,
     /// `PEERPARTY_SEPARATE_SAVES`.
     pub copy_saves: bool,
@@ -80,22 +96,17 @@ pub struct HookConfig {
     pub separate_saves: Option<bool>,
     /// `PEERPARTY_SAVE_GAME`: the game's id for its players' saves.
     pub save_game: Option<String>,
-    /// `PEERPARTY_PLAYER_SLOT`: the player this copy plays as (0 is player 1).
-    pub player_slot: Option<u32>,
     /// `PEERPARTY_SAVE_SEED`, `PEERPARTY_SAVE_WATCH`.
     pub save_seed: bool,
     pub save_watch: bool,
     /// `PEERPARTY_SAVE_PATHS`, `PEERPARTY_SHARED_SAVE_PATHS`: full paths.
     pub save_paths: Vec<String>,
     pub shared_save_paths: Vec<String>,
-    /// `PEERPARTY_SWAP=inline`: functions are swapped in place, not in import tables.
-    pub swap_inline: bool,
-    /// `PEERPARTY_INVITES`: its starting value.
-    pub invites: String,
-    /// `PEERPARTY_VOICE`, `PEERPARTY_VOICE_AEC`.
-    pub voice: Option<bool>,
-    pub voice_aec: Option<bool>,
+}
 
+/// Per-SDK stand-in toggles, hosts, Steam overrides, and test store directories.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SdkConfig {
     /// The services' own switches: `PEERPARTY_PHOTON`, `_PLAYFAB`, `_UGS`, `_RALLYHERE`,
     /// `_XBL`, `_DEMONWARE`, `_SHIFT`, `_VIVOX`.
     pub photon: Option<bool>,
@@ -115,14 +126,6 @@ pub struct HookConfig {
     pub steam_dump: String,
     /// `PEERPARTY_STEAM_WEB`: PeerParty answers Steam's Web API host (steam/web.rs).
     pub steam_web: Option<bool>,
-    /// `PEERPARTY_PHOTON_TRACE`, `PEERPARTY_XBL_TRACE`, `PEERPARTY_SHIFT_TRACE`: log every message.
-    pub photon_trace: bool,
-    pub xbl_trace: bool,
-    pub shift_trace: bool,
-    /// `PEERPARTY_HTTP_TRACE`: log the game's HTTP calls to known services (curl/).
-    pub http_trace: bool,
-    /// `PEERPARTY_PATTERNS_DIR`: the pattern files' folder (hooks.rs) in place of the usual one.
-    pub patterns_dir: Option<PathBuf>,
     /// `PEERPARTY_PHOTON_IP`: a loopback address for the Photon servers (tests).
     pub photon_ip: Option<std::net::Ipv4Addr>,
     /// The stand-ins' folders, for tests: `PEERPARTY_PLAYFAB_DIR`, `_UGS_DIR`,
@@ -132,6 +135,34 @@ pub struct HookConfig {
     pub rallyhere_dir: Option<PathBuf>,
     pub galaxy_dir: Option<PathBuf>,
     pub demonware_dir: Option<PathBuf>,
+}
+
+/// Logging, pattern directory, and protocol tracing settings.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LoggingConfig {
+    /// `PEERPARTY_LOG_DIR`: where the log goes.
+    pub log_dir: Option<PathBuf>,
+    /// `PEERPARTY_PATTERNS_DIR`: the pattern files' folder (hooks.rs) in place of the usual one.
+    pub patterns_dir: Option<PathBuf>,
+    /// `PEERPARTY_PHOTON_TRACE`, `PEERPARTY_XBL_TRACE`, `PEERPARTY_SHIFT_TRACE`: log every message.
+    pub photon_trace: bool,
+    pub xbl_trace: bool,
+    pub shift_trace: bool,
+    /// `PEERPARTY_HTTP_TRACE`: log the game's HTTP calls to known services (curl/).
+    pub http_trace: bool,
+}
+
+/// Every `PEERPARTY_*` variable the hook reads, grouped into cohesive sub-configs.
+/// A switch that can be on, off or left to PeerParty (`Option<bool>`) is None when it's
+/// unset or says neither.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HookConfig {
+    pub process: ProcessConfig,
+    pub net: NetworkConfig,
+    pub split: SplitScreenConfig,
+    pub saves: SavesConfig,
+    pub sdk: SdkConfig,
+    pub log: LoggingConfig,
 }
 
 impl HookConfig {
@@ -159,15 +190,14 @@ impl HookConfig {
                 Some((k[prefix_len..].to_ascii_lowercase(), v.clone()))
             })
             .collect();
-        HookConfig {
-            modes,
-            ..HookConfig::from_lookup(|k| {
-                entries
-                    .iter()
-                    .find(|(n, _)| n.eq_ignore_ascii_case(k))
-                    .map(|(_, v)| v.clone())
-            })
-        }
+        let mut cfg = HookConfig::from_lookup(|k| {
+            entries
+                .iter()
+                .find(|(n, _)| n.eq_ignore_ascii_case(k))
+                .map(|(_, v)| v.clone())
+        });
+        cfg.net.modes = modes;
+        cfg
     }
 
     /// The settings `get` gives (a variable's value, None when unset). Modes are read
@@ -184,92 +214,105 @@ impl HookConfig {
             .collect();
         let official_network = get(env::NETWORK).is_some_and(|v| env::official_network(&v));
         HookConfig {
-            active: get(env::ACTIVE).is_some(),
-            official_network,
-            version: get(env::VERSION),
-            game: get(env::GAME),
-            dedicated: get(env::DEDICATED),
-            companion_of: text(env::COMPANION_OF).map(|v| v.trim().to_ascii_lowercase()),
-            exe: get(env::EXE),
-            game_root: get(env::GAME_ROOT),
-            follow: switch(env::FOLLOW) == Some(true),
-            log_dir: get(env::LOG_DIR).map(PathBuf::from),
-            ipc: text(env::IPC).or_else(|| text(env::PIPE)),
-            skip: env::parse_list(&get(env::SKIP).unwrap_or_default())
-                .into_iter()
-                .map(str::to_ascii_lowercase)
-                .collect(),
-            screen_off: env::parse_list(&get(env::SCREEN_OFF).unwrap_or_default())
-                .into_iter()
-                .map(str::to_ascii_lowercase)
-                .collect(),
-            modes,
-            // Official Servers: no internet play, whatever else asks.
-            room: text(env::ROOM).filter(|_| !official_network),
-            public: switch(env::PUBLIC).filter(|_| !official_network),
-            multi_instance: get(env::MULTI_INSTANCE).is_some(),
-            vram_share: text(env::VRAM_SHARE)
-                .and_then(|v| v.trim().parse::<u32>().ok())
-                .filter(|&n| (2..=16).contains(&n)),
-            cpu_cores: text(env::CPU_CORES)
-                .and_then(|v| v.trim().parse::<u32>().ok())
-                .filter(|&n| (1..=256).contains(&n)),
-            copy_saves: get(env::COPY_SAVES).is_some(),
-            steam_saves: switch(env::STEAM_SAVES),
-            separate_saves: switch(env::SEPARATE_SAVES),
-            save_game: text(env::SAVE_GAME)
-                .map(|v| v.trim().to_string())
-                .filter(|v| peerparty_protocol::saves::valid_game_id(v)),
-            player_slot: text(env::PLAYER_SLOT)
-                .and_then(|v| v.trim().parse::<u32>().ok())
-                .filter(|s| *s < peerparty_protocol::saves::MAX_PLAYERS),
-            save_seed: switch(env::SAVE_SEED) == Some(true),
-            save_watch: switch(env::SAVE_WATCH) == Some(true),
-            save_paths: env::path_list(&get(env::SAVE_PATHS).unwrap_or_default())
-                .into_iter()
-                .map(String::from)
-                .collect(),
-            shared_save_paths: env::path_list(&get(env::SHARED_SAVE_PATHS).unwrap_or_default())
-                .into_iter()
-                .map(String::from)
-                .collect(),
-            swap_inline: get(env::SWAP).is_some_and(|v| v.trim().eq_ignore_ascii_case("inline")),
-            invites: get(env::INVITES).unwrap_or_default(),
-            voice: if official_network {
-                Some(false)
-            } else {
-                switch(env::VOICE)
+            process: ProcessConfig {
+                active: get(env::ACTIVE).is_some(),
+                version: get(env::VERSION),
+                game: get(env::GAME),
+                dedicated: get(env::DEDICATED),
+                companion_of: text(env::COMPANION_OF).map(|v| v.trim().to_ascii_lowercase()),
+                exe: get(env::EXE),
+                game_root: get(env::GAME_ROOT),
+                follow: switch(env::FOLLOW) == Some(true),
+                ipc: text(env::IPC).or_else(|| text(env::PIPE)),
+                swap_inline: get(env::SWAP)
+                    .is_some_and(|v| v.trim().eq_ignore_ascii_case("inline")),
+                invites: get(env::INVITES).unwrap_or_default(),
             },
-            voice_aec: switch(env::VOICE_AEC),
-            photon: switch(env::PHOTON),
-            playfab: switch(env::PLAYFAB),
-            ugs: switch(env::UGS),
-            rallyhere: switch(env::RALLYHERE),
-            rallyhere_hosts: env::parse_list(&get(env::RALLYHERE_HOSTS).unwrap_or_default())
-                .into_iter()
-                .map(String::from)
-                .collect(),
-            xbl: switch(env::XBL),
-            demonware: switch(env::DEMONWARE),
-            shift: switch(env::SHIFT),
-            vivox: switch(env::VIVOX),
-            xbl_real: switch(env::XBL_REAL),
-            steam_accounts: switch(env::STEAM_ACCOUNTS),
-            steam_dump: get(env::STEAM_DUMP).unwrap_or_default(),
-            steam_web: switch(env::STEAM_WEB),
-            photon_trace: switch(env::PHOTON_TRACE) == Some(true),
-            xbl_trace: switch(env::XBL_TRACE) == Some(true),
-            shift_trace: switch(env::SHIFT_TRACE) == Some(true),
-            http_trace: switch(env::HTTP_TRACE) == Some(true),
-            patterns_dir: dir(env::PATTERNS_DIR),
-            photon_ip: text(env::PHOTON_IP)
-                .and_then(|v| v.trim().parse::<std::net::Ipv4Addr>().ok())
-                .filter(|ip| ip.is_loopback()),
-            playfab_dir: dir(env::PLAYFAB_DIR),
-            ugs_dir: dir(env::UGS_DIR),
-            rallyhere_dir: dir(env::RALLYHERE_DIR),
-            galaxy_dir: dir(env::GALAXY_DIR),
-            demonware_dir: dir(env::DEMONWARE_DIR),
+            net: NetworkConfig {
+                official: official_network,
+                skip: env::parse_list(&get(env::SKIP).unwrap_or_default())
+                    .into_iter()
+                    .map(str::to_ascii_lowercase)
+                    .collect(),
+                modes,
+                // Official Servers: no internet play, whatever else asks.
+                room: text(env::ROOM).filter(|_| !official_network),
+                public: switch(env::PUBLIC).filter(|_| !official_network),
+                voice: if official_network {
+                    Some(false)
+                } else {
+                    switch(env::VOICE)
+                },
+                voice_aec: switch(env::VOICE_AEC),
+            },
+            split: SplitScreenConfig {
+                multi_instance: get(env::MULTI_INSTANCE).is_some(),
+                player_slot: text(env::PLAYER_SLOT)
+                    .and_then(|v| v.trim().parse::<u32>().ok())
+                    .filter(|s| *s < peerparty_protocol::saves::MAX_PLAYERS),
+                screen_off: env::parse_list(&get(env::SCREEN_OFF).unwrap_or_default())
+                    .into_iter()
+                    .map(str::to_ascii_lowercase)
+                    .collect(),
+                vram_share: text(env::VRAM_SHARE)
+                    .and_then(|v| v.trim().parse::<u32>().ok())
+                    .filter(|&n| (2..=16).contains(&n)),
+                cpu_cores: text(env::CPU_CORES)
+                    .and_then(|v| v.trim().parse::<u32>().ok())
+                    .filter(|&n| (1..=256).contains(&n)),
+            },
+            saves: SavesConfig {
+                copy_saves: get(env::COPY_SAVES).is_some(),
+                steam_saves: switch(env::STEAM_SAVES),
+                separate_saves: switch(env::SEPARATE_SAVES),
+                save_game: text(env::SAVE_GAME)
+                    .map(|v| v.trim().to_string())
+                    .filter(|v| peerparty_protocol::saves::valid_game_id(v)),
+                save_seed: switch(env::SAVE_SEED) == Some(true),
+                save_watch: switch(env::SAVE_WATCH) == Some(true),
+                save_paths: env::path_list(&get(env::SAVE_PATHS).unwrap_or_default())
+                    .into_iter()
+                    .map(String::from)
+                    .collect(),
+                shared_save_paths: env::path_list(&get(env::SHARED_SAVE_PATHS).unwrap_or_default())
+                    .into_iter()
+                    .map(String::from)
+                    .collect(),
+            },
+            sdk: SdkConfig {
+                photon: switch(env::PHOTON),
+                playfab: switch(env::PLAYFAB),
+                ugs: switch(env::UGS),
+                rallyhere: switch(env::RALLYHERE),
+                rallyhere_hosts: env::parse_list(&get(env::RALLYHERE_HOSTS).unwrap_or_default())
+                    .into_iter()
+                    .map(String::from)
+                    .collect(),
+                xbl: switch(env::XBL),
+                demonware: switch(env::DEMONWARE),
+                shift: switch(env::SHIFT),
+                vivox: switch(env::VIVOX),
+                xbl_real: switch(env::XBL_REAL),
+                steam_accounts: switch(env::STEAM_ACCOUNTS),
+                steam_dump: get(env::STEAM_DUMP).unwrap_or_default(),
+                steam_web: switch(env::STEAM_WEB),
+                photon_ip: text(env::PHOTON_IP)
+                    .and_then(|v| v.trim().parse::<std::net::Ipv4Addr>().ok())
+                    .filter(|ip| ip.is_loopback()),
+                playfab_dir: dir(env::PLAYFAB_DIR),
+                ugs_dir: dir(env::UGS_DIR),
+                rallyhere_dir: dir(env::RALLYHERE_DIR),
+                galaxy_dir: dir(env::GALAXY_DIR),
+                demonware_dir: dir(env::DEMONWARE_DIR),
+            },
+            log: LoggingConfig {
+                log_dir: get(env::LOG_DIR).map(PathBuf::from),
+                patterns_dir: dir(env::PATTERNS_DIR),
+                photon_trace: switch(env::PHOTON_TRACE) == Some(true),
+                xbl_trace: switch(env::XBL_TRACE) == Some(true),
+                shift_trace: switch(env::SHIFT_TRACE) == Some(true),
+                http_trace: switch(env::HTTP_TRACE) == Some(true),
+            },
         }
     }
 
@@ -299,14 +342,15 @@ impl HookConfig {
     /// Whether layer `id` is off: in `PEERPARTY_SKIP` (case aside), or a networking layer
     /// with Official Servers on.
     pub fn skips(&self, id: &str) -> bool {
-        (self.official_network && peerparty_protocol::catalog::is_network_layer(id))
-            || self.skip.iter().any(|s| s.eq_ignore_ascii_case(id))
+        (self.net.official && peerparty_protocol::catalog::is_network_layer(id))
+            || self.net.skip.iter().any(|s| s.eq_ignore_ascii_case(id))
     }
 
     /// Whether split screen's way `id` of fitting the game to its pane is on
     /// (`PEERPARTY_SCREEN_OFF` doesn't name it, or `all`).
     pub fn screen_on(&self, id: &str) -> bool {
         !self
+            .split
             .screen_off
             .iter()
             .any(|s| s == "all" || s.eq_ignore_ascii_case(id))
@@ -315,10 +359,11 @@ impl HookConfig {
     /// Service `id`'s mode as written (`PEERPARTY_MODE_<ID>`), trimmed and lowercase;
     /// empty when unset. With Official Servers on, every service's is `official`.
     pub fn mode_text(&self, id: &str) -> String {
-        if self.official_network {
+        if self.net.official {
             return SdkMode::Official.as_str().to_string();
         }
-        self.modes
+        self.net
+            .modes
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case(id))
             .map(|(_, v)| v.trim().to_ascii_lowercase())
@@ -342,23 +387,23 @@ impl HookConfig {
     }
 
     pub fn playfab_dir(&self) -> Option<PathBuf> {
-        Self::live_dir(env::PLAYFAB_DIR, self.playfab_dir.as_ref())
+        Self::live_dir(env::PLAYFAB_DIR, self.sdk.playfab_dir.as_ref())
     }
 
     pub fn ugs_dir(&self) -> Option<PathBuf> {
-        Self::live_dir(env::UGS_DIR, self.ugs_dir.as_ref())
+        Self::live_dir(env::UGS_DIR, self.sdk.ugs_dir.as_ref())
     }
 
     pub fn rallyhere_dir(&self) -> Option<PathBuf> {
-        Self::live_dir(env::RALLYHERE_DIR, self.rallyhere_dir.as_ref())
+        Self::live_dir(env::RALLYHERE_DIR, self.sdk.rallyhere_dir.as_ref())
     }
 
     pub fn galaxy_dir(&self) -> Option<PathBuf> {
-        Self::live_dir(env::GALAXY_DIR, self.galaxy_dir.as_ref())
+        Self::live_dir(env::GALAXY_DIR, self.sdk.galaxy_dir.as_ref())
     }
 
     pub fn demonware_dir(&self) -> Option<PathBuf> {
-        Self::live_dir(env::DEMONWARE_DIR, self.demonware_dir.as_ref())
+        Self::live_dir(env::DEMONWARE_DIR, self.sdk.demonware_dir.as_ref())
     }
 }
 
@@ -450,26 +495,26 @@ mod tests {
             ("PEERPARTY_MODE_PHOTON", " Official "),
             ("PEERPARTY_MODE_STEAMID", "Shared"),
         ]);
-        assert!(c.active, "set, even empty");
+        assert!(c.process.active, "set, even empty");
         assert!(c.skips("photon") && c.skips("ugs") && c.skips("EOS") && !c.skips("steam"));
         assert_eq!(
-            (c.playfab, c.ugs, c.photon),
+            (c.sdk.playfab, c.sdk.ugs, c.sdk.photon),
             (Some(true), Some(false), None)
         );
-        assert!(c.xbl_trace && c.shift_trace && c.swap_inline && !c.http_trace);
-        assert_eq!(c.shift, Some(true));
-        assert_eq!(c.patterns_dir, Some(PathBuf::from(r"C:\h")));
-        assert_eq!(c.room, None, "only spaces is no room");
-        assert_eq!(c.ipc.as_deref(), Some(r"\\.\pipe\x"));
-        assert_eq!(c.ugs_dir, None);
-        assert_eq!(c.rallyhere, Some(true));
+        assert!(c.log.xbl_trace && c.log.shift_trace && c.process.swap_inline && !c.log.http_trace);
+        assert_eq!(c.sdk.shift, Some(true));
+        assert_eq!(c.log.patterns_dir, Some(PathBuf::from(r"C:\h")));
+        assert_eq!(c.net.room, None, "only spaces is no room");
+        assert_eq!(c.process.ipc.as_deref(), Some(r"\\.\pipe\x"));
+        assert_eq!(c.sdk.ugs_dir, None);
+        assert_eq!(c.sdk.rallyhere, Some(true));
         assert_eq!(
-            c.rallyhere_hosts,
+            c.sdk.rallyhere_hosts,
             ["a.example.test", "b.example.test", "c.example.test"]
         );
-        assert_eq!(c.rallyhere_dir, Some(PathBuf::from(r"C:\rh")));
-        assert_eq!(c.galaxy_dir, Some(PathBuf::from(r"C:\g")));
-        assert_eq!(c.demonware_dir, Some(PathBuf::from(r"C:\dw")));
+        assert_eq!(c.sdk.rallyhere_dir, Some(PathBuf::from(r"C:\rh")));
+        assert_eq!(c.sdk.galaxy_dir, Some(PathBuf::from(r"C:\g")));
+        assert_eq!(c.sdk.demonware_dir, Some(PathBuf::from(r"C:\dw")));
         assert_eq!(c.mode("photon"), SdkMode::Official);
         assert_eq!(c.mode_text("steamid"), "shared");
     }
@@ -485,7 +530,7 @@ mod tests {
             ("PEERPARTY_PUBLIC", "1"),
             ("PEERPARTY_VOICE", "1"),
         ]);
-        assert!(c.official_network && c.active);
+        assert!(c.net.official && c.process.active);
         for id in [
             "steam",
             "eos",
@@ -525,14 +570,17 @@ mod tests {
         ] {
             assert_eq!(c.mode(id), SdkMode::Official, "{id}");
         }
-        assert_eq!((c.room, c.public, c.voice), (None, None, Some(false)));
+        assert_eq!(
+            (c.net.room, c.net.public, c.net.voice),
+            (None, None, Some(false))
+        );
         // PeerParty's network (the default) leaves everything as set.
         let c = from(&[
             ("PEERPARTY_NETWORK", "peerparty"),
             ("PEERPARTY_MODE_PHOTON", "lan"),
             ("PEERPARTY_SKIP", "dns"),
         ]);
-        assert!(!c.official_network && !c.skips("steam") && c.skips("dns"));
+        assert!(!c.net.official && !c.skips("steam") && c.skips("dns"));
         assert_eq!(c.mode("photon"), SdkMode::Lan);
     }
 
@@ -540,6 +588,7 @@ mod tests {
     fn the_pipe_prefers_ipc() {
         assert_eq!(
             from(&[("PEERPARTY_IPC", "tcp:1"), ("PEERPARTY_PIPE", "p")])
+                .process
                 .ipc
                 .as_deref(),
             Some("tcp:1")
@@ -566,8 +615,8 @@ mod tests {
             ("peerparty_mode_customsdk".to_string(), "auto".to_string()),
             ("Ω_NON_ASCII_KEY".to_string(), "ignored".to_string()),
         ]);
-        assert!(c.active);
-        assert_eq!(c.room.as_deref(), Some("abcd-efgh"));
+        assert!(c.process.active);
+        assert_eq!(c.net.room.as_deref(), Some("abcd-efgh"));
         assert_eq!(c.mode("photon"), SdkMode::Official);
         assert_eq!(c.mode("customsdk"), SdkMode::Auto);
     }

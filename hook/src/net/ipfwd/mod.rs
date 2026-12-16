@@ -84,7 +84,7 @@ pub fn forwarded_peer(addr: std::net::SocketAddr) -> Option<peerparty_core::Peer
 /// typed-IP games need the forwarder (on a LAN they reach each other's real addresses).
 pub(crate) fn internet_configured() -> bool {
     let c = crate::config::HookConfig::global();
-    c.room.is_some() || c.public == Some(true)
+    c.net.room.is_some() || c.net.public == Some(true)
 }
 
 pub(crate) fn note_local_port(s: usize, port: u16) {

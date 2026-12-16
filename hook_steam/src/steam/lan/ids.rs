@@ -111,7 +111,7 @@ pub fn steam_id(peer: PeerId) -> u64 {
 /// up in ordinary game data, which swapping would corrupt.
 pub(super) fn accounts_on() -> bool {
     *IDS.accounts_on.get_or_init(|| {
-        let on = crate::config::HookConfig::global().steam_accounts == Some(true);
+        let on = crate::config::HookConfig::global().sdk.steam_accounts == Some(true);
         if on {
             log!("steam-lan account IDs in packets are swapped too on a SteamID clash (PEERPARTY_STEAM_ACCOUNTS=1)");
         }
@@ -124,7 +124,7 @@ pub(super) fn accounts_on() -> bool {
 /// diagnostic for games whose players end up mixed up; off by default.
 pub(super) fn dump_max() -> usize {
     *IDS.dump_max.get_or_init(|| {
-        let v = crate::config::HookConfig::global().steam_dump.clone();
+        let v = crate::config::HookConfig::global().sdk.steam_dump.clone();
         let n = match v.trim() {
             "" | "0" => 0,
             "1" => 400,

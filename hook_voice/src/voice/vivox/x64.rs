@@ -620,7 +620,7 @@ fn active() -> bool {
     *ACTIVE.get_or_init(|| {
         let on = net::enabled()
             && !net::skip("vivox")
-            && match crate::config::HookConfig::global().vivox {
+            && match crate::config::HookConfig::global().sdk.vivox {
                 Some(on) => on,
                 None => crate::ugs::wanted(),
             };

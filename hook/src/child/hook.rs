@@ -96,7 +96,7 @@ crate::sys::ffi::ffi_fn! {
                 // A program left alone gets no PeerParty variables: they mean nothing to it, and
                 // the room code and pipe name shouldn't travel on in a crash report's copy of its
                 // environment. PeerParty's own program keeps them (its `--attach` needs them).
-                let ours = is_peerparty(&norm_path(&image), crate::config::HookConfig::global().exe.as_deref().map(norm_path).as_deref());
+                let ours = is_peerparty(&norm_path(&image), crate::config::HookConfig::global().process.exe.as_deref().map(norm_path).as_deref());
                 if !ours && let Some(block) = scrubbed_env(env, flags & CREATE_UNICODE_ENVIRONMENT != 0) {
                     let (env, flags) = match &block {
                         Block::Wide(b) => (b.as_ptr() as usize, flags | CREATE_UNICODE_ENVIRONMENT),
@@ -116,6 +116,7 @@ crate::sys::ffi::ffi_fn! {
                 (peerparty_protocol::env::GAME, game),
             ];
             let host = crate::config::HookConfig::global()
+                .process
                 .companion_of
                 .clone()
                 .or_else(|| crate::net::lan().map(|l| l.me().hex()));

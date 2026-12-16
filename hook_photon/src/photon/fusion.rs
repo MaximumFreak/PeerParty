@@ -777,7 +777,7 @@ impl Capture {
     fn open(now: i64, log: &mut Vec<String>) -> Option<Capture> {
         use std::io::Write;
         static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let dir = crate::config::HookConfig::global().log_dir.clone()?;
+        let dir = crate::config::HookConfig::global().log.log_dir.clone()?;
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let path = dir.join(format!("fusion2-{}-{n}.bin", std::process::id()));
         let mut w = std::io::BufWriter::new(std::fs::File::create(&path).ok()?);
