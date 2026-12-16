@@ -76,7 +76,8 @@ fn parse_beacon_body_offset(payload: &[u8]) -> Option<usize> {
 
 /// Rewrites the embedded host IPv4 address inside an Unreal-style LAN beacon response
 /// (`'S'`, `'R'`) to `shown`, writing the modified packet into `out` and returning
-/// `(written_len, host_port)` when a rewrite occurred.
+/// `(written_len, host_port)` when a rewrite occurred. `host_port` is `None` when the
+/// beacon carries a string-encoded bare IPv4 address without an embedded port.
 ///
 /// Returns `None` on the O(1) fast path for ordinary gameplay UDP packets, malformed
 /// inputs, or replies whose embedded IPv4 already matches `shown`.
@@ -84,31 +85,83 @@ pub fn rewrite_lan_beacon_host_ip(
     payload: &[u8],
     shown: Ipv4Addr,
     out: &mut [u8; MAX_LAN_BEACON_BYTES],
-) -> Option<(usize, u16)> {
-    let (ip_offset, port) = find_host_ip_offset(payload, shown)?;
-    let n = payload.len();
-    out[..n].copy_from_slice(payload);
-    out[ip_offset..ip_offset + 4].copy_from_slice(&shown.octets());
-    Some((n, port))
+) -> Option<(usize, Option<u16>)> {
+    let body_start = parse_beacon_body_offset(payload)?;
+    let StandardReply::Rewrite(matched) = classify_beacon_reply(payload, body_start, shown) else {
+        return None;
+    };
+    match matched {
+        BeaconMatch::BinaryIp {
+            ip_offset, port, ..
+        } => {
+            let n = payload.len();
+            out[..n].copy_from_slice(payload);
+            out[ip_offset..ip_offset + 4].copy_from_slice(&shown.octets());
+            Some((n, Some(port)))
+        }
+        BeaconMatch::NboStrIp {
+            len_offset,
+            old_str_len,
+            port,
+            has_nul,
+            ..
+        } => {
+            let mut replacement = shown.to_string();
+            if let Some(p) = port {
+                use std::fmt::Write;
+                let _ = write!(replacement, ":{p}");
+            }
+            if has_nul {
+                replacement.push('\0');
+            }
+            let new_str = replacement.as_bytes();
+            let old_str_end = len_offset.checked_add(4)?.checked_add(old_str_len)?;
+            let tail = payload.get(old_str_end..)?;
+            let new_str_end = len_offset.checked_add(4)?.checked_add(new_str.len())?;
+            let new_total = new_str_end.checked_add(tail.len())?;
+            if new_total > MAX_LAN_BEACON_BYTES {
+                return None;
+            }
+            let new_len_i32 = i32::try_from(new_str.len()).ok()?;
+            out[..len_offset].copy_from_slice(&payload[..len_offset]);
+            out[len_offset..len_offset + 4].copy_from_slice(&new_len_i32.to_be_bytes());
+            out[len_offset + 4..new_str_end].copy_from_slice(new_str);
+            out[new_str_end..new_total].copy_from_slice(tail);
+            Some((new_total, port))
+        }
+    }
+}
+
+enum BeaconMatch {
+    BinaryIp {
+        ip_offset: usize,
+        ip: Ipv4Addr,
+        port: u16,
+    },
+    NboStrIp {
+        len_offset: usize,
+        old_str_len: usize,
+        ip: Ipv4Addr,
+        port: Option<u16>,
+        has_nul: bool,
+    },
+}
+
+impl BeaconMatch {
+    fn ip(&self) -> Ipv4Addr {
+        match *self {
+            Self::BinaryIp { ip, .. } | Self::NboStrIp { ip, .. } => ip,
+        }
+    }
 }
 
 enum StandardReply {
-    Rewrite(usize, u16),
+    Rewrite(BeaconMatch),
     /// Valid standard layout whose embedded IP already matches `shown`.
     AlreadyShown,
     /// Valid standard layout whose embedded IP is non-rewritable (e.g. loopback/unspecified).
     NonRewritableIp,
     NotStandard,
-}
-
-fn find_host_ip_offset(payload: &[u8], shown: Ipv4Addr) -> Option<(usize, u16)> {
-    let body_start = parse_beacon_body_offset(payload)?;
-    match classify_beacon_reply(payload, body_start, shown) {
-        StandardReply::Rewrite(offset, port) => Some((offset, port)),
-        StandardReply::AlreadyShown
-        | StandardReply::NonRewritableIp
-        | StandardReply::NotStandard => None,
-    }
 }
 
 fn classify_beacon_reply(payload: &[u8], body_start: usize, shown: Ipv4Addr) -> StandardReply {
@@ -169,7 +222,7 @@ pub fn describe_unrewritten_lan_beacon(payload: &[u8], shown: Ipv4Addr) -> Optio
                 payload.len()
             ));
         }
-        StandardReply::Rewrite(_, _) | StandardReply::NotStandard => {}
+        StandardReply::Rewrite(_) | StandardReply::NotStandard => {}
     }
 
     let mut cur = body_start;
@@ -214,29 +267,29 @@ pub fn describe_unrewritten_lan_beacon(payload: &[u8], shown: Ipv4Addr) -> Optio
 /// Pass 1: strict parse of `OnlineSubsystemNull`-style LAN beacon response layouts:
 /// `OwningUserId (NBO string)`, `OwningUserName (NBO string)`,
 /// `NumOpenPrivateConnections (i32 BE)`, `NumOpenPublicConnections (i32 BE)`,
-/// followed by either `HostAddr (u32 BE IPv4 + i32 BE port), SessionId (NBO string)`
-/// or `SessionId (NBO string), HostAddr (u32 BE IPv4 + i32 BE port)`.
+/// followed by:
+/// - `HostAddr (u32 BE IPv4 + i32 BE port), SessionId (NBO string)`,
+/// - `SessionId (NBO string), HostAddr (u32 BE IPv4 + i32 BE port)`, or
+/// - `SessionId (NBO string), HostAddr (zeroed 8B), HostAddrString (NBO ASCII IPv4[:port])`.
 fn parse_standard_session_reply(
     payload: &[u8],
     body_start: usize,
     shown: Ipv4Addr,
 ) -> StandardReply {
-    let Some((ip_offset, ip, port)) = parse_standard_session_fields(payload, body_start) else {
+    let Some(matched) = parse_standard_session_fields(payload, body_start) else {
         return StandardReply::NotStandard;
     };
+    let ip = matched.ip();
     if ip == shown {
         StandardReply::AlreadyShown
     } else if is_rewritable_ipv4(ip, shown) {
-        StandardReply::Rewrite(ip_offset, port)
+        StandardReply::Rewrite(matched)
     } else {
         StandardReply::NonRewritableIp
     }
 }
 
-fn parse_standard_session_fields(
-    payload: &[u8],
-    body_start: usize,
-) -> Option<(usize, Ipv4Addr, u16)> {
+fn parse_standard_session_fields(payload: &[u8], body_start: usize) -> Option<BeaconMatch> {
     let mut cur = body_start;
     let _owner_id = read_nbo_str(payload, &mut cur, MAX_NBO_STR_LEN)?;
     let _owner_name = read_nbo_str(payload, &mut cur, MAX_NBO_STR_LEN)?;
@@ -253,7 +306,11 @@ fn parse_standard_session_fields(
         && let Some(sid) = read_nbo_str(payload, &mut addr_first, MAX_SESSION_ID_LEN)
         && is_printable_session_id(sid)
     {
-        return Some((ip_offset, ip, port));
+        return Some(BeaconMatch::BinaryIp {
+            ip_offset,
+            ip,
+            port,
+        });
     }
 
     let mut sid_first = cur;
@@ -261,7 +318,50 @@ fn parse_standard_session_fields(
     if !is_printable_session_id(sid) {
         return None;
     }
-    read_host_addr(payload, &mut sid_first)
+    let mut binary_addr = sid_first;
+    if let Some((ip_offset, ip, port)) = read_host_addr(payload, &mut binary_addr) {
+        return Some(BeaconMatch::BinaryIp {
+            ip_offset,
+            ip,
+            port,
+        });
+    }
+
+    // Some subsystems serialize a zeroed binary HostAddr (ip=0, port=0) followed by
+    // an NBO string containing the host's ASCII IPv4 address (with optional :port).
+    let zero_end = sid_first.checked_add(8)?;
+    if payload.get(sid_first..zero_end) == Some(&[0u8; 8]) {
+        let len_offset = zero_end;
+        let mut str_cur = len_offset;
+        let host_str = read_nbo_str(payload, &mut str_cur, 64)?;
+        if let Some((ip, port, has_nul)) = parse_ipv4_host_str(host_str) {
+            return Some(BeaconMatch::NboStrIp {
+                len_offset,
+                old_str_len: host_str.len(),
+                ip,
+                port,
+                has_nul,
+            });
+        }
+    }
+
+    None
+}
+
+fn parse_ipv4_host_str(raw: &[u8]) -> Option<(Ipv4Addr, Option<u16>, bool)> {
+    let (trimmed, has_nul) = match raw.strip_suffix(&[0]) {
+        Some(t) => (t, true),
+        None => (raw, false),
+    };
+    let s = std::str::from_utf8(trimmed).ok()?;
+    if let Some((ip_part, port_part)) = s.split_once(':') {
+        let ip: Ipv4Addr = ip_part.parse().ok()?;
+        let port: u16 = port_part.parse().ok()?;
+        (port >= MIN_GAME_PORT).then_some((ip, Some(port), has_nul))
+    } else {
+        let ip: Ipv4Addr = s.parse().ok()?;
+        Some((ip, None, has_nul))
+    }
 }
 
 fn read_host_addr(payload: &[u8], cur: &mut usize) -> Option<(usize, Ipv4Addr, u16)> {
@@ -288,7 +388,11 @@ fn scan_session_info_fallback(payload: &[u8], body_start: usize, shown: Ipv4Addr
                 return StandardReply::AlreadyShown;
             }
             if is_rewritable_ipv4(ip, shown) {
-                return StandardReply::Rewrite(ip_offset, port);
+                return StandardReply::Rewrite(BeaconMatch::BinaryIp {
+                    ip_offset,
+                    ip,
+                    port,
+                });
             }
         }
     }
@@ -441,7 +545,7 @@ mod tests {
         let (len, port) =
             rewrite_lan_beacon_host_ip(&pkt, shown, &mut out).expect("should rewrite");
         assert_eq!(len, pkt.len());
-        assert_eq!(port, 7777);
+        assert_eq!(port, Some(7777));
         assert_eq!(
             &out[..len],
             &build_standard_beacon(shown, 7777, "A1B2C3D4E5F60718293A4B5C6D7E8F90")[..]
@@ -472,7 +576,7 @@ mod tests {
         let (len, port) =
             rewrite_lan_beacon_host_ip(&pkt, shown, &mut out).expect("should rewrite fork packet");
         assert_eq!(len, pkt.len());
-        assert_eq!(port, 7777);
+        assert_eq!(port, Some(7777));
         assert_eq!(&out[ip_pos..ip_pos + 4], &shown.octets());
         assert_eq!(&out[..ip_pos], &pkt[..ip_pos]);
         assert_eq!(&out[ip_pos + 4..len], &pkt[ip_pos + 4..]);
@@ -608,7 +712,7 @@ mod tests {
             let (len, port) =
                 rewrite_lan_beacon_host_ip(&pkt, shown, &mut out).expect("should rewrite");
             assert_eq!(len, pkt.len());
-            assert_eq!(port, 7777);
+            assert_eq!(port, Some(7777));
             assert_eq!(
                 &out[..len],
                 &build_extended_beacon("RELAY", shown, 7777, sid, sid_first)[..]
@@ -650,7 +754,7 @@ mod tests {
         let (len, port) =
             rewrite_lan_beacon_host_ip(&pkt, shown, &mut out).expect("should rewrite");
         assert_eq!(len, pkt.len());
-        assert_eq!(port, 7777);
+        assert_eq!(port, Some(7777));
         assert_eq!(&out[ip_pos..ip_pos + 4], &shown.octets());
         assert_eq!(&out[..ip_pos], &pkt[..ip_pos]);
         assert_eq!(&out[ip_pos + 4..len], &pkt[ip_pos + 4..]);
@@ -724,5 +828,101 @@ mod tests {
         let diag = describe_unrewritten_lan_beacon(&odd, shown).expect("diagnostic");
         assert!(diag.contains("header=none"));
         assert!(diag.contains("sr_at=Some(18)"));
+    }
+
+    fn build_zero_addr_string_ip_beacon(
+        subsys: &str,
+        session_id: &str,
+        host_str: &str,
+        trailing: &[u8],
+    ) -> Vec<u8> {
+        let mut pkt = Vec::new();
+        pkt.push(11);
+        pkt.push(1);
+        push_nbo_str(&mut pkt, subsys);
+        pkt.extend_from_slice(&0x1234_5678i32.to_be_bytes());
+        pkt.extend_from_slice(b"SR");
+        pkt.extend_from_slice(&0xDEAD_BEEF_CAFE_BABEu64.to_be_bytes());
+        push_nbo_str(&mut pkt, "0123456789abcdef0123456789abcdef01234");
+        push_nbo_str(&mut pkt, "HostP1");
+        pkt.extend_from_slice(&0i32.to_be_bytes());
+        pkt.extend_from_slice(&3i32.to_be_bytes());
+        push_nbo_str(&mut pkt, session_id);
+        pkt.extend_from_slice(&[0u8; 8]); // zeroed binary HostAddr (ip=0, port=0)
+        push_nbo_str(&mut pkt, host_str);
+        push_nbo_str(&mut pkt, "0123456789ABCDEF0123456789ABCDEF");
+        pkt.extend_from_slice(trailing);
+        pkt
+    }
+
+    #[test]
+    fn rewrites_zeroed_binary_addr_followed_by_nbo_ipv4_string() {
+        let sid = "ABCDEFGHIJ0123456789";
+        let trailing = b"trailing-session-settings-payload";
+        let mut out = [0u8; MAX_LAN_BEACON_BYTES];
+
+        // Growing IPv4 string ("10.0.0.5" -> "198.19.197.147").
+        let shown_long = Ipv4Addr::new(198, 19, 197, 147);
+        let pkt_grow = build_zero_addr_string_ip_beacon("RELAY", sid, "10.0.0.5", trailing);
+        let expected_grow =
+            build_zero_addr_string_ip_beacon("RELAY", sid, "198.19.197.147", trailing);
+        let (len, port) =
+            rewrite_lan_beacon_host_ip(&pkt_grow, shown_long, &mut out).expect("should rewrite");
+        assert_eq!(port, None);
+        assert_eq!(len, expected_grow.len());
+        assert_eq!(&out[..len], &expected_grow[..]);
+
+        // Shrinking IPv4 string ("192.168.100.200" -> "198.18.1.2").
+        let shown_short = Ipv4Addr::new(198, 18, 1, 2);
+        let pkt_shrink =
+            build_zero_addr_string_ip_beacon("RELAY", sid, "192.168.100.200", trailing);
+        let expected_shrink =
+            build_zero_addr_string_ip_beacon("RELAY", sid, "198.18.1.2", trailing);
+        let (len, port) =
+            rewrite_lan_beacon_host_ip(&pkt_shrink, shown_short, &mut out).expect("should rewrite");
+        assert_eq!(port, None);
+        assert_eq!(len, expected_shrink.len());
+        assert_eq!(&out[..len], &expected_shrink[..]);
+
+        // IPv4:port string and NUL-terminated string preserve port and NUL suffix.
+        let pkt_port = build_zero_addr_string_ip_beacon("RELAY", sid, "10.0.0.5:7777\0", trailing);
+        let expected_port =
+            build_zero_addr_string_ip_beacon("RELAY", sid, "198.19.197.147:7777\0", trailing);
+        let (len, port) =
+            rewrite_lan_beacon_host_ip(&pkt_port, shown_long, &mut out).expect("should rewrite");
+        assert_eq!(port, Some(7777));
+        assert_eq!(len, expected_port.len());
+        assert_eq!(&out[..len], &expected_port[..]);
+
+        // Already-shown string IP is a no-op and produces no unrewritten diagnostic.
+        assert!(is_lan_beacon_already_shown(&expected_grow, shown_long));
+        assert_eq!(
+            rewrite_lan_beacon_host_ip(&expected_grow, shown_long, &mut out),
+            None
+        );
+        assert_eq!(
+            describe_unrewritten_lan_beacon(&expected_grow, shown_long),
+            None
+        );
+
+        // Non-rewritable loopback string IP is rejected without leaking the IP.
+        let pkt_loopback = build_zero_addr_string_ip_beacon("RELAY", sid, "127.0.0.1", trailing);
+        assert_eq!(
+            rewrite_lan_beacon_host_ip(&pkt_loopback, shown_long, &mut out),
+            None
+        );
+        let diag = describe_unrewritten_lan_beacon(&pkt_loopback, shown_long).expect("diagnostic");
+        assert!(diag.contains("reason=non_rewritable_ip"));
+        assert!(!diag.contains("127"));
+
+        // Growing past MAX_LAN_BEACON_BYTES fails safely without panicking.
+        let base_len = build_zero_addr_string_ip_beacon("RELAY", sid, "10.0.0.5", &[]).len();
+        let pad = vec![0x55u8; MAX_LAN_BEACON_BYTES - base_len];
+        let pkt_full = build_zero_addr_string_ip_beacon("RELAY", sid, "10.0.0.5", &pad);
+        assert_eq!(pkt_full.len(), MAX_LAN_BEACON_BYTES);
+        assert_eq!(
+            rewrite_lan_beacon_host_ip(&pkt_full, shown_long, &mut out),
+            None
+        );
     }
 }
