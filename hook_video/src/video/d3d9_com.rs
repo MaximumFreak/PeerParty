@@ -10,7 +10,7 @@ use super::super::capture::ResourceDesc;
 #[cfg(test)]
 use super::super::com::com_call_ptr_res;
 use super::super::com::{
-    self, LockedRect, com_call, com_call_out_opt, com_call_ptr_opt, com_interfaces,
+    self, LockedRect, com_call, com_call_out_opt, com_call_ptr_opt, com_call_sret, com_interfaces,
 };
 use super::PresentParameters;
 
@@ -723,9 +723,7 @@ impl D3D12ResourceExt for ComPtr<ID3D12Resource> {
     /// `ID3D12Resource::GetDesc` (slot 10).
     #[inline]
     fn get_desc(&self) -> ResourceDesc {
-        let mut desc: ResourceDesc = unsafe { std::mem::zeroed() };
-        com_call!(self.as_raw(), 10, (&mut desc => *mut ResourceDesc) -> *mut ResourceDesc);
-        desc
+        com_call_sret!(self.as_raw(), 10 => ResourceDesc)
     }
 }
 
