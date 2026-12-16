@@ -5,8 +5,8 @@
 //! documentation and headers for what each call returns and which callbacks follow.
 //!
 //! A connection is one LAN channel: socket "steam:gns:p2p:<virtual port>:<nonce>" or
-//! "steam:gns:ip:<port>:<nonce>", data on channel 0 (reliable or not, as sent) and a
-//! close reason on channel 255. Connecting asks for the channel; the other side sees a
+//! "steam:gns:ip:<port>:<nonce>", data on channels 0..=254 by GNS lane (reliable or not,
+//! as sent) and a close reason on channel 255. Connecting asks for the channel; the other side sees a
 //! Connecting connection on its listen socket until the game accepts it. IP listen
 //! sockets are announced in our LAN presence, so `ConnectByIPAddress` finds the LAN
 //! player listening on that port (preferring the one at that IP). Messages use socket
@@ -34,8 +34,10 @@ use crate::steam::obj::{call_real, vtable_group};
 
 const PREFIX: &str = "steam:gns:";
 const MSG_SOCKET: &str = "steam:msg";
-const DATA: u8 = 0;
+/// Data messages map GNS lane `0..=254` onto LAN channel `0..=254`; channel 255 carries
+/// close reasons (`CONTROL`).
 const CONTROL: u8 = 255;
+const MAX_LANES: u16 = CONTROL as u16;
 const KEY_IP_PORTS: &str = "peerparty:gns:ip";
 /// The ones of those a game server listens on (also in KEY_IP_PORTS, for older peers):
 /// a connection to one is to the game server's SteamID, not the player's.
@@ -183,9 +185,11 @@ struct Conn {
     sent: i64,
     received: i64,
     addr: IpAddr,
-    /// The other end of a socket pair, and what it sent us.
+    /// The other end of a socket pair, and what it sent us: `(payload, lane)`.
     pair: Option<u32>,
-    local: VecDeque<Vec<u8>>,
+    local: VecDeque<(Vec<u8>, u16)>,
+    /// Number of configured lanes (`ConfigureConnectionLanes`; default 1, max `MAX_LANES`).
+    lanes: u16,
     /// Made through a game server's interface: its status changes go to the game
     /// server's dispatch, and it is the game server's SteamID at our end.
     server: bool,
@@ -493,6 +497,7 @@ fn new_conn(
         addr,
         pair: None,
         local: VecDeque::new(),
+        lanes: 1,
         server: false,
         remote_id: 0,
         waiting: None,
@@ -829,6 +834,7 @@ fn hand_out(
     channel: i32,
     number: i64,
     user: i64,
+    lane: u16,
 ) -> *mut Message {
     let mut o = Box::new(Owned {
         msg: Message {
@@ -844,7 +850,7 @@ fn hand_out(
             channel,
             flags: 0,
             user_data: 0,
-            lane: 0,
+            lane,
             pad: 0,
         },
         data,
@@ -854,7 +860,7 @@ fn hand_out(
 }
 
 /// Single-connection fast path for `ReceiveMessagesOnConnection`: avoids `Vec`, `HashMap`,
-/// and scanning `s.conns`, and drains LAN packets in one lock via `receive_batch_where`.
+/// and scanning `s.conns`, and drains LAN packets in one lock via `receive_batch_where_channel`.
 fn receive_conn(h: u32, out: *mut *mut Message, max: i32) -> i32 {
     let mut n = 0;
     let socket = {
@@ -866,12 +872,12 @@ fn receive_conn(h: u32, out: *mut *mut Message, max: i32) -> i32 {
             return 0;
         }
         while n < max {
-            let Some(data) = c.local.pop_front() else {
+            let Some((data, lane)) = c.local.pop_front() else {
                 break;
             };
             c.received += 1;
             let (num, user, from) = (c.received, c.user_data, remote_of(c));
-            unsafe { *out.add(n as usize) = hand_out(data, h, from, 0, num, user) };
+            unsafe { *out.add(n as usize) = hand_out(data, h, from, 0, num, user, lane) };
             n += 1;
         }
         if n >= max || c.peer.is_none() {
@@ -882,7 +888,7 @@ fn receive_conn(h: u32, out: *mut *mut Message, max: i32) -> i32 {
     let Some(lan) = lan() else { return n };
     let limit = (max - n) as usize;
     let mut pkts = Vec::new();
-    lan.receive_batch_where(Some(DATA), limit, |sock| sock == socket, &mut pkts);
+    lan.receive_batch_where_channel(limit, |ch, sock| ch != CONTROL && sock == socket, &mut pkts);
     if pkts.is_empty() {
         return n;
     }
@@ -905,7 +911,8 @@ fn receive_conn(h: u32, out: *mut *mut Message, max: i32) -> i32 {
         } else {
             steam_id(p.peer)
         };
-        unsafe { *out.add(n as usize) = hand_out(p.data, h, from, 0, num, user) };
+        let lane = u16::from(p.channel);
+        unsafe { *out.add(n as usize) = hand_out(p.data, h, from, 0, num, user, lane) };
         n += 1;
     }
     n
@@ -933,12 +940,12 @@ fn receive(out: *mut *mut Message, max: i32, pick: impl Fn(&State, u32) -> bool)
             for h in handles {
                 while n < max {
                     let Some(c) = s.conns.get_mut(&h) else { break };
-                    let Some(data) = c.local.pop_front() else {
+                    let Some((data, lane)) = c.local.pop_front() else {
                         break;
                     };
                     c.received += 1;
                     let (num, user, from) = (c.received, c.user_data, remote_of(c));
-                    unsafe { *out.add(n as usize) = hand_out(data, h, from, 0, num, user) };
+                    unsafe { *out.add(n as usize) = hand_out(data, h, from, 0, num, user, lane) };
                     n += 1;
                 }
             }
@@ -963,10 +970,9 @@ fn receive(out: *mut *mut Message, max: i32, pick: impl Fn(&State, u32) -> bool)
     }
     let limit = (max - n) as usize;
     let mut pkts = Vec::new();
-    lan.receive_batch_where(
-        Some(DATA),
+    lan.receive_batch_where_channel(
         limit,
-        |sock| sockets.contains_key(sock),
+        |ch, sock| ch != CONTROL && sockets.contains_key(sock),
         &mut pkts,
     );
     if pkts.is_empty() {
@@ -1000,21 +1006,25 @@ fn receive(out: *mut *mut Message, max: i32, pick: impl Fn(&State, u32) -> bool)
         } else {
             steam_id(p.peer)
         };
-        unsafe { *out.add(n as usize) = hand_out(p.data, h, from, 0, num, user) };
+        let lane = u16::from(p.channel);
+        unsafe { *out.add(n as usize) = hand_out(p.data, h, from, 0, num, user, lane) };
         n += 1;
     }
     n
 }
 
 /// Sends one message on a connection: (result, message number).
-fn send(h: u32, data: &[u8], flags: i32) -> (i32, i64) {
-    if data.len() as u32 > MAX_MESSAGE {
+fn send(h: u32, data: &[u8], flags: i32, lane: u16) -> (i32, i64) {
+    if data.len() as u32 > MAX_MESSAGE || lane >= MAX_LANES {
         return (INVALID_PARAM, 0);
     }
     let mut s = crate::sys::lock(&STATE.inner);
     let Some(c) = s.conns.get_mut(&h) else {
         return (INVALID_PARAM, 0);
     };
+    if lane >= c.lanes {
+        return (INVALID_PARAM, 0);
+    }
     if c.state != CONNECTED && c.state != CONNECTING {
         return (NO_CONNECTION, 0);
     }
@@ -1022,7 +1032,7 @@ fn send(h: u32, data: &[u8], flags: i32) -> (i32, i64) {
     let number = c.sent;
     if let Some(other) = c.pair {
         if let Some(o) = s.conns.get_mut(&other) {
-            o.local.push_back(data.to_vec());
+            o.local.push_back((data.to_vec(), lane));
         }
         return (OK, number);
     }
@@ -1034,7 +1044,7 @@ fn send(h: u32, data: &[u8], flags: i32) -> (i32, i64) {
             lan.send(
                 p,
                 &socket,
-                DATA,
+                lane as u8,
                 &data,
                 flags & SEND_RELIABLE != 0,
                 true,
@@ -1117,12 +1127,13 @@ fn send_many(n: i32, msgs: *const *mut Message, out: *mut i64, release_failed: b
         if m.is_null() {
             continue;
         }
-        let (conn, data, size, flags) = unsafe { ((*m).conn, (*m).data, (*m).size, (*m).flags) };
+        let (conn, data, size, flags, lane) =
+            unsafe { ((*m).conn, (*m).data, (*m).size, (*m).flags, (*m).lane) };
         let (r, number) = match usize::try_from(size)
             .ok()
             .and_then(|n| unsafe { crate::sys::ffi::bounded_bytes(data, n, MAX_MESSAGE as usize) })
         {
-            Some(body) => send(conn, body, flags),
+            Some(body) => send(conn, body, flags, lane),
             None => (INVALID_PARAM, 0),
         };
         if !out.is_null() {
@@ -1332,7 +1343,7 @@ vtable_group! {
                 }
                 return INVALID_PARAM;
             };
-            let (r, number) = send(h, body, flags);
+            let (r, number) = send(h, body, flags, 0);
             if !out.is_null() {
                 unsafe { *out = number };
             }
@@ -1430,7 +1441,17 @@ vtable_group! {
         "CreateSocketPair~3" fn create_socket_pair_3(this: usize, a: *mut u32, b: *mut u32, _loopback: bool) -> bool {
             make_socket_pair(this, a, b, std::ptr::null(), std::ptr::null())
         }
-        "ConfigureConnectionLanes" fn configure_lanes(_this: usize, h: u32, _n: i32, _p: *const i32, _w: *const u16) -> i32 { if crate::sys::lock(&STATE.inner).conns.contains_key(&h) { OK } else { INVALID_PARAM } }
+        "ConfigureConnectionLanes" fn configure_lanes(_this: usize, h: u32, n: i32, _p: *const i32, _w: *const u16) -> i32 {
+            if n <= 0 || n > MAX_LANES as i32 {
+                return INVALID_PARAM;
+            }
+            let mut s = crate::sys::lock(&STATE.inner);
+            let Some(c) = s.conns.get_mut(&h) else {
+                return INVALID_PARAM;
+            };
+            c.lanes = n as u16;
+            OK
+        }
         "GetIdentity" fn get_identity(this: usize, out: *mut Identity) -> bool {
             let id = local_id(crate::steam::obj::is_server(this));
             if !out.is_null() {
@@ -1531,7 +1552,7 @@ vtable_group! {
             while n < max {
                 let Some(mut p) = lan.receive_where(Some(channel as u8), |s| s == MSG_SOCKET) else { break };
                 crate::steam::lan::ids_in(p.peer, &mut p.data);
-                unsafe { *out.add(n as usize) = hand_out(p.data, 0, steam_id(p.peer), channel, 0, 0) };
+                unsafe { *out.add(n as usize) = hand_out(p.data, 0, steam_id(p.peer), channel, 0, 0, 0) };
                 n += 1;
             }
             n
@@ -2010,14 +2031,14 @@ mod tests {
                 create_socket_pair(0, &mut a, &mut b, true, std::ptr::null(), std::ptr::null())
             } != 0
         );
-        assert_eq!(send(a, b"ping", SEND_RELIABLE).0, OK);
+        assert_eq!(send(a, b"ping", SEND_RELIABLE, 0).0, OK);
         let mut out = [std::ptr::null_mut::<Message>(); 4];
         // Without a LAN, only the pair's own queue is read.
         let n = {
             let mut s = crate::sys::lock(&STATE.inner);
             let c = s.conns.get_mut(&b).unwrap();
-            let data = c.local.pop_front().unwrap();
-            out[0] = hand_out(data, b, 0, 0, 1, 0);
+            let (data, lane) = c.local.pop_front().unwrap();
+            out[0] = hand_out(data, b, 0, 0, 1, 0, lane);
             1
         };
         assert_eq!(n, 1);
@@ -2142,7 +2163,7 @@ mod tests {
         assert_eq!(crate::sys::lock(&STATE.inner).conns[&hc].state, CONNECTED);
         assert_eq!(crate::sys::lock(&STATE.inner).conns[&hs].state, CONNECTED);
 
-        assert_eq!(send(hc, b"hello", SEND_RELIABLE).0, OK);
+        assert_eq!(send(hc, b"hello", SEND_RELIABLE, 0).0, OK);
         let mut out = [std::ptr::null_mut::<Message>(); 4];
         assert_eq!(receive(out.as_mut_ptr(), 4, |_, h| h == hs), 1);
         let m = unsafe { &*out[0] };
@@ -2303,8 +2324,8 @@ mod tests {
         );
 
         // Multi-message burst on receive_conn drains in order and increments received.
-        assert_eq!(send(hc, b"m1", SEND_RELIABLE).0, OK);
-        assert_eq!(send(hc, b"m2", SEND_RELIABLE).0, OK);
+        assert_eq!(send(hc, b"m1", SEND_RELIABLE, 0).0, OK);
+        assert_eq!(send(hc, b"m2", SEND_RELIABLE, 0).0, OK);
         assert_eq!(receive_conn(hs, out.as_mut_ptr(), 4), 2);
         for (i, want) in [b"m1".as_slice(), b"m2".as_slice()].iter().enumerate() {
             let m = unsafe { &*out[i] };
@@ -2362,5 +2383,121 @@ mod tests {
             PENDING_RELAY_CLIENT | PENDING_RELAY_SERVER
         );
         assert_eq!(pending_relay_bits(true, false), PENDING_RELAY_SERVER);
+    }
+
+    #[test]
+    fn configure_lanes_and_send_messages_propagate_lane() {
+        let mut a = 0u32;
+        let mut b = 0u32;
+        assert!(
+            unsafe {
+                create_socket_pair(0, &mut a, &mut b, true, std::ptr::null(), std::ptr::null())
+            } != 0
+        );
+
+        // Default is 1 lane (lane 0 only); invalid lane counts and unknown handles are rejected.
+        assert_eq!(send(a, b"bad", SEND_RELIABLE, 1).0, INVALID_PARAM);
+        assert_eq!(
+            unsafe { configure_lanes(0, 999_999, 2, std::ptr::null(), std::ptr::null()) },
+            INVALID_PARAM
+        );
+        assert_eq!(
+            unsafe { configure_lanes(0, a, 0, std::ptr::null(), std::ptr::null()) },
+            INVALID_PARAM
+        );
+        assert_eq!(
+            unsafe { configure_lanes(0, a, -1, std::ptr::null(), std::ptr::null()) },
+            INVALID_PARAM
+        );
+        assert_eq!(
+            unsafe {
+                configure_lanes(
+                    0,
+                    a,
+                    (MAX_LANES as i32) + 1,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                )
+            },
+            INVALID_PARAM
+        );
+        assert_eq!(
+            unsafe { configure_lanes(0, a, 4, std::ptr::null(), std::ptr::null()) },
+            OK
+        );
+
+        let mut p0 = *b"lane0";
+        let mut p2 = *b"lane2";
+        let mut p4 = *b"lane4";
+        let mk = |buf: &mut [u8], lane: u16| Message {
+            data: buf.as_mut_ptr(),
+            size: buf.len() as i32,
+            conn: a,
+            identity: steam_identity(0),
+            conn_user_data: 0,
+            time: 0,
+            number: 0,
+            free_data: None,
+            release: None,
+            channel: 0,
+            flags: SEND_RELIABLE,
+            user_data: 0,
+            lane,
+            pad: 0,
+        };
+        let mut m0 = mk(&mut p0, 0);
+        let mut m2 = mk(&mut p2, 2);
+        let mut m4 = mk(&mut p4, 4);
+        let msgs: [*mut Message; 3] = [&mut m0, &mut m2, &mut m4];
+        let mut results = [0i64; 3];
+        send_many(3, msgs.as_ptr(), results.as_mut_ptr(), false);
+        assert!(results[0] > 0);
+        assert!(results[1] > results[0]);
+        assert_eq!(results[2], -(INVALID_PARAM as i64));
+
+        // Receive via receive_conn and verify lane propagation.
+        let mut out = [std::ptr::null_mut::<Message>(); 4];
+        assert_eq!(receive_conn(b, out.as_mut_ptr(), 4), 2);
+        let r0 = unsafe { &*out[0] };
+        let r1 = unsafe { &*out[1] };
+        assert_eq!(r0.lane, 0);
+        assert_eq!(
+            unsafe { std::slice::from_raw_parts(r0.data, r0.size as usize) },
+            b"lane0"
+        );
+        assert_eq!(r1.lane, 2);
+        assert_eq!(
+            unsafe { std::slice::from_raw_parts(r1.data, r1.size as usize) },
+            b"lane2"
+        );
+        unsafe {
+            (r0.release.unwrap())(out[0]);
+            (r1.release.unwrap())(out[1]);
+        }
+
+        // Also verify multi-conn receive() preserves lane.
+        assert_eq!(send(a, b"lane3", SEND_RELIABLE, 3).0, OK);
+        assert_eq!(receive(out.as_mut_ptr(), 4, |_, h| h == b), 1);
+        let r2 = unsafe { &*out[0] };
+        assert_eq!(r2.lane, 3);
+        assert_eq!(
+            unsafe { std::slice::from_raw_parts(r2.data, r2.size as usize) },
+            b"lane3"
+        );
+        unsafe { (r2.release.unwrap())(out[0]) };
+
+        assert!(close_conn(
+            &mut crate::sys::lock(&STATE.inner),
+            a,
+            0,
+            "done"
+        ));
+        assert!(close_conn(
+            &mut crate::sys::lock(&STATE.inner),
+            b,
+            0,
+            "done"
+        ));
+        flush();
     }
 }
