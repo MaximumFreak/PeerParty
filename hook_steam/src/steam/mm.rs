@@ -1358,6 +1358,7 @@ fn resolve_lobby_game_server_ip(
     }
     let rewrite = advertised_ip == 0
         || std::net::Ipv4Addr::from(advertised_ip).is_loopback()
+        || peerparty_core::fwd::is_vlan_ip(std::net::Ipv4Addr::from(advertised_ip))
         || matches!(
             owner_peer_ip,
             Some(std::net::IpAddr::V4(ip)) if peerparty_core::fwd::is_stand_in(ip)
@@ -1691,6 +1692,18 @@ mod tests {
                 Some(std::net::IpAddr::V4(stand_in)),
             ),
             u32::from(stand_in)
+        );
+        // Remote LAN peer advertising its own split-screen virtual IP: rewrite to its LAN IP.
+        assert_eq!(
+            resolve_lobby_game_server_ip(
+                u32::from(vip),
+                27015,
+                false,
+                None,
+                Some(std::net::IpAddr::V4(lan_ip)),
+                Some(std::net::IpAddr::V4(lan_ip)),
+            ),
+            u32::from(lan_ip)
         );
         let other_ip = u32::from(std::net::Ipv4Addr::new(192, 168, 1, 99));
         assert_eq!(

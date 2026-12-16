@@ -504,6 +504,10 @@ pub(super) fn write_ip_str(dst: &mut [i8; 16], ip: Ipv4Addr) {
     }
 }
 
+fn array_elem_mut_ptr<T, const N: usize>(p: *mut [T; N]) -> *mut T {
+    p.cast::<T>()
+}
+
 pub(super) unsafe fn rewrite_adapters_addresses(
     buf: *mut IP_ADAPTER_ADDRESSES_LH,
     virtual_ip: Ipv4Addr,
@@ -521,7 +525,8 @@ pub(super) unsafe fn rewrite_adapters_addresses(
                 if !ua.Address.lpSockaddr.is_null()
                     && ua.Address.iSockaddrLength >= size_of::<SOCKADDR_IN>() as i32
                 {
-                    let sin = unsafe { &mut *(ua.Address.lpSockaddr.cast::<SOCKADDR_IN>()) };
+                    let sin_ptr = ua.Address.lpSockaddr.cast::<SOCKADDR_IN>();
+                    let mut sin = unsafe { sin_ptr.read_unaligned() };
                     if sin.sin_family == AF_INET {
                         has_v4 = true;
                         sin.sin_addr = IN_ADDR {
@@ -529,6 +534,7 @@ pub(super) unsafe fn rewrite_adapters_addresses(
                                 S_addr: u32::from_ne_bytes(virtual_ip.octets()),
                             },
                         };
+                        unsafe { sin_ptr.write_unaligned(sin) };
                         ua.OnLinkPrefixLength = 12;
                     }
                 }
@@ -544,13 +550,15 @@ pub(super) unsafe fn rewrite_adapters_addresses(
                         if !g.Address.lpSockaddr.is_null()
                             && g.Address.iSockaddrLength >= size_of::<SOCKADDR_IN>() as i32
                         {
-                            let sin = unsafe { &mut *(g.Address.lpSockaddr.cast::<SOCKADDR_IN>()) };
+                            let sin_ptr = g.Address.lpSockaddr.cast::<SOCKADDR_IN>();
+                            let mut sin = unsafe { sin_ptr.read_unaligned() };
                             if sin.sin_family == AF_INET {
                                 sin.sin_addr = IN_ADDR {
                                     S_un: windows_sys::Win32::Networking::WinSock::IN_ADDR_0 {
                                         S_addr: u32::from_ne_bytes(VLAN_GATEWAY.octets()),
                                     },
                                 };
+                                unsafe { sin_ptr.write_unaligned(sin) };
                             }
                         }
                         gw = g.Next;
@@ -570,10 +578,15 @@ pub(super) unsafe fn rewrite_adapters_info(
     virtual_ip: Ipv4Addr,
     virtual_mac: [u8; 6],
 ) {
+    let mut primary_done = false;
+    let mut prev: *mut IP_ADAPTER_INFO = std::ptr::null_mut();
     let mut p = buf;
     while !p.is_null() {
         let a = unsafe { &mut *p };
-        if a.Type != IF_TYPE_SOFTWARE_LOOPBACK {
+        let next = a.Next;
+        if a.Type == IF_TYPE_SOFTWARE_LOOPBACK {
+            prev = p;
+        } else if !primary_done {
             write_ip_str(&mut a.IpAddressList.IpAddress.String, virtual_ip);
             write_ip_str(&mut a.IpAddressList.IpMask.String, VLAN_MASK);
             a.IpAddressList.Next = std::ptr::null_mut();
@@ -581,16 +594,22 @@ pub(super) unsafe fn rewrite_adapters_info(
             a.GatewayList.Next = std::ptr::null_mut();
             a.Address[..6].copy_from_slice(&virtual_mac);
             a.AddressLength = 6;
-            a.Next = std::ptr::null_mut();
-            break;
+            primary_done = true;
+            prev = p;
+        } else if !prev.is_null() {
+            unsafe { (*prev).Next = next };
         }
-        p = a.Next;
+        p = next;
     }
 }
 
 pub(super) unsafe fn rewrite_ip_addr_table(table: *mut MIB_IPADDRTABLE, virtual_ip: Ipv4Addr) {
     let count = unsafe { (*table).dwNumEntries } as usize;
-    let rows = unsafe { std::slice::from_raw_parts_mut((*table).table.as_mut_ptr(), count) };
+    if count == 0 {
+        return;
+    }
+    let rows_ptr = array_elem_mut_ptr(unsafe { std::ptr::addr_of_mut!((*table).table) });
+    let rows = unsafe { std::slice::from_raw_parts_mut(rows_ptr, count) };
     let mut write_idx = 0usize;
     let mut done = false;
     for read_idx in 0..rows.len() {
