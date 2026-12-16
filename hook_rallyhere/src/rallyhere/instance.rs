@@ -323,6 +323,22 @@ pub fn patched(old: Vec<(String, Json)>, body: &Json, locals: &[Ipv4Addr]) -> Js
     bound_instance(Json::Obj(pairs))
 }
 
+fn local_addrs_with(mut locals: Vec<Ipv4Addr>, own_vip: Option<Ipv4Addr>) -> Vec<Ipv4Addr> {
+    if let Some(vip) = own_vip
+        && !locals.contains(&vip)
+    {
+        locals.push(vip);
+    }
+    locals
+}
+
+fn local_addrs() -> Vec<Ipv4Addr> {
+    local_addrs_with(
+        peerparty_core::local_ipv4(),
+        crate::net::vlan::own_virtual_ip(),
+    )
+}
+
 /// `PATCH /session/v1/session/{id}/instance` (the leader): the given fields merged in.
 pub fn patch(world: &World, id: &str, body: &Json) -> Reply {
     let Some(lan) = &world.lan else {
@@ -335,7 +351,7 @@ pub fn patch(world: &World, id: &str, body: &Json) -> Reply {
     let Some(Json::Obj(old)) = Session::from_lobby(&l).instance else {
         return instance_not_found();
     };
-    let instance = patched(old, body, &peerparty_core::local_ipv4());
+    let instance = patched(old, body, &local_addrs());
     if let Err(r) = store(lan, &l, Some(instance.clone())) {
         return r;
     }
@@ -494,13 +510,29 @@ pub fn for_reader(raw: &Json, to: Ipv4Addr) -> Json {
     visible(Json::Obj(out))
 }
 
-/// The address that reaches `host` from `lan`'s copy: its LAN address, or on internet play
-/// its stand-in.
-fn reach(lan: &Lan, host: PeerId) -> Ipv4Addr {
-    match lan.game_address(host) {
+fn reach_with(
+    vlan_ip: Option<Ipv4Addr>,
+    game_addr: Option<std::net::IpAddr>,
+    host: PeerId,
+) -> Ipv4Addr {
+    if let Some(vip) = vlan_ip {
+        return vip;
+    }
+    match game_addr {
         Some(std::net::IpAddr::V4(v)) => v,
         _ => Forwarder::address_of(host),
     }
+}
+
+/// The address that reaches `host` from `lan`'s copy: its virtual LAN IP when active,
+/// else its LAN address, or on internet play its stand-in.
+fn reach(lan: &Lan, host: PeerId) -> Ipv4Addr {
+    let vlan_ip = if crate::net::vlan::active() {
+        crate::net::vlan::vlan_ip_for_peer(host)
+    } else {
+        None
+    };
+    reach_with(vlan_ip, lan.game_address(host), host)
 }
 
 /// The session JSON `session` of lobby `l` as `lan`'s copy answers it: when the instance's
@@ -931,5 +963,37 @@ mod tests {
         for odd in [Json::Null, Json::str("x"), Json::Arr(vec![])] {
             let _ = for_reader(&odd, ip("198.18.0.1"));
         }
+    }
+
+    #[test]
+    fn virtual_lan_ip_is_marked_host_owned_and_preferred_in_reach() {
+        let vip = ip("10.240.0.2");
+        let locals = local_addrs_with(vec![ip("192.168.1.20")], Some(vip));
+        assert_eq!(locals, vec![ip("192.168.1.20"), vip]);
+        assert_eq!(local_addrs_with(locals.clone(), Some(vip)), locals);
+
+        let raw = stored(
+            r#"{"join_params":{"public_conn_str":"10.240.0.2:7777?team=1"}}"#,
+            &locals,
+        );
+        let host = PeerId([9; 16]);
+        let stand_in = Forwarder::address_of(host);
+        let shown = for_reader(&raw, stand_in);
+        assert_eq!(
+            shown.get("join_params").get("public_conn_str").as_str(),
+            Some(format!("{stand_in}:7777?team=1").as_str())
+        );
+
+        let peer_vip = ip("10.240.0.3");
+        let lan_ip = ip("192.168.1.40");
+        assert_eq!(
+            reach_with(Some(peer_vip), Some(std::net::IpAddr::V4(lan_ip)), host),
+            peer_vip
+        );
+        assert_eq!(
+            reach_with(None, Some(std::net::IpAddr::V4(lan_ip)), host),
+            lan_ip
+        );
+        assert_eq!(reach_with(None, None, host), stand_in);
     }
 }

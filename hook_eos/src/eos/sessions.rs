@@ -959,24 +959,62 @@ fn with_details<R>(h: usize, missing: R, f: impl FnOnce(&Lobby) -> R) -> R {
     }
 }
 
-/// Where to reach a session's host: what it set, else its LAN IP.
-fn host_address(l: &Lobby) -> String {
-    // A host across the internet: the address its game set is no use here and may be
-    // its own (even public) IP, which games show; it gets the stand-in instead.
-    let remote = lan().is_some_and(|lan| l.owner != lan.me() && lan.peer_is_internet(l.owner));
+fn resolve_host_address(
+    configured: Option<String>,
+    remote: bool,
+    is_me: Option<bool>,
+    own_vip: Option<std::net::Ipv4Addr>,
+    peer_vip: Option<std::net::Ipv4Addr>,
+    game_addr: Option<std::net::IpAddr>,
+) -> String {
     if let Some(a) =
-        hidden(l, KEY_HOST).filter(|a| !(remote && peerparty_core::inet::redact::has_address(a)))
+        configured.filter(|a| !(remote && peerparty_core::inet::redact::has_address(a)))
     {
         return a;
     }
-    let Some(lan) = lan() else {
-        return "127.0.0.1".into();
-    };
-    if l.owner == lan.me() {
-        return "127.0.0.1".into();
+    match is_me {
+        None => "127.0.0.1".into(),
+        Some(true) => own_vip.map_or_else(|| "127.0.0.1".into(), |ip| ip.to_string()),
+        Some(false) => peer_vip
+            .map(std::net::IpAddr::V4)
+            .or(game_addr)
+            .map_or_else(|| "127.0.0.1".into(), |ip| ip.to_string()),
     }
-    lan.game_address(l.owner)
-        .map_or("127.0.0.1".into(), |ip| ip.to_string())
+}
+
+/// Where to reach a session's host: what it set, else its virtual or LAN IP.
+fn host_address(l: &Lobby) -> String {
+    let lan = lan();
+    // A host across the internet: the address its game set is no use here and may be
+    // its own (even public) IP, which games show; it gets the stand-in instead.
+    let remote = lan.is_some_and(|lan| l.owner != lan.me() && lan.peer_is_internet(l.owner));
+    let vlan_active = crate::net::vlan::active();
+    let is_me = lan.map(|lan| l.owner == lan.me());
+    let own_vip = if vlan_active && is_me == Some(true) {
+        crate::net::vlan::own_virtual_ip()
+    } else {
+        None
+    };
+    let peer_vip = if vlan_active && is_me == Some(false) {
+        crate::net::vlan::vlan_ip_for_peer(l.owner)
+    } else {
+        None
+    };
+    let game_addr = lan.and_then(|lan| {
+        if l.owner == lan.me() {
+            None
+        } else {
+            lan.game_address(l.owner)
+        }
+    });
+    resolve_host_address(
+        hidden(l, KEY_HOST),
+        remote,
+        is_me,
+        own_vip,
+        peer_vip,
+        game_addr,
+    )
 }
 
 fn hand_out_info(l: &Lobby) -> (DetailsInfo, Settings, Vec<CString>) {
@@ -1802,5 +1840,62 @@ mod tests {
             Count: mix.len() as u32,
         };
         assert_eq!(players(&valid), Ok(vec![p1, p2]));
+    }
+
+    #[test]
+    fn host_address_prefers_virtual_lan_ips_when_unset_or_redacted() {
+        let own_vip = std::net::Ipv4Addr::new(10, 240, 0, 2);
+        let peer_vip = std::net::Ipv4Addr::new(10, 240, 0, 3);
+        let lan_ip = std::net::IpAddr::V4(std::net::Ipv4Addr::new(192, 168, 1, 25));
+
+        assert_eq!(
+            resolve_host_address(
+                Some("192.168.1.10".into()),
+                false,
+                Some(false),
+                None,
+                Some(peer_vip),
+                Some(lan_ip),
+            ),
+            "192.168.1.10"
+        );
+        assert_eq!(
+            resolve_host_address(
+                Some("203.0.113.9:7777".into()),
+                true,
+                Some(false),
+                None,
+                Some(peer_vip),
+                Some(lan_ip),
+            ),
+            "10.240.0.3"
+        );
+        assert_eq!(
+            resolve_host_address(None, false, Some(true), Some(own_vip), None, None),
+            "10.240.0.2"
+        );
+        assert_eq!(
+            resolve_host_address(None, false, Some(true), None, None, None),
+            "127.0.0.1"
+        );
+        assert_eq!(
+            resolve_host_address(None, false, Some(false), None, Some(peer_vip), Some(lan_ip)),
+            "10.240.0.3"
+        );
+        assert_eq!(
+            resolve_host_address(None, false, Some(false), None, None, Some(lan_ip)),
+            "192.168.1.25"
+        );
+        assert_eq!(
+            resolve_host_address(
+                None,
+                false,
+                None,
+                Some(own_vip),
+                Some(peer_vip),
+                Some(lan_ip)
+            ),
+            "127.0.0.1"
+        );
     }
 }
