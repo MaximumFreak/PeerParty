@@ -1,15 +1,11 @@
 //! Win32 persistent-shell window protocol shared between `launcher_host` and `launcher::ui::shell_win`.
 
-use std::sync::OnceLock;
 use std::time::Instant;
 
 use peerparty_core::sync::Mutex;
+pub use peerparty_launcher_display::win_dwm::{dwm_flush, set_dwm_transitions_disabled};
 use peerparty_launcher_gfx::gpu::Gpu;
-use peerparty_launcher_rt::os::windows::wide;
 use windows_sys::Win32::Foundation::HWND;
-use windows_sys::Win32::System::LibraryLoader::{
-    GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
-};
 use windows_sys::Win32::UI::WindowsAndMessaging::{HICON, WM_APP};
 
 use crate::compositor::MonitorBounds;
@@ -54,66 +50,6 @@ pub fn mark_launch_start() {
 /// Milliseconds elapsed since the active split-screen launch started (0 if none).
 pub fn launch_elapsed_ms() -> u128 {
     LAUNCH_T0.lock().map_or(0, |t| t.elapsed().as_millis())
-}
-
-type SetAttrFn = unsafe extern "system" fn(HWND, u32, *const i32, u32) -> i32;
-
-fn dwm_set_window_attribute() -> Option<SetAttrFn> {
-    static FN: OnceLock<Option<SetAttrFn>> = OnceLock::new();
-    *FN.get_or_init(|| {
-        let dll = wide("dwmapi.dll");
-        let h = unsafe {
-            LoadLibraryExW(
-                dll.as_ptr(),
-                std::ptr::null_mut(),
-                LOAD_LIBRARY_SEARCH_SYSTEM32,
-            )
-        };
-        if h.is_null() {
-            return None;
-        }
-        unsafe { GetProcAddress(h, c"DwmSetWindowAttribute".as_ptr().cast()) }
-            .map(|p| unsafe { std::mem::transmute(p) })
-    })
-}
-
-/// Enables or disables DWM window transition animations (`DWMWA_TRANSITIONS_FORCEDISABLED`)
-/// so restoring desktop chrome does not play a jarring bounce animation.
-#[allow(clippy::not_unsafe_ptr_arg_deref)]
-pub fn set_dwm_transitions_disabled(hwnd: HWND, disabled: bool) {
-    if let Some(f) = dwm_set_window_attribute() {
-        let val = i32::from(disabled);
-        unsafe {
-            let _ = f(hwnd, 3, &val, 4);
-        }
-    }
-}
-
-/// Waits for DWM to complete the current composition pass so the newly presented frame is
-/// visible before re-enabling DWM transition animations.
-pub fn dwm_flush() {
-    type FlushFn = unsafe extern "system" fn() -> i32;
-    static FN: OnceLock<Option<FlushFn>> = OnceLock::new();
-    let f = *FN.get_or_init(|| {
-        let dll = wide("dwmapi.dll");
-        let h = unsafe {
-            LoadLibraryExW(
-                dll.as_ptr(),
-                std::ptr::null_mut(),
-                LOAD_LIBRARY_SEARCH_SYSTEM32,
-            )
-        };
-        if h.is_null() {
-            return None;
-        }
-        unsafe { GetProcAddress(h, c"DwmFlush".as_ptr().cast()) }
-            .map(|p| unsafe { std::mem::transmute(p) })
-    });
-    if let Some(f) = f {
-        unsafe {
-            let _ = f();
-        }
-    }
 }
 
 /// Flushes DWM and re-enables DWM transition animations once the first fullscreen
