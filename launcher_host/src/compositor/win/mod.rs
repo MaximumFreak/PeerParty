@@ -11,10 +11,13 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
-use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{BLACK_BRUSH, ClientToScreen, GetStockObject, HBRUSH};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows_sys::Win32::Graphics::Gdi::{BLACK_BRUSH, GetStockObject, HBRUSH};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+use peerparty_launcher_display::lifecycle::{AtomicShellLifecycle, LifecycleEvent};
+use peerparty_launcher_display::win_dwm;
 
 #[cfg(test)]
 pub(super) use cursor::moved;
@@ -163,6 +166,7 @@ pub struct WindowData {
     pub(super) shell_cursor: AtomicU8,
     pub overlay_owns_pointer: AtomicBool,
     pub(super) idle_hide_pointer: AtomicBool,
+    pub lifecycle: AtomicShellLifecycle,
     labels: Mutex<Vec<(usize, PaneRect, String)>>,
 }
 
@@ -181,6 +185,7 @@ impl WindowData {
             shell_cursor: AtomicU8::new(0),
             overlay_owns_pointer: AtomicBool::new(false),
             idle_hide_pointer: AtomicBool::new(false),
+            lifecycle: AtomicShellLifecycle::new_session(),
             labels: Mutex::new(Vec::new()),
         }
     }
@@ -717,22 +722,13 @@ impl HostWindow {
         // Minimized, the window is parked off screen with no client area: panes of
         // 0x0 would let every copy out of its pane until it's restored (a game going
         // fullscreen meanwhile sizes itself to the whole monitor, or changes its mode).
-        if unsafe { IsIconic(self.hwnd) } != 0 {
-            return None;
-        }
-        let mut r: RECT = unsafe { std::mem::zeroed() };
-        let mut tl = POINT { x: 0, y: 0 };
-        if unsafe { GetClientRect(self.hwnd, &mut r) } == 0 {
-            return None;
-        }
-        unsafe { ClientToScreen(self.hwnd, &mut tl) };
-        let dpi = unsafe { windows_sys::Win32::UI::HiDpi::GetDpiForWindow(self.hwnd) };
+        let (x, y, width, height, dpi) = win_dwm::client_screen_bounds(self.hwnd)?;
         Some(MonitorBounds {
-            x: tl.x,
-            y: tl.y,
-            width: (r.right - r.left).max(0) as u32,
-            height: (r.bottom - r.top).max(0) as u32,
-            dpi: if dpi == 0 { 96 } else { dpi },
+            x,
+            y,
+            width,
+            height,
+            dpi,
         })
     }
 
@@ -792,6 +788,9 @@ impl Drop for HostWindow {
             self.data()
                 .overlay_owns_pointer
                 .store(false, Ordering::Relaxed);
+            self.data()
+                .lifecycle
+                .transition(LifecycleEvent::SetOverlayActive(false));
             self.data()
                 .idle_hide_pointer
                 .store(false, Ordering::Relaxed);

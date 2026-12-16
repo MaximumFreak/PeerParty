@@ -1,13 +1,11 @@
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
-use windows_sys::Win32::Foundation::{HWND, RECT, SIZE};
-use windows_sys::Win32::System::LibraryLoader::{
-    GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
-};
+use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
-use windows_sys::core::BOOL;
+
+use peerparty_launcher_display::win_dwm;
 
 use super::maintain::restore_dialog_focus;
 use super::{GAME_CHROME, HostWindow, Shown, is_peer_compositor, notify_active};
@@ -17,66 +15,10 @@ use crate::compositor::{
 use crate::gpu::{FULL_UV, PaneDraw, RingBlock, SharedSurface};
 use peerparty_protocol::session::VirtualAspect;
 
-pub(super) type Thumbnail = isize;
-
-/// `DWM_THUMBNAIL_PROPERTIES` (`dwmapi.h` wraps all structs in `#include <pshpack1.h>`).
-#[repr(C, packed(1))]
-pub(super) struct ThumbnailProperties {
-    flags: u32,
-    destination: RECT,
-    source: RECT,
-    pub(super) opacity: u8,
-    pub(super) visible: BOOL,
-    pub(super) client_area_only: BOOL,
-}
-
-const DWM_TNP_RECTDESTINATION: u32 = 0x1;
-const DWM_TNP_OPACITY: u32 = 0x4;
-const DWM_TNP_VISIBLE: u32 = 0x8;
-const DWM_TNP_SOURCECLIENTAREAONLY: u32 = 0x10;
-
-/// dwmapi.dll's thumbnail calls, from System32 only (see `only_system_dlls` in
-/// main.rs): looked up when the first window is made.
-pub(super) struct Dwm {
-    pub(super) register: unsafe extern "system" fn(HWND, HWND, *mut Thumbnail) -> i32,
-    pub(super) unregister: unsafe extern "system" fn(Thumbnail) -> i32,
-    pub(super) update: unsafe extern "system" fn(Thumbnail, *const ThumbnailProperties) -> i32,
-    pub(super) query_size: Option<unsafe extern "system" fn(Thumbnail, *mut SIZE) -> i32>,
-}
-
-pub(super) fn dwm() -> Option<&'static Dwm> {
-    static DWM: OnceLock<Option<Dwm>> = OnceLock::new();
-    DWM.get_or_init(|| {
-        let name: Vec<u16> = "dwmapi.dll".encode_utf16().chain(Some(0)).collect();
-        let m = unsafe {
-            LoadLibraryExW(
-                name.as_ptr(),
-                std::ptr::null_mut(),
-                LOAD_LIBRARY_SEARCH_SYSTEM32,
-            )
-        };
-        if m.is_null() {
-            return None;
-        }
-        let get = |f: &std::ffi::CStr| unsafe { GetProcAddress(m, f.as_ptr().cast()) };
-        let (r, u, p) = (
-            get(c"DwmRegisterThumbnail")?,
-            get(c"DwmUnregisterThumbnail")?,
-            get(c"DwmUpdateThumbnailProperties")?,
-        );
-        let q = get(c"DwmQueryThumbnailSourceSize");
-        // SAFETY: dwmapi's exports have these signatures (dwmapi.h).
-        unsafe {
-            Some(Dwm {
-                register: std::mem::transmute(r),
-                unregister: std::mem::transmute(u),
-                update: std::mem::transmute(p),
-                query_size: q.map(|f| std::mem::transmute(f)),
-            })
-        }
-    })
-    .as_ref()
-}
+pub(super) use win_dwm::{
+    Thumbnail, ThumbnailProperties, dwm_thumbnail_source_size as dwm_source_size,
+    dwm_thumbnails as dwm,
+};
 
 /// Where a dialog box of `size` goes in `pane` (client coordinates): centred, or at
 /// the pane's top left when it's bigger than the pane.
@@ -125,26 +67,7 @@ pub(in super::super) fn pane_labels(
 }
 
 pub(super) fn client_size(hwnd: HWND) -> (u32, u32) {
-    let mut r: RECT = unsafe { std::mem::zeroed() };
-    if unsafe { GetClientRect(hwnd, &mut r) } == 0 {
-        return (0, 0);
-    }
-    (
-        (r.right - r.left).max(0) as u32,
-        (r.bottom - r.top).max(0) as u32,
-    )
-}
-
-fn dwm_source_size(dwm: &Dwm, thumbnail: Thumbnail) -> (u32, u32) {
-    let Some(query) = dwm.query_size else {
-        return (0, 0);
-    };
-    let mut sz = SIZE { cx: 0, cy: 0 };
-    if unsafe { query(thumbnail, &mut sz) } >= 0 {
-        (sz.cx.max(0) as u32, sz.cy.max(0) as u32)
-    } else {
-        (0, 0)
-    }
+    win_dwm::client_size_opt(hwnd).unwrap_or((0, 0))
 }
 
 /// True if `candidate` sits above `anchor` in the Win32 Z-order.
@@ -928,27 +851,15 @@ impl HostWindow {
             i32::try_from(dest.width).unwrap_or(i32::MAX),
             i32::try_from(dest.height).unwrap_or(i32::MAX),
         );
-        let props = ThumbnailProperties {
-            flags: DWM_TNP_RECTDESTINATION
-                | DWM_TNP_OPACITY
-                | DWM_TNP_VISIBLE
-                | DWM_TNP_SOURCECLIENTAREAONLY,
-            destination: RECT {
+        let props = ThumbnailProperties::new(
+            RECT {
                 left: dest.x,
                 top: dest.y,
                 right: dest.x.saturating_add(w),
                 bottom: dest.y.saturating_add(h),
             },
-            source: RECT {
-                left: 0,
-                top: 0,
-                right: 0,
-                bottom: 0,
-            },
-            opacity: 255,
-            visible: BOOL::from(visible),
-            client_area_only: 1,
-        };
+            visible,
+        );
         if let Some(dwm) = dwm.filter(|_| s.thumbnail != 0) {
             unsafe { (dwm.update)(s.thumbnail, &props) };
         }
@@ -1000,27 +911,15 @@ impl HostWindow {
                     i32::try_from(s.dest.width).unwrap_or(i32::MAX),
                     i32::try_from(s.dest.height).unwrap_or(i32::MAX),
                 );
-                let props = ThumbnailProperties {
-                    flags: DWM_TNP_RECTDESTINATION
-                        | DWM_TNP_OPACITY
-                        | DWM_TNP_VISIBLE
-                        | DWM_TNP_SOURCECLIENTAREAONLY,
-                    destination: RECT {
+                let props = ThumbnailProperties::new(
+                    RECT {
                         left: s.dest.x,
                         top: s.dest.y,
                         right: s.dest.x.saturating_add(w),
                         bottom: s.dest.y.saturating_add(h),
                     },
-                    source: RECT {
-                        left: 0,
-                        top: 0,
-                        right: 0,
-                        bottom: 0,
-                    },
-                    opacity: 255,
-                    visible: BOOL::from(visible),
-                    client_area_only: 1,
-                };
+                    visible,
+                );
                 unsafe { (dwm.update)(s.thumbnail, &props) };
             }
         }

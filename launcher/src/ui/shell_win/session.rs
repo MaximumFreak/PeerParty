@@ -104,7 +104,7 @@ pub(super) fn start_inprocess_session(
     });
     // Morph to borderless fullscreen *once* immediately on launch start so the window
     // never jumps or flickers when `morph_to_session` attaches.
-    if !env.couch && !env.state.fullscreen_morphed.load(Ordering::Acquire) {
+    if !env.couch && !env.state.lifecycle.snapshot().is_fullscreen_morphed() {
         let info = LaunchMorphInfo {
             name: &name,
             split_players,
@@ -225,7 +225,7 @@ fn rollback_failed_session_start(
     crate::host::set_unified_shell_mode(false);
     crate::host::clear_persistent_shell();
     env.state.launching_ppp_bits.store(0, Ordering::Release);
-    if !env.couch && env.state.fullscreen_morphed.load(Ordering::Acquire) {
+    if !env.couch && env.state.lifecycle.snapshot().is_fullscreen_morphed() {
         set_dwm_transitions_disabled(env.hwnd, true);
         unsafe { finish_window_restore(env.hwnd, env.state) };
         dwm_flush();
@@ -328,7 +328,7 @@ pub(super) fn finish_inprocess_session(
         shell.put_desktop(desktop);
         return true;
     }
-    let dpi_now = unsafe { GetDpiForWindow(env.hwnd) }.max(96);
+    let dpi_now = win_dwm::window_dpi(env.hwnd);
     env.state.dpi.store(dpi_now, Ordering::Release);
     env.state.launching_ppp_bits.store(0, Ordering::Release);
     if evicted {
@@ -363,7 +363,7 @@ pub(super) fn finish_inprocess_session(
 /// before the first `set_underlay`.
 fn warmup_library_underlay(env: &SessionEnv<'_>, ctx: &egui::Context, shell: &mut IdleShellUi) {
     let (cw, ch) = client_size(env.hwnd);
-    let dpi_cur = unsafe { GetDpiForWindow(env.hwnd) }.max(96);
+    let dpi_cur = win_dwm::window_dpi(env.hwnd);
     env.state.dpi.store(dpi_cur, Ordering::Release);
     let ppp = dpi_cur as f32 / 96.0;
     let screen = vec2(cw as f32 / ppp, ch as f32 / ppp);
@@ -416,7 +416,7 @@ fn paint_library_frame(
         return;
     }
     let (cw, ch) = client_size(env.hwnd);
-    let dpi_cur = unsafe { GetDpiForWindow(env.hwnd) }.max(96);
+    let dpi_cur = win_dwm::window_dpi(env.hwnd);
     env.state.dpi.store(dpi_cur, Ordering::Release);
     let ppp = dpi_cur as f32 / 96.0;
     let screen = vec2(cw as f32 / ppp, ch as f32 / ppp);
@@ -463,7 +463,7 @@ fn restore_window_after_session(
     ctx: &egui::Context,
     shell: &mut IdleShellUi,
 ) -> bool {
-    if !env.couch && env.state.fullscreen_morphed.load(Ordering::Acquire) {
+    if !env.couch && env.state.lifecycle.snapshot().is_fullscreen_morphed() {
         let glide_target =
             (*env.state.saved_screen_rect.lock()).map(clamp_glide_target_to_surviving_monitor);
         if let Some(dst) = glide_target {
@@ -485,7 +485,7 @@ fn restore_window_after_session(
             {
                 // Smooth 180 ms cubic ease-out glide from fullscreen down to the saved
                 // screen-space windowed rect while continuously rendering the live Library.
-                env.state.restoring_placement.store(true, Ordering::Release);
+                env.state.lifecycle.set_restoring_placement(true);
                 let glide_start = Instant::now();
                 let glide_dur = Duration::from_millis(180);
                 loop {
@@ -519,9 +519,7 @@ fn restore_window_after_session(
                     }
                     std::thread::sleep(Duration::from_millis(4));
                 }
-                env.state
-                    .restoring_placement
-                    .store(false, Ordering::Release);
+                env.state.lifecycle.set_restoring_placement(false);
             }
             if env.state.close_requested.load(Ordering::Acquire) {
                 return true;
@@ -596,7 +594,7 @@ pub(super) fn draw_launching_frame(
         .or_default()
         .native_pixels_per_point = Some(ppp);
     let maximized = unsafe { IsZoomed(env.hwnd) != 0 };
-    let show_controls = !env.couch && !env.state.fullscreen_morphed.load(Ordering::Acquire);
+    let show_controls = env.state.lifecycle.snapshot().custom_chrome_active();
     let mut cancel = false;
     let mut chrome_act = None;
     let mut drag_rect = None;
@@ -614,12 +612,11 @@ pub(super) fn draw_launching_frame(
         );
     });
     let popup_open = egui::Popup::is_any_open(ctx);
-    *env.state.drag_rect_px.lock() =
-        if !env.couch && !env.state.fullscreen_morphed.load(Ordering::Acquire) && !popup_open {
-            drag_rect.map(|r| rect_to_px(r, ppp))
-        } else {
-            None
-        };
+    *env.state.drag_rect_px.lock() = if show_controls && !popup_open {
+        drag_rect.map(|r| rect_to_px(r, ppp))
+    } else {
+        None
+    };
     *env.state.cursor.lock() = out.platform_output.cursor_icon;
     if cancel {
         crate::host::close_session();
@@ -694,7 +691,7 @@ fn morph_for_launch(env: &SessionEnv<'_>, ctx: &egui::Context, info: &LaunchMorp
         let dpi_now = if use_dcomp_pre_resize && info.target_bounds.dpi >= 96 {
             info.target_bounds.dpi
         } else {
-            unsafe { GetDpiForWindow(env.hwnd) }.max(96)
+            win_dwm::window_dpi(env.hwnd)
         };
         env.state.dpi.store(dpi_now, Ordering::Release);
         let (cw, ch) = size;
@@ -787,7 +784,9 @@ fn morph_for_launch(env: &SessionEnv<'_>, ctx: &egui::Context, info: &LaunchMorp
         i32::try_from(info.target_bounds.width).unwrap_or(i32::MAX),
         i32::try_from(info.target_bounds.height).unwrap_or(i32::MAX),
     );
-    env.state.fullscreen_morphed.store(true, Ordering::Release);
+    env.state
+        .lifecycle
+        .transition(LifecycleEvent::BeginLaunchMorph);
     *env.state.drag_rect_px.lock() = None;
     unsafe {
         let was_visible = IsWindowVisible(env.hwnd) != 0;
