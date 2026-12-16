@@ -60,6 +60,11 @@ impl RetryMachine {
         self.statics_seen_attempts = 0;
     }
 
+    /// Whether this pass still has remaining attempts below `MAX_RETRY_ATTEMPTS`.
+    pub(super) fn can_continue(&self) -> bool {
+        self.attempts < MAX_RETRY_ATTEMPTS
+    }
+
     /// Records the outcome of one probe iteration and returns whether to sleep and retry
     /// or stop the background thread.
     pub(super) fn step(&mut self, both_hooked: bool, statics_hooked: bool) -> RetryAction {
@@ -450,29 +455,36 @@ crate::sys::ffi::ffi_fn! {
 
 pub fn install() -> usize {
     hook_factory();
-    if !should_spawn_install(
-        module("windows.gaming.input.dll").is_some(),
-        both(),
-        statics_hooked(),
-        STATE.counters.settled.load(Ordering::Acquire),
-    ) {
+    let module_loaded = module("windows.gaming.input.dll").is_some();
+    let both_hooked = both();
+    let statics = statics_hooked();
+    let Some(mut epoch) = STATE.counters.poll.try_begin_install(|settled| {
+        should_spawn_install(module_loaded, both_hooked, statics, settled)
+    }) else {
         return 0;
-    }
-    if STATE.counters.busy.swap(true, Ordering::AcqRel) {
-        return 0;
-    }
+    };
     let spawned = std::thread::Builder::new()
         .name("peerparty-wgi".into())
-        .spawn(|| {
+        .spawn(move || {
+            struct BusyGuard {
+                held: bool,
+            }
+            impl Drop for BusyGuard {
+                fn drop(&mut self) {
+                    if self.held {
+                        STATE.counters.poll.clear_busy();
+                    }
+                }
+            }
+            let mut busy = BusyGuard { held: true };
             // Its controller lists fill in a moment after it starts (and stay empty until a
             // controller is plugged in): retry up to 20 s while statics aren't armed yet,
             // or stop after a short startup settle window once statics hooks are in place.
             let mut n = 0;
-            let mut epoch = STATE.counters.device_epoch.load(Ordering::Acquire);
             let mut retry = RetryMachine::new();
             loop {
                 n += unsafe { install_on_own_thread() };
-                let cur_epoch = STATE.counters.device_epoch.load(Ordering::Acquire);
+                let cur_epoch = STATE.counters.poll.epoch();
                 if cur_epoch != epoch {
                     epoch = cur_epoch;
                     retry.reset_settle();
@@ -482,10 +494,19 @@ pub fn install() -> usize {
                         std::thread::sleep(std::time::Duration::from_millis(ms));
                     }
                     RetryAction::DoneStaticsSettled => {
-                        if STATE.counters.device_epoch.load(Ordering::Acquire) == epoch {
-                            STATE.counters.settled.store(true, Ordering::Release);
+                        match STATE.counters.poll.try_finish_settled(epoch) {
+                            Ok(()) => {
+                                busy.held = false;
+                                break;
+                            }
+                            Err(new_epoch) => {
+                                if !retry.can_continue() {
+                                    break;
+                                }
+                                epoch = new_epoch;
+                                retry.reset_settle();
+                            }
                         }
-                        break;
                     }
                     RetryAction::DoneBothHooked | RetryAction::DoneExhausted => break,
                 }
@@ -493,10 +514,9 @@ pub fn install() -> usize {
             if n > 0 {
                 log!("input: Windows.Gaming.Input: {n} hooked");
             }
-            STATE.counters.busy.store(false, Ordering::Release);
         });
     if spawned.is_err() {
-        STATE.counters.busy.store(false, Ordering::Release);
+        STATE.counters.poll.clear_busy();
     }
     0
 }
