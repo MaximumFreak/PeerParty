@@ -121,23 +121,25 @@ pub struct RgbaImageData {
 /// Kind of per-player save data found for a game.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SaveSourceKind {
-    SteamRemote,
-    SteamUserData,
-    AppData,
-    Documents,
-    LocalLow,
-    GameFolder,
+    Files,
+    Prefs,
+    Steam,
+    Eos,
+    Galaxy,
+    PlayFab,
+    Ugs,
 }
 
 impl SaveSourceKind {
     pub fn label(self) -> &'static str {
         match self {
-            SaveSourceKind::SteamRemote => "Steam Cloud",
-            SaveSourceKind::SteamUserData => "Steam userdata",
-            SaveSourceKind::AppData => "AppData",
-            SaveSourceKind::Documents => "Documents",
-            SaveSourceKind::LocalLow => "AppData\\LocalLow",
-            SaveSourceKind::GameFolder => "Game folder",
+            SaveSourceKind::Files => "Files",
+            SaveSourceKind::Prefs => "Prefs",
+            SaveSourceKind::Steam => "Steam",
+            SaveSourceKind::Eos => "EOS",
+            SaveSourceKind::Galaxy => "Galaxy",
+            SaveSourceKind::PlayFab => "PlayFab",
+            SaveSourceKind::Ugs => "UGS",
         }
     }
 }
@@ -350,11 +352,13 @@ pub trait LauncherBackend: Send + Sync + 'static {
     fn steam_id_missing(&self, _look: &SteamIdLook, _exe: &Path) -> bool {
         false
     }
+    fn load_image_thumbnail(&self, _path: &Path, _size: u32) -> Option<RgbaImageData> {
+        None
+    }
     fn load_icon_rgba(
         &self,
         _exe: &Path,
-        _cover: Option<&Path>,
-        _art: Option<&Path>,
+        _png: Option<&Path>,
         _size: usize,
     ) -> Option<RgbaImageData> {
         None
@@ -491,6 +495,7 @@ pub trait LauncherBackend: Send + Sync + 'static {
     fn cancel_log_upload(&self) {}
     fn sign_out_log_upload(&self) {}
 
+    #[allow(clippy::too_many_arguments)]
     fn analyze_run_logs(
         &self,
         _exe: &Path,
@@ -498,6 +503,7 @@ pub trait LauncherBackend: Send + Sync + 'static {
         _dur: Duration,
         _code: Option<i32>,
         _stderr: &str,
+        _official_servers: bool,
         _user_closed: bool,
     ) -> Option<RunDiagnosis> {
         None
@@ -512,7 +518,13 @@ pub trait LauncherBackend: Send + Sync + 'static {
     fn steamos_build_id(&self) -> String {
         self.version_tag()
     }
-    fn steamos_prompt_should_show(&self, _dismissed: bool, _dismissed_ver: Option<&str>) -> bool {
+    fn steamos_prompt_should_show(
+        &self,
+        _on_steamos: bool,
+        _registered: bool,
+        _dismissed: bool,
+        _dismissed_ver: Option<&str>,
+    ) -> bool {
         false
     }
     fn steamos_install_self(&self) -> Result<SteamosInstallReport, String> {

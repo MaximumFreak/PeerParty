@@ -252,7 +252,8 @@ impl DesktopState {
         scan: bool,
         backend: Arc<dyn LauncherBackend>,
     ) -> Self {
-        let welcome = (!settings.onboarded).then(|| welcome::Welcome::new(&settings.prefs));
+        let welcome =
+            (!settings.onboarded).then(|| welcome::Welcome::new(&settings.prefs, &*backend));
         let suspend_secs = backend.linux_suspend_secs();
         let lib = LibraryState::new(&ctx, settings.folders.clone(), scan, &backend);
         let steamos = SteamOsState::detect(scan, &ctx, &backend);
@@ -866,6 +867,8 @@ impl DesktopState {
             return true;
         }
         self.backend.steamos_prompt_should_show(
+            self.steamos.on_steamos,
+            self.steamos.install.is_registered(),
             self.settings.steamos_prompt_dismissed,
             self.settings.steamos_prompt_dismissed_version.as_deref(),
         )

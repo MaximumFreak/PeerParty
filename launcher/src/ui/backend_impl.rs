@@ -61,12 +61,13 @@ fn map_sdk(s: peerparty_launcher_scan::compat::DetectedSdk) -> DetectedSdkKind {
 fn map_save_kind(k: crate::saves::SourceKind) -> SaveSourceKind {
     use crate::saves::SourceKind;
     match k {
-        SourceKind::Steam => SaveSourceKind::SteamRemote,
-        SourceKind::Files => SaveSourceKind::GameFolder,
-        SourceKind::Prefs => SaveSourceKind::AppData,
-        SourceKind::Eos | SourceKind::Galaxy | SourceKind::PlayFab | SourceKind::Ugs => {
-            SaveSourceKind::Documents
-        }
+        SourceKind::Files => SaveSourceKind::Files,
+        SourceKind::Prefs => SaveSourceKind::Prefs,
+        SourceKind::Steam => SaveSourceKind::Steam,
+        SourceKind::Eos => SaveSourceKind::Eos,
+        SourceKind::Galaxy => SaveSourceKind::Galaxy,
+        SourceKind::PlayFab => SaveSourceKind::PlayFab,
+        SourceKind::Ugs => SaveSourceKind::Ugs,
     }
 }
 
@@ -257,7 +258,7 @@ impl LauncherBackend for LauncherBackendImpl {
     }
 
     fn root_programs(&self, root: &Path) -> Vec<PathBuf> {
-        peerparty_launcher_scan::mainexe::programs(root)
+        peerparty_launcher_scan::mainexe::root_programs(root)
     }
 
     fn steam_id_check(&self, exe: &Path, dir: &Path) -> (SteamIdLook, bool) {
@@ -269,7 +270,7 @@ impl LauncherBackend for LauncherBackendImpl {
         (
             SteamIdLook {
                 uses_steam: look.uses_steam,
-                programs: Vec::new(),
+                programs: look.programs,
             },
             missing,
         )
@@ -279,25 +280,27 @@ impl LauncherBackend for LauncherBackendImpl {
         if !look.uses_steam {
             return false;
         }
-        crate::steamid::Game::look(exe, exe.parent()).missing(exe)
+        crate::steamid::Game {
+            uses_steam: look.uses_steam,
+            programs: look.programs.clone(),
+        }
+        .missing(exe)
     }
 
-    fn load_icon_rgba(
-        &self,
-        exe: &Path,
-        cover: Option<&Path>,
-        art: Option<&Path>,
-        size: usize,
-    ) -> Option<RgbaImageData> {
-        if let Some(p) = cover.or(art)
-            && let Ok(img) = image::open(p)
-        {
-            let img = img.thumbnail(size as u32, size as u32).to_rgba8();
-            return Some(RgbaImageData {
+    fn load_image_thumbnail(&self, path: &Path, size: u32) -> Option<RgbaImageData> {
+        image::open(path).ok().map(|img| {
+            let img = img.thumbnail(size, size).to_rgba8();
+            RgbaImageData {
                 w: img.width(),
                 h: img.height(),
                 rgba: img.into_raw(),
-            });
+            }
+        })
+    }
+
+    fn load_icon_rgba(&self, exe: &Path, png: Option<&Path>, size: usize) -> Option<RgbaImageData> {
+        if let Some(img) = png.and_then(|p| self.load_image_thumbnail(p, size as u32)) {
+            return Some(img);
         }
         crate::platform::exe_icon(exe, i32::try_from(size).unwrap_or(64)).map(|r| RgbaImageData {
             rgba: r.pixels,
@@ -582,6 +585,7 @@ impl LauncherBackend for LauncherBackendImpl {
         dur: Duration,
         code: Option<i32>,
         stderr: &str,
+        official_servers: bool,
         user_closed: bool,
     ) -> Option<RunDiagnosis> {
         let log_dir = crate::platform::logs_dir();
@@ -591,7 +595,7 @@ impl LauncherBackend for LauncherBackendImpl {
             code,
             stderr,
             dur,
-            false,
+            official_servers,
             user_closed,
         ))
     }
@@ -608,17 +612,20 @@ impl LauncherBackend for LauncherBackendImpl {
         crate::steamos::current_build_id()
     }
 
-    fn steamos_prompt_should_show(&self, dismissed: bool, dismissed_ver: Option<&str>) -> bool {
+    fn steamos_prompt_should_show(
+        &self,
+        on_steamos: bool,
+        registered: bool,
+        dismissed: bool,
+        dismissed_ver: Option<&str>,
+    ) -> bool {
         let is_dismissed = crate::steamos::is_prompt_dismissed(
             dismissed,
             dismissed_ver,
             &crate::steamos::current_build_id(),
         );
-        crate::steamos::prompt_decision(
-            crate::steamos::is_steamos(),
-            crate::steamos::is_registered(),
-            is_dismissed,
-        ) == crate::steamos::PromptDecision::Show
+        crate::steamos::prompt_decision(on_steamos, registered, is_dismissed)
+            == crate::steamos::PromptDecision::Show
     }
 
     fn steamos_install_self(&self) -> Result<SteamosInstallReport, String> {

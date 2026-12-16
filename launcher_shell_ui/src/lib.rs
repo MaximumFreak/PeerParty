@@ -364,6 +364,19 @@ pub struct ShellUi<S = LayoutStudio> {
     cache: RenderCache,
 }
 
+impl<S> Drop for ShellUi<S> {
+    fn drop(&mut self) {
+        if let DesktopSlot::Shared(slot) = &self.desktop
+            && let Some(d) = slot
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_deref_mut()
+        {
+            d.detach_embedded();
+        }
+    }
+}
+
 impl Default for ShellUi {
     fn default() -> ShellUi {
         ShellUi::new(true)
