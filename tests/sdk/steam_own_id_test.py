@@ -116,7 +116,11 @@ check("the game is shown a SteamID of its own", old is not None and old != me, f
 if old is None:
     done()
 check("peerparty maps steam_api's SteamID to ours", from_log(rf"steamown: steam_api's SteamID {old} is ({me})") == me)
-check("our SteamID is a LAN one", (me >> 32) & 0xFFFFF == 1 and me & 0x8000_0000, hex(me))
+check(
+    "our SteamID is a LAN one",
+    (me >> 32) & 0xFFFFF == 1 and 0x7800_0000 <= (me & 0xFFFF_FFFF) <= 0x7FFF_FFFF,
+    hex(me),
+)
 owner = fn("SteamAPI_ISteamApps_GetAppOwner", U64, VP)(apps)
 check("GetAppOwner is ours", owner == me, f"{owner}")
 

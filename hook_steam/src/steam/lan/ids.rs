@@ -340,9 +340,12 @@ pub fn my_steam_id() -> u64 {
             // --copy-saves: saves under this LAN SteamID start from the first copy's: under
             // its own SteamID for this PC when it has one, else (or when that has no
             // save yet) steam_api's.
-            let mut mains = Vec::new();
-            if own_id_on() {
-                mains.extend(crate::saves::first_slot().map(lan_steam_id));
+            let mut mains = vec![crate::steam::ids::legacy_lan_steam_id(lan.me())];
+            if own_id_on()
+                && let Some(slot0) = crate::saves::first_slot()
+            {
+                mains.push(lan_steam_id(slot0));
+                mains.push(crate::steam::ids::legacy_lan_steam_id(slot0));
             }
             mains.extend(real);
             for main in mains {

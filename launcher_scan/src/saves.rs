@@ -462,6 +462,10 @@ impl GameSaves {
             }
         }
         v.push(layout::id_tokens(&peer.0, layout::lan_steam_id(&peer.0)));
+        v.push(layout::id_tokens(
+            &peer.0,
+            layout::legacy_lan_steam_id(&peer.0),
+        ));
         v
     }
 

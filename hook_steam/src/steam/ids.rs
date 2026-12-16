@@ -21,7 +21,7 @@
 //!   SteamID with an account id below ours if their LAN id sorts before ours, above it
 //!   otherwise. Every copy then has the players in the same order of SteamID (a game
 //!   that seats players by it agrees on who's player 1);
-//!   with LAN SteamIDs (accounts >= 0x80000000) each copy came first on its own screen.
+//!   with LAN SteamIDs (accounts >= 0x78000000) each copy came first on its own screen.
 //! - A player still told under our SteamID, or two players told under one SteamID
 //!   (copies from before this, which don't publish the game key), are shown under their
 //!   LAN SteamIDs here.
@@ -46,11 +46,24 @@ pub const KEY_STEAM_GAME: &str = "peerparty:steamid_game";
 /// How often the view is worked out again without a presence event.
 const REFRESH: Duration = Duration::from_secs(2);
 
+/// Base of PeerParty's LAN Steam account-id range (`0x7800_0000..=0x7FFF_FFFF`).
+pub const LAN_ACCOUNT_BASE: u32 = 0x7800_0000;
+const LAN_ACCOUNT_MASK: u32 = 0x07FF_FFFF;
+
 /// A LAN SteamID: public universe, individual, instance 1 (the desktop instance every
 /// real account has; some games treat any other instance as no SteamID at all and keep
-/// their saves under 0) with an account id from the peer id and its top bit set. Real
-/// accounts are below 0x80000000, so the two never collide.
+/// their saves under 0) with an account id from the peer id in `0x7800_0000..=0x7FFF_FFFF`.
+/// Stays above real accounts while keeping bit 31 clear (positive signed `i32`), because
+/// some games treat `AccountID_t` as a signed 32-bit integer and crash on negative IDs.
 pub fn lan_steam_id(peer: PeerId) -> u64 {
+    let account = (u32::from_le_bytes(peer.0[0..4].try_into().unwrap()) & LAN_ACCOUNT_MASK)
+        | LAN_ACCOUNT_BASE;
+    (1u64 << 56) | (1u64 << 52) | (1u64 << 32) | account as u64
+}
+
+/// Previous `lan_steam_id` range (`0x8000_0000..=0xFFFF_FFFF`), kept only so existing
+/// saves under earlier PeerParty builds migrate cleanly to the positive-`i32` ID.
+pub fn legacy_lan_steam_id(peer: PeerId) -> u64 {
     let account = u32::from_le_bytes(peer.0[0..4].try_into().unwrap()) | 0x8000_0000;
     (1u64 << 56) | (1u64 << 52) | (1u64 << 32) | account as u64
 }
@@ -84,7 +97,7 @@ pub struct Seen {
 /// and its account id sits below ours if `peer`'s LAN id sorts before ours and above
 /// otherwise. Every copy uses the same order, so a game that puts players in order of
 /// SteamID (or account id) agrees with the others on who's first: with a plain LAN
-/// SteamID (account >= 0x80000000) every copy would come first on its own screen, both
+/// SteamID (account >= 0x78000000) every copy would come first on its own screen, both
 /// in player 1's slot.
 pub fn ordered_steam_id(mine: u64, me: PeerId, peer: PeerId) -> u64 {
     let acc = mine as u32;
@@ -101,10 +114,11 @@ pub fn ordered_steam_id(mine: u64, me: PeerId, peer: PeerId) -> u64 {
         }
         low as u64 + ((key * (acc - low) as u64) >> 32)
     } else {
-        if acc == u32::MAX {
+        let max_acc = i32::MAX as u32;
+        if acc >= max_acc {
             return lan_steam_id(peer);
         }
-        acc as u64 + 1 + ((key * (u32::MAX - acc) as u64) >> 32)
+        acc as u64 + 1 + ((key * (max_acc - acc) as u64) >> 32)
     };
     (mine & !0xffff_ffff) | account
 }
@@ -736,6 +750,19 @@ mod tests {
             ordered_steam_id(1 << 56 | 1 << 52 | 1 << 32 | 1, b, a),
             lan_steam_id(a)
         );
+        // No room above i32::MAX: a LAN SteamID instead, and never sets bit 31.
+        let at_i32_max = (1u64 << 56) | (1u64 << 52) | (1u64 << 32) | (i32::MAX as u64);
+        assert_eq!(ordered_steam_id(at_i32_max, a, b), lan_steam_id(b));
+        for peer in [PeerId([0; 16]), PeerId([0x7f; 16]), PeerId([0xff; 16])] {
+            let id = lan_steam_id(peer);
+            let acc = id as u32;
+            assert!((LAN_ACCOUNT_BASE..=i32::MAX as u32).contains(&acc));
+            assert!((acc as i32) > 0);
+            let legacy = legacy_lan_steam_id(peer);
+            assert!((legacy as u32) >= 0x8000_0000);
+            let ordered = ordered_steam_id(SHARED, PeerId([0; 16]), peer);
+            assert!((ordered as u32) <= i32::MAX as u32);
+        }
     }
 
     #[test]
