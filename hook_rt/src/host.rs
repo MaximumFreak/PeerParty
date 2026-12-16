@@ -458,7 +458,7 @@ pub mod hub {
             super::super::host().map_or_else(
                 || {
                     let b = [peer.0[0], peer.0[1], peer.0[2], peer.0[3]];
-                    let account = u32::from_le_bytes(b) | 0x8000_0000;
+                    let account = (u32::from_le_bytes(b) & 0x07FF_FFFF) | 0x7800_0000;
                     (1u64 << 56) | (1u64 << 52) | (1u64 << 32) | u64::from(account)
                 },
                 |h| HubHost::steam_id(h, peer),
@@ -901,11 +901,17 @@ pub mod steam {
             super::super::host().map_or_else(
                 || {
                     let b = [peer.0[0], peer.0[1], peer.0[2], peer.0[3]];
-                    let account = u32::from_le_bytes(b) | 0x8000_0000;
+                    let account = (u32::from_le_bytes(b) & 0x07FF_FFFF) | 0x7800_0000;
                     (1u64 << 56) | (1u64 << 52) | (1u64 << 32) | u64::from(account)
                 },
                 |h| BridgeHost::steam_lan_steam_id(h, peer),
             )
+        }
+
+        pub fn legacy_lan_steam_id(peer: PeerId) -> u64 {
+            let b = [peer.0[0], peer.0[1], peer.0[2], peer.0[3]];
+            let account = u32::from_le_bytes(b) | 0x8000_0000;
+            (1u64 << 56) | (1u64 << 52) | (1u64 << 32) | u64::from(account)
         }
     }
 }

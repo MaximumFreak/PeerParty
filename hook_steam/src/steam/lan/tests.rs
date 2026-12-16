@@ -174,7 +174,11 @@ fn lan_steam_ids_are_valid_individuals_and_map_back() {
         1,
         "instance: the desktop one, which games accept"
     );
-    assert!(id as u32 >= 0x8000_0000, "account above every real one");
+    let acc = id as u32;
+    assert!(
+        (0x7800_0000..=0x7fff_ffff).contains(&acc),
+        "account above real ones while staying positive signed i32"
+    );
     assert_eq!(lan_peer(id), Some(p));
     assert_eq!(size_of::<JoinRequested>(), 264);
     assert_eq!(size_of::<FriendGameInfo>(), 24);

@@ -830,8 +830,22 @@ pub fn id_tokens(peer: &[u8; 16], steam: u64) -> Vec<String> {
     v
 }
 
+/// Base of PeerParty's LAN Steam account-id range (`0x7800_0000..=0x7FFF_FFFF`):
+/// above real accounts while keeping bit 31 clear (positive signed `i32`).
+pub const LAN_ACCOUNT_BASE: u32 = 0x7800_0000;
+const LAN_ACCOUNT_MASK: u32 = 0x07FF_FFFF;
+
 /// The SteamID the hook gives a LAN player with peer id `peer` (hook steam/ids.rs).
 pub fn lan_steam_id(peer: &[u8; 16]) -> u64 {
+    let account =
+        (u32::from_le_bytes([peer[0], peer[1], peer[2], peer[3]]) & LAN_ACCOUNT_MASK)
+            | LAN_ACCOUNT_BASE;
+    (1u64 << 56) | (1u64 << 52) | (1u64 << 32) | u64::from(account)
+}
+
+/// Previous `lan_steam_id` range (`0x8000_0000..=0xFFFF_FFFF`), kept only for
+/// discovering and migrating saves created by earlier PeerParty builds.
+pub fn legacy_lan_steam_id(peer: &[u8; 16]) -> u64 {
     let account = u32::from_le_bytes([peer[0], peer[1], peer[2], peer[3]]) | 0x8000_0000;
     (1u64 << 56) | (1u64 << 52) | (1u64 << 32) | u64::from(account)
 }
@@ -1359,5 +1373,18 @@ mod tests {
         assert!(!strict_in_game_dir("Saves"));
         assert!(!strict_in_game_dir(r"assets\saves"));
         assert!(!strict_in_game_dir(r"assets\textures\hero.dds"));
+    }
+
+    #[test]
+    fn lan_steam_id_stays_positive_i32_and_legacy_keeps_high_bit() {
+        for raw in [[0u8; 16], [0x7f; 16], [0x80; 16], [0xff; 16]] {
+            let id = lan_steam_id(&raw);
+            let acc = id as u32;
+            assert!((LAN_ACCOUNT_BASE..=i32::MAX as u32).contains(&acc));
+            assert!((acc as i32) > 0);
+            let legacy = legacy_lan_steam_id(&raw);
+            assert!((legacy as u32) >= 0x8000_0000);
+            assert_eq!(id >> 32, legacy >> 32);
+        }
     }
 }

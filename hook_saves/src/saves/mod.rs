@@ -345,17 +345,17 @@ fn other_slot_steam_ids() -> Vec<u64> {
                 .and_then(|t| id_of_key_file(&t))
             {
                 out.push(crate::steam::ids::lan_steam_id(id));
+                out.push(crate::steam::ids::legacy_lan_steam_id(id));
             }
         } else if let Some(slot) = rest
             .strip_suffix(".previous")
             .and_then(|n| n.parse::<u32>().ok())
             .filter(|n| *n != 0)
         {
-            out.extend(
-                peerparty_core::Identity::previous_ids(&dir, slot)
-                    .into_iter()
-                    .map(crate::steam::ids::lan_steam_id),
-            );
+            for id in peerparty_core::Identity::previous_ids(&dir, slot) {
+                out.push(crate::steam::ids::lan_steam_id(id));
+                out.push(crate::steam::ids::legacy_lan_steam_id(id));
+            }
         }
     }
     out
@@ -485,7 +485,7 @@ fn earlier_candidates(
                 Err(_) => continue,
             }
         };
-        if (id as u32) < 0x8000_0000
+        if (id as u32) < 0x7800_0000
             || id as u32 == own as u32
             || never.iter().any(|x| *x as u32 == id as u32)
         {
@@ -665,12 +665,18 @@ fn xuid_names(own: u64, from: u64) -> Vec<(String, String)> {
     v
 }
 
-/// The SteamIDs of its own this PC's first copy had before (its earlier peer ids').
+/// The SteamIDs of its own this PC's first copy had before (its legacy `0x8000_0000+`
+/// SteamID for the current peer id, plus its earlier peer ids').
 pub fn earlier_own_steam_ids() -> Vec<u64> {
-    peerparty_core::Identity::previous_ids(&peerparty_core::Identity::default_dir(), 0)
-        .into_iter()
-        .map(crate::steam::ids::lan_steam_id)
-        .collect()
+    let mut out = Vec::new();
+    if let Some(current) = first_slot() {
+        out.push(crate::steam::ids::legacy_lan_steam_id(current));
+    }
+    for id in peerparty_core::Identity::previous_ids(&peerparty_core::Identity::default_dir(), 0) {
+        out.push(crate::steam::ids::lan_steam_id(id));
+        out.push(crate::steam::ids::legacy_lan_steam_id(id));
+    }
+    out
 }
 
 /// How a SteamID shows up in a path: decimal, its account id, hex padded or not.
@@ -1801,9 +1807,11 @@ mod tests {
         };
         let older = crate::steam::ids::lan_steam_id(peerparty_core::PeerId([0x10; 16]));
         let newer = crate::steam::ids::lan_steam_id(peerparty_core::PeerId([0x20; 16]));
+        let legacy = crate::steam::ids::legacy_lan_steam_id(peerparty_core::PeerId([0x25; 16]));
         let empty = crate::steam::ids::lan_steam_id(peerparty_core::PeerId([0x30; 16]));
         save(&(older as u32).to_string(), Some(at(20)));
         save(&(newer as u32).to_string(), Some(at(5)));
+        save(&(legacy as u32).to_string(), Some(at(10)));
         save(&(empty as u32).to_string(), None);
         // Newer still, and never taken: steam_api's, a slot's now, a real account's.
         save(&(game as u32).to_string(), Some(at(1)));
@@ -1819,6 +1827,7 @@ mod tests {
         let mut want = vec![
             (older as u32).to_string(),
             (newer as u32).to_string(),
+            (legacy as u32).to_string(),
             (empty as u32).to_string(),
         ];
         want.sort();

@@ -339,7 +339,7 @@ has no game or SDK code in it.
     ours with an account id below ours if their LAN id sorts before ours, above it
     otherwise (account ids stay >= 0x100 where there's room). Every copy then has the
     players in one order of SteamID and account id (with LAN SteamIDs, accounts >=
-    0x80000000, each game came first on its own screen). Each copy shows the others
+    0x78000000, each game came first on its own screen). Each copy shows the others
     its own way, so packets carry network SteamIDs: what our game shows a player as goes
     out as the SteamID they go by, and a player's network SteamID comes in as what we
     show them as.
