@@ -38,14 +38,18 @@ const WM_KEYDOWN: u32 = 0x0100;
 const WM_KEYUP: u32 = 0x0101;
 const WM_SYSKEYDOWN: u32 = 0x0104;
 const WM_SYSKEYUP: u32 = 0x0105;
+const VK_F10: u32 = 0x79;
 
 const LLKHF_EXTENDED: u32 = 0x01;
 const LLKHF_ALTDOWN: u32 = 0x20;
 const LLKHF_UP: u32 = 0x80;
 
 const WM_MOUSEFIRST: u32 = 0x0200;
+const WM_LBUTTONDOWN: u32 = 0x0201;
 const WM_LBUTTONDBLCLK: u32 = 0x0203;
+const WM_RBUTTONDOWN: u32 = 0x0204;
 const WM_RBUTTONDBLCLK: u32 = 0x0206;
+const WM_MBUTTONDOWN: u32 = 0x0207;
 const WM_MBUTTONDBLCLK: u32 = 0x0209;
 const WM_MOUSEWHEEL: u32 = 0x020A;
 const WM_XBUTTONDOWN: u32 = 0x020B;
@@ -150,18 +154,19 @@ pub struct MouseLlHook {
 /// Pure helper: what a `WH_KEYBOARD_LL` hook is given for key message `m` (`w`, `l`).
 pub fn kbd_ll_hook_struct(m: u32, w: usize, l: isize, time: u32) -> KbdLlHook {
     let lu = l as usize;
+    let vk_code = (w & 0xFFFF) as u32;
     let mut flags = 0u32;
     if lu & (1 << 24) != 0 {
         flags |= LLKHF_EXTENDED;
     }
-    if lu & (1 << 29) != 0 || matches!(m, WM_SYSKEYDOWN | WM_SYSKEYUP) {
+    if lu & (1 << 29) != 0 || (matches!(m, WM_SYSKEYDOWN | WM_SYSKEYUP) && vk_code != VK_F10) {
         flags |= LLKHF_ALTDOWN;
     }
     if lu & (1 << 31) != 0 || matches!(m, WM_KEYUP | WM_SYSKEYUP) {
         flags |= LLKHF_UP;
     }
     KbdLlHook {
-        vk_code: (w & 0xFFFF) as u32,
+        vk_code,
         scan_code: ((lu >> 16) & 0xFF) as u32,
         flags,
         time,
@@ -221,14 +226,20 @@ pub fn is_mouse_message(m: u32) -> bool {
     (WM_MOUSEFIRST..=WM_MOUSEHWHEEL).contains(&m)
 }
 
-/// Pure helper: whether message `m` is a mouse message delivered to `WH_MOUSE_LL`
-/// (Windows never delivers `WM_*DBLCLK` to low-level mouse hooks).
-pub fn is_ll_mouse_message(m: u32) -> bool {
-    is_mouse_message(m)
-        && !matches!(
-            m,
-            WM_LBUTTONDBLCLK | WM_RBUTTONDBLCLK | WM_MBUTTONDBLCLK | WM_XBUTTONDBLCLK
-        )
+/// Pure helper: maps a client-area mouse message `m` to the message ID Windows delivers
+/// to a `WH_MOUSE_LL` hook (`WM_*DBLCLK` becomes the corresponding `WM_*BUTTONDOWN`,
+/// since low-level mouse hooks fire before `CS_DBLCLKS` translation).
+pub fn ll_mouse_message(m: u32) -> Option<u32> {
+    if !is_mouse_message(m) {
+        return None;
+    }
+    Some(match m {
+        WM_LBUTTONDBLCLK => WM_LBUTTONDOWN,
+        WM_RBUTTONDBLCLK => WM_RBUTTONDOWN,
+        WM_MBUTTONDBLCLK => WM_MBUTTONDOWN,
+        WM_XBUTTONDBLCLK => WM_XBUTTONDOWN,
+        _ => m,
+    })
 }
 
 /// Pure helper: whether `l` (a mouse message's `lParam`) is on the screen already
@@ -441,8 +452,12 @@ pub fn forwarded_mouse(
     if !STATE.any.load(Ordering::Acquire) || !is_mouse_message(m) {
         return false;
     }
-    let run_ll = STATE.any_ll.load(Ordering::Acquire) && is_ll_mouse_message(m);
-    if !run_ll && !include_thread_hooks {
+    let ll_msg = if STATE.any_ll.load(Ordering::Acquire) {
+        ll_mouse_message(m)
+    } else {
+        None
+    };
+    if ll_msg.is_none() && !include_thread_hooks {
         return false;
     }
     let (x, y) = (l as u16 as i16 as i32, (l >> 16) as u16 as i16 as i32);
@@ -451,10 +466,14 @@ pub fn forwarded_mouse(
         unsafe { windows_sys::Win32::Graphics::Gdi::ClientToScreen(hwnd as _, &mut pt) };
     }
     let mut took = false;
-    if run_ll {
+    if let Some(ll_m) = ll_msg {
         let time = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount() };
-        let mut s = mouse_ll_hook_struct(m, w, (pt.x, pt.y), time);
-        took = call(WH_MOUSE_LL, m as usize, &mut s as *mut MouseLlHook as isize);
+        let mut s = mouse_ll_hook_struct(ll_m, w, (pt.x, pt.y), time);
+        took = call(
+            WH_MOUSE_LL,
+            ll_m as usize,
+            &mut s as *mut MouseLlHook as isize,
+        );
     }
     if !took && include_thread_hooks {
         let mut s = mouse_hook_struct(hwnd, m, w, (pt.x, pt.y));
@@ -600,6 +619,17 @@ mod tests {
         );
         assert_eq!(k.flags, LLKHF_EXTENDED | LLKHF_ALTDOWN | LLKHF_UP);
 
+        // F10 generates WM_SYSKEYDOWN without Alt (bit 29 clear): LLKHF_ALTDOWN stays 0.
+        let f10 = kbd_ll_hook_struct(WM_SYSKEYDOWN, VK_F10 as usize, 0x0044_0001, 42);
+        assert_eq!(f10.flags & LLKHF_ALTDOWN, 0);
+        let alt_f10 = kbd_ll_hook_struct(
+            WM_SYSKEYDOWN,
+            VK_F10 as usize,
+            (0x0044_0001u32 | (1 << 29)) as usize as isize,
+            42,
+        );
+        assert_ne!(alt_f10.flags & LLKHF_ALTDOWN, 0);
+
         let m = mouse_ll_hook_struct(WM_MOUSEWHEEL, 120usize << 16, (10, 20), 5678);
         assert_eq!(
             (m.pt.x, m.pt.y, m.mouse_data >> 16, m.time),
@@ -611,9 +641,12 @@ mod tests {
     fn mouse_messages_and_their_points() {
         assert!(is_mouse_message(0x0200));
         assert!(is_mouse_message(WM_MOUSEHWHEEL));
-        assert!(is_ll_mouse_message(0x0201));
-        assert!(!is_ll_mouse_message(WM_LBUTTONDBLCLK));
-        assert!(!is_ll_mouse_message(WM_XBUTTONDBLCLK));
+        assert_eq!(ll_mouse_message(WM_LBUTTONDOWN), Some(WM_LBUTTONDOWN));
+        assert_eq!(ll_mouse_message(WM_LBUTTONDBLCLK), Some(WM_LBUTTONDOWN));
+        assert_eq!(ll_mouse_message(WM_RBUTTONDBLCLK), Some(WM_RBUTTONDOWN));
+        assert_eq!(ll_mouse_message(WM_MBUTTONDBLCLK), Some(WM_MBUTTONDOWN));
+        assert_eq!(ll_mouse_message(WM_XBUTTONDBLCLK), Some(WM_XBUTTONDOWN));
+        assert_eq!(ll_mouse_message(0x0100), None);
         assert!(is_key_message(WM_KEYDOWN));
         assert!(is_key_message(WM_SYSKEYUP));
         assert!(!is_key_message(0x0200));
@@ -623,8 +656,20 @@ mod tests {
         assert!(!screen_point_message(0x0201));
     }
 
+    static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    struct NotedGuard(isize);
+    impl Drop for NotedGuard {
+        fn drop(&mut self) {
+            remove_noted(self.0);
+        }
+    }
+
     #[test]
     fn a_noted_hook_is_called_and_can_take_the_message() {
+        let _lock = TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         use std::sync::atomic::AtomicUsize;
         static SEEN: AtomicUsize = AtomicUsize::new(0);
         unsafe extern "system" fn proc_(code: i32, w: usize, l: isize) -> isize {
@@ -634,17 +679,20 @@ mod tests {
         }
         let thread = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
         note(-7, WH_KEYBOARD, proc_ as HookProc as usize, thread, false);
+        let _guard = NotedGuard(-7);
         assert!(!call(WH_KEYBOARD, 0x41, 0));
         assert_eq!(SEEN.load(Ordering::SeqCst), 0x41);
         assert!(
             call(WH_KEYBOARD, 0x42, 1),
             "a hook answering nonzero takes it"
         );
-        remove_noted(-7);
     }
 
     #[test]
     fn synthetic_ll_hook_is_intercepted_and_unhooked_without_os_call() {
+        let _lock = TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         use std::sync::atomic::AtomicU32;
         static SEEN_VK: AtomicU32 = AtomicU32::new(0);
         unsafe extern "system" fn proc_(code: i32, w: usize, l: isize) -> isize {
@@ -656,10 +704,13 @@ mod tests {
             0
         }
         let h = set_hook(None, WH_KEYBOARD_LL, proc_ as HookProc as usize, 0, 0);
+        let guard = NotedGuard(h);
         assert_ne!(h, 0);
         assert!(any_ll());
         assert!(!forwarded_key(WM_KEYDOWN, 0x57, 0x0011_0001, false));
         assert_eq!(SEEN_VK.load(Ordering::SeqCst), 0x57);
+        std::mem::forget(guard);
         assert!(remove_noted(h));
+        assert!(!any_ll());
     }
 }
