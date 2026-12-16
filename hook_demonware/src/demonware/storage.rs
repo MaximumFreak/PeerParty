@@ -868,8 +868,8 @@ pub fn note_lpc_write(path: &str, finalized: bool) {
         return;
     }
     // Direct writes (without rename) finish after CreateFile returns: sweep shortly after.
-    if super::state().storage.claim_sweep() {
-        if std::thread::Builder::new()
+    if super::state().storage.claim_sweep()
+        && std::thread::Builder::new()
             .name("peerparty-dw-harvest".into())
             .spawn(move || {
                 std::thread::sleep(Duration::from_millis(600));
@@ -877,9 +877,8 @@ pub fn note_lpc_write(path: &str, finalized: bool) {
                 let _ = harvest_lpc_dir(&lpc_dir);
             })
             .is_err()
-        {
-            super::state().storage.finish_sweep();
-        }
+    {
+        super::state().storage.finish_sweep();
     }
 }
 
