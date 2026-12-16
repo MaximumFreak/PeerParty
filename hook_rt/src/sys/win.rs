@@ -2,6 +2,7 @@
 //! export by name, and what memory may be read or written.
 
 use std::ffi::CStr;
+use std::marker::PhantomData;
 
 use windows_sys::Win32::Foundation::HMODULE;
 use windows_sys::Win32::System::Memory::{
@@ -133,14 +134,15 @@ pub struct Overlapped {
 
 /// RAII guard that captures the current thread's Win32 last-error code (`GetLastError`)
 /// on construction and restores it (`SetLastError`) on drop, unless explicitly disarmed
-/// or overridden. Prevents internal hook work (logging, file/registry probes, COM or
-/// crypt32 helpers) from clobbering the game's error state.
+/// or overridden (`!Send`, `!Sync`). Prevents internal hook work (logging, file/registry
+/// probes, COM or crypt32 helpers) from clobbering the game's error state.
 #[must_use = "LastErrorGuard restores GetLastError immediately if dropped"]
 pub struct LastErrorGuard {
     #[cfg(windows)]
     saved: u32,
     #[cfg(windows)]
     active: bool,
+    _not_send: PhantomData<*const ()>,
 }
 
 impl LastErrorGuard {
@@ -152,11 +154,14 @@ impl LastErrorGuard {
             Self {
                 saved: unsafe { windows_sys::Win32::Foundation::GetLastError() },
                 active: true,
+                _not_send: PhantomData,
             }
         }
         #[cfg(not(windows))]
         {
-            Self {}
+            Self {
+                _not_send: PhantomData,
+            }
         }
     }
 

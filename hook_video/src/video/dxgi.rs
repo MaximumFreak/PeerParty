@@ -31,10 +31,7 @@ use peerparty_base::seqlock::SeqLock;
 use peerparty_base::sync::traced::Mutex;
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
-
-use retour::GenericDetour;
 
 use super::capture::{self, D3d11Capture, D3d12Frames};
 pub(super) use super::com::SwapChainDesc;
@@ -44,6 +41,8 @@ use super::com::{
 };
 use super::{d3d11, d3d12, frame};
 use crate::log;
+use crate::sys::detour::{Armed, DetourSlot};
+use crate::sys::lock_order::{LockLevel, lock_ordered};
 
 type Present = unsafe extern "system" fn(usize, u32, u32) -> i32;
 type Present1 = unsafe extern "system" fn(usize, u32, u32, usize) -> i32;
@@ -86,46 +85,46 @@ const E_FAIL: i32 = 0x8000_4005u32 as i32;
 const MAX_COLOR_SPACES: usize = 8;
 const MAX_STATES: usize = 4;
 
-/// Armed DXGI, D3D11, and D3D12 entry-point detours (`OnceLock`, write-once during
+/// Armed DXGI, D3D11, and D3D12 entry-point detours (`DetourSlot`, write-once during
 /// install or early redirect, lock-free on read).
 struct DxgiHooks {
-    present: OnceLock<GenericDetour<Present>>,
-    present1: OnceLock<GenericDetour<Present1>>,
-    resize: OnceLock<GenericDetour<Resize>>,
-    resize1: OnceLock<GenericDetour<Resize1>>,
-    set_color_space: OnceLock<GenericDetour<SetColorSpace>>,
-    create_factory: OnceLock<GenericDetour<CreateFactory>>,
-    create_factory1: OnceLock<GenericDetour<CreateFactory>>,
-    create_factory2: OnceLock<GenericDetour<CreateFactory2>>,
-    d3d11_create_dev: OnceLock<GenericDetour<CreateDevice11>>,
-    d3d11_create_dev_swap: OnceLock<GenericDetour<CreateDeviceAndSwap11>>,
-    d3d12_create_dev: OnceLock<GenericDetour<CreateDevice12>>,
+    present: DetourSlot<Present>,
+    present1: DetourSlot<Present1>,
+    resize: DetourSlot<Resize>,
+    resize1: DetourSlot<Resize1>,
+    set_color_space: DetourSlot<SetColorSpace>,
+    create_factory: DetourSlot<CreateFactory>,
+    create_factory1: DetourSlot<CreateFactory>,
+    create_factory2: DetourSlot<CreateFactory2>,
+    d3d11_create_dev: DetourSlot<CreateDevice11>,
+    d3d11_create_dev_swap: DetourSlot<CreateDeviceAndSwap11>,
+    d3d12_create_dev: DetourSlot<CreateDevice12>,
 }
 
 impl DxgiHooks {
     const fn new() -> Self {
         Self {
-            present: OnceLock::new(),
-            present1: OnceLock::new(),
-            resize: OnceLock::new(),
-            resize1: OnceLock::new(),
-            set_color_space: OnceLock::new(),
-            create_factory: OnceLock::new(),
-            create_factory1: OnceLock::new(),
-            create_factory2: OnceLock::new(),
-            d3d11_create_dev: OnceLock::new(),
-            d3d11_create_dev_swap: OnceLock::new(),
-            d3d12_create_dev: OnceLock::new(),
+            present: DetourSlot::new(),
+            present1: DetourSlot::new(),
+            resize: DetourSlot::new(),
+            resize1: DetourSlot::new(),
+            set_color_space: DetourSlot::new(),
+            create_factory: DetourSlot::new(),
+            create_factory1: DetourSlot::new(),
+            create_factory2: DetourSlot::new(),
+            d3d11_create_dev: DetourSlot::new(),
+            d3d11_create_dev_swap: DetourSlot::new(),
+            d3d12_create_dev: DetourSlot::new(),
         }
     }
 
     fn has_early_redirect(&self) -> bool {
-        self.create_factory.get().is_some()
-            || self.create_factory1.get().is_some()
-            || self.create_factory2.get().is_some()
-            || self.d3d11_create_dev.get().is_some()
-            || self.d3d11_create_dev_swap.get().is_some()
-            || self.d3d12_create_dev.get().is_some()
+        self.create_factory.is_armed()
+            || self.create_factory1.is_armed()
+            || self.create_factory2.is_armed()
+            || self.d3d11_create_dev.is_armed()
+            || self.d3d11_create_dev_swap.is_armed()
+            || self.d3d12_create_dev.is_armed()
     }
 }
 
@@ -283,8 +282,10 @@ impl<T> SwapStateTable<T> {
 /// Consolidated DXGI swap-chain, color-space, and lifecycle state.
 ///
 /// Lock discipline:
-/// - Lock order (if both are ever needed): `states` (`video.dxgi.states`) ->
-///   `color_spaces` (`video.dxgi.color_spaces`). `color_spaces` is always a leaf lock.
+/// - Both `states` (`video.dxgi.states`) and `color_spaces` (`video.dxgi.color_spaces`)
+///   are tracked at `LockLevel::VideoInput` and are never nested (`on_present` reads
+///   `color_space()` before acquiring `states`, and defers `d3d12::install()` until
+///   after `states` is dropped).
 /// - Evicted or destroyed `State` values are dropped outside `states` so COM `Release`
 ///   and `D3d12Capture` fence waits never execute while holding `states`.
 /// - `early_done`, `viewport_dirty`, and `has_color_spaces` are lock-free `AtomicBool`s.
@@ -339,11 +340,20 @@ impl DxgiState {
         {
             return Some(cached_space);
         }
-        crate::sys::lock(&self.color_spaces).get(swap)
+        lock_ordered(
+            &self.color_spaces,
+            LockLevel::VideoInput,
+            "video.dxgi.color_spaces",
+        )
+        .get(swap)
     }
 
     fn note_color_space(&self, swap: usize, space: u32) {
-        let mut table = crate::sys::lock(&self.color_spaces);
+        let mut table = lock_ordered(
+            &self.color_spaces,
+            LockLevel::VideoInput,
+            "video.dxgi.color_spaces",
+        );
         table.set(swap, space);
         self.write_cs_cache(swap, space);
         self.has_color_spaces.store(true, Ordering::Release);
@@ -353,7 +363,11 @@ impl DxgiState {
         if !self.has_color_spaces.load(Ordering::Acquire) {
             return;
         }
-        let mut table = crate::sys::lock(&self.color_spaces);
+        let mut table = lock_ordered(
+            &self.color_spaces,
+            LockLevel::VideoInput,
+            "video.dxgi.color_spaces",
+        );
         table.forget(swap);
         if self.cs_last_swap.load(Ordering::Relaxed) == swap {
             self.write_cs_cache(0, 0);
@@ -394,21 +408,27 @@ fn early_hooks() {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn create_factory_hook(riid: *const Guid, out: *mut usize) -> i32 {
         early_hooks();
-        unsafe { HOOKS.create_factory.get().unwrap().call(riid, out) }
+        HOOKS
+            .create_factory
+            .call_or(E_FAIL, |h| unsafe { h.call(riid, out) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn create_factory1_hook(riid: *const Guid, out: *mut usize) -> i32 {
         early_hooks();
-        unsafe { HOOKS.create_factory1.get().unwrap().call(riid, out) }
+        HOOKS
+            .create_factory1
+            .call_or(E_FAIL, |h| unsafe { h.call(riid, out) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn create_factory2_hook(flags: u32, riid: *const Guid, out: *mut usize) -> i32 {
         early_hooks();
-        unsafe { HOOKS.create_factory2.get().unwrap().call(flags, riid, out) }
+        HOOKS
+            .create_factory2
+            .call_or(E_FAIL, |h| unsafe { h.call(flags, riid, out) })
     }
 }
 
@@ -426,7 +446,9 @@ crate::sys::ffi::ffi_fn! {
         context: *mut usize,
     ) -> i32  {
         early_hooks();
-        unsafe { HOOKS.d3d11_create_dev.get().unwrap().call(adapter, driver_type, software, flags, levels, num_levels, sdk_version, device, feature_level, context) }
+        HOOKS.d3d11_create_dev.call_or(E_FAIL, |h| unsafe {
+            h.call(adapter, driver_type, software, flags, levels, num_levels, sdk_version, device, feature_level, context)
+        })
     }
 }
 
@@ -446,12 +468,9 @@ crate::sys::ffi::ffi_fn! {
         context: *mut usize,
     ) -> i32  {
         early_hooks();
-        unsafe {
-            HOOKS.d3d11_create_dev_swap
-                .get()
-                .unwrap()
-                .call(adapter, driver_type, software, flags, levels, num_levels, sdk_version, swap_desc, swap_chain, device, feature_level, context)
-        }
+        HOOKS.d3d11_create_dev_swap.call_or(E_FAIL, |h| unsafe {
+            h.call(adapter, driver_type, software, flags, levels, num_levels, sdk_version, swap_desc, swap_chain, device, feature_level, context)
+        })
     }
 }
 
@@ -469,15 +488,14 @@ crate::sys::ffi::ffi_fn! {
             let _ = com::load("dxgi.dll");
         }
         early_hooks();
-        let Some(real) = HOOKS.d3d12_create_dev.get() else {
-            return E_FAIL;
-        };
         // Keep `EARLY` set across the real `D3D12CreateDevice` call so an internal
         // `CreateDXGIFactory*` callback can never re-enter `dxgi::install()` ->
         // `d3d12::install()` -> `D3D12CreateDevice` while D3D12's internal init lock
         // is held on this thread.
         let _guard = super::FlagGuard::enter(&EARLY);
-        unsafe { real.call(adapter, min_feature_level, riid, device) }
+        HOOKS.d3d12_create_dev.call_or(E_FAIL, |real| unsafe {
+            real.call(adapter, min_feature_level, riid, device)
+        })
     }
 }
 
@@ -503,42 +521,36 @@ pub fn redirect(name: &str, module: windows_sys::Win32::Foundation::HMODULE) -> 
                 let a2 = com::proc(module, c"CreateDXGIFactory2")
                     .filter(|&a| Some(a) != a0 && Some(a) != a1);
                 if let Some(a) = a0 {
-                    let target: CreateFactory = unsafe { std::mem::transmute(a) };
                     n += usize::from(
-                        crate::sys::detour::try_arm(
-                            &HOOKS.create_factory,
-                            target,
-                            create_factory_hook,
+                        HOOKS.create_factory.try_arm_at(
+                            a,
+                            create_factory_hook as CreateFactory,
                             "video",
                             "CreateDXGIFactory",
                             true,
-                        ) == crate::sys::detour::Armed::Hooked,
+                        ) == Armed::Hooked,
                     );
                 }
                 if let Some(a) = a1 {
-                    let target: CreateFactory = unsafe { std::mem::transmute(a) };
                     n += usize::from(
-                        crate::sys::detour::try_arm(
-                            &HOOKS.create_factory1,
-                            target,
-                            create_factory1_hook,
+                        HOOKS.create_factory1.try_arm_at(
+                            a,
+                            create_factory1_hook as CreateFactory,
                             "video",
                             "CreateDXGIFactory1",
                             true,
-                        ) == crate::sys::detour::Armed::Hooked,
+                        ) == Armed::Hooked,
                     );
                 }
                 if let Some(a) = a2 {
-                    let target: CreateFactory2 = unsafe { std::mem::transmute(a) };
                     n += usize::from(
-                        crate::sys::detour::try_arm(
-                            &HOOKS.create_factory2,
-                            target,
-                            create_factory2_hook,
+                        HOOKS.create_factory2.try_arm_at(
+                            a,
+                            create_factory2_hook as CreateFactory2,
                             "video",
                             "CreateDXGIFactory2",
                             true,
-                        ) == crate::sys::detour::Armed::Hooked,
+                        ) == Armed::Hooked,
                     );
                 }
             });
@@ -550,29 +562,25 @@ pub fn redirect(name: &str, module: windows_sys::Win32::Foundation::HMODULE) -> 
                 let a1 =
                     com::proc(module, c"D3D11CreateDeviceAndSwapChain").filter(|&a| Some(a) != a0);
                 if let Some(a) = a0 {
-                    let target: CreateDevice11 = unsafe { std::mem::transmute(a) };
                     n += usize::from(
-                        crate::sys::detour::try_arm(
-                            &HOOKS.d3d11_create_dev,
-                            target,
-                            d3d11_create_device_hook,
+                        HOOKS.d3d11_create_dev.try_arm_at(
+                            a,
+                            d3d11_create_device_hook as CreateDevice11,
                             "video",
                             "D3D11CreateDevice",
                             true,
-                        ) == crate::sys::detour::Armed::Hooked,
+                        ) == Armed::Hooked,
                     );
                 }
                 if let Some(a) = a1 {
-                    let target: CreateDeviceAndSwap11 = unsafe { std::mem::transmute(a) };
                     n += usize::from(
-                        crate::sys::detour::try_arm(
-                            &HOOKS.d3d11_create_dev_swap,
-                            target,
-                            d3d11_create_device_and_swap_hook,
+                        HOOKS.d3d11_create_dev_swap.try_arm_at(
+                            a,
+                            d3d11_create_device_and_swap_hook as CreateDeviceAndSwap11,
                             "video",
                             "D3D11CreateDeviceAndSwapChain",
                             true,
-                        ) == crate::sys::detour::Armed::Hooked,
+                        ) == Armed::Hooked,
                     );
                 }
             });
@@ -581,16 +589,14 @@ pub fn redirect(name: &str, module: windows_sys::Win32::Foundation::HMODULE) -> 
         "d3d12.dll" => {
             crate::sys::detour::batch(|| {
                 if let Some(a) = com::proc(module, c"D3D12CreateDevice") {
-                    let target: CreateDevice12 = unsafe { std::mem::transmute(a) };
                     n += usize::from(
-                        crate::sys::detour::try_arm(
-                            &HOOKS.d3d12_create_dev,
-                            target,
-                            d3d12_create_device_hook,
+                        HOOKS.d3d12_create_dev.try_arm_at(
+                            a,
+                            d3d12_create_device_hook as CreateDevice12,
                             "video",
                             "D3D12CreateDevice",
                             true,
-                        ) == crate::sys::detour::Armed::Hooked,
+                        ) == Armed::Hooked,
                     );
                 }
             });
@@ -686,7 +692,7 @@ pub(super) fn window_destroyed(hwnd: usize) -> bool {
     }
     let released_virtual = super::virtual_swapchain::window_destroyed(hwnd);
     let (removed, dead_d3d12_devs) = {
-        let mut st = crate::sys::lock(&STATE.states);
+        let mut st = lock_ordered(&STATE.states, LockLevel::VideoInput, "video.dxgi.states");
         let removed = st.remove_where(|s| s.window == hwnd);
         if removed.is_empty() {
             return released_virtual;
@@ -849,18 +855,11 @@ pub fn install() -> bool {
     n > 0
 }
 
-fn arm<T>(slot: &OnceLock<GenericDetour<T>>, addr: usize, detour: T, label: &str) -> usize
+fn arm<T>(slot: &DetourSlot<T>, addr: usize, detour: T, label: &str) -> usize
 where
     T: retour::Function + Copy + Send + Sync + 'static,
 {
-    if addr == 0 {
-        return 0;
-    }
-    let target: T = unsafe { T::from_ptr(addr as *const ()) };
-    usize::from(
-        crate::sys::detour::try_arm(slot, target, detour, "video", label, true)
-            == crate::sys::detour::Armed::Hooked,
-    )
+    usize::from(slot.try_arm_at(addr, detour, "video", label, true) == Armed::Hooked)
 }
 
 /// `swap`'s device by API, and its owned COM reference.
@@ -960,9 +959,9 @@ fn state_for<'a>(
 
 /// The overlay's drawer for `s`, made the first time. None while a Direct3D 12 game's
 /// queue isn't known: neither the one its swap chain was made on nor one it submitted on
-/// (its ExecuteCommandLists hook goes in here if d3d12.dll wasn't loaded yet when the
-/// other hooks did).
-fn drawer(s: &mut State) -> Option<&mut Drawer> {
+/// (its ExecuteCommandLists hook is deferred via `need_d3d12_install` so detour arming
+/// runs after `STATE.states` is dropped).
+fn drawer<'a>(s: &'a mut State, need_d3d12_install: &mut bool) -> Option<&'a mut Drawer> {
     let (kind, swap) = (s.kind, s.swap);
     // The swap chain moved to another queue (ResizeBuffers1): drawn on that one now.
     if let Some(Drawer::D3d12(r)) = &s.drawer
@@ -975,7 +974,7 @@ fn drawer(s: &mut State) -> Option<&mut Drawer> {
         && d3d12::swap_queue(swap).is_none()
         && !d3d12::queue_known(dev)
     {
-        d3d12::install();
+        *need_d3d12_install = true;
         return None;
     }
     Some(s.drawer.get_or_insert_with(|| {
@@ -1017,7 +1016,8 @@ fn on_present(swap: usize, lower: bool) {
     // Drawn with Vulkan underneath: the Vulkan hooks draw into and copy these frames, and
     // what this side made for the swap chain goes (or the session would get two sets).
     if lower {
-        let removed = crate::sys::lock(&STATE.states).remove(swap);
+        let removed =
+            lock_ordered(&STATE.states, LockLevel::VideoInput, "video.dxgi.states").remove(swap);
         if let Some(removed) = removed {
             drop(removed);
             log!(
@@ -1038,62 +1038,69 @@ fn on_present(swap: usize, lower: bool) {
         return;
     }
 
-    let mut evicted = Vec::new();
-    let mut st = crate::sys::lock(&STATE.states);
-    let s = state_for(&mut st, &swap_ref, desc.window, &mut evicted);
+    // Read color space before acquiring `STATE.states` so `color_spaces` and `states`
+    // are never nested at `LockLevel::VideoInput`.
     let space = color_space(swap, desc.format);
     let hdr10 = space == peerparty_protocol::frame_ring::COLOR_SPACE_HDR10;
-    match s.kind {
-        Kind::D3d11(dev) => {
-            super::report_viewport(desc.width, desc.height, desc.window, "d3d11");
-            let Some(tex) = swap_ref.get_buffer_d3d11(0) else {
-                return;
-            };
-            if let Some(f) = f
-                && let Some(Drawer::D3d11(r)) = drawer(s)
-                && let Some(rtv) = r.rtv_for_tex(&tex)
-            {
-                r.hdr10 = hdr10;
-                r.draw_rtv(&rtv, desc.width, desc.height, &f);
-                super::drew("Direct3D 11");
-            }
-            // After the overlay: the session shows the frame as the window would.
-            if cap {
-                s.capture11.capture(dev, tex.as_raw(), space);
-            }
-        }
-        Kind::D3d12(dev) => {
-            super::report_viewport(desc.width, desc.height, desc.window, "d3d12");
-            if let Some(f) = f
-                && let Some(Drawer::D3d12(r)) = drawer(s)
-                && r.draw(swap, desc.width, desc.height, &f, hdr10)
-            {
-                super::drew("Direct3D 12");
-            }
-            if cap && capture::pixels() {
-                // Under Wine a Direct3D 12 game draws through VKD3D, whose Vulkan frames are
-                // read back; Direct3D 12's own aren't (yet).
-                crate::log_throttled!(1, |_| log!(
-                    "video: this Direct3D 12 game's frames can't be read back as pixels; the session doesn't show them"
-                ));
-            } else if cap {
-                // The copy goes on the queue the swap chain presents on, after the frame:
-                // the one it was made on, else the first direct queue the game used (its
-                // ExecuteCommandLists hook goes in now if d3d12.dll came after the others).
-                match d3d12::swap_queue(swap).or_else(|| d3d12::queue_of(dev)) {
-                    Some(queue) => s.capture12.capture(dev, queue.raw(), swap, space),
-                    None => {
-                        d3d12::install();
-                        crate::log_throttled!(1, |_| log!(
-                            "video: waiting to see the Direct3D 12 game's command queue before copying its frames"
-                        ));
+    let mut need_d3d12_install = false;
+    {
+        let mut evicted = Vec::new();
+        let mut st = lock_ordered(&STATE.states, LockLevel::VideoInput, "video.dxgi.states");
+        let s = state_for(&mut st, &swap_ref, desc.window, &mut evicted);
+        match s.kind {
+            Kind::D3d11(dev) => {
+                super::report_viewport(desc.width, desc.height, desc.window, "d3d11");
+                if let Some(tex) = swap_ref.get_buffer_d3d11(0) {
+                    if let Some(f) = f
+                        && let Some(Drawer::D3d11(r)) = drawer(s, &mut need_d3d12_install)
+                        && let Some(rtv) = r.rtv_for_tex(&tex)
+                    {
+                        r.hdr10 = hdr10;
+                        r.draw_rtv(&rtv, desc.width, desc.height, &f);
+                        super::drew("Direct3D 11");
+                    }
+                    // After the overlay: the session shows the frame as the window would.
+                    if cap {
+                        s.capture11.capture(dev, tex.as_raw(), space);
                     }
                 }
             }
+            Kind::D3d12(dev) => {
+                super::report_viewport(desc.width, desc.height, desc.window, "d3d12");
+                if let Some(f) = f
+                    && let Some(Drawer::D3d12(r)) = drawer(s, &mut need_d3d12_install)
+                    && r.draw(swap, desc.width, desc.height, &f, hdr10)
+                {
+                    super::drew("Direct3D 12");
+                }
+                if cap && capture::pixels() {
+                    // Under Wine a Direct3D 12 game draws through VKD3D, whose Vulkan frames are
+                    // read back; Direct3D 12's own aren't (yet).
+                    crate::log_throttled!(1, |_| log!(
+                        "video: this Direct3D 12 game's frames can't be read back as pixels; the session doesn't show them"
+                    ));
+                } else if cap {
+                    // The copy goes on the queue the swap chain presents on, after the frame:
+                    // the one it was made on, else the first direct queue the game used (its
+                    // ExecuteCommandLists hook goes in after `STATE.states` drops).
+                    match d3d12::swap_queue(swap).or_else(|| d3d12::queue_of(dev)) {
+                        Some(queue) => s.capture12.capture(dev, queue.raw(), swap, space),
+                        None => {
+                            need_d3d12_install = true;
+                            crate::log_throttled!(1, |_| log!(
+                                "video: waiting to see the Direct3D 12 game's command queue before copying its frames"
+                            ));
+                        }
+                    }
+                }
+            }
+            Kind::Other => {
+                super::report_viewport(desc.width, desc.height, desc.window, "dxgi");
+            }
         }
-        Kind::Other => {
-            super::report_viewport(desc.width, desc.height, desc.window, "dxgi");
-        }
+    }
+    if need_d3d12_install {
+        d3d12::install();
     }
 }
 
@@ -1105,7 +1112,7 @@ fn before_resize(swap: usize, w: u32, h: u32) {
     crate::log_throttled!(3, |n| log!(
         "video: the game resizes its swap chain's buffers to {w}x{h} (0: its window's size) (call {n})"
     ));
-    let mut st = crate::sys::lock(&STATE.states);
+    let mut st = lock_ordered(&STATE.states, LockLevel::VideoInput, "video.dxgi.states");
     if let Some(s) = st.peek_mut(swap)
         && let Some(Drawer::D3d12(r)) = &mut s.drawer
     {
@@ -1191,13 +1198,21 @@ fn not_occluded(hr: i32) -> i32 {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn present_hook(swap: usize, sync: u32, flags: u32) -> i32 {
-        presenting(swap, flags, |paced| unsafe { HOOKS.present.get().unwrap().call(swap, if paced { 0 } else { sync }, flags) })
+        presenting(swap, flags, |paced| {
+            HOOKS
+                .present
+                .call_or(E_FAIL, |h| unsafe { h.call(swap, if paced { 0 } else { sync }, flags) })
+        })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn present1_hook(swap: usize, sync: u32, flags: u32, params: usize) -> i32 {
-        presenting(swap, flags, |paced| unsafe { HOOKS.present1.get().unwrap().call(swap, if paced { 0 } else { sync }, flags, params) })
+        presenting(swap, flags, |paced| {
+            HOOKS
+                .present1
+                .call_or(E_FAIL, |h| unsafe { h.call(swap, if paced { 0 } else { sync }, flags, params) })
+        })
     }
 }
 
@@ -1205,7 +1220,9 @@ crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn resize_hook(swap: usize, n: u32, w: u32, h: u32, fmt: u32, flags: u32) -> i32 {
         let _ = std::panic::catch_unwind(|| before_resize(swap, w, h));
         let flags = super::fullscreen::keep_flags(flags, super::fullscreen::keep_windowed());
-        let hr = unsafe { HOOKS.resize.get().unwrap().call(swap, n, w, h, fmt, flags) };
+        let hr = HOOKS
+            .resize
+            .call_or(E_FAIL, |hook| unsafe { hook.call(swap, n, w, h, fmt, flags) });
         let _ = std::panic::catch_unwind(|| after_resize(swap, w, h, hr));
         hr
     }
@@ -1213,7 +1230,9 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn set_color_space_hook(swap: usize, space: u32) -> i32 {
-        let hr = unsafe { HOOKS.set_color_space.get().unwrap().call(swap, space) };
+        let hr = HOOKS
+            .set_color_space
+            .call_or(E_FAIL, |hook| unsafe { hook.call(swap, space) });
         if hr >= 0 {
             let _ = std::panic::catch_unwind(|| {
                 if color_space(swap, 0) != space {
@@ -1230,7 +1249,9 @@ crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn resize1_hook(swap: usize, n: u32, w: u32, h: u32, fmt: u32, flags: u32, mask: *const u32, queues: *const usize) -> i32 {
         let _ = std::panic::catch_unwind(|| before_resize(swap, w, h));
         let flags = super::fullscreen::keep_flags(flags, super::fullscreen::keep_windowed());
-        let hr = unsafe { HOOKS.resize1.get().unwrap().call(swap, n, w, h, fmt, flags, mask, queues) };
+        let hr = HOOKS
+            .resize1
+            .call_or(E_FAIL, |hook| unsafe { hook.call(swap, n, w, h, fmt, flags, mask, queues) });
         let _ = std::panic::catch_unwind(|| after_resize(swap, w, h, hr));
         // A Direct3D 12 swap chain may present on another queue from here on (the first
         // buffer's): the overlay and the copies follow it.

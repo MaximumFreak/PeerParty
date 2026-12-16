@@ -56,6 +56,7 @@ impl LockLevel {
 #[cfg(any(debug_assertions, test))]
 mod imp {
     use std::cell::RefCell;
+    use std::marker::PhantomData;
 
     use super::LockLevel;
 
@@ -74,11 +75,12 @@ mod imp {
         out
     }
 
-    /// RAII token tracking a held lock level on the current thread.
+    /// RAII token tracking a held lock level on the current thread (`!Send`, `!Sync`).
     #[must_use = "OrderGuard releases the tracked lock level immediately if dropped"]
     pub struct OrderGuard {
         level: LockLevel,
         name: &'static str,
+        _not_send: PhantomData<*const ()>,
     }
 
     impl Drop for OrderGuard {
@@ -98,7 +100,7 @@ mod imp {
     #[track_caller]
     #[inline]
     pub fn enter(level: LockLevel, name: &'static str) -> OrderGuard {
-        HELD.with(|cell| {
+        let _ = HELD.try_with(|cell| {
             let mut stack = cell.borrow_mut();
             if let Some(&(held_lvl, held_name)) =
                 stack.iter().rev().find(|&&(lvl, _)| lvl >= level)
@@ -119,13 +121,17 @@ mod imp {
             }
             stack.push((level, name));
         });
-        OrderGuard { level, name }
+        OrderGuard {
+            level,
+            name,
+            _not_send: PhantomData,
+        }
     }
 
     #[track_caller]
     #[inline]
     pub fn assert_no_locks_held(callout: &str) {
-        HELD.with(|cell| {
+        let _ = HELD.try_with(|cell| {
             let stack = cell.borrow();
             if !stack.is_empty() {
                 panic!(
@@ -138,26 +144,29 @@ mod imp {
 
     #[inline]
     pub fn held_depth() -> usize {
-        HELD.with(|cell| cell.borrow().len())
+        HELD.try_with(|cell| cell.borrow().len()).unwrap_or(0)
     }
 
     #[inline]
     pub fn is_held(level: LockLevel) -> bool {
-        HELD.with(|cell| cell.borrow().iter().any(|&(lvl, _)| lvl == level))
+        HELD.try_with(|cell| cell.borrow().iter().any(|&(lvl, _)| lvl == level))
+            .unwrap_or(false)
     }
 }
 
 #[cfg(not(any(debug_assertions, test)))]
 mod imp {
+    use std::marker::PhantomData;
+
     use super::LockLevel;
 
-    /// Zero-sized no-op token in release builds.
+    /// Zero-sized no-op token in release builds (`!Send`, `!Sync`).
     #[must_use]
-    pub struct OrderGuard;
+    pub struct OrderGuard(PhantomData<*const ()>);
 
     #[inline(always)]
     pub fn enter(_level: LockLevel, _name: &'static str) -> OrderGuard {
-        OrderGuard
+        OrderGuard(PhantomData)
     }
 
     #[inline(always)]
@@ -291,5 +300,29 @@ mod tests {
         assert!(res.is_err());
         assert_eq!(held_depth(), 0);
         assert_no_locks_held("after_caught_inversion");
+    }
+
+    #[test]
+    fn lock_order_queries_do_not_panic_during_tls_teardown() {
+        struct Probe;
+        impl Drop for Probe {
+            fn drop(&mut self) {
+                let _ = held_depth();
+                let _ = is_held(LockLevel::VideoInput);
+                assert_no_locks_held("tls_teardown");
+                let _g = enter(LockLevel::VideoInput, "tls_teardown");
+            }
+        }
+        thread_local! {
+            static PROBE: Probe = const { Probe };
+        }
+        let handle = std::thread::spawn(|| {
+            let _g = enter(LockLevel::VideoInput, "init");
+            drop(_g);
+            PROBE.with(|_| {});
+        });
+        handle
+            .join()
+            .expect("thread exits cleanly during TLS teardown");
     }
 }

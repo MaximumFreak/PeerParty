@@ -2,12 +2,10 @@
 //! `GetFullscreenState`, `ResizeTarget`, `MakeWindowAssociation`, `CreateSwapChain`,
 //! `CreateSwapChainForHwnd`).
 
-use std::sync::OnceLock;
-
 use peerparty_base::com::ComRef;
-use retour::GenericDetour;
 
 use crate::log;
+use crate::sys::detour::DetourSlot;
 use crate::video::com::{
     DxgiFactory2Ext, DxgiFactoryExt, DxgiSwapChainExt, IDXGIFactory, IDXGIFactory2, IDXGISwapChain,
 };
@@ -17,6 +15,8 @@ use super::fit::note_requested;
 use super::output::{ModeDesc, install_dxgi_output};
 use super::state::{STATE, keep_windowed, note_backbuffer_size, told, told_alt_enter, wanted};
 use super::{S_OK, arm};
+
+const E_FAIL: i32 = 0x8000_4005_u32 as i32;
 
 type SetFullscreen = unsafe extern "system" fn(usize, i32, usize) -> i32;
 type GetFullscreen = unsafe extern "system" fn(usize, *mut i32, *mut usize) -> i32;
@@ -36,23 +36,23 @@ type CreateForHwnd = unsafe extern "system" fn(
 
 /// Armed detour slots for DXGI swap-chain and factory fullscreen hooks.
 struct SwapChainHooks {
-    set_fullscreen: OnceLock<GenericDetour<SetFullscreen>>,
-    get_fullscreen: OnceLock<GenericDetour<GetFullscreen>>,
-    resize_target: OnceLock<GenericDetour<ResizeTarget>>,
-    make_association: OnceLock<GenericDetour<MakeWindowAssociation>>,
-    create_swap_chain: OnceLock<GenericDetour<CreateSwapChain>>,
-    create_for_hwnd: OnceLock<GenericDetour<CreateForHwnd>>,
+    set_fullscreen: DetourSlot<SetFullscreen>,
+    get_fullscreen: DetourSlot<GetFullscreen>,
+    resize_target: DetourSlot<ResizeTarget>,
+    make_association: DetourSlot<MakeWindowAssociation>,
+    create_swap_chain: DetourSlot<CreateSwapChain>,
+    create_for_hwnd: DetourSlot<CreateForHwnd>,
 }
 
 impl SwapChainHooks {
     const fn new() -> Self {
         Self {
-            set_fullscreen: OnceLock::new(),
-            get_fullscreen: OnceLock::new(),
-            resize_target: OnceLock::new(),
-            make_association: OnceLock::new(),
-            create_swap_chain: OnceLock::new(),
-            create_for_hwnd: OnceLock::new(),
+            set_fullscreen: DetourSlot::new(),
+            get_fullscreen: DetourSlot::new(),
+            resize_target: DetourSlot::new(),
+            make_association: DetourSlot::new(),
+            create_swap_chain: DetourSlot::new(),
+            create_for_hwnd: DetourSlot::new(),
         }
     }
 }
@@ -94,39 +94,39 @@ pub fn install_dxgi(swap: usize) -> usize {
     };
     let mut n = 0;
     n += arm(
-        &SWAPCHAIN_HOOKS.set_fullscreen,
+        SWAPCHAIN_HOOKS.set_fullscreen.as_once_lock(),
         swap_ref.set_fullscreen_state_slot(),
         set_fullscreen as SetFullscreen,
         "IDXGISwapChain::SetFullscreenState",
     );
     n += arm(
-        &SWAPCHAIN_HOOKS.get_fullscreen,
+        SWAPCHAIN_HOOKS.get_fullscreen.as_once_lock(),
         swap_ref.get_fullscreen_state_slot(),
         get_fullscreen as GetFullscreen,
         "IDXGISwapChain::GetFullscreenState",
     );
     n += arm(
-        &SWAPCHAIN_HOOKS.resize_target,
+        SWAPCHAIN_HOOKS.resize_target.as_once_lock(),
         swap_ref.resize_target_slot(),
         resize_target as ResizeTarget,
         "IDXGISwapChain::ResizeTarget",
     );
     if let Some(factory) = swap_ref.parent::<IDXGIFactory>() {
         n += arm(
-            &SWAPCHAIN_HOOKS.create_swap_chain,
+            SWAPCHAIN_HOOKS.create_swap_chain.as_once_lock(),
             factory.create_swap_chain_slot(),
             create_swap_chain as CreateSwapChain,
             "IDXGIFactory::CreateSwapChain",
         );
         n += arm(
-            &SWAPCHAIN_HOOKS.make_association,
+            SWAPCHAIN_HOOKS.make_association.as_once_lock(),
             factory.make_window_association_slot(),
             make_window_association as MakeWindowAssociation,
             "IDXGIFactory::MakeWindowAssociation",
         );
         if let Some(f2) = factory.query::<IDXGIFactory2>() {
             n += arm(
-                &SWAPCHAIN_HOOKS.create_for_hwnd,
+                SWAPCHAIN_HOOKS.create_for_hwnd.as_once_lock(),
                 f2.create_swap_chain_for_hwnd_slot(),
                 create_for_hwnd as CreateForHwnd,
                 "IDXGIFactory2::CreateSwapChainForHwnd",
@@ -185,9 +185,10 @@ unsafe fn finish_virtual_create(
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn set_fullscreen(swap: usize, fullscreen: i32, target: usize) -> i32 {
-        let real = SWAPCHAIN_HOOKS.set_fullscreen.get().unwrap();
         if !keep_windowed() {
-            return unsafe { real.call(swap, fullscreen, target) };
+            return SWAPCHAIN_HOOKS
+                .set_fullscreen
+                .call_or(E_FAIL, |real| unsafe { real.call(swap, fullscreen, target) });
         }
         wanted(swap, fullscreen != 0);
         if fullscreen != 0 {
@@ -201,7 +202,9 @@ crate::sys::ffi::ffi_fn! {
         let mut now = 0i32;
         let Some(get) = SWAPCHAIN_HOOKS.get_fullscreen.get() else { return S_OK };
         if unsafe { get.call(swap, &mut now, std::ptr::null_mut()) } >= 0 && now != 0 {
-            return unsafe { real.call(swap, 0, 0) };
+            return SWAPCHAIN_HOOKS
+                .set_fullscreen
+                .call_or(E_FAIL, |real| unsafe { real.call(swap, 0, 0) });
         }
         S_OK
     }
@@ -209,7 +212,9 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_fullscreen(swap: usize, fullscreen: *mut i32, target: *mut usize) -> i32 {
-        let hr = unsafe { SWAPCHAIN_HOOKS.get_fullscreen.get().unwrap().call(swap, fullscreen, target) };
+        let hr = SWAPCHAIN_HOOKS
+            .get_fullscreen
+            .call_or(E_FAIL, |real| unsafe { real.call(swap, fullscreen, target) });
         if hr < 0 || !keep_windowed() || !STATE.is_wanted(swap) {
             return hr;
         }
@@ -239,7 +244,9 @@ crate::sys::ffi::ffi_fn! {
             }
             return S_OK;
         }
-        unsafe { SWAPCHAIN_HOOKS.resize_target.get().unwrap().call(swap, mode) }
+        SWAPCHAIN_HOOKS
+            .resize_target
+            .call_or(E_FAIL, |real| unsafe { real.call(swap, mode) })
     }
 }
 
@@ -247,18 +254,20 @@ crate::sys::ffi::ffi_fn! {
     /// DXGI watches the game's window for Alt+Enter and switches the swap chain to
     /// fullscreen itself: in a pane that's turned off, as the game's own switch is.
     unsafe extern "system" fn make_window_association(factory: usize, hwnd: usize, flags: u32) -> i32 {
-        let real = SWAPCHAIN_HOOKS.make_association.get().unwrap();
         if !keep_windowed() || hwnd == 0 || flags & NO_ALT_ENTER != 0 {
-            return unsafe { real.call(factory, hwnd, flags) };
+            return SWAPCHAIN_HOOKS
+                .make_association
+                .call_or(E_FAIL, |real| unsafe { real.call(factory, hwnd, flags) });
         }
         told_alt_enter(hwnd);
-        unsafe { real.call(factory, hwnd, flags | NO_ALT_ENTER) }
+        SWAPCHAIN_HOOKS
+            .make_association
+            .call_or(E_FAIL, |real| unsafe { real.call(factory, hwnd, flags | NO_ALT_ENTER) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn create_swap_chain(factory: usize, device: usize, desc: *mut SwapChainDesc, out: *mut usize) -> i32 {
-        let real = SWAPCHAIN_HOOKS.create_swap_chain.get().unwrap();
         if !desc.is_null()
             && !out.is_null()
             && crate::video::virtual_swapchain::should_try()
@@ -271,7 +280,9 @@ crate::sys::ffi::ffi_fn! {
             }
         }
         if !keep_windowed() || desc.is_null() {
-            let hr = unsafe { real.call(factory, device, desc, out) };
+            let hr = SWAPCHAIN_HOOKS
+                .create_swap_chain
+                .call_or(E_FAIL, |real| unsafe { real.call(factory, device, desc, out) });
             if hr >= 0 && !out.is_null() {
                 let dims = (!desc.is_null() && unsafe { (*desc).windowed } != 0)
                     .then(|| unsafe { ((*desc).width, (*desc).height, (*desc).window) });
@@ -297,7 +308,9 @@ crate::sys::ffi::ffi_fn! {
         if new_flags != orig_flags {
             unsafe { flags_ptr.write(new_flags) };
         }
-        let hr = unsafe { real.call(factory, device, desc, out) };
+        let hr = SWAPCHAIN_HOOKS
+            .create_swap_chain
+            .call_or(E_FAIL, |real| unsafe { real.call(factory, device, desc, out) });
         if want_fs {
             unsafe { windowed_ptr.write(orig_windowed) };
         }
@@ -322,7 +335,6 @@ crate::sys::ffi::ffi_fn! {
         output: usize,
         out: *mut usize,
     ) -> i32 {
-        let real = SWAPCHAIN_HOOKS.create_for_hwnd.get().unwrap();
         if desc != 0
             && !out.is_null()
             && output == 0
@@ -338,7 +350,9 @@ crate::sys::ffi::ffi_fn! {
             }
         }
         if !keep_windowed() {
-            let hr = unsafe { real.call(factory, device, hwnd, desc, fs, output, out) };
+            let hr = SWAPCHAIN_HOOKS
+                .create_for_hwnd
+                .call_or(E_FAIL, |real| unsafe { real.call(factory, device, hwnd, desc, fs, output, out) });
             if hr >= 0 && !out.is_null() {
                 let dims = (desc != 0 && (fs.is_null() || unsafe { (*fs).windowed } != 0)).then(|| {
                     let d = unsafe { *(desc as *const [u32; 2]) };
@@ -372,7 +386,9 @@ crate::sys::ffi::ffi_fn! {
             FullscreenDesc { refresh_num: 0, refresh_den: 0, scanline: 0, scaling: 0, windowed: 1 }
         };
         let fs_arg = if want_fs { &raw const windowed } else { fs };
-        let hr = unsafe { real.call(factory, device, hwnd, desc_arg, fs_arg, output, out) };
+        let hr = SWAPCHAIN_HOOKS
+            .create_for_hwnd
+            .call_or(E_FAIL, |real| unsafe { real.call(factory, device, hwnd, desc_arg, fs_arg, output, out) });
         if hr >= 0 && !out.is_null() {
             finish_create(unsafe { out.read() }, device, want_fs, desc1.map(|d| (d[0], d[1], hwnd)));
         }

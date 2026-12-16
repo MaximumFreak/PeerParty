@@ -28,7 +28,6 @@ use peerparty_base::com::d3d11::{
     ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, Texture2dDesc,
 };
 use peerparty_base::com::{ComPtr, ComRef};
-use retour::GenericDetour;
 
 use super::super::capture::{D3d11Ring, D3d12Capture, Kind, private_device, typeless};
 use super::super::pixels::CpuFrames;
@@ -40,6 +39,9 @@ use super::d3d9_com::{
     IDirect3DDevice9On12, IDirect3DQuery9, IDirect3DSurface9,
 };
 use crate::log;
+use crate::sys::detour::{Armed, DetourSlot};
+
+const E_FAIL: i32 = 0x8000_4005_u32 as i32;
 
 const D3DFMT_A8R8G8B8: u32 = 21;
 const DXGI_B8G8R8A8: u32 = 87;
@@ -522,18 +524,18 @@ impl CaptureSlot {
     }
 }
 
-/// Armed Direct3D 9 entry-point detours (`OnceLock`, write-once during `redirect`,
+/// Armed Direct3D 9 entry-point detours (`DetourSlot`, write-once during `redirect`,
 /// lock-free on read).
 struct D3d9CaptureHooks {
-    create9: OnceLock<GenericDetour<Create9>>,
-    create9ex: OnceLock<GenericDetour<Create9Ex>>,
+    create9: DetourSlot<Create9>,
+    create9ex: DetourSlot<Create9Ex>,
 }
 
 impl D3d9CaptureHooks {
     const fn new() -> Self {
         Self {
-            create9: OnceLock::new(),
-            create9ex: OnceLock::new(),
+            create9: DetourSlot::new(),
+            create9ex: DetourSlot::new(),
         }
     }
 }
@@ -543,7 +545,10 @@ impl D3d9CaptureHooks {
 /// Lock discipline:
 /// - `slot` (`video.d3d9.capture`) is a leaf `traced::Mutex` combining the active
 ///   `D3d9Capture` and its `failed_for` suppression key under one lock (eliminating
-///   nested locks).
+///   nested locks). Intentionally left outside `lock_order::LockLevel::VideoInput`
+///   because `D3d9Capture::new` and `CpuFrames::deliver` call `capture::private_device`
+///   (`D3D11CreateDevice`), which in split-screen mode can trigger `dxgi::early_hooks` ->
+///   `detour::try_arm` (`assert_no_locks_held`).
 /// - `system_d3d9`, `early_done`, and `told_on12_*` are lock-free atomics.
 /// - `dxvk_path` and `dxvk` are write-once `OnceLock`s.
 struct D3d9CaptureState {
@@ -741,7 +746,7 @@ pub fn redirect(system: windows_sys::Win32::Foundation::HMODULE) -> bool {
     if !crate::window::compositor_capture() || STATE.early_done.load(Ordering::Acquire) {
         return false;
     }
-    if HOOKS.create9.get().is_some() || HOOKS.create9ex.get().is_some() {
+    if HOOKS.create9.is_armed() || HOOKS.create9ex.is_armed() {
         return true;
     }
     STATE.system_d3d9.store(system as usize, Ordering::Release);
@@ -768,30 +773,25 @@ pub fn redirect(system: windows_sys::Win32::Foundation::HMODULE) -> bool {
     let a9 = com::proc(system, c"Direct3DCreate9");
     let a9ex = com::proc(system, c"Direct3DCreate9Ex");
     let mut n = 0;
-    crate::sys::hook::with_lock(|| {
+    crate::sys::detour::batch(|| {
         if let Some(a) = a9 {
-            let target: Create9 = unsafe { std::mem::transmute(a) };
-            if let Ok(h) = unsafe { GenericDetour::new(target, create9 as Create9) } {
-                let _ = HOOKS.create9.set(h);
-                n += usize::from(
-                    crate::sys::hook::frozen(a, || unsafe {
-                        HOOKS.create9.get().unwrap().enable()
-                    })
-                    .is_ok(),
-                );
-            }
+            n += usize::from(
+                HOOKS
+                    .create9
+                    .try_arm_at(a, create9 as Create9, "video", "Direct3DCreate9", true)
+                    == Armed::Hooked,
+            );
         }
         if let Some(a) = a9ex {
-            let target: Create9Ex = unsafe { std::mem::transmute(a) };
-            if let Ok(h) = unsafe { GenericDetour::new(target, create9ex as Create9Ex) } {
-                let _ = HOOKS.create9ex.set(h);
-                n += usize::from(
-                    crate::sys::hook::frozen(a, || unsafe {
-                        HOOKS.create9ex.get().unwrap().enable()
-                    })
-                    .is_ok(),
-                );
-            }
+            n += usize::from(
+                HOOKS.create9ex.try_arm_at(
+                    a,
+                    create9ex as Create9Ex,
+                    "video",
+                    "Direct3DCreate9Ex",
+                    true,
+                ) == Armed::Hooked,
+            );
         }
     });
     log!(
@@ -872,7 +872,7 @@ fn dxvk() -> Option<(usize, usize)> {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn create9(version: u32) -> usize {
         if EARLY.with(|e| e.get()) {
-            return unsafe { HOOKS.create9.get().unwrap().call(version) };
+            return HOOKS.create9.call_or_default(|h| unsafe { h.call(version) });
         }
         match dxvk() {
             Some((c9, _)) => {
@@ -885,7 +885,7 @@ crate::sys::ffi::ffi_fn! {
                 if on12 != 0 {
                     return on12;
                 }
-                unsafe { HOOKS.create9.get().unwrap().call(version) }
+                HOOKS.create9.call_or_default(|h| unsafe { h.call(version) })
             }
         }
     }
@@ -894,7 +894,7 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn create9ex(version: u32, out: *mut usize) -> i32 {
         if EARLY.with(|e| e.get()) {
-            return unsafe { HOOKS.create9ex.get().unwrap().call(version, out) };
+            return HOOKS.create9ex.call_or(E_FAIL, |h| unsafe { h.call(version, out) });
         }
         match dxvk() {
             Some((_, c9ex)) => {
@@ -903,7 +903,7 @@ crate::sys::ffi::ffi_fn! {
             }
             None => {
                 early_hooks();
-                unsafe { HOOKS.create9ex.get().unwrap().call(version, out) }
+                HOOKS.create9ex.call_or(E_FAIL, |h| unsafe { h.call(version, out) })
             }
         }
     }

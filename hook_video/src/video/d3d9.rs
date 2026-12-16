@@ -19,7 +19,6 @@
 
 use peerparty_base::com::{ComPtr, ComRef};
 use peerparty_base::sync::traced::Mutex;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[path = "d3d9_com.rs"]
@@ -30,12 +29,11 @@ mod d3d9capture;
 mod d3d9modes;
 pub use d3d9capture::redirect;
 
-use retour::GenericDetour;
-
 use super::com::{self, HiddenWindow};
 use super::frame;
 use crate::log;
-use crate::sys::detour::{Armed, DetourSlot, try_arm};
+use crate::sys::detour::{Armed, DetourSlot};
+use crate::sys::lock_order::{LockLevel, lock_ordered};
 use d3d9_com::{
     Direct3D9ExExt, Direct3D9Ext, Direct3DDevice9Ext, Direct3DStateBlock9Ext, Direct3DSurface9Ext,
     Direct3DSwapChain9Ext, Direct3DTexture9Ext, IDirect3D9, IDirect3D9Ex, IDirect3DDevice9,
@@ -116,8 +114,8 @@ struct Tex {
 /// Consolidated Direct3D 9 overlay texture and device-loss state.
 ///
 /// Lock discipline:
-/// - `tex` (`video.d3d9.tex`) is a leaf `traced::Mutex`; COM `Release` on `drop_texture`
-///   happens after dropping the lock.
+/// - `tex` (`video.d3d9.tex`) is a leaf `traced::Mutex` tracked at `LockLevel::VideoInput`;
+///   COM `Release` on `drop_texture` happens after dropping the lock.
 /// - `has_tex` (`Acquire`/`Release`) mirrors `tex.is_some()` so steady-state frames with
 ///   no overlay skip locking `tex`.
 /// - `device_lost` and `split_hooked` are lock-free `AtomicBool`s (`Acquire`/`Release`).
@@ -431,27 +429,19 @@ pub(super) fn install_split_hooks() {
     }
 }
 
-fn arm_slot<T>(slot: &DetourSlot<T>, addr: usize, detour: T, label: &str) -> usize
+pub(super) fn arm_slot<T>(slot: &DetourSlot<T>, addr: usize, detour: T, label: &str) -> usize
 where
     T: retour::Function + Copy + Send + Sync + 'static,
 {
-    arm(slot.as_once_lock(), addr, detour, label)
-}
-
-fn arm<T>(slot: &OnceLock<GenericDetour<T>>, addr: usize, detour: T, label: &str) -> usize
-where
-    T: retour::Function + Copy + Send + Sync + 'static,
-{
-    if addr == 0 || slot.get().is_some() {
+    if addr == 0 || slot.is_armed() {
         return 0;
     }
-    let target: T = unsafe { T::from_ptr(addr as *const ()) };
-    usize::from(try_arm(slot, target, detour, "present", label, true) == Armed::Hooked)
+    usize::from(slot.try_arm_at(addr, detour, "present", label, true) == Armed::Hooked)
 }
 
 fn drop_texture() {
     STATE.has_tex.store(false, Ordering::Release);
-    let tex = crate::sys::lock(&STATE.tex).take();
+    let tex = lock_ordered(&STATE.tex, LockLevel::VideoInput, "video.d3d9.tex").take();
     drop(tex);
 }
 
@@ -469,7 +459,7 @@ fn texture(
     w: u32,
     h: u32,
 ) -> Option<(ComPtr<IDirect3DTexture9>, ComPtr<IDirect3DStateBlock9>)> {
-    let mut g = crate::sys::lock(&STATE.tex);
+    let mut g = lock_ordered(&STATE.tex, LockLevel::VideoInput, "video.d3d9.tex");
     if g.as_ref()
         .is_some_and(|t| t.device.as_raw() != device.as_raw() || t.size != (w, h))
     {
