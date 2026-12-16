@@ -1187,10 +1187,10 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-use peerparty_vk_proto::vk_swapchain::{
+use peerparty_vk_proto::swapchain_lifecycle::{
     PresentBatchBackend, PresentBatchItem, PresentVirtualOutcome, drive_present_batch,
-    sanitize_old_swapchain_handle,
 };
+use peerparty_vk_proto::vk_swapchain::sanitize_old_swapchain_handle;
 
 /// The overlay drawn into the image, then the image copied for the session's window (or,
 /// for a virtual swapchain, released directly to `VK_QUEUE_FAMILY_EXTERNAL` with the shared
