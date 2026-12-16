@@ -2486,8 +2486,18 @@ mod tests {
         );
         unsafe { (r2.release.unwrap())(out[0]) };
 
-        assert!(close_conn(&mut crate::sys::lock(&STATE.inner), a, 0, "done"));
-        assert!(close_conn(&mut crate::sys::lock(&STATE.inner), b, 0, "done"));
+        assert!(close_conn(
+            &mut crate::sys::lock(&STATE.inner),
+            a,
+            0,
+            "done"
+        ));
+        assert!(close_conn(
+            &mut crate::sys::lock(&STATE.inner),
+            b,
+            0,
+            "done"
+        ));
         flush();
     }
 }
