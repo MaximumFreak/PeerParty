@@ -627,6 +627,7 @@ impl Forwarder {
         let Some(framed) = frame_udp_into(dest.port(), local, payload, &mut stack_buf) else {
             return;
         };
+        self.last_bcast_local.store(local, Ordering::Relaxed);
         for &peer in &peers[..n_peers] {
             self.lan
                 .send(peer, UDP_SOCKET, DATA, framed, false, true, true);

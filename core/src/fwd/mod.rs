@@ -42,7 +42,7 @@ use std::net::{
     IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, SocketAddrV4, TcpListener, TcpStream,
     UdpSocket,
 };
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Weak};
 use std::thread;
@@ -58,7 +58,10 @@ mod tcp;
 mod tests;
 mod udp;
 
-pub use lan_beacon::{MAX_LAN_BEACON_BYTES, may_be_lan_beacon_reply, rewrite_lan_beacon_host_ip};
+pub use lan_beacon::{
+    MAX_LAN_BEACON_BYTES, describe_unrewritten_lan_beacon, may_be_lan_beacon_reply,
+    rewrite_lan_beacon_host_ip,
+};
 use owned::*;
 pub use owned::{is_routable, is_stand_in, is_vlan_backing, is_vlan_ip};
 use tcp::*;
@@ -217,6 +220,10 @@ pub struct Forwarder {
     refused: AtomicU64,
     /// Forwarded LAN beacon replies whose embedded host IPv4 was rewritten to a stand-in.
     beacon_rewrites: AtomicU64,
+    /// Inbound LAN beacon / broadcast replies that were not rewritten: thinned out.
+    beacon_misses: AtomicU64,
+    /// Most recent local UDP port that sent a relayed broadcast (for reply diagnostics).
+    last_bcast_local: AtomicU16,
     /// Public players are kept off ports the game bound to loopback only (see the
     /// module docs). Off in `loopback_only()` mode, where every socket is on loopback.
     loopback_private: AtomicBool,
@@ -292,6 +299,8 @@ impl Forwarder {
             next: AtomicU64::new(1),
             refused: AtomicU64::new(0),
             beacon_rewrites: AtomicU64::new(0),
+            beacon_misses: AtomicU64::new(0),
+            last_bcast_local: AtomicU16::new(0),
             loopback_private: AtomicBool::new(!crate::loopback_only()),
             lan_aliases: AtomicBool::new(false),
             tcp_cv: Condvar::new(),
@@ -710,9 +719,33 @@ impl Forwarder {
                         }
                         &rewritten[..n]
                     }
-                    None => payload,
+                    None => {
+                        if let Some(diag) = describe_unrewritten_lan_beacon(payload, a.shown) {
+                            let count = self.beacon_misses.fetch_add(1, Ordering::Relaxed) + 1;
+                            if count <= 4 || count.is_power_of_two() {
+                                (self.log)(&format!(
+                                    "ipfwd: unrewritten LAN beacon reply src={src} dst={dst} {diag} (n={count})"
+                                ));
+                            }
+                        }
+                        payload
+                    }
                 }
             } else {
+                let bcast_local = self.last_bcast_local.load(Ordering::Relaxed);
+                if bcast_local != 0
+                    && dst == bcast_local
+                    && payload.len() >= 16
+                    && payload.len() <= MAX_LAN_BEACON_BYTES
+                    && let Some(diag) = describe_unrewritten_lan_beacon(payload, a.shown)
+                {
+                    let count = self.beacon_misses.fetch_add(1, Ordering::Relaxed) + 1;
+                    if count <= 4 || count.is_power_of_two() {
+                        (self.log)(&format!(
+                            "ipfwd: unrewritten broadcast reply src={src} dst={dst} {diag} (n={count})"
+                        ));
+                    }
+                }
                 payload
             };
             let _ = a.sock.send_to(wire, a.target);

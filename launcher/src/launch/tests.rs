@@ -618,3 +618,32 @@ fn players_three_and_four_get_their_saved_names() {
     two.fill_names(&prefs);
     assert!(two.names.is_empty());
 }
+
+#[test]
+fn version_label_falls_back_to_build_sha_for_nightly_and_shallow_builds() {
+    assert_eq!(
+        format_version_label(
+            "2.0.0-beta.1",
+            Some("v2.0.0-beta.1-5-gabc1234"),
+            "nightly",
+            "75af5e5abab6e53a"
+        ),
+        "2.0.0-beta.1 (v2.0.0-beta.1-5-gabc1234)"
+    );
+    assert_eq!(
+        format_version_label("2.0.0-beta.1", None, "nightly", "75af5e5abab6e53a"),
+        "2.0.0-beta.1 (nightly 75af5e5)"
+    );
+    assert_eq!(
+        format_version_label("2.0.0-beta.1", Some("  "), "", "75af5e5abab6e53a"),
+        "2.0.0-beta.1 (75af5e5)"
+    );
+    assert_eq!(
+        format_version_label("2.0.0-beta.1", None, "nightly", ""),
+        "2.0.0-beta.1 (nightly)"
+    );
+    assert_eq!(
+        format_version_label("2.0.0-beta.1", None, "", ""),
+        "2.0.0-beta.1 (no git)"
+    );
+}
