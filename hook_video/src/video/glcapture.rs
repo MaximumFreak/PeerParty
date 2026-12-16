@@ -830,6 +830,7 @@ const WAIT_FAILED: u32 = 0x911D;
 const GL_BGRA: u32 = 0x80E1;
 const GL_RGBA: u32 = 0x1908;
 const GL_UNSIGNED_BYTE: u32 = 0x1401;
+const GL_NO_ERROR: u32 = 0;
 const GL_INVALID_ENUM: u32 = 0x0500;
 
 struct CoreReadFns {
@@ -898,10 +899,36 @@ fn async_pbo_fns() -> Option<AsyncPboFns> {
     })
 }
 
+fn optional_sync_fns() -> (
+    Option<unsafe extern "system" fn(u32, u32)>,
+    Option<unsafe extern "system" fn(u32, u32)>,
+) {
+    let m = super::com::module("opengl32.dll");
+    type GetProc = unsafe extern "system" fn(*const u8) -> usize;
+    let Some(get_raw) = super::com::proc(m, c"wglGetProcAddress") else {
+        return (None, None);
+    };
+    let get: GetProc = unsafe { std::mem::transmute(get_raw) };
+    let ext = |n: &CStr| {
+        let p = unsafe { get(n.as_ptr().cast()) };
+        (p > 3 && p != usize::MAX).then_some(p)
+    };
+    let bind_buffer = ext(c"glBindBuffer").map(|p| unsafe { std::mem::transmute(p) });
+    let bind_framebuffer = ext(c"glBindFramebuffer").map(|p| unsafe { std::mem::transmute(p) });
+    (bind_buffer, bind_framebuffer)
+}
+
 fn swizzle_rgba_to_bgra(buf: &mut [u8]) {
     for px in buf.as_chunks_mut::<4>().0 {
         px.swap(0, 2);
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SyncFormat {
+    Unprobed,
+    Bgra,
+    Rgba,
 }
 
 enum ReadbackBackend {
@@ -912,8 +939,13 @@ enum ReadbackBackend {
         buffers: [(u32, usize, u64); 2],
         next: u64,
     },
-    /// OpenGL 1.1 / software GDI synchronous `glReadPixels` fallback.
-    Sync { scratch: Vec<u8>, use_rgba: bool },
+    /// OpenGL 1.1–3.1 / software GDI synchronous `glReadPixels` fallback.
+    Sync {
+        scratch: Vec<u8>,
+        format: SyncFormat,
+        bind_buffer: Option<unsafe extern "system" fn(u32, u32)>,
+        bind_framebuffer: Option<unsafe extern "system" fn(u32, u32)>,
+    },
 }
 
 /// Pixel mode (`capture::pixels`) or drivers without `WGL_NV_DX_interop2`: each
@@ -953,9 +985,12 @@ impl GlReadback {
             log!(
                 "video: OpenGL driver lacks PBO/fence readback; using synchronous glReadPixels fallback"
             );
+            let (bind_buffer, bind_framebuffer) = optional_sync_fns();
             ReadbackBackend::Sync {
                 scratch: Vec::new(),
-                use_rgba: false,
+                format: SyncFormat::Unprobed,
+                bind_buffer,
+                bind_framebuffer,
             }
         };
         Some(GlReadback {
@@ -1058,13 +1093,23 @@ impl GlReadback {
             if !self.frames.wants(kind) {
                 return;
             }
-            let ReadbackBackend::Sync { scratch, use_rgba } = &mut self.backend else {
+            let ReadbackBackend::Sync {
+                scratch,
+                format,
+                bind_buffer,
+                bind_framebuffer,
+            } = &mut self.backend
+            else {
                 return;
             };
+            let bind_buffer = *bind_buffer;
+            let bind_framebuffer = *bind_framebuffer;
             if scratch.len() != bytes {
                 scratch.resize(bytes, 0);
             }
             let core = &self.core;
+            let mut prev_read_fbo = 0i32;
+            let mut prev_pbo = 0i32;
             let mut prev_read_buf = -1i32;
             let mut prev_pack_swap = 0i32;
             let mut prev_pack_row = 0i32;
@@ -1072,6 +1117,18 @@ impl GlReadback {
             let mut prev_pack_skip_px = 0i32;
             let mut prev_pack_align = 4i32;
             unsafe {
+                if let Some(bind_framebuffer) = bind_framebuffer {
+                    (core.get_integer)(READ_FRAMEBUFFER_BINDING, &mut prev_read_fbo);
+                    if prev_read_fbo != 0 {
+                        bind_framebuffer(READ_FRAMEBUFFER, 0);
+                    }
+                }
+                if let Some(bind_buffer) = bind_buffer {
+                    (core.get_integer)(PIXEL_PACK_BUFFER_BINDING, &mut prev_pbo);
+                    if prev_pbo != 0 {
+                        bind_buffer(PIXEL_PACK_BUFFER, 0);
+                    }
+                }
                 (core.get_integer)(PACK_SWAP_BYTES, &mut prev_pack_swap);
                 (core.get_integer)(PACK_ROW_LENGTH, &mut prev_pack_row);
                 (core.get_integer)(PACK_SKIP_ROWS, &mut prev_pack_skip_rows);
@@ -1096,24 +1153,49 @@ impl GlReadback {
                 if prev_read_buf != BACK as i32 {
                     (core.read_buffer)(BACK);
                 }
-                let fmt = if *use_rgba { GL_RGBA } else { GL_BGRA };
-                (core.read_pixels)(
-                    0,
-                    0,
-                    w as i32,
-                    h as i32,
-                    fmt,
-                    GL_UNSIGNED_BYTE,
-                    scratch.as_mut_ptr() as usize,
-                );
-                if !*use_rgba && (core.get_error)() == GL_INVALID_ENUM {
-                    *use_rgba = true;
+                if *format == SyncFormat::Unprobed {
+                    // Drain any pre-existing GL error once so the one-time GL_BGRA probe
+                    // cannot be fooled by an unrelated error from earlier game rendering.
+                    for _ in 0..16 {
+                        if (core.get_error)() == GL_NO_ERROR {
+                            break;
+                        }
+                    }
                     (core.read_pixels)(
                         0,
                         0,
                         w as i32,
                         h as i32,
-                        GL_RGBA,
+                        GL_BGRA,
+                        GL_UNSIGNED_BYTE,
+                        scratch.as_mut_ptr() as usize,
+                    );
+                    if (core.get_error)() == GL_INVALID_ENUM {
+                        *format = SyncFormat::Rgba;
+                        (core.read_pixels)(
+                            0,
+                            0,
+                            w as i32,
+                            h as i32,
+                            GL_RGBA,
+                            GL_UNSIGNED_BYTE,
+                            scratch.as_mut_ptr() as usize,
+                        );
+                    } else {
+                        *format = SyncFormat::Bgra;
+                    }
+                } else {
+                    let fmt = if *format == SyncFormat::Rgba {
+                        GL_RGBA
+                    } else {
+                        GL_BGRA
+                    };
+                    (core.read_pixels)(
+                        0,
+                        0,
+                        w as i32,
+                        h as i32,
+                        fmt,
                         GL_UNSIGNED_BYTE,
                         scratch.as_mut_ptr() as usize,
                     );
@@ -1136,8 +1218,18 @@ impl GlReadback {
                 if prev_read_buf >= 0 && prev_read_buf != BACK as i32 {
                     (core.read_buffer)(prev_read_buf as u32);
                 }
+                if let Some(bind_buffer) = bind_buffer
+                    && prev_pbo > 0
+                {
+                    bind_buffer(PIXEL_PACK_BUFFER, prev_pbo as u32);
+                }
+                if let Some(bind_framebuffer) = bind_framebuffer
+                    && prev_read_fbo > 0
+                {
+                    bind_framebuffer(READ_FRAMEBUFFER, prev_read_fbo as u32);
+                }
             }
-            if *use_rgba {
+            if *format == SyncFormat::Rgba {
                 swizzle_rgba_to_bgra(scratch);
             }
             let row = w as usize * 4;
