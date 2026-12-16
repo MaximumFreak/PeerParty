@@ -458,11 +458,12 @@ fn install_now() {
         ] {
             let target: GetProc = unsafe { std::mem::transmute(addr) };
             if let Ok(h) = unsafe { GenericDetour::new(target, detour) } {
-                let _ = slot.set(h);
-                n += usize::from(
-                    crate::sys::hook::frozen(addr, || unsafe { slot.get().unwrap().enable() })
-                        .is_ok(),
-                );
+                let _ = slot.as_once_lock().set(h);
+                if let Some(d) = slot.get() {
+                    n += usize::from(
+                        crate::sys::hook::frozen(addr, || unsafe { d.enable() }).is_ok(),
+                    );
+                }
             }
         }
         n

@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use retour::GenericDetour;
+use crate::sys::detour::DetourSlot;
 
 use super::com;
 use super::frame;
@@ -36,17 +36,17 @@ type SwapLayer = unsafe extern "system" fn(usize, u32) -> i32;
 
 /// Detours installed for OpenGL swap entry points.
 struct GlHooks {
-    swap: OnceLock<GenericDetour<Swap>>,
-    swap_layer: OnceLock<GenericDetour<SwapLayer>>,
-    gdi_swap: OnceLock<GenericDetour<Swap>>,
+    swap: DetourSlot<Swap>,
+    swap_layer: DetourSlot<SwapLayer>,
+    gdi_swap: DetourSlot<Swap>,
 }
 
 impl GlHooks {
     const fn new() -> Self {
         Self {
-            swap: OnceLock::new(),
-            swap_layer: OnceLock::new(),
-            gdi_swap: OnceLock::new(),
+            swap: DetourSlot::new(),
+            swap_layer: DetourSlot::new(),
+            gdi_swap: DetourSlot::new(),
         }
     }
 }
@@ -346,18 +346,13 @@ fn gl() -> Option<&'static Gl> {
 
 /// Detours `addr` with `detour` (once). Callers resolve `addr` outside the hook lock so
 /// `GetProcAddress` / `GetModuleHandleW` never acquire the loader lock under `HOOK_LOCK`.
-fn arm<T>(
-    slot: &'static OnceLock<GenericDetour<T>>,
-    addr: Option<usize>,
-    name: &str,
-    detour: T,
-) -> bool
+fn arm<T>(slot: &'static DetourSlot<T>, addr: Option<usize>, name: &str, detour: T) -> bool
 where
     T: retour::Function + Copy + Send + Sync + 'static,
 {
     let Some(addr) = addr else { return false };
     let target: T = unsafe { T::from_ptr(addr as *const ()) };
-    crate::sys::detour::try_arm(slot, target, detour, "present", name, true)
+    crate::sys::detour::try_arm(slot.as_once_lock(), target, detour, "present", name, true)
         == crate::sys::detour::Armed::Hooked
 }
 
