@@ -59,7 +59,8 @@ pf_exports! {
     }
 }
 
-pub(super) static NOTED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+pub(super) static NOTED: LazyLock<Mutex<HashSet<String>>> =
+    LazyLock::new(|| Mutex::new("playfab.mp.noted", HashSet::new()));
 
 pub(super) fn note(name: &str) {
     if crate::sys::lock(&NOTED).insert(name.to_string()) {

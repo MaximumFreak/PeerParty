@@ -457,10 +457,16 @@ pub(super) struct Waits {
 /// More results than requests can be waiting for: older ones are dropped.
 pub(super) const MAX_WAITS: usize = 32;
 
-pub(super) static WAITS: LazyLock<(Mutex<Waits>, Condvar)> = LazyLock::new(Default::default);
+pub(super) static WAITS: LazyLock<(Mutex<Waits>, Condvar)> = LazyLock::new(|| {
+    (
+        Mutex::new("rallyhere.session.waits", Waits::default()),
+        Condvar::new(),
+    )
+});
 
 /// The joins running, by our peer id and the session.
-pub(super) static JOINING: Mutex<Vec<(PeerId, String)>> = Mutex::new(Vec::new());
+pub(super) static JOINING: Mutex<Vec<(PeerId, String)>> =
+    Mutex::new("rallyhere.session.joining", Vec::new());
 
 /// Forgets a join as running when dropped.
 pub(super) struct Joining(pub(super) PeerId, pub(super) String);
@@ -485,7 +491,7 @@ pub(crate) fn search(lan: &Lan, query: Query, deadline: Instant) -> Vec<Lobby> {
         if left.is_zero() {
             return Vec::new();
         }
-        w = cv.wait_timeout(w, left).0;
+        w = w.wait_timeout(cv, left);
     }
 }
 
@@ -502,7 +508,7 @@ pub(super) fn wait_join(lan: &Lan, lobby: &str, deadline: Instant) -> JoinResult
         if left.is_zero() {
             return JoinResult::TimedOut;
         }
-        w = cv.wait_timeout(w, left).0;
+        w = w.wait_timeout(cv, left);
     }
 }
 

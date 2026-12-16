@@ -3,7 +3,7 @@
 //! backends to composite onto the game's back buffer.
 
 use peerparty_base::seqlock::SeqLock;
-use peerparty_base::sync::{Mutex, traced};
+use peerparty_base::sync::traced;
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
 use peerparty_protocol::shm::{FrameHeader, HEADER_SIZE, fits};
@@ -23,7 +23,7 @@ use crate::log;
 struct OverlayState {
     view: AtomicPtr<View>,
     view_name: traced::Mutex<String>,
-    copy: Mutex<Vec<u32>>,
+    copy: traced::Mutex<Vec<u32>>,
     held: AtomicBool,
 }
 
@@ -32,7 +32,7 @@ impl OverlayState {
         Self {
             view: AtomicPtr::new(std::ptr::null_mut()),
             view_name: traced::Mutex::new("video.overlay.view_name", String::new()),
-            copy: Mutex::new(Vec::new()),
+            copy: traced::Mutex::new("video.overlay.copy", Vec::new()),
             held: AtomicBool::new(false),
         }
     }
@@ -249,7 +249,7 @@ impl Frame {
 
     /// Copies the frame out of shared memory and checks afterwards that the launcher
     /// didn't rewrite it meanwhile.
-    pub fn stable(&self) -> Option<std::sync::MutexGuard<'static, Vec<u32>>> {
+    pub fn stable(&self) -> Option<traced::MutexGuard<'static, Vec<u32>>> {
         if self.writing() {
             return None;
         }

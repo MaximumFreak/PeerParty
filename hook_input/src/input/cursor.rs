@@ -34,7 +34,7 @@
 //!   deduplication, and `DestroyCursor`/`DestroyIcon` run without taking locks.
 //! - **Thread-local guards**: `SYNTH_SETCURSOR_HIT` and `IN_OWN_DESTROY`.
 
-use peerparty_base::sync::{Mutex, traced};
+use peerparty_base::sync::traced;
 use std::cell::Cell;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
@@ -170,7 +170,7 @@ impl CursorLogOnce {
 struct CursorState {
     /// Serializes single-writer seqlock writes to `CursorChannel` and `CursorBitmapSlot`
     /// across the window and render/input threads, tracking the highest published `shape_gen`.
-    publish_lock: Mutex<u32>,
+    publish_lock: traced::Mutex<u32>,
     own: traced::Mutex<Own>,
     /// The session was told the cursor is locked (`HookMsg::CursorLock`, pipe fallback).
     locked: AtomicBool,
@@ -189,7 +189,7 @@ struct CursorState {
 impl CursorState {
     const fn new() -> Self {
         Self {
-            publish_lock: Mutex::new(0),
+            publish_lock: traced::Mutex::new("input.cursor.publish_lock", 0),
             own: traced::Mutex::new(
                 "input.cursor.own",
                 Own {

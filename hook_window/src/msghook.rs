@@ -280,7 +280,7 @@ fn sync_flags(noted: &[Noted]) {
 }
 
 fn note(hook: isize, kind: i32, proc_: usize, thread: u32, synthetic: bool) {
-    let mut v = lock_ordered(&STATE.noted, LockLevel::VideoInput, "msghook.noted");
+    let mut v = lock_ordered(&STATE.noted, LockLevel::Input, "msghook.noted");
     v.retain(|x| x.hook != hook);
     if v.len() >= MAX_NOTED {
         v.remove(0);
@@ -356,7 +356,7 @@ crate::sys::ffi::ffi_fn! {
 }
 
 fn remove_noted(hook: isize) -> bool {
-    let mut v = lock_ordered(&STATE.noted, LockLevel::VideoInput, "msghook.noted");
+    let mut v = lock_ordered(&STATE.noted, LockLevel::Input, "msghook.noted");
     let was_synthetic = v.iter().any(|x| x.hook == hook && x.synthetic);
     v.retain(|x| x.hook != hook);
     sync_flags(&v);
@@ -394,7 +394,7 @@ fn call(kind: i32, w: usize, l: isize) -> bool {
     let thread = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
     // Copied out: a hook may unhook itself (or another) while it runs.
     let (procs, n) = procs_for(
-        &lock_ordered(&STATE.noted, LockLevel::VideoInput, "msghook.noted"),
+        &lock_ordered(&STATE.noted, LockLevel::Input, "msghook.noted"),
         kind,
         thread,
     );

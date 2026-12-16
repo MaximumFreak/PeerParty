@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use peerparty_base::sync::{Condvar, Mutex};
+use peerparty_base::sync::{Condvar, traced::Mutex};
 use peerparty_protocol::input_shm::{InputSnapshot, VirtualPad};
 
 use super::super::{Policy, module, proc_addr, release};
@@ -248,7 +248,8 @@ fn device_relay_filters_and_replays_own_controller_only() {
     assert!(device_is_controller(a_ptr));
     assert!(!device_is_controller(kb_ptr));
 
-    static EVENTS: Mutex<Vec<(usize, u32, u32)>> = Mutex::new(Vec::new());
+    static EVENTS: Mutex<Vec<(usize, u32, u32)>> =
+        Mutex::new("input.gameinput.test_events", Vec::new());
     EVENTS.lock().clear();
     unsafe extern "system" fn on_device(_: u64, _: usize, dev: usize, _: u64, cur: u32, prev: u32) {
         EVENTS.lock().push((dev, cur, prev));
@@ -272,9 +273,9 @@ fn device_relay_filters_and_replays_own_controller_only() {
         status_filter: DEVICE_CONNECTED,
         token: AtomicU64::new(0x99),
         stopped: AtomicBool::new(false),
-        in_flight: Mutex::new(Vec::new()),
+        in_flight: Mutex::new("input.gameinput.test_in_flight", Vec::new()),
         in_flight_cv: Condvar::new(),
-        announced: Mutex::new(Vec::new()),
+        announced: Mutex::new("input.gameinput.test_announced", Vec::new()),
     });
     let raw = Arc::into_raw(arc.clone()) as usize;
     STATE.device_relays.lock().push((raw, arc.clone()));

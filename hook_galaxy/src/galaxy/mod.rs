@@ -33,7 +33,7 @@
 //! a pointer to a copy on x64 (on x86 the 8 bytes go on the stack) and returns one
 //! through a hidden pointer after `this`.
 
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ffi::{CString, c_char};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -195,7 +195,8 @@ struct Layout {
     slots: usize,
 }
 
-static LAYOUTS: LazyLock<Mutex<HashMap<Iface, Option<Layout>>>> = LazyLock::new(Mutex::default);
+static LAYOUTS: LazyLock<Mutex<HashMap<Iface, Option<Layout>>>> =
+    LazyLock::new(|| Mutex::new("galaxy.layouts", HashMap::new()));
 static MODULE: AtomicUsize = AtomicUsize::new(0);
 /// The SDK's row in vt::VERSIONS, once known.
 static ROW: OnceLock<Option<usize>> = OnceLock::new();
@@ -436,8 +437,10 @@ struct Proxy {
 /// Stand-ins by the real object and the interface it was asked for as: an address the
 /// DLL reuses for another interface's object (after a shutdown) gets a stand-in of its
 /// own, never one with the other interface's methods.
-static PROXIES: LazyLock<Mutex<HashMap<(usize, Iface), usize>>> = LazyLock::new(Mutex::default);
-static REALS: LazyLock<Mutex<HashMap<usize, (usize, Iface)>>> = LazyLock::new(Mutex::default);
+static PROXIES: LazyLock<Mutex<HashMap<(usize, Iface), usize>>> =
+    LazyLock::new(|| Mutex::new("galaxy.proxies", HashMap::new()));
+static REALS: LazyLock<Mutex<HashMap<usize, (usize, Iface)>>> =
+    LazyLock::new(|| Mutex::new("galaxy.reals", HashMap::new()));
 
 fn overrides(iface: Iface) -> Vec<(&'static str, usize)> {
     match iface {
@@ -547,7 +550,7 @@ macro_rules! virt {
 /// Listeners the game unregistered and hasn't registered or handed to a call since.
 /// Its own lock: listener calls check it with the state unlocked or locked.
 static GONE: std::sync::LazyLock<Mutex<HashSet<usize>>> =
-    std::sync::LazyLock::new(Default::default);
+    std::sync::LazyLock::new(|| Mutex::new("galaxy.gone", HashSet::new()));
 
 pub(crate) fn listener_gone(l: usize) -> bool {
     crate::sys::lock(&GONE).contains(&l)
@@ -628,11 +631,11 @@ struct State {
     ids: HashMap<u64, PeerId>,
 }
 
-static S: LazyLock<peerparty_core::sync::traced::Mutex<State>> =
-    LazyLock::new(|| peerparty_core::sync::traced::Mutex::new("galaxy.s", Default::default()));
+static S: LazyLock<Mutex<State>> = LazyLock::new(|| Mutex::new("galaxy.s", Default::default()));
 static ME: AtomicU64 = AtomicU64::new(0);
 static SIGNED_IN: AtomicBool = AtomicBool::new(false);
-static STRINGS: LazyLock<Mutex<HashMap<String, CString>>> = LazyLock::new(Mutex::default);
+static STRINGS: LazyLock<Mutex<HashMap<String, CString>>> =
+    LazyLock::new(|| Mutex::new("galaxy.strings", HashMap::new()));
 
 thread_local! {
     /// The game's last Galaxy call was one of PeerParty's: GetError has nothing to say.

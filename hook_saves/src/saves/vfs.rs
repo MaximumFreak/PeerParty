@@ -26,8 +26,6 @@
 //! the first time a game's folder is used here with none of its own yet, such a folder
 //! is copied in, so that progress carries over.
 
-#[cfg(test)]
-use peerparty_core::sync::Mutex;
 use peerparty_core::sync::{RwLock, traced};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -1022,7 +1020,7 @@ pub(crate) mod tests {
     }
 
     /// Serializes tests that set the process's save state.
-    pub static TEST_LOCK: Mutex<()> = Mutex::new(());
+    pub static TEST_LOCK: peerparty_core::sync::Mutex<()> = peerparty_core::sync::Mutex::new(());
 
     pub fn install(st: State) {
         crate::saves::lock_sdk(&VFS.seeded, "saves.vfs.seeded").clear();

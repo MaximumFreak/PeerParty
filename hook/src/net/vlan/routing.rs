@@ -666,8 +666,8 @@ unsafe fn plan_udp_send_body(st: &State, s: usize, to: *const u8, len: i32) -> U
 /// Finds, allocates, or reuses (LRU after `EXT_ALIAS_REUSE_IDLE`) a loopback alias socket
 /// for an external sender `from`, updating `by_local` and `EXT_BY_LOCAL` atomically.
 pub(super) fn get_or_alloc_ext_alias(
-    aliases: &Mutex<HashMap<SocketAddrV4, ExtAlias>>,
-    by_local: &Mutex<HashMap<SocketAddrV4, SocketAddrV4>>,
+    aliases: &traced::Mutex<HashMap<SocketAddrV4, ExtAlias>>,
+    by_local: &traced::Mutex<HashMap<SocketAddrV4, SocketAddrV4>>,
     from: SocketAddrV4,
     slot: u32,
     pin_connected: bool,
@@ -796,8 +796,10 @@ pub(super) fn get_or_create_ext_udp(
     let _ = sock.set_read_timeout(Some(Duration::from_millis(100)));
     let sock_reader = sock.try_clone().ok()?;
     let dead = Arc::new(AtomicBool::new(false));
-    let aliases: Arc<Mutex<HashMap<SocketAddrV4, ExtAlias>>> = Arc::new(Mutex::default());
-    let by_local: Arc<Mutex<HashMap<SocketAddrV4, SocketAddrV4>>> = Arc::new(Mutex::default());
+    let aliases: Arc<traced::Mutex<HashMap<SocketAddrV4, ExtAlias>>> =
+        Arc::new(traced::Mutex::new("vlan.ext_udp.aliases", HashMap::new()));
+    let by_local: Arc<traced::Mutex<HashMap<SocketAddrV4, SocketAddrV4>>> =
+        Arc::new(traced::Mutex::new("vlan.ext_udp.by_local", HashMap::new()));
     let ext = Arc::new(ExtUdp {
         slot,
         sock,

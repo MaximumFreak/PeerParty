@@ -32,39 +32,75 @@ const TO_CLIENT: &str = "steam:p2p:gc";
 /// `contacted`, `used`, `game_conns`, `last_failure`, and `ext_inbox` are independent
 /// leaf mutexes; never hold more than one at a time, and never hold any of them across
 /// Steam callback injection.
+fn init_contacted()
+-> peerparty_core::sync::traced::Mutex<std::collections::HashSet<peerparty_core::PeerId>> {
+    peerparty_core::sync::traced::Mutex::new(
+        "steam.p2p.contacted",
+        std::collections::HashSet::new(),
+    )
+}
+
+fn init_used() -> peerparty_core::sync::traced::Mutex<
+    std::collections::HashMap<(bool, u64), std::collections::HashSet<i32>>,
+> {
+    peerparty_core::sync::traced::Mutex::new("steam.p2p.used", std::collections::HashMap::new())
+}
+
+fn init_game_conns() -> peerparty_core::sync::traced::Mutex<std::collections::HashSet<(u32, u16)>> {
+    peerparty_core::sync::traced::Mutex::new(
+        "steam.p2p.game_conns",
+        std::collections::HashSet::new(),
+    )
+}
+
+fn init_last_failure()
+-> peerparty_core::sync::traced::Mutex<std::collections::HashMap<(bool, u64), std::time::Instant>> {
+    peerparty_core::sync::traced::Mutex::new(
+        "steam.p2p.last_failure",
+        std::collections::HashMap::new(),
+    )
+}
+
+fn init_ext_inbox() -> peerparty_core::sync::traced::Mutex<ExtInbox> {
+    peerparty_core::sync::traced::Mutex::new("steam.p2p.ext_inbox", ExtInbox::default())
+}
+
 struct P2pState {
     /// Game server hosts this client has sent to: their replies need no accepting, as on
     /// Steam, where the session the client opened carries both ways.
     contacted: std::sync::LazyLock<
-        peerparty_core::sync::Mutex<std::collections::HashSet<peerparty_core::PeerId>>,
+        peerparty_core::sync::traced::Mutex<std::collections::HashSet<peerparty_core::PeerId>>,
     >,
     /// The channels each side has used with each remote SteamID (client side false, game
     /// server side true): Steam ends a session when the last of them is closed.
     used: std::sync::LazyLock<
-        peerparty_core::sync::Mutex<
+        peerparty_core::sync::traced::Mutex<
             std::collections::HashMap<(bool, u64), std::collections::HashSet<i32>>,
         >,
     >,
     /// `(server_ip, server_port)` connections handled locally by `InitiateGameConnection` so
     /// `TerminateGameConnection` can finish as a clean no-op without hitting `steam_api`.
-    game_conns:
-        std::sync::LazyLock<peerparty_core::sync::Mutex<std::collections::HashSet<(u32, u16)>>>,
+    game_conns: std::sync::LazyLock<
+        peerparty_core::sync::traced::Mutex<std::collections::HashSet<(u32, u16)>>,
+    >,
     /// Recent lost-session timestamps `(server, remote) -> Instant` for 2s deduplication.
     last_failure: std::sync::LazyLock<
-        peerparty_core::sync::Mutex<std::collections::HashMap<(bool, u64), std::time::Instant>>,
+        peerparty_core::sync::traced::Mutex<
+            std::collections::HashMap<(bool, u64), std::time::Instant>,
+        >,
     >,
     /// Buffered inbox for extended (non-direct) P2P channels.
-    ext_inbox: std::sync::LazyLock<peerparty_core::sync::Mutex<ExtInbox>>,
+    ext_inbox: std::sync::LazyLock<peerparty_core::sync::traced::Mutex<ExtInbox>>,
 }
 
 impl P2pState {
     const fn new() -> Self {
         Self {
-            contacted: std::sync::LazyLock::new(Default::default),
-            used: std::sync::LazyLock::new(Default::default),
-            game_conns: std::sync::LazyLock::new(Default::default),
-            last_failure: std::sync::LazyLock::new(Default::default),
-            ext_inbox: std::sync::LazyLock::new(Default::default),
+            contacted: std::sync::LazyLock::new(init_contacted),
+            used: std::sync::LazyLock::new(init_used),
+            game_conns: std::sync::LazyLock::new(init_game_conns),
+            last_failure: std::sync::LazyLock::new(init_last_failure),
+            ext_inbox: std::sync::LazyLock::new(init_ext_inbox),
         }
     }
 

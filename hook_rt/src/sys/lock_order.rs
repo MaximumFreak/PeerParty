@@ -27,10 +27,16 @@ pub enum LockLevel {
     HookArena = 2,
     /// Swap-logged export stub table (`hook::STATE.swapped`).
     SwappedTable = 3,
-    /// Video and input subsystem locks (`hook_video`, `hook_input`).
-    VideoInput = 4,
-    /// SDK stand-in and networking state locks.
-    SdkState = 5,
+    /// Graphics/video hook state (`hook_video`: DXGI, D3D9/11/12, OpenGL, Vulkan).
+    Video = 4,
+    /// Input hook state (`hook_input`, `pointer`, `msghook`).
+    Input = 5,
+    /// Windowing, display, and screen-preference state (`hook::window`, `screen_prefs`).
+    Window = 6,
+    /// SDK stand-in, voice, saves, and process/instance state (`hook_steam`, `hook_eos`, etc.).
+    SdkState = 7,
+    /// Low-level networking, VLAN, IP-forwarding, and DNS leaf tables (`hook::net`).
+    Net = 8,
 }
 
 impl LockLevel {
@@ -47,8 +53,11 @@ impl LockLevel {
             Self::DetourRegistry => "DetourRegistry",
             Self::HookArena => "HookArena",
             Self::SwappedTable => "SwappedTable",
-            Self::VideoInput => "VideoInput",
+            Self::Video => "Video",
+            Self::Input => "Input",
+            Self::Window => "Window",
             Self::SdkState => "SdkState",
+            Self::Net => "Net",
         }
     }
 }
@@ -266,8 +275,56 @@ mod tests {
     #[test]
     #[should_panic(expected = "lock reentrancy")]
     fn same_level_reentrancy_panics() {
-        let _first = enter(LockLevel::VideoInput, "video.a");
-        let _second = enter(LockLevel::VideoInput, "video.b");
+        let _first = enter(LockLevel::Video, "video.a");
+        let _second = enter(LockLevel::Video, "video.b");
+    }
+
+    #[test]
+    fn refined_subsystem_ranks_ascend_strictly() {
+        assert_eq!(LockLevel::Video.rank(), 4);
+        assert_eq!(LockLevel::Video.name(), "Video");
+        assert_eq!(LockLevel::Input.rank(), 5);
+        assert_eq!(LockLevel::Input.name(), "Input");
+        assert_eq!(LockLevel::Window.rank(), 6);
+        assert_eq!(LockLevel::Window.name(), "Window");
+        assert_eq!(LockLevel::SdkState.rank(), 7);
+        assert_eq!(LockLevel::SdkState.name(), "SdkState");
+        assert_eq!(LockLevel::Net.rank(), 8);
+        assert_eq!(LockLevel::Net.name(), "Net");
+
+        // Mirrors real nested paths: video -> window -> sdk -> net, and input -> window.
+        let _v = enter(LockLevel::Video, "video.dxgi.states");
+        let _i = enter(LockLevel::Input, "input.seat.pads");
+        let _w = enter(LockLevel::Window, "window.spec");
+        let _s = enter(LockLevel::SdkState, "steam.registered");
+        let _n = enter(LockLevel::Net, "vlan.dns_ips");
+        assert_eq!(held_depth(), 5);
+        assert!(is_held(LockLevel::Video));
+        assert!(is_held(LockLevel::Input));
+        assert!(is_held(LockLevel::Window));
+        assert!(is_held(LockLevel::SdkState));
+        assert!(is_held(LockLevel::Net));
+    }
+
+    #[test]
+    #[should_panic(expected = "lock-order inversion")]
+    fn window_before_video_panics() {
+        let _w = enter(LockLevel::Window, "window.spec");
+        let _v = enter(LockLevel::Video, "video.dxgi.states");
+    }
+
+    #[test]
+    #[should_panic(expected = "lock-order inversion")]
+    fn input_before_video_panics() {
+        let _i = enter(LockLevel::Input, "input.seat.pads");
+        let _v = enter(LockLevel::Video, "video.dxgi.states");
+    }
+
+    #[test]
+    #[should_panic(expected = "lock-order inversion")]
+    fn net_before_sdk_state_panics() {
+        let _n = enter(LockLevel::Net, "vlan.dns_ips");
+        let _s = enter(LockLevel::SdkState, "steam.registered");
     }
 
     #[test]
@@ -308,16 +365,16 @@ mod tests {
         impl Drop for Probe {
             fn drop(&mut self) {
                 let _ = held_depth();
-                let _ = is_held(LockLevel::VideoInput);
+                let _ = is_held(LockLevel::Video);
                 assert_no_locks_held("tls_teardown");
-                let _g = enter(LockLevel::VideoInput, "tls_teardown");
+                let _g = enter(LockLevel::Video, "tls_teardown");
             }
         }
         thread_local! {
             static PROBE: Probe = const { Probe };
         }
         let handle = std::thread::spawn(|| {
-            let _g = enter(LockLevel::VideoInput, "init");
+            let _g = enter(LockLevel::Video, "init");
             drop(_g);
             PROBE.with(|_| {});
         });

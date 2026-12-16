@@ -73,7 +73,7 @@ impl SeatState {
             slot: AtomicU32::new(0),
             key: AtomicU64::new(0),
             flags: AtomicU32::new(0),
-            pads: Mutex::new(None),
+            pads: Mutex::new("input.seat.pads", None),
             multi_hash: AtomicU64::new(0),
             at_ms: AtomicU64::new(0),
             shm_pad_held: AtomicBool::new(false),
@@ -81,7 +81,7 @@ impl SeatState {
             opening_first_ms: AtomicU64::new(0),
             opening_reads: AtomicU32::new(0),
             player_slot: OnceLock::new(),
-            steam_handles_seen: Mutex::new(Vec::new()),
+            steam_handles_seen: Mutex::new("input.seat.steam_handles_seen", Vec::new()),
             start: OnceLock::new(),
         }
     }

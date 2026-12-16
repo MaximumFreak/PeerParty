@@ -86,7 +86,7 @@ use xinput::{
     in_xinput, note_own_hid_read, own_hid_read, pad_of_xinput, real_xinput, real_xinput_vibrate,
 };
 
-use peerparty_base::sync::Mutex;
+use peerparty_base::sync::traced::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Once, OnceLock};
 
@@ -232,13 +232,13 @@ pub(super) struct Slots<T: retour::Function, const N: usize> {
 impl<T: retour::Function, const N: usize> Slots<T, N> {
     pub(super) const fn new() -> Self {
         Slots {
-            addrs: Mutex::new([0; N]),
+            addrs: Mutex::new("input.slots.addrs", [0; N]),
             hooks: [const { DetourSlot::new() }; N],
         }
     }
 }
 
-/// Acquires a top-level non-nested `hook_input` state mutex under [`LockLevel::VideoInput`],
+/// Acquires a top-level non-nested `hook_input` state mutex under [`LockLevel::Input`],
 /// catching same-level reentrancy, lock-order inversions, and callouts under lock in debug
 /// and test builds with zero overhead in release builds.
 #[track_caller]
@@ -247,7 +247,7 @@ pub(super) fn lock_state<'a, L: crate::sys::Lockable + ?Sized>(
     m: &'a L,
     name: &'static str,
 ) -> OrderedGuard<L::Guard<'a>> {
-    lock_ordered(m, LockLevel::VideoInput, name)
+    lock_ordered(m, LockLevel::Input, name)
 }
 
 /// Updates the set of `Shift+<vk>` overlay hotkeys PeerParty is claiming for this game.
@@ -332,10 +332,11 @@ impl InputModState {
             told_wait_expired: AtomicBool::new(false),
             told_waiting_for_shm: AtomicBool::new(false),
             last_notified_seat: Mutex::new(
+                "input.last_notified_seat",
                 [(false, 0, 0); peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE],
             ),
             #[cfg(test)]
-            test_policy: Mutex::new(None),
+            test_policy: Mutex::new("input.test_policy", None),
         }
     }
 }

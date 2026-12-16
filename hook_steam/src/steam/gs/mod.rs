@@ -37,7 +37,7 @@
 //! PlayFab lobby advertises for that port (a crossplay server's, which a game looks up
 //! through PlayFab).
 
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::c_char;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
@@ -292,15 +292,18 @@ struct ServerQuery {
 }
 
 fn init_state() -> Mutex<State> {
-    Mutex::new(State {
-        server: None,
-        advert: None,
-        dirty: false,
-        last_advert: None,
-        lists: HashMap::new(),
-        queries: HashMap::new(),
-        hosts: HashMap::new(),
-    })
+    Mutex::new(
+        "steam.gs.state",
+        State {
+            server: None,
+            advert: None,
+            dirty: false,
+            last_advert: None,
+            lists: HashMap::new(),
+            queries: HashMap::new(),
+            hosts: HashMap::new(),
+        },
+    )
 }
 
 /// Detours armed on `steam_api`'s game server and pipe-getter exports.
@@ -410,10 +413,10 @@ impl GsState {
             atomics: GsAtomics::new(),
             local_ipv4: OnceLock::new(),
             inner: LazyLock::new(init_state),
-            pending_empty: Mutex::new(Vec::new()),
-            delivering: Mutex::new(Vec::new()),
-            published: Mutex::new(None),
-            pending_join: Mutex::new(None),
+            pending_empty: Mutex::new("steam.gs.pending_empty", Vec::new()),
+            delivering: Mutex::new("steam.gs.delivering", Vec::new()),
+            published: Mutex::new("steam.gs.published", None),
+            pending_join: Mutex::new("steam.gs.pending_join", None),
         }
     }
 

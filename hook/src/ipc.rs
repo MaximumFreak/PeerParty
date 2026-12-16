@@ -70,8 +70,8 @@ struct IpcState {
     /// Players blocked from the overlay in this run, with their fingerprints (for Undo).
     blocked: Mutex<Vec<(PeerId, String)>>,
     said: Mutex<Vec<&'static str>>,
-    lan_ip_cache: peerparty_core::sync::Mutex<Option<(Instant, Option<std::net::Ipv4Addr>)>>,
-    seen_on_pc: peerparty_core::sync::Mutex<Vec<(peerparty_core::PeerId, bool)>>,
+    lan_ip_cache: Mutex<Option<(Instant, Option<std::net::Ipv4Addr>)>>,
+    seen_on_pc: Mutex<Vec<(peerparty_core::PeerId, bool)>>,
 }
 
 impl IpcState {
@@ -82,8 +82,8 @@ impl IpcState {
             phase: AtomicU8::new(IpcPhase::Disconnected as u8),
             blocked: Mutex::new("ipc.blocked", Vec::new()),
             said: Mutex::new("ipc.said", Vec::new()),
-            lan_ip_cache: peerparty_core::sync::Mutex::new(None),
-            seen_on_pc: peerparty_core::sync::Mutex::new(Vec::new()),
+            lan_ip_cache: Mutex::new("ipc.lan_ip_cache", None),
+            seen_on_pc: Mutex::new("ipc.seen_on_pc", Vec::new()),
         }
     }
 }

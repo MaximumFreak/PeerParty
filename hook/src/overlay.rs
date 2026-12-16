@@ -24,8 +24,6 @@
 //!   on over and over.
 //! - `frame_ready`: the launcher's shared frame for drawing inside the game (present.rs).
 
-#[cfg(test)]
-use peerparty_core::sync::Mutex;
 use peerparty_core::sync::traced;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -151,7 +149,7 @@ pub fn pads_held_back() -> bool {
 /// tests over the input seat and the DirectInput pad bindings, also one per process.
 #[cfg(test)]
 pub fn test_turn() -> std::sync::MutexGuard<'static, ()> {
-    static TURN: Mutex<()> = Mutex::new(());
+    static TURN: peerparty_core::sync::Mutex<()> = peerparty_core::sync::Mutex::new(());
     crate::sys::lock(&TURN)
 }
 

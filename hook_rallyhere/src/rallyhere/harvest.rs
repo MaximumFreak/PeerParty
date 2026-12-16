@@ -27,7 +27,7 @@
 //! The stand-in reads title data per resource from the player's `config\` folder first, then
 //! from these files (`title_data`).
 
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -451,7 +451,7 @@ fn merged(old: Vec<(String, Json)>, new: Vec<(String, Json)>) -> Vec<(String, Js
 /// file's. True when the file changed.
 pub fn keep(dir: &Path, r: Resource, v: Json) -> Result<bool, String> {
     // Two calls finishing at once on two threads of the game write one after the other.
-    static WRITING: Mutex<()> = Mutex::new(());
+    static WRITING: Mutex<()> = Mutex::new("rallyhere.harvest.writing", ());
     let _one = super::lock_sdk(&WRITING, "rallyhere.harvest.writing");
     let v = if r == Resource::Instance {
         let new = config::instance_value(&v)?;

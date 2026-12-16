@@ -233,7 +233,7 @@ impl PendingState {
     }
 
     pub(super) fn note_pending(&self, ov: usize, p: Pending) {
-        let mut t = lock_ordered(&self.table, LockLevel::SdkState, "net.ipfwd.pending");
+        let mut t = lock_ordered(&self.table, LockLevel::Net, "net.ipfwd.pending");
         if t.map.len() >= MAX_PENDING && !t.map.contains_key(&ov) {
             log!(
                 "ipfwd: {MAX_PENDING} overlapped receives never collected through a hooked call; forgetting them"
@@ -254,7 +254,7 @@ impl PendingState {
         if ov == 0 || !self.any_pending() {
             return None;
         }
-        let mut t = lock_ordered(&self.table, LockLevel::SdkState, "net.ipfwd.pending");
+        let mut t = lock_ordered(&self.table, LockLevel::Net, "net.ipfwd.pending");
         let p = t.remove(ov)?;
         if p.event != 0 {
             self.publish_counts(&t);
@@ -268,7 +268,7 @@ impl PendingState {
         if ov == 0 || !self.any_pending() {
             return None;
         }
-        let mut t = lock_ordered(&self.table, LockLevel::SdkState, "net.ipfwd.pending");
+        let mut t = lock_ordered(&self.table, LockLevel::Net, "net.ipfwd.pending");
         if t.map.get(&ov).is_some_and(|p| p.socket == s) {
             let p = t.remove(ov)?;
             if p.event != 0 {
@@ -286,7 +286,7 @@ impl PendingState {
     /// way we didn't see, and is forgotten (one with a routine of ours ran it already).
     pub(super) fn overlapped_reused(&self, ov: usize) {
         if ov != 0 && self.any_pending() {
-            let mut t = lock_ordered(&self.table, LockLevel::SdkState, "net.ipfwd.pending");
+            let mut t = lock_ordered(&self.table, LockLevel::Net, "net.ipfwd.pending");
             if t.map.get(&ov).is_some_and(|p| p.routine.is_none())
                 && let Some(p) = t.remove(ov)
             {
@@ -300,11 +300,11 @@ impl PendingState {
     }
 
     pub(super) fn insert_routine(&self, ov: usize, f: Completion) {
-        lock_ordered(&self.routines, LockLevel::SdkState, "net.ipfwd.routines").insert(ov, f);
+        lock_ordered(&self.routines, LockLevel::Net, "net.ipfwd.routines").insert(ov, f);
     }
 
     pub(super) fn take_routine(&self, ov: usize) -> Option<Completion> {
-        lock_ordered(&self.routines, LockLevel::SdkState, "net.ipfwd.routines").remove(&ov)
+        lock_ordered(&self.routines, LockLevel::Net, "net.ipfwd.routines").remove(&ov)
     }
 
     /// An overlapped receive finished (`ok`: successfully): its sender is fixed.
@@ -340,7 +340,7 @@ impl PendingState {
             return;
         }
         let candidates: Vec<usize> = {
-            let t = lock_ordered(&self.table, LockLevel::SdkState, "net.ipfwd.pending");
+            let t = lock_ordered(&self.table, LockLevel::Net, "net.ipfwd.pending");
             t.map
                 .iter()
                 .filter(|(_, p)| p.event != 0 && handles.contains(&p.event))

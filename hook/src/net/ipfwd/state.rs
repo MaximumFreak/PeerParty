@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, OnceLock};
 
 use peerparty_core::fwd::Forwarder;
-use peerparty_core::sync::{Condvar, Mutex, RwLock};
+use peerparty_core::sync::{Condvar, RwLock, traced::Mutex};
 
 /// Consolidated runtime state for the typed-IP forwarder and per-socket local port cache.
 ///
@@ -31,7 +31,7 @@ impl IpfwdState {
         Self {
             fwd: OnceLock::new(),
             starting: AtomicBool::new(false),
-            ready_lock: Mutex::new(()),
+            ready_lock: Mutex::new("net.ipfwd.ready", ()),
             ready_cv: Condvar::new(),
             local_ports: LazyLock::new(RwLock::default),
         }
@@ -83,7 +83,7 @@ impl IpfwdState {
             if remaining.is_zero() {
                 return self.fwd.get();
             }
-            let (g, timed_out) = self.ready_cv.wait_timeout_while(guard, remaining, |_| {
+            let (g, timed_out) = guard.wait_timeout_while(&self.ready_cv, remaining, |_| {
                 self.fwd.get().is_none() && self.starting.load(Ordering::Acquire)
             });
             guard = g;

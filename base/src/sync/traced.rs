@@ -426,6 +426,13 @@ impl<T> Mutex<T> {
         self.contended.load(Ordering::Relaxed)
     }
 
+    /// Consumes this mutex, returning the underlying data (recovering through poison).
+    pub fn into_inner(self) -> T {
+        self.inner
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn acquire(&self, me: u64, site: &'static Location<'static>) -> Option<MutexGuard<'_, T>> {
         let g = match self.inner.try_lock() {
             Ok(g) => g,
@@ -861,6 +868,48 @@ impl<'a, T> MutexGuard<'a, T> {
         }
         self.lock.mark(current_thread_id(), site);
         self
+    }
+
+    /// `Condvar::wait` on this lock, for the guard's owner. The lock is free during the
+    /// wait (no holder), and the holder is this place again after it.
+    #[track_caller]
+    pub fn wait(mut self, cv: &Condvar) -> Self {
+        let site = Location::caller();
+        let had_sleepers = self.lock.unmark();
+        if had_sleepers {
+            self.lock.wake();
+        }
+        if let Some(g) = self.inner.take() {
+            self.inner = Some(cv.wait(g));
+        }
+        self.lock.mark(current_thread_id(), site);
+        self
+    }
+
+    /// `Condvar::wait_timeout_while` on this lock, for the guard's owner. The lock is free
+    /// during the wait (no holder), and the holder is this place again after it.
+    #[track_caller]
+    pub fn wait_timeout_while<F>(
+        mut self,
+        cv: &Condvar,
+        dur: Duration,
+        condition: F,
+    ) -> (Self, std::sync::WaitTimeoutResult)
+    where
+        F: FnMut(&mut T) -> bool,
+    {
+        let site = Location::caller();
+        let had_sleepers = self.lock.unmark();
+        if had_sleepers {
+            self.lock.wake();
+        }
+        let Some(g) = self.inner.take() else {
+            unreachable!("a guard is empty only inside condvar wait");
+        };
+        let (guard, res) = cv.wait_timeout_while(g, dur, condition);
+        self.inner = Some(guard);
+        self.lock.mark(current_thread_id(), site);
+        (self, res)
     }
 }
 

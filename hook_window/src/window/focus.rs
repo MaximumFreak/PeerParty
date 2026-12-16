@@ -21,7 +21,7 @@ pub(super) fn keep_focus(hwnd: usize) {
     use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowUnicode;
     let h = hwnd as HWND;
     {
-        let w = lock_ordered(&STATE.wrapped, LockLevel::VideoInput, "window.wrapped");
+        let w = lock_ordered(&STATE.wrapped, LockLevel::Window, "window.wrapped");
         if w.iter().any(|x| x.hwnd == hwnd) {
             return;
         }
@@ -41,7 +41,7 @@ pub(super) fn keep_focus(hwnd: usize) {
         return;
     }
     {
-        let mut w = lock_ordered(&STATE.wrapped, LockLevel::VideoInput, "window.wrapped");
+        let mut w = lock_ordered(&STATE.wrapped, LockLevel::Window, "window.wrapped");
         if w.iter().any(|x| x.hwnd == hwnd) {
             return;
         }
@@ -61,7 +61,7 @@ pub(super) fn keep_focus(hwnd: usize) {
     }
     let was = unsafe { set_real_proc(h, unicode, wrap) };
     {
-        let mut w = lock_ordered(&STATE.wrapped, LockLevel::VideoInput, "window.wrapped");
+        let mut w = lock_ordered(&STATE.wrapped, LockLevel::Window, "window.wrapped");
         if was == 0 || was == wrap {
             w.retain(|x| x.hwnd != hwnd);
             return;
@@ -108,7 +108,7 @@ pub(super) fn owe_active_until_shown(hwnd: usize) -> bool {
     if unsafe { IsWindowVisible(hwnd as HWND) } != 0 {
         return false;
     }
-    let mut w = lock_ordered(&STATE.wrapped, LockLevel::VideoInput, "window.wrapped");
+    let mut w = lock_ordered(&STATE.wrapped, LockLevel::Window, "window.wrapped");
     let Some(x) = w.iter_mut().find(|x| x.hwnd == hwnd) else {
         return false;
     };
@@ -128,7 +128,7 @@ pub(super) fn tell_active_owed(h: usize) {
         return;
     }
     {
-        let mut w = lock_ordered(&STATE.wrapped, LockLevel::VideoInput, "window.wrapped");
+        let mut w = lock_ordered(&STATE.wrapped, LockLevel::Window, "window.wrapped");
         let Some(x) = w.iter_mut().find(|x| x.hwnd == h && x.owed_active) else {
             return;
         };
@@ -239,7 +239,7 @@ pub(super) unsafe fn set_real_proc(h: HWND, unicode: bool, v: isize) -> isize {
 /// game's again (SDL2 subclasses so a window whose procedure isn't its own after
 /// CreateWindowEx), until the stack runs out.
 pub(super) fn proc_seen_by_game(h: isize, unicode: bool) -> Option<isize> {
-    let x = lock_ordered(&STATE.wrapped, LockLevel::VideoInput, "window.wrapped")
+    let x = lock_ordered(&STATE.wrapped, LockLevel::Window, "window.wrapped")
         .iter()
         .find(|x| x.hwnd == h as usize)
         .copied()?;
@@ -267,7 +267,7 @@ pub(super) fn proc_seen_by_game(h: isize, unicode: bool) -> Option<isize> {
 /// The game setting wrapped window `h`'s procedure to `v`: the wrapper stays in front and
 /// calls `v` from now on; the procedure the game had read before (None: Windows sets it).
 pub(super) fn proc_set_by_game(h: isize, unicode: bool, v: isize) -> Option<isize> {
-    let x = lock_ordered(&STATE.wrapped, LockLevel::VideoInput, "window.wrapped")
+    let x = lock_ordered(&STATE.wrapped, LockLevel::Window, "window.wrapped")
         .iter()
         .find(|x| x.hwnd == h as usize)
         .copied()?;
@@ -299,7 +299,7 @@ pub(super) fn proc_set_by_game(h: isize, unicode: bool, v: isize) -> Option<isiz
     if v == wrapper() {
         return Some(x.old as isize);
     }
-    let mut w = lock_ordered(&STATE.wrapped, LockLevel::VideoInput, "window.wrapped");
+    let mut w = lock_ordered(&STATE.wrapped, LockLevel::Window, "window.wrapped");
     let e = w.iter_mut().find(|e| e.hwnd == h as usize)?;
     let prev = std::mem::replace(&mut e.old, v as usize);
     drop(w);
@@ -357,7 +357,7 @@ pub fn spoof_raw_input_wparam(msg: u32, wparam: usize, focus_spoof: bool) -> usi
 
 #[cfg(test)]
 pub(crate) fn is_wrapped_for_test(hwnd: usize) -> bool {
-    lock_ordered(&STATE.wrapped, LockLevel::VideoInput, "window.wrapped")
+    lock_ordered(&STATE.wrapped, LockLevel::Window, "window.wrapped")
         .iter()
         .any(|x| x.hwnd == hwnd)
 }
@@ -365,7 +365,7 @@ pub(crate) fn is_wrapped_for_test(hwnd: usize) -> bool {
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn focus_proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
         use windows_sys::Win32::UI::WindowsAndMessaging::{CallWindowProcA, CallWindowProcW, DefWindowProcA, DefWindowProcW, WNDPROC};
-        let me = lock_ordered(&STATE.wrapped, LockLevel::VideoInput, "window.wrapped").iter().find(|x| x.hwnd == h as usize).copied();
+        let me = lock_ordered(&STATE.wrapped, LockLevel::Window, "window.wrapped").iter().find(|x| x.hwnd == h as usize).copied();
         let (old, unicode) = me.map_or((0, true), |x| (x.old, x.unicode));
         // The procedure it wraps handing the same message back: one that holds the wrapper as
         // its own previous procedure (set past PeerParty's hooks). Windows' default answers
@@ -430,7 +430,7 @@ crate::sys::ffi::ffi_fn! {
         if m == WM_MOVE {
             lock_ordered(
                 &PLACEMENT.move_tell,
-                LockLevel::VideoInput,
+                LockLevel::Window,
                 "window.move_tell",
             )
             .owed = None;
@@ -535,7 +535,7 @@ crate::sys::ffi::ffi_fn! {
         }
         if m == WM_NCDESTROY {
             // The window's last message: its entry goes (a later window may get its handle).
-            lock_ordered(&STATE.wrapped, LockLevel::VideoInput, "window.wrapped").retain(|x| x.hwnd != h as usize);
+            lock_ordered(&STATE.wrapped, LockLevel::Window, "window.wrapped").retain(|x| x.hwnd != h as usize);
             forget_window(h as usize);
             crate::video::window_destroyed(h as usize);
         }

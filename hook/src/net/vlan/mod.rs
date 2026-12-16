@@ -32,7 +32,7 @@ pub use routing::{
     rewrite_inbound_addr, rewrite_local_addr,
 };
 
-use peerparty_core::sync::{Mutex, RwLock, traced};
+use peerparty_core::sync::{RwLock, traced};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
@@ -175,7 +175,7 @@ struct State {
     synthetic_hostname: Option<String>,
     real_ifaces: OnceLock<(Vec<Ipv4Addr>, Vec<Ipv4Addr>)>,
     board: Option<BoardMapping>,
-    snap: Mutex<(Instant, Vec<SlotSnap>)>,
+    snap: traced::Mutex<(Instant, Vec<SlotSnap>)>,
 }
 
 // --- Per-socket tracking & companion external UDP state -------------------------------
@@ -211,8 +211,8 @@ pub struct ExtUdp {
     slot: u32,
     sock: UdpSocket,
     dead: Arc<AtomicBool>,
-    aliases: Arc<Mutex<HashMap<SocketAddrV4, ExtAlias>>>,
-    by_local: Arc<Mutex<HashMap<SocketAddrV4, SocketAddrV4>>>,
+    aliases: Arc<traced::Mutex<HashMap<SocketAddrV4, ExtAlias>>>,
+    by_local: Arc<traced::Mutex<HashMap<SocketAddrV4, SocketAddrV4>>>,
 }
 
 impl ExtUdp {
@@ -290,8 +290,8 @@ struct VlanRuntime {
     /// Cached socket ownership (`true` = PeerParty's own socket, never rewritten by `vlan` on
     /// send or receive; `false` = game socket, avoiding repeated stack walks on unbound sends).
     own_sockets: LazyLock<RwLock<HashMap<usize, bool>>>,
-    ext_udp: LazyLock<Mutex<HashMap<usize, Arc<ExtUdp>>>>,
-    ext_by_local: LazyLock<Mutex<HashMap<SocketAddrV4, SocketAddrV4>>>,
+    ext_udp: LazyLock<traced::Mutex<HashMap<usize, Arc<ExtUdp>>>>,
+    ext_by_local: LazyLock<traced::Mutex<HashMap<SocketAddrV4, SocketAddrV4>>>,
     overlapped_sink: OnceLock<Option<SocketAddrV4>>,
     dns_ips: LazyLock<traced::Mutex<(HashSet<Ipv4Addr>, VecDeque<Ipv4Addr>)>>,
     hook_range: OnceLock<(usize, usize)>,
@@ -315,8 +315,8 @@ impl VlanRuntime {
             aliased_peers: LazyLock::new(RwLock::default),
             aliased_any: AtomicBool::new(false),
             own_sockets: LazyLock::new(RwLock::default),
-            ext_udp: LazyLock::new(Mutex::default),
-            ext_by_local: LazyLock::new(Mutex::default),
+            ext_udp: LazyLock::new(|| traced::Mutex::new("vlan.ext_udp", HashMap::new())),
+            ext_by_local: LazyLock::new(|| traced::Mutex::new("vlan.ext_by_local", HashMap::new())),
             overlapped_sink: OnceLock::new(),
             dns_ips: LazyLock::new(|| traced::Mutex::new("vlan.dns_ips", Default::default())),
             hook_range: OnceLock::new(),
@@ -341,7 +341,7 @@ fn should_log_udp_route(kind: u8, target_slot: usize, port: u16) -> bool {
     }
     let mut g = crate::sys::lock_order::lock_ordered(
         &RUNTIME.udp_route_logged,
-        crate::sys::lock_order::LockLevel::SdkState,
+        crate::sys::lock_order::LockLevel::Net,
         "vlan.udp_route_logged",
     );
     if g.len() >= MAX_UDP_ROUTE_LOGS {
@@ -622,7 +622,7 @@ pub fn note_dns_ips(ips: &[Ipv4Addr]) {
     }
     let mut cache = crate::sys::lock_order::lock_ordered(
         &RUNTIME.dns_ips,
-        crate::sys::lock_order::LockLevel::SdkState,
+        crate::sys::lock_order::LockLevel::Net,
         "vlan.dns_ips",
     );
     for &ip in ips {
@@ -640,7 +640,7 @@ pub fn note_dns_ips(ips: &[Ipv4Addr]) {
 fn dns_resolved(ip: Ipv4Addr) -> bool {
     crate::sys::lock_order::lock_ordered(
         &RUNTIME.dns_ips,
-        crate::sys::lock_order::LockLevel::SdkState,
+        crate::sys::lock_order::LockLevel::Net,
         "vlan.dns_ips",
     )
     .0
@@ -729,7 +729,7 @@ fn is_system_net_module(addr: usize) -> bool {
     let base = m as usize;
     if let Some((_, is_net)) = crate::sys::lock_order::lock_ordered(
         &RUNTIME.module_net_cache,
-        crate::sys::lock_order::LockLevel::SdkState,
+        crate::sys::lock_order::LockLevel::Net,
         "vlan.module_net_cache",
     )
     .iter()
@@ -753,7 +753,7 @@ fn is_system_net_module(addr: usize) -> bool {
     );
     let mut cache = crate::sys::lock_order::lock_ordered(
         &RUNTIME.module_net_cache,
-        crate::sys::lock_order::LockLevel::SdkState,
+        crate::sys::lock_order::LockLevel::Net,
         "vlan.module_net_cache",
     );
     if cache.len() < 128 {
@@ -841,7 +841,7 @@ pub fn init() -> bool {
                 synthetic_hostname,
                 real_ifaces: OnceLock::new(),
                 board,
-                snap: Mutex::new((Instant::now() - Duration::from_secs(10), Vec::new())),
+                snap: traced::Mutex::new("vlan.snap", (Instant::now() - Duration::from_secs(10), Vec::new())),
             };
             log!(
                 "vlan: slot {slot} virtual={virtual_ip}/12 mac={:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} backing={backing_ip} loopback_base=127.{loopback_base}.0.0 (span {loopback_span})",

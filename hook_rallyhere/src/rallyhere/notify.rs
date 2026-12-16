@@ -9,7 +9,7 @@
 //! waits, so only `MAX_WAITING` may wait per player: one more is answered at once with no
 //! notifications and the cursor it gave, and the game simply polls again.
 
-use peerparty_core::sync::{Condvar, Mutex};
+use peerparty_core::sync::{Condvar, traced::Mutex};
 use std::collections::{HashMap, VecDeque};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -56,7 +56,12 @@ struct Queue {
 }
 
 /// The queues by player uuid (lowercase), and the condition variable a push wakes.
-static QUEUES: LazyLock<(Mutex<HashMap<String, Queue>>, Condvar)> = LazyLock::new(Default::default);
+static QUEUES: LazyLock<(Mutex<HashMap<String, Queue>>, Condvar)> = LazyLock::new(|| {
+    (
+        Mutex::new("rallyhere.notify.queues", HashMap::new()),
+        Condvar::new(),
+    )
+});
 
 fn now_ms() -> i64 {
     crate::util::time::millis(SystemTime::now())
@@ -174,7 +179,7 @@ pub fn long_poll(me: &str, player: &str, query: &[(String, String)]) -> Reply {
             if left.is_zero() {
                 break;
             }
-            all = cv.wait_timeout(all, left).0;
+            all = all.wait_timeout(cv, left);
             if all.get(&key).is_some_and(newer) {
                 break;
             }

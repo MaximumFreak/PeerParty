@@ -3,7 +3,7 @@
 use std::sync::atomic::Ordering;
 
 #[cfg(test)]
-use peerparty_base::sync::Mutex;
+use peerparty_base::sync::traced::Mutex;
 
 use super::super::{Policy, arm, module, proc_addr, release};
 use super::abi::{

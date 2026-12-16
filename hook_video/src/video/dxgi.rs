@@ -283,7 +283,7 @@ impl<T> SwapStateTable<T> {
 ///
 /// Lock discipline:
 /// - Both `states` (`video.dxgi.states`) and `color_spaces` (`video.dxgi.color_spaces`)
-///   are tracked at `LockLevel::VideoInput` and are never nested (`on_present` reads
+///   are tracked at `LockLevel::Video` and are never nested (`on_present` reads
 ///   `color_space()` before acquiring `states`, and defers `d3d12::install()` until
 ///   after `states` is dropped).
 /// - Evicted or destroyed `State` values are dropped outside `states` so COM `Release`
@@ -342,7 +342,7 @@ impl DxgiState {
         }
         lock_ordered(
             &self.color_spaces,
-            LockLevel::VideoInput,
+            LockLevel::Video,
             "video.dxgi.color_spaces",
         )
         .get(swap)
@@ -351,7 +351,7 @@ impl DxgiState {
     fn note_color_space(&self, swap: usize, space: u32) {
         let mut table = lock_ordered(
             &self.color_spaces,
-            LockLevel::VideoInput,
+            LockLevel::Video,
             "video.dxgi.color_spaces",
         );
         table.set(swap, space);
@@ -365,7 +365,7 @@ impl DxgiState {
         }
         let mut table = lock_ordered(
             &self.color_spaces,
-            LockLevel::VideoInput,
+            LockLevel::Video,
             "video.dxgi.color_spaces",
         );
         table.forget(swap);
@@ -692,7 +692,7 @@ pub(super) fn window_destroyed(hwnd: usize) -> bool {
     }
     let released_virtual = super::virtual_swapchain::window_destroyed(hwnd);
     let (removed, dead_d3d12_devs) = {
-        let mut st = lock_ordered(&STATE.states, LockLevel::VideoInput, "video.dxgi.states");
+        let mut st = lock_ordered(&STATE.states, LockLevel::Video, "video.dxgi.states");
         let removed = st.remove_where(|s| s.window == hwnd);
         if removed.is_empty() {
             return released_virtual;
@@ -1017,7 +1017,7 @@ fn on_present(swap: usize, lower: bool) {
     // what this side made for the swap chain goes (or the session would get two sets).
     if lower {
         let removed =
-            lock_ordered(&STATE.states, LockLevel::VideoInput, "video.dxgi.states").remove(swap);
+            lock_ordered(&STATE.states, LockLevel::Video, "video.dxgi.states").remove(swap);
         if let Some(removed) = removed {
             drop(removed);
             log!(
@@ -1039,13 +1039,13 @@ fn on_present(swap: usize, lower: bool) {
     }
 
     // Read color space before acquiring `STATE.states` so `color_spaces` and `states`
-    // are never nested at `LockLevel::VideoInput`.
+    // are never nested at `LockLevel::Video`.
     let space = color_space(swap, desc.format);
     let hdr10 = space == peerparty_protocol::frame_ring::COLOR_SPACE_HDR10;
     let mut need_d3d12_install = false;
     {
         let mut evicted = Vec::new();
-        let mut st = lock_ordered(&STATE.states, LockLevel::VideoInput, "video.dxgi.states");
+        let mut st = lock_ordered(&STATE.states, LockLevel::Video, "video.dxgi.states");
         let s = state_for(&mut st, &swap_ref, desc.window, &mut evicted);
         match s.kind {
             Kind::D3d11(dev) => {
@@ -1112,7 +1112,7 @@ fn before_resize(swap: usize, w: u32, h: u32) {
     crate::log_throttled!(3, |n| log!(
         "video: the game resizes its swap chain's buffers to {w}x{h} (0: its window's size) (call {n})"
     ));
-    let mut st = lock_ordered(&STATE.states, LockLevel::VideoInput, "video.dxgi.states");
+    let mut st = lock_ordered(&STATE.states, LockLevel::Video, "video.dxgi.states");
     if let Some(s) = st.peek_mut(swap)
         && let Some(Drawer::D3d12(r)) = &mut s.drawer
     {

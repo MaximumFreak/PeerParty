@@ -40,7 +40,7 @@ pub mod lobby;
 pub mod relay;
 pub mod wire;
 
-use peerparty_core::sync::{Condvar, Mutex};
+use peerparty_core::sync::{Condvar, traced::Mutex};
 use std::sync::{LazyLock, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -237,7 +237,8 @@ struct Waits {
     joins: std::collections::HashMap<String, JoinResult>,
 }
 
-static WAITS: LazyLock<(Mutex<Waits>, Condvar)> = LazyLock::new(Default::default);
+static WAITS: LazyLock<(Mutex<Waits>, Condvar)> =
+    LazyLock::new(|| (Mutex::new("ugs.waits", Waits::default()), Condvar::new()));
 
 /// Starts (once) the thread that drains the LAN's events for UGS: search and join
 /// results go to the waiting requests, lobby changes to lobby.rs (Wire events).
@@ -327,7 +328,7 @@ pub fn search(query: peerparty_core::Query, wait: Duration) -> Vec<Lobby> {
             log!("ugs: LAN search timed out");
             return Vec::new();
         }
-        w = cv.wait_timeout(w, left).0;
+        w = w.wait_timeout(cv, left);
     }
 }
 
@@ -344,7 +345,7 @@ pub fn wait_join(lobby: &str, wait: Duration) -> JoinResult {
         if left.is_zero() {
             return JoinResult::TimedOut;
         }
-        w = cv.wait_timeout(w, left).0;
+        w = w.wait_timeout(cv, left);
     }
 }
 

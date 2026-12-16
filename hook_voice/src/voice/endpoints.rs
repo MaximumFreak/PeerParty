@@ -8,8 +8,8 @@
 //! resolves against the snapshot: a chosen device that went away falls back to the
 //! communications default until it comes back.
 
+use peerparty_core::sync::Condvar;
 use peerparty_core::sync::traced::Mutex;
-use peerparty_core::sync::{self, Condvar};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Once};
 use std::time::{Duration, Instant};
@@ -26,8 +26,12 @@ struct WakeState {
     wake_seq: u64,
 }
 
-static WAKE: LazyLock<(sync::Mutex<WakeState>, Condvar)> =
-    LazyLock::new(|| (sync::Mutex::new(WakeState::default()), Condvar::new()));
+static WAKE: LazyLock<(Mutex<WakeState>, Condvar)> = LazyLock::new(|| {
+    (
+        Mutex::new("voice.endpoints.wake", WakeState::default()),
+        Condvar::new(),
+    )
+});
 
 /// Tells the endpoint watcher whether voice capture or playback is currently active.
 /// While inactive, COM `IMMDeviceEnumerator` polling backs off to `IDLE_REFRESH`; when
@@ -198,7 +202,7 @@ pub fn start() {
                 } else {
                     IDLE_REFRESH
                 };
-                let (st, _) = cv.wait_timeout_while(st, interval, |s| s.wake_seq == seen_wake);
+                let (st, _) = st.wait_timeout_while(cv, interval, |s| s.wake_seq == seen_wake);
                 seen_wake = st.wake_seq;
             }
         });

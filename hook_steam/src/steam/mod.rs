@@ -22,7 +22,7 @@ pub(crate) mod remote;
 pub(crate) mod vt;
 pub(crate) mod web;
 
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::mem;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -181,6 +181,22 @@ struct SteamCallbackState {
     registered: LazyLock<Mutex<HashMap<i32, Vec<(usize, bool)>>>>,
 }
 
+fn init_completed() -> Mutex<HashMap<u64, (i32, Vec<u8>)>> {
+    Mutex::new("steam.completed", HashMap::new())
+}
+
+fn init_result_objs() -> Mutex<HashMap<u64, usize>> {
+    Mutex::new("steam.result_objs", HashMap::new())
+}
+
+fn init_outstanding() -> Mutex<HashMap<i32, Vec<u8>>> {
+    Mutex::new("steam.outstanding", HashMap::new())
+}
+
+fn init_registered() -> Mutex<HashMap<i32, Vec<(usize, bool)>>> {
+    Mutex::new("steam.registered", HashMap::new())
+}
+
 impl SteamCallbackState {
     const fn new() -> Self {
         Self {
@@ -189,11 +205,11 @@ impl SteamCallbackState {
             watch_started: std::sync::Once::new(),
             logged_nested_manual: std::sync::Once::new(),
             logged_run_callbacks: std::sync::Once::new(),
-            inject: Mutex::new(VecDeque::new()),
-            completed: LazyLock::new(Mutex::default),
-            result_objs: LazyLock::new(Mutex::default),
-            outstanding: LazyLock::new(Mutex::default),
-            registered: LazyLock::new(Mutex::default),
+            inject: Mutex::new("steam.inject", VecDeque::new()),
+            completed: LazyLock::new(init_completed),
+            result_objs: LazyLock::new(init_result_objs),
+            outstanding: LazyLock::new(init_outstanding),
+            registered: LazyLock::new(init_registered),
         }
     }
 
@@ -1692,7 +1708,7 @@ mod tests {
     fn sdk_state_rejects_lower_level_acquisition() {
         use crate::sys::lock_order::{LockLevel, enter};
         let _g = lock_sdk(&STATE.registered, "steam.registered");
-        let _lower = enter(LockLevel::VideoInput, "test.video_input");
+        let _lower = enter(LockLevel::Window, "test.window");
     }
 
     #[test]

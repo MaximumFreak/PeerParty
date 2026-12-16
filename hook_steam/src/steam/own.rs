@@ -29,8 +29,6 @@
 //! methods here map the SteamID and call the real object's. Not covered: SteamIDs inside
 //! other structs those return. `PEERPARTY_SKIP=steamown` turns all of this off.
 
-#[cfg(test)]
-use peerparty_core::sync::Mutex;
 use peerparty_core::sync::{RwLock, traced};
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_char;
@@ -679,6 +677,7 @@ vmethod! {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use peerparty_core::sync::Mutex;
 
     /// The tests share the one mapping.
     static ONE: Mutex<()> = Mutex::new(());

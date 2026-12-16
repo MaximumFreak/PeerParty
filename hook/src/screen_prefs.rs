@@ -86,7 +86,7 @@ impl ScreenPrefsHooks {
 /// `Screen.SetResolution` internal-call wrapping.
 ///
 /// Lock discipline:
-/// - `told_missing` is a leaf traced mutex (`LockLevel::VideoInput`) acquired only briefly
+/// - `told_missing` is a leaf traced mutex (`LockLevel::Window`) acquired only briefly
 ///   to deduplicate missing-value logs; never hold it across registry or Win32 calls.
 /// - All one-shot log flags (`told_*`, `Relaxed`) and captured Unity function pointers
 ///   (`real_*`, `Acquire`/`Release`) are lock-free atomics.
@@ -320,7 +320,7 @@ fn missing_with(
     let first = {
         let mut told = lock_ordered(
             &STATE.told_missing,
-            LockLevel::VideoInput,
+            LockLevel::Window,
             "screen_prefs.told_missing",
         );
         told.len() < 8 && !told.contains(&name) && {

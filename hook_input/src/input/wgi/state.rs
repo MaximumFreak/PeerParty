@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering}
 
 use crate::sys::detour::DetourSlot;
 use peerparty_base::seqlock::SeqLock;
-use peerparty_base::sync::{Mutex, traced};
+use peerparty_base::sync::traced;
 use peerparty_protocol::input_shm::{InputSnapshot, VirtualPad};
 
 use super::super::release;
@@ -144,13 +144,13 @@ struct RawMetaEntry {
 }
 
 pub(super) struct RawMetaCache {
-    entries: Mutex<Vec<RawMetaEntry>>,
+    entries: traced::Mutex<Vec<RawMetaEntry>>,
 }
 
 impl RawMetaCache {
     pub(super) const fn new() -> Self {
         Self {
-            entries: Mutex::new(Vec::new()),
+            entries: traced::Mutex::new("input.wgi.raw_meta", Vec::new()),
         }
     }
 
@@ -243,7 +243,7 @@ pub(super) struct Learner {
     cached_gen: AtomicU32,
     cached_stamp: AtomicU64,
     cached_this: AtomicUsize,
-    learnt: Mutex<Option<(u64, usize, u32)>>,
+    learnt: traced::Mutex<Option<(u64, usize, u32)>>,
 }
 
 impl Learner {
@@ -253,7 +253,7 @@ impl Learner {
             cached_gen: AtomicU32::new(0),
             cached_stamp: AtomicU64::new(0),
             cached_this: AtomicUsize::new(0),
-            learnt: Mutex::new(None),
+            learnt: traced::Mutex::new("input.wgi.learner", None),
         }
     }
 
