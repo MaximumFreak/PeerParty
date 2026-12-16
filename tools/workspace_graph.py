@@ -40,6 +40,48 @@ HOOK_ROOT_FILES = (
 # core/hook CI jobs, though still tested in Linux CI and `cargo test --workspace`).
 LINUX_ONLY_MEMBERS = frozenset({"vk_layer"})
 
+# Static repo-relative paths watched by NON_CODE_RE, FULL_TRIGGER_RE, and cross-crate
+# rules in `compute_ci_plan`. Verified on disk by `tools/test_workspace_graph.py`.
+NON_CODE_FILES = (
+    ".github/PULL_REQUEST_TEMPLATE.md",
+    ".github/workflows/nightly.yml",
+    ".github/workflows/release.yml",
+    ".github/workflows/auto-merge.yml",
+    ".github/workflows/ci-image.yml",
+    "LICENSE",
+    ".gitignore",
+    ".git-blame-ignore-revs",
+)
+NON_CODE_DIRS = (
+    "docs",
+    ".github/ISSUE_TEMPLATE",
+    ".github/ci",
+)
+FULL_TRIGGER_FILES = (
+    "Cargo.toml",
+    "Cargo.lock",
+    "rust-toolchain.toml",
+    "launcher/build.rs",
+    "hook/build.rs",
+    ".github/workflows/ci.yml",
+)
+FULL_TRIGGER_DIRS = (
+    ".cargo",
+    "launcher/build_support",
+    ".github/actions",
+    "tools",
+    "vendor",
+)
+CROSS_CRATE_WATCH_DIRS = (
+    "core/tests",
+    "launcher/locales",
+    "docs/examples/patterns",
+    "docs/examples/rallyhere",
+)
+CROSS_CRATE_WATCH_FILES = (
+    "hook/src/invite/mod.rs",
+)
+
 # PR path filters matching `.github/workflows/ci.yml` behavior.
 NON_CODE_RE = re.compile(
     r"^(docs/|\.github/(ISSUE_TEMPLATE/|PULL_REQUEST_TEMPLATE\.md$|ci/|"

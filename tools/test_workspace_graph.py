@@ -3,10 +3,16 @@
 from __future__ import annotations
 
 import pathlib
+import sys
 import tempfile
 import textwrap
 import unittest
 
+_TOOLS_DIR = str(pathlib.Path(__file__).resolve().parent)
+if _TOOLS_DIR not in sys.path:
+    sys.path.insert(0, _TOOLS_DIR)
+
+import vk_shaders
 import workspace_graph as wg
 
 
@@ -52,6 +58,170 @@ class LiveWorkspaceTests(unittest.TestCase):
         self.assertTrue(any(f.startswith("vk_proto/src/") for f in files1))
         self.assertFalse(any(f.startswith("launcher/") for f in files1))
         self.assertFalse(any(f.startswith("vk_layer/") for f in files1))
+
+    def test_workspace_members_disk_and_classification_coverage(self) -> None:
+        g = wg.load_workspace()
+        root = g.root
+
+        # No duplicate workspace members in Cargo.toml.
+        self.assertEqual(len(g.members), len(set(g.members)))
+
+        # Every workspace member exists on disk with Cargo.toml and at least one .rs source file.
+        for member in g.members:
+            mdir = root / member
+            self.assertTrue(mdir.is_dir(), f"Workspace member directory missing: {member}")
+            self.assertTrue((mdir / "Cargo.toml").is_file(), f"Missing manifest: {member}/Cargo.toml")
+            src_dir = mdir / "src"
+            self.assertTrue(src_dir.is_dir(), f"Missing src/ directory: {member}/src")
+            self.assertTrue(
+                any(src_dir.rglob("*.rs")),
+                f"Workspace member has no .rs files under {member}/src",
+            )
+
+        # Every top-level crate directory on disk must be listed in [workspace].members.
+        disk_crates = sorted(
+            p.parent.relative_to(root).as_posix() for p in root.glob("*/Cargo.toml")
+        )
+        self.assertEqual(
+            sorted(set(disk_crates) - g.member_set),
+            [],
+            "Top-level crate directories missing from Cargo.toml [workspace].members",
+        )
+
+        # LINUX_ONLY_MEMBERS must not contain stale entries.
+        self.assertTrue(
+            wg.LINUX_ONLY_MEMBERS.issubset(g.member_set),
+            f"Stale LINUX_ONLY_MEMBERS entries: {sorted(wg.LINUX_ONLY_MEMBERS - g.member_set)}",
+        )
+
+        # Every workspace member must belong to exactly one classification bucket.
+        buckets = {
+            "hook_members": set(g.hook_members),
+            "launcher_members": set(g.launcher_members),
+            "shared_members": set(g.shared_members),
+            "linux_only_members": set(g.linux_only_members),
+        }
+        seen: set[str] = set()
+        for name, members in buckets.items():
+            overlap = seen & members
+            self.assertEqual(overlap, set(), f"Bucket {name} overlaps earlier buckets: {sorted(overlap)}")
+            seen |= members
+        self.assertEqual(seen, g.member_set, "Classification buckets do not cover all workspace members")
+
+        # Every hook* crate must feed hook_closure so hook DLL caching and x86 tests cover it.
+        self.assertEqual(
+            sorted(set(g.hook_members) - set(g.hook_closure)),
+            [],
+            "Hook crate(s) missing from hook_closure",
+        )
+
+        # Full CI plan must schedule every workspace member in at least one test job.
+        full_plan = wg.compute_ci_plan(
+            g, event_name="push", changed_files=None, pr_labels=set()
+        )
+        scheduled_full = (
+            set(full_plan["core_pkgs"])
+            | set(full_plan["hook_pkgs"])
+            | set(full_plan["launcher_pkgs"])
+            | set(full_plan["linux_pkgs"])
+        )
+        self.assertEqual(scheduled_full, set(g.pkgs_for(g.members)))
+
+        # Every workspace member must trigger a CI test job covering its package when modified.
+        for member in g.members:
+            sample_rs = next((root / member / "src").rglob("*.rs")).relative_to(root).as_posix()
+            plan = wg.compute_ci_plan(
+                g,
+                event_name="pull_request",
+                changed_files=[sample_rs],
+                pr_labels=set(),
+            )
+            scheduled = (
+                set(plan["core_pkgs"])
+                | set(plan["hook_pkgs"])
+                | set(plan["launcher_pkgs"])
+                | set(plan["linux_pkgs"])
+            )
+            self.assertIn(
+                g.pkg_name[member],
+                scheduled,
+                f"Editing {sample_rs} did not schedule CI tests for {member} ({g.pkg_name[member]})",
+            )
+
+    def test_workspace_graph_watched_paths_exist(self) -> None:
+        g = wg.load_workspace()
+        root = g.root
+
+        for rel in (
+            *wg.HOOK_ROOT_FILES,
+            *wg.FULL_TRIGGER_FILES,
+            *wg.NON_CODE_FILES,
+            *wg.CROSS_CRATE_WATCH_FILES,
+        ):
+            self.assertTrue((root / rel).is_file(), f"Watched file missing on disk: {rel}")
+
+        for rel in (
+            *wg.FULL_TRIGGER_DIRS,
+            *wg.NON_CODE_DIRS,
+            *wg.CROSS_CRATE_WATCH_DIRS,
+        ):
+            self.assertTrue((root / rel).is_dir(), f"Watched directory missing on disk: {rel}")
+
+        for rel in wg.FULL_TRIGGER_FILES:
+            self.assertRegex(rel, wg.FULL_TRIGGER_RE, f"FULL_TRIGGER_RE did not match {rel}")
+        for rel in wg.FULL_TRIGGER_DIRS:
+            sample = f"{rel}/sample.txt"
+            self.assertRegex(sample, wg.FULL_TRIGGER_RE, f"FULL_TRIGGER_RE did not match {sample}")
+
+        for rel in wg.NON_CODE_FILES:
+            self.assertRegex(rel, wg.NON_CODE_RE, f"NON_CODE_RE did not match {rel}")
+        for rel in wg.NON_CODE_DIRS:
+            sample = f"{rel}/sample.md"
+            self.assertRegex(sample, wg.NON_CODE_RE, f"NON_CODE_RE did not match {sample}")
+
+        # Verify each cross-crate watched path routes to its dependent workspace crate(s).
+        cross_cases = [
+            ("core/tests/sample.rs", "core_pkgs", g.pkg_name["core"]),
+            ("launcher/locales/en.txt", "launcher_pkgs", g.pkg_name["launcher_rt"]),
+            ("launcher/locales/en.txt", "launcher_pkgs", g.pkg_name["launcher"]),
+            ("docs/examples/patterns/sample.json", "hook_pkgs", g.pkg_name["hook_rt"]),
+            ("docs/examples/rallyhere/sample.json", "hook_pkgs", g.pkg_name["hook_rallyhere"]),
+            ("hook/src/invite/mod.rs", "launcher_pkgs", g.pkg_name["launcher"]),
+        ]
+        for changed, bucket, expected_pkg in cross_cases:
+            plan = wg.compute_ci_plan(
+                g, event_name="pull_request", changed_files=[changed], pr_labels=set()
+            )
+            self.assertIn(
+                expected_pkg,
+                plan[bucket],
+                f"Editing {changed} did not include {expected_pkg} in {bucket}",
+            )
+
+    def test_vk_shaders_paths_and_markers(self) -> None:
+        self.assertTrue(vk_shaders.GLSL.is_dir(), f"Missing GLSL dir: {vk_shaders.GLSL}")
+        self.assertTrue(vk_shaders.HOST_GLSL.is_dir(), f"Missing HOST_GLSL dir: {vk_shaders.HOST_GLSL}")
+
+        for target, glsl_dir, shaders in (
+            (vk_shaders.TARGET, vk_shaders.GLSL, vk_shaders.SHADERS),
+            (vk_shaders.HOST_TARGET, vk_shaders.HOST_GLSL, vk_shaders.HOST_SHADERS),
+        ):
+            self.assertTrue(target.is_file(), f"Missing shader target file: {target}")
+            text = target.read_text(encoding="utf-8")
+            begin = text.find(vk_shaders.BEGIN)
+            end = text.find(vk_shaders.END)
+            self.assertNotEqual(begin, -1, f"Missing BEGIN marker in {target}")
+            self.assertNotEqual(end, -1, f"Missing END marker in {target}")
+            self.assertLess(begin, end, f"BEGIN marker appears after END marker in {target}")
+            generated = text[begin:end]
+            for const_name, src_name, _ in shaders:
+                src_path = glsl_dir / src_name
+                self.assertTrue(src_path.is_file(), f"Missing shader source: {src_path}")
+                self.assertIn(
+                    f"pub const {const_name}:",
+                    generated,
+                    f"Missing generated constant {const_name} in {target}",
+                )
 
 
 class SyntheticWorkspaceTests(unittest.TestCase):

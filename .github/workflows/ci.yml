@@ -96,21 +96,55 @@ jobs:
 
           ws = tomllib.loads(pathlib.Path("Cargo.toml").read_text(encoding="utf-8"))
           members = ws.get("workspace", {}).get("members", [])
+          if not members:
+              sys.exit("Cargo.toml: empty [workspace].members")
+          if len(members) != len(set(members)):
+              dups = sorted({m for m in members if members.count(m) > 1})
+              sys.exit(f"Cargo.toml: duplicate workspace members: {', '.join(dups)}")
+
           for member in members:
-              manifest = pathlib.Path(member) / "Cargo.toml"
+              member_dir = pathlib.Path(member)
+              if not member_dir.is_dir():
+                  sys.exit(f"Cargo.toml: workspace member directory missing on disk: {member}")
+              manifest = member_dir / "Cargo.toml"
+              if not manifest.is_file():
+                  sys.exit(f"Cargo.toml: workspace member manifest missing on disk: {manifest}")
+              if not (member_dir / "src").is_dir():
+                  sys.exit(f"Cargo.toml: workspace member src/ directory missing on disk: {member}/src")
               text = manifest.read_text(encoding="utf-8")
               if not re.search(r"(?m)^license(\.workspace)?\s*=", text):
                   sys.exit(f"{manifest}: missing license field")
 
-          hook_src_dirs = sorted(
-              f"{m}/src" for m in members
-              if (m == "hook" or m.startswith("hook_")) and (pathlib.Path(m) / "src").is_dir()
+          disk_crates = sorted(
+              p.parent.as_posix() for p in pathlib.Path(".").glob("*/Cargo.toml")
           )
+          orphan_crates = sorted(set(disk_crates) - set(members))
+          if orphan_crates:
+              sys.exit(
+                  "Top-level crate directories missing from Cargo.toml [workspace].members:\n"
+                  + "\n".join(orphan_crates)
+              )
+
+          hook_members = sorted(m for m in members if m == "hook" or m.startswith("hook_"))
+          hook_src_dirs = [f"{m}/src" for m in hook_members]
           launcher_src_dirs = sorted(
-              f"{m}/src" for m in members
-              if (m == "launcher" or m.startswith("launcher_")) and (pathlib.Path(m) / "src").is_dir()
+              f"{m}/src" for m in members if m == "launcher" or m.startswith("launcher_")
           )
-          vk_src_dirs = ["vk_layer/src"] if pathlib.Path("vk_layer/src").is_dir() else []
+          vk_src_dirs = ["vk_layer/src"] if "vk_layer" in members else []
+          all_src_dirs = sorted(f"{m}/src" for m in members)
+
+          # Verify expected core/protocol/vk_proto/hook* crates are covered by the hygiene scans.
+          expected_scan_crates = {"base", "core", "protocol", "vk_proto", *hook_members}
+          missing_unwrap_coverage = sorted(
+              m for m in expected_scan_crates if f"{m}/src" not in all_src_dirs
+          )
+          if missing_unwrap_coverage:
+              sys.exit(
+                  "Workspace crates missing from brittle .unwrap() hygiene scan: "
+                  + ", ".join(missing_unwrap_coverage)
+              )
+          if "hook_rt/src" not in hook_src_dirs:
+              sys.exit("hook_rt/src missing from hook_src_dirs hygiene scan list")
 
           # Every production extern FFI entry point in hook*/src/ and vk_layer/src/ must be
           # wrapped in ffi_fn! (or explicitly allowlisted below with direct catch_unwind/catch_ffi)
@@ -120,6 +154,12 @@ jobs:
               ("hook/src/curl/mod.rs", "setopt"),
               ("hook/src/sys/swap.rs", "chained_get_proc"),
           }
+          for rel, fn_name in sorted(ffi_allowlist):
+              p = pathlib.Path(rel)
+              if not p.is_file():
+                  sys.exit(f"Stale ffi_allowlist path (file missing): {rel}")
+              if not re.search(rf"\bfn\s+{re.escape(fn_name)}\b", p.read_text(encoding="utf-8")):
+                  sys.exit(f"Stale ffi_allowlist symbol `{fn_name}` not found in {rel}")
           test_mod_re = re.compile(r"(?m)^\s*#\[cfg\(test\)\]\s*(?:#\[[^\]]*\]\s*)*mod\s+\w+")
           ffi_fn_prefix_re = re.compile(
               r"ffi_fn!\s*\{\s*(?:on_panic\s*=\s*[^;]+;\s*)?(?://[^\n]*\n\s*|#\[[^\]]*\]\s*)*\Z"
@@ -200,9 +240,6 @@ jobs:
               r"\.(?:get\s*\([^)\s][^)]*\)|(?:get_mut|remove|take|pop|as_mut|as_ref|min|max|first|last|get_key_value)\s*\([^)]*\))\s*\.unwrap\s*\("
           )
           brittle_unwraps = []
-          all_src_dirs = sorted(
-              f"{m}/src" for m in members if (pathlib.Path(m) / "src").is_dir()
-          )
           for root in all_src_dirs:
               for f in sorted(pathlib.Path(root).rglob("*.rs")):
                   rel = f.as_posix()
@@ -282,6 +319,12 @@ jobs:
           # reference env constants instead of raw "PEERPARTY_..." string literals
           # (compile-time env!()/option_env!() macros syntactically require literals).
           env_allowlist = {"protocol/src/env.rs", "core/src/env.rs"}
+          missing_env_allowlist = [rel for rel in sorted(env_allowlist) if not pathlib.Path(rel).is_file()]
+          if missing_env_allowlist:
+              sys.exit(
+                  "Stale env_allowlist paths (missing on disk): "
+                  + ", ".join(missing_env_allowlist)
+              )
           env_lit_re = re.compile(r'(?<!\benv!\()(?<!\boption_env!\()"PEERPARTY_[A-Z0-9_]+"')
           raw_env_lits = []
           for member in members:
