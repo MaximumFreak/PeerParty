@@ -33,12 +33,10 @@
 //! A copy that is alone on the screen (no split screen, or the other players left) gets
 //! the runtime's real answers.
 
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use retour::GenericDetour;
-
 use crate::log;
+use crate::sys::detour::DetourSlot;
 use crate::sys::pe::Export;
 
 /// `EVRInitError::VRInitError_Init_HmdNotFound`.
@@ -59,31 +57,31 @@ type XrGetProc = unsafe extern "system" fn(u64, *const u8, *mut usize) -> i32;
 /// returned in registers as a u64 is.
 type OvrDetect = unsafe extern "C" fn(i32) -> u64;
 
-/// Armed VR runtime detours (`OnceLock`, write-once during module attach, lock-free on read).
+/// Armed VR runtime detours (`DetourSlot`, write-once during module attach, lock-free on read).
 struct VrHooks {
-    hmd_present: OnceLock<GenericDetour<VrBool>>,
-    runtime_installed: OnceLock<GenericDetour<VrBool>>,
-    init: OnceLock<GenericDetour<VrInit>>,
-    init2: OnceLock<GenericDetour<VrInit2>>,
-    get_interface: OnceLock<GenericDetour<VrGetInterface>>,
-    xr_create: OnceLock<GenericDetour<XrCreateInstance>>,
-    xr_extensions: OnceLock<GenericDetour<XrEnumExtensions>>,
-    xr_get_proc: OnceLock<GenericDetour<XrGetProc>>,
-    ovr_detect: OnceLock<GenericDetour<OvrDetect>>,
+    hmd_present: DetourSlot<VrBool>,
+    runtime_installed: DetourSlot<VrBool>,
+    init: DetourSlot<VrInit>,
+    init2: DetourSlot<VrInit2>,
+    get_interface: DetourSlot<VrGetInterface>,
+    xr_create: DetourSlot<XrCreateInstance>,
+    xr_extensions: DetourSlot<XrEnumExtensions>,
+    xr_get_proc: DetourSlot<XrGetProc>,
+    ovr_detect: DetourSlot<OvrDetect>,
 }
 
 impl VrHooks {
     const fn new() -> Self {
         Self {
-            hmd_present: OnceLock::new(),
-            runtime_installed: OnceLock::new(),
-            init: OnceLock::new(),
-            init2: OnceLock::new(),
-            get_interface: OnceLock::new(),
-            xr_create: OnceLock::new(),
-            xr_extensions: OnceLock::new(),
-            xr_get_proc: OnceLock::new(),
-            ovr_detect: OnceLock::new(),
+            hmd_present: DetourSlot::new(),
+            runtime_installed: DetourSlot::new(),
+            init: DetourSlot::new(),
+            init2: DetourSlot::new(),
+            get_interface: DetourSlot::new(),
+            xr_create: DetourSlot::new(),
+            xr_extensions: DetourSlot::new(),
+            xr_get_proc: DetourSlot::new(),
+            ovr_detect: DetourSlot::new(),
         }
     }
 }
@@ -198,35 +196,29 @@ pub fn attach(full: &str, kind: Runtime, exports: &[Export]) {
             .unwrap_or(0)
     };
     let arm = |hooked: bool| usize::from(hooked);
-    use crate::sys::detour::arm_at;
     let n = match kind {
         Runtime::OpenVr => {
-            arm(arm_at(
-                &HOOKS.hmd_present,
+            arm(HOOKS.hmd_present.arm_at(
                 find("VR_IsHmdPresent"),
                 hmd_present as VrBool,
                 "vr",
                 "VR_IsHmdPresent",
-            )) + arm(arm_at(
-                &HOOKS.runtime_installed,
+            )) + arm(HOOKS.runtime_installed.arm_at(
                 find("VR_IsRuntimeInstalled"),
                 runtime_installed as VrBool,
                 "vr",
                 "VR_IsRuntimeInstalled",
-            )) + arm(arm_at(
-                &HOOKS.init,
+            )) + arm(HOOKS.init.arm_at(
                 find("VR_InitInternal"),
                 init as VrInit,
                 "vr",
                 "VR_InitInternal",
-            )) + arm(arm_at(
-                &HOOKS.init2,
+            )) + arm(HOOKS.init2.arm_at(
                 find("VR_InitInternal2"),
                 init2 as VrInit2,
                 "vr",
                 "VR_InitInternal2",
-            )) + arm(arm_at(
-                &HOOKS.get_interface,
+            )) + arm(HOOKS.get_interface.arm_at(
                 find("VR_GetGenericInterface"),
                 get_interface as VrGetInterface,
                 "vr",
@@ -234,28 +226,24 @@ pub fn attach(full: &str, kind: Runtime, exports: &[Export]) {
             ))
         }
         Runtime::OpenXr => {
-            arm(arm_at(
-                &HOOKS.xr_create,
+            arm(HOOKS.xr_create.arm_at(
                 find("xrCreateInstance"),
                 xr_create as XrCreateInstance,
                 "vr",
                 "xrCreateInstance",
-            )) + arm(arm_at(
-                &HOOKS.xr_extensions,
+            )) + arm(HOOKS.xr_extensions.arm_at(
                 find("xrEnumerateInstanceExtensionProperties"),
                 xr_extensions as XrEnumExtensions,
                 "vr",
                 "xrEnumerateInstanceExtensionProperties",
-            )) + arm(arm_at(
-                &HOOKS.xr_get_proc,
+            )) + arm(HOOKS.xr_get_proc.arm_at(
                 find("xrGetInstanceProcAddr"),
                 xr_get_proc as XrGetProc,
                 "vr",
                 "xrGetInstanceProcAddr",
             ))
         }
-        Runtime::LibOvr => arm(arm_at(
-            &HOOKS.ovr_detect,
+        Runtime::LibOvr => arm(HOOKS.ovr_detect.arm_at(
             find("ovr_Detect"),
             ovr_detect as OvrDetect,
             "vr",

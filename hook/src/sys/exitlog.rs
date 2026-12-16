@@ -5,24 +5,22 @@
 //! says where it came from. The exit also lets the network layer and a split-screen
 //! copy's Unreal settings (saves/screen_ini.rs) finish up.
 
-use std::sync::OnceLock;
-
-use retour::GenericDetour;
-
 use crate::log;
+use crate::sys::detour::DetourSlot;
+use crate::sys::win::LastErrorGuard;
 
 type Terminate = unsafe extern "system" fn(usize, u32) -> i32;
 
 struct ExitLogHooks {
-    exit: OnceLock<GenericDetour<unsafe extern "system" fn(u32)>>,
-    terminate: OnceLock<GenericDetour<Terminate>>,
+    exit: DetourSlot<unsafe extern "system" fn(u32)>,
+    terminate: DetourSlot<Terminate>,
 }
 
 impl ExitLogHooks {
     const fn new() -> Self {
         Self {
-            exit: OnceLock::new(),
-            terminate: OnceLock::new(),
+            exit: DetourSlot::new(),
+            terminate: DetourSlot::new(),
         }
     }
 }
@@ -54,13 +52,11 @@ pub fn attach(kernelbase: &[crate::sys::pe::Export]) -> usize {
     n
 }
 
-fn arm<T>(cell: &OnceLock<GenericDetour<T>>, target: T, detour: T) -> usize
+fn arm<T>(cell: &DetourSlot<T>, target: T, detour: T) -> usize
 where
     T: retour::Function + Copy + Send + Sync + 'static,
 {
-    usize::from(crate::sys::detour::arm(
-        cell, target, detour, "exitlog:", "exit",
-    ))
+    usize::from(cell.arm(target, detour, "exitlog:", "exit"))
 }
 
 /// "module+offset" for each return address on the caller's stack.
@@ -109,20 +105,23 @@ crate::sys::ffi::ffi_fn! {
         }
         crate::net::on_exit();
         crate::saves::screen_ini::on_exit();
-        unsafe { HOOKS.exit.get().unwrap().call(code) }
+        HOOKS.exit.call_or((), |h| unsafe { h.call(code) });
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn terminate_hook(process: usize, code: u32) -> i32 {
-        let me = process == usize::MAX || unsafe { windows_sys::Win32::System::Threading::GetProcessId(process as _) } == std::process::id();
-        if me && code != 0 {
-            log!("exit: the process terminates itself with code {code} ({code:#x}); called from {}", stack());
+        {
+            let _err = LastErrorGuard::new();
+            let me = process == usize::MAX || unsafe { windows_sys::Win32::System::Threading::GetProcessId(process as _) } == std::process::id();
+            if me && code != 0 {
+                log!("exit: the process terminates itself with code {code} ({code:#x}); called from {}", stack());
+            }
+            if me {
+                crate::net::on_exit();
+                crate::saves::screen_ini::on_exit();
+            }
         }
-        if me {
-            crate::net::on_exit();
-            crate::saves::screen_ini::on_exit();
-        }
-        unsafe { HOOKS.terminate.get().unwrap().call(process, code) }
+        HOOKS.terminate.call_or(0, |h| unsafe { h.call(process, code) })
     }
 }

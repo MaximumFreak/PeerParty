@@ -27,9 +27,8 @@ fn after_wait(handles: &[usize]) {
     if handles.is_empty() || !PENDING.handles_may_match(handles) {
         return;
     }
-    let err = unsafe { windows_sys::Win32::Foundation::GetLastError() };
+    let _err = crate::sys::win::LastErrorGuard::new();
     PENDING.completed_by_events(handles);
-    unsafe { windows_sys::Win32::Foundation::SetLastError(err) };
 }
 
 crate::sys::ffi::ffi_fn! {

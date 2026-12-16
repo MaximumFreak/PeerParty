@@ -13,12 +13,12 @@
 //! at the message being handled.
 
 use peerparty_core::sync::traced::Mutex;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use retour::GenericDetour;
-
 use crate::log;
+use crate::sys::detour::DetourSlot;
+use crate::sys::lock_order::{LockLevel, lock_ordered};
+use crate::sys::win::LastErrorGuard;
 
 /// The pointer's id: the system mouse's own.
 pub const MOUSE_ID: u32 = 1;
@@ -248,7 +248,7 @@ static STATE: PointerState = PointerState::new();
 
 /// The game window is about to handle a pointer message made with pointer `p`.
 pub fn show(p: Pointer) {
-    *STATE.shown.lock() = p;
+    *lock_ordered(&STATE.shown, LockLevel::VideoInput, "pointer.shown") = p;
 }
 
 /// Mouse message `m` the game window `h` got as the pointer messages it stands for
@@ -272,7 +272,13 @@ pub fn convert(
         unsafe { windows_sys::Win32::Graphics::Gdi::ClientToScreen(h, &mut pt) };
     }
     STATE.target.store(h as usize, Ordering::Relaxed);
-    translate(&mut STATE.pointer.lock(), m, w, pt.x, pt.y)
+    translate(
+        &mut lock_ordered(&STATE.pointer, LockLevel::VideoInput, "pointer.pointer"),
+        m,
+        w,
+        pt.x,
+        pt.y,
+    )
 }
 
 /// Win32 `POINTER_INFO`.
@@ -310,31 +316,31 @@ type GetOther = unsafe extern "system" fn(u32, *mut u8) -> i32;
 type Enable = unsafe extern "system" fn(i32) -> i32;
 type IsOn = unsafe extern "system" fn() -> i32;
 
-/// Armed `user32` pointer API detours (`OnceLock`, write-once during `arm`, lock-free on read).
+/// Armed `user32` pointer API detours (`DetourSlot`, write-once during `arm`, lock-free on read).
 struct PointerHooks {
-    get_info: OnceLock<GenericDetour<GetInfo>>,
-    get_frame: OnceLock<GenericDetour<GetMany>>,
-    get_history: OnceLock<GenericDetour<GetMany>>,
-    get_cursor_id: OnceLock<GenericDetour<GetCursorId>>,
-    get_type: OnceLock<GenericDetour<GetType>>,
-    get_pen: OnceLock<GenericDetour<GetOther>>,
-    get_touch: OnceLock<GenericDetour<GetOther>>,
-    enable: OnceLock<GenericDetour<Enable>>,
-    is_on: OnceLock<GenericDetour<IsOn>>,
+    get_info: DetourSlot<GetInfo>,
+    get_frame: DetourSlot<GetMany>,
+    get_history: DetourSlot<GetMany>,
+    get_cursor_id: DetourSlot<GetCursorId>,
+    get_type: DetourSlot<GetType>,
+    get_pen: DetourSlot<GetOther>,
+    get_touch: DetourSlot<GetOther>,
+    enable: DetourSlot<Enable>,
+    is_on: DetourSlot<IsOn>,
 }
 
 impl PointerHooks {
     const fn new() -> Self {
         Self {
-            get_info: OnceLock::new(),
-            get_frame: OnceLock::new(),
-            get_history: OnceLock::new(),
-            get_cursor_id: OnceLock::new(),
-            get_type: OnceLock::new(),
-            get_pen: OnceLock::new(),
-            get_touch: OnceLock::new(),
-            enable: OnceLock::new(),
-            is_on: OnceLock::new(),
+            get_info: DetourSlot::new(),
+            get_frame: DetourSlot::new(),
+            get_history: DetourSlot::new(),
+            get_cursor_id: DetourSlot::new(),
+            get_type: DetourSlot::new(),
+            get_pen: DetourSlot::new(),
+            get_touch: DetourSlot::new(),
+            enable: DetourSlot::new(),
+            is_on: DetourSlot::new(),
         }
     }
 }
@@ -346,6 +352,7 @@ crate::sys::ffi::ffi_fn! {
     /// has them, and gets them made from the forwarded mouse.
     unsafe extern "system" fn enable(on: i32) -> i32 {
         if crate::window::focus_spoofed() {
+            let _err = LastErrorGuard::new();
             let was = STATE.on.swap(on != 0, Ordering::Relaxed);
             if on != 0 && !was {
                 log!("window: the game takes the mouse as pointer messages: the session's forwarded mouse reaches it as those");
@@ -354,7 +361,7 @@ crate::sys::ffi::ffi_fn! {
             }
             return 1;
         }
-        HOOKS.enable.get().map_or(0, |h| unsafe { h.call(on) })
+        HOOKS.enable.call_or(0, |h| unsafe { h.call(on) })
     }
 }
 
@@ -363,13 +370,13 @@ crate::sys::ffi::ffi_fn! {
         if crate::window::focus_spoofed() {
             return i32::from(on());
         }
-        HOOKS.is_on.get().map_or(0, |h| unsafe { h.call() })
+        HOOKS.is_on.call_or(0, |h| unsafe { h.call() })
     }
 }
 
 /// The mouse pointer's `POINTER_INFO` as the message being handled has it.
 fn info_now() -> PointerInfo {
-    let p = *STATE.shown.lock();
+    let p = *lock_ordered(&STATE.shown, LockLevel::VideoInput, "pointer.shown");
     let mut count = 0i64;
     unsafe { QueryPerformanceCounter(&mut count) };
     // HIMETRIC: hundredths of a millimetre, at 96 pixels to the inch.
@@ -491,7 +498,13 @@ pub fn arm(src: &crate::sys::detour::Source) -> usize {
     let mut n = 0;
     macro_rules! one {
         ($cell:expr, $sym:literal, $ty:ty, $detour:expr) => {
-            n += crate::sys::detour::arm_from(src, &$cell, $sym, $detour as $ty, "window");
+            n += crate::sys::detour::arm_from(
+                src,
+                $cell.as_once_lock(),
+                $sym,
+                $detour as $ty,
+                "window",
+            );
         };
     }
     one!(HOOKS.enable, c"EnableMouseInPointer", Enable, enable);

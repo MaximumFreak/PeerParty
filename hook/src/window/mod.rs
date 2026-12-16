@@ -6,13 +6,12 @@
 //! single-instance play), hooks either stay uninstalled or pass straight through after
 //! a single atomic flag check.
 
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::{Mutex, traced};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Once, OnceLock};
 use std::time::{Duration, Instant};
 
 use peerparty_protocol::session::{InstanceSpec, PaneRect};
-use retour::GenericDetour;
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -25,8 +24,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::log;
+use crate::sys::detour::DetourSlot;
+use crate::sys::lock_order::{LockLevel, lock_ordered};
 use crate::sys::pe::Export;
-use crate::sys::win::{proc_addr, wide};
+use crate::sys::win::{LastErrorGuard, proc_addr, wide};
 
 mod device;
 mod display;
@@ -173,7 +174,7 @@ const RIDEV_EXINPUTSINK: u32 = 0x0000_1000;
 
 macro_rules! detours {
     ($($name:ident : $ty:ty;)*) => {
-        $(static $name: OnceLock<GenericDetour<$ty>> = OnceLock::new();)*
+        $(static $name: DetourSlot<$ty> = DetourSlot::new();)*
     };
 }
 
@@ -291,16 +292,16 @@ pub(super) struct WindowState {
     /// Top-level windows contained at creation (`contain_created`), so a real game window
     /// created after an earlier hidden helper window takes over `primary_hwnd` as soon as it
     /// is configured, shown, or brought to the foreground (before its first rendered frame).
-    contained_at_create: Mutex<Vec<usize>>,
+    contained_at_create: traced::Mutex<Vec<usize>>,
     /// Every focus-wrapped game window, until it is destroyed (`WM_NCDESTROY`).
-    wrapped: Mutex<Vec<focus::Wrapped>>,
+    wrapped: traced::Mutex<Vec<focus::Wrapped>>,
     /// HWNDs that registered `RIDEV_DEVNOTIFY` for HID gamepads/joysticks via
     /// `RegisterRawInputDevices`, so `notify_devices_changed` can synthesize
     /// `WM_INPUT_DEVICE_CHANGE` (`GIDC_ARRIVAL` / `GIDC_REMOVAL`).
-    pub(super) raw_devnotify_hwnds: Mutex<Vec<usize>>,
+    pub(super) raw_devnotify_hwnds: traced::Mutex<Vec<usize>>,
     /// Worker-thread channel delivering pointer-carrying `WM_DEVICECHANGE` messages.
     devnotify_tx: OnceLock<Option<Mutex<std::sync::mpsc::Sender<device::DeviceNotifyJob>>>>,
-    pub(super) spec: Mutex<Option<InstanceSpec>>,
+    pub(super) spec: traced::Mutex<Option<InstanceSpec>>,
 }
 
 impl WindowState {
@@ -319,11 +320,11 @@ impl WindowState {
             focus_spoof: AtomicBool::new(false),
             primary_hwnd: AtomicUsize::new(0),
             primary_drawn: AtomicBool::new(false),
-            contained_at_create: Mutex::new(Vec::new()),
-            wrapped: Mutex::new(Vec::new()),
-            raw_devnotify_hwnds: Mutex::new(Vec::new()),
+            contained_at_create: traced::Mutex::new("window.contained_at_create", Vec::new()),
+            wrapped: traced::Mutex::new("window.wrapped", Vec::new()),
+            raw_devnotify_hwnds: traced::Mutex::new("window.raw_devnotify_hwnds", Vec::new()),
             devnotify_tx: OnceLock::new(),
-            spec: Mutex::new(None),
+            spec: traced::Mutex::new("window.spec", None),
         }
     }
 
@@ -418,7 +419,9 @@ pub fn session_slot() -> Option<u32> {
     if !STATE.focus_spoof.load(Ordering::Relaxed) {
         return None;
     }
-    crate::sys::lock(&STATE.spec).as_ref().map(|s| s.slot)
+    lock_ordered(&STATE.spec, LockLevel::VideoInput, "window.spec")
+        .as_ref()
+        .map(|s| s.slot)
 }
 
 /// Whether this copy is told it has the focus while another has it (a split-screen
@@ -430,7 +433,7 @@ pub fn focus_spoofed() -> bool {
 /// Whether this copy's `InstanceSpec` says the session's window draws its frames itself
 /// (video/capture.rs).
 pub fn compositor_capture() -> bool {
-    crate::sys::lock(&STATE.spec)
+    lock_ordered(&STATE.spec, LockLevel::VideoInput, "window.spec")
         .as_ref()
         .is_some_and(|s| s.compositor_capture)
 }
@@ -445,7 +448,7 @@ pub fn virtual_size() -> Option<(u32, u32)> {
     if !STATE.viewport_active.load(Ordering::Relaxed) {
         return None;
     }
-    let guard = crate::sys::lock(&STATE.spec);
+    let guard = lock_ordered(&STATE.spec, LockLevel::VideoInput, "window.spec");
     guard.as_ref().and_then(viewport_of)
 }
 
@@ -494,8 +497,18 @@ fn forget_window(hwnd: usize) {
             c.set(0);
         }
     });
-    crate::sys::lock(&STATE.contained_at_create).retain(|&x| x != hwnd);
-    STATE.raw_devnotify_hwnds.lock().retain(|&x| x != hwnd);
+    lock_ordered(
+        &STATE.contained_at_create,
+        LockLevel::VideoInput,
+        "window.contained_at_create",
+    )
+    .retain(|&x| x != hwnd);
+    lock_ordered(
+        &STATE.raw_devnotify_hwnds,
+        LockLevel::VideoInput,
+        "window.raw_devnotify_hwnds",
+    )
+    .retain(|&x| x != hwnd);
     if STATE
         .primary_hwnd
         .compare_exchange(hwnd, 0, Ordering::Relaxed, Ordering::Relaxed)
@@ -561,7 +574,7 @@ fn apply_spec(spec: InstanceSpec) {
     let spoof = spec.focus_spoof;
     let id = spec.id.0;
     let slot = spec.slot;
-    *crate::sys::lock(&STATE.spec) = Some(spec);
+    *lock_ordered(&STATE.spec, LockLevel::VideoInput, "window.spec") = Some(spec);
     STATE.viewport_active.store(vp.is_some(), Ordering::Release);
     STATE.focus_spoof.store(spoof, Ordering::Release);
     log!("window: instance {id} (slot {slot}) viewport={vp:?} focus_spoof={spoof}");
@@ -637,7 +650,13 @@ fn arm_user32(src: &crate::sys::detour::Source) -> usize {
     let mut n = 0;
     macro_rules! one {
         ($cell:expr, $sym:literal, $ty:ty, $detour:ident) => {
-            n += crate::sys::detour::arm_from(src, &$cell, $sym, $detour as $ty, "window");
+            n += crate::sys::detour::arm_from(
+                src,
+                $cell.as_once_lock(),
+                $sym,
+                $detour as $ty,
+                "window",
+            );
         };
     }
     one!(
@@ -985,7 +1004,11 @@ fn record_contained_created(hwnd: usize) {
     if hwnd == 0 {
         return;
     }
-    let mut list = crate::sys::lock(&STATE.contained_at_create);
+    let mut list = lock_ordered(
+        &STATE.contained_at_create,
+        LockLevel::VideoInput,
+        "window.contained_at_create",
+    );
     if list.contains(&hwnd) {
         return;
     }
@@ -1008,7 +1031,13 @@ fn maybe_promote_contained(h: isize) {
     {
         return;
     }
-    if !crate::sys::lock(&STATE.contained_at_create).contains(&hwnd) {
+    if !lock_ordered(
+        &STATE.contained_at_create,
+        LockLevel::VideoInput,
+        "window.contained_at_create",
+    )
+    .contains(&hwnd)
+    {
         return;
     }
     let cur = live_primary() as usize;

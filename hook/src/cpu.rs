@@ -11,14 +11,13 @@
 //! than the machine's logical processor count.
 
 use std::ffi::{CStr, c_void};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use retour::GenericDetour;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 
 use crate::log;
-use crate::sys::win::{proc_addr, wide};
+use crate::sys::detour::{Armed, DetourSlot};
+use crate::sys::win::{LastErrorGuard, proc_addr, wide};
 
 /// Win32 `SYSTEM_INFO` (exact ABI layout on both x86 and x64).
 #[repr(C)]
@@ -100,17 +99,16 @@ const EX_HEADER_SIZE: usize = 8;
 
 /// Consolidated runtime state for logical CPU count clamping hooks.
 ///
-/// Lock discipline: completely lock-free (`Atomic*` + `OnceLock` detours) so kernel
+/// Lock discipline: completely lock-free (`Atomic*` + `DetourSlot` detours) so kernel
 /// info queries never block or re-enter a mutex.
 struct CpuState {
     cap: AtomicU32,
     logged: AtomicBool,
-    get_system_info: OnceLock<GenericDetour<GetSystemInfoFn>>,
-    get_native_system_info: OnceLock<GenericDetour<GetSystemInfoFn>>,
-    get_active_processor_count: OnceLock<GenericDetour<GetActiveProcessorCountFn>>,
-    get_logical_processor_information: OnceLock<GenericDetour<GetLogicalProcessorInformationFn>>,
-    get_logical_processor_information_ex:
-        OnceLock<GenericDetour<GetLogicalProcessorInformationExFn>>,
+    get_system_info: DetourSlot<GetSystemInfoFn>,
+    get_native_system_info: DetourSlot<GetSystemInfoFn>,
+    get_active_processor_count: DetourSlot<GetActiveProcessorCountFn>,
+    get_logical_processor_information: DetourSlot<GetLogicalProcessorInformationFn>,
+    get_logical_processor_information_ex: DetourSlot<GetLogicalProcessorInformationExFn>,
 }
 
 impl CpuState {
@@ -118,11 +116,11 @@ impl CpuState {
         Self {
             cap: AtomicU32::new(0),
             logged: AtomicBool::new(false),
-            get_system_info: OnceLock::new(),
-            get_native_system_info: OnceLock::new(),
-            get_active_processor_count: OnceLock::new(),
-            get_logical_processor_information: OnceLock::new(),
-            get_logical_processor_information_ex: OnceLock::new(),
+            get_system_info: DetourSlot::new(),
+            get_native_system_info: DetourSlot::new(),
+            get_active_processor_count: DetourSlot::new(),
+            get_logical_processor_information: DetourSlot::new(),
+            get_logical_processor_information_ex: DetourSlot::new(),
         }
     }
 }
@@ -148,75 +146,60 @@ pub fn init_from_env() {
     }
     STATE.cap.store(cap, Ordering::Release);
     let mut hooked = 0usize;
-    if let Some(addr) = resolve_kernel(c"GetSystemInfo") {
-        let target: GetSystemInfoFn = unsafe { std::mem::transmute(addr) };
-        if crate::sys::detour::try_arm(
-            &STATE.get_system_info,
-            target,
+    if let Some(addr) = resolve_kernel(c"GetSystemInfo")
+        && STATE.get_system_info.try_arm_at(
+            addr,
             get_system_info_hook as GetSystemInfoFn,
             "cpu",
             "GetSystemInfo",
             true,
-        ) == crate::sys::detour::Armed::Hooked
-        {
-            hooked += 1;
-        }
+        ) == Armed::Hooked
+    {
+        hooked += 1;
     }
-    if let Some(addr) = resolve_kernel(c"GetNativeSystemInfo") {
-        let target: GetSystemInfoFn = unsafe { std::mem::transmute(addr) };
-        if crate::sys::detour::try_arm(
-            &STATE.get_native_system_info,
-            target,
+    if let Some(addr) = resolve_kernel(c"GetNativeSystemInfo")
+        && STATE.get_native_system_info.try_arm_at(
+            addr,
             get_native_system_info_hook as GetSystemInfoFn,
             "cpu",
             "GetNativeSystemInfo",
             true,
-        ) == crate::sys::detour::Armed::Hooked
-        {
-            hooked += 1;
-        }
+        ) == Armed::Hooked
+    {
+        hooked += 1;
     }
-    if let Some(addr) = resolve_kernel(c"GetActiveProcessorCount") {
-        let target: GetActiveProcessorCountFn = unsafe { std::mem::transmute(addr) };
-        if crate::sys::detour::try_arm(
-            &STATE.get_active_processor_count,
-            target,
+    if let Some(addr) = resolve_kernel(c"GetActiveProcessorCount")
+        && STATE.get_active_processor_count.try_arm_at(
+            addr,
             get_active_processor_count_hook as GetActiveProcessorCountFn,
             "cpu",
             "GetActiveProcessorCount",
             true,
-        ) == crate::sys::detour::Armed::Hooked
-        {
-            hooked += 1;
-        }
+        ) == Armed::Hooked
+    {
+        hooked += 1;
     }
-    if let Some(addr) = resolve_kernel(c"GetLogicalProcessorInformation") {
-        let target: GetLogicalProcessorInformationFn = unsafe { std::mem::transmute(addr) };
-        if crate::sys::detour::try_arm(
-            &STATE.get_logical_processor_information,
-            target,
+    if let Some(addr) = resolve_kernel(c"GetLogicalProcessorInformation")
+        && STATE.get_logical_processor_information.try_arm_at(
+            addr,
             get_logical_processor_information_hook as GetLogicalProcessorInformationFn,
             "cpu",
             "GetLogicalProcessorInformation",
             true,
-        ) == crate::sys::detour::Armed::Hooked
-        {
-            hooked += 1;
-        }
+        ) == Armed::Hooked
+    {
+        hooked += 1;
     }
-    if let Some(addr) = resolve_kernel(c"GetLogicalProcessorInformationEx") {
-        let target: GetLogicalProcessorInformationExFn = unsafe { std::mem::transmute(addr) };
-        if crate::sys::detour::try_arm(
-            &STATE.get_logical_processor_information_ex,
-            target,
+    if let Some(addr) = resolve_kernel(c"GetLogicalProcessorInformationEx")
+        && STATE.get_logical_processor_information_ex.try_arm_at(
+            addr,
             get_logical_processor_information_ex_hook as GetLogicalProcessorInformationExFn,
             "cpu",
             "GetLogicalProcessorInformationEx",
             true,
-        ) == crate::sys::detour::Armed::Hooked
-        {
-            hooked += 1;
-        }
+        ) == Armed::Hooked
+    {
+        hooked += 1;
     }
     if hooked > 0 {
         log!(
@@ -711,6 +694,7 @@ crate::sys::ffi::ffi_fn! {
             let before = unsafe { (*info).number_of_processors };
             clamp_system_info(unsafe { &mut *info }, cap);
             if before > cap && !STATE.logged.swap(true, Ordering::Relaxed) {
+                let _err = LastErrorGuard::new();
                 log!("cpu: clamped reported processor count {before} -> {cap}");
             }
         }

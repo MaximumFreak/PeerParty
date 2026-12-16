@@ -39,11 +39,9 @@ use std::ffi::CString;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{LazyLock, OnceLock};
 
-use retour::GenericDetour;
-
 use crate::config::hooks::{Function, ModuleHooks};
 use crate::log;
-use crate::sys::detour::Armed;
+use crate::sys::detour::{Armed, DetourSlot};
 use crate::sys::pe::Export;
 use crate::sys::scan::{self, Found};
 
@@ -98,18 +96,18 @@ enum Kind {
 /// One curl in the process: its hooks, each calling the original through its own slot.
 struct Copy {
     what: OnceLock<(Kind, String)>,
-    setopt: OnceLock<GenericDetour<SetOpt>>,
-    cleanup: OnceLock<GenericDetour<Cleanup>>,
-    reset: OnceLock<GenericDetour<Cleanup>>,
+    setopt: DetourSlot<SetOpt>,
+    cleanup: DetourSlot<Cleanup>,
+    reset: DetourSlot<Cleanup>,
 }
 
 impl Copy {
     const fn new() -> Copy {
         Copy {
             what: OnceLock::new(),
-            setopt: OnceLock::new(),
-            cleanup: OnceLock::new(),
-            reset: OnceLock::new(),
+            setopt: DetourSlot::new(),
+            cleanup: DetourSlot::new(),
+            reset: DetourSlot::new(),
         }
     }
 
@@ -278,7 +276,7 @@ pub fn xcurl_traced() -> bool {
     STATE
         .copies
         .iter()
-        .any(|c| c.kind() == Some(Kind::XCurl) && c.setopt.get().is_some())
+        .any(|c| c.kind() == Some(Kind::XCurl) && c.setopt.is_armed())
 }
 
 fn export(exports: &[Export], name: &str) -> usize {
@@ -458,16 +456,8 @@ fn install(
     }
     let copy = &STATE.copies[i];
     let _ = copy.what.set((kind, module.to_string()));
-    let arm = |slot: &OnceLock<GenericDetour<Cleanup>>, at: usize, detour: Cleanup, label: &str| {
-        at != 0
-            && crate::sys::detour::try_arm(
-                slot,
-                unsafe { std::mem::transmute::<usize, Cleanup>(at) },
-                detour,
-                "curl",
-                label,
-                late,
-            ) == Armed::Hooked
+    let arm = |slot: &DetourSlot<Cleanup>, at: usize, detour: Cleanup, label: &str| {
+        slot.try_arm_at(at, detour, "curl", label, late) == Armed::Hooked
     };
     // Cleanup and reset first: by the time setopt notes a handle, its end is seen too.
     if !arm(&copy.cleanup, cleanup, CLEANUPS[i], "curl_easy_cleanup") {
@@ -476,16 +466,10 @@ fn install(
         return 0;
     }
     let mut n = 1 + usize::from(arm(&copy.reset, reset, RESETS[i], "curl_easy_reset"));
-    let target: SetOpt = unsafe { std::mem::transmute::<usize, SetOpt>(setopt) };
     n += usize::from(
-        crate::sys::detour::try_arm(
-            &copy.setopt,
-            target,
-            SETOPTS[i],
-            "curl",
-            "curl_easy_setopt",
-            late,
-        ) == Armed::Hooked,
+        copy.setopt
+            .try_arm_at(setopt, SETOPTS[i], "curl", "curl_easy_setopt", late)
+            == Armed::Hooked,
     );
     let what = match kind {
         Kind::XCurl => "its calls are traced",

@@ -4,13 +4,8 @@
 //! device reads) need to observe completed overlapped I/O without importing each other.
 //! Hooking the two kernelbase entry points once here keeps the dependency graph acyclic.
 
-use std::sync::OnceLock;
-
-use retour::GenericDetour;
-
-use crate::log;
-use crate::sys::hook::with_lock;
-use crate::sys::win::{proc_addr, wide};
+use crate::sys::detour::{Armed, DetourSlot};
+use crate::sys::win::{LastErrorGuard, proc_addr, wide};
 
 fn module(name: &str) -> Option<windows_sys::Win32::Foundation::HMODULE> {
     let m =
@@ -24,15 +19,15 @@ type GetResultEx = unsafe extern "system" fn(usize, *mut Overlapped, *mut u32, u
 pub use crate::sys::win::Overlapped;
 
 struct OverlappedHooks {
-    result: OnceLock<GenericDetour<GetResult>>,
-    result_ex: OnceLock<GenericDetour<GetResultEx>>,
+    result: DetourSlot<GetResult>,
+    result_ex: DetourSlot<GetResultEx>,
 }
 
 impl OverlappedHooks {
     const fn new() -> Self {
         Self {
-            result: OnceLock::new(),
-            result_ex: OnceLock::new(),
+            result: DetourSlot::new(),
+            result_ex: DetourSlot::new(),
         }
     }
 }
@@ -47,65 +42,42 @@ pub fn install() -> usize {
     };
     let mut n = 0;
     if let Some(a) = proc_addr(kb, c"GetOverlappedResult") {
-        n += arm(
-            &HOOKS.result,
-            a,
-            get_result as GetResult,
-            "GetOverlappedResult",
+        n += usize::from(
+            HOOKS.result.try_arm_at(
+                a,
+                get_result as GetResult,
+                "overlapped",
+                "GetOverlappedResult",
+                true,
+            ) == Armed::Hooked,
         );
     }
     if let Some(a) = proc_addr(kb, c"GetOverlappedResultEx") {
-        n += arm(
-            &HOOKS.result_ex,
-            a,
-            get_result_ex as GetResultEx,
-            "GetOverlappedResultEx",
+        n += usize::from(
+            HOOKS.result_ex.try_arm_at(
+                a,
+                get_result_ex as GetResultEx,
+                "overlapped",
+                "GetOverlappedResultEx",
+                true,
+            ) == Armed::Hooked,
         );
     }
     n
-}
-
-fn arm<T: retour::Function + Copy>(
-    cell: &OnceLock<GenericDetour<T>>,
-    addr: usize,
-    detour: T,
-    label: &str,
-) -> usize {
-    with_lock(|| {
-        if cell.get().is_some() {
-            return 0;
-        }
-        let target: T = unsafe { T::from_ptr(addr as *const ()) };
-        match unsafe { GenericDetour::new(target, detour) } {
-            Ok(h) => {
-                let _ = cell.set(h);
-                usize::from(
-                    crate::sys::hook::frozen(addr, || unsafe { cell.get().unwrap().enable() })
-                        .is_ok(),
-                )
-            }
-            Err(e) => {
-                log!("overlapped {label} not hooked: {e}");
-                0
-            }
-        }
-    })
 }
 
 /// Hands a completed (or failed) result to its watchers, the call's last error kept: a
 /// game reads it after a failure (ERROR_IO_INCOMPLETE, ERROR_OPERATION_ABORTED), and what
 /// the watchers call may set another.
 fn dispatch(h: usize, ol: *mut Overlapped, n: *mut u32, ok: bool) {
-    use windows_sys::Win32::Foundation::{GetLastError, SetLastError};
-    let error = unsafe { GetLastError() };
+    let _err = LastErrorGuard::new();
     crate::net::ipfwd::overlapped_result(ol as usize, ok);
     crate::input::hid::on_overlapped_result(h, ol, n, ok);
-    unsafe { SetLastError(error) };
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_result(h: usize, ol: *mut Overlapped, n: *mut u32, wait: i32) -> i32 {
-        let ok = unsafe { HOOKS.result.get().unwrap().call(h, ol, n, wait) };
+        let ok = HOOKS.result.call_or(0, |hook| unsafe { hook.call(h, ol, n, wait) });
         dispatch(h, ol, n, ok != 0);
         ok
     }
@@ -113,7 +85,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_result_ex(h: usize, ol: *mut Overlapped, n: *mut u32, ms: u32, alertable: i32) -> i32 {
-        let ok = unsafe { HOOKS.result_ex.get().unwrap().call(h, ol, n, ms, alertable) };
+        let ok = HOOKS.result_ex.call_or(0, |hook| unsafe { hook.call(h, ol, n, ms, alertable) });
         dispatch(h, ol, n, ok != 0);
         ok
     }

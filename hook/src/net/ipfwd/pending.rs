@@ -3,7 +3,6 @@ use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use peerparty_core::sync::traced::Mutex;
-use retour::GenericDetour;
 
 use super::addr::fix_from;
 use super::hooks::{
@@ -11,6 +10,9 @@ use super::hooks::{
 };
 use super::state::STATE;
 use crate::log;
+use crate::sys::detour::DetourSlot;
+use crate::sys::lock_order::{LockLevel, lock_ordered};
+use crate::sys::win::LastErrorGuard;
 
 /// OVERLAPPED's hEvent, after Internal, InternalHigh and the 8-byte offset.
 pub(super) const OV_EVENT: usize = 2 * size_of::<usize>() + 8;
@@ -231,7 +233,7 @@ impl PendingState {
     }
 
     pub(super) fn note_pending(&self, ov: usize, p: Pending) {
-        let mut t = crate::sys::lock(&self.table);
+        let mut t = lock_ordered(&self.table, LockLevel::SdkState, "net.ipfwd.pending");
         if t.map.len() >= MAX_PENDING && !t.map.contains_key(&ov) {
             log!(
                 "ipfwd: {MAX_PENDING} overlapped receives never collected through a hooked call; forgetting them"
@@ -252,7 +254,7 @@ impl PendingState {
         if ov == 0 || !self.any_pending() {
             return None;
         }
-        let mut t = crate::sys::lock(&self.table);
+        let mut t = lock_ordered(&self.table, LockLevel::SdkState, "net.ipfwd.pending");
         let p = t.remove(ov)?;
         if p.event != 0 {
             self.publish_counts(&t);
@@ -266,7 +268,7 @@ impl PendingState {
         if ov == 0 || !self.any_pending() {
             return None;
         }
-        let mut t = crate::sys::lock(&self.table);
+        let mut t = lock_ordered(&self.table, LockLevel::SdkState, "net.ipfwd.pending");
         if t.map.get(&ov).is_some_and(|p| p.socket == s) {
             let p = t.remove(ov)?;
             if p.event != 0 {
@@ -284,7 +286,7 @@ impl PendingState {
     /// way we didn't see, and is forgotten (one with a routine of ours ran it already).
     pub(super) fn overlapped_reused(&self, ov: usize) {
         if ov != 0 && self.any_pending() {
-            let mut t = crate::sys::lock(&self.table);
+            let mut t = lock_ordered(&self.table, LockLevel::SdkState, "net.ipfwd.pending");
             if t.map.get(&ov).is_some_and(|p| p.routine.is_none())
                 && let Some(p) = t.remove(ov)
             {
@@ -298,11 +300,11 @@ impl PendingState {
     }
 
     pub(super) fn insert_routine(&self, ov: usize, f: Completion) {
-        crate::sys::lock(&self.routines).insert(ov, f);
+        lock_ordered(&self.routines, LockLevel::SdkState, "net.ipfwd.routines").insert(ov, f);
     }
 
     pub(super) fn take_routine(&self, ov: usize) -> Option<Completion> {
-        crate::sys::lock(&self.routines).remove(&ov)
+        lock_ordered(&self.routines, LockLevel::SdkState, "net.ipfwd.routines").remove(&ov)
     }
 
     /// An overlapped receive finished (`ok`: successfully): its sender is fixed.
@@ -338,7 +340,7 @@ impl PendingState {
             return;
         }
         let candidates: Vec<usize> = {
-            let t = crate::sys::lock(&self.table);
+            let t = lock_ordered(&self.table, LockLevel::SdkState, "net.ipfwd.pending");
             t.map
                 .iter()
                 .filter(|(_, p)| p.event != 0 && handles.contains(&p.event))
@@ -411,22 +413,19 @@ pub fn overlapped_result(ov: usize, ok: bool) {
     if ov == 0 || !PENDING.any_pending() {
         return;
     }
-    let err = unsafe { windows_sys::Win32::Foundation::GetLastError() };
+    let err = LastErrorGuard::new();
     // ERROR_IO_INCOMPLETE: still running; anything else that failed is done.
-    if ok || err != WSA_IO_INCOMPLETE as u32 {
+    if ok || err.saved() != WSA_IO_INCOMPLETE as u32 {
         PENDING.completed(ov, ok);
     }
-    unsafe { windows_sys::Win32::Foundation::SetLastError(err) };
 }
 
 /// A socket (or a pipe: GetFileType can't tell them apart). The thread's last error
 /// is kept.
 fn socket_like(h: usize) -> bool {
     use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_PIPE, GetFileType};
-    let err = unsafe { windows_sys::Win32::Foundation::GetLastError() };
-    let pipe = h != 0 && h != usize::MAX && unsafe { GetFileType(h as _) } == FILE_TYPE_PIPE;
-    unsafe { windows_sys::Win32::Foundation::SetLastError(err) };
-    pipe
+    let _err = LastErrorGuard::new();
+    h != 0 && h != usize::MAX && unsafe { GetFileType(h as _) } == FILE_TYPE_PIPE
 }
 
 pub(super) fn should_wrap_io(
@@ -438,12 +437,15 @@ pub(super) fn should_wrap_io(
 }
 
 unsafe fn wrap_tp_io(
-    real: &GenericDetour<CreateTpIo>,
+    slot: &DetourSlot<CreateTpIo>,
     file: usize,
     callback: usize,
     context: usize,
     env: usize,
 ) -> usize {
+    let Some(real) = slot.get() else {
+        return 0;
+    };
     if !should_wrap_io(
         callback,
         STATE.fwd().is_some() || crate::net::vlan::active(),
@@ -471,10 +473,7 @@ crate::sys::ffi::ffi_fn! {
         context: usize,
         env: usize,
     ) -> usize {
-        let Some(real) = HOOKS.create_tp_io.get() else {
-            return 0;
-        };
-        unsafe { wrap_tp_io(real, file, callback, context, env) }
+        unsafe { wrap_tp_io(&HOOKS.create_tp_io, file, callback, context, env) }
     }
 }
 
@@ -485,10 +484,7 @@ crate::sys::ffi::ffi_fn! {
         context: usize,
         env: usize,
     ) -> usize {
-        let Some(real) = HOOKS.create_tp_io_k32.get() else {
-            return 0;
-        };
-        unsafe { wrap_tp_io(real, file, callback, context, env) }
+        unsafe { wrap_tp_io(&HOOKS.create_tp_io_k32, file, callback, context, env) }
     }
 }
 
@@ -578,9 +574,8 @@ crate::sys::ffi::ffi_fn! {
         if PENDING.any_pending() && !ov.is_null() {
             let o = unsafe { *ov };
             if !o.is_null() {
-                let err = unsafe { windows_sys::Win32::Foundation::GetLastError() };
+                let _err = LastErrorGuard::new();
                 PENDING.completed(o as usize, r != 0);
-                unsafe { windows_sys::Win32::Foundation::SetLastError(err) };
             }
         }
         r
@@ -601,13 +596,12 @@ crate::sys::ffi::ffi_fn! {
         };
         let r = unsafe { real.call(port, entries, count, removed, ms, alertable) };
         if r != 0 && PENDING.any_pending() && !entries.is_null() && !removed.is_null() {
-            let err = unsafe { windows_sys::Win32::Foundation::GetLastError() };
+            let _err = LastErrorGuard::new();
             let n = unsafe { *removed }.min(count) as usize;
             for e in unsafe { std::slice::from_raw_parts(entries, n) } {
                 // Internal holds the NTSTATUS: below 0x8000_0000 is success.
                 PENDING.completed(e.ov as usize, (e.internal as u32) < 0x8000_0000);
             }
-            unsafe { windows_sys::Win32::Foundation::SetLastError(err) };
         }
         r
     }
@@ -626,15 +620,12 @@ crate::sys::ffi::ffi_fn! {
         };
         let r = unsafe { real.call(s, ov, bytes, wait, flags) };
         if PENDING.any_pending() {
+            let err = LastErrorGuard::new();
             if r != 0 {
                 PENDING.completed_on(s, ov as usize, true);
-            } else {
-                let err = unsafe { windows_sys::Win32::Networking::WinSock::WSAGetLastError() };
+            } else if err.saved() != WSA_IO_INCOMPLETE as u32 {
                 // Still running: keep waiting. Anything else: it failed.
-                if err != WSA_IO_INCOMPLETE {
-                    PENDING.completed_on(s, ov as usize, false);
-                }
-                unsafe { windows_sys::Win32::Networking::WinSock::WSASetLastError(err) };
+                PENDING.completed_on(s, ov as usize, false);
             }
         }
         r

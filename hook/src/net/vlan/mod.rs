@@ -32,7 +32,7 @@ pub use routing::{
     rewrite_inbound_addr, rewrite_local_addr,
 };
 
-use peerparty_core::sync::{Mutex, RwLock};
+use peerparty_core::sync::{Mutex, RwLock, traced};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
@@ -43,18 +43,14 @@ use std::time::{Duration, Instant};
 
 use peerparty_core::fwd::{self, Forwarder};
 use peerparty_core::{Identity, PeerId, redact};
-use retour::GenericDetour;
-use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, HANDLE, INVALID_HANDLE_VALUE, SetLastError,
-};
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     IF_TYPE_SOFTWARE_LOOPBACK, IP_ADAPTER_ADDRESSES_LH, IP_ADAPTER_INFO, MIB_IPADDRTABLE,
 };
 use windows_sys::Win32::Networking::WinSock::{
     AF_INET, AF_INET6, IN_ADDR, IP_ADD_MEMBERSHIP, IP_DROP_MEMBERSHIP, IP_MULTICAST_IF,
     IP_MULTICAST_LOOP, IPPROTO_IP, SO_BROADCAST, SO_RCVBUF, SO_TYPE, SOCK_DGRAM, SOCKADDR,
-    SOCKADDR_IN, SOL_SOCKET, WSAGetLastError, WSAIoctl, WSASetLastError, getsockname, getsockopt,
-    setsockopt,
+    SOCKADDR_IN, SOL_SOCKET, WSAIoctl, WSASetLastError, getsockname, getsockopt, setsockopt,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace;
 use windows_sys::Win32::System::LibraryLoader::{
@@ -297,13 +293,13 @@ struct VlanRuntime {
     ext_udp: LazyLock<Mutex<HashMap<usize, Arc<ExtUdp>>>>,
     ext_by_local: LazyLock<Mutex<HashMap<SocketAddrV4, SocketAddrV4>>>,
     overlapped_sink: OnceLock<Option<SocketAddrV4>>,
-    dns_ips: LazyLock<Mutex<(HashSet<Ipv4Addr>, VecDeque<Ipv4Addr>)>>,
+    dns_ips: LazyLock<traced::Mutex<(HashSet<Ipv4Addr>, VecDeque<Ipv4Addr>)>>,
     hook_range: OnceLock<(usize, usize)>,
-    module_net_cache: LazyLock<Mutex<Vec<(usize, bool)>>>,
+    module_net_cache: LazyLock<traced::Mutex<Vec<(usize, bool)>>>,
     start_time: OnceLock<Instant>,
     /// Bounded set of `(route_kind, target_slot, dst_port)` pairs already logged for local
     /// UDP routing diagnostics so split-screen traffic is visible without spamming logs.
-    udp_route_logged: LazyLock<Mutex<HashSet<(u8, usize, u16)>>>,
+    udp_route_logged: LazyLock<traced::Mutex<HashSet<(u8, usize, u16)>>>,
     udp_route_logged_count: AtomicUsize,
     /// Bitmask of peer slots (`0..MAX_SLOTS`) whose first inbound rewrite has been logged.
     inbound_logged: AtomicU32,
@@ -322,11 +318,15 @@ impl VlanRuntime {
             ext_udp: LazyLock::new(Mutex::default),
             ext_by_local: LazyLock::new(Mutex::default),
             overlapped_sink: OnceLock::new(),
-            dns_ips: LazyLock::new(Mutex::default),
+            dns_ips: LazyLock::new(|| traced::Mutex::new("vlan.dns_ips", Default::default())),
             hook_range: OnceLock::new(),
-            module_net_cache: LazyLock::new(Mutex::default),
+            module_net_cache: LazyLock::new(|| {
+                traced::Mutex::new("vlan.module_net_cache", Vec::new())
+            }),
             start_time: OnceLock::new(),
-            udp_route_logged: LazyLock::new(Mutex::default),
+            udp_route_logged: LazyLock::new(|| {
+                traced::Mutex::new("vlan.udp_route_logged", HashSet::new())
+            }),
             udp_route_logged_count: AtomicUsize::new(0),
             inbound_logged: AtomicU32::new(0),
         }
@@ -339,7 +339,11 @@ fn should_log_udp_route(kind: u8, target_slot: usize, port: u16) -> bool {
     if RUNTIME.udp_route_logged_count.load(Ordering::Relaxed) >= MAX_UDP_ROUTE_LOGS {
         return false;
     }
-    let mut g = crate::sys::lock(&RUNTIME.udp_route_logged);
+    let mut g = crate::sys::lock_order::lock_ordered(
+        &RUNTIME.udp_route_logged,
+        crate::sys::lock_order::LockLevel::SdkState,
+        "vlan.udp_route_logged",
+    );
     if g.len() >= MAX_UDP_ROUTE_LOGS {
         RUNTIME
             .udp_route_logged_count
@@ -616,7 +620,11 @@ pub fn note_dns_ips(ips: &[Ipv4Addr]) {
     if ips.is_empty() || !active() {
         return;
     }
-    let mut cache = crate::sys::lock(&RUNTIME.dns_ips);
+    let mut cache = crate::sys::lock_order::lock_ordered(
+        &RUNTIME.dns_ips,
+        crate::sys::lock_order::LockLevel::SdkState,
+        "vlan.dns_ips",
+    );
     for &ip in ips {
         if cache.0.insert(ip) {
             cache.1.push_back(ip);
@@ -630,7 +638,13 @@ pub fn note_dns_ips(ips: &[Ipv4Addr]) {
 }
 
 fn dns_resolved(ip: Ipv4Addr) -> bool {
-    crate::sys::lock(&RUNTIME.dns_ips).0.contains(&ip)
+    crate::sys::lock_order::lock_ordered(
+        &RUNTIME.dns_ips,
+        crate::sys::lock_order::LockLevel::SdkState,
+        "vlan.dns_ips",
+    )
+    .0
+    .contains(&ip)
 }
 
 /// Maps a local slot `0..16` to its `(second_octet_base, span)` loopback namespace inside
@@ -713,9 +727,13 @@ fn is_system_net_module(addr: usize) -> bool {
         return false;
     }
     let base = m as usize;
-    if let Some((_, is_net)) = crate::sys::lock(&RUNTIME.module_net_cache)
-        .iter()
-        .find(|(b, _)| *b == base)
+    if let Some((_, is_net)) = crate::sys::lock_order::lock_ordered(
+        &RUNTIME.module_net_cache,
+        crate::sys::lock_order::LockLevel::SdkState,
+        "vlan.module_net_cache",
+    )
+    .iter()
+    .find(|(b, _)| *b == base)
     {
         return *is_net;
     }
@@ -733,7 +751,11 @@ fn is_system_net_module(addr: usize) -> bool {
             | "winnsi.dll"
             | "fwpuclnt.dll"
     );
-    let mut cache = crate::sys::lock(&RUNTIME.module_net_cache);
+    let mut cache = crate::sys::lock_order::lock_ordered(
+        &RUNTIME.module_net_cache,
+        crate::sys::lock_order::LockLevel::SdkState,
+        "vlan.module_net_cache",
+    );
     if cache.len() < 128 {
         cache.push((base, is_net));
     }

@@ -2,6 +2,7 @@ use super::board::*;
 use super::hooks::*;
 use super::routing::*;
 use super::*;
+use windows_sys::Win32::Networking::WinSock::WSAGetLastError;
 
 #[test]
 fn slot_loopback_namespaces_are_bijective_and_disjoint() {

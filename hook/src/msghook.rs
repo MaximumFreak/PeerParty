@@ -18,13 +18,14 @@
 //! `CallNextHookEx` answers 0, so a hook passing it on does no harm.
 
 use peerparty_core::sync::traced::Mutex;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, Ordering};
 
-use retour::GenericDetour;
 use windows_sys::Win32::Foundation::POINT;
 
 use crate::log;
+use crate::sys::detour::DetourSlot;
+use crate::sys::lock_order::{LockLevel, lock_ordered};
+use crate::sys::win::LastErrorGuard;
 
 const WH_KEYBOARD: i32 = 2;
 const WH_MOUSE: i32 = 7;
@@ -77,9 +78,9 @@ struct Noted {
 /// Lock discipline: `noted` (`msghook.noted`) is a leaf mutex; callers copy out matching
 /// hook procedures and release `noted` before invoking any hook proc or Win32 detour.
 struct MsgHookState {
-    set_a: OnceLock<GenericDetour<SetHookFn>>,
-    set_w: OnceLock<GenericDetour<SetHookFn>>,
-    unhook: OnceLock<GenericDetour<UnhookFn>>,
+    set_a: DetourSlot<SetHookFn>,
+    set_w: DetourSlot<SetHookFn>,
+    unhook: DetourSlot<UnhookFn>,
     /// The game's hooks, oldest first.
     noted: Mutex<Vec<Noted>>,
     /// Whether any hooks are noted: forwarded input skips the lock without one.
@@ -95,9 +96,9 @@ struct MsgHookState {
 impl MsgHookState {
     const fn new() -> Self {
         Self {
-            set_a: OnceLock::new(),
-            set_w: OnceLock::new(),
-            unhook: OnceLock::new(),
+            set_a: DetourSlot::new(),
+            set_w: DetourSlot::new(),
+            unhook: DetourSlot::new(),
             noted: Mutex::new("msghook.noted", Vec::new()),
             any: AtomicBool::new(false),
             any_ll: AtomicBool::new(false),
@@ -268,7 +269,7 @@ fn sync_flags(noted: &[Noted]) {
 }
 
 fn note(hook: isize, kind: i32, proc_: usize, thread: u32, synthetic: bool) {
-    let mut v = crate::sys::lock(&STATE.noted);
+    let mut v = lock_ordered(&STATE.noted, LockLevel::VideoInput, "msghook.noted");
     v.retain(|x| x.hook != hook);
     if v.len() >= MAX_NOTED {
         v.remove(0);
@@ -308,20 +309,24 @@ fn next_synthetic_hook() -> isize {
 }
 
 fn set_hook(
-    real: Option<&GenericDetour<SetHookFn>>,
+    slot: Option<&DetourSlot<SetHookFn>>,
     id: i32,
     proc_: usize,
     module: isize,
     thread: u32,
 ) -> isize {
     if is_low_level(id) && proc_ != 0 && thread == 0 {
+        let _err = LastErrorGuard::new();
         let hook = next_synthetic_hook();
         note(hook, id, proc_, 0, true);
         return hook;
     }
-    let Some(h) = real else { return 0 };
+    let Some(h) = slot.and_then(DetourSlot::get) else {
+        return 0;
+    };
     let hook = unsafe { h.call(id, proc_, module, thread) };
     if hook != 0 && proc_ != 0 && matches!(id, WH_KEYBOARD | WH_MOUSE) {
+        let _err = LastErrorGuard::new();
         note(hook, id, proc_, thread, false);
     }
     hook
@@ -329,18 +334,18 @@ fn set_hook(
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn set_hook_a(id: i32, proc_: usize, module: isize, thread: u32) -> isize {
-        set_hook(STATE.set_a.get(), id, proc_, module, thread)
+        set_hook(Some(&STATE.set_a), id, proc_, module, thread)
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn set_hook_w(id: i32, proc_: usize, module: isize, thread: u32) -> isize {
-        set_hook(STATE.set_w.get(), id, proc_, module, thread)
+        set_hook(Some(&STATE.set_w), id, proc_, module, thread)
     }
 }
 
 fn remove_noted(hook: isize) -> bool {
-    let mut v = crate::sys::lock(&STATE.noted);
+    let mut v = lock_ordered(&STATE.noted, LockLevel::VideoInput, "msghook.noted");
     let was_synthetic = v.iter().any(|x| x.hook == hook && x.synthetic);
     v.retain(|x| x.hook != hook);
     sync_flags(&v);
@@ -349,10 +354,13 @@ fn remove_noted(hook: isize) -> bool {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn unhook(hook: isize) -> i32 {
-        if STATE.any.load(Ordering::Acquire) && remove_noted(hook) {
-            return 1;
+        if STATE.any.load(Ordering::Acquire) {
+            let _err = LastErrorGuard::new();
+            if remove_noted(hook) {
+                return 1;
+            }
         }
-        STATE.unhook.get().map_or(0, |h| unsafe { h.call(hook) })
+        STATE.unhook.call_or(0, |h| unsafe { h.call(hook) })
     }
 }
 
@@ -374,7 +382,11 @@ fn call(kind: i32, w: usize, l: isize) -> bool {
     }
     let thread = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
     // Copied out: a hook may unhook itself (or another) while it runs.
-    let (procs, n) = procs_for(&crate::sys::lock(&STATE.noted), kind, thread);
+    let (procs, n) = procs_for(
+        &lock_ordered(&STATE.noted, LockLevel::VideoInput, "msghook.noted"),
+        kind,
+        thread,
+    );
     for &p in &procs[..n] {
         let f: HookProc = unsafe { std::mem::transmute::<usize, HookProc>(p) };
         if unsafe { f(HC_ACTION, w, l) } != 0 {
@@ -465,7 +477,13 @@ pub fn arm(src: &crate::sys::detour::Source) -> usize {
     let mut n = 0;
     macro_rules! one {
         ($cell:expr, $sym:literal, $ty:ty, $detour:expr) => {
-            n += crate::sys::detour::arm_from(src, &$cell, $sym, $detour as $ty, "window");
+            n += crate::sys::detour::arm_from(
+                src,
+                $cell.as_once_lock(),
+                $sym,
+                $detour as $ty,
+                "window",
+            );
         };
     }
     one!(STATE.set_a, c"SetWindowsHookExA", SetHookFn, set_hook_a);
