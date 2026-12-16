@@ -324,13 +324,36 @@ fn lan_beacon_rewriter_survives_mutation_and_noise() {
     seed.extend_from_slice(&(sid.len() as i32).to_be_bytes());
     seed.extend_from_slice(sid.as_bytes());
 
+    let mut str_seed = Vec::new();
+    str_seed.push(11);
+    str_seed.push(1);
+    let subsys = "RELAY";
+    str_seed.extend_from_slice(&(subsys.len() as i32).to_be_bytes());
+    str_seed.extend_from_slice(subsys.as_bytes());
+    str_seed.extend_from_slice(&0x1234_5678i32.to_be_bytes());
+    str_seed.extend_from_slice(b"SR");
+    str_seed.extend_from_slice(&0xDEAD_BEEF_CAFE_BABEu64.to_be_bytes());
+    for s in ["owner-id", "OwnerName"] {
+        str_seed.extend_from_slice(&(s.len() as i32).to_be_bytes());
+        str_seed.extend_from_slice(s.as_bytes());
+    }
+    str_seed.extend_from_slice(&0i32.to_be_bytes());
+    str_seed.extend_from_slice(&3i32.to_be_bytes());
+    str_seed.extend_from_slice(&(sid.len() as i32).to_be_bytes());
+    str_seed.extend_from_slice(sid.as_bytes());
+    str_seed.extend_from_slice(&[0u8; 8]);
+    let host_str = "10.0.0.5:7777\0";
+    str_seed.extend_from_slice(&(host_str.len() as i32).to_be_bytes());
+    str_seed.extend_from_slice(host_str.as_bytes());
+    str_seed.extend_from_slice(b"trailing-settings");
+
     let shown = std::net::Ipv4Addr::new(198, 18, 10, 20);
     let mut out = [0u8; crate::fwd::MAX_LAN_BEACON_BYTES];
     for i in 0..ROUNDS {
-        let d = if i % 3 == 0 {
-            r.noise(256)
-        } else {
-            r.mutate(&seed)
+        let d = match i % 3 {
+            0 => r.noise(256),
+            1 => r.mutate(&seed),
+            _ => r.mutate(&str_seed),
         };
         if let Some((n, port)) = crate::fwd::rewrite_lan_beacon_host_ip(&d, shown, &mut out) {
             assert!(n > 0 && n <= crate::fwd::MAX_LAN_BEACON_BYTES);

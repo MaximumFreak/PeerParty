@@ -222,7 +222,13 @@ pub fn describe_unrewritten_lan_beacon(payload: &[u8], shown: Ipv4Addr) -> Optio
                 payload.len()
             ));
         }
-        StandardReply::Rewrite(_) | StandardReply::NotStandard => {}
+        StandardReply::Rewrite(_) => {
+            return Some(format!(
+                "len={} header={body_start} ver={ver} plat={plat} subsys={subsys_tag} reason=rewrite_too_large",
+                payload.len()
+            ));
+        }
+        StandardReply::NotStandard => {}
     }
 
     let mut cur = body_start;
@@ -355,6 +361,12 @@ fn parse_ipv4_host_str(raw: &[u8]) -> Option<(Ipv4Addr, Option<u16>, bool)> {
     };
     let s = std::str::from_utf8(trimmed).ok()?;
     if let Some((ip_part, port_part)) = s.split_once(':') {
+        if port_part.is_empty()
+            || port_part.starts_with('0')
+            || !port_part.bytes().all(|b| b.is_ascii_digit())
+        {
+            return None;
+        }
         let ip: Ipv4Addr = ip_part.parse().ok()?;
         let port: u16 = port_part.parse().ok()?;
         (port >= MIN_GAME_PORT).then_some((ip, Some(port), has_nul))
@@ -915,7 +927,7 @@ mod tests {
         assert!(diag.contains("reason=non_rewritable_ip"));
         assert!(!diag.contains("127"));
 
-        // Growing past MAX_LAN_BEACON_BYTES fails safely without panicking.
+        // Growing past MAX_LAN_BEACON_BYTES fails safely without panicking and reports overflow.
         let base_len = build_zero_addr_string_ip_beacon("RELAY", sid, "10.0.0.5", &[]).len();
         let pad = vec![0x55u8; MAX_LAN_BEACON_BYTES - base_len];
         let pkt_full = build_zero_addr_string_ip_beacon("RELAY", sid, "10.0.0.5", &pad);
@@ -924,5 +936,25 @@ mod tests {
             rewrite_lan_beacon_host_ip(&pkt_full, shown_long, &mut out),
             None
         );
+        let overflow_diag =
+            describe_unrewritten_lan_beacon(&pkt_full, shown_long).expect("overflow diagnostic");
+        assert!(overflow_diag.contains("reason=rewrite_too_large"));
+        assert!(!overflow_diag.contains("10.0.0.5"));
+
+        // Non-canonical ports (leading '+' or '0', port < 1024) and whitespace are rejected.
+        for bad in [
+            "10.0.0.5:+7777",
+            "10.0.0.5:0000000000007777",
+            "10.0.0.5:80",
+            " 10.0.0.5",
+            "10.0.0.5 ",
+        ] {
+            let pkt_bad = build_zero_addr_string_ip_beacon("RELAY", sid, bad, trailing);
+            assert_eq!(
+                rewrite_lan_beacon_host_ip(&pkt_bad, shown_long, &mut out),
+                None,
+                "unexpectedly rewrote {bad:?}"
+            );
+        }
     }
 }
