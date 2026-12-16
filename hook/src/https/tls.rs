@@ -24,7 +24,7 @@ use std::sync::OnceLock;
 
 use retour::GenericDetour;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_ABANDONED, WAIT_OBJECT_0,
+    CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Authentication::Identity::{
     AcceptSecurityContext, AcquireCredentialsHandleW, DecryptMessage, DeleteSecurityContext,
@@ -51,7 +51,8 @@ use crate::sys::win::wide;
 const SUBJECT: &str = "CN=*.playfabapi.com";
 const CONTAINER: &str = "peerparty-playfab";
 /// Cross-process mutex serializing initialization of the shared `CONTAINER` key set.
-/// Contains `peerparty` so `instance.rs` never renames it per process.
+/// Starts with `peerparty` (after `Local\`) so `instance.rs`'s `shared_on_purpose()`
+/// prefix match never renames it per process.
 const CONTAINER_MUTEX: &str = "Local\\peerparty-tls-key-init";
 const CONTAINER_MUTEX_TIMEOUT_MS: u32 = 30_000;
 
@@ -182,6 +183,11 @@ impl KeyContainerLock {
                 log!("https: recovered abandoned TLS key-container mutex");
             }
             Ok(Some(Self(handle)))
+        } else if wait == WAIT_TIMEOUT {
+            unsafe { CloseHandle(handle) };
+            Err(format!(
+                "WaitForSingleObject({CONTAINER_MUTEX}) timed out after {CONTAINER_MUTEX_TIMEOUT_MS}ms"
+            ))
         } else {
             let err = io::Error::last_os_error();
             unsafe { CloseHandle(handle) };
