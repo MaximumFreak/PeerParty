@@ -1,5 +1,7 @@
 use std::net::{Ipv4Addr, SocketAddrV4};
 
+use peerparty_core::sync::traced::{Mutex, MutexGuard};
+
 use super::addr::{AF_INET, AF_INET6, parse, parse_addr, rewritten, rewritten_addr, tcp_target};
 use super::pending::{
     MAX_PENDING, OV_EVENT, PENDING, Pending, STATUS_PENDING, event_bit, event_bit_index, ov_event,
@@ -11,13 +13,60 @@ use super::ws2::{ConnectPlan, WsaBuf, gather_wsabufs, plan_connect_with};
 
 unsafe extern "system" fn routine(_: u32, _: u32, _: *mut u8, _: u32) {}
 
-/// The tests that use PENDING or STATE run one at a time (resetting shared state).
-static SERIAL: peerparty_core::sync::Mutex<()> = peerparty_core::sync::Mutex::new(());
+/// The tests that use `PENDING` or `STATE` take turns so shared state stays isolated.
+static SERIAL: Mutex<()> = Mutex::new("net.ipfwd.test.serial", ());
+
+fn reset_globals() {
+    PENDING.reset();
+    STATE.reset();
+}
+
+/// RAII guard that serializes tests mutating process-global `ipfwd` state,
+/// resets `PENDING` and `STATE` on entry and drop (including across panics),
+/// and clears any tracked `vlan` own-socket registrations on drop.
+#[must_use = "dropping the guard releases ipfwd test serialization and resets global state"]
+struct IpfwdTestGuard {
+    own_sockets: Vec<usize>,
+    _turn: MutexGuard<'static, ()>,
+}
+
+impl IpfwdTestGuard {
+    fn new() -> Self {
+        let turn = crate::sys::lock(&SERIAL);
+        reset_globals();
+        Self {
+            own_sockets: Vec::new(),
+            _turn: turn,
+        }
+    }
+
+    /// Registers a synthetic socket handle to be cleared from `vlan`'s own-socket
+    /// table on drop (and clears any stale entry immediately).
+    fn track_own_socket(&mut self, sock: usize) {
+        crate::net::vlan::clear_own_socket(sock);
+        if !self.own_sockets.contains(&sock) {
+            self.own_sockets.push(sock);
+        }
+    }
+}
+
+impl Drop for IpfwdTestGuard {
+    fn drop(&mut self) {
+        for sock in self.own_sockets.drain(..) {
+            crate::net::vlan::clear_own_socket(sock);
+        }
+        reset_globals();
+    }
+}
+
+/// Acquires [`IpfwdTestGuard`] for a test that mutates process-global `ipfwd` state.
+fn scoped_ipfwd_test() -> IpfwdTestGuard {
+    IpfwdTestGuard::new()
+}
 
 #[test]
 fn overlapped_receives_are_tracked_until_collected() {
-    let _one = crate::sys::lock(&SERIAL);
-    PENDING.reset();
+    let _guard = scoped_ipfwd_test();
     let plain = Pending {
         socket: 5,
         from: 0x1000,
@@ -64,15 +113,13 @@ fn overlapped_receives_are_tracked_until_collected() {
     // A sender buffer no longer there isn't read (address 0x1000 is never mapped).
     PENDING.note_pending(8, plain);
     assert!(PENDING.completed(8, true).is_some());
-    PENDING.reset();
 }
 
 /// A receive the game collects by waiting on its OVERLAPPED's event is taken once the
 /// wait says that event is set and the OVERLAPPED says it finished.
 #[test]
 fn a_receive_waited_for_by_its_event_is_collected() {
-    let _one = crate::sys::lock(&SERIAL);
-    PENDING.reset();
+    let _guard = scoped_ipfwd_test();
     let mut ov = vec![0usize; 8];
     ov[0] = STATUS_PENDING;
     ov[OV_EVENT / size_of::<usize>()] = 0x1234;
@@ -199,7 +246,9 @@ fn gather_wsabufs_combines_slices_and_enforces_limit() {
 
 #[test]
 fn peerparty_connect_in_vlan_mode_still_reaches_ipfwd_target() {
+    let mut guard = scoped_ipfwd_test();
     let fake_sock = 0x7FFF_0099usize;
+    guard.track_own_socket(fake_sock);
     let mut stand_in = [0u8; 16];
     stand_in[0..2].copy_from_slice(&AF_INET.to_le_bytes());
     stand_in[2..4].copy_from_slice(&9093u16.to_be_bytes());
@@ -230,8 +279,6 @@ fn peerparty_connect_in_vlan_mode_still_reaches_ipfwd_target() {
         })
     };
     assert_eq!(pass, ConnectPlan::Pass);
-
-    crate::net::vlan::clear_own_socket(fake_sock);
 }
 
 #[test]
@@ -256,8 +303,7 @@ fn io_completion_wrapping_engages_for_vlan_only_mode() {
 
 #[test]
 fn completed_invokes_fixer_even_without_forwarder() {
-    let _one = crate::sys::lock(&SERIAL);
-    PENDING.reset();
+    let _guard = scoped_ipfwd_test();
     assert!(STATE.fwd().is_none());
 
     let mut from = [0u8; 16];
@@ -321,8 +367,7 @@ fn completed_invokes_fixer_even_without_forwarder() {
 
 #[test]
 fn event_mask_bucket_refcounts_handle_collisions_and_replacements() {
-    let _one = crate::sys::lock(&SERIAL);
-    PENDING.reset();
+    let _guard = scoped_ipfwd_test();
 
     let h1 = 0x100usize;
     let b1 = event_bit_index(h1);
@@ -394,14 +439,11 @@ fn event_mask_bucket_refcounts_handle_collisions_and_replacements() {
     assert_eq!(PENDING.event_pending_count(), 0);
     assert_eq!(PENDING.event_mask_bits(), 0);
     assert!(!PENDING.any_pending());
-
-    PENDING.reset();
 }
 
 #[test]
 fn take_pending_on_matches_only_target_socket() {
-    let _one = crate::sys::lock(&SERIAL);
-    PENDING.reset();
+    let _guard = scoped_ipfwd_test();
 
     let ev = 0x4444usize;
     PENDING.note_pending(
@@ -448,15 +490,11 @@ fn take_pending_on_matches_only_target_socket() {
             .is_some_and(|p| p.socket == 6 && p.from == 0x2000)
     );
     assert!(!PENDING.any_pending());
-
-    PENDING.reset();
 }
 
 #[test]
 fn state_and_pending_reset_clear_all_entries() {
-    let _one = crate::sys::lock(&SERIAL);
-    PENDING.reset();
-    STATE.reset();
+    let _guard = scoped_ipfwd_test();
 
     PENDING.note_pending(
         50,
@@ -482,4 +520,44 @@ fn state_and_pending_reset_clear_all_entries() {
     assert_eq!(PENDING.event_mask_bits(), 0);
     assert_eq!(PENDING.routines_len(), 0);
     assert_eq!(STATE.cached_local_port(9), None);
+}
+
+#[test]
+fn scoped_guard_resets_state_and_recovers_after_panic() {
+    let fake_sock = 0x7FFF_00A0usize;
+    let res = std::panic::catch_unwind(|| {
+        let mut guard = scoped_ipfwd_test();
+        guard.track_own_socket(fake_sock);
+        PENDING.note_pending(
+            77,
+            Pending {
+                socket: 99,
+                from: 0x4000,
+                cap: 16,
+                routine: Some(routine),
+                event: 0x6666,
+            },
+        );
+        PENDING.insert_routine(77, routine);
+        STATE.note_local_port(99, 23456);
+        let mut lan = [0u8; 16];
+        lan[0..2].copy_from_slice(&AF_INET.to_le_bytes());
+        lan[2..4].copy_from_slice(&9093u16.to_be_bytes());
+        lan[4..8].copy_from_slice(&[192, 168, 1, 50]);
+        let _ =
+            unsafe { plan_connect_with(fake_sock, lan.as_ptr(), 16, true, true, true, || None) };
+        assert!(crate::net::vlan::is_own_socket(fake_sock));
+        panic!("simulated test failure");
+    });
+    assert!(res.is_err());
+
+    // Lock directly without calling `reset_globals()` to verify `Drop` cleaned up
+    // all global state during unwind and `SERIAL` recovered from poisoning.
+    let _turn = crate::sys::lock(&SERIAL);
+    assert!(!PENDING.any_pending());
+    assert_eq!(PENDING.event_pending_count(), 0);
+    assert_eq!(PENDING.event_mask_bits(), 0);
+    assert_eq!(PENDING.routines_len(), 0);
+    assert_eq!(STATE.cached_local_port(99), None);
+    assert!(!crate::net::vlan::is_own_socket(fake_sock));
 }
