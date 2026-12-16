@@ -858,8 +858,15 @@ jobs:
           # - warp_d3d12_capture: headless WARP D3D12/DXGI GPU capture (zero-copy virtual DXGI
           #   swapchain and real swapchain D3d12Capture copy-capture, resize handling, shared-ring
           #   delivery, and clean teardown)
+          # - window_input_probe: headless hook_window/hook_input runtime probe (focus/foreground
+          #   spoofing, WM_CAPTURECHANGED suppression, WH_KEYBOARD_LL/WH_MOUSE_LL interception,
+          #   and ClipCursor containment)
+          # - opengl_capture: headless software GDI OpenGL capture (opengl32.dll SwapBuffers hook,
+          #   readback into the shared-memory frame ring, resize handling, and clean teardown)
           # - pf_rest: two-copy local PlayFab HTTPS/TLS REST lobby, stats, user data, and friends
-          $expectedProbes = @("split_screen", "warp_capture", "warp_d3d12_capture", "pf_rest")
+          # - ugs: two-copy local Unity Gaming Services auth, lobby, Wire WebSocket, and Relay UDP
+          # - ipfwd: two-copy typed-IP async Winsock overlapped UDP forwarding over loopback room
+          $expectedProbes = @("split_screen", "warp_capture", "warp_d3d12_capture", "window_input_probe", "opengl_capture", "pf_rest", "ugs", "ipfwd")
           $probeLog = Join-Path $env:RUNNER_TEMP "win-runtime-probes.log"
           powershell -NoProfile -ExecutionPolicy Bypass -File tests/run_all.ps1 -SkipBuild -Only ($expectedProbes -join ",") -Jobs 4 | Tee-Object -FilePath $probeLog
           $probeRc = $LASTEXITCODE

@@ -530,7 +530,15 @@ try {
         # Headless WARP D3D12/DXGI GPU capture probe (virtual DXGI swapchain + D3d12Capture
         # copy-capture, resize handling, shared-ring delivery, and clean teardown).
         @{ Name = 'warp_d3d12_capture'; Py = 'warp_d3d12_capture_test.py'; Var = $null; Files = @(); File = $false; Env = @(); Roles = @('A'); Direct = $true },
-        @{ Name = 'ipfwd'; Py = 'ipfwd_test.py'; Var = $null; Files = @(); File = $false; Env = @($inet + "PPTEST_IPFWD_PORT=$($p1 + 2)"); NeedsRoom = $true; RoleEnv = @("A:PEERPARTY_INET_PORT=$p1", "B:PEERPARTY_INET_PORT=$($p1 + 1)", "B:PEERPARTY_INET_PEERS=127.0.0.1:$p1") }
+        # Headless Win32 window/input runtime probe (focus/foreground spoofing, WM_CAPTURECHANGED
+        # suppression, WH_KEYBOARD_LL/WH_MOUSE_LL interception, and ClipCursor containment).
+        @{ Name = 'window_input_probe'; Py = 'window_input_probe_test.py'; Var = $null; Files = @(); File = $false; Env = @(); Roles = @('A'); Direct = $true },
+        # Headless software GDI OpenGL capture probe (opengl32.dll SwapBuffers hook, readback
+        # into the shared-memory frame ring, resize handling, and clean teardown).
+        @{ Name = 'opengl_capture'; Py = 'opengl_capture_test.py'; Var = $null; Files = @(); File = $false; Env = @(); Roles = @('A'); Direct = $true },
+        # ipfwd tests typed-IP internet stand-in (198.18/15) forwarding between two copies
+        # simulating separate PCs, so skip same-PC virtual LAN (10.240/12).
+        @{ Name = 'ipfwd'; Py = 'ipfwd_test.py'; Var = $null; Files = @(); File = $false; Env = @($inet + 'PEERPARTY_SKIP=vlan' + "PPTEST_IPFWD_PORT=$($p1 + 2)"); NeedsRoom = $true; RoleEnv = @("A:PEERPARTY_INET_PORT=$p1", "B:PEERPARTY_INET_PORT=$($p1 + 1)", "B:PEERPARTY_INET_PEERS=127.0.0.1:$p1") }
     )
     foreach ($p in $pairs) {
         if (-not (Want $p.Name)) { continue }

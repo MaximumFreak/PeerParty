@@ -828,9 +828,20 @@ const ALREADY_SIGNALED: u32 = 0x911A;
 const CONDITION_SATISFIED: u32 = 0x911C;
 const WAIT_FAILED: u32 = 0x911D;
 const GL_BGRA: u32 = 0x80E1;
+const GL_RGBA: u32 = 0x1908;
 const GL_UNSIGNED_BYTE: u32 = 0x1401;
+const GL_INVALID_ENUM: u32 = 0x0500;
 
-struct ReadFns {
+struct CoreReadFns {
+    read_pixels: unsafe extern "system" fn(i32, i32, i32, i32, u32, u32, usize),
+    read_buffer: unsafe extern "system" fn(u32),
+    get_integer: unsafe extern "system" fn(u32, *mut i32),
+    pixel_storei: unsafe extern "system" fn(u32, i32),
+    flush: unsafe extern "system" fn(),
+    get_error: unsafe extern "system" fn() -> u32,
+}
+
+struct AsyncPboFns {
     gen_buffers: unsafe extern "system" fn(i32, *mut u32),
     delete_buffers: unsafe extern "system" fn(i32, *const u32),
     bind_buffer: unsafe extern "system" fn(u32, u32),
@@ -841,14 +852,26 @@ struct ReadFns {
     client_wait: unsafe extern "system" fn(usize, u32, u64) -> u32,
     delete_sync: unsafe extern "system" fn(usize),
     bind_framebuffer: unsafe extern "system" fn(u32, u32),
-    read_pixels: unsafe extern "system" fn(i32, i32, i32, i32, u32, u32, usize),
-    read_buffer: unsafe extern "system" fn(u32),
-    get_integer: unsafe extern "system" fn(u32, *mut i32),
-    pixel_storei: unsafe extern "system" fn(u32, i32),
-    flush: unsafe extern "system" fn(),
 }
 
-fn read_fns() -> Option<ReadFns> {
+fn core_read_fns() -> Option<CoreReadFns> {
+    let m = super::com::module("opengl32.dll");
+    macro_rules! x {
+        ($n:literal) => {
+            unsafe { std::mem::transmute(super::com::proc(m, $n)?) }
+        };
+    }
+    Some(CoreReadFns {
+        read_pixels: x!(c"glReadPixels"),
+        read_buffer: x!(c"glReadBuffer"),
+        get_integer: x!(c"glGetIntegerv"),
+        pixel_storei: x!(c"glPixelStorei"),
+        flush: x!(c"glFlush"),
+        get_error: x!(c"glGetError"),
+    })
+}
+
+fn async_pbo_fns() -> Option<AsyncPboFns> {
     let m = super::com::module("opengl32.dll");
     type GetProc = unsafe extern "system" fn(*const u8) -> usize;
     let get: GetProc = unsafe { std::mem::transmute(super::com::proc(m, c"wglGetProcAddress")?) };
@@ -861,12 +884,7 @@ fn read_fns() -> Option<ReadFns> {
             unsafe { std::mem::transmute(ext($n)?) }
         };
     }
-    macro_rules! x {
-        ($n:literal) => {
-            unsafe { std::mem::transmute(super::com::proc(m, $n)?) }
-        };
-    }
-    Some(ReadFns {
+    Some(AsyncPboFns {
         gen_buffers: e!(c"glGenBuffers"),
         delete_buffers: e!(c"glDeleteBuffers"),
         bind_buffer: e!(c"glBindBuffer"),
@@ -877,22 +895,34 @@ fn read_fns() -> Option<ReadFns> {
         client_wait: e!(c"glClientWaitSync"),
         delete_sync: e!(c"glDeleteSync"),
         bind_framebuffer: e!(c"glBindFramebuffer"),
-        read_pixels: x!(c"glReadPixels"),
-        read_buffer: x!(c"glReadBuffer"),
-        get_integer: x!(c"glGetIntegerv"),
-        pixel_storei: x!(c"glPixelStorei"),
-        flush: x!(c"glFlush"),
     })
 }
 
-/// Pixel mode (`capture::pixels`): each `SwapBuffers`' back buffer read into one of two
-/// pixel-pack buffers without waiting, and handed to `CpuFrames` once its fence says the
-/// copy is done, turned top row first. A frame is skipped while both are in flight.
+fn swizzle_rgba_to_bgra(buf: &mut [u8]) {
+    for px in buf.as_chunks_mut::<4>().0 {
+        px.swap(0, 2);
+    }
+}
+
+enum ReadbackBackend {
+    /// OpenGL 3.2+ asynchronous pixel-pack buffers with sync fences.
+    Async {
+        pbo: AsyncPboFns,
+        /// Per buffer: its name, its fence (0: free), the order it was read in.
+        buffers: [(u32, usize, u64); 2],
+        next: u64,
+    },
+    /// OpenGL 1.1 / software GDI synchronous `glReadPixels` fallback.
+    Sync { scratch: Vec<u8>, use_rgba: bool },
+}
+
+/// Pixel mode (`capture::pixels`) or drivers without `WGL_NV_DX_interop2`: each
+/// `SwapBuffers`' back buffer is read back into two async pixel-pack buffers (OpenGL 3.2+)
+/// or synchronously via `glReadPixels` (OpenGL 1.1 / software GDI) and handed to
+/// `CpuFrames`, turned top row first.
 pub struct GlReadback {
-    fns: ReadFns,
-    /// Per buffer: its name, its fence (0: free), the order it was read in.
-    buffers: [(u32, usize, u64); 2],
-    next: u64,
+    core: CoreReadFns,
+    backend: ReadbackBackend,
     size: (u32, u32),
     rows: Vec<u8>,
     frames: CpuFrames,
@@ -903,21 +933,34 @@ pub struct GlReadback {
 unsafe impl Send for GlReadback {}
 
 impl GlReadback {
-    /// Made with PeerParty's context current. None without buffer objects and fences
-    /// (OpenGL 3.2).
+    /// Made with the game's or PeerParty's context current. Uses async PBO + fence
+    /// readback when OpenGL 3.2+ entry points exist, and falls back to synchronous
+    /// OpenGL 1.1 `glReadPixels` otherwise (e.g., Windows' built-in software GDI driver).
     pub fn new() -> Option<GlReadback> {
-        let Some(fns) = read_fns() else {
-            log!(
-                "video: this OpenGL driver can't read frames back without waiting; no frames for the session"
-            );
+        let Some(core) = core_read_fns() else {
+            log!("video: OpenGL readback exports unavailable; no frames for the session");
             return None;
         };
-        let mut names = [0u32; 2];
-        unsafe { (fns.gen_buffers)(2, names.as_mut_ptr()) };
+        let backend = if let Some(pbo) = async_pbo_fns() {
+            let mut names = [0u32; 2];
+            unsafe { (pbo.gen_buffers)(2, names.as_mut_ptr()) };
+            ReadbackBackend::Async {
+                pbo,
+                buffers: [(names[0], 0, 0), (names[1], 0, 0)],
+                next: 0,
+            }
+        } else {
+            log!(
+                "video: OpenGL driver lacks PBO/fence readback; using synchronous glReadPixels fallback"
+            );
+            ReadbackBackend::Sync {
+                scratch: Vec::new(),
+                use_rgba: false,
+            }
+        };
         Some(GlReadback {
-            fns,
-            buffers: [(names[0], 0, 0), (names[1], 0, 0)],
-            next: 0,
+            core,
+            backend,
             size: (0, 0),
             rows: Vec::new(),
             frames: CpuFrames::new(None, "opengl"),
@@ -939,28 +982,32 @@ impl GlReadback {
         }
     }
 
-    /// Hands over the reads the GPU finished, oldest first.
+    /// Hands over the reads the GPU finished, oldest first (async PBO backend only).
     fn collect(&mut self) {
-        let f = &self.fns;
-        let order = if self.buffers[1].2 < self.buffers[0].2 {
+        let kind = self.kind();
+        let (w, h) = self.size;
+        let row = w as usize * 4;
+        let ReadbackBackend::Async { pbo, buffers, .. } = &mut self.backend else {
+            return;
+        };
+        let core = &self.core;
+        let order = if buffers[1].2 < buffers[0].2 {
             [1, 0]
         } else {
             [0, 1]
         };
-        let busy = order.map(|i| self.buffers[i].1 != 0);
+        let busy = order.map(|i| buffers[i].1 != 0);
         let order = order
             .into_iter()
             .zip(busy)
             .filter_map(|(i, b)| b.then_some(i));
-        let (w, h) = self.size;
-        let row = w as usize * 4;
         for i in order {
-            let (name, sync, _) = self.buffers[i];
-            let r = unsafe { (f.client_wait)(sync, 0, 0) };
+            let (name, sync, _) = buffers[i];
+            let r = unsafe { (pbo.client_wait)(sync, 0, 0) };
             if r == WAIT_FAILED {
                 // Its read will never be known finished: the buffer is free again.
-                unsafe { (f.delete_sync)(sync) };
-                self.buffers[i].1 = 0;
+                unsafe { (pbo.delete_sync)(sync) };
+                buffers[i].1 = 0;
                 crate::log_throttled!(2, |n| log!(
                     "video: an OpenGL fence for a frame read back failed (call {n}); that frame is dropped"
                 ));
@@ -969,26 +1016,25 @@ impl GlReadback {
             if r != ALREADY_SIGNALED && r != CONDITION_SATISFIED {
                 break;
             }
-            unsafe { (f.delete_sync)(sync) };
-            self.buffers[i].1 = 0;
+            unsafe { (pbo.delete_sync)(sync) };
+            buffers[i].1 = 0;
             let Some(bytes) = row
                 .checked_mul(h as usize)
                 .filter(|&n| n <= isize::MAX as usize)
             else {
                 continue;
             };
-            let kind = self.kind();
             let mut prev_pbo = 0i32;
             unsafe {
-                (f.get_integer)(PIXEL_PACK_BUFFER_BINDING, &mut prev_pbo);
-                (f.bind_buffer)(PIXEL_PACK_BUFFER, name);
-                let p = (f.map_range)(PIXEL_PACK_BUFFER, 0, bytes as isize, MAP_READ_BIT);
+                (core.get_integer)(PIXEL_PACK_BUFFER_BINDING, &mut prev_pbo);
+                (pbo.bind_buffer)(PIXEL_PACK_BUFFER, name);
+                let p = (pbo.map_range)(PIXEL_PACK_BUFFER, 0, bytes as isize, MAP_READ_BIT);
                 if !p.is_null() {
                     // Flip rows directly into PixelFile (zero extra full-frame copy in pixel mode).
                     self.frames.deliver_flipped(kind, p, row, &mut self.rows);
-                    (f.unmap)(PIXEL_PACK_BUFFER);
+                    (pbo.unmap)(PIXEL_PACK_BUFFER);
                 }
-                (f.bind_buffer)(PIXEL_PACK_BUFFER, prev_pbo.max(0) as u32);
+                (pbo.bind_buffer)(PIXEL_PACK_BUFFER, prev_pbo.max(0) as u32);
             }
         }
     }
@@ -1006,34 +1052,134 @@ impl GlReadback {
         else {
             return;
         };
-        if self.size != (w, h) {
+        if matches!(self.backend, ReadbackBackend::Sync { .. }) {
+            self.size = (w, h);
+            let kind = self.kind();
+            if !self.frames.wants(kind) {
+                return;
+            }
+            let ReadbackBackend::Sync { scratch, use_rgba } = &mut self.backend else {
+                return;
+            };
+            if scratch.len() != bytes {
+                scratch.resize(bytes, 0);
+            }
+            let core = &self.core;
+            let mut prev_read_buf = -1i32;
+            let mut prev_pack_swap = 0i32;
+            let mut prev_pack_row = 0i32;
+            let mut prev_pack_skip_rows = 0i32;
+            let mut prev_pack_skip_px = 0i32;
+            let mut prev_pack_align = 4i32;
+            unsafe {
+                (core.get_integer)(PACK_SWAP_BYTES, &mut prev_pack_swap);
+                (core.get_integer)(PACK_ROW_LENGTH, &mut prev_pack_row);
+                (core.get_integer)(PACK_SKIP_ROWS, &mut prev_pack_skip_rows);
+                (core.get_integer)(PACK_SKIP_PIXELS, &mut prev_pack_skip_px);
+                (core.get_integer)(PACK_ALIGNMENT, &mut prev_pack_align);
+                if prev_pack_swap != 0 {
+                    (core.pixel_storei)(PACK_SWAP_BYTES, 0);
+                }
+                if prev_pack_row != 0 {
+                    (core.pixel_storei)(PACK_ROW_LENGTH, 0);
+                }
+                if prev_pack_skip_rows != 0 {
+                    (core.pixel_storei)(PACK_SKIP_ROWS, 0);
+                }
+                if prev_pack_skip_px != 0 {
+                    (core.pixel_storei)(PACK_SKIP_PIXELS, 0);
+                }
+                if prev_pack_align != 4 {
+                    (core.pixel_storei)(PACK_ALIGNMENT, 4);
+                }
+                (core.get_integer)(READ_BUFFER, &mut prev_read_buf);
+                if prev_read_buf != BACK as i32 {
+                    (core.read_buffer)(BACK);
+                }
+                let fmt = if *use_rgba { GL_RGBA } else { GL_BGRA };
+                (core.read_pixels)(
+                    0,
+                    0,
+                    w as i32,
+                    h as i32,
+                    fmt,
+                    GL_UNSIGNED_BYTE,
+                    scratch.as_mut_ptr() as usize,
+                );
+                if !*use_rgba && (core.get_error)() == GL_INVALID_ENUM {
+                    *use_rgba = true;
+                    (core.read_pixels)(
+                        0,
+                        0,
+                        w as i32,
+                        h as i32,
+                        GL_RGBA,
+                        GL_UNSIGNED_BYTE,
+                        scratch.as_mut_ptr() as usize,
+                    );
+                }
+                if prev_pack_align != 4 {
+                    (core.pixel_storei)(PACK_ALIGNMENT, prev_pack_align);
+                }
+                if prev_pack_skip_px != 0 {
+                    (core.pixel_storei)(PACK_SKIP_PIXELS, prev_pack_skip_px);
+                }
+                if prev_pack_skip_rows != 0 {
+                    (core.pixel_storei)(PACK_SKIP_ROWS, prev_pack_skip_rows);
+                }
+                if prev_pack_row != 0 {
+                    (core.pixel_storei)(PACK_ROW_LENGTH, prev_pack_row);
+                }
+                if prev_pack_swap != 0 {
+                    (core.pixel_storei)(PACK_SWAP_BYTES, prev_pack_swap);
+                }
+                if prev_read_buf >= 0 && prev_read_buf != BACK as i32 {
+                    (core.read_buffer)(prev_read_buf as u32);
+                }
+            }
+            if *use_rgba {
+                swizzle_rgba_to_bgra(scratch);
+            }
+            let row = w as usize * 4;
+            unsafe {
+                self.frames
+                    .deliver_flipped(kind, scratch.as_ptr(), row, &mut self.rows);
+            }
+            return;
+        }
+        if self.size != (w, h)
+            && let ReadbackBackend::Async { pbo, buffers, .. } = &mut self.backend
+        {
             // Reads of the old size are let go.
-            for b in &mut self.buffers {
+            for b in buffers.iter_mut() {
                 if b.1 != 0 {
-                    unsafe { (self.fns.delete_sync)(b.1) };
+                    unsafe { (pbo.delete_sync)(b.1) };
                     b.1 = 0;
                 }
             }
             self.size = (w, h);
             let mut prev_pbo = 0i32;
-            unsafe { (self.fns.get_integer)(PIXEL_PACK_BUFFER_BINDING, &mut prev_pbo) };
-            for b in &self.buffers {
+            unsafe { (self.core.get_integer)(PIXEL_PACK_BUFFER_BINDING, &mut prev_pbo) };
+            for b in buffers.iter() {
                 unsafe {
-                    (self.fns.bind_buffer)(PIXEL_PACK_BUFFER, b.0);
-                    (self.fns.buffer_data)(PIXEL_PACK_BUFFER, bytes as isize, 0, STREAM_READ);
+                    (pbo.bind_buffer)(PIXEL_PACK_BUFFER, b.0);
+                    (pbo.buffer_data)(PIXEL_PACK_BUFFER, bytes as isize, 0, STREAM_READ);
                 }
             }
-            unsafe { (self.fns.bind_buffer)(PIXEL_PACK_BUFFER, prev_pbo.max(0) as u32) };
+            unsafe { (pbo.bind_buffer)(PIXEL_PACK_BUFFER, prev_pbo.max(0) as u32) };
         }
         self.collect();
-        let Some(i) = (0..2).find(|&i| self.buffers[i].1 == 0) else {
+        let kind = self.kind();
+        let ReadbackBackend::Async { pbo, buffers, next } = &mut self.backend else {
             return;
         };
-        let kind = self.kind();
+        let Some(i) = (0..2).find(|&i| buffers[i].1 == 0) else {
+            return;
+        };
         if !self.frames.wants(kind) {
             return;
         }
-        let f = &self.fns;
+        let core = &self.core;
         let mut prev_read_fbo = 0i32;
         let mut prev_read_buf = -1i32;
         let mut prev_pbo = 0i32;
@@ -1043,63 +1189,63 @@ impl GlReadback {
         let mut prev_pack_skip_px = 0i32;
         let mut prev_pack_align = 4i32;
         unsafe {
-            (f.get_integer)(READ_FRAMEBUFFER_BINDING, &mut prev_read_fbo);
-            (f.get_integer)(PIXEL_PACK_BUFFER_BINDING, &mut prev_pbo);
-            (f.get_integer)(PACK_SWAP_BYTES, &mut prev_pack_swap);
-            (f.get_integer)(PACK_ROW_LENGTH, &mut prev_pack_row);
-            (f.get_integer)(PACK_SKIP_ROWS, &mut prev_pack_skip_rows);
-            (f.get_integer)(PACK_SKIP_PIXELS, &mut prev_pack_skip_px);
-            (f.get_integer)(PACK_ALIGNMENT, &mut prev_pack_align);
+            (core.get_integer)(READ_FRAMEBUFFER_BINDING, &mut prev_read_fbo);
+            (core.get_integer)(PIXEL_PACK_BUFFER_BINDING, &mut prev_pbo);
+            (core.get_integer)(PACK_SWAP_BYTES, &mut prev_pack_swap);
+            (core.get_integer)(PACK_ROW_LENGTH, &mut prev_pack_row);
+            (core.get_integer)(PACK_SKIP_ROWS, &mut prev_pack_skip_rows);
+            (core.get_integer)(PACK_SKIP_PIXELS, &mut prev_pack_skip_px);
+            (core.get_integer)(PACK_ALIGNMENT, &mut prev_pack_align);
             if prev_pack_swap != 0 {
-                (f.pixel_storei)(PACK_SWAP_BYTES, 0);
+                (core.pixel_storei)(PACK_SWAP_BYTES, 0);
             }
             if prev_pack_row != 0 {
-                (f.pixel_storei)(PACK_ROW_LENGTH, 0);
+                (core.pixel_storei)(PACK_ROW_LENGTH, 0);
             }
             if prev_pack_skip_rows != 0 {
-                (f.pixel_storei)(PACK_SKIP_ROWS, 0);
+                (core.pixel_storei)(PACK_SKIP_ROWS, 0);
             }
             if prev_pack_skip_px != 0 {
-                (f.pixel_storei)(PACK_SKIP_PIXELS, 0);
+                (core.pixel_storei)(PACK_SKIP_PIXELS, 0);
             }
             if prev_pack_align != 4 {
-                (f.pixel_storei)(PACK_ALIGNMENT, 4);
+                (core.pixel_storei)(PACK_ALIGNMENT, 4);
             }
             if prev_read_fbo != 0 {
-                (f.bind_framebuffer)(READ_FRAMEBUFFER, 0);
+                (pbo.bind_framebuffer)(READ_FRAMEBUFFER, 0);
             }
-            (f.get_integer)(READ_BUFFER, &mut prev_read_buf);
+            (core.get_integer)(READ_BUFFER, &mut prev_read_buf);
             if prev_read_buf != BACK as i32 {
-                (f.read_buffer)(BACK);
+                (core.read_buffer)(BACK);
             }
-            (f.bind_buffer)(PIXEL_PACK_BUFFER, self.buffers[i].0);
-            (f.read_pixels)(0, 0, w as i32, h as i32, GL_BGRA, GL_UNSIGNED_BYTE, 0);
-            (f.bind_buffer)(PIXEL_PACK_BUFFER, prev_pbo.max(0) as u32);
+            (pbo.bind_buffer)(PIXEL_PACK_BUFFER, buffers[i].0);
+            (core.read_pixels)(0, 0, w as i32, h as i32, GL_BGRA, GL_UNSIGNED_BYTE, 0);
+            (pbo.bind_buffer)(PIXEL_PACK_BUFFER, prev_pbo.max(0) as u32);
             if prev_pack_align != 4 {
-                (f.pixel_storei)(PACK_ALIGNMENT, prev_pack_align);
+                (core.pixel_storei)(PACK_ALIGNMENT, prev_pack_align);
             }
             if prev_pack_skip_px != 0 {
-                (f.pixel_storei)(PACK_SKIP_PIXELS, prev_pack_skip_px);
+                (core.pixel_storei)(PACK_SKIP_PIXELS, prev_pack_skip_px);
             }
             if prev_pack_skip_rows != 0 {
-                (f.pixel_storei)(PACK_SKIP_ROWS, prev_pack_skip_rows);
+                (core.pixel_storei)(PACK_SKIP_ROWS, prev_pack_skip_rows);
             }
             if prev_pack_row != 0 {
-                (f.pixel_storei)(PACK_ROW_LENGTH, prev_pack_row);
+                (core.pixel_storei)(PACK_ROW_LENGTH, prev_pack_row);
             }
             if prev_pack_swap != 0 {
-                (f.pixel_storei)(PACK_SWAP_BYTES, prev_pack_swap);
+                (core.pixel_storei)(PACK_SWAP_BYTES, prev_pack_swap);
             }
             if prev_read_buf >= 0 && prev_read_buf != BACK as i32 {
-                (f.read_buffer)(prev_read_buf as u32);
+                (core.read_buffer)(prev_read_buf as u32);
             }
             if prev_read_fbo != 0 {
-                (f.bind_framebuffer)(READ_FRAMEBUFFER, prev_read_fbo.max(0) as u32);
+                (pbo.bind_framebuffer)(READ_FRAMEBUFFER, prev_read_fbo.max(0) as u32);
             }
-            let sync = (f.fence)(SYNC_GPU_COMMANDS_COMPLETE, 0);
-            (f.flush)();
-            self.next += 1;
-            self.buffers[i] = (self.buffers[i].0, sync, self.next);
+            let sync = (pbo.fence)(SYNC_GPU_COMMANDS_COMPLETE, 0);
+            (core.flush)();
+            *next += 1;
+            buffers[i] = (buffers[i].0, sync, *next);
         }
     }
 }
@@ -1109,12 +1255,14 @@ impl Drop for GlReadback {
         if self.gl_gone {
             return;
         }
-        for b in &self.buffers {
-            unsafe {
-                if b.1 != 0 {
-                    (self.fns.delete_sync)(b.1);
+        if let ReadbackBackend::Async { pbo, buffers, .. } = &self.backend {
+            for b in buffers {
+                unsafe {
+                    if b.1 != 0 {
+                        (pbo.delete_sync)(b.1);
+                    }
+                    (pbo.delete_buffers)(1, &b.0);
                 }
-                (self.fns.delete_buffers)(1, &b.0);
             }
         }
     }
