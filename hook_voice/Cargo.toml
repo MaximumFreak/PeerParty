@@ -13,6 +13,7 @@ test-util = []
 peerparty_core = { path = "../core" }
 peerparty_hook_input = { path = "../hook_input" }
 peerparty_hook_rt = { path = "../hook_rt" }
+peerparty_hook_window = { path = "../hook_window" }
 # Opus in pure Rust, so the hook needs no C toolchain or codec DLL.
 rusty-opus = "=1.1.1"
 windows-sys = { workspace = true }

@@ -220,7 +220,7 @@ pub fn restore_from_compositor() {
 /// Re-applies the game window's pane placement and size asynchronously on the pane thread
 /// (for example when an exclusive-fullscreen swap chain adopts a non-pane backbuffer size
 /// or returns to the pane's size).
-pub(crate) fn sync_window_size() {
+pub fn sync_window_size() {
     if let Some(pane) = current_pane() {
         reposition_window(pane);
     }

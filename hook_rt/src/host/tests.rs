@@ -248,12 +248,6 @@ impl ProcessHost for StubHost {
     fn watch_stop(&self, _: &str) -> ! {
         std::process::exit(1)
     }
-    fn window_session_slot(&self) -> Option<u32> {
-        Some(0)
-    }
-    fn window_virtual_size(&self) -> Option<(u32, u32)> {
-        Some((1920, 1080))
-    }
 }
 
 impl BridgeHost for StubHost {
@@ -282,14 +276,6 @@ impl BridgeHost for StubHost {
     fn gfwl_peer_xuid(&self, _: PeerId) -> u64 {
         0
     }
-    fn input_refuse_open_w(&self, _: *const u16) -> bool {
-        false
-    }
-    fn input_opened_w(&self, _: *const u16, _: isize) {}
-    fn input_refuse_open_a(&self, _: *const u8) -> bool {
-        false
-    }
-    fn input_opened_a(&self, _: *const u8, _: isize) {}
     fn playfab_entity_of(&self, _: PeerId) -> String {
         String::new()
     }
@@ -543,12 +529,6 @@ impl ProcessHost for AltHost {
     fn watch_stop(&self, _: &str) -> ! {
         std::process::exit(1)
     }
-    fn window_session_slot(&self) -> Option<u32> {
-        Some(1)
-    }
-    fn window_virtual_size(&self) -> Option<(u32, u32)> {
-        Some((1280, 720))
-    }
 }
 
 impl BridgeHost for AltHost {
@@ -577,14 +557,6 @@ impl BridgeHost for AltHost {
     fn gfwl_peer_xuid(&self, _: PeerId) -> u64 {
         0
     }
-    fn input_refuse_open_w(&self, _: *const u16) -> bool {
-        false
-    }
-    fn input_opened_w(&self, _: *const u16, _: isize) {}
-    fn input_refuse_open_a(&self, _: *const u8) -> bool {
-        false
-    }
-    fn input_opened_a(&self, _: *const u8, _: isize) {}
     fn playfab_entity_of(&self, _: PeerId) -> String {
         String::new()
     }
@@ -650,8 +622,8 @@ fn capability_traits_dispatch_through_dyn_host() {
         NetVlanHost::own_virtual_ip(h),
         Some(Ipv4Addr::new(10, 66, 0, 1))
     );
-    assert_eq!(ProcessHost::window_session_slot(h), Some(0));
-    assert_eq!(ProcessHost::window_virtual_size(h), Some((1920, 1080)));
+    assert!(!ProcessHost::screen_prefs_get_value_hooked(h));
+    assert_eq!(ProcessHost::swap_importers_patched(h, 0), 0);
 }
 
 #[test]
@@ -668,7 +640,6 @@ fn scoped_test_host_overrides_nest_and_restore_without_global_leak() {
         assert_eq!(hub::accounts::my_steam_id(), 42);
         assert_eq!(https::server(), Some(Ipv4Addr::LOCALHOST));
         assert_eq!(net::fronts(), vec![net::Front::Steam]);
-        assert_eq!(window::session_slot(), Some(0));
 
         // Thread-local override must not leak into other threads or global OnceLock.
         let other_thread_id = std::thread::spawn(hub::accounts::my_steam_id)
@@ -683,7 +654,6 @@ fn scoped_test_host_overrides_nest_and_restore_without_global_leak() {
             assert_eq!(hub::accounts::my_steam_id(), 99);
             assert_eq!(https::server(), Some(Ipv4Addr::new(127, 0, 0, 2)));
             assert_eq!(net::fronts(), vec![net::Front::Eos]);
-            assert_eq!(window::session_slot(), Some(1));
 
             {
                 let _cleared = without_test_host();

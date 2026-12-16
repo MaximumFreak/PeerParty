@@ -4,8 +4,9 @@ pub use peerparty_hook_rt::host::{
     HostServices as SteamHost, InviteDecision, Request, Waits, set_host,
 };
 pub(crate) use peerparty_hook_rt::host::{
-    demonware, https, invite, ipc, modes, net, overlay, swap, window,
+    demonware, https, invite, ipc, modes, net, overlay, swap,
 };
+pub(crate) use peerparty_hook_window as window;
 
 pub(crate) mod saves {
     use std::path::PathBuf;

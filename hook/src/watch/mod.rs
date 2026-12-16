@@ -121,6 +121,7 @@ pub fn init(module: *mut core::ffi::c_void) {
     crate::sys::register_runtime_hooks();
     crate::video::register_host();
     crate::input::register_host();
+    crate::window::register_host();
     crate::photon::register_host();
     crate::rallyhere::register_host();
     crate::voice::register_host();

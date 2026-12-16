@@ -41,7 +41,7 @@ mod zorder;
 pub use device::notify_devices_changed;
 #[cfg(test)]
 pub use display::spoof_system_metric;
-pub(crate) use display::{modes_for_caller, monitor_device_name, pane_monitor, screen_for_caller};
+pub use display::{modes_for_caller, monitor_device_name, pane_monitor, screen_for_caller};
 #[cfg(test)]
 pub(crate) use focus::is_wrapped_for_test;
 #[cfg(test)]
@@ -51,7 +51,7 @@ pub use focus::{
 };
 #[cfg_attr(not(test), allow(unused_imports))]
 pub use messages::{forwarded_key, log_mouse, post_forwarded_input, track_mouse_flags};
-pub(crate) use placement::sync_window_size;
+pub use placement::sync_window_size;
 #[cfg(test)]
 pub use placement::{
     helper_window_pos_zorder, kept_style, kept_style_for, kept_window_pos, kept_window_pos_zorder,

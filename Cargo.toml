@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["launcher", "launcher_rt", "launcher_input", "launcher_gfx", "launcher_sys", "launcher_ui_kit", "launcher_display", "launcher_layout", "launcher_scan", "launcher_perf", "launcher_overlay", "launcher_steamos", "launcher_shell_ui", "launcher_host", "hook", "hook_rt", "hook_demonware", "hook_eos", "hook_galaxy", "hook_gfwl", "hook_input", "hook_photon", "hook_playfab", "hook_rallyhere", "hook_saves", "hook_shift", "hook_steam", "hook_ugs", "hook_video", "hook_voice", "hook_xboxlive", "base", "core", "protocol", "vk_layer", "vk_proto"]
+members = ["launcher", "launcher_rt", "launcher_input", "launcher_gfx", "launcher_sys", "launcher_ui_kit", "launcher_display", "launcher_layout", "launcher_scan", "launcher_perf", "launcher_overlay", "launcher_steamos", "launcher_shell_ui", "launcher_host", "hook", "hook_rt", "hook_demonware", "hook_eos", "hook_galaxy", "hook_gfwl", "hook_input", "hook_photon", "hook_playfab", "hook_rallyhere", "hook_saves", "hook_shift", "hook_steam", "hook_ugs", "hook_video", "hook_voice", "hook_window", "hook_xboxlive", "base", "core", "protocol", "vk_layer", "vk_proto"]
 
 [workspace.package]
 # Tagged `v<version>` in git; peerparty.exe adds the commits since that tag (launcher/build.rs).

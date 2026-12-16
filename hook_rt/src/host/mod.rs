@@ -16,8 +16,8 @@ mod tests;
 use std::sync::OnceLock;
 
 pub use facade::{
-    child, curl, demonware, eos, gfwl, https, hub, input, invite, ipc, modes, net, overlay,
-    playfab, saves, screen_prefs, steam, swap, ugs, watch, window, xboxlive,
+    child, curl, demonware, eos, gfwl, https, hub, invite, ipc, modes, net, overlay, playfab,
+    saves, screen_prefs, steam, swap, ugs, watch, xboxlive,
 };
 pub use traits::{
     BridgeHost, ConfigHost, Host, HostServices, HttpsHost, HubHost, InviteHost, IpcHost, NetHost,
