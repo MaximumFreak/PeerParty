@@ -536,6 +536,10 @@ try {
         # Headless software GDI OpenGL capture probe (opengl32.dll SwapBuffers hook, readback
         # into the shared-memory frame ring, resize handling, and clean teardown).
         @{ Name = 'opengl_capture'; Py = 'opengl_capture_test.py'; Var = $null; Files = @(); File = $false; Env = @(); Roles = @('A'); Direct = $true },
+        # Headless hook_saves isolation probe (concurrent APPDATA/LOCALAPPDATA writes,
+        # GetFileAttributesW/FindFirstFileW/MoveFileExW/DeleteFileW/INI isolation, on-disk
+        # per-slot persistence, and clean teardown). No hardware GPU or SDK DLL.
+        @{ Name = 'saves_isolation'; Py = 'saves_isolation_test.py'; Var = $null; Files = @(); File = $false; Env = @(); Roles = @('A'); Direct = $true },
         # ipfwd tests typed-IP internet stand-in (198.18/15) forwarding between two copies
         # simulating separate PCs, so skip same-PC virtual LAN (10.240/12).
         @{ Name = 'ipfwd'; Py = 'ipfwd_test.py'; Var = $null; Files = @(); File = $false; Env = @($inet + 'PEERPARTY_SKIP=vlan' + "PPTEST_IPFWD_PORT=$($p1 + 2)"); NeedsRoom = $true; RoleEnv = @("A:PEERPARTY_INET_PORT=$p1", "B:PEERPARTY_INET_PORT=$($p1 + 1)", "B:PEERPARTY_INET_PEERS=127.0.0.1:$p1") }
