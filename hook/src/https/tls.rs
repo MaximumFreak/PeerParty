@@ -22,7 +22,6 @@ use std::net::TcpStream;
 use std::ptr;
 use std::sync::OnceLock;
 
-use retour::GenericDetour;
 use windows_sys::Win32::Foundation::{
     CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
@@ -44,9 +43,9 @@ use windows_sys::Win32::Security::Cryptography::{
 use windows_sys::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
 
 use crate::log;
-use crate::sys::hook::with_lock;
+use crate::sys::detour::DetourSlot;
 use crate::sys::pe::Export;
-use crate::sys::win::wide;
+use crate::sys::win::{LastErrorGuard, wide};
 
 const SUBJECT: &str = "CN=*.playfabapi.com";
 const CONTAINER: &str = "peerparty-playfab";
@@ -108,15 +107,15 @@ unsafe impl Sync for Cert {}
 
 /// Consolidated process-wide TLS certificate and crypt32 hook state.
 ///
-/// Lock discipline: completely lock-free (`OnceLock` + `AtomicUsize`); detour installation
-/// is serialized by `with_lock` without holding locks across crypt32 callbacks.
+/// Lock discipline: completely lock-free (`OnceLock` + `DetourSlot` + `AtomicUsize`); detour
+/// installation is serialized by `detour::arm_at` without holding locks across crypt32 callbacks.
 struct TlsState {
     cert: OnceLock<Option<Cert>>,
     pin: OnceLock<Option<std::ffi::CString>>,
-    get_chain: OnceLock<GenericDetour<GetChainFn>>,
+    get_chain: DetourSlot<GetChainFn>,
     /// Where crypt32's `CertGetCertificateChain` is, noted when crypt32 loads.
     chain_target: std::sync::atomic::AtomicUsize,
-    open_store: OnceLock<GenericDetour<OpenStoreFn>>,
+    open_store: DetourSlot<OpenStoreFn>,
     /// Where crypt32's `CertOpenStore` is, noted when crypt32 loads.
     open_store_target: std::sync::atomic::AtomicUsize,
 }
@@ -126,9 +125,9 @@ impl TlsState {
         Self {
             cert: OnceLock::new(),
             pin: OnceLock::new(),
-            get_chain: OnceLock::new(),
+            get_chain: DetourSlot::new(),
             chain_target: std::sync::atomic::AtomicUsize::new(0),
-            open_store: OnceLock::new(),
+            open_store: DetourSlot::new(),
             open_store_target: std::sync::atomic::AtomicUsize::new(0),
         }
     }
@@ -490,31 +489,17 @@ pub fn note_crypt32(exports: &[Export]) -> bool {
 
 /// Hooks the noted `CertGetCertificateChain` (once). 1 if it's hooked now.
 pub fn arm_crypt32() -> usize {
-    if STATE.get_chain.get().is_some() {
+    if STATE.get_chain.is_armed() {
         return 1;
     }
     let addr = STATE
         .chain_target
         .load(std::sync::atomic::Ordering::Relaxed);
-    if addr == 0 {
-        return 0;
-    }
-    let target: GetChainFn = unsafe { std::mem::transmute(addr) };
-    with_lock(|| {
-        let Ok(hook) = (unsafe { GenericDetour::new(target, detour_get_chain) }) else {
-            log!("https CertGetCertificateChain not hooked");
-            return 0;
-        };
-        if STATE.get_chain.set(hook).is_err() {
-            return 0;
-        }
-        usize::from(
-            STATE
-                .get_chain
-                .get()
-                .is_some_and(|h| unsafe { h.enable() }.is_ok()),
-        )
-    })
+    usize::from(
+        STATE
+            .get_chain
+            .arm_at(addr, detour_get_chain, "https", "CertGetCertificateChain"),
+    )
 }
 
 /// Whether a certificate is the server's own (for the GDK's pin check, xboxlive/ui.rs,
@@ -606,17 +591,21 @@ crate::sys::ffi::ffi_fn! {
         reserved: *const core::ffi::c_void,
         out: *mut *mut core::ffi::c_void,
     ) -> i32 {
-        let Some(hook) = STATE.get_chain.get() else { return 0 };
-        let engine = match is_ours(context) {
-            Some(ours) => {
-                crate::log_throttled!(2, |n| {
-                    log!("https tls: game checked PeerParty's certificate n={n}, trusted")
-                });
-                ours
+        let engine = {
+            let _err = LastErrorGuard::new();
+            match is_ours(context) {
+                Some(ours) => {
+                    crate::log_throttled!(2, |n| {
+                        log!("https tls: game checked PeerParty's certificate n={n}, trusted")
+                    });
+                    ours
+                }
+                None => engine,
             }
-            None => engine,
         };
-        unsafe { hook.call(engine, context, time, store, para, flags, reserved, out) }
+        STATE.get_chain.call_or(0, |hook| unsafe {
+            hook.call(engine, context, time, store, para, flags, reserved, out)
+        })
     }
 }
 
@@ -672,31 +661,17 @@ pub fn note_open_store(exports: &[Export]) -> bool {
 /// PeerParty's certificate too. 1 if it's hooked now. Safe under the loader lock: the
 /// certificate is made on the first ROOT store opened after this, not here.
 pub fn arm_root_store() -> usize {
-    if STATE.open_store.get().is_some() {
+    if STATE.open_store.is_armed() {
         return 1;
     }
     let addr = STATE
         .open_store_target
         .load(std::sync::atomic::Ordering::Relaxed);
-    if addr == 0 {
-        return 0;
-    }
-    let target: OpenStoreFn = unsafe { std::mem::transmute(addr) };
-    with_lock(|| {
-        let Ok(hook) = (unsafe { GenericDetour::new(target, detour_open_store) }) else {
-            log!("tls CertOpenStore not hooked");
-            return 0;
-        };
-        if STATE.open_store.set(hook).is_err() {
-            return 0;
-        }
-        usize::from(
-            STATE
-                .open_store
-                .get()
-                .is_some_and(|h| unsafe { h.enable() }.is_ok()),
-        )
-    })
+    usize::from(
+        STATE
+            .open_store
+            .arm_at(addr, detour_open_store, "tls", "CertOpenStore"),
+    )
 }
 
 /// Whether a `CertOpenStore` call opens a system store named ROOT (any location).
@@ -780,15 +755,17 @@ crate::sys::ffi::ffi_fn! {
         flags: u32,
         para: *const core::ffi::c_void,
     ) -> *mut core::ffi::c_void {
-        let Some(hook) = STATE.open_store.get() else { return ptr::null_mut() };
         // A system store opens its physical stores (.Default, .LocalMachine, .GroupPolicy and
         // so on) through CertOpenStore again: only the outermost call is the game's.
         let nested = MAKING.with(|m| m.replace(true));
-        let store = unsafe { hook.call(provider, encoding, prov, flags, para) };
+        let store = STATE.open_store.call_or(ptr::null_mut(), |hook| unsafe {
+            hook.call(provider, encoding, prov, flags, para)
+        });
         MAKING.with(|m| m.set(nested));
         if store.is_null() || nested || !opens_root(provider, flags, para) {
             return store;
         }
+        let _err = LastErrorGuard::new();
         MAKING.with(|m| m.set(true));
         let ours = cert().map(|c| c.context as *const CERT_CONTEXT);
         MAKING.with(|m| m.set(false));

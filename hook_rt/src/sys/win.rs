@@ -131,6 +131,88 @@ pub struct Overlapped {
     pub event: usize,
 }
 
+/// RAII guard that captures the current thread's Win32 last-error code (`GetLastError`)
+/// on construction and restores it (`SetLastError`) on drop, unless explicitly disarmed
+/// or overridden. Prevents internal hook work (logging, file/registry probes, COM or
+/// crypt32 helpers) from clobbering the game's error state.
+#[must_use = "LastErrorGuard restores GetLastError immediately if dropped"]
+pub struct LastErrorGuard {
+    #[cfg(windows)]
+    saved: u32,
+    #[cfg(windows)]
+    active: bool,
+}
+
+impl LastErrorGuard {
+    /// Captures the current thread's `GetLastError()` value.
+    #[inline]
+    pub fn new() -> Self {
+        #[cfg(windows)]
+        {
+            Self {
+                saved: unsafe { windows_sys::Win32::Foundation::GetLastError() },
+                active: true,
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            Self {}
+        }
+    }
+
+    /// Returns the captured error code (`0` on non-Windows).
+    #[inline]
+    pub fn saved(&self) -> u32 {
+        #[cfg(windows)]
+        {
+            self.saved
+        }
+        #[cfg(not(windows))]
+        {
+            0
+        }
+    }
+
+    /// Updates the error code that will be restored when this guard drops.
+    #[inline]
+    pub fn set(&mut self, err: u32) {
+        #[cfg(windows)]
+        {
+            self.saved = err;
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = err;
+        }
+    }
+
+    /// Disarms restoration so the current thread's last-error code is left untouched.
+    #[inline]
+    pub fn disarm(mut self) {
+        #[cfg(windows)]
+        {
+            self.active = false;
+        }
+    }
+}
+
+impl Default for LastErrorGuard {
+    #[inline]
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for LastErrorGuard {
+    #[inline]
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        if self.active {
+            unsafe { windows_sys::Win32::Foundation::SetLastError(self.saved) };
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -169,5 +251,49 @@ mod tests {
         assert!(proc_addr(k32, c"NoSuchExport").is_none());
         assert!(proc_addr(std::ptr::null_mut(), c"GetCurrentProcessId").is_none());
         assert_eq!(wide("ab"), [97, 98, 0]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn last_error_guard_restores_on_drop_and_panic() {
+        use windows_sys::Win32::Foundation::{GetLastError, SetLastError};
+
+        const ORIG: u32 = 0x1234_0001;
+        const CLOBBERED: u32 = 0x5678_0002;
+        const OVERRIDE: u32 = 0x9abc_0003;
+
+        unsafe { SetLastError(ORIG) };
+        {
+            let guard = LastErrorGuard::new();
+            assert_eq!(guard.saved(), ORIG);
+            unsafe { SetLastError(CLOBBERED) };
+            assert_eq!(unsafe { GetLastError() }, CLOBBERED);
+        }
+        assert_eq!(unsafe { GetLastError() }, ORIG);
+
+        // Restores even if inner code unwinds.
+        let res = std::panic::catch_unwind(|| {
+            let _guard = LastErrorGuard::new();
+            unsafe { SetLastError(CLOBBERED) };
+            panic!("simulated inner panic");
+        });
+        assert!(res.is_err());
+        assert_eq!(unsafe { GetLastError() }, ORIG);
+
+        // `set` changes the restored code.
+        {
+            let mut guard = LastErrorGuard::new();
+            guard.set(OVERRIDE);
+            unsafe { SetLastError(CLOBBERED) };
+        }
+        assert_eq!(unsafe { GetLastError() }, OVERRIDE);
+
+        // `disarm` leaves the new error code intact.
+        {
+            let guard = LastErrorGuard::new();
+            unsafe { SetLastError(CLOBBERED) };
+            guard.disarm();
+        }
+        assert_eq!(unsafe { GetLastError() }, CLOBBERED);
     }
 }

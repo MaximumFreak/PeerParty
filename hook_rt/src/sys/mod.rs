@@ -1,11 +1,12 @@
 //! The Windows and hooking plumbing every layer shares: no SDK knowledge here.
 //!
-//! - detour.rs: arming one retour detour into its slot (`arm`, `arm_at`, `hook_one`).
+//! - detour.rs: arming one retour detour into its slot (`arm`, `arm_at`, `hook_one`, `DetourSlot`).
 //! - hook.rs: the generic logging hooks on every export, and the process-wide hook lock.
+//! - lock_order.rs: debug/test-checked lock-hierarchy and reentrancy tracker.
 //! - pe.rs: a module's export table, read from memory.
 //! - read.rs: safe reads of pointers a game hands over (strings, bytes).
 //! - scan.rs: finding a function in a module by its bytes (a pattern with wildcards).
-//! - win.rs: wide strings, module and export lookups, memory queries.
+//! - win.rs: wide strings, module and export lookups, memory queries, `LastErrorGuard`.
 //! - com.rs: GUIDs and calls through a COM vtable.
 //! - vtable.rs: C++ stand-in objects: `vmethod!` and the slot-forwarding stubs.
 //! - swap.rs: swapping an SDK's functions by name (GetProcAddress and import tables).
@@ -16,6 +17,7 @@ pub mod com;
 pub mod detour;
 pub mod ffi;
 pub mod hook;
+pub mod lock_order;
 pub mod pe;
 pub mod read;
 pub mod scan;

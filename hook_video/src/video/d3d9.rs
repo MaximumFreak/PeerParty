@@ -35,7 +35,7 @@ use retour::GenericDetour;
 use super::com::{self, HiddenWindow};
 use super::frame;
 use crate::log;
-use crate::sys::hook::with_lock;
+use crate::sys::detour::{Armed, DetourSlot, try_arm};
 use d3d9_com::{
     Direct3D9ExExt, Direct3D9Ext, Direct3DDevice9Ext, Direct3DStateBlock9Ext, Direct3DSurface9Ext,
     Direct3DSwapChain9Ext, Direct3DTexture9Ext, IDirect3D9, IDirect3D9Ex, IDirect3DDevice9,
@@ -68,38 +68,38 @@ type CreateDeviceEx = unsafe extern "system" fn(
 
 type SwapPresent = unsafe extern "system" fn(usize, usize, usize, usize, usize, u32) -> i32;
 
-/// Armed Direct3D 9 device and factory detours (`OnceLock`, write-once during install,
+/// Armed Direct3D 9 device and factory detours (`DetourSlot`, write-once during install,
 /// lock-free on read).
 struct D3d9Hooks {
-    present: OnceLock<GenericDetour<Present>>,
+    present: DetourSlot<Present>,
     /// A 9Ex device's own Present and Reset, when they aren't the plain device's.
-    present_9ex: OnceLock<GenericDetour<Present>>,
-    reset_9ex: OnceLock<GenericDetour<Reset>>,
-    present_ex: OnceLock<GenericDetour<PresentEx>>,
-    reset: OnceLock<GenericDetour<Reset>>,
-    reset_ex: OnceLock<GenericDetour<ResetEx>>,
+    present_9ex: DetourSlot<Present>,
+    reset_9ex: DetourSlot<Reset>,
+    present_ex: DetourSlot<PresentEx>,
+    reset: DetourSlot<Reset>,
+    reset_ex: DetourSlot<ResetEx>,
     /// `IDirect3DSwapChain9::Present` (slot 3): some games present through the device's
     /// swap chain rather than the device.
-    swap_present: OnceLock<GenericDetour<SwapPresent>>,
-    create: OnceLock<GenericDetour<CreateDevice>>,
+    swap_present: DetourSlot<SwapPresent>,
+    create: DetourSlot<CreateDevice>,
     /// IDirect3D9Ex's own CreateDevice, when it isn't IDirect3D9's.
-    create_9ex: OnceLock<GenericDetour<CreateDevice>>,
-    create_ex: OnceLock<GenericDetour<CreateDeviceEx>>,
+    create_9ex: DetourSlot<CreateDevice>,
+    create_ex: DetourSlot<CreateDeviceEx>,
 }
 
 impl D3d9Hooks {
     const fn new() -> Self {
         Self {
-            present: OnceLock::new(),
-            present_9ex: OnceLock::new(),
-            reset_9ex: OnceLock::new(),
-            present_ex: OnceLock::new(),
-            reset: OnceLock::new(),
-            reset_ex: OnceLock::new(),
-            swap_present: OnceLock::new(),
-            create: OnceLock::new(),
-            create_9ex: OnceLock::new(),
-            create_ex: OnceLock::new(),
+            present: DetourSlot::new(),
+            present_9ex: DetourSlot::new(),
+            reset_9ex: DetourSlot::new(),
+            present_ex: DetourSlot::new(),
+            reset: DetourSlot::new(),
+            reset_ex: DetourSlot::new(),
+            swap_present: DetourSlot::new(),
+            create: DetourSlot::new(),
+            create_9ex: DetourSlot::new(),
+            create_ex: DetourSlot::new(),
         }
     }
 }
@@ -146,6 +146,7 @@ impl D3d9State {
 static HOOKS: D3d9Hooks = D3d9Hooks::new();
 static STATE: D3d9State = D3d9State::new();
 
+const E_FAIL: i32 = 0x8000_4005_u32 as i32;
 const D3DERR_DEVICELOST: i32 = 0x8876_0868_u32 as i32;
 const D3DERR_DEVICENOTRESET: i32 = 0x8876_0869_u32 as i32;
 
@@ -320,26 +321,28 @@ pub fn install() -> bool {
     let mut n = 0;
     for (addr, label) in addrs {
         n += match label {
-            "Present" => arm(&HOOKS.present, addr, present_hook as Present, label),
-            "Present (9Ex)" => arm(&HOOKS.present_9ex, addr, present_9ex_hook as Present, label),
-            "SwapChain Present" => arm(
+            "Present" => arm_slot(&HOOKS.present, addr, present_hook as Present, label),
+            "Present (9Ex)" => {
+                arm_slot(&HOOKS.present_9ex, addr, present_9ex_hook as Present, label)
+            }
+            "SwapChain Present" => arm_slot(
                 &HOOKS.swap_present,
                 addr,
                 swap_present_hook as SwapPresent,
                 label,
             ),
-            "PresentEx" => arm(&HOOKS.present_ex, addr, present_ex_hook as PresentEx, label),
-            "Reset" => arm(&HOOKS.reset, addr, reset_hook as Reset, label),
-            "Reset (9Ex)" => arm(&HOOKS.reset_9ex, addr, reset_9ex_hook as Reset, label),
-            "ResetEx" => arm(&HOOKS.reset_ex, addr, reset_ex_hook as ResetEx, label),
-            "CreateDevice" => arm(&HOOKS.create, addr, create_hook as CreateDevice, label),
-            "CreateDevice (9Ex)" => arm(
+            "PresentEx" => arm_slot(&HOOKS.present_ex, addr, present_ex_hook as PresentEx, label),
+            "Reset" => arm_slot(&HOOKS.reset, addr, reset_hook as Reset, label),
+            "Reset (9Ex)" => arm_slot(&HOOKS.reset_9ex, addr, reset_9ex_hook as Reset, label),
+            "ResetEx" => arm_slot(&HOOKS.reset_ex, addr, reset_ex_hook as ResetEx, label),
+            "CreateDevice" => arm_slot(&HOOKS.create, addr, create_hook as CreateDevice, label),
+            "CreateDevice (9Ex)" => arm_slot(
                 &HOOKS.create_9ex,
                 addr,
                 create_9ex_hook as CreateDevice,
                 label,
             ),
-            _ => arm(
+            _ => arm_slot(
                 &HOOKS.create_ex,
                 addr,
                 create_ex_hook as CreateDeviceEx,
@@ -401,10 +404,10 @@ pub(super) fn install_split_hooks() {
     for (addr, label) in addrs {
         match label {
             "CreateDevice" => {
-                arm(&HOOKS.create, addr, create_hook as CreateDevice, label);
+                arm_slot(&HOOKS.create, addr, create_hook as CreateDevice, label);
             }
             "CreateDevice (9Ex)" => {
-                arm(
+                arm_slot(
                     &HOOKS.create_9ex,
                     addr,
                     create_9ex_hook as CreateDevice,
@@ -412,7 +415,7 @@ pub(super) fn install_split_hooks() {
                 );
             }
             _ => {
-                arm(
+                arm_slot(
                     &HOOKS.create_ex,
                     addr,
                     create_ex_hook as CreateDeviceEx,
@@ -428,29 +431,22 @@ pub(super) fn install_split_hooks() {
     }
 }
 
+fn arm_slot<T>(slot: &DetourSlot<T>, addr: usize, detour: T, label: &str) -> usize
+where
+    T: retour::Function + Copy + Send + Sync + 'static,
+{
+    arm(slot.as_once_lock(), addr, detour, label)
+}
+
 fn arm<T>(slot: &OnceLock<GenericDetour<T>>, addr: usize, detour: T, label: &str) -> usize
 where
     T: retour::Function + Copy + Send + Sync + 'static,
 {
-    if slot.get().is_some() {
+    if addr == 0 || slot.get().is_some() {
         return 0;
     }
-    with_lock(|| {
-        let target: T = unsafe { T::from_ptr(addr as *const ()) };
-        match unsafe { GenericDetour::new(target, detour) } {
-            Ok(h) => {
-                let _ = slot.set(h);
-                usize::from(
-                    crate::sys::hook::frozen(addr, || unsafe { slot.get().unwrap().enable() })
-                        .is_ok(),
-                )
-            }
-            Err(e) => {
-                log!("present: IDirect3DDevice9::{label} not hooked: {e}");
-                0
-            }
-        }
-    })
+    let target: T = unsafe { T::from_ptr(addr as *const ()) };
+    usize::from(try_arm(slot, target, detour, "present", label, true) == Armed::Hooked)
 }
 
 fn drop_texture() {
@@ -711,19 +707,25 @@ fn presenting(dev: usize, wnd: usize, real: impl FnOnce() -> i32) -> i32 {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn present_hook(dev: usize, src: usize, dst: usize, wnd: usize, dirty: usize) -> i32 {
-        presenting(dev, wnd, || unsafe { HOOKS.present.get().unwrap().call(dev, src, dst, wnd, dirty) })
+        presenting(dev, wnd, || {
+            HOOKS.present.call_or(E_FAIL, |h| unsafe { h.call(dev, src, dst, wnd, dirty) })
+        })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn present_9ex_hook(dev: usize, src: usize, dst: usize, wnd: usize, dirty: usize) -> i32 {
-        presenting(dev, wnd, || unsafe { HOOKS.present_9ex.get().unwrap().call(dev, src, dst, wnd, dirty) })
+        presenting(dev, wnd, || {
+            HOOKS.present_9ex.call_or(E_FAIL, |h| unsafe { h.call(dev, src, dst, wnd, dirty) })
+        })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn present_ex_hook(dev: usize, src: usize, dst: usize, wnd: usize, dirty: usize, flags: u32) -> i32 {
-        presenting(dev, wnd, || unsafe { HOOKS.present_ex.get().unwrap().call(dev, src, dst, wnd, dirty, flags) })
+        presenting(dev, wnd, || {
+            HOOKS.present_ex.call_or(E_FAIL, |h| unsafe { h.call(dev, src, dst, wnd, dirty, flags) })
+        })
     }
 }
 
@@ -731,7 +733,9 @@ crate::sys::ffi::ffi_fn! {
     /// A present through the device's swap chain: drawn and copied as the device's own when
     /// it is the device's first (implicit) swap chain, whose back buffer those use.
     unsafe extern "system" fn swap_present_hook(sc: usize, src: usize, dst: usize, wnd: usize, dirty: usize, flags: u32) -> i32 {
-        let real = || unsafe { HOOKS.swap_present.get().unwrap().call(sc, src, dst, wnd, dirty, flags) };
+        let real = || {
+            HOOKS.swap_present.call_or(E_FAIL, |h| unsafe { h.call(sc, src, dst, wnd, dirty, flags) })
+        };
         if IN_PRESENT.with(|p| p.get())
             || (!wants_split_hooks() && !STATE.has_tex.load(Ordering::Acquire) && !STATE.device_lost.load(Ordering::Acquire) && frame().is_none())
         {
@@ -803,7 +807,7 @@ crate::sys::ffi::ffi_fn! {
         let mut want_fs = false;
         let hr = windowed(pp as *mut PresentParameters, |w| {
             want_fs = w;
-            unsafe { HOOKS.reset.get().unwrap().call(dev, pp) }
+            HOOKS.reset.call_or(E_FAIL, |h| unsafe { h.call(dev, pp) })
         });
         note_size(dev, pp as *const PresentParameters, 0, hr);
         finish_d3d9_reset(dev, want_fs, hr)
@@ -817,7 +821,7 @@ crate::sys::ffi::ffi_fn! {
         let mut want_fs = false;
         let hr = windowed(pp as *mut PresentParameters, |w| {
             want_fs = w;
-            unsafe { HOOKS.reset_9ex.get().unwrap().call(dev, pp) }
+            HOOKS.reset_9ex.call_or(E_FAIL, |h| unsafe { h.call(dev, pp) })
         });
         note_size(dev, pp as *const PresentParameters, 0, hr);
         finish_d3d9_reset(dev, want_fs, hr)
@@ -831,7 +835,7 @@ crate::sys::ffi::ffi_fn! {
         let mut want_fs = false;
         let hr = windowed(pp as *mut PresentParameters, |w| {
             want_fs = w;
-            unsafe { HOOKS.reset_ex.get().unwrap().call(dev, pp, if w { 0 } else { mode }) }
+            HOOKS.reset_ex.call_or(E_FAIL, |h| unsafe { h.call(dev, pp, if w { 0 } else { mode }) })
         });
         note_size(dev, pp as *const PresentParameters, 0, hr);
         finish_d3d9_reset(dev, want_fs, hr)
@@ -843,7 +847,7 @@ crate::sys::ffi::ffi_fn! {
         let mut want_fs = false;
         let hr = windowed(pp, |w| {
             want_fs = w;
-            unsafe { HOOKS.create.get().unwrap().call(d3d, adapter, kind, hwnd, flags, pp, out) }
+            HOOKS.create.call_or(E_FAIL, |h| unsafe { h.call(d3d, adapter, kind, hwnd, flags, pp, out) })
         });
         note_size(if out.is_null() || hr < 0 { 0 } else { unsafe { *out } }, pp, hwnd, hr);
         finish_d3d9_create(out, want_fs, hr)
@@ -855,7 +859,7 @@ crate::sys::ffi::ffi_fn! {
         let mut want_fs = false;
         let hr = windowed(pp, |w| {
             want_fs = w;
-            unsafe { HOOKS.create_9ex.get().unwrap().call(d3d, adapter, kind, hwnd, flags, pp, out) }
+            HOOKS.create_9ex.call_or(E_FAIL, |h| unsafe { h.call(d3d, adapter, kind, hwnd, flags, pp, out) })
         });
         note_size(if out.is_null() || hr < 0 { 0 } else { unsafe { *out } }, pp, hwnd, hr);
         finish_d3d9_create(out, want_fs, hr)
@@ -868,7 +872,9 @@ crate::sys::ffi::ffi_fn! {
         let mut want_fs = false;
         let hr = windowed(pp, |w| {
             want_fs = w;
-            unsafe { HOOKS.create_ex.get().unwrap().call(d3d, adapter, kind, hwnd, flags, pp, if w { 0 } else { mode }, out) }
+            HOOKS.create_ex.call_or(E_FAIL, |h| unsafe {
+                h.call(d3d, adapter, kind, hwnd, flags, pp, if w { 0 } else { mode }, out)
+            })
         });
         note_size(if out.is_null() || hr < 0 { 0 } else { unsafe { *out } }, pp, hwnd, hr);
         finish_d3d9_create(out, want_fs, hr)
