@@ -76,7 +76,7 @@ pub(super) fn is_controller_raw_devnotify(d: &RawInputDevice) -> bool {
 pub(super) fn record_raw_devnotify(slice: &[RawInputDevice], fallback: isize) {
     let mut hwnds = lock_ordered(
         &STATE.raw_devnotify_hwnds,
-        LockLevel::VideoInput,
+        LockLevel::Window,
         "window.raw_devnotify_hwnds",
     );
     for d in slice {
@@ -187,7 +187,7 @@ pub(super) fn deliver_device_change(job: &DeviceNotifyJob) -> (usize, usize, u32
 }
 
 pub(super) fn device_notify_sender()
--> Option<&'static Mutex<std::sync::mpsc::Sender<DeviceNotifyJob>>> {
+-> Option<&'static traced::Mutex<std::sync::mpsc::Sender<DeviceNotifyJob>>> {
     STATE.devnotify_tx.get_or_init(|| {
         let (tx, rx) = std::sync::mpsc::channel::<DeviceNotifyJob>();
         std::thread::Builder::new()
@@ -221,7 +221,7 @@ pub(super) fn device_notify_sender()
                 }
             })
             .ok()?;
-        Some(Mutex::new(tx))
+        Some(traced::Mutex::new("window.devnotify_tx", tx))
     })
     .as_ref()
 }
@@ -293,7 +293,7 @@ pub fn notify_devices_changed(change: &crate::input::DeviceChange) {
     let raw_notify_hwnds = {
         let mut reg = lock_ordered(
             &STATE.raw_devnotify_hwnds,
-            LockLevel::VideoInput,
+            LockLevel::Window,
             "window.raw_devnotify_hwnds",
         );
         reg.retain(

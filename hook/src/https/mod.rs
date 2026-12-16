@@ -14,7 +14,7 @@ pub(crate) mod client;
 pub(crate) mod server;
 pub(crate) mod tls;
 
-use peerparty_core::sync::{Condvar, Mutex};
+use peerparty_core::sync::{Condvar, traced::Mutex};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
 use std::sync::OnceLock;
 
@@ -103,7 +103,7 @@ impl HttpsState {
     const fn new() -> Self {
         Self {
             server: OnceLock::new(),
-            open_connections: Mutex::new(0),
+            open_connections: Mutex::new("https.open_connections", 0),
             conn_slot_cv: Condvar::new(),
         }
     }
@@ -111,7 +111,7 @@ impl HttpsState {
     fn acquire_connection_slot(&self, max: usize) {
         let mut open = self.open_connections.lock();
         while *open >= max {
-            open = self.conn_slot_cv.wait(open);
+            open = open.wait(&self.conn_slot_cv);
         }
         *open += 1;
     }

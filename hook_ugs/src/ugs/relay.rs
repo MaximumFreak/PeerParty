@@ -52,7 +52,7 @@
 //! per code, gone with its host, and a forwarding table per room. It doesn't speak
 //! Unity's relay protocol; no code was taken.
 
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::{LazyLock, OnceLock};
@@ -558,7 +558,7 @@ fn relay() -> Option<&'static Running> {
         };
         let running: &'static Running = Box::leak(Box::new(Running {
             port,
-            server: Mutex::new(Server::default()),
+            server: Mutex::new("ugs.relay.server", Server::default()),
         }));
         let _ = sock.set_read_timeout(Some(Duration::from_millis(500)));
         std::thread::spawn(move || {
@@ -622,9 +622,15 @@ type Answer = Option<Option<(AllocId, Vec<u8>)>>;
 static ANSWERS: LazyLock<(
     Mutex<HashMap<u64, (peerparty_core::PeerId, Answer)>>,
     peerparty_core::sync::Condvar,
-)> = LazyLock::new(Default::default);
+)> = LazyLock::new(|| {
+    (
+        Mutex::new("ugs.relay.answers", HashMap::new()),
+        peerparty_core::sync::Condvar::new(),
+    )
+});
 
-static ALLOCS: LazyLock<Mutex<HashMap<String, Alloc>>> = LazyLock::new(Mutex::default);
+static ALLOCS: LazyLock<Mutex<HashMap<String, Alloc>>> =
+    LazyLock::new(|| Mutex::new("ugs.relay.allocs", HashMap::new()));
 
 type Reply = (u16, String);
 
@@ -955,7 +961,7 @@ fn ask_host(
             w.remove(&ask);
             return None;
         }
-        w = cv.wait_timeout(w, left).0;
+        w = w.wait_timeout(cv, left);
     }
 }
 

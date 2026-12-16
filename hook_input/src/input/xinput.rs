@@ -1,7 +1,7 @@
 //! XInput export hooks and consolidated process-global hook state.
 //!
 //! ## Lock Discipline
-//! - `STATE.real_cache[0..4]` are independent leaf locks (`peerparty_base::sync::Mutex`),
+//! - `STATE.real_cache[0..4]` are independent leaf locks (`peerparty_base::sync::traced::Mutex`),
 //!   never nested with each other or with any other `hook_input` lock, and never held
 //!   across real XInput FFI calls (`real_xinput` releases the slot lock before invoking
 //!   the detour target and re-acquires it to store the result).
@@ -67,10 +67,13 @@ impl XInputHookState {
     const fn new() -> Self {
         Self {
             real_cache: [const {
-                Mutex::new(RealXInputCache {
-                    at_us: 0,
-                    state: None,
-                })
+                Mutex::new(
+                    "input.xinput.real_cache",
+                    RealXInputCache {
+                        at_us: 0,
+                        state: None,
+                    },
+                )
             }; 4],
             start: OnceLock::new(),
             primed_xinput14: AtomicBool::new(false),

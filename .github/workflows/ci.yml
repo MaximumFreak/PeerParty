@@ -231,6 +231,29 @@ jobs:
           if raw_detours:
               sys.exit("Raw detour types outside hook_rt/src (use DetourSlot):\n" + "\n".join(raw_detours))
 
+          # Ban raw std::sync::Mutex and untraced peerparty_{core,base}::sync::Mutex in
+          # production hook*/src/ outside hook_rt/src/ so every hook lock participates in
+          # contention/deadlock tracing (traced::Mutex).
+          untraced_mutex_re = re.compile(
+              r"(?:\bstd::sync|peerparty_(?:core|base)::sync|\bsync)::(?:Mutex\b|\{[^}]*(?<!traced::)\bMutex\b)"
+          )
+          untraced_mutexes = []
+          for root in hook_src_dirs:
+              if root == "hook_rt/src":
+                  continue
+              for f in sorted(pathlib.Path(root).rglob("*.rs")):
+                  rel = f.as_posix()
+                  if "test" in f.name or "/tests/" in rel or f.name == "loopback.rs":
+                      continue
+                  for i, line, code in iter_prod_lines(f):
+                      if untraced_mutex_re.search(code):
+                          untraced_mutexes.append(f"{rel}:{i} {line.strip()}")
+          if untraced_mutexes:
+              sys.exit(
+                  "Untraced Mutex in hook*/src/ outside hook_rt/src (use traced::Mutex):\n"
+                  + "\n".join(untraced_mutexes)
+              )
+
           # Enforce centralized PEERPARTY_* environment variable constants:
           # production code outside protocol/src/env.rs (and core/src/env.rs, since
           # peerparty_core intentionally has no dependency on peerparty_protocol) must

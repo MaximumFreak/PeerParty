@@ -15,7 +15,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
-use peerparty_base::sync::{Condvar, Mutex};
+use peerparty_base::sync::{Condvar, traced::Mutex};
 
 use super::super::{Slots, release};
 use super::abi::{
@@ -58,7 +58,7 @@ impl GameInputDetours {
             unregister: Slots::new(),
             rumble: Slots::new(),
             rumble_tried: AtomicBool::new(false),
-            prev_vtables: Mutex::new(Vec::new()),
+            prev_vtables: Mutex::new("input.gameinput.prev_vtables", Vec::new()),
         }
     }
 }
@@ -254,7 +254,7 @@ impl DeviceRelay {
         let me = std::thread::current().id();
         let mut g = self.in_flight.lock();
         while g.iter().any(|id| *id != me) {
-            g = self.in_flight_cv.wait(g);
+            g = g.wait(&self.in_flight_cv);
         }
     }
 
@@ -288,7 +288,7 @@ impl ProbeWake {
     const fn new() -> Self {
         Self {
             started: AtomicBool::new(false),
-            seq: Mutex::new(0),
+            seq: Mutex::new("input.gameinput.probe_seq", 0),
             cv: Condvar::new(),
         }
     }
@@ -315,11 +315,11 @@ pub(super) struct GameInputState {
 impl GameInputState {
     const fn new() -> Self {
         Self {
-            held: Mutex::new(Vec::new()),
-            relays: Mutex::new(Vec::new()),
-            device_relays: Mutex::new(Vec::new()),
-            seen_devices: Mutex::new(Vec::new()),
-            own: Mutex::new(OwnDevices::new()),
+            held: Mutex::new("input.gameinput.held", Vec::new()),
+            relays: Mutex::new("input.gameinput.relays", Vec::new()),
+            device_relays: Mutex::new("input.gameinput.device_relays", Vec::new()),
+            seen_devices: Mutex::new("input.gameinput.seen_devices", Vec::new()),
+            own: Mutex::new("input.gameinput.own", OwnDevices::new()),
             probe: ProbeWake::new(),
             reached: GameInputReached::new(),
         }

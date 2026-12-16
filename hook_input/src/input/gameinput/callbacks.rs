@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use peerparty_base::sync::{Condvar, Mutex};
+use peerparty_base::sync::{Condvar, traced::Mutex};
 
 use super::super::{Policy, release};
 use super::abi::{
@@ -198,7 +198,7 @@ fn probe_loop() {
             && !STATE.seen_devices.lock().is_empty();
         if !should_poll {
             let g = STATE.probe.seq.lock();
-            drop(STATE.probe.cv.wait(g));
+            drop(g.wait(&STATE.probe.cv));
             continue;
         }
         if let Some(snap) = snap {
@@ -312,12 +312,7 @@ fn probe_loop() {
             }
         }
         let g = STATE.probe.seq.lock();
-        drop(
-            STATE
-                .probe
-                .cv
-                .wait_timeout(g, std::time::Duration::from_millis(25)),
-        );
+        drop(g.wait_timeout(&STATE.probe.cv, std::time::Duration::from_millis(25)));
     }
 }
 
@@ -467,9 +462,9 @@ fn register_device(
         status_filter,
         token: AtomicU64::new(0),
         stopped: AtomicBool::new(false),
-        in_flight: Mutex::new(Vec::new()),
+        in_flight: Mutex::new("input.gameinput.in_flight", Vec::new()),
         in_flight_cv: Condvar::new(),
-        announced: Mutex::new(Vec::new()),
+        announced: Mutex::new("input.gameinput.announced", Vec::new()),
     });
     let raw = Arc::into_raw(arc.clone()) as usize;
     {

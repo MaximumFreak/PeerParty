@@ -33,7 +33,7 @@
 
 pub mod tls;
 
-use peerparty_core::sync::{Mutex, traced};
+use peerparty_core::sync::traced;
 use std::collections::HashMap;
 use std::ffi::CString;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -213,8 +213,8 @@ impl Side {
 /// finds the callback the game set.
 struct Slot {
     handle: usize,
-    read: Mutex<Side>,
-    write: Mutex<Side>,
+    read: traced::Mutex<Side>,
+    write: traced::Mutex<Side>,
 }
 
 #[derive(Default)]
@@ -514,8 +514,8 @@ fn traced(kind: Kind, url: &str) -> bool {
 fn new_slot(h: usize) -> &'static Slot {
     Box::leak(Box::new(Slot {
         handle: h,
-        read: Mutex::new(Side::default()),
-        write: Mutex::new(Side::default()),
+        read: traced::Mutex::new("curl.slot.read", Side::default()),
+        write: traced::Mutex::new("curl.slot.write", Side::default()),
     }))
 }
 
@@ -883,6 +883,7 @@ fn finish(copy: &Copy, kind: Kind, call: Call) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use peerparty_core::sync::Mutex;
 
     /// A host the tests have answered here, without a service's DNS behind it.
     pub(super) static LOCAL_HOST: Mutex<Option<String>> = Mutex::new(None);

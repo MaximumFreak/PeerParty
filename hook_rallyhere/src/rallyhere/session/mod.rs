@@ -30,7 +30,7 @@ mod routes;
 #[cfg(test)]
 mod tests;
 
-use peerparty_core::sync::{Condvar, Mutex};
+use peerparty_core::sync::{Condvar, traced::Mutex};
 use std::collections::HashMap;
 use std::sync::{LazyLock, Once, OnceLock};
 use std::time::{Duration, Instant};

@@ -545,7 +545,7 @@ impl D3d9CaptureHooks {
 /// Lock discipline:
 /// - `slot` (`video.d3d9.capture`) is a leaf `traced::Mutex` combining the active
 ///   `D3d9Capture` and its `failed_for` suppression key under one lock (eliminating
-///   nested locks). Intentionally left outside `lock_order::LockLevel::VideoInput`
+///   nested locks). Intentionally left outside `lock_order::LockLevel::Video`
 ///   because `D3d9Capture::new` and `CpuFrames::deliver` call `capture::private_device`
 ///   (`D3D11CreateDevice`), which in split-screen mode can trigger `dxgi::early_hooks` ->
 ///   `detour::try_arm` (`assert_no_locks_held`).

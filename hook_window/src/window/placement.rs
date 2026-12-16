@@ -4,7 +4,7 @@ pub(super) fn current_pane() -> Option<PaneRect> {
     if !STATE.viewport_active.load(Ordering::Relaxed) {
         return None;
     }
-    let guard = lock_ordered(&STATE.spec, LockLevel::VideoInput, "window.spec");
+    let guard = lock_ordered(&STATE.spec, LockLevel::Window, "window.spec");
     guard
         .as_ref()
         .and_then(|s| s.pane)
@@ -117,7 +117,7 @@ pub(super) fn reposition_window_with(pane: PaneRect, notify_resize: bool) {
     {
         let mut g = lock_ordered(
             &PLACEMENT.pending_pane,
-            LockLevel::VideoInput,
+            LockLevel::Window,
             "window.pending_pane",
         );
         let keep_notify = g.is_some_and(|(_, n)| n);
@@ -133,7 +133,7 @@ pub(super) fn reposition_window_with(pane: PaneRect, notify_resize: bool) {
                 loop {
                     let Some((p, notify)) = lock_ordered(
                         &PLACEMENT.pending_pane,
-                        LockLevel::VideoInput,
+                        LockLevel::Window,
                         "window.pending_pane",
                     )
                     .take() else {
@@ -145,7 +145,7 @@ pub(super) fn reposition_window_with(pane: PaneRect, notify_resize: bool) {
                 // One asked for between the last look and the flag going down.
                 if lock_ordered(
                     &PLACEMENT.pending_pane,
-                    LockLevel::VideoInput,
+                    LockLevel::Window,
                     "window.pending_pane",
                 )
                 .is_none()
@@ -159,7 +159,7 @@ pub(super) fn reposition_window_with(pane: PaneRect, notify_resize: bool) {
         PLACEMENT.repositioning.store(false, Ordering::Release);
         let pending = lock_ordered(
             &PLACEMENT.pending_pane,
-            LockLevel::VideoInput,
+            LockLevel::Window,
             "window.pending_pane",
         )
         .take();
@@ -637,11 +637,7 @@ pub(super) fn tell_true_place(h: isize, asked: (i32, i32)) {
         return;
     }
     let due = move_tell_due(
-        &mut lock_ordered(
-            &PLACEMENT.move_tell,
-            LockLevel::VideoInput,
-            "window.move_tell",
-        ),
+        &mut lock_ordered(&PLACEMENT.move_tell, LockLevel::Window, "window.move_tell"),
         Instant::now(),
     );
     if !due {

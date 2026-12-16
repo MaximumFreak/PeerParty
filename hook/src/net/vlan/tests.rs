@@ -190,8 +190,10 @@ fn aliased_peer_does_not_overwrite_vlan_bound_socket() {
 
 #[test]
 fn ext_udp_aliases_scale_past_32_and_reuse_idle_entries() {
-    let aliases: Mutex<HashMap<SocketAddrV4, ExtAlias>> = Mutex::default();
-    let by_local: Mutex<HashMap<SocketAddrV4, SocketAddrV4>> = Mutex::default();
+    let aliases: traced::Mutex<HashMap<SocketAddrV4, ExtAlias>> =
+        traced::Mutex::new("vlan.test.aliases", HashMap::new());
+    let by_local: traced::Mutex<HashMap<SocketAddrV4, SocketAddrV4>> =
+        traced::Mutex::new("vlan.test.by_local", HashMap::new());
     let mut locals = Vec::new();
     // Verify a server browser querying >32 distinct external servers gets distinct aliases.
     for i in 0..80u16 {
@@ -348,7 +350,10 @@ fn peer_and_vlan_ip_helpers_resolve_self_and_board_slots() {
         synthetic_hostname: None,
         real_ifaces: OnceLock::new(),
         board: Some(b),
-        snap: Mutex::new((Instant::now() - Duration::from_secs(10), Vec::new())),
+        snap: traced::Mutex::new(
+            "vlan.test.snap",
+            (Instant::now() - Duration::from_secs(10), Vec::new()),
+        ),
     };
 
     // Self lookup works directly from State.
@@ -401,7 +406,10 @@ fn own_socket_skips_vlan_udp_rewrite_for_local_slot_vlan_ip() {
         synthetic_hostname: None,
         real_ifaces: OnceLock::new(),
         board: Some(b),
-        snap: Mutex::new((Instant::now() - Duration::from_secs(10), Vec::new())),
+        snap: traced::Mutex::new(
+            "vlan.test.snap",
+            (Instant::now() - Duration::from_secs(10), Vec::new()),
+        ),
     };
 
     let sock = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();

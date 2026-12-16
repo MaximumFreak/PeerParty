@@ -20,7 +20,7 @@
 //! (github.com/PlayFab/PlayFabMultiplayerUnreal), checked against the C# interop of
 //! the 1.7.2 Unity package. Game-server functions report E_NOTIMPL.
 
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CString, c_char};
@@ -383,7 +383,7 @@ struct KeyStore {
 
 /// Entity keys handed to the game, kept for the life of the process (there are few).
 static KEYS: LazyLock<Mutex<HashMap<(String, String), &'static KeyStore>>> =
-    LazyLock::new(Mutex::default);
+    LazyLock::new(|| Mutex::new("playfab.mp.keys", HashMap::new()));
 
 fn key_ref(id: &str, ty: &str) -> &'static EntityKey {
     let mut keys = crate::sys::lock(&KEYS);
@@ -895,9 +895,8 @@ struct State {
 // Only plain data and handles; raw pointers are kept as usize.
 unsafe impl Send for State {}
 
-static STATE: LazyLock<peerparty_core::sync::traced::Mutex<State>> = LazyLock::new(|| {
-    peerparty_core::sync::traced::Mutex::new("playfab.mp.state", Default::default())
-});
+static STATE: LazyLock<Mutex<State>> =
+    LazyLock::new(|| Mutex::new("playfab.mp.state", Default::default()));
 static NEXT_HANDLE: AtomicUsize = AtomicUsize::new(0x504D_0000);
 static LOADED: AtomicBool = AtomicBool::new(false);
 const MP_HANDLE: usize = 0x504D_5048;
@@ -943,8 +942,7 @@ pub fn current_connect() -> Option<String> {
 }
 
 /// The connection string `current_connect` answers with while STATE is held.
-static JOINED: peerparty_core::sync::traced::Mutex<Option<String>> =
-    peerparty_core::sync::traced::Mutex::new("playfab.mp.joined", None);
+static JOINED: Mutex<Option<String>> = Mutex::new("playfab.mp.joined", None);
 
 fn joined_connect(s: &State) -> Option<String> {
     let c = s

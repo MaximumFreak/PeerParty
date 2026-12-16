@@ -248,7 +248,7 @@ static STATE: PointerState = PointerState::new();
 
 /// The game window is about to handle a pointer message made with pointer `p`.
 pub fn show(p: Pointer) {
-    *lock_ordered(&STATE.shown, LockLevel::VideoInput, "pointer.shown") = p;
+    *lock_ordered(&STATE.shown, LockLevel::Input, "pointer.shown") = p;
 }
 
 /// Mouse message `m` the game window `h` got as the pointer messages it stands for
@@ -273,7 +273,7 @@ pub fn convert(
     }
     STATE.target.store(h as usize, Ordering::Relaxed);
     translate(
-        &mut lock_ordered(&STATE.pointer, LockLevel::VideoInput, "pointer.pointer"),
+        &mut lock_ordered(&STATE.pointer, LockLevel::Input, "pointer.pointer"),
         m,
         w,
         pt.x,
@@ -376,7 +376,7 @@ crate::sys::ffi::ffi_fn! {
 
 /// The mouse pointer's `POINTER_INFO` as the message being handled has it.
 fn info_now() -> PointerInfo {
-    let p = *lock_ordered(&STATE.shown, LockLevel::VideoInput, "pointer.shown");
+    let p = *lock_ordered(&STATE.shown, LockLevel::Input, "pointer.shown");
     let mut count = 0i64;
     unsafe { QueryPerformanceCounter(&mut count) };
     // HIMETRIC: hundredths of a millimetre, at 96 pixels to the inch.

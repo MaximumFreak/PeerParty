@@ -21,7 +21,8 @@ pub enum Why {
 
 /// What each copy last told its player about each session it is in, by our peer id (one
 /// process may hold two copies) and session id: the lobby as it was then.
-pub(super) static SEEN: Mutex<Vec<((PeerId, String), Lobby)>> = Mutex::new(Vec::new());
+pub(super) static SEEN: Mutex<Vec<((PeerId, String), Lobby)>> =
+    Mutex::new("rallyhere.session.seen", Vec::new());
 
 /// Sessions seen, for every copy in the process. Over it, the ones gone from this copy
 /// go first, then the oldest seen.

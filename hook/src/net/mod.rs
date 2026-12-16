@@ -12,7 +12,7 @@ pub(crate) mod dns;
 pub(crate) mod ipfwd;
 pub(crate) mod vlan;
 
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{LazyLock, OnceLock};
 
@@ -31,6 +31,10 @@ const QUEUE_LIMIT: usize = 4096;
 ///
 /// Lock discipline: `queues`, `presence`, `off_needed`, and `seen_versions` are
 /// independent leaf mutexes; never hold any of them across LAN I/O or callback dispatch.
+fn init_queues() -> Mutex<HashMap<Front, VecDeque<Event>>> {
+    Mutex::new("net.queues", HashMap::new())
+}
+
 struct NetState {
     lan: OnceLock<Option<Lan>>,
     queues: LazyLock<Mutex<HashMap<Front, VecDeque<Event>>>>,
@@ -47,12 +51,12 @@ impl NetState {
     const fn new() -> Self {
         Self {
             lan: OnceLock::new(),
-            queues: LazyLock::new(Mutex::default),
-            presence: Mutex::new(BTreeMap::new()),
+            queues: LazyLock::new(init_queues),
+            presence: Mutex::new("net.presence", BTreeMap::new()),
             dedicated: OnceLock::new(),
             skip_logged: std::sync::Once::new(),
-            off_needed: Mutex::new(Vec::new()),
-            seen_versions: Mutex::new(Vec::new()),
+            off_needed: Mutex::new("net.off_needed", Vec::new()),
+            seen_versions: Mutex::new("net.seen_versions", Vec::new()),
         }
     }
 }

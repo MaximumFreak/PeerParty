@@ -41,7 +41,7 @@ struct ShmState {
     /// Last observed `InputMode` (`u32::MAX` before the first read), so transitions are logged.
     last_mode: AtomicU32,
     /// Last stable `MultiPadsBlock` read, shared across threads for contention fallback.
-    last_pads: peerparty_base::sync::Mutex<Option<PadsCache>>,
+    last_pads: traced::Mutex<Option<PadsCache>>,
 }
 
 impl ShmState {
@@ -53,7 +53,7 @@ impl ShmState {
             generation: AtomicU64::new(0),
             last: traced::Mutex::new("input.shm.last", None),
             last_mode: AtomicU32::new(u32::MAX),
-            last_pads: peerparty_base::sync::Mutex::new(None),
+            last_pads: traced::Mutex::new("input.shm.last_pads", None),
         }
     }
 

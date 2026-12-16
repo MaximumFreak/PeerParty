@@ -196,7 +196,7 @@ fn load(name: &str) {
     unsafe { windows_sys::Win32::System::LibraryLoader::LoadLibraryW(wide.as_ptr()) };
 }
 
-pub(super) static GAMEINPUT_TESTS: Mutex<()> = Mutex::new(());
+pub(super) static GAMEINPUT_TESTS: Mutex<()> = Mutex::new("input.test.gameinput", ());
 
 /// `GetAsyncKeyState`'s low bit is a press since the last call; `GetKeyState`'s
 /// flips at each press.
@@ -1513,14 +1513,14 @@ fn detour_slot_and_slots_unarmed_fallbacks_never_panic() {
 #[cfg(debug_assertions)]
 #[test]
 fn lock_state_tracks_video_input_level_and_releases_on_drop() {
-    let m = Mutex::new(123u32);
-    assert!(!crate::sys::lock_order::is_held(LockLevel::VideoInput));
+    let m = Mutex::new("input.test.m", 123u32);
+    assert!(!crate::sys::lock_order::is_held(LockLevel::Input));
     {
         let mut g = lock_state(&m, "test::state");
-        assert!(crate::sys::lock_order::is_held(LockLevel::VideoInput));
+        assert!(crate::sys::lock_order::is_held(LockLevel::Input));
         *g = 456;
     }
-    assert!(!crate::sys::lock_order::is_held(LockLevel::VideoInput));
+    assert!(!crate::sys::lock_order::is_held(LockLevel::Input));
     assert_eq!(*m.lock(), 456);
 }
 
@@ -1528,8 +1528,8 @@ fn lock_state_tracks_video_input_level_and_releases_on_drop() {
 #[test]
 #[should_panic(expected = "lock reentrancy")]
 fn lock_state_rejects_same_level_reentrancy() {
-    let a = Mutex::new(1u32);
-    let b = Mutex::new(2u32);
+    let a = Mutex::new("input.test.a", 1u32);
+    let b = Mutex::new("input.test.b", 2u32);
     let _ga = lock_state(&a, "test::outer");
     let _gb = lock_state(&b, "test::inner");
 }
@@ -1538,7 +1538,7 @@ fn lock_state_rejects_same_level_reentrancy() {
 #[test]
 #[should_panic(expected = "callout under lock")]
 fn lock_state_rejects_callout_under_lock() {
-    let m = Mutex::new(1u32);
+    let m = Mutex::new("input.test.m", 1u32);
     let _g = lock_state(&m, "test::held");
     crate::sys::lock_order::assert_no_locks_held("test::callout");
 }

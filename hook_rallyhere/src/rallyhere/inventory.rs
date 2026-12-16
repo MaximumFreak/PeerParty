@@ -8,7 +8,7 @@
 //! claims, catalog purchases) is refused as a store call, the way PlayFab's stand-in
 //! refuses its own. Nothing here reports an item or an entitlement as owned.
 
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 use std::sync::LazyLock;
 
 use crate::log;
@@ -23,7 +23,8 @@ pub struct Inventory {
     session: Option<(String, String)>,
 }
 
-static INVENTORY: LazyLock<Mutex<Inventory>> = LazyLock::new(Default::default);
+static INVENTORY: LazyLock<Mutex<Inventory>> =
+    LazyLock::new(|| Mutex::new("rallyhere.inventory", Default::default()));
 
 /// Answers one `/inventory/` request: (HTTP status, JSON body). `path` carries the query,
 /// `body` is the request's JSON (`Json::Null` when it has none), `player` is the caller's

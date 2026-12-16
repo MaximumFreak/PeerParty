@@ -6,7 +6,7 @@
 //! single-instance play), hooks either stay uninstalled or pass straight through after
 //! a single atomic flag check.
 
-use peerparty_core::sync::{Mutex, traced};
+use peerparty_core::sync::traced;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Once, OnceLock};
 use std::time::{Duration, Instant};
@@ -267,7 +267,7 @@ const MAX_CONTAINED_TRACKED: usize = 32;
 ///
 /// Lock discipline:
 /// - `spec`, `contained_at_create`, `wrapped`, and `raw_devnotify_hwnds` are independent
-///   leaf mutexes (`peerparty_core::sync::Mutex`); never hold more than one at once, and
+///   leaf mutexes (`peerparty_core::sync::traced::Mutex`); never hold more than one at once, and
 ///   never hold any of them across Win32 calls or graphics/input subsystem locks.
 /// - `viewport_active`, `focus_spoof`, `primary_hwnd`, `primary_drawn`,
 ///   `raw_sinks_upgraded`, `told_display_mode`, and the one-shot/throttled log counters
@@ -301,7 +301,7 @@ pub(super) struct WindowState {
     /// `WM_INPUT_DEVICE_CHANGE` (`GIDC_ARRIVAL` / `GIDC_REMOVAL`).
     pub(super) raw_devnotify_hwnds: traced::Mutex<Vec<usize>>,
     /// Worker-thread channel delivering pointer-carrying `WM_DEVICECHANGE` messages.
-    devnotify_tx: OnceLock<Option<Mutex<std::sync::mpsc::Sender<device::DeviceNotifyJob>>>>,
+    devnotify_tx: OnceLock<Option<traced::Mutex<std::sync::mpsc::Sender<device::DeviceNotifyJob>>>>,
     pub(super) spec: traced::Mutex<Option<InstanceSpec>>,
 }
 
@@ -427,7 +427,7 @@ pub fn session_slot() -> Option<u32> {
     if !STATE.focus_spoof.load(Ordering::Relaxed) {
         return None;
     }
-    lock_ordered(&STATE.spec, LockLevel::VideoInput, "window.spec")
+    lock_ordered(&STATE.spec, LockLevel::Window, "window.spec")
         .as_ref()
         .map(|s| s.slot)
 }
@@ -441,7 +441,7 @@ pub fn focus_spoofed() -> bool {
 /// Whether this copy's `InstanceSpec` says the session's window draws its frames itself
 /// (video/capture.rs).
 pub fn compositor_capture() -> bool {
-    lock_ordered(&STATE.spec, LockLevel::VideoInput, "window.spec")
+    lock_ordered(&STATE.spec, LockLevel::Window, "window.spec")
         .as_ref()
         .is_some_and(|s| s.compositor_capture)
 }
@@ -456,7 +456,7 @@ pub fn virtual_size() -> Option<(u32, u32)> {
     if !STATE.viewport_active.load(Ordering::Relaxed) {
         return None;
     }
-    let guard = lock_ordered(&STATE.spec, LockLevel::VideoInput, "window.spec");
+    let guard = lock_ordered(&STATE.spec, LockLevel::Window, "window.spec");
     guard.as_ref().and_then(viewport_of)
 }
 
@@ -507,13 +507,13 @@ fn forget_window(hwnd: usize) {
     });
     lock_ordered(
         &STATE.contained_at_create,
-        LockLevel::VideoInput,
+        LockLevel::Window,
         "window.contained_at_create",
     )
     .retain(|&x| x != hwnd);
     lock_ordered(
         &STATE.raw_devnotify_hwnds,
-        LockLevel::VideoInput,
+        LockLevel::Window,
         "window.raw_devnotify_hwnds",
     )
     .retain(|&x| x != hwnd);
@@ -582,7 +582,7 @@ fn apply_spec(spec: InstanceSpec) {
     let spoof = spec.focus_spoof;
     let id = spec.id.0;
     let slot = spec.slot;
-    *lock_ordered(&STATE.spec, LockLevel::VideoInput, "window.spec") = Some(spec);
+    *lock_ordered(&STATE.spec, LockLevel::Window, "window.spec") = Some(spec);
     STATE.viewport_active.store(vp.is_some(), Ordering::Release);
     STATE.focus_spoof.store(spoof, Ordering::Release);
     log!("window: instance {id} (slot {slot}) viewport={vp:?} focus_spoof={spoof}");
@@ -1030,7 +1030,7 @@ fn record_contained_created(hwnd: usize) {
     }
     let mut list = lock_ordered(
         &STATE.contained_at_create,
-        LockLevel::VideoInput,
+        LockLevel::Window,
         "window.contained_at_create",
     );
     if list.contains(&hwnd) {
@@ -1057,7 +1057,7 @@ fn maybe_promote_contained(h: isize) {
     }
     if !lock_ordered(
         &STATE.contained_at_create,
-        LockLevel::VideoInput,
+        LockLevel::Window,
         "window.contained_at_create",
     )
     .contains(&hwnd)

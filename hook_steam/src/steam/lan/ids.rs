@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 
 use peerparty_core::PeerId;
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 
 use super::{STATE as LAN, publish_presence, real};
 
@@ -25,8 +25,8 @@ impl IdsState {
         Self {
             accounts_on: std::sync::OnceLock::new(),
             dump_max: std::sync::OnceLock::new(),
-            dump_seen: Mutex::new(None),
-            dump_last: Mutex::new(None),
+            dump_seen: Mutex::new("steam.lan.ids.dump_seen", None),
+            dump_last: Mutex::new("steam.lan.ids.dump_last", None),
             own_id_on: std::sync::OnceLock::new(),
             app_id: std::sync::OnceLock::new(),
         }

@@ -124,7 +124,7 @@ pub(super) fn from_graphics_driver() -> bool {
 pub(super) fn caller_kind(m: usize) -> Caller {
     if let Some(&(_, k)) = lock_ordered(
         &DISPLAY.callers,
-        LockLevel::VideoInput,
+        LockLevel::Window,
         "window.display.callers",
     )
     .iter()
@@ -161,7 +161,7 @@ pub(super) fn caller_kind(m: usize) -> Caller {
     }
     let mut c = lock_ordered(
         &DISPLAY.callers,
-        LockLevel::VideoInput,
+        LockLevel::Window,
         "window.display.callers",
     );
     if c.len() < 256 {
@@ -349,7 +349,7 @@ pub(super) fn pane_mode(
     if DISPLAY.mode_lists_monitor.swap(cur_mon, Ordering::AcqRel) != cur_mon {
         lock_ordered(
             &DISPLAY.mode_lists,
-            LockLevel::VideoInput,
+            LockLevel::Window,
             "window.display.mode_lists",
         )
         .clear();
@@ -377,7 +377,7 @@ pub(super) fn pane_mode(
     let key = mode_list_key(wide, flags, &key);
     let cached = lock_ordered(
         &DISPLAY.mode_lists,
-        LockLevel::VideoInput,
+        LockLevel::Window,
         "window.display.mode_lists",
     )
     .iter()
@@ -412,7 +412,7 @@ pub(super) fn pane_mode(
             }
             let mut lists = lock_ordered(
                 &DISPLAY.mode_lists,
-                LockLevel::VideoInput,
+                LockLevel::Window,
                 "window.display.mode_lists",
             );
             if !lists.iter().any(|(k, _)| *k == key) {

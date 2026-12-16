@@ -114,7 +114,7 @@ struct Tex {
 /// Consolidated Direct3D 9 overlay texture and device-loss state.
 ///
 /// Lock discipline:
-/// - `tex` (`video.d3d9.tex`) is a leaf `traced::Mutex` tracked at `LockLevel::VideoInput`;
+/// - `tex` (`video.d3d9.tex`) is a leaf `traced::Mutex` tracked at `LockLevel::Video`;
 ///   COM `Release` on `drop_texture` happens after dropping the lock.
 /// - `has_tex` (`Acquire`/`Release`) mirrors `tex.is_some()` so steady-state frames with
 ///   no overlay skip locking `tex`.
@@ -441,7 +441,7 @@ where
 
 fn drop_texture() {
     STATE.has_tex.store(false, Ordering::Release);
-    let tex = lock_ordered(&STATE.tex, LockLevel::VideoInput, "video.d3d9.tex").take();
+    let tex = lock_ordered(&STATE.tex, LockLevel::Video, "video.d3d9.tex").take();
     drop(tex);
 }
 
@@ -459,7 +459,7 @@ fn texture(
     w: u32,
     h: u32,
 ) -> Option<(ComPtr<IDirect3DTexture9>, ComPtr<IDirect3DStateBlock9>)> {
-    let mut g = lock_ordered(&STATE.tex, LockLevel::VideoInput, "video.d3d9.tex");
+    let mut g = lock_ordered(&STATE.tex, LockLevel::Video, "video.d3d9.tex");
     if g.as_ref()
         .is_some_and(|t| t.device.as_raw() != device.as_raw() || t.size != (w, h))
     {

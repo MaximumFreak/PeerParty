@@ -111,7 +111,7 @@ impl DnsHooks {
 /// Consolidated runtime state for DNS redirect string interning.
 ///
 /// Lock discipline:
-/// - `texts` is a leaf traced mutex (`LockLevel::SdkState`) acquired only briefly to look up
+/// - `texts` is a leaf traced mutex (`LockLevel::Net`) acquired only briefly to look up
 ///   or insert interned redirect IP strings; never hold it across Winsock or `dnsapi` calls.
 struct DnsState {
     texts: Mutex<InternedTexts>,
@@ -389,7 +389,7 @@ pub fn bypass_this_thread() {
 /// Each redirect address as a C string and a wide string, kept for the whole run so
 /// lookups that finish later can keep pointing at it (a handful of addresses at most).
 fn interned(ip: String) -> (&'static std::ffi::CStr, &'static [u16]) {
-    let mut t = lock_ordered(&STATE.texts, LockLevel::SdkState, "dns.texts");
+    let mut t = lock_ordered(&STATE.texts, LockLevel::Net, "dns.texts");
     if let Some((_, a, w)) = t.iter().find(|(s, _, _)| *s == ip) {
         return (a, w);
     }

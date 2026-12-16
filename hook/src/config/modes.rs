@@ -14,7 +14,7 @@
 //! Decisions made from the game's own threads (host lookups) wait for the check, up to
 //! two seconds.
 
-use peerparty_core::sync::{Condvar, Mutex, traced};
+use peerparty_core::sync::{Condvar, traced};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -35,7 +35,7 @@ const WAIT: Duration = Duration::from_secs(2);
 ///   so `decide(..., true)` wakes immediately without polling.
 struct ModesState {
     /// Each auto service's check result, when it has finished.
-    probed: Mutex<Vec<(&'static str, bool)>>,
+    probed: traced::Mutex<Vec<(&'static str, bool)>>,
     probed_cv: Condvar,
     /// Decisions already made (they don't change during a run).
     decided: traced::Mutex<Vec<(&'static str, bool)>>,
@@ -46,7 +46,7 @@ struct ModesState {
 impl ModesState {
     const fn new() -> Self {
         Self {
-            probed: Mutex::new(Vec::new()),
+            probed: traced::Mutex::new("config.modes.probed", Vec::new()),
             probed_cv: Condvar::new(),
             decided: traced::Mutex::new("config.modes.decided", Vec::new()),
             started: AtomicBool::new(false),
@@ -72,9 +72,8 @@ impl ModesState {
             if remaining.is_zero() {
                 return probed.iter().find(|(s, _)| *s == sdk).map(|(_, v)| *v);
             }
-            let (guard, timed_out) = self
-                .probed_cv
-                .wait_timeout_while(probed, remaining, |list| {
+            let (guard, timed_out) =
+                probed.wait_timeout_while(&self.probed_cv, remaining, |list| {
                     !list.iter().any(|(s, _)| *s == sdk) && self.started.load(Ordering::Acquire)
                 });
             probed = guard;

@@ -43,7 +43,7 @@
 //! sized to its frames (video/fullscreen.rs) so the mouse is right, and is learned for the
 //! next run.
 
-use peerparty_core::sync::{Mutex, traced};
+use peerparty_core::sync::traced;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -520,7 +520,7 @@ fn init_guesses() -> traced::Mutex<HashMap<String, Vec<Rule>>> {
 /// never nested with each other; `start`, `skip`, and `nt_query_key` are one-time
 /// `OnceLock` caches. Never hold any lock while performing file I/O or spawning threads.
 struct ScreenLearnState {
-    learned: OnceLock<Mutex<Learned>>,
+    learned: OnceLock<traced::Mutex<Learned>>,
     any_files: AtomicBool,
     any_regs: AtomicBool,
     start: OnceLock<Instant>,
@@ -628,7 +628,7 @@ fn parse_cache(text: &str) -> Learned {
     l
 }
 
-fn learned() -> &'static Mutex<Learned> {
+fn learned() -> &'static traced::Mutex<Learned> {
     STATE.learned.get_or_init(|| {
         // Our own read: not routed to a player's folder or a view.
         let was = super::BUSY.with(|b| b.replace(true));
@@ -647,7 +647,7 @@ fn learned() -> &'static Mutex<Learned> {
                 l.files.len() + l.regs.len()
             );
         }
-        Mutex::new(l)
+        traced::Mutex::new("saves.screen_learn.learned", l)
     })
 }
 

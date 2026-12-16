@@ -740,7 +740,7 @@ fn a_join_already_running_is_refused() {
         "a",
     );
     let world = world_of(&lan, &[]);
-    let st = Mutex::new(state());
+    let st = Mutex::new("rallyhere.test.state", state());
     let key = "0b2c5e9a-1111-4222-8333-444455556666".to_string();
     crate::sys::lock(&JOINING).push((lan.me(), key.clone()));
     let r = join(&world, &st, &key.to_uppercase(), &Json::Null);
@@ -764,7 +764,7 @@ fn other_requests_are_answered_while_a_join_waits() {
         "a",
     );
     let world = world_of(&lan, &[]);
-    let shared = Mutex::new(state());
+    let shared = Mutex::new("rallyhere.test.state", state());
     std::thread::scope(|s| {
         // Nobody answers the search for the code (no pump hands results over): the join
         // waits until its deadline.

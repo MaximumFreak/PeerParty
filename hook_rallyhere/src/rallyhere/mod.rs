@@ -46,7 +46,7 @@ pub mod session;
 pub mod users;
 mod voip;
 
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 use std::path::PathBuf;
 use std::sync::{LazyLock, OnceLock};
 
@@ -390,7 +390,8 @@ impl State {
     }
 }
 
-static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| Mutex::new(State::open()));
+static STATE: LazyLock<Mutex<State>> =
+    LazyLock::new(|| Mutex::new("rallyhere.state", State::open()));
 
 /// An answer before it is sent.
 #[derive(Debug)]
@@ -805,7 +806,10 @@ pub mod tests_support {
         headers: &[(&str, &str)],
         body: &str,
     ) -> Reply {
-        let shared = Mutex::new(std::mem::replace(st, State::new(None)));
+        let shared = Mutex::new(
+            "rallyhere.test.state",
+            std::mem::replace(st, State::new(None)),
+        );
         let r = route(world, &shared, &request(method, path, headers, body));
         *st = shared.into_inner();
         r
@@ -945,7 +949,11 @@ mod tests {
             body: Vec::new(),
         };
         let world = tests_support::test_world(PeerId([1; 16]), "Me", &[]);
-        let r = route(&world, &Mutex::new(State::new(None)), &req);
+        let r = route(
+            &world,
+            &Mutex::new("rallyhere.test.state", State::new(None)),
+            &req,
+        );
         assert_eq!(r.status, 404);
         let j = Json::parse(&r.body).unwrap();
         assert_eq!(j.get("auth_success"), &Json::Bool(true));
