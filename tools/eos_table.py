@@ -32,6 +32,8 @@ PASS_PREFIXES = (
     "EOS_Initialize",
     "EOS_Shutdown",
     "EOS_GetVersion",
+    "EOS_EApplicationStatus_",
+    "EOS_ENetworkStatus_",
     "EOS_EResult_",
     "EOS_ByteArray_",
     "EOS_Logging_",

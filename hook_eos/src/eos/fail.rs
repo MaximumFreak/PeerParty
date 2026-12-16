@@ -488,6 +488,13 @@ mod tests {
                     "missing handler for {name} ({class:?}, slots={slots})"
                 );
             }
+            if name.ends_with("_ToString") {
+                assert_ne!(
+                    class,
+                    Class::Zero,
+                    "{name} returns a C string and must not be stubbed with Zero (NULL)"
+                );
+            }
         }
     }
 }
