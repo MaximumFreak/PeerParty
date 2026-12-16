@@ -999,15 +999,18 @@ vtable_group! {
             if b != 0
                 && let Some(lan) = lan()
                 && l.owner != lan.me()
-                && (a == 0
-                    || std::net::Ipv4Addr::from(a).is_loopback()
-                    || matches!(
-                        lan.peer_ip(l.owner),
-                        Some(std::net::IpAddr::V4(ip)) if peerparty_core::fwd::is_stand_in(ip)
-                    ))
-                && let Some(std::net::IpAddr::V4(v4)) = lan.game_address(l.owner)
             {
-                a = u32::from(v4);
+                let owner_vlan_ip = crate::net::vlan::active()
+                    .then(|| crate::net::vlan::vlan_ip_for_peer(l.owner))
+                    .flatten();
+                a = resolve_lobby_game_server_ip(
+                    a,
+                    b,
+                    false,
+                    owner_vlan_ip,
+                    lan.peer_ip(l.owner),
+                    lan.game_address(l.owner),
+                );
             }
             unsafe {
                 if !ip.is_null() {
@@ -1339,6 +1342,32 @@ pub fn on_event(ev: &Event) {
     }
 }
 
+fn resolve_lobby_game_server_ip(
+    advertised_ip: u32,
+    port: u16,
+    is_own_lobby: bool,
+    owner_vlan_ip: Option<std::net::Ipv4Addr>,
+    owner_peer_ip: Option<std::net::IpAddr>,
+    owner_game_address: Option<std::net::IpAddr>,
+) -> u32 {
+    if port == 0 || is_own_lobby {
+        return advertised_ip;
+    }
+    if let Some(vip) = owner_vlan_ip {
+        return u32::from(vip);
+    }
+    let rewrite = advertised_ip == 0
+        || std::net::Ipv4Addr::from(advertised_ip).is_loopback()
+        || matches!(
+            owner_peer_ip,
+            Some(std::net::IpAddr::V4(ip)) if peerparty_core::fwd::is_stand_in(ip)
+        );
+    if rewrite && let Some(std::net::IpAddr::V4(v4)) = owner_game_address {
+        return u32::from(v4);
+    }
+    advertised_ip
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1579,5 +1608,101 @@ mod tests {
             st.results.retain(|id| *id != lobby);
             st.known.remove(&lobby);
         }
+    }
+
+    #[test]
+    fn resolve_lobby_game_server_ip_prefers_virtual_lan_ip() {
+        let vip = std::net::Ipv4Addr::new(10, 240, 0, 1);
+        let loopback = u32::from(std::net::Ipv4Addr::LOCALHOST);
+        let lan_ip = std::net::Ipv4Addr::new(192, 168, 1, 50);
+        let stand_in = std::net::Ipv4Addr::new(198, 18, 0, 2);
+
+        // Another local split-screen slot: always prefer its virtual LAN IP over 0, loopback,
+        // physical LAN IP, or already-matching virtual IP.
+        for advertised in [0, loopback, u32::from(lan_ip), u32::from(vip)] {
+            assert_eq!(
+                resolve_lobby_game_server_ip(
+                    advertised,
+                    27015,
+                    false,
+                    Some(vip),
+                    Some(std::net::IpAddr::V4(lan_ip)),
+                    Some(std::net::IpAddr::V4(lan_ip)),
+                ),
+                u32::from(vip)
+            );
+        }
+
+        // Own lobby or zero port: leave advertised IP untouched.
+        assert_eq!(
+            resolve_lobby_game_server_ip(
+                loopback,
+                27015,
+                true,
+                Some(vip),
+                Some(std::net::IpAddr::V4(lan_ip)),
+                Some(std::net::IpAddr::V4(lan_ip)),
+            ),
+            loopback
+        );
+        assert_eq!(
+            resolve_lobby_game_server_ip(
+                loopback,
+                0,
+                false,
+                Some(vip),
+                Some(std::net::IpAddr::V4(lan_ip)),
+                Some(std::net::IpAddr::V4(lan_ip)),
+            ),
+            loopback
+        );
+
+        // Without virtual LAN IP: rewrite 0, loopback, and stand-in peers to game_address;
+        // preserve explicit non-loopback LAN IP for direct LAN peers.
+        assert_eq!(
+            resolve_lobby_game_server_ip(
+                0,
+                27015,
+                false,
+                None,
+                Some(std::net::IpAddr::V4(lan_ip)),
+                Some(std::net::IpAddr::V4(lan_ip)),
+            ),
+            u32::from(lan_ip)
+        );
+        assert_eq!(
+            resolve_lobby_game_server_ip(
+                loopback,
+                27015,
+                false,
+                None,
+                Some(std::net::IpAddr::V4(lan_ip)),
+                Some(std::net::IpAddr::V4(lan_ip)),
+            ),
+            u32::from(lan_ip)
+        );
+        assert_eq!(
+            resolve_lobby_game_server_ip(
+                u32::from(lan_ip),
+                27015,
+                false,
+                None,
+                Some(std::net::IpAddr::V4(stand_in)),
+                Some(std::net::IpAddr::V4(stand_in)),
+            ),
+            u32::from(stand_in)
+        );
+        let other_ip = u32::from(std::net::Ipv4Addr::new(192, 168, 1, 99));
+        assert_eq!(
+            resolve_lobby_game_server_ip(
+                other_ip,
+                27015,
+                false,
+                None,
+                Some(std::net::IpAddr::V4(lan_ip)),
+                Some(std::net::IpAddr::V4(lan_ip)),
+            ),
+            other_ip
+        );
     }
 }
