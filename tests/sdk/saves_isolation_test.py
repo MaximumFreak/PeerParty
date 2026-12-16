@@ -283,6 +283,8 @@ def run_saves_probe():
 
     # 1. Synchronize both copies before writing to the same logical paths.
     report["barrier_ready"] = barrier(phase_dir, "ready", slot)
+    if not report["barrier_ready"]:
+        return report
 
     k32.CreateDirectoryW(roaming_root, None)
     k32.CreateDirectoryW(roaming_dir, None)
@@ -332,6 +334,8 @@ def run_saves_probe():
 
     # 2. Wait until both copies have completed all writes.
     report["barrier_written"] = barrier(phase_dir, "written", slot)
+    if not report["barrier_written"]:
+        return report
 
     # Player 2 deletes its marker file; Player 1's must remain untouched.
     if slot == 1:
@@ -342,6 +346,8 @@ def run_saves_probe():
         report["marker_delete_err"] = 0
 
     report["barrier_deleted"] = barrier(phase_dir, "deleted", slot)
+    if not report["barrier_deleted"]:
+        return report
 
     # 3. Read back from the same logical paths and verify strict per-slot isolation.
     roaming_got, roaming_read_err = win32_read_file(k32, roaming_save)
@@ -387,6 +393,11 @@ if ROLE == "G":
 # ---- Role A: driver ----
 
 RESULTS = []
+ACTIVE_SESSIONS = []
+CLEANUP_DIRS = []
+phase_dir = None
+logs = None
+reports = {}
 
 
 def log(*a):
@@ -396,6 +407,10 @@ def log(*a):
 
 def _crash(kind, value, tb):
     log("FAIL exception", "".join(traceback.format_exception(kind, value, tb)))
+    try:
+        cleanup_all()
+    except Exception:
+        pass
     with open(os.path.join(DIR, f"{ROLE}.result"), "w", encoding="utf-8") as fh:
         fh.write("failed")
     os._exit(1)
@@ -419,17 +434,104 @@ def finish():
 
 k32 = ctypes.WinDLL("kernel32", use_last_error=True)
 k32.OpenProcess.restype = ctypes.c_void_p
+k32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+k32.GetExitCodeProcess.restype = ctypes.c_int
+k32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+k32.TerminateProcess.restype = ctypes.c_int
+k32.TerminateProcess.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+k32.WaitForSingleObject.restype = ctypes.c_uint32
+k32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
 k32.OpenEventW.restype = ctypes.c_void_p
+k32.OpenEventW.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_wchar_p]
+k32.SetEvent.restype = ctypes.c_int
+k32.SetEvent.argtypes = [ctypes.c_void_p]
+k32.CloseHandle.restype = ctypes.c_int
+k32.CloseHandle.argtypes = [ctypes.c_void_p]
 
 
 def alive(pid):
     h = k32.OpenProcess(0x1000, False, pid)
     if not h:
         return False
-    code = ctypes.c_ulong()
-    ok = k32.GetExitCodeProcess(ctypes.c_void_p(h), ctypes.byref(code))
-    k32.CloseHandle(ctypes.c_void_p(h))
-    return bool(ok) and code.value == 259
+    try:
+        code = ctypes.c_uint32(0)
+        ok = k32.GetExitCodeProcess(ctypes.c_void_p(h), ctypes.byref(code))
+        return bool(ok) and code.value == 259
+    finally:
+        k32.CloseHandle(ctypes.c_void_p(h))
+
+
+def terminate_pid(pid):
+    # PROCESS_TERMINATE (0x0001) | SYNCHRONIZE (0x00100000)
+    h = k32.OpenProcess(0x00100001, False, pid)
+    if not h:
+        return
+    try:
+        k32.TerminateProcess(ctypes.c_void_p(h), 1)
+        k32.WaitForSingleObject(ctypes.c_void_p(h), 3000)
+    finally:
+        k32.CloseHandle(ctypes.c_void_p(h))
+
+
+def _collect_child_pids():
+    exclude = {os.getpid()} | {p.pid for p in ACTIVE_SESSIONS if p.pid}
+    pids = set()
+    for r in reports.values():
+        pid = r.get("pid") if isinstance(r, dict) else None
+        if isinstance(pid, int) and pid > 0:
+            pids.add(pid)
+    if phase_dir and os.path.isdir(phase_dir):
+        for pat in ("ready-*", "written-*", "deleted-*"):
+            for path in glob.glob(os.path.join(phase_dir, pat)):
+                try:
+                    val = int(open(path, encoding="utf-8").read().strip())
+                    if val > 0:
+                        pids.add(val)
+                except (OSError, ValueError):
+                    pass
+    if logs and os.path.isdir(logs):
+        for path in glob.glob(os.path.join(logs, "*-*.log")):
+            stem = os.path.splitext(os.path.basename(path))[0]
+            tail = stem.rsplit("-", 1)[-1]
+            if tail.isdigit():
+                val = int(tail)
+                if val > 0:
+                    pids.add(val)
+    return pids - exclude
+
+
+def cleanup_all():
+    for proc in ACTIVE_SESSIONS:
+        if proc.poll() is None:
+            ev = k32.OpenEventW(0x0002, False, f"Local\\peerparty-close-{proc.pid}")
+            if ev:
+                try:
+                    k32.SetEvent(ctypes.c_void_p(ev))
+                finally:
+                    k32.CloseHandle(ctypes.c_void_p(ev))
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+            if proc.poll() is None:
+                proc.kill()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+    for pid in _collect_child_pids():
+        if alive(pid):
+            terminate_pid(pid)
+    for root in CLEANUP_DIRS:
+        for _ in range(5):
+            if not os.path.exists(root):
+                break
+            shutil.rmtree(root, ignore_errors=True)
+            if os.path.exists(root):
+                time.sleep(0.1)
+
+
+atexit.register(cleanup_all)
 
 
 def read_text(path):
@@ -455,28 +557,12 @@ if not pp or not os.path.exists(pp):
 TAG = f"PeerPartySavesProbe_{os.getpid()}_{uuid.uuid4().hex[:8]}"
 ROAMING_ROOT = os.path.join(os.environ["APPDATA"], TAG)
 LOCAL_ROOT = os.path.join(os.environ["LOCALAPPDATA"], TAG)
+CLEANUP_DIRS.extend([ROAMING_ROOT, LOCAL_ROOT])
 ROAMING_DIR = os.path.join(ROAMING_ROOT, "Profile")
 LOCAL_DIR = os.path.join(LOCAL_ROOT, "Saved")
 
 GAME = os.path.join(DIR, "saves_isolation_game.py")
 shutil.copyfile(HERE, GAME)
-
-ACTIVE_SESSIONS = []
-
-
-def cleanup_all():
-    for proc in ACTIVE_SESSIONS:
-        if proc.poll() is None:
-            proc.kill()
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                pass
-    shutil.rmtree(ROAMING_ROOT, ignore_errors=True)
-    shutil.rmtree(LOCAL_ROOT, ignore_errors=True)
-
-
-atexit.register(cleanup_all)
 
 phase_dir = os.path.join(DIR, "phase-saves")
 logs = os.path.join(phase_dir, "logs")
