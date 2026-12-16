@@ -1178,6 +1178,7 @@ fn window_state_reset_for_test_clears_consolidated_state() {
     let local = WindowState::new();
     local.viewport_active.store(true, Ordering::Relaxed);
     local.focus_spoof.store(true, Ordering::Relaxed);
+    local.session_slot.store(2, Ordering::Relaxed);
     local.primary_hwnd.store(0x1234, Ordering::Relaxed);
     local.told_show_clamped.store(3, Ordering::Relaxed);
     local.raw_devnotify_hwnds.lock().push(0x5678);
@@ -1192,8 +1193,22 @@ fn window_state_reset_for_test_clears_consolidated_state() {
 
     assert!(!local.viewport_active.load(Ordering::Relaxed));
     assert!(!local.focus_spoof.load(Ordering::Relaxed));
+    assert_eq!(local.session_slot.load(Ordering::Relaxed), u64::MAX);
     assert_eq!(local.primary_hwnd.load(Ordering::Relaxed), 0);
     assert_eq!(local.told_show_clamped.load(Ordering::Relaxed), 0);
     assert!(local.raw_devnotify_hwnds.lock().is_empty());
     assert!(local.wrapped.lock().is_empty());
+}
+
+#[test]
+fn session_slot_is_lock_free_under_sdk_state() {
+    let local = WindowState::new();
+    assert_eq!(local.session_slot(), None);
+    local.session_slot.store(1, Ordering::Release);
+    assert_eq!(local.session_slot(), None);
+    local.focus_spoof.store(true, Ordering::Release);
+
+    let _g = crate::sys::lock_order::enter(LockLevel::SdkState, "test.sdk_state");
+    // Must not acquire `LockLevel::Window` (which would panic as a lock-order inversion).
+    assert_eq!(local.session_slot(), Some(1));
 }

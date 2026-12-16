@@ -233,9 +233,12 @@ jobs:
 
           # Ban raw std::sync::Mutex and untraced peerparty_{core,base}::sync::Mutex in
           # production hook*/src/ outside hook_rt/src/ so every hook lock participates in
-          # contention/deadlock tracing (traced::Mutex).
+          # contention/deadlock tracing (traced::Mutex). Strip traced::{...} groups before
+          # matching and join multi-line `use` statements so nested traced imports do not
+          # false-positive and rustfmt-wrapped imports do not slip past.
+          traced_group_re = re.compile(r"\btraced::\{[^{}]*\}")
           untraced_mutex_re = re.compile(
-              r"(?:\bstd::sync|peerparty_(?:core|base)::sync|\bsync)::(?:Mutex\b|\{[^}]*(?<!traced::)\bMutex\b)"
+              r"(?:\bstd::sync|peerparty_(?:core|base)::sync|\bsync)::(?:Mutex\b|\{[^{}]*(?<!traced::)\bMutex\b)"
           )
           untraced_mutexes = []
           for root in hook_src_dirs:
@@ -245,8 +248,27 @@ jobs:
                   rel = f.as_posix()
                   if "test" in f.name or "/tests/" in rel or f.name == "loopback.rs":
                       continue
+                  buf_start = None
+                  buf_parts = []
                   for i, line, code in iter_prod_lines(f):
-                      if untraced_mutex_re.search(code):
+                      if buf_start is not None:
+                          buf_parts.append(code.strip())
+                          if ";" in code:
+                              joined = " ".join(buf_parts)
+                              if untraced_mutex_re.search(traced_group_re.sub("", joined)):
+                                  untraced_mutexes.append(f"{rel}:{buf_start} {joined}")
+                              buf_start = None
+                              buf_parts = []
+                          continue
+                      stripped = code.lstrip()
+                      if (
+                          stripped.startswith(("use ", "pub use ", "pub(crate) use ", "pub(super) use "))
+                          and ";" not in code
+                      ):
+                          buf_start = i
+                          buf_parts = [code.strip()]
+                          continue
+                      if untraced_mutex_re.search(traced_group_re.sub("", code)):
                           untraced_mutexes.append(f"{rel}:{i} {line.strip()}")
           if untraced_mutexes:
               sys.exit(

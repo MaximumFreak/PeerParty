@@ -7,7 +7,7 @@
 //! a single atomic flag check.
 
 use peerparty_core::sync::traced;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Once, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -286,6 +286,9 @@ pub(super) struct WindowState {
     ghosting_done: Once,
     pub(super) viewport_active: AtomicBool,
     pub(super) focus_spoof: AtomicBool,
+    /// Cached `spec.slot` (`u64::MAX` when unset) so `session_slot()` is lock-free and
+    /// safe to call from higher-rank `LockLevel::SdkState` holders (e.g. `hook_voice`).
+    session_slot: AtomicU64,
     pub(super) primary_hwnd: AtomicUsize,
     /// Whether `primary_hwnd` was confirmed by graphics hooks (`note_game_window`), rather
     /// than tentatively chosen when a window was created (`note_created_window`).
@@ -320,6 +323,7 @@ impl WindowState {
             ghosting_done: Once::new(),
             viewport_active: AtomicBool::new(false),
             focus_spoof: AtomicBool::new(false),
+            session_slot: AtomicU64::new(u64::MAX),
             primary_hwnd: AtomicUsize::new(0),
             primary_drawn: AtomicBool::new(false),
             contained_at_create: traced::Mutex::new("window.contained_at_create", Vec::new()),
@@ -328,6 +332,13 @@ impl WindowState {
             devnotify_tx: OnceLock::new(),
             spec: traced::Mutex::new("window.spec", None),
         }
+    }
+
+    pub(super) fn session_slot(&self) -> Option<u32> {
+        if !self.focus_spoof.load(Ordering::Acquire) {
+            return None;
+        }
+        u32::try_from(self.session_slot.load(Ordering::Acquire)).ok()
     }
 
     #[cfg(test)]
@@ -341,6 +352,7 @@ impl WindowState {
         self.raw_sinks_upgraded.store(false, Ordering::Relaxed);
         self.viewport_active.store(false, Ordering::Relaxed);
         self.focus_spoof.store(false, Ordering::Relaxed);
+        self.session_slot.store(u64::MAX, Ordering::Relaxed);
         self.primary_hwnd.store(0, Ordering::Relaxed);
         self.primary_drawn.store(false, Ordering::Relaxed);
         self.contained_at_create.lock().clear();
@@ -424,12 +436,7 @@ pub fn init_from_env() {
 /// This copy's player in a split-screen session of more than one copy (0 for the
 /// first); None alone.
 pub fn session_slot() -> Option<u32> {
-    if !STATE.focus_spoof.load(Ordering::Relaxed) {
-        return None;
-    }
-    lock_ordered(&STATE.spec, LockLevel::Window, "window.spec")
-        .as_ref()
-        .map(|s| s.slot)
+    STATE.session_slot()
 }
 
 /// Whether this copy is told it has the focus while another has it (a split-screen
@@ -583,6 +590,7 @@ fn apply_spec(spec: InstanceSpec) {
     let id = spec.id.0;
     let slot = spec.slot;
     *lock_ordered(&STATE.spec, LockLevel::Window, "window.spec") = Some(spec);
+    STATE.session_slot.store(u64::from(slot), Ordering::Release);
     STATE.viewport_active.store(vp.is_some(), Ordering::Release);
     STATE.focus_spoof.store(spoof, Ordering::Release);
     log!("window: instance {id} (slot {slot}) viewport={vp:?} focus_spoof={spoof}");
