@@ -214,6 +214,9 @@ impl<T> CtxTable<T> {
 struct GlState {
     gl: OnceLock<Option<Gl>>,
     ctx: Mutex<CtxTable<Ctx>>,
+    /// Lock-free mirror of `!ctx.is_empty()` so `release_window_capture` skips locking on
+    /// steady-state translated swaps where OpenGL never initialized a context entry.
+    has_ctx: AtomicBool,
     /// True once `capture::dmabuf_active()` has bypassed Wine OpenGL CPU readback and
     /// released any prior `GlReadback` resources.
     dmabuf_bypass: AtomicBool,
@@ -229,6 +232,7 @@ impl GlState {
         Self {
             gl: OnceLock::new(),
             ctx: Mutex::new("video.gl.ctx", CtxTable::new()),
+            has_ctx: AtomicBool::new(false),
             dmabuf_bypass: AtomicBool::new(false),
             evict_counter: AtomicU32::new(0),
             skip_swap_enabled: OnceLock::new(),
@@ -453,6 +457,26 @@ fn evict_gone(g: &Gl, all: &mut CtxTable<Ctx>) {
         );
         retire(g, c);
     }
+    STATE.has_ctx.store(!all.is_empty(), Ordering::Release);
+}
+
+/// Drops any OpenGL overlay/capture state previously bound to `hwnd` when a higher-level
+/// graphics API (DXGI/D3D11/D3D12/D3D9) is actively presenting on that same window.
+fn release_window_capture(hwnd: usize) {
+    if hwnd == 0 || !STATE.has_ctx.load(Ordering::Acquire) {
+        return;
+    }
+    let removed = {
+        let mut all = crate::sys::lock(&STATE.ctx);
+        let removed = all.remove(CtxKey::Hwnd(hwnd));
+        STATE.has_ctx.store(!all.is_empty(), Ordering::Release);
+        removed
+    };
+    if let Some(c) = removed
+        && let Some(g) = gl()
+    {
+        retire(g, c);
+    }
 }
 
 /// Ensures `c.capture` and `c.readback` belong to `active_ctx`. If the game switched to
@@ -526,9 +550,11 @@ fn own<'a>(
     ) {
         retire(g, evicted);
     }
+    STATE.has_ctx.store(true, Ordering::Release);
     all.peek_mut(key)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct SwapOutcome {
     handled: bool,
     skip_real: bool,
@@ -536,12 +562,22 @@ struct SwapOutcome {
 
 /// At each swap of `dc`: the viewport reported, then, in PeerParty's context made current
 /// once, the overlay drawn and the frame copied for the session's window. Sets
-/// `handled = false` when a lower translation layer (Zink/Vulkan) handles the swap
-/// instead, and `skip_real = true` when the hidden game window's `SwapBuffers` can be
-/// elided safely.
+/// `handled = false` when a higher-level API (DXGI/D3D11/D3D12/D3D9 via WineD3D) or a
+/// lower translation layer (Zink/Vulkan) owns the window's frames instead, and
+/// `skip_real = true` when the hidden game window's `SwapBuffers` can be elided safely.
 fn on_swap(dc: usize) -> SwapOutcome {
     let size = client_size(dc);
     let hwnd = size.map_or(0, |s| s.2);
+    if let Some(higher_api) = super::higher_layer_presents(hwnd) {
+        crate::log_throttled!(2, |n| log!(
+            "video: ignoring OpenGL swap on hwnd 0x{hwnd:x} while {higher_api} is active on the same window (call {n})"
+        ));
+        release_window_capture(hwnd);
+        return SwapOutcome {
+            handled: false,
+            skip_real: false,
+        };
+    }
     if let Some((w, h, hwnd)) = size {
         super::report_viewport(w, h, hwnd, "opengl");
     }
@@ -625,6 +661,7 @@ fn swap_turn(
             // Not on this device context (a window made where a gone one was, with another
             // pixel format): a new one, once.
             if let Some(c) = all.remove(key) {
+                STATE.has_ctx.store(!all.is_empty(), Ordering::Release);
                 retire(g, c);
             }
             if attempt == 1 {
@@ -1278,5 +1315,50 @@ mod tests {
         // Direct removal returns the entry once.
         assert_eq!(table.remove(CtxKey::Hwnd(1)), Some(10));
         assert_eq!(table.remove(CtxKey::Hwnd(1)), None);
+    }
+
+    #[test]
+    fn on_swap_yields_when_higher_layer_api_owns_same_hwnd() {
+        use windows_sys::Win32::Graphics::Gdi::{GetDC, ReleaseDC};
+
+        let _turn = super::super::capture::tests::scoped_capture_test();
+        let (_map, name) = super::super::capture::tests::session_ring();
+        super::super::capture::configure(true, Some(&name), None);
+
+        let win = super::super::com::HiddenWindow::new().expect("hidden test window");
+        let hwnd = win.0 as usize;
+        let dc = unsafe { GetDC(win.0) };
+        assert!(!dc.is_null(), "GetDC on hidden window");
+
+        super::super::note_higher_layer_present(hwnd, "d3d11");
+        super::super::report_viewport(960, 1080, hwnd, "d3d11");
+
+        let outcome = on_swap(dc as usize);
+        assert_eq!(
+            outcome,
+            SwapOutcome {
+                handled: false,
+                skip_real: false,
+            },
+            "OpenGL swap must yield to active D3D11 capture on the same hwnd"
+        );
+        assert!(
+            super::super::capture::published().is_none(),
+            "OpenGL must not publish a competing capture generation"
+        );
+        assert_eq!(
+            *crate::sys::lock(&super::super::VIDEO.last_viewport),
+            (960, 1080, hwnd, "d3d11"),
+            "OpenGL must not overwrite active D3D11 viewport reporting"
+        );
+
+        unsafe { ReleaseDC(win.0, dc) };
+        drop(win);
+        super::super::window_destroyed(hwnd);
+        assert_eq!(
+            super::super::higher_layer_presents(hwnd),
+            None,
+            "destroyed window releases higher-layer suppression"
+        );
     }
 }

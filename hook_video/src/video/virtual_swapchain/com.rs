@@ -1044,7 +1044,9 @@ fn present_impl(this: usize, sync_interval: u32, flags: u32) -> i32 {
                 crate::video::fullscreen::note_swapchain_present(this, w, h, hwnd);
             }
         }
-        crate::video::report_viewport(w, h, hwnd, inner.backend.api_name());
+        let api = inner.backend.api_name();
+        crate::video::note_higher_layer_present(hwnd, api);
+        crate::video::report_viewport(w, h, hwnd, api);
         inner.ensure_reported();
 
         let cur = inner.current_slot;
