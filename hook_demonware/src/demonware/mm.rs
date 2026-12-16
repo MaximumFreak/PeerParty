@@ -152,11 +152,18 @@ impl Session {
     pub fn decode(text: &str) -> Option<Session> {
         let mut parts = text.split('.');
         let mut next = || unhex(parts.next()?);
+        let id = next()?.try_into().ok()?;
+        let addr = next()?;
+        let head = next()?;
+        let game = next()?;
+        if parts.next().is_some() || head.len() != 10 {
+            return None;
+        }
         Some(Session {
-            id: next()?.try_into().ok()?,
-            addr: next()?,
-            head: next()?,
-            game: next()?,
+            id,
+            addr,
+            head,
+            game,
         })
     }
 }
@@ -386,7 +393,9 @@ mod tests {
         assert_eq!(r.blob().unwrap(), &[6; 8]);
         assert_eq!(r.string().unwrap(), b"Player");
         assert_eq!(r.u64(), Some(0x1234_5678_9abc_def0));
-        assert_eq!(Session::decode(&s.encode()), Some(s));
+        assert_eq!(Session::decode(&s.encode()), Some(s.clone()));
+        assert_eq!(Session::decode(&format!("{}.aa", s.encode())), None);
+        assert_eq!(Session::decode("0909090909090909.0102.0102.03"), None);
     }
 
     #[test]

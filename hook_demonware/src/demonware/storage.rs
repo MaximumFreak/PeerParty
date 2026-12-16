@@ -192,16 +192,38 @@ fn user_file_path_in(dw: Option<&Path>, owner: u64, name: &str) -> Option<PathBu
     Some(user_dir_in(dw, owner)?.join(local_store::file_name(name)?))
 }
 
+fn write_atomic(dir: &Path, safe: &str, data: &[u8]) -> bool {
+    let _ = fs::create_dir_all(dir);
+    let dst = dir.join(safe);
+    let seq = super::state()
+        .storage
+        .tmp_seq
+        .fetch_add(1, Ordering::Relaxed);
+    let tmp = dir.join(format!(".tmp-{safe}-{}-{seq}", std::process::id()));
+    if fs::write(&tmp, data).is_err() {
+        let _ = fs::remove_file(&tmp);
+        return false;
+    }
+    if fs::rename(&tmp, &dst).is_err() {
+        let copied = fs::copy(&tmp, &dst).is_ok();
+        let _ = fs::remove_file(&tmp);
+        if !copied {
+            return false;
+        }
+    }
+    true
+}
+
 fn write_user_file_in(dw: Option<&Path>, owner: u64, name: &str, data: &[u8]) -> Option<PathBuf> {
     if data.len() > MAX_FILE_SIZE {
         return None;
     }
-    let path = user_file_path_in(dw, owner, name)?;
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
+    let dir = user_dir_in(dw, owner)?;
+    let safe = local_store::file_name(name)?;
+    if !write_atomic(&dir, &safe, data) {
+        return None;
     }
-    fs::write(&path, data).ok()?;
-    Some(path)
+    Some(dir.join(&safe))
 }
 
 fn read_user_file_in(dw: Option<&Path>, owner: u64, name: &str) -> Option<Vec<u8>> {
@@ -216,15 +238,6 @@ fn file_id(name: &str) -> u64 {
 fn unix_now() -> u32 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as u32)
-        .unwrap_or(0)
-}
-
-fn file_mtime(path: &Path) -> u32 {
-    fs::metadata(path)
-        .ok()
-        .and_then(|m| m.modified().ok())
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_secs() as u32)
         .unwrap_or(0)
 }
@@ -359,25 +372,38 @@ fn list_publisher_files_in(
     } else {
         max_results.min(MAX_LIST)
     };
-    // Exact name (no wildcards): check directly.
+    // Exact name (no wildcards): check metadata directly without reading the file body.
     if !pattern.is_empty() && !pattern.contains('*') && !pattern.contains('?') {
-        if offset > 0 {
+        if offset > 0 || is_ignored_cache_file(pattern) {
             return Vec::new();
         }
-        return match read_publisher_file_in(storage, pattern) {
-            Some((bytes, path)) => {
-                let ts = file_mtime(&path);
-                vec![encode_file_info(
-                    pattern,
-                    bytes.len() as u32,
-                    ts,
-                    ts,
-                    false,
-                    0,
-                )]
-            }
-            None => Vec::new(),
+        let Some(safe) = local_store::file_name(pattern) else {
+            return Vec::new();
         };
+        for dir in publisher_dirs_in(storage) {
+            let path = dir.join(&safe);
+            let Ok(meta) = fs::metadata(&path) else {
+                continue;
+            };
+            if !meta.is_file() || meta.len() > MAX_FILE_SIZE as u64 {
+                continue;
+            }
+            let ts = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as u32)
+                .unwrap_or(0);
+            return vec![encode_file_info(
+                pattern,
+                meta.len() as u32,
+                ts,
+                ts,
+                false,
+                0,
+            )];
+        }
+        return Vec::new();
     }
     let mut seen = HashSet::new();
     let mut entries = Vec::new();
@@ -504,6 +530,9 @@ fn handle_in(storage: &StorageDirs, task: u8, args: &[u8]) -> StorageReply {
                             return None;
                         }
                         let name = e.file_name().to_string_lossy().into_owned();
+                        if name.starts_with(".tmp-") {
+                            return None;
+                        }
                         let ts = meta
                             .modified()
                             .ok()
@@ -735,23 +764,12 @@ impl StorageState {
         let Ok(bytes) = fs::read(&src) else {
             return false;
         };
-        if bytes.is_empty() || bytes.len() > MAX_FILE_SIZE {
+        if bytes.is_empty() || bytes.len() > MAX_FILE_SIZE || bytes.len() as u64 != meta.len() {
             return false;
         }
-        let _ = fs::create_dir_all(&dst_dir);
         let dst = dst_dir.join(&safe);
-        let seq = self.tmp_seq.fetch_add(1, Ordering::Relaxed);
-        let tmp = dst_dir.join(format!(".tmp-{safe}-{}-{seq}", std::process::id()));
-        if fs::write(&tmp, &bytes).is_err() {
-            let _ = fs::remove_file(&tmp);
+        if !write_atomic(&dst_dir, &safe, &bytes) {
             return false;
-        }
-        if fs::rename(&tmp, &dst).is_err() {
-            let copied = fs::copy(&tmp, &dst).is_ok();
-            let _ = fs::remove_file(&tmp);
-            if !copied {
-                return false;
-            }
         }
         super::lock_sdk(&self.harvested, "demonware.storage.harvested").insert(key, stamp);
         log!(
@@ -850,14 +868,17 @@ pub fn note_lpc_write(path: &str, finalized: bool) {
         return;
     }
     // Direct writes (without rename) finish after CreateFile returns: sweep shortly after.
-    if super::state().storage.claim_sweep() {
-        let _ = std::thread::Builder::new()
+    if super::state().storage.claim_sweep()
+        && std::thread::Builder::new()
             .name("peerparty-dw-harvest".into())
             .spawn(move || {
                 std::thread::sleep(Duration::from_millis(600));
                 super::state().storage.finish_sweep();
                 let _ = harvest_lpc_dir(&lpc_dir);
-            });
+            })
+            .is_err()
+    {
+        super::state().storage.finish_sweep();
     }
 }
 
@@ -1097,5 +1118,43 @@ mod tests {
                 .join(".manifest")
                 .exists()
         );
+    }
+
+    #[test]
+    fn exact_publisher_list_skips_ignored_files_and_user_list_skips_temps() {
+        let env = TempEnv::new("list-filters");
+        let lpc = env.dir.join("game").join("LPC");
+        fs::create_dir_all(&lpc).unwrap();
+        fs::write(lpc.join(".manifest"), b"ignored").unwrap();
+        fs::write(lpc.join("valid.bin"), b"12345").unwrap();
+
+        assert!(list_publisher_files_in(&env.storage, ".manifest", 10, 0).is_empty());
+        let valid = list_publisher_files_in(&env.storage, "valid.bin", 10, 0);
+        assert_eq!(valid.len(), 1);
+        let mut r = Reader::new(&valid[0]);
+        assert_eq!(r.u32(), Some(5));
+
+        let user_dir = user_dir_in(env.storage.dw.as_deref(), 333).unwrap();
+        fs::create_dir_all(&user_dir).unwrap();
+        fs::write(user_dir.join(".tmp-stats-1-0"), b"partial").unwrap();
+        assert!(write_user_file_in(env.storage.dw.as_deref(), 333, "profile", b"ok").is_some());
+
+        let mut list_args = Vec::new();
+        typed::string(&mut list_args, b"");
+        typed::u64(&mut list_args, 333);
+        match handle_in(&env.storage, 13, &list_args) {
+            StorageReply::Results { results, .. } => {
+                assert_eq!(results.len(), 1);
+                let mut r = Reader::new(&results[0]);
+                assert_eq!(r.u32(), Some(2));
+                let _id = r.u64().unwrap();
+                let _ct = r.u32().unwrap();
+                let _mt = r.u32().unwrap();
+                let _pr = r.bool().unwrap();
+                let _ow = r.u64().unwrap();
+                assert_eq!(r.string(), Some(&b"profile"[..]));
+            }
+            _ => panic!("expected filtered user file list"),
+        }
     }
 }
