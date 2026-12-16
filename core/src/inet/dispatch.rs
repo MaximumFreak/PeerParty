@@ -1,0 +1,270 @@
+//! UDP receive loops, periodic session/discovery tick loop, and session action dispatcher.
+
+use super::*;
+
+/// Maximum datagrams drained per socket wake during bursts.
+pub(super) const RECV_BATCH: usize = 16;
+
+fn is_tunnel_pkt(d: &[u8]) -> bool {
+    d.len() >= HEAD && d[0] == MAGIC && d[1] == PROTO
+}
+
+pub(super) fn recv_loop(sh: &Arc<Shared>) {
+    let mut bufs: Vec<Vec<u8>> = (0..RECV_BATCH).map(|_| vec![0u8; 65536]).collect();
+    let mut batch: Vec<(usize, usize, SocketAddr)> = Vec::with_capacity(RECV_BATCH);
+    let mut acts = ActBuf::default();
+    let mut tx = TxBatch::default();
+    while !sh.stop.load(Ordering::Relaxed) {
+        let Ok((n, from)) = sh.sock.recv_from(&mut bufs[0]) else {
+            continue;
+        };
+        batch.clear();
+        batch.push((0, n, from));
+        crate::sys::recv_batch_nonblocking(&sh.sock, &mut bufs[1..], 1, &mut batch);
+        let now = Instant::now();
+
+        let mut has_relay = false;
+        let mut has_session_pkt = false;
+        for &(idx, len, _) in &batch {
+            let d = &bufs[idx][..len];
+            if is_tunnel_pkt(d) {
+                has_session_pkt = true;
+            } else if relay::is_relay(d) {
+                has_relay = true;
+            }
+        }
+        let relay_addr = if has_relay { sh.relay_addr() } else { None };
+        if !has_session_pkt && relay_addr.is_some() {
+            for &(idx, len, from) in &batch {
+                let d = &bufs[idx][..len];
+                if relay_addr == Some(from) && relay::is_relay(d) && d[3] == relay::OP_FORWARD {
+                    has_session_pkt = true;
+                    break;
+                }
+            }
+        }
+
+        if has_session_pkt {
+            for &(idx, len, from) in &batch {
+                let d = &mut bufs[idx][..len];
+                if is_tunnel_pkt(d) {
+                    on_packet_into(sh, from, d, now, &mut acts, &mut tx);
+                } else if relay_addr == Some(from) {
+                    let fwd = relay::decode(d).and_then(|frame| match frame {
+                        relay::Frame::Forward {
+                            room_tag,
+                            src,
+                            dst,
+                            payload,
+                        } if room_tag == sh.relay_room_tag
+                            && dst == sh.relay_token
+                            && src != sh.relay_token
+                            && is_tunnel_pkt(payload) =>
+                        {
+                            let off = payload.as_ptr() as usize - d.as_ptr() as usize;
+                            Some((src, off, payload.len()))
+                        }
+                        _ => None,
+                    });
+                    if let Some((src, off, plen)) = fwd {
+                        let synth = relay::synthetic_addr(&src);
+                        on_packet_relayed_into(
+                            sh,
+                            synth,
+                            &mut d[off..off + plen],
+                            now,
+                            Some(src),
+                            &mut acts,
+                            &mut tx,
+                        );
+                    }
+                }
+            }
+            tx.flush(&sh.sock, sh.sock6.as_ref());
+            run(sh, &mut acts);
+        }
+
+        for &(idx, len, from) in &batch {
+            let d = &bufs[idx][..len];
+            if d.first() == Some(&MAGIC) {
+                continue;
+            } else if relay::is_relay(d) {
+                if relay_addr == Some(from)
+                    && let Some(frame) = relay::decode(d)
+                {
+                    match frame {
+                        relay::Frame::ChallengeAck { nonce, cookie } => {
+                            let ok = sh.disc.lock().relay.matches_nonce(nonce);
+                            if ok {
+                                let pkt = relay::encode_register(
+                                    &sh.relay_room_tag,
+                                    &sh.relay_token,
+                                    &nonce,
+                                    &cookie,
+                                );
+                                let _ = sh.sock.send_to(&pkt, from);
+                            }
+                        }
+                        relay::Frame::Registered { nonce } => {
+                            let (send_list, first_log) =
+                                sh.disc.lock().relay.on_registered(nonce, now);
+                            if first_log {
+                                sh.log("relay: registered");
+                            }
+                            if send_list {
+                                let pkt = relay::encode_list(&sh.relay_room_tag, &sh.relay_token);
+                                let _ = sh.sock.send_to(&pkt, from);
+                            }
+                        }
+                        relay::Frame::Peers { tokens } => {
+                            sh.disc
+                                .lock()
+                                .update_relay_peers(sh.relay_token, &tokens, now);
+                        }
+                        relay::Frame::Forward { .. }
+                        | relay::Frame::ChallengeReq { .. }
+                        | relay::Frame::Register { .. }
+                        | relay::Frame::List { .. } => {}
+                    }
+                }
+            } else if stun::is_stun(d) {
+                if let Some((txid, mapped)) = stun::parse_response(d) {
+                    let mut disc = sh.disc.lock();
+                    if let Some(server) = disc.stun_tx.remove(&txid) {
+                        if disc.stun_mapped.insert(server, mapped) != Some(mapped) {
+                            sh.log(&format!(
+                                "stun: {} sees us as {}",
+                                redact::addr(server),
+                                redact::own(mapped)
+                            ));
+                            let all: Vec<SocketAddr> = disc.stun_mapped.values().copied().collect();
+                            sh.nat_stride
+                                .store(Nat::stride(&all).unwrap_or(0), Ordering::Relaxed);
+                        }
+                        disc.selves.insert(mapped);
+                    }
+                }
+            } else if dht::is_dht(d) {
+                let mut disc = sh.disc.lock();
+                if let Some(x) = &mut disc.dht {
+                    let before = x.external;
+                    x.handle(from, d);
+                    if let Some(e) = x.external
+                        && before != Some(e)
+                    {
+                        disc.selves.insert(e);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The IPv6 socket: data packets for sessions that began over IPv4 (on_packet matches
+/// them by the addresses the peer sent), and handshakes for sessions that run over IPv6
+/// from the start (an IPv6 address in PEERPARTY_INET_PEERS).
+pub(super) fn recv6_loop(sh: &Arc<Shared>) {
+    let Some(sock) = &sh.sock6 else { return };
+    let mut bufs: Vec<Vec<u8>> = (0..RECV_BATCH).map(|_| vec![0u8; 65536]).collect();
+    let mut batch: Vec<(usize, usize, SocketAddr)> = Vec::with_capacity(RECV_BATCH);
+    let mut acts = ActBuf::default();
+    let mut tx = TxBatch::default();
+    while !sh.stop.load(Ordering::Relaxed) {
+        let Ok((n, from)) = sock.recv_from(&mut bufs[0]) else {
+            continue;
+        };
+        batch.clear();
+        batch.push((0, n, from));
+        crate::sys::recv_batch_nonblocking(sock, &mut bufs[1..], 1, &mut batch);
+        let now = Instant::now();
+        let is_v6_pkt =
+            |d: &[u8]| is_tunnel_pkt(d) && matches!(d[2], T_INIT | T_CONFIRM | T_DATA | T_COOKIE);
+        if !batch
+            .iter()
+            .any(|&(idx, len, _)| is_v6_pkt(&bufs[idx][..len]))
+        {
+            continue;
+        }
+        for &(idx, len, from) in &batch {
+            let d = &mut bufs[idx][..len];
+            if is_v6_pkt(d) {
+                on_packet_into(sh, from, d, now, &mut acts, &mut tx);
+            }
+        }
+        tx.flush(&sh.sock, sh.sock6.as_ref());
+        run(sh, &mut acts);
+    }
+}
+
+pub(super) fn tick_loop(sh: &Arc<Shared>) {
+    let mut acts = ActBuf::default();
+    let mut tx = TxBatch::default();
+    while !sh.stop.load(Ordering::Relaxed) {
+        let now = Instant::now();
+        tick_sessions_into(sh, now, &mut acts, &mut tx);
+        tx.flush(&sh.sock, sh.sock6.as_ref());
+        run(sh, &mut acts);
+        if sh.naps.nap(TICK) {
+            return;
+        }
+    }
+}
+
+pub(super) fn run(sh: &Arc<Shared>, acts: &mut ActBuf) {
+    let mut dgrams: Vec<(SocketAddr, &[u8])> = Vec::new();
+    let flush_dgrams = |dgrams: &mut Vec<(SocketAddr, &[u8])>| {
+        if !dgrams.is_empty() {
+            sh.host.tunnel_dgrams(dgrams);
+            dgrams.clear();
+        }
+    };
+    for a in acts.acts.drain(..) {
+        if let Act::Dgram(mesh, range) = a {
+            dgrams.push((mesh, &acts.dgram_bytes[range]));
+            continue;
+        }
+        flush_dgrams(&mut dgrams);
+        match a {
+            Act::Bridge(addr, epoch, id) => start_bridge(sh, addr, epoch, id),
+            Act::Dgram(..) => unreachable!(),
+            Act::Gone(bridge, leaving) => {
+                if let Some(b) = bridge {
+                    // Mark the tunnel down (and `leaving`) before closing the pipe so
+                    // `mesh`'s reader cannot observe EOF and run `disconnected()` first.
+                    sh.host.tunnel_down(b.mesh, leaving);
+                    // Not cut: the mesh reader still drains what already came from the
+                    // peer before seeing EOF.
+                    b.finish();
+                    sh.host.tunnel_closed(b.mesh);
+                }
+            }
+            Act::Log(s) => sh.log(&s),
+            Act::Ended(addr, up) => sh.push_ended(addr, up),
+            Act::Heard(addr) => {
+                let now = Instant::now();
+                let mut d = sh.disc.lock();
+                d.given_up.remove(&addr);
+                if d.cands.len() < MAX_CANDS || d.cands.contains_key(&addr) {
+                    let c = d.cands.entry(addr).or_insert_with(|| Cand::new(false, now));
+                    c.answered = true;
+                    c.fails = 0;
+                    c.seen = now;
+                }
+            }
+            Act::Ban(addr) => {
+                sh.disc
+                    .lock()
+                    .banned
+                    .insert(addr, Instant::now() + Duration::from_secs(600));
+            }
+            Act::RememberPin(id, key) => {
+                if let Some(p) = &sh.pubs {
+                    p.pins.remember(id, &key);
+                }
+            }
+        }
+    }
+    flush_dgrams(&mut dgrams);
+    drop(dgrams);
+    acts.clear_bytes();
+}
