@@ -1096,6 +1096,27 @@ fn fast_queue_table_destroy_device_clears_only_owning_device() {
 
 #[test]
 fn retired_swapchain_present_returns_out_of_date_and_preserves_replacement() {
+    static LOCAL_NEXT_PRESENT_CALLS: AtomicUsize = AtomicUsize::new(0);
+    unsafe extern "C" fn local_mock_next_present(
+        _: vk::VkQueue,
+        _: *const vk::VkPresentInfoKHR,
+    ) -> vk::VkResult {
+        LOCAL_NEXT_PRESENT_CALLS.fetch_add(1, Ordering::SeqCst);
+        vk::VK_SUCCESS
+    }
+    unsafe extern "C" fn local_mock_queue_submit(
+        _: vk::VkQueue,
+        _: u32,
+        _: *const vk::VkSubmitInfo,
+        _: vk::VkFence,
+    ) -> vk::VkResult {
+        vk::VK_SUCCESS
+    }
+
+    LOCAL_NEXT_PRESENT_CALLS.store(0, Ordering::SeqCst);
+    let mut local_capture_funcs = mock_capture_funcs();
+    local_capture_funcs.queue_submit = local_mock_queue_submit;
+
     let (client_stream, host_stream) = UnixStream::pair().expect("pair");
     client_stream.set_nonblocking(true).expect("nonblocking");
 
@@ -1135,11 +1156,11 @@ fn retired_swapchain_present_returns_out_of_date_and_preserves_replacement() {
         get_swapchain_images: None,
         acquire_next_image: None,
         acquire_next_image2: None,
-        queue_present: Some(mock_next_present),
-        queue_submit: Some(mock_queue_submit),
+        queue_present: Some(local_mock_next_present),
+        queue_submit: Some(local_mock_queue_submit),
         queue_submit2: None,
         queue_submit2_khr: None,
-        capture_funcs: Some(mock_capture_funcs()),
+        capture_funcs: Some(local_capture_funcs),
         mem_props,
         local_mods: None,
         has_drm_modifier: false,
@@ -1205,7 +1226,6 @@ fn retired_swapchain_present_returns_out_of_date_and_preserves_replacement() {
 
     // Presenting the previously acquired slot on retired sc1 must return OUT_OF_DATE
     // without forwarding to next_present.
-    let next_present_before = NEXT_PRESENT_CALLS.load(Ordering::SeqCst);
     let mut res = vk::VK_SUCCESS;
     let present_retired = vk::VkPresentInfoKHR {
         s_type: vk::VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
@@ -1222,10 +1242,7 @@ fn retired_swapchain_present_returns_out_of_date_and_preserves_replacement() {
         vk::VK_ERROR_OUT_OF_DATE_KHR
     );
     assert_eq!(res, vk::VK_ERROR_OUT_OF_DATE_KHR);
-    assert_eq!(
-        NEXT_PRESENT_CALLS.load(Ordering::SeqCst),
-        next_present_before
-    );
+    assert_eq!(LOCAL_NEXT_PRESENT_CALLS.load(Ordering::SeqCst), 0);
 
     // Destroying retired sc1 keeps has_virtual_swapchain true while sc2 is active.
     unsafe { destroy_swapchain_khr(fake_dev, sc1, ptr::null()) };
@@ -1270,10 +1287,7 @@ fn retired_swapchain_present_returns_out_of_date_and_preserves_replacement() {
         vk::VK_SUCCESS
     );
     assert_eq!(mixed_results, [vk::VK_SUCCESS, vk::VK_SUCCESS]);
-    assert_eq!(
-        NEXT_PRESENT_CALLS.load(Ordering::SeqCst),
-        next_present_before + 1
-    );
+    assert_eq!(LOCAL_NEXT_PRESENT_CALLS.load(Ordering::SeqCst), 1);
 
     // SurfaceReject(force_linear: true) on sc2 records surface_force_linear and lets a
     // recreated sc3 recover cleanly on the same surface.
