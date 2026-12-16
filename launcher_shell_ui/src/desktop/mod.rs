@@ -18,6 +18,8 @@ mod settings;
 mod settings_sync;
 mod state;
 mod system_checks;
+#[cfg(test)]
+mod tests;
 mod together;
 mod updates;
 mod welcome;
@@ -57,13 +59,11 @@ pub const DEFAULT_WINDOW_SIZE: [f32; 2] = [1080.0, 700.0];
 
 pub const MIN_WINDOW_SIZE: [f32; 2] = [900.0, 560.0];
 
-#[cfg(any(not(windows), test))]
 pub fn couch_physical_width(logical_w: f32, pixels_per_point: f32) -> Option<f32> {
     let phys = logical_w * pixels_per_point;
     (phys.is_finite() && phys >= 320.0).then_some(phys)
 }
 
-#[cfg(any(not(windows), test))]
 pub fn couch_physical_size(logical: egui::Rect, pixels_per_point: f32) -> Option<(f32, f32)> {
     let w = couch_physical_width(logical.width(), pixels_per_point)?;
     let h = logical.height() * pixels_per_point;
