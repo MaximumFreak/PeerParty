@@ -1,0 +1,112 @@
+//! Canonical shared value types exchanged across the host capability bridge.
+
+use std::time::Duration;
+
+use peerparty_protocol::catalog;
+
+pub use crate::util::http::Request;
+
+/// Timeouts for an outbound HTTPS pass-through request.
+#[derive(Clone, Copy, Debug)]
+pub struct Waits {
+    pub connect: Duration,
+    pub answer: Duration,
+}
+
+/// How a front end handles an invite it is delivering to the game.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InviteDecision {
+    /// Accept it at once: "received" (where the SDK has it), then "accepted".
+    Auto,
+    /// Only tell the game it arrived; the player answers in the overlay.
+    Ask,
+    /// The player accepted it in the overlay: "accepted" only (the game already heard
+    /// it arrive).
+    Forced,
+}
+
+impl InviteDecision {
+    /// Whether the game hears "received" (it hasn't yet).
+    pub fn received(self) -> bool {
+        self != InviteDecision::Forced
+    }
+
+    /// Whether the game hears "accepted".
+    pub fn accept(self) -> bool {
+        self != InviteDecision::Ask
+    }
+}
+
+/// Network / SDK front ends registered with the shared LAN event bus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Front {
+    Eos,
+    Steam,
+    /// PlayFab Party (party.rs), drained from the game's Party polling.
+    Party,
+    /// The local PlayFab service's matchmaker (playfab/api.rs), drained from its own thread.
+    PlayFab,
+    /// PlayFab Lobby & Matchmaking (pfmp.rs), drained from the game's lobby polling.
+    PfLobby,
+    /// GOG Galaxy (galaxy.rs), drained from the game's ProcessData.
+    Galaxy,
+    /// Unity Gaming Services' Lobby and Relay (ugs/), drained from their own thread.
+    Ugs,
+    /// RallyHere's sessions (rallyhere/session.rs), drained from their own thread.
+    RallyHere,
+    /// Vivox voice chat (vivox.rs), drained from the game's message polling.
+    Vivox,
+    /// Games for Windows Live (gfwl/).
+    Gfwl,
+    /// Gearbox SHiFT (shift/), drained from its HTTP/XMPP handlers.
+    Shift,
+}
+
+impl Front {
+    /// All front ends in canonical registration order.
+    pub const ALL: [Front; 11] = [
+        Front::Eos,
+        Front::Steam,
+        Front::Party,
+        Front::PlayFab,
+        Front::PfLobby,
+        Front::Galaxy,
+        Front::Ugs,
+        Front::RallyHere,
+        Front::Vivox,
+        Front::Gfwl,
+        Front::Shift,
+    ];
+
+    /// Its name in the overlay state's `sdks` and in the catalog (`catalog::FRONTS`).
+    pub fn name(self) -> &'static str {
+        match self {
+            Front::Eos => "Eos",
+            Front::Steam => "Steam",
+            Front::Party => "Party",
+            Front::PlayFab => "PlayFab",
+            Front::PfLobby => "PfLobby",
+            Front::Galaxy => "Galaxy",
+            Front::Ugs => "Ugs",
+            Front::RallyHere => "RallyHere",
+            Front::Vivox => "Vivox",
+            Front::Gfwl => "Gfwl",
+            Front::Shift => "Shift",
+        }
+    }
+
+    fn entry(self) -> &'static catalog::FrontEntry {
+        // Every front end is in the catalog (verified by unit tests).
+        catalog::front(self.name()).expect("a front end the catalog knows")
+    }
+
+    /// The service's name, for the overlay.
+    pub fn label(self) -> &'static str {
+        self.entry().label
+    }
+
+    /// Whether invites travel through its lobbies.
+    pub fn carries_invites(self) -> bool {
+        self.entry().invite_carrier
+    }
+}

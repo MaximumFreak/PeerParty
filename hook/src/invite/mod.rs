@@ -648,16 +648,7 @@ fn deliver_to(to: Option<PeerId>, connect: &str, lobby: Option<Lobby>) -> Vec<Pe
 // ---- invites that arrive ----
 
 /// How a front end handles an invite it is delivering to the game.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Decision {
-    /// Accept it at once: "received" (where the SDK has it), then "accepted".
-    Auto,
-    /// Only tell the game it arrived; the player answers in the overlay.
-    Ask,
-    /// The player accepted it in the overlay: "accepted" only (the game already heard
-    /// it arrive).
-    Forced,
-}
+pub use peerparty_hook_rt::host::InviteDecision as Decision;
 
 /// An invite waiting for the player.
 #[derive(Clone, Debug)]

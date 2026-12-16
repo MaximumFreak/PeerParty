@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use peerparty_core::{Event, Lan, Lobby, PeerId};
 use peerparty_hook_rt::host::{
     BridgeHost, ConfigHost, HttpsHost, HubHost, InviteDecision, InviteHost, IpcHost, NetHost,
-    NetIpfwdHost, NetVlanHost, OverlayHost, ProcessHost, Request, SavesHost, Waits, net as rt_net,
+    NetIpfwdHost, NetVlanHost, OverlayHost, ProcessHost, Request, SavesHost, Waits,
 };
 use peerparty_protocol::ipc::Notice;
 use windows_sys::Win32::Security::Cryptography::CERT_CONTEXT;
@@ -40,38 +40,6 @@ impl std::io::Write for HookTlsConn {
 impl peerparty_hook_rt::host::TlsConn for HookTlsConn {
     fn set_read_timeout(&self, dur: Option<std::time::Duration>) -> std::io::Result<()> {
         self.0.set_read_timeout(dur)
-    }
-}
-
-fn to_hook_front(front: rt_net::Front) -> net::Front {
-    match front {
-        rt_net::Front::Eos => net::Front::Eos,
-        rt_net::Front::Steam => net::Front::Steam,
-        rt_net::Front::Party => net::Front::Party,
-        rt_net::Front::PlayFab => net::Front::PlayFab,
-        rt_net::Front::PfLobby => net::Front::PfLobby,
-        rt_net::Front::Galaxy => net::Front::Galaxy,
-        rt_net::Front::Ugs => net::Front::Ugs,
-        rt_net::Front::RallyHere => net::Front::RallyHere,
-        rt_net::Front::Vivox => net::Front::Vivox,
-        rt_net::Front::Gfwl => net::Front::Gfwl,
-        rt_net::Front::Shift => net::Front::Shift,
-    }
-}
-
-fn from_hook_front(front: net::Front) -> rt_net::Front {
-    match front {
-        net::Front::Eos => rt_net::Front::Eos,
-        net::Front::Steam => rt_net::Front::Steam,
-        net::Front::Party => rt_net::Front::Party,
-        net::Front::PlayFab => rt_net::Front::PlayFab,
-        net::Front::PfLobby => rt_net::Front::PfLobby,
-        net::Front::Galaxy => rt_net::Front::Galaxy,
-        net::Front::Ugs => rt_net::Front::Ugs,
-        net::Front::RallyHere => rt_net::Front::RallyHere,
-        net::Front::Vivox => rt_net::Front::Vivox,
-        net::Front::Gfwl => rt_net::Front::Gfwl,
-        net::Front::Shift => rt_net::Front::Shift,
     }
 }
 
@@ -172,16 +140,12 @@ impl HubHost for HookHost {
 }
 
 impl InviteHost for HookHost {
-    fn connect_of(&self, front: rt_net::Front) -> String {
-        invite::connect_of(to_hook_front(front))
+    fn connect_of(&self, front: net::Front) -> String {
+        invite::connect_of(front)
     }
 
     fn decision(&self, from: PeerId, connect: &str, lobby: Option<&Lobby>) -> InviteDecision {
-        match invite::decision(from, connect, lobby) {
-            invite::Decision::Auto => InviteDecision::Auto,
-            invite::Decision::Ask => InviteDecision::Ask,
-            invite::Decision::Forced => InviteDecision::Forced,
-        }
+        invite::decision(from, connect, lobby)
     }
 
     fn send(&self, to: Option<PeerId>, connect: &str) -> usize {
@@ -284,8 +248,8 @@ impl NetHost for HookHost {
         net::lan_if_started()
     }
 
-    fn fronts(&self) -> Vec<rt_net::Front> {
-        net::fronts().into_iter().map(from_hook_front).collect()
+    fn fronts(&self) -> Vec<net::Front> {
+        net::fronts()
     }
 
     fn companions_of(&self, host: PeerId) -> Vec<PeerId> {
@@ -304,21 +268,21 @@ impl NetHost for HookHost {
         net::set_presence(source, kv);
     }
 
-    fn subscribe(&self, front: rt_net::Front) {
-        net::subscribe(to_hook_front(front));
+    fn subscribe(&self, front: net::Front) {
+        net::subscribe(front);
     }
 
-    fn take(&self, front: rt_net::Front) -> Vec<Event> {
-        net::take(to_hook_front(front))
+    fn take(&self, front: net::Front) -> Vec<Event> {
+        net::take(front)
     }
 
     fn take_one(
         &self,
-        front: rt_net::Front,
+        front: net::Front,
         want: &dyn Fn(&Event) -> bool,
         others: &dyn Fn(&Event) -> bool,
     ) -> Option<Event> {
-        net::take_one(to_hook_front(front), want, others)
+        net::take_one(front, want, others)
     }
 }
 
