@@ -40,7 +40,7 @@ fn current(i: usize, this: usize, kind: u32, device: usize, out: *mut usize) -> 
     // The held reading: AddRef'd under the lock (another thread's `hidden` may let it
     // go), the real call made outside it.
     {
-        let held = STATE.held.lock();
+        let held = crate::input::lock_state(&STATE.held, "input.gameinput.held");
         if let Some(&(_, _, r)) = held.iter().find(|(k, d, _)| *k == kind && *d == device) {
             unsafe { add_ref(r) };
             unsafe { *out = r };
@@ -50,7 +50,7 @@ fn current(i: usize, this: usize, kind: u32, device: usize, out: *mut usize) -> 
     let hr = unsafe { h.call(this, kind, device, out) };
     if hr >= 0 && unsafe { *out } != 0 {
         let r = unsafe { *out };
-        let mut held = STATE.held.lock();
+        let mut held = crate::input::lock_state(&STATE.held, "input.gameinput.held");
         if !held.iter().any(|(k, d, _)| *k == kind && *d == device) {
             unsafe { add_ref(r) };
             held.push((kind, device, r));

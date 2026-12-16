@@ -81,7 +81,7 @@ fn hooks_sit_where_the_metadata_says() {
         return;
     };
     assert!(
-        STATE.detours.gamepad.get().is_some() && STATE.detours.vibration.get().is_some(),
+        STATE.detours.gamepad.is_armed() && STATE.detours.vibration.is_armed(),
         "gamepad reading and vibration hooked"
     );
     let read: GamepadReading = unsafe { std::mem::transmute(slot(pad, 8)) };
@@ -106,7 +106,7 @@ fn hooks_sit_where_the_metadata_says() {
         "Windows.Gaming.Input.UINavigationController",
         &IID_NAV_STATICS,
     ) {
-        assert!(STATE.detours.nav.get().is_some(), "UI navigation hooked");
+        assert!(STATE.detours.nav.is_armed(), "UI navigation hooked");
         let read: GamepadReading = unsafe { std::mem::transmute(slot(nav, 6)) };
         let mut r = [0u8; 16];
         assert!(unsafe { read(nav, r.as_mut_ptr()) } >= 0);

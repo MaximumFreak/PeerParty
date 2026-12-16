@@ -456,7 +456,7 @@ pub fn route(path: &str, intent: Intent) -> Option<String> {
         );
         return None;
     }
-    let mut files = crate::sys::lock(&STATE.files);
+    let mut files = super::lock_sdk(&STATE.files, "saves.screen_ini.files");
     let n = files.len();
     let name = Path::new(&full).file_name().map_or_else(
         || "settings".to_owned(),
@@ -661,7 +661,7 @@ fn merge(e: &mut Entry, dir: &Path, force: bool) -> bool {
 /// Merges what's waiting; whether anything still is.
 fn merge_all(force: bool) -> bool {
     let Some(dir) = dir() else { return false };
-    let mut files = crate::sys::lock(&STATE.files);
+    let mut files = super::lock_sdk(&STATE.files, "saves.screen_ini.files");
     let mut left = false;
     for e in files.values_mut() {
         if !merge(e, &dir, force) {
@@ -687,7 +687,7 @@ fn start_merger() {
                 }
                 STATE.merging.store(false, Ordering::Release);
                 // One written between the look and the flag going down.
-                let waiting = crate::sys::lock(&STATE.files)
+                let waiting = super::lock_sdk(&STATE.files, "saves.screen_ini.files")
                     .values()
                     .any(|e| e.dirty.is_some());
                 if !waiting || STATE.merging.swap(true, Ordering::AcqRel) {

@@ -186,8 +186,7 @@ fn publish() {
         return;
     }
     let prefix = key_prefix();
-    let kv: Vec<(String, String)> = MINE
-        .lock()
+    let kv: Vec<(String, String)> = super::lock_sdk(&MINE, "demonware.mm.mine")
         .values()
         .map(|s| (format!("{prefix}{}", hex(&s.id)), s.encode()))
         .collect();
@@ -196,7 +195,10 @@ fn publish() {
 
 /// Every session of this title on the LAN, this copy's first.
 fn all_sessions() -> Vec<Session> {
-    let mut out: Vec<Session> = crate::sys::lock(&MINE).values().cloned().collect();
+    let mut out: Vec<Session> = super::lock_sdk(&MINE, "demonware.mm.mine")
+        .values()
+        .cloned()
+        .collect();
     let Some(lan) = crate::net::lan_if_started() else {
         return out;
     };
@@ -256,7 +258,7 @@ pub fn answer(task: u8, args: &[u8]) -> Option<Vec<Vec<u8>>> {
                 hex(&s.addr),
                 s.ids()
             );
-            crate::sys::lock(&MINE).insert(id, s);
+            super::lock_sdk(&MINE, "demonware.mm.mine").insert(id, s);
             publish();
             let mut out = Vec::new();
             blob(&mut out, &id);
@@ -268,7 +270,7 @@ pub fn answer(task: u8, args: &[u8]) -> Option<Vec<Vec<u8>>> {
             if task == 12 {
                 r.u32()?;
             }
-            let mut mine = crate::sys::lock(&MINE);
+            let mut mine = super::lock_sdk(&MINE, "demonware.mm.mine");
             if let std::collections::btree_map::Entry::Occupied(mut e) = mine.entry(id)
                 && let Some(s) = Session::from_info(id, r.rest())
             {
@@ -281,7 +283,10 @@ pub fn answer(task: u8, args: &[u8]) -> Option<Vec<Vec<u8>>> {
         // deleteSession(id).
         3 => {
             let id: [u8; 8] = r.blob()?.try_into().ok()?;
-            if crate::sys::lock(&MINE).remove(&id).is_some() {
+            if super::lock_sdk(&MINE, "demonware.mm.mine")
+                .remove(&id)
+                .is_some()
+            {
                 log!("demonware mm: session {} deleted", hex(&id));
                 publish();
             }
@@ -374,11 +379,11 @@ mod tests {
         typed::u64(&mut i, 0x0110_0001_0000_0a02);
         typed::u64(&mut i, 0);
         let s = Session::from_info([0xa0; 8], &i).unwrap();
-        crate::sys::lock(&MINE).insert(s.id, s);
+        crate::demonware::lock_sdk(&MINE, "demonware.mm.mine").insert(s.id, s);
         assert!(together(0x0110_0001_0000_0a01, 0x0110_0001_0000_0a02));
         assert!(!together(0x0110_0001_0000_0a01, 0x0110_0001_0000_0a03));
         assert!(!together(0x0110_0001_0000_0a01, 0x0110_0001_0000_0a01));
-        crate::sys::lock(&MINE).remove(&[0xa0; 8]);
+        crate::demonware::lock_sdk(&MINE, "demonware.mm.mine").remove(&[0xa0; 8]);
     }
 
     #[test]
@@ -393,6 +398,6 @@ mod tests {
         let mut del = Vec::new();
         blob(&mut del, &id);
         answer(3, &del).unwrap();
-        assert!(!crate::sys::lock(&MINE).contains_key(&id));
+        assert!(!crate::demonware::lock_sdk(&MINE, "demonware.mm.mine").contains_key(&id));
     }
 }

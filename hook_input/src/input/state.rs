@@ -3,10 +3,9 @@
 //! Hot-path Win32 hook detours read and update these atomics directly without taking locks
 //! so re-entrant calls and high-frequency polling loops never deadlock or regress latency.
 
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 
-use retour::GenericDetour;
+use crate::sys::detour::DetourSlot;
 
 use super::{
     GetAsyncKeyStateFn, GetAudioDeviceIds, GetBattery, GetCapabilities, GetCapabilitiesEx,
@@ -95,40 +94,40 @@ impl XInputDetours {
 
 /// Installed Raw Input (`user32.dll`) detours.
 pub(super) struct RawInputDetours {
-    pub(super) info_w: OnceLock<GenericDetour<GetRawInputDeviceInfo>>,
-    pub(super) info_a: OnceLock<GenericDetour<GetRawInputDeviceInfo>>,
-    pub(super) data: OnceLock<GenericDetour<GetRawInputData>>,
-    pub(super) buffer: OnceLock<GenericDetour<GetRawInputBuffer>>,
-    pub(super) list: OnceLock<GenericDetour<GetRawInputDeviceList>>,
+    pub(super) info_w: DetourSlot<GetRawInputDeviceInfo>,
+    pub(super) info_a: DetourSlot<GetRawInputDeviceInfo>,
+    pub(super) data: DetourSlot<GetRawInputData>,
+    pub(super) buffer: DetourSlot<GetRawInputBuffer>,
+    pub(super) list: DetourSlot<GetRawInputDeviceList>,
 }
 
 impl RawInputDetours {
     pub(super) const fn new() -> Self {
         Self {
-            info_w: OnceLock::new(),
-            info_a: OnceLock::new(),
-            data: OnceLock::new(),
-            buffer: OnceLock::new(),
-            list: OnceLock::new(),
+            info_w: DetourSlot::new(),
+            info_a: DetourSlot::new(),
+            data: DetourSlot::new(),
+            buffer: DetourSlot::new(),
+            list: DetourSlot::new(),
         }
     }
 }
 
 /// Installed Win32 keyboard/mouse state and cursor position detours.
 pub(super) struct KbmDetours {
-    pub(super) async_key: OnceLock<GenericDetour<GetAsyncKeyStateFn>>,
-    pub(super) key_state: OnceLock<GenericDetour<GetKeyStateFn>>,
-    pub(super) keyboard_state: OnceLock<GenericDetour<GetKeyboardStateFn>>,
-    pub(super) cursor_pos: OnceLock<GenericDetour<GetCursorPosFn>>,
+    pub(super) async_key: DetourSlot<GetAsyncKeyStateFn>,
+    pub(super) key_state: DetourSlot<GetKeyStateFn>,
+    pub(super) keyboard_state: DetourSlot<GetKeyboardStateFn>,
+    pub(super) cursor_pos: DetourSlot<GetCursorPosFn>,
 }
 
 impl KbmDetours {
     pub(super) const fn new() -> Self {
         Self {
-            async_key: OnceLock::new(),
-            key_state: OnceLock::new(),
-            keyboard_state: OnceLock::new(),
-            cursor_pos: OnceLock::new(),
+            async_key: DetourSlot::new(),
+            key_state: DetourSlot::new(),
+            keyboard_state: DetourSlot::new(),
+            cursor_pos: DetourSlot::new(),
         }
     }
 }

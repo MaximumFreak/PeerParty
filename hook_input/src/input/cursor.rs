@@ -45,15 +45,16 @@ use peerparty_protocol::input_shm::{
     CURSOR_HIDDEN_SHOW, CURSOR_RECENTERING, CursorFeedback, InputSnapshot, PaneProjection,
     WM_APP_CURSOR,
 };
-use retour::GenericDetour;
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CopyIcon, DestroyIcon, GetClientRect, HICON, PostMessageW,
 };
 
-use super::{Policy, arm_once, module, policy, proc_addr, shm};
+use super::{Policy, arm_detour, module, policy, proc_addr, shm};
 use crate::log;
+use crate::sys::detour::DetourSlot;
+use crate::sys::win::LastErrorGuard;
 
 type SetCursorPosFn = unsafe extern "system" fn(i32, i32) -> i32;
 type ClipCursorFn = unsafe extern "system" fn(*const RECT) -> i32;
@@ -67,32 +68,32 @@ type DestroyCursorFn = unsafe extern "system" fn(isize) -> i32;
 type SetThreadDpiCtxFn = unsafe extern "system" fn(isize) -> isize;
 
 struct CursorDetours {
-    set_pos: OnceLock<GenericDetour<SetCursorPosFn>>,
-    clip: OnceLock<GenericDetour<ClipCursorFn>>,
-    get_clip: OnceLock<GenericDetour<GetClipCursorFn>>,
-    message_pos: OnceLock<GenericDetour<GetMessagePosFn>>,
-    physical_pos: OnceLock<GenericDetour<GetPhysicalCursorPosFn>>,
-    cursor_info: OnceLock<GenericDetour<GetCursorInfoFn>>,
-    show_cursor: OnceLock<GenericDetour<ShowCursorFn>>,
-    set_cursor: OnceLock<GenericDetour<SetCursorFn>>,
-    destroy_cursor: OnceLock<GenericDetour<DestroyCursorFn>>,
-    destroy_icon: OnceLock<GenericDetour<DestroyCursorFn>>,
+    set_pos: DetourSlot<SetCursorPosFn>,
+    clip: DetourSlot<ClipCursorFn>,
+    get_clip: DetourSlot<GetClipCursorFn>,
+    message_pos: DetourSlot<GetMessagePosFn>,
+    physical_pos: DetourSlot<GetPhysicalCursorPosFn>,
+    cursor_info: DetourSlot<GetCursorInfoFn>,
+    show_cursor: DetourSlot<ShowCursorFn>,
+    set_cursor: DetourSlot<SetCursorFn>,
+    destroy_cursor: DetourSlot<DestroyCursorFn>,
+    destroy_icon: DetourSlot<DestroyCursorFn>,
     set_thread_dpi_ctx: OnceLock<Option<SetThreadDpiCtxFn>>,
 }
 
 impl CursorDetours {
     const fn new() -> Self {
         Self {
-            set_pos: OnceLock::new(),
-            clip: OnceLock::new(),
-            get_clip: OnceLock::new(),
-            message_pos: OnceLock::new(),
-            physical_pos: OnceLock::new(),
-            cursor_info: OnceLock::new(),
-            show_cursor: OnceLock::new(),
-            set_cursor: OnceLock::new(),
-            destroy_cursor: OnceLock::new(),
-            destroy_icon: OnceLock::new(),
+            set_pos: DetourSlot::new(),
+            clip: DetourSlot::new(),
+            get_clip: DetourSlot::new(),
+            message_pos: DetourSlot::new(),
+            physical_pos: DetourSlot::new(),
+            cursor_info: DetourSlot::new(),
+            show_cursor: DetourSlot::new(),
+            set_cursor: DetourSlot::new(),
+            destroy_cursor: DetourSlot::new(),
+            destroy_icon: DetourSlot::new(),
             set_thread_dpi_ctx: OnceLock::new(),
         }
     }
@@ -847,7 +848,7 @@ fn fit_clip_to_window(c: RECT) -> RECT {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn set_cursor_pos(x: i32, y: i32) -> i32 {
         if !ours() {
-            return DETOURS.set_pos.get().map_or(0, |h| unsafe { h.call(x, y) });
+            return DETOURS.set_pos.call_or(0, |h| unsafe { h.call(x, y) });
         }
         let now = Instant::now();
         let snap = match policy() {
@@ -913,7 +914,7 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn clip_cursor(r: *const RECT) -> i32 {
         if !ours() {
-            return DETOURS.clip.get().map_or(0, |h| unsafe { h.call(r) });
+            return DETOURS.clip.call_or(0, |h| unsafe { h.call(r) });
         }
         let clip = (!r.is_null()).then(|| unsafe { *r }).map(fit_clip_to_window);
         let clip_norm = clip.and_then(normalize_clip);
@@ -949,7 +950,7 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_clip_cursor(out: *mut RECT) -> i32 {
         if !ours() || out.is_null() {
-            return DETOURS.get_clip.get().map_or(0, |h| unsafe { h.call(out) });
+            return DETOURS.get_clip.call_or(0, |h| unsafe { h.call(out) });
         }
         let clip = crate::sys::lock(&STATE.own).clip;
         // Unclipped, the whole of the screen the game is told it has.
@@ -959,7 +960,7 @@ crate::sys::ffi::ffi_fn! {
                 unsafe { *out = r };
                 1
             }
-            None => DETOURS.get_clip.get().map_or(0, |h| unsafe { h.call(out) }),
+            None => DETOURS.get_clip.call_or(0, |h| unsafe { h.call(out) }),
         }
     }
 }
@@ -972,7 +973,7 @@ crate::sys::ffi::ffi_fn! {
                 return u32::from(pt.x as u16) | (u32::from(pt.y as u16) << 16);
             }
         }
-        DETOURS.message_pos.get().map_or(0, |h| unsafe { h.call() })
+        DETOURS.message_pos.call_or(0, |h| unsafe { h.call() })
     }
 }
 
@@ -981,14 +982,15 @@ crate::sys::ffi::ffi_fn! {
         if ours() {
             return unsafe { super::cursor_pos(pt) };
         }
-        DETOURS.physical_pos.get().map_or(0, |h| unsafe { h.call(pt) })
+        DETOURS.physical_pos.call_or(0, |h| unsafe { h.call(pt) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_cursor_info(ci: *mut CursorInfo) -> i32 {
-        let rc = DETOURS.cursor_info.get().map_or(0, |h| unsafe { h.call(ci) });
+        let rc = DETOURS.cursor_info.call_or(0, |h| unsafe { h.call(ci) });
         if rc != 0 && ours() && !ci.is_null() {
+            let _err = LastErrorGuard::new();
             let mut pt = POINT { x: 0, y: 0 };
             if unsafe { super::cursor_pos(&mut pt) } != 0 {
                 unsafe { (*ci).pos = pt };
@@ -1012,7 +1014,7 @@ pub(super) fn step_show_count(count: &mut i32, show: bool) -> (i32, bool) {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn show_cursor(show: i32) -> i32 {
         if !ours() {
-            return DETOURS.show_cursor.get().map_or(0, |h| unsafe { h.call(show) });
+            return DETOURS.show_cursor.call_or(0, |h| unsafe { h.call(show) });
         }
         let (count, hidden, copy) = {
             let mut own = crate::sys::lock(&STATE.own);
@@ -1109,8 +1111,9 @@ fn record_cursor_shape(cursor: isize) {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn set_cursor(cursor: isize) -> isize {
         SYNTH_SETCURSOR_HIT.with(|f| f.set(true));
-        let prev = DETOURS.set_cursor.get().map_or(0, |h| unsafe { h.call(cursor) });
+        let prev = DETOURS.set_cursor.call_or(0, |h| unsafe { h.call(cursor) });
         if ours() || crate::window::focus_spoofed() {
+            let _err = LastErrorGuard::new();
             record_cursor_shape(cursor);
         }
         prev
@@ -1119,7 +1122,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn destroy_cursor(cursor: isize) -> i32 {
-        let rc = DETOURS.destroy_cursor.get().map_or(0, |h| unsafe { h.call(cursor) });
+        let rc = DETOURS.destroy_cursor.call_or(0, |h| unsafe { h.call(cursor) });
         if rc != 0 && !IN_OWN_DESTROY.with(Cell::get) {
             STATE.destroy_gen.fetch_add(1, Ordering::Relaxed);
         }
@@ -1129,7 +1132,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn destroy_icon(icon: isize) -> i32 {
-        let rc = DETOURS.destroy_icon.get().map_or(0, |h| unsafe { h.call(icon) });
+        let rc = DETOURS.destroy_icon.call_or(0, |h| unsafe { h.call(icon) });
         if rc != 0 && !IN_OWN_DESTROY.with(Cell::get) {
             STATE.destroy_gen.fetch_add(1, Ordering::Relaxed);
         }
@@ -1146,7 +1149,7 @@ pub(super) fn hook() -> usize {
     macro_rules! one {
         ($cell:expr, $sym:literal, $ty:ty, $detour:expr) => {
             if let Some(a) = proc_addr(m, $sym.as_ptr().cast()) {
-                n += arm_once(&$cell, a, $detour as $ty, $sym.to_str().unwrap_or(""));
+                n += arm_detour(&$cell, a, $detour as $ty, $sym.to_str().unwrap_or(""));
             }
         };
     }

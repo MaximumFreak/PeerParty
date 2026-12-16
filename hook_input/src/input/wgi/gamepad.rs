@@ -297,7 +297,7 @@ fn at_rest(
 crate::sys::ffi::ffi_fn! {
     /// ArcadeStickReading: Timestamp, Buttons.
     pub(super) unsafe extern "system" fn arcade_reading(this: usize, out: *mut u8) -> i32 {
-        STATE.detours.arcade.get().map_or(-1, |h| {
+        STATE.detours.arcade.call_or(-1, |h| {
             at_rest(h, this, out, false, |o| unsafe {
                 std::ptr::write_bytes(o.add(8), 0, 4)
             })
@@ -309,7 +309,7 @@ crate::sys::ffi::ffi_fn! {
     /// FlightStickReading: Timestamp, Buttons, HatSwitch (0: centre), Roll, Pitch, Yaw,
     /// Throttle (doubles; 0 is centred, and the throttle closed).
     pub(super) unsafe extern "system" fn flight_reading(this: usize, out: *mut u8) -> i32 {
-        STATE.detours.flight.get().map_or(-1, |h| {
+        STATE.detours.flight.call_or(-1, |h| {
             at_rest(h, this, out, false, |o| unsafe {
                 std::ptr::write_bytes(o.add(8), 0, 40)
             })
@@ -321,7 +321,7 @@ crate::sys::ffi::ffi_fn! {
     /// RacingWheelReading: Timestamp, Buttons, PatternShifterGear (kept), Wheel, Throttle,
     /// Brake, Clutch, Handbrake (doubles: wheel centred, pedals up).
     pub(super) unsafe extern "system" fn wheel_reading(this: usize, out: *mut u8) -> i32 {
-        STATE.detours.wheel.get().map_or(-1, |h| {
+        STATE.detours.wheel.call_or(-1, |h| {
             at_rest(h, this, out, true, |o| unsafe {
                 std::ptr::write_bytes(o.add(8), 0, 4);
                 std::ptr::write_bytes(o.add(16), 0, 40);

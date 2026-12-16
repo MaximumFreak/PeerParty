@@ -96,9 +96,12 @@ pub(super) fn new_lobby_id() -> u64 {
 }
 
 pub(super) fn view(lobby: u64) -> Option<Lobby> {
-    lan()
-        .and_then(|l| l.lobby(&core_id(lobby)))
-        .or_else(|| crate::sys::lock(&S).known.get(&lobby).cloned())
+    lan().and_then(|l| l.lobby(&core_id(lobby))).or_else(|| {
+        crate::galaxy::lock_sdk(&S, "galaxy.s")
+            .known
+            .get(&lobby)
+            .cloned()
+    })
 }
 
 pub(super) fn is_hidden(key: &str) -> bool {
@@ -218,7 +221,7 @@ vmethod! {
         let ok = lan.create_lobby(l).is_ok();
         log!("galaxy lobby {id} created (type {kind}, max {max}, topology {topology}): {ok}");
         if ok {
-            crate::sys::lock(&S).owners.insert(id, lan.me());
+            crate::galaxy::lock_sdk(&S, "galaxy.s").owners.insert(id, lan.me());
         }
         let c = targets(LOBBY_CREATED, created);
         let e = targets(LOBBY_ENTERED, entered);
@@ -245,7 +248,7 @@ vmethod! {
         q.max_results = 500;
         let search = lan.search(q);
         listener_live(listener);
-        let mut st = crate::sys::lock(&S);
+        let mut st = crate::galaxy::lock_sdk(&S, "galaxy.s");
         let filters = std::mem::take(&mut st.filters);
         let count = st.count.take();
         st.searches.insert(search, Search { listener, allow_full, filters, count });
@@ -253,26 +256,26 @@ vmethod! {
     }
 }
 
-vmethod! { fn add_count_filter(_this: usize, n: u32) { ours(); crate::sys::lock(&S).count = Some(n as usize); } }
+vmethod! { fn add_count_filter(_this: usize, n: u32) { ours(); crate::galaxy::lock_sdk(&S, "galaxy.s").count = Some(n as usize); } }
 
 vmethod! {
     fn add_string_filter(_this: usize, key: *const c_char, value: *const c_char, cmp: u32) {
         ours();
-        crate::sys::lock(&S).filters.push(Filter::Str(s(key), s(value), cmp));
+        crate::galaxy::lock_sdk(&S, "galaxy.s").filters.push(Filter::Str(s(key), s(value), cmp));
     }
 }
 
 vmethod! {
     fn add_numerical_filter(_this: usize, key: *const c_char, value: i32, cmp: u32) {
         ours();
-        crate::sys::lock(&S).filters.push(Filter::Num(s(key), value as i64, cmp));
+        crate::galaxy::lock_sdk(&S, "galaxy.s").filters.push(Filter::Num(s(key), value as i64, cmp));
     }
 }
 
 vmethod! {
     fn add_near_filter(_this: usize, key: *const c_char, value: i32) {
         ours();
-        crate::sys::lock(&S).filters.push(Filter::Near(s(key), value as i64));
+        crate::galaxy::lock_sdk(&S, "galaxy.s").filters.push(Filter::Near(s(key), value as i64));
     }
 }
 
@@ -309,7 +312,7 @@ pub(super) fn passes(l: &Lobby, f: &Filter) -> bool {
 vmethod! {
     fn get_lobby_by_index(_this: usize, ret: *mut u64, index: u32) -> *mut u64 {
         ours();
-        let id = crate::sys::lock(&S).results.get(index as usize).copied().unwrap_or(0);
+        let id = crate::galaxy::lock_sdk(&S, "galaxy.s").results.get(index as usize).copied().unwrap_or(0);
         if !ret.is_null() {
             unsafe { *ret = id };
         }
@@ -323,7 +326,7 @@ vmethod! {
         let id = gid(lobby);
         let Some(lan) = lan() else { return };
         let core = core_id(id);
-        let known = crate::sys::lock(&S).known.get(&id).cloned();
+        let known = crate::galaxy::lock_sdk(&S, "galaxy.s").known.get(&id).cloned();
         let r = match &known {
             Some(l) => lan.join(l),
             None => lan.join_by_id(NS, &core),
@@ -333,7 +336,7 @@ vmethod! {
             Ok(()) => {
                 // Live from now; one unregistered before the join is done stays gone.
                 listener_live(listener);
-                crate::sys::lock(&S).joins.insert(core, listener);
+                crate::galaxy::lock_sdk(&S, "galaxy.s").joins.insert(core, listener);
             }
             Err(e) => {
                 // Already in it counts as entered.
@@ -356,7 +359,7 @@ vmethod! {
         if let Some(lan) = lan() {
             let _ = lan.leave(&core_id(id));
         }
-        crate::sys::lock(&S).messages.forget(id);
+        crate::galaxy::lock_sdk(&S, "galaxy.s").messages.forget(id);
         log!("galaxy LeaveLobby {id}");
         let to = targets(LOBBY_LEFT, listener);
         // LOBBY_LEAVE_REASON_USER_LEFT; before 1.133 the argument was `bool ioFailure`.
@@ -443,7 +446,7 @@ vmethod! {
         q.max_results = 1;
         let search = lan.search(q);
         listener_live(listener);
-        crate::sys::lock(&S).data_requests.insert(search, (id, listener));
+        crate::galaxy::lock_sdk(&S, "galaxy.s").data_requests.insert(search, (id, listener));
     }
 }
 
@@ -669,7 +672,9 @@ pub(super) const MESSAGE_MAX: usize = 64 * 1024;
 pub(super) fn received_message(lobby: u64, sender: u64, body: Vec<u8>) {
     // A message's id is its place in the lobby's list (lobbychat.rs keeps the latest).
     let len = body.len() as u32;
-    let msg = crate::sys::lock(&S).messages.push(lobby, (sender, body));
+    let msg = crate::galaxy::lock_sdk(&S, "galaxy.s")
+        .messages
+        .push(lobby, (sender, body));
     let to = targets(LOBBY_MESSAGE, 0);
     later(move || {
         for l in to {
@@ -689,7 +694,7 @@ pub(super) fn received_message(lobby: u64, sender: u64, body: Vec<u8>) {
 vmethod! {
     fn get_lobby_message(_this: usize, lobby: Gid, msg: u32, sender: *mut u64, buf: *mut c_char, len: u32) -> u32 {
         ours();
-        let st = crate::sys::lock(&S);
+        let st = crate::galaxy::lock_sdk(&S, "galaxy.s");
         let Some((from, body)) = st.messages.get(gid(lobby), msg) else { return 0 };
         if !sender.is_null() {
             unsafe { *sender = *from };

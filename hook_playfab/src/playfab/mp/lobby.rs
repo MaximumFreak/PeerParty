@@ -6,7 +6,7 @@ use super::*;
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn lobby_leave(lobby: usize, user: *const EntityKey, ctx: usize) -> i32 {
         let who = unsafe { entity_in(user) };
-        let mut s = crate::sys::lock(&STATE);
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
         let Some(l) = s.lobbies.get(&lobby) else { return E_INVALIDARG };
         if matches!(l.phase, Phase::Gone) {
             return S_OK;
@@ -37,7 +37,7 @@ pub(crate) struct RestUpdate {
 /// does, minus the completion (the HTTP answer is the result). Err: PlayFab's error name.
 pub(crate) fn rest_update(id: &str, u: RestUpdate) -> Result<(), &'static str> {
     let lan = net::lan().ok_or("LobbyNotFound")?;
-    let mut s = crate::sys::lock(&STATE);
+    let mut s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
     // A lobby the library holds, or one the web API made or joined (no library object).
     let h = s.lobby_of(id);
     if h.is_none() && !lan.lobby(id).is_some_and(|l| l.namespace == NS) {
@@ -333,7 +333,7 @@ pub(crate) fn rest_delete(id: &str) -> Result<(), &'static str> {
         return Err("LobbyPlayerNotOwner");
     }
     lan.destroy(id).map_err(|_| "LobbyNotFound")?;
-    let mut s = crate::sys::lock(&STATE);
+    let mut s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
     if let Some(h) = s.lobby_of(id) {
         s.gone(h, Some(LOCAL_LEFT), None);
     }
@@ -389,7 +389,7 @@ pub(crate) fn rest_leave(id: &str) {
     {
         let _ = lan.leave(id);
     }
-    let mut s = crate::sys::lock(&STATE);
+    let mut s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
     if let Some(h) = s.lobby_of(id) {
         log!("pfmp-lan left lobby {id} through the web API");
         s.gone(h, Some(LOCAL_LEFT), None);
@@ -423,7 +423,7 @@ crate::sys::ffi::ffi_fn! {
     ) -> i32 {
         let Some(lan) = net::lan() else { return E_FAIL };
         let who = unsafe { entity_in(user) };
-        let mut s = crate::sys::lock(&STATE);
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
         let Some(l) = s.lobbies.get(&lobby) else { return E_INVALIDARG };
         if matches!(l.phase, Phase::Gone) {
             return E_INVALIDARG;
@@ -517,7 +517,7 @@ crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn lobby_force_remove(lobby: usize, target: *const EntityKey, _prevent_rejoin: u8, ctx: usize) -> i32 {
         let Some(lan) = net::lan() else { return E_FAIL };
         let Some(target) = (unsafe { entity_in(target) }) else { return E_INVALIDARG };
-        let mut s = crate::sys::lock(&STATE);
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
         let Some(l) = s.lobbies.get(&lobby) else { return E_INVALIDARG };
         if matches!(l.phase, Phase::Gone) {
             return E_INVALIDARG;
@@ -557,7 +557,7 @@ crate::sys::ffi::ffi_fn! {
         let (Some(from), Some(to)) = (unsafe { entity_in(sender) }, unsafe { entity_in(invitee) }) else {
             return E_INVALIDARG;
         };
-        let mut s = crate::sys::lock(&STATE);
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
         let Some(l) = s.lobbies.get(&lobby) else { return E_INVALIDARG };
         if matches!(l.phase, Phase::Gone) {
             return E_INVALIDARG;

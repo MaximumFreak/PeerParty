@@ -676,7 +676,7 @@ pub(crate) fn rules_for(path: &str) -> Vec<Rule> {
         return Vec::new();
     }
     let id = file_id(path);
-    crate::sys::lock(l)
+    super::lock_sdk(l, "saves.screen_learn.learned")
         .files
         .iter()
         .filter(|(i, _)| *i == id)
@@ -768,7 +768,7 @@ pub(crate) fn note_read(path: &str) {
     if not_the_games(&lower) {
         return;
     }
-    let mut f = crate::sys::lock(&STATE.files);
+    let mut f = super::lock_sdk(&STATE.files, "saves.screen_learn.files");
     if f.len() < MAX_FILES && !f.iter().any(|p| p.eq_ignore_ascii_case(path)) {
         f.push(path.to_owned());
     }
@@ -788,7 +788,7 @@ pub fn note_frames(w: u32, h: u32) {
         return;
     }
     {
-        let mut s = crate::sys::lock(&STATE.sizes);
+        let mut s = super::lock_sdk(&STATE.sizes, "saves.screen_learn.sizes");
         if s.contains(&(w, h)) || s.len() >= 6 {
             return;
         }
@@ -804,7 +804,7 @@ pub fn note_frames(w: u32, h: u32) {
 }
 
 fn learn(w: u32, h: u32) {
-    let files: Vec<String> = crate::sys::lock(&STATE.files).clone();
+    let files: Vec<String> = super::lock_sdk(&STATE.files, "saves.screen_learn.files").clone();
     let l = learned();
     for path in files {
         let Ok(meta) = std::fs::metadata(&path) else {
@@ -833,7 +833,7 @@ fn learn(w: u32, h: u32) {
         let id = file_id(&path);
         for r in rules {
             let added = {
-                let mut g = crate::sys::lock(l);
+                let mut g = super::lock_sdk(l, "saves.screen_learn.learned");
                 let known = g.files.iter().any(|(i, x)| *i == id && *x == r);
                 if !known {
                     g.files.push((id.clone(), r.clone()));
@@ -853,7 +853,7 @@ fn learn(w: u32, h: u32) {
             }
         }
     }
-    let regs = crate::sys::lock(&STATE.regs).clone();
+    let regs = super::lock_sdk(&STATE.regs, "saves.screen_learn.regs").clone();
     let mut pairs = Vec::new();
     for (k, a, av) in &regs {
         if *av != w {
@@ -878,7 +878,7 @@ fn learn(w: u32, h: u32) {
     }
     for p in pairs {
         let added = {
-            let mut g = crate::sys::lock(l);
+            let mut g = super::lock_sdk(l, "saves.screen_learn.learned");
             let known = g.regs.contains(&p);
             if !known {
                 g.regs.push(p.clone());
@@ -971,17 +971,20 @@ fn learned_reg(id: &str, n: &str) -> Option<bool> {
     if !STATE.any_regs.load(Ordering::Relaxed) {
         return None;
     }
-    crate::sys::lock(l).regs.iter().find_map(|(k, a, b)| {
-        if k != id {
-            None
-        } else if a == n {
-            Some(true)
-        } else if b == n {
-            Some(false)
-        } else {
-            None
-        }
-    })
+    super::lock_sdk(l, "saves.screen_learn.learned")
+        .regs
+        .iter()
+        .find_map(|(k, a, b)| {
+            if k != id {
+                None
+            } else if a == n {
+                Some(true)
+            } else if b == n {
+                Some(false)
+            } else {
+                None
+            }
+        })
 }
 
 /// A read of registry value `name` under `key` (and subkey `sub`) succeeded with `data`
@@ -1038,7 +1041,7 @@ pub fn reg_read(
         let nv = if is_w { pw } else { ph };
         unsafe { (data as *mut u32).write_unaligned(nv) };
         let first = {
-            let mut g = crate::sys::lock(&STATE.guessed_regs);
+            let mut g = super::lock_sdk(&STATE.guessed_regs, "saves.screen_learn.guessed_regs");
             !g.contains(&(id.clone(), lower.clone())) && {
                 g.push((id.clone(), lower.clone()));
                 true
@@ -1054,7 +1057,7 @@ pub fn reg_read(
     if !learning() || !crate::config::screen_on("learned") {
         return;
     }
-    let mut r = crate::sys::lock(&STATE.regs);
+    let mut r = super::lock_sdk(&STATE.regs, "saves.screen_learn.regs");
     if r.len() < MAX_REG && !r.iter().any(|(k, n, _)| *k == id && *n == lower) {
         r.push((id, lower, v));
     }
@@ -1065,7 +1068,7 @@ pub fn reg_read(
 pub fn reg_skip_write(key: isize, name: Option<String>) -> bool {
     if !STATE.any_regs.load(Ordering::Relaxed)
         && STATE.learned.get().is_some()
-        && crate::sys::lock(&STATE.guessed_regs).is_empty()
+        && super::lock_sdk(&STATE.guessed_regs, "saves.screen_learn.guessed_regs").is_empty()
     {
         return false;
     }
@@ -1075,7 +1078,7 @@ pub fn reg_skip_write(key: isize, name: Option<String>) -> bool {
         return false;
     }
     let id = key_id(key, None);
-    let guessed = crate::sys::lock(&STATE.guessed_regs)
+    let guessed = super::lock_sdk(&STATE.guessed_regs, "saves.screen_learn.guessed_regs")
         .iter()
         .any(|(k, n)| *k == id && *n == lower);
     if !guessed && (learned_reg(&id, &lower).is_none() || !crate::config::screen_on("learned")) {
@@ -1313,14 +1316,14 @@ pub(crate) fn guessed_for(path: &str) -> Vec<Rule> {
         return Vec::new();
     }
     let id = file_id(path);
-    if let Some(r) = crate::sys::lock(&STATE.guesses).get(&id) {
+    if let Some(r) = super::lock_sdk(&STATE.guesses, "saves.screen_learn.guesses").get(&id) {
         return r.clone();
     }
-    if crate::sys::lock(&STATE.guesses).len() >= MAX_GUESS_FILES {
+    if super::lock_sdk(&STATE.guesses, "saves.screen_learn.guesses").len() >= MAX_GUESS_FILES {
         return Vec::new();
     }
     let dropped = {
-        let g = crate::sys::lock(learned());
+        let g = super::lock_sdk(learned(), "saves.screen_learn.learned");
         g.tried.get(&id).copied().unwrap_or(0) >= GUESS_TRIES && !g.confirmed.contains(&id)
     };
     let rules = if dropped {
@@ -1341,7 +1344,7 @@ pub(crate) fn guessed_for(path: &str) -> Vec<Rule> {
         STATE.any_guesses.store(true, Ordering::Release);
     }
     {
-        let mut guesses = crate::sys::lock(&STATE.guesses);
+        let mut guesses = super::lock_sdk(&STATE.guesses, "saves.screen_learn.guesses");
         guesses.insert(id.clone(), rules.clone());
         if guesses.len() >= MAX_GUESS_FILES {
             STATE.guess_full.store(true, Ordering::Release);
@@ -1363,7 +1366,7 @@ pub(crate) fn guessed_for(path: &str) -> Vec<Rule> {
 /// The game's frames came at its pane's size: the files whose saved resolution was
 /// recognised this run are kept as right (once a run, off the game's thread).
 fn confirm_guesses() {
-    let ids: Vec<String> = crate::sys::lock(&STATE.guesses)
+    let ids: Vec<String> = super::lock_sdk(&STATE.guesses, "saves.screen_learn.guesses")
         .iter()
         .filter(|(_, r)| !r.is_empty())
         .map(|(i, _)| i.clone())
@@ -1375,7 +1378,7 @@ fn confirm_guesses() {
         super::BUSY.with(|b| b.set(true));
         let l = learned();
         for id in ids {
-            let new = crate::sys::lock(l).confirmed.insert(id.clone());
+            let new = super::lock_sdk(l, "saves.screen_learn.learned").confirmed.insert(id.clone());
             if new {
                 remember(&format!("confirmed\t{id}"));
             }

@@ -750,7 +750,7 @@ fn copy_lpc_file_to(lpc_dir: &Path, name: &str, dw: Option<&Path>) -> bool {
         .unwrap_or(0);
     let stamp = (meta.len(), mtime);
     let key = safe.to_ascii_lowercase();
-    if crate::sys::lock(&HARVESTED).get(&key) == Some(&stamp) {
+    if super::lock_sdk(&HARVESTED, "demonware.storage.harvested").get(&key) == Some(&stamp) {
         return false;
     }
     let Some(dst_dir) = dw.and_then(|r| Some(r.join("publisher").join(local_store::game_name()?)))
@@ -779,7 +779,7 @@ fn copy_lpc_file_to(lpc_dir: &Path, name: &str, dw: Option<&Path>) -> bool {
             return false;
         }
     }
-    crate::sys::lock(&HARVESTED).insert(key, stamp);
+    super::lock_sdk(&HARVESTED, "demonware.storage.harvested").insert(key, stamp);
     log!(
         "demonware storage: cached publisher file {safe} ({} bytes) from official session into {}",
         bytes.len(),
@@ -1036,7 +1036,7 @@ mod tests {
     #[test]
     fn lpc_harvester_copies_finalized_files_and_skips_temps() {
         let env = TempEnv::new("harvest");
-        crate::sys::lock(&HARVESTED).clear();
+        crate::demonware::lock_sdk(&HARVESTED, "demonware.storage.harvested").clear();
         let lpc = env.dir.join("game").join("LPC");
         fs::create_dir_all(&lpc).unwrap();
         fs::write(lpc.join(".manifest"), b"\x03\x00\x00\x00\x00\x00\x00\x00").unwrap();

@@ -15,7 +15,7 @@ use super::device_hooks::{
     set_data_format, set_property,
 };
 use super::state::{DETOURS, Dev, Kind, STATE, allow_standby_guid, dev};
-use crate::input::{Policy, arm, arm_once, device, module, proc_addr, release, slot, topology};
+use crate::input::{Policy, arm, arm_detour, device, module, proc_addr, release, slot, topology};
 use crate::log;
 
 /// dinput8.dll or dinput.dll is there (loaded, or at the hooks' install): its creation
@@ -26,7 +26,7 @@ pub(in crate::input) fn module_loaded() -> usize {
     let mut n = 0;
     if let Some(m) = module("dinput8.dll") {
         if let Some(a) = proc_addr(m, c"DirectInput8Create".as_ptr().cast()) {
-            n += arm_once(&DETOURS.create, a, create as Create, "DirectInput8Create");
+            n += arm_detour(&DETOURS.create, a, create as Create, "DirectInput8Create");
         }
         if !crate::watch::in_loader() {
             n += hook_existing();
@@ -43,7 +43,7 @@ pub(in crate::input) fn module_loaded() -> usize {
     }
     if let Some(m) = module("dinput.dll") {
         if let Some(a) = proc_addr(m, c"DirectInputCreateEx".as_ptr().cast()) {
-            n += arm_once(
+            n += arm_detour(
                 &DETOURS.create_ex,
                 a,
                 create_ex as Create,
@@ -51,7 +51,7 @@ pub(in crate::input) fn module_loaded() -> usize {
             );
         }
         if let Some(a) = proc_addr(m, c"DirectInputCreateA".as_ptr().cast()) {
-            n += arm_once(
+            n += arm_detour(
                 &DETOURS.create_a,
                 a,
                 create_a as CreateLegacy,
@@ -59,7 +59,7 @@ pub(in crate::input) fn module_loaded() -> usize {
             );
         }
         if let Some(a) = proc_addr(m, c"DirectInputCreateW".as_ptr().cast()) {
-            n += arm_once(
+            n += arm_detour(
                 &DETOURS.create_w,
                 a,
                 create_w as CreateLegacy,
@@ -211,8 +211,7 @@ fn finish_create_di(hr: i32, out: *mut usize, label: &str, suffix: &str) -> i32 
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn create(instance: isize, version: u32, iid: *const [u8; 16], out: *mut usize, outer: usize) -> i32 {
-        let Some(h) = DETOURS.create.get() else { return E_FAIL };
-        let hr = unsafe { h.call(instance, version, iid, out, outer) };
+        let hr = DETOURS.create.call_or(E_FAIL, |h| unsafe { h.call(instance, version, iid, out, outer) });
         if !iid.is_null() && matches!(unsafe { *iid }, IID_W | IID_A) {
             return finish_create_di(hr, out, "DirectInput8Create", "IDirectInput8 methods hooked (its devices' once the first is made)");
         }
@@ -222,24 +221,21 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn create_ex(instance: isize, version: u32, iid: *const [u8; 16], out: *mut usize, outer: usize) -> i32 {
-        let Some(h) = DETOURS.create_ex.get() else { return E_FAIL };
-        let hr = unsafe { h.call(instance, version, iid, out, outer) };
+        let hr = DETOURS.create_ex.call_or(E_FAIL, |h| unsafe { h.call(instance, version, iid, out, outer) });
         finish_create_di(hr, out, "DirectInputCreateEx", "IDirectInput methods hooked")
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn create_a(instance: isize, version: u32, out: *mut usize, outer: usize) -> i32 {
-        let Some(h) = DETOURS.create_a.get() else { return E_FAIL };
-        let hr = unsafe { h.call(instance, version, out, outer) };
+        let hr = DETOURS.create_a.call_or(E_FAIL, |h| unsafe { h.call(instance, version, out, outer) });
         finish_create_di(hr, out, "DirectInputCreateA", "IDirectInput methods hooked")
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn create_w(instance: isize, version: u32, out: *mut usize, outer: usize) -> i32 {
-        let Some(h) = DETOURS.create_w.get() else { return E_FAIL };
-        let hr = unsafe { h.call(instance, version, out, outer) };
+        let hr = DETOURS.create_w.call_or(E_FAIL, |h| unsafe { h.call(instance, version, out, outer) });
         finish_create_di(hr, out, "DirectInputCreateW", "IDirectInput methods hooked")
     }
 }

@@ -228,7 +228,7 @@ static SESSION: LazyLock<u64> = LazyLock::new(|| {
 });
 
 fn with_stats<T>(f: impl FnOnce(&mut Stats) -> T) -> T {
-    let mut x = crate::sys::lock(&X);
+    let mut x = crate::galaxy::lock_sdk(&X, "galaxy.ext.x");
     if !x.stats.loaded {
         x.stats.loaded = true;
         load(&mut x.stats);
@@ -842,7 +842,10 @@ const UPLOADING: u32 = 1;
 const MAX_CLOUD_FILE: usize = 200 << 20;
 
 fn cloud_at<T>(index: u32, f: impl FnOnce(&(String, u32, u32, String)) -> T) -> Option<T> {
-    crate::sys::lock(&X).cloud_list.get(index as usize).map(f)
+    crate::galaxy::lock_sdk(&X, "galaxy.ext.x")
+        .cloud_list
+        .get(index as usize)
+        .map(f)
 }
 
 fn get_succeeded(container: &str, name: &str, size: u32, listener: usize) {
@@ -979,7 +982,7 @@ vtable_group! {
                 .collect();
             let count = files.len() as u32;
             let used = files.iter().fold(0u32, |a, f| a.saturating_add(f.1));
-            crate::sys::lock(&X).cloud_list = files;
+            crate::galaxy::lock_sdk(&X, "galaxy.ext.x").cloud_list = files;
             // GOG's default quota is 200 MB a game.
             notify(CLOUD_STORAGE_GET_FILE_LIST, listener, move |l| virt!(l, 1, fn(u32, u32, u32), count, 200 << 20, used));
         }
@@ -1068,7 +1071,7 @@ vtable_group! {
 // ---- ITelemetry ----
 
 fn visit() -> String {
-    let mut x = crate::sys::lock(&X);
+    let mut x = crate::galaxy::lock_sdk(&X, "galaxy.ext.x");
     if x.visit.is_empty() {
         x.visit = format!("{:016x}", *SESSION ^ now() as u64);
     }
@@ -1096,7 +1099,7 @@ vtable_group! {
         }
         "GetVisitID" fn visit_id(_this: usize) -> *const c_char { ours(); c_str(&visit()) }
         "GetVisitIDCopy" fn visit_id_copy(_this: usize, buf: *mut c_char, len: u32) { ours(); copy_out(&visit(), buf, len) }
-        "ResetVisitID" fn reset_visit(_this: usize) { ours(); crate::sys::lock(&X).visit.clear(); }
+        "ResetVisitID" fn reset_visit(_this: usize) { ours(); crate::galaxy::lock_sdk(&X, "galaxy.ext.x").visit.clear(); }
     }
 }
 
@@ -1114,7 +1117,7 @@ pub fn room_of(a: u64, b: u64) -> u64 {
 /// The messages GetChatRoomMessageByIndex reads, set as the listener call telling of
 /// them is made: set earlier, a later message the same tick would replace them first.
 fn showing(room: u64, msgs: &[(u64, u64, u32, String)]) {
-    let mut x = crate::sys::lock(&X);
+    let mut x = crate::galaxy::lock_sdk(&X, "galaxy.ext.x");
     x.current = msgs.to_vec();
     x.current_room = room;
 }
@@ -1160,13 +1163,13 @@ vtable_group! {
                 return;
             }
             let room = room_of(my_id(), id);
-            crate::sys::lock(&X).rooms.insert(room, id);
+            crate::galaxy::lock_sdk(&X, "galaxy.ext.x").rooms.insert(room, id);
             notify(CHAT_ROOM_WITH_USER_RETRIEVE, listener, move |l| virt!(l, 1, fn(Gid, u64), by_value(&id), room));
         }
         "RequestChatRoomMessages" fn chat_messages(_this: usize, room: u64, limit: u32, before: u64, listener: usize) {
             ours();
             let msgs = {
-                let x = crate::sys::lock(&X);
+                let x = crate::galaxy::lock_sdk(&X, "galaxy.ext.x");
                 let all = x.history.get(&room).cloned().unwrap_or_default();
                 let upto = if before == 0 { all.len() } else { all.iter().position(|m| m.0 == before).unwrap_or(all.len()) };
                 let from = upto.saturating_sub(if limit == 0 { upto } else { limit as usize });
@@ -1182,7 +1185,7 @@ vtable_group! {
             ours();
             let index = NEXT_INDEX.fetch_add(1, Ordering::Relaxed);
             let text = s(msg);
-            let to = crate::sys::lock(&X).rooms.get(&room).copied();
+            let to = crate::galaxy::lock_sdk(&X, "galaxy.ext.x").rooms.get(&room).copied();
             let sent = match (lan(), to.and_then(peer_of)) {
                 (Some(lan), Some(peer)) => {
                     let mut packet = room.to_le_bytes().to_vec();
@@ -1199,13 +1202,13 @@ vtable_group! {
             }
             let id = NEXT_MESSAGE.fetch_add(1, Ordering::Relaxed);
             let t = now();
-            push_history(&mut crate::sys::lock(&X), room, (id, my_id(), t, text));
+            push_history(&mut crate::galaxy::lock_sdk(&X, "galaxy.ext.x"), room, (id, my_id(), t, text));
             notify(CHAT_ROOM_MESSAGE_SEND, listener, move |l| virt!(l, 1, fn(u64, u32, u64, u32), room, index, id, t));
             index
         }
         "GetChatRoomMessageByIndex" fn chat_message_at(_this: usize, index: u32, id: *mut u64, kind: *mut u32, sender: *mut u64, time: *mut u32, buf: *mut c_char, len: u32) -> u32 {
             ours();
-            let Some(m) = crate::sys::lock(&X).current.get(index as usize).cloned() else { return 0 };
+            let Some(m) = crate::galaxy::lock_sdk(&X, "galaxy.ext.x").current.get(index as usize).cloned() else { return 0 };
             unsafe {
                 if !id.is_null() {
                     *id = m.0;
@@ -1223,10 +1226,10 @@ vtable_group! {
             copy_out(&m.3, buf, len);
             (m.3.len() as u32).min(len.saturating_sub(1))
         }
-        "GetChatRoomMemberCount" fn chat_member_count(_this: usize, room: u64) -> u32 { ours(); if crate::sys::lock(&X).rooms.contains_key(&room) { 2 } else { 0 } }
+        "GetChatRoomMemberCount" fn chat_member_count(_this: usize, room: u64) -> u32 { ours(); if crate::galaxy::lock_sdk(&X, "galaxy.ext.x").rooms.contains_key(&room) { 2 } else { 0 } }
         "GetChatRoomMemberUserIDByIndex" fn chat_member_at(_this: usize, ret: *mut u64, room: u64, index: u32) -> *mut u64 {
             ours();
-            let other = crate::sys::lock(&X).rooms.get(&room).copied();
+            let other = crate::galaxy::lock_sdk(&X, "galaxy.ext.x").rooms.get(&room).copied();
             if !ret.is_null() {
                 unsafe {
                     *ret = match (index, other) {
@@ -1238,8 +1241,8 @@ vtable_group! {
             }
             ret
         }
-        "GetChatRoomUnreadMessageCount" fn chat_unread(_this: usize, room: u64) -> u32 { ours(); crate::sys::lock(&X).unread.get(&room).copied().unwrap_or(0) }
-        "MarkChatRoomAsRead" fn chat_read(_this: usize, room: u64) { ours(); crate::sys::lock(&X).unread.remove(&room); }
+        "GetChatRoomUnreadMessageCount" fn chat_unread(_this: usize, room: u64) -> u32 { ours(); crate::galaxy::lock_sdk(&X, "galaxy.ext.x").unread.get(&room).copied().unwrap_or(0) }
+        "MarkChatRoomAsRead" fn chat_read(_this: usize, room: u64) { ours(); crate::galaxy::lock_sdk(&X, "galaxy.ext.x").unread.remove(&room); }
     }
 }
 
@@ -1269,7 +1272,7 @@ pub fn pump() {
             text,
         );
         {
-            let mut x = crate::sys::lock(&X);
+            let mut x = crate::galaxy::lock_sdk(&X, "galaxy.ext.x");
             if !x.rooms.contains_key(&room) && x.rooms.len() >= MAX_CHAT_ROOMS {
                 continue;
             }
@@ -1670,7 +1673,7 @@ vmethod! {
         len: u32,
     ) -> u32 {
         if !room.is_null() {
-            unsafe { *room = crate::sys::lock(&X).current_room };
+            unsafe { *room = crate::galaxy::lock_sdk(&X, "galaxy.ext.x").current_room };
         }
         unsafe { chat_message_at(this, index, id, std::ptr::null_mut(), sender, time, buf, len) }
     }

@@ -251,7 +251,7 @@ vmethod! {
         let (k, v) = (s(key), s(value));
         if !k.is_empty() {
             log!("galaxy rich presence {k} = {v}");
-            crate::sys::lock(&S).rich.insert(k, v);
+            crate::galaxy::lock_sdk(&S, "galaxy.s").rich.insert(k, v);
         }
         rich_changed(listener);
     }
@@ -260,7 +260,7 @@ vmethod! {
 vmethod! {
     fn delete_rich_presence(_this: usize, key: *const c_char, listener: usize) {
         ours();
-        crate::sys::lock(&S).rich.remove(&s(key));
+        crate::galaxy::lock_sdk(&S, "galaxy.s").rich.remove(&s(key));
         rich_changed(listener);
     }
 }
@@ -268,7 +268,7 @@ vmethod! {
 vmethod! {
     fn clear_rich_presence(_this: usize, listener: usize) {
         ours();
-        crate::sys::lock(&S).rich.clear();
+        crate::galaxy::lock_sdk(&S, "galaxy.s").rich.clear();
         rich_changed(listener);
     }
 }

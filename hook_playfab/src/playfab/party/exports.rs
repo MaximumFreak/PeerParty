@@ -1,3 +1,5 @@
+use peerparty_core::sync::traced::Mutex;
+
 use super::endpoints::*;
 use super::state::{connect_failed, connected, pump};
 use super::*;
@@ -76,7 +78,8 @@ pf_exports! {
     }
 }
 
-pub(super) static NOTED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+pub(super) static NOTED: LazyLock<Mutex<HashSet<String>>> =
+    LazyLock::new(|| Mutex::new("playfab.party.noted", HashSet::new()));
 
 pub(super) fn note(name: &str) {
     if crate::sys::lock(&NOTED).insert(name.to_string()) {
@@ -177,7 +180,7 @@ pf_getter! {
         OK
     };
     pub(super) party_get_regions(_0: usize, count: *mut u32, regions: *mut usize) -> u32 => {
-        let s = crate::sys::lock(&STATE);
+        let s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         unsafe {
             put(count, s.regions.len() as u32);
             put(regions, if s.regions.is_empty() { 0 } else { s.regions.as_ptr() as usize });
@@ -185,25 +188,25 @@ pf_getter! {
         OK
     };
     pub(super) party_get_local_device(_0: usize, out: *mut usize) -> u32 => {
-        let d = crate::sys::lock(&STATE).local_device;
+        let d = crate::playfab::lock_sdk(&STATE, "playfab.party.state").local_device;
         unsafe { put(out, d) };
         OK
     };
     pub(super) party_get_local_users(_0: usize, count: *mut u32, out: *mut usize) -> u32 => {
-        let mut s = crate::sys::lock(&STATE);
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         let users: Vec<usize> = s.users.keys().copied().filter(|u| !s.forgotten(*u)).collect();
         let (n, p) = s.list("users", users);
         unsafe { put(count, n); put(out, p); }
         OK
     };
     pub(super) party_local_user_get_entity_id(user: usize, out: *mut *const c_char) -> u32 => {
-        let s = crate::sys::lock(&STATE);
+        let s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         let Some(u) = s.users.get(&user) else { return E_BAD_HANDLE; };
         unsafe { put(out, u.entity.as_ptr()) };
         OK
     };
     pub(super) party_get_networks(_0: usize, count: *mut u32, out: *mut usize) -> u32 => {
-        let mut s = crate::sys::lock(&STATE);
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         let nets: Vec<usize> = s.networks.keys().copied().filter(|n| !s.forgotten(*n)).collect();
         let (n, p) = s.list("networks", nets);
         unsafe { put(count, n); put(out, p); }
@@ -214,7 +217,7 @@ pf_getter! {
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn party_initialize(title: *const c_char, out: *mut usize) -> u32 {
         let title = unsafe { text(title) };
-        let mut s = crate::sys::lock(&STATE);
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         if s.initialized {
             return E_BAD_ARG;
         }
@@ -241,7 +244,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) extern "system" fn party_cleanup(_0: usize) -> u32 {
-        let mut s = crate::sys::lock(&STATE);
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         if let Some(lan) = net::lan() {
             s.chats_cleanup(lan);
             for n in s.networks.values() {
@@ -287,7 +290,7 @@ crate::sys::ffi::ffi_fn! {
                 crate::host::swap::patch_imports();
             }
         });
-        let mut s = crate::sys::lock(&STATE);
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         pump(&mut s);
         let (n, p) = s.start_batch();
         if n > 0 {
@@ -320,7 +323,7 @@ crate::sys::ffi::ffi_fn! {
     /// The game returns some or all of the changes it got (from one batch or several, in
     /// any order); each must come back once.
     pub(super) unsafe extern "system" fn party_finish_processing(_0: usize, count: u32, changes: *const usize) -> u32 {
-        let mut s = crate::sys::lock(&STATE);
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         if count == 0 {
             return OK;
         }
@@ -345,7 +348,7 @@ crate::sys::ffi::ffi_fn! {
     ) -> u32 {
         let entity = unsafe { text(entity) };
         let h = handle();
-        crate::sys::lock(&STATE).users.insert(
+        crate::playfab::lock_sdk(&STATE, "playfab.party.state").users.insert(
             h,
             User {
                 entity: cstring(&entity),
@@ -359,7 +362,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) extern "system" fn party_destroy_local_user(_0: usize, user: usize, async_id: usize) -> u32 {
-        let mut s = crate::sys::lock(&STATE);
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         if !s.users.contains_key(&user) || s.forgotten(user) {
             return E_BAD_HANDLE;
         }
@@ -444,7 +447,7 @@ crate::sys::ffi::ffi_fn! {
             "party-lan created network {guid} for {} devices (invitation {invitation_id})",
             config.max_devices
         );
-        let mut s = crate::sys::lock(&STATE);
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         s.hosted.insert(guid, (config, invitation_id.clone(), entities, revocability));
         s.push_with(
             CreateNewNetworkCompleted {
@@ -486,7 +489,7 @@ crate::sys::ffi::ffi_fn! {
         if guid.is_empty() {
             return E_BAD_ARG;
         }
-        let mut s = crate::sys::lock(&STATE);
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         if let Some(h) = s.network_of_guid(&guid) {
             unsafe { put(out, h) };
             return OK;

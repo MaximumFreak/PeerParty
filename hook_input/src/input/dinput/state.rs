@@ -8,12 +8,12 @@
 //! - `standby_dev` and `log_once` atomics are lock-free (`Ordering::Relaxed`).
 //! - `dik_layout` uses `Acquire`/`Release` ordering to publish `dik_map` entries.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
 
+use crate::sys::detour::DetourSlot;
 use peerparty_base::sync::traced::Mutex;
 use peerparty_protocol::input_shm::InputSnapshot;
-use retour::GenericDetour;
 
 use super::abi::{
     Create, CreateDevice, CreateLegacy, DIPROP_GUIDANDPATH, DevCreateEffect, DevGetData,
@@ -23,10 +23,10 @@ use super::abi::{
 use crate::input::{Slots, device, slot};
 
 pub(super) struct DirectInputDetours {
-    pub(super) create: OnceLock<GenericDetour<Create>>,
-    pub(super) create_ex: OnceLock<GenericDetour<Create>>,
-    pub(super) create_a: OnceLock<GenericDetour<CreateLegacy>>,
-    pub(super) create_w: OnceLock<GenericDetour<CreateLegacy>>,
+    pub(super) create: DetourSlot<Create>,
+    pub(super) create_ex: DetourSlot<Create>,
+    pub(super) create_a: DetourSlot<CreateLegacy>,
+    pub(super) create_w: DetourSlot<CreateLegacy>,
     pub(super) create_device: Slots<CreateDevice, 4>,
     pub(super) enum_devices: Slots<EnumDevices, 4>,
     pub(super) dev_release: Slots<DevRelease, 4>,
@@ -44,10 +44,10 @@ pub(super) struct DirectInputDetours {
 impl DirectInputDetours {
     const fn new() -> Self {
         Self {
-            create: OnceLock::new(),
-            create_ex: OnceLock::new(),
-            create_a: OnceLock::new(),
-            create_w: OnceLock::new(),
+            create: DetourSlot::new(),
+            create_ex: DetourSlot::new(),
+            create_a: DetourSlot::new(),
+            create_w: DetourSlot::new(),
             create_device: Slots::new(),
             enum_devices: Slots::new(),
             dev_release: Slots::new(),

@@ -228,7 +228,7 @@ fn from_keys(kv: &[(String, String)]) -> Mine {
 
 /// Our join info, for invites from games that join through presence.
 pub fn my_join_info() -> String {
-    crate::sys::lock(&STATE.mine)
+    super::lock_sdk(&STATE.mine, "eos.presence.mine")
         .join
         .clone()
         .unwrap_or_default()
@@ -242,7 +242,7 @@ pub fn takes_joins() -> bool {
 fn presence_of(peer: PeerId) -> Option<Mine> {
     let lan = lan()?;
     if peer == lan.me() {
-        return Some(crate::sys::lock(&STATE.mine).clone());
+        return Some(super::lock_sdk(&STATE.mine, "eos.presence.mine").clone());
     }
     lan.peer_name(peer)?;
     Some(from_keys(&lan.presence(peer)))
@@ -341,16 +341,16 @@ crate::sys::ffi::ffi_fn! {
             return INVALID_PARAMETERS;
         }
         // Starts from what we have: a modification only changes what it sets.
-        let m = Box::new(crate::sys::lock(&STATE.mine).clone());
+        let m = Box::new(super::lock_sdk(&STATE.mine, "eos.presence.mine").clone());
         let k = &*m as *const Mine as usize;
-        crate::sys::lock(&STATE.edits).insert(k, m);
+        super::lock_sdk(&STATE.edits, "eos.presence.edits").insert(k, m);
         unsafe { *out = k };
         SUCCESS
     }
 }
 
 fn with_edit(h: usize, f: impl FnOnce(&mut Mine) -> i32) -> i32 {
-    match crate::sys::lock(&STATE.edits).get_mut(&h) {
+    match super::lock_sdk(&STATE.edits, "eos.presence.edits").get_mut(&h) {
         Some(m) => f(m),
         None => INVALID_PARAMETERS,
     }
@@ -468,21 +468,21 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn mod_release(h: usize) {
-        crate::sys::lock(&STATE.edits).remove(&h);
+        super::lock_sdk(&STATE.edits, "eos.presence.edits").remove(&h);
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn set_presence(_h: usize, o: *const SetPresenceOptions, cd: usize, cb: usize) {
         let (local, edit) = if o.is_null() { (0, 0) } else { unsafe { ((*o).LocalUserId, (*o).Modification) } };
-        let new = crate::sys::lock(&STATE.edits).get(&edit).map(|m| (**m).clone());
+        let new = super::lock_sdk(&STATE.edits, "eos.presence.edits").get(&edit).map(|m| (**m).clone());
         let r = match new {
             Some(m) => {
                 trace("EOS_Presence_SetPresence", || {
                     format!("status={:?} rich={:?} join={:?} data={}", m.status, m.rich, m.join, m.data.len())
                 });
                 crate::net::set_presence("eos", to_keys(&m));
-                *crate::sys::lock(&STATE.mine) = m;
+                *super::lock_sdk(&STATE.mine, "eos.presence.mine") = m;
                 SUCCESS
             }
             None => INVALID_PARAMETERS,
@@ -734,7 +734,9 @@ mod tests {
             SUCCESS
         );
         assert_eq!(
-            crate::sys::lock(&STATE.edits)[&mh].join.as_deref(),
+            crate::eos::lock_sdk(&STATE.edits, "eos.presence.edits")[&mh]
+                .join
+                .as_deref(),
             Some("room=1")
         );
         // Empty join info clears it.
@@ -750,7 +752,11 @@ mod tests {
             },
             SUCCESS
         );
-        assert!(crate::sys::lock(&STATE.edits)[&mh].join.is_none());
+        assert!(
+            crate::eos::lock_sdk(&STATE.edits, "eos.presence.edits")[&mh]
+                .join
+                .is_none()
+        );
 
         // Set and delete data, including zero-count with null ptr, negative count, and overflow count.
         let rec = DataRecord {
@@ -772,7 +778,7 @@ mod tests {
             SUCCESS
         );
         assert_eq!(
-            crate::sys::lock(&STATE.edits)[&mh]
+            crate::eos::lock_sdk(&STATE.edits, "eos.presence.edits")[&mh]
                 .data
                 .get("map")
                 .map(String::as_str),
@@ -870,7 +876,11 @@ mod tests {
             },
             SUCCESS
         );
-        assert!(!crate::sys::lock(&STATE.edits)[&mh].data.contains_key("map"));
+        assert!(
+            !crate::eos::lock_sdk(&STATE.edits, "eos.presence.edits")[&mh]
+                .data
+                .contains_key("map")
+        );
 
         assert_eq!(unsafe { mod_ignore(mh, 0) }, SUCCESS);
         unsafe { mod_release(mh) };

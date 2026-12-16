@@ -57,16 +57,18 @@ pub fn ask(req: &Request) -> Option<(u16, String)> {
     {
         return None;
     }
-    if crate::sys::lock(&FAILED_AT).is_some_and(|t| t.elapsed() < RETRY_AFTER) {
+    if super::lock_sdk(&FAILED_AT, "xboxlive.real.failed_at")
+        .is_some_and(|t| t.elapsed() < RETRY_AFTER)
+    {
         return None;
     }
     match pass_on(HOST, req, WAITS) {
         Ok(a) => {
-            *crate::sys::lock(&FAILED_AT) = None;
+            *super::lock_sdk(&FAILED_AT, "xboxlive.real.failed_at") = None;
             Some(a)
         }
         Err(why) => {
-            *crate::sys::lock(&FAILED_AT) = Some(Instant::now());
+            *super::lock_sdk(&FAILED_AT, "xboxlive.real.failed_at") = Some(Instant::now());
             crate::log_throttled!(1, |_| {
                 log!(
                     "xboxlive: the real privacy service didn't answer ({why}): the LAN's answers stand alone for now (real block lists and account limits unknown)"
@@ -117,7 +119,7 @@ fn first_reason(p: &Json) -> String {
 /// Keeps what a 200 answer of the real service says about who may do what.
 pub fn learn(method: &str, path_and_query: &str, request: &Json, answer: &str) {
     let Some(a) = Json::parse(answer) else { return };
-    let mut guard = crate::sys::lock(&LEARNED);
+    let mut guard = super::lock_sdk(&LEARNED, "xboxlive.real.learned");
     let l = guard.get_or_insert_with(Learned::default);
     let before = (l.blocked.clone(), l.muted.clone(), l.permissions.clone());
     note(l, method, path_and_query, request, &a);
@@ -213,7 +215,7 @@ const REASON_PRIVACY: u32 = 3;
 /// The chat the real service allows with `target` (a XUID; a stand-in counts as a
 /// cross-network player): (PARTY_CHAT_PERMISSION_OPTIONS, mask reason).
 pub fn chat_permission(target: u64) -> (u32, u32) {
-    let guard = crate::sys::lock(&LEARNED);
+    let guard = super::lock_sdk(&LEARNED, "xboxlive.real.learned");
     let Some(l) = guard.as_ref() else {
         return (ALL_CHAT, REASON_NONE);
     };

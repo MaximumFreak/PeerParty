@@ -747,11 +747,11 @@ fn first_use(st: &State, zone: Zone, rel: &str, full: &str) {
         return;
     };
     let key = format!("{}\\{}", zone.dir_name(), seed).to_lowercase();
-    if crate::sys::lock(&VFS.seeded).contains(&key) {
+    if crate::saves::lock_sdk(&VFS.seeded, "saves.vfs.seeded").contains(&key) {
         return;
     }
     let _copying = crate::sys::lock(&super::STATE.copying);
-    if !crate::sys::lock(&VFS.seeded).insert(key) {
+    if !crate::saves::lock_sdk(&VFS.seeded, "saves.vfs.seeded").insert(key) {
         return;
     }
     let real_root = real_root(&layout::normalize_cow(full), rel, &seed);
@@ -878,7 +878,7 @@ fn watch(st: &State, path: &str) {
 pub fn note(st: &State, line: Discovered) {
     let _busy = Busy::enter();
     {
-        let mut n = crate::sys::lock(&VFS.noted);
+        let mut n = crate::saves::lock_sdk(&VFS.noted, "saves.vfs.noted");
         if n.contains(&line) || n.len() >= layout::MAX_DISCOVERED {
             return;
         }
@@ -912,7 +912,7 @@ pub fn load_noted() {
     let Some(st) = state() else { return };
     let text = std::fs::read_to_string(st.first.join(layout::DISCOVERED)).unwrap_or_default();
     let mut g = VFS.noted_game_dir.write();
-    let mut r = crate::sys::lock(&VFS.noted_registry);
+    let mut r = crate::saves::lock_sdk(&VFS.noted_registry, "saves.vfs.noted_registry");
     for d in Discovered::parse_all(&text) {
         match d {
             Discovered::Files {
@@ -934,7 +934,7 @@ pub fn load_noted() {
 
 /// The registry keys player 1's game was seen writing (`software\<vendor>\<product>`).
 pub fn noted_registry() -> Vec<String> {
-    crate::sys::lock(&VFS.noted_registry)
+    crate::saves::lock_sdk(&VFS.noted_registry, "saves.vfs.noted_registry")
         .iter()
         .cloned()
         .collect()
@@ -944,7 +944,7 @@ pub fn noted_registry() -> Vec<String> {
 /// above or below it.
 pub fn written_by_first(path: &str) -> bool {
     let p = path.trim_matches('\\').to_lowercase();
-    crate::sys::lock(&VFS.noted_registry)
+    crate::saves::lock_sdk(&VFS.noted_registry, "saves.vfs.noted_registry")
         .iter()
         .any(|k| p == *k || p.starts_with(&format!("{k}\\")) || k.starts_with(&format!("{p}\\")))
 }
@@ -1024,15 +1024,15 @@ pub(crate) mod tests {
     pub static TEST_LOCK: Mutex<()> = Mutex::new(());
 
     pub fn install(st: State) {
-        crate::sys::lock(&VFS.seeded).clear();
+        crate::saves::lock_sdk(&VFS.seeded, "saves.vfs.seeded").clear();
         VFS.own.write().clear();
         VFS.own_any.store(false, Ordering::Release);
         VFS.whiteouts.write().clear();
         VFS.whiteouts_any.store(false, Ordering::Release);
-        crate::sys::lock(&VFS.noted).clear();
+        crate::saves::lock_sdk(&VFS.noted, "saves.vfs.noted").clear();
         VFS.noted_game_dir.write().clear();
         VFS.noted_game_dir_any.store(false, Ordering::Release);
-        crate::sys::lock(&VFS.noted_registry).clear();
+        crate::saves::lock_sdk(&VFS.noted_registry, "saves.vfs.noted_registry").clear();
         let mut state_guard = VFS.state.write();
         *state_guard = Some(Arc::new(st));
         VFS.vfs_active.store(true, Ordering::Release);

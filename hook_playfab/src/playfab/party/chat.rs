@@ -1057,7 +1057,7 @@ unsafe fn give_list(
 }
 
 unsafe fn local_get<T>(chat: usize, out: *mut T, f: impl FnOnce(&Chat) -> T) -> u32 {
-    let mut s = crate::sys::lock(&STATE);
+    let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
     let c = try_party!(local_mut(&mut s, chat));
     unsafe { put(out, f(c)) };
     OK
@@ -1069,7 +1069,7 @@ unsafe fn local_remote_get<T>(
     out: *mut T,
     f: impl FnOnce(&Chat) -> T,
 ) -> u32 {
-    let mut s = crate::sys::lock(&STATE);
+    let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
     try_party!(check_remote(&s, target));
     let c = try_party!(local_mut(&mut s, chat));
     unsafe { put(out, f(c)) };
@@ -1078,7 +1078,7 @@ unsafe fn local_remote_get<T>(
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_chat_controls(_0: usize, count: *mut u32, out: *mut usize) -> u32 {
-        let mut s = crate::sys::lock(&STATE);
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         let all: Vec<usize> = s.chat_order.iter().copied().filter(|h| s.chats.contains_key(h) && !s.forgotten(*h)).collect();
         unsafe { give_list(&mut s, "chat controls", all, count, out) }
     }
@@ -1086,7 +1086,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn device_get_chat_controls(device: usize, count: *mut u32, out: *mut usize) -> u32 {
-        let mut s = crate::sys::lock(&STATE);
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         if !s.devices.contains_key(&device) {
             return E_BAD_HANDLE;
         }
@@ -1105,7 +1105,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn network_get_chat_controls(net: usize, count: *mut u32, out: *mut usize) -> u32 {
-        let mut s = crate::sys::lock(&STATE);
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         let Some(n) = s.networks.get(&net) else {
             return E_BAD_HANDLE;
         };
@@ -1124,7 +1124,7 @@ crate::sys::ffi::ffi_fn! {
         out: *mut usize,
     ) -> u32 {
         let language = unsafe { text(language) };
-        let mut s = crate::sys::lock(&STATE);
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         if device != s.local_device || device == 0 {
             return E_BAD_HANDLE;
         }
@@ -1171,7 +1171,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     extern "system" fn destroy_chat_control(device: usize, chat: usize, async_id: usize) -> u32 {
-        let mut s = crate::sys::lock(&STATE);
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         if device != s.local_device || s.forgotten(chat) {
             return E_BAD_HANDLE;
         }
@@ -1229,7 +1229,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(lan) = net::lan() else {
             return E_UNSUPPORTED;
         };
-        let mut s = crate::sys::lock(&STATE);
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         try_party!(local_mut(&mut s, chat));
         if s.forgotten(chat) || s.forgotten(net) {
             return E_BAD_HANDLE;
@@ -1254,7 +1254,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(lan) = net::lan() else {
             return E_UNSUPPORTED;
         };
-        let mut s = crate::sys::lock(&STATE);
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         try_party!(local_mut(&mut s, chat));
         if s.forgotten(chat) || s.forgotten(net) {
             return E_BAD_HANDLE;
@@ -1307,7 +1307,7 @@ crate::playfab::pf_getter! {
 
 crate::sys::ffi::ffi_fn! {
     extern "system" fn set_permissions(chat: usize, target: usize, permissions: u32) -> u32 {
-        let mut s = crate::sys::lock(&STATE);
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         if s.forgotten(chat) || s.forgotten(target) {
             return E_BAD_HANDLE;
         }
@@ -1373,7 +1373,7 @@ crate::sys::ffi::ffi_fn! {
         }) else {
             return E_BAD_ARG;
         };
-        let mut s = crate::sys::lock(&STATE);
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         if s.forgotten(chat) {
             return E_BAD_HANDLE;
         }
@@ -1417,7 +1417,7 @@ unsafe fn set_device(
     if ty == SELECTION_MANUAL && context.is_empty() {
         return E_BAD_ARG;
     }
-    let mut s = crate::sys::lock(&STATE);
+    let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
     if s.forgotten(chat) {
         return E_BAD_HANDLE;
     }
@@ -1499,7 +1499,7 @@ unsafe fn get_selection(
     device_id: *mut usize,
     input: bool,
 ) -> u32 {
-    let mut s = crate::sys::lock(&STATE);
+    let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
     let c = try_party!(local_mut(&mut s, chat));
     let sel = if input { &c.input } else { &c.output };
     unsafe {
@@ -1520,7 +1520,7 @@ crate::playfab::pf_getter! {
     get_audio_output(chat: usize, ty: *mut u32, context: *mut usize, device_id: *mut usize) -> u32 =>
         unsafe { get_selection(chat, ty, context, device_id, false) };
     get_tts_profiles(chat: usize, count: *mut u32, out: *mut usize) -> u32 => {
-        let mut s = crate::sys::lock(&STATE);
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         try_party!(local_mut(&mut s, chat));
         unsafe { put(count, 0); put(out, 0); }
         OK
@@ -1541,7 +1541,7 @@ crate::playfab::pf_getter! {
 
 crate::playfab::pf_getter! { safe;
     populate_tts_profiles(chat: usize, async_id: usize) -> u32 => {
-        let mut s = crate::sys::lock(&STATE);
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         try_party!(local_mut(&mut s, chat));
         // No text-to-speech on the LAN: it completes with no profiles.
         s.push(ChatAsyncCompleted {
@@ -1554,7 +1554,7 @@ crate::playfab::pf_getter! { safe;
         OK
     };
     set_input_muted(chat: usize, muted: u8) -> u32 => {
-        let mut s = crate::sys::lock(&STATE);
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         try_party!(local_mut(&mut s, chat)).input_muted = muted != 0;
         s.apply_all();
         OK
@@ -1564,7 +1564,7 @@ crate::playfab::pf_getter! { safe;
     set_incoming_text_muted(chat: usize, target: usize, muted: u8) -> u32 =>
         set_incoming_muted(chat, target, muted, false);
     set_voice_audio_options(chat: usize, options: u32) -> u32 => {
-        let mut s = crate::sys::lock(&STATE);
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         // Noise suppression is kept as a setting; the LAN's level gate is all there is.
         try_party!(local_mut(&mut s, chat)).voice_options = options;
         OK
@@ -1578,7 +1578,7 @@ crate::sys::ffi::ffi_fn! {
             return E_BAD_ARG;
         }
         let language = if language.is_empty() { default_language() } else { language };
-        let mut s = crate::sys::lock(&STATE);
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         if s.forgotten(chat) {
             return E_BAD_HANDLE;
         }
@@ -1611,7 +1611,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     extern "system" fn set_transcription_options(chat: usize, options: u32, async_id: usize) -> u32 {
-        let mut s = crate::sys::lock(&STATE);
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         let c = try_party!(local_mut(&mut s, chat));
         if options & TRANSCRIBE != 0 {
             super::note("PartyChatControlSetTranscriptionOptions with transcription on");
@@ -1632,7 +1632,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     extern "system" fn set_text_chat_options(chat: usize, options: u32, async_id: usize) -> u32 {
-        let mut s = crate::sys::lock(&STATE);
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         // Kept, but text arrives as sent (no translation or filtering on the LAN).
         try_party!(local_mut(&mut s, chat)).text_options = options;
         s.push(SetOptionsCompleted {
@@ -1652,7 +1652,7 @@ crate::sys::ffi::ffi_fn! {
         if !(0.0..=1.0).contains(&volume) {
             return E_BAD_ARG;
         }
-        let mut s = crate::sys::lock(&STATE);
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         if s.forgotten(chat) || s.forgotten(target) {
             return E_BAD_HANDLE;
         }
@@ -1664,7 +1664,7 @@ crate::sys::ffi::ffi_fn! {
 }
 
 fn set_incoming_muted(chat: usize, target: usize, muted: u8, audio: bool) -> u32 {
-    let mut s = crate::sys::lock(&STATE);
+    let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
     if s.forgotten(chat) || s.forgotten(target) {
         return E_BAD_HANDLE;
     }
@@ -1685,7 +1685,7 @@ fn set_incoming_muted(chat: usize, target: usize, muted: u8, audio: bool) -> u32
 }
 
 unsafe fn get_incoming_muted(chat: usize, target: usize, out: *mut u8, audio: bool) -> u32 {
-    let mut s = crate::sys::lock(&STATE);
+    let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
     try_party!(check_remote(&s, target));
     let c = try_party!(local_mut(&mut s, chat));
     let set = if audio { &c.audio_muted } else { &c.text_muted };
@@ -1695,7 +1695,7 @@ unsafe fn get_incoming_muted(chat: usize, target: usize, out: *mut u8, audio: bo
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_local_chat_indicator(chat: usize, out: *mut u32) -> u32 {
-        let mut s = crate::sys::lock(&STATE);
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         let networks = try_party!(local_mut(&mut s, chat)).networks.clone();
         let talking = networks.iter().filter_map(|n| s.networks.get(n)).any(|n| voice::talking(&room_of(&n.guid)));
         let c = &s.chats[&chat];
@@ -1716,7 +1716,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_chat_indicator(chat: usize, target: usize, out: *mut u32) -> u32 {
-        let mut s = crate::sys::lock(&STATE);
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         try_party!(check_remote(&s, target));
         let talking = s.chats[&target].talking;
         let c = try_party!(local_mut(&mut s, chat));
@@ -1736,7 +1736,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     extern "system" fn set_bitrate(chat: usize, bitrate: u32, async_id: usize) -> u32 {
-        let mut s = crate::sys::lock(&STATE);
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         // Kept for the game; LAN voice is uncompressed PCM.
         try_party!(local_mut(&mut s, chat)).bitrate = bitrate;
         s.push(SetBitrateCompleted {
@@ -1753,7 +1753,7 @@ crate::sys::ffi::ffi_fn! {
 
 /// A getter that works for local and remote chat controls alike.
 unsafe fn chat_get<T>(chat: usize, out: *mut T, f: impl FnOnce(&Chat) -> T) -> u32 {
-    let s = crate::sys::lock(&STATE);
+    let s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
     let Some(c) = s.chats.get(&chat) else {
         return E_BAD_HANDLE;
     };
@@ -1771,7 +1771,7 @@ crate::playfab::pf_getter! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_networks(chat: usize, count: *mut u32, out: *mut usize) -> u32 {
-        let mut s = crate::sys::lock(&STATE);
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         let Some(c) = s.chats.get(&chat) else {
             return E_BAD_HANDLE;
         };
@@ -1805,7 +1805,7 @@ unsafe fn configure_stream(
             (c.format != 0).then(|| unsafe { (c.format as *const AudioFormat).read_unaligned() });
         Some((format, c.max_total_ms))
     };
-    let mut guard = crate::sys::lock(&STATE);
+    let mut guard = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
     let s = &mut *guard;
     if s.forgotten(chat) {
         return E_BAD_HANDLE;
@@ -1884,7 +1884,7 @@ unsafe fn configure_stream(
 }
 
 unsafe fn get_stream(chat: usize, out: *mut usize, kind: StreamKind) -> u32 {
-    let mut s = crate::sys::lock(&STATE);
+    let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
     let Some(c) = s.chats.get_mut(&chat) else {
         return E_BAD_HANDLE;
     };
@@ -1899,7 +1899,7 @@ unsafe fn stream_get<T>(
     voice_only: bool,
     f: impl FnOnce(&Stream) -> T,
 ) -> u32 {
-    let s = crate::sys::lock(&STATE);
+    let s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
     let Some(st) = s
         .streams
         .get(&stream)
@@ -1929,7 +1929,7 @@ crate::playfab::pf_getter! {
 
 crate::playfab::pf_getter! { safe;
     source_return_buffer(stream: usize, buffer: usize) -> u32 => {
-        let mut s = crate::sys::lock(&STATE);
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         let Some(st) = s.streams.get_mut(&stream).filter(|st| st.kind == StreamKind::Voice) else {
             return E_BAD_HANDLE;
         };
@@ -1939,7 +1939,7 @@ crate::playfab::pf_getter! { safe;
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn source_next_buffer(stream: usize, out: *mut DataBuffer) -> u32 {
-        let mut s = crate::sys::lock(&STATE);
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         let Some(st) = s.streams.get_mut(&stream).filter(|st| st.kind == StreamKind::Voice) else {
             return E_BAD_HANDLE;
         };
@@ -1964,7 +1964,7 @@ crate::sys::ffi::ffi_fn! {
         if b.len > MAX_SINK_BUFFER_BYTES || (b.len > 0 && b.buffer == 0) {
             return E_BAD_ARG;
         }
-        let s = crate::sys::lock(&STATE);
+        let s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         let Some(st) = s.streams.get(&stream) else {
             return E_BAD_HANDLE;
         };

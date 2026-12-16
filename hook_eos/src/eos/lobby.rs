@@ -260,7 +260,7 @@ crate::sys::ffi::ffi_fn! {
 /// the LAN won't answer it, so its calls are answered here, and nothing is held for it.
 fn drop_join(id: &str) {
     let waiting = {
-        let mut h = crate::sys::lock(&H);
+        let mut h = super::lock_sdk(&H, "eos.lobby.h");
         h.held.remove(id);
         h.joins.remove(id).unwrap_or_default()
     };
@@ -272,7 +272,7 @@ fn drop_join(id: &str) {
 /// Starts a join (`start`), or adds the call to the one already in flight for `id`.
 fn begin_join(id: String, cb: usize, cd: usize, start: impl FnOnce() -> Result<(), LobbyError>) {
     {
-        let mut h = crate::sys::lock(&H);
+        let mut h = super::lock_sdk(&H, "eos.lobby.h");
         if let Some(waiting) = h.joins.get_mut(&id) {
             waiting.push((cb, cd));
             return;
@@ -280,7 +280,7 @@ fn begin_join(id: String, cb: usize, cd: usize, start: impl FnOnce() -> Result<(
     }
     match start() {
         Ok(()) => {
-            let mut h = crate::sys::lock(&H);
+            let mut h = super::lock_sdk(&H, "eos.lobby.h");
             h.joins.entry(id.clone()).or_default().push((cb, cd));
             h.held.entry(id).or_default();
         }
@@ -370,9 +370,9 @@ eos_notify_pair! {
 
 eos_release! {
     free(p) => release(p);
-    mod_release(h) => { crate::sys::lock(&H).mods.remove(&h); };
-    search_release(h) => { crate::sys::lock(&H).search.release(h); };
-    details_release(h) => { crate::sys::lock(&H).details.remove(&h); };
+    mod_release(h) => { super::lock_sdk(&H, "eos.lobby.h").mods.remove(&h); };
+    search_release(h) => { super::lock_sdk(&H, "eos.lobby.h").search.release(h); };
+    details_release(h) => { super::lock_sdk(&H, "eos.lobby.h").details.remove(&h); };
 }
 
 /// Lobby events for another front end's lobbies (Steam's are "steam:<id>").
@@ -403,7 +403,7 @@ fn hold(ev: &Event) -> bool {
     else {
         return false;
     };
-    match crate::sys::lock(&H).held.get_mut(lobby) {
+    match super::lock_sdk(&H, "eos.lobby.h").held.get_mut(lobby) {
         Some(q) => {
             q.push(ev.clone());
             true
@@ -416,7 +416,7 @@ fn notify(ev: &Event) {
     match ev {
         Event::SearchDone { search, results } => {
             let done = {
-                let mut h = crate::sys::lock(&H);
+                let mut h = super::lock_sdk(&H, "eos.lobby.h");
                 let Some((handle, cb, cd, ())) = h.search.finds.remove(search) else {
                     return;
                 };
@@ -436,7 +436,7 @@ fn notify(ev: &Event) {
             unsafe { call(done.0, &info) };
         }
         Event::JoinDone { lobby, result } => {
-            let Some(waiting) = crate::sys::lock(&H).joins.remove(lobby) else {
+            let Some(waiting) = super::lock_sdk(&H, "eos.lobby.h").joins.remove(lobby) else {
                 return;
             };
             trace("EOS_Lobby_JoinLobby(done)", || {
@@ -454,7 +454,10 @@ fn notify(ev: &Event) {
                     unsafe { call(cb, &info) };
                 }
                 // Then what happened in the lobby meanwhile, in order.
-                let held = crate::sys::lock(&H).held.remove(&lobby).unwrap_or_default();
+                let held = super::lock_sdk(&H, "eos.lobby.h")
+                    .held
+                    .remove(&lobby)
+                    .unwrap_or_default();
                 if joined {
                     for ev in &held {
                         notify(ev);
@@ -524,7 +527,7 @@ fn notify(ev: &Event) {
 /// join accepted from the overlay.
 fn receive_invite(from: peerparty_core::PeerId, connect: &str, lobby: Lobby) {
     let (invite_id, ui_event) =
-        crate::sys::lock(&H)
+        super::lock_sdk(&H, "eos.lobby.h")
             .invites
             .record("peerparty-invite-", lobby.clone(), from);
     let Some(me) = lan().map(|l| l.me()) else {
@@ -575,7 +578,7 @@ fn receive_invite(from: peerparty_core::PeerId, connect: &str, lobby: Lobby) {
 }
 
 fn hand_out_details(lobby: Lobby, out: *mut usize) -> i32 {
-    unsafe { insert_details(&mut crate::sys::lock(&H).details, lobby, out) }
+    unsafe { insert_details(&mut super::lock_sdk(&H, "eos.lobby.h").details, lobby, out) }
 }
 
 eos_fn! {
@@ -599,11 +602,11 @@ eos_fn! {
     };
     reject_invite(_h: usize, o: *const abi::RejectInviteOptions, cd: usize, cb: usize) => {
         let id = (!o.is_null()).then(|| unsafe { text((*o).InviteId) }).flatten().unwrap_or_default();
-        let r = crate::sys::lock(&H).invites.reject(&id);
+        let r = super::lock_sdk(&H, "eos.lobby.h").invites.reject(&id);
         complete(cb, cd, r, &id);
     };
     invite_id_by_index(_h: usize, o: *const abi::IndexOptions, buf: *mut c_char, len: *mut i32) -> i32 => {
-        unsafe { crate::sys::lock(&H).invites.copy_id_by_index(o, buf, len) }
+        unsafe { super::lock_sdk(&H, "eos.lobby.h").invites.copy_id_by_index(o, buf, len) }
     };
     copy_by_invite(_h: usize, o: *const abi::PtrOptions, out: *mut usize) -> i32 => {
         if out.is_null() || o.is_null() {
@@ -611,7 +614,7 @@ eos_fn! {
         }
         unsafe { *out = 0 };
         let id = unsafe { text((*o).Value as *const c_char) }.unwrap_or_default();
-        match crate::sys::lock(&H).invites.by_invite_id(&id) {
+        match super::lock_sdk(&H, "eos.lobby.h").invites.by_invite_id(&id) {
             Some(l) => hand_out_details(l, out),
             None => NOT_FOUND,
         }
@@ -622,7 +625,7 @@ eos_fn! {
         }
         unsafe { *out = 0 };
         let ev = unsafe { (*o).UiEventId };
-        match crate::sys::lock(&H).invites.by_ui_event(ev) {
+        match super::lock_sdk(&H, "eos.lobby.h").invites.by_ui_event(ev) {
             Some(l) => hand_out_details(l, out),
             None => NOT_FOUND,
         }
@@ -632,7 +635,7 @@ eos_fn! {
 // ---- modification ----
 
 fn with_mod(handle: usize, f: impl FnOnce(&mut ModObj) -> i32) -> i32 {
-    match crate::sys::lock(&H).mods.get_mut(&handle) {
+    match super::lock_sdk(&H, "eos.lobby.h").mods.get_mut(&handle) {
         Some(m) => f(m),
         None => INVALID_PARAMETERS,
     }
@@ -656,7 +659,7 @@ eos_fn! {
             member_remove: Vec::new(),
         });
         let k = handle_key(&*m);
-        crate::sys::lock(&H).mods.insert(k, m);
+        super::lock_sdk(&H, "eos.lobby.h").mods.insert(k, m);
         unsafe { *out = k };
         SUCCESS
     };
@@ -718,7 +721,7 @@ eos_fn! {
     update_lobby(_h: usize, o: *const abi::UpdateLobbyOptions, cd: usize, cb: usize) => {
         let m = (!o.is_null())
             .then(|| {
-                let h = crate::sys::lock(&H);
+                let h = super::lock_sdk(&H, "eos.lobby.h");
                 h.mods.get(&unsafe { (*o).LobbyModificationHandle }).map(|m| (
                     m.lobby_id.clone(),
                     m.lobby_changed.then(|| m.edited.clone()),
@@ -749,14 +752,14 @@ fn filter_key(f: &Filter) -> Option<&str> {
 
 eos_fn! {
     create_search(_h: usize, o: *const abi::U32Options, out: *mut usize) -> i32 => {
-        unsafe { crate::sys::lock(&H).search.create(NS, o, out) }
+        unsafe { super::lock_sdk(&H, "eos.lobby.h").search.create(NS, o, out) }
     };
     search_set_lobby_id(h: usize, o: *const abi::PtrOptions) -> i32 => {
         let id = (!o.is_null()).then(|| unsafe { text((*o).Value as *const c_char) }).flatten();
-        crate::sys::lock(&H).search.set_id(h, id)
+        super::lock_sdk(&H, "eos.lobby.h").search.set_id(h, id)
     };
     search_set_target(h: usize, o: *const abi::PtrOptions) -> i32 => {
-        unsafe { crate::sys::lock(&H).search.set_target(h, o) }
+        unsafe { super::lock_sdk(&H, "eos.lobby.h").search.set_target(h, o) }
     };
     search_set_parameter(h: usize, o: *const abi::SetParameterOptions) -> i32 => {
         let Some(a) = (!o.is_null()).then(|| unsafe { AttrCopy::read((*o).Parameter, abi::VISIBILITY_PUBLIC) }).flatten() else {
@@ -774,7 +777,7 @@ eos_fn! {
             "minslotsavailable" => Filter::MinSlots(as_int(&a.value)),
             _ => Filter::Attr { key: a.key.clone(), op, value: a.value.clone() },
         };
-        crate::sys::lock(&H).search.with_mut(h, |s| {
+        super::lock_sdk(&H, "eos.lobby.h").search.with_mut(h, |s| {
             let k = filter_key(&filter).map(|k| k.to_ascii_lowercase());
             s.query.filters.retain(|f| filter_key(f).map(|x| x.to_ascii_lowercase()) != k);
             s.query.filters.push(filter);
@@ -785,7 +788,7 @@ eos_fn! {
         let Some(k) = (!o.is_null()).then(|| unsafe { text((*o).Key) }).flatten() else {
             return INVALID_PARAMETERS;
         };
-        crate::sys::lock(&H).search.with_mut(h, |s| {
+        super::lock_sdk(&H, "eos.lobby.h").search.with_mut(h, |s| {
             let before = s.query.filters.len();
             s.query.filters.retain(|f| !filter_key(f).is_some_and(|x| x.eq_ignore_ascii_case(&k)));
             if s.query.filters.len() == before { NOT_FOUND } else { SUCCESS }
@@ -795,14 +798,14 @@ eos_fn! {
         if o.is_null() { return INVALID_PARAMETERS; }
         let n = unsafe { (*o).Value };
         if n == 0 || n > 200 { return INVALID_PARAMETERS; }
-        crate::sys::lock(&H).search.with_mut(h, |s| { s.query.max_results = n; SUCCESS })
+        super::lock_sdk(&H, "eos.lobby.h").search.with_mut(h, |s| { s.query.max_results = n; SUCCESS })
     };
     search_find(h: usize, _o: usize, cd: usize, cb: usize) => {
         let Some(lan) = lan() else {
             return later(move || unsafe { call(cb, &abi::Completion { ResultCode: NO_CONNECTION, ClientData: cd }) });
         };
         let query = {
-            let mut hs = crate::sys::lock(&H);
+            let mut hs = super::lock_sdk(&H, "eos.lobby.h");
             match hs.search.searches.get_mut(&h) {
                 Some(s) if s.searching => Err(ALREADY_PENDING),
                 Some(s) => {
@@ -825,7 +828,7 @@ eos_fn! {
             Ok(q) => {
                 trace("EOS_LobbySearch_Find", || format!("{q:?}"));
                 let id = lan.search(q);
-                crate::sys::lock(&H).search.finds.insert(id, (h, cb, cd, ()));
+                super::lock_sdk(&H, "eos.lobby.h").search.finds.insert(id, (h, cb, cd, ()));
             }
             Err(r) => later(move || unsafe { call(cb, &abi::Completion { ResultCode: r, ClientData: cd }) }),
         }
@@ -833,7 +836,7 @@ eos_fn! {
     search_copy_result(h: usize, o: *const abi::U32Options, out: *mut usize) -> i32 => {
         if out.is_null() || o.is_null() { return INVALID_PARAMETERS; }
         unsafe { *out = 0 };
-        let mut hs = crate::sys::lock(&H);
+        let mut hs = super::lock_sdk(&H, "eos.lobby.h");
         match unsafe { hs.search.get_result(h, o, INVALID_PARAMETERS) } {
             Ok(lobby) => unsafe { insert_details(&mut hs.details, lobby, out) },
             Err(code) => code,
@@ -851,7 +854,7 @@ eos_fn! {
 // ---- details ----
 
 fn with_details<R>(h: usize, missing: R, f: impl FnOnce(&Lobby) -> R) -> R {
-    match crate::sys::lock(&H).details.get(&h) {
+    match super::lock_sdk(&H, "eos.lobby.h").details.get(&h) {
         Some(l) => f(l),
         None => missing,
     }
@@ -887,8 +890,8 @@ fn member_attrs(h: usize, target: usize) -> Option<Vec<Attr>> {
 }
 
 eos_count_fn! {
-    invite_count(_h, _o) -> u32 => crate::sys::lock(&H).invites.count();
-    search_count(h, _o) -> u32 => crate::sys::lock(&H).search.count(h);
+    invite_count(_h, _o) -> u32 => super::lock_sdk(&H, "eos.lobby.h").invites.count();
+    search_count(h, _o) -> u32 => super::lock_sdk(&H, "eos.lobby.h").search.count(h);
     details_owner(h, _o) -> usize => with_details(h, 0, |l| ids::puid(l.owner));
     details_attr_count(h, _o) -> u32 => with_details(h, 0, |l| game_attrs(l).len() as u32);
     details_member_count(h, _o) -> u32 => with_details(h, 0, |l| l.members.len() as u32);
@@ -1012,7 +1015,10 @@ mod tests {
             Ok(())
         });
         assert_eq!(started, 1, "one join for both calls");
-        assert_eq!(crate::sys::lock(&H).joins[&id], vec![(1, 10), (2, 20)]);
+        assert_eq!(
+            crate::eos::lock_sdk(&H, "eos.lobby.h").joins[&id],
+            vec![(1, 10), (2, 20)]
+        );
         let ev = Event::MemberStatus {
             lobby: id.clone(),
             member: peerparty_core::PeerId([4; 16]),
@@ -1022,16 +1028,20 @@ mod tests {
         assert!(!hold(&Event::LobbyUpdated {
             lobby: "another".into()
         }));
-        assert_eq!(crate::sys::lock(&H).held[&id], vec![ev]);
+        assert_eq!(crate::eos::lock_sdk(&H, "eos.lobby.h").held[&id], vec![ev]);
         // Given up on (left before the answer): nothing stays held or waiting.
         {
-            let mut h = crate::sys::lock(&H);
+            let mut h = crate::eos::lock_sdk(&H, "eos.lobby.h");
             h.joins.get_mut(&id).unwrap().clear();
         }
         drop_join(&id);
         assert!(
-            !crate::sys::lock(&H).joins.contains_key(&id)
-                && !crate::sys::lock(&H).held.contains_key(&id)
+            !crate::eos::lock_sdk(&H, "eos.lobby.h")
+                .joins
+                .contains_key(&id)
+                && !crate::eos::lock_sdk(&H, "eos.lobby.h")
+                    .held
+                    .contains_key(&id)
         );
         assert!(!hold(&Event::LobbyUpdated { lobby: id }));
     }
@@ -1123,7 +1133,7 @@ mod tests {
             member_remove: Vec::new(),
         });
         let mh = handle_key(&*m);
-        crate::sys::lock(&H).mods.insert(mh, m);
+        crate::eos::lock_sdk(&H, "eos.lobby.h").mods.insert(mh, m);
 
         // Null option guards and invalid handle.
         assert_eq!(
@@ -1202,7 +1212,12 @@ mod tests {
             },
             SUCCESS
         );
-        assert_eq!(crate::sys::lock(&H).mods[&mh].edited.max_members, 1);
+        assert_eq!(
+            crate::eos::lock_sdk(&H, "eos.lobby.h").mods[&mh]
+                .edited
+                .max_members,
+            1
+        );
         assert_eq!(
             unsafe {
                 mod_set_max_members(
@@ -1309,7 +1324,7 @@ mod tests {
             SUCCESS
         );
         {
-            let h = crate::sys::lock(&H);
+            let h = crate::eos::lock_sdk(&H, "eos.lobby.h");
             let obj = &h.mods[&mh];
             assert_eq!(obj.edited.bucket, "region:eu");
             assert_eq!(obj.edited.max_members, 8);
@@ -1319,7 +1334,11 @@ mod tests {
             assert_eq!(obj.member_remove, vec!["MAP".to_string()]);
         }
         unsafe { mod_release(mh) };
-        assert!(!crate::sys::lock(&H).mods.contains_key(&mh));
+        assert!(
+            !crate::eos::lock_sdk(&H, "eos.lobby.h")
+                .mods
+                .contains_key(&mh)
+        );
     }
 
     #[test]
@@ -1457,7 +1476,7 @@ mod tests {
             SUCCESS
         );
         assert_eq!(
-            crate::sys::lock(&H).search.searches[&sh]
+            crate::eos::lock_sdk(&H, "eos.lobby.h").search.searches[&sh]
                 .query
                 .filters
                 .len(),
@@ -1495,7 +1514,11 @@ mod tests {
         // Inject a result and copy details handle.
         let mut found = Lobby::new(NS);
         found.id = "search-hit-1".into();
-        if let Some(entry) = crate::sys::lock(&H).search.searches.get_mut(&sh) {
+        if let Some(entry) = crate::eos::lock_sdk(&H, "eos.lobby.h")
+            .search
+            .searches
+            .get_mut(&sh)
+        {
             entry.results.push(found);
         }
         assert_eq!(unsafe { search_count(sh, 0) }, 1);

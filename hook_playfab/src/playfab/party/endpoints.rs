@@ -11,7 +11,7 @@ crate::sys::ffi::ffi_fn! {
             return E_UNSUPPORTED;
         };
         let invitation = unsafe { text(invitation) };
-        let mut s = crate::sys::lock(&STATE);
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         if s.forgotten(net) {
             return E_NETWORK_GONE;
         }
@@ -34,7 +34,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) extern "system" fn party_network_remove_local_user(net: usize, user: usize, async_id: usize) -> u32 {
-        let mut s = crate::sys::lock(&STATE);
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         let Some(n) = s.networks.get_mut(&net) else {
             return E_BAD_HANDLE;
         };
@@ -85,7 +85,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(lan) = net::lan() else {
             return E_UNSUPPORTED;
         };
-        let mut s = crate::sys::lock(&STATE);
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         if s.forgotten(net) {
             return E_NETWORK_GONE;
         }
@@ -227,7 +227,7 @@ pub(super) fn publish_endpoint(s: &State, lan: &Lan, net: usize) {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) extern "system" fn party_network_destroy_endpoint(net: usize, ep: usize, async_id: usize) -> u32 {
-        let mut s = crate::sys::lock(&STATE);
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         let Some(n) = s.networks.get_mut(&net) else {
             return E_BAD_HANDLE;
         };
@@ -276,7 +276,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(lan) = net::lan() else {
             return E_UNSUPPORTED;
         };
-        let mut s = crate::sys::lock(&STATE);
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         if !s.networks.contains_key(&net) || s.forgotten(net) {
             return E_NETWORK_GONE;
         }
@@ -287,7 +287,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn party_network_get_endpoints(net: usize, count: *mut u32, out: *mut usize) -> u32 {
-        let mut s = crate::sys::lock(&STATE);
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         let Some(n) = s.networks.get(&net) else {
             return E_BAD_HANDLE;
         };
@@ -304,7 +304,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn party_network_find_endpoint(net: usize, uid: u16, out: *mut usize) -> u32 {
-        let s = crate::sys::lock(&STATE);
+        let s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         if !s.networks.contains_key(&net) {
             return E_BAD_HANDLE;
         }
@@ -325,7 +325,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn party_network_get_descriptor(net: usize, out: *mut Descriptor) -> u32 {
-        let s = crate::sys::lock(&STATE);
+        let s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         let Some(n) = s.networks.get(&net) else {
             return E_BAD_HANDLE;
         };
@@ -336,7 +336,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn party_network_get_configuration(net: usize, out: *mut usize) -> u32 {
-        let s = crate::sys::lock(&STATE);
+        let s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         let Some(n) = s.networks.get(&net) else {
             return E_BAD_HANDLE;
         };
@@ -347,7 +347,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn party_network_get_local_users(net: usize, count: *mut u32, out: *mut usize) -> u32 {
-        let mut s = crate::sys::lock(&STATE);
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         let Some(n) = s.networks.get(&net) else {
             return E_BAD_HANDLE;
         };
@@ -364,7 +364,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn party_network_get_devices(net: usize, count: *mut u32, out: *mut usize) -> u32 {
-        let mut s = crate::sys::lock(&STATE);
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         let Some(n) = s.networks.get(&net) else {
             return E_BAD_HANDLE;
         };
@@ -381,7 +381,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn party_network_get_invitations(net: usize, count: *mut u32, out: *mut usize) -> u32 {
-        let mut s = crate::sys::lock(&STATE);
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         let Some(n) = s.networks.get(&net) else {
             return E_BAD_HANDLE;
         };
@@ -411,7 +411,7 @@ crate::sys::ffi::ffi_fn! {
         let id = if id.is_empty() { new_guid() } else { id };
         let entities = unsafe { invitation_entities(config) };
         let revocability = if config.is_null() { 0 } else { unsafe { (*config).revocability } };
-        let mut s = crate::sys::lock(&STATE);
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         if s.forgotten(net) {
             return E_NETWORK_GONE;
         }
@@ -460,7 +460,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(lan) = net::lan() else {
             return E_UNSUPPORTED;
         };
-        let mut s = crate::sys::lock(&STATE);
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         if s.forgotten(net) {
             return E_NETWORK_GONE;
         }
@@ -534,7 +534,7 @@ crate::sys::ffi::ffi_fn! {
         {
             return E_BAD_ARG;
         }
-        let mut s = crate::sys::lock(&STATE);
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         // A destroyed endpoint's handle lives until the game has seen it go: it can't send.
         let Some(e) = s.endpoints.get(&ep).filter(|_| !s.forgotten(ep)) else {
             return E_BAD_HANDLE;
@@ -625,7 +625,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn party_endpoint_get_entity_id(ep: usize, out: *mut *const c_char) -> u32 {
-        let s = crate::sys::lock(&STATE);
+        let s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         let Some(e) = s.endpoints.get(&ep) else {
             return E_BAD_HANDLE;
         };
@@ -636,7 +636,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn party_endpoint_is_local(ep: usize, out: *mut u8) -> u32 {
-        let s = crate::sys::lock(&STATE);
+        let s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         let Some(e) = s.endpoints.get(&ep) else {
             return E_BAD_HANDLE;
         };
@@ -647,7 +647,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn party_endpoint_get_uid(ep: usize, out: *mut u16) -> u32 {
-        let s = crate::sys::lock(&STATE);
+        let s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         let Some(e) = s.endpoints.get(&ep) else {
             return E_BAD_HANDLE;
         };
@@ -658,7 +658,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn party_endpoint_get_device(ep: usize, out: *mut usize) -> u32 {
-        let s = crate::sys::lock(&STATE);
+        let s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         let Some(e) = s.endpoints.get(&ep) else {
             return E_BAD_HANDLE;
         };
@@ -669,7 +669,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn party_endpoint_get_local_user(ep: usize, out: *mut usize) -> u32 {
-        let s = crate::sys::lock(&STATE);
+        let s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         let Some(e) = s.endpoints.get(&ep) else {
             return E_BAD_HANDLE;
         };
@@ -680,7 +680,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn party_endpoint_get_network(ep: usize, out: *mut usize) -> u32 {
-        let s = crate::sys::lock(&STATE);
+        let s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         let Some(e) = s.endpoints.get(&ep) else {
             return E_BAD_HANDLE;
         };
@@ -711,7 +711,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn party_device_is_local(device: usize, out: *mut u8) -> u32 {
-        let s = crate::sys::lock(&STATE);
+        let s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         let Some(d) = s.devices.get(&device) else {
             return E_BAD_HANDLE;
         };
@@ -722,7 +722,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn party_invitation_get_creator(inv: usize, out: *mut *const c_char) -> u32 {
-        let s = crate::sys::lock(&STATE);
+        let s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         let Some(i) = s.invitations.get(&inv) else {
             return E_BAD_HANDLE;
         };
@@ -733,7 +733,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn party_invitation_get_configuration(inv: usize, out: *mut usize) -> u32 {
-        let s = crate::sys::lock(&STATE);
+        let s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         let Some(i) = s.invitations.get(&inv) else {
             return E_BAD_HANDLE;
         };

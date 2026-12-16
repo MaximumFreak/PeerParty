@@ -138,6 +138,13 @@ fn matches(hosts: &[String], host: &str) -> bool {
     !h.is_empty() && hosts.contains(&h)
 }
 
+pub(crate) fn lock_sdk<'a, L: crate::sys::Lockable + ?Sized>(
+    m: &'a L,
+    name: &'static str,
+) -> crate::sys::lock_order::OrderedGuard<L::Guard<'a>> {
+    crate::sys::lock_order::lock_ordered(m, crate::sys::lock_order::LockLevel::SdkState, name)
+}
+
 /// Whether the stand-in is on for this game (see the module comment).
 pub fn wanted() -> bool {
     let on = net::enabled()
@@ -521,7 +528,7 @@ pub fn handle(req: &Request) -> (u16, String) {
 /// layer's (`SEEN`, the notification queues, the join waits), and nothing takes it under
 /// another lock.
 pub fn route(world: &World, state: &Mutex<State>, req: &Request) -> Reply {
-    let st = || crate::sys::lock(state);
+    let st = || lock_sdk(state, "rallyhere.state");
     if let Some(denied) = users::check_bearer(&st(), req.header("Authorization")) {
         return denied;
     }

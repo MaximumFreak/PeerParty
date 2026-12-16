@@ -290,7 +290,7 @@ fn cloud_save_in(base: Option<&Path>, method: &str, path: &str, body: &Json) -> 
         }
     };
     let path_buf = store_path(base, &owner, access);
-    let _guard = crate::sys::lock(&FILES);
+    let _guard = super::lock_sdk(&FILES, "ugs.data.files");
     let mut items = load(&path_buf);
     let keys: Vec<String> = query_params(path, "keys")
         .into_iter()

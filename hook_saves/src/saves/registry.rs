@@ -20,11 +20,12 @@
 
 use peerparty_core::sync::traced::Mutex;
 use std::collections::HashSet;
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{LazyLock, OnceLock};
 
+use crate::sys::detour::DetourSlot;
+use crate::sys::win::LastErrorGuard;
 use peerparty_protocol::saves::{self as layout, Discovered};
-use retour::GenericDetour;
 
 use super::vfs;
 use crate::log;
@@ -80,7 +81,7 @@ static STATE: RegistryState = RegistryState::new();
 
 /// `h` is a handle to `HKCU\Software` itself (`STATE.software`).
 fn follow(h: isize) {
-    let mut s = crate::sys::lock(&STATE.software);
+    let mut s = super::lock_sdk(&STATE.software, "saves.registry.software");
     s.insert(h);
     STATE.software_len.store(s.len(), Ordering::Relaxed);
 }
@@ -90,14 +91,14 @@ fn unfollow(h: isize) {
     if STATE.software_len.load(Ordering::Relaxed) == 0 {
         return;
     }
-    let mut s = crate::sys::lock(&STATE.software);
+    let mut s = super::lock_sdk(&STATE.software, "saves.registry.software");
     s.remove(&h);
     STATE.software_len.store(s.len(), Ordering::Relaxed);
 }
 
 fn followed(h: isize) -> bool {
     STATE.software_len.load(Ordering::Relaxed) != 0
-        && crate::sys::lock(&STATE.software).contains(&h)
+        && super::lock_sdk(&STATE.software, "saves.registry.software").contains(&h)
 }
 
 thread_local! {
@@ -239,7 +240,7 @@ fn opened_reg<C: RegChar>(key: isize, sub: *const C, out: *mut isize, rc: i32) {
 
 macro_rules! detours {
     ($($name:ident : $ty:ty;)*) => {
-        $(static $name: OnceLock<GenericDetour<$ty>> = OnceLock::new();)*
+        $(static $name: DetourSlot<$ty> = DetourSlot::new();)*
     };
 }
 
@@ -316,11 +317,11 @@ detours! {
     CLOSE: Close;
 }
 
-fn arm<T>(lists: &[&[Export]], name: &str, slot: &OnceLock<GenericDetour<T>>, detour: T) -> usize
+fn arm<T>(lists: &[&[Export]], name: &str, slot: &DetourSlot<T>, detour: T) -> usize
 where
     T: retour::Function + Copy + Send + Sync + 'static,
 {
-    if slot.get().is_some() {
+    if slot.is_armed() {
         return 0;
     }
     let Some(e) = lists.iter().flat_map(|l| l.iter()).find(|e| e.name == name) else {
@@ -328,8 +329,7 @@ where
     };
     let target: T = unsafe { T::from_ptr(e.addr) };
     usize::from(
-        crate::sys::detour::try_arm(slot, target, detour, "saves", name, true)
-            == crate::sys::detour::Armed::Hooked,
+        slot.try_arm(target, detour, "saves", name, true) == crate::sys::detour::Armed::Hooked,
     )
 }
 
@@ -599,7 +599,7 @@ fn read_through(key: isize, sub: &str, rc: i32) -> bool {
     }
     let root: Vec<&str> = rest.split('\\').filter(|c| !c.is_empty()).take(2).collect();
     let root = root.join("\\");
-    let mut told = crate::sys::lock(&STATE.told_passthrough);
+    let mut told = super::lock_sdk(&STATE.told_passthrough, "saves.registry.told");
     if told.len() < 32 && told.insert(root.to_lowercase()) {
         log!(
             "saves: HKCU\\Software\\{root} is read as it is (only read, none of the player's own, and player 1's game was never seen writing it)"
@@ -626,7 +626,10 @@ fn open_ex_impl<C: RegChar>(
     {
         rc = call(k0, s0);
     }
-    opened_reg(k0, s0, out, rc);
+    {
+        let _err = LastErrorGuard::new();
+        opened_reg(k0, s0, out, rc);
+    }
     rc
 }
 
@@ -639,7 +642,10 @@ fn open_write_impl<C: RegChar>(
     let (k0, s0) = (key, sub);
     own!(key, sub, true, keep);
     let rc = call(key, sub);
-    opened_reg(k0, s0, out, rc);
+    {
+        let _err = LastErrorGuard::new();
+        opened_reg(k0, s0, out, rc);
+    }
     rc
 }
 

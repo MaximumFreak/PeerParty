@@ -10,10 +10,10 @@
 //!
 //! They're only armed when needed (saves/mod.rs).
 
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use retour::GenericDetour;
+use crate::sys::detour::DetourSlot;
+use crate::sys::win::LastErrorGuard;
 
 use super::vfs::{self, Intent, Route};
 use super::{BUSY, ansi, touch, touch_a};
@@ -379,7 +379,7 @@ type ProfileSectionA = unsafe extern "system" fn(*const u8, *mut u8, u32, *const
 
 macro_rules! detours {
     ($($name:ident : $ty:ty;)*) => {
-        $(static $name: OnceLock<GenericDetour<$ty>> = OnceLock::new();)*
+        $(static $name: DetourSlot<$ty> = DetourSlot::new();)*
     };
 }
 
@@ -435,17 +435,11 @@ static ARMED: AtomicBool = AtomicBool::new(false);
 
 /// Hooks `name` from kernelbase's exports, else kernel32's own (an export kernel32
 /// forwards to kernelbase is kernelbase's).
-fn arm<T>(
-    kb: &[Export],
-    k32: &[Export],
-    name: &str,
-    slot: &OnceLock<GenericDetour<T>>,
-    detour: T,
-) -> usize
+fn arm<T>(kb: &[Export], k32: &[Export], name: &str, slot: &DetourSlot<T>, detour: T) -> usize
 where
     T: retour::Function + Copy + Send + Sync + 'static,
 {
-    if slot.get().is_some() {
+    if slot.is_armed() {
         return 0;
     }
     let Some(e) = kb.iter().chain(k32).find(|e| e.name == name) else {
@@ -456,8 +450,7 @@ where
     // before the game has threads: `sys::hook::frozen`).
     let target: T = unsafe { T::from_ptr(e.addr) };
     usize::from(
-        crate::sys::detour::try_arm(slot, target, detour, "saves", name, true)
-            == crate::sys::detour::Armed::Hooked,
+        slot.try_arm(target, detour, "saves", name, true) == crate::sys::detour::Armed::Hooked,
     )
 }
 
@@ -563,10 +556,13 @@ fn create_file_impl<C: PathChar>(
     own!(C::own, name, intent, keep, not_there());
     own!(C::ini, name, intent, keep_ini, not_there());
     let h = call(name);
-    if h != -1 && intent != Intent::Read {
-        harvest_path(asked, false);
+    {
+        let _err = LastErrorGuard::new();
+        if h != -1 && intent != Intent::Read {
+            harvest_path(asked, false);
+        }
+        C::opened(asked, h);
     }
-    C::opened(asked, h);
     h
 }
 

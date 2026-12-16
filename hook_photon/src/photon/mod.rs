@@ -71,7 +71,7 @@ pub mod ws;
 /// Photon's secure WebSockets (`wss://`), through the local HTTPS server.
 pub mod wss;
 
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -99,6 +99,13 @@ pub fn is_photon_host(host: &str) -> bool {
     .any(|d| h == *d || h.ends_with(&format!(".{d}")))
 }
 
+pub(crate) fn lock_sdk<'a, L: crate::sys::Lockable + ?Sized>(
+    m: &'a L,
+    name: &'static str,
+) -> crate::sys::lock_order::OrderedGuard<L::Guard<'a>> {
+    crate::sys::lock_order::lock_ordered(m, crate::sys::lock_order::LockLevel::SdkState, name)
+}
+
 pub fn wanted() -> bool {
     crate::net::enabled()
         && !crate::net::skip("photon")
@@ -115,11 +122,11 @@ pub fn in_use() -> bool {
 
 /// The addresses lookups of Photon's hosts were given (a connection to one on a
 /// `wss://` port is served by wss.rs).
-static GIVEN: Mutex<Vec<Ipv4Addr>> = Mutex::new(Vec::new());
+static GIVEN: Mutex<Vec<Ipv4Addr>> = Mutex::new("photon.given", Vec::new());
 static ANY_GIVEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn note_given(ip: Ipv4Addr) {
-    let mut g = crate::sys::lock(&GIVEN);
+    let mut g = lock_sdk(&GIVEN, "photon.given");
     if !g.contains(&ip) {
         g.push(ip);
     }
@@ -128,7 +135,8 @@ fn note_given(ip: Ipv4Addr) {
 
 /// Whether a lookup of a Photon host was given `ip`.
 pub fn gave(ip: Ipv4Addr) -> bool {
-    ANY_GIVEN.load(std::sync::atomic::Ordering::Relaxed) && crate::sys::lock(&GIVEN).contains(&ip)
+    ANY_GIVEN.load(std::sync::atomic::Ordering::Relaxed)
+        && lock_sdk(&GIVEN, "photon.given").contains(&ip)
 }
 
 /// Whether `dest` is a Photon server endpoint (UDP, TCP, `ws://`, or `wss://`) at an
@@ -153,11 +161,11 @@ pub fn is_server_target(dest: std::net::SocketAddrV4, is_udp: bool) -> bool {
 /// The room this PC's own game is in on PeerParty's Photon servers, and its actor
 /// number there (None when it's in none). Photon has no invites: the overlay says how
 /// players join it instead.
-static LOCAL_ROOM: Mutex<Option<(String, i32)>> = Mutex::new(None);
+static LOCAL_ROOM: Mutex<Option<(String, i32)>> = Mutex::new("photon.local_room", None);
 
 /// The room this PC's game is in on PeerParty's Photon servers, if any.
 pub fn local_room() -> Option<String> {
-    crate::sys::lock(&LOCAL_ROOM)
+    lock_sdk(&LOCAL_ROOM, "photon.local_room")
         .as_ref()
         .map(|(r, _)| r.clone())
 }
@@ -173,12 +181,12 @@ pub(crate) fn from_this_pc(addr: SocketAddr) -> bool {
 
 /// A client from this PC (loopback) joined `room` as actor `nr` (server.rs).
 pub(crate) fn joined_locally(room: &str, nr: i32) {
-    *crate::sys::lock(&LOCAL_ROOM) = Some((room.to_string(), nr));
+    *lock_sdk(&LOCAL_ROOM, "photon.local_room") = Some((room.to_string(), nr));
 }
 
 /// Actor `nr` left `room` (server.rs): if it was this PC's game, it's in no room now.
 pub(crate) fn left(room: &str, nr: i32) {
-    let mut r = crate::sys::lock(&LOCAL_ROOM);
+    let mut r = lock_sdk(&LOCAL_ROOM, "photon.local_room");
     if r.as_ref()
         .is_some_and(|(name, actor)| name == room && *actor == nr)
     {
@@ -194,7 +202,7 @@ struct RoomSnap {
     max: u8,
 }
 
-static ROOMS: Mutex<Vec<RoomSnap>> = Mutex::new(Vec::new());
+static ROOMS: Mutex<Vec<RoomSnap>> = Mutex::new("photon.rooms", Vec::new());
 
 /// The presence key that tells the other copies who is in the room we host
 /// (`code|max|peer,peer`), so a player who joined from another PC sees its room too.
@@ -233,7 +241,7 @@ fn peer_at(lan: &peerparty_core::Lan, addr: SocketAddr) -> Option<PeerId> {
 /// Who is in a room of ours now (server.rs). Empty `addrs`: the room is gone.
 pub(crate) fn room_changed(code: &str, addrs: Vec<SocketAddr>, max: u8) {
     {
-        let mut r = crate::sys::lock(&ROOMS);
+        let mut r = lock_sdk(&ROOMS, "photon.rooms");
         r.retain(|x| x.code != code);
         if !addrs.is_empty() {
             r.push(RoomSnap {
@@ -260,7 +268,7 @@ fn members_of(lan: &peerparty_core::Lan, r: &RoomSnap) -> Vec<PeerId> {
 
 /// The room to show: ours with this PC's game in it, else any of ours.
 fn hosted_room(lan: &peerparty_core::Lan) -> Option<(RoomSnap, Vec<PeerId>)> {
-    let rooms = crate::sys::lock(&ROOMS).clone();
+    let rooms = lock_sdk(&ROOMS, "photon.rooms").clone();
     let all: Vec<(RoomSnap, Vec<PeerId>)> = rooms
         .into_iter()
         .map(|r| {
@@ -349,10 +357,13 @@ struct State {
     waited: bool,
 }
 
-static STATE: Mutex<State> = Mutex::new(State {
-    host: HostState::Idle,
-    waited: false,
-});
+static STATE: Mutex<State> = Mutex::new(
+    "photon.state",
+    State {
+        host: HostState::Idle,
+        waited: false,
+    },
+);
 
 fn local_target(state: &HostState, ip: Ipv4Addr) -> Option<(IpAddr, String)> {
     match state {
@@ -475,7 +486,7 @@ fn peer_host() -> Option<Chosen> {
 }
 
 fn target() -> Option<(IpAddr, String)> {
-    let mut st = crate::sys::lock(&STATE);
+    let mut st = lock_sdk(&STATE, "photon.state");
     let lan = crate::net::lan();
     if !st.waited {
         st.waited = true;

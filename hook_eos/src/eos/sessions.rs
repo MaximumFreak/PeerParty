@@ -233,13 +233,13 @@ static H: LazyLock<Mutex<Handles>> =
 
 /// Whether a core lobby id is a session's.
 pub(super) fn is_session(id: &str) -> bool {
-    crate::sys::lock(&H).ids.contains(id)
+    super::lock_sdk(&H, "eos.sessions.h").ids.contains(id)
 }
 
 /// The presence-enabled session we're in, for invites.
 pub(super) fn current() -> Option<Lobby> {
     let id = {
-        let h = crate::sys::lock(&H);
+        let h = super::lock_sdk(&H, "eos.sessions.h");
         let s = h
             .sessions
             .values()
@@ -339,7 +339,7 @@ unsafe fn ptr_text(o: *const abi::PtrOptions) -> Option<String> {
 }
 
 fn session_id(name: &str) -> Option<String> {
-    crate::sys::lock(&H)
+    super::lock_sdk(&H, "eos.sessions.h")
         .sessions
         .get(name)
         .map(|s| s.id.clone())
@@ -424,7 +424,7 @@ fn edit_hosted(name: &str, f: impl FnOnce(&mut Lobby)) -> Result<(), i32> {
 }
 
 fn with_mod(h: usize, f: impl FnOnce(&mut ModObj) -> i32) -> i32 {
-    match crate::sys::lock(&H).mods.get_mut(&h) {
+    match super::lock_sdk(&H, "eos.sessions.h").mods.get_mut(&h) {
         Some(m) => f(m),
         None => INVALID_PARAMETERS,
     }
@@ -463,7 +463,7 @@ eos_fn! {
             presence,
         });
         let k = handle_key(&*m);
-        crate::sys::lock(&H).mods.insert(k, m);
+        super::lock_sdk(&H, "eos.sessions.h").mods.insert(k, m);
         unsafe { *out = k };
         SUCCESS
     };
@@ -474,7 +474,7 @@ eos_fn! {
         let Some(l) = session_id(&name).and_then(|id| lan()?.lobby(&id)) else { return NOT_FOUND; };
         let m = Box::new(ModObj { name, creating: false, edited: l, presence: false });
         let k = handle_key(&*m);
-        crate::sys::lock(&H).mods.insert(k, m);
+        super::lock_sdk(&H, "eos.sessions.h").mods.insert(k, m);
         unsafe { *out = k };
         SUCCESS
     };
@@ -532,7 +532,7 @@ eos_fn! {
     update_session(_h: usize, o: *const abi::PtrOptions, cd: usize, cb: usize) => {
         let m = (!o.is_null())
             .then(|| {
-                let h = crate::sys::lock(&H);
+                let h = super::lock_sdk(&H, "eos.sessions.h");
                 h.mods.get(&unsafe { (*o).Value }).map(|m| (m.name.clone(), m.creating, m.edited.clone(), m.presence))
             })
             .flatten();
@@ -562,7 +562,7 @@ eos_fn! {
                     trace("EOS_Sessions_UpdateSession", || {
                         format!("created {name} id={} bucket={} max={}", l.id, l.bucket, l.max_members)
                     });
-                    let mut h = crate::sys::lock(&H);
+                    let mut h = super::lock_sdk(&H, "eos.sessions.h");
                     h.ids.insert(l.id.clone());
                     h.sessions.insert(name.clone(), Session { id: l.id.clone(), presence });
                     drop(h);
@@ -580,7 +580,7 @@ eos_fn! {
     destroy_session(_h: usize, o: *const abi::PtrOptions, cd: usize, cb: usize) => {
         let Some(name) = (unsafe { ptr_text(o) }) else { return done(cb, cd, INVALID_PARAMETERS); };
         let s = {
-            let mut h = crate::sys::lock(&H);
+            let mut h = super::lock_sdk(&H, "eos.sessions.h");
             let s = h.sessions.remove(&name);
             if let Some(s) = &s {
                 h.registered.remove(&s.id);
@@ -605,7 +605,7 @@ eos_fn! {
             )
         };
         let name = name_of(name_ptr).unwrap_or_default();
-        let target = crate::sys::lock(&H).details.get(&session_handle).map(|l| (**l).clone());
+        let target = super::lock_sdk(&H, "eos.sessions.h").details.get(&session_handle).map(|l| (**l).clone());
         let (Some(lan), Some(target), false) = (lan(), target, name.is_empty()) else {
             return done(cb, cd, INVALID_PARAMETERS);
         };
@@ -613,9 +613,9 @@ eos_fn! {
         let presence = api_version >= 2
             && unsafe { std::ptr::addr_of!((*o).bPresenceEnabled).read() } != 0;
         trace("EOS_Sessions_JoinSession", || format!("{name} -> {} owner={}", target.id, target.owner));
-        crate::sys::lock(&H).ids.insert(target.id.clone());
+        super::lock_sdk(&H, "eos.sessions.h").ids.insert(target.id.clone());
         match lan.join(&target) {
-            Ok(()) => { crate::sys::lock(&H).joins.insert(target.id, (name, presence, cb, cd)); }
+            Ok(()) => { super::lock_sdk(&H, "eos.sessions.h").joins.insert(target.id, (name, presence, cb, cd)); }
             Err(e) => done(cb, cd, lobby_error(e)),
         }
     };
@@ -696,7 +696,7 @@ fn change_registration(o: *const PlayersOptions, cd: usize, cb: usize, add: bool
     let mut list = if hosting {
         registered(&l)
     } else {
-        crate::sys::lock(&H)
+        super::lock_sdk(&H, "eos.sessions.h")
             .registered
             .get(&id)
             .cloned()
@@ -726,7 +726,9 @@ fn change_registration(o: *const PlayersOptions, cd: usize, cb: usize, add: bool
     if hosting {
         let _ = edit_hosted(&name, |l| set_registered(l, &list));
     } else {
-        crate::sys::lock(&H).registered.insert(id, list);
+        super::lock_sdk(&H, "eos.sessions.h")
+            .registered
+            .insert(id, list);
     }
     crate::log!(
         "eos-lan call EOS_Sessions_{}RegisterPlayers {name}: {} asked, {} registered",
@@ -742,7 +744,8 @@ fn change_registration(o: *const PlayersOptions, cd: usize, cb: usize, add: bool
 /// A LAN invite to a session: the game hears it was received, then it is accepted once
 /// the player accepts it (as lobby invites are).
 fn receive_invite(from: peerparty_core::PeerId, connect: &str, lobby: Lobby) {
-    let (invite_id, ui_event) = crate::sys::lock(&H).record_invite(lobby.clone(), from);
+    let (invite_id, ui_event) =
+        super::lock_sdk(&H, "eos.sessions.h").record_invite(lobby.clone(), from);
     let Some(me) = lan().map(|l| l.me()) else {
         return;
     };
@@ -791,7 +794,7 @@ fn receive_invite(from: peerparty_core::PeerId, connect: &str, lobby: Lobby) {
 }
 
 fn hand_out_details(l: Lobby, out: *mut usize) -> i32 {
-    unsafe { insert_details(&mut crate::sys::lock(&H).details, l, out) }
+    unsafe { insert_details(&mut super::lock_sdk(&H, "eos.sessions.h").details, l, out) }
 }
 
 eos_fn! {
@@ -811,7 +814,7 @@ eos_fn! {
     };
     reject_invite(_h: usize, o: *const RejectInviteOptions, cd: usize, cb: usize) => {
         let id = (!o.is_null()).then(|| unsafe { text((*o).InviteId) }).flatten().unwrap_or_default();
-        let r = crate::sys::lock(&H).invites.reject(&id);
+        let r = super::lock_sdk(&H, "eos.sessions.h").invites.reject(&id);
         done(cb, cd, r);
     };
     query_invites(_h: usize, o: *const abi::PtrOptions, cd: usize, cb: usize) => {
@@ -819,13 +822,13 @@ eos_fn! {
         NotifyRegistry::complete_local_user(cb, cd, local);
     };
     invite_id_by_index(_h: usize, o: *const abi::IndexOptions, buf: *mut c_char, len: *mut i32) -> i32 => {
-        unsafe { crate::sys::lock(&H).invites.copy_id_by_index(o, buf, len) }
+        unsafe { super::lock_sdk(&H, "eos.sessions.h").invites.copy_id_by_index(o, buf, len) }
     };
     copy_by_invite(_h: usize, o: *const abi::PtrOptions, out: *mut usize) -> i32 => {
         if out.is_null() { return INVALID_PARAMETERS; }
         unsafe { *out = 0 };
         let id = unsafe { ptr_text(o) }.unwrap_or_default();
-        match crate::sys::lock(&H).invites.by_invite_id(&id) {
+        match super::lock_sdk(&H, "eos.sessions.h").invites.by_invite_id(&id) {
             Some(l) => hand_out_details(l, out),
             None => NOT_FOUND,
         }
@@ -833,7 +836,7 @@ eos_fn! {
     copy_by_ui_event(_h: usize, o: *const abi::UiEventIdOptions, out: *mut usize) -> i32 => {
         if out.is_null() || o.is_null() { return INVALID_PARAMETERS; }
         unsafe { *out = 0 };
-        match crate::sys::lock(&H).invites.by_ui_event(unsafe { (*o).UiEventId }) {
+        match super::lock_sdk(&H, "eos.sessions.h").invites.by_ui_event(unsafe { (*o).UiEventId }) {
             Some(l) => hand_out_details(l, out),
             None => NOT_FOUND,
         }
@@ -841,7 +844,7 @@ eos_fn! {
     copy_for_presence(_h: usize, _o: usize, out: *mut usize) -> i32 => {
         if out.is_null() { return INVALID_PARAMETERS; }
         unsafe { *out = 0 };
-        let id = crate::sys::lock(&H).sessions.values().find(|s| s.presence).map(|s| s.id.clone());
+        let id = super::lock_sdk(&H, "eos.sessions.h").sessions.values().find(|s| s.presence).map(|s| s.id.clone());
         match id.and_then(|id| lan()?.lobby(&id)) {
             Some(l) => hand_out_details(l, out),
             None => NOT_FOUND,
@@ -879,7 +882,7 @@ fn filter_key(f: &Filter) -> &str {
 
 eos_fn! {
     create_search(_h: usize, o: *const abi::U32Options, out: *mut usize) -> i32 => {
-        unsafe { crate::sys::lock(&H).search.create(NS, o, out) }
+        unsafe { super::lock_sdk(&H, "eos.sessions.h").search.create(NS, o, out) }
     };
     search_set_parameter(h: usize, o: *const abi::SetParameterOptions) -> i32 => {
         let Some(a) = (!o.is_null()).then(|| unsafe { AttrCopy::read((*o).Parameter, abi::VISIBILITY_PUBLIC) }).flatten() else {
@@ -897,10 +900,10 @@ eos_fn! {
             "minslotsavailable" => Filter::MinSlots(as_int(&a.value)),
             "nonemptyonly" => Filter::MinMembers(1),
             // Every session has its host in it.
-            "emptyonly" => return crate::sys::lock(&H).search.with_mut(h, |_| SUCCESS),
+            "emptyonly" => return super::lock_sdk(&H, "eos.sessions.h").search.with_mut(h, |_| SUCCESS),
             _ => Filter::Attr { key: a.key.clone(), op, value: a.value },
         };
-        crate::sys::lock(&H).search.with_mut(h, |s| {
+        super::lock_sdk(&H, "eos.sessions.h").search.with_mut(h, |s| {
             let k = filter_key(&filter).to_string();
             s.query.filters.retain(|f| !filter_key(f).eq_ignore_ascii_case(&k));
             s.query.filters.push(filter);
@@ -911,35 +914,35 @@ eos_fn! {
         let Some(k) = (!o.is_null()).then(|| unsafe { text((*o).Key) }).flatten() else {
             return INVALID_PARAMETERS;
         };
-        crate::sys::lock(&H).search.with_mut(h, |s| {
+        super::lock_sdk(&H, "eos.sessions.h").search.with_mut(h, |s| {
             s.query.filters.retain(|f| !filter_key(f).eq_ignore_ascii_case(&k));
             SUCCESS
         })
     };
     search_set_id(h: usize, o: *const abi::PtrOptions) -> i32 => {
-        crate::sys::lock(&H).search.set_id(h, unsafe { ptr_text(o) })
+        super::lock_sdk(&H, "eos.sessions.h").search.set_id(h, unsafe { ptr_text(o) })
     };
     search_set_target(h: usize, o: *const abi::PtrOptions) -> i32 => {
-        unsafe { crate::sys::lock(&H).search.set_target(h, o) }
+        unsafe { super::lock_sdk(&H, "eos.sessions.h").search.set_target(h, o) }
     };
     search_set_max(h: usize, o: *const abi::U32Options) -> i32 => {
         if o.is_null() { return INVALID_PARAMETERS; }
         let n = unsafe { (*o).Value };
-        crate::sys::lock(&H).search.with_mut(h, |s| { s.query.max_results = n.clamp(1, 200); SUCCESS })
+        super::lock_sdk(&H, "eos.sessions.h").search.with_mut(h, |s| { s.query.max_results = n.clamp(1, 200); SUCCESS })
     };
     search_find(h: usize, _o: usize, cd: usize, cb: usize) => {
-        let query = crate::sys::lock(&H).search.searches.get(&h).map(|s| s.query.clone());
+        let query = super::lock_sdk(&H, "eos.sessions.h").search.searches.get(&h).map(|s| s.query.clone());
         let Some(query) = query else { return done(cb, cd, INVALID_PARAMETERS); };
         let Some(lan) = lan() else { return done(cb, cd, NO_CONNECTION); };
         // A search for one session or player that finds nothing is NotFound.
         let specific = query.lobby_id.is_some() || query.member.is_some();
         let search = lan.search(query);
-        crate::sys::lock(&H).search.finds.insert(search, (h, cb, cd, specific));
+        super::lock_sdk(&H, "eos.sessions.h").search.finds.insert(search, (h, cb, cd, specific));
     };
     search_copy(h: usize, o: *const abi::U32Options, out: *mut usize) -> i32 => {
         if out.is_null() || o.is_null() { return INVALID_PARAMETERS; }
         unsafe { *out = 0 };
-        let mut hs = crate::sys::lock(&H);
+        let mut hs = super::lock_sdk(&H, "eos.sessions.h");
         match unsafe { hs.search.get_result(h, o, NOT_FOUND) } {
             Ok(l) => unsafe { insert_details(&mut hs.details, l, out) },
             Err(code) => code,
@@ -950,7 +953,7 @@ eos_fn! {
 // ---- details & active sessions ----
 
 fn with_details<R>(h: usize, missing: R, f: impl FnOnce(&Lobby) -> R) -> R {
-    match crate::sys::lock(&H).details.get(&h) {
+    match super::lock_sdk(&H, "eos.sessions.h").details.get(&h) {
         Some(l) => f(l),
         None => missing,
     }
@@ -1030,7 +1033,7 @@ fn hand_out_attr(a: &Attr) -> usize {
 }
 
 fn active(h: usize) -> Option<(String, Lobby)> {
-    let name = crate::sys::lock(&H)
+    let name = super::lock_sdk(&H, "eos.sessions.h")
         .actives
         .get(&h)
         .map(|n| (**n).clone())?;
@@ -1039,7 +1042,7 @@ fn active(h: usize) -> Option<(String, Lobby)> {
 }
 
 fn players_of(l: &Lobby) -> Vec<peerparty_core::PeerId> {
-    crate::sys::lock(&H)
+    super::lock_sdk(&H, "eos.sessions.h")
         .registered
         .get(&l.id)
         .cloned()
@@ -1047,8 +1050,8 @@ fn players_of(l: &Lobby) -> Vec<peerparty_core::PeerId> {
 }
 
 eos_count_fn! {
-    invite_count(_h, _o) -> u32 => crate::sys::lock(&H).invites.count();
-    search_count(h, _o) -> u32 => crate::sys::lock(&H).search.count(h);
+    invite_count(_h, _o) -> u32 => super::lock_sdk(&H, "eos.sessions.h").invites.count();
+    search_count(h, _o) -> u32 => super::lock_sdk(&H, "eos.sessions.h").search.count(h);
     details_attr_count(h, _o) -> u32 => with_details(h, 0, |l| visible(l).len() as u32);
     active_player_count(h, _o) -> u32 => active(h).map_or(0, |(_, l)| players_of(&l).len() as u32);
 }
@@ -1087,7 +1090,7 @@ eos_fn! {
         if session_id(&name).is_none() { return NOT_FOUND; }
         let a = Box::new(name);
         let k = handle_key(&*a);
-        crate::sys::lock(&H).actives.insert(k, a);
+        super::lock_sdk(&H, "eos.sessions.h").actives.insert(k, a);
         unsafe { *out = k };
         SUCCESS
     };
@@ -1125,10 +1128,10 @@ eos_fn! {
 
 eos_release! {
     free(p) => release(p);
-    mod_release(h) => { crate::sys::lock(&H).mods.remove(&h); };
-    search_release(h) => { crate::sys::lock(&H).search.release(h); };
-    details_release(h) => { crate::sys::lock(&H).details.remove(&h); };
-    active_release(h) => { crate::sys::lock(&H).actives.remove(&h); };
+    mod_release(h) => { super::lock_sdk(&H, "eos.sessions.h").mods.remove(&h); };
+    search_release(h) => { super::lock_sdk(&H, "eos.sessions.h").search.release(h); };
+    details_release(h) => { super::lock_sdk(&H, "eos.sessions.h").details.remove(&h); };
+    active_release(h) => { super::lock_sdk(&H, "eos.sessions.h").actives.remove(&h); };
 }
 
 // ---- notifications ----
@@ -1146,12 +1149,15 @@ eos_notify_pair! {
 pub fn on_event(_lan: &Lan, ev: &Event) {
     match ev {
         Event::SearchDone { search, results } => {
-            let found = crate::sys::lock(&H).search.finds.remove(search);
+            let found = super::lock_sdk(&H, "eos.sessions.h")
+                .search
+                .finds
+                .remove(search);
             let Some((handle, cb, cd, specific)) = found else {
                 return;
             };
             {
-                let mut h = crate::sys::lock(&H);
+                let mut h = super::lock_sdk(&H, "eos.sessions.h");
                 for l in results {
                     h.ids.insert(l.id.clone());
                 }
@@ -1174,7 +1180,9 @@ pub fn on_event(_lan: &Lan, ev: &Event) {
             unsafe { call(cb, &info) };
         }
         Event::JoinDone { lobby, result } => {
-            let Some((name, presence, cb, cd)) = crate::sys::lock(&H).joins.remove(lobby) else {
+            let Some((name, presence, cb, cd)) =
+                super::lock_sdk(&H, "eos.sessions.h").joins.remove(lobby)
+            else {
                 return;
             };
             trace("EOS_Sessions_JoinSession(done)", || {
@@ -1182,7 +1190,7 @@ pub fn on_event(_lan: &Lan, ev: &Event) {
             });
             let code = match result {
                 JoinResult::Ok => {
-                    crate::sys::lock(&H).sessions.insert(
+                    super::lock_sdk(&H, "eos.sessions.h").sessions.insert(
                         name,
                         Session {
                             id: lobby.clone(),
@@ -1210,7 +1218,7 @@ pub fn on_event(_lan: &Lan, ev: &Event) {
             ..
         } => {
             // The host ended it: the session is gone here too.
-            let mut h = crate::sys::lock(&H);
+            let mut h = super::lock_sdk(&H, "eos.sessions.h");
             h.sessions.retain(|_, s| s.id != *lobby);
             h.registered.remove(lobby);
         }
@@ -1264,7 +1272,9 @@ mod tests {
             presence: false,
         });
         let mh = handle_key(&*m);
-        crate::sys::lock(&H).mods.insert(mh, m);
+        crate::eos::lock_sdk(&H, "eos.sessions.h")
+            .mods
+            .insert(mh, m);
         let opts = abi::KeyOptions {
             ApiVersion: 1,
             Key: c"PEERPARTY:state".as_ptr(),
@@ -1274,7 +1284,11 @@ mod tests {
             INVALID_PARAMETERS
         );
         assert_eq!(
-            hidden(&crate::sys::lock(&H).mods[&mh].edited, KEY_STATE).as_deref(),
+            hidden(
+                &crate::eos::lock_sdk(&H, "eos.sessions.h").mods[&mh].edited,
+                KEY_STATE
+            )
+            .as_deref(),
             Some("4")
         );
         unsafe { mod_release(mh) };
@@ -1286,12 +1300,17 @@ mod tests {
         });
         let sh = handle_key(&*s);
         {
-            let mut h = crate::sys::lock(&H);
+            let mut h = crate::eos::lock_sdk(&H, "eos.sessions.h");
             h.search.searches.insert(sh, s);
             h.search.finds.insert(99_999, (sh, 1, 2, false));
         }
         unsafe { search_release(sh) };
-        assert!(!crate::sys::lock(&H).search.finds.contains_key(&99_999));
+        assert!(
+            !crate::eos::lock_sdk(&H, "eos.sessions.h")
+                .search
+                .finds
+                .contains_key(&99_999)
+        );
     }
 
     #[test]
@@ -1366,7 +1385,7 @@ mod tests {
             SUCCESS
         );
         {
-            let h = crate::sys::lock(&H);
+            let h = crate::eos::lock_sdk(&H, "eos.sessions.h");
             let m = &h.mods[&mh];
             assert_eq!(m.name, "SessV1");
             assert_eq!(m.edited.bucket, "bkt");
@@ -1388,7 +1407,7 @@ mod tests {
         };
         assert_eq!(unsafe { create_modification(0, &v3, &mut mh) }, SUCCESS);
         {
-            let h = crate::sys::lock(&H);
+            let h = crate::eos::lock_sdk(&H, "eos.sessions.h");
             let m = &h.mods[&mh];
             assert!(m.presence);
             assert_eq!(m.edited.id, "custom-sid");
@@ -1561,7 +1580,7 @@ mod tests {
         );
 
         {
-            let h = crate::sys::lock(&H);
+            let h = crate::eos::lock_sdk(&H, "eos.sessions.h");
             let l = &h.mods[&mh].edited;
             assert_eq!(l.bucket, "new-bkt");
             assert_eq!(l.max_members, 1);
@@ -1603,7 +1622,9 @@ mod tests {
             SUCCESS
         );
         assert_eq!(
-            crate::sys::lock(&H).search.searches[&sh].query.max_results,
+            crate::eos::lock_sdk(&H, "eos.sessions.h").search.searches[&sh]
+                .query
+                .max_results,
             1
         );
         assert_eq!(
@@ -1619,7 +1640,9 @@ mod tests {
             SUCCESS
         );
         assert_eq!(
-            crate::sys::lock(&H).search.searches[&sh].query.max_results,
+            crate::eos::lock_sdk(&H, "eos.sessions.h").search.searches[&sh]
+                .query
+                .max_results,
             200
         );
 
@@ -1662,7 +1685,7 @@ mod tests {
             SUCCESS
         );
         assert_eq!(
-            crate::sys::lock(&H).search.searches[&sh]
+            crate::eos::lock_sdk(&H, "eos.sessions.h").search.searches[&sh]
                 .query
                 .filters
                 .len(),
@@ -1682,7 +1705,7 @@ mod tests {
             SUCCESS
         );
         assert!(
-            crate::sys::lock(&H).search.searches[&sh]
+            crate::eos::lock_sdk(&H, "eos.sessions.h").search.searches[&sh]
                 .query
                 .filters
                 .is_empty()

@@ -173,7 +173,7 @@ pub(crate) fn lobby_voice_for(lobby: &str, options: usize) {
     if !STATE.lobby_voice.swap(true, Ordering::Relaxed) {
         log_once("lobby voice rooms on");
     }
-    let mut w = crate::sys::lock(&STATE.lobby_wishes);
+    let mut w = super::lock_sdk(&STATE.lobby_wishes, "eos.rtc.lobby_wishes");
     if w.len() < 256 || w.contains_key(lobby) {
         w.insert(lobby.to_string(), RoomWish::of(options));
     }
@@ -786,7 +786,7 @@ fn device_by_index(o: *const IndexOptions, output: bool) -> usize {
     else {
         return 0;
     };
-    let mut kept = crate::sys::lock(&STATE.kept);
+    let mut kept = super::lock_sdk(&STATE.kept, "eos.rtc.kept");
     *kept
         .entry((output, e.id.clone(), e.name.clone(), default))
         .or_insert_with(|| {
@@ -1095,7 +1095,7 @@ crate::sys::ffi::ffi_fn! {
             return lobby_done(cb, cd, NOT_FOUND, &lobby);
         }
         lobby_voice_for(&lobby, o.LocalRTCOptions);
-        crate::sys::lock(&STATE.lobby_rooms).remove(&lobby);
+        super::lock_sdk(&STATE.lobby_rooms, "eos.rtc.lobby_rooms").remove(&lobby);
         // Now, not when the tick's throttle next lets it: the game hears it's in.
         sync_lobby_rooms_now();
         lobby_done(cb, cd, SUCCESS, &lobby);
@@ -1111,7 +1111,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(lan) = lan() else { return lobby_done(cb, cd, NOT_FOUND, &lobby) };
         let left = voice::leave(lan, &key(&lobby_room(&lobby)));
         if left {
-            crate::sys::lock(&STATE.lobby_rooms).insert(lobby.clone(), false);
+            super::lock_sdk(&STATE.lobby_rooms, "eos.rtc.lobby_rooms").insert(lobby.clone(), false);
             fire_lobby_room(&lobby, false);
         }
         lobby_done(cb, cd, if left { SUCCESS } else { NOT_FOUND }, &lobby);
@@ -1147,7 +1147,7 @@ fn fire_lobby_room(lobby: &str, connected: bool) {
 fn sync_lobby_rooms() {
     // Every tick: looked at four times a second at most.
     {
-        let mut last = crate::sys::lock(&STATE.last_sync);
+        let mut last = super::lock_sdk(&STATE.last_sync, "eos.rtc.last");
         if last.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(250)) {
             return;
         }
@@ -1167,7 +1167,7 @@ fn sync_lobby_rooms_now() {
         .collect();
     let mut changes = Vec::new();
     {
-        let mut rooms = crate::sys::lock(&STATE.lobby_rooms);
+        let mut rooms = super::lock_sdk(&STATE.lobby_rooms, "eos.rtc.lobby_rooms");
         for l in &lobbies {
             if !rooms.contains_key(l) {
                 rooms.insert(l.clone(), true);
@@ -1188,7 +1188,7 @@ fn sync_lobby_rooms_now() {
     for (l, join) in changes {
         let room = key(&lobby_room(&l));
         if join {
-            let wish = crate::sys::lock(&STATE.lobby_wishes)
+            let wish = super::lock_sdk(&STATE.lobby_wishes, "eos.rtc.lobby_wishes")
                 .get(&l)
                 .copied()
                 .unwrap_or_default();
@@ -1197,7 +1197,7 @@ fn sync_lobby_rooms_now() {
                 voice::set_sending(&room, false);
             }
         } else {
-            crate::sys::lock(&STATE.lobby_wishes).remove(&l);
+            super::lock_sdk(&STATE.lobby_wishes, "eos.rtc.lobby_wishes").remove(&l);
             voice::leave(lan, &room);
         }
         fire_lobby_room(&l, join);

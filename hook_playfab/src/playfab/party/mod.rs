@@ -30,7 +30,6 @@ mod state;
 mod tests;
 pub mod xbl;
 
-use peerparty_core::sync::Mutex;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::{CString, c_char};
 use std::sync::LazyLock;
@@ -586,7 +585,9 @@ impl State {
 // Only plain data and handles; raw pointers are kept as usize.
 unsafe impl Send for State {}
 
-static STATE: LazyLock<Mutex<State>> = LazyLock::new(Mutex::default);
+static STATE: LazyLock<peerparty_core::sync::traced::Mutex<State>> = LazyLock::new(|| {
+    peerparty_core::sync::traced::Mutex::new("playfab.party.state", Default::default())
+});
 static NEXT_HANDLE: AtomicUsize = AtomicUsize::new(0x5041_0000);
 static LOADED: AtomicBool = AtomicBool::new(false);
 const PARTY_HANDLE: usize = 0x5041_7254;

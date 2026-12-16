@@ -48,7 +48,7 @@ pub(super) fn hook_kbm() -> usize {
     };
     let mut n = 0;
     if let Some(a) = proc_addr(m, c"GetAsyncKeyState".as_ptr().cast()) {
-        n += arm_once(
+        n += arm_detour(
             &GLOBALS.detours.kbm.async_key,
             a,
             async_key_state as GetAsyncKeyStateFn,
@@ -56,7 +56,7 @@ pub(super) fn hook_kbm() -> usize {
         );
     }
     if let Some(a) = proc_addr(m, c"GetKeyState".as_ptr().cast()) {
-        n += arm_once(
+        n += arm_detour(
             &GLOBALS.detours.kbm.key_state,
             a,
             key_state as GetKeyStateFn,
@@ -64,7 +64,7 @@ pub(super) fn hook_kbm() -> usize {
         );
     }
     if let Some(a) = proc_addr(m, c"GetKeyboardState".as_ptr().cast()) {
-        n += arm_once(
+        n += arm_detour(
             &GLOBALS.detours.kbm.keyboard_state,
             a,
             keyboard_state as GetKeyboardStateFn,
@@ -72,7 +72,7 @@ pub(super) fn hook_kbm() -> usize {
         );
     }
     if let Some(a) = proc_addr(m, c"GetCursorPos".as_ptr().cast()) {
-        n += arm_once(
+        n += arm_detour(
             &GLOBALS.detours.kbm.cursor_pos,
             a,
             cursor_pos as GetCursorPosFn,
@@ -241,13 +241,13 @@ crate::sys::ffi::ffi_fn! {
                 if suppress_key_state_hotkey(vkey, real_shift_down) {
                     return 0;
                 }
-                GLOBALS.detours.kbm.async_key.get().map_or(0, |h| unsafe { h.call(vkey) })
+                GLOBALS.detours.kbm.async_key.call_or(0, |h| unsafe { h.call(vkey) })
             }
             KbmPolicy::BlockAll => {
                 if shm::attached() || suppress_key_state_hotkey(vkey, real_shift_down) {
                     0
                 } else {
-                    let answer = GLOBALS.detours.kbm.async_key.get().map_or(0, |h| unsafe { h.call(vkey) });
+                    let answer = GLOBALS.detours.kbm.async_key.call_or(0, |h| unsafe { h.call(vkey) });
                     note_key_answer(0, vkey, answer);
                     answer
                 }
@@ -294,13 +294,13 @@ crate::sys::ffi::ffi_fn! {
                 if suppress_key_state_hotkey(vkey, real_shift_down) {
                     return 0;
                 }
-                GLOBALS.detours.kbm.key_state.get().map_or(0, |h| unsafe { h.call(vkey) })
+                GLOBALS.detours.kbm.key_state.call_or(0, |h| unsafe { h.call(vkey) })
             }
             KbmPolicy::BlockAll => {
                 if shm::attached() || suppress_key_state_hotkey(vkey, real_shift_down) {
                     toggle_of(vkey)
                 } else {
-                    let answer = GLOBALS.detours.kbm.key_state.get().map_or(0, |h| unsafe { h.call(vkey) });
+                    let answer = GLOBALS.detours.kbm.key_state.call_or(0, |h| unsafe { h.call(vkey) });
                     note_key_answer(1, vkey, answer);
                     answer
                 }
@@ -351,7 +351,7 @@ crate::sys::ffi::ffi_fn! {
         }
         match policy() {
             Policy::PassThrough => {
-                let rc = GLOBALS.detours.kbm.keyboard_state.get().map_or(0, |h| unsafe { h.call(out) });
+                let rc = GLOBALS.detours.kbm.keyboard_state.call_or(0, |h| unsafe { h.call(out) });
                 if rc != 0 {
                     mask_keyboard_state_hotkeys(unsafe { std::slice::from_raw_parts_mut(out, 256) }, real_shift_down);
                 }
@@ -365,7 +365,7 @@ crate::sys::ffi::ffi_fn! {
                     }
                     1
                 } else {
-                    let rc = GLOBALS.detours.kbm.keyboard_state.get().map_or(0, |h| unsafe { h.call(out) });
+                    let rc = GLOBALS.detours.kbm.keyboard_state.call_or(0, |h| unsafe { h.call(out) });
                     if rc != 0 {
                         let buf = unsafe { std::slice::from_raw_parts_mut(out, 256) };
                         mask_keyboard_state_hotkeys(buf, real_shift_down);
@@ -450,7 +450,7 @@ crate::sys::ffi::ffi_fn! {
             }
             return 1;
         }
-        let rc = GLOBALS.detours.kbm.cursor_pos.get().map_or(0, |h| unsafe { h.call(pt) });
+        let rc = GLOBALS.detours.kbm.cursor_pos.call_or(0, |h| unsafe { h.call(pt) });
         if block_all && rc != 0 && !pt.is_null() {
             let at = unsafe { *pt };
             note_cursor_answer(at.x, at.y);

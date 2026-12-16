@@ -440,8 +440,8 @@ crate::sys::ffi::ffi_fn! {
 /// transfer is still running (the SDK allows it), and may hand back one it never got.
 /// The transfer keeps its own share of the request, and a handle not in here is no
 /// request at all.
-static REQUESTS: peerparty_core::sync::Mutex<Vec<std::sync::Arc<Request>>> =
-    peerparty_core::sync::Mutex::new(Vec::new());
+static REQUESTS: peerparty_core::sync::traced::Mutex<Vec<std::sync::Arc<Request>>> =
+    peerparty_core::sync::traced::Mutex::new("eos.storage.requests", Vec::new());
 
 fn new_request(filename: &str) -> std::sync::Arc<Request> {
     let r = std::sync::Arc::new(Request {
@@ -449,7 +449,7 @@ fn new_request(filename: &str) -> std::sync::Arc<Request> {
         done: AtomicBool::new(false),
         canceled: AtomicBool::new(false),
     });
-    crate::sys::lock(&REQUESTS).push(r.clone());
+    super::lock_sdk(&REQUESTS, "eos.storage.requests").push(r.clone());
     r
 }
 
@@ -458,7 +458,7 @@ fn handle_of(r: &std::sync::Arc<Request>) -> usize {
 }
 
 fn request(h: usize) -> Option<std::sync::Arc<Request>> {
-    crate::sys::lock(&REQUESTS)
+    super::lock_sdk(&REQUESTS, "eos.storage.requests")
         .iter()
         .find(|r| handle_of(r) == h)
         .cloned()
@@ -701,7 +701,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn request_release(h: usize) {
-        crate::sys::lock(&REQUESTS).retain(|r| handle_of(r) != h);
+        super::lock_sdk(&REQUESTS, "eos.storage.requests").retain(|r| handle_of(r) != h);
     }
 }
 

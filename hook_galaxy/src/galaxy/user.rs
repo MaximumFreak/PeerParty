@@ -16,7 +16,7 @@ vmethod! {
     fn register(this: usize, kind: u32, listener: usize) {
         if listener != 0 {
             listener_live(listener);
-            let mut st = crate::sys::lock(&S);
+            let mut st = crate::galaxy::lock_sdk(&S, "galaxy.s");
             let v = st.listeners.entry(kind).or_default();
             if !v.contains(&listener) {
                 v.push(listener);
@@ -33,7 +33,7 @@ vmethod! {
         // Global or specific (a call's listener being cancelled): either way no
         // queued call reaches it now, unless it is still registered for another type.
         {
-            let mut st = crate::sys::lock(&S);
+            let mut st = crate::galaxy::lock_sdk(&S, "galaxy.s");
             if let Some(v) = st.listeners.get_mut(&kind) {
                 v.retain(|l| *l != listener);
             }
@@ -200,7 +200,7 @@ pub(super) fn user_data_of(user: Gid) -> Vec<(String, String)> {
     if id != 0 && id != my_id() {
         return Vec::new();
     }
-    crate::sys::lock(&S)
+    crate::galaxy::lock_sdk(&S, "galaxy.s")
         .user_data
         .iter()
         .map(|(k, v)| (k.clone(), v.clone()))
@@ -255,7 +255,7 @@ vmethod! {
 vmethod! {
     fn set_user_data(_this: usize, key: *const c_char, value: *const c_char, listener: usize) {
         ours();
-        crate::sys::lock(&S).user_data.insert(s(key), s(value));
+        crate::galaxy::lock_sdk(&S, "galaxy.s").user_data.insert(s(key), s(value));
         user_data_updated(0, listener);
     }
 }
@@ -275,7 +275,7 @@ vmethod! {
 vmethod! {
     fn delete_user_data(_this: usize, key: *const c_char, listener: usize) {
         ours();
-        crate::sys::lock(&S).user_data.remove(&s(key));
+        crate::galaxy::lock_sdk(&S, "galaxy.s").user_data.remove(&s(key));
         user_data_updated(0, listener);
     }
 }
