@@ -131,20 +131,40 @@ fn start(ip: Ipv4Addr) {
     });
 }
 
-/// This PC's address on the LAN (the one its route out uses), for STUN's answers.
+fn resolve_lan_address(
+    own_vip: Option<Ipv4Addr>,
+    loopback: bool,
+    probe: impl FnOnce() -> Ipv4Addr,
+) -> Ipv4Addr {
+    if let Some(vip) = own_vip {
+        return vip;
+    }
+    if loopback {
+        return Ipv4Addr::LOCALHOST;
+    }
+    probe()
+}
+
+/// This PC's address on the LAN (or its virtual LAN IP in split-screen), for STUN's answers.
 pub fn lan_address() -> Ipv4Addr {
-    *state().lan_addr.get_or_init(|| {
-        // Connecting a UDP socket sends nothing; it only picks the route and source.
-        let found = UdpSocket::bind("0.0.0.0:0")
-            .and_then(|s| s.connect("192.0.2.1:9").map(|_| s))
-            .and_then(|s| s.local_addr())
-            .ok()
-            .and_then(|a| match a.ip() {
-                std::net::IpAddr::V4(v4) if !v4.is_unspecified() => Some(v4),
-                _ => None,
-            });
-        found.unwrap_or(Ipv4Addr::LOCALHOST)
-    })
+    resolve_lan_address(
+        crate::net::vlan::own_virtual_ip(),
+        peerparty_base::loopback_only(),
+        || {
+            *state().lan_addr.get_or_init(|| {
+                // Connecting a UDP socket sends nothing; it only picks the route and source.
+                let found = UdpSocket::bind("0.0.0.0:0")
+                    .and_then(|s| s.connect("192.0.2.1:9").map(|_| s))
+                    .and_then(|s| s.local_addr())
+                    .ok()
+                    .and_then(|a| match a.ip() {
+                        std::net::IpAddr::V4(v4) if !v4.is_unspecified() => Some(v4),
+                        _ => None,
+                    });
+                found.unwrap_or(Ipv4Addr::LOCALHOST)
+            })
+        },
+    )
 }
 
 /// Bytes as hex, for the log.
@@ -163,5 +183,21 @@ mod tests {
         assert!(is_host("TITLE-PC-LOBBY.PROD.DEMONWARE.NET."));
         assert!(!is_host("demonware.net.example.com"));
         assert!(!is_host("example.com"));
+    }
+
+    #[test]
+    fn lan_address_prefers_virtual_ip_then_loopback_then_probe() {
+        let vip = Ipv4Addr::new(10, 240, 0, 2);
+        let probed = Ipv4Addr::new(192, 168, 1, 50);
+
+        assert_eq!(
+            resolve_lan_address(Some(vip), true, || panic!("probe should be skipped")),
+            vip
+        );
+        assert_eq!(
+            resolve_lan_address(None, true, || panic!("probe should be skipped")),
+            Ipv4Addr::LOCALHOST
+        );
+        assert_eq!(resolve_lan_address(None, false, || probed), probed);
     }
 }

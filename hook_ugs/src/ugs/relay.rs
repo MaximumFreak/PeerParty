@@ -827,6 +827,17 @@ fn join_code(body: &Json) -> Reply {
     (200, out.to_string())
 }
 
+fn resolve_join_ip(
+    is_me: bool,
+    vlan_ip: Option<Ipv4Addr>,
+    game_addr: Option<IpAddr>,
+) -> Option<IpAddr> {
+    if is_me {
+        return Some(Ipv4Addr::LOCALHOST.into());
+    }
+    vlan_ip.map(IpAddr::V4).or(game_addr)
+}
+
 fn join(body: &Json) -> Reply {
     let Some(lan) = net::lan() else {
         return err(503, 15010, "No Suitable Relay", "no LAN");
@@ -861,13 +872,19 @@ fn join(body: &Json) -> Reply {
             "no copy on the LAN has this join code",
         );
     };
-    let ip: IpAddr = if l.owner == lan.me() {
-        Ipv4Addr::LOCALHOST.into()
+    let is_me = l.owner == lan.me();
+    let vlan_ip = if !is_me && crate::net::vlan::active() {
+        crate::net::vlan::vlan_ip_for_peer(l.owner)
     } else {
-        match lan.game_address(l.owner) {
-            Some(ip) => ip,
-            None => return err(404, 15009, "Join Code Not Found", "the code's host left"),
-        }
+        None
+    };
+    let game_addr = if is_me {
+        None
+    } else {
+        lan.game_address(l.owner)
+    };
+    let Some(ip) = resolve_join_ip(is_me, vlan_ip, game_addr) else {
+        return err(404, 15009, "Join Code Not Found", "the code's host left");
     };
     let attr = |k: &str| l.attr(k).map(|a| a.value.text()).unwrap_or_default();
     let port: u16 = attr("port").parse().unwrap_or(0);
@@ -1555,5 +1572,22 @@ mod tests {
             .0,
             400
         );
+    }
+
+    #[test]
+    fn join_ip_prefers_virtual_lan_ip_for_remote_peers() {
+        let vip = Ipv4Addr::new(10, 240, 0, 3);
+        let lan_ip = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 30));
+
+        assert_eq!(
+            resolve_join_ip(true, Some(vip), Some(lan_ip)),
+            Some(IpAddr::V4(Ipv4Addr::LOCALHOST))
+        );
+        assert_eq!(
+            resolve_join_ip(false, Some(vip), Some(lan_ip)),
+            Some(IpAddr::V4(vip))
+        );
+        assert_eq!(resolve_join_ip(false, None, Some(lan_ip)), Some(lan_ip));
+        assert_eq!(resolve_join_ip(false, None, None), None);
     }
 }
