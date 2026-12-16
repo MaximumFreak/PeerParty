@@ -1,7 +1,7 @@
 //! Consolidated process-global state for `Windows.Gaming.Input` hooks, controller
 //! learning, axis rest tracking, weak-ref metadata caching, and routing tables.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use crate::sys::detour::DetourSlot;
 use peerparty_base::seqlock::SeqLock;
@@ -65,18 +65,128 @@ impl WgiDetours {
     }
 }
 
+/// Packed atomic coordination state for the `peerparty-wgi` background probe thread:
+/// - bit 0: `BUSY` — a background probe thread is currently running
+/// - bit 1: `SETTLED` — WGI statics are armed and the settle window completed with no pads
+/// - bits 2..64: monotonic `device_epoch` incremented on `devices_changed()`
+///
+/// Packing all three into one `AtomicU64` lets `DoneStaticsSettled` set `SETTLED` and
+/// clear `BUSY` in a single compare-and-exchange guarded by `device_epoch`, eliminating
+/// the race where a concurrent `devices_changed()` could be clobbered or dropped between
+/// separate `device_epoch`, `settled`, and `busy` atomics.
+pub(super) struct PollState(AtomicU64);
+
+impl PollState {
+    const BUSY: u64 = 1 << 0;
+    const SETTLED: u64 = 1 << 1;
+    const EPOCH_SHIFT: u32 = 2;
+    const EPOCH_STEP: u64 = 1 << Self::EPOCH_SHIFT;
+
+    pub(super) const fn new() -> Self {
+        Self(AtomicU64::new(0))
+    }
+
+    pub(super) fn epoch(&self) -> u64 {
+        self.0.load(Ordering::Acquire) >> Self::EPOCH_SHIFT
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_busy(&self) -> bool {
+        self.0.load(Ordering::Acquire) & Self::BUSY != 0
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_settled(&self) -> bool {
+        self.0.load(Ordering::Acquire) & Self::SETTLED != 0
+    }
+
+    /// Atomically advances `device_epoch` and clears `SETTLED`, leaving `BUSY` intact.
+    pub(super) fn mark_devices_changed(&self) {
+        let mut cur = self.0.load(Ordering::Acquire);
+        loop {
+            let next = (cur & !Self::SETTLED).wrapping_add(Self::EPOCH_STEP);
+            match self
+                .0
+                .compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => return,
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+
+    /// Atomically claims `BUSY` if `should_spawn(settled)` is true and no worker is active,
+    /// returning the current `device_epoch` for the new worker pass.
+    pub(super) fn try_begin_install(&self, should_spawn: impl Fn(bool) -> bool) -> Option<u64> {
+        let mut cur = self.0.load(Ordering::Acquire);
+        loop {
+            let busy = cur & Self::BUSY != 0;
+            let settled = cur & Self::SETTLED != 0;
+            if busy || !should_spawn(settled) {
+                return None;
+            }
+            let next = cur | Self::BUSY;
+            match self
+                .0
+                .compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => return Some(cur >> Self::EPOCH_SHIFT),
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+
+    /// Atomically marks `SETTLED` and clears `BUSY` if `device_epoch` still equals
+    /// `expected_epoch`. If `devices_changed()` bumped the epoch concurrently, leaves
+    /// `BUSY` held and `SETTLED` false and returns `Err(current_epoch)` so the worker
+    /// continues probing the new epoch.
+    pub(super) fn try_finish_settled(&self, expected_epoch: u64) -> Result<(), u64> {
+        let mut cur = self.0.load(Ordering::Acquire);
+        loop {
+            let cur_epoch = cur >> Self::EPOCH_SHIFT;
+            if cur_epoch != expected_epoch {
+                return Err(cur_epoch);
+            }
+            let next = (cur & !Self::BUSY) | Self::SETTLED;
+            match self
+                .0
+                .compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => return Ok(()),
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+
+    /// Clears `BUSY` while preserving `SETTLED` and `device_epoch`.
+    pub(super) fn clear_busy(&self) {
+        self.0.fetch_and(!Self::BUSY, Ordering::AcqRel);
+    }
+
+    /// Resets session fields (`SETTLED` and `device_epoch`) for test isolation while
+    /// preserving `BUSY` (process-lifetime worker state).
+    #[cfg(test)]
+    pub(super) fn reset_session(&self) {
+        let mut cur = self.0.load(Ordering::Acquire);
+        loop {
+            let next = cur & Self::BUSY;
+            match self
+                .0
+                .compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => return,
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+}
+
 pub(super) struct WgiCounters {
     /// Which of the hooks are in (a slot taken whose hook couldn't be switched on isn't).
     pub(super) enabled: AtomicU32,
     pub(super) tried: AtomicU32,
     pub(super) reads: AtomicU32,
-    pub(super) busy: AtomicBool,
-    /// Set once WGI statics are armed and the startup settle window completed with no pads;
-    /// cleared by `devices_changed()` so hot-plugs trigger a fresh probe pass.
-    pub(super) settled: AtomicBool,
-    /// Incremented on `devices_changed()` so an in-flight settle pass doesn't mark settled
-    /// across a concurrent controller arrival.
-    pub(super) device_epoch: AtomicU32,
+    pub(super) poll: PollState,
 }
 
 impl WgiCounters {
@@ -85,9 +195,7 @@ impl WgiCounters {
             enabled: AtomicU32::new(0),
             tried: AtomicU32::new(0),
             reads: AtomicU32::new(0),
-            busy: AtomicBool::new(false),
-            settled: AtomicBool::new(false),
-            device_epoch: AtomicU32::new(0),
+            poll: PollState::new(),
         }
     }
 }
@@ -404,8 +512,7 @@ impl WgiState {
         self.raw_meta.clear(release);
         self.counters.tried.store(0, Ordering::Relaxed);
         self.counters.reads.store(0, Ordering::Relaxed);
-        self.counters.settled.store(false, Ordering::Relaxed);
-        self.counters.device_epoch.store(0, Ordering::Relaxed);
+        self.counters.poll.reset_session();
     }
 }
 
@@ -442,8 +549,7 @@ pub fn devices_changed() {
     STATE.rest.lock().clear();
     STATE.raw_meta.clear(release);
     STATE.counters.tried.store(0, Ordering::Relaxed);
-    STATE.counters.device_epoch.fetch_add(1, Ordering::AcqRel);
-    STATE.counters.settled.store(false, Ordering::Release);
+    STATE.counters.poll.mark_devices_changed();
 }
 
 /// Port `port`'s controller as a gamepad reads it now: a real XInput pad read in this

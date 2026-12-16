@@ -14,8 +14,8 @@ use super::hooks::{
 };
 use super::raw_controller::hid_key_from_non_roamable;
 use super::state::{
-    LEARNER_DISAGREES, Learner, RawMeta, RawMetaCache, Rest, STATE, WgiState, both, held_axis,
-    stamp, the_one,
+    LEARNER_DISAGREES, Learner, PollState, RawMeta, RawMetaCache, Rest, STATE, WgiState, both,
+    held_axis, stamp, the_one,
 };
 
 #[test]
@@ -74,9 +74,7 @@ fn hooks_sit_where_the_metadata_says() {
     let until = std::time::Instant::now() + std::time::Duration::from_millis(1500);
     // Both reads hooked, and the pass that hooked them done: it goes on to the UI
     // navigation controller after them.
-    while (!both() || STATE.counters.busy.load(Ordering::Relaxed))
-        && std::time::Instant::now() < until
-    {
+    while (!both() || STATE.counters.poll.is_busy()) && std::time::Instant::now() < until {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     let Some(pad) = first("Windows.Gaming.Input.Gamepad", &IID_GAMEPAD_STATICS) else {
@@ -450,8 +448,11 @@ fn state_reset_clears_runtime_state() {
     s.rest.lock().push((0x30, vec![Rest::default()]));
     s.counters.tried.store(7, Ordering::Relaxed);
     s.counters.reads.store(12, Ordering::Relaxed);
-    s.counters.settled.store(true, Ordering::Relaxed);
-    s.counters.device_epoch.store(5, Ordering::Relaxed);
+    let epoch = s.counters.poll.try_begin_install(|_| true).expect("begin");
+    assert_eq!(s.counters.poll.try_finish_settled(epoch), Ok(()));
+    s.counters.poll.mark_devices_changed();
+    let epoch = s.counters.poll.try_begin_install(|_| true).expect("begin");
+    assert_eq!(s.counters.poll.try_finish_settled(epoch), Ok(()));
 
     s.reset();
 
@@ -467,8 +468,8 @@ fn state_reset_clears_runtime_state() {
     assert!(s.rest.lock().is_empty());
     assert_eq!(s.counters.tried.load(Ordering::Relaxed), 0);
     assert_eq!(s.counters.reads.load(Ordering::Relaxed), 0);
-    assert!(!s.counters.settled.load(Ordering::Relaxed));
-    assert_eq!(s.counters.device_epoch.load(Ordering::Relaxed), 0);
+    assert!(!s.counters.poll.is_settled());
+    assert_eq!(s.counters.poll.epoch(), 0);
 }
 
 #[test]
@@ -556,4 +557,57 @@ fn wgi_should_spawn_install_gates_settled_re_polls() {
     // Statics not yet armed -> keep allowing retries when late-loaded WGI initializes.
     assert!(should_spawn_install(true, false, false, false));
     assert!(should_spawn_install(true, false, false, true));
+}
+
+#[test]
+fn wgi_poll_state_prevents_lost_hotplug_across_settle_exit() {
+    let poll = PollState::new();
+
+    // Claiming install sets BUSY and returns initial epoch 0; concurrent install is skipped.
+    let epoch = poll
+        .try_begin_install(|settled| should_spawn_install(true, false, true, settled))
+        .expect("initial install should start");
+    assert_eq!(epoch, 0);
+    assert!(poll.is_busy());
+    assert!(!poll.is_settled());
+    assert_eq!(
+        poll.try_begin_install(|settled| should_spawn_install(true, false, true, settled)),
+        None
+    );
+
+    // Concurrent devices_changed() bumps epoch while BUSY is still held;
+    // try_finish_settled(0) must refuse to set SETTLED or release BUSY.
+    poll.mark_devices_changed();
+    assert_eq!(poll.try_finish_settled(epoch), Err(1));
+    assert!(poll.is_busy());
+    assert!(!poll.is_settled());
+
+    // Once the worker finishes probing epoch 1 with no further changes,
+    // try_finish_settled(1) atomically sets SETTLED and releases BUSY.
+    assert_eq!(poll.try_finish_settled(1), Ok(()));
+    assert!(!poll.is_busy());
+    assert!(poll.is_settled());
+
+    // Settled with statics armed suppresses periodic re-polls.
+    assert_eq!(
+        poll.try_begin_install(|settled| should_spawn_install(true, false, true, settled)),
+        None
+    );
+
+    // Hot-plug after settle clears SETTLED and lets a fresh install claim epoch 2.
+    poll.mark_devices_changed();
+    assert!(!poll.is_settled());
+    assert_eq!(poll.epoch(), 2);
+    let epoch2 = poll
+        .try_begin_install(|settled| should_spawn_install(true, false, true, settled))
+        .expect("hot-plug should re-arm install");
+    assert_eq!(epoch2, 2);
+
+    // reset_session() clears SETTLED and epoch while preserving BUSY.
+    poll.reset_session();
+    assert!(poll.is_busy());
+    assert!(!poll.is_settled());
+    assert_eq!(poll.epoch(), 0);
+    poll.clear_busy();
+    assert!(!poll.is_busy());
 }
