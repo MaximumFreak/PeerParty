@@ -489,18 +489,45 @@ class MockDmabufHost:
 
     def _run(self) -> None:
         try:
-            while not self._stop.is_set():
-                rlist, _, _ = select.select([self._srv], [], [], 0.05)
+            while True:
+                timeout = 0.0 if self._stop.is_set() else 0.05
+                rlist, _, _ = select.select([self._srv], [], [], timeout)
                 if not rlist:
+                    if self._stop.is_set():
+                        break
                     continue
                 try:
                     conn, _ = self._srv.accept()
                 except OSError:
+                    if self._stop.is_set():
+                        break
                     continue
                 with conn:
                     self._serve_conn(conn)
         except Exception as exc:
             self.errors.append(f"mock host exception: {exc}")
+
+    def _send_all(self, conn: socket.socket, data: bytes) -> bool:
+        view = memoryview(data)
+        sent = 0
+        deadline = time.monotonic() + 2.0
+        while sent < len(data):
+            try:
+                n = conn.send(view[sent:])
+                if n == 0:
+                    return False
+                sent += n
+            except BlockingIOError:
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    self.errors.append("mock host send timed out")
+                    return False
+                _, wlist, _ = select.select([], [conn], [], rem)
+                if not wlist:
+                    continue
+            except (BrokenPipeError, ConnectionResetError):
+                return False
+        return True
 
     def _serve_conn(self, conn: socket.socket) -> None:
         conn.setblocking(False)
@@ -508,13 +535,18 @@ class MockDmabufHost:
         fds: list[int] = []
         gen_frame_counts: dict[int, int] = {}
         try:
-            while not self._stop.is_set():
-                rlist, _, _ = select.select([conn], [], [], 0.05)
+            while True:
+                timeout = 0.0 if self._stop.is_set() else 0.05
+                rlist, _, _ = select.select([conn], [], [], timeout)
                 if not rlist:
+                    if self._stop.is_set():
+                        break
                     continue
                 try:
                     data, ancdata, _, _ = conn.recvmsg(4096, socket.CMSG_SPACE(16 * array.array("i").itemsize))
                 except BlockingIOError:
+                    if self._stop.is_set():
+                        break
                     continue
                 except (ConnectionResetError, BrokenPipeError):
                     break
@@ -578,7 +610,7 @@ class MockDmabufHost:
                 return
             pid, slot = struct.unpack_from("<II", payload, 12)
             self.hellos.append({"pid": pid, "slot": slot})
-            conn.sendall(encode_host_caps_linear_only())
+            self._send_all(conn, encode_host_caps_linear_only())
         elif tag == TAG_SURFACE:
             if len(payload) != 79:
                 self.errors.append(f"unexpected Surface length: {len(payload)}")
@@ -639,9 +671,7 @@ class MockDmabufHost:
                     "seq": seq,
                 }
             )
-            try:
-                conn.sendall(encode_release(gen, slot))
-            except (BrokenPipeError, ConnectionResetError):
+            if not self._send_all(conn, encode_release(gen, slot)):
                 return
             gen_frame_counts[gen] = gen_frame_counts.get(gen, 0) + 1
             if (
@@ -651,10 +681,7 @@ class MockDmabufHost:
                 and gen not in self.rejected_generations
             ):
                 self.rejected_generations.append(gen)
-                try:
-                    conn.sendall(encode_surface_reject(gen, force_linear=True))
-                except (BrokenPipeError, ConnectionResetError):
-                    return
+                self._send_all(conn, encode_surface_reject(gen, force_linear=True))
         else:
             self.errors.append(f"unexpected PPDB tag from layer: {tag}")
 
@@ -1634,44 +1661,44 @@ def probe_headless_two_copy_concurrent(
     ready_files: list[pathlib.Path] = []
     go_file = tmp / "two_copy.go"
 
-    for slot, stages in copy_configs:
-        sock_path = tmp / f"copy_{slot}.sock"
-        ready_file = tmp / f"copy_{slot}.ready"
-        host = MockDmabufHost(sock_path)
-        host.start()
-        hosts.append(host)
-        ready_files.append(ready_file)
-
-        env = base_env.copy()
-        env["XDG_DATA_HOME"] = str(xdg_data)
-        env["PEERPARTY_VK_LAYER"] = "1"
-        env["PEERPARTY_DMABUF_SOCK"] = str(sock_path)
-        env["PEERPARTY_PLAYER_SLOT"] = str(slot)
-        env["PEERPARTY_VRAM_SHARE"] = "2"
-
-        cmd = [
-            sys.executable,
-            str(pathlib.Path(__file__).resolve()),
-            "--_vk-worker",
-            "--stages",
-            ",".join(f"{w}x{h}:{n}" for w, h, n in stages),
-            "--ready-file",
-            str(ready_file),
-            "--go-file",
-            str(go_file),
-        ]
-        procs.append(
-            subprocess.Popen(
-                cmd,
-                env=env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-        )
-
     results: list[subprocess.CompletedProcess[str]] = []
     try:
+        for slot, stages in copy_configs:
+            sock_path = tmp / f"copy_{slot}.sock"
+            ready_file = tmp / f"copy_{slot}.ready"
+            host = MockDmabufHost(sock_path)
+            host.start()
+            hosts.append(host)
+            ready_files.append(ready_file)
+
+            env = base_env.copy()
+            env["XDG_DATA_HOME"] = str(xdg_data)
+            env["PEERPARTY_VK_LAYER"] = "1"
+            env["PEERPARTY_DMABUF_SOCK"] = str(sock_path)
+            env["PEERPARTY_PLAYER_SLOT"] = str(slot)
+            env["PEERPARTY_VRAM_SHARE"] = "2"
+
+            cmd = [
+                sys.executable,
+                str(pathlib.Path(__file__).resolve()),
+                "--_vk-worker",
+                "--stages",
+                ",".join(f"{w}x{h}:{n}" for w, h, n in stages),
+                "--ready-file",
+                str(ready_file),
+                "--go-file",
+                str(go_file),
+            ]
+            procs.append(
+                subprocess.Popen(
+                    cmd,
+                    env=env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+            )
+
         # Wait until both workers have initialized Vulkan devices before releasing them together.
         deadline = time.monotonic() + 15.0
         while not all(rf.exists() for rf in ready_files):
@@ -1703,6 +1730,12 @@ def probe_headless_two_copy_concurrent(
             if p.poll() is None:
                 p.kill()
                 p.wait(timeout=5)
+            for stream in (p.stdout, p.stderr):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
         for host in hosts:
             host.stop()
 
@@ -1810,6 +1843,11 @@ def ephemeral_xvfb_display():
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait(timeout=5)
+            if proc.stderr is not None:
+                try:
+                    proc.stderr.close()
+                except OSError:
+                    pass
 
 
 def probe_vk_layer(vk_layer_path: pathlib.Path) -> None:
