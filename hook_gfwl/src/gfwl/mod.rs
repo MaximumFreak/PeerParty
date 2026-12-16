@@ -330,6 +330,7 @@ mod tests {
         // 32-bit XOVERLAPPED is 7 u32s (28 bytes) with hEvent at [3] and dwExtendedError at [6].
         let mut ov = [0xDEAD_BEEFu32; 8];
         ov[3] = 0; // null hEvent
+        ov[4] = 0; // null pCompletionRoutine
         let rc =
             unsafe { state::complete_overlapped(ov.as_mut_ptr().cast(), state::ERROR_SUCCESS, 42) };
         assert_eq!(rc, state::ERROR_IO_PENDING);
@@ -590,6 +591,10 @@ mod tests {
             state::ERROR_SUCCESS
         );
         assert_ne!(&host_info[0..8], &[0u8; 8]);
+        assert_eq!(
+            host_info[0] & state::XNET_XNKID_MASK,
+            state::XNET_XNKID_ONLINE_PEER
+        );
         assert_ne!(&host_info[8..12], &[0u8; 4]);
         assert_ne!(&host_info[44..60], &[0u8; 16]);
         assert_eq!(

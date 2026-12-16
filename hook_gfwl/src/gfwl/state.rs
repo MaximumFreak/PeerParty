@@ -28,14 +28,21 @@ pub const E_INVALIDARG: u32 = 0x8007_0057;
 pub const HRESULT_INSUFFICIENT_BUFFER: u32 = 0x8007_007A;
 pub const INVALID_HANDLE_VALUE: usize = usize::MAX;
 
-pub const XNOTIFY_SYS_SIGNINCHANGED: u32 = 0x0000_000A;
 pub const XNOTIFY_SYS_UI: u32 = 0x0000_0009;
-pub const XNOTIFY_LIVE_CONNECTIONCHANGED: u32 = 0x0001_0001;
-pub const XNOTIFY_LIVE_INVITE_ACCEPTED: u32 = 0x0001_0006;
+pub const XNOTIFY_SYS_SIGNINCHANGED: u32 = 0x0000_000A;
+pub const XNOTIFY_LIVE_CONNECTIONCHANGED: u32 = 0x0200_0001;
+pub const XNOTIFY_LIVE_INVITE_ACCEPTED: u32 = 0x0200_0002;
 
 pub const XUSER_SIGNIN_STATE_SIGNED_IN_TO_LIVE: u32 = 2;
 pub const XNET_CONNECT_STATUS_CONNECTED: u32 = 2;
 pub const XONLINE_NAT_OPEN: u32 = 1;
+pub const XNET_GET_XNADDR_ETHERNET: u32 = 0x0002;
+pub const XNET_GET_XNADDR_STATIC: u32 = 0x0004;
+pub const XNET_GET_XNADDR_ONLINE: u32 = 0x0080;
+
+pub const XNET_XNKID_MASK: u8 = 0xF0;
+pub const XNET_XNKID_SYSTEM_LINK_XPLAT: u8 = 0x40;
+pub const XNET_XNKID_ONLINE_PEER: u8 = 0x80;
 
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
 static NEXT_HANDLE: AtomicU32 = AtomicU32::new(0x4746_0001);
@@ -80,9 +87,14 @@ pub fn local_name() -> String {
 
 // --- Notifications ----------------------------------------------------------------------
 
-struct NotifyState {
-    listeners: HashMap<usize, u64>,
+struct NotifyListener {
+    areas: u64,
     queue: VecDeque<(u32, u32)>,
+}
+
+struct NotifyState {
+    listeners: HashMap<usize, NotifyListener>,
+    retained: VecDeque<(u32, u32)>,
 }
 
 #[cfg(test)]
@@ -93,55 +105,82 @@ static NOTIFY: LazyLock<traced::Mutex<NotifyState>> = LazyLock::new(|| {
         "gfwl.state.notify",
         NotifyState {
             listeners: HashMap::new(),
-            queue: VecDeque::new(),
+            retained: VecDeque::new(),
         },
     )
 });
 
+/// GFWL `XNID_AREA(msgid)` encodes the notification area bit index in bits 25..30.
+fn area_matches(areas: u64, id: u32) -> bool {
+    if id == 0 {
+        return false;
+    }
+    let area = (id >> 25) & 0x3F;
+    areas == 0 || (areas & (1u64 << area)) != 0
+}
+
+fn push_notification_locked(n: &mut NotifyState, id: u32, param: u32) {
+    let mut delivered = false;
+    for listener in n.listeners.values_mut() {
+        if area_matches(listener.areas, id) {
+            if listener.queue.len() < 256 {
+                listener.queue.push_back((id, param));
+            }
+            delivered = true;
+        }
+    }
+    if !delivered && n.retained.len() < 256 {
+        n.retained.push_back((id, param));
+    }
+}
+
 pub fn mark_initialized() {
     if !INITIALIZED.swap(true, Ordering::AcqRel) {
         let mut n = super::lock_sdk(&NOTIFY, "gfwl.state.notify");
-        n.queue.push_back((XNOTIFY_SYS_SIGNINCHANGED, 1));
-        n.queue.push_back((XNOTIFY_LIVE_CONNECTIONCHANGED, 0));
+        push_notification_locked(&mut n, XNOTIFY_SYS_SIGNINCHANGED, 1);
+        push_notification_locked(&mut n, XNOTIFY_LIVE_CONNECTIONCHANGED, 0);
     }
 }
 
 pub fn push_notification(id: u32, param: u32) {
     let mut n = super::lock_sdk(&NOTIFY, "gfwl.state.notify");
-    if n.queue.len() < 256 {
-        n.queue.push_back((id, param));
-    }
+    push_notification_locked(&mut n, id, param);
 }
 
 pub fn create_listener(areas: u64) -> usize {
     mark_initialized();
     let h = alloc_handle();
-    super::lock_sdk(&NOTIFY, "gfwl.state.notify")
-        .listeners
-        .insert(h, areas);
+    let mut n = super::lock_sdk(&NOTIFY, "gfwl.state.notify");
+    let mut queue = VecDeque::new();
+    let mut remaining = VecDeque::with_capacity(n.retained.len());
+    while let Some((id, param)) = n.retained.pop_front() {
+        if area_matches(areas, id) {
+            queue.push_back((id, param));
+        } else {
+            remaining.push_back((id, param));
+        }
+    }
+    n.retained = remaining;
+    n.listeners.insert(h, NotifyListener { areas, queue });
     h
 }
 
 pub fn pop_notification(handle: usize, filter: u32) -> Option<(u32, u32)> {
     poll_lan_events();
     let mut n = super::lock_sdk(&NOTIFY, "gfwl.state.notify");
-    let areas = *n.listeners.get(&handle)?;
-    let matches_area = |id: u32| -> bool {
-        if areas == 0 {
-            return true;
-        }
-        let area = id >> 16;
-        area < 64 && (areas & (1u64 << area)) != 0
-    };
+    let listener = n.listeners.get_mut(&handle)?;
     let pos = if filter == 0 {
-        n.queue.iter().position(|(id, _)| matches_area(*id))?
-    } else {
-        if !matches_area(filter) {
+        if listener.queue.is_empty() {
             return None;
         }
-        n.queue.iter().position(|(id, _)| *id == filter)?
+        0
+    } else {
+        if !area_matches(listener.areas, filter) {
+            return None;
+        }
+        listener.queue.iter().position(|(id, _)| *id == filter)?
     };
-    n.queue.remove(pos)
+    listener.queue.remove(pos)
 }
 
 // --- Invites & LAN event pump -----------------------------------------------------------
@@ -230,11 +269,11 @@ pub unsafe fn invite_get_accepted_info(out_info: *mut u8) -> u32 {
     let Some(inv) = super::lock_sdk(&ACCEPTED_INVITE, "gfwl.state.accepted_invite").clone() else {
         return ERROR_FILE_NOT_FOUND;
     };
-    // 32-bit XINVITE_INFO (88 bytes):
+    // 32-bit packed XINVITE_INFO (84 bytes):
     //   +0: xuidInvitee (8), +8: xuidInviter (8), +16: dwTitleID (4),
-    //   +20: hostInfo (60), +80: fFromGameInvite (4), +84: pad (4)
+    //   +20: hostInfo (60), +80: fFromGameInvite (4)
     unsafe {
-        std::ptr::write_bytes(out_info, 0, 88);
+        std::ptr::write_bytes(out_info, 0, 84);
         out_info.cast::<u64>().write_unaligned(local_xuid());
         out_info
             .add(8)
@@ -285,6 +324,24 @@ pub fn get_user_property(prop_id: u32) -> Option<Vec<u8>> {
 
 // --- XOVERLAPPED ------------------------------------------------------------------------
 
+#[cfg(target_pointer_width = "32")]
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn overlapped_completion_apc(param: usize) {
+        if param == 0 {
+            return;
+        }
+        let words = param as *const u32;
+        let status = unsafe { words.add(0).read_unaligned() };
+        let count = unsafe { words.add(1).read_unaligned() };
+        let routine = unsafe { words.add(4).read_unaligned() } as usize;
+        if routine != 0 {
+            let f: unsafe extern "system" fn(u32, u32, *mut c_void) =
+                unsafe { std::mem::transmute(routine) };
+            unsafe { f(status, count, param as *mut c_void) };
+        }
+    }
+}
+
 /// 32-bit `XOVERLAPPED` is 28 bytes (7 `u32`s):
 ///   +0: InternalLow, +4: InternalHigh, +8: InternalContext, +12: hEvent,
 ///   +16: pCompletionRoutine, +20: dwCompletionContext, +24: dwExtendedError.
@@ -301,6 +358,18 @@ pub unsafe fn complete_overlapped(overlapped: *mut c_void, status: u32, count: u
         words.add(6).write_unaligned(status); // dwExtendedError
         if !event.is_null() {
             SetEvent(event);
+        }
+        #[cfg(target_pointer_width = "32")]
+        {
+            let routine = words.add(4).read_unaligned() as usize;
+            if routine != 0 {
+                use windows_sys::Win32::System::Threading::{GetCurrentThread, QueueUserAPC};
+                let _ = QueueUserAPC(
+                    Some(overlapped_completion_apc),
+                    GetCurrentThread(),
+                    overlapped as usize,
+                );
+            }
         }
     }
     ERROR_IO_PENDING
@@ -508,9 +577,11 @@ pub unsafe fn session_create(
 ) -> u32 {
     let is_host = flags & 0x01 != 0;
     let session_id = if is_host {
-        let sid = local_xuid() ^ ((NEXT_HANDLE.load(Ordering::Relaxed) as u64) << 32);
+        let mut bytes =
+            (local_xuid() ^ ((NEXT_HANDLE.load(Ordering::Relaxed) as u64) << 32)).to_le_bytes();
+        bytes[0] = (bytes[0] & !XNET_XNKID_MASK) | XNET_XNKID_ONLINE_PEER;
+        let sid = u64::from_le_bytes(bytes);
         if !info.is_null() {
-            let bytes = sid.to_le_bytes();
             let base = info.cast::<u8>();
             unsafe {
                 std::ptr::copy_nonoverlapping(bytes.as_ptr(), base, 8);
@@ -806,7 +877,7 @@ pub fn fill_xnaddr(dst: *mut u8, ip: Ipv4Addr, id: u64) -> u32 {
         std::ptr::copy_nonoverlapping(id_bytes.as_ptr(), dst.add(10), 6);
         std::ptr::copy_nonoverlapping(id_bytes.as_ptr(), dst.add(16), 8);
     }
-    0x0001 | 0x0008
+    XNET_GET_XNADDR_STATIC | XNET_GET_XNADDR_ETHERNET | XNET_GET_XNADDR_ONLINE
 }
 
 pub unsafe fn create_key(pxnkid: *mut u8, pxnkey: *mut u8) -> i32 {
@@ -820,6 +891,8 @@ pub unsafe fn create_key(pxnkid: *mut u8, pxnkey: *mut u8) -> i32 {
                 BCRYPT_USE_SYSTEM_PREFERRED_RNG,
             )
         };
+        let first = unsafe { pxnkid.read() };
+        unsafe { pxnkid.write((first & !XNET_XNKID_MASK) | XNET_XNKID_SYSTEM_LINK_XPLAT) };
     }
     if !pxnkey.is_null() {
         let _ = unsafe {
@@ -1160,7 +1233,10 @@ mod tests {
         let mut xn = [0u8; 36];
         let ip = Ipv4Addr::new(10, 20, 30, 40);
         let id = 0x0102_0304_0506_0708u64;
-        assert_eq!(fill_xnaddr(xn.as_mut_ptr(), ip, id), 0x0009);
+        assert_eq!(
+            fill_xnaddr(xn.as_mut_ptr(), ip, id),
+            XNET_GET_XNADDR_STATIC | XNET_GET_XNADDR_ETHERNET | XNET_GET_XNADDR_ONLINE
+        );
         assert_eq!(&xn[0..4], &[10, 20, 30, 40]);
         assert_eq!(&xn[4..8], &[10, 20, 30, 40]);
         assert_eq!(u16::from_be_bytes([xn[8], xn[9]]), get_system_link_port());
@@ -1170,6 +1246,7 @@ mod tests {
         let mut kid = [0u8; 8];
         let mut key = [0u8; 16];
         assert_eq!(unsafe { create_key(kid.as_mut_ptr(), key.as_mut_ptr()) }, 0);
+        assert_eq!(kid[0] & XNET_XNKID_MASK, XNET_XNKID_SYSTEM_LINK_XPLAT);
         assert_eq!(
             unsafe { create_key(std::ptr::null_mut(), std::ptr::null_mut()) },
             0
@@ -1281,17 +1358,55 @@ mod tests {
     }
 
     #[test]
-    fn invite_get_accepted_info_rejects_null_and_empty_invite() {
+    fn notification_fanout_delivers_to_each_listener_independently() {
+        let _guard = NOTIFY_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let h1 = create_listener(0x02);
+        let h2 = create_listener(0x02);
+        while pop_notification(h1, 0).is_some() {}
+        while pop_notification(h2, 0).is_some() {}
+
+        push_notification(XNOTIFY_LIVE_CONNECTIONCHANGED, 1);
+        assert_eq!(
+            pop_notification(h1, 0),
+            Some((XNOTIFY_LIVE_CONNECTIONCHANGED, 1))
+        );
+        assert_eq!(
+            pop_notification(h2, 0),
+            Some((XNOTIFY_LIVE_CONNECTIONCHANGED, 1))
+        );
+        assert_eq!(pop_notification(h1, 0), None);
+        assert_eq!(pop_notification(h2, 0), None);
+        assert_eq!(close_handle(h1), 1);
+        assert_eq!(close_handle(h2), 1);
+    }
+
+    #[test]
+    fn invite_get_accepted_info_rejects_null_and_writes_84_bytes() {
         assert_eq!(
             unsafe { invite_get_accepted_info(std::ptr::null_mut()) },
             ERROR_INVALID_PARAMETER
         );
-        let mut buf = [0u8; 88];
+        let mut buf = [0xAAu8; 88];
         if crate::gfwl::lock_sdk(&ACCEPTED_INVITE, "gfwl.state.accepted_invite").is_none() {
             assert_eq!(
                 unsafe { invite_get_accepted_info(buf.as_mut_ptr()) },
                 ERROR_FILE_NOT_FOUND
             );
         }
+        *crate::gfwl::lock_sdk(&ACCEPTED_INVITE, "gfwl.state.accepted_invite") =
+            Some(AcceptedInvite {
+                inviter_xuid: 0x0009_0000_0000_0042,
+                host_ip: Ipv4Addr::new(10, 245, 1, 9),
+                session_id: 0x8011_2233_4455_6677,
+            });
+        assert_eq!(
+            unsafe { invite_get_accepted_info(buf.as_mut_ptr()) },
+            ERROR_SUCCESS
+        );
+        // Packed XINVITE_INFO is 84 bytes; guard bytes 84..88 must remain untouched.
+        assert_eq!(&buf[84..88], &[0xAA; 4]);
+        *crate::gfwl::lock_sdk(&ACCEPTED_INVITE, "gfwl.state.accepted_invite") = None;
     }
 }
