@@ -615,4 +615,96 @@ mod tests {
         assert_eq!(state.next_frame_us.load(Ordering::Acquire), 0);
         assert_eq!(state.last_interval_us.load(Ordering::Acquire), 0);
     }
+
+    #[test]
+    fn pace_with_hidden_precedence_multi_slice_cap_and_vblank_sync_off_cancel() {
+        let block = test_ring();
+        let h = ring_header(&block);
+        h.set_flag(FLAG_DMABUF_ACTIVE, true);
+        h.set_flag(FLAG_SYNC_WANTED, true);
+        h.set_flag(FLAG_COMPOSITOR_LIVE, true);
+        h.set_pace_us(16_000);
+        h.set_flag(FLAG_HIDDEN, true);
+
+        let clock = Cell::new(500_000u64);
+        let state = AtomicPaceState::new();
+        let mut vblanks = 0u32;
+        let mut slices = Vec::new();
+
+        // While hidden, HIDDEN_INTERVAL_US (50ms) takes precedence over pace_us and
+        // never invokes wait_vblank even when sync is active.
+        state.pace_with(
+            h,
+            PaceConfig::LINUX,
+            || clock.get(),
+            |_, _| vblanks += 1,
+            |_, us, hidden| {
+                slices.push((us, hidden));
+                clock.set(clock.get() + us);
+            },
+        );
+        assert_eq!(vblanks, 0);
+        assert!(slices.is_empty());
+        assert_eq!(
+            state.last_interval_us.load(Ordering::Acquire),
+            HIDDEN_INTERVAL_US
+        );
+        assert_eq!(state.next_frame_us.load(Ordering::Acquire), 500_000);
+
+        // Unhiding switches interval from 50_000 -> 16_000, re-priming via wait_vblank.
+        h.set_flag(FLAG_HIDDEN, false);
+        clock.set(510_000);
+        state.pace_with(
+            h,
+            PaceConfig::LINUX,
+            || clock.get(),
+            |_, _| {
+                vblanks += 1;
+                clock.set(clock.get() + 500);
+            },
+            |_, us, hidden| slices.push((us, hidden)),
+        );
+        assert_eq!(vblanks, 1);
+        assert!(slices.is_empty());
+        assert_eq!(state.next_frame_us.load(Ordering::Acquire), 510_500);
+
+        // Slow FPS cap (15 FPS = 66_666 us) without sync splits waits across MAX_SLEEP_SLICE_MS.
+        h.set_flag(FLAG_SYNC_WANTED, false);
+        h.set_pace_us(66_666);
+        clock.set(600_000);
+        state.pace_with(
+            h,
+            PaceConfig::LINUX,
+            || clock.get(),
+            |_, _| unreachable!(),
+            |_, _, _| unreachable!(),
+        );
+        state.pace_with(
+            h,
+            PaceConfig::LINUX,
+            || clock.get(),
+            |_, _| unreachable!(),
+            |_, us, hidden| {
+                slices.push((us, hidden));
+                clock.set(clock.get() + us);
+            },
+        );
+        assert_eq!(slices, vec![(50_000, false), (16_666, false)]);
+        assert_eq!(state.next_frame_us.load(Ordering::Acquire), 666_666);
+
+        // wait_vblank_with bails promptly when host clears FLAG_SYNC_WANTED mid-wait.
+        h.set_pace_us(0);
+        h.set_flag(FLAG_SYNC_WANTED, true);
+        let mut wait_iters = 0u32;
+        state.wait_vblank_with(
+            h,
+            PaceConfig::LINUX,
+            || clock.get(),
+            |hdr, _, _| {
+                wait_iters += 1;
+                hdr.set_flag(FLAG_SYNC_WANTED, false);
+            },
+        );
+        assert_eq!(wait_iters, 1);
+    }
 }

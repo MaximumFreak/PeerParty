@@ -2228,4 +2228,149 @@ mod tests {
         });
         assert_eq!(destroy_calls, 1);
     }
+
+    #[test]
+    fn out_of_order_releases_stale_gpu_reclaim_and_interleaved_present_batch() {
+        let mut sc: VirtualSwapchainCore<u64, u64, u64> = VirtualSwapchainCore::with_extent(
+            vec![10, 20, 30],
+            SwapchainExtent::new(1280, 720),
+            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+            false,
+        );
+        let mut pool_backend = MockPoolBackend::new();
+
+        // Reclaiming GPU slots before any command pool exists passes None for cmd_entry.
+        let mut seen_pre_pool = Vec::new();
+        sc.reclaim_gpu_slots(|idx, entry| {
+            seen_pre_pool.push((idx, entry));
+            true
+        });
+        assert!(seen_pre_pool.is_empty());
+
+        // Acquire and present all 3 slots so all are Submitted (gpu_pending + host_busy).
+        for expected in 0..3 {
+            let slot = sc
+                .try_acquire(false, |_| false, |_| false)
+                .expect("free slot");
+            assert_eq!(slot, expected);
+            let plan = sc
+                .prepare_present(&mut pool_backend, slot, 0, 0x11, false)
+                .expect("present plan");
+            assert_eq!(plan.slot_idx, expected);
+            sc.complete_present(slot, true, true, true);
+        }
+        assert_eq!(
+            sc.in_flight_counts(),
+            InFlightCounts {
+                acquired: 0,
+                gpu_pending: 3,
+                host_busy: 3,
+            }
+        );
+
+        // Reclaim GPU only on slots 2 and 0 (out of order); cmd_entries are populated.
+        let mut seen_entries = Vec::new();
+        sc.reclaim_gpu_slots(|idx, entry| {
+            seen_entries.push((idx, entry));
+            idx != 1
+        });
+        assert_eq!(
+            seen_entries,
+            vec![(0, Some(100)), (1, Some(101)), (2, Some(102))]
+        );
+        assert_eq!(sc.phase(0), Some(SlotPhase::Presented));
+        assert_eq!(sc.phase(1), Some(SlotPhase::Submitted));
+        assert_eq!(sc.phase(2), Some(SlotPhase::Presented));
+
+        // Out-of-order host releases: release slot 2 first, duplicate release is harmless.
+        sc.mark_host_released(2);
+        sc.mark_host_released(2);
+        assert_eq!(sc.try_acquire(false, |_| false, |_| false), Some(2));
+        // Next cursor wrapped to 0; releasing slot 0 makes it the immediate next acquire.
+        sc.mark_host_released(0);
+        assert_eq!(sc.try_acquire(false, |_| false, |_| false), Some(0));
+
+        // Drive acquire with multi-wait recovery into VK_SUBOPTIMAL_KHR with both sem + fence.
+        let mut out = u32::MAX;
+        let mut driver = MockAcquireDriver::new(vec![
+            AcquireAttempt::Wait(10),
+            AcquireAttempt::Wait(20),
+            AcquireAttempt::Acquired {
+                slot_idx: 2,
+                status: VK_SUBOPTIMAL_KHR,
+                signal_ctx: 77,
+            },
+        ]);
+        assert_eq!(
+            unsafe { drive_acquire(&mut driver, u64::MAX, 0xAA, 0xBB, &mut out) },
+            VK_SUBOPTIMAL_KHR
+        );
+        assert_eq!(out, 2);
+        assert_eq!(driver.wait_calls, vec![10, 20]);
+        assert_eq!(driver.sync_calls, vec![(77, 0xAA, 0xBB)]);
+        assert!(driver.cancelled.is_empty());
+
+        // Interleaved 3-swapchain batch [virtual(0), real(1), virtual(2)] scatters results
+        // to exact batch indices and propagates worst-case VkResult.
+        let waits = [900u64];
+        let scs = [1u64, 2u64, 3u64];
+        let imgs = [0u32, 1u32, 2u32];
+        let mut per_results = [0i32; 3];
+        let v_items = [
+            PresentBatchItem {
+                batch_index: 0,
+                swapchain: 1,
+                image_index: 0,
+            },
+            PresentBatchItem {
+                batch_index: 2,
+                swapchain: 3,
+                image_index: 2,
+            },
+        ];
+        let mut batch_backend = MockPresentBackend {
+            virtual_outcomes: vec![
+                (
+                    1,
+                    PresentVirtualOutcome {
+                        result: VK_SUBOPTIMAL_KHR,
+                        consumed_waits: true,
+                        next_semaphore: Some(901),
+                    },
+                ),
+                (
+                    3,
+                    PresentVirtualOutcome {
+                        result: VK_ERROR_OUT_OF_DATE_KHR,
+                        consumed_waits: true,
+                        next_semaphore: Some(902),
+                    },
+                ),
+            ],
+            virtual_calls: Vec::new(),
+            real_calls: Vec::new(),
+            real_result: VK_SUCCESS,
+        };
+        let batch_res = unsafe {
+            drive_present_batch(
+                &v_items,
+                &[1],
+                scs.as_ptr(),
+                imgs.as_ptr(),
+                per_results.as_mut_ptr(),
+                waits.len() as u32,
+                waits.as_ptr(),
+                &mut batch_backend,
+            )
+        };
+        assert_eq!(batch_res, VK_ERROR_OUT_OF_DATE_KHR);
+        assert_eq!(
+            per_results,
+            [VK_SUBOPTIMAL_KHR, VK_SUCCESS, VK_ERROR_OUT_OF_DATE_KHR]
+        );
+        assert_eq!(batch_backend.virtual_calls.len(), 2);
+        assert!(batch_backend.virtual_calls[0].2);
+        assert!(batch_backend.virtual_calls[1].2);
+        assert_eq!(batch_backend.real_calls, vec![(vec![2], vec![1], 1)]);
+    }
 }
