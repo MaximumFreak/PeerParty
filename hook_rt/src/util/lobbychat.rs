@@ -19,8 +19,9 @@ pub const MAX_HELD: usize = 64;
 /// Entries a lobby's list keeps; a game reads each one as its callback arrives.
 pub const MAX_KEPT: usize = 512;
 
-/// One lobby's messages, numbered from 0 in arrival order. The numbers are the ids the
-/// game asks for, so they keep counting when old entries are dropped.
+/// One lobby's messages, numbered from 1 in arrival order (avoiding 0, which some games
+/// treat as an invalid/sentinel chat ID). The numbers are the ids the game asks for, so
+/// they keep counting when old entries are dropped.
 pub struct Log<T> {
     lists: HashMap<u64, (u32, VecDeque<T>)>,
 }
@@ -34,9 +35,12 @@ impl<T> Default for Log<T> {
 }
 
 impl<T> Log<T> {
-    /// Adds a message to `lobby`'s list: its id.
+    /// Adds a message to `lobby`'s list: its id (1-based).
     pub fn push(&mut self, lobby: u64, entry: T) -> u32 {
-        let (base, list) = self.lists.entry(lobby).or_default();
+        let (base, list) = self
+            .lists
+            .entry(lobby)
+            .or_insert_with(|| (1, VecDeque::new()));
         list.push_back(entry);
         if list.len() > MAX_KEPT {
             list.pop_front();
@@ -115,20 +119,21 @@ mod tests {
     fn ids_keep_counting_when_old_entries_go() {
         let mut log = Log::default();
         for i in 0..(MAX_KEPT as u32 + 10) {
-            assert_eq!(log.push(7, i), i);
+            assert_eq!(log.push(7, i), i + 1);
         }
-        assert_eq!(log.get(7, 0), None, "the oldest went");
-        assert_eq!(log.get(7, 9), None);
-        assert_eq!(log.get(7, 10), Some(&10));
+        assert_eq!(log.get(7, 0), None, "id 0 is never issued");
+        assert_eq!(log.get(7, 1), None, "the oldest went");
+        assert_eq!(log.get(7, 10), None);
+        assert_eq!(log.get(7, 11), Some(&10));
         assert_eq!(
-            log.get(7, MAX_KEPT as u32 + 9),
+            log.get(7, MAX_KEPT as u32 + 10),
             Some(&(MAX_KEPT as u32 + 9))
         );
-        assert_eq!(log.get(7, MAX_KEPT as u32 + 10), None);
-        assert_eq!(log.get(8, 0), None);
+        assert_eq!(log.get(7, MAX_KEPT as u32 + 11), None);
+        assert_eq!(log.get(8, 1), None);
         log.forget(7);
-        assert_eq!(log.get(7, 10), None);
-        assert_eq!(log.push(7, 1), 0, "a lobby joined again starts over");
+        assert_eq!(log.get(7, 11), None);
+        assert_eq!(log.push(7, 1), 1, "a lobby joined again starts over at 1");
     }
 
     #[test]

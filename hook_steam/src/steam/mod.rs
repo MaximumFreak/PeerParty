@@ -1152,49 +1152,55 @@ unsafe extern "C" fn detour_next(pipe: i32, msg: *mut CallbackMsg) -> bool {
     if !msg.is_null() && !in_run_callbacks() {
         STATE.dispatched();
         let mut out = crate::sys::lock(&STATE.outstanding);
-        if let std::collections::hash_map::Entry::Vacant(e) = out.entry(pipe) {
-            // The game server's dispatch gets its callbacks; every other one the rest.
-            let server = crate::steam::gs::server_dispatch(pipe);
-            let next = {
-                let mut q = crate::sys::lock(&STATE.inject);
-                q.iter()
-                    .position(|p| p.server == server)
-                    .and_then(|i| q.remove(i))
-            };
-            if let Some(p) = next {
-                let (id, mut data) = if p.call == 0 {
-                    (p.id, p.data)
-                } else {
-                    let done = CallCompleted {
-                        call: p.call,
-                        id: p.id,
-                        size: p.data.len() as u32,
-                    };
-                    crate::sys::lock(&STATE.completed).insert(p.call, (p.id, p.data));
-                    let bytes = unsafe {
-                        std::slice::from_raw_parts(
-                            &done as *const CallCompleted as *const u8,
-                            size_of::<CallCompleted>(),
-                        )
-                    };
-                    (STEAM_API_CALL_COMPLETED, bytes.to_vec())
-                };
-                unsafe {
-                    (*msg).steam_user = 1;
-                    (*msg).callback = id;
-                    (*msg).param = data.as_mut_ptr();
-                    (*msg).param_size = data.len() as i32;
-                }
-                log::throttled_key(("steam-lan manual", id), 8, |n| {
-                    log!(
-                        "steam-lan delivered callback {id} ({} bytes, n={n})",
-                        data.len()
-                    )
-                });
-                e.insert(data);
-                STATE.atomics.outstanding_n.fetch_add(1, Ordering::AcqRel);
-                return true;
+        let e = match out.entry(pipe) {
+            std::collections::hash_map::Entry::Vacant(e) => e,
+            std::collections::hash_map::Entry::Occupied(_) => {
+                // Real Steam returns false when the caller did not free the previous
+                // callback with FreeLastCallback before fetching the next one.
+                return false;
             }
+        };
+        // The game server's dispatch gets its callbacks; every other one the rest.
+        let server = crate::steam::gs::server_dispatch(pipe);
+        let next = {
+            let mut q = crate::sys::lock(&STATE.inject);
+            q.iter()
+                .position(|p| p.server == server)
+                .and_then(|i| q.remove(i))
+        };
+        if let Some(p) = next {
+            let (id, mut data) = if p.call == 0 {
+                (p.id, p.data)
+            } else {
+                let done = CallCompleted {
+                    call: p.call,
+                    id: p.id,
+                    size: p.data.len() as u32,
+                };
+                crate::sys::lock(&STATE.completed).insert(p.call, (p.id, p.data));
+                let bytes = unsafe {
+                    std::slice::from_raw_parts(
+                        &done as *const CallCompleted as *const u8,
+                        size_of::<CallCompleted>(),
+                    )
+                };
+                (STEAM_API_CALL_COMPLETED, bytes.to_vec())
+            };
+            unsafe {
+                (*msg).steam_user = 1;
+                (*msg).callback = id;
+                (*msg).param = data.as_mut_ptr();
+                (*msg).param_size = data.len() as i32;
+            }
+            log::throttled_key(("steam-lan manual", id), 8, |n| {
+                log!(
+                    "steam-lan delivered callback {id} ({} bytes, n={n})",
+                    data.len()
+                )
+            });
+            e.insert(data);
+            STATE.atomics.outstanding_n.fetch_add(1, Ordering::AcqRel);
+            return true;
         }
     }
     let ok = unsafe { hook.call(pipe, msg) };

@@ -333,11 +333,17 @@ vmethod! {
     }
 }
 
+pub(super) fn unauthenticated_bot_id() -> u64 {
+    // An anonymous game-server bot: account type 4 (k_EAccountTypeAnonGameServer),
+    // positive signed i32 account id.
+    let account =
+        (u32::from_le_bytes(PeerId::random().0[..4].try_into().unwrap()) & 0x7FFF_FFFF) | 1;
+    (1u64 << 56) | (4u64 << 52) | account as u64
+}
+
 vmethod! {
     fn create_unauthenticated(_this: usize, ret: *mut u64) -> *mut u64 {
-        // An anonymous user (a bot): account type 10, a fresh account id.
-        let account = u32::from_le_bytes(PeerId::random().0[..4].try_into().unwrap()) | 1;
-        let id = (1u64 << 56) | (10u64 << 52) | account as u64;
+        let id = unauthenticated_bot_id();
         with_server(|s| {
             s.players.insert(id, (String::new(), 0));
         });
