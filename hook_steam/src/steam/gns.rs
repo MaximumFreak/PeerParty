@@ -1731,7 +1731,10 @@ fn cleanup_server(s: &mut State) -> bool {
 pub fn on_server_shutdown() {
     STATE.server_used.store(false, Ordering::Relaxed);
     STATE.server_announced.store(false, Ordering::Relaxed);
-    STATE.pending_ready.fetch_and(!(PENDING_AUTH_SERVER | PENDING_RELAY_SERVER), Ordering::AcqRel);
+    STATE.pending_ready.fetch_and(
+        !(PENDING_AUTH_SERVER | PENDING_RELAY_SERVER),
+        Ordering::AcqRel,
+    );
     let mut s = crate::sys::lock(&STATE.inner);
     if cleanup_server(&mut s) {
         announce_ports(&s);

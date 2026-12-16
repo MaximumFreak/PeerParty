@@ -37,7 +37,10 @@ impl<T> Default for Log<T> {
 impl<T> Log<T> {
     /// Adds a message to `lobby`'s list: its id (1-based).
     pub fn push(&mut self, lobby: u64, entry: T) -> u32 {
-        let (base, list) = self.lists.entry(lobby).or_insert_with(|| (1, VecDeque::new()));
+        let (base, list) = self
+            .lists
+            .entry(lobby)
+            .or_insert_with(|| (1, VecDeque::new()));
         list.push_back(entry);
         if list.len() > MAX_KEPT {
             list.pop_front();
