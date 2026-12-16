@@ -1365,7 +1365,10 @@ mod tests {
     #[test]
     fn ethernet_link_input_unprotect_and_string_verify_abi() {
         // ACTIVE | 100MBPS | FULL_DUPLEX (not 10MBPS).
-        assert_eq!(unsafe { xnet_get_ethernet_link_status() }, 0x0001 | 0x0002 | 0x0008);
+        assert_eq!(
+            unsafe { xnet_get_ethernet_link_status() },
+            0x0001 | 0x0002 | 0x0008
+        );
 
         // XLiveInput rejects null with E_POINTER and clears fHandled (+20).
         assert_eq!(
