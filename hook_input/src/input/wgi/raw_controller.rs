@@ -237,7 +237,7 @@ crate::sys::ffi::ffi_fn! {
             let now = unsafe { std::slice::from_raw_parts_mut(axes, n_axes as usize) };
             // Both read under their locks (axes, then rest) rather than copied out: a held
             // controller is polled every frame.
-            let mut held = STATE.axes.lock();
+            let mut held = super::super::lock_state(&STATE.axes, "wgi::axes");
             let at = match held.iter().position(|(c, _)| *c == this) {
                 Some(i) if held[i].1.len() == now.len() => i,
                 Some(i) => {

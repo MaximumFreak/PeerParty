@@ -86,7 +86,7 @@ static STATE: XInputHookState = XInputHookState::new();
 pub(super) fn reset_xinput_shm_fallback() {
     GLOBALS.xinput.reset_shm_fallback();
     for cache in &STATE.real_cache {
-        cache.lock().at_us = 0;
+        super::lock_state(cache, "xinput::real_cache").at_us = 0;
     }
 }
 
@@ -642,7 +642,7 @@ pub(super) fn real_xinput(slot: u32) -> Option<[u8; 16]> {
     }
     let now_us = if idx < 4 {
         let now = since_start_us();
-        let c = STATE.real_cache[idx].lock();
+        let c = super::lock_state(&STATE.real_cache[idx], "xinput::real_cache");
         if c.at_us != 0 && now.saturating_sub(c.at_us) < REAL_XINPUT_TTL_US {
             return c.state;
         }
@@ -662,7 +662,7 @@ pub(super) fn real_xinput(slot: u32) -> Option<[u8; 16]> {
     let _g = XInputCall::enter();
     let res = (unsafe { h.call(slot, s.as_mut_ptr()) } == 0).then(|| s[..16].try_into().unwrap());
     if idx < 4 {
-        let mut c = STATE.real_cache[idx].lock();
+        let mut c = super::lock_state(&STATE.real_cache[idx], "xinput::real_cache");
         c.at_us = now_us;
         c.state = res;
     }

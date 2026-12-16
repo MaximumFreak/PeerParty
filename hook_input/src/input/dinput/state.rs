@@ -232,14 +232,14 @@ impl DirectInputState {
     /// Resets all mutable runtime state and counters for isolated unit tests.
     #[cfg(test)]
     pub(super) fn reset(&self) {
-        self.devs.lock().clear();
+        super::super::lock_state(&self.devs, "dinput::devs").clear();
         {
-            let mut bound = self.bound.lock();
+            let mut bound = super::super::lock_state(&self.bound, "dinput::bound");
             bound.stamp = 0;
             bound.entries.clear();
         }
         self.standby_dev.store(0, Ordering::Relaxed);
-        *self.standby_guid.lock() = None;
+        *super::super::lock_state(&self.standby_guid, "dinput::standby_guid") = None;
         self.log_once.reset();
         COUNTERS.reset();
     }
@@ -250,7 +250,10 @@ pub(super) static STATE: DirectInputState = DirectInputState::new();
 /// Device `this`, asked once: its kind (`GetCapabilities`, slot 3) and, for a HID one,
 /// which it is (`DIPROP_GUIDANDPATH` through `GetProperty`, slot 5).
 pub(super) fn dev(this: usize) -> Dev {
-    if let Some(d) = STATE.devs.lock().iter().find(|d| d.this == this) {
+    if let Some(d) = super::super::lock_state(&STATE.devs, "dinput::devs")
+        .iter()
+        .find(|d| d.this == this)
+    {
         return d.clone();
     }
     type GetCaps = unsafe extern "system" fn(usize, *mut [u32; 11]) -> i32;
@@ -312,7 +315,7 @@ pub(super) fn dev(this: usize) -> Dev {
         last: None,
         last_mouse: None,
     };
-    let mut devs = STATE.devs.lock();
+    let mut devs = super::super::lock_state(&STATE.devs, "dinput::devs");
     if let Some(known) = devs.iter().find(|k| k.this == this) {
         return known.clone();
     }
@@ -324,25 +327,30 @@ pub(super) fn dev(this: usize) -> Dev {
 }
 
 pub(super) fn update_dev(this: usize, f: impl FnOnce(&mut Dev)) {
-    if let Some(d) = STATE.devs.lock().iter_mut().find(|d| d.this == this) {
+    if let Some(d) = super::super::lock_state(&STATE.devs, "dinput::devs")
+        .iter_mut()
+        .find(|d| d.this == this)
+    {
         f(d);
     }
 }
 
 pub(super) fn unbind_dev(this: usize) {
-    STATE.bound.lock().entries.retain(|(d, _, _)| *d != this);
+    super::super::lock_state(&STATE.bound, "dinput::bound")
+        .entries
+        .retain(|(d, _, _)| *d != this);
 }
 
 pub(super) fn remove_dev(this: usize) {
     let _ = STATE
         .standby_dev
         .compare_exchange(this, 0, Ordering::Relaxed, Ordering::Relaxed);
-    STATE.devs.lock().retain(|d| d.this != this);
+    super::super::lock_state(&STATE.devs, "dinput::devs").retain(|d| d.this != this);
     unbind_dev(this);
 }
 
 pub(super) fn allow_standby_guid(guid: &[u8; 16]) -> bool {
-    let mut guard = STATE.standby_guid.lock();
+    let mut guard = super::super::lock_state(&STATE.standby_guid, "dinput::standby_guid");
     match *guard {
         Some(g) => g == *guid,
         None => {
@@ -353,25 +361,25 @@ pub(super) fn allow_standby_guid(guid: &[u8; 16]) -> bool {
 }
 
 pub(super) fn has_other_own_joystick(this: usize, snap: &InputSnapshot) -> bool {
-    STATE.devs.lock().iter().any(|o| {
-        o.this != this
-            && o.kind == Kind::Joystick
-            && o.hid.is_some_and(|h| device::is_own(&h, snap))
-    })
+    super::super::lock_state(&STATE.devs, "dinput::devs")
+        .iter()
+        .any(|o| {
+            o.this != this
+                && o.kind == Kind::Joystick
+                && o.hid.is_some_and(|h| device::is_own(&h, snap))
+        })
 }
 
 pub(super) fn has_other_own_joystick_for_key(this: usize, key: u64) -> bool {
     key != 0
-        && STATE
-            .devs
-            .lock()
+        && super::super::lock_state(&STATE.devs, "dinput::devs")
             .iter()
             .any(|o| o.this != this && o.kind == Kind::Joystick && o.hid.is_some_and(|h| h.is(key)))
 }
 
 /// The overlay closed: ranges are asked again at the next read.
 pub(in crate::input) fn hidden() {
-    for d in STATE.devs.lock().iter_mut() {
+    for d in super::super::lock_state(&STATE.devs, "dinput::devs").iter_mut() {
         d.ranges = None;
     }
 }
@@ -379,9 +387,13 @@ pub(in crate::input) fn hidden() {
 /// Controllers changed: which device is which is asked again, and the virtual pad's
 /// joystick chosen again.
 pub(in crate::input) fn devices_changed() {
-    STATE.devs.lock().iter_mut().for_each(|d| d.ranges = None);
-    STATE.bound.lock().entries.clear();
+    super::super::lock_state(&STATE.devs, "dinput::devs")
+        .iter_mut()
+        .for_each(|d| d.ranges = None);
+    super::super::lock_state(&STATE.bound, "dinput::bound")
+        .entries
+        .clear();
     if STATE.standby_dev.load(Ordering::Relaxed) == 0 {
-        *STATE.standby_guid.lock() = None;
+        *super::super::lock_state(&STATE.standby_guid, "dinput::standby_guid") = None;
     }
 }

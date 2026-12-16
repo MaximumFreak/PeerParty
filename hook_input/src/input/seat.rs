@@ -185,7 +185,7 @@ pub(super) fn note_seat_snap(snap: &InputSnapshot, flags: u32) {
                 };
             }
         }
-        *SEAT.pads.lock() = Some((resting, count as u8));
+        *super::lock_state(&SEAT.pads, "seat::pads") = Some((resting, count as u8));
         reset_xinput_shm_fallback();
     }
     note_seat(&snap.pad, flags, snap.any_pad_connected());
@@ -304,7 +304,7 @@ pub(super) fn seat() -> Option<InputSnapshot> {
         return None;
     }
     let flags = SEAT.flags.load(Ordering::Relaxed);
-    if let Some((pads, count)) = *SEAT.pads.lock() {
+    if let Some((pads, count)) = *super::lock_state(&SEAT.pads, "seat::pads") {
         let pad = if count > 0 {
             pads[0]
         } else {
@@ -482,7 +482,7 @@ pub fn steam_input_visible(
 
 /// Into the log when a Steam Input controller starts or stops being the copy's own.
 pub(super) fn note_steam_handle(handle: u64, own: bool) {
-    let mut seen = SEAT.steam_handles_seen.lock();
+    let mut seen = super::lock_state(&SEAT.steam_handles_seen, "seat::steam_handles_seen");
     match seen.iter_mut().find(|(h, _)| *h == handle) {
         Some((_, was)) if *was == own => return,
         Some((_, was)) => *was = own,

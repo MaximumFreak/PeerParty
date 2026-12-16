@@ -1484,3 +1484,70 @@ fn session_lifecycle_handles_concurrent_already_attached_and_stale_generation() 
     assert_eq!(lifecycle.reset_epoch(), 2);
     assert_eq!((reset, installed), (2, 4));
 }
+
+#[test]
+fn detour_slot_and_slots_unarmed_fallbacks_never_panic() {
+    type DummyFn = unsafe extern "system" fn(u32) -> i32;
+    unsafe extern "system" fn dummy(_: u32) -> i32 {
+        1
+    }
+
+    let slot: DetourSlot<DummyFn> = DetourSlot::new();
+    assert!(!slot.is_armed());
+    assert!(slot.get().is_none());
+    assert_eq!(slot.call_or(-7, |_| 1), -7);
+    assert_eq!(slot.call_or_default(|_| 42), 0);
+    // Null target address is safely rejected by `try_arm_at` without arming.
+    assert_eq!(arm_detour(&slot, 0, dummy as DummyFn, "test::null"), 0);
+    assert!(!slot.is_armed());
+
+    let slots: Slots<DummyFn, 2> = Slots::new();
+    assert!(slots.hooks.iter().all(|h| !h.is_armed() && h.get().is_none()));
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn lock_state_tracks_video_input_level_and_releases_on_drop() {
+    let m = Mutex::new(123u32);
+    assert!(!crate::sys::lock_order::is_held(LockLevel::VideoInput));
+    {
+        let mut g = lock_state(&m, "test::state");
+        assert!(crate::sys::lock_order::is_held(LockLevel::VideoInput));
+        *g = 456;
+    }
+    assert!(!crate::sys::lock_order::is_held(LockLevel::VideoInput));
+    assert_eq!(*m.lock(), 456);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "lock reentrancy")]
+fn lock_state_rejects_same_level_reentrancy() {
+    let a = Mutex::new(1u32);
+    let b = Mutex::new(2u32);
+    let _ga = lock_state(&a, "test::outer");
+    let _gb = lock_state(&b, "test::inner");
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "callout under lock")]
+fn lock_state_rejects_callout_under_lock() {
+    let m = Mutex::new(1u32);
+    let _g = lock_state(&m, "test::held");
+    crate::sys::lock_order::assert_no_locks_held("test::callout");
+}
+
+#[cfg(windows)]
+#[test]
+fn last_error_guard_preserves_thread_last_error() {
+    use windows_sys::Win32::Foundation::{GetLastError, SetLastError};
+
+    unsafe { SetLastError(0x1337) };
+    {
+        let guard = crate::sys::win::LastErrorGuard::new();
+        assert_eq!(guard.saved(), 0x1337);
+        unsafe { SetLastError(0xBEEF) };
+    }
+    assert_eq!(unsafe { GetLastError() }, 0x1337);
+}

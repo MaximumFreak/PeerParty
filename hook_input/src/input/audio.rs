@@ -19,14 +19,12 @@
 //! numbers them as Windows does.
 
 use peerparty_base::sync::traced::Mutex;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use retour::GenericDetour;
-
-use super::{arm_once as arm, device, module, proc_addr, slot};
+use super::{arm_detour as arm, device, lock_state, module, proc_addr, slot};
 use crate::log;
 use crate::sys::com::{Guid, release, vcall};
+use crate::sys::detour::DetourSlot;
 
 type EnumEndpoints = unsafe extern "system" fn(usize, u32, u32, *mut usize) -> i32;
 type GetDefault = unsafe extern "system" fn(usize, u32, u32, *mut usize) -> i32;
@@ -37,26 +35,26 @@ type GetClassObject = unsafe extern "system" fn(*const Guid, *const Guid, *mut u
 type CreateInstance = unsafe extern "system" fn(usize, usize, *const Guid, *mut usize) -> i32;
 
 struct AudioDetours {
-    enum_endpoints: OnceLock<GenericDetour<EnumEndpoints>>,
-    default: OnceLock<GenericDetour<GetDefault>>,
-    get_device: OnceLock<GenericDetour<GetDevice>>,
-    count: OnceLock<GenericDetour<GetCount>>,
-    item: OnceLock<GenericDetour<Item>>,
-    class_object: OnceLock<GenericDetour<GetClassObject>>,
-    create: OnceLock<GenericDetour<CreateInstance>>,
+    enum_endpoints: DetourSlot<EnumEndpoints>,
+    default: DetourSlot<GetDefault>,
+    get_device: DetourSlot<GetDevice>,
+    count: DetourSlot<GetCount>,
+    item: DetourSlot<Item>,
+    class_object: DetourSlot<GetClassObject>,
+    create: DetourSlot<CreateInstance>,
     busy: AtomicBool,
 }
 
 impl AudioDetours {
     const fn new() -> Self {
         Self {
-            enum_endpoints: OnceLock::new(),
-            default: OnceLock::new(),
-            get_device: OnceLock::new(),
-            count: OnceLock::new(),
-            item: OnceLock::new(),
-            class_object: OnceLock::new(),
-            create: OnceLock::new(),
+            enum_endpoints: DetourSlot::new(),
+            default: DetourSlot::new(),
+            get_device: DetourSlot::new(),
+            count: DetourSlot::new(),
+            item: DetourSlot::new(),
+            class_object: DetourSlot::new(),
+            create: DetourSlot::new(),
             busy: AtomicBool::new(false),
         }
     }
@@ -110,8 +108,8 @@ impl AudioState {
     #[cfg(test)]
     #[allow(dead_code)]
     fn reset(&self) {
-        self.filtered.lock().clear();
-        *self.cache.lock() = None;
+        lock_state(&self.filtered, "input.audio.filtered").clear();
+        *lock_state(&self.cache, "input.audio.cache") = None;
     }
 }
 
@@ -303,9 +301,8 @@ crate::sys::ffi::ffi_fn! {
     /// factory's `CreateInstance` is hooked, which hooks the enumerator it makes. COM calls
     /// this once the DLL has loaded, outside the loader lock.
     unsafe extern "system" fn class_object(clsid: *const Guid, iid: *const Guid, out: *mut usize) -> i32 {
-        let Some(h) = DETOURS.class_object.get() else { return E_NOTFOUND };
-        let hr = unsafe { h.call(clsid, iid, out) };
-        if hr >= 0 && !clsid.is_null() && !out.is_null() && unsafe { *out } != 0 && unsafe { &*clsid }.same(&CLSID_MM_ENUMERATOR) && DETOURS.create.get().is_none() {
+        let hr = DETOURS.class_object.call_or(E_NOTFOUND, |h| unsafe { h.call(clsid, iid, out) });
+        if hr >= 0 && !clsid.is_null() && !out.is_null() && unsafe { *out } != 0 && unsafe { &*clsid }.same(&CLSID_MM_ENUMERATOR) && !DETOURS.create.is_armed() {
             let factory = unsafe { *out };
             // IClassFactory::CreateInstance is slot 3.
             let at = unsafe { *(*(factory as *const *const usize)).add(3) };
@@ -317,9 +314,8 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn create_instance(this: usize, outer: usize, iid: *const Guid, out: *mut usize) -> i32 {
-        let Some(h) = DETOURS.create.get() else { return E_NOTFOUND };
-        let hr = unsafe { h.call(this, outer, iid, out) };
-        if hr >= 0 && !out.is_null() && unsafe { *out } != 0 && DETOURS.enum_endpoints.get().is_none() && crate::window::in_pane() {
+        let hr = DETOURS.create.call_or(E_NOTFOUND, |h| unsafe { h.call(this, outer, iid, out) });
+        if hr >= 0 && !out.is_null() && unsafe { *out } != 0 && !DETOURS.enum_endpoints.is_armed() && crate::window::in_pane() {
             let made = unsafe { *out };
             let mut e = 0usize;
             // The enumerator interface, whichever the game asked for.
@@ -339,7 +335,7 @@ crate::sys::ffi::ffi_fn! {
 
 /// Controllers changed: which devices are other players' is looked at again.
 pub(super) fn devices_changed() {
-    *STATE.cache.lock() = None;
+    *lock_state(&STATE.cache, "input.audio.cache") = None;
 }
 
 /// The container of devices built into the PC (`GUID_CONTAINER_ID_BASE`,
@@ -366,7 +362,7 @@ fn others_containers() -> Vec<[u8; 16]> {
         _ => return Vec::new(),
     };
     let who = (seat.is_some(), super::seat_stamp());
-    if let Some((at, w, c)) = STATE.cache.lock().as_ref()
+    if let Some((at, w, c)) = lock_state(&STATE.cache, "input.audio.cache").as_ref()
         && *w == who
         && at.elapsed() < std::time::Duration::from_secs(2)
     {
@@ -390,7 +386,8 @@ fn others_containers() -> Vec<[u8; 16]> {
             keep
         })
         .collect();
-    *STATE.cache.lock() = Some((std::time::Instant::now(), who, found.clone()));
+    *lock_state(&STATE.cache, "input.audio.cache") =
+        Some((std::time::Instant::now(), who, found.clone()));
     found
 }
 
@@ -511,12 +508,12 @@ fn left_out(dev: usize) {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn enum_endpoints(this: usize, flow: u32, mask: u32, out: *mut usize) -> i32 {
-        let hr = unsafe { DETOURS.enum_endpoints.get().unwrap().call(this, flow, mask, out) };
+        let hr = DETOURS.enum_endpoints.call_or(E_NOTFOUND, |h| unsafe { h.call(this, flow, mask, out) });
         if hr < 0 || out.is_null() {
             return hr;
         }
         let coll = unsafe { *out };
-        let mut filtered = STATE.filtered.lock();
+        let mut filtered = lock_state(&STATE.filtered, "input.audio.filtered");
         filtered.retain(|(c, _)| *c != coll);
         drop(filtered);
         if bypassed() {
@@ -544,7 +541,7 @@ crate::sys::ffi::ffi_fn! {
             release(dev);
         }
         if kept.len() < n as usize {
-            let mut filtered = STATE.filtered.lock();
+            let mut filtered = lock_state(&STATE.filtered, "input.audio.filtered");
             if filtered.len() >= 32 {
                 filtered.remove(0);
             }
@@ -558,7 +555,7 @@ crate::sys::ffi::ffi_fn! {
     /// The default endpoint, unless it's another player's controller's: then the first
     /// endpoint of its flow left for this copy (none: not found).
     unsafe extern "system" fn default_endpoint(this: usize, flow: u32, role: u32, out: *mut usize) -> i32 {
-        let hr = unsafe { DETOURS.default.get().unwrap().call(this, flow, role, out) };
+        let hr = DETOURS.default.call_or(E_NOTFOUND, |h| unsafe { h.call(this, flow, role, out) });
         if hr < 0 || out.is_null() || unsafe { *out } == 0 || bypassed() {
             return hr;
         }
@@ -582,7 +579,7 @@ crate::sys::ffi::ffi_fn! {
         if n > 0 {
             unsafe { item(coll, 0, &mut first) };
         }
-        STATE.filtered.lock().retain(|(c, _)| *c != coll);
+        lock_state(&STATE.filtered, "input.audio.filtered").retain(|(c, _)| *c != coll);
         release(coll);
         if first == 0 {
             log!("input: sound devices: the default one is another player's controller's, and no other is there: none");
@@ -599,7 +596,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_device(this: usize, id: *const u16, out: *mut usize) -> i32 {
-        let hr = unsafe { DETOURS.get_device.get().unwrap().call(this, id, out) };
+        let hr = DETOURS.get_device.call_or(E_NOTFOUND, |h| unsafe { h.call(this, id, out) });
         if hr < 0 || out.is_null() || unsafe { *out } == 0 || bypassed() {
             return hr;
         }
@@ -617,11 +614,11 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_count(coll: usize, n: *mut u32) -> i32 {
-        let hr = unsafe { DETOURS.count.get().unwrap().call(coll, n) };
+        let hr = DETOURS.count.call_or(E_NOTFOUND, |h| unsafe { h.call(coll, n) });
         if hr >= 0
             && !n.is_null()
             && !bypassed()
-            && let Some(k) = STATE.filtered.lock().iter().find(|(c, _)| *c == coll).map(|(_, k)| k.len())
+            && let Some(k) = lock_state(&STATE.filtered, "input.audio.filtered").iter().find(|(c, _)| *c == coll).map(|(_, k)| k.len())
         {
             unsafe { *n = k as u32 };
         }
@@ -631,11 +628,11 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn item(coll: usize, i: u32, out: *mut usize) -> i32 {
-        let real = DETOURS.item.get().unwrap();
+        let Some(real) = DETOURS.item.get() else { return E_NOTFOUND };
         if bypassed() {
             return unsafe { real.call(coll, i, out) };
         }
-        let mapped = STATE.filtered.lock().iter().find(|(c, _)| *c == coll).map(|(_, k)| k.get(i as usize).copied());
+        let mapped = lock_state(&STATE.filtered, "input.audio.filtered").iter().find(|(c, _)| *c == coll).map(|(_, k)| k.get(i as usize).copied());
         match mapped {
             None => unsafe { real.call(coll, i, out) },
             Some(Some(j)) => unsafe { real.call(coll, j, out) },
