@@ -1502,7 +1502,12 @@ fn detour_slot_and_slots_unarmed_fallbacks_never_panic() {
     assert!(!slot.is_armed());
 
     let slots: Slots<DummyFn, 2> = Slots::new();
-    assert!(slots.hooks.iter().all(|h| !h.is_armed() && h.get().is_none()));
+    assert!(
+        slots
+            .hooks
+            .iter()
+            .all(|h| !h.is_armed() && h.get().is_none())
+    );
 }
 
 #[cfg(debug_assertions)]
