@@ -135,9 +135,9 @@ impl RemoteState {
     fn reset(&self) {
         self.told.store(false, Ordering::Relaxed);
         self.noted.store(false, Ordering::Relaxed);
-        crate::sys::lock(&self.reads).clear();
-        crate::sys::lock(&self.streams).clear();
-        crate::sys::lock(&self.names).clear();
+        crate::steam::lock_sdk(&self.reads, "steam.remote.reads").clear();
+        crate::steam::lock_sdk(&self.streams, "steam.remote.streams").clear();
+        crate::steam::lock_sdk(&self.names, "steam.remote.names").clear();
     }
 }
 
@@ -346,7 +346,7 @@ vmethod! {
         r.extend_from_slice(&(got.len() as u32).to_le_bytes());
         r.extend_from_slice(&[0u8; 4]);
         if result == RESULT_OK {
-            let mut reads = crate::sys::lock(&STATE.reads);
+            let mut reads = crate::steam::lock_sdk(&STATE.reads, "steam.remote.reads");
             // A game that never collects its reads mustn't keep them all.
             if reads.len() >= 64
                 && let Some(old) = reads.keys().min().copied()
@@ -368,7 +368,7 @@ vmethod! {
         if len > 0 && out.is_null() {
             return false;
         }
-        let Some(data) = crate::sys::lock(&STATE.reads).remove(&call) else { return false };
+        let Some(data) = crate::steam::lock_sdk(&STATE.reads, "steam.remote.reads").remove(&call) else { return false };
         let k = data.len().min(len as usize);
         if k > 0 {
             unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), out, k) };
@@ -425,7 +425,7 @@ vmethod! {
         if file_in(&d, &name).is_none() {
             return u64::MAX;
         }
-        let mut s = crate::sys::lock(&STATE.streams);
+        let mut s = crate::steam::lock_sdk(&STATE.streams, "steam.remote.streams");
         if s.len() >= 16
             && let Some(old) = s.keys().min().copied()
         {
@@ -443,7 +443,7 @@ vmethod! {
             return call_real!(this, "FileWriteStreamWriteChunk", fn(u64, *const u8, i32) -> bool, false, handle, data, len);
         }
         let Ok(n) = usize::try_from(len) else { return false };
-        let mut s = crate::sys::lock(&STATE.streams);
+        let mut s = crate::steam::lock_sdk(&STATE.streams, "steam.remote.streams");
         let Some((_, buf)) = s.get_mut(&handle) else { return false };
         let Some(chunk) = (unsafe {
             crate::sys::ffi::bounded_bytes(data, n, MAX_FILE.saturating_sub(buf.len()))
@@ -460,7 +460,7 @@ vmethod! {
         let Some(d) = dir() else {
             return call_real!(this, "FileWriteStreamClose", fn(u64) -> bool, false, handle);
         };
-        let Some((name, buf)) = crate::sys::lock(&STATE.streams).remove(&handle) else { return false };
+        let Some((name, buf)) = crate::steam::lock_sdk(&STATE.streams, "steam.remote.streams").remove(&handle) else { return false };
         write_file(&d, &name, &buf)
     }
 }
@@ -470,7 +470,7 @@ vmethod! {
         if dir().is_none() {
             return call_real!(this, "FileWriteStreamCancel", fn(u64) -> bool, false, handle);
         }
-        crate::sys::lock(&STATE.streams).remove(&handle).is_some()
+        crate::steam::lock_sdk(&STATE.streams, "steam.remote.streams").remove(&handle).is_some()
     }
 }
 
@@ -557,7 +557,7 @@ vmethod! {
         if !size.is_null() {
             unsafe { *size = i32::try_from(*len).unwrap_or(i32::MAX) };
         }
-        let mut names = crate::sys::lock(&STATE.names);
+        let mut names = crate::steam::lock_sdk(&STATE.names, "steam.remote.names");
         if let Some(c) = names.get(name) {
             return c.as_ptr();
         }

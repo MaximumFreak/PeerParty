@@ -470,7 +470,7 @@ pub(super) fn player_at(ip: u32) -> Option<u64> {
         |v4| {
             let lan = lan()?;
             let addr = std::net::IpAddr::V4(v4);
-            let known: Vec<u64> = crate::sys::lock(&STATE.inner)
+            let known: Vec<u64> = crate::steam::lock_sdk(&STATE.inner, "steam.gs.inner")
                 .server
                 .as_ref()
                 .map(|s| s.players.keys().copied().collect())
@@ -553,7 +553,7 @@ crate::sys::ffi::ffi_fn! {
 }
 
 pub(super) unsafe fn run_init(
-    slot: &OnceLock<GenericDetour<InitFn>>,
+    slot: &DetourSlot<InitFn>,
     ip: u32,
     steam_port: u16,
     game_port: u16,
@@ -595,7 +595,10 @@ crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "C" fn detour_shutdown() {
         log_off();
         crate::steam::gns::on_server_shutdown();
-        crate::sys::lock(&STATE.inner).server = None;
+        {
+            crate::steam::lock_sdk(&STATE.inner, "steam.gs.inner").server = None;
+            STATE.atomics.logged_on_server_id.store(0, Ordering::Release);
+        }
         crate::steam::clear_server_callbacks();
         if let Some(h) = DETOURS.shutdown.get() {
             unsafe { h.call() };
@@ -620,7 +623,7 @@ crate::sys::ffi::ffi_fn! {
         if id != 0 {
             return id;
         }
-        DETOURS.get_id.get().map_or(0, |h| unsafe { h.call() })
+        DETOURS.get_id.call_or(0, |h| unsafe { h.call() })
     }
 }
 
@@ -629,15 +632,15 @@ crate::sys::ffi::ffi_fn! {
         if my_server_id() != 0 {
             return false;
         }
-        DETOURS.bsecure.get().is_some_and(|h| unsafe { h.call() })
+        DETOURS.bsecure.call_or(false, |h| unsafe { h.call() })
     }
 }
 
-pub(super) fn arm<T>(slot: &OnceLock<GenericDetour<T>>, addr: usize, detour: T) -> bool
+pub(super) fn arm<T>(slot: &DetourSlot<T>, addr: usize, detour: T) -> bool
 where
     T: retour::Function + Copy + Send + Sync + 'static,
 {
-    crate::sys::detour::arm_at(slot, addr, detour, "steam-gs", "detour")
+    slot.arm_at(addr, detour, "steam-gs", "detour")
 }
 
 /// The game server exports `attach` hooks.

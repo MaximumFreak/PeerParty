@@ -222,9 +222,7 @@ pub fn joined_by_lobby_or_connect(presence: &[(String, String)]) -> bool {
 
 /// Our rich presence `connect`: where a friend joining us should go.
 pub fn my_connect() -> String {
-    STATE
-        .my_presence
-        .lock()
+    crate::steam::lock_sdk(&STATE.my_presence, "steam.lan.my_presence")
         .get("connect")
         .cloned()
         .unwrap_or_default()
@@ -327,7 +325,7 @@ fn resolve(name: &str) -> Option<usize> {
 }
 
 pub fn c_str(s: &str) -> *const c_char {
-    let mut m = crate::sys::lock(&STATE.strings);
+    let mut m = crate::steam::lock_sdk(&STATE.strings, "steam.lan.strings");
     // Most are asked for again and again: no new key then.
     if let Some(c) = m.get(s) {
         return c.as_ptr();

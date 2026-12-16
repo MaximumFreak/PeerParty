@@ -28,7 +28,7 @@ use std::mem;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{LazyLock, OnceLock};
 
-use retour::GenericDetour;
+use crate::sys::detour::DetourSlot;
 
 use crate::log;
 use crate::sys::pe::Export;
@@ -73,41 +73,41 @@ type CallResultFn = unsafe extern "C" fn(usize, u64);
 
 /// Detours armed on `steam_api` / `steamclient` init, callback, and call-result exports.
 struct SteamDetours {
-    init: OnceLock<GenericDetour<InitFn>>,
-    init_safe: OnceLock<GenericDetour<InitFn>>,
-    init_flat: OnceLock<GenericDetour<InitFlatFn>>,
-    internal_init: OnceLock<GenericDetour<InternalInitFn>>,
-    bget: OnceLock<GenericDetour<BGetFn>>,
-    next_cb: OnceLock<GenericDetour<NextCbFn>>,
-    api_result: OnceLock<GenericDetour<ApiResultFn>>,
-    manual_result: OnceLock<GenericDetour<ApiResultFn>>,
-    free_last: OnceLock<GenericDetour<PipeFn>>,
-    run_frame: OnceLock<GenericDetour<PipeFn>>,
-    run_callbacks: OnceLock<GenericDetour<RunCallbacksFn>>,
-    register: OnceLock<GenericDetour<RegisterFn>>,
-    unregister: OnceLock<GenericDetour<UnregisterFn>>,
-    register_result: OnceLock<GenericDetour<CallResultFn>>,
-    unregister_result: OnceLock<GenericDetour<CallResultFn>>,
+    init: DetourSlot<InitFn>,
+    init_safe: DetourSlot<InitFn>,
+    init_flat: DetourSlot<InitFlatFn>,
+    internal_init: DetourSlot<InternalInitFn>,
+    bget: DetourSlot<BGetFn>,
+    next_cb: DetourSlot<NextCbFn>,
+    api_result: DetourSlot<ApiResultFn>,
+    manual_result: DetourSlot<ApiResultFn>,
+    free_last: DetourSlot<PipeFn>,
+    run_frame: DetourSlot<PipeFn>,
+    run_callbacks: DetourSlot<RunCallbacksFn>,
+    register: DetourSlot<RegisterFn>,
+    unregister: DetourSlot<UnregisterFn>,
+    register_result: DetourSlot<CallResultFn>,
+    unregister_result: DetourSlot<CallResultFn>,
 }
 
 impl SteamDetours {
     const fn new() -> Self {
         Self {
-            init: OnceLock::new(),
-            init_safe: OnceLock::new(),
-            init_flat: OnceLock::new(),
-            internal_init: OnceLock::new(),
-            bget: OnceLock::new(),
-            next_cb: OnceLock::new(),
-            api_result: OnceLock::new(),
-            manual_result: OnceLock::new(),
-            free_last: OnceLock::new(),
-            run_frame: OnceLock::new(),
-            run_callbacks: OnceLock::new(),
-            register: OnceLock::new(),
-            unregister: OnceLock::new(),
-            register_result: OnceLock::new(),
-            unregister_result: OnceLock::new(),
+            init: DetourSlot::new(),
+            init_safe: DetourSlot::new(),
+            init_flat: DetourSlot::new(),
+            internal_init: DetourSlot::new(),
+            bget: DetourSlot::new(),
+            next_cb: DetourSlot::new(),
+            api_result: DetourSlot::new(),
+            manual_result: DetourSlot::new(),
+            free_last: DetourSlot::new(),
+            run_frame: DetourSlot::new(),
+            run_callbacks: DetourSlot::new(),
+            register: DetourSlot::new(),
+            unregister: DetourSlot::new(),
+            register_result: DetourSlot::new(),
+            unregister_result: DetourSlot::new(),
         }
     }
 }
@@ -218,12 +218,12 @@ impl SteamCallbackState {
     /// Resets all mutable callback/dispatch state for clean test isolation.
     #[cfg(test)]
     fn reset(&self) {
-        crate::sys::lock(&self.outstanding).clear();
+        lock_sdk(&self.outstanding, "steam.outstanding").clear();
         self.atomics.outstanding_n.store(0, Ordering::Release);
         crate::sys::lock(&self.inject).clear();
         crate::sys::lock(&self.completed).clear();
-        crate::sys::lock(&self.result_objs).clear();
-        crate::sys::lock(&self.registered).clear();
+        lock_sdk(&self.result_objs, "steam.result_objs").clear();
+        lock_sdk(&self.registered, "steam.registered").clear();
         self.atomics.client_started.store(false, Ordering::Relaxed);
         self.atomics
             .next_call
@@ -240,6 +240,16 @@ impl SteamCallbackState {
 }
 
 static STATE: SteamCallbackState = SteamCallbackState::new();
+
+/// Acquires a top-level non-nested `hook_steam` state mutex tracked at `LockLevel::SdkState`.
+#[track_caller]
+#[inline]
+pub(crate) fn lock_sdk<'a, L: crate::sys::Lockable + ?Sized>(
+    m: &'a L,
+    name: &'static str,
+) -> crate::sys::lock_order::OrderedGuard<L::Guard<'a>> {
+    crate::sys::lock_order::lock_ordered(m, crate::sys::lock_order::LockLevel::SdkState, name)
+}
 
 /// Whether the game has started Steam's client API.
 pub fn client_started() -> bool {
@@ -316,7 +326,7 @@ fn watch_undelivered() {
                 let what = match call {
                     0 => format!("callback {id}"),
                     _ if manual => format!("call result {id} ({call:#x})"),
-                    _ if crate::sys::lock(&STATE.result_objs).contains_key(&call) => format!("call result {id} ({call:#x}, its CCallResult registered)"),
+                    _ if lock_sdk(&STATE.result_objs, "steam.result_objs").contains_key(&call) => format!("call result {id} ({call:#x}, its CCallResult registered)"),
                     _ => format!("call result {id} ({call:#x}, no CCallResult registered for it with SteamAPI_RegisterCallResult)"),
                 };
                 crate::log_throttled!(1, |k| {
@@ -440,7 +450,7 @@ fn push(call: u64, id: i32, data: Vec<u8>, server: bool) {
 /// Whether the game will receive callback `id` from us.
 pub fn delivers(id: i32) -> bool {
     STATE.atomics.manual.load(Ordering::Relaxed)
-        || crate::sys::lock(&STATE.registered)
+        || lock_sdk(&STATE.registered, "steam.registered")
             .get(&id)
             .is_some_and(|v| v.iter().any(|(_, server)| !server))
 }
@@ -610,12 +620,12 @@ struct Armed {
     hooked: bool,
 }
 
-fn arm<T>(slot: &OnceLock<GenericDetour<T>>, target: T, detour: T, label: &str) -> Armed
+fn arm<T>(slot: &DetourSlot<T>, target: T, detour: T, label: &str) -> Armed
 where
     T: retour::Function + Copy + Send + Sync + 'static,
 {
-    use crate::sys::detour::{Armed as A, try_arm};
-    match try_arm(slot, target, detour, "typed", label, false) {
+    use crate::sys::detour::Armed as A;
+    match slot.try_arm(target, detour, "typed", label, false) {
         A::Hooked => Armed {
             skip: true,
             hooked: true,
@@ -637,7 +647,7 @@ fn try_init(
     out: &mut Typed,
     exports: &[Export],
     name: &'static str,
-    slot: &OnceLock<GenericDetour<InitFn>>,
+    slot: &DetourSlot<InitFn>,
     detour: InitFn,
 ) {
     let Some(export) = find(out, exports, name) else {
@@ -714,7 +724,7 @@ fn try_result(
     out: &mut Typed,
     exports: &[Export],
     name: &'static str,
-    slot: &'static OnceLock<GenericDetour<ApiResultFn>>,
+    slot: &'static DetourSlot<ApiResultFn>,
     detour: ApiResultFn,
 ) {
     let Some(export) = find(out, exports, name) else {
@@ -728,7 +738,7 @@ fn try_typed<T>(
     out: &mut Typed,
     exports: &[Export],
     name: &'static str,
-    slot: &'static OnceLock<GenericDetour<T>>,
+    slot: &'static DetourSlot<T>,
     detour: T,
 ) where
     T: retour::Function + Copy + Send + Sync + 'static,
@@ -744,7 +754,9 @@ unsafe extern "C" fn detour_free_last(pipe: i32) {
     // Our injected callback isn't the SDK's to free. (A game frees every callback it
     // takes: the lock only when one of ours is out.)
     if STATE.atomics.outstanding_n.load(Ordering::Acquire) > 0
-        && crate::sys::lock(&STATE.outstanding).remove(&pipe).is_some()
+        && lock_sdk(&STATE.outstanding, "steam.outstanding")
+            .remove(&pipe)
+            .is_some()
     {
         STATE.atomics.outstanding_n.fetch_sub(1, Ordering::AcqRel);
         return;
@@ -846,7 +858,7 @@ pub fn note_dispatch(exports: &[Export]) {
 
 /// Whether SteamAPI_RunCallbacks's code carries PeerParty's dispatch hook.
 pub fn run_callbacks_hooked() -> bool {
-    DETOURS.run_callbacks.get().is_some()
+    DETOURS.run_callbacks.is_armed()
 }
 
 /// The by-name swap's answer for a dispatch export whose code has no hook of PeerParty's
@@ -918,7 +930,7 @@ pub fn deliver_server() {
 unsafe extern "C" fn detour_register_result(obj: usize, call: u64) {
     if ours(call) {
         if obj != 0 {
-            crate::sys::lock(&STATE.result_objs).insert(call, obj);
+            lock_sdk(&STATE.result_objs, "steam.result_objs").insert(call, obj);
         }
         return;
     }
@@ -932,7 +944,7 @@ unsafe extern "C" fn detour_register_result(obj: usize, call: u64) {
 
 unsafe extern "C" fn detour_unregister_result(obj: usize, call: u64) {
     if ours(call) {
-        crate::sys::lock(&STATE.result_objs).remove(&call);
+        lock_sdk(&STATE.result_objs, "steam.result_objs").remove(&call);
         return;
     }
     if let Some(hook) = DETOURS.unregister_result.get() {
@@ -947,7 +959,7 @@ unsafe extern "C" fn detour_register(obj: usize, id: i32) {
         // set before the object registers.
         let flags = unsafe { *((obj + size_of::<usize>()) as *const u8) };
         gs = flags & 2 != 0;
-        crate::sys::lock(&STATE.registered)
+        lock_sdk(&STATE.registered, "steam.registered")
             .entry(id)
             .or_default()
             .push((obj, gs));
@@ -966,7 +978,7 @@ unsafe extern "C" fn detour_register(obj: usize, id: i32) {
 }
 
 unsafe extern "C" fn detour_unregister(obj: usize) {
-    for objs in crate::sys::lock(&STATE.registered).values_mut() {
+    for objs in lock_sdk(&STATE.registered, "steam.registered").values_mut() {
         objs.retain(|(o, _)| *o != obj);
     }
     if let Some(hook) = DETOURS.unregister.get() {
@@ -993,7 +1005,7 @@ fn deliver_registered(server: bool) {
     let mut later = Vec::new();
     for mut p in batch {
         if p.call != 0 {
-            let obj = crate::sys::lock(&STATE.result_objs).remove(&p.call);
+            let obj = lock_sdk(&STATE.result_objs, "steam.result_objs").remove(&p.call);
             match obj {
                 Some(obj) => unsafe { run_result(obj, &mut p.data, p.call) },
                 // Registered right after the call, normally; give a game a moment.
@@ -1007,7 +1019,7 @@ fn deliver_registered(server: bool) {
         }
         // As steam_api has it: a client callback reaches the client's listeners, a
         // server one the game server's.
-        let objs: Vec<usize> = crate::sys::lock(&STATE.registered)
+        let objs: Vec<usize> = lock_sdk(&STATE.registered, "steam.registered")
             .get(&p.id)
             .map(|v| {
                 v.iter()
@@ -1019,7 +1031,7 @@ fn deliver_registered(server: bool) {
         for obj in &objs {
             // One listener's callback can unregister (and delete) another: only one
             // still registered is called.
-            let still = crate::sys::lock(&STATE.registered)
+            let still = lock_sdk(&STATE.registered, "steam.registered")
                 .get(&p.id)
                 .is_some_and(|v| v.iter().any(|(o, gs)| o == obj && *gs == server));
             if still {
@@ -1151,7 +1163,7 @@ unsafe extern "C" fn detour_next(pipe: i32, msg: *mut CallbackMsg) -> bool {
     // classic delivery follows it.
     if !msg.is_null() && !in_run_callbacks() {
         STATE.dispatched();
-        let mut out = crate::sys::lock(&STATE.outstanding);
+        let mut out = lock_sdk(&STATE.outstanding, "steam.outstanding");
         let e = match out.entry(pipe) {
             std::collections::hash_map::Entry::Vacant(e) => e,
             std::collections::hash_map::Entry::Occupied(_) => {
@@ -1315,7 +1327,7 @@ fn polled(call: u64) -> bool {
     };
     match found {
         Some(p) => {
-            crate::sys::lock(&STATE.result_objs).remove(&call);
+            lock_sdk(&STATE.result_objs, "steam.result_objs").remove(&call);
             crate::sys::lock(&STATE.completed).insert(call, (p.id, p.data));
             true
         }
@@ -1411,7 +1423,7 @@ crate::sys::vtable::vmethod! {
 }
 
 unsafe fn log_api_result(
-    slot: &OnceLock<GenericDetour<ApiResultFn>>,
+    slot: &DetourSlot<ApiResultFn>,
     label: &'static str,
     pipe: i32,
     call: u64,
@@ -1653,5 +1665,40 @@ mod tests {
         assert!(crate::sys::lock(&state.result_objs).is_empty());
         assert!(crate::sys::lock(&state.outstanding).is_empty());
         assert!(crate::sys::lock(&state.registered).is_empty());
+    }
+
+    #[test]
+    fn sdk_state_lock_order_tracks_and_releases_cleanly() {
+        use crate::sys::lock_order::{LockLevel, assert_no_locks_held, held_depth, is_held};
+        assert_eq!(held_depth(), 0);
+        {
+            let _g = lock_sdk(&STATE.registered, "steam.registered");
+            assert_eq!(held_depth(), 1);
+            assert!(is_held(LockLevel::SdkState));
+        }
+        assert_eq!(held_depth(), 0);
+        assert_no_locks_held("after_sdk_state_drop");
+    }
+
+    #[test]
+    #[should_panic(expected = "lock reentrancy")]
+    fn sdk_state_rejects_same_level_reentrancy() {
+        let _g1 = lock_sdk(&STATE.registered, "steam.registered");
+        let _g2 = lock_sdk(&STATE.result_objs, "steam.result_objs");
+    }
+
+    #[test]
+    #[should_panic(expected = "lock-order inversion")]
+    fn sdk_state_rejects_lower_level_acquisition() {
+        use crate::sys::lock_order::{LockLevel, enter};
+        let _g = lock_sdk(&STATE.registered, "steam.registered");
+        let _lower = enter(LockLevel::VideoInput, "test.video_input");
+    }
+
+    #[test]
+    #[should_panic(expected = "callout under lock")]
+    fn sdk_state_rejects_callout_under_lock() {
+        let _g = lock_sdk(&STATE.registered, "steam.registered");
+        crate::sys::lock_order::assert_no_locks_held("test.detour_arm");
     }
 }

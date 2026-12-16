@@ -74,18 +74,20 @@ pub(super) fn start_list(kind: ListKind, filters: Vec<(String, String)>, respons
         .then(|| lan().map(|l| l.search(Query::new(NS))))
         .flatten();
     log!("steam-lan server list {kind:?} request={handle:#x} filters={filters:?}");
-    crate::sys::lock(&STATE.inner).lists.insert(
-        handle,
-        List {
-            kind,
-            filters,
-            response,
-            search,
-            items: Vec::new(),
-            refreshing: true,
-            generation: 0,
-        },
-    );
+    crate::steam::lock_sdk(&STATE.inner, "steam.gs.inner")
+        .lists
+        .insert(
+            handle,
+            List {
+                kind,
+                filters,
+                response,
+                search,
+                items: Vec::new(),
+                refreshing: true,
+                generation: 0,
+            },
+        );
     if search.is_none() {
         // Nothing to look for: complete on the next dispatch.
         crate::sys::lock(&STATE.pending_empty).push((handle, 0));
@@ -131,7 +133,7 @@ vmethod! {
 
 vmethod! {
     fn release_request(_this: usize, handle: usize) {
-        crate::sys::lock(&STATE.inner).lists.remove(&handle);
+        crate::steam::lock_sdk(&STATE.inner, "steam.gs.inner").lists.remove(&handle);
     }
 }
 
@@ -140,7 +142,7 @@ vmethod! {
         let Ok(index) = usize::try_from(index) else {
             return std::ptr::null_mut();
         };
-        let mut st = crate::sys::lock(&STATE.inner);
+        let mut st = crate::steam::lock_sdk(&STATE.inner, "steam.gs.inner");
         st.lists
             .get_mut(&handle)
             .and_then(|l| l.items.get_mut(index))
@@ -150,7 +152,7 @@ vmethod! {
 
 vmethod! {
     fn cancel_query(_this: usize, handle: usize) {
-        if let Some(l) = crate::sys::lock(&STATE.inner).lists.get_mut(&handle) {
+        if let Some(l) = crate::steam::lock_sdk(&STATE.inner, "steam.gs.inner").lists.get_mut(&handle) {
             l.generation = l.generation.wrapping_add(1);
             l.search = None;
             l.refreshing = false;
@@ -161,7 +163,7 @@ vmethod! {
 
 vmethod! {
     fn refresh_query(_this: usize, handle: usize) {
-        let mut st = crate::sys::lock(&STATE.inner);
+        let mut st = crate::steam::lock_sdk(&STATE.inner, "steam.gs.inner");
         let Some(l) = st.lists.get_mut(&handle) else { return };
         l.generation = l.generation.wrapping_add(1);
         l.items.clear();
@@ -175,13 +177,13 @@ vmethod! {
 
 vmethod! {
     fn is_refreshing(_this: usize, handle: usize) -> bool {
-        crate::sys::lock(&STATE.inner).lists.get(&handle).is_some_and(|l| l.refreshing)
+        crate::steam::lock_sdk(&STATE.inner, "steam.gs.inner").lists.get(&handle).is_some_and(|l| l.refreshing)
     }
 }
 
 vmethod! {
     fn get_server_count(_this: usize, handle: usize) -> i32 {
-        crate::sys::lock(&STATE.inner).lists.get(&handle).map_or(0, |l| l.items.len() as i32)
+        crate::steam::lock_sdk(&STATE.inner, "steam.gs.inner").lists.get(&handle).map_or(0, |l| l.items.len() as i32)
     }
 }
 
@@ -195,16 +197,18 @@ pub(super) fn start_query(kind: QueryKind, ip: u32, port: u16, response: usize) 
     let Some(lan) = lan() else { return -1 };
     let id = STATE.atomics.next_query.fetch_add(1, Ordering::Relaxed) as i32;
     let search = lan.search(Query::new(NS));
-    crate::sys::lock(&STATE.inner).queries.insert(
-        id,
-        ServerQuery {
-            kind,
-            ip,
-            port,
-            response,
-            search,
-        },
-    );
+    crate::steam::lock_sdk(&STATE.inner, "steam.gs.inner")
+        .queries
+        .insert(
+            id,
+            ServerQuery {
+                kind,
+                ip,
+                port,
+                response,
+                search,
+            },
+        );
     id
 }
 
@@ -228,7 +232,7 @@ vmethod! {
 }
 vmethod! {
     fn cancel_server_query(_this: usize, query: i32) {
-        crate::sys::lock(&STATE.inner).queries.remove(&query);
+        crate::steam::lock_sdk(&STATE.inner, "steam.gs.inner").queries.remove(&query);
         // Cancelled from inside one of its own answers: the rest of them don't go.
         crate::sys::lock(&STATE.delivering).retain(|q| *q != query);
     }
@@ -272,10 +276,12 @@ pub(super) enum Guard {
 impl Guard {
     pub(super) fn holds(&self) -> bool {
         match *self {
-            Guard::List(h, resp, generation) => crate::sys::lock(&STATE.inner)
-                .lists
-                .get(&h)
-                .is_some_and(|l| l.response == resp && l.generation == generation),
+            Guard::List(h, resp, generation) => {
+                crate::steam::lock_sdk(&STATE.inner, "steam.gs.inner")
+                    .lists
+                    .get(&h)
+                    .is_some_and(|l| l.response == resp && l.generation == generation)
+            }
             Guard::Query(id) => crate::sys::lock(&STATE.delivering).contains(&id),
         }
     }
@@ -351,7 +357,7 @@ pub fn on_event(ev: &Event) {
         return;
     };
     {
-        let mut st = crate::sys::lock(&STATE.inner);
+        let mut st = crate::steam::lock_sdk(&STATE.inner, "steam.gs.inner");
         for l in results {
             // Only the id the lobby's owner would have: a listing can't take over
             // another player's server.
@@ -363,7 +369,7 @@ pub fn on_event(ev: &Event) {
     }
     let mut calls = Vec::new();
     {
-        let mut st = crate::sys::lock(&STATE.inner);
+        let mut st = crate::steam::lock_sdk(&STATE.inner, "steam.gs.inner");
         for (h, list) in st
             .lists
             .iter_mut()
@@ -467,7 +473,7 @@ pub fn finish_empty() {
     let handles: Vec<(usize, u64)> = std::mem::take(&mut *crate::sys::lock(&STATE.pending_empty));
     let mut calls = Vec::new();
     {
-        let mut st = crate::sys::lock(&STATE.inner);
+        let mut st = crate::steam::lock_sdk(&STATE.inner, "steam.gs.inner");
         for (h, generation) in handles {
             if let Some(l) = st.lists.get_mut(&h)
                 && l.generation == generation
@@ -494,7 +500,7 @@ mod tests {
         let resp = 0x1234usize;
         let h = start_list(ListKind::Favorites, Vec::new(), resp);
         {
-            let mut st = crate::sys::lock(&STATE.inner);
+            let mut st = crate::steam::lock_sdk(&STATE.inner, "steam.gs.inner");
             let l = st.lists.get_mut(&h).expect("list inserted");
             l.items.push(Box::new(item_of(&Lobby::new(NS))));
         }

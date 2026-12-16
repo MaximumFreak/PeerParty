@@ -34,7 +34,10 @@ pub(super) fn gamepad_index(this: usize, sibling: &str, input: u64) -> Option<i3
 pub(super) fn flat_beside(sibling: &str, want: &str) -> Option<usize> {
     static FOUND: Mutex<Vec<(String, Option<usize>)>> =
         Mutex::new("steam.lan.input.found", Vec::new());
-    if let Some((_, f)) = crate::sys::lock(&FOUND).iter().find(|(n, _)| n == want) {
+    if let Some((_, f)) = crate::steam::lock_sdk(&FOUND, "steam.lan.input.found")
+        .iter()
+        .find(|(n, _)| n == want)
+    {
         return *f;
     }
     use windows_sys::Win32::System::LibraryLoader::{
@@ -51,7 +54,7 @@ pub(super) fn flat_beside(sibling: &str, want: &str) -> Option<usize> {
         let name = CString::new(want).ok()?;
         unsafe { GetProcAddress(m, name.as_ptr().cast()) }.map(|f| f as usize)
     });
-    let mut found = crate::sys::lock(&FOUND);
+    let mut found = crate::steam::lock_sdk(&FOUND, "steam.lan.input.found");
     if found.len() < 8 {
         found.push((want.to_string(), f));
     }

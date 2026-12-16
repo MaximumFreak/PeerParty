@@ -265,8 +265,8 @@ impl MmState {
     #[cfg(test)]
     #[allow(dead_code)]
     fn reset(&self) {
-        *crate::sys::lock(&self.inner) = State::default();
-        *crate::sys::lock(&self.latest) = None;
+        *crate::steam::lock_sdk(&self.inner, "steam.mm.s") = State::default();
+        *crate::steam::lock_sdk(&self.latest, "steam.mm.latest") = None;
     }
 }
 
@@ -297,7 +297,7 @@ fn new_lobby_id() -> u64 {
 pub fn remember(lobby: &Lobby) -> u64 {
     let id = steam_lobby(&lobby.id).unwrap_or(0);
     if id != 0 {
-        crate::sys::lock(&STATE.inner)
+        crate::steam::lock_sdk(&STATE.inner, "steam.mm.s")
             .known
             .insert(id, lobby.clone());
     }
@@ -307,9 +307,12 @@ pub fn remember(lobby: &Lobby) -> u64 {
 /// Our latest view of a lobby: as a member, else from a search or invite.
 fn view(lobby: u64) -> Option<Lobby> {
     let core = core_id(lobby);
-    lan()
-        .and_then(|l| l.lobby(&core))
-        .or_else(|| crate::sys::lock(&STATE.inner).known.get(&lobby).cloned())
+    lan().and_then(|l| l.lobby(&core)).or_else(|| {
+        crate::steam::lock_sdk(&STATE.inner, "steam.mm.s")
+            .known
+            .get(&lobby)
+            .cloned()
+    })
 }
 
 /// Builds a Lobby handle from a LAN peer's `peerparty:steamlobby` presence entry
@@ -349,7 +352,7 @@ pub fn lobby_for(lobby: u64) -> Option<Lobby> {
                 .map(|(p, _)| p)
                 .find_map(|p| peer_lobby_from_presence(lan, p, Some(lobby)))
         })?;
-    crate::sys::lock(&STATE.inner)
+    crate::steam::lock_sdk(&STATE.inner, "steam.mm.s")
         .known
         .entry(lobby)
         .or_insert_with(|| found.clone());
@@ -357,11 +360,11 @@ pub fn lobby_for(lobby: u64) -> Option<Lobby> {
 }
 
 fn note_latest(lobby: u64) {
-    *crate::sys::lock(&STATE.latest) = Some(lobby);
+    *crate::steam::lock_sdk(&STATE.latest, "steam.mm.latest") = Some(lobby);
 }
 
 fn forget_lobby(lobby: u64) -> Option<u64> {
-    let mut st = crate::sys::lock(&STATE.inner);
+    let mut st = crate::steam::lock_sdk(&STATE.inner, "steam.mm.s");
     st.joins.remove(&core_id(lobby));
     st.chat.forget(lobby);
     st.servers.remove(&lobby);
@@ -421,7 +424,7 @@ pub fn current_lobby() -> Option<Lobby> {
     let lan = net::lan_if_started()?;
     let mine = lan.my_lobbies(NS);
     if !mine.is_empty() {
-        let latest = (*crate::sys::lock(&STATE.latest)).map(core_id);
+        let latest = (*crate::steam::lock_sdk(&STATE.latest, "steam.mm.latest")).map(core_id);
         return match latest.and_then(|id| mine.iter().position(|l| l.id == id)) {
             Some(i) => mine.into_iter().nth(i),
             None => mine.into_iter().next(),
@@ -437,7 +440,7 @@ pub fn current_lobby() -> Option<Lobby> {
 pub fn own_lobby_id() -> Option<u64> {
     let lan = net::lan_if_started()?;
     let mine = lan.my_lobbies(NS);
-    let latest = (*crate::sys::lock(&STATE.latest)).map(core_id);
+    let latest = (*crate::steam::lock_sdk(&STATE.latest, "steam.mm.latest")).map(core_id);
     let lobby = match latest.and_then(|id| mine.iter().position(|l| l.id == id)) {
         Some(i) => mine.into_iter().nth(i),
         None => mine.into_iter().next(),
@@ -597,7 +600,7 @@ fn filtered(results: &[Lobby], w: &Wanted) -> Vec<Lobby> {
 }
 
 fn finish_search(results: &[Lobby]) -> (u64, u32) {
-    let mut st = crate::sys::lock(&STATE.inner);
+    let mut st = crate::steam::lock_sdk(&STATE.inner, "steam.mm.s");
     let Some((_, call, wanted)) = st.search.take() else {
         return (0, 0);
     };
@@ -650,7 +653,7 @@ fn chat_socket(lobby: u64) -> String {
 const CHAT_MAX: usize = 4096;
 
 fn add_chat(lobby: u64, user: u64, data: Vec<u8>) {
-    let chat_id = crate::sys::lock(&STATE.inner)
+    let chat_id = crate::steam::lock_sdk(&STATE.inner, "steam.mm.s")
         .chat
         .push(lobby, (user, 1, data));
     crate::steam::inject(
@@ -685,33 +688,33 @@ vtable_group! {
             let mut q = Query::new(NS);
             q.max_results = 500;
             let search = lan.search(q);
-            let mut st = crate::sys::lock(&STATE.inner);
+            let mut st = crate::steam::lock_sdk(&STATE.inner, "steam.mm.s");
             let wanted = std::mem::take(&mut st.next);
             st.search = Some((search, call, wanted));
             log!("steam-lan RequestLobbyList call={call:#x}");
             call
         }
         "AddRequestLobbyListStringFilter" fn add_string_filter(_this: usize, key: *const c_char, value: *const c_char, cmp: i32) {
-            crate::sys::lock(&STATE.inner).next.filters.push(Filter::Str(s(key), s(value), cmp));
+            crate::steam::lock_sdk(&STATE.inner, "steam.mm.s").next.filters.push(Filter::Str(s(key), s(value), cmp));
         }
         "AddRequestLobbyListNumericalFilter" fn add_numerical_filter(_this: usize, key: *const c_char, value: i32, cmp: i32) {
-            crate::sys::lock(&STATE.inner).next.filters.push(Filter::Num(s(key), value as i64, cmp));
+            crate::steam::lock_sdk(&STATE.inner, "steam.mm.s").next.filters.push(Filter::Num(s(key), value as i64, cmp));
         }
         "AddRequestLobbyListNearValueFilter" fn add_near_filter(_this: usize, key: *const c_char, value: i32) {
-            crate::sys::lock(&STATE.inner).next.near.push((s(key), value as i64));
+            crate::steam::lock_sdk(&STATE.inner, "steam.mm.s").next.near.push((s(key), value as i64));
         }
         "AddRequestLobbyListFilterSlotsAvailable" fn add_slots_filter(_this: usize, n: i32) {
-            crate::sys::lock(&STATE.inner).next.slots = Some(n.max(0) as u32);
+            crate::steam::lock_sdk(&STATE.inner, "steam.mm.s").next.slots = Some(n.max(0) as u32);
         }
         "AddRequestLobbyListResultCountFilter" fn add_count_filter(_this: usize, n: i32) {
-            crate::sys::lock(&STATE.inner).next.max_results = Some(n.max(0) as usize);
+            crate::steam::lock_sdk(&STATE.inner, "steam.mm.s").next.max_results = Some(n.max(0) as usize);
         }
         "AddRequestLobbyListDistanceFilter" fn ignore_i32(_this: usize, _v: i32) {}
         "AddRequestLobbyListCompatibleMembersFilter" fn ignore_u64(_this: usize, _v: u64) {}
         "GetLobbyByIndex" fn get_lobby_by_index(_this: usize, ret: *mut u64, index: i32) -> *mut u64 {
             let id = usize::try_from(index)
                 .ok()
-                .and_then(|i| crate::sys::lock(&STATE.inner).results.get(i).copied())
+                .and_then(|i| crate::steam::lock_sdk(&STATE.inner, "steam.mm.s").results.get(i).copied())
                 .unwrap_or(0);
             if !ret.is_null() {
                 unsafe { *ret = id };
@@ -731,7 +734,7 @@ vtable_group! {
             let created = lan.create_lobby(l).is_ok();
             log!("steam-lan CreateLobby type={kind} max={max_members} -> {id} ({created})");
             if created {
-                crate::sys::lock(&STATE.inner).note_lobby_entered(id, [lan.me()]);
+                crate::steam::lock_sdk(&STATE.inner, "steam.mm.s").note_lobby_entered(id, [lan.me()]);
                 note_latest(id);
                 if i64::from(kind) != TYPE_INVISIBLE {
                     leave_other_regular(id);
@@ -768,7 +771,7 @@ vtable_group! {
                 enter_result(lobby, call, ENTER_SUCCESS);
                 return call;
             }
-            let known = crate::sys::lock(&STATE.inner).known.get(&lobby).cloned();
+            let known = crate::steam::lock_sdk(&STATE.inner, "steam.mm.s").known.get(&lobby).cloned();
             let r = match &known {
                 Some(l) => lan.join(l).or_else(|_| lan.join_by_id(NS, &core)),
                 None => lan.join_by_id(NS, &core),
@@ -776,7 +779,7 @@ vtable_group! {
             log!("steam-lan JoinLobby {lobby} -> {r:?}");
             match r {
                 Ok(()) => {
-                    crate::sys::lock(&STATE.inner).joins.insert(core, call);
+                    crate::steam::lock_sdk(&STATE.inner, "steam.mm.s").joins.insert(core, call);
                 }
                 Err(_) => enter_result(lobby, call, ENTER_DOESNT_EXIST),
             }
@@ -930,7 +933,7 @@ vtable_group! {
             cap: i32,
             kind: *mut i32,
         ) -> i32 {
-            let st = crate::sys::lock(&STATE.inner);
+            let st = crate::steam::lock_sdk(&STATE.inner, "steam.mm.s");
             let Some((from, k, body)) = (chat_id >= 0).then(|| st.chat.get(lobby, chat_id as u32)).flatten() else {
                 return 0;
             };
@@ -954,7 +957,7 @@ vtable_group! {
                 // A lobby we're in is always up to date: answered, but at most once a second,
                 // so a game that asks again on every LobbyDataUpdate_t isn't answered in a loop.
                 let answer = {
-                    let mut st = crate::sys::lock(&STATE.inner);
+                    let mut st = crate::steam::lock_sdk(&STATE.inner, "steam.mm.s");
                     let due = st.data_answered.get(&lobby).is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(1));
                     if due {
                         st.data_answered.insert(lobby, std::time::Instant::now());
@@ -973,13 +976,13 @@ vtable_group! {
             q.lobby_id = Some(core_id(lobby));
             q.max_results = 1;
             let search = lan.search(q);
-            crate::sys::lock(&STATE.inner).data_requests.insert(search, lobby);
+            crate::steam::lock_sdk(&STATE.inner, "steam.mm.s").data_requests.insert(search, lobby);
             true
         }
         "SetLobbyGameServer" fn set_lobby_game_server(_this: usize, lobby: u64, ip: u32, port: u16, server: u64) {
             let v = server_text(ip, port, server);
             if edit(lobby, |l| set_hidden(l, KEY_SERVER, v.clone())) {
-                crate::sys::lock(&STATE.inner).servers.insert(lobby, v);
+                crate::steam::lock_sdk(&STATE.inner, "steam.mm.s").servers.insert(lobby, v);
                 crate::steam::inject(
                     LOBBY_GAME_CREATED,
                     bytes(&LobbyGameCreatedT { lobby, server, ip, port }),
@@ -1084,13 +1087,14 @@ pub fn tick() {
             fresh.push((lobby, p.peer, p.data));
         }
     }
-    let mut inbox = std::mem::take(&mut crate::sys::lock(&STATE.inner).chat_inbox);
+    let mut inbox =
+        std::mem::take(&mut crate::steam::lock_sdk(&STATE.inner, "steam.mm.s").chat_inbox);
     let me = lan.me();
     let heard = inbox.sort(fresh, Instant::now(), CHAT_MAX, |lobby, who| {
         lan.lobby(&core_id(lobby))
             .is_some_and(|l| l.member(me).is_some() && l.member(who).is_some())
     });
-    crate::sys::lock(&STATE.inner).chat_inbox = inbox;
+    crate::steam::lock_sdk(&STATE.inner, "steam.mm.s").chat_inbox = inbox;
     for (lobby, who, data) in heard {
         add_chat(lobby, steam_id(who), data);
     }
@@ -1103,7 +1107,7 @@ pub fn on_event(ev: &Event) {
             lan.accept(*peer, socket);
         }
         Event::SearchDone { search, results } => {
-            let mine = crate::sys::lock(&STATE.inner)
+            let mine = crate::steam::lock_sdk(&STATE.inner, "steam.mm.s")
                 .search
                 .as_ref()
                 .is_some_and(|(s, _, _)| s == search);
@@ -1115,7 +1119,9 @@ pub fn on_event(ev: &Event) {
                 crate::steam::inject(LOBBY_MATCH_LIST, r);
                 return;
             }
-            let wanted = crate::sys::lock(&STATE.inner).data_requests.remove(search);
+            let wanted = crate::steam::lock_sdk(&STATE.inner, "steam.mm.s")
+                .data_requests
+                .remove(search);
             if let Some(lobby) = wanted {
                 let found = results.iter().find(|l| steam_lobby(&l.id) == Some(lobby));
                 if let Some(l) = found {
@@ -1131,7 +1137,7 @@ pub fn on_event(ev: &Event) {
             let Some(lobby) = steam_lobby(core) else {
                 return;
             };
-            let call = crate::sys::lock(&STATE.inner)
+            let call = crate::steam::lock_sdk(&STATE.inner, "steam.mm.s")
                 .joins
                 .remove(core)
                 .unwrap_or(0);
@@ -1149,7 +1155,12 @@ pub fn on_event(ev: &Event) {
                     .lobby(core)
                     .map(|l| l.members.iter().map(|m| m.id).collect())
                     .unwrap_or_default();
-                if !crate::sys::lock(&STATE.inner).begin_join_enter(lobby, call, lan.me(), roster) {
+                if !crate::steam::lock_sdk(&STATE.inner, "steam.mm.s").begin_join_enter(
+                    lobby,
+                    call,
+                    lan.me(),
+                    roster,
+                ) {
                     log!(
                         "steam-lan JoinLobby {lobby}: waiting for initial roster before LobbyEnter"
                     );
@@ -1164,16 +1175,14 @@ pub fn on_event(ev: &Event) {
             let Some(lobby) = steam_lobby(core) else {
                 return;
             };
-            if crate::sys::lock(&STATE.inner).is_pending_enter(lobby) {
+            if crate::steam::lock_sdk(&STATE.inner, "steam.mm.s").is_pending_enter(lobby) {
                 let roster: Vec<PeerId> = lan
                     .lobby(core)
                     .map(|l| l.members.iter().map(|m| m.id).collect())
                     .unwrap_or_default();
-                if let Some(call) = crate::sys::lock(&STATE.inner).finish_pending_enter(
-                    lobby,
-                    lan.me(),
-                    roster.iter().copied(),
-                ) {
+                if let Some(call) = crate::steam::lock_sdk(&STATE.inner, "steam.mm.s")
+                    .finish_pending_enter(lobby, lan.me(), roster.iter().copied())
+                {
                     log!(
                         "steam-lan JoinLobby {lobby}: initial roster ready ({} member(s)); delivering LobbyEnter",
                         roster.len()
@@ -1189,7 +1198,7 @@ pub fn on_event(ev: &Event) {
             // A game server the owner announced since we last looked.
             let Some(l) = lan.lobby(core) else { return };
             if let Some(v) = text(&l, KEY_SERVER) {
-                let new = crate::sys::lock(&STATE.inner)
+                let new = crate::steam::lock_sdk(&STATE.inner, "steam.mm.s")
                     .servers
                     .insert(lobby, v.clone())
                     .as_ref()
@@ -1214,7 +1223,7 @@ pub fn on_event(ev: &Event) {
             let Some(lobby) = steam_lobby(core) else {
                 return;
             };
-            if crate::sys::lock(&STATE.inner).is_pending_enter(lobby) {
+            if crate::steam::lock_sdk(&STATE.inner, "steam.mm.s").is_pending_enter(lobby) {
                 return;
             }
             data_update(lobby, steam_id(*member), true);
@@ -1231,16 +1240,14 @@ pub fn on_event(ev: &Event) {
             let owner = lan.lobby(core).map_or(who, |l| steam_id(l.owner));
             match status {
                 MemberStatus::Joined => {
-                    if crate::sys::lock(&STATE.inner).is_pending_enter(lobby) {
+                    if crate::steam::lock_sdk(&STATE.inner, "steam.mm.s").is_pending_enter(lobby) {
                         let roster: Vec<PeerId> = lan
                             .lobby(core)
                             .map(|l| l.members.iter().map(|m| m.id).collect())
                             .unwrap_or_default();
-                        if let Some(call) = crate::sys::lock(&STATE.inner).finish_pending_enter(
-                            lobby,
-                            lan.me(),
-                            roster.iter().copied(),
-                        ) {
+                        if let Some(call) = crate::steam::lock_sdk(&STATE.inner, "steam.mm.s")
+                            .finish_pending_enter(lobby, lan.me(), roster.iter().copied())
+                        {
                             log!(
                                 "steam-lan JoinLobby {lobby}: initial roster ready ({} member(s)); delivering LobbyEnter",
                                 roster.len()
@@ -1251,7 +1258,11 @@ pub fn on_event(ev: &Event) {
                             return;
                         }
                     }
-                    if crate::sys::lock(&STATE.inner).on_member_joined(lobby, lan.me(), *member) {
+                    if crate::steam::lock_sdk(&STATE.inner, "steam.mm.s").on_member_joined(
+                        lobby,
+                        lan.me(),
+                        *member,
+                    ) {
                         chat_update(lobby, who, who, ENTERED);
                     }
                 }
@@ -1263,7 +1274,9 @@ pub fn on_event(ev: &Event) {
                     chat_update(lobby, who, who, LEFT);
                 }
                 MemberStatus::Left => {
-                    if crate::sys::lock(&STATE.inner).on_member_left(lobby, *member) {
+                    if crate::steam::lock_sdk(&STATE.inner, "steam.mm.s")
+                        .on_member_left(lobby, *member)
+                    {
                         chat_update(lobby, who, who, LEFT);
                     }
                 }
@@ -1275,7 +1288,9 @@ pub fn on_event(ev: &Event) {
                     chat_update(lobby, who, who, DISCONNECTED);
                 }
                 MemberStatus::Disconnected => {
-                    if crate::sys::lock(&STATE.inner).on_member_left(lobby, *member) {
+                    if crate::steam::lock_sdk(&STATE.inner, "steam.mm.s")
+                        .on_member_left(lobby, *member)
+                    {
                         chat_update(lobby, who, who, DISCONNECTED);
                     }
                 }
@@ -1295,7 +1310,9 @@ pub fn on_event(ev: &Event) {
                     publish_presence();
                 }
                 MemberStatus::Kicked => {
-                    if crate::sys::lock(&STATE.inner).on_member_left(lobby, *member) {
+                    if crate::steam::lock_sdk(&STATE.inner, "steam.mm.s")
+                        .on_member_left(lobby, *member)
+                    {
                         chat_update(lobby, who, owner, KICKED);
                     }
                 }
@@ -1526,7 +1543,7 @@ mod tests {
             attrs: Vec::new(),
         });
         {
-            let mut st = crate::sys::lock(&STATE.inner);
+            let mut st = crate::steam::lock_sdk(&STATE.inner, "steam.mm.s");
             st.results.push(lobby);
             st.known.insert(lobby, l);
             st.joins.insert(core_id(lobby), 99);
@@ -1557,7 +1574,7 @@ mod tests {
 
         forget_lobby(lobby);
         {
-            let mut st = crate::sys::lock(&STATE.inner);
+            let mut st = crate::steam::lock_sdk(&STATE.inner, "steam.mm.s");
             assert!(!st.joins.contains_key(&core_id(lobby)));
             st.results.retain(|id| *id != lobby);
             st.known.remove(&lobby);

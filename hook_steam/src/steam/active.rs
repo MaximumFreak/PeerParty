@@ -17,7 +17,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use retour::GenericDetour;
+use crate::sys::detour::DetourSlot;
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, ERROR_SUCCESS, STILL_ACTIVE,
 };
@@ -69,12 +69,12 @@ type NtQueryKeyFn = unsafe extern "system" fn(isize, u32, *mut u8, u32, *mut u32
 
 /// Consolidated detours and override config for Steam `ActiveProcess` registry repair.
 ///
-/// Lock discipline: completely lock-free (`OnceLock` slots initialized once) so registry
+/// Lock discipline: completely lock-free (`OnceLock` / `DetourSlot` slots initialized once) so registry
 /// queries never contend on a mutex.
 struct ActiveHooks {
     override_cfg: OnceLock<Option<ActiveOverride>>,
-    query_w: OnceLock<GenericDetour<QueryValueExW>>,
-    query_a: OnceLock<GenericDetour<QueryValueExA>>,
+    query_w: DetourSlot<QueryValueExW>,
+    query_a: DetourSlot<QueryValueExA>,
     nt_query_key: OnceLock<Option<NtQueryKeyFn>>,
 }
 
@@ -82,8 +82,8 @@ impl ActiveHooks {
     const fn new() -> Self {
         Self {
             override_cfg: OnceLock::new(),
-            query_w: OnceLock::new(),
-            query_a: OnceLock::new(),
+            query_w: DetourSlot::new(),
+            query_a: DetourSlot::new(),
             nt_query_key: OnceLock::new(),
         }
     }
@@ -433,16 +433,11 @@ fn arm_query_hooks() -> usize {
     })
 }
 
-fn arm_one<T>(
-    lists: &[&[Export]],
-    name: &str,
-    slot: &OnceLock<GenericDetour<T>>,
-    detour: T,
-) -> usize
+fn arm_one<T>(lists: &[&[Export]], name: &str, slot: &DetourSlot<T>, detour: T) -> usize
 where
     T: retour::Function + Copy + Send + Sync + 'static,
 {
-    if slot.get().is_some() {
+    if slot.is_armed() {
         return 0;
     }
     let Some(e) = lists.iter().flat_map(|l| l.iter()).find(|e| e.name == name) else {
@@ -450,7 +445,7 @@ where
     };
     let target: T = unsafe { T::from_ptr(e.addr) };
     usize::from(
-        crate::sys::detour::try_arm(slot, target, detour, "steam-active", name, true)
+        slot.try_arm(target, detour, "steam-active", name, true)
             == crate::sys::detour::Armed::Hooked,
     )
 }
@@ -583,10 +578,9 @@ crate::sys::ffi::ffi_fn! {
                 };
             }
         }
-        let Some(detour) = HOOKS.query_w.get() else {
-            return 1;
-        };
-        unsafe { detour.call(key, name, reserved, kind, data, len) }
+        HOOKS
+            .query_w
+            .call_or(1, |detour| unsafe { detour.call(key, name, reserved, kind, data, len) })
     }
 }
 
@@ -609,10 +603,9 @@ crate::sys::ffi::ffi_fn! {
                 };
             }
         }
-        let Some(detour) = HOOKS.query_a.get() else {
-            return 1;
-        };
-        unsafe { detour.call(key, name, reserved, kind, data, len) }
+        HOOKS
+            .query_a
+            .call_or(1, |detour| unsafe { detour.call(key, name, reserved, kind, data, len) })
     }
 }
 
