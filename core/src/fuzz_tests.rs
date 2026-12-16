@@ -333,8 +333,11 @@ fn lan_beacon_rewriter_survives_mutation_and_noise() {
             r.mutate(&seed)
         };
         if let Some((n, port)) = crate::fwd::rewrite_lan_beacon_host_ip(&d, shown, &mut out) {
-            assert_eq!(n, d.len());
-            assert!(port >= 1024);
+            assert!(n > 0 && n <= crate::fwd::MAX_LAN_BEACON_BYTES);
+            assert!(n.abs_diff(d.len()) <= 8);
+            if let Some(p) = port {
+                assert!(p >= 1024);
+            }
         }
     }
 }

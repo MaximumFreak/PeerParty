@@ -716,10 +716,17 @@ impl Forwarder {
                     Some((n, port)) => {
                         let count = self.beacon_rewrites.fetch_add(1, Ordering::Relaxed) + 1;
                         if count <= 4 || count.is_power_of_two() {
-                            (self.log)(&format!(
-                                "ipfwd: rewrote LAN beacon host address to {}:{port} (n={count})",
-                                a.shown
-                            ));
+                            if let Some(port) = port {
+                                (self.log)(&format!(
+                                    "ipfwd: rewrote LAN beacon host address to {}:{port} (n={count})",
+                                    a.shown
+                                ));
+                            } else {
+                                (self.log)(&format!(
+                                    "ipfwd: rewrote LAN beacon host address to {} (n={count})",
+                                    a.shown
+                                ));
+                            }
                         }
                         &rewritten[..n]
                     }
