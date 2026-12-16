@@ -1131,6 +1131,8 @@ mod tests {
         assert!(!steam_overlay_env_active(None));
         assert!(!steam_overlay_env_active(Some(std::ffi::OsStr::new(""))));
         assert!(!steam_overlay_env_active(Some(std::ffi::OsStr::new("0"))));
-        assert!(steam_overlay_env_active(Some(std::ffi::OsStr::new("48000"))));
+        assert!(steam_overlay_env_active(Some(std::ffi::OsStr::new(
+            "48000"
+        ))));
     }
 }
