@@ -125,6 +125,20 @@ pub(super) fn server_address(peer: PeerId) -> Option<String> {
     })
 }
 
+pub(super) fn listed_server_address(
+    vlan_ip: Option<std::net::Ipv4Addr>,
+    game_address: Option<std::net::IpAddr>,
+    port: u16,
+) -> Option<String> {
+    if let Some(vip) = vlan_ip {
+        return Some(format!("{vip}:{port}"));
+    }
+    match game_address {
+        Some(std::net::IpAddr::V4(v4)) => Some(format!("{v4}:{port}")),
+        _ => None,
+    }
+}
+
 pub(super) fn server_address_of(lan: &Lan, peer: PeerId) -> Option<String> {
     let presence = lan.presence(peer);
     let get = |key: &str| {
@@ -148,10 +162,10 @@ pub(super) fn server_address_of(lan: &Lan, peer: PeerId) -> Option<String> {
         return None;
     }
     if get(KEY_GS_LISTED).as_deref() == Some("1") {
-        match lan.game_address(peer) {
-            Some(std::net::IpAddr::V4(v4)) => Some(format!("{v4}:{port}")),
-            _ => None,
-        }
+        let vlan_ip = crate::net::vlan::active()
+            .then(|| crate::net::vlan::vlan_ip_for_peer(peer))
+            .flatten();
+        listed_server_address(vlan_ip, lan.game_address(peer), port)
     } else {
         // Not listed on Steam: reached through another service, at the address its
         // lobby there advertises.

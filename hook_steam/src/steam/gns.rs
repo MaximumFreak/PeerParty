@@ -565,13 +565,28 @@ fn find_local_listen(
     pick(&exact).or_else(|| pick(&wildcard))
 }
 
-/// Whether `ip` refers to this host (loopback, unspecified, our LAN IPv4, or the IP
-/// reported by ISteamGameServer::GetPublicIP).
+fn is_local_ip_with(
+    ip: std::net::Ipv4Addr,
+    own_virtual_ip: Option<std::net::Ipv4Addr>,
+    local_ip: std::net::Ipv4Addr,
+    public_ip: u32,
+) -> bool {
+    ip.is_loopback()
+        || ip.is_unspecified()
+        || own_virtual_ip == Some(ip)
+        || ip == local_ip
+        || (public_ip != 0 && u32::from(ip) == public_ip)
+}
+
+/// Whether `ip` refers to this host (loopback, unspecified, our virtual LAN IPv4, our LAN
+/// IPv4, or the IP reported by ISteamGameServer::GetPublicIP).
 fn is_local_ip(ip: std::net::Ipv4Addr) -> bool {
-    ip.is_loopback() || ip.is_unspecified() || ip == crate::steam::gs::local_ipv4() || {
-        let pub_ip = crate::steam::gs::public_ip_v4();
-        pub_ip != 0 && u32::from(ip) == pub_ip
-    }
+    is_local_ip_with(
+        ip,
+        crate::net::vlan::own_virtual_ip(),
+        crate::steam::gs::local_ipv4(),
+        crate::steam::gs::public_ip_v4(),
+    )
 }
 
 /// Connects a client and a listen socket in the same process (listen-server host joining
@@ -2860,5 +2875,35 @@ mod tests {
             .listens
             .remove(&lh);
         flush();
+    }
+
+    #[test]
+    fn is_local_ip_recognizes_own_virtual_ip() {
+        let own_vip = std::net::Ipv4Addr::new(10, 240, 0, 1);
+        let other_vip = std::net::Ipv4Addr::new(10, 240, 0, 2);
+        let physical = std::net::Ipv4Addr::new(192, 168, 1, 50);
+        let pub_ip = u32::from(std::net::Ipv4Addr::new(192, 168, 1, 99));
+
+        assert!(is_local_ip_with(
+            std::net::Ipv4Addr::LOCALHOST,
+            Some(own_vip),
+            physical,
+            0
+        ));
+        assert!(is_local_ip_with(
+            std::net::Ipv4Addr::UNSPECIFIED,
+            Some(own_vip),
+            physical,
+            0
+        ));
+        assert!(is_local_ip_with(own_vip, Some(own_vip), physical, 0));
+        assert!(!is_local_ip_with(other_vip, Some(own_vip), own_vip, 0));
+        assert!(is_local_ip_with(physical, None, physical, 0));
+        assert!(is_local_ip_with(
+            std::net::Ipv4Addr::new(192, 168, 1, 99),
+            Some(own_vip),
+            own_vip,
+            pub_ip
+        ));
     }
 }

@@ -139,24 +139,36 @@ impl SteamIpAddress {
     }
 }
 
-/// Host's LAN IPv4 address via a non-sending UDP route probe, or loopback when offline
-/// or in loopback-only test mode.
+fn local_ipv4_with(
+    own_virtual_ip: Option<std::net::Ipv4Addr>,
+    fallback: impl FnOnce() -> std::net::Ipv4Addr,
+) -> std::net::Ipv4Addr {
+    own_virtual_ip.unwrap_or_else(fallback)
+}
+
+/// Host's virtual LAN IPv4 when split-screen virtual LAN is active, otherwise its LAN IPv4
+/// address via a non-sending UDP route probe, or loopback when offline or in loopback-only
+/// test mode.
 pub(crate) fn local_ipv4() -> std::net::Ipv4Addr {
-    *STATE.local_ipv4.get_or_init(|| {
-        if peerparty_core::loopback_only() {
-            return std::net::Ipv4Addr::LOCALHOST;
-        }
-        std::net::UdpSocket::bind("0.0.0.0:0")
-            .and_then(|s| {
-                s.connect("192.0.2.1:9")?;
-                s.local_addr()
-            })
-            .ok()
-            .and_then(|a| match a.ip() {
-                std::net::IpAddr::V4(ip) if !ip.is_unspecified() && !ip.is_loopback() => Some(ip),
-                _ => None,
-            })
-            .unwrap_or(std::net::Ipv4Addr::LOCALHOST)
+    local_ipv4_with(crate::net::vlan::own_virtual_ip(), || {
+        *STATE.local_ipv4.get_or_init(|| {
+            if peerparty_core::loopback_only() {
+                return std::net::Ipv4Addr::LOCALHOST;
+            }
+            std::net::UdpSocket::bind("0.0.0.0:0")
+                .and_then(|s| {
+                    s.connect("192.0.2.1:9")?;
+                    s.local_addr()
+                })
+                .ok()
+                .and_then(|a| match a.ip() {
+                    std::net::IpAddr::V4(ip) if !ip.is_unspecified() && !ip.is_loopback() => {
+                        Some(ip)
+                    }
+                    _ => None,
+                })
+                .unwrap_or(std::net::Ipv4Addr::LOCALHOST)
+        })
     })
 }
 

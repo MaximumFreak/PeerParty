@@ -549,3 +549,37 @@ fn unauthenticated_bot_id_is_anon_game_server_and_positive_i32() {
         assert!(acc >= 1 && (acc as i32) > 0, "positive signed i32 account");
     }
 }
+
+#[test]
+fn local_ipv4_prefers_virtual_lan_ip_over_route_probe() {
+    let vip = std::net::Ipv4Addr::new(10, 240, 0, 2);
+    let physical = std::net::Ipv4Addr::new(192, 168, 1, 50);
+
+    assert_eq!(
+        local_ipv4_with(Some(vip), || panic!(
+            "route probe must not run when vlan is active"
+        )),
+        vip
+    );
+    assert_eq!(local_ipv4_with(None, || physical), physical);
+}
+
+#[test]
+fn listed_server_address_prefers_virtual_lan_ip() {
+    let vip = std::net::Ipv4Addr::new(10, 240, 0, 2);
+    let lan_ip = std::net::IpAddr::V4(std::net::Ipv4Addr::new(192, 168, 1, 50));
+
+    assert_eq!(
+        advert::listed_server_address(Some(vip), Some(lan_ip), 27015).as_deref(),
+        Some("10.240.0.2:27015")
+    );
+    assert_eq!(
+        advert::listed_server_address(Some(vip), None, 27015).as_deref(),
+        Some("10.240.0.2:27015")
+    );
+    assert_eq!(
+        advert::listed_server_address(None, Some(lan_ip), 27015).as_deref(),
+        Some("192.168.1.50:27015")
+    );
+    assert_eq!(advert::listed_server_address(None, None, 27015), None);
+}
