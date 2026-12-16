@@ -388,6 +388,7 @@ crate::sys::ffi::ffi_fn! {
                 m,
                 l,
                 is_our_window(l),
+                VIRTUAL_CAPTURE.with(|c| c.get()) == h as isize,
                 STATE.focus_spoof.load(Ordering::Relaxed),
             )
         {
@@ -662,17 +663,22 @@ pub fn should_suppress_focus_loss(msg: u32, wparam: usize, focus_spoof: bool) ->
 }
 
 /// Pure helper: whether a `WM_CAPTURECHANGED` message (`lparam` = window gaining capture,
-/// `0` if none) should be suppressed while `focus_spoof` is active. Suppresses only
-/// capture transfers to another process's window (e.g. the split-screen compositor taking
-/// foreground), leaving in-process `ReleaseCapture()` (`lparam == 0`) and transfers
-/// between the game's own windows untouched.
+/// `0` if none) should be suppressed while `focus_spoof` is active. Suppresses capture
+/// transfers to another process's window (`lparam != 0 && !lparam_is_ours`) as well as
+/// external foreground/activation capture cancellations (`lparam == 0` while this window
+/// still holds `VIRTUAL_CAPTURE`), leaving in-process `ReleaseCapture()` / `SetCapture(0)` /
+/// `DestroyWindow()` (which clear `VIRTUAL_CAPTURE` first) and intra-process transfers
+/// untouched.
 pub fn should_suppress_capture_changed(
     msg: u32,
     lparam: isize,
     lparam_is_ours: bool,
+    virtual_capture_held: bool,
     focus_spoof: bool,
 ) -> bool {
-    focus_spoof && msg == WM_CAPTURECHANGED && lparam != 0 && !lparam_is_ours
+    focus_spoof
+        && msg == WM_CAPTURECHANGED
+        && ((lparam != 0 && !lparam_is_ours) || (lparam == 0 && virtual_capture_held))
 }
 
 /// Pure helper: chooses the returned HWND for `GetForegroundWindow` / `GetActiveWindow` /

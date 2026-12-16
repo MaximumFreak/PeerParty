@@ -294,11 +294,20 @@ fn focus_spoofing_preserves_own_window_and_masks_loss() {
         WM_CAPTURECHANGED,
         0x100,
         false,
+        false,
+        true
+    ));
+    assert!(should_suppress_capture_changed(
+        WM_CAPTURECHANGED,
+        0,
+        false,
+        true,
         true
     ));
     assert!(!should_suppress_capture_changed(
         WM_CAPTURECHANGED,
         0,
+        false,
         false,
         true
     ));
@@ -306,12 +315,21 @@ fn focus_spoofing_preserves_own_window_and_masks_loss() {
         WM_CAPTURECHANGED,
         0x100,
         true,
+        true,
         true
     ));
     assert!(!should_suppress_capture_changed(
         WM_CAPTURECHANGED,
         0x100,
         false,
+        true,
+        false
+    ));
+    assert!(!should_suppress_capture_changed(
+        WM_CAPTURECHANGED,
+        0,
+        false,
+        true,
         false
     ));
 }
