@@ -10,7 +10,123 @@ use retour::GenericDetour;
 
 use crate::log;
 use crate::sys::hook::{frozen, hook_lock};
+use crate::sys::lock_order::assert_no_locks_held;
 use crate::sys::pe::Export;
+
+/// Write-once detour slot wrapping `OnceLock<GenericDetour<T>>` with non-panicking
+/// original-call accessors and checked arming.
+pub struct DetourSlot<T: retour::Function>(OnceLock<GenericDetour<T>>);
+
+impl<T: retour::Function> DetourSlot<T> {
+    /// Creates an empty, unarmed detour slot.
+    pub const fn new() -> Self {
+        Self(OnceLock::new())
+    }
+
+    /// Returns `true` if a detour has been installed in this slot.
+    #[inline]
+    pub fn is_armed(&self) -> bool {
+        self.0.get().is_some()
+    }
+
+    /// Returns a reference to the armed detour, if installed.
+    #[inline]
+    pub fn get(&self) -> Option<&GenericDetour<T>> {
+        self.0.get()
+    }
+
+    /// Invokes `f` with the armed detour, returning `fallback` without panicking if
+    /// the slot is not yet populated.
+    #[inline]
+    pub fn call_or<R>(&self, fallback: R, f: impl FnOnce(&GenericDetour<T>) -> R) -> R {
+        call_original(&self.0, fallback, f)
+    }
+
+    /// Invokes `f` with the armed detour, returning `R::default()` without panicking
+    /// if the slot is not yet populated.
+    #[inline]
+    pub fn call_or_default<R: Default>(&self, f: impl FnOnce(&GenericDetour<T>) -> R) -> R {
+        call_original_or_default(&self.0, f)
+    }
+
+    /// Exposes the underlying `OnceLock` for interop with `detour::*` helpers.
+    #[inline]
+    pub fn as_once_lock(&self) -> &OnceLock<GenericDetour<T>> {
+        &self.0
+    }
+}
+
+impl<T: retour::Function> Default for DetourSlot<T> {
+    #[inline]
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T> DetourSlot<T>
+where
+    T: retour::Function + Copy + Send + Sync + 'static,
+{
+    /// Arms `detour` on `target` into this slot (see [`try_arm`]).
+    #[inline]
+    pub fn try_arm(&self, target: T, detour: T, tag: &str, label: &str, freeze: bool) -> Armed {
+        try_arm(&self.0, target, detour, tag, label, freeze)
+    }
+
+    /// Arms `detour` on the function at `addr` into this slot, returning
+    /// [`Armed::Untouched`] if `addr == 0` (see [`try_arm`]).
+    #[inline]
+    pub fn try_arm_at(
+        &self,
+        addr: usize,
+        detour: T,
+        tag: &str,
+        label: &str,
+        freeze: bool,
+    ) -> Armed {
+        if addr == 0 {
+            return Armed::Untouched;
+        }
+        let target: T = unsafe { T::from_ptr(addr as *const ()) };
+        try_arm(&self.0, target, detour, tag, label, freeze)
+    }
+
+    /// Arms `detour` on `target` without freezing other threads (see [`arm`]).
+    #[inline]
+    pub fn arm(&self, target: T, detour: T, tag: &str, label: &str) -> bool {
+        arm(&self.0, target, detour, tag, label)
+    }
+
+    /// Arms `detour` at `addr` without freezing other threads (see [`arm_at`]).
+    #[inline]
+    pub fn arm_at(&self, addr: usize, detour: T, tag: &str, label: &str) -> bool {
+        arm_at(&self.0, addr, detour, tag, label)
+    }
+}
+
+/// Invokes `f` with the armed detour in `slot`, returning `fallback` without panicking
+/// if `slot` has not been populated.
+#[inline]
+pub fn call_original<T: retour::Function, R>(
+    slot: &OnceLock<GenericDetour<T>>,
+    fallback: R,
+    f: impl FnOnce(&GenericDetour<T>) -> R,
+) -> R {
+    match slot.get() {
+        Some(hook) => f(hook),
+        None => fallback,
+    }
+}
+
+/// Invokes `f` with the armed detour in `slot`, returning `R::default()` without
+/// panicking if `slot` has not been populated.
+#[inline]
+pub fn call_original_or_default<T: retour::Function, R: Default>(
+    slot: &OnceLock<GenericDetour<T>>,
+    f: impl FnOnce(&GenericDetour<T>) -> R,
+) -> R {
+    call_original(slot, R::default(), f)
+}
 
 /// What arming did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +160,7 @@ pub fn try_arm<T>(
 where
     T: retour::Function + Copy + Send + Sync + 'static,
 {
+    assert_no_locks_held("detour::try_arm");
     let _g = hook_lock();
     if slot.get().is_some() {
         return untouched(tag, label, None);
@@ -55,7 +172,9 @@ where
     if slot.set(hook).is_err() {
         return Armed::Untouched;
     }
-    let hook = slot.get().unwrap();
+    let Some(hook) = slot.get() else {
+        return Armed::Untouched;
+    };
     if freeze
         && defer(
             target.to_ptr() as usize,
@@ -144,6 +263,7 @@ fn finish() {
     if list.is_empty() {
         return;
     }
+    assert_no_locks_held("detour::finish");
     let _g = hook_lock();
     let at: Vec<usize> = list.iter().map(|d| d.at).collect();
     // Made before the pause: nothing may allocate while the other threads are stopped.
@@ -374,5 +494,55 @@ mod tests {
         }
         assert!(!arm_at(&SLOT, 0, doubled as F, "test", "nothing"));
         assert_eq!(hook_one(&[], "test", "missing", |_| true), 0);
+    }
+
+    #[inline(never)]
+    extern "system" fn slot_target(a: u64, b: u64, c: u64) -> u64 {
+        let (a, b, c) = (
+            std::hint::black_box(a),
+            std::hint::black_box(b),
+            std::hint::black_box(c),
+        );
+        a.wrapping_mul(3_000_007).wrapping_add(b.rotate_left(3)) ^ c.wrapping_mul(13)
+    }
+
+    static DETOUR_SLOT: DetourSlot<F> = DetourSlot::new();
+
+    extern "system" fn quadrupled(a: u64, b: u64, c: u64) -> u64 {
+        DETOUR_SLOT
+            .call_or(0, |hook| hook.call(a, b, c))
+            .wrapping_mul(4)
+    }
+
+    #[test]
+    fn detour_slot_handles_unarmed_fallback_and_armed_calls() {
+        let empty: DetourSlot<F> = DetourSlot::new();
+        assert!(!empty.is_armed());
+        assert_eq!(empty.call_or(99, |h| h.call(1, 2, 3)), 99);
+        assert_eq!(empty.call_or_default(|h| h.call(1, 2, 3)), 0);
+        assert_eq!(
+            empty.try_arm_at(0, quadrupled as F, "test", "null", false),
+            Armed::Untouched
+        );
+
+        let f = slot_target as F;
+        let want = slot_target(2, 3, 4);
+        let armed = DETOUR_SLOT.try_arm(f, quadrupled as F, "test", "slot_target", false);
+        assert_ne!(armed, Armed::Failed);
+        if armed == Armed::Hooked {
+            assert!(DETOUR_SLOT.is_armed());
+            assert_eq!(std::hint::black_box(f)(2, 3, 4), want.wrapping_mul(4));
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "callout under lock")]
+    fn try_arm_rejects_callout_while_holding_lock() {
+        let slot: OnceLock<GenericDetour<F>> = OnceLock::new();
+        let _held = crate::sys::lock_order::enter(
+            crate::sys::lock_order::LockLevel::SwappedTable,
+            "test.swapped",
+        );
+        let _ = try_arm(&slot, target as F, doubled as F, "test", "blocked", false);
     }
 }

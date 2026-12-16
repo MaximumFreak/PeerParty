@@ -17,14 +17,13 @@ use peerparty_base::com::d3d11::{
 use peerparty_base::com::{ComIid, ComPtr, ComRef, Guid, IUnknown};
 use peerparty_base::sync::traced::Mutex;
 use std::collections::BTreeMap;
+use std::sync::Once;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Once, OnceLock};
-
-use retour::GenericDetour;
 
 use super::com;
 use super::{Frame, d3d11};
 use crate::log;
+use crate::sys::detour::DetourSlot;
 use d3d12_com::{
     D3d11On12DeviceExt, D3d12CommandQueueExt, D3d12DeviceExt, DxgiSwapChain3Ext, ID3D11On12Device,
     ID3D12CommandQueue, ID3D12Device, ID3D12Resource, IDXGISwapChain3,
@@ -41,16 +40,16 @@ const MAX_IGNORED: usize = 16;
 /// Maximum tracked `(swap_chain -> queue)` entries before evicting the oldest.
 const MAX_SWAP_QUEUES: usize = 16;
 
-/// Armed D3D12 command-queue detour (`OnceLock`, write-once during install, lock-free on read).
+/// Armed D3D12 command-queue detour (`DetourSlot`, write-once during install, lock-free on read).
 struct D3d12Hooks {
-    execute: OnceLock<GenericDetour<Execute>>,
+    execute: DetourSlot<Execute>,
     install_once: Once,
 }
 
 impl D3d12Hooks {
     const fn new() -> Self {
         Self {
-            execute: OnceLock::new(),
+            execute: DetourSlot::new(),
             install_once: Once::new(),
         }
     }
@@ -285,17 +284,13 @@ fn install_now() {
     let addr = com::slot(queue.as_raw(), 10);
     drop(queue);
     drop(dev);
-    if addr != 0 {
-        let target: Execute = unsafe { std::mem::transmute(addr) };
-        let _ = crate::sys::detour::try_arm(
-            &HOOKS.execute,
-            target,
-            execute_hook as Execute,
-            "present",
-            "ExecuteCommandLists",
-            true,
-        );
-    }
+    let _ = HOOKS.execute.try_arm_at(
+        addr,
+        execute_hook as Execute,
+        "present",
+        "ExecuteCommandLists",
+        true,
+    );
 }
 
 crate::sys::ffi::ffi_fn! {
@@ -303,7 +298,9 @@ crate::sys::ffi::ffi_fn! {
         if queue != 0 && !STATE.is_direct(queue) && !STATE.is_ignored(queue) {
             let _ = std::panic::catch_unwind(|| note_queue(queue));
         }
-        unsafe { HOOKS.execute.get().unwrap().call(queue, n, lists) }
+        HOOKS
+            .execute
+            .call_or_default(|hook| unsafe { hook.call(queue, n, lists) });
     }
 }
 

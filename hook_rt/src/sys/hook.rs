@@ -11,6 +11,7 @@ use std::sync::{LazyLock, OnceLock};
 use retour::RawDetour;
 
 use crate::log;
+use crate::sys::lock_order::{LockLevel, OrderedGuard, lock_ordered};
 use crate::sys::pe::Export;
 use crate::sys::read;
 
@@ -46,7 +47,7 @@ impl HookRuntimeState {
 
     #[cfg(test)]
     fn reset_swapped_for_test(&self) {
-        crate::sys::lock(&self.swapped).clear();
+        lock_ordered(&self.swapped, LockLevel::SwappedTable, "hook.swapped").clear();
     }
 }
 
@@ -257,13 +258,21 @@ pub fn with_lock<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
+/// Guard returned by [`hook_lock`], tracked at [`LockLevel::DetourRegistry`].
+pub type HookLockGuard = OrderedGuard<std::sync::MutexGuard<'static, ()>>;
+
 /// The process-wide hook lock itself, held until the guard drops (`with_lock`).
 ///
 /// Lock order: module-load callbacks (`watch`) acquire `HOOK_LOCK` while holding the
 /// OS/Wine loader lock, so callers must never invoke loader APIs (`GetModuleHandle*`,
 /// `GetProcAddress`, `LoadLibrary*`) while holding `HOOK_LOCK`.
-pub fn hook_lock() -> std::sync::MutexGuard<'static, ()> {
-    crate::sys::lock(&STATE.hook_lock)
+#[track_caller]
+pub fn hook_lock() -> HookLockGuard {
+    lock_ordered(
+        &STATE.hook_lock,
+        LockLevel::DetourRegistry,
+        "hook.hook_lock",
+    )
 }
 
 /// Hooks every code export except `skip` (already typed-hooked) and anti-cheat
@@ -279,7 +288,7 @@ pub fn install(exports: &[Export], skip: &HashSet<usize>, swapped: Option<usize>
 /// The call-logging stub of export `name` of the SDK at `base`, when its calls are
 /// logged through the swap.
 pub fn stub_for(base: usize, name: &str) -> Option<usize> {
-    crate::sys::lock(&STATE.swapped)
+    lock_ordered(&STATE.swapped, LockLevel::SwappedTable, "hook.swapped")
         .get(&(base, name.to_string()))
         .copied()
 }
@@ -336,7 +345,7 @@ fn install_locked(exports: &[Export], skip: &HashSet<usize>, swapped: Option<usi
         };
         if let Some(base) = swapped {
             unsafe { stub_w.add(tramp_off).cast::<usize>().write_unaligned(addr) };
-            let mut map = crate::sys::lock(&STATE.swapped);
+            let mut map = lock_ordered(&STATE.swapped, LockLevel::SwappedTable, "hook.swapped");
             for n in names {
                 map.insert((base, n.clone()), stub as usize);
             }
@@ -408,7 +417,7 @@ fn leak_cstr(name: &str) -> *const u8 {
 /// address's offset in it).
 fn place_stub(name: *const u8) -> Option<(*mut u8, *mut u8, usize)> {
     let (bytes, tramp_off) = stub_bytes(name as usize, on_enter as *const () as usize);
-    let mut arena = crate::sys::lock(&STATE.arena);
+    let mut arena = lock_ordered(&STATE.arena, LockLevel::HookArena, "hook.arena");
     let need = (bytes.len() + 15) & !15;
     let last_ok = arena
         .chunks
@@ -1165,5 +1174,19 @@ mod tests {
             !crate::sys::lock(&local.swapped)
                 .contains_key(&(0xdead_beef, "test_export".to_string()))
         );
+    }
+
+    #[test]
+    #[should_panic(expected = "lock-order inversion")]
+    fn hook_lock_rejects_acquisition_while_holding_arena() {
+        let _arena = crate::sys::lock_order::enter(LockLevel::HookArena, "hook.arena");
+        let _hook = hook_lock();
+    }
+
+    #[test]
+    #[should_panic(expected = "lock reentrancy")]
+    fn hook_lock_rejects_same_thread_reentrancy() {
+        let _first = hook_lock();
+        let _second = hook_lock();
     }
 }
