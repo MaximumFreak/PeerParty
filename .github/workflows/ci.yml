@@ -920,7 +920,7 @@ jobs:
         run: |
           set -euo pipefail
           apt-get update -qq -o Acquire::Retries=3
-          apt-get install -y -qq --no-install-recommends -o Acquire::Retries=3 mesa-vulkan-drivers vulkan-tools
+          apt-get install -y -qq --no-install-recommends -o Acquire::Retries=3 mesa-vulkan-drivers vulkan-tools xvfb
 
       - name: Run Linux Clippy and tests
         shell: bash
@@ -1041,7 +1041,7 @@ jobs:
         run: |
           set -euo pipefail
           apt-get update -qq -o Acquire::Retries=3
-          apt-get install -y -qq --no-install-recommends -o Acquire::Retries=3 mesa-vulkan-drivers vulkan-tools
+          apt-get install -y -qq --no-install-recommends -o Acquire::Retries=3 mesa-vulkan-drivers vulkan-tools xvfb
           python3 tests/linux_runtime_probe.py \
             --peerparty target/testexe/peerparty \
             --vk-layer target/release/libpeerparty_vk_layer.so
