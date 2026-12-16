@@ -101,20 +101,21 @@ pub struct Seen {
 /// in player 1's slot.
 pub fn ordered_steam_id(mine: u64, me: PeerId, peer: PeerId) -> u64 {
     let acc = mine as u32;
+    let max_acc = i32::MAX as u32;
     let key = u32::from_be_bytes(peer.0[0..4].try_into().unwrap()) as u64;
     let account = if peer.0 < me.0 {
         // Not below MIN_ACCOUNT where there's room, so account swaps still apply.
-        let low = if acc >= 2 * MIN_ACCOUNT {
+        let high = acc.min(max_acc);
+        let low = if high >= 2 * MIN_ACCOUNT {
             MIN_ACCOUNT
         } else {
             1
         };
-        if acc <= low {
+        if high <= low {
             return lan_steam_id(peer);
         }
-        low as u64 + ((key * (acc - low) as u64) >> 32)
+        low as u64 + ((key * (high - low) as u64) >> 32)
     } else {
-        let max_acc = i32::MAX as u32;
         if acc >= max_acc {
             return lan_steam_id(peer);
         }
@@ -753,6 +754,9 @@ mod tests {
         // No room above i32::MAX: a LAN SteamID instead, and never sets bit 31.
         let at_i32_max = (1u64 << 56) | (1u64 << 52) | (1u64 << 32) | (i32::MAX as u64);
         assert_eq!(ordered_steam_id(at_i32_max, a, b), lan_steam_id(b));
+        let above_i32_max = (1u64 << 56) | (1u64 << 52) | (1u64 << 32) | 0x9000_0000;
+        assert!((ordered_steam_id(above_i32_max, b, a) as u32) <= i32::MAX as u32);
+        assert_eq!(ordered_steam_id(above_i32_max, a, b), lan_steam_id(b));
         for peer in [PeerId([0; 16]), PeerId([0x7f; 16]), PeerId([0xff; 16])] {
             let id = lan_steam_id(peer);
             let acc = id as u32;

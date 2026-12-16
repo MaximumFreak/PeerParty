@@ -155,6 +155,7 @@ pub trait OverlayHost: Send + Sync {
 
 /// Save-file isolation, adoption, and VFS capability.
 pub trait SavesHost: Send + Sync {
+    fn adopt_legacy_steam(&self, own: u64, legacy: u64);
     fn adopt_on(&self) -> bool;
     fn adopt_steam(&self, own: u64, game: u64, earlier: &[u64]);
     fn arm_now(&self);
@@ -758,6 +759,12 @@ pub mod saves {
 
     use super::SavesHost;
 
+    pub fn adopt_legacy_steam(own: u64, legacy: u64) {
+        if let Some(h) = super::host() {
+            SavesHost::adopt_legacy_steam(h, own, legacy);
+        }
+    }
+
     pub fn adopt_on() -> bool {
         super::host().is_some_and(SavesHost::adopt_on)
     }
@@ -1149,6 +1156,7 @@ mod tests {
     }
 
     impl SavesHost for StubHost {
+        fn adopt_legacy_steam(&self, _: u64, _: u64) {}
         fn adopt_on(&self) -> bool {
             false
         }
