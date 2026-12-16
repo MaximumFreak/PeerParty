@@ -220,8 +220,11 @@ pub struct Forwarder {
     refused: AtomicU64,
     /// Forwarded LAN beacon replies whose embedded host IPv4 was rewritten to a stand-in.
     beacon_rewrites: AtomicU64,
-    /// Inbound LAN beacon / broadcast replies that were not rewritten: thinned out.
+    /// Inbound LAN beacon replies that were not rewritten: thinned out.
     beacon_misses: AtomicU64,
+    /// Inbound non-beacon replies to `last_bcast_local`: thinned out separately so
+    /// gameplay traffic on a shared broadcast port cannot starve `beacon_misses`.
+    bcast_reply_misses: AtomicU64,
     /// Most recent local UDP port that sent a relayed broadcast (for reply diagnostics).
     last_bcast_local: AtomicU16,
     /// Public players are kept off ports the game bound to loopback only (see the
@@ -300,6 +303,7 @@ impl Forwarder {
             refused: AtomicU64::new(0),
             beacon_rewrites: AtomicU64::new(0),
             beacon_misses: AtomicU64::new(0),
+            bcast_reply_misses: AtomicU64::new(0),
             last_bcast_local: AtomicU16::new(0),
             loopback_private: AtomicBool::new(!crate::loopback_only()),
             lan_aliases: AtomicBool::new(false),
@@ -720,9 +724,12 @@ impl Forwarder {
                         &rewritten[..n]
                     }
                     None => {
-                        if let Some(diag) = describe_unrewritten_lan_beacon(payload, a.shown) {
+                        if !lan_beacon::is_lan_beacon_already_shown(payload, a.shown) {
                             let count = self.beacon_misses.fetch_add(1, Ordering::Relaxed) + 1;
-                            if count <= 4 || count.is_power_of_two() {
+                            if (count <= 4 || count.is_power_of_two())
+                                && let Some(diag) =
+                                    describe_unrewritten_lan_beacon(payload, a.shown)
+                            {
                                 (self.log)(&format!(
                                     "ipfwd: unrewritten LAN beacon reply src={src} dst={dst} {diag} (n={count})"
                                 ));
@@ -737,10 +744,11 @@ impl Forwarder {
                     && dst == bcast_local
                     && payload.len() >= 16
                     && payload.len() <= MAX_LAN_BEACON_BYTES
-                    && let Some(diag) = describe_unrewritten_lan_beacon(payload, a.shown)
                 {
-                    let count = self.beacon_misses.fetch_add(1, Ordering::Relaxed) + 1;
-                    if count <= 4 || count.is_power_of_two() {
+                    let count = self.bcast_reply_misses.fetch_add(1, Ordering::Relaxed) + 1;
+                    if (count <= 4 || count.is_power_of_two())
+                        && let Some(diag) = describe_unrewritten_lan_beacon(payload, a.shown)
+                    {
                         (self.log)(&format!(
                             "ipfwd: unrewritten broadcast reply src={src} dst={dst} {diag} (n={count})"
                         ));

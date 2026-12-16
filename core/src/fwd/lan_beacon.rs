@@ -103,11 +103,31 @@ enum StandardReply {
 
 fn find_host_ip_offset(payload: &[u8], shown: Ipv4Addr) -> Option<(usize, u16)> {
     let body_start = parse_beacon_body_offset(payload)?;
-    match parse_standard_session_reply(payload, body_start, shown) {
+    match classify_beacon_reply(payload, body_start, shown) {
         StandardReply::Rewrite(offset, port) => Some((offset, port)),
-        StandardReply::AlreadyShown | StandardReply::NonRewritableIp => None,
-        StandardReply::NotStandard => scan_session_info_fallback(payload, body_start, shown),
+        StandardReply::AlreadyShown
+        | StandardReply::NonRewritableIp
+        | StandardReply::NotStandard => None,
     }
+}
+
+fn classify_beacon_reply(payload: &[u8], body_start: usize, shown: Ipv4Addr) -> StandardReply {
+    match parse_standard_session_reply(payload, body_start, shown) {
+        StandardReply::NotStandard => scan_session_info_fallback(payload, body_start, shown),
+        other => other,
+    }
+}
+
+/// Fast zero-allocation check for whether a LAN beacon reply already carries `shown`
+/// (either in the standard layout or the Pass 2 fallback layout).
+pub(super) fn is_lan_beacon_already_shown(payload: &[u8], shown: Ipv4Addr) -> bool {
+    let Some(body_start) = parse_beacon_body_offset(payload) else {
+        return false;
+    };
+    matches!(
+        classify_beacon_reply(payload, body_start, shown),
+        StandardReply::AlreadyShown
+    )
 }
 
 /// Produces a redacted, PII-free structural summary for an inbound UDP LAN beacon or
@@ -132,12 +152,16 @@ pub fn describe_unrewritten_lan_beacon(payload: &[u8], shown: Ipv4Addr) -> Optio
         let subsys_len = usize::from(payload[5]);
         let raw = &payload[6..6 + subsys_len];
         let trimmed = raw.strip_suffix(&[0]).unwrap_or(raw);
-        std::str::from_utf8(trimmed).unwrap_or("?")
+        if trimmed.is_empty() {
+            "-"
+        } else {
+            std::str::from_utf8(trimmed).unwrap_or("?")
+        }
     } else {
         "-"
     };
 
-    match parse_standard_session_reply(payload, body_start, shown) {
+    match classify_beacon_reply(payload, body_start, shown) {
         StandardReply::AlreadyShown => return None,
         StandardReply::NonRewritableIp => {
             return Some(format!(
@@ -250,14 +274,10 @@ fn read_host_addr(payload: &[u8], cur: &mut usize) -> Option<(usize, Ipv4Addr, u
 /// Pass 2: structured scan for either `[ipv4: 4B BE][port: 4B BE][sid_len: 4B BE][hex/UUID sid]`
 /// or `[sid_len: 4B BE][hex/UUID sid][ipv4: 4B BE][port: 4B BE]` for engine forks that prepend
 /// extra fields before `FOnlineSessionInfo`.
-fn scan_session_info_fallback(
-    payload: &[u8],
-    body_start: usize,
-    shown: Ipv4Addr,
-) -> Option<(usize, u16)> {
+fn scan_session_info_fallback(payload: &[u8], body_start: usize, shown: Ipv4Addr) -> StandardReply {
     let min_tail = 4 + 4 + 4 + 16;
     if payload.len() < body_start + min_tail {
-        return None;
+        return StandardReply::NotStandard;
     }
     let end = payload.len() - min_tail;
     for i in body_start..=end {
@@ -265,14 +285,14 @@ fn scan_session_info_fallback(
             match_addr_then_sid(&payload[i..], i).or_else(|| match_sid_then_addr(&payload[i..], i))
         {
             if ip == shown {
-                return None;
+                return StandardReply::AlreadyShown;
             }
             if is_rewritable_ipv4(ip, shown) {
-                return Some((ip_offset, port));
+                return StandardReply::Rewrite(ip_offset, port);
             }
         }
     }
-    None
+    StandardReply::NotStandard
 }
 
 fn match_addr_then_sid(slice: &[u8], base_offset: usize) -> Option<(usize, Ipv4Addr, u16)> {
@@ -642,7 +662,36 @@ mod tests {
 
         // Already rewritten -> None (no diagnostic noise).
         let already = build_standard_beacon(shown, 7777, "A1B2C3D4E5F60718293A4B5C6D7E8F90");
+        assert!(is_lan_beacon_already_shown(&already, shown));
         assert_eq!(describe_unrewritten_lan_beacon(&already, shown), None);
+
+        // Pass 2 fallback beacon already carrying `shown` -> also treated as already shown.
+        let mut fallback_already = Vec::new();
+        fallback_already.push(11);
+        fallback_already.push(1);
+        fallback_already.extend_from_slice(&0x1234_5678i32.to_be_bytes());
+        fallback_already.extend_from_slice(b"SR");
+        fallback_already.extend_from_slice(&0xDEAD_BEEF_CAFE_BABEu64.to_be_bytes());
+        fallback_already.extend_from_slice(&0xFFFF_FFFFu32.to_be_bytes()); // breaks Pass 1
+        fallback_already.extend_from_slice(&shown.octets());
+        fallback_already.extend_from_slice(&7777i32.to_be_bytes());
+        push_nbo_str(&mut fallback_already, "A1B2C3D4E5F60718293A4B5C6D7E8F90");
+        assert!(is_lan_beacon_already_shown(&fallback_already, shown));
+        assert_eq!(
+            describe_unrewritten_lan_beacon(&fallback_already, shown),
+            None
+        );
+
+        // Non-rewritable loopback IP -> not already shown, reports reason=non_rewritable_ip.
+        let loopback = build_standard_beacon(
+            Ipv4Addr::LOCALHOST,
+            7777,
+            "A1B2C3D4E5F60718293A4B5C6D7E8F90",
+        );
+        assert!(!is_lan_beacon_already_shown(&loopback, shown));
+        let diag = describe_unrewritten_lan_beacon(&loopback, shown).expect("diagnostic");
+        assert!(diag.contains("reason=non_rewritable_ip"));
+        assert!(!diag.contains("127"));
 
         // Extended header with non-standard body -> reports stage and subsystem, never player name.
         let mut pkt = Vec::new();
