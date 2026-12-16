@@ -40,9 +40,7 @@ mod swapchain;
 #[cfg(test)]
 mod tests;
 
-use std::sync::OnceLock;
-
-use retour::GenericDetour;
+use crate::sys::detour::DetourSlot;
 
 pub(super) use fit::{
     cancel_pending_resize, has_pending_resize, note_pane_resized, note_swapchain_present,
@@ -66,12 +64,7 @@ pub(crate) use state::{exclusive_size, stretched_size};
 
 pub(super) const S_OK: i32 = 0;
 
-pub(super) fn arm<T>(
-    slot: &OnceLock<GenericDetour<T>>,
-    addr: usize,
-    detour: T,
-    label: &str,
-) -> usize
+pub(super) fn arm<T>(slot: &DetourSlot<T>, addr: usize, detour: T, label: &str) -> usize
 where
     T: retour::Function + Copy + Send + Sync + 'static,
 {
@@ -80,7 +73,7 @@ where
     }
     let target: T = unsafe { T::from_ptr(addr as *const ()) };
     usize::from(
-        crate::sys::detour::try_arm(slot, target, detour, "video", label, true)
+        crate::sys::detour::try_arm(slot.as_once_lock(), target, detour, "video", label, true)
             == crate::sys::detour::Armed::Hooked,
     )
 }

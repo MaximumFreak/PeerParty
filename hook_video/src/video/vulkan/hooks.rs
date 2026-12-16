@@ -2,6 +2,8 @@
 
 use std::sync::atomic::AtomicU64;
 
+use crate::sys::detour::DetourSlot;
+
 use peerparty_vk_proto::vk_dispatch::{
     FAST_DEVICE_SLOTS, FAST_QUEUE_SLOTS, FastDispatchTable, FastHandleMap,
 };
@@ -57,7 +59,7 @@ const DISPATCH_FN_COUNT: usize = 16;
 
 pub(super) const MAX_SURFACES: usize = 32;
 
-pub(super) type ExportDetour<T> = OnceLock<GenericDetour<T>>;
+pub(super) type ExportDetour<T> = DetourSlot<T>;
 
 /// Detours installed on `vulkan-1.dll` / `winevulkan.dll` loader exports.
 pub(super) struct ExportDetours {
@@ -82,22 +84,22 @@ pub(super) struct ExportDetours {
 impl ExportDetours {
     const fn new() -> Self {
         Self {
-            get_device_proc: OnceLock::new(),
-            get_instance_proc: OnceLock::new(),
-            create_device: OnceLock::new(),
-            get_queue: OnceLock::new(),
-            get_queue2: OnceLock::new(),
-            create_swapchain: OnceLock::new(),
-            destroy_swapchain: OnceLock::new(),
-            get_swapchain_images: OnceLock::new(),
-            acquire_next_image: OnceLock::new(),
-            acquire_next_image2: OnceLock::new(),
-            present: OnceLock::new(),
-            queue_submit: OnceLock::new(),
-            queue_submit2: OnceLock::new(),
-            destroy_device: OnceLock::new(),
-            create_surface: OnceLock::new(),
-            get_mem_props2: OnceLock::new(),
+            get_device_proc: DetourSlot::new(),
+            get_instance_proc: DetourSlot::new(),
+            create_device: DetourSlot::new(),
+            get_queue: DetourSlot::new(),
+            get_queue2: DetourSlot::new(),
+            create_swapchain: DetourSlot::new(),
+            destroy_swapchain: DetourSlot::new(),
+            get_swapchain_images: DetourSlot::new(),
+            acquire_next_image: DetourSlot::new(),
+            acquire_next_image2: DetourSlot::new(),
+            present: DetourSlot::new(),
+            queue_submit: DetourSlot::new(),
+            queue_submit2: DetourSlot::new(),
+            destroy_device: DetourSlot::new(),
+            create_surface: DetourSlot::new(),
+            get_mem_props2: DetourSlot::new(),
         }
     }
 }
@@ -191,16 +193,16 @@ pub(super) fn real_for(dev: Option<usize>, func: DispatchFn) -> Pfn {
     HOOKS.dispatch.get(dev, func as usize)
 }
 
-pub(super) fn patch<T>(slot: &OnceLock<GenericDetour<T>>, addr: Option<usize>, detour: T) -> usize
+pub(super) fn patch<T>(slot: &DetourSlot<T>, addr: Option<usize>, detour: T) -> usize
 where
     T: retour::Function + Copy + Send + Sync + 'static,
 {
     let Some(addr) = addr else { return 0 };
     let target: T = unsafe { T::from_ptr(addr as *const ()) };
-    let Ok(h) = (unsafe { GenericDetour::new(target, detour) }) else {
+    let Ok(h) = (unsafe { retour::GenericDetour::new(target, detour) }) else {
         return 0;
     };
-    if slot.set(h).is_err() {
+    if slot.as_once_lock().set(h).is_err() {
         return 0; // patched already
     }
     let Some(detour) = slot.get() else {

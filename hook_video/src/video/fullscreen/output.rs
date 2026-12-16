@@ -131,32 +131,32 @@ pub(super) fn install_dxgi_output() -> usize {
     };
     let mut n = 0;
     n += arm(
-        OUTPUT_HOOKS.get_desc.as_once_lock(),
+        &OUTPUT_HOOKS.get_desc,
         output.get_desc_slot(),
         output_get_desc as OutputGetDesc,
         "IDXGIOutput::GetDesc",
     );
     n += arm(
-        OUTPUT_HOOKS.modes.as_once_lock(),
+        &OUTPUT_HOOKS.modes,
         output.get_display_mode_list_slot(),
         output_get_modes as GetDisplayModeList,
         "IDXGIOutput::GetDisplayModeList",
     );
     n += arm(
-        OUTPUT_HOOKS.closest.as_once_lock(),
+        &OUTPUT_HOOKS.closest,
         output.find_closest_matching_mode_slot(),
         output_find_closest as FindClosestMode,
         "IDXGIOutput::FindClosestMatchingMode",
     );
     if let Some(out1) = output.query::<IDXGIOutput1>() {
         n += arm(
-            OUTPUT_HOOKS.modes1.as_once_lock(),
+            &OUTPUT_HOOKS.modes1,
             out1.get_display_mode_list1_slot(),
             output_get_modes1 as GetDisplayModeList1,
             "IDXGIOutput1::GetDisplayModeList1",
         );
         n += arm(
-            OUTPUT_HOOKS.closest1.as_once_lock(),
+            &OUTPUT_HOOKS.closest1,
             out1.find_closest_matching_mode1_slot(),
             output_find_closest1 as FindClosestMode1,
             "IDXGIOutput1::FindClosestMatchingMode1",

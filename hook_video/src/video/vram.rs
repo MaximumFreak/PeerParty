@@ -6,14 +6,13 @@
 
 use peerparty_base::sync::traced::Mutex;
 use std::collections::BTreeMap;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::sys::detour::DetourSlot;
 use peerparty_base::com::d3d11::IDXGIFactory1;
 use peerparty_base::com::{ComPtr, ComRef};
 pub use peerparty_vk_proto::vk_ffi::VkPhysicalDeviceMemoryProperties2 as VkMemoryProperties2;
 use peerparty_vk_proto::vram::{clamp_vulkan_budget_with, fair_budget};
-use retour::GenericDetour;
 
 use super::com::{
     self, DxgiAdapter1Ext, DxgiAdapter3Ext, DxgiFactory1Ext, Guid, IDXGIAdapter1, IDXGIAdapter3,
@@ -39,13 +38,13 @@ type QueryVideoMemoryInfoFn =
 
 /// Armed DXGI VRAM budget detour (`OnceLock`, write-once during install, lock-free on read).
 struct VramHooks {
-    query_video_mem: OnceLock<GenericDetour<QueryVideoMemoryInfoFn>>,
+    query_video_mem: DetourSlot<QueryVideoMemoryInfoFn>,
 }
 
 impl VramHooks {
     const fn new() -> Self {
         Self {
-            query_video_mem: OnceLock::new(),
+            query_video_mem: DetourSlot::new(),
         }
     }
 }
@@ -132,7 +131,7 @@ pub fn install_dxgi() -> bool {
     }
     let target: QueryVideoMemoryInfoFn = unsafe { std::mem::transmute(addr) };
     let armed = crate::sys::detour::try_arm(
-        &HOOKS.query_video_mem,
+        HOOKS.query_video_mem.as_once_lock(),
         target,
         query_video_memory_info_hook as QueryVideoMemoryInfoFn,
         "video",

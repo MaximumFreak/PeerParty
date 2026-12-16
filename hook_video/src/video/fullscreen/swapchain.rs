@@ -94,39 +94,39 @@ pub fn install_dxgi(swap: usize) -> usize {
     };
     let mut n = 0;
     n += arm(
-        SWAPCHAIN_HOOKS.set_fullscreen.as_once_lock(),
+        &SWAPCHAIN_HOOKS.set_fullscreen,
         swap_ref.set_fullscreen_state_slot(),
         set_fullscreen as SetFullscreen,
         "IDXGISwapChain::SetFullscreenState",
     );
     n += arm(
-        SWAPCHAIN_HOOKS.get_fullscreen.as_once_lock(),
+        &SWAPCHAIN_HOOKS.get_fullscreen,
         swap_ref.get_fullscreen_state_slot(),
         get_fullscreen as GetFullscreen,
         "IDXGISwapChain::GetFullscreenState",
     );
     n += arm(
-        SWAPCHAIN_HOOKS.resize_target.as_once_lock(),
+        &SWAPCHAIN_HOOKS.resize_target,
         swap_ref.resize_target_slot(),
         resize_target as ResizeTarget,
         "IDXGISwapChain::ResizeTarget",
     );
     if let Some(factory) = swap_ref.parent::<IDXGIFactory>() {
         n += arm(
-            SWAPCHAIN_HOOKS.create_swap_chain.as_once_lock(),
+            &SWAPCHAIN_HOOKS.create_swap_chain,
             factory.create_swap_chain_slot(),
             create_swap_chain as CreateSwapChain,
             "IDXGIFactory::CreateSwapChain",
         );
         n += arm(
-            SWAPCHAIN_HOOKS.make_association.as_once_lock(),
+            &SWAPCHAIN_HOOKS.make_association,
             factory.make_window_association_slot(),
             make_window_association as MakeWindowAssociation,
             "IDXGIFactory::MakeWindowAssociation",
         );
         if let Some(f2) = factory.query::<IDXGIFactory2>() {
             n += arm(
-                SWAPCHAIN_HOOKS.create_for_hwnd.as_once_lock(),
+                &SWAPCHAIN_HOOKS.create_for_hwnd,
                 f2.create_swap_chain_for_hwnd_slot(),
                 create_for_hwnd as CreateForHwnd,
                 "IDXGIFactory2::CreateSwapChainForHwnd",

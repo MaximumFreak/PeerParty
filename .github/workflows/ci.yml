@@ -214,6 +214,23 @@ jobs:
           if brittle_unwraps:
               sys.exit("Brittle map/option .unwrap() in workspace production code:\n" + "\n".join(brittle_unwraps))
 
+          # Ban raw detour types in production hook*/src/ outside hook_rt/src/ so all
+          # detours go through DetourSlot (hook_lock serialization + non-panicking access).
+          raw_detour_re = re.compile(r"OnceLock\s*<\s*GenericDetour|\b(?:RawDetour|static_detour)\b")
+          raw_detours = []
+          for root in hook_src_dirs:
+              if root == "hook_rt/src":
+                  continue
+              for f in sorted(pathlib.Path(root).rglob("*.rs")):
+                  rel = f.as_posix()
+                  if "test" in f.name or "/tests/" in rel:
+                      continue
+                  for i, line, code in iter_prod_lines(f):
+                      if raw_detour_re.search(code):
+                          raw_detours.append(f"{rel}:{i} {line.strip()}")
+          if raw_detours:
+              sys.exit("Raw detour types outside hook_rt/src (use DetourSlot):\n" + "\n".join(raw_detours))
+
           # Enforce centralized PEERPARTY_* environment variable constants:
           # production code outside protocol/src/env.rs (and core/src/env.rs, since
           # peerparty_core intentionally has no dependency on peerparty_protocol) must
