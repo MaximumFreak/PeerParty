@@ -1,19 +1,20 @@
 //! DXGI `IDXGIOutput` and `IDXGIOutput1` display-mode and desktop-bounds hooks.
 
 use std::cell::Cell;
-use std::sync::OnceLock;
 
 use peerparty_base::com::ComPtr;
 use peerparty_base::com::d3d11::IDXGIFactory1;
-use retour::GenericDetour;
 
 use crate::log;
+use crate::sys::detour::DetourSlot;
 use crate::video::com::{
     self, DxgiAdapter1Ext, DxgiFactory1Ext, DxgiOutput1Ext, DxgiOutputExt, Guid, IDXGIOutput1,
     IID_IDXGIFACTORY1,
 };
 
 use super::{S_OK, arm};
+
+const E_FAIL: i32 = 0x8000_4005_u32 as i32;
 
 type OutputGetDesc = unsafe extern "system" fn(usize, *mut OutputDesc) -> i32;
 type GetDisplayModeList =
@@ -27,21 +28,21 @@ type FindClosestMode1 =
 
 /// Armed detour slots for `IDXGIOutput` and `IDXGIOutput1` display-mode/bounds hooks.
 pub(super) struct OutputHooks {
-    pub(super) get_desc: OnceLock<GenericDetour<OutputGetDesc>>,
-    pub(super) modes: OnceLock<GenericDetour<GetDisplayModeList>>,
-    pub(super) modes1: OnceLock<GenericDetour<GetDisplayModeList1>>,
-    pub(super) closest: OnceLock<GenericDetour<FindClosestMode>>,
-    pub(super) closest1: OnceLock<GenericDetour<FindClosestMode1>>,
+    pub(super) get_desc: DetourSlot<OutputGetDesc>,
+    pub(super) modes: DetourSlot<GetDisplayModeList>,
+    pub(super) modes1: DetourSlot<GetDisplayModeList1>,
+    pub(super) closest: DetourSlot<FindClosestMode>,
+    pub(super) closest1: DetourSlot<FindClosestMode1>,
 }
 
 impl OutputHooks {
     const fn new() -> Self {
         Self {
-            get_desc: OnceLock::new(),
-            modes: OnceLock::new(),
-            modes1: OnceLock::new(),
-            closest: OnceLock::new(),
-            closest1: OnceLock::new(),
+            get_desc: DetourSlot::new(),
+            modes: DetourSlot::new(),
+            modes1: DetourSlot::new(),
+            closest: DetourSlot::new(),
+            closest1: DetourSlot::new(),
         }
     }
 }
@@ -130,32 +131,32 @@ pub(super) fn install_dxgi_output() -> usize {
     };
     let mut n = 0;
     n += arm(
-        &OUTPUT_HOOKS.get_desc,
+        OUTPUT_HOOKS.get_desc.as_once_lock(),
         output.get_desc_slot(),
         output_get_desc as OutputGetDesc,
         "IDXGIOutput::GetDesc",
     );
     n += arm(
-        &OUTPUT_HOOKS.modes,
+        OUTPUT_HOOKS.modes.as_once_lock(),
         output.get_display_mode_list_slot(),
         output_get_modes as GetDisplayModeList,
         "IDXGIOutput::GetDisplayModeList",
     );
     n += arm(
-        &OUTPUT_HOOKS.closest,
+        OUTPUT_HOOKS.closest.as_once_lock(),
         output.find_closest_matching_mode_slot(),
         output_find_closest as FindClosestMode,
         "IDXGIOutput::FindClosestMatchingMode",
     );
     if let Some(out1) = output.query::<IDXGIOutput1>() {
         n += arm(
-            &OUTPUT_HOOKS.modes1,
+            OUTPUT_HOOKS.modes1.as_once_lock(),
             out1.get_display_mode_list1_slot(),
             output_get_modes1 as GetDisplayModeList1,
             "IDXGIOutput1::GetDisplayModeList1",
         );
         n += arm(
-            &OUTPUT_HOOKS.closest1,
+            OUTPUT_HOOKS.closest1.as_once_lock(),
             out1.find_closest_matching_mode1_slot(),
             output_find_closest1 as FindClosestMode1,
             "IDXGIOutput1::FindClosestMatchingMode1",
@@ -297,8 +298,9 @@ fn enter_output_hook() -> Option<OutputGuard> {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn output_get_desc(output: usize, desc: *mut OutputDesc) -> i32 {
-        let real = OUTPUT_HOOKS.get_desc.get().unwrap();
-        let hr = unsafe { real.call(output, desc) };
+        let hr = OUTPUT_HOOKS
+            .get_desc
+            .call_or(E_FAIL, |real| unsafe { real.call(output, desc) });
         if hr >= 0
             && !desc.is_null()
             && let Some((vw, vh)) = crate::window::screen_for_caller()
@@ -390,28 +392,48 @@ unsafe fn find_closest_impl<M: DxgiMode>(
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn output_get_modes(output: usize, format: u32, flags: u32, num_modes: *mut u32, desc: *mut ModeDesc) -> i32 {
-        let real = OUTPUT_HOOKS.modes.get().unwrap();
-        unsafe { get_modes_impl("output", format, num_modes, desc, |n, d| real.call(output, format, flags, n, d)) }
+        unsafe {
+            get_modes_impl("output", format, num_modes, desc, |n, d| {
+                OUTPUT_HOOKS
+                    .modes
+                    .call_or(E_FAIL, |real| real.call(output, format, flags, n, d))
+            })
+        }
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn output_get_modes1(output: usize, format: u32, flags: u32, num_modes: *mut u32, desc: *mut ModeDesc1) -> i32 {
-        let real = OUTPUT_HOOKS.modes1.get().unwrap();
-        unsafe { get_modes_impl("output1", format, num_modes, desc, |n, d| real.call(output, format, flags, n, d)) }
+        unsafe {
+            get_modes_impl("output1", format, num_modes, desc, |n, d| {
+                OUTPUT_HOOKS
+                    .modes1
+                    .call_or(E_FAIL, |real| real.call(output, format, flags, n, d))
+            })
+        }
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn output_find_closest(output: usize, want: *const ModeDesc, closest: *mut ModeDesc, dev: usize) -> i32 {
-        let real = OUTPUT_HOOKS.closest.get().unwrap();
-        unsafe { find_closest_impl(want, closest, || real.call(output, want, closest, dev)) }
+        unsafe {
+            find_closest_impl(want, closest, || {
+                OUTPUT_HOOKS
+                    .closest
+                    .call_or(E_FAIL, |real| real.call(output, want, closest, dev))
+            })
+        }
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn output_find_closest1(output: usize, want: *const ModeDesc1, closest: *mut ModeDesc1, dev: usize) -> i32 {
-        let real = OUTPUT_HOOKS.closest1.get().unwrap();
-        unsafe { find_closest_impl(want, closest, || real.call(output, want, closest, dev)) }
+        unsafe {
+            find_closest_impl(want, closest, || {
+                OUTPUT_HOOKS
+                    .closest1
+                    .call_or(E_FAIL, |real| real.call(output, want, closest, dev))
+            })
+        }
     }
 }
