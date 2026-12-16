@@ -74,7 +74,11 @@ pub(super) fn is_controller_raw_devnotify(d: &RawInputDevice) -> bool {
 }
 
 pub(super) fn record_raw_devnotify(slice: &[RawInputDevice], fallback: isize) {
-    let mut hwnds = STATE.raw_devnotify_hwnds.lock();
+    let mut hwnds = lock_ordered(
+        &STATE.raw_devnotify_hwnds,
+        LockLevel::VideoInput,
+        "window.raw_devnotify_hwnds",
+    );
     for d in slice {
         let target = if d.hwnd_target != 0 {
             d.hwnd_target as usize
@@ -287,7 +291,11 @@ pub fn notify_devices_changed(change: &crate::input::DeviceChange) {
         }
     }
     let raw_notify_hwnds = {
-        let mut reg = STATE.raw_devnotify_hwnds.lock();
+        let mut reg = lock_ordered(
+            &STATE.raw_devnotify_hwnds,
+            LockLevel::VideoInput,
+            "window.raw_devnotify_hwnds",
+        );
         reg.retain(
             |&h| unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(h as HWND) } != 0,
         );

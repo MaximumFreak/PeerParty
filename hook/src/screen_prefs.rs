@@ -24,13 +24,14 @@
 //! kernelbase's registry calls are hooked (advapi32's forward there), only in a copy
 //! that has a pane.
 
-use std::sync::OnceLock;
+use peerparty_core::sync::traced::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use retour::GenericDetour;
-
 use crate::log;
+use crate::sys::detour::DetourSlot;
+use crate::sys::lock_order::{LockLevel, lock_ordered};
 use crate::sys::pe::Export;
+use crate::sys::win::LastErrorGuard;
 
 type QueryW =
     unsafe extern "system" fn(isize, *const u16, *mut u32, *mut u32, *mut u8, *mut u32) -> i32;
@@ -58,25 +59,25 @@ type EnumW = unsafe extern "system" fn(
 type SetW = unsafe extern "system" fn(isize, *const u16, u32, u32, *const u8, u32) -> i32;
 type SetA = unsafe extern "system" fn(isize, *const u8, u32, u32, *const u8, u32) -> i32;
 
-/// Armed `kernelbase` registry detours (`OnceLock`, write-once at attach, lock-free on read).
+/// Armed `kernelbase` registry detours (`DetourSlot`, write-once at attach, lock-free on read).
 struct ScreenPrefsHooks {
-    query_w: OnceLock<GenericDetour<QueryW>>,
-    query_a: OnceLock<GenericDetour<QueryA>>,
-    get_w: OnceLock<GenericDetour<GetValueW>>,
-    enum_w: OnceLock<GenericDetour<EnumW>>,
-    set_w: OnceLock<GenericDetour<SetW>>,
-    set_a: OnceLock<GenericDetour<SetA>>,
+    query_w: DetourSlot<QueryW>,
+    query_a: DetourSlot<QueryA>,
+    get_w: DetourSlot<GetValueW>,
+    enum_w: DetourSlot<EnumW>,
+    set_w: DetourSlot<SetW>,
+    set_a: DetourSlot<SetA>,
 }
 
 impl ScreenPrefsHooks {
     const fn new() -> Self {
         Self {
-            query_w: OnceLock::new(),
-            query_a: OnceLock::new(),
-            get_w: OnceLock::new(),
-            enum_w: OnceLock::new(),
-            set_w: OnceLock::new(),
-            set_a: OnceLock::new(),
+            query_w: DetourSlot::new(),
+            query_a: DetourSlot::new(),
+            get_w: DetourSlot::new(),
+            enum_w: DetourSlot::new(),
+            set_w: DetourSlot::new(),
+            set_a: DetourSlot::new(),
         }
     }
 }
@@ -85,7 +86,7 @@ impl ScreenPrefsHooks {
 /// `Screen.SetResolution` internal-call wrapping.
 ///
 /// Lock discipline:
-/// - `told_missing` is a leaf mutex (`peerparty_core::sync::Mutex`) acquired only briefly
+/// - `told_missing` is a leaf traced mutex (`LockLevel::VideoInput`) acquired only briefly
 ///   to deduplicate missing-value logs; never hold it across registry or Win32 calls.
 /// - All one-shot log flags (`told_*`, `Relaxed`) and captured Unity function pointers
 ///   (`real_*`, `Acquire`/`Release`) are lock-free atomics.
@@ -94,7 +95,7 @@ struct ScreenPrefsState {
     told_write: AtomicBool,
     told_mode: AtomicBool,
     told_none: AtomicBool,
-    told_missing: peerparty_core::sync::Mutex<Vec<String>>,
+    told_missing: Mutex<Vec<String>>,
     real_add_il2cpp: AtomicUsize,
     real_add_mono: AtomicUsize,
     real_set_resolution: AtomicUsize,
@@ -107,7 +108,7 @@ impl ScreenPrefsState {
             told_write: AtomicBool::new(false),
             told_mode: AtomicBool::new(false),
             told_none: AtomicBool::new(false),
-            told_missing: peerparty_core::sync::Mutex::new(Vec::new()),
+            told_missing: Mutex::new("screen_prefs.told_missing", Vec::new()),
             real_add_il2cpp: AtomicUsize::new(0),
             real_add_mono: AtomicUsize::new(0),
             real_set_resolution: AtomicUsize::new(0),
@@ -317,7 +318,11 @@ fn missing_with(
     // Each value once: which ones the engine asks for tells how it picks its size.
     let name = name.unwrap_or_default();
     let first = {
-        let mut told = crate::sys::lock(&STATE.told_missing);
+        let mut told = lock_ordered(
+            &STATE.told_missing,
+            LockLevel::VideoInput,
+            "screen_prefs.told_missing",
+        );
         told.len() < 8 && !told.contains(&name) && {
             told.push(name.clone());
             true
@@ -337,10 +342,8 @@ fn missing(name: Option<String>, kind: *mut u32, data: *mut u8, len: *mut u32, r
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn query_w(key: isize, name: *const u16, reserved: *mut u32, kind: *mut u32, data: *mut u8, len: *mut u32) -> i32 {
-        let Some(real) = HOOKS.query_w.get() else {
-            return 2;
-        };
-        let rc = unsafe { real.call(key, name, reserved, kind, data, len) };
+        let rc = HOOKS.query_w.call_or(2, |real| unsafe { real.call(key, name, reserved, kind, data, len) });
+        let _err = LastErrorGuard::new();
         if rc == ERROR_SUCCESS && !data.is_null() {
             patch(name_w(name), kind, data, len);
             crate::saves::screen_learn::reg_read(key, None, name_w(name), kind, data, len);
@@ -351,10 +354,8 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn query_a(key: isize, name: *const u8, reserved: *mut u32, kind: *mut u32, data: *mut u8, len: *mut u32) -> i32 {
-        let Some(real) = HOOKS.query_a.get() else {
-            return 2;
-        };
-        let rc = unsafe { real.call(key, name, reserved, kind, data, len) };
+        let rc = HOOKS.query_a.call_or(2, |real| unsafe { real.call(key, name, reserved, kind, data, len) });
+        let _err = LastErrorGuard::new();
         if rc == ERROR_SUCCESS && !data.is_null() {
             patch(name_a(name), kind, data, len);
             crate::saves::screen_learn::reg_read(key, None, name_a(name), kind, data, len);
@@ -365,13 +366,14 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_w(key: isize, sub: *const u16, name: *const u16, flags: u32, kind: *mut u32, data: *mut u8, len: *mut u32) -> i32 {
-        let Some(real) = HOOKS.get_w.get() else {
-            return 2;
-        };
         // A later player's own key, when the subkey names a game's (saves/registry.rs).
-        let routed = crate::saves::registry::subkey_w(key, sub);
+        let routed = {
+            let _err = LastErrorGuard::new();
+            crate::saves::registry::subkey_w(key, sub)
+        };
         let (key, sub) = routed.as_ref().map_or((key, sub), |(k, s)| (*k, s.as_ptr()));
-        let rc = unsafe { real.call(key, sub, name, flags, kind, data, len) };
+        let rc = HOOKS.get_w.call_or(2, |real| unsafe { real.call(key, sub, name, flags, kind, data, len) });
+        let _err = LastErrorGuard::new();
         if rc == ERROR_SUCCESS && !data.is_null() {
             patch(name_w(name), kind, data, len);
             crate::saves::screen_learn::reg_read(key, name_w(sub), name_w(name), kind, data, len);
@@ -382,15 +384,13 @@ crate::sys::ffi::ffi_fn! {
 
 /// Whether RegGetValueW has this module's detour (saves/registry.rs then leaves it).
 pub fn get_value_hooked() -> bool {
-    HOOKS.get_w.get().is_some()
+    HOOKS.get_w.is_armed()
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn enum_w(key: isize, i: u32, name: *mut u16, name_len: *mut u32, reserved: *mut u32, kind: *mut u32, data: *mut u8, len: *mut u32) -> i32 {
-        let Some(real) = HOOKS.enum_w.get() else {
-            return 259;
-        };
-        let rc = unsafe { real.call(key, i, name, name_len, reserved, kind, data, len) };
+        let rc = HOOKS.enum_w.call_or(259, |real| unsafe { real.call(key, i, name, name_len, reserved, kind, data, len) });
+        let _err = LastErrorGuard::new();
         if rc == ERROR_SUCCESS && !data.is_null() {
             patch(name_w(name), kind, data, len);
             crate::saves::screen_learn::reg_read(key, None, name_w(name), kind, data, len);
@@ -401,25 +401,27 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn set_w(key: isize, name: *const u16, reserved: u32, kind: u32, data: *const u8, len: u32) -> i32 {
-        if skip_write(name_w(name)) || crate::saves::screen_learn::reg_skip_write(key, name_w(name)) {
+        let skip = {
+            let _err = LastErrorGuard::new();
+            skip_write(name_w(name)) || crate::saves::screen_learn::reg_skip_write(key, name_w(name))
+        };
+        if skip {
             return ERROR_SUCCESS;
         }
-        HOOKS
-            .set_w
-            .get()
-            .map_or(5, |real| unsafe { real.call(key, name, reserved, kind, data, len) })
+        HOOKS.set_w.call_or(5, |real| unsafe { real.call(key, name, reserved, kind, data, len) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn set_a(key: isize, name: *const u8, reserved: u32, kind: u32, data: *const u8, len: u32) -> i32 {
-        if skip_write(name_a(name)) || crate::saves::screen_learn::reg_skip_write(key, name_a(name)) {
+        let skip = {
+            let _err = LastErrorGuard::new();
+            skip_write(name_a(name)) || crate::saves::screen_learn::reg_skip_write(key, name_a(name))
+        };
+        if skip {
             return ERROR_SUCCESS;
         }
-        HOOKS
-            .set_a
-            .get()
-            .map_or(5, |real| unsafe { real.call(key, name, reserved, kind, data, len) })
+        HOOKS.set_a.call_or(5, |real| unsafe { real.call(key, name, reserved, kind, data, len) })
     }
 }
 
@@ -428,11 +430,10 @@ pub fn attach_kernelbase(exports: &[Export]) -> usize {
     if crate::window::virtual_size().is_none() {
         return 0;
     }
-    use crate::sys::detour::{arm, hook_one};
+    use crate::sys::detour::hook_one;
     let mut n = 0;
     n += hook_one(exports, "screen", "RegQueryValueExW", |a| {
-        arm(
-            &HOOKS.query_w,
+        HOOKS.query_w.arm(
             unsafe { std::mem::transmute::<*const (), QueryW>(a) },
             query_w,
             "screen",
@@ -440,8 +441,7 @@ pub fn attach_kernelbase(exports: &[Export]) -> usize {
         )
     });
     n += hook_one(exports, "screen", "RegQueryValueExA", |a| {
-        arm(
-            &HOOKS.query_a,
+        HOOKS.query_a.arm(
             unsafe { std::mem::transmute::<*const (), QueryA>(a) },
             query_a,
             "screen",
@@ -449,8 +449,7 @@ pub fn attach_kernelbase(exports: &[Export]) -> usize {
         )
     });
     n += hook_one(exports, "screen", "RegGetValueW", |a| {
-        arm(
-            &HOOKS.get_w,
+        HOOKS.get_w.arm(
             unsafe { std::mem::transmute::<*const (), GetValueW>(a) },
             get_w,
             "screen",
@@ -458,8 +457,7 @@ pub fn attach_kernelbase(exports: &[Export]) -> usize {
         )
     });
     n += hook_one(exports, "screen", "RegEnumValueW", |a| {
-        arm(
-            &HOOKS.enum_w,
+        HOOKS.enum_w.arm(
             unsafe { std::mem::transmute::<*const (), EnumW>(a) },
             enum_w,
             "screen",
@@ -467,8 +465,7 @@ pub fn attach_kernelbase(exports: &[Export]) -> usize {
         )
     });
     n += hook_one(exports, "screen", "RegSetValueExW", |a| {
-        arm(
-            &HOOKS.set_w,
+        HOOKS.set_w.arm(
             unsafe { std::mem::transmute::<*const (), SetW>(a) },
             set_w,
             "screen",
@@ -476,8 +473,7 @@ pub fn attach_kernelbase(exports: &[Export]) -> usize {
         )
     });
     n += hook_one(exports, "screen", "RegSetValueExA", |a| {
-        arm(
-            &HOOKS.set_a,
+        HOOKS.set_a.arm(
             unsafe { std::mem::transmute::<*const (), SetA>(a) },
             set_a,
             "screen",

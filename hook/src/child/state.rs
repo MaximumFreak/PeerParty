@@ -1,9 +1,10 @@
+use peerparty_core::sync::traced::Mutex;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use retour::GenericDetour;
-
 use crate::log;
+use crate::sys::detour::DetourSlot;
+use crate::sys::lock_order::{LockLevel, lock_ordered};
 
 use super::hook::CreateInternal;
 use super::path::{detect_package_roots, detect_temp_roots, detect_unreal_root, norm_dir};
@@ -12,20 +13,20 @@ use super::path::{detect_package_roots, detect_temp_roots, detect_unreal_root, n
 /// and root-folder discovery.
 ///
 /// Lock discipline:
-/// - `grants` is a leaf mutex (`peerparty_core::sync::Mutex`); only acquire it briefly to
+/// - `grants` is a leaf traced mutex (`LockLevel::SdkState`); only acquire it briefly to
 ///   push, remove, retain, or check emptiness. Never hold it across Win32 waits
 ///   (`WaitForMultipleObjects`), event creation/closing, `CreateProcessInternalW`, or
 ///   other subsystem locks (`ipc`, `net`, `video`, `sys::hook`).
-/// - `create` is a write-once `OnceLock` populated under `sys::hook::with_lock` during
+/// - `create` is a write-once `DetourSlot` populated under `sys::detour::arm_at` during
 ///   `attach_kernelbase` and read lock-free on every `create_hook` call.
 /// - `granted` (`SeqCst` swap), `followed` (`Release`/`Acquire`), and `sdk_seen`
 ///   (`Relaxed`) are lock-free atomics.
 /// - Discovery caches (`enabled`, `is_helper`, `game_root`, `unreal_root`,
 ///   `package_roots`, `temp_roots`) are write-once `OnceLock`s, lock-free after init.
 pub(super) struct ChildState {
-    pub(super) create: OnceLock<GenericDetour<CreateInternal>>,
+    pub(super) create: DetourSlot<CreateInternal>,
     /// The grant events made for followed children, by pid, until their claim is answered.
-    grants: peerparty_core::sync::Mutex<Vec<(u32, usize)>>,
+    grants: Mutex<Vec<(u32, usize)>>,
     /// Whether a child's claim to be the game was granted (the first one only).
     granted: AtomicBool,
     /// Whether this process itself was started by a followed starter (`claim_later`).
@@ -44,8 +45,8 @@ pub(super) struct ChildState {
 impl ChildState {
     pub(super) const fn new() -> Self {
         Self {
-            create: OnceLock::new(),
-            grants: peerparty_core::sync::Mutex::new(Vec::new()),
+            create: DetourSlot::new(),
+            grants: Mutex::new("child.grants", Vec::new()),
             granted: AtomicBool::new(false),
             followed: AtomicBool::new(false),
             sdk_seen: AtomicBool::new(false),
@@ -59,20 +60,20 @@ impl ChildState {
     }
 
     pub(super) fn push_grant(&self, pid: u32, handle: usize) {
-        crate::sys::lock(&self.grants).push((pid, handle));
+        lock_ordered(&self.grants, LockLevel::SdkState, "child.grants").push((pid, handle));
     }
 
     pub(super) fn remove_grant(&self, pid: u32) -> Option<usize> {
-        let mut g = crate::sys::lock(&self.grants);
+        let mut g = lock_ordered(&self.grants, LockLevel::SdkState, "child.grants");
         g.iter().position(|(p, _)| *p == pid).map(|i| g.remove(i).1)
     }
 
     pub(super) fn retain_grants_without(&self, pid: u32) {
-        crate::sys::lock(&self.grants).retain(|&(p, _)| p != pid);
+        lock_ordered(&self.grants, LockLevel::SdkState, "child.grants").retain(|&(p, _)| p != pid);
     }
 
     pub(super) fn has_pending_grants(&self) -> bool {
-        !crate::sys::lock(&self.grants).is_empty()
+        !lock_ordered(&self.grants, LockLevel::SdkState, "child.grants").is_empty()
     }
 
     /// Marks the overlay grant as claimed, returning `true` if another child already took it.
@@ -159,7 +160,7 @@ impl ChildState {
     /// Resets mutable hand-over and SDK flags for clean unit-test isolation.
     #[cfg(test)]
     pub(super) fn reset(&self) {
-        crate::sys::lock(&self.grants).clear();
+        lock_ordered(&self.grants, LockLevel::SdkState, "child.grants").clear();
         self.granted.store(false, Ordering::SeqCst);
         self.followed.store(false, Ordering::Release);
         self.sdk_seen.store(false, Ordering::Relaxed);

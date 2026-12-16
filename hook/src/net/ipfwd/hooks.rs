@@ -1,7 +1,7 @@
 use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
 
-use retour::GenericDetour;
+use crate::sys::detour::DetourSlot;
 
 pub(super) type Connect = unsafe extern "system" fn(usize, *const u8, i32) -> i32;
 pub(super) type WsaConnect =
@@ -104,33 +104,33 @@ pub(super) struct TpWrap {
 
 /// All armed detours, saved trampolines, and Winsock extension function pointers for `ipfwd`.
 ///
-/// Every slot is write-once (`OnceLock`) at hook installation or first `WSAIoctl` /
+/// Every slot is write-once (`DetourSlot` / `OnceLock`) at hook installation or first `WSAIoctl` /
 /// `BindIoCompletionCallback` discovery, so hot-path reads are lock-free.
 pub(super) struct IpfwdHooks {
-    pub(super) connect: OnceLock<GenericDetour<Connect>>,
-    pub(super) wsaconnect: OnceLock<GenericDetour<WsaConnect>>,
-    pub(super) sendto: OnceLock<GenericDetour<SendTo>>,
-    pub(super) wsasendto: OnceLock<GenericDetour<WsaSendTo>>,
-    pub(super) recvfrom: OnceLock<GenericDetour<RecvFrom>>,
-    pub(super) wsarecvfrom: OnceLock<GenericDetour<WsaRecvFrom>>,
-    pub(super) accept: OnceLock<GenericDetour<Accept>>,
-    pub(super) wsaaccept: OnceLock<GenericDetour<WsaAccept>>,
-    pub(super) getpeername: OnceLock<GenericDetour<GetPeerName>>,
-    pub(super) closesocket: OnceLock<GenericDetour<CloseSocket>>,
-    pub(super) wsaioctl: OnceLock<GenericDetour<WsaIoctl>>,
-    pub(super) getqueued: OnceLock<GenericDetour<GetQueued>>,
-    pub(super) getqueued_ex: OnceLock<GenericDetour<GetQueuedEx>>,
-    pub(super) wsagetresult: OnceLock<GenericDetour<WsaGetResult>>,
-    pub(super) create_tp_io: OnceLock<GenericDetour<CreateTpIo>>,
+    pub(super) connect: DetourSlot<Connect>,
+    pub(super) wsaconnect: DetourSlot<WsaConnect>,
+    pub(super) sendto: DetourSlot<SendTo>,
+    pub(super) wsasendto: DetourSlot<WsaSendTo>,
+    pub(super) recvfrom: DetourSlot<RecvFrom>,
+    pub(super) wsarecvfrom: DetourSlot<WsaRecvFrom>,
+    pub(super) accept: DetourSlot<Accept>,
+    pub(super) wsaaccept: DetourSlot<WsaAccept>,
+    pub(super) getpeername: DetourSlot<GetPeerName>,
+    pub(super) closesocket: DetourSlot<CloseSocket>,
+    pub(super) wsaioctl: DetourSlot<WsaIoctl>,
+    pub(super) getqueued: DetourSlot<GetQueued>,
+    pub(super) getqueued_ex: DetourSlot<GetQueuedEx>,
+    pub(super) wsagetresult: DetourSlot<WsaGetResult>,
+    pub(super) create_tp_io: DetourSlot<CreateTpIo>,
     /// kernel32 has its own copy of CreateThreadpoolIo (Windows 11 24H2: it doesn't call
     /// kernelbase's), so both are detoured.
-    pub(super) create_tp_io_k32: OnceLock<GenericDetour<CreateTpIo>>,
-    pub(super) bind_io: OnceLock<GenericDetour<BindIo>>,
-    pub(super) wait_one: OnceLock<GenericDetour<WaitOne>>,
-    pub(super) wait_one_ex: OnceLock<GenericDetour<WaitOneEx>>,
-    pub(super) wait_many: OnceLock<GenericDetour<WaitMany>>,
-    pub(super) wait_many_ex: OnceLock<GenericDetour<WaitManyEx>>,
-    pub(super) wsa_wait: OnceLock<GenericDetour<WsaWaitEvents>>,
+    pub(super) create_tp_io_k32: DetourSlot<CreateTpIo>,
+    pub(super) bind_io: DetourSlot<BindIo>,
+    pub(super) wait_one: DetourSlot<WaitOne>,
+    pub(super) wait_one_ex: DetourSlot<WaitOneEx>,
+    pub(super) wait_many: DetourSlot<WaitMany>,
+    pub(super) wait_many_ex: DetourSlot<WaitManyEx>,
+    pub(super) wsa_wait: DetourSlot<WsaWaitEvents>,
 
     pub(super) connect_prologue: OnceLock<[u8; 14]>,
     /// The provider's ConnectEx that WSAIoctl handed out first; ours goes out in its place.
@@ -148,28 +148,28 @@ pub(super) struct IpfwdHooks {
 impl IpfwdHooks {
     pub(super) const fn new() -> Self {
         Self {
-            connect: OnceLock::new(),
-            wsaconnect: OnceLock::new(),
-            sendto: OnceLock::new(),
-            wsasendto: OnceLock::new(),
-            recvfrom: OnceLock::new(),
-            wsarecvfrom: OnceLock::new(),
-            accept: OnceLock::new(),
-            wsaaccept: OnceLock::new(),
-            getpeername: OnceLock::new(),
-            closesocket: OnceLock::new(),
-            wsaioctl: OnceLock::new(),
-            getqueued: OnceLock::new(),
-            getqueued_ex: OnceLock::new(),
-            wsagetresult: OnceLock::new(),
-            create_tp_io: OnceLock::new(),
-            create_tp_io_k32: OnceLock::new(),
-            bind_io: OnceLock::new(),
-            wait_one: OnceLock::new(),
-            wait_one_ex: OnceLock::new(),
-            wait_many: OnceLock::new(),
-            wait_many_ex: OnceLock::new(),
-            wsa_wait: OnceLock::new(),
+            connect: DetourSlot::new(),
+            wsaconnect: DetourSlot::new(),
+            sendto: DetourSlot::new(),
+            wsasendto: DetourSlot::new(),
+            recvfrom: DetourSlot::new(),
+            wsarecvfrom: DetourSlot::new(),
+            accept: DetourSlot::new(),
+            wsaaccept: DetourSlot::new(),
+            getpeername: DetourSlot::new(),
+            closesocket: DetourSlot::new(),
+            wsaioctl: DetourSlot::new(),
+            getqueued: DetourSlot::new(),
+            getqueued_ex: DetourSlot::new(),
+            wsagetresult: DetourSlot::new(),
+            create_tp_io: DetourSlot::new(),
+            create_tp_io_k32: DetourSlot::new(),
+            bind_io: DetourSlot::new(),
+            wait_one: DetourSlot::new(),
+            wait_one_ex: DetourSlot::new(),
+            wait_many: DetourSlot::new(),
+            wait_many_ex: DetourSlot::new(),
+            wsa_wait: DetourSlot::new(),
             connect_prologue: OnceLock::new(),
             real_connectex: OnceLock::new(),
             real_recvmsg: OnceLock::new(),

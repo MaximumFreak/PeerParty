@@ -23,15 +23,17 @@ use peerparty_core::sync::traced::Mutex;
 use std::collections::HashSet;
 use std::sync::{LazyLock, OnceLock};
 
-use retour::GenericDetour;
 use windows_sys::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, GetLastError, SetLastError,
 };
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 
 use crate::log;
+use crate::sys::detour::DetourSlot;
+use crate::sys::lock_order::{LockLevel, lock_ordered};
 use crate::sys::pe::Export;
 use crate::sys::read;
+use crate::sys::win::LastErrorGuard;
 
 type CreateMutexW = unsafe extern "system" fn(*const core::ffi::c_void, i32, *const u16) -> isize;
 type CreateMutexExW =
@@ -55,44 +57,44 @@ type FindWindowA = unsafe extern "system" fn(*const u8, *const u8) -> isize;
 type FindWindowExW = unsafe extern "system" fn(isize, isize, *const u16, *const u16) -> isize;
 type FindWindowExA = unsafe extern "system" fn(isize, isize, *const u8, *const u8) -> isize;
 
-/// Armed `kernelbase` sync-object and `user32` `FindWindow*` detours (`OnceLock`, write-once
+/// Armed `kernelbase` sync-object and `user32` `FindWindow*` detours (`DetourSlot`, write-once
 /// at attach, lock-free on read).
 struct InstanceHooks {
-    create: OnceLock<GenericDetour<CreateMutexW>>,
-    create_ex: OnceLock<GenericDetour<CreateMutexExW>>,
-    open: OnceLock<GenericDetour<OpenMutexW>>,
-    event: OnceLock<GenericDetour<CreateEventW>>,
-    event_ex: OnceLock<GenericDetour<CreateMutexExW>>,
-    open_event: OnceLock<GenericDetour<OpenMutexW>>,
-    semaphore: OnceLock<GenericDetour<CreateSemaphoreW>>,
-    semaphore_ex: OnceLock<GenericDetour<CreateSemaphoreExW>>,
-    open_semaphore: OnceLock<GenericDetour<OpenMutexW>>,
-    mapping: OnceLock<GenericDetour<CreateFileMappingW>>,
-    open_mapping: OnceLock<GenericDetour<OpenMutexW>>,
-    find_w: OnceLock<GenericDetour<FindWindowW>>,
-    find_a: OnceLock<GenericDetour<FindWindowA>>,
-    find_ex_w: OnceLock<GenericDetour<FindWindowExW>>,
-    find_ex_a: OnceLock<GenericDetour<FindWindowExA>>,
+    create: DetourSlot<CreateMutexW>,
+    create_ex: DetourSlot<CreateMutexExW>,
+    open: DetourSlot<OpenMutexW>,
+    event: DetourSlot<CreateEventW>,
+    event_ex: DetourSlot<CreateMutexExW>,
+    open_event: DetourSlot<OpenMutexW>,
+    semaphore: DetourSlot<CreateSemaphoreW>,
+    semaphore_ex: DetourSlot<CreateSemaphoreExW>,
+    open_semaphore: DetourSlot<OpenMutexW>,
+    mapping: DetourSlot<CreateFileMappingW>,
+    open_mapping: DetourSlot<OpenMutexW>,
+    find_w: DetourSlot<FindWindowW>,
+    find_a: DetourSlot<FindWindowA>,
+    find_ex_w: DetourSlot<FindWindowExW>,
+    find_ex_a: DetourSlot<FindWindowExA>,
 }
 
 impl InstanceHooks {
     const fn new() -> Self {
         Self {
-            create: OnceLock::new(),
-            create_ex: OnceLock::new(),
-            open: OnceLock::new(),
-            event: OnceLock::new(),
-            event_ex: OnceLock::new(),
-            open_event: OnceLock::new(),
-            semaphore: OnceLock::new(),
-            semaphore_ex: OnceLock::new(),
-            open_semaphore: OnceLock::new(),
-            mapping: OnceLock::new(),
-            open_mapping: OnceLock::new(),
-            find_w: OnceLock::new(),
-            find_a: OnceLock::new(),
-            find_ex_w: OnceLock::new(),
-            find_ex_a: OnceLock::new(),
+            create: DetourSlot::new(),
+            create_ex: DetourSlot::new(),
+            open: DetourSlot::new(),
+            event: DetourSlot::new(),
+            event_ex: DetourSlot::new(),
+            open_event: DetourSlot::new(),
+            semaphore: DetourSlot::new(),
+            semaphore_ex: DetourSlot::new(),
+            open_semaphore: DetourSlot::new(),
+            mapping: DetourSlot::new(),
+            open_mapping: DetourSlot::new(),
+            find_w: DetourSlot::new(),
+            find_a: DetourSlot::new(),
+            find_ex_w: DetourSlot::new(),
+            find_ex_a: DetourSlot::new(),
         }
     }
 }
@@ -298,9 +300,10 @@ fn classify_path(path: &str, dirs: &[String]) -> Caller {
 }
 
 fn caller_kind(m: usize) -> (Caller, String) {
-    if let Some((_, k, name)) = crate::sys::lock(&STATE.callers)
-        .iter()
-        .find(|(b, _, _)| *b == m)
+    if let Some((_, k, name)) =
+        lock_ordered(&STATE.callers, LockLevel::SdkState, "instance.callers")
+            .iter()
+            .find(|(b, _, _)| *b == m)
     {
         return (*k, name.clone());
     }
@@ -315,7 +318,7 @@ fn caller_kind(m: usize) -> (Caller, String) {
     let path = String::from_utf16_lossy(&buf[..len]).to_ascii_lowercase();
     let name = path.rsplit('\\').next().unwrap_or(&path).to_string();
     let kind = classify_path(&path, game_dirs());
-    let mut c = crate::sys::lock(&STATE.callers);
+    let mut c = lock_ordered(&STATE.callers, LockLevel::SdkState, "instance.callers");
     if c.len() < 256 {
         c.push((m, kind, name.clone()));
     }
@@ -466,11 +469,11 @@ fn hook_one(exports: &[Export], name: &str, install: impl FnOnce(*const ()) -> b
     crate::sys::detour::hook_one(exports, "instance", name, install)
 }
 
-fn arm<T>(slot: &OnceLock<GenericDetour<T>>, target: T, detour: T, label: &str) -> bool
+fn arm<T>(slot: &DetourSlot<T>, target: T, detour: T, label: &str) -> bool
 where
     T: retour::Function + Copy + Send + Sync + 'static,
 {
-    crate::sys::detour::arm(slot, target, detour, "instance", label)
+    slot.arm(target, detour, "instance", label)
 }
 
 const MAX_RENAMED: usize = 512;
@@ -485,14 +488,15 @@ fn renamed_key(text: &str) -> String {
 
 fn remember_renamed(text: &str) {
     let key = renamed_key(text);
-    let mut set = crate::sys::lock(&STATE.renamed);
+    let mut set = lock_ordered(&STATE.renamed, LockLevel::SdkState, "instance.renamed");
     if set.len() < MAX_RENAMED {
         set.insert(key);
     }
 }
 
 fn was_renamed_by_us(text: &str) -> bool {
-    crate::sys::lock(&STATE.renamed).contains(&renamed_key(text))
+    lock_ordered(&STATE.renamed, LockLevel::SdkState, "instance.renamed")
+        .contains(&renamed_key(text))
 }
 
 /// Records `name` in `RENAMED` after a `Create*` call succeeds (`handle != 0`) with a
@@ -502,13 +506,12 @@ fn note_created(name: *const u16, renamed: bool, handle: isize) {
     if !renamed || handle == 0 || name.is_null() {
         return;
     }
-    let err = unsafe { GetLastError() };
+    let _err = LastErrorGuard::new();
     if let Some(text) = read::wstr(name as usize)
         && !single_instance(&text, stem())
     {
         remember_renamed(&text);
     }
-    unsafe { SetLastError(err) };
 }
 
 /// The per-process name for an isolated named object, or None to leave `name` alone.
@@ -520,6 +523,7 @@ fn rename(name: *const u16, api: &str, by_caller: bool) -> Option<Vec<u16>> {
     if name.is_null() {
         return None;
     }
+    let _err = LastErrorGuard::new();
     let text = read::wstr(name as usize)?;
     // CreateMutexW may reach CreateMutexExW internally; rename only once.
     if text.is_empty() || text.contains("-peerparty-") {
@@ -545,7 +549,11 @@ fn rename(name: *const u16, api: &str, by_caller: bool) -> Option<Vec<u16>> {
 
 fn log_renamed(api: &str, text: &str, renamed: &str, reason: &str) {
     {
-        let mut seen = crate::sys::lock(&STATE.seen_renamed);
+        let mut seen = lock_ordered(
+            &STATE.seen_renamed,
+            LockLevel::SdkState,
+            "instance.seen_renamed",
+        );
         if seen.len() >= 64 || !seen.insert(text.to_string()) {
             return;
         }
@@ -555,7 +563,11 @@ fn log_renamed(api: &str, text: &str, renamed: &str, reason: &str) {
 
 fn log_unrenamed_open(api: &str, text: &str) {
     {
-        let mut seen = crate::sys::lock(&STATE.seen_unrenamed_open);
+        let mut seen = lock_ordered(
+            &STATE.seen_unrenamed_open,
+            LockLevel::SdkState,
+            "instance.seen_unrenamed_open",
+        );
         if seen.len() >= MAX_FOUND || !seen.insert(format!("{api}:{text}")) {
             return;
         }
@@ -570,16 +582,16 @@ fn log_unrenamed_open(api: &str, text: &str) {
 /// remain reachable while another PeerParty copy's isolated objects (which were created
 /// renamed) stay invisible.
 unsafe fn open_sync(
-    hook: &GenericDetour<OpenMutexW>,
+    slot: &DetourSlot<OpenMutexW>,
     api: &str,
     access: u32,
     inherit: i32,
     name: *const u16,
 ) -> isize {
+    let Some(hook) = slot.get() else { return 0 };
     let prev_err = unsafe { GetLastError() };
     let renamed = rename(name, api, true);
     let at = renamed.as_ref().map_or(name, |w| w.as_ptr());
-    unsafe { SetLastError(prev_err) };
     let mut h = unsafe { hook.call(access, inherit, at) };
     if h == 0 && renamed.is_some() {
         let err = unsafe { GetLastError() };
@@ -648,8 +660,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_open(access: u32, inherit: i32, name: *const u16) -> isize {
-        let Some(hook) = HOOKS.open.get() else { return 0 };
-        unsafe { open_sync(hook, "OpenMutexW", access, inherit, name) }
+        unsafe { open_sync(&HOOKS.open, "OpenMutexW", access, inherit, name) }
     }
 }
 
@@ -667,11 +678,10 @@ const MAX_FOUND: usize = 32;
 /// copy found already there, not renamed, is logged once. With another copy running,
 /// the one a game checks for itself by is among these. The game's last error is kept.
 fn found(api: &str, name: *const u16, renamed: bool, handle: isize, open: bool) {
-    let err = unsafe { GetLastError() };
-    if !renamed && !name.is_null() && handle != 0 && (open || err == ERROR_ALREADY_EXISTS) {
+    let err = LastErrorGuard::new();
+    if !renamed && !name.is_null() && handle != 0 && (open || err.saved() == ERROR_ALREADY_EXISTS) {
         note_found(api, name, open);
     }
-    unsafe { SetLastError(err) };
 }
 
 #[inline(never)]
@@ -683,7 +693,11 @@ fn note_found(api: &str, name: *const u16, open: bool) {
         return;
     }
     {
-        let mut seen = crate::sys::lock(&STATE.seen_found);
+        let mut seen = lock_ordered(
+            &STATE.seen_found,
+            LockLevel::SdkState,
+            "instance.seen_found",
+        );
         if seen.len() >= MAX_FOUND || !seen.insert(text.clone()) {
             return;
         }
@@ -796,8 +810,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_open_event(access: u32, inherit: i32, name: *const u16) -> isize {
-        let Some(hook) = HOOKS.open_event.get() else { return 0 };
-        unsafe { open_sync(hook, "OpenEventW", access, inherit, name) }
+        unsafe { open_sync(&HOOKS.open_event, "OpenEventW", access, inherit, name) }
     }
 }
 
@@ -825,8 +838,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_open_semaphore(access: u32, inherit: i32, name: *const u16) -> isize {
-        let Some(hook) = HOOKS.open_semaphore.get() else { return 0 };
-        unsafe { open_sync(hook, "OpenSemaphoreW", access, inherit, name) }
+        unsafe { open_sync(&HOOKS.open_semaphore, "OpenSemaphoreW", access, inherit, name) }
     }
 }
 
@@ -854,7 +866,11 @@ fn stem_only_match(name: &str, stem: &str) -> bool {
 
 fn log_starter_mapping(text: &str) {
     {
-        let mut seen = crate::sys::lock(&STATE.seen_starter_mapping);
+        let mut seen = lock_ordered(
+            &STATE.seen_starter_mapping,
+            LockLevel::SdkState,
+            "instance.seen_starter_mapping",
+        );
         if seen.len() >= MAX_FOUND || !seen.insert(text.to_string()) {
             return;
         }
@@ -942,6 +958,7 @@ fn other_copy(hwnd: isize) -> bool {
     if hwnd == 0 {
         return false;
     }
+    let _err = LastErrorGuard::new();
     let mut pid = 0u32;
     unsafe { GetWindowThreadProcessId(hwnd as _, &mut pid) };
     if pid == 0 || pid == unsafe { GetCurrentProcessId() } {

@@ -9,6 +9,7 @@ use super::ws2::{
     ConnectPlan, UdpSendKind, dispatch_udp_send, gather_wsabufs, gather_wsabufs_any,
     plan_connect_with, resolve_udp_own_in_detour,
 };
+use crate::sys::win::LastErrorGuard;
 
 const SIO_GET_EXTENSION_FUNCTION_POINTER: u32 = 0xC800_0006;
 
@@ -97,6 +98,7 @@ crate::sys::ffi::ffi_fn! {
             real.call(s, code, inbuf, inlen, outbuf, outlen, returned, ov, done)
         };
         if r == 0 && crate::net::vlan::active() && !crate::net::vlan::caller_is_peerparty() {
+            let _err = LastErrorGuard::new();
             unsafe { crate::net::vlan::fix_interface_list(code, outbuf, returned) };
         }
         if r == 0
@@ -224,19 +226,16 @@ crate::sys::ffi::ffi_fn! {
             }
         }
         let r = unsafe { real(s, msg, got, ov, routine) };
-        let err = unsafe { windows_sys::Win32::Networking::WinSock::WSAGetLastError() };
+        let err = LastErrorGuard::new();
         if r == 0 {
             if !from.is_null() && (!track || PENDING.take_pending(ov as usize).is_some()) {
                 unsafe { fix_from(s, from, fromlen) };
             }
-        } else if track && err != WSA_IO_PENDING {
+        } else if track && err.saved() != WSA_IO_PENDING as u32 {
             PENDING.take_pending(ov as usize);
             if routine != done {
                 PENDING.take_routine(ov as usize);
             }
-        }
-        if r != 0 {
-            unsafe { windows_sys::Win32::Networking::WinSock::WSASetLastError(err) };
         }
         r
     }
@@ -315,6 +314,7 @@ crate::sys::ffi::ffi_fn! {
                 remote_sa_len,
             )
         };
+        let _err = LastErrorGuard::new();
         if crate::net::vlan::active() && !local_sa.is_null() && !local_sa_len.is_null() {
             let sa = unsafe { *local_sa };
             if !sa.is_null() {

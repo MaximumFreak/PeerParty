@@ -8,13 +8,15 @@
 //! with that address is the answer (made by dnsapi's own DnsRecordCopyEx, so the game
 //! frees it as it frees any), and an AAAA query gets none.
 
+use peerparty_core::sync::traced::Mutex;
 use std::sync::OnceLock;
 
-use retour::GenericDetour;
-
 use crate::log;
+use crate::sys::detour::DetourSlot;
+use crate::sys::lock_order::{LockLevel, lock_ordered};
 use crate::sys::pe::Export;
 use crate::sys::read;
+use crate::sys::win::LastErrorGuard;
 
 type GetAddrInfoA =
     unsafe extern "system" fn(*const i8, *const i8, *const core::ffi::c_void, *mut *mut u8) -> i32;
@@ -75,17 +77,17 @@ type RecordCopyEx = unsafe extern "system" fn(*const DnsRecord, u32, u32) -> *mu
 
 type InternedTexts = Vec<(String, &'static std::ffi::CStr, &'static [u16])>;
 
-/// Armed Winsock / `dnsapi` detours and `DnsRecordCopyEx` handle (`OnceLock`, write-once at
-/// attach, lock-free on read).
+/// Armed Winsock / `dnsapi` detours (`DetourSlot`) and `DnsRecordCopyEx` handle (`OnceLock`,
+/// write-once at attach, lock-free on read).
 struct DnsHooks {
-    gai: OnceLock<GenericDetour<GetAddrInfoA>>,
-    gaiw: OnceLock<GenericDetour<GetAddrInfoW>>,
-    gaiexw: OnceLock<GenericDetour<GetAddrInfoExW>>,
-    dnsa: OnceLock<GenericDetour<DnsQueryA>>,
-    dnsw: OnceLock<GenericDetour<DnsQueryW>>,
-    gaiexa: OnceLock<GenericDetour<GetAddrInfoExA>>,
-    ghbn: OnceLock<GenericDetour<GetHostByName>>,
-    dnsex: OnceLock<GenericDetour<DnsQueryEx>>,
+    gai: DetourSlot<GetAddrInfoA>,
+    gaiw: DetourSlot<GetAddrInfoW>,
+    gaiexw: DetourSlot<GetAddrInfoExW>,
+    dnsa: DetourSlot<DnsQueryA>,
+    dnsw: DetourSlot<DnsQueryW>,
+    gaiexa: DetourSlot<GetAddrInfoExA>,
+    ghbn: DetourSlot<GetHostByName>,
+    dnsex: DetourSlot<DnsQueryEx>,
     /// dnsapi's DnsRecordCopyEx, which allocates a record the way DnsRecordListFree frees.
     record_copy: OnceLock<RecordCopyEx>,
 }
@@ -93,14 +95,14 @@ struct DnsHooks {
 impl DnsHooks {
     const fn new() -> Self {
         Self {
-            gai: OnceLock::new(),
-            gaiw: OnceLock::new(),
-            gaiexw: OnceLock::new(),
-            dnsa: OnceLock::new(),
-            dnsw: OnceLock::new(),
-            gaiexa: OnceLock::new(),
-            ghbn: OnceLock::new(),
-            dnsex: OnceLock::new(),
+            gai: DetourSlot::new(),
+            gaiw: DetourSlot::new(),
+            gaiexw: DetourSlot::new(),
+            dnsa: DetourSlot::new(),
+            dnsw: DetourSlot::new(),
+            gaiexa: DetourSlot::new(),
+            ghbn: DetourSlot::new(),
+            dnsex: DetourSlot::new(),
             record_copy: OnceLock::new(),
         }
     }
@@ -109,16 +111,16 @@ impl DnsHooks {
 /// Consolidated runtime state for DNS redirect string interning.
 ///
 /// Lock discipline:
-/// - `texts` is a leaf mutex (`peerparty_core::sync::Mutex`) acquired only briefly to look up
+/// - `texts` is a leaf traced mutex (`LockLevel::SdkState`) acquired only briefly to look up
 ///   or insert interned redirect IP strings; never hold it across Winsock or `dnsapi` calls.
 struct DnsState {
-    texts: peerparty_core::sync::Mutex<InternedTexts>,
+    texts: Mutex<InternedTexts>,
 }
 
 impl DnsState {
     const fn new() -> Self {
         Self {
-            texts: peerparty_core::sync::Mutex::new(Vec::new()),
+            texts: Mutex::new("dns.texts", Vec::new()),
         }
     }
 }
@@ -265,11 +267,11 @@ fn hook_one(exports: &[Export], name: &str, install: impl FnOnce(*const ()) -> b
     crate::sys::detour::hook_one(exports, "dns", name, install)
 }
 
-fn arm<T>(slot: &OnceLock<GenericDetour<T>>, target: T, detour: T, label: &str) -> bool
+fn arm<T>(slot: &DetourSlot<T>, target: T, detour: T, label: &str) -> bool
 where
     T: retour::Function + Copy + Send + Sync + 'static,
 {
-    crate::sys::detour::arm(slot, target, detour, "dns", label)
+    slot.arm(target, detour, "dns", label)
 }
 
 /// A service whose hosts' lookups PeerParty answers (the table: hub/mod.rs `DNS`).
@@ -387,7 +389,7 @@ pub fn bypass_this_thread() {
 /// Each redirect address as a C string and a wide string, kept for the whole run so
 /// lookups that finish later can keep pointing at it (a handful of addresses at most).
 fn interned(ip: String) -> (&'static std::ffi::CStr, &'static [u16]) {
-    let mut t = crate::sys::lock(&STATE.texts);
+    let mut t = lock_ordered(&STATE.texts, LockLevel::SdkState, "dns.texts");
     if let Some((_, a, w)) = t.iter().find(|(s, _, _)| *s == ip) {
         return (a, w);
     }
@@ -467,6 +469,7 @@ unsafe fn gai_impl<C: DnsChar>(
     let service_name = C::read_host(service);
     let node = C::redirect_ptr(&host).unwrap_or(node);
     let rc = call(node);
+    let _err = LastErrorGuard::new();
     let addrs = if rc == 0 && !result.is_null() {
         read::addrinfos(unsafe { *result } as *const u8, read::ADDRINFO_NEXT)
     } else {
@@ -491,6 +494,7 @@ unsafe fn gaiex_impl<C: DnsChar>(
     let service_name = C::read_host(service);
     let name = C::redirect_ptr(&host).unwrap_or(name);
     let rc = call(name);
+    let _err = LastErrorGuard::new();
     // Overlapped lookups complete later; the addresses aren't filled in yet.
     let addrs = if rc == 0 && overlapped.is_null() && !result.is_null() {
         read::addrinfos(unsafe { *result } as *const u8, read::ADDRINFOEX_NEXT)
@@ -528,6 +532,7 @@ unsafe fn dns_query_impl<C: DnsChar>(
         };
     }
     let rc = call();
+    let _err = LastErrorGuard::new();
     if rc == 0 && !results.is_null() {
         note_dns_records(unsafe { *results }.cast());
     }
@@ -642,6 +647,7 @@ crate::sys::ffi::ffi_fn! {
         // gethostbyname takes a dotted address too.
         let name = redirect_a(&host).unwrap_or(name);
         let r = unsafe { hook.call(name) };
+        let _err = LastErrorGuard::new();
         log::throttled_key(("dns gethostbyname", &host), 4, |n| {
             log!("dns gethostbyname n={n} host={host} -> {}", if r.is_null() { "failed" } else { "found" });
         });
@@ -670,6 +676,7 @@ crate::sys::ffi::ffi_fn! {
             }
         }
         let rc = unsafe { hook.call(req, res, cancel) };
+        let _err = LastErrorGuard::new();
         if rc == 0 && !res.is_null() {
             note_dns_records(unsafe { (*res).records });
         }

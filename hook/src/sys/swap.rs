@@ -23,12 +23,11 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{LazyLock, OnceLock};
 
-use retour::GenericDetour;
-
 use crate::log;
+use crate::sys::detour::DetourSlot;
 use crate::sys::hook::with_lock;
 use crate::sys::pe::Export;
-use crate::sys::win::module_of;
+use crate::sys::win::{LastErrorGuard, module_of};
 
 pub type Resolver = fn(&str) -> Option<usize>;
 
@@ -80,8 +79,8 @@ struct SwapState {
     patched: LazyLock<Mutex<HashSet<(usize, usize)>>>,
     /// (importer, SDK) pairs whose imports point here.
     importers: LazyLock<Mutex<HashSet<(usize, usize)>>>,
-    get_proc: OnceLock<GenericDetour<GetProcAddressFn>>,
-    get_proc_for_caller: OnceLock<GenericDetour<GetProcAddressForCallerFn>>,
+    get_proc: DetourSlot<GetProcAddressFn>,
+    get_proc_for_caller: DetourSlot<GetProcAddressForCallerFn>,
     /// kernelbase's own GetProcAddress, which the import-table detour calls.
     real_get_proc: AtomicUsize,
     /// Modules whose GetProcAddress imports point here, and modules never to touch.
@@ -107,8 +106,8 @@ impl SwapState {
             modules: Mutex::new("sys.swap.modules", Vec::new()),
             patched: LazyLock::new(init_patched),
             importers: LazyLock::new(init_importers),
-            get_proc: OnceLock::new(),
-            get_proc_for_caller: OnceLock::new(),
+            get_proc: DetourSlot::new(),
+            get_proc_for_caller: DetourSlot::new(),
             real_get_proc: AtomicUsize::new(0),
             iat_done: LazyLock::new(init_iat_done),
             leave_alone: LazyLock::new(init_leave_alone),
@@ -295,11 +294,11 @@ pub fn register(base: usize, name: &str, resolve: Resolver) {
     patch_get_proc_imports();
 }
 
-fn arm<T>(slot: &OnceLock<GenericDetour<T>>, target: T, detour: T, label: &str) -> bool
+fn arm<T>(slot: &DetourSlot<T>, target: T, detour: T, label: &str) -> bool
 where
     T: retour::Function + Copy + Send + Sync + 'static,
 {
-    crate::sys::detour::arm(slot, target, detour, "swap", label)
+    slot.arm(target, detour, "swap", label)
 }
 
 pub fn attach_kernelbase(exports: &[Export]) -> usize {
@@ -399,12 +398,18 @@ unsafe fn get_proc(module: usize, name: *const u8, next: usize) -> usize {
 }
 
 unsafe fn lookup(module: usize, name: *const u8, next: usize) -> usize {
-    crate::watch::looked_up(module);
-    crate::voice::vivox::looked_up(module);
+    {
+        let _err = LastErrorGuard::new();
+        crate::watch::looked_up(module);
+        crate::voice::vivox::looked_up(module);
+    }
     if crate::vr::refused(name) {
         return not_found();
     }
-    if let Some(f) = substitute(module, name) {
+    if let Some(f) = {
+        let _err = LastErrorGuard::new();
+        substitute(module, name)
+    } {
         return f;
     }
     if let Some(hook) = STATE.get_proc.get() {
@@ -442,12 +447,18 @@ crate::sys::ffi::ffi_fn! {
         name: *const u8,
         caller: usize,
     ) -> usize {
-        crate::watch::looked_up(module);
-        crate::voice::vivox::looked_up(module);
+        {
+            let _err = LastErrorGuard::new();
+            crate::watch::looked_up(module);
+            crate::voice::vivox::looked_up(module);
+        }
         if crate::vr::refused(name) {
             return not_found();
         }
-        if let Some(f) = substitute(module, name) {
+        if let Some(f) = {
+            let _err = LastErrorGuard::new();
+            substitute(module, name)
+        } {
             return f;
         }
         let Some(hook) = STATE.get_proc_for_caller.get() else {

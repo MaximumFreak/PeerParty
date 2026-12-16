@@ -29,13 +29,11 @@ mod ws2;
 #[cfg(test)]
 mod tests;
 
-use std::sync::OnceLock;
-
 use peerparty_core::Event;
 use peerparty_core::fwd::{self, Forwarder};
-use retour::GenericDetour;
 
 use crate::log;
+use crate::sys::detour::DetourSlot;
 use crate::sys::pe::Export;
 use crate::sys::win::proc_addr;
 
@@ -51,7 +49,7 @@ pub use self::pending::overlapped_result;
 /// Whether PeerParty itself has hooked Winsock's connect (net.rs tells its own patch from
 /// another module's).
 pub fn hooks_connect() -> bool {
-    HOOKS.connect.get().is_some()
+    HOOKS.connect.is_armed()
 }
 
 /// The first 14 bytes of Winsock's `connect` right after PeerParty armed its detour.
@@ -429,9 +427,9 @@ fn hook_one(exports: &[Export], name: &str, install: impl FnOnce(*const ()) -> b
     crate::sys::detour::hook_one(exports, "ipfwd", name, install)
 }
 
-fn arm<T>(slot: &OnceLock<GenericDetour<T>>, target: T, detour: T, label: &str) -> bool
+fn arm<T>(slot: &DetourSlot<T>, target: T, detour: T, label: &str) -> bool
 where
     T: retour::Function + Copy + Send + Sync + 'static,
 {
-    crate::sys::detour::arm(slot, target, detour, "ipfwd", label)
+    slot.arm(target, detour, "ipfwd", label)
 }

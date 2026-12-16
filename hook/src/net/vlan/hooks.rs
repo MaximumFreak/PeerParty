@@ -3,6 +3,8 @@ use super::routing::{
     copy_with_addr, is_udp_socket, parse_sa, real_bind_addr, real_sockname, rewrite_local_addr,
 };
 use super::*;
+use crate::sys::detour::DetourSlot;
+use crate::sys::win::LastErrorGuard;
 
 // --- Winsock detours (`bind`, `listen`, `getsockname`, `setsockopt`, `closesocket`, `gethostname`) ---
 
@@ -16,33 +18,33 @@ pub(super) type GetHostNameW = unsafe extern "system" fn(*mut u16, i32) -> i32;
 
 /// All armed Winsock and `iphlpapi` detours for virtual LAN isolation.
 ///
-/// Every slot is write-once (`OnceLock`) at hook installation and lock-free on hot-path reads.
+/// Every slot is write-once (`DetourSlot`) at hook installation and lock-free on hot-path reads.
 pub(super) struct VlanHooks {
-    pub(super) bind: OnceLock<GenericDetour<Bind>>,
-    pub(super) listen: OnceLock<GenericDetour<Listen>>,
-    pub(super) getsockname: OnceLock<GenericDetour<GetSockName>>,
-    pub(super) setsockopt: OnceLock<GenericDetour<SetSockOpt>>,
-    pub(super) closesocket: OnceLock<GenericDetour<CloseSocket>>,
-    pub(super) gethostname: OnceLock<GenericDetour<GetHostName>>,
-    pub(super) gethostnamew: OnceLock<GenericDetour<GetHostNameW>>,
-    pub(super) get_adapters_addresses: OnceLock<GenericDetour<GetAdaptersAddressesFn>>,
-    pub(super) get_adapters_info: OnceLock<GenericDetour<GetAdaptersInfoFn>>,
-    pub(super) get_ip_addr_table: OnceLock<GenericDetour<GetIpAddrTableFn>>,
+    pub(super) bind: DetourSlot<Bind>,
+    pub(super) listen: DetourSlot<Listen>,
+    pub(super) getsockname: DetourSlot<GetSockName>,
+    pub(super) setsockopt: DetourSlot<SetSockOpt>,
+    pub(super) closesocket: DetourSlot<CloseSocket>,
+    pub(super) gethostname: DetourSlot<GetHostName>,
+    pub(super) gethostnamew: DetourSlot<GetHostNameW>,
+    pub(super) get_adapters_addresses: DetourSlot<GetAdaptersAddressesFn>,
+    pub(super) get_adapters_info: DetourSlot<GetAdaptersInfoFn>,
+    pub(super) get_ip_addr_table: DetourSlot<GetIpAddrTableFn>,
 }
 
 impl VlanHooks {
     pub(super) const fn new() -> Self {
         Self {
-            bind: OnceLock::new(),
-            listen: OnceLock::new(),
-            getsockname: OnceLock::new(),
-            setsockopt: OnceLock::new(),
-            closesocket: OnceLock::new(),
-            gethostname: OnceLock::new(),
-            gethostnamew: OnceLock::new(),
-            get_adapters_addresses: OnceLock::new(),
-            get_adapters_info: OnceLock::new(),
-            get_ip_addr_table: OnceLock::new(),
+            bind: DetourSlot::new(),
+            listen: DetourSlot::new(),
+            getsockname: DetourSlot::new(),
+            setsockopt: DetourSlot::new(),
+            closesocket: DetourSlot::new(),
+            gethostname: DetourSlot::new(),
+            gethostnamew: DetourSlot::new(),
+            get_adapters_addresses: DetourSlot::new(),
+            get_adapters_info: DetourSlot::new(),
+            get_ip_addr_table: DetourSlot::new(),
         }
     }
 }
@@ -151,6 +153,7 @@ crate::sys::ffi::ffi_fn! {
             let buf = unsafe { copy_with_addr(name, len, SocketAddrV4::new(st.backing_ip, port), v6) };
             let rc = unsafe { real.call(s, buf.as_ptr(), len.min(28)) };
             if rc == 0 {
+                let _err = LastErrorGuard::new();
                 let bound_port = if port != 0 { port } else { unsafe { real_sockname(s) }.map(|(a, _)| a.port()).unwrap_or(0) };
                 RUNTIME.sockets.write().insert(s, SockKind::VlanBound { is_udp, port: bound_port, v6, mcast_loop: false });
                 crate::net::ipfwd::note_local_port(s, bound_port);
@@ -178,6 +181,7 @@ crate::sys::ffi::ffi_fn! {
                 unsafe { real.call(s, name, len) }
             };
             if rc == 0 {
+                let _err = LastErrorGuard::new();
                 let bound_port = if port != 0 { port } else { unsafe { real_sockname(s) }.map(|(a, _)| a.port()).unwrap_or(0) };
                 RUNTIME.sockets.write().insert(s, SockKind::LoopbackBound { is_udp, orig_ip: ip, port: bound_port });
                 crate::net::ipfwd::note_local_port(s, bound_port);
@@ -271,6 +275,7 @@ crate::sys::ffi::ffi_fn! {
         }
         let rc = unsafe { real.call(s, name, namelen) };
         if rc == 0 {
+            let _err = LastErrorGuard::new();
             unsafe { rewrite_local_addr(s, name, namelen) };
         }
         rc
@@ -341,6 +346,7 @@ crate::sys::ffi::ffi_fn! {
         RUNTIME.own_sockets.write().remove(&s);
         if bypassed() {
             let rc = unsafe { real.call(s) };
+            let _err = LastErrorGuard::new();
             crate::net::ipfwd::forget_local_port(s);
             return rc;
         }
@@ -379,6 +385,7 @@ crate::sys::ffi::ffi_fn! {
             }
         }
         let rc = unsafe { real.call(s) };
+        let _err = LastErrorGuard::new();
         crate::net::ipfwd::forget_local_port(s);
         rc
     }
@@ -512,8 +519,7 @@ crate::sys::ffi::ffi_fn! {
             return rc;
         }
         let Some(st) = state() else { return rc };
-        let err = unsafe { GetLastError() };
-        let wsa = unsafe { WSAGetLastError() };
+        let _err = LastErrorGuard::new();
         let mut primary_done = false;
         let mut p = buf;
         while !p.is_null() {
@@ -566,10 +572,6 @@ crate::sys::ffi::ffi_fn! {
             }
             p = a.Next;
         }
-        unsafe {
-            SetLastError(err);
-            WSASetLastError(wsa);
-        }
         rc
     }
 }
@@ -583,6 +585,7 @@ crate::sys::ffi::ffi_fn! {
             return rc;
         }
         let Some(st) = state() else { return rc };
+        let _err = LastErrorGuard::new();
         let mut p = buf;
         while !p.is_null() {
             let a = unsafe { &mut *p };
@@ -609,6 +612,7 @@ crate::sys::ffi::ffi_fn! {
             return rc;
         }
         let Some(st) = state() else { return rc };
+        let _err = LastErrorGuard::new();
         let count = unsafe { (*table).dwNumEntries } as usize;
         let rows = unsafe { std::slice::from_raw_parts_mut((*table).table.as_mut_ptr(), count) };
         let mut done = false;
@@ -635,9 +639,9 @@ pub(super) fn hook_one(
     crate::sys::detour::hook_one(exports, "vlan", name, install)
 }
 
-pub(super) fn arm<T>(slot: &OnceLock<GenericDetour<T>>, target: T, detour: T, label: &str) -> bool
+pub(super) fn arm<T>(slot: &DetourSlot<T>, target: T, detour: T, label: &str) -> bool
 where
     T: retour::Function + Copy + Send + Sync + 'static,
 {
-    crate::sys::detour::arm(slot, target, detour, "vlan", label)
+    slot.arm(target, detour, "vlan", label)
 }

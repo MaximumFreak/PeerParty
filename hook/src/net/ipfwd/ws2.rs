@@ -8,6 +8,7 @@ use super::hooks::{Completion, HOOKS, INVALID_SOCKET, WSA_IO_PENDING};
 use super::pending::{PENDING, Pending, completion_shim, ov_event};
 use super::state::STATE;
 use crate::log;
+use crate::sys::win::LastErrorGuard;
 
 #[repr(C)]
 pub(super) struct WsaBuf {
@@ -230,14 +231,13 @@ pub(super) unsafe fn dispatch_udp_send(
         UdpSendKind::Sync { .. } => {
             let r = send_orig();
             if r > 0 && (r as usize) <= fwd::MAX_BROADCAST_PAYLOAD {
-                let err = unsafe { windows_sys::Win32::Networking::WinSock::WSAGetLastError() };
+                let _err = LastErrorGuard::new();
                 if let Some((f, local, dest)) = unsafe { broadcast_target(s, to, len) }
                     && let Some(payload) = gather(r as usize, false)
                 {
                     let n = (r as usize).min(payload.len());
                     f.relay_broadcast(local, dest, &payload[..n]);
                 }
-                unsafe { windows_sys::Win32::Networking::WinSock::WSASetLastError(err) };
             }
             r
         }
@@ -247,11 +247,10 @@ pub(super) unsafe fn dispatch_udp_send(
             });
             let r = send_orig();
             if let Some((f, local, dest, payload)) = bcast {
-                let err = unsafe { windows_sys::Win32::Networking::WinSock::WSAGetLastError() };
-                if r == 0 || err == WSA_IO_PENDING {
+                let err = LastErrorGuard::new();
+                if r == 0 || err.saved() == WSA_IO_PENDING as u32 {
                     f.relay_broadcast(local, dest, &payload);
                 }
-                unsafe { windows_sys::Win32::Networking::WinSock::WSASetLastError(err) };
             }
             r
         }
@@ -533,6 +532,7 @@ crate::sys::ffi::ffi_fn! {
         };
         let r = unsafe { real.call(s, data, n, flags, from, fromlen) };
         if r >= 0 {
+            let _err = LastErrorGuard::new();
             unsafe { fix_from(s, from, fromlen) };
         }
         r
@@ -583,7 +583,7 @@ crate::sys::ffi::ffi_fn! {
             }
         }
         let r = unsafe { real.call(s, bufs, count, got, flags, from, fromlen, ov, routine) };
-        let err = unsafe { windows_sys::Win32::Networking::WinSock::WSAGetLastError() };
+        let err = LastErrorGuard::new();
         // 0: it completed now and `from` is filled in (even when overlapped). For a
         // tracked overlapped call, claim `ov` from `PENDING` first so we never race with
         // an IOCP thread that already completed it and returned `from` to the game.
@@ -591,15 +591,12 @@ crate::sys::ffi::ffi_fn! {
             if !track || PENDING.take_pending(ov as usize).is_some() {
                 unsafe { fix_from(s, from, fromlen) };
             }
-        } else if track && err != WSA_IO_PENDING {
+        } else if track && err.saved() != WSA_IO_PENDING as u32 {
             // Failed at once: nothing completes later and no routine runs for it.
             PENDING.take_pending(ov as usize);
             if routine != done {
                 PENDING.take_routine(ov as usize);
             }
-        }
-        if r != 0 {
-            unsafe { windows_sys::Win32::Networking::WinSock::WSASetLastError(err) };
         }
         r
     }
@@ -616,6 +613,7 @@ crate::sys::ffi::ffi_fn! {
         };
         let r = unsafe { real.call(s, addr, addrlen) };
         if r != INVALID_SOCKET {
+            let _err = LastErrorGuard::new();
             unsafe { fix_accepted_peer(r, addr, addrlen) };
         }
         r
@@ -635,6 +633,7 @@ crate::sys::ffi::ffi_fn! {
         };
         let r = unsafe { real.call(s, addr, addrlen, cond, data) };
         if r != INVALID_SOCKET {
+            let _err = LastErrorGuard::new();
             unsafe { fix_accepted_peer(r, addr, addrlen) };
         }
         r
@@ -652,6 +651,7 @@ crate::sys::ffi::ffi_fn! {
         };
         let r = unsafe { real.call(s, name, namelen) };
         if r == 0 {
+            let _err = LastErrorGuard::new();
             unsafe { fix_peer_name(s, name, namelen) };
         }
         r
@@ -664,6 +664,7 @@ crate::sys::ffi::ffi_fn! {
             return -1;
         };
         let rc = unsafe { real.call(s) };
+        let _err = LastErrorGuard::new();
         STATE.forget_local_port(s);
         rc
     }

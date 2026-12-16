@@ -122,7 +122,7 @@ pub(super) fn count_dispatched(msg: *const Msg) {
     }
 }
 
-fn dispatch_impl(cell: &OnceLock<GenericDetour<DispatchMessageFn>>, msg: *const Msg) -> isize {
+fn dispatch_impl(cell: &DetourSlot<DispatchMessageFn>, msg: *const Msg) -> isize {
     if !msg.is_null()
         && crate::input::should_suppress_key_msg(unsafe { (*msg).message }, unsafe {
             (*msg).wparam
@@ -131,7 +131,7 @@ fn dispatch_impl(cell: &OnceLock<GenericDetour<DispatchMessageFn>>, msg: *const 
         return 0;
     }
     count_dispatched(msg);
-    cell.get().map_or(0, |h| unsafe { h.call(msg) })
+    cell.call_or(0, |h| unsafe { h.call(msg) })
 }
 
 crate::sys::ffi::ffi_fn! {
@@ -163,33 +163,31 @@ pub(super) unsafe fn refresh_dequeued_mouse_move(msg: *mut Msg) {
 }
 
 fn peek_message_impl(
-    cell: &OnceLock<GenericDetour<PeekMessageFn>>,
+    cell: &DetourSlot<PeekMessageFn>,
     msg: *mut Msg,
     hwnd: isize,
     min: u32,
     max: u32,
     remove: u32,
 ) -> i32 {
-    let rc = cell
-        .get()
-        .map_or(0, |h| unsafe { h.call(msg, hwnd, min, max, remove) });
+    let rc = cell.call_or(0, |h| unsafe { h.call(msg, hwnd, min, max, remove) });
     if rc != 0 && (remove & PM_REMOVE) != 0 {
+        let _err = LastErrorGuard::new();
         unsafe { refresh_dequeued_mouse_move(msg) };
     }
     rc
 }
 
 fn get_message_impl(
-    cell: &OnceLock<GenericDetour<GetMessageFn>>,
+    cell: &DetourSlot<GetMessageFn>,
     msg: *mut Msg,
     hwnd: isize,
     min: u32,
     max: u32,
 ) -> i32 {
-    let rc = cell
-        .get()
-        .map_or(-1, |h| unsafe { h.call(msg, hwnd, min, max) });
+    let rc = cell.call_or(-1, |h| unsafe { h.call(msg, hwnd, min, max) });
     if rc > 0 {
+        let _err = LastErrorGuard::new();
         unsafe { refresh_dequeued_mouse_move(msg) };
     }
     rc

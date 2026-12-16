@@ -4,7 +4,7 @@ pub(super) fn current_pane() -> Option<PaneRect> {
     if !STATE.viewport_active.load(Ordering::Relaxed) {
         return None;
     }
-    let guard = crate::sys::lock(&STATE.spec);
+    let guard = lock_ordered(&STATE.spec, LockLevel::VideoInput, "window.spec");
     guard
         .as_ref()
         .and_then(|s| s.pane)
@@ -74,9 +74,9 @@ pub(super) fn find_own_window() -> usize {
 pub(super) struct PlacementState {
     /// The pane the game's window is to be put in next (`reposition_window`), and whether
     /// a live pane resize should also bracket `SetWindowPos` with `WM_ENTERSIZEMOVE`/`WM_EXITSIZEMOVE`.
-    pub(super) pending_pane: Mutex<Option<(PaneRect, bool)>>,
+    pub(super) pending_pane: traced::Mutex<Option<(PaneRect, bool)>>,
     pub(super) repositioning: AtomicBool,
-    pub(super) move_tell: Mutex<MoveTell>,
+    pub(super) move_tell: traced::Mutex<MoveTell>,
     told_move: AtomicUsize,
     told_kept: AtomicUsize,
 }
@@ -84,13 +84,16 @@ pub(super) struct PlacementState {
 impl PlacementState {
     const fn new() -> Self {
         Self {
-            pending_pane: Mutex::new(None),
+            pending_pane: traced::Mutex::new("window.pending_pane", None),
             repositioning: AtomicBool::new(false),
-            move_tell: Mutex::new(MoveTell {
-                owed: None,
-                since: None,
-                told: 0,
-            }),
+            move_tell: traced::Mutex::new(
+                "window.move_tell",
+                MoveTell {
+                    owed: None,
+                    since: None,
+                    told: 0,
+                },
+            ),
             told_move: AtomicUsize::new(0),
             told_kept: AtomicUsize::new(0),
         }
@@ -112,7 +115,11 @@ pub(super) fn reposition_window_with(pane: PaneRect, notify_resize: bool) {
         return;
     }
     {
-        let mut g = crate::sys::lock(&PLACEMENT.pending_pane);
+        let mut g = lock_ordered(
+            &PLACEMENT.pending_pane,
+            LockLevel::VideoInput,
+            "window.pending_pane",
+        );
         let keep_notify = g.is_some_and(|(_, n)| n);
         *g = Some((pane, notify_resize || keep_notify));
     }
@@ -124,14 +131,24 @@ pub(super) fn reposition_window_with(pane: PaneRect, notify_resize: bool) {
         .spawn(|| {
             loop {
                 loop {
-                    let Some((p, notify)) = crate::sys::lock(&PLACEMENT.pending_pane).take() else {
+                    let Some((p, notify)) = lock_ordered(
+                        &PLACEMENT.pending_pane,
+                        LockLevel::VideoInput,
+                        "window.pending_pane",
+                    )
+                    .take() else {
                         break;
                     };
                     put_in_pane(p, notify);
                 }
                 PLACEMENT.repositioning.store(false, Ordering::Release);
                 // One asked for between the last look and the flag going down.
-                if crate::sys::lock(&PLACEMENT.pending_pane).is_none()
+                if lock_ordered(
+                    &PLACEMENT.pending_pane,
+                    LockLevel::VideoInput,
+                    "window.pending_pane",
+                )
+                .is_none()
                     || PLACEMENT.repositioning.swap(true, Ordering::AcqRel)
                 {
                     break;
@@ -140,7 +157,12 @@ pub(super) fn reposition_window_with(pane: PaneRect, notify_resize: bool) {
         });
     if spawned.is_err() {
         PLACEMENT.repositioning.store(false, Ordering::Release);
-        let pending = crate::sys::lock(&PLACEMENT.pending_pane).take();
+        let pending = lock_ordered(
+            &PLACEMENT.pending_pane,
+            LockLevel::VideoInput,
+            "window.pending_pane",
+        )
+        .take();
         if let Some((p, notify)) = pending {
             put_in_pane(p, notify);
         }
@@ -614,7 +636,14 @@ pub(super) fn tell_true_place(h: isize, asked: (i32, i32)) {
     if !crate::config::screen_on("windowed") {
         return;
     }
-    let due = move_tell_due(&mut crate::sys::lock(&PLACEMENT.move_tell), Instant::now());
+    let due = move_tell_due(
+        &mut lock_ordered(
+            &PLACEMENT.move_tell,
+            LockLevel::VideoInput,
+            "window.move_tell",
+        ),
+        Instant::now(),
+    );
     if !due {
         return;
     }
@@ -843,7 +872,7 @@ crate::sys::ffi::ffi_fn! {
 }
 
 fn set_window_long_impl(
-    cell: &OnceLock<GenericDetour<SetWindowLongFn>>,
+    cell: &DetourSlot<SetWindowLongFn>,
     wide: bool,
     h: isize,
     index: i32,
@@ -869,7 +898,7 @@ fn set_window_long_impl(
 }
 
 fn set_window_long_ptr_impl(
-    cell: &OnceLock<GenericDetour<SetWindowLongPtrFn>>,
+    cell: &DetourSlot<SetWindowLongPtrFn>,
     wide: bool,
     h: isize,
     index: i32,
@@ -893,7 +922,7 @@ fn set_window_long_ptr_impl(
 }
 
 fn get_window_long_ptr_impl(
-    cell: &OnceLock<GenericDetour<GetWindowLongPtrFn>>,
+    cell: &DetourSlot<GetWindowLongPtrFn>,
     wide: bool,
     h: isize,
     index: i32,

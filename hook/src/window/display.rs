@@ -54,10 +54,10 @@ pub(super) enum Caller {
 /// either across Win32 display-enumeration detours.
 struct DisplayState {
     /// Modules looked at by `from_graphics_driver`, by base.
-    callers: Mutex<Vec<(usize, Caller)>>,
+    callers: traced::Mutex<Vec<(usize, Caller)>>,
     /// The real numbered modes kept for `pane_mode`, per display (and A or W): the
     /// monitor's modes at its current resolution and colour depth, by their real numbers.
-    mode_lists: Mutex<Vec<(String, Vec<u32>)>>,
+    mode_lists: traced::Mutex<Vec<(String, Vec<u32>)>>,
     /// Monitor handle `mode_lists` was built for; invalidated whenever a copy moves across monitors.
     mode_lists_monitor: std::sync::atomic::AtomicIsize,
     told_modes: AtomicBool,
@@ -66,8 +66,8 @@ struct DisplayState {
 impl DisplayState {
     const fn new() -> Self {
         Self {
-            callers: Mutex::new(Vec::new()),
-            mode_lists: Mutex::new(Vec::new()),
+            callers: traced::Mutex::new("window.display.callers", Vec::new()),
+            mode_lists: traced::Mutex::new("window.display.mode_lists", Vec::new()),
             mode_lists_monitor: std::sync::atomic::AtomicIsize::new(0),
             told_modes: AtomicBool::new(false),
         }
@@ -122,9 +122,13 @@ pub(super) fn from_graphics_driver() -> bool {
 }
 
 pub(super) fn caller_kind(m: usize) -> Caller {
-    if let Some(&(_, k)) = crate::sys::lock(&DISPLAY.callers)
-        .iter()
-        .find(|(b, _)| *b == m)
+    if let Some(&(_, k)) = lock_ordered(
+        &DISPLAY.callers,
+        LockLevel::VideoInput,
+        "window.display.callers",
+    )
+    .iter()
+    .find(|(b, _)| *b == m)
     {
         return k;
     }
@@ -155,7 +159,11 @@ pub(super) fn caller_kind(m: usize) -> Caller {
             "window: {name} (a graphics driver) asks for the screen's size: it's told the real one, not the pane's (told the pane's, it takes the display for the game's window as fullscreen)"
         );
     }
-    let mut c = crate::sys::lock(&DISPLAY.callers);
+    let mut c = lock_ordered(
+        &DISPLAY.callers,
+        LockLevel::VideoInput,
+        "window.display.callers",
+    );
     if c.len() < 256 {
         c.push((m, kind));
     }
@@ -288,13 +296,14 @@ pub(super) fn spoofed_metric(index: i32) -> bool {
 }
 
 fn get_monitor_info_impl(
-    cell: &OnceLock<GenericDetour<GetMonitorInfoFn>>,
+    cell: &DetourSlot<GetMonitorInfoFn>,
     mon: isize,
     mi: *mut MonitorInfo,
 ) -> i32 {
     let Some(h) = cell.get() else { return 0 };
     let ok = unsafe { h.call(mon, mi) };
     if ok != 0 {
+        let _err = LastErrorGuard::new();
         patch_monitor_info(mon, mi);
     }
     ok
@@ -338,7 +347,12 @@ pub(super) fn pane_mode(
     }
     let cur_mon = pane_monitor().unwrap_or(0);
     if DISPLAY.mode_lists_monitor.swap(cur_mon, Ordering::AcqRel) != cur_mon {
-        DISPLAY.mode_lists.lock().clear();
+        lock_ordered(
+            &DISPLAY.mode_lists,
+            LockLevel::VideoInput,
+            "window.display.mode_lists",
+        )
+        .clear();
     }
     let (w, h) = modes_for_caller()?;
     let (off_size, off_w, off_h, full) = if wide {
@@ -361,10 +375,14 @@ pub(super) fn pane_mode(
         return None;
     }
     let key = mode_list_key(wide, flags, &key);
-    let cached = crate::sys::lock(&DISPLAY.mode_lists)
-        .iter()
-        .find(|(k, _)| *k == key)
-        .map(|(_, l)| l.clone());
+    let cached = lock_ordered(
+        &DISPLAY.mode_lists,
+        LockLevel::VideoInput,
+        "window.display.mode_lists",
+    )
+    .iter()
+    .find(|(k, _)| *k == key)
+    .map(|(_, l)| l.clone());
     let list = match cached {
         Some(l) => l,
         None => {
@@ -392,7 +410,11 @@ pub(super) fn pane_mode(
                     l.push(i);
                 }
             }
-            let mut lists = crate::sys::lock(&DISPLAY.mode_lists);
+            let mut lists = lock_ordered(
+                &DISPLAY.mode_lists,
+                LockLevel::VideoInput,
+                "window.display.mode_lists",
+            );
             if !lists.iter().any(|(k, _)| *k == key) {
                 if lists.len() >= 64 {
                     lists.remove(0);

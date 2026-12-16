@@ -1,8 +1,6 @@
-use retour::GenericDetour;
-
 use crate::log;
-use crate::sys::hook::with_lock;
 use crate::sys::pe::Export;
+use crate::sys::win::LastErrorGuard;
 
 use super::console::{console_note, has_console, hidden_console};
 use super::env::{Block, companion_env, scrubbed_env};
@@ -46,24 +44,12 @@ pub fn attach_kernelbase(exports: &[Export]) -> usize {
         log!("child: CreateProcessInternalW not exported");
         return 0;
     };
-    with_lock(|| {
-        let target: CreateInternal = unsafe { std::mem::transmute(e.addr) };
-        match unsafe { GenericDetour::new(target, create_hook as CreateInternal) } {
-            Ok(h) => {
-                let _ = STATE.create.set(h);
-                usize::from(
-                    STATE
-                        .create
-                        .get()
-                        .is_some_and(|d| unsafe { d.enable() }.is_ok()),
-                )
-            }
-            Err(err) => {
-                log!("child: CreateProcessInternalW not hooked: {err}");
-                0
-            }
-        }
-    })
+    usize::from(STATE.create.arm_at(
+        e.addr as usize,
+        create_hook as CreateInternal,
+        "child:",
+        "CreateProcessInternalW",
+    ))
 }
 
 crate::sys::ffi::ffi_fn! {
@@ -149,6 +135,7 @@ crate::sys::ffi::ffi_fn! {
         if ok == 0 || pi.is_null() {
             return ok;
         }
+        let _err = LastErrorGuard::new();
         let info = unsafe { &*pi };
         // Made before the child can run (`--attach` may resume it). The helper has no pipe
         // to give (its game connects at once), and a companion server leaves the parent's
