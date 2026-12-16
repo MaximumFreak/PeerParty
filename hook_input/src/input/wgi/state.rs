@@ -71,6 +71,12 @@ pub(super) struct WgiCounters {
     pub(super) tried: AtomicU32,
     pub(super) reads: AtomicU32,
     pub(super) busy: AtomicBool,
+    /// Set once WGI statics are armed and the startup settle window completed with no pads;
+    /// cleared by `devices_changed()` so hot-plugs trigger a fresh probe pass.
+    pub(super) settled: AtomicBool,
+    /// Incremented on `devices_changed()` so an in-flight settle pass doesn't mark settled
+    /// across a concurrent controller arrival.
+    pub(super) device_epoch: AtomicU32,
 }
 
 impl WgiCounters {
@@ -80,6 +86,8 @@ impl WgiCounters {
             tried: AtomicU32::new(0),
             reads: AtomicU32::new(0),
             busy: AtomicBool::new(false),
+            settled: AtomicBool::new(false),
+            device_epoch: AtomicU32::new(0),
         }
     }
 }
@@ -396,6 +404,8 @@ impl WgiState {
         self.raw_meta.clear(release);
         self.counters.tried.store(0, Ordering::Relaxed);
         self.counters.reads.store(0, Ordering::Relaxed);
+        self.counters.settled.store(false, Ordering::Relaxed);
+        self.counters.device_epoch.store(0, Ordering::Relaxed);
     }
 }
 
@@ -432,6 +442,8 @@ pub fn devices_changed() {
     STATE.rest.lock().clear();
     STATE.raw_meta.clear(release);
     STATE.counters.tried.store(0, Ordering::Relaxed);
+    STATE.counters.device_epoch.fetch_add(1, Ordering::AcqRel);
+    STATE.counters.settled.store(false, Ordering::Release);
 }
 
 /// Port `port`'s controller as a gamepad reads it now: a real XInput pad read in this
