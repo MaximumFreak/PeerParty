@@ -1441,7 +1441,7 @@ mod tests {
     /// Direct3D 11 texture of the slot published, read on another Direct3D 11 device.
     #[test]
     fn vulkan_frames_reach_a_d3d11_device() {
-        let _turn = crate::sys::lock(&capture::tests::SERIAL);
+        let _turn = capture::tests::scoped_capture_test();
         let Some(vk) = TestInstance::open(1 << 22 | 1 << 12) else {
             return;
         };

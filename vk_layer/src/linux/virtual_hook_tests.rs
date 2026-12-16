@@ -17,15 +17,123 @@ use peerparty_vk_proto::dmabuf::{DmabufMsg, DmabufRelease, DmabufSurfaceReject};
 
 use crate::ipc::send_msg_with_fds;
 
-static NEXT_PRESENT_CALLS: AtomicUsize = AtomicUsize::new(0);
-static NEXT_DESTROY_CALLS: AtomicUsize = AtomicUsize::new(0);
-static NEXT_CREATE_OLD_SC: AtomicUsize = AtomicUsize::new(usize::MAX);
-static COPY_IMAGE_CALLS: AtomicUsize = AtomicUsize::new(0);
-static SUBMIT_CALLS: AtomicUsize = AtomicUsize::new(0);
-static SUBMIT2_CALLS: AtomicUsize = AtomicUsize::new(0);
-static SUBMIT2_KHR_CALLS: AtomicUsize = AtomicUsize::new(0);
+struct MockHookState {
+    next_present_calls: AtomicUsize,
+    next_destroy_calls: AtomicUsize,
+    next_create_old_sc: AtomicUsize,
+    copy_image_calls: AtomicUsize,
+    submit_calls: AtomicUsize,
+    submit2_calls: AtomicUsize,
+    submit2_khr_calls: AtomicUsize,
+    queue_out_1: AtomicUsize,
+    queue_out_2: AtomicUsize,
+}
+
+impl MockHookState {
+    const fn new() -> Self {
+        Self {
+            next_present_calls: AtomicUsize::new(0),
+            next_destroy_calls: AtomicUsize::new(0),
+            next_create_old_sc: AtomicUsize::new(usize::MAX),
+            copy_image_calls: AtomicUsize::new(0),
+            submit_calls: AtomicUsize::new(0),
+            submit2_calls: AtomicUsize::new(0),
+            submit2_khr_calls: AtomicUsize::new(0),
+            queue_out_1: AtomicUsize::new(0),
+            queue_out_2: AtomicUsize::new(0),
+        }
+    }
+
+    fn reset(&self) {
+        self.next_present_calls.store(0, Ordering::SeqCst);
+        self.next_destroy_calls.store(0, Ordering::SeqCst);
+        self.next_create_old_sc.store(usize::MAX, Ordering::SeqCst);
+        self.copy_image_calls.store(0, Ordering::SeqCst);
+        self.submit_calls.store(0, Ordering::SeqCst);
+        self.submit2_calls.store(0, Ordering::SeqCst);
+        self.submit2_khr_calls.store(0, Ordering::SeqCst);
+        self.queue_out_1.store(0, Ordering::SeqCst);
+        self.queue_out_2.store(0, Ordering::SeqCst);
+    }
+}
+
+static MOCK_STATE: MockHookState = MockHookState::new();
 static MOCK_HANDLE_SEQ: AtomicUsize = AtomicUsize::new(500);
-static QUEUE_LOCK_TEST_SERIAL: Mutex<()> = Mutex::new(());
+static TEST_SERIAL: Mutex<()> = Mutex::new(());
+
+/// RAII test fixture that serializes tests touching `DEVICES`, `FAST_QUEUE_TABLE`,
+/// and global Vulkan FFI mock counters, resetting mock state and removing all
+/// registered devices/fast-queue slots on drop (including across panics).
+#[must_use = "dropping the guard releases test serialization and cleans up registered devices"]
+struct VirtualHookTestGuard {
+    registered_devices: Vec<usize>,
+    _serial: std::sync::MutexGuard<'static, ()>,
+}
+
+impl VirtualHookTestGuard {
+    fn new() -> Self {
+        let serial = TEST_SERIAL.lock();
+        MOCK_STATE.reset();
+        Self {
+            registered_devices: Vec::new(),
+            _serial: serial,
+        }
+    }
+
+    fn register_device(&mut self, dispatch_key: usize, state: Arc<DeviceState>) {
+        self.track_device_key(dispatch_key);
+        devices().write().insert(dispatch_key, state);
+    }
+
+    fn track_device_key(&mut self, dispatch_key: usize) {
+        if !self.registered_devices.contains(&dispatch_key) {
+            self.registered_devices.push(dispatch_key);
+        }
+    }
+
+    fn set_mock_queues(&self, q1: vk::VkQueue, q2: vk::VkQueue) {
+        MOCK_STATE.queue_out_1.store(q1 as usize, Ordering::SeqCst);
+        MOCK_STATE.queue_out_2.store(q2 as usize, Ordering::SeqCst);
+    }
+
+    fn next_present_calls(&self) -> usize {
+        MOCK_STATE.next_present_calls.load(Ordering::SeqCst)
+    }
+
+    fn next_destroy_calls(&self) -> usize {
+        MOCK_STATE.next_destroy_calls.load(Ordering::SeqCst)
+    }
+
+    fn next_create_old_sc(&self) -> usize {
+        MOCK_STATE.next_create_old_sc.load(Ordering::SeqCst)
+    }
+
+    fn copy_image_calls(&self) -> usize {
+        MOCK_STATE.copy_image_calls.load(Ordering::SeqCst)
+    }
+
+    fn submit_calls(&self) -> usize {
+        MOCK_STATE.submit_calls.load(Ordering::SeqCst)
+    }
+
+    fn submit2_calls(&self) -> usize {
+        MOCK_STATE.submit2_calls.load(Ordering::SeqCst)
+    }
+
+    fn submit2_khr_calls(&self) -> usize {
+        MOCK_STATE.submit2_khr_calls.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for VirtualHookTestGuard {
+    fn drop(&mut self) {
+        for key in self.registered_devices.drain(..) {
+            devices().write().remove(&key);
+            clear_fast_queues_for_device(key);
+        }
+        MOCK_STATE.reset();
+    }
+}
 
 unsafe extern "C" fn mock_gdpa(_: vk::VkDevice, _: *const c_char) -> vk::PfnVkVoidFunction {
     None
@@ -36,18 +144,20 @@ unsafe extern "C" fn mock_next_create(
     _: *const c_void,
     out: *mut vk::VkSwapchainKHR,
 ) -> vk::VkResult {
-    NEXT_CREATE_OLD_SC.store(unsafe { (*info).old_swapchain } as usize, Ordering::SeqCst);
+    MOCK_STATE
+        .next_create_old_sc
+        .store(unsafe { (*info).old_swapchain } as usize, Ordering::SeqCst);
     unsafe { *out = 0x9999 };
     vk::VK_SUCCESS
 }
 unsafe extern "C" fn mock_next_destroy(_: vk::VkDevice, _: vk::VkSwapchainKHR, _: *const c_void) {
-    NEXT_DESTROY_CALLS.fetch_add(1, Ordering::SeqCst);
+    MOCK_STATE.next_destroy_calls.fetch_add(1, Ordering::SeqCst);
 }
 unsafe extern "C" fn mock_next_present(
     _: vk::VkQueue,
     _: *const vk::VkPresentInfoKHR,
 ) -> vk::VkResult {
-    NEXT_PRESENT_CALLS.fetch_add(1, Ordering::SeqCst);
+    MOCK_STATE.next_present_calls.fetch_add(1, Ordering::SeqCst);
     vk::VK_SUCCESS
 }
 unsafe extern "C" fn mock_create_image(
@@ -179,7 +289,7 @@ unsafe extern "C" fn mock_copy_image(
     _: u32,
     _: *const vk::VkImageCopy,
 ) {
-    COPY_IMAGE_CALLS.fetch_add(1, Ordering::SeqCst);
+    MOCK_STATE.copy_image_calls.fetch_add(1, Ordering::SeqCst);
 }
 unsafe extern "C" fn mock_queue_submit(
     _: vk::VkQueue,
@@ -187,7 +297,7 @@ unsafe extern "C" fn mock_queue_submit(
     _: *const vk::VkSubmitInfo,
     _: vk::VkFence,
 ) -> vk::VkResult {
-    SUBMIT_CALLS.fetch_add(1, Ordering::SeqCst);
+    MOCK_STATE.submit_calls.fetch_add(1, Ordering::SeqCst);
     vk::VK_SUCCESS
 }
 unsafe extern "C" fn mock_create_fence(
@@ -295,6 +405,7 @@ fn sanitize_old_swapchain_strips_only_virtual_handles() {
 
 #[test]
 fn virtual_swapchain_end_to_end_acquire_present_timeout_and_fallback() {
+    let mut env = VirtualHookTestGuard::new();
     let (client_stream, host_stream) = UnixStream::pair().expect("pair");
     client_stream.set_nonblocking(true).expect("nonblocking");
 
@@ -351,12 +462,7 @@ fn virtual_swapchain_end_to_end_acquire_present_timeout_and_fallback() {
         inner: Mutex::new(inner),
         pacer: Mutex::new(FramePacer::default()),
     });
-    devices().write().insert(dispatch_key_val, state.clone());
-
-    let next_present_before = NEXT_PRESENT_CALLS.load(Ordering::SeqCst);
-    let next_destroy_before = NEXT_DESTROY_CALLS.load(Ordering::SeqCst);
-    let copy_before = COPY_IMAGE_CALLS.load(Ordering::SeqCst);
-    let submit_before = SUBMIT_CALLS.load(Ordering::SeqCst);
+    env.register_device(dispatch_key_val, state.clone());
 
     let info = vk::VkSwapchainCreateInfoKHR {
         s_type: vk::VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
@@ -441,13 +547,10 @@ fn virtual_swapchain_end_to_end_acquire_present_timeout_and_fallback() {
     }
 
     // Zero next_present and zero vkCmdCopyImage calls on virtual swapchains!
-    assert_eq!(
-        NEXT_PRESENT_CALLS.load(Ordering::SeqCst),
-        next_present_before
-    );
-    assert_eq!(COPY_IMAGE_CALLS.load(Ordering::SeqCst), copy_before);
+    assert_eq!(env.next_present_calls(), 0);
+    assert_eq!(env.copy_image_calls(), 0);
     // Each acquire (signaling semaphore/fence) + each present submitted to the queue.
-    assert!(SUBMIT_CALLS.load(Ordering::SeqCst) - submit_before >= SLOTS * 2);
+    assert!(env.submit_calls() >= SLOTS * 2);
 
     // All slots busy -> timeout == 0 returns VK_NOT_READY; short timeout returns VK_TIMEOUT.
     let mut idx = 0u32;
@@ -504,22 +607,17 @@ fn virtual_swapchain_end_to_end_acquire_present_timeout_and_fallback() {
         vk::VK_SUCCESS
     );
     assert_eq!(real_sc, 0x9999);
-    assert_eq!(NEXT_CREATE_OLD_SC.load(Ordering::SeqCst), 0);
+    assert_eq!(env.next_create_old_sc(), 0);
 
     // Destroying virtual swapchain must NOT call next_destroy.
     unsafe { destroy_swapchain_khr(fake_dev, sc, ptr::null()) };
-    assert_eq!(
-        NEXT_DESTROY_CALLS.load(Ordering::SeqCst),
-        next_destroy_before
-    );
+    assert_eq!(env.next_destroy_calls(), 0);
     assert!(!state.has_virtual_swapchain.load(Ordering::Acquire));
-
-    devices().write().remove(&dispatch_key_val);
-    clear_fast_queues_for_device(dispatch_key_val);
 }
 
 #[test]
 fn multi_swapchain_drain_routes_releases_and_retires_replaced_swapchain() {
+    let mut env = VirtualHookTestGuard::new();
     let (client_stream, host_stream) = UnixStream::pair().expect("pair");
     client_stream.set_nonblocking(true).expect("nonblocking");
 
@@ -575,7 +673,7 @@ fn multi_swapchain_drain_routes_releases_and_retires_replaced_swapchain() {
         inner: Mutex::new(inner),
         pacer: Mutex::new(FramePacer::default()),
     });
-    devices().write().insert(dispatch_key_val, state);
+    env.register_device(dispatch_key_val, state);
 
     let info = vk::VkSwapchainCreateInfoKHR {
         s_type: vk::VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
@@ -683,12 +781,11 @@ fn multi_swapchain_drain_routes_releases_and_retires_replaced_swapchain() {
         destroy_swapchain_khr(fake_dev, sc2, ptr::null());
         destroy_swapchain_khr(fake_dev, sc3, ptr::null());
     }
-    devices().write().remove(&dispatch_key_val);
-    clear_fast_queues_for_device(dispatch_key_val);
 }
 
 #[test]
 fn prepare_connected_client_drops_dead_client_and_create_swapchain_clears_stale_dead_client() {
+    let mut env = VirtualHookTestGuard::new();
     // 1. If the peer disconnects during the HostCaps wait, prepare_connected_client
     //    must discard the dead DmabufClient instead of storing it in DeviceInner.
     let (client_stream, host_stream) = UnixStream::pair().expect("pair");
@@ -761,7 +858,7 @@ fn prepare_connected_client_drops_dead_client_and_create_swapchain_clears_stale_
         inner: Mutex::new(inner),
         pacer: Mutex::new(FramePacer::default()),
     });
-    devices().write().insert(dispatch_key_val, state.clone());
+    env.register_device(dispatch_key_val, state.clone());
 
     let info = vk::VkSwapchainCreateInfoKHR {
         s_type: vk::VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
@@ -800,9 +897,6 @@ fn prepare_connected_client_drops_dead_client_and_create_swapchain_clears_stale_
         state.inner.lock().client.is_none(),
         "stale dead DmabufClient must be cleared from DeviceInner"
     );
-
-    devices().write().remove(&dispatch_key_val);
-    clear_fast_queues_for_device(dispatch_key_val);
 }
 
 unsafe extern "C" fn mock_queue_submit2(
@@ -811,7 +905,7 @@ unsafe extern "C" fn mock_queue_submit2(
     _: *const c_void,
     _: vk::VkFence,
 ) -> vk::VkResult {
-    SUBMIT2_CALLS.fetch_add(1, Ordering::SeqCst);
+    MOCK_STATE.submit2_calls.fetch_add(1, Ordering::SeqCst);
     vk::VK_SUCCESS
 }
 
@@ -821,12 +915,9 @@ unsafe extern "C" fn mock_queue_submit2_khr(
     _: *const c_void,
     _: vk::VkFence,
 ) -> vk::VkResult {
-    SUBMIT2_KHR_CALLS.fetch_add(1, Ordering::SeqCst);
+    MOCK_STATE.submit2_khr_calls.fetch_add(1, Ordering::SeqCst);
     vk::VK_SUCCESS
 }
-
-static MOCK_QUEUE_OUT_1: AtomicUsize = AtomicUsize::new(0);
-static MOCK_QUEUE_OUT_2: AtomicUsize = AtomicUsize::new(0);
 
 unsafe extern "C" fn mock_get_device_queue(
     _: vk::VkDevice,
@@ -834,7 +925,7 @@ unsafe extern "C" fn mock_get_device_queue(
     _: u32,
     p_queue: *mut vk::VkQueue,
 ) {
-    unsafe { *p_queue = MOCK_QUEUE_OUT_1.load(Ordering::SeqCst) as vk::VkQueue };
+    unsafe { *p_queue = MOCK_STATE.queue_out_1.load(Ordering::SeqCst) as vk::VkQueue };
 }
 
 unsafe extern "C" fn mock_get_device_queue2(
@@ -842,7 +933,7 @@ unsafe extern "C" fn mock_get_device_queue2(
     _: *const vk::VkDeviceQueueInfo2,
     p_queue: *mut vk::VkQueue,
 ) {
-    unsafe { *p_queue = MOCK_QUEUE_OUT_2.load(Ordering::SeqCst) as vk::VkQueue };
+    unsafe { *p_queue = MOCK_STATE.queue_out_2.load(Ordering::SeqCst) as vk::VkQueue };
 }
 
 fn make_submit_test_device(device_handle: usize, dispatch_key: usize) -> Arc<DeviceState> {
@@ -887,7 +978,7 @@ fn make_submit_test_device(device_handle: usize, dispatch_key: usize) -> Arc<Dev
 
 #[test]
 fn fast_queue_table_register_lookup_hit_miss_and_submit_hooks() {
-    let _serial = QUEUE_LOCK_TEST_SERIAL.lock();
+    let mut env = VirtualHookTestGuard::new();
     let dev_key: usize = 0xFEED_1000_0001;
     let mut fake_dev_obj: usize = dev_key;
     let mut fake_q1_obj: usize = dev_key;
@@ -898,11 +989,10 @@ fn fast_queue_table_register_lookup_hit_miss_and_submit_hooks() {
     let fake_q2 = (&mut fake_q2_obj as *mut usize).cast::<c_void>();
     let fake_q_unreg = (&mut fake_q_unreg_obj as *mut usize).cast::<c_void>();
 
-    MOCK_QUEUE_OUT_1.store(fake_q1 as usize, Ordering::SeqCst);
-    MOCK_QUEUE_OUT_2.store(fake_q2 as usize, Ordering::SeqCst);
+    env.set_mock_queues(fake_q1, fake_q2);
 
     let state = make_submit_test_device(fake_dev as usize, dev_key);
-    devices().write().insert(dev_key, Arc::clone(&state));
+    env.register_device(dev_key, Arc::clone(&state));
 
     // Register via get_device_queue and get_device_queue2.
     let mut out_q1: vk::VkQueue = ptr::null_mut();
@@ -931,9 +1021,6 @@ fn fast_queue_table_register_lookup_hit_miss_and_submit_hooks() {
     // Temporarily remove device from DEVICES to prove queue_submit* hits the fast table
     // without touching DEVICES.
     devices().write().remove(&dev_key);
-    let s1_before = SUBMIT_CALLS.load(Ordering::SeqCst);
-    let s2_before = SUBMIT2_CALLS.load(Ordering::SeqCst);
-    let s2k_before = SUBMIT2_KHR_CALLS.load(Ordering::SeqCst);
     assert_eq!(
         unsafe { queue_submit(fake_q1, 0, ptr::null(), 0) },
         vk::VK_SUCCESS
@@ -946,9 +1033,9 @@ fn fast_queue_table_register_lookup_hit_miss_and_submit_hooks() {
         unsafe { queue_submit2_khr(fake_q2, 0, ptr::null(), 0) },
         vk::VK_SUCCESS
     );
-    assert_eq!(SUBMIT_CALLS.load(Ordering::SeqCst), s1_before + 1);
-    assert_eq!(SUBMIT2_CALLS.load(Ordering::SeqCst), s2_before + 1);
-    assert_eq!(SUBMIT2_KHR_CALLS.load(Ordering::SeqCst), s2k_before + 1);
+    assert_eq!(env.submit_calls(), 1);
+    assert_eq!(env.submit2_calls(), 1);
+    assert_eq!(env.submit2_khr_calls(), 1);
 
     // Unregistered queue misses the fast table and fails when absent from DEVICES,
     // then succeeds via DEVICES fallback once restored.
@@ -961,7 +1048,7 @@ fn fast_queue_table_register_lookup_hit_miss_and_submit_hooks() {
         unsafe { queue_submit(fake_q_unreg, 0, ptr::null(), 0) },
         vk::VK_SUCCESS
     );
-    assert_eq!(SUBMIT_CALLS.load(Ordering::SeqCst), s1_before + 2);
+    assert_eq!(env.submit_calls(), 2);
 
     // destroy_device clears all fast slots owned by this device.
     unsafe { destroy_device(fake_dev, ptr::null()) };
@@ -972,7 +1059,7 @@ fn fast_queue_table_register_lookup_hit_miss_and_submit_hooks() {
 
 #[test]
 fn fast_queue_table_overflow_fallback_and_slot_reuse() {
-    let _serial = QUEUE_LOCK_TEST_SERIAL.lock();
+    let mut env = VirtualHookTestGuard::new();
     let dev_key: usize = 0xFEED_2000_0001;
     let total = FAST_QUEUE_SLOTS + 4;
     let mut queue_objs = vec![dev_key; total];
@@ -983,7 +1070,7 @@ fn fast_queue_table_overflow_fallback_and_slot_reuse() {
 
     let state = make_submit_test_device(0, dev_key);
     state.set_has_virtual_swapchain(true);
-    devices().write().insert(dev_key, Arc::clone(&state));
+    env.register_device(dev_key, Arc::clone(&state));
 
     for &q in &queues {
         state.ensure_queue_lock(q);
@@ -1009,12 +1096,11 @@ fn fast_queue_table_overflow_fallback_and_slot_reuse() {
         .iter()
         .find(|&&q| !is_in_fast_queue_table(q as usize))
         .expect("at least one overflow queue");
-    let before = SUBMIT_CALLS.load(Ordering::SeqCst);
     assert_eq!(
         unsafe { queue_submit(overflow_q, 0, ptr::null(), 0) },
         vk::VK_SUCCESS
     );
-    assert_eq!(SUBMIT_CALLS.load(Ordering::SeqCst), before + 1);
+    assert_eq!(env.submit_calls(), 1);
 
     let overflow_addr = overflow_q as usize;
     let active = Arc::new(AtomicUsize::new(0));
@@ -1051,6 +1137,7 @@ fn fast_queue_table_overflow_fallback_and_slot_reuse() {
     }
 
     let reused_key: usize = 0xFEED_2000_0002;
+    env.track_device_key(reused_key);
     let reused_state = make_submit_test_device(0, reused_key);
     let reused_q = 0xFEED_2999usize as vk::VkQueue;
     reused_state.ensure_queue_lock(reused_q);
@@ -1058,12 +1145,11 @@ fn fast_queue_table_overflow_fallback_and_slot_reuse() {
         is_in_fast_queue_table(reused_q as usize),
         "freed fast slot must be reusable after device cleanup"
     );
-    clear_fast_queues_for_device(reused_key);
 }
 
 #[test]
 fn fast_queue_table_destroy_device_clears_only_owning_device() {
-    let _serial = QUEUE_LOCK_TEST_SERIAL.lock();
+    let mut env = VirtualHookTestGuard::new();
     let key_a: usize = 0xFEED_3000_0001;
     let key_b: usize = 0xFEED_3000_0002;
     let mut dev_a_obj: usize = key_a;
@@ -1073,8 +1159,8 @@ fn fast_queue_table_destroy_device_clears_only_owning_device() {
 
     let state_a = make_submit_test_device(dev_a as usize, key_a);
     let state_b = make_submit_test_device(dev_b as usize, key_b);
-    devices().write().insert(key_a, Arc::clone(&state_a));
-    devices().write().insert(key_b, Arc::clone(&state_b));
+    env.register_device(key_a, Arc::clone(&state_a));
+    env.register_device(key_b, Arc::clone(&state_b));
 
     let qa = 0xFEED_3101usize as vk::VkQueue;
     let qb = 0xFEED_3201usize as vk::VkQueue;
@@ -1096,27 +1182,7 @@ fn fast_queue_table_destroy_device_clears_only_owning_device() {
 
 #[test]
 fn retired_swapchain_present_returns_out_of_date_and_preserves_replacement() {
-    static LOCAL_NEXT_PRESENT_CALLS: AtomicUsize = AtomicUsize::new(0);
-    unsafe extern "C" fn local_mock_next_present(
-        _: vk::VkQueue,
-        _: *const vk::VkPresentInfoKHR,
-    ) -> vk::VkResult {
-        LOCAL_NEXT_PRESENT_CALLS.fetch_add(1, Ordering::SeqCst);
-        vk::VK_SUCCESS
-    }
-    unsafe extern "C" fn local_mock_queue_submit(
-        _: vk::VkQueue,
-        _: u32,
-        _: *const vk::VkSubmitInfo,
-        _: vk::VkFence,
-    ) -> vk::VkResult {
-        vk::VK_SUCCESS
-    }
-
-    LOCAL_NEXT_PRESENT_CALLS.store(0, Ordering::SeqCst);
-    let mut local_capture_funcs = mock_capture_funcs();
-    local_capture_funcs.queue_submit = local_mock_queue_submit;
-
+    let mut env = VirtualHookTestGuard::new();
     let (client_stream, host_stream) = UnixStream::pair().expect("pair");
     client_stream.set_nonblocking(true).expect("nonblocking");
 
@@ -1156,11 +1222,11 @@ fn retired_swapchain_present_returns_out_of_date_and_preserves_replacement() {
         get_swapchain_images: None,
         acquire_next_image: None,
         acquire_next_image2: None,
-        queue_present: Some(local_mock_next_present),
-        queue_submit: Some(local_mock_queue_submit),
+        queue_present: Some(mock_next_present),
+        queue_submit: Some(mock_queue_submit),
         queue_submit2: None,
         queue_submit2_khr: None,
-        capture_funcs: Some(local_capture_funcs),
+        capture_funcs: Some(mock_capture_funcs()),
         mem_props,
         local_mods: None,
         has_drm_modifier: false,
@@ -1172,7 +1238,7 @@ fn retired_swapchain_present_returns_out_of_date_and_preserves_replacement() {
         inner: Mutex::new(inner),
         pacer: Mutex::new(FramePacer::default()),
     });
-    devices().write().insert(dispatch_key_val, state.clone());
+    env.register_device(dispatch_key_val, state.clone());
 
     let info_small = vk::VkSwapchainCreateInfoKHR {
         s_type: vk::VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
@@ -1242,7 +1308,7 @@ fn retired_swapchain_present_returns_out_of_date_and_preserves_replacement() {
         vk::VK_ERROR_OUT_OF_DATE_KHR
     );
     assert_eq!(res, vk::VK_ERROR_OUT_OF_DATE_KHR);
-    assert_eq!(LOCAL_NEXT_PRESENT_CALLS.load(Ordering::SeqCst), 0);
+    assert_eq!(env.next_present_calls(), 0);
 
     // Destroying retired sc1 keeps has_virtual_swapchain true while sc2 is active.
     unsafe { destroy_swapchain_khr(fake_dev, sc1, ptr::null()) };
@@ -1287,7 +1353,7 @@ fn retired_swapchain_present_returns_out_of_date_and_preserves_replacement() {
         vk::VK_SUCCESS
     );
     assert_eq!(mixed_results, [vk::VK_SUCCESS, vk::VK_SUCCESS]);
-    assert_eq!(LOCAL_NEXT_PRESENT_CALLS.load(Ordering::SeqCst), 1);
+    assert_eq!(env.next_present_calls(), 1);
 
     // SurfaceReject(force_linear: true) on sc2 records surface_force_linear and lets a
     // recreated sc3 recover cleanly on the same surface.
@@ -1334,7 +1400,4 @@ fn retired_swapchain_present_returns_out_of_date_and_preserves_replacement() {
         destroy_swapchain_khr(fake_dev, sc3, ptr::null());
     }
     assert!(!state.has_virtual_swapchain.load(Ordering::Acquire));
-
-    devices().write().remove(&dispatch_key_val);
-    clear_fast_queues_for_device(dispatch_key_val);
 }

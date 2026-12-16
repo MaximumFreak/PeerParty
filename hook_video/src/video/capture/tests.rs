@@ -61,7 +61,33 @@ fn warp() -> (ComPtr<ID3D11Device>, ComPtr<ID3D11DeviceContext>) {
 }
 
 /// The tests that link to a ring block take turns (the link is one per process).
-pub(crate) static SERIAL: Mutex<()> = Mutex::new("video.capture.serial", ());
+static SERIAL: Mutex<()> = Mutex::new("video.capture.serial", ());
+
+/// RAII guard that serializes tests mutating process-global `capture` state and
+/// resets `STATE`, `PACE`, and `CLOAK` on entry and on drop (including across panics).
+#[must_use = "dropping the guard releases capture test serialization and resets global state"]
+pub(crate) struct CaptureTestGuard {
+    _turn: peerparty_base::sync::traced::MutexGuard<'static, ()>,
+}
+
+impl CaptureTestGuard {
+    pub(crate) fn new() -> Self {
+        let turn = crate::sys::lock(&SERIAL);
+        reset();
+        Self { _turn: turn }
+    }
+}
+
+impl Drop for CaptureTestGuard {
+    fn drop(&mut self) {
+        reset();
+    }
+}
+
+/// Acquires [`CaptureTestGuard`] for a test that mutates process-global capture state.
+pub(crate) fn scoped_capture_test() -> CaptureTestGuard {
+    CaptureTestGuard::new()
+}
 
 /// A ring block of this process's own, as the session makes one.
 pub(crate) fn session_ring() -> (HANDLE, String) {
@@ -144,7 +170,7 @@ pub(crate) fn pixel_slot(
 /// other's, is drawn again once the other has gone quiet, and not before.
 #[test]
 fn an_earlier_set_presenting_again_is_drawn_again() {
-    let _turn = crate::sys::lock(&SERIAL);
+    let _turn = scoped_capture_test();
     let (_map, name) = session_ring();
     configure(true, Some(&name), None);
     let (a, b) = (next_generation(), next_generation());
@@ -189,7 +215,7 @@ fn an_earlier_set_presenting_again_is_drawn_again() {
 /// arrive, the content fence reaches the published value, and the slots go round.
 #[test]
 fn d3d11_frames_reach_another_device() {
-    let _turn = crate::sys::lock(&SERIAL);
+    let _turn = scoped_capture_test();
     let (_map, name) = session_ring();
     configure(true, Some(&name), None);
     assert!(enabled());
@@ -286,7 +312,7 @@ fn d3d11_frames_reach_another_device() {
 /// without waiting, and lands in the pixel file a present or two later.
 #[test]
 fn d3d11_frames_are_read_back_into_pixels() {
-    let _turn = crate::sys::lock(&SERIAL);
+    let _turn = scoped_capture_test();
     let (ring, dir) = session_ring_file();
     configure_as(true, Some(&ring), None, None, true);
     assert!(pixels());
@@ -340,7 +366,7 @@ fn d3d11_frames_are_read_back_into_pixels() {
 /// shared committed texture that a Direct3D 11 device opens, as the session does.
 #[test]
 fn d3d12_frames_reach_a_d3d11_device() {
-    let _turn = crate::sys::lock(&SERIAL);
+    let _turn = scoped_capture_test();
     let (_map, name) = session_ring();
     configure(true, Some(&name), None);
     let dxgi = com::load("dxgi.dll");
@@ -466,7 +492,7 @@ fn typeless_families() {
 fn pace_waits_for_compositor_and_skips_slow_frames() {
     use peerparty_protocol::frame_ring::{FLAG_COMPOSITOR_LIVE, FLAG_SYNC_WANTED};
     use windows_sys::Win32::System::Threading::{CreateEventW, SetEvent};
-    let _turn = crate::sys::lock(&SERIAL);
+    let _turn = scoped_capture_test();
     let (_map, ring_name) = session_ring();
     let pace_name = format!(r"Local\peerparty-pace-test-{}", std::process::id());
     let pace_ev = unsafe { CreateEventW(std::ptr::null(), 0, 0, wide(&pace_name).as_ptr()) };
@@ -683,7 +709,7 @@ fn slot_wait_info_finds_lowest_pending_fence_and_reading_state() {
 
 #[test]
 fn reset_clears_session_pacing_and_cloak_state() {
-    let _turn = crate::sys::lock(&SERIAL);
+    let _turn = scoped_capture_test();
     let (_map, name) = session_ring();
     configure_as(true, Some(&name), None, None, true);
     let g = next_generation();
@@ -718,7 +744,7 @@ fn reset_clears_session_pacing_and_cloak_state() {
 
 #[test]
 fn cloak_state_clear_only_clears_matching_hwnd() {
-    let _turn = crate::sys::lock(&SERIAL);
+    let _turn = scoped_capture_test();
     CLOAK.set_for_test(0x1234, true);
     clear_cloak(0);
     assert_eq!(CLOAK.cloaked_hwnd(), 0x1234);

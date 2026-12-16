@@ -303,7 +303,7 @@ fn com_refcount_qi_and_private_data_lifecycle() {
 
 #[test]
 fn d3d12_virtual_swapchain_zero_copy_present_resize_and_waitable() {
-    let _turn = crate::sys::lock(&capture::tests::SERIAL);
+    let _turn = capture::tests::scoped_capture_test();
     let (_map, name) = capture::tests::session_ring();
     capture::configure(true, Some(&name), None);
 
@@ -667,7 +667,7 @@ fn d3d11_virtual_swapchain_zero_copy_present_resize_and_cross_device_open() {
         [0x80, 0xae, 0xbf, 0xe1, 0x2e, 0xa3, 0x2b, 0x86],
     );
 
-    let _turn = crate::sys::lock(&capture::tests::SERIAL);
+    let _turn = capture::tests::scoped_capture_test();
     let (_map, name) = capture::tests::session_ring();
     capture::configure(true, Some(&name), None);
 
@@ -958,7 +958,7 @@ fn d3d11_virtual_swapchain_zero_copy_present_resize_and_cross_device_open() {
 
 #[test]
 fn d3d11_bitblt_discard_single_buffer_and_srgb_virtual_swapchain() {
-    let _turn = crate::sys::lock(&capture::tests::SERIAL);
+    let _turn = capture::tests::scoped_capture_test();
     let (_map, name) = capture::tests::session_ring();
     capture::configure(true, Some(&name), None);
 
@@ -1165,7 +1165,7 @@ fn d3d11_bitblt_discard_single_buffer_and_srgb_virtual_swapchain() {
 
 #[test]
 fn d3d11_bitblt_sequential_preserves_buffer_zero_across_present() {
-    let _turn = crate::sys::lock(&capture::tests::SERIAL);
+    let _turn = capture::tests::scoped_capture_test();
     let (_map, name) = capture::tests::session_ring();
     capture::configure(true, Some(&name), None);
 
@@ -1324,7 +1324,7 @@ fn event_driven_slot_wait_wakes_on_fence_signal_and_handles_reading_only() {
         FILE_MAP_ALL_ACCESS, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile, UnmapViewOfFile,
     };
 
-    let _turn = crate::sys::lock(&capture::tests::SERIAL);
+    let _turn = capture::tests::scoped_capture_test();
     let (map, name) = capture::tests::session_ring();
     capture::configure(true, Some(&name), None);
 
@@ -1487,7 +1487,7 @@ fn d3d11_msaa_virtual_swapchain_resolve_resize_and_d3d12_fallback() {
     zero_samples.sample_count = 0;
     assert!(!is_eligible_d3d11_desc(&zero_samples, 0x1234, 1280, 720));
 
-    let _turn = crate::sys::lock(&capture::tests::SERIAL);
+    let _turn = capture::tests::scoped_capture_test();
     let (_map, name) = capture::tests::session_ring();
     capture::configure(true, Some(&name), None);
 

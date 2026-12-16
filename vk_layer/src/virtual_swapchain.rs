@@ -707,10 +707,11 @@ mod tests {
     use super::*;
     use peerparty_protocol::frame_ring::SLOTS;
     use peerparty_vk_proto::vk_swapchain::is_virtual_swapchain_enabled_val;
+    use std::cell::Cell;
     use std::ffi::c_void;
+    use std::marker::PhantomData;
     use std::os::fd::AsRawFd;
     use std::os::unix::net::UnixStream;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use peerparty_vk_proto::dmabuf::{
         DRM_FORMAT_MOD_LINEAR, DmabufFormatModifiers, DmabufHostCaps, DmabufRelease,
@@ -719,10 +720,80 @@ mod tests {
 
     use crate::ipc::send_msg_with_fds;
 
-    static COPY_CALLS: AtomicUsize = AtomicUsize::new(0);
-    static BARRIER_CALLS: AtomicUsize = AtomicUsize::new(0);
-    static SUBMIT_CALLS: AtomicUsize = AtomicUsize::new(0);
-    static NEXT_HANDLE: AtomicUsize = AtomicUsize::new(100);
+    #[derive(Clone, Copy)]
+    struct MockVkState {
+        copy_calls: usize,
+        barrier_calls: usize,
+        submit_calls: usize,
+        next_handle: usize,
+        last_src_qf: u32,
+    }
+
+    impl MockVkState {
+        const fn fresh() -> Self {
+            Self {
+                copy_calls: 0,
+                barrier_calls: 0,
+                submit_calls: 0,
+                next_handle: 100,
+                last_src_qf: 0x1234_5678,
+            }
+        }
+    }
+
+    thread_local! {
+        static MOCK_VK: Cell<MockVkState> = const { Cell::new(MockVkState::fresh()) };
+    }
+
+    /// RAII guard scoping fresh thread-local Vulkan mock counters/handles to the
+    /// current test and restoring prior state on drop (including across panics).
+    #[must_use = "dropping the guard immediately restores the previous thread-local mock state"]
+    struct MockVkGuard {
+        prev: MockVkState,
+        _not_send: PhantomData<*const ()>,
+    }
+
+    impl MockVkGuard {
+        fn new() -> Self {
+            let prev = MOCK_VK.with(|slot| slot.replace(MockVkState::fresh()));
+            Self {
+                prev,
+                _not_send: PhantomData,
+            }
+        }
+
+        fn copy_calls(&self) -> usize {
+            MOCK_VK.with(|slot| slot.get().copy_calls)
+        }
+
+        fn barrier_calls(&self) -> usize {
+            MOCK_VK.with(|slot| slot.get().barrier_calls)
+        }
+
+        fn submit_calls(&self) -> usize {
+            MOCK_VK.with(|slot| slot.get().submit_calls)
+        }
+
+        fn last_src_qf(&self) -> u32 {
+            MOCK_VK.with(|slot| slot.get().last_src_qf)
+        }
+    }
+
+    impl Drop for MockVkGuard {
+        fn drop(&mut self) {
+            let _ = MOCK_VK.try_with(|slot| slot.set(self.prev));
+        }
+    }
+
+    fn alloc_mock_handle() -> usize {
+        MOCK_VK.with(|slot| {
+            let mut state = slot.get();
+            let handle = state.next_handle;
+            state.next_handle += 1;
+            slot.set(state);
+            handle
+        })
+    }
 
     unsafe extern "C" fn mock_create_image(
         _: vk::VkDevice,
@@ -730,7 +801,7 @@ mod tests {
         _: *const c_void,
         out: *mut vk::VkImage,
     ) -> vk::VkResult {
-        unsafe { *out = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed) as u64 };
+        unsafe { *out = alloc_mock_handle() as u64 };
         vk::VK_SUCCESS
     }
     unsafe extern "C" fn mock_destroy_image(_: vk::VkDevice, _: vk::VkImage, _: *const c_void) {}
@@ -769,7 +840,7 @@ mod tests {
         _: *const c_void,
         out: *mut vk::VkDeviceMemory,
     ) -> vk::VkResult {
-        unsafe { *out = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed) as u64 };
+        unsafe { *out = alloc_mock_handle() as u64 };
         vk::VK_SUCCESS
     }
     unsafe extern "C" fn mock_free_mem(_: vk::VkDevice, _: vk::VkDeviceMemory, _: *const c_void) {}
@@ -802,7 +873,7 @@ mod tests {
         _: *const c_void,
         out: *mut vk::VkCommandPool,
     ) -> vk::VkResult {
-        unsafe { *out = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed) as u64 };
+        unsafe { *out = alloc_mock_handle() as u64 };
         vk::VK_SUCCESS
     }
     unsafe extern "C" fn mock_destroy_pool(
@@ -819,7 +890,7 @@ mod tests {
         let count = unsafe { (*info).command_buffer_count } as usize;
         for i in 0..count {
             unsafe {
-                *out.add(i) = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed) as vk::VkCommandBuffer;
+                *out.add(i) = alloc_mock_handle() as vk::VkCommandBuffer;
             }
         }
         vk::VK_SUCCESS
@@ -845,10 +916,17 @@ mod tests {
         _: *const c_void,
         _: u32,
         _: *const c_void,
-        _: u32,
-        _: *const vk::VkImageMemoryBarrier,
+        count: u32,
+        barriers: *const vk::VkImageMemoryBarrier,
     ) {
-        BARRIER_CALLS.fetch_add(1, Ordering::Relaxed);
+        MOCK_VK.with(|slot| {
+            let mut state = slot.get();
+            state.barrier_calls += 1;
+            if count > 0 && !barriers.is_null() {
+                state.last_src_qf = unsafe { (*barriers).src_queue_family_index };
+            }
+            slot.set(state);
+        });
     }
     unsafe extern "C" fn mock_copy_image(
         _: vk::VkCommandBuffer,
@@ -859,7 +937,11 @@ mod tests {
         _: u32,
         _: *const vk::VkImageCopy,
     ) {
-        COPY_CALLS.fetch_add(1, Ordering::Relaxed);
+        MOCK_VK.with(|slot| {
+            let mut state = slot.get();
+            state.copy_calls += 1;
+            slot.set(state);
+        });
     }
     unsafe extern "C" fn mock_queue_submit(
         _: vk::VkQueue,
@@ -867,7 +949,11 @@ mod tests {
         _: *const vk::VkSubmitInfo,
         _: vk::VkFence,
     ) -> vk::VkResult {
-        SUBMIT_CALLS.fetch_add(1, Ordering::Relaxed);
+        MOCK_VK.with(|slot| {
+            let mut state = slot.get();
+            state.submit_calls += 1;
+            slot.set(state);
+        });
         vk::VK_SUCCESS
     }
     unsafe extern "C" fn mock_create_fence(
@@ -876,7 +962,7 @@ mod tests {
         _: *const c_void,
         out: *mut vk::VkFence,
     ) -> vk::VkResult {
-        unsafe { *out = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed) as u64 };
+        unsafe { *out = alloc_mock_handle() as u64 };
         vk::VK_SUCCESS
     }
     unsafe extern "C" fn mock_destroy_fence(_: vk::VkDevice, _: vk::VkFence, _: *const c_void) {}
@@ -905,7 +991,7 @@ mod tests {
         _: *const c_void,
         out: *mut vk::VkSemaphore,
     ) -> vk::VkResult {
-        unsafe { *out = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed) as u64 };
+        unsafe { *out = alloc_mock_handle() as u64 };
         vk::VK_SUCCESS
     }
     unsafe extern "C" fn mock_destroy_sem(_: vk::VkDevice, _: vk::VkSemaphore, _: *const c_void) {}
@@ -1038,6 +1124,7 @@ mod tests {
 
     #[test]
     fn get_swapchain_images_follows_vulkan_count_array_and_incomplete_semantics() {
+        let _mock = MockVkGuard::new();
         let (client_stream, _host_stream) = UnixStream::pair().expect("pair");
         client_stream.set_nonblocking(true).expect("nonblocking");
         let mut client = DmabufClient::from_stream(client_stream);
@@ -1104,6 +1191,7 @@ mod tests {
 
     #[test]
     fn acquire_rotation_host_busy_release_and_surface_reject_out_of_date() {
+        let mock = MockVkGuard::new();
         let (client_stream, host_stream) = UnixStream::pair().expect("pair");
         client_stream.set_nonblocking(true).expect("nonblocking");
         let mut client = DmabufClient::from_stream(client_stream);
@@ -1129,10 +1217,6 @@ mod tests {
         }
         .expect("virtual swapchain created");
 
-        let copy_before = COPY_CALLS.load(Ordering::Relaxed);
-        let barrier_before = BARRIER_CALLS.load(Ordering::Relaxed);
-        let submit_before = SUBMIT_CALLS.load(Ordering::Relaxed);
-
         // Acquire and present all SLOTS slots: rotates 0 -> 1 -> 2, each marked host_busy.
         for expected_idx in 0..SLOTS {
             assert_eq!(vsc.drain_messages(None, &mut client), DrainOutcome::Ok);
@@ -1148,12 +1232,9 @@ mod tests {
         }
 
         // Verify zero-copy present: NO vkCmdCopyImage, exactly SLOTS barriers & submits.
-        assert_eq!(COPY_CALLS.load(Ordering::Relaxed), copy_before);
-        assert_eq!(
-            BARRIER_CALLS.load(Ordering::Relaxed) - barrier_before,
-            SLOTS
-        );
-        assert_eq!(SUBMIT_CALLS.load(Ordering::Relaxed) - submit_before, SLOTS);
+        assert_eq!(mock.copy_calls(), 0);
+        assert_eq!(mock.barrier_calls(), SLOTS);
+        assert_eq!(mock.submit_calls(), SLOTS);
 
         // All slots are now host_busy -> acquire returns None.
         assert!(vsc.try_acquire_slot(dev, &funcs).is_none());
@@ -1186,6 +1267,7 @@ mod tests {
 
     #[test]
     fn late_host_caps_marks_linear_virtual_swapchain_suboptimal() {
+        let _mock = MockVkGuard::new();
         let (client_stream, host_stream) = UnixStream::pair().expect("pair");
         client_stream.set_nonblocking(true).expect("nonblocking");
         let mut client = DmabufClient::from_stream(client_stream);
@@ -1255,34 +1337,11 @@ mod tests {
 
     #[test]
     fn concurrent_sharing_mode_uses_queue_family_ignored_in_release_barrier() {
-        use std::sync::atomic::AtomicU32;
-
-        static LAST_SRC_QF: AtomicU32 = AtomicU32::new(0x1234_5678);
-        unsafe extern "C" fn capture_barrier(
-            _: vk::VkCommandBuffer,
-            _: vk::VkFlags,
-            _: vk::VkFlags,
-            _: vk::VkFlags,
-            _: u32,
-            _: *const c_void,
-            _: u32,
-            _: *const c_void,
-            count: u32,
-            barriers: *const vk::VkImageMemoryBarrier,
-        ) {
-            if count > 0 && !barriers.is_null() {
-                LAST_SRC_QF.store(
-                    unsafe { (*barriers).src_queue_family_index },
-                    Ordering::SeqCst,
-                );
-            }
-        }
-
+        let mock = MockVkGuard::new();
         let (client_stream, _host_stream) = UnixStream::pair().expect("pair");
         client_stream.set_nonblocking(true).expect("nonblocking");
         let mut client = DmabufClient::from_stream(client_stream);
-        let mut funcs = mock_funcs();
-        funcs.cmd_pipeline_barrier = capture_barrier;
+        let funcs = mock_funcs();
         let mem_props = mock_mem_props();
         let dev = 0x1000 as vk::VkDevice;
         let queue = 0x2000 as vk::VkQueue;
@@ -1316,16 +1375,14 @@ mod tests {
             unsafe { record_and_submit_present(dev, queue, &funcs, &prep, ptr::null(), 0, false) }
                 .is_some()
         );
-        assert_eq!(
-            LAST_SRC_QF.load(Ordering::SeqCst),
-            vk::VK_QUEUE_FAMILY_IGNORED
-        );
+        assert_eq!(mock.last_src_qf(), vk::VK_QUEUE_FAMILY_IGNORED);
 
         unsafe { vsc.destroy(dev, &funcs) };
     }
 
     #[test]
     fn surface_reject_without_force_linear_marks_swapchain_out_of_date() {
+        let _mock = MockVkGuard::new();
         let (client_stream, host_stream) = UnixStream::pair().expect("pair");
         client_stream.set_nonblocking(true).expect("nonblocking");
         let mut client = DmabufClient::from_stream(client_stream);

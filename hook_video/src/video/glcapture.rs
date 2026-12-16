@@ -1388,7 +1388,7 @@ mod tests {
     /// in the published slot's Direct3D 11 texture, top row first.
     #[test]
     fn opengl_frames_reach_a_d3d11_device() {
-        let _turn = crate::sys::lock(&capture::tests::SERIAL);
+        let _turn = capture::tests::scoped_capture_test();
         let win = com::HiddenWindow::new().unwrap();
         let dc = unsafe { windows_sys::Win32::Graphics::Gdi::GetDC(win.0) } as usize;
         let gdi = com::load("gdi32.dll");
@@ -1624,7 +1624,7 @@ mod tests {
     /// resolved first; the frame arrives whole and top row first.
     #[test]
     fn multisampled_opengl_frames_are_resolved_first() {
-        let _turn = crate::sys::lock(&capture::tests::SERIAL);
+        let _turn = capture::tests::scoped_capture_test();
         let Some((_plain, _, _)) = gl_window(0) else {
             return;
         };
@@ -1724,7 +1724,7 @@ mod tests {
     /// goes when the window does.
     #[test]
     fn opengl_contexts_follow_windows() {
-        let _turn = crate::sys::lock(&capture::tests::SERIAL);
+        let _turn = capture::tests::scoped_capture_test();
         let Some((a, dc_a, _)) = gl_window(0) else {
             return;
         };
@@ -1763,7 +1763,7 @@ mod tests {
     /// into the published D3D11 ring slot.
     #[test]
     fn opengl_staging_fallback_reaches_a_d3d11_device() {
-        let _turn = crate::sys::lock(&capture::tests::SERIAL);
+        let _turn = capture::tests::scoped_capture_test();
         let Some((win, dc, _game)) = gl_window(0) else {
             return;
         };
